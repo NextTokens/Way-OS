@@ -117,7 +117,10 @@ def uids(pid):
 
 
 def cgroup_processes(group):
-    """Every process of a control group and the groups below it."""
+    """Every process of a control group and the groups below it. Never the root group, which
+    holds every process of the machine and would make "outside" always empty."""
+    assert group and group.startswith('/') and group.strip('/') and '..' not in group.split('/'), \
+        f'not a control group of its own: {group!r}'
     found = set()
     for procs in (Path('/sys/fs/cgroup') / group.lstrip('/')).rglob('cgroup.procs'):
         try:

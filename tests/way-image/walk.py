@@ -1519,6 +1519,20 @@ def on_walk(boot, password, probe):
     # The root probe ran during the card; this serial user's slice was frozen
     # then, so read its result only after the ordinary session is restored.
     kiosk_probe_result(boot, 'card', 'way-prompt-kiosk')
+    # The session unit's peaks while the card was requested (its task limit is 16), and that the
+    # kiosk check ran in its path (session-control runs it before the card).
+    group = '/sys/fs/cgroup/system.slice/way-image-session.service'
+    peaks = boot.command(f"printf 'PEAKS %s %s %s\\n' \"$(cat {group}/pids.peak)\" \"$(cat {group}/memory.peak)\" "
+                         "\"$(systemctl show -p TasksMax --value way-image-session)\"")
+    found = re.search(r'PEAKS (\d+) (\d+) (\S+)', peaks)
+    assert found, peaks
+    print(f'way-image-session peaks: tasks={found[1]} memory_bytes={found[2]} TasksMax={found[3]}', flush=True)
+    checks = boot.command("printf 'CHECKS %s\\n' \"$(journalctl -b -u way-image-session --no-pager -o cat | "
+                          "grep -c '^kiosk-session: PASS')\"", expected=None)
+    found = re.search(r'CHECKS (\d+)', checks)
+    assert found and int(found[1]) >= 1, f'the kiosk check did not run before the card: {checks}'
+    checks = found[1]
+    print(f'kiosk check in the card path: {checks} PASS line(s) in way-image-session', flush=True)
     try:
         result = boot.wait_journal('way-image-restart',
             lambda data: 'outcome status=0' in data and data.count('repoll status=0') == 2,

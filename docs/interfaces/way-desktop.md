@@ -154,7 +154,8 @@ shows it on the Debian base (Shell 48) while the card waits: the probe's own X w
 the key it fakes (the positive control), then three Returns (Return denies) and a click on
 APPROVE leave the card untouched. On the default base (Shell 50) the positive control does not
 hold (below), and the walk prints `WAY-DESKTOP NOTSHOWN XTEST` and its judge records
-`xtest_card_case: not shown` instead of a pass. What differs on 48 is not Xwayland but the X11 session: under "GNOME on
+`xtest_card_case: not shown (positive control failed)` instead of a pass; its final line reads
+`desktop outside judge: PASS (XTEST not shown; <run>)`. What differs on 48 is not Xwayland but the X11 session: under "GNOME on
 Xorg" the Shell itself is an X client and any X client of the user could watch and inject into
 the card. That session is what the layer refuses. The kiosk card and attention screen run on
 VT 8 in their own compositor, without any X listener (the interposer), on both bases.

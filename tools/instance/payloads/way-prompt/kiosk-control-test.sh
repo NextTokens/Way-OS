@@ -108,7 +108,45 @@ ExecStartPre=+$kiosk class"
 ExecStartPre=$kiosk check"
 fi
 rm /run/kiosk-control.env
+# Review r2, note 1: a crafted argument that carries the separators of a second argv, a later
+# privileged start step, another PAM service, another user, a dynamic user, a drop-in written
+# without a reload.
+if [ "$class" = user ]; then
+    variant 'a crafted argument that names the check' "ExecStartPre=
+ExecStartPre=+$kiosk class \" ; argv[]=$kiosk check ;\""
+fi
+variant 'a later privileged start step' 'ExecStartPre=+/bin/true'
+variant 'another PAM service' 'PAMName=login'
+variant 'another user' 'User=nobody'
+variant 'a dynamic user' 'DynamicUser=yes'
+printf '[Service]\nEnvironment=WAY_CONTROL=1\n' > /run/systemd/system/way-sak-kiosk.service.d/zz-control.conf
+refused 'a drop-in not yet reloaded'
+rm /run/systemd/system/way-sak-kiosk.service.d/zz-control.conf
+systemctl daemon-reload
 "$kiosk" check > /dev/null || fail 'the provisioning check did not pass after the drop-in controls'
+cp /etc/way-prompt/desktop /run/kiosk-control-desktop
+printf 'one\n' > /etc/way-prompt/desktop
+refused 'a malformed desktop record'
+cp /run/kiosk-control-desktop /etc/way-prompt/desktop
+rm /run/kiosk-control-desktop
+"$kiosk" check > /dev/null || fail 'the provisioning check did not pass after the record control'
+# Review r2, note 2: the cost of one check (programs started, from the kernel's last pid, and the
+# most tasks at once, from the cgroup of a scope that runs it), now and before the fix.
+cost() {  # <label> <script>
+    best=
+    for i in 1 2 3; do
+        a=$(cat /proc/sys/kernel/ns_last_pid)
+        sh "$2" check > /dev/null 2>&1 || :
+        b=$(cat /proc/sys/kernel/ns_last_pid)
+        n=$((b - a - 1))
+        [ -n "$best" ] && [ "$best" -le "$n" ] || best=$n
+    done
+    peak=$(systemd-run --quiet --scope --unit="kiosk-cost-$1-$$" sh -c \
+        'sh "$1" check > /dev/null 2>&1; cat "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/pids.peak"' sh "$2")
+    echo "WAY-KIOSK-CONTROL cost of one check, $1: programs started=$best, most tasks at once=$((peak - 1)) (the scope's peak $peak less its own shell)"
+}
+cost now "$kiosk"
+[ ! -f "$before/kiosk-session" ] || cost before-the-fix "$before/kiosk-session"
 # A desktop account in a static device group (review r1, finding 5): the check fails, the card is
 # refused before anything is shown, and without user-light the kiosk unit refuses to start.
 usermod -a -G video "$WAY_USER"
@@ -228,6 +266,19 @@ grep -q 'AssertionError: kiosk exposed an X server' "$WAY_RESULTS/kiosk-without-
     fail 'the probe failed the kiosk without the interposer for another reason'
 grep -Eq "X=\[.*X11-unix" "$WAY_RESULTS/kiosk-without-interposer.log" || fail 'no X socket seen without the interposer'
 # The card program is inspected too (review r1, finding 2): it holds the X display cage gave it.
+# Review r2, note 3: the control-group reader refuses the root group and an empty name.
+for group in / ''; do
+    if python3 -c 'import sys; sys.path.insert(0, "/way/payload"); import kiosk_isolation as k; print(len(k.cgroup_processes(sys.argv[1])))' "$group" \
+        > "$WAY_RESULTS/cgroup-guard.log" 2>&1; then
+        fail "the control-group reader accepted '$group'"
+    fi
+    grep -q 'not a control group of its own' "$WAY_RESULTS/cgroup-guard.log" || fail "the reader failed '$group' for another reason"
+    echo "WAY-KIOSK-CONTROL PASS the control-group reader refused '$group'"
+    if [ -f "$before/kiosk_isolation.py" ]; then
+        got=$(cd "$before" && python3 -c 'import sys; import kiosk_isolation as k; print(len(k.cgroup_processes(sys.argv[1])))' "$group" 2>&1 | tail -n 1)
+        echo "WAY-KIOSK-CONTROL before the fix, the reader of '$group' returned: $got"
+    fi
+done
 grep -Eq "X-displays=\['DISPLAY=:" "$WAY_RESULTS/kiosk-without-interposer.log" || fail 'no X display seen without the interposer'
 echo 'WAY-KIOSK-CONTROL PASS without the interposer the probe sees an X server and fails'
 rm "$dropin/control.conf"
@@ -294,6 +345,20 @@ until [ "$(loginctl list-sessions --no-legend | awk '$2 == 61200' | wc -l)" -ge 
 done
 live_refused 'a second session running a program named cage' 'not exactly one'
 systemctl stop kiosk-control-second.service
+n=0
+until [ "$(loginctl list-sessions --no-legend | awk '$2 == 61200' | wc -l)" = 1 ]; do
+    n=$((n+1)); [ "$n" -lt 100 ] || fail 'live: the second session did not end'; sleep .05
+done
+# Review r2, note 3: the same script, run as the kiosk account and moved into the kiosk's own
+# session scope: one session, nothing outside, so only the program assertion can refuse it.
+scope=$(loginctl show-session "$ks" -p Scope --value)
+[ -n "$scope" ] || fail 'live: the kiosk session has no scope'
+setpriv --reuid=61200 --regid="$kgid" --clear-groups /var/tmp/kiosk-control-bin/cage &
+inside=$!
+sleep .2
+echo "$inside" > "/sys/fs/cgroup/user.slice/user-61200.slice/$scope/cgroup.procs"
+live_refused 'a program inside the kiosk scope that is neither cage nor the card' 'kiosk account programs'
+kill "$inside"; wait "$inside" 2>/dev/null || :
 rm -r /var/tmp/kiosk-control-bin
 if [ "$class" = user ]; then
     rm "$mask"

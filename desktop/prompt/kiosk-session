@@ -35,15 +35,18 @@
 # The decision rests on the installed systemd, never a distribution's name: its version (the
 # class came in 258) and logind's own table of class names must agree, or nothing is decided.
 #
-# check also refuses, on both kiosk units: a condition step (ExecCondition runs before any start
-# step and may open a PAM session); an environment file, an unset or a passed-through variable
-# (each could change the class pam_systemd sees); an environment entry it cannot read exactly;
-# and, at every kiosk start too, a desktop account (one the prompt serves: the members of
+# check also refuses, on both kiosk units: a unit that is not loaded as itself or waits for a
+# reload, runs as another user or PAM service or as a dynamic user; a condition step
+# (ExecCondition runs before any start step and may open a PAM session); an environment file, an
+# unset or a passed-through variable (each could change the class pam_systemd sees); an
+# environment entry it cannot read exactly; a privileged start step other than this check as the
+# first; and, at every kiosk start too, a desktop account (one the prompt serves: the members of
 # way-prompt-desktop and the account of /etc/way-prompt/desktop) in a static device group
 # (video, input, render), which would keep the display or input devices open to it under the
 # kiosk. session-control runs this check before it shows a card or the attention screen, on
-# every base.
-set -eu
+# every base, inside the presenter's unit and its task limit: the check reads each unit with one
+# query, parses in the shell, and starts one program at a time (about a dozen in all).
+set -euf
 export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 022
 UNITS="way-prompt-kiosk way-sak-kiosk"
@@ -52,67 +55,147 @@ DESKTOP_GROUP=way-prompt-desktop
 DEVICE_GROUPS="video input render"
 LOGIND=/usr/lib/systemd/systemd-logind
 SELF=/usr/lib/way-prompt/kiosk-session
+NL='
+'
 fail() { echo "kiosk-session: FAIL $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || fail "run as root"
 
 class() {
-    version=$(systemctl --version | sed -n '1s/^systemd \([0-9][0-9]*\).*/\1/p')
-    [ -n "$version" ] || fail "no systemd version"
+    out=$(systemctl --version) || fail "systemctl --version failed"
+    first=${out%%"$NL"*}
+    version=${first#systemd }
+    version=${version%% *}
+    case "$version" in ''|*[!0-9]*) fail "no systemd version in '$first'" ;; esac
     [ -r "$LOGIND" ] || fail "no $LOGIND"
-    if tr '\0' '\n' < "$LOGIND" | grep -qx 'user-light'; then known=yes; else known=no; fi
+    # logind's own table of class names: NUL-separated strings, one exact match.
+    if grep -qazx 'user-light' "$LOGIND"; then known=yes
+    else
+        status=$?
+        [ "$status" = 1 ] || fail "cannot read $LOGIND (grep status $status)"
+        known=no
+    fi
     if [ "$version" -ge 258 ] && [ "$known" = yes ]; then echo user-light
     elif [ "$version" -lt 258 ] && [ "$known" = no ]; then echo user
     else fail "systemd $version and its logind (user-light listed: $known) disagree"
     fi
 }
 
-prop() { systemctl show -p "$2" --value "$1.service"; }
-
-# The class a unit gives pam_systemd: the last XDG_SESSION_CLASS of its environment (drop-ins
-# are read after the unit). Every entry must be NAME=value with nothing systemd would quote or
-# escape, so the list splits on spaces exactly; anything else is refused.
-unit_class() {
-    for entry in $(prop "$1" Environment); do
-        printf '%s\n' "$entry" | grep -Eqx '[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_./:,=+@%-]*' ||
-            fail "$1.service has an environment entry this check cannot read exactly: $entry"
-    done
-    prop "$1" Environment | tr ' ' '\n' | sed -n 's/^XDG_SESSION_CLASS=//p' | tail -n 1
+# The kiosk account's uid, from one lookup that must succeed.
+account_uid() {
+    entry=$(getent passwd "$ACCOUNT") || fail "no account $ACCOUNT"
+    rest=${entry#*:*:}
+    uid=${rest%%:*}
+    case "$uid" in ''|*[!0-9]*) fail "a malformed account entry for $ACCOUNT" ;; esac
+    echo "$uid"
 }
 
-# Nothing but the unit's own Environment= may set or remove the class, and nothing runs before
-# the start steps.
-unit_sources() {
-    for property in EnvironmentFiles UnsetEnvironment PassEnvironment ExecCondition ExecConditionEx; do
-        value=$(prop "$1" "$property")
-        [ -z "$value" ] || fail "$1.service has $property: $value"
-    done
-}
-
-# Without user-light: the first start step is exactly this check, privileged, its failure not
-# ignored.
-first_step() {
-    line=$(prop "$1" ExecStartPreEx | sed -n 1p)
-    path=$(printf '%s\n' "$line" | sed -n 's/^{ path=\([^ ;]*\) ;.*/\1/p')
-    argv=$(printf '%s\n' "$line" | sed -n 's/.* ; argv\[\]=\([^;]*\) ;.*/\1/p')
-    flags=$(printf '%s\n' "$line" | sed -n 's/.* ; flags=\([^;]*\) ;.*/\1/p')
-    [ "$path" = "$SELF" ] && [ "$argv" = "$SELF check" ] && [ "$flags" = privileged ] ||
-        fail "$1.service's first start step is not '+$SELF check' (path=$path argv=$argv flags=$flags)"
-}
-
-# No account the prompt serves is in a static device group.
-device_groups() {
-    accounts=$(getent group "$DESKTOP_GROUP" | cut -d: -f4 | tr ',' ' ')
-    if [ -r /etc/way-prompt/desktop ]; then
-        read -r _ desktop_uid < /etc/way-prompt/desktop || :
-        case "${desktop_uid:-}" in
-        ''|*[!0-9]*) ;;
-        *) accounts="$accounts $(getent passwd "$desktop_uid" | cut -d: -f1)" ;;
+# Counts the occurrences of " ; " in $1 (the separators of one exec command systemd prints).
+separators() {
+    count=0 rest=$1
+    while :; do
+        case "$rest" in
+        *" ; "*) rest=${rest#*" ; "}; count=$((count + 1)) ;;
+        *) break ;;
         esac
-    fi
-    for account in $accounts; do
-        held=$(id -nG "$account" | tr ' ' '\n' | grep -Ex "$(echo $DEVICE_GROUPS | tr ' ' '|')" | tr '\n' ' ') || :
-        [ -z "$held" ] || fail "the desktop account $account is in the static device group(s) $held"
     done
+    echo "$count"
+}
+
+# One unit, read with one query and judged in the shell. $1: unit name; $2: this logind's class.
+check_unit() {
+    unit=$1 chosen=$2
+    out=$(systemctl show "$unit.service" -p Id -p LoadState -p NeedDaemonReload -p User -p PAMName \
+        -p DynamicUser -p Environment -p EnvironmentFiles -p UnsetEnvironment -p PassEnvironment \
+        -p ExecCondition -p ExecConditionEx -p ExecStartPreEx) || fail "cannot read $unit.service"
+    id= load= reload= user= pam= dynamic= environment= steps=0
+    while IFS= read -r line; do
+        case "$line" in
+        Id=*) id=${line#Id=} ;;
+        LoadState=*) load=${line#LoadState=} ;;
+        NeedDaemonReload=*) reload=${line#NeedDaemonReload=} ;;
+        User=*) user=${line#User=} ;;
+        PAMName=*) pam=${line#PAMName=} ;;
+        DynamicUser=*) dynamic=${line#DynamicUser=} ;;
+        Environment=*) environment=${line#Environment=} ;;
+        EnvironmentFiles=?*|UnsetEnvironment=?*|PassEnvironment=?*|ExecCondition=?*|ExecConditionEx=?*)
+            fail "$unit.service has ${line%%=*}: ${line#*=}" ;;
+        EnvironmentFiles=|UnsetEnvironment=|PassEnvironment=|ExecCondition=|ExecConditionEx=) ;;
+        ExecStartPreEx=*)
+            steps=$((steps + 1))
+            step=${line#ExecStartPreEx=}
+            if [ "$steps" = 1 ] && [ "$chosen" = user ]; then
+                # The whole line: exactly the fields systemd prints for one command, no argument
+                # that could carry a separator of its own.
+                [ "$(separators "$step")" = 7 ] ||
+                    fail "$unit.service's first start step is not exactly '+$SELF check': $step"
+                case "$step" in
+                "{ path=$SELF ; argv[]=$SELF check ; flags=privileged ; start_time="*" ; stop_time="*" ; pid="*" ; code="*" ; status="*" }") ;;
+                *) fail "$unit.service's first start step is not exactly '+$SELF check': $step" ;;
+                esac
+            else
+                case "$step" in
+                *" ; flags="*privileged*|*" ; flags="*no-setuid*)
+                    fail "$unit.service has a privileged start step besides the check: $step" ;;
+                esac
+            fi
+            ;;
+        '') ;;
+        *) fail "$unit.service: an unexpected property line: $line" ;;
+        esac
+    done <<EOF
+$out
+EOF
+    [ "$id" = "$unit.service" ] || fail "$unit.service is loaded as '$id'"
+    [ "$load" = loaded ] || fail "$unit.service is $load, not loaded"
+    [ "$reload" = no ] || fail "$unit.service waits for a reload of its configuration"
+    [ "$user" = "$ACCOUNT" ] || fail "$unit.service runs as '$user', not $ACCOUNT"
+    [ "$pam" = "$ACCOUNT" ] || fail "$unit.service uses the PAM service '$pam', not $ACCOUNT"
+    [ "$dynamic" = no ] || fail "$unit.service has DynamicUser=$dynamic"
+    if [ "$chosen" = user ]; then
+        [ "$steps" -ge 1 ] || fail "$unit.service has no start step; the check must be its first"
+    fi
+    # The class pam_systemd gets: the last XDG_SESSION_CLASS (drop-ins come after the unit). Every
+    # entry NAME=value with nothing systemd would quote or escape, so the list splits on spaces.
+    class=
+    for entry in $environment; do
+        name=${entry%%=*}
+        case "$entry" in *=*) ;; *) fail "$unit.service has an environment entry this check cannot read exactly: $entry" ;; esac
+        case "$name" in ''|[0-9]*|*[!A-Za-z0-9_]*) fail "$unit.service has an environment entry this check cannot read exactly: $entry" ;; esac
+        case "${entry#*=}" in *[!A-Za-z0-9_./:,=+@%-]*) fail "$unit.service has an environment entry this check cannot read exactly: $entry" ;; esac
+        [ "$name" != XDG_SESSION_CLASS ] || class=${entry#*=}
+    done
+    [ "$class" = "$chosen" ] || fail "$unit.service has the class '$class', not $chosen"
+}
+
+# No account the prompt serves is in a static device group. Every lookup must succeed.
+device_groups() {
+    entry=$(getent group "$DESKTOP_GROUP") || fail "no group $DESKTOP_GROUP"
+    accounts=${entry##*:}
+    if [ -e /etc/way-prompt/desktop ] || [ -L /etc/way-prompt/desktop ]; then
+        [ -f /etc/way-prompt/desktop ] && [ -r /etc/way-prompt/desktop ] ||
+            fail "/etc/way-prompt/desktop is not a readable file"
+        desktop_session= desktop_uid= extra=
+        read -r desktop_session desktop_uid extra < /etc/way-prompt/desktop ||
+            fail "/etc/way-prompt/desktop cannot be read"
+        [ -n "$desktop_session" ] && [ -z "$extra" ] || fail "/etc/way-prompt/desktop is malformed"
+        case "$desktop_uid" in ''|*[!0-9]*) fail "/etc/way-prompt/desktop is malformed" ;; esac
+        entry=$(getent passwd "$desktop_uid") || fail "no account with the uid $desktop_uid of /etc/way-prompt/desktop"
+        accounts="$accounts,${entry%%:*}"
+    fi
+    old_ifs=$IFS
+    IFS=,
+    for account in $accounts; do
+        IFS=$old_ifs
+        [ -n "$account" ] || continue
+        groups=$(id -nG "$account") || fail "cannot read the groups of $account"
+        for group in $groups; do
+            for device in $DEVICE_GROUPS; do
+                [ "$group" != "$device" ] || fail "the desktop account $account is in the static device group $group"
+            done
+        done
+        IFS=,
+    done
+    IFS=$old_ifs
 }
 
 case "${1:-}" in
@@ -122,7 +205,7 @@ class)
 install)
     dir=${2:?usage: kiosk-session install <unit directory>}
     chosen=$(class)
-    uid=$(id -u "$ACCOUNT") || fail "no account $ACCOUNT"
+    uid=$(account_uid)
     rm -f "/var/lib/systemd/linger/$ACCOUNT"
     for unit in $UNITS; do
         [ -f "$dir/$unit.service" ] || fail "no $dir/$unit.service"
@@ -156,7 +239,7 @@ install)
 origin)
     chosen=$(class)
     [ "$chosen" = user ] || { echo "kiosk-session: origin class=$chosen: no mask on this base"; exit 0; }
-    uid=$(id -u "$ACCOUNT") || fail "no account $ACCOUNT"
+    uid=$(account_uid)
     mask=/etc/systemd/system/user@$uid.service
     [ "$(readlink "$mask" || :)" = /dev/null ] || fail "no mask $mask"
     laid=$(stat -c %Z "$mask")
@@ -166,27 +249,30 @@ origin)
     ;;
 check)
     chosen=$(class)
-    uid=$(id -u "$ACCOUNT") || fail "no account $ACCOUNT"
+    uid=$(account_uid)
     [ ! -e "/var/lib/systemd/linger/$ACCOUNT" ] || fail "lingering is on for $ACCOUNT"
     for unit in $UNITS; do
-        unit_sources "$unit"
-        got=$(unit_class "$unit")
-        [ "$got" = "$chosen" ] || fail "$unit.service has the class '$got', not $chosen"
+        check_unit "$unit" "$chosen"
     done
     manager="user@$uid.service"
+    out=$(systemctl show "$manager" -p LoadState -p ActiveState) || fail "cannot read $manager"
+    state= active=
+    while IFS= read -r line; do
+        case "$line" in
+        LoadState=*) state=${line#LoadState=} ;;
+        ActiveState=*) active=${line#ActiveState=} ;;
+        esac
+    done <<EOF
+$out
+EOF
     if [ "$chosen" = user ]; then
-        state=$(systemctl show -p LoadState --value "$manager")
         [ "$state" = masked ] || fail "$manager is $state, not masked"
-        [ "$(readlink "/etc/systemd/system/$manager" || :)" = /dev/null ] ||
-            fail "/etc/systemd/system/$manager is not a mask"
-        for unit in $UNITS; do
-            first_step "$unit"
-        done
+        link=$(readlink "/etc/systemd/system/$manager") || fail "/etc/systemd/system/$manager is not a mask"
+        [ "$link" = /dev/null ] || fail "/etc/systemd/system/$manager is not a mask"
     fi
-    active=$(systemctl show -p ActiveState --value "$manager")
     [ "$active" = inactive ] || [ "$active" = failed ] || fail "$manager is $active"
     device_groups
-    echo "kiosk-session: PASS class=$chosen, $manager $(systemctl show -p LoadState --value "$manager") and $active, lingering off, no desktop account in $DEVICE_GROUPS"
+    echo "kiosk-session: PASS class=$chosen, $manager $state and $active, lingering off, no desktop account in $DEVICE_GROUPS"
     ;;
 *)
     echo "usage: kiosk-session class | install <unit directory> | origin | check" >&2

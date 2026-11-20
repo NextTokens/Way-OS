@@ -119,6 +119,7 @@ def verify(run):
                 'input_paths_denied': 5, 'modal_survived_cover_attempt': True}
     (results / 'outside-judge.json').write_text(json.dumps(evidence, indent=2) + '\n')
     print('outside pixel and outcome checks: PASS', evidence)
+    return xtest
 
 
 def main():
@@ -194,8 +195,10 @@ def main():
         qmp.sock.close()
     if rc or not completed:
         raise SystemExit(f'desktop outside judge: FAIL (instance={rc}, completed={completed})')
-    verify(run)
-    print(f'desktop outside judge: PASS ({run})')
+    xtest = verify(run)
+    # The final verdict names what it does not cover (the XTEST case where its control failed).
+    shown = '' if xtest == 'shown' else 'XTEST not shown; '
+    print(f'desktop outside judge: PASS ({shown}{run})')
 
 if __name__ == '__main__':
     main()

@@ -194,6 +194,10 @@ audit_rc=0
 grep -q wayprompt.failure "$WAY_RESULTS/audit.txt" || fail 'missing audit failure'
 /usr/lib/way-w1/way-launch reader /usr/lib/way-w1/prompt-audit > "$WAY_RESULTS/audit-check.txt" || fail 'native audit transitions'
 cat "$WAY_RESULTS/audit-check.txt"
+# The presenter unit's peaks over the walk (the kiosk check runs in it before each card).
+cgroup=/sys/fs/cgroup/system.slice/way-prompt.service
+printf 'WAY-PROMPT RESOURCE way-prompt.service tasks=%s memory_bytes=%s limit=%s\n' "$(cat "$cgroup/pids.peak")" \
+    "$(cat "$cgroup/memory.peak")" "$(systemctl show -p TasksMax --value way-prompt.service)"
 echo 'WAY-PROMPT STEP done'
 sleep 1
 echo 'WAY-PROMPT PASS separate VT, denial, one approval, isolation, restore and audited fallback'

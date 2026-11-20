@@ -58,6 +58,12 @@ sha256sum "$TMPDIR"/sources/* "$TMPDIR"/include/linux/* \
     tools/judge-boot.sh tools/judge-log.sh > "$TMPDIR/sources.sha256"
 git rev-parse HEAD > "$TMPDIR/outer-commit"
 git -C "$WL_KERNEL_SRC" rev-parse HEAD > "$TMPDIR/kernel-commit"
+# The commits of the result line: short, with a mark when the tree has changes not committed.
+for tree in outer:. kernel:"$WL_KERNEL_SRC"; do
+    printf '%s%s\n' "$(git -C "${tree#*:}" rev-parse --short=9 HEAD)" \
+        "$(test -z "$(git -C "${tree#*:}" status --porcelain --untracked-files=no)" || echo -dirty)" \
+        > "$TMPDIR/${tree%%:*}-ident"
+done
 sha256sum "$WL_KERNEL_OUT/.config" "$WL_KERNEL_OUT/arch/x86/boot/bzImage" \
     > "$TMPDIR/kernel.sha256"
 gcc -static -O2 -Wall -Wextra -Werror -pthread -I "$TMPDIR/include" \
@@ -79,6 +85,7 @@ if ! nice -n 10 sh tools/run-vm.sh "$name" > "$TMPDIR/run.log" 2>&1; then
     exit 1
 fi
 cat "$TMPDIR/run.log"
-[ -z "${WL_RT4_RUNS:-}" ] || printf '%s=%s\n' "$case" "$TMPDIR/run.log" >> "$WL_RT4_RUNS"
-WL_RT4_OUTER=$(cat "$TMPDIR/outer-commit") WL_RT4_KERNEL=$(cat "$TMPDIR/kernel-commit") \
+WL_RT4_OUTER=$(cat "$TMPDIR/outer-ident") WL_RT4_KERNEL=$(cat "$TMPDIR/kernel-ident") \
     python3 "$TMPDIR/sources/judge.py" "$case" "$TMPDIR/run.log"
+# Into the battery's total only once its own judge passed (run.sh all).
+[ -z "${WL_RT4_RUNS:-}" ] || printf '%s=%s\n' "$case" "$TMPDIR/run.log" >> "$WL_RT4_RUNS"

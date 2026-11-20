@@ -7,6 +7,8 @@
 # the "not run" of that text (the case's other outcome, a finding, is still a verdict).
 battery = "way-redteam5"
 grammar = "rows"
+# One verdict row per case: two are a contradiction, and fail the run.
+single_verdict = true
 
 [profiles]
 desktop = "run.sh desktop: the prepared desktop instance (sak variant)"

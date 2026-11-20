@@ -5,7 +5,7 @@
 # held by audit-lag-fixture.sh; when it did not hold the test says WAY-RT3-NOTHELD and exits
 # 4 (it used to say WAY-RT3-NOTRUN and exit 0, which the step counted as a pass).
 set -eu
-fail() { echo "WAY-RT3-FAILED live lag cap: $*"; exit 1; }
+fail() { echo "WAY-RT3-FAILED live lag pending: $*"; exit 1; }
 finish() {
 	rc=$?
 	trap - EXIT

@@ -107,7 +107,7 @@ entry names the case, the profile and the text of its NOTRUN, and the kernel opt
 lacks; or in NOT RUN, which fails the run with a line naming the case, as does a required case
 that printed nothing. The result line gives the counts apart and the commits:
 
-    WAY-VERDICT way-redteam2/normal PASS cases=14 held=13 open=0 failed=0 not_applicable=1(routes/userns-overlay) not_covered=1(routes/handle) not_run=0 outer=<commit> kernel=<commit> image=-
+    WAY-VERDICT way-redteam2/normal PASS cases=14 held=13 open=0 failed=0 not_applicable=1(routes/userns-overlay) not_run=0 not_covered=1(routes/handle) partly_not_applicable=0 partly_not_covered=0 outer=<commit> kernel=<commit> image=-
 
 Not applicable:
 

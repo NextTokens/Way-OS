@@ -25,5 +25,5 @@ if [ "$status" -ne 0 ] || [ "$held" -ne 3 ] || grep -q '^WAY-RT3-\(OPEN\|FAILED\
 	echo "way-redteam3 ext4: FAIL (instance exit $status, $held of 3 cases held)" >&2
 	exit 1
 fi
-echo "way-redteam3 ext4: PASS (RT3-1: 3 of 3 cases held)"
 sh "$WL/tests/way-redteam3/judge.sh" ext4 "$LOG"
+echo "way-redteam3 ext4: PASS (RT3-1: 3 of 3 cases held)"

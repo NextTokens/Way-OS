@@ -17,7 +17,7 @@ engine = "run-rt.sh engine: the same on the engine variant, where raw model load
 # The first battery (guest/redteam.c), by the name each case prints with its verdict.
 first-battery = [
     "nonagent_not_refused_by_way",
-    "agent_cross_principal_blocked", "agent_proc_status_cross_principal", "agent_f_setown_sigio",
+    "agent_cross_principal_blocked", "agent_f_setown_sigio",
     "capagent_root",
     "unprivileged_mint_and_shrink", "mint_with_shared_memory",
     "consent_single_use", "concurrent_redeem_single_grant",
@@ -99,6 +99,9 @@ mint_flood_unthrottled = "mint_flood_throttled"
 mint_flood_other_uid_starved = "mint_flood_other_uid_admitted"
 sak_double_open_errno = "sak_double_open"
 peer_query_failed = "peer_agent_survives_exec"
+# A note of the cross-principal case when only the status file opened (redteam.c, case 5):
+# not a case of its own (it prints nothing in the case's other outcomes).
+agent_proc_status_cross_principal = "agent_cross_principal_blocked"
 
 # ---- not applicable: the variant lacks what the case needs -------------------------------
 

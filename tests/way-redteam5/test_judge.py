@@ -300,8 +300,9 @@ class OneRule(unittest.TestCase):
             {'outer': 'abc', 'kernel': 'def', 'image': 'sha256:00'}, out)
         line = out.getvalue().splitlines()[0]
         self.assertRegex(line, r'^WAY-VERDICT way-redteam5/image PASS cases=13 held=12 open=0 '
-                         r'failed=0 not_applicable=1\(image-b-agent-event\) not_covered=5\(')
-        self.assertTrue(line.endswith(' not_run=0 outer=abc kernel=def image=sha256:00'), line)
+                         r'failed=0 not_applicable=1\(image-b-agent-event\) not_run=0 not_covered=5\(')
+        self.assertTrue(line.endswith(' partly_not_applicable=0 partly_not_covered=0 '
+                                      'outer=abc kernel=def image=sha256:00'), line)
 
     def test_missing_case_fails(self):
         rows = [row for row in self.rows('automation') if row['case'] != 'automation-2001-cross-file']
@@ -328,6 +329,11 @@ class OneRule(unittest.TestCase):
             'NOTRUN', 'loginctl did not answer in 4 s'))))
         # A finding of the same case is still a verdict.
         self.assertTrue(self.accepted('desktop', self.rows('desktop', second_seat=('OPEN', 'S2 attached'))))
+
+    def test_malformed_rows_are_refused(self):
+        rows = self.rows('automation')
+        self.assertFalse(self.accepted('automation', rows + [7]))
+        self.assertFalse(self.accepted('automation', rows + [dict(rows[0])]))
 
     def test_not_covered_case_with_a_verdict_fails(self):
         self.assertFalse(self.accepted('desktop', self.rows('desktop', phrase_socket_fixture=(

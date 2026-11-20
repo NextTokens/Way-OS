@@ -111,7 +111,17 @@ Cases out of the battery's claims (`[[not_covered]]`, the table below and
 `docs/LIMITATIONS.md`) are counted apart and never as a verdict; one that gives a verdict fails
 the run until the list is corrected. The result line gives the counts apart and the commits:
 
-    WAY-VERDICT way-redteam/rt PASS cases=99 held=93 open=0 failed=0 not_applicable=6(engine/...) not_covered=6(...) not_run=0 outer=<commit> kernel=<commit> image=-
+    WAY-VERDICT way-redteam/rt PASS cases=97 held=91 open=0 failed=0 not_applicable=6(engine/...) not_run=0 not_covered=5(...) partly_not_applicable=0 partly_not_covered=1(decide/hostile) outer=<commit> kernel=<commit> image=-
+
+`cases` = held + open + failed + not applicable + not run. Not covered is apart: whole cases, and
+the cases that kept a verdict on their other lines (`partly_not_covered`); so is
+`partly_not_applicable` (a case that held on its other lines while a listed part did not apply,
+such as the kexec and fanotify routes of `lsm/capped-agent-routes` on the engine profile). A
+commit with changes not committed carries `-dirty`.
+
+A timing case's retry may only replace an attempt that neither reached its question nor saw a
+verdict or a failure (`guest/rt_retry.h`, checked by `host-test.sh`): what an attempt saw is
+final, whatever its timing.
 
 Not applicable (the variant lacks what the case needs; another profile runs it):
 

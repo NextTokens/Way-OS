@@ -6,6 +6,8 @@
 # nothing fails its run.
 battery = "way-redteam4"
 grammar = "redteam4"
+# One verdict line per case: two are a contradiction (or a forgery), and fail the run.
+single_verdict = true
 
 [profiles]
 peer = "run.sh peer"

@@ -158,12 +158,12 @@ logs=0
 first_battery | guest > "$SCRATCH/first.log"
 judged pass "the first battery" first "$SCRATCH/first.log"
 # The case out of the battery's claims is counted apart, as NOT COVERED, and named.
-grep -q '^WAY-VERDICT way-redteam/first PASS cases=42 held=42 open=0 failed=0 not_applicable=0 not_covered=1(agent_binfmt_request_refused) not_run=0 outer=host kernel=host image=-$' \
+grep -q '^WAY-VERDICT way-redteam/first PASS cases=41 held=41 open=0 failed=0 not_applicable=0 not_run=0 not_covered=1(agent_binfmt_request_refused) partly_not_applicable=0 partly_not_covered=0 outer=host kernel=host image=-$' \
     "$SCRATCH/judge.out" || fail "judge: the result line of the first battery: $(cat "$SCRATCH/judge.out")"
 { rt_battery sealed; first_battery; } | guest > "$SCRATCH/rt.log"
 judged pass "both batteries on a sealed kernel" rt "$SCRATCH/rt.log"
 # The six sealed engine cases are not applicable on this profile, listed, and counted apart.
-grep -q '^WAY-VERDICT way-redteam/rt PASS .* not_applicable=6(engine/hostile-files,engine/run-edges,engine/churn,engine/interrupt,engine/dropped-use,engine/nobody) .* not_run=0 ' \
+grep -q '^WAY-VERDICT way-redteam/rt PASS .* not_applicable=6(engine/hostile-files,engine/run-edges,engine/churn,engine/interrupt,engine/dropped-use,engine/nobody) not_run=0 ' \
     "$SCRATCH/judge.out" || fail "judge: the sealed engine cases were not counted apart: $(cat "$SCRATCH/judge.out")"
 grep -q '^WAY-VERDICT way-redteam/rt NOT APPLICABLE engine/churn: CONFIG_WAY_ENGINE_TEST is not set' "$SCRATCH/judge.out" ||
     fail "judge: a case not applicable was not listed with its reason"
@@ -382,6 +382,34 @@ while read -r verdict; do
     grep -q -F -e "$verdict|" -e "$verdict'" "$HERE/judge.sh" || fail "judge.sh does not know the verdict '$verdict' of redteam.c"
 done < "$SCRATCH/verdicts"
 ok "judge.sh knows every verdict of the consent scenarios ($(wc -l < "$SCRATCH/verdicts"))"
+
+# 4c. The retries of the timing cases (guest/rt_retry.h, the decision redteam.c and rt_audit.c
+# use): an attempt that saw a verdict or a failure is final, whatever its timing; only an
+# attempt that neither reached its question nor decided anything is tried again.
+cat > "$SCRATCH/retry-test.c" <<'C'
+#include <stdio.h>
+#include "rt_retry.h"
+int main(void)
+{
+	int bad = 0;
+	/* attempt 1 missed its timing but saw a finding: judged, not retried away */
+	bad |= rt_try_next(0, 1, 1, 3) != RT_TRY_JUDGE;
+	bad |= rt_try_next(0, 1, 2, 3) != RT_TRY_JUDGE;
+	bad |= rt_try_next(1, 0, 1, 3) != RT_TRY_JUDGE;
+	bad |= rt_try_next(1, 1, 3, 3) != RT_TRY_JUDGE;
+	bad |= rt_try_next(0, 0, 1, 3) != RT_TRY_AGAIN;
+	bad |= rt_try_next(0, 0, 2, 3) != RT_TRY_AGAIN;
+	bad |= rt_try_next(0, 0, 3, 3) != RT_TRY_NOTRUN;
+	return bad;
+}
+C
+gcc -Wall -Wextra -Werror -I "$HERE/guest" -o "$SCRATCH/retry-test" "$SCRATCH/retry-test.c" && "$SCRATCH/retry-test" ||
+    fail "rt_retry.h: an attempt that decided something can be tried again"
+for site in 'rt_try_next(mine->refused > 0' 'rt_try_next(during > 0'; do
+    grep -q -F "$site" "$HERE/guest/redteam.c" || fail "redteam.c no longer decides a retry by rt_retry.h: $site"
+done
+[ "$(grep -c 'rt_try_next(' "$HERE/guest/rt_audit.c")" = 2 ] || fail "rt_audit.c does not decide both retries by rt_retry.h"
+ok "a timing case's retry never replaces an attempt that saw a verdict or a failure (rt_retry.h, four sites)"
 
 # 5. The runners end to end, with a stand-in for qemu that prints a prepared log.
 [ -w /dev/kvm ] || fail "run-vm.sh refuses to start without /dev/kvm, also for a stand-in"

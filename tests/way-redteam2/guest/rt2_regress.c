@@ -383,6 +383,9 @@ static int capped_agent_probes(void *arg)
 			strerror(errno));
 	if (!arg)
 		return 0;
+	/* The agent's kexec probe is the case regress/kexec, with the control above (this
+	 * child's lines name it; the group's case is the parent's). */
+	rt2_case = "regress/kexec";
 	/* The refusal is made where the image is read, before the kernel
 	 * looks at it: EPERM and nothing else. ENOEXEC, which plain root
 	 * got above, would mean the agent's image was read. */

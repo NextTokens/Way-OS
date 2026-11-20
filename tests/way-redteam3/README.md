@@ -27,7 +27,11 @@ line naming the case. NOT RUN is a NOTRUN line, a NOTHELD line (a fixture that d
 `lag-verdict.sh` still exits 4 for it), and a required case that printed nothing. A verdict
 line no pattern names fails the leg: the list is out of date. The result line:
 
-    WAY-VERDICT way-redteam3/<leg> PASS cases=N held=N open=N failed=0 not_applicable=0 not_covered=0 not_run=0 outer=<commit> kernel=<commit> image=-
+    WAY-VERDICT way-redteam3/<leg> PASS cases=N held=N open=N failed=0 not_applicable=0 not_run=0 not_covered=0 partly_not_applicable=0 partly_not_covered=0 outer=<commit> kernel=<commit> image=-
+
+A case named by a pattern prints one verdict line; two (a contradiction, or a line forged into
+the output) fail the leg. Lines inside the guest's kernel-log dump are never verdicts, and a
+line with the battery's prefix that is neither a verdict nor a known note fails the leg.
 
 No case of this battery is not applicable and none is out of its claims. Before the rule two
 legs passed with no verdict: `run-userns-overlay.sh` accepted the NOTRUN every run on this

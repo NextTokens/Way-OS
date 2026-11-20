@@ -49,14 +49,16 @@ def judge(case, data, ident=None, out=None):
     for name, result, evidence in actual:
         print(f'judge: {result} {name}: {evidence}', file=out or sys.stdout)
     cases = RULE.Cases(str(HERE / 'cases.toml'))
-    results, not_covered, unexpected = RULE.judge(cases, case, lines)
-    ident = ident or {'outer': (os.environ.get('WL_RT4_OUTER') or '')[:9] or
+    results, not_covered, unexpected, partly = RULE.judge(cases, case, lines)
+    # run.sh names the commits as recorded before the build, with a dirty mark
+    # (outer-ident, kernel-ident); without it the checkout's own.
+    ident = ident or {'outer': os.environ.get('WL_RT4_OUTER') or
                       RULE.git_commit(str(HERE.parents[1])),
-                      'kernel': (os.environ.get('WL_RT4_KERNEL') or '')[:9] or
+                      'kernel': os.environ.get('WL_RT4_KERNEL') or
                       RULE.git_commit(os.environ.get('WL_KERNEL_SRC')),
                       'image': '-'}
     report = io.StringIO()
-    ok = RULE.report(cases, case, results, not_covered, unexpected, ident, report)
+    ok = RULE.report(cases, case, results, not_covered, unexpected, ident, report, partly)
     print(report.getvalue(), end='', file=out or sys.stdout)
     if not ok:
         raise ValueError('a case gave no verdict (NOT RUN) or an unexpected one: '

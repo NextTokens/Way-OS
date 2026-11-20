@@ -84,7 +84,7 @@ LINES
 legs=$(cut -d' ' -f1 "$SCRATCH/samples" | uniq)
 for leg in $legs; do
     sed -n "s/^$leg //p" "$SCRATCH/samples" | sed 's/$/\r/' > "$SCRATCH/$leg.log"
-    judged pass "a run that did its work" "$leg" "$SCRATCH/$leg.log" "^WAY-VERDICT way-redteam3/$leg PASS .* not_run=0 outer=host kernel=host image=-$"
+    judged pass "a run that did its work" "$leg" "$SCRATCH/$leg.log" "^WAY-VERDICT way-redteam3/$leg PASS .* not_run=0 not_covered=0 partly_not_applicable=0 partly_not_covered=0 outer=host kernel=host image=-$"
     # Every case is required: each line left out fails the leg.
     n=$(wc -l < "$SCRATCH/$leg.log")
     i=1
@@ -115,6 +115,12 @@ judged fail "an AF_ALG probe that saw no request" alg "$SCRATCH/alg-notrun.log" 
 judged fail "a NOTRUN of no named case" alg "$SCRATCH/alg-new.log" 'NOT RUN (unnamed) a new probe'
 { cat "$SCRATCH/alg.log"; echo 'WAY-RT3-HELD a new verdict the list does not know'; } > "$SCRATCH/alg-stale.log"
 judged fail "a verdict of no named case" alg "$SCRATCH/alg-stale.log" 'FAILED (unnamed) a new verdict'
+# Two verdict lines for one case named by a pattern: a contradiction (or a forged line).
+{ cat "$SCRATCH/alg.log"; echo 'WAY-RT3-OPEN AF_ALG module request was not refused for algif-wayrt3'; } > "$SCRATCH/alg-two.log"
+judged fail "two verdicts of one case" alg "$SCRATCH/alg-two.log" 'FAILED alg/module-request: 2 verdict lines'
+# A verdict line inside the guest's kernel-log dump is no verdict.
+{ echo 'WAY-KMSG-BEGIN'; cat "$SCRATCH/alg.log"; echo 'WAY-KMSG-END 0'; } > "$SCRATCH/alg-dump.log"
+judged fail "a verdict only inside the kernel-log dump" alg "$SCRATCH/alg-dump.log" 'NOT RUN alg/module-request: printed nothing'
 # A finding is a verdict; KNOWN is one.
 judged pass "a known finding" connector "$SCRATCH/connector.log" 'PASS cases=1 held=0 open=1 '
 sed 's/^WAY-RT3-HELD RT3-1 a one-byte file.*/WAY-RT3-OPEN RT3-1 a one-byte file with a pointer tree past its end: the reader was still walking 5 s later/' \

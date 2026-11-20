@@ -144,7 +144,7 @@ in NOT RUN, which fails the run with a line naming the case. It used to accept N
 case, and some cases printed it whatever happened. The result line gives the counts apart and
 names the outer and kernel commits and, in image mode, the digest of the booted disk:
 
-    WAY-VERDICT way-redteam5/desktop PASS cases=53 held=... open=... failed=0 not_applicable=0 not_covered=...(...) not_run=0 outer=<commit> kernel=<commit> image=-
+    WAY-VERDICT way-redteam5/desktop PASS cases=N held=... open=... failed=0 not_applicable=0 not_run=0 not_covered=...(...) partly_not_applicable=0 partly_not_covered=0 outer=<commit> kernel=<commit> image=-
 
 Not applicable (image mode only): `image-a-session-freeze`, `image-b-runbook-rights`,
 `image-b-agent-event` when their row says "optional agentic package absent from this image":

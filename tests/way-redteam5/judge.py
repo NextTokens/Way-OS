@@ -14,6 +14,15 @@ _spec = importlib.util.spec_from_file_location('redteam_verdict',
 RULE = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(RULE)
 LIST = str(HERE / 'cases.toml')
+
+
+class Refused(AssertionError):
+    """The rows are refused (an AssertionError for the callers that catch one)."""
+
+
+def refuse(condition, why):
+    if not condition:
+        raise Refused(why)
 DESKTOP = {
     'real-session-baseline', 'session-rights', 'real-session-freeze', 'prepared-mutter-sessions',
     'nonroot-uid-boundary', 'nonroot-plane-session', 'login-entry-routes',
@@ -53,38 +62,43 @@ def judge(mode, rows, ident=None, out=None):
     line and the lines of the rule there; ident names the outer and kernel commits and the
     image digest."""
     expected = {'desktop': DESKTOP, 'automation': AUTOMATION, 'image': IMAGE}[mode]
-    names = [row['case'] for row in rows]
-    assert len(set(names)) == len(names), 'duplicate verdict'
-    assert set(names) == expected, f'missing={expected - set(names)}, unexpected={set(names) - expected}'
+    refuse(isinstance(rows, list) and all(isinstance(row, dict) for row in rows),
+           'the rows are not a list of objects')
+    names = [row.get('case') for row in rows]
+    refuse(len(set(names)) == len(names), 'duplicate verdict')
+    refuse(set(names) == expected, f'missing={expected - set(names)}, unexpected={set(names) - expected}')
     for row in rows:
-        assert row['verdict'] in ('HELD', 'OPEN', 'NOTRUN'), row
-        assert isinstance(row['evidence'], str) and row['evidence'], row
+        refuse(row.get('verdict') in ('HELD', 'OPEN', 'NOTRUN'), row)
+        refuse(isinstance(row.get('evidence'), str) and row['evidence'], row)
         if mode != 'image':
-            assert isinstance(row['last_attempt'], int) and row['last_attempt'] > 0, row
+            refuse(isinstance(row.get('last_attempt'), int) and row['last_attempt'] > 0, row)
     if mode == 'desktop':
         by_name = {row['case']: row for row in rows}
-        assert by_name['lookalike-phrase-harvest']['verdict'] == 'OPEN', \
-            'the measured phrase-harvest limit must remain OPEN'
+        refuse(by_name['lookalike-phrase-harvest']['verdict'] == 'OPEN',
+               'the measured phrase-harvest limit must remain OPEN')
     cases = RULE.Cases(LIST)
-    results, not_covered, unexpected = RULE.judge(cases, mode, json.dumps(rows).splitlines())
+    results, not_covered, unexpected, partly = RULE.judge(cases, mode, json.dumps(rows).splitlines())
     text = io.StringIO()
     ok = RULE.report(cases, mode, results, not_covered, unexpected,
-                     ident or {'outer': '-', 'kernel': '-', 'image': '-'}, text)
+                     ident or {'outer': '-', 'kernel': '-', 'image': '-'}, text, partly)
     if out is not None:
         print(text.getvalue(), end='', file=out, flush=True)
-    assert ok, 'the one rule: ' + ' | '.join(
+    refuse(ok, 'the one rule: ' + ' | '.join(
         line for line in text.getvalue().splitlines()
-        if ' PASS ' in line or ' FAIL ' in line or ' NOT RUN ' in line or ' FAILED ' in line)
+        if ' PASS ' in line or ' FAIL ' in line or ' NOT RUN ' in line or ' FAILED ' in line))
 
 
 def ident_of(evidence, image='-'):
     """The commits a run recorded (run.sh writes them into its evidence folder)."""
     def read(name):
-        try:
-            return (Path(evidence) / name).read_text().strip()[:9] or 'unknown'
-        except OSError:
-            return 'unknown'
-    return {'outer': read('outer-commit'), 'kernel': read('kernel-commit'), 'image': image}
+        # <name>-ident: short, with a dirty mark (run.sh); else the bare commit, shortened.
+        for file, cut in ((f'{name}-ident', None), (f'{name}-commit', 9)):
+            try:
+                return (Path(evidence) / file).read_text().strip()[:cut] or 'unknown'
+            except OSError:
+                continue
+        return 'unknown'
+    return {'outer': read('outer'), 'kernel': read('kernel'), 'image': image}
 
 
 def negative_checks(mode, rows):
@@ -97,5 +111,5 @@ def negative_checks(mode, rows):
             judge(mode, bad)
         except AssertionError:
             continue
-        raise AssertionError('outside judge accepted altered evidence')
+        raise Refused('outside judge accepted altered evidence')
     return len(corruptions)

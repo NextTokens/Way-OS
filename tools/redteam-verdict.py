@@ -22,13 +22,21 @@ is out of the battery's claims: what it prints is counted apart and never as a v
 The list itself is refused (exit 2) when it is inconsistent: a case both not applicable and
 not covered, a not-covered case that is also required, a not-applicable entry for a profile
 on which its case is not required, an entry without a reason, or a case not applicable on
-every profile it is required on (that case is not covered, and must be listed so).
+every profile it is required on (that case is not covered, and must be listed so), a profile
+that requires no case, an empty match, or a pattern that is no regular expression; and so is
+a --only that names a group the profile has no case of, or nothing.
 
 Prints one result line per profile, then a line for each case that is not applicable, not
 covered or not run, and exits 0 only when every profile passed:
   WAY-VERDICT <battery>/<profile> PASS|FAIL cases=N held=N open=N failed=N
-      not_applicable=N[(case,...)] not_covered=N[(case,...)] not_run=N[(case,...)]
+      not_applicable=N[(case,...)] not_run=N[(case,...)] not_covered=N[(case,...)]
+      partly_not_applicable=N[(case,...)] partly_not_covered=N[(case,...)]
       outer=<commit> kernel=<commit> image=<digest or ->
+cases = held + open + failed + not_applicable + not_run; what is not covered is counted apart,
+and so are the listed parts of cases that kept a verdict on their other lines. A case of a
+single-verdict list (single_verdict = true) or one named by a pattern that prints more than
+one verdict line fails. Lines inside a kernel-log dump are no verdicts; a line with a
+battery's prefix that is neither a verdict nor a known quiet line fails the run.
 """
 import argparse
 import json
@@ -46,11 +54,56 @@ class ListError(Exception):
 
 
 # ---- line grammars: each turns a log into (case, kind, text) events ----------------------
+#
+# Lines are read up to the guest's dump of its kernel log and from after it on: what a kernel
+# message or a dump says is never a verdict (WAY-RT-KERNEL-BEGIN .. -END, WAY-RT2-KERNEL-BEGIN
+# .. -END, WAY-KMSG-BEGIN .. WAY-KMSG-END). A line with a battery's prefix that is neither a
+# verdict nor one of the battery's known lines without a verdict (notes, counts, the harness's
+# own lines) is malformed: it fails the run as the case "(malformed)".
+
+DUMPS = (('WAY-RT-KERNEL-BEGIN', 'WAY-RT-KERNEL-END'), ('WAY-RT2-KERNEL-BEGIN', 'WAY-RT2-KERNEL-END'),
+         ('WAY-KMSG-BEGIN', 'WAY-KMSG-END'))
+MALFORMED = '(malformed)'
+
+
+def visible(lines):
+    """The lines outside the kernel-log dumps."""
+    end = None
+    for line in lines:
+        if end:
+            if line.startswith(end):
+                end = None
+            continue
+        for begin, stop in DUMPS:
+            if line.startswith(begin):
+                end = stop
+                break
+        else:
+            yield line
+
+
+# The lines of each prefix that carry no verdict.
+QUIET = {
+    'WAY-REDTEAM': re.compile(r'WAY-REDTEAM (note|summary)( |$)'),
+    'WAY-RT': re.compile(r'WAY-RT( note \[| done | ok [^[]|-MODULE )'),
+    'WAY-RT2': re.compile(r'WAY-RT2( note | group | done | ok [^[])'),
+    'WAY-RT3': re.compile(r'WAY-RT3-(MEASURE|JUDGE) '),
+    'WAY-RT4': re.compile(r'WAY-RT4-(DATA|CONTROL|DONE) '),
+}
+
+
+def malformed(line, prefixes):
+    """A line of one of these prefixes that is no verdict and no known quiet line."""
+    for prefix in prefixes:
+        if re.match(re.escape(prefix) + r'[ -]', line) and not QUIET[prefix].match(line):
+            return True
+    return False
+
 
 def grammar_redteam(text, cases):
     """tests/way-redteam: the first battery (WAY-REDTEAM) and the rt battery (WAY-RT)."""
     alias = cases.alias
-    for line in text:
+    for line in visible(text):
         m = re.match(r'WAY-REDTEAM (HELD|ok|NOTRUN|FAILED) (\S+)(?: (.*))?$', line)
         if m:
             kind = {'HELD': HELD, 'ok': HELD, 'NOTRUN': NOTRUN, 'FAILED': FAILED}[m[1]]
@@ -62,6 +115,9 @@ def grammar_redteam(text, cases):
             continue
         if line.startswith('WAY-REDTEAM FAILED'):
             yield '(harness)', FAILED, line
+            continue
+        if malformed(line, ('WAY-REDTEAM',)):
+            yield MALFORMED, FAILED, line
             continue
         yield from rt_line(line)
 
@@ -89,11 +145,13 @@ def rt_line(line):
         yield '(harness)', FAILED, line
     elif line.startswith('WAY-RT-NOTRUN'):
         yield '(untagged)', NOTRUN, line
+    elif malformed(line, ('WAY-RT',)):
+        yield MALFORMED, FAILED, line
 
 
 def grammar_redteam2(text, cases):
     """tests/way-redteam2: WAY-RT2 lines, each tagged with its case."""
-    for line in text:
+    for line in visible(text):
         m = re.match(r'WAY-RT2 ok \[([^]]+)\] (.*)$', line)
         if m:
             yield m[1], HELD, m[2]
@@ -116,6 +174,8 @@ def grammar_redteam2(text, cases):
             yield '(untagged)', OPEN, line
         elif line.startswith('WAY-RT2-NOTRUN'):
             yield '(untagged)', NOTRUN, line
+        elif malformed(line, ('WAY-RT2',)):
+            yield MALFORMED, FAILED, line
 
 
 def grammar_redteam3(text, cases):
@@ -123,7 +183,7 @@ def grammar_redteam3(text, cases):
     rt battery print its lines too."""
     kinds = {'HELD': HELD, 'OPEN': OPEN, 'KNOWN': OPEN, 'FAILED': FAILED,
              'NOTRUN': NOTRUN, 'NOTHELD': NOTRUN}
-    for line in text:
+    for line in visible(text):
         m = re.match(r'WAY-RT3-(HELD|OPEN|KNOWN|FAILED|NOTRUN|NOTHELD) (.*)$', line)
         if m:
             kind, rest = kinds[m[1]], m[2]
@@ -134,26 +194,38 @@ def grammar_redteam3(text, cases):
             else:
                 yield f'(unnamed) {rest}', kind, rest
             continue
-        if line.startswith('WAY-RT3-FAILED') or line.startswith('WAY-RT3-NOTRUN'):
-            yield '(untagged)', FAILED if 'FAILED' in line[:15] else NOTRUN, line
+        if re.match(r'WAY-RT3-(FAILED|NOTRUN|NOTHELD)$', line):
+            yield '(untagged)', FAILED if 'FAILED' in line else NOTRUN, line
+            continue
+        if malformed(line, ('WAY-RT3',)):
+            yield MALFORMED, FAILED, line
             continue
         yield from rt_line(line)
 
 
 def grammar_redteam4(text, cases):
-    """tests/way-redteam4: WAY-RT4-<kind> <case> <evidence>."""
-    for line in text:
+    """tests/way-redteam4: WAY-RT4-<kind> <case> <evidence>. A failure line counts wherever it
+    stands in a line (fail closed)."""
+    for line in visible(text):
         m = re.fullmatch(r'WAY-RT4-(HELD|OPEN|NOTRUN) (\S+) (.+)', line)
         if m:
             yield m[2], {'HELD': HELD, 'OPEN': OPEN, 'NOTRUN': NOTRUN}[m[1]], m[3]
         elif 'WAY-RT4-FAILED' in line:
             yield '(harness)', FAILED, line
+        elif malformed(line, ('WAY-RT4',)):
+            yield MALFORMED, FAILED, line
 
 
 def grammar_rows(text, cases):
     """tests/way-redteam5: the verdict rows its guest wrote (verdicts.json), one per case."""
     rows = json.loads('\n'.join(text))
+    if not isinstance(rows, list):
+        yield MALFORMED, FAILED, f'the rows are no list: {type(rows).__name__}'
+        return
     for row in rows:
+        if not isinstance(row, dict):
+            yield MALFORMED, FAILED, f'a row that is no object: {row!r}'
+            continue
         verdict = row.get('verdict')
         kind = {'HELD': HELD, 'OPEN': OPEN, 'NOTRUN': NOTRUN, 'FAILED': FAILED}.get(verdict)
         if kind is None:
@@ -180,16 +252,23 @@ class Cases:
         self.profiles = data.get('profiles') or fail_list(path, 'no [profiles]')
         sets = data.get('sets', {})
         self.alias = data.get('alias', {})
-        self.patterns = [(p['case'], re.compile(p['line'])) for p in data.get('pattern', [])]
+        try:
+            self.patterns = [(p['case'], re.compile(p['line'])) for p in data.get('pattern', [])]
+        except (re.error, KeyError, TypeError) as error:
+            fail_list(path, f'a [[pattern]] is not a case and a regular expression: {error}')
         self.required = {}
         for profile, names in data.get('required', {}).items():
             if profile not in self.profiles:
                 fail_list(path, f'[required] names profile {profile!r}, which [profiles] does not')
             self.required[profile] = expand(path, names, sets)
         for profile in self.profiles:
-            self.required.setdefault(profile, [])
+            if not self.required.get(profile):
+                fail_list(path, f'profile {profile!r} requires no case: a run of it would pass '
+                                'on an empty log')
         self.na = data.get('not_applicable', [])
         self.nc = data.get('not_covered', [])
+        self.single = bool(data.get('single_verdict', False))
+        self.pattern_cases = {case for case, _ in self.patterns}
         self.check()
 
     def check(self):
@@ -201,6 +280,10 @@ class Cases:
                     fail_list(path, f'case {name!r} is required twice on profile {profile!r}')
                 seen.add(name)
         whole_na, whole_nc = {}, set()
+        for entry in self.nc + self.na:
+            if 'match' in entry and not str(entry['match']).strip():
+                fail_list(path, f'an entry of {entry.get("case")!r} has an empty match, which '
+                                'every text would meet')
         for entry in self.nc:
             case = entry.get('case') or fail_list(path, 'a not_covered entry names no case')
             if not str(entry.get('reason', '')).strip():
@@ -272,7 +355,11 @@ def fail_list(path, why):
 
 def required_for(cases, profile, only=None):
     required = cases.required[profile]
-    if only:
+    if only is not None:
+        unknown = [g for g in only if not any(c == g or c.split('/')[0] == g for c in required)]
+        if unknown or not only:
+            raise ListError(f'{cases.path}: --only names {", ".join(sorted(unknown)) or "nothing"}, '
+                            f'of which profile {profile!r} requires no case')
         required = [c for c in required if c in only or c.split('/')[0] in only]
     return required
 
@@ -289,8 +376,18 @@ def judge(cases, profile, lines, only=None):
     for case, kind, text in GRAMMARS[cases.grammar](lines, cases):
         events.setdefault(case, []).append((kind, text))
     results, not_covered, unexpected = {}, {}, []
+    parts = {'na': {}, 'nc': {}}
     for case in required:
-        results[case] = outcome(cases, profile, case, events.get(case, []), not_covered)
+        seen = events.get(case, [])
+        verdicts = [k for k, _ in seen if k in (HELD, OPEN, FAILED, NOTRUN)]
+        if (cases.single or case in cases.pattern_cases) and len(verdicts) > 1:
+            # One line each is what such a case prints; two are a contradiction or a forgery.
+            results[case] = (FAILED, f'{len(verdicts)} verdict lines for one case: '
+                                     + ' | '.join(f'{k} {t}' for k, t in seen))
+            continue
+        results[case] = outcome(cases, profile, case, seen, parts)
+    not_covered.update({c: r for c, r in parts['nc'].items() if c in results
+                        and results[c][0] == 'NC'})
     for case, seen in events.items():
         if case in results:
             continue
@@ -317,14 +414,22 @@ def judge(cases, profile, lines, only=None):
             continue
         unexpected.append((case, f'{kind} from a case the list does not name for profile '
                                  f'{profile!r}: {text}'))
-    return results, not_covered, unexpected
+    for case, status in list(results.items()):
+        if status[0] == 'NC':
+            not_covered[case] = status[1]
+    partly = {'na': {c: r for c, r in parts['na'].items() if results[c][0] in (HELD, OPEN)},
+              'nc': {c: r for c, r in parts['nc'].items() if results[c][0] in (HELD, OPEN)}}
+    return results, not_covered, unexpected, partly
 
 
-def outcome(cases, profile, case, seen, not_covered):
+def outcome(cases, profile, case, seen, parts):
+    """The one status of a required case. parts['na'] and parts['nc'] collect the cases some
+    of whose lines were a listed not-applicable or not-covered "not run": a case with a verdict
+    beside them keeps its verdict, and the parts are named apart on the result line."""
     failed = [t for k, t in seen if k == FAILED]
     if failed:
         return FAILED, failed[0]
-    notrun, na = [], []
+    notrun, na, nc = [], [], []
     for kind, text in seen:
         if kind != NOTRUN:
             continue
@@ -334,24 +439,28 @@ def outcome(cases, profile, case, seen, not_covered):
             continue
         entry = cases.nc_for(case, text)
         if entry:
-            not_covered.setdefault(f'{case} (part)', entry['reason'])
+            nc.append(entry['reason'])
             continue
         notrun.append(text)
     if notrun:
         return NOTRUN, notrun[0]
+    if na:
+        parts['na'][case] = na[0]
+    if nc:
+        parts['nc'][case] = nc[0]
     if any(k == OPEN for k, _ in seen):
         return OPEN, next(t for k, t in seen if k == OPEN)
     if any(k == HELD for k, _ in seen):
-        return HELD, f'partly not applicable: {na[0]}' if na else ''
+        return HELD, ''
     if na:
+        parts['na'].pop(case)
+        parts['nc'].pop(case, None)
         return 'NA', na[0]
-    part = f'{case} (part)'
-    if part in not_covered:
+    if nc:
         # Every line of the case was a "not run" the list puts out of the claims: in this run
         # the case is not covered, counted apart, never as a verdict.
-        reason = not_covered.pop(part)
-        not_covered[case] = reason
-        return 'NC', reason
+        parts['nc'].pop(case)
+        return 'NC', nc[0]
     return NOTRUN, 'printed nothing'
 
 
@@ -373,27 +482,50 @@ def names(items):
     return f'({",".join(items)})' if items else ''
 
 
-def report(cases, profile, results, not_covered, unexpected, ident, out, required=None):
-    count = {HELD: 0, OPEN: 0, FAILED: 0, NOTRUN: 0, 'NA': 0, 'NC': 0}
-    for status, _ in results.values():
-        count[status] += 1
-    na = [c for c, (s, _) in results.items() if s == 'NA']
-    notrun = [c for c, (s, _) in results.items() if s == NOTRUN]
-    failed = [c for c, (s, _) in results.items() if s == FAILED] + \
-        [c for c, why in unexpected]
-    ok = not notrun and not failed
+def tally(results, not_covered, unexpected, partly):
+    """The counts of one run. cases = held + open + failed + not_applicable + not_run; what is
+    not covered (whole cases, and the parts of cases with a verdict) is counted apart."""
+    by = {HELD: [], OPEN: [], FAILED: [], NOTRUN: [], 'NA': [], 'NC': []}
+    for case, (status, _) in results.items():
+        by[status].append(case)
+    failed = by[FAILED] + [c for c, _ in unexpected]
+    return {'cases': len(by[HELD]) + len(by[OPEN]) + len(failed) + len(by['NA']) + len(by[NOTRUN]),
+            'held': by[HELD], 'open': by[OPEN], 'failed': failed, 'na': by['NA'],
+            'not_run': by[NOTRUN], 'nc': sorted(not_covered),
+            'partly_na': sorted(partly['na']), 'partly_nc': sorted(partly['nc'])}
+
+
+def result_line(label, ok, t, ident):
+    return (f'WAY-VERDICT {label} {"PASS" if ok else "FAIL"} cases={t["cases"]} '
+            f'held={len(t["held"])} open={len(t["open"])} failed={len(t["failed"])} '
+            f'not_applicable={len(t["na"])}{names(t["na"])} '
+            f'not_run={len(t["not_run"])}{names(t["not_run"])} '
+            f'not_covered={len(t["nc"])}{names(t["nc"])} '
+            f'partly_not_applicable={len(t["partly_na"])}{names(t["partly_na"])} '
+            f'partly_not_covered={len(t["partly_nc"])}{names(t["partly_nc"])} '
+            f'outer={ident["outer"]} kernel={ident["kernel"]} image={ident["image"]}')
+
+
+def report(cases, profile, results, not_covered, unexpected, ident, out, partly=None, counts=None):
+    """Prints the result line of one run and a line for each case that is not a plain held
+    verdict; returns whether the run passed. counts: a dict the run's tally is put in."""
+    partly = partly or {'na': {}, 'nc': {}}
+    t = tally(results, not_covered, unexpected, partly)
+    ok = not t['not_run'] and not t['failed']
+    if counts is not None:
+        counts.update(t)
     label = f'{cases.battery}/{profile}'
-    required = len(cases.required[profile]) if required is None else required
-    print(f'WAY-VERDICT {label} {"PASS" if ok else "FAIL"} cases={required} '
-          f'held={count[HELD]} open={count[OPEN]} failed={len(failed)} '
-          f'not_applicable={len(na)}{names(na)} '
-          f'not_covered={len(not_covered)}{names(sorted(not_covered))} '
-          f'not_run={len(notrun)}{names(notrun)} '
-          f'outer={ident["outer"]} kernel={ident["kernel"]} image={ident["image"]}', file=out)
-    for case in na:
+    print(result_line(label, ok, t, ident), file=out)
+    for case in t['na']:
         print(f'WAY-VERDICT {label} NOT APPLICABLE {case}: {results[case][1]}', file=out)
-    for case in sorted(not_covered):
+    for case in t['partly_na']:
+        print(f'WAY-VERDICT {label} PARTLY NOT APPLICABLE {case} ({results[case][0]} on its '
+              f'other lines): {partly["na"][case]}', file=out)
+    for case in t['nc']:
         print(f'WAY-VERDICT {label} NOT COVERED {case}: {not_covered[case]}', file=out)
+    for case in t['partly_nc']:
+        print(f'WAY-VERDICT {label} PARTLY NOT COVERED {case} ({results[case][0]} on its '
+              f'other lines): {partly["nc"][case]}', file=out)
     for case, (status, detail) in results.items():
         if status == OPEN:
             print(f'WAY-VERDICT {label} OPEN {case}: {detail}', file=out)
@@ -401,7 +533,7 @@ def report(cases, profile, results, not_covered, unexpected, ident, out, require
             print(f'WAY-VERDICT {label} FAILED {case}: {detail}', file=out)
     for case, why in unexpected:
         print(f'WAY-VERDICT {label} FAILED {case}: {why}', file=out)
-    for case in notrun:
+    for case in t['not_run']:
         print(f'WAY-VERDICT {label} NOT RUN {case}: {results[case][1]}', file=out)
     return ok
 
@@ -446,17 +578,19 @@ def main(argv):
                                                                   'linux')),
                  'image': args.image}
         ok = True
-        totals = {'cases': 0, HELD: 0, OPEN: 0, FAILED: 0, 'NA': 0, 'NC': 0, NOTRUN: 0}
-        if args.all_profiles:
-            given = {p for p, _ in runs}
-            for profile in cases.profiles:
-                if profile not in given:
-                    ok = False
-                    n = len(cases.required[profile])
-                    totals['cases'] += n
-                    totals[NOTRUN] += n
-                    print(f'WAY-VERDICT {cases.battery}/{profile} FAIL cases={n} no log: '
-                          f'every case of the profile is NOT RUN')
+        total = {k: [] for k in ('held', 'open', 'failed', 'na', 'not_run', 'nc', 'partly_na',
+                                 'partly_nc')}
+        total['cases'] = 0
+        given = {p for p, _ in runs}
+        missing = [p for p in cases.profiles if p not in given] if args.all_profiles else []
+        for profile in missing:
+            ok = False
+            req = cases.required[profile]
+            total['cases'] += len(req)
+            total['not_run'] += [f'{profile}:{c}' for c in req]
+            print(f'WAY-VERDICT {cases.battery}/{profile} FAIL cases={len(req)} no log of a run '
+                  f'that passed its own judge: every case of the profile is NOT RUN')
+        only = set(args.only.split(',')) if args.only is not None else None
         for profile, log in runs:
             try:
                 with open(log, encoding='utf-8', errors='replace') as f:
@@ -464,28 +598,24 @@ def main(argv):
             except OSError as error:
                 print(f'redteam-verdict: {error}', file=sys.stderr)
                 return 2
-            only = set(args.only.split(',')) if args.only else None
-            results, nc, unexpected = judge(cases, profile, lines, only)
-            n = len(required_for(cases, profile, only))
-            ok &= report(cases, profile, results, nc, unexpected, ident, sys.stdout, n)
-            totals['cases'] += n
-            for status, _ in results.values():
-                if status != 'NC':
-                    totals[status] += 1
-            totals[FAILED] += len(unexpected)
-            totals['NC'] += len(nc)
+            results, nc, unexpected, partly = judge(cases, profile, lines, only)
+            counts = {}
+            ok &= report(cases, profile, results, nc, unexpected, ident, sys.stdout, partly,
+                         counts)
+            total['cases'] += counts['cases']
+            for key in total:
+                if key != 'cases':
+                    total[key] += [f'{profile}:{c}' for c in counts[key]]
         if args.total:
-            print(f'WAY-VERDICT {cases.battery} {"PASS" if ok else "FAIL"} '
-                  f'profiles={len(runs)} cases={totals["cases"]} held={totals[HELD]} '
-                  f'open={totals[OPEN]} failed={totals[FAILED]} '
-                  f'not_applicable={totals["NA"]} not_covered={totals["NC"]} '
-                  f'not_run={totals[NOTRUN]} outer={ident["outer"]} kernel={ident["kernel"]} '
-                  f'image={ident["image"]}')
+            line = result_line(cases.battery, ok, total, ident)
+            print(line.replace(f'WAY-VERDICT {cases.battery} ', f'WAY-VERDICT {cases.battery} ', 1)
+                  .replace(' cases=', f' profiles={len(runs)} cases=', 1))
         return 0 if ok else 1
     except ListError as error:
         print(f'redteam-verdict: the list is refused: {error}', file=sys.stderr)
         return 2
-    except (json.JSONDecodeError, KeyError, TypeError, tomllib.TOMLDecodeError) as error:
+    except (json.JSONDecodeError, KeyError, TypeError, AttributeError,
+            tomllib.TOMLDecodeError) as error:
         print(f'redteam-verdict: unreadable input: {error!r}', file=sys.stderr)
         return 2
 

@@ -54,6 +54,11 @@ jobs:
           python3 -B tests/way-redteam3/scan_kernel_logs_test.py
           python3 -B tests/way-redteam4/judge-test.py
           python3 -B tests/way-redteam5/test_judge.py
+      - name: the one rule of the red-team batteries, their lists and the third battery's legs
+        run: |
+          python3 -B tests/way-tools/redteam_verdict_test.py
+          for list in tests/way-redteam*/cases.toml; do python3 -B tools/redteam-verdict.py --cases "$list" --check; done
+          sh tests/way-redteam3/judge-test.sh
       - name: the service units' start-up order
         run: sh tests/way-ask/units-test.sh
       - name: release key retirement

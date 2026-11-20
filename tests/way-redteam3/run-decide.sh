@@ -31,5 +31,6 @@ WL_VM_SECONDS=180 WL_GUEST_MODULES=none \
 		cat "$TMPDIR/decide.log"; exit 1;
 	}
 cat "$TMPDIR/decide.log"
-sh "$WL/tests/way-redteam3/judge-decide.sh" "$TMPDIR/decide.log"
+# The rule first: judge-decide.sh prints the leg's PASS line, which comes last.
 sh "$WL/tests/way-redteam3/judge.sh" decide "$TMPDIR/decide.log"
+sh "$WL/tests/way-redteam3/judge-decide.sh" "$TMPDIR/decide.log"

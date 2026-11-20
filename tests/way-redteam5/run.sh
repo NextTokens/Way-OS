@@ -24,6 +24,12 @@ run=$(mktemp -d "$TMPDIR/$mode.XXXXXX")
 echo "way-redteam5 evidence: $run"
 git rev-parse HEAD > "$run/outer-commit"
 git -C "$WL_KERNEL_SRC" rev-parse HEAD > "$run/kernel-commit"
+# The commits of the result line: short, with a mark when the tree has changes not committed.
+for tree in outer:. kernel:"$WL_KERNEL_SRC"; do
+    printf '%s%s\n' "$(git -C "${tree#*:}" rev-parse --short=9 HEAD)" \
+        "$(test -z "$(git -C "${tree#*:}" status --porcelain --untracked-files=no)" || echo -dirty)" \
+        > "$run/${tree%%:*}-ident"
+done
 if [ "$mode" = image ]; then
     git rev-parse HEAD > "$run/source-commit"
     git status --porcelain -- tests/way-redteam5 > "$run/source-status"

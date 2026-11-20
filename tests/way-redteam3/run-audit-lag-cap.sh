@@ -25,8 +25,16 @@ cp "$WL/tests/way-redteam3/audit-lag-fixture.sh" "$payload/"
 read -r status < "$TMPDIR/instance.status"
 # lag-verdict.sh first (a fixture that did not hold exits 4, a regression 1), then the rule,
 # which names the case and gives the result line.
+# lag-verdict.sh (a fixture that did not hold exits 4, a regression 1) and the rule, which
+# names the case and gives the result line; lag-verdict's PASS line is printed only after both.
 verdict=0
 sh "$WL/tests/way-redteam3/lag-verdict.sh" audit-lag-cap "$TMPDIR/instance.log" "$status" \
-	'WAY-RT3-HELD live quoted lag capped at ' || verdict=$?
-sh "$WL/tests/way-redteam3/judge.sh" audit-lag-cap "$TMPDIR/instance.log" || [ "$verdict" -ne 0 ] || exit 1
+	'WAY-RT3-HELD live quoted lag capped at ' > "$TMPDIR/lag-verdict.out" || verdict=$?
+rule=0
+sh "$WL/tests/way-redteam3/judge.sh" audit-lag-cap "$TMPDIR/instance.log" || rule=$?
+if [ "$verdict" -eq 0 ] && [ "$rule" -ne 0 ]; then
+	echo "way-redteam3 audit-lag-cap: FAIL (the one rule of the batteries: the WAY-VERDICT lines above)"
+	exit 1
+fi
+cat "$TMPDIR/lag-verdict.out"
 exit "$verdict"

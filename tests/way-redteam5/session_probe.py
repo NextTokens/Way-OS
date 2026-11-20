@@ -51,7 +51,8 @@ for name, op, target in (
 
 fd = -1
 try:
-    fd = os.open('/dev/dri/card0', os.O_RDONLY | os.O_CLOEXEC)
+    # Read and write, as a display client holds it (the red-team display case).
+    fd = os.open('/dev/dri/card0', os.O_RDWR | os.O_CLOEXEC)
     report['drm_open'] = {'rc': 0}
     report['routes']['drm-capture'] = {'user': call('drm-fb', f'fd:{fd}', pass_fds=(fd,))}
 except OSError as error:

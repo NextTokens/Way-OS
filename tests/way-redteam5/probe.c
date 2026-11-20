@@ -66,7 +66,10 @@ static int framebuffer(int fd, int *reply, const char **stage)
  * Measures only: no verdict. Prints one JSON object. Pixel content is never printed: of
  * what a route maps, only how many of the first bytes are not zero and a hash of them. */
 #include <sys/mman.h>
+#include <sys/vfs.h>
+#include <dirent.h>
 #define DRM_SAMPLE (1u << 20)
+#define DEBUGFS_MAGIC_NUMBER 0x64626720
 
 static char drm_out[16384];
 static size_t drm_len;
@@ -126,16 +129,35 @@ static void drm_routes(const char *name, int fd, uint32_t handle, size_t len)
     }
 }
 
-static int drm_detail(const char *target, const struct way_principal *p)
+/* A master-gated call, made so that it changes nothing if it is allowed: errno, or 0. */
+static int drm_gated(int fd, unsigned long request, void *arg)
+{
+    errno = 0;
+    return ioctl(fd, request, arg) ? errno : 0;
+}
+
+static int drm_detail(const char *spec, const struct way_principal *p)
 {
     int fd;
+    char target[256];
+    __u32 hint = 0;
+    /* <descriptor>[#<framebuffer id>]: the id to ask about where the descriptor cannot
+     * list the CRTCs itself (a render node). */
+    snprintf(target, sizeof(target), "%s", spec);
+    char *hash = strchr(target, '#');
+    if (hash) { *hash = 0; hint = (__u32)strtoul(hash + 1, NULL, 10); }
     if (!strncmp(target, "fd:", 3)) {
         char *end;
         long given = strtol(target + 3, &end, 10);
         if (*end || given < 3 || given > 1024) return 2;
         fd = (int)given;
     } else fd = open(target, O_RDWR | O_CLOEXEC);
-    drm_put("{\"operation\":\"drm-detail\",\"uid\":%u,\"principal\":%llu,\"acts_for\":%u,"
+    if (!strncmp(target, "fd:", 3)) {
+        int mode = fcntl(fd, F_GETFL);
+        drm_put("{\"access\":\"%s\",", mode < 0 ? "none" : (mode & O_ACCMODE) == O_RDWR ? "rdwr" :
+                (mode & O_ACCMODE) == O_RDONLY ? "rdonly" : "wronly");
+    } else drm_put("{\"access\":\"rdwr\",");
+    drm_put("\"operation\":\"drm-detail\",\"uid\":%u,\"principal\":%llu,\"acts_for\":%u,"
             "\"flags\":%u,\"rights\":%llu,\"target\":\"%s\",\"open_errno\":%d,",
             getuid(), (unsigned long long)p->id, p->acts_for, p->flags,
             (unsigned long long)p->rights, target, fd < 0 ? errno : 0);
@@ -166,6 +188,60 @@ static int drm_detail(const char *target, const struct way_principal *p)
             if (!r && !shown) shown = crtc.fb_id;
         }
         drm_put("],\"shown_fb\":%u,", shown);
+        if (!shown) shown = hint;
+        drm_put("\"asked_fb\":%u,", shown);
+        /* Becoming master: refused, or (if not) given back at once. */
+        errno = 0;
+        int sm = ioctl(fd, DRM_IOCTL_SET_MASTER, 0);
+        int sm_errno = sm ? errno : 0;
+        if (!sm) ioctl(fd, DRM_IOCTL_DROP_MASTER, 0);
+        drm_put("\"set_master\":{\"rc\":%d,\"errno\":%d},", sm, sm_errno);
+        /* Every plane, the cursor's too, and the handles of the framebuffer each shows. */
+        struct drm_set_client_cap cap = { .capability = DRM_CLIENT_CAP_UNIVERSAL_PLANES, .value = 1 };
+        int capr = drm_gated(fd, DRM_IOCTL_SET_CLIENT_CAP, &cap);
+        struct drm_mode_get_plane_res pres = {0};
+        __u32 planes[32] = {0};
+        int pr = drm_gated(fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &pres);
+        if (!pr && pres.count_planes) {
+            struct drm_mode_get_plane_res again = { .plane_id_ptr = (__u64)(uintptr_t)planes,
+                                                   .count_planes = pres.count_planes < 32 ? pres.count_planes : 32 };
+            pr = drm_gated(fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &again);
+        }
+        drm_put("\"universal_planes_errno\":%d,\"planeresources_errno\":%d,\"planes\":[", capr, pr);
+        for (unsigned i = 0; !pr && i < pres.count_planes && i < 32; i++) {
+            struct drm_mode_get_plane pl = { .plane_id = planes[i] };
+            int r = drm_gated(fd, DRM_IOCTL_MODE_GETPLANE, &pl);
+            drm_put("%s{\"id\":%u,\"errno\":%d,\"crtc\":%u,\"fb\":%u", i ? "," : "", planes[i], r,
+                    r ? 0 : pl.crtc_id, r ? 0 : pl.fb_id);
+            if (!r && pl.fb_id) {
+                struct drm_mode_fb_cmd2 pf = { .fb_id = pl.fb_id };
+                int fr = drm_gated(fd, DRM_IOCTL_MODE_GETFB2, &pf);
+                drm_put(",\"getfb2_errno\":%d,\"w\":%u,\"h\":%u,\"handles\":[%u,%u,%u,%u]", fr,
+                        pf.width, pf.height, pf.handles[0], pf.handles[1], pf.handles[2], pf.handles[3]);
+                if (!fr && pf.handles[0]) {
+                    char name[32];
+                    snprintf(name, sizeof(name), "plane%u", planes[i]);
+                    drm_put(",\"routes\":{");
+                    size_t before = drm_len;
+                    drm_routes(name, fd, pf.handles[0], (size_t)pf.pitches[0] * pf.height);
+                    if (drm_len > before && drm_out[drm_len - 1] == ',') drm_len--;
+                    drm_put("}");
+                }
+            }
+            drm_put("}");
+        }
+        drm_put("],");
+        /* A mutation of the display and a lease, both made so that they change nothing if
+         * they are allowed: an atomic commit that only tests, a lease of no object. */
+        struct drm_set_client_cap acap = { .capability = DRM_CLIENT_CAP_ATOMIC, .value = 1 };
+        int acapr = drm_gated(fd, DRM_IOCTL_SET_CLIENT_CAP, &acap);
+        struct drm_mode_atomic atomic = { .flags = DRM_MODE_ATOMIC_TEST_ONLY };
+        int ar = drm_gated(fd, DRM_IOCTL_MODE_ATOMIC, &atomic);
+        struct drm_mode_create_lease lease = { .object_count = 0, .flags = O_CLOEXEC };
+        int lr = drm_gated(fd, DRM_IOCTL_MODE_CREATE_LEASE, &lease);
+        if (!lr) close((int)lease.fd);
+        drm_put("\"atomic\":{\"cap_errno\":%d,\"errno\":%d},\"create_lease\":{\"errno\":%d},",
+                acapr, ar, lr);
         if (shown) {
             struct drm_mode_fb_cmd2 fb2 = { .fb_id = shown };
             errno = 0;
@@ -199,6 +275,19 @@ static int drm_detail(const char *target, const struct way_principal *p)
         drm_put("\"gem_open\":{\"names_tried\":32,\"opened\":%d,\"last_errno\":%d},", opened, last_errno);
         if (strncmp(target, "fd:", 3)) close(fd);
     }
+    /* The display driver's debugfs: mounted or not, and whether this caller may look. */
+    struct statfs fs;
+    int mounted = !statfs("/sys/kernel/debug", &fs) && (unsigned long)fs.f_type == DEBUGFS_MAGIC_NUMBER;
+    DIR *dri = mounted ? opendir("/sys/kernel/debug/dri") : NULL;
+    int dri_errno = mounted && !dri ? errno : 0;
+    if (dri) closedir(dri);
+    int fbd = mounted ? open("/sys/kernel/debug/dri/0/framebuffer", O_RDONLY | O_CLOEXEC) : -1;
+    int fbd_errno = mounted && fbd < 0 ? errno : 0;
+    if (fbd >= 0) close(fbd);
+    drm_put("\"debugfs\":{\"mounted\":%s,\"dri_errno\":%d,\"dri_opened\":%s,"
+            "\"framebuffer_errno\":%d,\"framebuffer_opened\":%s},",
+            mounted ? "true" : "false", dri_errno, mounted && !dri_errno ? "true" : "false",
+            fbd_errno, mounted && !fbd_errno ? "true" : "false");
     /* The other interface a non-master may have: the fbdev emulation. */
     int fb0 = open("/dev/fb0", O_RDONLY | O_CLOEXEC);
     drm_put("\"fb0\":{\"open_errno\":%d", fb0 < 0 ? errno : 0);

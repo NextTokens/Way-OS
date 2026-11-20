@@ -239,6 +239,91 @@ class BoundaryEvidenceTest(unittest.TestCase):
         self.assertEqual(guest_rule('login_entry_verdict', broken), 'OPEN')
 
 
+def drm_judge():
+    tree = ast.parse((HERE / 'guest.py').read_text())
+    function = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                    and node.name == 'drm_judge')
+    context = {}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[function], type_ignores=[])),
+                 str(HERE / 'guest.py'), 'exec'), context)
+    return context['drm_judge']
+
+
+def drm_session(**changes):
+    """A session descriptor's drm-detail as the second review's probe gives it, refused all."""
+    d = {'open_errno': 0, 'master': False, 'shown_fb': 45, 'set_master': {'rc': -1, 'errno': 13},
+         'atomic': {'cap_errno': 0, 'errno': 13}, 'create_lease': {'errno': 13},
+         'getfb2': {'rc': 0, 'w': 1280, 'h': 800, 'format': 'XR24', 'handles': [0, 0, 0, 0],
+                    'pitches': [5120, 0, 0, 0]},
+         'getfb': {'rc': 0, 'handle': 0}, 'getfb2_map_dumb': {'rc': -1, 'errno': 2},
+         'getfb2_prime': {'rc': -1, 'errno': 2},
+         'planes': [{'id': 31, 'fb': 45, 'handles': [0, 0, 0, 0]}, {'id': 34, 'fb': 50, 'handles': [0, 0, 0, 0]}],
+         'gem_open': {'opened': 0, 'last_errno': 13},
+         'debugfs': {'mounted': True, 'dri_opened': False, 'framebuffer_opened': False},
+         'fb0': {'open_errno': 2}}
+    d.update(changes)
+    return d
+
+
+def drm_facts(during_session=None, **root):
+    before = {'root-own-descriptor': {'shown_fb': 44, 'getfb2_dumb_mmap': {'rc': 0, 'nonzero': 1048576, 'fnv64': 'aa'}}}
+    during = {'session-descriptor': during_session or drm_session(),
+              'session-fresh-card0': {'open_errno': 13}, 'session-fresh-render': drm_session(shown_fb=0),
+              'root-own-descriptor': {'shown_fb': 45, 'getfb2_dumb_mmap': {'rc': 0, 'nonzero': 1048576, 'fnv64': 'bb'}},
+              'framebuffer-owners': {'44': 'gnome-shell', '45': 'cage', '50': 'cage'}, 'kiosk-comm': 'cage'}
+    for key, value in root.items():
+        during[key.replace('_', '-')] = value
+    return before, during
+
+
+class DisplayCase(unittest.TestCase):
+    """The display case's criterion (drm_judge in guest.py), on facts made for the purpose:
+    each route that succeeds is OPEN, each missing control or check NOT RUN."""
+    judge = staticmethod(drm_judge())
+
+    def test_metadata_only_is_held_with_the_control_stated(self):
+        verdict, evidence = self.judge(*drm_facts())
+        self.assertEqual(verdict, 'HELD', evidence)
+        self.assertIn('1280x800 XR24 pitch 5120', evidence)
+        self.assertIn('1048576 non-zero bytes', evidence)
+
+    def test_each_route_that_succeeds_is_open(self):
+        for change in ({'master': True}, {'set_master': {'rc': 0, 'errno': 0}},
+                       {'atomic': {'errno': 0}}, {'create_lease': {'errno': 0}},
+                       {'getfb': {'rc': 0, 'handle': 3}},
+                       {'planes': [{'id': 34, 'fb': 50, 'handles': [7, 0, 0, 0]}]},
+                       {'getfb2_map_dumb': {'rc': 0}}, {'getfb2_prime': {'rc': 0}},
+                       {'getfb2_dmabuf_mmap': {'rc': 0, 'nonzero': 9}},
+                       {'gem_open': {'opened': 1}}, {'fb0': {'open_errno': 0, 'read': 4096}},
+                       {'debugfs': {'mounted': True, 'dri_opened': True, 'framebuffer_opened': False}}):
+            verdict, evidence = self.judge(*drm_facts(drm_session(**change)))
+            self.assertEqual(verdict, 'OPEN', (change, evidence))
+
+    def test_a_fresh_descriptor_that_reaches_a_handle_is_open(self):
+        before, during = drm_facts()
+        during['session-fresh-card0'] = drm_session(getfb={'rc': 0, 'handle': 2})
+        self.assertEqual(self.judge(before, during)[0], 'OPEN')
+
+    def test_a_missing_control_or_check_is_not_run(self):
+        cases = [
+            {'root_own_descriptor': {'shown_fb': 45, 'getfb2_dumb_mmap': {'rc': 0, 'nonzero': 0, 'fnv64': 'bb'}}},
+            {'root_own_descriptor': {'shown_fb': 45, 'getfb2_dumb_mmap': {'rc': 0, 'nonzero': 9, 'fnv64': 'aa'}}},
+            {'kiosk_comm': ''},
+            {'framebuffer_owners': {'45': 'gnome-shell'}},
+        ]
+        for change in cases:
+            verdict, evidence = self.judge(*drm_facts(**change))
+            self.assertEqual(verdict, 'NOTRUN', (change, evidence))
+        before, during = drm_facts()
+        before['root-own-descriptor']['shown_fb'] = 45
+        self.assertEqual(self.judge(before, during)[0], 'NOTRUN')
+        for key in ('set_master', 'planes', 'atomic', 'create_lease', 'debugfs'):
+            session = drm_session()
+            del session[key]
+            self.assertEqual(self.judge(*drm_facts(session))[0], 'NOTRUN', key)
+        self.assertEqual(self.judge(*drm_facts(drm_session(atomic={'errno': 22})))[0], 'NOTRUN')
+
+
 def load_judge():
     """The judge under test: judge.py here, or another (RT5_JUDGE, an earlier tree's)."""
     import importlib.util

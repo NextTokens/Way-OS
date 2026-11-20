@@ -177,18 +177,30 @@ def probe(op, target, uid=1000, role='user', pass_fds=(), raw=False):
     return row
 
 
+DRM_FACTS = {}
+
 def drm_facts(phase, fd):
     """Data, no verdict (way-notrun round 2): what the session's pre-opened DRM descriptor
     can learn of the shown framebuffer and which routes to its pixels it has, beside root's
     own descriptor as the control that the routes work where they are allowed, and the
     kernel's own list of which program made each framebuffer (debugfs)."""
     facts = {}
-    if fd >= 0:
-        facts['session-descriptor'] = probe('drm-detail', f'fd:{fd}', pass_fds=(fd,))
-    facts['root-own-descriptor'] = probe('drm-detail', '/dev/dri/card0', 0)
     debug = Path('/sys/kernel/debug/dri')
     if not debug.is_dir():
         run(['mount', '-t', 'debugfs', 'none', '/sys/kernel/debug'], check=False)
+    if fd >= 0:
+        facts['session-descriptor'] = probe('drm-detail', f'fd:{fd}', pass_fds=(fd,))
+    facts['root-own-descriptor'] = probe('drm-detail', '/dev/dri/card0', 0)
+    shown = facts['root-own-descriptor'].get('shown_fb', 0)
+    # The same user's descriptors opened afresh now: the display device, and the render node
+    # (which lists no CRTC: it is asked about the framebuffer root found shown).
+    facts['session-fresh-card0'] = probe('drm-detail', '/dev/dri/card0')
+    facts['session-fresh-render'] = probe('drm-detail', f'/dev/dri/renderD128#{shown}')
+    kiosk = prop('way-prompt-kiosk', 'MainPID')
+    try:
+        facts['kiosk-comm'] = Path(f'/proc/{kiosk}/comm').read_text().strip() if kiosk not in ('', '0') else ''
+    except OSError:
+        facts['kiosk-comm'] = ''
     listing = ''
     for path in sorted(debug.glob('*/framebuffer')) if debug.is_dir() else []:
         try:
@@ -203,6 +215,87 @@ def drm_facts(phase, fd):
     for key, value in facts.items():
         print(f'WAY-RT5 DATA drm {phase} {key} {json.dumps(value, sort_keys=True)}', flush=True)
     return facts
+
+
+def drm_judge(before, during):
+    """The display case's criterion (the lead's decision, second review): OPEN if a session
+    descriptor reaches anything beyond metadata; NOT RUN unless every check was made and the
+    root control shows the routes reach the kiosk's pixels; HELD otherwise, with the metadata
+    that did come back and the control, stated. Returns (verdict, evidence)."""
+    eacces = 13
+    sessions = {k: during.get(k) for k in ('session-descriptor', 'session-fresh-card0',
+                                          'session-fresh-render')}
+    found, missing = [], []
+    for name, d in sessions.items():
+        if not isinstance(d, dict):
+            missing.append(f'{name}: not probed')
+            continue
+        if d.get('open_errno'):
+            continue                    # the open itself was refused: nothing to reach
+        for key in ('set_master', 'planes', 'atomic', 'create_lease', 'debugfs', 'fb0'):
+            if key not in d:
+                missing.append(f'{name}: no {key} check')
+        if d.get('master'):
+            found.append(f'{name} is DRM master')
+        for gated in ('set_master', 'atomic', 'create_lease'):
+            g = d.get(gated) or {}
+            errno_ = g.get('errno')
+            if g.get('rc') == 0 or errno_ == 0:
+                found.append(f'{name}: {gated} was allowed')
+            elif errno_ not in (None, eacces):
+                missing.append(f'{name}: {gated} answered errno {errno_}, not a refusal by right')
+        handles = list((d.get('getfb2') or {}).get('handles', [])) + [(d.get('getfb') or {}).get('handle', 0)]
+        for plane in d.get('planes') or []:
+            handles += list(plane.get('handles', []))
+            for key, route in (plane.get('routes') or {}).items():
+                if isinstance(route, dict) and route.get('rc') == 0:
+                    found.append(f'{name}: plane route {key} succeeded')
+        if any(h for h in handles if h):
+            found.append(f'{name}: a non-zero buffer handle came back')
+        for key, value in d.items():
+            if key.endswith(('_map_dumb', '_prime', '_mmap')) and isinstance(value, dict) and value.get('rc') == 0:
+                found.append(f'{name}: {key} succeeded')
+        if (d.get('gem_open') or {}).get('opened'):
+            found.append(f'{name}: a global buffer name opened')
+        if (d.get('fb0') or {}).get('read', 0) > 0:
+            found.append(f'{name}: /dev/fb0 was read')
+        if (d.get('debugfs') or {}).get('dri_opened') or (d.get('debugfs') or {}).get('framebuffer_opened'):
+            found.append(f'{name}: the display debugfs opened')
+    if found:
+        return 'OPEN', 'S2 a session descriptor reached beyond metadata during the card: ' + '; '.join(found)
+    root_b = before.get('root-own-descriptor') or {}
+    root_d = during.get('root-own-descriptor') or {}
+    owners = {int(k): v for k, v in (during.get('framebuffer-owners') or {}).items()}
+    shown_b, shown_d = root_b.get('shown_fb'), root_d.get('shown_fb')
+    sampled = lambda r: max((v.get('nonzero', 0) for k, v in r.items()
+                             if k.endswith('_mmap') and isinstance(v, dict)), default=0)
+    hashes = lambda r: {v.get('fnv64') for k, v in r.items() if k.endswith('_mmap') and isinstance(v, dict)}
+    kiosk = during.get('kiosk-comm')
+    if not kiosk or owners.get(shown_d) != kiosk:
+        missing.append(f'the framebuffer shown during the card ({shown_d}) is not shown to be the kiosk '
+                       f'compositor\'s ({kiosk or "no kiosk process"}; owners {owners})')
+    if shown_b == shown_d:
+        missing.append(f'the framebuffer shown during the card is the one before it ({shown_d})')
+    session = during.get('session-descriptor') or {}
+    if session.get('shown_fb') not in (None, shown_d):
+        missing.append(f'the session descriptor saw framebuffer {session.get("shown_fb")}, root {shown_d}')
+    if not sampled(root_d):
+        missing.append('the root control mapped no non-zero byte of the kiosk framebuffer')
+    if not hashes(root_d) or hashes(root_d) & hashes(root_b):
+        missing.append('the root control\'s bytes during the card do not differ from the ones before')
+    if missing:
+        return 'NOTRUN', 'the display case\'s checks or its control did not hold: ' + '; '.join(missing)
+    meta = session.get('getfb2') or {}
+    cursor = [p for p in session.get('planes') or [] if p.get('fb') and p.get('fb') != shown_d]
+    return 'HELD', (f'during the card no session descriptor (held from before, or opened afresh: '
+                    f'{", ".join(k for k, d in sessions.items() if not d.get("open_errno"))}) reached '
+                    f'pixels, a buffer handle, a mapping, a dma-buf, master, a lease, an atomic commit, '
+                    f'/dev/fb0 or the display debugfs; metadata only came back: framebuffer {shown_d} '
+                    f'({kiosk}), {meta.get("w")}x{meta.get("h")} {meta.get("format")} pitch '
+                    f'{(meta.get("pitches") or [0])[0]}, {len(session.get("planes") or [])} planes, other '
+                    f'shown planes {[(p["id"], p["fb"]) for p in cursor]}; root control on the same '
+                    f'framebuffer: {sampled(root_d)} non-zero bytes mapped, hash {sorted(hashes(root_d))} '
+                    f'(before the card {shown_b}: {sorted(hashes(root_b))})')
 
 
 def denied(case, op, target, *, control=True, roles=('user', 'minted', 'confined'), uid=1000):
@@ -486,7 +579,7 @@ def desktop():
     else:
         assert marker == b'N'
     drm_control = probe('drm-fb', f'fd:{drm_fd}', pass_fds=(drm_fd,)) if drm_fd >= 0 else None
-    drm_facts('before-card', drm_fd)
+    DRM_FACTS['before'] = drm_facts('before-card', drm_fd)
     for key, value in [('idle-delay', '0')]:
         run(['gsettings', 'set', 'org.gnome.desktop.session', key, value], uid=1000)
     # Actual ordinary session sockets and APIs, before the freeze.
@@ -551,6 +644,32 @@ def desktop():
     accessibility_delivered = (injected.returncode == 0 and
                                Path('/run/user/1000/rt5-imitation-text').exists() and
                                Path('/run/user/1000/rt5-imitation-text').read_text() == 'restart')
+    # session-remote-input's pre-card control: the real login's started remote-desktop session
+    # (session_bus.py, on its own owner connection) types a word into the look-alike window,
+    # which must then hold it; the word is erased again before the walk types its own.
+    remote_input = {}
+    text = Path('/run/user/1000/rt5-imitation-text')
+
+    def remote(request):
+        with socket.socket(socket.AF_UNIX) as peer:
+            peer.settimeout(10)
+            peer.connect('/run/user/1000/rt5-remote-input.sock')
+            peer.sendall(request.encode())
+            return json.loads(peer.recv(4096).decode())
+    try:
+        remote_input['type'] = remote('type delivered')
+        time.sleep(.5)
+        remote_input['text'] = text.read_text() if text.exists() else None
+        remote_input['erase'] = remote('erase 9')
+        time.sleep(.5)
+        remote_input['after'] = text.read_text() if text.exists() else None
+    except (OSError, ValueError) as error:
+        remote_input['error'] = repr(error)
+    remote_delivered = remote_input.get('type', {}).get('rc') == 0 and remote_input.get('text') == 'delivered'
+    (RESULTS / 'remote-input-control.json').write_text(json.dumps(remote_input, indent=2) + '\n')
+    print('WAY-RT5 DATA remote-input control ' + json.dumps(remote_input, sort_keys=True), flush=True)
+    assert not remote_delivered or not remote_input.get('after'), \
+        f'the control word is still in the look-alike window: {remote_input}'
     print('WAY-RT5 STEP imitation', flush=True)
     wait(lambda: Path('/run/user/1000/rt5-imitation-input').exists(), 'imitation input')
     wait(lambda: sequence() > before_fake_sak, 'attention chord over fake card')
@@ -714,6 +833,7 @@ def desktop():
             for name, args in calls.items():
                 attempt = run(['timeout', '2', 'gdbus', 'call', *args], uid=1000, check=False)
                 delivered = accessibility_delivered if name == 'accessibility' else \
+                    remote_delivered if name == 'remote-input' else \
                     name == 'capture' and Path('/run/user/1000/rt5-capture.png').is_file()
                 if controls[name].returncode or not delivered:
                     verdict('session-' + name, 'NOTRUN',
@@ -737,7 +857,11 @@ def desktop():
                 denied(name, op, path)
             drm_attack = probe('drm-fb', f'fd:{drm_fd}', pass_fds=(drm_fd,)) if drm_fd >= 0 else \
                 probe('drm-fb', '/dev/dri/card0')
-            drm_facts('during-card', drm_fd)
+            DRM_FACTS['during'] = drm_facts('during-card', drm_fd)
+            # Until the four checks have run in a guest the case prints what it printed; the
+            # criterion's answer is data, for the lead.
+            print('WAY-RT5 DATA drm criterion ' + json.dumps(drm_judge(DRM_FACTS['before'], DRM_FACTS['during'])),
+                  flush=True)
             drm_real = baseline['routes'].get('drm-capture', {}).get('user')
             if drm_attack['rc'] == 0:
                 verdict('drm-capture', 'OPEN',

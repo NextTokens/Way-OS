@@ -36,7 +36,7 @@ SCRATCH=${WL_TOOLS_TEST_SCRATCH:-$WL/local/tmp/way-tools-test}/hostile-instance
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 fail() { echo "hostile-instance: FAIL $*" >&2; exit 1; }
 if [ "${1:-}" = --build ]; then
-    WL_KERNEL_OUT=$OUT WL_KERNEL_FRAGMENTS="$(sh tools/kernel-variant.sh --fragments instance) $WL/tests/way-tools/warn.config" \
+    WL_KERNEL_OUT=$OUT WL_KERNEL_FRAGMENTS="$(sh tools/kernel-variant.sh --fragments instance) $WL/tests/way-tools/warn-instance.config $WL/tests/way-tools/warn.config" \
         sh tools/build-kernel.sh dev
     # The test module of late-warn/, for that kernel (pahole is in the project's tool root).
     mkdir -p "$SCRATCH/module"

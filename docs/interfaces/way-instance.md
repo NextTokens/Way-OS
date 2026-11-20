@@ -291,7 +291,7 @@ any second) against the limiter's 400.
 
 ```
 local/downloads/instance-<serial>/<image>     pinned, read-only, never booted
-  └─ local/build/instance/base.qcow2          prepare.sh: first boot done (21 MiB)
+  └─ local/build/instance/base.qcow2          prepare.sh: first boot done (21 MiB; Debian's 24 MiB)
        ├─ run-<id>/disk.qcow2                 one run; deleted afterwards
        └─ desktop.qcow2                       a kept layer (WL_INSTANCE_COMMIT=desktop)
             └─ run-<id>/disk.qcow2

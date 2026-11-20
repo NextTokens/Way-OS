@@ -24,13 +24,13 @@ sh tools/instance/console.sh            # look around by hand on the serial cons
 
 | File | What it does |
 |---|---|
-| `base.sh` | The base selector (`WL_INSTANCE_DIST`): sourced by every script below; see "Bases" |
+| `base.sh` | The base selector (`WL_INSTANCE_DIST`): sourced by `fetch-image.sh`, `prepare.sh`, `mk-seed.sh`, `boot.sh`, `console.sh` and `run-instance.sh`; see "Bases" |
 | `image.env` | The default base's pinned image: release, build serial, SHA-256, signing key, root partition id |
 | `debian/` | The Debian base: `image.env` (pin, root partition, account, archives), `seed/`, the two-archive step `apt-snapshot.sh` and its `keyring.py` |
-| `fetch-image.sh` | Downloads the image and checks the signature on the published hash list, the image against the list and against the pin, and the root partition id |
+| `fetch-image.sh` | Downloads the image and checks, on the default base, the signature on the published hash list; on both, the download against the list and the pins, before it is moved into place, and the root partition id |
 | `mk-seed.sh` | Builds the cloud-init seed disk (FAT, label `CIDATA`) from `seed/` and `guest/` with `mkfs.vfat` and `mcopy` |
 | `mk-modules.sh` | Packs the built kernel's modules into an ext4 image |
-| `prepare.sh` | Boots the image once with the seed and keeps the result as `local/build/instance/base.qcow2` |
+| `prepare.sh` | Checks the image against its pins, boots it once with the seed and keeps the result as the base's `base.qcow2` |
 | `run-instance.sh` | **The judge.** Boots a throwaway copy of a prepared disk with a payload, enforces the time limit, prints `PASS` or `FAIL` |
 | `console.sh` | Boots a throwaway copy with the serial console on the terminal |
 | `boot.sh` | The one place that starts QEMU; used by the three above |
@@ -210,9 +210,20 @@ given the scope word `base:<name>`. An allow-list entry that holds for one base 
 words with `&` (`payload:desktop&base:ubuntu`: that payload, on that base). Host cases:
 `tests/way-tools/run.sh`, section 3.
 
+What a base's environment file says is its alone: `base.sh` clears every value such a file
+may set before it reads the file, so a value it does not set is empty, never one from the
+caller's environment (host case: a hostile environment changes neither base's pin, folders,
+account, masked units nor package sources).
+
+**Only the gate payload runs on both bases today.** The image pipeline (`image/build.sh` and
+what it calls) and every other suite read the default base's disks and files and give their
+payloads no `bases` file, so under `WL_INSTANCE_DIST=debian` they are refused, never run on
+the wrong base: they are default-base-only until a unit moves them.
+
 Every payload disk carries `.way-base` (`WL_INSTANCE_DIST`, `WL_INSTANCE_USER`), so a payload
 written for both bases reads the account name there. On the Debian base it also carries
-`.way-archive`, `.way-apt-snapshot.sh` and `.way-apt-keyring.py`: a payload that installs
+`.way-archive` (the environment file's named package-source values, each quoted whole),
+`.way-apt-snapshot.sh` and `.way-apt-keyring.py`: a payload that installs
 packages runs `sh /way/payload/.way-apt-snapshot.sh` first (with `WL_INSTANCE_NET=1`).
 
 ### The Debian base
@@ -223,8 +234,9 @@ image (package list and the image's SHA-512), and **no signature**: there is no
 `SHA512SUMS.sign`, `.gpg` or `.asc` (checked on 2026-11-19: all three are 404). So the pinned
 SHA-512 and SHA-256 in `debian/image.env` fix the bytes, and who supplied them rests on the
 TLS certificate of `cloud.debian.org` at the moment of the first fetch, and on nothing else.
-`fetch-image.sh` checks the image against `SHA512SUMS` and both pins and finds the root
-partition by type; it says that no signature exists. The hash-only pin is for internal use.
+`fetch-image.sh` checks the download against `SHA512SUMS` and both pins before it moves it into
+place, and finds the root partition by type; it says that no signature exists. `prepare.sh`
+checks both pins again before it makes a disk on the image. The hash-only pin is for internal use.
 A route with a signature is a proposal for a later unit, not built: make the builder disk from
 Debian's signed installation media (the `SHA512SUMS` of `cdimage.debian.org`, signed with
 Debian's CD signing key, which can be checked against Debian's published key list and the
@@ -245,8 +257,8 @@ each (`WAY-ARCHIVE index ...`, and `archive-indexes.txt` in the results). A miss
 `Check-Valid-Until: no` is needed for a snapshot; the freshness it gave up is the project's to
 watch. The fingerprints were read from the image's `debian-archive-keyring` 2025.1 and are not
 yet authenticated independently of it. **The seam for the full pin**: `WL_ARCHIVE_INDEX_PINS`
-(`<file>=<sha256>` words, empty today); when set, every accepted index must be pinned and every
-pinned one accepted. Accepted on 2026-11-19 for snapshot `20261118T000000Z`:
+(`<file>=<sha256>` words, empty today); when set, each word must have that form, no index may be
+pinned twice, and the accepted indexes must be exactly the pinned pairs, compared as text. Accepted on 2026-11-19 for snapshot `20261118T000000Z`:
 
 | Index | SHA-256 | Date |
 |---|---|---|
@@ -484,8 +496,10 @@ What the distribution still says on our kernel, none of it a failure:
 
 ## Limits
 
-- x86-64 with KVM, one pinned image per base. A new image means a new pin (hash and root partition
-  id; `fetch-image.sh` prints both when a pin is empty) and a new `prepare.sh`.
+- x86-64 with KVM, one pinned image per base. A new image means a new pin (hashes and root
+  partition id; `fetch-image.sh` prints the hashes when no hash is pinned and the partition id
+  when none is, and `prepare.sh` refuses an image without a pinned hash) and a new
+  `prepare.sh`.
 - No initramfs: a root on LVM or an encrypted disk cannot be found. The image's own kernel
   never runs; its packages still rebuild their initramfs when asked, which only costs time.
 - Every run starts from the same disk, so machine id and host keys are the same in all runs.

@@ -17,14 +17,18 @@ import sys
 
 
 def dearmour(data):
+    """The packets of a keyring, binary or ASCII-armoured; each armoured block is decoded by
+    itself (their base64 cannot be joined: a block's padding would end the whole)."""
     if not data.lstrip().startswith(b'-----BEGIN PGP'):
         return data
-    out, body, started = [], False, False
+    blocks, out, body, started = [], [], False, False
     for line in data.decode('ascii', 'replace').splitlines():
         if line.startswith('-----BEGIN PGP'):
-            started, body = True, False
+            started, body, out = True, False, []
             continue
         if line.startswith('-----END PGP'):
+            if started:
+                blocks.append(base64.b64decode(''.join(out)))
             started = False
             continue
         if not started:
@@ -34,7 +38,7 @@ def dearmour(data):
             continue
         if not line.startswith('='):
             out.append(line.strip())
-    return base64.b64decode(''.join(out))
+    return b''.join(blocks)
 
 
 def packets(data):
@@ -45,6 +49,8 @@ def packets(data):
         if not b & 0x80:
             raise ValueError(f'not an OpenPGP packet at offset {i}')
         if b & 0x40:
+            if i + 1 >= len(data):
+                raise ValueError(f'a truncated packet at offset {i}')
             tag, o = b & 0x3f, data[i + 1]
             if o < 192:
                 n, i = o, i + 2
@@ -60,11 +66,15 @@ def packets(data):
                 raise ValueError('an indeterminate length in a keyring')
             size = (1, 2, 4)[kind]
             n, i = int.from_bytes(data[i + 1:i + 1 + size], 'big'), i + 1 + size
+        if i + n > len(data):
+            raise ValueError(f'a truncated packet at offset {start}')
         yield tag, data[start:i + n], data[i:i + n]
         i += n
 
 
 def fingerprint(body):
+    if not body:
+        raise ValueError('a key packet with no body')
     if body[0] == 4:
         return hashlib.sha1(b'\x99' + len(body).to_bytes(2, 'big') + body).hexdigest().upper()
     if body[0] == 6:

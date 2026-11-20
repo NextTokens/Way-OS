@@ -12,14 +12,42 @@
 # it (and writes them to archive-indexes.txt in the results), then
 # "WAY-ARCHIVE snapshot=<id>"; "WAY-ARCHIVE FAILED ..." (exit 1) when an archive could not be
 # used. The seam for the full pin: when WL_ARCHIVE_INDEX_PINS is set ("<file>=<sha256>" words),
-# every accepted index must be one of them, and every one of them accepted.
+# the accepted indexes must be exactly those pairs (check_pins).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
+failed() { echo "WAY-ARCHIVE FAILED $*"; exit 1; }
+# check_pins <accepted> <scratch folder>: every word of WL_ARCHIVE_INDEX_PINS is
+# <index file>=<64 lowercase hex digits>, no index is pinned twice, and the accepted indexes
+# ("<file> <sha256> ..." lines) are exactly the pinned pairs, compared as text, not as patterns.
+check_pins() {
+    : > "$2/way-pins.txt"
+    for pin in $WL_ARCHIVE_INDEX_PINS; do
+        file=${pin%%=*} sum=${pin#*=}
+        case "$file" in
+        ""|*[!A-Za-z0-9._-]*) failed "the index pin $pin does not name an index file" ;;
+        esac
+        case "$sum" in
+        *[!0-9a-f]*|"") failed "the index pin $pin is not <file>=<sha256>" ;;
+        esac
+        [ ${#sum} -eq 64 ] || failed "the index pin $pin is not <file>=<sha256>"
+        printf '%s %s\n' "$file" "$sum" >> "$2/way-pins.txt"
+    done
+    [ -z "$(cut -d' ' -f1 "$2/way-pins.txt" | sort | uniq -d)" ] || failed "an index is pinned more than once"
+    sort "$2/way-pins.txt" > "$2/way-pins.sorted"
+    cut -d' ' -f1,2 "$1" | sort > "$2/way-accepted.sorted"
+    cmp -s "$2/way-pins.sorted" "$2/way-accepted.sorted" ||
+        failed "the accepted indexes are not exactly the pinned ones: $(diff "$2/way-pins.sorted" "$2/way-accepted.sorted" | grep '^[<>]' | tr '\n' ' ')"
+}
+# On the host, for its cases (tests/way-tools/run.sh), the comparison alone; it changes nothing.
+if [ "${1:-}" = --check-pins ]; then
+    check_pins "$2" "$3"
+    echo "WAY-ARCHIVE pins match"
+    exit 0
+fi
 [ "$(id -u)" = 0 ] && grep -q 'way.payload' /proc/cmdline || {
     echo 'WAY-ARCHIVE FAILED refusing to change package sources outside an instance'; exit 2;
 }
 . "$here/.way-archive"
-failed() { echo "WAY-ARCHIVE FAILED $*"; exit 1; }
 case "$WL_ARCHIVE_SNAPSHOT" in
 [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z) ;;
 *) failed 'no valid snapshot identifier' ;;
@@ -76,7 +104,6 @@ for index in /var/lib/apt/lists/*_InRelease; do
     [ -f "$index" ] || continue
     name=$(basename "$index")
     sum=$(sha256sum "$index" | cut -d' ' -f1)
-    date=$(sed -n 's/^Date: //p' "$index" | head -n 1 | tr ' ' '_')
     case "$name" in
     *_debian-security_*) keyring=/etc/apt/keyrings/way-security.pgp key=$WL_ARCHIVE_SECURITY_KEY ;;
     *) keyring=/etc/apt/keyrings/way-archive.pgp key=$WL_ARCHIVE_KEY ;;
@@ -88,16 +115,13 @@ for index in /var/lib/apt/lists/*_InRelease; do
         failed "$name does not verify against its archive's key alone"
     }
     printf '%s\n' "$signer" | grep -qx "$key" || failed "$name is signed by $signer, not $key"
+    # The Date field of the text the signature covers (sqv's output), not of the file as fetched.
+    date=$(sed -n 's/^Date: //p' /run/way-index.txt | head -n 1 | tr ' ' '_')
     echo "WAY-ARCHIVE index $name sha256=$sum date=$date signer=$key"
     printf '%s %s %s %s\n' "$name" "$sum" "$date" "$key" >> "$out/archive-indexes.txt"
     count=$((count + 1))
 done
 want=$(echo $WL_ARCHIVE_SUITES $WL_ARCHIVE_SECURITY_SUITES | wc -w)
 [ "$count" -eq "$want" ] || failed "$count signed indexes for $want suites"
-if [ -n "${WL_ARCHIVE_INDEX_PINS:-}" ]; then
-    for pin in $WL_ARCHIVE_INDEX_PINS; do
-        grep -qx "${pin%%=*} ${pin#*=} .*" "$out/archive-indexes.txt" || failed "the index ${pin%%=*} is not the pinned one"
-    done
-    [ "$(echo $WL_ARCHIVE_INDEX_PINS | wc -w)" -eq "$count" ] || failed "an index was accepted that is not pinned"
-fi
+[ -z "${WL_ARCHIVE_INDEX_PINS:-}" ] || check_pins "$out/archive-indexes.txt" /run
 echo "WAY-ARCHIVE snapshot=$WL_ARCHIVE_SNAPSHOT"

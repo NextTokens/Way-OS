@@ -137,12 +137,20 @@ def entries(allow):
 
 def fits(word, value):
     """Does the scope word fit the boot's word (tools/judge-log.sh, applies). A word of parts
-    joined by & fits when one part does: the others name what the boot is besides that word."""
+    joined by & fits when one part does: the others name what the boot is besides that word.
+    A word with an empty part fits nothing, as the judge applies it to no boot."""
     if '&' in word:
-        return any(fits(part, value) for part in word.split('&'))
+        parts = word.split('&')
+        return all(parts) and any(fits(part, value) for part in parts)
     if word.endswith('*'):
         return value.startswith(word[:-1])
     return word == value
+
+
+def names(word, prefix):
+    """Does the scope word name a boot by this kind of word (vm:, suite:, payload:), in any of
+    its parts: base:ubuntu&suite:way-w1 is an entry for suite:way-w1 as much as the reverse."""
+    return any(part.startswith(prefix) for part in word.split('&'))
 
 
 def names_another(path):
@@ -392,7 +400,7 @@ def main():
                       f"the harness's {' '.join(theirs)}")
                 for entry, words in listed:
                     for i, prefix in ((0, 'suite:'), (1, 'payload:')):
-                        mine = [w for w in words if w.startswith(prefix)]
+                        mine = [w for w in words if names(w, prefix)]
                         if any(fits(w, own[i]) for w in mine) and not any(fits(w, theirs[i]) for w in mine):
                             gaps.append(f'entry {entry} ({" ".join(words)}) does not apply to {theirs[i]}, the '
                                         f'{prefix[:-1]} word {rel} gives the {suite} payload it is meant for')
@@ -401,7 +409,7 @@ def main():
                     small += 1
                     print(f"boot-names: {rel} runs {suite} {mode}: its own boot {own}, the harness's {theirs}")
                     for entry, words in listed:
-                        mine = [w for w in words if w.startswith('vm:')]
+                        mine = [w for w in words if names(w, 'vm:')]
                         if any(fits(w, 'vm:' + own) for w in mine) and not any(fits(w, 'vm:' + theirs) for w in mine):
                             gaps.append(f'entry {entry} ({" ".join(words)}) does not apply to vm:{theirs}, the name '
                                         f'{rel} gives the {suite} {mode} test it is meant for')
@@ -415,10 +423,10 @@ def main():
                 if row[0] == 'own-test' and not re.search(r'(\bcp\b|copy2?\()[^\n]*payload[^\n/]*(/"?|\s*/\s*")test\.sh', text):
                     problems.append(f'{rel}: the table says it puts its own test.sh in the payload, and no such copy is there')
                 for entry, words in listed:
-                    if row[0] == 'instance-rename' and any(w.startswith('suite:') and fits(w, 'suite:' + row[2]) for w in words):
+                    if row[0] == 'instance-rename' and any(names(w, 'suite:') and fits(w, 'suite:' + row[2]) for w in words):
                         problems.append(f'{rel}: entry {entry} is scoped to suite:{row[2]}, whose test this script runs '
                                         f'from another folder, which the check does not derive')
-                    if row[0] == 'walk' and any(w.startswith('walk:') for w in words):
+                    if row[0] == 'walk' and any(names(w, 'walk:') for w in words):
                         problems.append(f"{rel}: entry {entry} is scoped by a walk's name, which this script changes "
                                         f'and the check does not derive')
             else:

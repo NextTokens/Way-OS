@@ -150,7 +150,12 @@ for name in .way-base .way-archive .way-apt-snapshot.sh .way-apt-keyring.py; do
 done
 printf 'WL_INSTANCE_DIST=%s\nWL_INSTANCE_USER=%s\n' "$INSTANCE_DIST" "${WL_INSTANCE_USER:-ubuntu}" > "$DISKS/payload/.way-base"
 if [ -n "${WL_ARCHIVE_URL:-}" ]; then
-    set | grep '^WL_ARCHIVE_[A-Z_]*=' > "$DISKS/payload/.way-archive"
+    # The named values of the base's environment file and no others, each quoted whole, so a
+    # value of several lines (index pins) is read back as it was.
+    for name in $INSTANCE_ARCHIVE_VARIABLES; do
+        eval "value=\${$name:-}"
+        printf "%s='%s'\n" "$name" "$(printf '%s' "$value" | sed "s/'/'\\\\''/g")"
+    done > "$DISKS/payload/.way-archive"
     cp "$HERE/$INSTANCE_DIST/apt-snapshot.sh" "$DISKS/payload/.way-apt-snapshot.sh"
     cp "$HERE/$INSTANCE_DIST/keyring.py" "$DISKS/payload/.way-apt-keyring.py"
 fi

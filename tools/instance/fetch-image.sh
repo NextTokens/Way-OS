@@ -25,6 +25,27 @@ fail() { echo "fetch-image: $*" >&2; exit 1; }
 mkdir -p "$DOWNLOADS"
 cd "$DOWNLOADS"
 
+# A download is fetched as <image>.part and becomes <image> only once every check passed
+# (promote); one that fails a check is removed, so nothing unverified is ever left where
+# prepare.sh looks for the image. An image already in place is checked again in the same way
+# (and left where it is when it fails: prepare.sh refuses it too).
+download() {
+    if [ -f "$WL_INSTANCE_IMAGE" ]; then
+        candidate=$WL_INSTANCE_IMAGE
+    else
+        curl -fL --retry 3 -C - -o "$WL_INSTANCE_IMAGE.part" "$1"
+        candidate=$WL_INSTANCE_IMAGE.part
+    fi
+}
+refuse() {
+    [ "$candidate" = "$WL_INSTANCE_IMAGE" ] || rm -f "$candidate"
+    fail "$*"
+}
+promote() {
+    [ "$candidate" = "$WL_INSTANCE_IMAGE" ] || mv "$candidate" "$WL_INSTANCE_IMAGE"
+    chmod a-w "$WL_INSTANCE_IMAGE"
+}
+
 # Debian's cloud images: a SHA512SUMS list in the build's folder ("<hash>  <name>"), no
 # signature on it. The image must match the list and both pinned hashes.
 debian_fetch() {
@@ -32,17 +53,19 @@ debian_fetch() {
     published=$(awk -v name="$WL_INSTANCE_IMAGE" '$2 == name { print $1 }' SHA512SUMS)
     [ -n "$published" ] || fail "$WL_INSTANCE_IMAGE is not listed in $WL_INSTANCE_SITE/SHA512SUMS"
     echo "note: Debian publishes no signature for its cloud images; the pin rests on the site's TLS alone" >&2
-    if [ ! -f "$WL_INSTANCE_IMAGE" ]; then
-        curl -fL --retry 3 -C - -o "$WL_INSTANCE_IMAGE.part" "$WL_INSTANCE_SITE/$WL_INSTANCE_IMAGE"
-        mv "$WL_INSTANCE_IMAGE.part" "$WL_INSTANCE_IMAGE"
+    download "$WL_INSTANCE_SITE/$WL_INSTANCE_IMAGE"
+    have512=$(sha512sum "$candidate" | cut -d' ' -f1)
+    [ "$have512" = "$published" ] || refuse "hash mismatch: have sha512 $have512, the site lists $published"
+    if [ -n "$WL_INSTANCE_SHA512" ] || [ -n "$WL_INSTANCE_SHA256" ]; then
+        [ -n "$WL_INSTANCE_SHA512" ] && [ -n "$WL_INSTANCE_SHA256" ] ||
+            refuse "$INSTANCE_ENV pins one of the two hashes and not the other"
+        instance_image_verified "$candidate" || refuse "hash mismatch against $INSTANCE_ENV"
+    else
+        # A new image: the list is all it matched (prepare.sh refuses it until it is pinned).
+        echo "note: $INSTANCE_ENV pins no hash yet; pin WL_INSTANCE_SHA512=\"$have512\" WL_INSTANCE_SHA256=\"$(sha256sum "$candidate" | cut -d' ' -f1)\""
     fi
-    have512=$(sha512sum "$WL_INSTANCE_IMAGE" | cut -d' ' -f1)
-    have=$(sha256sum "$WL_INSTANCE_IMAGE" | cut -d' ' -f1)
-    [ "$have512" = "$published" ] || fail "hash mismatch: have sha512 $have512, the site lists $published"
-    [ "$have512" = "$WL_INSTANCE_SHA512" ] || fail "hash mismatch against $INSTANCE_ENV: have sha512 $have512"
-    [ "$have" = "$WL_INSTANCE_SHA256" ] || fail "hash mismatch against $INSTANCE_ENV: have sha256 $have"
-    chmod a-w "$WL_INSTANCE_IMAGE"
-    echo "verified $WL_INSTANCE_IMAGE sha512 $have512 sha256 $have"
+    promote
+    echo "verified $WL_INSTANCE_IMAGE sha512 $have512"
     root_partition "type=$WL_INSTANCE_ROOT_TYPE"
 }
 
@@ -92,19 +115,16 @@ fi
 published=$(awk -v name="*$WL_INSTANCE_IMAGE" '$2 == name { print $1 }' SHA256SUMS)
 [ -n "$published" ] || fail "$WL_INSTANCE_IMAGE is not listed in $SITE/SHA256SUMS"
 
-if [ ! -f "$WL_INSTANCE_IMAGE" ]; then
-    curl -fL --retry 3 -C - -o "$WL_INSTANCE_IMAGE.part" "$SITE/$WL_INSTANCE_IMAGE"
-    mv "$WL_INSTANCE_IMAGE.part" "$WL_INSTANCE_IMAGE"
-fi
-
-have=$(sha256sum "$WL_INSTANCE_IMAGE" | cut -d' ' -f1)
-[ "$have" = "$published" ] || fail "hash mismatch: have $have, the site lists $published"
+download "$SITE/$WL_INSTANCE_IMAGE"
+have=$(sha256sum "$candidate" | cut -d' ' -f1)
+[ "$have" = "$published" ] || refuse "hash mismatch: have $have, the site lists $published"
 if [ -n "$WL_INSTANCE_SHA256" ]; then
-    [ "$have" = "$WL_INSTANCE_SHA256" ] || fail "hash mismatch against tools/instance/image.env: have $have"
+    instance_image_verified "$candidate" || refuse "hash mismatch against $INSTANCE_ENV"
 else
-    echo "note: image.env has no pinned hash yet; pin WL_INSTANCE_SHA256=\"$have\""
+    # A new image: the signed list is all it matched (prepare.sh refuses it until it is pinned).
+    echo "note: $INSTANCE_ENV has no pinned hash yet; pin WL_INSTANCE_SHA256=\"$have\""
 fi
-chmod a-w "$WL_INSTANCE_IMAGE"
+promote
 echo "verified $WL_INSTANCE_IMAGE sha256 $have"
 
 root_partition 'name="cloudimg-rootfs"'

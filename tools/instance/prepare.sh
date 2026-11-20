@@ -27,6 +27,9 @@ LOG="$RUN/serial.log"
 
 fail() { echo "prepare: $*" >&2; exit 1; }
 [ -f "$IMAGE" ] || fail "no image at $IMAGE (run tools/instance/fetch-image.sh)"
+# The image is checked against its pins on every prepare, not only when it was fetched: a disk
+# is never made on a file that only has the image's name.
+instance_image_verified "$IMAGE" || fail "$IMAGE is not the image $INSTANCE_ENV pins"
 mkdir -p "$OUT" "$RUN"
 
 sh "$HERE/mk-seed.sh"

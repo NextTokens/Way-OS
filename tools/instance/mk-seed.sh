@@ -37,7 +37,5 @@ MTOOLS_SKIP_CHECK=1
 export MTOOLS_SKIP_CHECK
 mcopy -i "$SEED" "$STAGE/meta-data" "$INSTANCE_SEED/user-data" "$INSTANCE_SEED/network-config" ::
 mmd -i "$SEED" ::way
-for guest in $INSTANCE_GUEST; do
-    mcopy -o -i "$SEED" "$guest"/* ::way/
-done
+mcopy -o -i "$SEED" "$INSTANCE_GUEST"/* ::way/
 echo "mk-seed: $SEED"

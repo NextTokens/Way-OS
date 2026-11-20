@@ -13,18 +13,27 @@
 #                      and names the base in the run's report
 #   INSTANCE_ENV       its environment file (sourced here, so its WL_INSTANCE_* values are set)
 #   INSTANCE_SEED      the folder of cloud-init seed files (user-data, network-config)
-#   INSTANCE_GUEST     the folders whose files the seed carries under way/, the later ones
-#                      adding to or replacing the earlier ones' files
+#   INSTANCE_GUEST     the folder whose files the seed carries under way/ (one for both bases)
 #   INSTANCE_OUT       the folder of its prepared disks and seed disk
 #   INSTANCE_SCRATCH   its scratch folder (run folders, seed staging)
 #   INSTANCE_IMAGE     the pinned image, under local/downloads
 #   INSTANCE_IMAGE_REL the same, relative to INSTANCE_OUT (how a prepared disk names it)
 # Disks of kernel modules (tools/instance/mk-modules.sh) belong to a kernel build, not to a
 # base: both bases use the ones in local/build/instance.
+# instance_image_verified <file>
+#   Fails, with the reason on stderr, unless the file has the SHA-256 the environment file pins
+#   and, when it pins one, the SHA-512: fetch-image.sh checks a download with it before it is
+#   moved into place, and prepare.sh the image before it makes a disk on it.
 # instance_disk_base <disk>
 #   Fails, with the reason on stderr, unless the disk's chain of backing files ends at the
 #   chosen base's pinned image: a disk of another base (or of none) is never booted under
 #   this base's root partition, scopes and report.
+
+# The package-source values a base's environment file may set, in the order the record on a
+# payload disk (.way-archive, tools/instance/run-instance.sh) carries them.
+INSTANCE_ARCHIVE_VARIABLES="WL_ARCHIVE_SNAPSHOT WL_ARCHIVE_URL WL_ARCHIVE_SUITES WL_ARCHIVE_KEY
+    WL_ARCHIVE_SECURITY_URL WL_ARCHIVE_SECURITY_SUITES WL_ARCHIVE_SECURITY_KEY WL_ARCHIVE_COMPONENTS
+    WL_ARCHIVE_INDEX_PINS"
 
 case "${WL_INSTANCE_DIST:-ubuntu}" in
 ubuntu)
@@ -48,6 +57,12 @@ debian)
     exit 2
     ;;
 esac
+# What an environment file says about its base is its alone: a value the file does not set is
+# empty, never one from the caller's environment (where it would redirect the default base's
+# download folder, account, masked units or package sources).
+unset WL_INSTANCE_RELEASE WL_INSTANCE_SERIAL WL_INSTANCE_IMAGE WL_INSTANCE_FOLDER WL_INSTANCE_SITE \
+    WL_INSTANCE_SHA512 WL_INSTANCE_SHA256 WL_INSTANCE_SIGNER WL_INSTANCE_ROOT_TYPE \
+    WL_INSTANCE_ROOT_PARTUUID WL_INSTANCE_USER WL_INSTANCE_MASKED $INSTANCE_ARCHIVE_VARIABLES
 . "$INSTANCE_ENV"
 # The Ubuntu file predates bases and names its download folder by the serial alone.
 INSTANCE_IMAGE_DIR="${WL_INSTANCE_FOLDER:-instance-$WL_INSTANCE_SERIAL}"
@@ -64,5 +79,24 @@ instance_disk_base() {
         echo "base: $1 is not made from the $INSTANCE_DIST base's image (its chain ends at $_bottom," \
             "not $INSTANCE_IMAGE); choose its base with WL_INSTANCE_DIST" >&2
         return 1
+    fi
+}
+
+instance_image_verified() {
+    if [ -z "${WL_INSTANCE_SHA256:-}" ]; then
+        echo "base: $INSTANCE_ENV pins no SHA-256 for its image" >&2
+        return 1
+    fi
+    _have=$(sha256sum < "$1" | cut -d' ' -f1) || return 1
+    if [ "$_have" != "$WL_INSTANCE_SHA256" ]; then
+        echo "base: $1 has the SHA-256 $_have, not the $WL_INSTANCE_SHA256 $INSTANCE_ENV pins" >&2
+        return 1
+    fi
+    if [ -n "${WL_INSTANCE_SHA512:-}" ]; then
+        _have=$(sha512sum < "$1" | cut -d' ' -f1) || return 1
+        if [ "$_have" != "$WL_INSTANCE_SHA512" ]; then
+            echo "base: $1 has the SHA-512 $_have, not the one $INSTANCE_ENV pins" >&2
+            return 1
+        fi
     fi
 }

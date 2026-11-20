@@ -84,7 +84,8 @@ mkdir -p "$WL/tools/instance/debian"
 # instance/guest/apt-snapshot.sh: run-instance.sh puts it on every payload disk of the default base.
 for file in run-vm.sh judge-log.sh judge-boot.sh kernel-log.allow kernel-out.sh instance/run-instance.sh instance/boot.sh \
     instance/image.env instance/base.sh instance/debian/image.env instance/debian/apt-snapshot.sh \
-    instance/debian/keyring.py instance/screenshot.sh instance/guest/apt-snapshot.sh guest/handover.c; do
+    instance/debian/keyring.py instance/screenshot.sh instance/guest/apt-snapshot.sh instance/prepare.sh \
+    instance/fetch-image.sh guest/handover.c; do
     [ ! -f "$HERE/tools/$file" ] || cp "$HERE/tools/$file" "$WL/tools/$file"
 done
 : > "$KERNEL/arch/x86/boot/bzImage"
@@ -133,6 +134,8 @@ done
 # What the runner put on the payload disk, by name.
 if [ -n "$payload" ]; then
     debugfs -R 'ls /' "$payload" 2>/dev/null | tr -s ' ' '\n' > "$WL_TOOLS_CASE/payload-files"
+    debugfs -R 'cat /.way-base' "$payload" > "$WL_TOOLS_CASE/payload-way-base" 2>/dev/null || true
+    debugfs -R 'cat /.way-archive' "$payload" > "$WL_TOOLS_CASE/payload-way-archive" 2>/dev/null || true
 fi
 if [ -z "$log" ]; then
     # tools/run-vm.sh: the serial console is this program's output.
@@ -695,6 +698,28 @@ status=0
 python3 -I "$HERE/tests/way-tools/boot-names.py" "$HERE" "$SCRATCH/boot-names" "$SCRATCH/w1-before.allow" > "$SCRATCH/boot-names.out" 2>&1 || status=$?
 [ "$status" != 1 ] || [ "$(grep -c 'entry w1-quota-kill .* does not apply to suite:w1' "$SCRATCH/boot-names.out")" = 2 ] || status="1, but not for both rebuilds of the W1 payload"
 expect 1 "$status" "boot-names.py: the W1 entry as it was before misses tests/way-agentic/w1.sh and tests/way-image/services.sh (exit status)"
+# The same two entries written with a word joined before them by & (review F4 of the Debian
+# base): the check reads every part of a joined word, not only its first.
+awk '/^entry: / { entry = substr($0, 8) }
+    entry == "w1-quota-kill" && /^scope: / { print "scope: base:ubuntu&suite:way-w1"; next } { print }' "$HERE/tools/kernel-log.allow" > "$SCRATCH/w1-joined.allow"
+status=0
+python3 -I "$HERE/tests/way-tools/boot-names.py" "$HERE" "$SCRATCH/boot-names" "$SCRATCH/w1-joined.allow" > "$SCRATCH/boot-names.out" 2>&1 || status=$?
+[ "$status" != 1 ] || [ "$(grep -c 'entry w1-quota-kill .* does not apply to suite:w1' "$SCRATCH/boot-names.out")" = 2 ] || status="1, but not for both rebuilds of the W1 payload"
+expect 1 "$status" "boot-names.py: the W1 entry as it was before, behind a joined base: word, misses the same rebuilds (exit status)"
+sed 's/^scope: vm:way-decide vm:way-store-decide$/scope: guest:small\&vm:way-decide*/' "$HERE/tools/kernel-log.allow" > "$SCRATCH/decide-joined.allow"
+status=0
+python3 -I "$HERE/tests/way-tools/boot-names.py" "$HERE" "$SCRATCH/boot-names" "$SCRATCH/decide-joined.allow" > "$SCRATCH/boot-names.out" 2>&1 || status=$?
+[ "$status" != 1 ] || grep -q "does not apply to vm:way-store-decide" "$SCRATCH/boot-names.out" || status="1, but not for way-store-decide"
+expect 1 "$status" "boot-names.py: the decide entry as it was before, behind a joined word, misses the store's run of the decide test (exit status)"
+got=$(python3 -I - "$HERE/tests/way-tools/boot-names.py" <<'EOF'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location('names', sys.argv[1])
+names = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(names)
+print(' '.join(str(names.fits(w, 'payload:desktop')) for w in ('payload:desktop&', '&payload:desktop', 'payload:desktop&&base:ubuntu', 'payload:desktop&base:ubuntu')))
+EOF
+)
+expect "False False False True" "$got" "boot-names.py: a joined word with an empty part fits no boot, as in the judge"
 # fake_repo <name>: a copy of the scripts boot-names.py reads (tests/ and hosttests/, and the
 # scripts under tools/, where a row of its table may stand), to plant a script in.
 fake_repo() {
@@ -1322,6 +1347,190 @@ instance_case "$SCRATCH/none" "$SCRATCH/lines"
 instance fail "the same when the entry's joined word has an empty part"
 cp "$SCRATCH/real.allow" "$WL/tools/kernel-log.allow"
 CASE_PAYLOAD=
+
+# What a base's environment file says is its alone (review F2 of the Debian base): a caller's
+# environment changes neither the default base's pin, folders, account and masked units nor the
+# Debian base's, nor the package-source record on a payload disk, which holds the file's named
+# values and no others, each read back whole.
+HOSTILE="WL_INSTANCE_FOLDER=elsewhere WL_INSTANCE_USER=mallory WL_INSTANCE_MASKED=nothing.service
+    WL_INSTANCE_SHA256=00 WL_INSTANCE_SHA512=11 WL_INSTANCE_ROOT_PARTUUID=feed WL_INSTANCE_SIGNER=AB
+    WL_INSTANCE_SITE=https://example.invalid WL_ARCHIVE_URL=https://example.invalid/debian
+    WL_ARCHIVE_KEY=AB WL_ARCHIVE_EXTRA=1 WL_ARCHIVE_INDEX_PINS=x=y"
+cat > "$SCRATCH/base-values.sh" <<'EOF'
+WL=$1
+. "$WL/tools/instance/base.sh"
+for name in WL_INSTANCE_RELEASE WL_INSTANCE_SERIAL WL_INSTANCE_IMAGE WL_INSTANCE_FOLDER WL_INSTANCE_SITE \
+    WL_INSTANCE_SHA512 WL_INSTANCE_SHA256 WL_INSTANCE_SIGNER WL_INSTANCE_ROOT_TYPE WL_INSTANCE_ROOT_PARTUUID \
+    WL_INSTANCE_USER WL_INSTANCE_MASKED WL_ARCHIVE_SNAPSHOT WL_ARCHIVE_URL WL_ARCHIVE_SUITES WL_ARCHIVE_KEY \
+    WL_ARCHIVE_SECURITY_URL WL_ARCHIVE_SECURITY_SUITES WL_ARCHIVE_SECURITY_KEY WL_ARCHIVE_COMPONENTS \
+    WL_ARCHIVE_INDEX_PINS; do
+    eval "printf '%s=[%s]\n' $name \"\${$name:-}\""
+done
+printf 'image=[%s]\n' "$INSTANCE_IMAGE"
+EOF
+for dist in ubuntu debian; do
+    env WL_INSTANCE_DIST=$dist sh "$SCRATCH/base-values.sh" "$WL" > "$SCRATCH/base-clean" 2>&1
+    # shellcheck disable=SC2086 # the words of HOSTILE are separate assignments
+    env WL_INSTANCE_DIST=$dist $HOSTILE sh "$SCRATCH/base-values.sh" "$WL" > "$SCRATCH/base-hostile" 2>&1
+    got=unchanged
+    cmp -s "$SCRATCH/base-clean" "$SCRATCH/base-hostile" ||
+        got="changed: $(diff "$SCRATCH/base-clean" "$SCRATCH/base-hostile" | grep '^>' | tr '\n' ' ')"
+    expect unchanged "$got" "base.sh: a caller's environment does not change the $dist base's pin, folders, account, masked units or archives"
+done
+CASE_PAYLOAD=$SCRATCH/payload-both
+instance_case "$SCRATCH/none" "$SCRATCH/none"
+rm -f "$SCRATCH/case/payload-files" "$SCRATCH/case/payload-way-base" "$SCRATCH/case/payload-way-archive"
+# shellcheck disable=SC2086
+instance pass "a payload for both bases on the default one, under a hostile environment" $HOSTILE
+got=$(grep -c -x -e '.way-base' -e '.way-archive' -e '.way-apt-snapshot.sh' -e '.way-apt-keyring.py' "$SCRATCH/case/payload-files" 2>&1) ||
+    [ -f "$SCRATCH/case/payload-files" ] || got="no payload disk"
+expect 1 "$got" "run-instance puts only the base's name on a default-base payload disk, whatever the caller's environment says"
+got=$(tr '\n' '|' < "$SCRATCH/case/payload-way-base" 2>/dev/null) || got="no payload disk"
+expect "WL_INSTANCE_DIST=ubuntu|WL_INSTANCE_USER=ubuntu|" "$got" \
+    "run-instance names the default base's own account on its payload disk, whatever the caller's environment says"
+CASE_PAYLOAD=$SCRATCH/payload-debian
+printf '%s\n' "WL_ARCHIVE_INDEX_PINS=\"a_InRelease=$(printf '%064d' 1)" "b_InRelease=it's\"" >> "$WL/tools/instance/debian/image.env"
+instance_case "$SCRATCH/none" "$SCRATCH/none"
+rm -f "$SCRATCH/case/payload-files" "$SCRATCH/case/payload-way-base" "$SCRATCH/case/payload-way-archive"
+# shellcheck disable=SC2086
+instance pass "a payload for the Debian base, under a hostile environment" WL_INSTANCE_DIST=debian $HOSTILE
+cp "$HERE/tools/instance/debian/image.env" "$WL/tools/instance/debian/image.env"
+want=$(env WL="$WL" sh -c '. "$WL/tools/instance/base.sh"; for name in $INSTANCE_ARCHIVE_VARIABLES; do echo "$name"; done' | sort | tr '\n' ' ')
+got=$(sed -n 's/^\(WL_[A-Z_]*\)=.*/\1/p' "$SCRATCH/case/payload-way-archive" 2>/dev/null | sort | tr '\n' ' ')
+expect "$want" "$got" "run-instance records the Debian base's named package-source values on its payload disk and no others"
+got=$(env -i sh -c '. "$1"; printf "%s|%s|%s" "$WL_ARCHIVE_URL" "$WL_ARCHIVE_KEY" "$WL_ARCHIVE_INDEX_PINS"' sh "$SCRATCH/case/payload-way-archive" 2>&1 | tr '\n' '/')
+expect "https://snapshot.debian.org/archive/debian|04B54C3CDCA79751B16BC6B5225629DF75B188BD|a_InRelease=$(printf '%064d' 1)/b_InRelease=it's" "$got" \
+    "the package-source record reads back the environment file's values whole, a value of two lines with a quote included"
+CASE_PAYLOAD=
+
+# A disk is never made on an image that only has the pinned image's name (review F1): prepare.sh
+# checks both pins first, and fetch-image.sh moves a download into place only once every check
+# passed, leaving nothing behind when one fails.
+for dist in ubuntu debian; do
+    rm -f "$SCRATCH/case/arguments"
+    status=0
+    env PATH="$SCRATCH/bin:$PATH" WL_TOOLS_CASE="$SCRATCH/case" WL_KERNEL_OUT="$KERNEL" WL_INSTANCE_DIST=$dist \
+        sh "$WL/tools/instance/prepare.sh" > "$SCRATCH/run.out" 2>&1 || status=$?
+    got=refused
+    [ "$status" -eq 1 ] || got="exit status $status"
+    grep -q -F "is not the image" "$SCRATCH/run.out" || got="$got, without saying so: $(tail -n 1 "$SCRATCH/run.out")"
+    [ ! -f "$SCRATCH/case/arguments" ] || got="$got, after a guest was started"
+    ls "$WL"/local/build/instance*/base.qcow2.new > /dev/null 2>&1 && got="$got, with a disk made"
+    expect refused "$got" "prepare.sh refuses, before it makes a disk, an image of the $dist base that has its name and not its pinned hashes"
+done
+mkdir -p "$SCRATCH/curl" "$SCRATCH/curl-bin"
+cat > "$SCRATCH/curl-bin/curl" <<'EOF'
+#!/bin/sh
+# Stand-in for curl: the file named by the address's last part, from $WL_TOOLS_CURL.
+out='' url=''
+while [ $# -gt 0 ]; do
+    case "$1" in -o) out=$2; shift ;; -C) shift ;; -*) ;; *) url=$1 ;; esac
+    shift
+done
+[ -f "$WL_TOOLS_CURL/${url##*/}" ] || exit 22
+cp "$WL_TOOLS_CURL/${url##*/}" "$out"
+EOF
+chmod +x "$SCRATCH/curl-bin/curl"
+# fetched <dist> <name> <want: refused|kept> <text>: fetch-image.sh with the stand-in's files.
+fetched() {
+    image=$(pinned "$1")
+    mv "$image" "$image.keep"
+    status=0
+    env PATH="$SCRATCH/curl-bin:$PATH" WL_TOOLS_CURL="$SCRATCH/curl" WL_INSTANCE_DIST=$1 \
+        WL_INSTANCE_KEYRING="$SCRATCH/no-keyring" sh "$WL/tools/instance/fetch-image.sh" > "$SCRATCH/run.out" 2>&1 || status=$?
+    if [ "$3" = refused ]; then
+        got=refused
+        [ "$status" -eq 1 ] || got="exit status $status"
+        grep -q -F -- "$4" "$SCRATCH/run.out" || got="$got, without saying \"$4\": $(tail -n 1 "$SCRATCH/run.out")"
+        [ ! -e "$image" ] || got="$got, with the download left where prepare.sh looks for the image"
+        [ ! -e "$image.part" ] || got="$got, with the download left beside it"
+    else
+        got=kept
+        [ "$status" -eq 0 ] || got="exit status $status: $(tail -n 1 "$SCRATCH/run.out")"
+        [ -f "$image" ] && [ ! -w "$image" ] || got="$got, but not read-only in place"
+        [ ! -e "$image.part" ] || got="$got, with the download left beside it"
+        chmod u+w "$image"
+        rm -f "$image"
+    fi
+    rm -f "$image"
+    mv "$image.keep" "$image"
+    expect "$3" "$got" "fetch-image.sh: $2"
+}
+DEBIAN_NAME=$(basename "$DEBIAN_IMAGE")
+UBUNTU_NAME=$(basename "$UBUNTU_IMAGE")
+printf 'not the pinned image\n' > "$SCRATCH/curl/$DEBIAN_NAME"
+printf '%s  %s\n' "$(sha512sum < "$SCRATCH/curl/$DEBIAN_NAME" | cut -d' ' -f1)" "$DEBIAN_NAME" > "$SCRATCH/curl/SHA512SUMS"
+fetched debian "a Debian download the site lists and the pins do not" refused "hash mismatch against"
+printf '%s  %s\n' "$(printf 'another' | sha512sum | cut -d' ' -f1)" "$DEBIAN_NAME" > "$SCRATCH/curl/SHA512SUMS"
+fetched debian "a Debian download the site's list does not match" refused "the site lists"
+cp "$SCRATCH/curl/$DEBIAN_NAME" "$SCRATCH/curl/$UBUNTU_NAME"
+printf '%s *%s\n' "$(sha256sum < "$SCRATCH/curl/$UBUNTU_NAME" | cut -d' ' -f1)" "$UBUNTU_NAME" > "$SCRATCH/curl/SHA256SUMS"
+: > "$SCRATCH/curl/SHA256SUMS.gpg"
+fetched ubuntu "a default-base download the list matches and the pin does not" refused "hash mismatch against"
+# One that passes every check: a small image with the root partition the file pins, and its
+# hashes pinned in a copy of the file.
+truncate -s 4M "$SCRATCH/fake.raw"
+printf 'label: gpt\nstart=2048, size=4096, type=%s, uuid=%s\n' 4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709 \
+    c22cbf12-3ed0-418c-bdd9-35c3c3173b96 | sfdisk -q "$SCRATCH/fake.raw" > /dev/null 2>&1
+rm -f "$SCRATCH/curl/$DEBIAN_NAME"
+qemu-img convert -q -f raw -O qcow2 "$SCRATCH/fake.raw" "$SCRATCH/curl/$DEBIAN_NAME"
+printf '%s  %s\n' "$(sha512sum < "$SCRATCH/curl/$DEBIAN_NAME" | cut -d' ' -f1)" "$DEBIAN_NAME" > "$SCRATCH/curl/SHA512SUMS"
+sed -e "s/^WL_INSTANCE_SHA512=.*/WL_INSTANCE_SHA512=\"$(sha512sum < "$SCRATCH/curl/$DEBIAN_NAME" | cut -d' ' -f1)\"/" \
+    -e "s/^WL_INSTANCE_SHA256=.*/WL_INSTANCE_SHA256=\"$(sha256sum < "$SCRATCH/curl/$DEBIAN_NAME" | cut -d' ' -f1)\"/" \
+    "$HERE/tools/instance/debian/image.env" > "$WL/tools/instance/debian/image.env"
+fetched debian "a Debian download that passes every check is moved into place, read-only" kept
+cp "$HERE/tools/instance/debian/image.env" "$WL/tools/instance/debian/image.env"
+rm -f "$SCRATCH/fake.raw"
+
+# The index pins of the Debian base's package-source step (review F3): each a <file>=<sha256>,
+# no index twice, and the accepted indexes exactly the pinned pairs, compared as text.
+I1=snapshot.debian.org_archive_debian_20261118T000000Z_dists_trixie_InRelease
+I2=snapshot.debian.org_archive_debian_20261118T000000Z_dists_trixie-updates_InRelease
+S1=$(printf '%064d' 1)
+S2=$(printf '%064d' 2)
+printf '%s %s Date1 KEY\n%s %s Date2 KEY\n' "$I1" "$S1" "$I2" "$S2" > "$SCRATCH/accepted"
+# pins <want> <name> <pins> [accepted file]
+pins() {
+    status=0
+    env WL_ARCHIVE_INDEX_PINS="$3" sh "$HERE/tools/instance/debian/apt-snapshot.sh" --check-pins \
+        "${4:-$SCRATCH/accepted}" "$SCRATCH/tmp" > "$SCRATCH/run.out" 2>&1 || status=$?
+    case "$status" in 0) got=match ;; 1) got=refused ;; *) got="exit status $status" ;; esac
+    expect "$1" "$got" "the Debian base's index pins: $2"
+}
+pins match "the accepted indexes, exactly" "$I1=$S1 $I2=$S2"
+pins match "the same in another order, and over two lines" "$I2=$S2
+$I1=$S1"
+pins refused "an index pinned twice and another not at all" "$I1=$S1 $I1=$S1"
+sed "s/^snapshot\./snapshotX/" "$SCRATCH/accepted" > "$SCRATCH/accepted-other"
+pins refused "an accepted index whose name a pin matches only as a pattern" "$I1=$S1 $I2=$S2" "$SCRATCH/accepted-other"
+pins refused "a pin that is not a SHA-256" "$I1=${S1%1} $I2=$S2"
+pins refused "a pin with a pattern for a name" "snapshot.*_trixie_InRelease=$S1 $I2=$S2"
+pins refused "an accepted index that is not pinned" "$I1=$S1"
+pins refused "a pinned index that was not accepted" "$I1=$S1 $I2=$S2 extra_InRelease=$S2"
+pins refused "an accepted index with another hash than its pin" "$I1=$S2 $I2=$S2"
+
+# The keyring tool of that step (review F6): two armoured blocks are both read, and a key packet
+# with no body, or one cut short, is refused with a reason, not a crash.
+python3 -I - "$SCRATCH" <<'EOF'
+import base64, hashlib, sys
+d = sys.argv[1]
+body = bytes([4, 0, 0, 0, 1, 22, 9]) + b'+\x06\x01\x04\x01\xdaG\x0f\x01' + b'\x01\x07\x40' + bytes(32)
+armour = lambda b: b'-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n' + base64.encodebytes(b) + b'-----END PGP PUBLIC KEY BLOCK-----\n'
+open(d + '/two.asc', 'wb').write(armour(bytes([0xc6, len(body)]) + body + bytes([0xcd, 4]) + b'test') + armour(bytes([0xcd, 1]) + b'x'))
+open(d + '/empty.gpg', 'wb').write(bytes([0xc6, 0]))
+open(d + '/short.gpg', 'wb').write(bytes([0xc6, 40]) + body[:10])
+open(d + '/two.fpr', 'w').write(hashlib.sha1(b'\x99' + len(body).to_bytes(2, 'big') + body).hexdigest().upper())
+EOF
+got=$(python3 -I "$HERE/tools/instance/debian/keyring.py" --list "$SCRATCH/two.asc" 2>&1 | awk '{ print $2, $3 }')
+expect "$(cat "$SCRATCH/two.fpr") test" "$got" "keyring.py reads a keyring of two armoured blocks"
+for kind in empty short; do
+    status=0
+    python3 -I "$HERE/tools/instance/debian/keyring.py" --list "$SCRATCH/$kind.gpg" > "$SCRATCH/run.out" 2>&1 || status=$?
+    got="status $status"
+    grep -q -e 'no body' -e 'truncated' "$SCRATCH/run.out" && ! grep -q Traceback "$SCRATCH/run.out" || got="$got: $(tail -n 1 "$SCRATCH/run.out")"
+    expect "status 0" "$got" "keyring.py names the fault of a $kind key packet and goes on"
+done
+rm -f "$SCRATCH/two.asc" "$SCRATCH/empty.gpg" "$SCRATCH/short.gpg" "$SCRATCH/two.fpr" "$SCRATCH/accepted" "$SCRATCH/accepted-other"
 
 # The other way to end: the normal shutdown, judged. Asked for, or implied by keeping the disk.
 shutdown_case "$SCRATCH/none" "$SCRATCH/none" "$SCRATCH/none"

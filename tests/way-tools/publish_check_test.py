@@ -31,7 +31,7 @@ SIGN-OFF, both ways: under --history the address on a `Signed-off-by:` line of a
 closing trailer block is admitted (and counted), alone and beside other trailers; the same
 address in the body, on another trailer, on a sign-off line outside the closing block, in a
 one-paragraph message, in the name part of the line, in a lower-case token, in the author line,
-in a file, and in an annotated tag is found; a home path or a credential on an admitted line is
+in a file, in an annotated tag, in a git note and in a notes ref's commit is found; a home path or a credential on an admitted line is
 found; a tree check reads no message and passes a signed tip. The signer is an invented name;
 its address is the suite's invented address, because a reserved-domain address is never a
 finding and could not show the rule (one case shows that too).
@@ -372,7 +372,8 @@ def signoff_cases():
     line = f"Signed-off-by: {name} <{ADDRESS}>"
     masked = "***" + AT + ADDRESS.split(AT)[1]
 
-    def run(label, message, *, author=None, files=None, tag=None, mode=("--history", "main")):
+    def run(label, message, *, author=None, files=None, tag=None, note=None, notes_commit=None,
+            mode=("--history", "main")):
         repo = new_repo("signoff-" + label)
         (repo / "a.txt").write_text("plain\n")
         for path, text in (files or {}).items():
@@ -382,6 +383,16 @@ def signoff_cases():
             "-m", message)
         if tag:
             git(repo, "tag", "-a", "v1", "-m", tag)
+        if note or notes_commit:
+            git(repo, "notes", "add", "-m", note or "a note", "HEAD")
+        if notes_commit:  # the notes ref's own commit, rewritten to carry the line in its message
+            tree = rev(repo, "refs/notes/commits^{tree}")
+            env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                       GIT_AUTHOR_NAME="test", GIT_AUTHOR_EMAIL="test@example.invalid",
+                       GIT_COMMITTER_NAME="test", GIT_COMMITTER_EMAIL="test@example.invalid")
+            made = subprocess.run(["git", "-C", str(repo), "commit-tree", tree, "-m", notes_commit],
+                                  check=True, capture_output=True, text=True, env=env).stdout.strip()
+            git(repo, "update-ref", "refs/notes/commits", made)
         return check(repo, *mode)
 
     status, out, err = run("plain", f"Add a file\n\nWhy it is added.\n\n{line}\n")
@@ -408,6 +419,9 @@ def signoff_cases():
         ("author", f"Add\n\n{line}\n", {"author": f"{name} <{ADDRESS}>"}, "the address in the author line"),
         ("file", "Add\n", {"files": {"NOTE.txt": line + "\n"}}, "a sign-off line in a file"),
         ("tag", "Add\n", {"tag": f"Release\n\n{line}\n"}, "a sign-off line in an annotated tag"),
+        ("note", "Add\n", {"note": f"Reviewed\n\n{line}\n"}, "a sign-off line in a git note"),
+        ("notescommit", "Add\n", {"notes_commit": f"Notes\n\n{line}\n"},
+         "a sign-off line in the closing block of a notes ref's commit"),
     )
     for label, message, extra, what in found:
         status, out, err = run(label, message, **extra)

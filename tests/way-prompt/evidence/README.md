@@ -23,8 +23,11 @@ also shows their private phrase at the top ("Your private phrase: ...") and four
 at the bottom, and a card without the phrase is exactly what that card teaches a person to
 distrust. No picture here shows the attention screen. The pictures will be regenerated from
 the current image; until then, read them as a record of that earlier build, not as the
-system of today. Today's walks check the phrase and the advice lines themselves
-(`tests/way-image/walk.py`, `tests/way-prompt/verify.py`).
+system of today. Today's walks read these lines on screen, but not all of them in each:
+`tests/way-image/walk.py` reads the private phrase and the four advice lines on the attention
+screen's phrase check, and the four advice lines on the approval card (not the phrase there);
+`tests/way-prompt/verify.py` reads the card's four advice lines and the closing notice after it,
+not the phrase.
 
 `05-armed.png` does not show an armed approval. It shows the noun field holding `restar` and
 the status line "Not approved: wait for arming and type the exact noun.", left from the

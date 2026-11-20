@@ -82,8 +82,9 @@ The preparation installs Ubuntu's `cage` and `wayland-utils`, with no recommende
 packages. Tested versions: Cage 0.2.1-1, wlroots 0.19.2-1, libseat 0.9.2-2 and
 wayland-utils 1.3.0-1 (default base). On the Debian base (`WL_INSTANCE_DIST=debian`) the same
 payload installs Cage 0.2.0-2, wlroots 0.18.2-3, libseat 0.9.1-1 and wayland-utils 1.2.0-2, and
-the kiosk units do not start yet: systemd 257's logind has no `user-light` session class
-([way-desktop.md](way-desktop.md), "Both shells"; OPEN). Cage was chosen because it runs one kiosk client, uses logind
+its logind has no `user-light` session class: the kiosk sessions use the class `user` with the
+kiosk account's user manager masked ("Processes and authority", below; the layer is made
+with `tests/way-prompt/provision-layer.sh`). Cage was chosen because it runs one kiosk client, uses logind
 through libseat, and needs no desktop shell or extensions. Its default disables VT
 shortcuts; the service deliberately omits `-s`. See [Cage's distribution manual](https://manpages.debian.org/unstable/cage/cage.1.en.html).
 No third-party source or Rust crates are fetched. Rust handles the presenter lifecycle
@@ -125,6 +126,52 @@ The account has a disabled login shell and no home directory. `GTK_A11Y=none`,
 `NO_AT_BRIDGE=1` and an unavailable session-bus address are set after PAM processing,
 so PAM cannot replace them with the desktop bus. The backend is forced to DRM/libinput,
 with libseat's logind backend; it cannot silently become a nested window on GNOME.
+
+**On a logind without `user-light` (systemd before 258: Debian 13's 257).** There `pam_systemd`
+refuses `user-light`, and of the classes logind knows, the ones that may take the seat's
+display and input devices (`user`, `greeter`, `lock-screen`) all start a user service manager,
+while the ones that do not (`user-incomplete`, `background-light`) may not take devices
+("Session class doesn't support taking device control"). So the property is kept by
+configuration instead of by the class, and checked when provisioning and live:
+
+- `desktop/prompt/kiosk-session` decides from the installed systemd, never a distribution's
+  name: its version (the class came in 258) and logind's own table of class names must agree.
+  With `user-light` it writes nothing and the units stay as shipped. Without it, the script that
+  installs the kiosk units (`desktop/prompt/install-guest.sh`, `image/guest/provision-prompt.sh`)
+  runs `kiosk-session install <unit directory>`: a drop-in `session-class.conf` for each kiosk
+  unit (`XDG_SESSION_CLASS=user`; `kiosk-session check` as its first `ExecStartPre`, run as root
+  before the command that opens a PAM session), the kiosk account's `user@<uid>.service` masked
+  in `/etc/systemd/system` (persistent, never `--runtime`; a mask in place is left as it is),
+  lingering off.
+- `kiosk-session check` fails unless the account cannot get a user manager: the units' effective
+  class is this logind's; without `user-light` the manager unit is masked by a link to
+  `/dev/null` in `/etc`, both units run the check first, there is no lingering and the manager
+  is not running. Provisioning fails on it (the layer or the image is not kept), and every kiosk
+  start runs it: with the configuration changed, the kiosk refuses to start and the card fails
+  closed (denied, nothing runs), before any session of the account exists.
+- The instance's kiosk layer for such a base is provisioned in a boot of its own and kept after
+  a judged normal shutdown (`tests/way-prompt/provision-layer.sh`), so the walks run after a
+  reboot; they call `kiosk-session origin`, which fails unless the mask predates their boot.
+- `tests/way-prompt/kiosk_isolation.py`, during a shown card and the attention screen, asserts
+  for the kiosk account: every process of it is in the kiosk unit or in a logind session scope
+  of the account and is `cage`, `gjs` or `(sd-pam)`; `user@<uid>.service` is not running;
+  `/run/user/<uid>` holds nothing; no lingering. `tests/way-prompt/kiosk-control.sh` shows each
+  check failing: lingering on, the mask removed (the check fails and both units refuse to
+  start), a drop-in without the check, and a kiosk whose account may start a manager (the live
+  probe fails); `provision-layer.sh control` shows the layer's build failing with the mask
+  removed.
+
+What class `user` changes for the compositor's session, as observed on logind 257 against
+`user-light` on 259: `pam_systemd` moves the session's processes (cage, its client, the PAM
+holder) into a session scope `user-61200.slice/session-<id>.scope` instead of leaving them in the
+unit's control group (the unit's sandbox is applied at exec and stays; stopping the unit still
+ends every process of the account); `XDG_SESSION_CLASS=user` in the environment; the empty
+runtime directory `/run/user/61200` exists in both (the unit sets its own `XDG_RUNTIME_DIR`); device
+access through logind as before. The kill-on-stop, idle handling (logind's `IdleAction`) and a
+later class change of the session (`SetClass`, by the account or root) were checked; the
+results are in the unit's report. **The limit:** on such a base the property rests on
+configuration (one mask and two drop-ins) that root can change, guarded by the checks above;
+with `user-light` it rests on logind itself.
 
 The socket `/run/way-prompt/ui.sock` is in a root-owned directory, mode 0710, traversable
 only by the dedicated prompt group. The directory cannot be modified by the UI. A

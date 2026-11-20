@@ -11,6 +11,16 @@ getent passwd way-prompt >/dev/null || useradd --system --uid 61200 --no-create-
 getent group way-requesters >/dev/null || groupadd --gid 61111 way-requesters
 getent group way-prompt-desktop >/dev/null || groupadd --system way-prompt-desktop
 usermod -a -G way-prompt-desktop "$name"
+# The desktop account reaches the display and input devices only through logind's seat ACL,
+# which follows the active session (the kiosk's while a card or the attention screen is up).
+# A static group would keep them open under the kiosk: Debian's cloud-init puts its default user
+# in video (the image's accounts and Ubuntu's default user are in none of these).
+for group in video input render; do
+    if id -nG "$name" | tr ' ' '\n' | grep -qx "$group"; then
+        gpasswd -d "$name" "$group" > /dev/null
+        echo "install-guest: $name removed from the static device group $group"
+    fi
+done
 mkdir -p /etc/way-prompt /usr/lib/way-prompt /run/way-prompt /run/way-w1
 chown root:way-prompt /run/way-prompt
 chmod 0710 /run/way-prompt

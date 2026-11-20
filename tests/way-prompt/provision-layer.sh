@@ -33,7 +33,7 @@ cat "$log"
 rm -rf "${layer:?}"
 if [ "${1:-}" = control ]; then
     [ "$status" -ne 0 ] || { echo "provision-layer control: FAIL (the layer was built without the mask)"; exit 1; }
-    grep -q 'kiosk-session: FAIL user@[0-9]*\.service is .*, not masked' "$log" ||
+    grep -q '^WAY-KIOSK-LAYER FAILED .*kiosk-session: FAIL user@[0-9]*\.service is .*, not masked' "$log" ||
         { echo "provision-layer control: FAIL (the build failed, but not on the check)"; exit 1; }
     [ ! -e "$INSTANCE_OUT/$keep.qcow2" ] || { echo "provision-layer control: FAIL (a disk was kept)"; exit 1; }
     echo "provision-layer control: PASS (with the mask removed the kiosk layer's build failed on the check; no disk kept)"

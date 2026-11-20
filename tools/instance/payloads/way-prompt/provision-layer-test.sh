@@ -26,5 +26,5 @@ if [ -f /way/payload/control-unmask ]; then
     echo "WAY-KIOSK-LAYER control: $mask removed after provisioning"
 fi
 # The layer's gate: its build fails here if the kiosk account could get a user manager.
-"$kiosk" check || fail 'the kiosk account could get a user manager'
+reason=$("$kiosk" check 2>&1) || fail "the kiosk account could get a user manager: $reason"
 echo "WAY-KIOSK-LAYER PASS class=$("$kiosk" class) mask=$(readlink "$mask" || echo none) $(systemctl --version | head -n 1)"

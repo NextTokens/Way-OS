@@ -10,6 +10,18 @@ release is `docs/ROADMAP.md`.
 hardware, there is no update mechanism, and the images are test builds: do not rely on it yet.
 `docs/ROADMAP.md` lists what stands between today and a first release.
 
+**The base distribution is changing.** This tree still refers to the old base, Ubuntu 26.04 LTS,
+in several places: the instance and image tooling (`tools/instance/`, `image/`) and the host tool
+root (`tools/fetch-toolroot.sh`), the image's package lists (`image/packages/`), the brand's
+packaging (`brand/`), the tests that boot those guests and the results they record, and the
+screenshots under `tests/*/evidence/`. The published system will be built from Debian 13; no
+Debian-based image exists yet, and the old-base preview is kept as the baseline the Debian-based
+build is compared against. This is a state of transition, not the intended base. The decisions are
+in `docs/DECISIONS.md` (decisions 10, 14 and 15): the screenshots taken on the old base leave the tip and its
+exported history before the source is published, and downloadable images wait for the verified
+Debian-based build. `waylinux`, and "WayLinux" in the brand, are a working name; the public name
+is not chosen yet (decision 13).
+
 ## For readers outside the project
 
 ### What it is
@@ -29,8 +41,9 @@ audit chain, the decision core, the engine and the model store are merged, and f
 batteries attack them: they are run by hand before a change to the kernel or its tests is
 merged and at each integration of a batch of changes (the automatic checks run no guest).
 The installable-system side has barely started: the product kernel is configured for virtual machines, nothing has run on real hardware, there is
-no update mechanism, the images are signed with test keys, and the answers of the `ai` command
-come from a mock. Do not install it on a machine you rely on. `docs/ROADMAP.md` lists what
+no update mechanism, and the images are signed with test keys. The `ai` command answers only
+once the owner has configured a provider (until then the system says AI is not configured), and
+no real provider is contacted in the tests. Do not install it on a machine you rely on. `docs/ROADMAP.md` lists what
 stands between today and a first release. What the system does not protect is stated plainly
 in `docs/LIMITATIONS.md`; the security review records are indexed in `docs/review/README.md`;
 and security reports go through the private channel in `SECURITY.md`.

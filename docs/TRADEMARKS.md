@@ -2,12 +2,15 @@
 
 **Status: proposed, not in force.** This draft follows option 2 of the release plan's brand
 investigation (section 4.6). It takes effect only when the project's owner confirms it, and the
-name search and any registration are separate decisions. It is not legal advice.
+name search and any registration are separate decisions. It is not legal advice. "WayLinux" is the
+project's working name, not its settled public name (decision 13 of `docs/DECISIONS.md`): the
+owner's target for the public name is "Way-OS", the name search has not been done yet, and where
+this draft says "WayLinux" it means the working name.
 
 ## What the marks are
 
 "WayLinux" (the name) and the WayLinux logo (two gate posts and a waypoint, in `brand/src/`) are
-the marks of the WayLinux project. The terms of the artwork *files* are not settled (`LicenseRef-waylinux-brand-proposed`,
+the marks this draft proposes for the project, under its working name. The terms of the artwork *files* are not settled (`LicenseRef-waylinux-brand-proposed`,
 `brand/README.md`: proposed, CC BY-SA 4.0 for the wallpaper and decorative artwork, the logo and
 wordmark reserved; until the owner confirms, all rights are reserved); whatever licence the files
 get covers the files, not the right to present something as WayLinux.
@@ -32,11 +35,12 @@ get covers the files, not the right to present something as WayLinux.
 
 ## Other marks
 
-WayLinux combines this project's own kernel and programs with Ubuntu packages. Ubuntu is a
-registered trademark of Canonical Ltd.; WayLinux is not affiliated with or endorsed by Canonical.
-Linux® is the registered trademark of Linus Torvalds in the U.S. and other countries; whether the
-WayLinux name needs a sublicence for it is an open question for the owner (investigation 6,
-question 5). Debian is a registered trademark owned by Software in the Public Interest, Inc.; the
+Today's test images combine this project's own kernel and programs with Ubuntu packages; the
+published system is to be built from Debian 13 instead (decision 10), and no Debian-based image
+exists yet. Ubuntu is a registered trademark of Canonical Ltd.; WayLinux is not affiliated with or
+endorsed by Canonical. Linux® is the registered trademark of Linus Torvalds in the U.S. and other
+countries; a public identifier that contains "Linux" needs the mark holder's sublicence before it
+is used (decision 13). Debian is a registered trademark owned by Software in the Public Interest, Inc.; the
 image names it only as the family its packages belong to (`ID_LIKE` in os-release). GNOME and the
 GNOME logo are trademarks of the GNOME Foundation; the image's desktop is GNOME, unmodified in
 name. Every other name of a program, project or company that appears in the image or in this

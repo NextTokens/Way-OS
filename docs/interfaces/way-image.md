@@ -12,6 +12,11 @@ one boot path to exercise. The installer accepts only standalone qcow2 regular
 files inside `local/`, rejects symlinks, hardlinks, backing chains and nonblank
 targets, and requires equal virtual sizes. It never accepts `/dev/*`.
 
+This document describes the image built on the old base, Ubuntu 26.04 LTS user space (the
+instance's base, [way-instance.md](way-instance.md)), which decision 15 of
+[../DECISIONS.md](../DECISIONS.md) keeps as the baseline; the published system is to be built from
+Debian 13 (decision 10), and no Debian-based image exists yet.
+
 ## Build, install and run
 
 From the repository root, using the existing tool root, pinned base image and
@@ -195,6 +200,8 @@ are recorded PCR observations, not signed TPM quotes.
 
 ## The root's packages
 
+The distribution, archive snapshot and packages named in this section are those of the old base.
+
 The image is still made on the distribution's cloud image (the builder guest's own
 disk), but its packages are this project's list: `image/packages/preview.list` names
 every installed binary package of the distribution exactly, with no distributor metapackage
@@ -356,6 +363,8 @@ the kernel accepts.
 | `kernel.kexec_load_disabled` | 1 | 0 | None until the next boot (the setting accepts only 1) | Neither `kexec_load` nor `kexec_file_load` can load another kernel (`kernel/kexec_core.c`). Nothing in the image or its recovery uses kexec |
 
 ## Kernel files, what can boot them, what checks them
+
+The distribution kernels, GRUB entries and loaders named in this section are those of the old base.
 
 **Owner decision 9.** The replaceable VM preview carries this project's kernels only, with a
 tested procedure for recovering the VM from outside ([../preview-recovery.md](../preview-recovery.md)).
@@ -758,10 +767,16 @@ This image is not published. Canonical's [intellectual-property policy](https://
 allows internal modifications; for redistribution with its marks it calls for
 approval/certification, otherwise replacement of the marks and recompilation
 into one's own binaries, without reducing rights in individual open-source
-components. The owner must decide that route, review package/source and licence
-obligations, branding, update delivery and signing before any publication.
+components. The owner has since decided the route: the published system is built from
+Debian 13, and nothing taken directly from Canonical's archives, images or sites may be in a
+published artifact (decision 10 in [../DECISIONS.md](../DECISIONS.md)); package, source and
+licence obligations, branding, update delivery and signing are still to be reviewed before any
+publication.
 
 ## The WayLinux brand and the build-time brand check
+
+This section describes the brand on the old-base image ("the distributor" is that base's), under
+the working name "WayLinux", which is not the settled public name (decision 13).
 
 The image presents itself as WayLinux (all choices PROPOSED until the owner confirms them; one
 place, `brand/brand.conf`; see `brand/README.md`). `image/brand-stage.sh` builds two packages from

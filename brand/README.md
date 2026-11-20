@@ -2,7 +2,9 @@
 
 The WayLinux name, mark and artwork, and the files they put into an image. **Every choice here is
 PROPOSED** (the release plan's brand investigation, section 4): the owner accepts or corrects
-them, and a correction is a change to `brand.conf` or to one drawing, then a rebuild.
+them, and a correction is a change to `brand.conf` or to one drawing, then a rebuild. "WayLinux"
+itself is the project's working name, not its settled public name (decision 13 of
+`../docs/DECISIONS.md`); the public name is chosen after a name search.
 
 ## Terms (NOT SETTLED; the proposal is investigation 4.6 option 2, awaiting the owner)
 
@@ -38,6 +40,10 @@ detectors on new pictures and `image/brand-check.py` on stand-in disks.
 viewer and the desktop's own loader show.
 
 ## What an image gets
+
+This section describes the packages as built for the old-base preview (Ubuntu 26.04 LTS user space,
+"the distributor" below); the published system is to be built from Debian 13 (decision 10), and
+nothing in this tree builds them for that base yet.
 
 Two packages, built on the build machine by `brand.py stage` (owned by root, every time at
 `SOURCE_DATE_EPOCH`), installed in the builder guest by the image's package step with the package

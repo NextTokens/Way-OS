@@ -413,6 +413,7 @@ def finish(pid, master, transcript=b'', timeout=30):
 
 
 def owner_request(operation, key=None, endpoint=None, cancel=False):
+    earlier = set(service_pids())  # instances serving other connections (a held one)
     pid, master = as_owner_on_terminal([CLIENT, operation])
     try:
         answers = []
@@ -423,8 +424,8 @@ def owner_request(operation, key=None, endpoint=None, cancel=False):
         transcript = drive(pid, master, answers)
         if operation != 'remove':
             assert not termios.tcgetattr(master)[3] & termios.ECHO, 'key prompt echoes'
-            pids = service_pids()
-            assert len(pids) == 1, pids
+            pids = sorted(set(service_pids()) - earlier)
+            assert len(pids) == 1, (pids, earlier)  # exactly one instance serves this request
             service = pids[0]
             assert resource.prlimit(service, resource.RLIMIT_CORE) == (0, 0)
             assert proc_metadata_safe(service)
@@ -439,9 +440,9 @@ def owner_request(operation, key=None, endpoint=None, cancel=False):
                 os.write(master, key.encode() + b'\n')
         status, transcript = finish(pid, master, transcript)
         deadline = time.monotonic() + 10
-        while service_pids() and time.monotonic() < deadline:  # it restores the terminal as it ends
+        while set(service_pids()) - earlier and time.monotonic() < deadline:  # it restores the terminal as it ends
             time.sleep(.1)
-        assert not service_pids(), 'the setup service did not end'
+        assert not set(service_pids()) - earlier, 'the setup service did not end'
         assert token.encode() not in transcript and wrong.encode() not in transcript, 'key on the terminal'
         assert termios.tcgetattr(master)[3] & termios.ECHO, 'echo stayed off'
         return status, transcript

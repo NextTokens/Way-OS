@@ -87,7 +87,7 @@ for line in process.stdout:
     if "WAY-AUDITLOAD PASS " in line:
         complete = True
     if f"WAY-AUDITLOAD RUN {token}" in line:
-        for path in (root / "local/tmp/way-instance").glob("run-*/serial.log"):
+        for path in desktop.instance_scratch().glob("run-*/serial.log"):
             if token in path.read_text(errors="replace"):
                 run = path.parent
                 break

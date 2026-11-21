@@ -56,22 +56,23 @@ cp /way/payload/audit-bin/* /usr/lib/way-auditlog/
 chmod 755 /usr/lib/way-w1/* /usr/lib/way-auditlog/*
 systemd-sysusers /way/payload/way-auditlog.sysusers
 cp /way/payload/systemd/* /run/systemd/system/
+. /way/payload/account.sh
 n=0
-until pgrep -u ubuntu -x gnome-shell >/dev/null; do
+until pgrep -u "$WAY_USER" -x gnome-shell >/dev/null; do
     n=$((n+1)); [ "$n" -lt 120 ] || fail 'desktop startup'; sleep .25
 done
-session=$(loginctl list-sessions --no-legend | awk '$2 == 1000 && $4 == "seat0" { print $1; exit }')
+session=$(loginctl list-sessions --no-legend | awk -v uid="$WAY_UID" '$2 == uid && $4 == "seat0" { print $1; exit }')
 [ -n "$session" ] || fail 'desktop session'
 sh /way/payload/prompt/install-guest.sh "$session"
 usermod -a -G way-requesters way-auditlog
 systemctl stop gdm3
-loginctl terminate-user ubuntu || :
+loginctl terminate-user "$WAY_USER" || :
 sleep 2
 systemctl start gdm3
 sleep 6
-session=$(loginctl list-sessions --no-legend | awk '$2 == 1000 && $4 == "seat0" { print $1; exit }')
+session=$(loginctl list-sessions --no-legend | awk -v uid="$WAY_UID" '$2 == uid && $4 == "seat0" { print $1; exit }')
 [ -n "$session" ] || fail 'new desktop session'
-printf '%s 1000\n' "$session" > /etc/way-prompt/desktop
+printf '%s %s\n' "$session" "$WAY_UID" > /etc/way-prompt/desktop
 cat > /run/systemd/system/way-w1-harmless.service <<'UNIT'
 [Service]
 ExecStart=/usr/lib/way-w1/way-launch ordinary /usr/bin/sleep infinity

@@ -15,20 +15,21 @@ mkdir -p /usr/lib/way-w1 /run/way-prompt /run/way-w1
 cp /way/payload/bin/* /usr/lib/way-w1/
 chmod 755 /usr/lib/way-w1/*
 cp /way/payload/systemd/* /run/systemd/system/
-wait_for 'pgrep -u ubuntu -x gnome-shell >/dev/null' 'desktop startup'
-session=$(loginctl list-sessions --no-legend | awk '$2 == 1000 && $4 == "seat0" { print $1; exit }')
+. /way/payload/account.sh
+wait_for 'pgrep -u "$WAY_USER" -x gnome-shell >/dev/null' 'desktop startup'
+session=$(loginctl list-sessions --no-legend | awk -v uid="$WAY_UID" '$2 == uid && $4 == "seat0" { print $1; exit }')
 [ -n "$session" ] || fail 'desktop session'
 sh /way/payload/prompt/install-guest.sh "$session"
 # A directory at this uid is present but cannot be copied as a phrase.
-mkdir -p /etc/way-prompt/indicators/1000
+mkdir -p "/etc/way-prompt/indicators/$WAY_UID"
 systemctl stop gdm3
-loginctl terminate-user ubuntu || :
+loginctl terminate-user "$WAY_USER" || :
 sleep 2
 systemctl start gdm3
 sleep 5
-session=$(loginctl list-sessions --no-legend | awk '$2 == 1000 && $4 == "seat0" { print $1; exit }')
+session=$(loginctl list-sessions --no-legend | awk -v uid="$WAY_UID" '$2 == uid && $4 == "seat0" { print $1; exit }')
 [ -n "$session" ] || fail 'new desktop session'
-printf '%s 1000\n' "$session" > /etc/way-prompt/desktop
+printf '%s %s\n' "$session" "$WAY_UID" > /etc/way-prompt/desktop
 cat > /run/systemd/system/way-w1-harmless.service <<'UNIT'
 [Service]
 ExecStart=/usr/lib/way-w1/way-launch ordinary /usr/bin/sleep infinity

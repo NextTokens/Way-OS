@@ -35,9 +35,9 @@ boot it, whatever their names, and that no distribution kernel or distributor lo
 installed (tools/preview-kernels.py); every installed package and program file, and the archive
 entry (image/packages/check.py). The distributor's names in screenshots are the walks' (U11).
 Not checked anywhere yet: an EFI binary signed with a key that is not ours. Not opened at all: compiled
-resources (GResource bundles, compiled GSettings schemas, icon caches, message catalogs) and
-GRUB or Plymouth theme folders; the packages that put the distributor's marks into such files
-are deny-listed instead, so their carrier cannot be installed without a finding.
+resources (GResource bundles, icon caches, message catalogs; compiled GSettings schemas and dconf
+databases only by the Debian profile's settings rule, below) and GRUB or Plymouth theme folders;
+the packages that put the distributor's marks into such files are deny-listed instead, so their carrier cannot be installed without a finding.
 
 Enforced groups fail the check (exit 1) on any finding; reported groups are printed only.
 
@@ -61,6 +61,18 @@ Rules are per base, chosen by --base with the tree's selector values (as image/p
     GLib and dconf apply them;
   - the loader's menu where the disk has it: the boot partition when the disk has one, else
     /boot in the root file system (the Debian disk today).
+  The settings are judged twice: as GNOME reads them now (the compiled schemas,
+  gschemas.compiled, and the compiled dconf databases a profile names; read by this check's own
+  GVDB reader: little-endian version 0 only, every pointer inside the file, at most 16 MiB and
+  200,000 items a table, a key's parent chain ending within 64 steps; a file it refuses is a
+  finding), and as the sources give them (what the next compile makes).
+Limits (the walk of a built image looks at the screens themselves, and must): this check does not
+look at a picture's content (the base's artwork copied under one of the brand's paths, or a
+loader background under /boot/grub, passes it); of compiled resources it reads only the settings;
+an existing user's account picture (AccountsService, ~/.face) is outside it, only the new-user
+template /etc/skel/.face* is checked; the Debian profile's deny rules for every wallpaper folder
+and every Plymouth theme are broader than their purpose (they refuse artwork that is not the
+base's too) until the slice that adds the brand's own splash narrows them.
 A disk whose layout is not the chosen base's is not judged: on a disk in the Debian base's layout
 (no boot partition) without --base debian the check says so, names the option and exits 3, never
 0 (its JSON says "verdict": "not-run"). --base debian reads a disk of either layout.
@@ -201,6 +213,7 @@ DEBIAN_SHOWN = re.compile(SHOWN.pattern + r'|debian|trixie|ceratopsian')
 DEBIAN_PACKAGES = PACKAGES + [
     ('brand', 'desktop-base'), ('brand', 'plymouth-themes'), ('brand', 'plymouth-theme-*'),
     ('services', 'reportbug'), ('services', 'python3-reportbug'), ('services', 'popularity-contest'),
+    ('services', 'debian-reference*'),
 ]
 # What desktop-base 13.0.4 installs outside the folders of other packages (its file list, read
 # on the Debian desktop), and Debian's logos by name wherever they are.
@@ -344,6 +357,9 @@ class Image:
 
     @staticmethod
     def link(fs, inode):
+        # A link longer than a path may be (PATH_MAX, 4096 with its end) is refused before it is read.
+        if inode.size > 4095:
+            raise ext4.Unsupported(f'symbolic link inode {inode.number} of {inode.size} bytes')
         if inode.size < 60 and not inode.flags & (ext4.EXTENTS_FL | ext4.INLINE_FL):
             return inode.block[:inode.size].decode('utf-8', 'surrogateescape')
         return fs.read(inode).decode('utf-8', 'surrogateescape')
@@ -371,6 +387,16 @@ class Image:
         if inode is None or not stat.S_ISREG(inode.mode):
             return None
         return self.fs(name).read(inode, limit=4 * 1024 * 1024).decode('utf-8', 'replace')
+
+    def data(self, name, path, limit):
+        """The bytes of a regular file of at most `limit` bytes, or None when it is not there;
+        a larger file is refused."""
+        inode = self.lookup(name, path)
+        if inode is None or not stat.S_ISREG(inode.mode):
+            return None
+        if inode.size > limit:
+            raise Unreadable(f'{path} is larger than {limit} bytes')
+        return self.fs(name).read(inode)
 
     def esp_paths(self):
         """Every path on the EFI partition, from mtools."""
@@ -413,13 +439,17 @@ def installed_packages(image):
 
 def pe_section(data, wanted):
     """The bytes of one PE section, or None."""
+    # Every offset is checked against the file's length first: a short or malformed header is
+    # not a PE file (firmware loads none such), never an error.
     if len(data) < 0x40 or data[:2] != b'MZ':
         return None
     pe = struct.unpack_from('<I', data, 0x3c)[0]
-    if data[pe:pe + 4] != b'PE\0\0':
+    if pe + 24 > len(data) or data[pe:pe + 4] != b'PE\0\0':
         return None
     count, optional = struct.unpack_from('<H', data, pe + 6)[0], struct.unpack_from('<H', data, pe + 20)[0]
     table = pe + 24 + optional
+    if table + 40 * count > len(data):
+        return None
     for i in range(count):
         name, vsize, _addr, size, pointer = struct.unpack_from('<8sIIII', data, table + 40 * i)
         if name.rstrip(b'\0') == wanted:
@@ -579,6 +609,190 @@ def effective(image, profile):
     return values
 
 
+class Unreadable(Exception):
+    """A compiled settings file this check refuses to read (the reason is the message)."""
+
+
+# Bounds of the compiled settings reader: the file size, the items of one table, and the depth of
+# a key's parent chain and of nested GVariant types.
+GVDB_MAX = 16 * 1024 * 1024
+GVDB_ITEMS = 200_000
+GVDB_DEPTH = 64
+
+
+def gvdb_tables(data):
+    """The root table of a GVDB file (GLib's compiled settings: gschemas.compiled, a dconf
+    database): {full key: (type, start, end)}. Only the little-endian form of version 0 is read;
+    every pointer must lie inside the file and every key's parent chain must end; anything else
+    is refused."""
+    if len(data) < 24 or data[:8] != b'GVariant':
+        raise Unreadable('not a little-endian GVDB file')
+    version, _options, start, end = struct.unpack_from('<IIII', data, 8)
+    if version != 0:
+        raise Unreadable(f'GVDB version {version}')
+    return gvdb_table(data, start, end)
+
+
+def gvdb_table(data, start, end):
+    if not 0 <= start <= end <= len(data) or end - start < 8:
+        raise Unreadable('a table outside the file')
+    bloom, buckets = struct.unpack_from('<II', data, start)
+    bloom &= (1 << 27) - 1
+    first = start + 8 + 4 * bloom + 4 * buckets
+    if first > end or (end - first) % 24:
+        raise Unreadable('a table of the wrong size')
+    count = (end - first) // 24
+    if count > GVDB_ITEMS:
+        raise Unreadable('a table with too many items')
+    items = [struct.unpack_from('<IIIHccII', data, first + 24 * i) for i in range(count)]
+    keys = {}
+
+    def key(index, depth=0):
+        if index in keys:
+            return keys[index]
+        if depth > GVDB_DEPTH:
+            raise Unreadable('a key whose parent chain does not end')
+        _hash, parent, key_start, key_size, _type, _unused, _a, _b = items[index]
+        if key_start + key_size > len(data):
+            raise Unreadable('a key outside the file')
+        own = data[key_start:key_start + key_size].decode('utf-8', 'replace')
+        if parent == 0xFFFFFFFF:
+            keys[index] = own
+        elif parent < count:
+            keys[index] = key(parent, depth + 1) + own
+        else:
+            raise Unreadable('a key with a parent outside its table')
+        return keys[index]
+
+    table = {}
+    for index, (_hash, _parent, _ks, _kz, kind, _unused, value_start, value_end) in enumerate(items):
+        if kind in (b'v', b'H') and not 0 <= value_start <= value_end <= len(data):
+            raise Unreadable('a value outside the file')
+        table[key(index)] = (kind.decode('latin-1'), value_start, value_end)
+    return table
+
+
+def gvdb_value(data, table, name):
+    """The variant stored under a key ('v' item), as (type string, bytes), or None."""
+    entry = table.get(name)
+    if entry is None or entry[0] != 'v':
+        return None
+    blob = data[entry[1]:entry[2]]
+    cut = blob.rfind(b'\0')
+    if cut < 0:
+        raise Unreadable(f'{name}: a variant without its type')
+    kind = blob[cut + 1:].decode('ascii', 'replace')
+    if variant_type_end(kind, 0) != len(kind):
+        raise Unreadable(f'{name}: a variant of an unreadable type')
+    return kind, blob[:cut]
+
+
+FIXED = {'b': 1, 'y': 1, 'n': 2, 'q': 2, 'i': 4, 'u': 4, 'h': 4, 'x': 8, 't': 8, 'd': 8}
+
+
+def variant_type_end(kind, at, depth=0):
+    """The end of the one complete GVariant type that starts at `at`, or -1."""
+    if depth > GVDB_DEPTH or at >= len(kind):
+        return -1
+    c = kind[at]
+    if c in FIXED or c in 'sogv':
+        return at + 1
+    if c in 'am':
+        return variant_type_end(kind, at + 1, depth + 1)
+    if c in '({':
+        close = ')' if c == '(' else '}'
+        at += 1
+        while at < len(kind) and kind[at] != close:
+            at = variant_type_end(kind, at, depth + 1)
+            if at < 0:
+                return -1
+        return at + 1 if at < len(kind) else -1
+    return -1
+
+
+def variant_string(kind, blob):
+    """A string GVariant ('s'), or a variant holding one, or the first member of a tuple whose
+    first member is one (a compiled schema stores a key as (default, ...)); None for any other."""
+    if kind == 'v':
+        cut = blob.rfind(b'\0')
+        return None if cut < 0 else variant_string(blob[cut + 1:].decode('ascii', 'replace'), blob[:cut])
+    if kind == 's':
+        if not blob.endswith(b'\0') or b'\0' in blob[:-1]:
+            raise Unreadable('a string without its end')
+        return blob[:-1].decode('utf-8', 'replace')
+    if kind.startswith('(') and kind[1:2] == 's':
+        end = variant_type_end(kind, 1)
+        if end == len(kind) - 1:
+            # The only member: it fills the tuple.
+            return variant_string('s', blob)
+        size = len(blob)
+        width = 1 if size <= 0xFF else 2 if size <= 0xFFFF else 4 if size <= 0xFFFFFFFF else 8
+        if size < width:
+            raise Unreadable('a tuple shorter than its framing')
+        # A non-fixed member that is not the last ends where the tuple's last framing offset says.
+        stop = int.from_bytes(blob[size - width:], 'little')
+        if stop > size - width:
+            raise Unreadable('a tuple member outside the tuple')
+        return variant_string('s', blob[:stop])
+    return None
+
+
+def compiled_value(image, profile, schema, key, schemas):
+    """(value, where) of one key as GSettings reads it for a dconf profile: the first compiled
+    database of the profile that has it (the user's own database is not in an image, so a
+    profile's user-db is not read), else the compiled schema default (overrides included).
+    Unreadable is raised for a file the reader refuses."""
+    text = image.text('root', f'/etc/dconf/profile/{profile}') or \
+        image.text('root', f'/usr/share/dconf/profile/{profile}') or ''
+    name = '/' + schema.replace('.', '/') + '/' + key
+    for entry in (line.strip() for line in text.splitlines()):
+        kind, _sep, where = entry.partition(':')
+        if kind == 'system-db' and re.fullmatch(r'[A-Za-z0-9_.-]+', where):
+            path = f'/etc/dconf/db/{where}'
+        elif kind == 'file-db' and where.startswith('/'):
+            path = where
+        else:
+            continue
+        data = image.data('root', path, GVDB_MAX)
+        if data is None:
+            continue
+        found = gvdb_value(data, gvdb_tables(data), name)
+        if found is not None:
+            return variant_string(*found), f'{path} {name}'
+    data, table = schemas
+    entry = table.get(schema)
+    if entry is None or entry[0] != 'H':
+        return None, f'{SCHEMAS} {schema}: no such schema'
+    found = gvdb_value(data, gvdb_table(data, entry[1], entry[2]), key)
+    if found is None:
+        return None, f'{SCHEMAS} {schema} {key}: no such key'
+    return variant_string(*found), f'{SCHEMAS} {schema} {key}'
+
+
+SCHEMAS = '/usr/share/glib-2.0/schemas/gschemas.compiled'
+
+
+def alternative_record(text):
+    """(master link, [choices]) of an update-alternatives record, or None when it cannot be read:
+    the mode, the link, the slaves (name, link) up to an empty line, then each choice (its path,
+    its priority, one path per slave) up to an empty line."""
+    lines = text.split('\n')
+    if len(lines) < 4 or lines[0] not in ('auto', 'manual') or not lines[1].startswith('/'):
+        return None
+    at, slaves = 2, 0
+    while at < len(lines) and lines[at] != '':
+        at += 2
+        slaves += 1
+    at += 1
+    choices = []
+    while at < len(lines) and lines[at] != '' and len(choices) < 10_000:
+        if at + 1 >= len(lines) or not lines[at + 1].lstrip('-').isdigit():
+            return None
+        choices.append(lines[at])
+        at += 2 + slaves
+    return lines[1], choices
+
+
 def unquote(value):
     match = re.fullmatch(r"'([^'\\]*)'", value)
     return match[1] if match else None
@@ -603,15 +817,21 @@ def positive_findings(image, base):
     for path in brand_conf.BASES[base]['diverted'] + brand_conf.BASES[base]['hidden']:
         if (path, path + '.distrib', 'waylinux-base-files') not in diverted:
             findings.append(('identity', 'diversion', f'root:{path}', 'not diverted by waylinux-base-files'))
-    # The brand's alternatives point at its folders; no alternative's record (its links and
-    # choices) names a denied path, and no link of /etc/alternatives points at one.
+    # The brand's alternatives are registered (dpkg's record names the link and the brand's
+    # folder among its choices) and in effect (both links resolve to that folder); no
+    # alternative's record (its links and choices) names a denied path, and no link of
+    # /etc/alternatives points at one.
     for name, (link, folder) in ALTERNATIVES.items():
         target = image.readlink('root', f'/etc/alternatives/{name}')
         folder_inode = image.lookup('root', folder)
+        record = alternative_record(image.text('root', f'/var/lib/dpkg/alternatives/{name}') or '')
+        if record is None or record[0] != link or folder not in record[1]:
+            findings.append(('brand', 'alternative', f'root:/var/lib/dpkg/alternatives/{name}',
+                             f'not registered with the link {link} and the choice {folder}'))
         if image.readlink('root', link) != f'/etc/alternatives/{name}' or target != folder or \
                 folder_inode is None or not stat.S_ISDIR(folder_inode.mode):
             findings.append(('brand', 'alternative', f'root:/etc/alternatives/{name}',
-                             f'{link} does not resolve to {folder} (is {target!r})'))
+                             f'{link} does not resolve to {folder} (is {str(target)[:120]!r})'))
     for path in image.glob('root', '/var/lib/dpkg/alternatives/*'):
         text = image.text('root', path) or ''
         for choice in sorted({line.strip() for line in text.splitlines() if line.startswith('/')}):
@@ -622,18 +842,51 @@ def positive_findings(image, base):
         if target and denied(target, base):
             findings.append(('brand', 'alternative-choice', f'root:{path}', target[:160]))
     # The effective settings name the brand's files, and the background is drawn.
+    # Twice: as GNOME reads them now (the compiled schemas and dconf databases), and as the
+    # sources give them (what the next compile makes). Both must name the brand's files.
     profiles = {}
+    try:
+        data = image.data('root', SCHEMAS, GVDB_MAX)
+        if data is None:
+            raise Unreadable(f'{SCHEMAS} is not there')
+        schemas = (data, gvdb_tables(data))
+    except Unreadable as error:
+        schemas = None
+        findings.append(('brand', 'setting', f'root:{SCHEMAS}', f'compiled settings unreadable: {error}'[:160]))
+
+    def own_file(value, prefixes):
+        path = value or ''
+        path = path[len('file://'):] if path.startswith('file://') else path
+        real = image.realpath('root', path) if path.startswith('/') else None
+        inode = image.lookup('root', real) if real else None
+        return bool(inode is not None and stat.S_ISREG(inode.mode) and any(real.startswith(p) for p in prefixes))
+
     for schema, key, profile, prefixes in SETTINGS:
         current = profiles.setdefault(profile, effective(image, profile))
         value, where = current.get((schema, key), ('', 'no setting'))
-        path = unquote(value) or ''
-        path = path[len('file://'):] if path.startswith('file://') else path
-        real = image.realpath('root', path) if path.startswith('/') else None
-        if not real or not any(real.startswith(p) for p in prefixes) or image.text('root', real) is None:
+        if not own_file(unquote(value), prefixes):
             findings.append(('brand', 'setting', f'root:{where}', f'{schema} {key}={value[:120]} is not the brand\'s file'))
+        if schemas is None:
+            continue
+        try:
+            value, where = compiled_value(image, profile, schema, key, schemas)
+        except Unreadable as error:
+            findings.append(('brand', 'setting', f'root:{profile} profile', f'compiled settings unreadable: {error}'[:160]))
+            continue
+        if not own_file(value, prefixes):
+            findings.append(('brand', 'setting', f'root:{where}'[:160],
+                             f'compiled {schema} {key}={str(value)[:100]!r} is not the brand\'s file'))
     value, where = profiles['user'].get(('org.gnome.desktop.background', 'picture-options'), ('', ''))
     if unquote(value) == 'none':
         findings.append(('brand', 'background-drawn', f'root:{where}', 'org.gnome.desktop.background picture-options=none'))
+    if schemas is not None:
+        try:
+            value, where = compiled_value(image, 'user', 'org.gnome.desktop.background', 'picture-options', schemas)
+        except Unreadable as error:
+            value, where = None, str(error)
+        if value == 'none':
+            findings.append(('brand', 'background-drawn', f'root:{where}'[:160],
+                             'compiled org.gnome.desktop.background picture-options=none'))
     # No compound of the base's name in the identity files, allowed lines included.
     for path in DEBIAN_IDENTITY:
         for number, line in enumerate((image.text('root', path) or '').splitlines(), 1):
@@ -784,7 +1037,12 @@ def main(argv=None):
                                                       indent=2) + '\n')
             print(f'brand-check: NOT RUN ({reason})')
             return 3
-        findings, count, kept = check(raw, args.base)
+        try:
+            findings, count, kept = check(raw, args.base)
+        except (ext4.Unsupported, Unreadable, ValueError, struct.error) as error:
+            # A disk the readers refuse is a failure said in one line, never a pass.
+            print(f'brand-check: FAIL (the disk cannot be read: {str(error)[:200]})')
+            return 1
     finally:
         if temporary:
             temporary.unlink(missing_ok=True)

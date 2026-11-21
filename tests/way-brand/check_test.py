@@ -264,21 +264,110 @@ def debian_root():
     return files, links
 
 
+# The schemas the fixture's compiled settings are made from: the four settings the positive rules
+# read, with Debian 13's defaults (desktop-base's files), as GNOME's own schemas declare them.
+FIXTURE_SCHEMAS = """<schemalist>
+  <schema id="org.gnome.desktop.background" path="/org/gnome/desktop/background/">
+    <key name="picture-uri" type="s"><default>'file:///usr/share/images/desktop-base/desktop-background.xml'</default></key>
+    <key name="picture-uri-dark" type="s"><default>'file:///usr/share/backgrounds/gnome/adwaita-d.jpg'</default></key>
+    <key name="picture-options" type="s"><default>'zoom'</default></key>
+    <key name="primary-color" type="s"><default>'#023c88'</default></key>
+    <key name="secondary-color" type="s"><default>'#5789ca'</default></key>
+  </schema>
+  <schema id="org.gnome.desktop.screensaver" path="/org/gnome/desktop/screensaver/">
+    <key name="picture-uri" type="s"><default>'file:///usr/share/images/desktop-base/desktop-lockscreen.xml'</default></key>
+    <key name="picture-options" type="s"><default>'zoom'</default></key>
+    <key name="primary-color" type="s"><default>'#023c88'</default></key>
+    <key name="secondary-color" type="s"><default>'#5789ca'</default></key>
+  </schema>
+  <schema id="org.gnome.login-screen" path="/org/gnome/login-screen/">
+    <key name="logo" type="s"><default>''</default></key>
+  </schema>
+</schemalist>
+"""
+
+
+def compile_settings(work, files, links):
+    """The compiled settings of a fixture root, made by GLib's own tools from its sources as a
+    package trigger and gdm3 make them: gschemas.compiled from the schema folder, each system
+    database a profile names from its keyfile folder, and the login screen's defaults from
+    /usr/share/gdm/dconf (its link to /etc/gdm3/greeter.dconf-defaults followed)."""
+    work.mkdir(parents=True)
+    texts = {k: (v.decode('utf-8', 'replace') if isinstance(v, bytes) else v) for k, v in files.items()}
+    resolved = dict(texts)
+    for link, target in links:
+        if target.startswith('/') and target.lstrip('/') in texts:
+            resolved[link] = texts[target.lstrip('/')]
+    out = {}
+    schemas = work / 'schemas'
+    schemas.mkdir()
+    (schemas / 'way-fixture.gschema.xml').write_text(FIXTURE_SCHEMAS)
+    for key, text in resolved.items():
+        if key.startswith('usr/share/glib-2.0/schemas/') and key.endswith('.gschema.override'):
+            (schemas / key.rsplit('/', 1)[1]).write_text(text)
+    subprocess.run(['glib-compile-schemas', str(schemas)], check=True, capture_output=True)
+    out['usr/share/glib-2.0/schemas/gschemas.compiled'] = (schemas / 'gschemas.compiled').read_bytes()
+    folders = {f'etc/dconf/db/{k.split("/")[3][:-2]}': f'{k.rsplit("/", 1)[0]}/'
+               for k in resolved if k.startswith('etc/dconf/db/') and k.split('/')[3].endswith('.d')}
+    folders['usr/share/gdm/greeter-dconf-defaults'] = 'usr/share/gdm/dconf/'
+    for target, folder in folders.items():
+        source = work / target.replace('/', '_')
+        source.mkdir()
+        for key, text in resolved.items():
+            if key.startswith(folder) and '/' not in key[len(folder):]:
+                (source / key[len(folder):]).write_text(text)
+        subprocess.run(['dconf', 'compile', str(work / 'db'), str(source)], check=True, capture_output=True)
+        out[target] = (work / 'db').read_bytes()
+    shutil.rmtree(work)
+    return out
+
+
 def rules_of(out):
     """The rule names of the findings a run printed."""
     return {line.split()[0] for line in out.splitlines() if line.startswith('  ') and not line.startswith('  kept ')}
 
 
+def long_link_case():
+    """A link longer than a path may be is refused before it is read. No tool makes one (the
+    kernel refuses it), so a stand-in inode stands for a crafted disk's. 1 when it fails."""
+    spec = importlib.util.spec_from_file_location('brand_check', ROOT / 'image/brand-check.py')
+    check_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check_module)
+
+    class LongLink:
+        number, size, flags, block = 7, 5000, 0, b''
+
+    try:
+        check_module.Image.link(None, LongLink())
+        refused = False
+    except check_module.ext4.Unsupported:
+        refused = True
+    except Exception:  # noqa: BLE001  any other error is a failure of this case
+        refused = False
+    print(f'brand-check case debian-odd-long-link: {"PASS" if refused else "FAIL"}')
+    return 0 if refused else 1
+
+
 def debian_cases(work):
     cases = []
 
-    def case(name, group, rule, root=None, drop=(), links=None, drop_links=(), esp=None, boot=None):
+    def case(name, group, rule, root=None, drop=(), links=None, drop_links=(), esp=None, boot=None,
+             compiled_from=None, raw=None, absent=()):
+        """compiled_from: source files the compiled settings are made from INSTEAD of the case's
+        own (a compile that is stale, or sources changed since); raw: files put in after the
+        compile (a compiled file itself broken); absent: files taken out after it."""
         files, base_links = debian_root()
         files.update(root or {})
         for key in drop:
             files.pop(key)
         base_links = [l for l in base_links if l[0] not in drop_links] + list(links or ())
-        cases.append((name, group, rule, files, base_links, esp or {}, boot))
+        sources = dict(files, **(compiled_from or {}))
+        files.update(compile_settings(work / f'{name}-compile', sources, base_links))
+        files.update(raw or {})
+        for key in absent:
+            files.pop(key)
+        rules = rule if isinstance(rule, (set, frozenset)) else ({rule} if rule else set())
+        cases.append((name, group, rules, files, base_links, esp or {}, boot))
 
     esp = {'EFI/BOOT/BOOTX64.EFI': fixtures.pe_image({'.text': b'stub'})}
     status = lambda *names: dpkg_status(['waylinux-brand', *names])
@@ -325,6 +414,17 @@ def debian_cases(work):
          f'auto\n/usr/share/images/vendor-logos\n\n{brand.VENDOR_LOGOS}\n60\n/usr/share/desktop-base/debian-logos\n50\n\n'})
     case('debian-alternative-other-link', 'brand', 'alternative-choice',
          links=[('etc/alternatives/desktop-grub', '/usr/share/images/desktop-base/desktop-grub.png')])
+    # The record right, the link to another folder (one of the brand's, holding the logo).
+    case('debian-alternative-link-elsewhere', 'brand', 'alternative',
+         root={brand.VENDOR_LOGOS.lstrip('/') + '/sub/logo-text-version-64.png': b'\x89PNG logo'},
+         drop_links=['etc/alternatives/vendor-logos'], links=[('etc/alternatives/vendor-logos', brand.VENDOR_LOGOS + '/sub')])
+    # The record alone removed (its links and folder stay): the alternative is not registered.
+    case('debian-alternative-record-only', 'brand', 'alternative', drop=['var/lib/dpkg/alternatives/vendor-logos'])
+    # The record there but naming another choice than the link's value, or another link.
+    case('debian-alternative-record-other', 'brand', 'alternative', root={'var/lib/dpkg/alternatives/vendor-logos':
+         'auto\n/usr/share/images/vendor-logos\n\n/usr/share/waylinux/other-logos\n60\n\n'})
+    case('debian-alternative-record-link', 'brand', 'alternative', root={'var/lib/dpkg/alternatives/vendor-logos':
+         f'auto\n/usr/share/vendor-logos\n\n{brand.VENDOR_LOGOS}\n60\n\n'})
     # The login screen names our wordmark itself: only the vendor-logos registration is missing.
     case('debian-alternative-missing', 'brand', 'alternative',
          drop=['var/lib/dpkg/alternatives/vendor-logos'],
@@ -340,6 +440,31 @@ def debian_cases(work):
     case('debian-setting-folder', 'brand', 'setting', root={
          'usr/share/backgrounds/waylinux/old/waylinux-dark.png': b'\x89PNG',
          'etc/dconf/db/local.d/50-x': "[org/gnome/desktop/screensaver]\npicture-uri='file:///usr/share/backgrounds/waylinux/old'\n"})
+    # GNOME reads the compiled settings: sources right, compiled stale (made from desktop-base's
+    # override), fails; the other way round (sources changed since the compile) fails too.
+    debian_override = ("[org.gnome.desktop.background]\npicture-uri='file:///usr/share/images/desktop-base/"
+                       "desktop-background.xml'\n")
+    case('debian-setting-compiled-stale', 'brand', 'setting', compiled_from={
+         'usr/share/glib-2.0/schemas/90_waylinux-brand.gschema.override': debian_override})
+    case('debian-setting-login-compiled-stale', 'brand', 'setting', compiled_from={
+         GREETER_DEFAULTS: "[org/gnome/login-screen]\nlogo='/usr/share/desktop-base/debian-logos/logo-text-version-64.png'\n"})
+    case('debian-setting-source-not-compiled', 'brand', 'setting',
+         root={'usr/share/glib-2.0/schemas/95_x.gschema.override': debian_override},
+         compiled_from={'usr/share/glib-2.0/schemas/95_x.gschema.override': '# empty\n'})
+    case('debian-setting-compiled-missing', 'brand', 'setting',
+         raw={'usr/share/glib-2.0/schemas/gschemas.compiled': b''})
+    case('debian-setting-compiled-broken', 'brand', 'setting',
+         raw={'usr/share/glib-2.0/schemas/gschemas.compiled': b'GVariant\0\0\0\0\0\0\0\0\xff\xff\0\0\xff\xff\0\0'})
+    case('debian-setting-compiled-absent', 'brand', 'setting', absent=['usr/share/glib-2.0/schemas/gschemas.compiled'])
+    # The source halves alone: a source changed after the compile (the compile still right).
+    case('debian-setting-not-drawn-source', 'brand', 'background-drawn',
+         root={'etc/dconf/db/local.d/02-way-background': "[org/gnome/desktop/background]\npicture-options='none'\n"},
+         compiled_from={'etc/dconf/db/local.d/02-way-background': '# compiled before\n'})
+    case('debian-setting-login-source', 'brand', 'setting',
+         root={GREETER_DEFAULTS: "[org/gnome/login-screen]\nlogo='/usr/share/images/desktop-base/login-logo.png'\n"},
+         compiled_from={GREETER_DEFAULTS: f"[org/gnome/login-screen]\nlogo='{GREETER_LOGO}'\nenable-smartcard-authentication=false\n"})
+    case('debian-setting-not-drawn-compiled', 'brand', 'background-drawn',
+         compiled_from={'etc/dconf/db/local.d/02-way-background': "[org/gnome/desktop/background]\npicture-options='none'\n"})
     case('debian-setting-not-drawn', 'brand', 'background-drawn', root={'etc/dconf/db/local.d/02-way-background':
          "[org/gnome/desktop/background]\npicture-options='none'\n"})
     case('debian-setting-login-logo', 'brand', 'setting',
@@ -348,6 +473,15 @@ def debian_cases(work):
          drop=[brand.VENDOR_LOGOS.lstrip('/') + '/logo-text-version-64.png'],
          root={brand.VENDOR_LOGOS.lstrip('/') + '/logo.svg': 'x'})
     case('debian-services-package', 'services', 'package', root={'var/lib/dpkg/status': status('reportbug')})
+    case('debian-services-reference', 'services', 'package', root={'var/lib/dpkg/status': status('debian-reference-en')})
+    # Odd disk input, refused in one line, never a traceback: a boot file with a plausible but
+    # short executable header, and a link longer than a path may be (made beside the reader).
+    case('debian-odd-short-pe', None, None, root={'boot/short.efi': b'MZ' + b'\0' * 58 + b'\x40\0\0\0PE\0\0'})
+    # A header that fits but a section table that does not.
+    case('debian-odd-short-pe-table', None, None, root={'boot/table.efi': b'MZ' + b'\0' * 58 + b'\x40\0\0\0' +
+         b'PE\0\0' + b'\x64\x86' + b'\x05\0' + b'\0' * 12 + b'\0\0' + b'\0\0'})
+    case('debian-odd-link-loop', 'refused', None, drop=['etc/issue'],
+         links=[('etc/issue', 'issue.loop'), ('etc/issue.loop', 'issue')])
     case('debian-services-archive-source', 'services', 'archive-source', root={'etc/apt/sources.list.d/debian.sources':
          'Types: deb\nURIs: http://deb.debian.org/debian/\nSuites: trixie\nComponents: main\n'})
     case('debian-boot-esp-directory', 'boot', 'path', esp={'EFI/debian/grubx64.efi': b'MZ'})
@@ -357,13 +491,23 @@ def debian_cases(work):
     failures = 0
     groups = ('brand', 'dress', 'identity', 'services', 'boot')
     for name, group, rule, files, links, extra_esp, boot in cases:
+        if group == 'refused':
+            disk = make_disk(work, name, files, boot or {}, {**esp, **extra_esp}, links, boot_partition=boot is not None)
+            code, out = run_check(disk, '--base', 'debian')
+            ok = code == 1 and 'brand-check: FAIL (the disk cannot be read' in out and 'Traceback' not in out
+            print(f'brand-check case {name}: {"PASS" if ok else "FAIL"} (exit={code}, a clean refusal)')
+            failures += 0 if ok else 1
+            if not ok:
+                print(out)
+            shutil.rmtree(work / name)
+            continue
         disk = make_disk(work, name, files, boot or {}, {**esp, **extra_esp}, links, boot_partition=boot is not None)
         code, out = run_check(disk, '--base', 'debian')
         rules = rules_of(out)
         if group is None:
             ok = code == 0 and not rules
         else:
-            ok = code == 1 and rules == {rule} and f'brand-check {group} (enforced): 0' not in out and \
+            ok = code == 1 and rules == rule and f'brand-check {group} (enforced): 0' not in out and \
                 all(f'brand-check {g} (enforced): 0 finding' in out for g in groups if g != group)
         if name == 'debian-clean':
             # The earlier base's rules do not judge a disk of this layout, and say how it is judged.
@@ -374,7 +518,7 @@ def debian_cases(work):
             failures += 1
             print(out)
         shutil.rmtree(work / name)
-    return failures, len(cases)
+    return failures + long_link_case(), len(cases) + 1
 
 
 if __name__ == '__main__':

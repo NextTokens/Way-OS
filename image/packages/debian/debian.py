@@ -22,6 +22,8 @@ image/build.sh) are read as guest.py reads them.
 import importlib.util
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 
 # Beside this file in the payload (packages/); one folder up in the repository (the host tests).
@@ -46,6 +48,12 @@ CLOUD_LEFTOVERS = (Path('/etc/network/interfaces.d/50-cloud-init'),
                    Path('/etc/systemd/network/10-cloud-init-eth0.network'),
                    Path('/etc/netplan/50-cloud-init.yaml'),
                    Path('/etc/netplan/90-default.yaml'))
+
+# Folders a refused package leaves behind once purged (netplan.io: an empty /etc/netplan, and the
+# compiled Python files of its command under /usr/share/netplan, whose sources went with it); each
+# goes when no installed package owns it (image/packages/check.py --base debian fails a compiled
+# Python file whose source is absent).
+REFUSED_LEFTOVERS = (Path('/usr/share/netplan'), Path('/etc/netplan'))
 
 guest.SOURCES = STEP_SOURCES
 # No account or group of a purged Debian package is known to be left behind.
@@ -130,6 +138,14 @@ def enforce():
     for leftover in CLOUD_LEFTOVERS:
         if leftover.exists() or leftover.is_symlink():
             leftover.unlink()
+    for folder in REFUSED_LEFTOVERS:
+        if not folder.exists():
+            continue
+        owned = subprocess.run(['dpkg-query', '-S', str(folder)], capture_output=True).returncode == 0
+        if owned:
+            guest.fail(f'{folder} is owned by an installed package; it is not a leftover')
+        shutil.rmtree(folder)
+        guest.say(f'removed {folder}, left by a purged package')
 
 
 def seal():

@@ -245,6 +245,9 @@ def debian_tree():
     files[image_check.PREFERENCES] = (
         f'Package: {" ".join(refused_names)}\nPin: version *\nPin-Priority: -1\n').encode()
     files[image_check.BOOT_PIN] = (ROOT / 'image/debian/way-boot.pref').read_bytes()
+    # A compiled Python file with its source beside it, as Debian's packages leave them.
+    files['usr/lib/python3/dist-packages/way_fixture/__pycache__/m.cpython-313.pyc'] = b'compiled'
+    files['usr/lib/python3/dist-packages/way_fixture/m.py'] = b'# source\n'
     # GRUB's BIOS modules are in the root's /boot (no boot partition).
     files['boot/grub/i386-pc/normal.mod'] = files['usr/lib/grub/i386-pc/normal.mod']
     return files, manifest
@@ -269,6 +272,8 @@ def debian_cases(work, ubuntu_good):
          (ROOT / 'image/guest/way-boot.pref').read_text(), 'image/debian/way-boot.pref'),
         ('Debian: a file of the cloud image left in /etc', 'etc/cloud-release', 'ID=genericcloud\n',
          'files of the cloud image remain in /etc'),
+        ('Debian: a compiled Python file without its source', 'usr/share/netplan/netplan_cli/__pycache__/cli.cpython-313.pyc',
+         'compiled', 'compiled Python files without their source'),
         ('Debian: a refused package installed', 'var/lib/dpkg/status',
          files['var/lib/dpkg/status'].decode() + 'Package: cloud-init\nStatus: install ok installed\nVersion: 1\n\n',
          'refused packages installed'),
@@ -661,6 +666,10 @@ def guest_scripts_case():
         # Runs from image/builder.sh after the snapshot helper, in the same builder guest
         # (its apt-get update only when the snapshot's indexes are not there yet).
         if path in ('image/guest/boot-purge.sh', 'image/debian/boot-purge.sh'):
+            continue
+        # A host test (no guest): its package lines are fixture text it feeds the desktop payload's
+        # guard (tools/instance/payloads/desktop/apparmor-loads.sh), which must refuse them.
+        if path == 'tests/way-apparmor/guard_test.sh':
             continue
         offenders.append(path)
     result('guest scripts that install packages use the snapshot', not offenders, str(offenders))

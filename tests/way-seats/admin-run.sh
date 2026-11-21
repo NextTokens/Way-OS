@@ -15,6 +15,7 @@ mkdir -p "$payload"
 sh image/programs.sh OUT="$WL/local/build/way-seats/image" KERNEL_SRC="$WL_KERNEL_SRC" >/dev/null
 cp "$WL/local/build/way-seats/image/bin/way-firstboot" "$payload/way-firstboot"
 cp tests/way-seats/admin-test.sh "$payload/test.sh"
+cp tests/way-seats/bases "$payload/"
 cp tests/way-seats/boundary-test.sh image/guest/session desktop/prompt/session-control "$payload/"
 mv "$payload/session" "$payload/session-supervisor"
 printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$payload/run.sh"

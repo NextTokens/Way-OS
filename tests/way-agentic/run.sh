@@ -8,6 +8,7 @@ export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 . "$WL/tools/kernel-out.sh"
 kernel_out instance
 export WL_KERNEL_OUT
+. "$WL/tools/instance/base.sh"
 payload=$(sh "$WL/tests/way-agentic/build.sh")
 name=way-agentic-state-$(date +%Y%m%d-%H%M%S)-$$
 WL_INSTANCE_COMMIT=$name WL_VM_SECONDS=300 \
@@ -16,6 +17,7 @@ reboot=$TMPDIR/reboot-$$
 mkdir -p "$reboot"
 cp "$WL/tests/way-agentic/reboot-test.sh" "$reboot/test.sh"
 cp "$WL/tools/instance/payloads/way-agentic/run.sh" "$reboot/run.sh"
+cp "$WL/tools/instance/payloads/way-agentic/bases" "$reboot/"
 WL_INSTANCE_BASE=$name WL_VM_SECONDS=120 \
     flock "$WL/local/locks/lane-heavy.lock" sh "$WL/tools/instance/run-instance.sh" "$reboot"
-rm "${WL:?}/local/build/instance/${name:?}.qcow2"
+rm "$INSTANCE_OUT/${name:?}.qcow2"

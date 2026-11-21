@@ -40,6 +40,7 @@ cp "$swtpm" "$payload/swtpm/"
 ldd "$swtpm" | awk '$2 == "=>" && $3 ~ /^\// {print $3} $1 ~ /^\/.*ld-linux/ {print $1}' |
 while read -r lib; do cp -L "$lib" "$payload/swtpm/lib/"; done
 cp tools/instance/payloads/way-agentic/*.sh "$payload/"
+cp tools/instance/payloads/way-agentic/bases "$payload/"
 cp tests/way-agentic/user-test.sh "$payload/"
 chmod 755 "$payload/bin/"* "$payload/"*.sh
 printf '%s\n' "$payload"

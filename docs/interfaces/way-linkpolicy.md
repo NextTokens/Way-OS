@@ -44,11 +44,11 @@ Why each is spelled out: the two compilers measured turn on different things by 
 
 | Property | Ubuntu GCC 15.2.0 (build machine) | Debian GCC 14.2.0-19 (Debian 13) |
 |---|---|---|
-| `-fstack-protector-strong`, `-fstack-clash-protection` | on | off (`gcc -Q --help=common`) |
-| `-fcf-protection` | on | off (`none`) |
+| `-fstack-protector-strong`, `-fstack-clash-protection` | on | off |
+| `-fcf-protection` | on | off |
 | `_FORTIFY_SOURCE` | predefined to 3 at `-O1` and above (hence `-U` first: a redefinition is a warning, and warnings are errors) | not defined |
 | PIE | on | on |
-| immediate binding | on | as the no-flags probe of the measurement shows (`describe/c-plain`) |
+| immediate binding | on | off (lazy binding) |
 | deterministic `ar` | on | on (`[D]` is the default) |
 
 Each column is what a program compiled with `-O2 -g` and no flag of ours shows (the build

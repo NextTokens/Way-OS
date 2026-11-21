@@ -1,0 +1,317 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# How each compiled file of this project that an image carries is linked, and what its file
+# must show (docs/interfaces/way-linkpolicy.md). tools/linkpolicy.py judges a built file
+# against its row; tests/way-linkpolicy builds every row through its recipe and judges it.
+#
+# One section per file, [<name>], then "key = value" lines; an unknown field, a field given
+# twice or a second row of a name is an error.
+#   recipe   the recipe that builds it: w1 (services/kernel.mk), auditlog
+#            (services/auditlog/Makefile), ask (services/broker/Makefile), agentic
+#            (services/agentic/build.sh kernel), desktop (desktop/build.sh), prompt
+#            (desktop/prompt/build.sh), image (image/programs.sh)
+#   built    its path below that recipe's output folder
+#   path     where the image installs it
+#   lang     c, or rust (a Rust program, with or without C objects linked in)
+#   kind     pie (dynamic executable), static-pie, static (fixed address), shared (object)
+#   reason   why it is static, or why it links no C library
+#   loader   the dynamic loader of a pie
+#   needed   the exact set of libraries a dynamic file needs (none: no library at all)
+#   glibc    the highest C-library symbol version it may require
+#   require  the evidence its file must carry besides what every file must show:
+#            stack-protector, fortify (docs/interfaces/way-linkpolicy.md says what each
+#            proves), or none; cet (the IBT and shadow-stack note) is accepted but no row
+#            demands it (below)
+# Every file must show, whatever its row: its kind, loader and libraries as stated, no run
+# path, a read-only-after-relocation segment, immediate binding (a fixed-address static file
+# has nothing to bind), a stack that is not executable, no segment both writable and
+# executable, a build id and no path of the build machine.
+#
+# The rows state the target: the file as the image builder guest builds it with Debian's
+# compilers, linked dynamically against the image's libraries unless the row says why not.
+# Where the host build differs only because its linkage has not moved yet, host.* fields
+# state that build's expectation and host.reason says why; tools/linkpolicy.py --expect host
+# judges a host-built file against them and says which of the two it judged.
+#
+# What the toolchains deliver, as measured on Debian 13's (gcc 14.2.0-19, binutils 2.44-3,
+# libc6-dev 2.41-12+deb13u4, rustc 1.85.1+dfsg1-1+deb13u1; tests/way-linkpolicy/debian.sh):
+# - The IBT and shadow-stack note: our C code is compiled with -fcf-protection=full, but the
+#   linker keeps a file's note only when every object in it has one, and Debian's C library
+#   start files (crt1.o, rcrt1.o, crti.o) have none: no file built there, dynamic or static,
+#   carries the note. No row demands it; the check reports it.
+# - Fortification: GCC 14 does not write the level into its compile record (GCC 15 does), so
+#   the evidence is the checked functions our own units call, as their debug information names
+#   them. A program whose sources make no such call cannot show it: its row does not require
+#   fortify (pam_way_rights.so, way-prompt-failure, console-drain; no-xwayland.so has no C
+#   library to fortify against).
+# - Rust: no stable option marks Rust code for IBT and shadow stack (so a Rust file carries no
+#   note either) or protects its stack (Rust code is bounds-checked instead). A Rust row with
+#   C objects requires stack-protector and fortify of those objects' compile records; one
+#   without C requires none. A dynamic Rust file needs libgcc_s.so.1 (unwinding), libc.so.6
+#   and ld-linux-x86-64.so.2, on both compilers measured.
+
+[agentd]
+recipe = w1
+built = bin/agentd
+path = /usr/lib/way-w1/agentd
+lang = c
+kind = static-pie
+reason = an agent's Landlock domain may execute only beneath /usr/lib/way-w1 (services/tools/way_agent_confine.h): the dynamic loader and the C library cannot be opened from inside it
+require = stack-protector fortify
+
+[wayconsent]
+recipe = w1
+built = bin/wayconsent
+path = /usr/lib/way-w1/wayconsent
+lang = c
+kind = static-pie
+reason = an agent's Landlock domain may execute only beneath /usr/lib/way-w1 (services/tools/way_agent_confine.h): the dynamic loader and the C library cannot be opened from inside it
+require = stack-protector fortify
+
+[wayagent]
+recipe = w1
+built = bin/wayagent
+path = /usr/lib/way-w1/wayagent
+lang = c
+kind = static-pie
+reason = an agent's Landlock domain may execute only beneath /usr/lib/way-w1 (services/tools/way_agent_confine.h): the dynamic loader and the C library cannot be opened from inside it
+require = stack-protector fortify
+
+[wayagent-cli]
+recipe = w1
+built = bin/wayagent-cli
+path = /usr/lib/way-w1/wayagent-cli
+lang = c
+kind = static-pie
+reason = an agent's Landlock domain may execute only beneath /usr/lib/way-w1 (services/tools/way_agent_confine.h): the dynamic loader and the C library cannot be opened from inside it
+require = stack-protector fortify
+
+[way-session]
+recipe = w1
+built = bin/way-session
+path = /usr/lib/way-w1/way-session
+lang = c
+kind = static-pie
+reason = an agent's Landlock domain may execute only beneath /usr/lib/way-w1 (services/tools/way_agent_confine.h): the dynamic loader and the C library cannot be opened from inside it
+require = stack-protector fortify
+
+[way-launch]
+recipe = w1
+built = bin/way-launch
+path = /usr/lib/way-w1/way-launch
+lang = c
+kind = static-pie
+reason = an agent's Landlock domain may execute only beneath /usr/lib/way-w1 (services/tools/way_agent_confine.h): the dynamic loader and the C library cannot be opened from inside it
+require = stack-protector fortify
+
+[way-quota-record]
+recipe = w1
+built = bin/way-quota-record
+path = /usr/lib/way-w1/way-quota-record
+lang = c
+kind = static-pie
+reason = an agent's Landlock domain may execute only beneath /usr/lib/way-w1 (services/tools/way_agent_confine.h): the dynamic loader and the C library cannot be opened from inside it
+require = stack-protector fortify
+
+[way-desktop-presenter]
+recipe = desktop
+built = bin/way-desktop-presenter
+path = /usr/lib/way-w1/way-desktop-presenter
+lang = rust
+kind = static-pie
+reason = an agent's Landlock domain may execute only beneath /usr/lib/way-w1 (services/tools/way_agent_confine.h): the dynamic loader and the C library cannot be opened from inside it
+require = stack-protector fortify
+
+[way-auditlog]
+recipe = auditlog
+built = way-auditlog
+path = /usr/lib/way-auditlog/way-auditlog
+lang = rust
+kind = pie
+loader = /lib64/ld-linux-x86-64.so.2
+needed = libcrypto.so.3 libgcc_s.so.1 libc.so.6 ld-linux-x86-64.so.2
+glibc = 2.41
+require = stack-protector fortify
+host.kind = static-pie
+host.require = stack-protector fortify
+host.reason = the host build links it statically; dynamic linking against the image libraries comes with the guest build
+
+[pam_way_rights.so]
+recipe = prompt
+built = pam/pam_way_rights.so
+path = /usr/lib/security/pam_way_rights.so
+lang = c
+kind = shared
+needed = libpam.so.0 libc.so.6
+glibc = 2.41
+require = stack-protector
+
+[way-prompt]
+recipe = prompt
+built = bin/way-prompt
+path = /usr/lib/way-prompt/way-prompt
+lang = rust
+kind = pie
+loader = /lib64/ld-linux-x86-64.so.2
+needed = libgcc_s.so.1 libc.so.6 ld-linux-x86-64.so.2
+glibc = 2.41
+require = stack-protector fortify
+host.kind = static-pie
+host.reason = the host build links it statically; dynamic linking against the image libraries comes with the guest build
+
+[way-prompt-failure]
+recipe = prompt
+built = bin/way-prompt-failure
+path = /usr/lib/way-prompt/way-prompt-failure
+lang = c
+kind = pie
+loader = /lib64/ld-linux-x86-64.so.2
+needed = libc.so.6
+glibc = 2.41
+require = stack-protector
+host.kind = static-pie
+host.reason = the host build links it statically; dynamic linking against the image libraries comes with the guest build
+
+[no-xwayland.so]
+recipe = prompt
+built = bin/no-xwayland.so
+path = /usr/lib/way-prompt/no-xwayland.so
+lang = c
+kind = shared
+reason = preloaded into the kiosk compositor; it defines one function and links no library at all, not even the C library
+needed = none
+require = stack-protector
+
+[way-sak-listener]
+recipe = prompt
+built = bin/way-sak-listener
+path = /usr/lib/way-prompt/way-sak-listener
+lang = rust
+kind = pie
+loader = /lib64/ld-linux-x86-64.so.2
+needed = libgcc_s.so.1 libc.so.6 ld-linux-x86-64.so.2
+glibc = 2.41
+require = none
+host.kind = static-pie
+host.reason = the host build links it statically; dynamic linking against the image libraries comes with the guest build
+
+[way-phrase]
+recipe = prompt
+built = pam/way-phrase
+path = /usr/lib/way-prompt/way-phrase
+lang = c
+kind = pie
+loader = /lib64/ld-linux-x86-64.so.2
+needed = libpam.so.0 libc.so.6
+glibc = 2.41
+require = stack-protector fortify
+
+[way-firstboot]
+recipe = image
+built = bin/way-firstboot
+path = /usr/lib/way-image/way-firstboot
+lang = rust
+kind = pie
+loader = /lib64/ld-linux-x86-64.so.2
+needed = libgcc_s.so.1 libc.so.6 ld-linux-x86-64.so.2
+glibc = 2.41
+require = none
+host.kind = static-pie
+host.reason = the host build links it statically; dynamic linking against the image libraries comes with the guest build
+
+[way-ai-setup]
+recipe = image
+built = bin/way-ai-setup
+path = /usr/lib/way-image/way-ai-setup
+lang = rust
+kind = pie
+loader = /lib64/ld-linux-x86-64.so.2
+needed = libgcc_s.so.1 libc.so.6 ld-linux-x86-64.so.2
+glibc = 2.41
+require = stack-protector fortify
+host.kind = static-pie
+host.reason = the host build links it statically; dynamic linking against the image libraries comes with the guest build
+
+[way-ai-setup-client]
+recipe = image
+built = bin/way-ai-setup-client
+path = /usr/local/bin/way-ai-setup
+lang = c
+kind = pie
+loader = /lib64/ld-linux-x86-64.so.2
+needed = libc.so.6
+glibc = 2.41
+require = stack-protector fortify
+host.kind = static-pie
+host.reason = the host build links it statically; dynamic linking against the image libraries comes with the guest build
+
+[way-audit-verify]
+recipe = image
+built = bin/way-audit-verify
+path = /usr/lib/way-image/way-audit-verify
+lang = c
+kind = pie
+loader = /lib64/ld-linux-x86-64.so.2
+needed = libc.so.6
+glibc = 2.41
+require = stack-protector fortify
+host.kind = static-pie
+host.reason = the host build links it statically; dynamic linking against the image libraries comes with the guest build
+
+[wayllm-broker]
+recipe = ask
+built = product/bin/wayllm-broker
+path = /opt/way-ask/bin/wayllm-broker
+lang = c
+kind = pie
+loader = /lib64/ld-linux-x86-64.so.2
+needed = libcurl.so.4 libc.so.6
+glibc = 2.41
+require = stack-protector fortify
+
+[way-askd]
+recipe = ask
+built = product/bin/way-askd
+path = /opt/way-ask/bin/way-askd
+lang = c
+kind = pie
+loader = /lib64/ld-linux-x86-64.so.2
+needed = libc.so.6
+glibc = 2.41
+require = stack-protector fortify
+
+[ai]
+recipe = ask
+built = product/bin/ai
+path = /opt/way-ask/bin/ai
+lang = c
+kind = pie
+loader = /lib64/ld-linux-x86-64.so.2
+needed = libc.so.6
+glibc = 2.41
+require = stack-protector fortify
+
+[way-agentic]
+recipe = agentic
+built = bin/way-agentic
+path = /usr/lib/way-agentic/way-agentic
+lang = rust
+kind = pie
+loader = /lib64/ld-linux-x86-64.so.2
+needed = libgcc_s.so.1 libc.so.6 ld-linux-x86-64.so.2
+glibc = 2.41
+require = stack-protector fortify
+host.kind = static-pie
+host.reason = the host build links it statically; dynamic linking against the image libraries comes with the guest build
+
+[console-drain]
+recipe = agentic
+built = bin/console-drain
+path = /usr/lib/way-agentic/console-drain
+lang = c
+kind = pie
+loader = /lib64/ld-linux-x86-64.so.2
+needed = libc.so.6
+glibc = 2.41
+require = stack-protector
+host.kind = static-pie
+host.reason = the host build links it statically; dynamic linking against the image libraries comes with the guest build

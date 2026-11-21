@@ -3,7 +3,7 @@
 # The recipes of the image's own programs (image/programs.policy): way-firstboot, way-ai-setup,
 # way-ai-setup-client and way-audit-verify, into OUT/bin.
 #
-#   sh image/programs.sh OUT=dir [KERNEL_SRC=dir] [CC=cc] [RUSTC=rustc]
+#   sh image/programs.sh OUT=dir [KERNEL_SRC=dir] [CC=cc] [AR=ar] [RUSTC=rustc]
 #
 # KERNEL_SRC is the kernel tree whose interface headers are copied in (default: WL_KERNEL_SRC,
 # then linux/). The compile and link properties come from tools/buildflags.sh alone.
@@ -11,12 +11,13 @@ set -eu
 WL=$(cd "$(dirname "$0")/.." && pwd)
 OUT=
 SRC=${WL_KERNEL_SRC:-$WL/linux}
-CC=cc RUSTC=rustc
+CC=cc AR=ar RUSTC=rustc
 for arg; do
     case $arg in
         OUT=/?*) OUT=${arg#OUT=} ;;
         KERNEL_SRC=/?*) SRC=${arg#KERNEL_SRC=} ;;
         CC=?*) CC=${arg#CC=} ;;
+        AR=?*) AR=${arg#AR=} ;;
         RUSTC=?*) RUSTC=${arg#RUSTC=} ;;
         *) echo "image/programs.sh: unknown parameter: $arg" >&2; exit 2 ;;
     esac
@@ -32,8 +33,11 @@ for h in way way_consent lsm landlock; do cp "$SRC/include/uapi/linux/$h.h" "$OU
 $RUSTC --edition=2024 $rustflags $rust_static "$WL/image/firstboot.rs" -o "$OUT/bin/way-firstboot"
 $CC -std=gnu11 $cflags -I "$OUT/include" -c "$WL/services/compat/way_audit_kernel.c" -o "$OUT/obj/ai_setup_audit.o"
 $CC -std=gnu11 $cflags -I "$OUT/include" -c "$WL/image/ai_setup_peer.c" -o "$OUT/obj/ai_setup_peer.o"
-$RUSTC --edition=2024 $rustflags $rust_static \
-    -C link-arg="$OUT/obj/ai_setup_audit.o" -C link-arg="$OUT/obj/ai_setup_peer.o" \
+# The C objects as an archive: rustc places a native library before the C library, which a
+# static link needs (an object given as a link argument comes after it with some versions).
+rm -f "$OUT/obj/libaisetup.a"
+$AR rcs "$OUT/obj/libaisetup.a" "$OUT/obj/ai_setup_audit.o" "$OUT/obj/ai_setup_peer.o"
+$RUSTC --edition=2024 $rustflags $rust_static -L "$OUT/obj" -l static=aisetup \
     "$WL/image/ai_setup.rs" -o "$OUT/bin/way-ai-setup"
 $CC -std=gnu11 $cflags $ld_static "$WL/image/ai_setup_client.c" -o "$OUT/bin/way-ai-setup-client"
 $CC -D_GNU_SOURCE $cflags $ld_static -I "$OUT/include" \

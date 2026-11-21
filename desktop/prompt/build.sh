@@ -10,7 +10,7 @@
 # OUT defaults to WL_PROMPT_OUT, then local/build/way-prompt; KERNEL_SRC to WL_KERNEL_SRC,
 # then linux/. PAM_INCLUDE and PAM_LIB are the PAM headers and library folder (the tool
 # root's by default; the build machine's own are never searched for them). The compile and
-# link properties come from tools/buildflags.sh alone.
+# link properties come from services/compat/buildflags.sh alone.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export TMPDIR=${WL_PROMPT_SCRATCH:-$WL/local/tmp/way-prompt}
@@ -32,7 +32,7 @@ for arg; do
     esac
 done
 mkdir -p "$TMPDIR" "$OUT/obj" "$OUT/bin" "$OUT/pam" "$OUT/include/linux"
-flags=$WL/tools/buildflags.sh
+flags=$WL/services/compat/buildflags.sh
 cflags="-std=gnu11 -Wall -Wextra -Werror $(sh "$flags" c-exe "$WL" "$OUT" /build/prompt)"
 picflags="-std=gnu11 -Wall -Wextra -Werror $(sh "$flags" c-pic "$WL" "$OUT" /build/prompt)"
 rustflags="-D warnings $(sh "$flags" rust "$WL" "$OUT" /build/prompt)"

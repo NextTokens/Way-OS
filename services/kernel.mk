@@ -4,16 +4,16 @@ OUT ?= ../local/build/way-services/kernel
 KERNEL_SRC ?= ../linux
 CC ?= cc
 CFLAGS ?=
-# Compile and link properties: tools/buildflags.sh, the one place they are written.
+# Compile and link properties: services/compat/buildflags.sh, the one place they are written.
 $(foreach v,CC CFLAGS CPPFLAGS LDFLAGS,$(if $(filter environment%,$(origin $(v))),$(error $(v) is read from the command line only, not from the environment)))
-WAY_FLAGS := sh $(abspath ../tools/buildflags.sh)
+WAY_FLAGS := sh $(abspath compat/buildflags.sh)
 override WAY_CFLAGS := $(shell $(WAY_FLAGS) c-exe $(abspath ..) $(abspath $(OUT)) /build/w1)
 ifneq ($(.SHELLSTATUS),0)
-$(error tools/buildflags.sh c-exe failed)
+$(error services/compat/buildflags.sh c-exe failed)
 endif
 override WAY_LDFLAGS := $(shell $(WAY_FLAGS) ld-static-pie)
 ifneq ($(.SHELLSTATUS),0)
-$(error tools/buildflags.sh ld-static-pie failed)
+$(error services/compat/buildflags.sh ld-static-pie failed)
 endif
 KFLAGS = -std=gnu11 -Wall -Wextra -Werror $(WAY_CFLAGS) $(CFLAGS) -DWAY_KERNEL -I$(OUT)/include
 COMMON = compat/way_ipc.c compat/way_proc.c compat/way_rights_kernel.c \

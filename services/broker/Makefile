@@ -22,16 +22,16 @@ OUT := $(OUT_ROOT)/$(VARIANT)
 CC ?= cc
 AR ?= ar
 CFLAGS ?=
-# Compile and link properties: tools/buildflags.sh, the one place they are written.
+# Compile and link properties: services/compat/buildflags.sh, the one place they are written.
 $(foreach v,CC AR CFLAGS CPPFLAGS LDFLAGS EXTRA_CFLAGS,$(if $(filter environment%,$(origin $(v))),$(error $(v) is read from the command line only, not from the environment)))
-WAY_FLAGS := sh $(abspath ../tools/buildflags.sh)
+WAY_FLAGS := sh $(abspath compat/buildflags.sh)
 override WAY_CFLAGS := $(shell $(WAY_FLAGS) c-exe $(abspath ..) $(abspath $(OUT_ROOT)) /build/ask)
 ifneq ($(.SHELLSTATUS),0)
-$(error tools/buildflags.sh c-exe failed)
+$(error services/compat/buildflags.sh c-exe failed)
 endif
 override WAY_LDFLAGS := $(shell $(WAY_FLAGS) ld-pie)
 ifneq ($(.SHELLSTATUS),0)
-$(error tools/buildflags.sh ld-pie failed)
+$(error services/compat/buildflags.sh ld-pie failed)
 endif
 ALL_CFLAGS := -std=gnu11 -Wall -Wextra $(WAY_CFLAGS) $(CFLAGS) $(SANFLAGS) $(MOCKFLAGS) $(EXTRA_CFLAGS) -MMD -MP
 $(OUT)/obj/%.o: %.c

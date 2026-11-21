@@ -6,7 +6,7 @@
 #
 # OUT is the output folder (the presenter is OUT/bin/way-desktop-presenter), KERNEL_SRC the
 # kernel tree whose interface headers are copied in (default: WL_KERNEL_SRC, then linux/).
-# The compile and link properties come from tools/buildflags.sh alone.
+# The compile and link properties come from services/compat/buildflags.sh alone.
 set -eu
 WL=$(cd "$(dirname "$0")/.." && pwd)
 export TMPDIR=$WL/local/tmp/way-desktop
@@ -24,9 +24,9 @@ for arg; do
     esac
 done
 mkdir -p "$TMPDIR" "$OUT/obj" "$OUT/bin" "$OUT/include/linux"
-cflags="-std=gnu11 -Wall -Wextra -Werror $(sh "$WL/tools/buildflags.sh" c-exe "$WL" "$OUT" /build/desktop)"
-rustflags="-D warnings $(sh "$WL/tools/buildflags.sh" rust "$WL" "$OUT" /build/desktop)"
-static=$(sh "$WL/tools/buildflags.sh" rust-static)
+cflags="-std=gnu11 -Wall -Wextra -Werror $(sh "$WL/services/compat/buildflags.sh" c-exe "$WL" "$OUT" /build/desktop)"
+rustflags="-D warnings $(sh "$WL/services/compat/buildflags.sh" rust "$WL" "$OUT" /build/desktop)"
+static=$(sh "$WL/services/compat/buildflags.sh" rust-static)
 for h in way way_consent lsm landlock; do cp "$SRC/include/uapi/linux/$h.h" "$OUT/include/linux/"; done
 objects=""
 for src in desktop/helper/adapter.c services/consent/prompt_rules.c services/compat/way_ipc.c services/compat/way_proc.c services/compat/way_rights_kernel.c; do

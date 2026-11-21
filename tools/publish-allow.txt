@@ -3,7 +3,7 @@
 # An entry allows one exact finding (its full text, or sha256: of it) in one file, and fails
 # the check when it allows nothing. Key material found by parsing is never allowed here.
 # Write a digest with: python3 tools/publish-check.py --digests (locally, never in a public log).
-home-path | tools/buildflags.sh | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
+home-path | services/compat/buildflags.sh | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
 home-path | tools/linkpolicy.py | /home/build | the neutral name builds remap the home folder to, which the check accepts in a built file; it is no one's home
 machine-path | tools/linkpolicy.py | /data/ | a prefix the check refuses in a built file (a build machine's path); not a path of this machine
 machine-path | tools/linkpolicy.py | /media/ | a prefix the check refuses in a built file (a build machine's path); not a path of this machine

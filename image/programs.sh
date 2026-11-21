@@ -6,7 +6,7 @@
 #   sh image/programs.sh OUT=dir [KERNEL_SRC=dir] [CC=cc] [AR=ar] [RUSTC=rustc]
 #
 # KERNEL_SRC is the kernel tree whose interface headers are copied in (default: WL_KERNEL_SRC,
-# then linux/). The compile and link properties come from tools/buildflags.sh alone.
+# then linux/). The compile and link properties come from services/compat/buildflags.sh alone.
 set -eu
 WL=$(cd "$(dirname "$0")/.." && pwd)
 OUT=
@@ -24,7 +24,7 @@ for arg; do
 done
 [ -n "$OUT" ] || { echo 'image/programs.sh: OUT=<absolute folder> is required' >&2; exit 2; }
 mkdir -p "$OUT/obj" "$OUT/bin" "$OUT/include/linux"
-flags=$WL/tools/buildflags.sh
+flags=$WL/services/compat/buildflags.sh
 cflags="-Wall -Wextra -Werror $(sh "$flags" c-exe "$WL" "$OUT" /build/image)"
 rustflags="-D warnings $(sh "$flags" rust "$WL" "$OUT" /build/image)"
 rust_static=$(sh "$flags" rust-static)

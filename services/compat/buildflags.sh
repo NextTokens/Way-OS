@@ -5,9 +5,10 @@
 # Every make file and build script of a program the image carries takes its flags from here
 # (docs/interfaces/way-linkpolicy.md); nothing relies on what a distribution's compiler turns
 # on by itself. image/programs.policy says which properties each built file must show, and
-# tools/linkpolicy.py reads them back from the file.
+# tools/linkpolicy.py reads them back from the file. It lies beside the shared sources of the
+# services so that every source set staged for a build carries it.
 #
-#   sh tools/buildflags.sh SET [TREE OUT NAME]
+#   sh services/compat/buildflags.sh SET [TREE OUT NAME]
 #
 # prints the flags of SET on one line. The compile sets (c-*, rust*) need TREE, OUT and NAME:
 # the build-path remapping maps TREE (the sources) to /waylinux, OUT (the output folder) to

@@ -10,19 +10,19 @@ CFLAGS ?=
 OPENSSL_ROOT := $(ROOT)/local/toolroot/usr
 CRYPTO := $(ROOT)/local/toolroot/usr/lib/x86_64-linux-gnu/libcrypto.a
 CRYPTO_LIBS := -l static=crypto -l static=z -l static=zstd -l static=jitterentropy
-# Compile and link properties: tools/buildflags.sh, the one place they are written.
+# Compile and link properties: services/compat/buildflags.sh, the one place they are written.
 $(foreach v,CC AR RUSTC CFLAGS CPPFLAGS LDFLAGS RUSTFLAGS,$(if $(filter environment%,$(origin $(v))),$(error $(v) is read from the command line only, not from the environment)))
 ifneq ($(findstring remap-path-,$(RUSTFLAGS)),)
 $(error RUSTFLAGS must not override the build path remapping)
 endif
-WAY_FLAGS := sh $(ROOT)/tools/buildflags.sh
+WAY_FLAGS := sh $(ROOT)/services/compat/buildflags.sh
 override WAY_CFLAGS := $(shell $(WAY_FLAGS) c-exe $(ROOT) $(abspath $(OUT)) /build/auditlog)
 ifneq ($(.SHELLSTATUS),0)
-$(error tools/buildflags.sh c-exe failed)
+$(error services/compat/buildflags.sh c-exe failed)
 endif
 override WAY_RUSTFLAGS := $(shell $(WAY_FLAGS) rust $(ROOT) $(abspath $(OUT)) /build/auditlog) $(shell $(WAY_FLAGS) rust-static)
 ifneq ($(.SHELLSTATUS),0)
-$(error tools/buildflags.sh rust failed)
+$(error services/compat/buildflags.sh rust failed)
 endif
 override C_ALL := $(WAY_CFLAGS) -Wall -Wextra -Werror $(CFLAGS)
 override RUST_LINK := -L native=$(OUT) -l static=auditlog -L native=$(dir $(CRYPTO)) $(CRYPTO_LIBS)

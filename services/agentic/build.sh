@@ -22,9 +22,9 @@ out=${WL_AGENTIC_OUT:-$WL/local/build/way-agentic/$mode}
 mkdir -p "$out/obj" "$out/bin" "$out/include/linux"
 exec 9>"$out/build.lock"
 flock 9
-# Compile and link properties: tools/buildflags.sh, the one place they are written.
-flags="-std=gnu11 -Wall -Wextra -Werror $(sh tools/buildflags.sh c-exe "$WL" "$out" /build/agentic)"
-rustflags="-Dwarnings $(sh tools/buildflags.sh rust "$WL" "$out" /build/agentic)"
+# Compile and link properties: services/compat/buildflags.sh, the one place they are written.
+flags="-std=gnu11 -Wall -Wextra -Werror $(sh services/compat/buildflags.sh c-exe "$WL" "$out" /build/agentic)"
+rustflags="-Dwarnings $(sh services/compat/buildflags.sh rust "$WL" "$out" /build/agentic)"
 case $mode in
  plain|san)
  # The host stand-ins: the gate client (wayagent_cli.c, through platform.c) speaks their wire.
@@ -38,7 +38,7 @@ case $mode in
  src=${WL_KERNEL_SRC:-$WL/linux}
  for h in way.h way_consent.h lsm.h landlock.h; do cp "$src/include/uapi/linux/$h" "$out/include/linux/"; done
  flags="$flags -DWAY_KERNEL -I$out/include"
- rustflags="$rustflags $(sh tools/buildflags.sh rust-static)"
+ rustflags="$rustflags $(sh services/compat/buildflags.sh rust-static)"
  backend='services/compat/way_rights_kernel.c services/compat/way_audit_kernel.c services/compat/way_ticket_kernel.c' ;;
  *) exit 2 ;;
 esac
@@ -55,7 +55,7 @@ $AR rcs "$out/libagentic.a" $objects
 $RUSTC --edition=2021 $rustflags services/agentic/main.rs -L "$out" -l static=agentic -o "$out/bin/way-agentic"
 if [ "$mode" = kernel ]; then
  # The first-boot console drain of the agentic image (/usr/lib/way-agentic/console-drain).
- ldflags=$(sh tools/buildflags.sh ld-static-pie)
+ ldflags=$(sh services/compat/buildflags.sh ld-static-pie)
  $CC $flags $ldflags services/agentic/console-drain.c -o "$out/bin/console-drain"
 fi
 printf '%s\n' "$out/bin/way-agentic"

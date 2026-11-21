@@ -7,7 +7,7 @@ reads the built file. Three files:
 
 | File | What it is |
 |---|---|
-| `tools/buildflags.sh` | The flag set: every compile and link property of our programs, in one place |
+| `services/compat/buildflags.sh` | The flag set: every compile and link property of our programs, in one place |
 | `image/programs.policy` | The policy: per compiled file, how it is linked and what its file must show |
 | `tools/linkpolicy.py` | The check: reads one ELF file and judges it against its policy row |
 
@@ -19,7 +19,7 @@ well formed and names every program the recipes build.
 
 ## The flag set
 
-`sh tools/buildflags.sh SET [TREE OUT NAME]` prints the flags of a set on one line. A make file
+`sh services/compat/buildflags.sh SET [TREE OUT NAME]` prints the flags of a set on one line. A make file
 reads it with `$(shell ...)` and stops when the script fails (`.SHELLSTATUS`); a shell script
 assigns it to a variable under `set -e`. A path it cannot remap (not absolute, or with a blank,
 quote, backslash or `=`) ends it with status 2 before anything is printed.

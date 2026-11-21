@@ -90,7 +90,7 @@ recipe prompt sh "$src/desktop/prompt/build.sh" OUT="$out/prompt" KERNEL_SRC="$k
 recipe image sh "$src/image/programs.sh" OUT="$out/image" KERNEL_SRC="$kernel" CC=gcc RUSTC=rustc
 # The libraries a dynamic file needs with these compilers: one small program of each language,
 # with the flag set, dynamically linked (the target rows' needed sets).
-flags=$src/tools/buildflags.sh
+flags=$src/services/compat/buildflags.sh
 printf 'fn main() { println!("{}", std::env::args().count()); }\n' > "$work/probe.rs"
 printf '#include <stdio.h>\nint main(int c, char **v) { char b[16]; snprintf(b, sizeof b, "%%s", v[c - 1]); puts(b); return 0; }\n' > "$work/probe.c"
 recipe probe-rust env -u HOME rustc --edition=2024 $(env -u HOME sh "$flags" rust "$src" "$work" /build/probe) \

@@ -16,4 +16,4 @@ export TMPDIR=$WL_PROMPT_SCRATCH PYTHONDONTWRITEBYTECODE=1
 mkdir -p "$TMPDIR"
 payload=$(sh tests/way-prompt/build.sh)
 cp tests/way-phrase/unavailable-test.sh "$payload/test.sh"
-python3 tests/way-phrase/unavailable.py "$payload"
+python3 "$WL/tests/way-phrase/unavailable.py" "$payload"

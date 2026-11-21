@@ -132,18 +132,28 @@ the login manager): their compromise is outside the threat model, by design.
   *Roadmap:* goal 6. *Traced to:* `docs/ROADMAP.md` (goal 6, "Where it stands"),
   `docs/interfaces/way-image.md` ("Measurements and limits").
 
-- **The test image's boot path is not project-controlled.** The re-signed shim still accepts
-  the vendor's signed bootloader and kernel, which the image also ships, so a vendor-signed
-  alternate kernel can be authorized: the test does not make Way governance mandatory on
-  every allowed boot path. The BIOS menu also retains the ordinary kernel/initrd path, which
-  has no firmware authentication guarantee. And the root filesystem is not authenticated: no
-  dm-verity or equivalent protects it, the user-space verifier in it, or the boot enrolment
-  file.
-  *Why:* closing the vendor-trust boot path needs the project's own loader accepted by a
-  third party or its own platform keys. *Lift:* goals 2 and 5.
-  *Roadmap:* goals 2 and 5. *Traced to:* `docs/interfaces/way-release.md` ("What a real
-  release still needs"), `docs/interfaces/way-secureboot.md` (the boot-chain steps and the
-  final section).
+- **Only this project's kernels boot the preview; not every boot path is authenticated.**
+  Since owner decision 9 the image builder purges the distribution's kernel and loader
+  packages and pins them out of apt, the Secure Boot image carries no shim, no distributor
+  GRUB and no MOK manager (its builder fails if a distributor loader remains on the EFI
+  partition), and every image build fails when its disk holds a kernel or loader other than
+  this project's. What is still not project-controlled or authenticated: the BIOS path checks
+  no signature (GRUB, its configuration, kernel, initrd and command line are unsigned, GRUB
+  has no password, and root can install and start another kernel by hand there: the pin stops
+  apt, not root); the firmware owner can authorise other code, and any image signed with the
+  project key starts (no rollback protection); the removable-path `loader.conf` is not
+  authenticated; and the root filesystem is not authenticated: no dm-verity or equivalent
+  protects it, the user-space verifier in it, or the boot enrolment file. These images and
+  their walks are on the earlier base; on Debian 13 the standard image builds and passes its
+  walk, and the Secure Boot and agentic images do not build yet.
+  *Why:* authenticating the BIOS path and the root filesystem needs mechanisms that are not
+  built, and hardware whose firmware trusts only the vendor's keys needs a loader a third
+  party accepts or the owner's platform keys. *Lift:* goals 2 and 5.
+  *Roadmap:* goals 2, 3 and 5. *Traced to:* `docs/DECISIONS.md` (decision 9),
+  `docs/interfaces/way-image.md` ("Kernel files, what can boot them, what checks them"),
+  `docs/interfaces/way-secureboot.md` (the boot-chain steps and the final section),
+  `docs/interfaces/way-release.md` ("What a real release still needs"), `docs/STATUS.md`
+  (goal 3).
 
 - **The release audit's read budget can stop it on a valid filesystem.** What the audit
   will read from one filesystem is bounded — at most four times the filesystem's size, each

@@ -382,10 +382,11 @@ image lands in `local/build/way-releasekeys` (`WL_SECUREBOOT_OUT`).
 The build creates a signed image with separate kernel, module and boot test
 certificates. The image builder uses its distinct staging project key. After the
 manifest gate, `tools/release/resign-image.py` replaces the staging signatures on
-this project's own files only: shim, the UKI, the kernel inside the UKI and
-`/boot/vmlinuz-<release>`, the release being read from the UKI's `.uname`
-section. The distribution's kernel, GRUB, MokManager and second shim copy keep
-their vendor signatures. The re-signed kernel inode keeps the owner, mode and
+this project's own files only: the removable-path loader (systemd-boot), the UKI
+in both of its slots, the kernel inside the UKI and `/boot/vmlinuz-<release>`, the
+release being read from the UKI's `.uname` section. Since owner decision 9 the image
+carries no distributor kernel or loader to keep a vendor signature
+(`tools/release/resign-image.py`). The re-signed kernel inode keeps the owner, mode and
 times of the inode it replaces, which must be root's and dated from
 `SOURCE_DATE_EPOCH` or the swap is refused; the boot filesystem's own write time is
 taken from the source date as well, so two swaps of one partition give the same
@@ -540,7 +541,7 @@ themselves. None of the following is done by any script here:
   certificates. Hardware whose firmware trusts only Microsoft's keys still needs a shim
   or loader accepted by a third party, or the owner's platform keys: decided at
   hardware acceptance.
-- **An authenticated root.** Secure Boot covers shim, the UKI, the kernel and the
+- **An authenticated root.** Secure Boot covers the loader, the UKI, the kernel and the
   modules. The root filesystem, the user-space verifier in it and
   `/etc/way/boot.enrolment` are ordinary files: no dm-verity or equivalent protects
   them, and the enrolment file is delivered by writing it into the image.

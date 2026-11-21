@@ -10,12 +10,19 @@
  * It does nothing else: it reads no environment, interprets no byte, and prints nothing, as
  * its standard error may be the guest's connection too; how it ended is its exit status alone.
  *
- * Bounds: a core limit of exactly 1 byte (set before anything else), one 64 KiB buffer, a
- * connection closed after IDLE_SECONDS without a byte either way, and a lifetime of
- * LIFE_SECONDS. The relay has bounds of its own, tighter than these.
+ * Bounds, so that what a guest makes the emulator start stays small before the relay has
+ * admitted anything: a core limit of exactly 1 byte (set before anything else); at most SLOTS
+ * connectors alive at once (each holds a lock on one of the files slot-0 .. slot-<SLOTS-1> in the
+ * socket's folder, which only this user may enter; without a free one it ends at once); the
+ * relay reached within CONNECT_SECONDS (a relay that is gone ends it at once, one that does not
+ * accept within that time too); the relay's first byte within REPLY_SECONDS (the relay answers
+ * every request, refusal or tunnel, well within it: a connector that is never admitted ends);
+ * then a connection closed after IDLE_SECONDS without a byte either way, and a lifetime of
+ * LIFE_SECONDS. One 64 KiB buffer. The relay has bounds of its own, tighter than these. The
+ * constants can be set when it is built (-D), which the host test does to keep its waits short.
  *
  * Exit status: 0 when both directions ended, 1 when the socket could not be reached or a
- * transfer failed, 2 when called wrongly, 3 on an idle or lifetime bound.
+ * transfer failed, 2 when called wrongly, 3 on a time bound, 4 when no slot was free.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -23,13 +30,29 @@
 #include <poll.h>
 #include <signal.h>
 #include <string.h>
+#include <stdio.h>
+#include <sys/file.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
+#ifndef IDLE_SECONDS
 #define IDLE_SECONDS 600
+#endif
+#ifndef LIFE_SECONDS
 #define LIFE_SECONDS (6 * 3600)
+#endif
+#ifndef CONNECT_SECONDS
+#define CONNECT_SECONDS 5
+#endif
+#ifndef REPLY_SECONDS
+#define REPLY_SECONDS 45
+#endif
+#ifndef SLOTS
+#define SLOTS 64
+#endif
 #define BUFFER 65536
 
 static char buffer[BUFFER];
@@ -56,11 +79,63 @@ static void shut(int fd)
 		close(fd);
 }
 
+static long long now_ms(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+/* One of the SLOTS lock files in the socket's folder, held until the program ends; -1 if none is free. */
+static int take_slot(const char *path, size_t len)
+{
+	char name[sizeof(((struct sockaddr_un *)0)->sun_path) + 16];
+	size_t folder = len;
+
+	while (folder > 0 && path[folder - 1] != '/')
+		folder--;
+	if (folder <= 1)
+		return -2;
+	for (int i = 0; i < SLOTS; i++) {
+		int fd;
+
+		if (snprintf(name, sizeof(name), "%.*sslot-%d", (int)folder, path, i) >= (int)sizeof(name))
+			return -2;
+		fd = open(name, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+		if (fd < 0)
+			return -2;
+		if (flock(fd, LOCK_EX | LOCK_NB) == 0)
+			return fd;
+		close(fd);
+	}
+	return -1;
+}
+
+/* Connect within CONNECT_SECONDS: a relay whose queue is full makes a connector wait no longer. */
+static int reach(int s, const struct sockaddr_un *addr)
+{
+	long long end = now_ms() + CONNECT_SECONDS * 1000LL;
+	int flags = fcntl(s, F_GETFL);
+
+	if (flags < 0 || fcntl(s, F_SETFL, flags | O_NONBLOCK) != 0)
+		return -1;
+	while (connect(s, (const struct sockaddr *)addr, sizeof(*addr)) != 0) {
+		if (errno != EAGAIN && errno != EINTR)
+			return -1;
+		if (now_ms() >= end)
+			return -1;
+		poll(NULL, 0, 20);
+	}
+	return fcntl(s, F_SETFL, flags);
+}
+
 int main(int argc, char **argv)
 {
 	struct rlimit core = { 1, 1 };
 	struct sockaddr_un addr;
-	int s, in_open = 1, sock_open = 1, devnull;
+	int s, in_open = 1, sock_open = 1, devnull, slot, answered = 0;
+	long long reply_by;
 	size_t len;
 
 	if (setrlimit(RLIMIT_CORE, &core) != 0)
@@ -76,21 +151,35 @@ int main(int argc, char **argv)
 		return 2;
 	signal(SIGPIPE, SIG_IGN);
 	alarm(LIFE_SECONDS);
+	slot = take_slot(argv[1], len);
+	if (slot == -1)
+		return 4;
+	if (slot < 0)
+		return 1;
 
 	memset(&addr, 0, sizeof(addr));
 	addr.sun_family = AF_UNIX;
 	memcpy(addr.sun_path, argv[1], len);
 	s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-	if (s < 0 || connect(s, (struct sockaddr *)&addr, sizeof(addr)) != 0)
+	if (s < 0 || reach(s, &addr) != 0)
 		return 1;
+	reply_by = now_ms() + REPLY_SECONDS * 1000LL;
 
 	while (in_open || sock_open) {
 		struct pollfd fds[2] = {
 			{ .fd = in_open ? 0 : -1, .events = POLLIN },
 			{ .fd = sock_open ? s : -1, .events = POLLIN },
 		};
-		int ready = poll(fds, 2, IDLE_SECONDS * 1000);
+		long long wait = IDLE_SECONDS * 1000LL;
+		int ready;
 
+		/* Until the relay has said its first byte, it has not served this connection. */
+		if (!answered) {
+			wait = reply_by - now_ms();
+			if (wait <= 0)
+				return 3;
+		}
+		ready = poll(fds, 2, (int)wait);
 		if (ready < 0 && errno == EINTR)
 			continue;
 		if (ready < 0)
@@ -110,12 +199,14 @@ int main(int argc, char **argv)
 				return 1;
 			if (n <= 0) {
 				if (i)
-					sock_open = 0;
+					sock_open = 0, answered = 1;
 				else
 					in_open = 0;
 				shut(to);
 				continue;
 			}
+			if (i)
+				answered = 1;
 			if (write_all(to, buffer, (size_t)n) != 0)
 				return 1;
 		}

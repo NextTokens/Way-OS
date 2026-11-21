@@ -14,6 +14,13 @@
 # Usage: sh tests/way-tools/handover-test.sh
 #   WL_TOOLS_TEST_SCRATCH  scratch folder (default: a new folder under local/tmp)
 set -eu
+reported_fail=0
+on_exit() {
+    if [ "$1" -ne 0 ] && [ "$reported_fail" -eq 0 ]; then
+        printf 'handover-test: FAIL stopped at an unchecked step (scratch: %s)\n' "${SCRATCH:-not-created}" >&2
+    fi
+}
+trap 'on_exit $?' EXIT
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 if [ -n "${WL_TOOLS_TEST_SCRATCH:-}" ]; then
     SCRATCH=$WL_TOOLS_TEST_SCRATCH/handover
@@ -25,13 +32,15 @@ else
     OWN_SCRATCH=1
 fi
 export TMPDIR="$SCRATCH"
-# Generous limit against hanging (~20x the slowest 1.5 s case under load), not a speed verdict.
+# Generous limit against hanging (~14x the slowest 2 s quiesce that waits out its tries).
 SELFTEST_TIMEOUT=30
+STOP_TIMEOUT=90
 runner=""
 fail() {
     if [ -n "${runner:-}" ]; then
         kill -KILL "$runner" 2>/dev/null || true
     fi
+    reported_fail=1
     echo "handover-test: FAIL $* (scratch: $SCRATCH)" >&2
     exit 1
 }
@@ -96,6 +105,9 @@ judged pass plain console
 # microseconds while the log is printed, and three times over to meet different moments.
 for burst in 1 2 3; do
     run burst$burst 50 250 0 console
+    if grep -q 'stand-in full' "$SCRATCH/burst$burst.stderr"; then
+        fail "burst$burst: $(tr '\n' ' ' < "$SCRATCH/burst$burst.stderr")"
+    fi
     printed burst$burst 51
     late=$(($(wc -l < "$SCRATCH/burst$burst.seen") - 50))
     [ "$late" -gt 0 ] || fail "burst$burst: no late record met the hand-over"
@@ -238,9 +250,9 @@ rmdir "$SCRATCH/tree/mine"
 (sleep 1.5; for group in init.scope system.slice; do printf 'populated 1\nfrozen 1\n' > "$SCRATCH/tree/$group/cgroup.events"; done) &
 freezer=$!
 rc=0
-timeout "$SELFTEST_TIMEOUT" "$SCRATCH/selftest" stop "$SCRATCH/tree" > "$SCRATCH/stop.console" 2> "$SCRATCH/stop.stderr" || rc=$?
+timeout "$STOP_TIMEOUT" "$SCRATCH/selftest" stop "$SCRATCH/tree" > "$SCRATCH/stop.console" 2> "$SCRATCH/stop.stderr" || rc=$?
 if [ "$rc" -ne 0 ]; then
-    [ "$rc" -ne 2 ] && [ "$rc" -ne 124 ] || selftest_fail stop "$rc" "$SCRATCH/stop.stderr" "$SELFTEST_TIMEOUT"
+    [ "$rc" -ne 2 ] && [ "$rc" -ne 124 ] || selftest_fail stop "$rc" "$SCRATCH/stop.stderr" "$STOP_TIMEOUT"
     err=$(tr '\n' ' ' < "$SCRATCH/stop.stderr" | sed 's/ *$//')
     fail "the wait gave up on groups that froze after a while (exit $rc${err:+; stderr: $err}): $(cat "$SCRATCH/stop.console")"
 fi
@@ -253,15 +265,16 @@ checks=$((checks + 8))
 # newest mount first, and then every disk must be idle. Here on a mounts list and a folder of
 # disks planted in scratch; the self-test's freeze says "WAY-FREEZE <target>" and fails with the
 # errno WAY_SELFTEST_FREEZE names for that target's last part.
-Q=$SCRATCH/quiesce
+Q="$SCRATCH/quiesce fixture"
+Q_MOUNTS=$(printf '%s' "$Q" | sed 's/ /\\040/g')
 rm -rf "$Q"
 mkdir -p "$Q/m/root" "$Q/m/with space" "$Q/m/efi" "$Q/m/results" "$Q/disks/vda" "$Q/disks/vdb"
 : > "$Q/m/hosts"
 printf '0 0\n' > "$Q/disks/vda/inflight"
 printf '       0        0\n' > "$Q/disks/vdb/inflight"
-printf '%s\n' "/dev/vda1 $Q/m/root ext4 rw 0 0" "proc /proc proc rw 0 0" "/dev/vda15 $Q/m/efi vfat rw 0 0" \
-    "tmpfs $Q/m/tmp tmpfs rw 0 0" "/dev/vdb $Q/m/with\040space ext4 rw 0 0" "/dev/vda1 $Q/m/hosts ext4 rw 0 0" \
-    "/dev/vdc $Q/m/results ext4 rw 0 0" > "$Q/mounts"
+printf '%s\n' "/dev/vda1 $Q_MOUNTS/m/root ext4 rw 0 0" "proc /proc proc rw 0 0" "/dev/vda15 $Q_MOUNTS/m/efi vfat rw 0 0" \
+    "tmpfs $Q_MOUNTS/m/tmp tmpfs rw 0 0" "/dev/vdb $Q_MOUNTS/m/with\040space ext4 rw 0 0" "/dev/vda1 $Q_MOUNTS/m/hosts ext4 rw 0 0" \
+    "/dev/vdc $Q_MOUNTS/m/results ext4 rw 0 0" > "$Q/mounts"
 # quiesce <name> <tries> [mounts] [disks]: the console of one quiesce, in $Q/<name>.console.
 quiesce() {
     rc=0
@@ -286,14 +299,14 @@ WAY_SELFTEST_FREEZE="results=EPERM" quiesce refused 200
 said refused "WAY-INIT FAILED the file system at $Q/m/results could not be frozen before the power-off: Operation not permitted" \
     "a freeze refused for another reason than the two accepted ones was not a failure line"
 [ "$(grep -c '^WAY-INIT FAILED' "$Q/refused.console")" = 1 ] || fail "a refused freeze failed more than its own file system"
-printf '%s\n' "/dev/vdd $Q/m/gone ext4 rw 0 0" > "$Q/mounts-gone"
+printf '%s\n' "/dev/vdd $Q_MOUNTS/m/gone ext4 rw 0 0" > "$Q/mounts-gone"
 quiesce gone 200 "$Q/mounts-gone"
 said gone "WAY-INIT FAILED the file system at $Q/m/gone could not be frozen" "a mount point that cannot be opened (no such folder) was not a failure line"
 # The mounts list unreadable, or longer than the quiesce can hold.
 quiesce unread 200 "$Q/no-such-mounts"
 said unread "WAY-INIT FAILED the mounts of the instance could not be read" "a mounts list that cannot be read was not a failure line"
 i=0
-while [ $i -lt 513 ]; do echo "/dev/vda1 $Q/m/root ext4 rw 0 0"; i=$((i + 1)); done > "$Q/mounts-long"
+while [ $i -lt 513 ]; do echo "/dev/vda1 $Q_MOUNTS/m/root ext4 rw 0 0"; i=$((i + 1)); done > "$Q/mounts-long"
 quiesce long 200 "$Q/mounts-long"
 said long "WAY-INIT FAILED not every file system of the instance could be listed" "a mounts list longer than the quiesce holds was not a failure line"
 # The counts in flight: a disk gone away (no count) is skipped; a count that cannot be read, or

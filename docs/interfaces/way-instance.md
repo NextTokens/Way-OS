@@ -834,9 +834,10 @@ must equal the sum of its rows exactly. A mention's reason
 is a true kind: comment, fixture, no-network switch, runtime client, guard text, local data,
 diagnostic message, local operand or no source. The tracked baseline is the word inventory seal: counts may fall freely, while a rise
 or new row requires a visible baseline line edit. Configuration digests can be replaced in
-a visible review. `--suggest` prints candidate TSV rows, retaining known class and owner
-for existing rows and leaving new classifications and explanations for a person, without
-changing a file. Strict mode fails on vendor and host-configuration rows.
+a visible review. `--suggest` prints candidate TSV rows; raised rows keep their owner, show
+`?` for the class, and name the former class in a review comment, while new rows also need
+classification and explanation by a person. It changes no file. Strict mode fails on vendor and
+host-configuration rows.
 The `guest-pin` class is used only where the Debian guest snapshot check covers that run;
 `pinned-source` covers host fetches constrained to a pinned source. Computed sources have an
 owner and a specific reason.

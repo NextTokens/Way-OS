@@ -159,9 +159,14 @@ class SafeTarInfo(tarfile.TarInfo):
         archive._source_extension_bytes = total
 
     def _proc_pax(self, archive):
+        require(self.type != tarfile.XGLTYPE, 'tar global header')
         require(0 <= self.size <= MAX_TAR_READ, 'tar read size')
         self._extension(archive)
-        return super()._proc_pax(archive)
+        member = super()._proc_pax(archive)
+        # The fields have been applied. Do not retain input-sized PAX values
+        # on the member returned to callers.
+        member.pax_headers = {}
+        return member
 
     def _proc_gnulong(self, archive):
         require(0 <= self.size <= MAX_TAR_READ, 'tar read size')
@@ -186,8 +191,27 @@ class SafeTarInfo(tarfile.TarInfo):
         raise Refusal('tar sparse member')
 
 
+class PinnedKernelTarInfo(SafeTarInfo):
+    """The digest-verified upstream tar has one small global commit comment."""
+    def _proc_pax(self, archive):
+        if self.type != tarfile.XGLTYPE:
+            return super()._proc_pax(archive)
+        require(0 <= self.size <= 4096 and
+                not getattr(archive, '_source_global_seen', False),
+                'R6 pinned global header')
+        archive._source_global_seen = True
+        self._extension(archive)
+        member = tarfile.TarInfo._proc_pax(self, archive)
+        require(set(archive.pax_headers) == {'comment'} and
+                len(archive.pax_headers['comment']) <= 128,
+                'R6 pinned global header')
+        member.pax_headers = {}
+        return member
+
+
 @contextlib.contextmanager
-def compressed_tar(path, kind, compressed_limit, expanded_limit, seconds, reason):
+def compressed_tar(path, kind, compressed_limit, expanded_limit, seconds, reason,
+                   tarinfo=SafeTarInfo):
     regular(path, compressed_limit)
     deadline = time.monotonic() + seconds
     with path.open('rb') as raw:
@@ -195,7 +219,9 @@ def compressed_tar(path, kind, compressed_limit, expanded_limit, seconds, reason
             lzma.LZMAFile(raw) if kind == 'xz' else bz2.BZ2File(raw))
         with decoder as decoded:
             bounded = BoundedReader(decoded, expanded_limit, deadline, reason)
-            with tarfile.open(fileobj=bounded, mode='r|', tarinfo=SafeTarInfo) as archive:
+            # stream=True prevents TarFile from retaining each returned member.
+            with tarfile.open(fileobj=bounded, mode='r|', tarinfo=tarinfo,
+                              stream=True) as archive:
                 yield archive
 
 
@@ -218,14 +244,16 @@ def tar_reader(path, expanded=128 * 1024 * 1024, scratch_dir=None):
             temporary.seek(0)
             bounded = BoundedReader(temporary, expanded, time.monotonic() + 180,
                                     'compressed tar bounds')
-            with tarfile.open(fileobj=bounded, mode='r|', tarinfo=SafeTarInfo) as archive:
+            with tarfile.open(fileobj=bounded, mode='r|', tarinfo=SafeTarInfo,
+                              stream=True) as archive:
                 yield archive
     else:
         regular(path, MAX_ARCHIVE)
         with path.open('rb') as raw:
             bounded = BoundedReader(raw, MAX_ARCHIVE, time.monotonic() + 900,
                                     'tar expanded bounds')
-            with tarfile.open(fileobj=bounded, mode='r|', tarinfo=SafeTarInfo) as archive:
+            with tarfile.open(fileobj=bounded, mode='r|', tarinfo=SafeTarInfo,
+                              stream=True) as archive:
                 yield archive
 
 
@@ -858,7 +886,8 @@ def replay_kernel(kernel_tar, kernel_sha, version, patches, expected_tree, scrat
         deadline = time.monotonic() + 900
         prefix = 'linux-' + version
         with compressed_tar(kernel_tar, 'xz', 256 * 1024 * 1024, 4 * 1024 ** 3,
-                            900, 'R6 replay compressed bounds') as archive:
+                            900, 'R6 replay compressed bounds',
+                            tarinfo=PinnedKernelTarInfo) as archive:
             for member in archive:
                 require(time.monotonic() <= deadline, 'R6 replay time')
                 count += 1

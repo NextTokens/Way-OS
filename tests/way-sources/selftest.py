@@ -10,6 +10,7 @@ import io
 import lzma
 import os
 from pathlib import Path
+import re
 import resource
 import shutil
 import subprocess
@@ -157,6 +158,127 @@ class SourceCases(unittest.TestCase):
                                 cwd=ROOT, capture_output=True, timeout=60,
                                 preexec_fn=limits)
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace')[-500:])
+
+    def test_extension_headers_do_not_accumulate(self):
+        size = 1024 * 1024
+        prefix = f'{size} x='.encode()
+        payload = prefix + b'A' * (size - len(prefix) - 1) + b'\n'
+        self.assertEqual(len(payload), size)
+
+        def core_only():
+            resource.setrlimit(resource.RLIMIT_CORE, (1, 1))
+
+        code = ("import importlib.util,pathlib,sys;"
+                "s=importlib.util.spec_from_file_location('check','tools/check-sources.py');"
+                "c=importlib.util.module_from_spec(s);s.loader.exec_module(c);"
+                "p=pathlib.Path(sys.argv[2]);"
+                "\ntry:\n if sys.argv[1]=='root':c.image_tar(p)"
+                "\n else:\n  with c.tar_reader(p,scratch_dir=p.parent) as a:"
+                " assert sum(1 for _ in a)==int(sys.argv[3])"
+                "\nexcept Exception as e:print(type(e).__name__,str(e));sys.exit(1)"
+                "\nprint('accepted')")
+
+        def limited():
+            core_only()
+            resource.setrlimit(resource.RLIMIT_AS, (96 * 1024 * 1024,) * 2)
+
+        for count in (8, 120):
+            plain = self.root / f'spread-{count}.tar'
+            compressed = self.root / f'spread-{count}.tar.gz'
+            with plain.open('wb') as raw, gzip.open(compressed, 'wb', compresslevel=1) as gz:
+                for number in range(count):
+                    header = tarfile.TarInfo('pax')
+                    header.type, header.size = tarfile.XHDTYPE, size
+                    member = tarfile.TarInfo(f'./f{number:04d}')
+                    for block in (header.tobuf(format=tarfile.USTAR_FORMAT), payload,
+                                  member.tobuf(format=tarfile.USTAR_FORMAT)):
+                        raw.write(block)
+                        gz.write(block)
+                raw.write(b'\0' * 1024)
+                gz.write(b'\0' * 1024)
+            zstd = self.root / f'spread-{count}.tar.zst'
+            with zstd.open('wb') as output:
+                result = subprocess.run(['zstd', '-q', '-c', str(plain)], stdout=output,
+                                        capture_output=False, timeout=30,
+                                        preexec_fn=core_only, check=False)
+                self.assertEqual(result.returncode, 0)
+            for reader, path in (('plain', plain), ('zstd', zstd), ('root', compressed)):
+                with self.subTest(reader=reader, count=count):
+                    result = subprocess.run([sys.executable, '-B', '-c', code, reader,
+                                             str(path), str(count)], cwd=ROOT,
+                                            capture_output=True, timeout=60,
+                                            preexec_fn=limited)
+                    self.assertEqual(result.returncode, 0,
+                                     (result.stdout + result.stderr).decode(errors='replace')[-500:])
+                    self.assertIn(b'accepted', result.stdout)
+
+    def test_global_headers_refused_by_each_reader(self):
+        plain = self.root / 'global.tar'
+        header = tarfile.TarInfo('global')
+        header.type, header.size = tarfile.XGLTYPE, 11
+        plain.write_bytes(header.tobuf(format=tarfile.USTAR_FORMAT) +
+                          b'11 x=abcde\n' + b'\0' * 501 +
+                          tarfile.TarInfo('./item').tobuf(format=tarfile.USTAR_FORMAT) +
+                          b'\0' * 1024)
+        compressed = self.root / 'global.tar.gz'
+        compressed.write_bytes(gzip.compress(plain.read_bytes()))
+        zstd = self.root / 'global.tar.zst'
+        def core_only():
+            resource.setrlimit(resource.RLIMIT_CORE, (1, 1))
+        with zstd.open('wb') as output:
+            result = subprocess.run(['zstd', '-q', '-c', str(plain)], stdout=output,
+                                    timeout=30, preexec_fn=core_only, check=False)
+            self.assertEqual(result.returncode, 0)
+        for path in (plain, zstd):
+            with self.subTest(path=path.suffix):
+                def consume():
+                    with check.tar_reader(path, scratch_dir=self.root) as archive:
+                        sum(1 for _ in archive)
+                self.refuses('tar global header', consume)
+        self.refuses('tar global header', lambda: check.image_tar(compressed))
+
+    def test_member_pax_header_is_dropped_after_application(self):
+        path = self.root / 'member-pax.tar'
+        header = tarfile.TarInfo('pax')
+        header.type, header.size = tarfile.XHDTYPE, 16
+        path.write_bytes(header.tobuf(format=tarfile.USTAR_FORMAT) +
+                         b'16 path=renamed\n'.ljust(512, b'\0') +
+                         tarfile.TarInfo('old').tobuf(format=tarfile.USTAR_FORMAT) +
+                         b'\0' * 1024)
+        with check.tar_reader(path) as archive:
+            member = next(iter(archive))
+            self.assertEqual(member.name, 'renamed')
+            self.assertEqual(member.pax_headers, {})
+
+    def test_pinned_kernel_global_comment_is_bounded(self):
+        comment = b'52 comment=' + b'a' * 40 + b'\n'
+        self.assertEqual(len(comment), 52)
+        invalid = b'11 x=abcde\n'
+
+        def archive(path, records):
+            raw = bytearray()
+            for record in records:
+                header = tarfile.TarInfo('global')
+                header.type, header.size = tarfile.XGLTYPE, len(record)
+                raw.extend(header.tobuf(format=tarfile.USTAR_FORMAT))
+                raw.extend(record.ljust(512, b'\0'))
+            raw.extend(tarfile.TarInfo('member').tobuf(format=tarfile.USTAR_FORMAT))
+            raw.extend(b'\0' * 1024)
+            path.write_bytes(lzma.compress(raw))
+
+        def consume(path):
+            with check.compressed_tar(path, 'xz', 8192, 8192, 30,
+                                      'pinned fixture bounds',
+                                      tarinfo=check.PinnedKernelTarInfo) as members:
+                return [member.name for member in members]
+
+        allowed = self.root / 'pinned-comment.tar.xz'
+        archive(allowed, [comment])
+        self.assertEqual(consume(allowed), ['member'])
+        for records in ([comment, comment], [invalid]):
+            path = self.root / ('pinned-bad-' + str(len(records)) + '.tar.xz')
+            archive(path, records)
+            self.refuses('R6 pinned global header', lambda: consume(path))
 
     def test_sparse_member_rejected(self):
         sparse = tarfile.TarInfo('sparse')
@@ -516,6 +638,28 @@ class SourceCases(unittest.TestCase):
         self.refuses('R6 series tree replay', lambda: check.replay_kernel(
             upstream, sha(upstream.read_bytes()), '1.0.0',
             {'project/kernel/series/0001.patch': patch}, 'a' * 40, self.root))
+
+    def test_real_pinned_kernel_series_replay(self):
+        resource.setrlimit(resource.RLIMIT_CORE, (1, 1))
+        base = (ROOT / 'kernel/base.env').read_bytes()
+        version = re.search(rb'^WL_KERNEL_VERSION="([0-9]+(?:\.[0-9]+){2})"$', base, re.M)
+        pinned = re.search(rb'^WL_KERNEL_SHA256="([0-9a-f]{64})"$', base, re.M)
+        self.assertIsNotNone(version)
+        self.assertIsNotNone(pinned)
+        version = version.group(1).decode('ascii')
+        pinned = pinned.group(1).decode('ascii')
+        upstream = ROOT / 'local/downloads' / f'linux-{version}.tar.xz'
+        if not upstream.exists() and not upstream.is_symlink():
+            self.skipTest('pinned upstream kernel archive absent from local/downloads')
+        self.assertFalse(upstream.is_symlink())
+        self.assertEqual(check.digest(upstream, 256 * 1024 * 1024)[1], pinned)
+        paths = [path for path in tracked_paths(ROOT)
+                 if path.startswith('kernel/series/') and path.endswith('.patch')]
+        self.assertEqual(len(paths), 54)
+        patches = {'project/' + path: (ROOT / path).read_bytes() for path in paths}
+        expected = (ROOT / 'kernel/series.tree').read_text().strip()
+        check.replay_kernel(upstream, pinned, version, patches, expected, self.root)
+        print(f'real-series-replay: {len(patches)} patches -> {expected}', flush=True)
 
     def test_replay_children_have_resource_limits(self):
         upstream = self.root / 'limited-kernel.tar.xz'

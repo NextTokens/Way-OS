@@ -120,6 +120,11 @@ def parse(text):
         raise LayoutError('the disk size is not a whole number of alignments between 64 MiB and 2 TiB')
     if not KEY.fullmatch(head['guid']):
         raise LayoutError(f'invalid disk identity key {head["guid"]!r}')
+    # The keys the writer derives the partitions' own identifiers from: no other key may be one
+    # of them, or two identifiers of the disk would be the same.
+    generated = {'partition-' + name for name in PARTITION_NAMES.values()}
+    if head['guid'] in generated:
+        raise LayoutError(f'the disk identity key {head["guid"]!r} is the key of a partition\'s identifier')
     sectors = disk // SECTOR
     # The first and last sectors a partition may use, on alignment boundaries.
     lowest, highest = align, (sectors - TABLE_SECTORS) * SECTOR // align * align
@@ -148,7 +153,7 @@ def parse(text):
             value = row[field]
             if value == 'none':
                 continue
-            if (field, value) in seen or (field in ('uuid', 'seed') and value in (head['guid'],)):
+            if (field, value) in seen or (field in ('uuid', 'seed') and value in (head['guid'], *generated)):
                 raise LayoutError(f'{where}: {field} {value!r} is used twice')
             seen[field, value] = where
             if field in ('uuid', 'seed'):

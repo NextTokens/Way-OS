@@ -1981,6 +1981,10 @@ LAYOUT_REFUSALS = (
     ('two partitions that take the rest', ('size=1024MiB', 'size=rest'), 'only one partition takes the rest'),
     ('a partition missing', ('partition entry=3 type=bios', '# partition entry=3 type=bios'),
      'exactly one root, boot, bios and esp partition'),
+    ('a disk key that is the key of a partition\'s identifier', ('guid=disk-guid', 'guid=partition-waylinux-root'),
+     "is the key of a partition's identifier"),
+    ('a file system key that is the key of a partition\'s identifier', ('uuid=root-uuid', 'uuid=partition-waylinux-boot'),
+     "'partition-waylinux-boot' is used twice"),
 )
 
 

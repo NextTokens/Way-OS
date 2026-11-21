@@ -8,10 +8,12 @@
 #   WL_KERNEL_OUT   the kernel build to boot (see tools/kernel-out.sh); without it the audit
 #                   variant of linux/ (dev with the virtual TPM proxy), or of WL_KERNEL_SRC
 #   WL_KSHUTDOWN_SCRATCH  where the boots' consoles go (default local/tmp/way-kshutdown/runs)
-# net: the guest gets one paravirtual network device on a hub of the emulator that has no
-# other port, so what it sends goes nowhere: it never leaves the emulator process (no relay,
-# no host network). tools/run-vm.sh has no option for a device, so a qemu-system-x86_64
-# first on PATH for this run adds it and runs the real one.
+# net: the guest gets one paravirtual network device with no network backend at all: the
+# emulator's network core drops each frame it sends (and says so once at start, "nic ... has
+# no peer"), so nothing leaves the emulator process (no relay, no host network). A device on
+# a hub with no other port would not do: the hub then takes no frame, and the device's
+# transmit ring never completes. tools/run-vm.sh has no option for a device, so a
+# qemu-system-x86_64 first on PATH for this run adds it and runs the real one.
 # Passes when every boot went down within its time limit (WL_VM_SECONDS, 90 s) and:
 #   net, anchor   the kernel said nothing after "going-down" (priority 0 to 4), and nothing
 #                 of priority 0 to 4 before;
@@ -37,7 +39,7 @@ if [ "$CASE" = net ]; then
     real=$(command -v qemu-system-x86_64) || { echo "way-kshutdown: no qemu-system-x86_64" >&2; exit 2; }
     cat > "$SCRATCH/bin/qemu-system-x86_64" <<WRAP
 #!/bin/sh
-exec $real "\$@" -netdev hubport,id=kshut0,hubid=0 -device virtio-net-pci,netdev=kshut0,mac=02:00:00:00:00:0f
+exec $real "\$@" -device virtio-net-pci,mac=02:00:00:00:00:0f
 WRAP
     chmod 755 "$SCRATCH/bin/qemu-system-x86_64"
     PATH=$SCRATCH/bin:$PATH

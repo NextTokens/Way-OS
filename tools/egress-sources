@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Where a builder or test guest that is given the network may fetch from, by list: the one
+# tracked place from which tools/egress-relay.py derives the (host, port) pairs it lets through
+# and tools/instance/egress.sh the set a run's record is judged against.
+#
+# A line: <list> <pin file, from the repository's root> <variable>...
+# Each variable is read from the pin file as the file sets it (one plain assignment, a quoted
+# address without expansions, else the list is refused); its value must be an https address
+# whose host is a name, not a number, and gives one pair: that host and its port (443 when the
+# address names none). A pair is one host and one port: never a pattern, never a suffix.
+# The lists are named after the bases of tools/instance/base.sh.
+debian tools/instance/debian/image.env WL_ARCHIVE_URL WL_ARCHIVE_SECURITY_URL
+ubuntu tools/instance/image.env WL_ARCHIVE_URL

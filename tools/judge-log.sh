@@ -40,6 +40,9 @@
 #   --allow <file>    another allow-list than tools/kernel-log.allow (WL_KERNEL_LOG_ALLOW
 #                     names one too, for the controls of tests/way-tools, which judge a
 #                     guest under lists of their own making through the runners)
+# --reasons <file>: the same for a program, written anew: one line for each kind found
+# (marker, splat, warning), its count and its first line; "refused" and why, when it
+# refuses its input (exit status 2).
 # Exit status: 0 when there is nothing, 1 when there is a marker, a splat or a
 # warning, 2 when it was called wrongly, a file cannot be read or the
 # allow-list is not well formed.
@@ -122,8 +125,13 @@ SPLAT="$SPLAT|${S}WARNING: "
 HARMLESS=''
 OWN='/(security|drivers)/way/'
 
-fail() { echo "judge-log: $*" >&2; exit 2; }
-USAGE="usage: judge-log.sh [--console <file>]... [--kernel <file>]... [--scope <word>]... [--allow <file>]"
+reasons=""
+fail() {
+    echo "judge-log: $*" >&2
+    [ -z "$reasons" ] || printf 'refused %s\n' "$(printf '%s' "$*" | tr -d '\r\n' | cut -c1-300)" > "$reasons" || :
+    exit 2
+}
+USAGE="usage: judge-log.sh [--console <file>]... [--kernel <file>]... [--scope <word>]... [--allow <file>] [--reasons <file>]"
 [ $# -ge 2 ] || fail "$USAGE"
 work=$(mktemp -d "${TMPDIR:-/tmp}/judge-log.XXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -150,6 +158,11 @@ while [ $# -gt 0 ]; do
     --allow)
         [ $# -ge 2 ] || fail "$1 needs a file"
         allow=$2
+        shift 2 ;;
+    --reasons)
+        [ $# -ge 2 ] || fail "$1 needs a file"
+        reasons=$2
+        : > "$reasons" || fail "cannot write $2"
         shift 2 ;;
     *) fail "$USAGE" ;;
     esac
@@ -384,6 +397,14 @@ awk -F '\t' -v scopes="$scopes" -v entries="$work/entries" -v account="$work/acc
 report marker "$work/markers"
 report splat "$work/splats"
 report warning "$work/warnings"
+# For a program (--reasons): each kind found, its count and its first line.
+if [ -n "$reasons" ]; then
+    for kind in marker splat warning; do
+        file=$work/${kind}s
+        [ ! -s "$file" ] ||
+            printf '%s %s %s\n' "$kind" "$(wc -l < "$file")" "$(head -n 1 "$file" | tr -d '\r' | cut -c1-300)" >> "$reasons"
+    done
+fi
 [ ! -s "$work/account" ] || cat "$work/account"
 [ -s "$work/markers" ] || [ -s "$work/splats" ] || [ -s "$work/warnings" ] || exit 0
 exit 1

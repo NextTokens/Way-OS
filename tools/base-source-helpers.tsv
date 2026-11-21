@@ -2,6 +2,7 @@
 hosttests/way-consent/run.sh	cargo_
 hosttests/way-engine/run.sh	cargo_
 image/packages/guest.py	APT
+tools/egress-relay.py	resolve
 tools/fetch-debian-sources.py	fetch
 tools/instance/debian/apt-snapshot.sh	probe
 tools/instance/fetch-image.sh	download

@@ -47,6 +47,11 @@ tests/way-debpin/payloads/control/run.sh	apt-get	1	mention	B10	fixture
 tests/way-debpin/payloads/control/run.sh	apt-get	2	computed	B2/B10	Debian negative control can use the image source before the snapshot step; resolve its destination.
 tests/way-debpin/payloads/control/run.sh	apt-get	2	mention	B10	no-source
 tests/way-debpin/payloads/install/run.sh	apt-get	1	guest-pin	B2/B3b	Guest package operation uses sources checked by the snapshot step and package index check.
+tests/way-egress/host_test.py	AF_INET	5	mention	B10	fixture
+tests/way-egress/host_test.py	AF_INET6	1	mention	B10	fixture
+tests/way-egress/host_test.py	create_connection	1	mention	B10	fixture
+tests/way-egress/host_test.py	getaddrinfo	1	mention	B10	fixture
+tests/way-egress/host_test.py	vendor-name	2	mention	B10	fixture
 tests/way-image/purge_plan_test.py	apt	2	mention	B10	fixture
 tests/way-image/purge_plan_test.py	apt-get	1	mention	B10	fixture
 tests/way-linkpolicy/guest/run.sh	apt-get	2	guest-pin	linkpolicy	Debian-only guest runs the snapshot step before both installs; the host checks its networked run indexes against archive pins.
@@ -120,6 +125,10 @@ tools/check-base-sources.py	rustup	2	mention	B10	guard-text
 tools/check-base-sources.py	wget	1	mention	B10	guard-text
 tools/check-base-sources.py	yarn	1	mention	B10	guard-text
 tools/check-series.sh	curl	1	mention	B10	comment
+tools/egress-relay.py	AF_INET	1	pinned-source	egress	The egress relay, the one program meant to open connections: it dials only an address it resolved for a pin-derived pair and checked as global.
+tools/egress-relay.py	AF_INET6	1	pinned-source	egress	The egress relay, the one program meant to open connections: it dials only an address it resolved for a pin-derived pair and checked as global.
+tools/egress-relay.py	getaddrinfo	1	pinned-source	egress	The egress relay resolves only a host of a pair derived from the tracked pins (tools/egress-sources), once, before checking every address.
+tools/egress-relay.py	helper:resolve	2	pinned-source	egress	The egress relay's one lookup, for a pin-derived pair only; its definition and its one use.
 tools/fetch-debian-sources.py	build_opener	1	pinned-source	sources	Opener disables proxies and redirects only to the pinned Debian snapshot host.
 tools/fetch-debian-sources.py	helper:fetch	2	pinned-source	sources	Fetcher validates the snapshot host and response digest against the signed pinned source indexes.
 tools/fetch-kernel.sh	curl	2	computed	B10	Kernel URL combines a pinned release and site; resolve each call against kernel/base.env.

@@ -457,9 +457,11 @@ Call the adversary **root** when it can do what the kernel lets a privileged pro
   from the present register, and lie about the earlier extensions and break count. Detecting
   that replacement needs the records since record 1. The image's collector reads for that: it
   begins each boot's cursor at record 1, appends the records still in the ring to a journal,
-  and writes a collector gap record when the ring has already lost an earlier interval; its
-  verifier works the audit register out from that journal and compares it with the live one
-  (`services/auditlog/`, [way-auditlog.md](way-auditlog.md), "Verification and guarantees").
+  and writes a collector gap record when the ring has already lost an earlier interval. When
+  the journal is complete from record 1, its verifier derives the expected audit register from
+  the journal and compares it with the live register. After a collector gap it reports a
+  partial history; it cannot authenticate the missing interval (`services/auditlog/`,
+  [way-auditlog.md](way-auditlog.md), "Verification and guarantees").
   What the journal does not cover, such as records lost before they were collected or an
   archive root deleted, is stated there ("Limits that remain").
 - **No remote proof.** The live checks run on the machine they check and trust their own

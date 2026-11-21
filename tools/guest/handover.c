@@ -230,16 +230,31 @@ static void commit(const char *before)
  * On the host there is no console to drain or to open: a short wait stands in for the
  * drain. For the test of a log that never stops growing, every drain adds a record to it.
  */
-static int growing = -1, grown;
+static int growing = -1, grown, grow_failed;
 static void drain(void)
 {
 	char record[96];
 
 	pause_ms(1);
 	if (growing >= 0) {
-		snprintf(record, sizeof(record), "6,%d,0,-;one more record\n", grown++);
-		if (write(growing, record, strlen(record)) < 0)
+		int len = snprintf(record, sizeof(record), "6,%d,0,-;one more record\n", grown++);
+		ssize_t n;
+
+		if (len < 0 || (size_t)len >= sizeof(record)) {
+			fprintf(stderr, "handover-selftest: setup failed: format growing kmsg record\n");
+			grow_failed = 1;
 			growing = -1;
+			return;
+		}
+		do {
+			n = write(growing, record, (size_t)len);
+		} while (n < 0 && errno == EINTR);
+		if (n != (ssize_t)len) {
+			fprintf(stderr, "handover-selftest: setup failed: write growing kmsg record %d: %s\n",
+				grown - 1, n < 0 ? strerror(errno) : "short write");
+			grow_failed = 1;
+			growing = -1;
+		}
 	}
 }
 static int open_console(void) { return 0; }
@@ -1228,17 +1243,27 @@ static int payload_wrapper(void)
 
 #ifdef WAY_HANDOVER_SELFTEST
 /*
- * Host-side test of the printing: the kernel log is a pipe in packet mode (one record a
- * read, as /dev/kmsg gives them), the console is standard output.
+ * Host-side test of the printing: the kernel log is a sequenced-packet Unix socket (one record
+ * a read, nonblocking when empty, with no dependence on pipe sizing or per-user pipe limits),
+ * and the console is standard output.
  * Usage: handover-selftest <records> <late> <status> <console|shutdown>
  *   records  how many records the log holds when the hand-over begins
  *   late     how many more arrive, one every 200 microseconds, while it prints
  *            (negative: they never stop)
  */
+static int setup_fail(const char *what, int err)
+{
+	if (err)
+		fprintf(stderr, "handover-selftest: setup failed: %s: %s\n", what, strerror(err));
+	else
+		fprintf(stderr, "handover-selftest: setup failed: %s\n", what);
+	return 2;
+}
+
 int main(int argc, char **argv)
 {
-	int pipes[2], records, late;
-	pid_t writer;
+	int sock[2], records, late, sndbuf = 1 << 20;
+	pid_t writer = -1;
 	char record[256];
 
 	(void)first_process;
@@ -1251,26 +1276,46 @@ int main(int argc, char **argv)
 		pid_t payload;
 
 		/* The console and the copy can be other files, and the console one that would block. */
-		if (getenv("WAY_SELFTEST_CONSOLE"))
+		if (getenv("WAY_SELFTEST_CONSOLE")) {
 			console = open(getenv("WAY_SELFTEST_CONSOLE"), O_WRONLY | O_CLOEXEC);
-		if (getenv("WAY_SELFTEST_COPY"))
+			if (console < 0)
+				return setup_fail("open WAY_SELFTEST_CONSOLE", errno);
+		}
+		if (getenv("WAY_SELFTEST_COPY")) {
 			copy = open(getenv("WAY_SELFTEST_COPY"), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-		if (getenv("WAY_SELFTEST_NONBLOCK"))
-			fcntl(console, F_SETFL, fcntl(console, F_GETFL) | O_NONBLOCK);
-		if (console < 0 || pipe2(output, O_CLOEXEC) < 0)
-			return 2;
+			if (copy < 0)
+				return setup_fail("open WAY_SELFTEST_COPY", errno);
+		}
+		if (getenv("WAY_SELFTEST_NONBLOCK")) {
+			int flags = fcntl(console, F_GETFL);
+
+			if (flags < 0 || fcntl(console, F_SETFL, flags | O_NONBLOCK) < 0)
+				return setup_fail("set O_NONBLOCK on console", errno);
+		}
+		if (pipe2(output, O_CLOEXEC) < 0)
+			return setup_fail("pipe2 for payload output", errno);
 		payload = fork();
+		if (payload < 0)
+			return setup_fail("fork payload", errno);
 		if (payload == 0) {
-			dup2(output[1], 1);
+			if (dup2(output[1], 1) < 0)
+				_exit(127);
 			execl("/bin/sh", "sh", "-c", argv[2], (char *)NULL);
 			_exit(127);
 		}
 		close(output[1]);
 		forward(output[0], copy, payload, &status, NULL);
-		if (console != 1)
-			fcntl(1, F_SETFL, fcntl(1, F_GETFL) & ~O_NONBLOCK);
-		else if (getenv("WAY_SELFTEST_NONBLOCK"))
-			fcntl(console, F_SETFL, fcntl(console, F_GETFL) & ~O_NONBLOCK);
+		if (console != 1) {
+			int flags = fcntl(1, F_GETFL);
+
+			if (flags >= 0)
+				fcntl(1, F_SETFL, flags & ~O_NONBLOCK);
+		} else if (getenv("WAY_SELFTEST_NONBLOCK")) {
+			int flags = fcntl(console, F_GETFL);
+
+			if (flags >= 0)
+				fcntl(console, F_SETFL, flags & ~O_NONBLOCK);
+		}
 		printf("WAY-TEST exit=%d\n", lost && !exit_status(status) ? 125 : exit_status(status));
 		return 0;
 	}
@@ -1293,15 +1338,21 @@ int main(int argc, char **argv)
 		console = 1;
 		kmsg = open(argv[2], O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 		if (kmsg < 0)
-			return 2;
+			return setup_fail("open flushsearch log", errno);
 		if (strcmp(argv[4], "keep")) {
 			if (unlink(argv[2]) < 0)
-				return 2;
+				return setup_fail("unlink flushsearch log", errno);
 			if (!strcmp(argv[4], "replace")) {
 				int other = open(argv[2], O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
 
-				if (other < 0 || write(other, "6,1,0,-;nothing here\n", 21) != 21)
-					return 2;
+				if (other < 0)
+					return setup_fail("create replacement flushsearch log", errno);
+				if (write(other, "6,1,0,-;nothing here\n", 21) != 21) {
+					int err = errno;
+
+					close(other);
+					return setup_fail("write replacement flushsearch log", err);
+				}
 				close(other);
 			}
 		}
@@ -1320,44 +1371,90 @@ int main(int argc, char **argv)
 	/* stop <tree>: freeze the groups of that tree (no process is signalled here) and wait. */
 	if (argc == 3 && !strcmp(argv[1], "stop")) {
 		if (groups_open(argv[2], 0) < 0)
-			return 2;
+			return setup_fail("open cgroup tree", errno);
 		return stop_everything_else(0) == 0 ? 0 : 1;
 	}
-	if (argc != 5 || pipe2(pipes, O_DIRECT | O_NONBLOCK) < 0)
-		return 2;
-	fcntl(pipes[1], F_SETPIPE_SZ, 1 << 20);
+	if (argc != 5)
+		return setup_fail("usage: handover-selftest <records> <late> <status> <console|shutdown>", 0);
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sock) < 0)
+		return setup_fail("socketpair for kmsg stand-in", errno);
+	if (setsockopt(sock[1], SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)) < 0)
+		return setup_fail("setsockopt(SO_SNDBUF) on kmsg stand-in", errno);
 	records = atoi(argv[1]);
 	late = atoi(argv[2]);
-	kmsg = pipes[0];
-	commit("");
+	kmsg = sock[0];
 	for (int i = 0; i < records; i++) {
+		int len;
+		ssize_t n;
+
 		/* Every tenth is a program's, with text shaped like a console line of the kernel. */
 		if (i % 10 == 3)
-			snprintf(record, sizeof(record), "13,%d,%d,-;[    1.000000] data that a program wrote, record %d\n", i, i * 1000, i);
+			len = snprintf(record, sizeof(record), "13,%d,%d,-;[    1.000000] data that a program wrote, record %d\n", i, i * 1000, i);
 		else
-			snprintf(record, sizeof(record), "%d,%d,%d,-;record %d of the log\n SUBSYSTEM=test\n", i % 2 ? 6 : 5, i, i * 1000, i);
-		if (write(pipes[1], record, strlen(record)) < 0)
-			return 2;
+			len = snprintf(record, sizeof(record), "%d,%d,%d,-;record %d of the log\n SUBSYSTEM=test\n", i % 2 ? 6 : 5, i, i * 1000, i);
+		if (len < 0 || (size_t)len >= sizeof(record))
+			return setup_fail("format initial kmsg record", 0);
+		do {
+			n = write(sock[1], record, (size_t)len);
+		} while (n < 0 && errno == EINTR);
+		if (n != (ssize_t)len) {
+			char what[64];
+
+			snprintf(what, sizeof(what), "write initial kmsg record %d", i);
+			return setup_fail(what, n < 0 ? errno : 0);
+		}
 	}
 	if (late < 0) {	/* without end: see drain() */
-		growing = pipes[1];
+		growing = sock[1];
 		grown = records;
 	}
-	writer = fork();
-	if (writer == 0) {
-		for (int i = records; i < records + late; i++) {
-			usleep(200);
-			snprintf(record, sizeof(record), "6,%d,%d,-;clocksource: Watchdog remote CPU 1 read timed out\n", i, i * 1000);
-			if (write(pipes[1], record, strlen(record)) < 0)
-				_exit(2);
+	commit("");
+	if (late > 0) {
+		writer = fork();
+		if (writer < 0)
+			return setup_fail("fork late kmsg writer", errno);
+		if (writer == 0) {
+			for (int i = records; i < records + late; i++) {
+				int len;
+				ssize_t n;
+
+				usleep(200);
+				len = snprintf(record, sizeof(record), "6,%d,%d,-;clocksource: Watchdog remote CPU 1 read timed out\n", i, i * 1000);
+				if (len < 0 || (size_t)len >= sizeof(record)) {
+					setup_fail("format late kmsg record", 0);
+					_exit(2);
+				}
+				do {
+					n = write(sock[1], record, (size_t)len);
+				} while (n < 0 && errno == EINTR);
+				if (n != (ssize_t)len) {
+					char what[64];
+
+					snprintf(what, sizeof(what), "write late kmsg record %d", i);
+					setup_fail(what, n < 0 ? errno : 0);
+					_exit(2);
+				}
+			}
+			_exit(0);
 		}
-		_exit(0);
 	}
 	if (getenv("WAY_SELFTEST_LOST"))	/* as if a write to the console had failed */
 		lost = 1;
 	hand_over("\n", atoi(argv[3]), argv[4], NULL);
-	(void)writer;
-	wait(NULL);
+	if (writer > 0) {
+		int wstatus = 0;
+		pid_t done;
+
+		do {
+			done = waitpid(writer, &wstatus, 0);
+		} while (done < 0 && errno == EINTR);
+		if (done < 0)
+			return setup_fail("waitpid late kmsg writer", errno);
+		if (!WIFEXITED(wstatus) || WEXITSTATUS(wstatus) != 0)
+			return setup_fail("late kmsg writer failed", 0);
+	}
+	if (grow_failed)
+		return 2;
 	return 0;
 }
 #else

@@ -1,8 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Host-side test of the hand-over program's own printing (tools/guest/handover.c built with
-# -DWAY_HANDOVER_SELFTEST): the kernel log is a pipe that gives one record a read, as
-# /dev/kmsg does, and the console is a file. No guest.
+# -DWAY_HANDOVER_SELFTEST): the kernel log is a sequenced-packet Unix socket that gives one
+# record a read, as /dev/kmsg does, and the console is a file. No guest.
 #
 # What it shows: every record is printed once and in order, also when many more arrive while
 # the log is being printed (a healthy burst of late kernel records must never fail a run or
@@ -12,13 +12,27 @@
 # writes fall, and output that cannot be written is not a pass.
 #
 # Usage: sh tests/way-tools/handover-test.sh
-#   WL_TOOLS_TEST_SCRATCH  scratch folder (default local/tmp/way-tools-test)
+#   WL_TOOLS_TEST_SCRATCH  scratch folder (default: a new folder under local/tmp)
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
-SCRATCH=${WL_TOOLS_TEST_SCRATCH:-$WL/local/tmp/way-tools-test}/handover
-mkdir -p "$SCRATCH"
+if [ -n "${WL_TOOLS_TEST_SCRATCH:-}" ]; then
+    SCRATCH=$WL_TOOLS_TEST_SCRATCH/handover
+    mkdir -p "$SCRATCH"
+else
+    mkdir -p "$WL/local/tmp"
+    SCRATCH=$(mktemp -d "$WL/local/tmp/handover-test.XXXXXX")
+fi
 export TMPDIR="$SCRATCH"
 fail() { echo "handover-test: FAIL $*" >&2; exit 1; }
+# selftest_fail <case> <status> <stderr file>: report a self-test failure with its exit status
+# and error stream; status 2 is the self-test's own setup failure, never a verdict on the program.
+selftest_fail() {
+    err=$(tr '\n' ' ' < "$3" | sed 's/ *$//')
+    if [ "$2" -eq 2 ]; then
+        fail "$1: self-test setup failed (exit $2${err:+; stderr: $err})"
+    fi
+    fail "$1: self-test failed (exit $2${err:+; stderr: $err})"
+}
 # WL_HANDOVER_SOURCE: another copy of the program to test (a case shown to fail with its guard
 # taken out of a copy); the checks of the program's own text read tools/guest/handover.c.
 SOURCE=${WL_HANDOVER_SOURCE:-$WL/tools/guest/handover.c}
@@ -33,7 +47,9 @@ cc -static -O2 -Wall -Wextra -Werror -o "$SCRATCH/handover" "$SOURCE" ||
 checks=0
 # run <name> <records> <late> <status> <none|console>: the console of one hand-over.
 run() {
-    "$SCRATCH/selftest" "$2" "$3" "$4" "$5" > "$SCRATCH/$1.console" || fail "$1: the program failed"
+    rc=0
+    "$SCRATCH/selftest" "$2" "$3" "$4" "$5" > "$SCRATCH/$1.console" 2> "$SCRATCH/$1.stderr" || rc=$?
+    [ "$rc" -eq 0 ] || selftest_fail "$1" "$rc" "$SCRATCH/$1.stderr"
     if [ "$5" = console ] && [ "$1" != endless ]; then
         # What the kernel says on its way down, which this test has no kernel to say.
         printf '%s\n' "[    9.000001] reboot: Power down" >> "$SCRATCH/$1.console"
@@ -87,26 +103,34 @@ grep -q '^13,3,3000,-;\\x5b    1.000000\] data that a program wrote, record 3$' 
     fail "a printed record holds a \"[\""
 # A log that never stops growing: the hand-over gives up after its bound and says so; the
 # judge fails the run on that line. (The bound is small here; a guest's is 100000 rounds.)
-cc -O2 -Wall -Wextra -Werror -DWAY_HANDOVER_SELFTEST -DWAY_HANDOVER_ROUNDS=40 -o "$SCRATCH/selftest-bounded" "$WL/tools/guest/handover.c"
-"$SCRATCH/selftest-bounded" 10 -1 0 console > "$SCRATCH/endless.console" 2> /dev/null || true
+cc -O2 -Wall -Wextra -Werror -DWAY_HANDOVER_SELFTEST -DWAY_HANDOVER_ROUNDS=40 -o "$SCRATCH/selftest-bounded" "$SOURCE" ||
+    fail "tools/guest/handover.c does not build for the host (bounded)"
+rc=0
+"$SCRATCH/selftest-bounded" 10 -1 0 console > "$SCRATCH/endless.console" 2> "$SCRATCH/endless.stderr" || rc=$?
+[ "$rc" -eq 0 ] || selftest_fail endless "$rc" "$SCRATCH/endless.stderr"
 grep -q '^WAY-INIT FAILED the kernel log never stopped growing' "$SCRATCH/endless.console" || fail "a log that never stopped growing was handed over without a word"
 printf '%s\n' "[    9.000001] reboot: Power down" >> "$SCRATCH/endless.console"
 judged fail endless console
 # The instance's wrapper passes the payload's output on itself: a failure line that a payload
 # prints last, just before it exits 0, is on the console when the wrapper goes on, whatever
 # else is slow. (A separate forwarder, frozen before it had drained its pipe, lost it.)
-"$SCRATCH/selftest" forward 'echo first; i=0; while [ $i -lt 2000 ]; do echo "line $i of a payload that prints much"; i=$((i + 1)); done; echo "WAY-PAYLOAD FAILED the last line of a payload that exits 0"; exit 0' > "$SCRATCH/forward.console"
+run_forward() {
+    rc=0
+    "$SCRATCH/selftest" forward "$2" > "$SCRATCH/$1.console" 2> "$SCRATCH/$1.stderr" || rc=$?
+    [ "$rc" -eq 0 ] || selftest_fail "forward $1" "$rc" "$SCRATCH/$1.stderr"
+}
+run_forward forward 'echo first; i=0; while [ $i -lt 2000 ]; do echo "line $i of a payload that prints much"; i=$((i + 1)); done; echo "WAY-PAYLOAD FAILED the last line of a payload that exits 0"; exit 0'
 [ "$(tail -n 2 "$SCRATCH/forward.console" | head -n 1)" = "WAY-PAYLOAD FAILED the last line of a payload that exits 0" ] ||
     fail "a payload's last line was not passed on before its exit status was reported"
 [ "$(grep -c '^line ' "$SCRATCH/forward.console")" = 2000 ] || fail "lines of the payload's output were lost"
-"$SCRATCH/selftest" forward '(sleep 0.3; echo "WAY-PAYLOAD FAILED said by what the payload left running") & echo "the payload ends"; exit 3' > "$SCRATCH/leftover.console"
+run_forward leftover '(sleep 0.3; echo "WAY-PAYLOAD FAILED said by what the payload left running") & echo "the payload ends"; exit 3'
 grep -q '^WAY-TEST exit=3$' "$SCRATCH/leftover.console" || fail "the payload's exit status was not reported"
 checks=$((checks + 2))
 # The payload's output is passed on byte for byte. (It was once handed on as a C string: a
 # NUL byte in it hid everything up to the end of that read, a failure line included.)
 #   A failure line after a NUL byte: the bytes are the payload's, and the judge finds the line.
 printf 'ok\n\000WAY-SUITE FAILED after a NUL\nWAY-TEST exit=0\n' > "$SCRATCH/nul.want"
-"$SCRATCH/selftest" forward "printf 'ok\\n\\000WAY-SUITE FAILED after a NUL\\n'" > "$SCRATCH/nul.console"
+run_forward nul "printf 'ok\\n\\000WAY-SUITE FAILED after a NUL\\n'"
 cmp -s "$SCRATCH/nul.console" "$SCRATCH/nul.want" || fail "a NUL byte and what followed it were not passed on as they came ($(wc -c < "$SCRATCH/nul.console") bytes of $(wc -c < "$SCRATCH/nul.want"))"
 sh "$WL/tools/judge-log.sh" --console "$SCRATCH/nul.console" > "$SCRATCH/nul.judge" 2>&1 && fail "the judge did not find a failure line that follows a NUL byte"
 grep -q -x 'marker: WAY-SUITE FAILED after a NUL' "$SCRATCH/nul.judge" || fail "the failure line after a NUL was not named as a marker"
@@ -114,21 +138,35 @@ grep -q -x 'marker: WAY-SUITE FAILED after a NUL' "$SCRATCH/nul.judge" || fail "
 #   block: every write is continued until all of it is written.
 burst='head -c 524288 /dev/zero | tr "\000" x; printf "\nWAY-SUITE FAILED in the middle of a burst\n"; head -c 524288 /dev/zero | tr "\000" y; echo'
 { sh -c "$burst"; echo "WAY-TEST exit=0"; } > "$SCRATCH/burst.want"
-WAY_SELFTEST_NONBLOCK=1 WAY_SELFTEST_COPY="$SCRATCH/burst.copy" "$SCRATCH/selftest" forward "$burst" | { sleep 0.4; cat; } > "$SCRATCH/burst.console"
+{
+    rc=0
+    WAY_SELFTEST_NONBLOCK=1 WAY_SELFTEST_COPY="$SCRATCH/burst.copy" "$SCRATCH/selftest" forward "$burst" 2> "$SCRATCH/burst.stderr" || rc=$?
+    echo "$rc" > "$SCRATCH/burst.rc"
+} | { sleep 0.4; cat; } > "$SCRATCH/burst.console"
+rc=$(cat "$SCRATCH/burst.rc")
+[ "$rc" -eq 0 ] || selftest_fail "forward burst" "$rc" "$SCRATCH/burst.stderr"
 cmp -s "$SCRATCH/burst.console" "$SCRATCH/burst.want" || fail "a megabyte of output was not passed on whole ($(wc -c < "$SCRATCH/burst.console") bytes of $(wc -c < "$SCRATCH/burst.want"))"
 grep -a -q -x 'WAY-SUITE FAILED in the middle of a burst' "$SCRATCH/burst.console" || fail "a failure line in the middle of a burst was lost"
 sh -c "$burst" | cmp -s - "$SCRATCH/burst.copy" || fail "the results' copy of the output is not what the payload wrote"
 #   A failure line that the payload wrote in two writes.
-"$SCRATCH/selftest" forward 'printf "WAY-SUI"; sleep 0.3; printf "TE FAILED split across two writes\n"' > "$SCRATCH/split.console"
+run_forward split 'printf "WAY-SUI"; sleep 0.3; printf "TE FAILED split across two writes\n"'
 grep -q -x 'WAY-SUITE FAILED split across two writes' "$SCRATCH/split.console" || fail "a failure line split across two writes was not passed on whole"
 #   Output that cannot be written is no pass: the status is 125 where it was 0.
-[ "$(WAY_SELFTEST_CONSOLE=/dev/full "$SCRATCH/selftest" forward 'echo a line nobody will see')" = "WAY-TEST exit=125" ] ||
+rc=0; out=$(WAY_SELFTEST_CONSOLE=/dev/full "$SCRATCH/selftest" forward 'echo a line nobody will see' 2> "$SCRATCH/full-ok.stderr") || rc=$?
+[ "$rc" -eq 0 ] || selftest_fail "forward full-ok" "$rc" "$SCRATCH/full-ok.stderr"
+[ "$out" = "WAY-TEST exit=125" ] ||
     fail "a console that cannot be written to left the payload's status at 0"
-[ "$(WAY_SELFTEST_CONSOLE=/dev/full "$SCRATCH/selftest" forward 'echo a line nobody will see; exit 3')" = "WAY-TEST exit=3" ] ||
+rc=0; out=$(WAY_SELFTEST_CONSOLE=/dev/full "$SCRATCH/selftest" forward 'echo a line nobody will see; exit 3' 2> "$SCRATCH/full-err.stderr") || rc=$?
+[ "$rc" -eq 0 ] || selftest_fail "forward full-err" "$rc" "$SCRATCH/full-err.stderr"
+[ "$out" = "WAY-TEST exit=3" ] ||
     fail "a console that cannot be written to changed a status that was not 0"
-[ "$(WAY_SELFTEST_COPY=/dev/full "$SCRATCH/selftest" forward 'echo a line' | tail -n 1)" = "WAY-TEST exit=125" ] ||
+rc=0; out=$(WAY_SELFTEST_COPY=/dev/full "$SCRATCH/selftest" forward 'echo a line' 2> "$SCRATCH/full-copy.stderr") || rc=$?
+[ "$rc" -eq 0 ] || selftest_fail "forward full-copy" "$rc" "$SCRATCH/full-copy.stderr"
+[ "$(printf '%s\n' "$out" | tail -n 1)" = "WAY-TEST exit=125" ] ||
     fail "a copy of the output that cannot be written left the payload's status at 0"
-WAY_SELFTEST_LOST=1 "$SCRATCH/selftest" 20 0 0 console > "$SCRATCH/lost.console"
+rc=0
+WAY_SELFTEST_LOST=1 "$SCRATCH/selftest" 20 0 0 console > "$SCRATCH/lost.console" 2> "$SCRATCH/lost.stderr" || rc=$?
+[ "$rc" -eq 0 ] || selftest_fail lost "$rc" "$SCRATCH/lost.stderr"
 printf '%s\n' "[    9.000001] reboot: Power down" >> "$SCRATCH/lost.console"
 grep -q ' status=125 tail=console$' "$SCRATCH/lost.console" && grep -q '^WAY-INIT FAILED output could not be written' "$SCRATCH/lost.console" ||
     fail "lost output is not in the end line's status and in a failure line"
@@ -150,7 +188,11 @@ tree() {
         : > "$SCRATCH/tree/$group/cgroup.freeze"
     done
 }
-stopped() { "$SCRATCH/selftest" stopped "$SCRATCH/tree" "${1:-any}"; }
+stopped() {
+    rc=0
+    "$SCRATCH/selftest" stopped "$SCRATCH/tree" "${1:-any}" 2> "$SCRATCH/stopped.stderr" || rc=$?
+    [ "$rc" -eq 0 ] || selftest_fail "stopped ${1:-any}" "$rc" "$SCRATCH/stopped.stderr"
+}
 tree
 [ "$(stopped)" = stopped ] || fail "a tree whose groups are all frozen is not taken for stopped"
 [ "$(stopped real)" = "not opened" ] || fail "a directory that is not the control group file system was taken for it"
@@ -177,7 +219,13 @@ kill -KILL "$runner"
 tree 0
 rmdir "$SCRATCH/tree/mine"
 (sleep 1.5; for group in init.scope system.slice; do printf 'populated 1\nfrozen 1\n' > "$SCRATCH/tree/$group/cgroup.events"; done) &
-"$SCRATCH/selftest" stop "$SCRATCH/tree" > "$SCRATCH/stop.console" || fail "the wait gave up on groups that froze after a while: $(cat "$SCRATCH/stop.console")"
+rc=0
+"$SCRATCH/selftest" stop "$SCRATCH/tree" > "$SCRATCH/stop.console" 2> "$SCRATCH/stop.stderr" || rc=$?
+if [ "$rc" -ne 0 ]; then
+    [ "$rc" -ne 2 ] || selftest_fail stop "$rc" "$SCRATCH/stop.stderr"
+    err=$(tr '\n' ' ' < "$SCRATCH/stop.stderr" | sed 's/ *$//')
+    fail "the wait gave up on groups that froze after a while (exit $rc${err:+; stderr: $err}): $(cat "$SCRATCH/stop.console")"
+fi
 grep -q '^WAY-HANDOVER everything else stopped after [0-9]* ms$' "$SCRATCH/stop.console" || fail "the time the stop took is not said"
 grep -q '^1$' "$SCRATCH/tree/init.scope/cgroup.freeze" || fail "the system manager's group was not asked to freeze"
 checks=$((checks + 8))
@@ -197,7 +245,9 @@ printf '%s\n' "/dev/vda1 $Q/m/root ext4 rw 0 0" "proc /proc proc rw 0 0" "/dev/v
     "/dev/vdc $Q/m/results ext4 rw 0 0" > "$Q/mounts"
 # quiesce <name> <tries> [mounts] [disks]: the console of one quiesce, in $Q/<name>.console.
 quiesce() {
-    "$SCRATCH/selftest" quiesce "${3:-$Q/mounts}" "${4:-$Q/disks}" "$2" > "$Q/$1.console" 2>&1 || fail "quiesce $1: the program failed"
+    rc=0
+    "$SCRATCH/selftest" quiesce "${3:-$Q/mounts}" "${4:-$Q/disks}" "$2" > "$Q/$1.console" 2> "$Q/$1.stderr" || rc=$?
+    [ "$rc" -eq 0 ] || selftest_fail "quiesce $1" "$rc" "$Q/$1.stderr"
 }
 quiet() { ! grep -q '^WAY-INIT FAILED' "$Q/$1.console" || fail "$2: $(grep '^WAY-INIT FAILED' "$Q/$1.console" | head -n 1)"; }
 said() { grep -q -F -- "$2" "$Q/$1.console" || fail "$3 (it said: $(grep -v '^WAY-FREEZE' "$Q/$1.console" | tr '\n' ' '))"; }
@@ -270,14 +320,18 @@ mkdir -p "$F"
 MARK=way-handover-flush-0123456789abcdef
 printf '5,0,0,-;one\n6,1,0,-;two\n' > "$F/ends"
 started=$(date +%s%N)
-timeout 20 "$SCRATCH/selftest" flushsearch "$F/ends" "$MARK" keep > "$F/ends.console" 2>&1 || fail "flushsearch ends: the program failed or did not end (status $?)"
+rc=0
+timeout 20 "$SCRATCH/selftest" flushsearch "$F/ends" "$MARK" keep > "$F/ends.console" 2> "$F/ends.stderr" || rc=$?
+[ "$rc" -eq 0 ] || selftest_fail "flushsearch ends" "$rc" "$F/ends.stderr"
 took=$(( ($(date +%s%N) - started) / 1000000 ))
 grep -q "^WAY-INIT FAILED the hand-over's audit record that flushes the rate limiter did not reach the kernel log" "$F/ends.console" ||
     fail "a kernel log that is a file which ends was not a failure line: $(tr '\n' ' ' < "$F/ends.console")"
 [ "$took" -lt 1000 ] || fail "the search in a file that ends took $took ms: it waited instead of ending"
 for how in replace unlink; do
     printf '5,0,0,-;one\n13,1,0,-;audit: type=1107 msg=%s\n' "$MARK" > "$F/$how"
-    timeout 20 "$SCRATCH/selftest" flushsearch "$F/$how" "$MARK" "$how" > "$F/$how.console" 2>&1 || fail "flushsearch $how: the program failed (status $?)"
+    rc=0
+    timeout 20 "$SCRATCH/selftest" flushsearch "$F/$how" "$MARK" "$how" > "$F/$how.console" 2> "$F/$how.stderr" || rc=$?
+    [ "$rc" -eq 0 ] || selftest_fail "flushsearch $how" "$rc" "$F/$how.stderr"
     grep -q '^WAY-HANDOVER flush record seen$' "$F/$how.console" ||
         fail "the flush record was not found through the descriptor once the log's name was ${how%e}ed: $(tr '\n' ' ' < "$F/$how.console")"
 done

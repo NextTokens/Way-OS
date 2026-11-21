@@ -42,20 +42,37 @@ forwarded address, `egress_netdev` printing the option:
 
 For every connection the guest opens to `10.0.2.100:3128` the emulator starts the connector with
 that connection on its standard input and output; the connector connects to the relay's socket
-and passes bytes both ways unchanged. What a guest can make the build machine start before the
-relay has admitted anything is bounded in the connector itself: at most 64 connectors alive at
-once (each holds one of 64 lock files in the socket's folder; without a free one it ends at
-once), the relay reached within 5 s (a relay that is gone ends it at once), the relay's first
-byte within 45 s (the relay answers every request well within it), then 600 s without a byte
-either way and a lifetime of 6 h. The emulator's task bound for its scope (slice E1) bounds the
-processes it can start in all. The guest's package tools use the address as their proxy.
+and passes bytes both ways unchanged. It ends as soon as the relay has closed its side and what
+the relay sent has been passed on (a guest that keeps its own side open holds nothing). Each
+connector is bounded in itself: at most 64 alive at once (each holds one of 64 lock files in
+the socket's folder), the relay reached within 5 s, the relay's first byte within 45 s (the
+relay answers every request well within it), then 600 s without a byte either way, a write
+that cannot go on (a guest that stops reading) given up after those 600 s too, as every read and
+write is non-blocking, and a lifetime of 6 h. The guest's package tools use the address as their
+proxy.
+
+**What no connector can bound, and the rule for it.** The emulator starts one connector for each
+connection the guest opens, before any code of this project runs; nothing inside the connector
+can cap how often it is started. The bound is that the run ends. A connector that finds no free
+slot, or cannot reach the relay, makes one mark in the socket's folder (`overflow`, made once,
+its word `slots` or `unreached`; it never grows); the relay, while it runs, records it as one
+`limit` line (`connector-slots`, `connector-unreached`) and ends. `egress_tripped` is true as
+soon as that mark exists, the relay has recorded a limit, or the relay has ended for any reason
+while the run goes on. **When it trips, the runner ends the guest at once; that, and only that,
+bounds how many connectors a guest can make the emulator start.** The runner polls it while the
+guest runs (slice E1).
 A run would use the helper in a few lines:
 
     . "$HERE/egress.sh"
     egress_start "$RUN" "$INSTANCE_DIST" "$SECONDS_LIMIT" || fail "the egress relay did not start"
     ...  boot.sh with -netdev "$(egress_netdev)" -device virtio-net-pci,netdev=net0  ...
+    while the guest runs:  egress_tripped && <end the guest now>
     egress_stop
     egress_judge "$ID" "$INSTANCE_DIST" || fault "egress: the run's network did not pass its record"
+
+`egress_judge` folds the relay's exit status (and whether it was stopped) into the judge's one
+verdict line: a relay that could not write its record out gives `FAIL` there, not only a failing
+exit status.
 
 A run with an offline phase (slice E3) calls `egress_seal` before it and goes on only when it
 returns success: the relay's acknowledgement, written after every tunnel that was open has been
@@ -86,14 +103,17 @@ closed and has ended.
   (`--max-connections`, 2000), bytes up and bytes down over the run (`--max-bytes-up` 256 MiB,
   `--max-bytes-down` 2 GiB; no byte past a bound is passed on), the run's duration
   (`--max-duration`, the helper passes the run's time limit). Reaching one is an event of its
-  own kind, `limit`. The total bound ends the run's network: the relay records the first
-  connection over it once and stops listening, so the record and the work stay bounded whatever
+  own kind, `limit`. The total bound ends the run's network: it is checked first, whatever state
+  the relay is in (sealed or not), the relay records the first connection over it once, closes
+  the tunnels still open and stops listening, so the record and the work stay bounded whatever
   the guest does after it. The bytes a line counts are those each send delivered, also when a
   send fails part way (that tunnel is then an `error`).
 - **A guest that stalls.** A tunnel that carries nothing for `--idle-timeout` (60 s) is closed
   and recorded as `idle`, which is no failure: a client may keep a connection open between
-  fetches. What bounds a guest that opens tunnels and sends nothing is the bound on tunnels at
-  once and the run's duration.
+  fetches. A send that cannot go on for that time (the side it goes to stopped reading) is the
+  same, and meant to be: it is also recorded as `idle`, not as an `error`, as nothing failed but
+  a reader's pace. What bounds a guest that opens tunnels and sends nothing, or stops reading, is
+  the bound on tunnels at once and the run's duration.
 - **The seal.** A barrier, on SIGUSR1 (`egress_seal`): from the signal on no connection is
   admitted; every tunnel open is closed; once each has ended the relay writes the
   acknowledgement, a `seal` line of reason `closed-all` (`incomplete` if one had not ended in
@@ -161,6 +181,9 @@ It is a control on where a build fetches from, and nothing more:
   pins and signatures (`tools/instance/debian/check-run.sh`, the guest's own checks);
 - traffic the emulator's restricted mode drops never reaches the relay and leaves no line in its
   record (slice E1 has a guest control for it);
+- it does not by itself bound how often the emulator starts connectors: the runner must end the
+  guest when `egress_tripped` says so. The first guest run (slice E1) must prove that it does,
+  with the measured number of connector starts between the trip and the guest's end;
 - it does not confine the build machine's own fetchers (slice E4).
 
 ## The host suite
@@ -175,8 +198,9 @@ port pairs of those stand-ins). That exception exists only in the suite's own co
 the relay's command line has no flag for it and the relay reads no environment (a case shows
 both), and the launcher replaces the socket module's lookup functions, its connection helper
 and the socket's own connect, connect_ex, sendto and sendmsg with ones that refuse anything but
-the stand-ins (a case shows a raw connect refused), so no lookup or connection beyond them can
-be made even by a mutated relay. The connector's waits are built shorter for its cases (`-D`),
+the stand-ins (a case shows a raw connect refused): for the code the suite runs (its cases and
+the mutations of its table) no lookup or connection beyond them is made. It is an in-process
+guard of this suite, not a sandbox for arbitrary code. The connector's waits are built shorter for its cases (`-D`),
 and the suite checks that the shipped values stand in the source. Each case is listed in the suite's header. After the cases, every requirement of the
 relay, of the connector and of the judge's rules is switched off in a copy of the tool and the
 case written for it must then fail; a mutation whose text is no longer in the tool fails the

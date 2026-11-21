@@ -30,6 +30,18 @@ stand-in resolver; no real lookup is ever made (see "The stand-ins" below).
   helper    tools/instance/egress.sh: start, the socket, the emulator's option, a refused
             connection through the connector, stop (nothing left), judge, a run folder whose path
             the emulator's option cannot carry, and the relay's end when the runner's shell dies.
+  bounds and record (round 2)
+            a flood after the total bound (the relay stops listening, the record grows no more);
+            the connector against a relay that is gone, one whose queue is full, one that never
+            answers, and its slots (at most so many alive at once); the seal as a barrier (at the
+            return of egress_seal the open tunnel has ended and nothing passes; a relay that never
+            acknowledges; an acknowledgement that appears between two reads); a send that fails
+            part way (the bytes sent are counted, the tunnel is an error); an idle close (its own
+            kind, no failure); an approved host unreached (fails the run); a relay that never
+            listened, one whose record cannot be written out (status 4, refused by the helper);
+            end totals and counts that differ from the lines, every abnormal end; the base bound
+            to its list in the helper; a pin of port 0; pipelined requests; extensions of the
+            hello in several orders and odd bytes in its server name; the launcher's own guard.
   mutations every requirement of the relay (and the judge's rules) switched off in a copy: the
             case written for it must then fail. A mutation whose text is no longer in the tool
             fails the suite (the table is stale).
@@ -44,7 +56,9 @@ are replaced in that process by ones that refuse and log, so that even a mutated
 reach the network. The relay reads no environment and has no flag for any of it (a case shows
 both), so neither a guest nor the runner's environment can switch the exception on.
 
-Usage: python3 -B tests/way-egress/host_test.py   (WL_TOOLS_TEST_SCRATCH for the scratch)
+Usage: python3 -B tests/way-egress/host_test.py [--tools <folder>] [<case>...]
+  (WL_TOOLS_TEST_SCRATCH for the scratch; --tools: run the cases on another copy of the tools,
+  and no mutations; naming cases runs those alone, and no mutations)
 """
 import ipaddress
 import json
@@ -84,6 +98,42 @@ def no_network(*a, **k):
 socket.getaddrinfo = no_network
 socket.create_connection = no_network
 socket.gethostbyname = no_network
+exempt = {(a, p) for a, p in cfg['exempt']}
+raw_connect = socket.socket.connect
+def guarded_connect(self, address):
+    # A raw connect too reaches the case's own stand-ins alone, whatever code calls it.
+    if self.family not in (socket.AF_INET, socket.AF_INET6) or tuple(address[:2]) not in exempt:
+        note('raw-connect-refused')
+        raise OSError('the host test connects to its stand-ins alone')
+    return raw_connect(self, address)
+def no_send_to(self, *a, **k):
+    note('raw-connect-refused')
+    raise OSError('the host test sends to no address')
+socket.socket.connect = guarded_connect
+socket.socket.connect_ex = lambda self, address: guarded_connect(self, address) or 0
+socket.socket.sendto = no_send_to
+socket.socket.sendmsg = no_send_to
+if cfg.get('probe'):
+    try:
+        socket.socket(socket.AF_INET, socket.SOCK_STREAM).connect(('127.0.0.1', 9))
+        note('raw-connect-made')
+    except OSError:
+        pass
+class Flaky:
+    # An upstream that takes `budget` bytes and then fails every send (a transport error part way).
+    def __init__(self, sock, budget):
+        self.sock, self.budget = sock, budget
+    def send(self, data):
+        if self.budget <= 0:
+            raise ConnectionResetError('the stand-in upstream failed')
+        n = self.sock.send(data[:self.budget])
+        self.budget -= n
+        return n
+    def sendall(self, data):
+        while data:
+            data = data[self.send(data):]
+    def __getattr__(self, name):
+        return getattr(self.sock, name)
 counts = {}
 def resolver(host, port):
     counts[host] = counts.get(host, 0) + 1
@@ -92,7 +142,6 @@ def resolver(host, port):
     if answers is None:
         raise OSError('stand-in resolver: no such name')
     return list(answers[min(counts[host], len(answers)) - 1])
-exempt = {(a, p) for a, p in cfg['exempt']}
 def dialer(address, port, timeout):
     if (address, port) not in exempt:
         note(f'dial-refused {address} {port}')
@@ -101,11 +150,16 @@ def dialer(address, port, timeout):
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     s.settimeout(timeout)
     s.connect((address, port))
-    return s
+    return Flaky(s, cfg['flaky']) if cfg.get('flaky') is not None else s
 spec = importlib.util.spec_from_file_location('egress_relay', relay_path)
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 own = {ipaddress.ip_address(a) for a in cfg['own']}
+if cfg.get('fsync_fails'):
+    import os
+    def failing_fsync(fd):
+        raise OSError(5, 'the stand-in disk failed')
+    os.fsync = failing_fsync
 sys.exit(m.main(sys.argv[3:], resolver=resolver, dialer=dialer, exempt=exempt if cfg['exception'] else (), own=own))
 '''
 
@@ -119,8 +173,8 @@ time.sleep(60)
 
 
 class Tools:
-    def __init__(self, relay=RELAY, judge=JUDGE, connect=CONNECT):
-        self.relay, self.judge, self.connect = Path(relay), Path(judge), Path(connect)
+    def __init__(self, relay=RELAY, judge=JUDGE, connect=CONNECT, helper=HELPER):
+        self.relay, self.judge, self.connect, self.helper = Path(relay), Path(judge), Path(connect), Path(helper)
 
 
 class Fail(Exception):
@@ -221,7 +275,7 @@ class Upstream:
 class Env:
     """A case's scratch: a root with the relay's copy, its list, pins, the stand-ins' table."""
 
-    def __init__(self, tools, reply=b'', hold=False, own=('1.1.1.1',), exception=True):
+    def __init__(self, tools, reply=b'', hold=False, own=('1.1.1.1',), exception=True, **extra):
         SCRATCH.mkdir(parents=True, exist_ok=True)
         self.dir = Path(tempfile.mkdtemp(prefix='e', dir=SCRATCH))
         self.up = Upstream(reply=reply, hold=hold)
@@ -230,7 +284,12 @@ class Env:
         self.root = self.dir / 'root'
         (self.root / 'tools').mkdir(parents=True)
         shutil.copy(tools.relay, self.root / 'tools/egress-relay.py')
+        closed = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        closed.bind(('127.0.0.1', 0))
+        self.closed = closed.getsockname()[1]   # a port nothing listens on once it is closed
+        closed.close()
         pins = {
+            'WL_I': f'https://closed.test:{self.closed}/x',
             'WL_A': f'https://archive.test:{p}/debian', 'WL_B': f'https://private.test:{p}/x',
             'WL_C': f'https://loop.test:{p + 1 if p < 65535 else p - 1}/x', 'WL_D': f'https://mixed.test:{p}/x',
             'WL_E': f'https://own.test:{p}/x', 'WL_F': f'https://second.test:{p}/x',
@@ -242,13 +301,13 @@ class Env:
         self.log.write_text('')
         self.config = self.dir / 'config.json'
         self.config.write_text(json.dumps({
-            'log': str(self.log), 'own': list(own), 'exception': exception,
-            'exempt': [['127.0.0.1', p]],
+            'log': str(self.log), 'own': list(own), 'exception': exception, **extra,
+            'exempt': [['127.0.0.1', p], ['127.0.0.1', self.closed]],
             'names': {'archive.test': [['127.0.0.1']], 'second.test': [['127.0.0.1']],
                       'private.test': [['10.20.30.40']], 'loop.test': [['127.0.0.1']],
                       'mixed.test': [['127.0.0.1', '10.9.9.9']], 'own.test': [['1.1.1.1']],
                       'rebind.test': [['127.0.0.1'], ['10.1.2.3']], 'xarchive.test': [['127.0.0.1']],
-                      'other.test': [['127.0.0.1']]},
+                      'other.test': [['127.0.0.1']], 'closed.test': [['127.0.0.1']]},
         }))
         (self.dir / 'launch.py').write_text(LAUNCHER)
         self.folder = self.dir / 's'
@@ -441,7 +500,7 @@ def case(fn):
     return fn
 
 
-def with_env(tools, *start, env_kw=None, body):
+def with_env(tools, *start, env_kw=None, body, probe=False):
     env = Env(tools, **(env_kw or {}))
     try:
         if start != (None,):
@@ -449,7 +508,8 @@ def with_env(tools, *start, env_kw=None, body):
         body(env)
     finally:
         log = env.done()
-    check('real-network' not in log, 'a real lookup or connection was attempted')
+    check('real-network' not in log and 'raw-connect-made' not in log, 'a real lookup or connection was attempted')
+    check(probe or 'raw-connect-refused' not in log, 'a connection to something but the stand-ins was attempted')
     return log
 
 
@@ -470,7 +530,7 @@ def allowed(tools):
         check(status == 0 and verdict_ok(out, 'case', 'PASS'), f'the judge did not pass it: {status} {out} {err}')
         status, out, err = env.judge(tools, '--name', 'case', '--expect', f'archive.test:{env.p}')
         check(status == 1 and 'outside the expected set' in err, f'a list wider than the expected set passed: {out} {err}')
-        check(f'tunnels=1 refused=0 limits=0 unreached=0 sealed=no up={len(h) + 15} down={len(reply)} '
+        check(f'tunnels=1 refused=0 limits=0 unreached=0 errors=0 idle=0 sealed=no up={len(h) + 15} down={len(reply)} '
               f'pairs=archive.test:{env.p}' in out, f'the verdict line does not count it: {out}')
     with_env(tools, body=body, env_kw={'reply': reply})
 
@@ -512,14 +572,20 @@ def unlisted_port(tools):
 @case
 def not_a_tunnel(tools):
     def body(env):
+        codes = []
         for request in (connect_line('archive.test', env.p, b'GET', f'http://archive.test:{env.p}/'.encode()),
                         connect_line('archive.test', env.p, b'GET'), connect_line('archive.test', env.p, b'connect')):
             s = env.client()
             send(s, request)
-            code = status_of(s)
+            codes.append(status_of(s))
+            if codes[-1] == 200:
+                send(s, hello('archive.test'))
+                s.shutdown(socket.SHUT_WR)
+                drain(s)
             s.close()
-            check(code == 405, f'a request that is no tunnel request got {code}: {request[:40]!r}')
-        check(env.up.accepted == 0, 'a request that is no tunnel request reached the upstream')
+        # Each input is judged on its own: none reached the upstream, each was refused with 405.
+        check(env.up.accepted == 0, f'a request that is no tunnel request reached the upstream: {codes}')
+        check(codes == [405, 405, 405], f'requests that are no tunnel requests got {codes}')
         refusal(env, tools, 'not-a-tunnel')
     with_env(tools, body=body)
 
@@ -666,12 +732,17 @@ def resolved_once(tools):
 def unreached(tools):
     def body(env):
         check(tunnel(env, 'nowhere.test')[0] == 502, 'a name without an answer did not get 502')
-        line = env.wait_for('unreached')[0]
-        check(line['reason'] == 'resolve-failed', f'{line}')
+        check(tunnel(env, 'closed.test', port=env.closed)[1] == b'', 'a host that refuses the connection answered')
+        check(tunnel(env, 'archive.test')[1] == b'ok', 'the tunnel that works did not')
+        lines = env.wait_for('unreached', 2)
+        check(sorted(e['reason'] for e in lines) == ['connect-failed', 'resolve-failed'], f'{lines}')
+        env.wait_for('allow')
         env.stop()
-        status, out, _ = env.judge(tools, '--name', 'case', *env.expect_all(), '--may-be-quiet')
-        check(status == 0 and 'unreached=1' in out, f'an unreached approved host failed the run: {out}')
-    with_env(tools, body=body)
+        # A fetch that failed is not hidden by another tunnel that worked.
+        status, out, err = env.judge(tools, '--name', 'case', *env.expect_all())
+        check(status == 1 and 'unreached=2' in out and 'unreached resolve-failed' in err and 'connect-failed' in err,
+              f'an unreached approved host did not fail the run: {out} {err}')
+    with_env(tools, body=body, env_kw={'reply': b'ok'})
 
 
 @case
@@ -976,6 +1047,7 @@ def lists(tools):
                          ('WL_A="https://10.0.0.1/x"\n', 'by a name'),
                          ('WL_A="https://user@archive.test/x"\n', 'plain host'),
                          ('WL_A="https://*.archive.test/x"\n', 'by a name'),
+                         ('WL_A="https://archive.test:0/x"\n', 'port 0'),
                          ('WL_B="https://archive.test/x"\n', '0 times')):
             (env.root / 'pins.env').write_text(pin)
             (env.root / 'tools/egress-sources').write_text('stand-in pins.env WL_A\n')
@@ -988,14 +1060,374 @@ def lists(tools):
     with_env(tools, None, body=body)
 
 
+# ---- round 2: the cap, the seal's barrier, counted bytes, the end, the forms --------------------
+
+@case
+def flood_after_cap(tools):
+    def body(env):
+        for n in range(3):
+            check(tunnel(env, 'archive.test')[0] == 200, f'connection {n + 1} was not let through')
+        made = 0
+        for _ in range(60):
+            try:
+                s = env.client()
+            except OSError:
+                continue
+            made += 1
+            send(s, connect_line('archive.test', env.p))
+            status_of(s)
+            s.close()
+        status = env.proc.wait(8)
+        check(status == 0, f'the relay ended with {status}')
+        check(not os.path.lexists(env.sock), 'the listener is still there after the total bound')
+        kinds = [(e['kind'], e['reason']) for e in env.lines()]
+        check(kinds.count(('limit', 'connections')) == 1, f'not one limit line for the total bound: {kinds}')
+        check(len(kinds) == 1 + 3 + 1 + 1, f'the record grew past the bound ({len(kinds)} lines, {made} attempts)')
+        check(kinds[-1] == ('end', 'connections'), f'{kinds[-1]}')
+        refusal(env, tools, 'connections', kind='limit')
+    with_env(tools, '--max-connections', '3', body=body, env_kw={'reply': b'ok'})
+
+
+def build(tools, where, *defines, name='connect'):
+    out = where / name
+    p = subprocess.run(LIMITED + ['120', 'cc', '-O2', '-Wall', '-Wextra', '-Werror', *defines, '-o', str(out),
+                                  str(tools.connect)], capture_output=True, text=True)
+    check(p.returncode == 0, f'tools/egress-connect.c did not build: {p.stderr}')
+    return out
+
+
+def timed(argv, seconds=15, **kw):
+    start = time.monotonic()
+    p = subprocess.run(LIMITED + [str(seconds)] + [str(a) for a in argv], stdin=subprocess.DEVNULL,
+                       capture_output=True, **kw)
+    return p.returncode, time.monotonic() - start
+
+
+@case
+def connector_bounds(tools):
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    where = Path(tempfile.mkdtemp(prefix='c', dir=SCRATCH))
+    held = []
+    try:
+        source = tools.connect.read_text()
+        for constant, value in (('CONNECT_SECONDS', '5'), ('REPLY_SECONDS', '45'), ('SLOTS', '64')):
+            check(f'#define {constant} {value}\n' in source, f'the connector does not set {constant} to {value}')
+        prog = build(tools, where, '-DCONNECT_SECONDS=1', '-DREPLY_SECONDS=2', '-DSLOTS=2')
+        folder = where / 's'
+        folder.mkdir(mode=0o700)
+        # A relay that is gone: at once.
+        status, took = timed([prog, folder / 'gone'])
+        check(status == 1 and took < 1.5, f'against a relay that is gone: {status} in {took:.1f}s')
+        # A relay that does not accept, its queue full: within the connect bound.
+        full = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        full.bind(str(folder / 'full'))
+        full.listen(0)
+        for _ in range(4):
+            c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            c.setblocking(False)
+            try:
+                c.connect(str(folder / 'full'))
+            except OSError:
+                pass
+            held.append(c)
+        status, took = timed([prog, folder / 'full'])
+        check(status == 1 and took < 3, f'against a relay that does not accept: {status} in {took:.1f}s')
+        # A relay that takes the connection and never answers: within the reply bound.
+        mute = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        mute.bind(str(folder / 'mute'))
+        mute.listen(8)
+        held += [full, mute]
+        status, took = timed([prog, folder / 'mute'])
+        check(status == 3 and took < 4, f'against a relay that never answers: {status} in {took:.1f}s')
+        # At most SLOTS alive at once: the next ends at once (4), a slot freed is taken again.
+        talk = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        talk.bind(str(folder / 'talk'))
+        talk.listen(8)
+        held.append(talk)
+        alive_ones = [subprocess.Popen(LIMITED + ['20', str(prog), str(folder / 'talk')], stdin=subprocess.PIPE,
+                                       stdout=subprocess.DEVNULL) for _ in range(2)]
+        peers = []
+        for _ in alive_ones:
+            talk.settimeout(5)
+            peer, _ = talk.accept()
+            peer.sendall(b'x')      # answered: the connector now waits on its idle bound only
+            peers.append(peer)
+        status, took = timed([prog, folder / 'talk'])
+        check(status == 4 and took < 1.5, f'a third connector with two slots taken: {status} in {took:.1f}s')
+        # The first ends (its input ended, and the relay's side, whichever peer was its own);
+        # the second keeps its slot, waiting on its input.
+        alive_ones[0].stdin.close()
+        for peer in peers:
+            peer.close()
+        alive_ones[0].wait(10)
+        third = subprocess.Popen(LIMITED + ['20', str(prog), str(folder / 'talk')], stdin=subprocess.PIPE,
+                                 stdout=subprocess.DEVNULL)
+        peer, _ = talk.accept()
+        peers.append(peer)
+        check(third.poll() is None, 'a freed slot was not taken again')
+        peer.close()
+        for p in (alive_ones[1], third):
+            p.stdin.close()
+            p.wait(10)
+    finally:
+        for s in held:
+            s.close()
+        shutil.rmtree(where, ignore_errors=True)
+
+
+def helper_sh(tools, script, *args, timeout=60):
+    return subprocess.run(LIMITED + [str(timeout), 'sh', '-c', f'. "{tools.helper}"; ' + script, 'sh', *map(str, args)],
+                          capture_output=True, text=True, env=dict(os.environ, WL=str(ROOT)))
+
+
+@case
+def seal_barrier(tools):
+    def body(env):
+        a = env.client()
+        a.sendall(connect_line('archive.test', env.p))
+        check(status_of(a) == 200, 'no tunnel before the seal')
+        h = hello('archive.test')
+        a.sendall(h)
+        deadline = time.monotonic() + 5
+        while not env.up.received and time.monotonic() < deadline:
+            time.sleep(0.02)
+        p = helper_sh(tools, 'EGRESS_RECORD=$1; EGRESS_RELAY_PID=$2; egress_seal 5', env.record, env.pid)
+        check(p.returncode == 0, f'egress_seal did not return its acknowledgement: {p.stderr}')
+        # At that moment the open tunnel has ended and its line stands before the acknowledgement.
+        kinds = [(e['kind'], e['reason']) for e in env.lines()]
+        at = {x: kinds.index(x) if x in kinds else None for x in (('allow', 'sealed'), ('seal', 'closed-all'))}
+        check(None not in at.values() and at[('allow', 'sealed')] < at[('seal', 'closed-all')],
+              f'at the return of egress_seal, the tunnel had not ended before the acknowledgement: {kinds}')
+        send(a, b'after the seal' * 100)
+        time.sleep(0.3)
+        check(bytes(env.up.received[0]) == h, f'bytes passed through the tunnel after the seal: {env.up.received}')
+        a.close()
+        env.stop()
+        status, out, _ = env.judge(tools, '--name', 'case', *env.expect_all())
+        check(status == 0 and 'sealed=yes' in out, f'a sealed run with no connection after the seal: {out}')
+    with_env(tools, body=body, env_kw={'hold': True})
+    # A relay that never acknowledges: egress_seal fails within its deadline.
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    where = Path(tempfile.mkdtemp(prefix='a', dir=SCRATCH))
+    stub = subprocess.Popen(LIMITED + ['30', sys.executable, '-I', '-c',
+                                       'import signal, time; signal.signal(signal.SIGUSR1, signal.SIG_IGN); time.sleep(20)'])
+    try:
+        (where / 'record').write_text(made(good_record()[:2]))
+        time.sleep(0.3)
+        start = time.monotonic()
+        p = helper_sh(tools, 'EGRESS_RECORD=$1; EGRESS_RELAY_PID=$2; egress_seal 1', where / 'record', stub.pid)
+        check(p.returncode != 0 and time.monotonic() - start < 4 and 'acknowledge' in p.stderr,
+              f'egress_seal returned without an acknowledgement: {p.returncode} {p.stderr}')
+        # The acknowledgement written just after a read of the record (a stand-in grep first on
+        # PATH appends it once its first read is done): egress_seal takes it on its next read, and
+        # does not mistake a line that appeared between two reads for an incomplete seal.
+        ack = {**good_record()[0], 'seq': 2, 'kind': 'seal', 'reason': 'closed-all', 'open': 1}
+        ack = {k: v for k, v in ack.items() if k not in ('pairs', 'pid')}
+        (where / 'bin').mkdir()
+        (where / 'bin/grep').write_text(f'''#!/bin/sh
+{shutil.which("grep")} "$@"
+status=$?
+if [ ! -e "{where}/appended" ]; then
+    : > "{where}/appended"
+    printf '%s\\n' '{json.dumps(ack, separators=(",", ":"))}' >> "{where}/record"
+fi
+exit $status
+''')
+        (where / 'bin/grep').chmod(0o755)
+        p = subprocess.run(LIMITED + ['30', 'sh', '-c', f'. "{tools.helper}"; EGRESS_RECORD=$1; EGRESS_RELAY_PID=$2; egress_seal 3',
+                                      'sh', str(where / 'record'), str(stub.pid)], capture_output=True, text=True,
+                           env=dict(os.environ, WL=str(ROOT), PATH=f'{where}/bin:' + os.environ['PATH']))
+        check(p.returncode == 0, f'an acknowledgement that came between two reads was not taken: {p.stderr}')
+    finally:
+        stub.terminate()
+        stub.wait(10)
+        shutil.rmtree(where, ignore_errors=True)
+
+
+@case
+def partial_send(tools):
+    def body(env):
+        code, got = tunnel(env, 'archive.test')
+        check(code == 200, 'no tunnel')
+        line = env.wait_for('error')[0]
+        check((line['reason'], line['up']) == ('send-failed', 3), f'the record does not count the 3 bytes sent: {line}')
+        time.sleep(0.2)
+        check(sum(len(r) for r in env.up.received) == 3, f'the upstream got {env.up.received}')
+        env.stop()
+        end = env.lines()[-1]
+        check((end['up'], end['down']) == (3, 0), f'the end line does not count what was sent: {end}')
+        status, out, err = env.judge(tools, '--name', 'case', *env.expect_all())
+        check(status == 1 and 'error send-failed' in err, f'a transfer that failed passed: {out} {err}')
+    with_env(tools, body=body, env_kw={'reply': b'ok', 'flaky': 3})
+
+
+@case
+def idle_kind(tools):
+    def body(env):
+        a = env.client()
+        a.sendall(connect_line('archive.test', env.p))
+        check(status_of(a) == 200, 'no tunnel')
+        a.sendall(hello('archive.test'))
+        line = env.wait_for('idle', seconds=6)[0]
+        check(line['reason'] == 'idle' and line['up'] == len(hello('archive.test')), f'{line}')
+        a.close()
+        env.up.release.set()
+        env.stop()
+        status, out, err = env.judge(tools, '--name', 'case', *env.expect_all())
+        check(status == 0 and 'idle=1' in out and 'tunnels=1' in out, f'an idle close failed the run: {out} {err}')
+    with_env(tools, '--idle-timeout', '1', body=body, env_kw={'hold': True})
+
+
+@case
+def never_listened(tools):
+    def body(env):
+        os.chmod(env.folder, 0o755)
+        p = subprocess.run(LIMITED + ['8'] + env.argv(), capture_output=True, text=True)
+        check(p.returncode == 3, f'the relay started in a folder others may enter: {p.returncode}')
+        check([e['kind'] for e in env.lines()] == ['start', 'end'] and env.lines()[-1]['reason'] == 'not-started',
+              f'{env.lines()}')
+        status, out, err = env.judge(tools, '--name', 'case', *env.expect_all(), '--may-be-quiet')
+        check(status == 1 and 'not-started' in err, f'a relay that never listened passed: {out} {err}')
+    with_env(tools, None, body=body)
+
+
+@case
+def write_out_fails(tools):
+    def body(env):
+        os.kill(env.pid, signal.SIGTERM)
+        status = env.proc.wait(10)
+        check(status == 4, f'a record that could not be written out gave status {status}')
+        # The record reads well; the helper still refuses the run on the relay's status.
+        p = helper_sh(tools, 'EGRESS_RECORD=$1; EGRESS_STATUS=4; egress_judge case debian --may-be-quiet', env.record)
+        check(p.returncode != 0 and 'status 4' in p.stderr, f'the helper took a record whose relay failed: {p.stderr}')
+    with_env(tools, body=body, env_kw={'fsync_fails': True})
+
+
+@case
+def judge_totals_and_ends(tools):
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    where = Path(tempfile.mkdtemp(prefix='k', dir=SCRATCH))
+    try:
+        f = where / 'record'
+        g = good_record()
+        ok = ['--name', 'r', '--expect', 'snapshot.debian.org:443']
+        cases = {
+            'end totals above the lines': ([g[0], g[1], {**g[2], 'up': 999, 'down': 999}], 1),
+            'end totals below the lines': ([g[0], g[1], {**g[2], 'up': 0}], 1),
+            'a connection count that differs': ([g[0], g[1], {**g[2], 'connections': 2}], 1),
+            'an unreached host': ([g[0], g[1], {**g[1], 'seq': 2, 'kind': 'unreached', 'reason': 'connect-failed', 'up': 0, 'down': 0},
+                                   {**g[2], 'seq': 3, 'events': 3, 'connections': 2}], 1),
+            'an error': ([g[0], {**g[1], 'kind': 'error', 'reason': 'send-failed'}, g[2]], 1),
+            'a seal that did not close everything': ([g[0], g[1], {**g[0], 'seq': 2, 'kind': 'seal', 'reason': 'incomplete', 'open': 1},
+                                                      {**g[2], 'seq': 3, 'events': 3}], 1),
+            'an idle tunnel': ([g[0], {**g[1], 'kind': 'idle', 'reason': 'idle'}, g[2]], 0),
+            'a seal that closed everything': ([g[0], g[1], {**g[0], 'seq': 2, 'kind': 'seal', 'reason': 'closed-all', 'open': 0},
+                                               {**g[2], 'seq': 3, 'events': 3}], 0),
+            'the end by a signal': ([g[0], g[1], {**g[2], 'reason': 'signal'}], 0),
+        }
+        for reason in ('not-started', 'parent-gone', 'stopped', 'duration', 'connections', 'watch-unusable',
+                       'record-unwritable'):
+            cases[f'the end {reason}'] = ([g[0], g[1], {**g[2], 'reason': reason}], 1)
+        for what, (lines, want) in cases.items():
+            lines = [{k: v for k, v in x.items() if not (x['kind'] == 'seal' and k in ('pairs', 'pid'))} for x in lines]
+            f.write_text(made(lines))
+            status, out, err = run_judge(tools, *ok, str(f))
+            check(status == want and verdict_ok(out, 'r', 'FAIL' if want else 'PASS'), f'{what}: {status} {out} {err}')
+    finally:
+        shutil.rmtree(where, ignore_errors=True)
+
+
+@case
+def base_binding(tools):
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    where = Path(tempfile.mkdtemp(prefix='b', dir=SCRATCH))
+    try:
+        root = helper_root(where, tools)
+        for base, other in (('debian', 'snapshot.ubuntu.com'), ('ubuntu', 'snapshot.debian.org')):
+            run = where / base
+            run.mkdir()
+            script = (f'egress_start "$1" {base} 30 || exit 10; '
+                      f"printf 'CONNECT {other}:443 HTTP/1.1\\r\\n\\r\\n' | \"$EGRESS_CONNECT\" \"$EGRESS_SOCK\" | head -c 12; echo; "
+                      'egress_stop; egress_judge case ' + base + '; echo "own=$?"; '
+                      'egress_judge case ' + ('ubuntu' if base == 'debian' else 'debian') + ' --may-be-quiet; echo "other=$?"')
+            p = sh(root, script, str(run))
+            check('HTTP/1.1 403' in p.stdout, f'the {base} base reached {other}: {p.stdout} {p.stderr}')
+            check('own=1' in p.stdout and 'not-listed' in p.stderr, f'{base}: the refusal did not fail the run: {p.stdout}')
+            check('other=1' in p.stdout and 'outside the expected set' in p.stderr,
+                  f'{base}: a record judged under the other base passed: {p.stdout} {p.stderr}')
+        for word in ('stand-in', 'Debian', '../debian', 'debian ubuntu', ''):
+            run = where / 'w'
+            p = sh(root, 'mkdir -p "$1"; egress_start "$1" "$2" 30', str(run), word)
+            check(p.returncode != 0 and 'not the name of a base' in p.stderr and not (run / 'egress').exists(),
+                  f'egress_start took {word!r} for a base: {p.stderr}')
+            p = sh(root, 'egress_judge case "$1"', word)
+            check(p.returncode != 0 and 'not the name of a base' in p.stderr, f'egress_judge took {word!r}: {p.stderr}')
+        p = sh(root, 'egress_judge case debian --quiet')
+        check(p.returncode != 0 and 'nothing else' in p.stderr, 'egress_judge took another switch')
+    finally:
+        shutil.rmtree(where, ignore_errors=True)
+
+
+@case
+def pipelined(tools):
+    def body(env):
+        h = hello('archive.test')
+        s = env.client()
+        s.sendall(connect_line('archive.test', env.p) + h + b'early data')
+        s.shutdown(socket.SHUT_WR)
+        check(status_of(s) == 200 and drain(s) == b'ok', 'a request with its hello in one write was not let through')
+        s.close()
+        check(env.up.received == [h + b'early data'], f'the early bytes did not pass as sent: {env.up.received}')
+        s = env.client()
+        s.sendall(connect_line('archive.test', env.p) + connect_line('second.test', env.p))
+        check(status_of(s) == 200 and drain(s) == b'', 'a second request after the first')
+        s.close()
+        check(env.up.accepted == 1, 'a second request reached the upstream')
+        refusal(env, tools, 'not-tls')
+    with_env(tools, body=body, env_kw={'reply': b'ok'})
+
+
+@case
+def hello_forms(tools):
+    sni = lambda name: (lambda body: b'\x00\x00' + len(body).to_bytes(2, 'big') + body)(
+        (lambda entry: len(entry).to_bytes(2, 'big') + entry)(b'\x00' + len(name).to_bytes(2, 'big') + name))
+    other = [b'\x00\x0b\x00\x02\x01\x00', b'\x00\x0a\x00\x04\x00\x02\x00\x1d', b'\x00\x2b\x00\x03\x02\x03\x04']
+
+    def message(exts):
+        body = b'\x03\x03' + bytes(32) + b'\x00' + b'\x00\x02\x13\x01' + b'\x01\x00' + len(exts).to_bytes(2, 'big') + exts
+        return records(b'\x01' + len(body).to_bytes(3, 'big') + body)
+
+    def body(env):
+        name = b'archive.test'
+        good = [other[0] + sni(name) + other[1] + other[2], sni(name) + b''.join(other), b''.join(other) + sni(name),
+                other[2] + sni(b'ARCHIVE.Test') + other[0]]
+        for exts in good:
+            code, got = tunnel(env, 'archive.test', payload=message(exts))
+            check(code == 200 and got == b'ok', f'a hello with its extensions in another order was refused: {exts[:12]!r}')
+        bad = [sni(name) + other[0] + other[0], sni(name) + sni(name), sni(b'archive.test.'), sni(b'arch\x00ive.test'),
+               sni('archivé.test'.encode()), sni(b''), sni(b'archive_test.test'), sni(b' archive.test'),
+               sni(b'archive.test\n'), other[0] + b'\x00\x00\x00\x05\x00\x03\x00\x00\x01']
+        before = env.up.accepted
+        for exts in bad:
+            code, got = tunnel(env, 'archive.test', payload=message(exts))
+            check(code == 200 and got == b'', f'an odd hello was let through: {exts[:24]!r}')
+        check(env.up.accepted == before, 'an odd hello reached the upstream')
+        lines = env.wait_for('refuse', len(bad))
+        check(all(e['reason'] in ('bad-hello', 'no-server-name') for e in lines), f'{lines}')
+        refusal(env, tools, 'bad-hello')
+    with_env(tools, body=body, env_kw={'reply': b'ok'})
+
+
+@case
+def launcher_guard(tools):
+    log = with_env(tools, body=lambda env: None, env_kw={'probe': True}, probe=True)
+    check('raw-connect-refused' in log, 'the launcher let a raw connect to another address through')
+
+
 # ---- the connector --------------------------------------------------------------------------
 
 def build_connector(tools, where):
-    out = where / 'connect'
-    p = subprocess.run(LIMITED + ['120', 'cc', '-O2', '-Wall', '-Wextra', '-Werror', '-o', str(out), str(tools.connect)],
-                       capture_output=True, text=True)
-    check(p.returncode == 0, f'tools/egress-connect.c did not build: {p.stderr}')
-    return out
+    return build(tools, where)
 
 
 @case
@@ -1085,18 +1517,18 @@ def judge_records(tools):
             'a line that is not JSON at all': made(g[:2]) + 'garbage\n' + made([{**g[2], 'seq': 3, 'events': 3}]),
             'a string where a count is': made(g[:1] + [{**g[1], 'up': '10'}] + g[2:]),
             'a reason with a line break': made(g[:1] + [{**g[1], 'reason': 'ok\nWAY-VERDICT'}] + g[2:]),
-            'a quiet run': made([g[0], {**g[2], 'seq': 1, 'events': 1}]),
+            'a quiet run': made([g[0], {**g[2], 'seq': 1, 'events': 1, 'up': 0, 'down': 0, 'connections': 0}]),
         }
         for what, text in bad.items():
             # A limit line carries no pairs: drop the field the made-up line borrowed.
             text = text.replace(',"pairs":null', '')
             status, out, err = judged(text)
             check(status == 1 and verdict_ok(out, 'r', 'FAIL') and err, f'{what}: {status} {out} {err}')
-        status, out, _ = judged(made([g[0], {**g[2], 'seq': 1, 'events': 1}]), *ok, '--may-be-quiet')
+        status, out, _ = judged(made([g[0], {**g[2], 'seq': 1, 'events': 1, 'up': 0, 'down': 0, 'connections': 0}]), *ok, '--may-be-quiet')
         check(status == 0, f'a quiet run with --may-be-quiet failed: {out}')
         status, out, _ = judged(made(g), '--name', 'r', '--expect-none')
         check(status == 1, 'a tunnel in a run that was to make none passed')
-        status, out, _ = judged(made([g[0], {**g[2], 'seq': 1, 'events': 1}]), '--name', 'r', '--expect-none')
+        status, out, _ = judged(made([g[0], {**g[2], 'seq': 1, 'events': 1, 'up': 0, 'down': 0, 'connections': 0}]), '--name', 'r', '--expect-none')
         check(status == 0, f'a run without a tunnel failed --expect-none: {out}')
         status, out, _ = judged(None, raw=b'\xff' * 10 + b'\n')
         check(status == 1, 'bytes that are not text passed')
@@ -1133,13 +1565,15 @@ def judge_killed_relay(tools):
 
 # ---- the runner's helper ---------------------------------------------------------------------
 
-def helper_root(where):
-    """A copy of the tools the helper uses, under a path the emulator's option can carry."""
+def helper_root(where, tools):
+    """A copy of the tools the helper uses (those under test), under a path the emulator's option can carry."""
     root = where / 'wl'
     (root / 'tools/instance/debian').mkdir(parents=True)
-    for name in ('tools/egress-relay.py', 'tools/check-egress.py', 'tools/egress-connect.c', 'tools/egress-sources',
-                 'tools/instance/egress.sh', 'tools/instance/debian/image.env', 'tools/instance/image.env'):
+    for name in ('tools/egress-sources', 'tools/instance/debian/image.env', 'tools/instance/image.env'):
         shutil.copy(ROOT / name, root / name)
+    for source, name in ((tools.relay, 'tools/egress-relay.py'), (tools.judge, 'tools/check-egress.py'),
+                         (tools.connect, 'tools/egress-connect.c'), (tools.helper, 'tools/instance/egress.sh')):
+        shutil.copy(source, root / name)
     return root
 
 
@@ -1153,7 +1587,7 @@ def helper(tools):
     SCRATCH.mkdir(parents=True, exist_ok=True)
     where = Path(tempfile.mkdtemp(prefix='h', dir=SCRATCH))
     try:
-        root = helper_root(where)
+        root = helper_root(where, tools)
         run = where / 'run'
         run.mkdir()
         script = r'''
@@ -1167,7 +1601,7 @@ egress_stop || exit 12
 egress_stop || exit 13
 kill -0 "$pid" 2>/dev/null && exit 14
 [ ! -e "$1/egress/sock" ] || exit 15
-egress_judge case
+egress_judge case debian
 echo "judge=$?"
 '''
         p = sh(root, script, str(run))
@@ -1181,8 +1615,9 @@ echo "judge=$?"
         check(stat.S_IMODE(os.stat(run / 'egress').st_mode) == 0o700, 'the socket folder is not 0700')
         run2 = where / 'quiet'
         run2.mkdir()
-        p = sh(root, 'egress_start "$1" ubuntu 30 || exit 10; egress_stop; egress_judge q --may-be-quiet; echo "a=$?"; '
-                     'egress_judge q; echo "b=$?"', str(run2))
+        p = sh(root, 'egress_start "$1" ubuntu 30 || exit 10; egress_judge q ubuntu --may-be-quiet; echo "n=$?"; egress_stop; '
+                     'egress_judge q ubuntu --may-be-quiet; echo "a=$?"; egress_judge q ubuntu; echo "b=$?"', str(run2))
+        check('n=1' in p.stdout and 'not stopped' in p.stderr, f'a record judged before the relay was stopped: {p.stdout}')
         check('a=0' in p.stdout and 'b=1' in p.stdout and 'pairs=-' in p.stdout, f'a quiet run: {p.stdout} {p.stderr}')
         bad = where / 'with space'
         bad.mkdir()
@@ -1261,14 +1696,70 @@ MUTATIONS = [
      [("            elif len(self.active) >= self.o['max_concurrent']:", "            elif False:")], 'limit_concurrent'),
     ('a bound on connections in total', 'relay',
      [("            elif self.total > self.o['max_connections']:", "            elif False:")], 'limit_connections'),
-    ('a bound on bytes down', 'relay', [("            if self.down + down > self.o['max_bytes_down']:", "            if False:")],
+    ('a bound on bytes down', 'relay', [("            if way == 1 and self.down + n > self.o['max_bytes_down']:", "            if False:")],
      'limit_bytes_down'),
-    ('a bound on bytes up', 'relay', [("            if self.up + up > self.o['max_bytes_up']:", "            if False:")],
+    ('a bound on bytes up', 'relay', [("            if way == 0 and self.up + n > self.o['max_bytes_up']:", "            if False:")],
      'limit_bytes_up'),
     ("a bound on the run's duration", 'relay', [("            if time.monotonic() >= deadline:", "            if False:")],
      'limit_duration'),
-    ('the seal', 'relay', [("signal.signal(signal.SIGUSR1, lambda *_: flags.__setitem__('seal', True))",
+    ('the seal', 'relay', [("signal.signal(signal.SIGUSR1, lambda *_: (relay.gate(), flags.__setitem__('seal', True)))",
                             "signal.signal(signal.SIGUSR1, signal.SIG_IGN)")], 'seal'),
+    ('round 2: the seal acknowledged only after the open tunnels ended', 'relay',
+     [("        for conn in open_now:\n            conn.cancel('sealed')\n        deadline = time.monotonic() + wait\n",
+       "        self.write('seal', host='-', port=0, up=0, down=0, reason='closed-all', open=len(open_now))\n"
+       "        for conn in open_now:\n            conn.cancel('sealed')\n        deadline = time.monotonic() + wait\n")],
+     'seal_barrier'),
+    ('round 2: egress_seal waits for the acknowledgement', 'helper',
+     [('    kill -USR1 "$EGRESS_RELAY_PID" || { egress_fail "the relay could not be signalled"; return 1; }\n',
+       '    kill -USR1 "$EGRESS_RELAY_PID" || { egress_fail "the relay could not be signalled"; return 1; }\n    return 0\n')],
+     'seal_barrier'),
+    ('round 2: the acknowledgement judged from one read', 'helper',
+     [('''        egress_line=$(grep -m 1 '"kind":"seal",' "$EGRESS_RECORD" 2>/dev/null) || egress_line=""
+        case $egress_line in
+        "") ;;
+        *'"kind":"seal","host":"-","port":0,"up":0,"down":0,"reason":"closed-all",'*) return 0 ;;
+        *) egress_fail "the seal did not close every tunnel"; return 1 ;;
+        esac''', '''        if grep -q '"kind":"seal","host":"-","port":0,"up":0,"down":0,"reason":"closed-all"' "$EGRESS_RECORD"; then
+            return 0
+        fi
+        if grep -q '"kind":"seal",' "$EGRESS_RECORD"; then
+            egress_fail "the seal did not close every tunnel"
+            return 1
+        fi''')], 'seal_barrier'),
+    ('round 2: the total bound ends the network', 'relay', [("                why = ('limit', 'connections')\n                self.capped = True",
+                                                            "                why = ('limit', 'connections')")], 'flood_after_cap'),
+    ('round 2: each part of a send counted', 'relay',
+     [("                n = dst.send(data[sent:sent + CHUNK])\n                if n <= 0:\n                    raise OSError('nothing was sent')\n"
+       "                sent += n\n                moved[way] += n",
+       "                dst.sendall(data)\n                n = len(data)\n                sent += n\n                moved[way] += n")],
+     'partial_send'),
+    ('round 2: a failed send is an error, not a tunnel that ran', 'relay',
+     [("            elif conn.up:\n                kind, reason = 'error', 'send-failed'",
+       "            elif conn.up:\n                kind, reason = 'allow', 'closed'")], 'partial_send'),
+    ('round 2: an idle close is its own kind', 'relay', [("                if not ready:\n                    return 'idle', 'idle'",
+                                                         "                if not ready:\n                    return 'allow', 'idle'")],
+     'idle_kind'),
+    ('round 2: a record that cannot be written out fails the relay', 'relay',
+     [("        try:\n            os.fsync(self.fd)\n        except OSError:\n            ok = False",
+       "        try:\n            os.fsync(self.fd)\n        except OSError:\n            pass")], 'write_out_fails'),
+    ('round 2: the helper takes the relay status', 'helper',
+     [('    *) egress_fail "the relay ended with status $EGRESS_STATUS: its record is not taken"; egress_verdict=1 ;;',
+       '    *) ;;')], 'write_out_fails'),
+    ('round 2: the helper takes a base, never a list', 'helper',
+     [("    debian|ubuntu) printf '%s\\n' \"$1\" ;;", "    *[!a-z-]*|\"\") ;;\n    *) printf '%s\\n' \"$1\" ;;")],
+     'base_binding'),
+    ('round 2: the helper judges by the base it is given', 'helper',
+     [('    egress_list=$(egress_list "$2") || return 1\n    egress_expect=',
+       '    egress_list=$(egress_list "$2") || return 1\n    egress_list=$(sed -n \'1s/.*"reason":"list \\([a-z-]*\\)".*/\\1/p\' "$EGRESS_RECORD")\n    egress_expect=')],
+     'base_binding'),
+    ('round 2: a pin of port 0 refused', 'relay', [("    if port == 0:\n        raise Unstartable", "    if False:\n        raise Unstartable")],
+     'lists'),
+    ('round 2: the connector reaches the relay within its bound', 'connect',
+     [("\t\tif (now_ms() >= end)\n", "\t\tif (end < 0)\n")], 'connector_bounds'),
+    ('round 2: the connector waits for the first answer within its bound', 'connect',
+     [("\t\t\twait = reply_by - now_ms();\n", "\t\t\twait = reply_by - now_ms() + IDLE_SECONDS * 1000LL;\n")],
+     'connector_bounds'),
+    ('round 2: at most SLOTS connectors at once', 'connect', [("\tif (slot == -1)\n\t\treturn 4;\n", "\n")], 'connector_bounds'),
     ('the end of the watched descriptor', 'relay', [("                    if not data:\n                        flags['stop'] = 'run-ended'",
                                                      "                    if False:\n                        flags['stop'] = 'run-ended'")],
      'watched_end'),
@@ -1282,17 +1773,29 @@ MUTATIONS = [
     ('the record counted by its end line', 'relay', [("reason=flags['stop'] or 'record-unwritable', events=record.seq,",
                                                       "reason=flags['stop'] or 'record-unwritable', events=record.seq + 1,")],
      'allowed'),
-    ('the bytes of a tunnel counted in the record', 'relay', [('                    moved[way] += len(chunk)\n', '\n')], 'allowed'),
+    ('the bytes of a tunnel counted in the record', 'relay', [('                moved[way] += n\n', '\n')], 'allowed'),
     ('connector: the end of one direction is passed on', 'connect',
      [('\tif (shutdown(fd, SHUT_WR) != 0)\n\t\tclose(fd);\n', '\t(void)fd;\n')], 'connector'),
     ('connector: one absolute path, the only argument', 'connect', [("\tif (argc != 2 || argv[1][0] != '/')", "\tif (argc < 2)")],
      'connector'),
-    ('judge: a refusal fails the run', 'judge', [("        if e['kind'] in ('refuse', 'limit'):", "        if e['kind'] in ('limit',):")],
-     'unlisted_host'),
-    ('judge: a limit fails the run', 'judge', [("        if e['kind'] in ('refuse', 'limit'):", "        if e['kind'] in ('refuse',):")],
-     'limit_duration'),
+    ('judge: a refusal fails the run', 'judge', [("FAILING = ('refuse', 'limit', 'unreached', 'error')",
+                                                  "FAILING = ('limit', 'unreached', 'error')")], 'unlisted_host'),
+    ('judge: a limit fails the run', 'judge', [("FAILING = ('refuse', 'limit', 'unreached', 'error')",
+                                                "FAILING = ('refuse', 'unreached', 'error')")], 'limit_concurrent'),
+    ('judge, round 2: an unreached approved host fails the run', 'judge',
+     [("FAILING = ('refuse', 'limit', 'unreached', 'error')", "FAILING = ('refuse', 'limit', 'error')")], 'unreached'),
+    ('judge, round 2: a transport error fails the run', 'judge',
+     [("FAILING = ('refuse', 'limit', 'unreached', 'error')", "FAILING = ('refuse', 'limit', 'unreached')")], 'partial_send'),
+    ('judge, round 2: the end totals are the lines\' sums', 'judge',
+     [("        if (end['up'], end['down']) != (up, down):", "        if False:")], 'judge_totals_and_ends'),
+    ('judge, round 2: the end count of connections is the lines\'', 'judge',
+     [("        if end['connections'] != made:", "        if False:")], 'judge_totals_and_ends'),
+    ('judge, round 2: an abnormal end fails the run', 'judge',
+     [("        if end['reason'] not in ENDS:", "        if False:")], 'never_listened'),
+    ('judge, round 2: an incomplete seal fails the run', 'judge',
+     [("        if e['kind'] == 'seal' and e['reason'] != 'closed-all':", "        if False:")], 'judge_totals_and_ends'),
     ('judge: a host outside the expected set fails the run', 'judge',
-     [("        if e['kind'] == 'allow' and (e['host'], e['port']) not in expect:", "        if False:")], 'judge_records'),
+     [("        if e['kind'] in TUNNELS and (e['host'], e['port']) not in expect:", "        if False:")], 'judge_records'),
     ('judge: a line cut short fails the run', 'judge',
      [("    if pieces[-1]:\n        return None, 'the record ends inside a line: it was cut short'\n    raw = pieces[:-1]\n",
        "    raw = [x for x in pieces if x]\n")], 'judge_records'),
@@ -1307,15 +1810,21 @@ MUTATIONS = [
 
 
 def mutated(tools, which, edits, where):
-    names = {'relay': 'egress-relay.py', 'judge': 'check-egress.py', 'connect': 'egress-connect.c'}
+    names = {'relay': 'egress-relay.py', 'judge': 'check-egress.py', 'connect': 'egress-connect.c', 'helper': 'egress.sh'}
     source = getattr(tools, which).read_text()
     for text, replacement in edits:
         if source.count(text) != 1:
             return None
         source = source.replace(text, replacement)
     path = where / names[which]
+    if which == 'relay':
+        # Beside the tracked list and the pin files it names, as in the tree.
+        path = where / 'root/tools' / names[which]
+        for name in ('tools/egress-sources', 'tools/instance/image.env', 'tools/instance/debian/image.env'):
+            (where / 'root' / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / name, where / 'root' / name)
     path.write_text(source)
-    copy = Tools(tools.relay, tools.judge, tools.connect)
+    copy = Tools(tools.relay, tools.judge, tools.connect, tools.helper)
     setattr(copy, which, path)
     return copy
 
@@ -1331,9 +1840,17 @@ def run_case(name, tools):
 
 
 def main():
+    args = sys.argv[1:]
     tools = Tools()
+    if args[:1] == ['--tools']:
+        # Another copy of the four tools (egress-relay.py, check-egress.py, egress-connect.c,
+        # instance/egress.sh in one folder): to show what a case says of an earlier version.
+        where = Path(args[1])
+        tools = Tools(where / 'egress-relay.py', where / 'check-egress.py', where / 'egress-connect.c',
+                      where / 'instance/egress.sh')
+        args = args[2:]
     wrong = 0
-    only = sys.argv[1:]
+    only = args
     for name in CASES:
         if only and name not in only:
             continue
@@ -1344,7 +1861,7 @@ def main():
         else:
             print(f'egress-test: ok {name}')
     mutations = 0
-    if not only:
+    if not only and tools.relay == RELAY:
         SCRATCH.mkdir(parents=True, exist_ok=True)
         where = Path(tempfile.mkdtemp(prefix='m', dir=SCRATCH))
         try:

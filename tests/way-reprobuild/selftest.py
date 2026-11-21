@@ -2381,6 +2381,15 @@ def bounds_test(reproducible, work):
                            'except bounded.Refused as error:\n    print("refused:", error)',
                            str(ROOT / 'image')], capture_output=True, text=True, preexec_fn=no_core)
     assert done.stdout.startswith('refused: true: not started within its bounds (core limit of 1 byte'), done.stdout + done.stderr
+    # A core limit that reads back as anything but exactly 1 (a shell's `ulimit -c 1` gives 512 or
+    # 1024 bytes, at which the crash collector still runs): the program is not run either.
+    real = bounded.resource.getrlimit
+    bounded.resource.getrlimit = lambda which: (1024, 1024) if which == resource.RLIMIT_CORE else real(which)
+    try:
+        refused('true: not started within its bounds (core limit of 1 byte',
+                lambda: bounded.run(['true'], seconds=5, file_size=0))
+    finally:
+        bounded.resource.getrlimit = real
     done = subprocess.run([sys.executable, '-B', str(ROOT / 'image/reproducible.py'), 'identities', 'a', 'b'],
                           capture_output=True, text=True, preexec_fn=no_core)
     assert done.returncode and 'the core limit of 1 byte cannot be set' in done.stderr, done.stdout + done.stderr

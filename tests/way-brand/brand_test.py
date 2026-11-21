@@ -343,7 +343,11 @@ class CopyRoot:
         self.count = scratch / 'count'
         for tool, options in FAILING.items():
             (stub / tool).write_text(
-                '#!/bin/sh\nn=$(($(cat "$WAY_COUNT" 2>/dev/null || echo 0) + 1)); echo "$n" > "$WAY_COUNT"\n'
+                '#!/bin/sh\n'
+                # With WAY_FAIL_MATCH, only the calls whose arguments hold that word are counted.
+                'if [ -n "${WAY_FAIL_MATCH:-}" ]; then case " $* " in *" $WAY_FAIL_MATCH "*) ;; *) exec /usr/bin/' +
+                tool + ' ' + options.format(root=self.root, admin=self.admin) + ' "$@" ;; esac; fi\n'
+                'n=$(($(cat "$WAY_COUNT" 2>/dev/null || echo 0) + 1)); echo "$n" > "$WAY_COUNT"\n'
                 '[ "$n" = "${WAY_FAIL_AT:-0}" ] && exit 1\n'
                 f'exec /usr/bin/{tool} {options.format(root=self.root, admin=self.admin)} "$@"\n')
             (stub / tool).chmod(0o755)
@@ -385,9 +389,9 @@ class CopyRoot:
                     os.path.lexists(target):
                 target.unlink()
 
-    def run(self, script, *args, fail_at=0):
+    def run(self, script, *args, fail_at=0, match=''):
         self.count.write_text('0')
-        env = dict(self.env, WAY_COUNT=str(self.count), WAY_FAIL_AT=str(fail_at))
+        env = dict(self.env, WAY_COUNT=str(self.count), WAY_FAIL_AT=str(fail_at), WAY_FAIL_MATCH=match)
         return subprocess.run(['sh', str(self.package / 'DEBIAN' / script), *args], env=env,
                               capture_output=True, text=True)
 
@@ -547,6 +551,113 @@ def copy_diversions(package, scratch):
         if not post.returncode:
             break
     check('copy-remove-fails-at-every-step', n > 10 and not faults, f'{n} steps; ' + '; '.join(faults[:3]))
+    for how in ('remove', 'purge', 'abort-install'):
+        failed_unregister(fresh, how)
+    lost_original(fresh)
+
+
+ESSENTIAL = ('/usr/lib/os-release', '/etc/issue', '/etc/issue.net')
+
+
+def lost_original(fresh):
+    """A diversion of ours whose saved original is gone (a damaged system): an upgrade, a removal
+    and dpkg's abort-install refuse to act on it and leave the live file; a reinstall of
+    base-files (it writes the original to *.distrib) repairs it and the removal then succeeds."""
+    r = fresh()
+    r.base_install()
+    path = ESSENTIAL[0]
+    r.run('preinst', 'install')
+    r.unpack()
+    r.run('postinst', 'configure', '')
+    r.place(path + '.distrib').unlink()
+    faults = []
+
+    def present(step):
+        if r.got(path) is None:
+            faults.append(f'{step}: {path} is gone')
+
+    up = r.run('preinst', 'upgrade', '0.1.0')
+    present('preinst upgrade')
+    if not up.returncode or 'is missing' not in up.stderr:
+        faults.append('preinst upgrade did not refuse')
+    out = r.run('prerm', 'remove')
+    present('prerm remove')
+    if not out.returncode or 'is missing' not in out.stderr or r.got(path) != r.ours(path):
+        faults.append(f'prerm remove did not refuse and keep ours: {r.got(path)!r}')
+    r.run('postinst', 'abort-remove')
+    present('postinst abort-remove')
+    out = r.run('postrm', 'abort-install', '')
+    present('postrm abort-install')
+    if path not in {d[0] for d in r.diversions()}:
+        faults.append('abort-install dropped the diversion of the lost original')
+    # base-files reinstalled: dpkg writes its file to the diverted name.
+    r.place(path + '.distrib').write_text(r.base_text(path))
+    r.run('preinst', 'install')
+    r.unpack()
+    r.run('postinst', 'configure', '')
+    pre = r.run('prerm', 'remove')
+    r.drop()
+    post = r.run('postrm', 'remove')
+    present('removal after the repair')
+    if pre.returncode or post.returncode or r.got(path) != r.base_text(path) or r.diversions():
+        faults.append(f'the repair did not give a whole removal: {r.got(path)!r} {r.diversions()}')
+    check('copy-saved-original-missing', not faults, '; '.join(faults[:4]))
+
+
+def failed_unregister(fresh, how):
+    """postrm (remove, purge, abort-install) whose unregistering of a diversion fails, then an
+    install again and a removal again. After EVERY step: each Essential live file is there and is
+    the base's or ours, and while this package diverts an Essential path its saved original is
+    the base's own; at the end the base's files are back and nothing is diverted."""
+    r = fresh()
+    r.base_install()
+    faults = []
+
+    def look(step):
+        owned = {d[0] for d in r.diversions()}
+        for path in ESSENTIAL:
+            now = r.got(path)
+            if now not in (r.base_text(path), r.ours(path)):
+                faults.append(f'{step}: {path} is {now!r}')
+            if path in owned and r.got(path + '.distrib') != r.base_text(path):
+                faults.append(f'{step}: {path} diverted, its saved original {r.got(path + ".distrib")!r}')
+
+    def go(step, script, *args, **fail):
+        out = r.run(script, *args, **fail)
+        look(f'{step} ({"failed" if out.returncode else "ok"})')
+        return out
+
+    if how == 'abort-install':
+        go('preinst install', 'preinst', 'install')
+        go('postrm abort-install, unregister fails', 'postrm', 'abort-install', '', fail_at=1, match='--remove')
+    else:
+        go('preinst install', 'preinst', 'install')
+        r.unpack()
+        look('unpack')
+        go('postinst configure', 'postinst', 'configure', '')
+        go('prerm remove', 'prerm', 'remove')
+        r.drop()
+        look('files removed')
+        go(f'postrm {how}, unregister fails', 'postrm', how, fail_at=1, match='--remove')
+    # Installed again, then removed again (dpkg's recovery after a refused preinst included).
+    pre = go('preinst install again', 'preinst', 'install')
+    if pre.returncode:
+        go('postrm abort-install after the refusal', 'postrm', 'abort-install', '')
+    else:
+        r.unpack()
+        look('unpack again')
+        go('postinst configure again', 'postinst', 'configure', '')
+        pre = go('prerm remove again', 'prerm', 'remove')
+        if pre.returncode:
+            go('postinst abort-remove', 'postinst', 'abort-remove')
+        else:
+            r.drop()
+            look('files removed again')
+            go('postrm remove again', 'postrm', 'remove')
+            if r.diversions() or any(r.got(p) != r.base_text(p) for p in ESSENTIAL):
+                faults.append(f'end: diversions {sorted(d[0] for d in r.diversions())}, '
+                              f'{[(p, r.got(p)) for p in ESSENTIAL]}')
+    check(f'copy-unregister-fails-at-{how}', not faults, '; '.join(faults[:4]))
 
 
 if __name__ == '__main__':

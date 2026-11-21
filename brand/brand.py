@@ -87,6 +87,8 @@ BASES = {
         diverted=('/usr/lib/os-release', '/etc/issue', '/etc/issue.net', '/etc/motd',
                   '/etc/dpkg/origins/default'),
         hidden=('/usr/share/pixmaps/debian-logo.png',), attribution='/etc/motd', codename=None,
+        # base-files is Essential: these three are never left without the base's file or ours.
+        essential=('/usr/lib/os-release', '/etc/issue', '/etc/issue.net'),
         replaces=('desktop-base',), provides=('desktop-base (= 13.0.4)',), splash=False,
         alternatives=(('vendor-logos', '/usr/share/images/vendor-logos', VENDOR_LOGOS, 60),),
         start_in_overview=False, affiliation='is not affiliated with or endorsed by', mark_verb='owned by',
@@ -477,6 +479,12 @@ put() { rm -f "$2.waylinux-new" && cp -P -p "$1" "$2.waylinux-new" && mv -f -T "
 # A failed query stops the script: read as "not diverted", it would copy our file over the saved
 # original on an upgrade.
 ours() { owner=$(dpkg-divert --listpackage "$1") || exit 1; [ "$owner" = "$PKG" ]; }
+# The state that must never be acted on: a diversion of ours with no saved original. Nothing is
+# unlinked or copied over it; the script says what repairs it and stops.
+lost() {
+    echo "$PKG: $1 is diverted but its saved original $1.distrib is missing; $1 is left as it is." >&2
+    echo "$PKG: reinstall base-files (it writes $1.distrib while the diversion stands), then try again." >&2
+}
 '''
 
 
@@ -490,18 +498,33 @@ def divert_copy(base):
     calls that undo a failed removal or upgrade) puts the private copy over the live file
     atomically. prerm (remove) puts the saved original back over the live file atomically while
     the diversion still stands; a live file changed by hand since is kept as *.waylinux-old.
-    postrm (remove, purge, abort-install) then drops the copy aside and removes the diversion
-    with --no-rename. A failure at any step leaves every live path present, holding the base's
-    file or ours. The hidden paths (no replacement) are diverted with rename, as before."""
+    postrm (remove, purge, abort-install) then removes the diversion with --no-rename and only
+    AFTER that drops the copy aside, so a failed unregistering keeps a diversion with its
+    original. A failure at any step leaves every live path present, holding the base's file or
+    ours. A diversion of ours whose saved original is missing (a damaged system) is never acted
+    on for an Essential path: preinst refuses to install over it, prerm refuses to remove the live
+    file without it, abort-install leaves it; each says that a reinstall of base-files (which
+    writes *.distrib while the diversion stands) repairs it. Rebuilding the original from the live
+    file is not done: that file may be ours. The hidden paths (no replacement) are diverted with
+    rename, as before."""
     spec = BASES[base]
     paths = ' '.join(spec['diverted'])
     hidden = ' '.join(spec['hidden'])
+    essential = f'essential() {{ case " {" ".join(spec["essential"])} " in *" $1 "*) return 0 ;; esac; return 1; }}\n'
     head = ("#!/bin/sh\n# waylinux-base-files: the base's identity files diverted without rename "
-            "(brand.py divert_copy).\nset -e\n" + COPY_HELPERS)
+            "(brand.py divert_copy).\nset -e\n" + COPY_HELPERS + essential)
     preinst = head + f'''if [ "$1" = install ] || [ "$1" = upgrade ]; then
     for path in {paths}; do
-        ours "$path" && continue
         live="$DPKG_ROOT$path"
+        if ours "$path"; then
+            # Already diverted (a second install, an upgrade): never rebuilt from the live file,
+            # which may be ours.
+            if essential "$path" && ! here "$live.distrib"; then
+                lost "$path"
+                exit 1
+            fi
+            continue
+        fi
         if here "$live"; then
             if here "$live.distrib" && ! same "$live" "$live.distrib"; then
                 mv -f -T "$live.distrib" "$live.distrib.waylinux-old"
@@ -527,8 +550,16 @@ esac
     prerm = head + f'''if [ "$1" = remove ]; then
     for path in {paths}; do
         live="$DPKG_ROOT$path"
-        # No original was there to keep: the base had none, so neither is one left.
-        here "$live.distrib" || {{ rm -f "$live"; continue; }}
+        if ! here "$live.distrib"; then
+            # An Essential file is never unlinked without its original to take its place.
+            if essential "$path"; then
+                lost "$path"
+                exit 1
+            fi
+            # No original was there to keep: the base had none, so neither is one left.
+            rm -f "$live"
+            continue
+        fi
         if here "$live" && ! same "$live" "$DPKG_ROOT{PRIVATE}$path" && ! same "$live" "$live.distrib"; then
             cp -P -p "$live" "$live.waylinux-old"
             echo "$PKG: kept $path as $path.waylinux-old" >&2
@@ -541,14 +572,24 @@ fi
 remove|purge|abort-install)
     for path in {paths}; do
         live="$DPKG_ROOT$path"
-        if here "$live.distrib"; then
-            if here "$live"; then
-                rm -f "$live.distrib"
-            else
-                mv -f -T "$live.distrib" "$live"
-            fi
+        # The saved original takes the live path first if nothing is there.
+        if here "$live.distrib" && ! here "$live"; then
+            mv -f -T "$live.distrib" "$live"
         fi
-        dpkg-divert --package "$PKG" --remove --no-rename --divert "$path.distrib" "$path"
+        if ours "$path"; then
+            if essential "$path" && ! here "$live.distrib" && [ "$1" = abort-install ]; then
+                # A refused install over a lost original: the diversion stays, so that a
+                # reinstall of base-files can put the original back where it belongs.
+                lost "$path"
+                continue
+            fi
+            # Unregistered BEFORE the saved original is deleted: if this fails, the diversion
+            # still has its original and the next install and removal find a whole state.
+            dpkg-divert --package "$PKG" --remove --no-rename --divert "$path.distrib" "$path"
+        fi
+        if here "$live.distrib" && here "$live"; then
+            rm -f "$live.distrib"
+        fi
     done
     for path in {hidden}; do
         dpkg-divert --package "$PKG" --remove --rename --divert "$path.distrib" "$path"

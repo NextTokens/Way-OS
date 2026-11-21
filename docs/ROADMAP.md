@@ -169,7 +169,7 @@ Exit condition for the first release:
 - An installation guide, a user guide, the security model with its stated limits and a contribution guide exist.
 - Checks run automatically on every change.
 
-Where it stands: The publish-safety audit is done. In the tree: the licence texts and notices, the component table, the provenance inventory with the owner's answers, a licence line on every source file or a listed exception, with its check, the publish check, the history export tools, the security policy text and the known limitations, the contribution terms, and Apache-2.0 interface headers for client programs. Decided 2026-11-19: source first, not urgent; the earlier desktop screenshots leave the tip and the exported history first; the README says what still refers to the earlier base. Nothing is pushed yet. Open: the role address for security reports, the public name (target: Way-OS, after a name search), and the terms of the brand's artwork.
+Where it stands: The publish-safety audit is done. In the tree: the licence texts and notices, the component table, the provenance inventory with the owner's answers, a licence line on every source file or a listed exception, with its check, the publish check, the history export tools, the security policy text, the known limitations and the security model for outside readers, the contribution terms, and Apache-2.0 interface headers for client programs. Decided 2026-11-19: source first, not urgent; the earlier desktop screenshots leave the tip and the exported history first; the README says what still refers to the earlier base. Nothing is pushed yet. Open: the role address for security reports, the public name (target: Way-OS, after a name search), and the terms of the brand's artwork.
 
 ### Goal 9: independent assurance, and keeping up with upstream
 
@@ -245,7 +245,10 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | 'AI not configured' as an operating mode, and bring-your-own-key setup | 4 | In Progress |  |
 | Preview download-signing key and signed downloads | 5 | In Progress | Owner input |
 | Byte-identical builds of both image kinds | 5 | In Progress |  |
+| The published root installed fresh from the pinned list | 3 | In Progress |  |
 | Every program of ours in the image is compiled in the builder guest | 5 | In Progress |  |
+| The brand on the Debian base | 3 | In Progress |  |
+| The boot chain on the Debian base | 2 | In Progress |  |
 | Source bundle and notices for the image built from Debian | 5 | In Progress |  |
 | The earlier base leaves the tree | 9 | In Progress |  |
 | Everything proved again on the build based on Debian | 9 | In Progress |  |
@@ -257,9 +260,6 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | Install-and-use guide for the preview | 8 | Todo |  |
 | State the preview's update story plainly | 6 | Todo |  |
 | Alpha exit: an outside tester completes the walk from the guide alone | 9 | Todo |  |
-| The published root installed fresh from the pinned list | 3 | Todo |  |
-| The brand on the Debian base | 3 | Todo |  |
-| The boot chain on the Debian base | 2 | Todo |  |
 | Who watches the security advisories of the base and the kernel | 9 | Todo | Owner input |
 
 ### 2 Beta: on hardware

@@ -75,7 +75,7 @@ Rows differ in strength. Two columns tell them apart without this document:
 
 - `main` says whether the run's commit is on `main` (`yes`), is this record's own branch
   (`branch`: the second round's runs at `80e8b2a`, and the fix unit's at `379e4d0` and
-  `85da04b` on its own branch, and the Debian image unit's at `505b39e` on its own), or is a commit of a branch that reached
+  `85da04b` on its own branch), or is a commit of a branch that reached
   `main` later by a rebase, with the commit it became there (`as <commit>`). The first, third
   and fourth red-team batteries, the second battery's normal, debug and groups runs, the fifth
   battery's automation mode and regressions, the engine-fail check, and `tests/way-lsm`

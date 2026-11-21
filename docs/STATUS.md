@@ -32,8 +32,8 @@ image's own provisioning through its first boot, on the Debian image (its walk a
 card; a control build without the mask fails at provisioning). The old-base preview is the baseline the
 Debian-based build will be compared against (decision 15); what held on it, case by case, is in
 [`review/baseline-earlier-base.md`](review/baseline-earlier-base.md): every suite and mode has a
-run on it; of the six that failed there, four were fixed and pass, and the legs behind three of
-them have run; the two that fail, the image comparisons, are named first. `waylinux`, and "WayLinux" in the brand, are the working name; the public
+run on it; the six that failed there were all fixed and pass (the two image comparisons last:
+each image built twice is byte-identical), and the legs behind three of them have run. `waylinux`, and "WayLinux" in the brand, are the working name; the public
 name is not chosen (decision 13).
 
 | Goal | State 2026-11-20 |

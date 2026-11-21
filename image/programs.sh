@@ -27,7 +27,7 @@ flags=$WL/tools/buildflags.sh
 cflags="-Wall -Wextra -Werror $(sh "$flags" c-exe "$WL" "$OUT" /build/image)"
 rustflags="-D warnings $(sh "$flags" rust "$WL" "$OUT" /build/image)"
 rust_static=$(sh "$flags" rust-static)
-ld_static=$(sh "$flags" ld-static)
+ld_static=$(sh "$flags" ld-static-pie)
 for h in way way_consent lsm landlock; do cp "$SRC/include/uapi/linux/$h.h" "$OUT/include/linux/"; done
 $RUSTC --edition=2024 $rustflags $rust_static "$WL/image/firstboot.rs" -o "$OUT/bin/way-firstboot"
 $CC -std=gnu11 $cflags -I "$OUT/include" -c "$WL/services/compat/way_audit_kernel.c" -o "$OUT/obj/ai_setup_audit.o"

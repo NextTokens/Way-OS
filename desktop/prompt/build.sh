@@ -37,7 +37,7 @@ cflags="-std=gnu11 -Wall -Wextra -Werror $(sh "$flags" c-exe "$WL" "$OUT" /build
 picflags="-std=gnu11 -Wall -Wextra -Werror $(sh "$flags" c-pic "$WL" "$OUT" /build/prompt)"
 rustflags="-D warnings $(sh "$flags" rust "$WL" "$OUT" /build/prompt)"
 rust_static=$(sh "$flags" rust-static)
-ld_static=$(sh "$flags" ld-static)
+ld_static=$(sh "$flags" ld-static-pie)
 ld_pie=$(sh "$flags" ld-pie)
 ld_shared=$(sh "$flags" ld-shared)
 for h in way way_consent lsm landlock; do cp "$SRC/include/uapi/linux/$h.h" "$OUT/include/linux/"; done

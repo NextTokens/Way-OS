@@ -55,7 +55,7 @@ $AR rcs "$out/libagentic.a" $objects
 $RUSTC --edition=2021 $rustflags services/agentic/main.rs -L "$out" -l static=agentic -o "$out/bin/way-agentic"
 if [ "$mode" = kernel ]; then
  # The first-boot console drain of the agentic image (/usr/lib/way-agentic/console-drain).
- ldflags=$(sh tools/buildflags.sh ld-static)
+ ldflags=$(sh tools/buildflags.sh ld-static-pie)
  $CC $flags $ldflags services/agentic/console-drain.c -o "$out/bin/console-drain"
 fi
 printf '%s\n' "$out/bin/way-agentic"

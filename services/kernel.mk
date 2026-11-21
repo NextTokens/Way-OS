@@ -11,9 +11,9 @@ override WAY_CFLAGS := $(shell $(WAY_FLAGS) c-exe $(abspath ..) $(abspath $(OUT)
 ifneq ($(.SHELLSTATUS),0)
 $(error tools/buildflags.sh c-exe failed)
 endif
-override WAY_LDFLAGS := $(shell $(WAY_FLAGS) ld-static)
+override WAY_LDFLAGS := $(shell $(WAY_FLAGS) ld-static-pie)
 ifneq ($(.SHELLSTATUS),0)
-$(error tools/buildflags.sh ld-static failed)
+$(error tools/buildflags.sh ld-static-pie failed)
 endif
 KFLAGS = -std=gnu11 -Wall -Wextra -Werror $(WAY_CFLAGS) $(CFLAGS) -DWAY_KERNEL -I$(OUT)/include
 COMMON = compat/way_ipc.c compat/way_proc.c compat/way_rights_kernel.c \

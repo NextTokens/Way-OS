@@ -189,10 +189,10 @@ ensure() {
             echo "kernel-variant: building $variant from $src into $out" >&2
             rm -f "$out/.way-stamp"
             if [ -n "$builder" ]; then
-                WL_KERNEL_SRC=$src WL_KERNEL_OUT=$out WL_KERNEL_VARIANT_BUILD=1 \
+                WL_KERNEL_SRC=$src WL_KERNEL_OUT=$out WL_KERNEL_VARIANT=$variant WL_KERNEL_VARIANT_BUILD=1 \
                     sh "$builder" >&2
             else
-                WL_KERNEL_SRC=$src WL_KERNEL_OUT=$out WL_KERNEL_FRAGMENTS=$fragments \
+                WL_KERNEL_SRC=$src WL_KERNEL_OUT=$out WL_KERNEL_VARIANT=$variant WL_KERNEL_FRAGMENTS=$fragments \
                     WL_JOBS=${WL_JOBS:-8} sh "$WL/tools/build-kernel.sh" dev >&2
             fi
             # The inputs may have moved during a build of several minutes.

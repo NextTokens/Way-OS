@@ -7,8 +7,11 @@
   distribution kernel has); the product variants and those that boot their user space merge
   `way-product.config` too (no samples or test and injection facilities, UBSAN in trap mode
   with the bounds check only, and the defconfig debug options it lists; DEBUG_MEMORY_INIT and
-  `/proc/config.gz` stay, as that file says). The product-like variants are `image`,
-  `secureboot`, `release`, `instance`, `auditquote-delay` and `sak`.
+  `/proc/config.gz` stay, as that file says). The product variants are `image`, `secureboot`
+  and `release`; `instance` boots their user space with the same product exclusions.
+  `auditquote-delay` and `sak` are guest test variants. They merge the product fragment for its
+  other settings, then deliberately enable one test facility each with an override line;
+  neither is a kernel accepted by the artifact check.
   `configs/product-test-options.tsv` is the single reasoned list of test and injection
   facilities to keep off. Each is named as not set in `way-product.config`, including symbols
   that a parent menu currently hides. The list was assembled from the kernel's testing and
@@ -21,7 +24,9 @@
   value the configuration does not hold (lost to a dependency, or brought back by a select).
   The build also checks the resolved configuration against `product-test-options.tsv` whenever
   it merges `way-product.config`; an override cannot turn a listed facility on. A refusal
-  names the option.
+  names the option. The two named guest test variants are exempt from that product gate;
+  their overrides remain subject to the general fragment guard. A product variant that merges
+  either test fragment is still refused.
   Values are compared as text, so a fragment must spell each value as Kconfig writes it in
   `.config`; when the texts differ the build refuses and names what `.config` holds. (The
   numbers tried kept their spelling, `200000` and `0X200000` for a hex option, and an invalid

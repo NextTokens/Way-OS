@@ -177,6 +177,7 @@ def build_guard_cases(scratch):
              'CONFIG_INPUT_UINPUT: wanted not set, found y')):
         forced.write_text(override + 'CONFIG_INPUT_UINPUT=y\n')
         env = dict(os.environ, WL_KERNEL_OUT=str(out),
+                   WL_KERNEL_VARIANT='image',
                    WL_KERNEL_FRAGMENTS=' '.join(fragments + [str(forced)]),
                    WL_JOBS=os.environ.get('WL_JOBS', '6'))
         log = scratch / f'build-guard-{name}.log'

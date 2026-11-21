@@ -542,10 +542,16 @@ case "$guard" in
 esac
 case " $FRAGMENTS " in
 *" $WL/kernel/configs/way-product.config "*)
+    # These two guest test variants deliberately enable one injection facility each. They
+    # are never signed or shipped; a product variant that merges their test fragment still
+    # reaches this check because kernel-variant.sh passes its own variant name.
+    case "${WL_KERNEL_VARIANT:-}" in auditquote-delay|sak) : ;;
+    *)
     if ! python3 "$WL/tools/product-kernel.py" --check-config "$OUT/.config" 'build-kernel' >&2; then
         rm -f "$wanted"
         return 1
     fi ;;
+    esac ;;
 esac
 
 # way-hardening.config names every symbol whose value its requests change (Kconfig defaults,

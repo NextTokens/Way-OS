@@ -50,7 +50,9 @@ change other defaults, and it only checks memory initialisation once at boot;
 and `image/kernel.config`, which adds only the virtual TPM proxy. No Way test switch is
 accepted, no sample module is built, and no `sched_ext` scheduler or scorer is started. The
 reasoned list in `kernel/configs/product-test-options.tsv` is named off in that fragment for
-the image, secureboot, release, instance, auditquote-delay and sak variants. The build guard,
+the image, secureboot, release and instance variants. The auditquote-delay and sak guest test
+variants merge the fragment but explicitly override one test facility each; they cannot pass
+the artifact check. The build guard,
 image build and artifact check all read it and name a listed option they refuse. The build refuses a kernel
 whose embedded configuration lacks any option `way-hardening.config` or
 `way-product.config` names, with its value (`tools/product-kernel.py`, run on the

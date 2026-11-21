@@ -58,8 +58,17 @@ dmesg | grep 'apparmor="STATUS"' | grep 'operation="profile_remove"' | grep -q '
 v=$(systemctl --version | head -n 1)
 grep -rqs 'e9bf28e6e834481bb6f48f548ad13606' /usr/lib/systemd/catalog/ &&
     ok "journald's missed-messages record is catalogued here ($v)" || bad "journald's missed-messages record is catalogued here ($v)"
-grep -aqs 'kernel messages' /usr/lib/systemd/systemd-journald /usr/lib/systemd/libsystemd-shared-*.so /usr/lib/*/systemd/libsystemd-shared-*.so &&
-    ok "journald's binary writes the missed-messages record" || bad "journald's binary writes the missed-messages record"
+fmt=$(grep -a -o -h 'Missed %[a-z]* kernel messages' /usr/lib/systemd/systemd-journald \
+    /usr/lib/systemd/libsystemd-shared-*.so /usr/lib/*/systemd/libsystemd-shared-*.so 2> /dev/null | head -n 1)
+[ -n "$fmt" ] && ok "journald's binary writes the missed-messages record: \"$fmt\"" ||
+    bad "journald's binary writes the missed-messages record: no \"Missed %... kernel messages\" format string"
+# What the guard's missed-messages query writes when nothing matches (it must be nothing on the
+# error stream: the guard fails on anything there).
+sh "$P/apparmor-loads.sh" mark "$mark" || bad "mark: the journal gave no position"
+qerr=$(journalctl -b -q -o cat --after-cursor="$(cat "$mark")" MESSAGE_ID=e9bf28e6e834481bb6f48f548ad13606 2>&1 > /dev/null)
+qstatus=$?
+[ -z "$qerr" ] && ok "an honest missed-messages query that matches nothing writes nothing to its error stream (status $qstatus)" ||
+    bad "an honest missed-messages query that matches nothing writes to its error stream (status $qstatus): $qerr"
 
 "$P/aa_perms" remove way-aaguard-good > /dev/null || bad "remove the good profile"
 rm -f "$mark" "$mark.out" "$mark.log" "$mark.profile"

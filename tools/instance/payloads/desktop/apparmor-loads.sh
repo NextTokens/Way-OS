@@ -38,7 +38,10 @@
 #   a pending suppression line is printed before the guard reads.)
 # - The journal must have every kernel record: journald logs its own "Missed N kernel messages"
 #   (message id e9bf28e6e834481bb6f48f548ad13606, not on the kernel transport) when the kernel's
-#   log ran past it; one after the mark fails the guard.
+#   log ran past it; one after the mark fails the guard. That query's status does not decide (a
+#   query that matches nothing may end non-zero), but anything it writes to its error stream does:
+#   an honest query that matches nothing writes nothing there on both bases (the instance control
+#   shows it), so a query that breaks fails the guard instead of reading as "nothing missed".
 set -u
 # AppArmor's interface; a host test points it at a file of its own.
 AA_REMOVE=${WAY_AA_REMOVE:-/sys/kernel/security/apparmor/.remove}
@@ -74,6 +77,11 @@ fi
 # failing status on some versions, so its output decides; the query above showed the journal reads.
 missed=$(journalctl -b -q -o cat --after-cursor="$cursor" MESSAGE_ID=$JOURNAL_MISSED 2> /dev/null |
     grep -i 'missed')
+missed_err=$(journalctl -b -q -o cat --after-cursor="$cursor" MESSAGE_ID=$JOURNAL_MISSED 2>&1 > /dev/null)
+if [ -n "$missed_err" ]; then
+    echo "$prefix FAILED apparmor guard: the journal's own records cannot be read: $(printf '%s\n' "$missed_err" | head -n 1)"
+    exit 1
+fi
 status=$(printf '%s\n' "$log" | grep 'apparmor="STATUS"')
 refused=$(printf '%s\n' "$status" | grep ' error=' | grep -v 'operation="profile_remove"')
 accepted=$(printf '%s\n' "$status" | grep -v ' error=' |

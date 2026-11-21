@@ -22,7 +22,8 @@ cat > "$S/bin/journalctl" <<'EOF'
 # Stand-in: --sync succeeds; a query with -n (the mark) writes a cursor; a query for journald's
 # own missed-messages id prints the case's GT_MISSED text; any other query prints the case's
 # kernel records and, unless the case says no record flows, the kernel's record of the probe the
-# guard wrote (GT_OTHER_PROBE: of another name). GT_JOURNAL_FAIL: the journal cannot be read.
+# guard wrote (GT_OTHER_PROBE: of another name). GT_JOURNAL_FAIL: the journal cannot be read;
+# GT_MISSED_ERR: the missed-messages query alone breaks, with that error.
 cursor= mark= msgid=
 for a in "$@"; do
     case "$a" in
@@ -35,6 +36,7 @@ done
 if [ -n "$mark" ]; then echo "s=case;i=1" > "$cursor"; exit 0; fi
 [ -z "${GT_JOURNAL_FAIL:-}" ] || { echo "No journal files were found." >&2; exit 1; }
 if [ -n "$msgid" ]; then
+    [ -z "${GT_MISSED_ERR:-}" ] || { echo "$GT_MISSED_ERR" >&2; exit 1; }
     [ -z "${GT_MISSED:-}" ] && exit 1
     printf '%s\n' "$GT_MISSED"
     exit 0
@@ -115,6 +117,8 @@ GT_NO_FLOW=1 guard_case 1 "no record of the guard's probe: no record flowed (aud
 GT_OTHER_PROBE=1 guard_case 1 "only another check's probe: no record flowed" "$loads" "no record flowed"
 GT_MISSED="Missed 312 kernel messages" guard_case 1 "journald's own record of missed kernel messages fails" "$loads" \
     "the journal missed kernel records during the install, a refusal may be missing: Missed 312 kernel messages"
+GT_MISSED_ERR="Failed to seek to cursor: Invalid argument" guard_case 1 "a broken missed-messages query fails, not read as nothing missed" "$loads" \
+    "the journal's own records cannot be read: Failed to seek to cursor: Invalid argument"
 guard_case 1 "the audit-lost line fails" "$loads
 audit: audit_lost=3 audit_rate_limit=0 audit_backlog_limit=64" "dropped audit records"
 guard_case 1 "the loader's line of a refused add fails" "$loads" \
@@ -126,26 +130,33 @@ guard_case 1 "the loader's line of a refused load fails" "$loads" \
 # The desktop payload calls the guard around its install, on every base's path: one install
 # line, the mark before it, the check after it with apt's log, its failure kept in the status
 # the payload then fails on. The tracked payload passes; each way of losing the guard is refused.
-# Every spelling of an install counts (apt-get, apt or aptitude, options before "install"; dpkg
-# -i or --install); the mark, the install and the check stand at the top level, not inside an
-# if, case or loop of one base; nothing between the check and the status test exits or resets
-# the status; and the status test exits 1.
+# Every spelling of a package step counts (apt-get, apt or aptitude, also by absolute path, with
+# any options and option arguments before a verb that runs package scripts: install, reinstall,
+# upgrade, full-upgrade, dist-upgrade, satisfy, build-dep; dpkg -i or --install); the mark, the
+# install and the check stand at the top level, not inside an if, case, loop, brace group or
+# subshell of one base, and not on a line that continues the one before (a line ending in \, &&,
+# || or |); a closer followed by a redirect or a pipe (done < file, fi 2>/dev/null) still closes;
+# nothing between the check and the status test exits or resets the status; and the status test
+# exits 1.
 PAYLOAD=${WL_DESKTOP_PAYLOAD:-$WL/tools/instance/payloads/desktop/run.sh}
 calls_guard() { # <run.sh>: exit 0 when the payload calls the guard as above
     awk '
         /^[ \t]*#/ { next }
-        /(^|[^A-Za-z0-9_.\/-])(apt-get|apt|aptitude)([ \t]+-[^ \t]+)*[ \t]+install([ \t]|$)/ ||
-        /(^|[^A-Za-z0-9_.\/-])dpkg([ \t]+-[^ \t]+)*[ \t]+(-i|--install)([ \t]|$)/ {
-            installs++; if (!i) { i = NR; idepth = depth } }
-        /^sh \/way\/payload\/apparmor-loads\.sh mark "\$mark" / && !m { m = NR; mdepth = depth }
-        /^sh \/way\/payload\/apparmor-loads\.sh check "\$mark" [A-Z-]+ "\$WAY_RESULTS\/apt-install\.log" \|\| status=1$/ && !c { c = NR; cdepth = depth }
+        { cont = prevcont; prevcont = ($0 ~ /(\\|&&|\|\||\|)[ \t]*$/) }
+        /(^|[^A-Za-z0-9_.-])(apt-get|apt|aptitude)([ \t]+[^ \t]+)*[ \t]+(install|reinstall|upgrade|full-upgrade|dist-upgrade|satisfy|build-dep)([ \t]|$)/ ||
+        /(^|[^A-Za-z0-9_.-])dpkg([ \t]+-[^ \t]+)*[ \t]+(-i|--install)([ \t]|$)/ {
+            installs++; if (!i) { i = NR; idepth = depth + cont } }
+        /^sh \/way\/payload\/apparmor-loads\.sh mark "\$mark" / && !m { m = NR; mdepth = depth + cont }
+        /^sh \/way\/payload\/apparmor-loads\.sh check "\$mark" [A-Z-]+ "\$WAY_RESULTS\/apt-install\.log" \|\| status=1$/ && !c { c = NR; cdepth = depth + cont }
         c && !f && NR > c && (/(^|[;&|[:space:]])(exit|return)([[:space:]]|;|$)/ || /(^|[;&|[:space:]])status=/) { between = 1 }
         /^if \[ \$status -ne 0 \]; then$/ && c && !f { f = NR }
         f && NR > f && !closed && /^[ \t]+exit 1$/ { e = NR }
         f && NR > f && /^fi$/ { closed = 1 }
         { opens = 0; closes = 0 }
         /^[ \t]*(if|case|for|while|until)[ \t]/ { opens = 1 }
-        /(^|[;[:space:]])(fi|esac|done)[ \t]*(;|\)|$)/ { closes = 1 }
+        /[{(][ \t]*$/ { opens = 1 }
+        /(^|[;[:space:]])(fi|esac|done)[ \t]*([;)<>|&0-9]|$)/ { closes = 1 }
+        /^[ \t]*[})]/ { closes = 1 }
         { depth += opens - closes }
         END { exit !(installs == 1 && m && m < i && i < c && c < f && e &&
                      mdepth == 0 && idepth == 0 && cdepth == 0 && !between) }
@@ -189,6 +200,32 @@ exit 0'
 payload_case 1 "a status reset between the check and the status test is refused" '/^rm -f "$mark"$/a\
 status=0'
 payload_case 1 "a payload without the status test is refused" '/^if \[ \$status -ne 0 \]; then$/d'
+payload_case 1 "a second install by absolute path (/usr/bin/apt-get) is refused" '/^apt-get clean$/a\
+/usr/bin/apt-get install -y extra-package'
+payload_case 1 "a second install by absolute path (/usr/bin/dpkg -i) is refused" '/^apt-get clean$/a\
+/usr/bin/dpkg -i /tmp/extra.deb'
+payload_case 1 "a second install with an option argument before the verb is refused" '/^apt-get clean$/a\
+apt-get -o Dpkg::Options::=--force-confold install -y extra-package'
+payload_case 1 "a second package step by full-upgrade is refused" '/^apt-get clean$/a\
+apt-get -y full-upgrade'
+payload_case 1 "a second package step by reinstall is refused" '/^apt-get clean$/a\
+apt reinstall -y extra-package'
+payload_case 1 "a check hidden in one base's brace group is refused" '/apparmor-loads.sh check/{
+i\
+[ "$WAY_DIST" = ubuntu ] || {
+a\
+}
+}'
+payload_case 1 "a check on a line that continues the one before is refused" '/apparmor-loads.sh check/i\
+[ "$WAY_DIST" = ubuntu ] || \\'
+payload_case 0 "an honest loop and if above the mark, closed with a redirect and a pipe, pass" '/^mark=\$(mktemp)$/i\
+while read -r line; do\
+    :\
+done < /dev/null\
+if true; then\
+    :\
+fi 2> /dev/null\
+for x in a; do :; done | cat > /dev/null'
 payload_case 1 "a status test that does not exit is refused" '/^if \[ \$status -ne 0 \]; then$/,/^fi$/s/^    exit 1$/    true/'
 
 rm -rf "${S:?}"

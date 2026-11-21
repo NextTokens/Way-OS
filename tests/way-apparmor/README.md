@@ -46,7 +46,9 @@ syntax error makes the real `apparmor_parser` fail before the kernel sees anythi
 output as the install log, the guard fails with `FAILED apparmor parser: AppArmor parser error
 ...` (`refused=0 parser-failures=1`), and passes an empty log. The guard's probe records are then
 found in the kernel log, and the base's journald is shown to carry the missed-messages record
-(its catalog entry and the text in its binary), with the systemd version named. The guard's lines are shown
+(its catalog entry, and its format string `Missed %… kernel messages` as found in the binary),
+with the systemd version named; an honest missed-messages query that matches nothing is shown to
+write nothing to its error stream, which the guard relies on. The guard's lines are shown
 with the prefix `WAY-AAGUARD guard said:`, so the refusal it reports is not taken for this
 payload's failure.
 
@@ -83,10 +85,16 @@ add` and `Unable to load` lines fail. Then the desktop payload itself (`tools/in
 or `WL_DESKTOP_PAYLOAD`): its one install line, serving both bases, has the guard's `mark` before
 it and its `check` with apt's log after it, whose failure the payload keeps in the status it fails
 on; copies without the mark, without the check, with the check's failure dropped, without apt's
-log, with the check before the install, with a second install path (also spelled `apt-get -y
-install`, `apt install` or `dpkg -i`), with the check inside one base's `if`, with an `exit` or a
-`status=` between the check and the status test, without the status test, or with a status test
-that does not exit, are refused. Given an
+log, with the check before the install, with a second package step (also spelled `apt-get -y
+install`, `apt install`, `dpkg -i`, by absolute path such as `/usr/bin/apt-get` or `/usr/bin/dpkg`,
+with an option argument before the verb such as `-o Dpkg::Options::=…`, or with another verb that
+runs package scripts: `reinstall`, `upgrade`, `full-upgrade`, `dist-upgrade`, `satisfy`,
+`build-dep`), with the check inside one base's `if` or brace group, or on a line that continues
+the one before (`|| \`), with an `exit` or a `status=` between the check and the status test,
+without the status test, or with a status test that does not exit, are refused; an honest loop
+or `if` above the mark that closes with a redirect or a pipe (`done < file`, `fi 2> /dev/null`)
+passes. A missed-messages query that writes to its error stream fails the guard instead of
+reading as nothing missed. Given an
 older copy of the guard as `guard`, it shows which cases that copy did not hold.
 
 ## Files

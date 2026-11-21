@@ -812,6 +812,17 @@ def debian_refresh_case():
     # The rule itself: it finds the refresh the Debian boot purge once had.
     result('the refresh rule finds an index refresh',
            bool(REFRESH.search('    apt-get update > "$results/boot-purge-apt-update.log" 2>&1')))
+    # The boot purge's transactions are each checked independently against the proven indexes.
+    purge = (ROOT / 'image/debian/boot-purge.sh').read_text()
+    commands = []
+    lines = purge.splitlines()
+    for index, line in enumerate(lines):
+        if re.match(r'^\s*(?:if )?apt-get\s', line):
+            before = lines[index - 1].strip() if index else ''
+            commands.append((line.strip(), before))
+    result('every Debian boot-purge APT transaction has its own index recheck',
+           len(commands) == 4 and all(before.startswith('recheck ') for _, before in commands),
+           str(commands))
 
 
 def main():

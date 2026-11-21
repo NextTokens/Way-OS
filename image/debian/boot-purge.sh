@@ -17,6 +17,10 @@ set -eu
 release=${1:?release}
 results=${2:?results}
 fail() { echo "WAY-IMAGE FAILED $*"; exit 1; }
+recheck() {
+    sh /way/payload/.way-apt-snapshot.sh --recheck "boot-purge-$1" ||
+        fail "the package indexes in use are not the pinned ones (before boot-purge-$1)"
+}
 [ "$(uname -r)" = "$release" ] || fail 'boot purge must run on our kernel'
 export DEBIAN_FRONTEND=noninteractive
 install -m 644 guest/way-boot.pref /etc/apt/preferences.d/way-boot.pref
@@ -31,6 +35,7 @@ dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' |
 cp /var/tmp/way-boot-purge.list "$results/boot-purge.list"
 if [ -s /var/tmp/way-boot-purge.list ]; then
     # The purge may remove only these packages: a reverse dependency would go with them unsaid.
+    recheck plan
     apt-get -s purge $(cat /var/tmp/way-boot-purge.list) > "$results/boot-purge-plan.log" 2>&1 ||
         fail 'boot purge cannot be planned'
     # Every way apt names a removal, and its count, is read (guest/purge-plan.sh).
@@ -38,6 +43,7 @@ if [ -s /var/tmp/way-boot-purge.list ]; then
         > /var/tmp/way-boot-purge.plan || fail "boot purge plan refused: $(cat /var/tmp/way-boot-purge.plan)"
     # A distribution may mark its loaders protected, to keep a UEFI machine bootable through
     # them; here they are what must go, and the plan above shows nothing else does.
+    recheck purge
     apt-get purge -y --allow-remove-essential $(cat /var/tmp/way-boot-purge.list) \
         > "$results/boot-purge.log" 2>&1 || fail 'boot purge failed'
 fi
@@ -67,6 +73,7 @@ fi
 # loader; without it (the same indexes), it has one.
 held='linux-image-cloud-amd64 linux-image-amd64 linux-headers-amd64 shim-signed grub-efi-amd64-signed systemd-boot-efi-amd64-signed debian-installer-13-netboot-amd64 golang-1.24-src ipxe'
 unpinned='-o Dir::Etc::PreferencesParts=/nonexistent -o Dir::Etc::Preferences=/nonexistent'
+recheck policy
 # shellcheck disable=SC2086
 # The indexes are the ones the package-source step proved; none is fetched again here.
 if ! apt-cache $unpinned policy linux-image-cloud-amd64 | grep -q 'Candidate: [0-9]'; then
@@ -78,9 +85,11 @@ apt-cache policy $held > "$results/boot-hold.log"
 [ "$(grep -c 'Candidate: [0-9]' "$results/boot-hold-unpinned.log")" = 9 ] ||
     fail 'the archive offers no kernel to prove the pin against'
 [ "$(grep -c 'Candidate: (none)' "$results/boot-hold.log")" = 9 ] || fail 'the APT pin does not hold'
+recheck install-plan
 if apt-get -s install linux-image-amd64 > "$results/boot-hold-install.log" 2>&1; then
     fail 'apt would install a distribution kernel'
 fi
+recheck upgrade-plan
 if apt-get -s dist-upgrade 2>&1 | grep -E '^Inst (linux-(image|headers|kbuild)|shim|grub-efi|systemd-boot-efi-amd64-signed|debian-installer-)'; then
     fail 'an upgrade would install a distribution kernel or loader'
 fi

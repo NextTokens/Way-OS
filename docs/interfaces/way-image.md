@@ -956,8 +956,9 @@ say which later unit moves them (the boot chain, B7; the agent set).
 indexes once, at the start (`tools/instance/debian/apt-snapshot.sh`: each signed by its archive's
 key, served by the snapshot service for the pinned time, each at its pinned SHA-256), and no
 later step fetches them again: a step that finds them missing fails (the boot purge's pin proof
-too). Immediately before each package transaction of the build (the boot purge, and every
-`apt-get`, `apt-mark` and `dpkg` command of the package step, simulations included, and the
+too). Immediately before each package transaction of the build (each boot-purge APT command,
+including its plans, and every `apt-get`, `apt-mark` and `dpkg` command of the package step,
+simulations included, and the
 seal) the step checks them again with `--recheck`, fetching nothing: the list folder holds only
 the pinned indexes and their components' lists, each pinned index at its pinned SHA-256, and every
 other list is the file that its pinned index names (its SHA-256 in the signed text). A fault

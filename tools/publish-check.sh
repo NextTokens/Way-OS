@@ -8,4 +8,6 @@
 # tools/publish-check.py (findings of past versions only: tools/publish-allow-history.txt, read
 # by --history). Host cases: tests/way-tools/publish_check_test.py.
 set -eu
-exec python3 -B "$(dirname "$0")/publish-check.py" "$@"
+# Isolated (-I): no environment path, no user site, the script's folder not put on the path, so the
+# documented start does not depend on the caller's environment.
+exec python3 -I -B "$(dirname "$0")/publish-check.py" "$@"

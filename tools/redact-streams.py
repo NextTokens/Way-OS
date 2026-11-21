@@ -6,16 +6,21 @@ messages or history reproduces a credential-shaped text: on either stream, in a 
 failing run, and when the tool itself fails. The filter is not a scrubber for the machine at
 large: a secret that exists only in the environment or in a path OUTSIDE the repository, shown by
 a failure of the operating system or of the language runtime before the filter is installed, is
-outside its job; the tools are written so that the filter is installed first and that nothing is
-printed before it. What runs before it: the interpreter's start; `import sys`; the removal of the
-tool's own directory and of the empty entry from the import path (RULE: until the filter is
-installed, the import path holds no directory of the repository, so no tracked file is read as a
-module); then the standard-library imports. The filter is loaded by its explicit path, its
-interface checked (install and mask callable; the pattern finds, and mask changes, a sample
-credential) and installed inside one
-guarded block: if any of that fails, the tool writes one fixed line that holds no path and no
-error text and stops with status 2; nothing else is printed. A module a tool takes from beside
-it is loaded by its explicit path after the filter is installed.
+outside its job. RULE: before the filter is installed, a tool writes NOTHING to either stream,
+whatever is imported from wherever. Its first statements, with only the built-in sys, put a
+holder in place of both streams; every import, the loading and checking of this file (install
+and mask callable; the pattern finds, and mask changes, a sample credential) and its
+installation are in one guarded block on the next statement. A failure of any kind there gives
+back the real streams, drops what the holder kept and ends the tool with one fixed line, holding
+no path and no error text, on the real error stream and status 2; once the filter is installed,
+what the holder kept goes through it, in order, each stream to itself. Imported as a module
+(tests do it), a tool leaves the importer's streams alone after its import, writes what it kept
+to them masked, and on a failure raises one fixed error without its cause: that is the boundary
+for that case. The removal of the tool's own directory from the import path stays as a second
+line, not the guarantee. Outside, by its nature: what the INTERPRETER writes by itself, before a
+tool's first statement (its own start, a start-up module it loads by itself) or by its own
+switches (verbose imports and the like); the shell wrapper starts it isolated (-I), which
+narrows that.
 
 tools/publish-check.py, tools/sanitize-export.py, tools/sanitize-verify.py and
 tools/sanitize-dryrun.py load this file first thing and, when run as programs, replace their two

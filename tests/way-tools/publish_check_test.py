@@ -93,6 +93,13 @@ first, a pattern that is none) ends it with one fixed line and status 2; a delet
 holds a line end has exactly one finding under its label, cleared by an entry for that label
 and not by one for the prefix before the line end; a blob that first appears in a merge, and the
 root commit's files with log.showRoot set to false, are read.
+Round 7, an enumeration in place of a list of probes: 4 tools x 4 kinds of early output from
+tracked shadow files (a broken line, a module that prints and then works, a compile warning that
+shows the line, a module that prints and then raises) x 9 ways to start a tool (by its path, from
+another folder, through the shell wrapper, the safe-path switch with the root in PYTHONPATH, -m
+from the root, the root in PYTHONPATH, a .pth line, a link to the script, imported by a test);
+in every cell the planted text is on neither stream and the outcome is the tool's work, or the
+one fixed line and status 2, or for the import the one fixed error.
 
 Every planted string is put together at run time, so this file itself holds none of them.
 No network. Scratch: $WL_TOOLS_TEST_SCRATCH/publish (default local/tmp/way-tools-test).
@@ -1297,7 +1304,7 @@ def round5_cases():
                f"({got[:80]!r})", hidden not in got and got.startswith("[withheld: a possible credential across lines]"))
 
     # 2. A filter that cannot be loaded: one fixed line, no path, no error text, status 2.
-    line = "publish-check: its output filter could not be loaded; it stops here\n"
+    line = "publish-check: its modules or its output filter could not be loaded; it stops here\n"
     for label, content in (("missing", None), ("broken", "this is not ( python\n"), ("empty", "")):
         folder = SCRATCH / f"bootstrap-{label}-{KEY_ID}"
         folder.mkdir(parents=True)
@@ -1390,7 +1397,7 @@ def round6_cases():
            run.returncode == 1 and "SyntaxError" not in run.stderr and hidden not in run.stdout + run.stderr)
 
     # 3. A filter that loads but cannot be used: one fixed line and status 2.
-    line = "publish-check: its output filter could not be loaded; it stops here\n"
+    line = "publish-check: its modules or its output filter could not be loaded; it stops here\n"
     base = ("import re\nCREDENTIAL = re.compile(r\"token\\s*=\\s*'[^']+'\")\n"
             "def mask(text):\n    return CREDENTIAL.sub('token=...', text)\n")
     for label, text in (("no install", base + "install = None\n"),
@@ -1456,6 +1463,120 @@ def round6_cases():
                          capture_output=True, text=True, env=env)
     expect(f"with log.showRoot set to false, the root commit's files are still read (exit {run.returncode}: {run.stdout})",
            run.returncode == 1 and ":first.txt:1: " in run.stdout)
+
+
+def round7_cases():
+    """RULE of tools/redact-streams.py: before the filter is installed a tool writes nothing to
+    either stream, whatever is imported from wherever. An enumeration: 4 tools x 4 kinds of early
+    output from TRACKED shadow files of a module the tools import (argparse) and one the filter
+    imports (re), at the repository's root and beside the tools, x 9 ways to start a tool. In
+    every cell the planted text is on neither stream; where no shadow is reached, or the shadow
+    works after its output, the tool does its work (what was kept passes, masked); where a shadow
+    breaks the tool, exactly the one fixed line and status 2 (imported as a module: the one fixed
+    error)."""
+    import argparse as real_argparse
+    import json
+    import re as real_re
+    secret = "token = '" + "s3cr3t" + "GRIDx9'"
+    hidden = "GRIDx9"
+    real = {"argparse": (real_argparse.__file__, None),
+            "re": (real_re.__file__, [os.path.dirname(real_re.__file__)])}
+
+    def works(name):
+        path, places = real[name]
+        return ("import importlib.util as _u, sys as _s\n"
+                f"_spec = _u.spec_from_file_location({name!r}, {path!r}, submodule_search_locations={places!r})\n"
+                f"_m = _u.module_from_spec(_spec)\n_s.modules[{name!r}] = _m\n_spec.loader.exec_module(_m)\n")
+    kinds = {
+        "broken": lambda name: secret + "  (\n",
+        "prints": lambda name: f"print({secret!r})\n" + works(name),
+        "warning": lambda name: '_note = "token = \'s3cr3t' + "\\" + 'dGRIDx9\'"\n' + works(name),
+        "raises": lambda name: f"print({secret!r})\nraise RuntimeError({secret!r})\n",
+    }
+    tools = ("publish-check", "sanitize-export", "sanitize-verify", "sanitize-dryrun")
+    userbase = SCRATCH / "grid-userbase"
+    site_dir = subprocess.run([sys.executable, "-c", "import site; print(site.getusersitepackages())"], capture_output=True,
+                              text=True, env=dict(os.environ, PYTHONUSERBASE=str(userbase))).stdout.strip()
+    grid, wrong_cells = [], 0
+    for kind, shadow in kinds.items():
+        repo = new_repo("grid-" + kind)
+        (repo / "tools").mkdir()
+        for name in TOOLS:
+            shutil.copy(ROOT / "tools" / name, repo / "tools" / name)
+        (repo / "tools/publish-allow.txt").write_text("# nothing allowed\n")
+        for module in ("argparse", "re"):
+            for folder in (repo, repo / "tools"):
+                (folder / (module + ".py")).write_text(shadow(module))
+        commit(repo, "Tools beside tracked files named for standard modules")
+        Path(site_dir).mkdir(parents=True, exist_ok=True)
+        (Path(site_dir) / "grid.pth").write_text(f"import sys; sys.path.insert(0, {str(repo)!r})\n")
+        elsewhere, links = SCRATCH / ("grid-elsewhere-" + kind), SCRATCH / ("grid-links-" + kind)
+        elsewhere.mkdir()
+        links.mkdir()
+        for tool in tools:
+            script = repo / "tools" / (tool + ".py")
+            (links / (tool + ".py")).symlink_to(script)
+            args = ["--repo", str(repo)] if tool == "publish-check" else ["--help"]
+            # The importer reports the tool's error itself: what an importer does after a tool has
+            # raised (here: a traceback printer that would import re from the root this importer put
+            # on its own path) is the importer's, outside the tool (PURPOSE of tools/redact-streams.py).
+            importer = ("import importlib.util, sys\nsys.path.insert(0, sys.argv[1])\n"
+                        "spec = importlib.util.spec_from_file_location('probe', sys.argv[2])\n"
+                        "module = importlib.util.module_from_spec(spec)\ntry:\n    spec.loader.exec_module(module)\n"
+                        "except ImportError as error:\n"
+                        "    print('refused:', error, '| cause', error.__cause__ is None, '| context', error.__context__ is None)\n"
+                        "    raise SystemExit(3)\nprint('imported')\n")
+            ways = (
+                ("by its path", [sys.executable, "-B", str(script), *args], None, {}, False),
+                ("from another folder", [sys.executable, "-B", "../" + repo.name + "/tools/" + script.name, *args], elsewhere, {}, False),
+                ("through its shell wrapper", ["sh", str(repo / "tools/publish-check.sh"), *args] if tool == "publish-check" else None,
+                 None, {"PYTHONPATH": str(repo)}, False),
+                ("safe-path switch, the root in PYTHONPATH", [sys.executable, "-B", "-P", str(script), *args], None,
+                 {"PYTHONPATH": str(repo)}, True),
+                ("-m from the root", [sys.executable, "-B", "-m", "tools." + tool, *args], repo, {}, True),
+                ("the root in PYTHONPATH", [sys.executable, "-B", str(script), *args], None, {"PYTHONPATH": str(repo)}, True),
+                ("a .pth line that prepends the root", [sys.executable, "-B", str(script), *args], None,
+                 {"PYTHONUSERBASE": str(userbase)}, True),
+                ("through a link to the script", [sys.executable, "-B", str(links / script.name), *args], None, {}, True),
+                ("imported by a test, the root on the path", [sys.executable, "-B", "-c", importer, str(repo), str(script)],
+                 None, {}, True),
+            )
+            for way, command, cwd, extra, reached in ways:
+                if command is None:
+                    grid.append((tool, kind, way, "n/a (no wrapper)"))
+                    continue
+                env = dict(os.environ, **extra)
+                env.pop("PYTHONUSERBASE", None) if "PYTHONUSERBASE" not in extra else None
+                run = subprocess.run(command, capture_output=True, text=True, cwd=cwd or SCRATCH, env=env)
+                both = run.stdout + run.stderr
+                imported = way.startswith("imported")
+                breaks = reached and kind in ("broken", "raises")
+                fixed = f"{tool}: its modules or its output filter could not be loaded"
+                if breaks and imported:
+                    ok, outcome = (run.returncode == 3 and run.stderr == ""
+                                   and run.stdout == f"refused: {fixed} | cause True | context True\n"), "the fixed error"
+                elif breaks:
+                    ok, outcome = (run.returncode == 2 and run.stdout == "" and run.stderr == fixed + "; it stops here\n"), "the fixed line"
+                else:
+                    if imported:
+                        ok = run.returncode == 0 and "imported" in run.stdout
+                    elif tool == "publish-check":
+                        ok = run.returncode == 1 and "publish-check: FAIL" in run.stderr
+                    else:
+                        ok = run.returncode == 0 and "usage:" in run.stdout
+                    if reached and kind == "prints":
+                        ok = ok and "token ..." in run.stdout
+                    if reached and kind == "warning":
+                        ok = ok and "SyntaxWarning" in run.stderr and "token ..." in run.stderr
+                    outcome = "its work" + (", the kept text masked" if reached and kind in ("prints", "warning") else "")
+                ok = ok and hidden not in both
+                wrong_cells += not ok
+                grid.append((tool, kind, way, outcome if ok else "WRONG"))
+                expect(f"{tool}, {kind} shadow, {way}: {outcome}, the planted text on neither stream "
+                       f"(exit {run.returncode}: {run.stdout[-200:]!r} {run.stderr[-300:]!r})", ok)
+    (Path(site_dir) / "grid.pth").unlink()
+    if os.environ.get("WL_PUBLISH_GRID"):
+        Path(os.environ["WL_PUBLISH_GRID"]).write_text(json.dumps(grid))
 
 
 def main():
@@ -1643,6 +1764,7 @@ def all_cases():
     round4_cases()
     round5_cases()
     round6_cases()
+    round7_cases()
     if wrong:
         print(f"publish-check-test: FAIL ({wrong} of {cases} cases)", file=sys.stderr)
         return 1

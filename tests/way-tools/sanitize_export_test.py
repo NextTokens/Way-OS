@@ -274,7 +274,7 @@ def stream_cases(other, private):
                 (folder / "redact-streams.py").write_text(content)
             status, out, err = tool(folder / script.name, "--source", folder)
             expect(f"{script.name}: a filter that is {label}: one fixed line and status 2 (exit {status}: {err[-200:]!r})",
-                   status == 2 and out == "" and err == f"{name}: its output filter could not be loaded; it stops here\n")
+                   status == 2 and out == "" and err == f"{name}: its modules or its output filter could not be loaded; it stops here\n")
     folder = SCRATCH / ("report-" + token)
     folder.mkdir()
     status, out, *_ = export(source, other, private, "streams-again", "--report", folder)
@@ -330,7 +330,7 @@ def import_path_cases(other, private):
         for script in ("sanitize-export.py", "sanitize-verify.py", "sanitize-dryrun.py"):
             status, out, err = tool(repo / "tools" / script, "--source", repo)
             expect(f"{script}: a filter with {label}: one fixed line and status 2 (exit {status}: {err[-200:]!r})",
-                   status == 2 and out == "" and err == f"{script[:-3]}: its output filter could not be loaded; it stops here\n")
+                   status == 2 and out == "" and err == f"{script[:-3]}: its modules or its output filter could not be loaded; it stops here\n")
 
 
 def main():

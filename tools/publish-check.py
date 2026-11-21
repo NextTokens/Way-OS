@@ -28,12 +28,13 @@ names, commit messages or history reproduces a credential-shaped text: on either
 normal run, in a failing run, and when the tool itself fails. It is not a scrubber for the
 machine at large: a secret that exists only in the environment or in a path OUTSIDE the
 repository, shown by a failure of the operating system or of the language runtime before the
-filter is installed, is outside its job. The check's two output streams are replaced first thing
-by the filter of tools/redact-streams.py (whose PURPOSE says what runs before it: the
-interpreter's start, the removal of the check's own directory from the import path, so that no
-tracked file is read as a module, and the standard-library imports; a filter that cannot be
-loaded, checked or installed ends the check with one fixed line and status 2), so every line that leaves it, on either stream and
-whoever writes it (its prints, the argument parser, the trace of an uncaught error), has every
+filter is installed, is outside its job. Before the filter is installed the check writes nothing
+to either stream, whatever is imported from wherever: its first statements put a holder in place
+of both streams, and every import and the loading, checking and installing of the filter of
+tools/redact-streams.py are one guarded block (its PURPOSE gives the rule whole, the case of an
+import as a module, and what the interpreter writes by itself, outside it); a failure there
+ends the check with one fixed line and status 2. Once it is installed, every line that leaves the
+check, on either stream and whoever writes it (its prints, the argument parser, the trace of an uncaught error), has every
 credential-shaped span (the credential class's shapes, also across a line end) abbreviated to its
 first six characters; its own lines also have the local part of every e-mail address masked. A finding of any class is printed
 from its text with every character that lay inside a credential-shaped span of the text it was
@@ -178,36 +179,68 @@ that revision's own message. It holds digests and ids only, no finding text, and
 tree reads it. Tag and note records are never covered by it.
 """
 import sys
-if __name__ == "__main__":
-    # RULE (tools/redact-streams.py, PURPOSE): until the output filter is installed, the import
-    # path holds no directory of the repository. The tool's own directory (as the interpreter
-    # put it there, symbolic links resolved) and the empty entry leave the path before any other
-    # import; no other entry is touched. os is frozen into the interpreter and already loaded at
-    # its start, so importing it here searches no directory.
-    import os
-    _own = os.path.realpath(os.path.dirname(os.path.abspath(__file__)))
-    sys.path[:] = [entry for entry in sys.path if entry and os.path.realpath(entry) != _own]
-import argparse
-import importlib.util
-import bisect
-import base64
-import binascii
-import getpass
-import hashlib
-import os
-import re
-import socket
-import subprocess
-import sys
-import threading
-from array import array
-from pathlib import Path
-# RULE (tools/redact-streams.py, PURPOSE): the output streams are masked first thing. The
-# filter is loaded by its explicit path, its interface checked (install and mask callable, the
-# pattern finds and mask changes a sample credential) and installed, all inside this block; if any of it fails, one fixed line with no
-# path and no error text, on the stream as it was, and status 2: nothing else.
-_stream = sys.stderr
+
+
+class _Holder:
+    """RULE (tools/redact-streams.py, PURPOSE): until the output filter is installed, this tool
+    writes NOTHING to either stream, whatever is imported from wherever. The first statements,
+    with only the built-in sys, put this holder in place of both streams: it keeps what is written
+    to it, in order, and writes nothing. It has write, flush, isatty, writable, readable, an
+    encoding and errors; it lacks fileno and buffer, so a module that needs a real descriptor
+    fails inside the guarded block below."""
+    encoding, errors = "utf-8", "strict"
+
+    def __init__(self, kept, which):
+        self.kept, self.which = kept, which
+
+    def write(self, text):
+        self.kept.append((self.which, str(text)))
+        return len(text)
+
+    def flush(self):
+        pass
+
+    def isatty(self):
+        return False
+
+    def writable(self):
+        return True
+
+    def readable(self):
+        return False
+
+
+_kept, _real = [], (sys.stdout, sys.stderr)
+sys.stdout, sys.stderr = _Holder(_kept, 0), _Holder(_kept, 1)
 try:
+    # One guarded block, from the statement after the holder: every import, the loading and the
+    # checking of the filter (install and mask callable; the pattern finds, and mask changes, a
+    # sample credential) and its installation. Any failure in it, of any kind, gives back the
+    # real streams, DROPS what the holder kept, and ends the tool with one fixed line on the real
+    # error stream and status 2; imported as a module, it raises one fixed error without its
+    # cause. Once the filter is installed, what the holder kept goes THROUGH it, in order, each
+    # stream to itself.
+    if __name__ == "__main__":
+        # A second line only, NOT the guarantee (the holder is): the tool's own directory, as the
+        # interpreter put it there, and the empty entry leave the import path.
+        import os
+        _own = os.path.realpath(os.path.dirname(os.path.abspath(__file__)))
+        sys.path[:] = [entry for entry in sys.path if entry and os.path.realpath(entry) != _own]
+    import argparse
+    import importlib.util
+    import bisect
+    import base64
+    import binascii
+    import getpass
+    import hashlib
+    import os
+    import re
+    import socket
+    import subprocess
+    import sys
+    import threading
+    from array import array
+    from pathlib import Path
     _spec = importlib.util.spec_from_file_location("redact_streams", Path(__file__).resolve().parent / "redact-streams.py")
     REDACT = importlib.util.module_from_spec(_spec)
     _spec.loader.exec_module(REDACT)
@@ -215,14 +248,27 @@ try:
     if not (callable(REDACT.install) and callable(REDACT.mask) and REDACT.CREDENTIAL.search(_sample)
             and isinstance(REDACT.mask(_sample), str) and REDACT.mask(_sample) != _sample):
         raise TypeError("unusable filter")
+    sys.stdout, sys.stderr = _real
     if __name__ == "__main__":
         REDACT.install()
+        for _which, _text in _kept:
+            (sys.stdout, sys.stderr)[_which].write(_text)
+    else:  # the importer's streams are not this tool's to replace: what was kept, masked, to them
+        for _which in (0, 1):
+            _text = "".join(text for which, text in _kept if which == _which)
+            if _text:
+                _real[_which].write(REDACT.mask(_text))
+    _failed = False
 except BaseException:
+    sys.stdout, sys.stderr = _real
+    _failed = True
+_kept.clear()
+if _failed:
     if __name__ != "__main__":
-        raise
-    _stream.write("publish-check: its output filter could not be loaded; it stops here\n")
-    _stream.flush()
-    os._exit(2)
+        raise ImportError("publish-check: its modules or its output filter could not be loaded")
+    _real[1].write("publish-check: its modules or its output filter could not be loaded; it stops here\n")
+    _real[1].flush()
+    __import__("posix")._exit(2)
 
 LARGE = 1_000_000
 SCAN_LIMIT = 16 * 1024 * 1024

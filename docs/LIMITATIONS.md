@@ -132,12 +132,14 @@ the login manager): their compromise is outside the threat model, by design.
   *Roadmap:* goal 6. *Traced to:* `docs/ROADMAP.md` (goal 6, "Where it stands"),
   `docs/interfaces/way-image.md` ("Measurements and limits").
 
-- **Only this project's kernels boot the preview; not every boot path is authenticated.**
+- **As built, the preview contains only this project's kernels; its boot paths are not all
+  authenticated.**
   Since owner decision 9 the image builder purges the distribution's kernel and loader
   packages and pins them out of apt, the Secure Boot image carries no shim, no distributor
   GRUB and no MOK manager (its builder fails if a distributor loader remains on the EFI
-  partition), and every image build fails when its disk holds a kernel or loader other than
-  this project's. What is still not project-controlled or authenticated: the BIOS path checks
+  partition), and the builds of the standard, agentic, Secure Boot and release test images run
+  a check of the built disk that fails when it holds a kernel or loader other than this
+  project's. The check judges the built disk, not what root later boots. What is still not project-controlled or authenticated: the BIOS path checks
   no signature (GRUB, its configuration, kernel, initrd and command line are unsigned, GRUB
   has no password, and root can install and start another kernel by hand there: the pin stops
   apt, not root); the firmware owner can authorise other code, and any image signed with the

@@ -66,9 +66,11 @@ refusal (a full close) the slot is free as soon as the refusal has reached the g
 Each connector is bounded in itself: at most 64 alive at once (each holds one of 64 lock files in
 the socket's folder; released however it ends), the relay reached within 5 s, the relay's first
 byte (or its end) within 45 s (the relay answers every request well within it), 600 s without a
-byte moved either way, the 5 s above, and a lifetime of 6 h. Every read and write is
-non-blocking. Exit status: 0 when both directions are done, 1 on a failure other than a closed
-peer (or the relay not reached), 2 called wrongly, 3 on the deadline, 4 without a free slot.
+byte moved either way, the 5 s above, and a lifetime of 6 h counted from when the relay has
+been reached (an alarm set at the connector's start, 10 s longer, backs it). Every read and
+write is non-blocking. Exit status: 0 when both directions are done, 1 on a failure other than
+a closed peer (or the relay not reached), 2 called wrongly, 3 on the deadline, 4 without a free
+slot.
 
 The guest's package tools use the address as their proxy.
 

@@ -17,10 +17,15 @@ what the holder kept goes through it, in order, each stream to itself. Imported 
 (tests do it), a tool leaves the importer's streams alone after its import, writes what it kept
 to them masked, and on a failure raises one fixed error without its cause: that is the boundary
 for that case. The removal of the tool's own directory from the import path stays as a second
-line, not the guarantee. Outside, by its nature: what the INTERPRETER writes by itself, before a
-tool's first statement (its own start, a start-up module it loads by itself) or by its own
-switches (verbose imports and the like); the shell wrapper starts it isolated (-I), which
-narrows that.
+line, not the guarantee. The holder keeps a bounded amount (1,000,000 characters): past it the
+tool ends as on any early failure. The holder stays until the masked streams are in place:
+install() is given the real streams and puts the filters over them, so nothing an installer
+writes reaches a real stream unmasked. Outside, by its nature: what the INTERPRETER writes by
+itself, before a tool's first statement (its own start, a start-up module it loads by itself) or
+by its own switches (verbose imports and the like); the shell wrapper starts it isolated (-I),
+which narrows that; and code in a tracked file that sets out to write around the holder (a
+direct write to a descriptor, a stream it kept from before, a child it lets inherit one, its own
+exit).
 
 tools/publish-check.py, tools/sanitize-export.py, tools/sanitize-verify.py and
 tools/sanitize-dryrun.py load this file first thing and, when run as programs, replace their two
@@ -121,9 +126,11 @@ class Masked(io.TextIOBase):
         return self.stream.isatty()
 
 
-def install():
-    """Replace sys.stdout and sys.stderr by masking filters (once)."""
+def install(stdout=None, stderr=None):
+    """Put masking filters over the given streams (by default the current ones) in place of
+    sys.stdout and sys.stderr, once. The tools give the real streams while their holder is still
+    in place, so the holder leaves at the moment the masked streams arrive."""
     if not isinstance(sys.stdout, Masked):
-        sys.stdout = Masked(sys.stdout)
-        sys.stderr = Masked(sys.stderr)
+        sys.stdout = Masked(stdout or sys.stdout)
+        sys.stderr = Masked(stderr or sys.stderr)
         atexit.register(lambda: (sys.stdout.finish(), sys.stderr.finish()))

@@ -323,9 +323,9 @@ def import_path_cases(other, private):
     base = ("import re\nCREDENTIAL = re.compile(r\"token\\s*=\\s*'[^']+'\")\n"
             "def mask(text):\n    return CREDENTIAL.sub('token=...', text)\n")
     for label, text in (("no install", base + "install = None\n"),
-                        ("an install that fails", base + "def install():\n    raise RuntimeError('fails')\n"),
+                        ("an install that fails", base + "def install(*streams):\n    raise RuntimeError('fails')\n"),
                         ("a mask that masks nothing", "import re\nCREDENTIAL = re.compile(r\"token\\s*=\\s*'[^']+'\")\n"
-                         "def mask(text):\n    return text\ndef install():\n    pass\n")):
+                         "def mask(text):\n    return text\ndef install(*streams):\n    pass\n")):
         repo = shadowed("unusable-" + label.replace(" ", "-"), filter_text=text)
         for script in ("sanitize-export.py", "sanitize-verify.py", "sanitize-dryrun.py"):
             status, out, err = tool(repo / "tools" / script, "--source", repo)

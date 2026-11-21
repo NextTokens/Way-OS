@@ -100,6 +100,9 @@ another folder, through the shell wrapper, the safe-path switch with the root in
 from the root, the root in PYTHONPATH, a .pth line, a link to the script, imported by a test);
 in every cell the planted text is on neither stream and the outcome is the tool's work, or the
 one fixed line and status 2, or for the import the one fixed error.
+Round 7b: a module that writes more than the holder's bound at import ends each tool with the one
+fixed line and status 2; a filter whose installer writes and then raises leaves nothing on either
+stream, only the fixed line and status 2.
 
 Every planted string is put together at run time, so this file itself holds none of them.
 No network. Scratch: $WL_TOOLS_TEST_SCRATCH/publish (default local/tmp/way-tools-test).
@@ -1401,12 +1404,12 @@ def round6_cases():
     base = ("import re\nCREDENTIAL = re.compile(r\"token\\s*=\\s*'[^']+'\")\n"
             "def mask(text):\n    return CREDENTIAL.sub('token=...', text)\n")
     for label, text in (("no install", base + "install = None\n"),
-                        ("an install that fails", base + "def install():\n    raise RuntimeError('" + KEY_ID + "')\n"),
+                        ("an install that fails", base + "def install(*streams):\n    raise RuntimeError('" + KEY_ID + "')\n"),
                         ("an install that breaks the stream, then fails",
-                         base + "def install():\n    import sys\n    sys.stderr = None\n    raise RuntimeError('" + KEY_ID + "')\n"),
-                        ("a pattern that is no pattern", "CREDENTIAL = 'x'\ndef mask(text):\n    return text\ndef install():\n    pass\n"),
+                         base + "def install(*streams):\n    import sys\n    sys.stderr = None\n    raise RuntimeError('" + KEY_ID + "')\n"),
+                        ("a pattern that is no pattern", "CREDENTIAL = 'x'\ndef mask(text):\n    return text\ndef install(*streams):\n    pass\n"),
                         ("a mask that masks nothing", "import re\nCREDENTIAL = re.compile(r\"token\\s*=\\s*'[^']+'\")\n"
-                         "def mask(text):\n    return text\ndef install():\n    pass\n")):
+                         "def mask(text):\n    return text\ndef install(*streams):\n    pass\n")):
         repo = shadowed("r6-unusable-" + label.replace(" ", "-").replace(",", ""), filter_text=text)
         run = subprocess.run([sys.executable, "-B", str(repo / "tools/publish-check.py"), "--repo", str(repo)],
                              capture_output=True, text=True)
@@ -1577,6 +1580,56 @@ def round7_cases():
     (Path(site_dir) / "grid.pth").unlink()
     if os.environ.get("WL_PUBLISH_GRID"):
         Path(os.environ["WL_PUBLISH_GRID"]).write_text(json.dumps(grid))
+
+
+def round7b_cases():
+    """The holder keeps a bounded amount, and stays in place until the masked streams are."""
+    import argparse as real_argparse
+    secret = "token = '" + "s3cr3t" + "HOLDx9'"
+    hidden = "HOLDx9"
+    tools = ("publish-check", "sanitize-export", "sanitize-verify", "sanitize-dryrun")
+    # Past the holder's bound: the tool ends as on any early failure.
+    noisy = ("import importlib.util as _u, sys as _s\n"
+             "for _n in range(1100):\n    print('x' * 1000)\n"
+             f"_spec = _u.spec_from_file_location('argparse', {real_argparse.__file__!r})\n"
+             "_m = _u.module_from_spec(_spec)\n_s.modules['argparse'] = _m\n_spec.loader.exec_module(_m)\n")
+    repo = shadowed("r7b-noisy")
+    (repo / "argparse.py").write_text(noisy)
+    commit(repo, "A noisy module named for a standard one")
+    for tool in tools:
+        args = ["--repo", str(repo)] if tool == "publish-check" else ["--help"]
+        run = subprocess.run([sys.executable, "-B", str(repo / "tools" / (tool + ".py")), *args], capture_output=True,
+                             text=True, env=dict(os.environ, PYTHONPATH=str(repo)))
+        expect(f"{tool}: more than the holder's bound at import ends it with the one fixed line and status 2 "
+               f"(exit {run.returncode}: {run.stderr[-200:]!r}, {len(run.stdout)} characters out)",
+               run.returncode == 2 and run.stdout == ""
+               and run.stderr == f"{tool}: its modules or its output filter could not be loaded; it stops here\n")
+    # A module that swallows the overflow (except BaseException) still ends the tool so.
+    repo = shadowed("r7b-swallowed")
+    (repo / "argparse.py").write_text(noisy.replace("for _n in range(1100):\n    print('x' * 1000)\n",
+                                                    "try:\n    for _n in range(1100):\n        print('x' * 1000)\n"
+                                                    "except BaseException:\n    pass\n"))
+    commit(repo, "A noisy module that keeps going")
+    run = subprocess.run([sys.executable, "-B", str(repo / "tools/publish-check.py"), "--repo", str(repo)],
+                         capture_output=True, text=True, env=dict(os.environ, PYTHONPATH=str(repo)))
+    expect(f"a module that swallows the overflow still ends the check with the fixed line and status 2 "
+           f"(exit {run.returncode}: {run.stderr[-200:]!r})",
+           run.returncode == 2 and run.stdout == ""
+           and run.stderr == "publish-check: its modules or its output filter could not be loaded; it stops here\n")
+    # An installer that writes and then raises: nothing of it on either stream.
+    text = ("import re, sys\nCREDENTIAL = re.compile(r\"token\\s*=\\s*'[^']+'\")\n"
+            "def mask(text):\n    return CREDENTIAL.sub('token=...', text)\n"
+            f"def install(*streams):\n    print({secret!r})\n    sys.stderr.write({secret!r} + '\\n')\n"
+            f"    raise RuntimeError({secret!r})\n")
+    repo = shadowed("r7b-install-writes", filter_text=text)
+    for tool in tools:
+        args = ["--repo", str(repo)] if tool == "publish-check" else ["--help"]
+        run = subprocess.run([sys.executable, "-B", str(repo / "tools" / (tool + ".py")), *args], capture_output=True,
+                             text=True)
+        expect(f"{tool}: an installer that writes and then raises: nothing of it on either stream, the fixed line, "
+               f"status 2 (exit {run.returncode}: {run.stdout[-100:]!r} {run.stderr[-200:]!r})",
+               run.returncode == 2 and run.stdout == "" and hidden not in run.stdout + run.stderr
+               and run.stderr == f"{tool}: its modules or its output filter could not be loaded; it stops here\n")
 
 
 def main():
@@ -1765,6 +1818,7 @@ def all_cases():
     round5_cases()
     round6_cases()
     round7_cases()
+    round7b_cases()
     if wrong:
         print(f"publish-check-test: FAIL ({wrong} of {cases} cases)", file=sys.stderr)
         return 1

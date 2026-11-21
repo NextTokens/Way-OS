@@ -75,14 +75,28 @@ class _Holder:
     with only the built-in sys, put this holder in place of both streams: it keeps what is written
     to it, in order, and writes nothing. It has write, flush, isatty, writable, readable, an
     encoding and errors; it lacks fileno and buffer, so a module that needs a real descriptor
-    fails inside the guarded block below."""
+    fails inside the guarded block below. It holds LIMIT characters at most, generous for honest
+    warnings: past that it drops what it kept, keeps nothing more and raises Overflow, and the
+    tool ends as on any other early failure."""
     encoding, errors = "utf-8", "strict"
+    LIMIT = 1_000_000
 
-    def __init__(self, kept, which):
-        self.kept, self.which = kept, which
+    class Overflow(BaseException):
+        """Past the limit (a BaseException, so that a module's `except Exception` cannot keep it)."""
+
+    def __init__(self, kept, which, size):
+        self.kept, self.which, self.size = kept, which, size  # size: one count, shared by both
 
     def write(self, text):
-        self.kept.append((self.which, str(text)))
+        text = str(text)
+        if self.size[0] < 0:
+            raise _Holder.Overflow()
+        self.size[0] += len(text)
+        if self.size[0] > self.LIMIT:
+            self.kept.clear()
+            self.size[0] = -1
+            raise _Holder.Overflow()
+        self.kept.append((self.which, text))
         return len(text)
 
     def flush(self):
@@ -98,8 +112,8 @@ class _Holder:
         return False
 
 
-_kept, _real = [], (sys.stdout, sys.stderr)
-sys.stdout, sys.stderr = _Holder(_kept, 0), _Holder(_kept, 1)
+_kept, _size, _real = [], [0], (sys.stdout, sys.stderr)
+sys.stdout, sys.stderr = _Holder(_kept, 0, _size), _Holder(_kept, 1, _size)
 try:
     # One guarded block, from the statement after the holder: every import, the loading and the
     # checking of the filter (install and mask callable; the pattern finds, and mask changes, a
@@ -133,12 +147,17 @@ try:
     if not (callable(REDACT.install) and callable(REDACT.mask) and REDACT.CREDENTIAL.search(_sample)
             and isinstance(REDACT.mask(_sample), str) and REDACT.mask(_sample) != _sample):
         raise TypeError("unusable filter")
-    sys.stdout, sys.stderr = _real
+    if _size[0] < 0:
+        raise _Holder.Overflow()  # even when a module kept the first one from reaching this block
     if __name__ == "__main__":
-        REDACT.install()
+        # The holder stays in place until the masked streams are: install() puts them over the
+        # real streams given to it, so an installer that writes, or fails after writing, reaches
+        # the holder (dropped on failure), never a real stream.
+        REDACT.install(*_real)
         for _which, _text in _kept:
             (sys.stdout, sys.stderr)[_which].write(_text)
     else:  # the importer's streams are not this tool's to replace: what was kept, masked, to them
+        sys.stdout, sys.stderr = _real
         for _which in (0, 1):
             _text = "".join(text for which, text in _kept if which == _which)
             if _text:

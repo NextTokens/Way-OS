@@ -56,7 +56,9 @@ resolved=/run/way-scheduler-jobs
 files_job() {
     main='' dropins=''
     for dir in $dirs; do
-        [ -n "$main" ] || { [ -f "$dir/$1" ] && main=$dir/$1; }
+        if [ -z "$main" ] && [ -f "$dir/$1" ]; then
+            main=$dir/$1
+        fi
         for conf in "$dir/$1.d"/*.conf; do
             [ -f "$conf" ] || continue
             # A drop-in of a higher place hides one of the same name below it.
@@ -67,13 +69,19 @@ files_job() {
         [ -z "$main" ] || cat "$main"
         for name in $(printf '%s\n' "$dropins" | grep . | LC_ALL=C sort); do
             for dir in $dirs; do
-                [ -f "$dir/$1.d/$name" ] && { cat "$dir/$1.d/$name"; break; }
+                if [ -f "$dir/$1.d/$name" ]; then
+                    cat "$dir/$1.d/$name"
+                    break
+                fi
             done
         done
     } | sed -n 's/^[[:space:]]*Unit[[:space:]]*=[[:space:]]*\([^[:space:]]*\).*/\1/p' | tail -n 1
 }
 job_of() {
-    job=$(awk -v t="$1" '$1 == t { print $2 }' "$resolved" 2>/dev/null)
+    job=''
+    if [ -f "$resolved" ]; then
+        job=$(awk -v t="$1" '$1 == t { print $2 }' "$resolved") || return 1
+    fi
     [ -z "$job" ] || { printf '%s\n' "$job"; return 0; }
     case "$(systemctl show -P LoadState "$1")" in
     loaded)

@@ -15,6 +15,7 @@ mkdir -p "$PAYLOAD"
 cp "$WL/tools/release/ext4.py" "$PAYLOAD/ext4.py"
 cp "$WL/tests/way-redteam3/ext4_deadline.py" "$PAYLOAD/ext4_deadline.py"
 cp "$WL/tests/way-redteam3/ext4-instance.sh" "$PAYLOAD/run.sh"
+cp "$WL/tests/way-redteam3/bases" "$PAYLOAD/"
 df -h "$WL"
 status=0
 flock "$WL/local/locks/lane-heavy.lock" \

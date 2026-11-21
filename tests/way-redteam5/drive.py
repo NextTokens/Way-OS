@@ -52,7 +52,7 @@ def main():
                 log.write(line); log.flush()
                 print(line, end='', flush=True)
                 if f'WAY-RT5 RUN {token}' in line:
-                    for serial in (ROOT / 'local/tmp/way-instance').glob('run-*/serial.log'):
+                    for serial in desktop.instance_scratch().glob('run-*/serial.log'):
                         if token in serial.read_text(errors='replace'):
                             run = serial.parent
                             break

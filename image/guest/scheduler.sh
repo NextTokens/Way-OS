@@ -25,7 +25,9 @@
 #                                           (a masked unit cannot start, so none ran since the stop),
 #                                           and the journal names no start of a job or a daemon; a
 #                                           timer another unit started at boot is named (stop and
-#                                           check); the list goes to <results>/scheduler.txt
+#                                           check); each step's list goes to <results>/scheduler-<step>.txt.
+# The journal is read only once it is proven readable: the query succeeds and shows journald's own
+# start in this boot; a timer's job is looked up under its real name (systemctl show -P Id).
 # Each fault fails the build ("WAY-IMAGE FAILED scheduler: ...").
 set -eu
 mode=${1:?stop or check}
@@ -49,11 +51,16 @@ for timer in $timers; do
             break
         fi
     done
-    jobs="$jobs ${job:-${timer%.timer}.service}"
+    job=${job:-${timer%.timer}.service}
+    # Its real name: the journal records a unit under its own name, never under an alias.
+    id=$(systemctl show -P Id "$job" 2>/dev/null || :)
+    jobs="$jobs ${id:-$job}"
 done
 units=$(printf '%s\n' $timers $jobs $daemons | grep . | LC_ALL=C sort -u)
 [ "$mode" = stop ] || [ "$mode" = check ] || fail "usage: scheduler.sh stop|check <results>"
-: > "$results/scheduler.txt"
+# Each step keeps its own record (scheduler-stop.txt, scheduler-check.txt).
+record=$results/scheduler-$mode.txt
+: > "$record"
 ran='' armed=''
 # Each unit's history in this boot, read BEFORE this step masks any: masking replaces a unit by a
 # masked stub and drops its timestamps, and so does systemd's unloading of a finished unit that
@@ -69,7 +76,7 @@ for unit in $units; do
     left=$(systemctl show -P InactiveExitTimestampMonotonic "$unit")
     started=$(systemctl show -P ExecMainStartTimestampMonotonic "$unit")
     printf '%s %s load=%s active=%s entered=%s left-inactive=%s main-started=%s\n' "$mode" "$unit" "$load" \
-        "$active" "${entered:-0}" "${left:-0}" "${started:-0}" >> "$results/scheduler.txt"
+        "$active" "${entered:-0}" "${left:-0}" "${started:-0}" >> "$record"
     case "$unit" in
     *.timer)
         # A timer another unit starts at boot (the default base's sysstat.service starts its own
@@ -83,9 +90,16 @@ for unit in $units; do
     esac
 done
 [ -z "$ran" ] || fail "ran in this boot:$ran"
-# The journal of this boot names no start of a job or a daemon, and no job a daemon ran.
+# The journal of this boot names no start of a job or a daemon, and no job a daemon ran. It is the
+# record that holds, so its read is proven first: the query must succeed, and it must show the
+# journal daemon's own start in this boot, which every boot has; an empty answer is trusted only
+# then. Each unit's query must succeed too.
+proof=$(journalctl -b -q -o cat -u systemd-journald.service 2>&1) ||
+    fail "the journal of this boot cannot be read ($(printf '%s\n' "$proof" | tail -n 1)): no job that ran could be seen"
+[ -n "$proof" ] || fail "the journal of this boot shows no start of its own daemon: no job that ran could be seen"
 for unit in $jobs $daemons; do
-    if journalctl -b -q -o cat -u "$unit" 2>/dev/null |
+    lines=$(journalctl -b -q -o cat -u "$unit" 2>&1) || fail "the journal query for $unit failed: $(printf '%s\n' "$lines" | tail -n 1)"
+    if printf '%s\n' "$lines" |
             grep -Eq '^(Starting|Started|Finished|Stopping|Stopped) |Deactivated successfully|Job .* started|CMD \('; then
         fail "$unit ran in this boot (its journal)"
     fi

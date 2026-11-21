@@ -17,6 +17,11 @@ It refuses, on every partition of the disk:
   - on the EFI partition, anything but this project's chain (--kind uki: systemd-boot at
     the removable path, the two UKI slots, its loader.conf; --kind grub: nothing that runs),
     and a shim (a PE file with an embedded vendor certificate) anywhere;
+  - an EFI program a distribution signed for Secure Boot, anywhere (the EFI partition, a boot
+    area, a package's files in the root): by its signature, when a certificate in it is one of
+    the distributors' signing certificates or authorities of tools/distributor-signers.txt (by
+    key identifier, its own or its issuer's), and by its name (*.efi.signed, *.efi.stub.signed:
+    the files of the distributions' signed loader packages);
   - a kernel, initrd, System.map, config, vmlinux or memtest file by name in a boot area
     for anything but <release>, and a /boot link that does not lead to one of ours;
   - a module tree (/usr/lib/modules/*, /lib/modules/*) other than <release>, and a kernel
@@ -30,7 +35,8 @@ It refuses, on every partition of the disk:
     folder the check reads;
   - on a --kind uki image, a missing loader/loader.conf;
   - an installed or remembered distribution kernel or distributor Secure Boot loader package
-    in the dpkg database;
+    in the dpkg database, by its name or by its source package (a -signed source: the build
+    of a distribution's code-signing service);
   - a missing or altered APT pin (image/guest/way-boot.pref) that keeps them out of the
     guest's installs and upgrades.
 A boot area is /boot of a filesystem that has /etc and /usr, or the whole of any other
@@ -40,6 +46,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import struct
 from pathlib import Path, PurePosixPath
 import re
 import stat
@@ -51,6 +58,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/release'))
 import ext4  # noqa: E402
 import signatures  # noqa: E402
+from cryptography import x509  # noqa: E402
 
 PIN = ROOT / 'image/guest/way-boot.pref'
 # The pins this check accepts with --pin: the default base's and the Debian base's.
@@ -64,7 +72,16 @@ KERNEL_PACKAGE = re.compile(
     r'shim|shim-signed|shim-unsigned|grub-efi-amd64-signed|grub-efi-amd64|fwupd-signed|secureboot-db|'
     # The Debian base's names of the same (image/debian/boot-purge.sh): its kernel build helpers
     # and its Secure Boot loaders and their signed helpers.
-    r'linux-kbuild-.+|shim-signed-common|shim-helpers-amd64-signed|fwupd-amd64-signed')
+    r'linux-kbuild-.+|shim-signed-common|shim-helpers-amd64-signed|fwupd-amd64-signed|'
+    # Any package named -signed (the output of a distribution's code-signing service: Debian's
+    # systemd-boot-efi-amd64-signed among them), and the installer's netboot images, each with a
+    # distribution kernel (tools/instance/payloads/boot-packages derives the set).
+    r'[a-z0-9][a-z0-9.+-]*-signed|debian-installer-.+-netboot-.+')
+# The signers of the distributions' Secure Boot programs, by key identifier: derived from the
+# pinned archive (tools/instance/payloads/boot-packages) and held to its recorded answer.
+SIGNERS = ROOT / 'tools/distributor-signers.txt'
+# The files of a distribution's signed loader packages, by name (Debian's and Ubuntu's alike).
+SIGNED_NAME = re.compile(r'.+\.efi(\.stub)?\.signed', re.I)
 # A kernel's companions by name in a boot area. Ours are <prefix><release> exactly.
 OURS_PREFIX = ('vmlinuz-', 'initrd.img-', 'System.map-', 'config-')
 KERNEL_NAMES = re.compile(r'(vmlinuz|vmlinux|bzImage|initrd|initramfs|System\.map|config-|abi-|'
@@ -95,6 +112,50 @@ REMOVABLE = ('efi', 'boot', 'bootx64.efi')
 UKI_SLOTS = {('efi', 'linux', 'way.efi'), ('efi', 'linux', 'way-previous.efi')}
 LOADER_CONF = ('loader', 'loader.conf')
 LOADER_KEYS = {'default', 'timeout', 'editor', 'auto-entries', 'auto-firmware', 'console-mode'}
+
+
+def load_signers(path=SIGNERS):
+    """{key identifier: subject} of a file of `<key id> <certificate SHA-256> <subject>` lines."""
+    signers = {}
+    for line in Path(path).read_text().splitlines():
+        if not line.strip() or line.startswith('#'):
+            continue
+        key, digest, subject = line.split(None, 2)
+        if not re.fullmatch(r'[0-9a-f]{40}([0-9a-f]{24})?', key) or not re.fullmatch(r'[0-9a-f]{64}', digest):
+            raise ValueError(f'invalid line in {Path(path).name}: {line}')
+        signers[bytes.fromhex(key)] = subject
+    if not signers:
+        raise ValueError(f'{Path(path).name} names no signer')
+    return signers
+
+
+def distributor_signer(data, signers):
+    """Who of `signers` a PE file's signatures carry (a certificate whose own or whose issuer's
+    key identifier is listed, or a signer named by a listed key identifier), or None. The
+    signatures are read, not verified: the firmware and the release audit verify; this names."""
+    try:
+        layout = signatures.Layout(data)
+        blobs = list(layout.blobs(data))
+    except (ValueError, IndexError, struct.error):
+        return None
+    for blob in blobs:
+        try:
+            signed = signatures.SignedData(blob)
+        except (ValueError, IndexError, struct.error):
+            continue
+        for signer in signed.signers:
+            if signer.key_id in signers:
+                return f'a signer with the key of {signers[signer.key_id]}'
+        for certificate in signed.certificates:
+            ids = {signatures.key_id(certificate)}
+            try:
+                ids.add(certificate.extensions.get_extension_for_class(
+                    x509.AuthorityKeyIdentifier).value.key_identifier)
+            except (x509.ExtensionNotFound, ValueError):
+                pass
+            for key in ids & signers.keys():
+                return f'{certificate.subject.rfc4514_string()}, key of {signers[key]}'
+    return None
 
 
 def bounded():
@@ -171,6 +232,14 @@ class Check:
         self.rows = []
         self.pin = PIN
         self.found = {'kernel': 0, 'uki': 0, 'loader-ours': 0, 'loader-conf': 0}
+        self.signers = load_signers()
+
+    def signed(self, label, data):
+        """Refuse a PE file a distribution signed; True when it was."""
+        who = distributor_signer(data, self.signers)
+        if who:
+            self.foreign('signed', label, f'an EFI program a distribution signed: {who}')
+        return bool(who)
 
     def row(self, verdict, kind, label, detail):
         self.rows.append((verdict, kind, label, detail))
@@ -211,6 +280,8 @@ class Check:
 
     def program(self, label, data, our_kernel_place, uki_place, grub_image=False):
         """A file that may be a kernel, judged by its content."""
+        if signatures.pe_image(data):
+            self.signed(label, data)
         if our_kernel_place:
             self.our_kernel(label, data)
             return
@@ -339,6 +410,8 @@ class Check:
             self.row('ours', 'entry', label, f"systemd-boot default {keys['default']}")
 
     def removable(self, label, data):
+        if self.signed(label, data):
+            return
         try:
             parts = signatures.pe_sections(data)
         except ValueError as error:
@@ -437,6 +510,8 @@ class Check:
                                                root and names[0] == 'grub' and len(names) > 1):
                 self.grub(label, system.read(inode).decode('utf-8', 'replace'))
                 continue
+            if SIGNED_NAME.fullmatch(names[-1]):
+                self.foreign('signed', label, "a file of a distribution's signed loader package, by its name")
             if INITRD_NAME.fullmatch(names[-1]):
                 if not (in_area and len(rel) == 1 and names[-1] in ours):
                     self.foreign('file', label, 'initrd by name')
@@ -472,9 +547,11 @@ class Check:
         for stanza in system.read(inode).decode('utf-8', 'replace').split('\n\n'):
             fields = dict(re.findall(r'^([A-Za-z-]+): ?(.*)$', stanza, re.M))
             name = fields.get('Package', '')
-            if KERNEL_PACKAGE.fullmatch(name):
+            source = fields.get('Source', '').split(' ', 1)[0]
+            if KERNEL_PACKAGE.fullmatch(name) or source.endswith('-signed'):
                 self.foreign('package', f'{prefix}/var/lib/dpkg/status:{name}',
-                             f"{fields.get('Status', '?')} {fields.get('Version', '?')}")
+                             f"{fields.get('Status', '?')} {fields.get('Version', '?')}" +
+                             (f' (source {source})' if source else ''))
 
     # -- the disk --------------------------------------------------------------------------
     def image(self, image, scratch):

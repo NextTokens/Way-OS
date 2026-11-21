@@ -5,7 +5,13 @@
 A good disk of each kind (uki: systemd-boot at the removable path and the two UKI slots;
 grub: an empty EFI partition and a BIOS GRUB menu) must pass, and each deliberately wrong
 disk must fail with the row its rule names. Nothing is mounted and nothing boots.
+
+A program a distribution signed is made here with sbsign and a throwaway key whose certificate
+carries, as its own or its issuer's key identifier, one that tools/distributor-signers.txt
+lists: the check reads signatures without verifying them, so the listed key identifier is what
+it must find; the same programs signed under a certificate of this project's kind pass.
 """
+import datetime
 from pathlib import Path
 import secrets
 import shutil
@@ -16,6 +22,10 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests/way-release'))
 import fixtures  # noqa: E402
+from cryptography import x509  # noqa: E402
+from cryptography.hazmat.primitives import hashes, serialization  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
+from cryptography.x509.oid import NameOID  # noqa: E402
 
 TOOL = ROOT / 'tools/preview-kernels.py'
 RELEASE = '7.3.4-way+'
@@ -40,6 +50,41 @@ CONF = b'default way.efi\ntimeout 0\neditor no\nauto-entries no\nauto-firmware n
 GRUB = (f"menuentry 'Fixture' {{\n\tlinux\t/vmlinuz-{RELEASE} root=UUID=x ro quiet\n"
         f"\tinitrd\t/initrd.img-{RELEASE}\n}}\n").encode()
 STATUS = b'Package: bash\nStatus: install ok installed\nVersion: 5\n\n'
+SIGNERS = [bytes.fromhex(line.split()[0]) for line in
+           (ROOT / 'tools/distributor-signers.txt').read_text().splitlines()
+           if line.strip() and not line.startswith('#')]
+
+
+def certificate(work, name, own=None, issuer=None):
+    """A throwaway key and certificate (PEM files); `own` and `issuer` set its subject and
+    authority key identifiers. Returns (key, certificate) paths."""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    builder = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
+               .public_key(key.public_key()).serial_number(x509.random_serial_number())
+               .not_valid_before(now - datetime.timedelta(days=1))
+               .not_valid_after(now + datetime.timedelta(days=2))
+               .add_extension(x509.SubjectKeyIdentifier(own) if own else
+                              x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False))
+    if issuer:
+        builder = builder.add_extension(x509.AuthorityKeyIdentifier(issuer, None, None), critical=False)
+    paths = work / f'{name}.key', work / f'{name}.crt'
+    paths[0].write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                           serialization.NoEncryption()))
+    paths[1].write_bytes(builder.sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM))
+    return paths
+
+
+def sbsign(work, pair, data, *more):
+    source, target = work / 'sbsign.in', work / 'sbsign.out'
+    source.write_bytes(data)
+    subprocess.run(['sbsign', '--key', str(pair[0]), '--cert', str(pair[1]), *map(str, more),
+                    '--output', str(target), str(source)], check=True, capture_output=True)
+    data = target.read_bytes()
+    source.unlink()
+    target.unlink()
+    return data
 
 
 def layout(kind):
@@ -218,6 +263,48 @@ def main():
         case('grub-loader-after-keyword', 'grub',
              lambda parts: parts['boot'].update({'grub/grub.cfg': GRUB + f'if true; then linux /vmlinuz-{VENDOR}; fi\n'.encode()}),
              [f'FOREIGN grub p2:/grub/grub.cfg:5 (linux /vmlinuz-{VENDOR})'])
+        # Programs a distribution signed, by signature (a listed key identifier as the issuer's or
+        # as a certificate's own in the signature) and by name; this project's signed ones pass.
+        distributor = certificate(work, 'fixture distributor signer', issuer=SIGNERS[0])
+        ours = certificate(work, 'fixture project boot key')
+        authority, _ = certificate(work, 'fixture vendor authority', own=SIGNERS[-1])
+        signed_sdboot = sbsign(work, distributor, SDBOOT)
+        case('distributor-signed-loader-at-removable-path', 'uki',
+             lambda parts: parts['esp'].update({'EFI/BOOT/BOOTX64.EFI': signed_sdboot}),
+             ['FOREIGN signed p1:/EFI/BOOT/BOOTX64.EFI (an EFI program a distribution signed: '
+              'CN=fixture distributor signer'])
+        case('distributor-signed-program-in-root', 'grub',
+             lambda parts: parts['root'].update({'usr/lib/systemd/boot/efi/systemd-bootx64.efi': signed_sdboot}),
+             ['FOREIGN signed p3:/usr/lib/systemd/boot/efi/systemd-bootx64.efi (an EFI program a '
+              'distribution signed'])
+        vendor_chain = sbsign(work, ours, SDBOOT, '--addcert', work / 'fixture vendor authority.crt')
+        case('vendor-authority-in-signature', 'uki',
+             lambda parts: parts['esp'].update({'EFI/BOOT/BOOTX64.EFI': vendor_chain}),
+             ['FOREIGN signed p1:/EFI/BOOT/BOOTX64.EFI (an EFI program a distribution signed: '
+              'CN=fixture vendor authority'])
+        case('signed-loader-files-by-name', 'grub',
+             lambda parts: parts['root'].update({
+                 'usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed': SDBOOT,
+                 'usr/lib/systemd/boot/efi/linuxx64.efi.stub.signed': SDBOOT}),
+             ['FOREIGN signed p3:/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed (a file of a '
+              "distribution's signed loader package, by its name)",
+              'FOREIGN signed p3:/usr/lib/systemd/boot/efi/linuxx64.efi.stub.signed'])
+        project_uki = sbsign(work, ours, UKI)
+
+        def project_signed(parts):
+            parts['esp'].update({'EFI/BOOT/BOOTX64.EFI': sbsign(work, ours, SDBOOT),
+                                 'EFI/Linux/way.efi': project_uki, 'EFI/Linux/way-previous.efi': project_uki})
+            parts['root'].update({'usr/lib/systemd/boot/efi/systemd-bootx64.efi': SDBOOT,
+                                  'usr/lib/systemd/boot/efi/linuxx64.efi.stub': SDBOOT})
+        case('project-signed-chain-passes', 'uki', project_signed, None)
+        case('distributor-signed-packages-installed', 'uki',
+             lambda parts: parts['root'].update({'var/lib/dpkg/status': STATUS + (
+                 'Package: systemd-boot-efi-amd64-signed\nStatus: install ok installed\nVersion: 1\n\n'
+                 'Package: fixture-loader\nSource: fixture-loader-signed (2)\nStatus: deinstall ok '
+                 'config-files\nVersion: 2\n\n').encode()}),
+             ['FOREIGN package p3:/var/lib/dpkg/status:systemd-boot-efi-amd64-signed',
+              'FOREIGN package p3:/var/lib/dpkg/status:fixture-loader (deinstall ok config-files 2 '
+              '(source fixture-loader-signed))'])
         case('no-kernel-of-ours', 'grub',
              lambda parts: parts['boot'].pop(f'vmlinuz-{RELEASE}'), [f'no /boot/vmlinuz-{RELEASE} of ours'])
     finally:

@@ -7,7 +7,7 @@ import io
 import lzma
 from pathlib import Path
 import tarfile
-import shutil
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,11 +42,11 @@ def tar(path, files, epoch=100, gzip=False, metadata=None, sorted_names=True):
 
 class SourceCases(unittest.TestCase):
     def setUp(self):
-        self.root = Path('local/tmp/way-sources/test-scratch')
-        self.root.mkdir(exist_ok=True)
+        self.temp = tempfile.TemporaryDirectory(prefix='way-sources-', dir=ROOT / 'local')
+        self.root = Path(self.temp.name)
 
     def tearDown(self):
-        shutil.rmtree('local/tmp/way-sources/test-scratch')
+        self.temp.cleanup()
 
     def refuses(self, reason, call):
         with self.assertRaisesRegex(Exception, reason):
@@ -117,7 +117,7 @@ class SourceCases(unittest.TestCase):
     def test_r4_copyright_links_and_notices(self):
         selected = {'usr/share/doc/real/copyright': b'Licence /usr/share/common-licenses/GPL-3\n',
                     'usr/share/common-licenses/GPL-3': b'GPL text'}
-        links = {'usr/share/doc/example': '../real',
+        links = {'usr/share/doc/example': 'real',
                  'usr/share/common-licenses/GPL': 'GPL-3'}
         self.assertEqual(check.copyright_for('example', selected, links),
                          selected['usr/share/doc/real/copyright'])

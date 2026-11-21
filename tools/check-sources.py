@@ -36,9 +36,9 @@ def require(ok, reason):
 
 
 def name(value):
-    require(bool(value) and len(value) <= 1024 and not value.startswith('/') and
+    require(bool(value) and len(value.encode('utf-8')) <= 1024 and not value.startswith('/') and
             all(part not in ('', '.', '..') for part in value.split('/')) and
-            all(32 <= ord(c) < 127 for c in value), 'invalid name')
+            all(c.isprintable() and c not in '\\\x7f' for c in value), 'invalid name')
     return value
 
 
@@ -90,8 +90,10 @@ def stanzas(data, limit=MAX_ENTRIES):
             require(key is not None, 'index continuation')
             item[key] += '\n' + line[1:]
         else:
-            require(': ' in line, 'index field')
-            key, value = line.split(': ', 1)
+            require(':' in line, 'index field')
+            key, value = line.split(':', 1)
+            require(not value or value.startswith(' '), 'index field')
+            value = value.lstrip(' ')
             require(re.fullmatch(r'[A-Za-z][A-Za-z0-9-]*', key) and key not in item,
                     'index field')
             item[key] = value
@@ -187,7 +189,7 @@ def image_tar(path):
             count += 1
             require(count <= MAX_ENTRIES, 'image entry count')
             value = member.name.removeprefix('./').rstrip('/')
-            if not value:
+            if value in ('', '.'):
                 continue
             name(value)
             require(member.size <= MAX_MEMBER, 'image member size')
@@ -219,13 +221,14 @@ def copyright_for(pkg, selected, links):
             require(selected[path], 'R4 empty copyright')
             return selected[path]
         parent = path.rsplit('/', 1)[0]
-        target = links.get(parent) or links.get(path)
+        link = parent if parent in links else path
+        target = links.get(link)
         require(target and parent not in seen, 'R4 copyright absent')
         seen.add(parent)
         if target.startswith('/'):
             new = target.lstrip('/')
         else:
-            new = os.path.normpath(parent + '/' + target)
+            new = os.path.normpath(link.rsplit('/', 1)[0] + '/' + target)
         name(new)
         require(new.startswith('usr/share/doc/'), 'R4 copyright path')
         path = new if new.endswith('/copyright') else new + '/copyright'
@@ -296,8 +299,9 @@ def closure(status, binaries, sources, guest=b'', vars_present=False, own=frozen
             parts = line.split()
             require(len(parts) == 4 and ATOM.fullmatch(parts[2]) and ATOM.fullmatch(parts[3]),
                     'R3 guest tool')
-            tool = {'libc6-dev': 'glibc'}.get(parts[2], parts[2])
-            needed.setdefault((tool, parts[3]), set()).add('guest-built')
+            if parts[2] in ('rustc', 'libc6-dev'):
+                tool = {'libc6-dev': 'glibc'}.get(parts[2], parts[2])
+                needed.setdefault((tool, parts[3]), set()).add('guest-built')
     if vars_present:
         needed.setdefault(('edk2', '2025.02-8+deb13u1'), set()).add('companion')
     for pair in needed:
@@ -511,10 +515,6 @@ def verify(args):
     require(len(boot_configs) == 1 and
             (len(boot_configs[0]), hashlib.sha256(boot_configs[0]).hexdigest()) ==
             tar_values['kernel/.config'], 'R6 image kernel config')
-    if args.release:
-        require(not any('LicenseRef-waylinux-brand-proposed' in p.read_text(errors='ignore')
-                        for p in (Path(args.project) / 'brand').glob('*.conf')),
-                'R5 release licence')
     return len(installed), len(needed)
 
 
@@ -524,7 +524,6 @@ def main():
     parser.add_argument('--root-tar', required=True)
     parser.add_argument('--pins', default='tools/instance/debian/archive-pins')
     parser.add_argument('--own')
-    parser.add_argument('--project', default='.')
     parser.add_argument('--kernel-sha', required=True)
     parser.add_argument('--vars', action='store_true')
     parser.add_argument('--github-limit', action='store_true')

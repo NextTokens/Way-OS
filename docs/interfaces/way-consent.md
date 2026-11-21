@@ -9,7 +9,7 @@ from the boot-time LSM list the device is absent too.
 
 It is built in because tickets and outstanding approvals belong to the security module's
 lifetime. Being built in, it needs no symbol exported to loadable modules (the few the
-security module exports, GPL-only, are listed in [way-lsm.md](way-lsm.md)). The fork's change to the shared Rust
+security module exports with `EXPORT_SYMBOL_GPL` are listed in [way-lsm.md](way-lsm.md)). The fork's change to the shared Rust
 misc-device abstraction is `register_with_mode`: existing registrations keep their default,
 while consent can admit non-root callers without a privileged device setup helper.
 

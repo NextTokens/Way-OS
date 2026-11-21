@@ -85,21 +85,32 @@ all come after its first). Nowhere else in a file: the same line in the message 
 diff, in a file of kernel/series/ that is no mail, or in a patch at any other path is found.
 
 FREEZE. The file tools/publish-freeze.txt, read from the tree of the revision checked (by the
-tree check and by --history alike), records one commit (`since <id>`) and the pictures under
-tests/*/evidence/ that may stay (`picture <path> sha256:<digest of its content>`). The check
-then refuses, as a freeze finding that no entry allows:
+tree check and by --history alike), records one commit (`since <id>`), the pictures of that
+commit under tests/*/evidence/ that may stay (`picture <path> sha256:<digest of its content>`),
+and the pictures that came in after it through a reviewed line
+(`cleared <path> sha256:<digest> | <reason>`). The check then refuses, as a freeze finding that
+no entry allows:
   - in the commit record of every commit after the recorded one (since..REV): a run-name shape
     (the shapes of tools/sanitize-export.py, less what the run-name-ok and run-shape-ok rules of
-    scope all or messages in the tree's tools/sanitize-rules.txt explain), and any finding of
-    the classes above (the sign-off address of the closing trailer block admitted as before);
-  - a picture under tests/*/evidence/ (a name ending in a picture extension, or PNG, JPEG, GIF,
-    WebP or TIFF bytes) that is not listed with its path and digest: in the tree of REV, and
-    one that any commit after the recorded one wrote there;
-  - a list entry that names no such picture of the recorded commit's tree, and a version of the
-    list, in a commit after the recorded one, that holds an entry its first parent's version
-    does not: the list may only shrink;
-  - a recorded commit that is not an ancestor of REV (a shallow clone does not hold it), a line
-    of the file it cannot read, and a tree that holds tools/publish-check.py but not the file.
+    scope all or messages in the tree's tools/sanitize-rules.txt explain; such a rule there that
+    tools/sanitize-export.py would refuse is a finding itself), and any finding of the classes
+    above (the sign-off address of the closing trailer block admitted as before);
+  - under tests/*/evidence/, in the tree of REV and in what any commit after the recorded one
+    wrote there: a picture (a name ending in a picture extension, or PNG, JPEG, GIF, WebP or
+    TIFF bytes) that no picture or cleared line names with its path and digest; an object
+    there the check cannot read whole (above the scan limit, or missing); a link to another
+    repository;
+  - a picture line that names no picture of the recorded commit's tree; a cleared line whose
+    digest is that of a picture anywhere in the recorded commit's tree, whose path held a
+    picture under tests/*/evidence/ there (a new picture takes a new path), or that names no
+    picture of REV's tree or of a commit after the recorded one (none booked ahead, none left
+    behind); a cleared line without a reason of four words or more;
+  - in every commit after the recorded one, against each of its parents that holds the file:
+    a version without the file, another recorded commit, or a picture line the parent's
+    version does not hold (the picture lines may only shrink, through merges too);
+  - a recorded commit that is not an ancestor of REV, a shallow repository (its history may
+    end before what it must judge), a line of the file it cannot read, and a tree that holds
+    tools/publish-check.py but not the file.
 A repository whose tree holds neither (a test's own) has no freeze.
 
 The allow-list (default tools/publish-allow.txt) has one entry per line:
@@ -500,12 +511,15 @@ def series_signoff_addresses(data):
         at += len(line) + 1
     i = 0
     while i < len(lines):
-        if not MAIL_START.match(lines[i]):
+        if not MAIL_START.match(lines[i]) or (i and lines[i - 1] not in (b"", b"\r")):
             i += 1
-            continue
+            continue  # a mail starts at the start of the file or after an empty line
         j = i + 1
         while j < len(lines) and lines[j] not in (b"", b"\r"):
             j += 1  # the mail's headers
+        if not any(line.startswith(b"Subject: ") for line in lines[i + 1:j]):
+            i = j
+            continue  # no Subject: header: no patch mail
         k = j + 1
         while k < len(lines) and lines[k] != b"---" and not MAIL_START.match(lines[k]):
             k += 1  # the message
@@ -549,37 +563,67 @@ def shown_at(repo, rev, path):
 
 
 def freeze_list(text):
-    """(since, {path: digest}, errors) of the text of a freeze file."""
-    since, pictures, errors = None, {}, []
+    """(since, {path: digest} of picture lines, {path: digest} of cleared lines, errors) of the
+    text of a freeze file."""
+    since, pictures, cleared, errors = None, {}, {}, []
     for number, line in enumerate(text.decode("utf-8", "replace").splitlines(), 1):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
-        fields = line.split()
-        if len(fields) == 2 and fields[0] == "since" and re.fullmatch(r"[0-9a-f]{40}", fields[1]) and not since:
+        record, bar, reason = line.partition(" | ")
+        fields = record.split()
+        if not bar and len(fields) == 2 and fields[0] == "since" and re.fullmatch(r"[0-9a-f]{40}", fields[1]) \
+                and not since:
             since = fields[1]
-        elif len(fields) == 3 and fields[0] == "picture" and evidence_path(fields[1]) \
+        elif not bar and len(fields) == 3 and fields[0] == "picture" and evidence_path(fields[1]) \
                 and re.fullmatch(r"sha256:[0-9a-f]{64}", fields[2]) and fields[1] not in pictures:
             pictures[fields[1]] = fields[2]
+        elif bar and len(fields) == 3 and fields[0] == "cleared" and evidence_path(fields[1]) \
+                and re.fullmatch(r"sha256:[0-9a-f]{64}", fields[2]) and fields[1] not in cleared \
+                and len(reason.split()) >= 4:
+            cleared[fields[1]] = fields[2]
         else:
-            errors.append(f"line {number} is not `since <40-digit id>` (once) or `picture <path under "
-                          "tests/*/evidence/> sha256:<digest>` (once per path)")
+            errors.append(f"line {number} is not `since <40-digit id>` (once), `picture <path under "
+                          "tests/*/evidence/> sha256:<digest>` or `cleared <path under tests/*/evidence/> "
+                          "sha256:<digest> | <reason of four words or more>` (once per path and kind)")
     if not since and not errors:
         errors.append("no `since <40-digit id>` line")
-    return since, pictures, errors
+    for path in sorted(set(pictures) & set(cleared)):
+        errors.append(f"{path} has a picture line and a cleared line")
+    return since, pictures, cleared, errors
 
 
 def run_ok_rules(repo, rev):
-    """The run-name-ok and run-shape-ok rules of scope all or messages of the tree's
-    tools/sanitize-rules.txt, as tools/sanitize-export.py reads them (an empty list without it)."""
+    """(rules, errors): the run-name-ok and run-shape-ok rules of scope all or messages of the
+    tree's tools/sanitize-rules.txt, as tools/sanitize-export.py reads them (none without the
+    file), and a text for each line of those kinds that tools/sanitize-export.py would refuse."""
     text = shown_at(repo, rev, "tools/sanitize-rules.txt")
-    rules = []
+    rules, errors = [], []
     for number, line in enumerate((text or b"").decode("utf-8", "replace").splitlines(), 1):
-        fields = [field.strip() for field in line.split(" | ")]
-        if line.lstrip().startswith("#") or len(fields) != 5 or fields[0] not in ("run-name-ok", "run-shape-ok") \
-                or fields[1] not in ("all", "messages"):
+        if not line.strip() or line.lstrip().startswith("#"):
             continue
-        rules.append(SX.Rule(fields[0], fields[1], fields[2], fields[3], fields[4], f"sanitize-rules.txt:{number}"))
-    return rules
+        fields = [field.strip() for field in line.split(" | ")]
+        if fields[0] not in ("run-name-ok", "run-shape-ok"):
+            continue
+        where = f"tools/sanitize-rules.txt line {number}"
+        if len(fields) != 5:
+            errors.append(f"{where}: a {fields[0]} rule needs five fields")
+            continue
+        kind, scope, match, replacement, reason = fields
+        if not (scope in ("all", "blobs", "messages") or (scope.startswith("path:") and len(scope) > 5)):
+            errors.append(f"{where}: unknown scope")
+        elif not match:
+            errors.append(f"{where}: an empty match, which would explain every word")
+        elif len(reason.split()) < 4:
+            errors.append(f"{where}: no written reason of four words or more")
+        else:
+            try:
+                rule = SX.Rule(kind, scope, match, replacement, reason, where)
+            except SX.Fail as error:
+                errors.append(str(error))
+                continue
+            if scope in ("all", "messages"):
+                rules.append(rule)
+    return rules, errors
 
 
 def load_sanitize_export():
@@ -597,50 +641,72 @@ SX = None
 
 
 def freeze_findings(repo, rev, machine, limit, signed):
-    """(where, line, text) of what the publication freeze refuses (FREEZE in the module text)."""
+    """(where, line, text) of what the publication freeze refuses (FREEZE in the module text).
+    Every text is printed through shown(), like any finding."""
     global SX
     text = shown_at(repo, rev, FREEZE_FILE)
     if text is None:
         if shown_at(repo, rev, "tools/publish-check.py") is not None:
             yield FREEZE_FILE, 0, "the tree holds tools/publish-check.py but not this file: the freeze is missing"
         return
-    since, listed, errors = freeze_list(text)
+    since, listed, cleared, errors = freeze_list(text)
     for error in errors:
         yield FREEZE_FILE, 0, error
     if not since:
         return
+    if git(repo, "rev-parse", "--is-shallow-repository").strip() != b"false":
+        yield FREEZE_FILE, 0, "a shallow repository: its history may end before what the freeze must judge"
+        return
     tip = git(repo, "rev-parse", rev + "^{commit}").decode().strip()
     known = subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", since, tip], capture_output=True)
     if known.returncode:
-        yield FREEZE_FILE, 0, (f"the recorded commit {since[:12]} is not an ancestor of {rev} here (a shallow "
-                               "clone does not hold it): nothing after it can be judged")
+        yield FREEZE_FILE, 0, (f"the recorded commit {since[:12]} is not an ancestor of {rev} here: "
+                               "nothing after it can be judged")
         return
     SX = SX or load_sanitize_export()
     if SX is None:
         yield FREEZE_FILE, 0, "tools/sanitize-export.py is not beside the check: run names cannot be judged"
         return
-    ok = run_ok_rules(repo, rev)
+    ok, rule_errors = run_ok_rules(repo, rev)
+    for error in rule_errors:
+        yield "tools/sanitize-rules.txt", 0, error
     # Commit records after the recorded commit.
-    after = git(repo, "rev-list", f"{since}..{tip}").decode().split()
-    for oid, kind, size, data in objects(repo, after, limit):
+    after = git(repo, "rev-list", "--parents", f"{since}..{tip}").decode().splitlines()
+    parents = {line.split()[0]: line.split()[1:] for line in after}
+    for oid, kind, size, data in objects(repo, list(parents), limit):
         where = f"commit:{oid[:12]}"
         if data is None:
             yield where, 0, "a commit record the check could not read whole"
             continue
         head = data.find(b"\n\n")
         for shape, line, word in SX.run_names(data[head + 2:] if head >= 0 else b"", ok, None):
-            yield where, line + (data.count(b"\n", 0, head) + 1 if head >= 0 else 0), f"a {shape} run name: {word}"
+            # message line 1 is the record's line after its headers and the empty line
+            yield where, line + (data.count(b"\n", 0, head) + 2 if head >= 0 else 0), f"a {shape} run name: {word}"
         for cls, line, found in blob_findings(data, machine, signoff_addresses(data), signed):
-            yield where, line, f"{cls}: {found}"
-    # Pictures under tests/*/evidence/.
-    base = {path: oid for path, oid, _ in pairs_of_tree(repo, since) if evidence_path(path)}
-    base_data = dict(zip(base, (d for _, _, _, d in objects(repo, list(base.values()), limit))))
+            yield where, line, f"{cls}: {shown(cls, found)}"
+    # The recorded commit's pictures: anywhere in its tree, and under tests/*/evidence/.
+    since_tree = list(pairs_of_tree(repo, since))
+    since_pictures, base = set(), {}
+    for (path, oid, _), (_, _, _, data) in zip(since_tree, objects(repo, [o for _, o, _ in since_tree], limit)):
+        if data is not None and picture(path, data):
+            since_pictures.add(sha(data.decode("latin-1")))
+            if evidence_path(path):
+                base[path] = sha(data.decode("latin-1"))
     for path, digest in sorted(listed.items()):
-        data = base_data.get(path)
-        if data is None or not picture(path, data) or sha(data.decode("latin-1")) != digest:
-            yield FREEZE_FILE, 0, f"the entry for {path} names no picture of the recorded commit {since[:12]}"
-    seen = set()
-    tree = [(path, oid) for path, oid, _ in pairs_of_tree(repo, tip) if evidence_path(path)]
+        if base.get(path) != digest:
+            yield FREEZE_FILE, 0, f"the picture line for {path} names no picture of the recorded commit {since[:12]}"
+    for path, digest in sorted(cleared.items()):
+        if digest in since_pictures:
+            yield FREEZE_FILE, 0, f"the cleared line for {path} names the content of a picture of the recorded commit"
+        if path in base:
+            yield FREEZE_FILE, 0, f"the cleared line for {path} names a path that held a picture of the recorded commit"
+    # What is under tests/*/evidence/: in the tree of REV, and what a commit after the recorded one wrote.
+    present = []
+    for record in git(repo, "ls-tree", "-r", "-z", "--full-tree", tip).split(b"\0"):
+        if record:
+            meta, path = record.split(b"\t", 1)
+            mode, kind, oid = meta.split()
+            present.append((path.decode("utf-8", "replace"), mode, oid.decode(), None))
     raw = git(repo, "log", "--raw", "--no-renames", "--no-abbrev", "-m", "--format=commit %H", "-z",
               f"{since}..{tip}", "--", "tests").split(b"\0")
     written, commit = [], None
@@ -655,28 +721,64 @@ def freeze_findings(repo, rev, machine, limit, signed):
             parts = field.split()
             path = raw[i + 1].decode("utf-8", "replace")
             i += 1
-            if evidence_path(path) and parts[3].strip(b"0"):
-                written.append((path, parts[3].decode(), commit))
+            if parts[3].strip(b"0"):
+                written.append((path, parts[1], parts[3].decode(), commit))
         i += 1
-    for path, oid, commit in [(p, o, None) for p, o in tree] + written:
-        if (path, oid) in seen:
+    seen, booked = set(), set()
+    for path, mode, oid, commit in present + written:
+        if not evidence_path(path) or (path, oid) in seen:
             continue
         seen.add((path, oid))
+        where = path if commit is None else f"{commit[:12]}:{path}"
+        if mode == b"160000":
+            yield where, 0, "a link to another repository under tests/*/evidence/: what it holds is not judged"
+            continue
         data = next(d for _, _, _, d in objects(repo, [oid], limit))
-        if data is None or not picture(path, data):
+        if data is None:
+            yield where, 0, ("an object under tests/*/evidence/ the check cannot read whole (above the scan "
+                             "limit, or missing): it cannot tell whether it is a picture")
             continue
-        if listed.get(path) != sha(data.decode("latin-1")):
-            yield (path if commit is None else f"{commit[:12]}:{path}"), 0, \
-                f"a picture under tests/*/evidence/ that {FREEZE_FILE} does not list with this content"
-    # The list may only shrink.
-    for commit in git(repo, "rev-list", f"{since}..{tip}", "--", FREEZE_FILE).decode().split():
-        mine = shown_at(repo, commit, FREEZE_FILE)
-        parent = shown_at(repo, commit + "^", FREEZE_FILE)
-        if mine is None or parent is None:
+        if not picture(path, data):
             continue
-        grown = sorted(set(freeze_list(mine)[1].items()) - set(freeze_list(parent)[1].items()))
-        if grown:
-            yield f"commit:{commit[:12]}", 0, f"the freeze list grew by {len(grown)} entries ({grown[0][0]} first)"
+        digest = sha(data.decode("latin-1"))
+        booked.add((path, digest))
+        if listed.get(path) != digest and cleared.get(path) != digest:
+            yield where, 0, f"a picture under tests/*/evidence/ that {FREEZE_FILE} does not list with this content"
+    for path, digest in sorted(cleared.items()):
+        if (path, digest) not in booked:
+            yield FREEZE_FILE, 0, (f"the cleared line for {path} names no picture of {rev} or of a commit after "
+                                   "the recorded one")
+    # Against every parent: the file stays, the recorded commit stays, the picture lines only shrink.
+    blobs = dict(zip(list(parents) + [p for ps in parents.values() for p in ps],
+                     [None] * (len(parents) + sum(len(ps) for ps in parents.values()))))
+    check = subprocess.run(["git", "-C", repo, "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+                           input="".join(f"{c}:{FREEZE_FILE}\n" for c in blobs).encode(), capture_output=True)
+    for c, line in zip(blobs, check.stdout.decode().splitlines()):
+        fields = line.split()
+        blobs[c] = fields[0] if len(fields) == 2 and fields[1] == "blob" else None
+    versions = {}
+
+    def version(blob):
+        if blob not in versions:
+            versions[blob] = freeze_list(git(repo, "cat-file", "blob", blob))
+        return versions[blob]
+
+    for c, ps in parents.items():
+        mine = blobs[c]
+        for p in ps:
+            theirs = blobs[p]
+            if theirs is None or theirs == mine:
+                continue
+            if mine is None:
+                yield f"commit:{c[:12]}", 0, f"{FREEZE_FILE} is removed, against its parent {p[:12]}"
+                break
+            old, new = version(theirs), version(mine)
+            if new[0] != old[0]:
+                yield f"commit:{c[:12]}", 0, f"the recorded commit moved, against the parent {p[:12]}"
+            grown = sorted(set(new[1].items()) - set(old[1].items()))
+            if grown:
+                yield f"commit:{c[:12]}", 0, (f"the picture lines grew by {len(grown)} against the parent {p[:12]} "
+                                              f"({grown[0][0]} first)")
 
 
 def mask_emails(text):

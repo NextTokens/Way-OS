@@ -48,6 +48,17 @@ explains its form; a picture under tests/*/evidence/ that is new, changed, recog
 bytes alone, or written and removed again after the recorded commit is refused; so are an entry
 for a picture the recorded commit does not have (in the list's first version too), a list that grows back, a recorded commit that
 is no ancestor, an unreadable line, and a missing file in a tree that holds the check.
+Round 2 of the review, each case failing on the code before its fix: a credential in a message
+after the recorded commit is printed only abbreviated; the picture lines cannot grow back through
+a merge from either parent, nor across a removal of the file (which is a finding itself), and the
+recorded commit cannot move; a picture above the scan limit, a missing object and a link to
+another repository under tests/*/evidence/ are refused; the cleared line lets a new picture in
+at a new path and nothing else (not the content of any picture of the recorded commit, not a path
+that held one, not booked ahead, not without its reason, not beside a picture line); a run-name
+rule of the tree that the export would refuse is a finding, not a pass or a crash; a shallow
+clone fails closed; a run name and a path on one message line show one line number; a series
+mail starts at the file's start or after an empty line and has a Subject: header, a sign-off after
+its --- line is found, and one blob at a series path and another path is judged at each.
 
 Every planted string is put together at run time, so this file itself holds none of them.
 No network. Scratch: $WL_TOOLS_TEST_SCRATCH/publish (default local/tmp/way-tools-test).
@@ -529,9 +540,11 @@ def frozen_repo(name, *, rules=None):
     return repo, base
 
 
-def write_freeze(repo, since, pictures, extra=""):
+def write_freeze(repo, since, pictures, extra="", cleared=None):
     lines = [f"since {since}"] + [f"picture {path} sha256:{hashlib.sha256(data).hexdigest()}"
                                   for path, data in pictures.items()]
+    lines += [f"cleared {path} sha256:{hashlib.sha256(data).hexdigest()} | a picture of the new build, reviewed"
+              for path, data in (cleared or {}).items()]
     (repo / "tools/publish-freeze.txt").write_text("# the freeze\n" + "\n".join(lines) + "\n" + extra)
 
 
@@ -663,6 +676,259 @@ def freeze_cases():
     commit(repo, "The picture leaves, its line too")
     status, out, err = check(repo)
     expect(f"the list may shrink with its picture (exit {status}: {out}{err})", status == 0)
+
+
+def round2_cases():
+    """The review's findings of round 2, each a case that fails on the code before its fix."""
+    ev = "tests/way-x/evidence/"
+    home = SLASH + "ho" + "me" + SLASH + "someone"
+
+    def fails(label, status, out, err, *needles):
+        expect(f"{label} (exit {status}: {out[-400:]}{err[-300:]})",
+               status == 1 and "Traceback" not in err and all(n in out for n in needles))
+
+    # 1. A credential in a message after the recorded commit is never printed whole.
+    repo, base = frozen_repo("r2-secret")
+    (repo / "b.txt").write_text("b\n")
+    commit(repo, "Configure with key=" + KEY_ID)
+    status, out, err = check(repo)
+    fails("a credential in a message after the recorded commit is a freeze finding", status, out, err, "freeze commit:")
+    expect("and the credential is printed only abbreviated", KEY_ID[6:] not in out + err)
+
+    # 2. The picture lines only shrink, through a merge and across a removal of the file.
+    repo, base = frozen_repo("r2-merge-side")
+    git(repo, "branch", "side")
+    (repo / (ev + "a.png")).unlink()
+    write_freeze(repo, base, {})
+    commit(repo, "Main: the picture leaves, its line too")
+    git(repo, "merge", "-q", "--no-commit", "--no-ff", "-s", "ours", "side")
+    git(repo, "checkout", "side", "--", "tools/publish-freeze.txt", ev + "a.png")
+    commit(repo, "Merge side, keeping its longer list")
+    status, out, err = check(repo)
+    fails("a merge that brings back the longer list of its second parent", status, out, err, "picture lines grew")
+    repo, base = frozen_repo("r2-merge-first")
+    git(repo, "checkout", "-q", "-b", "side")
+    (repo / (ev + "a.png")).unlink()
+    write_freeze(repo, base, {})
+    commit(repo, "Side: the picture leaves")
+    (repo / (ev + "a.png")).write_bytes(PICTURE)
+    write_freeze(repo, base, {ev + "a.png": PICTURE})
+    commit(repo, "Side: and comes back")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--no-ff", "-s", "ours", "-m", "Merge side, keeping main", "side")
+    status, out, err = check(repo)
+    fails("a side branch that shrinks and grows again before a merge that keeps the first parent",
+          status, out, err, "picture lines grew")
+    repo, base = frozen_repo("r2-merge-second")  # only the second parent shows the growth
+    git(repo, "checkout", "-q", "-b", "side")
+    git(repo, "checkout", "-q", "main")
+    (repo / (ev + "a.png")).unlink()
+    write_freeze(repo, base, {})
+    commit(repo, "Main: the picture leaves, its line too")
+    git(repo, "checkout", "-q", "side")
+    git(repo, "merge", "-q", "--no-ff", "-s", "ours", "-m", "Merge main into side, keeping side's list", "main")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--ff-only", "side")
+    status, out, err = check(repo)
+    fails("a merge whose first parent holds the longer list and whose second parent shrank it",
+          status, out, err, "picture lines grew")
+    for label, again in (("r2-readd-longer", {ev + "a.png": PICTURE, ev + "z.png": PICTURE + b"z"}),
+                         ("r2-readd-shorter", {})):
+        repo, base = frozen_repo(label)
+        if len(again) == 2:  # a second picture of the recorded commit, listed again after it left
+            repo = new_repo("freeze-" + label)
+            (repo / "tools").mkdir()
+            (repo / "tools/publish-check.py").write_text("# a stand-in\n")
+            (repo / "tests/way-x/evidence").mkdir(parents=True)
+            for path, data in again.items():
+                (repo / path).write_bytes(data)
+            commit(repo, "Base")
+            base = rev(repo, "HEAD")
+            write_freeze(repo, base, again)
+            commit(repo, "Freeze")
+            (repo / (ev + "z.png")).unlink()
+            write_freeze(repo, base, {ev + "a.png": PICTURE})
+            commit(repo, "One picture leaves")
+        (repo / "tools/publish-freeze.txt").unlink()
+        commit(repo, "Without the list")
+        for path, data in again.items():
+            (repo / path).write_bytes(data)
+        write_freeze(repo, base, again)
+        commit(repo, "The list again")
+        status, out, err = check(repo)
+        fails(f"the list removed and added again ({label[3:]})", status, out, err, "publish-freeze.txt is removed")
+    repo, base = frozen_repo("r2-moved")
+    write_freeze(repo, rev(repo, "HEAD"), {ev + "a.png": PICTURE})
+    commit(repo, "The recorded commit moves forward")
+    status, out, err = check(repo)
+    fails("a recorded commit that moves", status, out, err, "recorded commit moved")
+
+    # 3. The picture rule fails closed.
+    repo, base = frozen_repo("r2-large")
+    (repo / (ev + "big.png")).write_bytes(PICTURE + bytes(5000))
+    commit(repo, "A large picture")
+    (repo / (ev + "big.png")).unlink()
+    commit(repo, "And gone")
+    status, out, err = check(repo, "--scan-limit", "2000")
+    fails("a picture above the scan limit written after the recorded commit", status, out, err, "cannot read whole")
+    repo, base = frozen_repo("r2-missing")
+    (repo / (ev + "lost.png")).write_bytes(PICTURE + b"lost")
+    commit(repo, "A picture whose object goes missing")
+    lost = rev(repo, "HEAD:" + ev + "lost.png")
+    (repo / (ev + "lost.png")).unlink()
+    commit(repo, "And gone")
+    (repo / ".git/objects" / lost[:2] / lost[2:]).unlink()
+    status, out, err = check(repo)
+    fails("a picture whose object is missing", status, out, err, "cannot read whole")
+    repo, base = frozen_repo("r2-gitlink")
+    git(repo, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},{ev}sub")
+    git(repo, "commit", "-q", "-m", "A link to another repository")
+    status, out, err = check(repo)
+    fails("a link to another repository under tests/*/evidence/", status, out, err, "a link to another repository")
+
+    # The cleared record: how a new picture comes in.
+    def cleared_case(label, setup):
+        repo, base = frozen_repo("r2-" + label)
+        setup(repo, base)
+        return check(repo)
+
+    def new_shot(repo, base):
+        (repo / (ev + "debian-01.png")).write_bytes(PICTURE + b"debian")
+        write_freeze(repo, base, {ev + "a.png": PICTURE}, cleared={ev + "debian-01.png": PICTURE + b"debian"})
+        commit(repo, "A screenshot of the new build, cleared")
+    status, out, err = cleared_case("cleared-ok", new_shot)
+    expect(f"a new picture at a new path with its cleared line passes (exit {status}: {out}{err})", status == 0)
+
+    def renamed(repo, base):
+        (repo / (ev + "a.png")).rename(repo / (ev + "renamed.png"))
+        write_freeze(repo, base, {}, cleared={ev + "renamed.png": PICTURE})
+        commit(repo, "An old picture under a new name")
+    status, out, err = cleared_case("cleared-old-content", renamed)
+    fails("a cleared line for the content of a picture of the recorded commit", status, out, err,
+          "names the content of a picture of the recorded commit")
+
+    def elsewhere(repo, base):
+        (repo / "brand").mkdir()
+        (repo / "brand/logo.png").write_bytes(PICTURE + b"logo")
+        commit(repo, "A logo")
+        (repo / (ev + "logo.png")).write_bytes(PICTURE + b"logo")
+        write_freeze(repo, base, {ev + "a.png": PICTURE}, cleared={ev + "logo.png": PICTURE + b"logo"})
+        commit(repo, "The logo as evidence")
+    status, out, err = cleared_case("cleared-after-since", elsewhere)
+    expect(f"a cleared picture whose content entered after the recorded commit passes (exit {status}: {out}{err})",
+           status == 0)
+    repo = new_repo("freeze-r2-cleared-anywhere")  # a picture of the recorded commit outside the evidence folders
+    (repo / "tools").mkdir()
+    (repo / "tools/publish-check.py").write_text("# a stand-in\n")
+    (repo / "brand").mkdir()
+    (repo / "brand/logo.png").write_bytes(PICTURE + b"logo")
+    commit(repo, "Base with a logo")
+    base = rev(repo, "HEAD")
+    (repo / (ev + "logo.png")).parent.mkdir(parents=True)
+    (repo / (ev + "logo.png")).write_bytes(PICTURE + b"logo")
+    write_freeze(repo, base, {}, cleared={ev + "logo.png": PICTURE + b"logo"})
+    commit(repo, "The logo as evidence")
+    status, out, err = check(repo)
+    fails("a cleared line for the content of any picture of the recorded commit's tree", status, out, err,
+          "names the content of a picture of the recorded commit")
+
+    def same_path(repo, base):
+        (repo / (ev + "a.png")).write_bytes(PICTURE + b"retaken")
+        write_freeze(repo, base, {}, cleared={ev + "a.png": PICTURE + b"retaken"})
+        commit(repo, "A new shot at an old path")
+    status, out, err = cleared_case("cleared-old-path", same_path)
+    fails("a cleared line at a path that held a picture of the recorded commit", status, out, err,
+          "names a path that held a picture of the recorded commit")
+
+    def ahead(repo, base):
+        write_freeze(repo, base, {ev + "a.png": PICTURE}, cleared={ev + "later.png": PICTURE + b"later"})
+        commit(repo, "A line booked ahead")
+    status, out, err = cleared_case("cleared-ahead", ahead)
+    fails("a cleared line that names no picture", status, out, err, "names no picture of")
+
+    def passing(repo, base):
+        (repo / (ev + "brief.png")).write_bytes(PICTURE + b"brief")
+        write_freeze(repo, base, {ev + "a.png": PICTURE}, cleared={ev + "brief.png": PICTURE + b"brief"})
+        commit(repo, "A cleared picture")
+        (repo / (ev + "brief.png")).unlink()
+        commit(repo, "And gone, its line kept for the history")
+    status, out, err = cleared_case("cleared-past", passing)
+    expect(f"a cleared line for a picture written after the recorded commit and removed again passes "
+           f"(exit {status}: {out}{err})", status == 0)
+
+    def no_reason(repo, base):
+        (repo / (ev + "n.png")).write_bytes(PICTURE + b"n")
+        write_freeze(repo, base, {ev + "a.png": PICTURE},
+                     extra=f"cleared {ev}n.png sha256:{hashlib.sha256(PICTURE + b'n').hexdigest()} | short\n")
+        commit(repo, "A cleared line without its reason")
+    status, out, err = cleared_case("cleared-no-reason", no_reason)
+    fails("a cleared line without a reason of four words", status, out, err, "freeze tools/publish-freeze.txt:0: line")
+
+    def both(repo, base):
+        write_freeze(repo, base, {ev + "a.png": PICTURE}, cleared={ev + "a.png": PICTURE})
+        commit(repo, "Both kinds for one path")
+    status, out, err = cleared_case("cleared-both", both)
+    fails("a path with a picture line and a cleared line", status, out, err, "has a picture line and a cleared line")
+
+    # 4. The tree's run-name rules are judged as the export judges them.
+    for label, line, what in (
+            ("r2-rule-empty", "run-name-ok | messages |  | - | a rule that explains every word\n", "an empty match"),
+            ("r2-rule-regex", "run-shape-ok | messages | 20[0-9 | - | an unclosed set of a test\n", "not a regular expression")):
+        repo, base = frozen_repo(label, rules=line)
+        (repo / "b.txt").write_text("b\n")
+        commit(repo, "Build b1 (run-" + "2026" + "0102-030405) passed")
+        status, out, err = check(repo)
+        fails(f"a run-name rule of the tree the export would refuse ({what})", status, out, err,
+              "freeze tools/sanitize-rules.txt:0: ", "a date-time run name")
+
+    # 8. A shallow repository fails closed; a run name and a path on one line show one line number.
+    repo, base = frozen_repo("r2-shallow")
+    for n in range(3):
+        (repo / "b.txt").write_text(f"{n}\n")
+        commit(repo, f"Step {n}")
+    shallow = SCRATCH / "freeze-r2-shallow-clone"
+    subprocess.run(["git", "clone", "-q", "--depth", "5", "file://" + str(repo), str(shallow)], check=True,
+                   capture_output=True, env=dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull))
+    status, out, err = check(shallow)
+    fails("a shallow clone that holds the recorded commit", status, out, err, "a shallow repository")
+    repo, base = frozen_repo("r2-line")
+    (repo / "b.txt").write_text("b\n")
+    commit(repo, "Subject\n\nBody\nNotes in " + home + " of run-" + "2026" + "0102-030405\n")
+    status, out, err = check(repo)
+    lines = {l.split(": ", 1)[0].rsplit(":", 1)[1] for l in out.splitlines() if l.startswith("freeze commit:")}
+    expect(f"a run name and a home path on one message line show the same line ({out})", status == 1 and len(lines) == 1)
+
+    # 7. A series mail starts at the file's start or after an empty line, and has a Subject: header.
+    domain = "signoff" + ".test"
+    address = "ada.example" + AT + domain
+    line = f"Signed-off-by: Ada Example <{address}>"
+    start = "From " + "0123456789abcdef" * 2 + "01234567 Mon Sep 17 00:00:00 2001\n"
+    headers = "From: A Writer <noreply" + AT + "example.org>\nDate: Fri, 20 Nov 2026 15:10:58 +0000\n"
+    hunk = "---\n a.c | 1 +\n\ndiff --git a/a.c b/a.c\n"
+    patch = "kernel/series/0001-a.patch"
+    for label, text, what in (
+            ("glued", "notes\n" + start + headers + "Subject: [PATCH] a\n\nWhy.\n\n" + line + "\n" + hunk,
+             "a From line that follows another line"),
+            ("nosubject", start + headers + "\nWhy.\n\n" + line + "\n" + hunk, "a mail without its Subject: header"),
+            ("diffstat", start + headers + "Subject: [PATCH] a\n\nWhy.\n---\n" + line + "\n a.c | 1 +\n",
+             "a sign-off line after the --- line")):
+        repo = new_repo("r2-series-" + label)
+        (repo / "kernel/series").mkdir(parents=True)
+        (repo / patch).write_text(text)
+        commit(repo)
+        status, out, err = check(repo, "--mailbox-domain", domain)
+        fails(f"{what} admits nothing", status, out, err, f"email {patch}:")
+    repo = new_repo("r2-series-shared")
+    (repo / "kernel/series").mkdir(parents=True)
+    (repo / "docs").mkdir()
+    text = start + headers + "Subject: [PATCH] a\n\nWhy.\n\n" + line + "\n" + hunk
+    (repo / patch).write_text(text)
+    (repo / "docs/0001-a.patch").write_text(text)
+    commit(repo)
+    status, out, err = check(repo, "--mailbox-domain", domain)
+    fails("one blob at a series path and at another path: found at the other path only", status, out, err,
+          "email docs/0001-a.patch:")
+    expect("and admitted at the series path", f"email {patch}:" not in out and "1 sign-off addresses admitted" in err)
 
 
 def main():
@@ -844,6 +1110,7 @@ def all_cases():
     signoff_cases()
     series_signoff_cases()
     freeze_cases()
+    round2_cases()
     if wrong:
         print(f"publish-check-test: FAIL ({wrong} of {cases} cases)", file=sys.stderr)
         return 1

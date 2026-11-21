@@ -289,6 +289,16 @@ static int anchor_case(const char *mode, pid_t tpm)
 		bad("/dev/way: %s", strerror(errno));
 		return 1;
 	}
+	/* The module finds a TPM that came up after boot at the next record. */
+	{
+		struct way_audit_emit first;
+
+		memset(&first, 0, sizeof(first));
+		first.len = 8;
+		memcpy(first.payload, "kshutdwn", 8);
+		if (ioctl(fd, WAY_IOC_AUDIT_EMIT, &first))
+			bad("the first record: %s", strerror(errno));
+	}
 	if (wait_anchored(fd, 20)) {
 		way_status(fd, &st);
 		bad("the chain is not anchored: anchor=%u error=%d", st.anchor, st.anchor_error);

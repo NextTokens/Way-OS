@@ -400,7 +400,10 @@ look-alike after return, and the desktop after startup failure.
 The test checks the service starts exactly twice (initial start plus one restart), both
 repeated polls succeed without executing again, and the failure produces no third start.
 
-This is a single-seat instance implementation. The existing W1 fixture binds requester
+The rest of this paragraph is the state of the original one-seat fixture on 2026-11-14. One
+seat with two local accounts, per-account phrases and per-user card routing has since been
+built ([way-seats.md](way-seats.md)); concurrent seats have not. This is a single-seat instance
+implementation. The existing W1 fixture binds requester
 acts_for 61111 to the default desktop uid 1000 through trusted configuration; general
 multiuser routing, concurrent seats, user authentication and reserved VT allocation remain
 supervisor work. The root-owned return-session configuration must be refreshed after a
@@ -408,9 +411,10 @@ new login; a stale binding fails closed. VT 8 and uid 61200 must be reserved. No
 user or desktop user may be in input/video groups that bypass seat access control.
 
 The prompt is visible on a separate session. Since the secure-attention work
-([way-sak.md](way-sak.md)), Ctrl+Alt+F10 on the virtio keyboard brings the trusted screen and
-the person's private phrase appears on it; there is still no unforgeable visual indicator:
-the phrase is a check only when the person compares it. A malicious desktop can draw a look-alike in its own session
+([way-sak.md](way-sak.md)), Ctrl+Alt+F10 on the virtio keyboard brings the trusted screen. A
+phrase the person has set appears there; if none is set, the screen says so and cards remain
+unavailable (the installed image starts without a phrase). There is still no unforgeable visual
+indicator: a set phrase is a check when the person compares it. A malicious desktop can draw a look-alike in its own session
 or lie about whether it submitted a request; it cannot obtain a token from that window.
 Availability is not guaranteed: requester withdrawal, expiry or loss of the return session
 can deny/cancel a card. A user who escalates to distribution root is outside this boundary. Root compromise,

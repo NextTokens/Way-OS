@@ -281,10 +281,20 @@ def main(argv):
         else:
             print('usage: disklayout.py check LAYOUT | write|verify DISK LAYOUT OUTER KERNEL', file=sys.stderr)
             return 2
-    except (LayoutError, OSError) as error:
-        print(f'disklayout: refused: {error}', file=sys.stderr)
+    except (LayoutError, OSError, ValueError) as error:
+        print(f'disklayout: refused: {_line(error)}', file=sys.stderr)
+        return 1
+    except Exception as error:  # pylint: disable=broad-except
+        # The one top-level handler: nothing but one line, whatever failed.
+        print(f'disklayout: refused: unexpected {type(error).__name__}: {_line(error)}', file=sys.stderr)
         return 1
     return 0
+
+
+def _line(error, limit=300):
+    """An error's text as one line without control characters, at most limit characters."""
+    text = ' '.join(''.join(char if char.isprintable() else ' ' for char in str(error)).split())
+    return text if len(text) <= limit else text[:limit - 3] + '...'
 
 
 if __name__ == '__main__':

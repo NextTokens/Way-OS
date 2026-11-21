@@ -7,10 +7,13 @@ from pathlib import Path
 import re
 import stat
 import struct
+import sys
 import tempfile
-import bounded
 
 ROOT = Path(__file__).resolve().parent.parent
+# The one helper that starts programs on a guest's bytes (tools/bounded.py).
+sys.path.insert(0, str(ROOT / 'tools'))
+import bounded  # noqa: E402  pylint: disable=wrong-import-position
 DEBUGFS = ROOT / 'local/toolroot/usr/sbin/debugfs'
 # One debugfs batch over a whole file system: a deadline and a bound on what it prints (its
 # listings of every folder, inode and attribute); measured in unit B3b's two-build runs.
@@ -47,7 +50,7 @@ def debugfs(image, lines, work):
     result = bounded.run([DEBUGFS, '-f', script, image], seconds=DEBUGFS_SECONDS,
                          file_size=image.stat().st_size, output=DEBUGFS_OUTPUT, check=False)
     if result.returncode:
-        raise RuntimeError(f'debugfs failed: {result.stderr.decode(errors="replace")[:400]}')
+        raise RuntimeError(f'debugfs: failed on the {image.name} file system: {bounded.fold(result.stderr)}')
     return result.stdout.decode('utf-8', 'surrogateescape').splitlines()
 
 

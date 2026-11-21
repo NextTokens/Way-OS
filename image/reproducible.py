@@ -16,8 +16,10 @@ import tempfile
 import time
 import uuid
 import zlib
-import bounded
-from bounded import Refused
+# The one helper that starts programs on a guest's bytes is shared with the path scanner.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'tools'))
+import bounded  # noqa: E402  pylint: disable=wrong-import-position
+from bounded import Refused  # noqa: E402  pylint: disable=wrong-import-position
 from compare_ext4 import compare as compare_ext4, entries as ext4_entries, load_excludes
 # The partition types, names and derived identifiers are the layout module's (image/disklayout.py),
 # which also writes the target disk's table from image/debian/layout.
@@ -42,41 +44,82 @@ QUICK_SECONDS = 120
 WHOLE_SECONDS = 1800
 
 
+# A call of this module is a transaction: it changes and removes none of its inputs (the disk,
+# the archives, the layout), and on any failure it removes exactly the files it created itself,
+# recorded at their exclusive creation by name, device and inode, and removed only while the name
+# still denotes that very file. The callers remove a raw disk once a call has returned.
 class Created:
-    """The files this call made itself, and the only ones it may remove. A path is recorded at
-    its exclusive creation (O_EXCL), so a file that was there before is never one of them."""
+    """The files this call made itself, and the only ones it may remove."""
 
     def __init__(self):
-        self.paths = []
+        self.files = []
 
-    def add(self, path):
-        self.paths.append(Path(path))
+    def add(self, path, fd):
+        info = os.fstat(fd)
+        self.files.append((Path(path), info.st_dev, info.st_ino))
+
+    @staticmethod
+    def _ours(path, device, inode):
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            return False
+        return stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == (device, inode)
 
     def remove(self, path):
-        path = Path(path)
-        if path in self.paths:
-            self.paths.remove(path)
-            path.unlink(missing_ok=True)
+        for entry in [entry for entry in self.files if entry[0] == Path(path)]:
+            self.files.remove(entry)
+            if self._ours(*entry):
+                entry[0].unlink()
 
     def keep(self, path):
-        self.paths.remove(Path(path))
+        self.files = [entry for entry in self.files if entry[0] != Path(path)]
 
     def remove_all(self):
-        while self.paths:
-            self.paths.pop().unlink(missing_ok=True)
+        while self.files:
+            entry = self.files.pop()
+            if self._ours(*entry):
+                entry[0].unlink()
+
+
+# Test hook (tests/way-reprobuild/selftest.py, transaction_test): every fallible step of a call,
+# named in order in STEPS when it is a list; the step numbered FAIL_AT is refused, as a failure
+# there would be. Unset, step() does nothing.
+STEPS = None
+FAIL_AT = None
+
+
+class StepRefused(RuntimeError):
+    """A step refused by the test hook."""
+
+
+def step(name):
+    if STEPS is None:
+        return
+    STEPS.append(name)
+    if FAIL_AT == len(STEPS):
+        raise StepRefused(f'step {len(STEPS)} ({name}) refused by the test hook')
+
+
+def program(argv, **bounds):
+    """A program on guest bytes: a step of the call, run by the one helper (tools/bounded.py)."""
+    step('program ' + Path(str(argv[0])).name)
+    return bounded.run(argv, **bounds)
 
 
 def new_file(path, data, created):
     """A small file of this call's own: refused if the path exists."""
+    step('create ' + Path(path).name)
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    created.add(path)
+    created.add(path, fd)
     with os.fdopen(fd, 'wb') as stream:
         stream.write(data)
 
 
 def require_e2fsprogs():
+    step('require_e2fsprogs')
     for name in ('mke2fs', 'debugfs', 'e2fsck'):
-        result = bounded.run([E2FSPROGS / name, '-V'], seconds=QUICK_SECONDS, file_size=0, check=False)
+        result = program([E2FSPROGS / name, '-V'], seconds=QUICK_SECONDS, file_size=0, check=False)
         if f'{name} {E2FSPROGS_VERSION} ' not in (result.stdout + result.stderr).decode(errors='replace'):
             raise RuntimeError(f'{name} must be e2fsprogs {E2FSPROGS_VERSION}')
     if not E2FSPROGS_CONFIG.is_file() or not (E2FSPROGS / 'tune2fs').is_file():
@@ -84,6 +127,7 @@ def require_e2fsprogs():
 
 
 def private(path):
+    step('private')
     path = Path(path).absolute()
     if path != path.resolve(strict=True) or not path.is_relative_to(ROOT / 'local'):
         raise ValueError('image files must be real paths under local/')
@@ -99,9 +143,10 @@ def sized_file(path, size, created=None):
         raise ValueError('invalid file size')
     # NTFS3 with prealloc intermittently rejects both a large seek/write and
     # ftruncate to the partition size. Grow the file with sequential writes.
+    step('create ' + Path(path).name)
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     if created is not None:
-        created.add(path)
+        created.add(path, fd)
     try:
         zero = b'\0' * (4 * 1024 * 1024)
         remaining = size
@@ -123,7 +168,7 @@ def convert_raw(qcow2, raw):
     if (raw != raw.parent.resolve(strict=True) / raw.name or
             not raw.is_relative_to(ROOT / 'local') or raw.exists()):
         raise ValueError('raw output must be a new path under local/')
-    info = bounded.run(['qemu-img', 'info', '--output=json', qcow2], seconds=QUICK_SECONDS,
+    info = program(['qemu-img', 'info', '--output=json', qcow2], seconds=QUICK_SECONDS,
                        file_size=0, output=1024 * 1024)
     size = json.loads(info.text())['virtual-size']
     if not isinstance(size, int) or size <= 0 or size > 64 * 1024**3:
@@ -133,7 +178,7 @@ def convert_raw(qcow2, raw):
         sized_file(raw, size, created)
         # -n keeps qemu-img off NTFS3's intermittently unsupported resize path;
         # -S 0 writes every block without punch-hole or sparse seeks.
-        bounded.run(['qemu-img', 'convert', '-n', '-O', 'raw', '-S', '0', qcow2, raw],
+        program(['qemu-img', 'convert', '-n', '-O', 'raw', '-S', '0', qcow2, raw],
                     seconds=WHOLE_SECONDS, file_size=size)
         created.keep(raw)
     finally:
@@ -144,6 +189,7 @@ def partitions(raw, boot=True):
     """The ext4 and EFI partitions of a builder disk: {'root', 'boot', 'esp'} on the default
     base's disk, {'root', 'esp'} with boot=False (the Debian base's disk keeps /boot in its root
     file system and has no boot partition, which must then be absent)."""
+    step('partitions')
     result = {}
     with raw.open('rb') as stream:
         stream.seek(512)
@@ -211,6 +257,7 @@ def own_partition_table(raw, outer, kernel, boot=True):
     (the boot entries use file system UUIDs), and the identities derive from the commits
     like the file system UUIDs, so two builds of the same commits stay identical.
     """
+    step('own_partition_table')
     sectors = raw.stat().st_size // 512
     with raw.open('r+b') as disk:
         disk.seek(512)
@@ -270,6 +317,7 @@ def crc32c(data):
 
 
 def clamp_superblock(image, epoch):
+    step('clamp_superblock')
     with image.open('r+b') as stream:
         stream.seek(1024)
         primary = bytearray(stream.read(1024))
@@ -302,6 +350,7 @@ def clamp_superblock(image, epoch):
 
 
 def source_geometry(raw, extent):
+    step('source_geometry')
     with raw.open('rb') as stream:
         stream.seek(extent[0] + 1024)
         block = stream.read(1024)
@@ -324,12 +373,14 @@ def source_geometry(raw, extent):
 
 
 def source_uuid(raw, extent):
+    step('source_uuid')
     with raw.open('rb') as stream:
         stream.seek(extent[0] + 1024 + 0x68)
         return str(uuid.UUID(bytes=stream.read(16)))
 
 
 def reject_old_uuids(raw, old_uuids, new_uuids):
+    step('reject_old_uuids')
     needles = set()
     for value in old_uuids:
         if value in new_uuids:
@@ -394,13 +445,13 @@ def bios_extent(raw):
 
 
 def ext4_owner(part, block):
-    icheck = bounded.run([E2FSPROGS / 'debugfs', '-R', f'icheck {block}', part],
+    icheck = program([E2FSPROGS / 'debugfs', '-R', f'icheck {block}', part],
                          seconds=QUICK_SECONDS, file_size=0)
     matches = re.findall(r'^' + str(block) + r'\s+(\d+)\s*$', icheck.text(), re.M)
     if len(matches) != 1:
         raise ValueError(f'UUID byte in unowned ext4 block {block}')
     inode = int(matches[0])
-    ncheck = bounded.run([E2FSPROGS / 'debugfs', '-R', f'ncheck {inode}', part],
+    ncheck = program([E2FSPROGS / 'debugfs', '-R', f'ncheck {inode}', part],
                          seconds=QUICK_SECONDS, file_size=0)
     names = [name.lstrip('/') for name in re.findall(r'^' + str(inode) + r'\s+(/\S+)\s*$',
                                                       ncheck.text(), re.M)]
@@ -429,6 +480,7 @@ def fat_owners(esp, work):
 
 
 def rewrite_uuid_references(raw, layout, parts, esp, old_uuids, new_uuids):
+    step('rewrite_uuid_references')
     pairs = [(a.encode('ascii'), b.encode('ascii'))
              for old, new in zip(old_uuids, new_uuids) if old != new
              for a, b in ((old, new), (old.upper(), new.upper()))]
@@ -512,6 +564,7 @@ def rewrite_uuid_references(raw, layout, parts, esp, old_uuids, new_uuids):
 
 def same_extent(part, raw, extent):
     """Hash the checked copy and the bytes that will be published."""
+    step('same_extent')
     digests = []
     for path, offset in ((part, 0), (raw, extent[0])):
         digest = hashlib.sha256()
@@ -530,18 +583,18 @@ def same_extent(part, raw, extent):
 
 
 def check_rewritten_filesystems(parts, esp, raw, layout):
+    step('check_rewritten_filesystems')
     for name, part in parts.items():
-        checked = bounded.run([E2FSPROGS / 'e2fsck', '-fn', part], seconds=WHOLE_SECONDS,
+        checked = program([E2FSPROGS / 'e2fsck', '-fn', part], seconds=WHOLE_SECONDS,
                               file_size=part.stat().st_size, check=False)
         if checked.returncode:
-            raise RuntimeError(f'{name} ext4 failed post-UUID e2fsck: {checked.stderr[:400]}')
+            raise RuntimeError(f'e2fsck: the {name} file system failed its check: {bounded.fold(checked.stderr)}')
         same_extent(part, raw, layout[name])
         print(f'way-image: {name} ext4 post-UUID e2fsck PASS')
-    checked = bounded.run(['fsck.fat', '-n', esp], seconds=WHOLE_SECONDS, file_size=esp.stat().st_size,
+    checked = program(['fsck.fat', '-n', esp], seconds=WHOLE_SECONDS, file_size=esp.stat().st_size,
                           check=False)
     if checked.returncode:
-        raise RuntimeError(f'EFI FAT failed post-UUID fsck: {checked.stdout[:400]} '
-                           f'{checked.stderr[:400]}')
+        raise RuntimeError(f'fsck.fat: the EFI partition failed its check: {bounded.fold(checked.stdout + checked.stderr)}')
     same_extent(esp, raw, layout['esp'])
     print('way-image: EFI FAT post-UUID fsck PASS')
 
@@ -589,6 +642,7 @@ def scan_expanded_uuids(qcow2, old_uuids):
 
 
 def canonicalize_fat(raw, extent, epoch, outer, kernel, key='efi-volume'):
+    step('canonicalize_fat')
     with raw.open('r+b') as stream:
         stream.seek(extent[0])
         volume = bytearray(stream.read(extent[1]))
@@ -682,21 +736,21 @@ def archive_chunks(archive, limit, deadline):
         while not expander.eof:
             data = stream.read(1024 * 1024)
             if not data:
-                raise Refused(f'archive {Path(archive).name}: it ends before its compressed stream')
+                raise Refused(f'archive {Path(archive).name}', 'it ends before its compressed stream')
             while data and not expander.eof:
                 if time.monotonic() > deadline:
-                    raise Refused(f'archive {Path(archive).name}: expansion went past its deadline')
+                    raise Refused(f'archive {Path(archive).name}', 'expansion went past its deadline')
                 try:
                     chunk = expander.decompress(data, 1024 * 1024)
                 except zlib.error as error:
-                    raise Refused(f'archive {Path(archive).name}: not a gzip stream: {error}') from error
+                    raise Refused(f'archive {Path(archive).name}', f'not a gzip stream: {error}') from error
                 data = expander.unconsumed_tail
                 total += len(chunk)
                 if total > limit:
-                    raise Refused(f'archive {Path(archive).name}: it expands beyond its bound of {limit} bytes')
+                    raise Refused(f'archive {Path(archive).name}', f'it expands beyond its bound of {limit} bytes')
                 yield chunk
         if expander.unused_data or stream.read(1):
-            raise Refused(f'archive {Path(archive).name}: bytes after its compressed stream')
+            raise Refused(f'archive {Path(archive).name}', 'bytes after its compressed stream')
 
 
 class ExpandedReader:
@@ -728,7 +782,193 @@ def expansion_limit(extent, inodes):
     return extent[1] + 4096 * inodes
 
 
+# The tar member kinds (type flags) an image root's archive holds, as the archives of the two
+# good builds of both bases hold them (RESULT.md of unit B3b, round 3): regular files, folders,
+# symbolic links, hard links, and character devices, these only under dev/ and only the nodes a
+# root's /dev holds beneath the devices mount (the present base's cloud image ships these nine).
+# Anything else (a block device, a fifo, a contiguous file, GNU's long names, a global header,
+# another device) is refused.
+MEMBER_KINDS = {b'0': 'file', b'\0': 'file', b'5': 'folder', b'2': 'symlink', b'1': 'hardlink', b'3': 'device'}
+DEVICE_NODES = {b'dev/console': (5, 1), b'dev/full': (1, 7), b'dev/mapper/control': (10, 236),
+                b'dev/null': (1, 3), b'dev/ptmx': (5, 2), b'dev/random': (1, 8), b'dev/tty': (5, 0),
+                b'dev/urandom': (1, 9), b'dev/zero': (1, 5)}
+# Linux's own bounds on a name: a component of 255 bytes, a path of 4095 bytes. A path deeper
+# than 48 components is refused: four times the deepest path of the good builds' roots (12).
+NAME_COMPONENT = 255
+NAME_BYTES = 4095
+NAME_DEPTH = 48
+EXTENDED_HEADER = 1024 * 1024
+
+
+def _tar_number(field):
+    if field[:1] and field[0] & 0x80:
+        if field[0] != 0x80:
+            return -1
+        return int.from_bytes(field[1:], 'big')
+    text = field.split(b'\0', 1)[0].strip()
+    if not text:
+        return 0
+    if not re.fullmatch(rb'[0-7]+', text):
+        raise ValueError(f'a tar header number is not octal: {text[:20]!r}')
+    return int(text, 8)
+
+
+def _pax_records(data):
+    records, at = {}, 0
+    while at < len(data):
+        space = data.find(b' ', at)
+        if space < 0 or not data[at:space].isdigit():
+            raise ValueError('an extended tar header record is malformed')
+        length = int(data[at:space])
+        record = data[at:at + length]
+        if length < 5 or len(record) != length or not record.endswith(b'\n') or b'=' not in record:
+            raise ValueError('an extended tar header record is malformed')
+        key, _, value = record[space - at + 1:-1].partition(b'=')
+        records[key.decode('ascii', 'replace')] = value
+        at += length
+    return records
+
+
+def archive_members(archive, limit, deadline):
+    """Each member of a guest's tar archive (POSIX pax, as archive.sh writes it), from its
+    headers alone: (type flag, name, link name, size, device major, device minor). The data is read past, never kept; an
+    extended header is held only up to EXTENDED_HEADER bytes; the stream is archive_chunks()'s."""
+    reader = ExpandedReader(archive_chunks(archive, limit, deadline))
+
+    def block(size=512):
+        data = reader.read(size)
+        if len(data) != size:
+            raise ValueError('the archive ends inside a member')
+        return data
+
+    pending = {}
+    while True:
+        if time.monotonic() > deadline:
+            raise Refused(f'archive {Path(archive).name}', 'its check went past its deadline')
+        header = block()
+        if header == b'\0' * 512:
+            if block() != b'\0' * 512:
+                raise ValueError('the archive has one end block, not two')
+            while chunk := reader.read(1024 * 1024):
+                if chunk.count(0) != len(chunk):
+                    raise ValueError('the archive has data after its end')
+            return
+        if _tar_number(header[148:156]) != sum(header[:148]) + 8 * 32 + sum(header[156:]):
+            raise ValueError('a tar header checksum is wrong')
+        if header[257:263] != b'ustar\0':
+            raise ValueError('a tar header is not a POSIX ustar header')
+        kind = header[156:157]
+        size = _tar_number(header[124:136])
+        if size < 0:
+            raise ValueError('a tar member size is negative')
+        if kind == b'x':
+            if size > EXTENDED_HEADER:
+                raise ValueError(f'an extended tar header of {size} bytes is beyond its bound')
+            pending = _pax_records(block((size + 511) // 512 * 512)[:size])
+            continue
+        name = pending.get('path')
+        if name is None:
+            prefix = header[345:500].split(b'\0', 1)[0]
+            name = header[:100].split(b'\0', 1)[0]
+            name = prefix + b'/' + name if prefix else name
+        link = pending.get('linkpath', header[157:257].split(b'\0', 1)[0])
+        if 'size' in pending:
+            if not pending['size'].isdigit():
+                raise ValueError('an extended tar header size is not a number')
+            size = int(pending['size'])
+        pending = {}
+        yield kind, name, link, size, _tar_number(header[329:337]), _tar_number(header[337:345])
+        skip = (size + 511) // 512 * 512 if kind in (b'0', b'\0', b'7') else 0
+        while skip:
+            data = reader.read(min(skip, 1024 * 1024))
+            if not data:
+                raise ValueError('the archive ends inside a member')
+            skip -= len(data)
+
+
+def _member_path(name):
+    """A member's name as the path it makes in the root, and the reason it is refused, if it is."""
+    if not name or b'\0' in name:
+        return None, 'an empty name, or a name with a NUL byte'
+    if any(byte < 0x20 or byte == 0x7f for byte in name):
+        return None, 'a name with a control character'
+    if name.startswith(b'/'):
+        return None, 'an absolute name'
+    parts = [part for part in name.split(b'/') if part not in (b'', b'.')]
+    if b'..' in parts:
+        return None, 'a name that climbs out of the root'
+    if len(name) > NAME_BYTES or any(len(part) > NAME_COMPONENT for part in parts):
+        return None, f'a name longer than {NAME_BYTES} bytes or with a component longer than {NAME_COMPONENT}'
+    if len(parts) > NAME_DEPTH:
+        return None, f'a name deeper than {NAME_DEPTH} components'
+    return b'/'.join(parts), None
+
+
+def _climbs_above(path, target):
+    """Whether a relative link target, read from the link's own folder, climbs above the root
+    at any point (no link of the good builds' roots does: their lowest point is the root)."""
+    level = path.count(b'/')
+    for part in target.split(b'/'):
+        if part == b'..':
+            level -= 1
+            if level < 0:
+                return True
+        elif part not in (b'', b'.'):
+            level += 1
+    return False
+
+
+def preflight_archive(archive, limit, deadline, inodes):
+    """Every member of a guest's archive, checked from its headers BEFORE any program parses it:
+    its name makes a path inside the root (not absolute, no '..', at most NAME_DEPTH components,
+    NAME_COMPONENT and NAME_BYTES bytes, no control character); its kind is one MEMBER_KINDS
+    names (a character device only as one of DEVICE_NODES); a symbolic link's target is 1 to 4095
+    bytes without a control character and, if relative, does not climb above the root from the
+    link's own folder (absolute targets and targets that climb but stay inside are what a root
+    holds: inside the installed root they resolve within it, and no tool here follows them); a
+    hard link names a regular file that
+    came before it; there are at most as many members as the file system has inodes (and as many
+    hard links again); all of it within the archive's byte bound and the deadline. Returns what
+    it saw: the counts by kind, the deepest and the longest path."""
+    step('preflight_archive')
+    seen, files = {}, set()
+    count, links, deepest, longest = 0, 0, 0, 0
+    for kind, name, link, _, major, minor in archive_members(archive, limit, deadline):
+        what = MEMBER_KINDS.get(kind)
+        printable = bounded.fold(name, 80)
+        if what is None:
+            raise ValueError(f'archive member {printable}: a kind (type {kind!r}) an image root does not hold')
+        path, reason = _member_path(name)
+        if reason:
+            raise ValueError(f'archive member {printable}: {reason}')
+        if what == 'hardlink':
+            target, reason = _member_path(link)
+            if reason or target not in files:
+                raise ValueError(f'archive member {printable}: a hard link to no regular file before it')
+            links += 1
+        else:
+            count += 1
+        if what == 'symlink' and (not link or len(link) > NAME_BYTES or
+                                  any(byte < 0x20 or byte == 0x7f for byte in link)):
+            raise ValueError(f'archive member {printable}: a symbolic link target that is empty, longer than '
+                             f'{NAME_BYTES} bytes, or with a control character')
+        if what == 'symlink' and not link.startswith(b'/') and _climbs_above(path, link):
+            raise ValueError(f'archive member {printable}: a symbolic link whose target climbs above the root')
+        if what == 'file':
+            files.add(path)
+        if what == 'device' and DEVICE_NODES.get(path) != (major, minor):
+            raise ValueError(f'archive member {printable}: a device ({major}:{minor}) that is not one of the nodes '
+                             'a root holds under dev/')
+        if count > inodes or links > inodes:
+            raise ValueError(f'the archive holds more members than its file system has inodes ({inodes})')
+        seen[what] = seen.get(what, 0) + 1
+        deepest = max(deepest, path.count(b'/') + 1 if path else 0)
+        longest = max(longest, len(path))
+    return {'kinds': seen, 'deepest': deepest, 'longest': longest, 'members': count + links}
+
+
 def restore_attributes(archive, image, created, limit, deadline):
+    step('restore_attributes')
     value_file = image.with_name(image.name + '.attribute')
     modes = []
     fractional_mtimes = {}
@@ -759,18 +999,18 @@ def restore_attributes(archive, image, created, limit, deadline):
                     raise ValueError('unsafe archive attribute')
                 new_file(value_file, value.encode('utf-8', 'surrogateescape'), created)
                 try:
-                    done = bounded.run([E2FSPROGS / 'debugfs', '-w', '-R',
+                    done = program([E2FSPROGS / 'debugfs', '-w', '-R',
                                         f'ea_set -f {value_file} /{name} {attribute}', image],
                                        seconds=QUICK_SECONDS, file_size=size, check=False)
                 finally:
                     created.remove(value_file)
                 if done.returncode or b'error' in done.stderr.lower():
-                    raise RuntimeError(f'cannot restore ext4 attribute for {name}')
+                    raise RuntimeError(f'debugfs: cannot restore an extended attribute: {bounded.fold(done.stderr)}')
     if modes:
         commands = image.with_name(image.name + '.modes')
         new_file(commands, ('\n'.join(modes) + '\n').encode(), created)
         try:
-            bounded.run([E2FSPROGS / 'debugfs', '-w', '-f', commands, image],
+            program([E2FSPROGS / 'debugfs', '-w', '-f', commands, image],
                         seconds=WHOLE_SECONDS, file_size=size)
         finally:
             created.remove(commands)
@@ -778,6 +1018,7 @@ def restore_attributes(archive, image, created, limit, deadline):
 
 
 def restore_fractional_mtimes(image, times):
+    step('restore_fractional_mtimes')
     if not times:
         return
     with tempfile.TemporaryDirectory(prefix='way-mtimes-', dir=image.parent) as temporary:
@@ -795,14 +1036,19 @@ def restore_fractional_mtimes(image, times):
         commands.write_text(''.join(
             f'set_inode_field <{inode}> mtime_extra {extra}\n'
             for inode, (_, extra) in sorted(by_inode.items())))
-        done = bounded.run([E2FSPROGS / 'debugfs', '-w', '-f', commands, image], seconds=WHOLE_SECONDS,
+        done = program([E2FSPROGS / 'debugfs', '-w', '-f', commands, image], seconds=WHOLE_SECONDS,
                            file_size=image.stat().st_size, check=False)
         if done.returncode or b'error' in done.stderr.lower():
-            raise RuntimeError('cannot restore fractional ext4 mtimes')
+            raise RuntimeError(f'debugfs: cannot restore the fractional times: {bounded.fold(done.stderr)}')
 
 
 def rebuild(raw, extent, archive, image, epoch, fs_uuid, hash_seed, created):
+    step('rebuild')
     inodes, label, reserved, blocks = source_geometry(raw, extent)
+    # Every member of the guest's archive is checked from its headers before any program parses
+    # the archive, within the same byte bound and a deadline of its own.
+    limit = expansion_limit(extent, inodes)
+    preflight_archive(archive, limit, time.monotonic() + WHOLE_SECONDS, inodes)
     sized_file(image, extent[1], created)
     size = extent[1]
     env = dict(os.environ, E2FSPROGS_FAKE_TIME=str(epoch), SOURCE_DATE_EPOCH=str(epoch),
@@ -813,27 +1059,27 @@ def rebuild(raw, extent, archive, image, epoch, fs_uuid, hash_seed, created):
                '-E', 'lazy_itable_init=0,lazy_journal_init=0,root_owner=0:0',
                '-d', '-', image]
     # The archive is expanded here, within the partition's bounds, and fed to mke2fs.
-    limit = expansion_limit(extent, inodes)
-    bounded.run(command, seconds=WHOLE_SECONDS, file_size=size, env=env,
+    program(command, seconds=WHOLE_SECONDS, file_size=size, env=env,
                 feed=archive_chunks(archive, limit, time.monotonic() + WHOLE_SECONDS))
-    bounded.run([E2FSPROGS / 'tune2fs', '-r', str(reserved), image], seconds=QUICK_SECONDS,
+    program([E2FSPROGS / 'tune2fs', '-r', str(reserved), image], seconds=QUICK_SECONDS,
                 file_size=size, env=env)
     fractional_mtimes = restore_attributes(archive, image, created, limit, time.monotonic() + WHOLE_SECONDS)
-    bounded.run([E2FSPROGS / 'debugfs', '-w', '-R', f'set_super_value hash_seed {hash_seed}', image],
+    program([E2FSPROGS / 'debugfs', '-w', '-R', f'set_super_value hash_seed {hash_seed}', image],
                 seconds=QUICK_SECONDS, file_size=size)
-    checked = bounded.run([E2FSPROGS / 'e2fsck', '-fyD', image], seconds=WHOLE_SECONDS, file_size=size,
+    checked = program([E2FSPROGS / 'e2fsck', '-fyD', image], seconds=WHOLE_SECONDS, file_size=size,
                           env=env, check=False)
     if checked.returncode not in (0, 1):
-        raise RuntimeError(f'e2fsck failed: {checked.stderr.decode(errors="replace")[:400]}')
+        raise RuntimeError(f'e2fsck: the rebuilt file system was not repaired: {bounded.fold(checked.stderr)}')
     restore_fractional_mtimes(image, fractional_mtimes)
     clamp_superblock(image, epoch)
-    verified = bounded.run([E2FSPROGS / 'e2fsck', '-fn', image], seconds=WHOLE_SECONDS, file_size=size,
+    verified = program([E2FSPROGS / 'e2fsck', '-fn', image], seconds=WHOLE_SECONDS, file_size=size,
                            env=env, check=False)
     if verified.returncode != 0:
-        raise RuntimeError(f'rebuilt ext4 is not clean: {verified.stderr.decode(errors="replace")[:400]}')
+        raise RuntimeError(f'e2fsck: the rebuilt file system is not clean: {bounded.fold(verified.stderr)}')
 
 
 def copy_sparse(source, target, start, length, destination=None):
+    step('copy_sparse')
     if destination is None:
         destination = start
     with source.open('rb') as src, target.open('r+b') as dst:
@@ -874,6 +1120,7 @@ def normalize(raw, root_archive, boot_archive, output, epoch, outer, kernel, exc
             try:
                 sized_file(source_part, layout[name][1], created)
                 copy_sparse(raw, source_part, layout[name][0], layout[name][1], 0)
+                step('compare_ext4')
                 compare_ext4(source_part, parts[name], name, output.parent, patterns, epoch)
             finally:
                 created.remove(source_part)
@@ -885,7 +1132,6 @@ def normalize(raw, root_archive, boot_archive, output, epoch, outer, kernel, exc
             copy_sparse(raw, output, cursor, start - cursor)
             cursor = end
         copy_sparse(raw, output, cursor, raw.stat().st_size - cursor)
-        raw.unlink()
         for name, part in parts.items():
             copy_sparse(part, output, 0, layout[name][1], layout[name][0])
         new_uuids = tuple(identity(outer, kernel, name + '-uuid') for name in filesystems)
@@ -911,6 +1157,8 @@ def target_filesystems(raw, layout, outer, kernel):
     must carry this project's identifiers already: its table is the layout's, byte for byte, and
     its file systems were made with their final UUIDs and labels, so nothing is renamed or
     rewritten after the guest. Returns the layout's partitions by type."""
+    step('target_filesystems')
+    step('verify_table')
     verify_table(raw, layout, outer, kernel)
     places = layout_extents(layout)
     by_type = {part['type']: part for part in layout['partitions']}
@@ -943,6 +1191,7 @@ def normalize_target(raw, layout_file, root_archive, boot_archive, output, epoch
     if (output != output.parent.resolve(strict=True) / output.name or
             not output.is_relative_to(ROOT / 'local') or output.exists()):
         raise ValueError('output must be a new path under local/')
+    step('load_layout')
     layout = load_layout(layout_file)
     by_type = target_filesystems(raw, layout, outer, kernel)
     places = layout_extents(layout)
@@ -958,6 +1207,7 @@ def normalize_target(raw, layout_file, root_archive, boot_archive, output, epoch
             try:
                 sized_file(source_part, places[name][1], created)
                 copy_sparse(raw, source_part, places[name][0], places[name][1], 0)
+                step('compare_ext4')
                 compare_ext4(source_part, parts[name], name, output.parent, patterns, epoch)
             finally:
                 created.remove(source_part)
@@ -968,9 +1218,9 @@ def normalize_target(raw, layout_file, root_archive, boot_archive, output, epoch
             target.write(source.read(440))
         for name in ('bios', 'esp'):
             copy_sparse(raw, output, *places[name])
-        raw.unlink()
         for name, part in parts.items():
             copy_sparse(part, output, 0, places[name][1], places[name][0])
+        step('write_table')
         write_table(output, layout, outer, kernel)
         canonicalize_fat(output, places['esp'], epoch, outer, kernel, by_type['esp']['uuid'])
         sized_file(esp, places['esp'][1], created)
@@ -989,11 +1239,16 @@ def normalize_target(raw, layout_file, root_archive, boot_archive, output, epoch
 def scan_target(raw, layout_file, outer, kernel, old_uuids):
     """The raw-sector scan of a target disk: its table and identifiers are the layout's, and none
     of the builder's identifiers (its file systems' UUIDs, its root partition's id) is in it."""
+    step('load_layout')
     layout = load_layout(layout_file)
     by_type = target_filesystems(raw, layout, outer, kernel)
     reject_old_uuids(raw, old_uuids, tuple(identity(outer, kernel, by_type[name]['uuid'])
                                            for name in ('root', 'boot')))
     print(f'way-image: target scan PASS old_identifiers={len(old_uuids)}')
+
+
+class Usage(Exception):
+    """A command line this tool does not take."""
 
 
 def core_limit():
@@ -1002,12 +1257,12 @@ def core_limit():
     try:
         resource.setrlimit(resource.RLIMIT_CORE, bounded.CORE_LIMIT)
     except (ValueError, OSError) as error:
-        raise SystemExit(f'reproducible.py: refused: the core limit of 1 byte cannot be set: {error}')
+        raise RuntimeError(f'the core limit of 1 byte cannot be set: {error}') from error
     if resource.getrlimit(resource.RLIMIT_CORE) != bounded.CORE_LIMIT:
-        raise SystemExit('reproducible.py: refused: the core limit of 1 byte did not hold')
+        raise RuntimeError('the core limit of 1 byte did not hold')
 
 
-if __name__ == '__main__':
+def main(argv):
     core_limit()
     # WL_BOUNDED_USAGE=<file under local/>: one line per command, the time, peak memory and output
     # of each program it ran (how the bounds above are measured; nothing else reads it).
@@ -1015,48 +1270,74 @@ if __name__ == '__main__':
     if usage_file:
         usage_file = Path(usage_file).absolute()
         if not usage_file.parent.resolve(strict=True).is_relative_to(ROOT / 'local'):
-            raise SystemExit('reproducible.py: WL_BOUNDED_USAGE must name a file under local/')
+            raise RuntimeError('WL_BOUNDED_USAGE must name a file under local/')
         bounded.track()
-    if len(sys.argv) > 1 and sys.argv[1] in ('normalize', 'normalize-target'):
-        # Let normalize's finally remove partial ext4 and raw images on TERM.
+    if len(argv) > 1 and argv[1] in ('normalize', 'normalize-target'):
+        # Let normalize's finally remove what it made on TERM.
         signal.signal(signal.SIGTERM, lambda _sig, _frame: sys.exit(143))
-    if len(sys.argv) == 4 and sys.argv[1] == 'identities':
+    if len(argv) == 4 and argv[1] == 'identities':
         for key in ('root_uuid', 'boot_uuid'):
-            print(f'{key}={identity(sys.argv[2], sys.argv[3], key.replace("_", "-"))}')
-    elif len(sys.argv) == 10 and sys.argv[1] == 'normalize':
-        normalize(*sys.argv[2:6], int(sys.argv[6]), sys.argv[7], sys.argv[8], sys.argv[9])
-    elif len(sys.argv) == 11 and sys.argv[1] == 'normalize-target':
-        normalize_target(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6], int(sys.argv[7]),
-                         sys.argv[8], sys.argv[9], sys.argv[10])
-    elif len(sys.argv) >= 7 and sys.argv[1] == 'scan-target':
-        scan_target(private(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], tuple(sys.argv[6:]))
-    elif len(sys.argv) == 6 and sys.argv[1] == 'fat':
-        raw = private(sys.argv[2])
-        canonicalize_fat(raw, partitions(raw)['esp'], int(sys.argv[3]),
-                         sys.argv[4], sys.argv[5])
-    elif len(sys.argv) == 5 and sys.argv[1] == 'name-partitions':
-        own_partition_table(private(sys.argv[2]), sys.argv[3], sys.argv[4])
-    elif len(sys.argv) == 3 and sys.argv[1] == 'uuids':
-        raw = private(sys.argv[2])
+            print(f'{key}={identity(argv[2], argv[3], key.replace("_", "-"))}')
+    elif len(argv) == 10 and argv[1] == 'normalize':
+        normalize(*argv[2:6], int(argv[6]), argv[7], argv[8], argv[9])
+    elif len(argv) == 11 and argv[1] == 'normalize-target':
+        normalize_target(argv[2], argv[3], argv[4], argv[5], argv[6], int(argv[7]),
+                         argv[8], argv[9], argv[10])
+    elif len(argv) >= 7 and argv[1] == 'scan-target':
+        scan_target(private(argv[2]), argv[3], argv[4], argv[5], tuple(argv[6:]))
+    elif len(argv) == 6 and argv[1] == 'fat':
+        raw = private(argv[2])
+        canonicalize_fat(raw, partitions(raw)['esp'], int(argv[3]),
+                         argv[4], argv[5])
+    elif len(argv) == 5 and argv[1] == 'name-partitions':
+        own_partition_table(private(argv[2]), argv[3], argv[4])
+    elif len(argv) == 3 and argv[1] == 'uuids':
+        raw = private(argv[2])
         layout = partitions(raw)
         print(source_uuid(raw, layout['root']), source_uuid(raw, layout['boot']))
-    elif len(sys.argv) == 4 and sys.argv[1] == 'uuids' and sys.argv[3] == '--no-boot':
+    elif len(argv) == 4 and argv[1] == 'uuids' and argv[3] == '--no-boot':
         # The Debian base's layout: the root file system's UUID, and '-' for the boot partition
         # it does not have (and must not: partitions refuses one).
-        raw = private(sys.argv[2])
+        raw = private(argv[2])
         layout = partitions(raw, boot=False)
         print(source_uuid(raw, layout['root']), '-')
-    elif len(sys.argv) == 4 and sys.argv[1] == 'convert-raw':
-        convert_raw(sys.argv[2], sys.argv[3])
-    elif len(sys.argv) == 7 and sys.argv[1] == 'scan':
-        reject_old_uuids(private(sys.argv[2]), (sys.argv[3], sys.argv[4]),
-                         (identity(sys.argv[5], sys.argv[6], 'root-uuid'),
-                          identity(sys.argv[5], sys.argv[6], 'boot-uuid')))
-    elif len(sys.argv) == 5 and sys.argv[1] == 'scan-expanded':
+    elif len(argv) == 4 and argv[1] == 'convert-raw':
+        convert_raw(argv[2], argv[3])
+    elif len(argv) == 7 and argv[1] == 'scan':
+        reject_old_uuids(private(argv[2]), (argv[3], argv[4]),
+                         (identity(argv[5], argv[6], 'root-uuid'),
+                          identity(argv[5], argv[6], 'boot-uuid')))
+    elif len(argv) == 5 and argv[1] == 'scan-expanded':
         # '-' for the boot file system's: the Debian base's layout has none.
-        scan_expanded_uuids(sys.argv[2], tuple(value for value in sys.argv[3:5] if value != '-'))
+        scan_expanded_uuids(argv[2], tuple(value for value in argv[3:5] if value != '-'))
     else:
-        raise SystemExit('usage: reproducible.py identities OUTER KERNEL | convert-raw QCOW2 RAW | normalize RAW ROOT_TAR BOOT_TAR|- OUTPUT EPOCH OUTER KERNEL STAGED_EXCLUDES | normalize-target RAW LAYOUT ROOT_TAR BOOT_TAR OUTPUT EPOCH OUTER KERNEL STAGED_EXCLUDES | fat RAW EPOCH OUTER KERNEL | uuids RAW [--no-boot] | scan RAW OLD_ROOT OLD_BOOT OUTER KERNEL | scan-target RAW LAYOUT OUTER KERNEL OLD_ID... | scan-expanded QCOW2 OLD_ROOT OLD_BOOT|-')
+        raise Usage('usage: reproducible.py identities OUTER KERNEL | convert-raw QCOW2 RAW | normalize RAW ROOT_TAR BOOT_TAR|- OUTPUT EPOCH OUTER KERNEL STAGED_EXCLUDES | normalize-target RAW LAYOUT ROOT_TAR BOOT_TAR OUTPUT EPOCH OUTER KERNEL STAGED_EXCLUDES | fat RAW EPOCH OUTER KERNEL | uuids RAW [--no-boot] | scan RAW OLD_ROOT OLD_BOOT OUTER KERNEL | scan-target RAW LAYOUT OUTER KERNEL OLD_ID... | scan-expanded QCOW2 OLD_ROOT OLD_BOOT|-')
     if usage_file:
         with usage_file.open('a') as record:
-            record.write(json.dumps({'command': sys.argv[1], 'programs': bounded.usage()}, sort_keys=True) + '\n')
+            record.write(json.dumps({'command': argv[1], 'programs': bounded.usage()}, sort_keys=True) + '\n')
+    return 0
+
+
+def cli(argv=None):
+    """The one top-level handler of this tool: whatever fails inside it (a program the helper
+    refused, a check of its own, an exception nobody foresaw) ends in exactly one line on the
+    error stream, 'reproducible.py: refused: [<program>: ]<reason>', folded, cleaned of control
+    bytes and bounded in length, and status 1 (2 for a command line it does not take)."""
+    argv = sys.argv if argv is None else argv
+    try:
+        return main(argv)
+    except Usage as error:
+        print(f'reproducible.py: {bounded.fold(error, 1200)}', file=sys.stderr)
+        return 2
+    except Refused as error:
+        print(f'reproducible.py: refused: {bounded.fold(error, 400)}', file=sys.stderr)
+    except (OSError, RuntimeError, ValueError) as error:
+        print(f'reproducible.py: refused: {bounded.fold(error, 400)}', file=sys.stderr)
+    except Exception as error:  # pylint: disable=broad-except
+        print(f'reproducible.py: refused: unexpected {type(error).__name__}: {bounded.fold(error, 300)}',
+              file=sys.stderr)
+    return 1
+
+
+if __name__ == '__main__':
+    sys.exit(cli())

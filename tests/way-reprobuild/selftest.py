@@ -946,8 +946,9 @@ def compressed_test(check, work):
     broken.write_bytes(b'\x28\xb5\x2f\xfd\x00')
     try:
         check.scan_expanded(broken, 'broken module', patterns, work, [])
-    except subprocess.CalledProcessError:
-        pass
+    except RuntimeError as error:
+        # The decompressor's failure, as the one helper refuses it: one line naming it.
+        assert str(error).startswith('zstd: exited with status') and '\n' not in str(error), str(error)
     else:
         raise AssertionError('truncated compressed module was accepted')
     assert not list(work.glob('decompress-*')), 'failed scan left temporary files'
@@ -1988,6 +1989,15 @@ LAYOUT_REFUSALS = (
 )
 
 
+def digest_file(path):
+    import hashlib  # pylint: disable=import-outside-toplevel
+    value = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        while block := stream.read(4 * 1024 * 1024):
+            value.update(block)
+    return value.hexdigest()
+
+
 def raw_disk(path, size):
     """A sparse disk file of the size (the writer writes only the table's sectors)."""
     with path.open('wb') as stream:
@@ -2194,9 +2204,10 @@ def target_normalize_test(disklayout, reproducible, work):
         stream.seek(places['bios'][0] - 4096)
         stream.write(b'gap' * 100)
     output = work / 'target-out.raw'
+    given = digest_file(raw)
     reproducible.normalize_target(raw, layout_file, archives['root'], archives['boot'], output, EPOCH,
                                   OUTER, KERNEL, excludes)
-    assert not raw.exists(), 'normalize-target kept the target disk'
+    assert raw.is_file() and digest_file(raw) == given, 'normalize-target changed or removed its input disk'
     disklayout.verify(output, layout, OUTER, KERNEL)
     reproducible.target_filesystems(output, layout, OUTER, KERNEL)
     with output.open('rb') as stream:
@@ -2379,7 +2390,7 @@ def bounds_test(reproducible, work):
                            'import sys; sys.path.insert(0, sys.argv[1]); import bounded\n'
                            'try:\n    bounded.run(["true"], seconds=5, file_size=0)\n'
                            'except bounded.Refused as error:\n    print("refused:", error)',
-                           str(ROOT / 'image')], capture_output=True, text=True, preexec_fn=no_core)
+                           str(ROOT / 'tools')], capture_output=True, text=True, preexec_fn=no_core)
     assert done.stdout.startswith('refused: true: not started within its bounds (core limit of 1 byte'), done.stdout + done.stderr
     # A core limit that reads back as anything but exactly 1 (a shell's `ulimit -c 1` gives 512 or
     # 1024 bytes, at which the crash collector still runs): the program is not run either.
@@ -2453,6 +2464,365 @@ def bounds_test(reproducible, work):
           'output, archive expansion, guest counts)')
 
 
+def transaction_test(disklayout, reproducible, work):
+    """Rule 1: a call is a transaction. For each of the two normalisers, the table of its
+    fallible steps is taken from the code (one successful call, every step named by
+    reproducible.step()), and then a refusal is forced at EVERY step in turn: after each, the
+    inputs (the disk, both archives, the layout, the exclusions) are byte-identical to before, no
+    file of the call is left, and nothing that was there before is gone. Then two calls at once
+    on the same input: both succeed, their outputs are byte-identical, the input is unchanged."""
+    layout_file = work / 'tx-layout'
+    layout_file.write_text(SMALL_LAYOUT)
+    layout = disklayout.load(layout_file)
+    excludes = work / 'tx-excludes'
+    excludes.write_text('./var/log/*\n')
+    first_raw, first_archives = target_disk(disklayout, reproducible, work, layout)
+    master = {'raw': work / 'tx-master.raw', 'root': work / 'tx-master-root.tar.gz', 'boot': work / 'tx-master-boot.tar.gz'}
+    for key, source in (('raw', first_raw), ('root', first_archives['root']), ('boot', first_archives['boot'])):
+        shutil.copyfile(source, master[key])
+        source.unlink()
+
+    def given():
+        inputs = {'raw': work / 'tx.raw', 'root': work / 'tx-root.tar.gz', 'boot': work / 'tx-boot.tar.gz'}
+        for key, path in inputs.items():
+            path.unlink(missing_ok=True)
+            shutil.copyfile(master[key], path)
+        return inputs
+
+    def call_target(inputs, output):
+        reproducible.normalize_target(inputs['raw'], layout_file, inputs['root'], inputs['boot'], output, EPOCH,
+                                      OUTER, KERNEL, excludes)
+
+    def call_older(inputs, output):
+        reproducible.normalize(inputs['raw'], inputs['root'], inputs['boot'], output, EPOCH, OUTER, KERNEL, excludes)
+
+    output = work / 'tx-out.raw'
+    counts = {}
+    try:
+        for name, call in (('normalize-target', call_target), ('normalize', call_older)):
+            inputs = given()
+            reproducible.STEPS, reproducible.FAIL_AT = [], None
+            call(inputs, output)
+            steps = list(reproducible.STEPS)
+            output.unlink()
+            assert len(steps) >= 20, f'{name}: only {len(steps)} steps named'
+            for number, expected in enumerate(steps, 1):
+                inputs = given()
+                digests = {key: digest_file(path) for key, path in (*inputs.items(), ('layout', layout_file),
+                                                                   ('excludes', excludes))}
+                before = sorted(path.name for path in work.iterdir())
+                reproducible.STEPS, reproducible.FAIL_AT = [], number
+                try:
+                    call(inputs, output)
+                except Exception:  # pylint: disable=broad-except
+                    pass
+                else:
+                    raise AssertionError(f'{name}: step {number} ({expected}) refused and the call passed')
+                assert reproducible.STEPS[-1] == expected and len(reproducible.STEPS) == number, \
+                    f'{name}: step {number} is {reproducible.STEPS[-1:]} now, {expected} in the table'
+                after = {key: digest_file(path) if path.is_file() else None for key, path in
+                         (*inputs.items(), ('layout', layout_file), ('excludes', excludes))}
+                assert after == digests, f'{name}: a refusal at step {number} ({expected}) changed or removed an input'
+                left = sorted(path.name for path in work.iterdir())
+                assert left == before, f'{name}: a refusal at step {number} ({expected}) left or removed files: ' \
+                    f'{sorted(set(left) ^ set(before))}'
+            counts[name] = len(steps)
+    finally:
+        reproducible.STEPS, reproducible.FAIL_AT = None, None
+    # Two calls at once on the same input, in two processes.
+    inputs = given()
+    digest = digest_file(inputs['raw'])
+    program = ('import sys; sys.path.insert(0, sys.argv[1]); import reproducible as r\n'
+               'r.normalize_target(*sys.argv[2:7], int(sys.argv[7]), sys.argv[8], sys.argv[9], sys.argv[10])')
+    outputs = [work / 'tx-one.raw', work / 'tx-two.raw']
+    calls = [subprocess.Popen([sys.executable, '-B', '-c', program, str(ROOT / 'image'), str(inputs['raw']),
+                               str(layout_file), str(inputs['root']), str(inputs['boot']), str(out), str(EPOCH),
+                               OUTER, KERNEL, str(excludes)], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+             for out in outputs]
+    for one in calls:
+        _, err = one.communicate(timeout=600)
+        assert one.returncode == 0, f'one of two calls at once failed: {err[-400:]!r}'
+    assert digest_file(outputs[0]) == digest_file(outputs[1]), 'two calls at once made different disks'
+    assert digest_file(inputs['raw']) == digest, 'two calls at once changed their input'
+    stray = sorted(path.name for path in work.iterdir() if path.name.startswith(('tx-one.raw.', 'tx-two.raw.')))
+    assert not stray, f'two calls at once left {stray}'
+    for path in (*outputs, *inputs.values(), *master.values(), layout_file, excludes):
+        path.unlink()
+    print(f'way-reprobuild: transaction self-test PASS (a refusal forced at each of {counts["normalize-target"]} '
+          f'steps of normalize-target and {counts["normalize"]} of normalize: inputs unchanged, nothing left, '
+          'nothing removed; two calls at once on one input)')
+    return counts
+
+
+# The programs a covered file may start outside tools/bounded.py, each with its reason: none.
+PROCESS_EXCEPTIONS = {}
+PROCESS_MODULES = ('subprocess', 'pty', 'multiprocessing', 'asyncio', 'concurrent.futures')
+PROCESS_CALLS = re.compile(r'^(system|popen|fork|forkpty|exec\w*|spawn\w*|posix_spawn\w*|startfile)$')
+
+
+def covered_files(start):
+    """The files that the image tools run on a guest's bytes: start, and every module it imports
+    from this tree, found where its own sys.path.insert() calls point (and beside it), again for
+    those, to the end. Derived from the source, not listed."""
+    import ast  # pylint: disable=import-outside-toplevel
+    found, todo = [], [Path(start)]
+    while todo:
+        path = todo.pop()
+        if path in found:
+            continue
+        found.append(path)
+        tree = ast.parse(path.read_text())
+        places = [path.parent]
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'insert' \
+                    and isinstance(node.func.value, ast.Attribute) and node.func.value.attr == 'path':
+                for constant in ast.walk(node):
+                    if isinstance(constant, ast.Constant) and isinstance(constant.value, str) and \
+                            (ROOT / constant.value).is_dir():
+                        places.append(ROOT / constant.value)
+        for node in ast.walk(tree):
+            names = ([alias.name for alias in node.names] if isinstance(node, ast.Import) else
+                     [node.module] if isinstance(node, ast.ImportFrom) and node.module and not node.level else [])
+            for name in names:
+                for place in places:
+                    candidate = place / (name.split('.')[0] + '.py')
+                    if candidate.is_file() and candidate.resolve().is_relative_to(ROOT):
+                        todo.append(candidate.resolve())
+                        break
+    return found
+
+
+def process_starts(path):
+    """Every way the file could start a program: an import of a process module, a call of an os
+    function that starts one, or the name of a process module in a string (a dynamic import)."""
+    import ast  # pylint: disable=import-outside-toplevel
+    starts = []
+    for node in ast.walk(ast.parse(path.read_text())):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = [alias.name for alias in node.names] + ([node.module] if isinstance(node, ast.ImportFrom) and
+                                                            node.module else [])
+            for name in names:
+                if name.split('.')[0] in PROCESS_MODULES or name in PROCESS_MODULES:
+                    starts.append((node.lineno, f'import {name}'))
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == 'os' \
+                and PROCESS_CALLS.match(node.attr):
+            starts.append((node.lineno, f'os.{node.attr}'))
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in PROCESS_MODULES:
+            starts.append((node.lineno, f'the string {node.value!r}'))
+    return starts
+
+
+def process_rule_test(work):
+    """Rule 2: the only place a program is started on a guest's bytes is tools/bounded.py, in the
+    image tools and in every module they run. The files are derived from the imports of
+    image/reproducible.py; a file of them that could start a program in any other way fails,
+    unless PROCESS_EXCEPTIONS names it with a reason."""
+    files = covered_files(ROOT / 'image/reproducible.py')
+    names = sorted(str(path.relative_to(ROOT)) for path in files)
+    for needed in ('image/reproducible.py', 'image/compare_ext4.py', 'image/disklayout.py', 'tools/bounded.py',
+                   'tests/way-reprobuild/check.py'):
+        assert needed in names, f'{needed} is not among the files the image tools run: {names}'
+    found = []
+    for path in files:
+        relative = str(path.relative_to(ROOT))
+        if relative == 'tools/bounded.py':
+            continue
+        for line, what in process_starts(path):
+            if (relative, what) not in PROCESS_EXCEPTIONS:
+                found.append(f'{relative}:{line}: {what}')
+    assert not found, 'a program started outside tools/bounded.py: ' + '; '.join(found)
+    # The rule's own check finds each form it looks for.
+    probe = work / 'process-probe.py'
+    probe.write_text('import os\nimport subprocess as s\nfrom asyncio import subprocess\nos.system("x")\n'
+                     'os.execv("x", [])\nos.posix_spawnp\n__import__("subprocess")\n')
+    kinds = sorted(what for _, what in process_starts(probe))
+    probe.unlink()
+    assert kinds == sorted(['import subprocess', 'import subprocess', 'import asyncio', 'os.system', 'os.execv',
+                            'os.posix_spawnp', "the string 'subprocess'"]), kinds
+    print(f'way-reprobuild: process rule self-test PASS ({len(files)} files derived from image/reproducible.py, '
+          f'{len(PROCESS_EXCEPTIONS)} exceptions; the check finds {len(kinds)} forms in a probe)')
+    return len(files)
+
+
+def one_line(text, prefix):
+    lines = text.splitlines()
+    assert len(lines) == 1 and text.endswith('\n') and text.count('\n') == 1, f'not one line: {text[:300]!r}'
+    line = lines[0]
+    assert line.startswith(prefix), f'{prefix!r} does not begin {line[:200]!r}'
+    assert all(char.isprintable() for char in line) and len(line) <= 1600, f'not a clean bounded line: {line[:200]!r}'
+    return line
+
+
+def one_line_test(reproducible, work):
+    """Rule 3: a refusal is one line naming the program, whatever the program printed and whatever
+    failed. A stand-in prints many lines, control bytes and a megabyte on its error stream and
+    fails, for each kind of call: a program run to its end and judged by the helper (mke2fs), one
+    judged by the module itself (e2fsck), one whose output is read as a stream (the scanner's
+    decompressor); and an exception nobody foresaw, in each tool's top-level handler."""
+    import bounded  # pylint: disable=import-outside-toplevel
+    noisy = work / 'noisy'
+    noisy.mkdir()
+    junk = ('printf "line one\\nline two\\r\\033[31m\\007\\001x\\n"; '
+            'head -c 1048576 /dev/zero | tr "\\000" "z"; echo; echo last line')
+    for name in ('mke2fs', 'debugfs', 'e2fsck', 'tune2fs'):
+        real = reproducible.E2FSPROGS / name
+        (noisy / name).write_text(f'#!/bin/sh\n[ "$1" = -V ] && exec {real} "$@"\n'
+                                  f'if [ "$WL_NOISY" = {name} ]; then {{ {junk}; }} >&2; exit 3; fi\nexec {real} "$@"\n')
+        (noisy / name).chmod(0o755)
+    count = 0
+    # In the helper itself: run (judged by it) and start (a stream).
+    for kind in ('run', 'stream'):
+        try:
+            if kind == 'run':
+                bounded.run(['sh', '-c', f'{{ {junk}; }} >&2; exit 3'], seconds=30, file_size=0)
+            else:
+                with bounded.start(['sh', '-c', f'{{ {junk}; }} >&2; echo out; exit 3'], seconds=30, file_size=0,
+                                   stdout=bounded.PIPE) as process:
+                    process.stdout.read()
+                    process.finish()
+        except bounded.Refused as error:
+            one_line(str(error) + '\n', 'sh: exited with status 3')
+            count += 1
+        else:
+            raise AssertionError(f'the noisy {kind} was not refused')
+    layout_file = work / 'line-layout'
+    layout_file.write_text(SMALL_LAYOUT)
+    excludes = work / 'line-excludes'
+    excludes.write_text('./var/log/*\n')
+    import disklayout  # pylint: disable=import-outside-toplevel
+    raw, archives = target_disk(disklayout, reproducible, work, disklayout.load(layout_file))
+    tool = ('import sys; sys.path.insert(0, sys.argv[1]); import reproducible as r\n'
+            'from pathlib import Path\n'
+            'r.E2FSPROGS = Path(sys.argv[2])\n'
+            'if sys.argv[3] == "unforeseen":\n'
+            '    r.normalize_target = lambda *a: {}["a key\\nwith\\x01a line end"]\n'
+            'sys.exit(r.cli(["reproducible.py", "normalize-target"] + sys.argv[4:]))')
+    for case, fails in (('mke2fs', 'mke2fs: exited with status 3: line one line two'),
+                        ('e2fsck', 'e2fsck: the rebuilt file system was not repaired: line one'),
+                        ('debugfs', 'debugfs'),
+                        ('unforeseen', 'unexpected KeyError')):
+        output = work / f'line-{case}.raw'
+        done = subprocess.run([sys.executable, '-B', '-c', tool, str(ROOT / 'image'), str(noisy), case, str(raw),
+                               str(layout_file), str(archives['root']), str(archives['boot']), str(output),
+                               str(EPOCH), OUTER, KERNEL, str(excludes)], capture_output=True, text=True,
+                              env=dict(os.environ, WL_NOISY=case), timeout=600)
+        line = one_line(done.stderr, 'reproducible.py: refused: ')
+        assert done.returncode == 1 and fails in line, f'{case}: {done.returncode} {line[:300]}'
+        assert not output.exists()
+        count += 1
+    # The scanner's and the layout tool's top-level handlers, with an exception nobody foresaw.
+    for code, prefix in (('import sys; sys.path.insert(0, sys.argv[1]); import check\n'
+                          'check.main = lambda: [][1]\nsys.exit(check.cli())', 'way-reprobuild: ERROR unexpected IndexError'),
+                         ('import sys; sys.path.insert(0, sys.argv[2]); import disklayout\n'
+                          'disklayout.load = lambda path: {}["x\\ny"]\nsys.exit(disklayout.main(["check", "x"]))',
+                          'disklayout: refused: unexpected KeyError')):
+        done = subprocess.run([sys.executable, '-B', '-c', code, str(ROOT / 'tests/way-reprobuild'), str(ROOT / 'image')],
+                              capture_output=True, text=True, timeout=60)
+        one_line(done.stderr, prefix)
+        assert done.returncode != 0
+        count += 1
+    for path in (raw, *archives.values(), layout_file, excludes):
+        path.unlink()
+    shutil.rmtree(noisy)
+    print(f'way-reprobuild: one-line refusal self-test PASS ({count} refusals, each one clean line naming its program)')
+    return count
+
+
+def tar_member(name, kind=b'0', link=b'', data=b'', major=0, minor=0, pax=None):
+    """One POSIX tar member: an extended header when given, then the ustar header and the data."""
+    def header(member_name, member_kind, size, member_link=b''):
+        block = bytearray(512)
+        block[0:len(member_name[:100])] = member_name[:100]
+        block[100:108] = b'0000644\0'
+        block[108:116] = block[116:124] = b'0000000\0'
+        block[124:136] = b'%011o\0' % size
+        block[136:148] = b'%011o\0' % EPOCH
+        block[156:157] = member_kind
+        block[157:157 + len(member_link[:100])] = member_link[:100]
+        block[257:265] = b'ustar\x0000'
+        block[329:337] = b'%07o\0' % major
+        block[337:345] = b'%07o\0' % minor
+        block[148:156] = b' ' * 8
+        block[148:156] = b'%06o\0 ' % sum(block)
+        return bytes(block)
+    out = b''
+    if pax is not None:
+        records = b''.join(fix_pax_record(key, value) for key, value in pax)
+        out += header(b'./PaxHeaders/x', b'x', len(records)) + records + b'\0' * (-len(records) % 512)
+    return out + header(name, kind, len(data), link) + data + b'\0' * (-len(data) % 512)
+
+
+def fix_pax_record(key, value):
+    body = b' ' + key + b'=' + value + b'\n'
+    length = len(body) + 1
+    while len(str(length)) + len(body) != length:
+        length = len(str(length)) + len(body)
+    return str(length).encode() + body
+
+
+def archive_preflight_test(reproducible, work):
+    """Rule 4: the guest's archive is checked member by member, from its headers, before any
+    program parses it. The reviewer's four archives (a climbing name, a link climbing above the
+    root, a character device that is no root node, a path of 100 components), more members than
+    inodes, and every other refusal are each refused with one line; what a real root holds
+    passes (an absolute link, a link that climbs and stays inside, a hard link to a file before
+    it, /dev/null, a folder named twice)."""
+    archive = work / 'preflight.tar.gz'
+    later = time.monotonic() + 60
+    good = (tar_member(b'./', b'5') + tar_member(b'./etc/', b'5') + tar_member(b'./etc/hostname', data=b'x\n') +
+            tar_member(b'./etc/alias', b'2', b'/usr/share/x') + tar_member(b'./usr/lib/link', b'2', b'../../etc/hostname') +
+            tar_member(b'./etc/hard', b'1', b'./etc/hostname') + tar_member(b'./dev/null', b'3', major=1, minor=3) +
+            tar_member(b'./etc/', b'5') +
+            tar_member(b'./opt/' + b'x' * 120 + b'/name', pax=[(b'path', b'./opt/' + b'x' * 120 + b'/name')]))
+    end = b'\0' * 1024
+    archive.write_bytes(gzip.compress(good + end))
+    seen = reproducible.preflight_archive(archive, 10 ** 7, later, 100)
+    assert seen['kinds'] == {'folder': 3, 'file': 2, 'symlink': 2, 'hardlink': 1, 'device': 1}, seen
+    cases = (('a name that climbs out of the root', tar_member(b'../escape', data=b'x')),
+             ('a symbolic link whose target climbs above the root', tar_member(b'./link', b'2', b'../../outside')),
+             ('a device (1:1) that is not one of the nodes', tar_member(b'./dev/mem', b'3', major=1, minor=1)),
+             ('a device (8:0) that is not one of the nodes', tar_member(b'./dev/null', b'3', major=8, minor=0)),
+             (f'a name deeper than {reproducible.NAME_DEPTH} components',
+              tar_member(b'./' + b'/'.join([b'd'] * 100), b'5', pax=[(b'path', b'./' + b'/'.join([b'd'] * 100))])),
+             ('an absolute name', tar_member(b'/etc/passwd', data=b'x')),
+             ('a name with a control character', tar_member(b'./etc/a\nb', data=b'x')),
+             ("a kind (type b'4') an image root does not hold", tar_member(b'./dev/sda', b'4', major=8, minor=0)),
+             ("a kind (type b'6') an image root does not hold", tar_member(b'./run/fifo', b'6')),
+             ("a kind (type b'L') an image root does not hold", tar_member(b'./long', b'L', data=b'x')),
+             ("a kind (type b'g') an image root does not hold", tar_member(b'./global', b'g', data=b'0 \n')),
+             ('a hard link to no regular file before it', tar_member(b'./etc/hard', b'1', b'./etc/later')),
+             ('a symbolic link target that is empty', tar_member(b'./etc/empty', b'2', b'')),
+             (f'with a component longer than {reproducible.NAME_COMPONENT}',
+              tar_member(b'./' + b'n' * 300, pax=[(b'path', b'./' + b'n' * 300)])),
+             ('an extended tar header of', tar_member(b'./big', pax=[(b'comment', b'c' * (reproducible.EXTENDED_HEADER + 10))])),
+             ('a tar header checksum is wrong', tar_member(b'./etc/x', data=b'x')[:148] + b'0000001\0' +
+              tar_member(b'./etc/x', data=b'x')[156:]),
+             ('the archive has data after its end', None),
+             ('more members than its file system has inodes', None),
+             ('its check went past its deadline', None))
+    count = 0
+    for words, member in cases:
+        inodes, deadline, body = 100, later, good + (member or b'') + end
+        if words == 'the archive has data after its end':
+            body = good + end + b'more'
+        elif words == 'more members than its file system has inodes':
+            body = good + b''.join(tar_member(b'./many/%d' % number, data=b'') for number in range(120)) + end
+        elif words == 'its check went past its deadline':
+            deadline = time.monotonic() - 1
+        archive.write_bytes(gzip.compress(body))
+        try:
+            reproducible.preflight_archive(archive, 10 ** 8, deadline, inodes)
+        except (ValueError, RuntimeError) as error:
+            assert words in str(error), f'{words!r} not in {error}'
+            assert '\n' not in str(error) and len(str(error)) <= 400, f'not one line: {error!r}'
+            count += 1
+        else:
+            raise AssertionError(f'an archive with {words} passed its check')
+    archive.unlink()
+    print(f'way-reprobuild: archive preflight self-test PASS ({count} refusals; a real root\'s kinds pass)')
+    return count
+
+
 def main():
     if not SCRATCH.is_relative_to((ROOT / 'local/tmp').resolve()):
         raise RuntimeError('TMPDIR must stay under local/tmp')
@@ -2483,6 +2853,10 @@ def main():
         target_normalize_test(disklayout, reproducible, work)
         created_files_test(disklayout, reproducible, work)
         bounds_test(reproducible, work)
+        process_rule_test(work)
+        one_line_test(reproducible, work)
+        archive_preflight_test(reproducible, work)
+        transaction_test(disklayout, reproducible, work)
         compressed_test(check, work)
         crafted_fat_test(check, work)
         ext4_limits_test(check, work, work / 'initrd.img-fixture')

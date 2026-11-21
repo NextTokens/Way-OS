@@ -17,7 +17,6 @@ import shutil
 import socket
 import stat
 import struct
-import subprocess
 import sys
 import tempfile
 import time
@@ -25,6 +24,17 @@ import uuid
 import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
+# Every program this scanner starts reads bytes a guest made (the image, its files): each starts
+# through the one helper, tools/bounded.py (core limit of 1 byte, memory, file size, deadline,
+# bounded error text). Its output, read here as a stream, is bounded by ExpansionBudget.
+sys.path.insert(0, str(ROOT / 'tools'))
+import bounded  # noqa: E402  pylint: disable=wrong-import-position
+# The disk server lives as long as the whole disk is read; a decompressor, debugfs or journalctl
+# as long as one stream (the copy's own deadline is shorter); a version or information query.
+SERVER_SECONDS = 3600
+STREAM_SECONDS = 600
+QUERY_SECONDS = 120
+SERVER_LOG = 1024 * 1024
 DEFAULT_SCRATCH = ROOT / 'local/tmp/way-reprobuild'
 
 
@@ -184,9 +194,9 @@ def nbd_chunks(image, scratch, start=0, stop=None):
             open_directory(temporary) as directory:
         endpoint = socket_name(directory, 'disk.sock')
         with (Path(temporary) / 'server.log').open('wb') as log:
-            server = subprocess.Popen(
-                ['qemu-nbd', '-f', 'qcow2', '-r', '-k', endpoint, str(image)],
-                stdout=log, stderr=subprocess.STDOUT, pass_fds=(directory,))
+            server = bounded.start(['qemu-nbd', '-f', 'qcow2', '-r', '-k', endpoint, str(image)],
+                                   seconds=SERVER_SECONDS, file_size=SERVER_LOG, stdout=log,
+                                   pass_fds=(directory,))
             try:
                 with socket.socket(socket.AF_UNIX) as client:
                     for _ in range(100):
@@ -194,8 +204,8 @@ def nbd_chunks(image, scratch, start=0, stop=None):
                             client.connect(endpoint)
                             break
                         except (FileNotFoundError, ConnectionRefusedError):
-                            if server.poll() is not None:
-                                raise RuntimeError('NBD server failed to start')
+                            if server.child.poll() is not None:
+                                raise RuntimeError('qemu-nbd: the disk server failed to start')
                             time.sleep(0.05)
                     else:
                         raise RuntimeError('NBD server did not open its socket')
@@ -215,13 +225,7 @@ def nbd_chunks(image, scratch, start=0, stop=None):
                             raise RuntimeError(f'NBD read failed at sector {offset // 512}')
                         yield receive(client, length)
             finally:
-                if server.poll() is None:
-                    server.terminate()
-                try:
-                    server.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    server.kill()
-                    server.wait()
+                server.finish(check=False, stop=True)
 
 
 def required(path):
@@ -312,17 +316,10 @@ def decompress(path, output, budget, offset=0):
     command[0] = str(toolroot)
     with path.open('rb') as source, output.open('wb') as target:
         source.seek(offset)
-        process = subprocess.Popen(command, stdin=source, stdout=subprocess.PIPE,
-                                   stderr=subprocess.DEVNULL, env=toolroot_env())
-        try:
+        with bounded.start(command, seconds=STREAM_SECONDS, file_size=0, stdin=source,
+                           stdout=bounded.PIPE, env=toolroot_env()) as process:
             budget.copy(process.stdout, target)
-            status = process.wait(timeout=60)
-            if status:
-                raise subprocess.CalledProcessError(status, command)
-        finally:
-            if process.poll() is None:
-                process.kill()
-            process.wait()
+            process.finish()
 
 
 MODULE_SUFFIXES = ('.ko.zst', '.ko.xz', '.ko.gz', '.ko.lz4')
@@ -538,19 +535,13 @@ def debugfs_stream(reader, command, target, limit):
     tool = toolroot_dir() / 'usr/sbin/debugfs'
     if not tool.is_file():
         raise RuntimeError('missing debugfs in tool root; unpack e2fsprogs there')
-    process = subprocess.Popen([str(tool), '-R', command, str(reader.partition)],
-                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                               env=toolroot_env())
-    try:
+    seconds = max(1, min(STREAM_SECONDS, int(reader.deadline - time.monotonic()) + 1))
+    with bounded.start([tool, '-R', command, reader.partition], seconds=seconds, file_size=0,
+                       stdout=bounded.PIPE, env=toolroot_env()) as process:
         amount = reader.budget.copy(process.stdout, target, object_limit=limit,
                                     deadline=reader.deadline)
-        if process.wait(timeout=30):
-            raise RuntimeError(f'debugfs failed for {command}')
+        process.finish()
         return amount
-    finally:
-        if process.poll() is None:
-            process.kill()
-        process.wait()
 
 
 class Ext4Reader:
@@ -1074,7 +1065,8 @@ def expected_image_kernel(stage, image):
 def compressed_image_files(image, scratch, budget=None, metrics=None, require_kernel=None):
     """Yield inode-selected compressed files; no guest name becomes a host path."""
     budget = budget or ExpansionBudget(scratch)
-    info = json.loads(subprocess.check_output(['qemu-img', 'info', '--output=json', str(image)]))
+    info = json.loads(bounded.run(['qemu-img', 'info', '--output=json', image], seconds=QUERY_SECONDS,
+                                  file_size=0, output=1024 * 1024).text())
     disk_size = info['virtual-size']
     partitions = gpt_partitions(image, scratch, disk_size)
     with tempfile.TemporaryDirectory(prefix='expanded-', dir=scratch) as temporary:
@@ -1175,17 +1167,10 @@ def scan_journal(path, label, patterns, work, failures, budget=None):
         export = Path(temporary) / 'journal.export'
         command = [str(tool), f'--file={path}', '--output=export', '--no-pager']
         with export.open('wb') as stream:
-            process = subprocess.Popen(command, stdout=subprocess.PIPE,
-                                       stderr=subprocess.DEVNULL, env=env)
-            try:
+            with bounded.start(command, seconds=STREAM_SECONDS, file_size=0, stdout=bounded.PIPE,
+                               env=env) as process:
                 budget.copy(process.stdout, stream)
-                status = process.wait(timeout=60)
-                if status:
-                    raise subprocess.CalledProcessError(status, command)
-            finally:
-                if process.poll() is None:
-                    process.kill()
-                process.wait()
+                process.finish()
         for found, offset in sorted(hits(file_chunks(export), patterns).items()):
             failures.append(f'{label}: {found} at exported byte {offset}')
 
@@ -1261,8 +1246,8 @@ def main():
     for found, offset in sorted(hits([embedded_config(vmlinux)], patterns).items()):
         failures.append(f'embedded kernel configuration: {found} at byte {offset}')
     required(image)
-    info = json.loads(subprocess.check_output(
-        ['qemu-img', 'info', '--output=json', str(image)], text=True))
+    info = json.loads(bounded.run(['qemu-img', 'info', '--output=json', image], seconds=QUERY_SECONDS,
+                                  file_size=0, output=1024 * 1024).text())
     if info.get('format') != 'qcow2' or info.get('backing-filename'):
         raise RuntimeError('image must be a standalone qcow2')
     required_kernel = expected_image_kernel(stage, image)
@@ -1302,10 +1287,19 @@ def main():
     return 0
 
 
-if __name__ == '__main__':
+def cli():
+    """The one top-level handler: whatever fails inside (a program the helper refused, a check
+    of the scanner's own, an exception nobody foresaw) ends in one line, 'way-reprobuild: ERROR
+    <reason>', folded, cleaned of control bytes and bounded in length, and status 2."""
     try:
-        sys.exit(main())
-    except (OSError, RuntimeError, subprocess.CalledProcessError,
-            subprocess.TimeoutExpired) as error:
-        print(f'way-reprobuild: ERROR {error}', file=sys.stderr)
-        sys.exit(2)
+        return main()
+    except (OSError, RuntimeError, ValueError) as error:
+        print(f'way-reprobuild: ERROR {bounded.fold(error, 400)}', file=sys.stderr)
+    except Exception as error:  # pylint: disable=broad-except
+        print(f'way-reprobuild: ERROR unexpected {type(error).__name__}: {bounded.fold(error, 300)}',
+              file=sys.stderr)
+    return 2
+
+
+if __name__ == '__main__':
+    sys.exit(cli())

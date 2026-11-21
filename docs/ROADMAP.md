@@ -24,10 +24,12 @@ update mechanism, and the images are signed with test keys.
 The base distribution is in transition. The tree still builds and tests on the earlier base,
 and the preview on the main line is built on it; a Debian 13 base for the test instance is
 merged beside it, with its package source pinned by the digest of each signed index; the
-runner's gate, the pin's own tests and the desktop suites run on it. The published system will be built from
-Debian 13 (decided 2026-11-19, see `DECISIONS.md`): the units of that move are items of stage 1
-below, the earlier-base preview is the baseline they are compared against, and no image is
-offered for download before the Debian-based build has been proved.
+runner's gate, the pin's own tests and the desktop suites run on it, and the standard test image
+builds on it and passes its walk (no brand yet; the Secure Boot and agentic images do not build
+on it yet). The published system will be built from Debian 13 (decided 2026-11-19, see
+`DECISIONS.md`): the units of that move are items of stage 1 below, the earlier-base preview is
+the baseline they are compared against, and no image is offered for download before the build
+based on Debian has been proved.
 
 ## Stages
 
@@ -105,7 +107,7 @@ Exit condition for the first release:
 - Nothing that exists only for testing ships in the image.
 - The open product decisions are closed (which kernels the image carries, the audit daemon, console and log settings).
 
-Where it stands: The base distribution is in transition. A preview built on the earlier base is on the main line and is the baseline: this project's kernels only with a recovery tool, a root built from a pinned package list, the brand and its build-time check. Decided 2026-11-19: the published system is built from Debian 13; the units of that move are the items below, and no Debian-based image exists yet. There is no way onto a real machine yet, and first-boot setup is on the serial console only.
+Where it stands: The base distribution is in transition. A preview built on the earlier base is on the main line and is the baseline: this project's kernels only with a recovery tool, a root built from a pinned package list, the brand and its build-time check. Decided 2026-11-19: the published system is built from Debian 13; the units of that move are the items below. The standard test image builds on Debian 13 and passes its walk there, without the brand yet; the Secure Boot and agentic images do not build on it yet. There is no way onto a real machine yet, and first-boot setup is on the serial console only.
 
 ### Goal 4: AI that ships
 
@@ -130,7 +132,7 @@ Exit condition for the first release:
 - Rotation and revocation are exercised on a release candidate.
 - Checksums, signatures and a bill of materials are published with the image.
 
-Where it stands: Byte-identical builds of both image kinds; signing, rotation and revocation tooling tested with test keys; the tools to package, sign and verify a download; kernel builds that do not depend on where the folders are. For the Debian base the package source is pinned by the digest of each signed index (merged). No release keys, versioning or hosting yet.
+Where it stands: Two builds of an image are compared bit for bit: byte-identical for the standard image on both bases and for the Secure Boot image on the earlier base (the Secure Boot and agentic images do not build on Debian yet); signing, rotation and revocation tooling tested with test keys; the tools to package, sign and verify a download; kernel builds that do not depend on where the folders are. For the Debian base the package source is pinned by the digest of each signed index (merged). No release keys, versioning or hosting yet.
 
 ### Goal 6: updates after installation
 
@@ -254,9 +256,9 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | The published root installed fresh from the pinned list | 3 | Todo |  |
 | The brand on the Debian base | 3 | Todo |  |
 | The boot chain on the Debian base | 2 | Todo |  |
-| Source bundle and notices for the Debian-based image | 5 | Todo |  |
+| Source bundle and notices for the image built from Debian | 5 | Todo |  |
 | The earlier base leaves the tree | 9 | Todo |  |
-| Everything proved again on the Debian-based build | 9 | Todo |  |
+| Everything proved again on the build based on Debian | 9 | Todo |  |
 | Who watches the security advisories of the base and the kernel | 9 | Todo | Owner input |
 
 ### 2 Beta: on hardware

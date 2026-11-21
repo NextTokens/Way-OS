@@ -97,7 +97,8 @@ fi
 # serial, /dev/disk/by-id/virtio-way-target; it is kept, so the guest's flushes are honoured.
 if [ -n "${WL_INSTANCE_TARGET_DISK:-}" ]; then
     [ -f "$WL_INSTANCE_TARGET_DISK" ] || fail "no target drive at $WL_INSTANCE_TARGET_DISK"
-    set -- "$@" -drive "file=$WL_INSTANCE_TARGET_DISK,if=virtio,format=qcow2,cache=writeback,discard=unmap,serial=way-target"
+    set -- "$@" -drive "file=$WL_INSTANCE_TARGET_DISK,if=none,id=way-target,format=qcow2,cache=writeback,discard=unmap" \
+        -device virtio-blk-pci,drive=way-target,serial=way-target
 fi
 if [ "${WL_INSTANCE_NET:-0}" = 1 ]; then
     set -- "$@" -nic user,model=virtio-net-pci

@@ -142,7 +142,7 @@ for argument in "$@"; do
     *logfile=*) log=${argument##*logfile=} ;;
     file=*/results.img,*) results=${argument#file=}; results=${results%%,*} ;;
     file=*/payload.img,*) payload=${argument#file=}; payload=${payload%%,*} ;;
-    file=*/target.qcow2,*serial=way-target*) target=${argument#file=}; target=${target%%,*} ;;
+    file=*/target.qcow2,if=none,id=way-target,*) target=${argument#file=}; target=${target%%,*} ;;
     esac
 done
 # What a guest writes on its target drive, when the case has a pattern for it.
@@ -3142,7 +3142,7 @@ rm -f "$KEPT" "$SCRATCH/case/target-pattern"
 shutdown_case "$SCRATCH/none" "$SCRATCH/none" "$SCRATCH/none"
 printf '5a\n' > "$SCRATCH/case/target-pattern"
 instance pass "a run with a target drive" WL_INSTANCE_TARGET=$NAME-target WL_INSTANCE_TARGET_SIZE=16M
-got=$(grep -o 'file=[^ ]*/target.qcow2,if=virtio,format=qcow2,cache=writeback,discard=unmap,serial=way-target' \
+got=$(grep -o 'file=[^ ]*/target.qcow2,if=none,id=way-target,format=qcow2,cache=writeback,discard=unmap -device virtio-blk-pci,drive=way-target,serial=way-target' \
     "$SCRATCH/case/arguments" | wc -l)
 expect 1 "$got" "run-instance attaches the target drive once, under the serial way-target"
 if grep -q 'way.shutdown=judged' "$SCRATCH/case/arguments"; then got=told; else got="not told"; fi

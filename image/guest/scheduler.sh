@@ -31,7 +31,8 @@
 #                                           timer another unit started at boot is named (stop and
 #                                           check); each step's list goes to <results>/scheduler-<step>.txt.
 # The journal is read only once it is proven readable: the query succeeds and shows journald's own
-# start in this boot; a timer's job is looked up under its real name (systemctl show -P Id).
+# start in this boot; a timer's job is the service manager's (its trigger, after every drop-in),
+# looked up under its real name (systemctl show -P Id).
 # Each fault fails the build ("WAY-IMAGE FAILED scheduler: ...").
 set -eu
 mode=${1:?stop or check}
@@ -44,22 +45,59 @@ timers=$({
     systemctl list-units --all --type=timer --plain --no-legend --no-pager | awk '{print $1}'
     systemctl list-unit-files --type=timer --no-legend --no-pager | awk '{print $1}'
 } | grep -v '@\.timer$' | LC_ALL=C sort -u)
-# The unit each timer starts: its unit file's Unit=, or the service of the same name (read from the
-# file: a masked timer is not loaded, and systemd names no unit it would trigger).
-jobs=''
-for timer in $timers; do
-    job=''
-    for dir in /etc/systemd/system /run/systemd/system /usr/local/lib/systemd/system /usr/lib/systemd/system /lib/systemd/system; do
-        if [ -f "$dir/$timer" ]; then
-            job=$(sed -n 's/^[[:space:]]*Unit[[:space:]]*=[[:space:]]*\([^[:space:]]*\).*/\1/p' "$dir/$timer" | tail -n 1)
-            break
-        fi
+# The unit each timer starts, as the service manager has it: a loaded timer's trigger (its
+# Unit= after every drop-in, or the service of its name), exactly one, resolved by the first step
+# before it masks anything and kept for the later steps of this boot in /run (a masked timer is
+# not loaded, and systemd names no unit it would trigger). A timer masked already when the stop
+# reads it (the instance's command line masks the package tool's) cannot start in this boot; its
+# job is read from its files: the last Unit= of its unit file and its drop-ins, in systemd's order.
+dirs='/etc/systemd/system /run/systemd/system /usr/local/lib/systemd/system /usr/lib/systemd/system /lib/systemd/system'
+resolved=/run/way-scheduler-jobs
+files_job() {
+    main='' dropins=''
+    for dir in $dirs; do
+        [ -n "$main" ] || { [ -f "$dir/$1" ] && main=$dir/$1; }
+        for conf in "$dir/$1.d"/*.conf; do
+            [ -f "$conf" ] || continue
+            # A drop-in of a higher place hides one of the same name below it.
+            printf '%s\n' "$dropins" | grep -qx -F "${conf##*/}" || dropins=$(printf '%s\n%s' "$dropins" "${conf##*/}")
+        done
     done
-    job=${job:-${timer%.timer}.service}
+    {
+        [ -z "$main" ] || cat "$main"
+        for name in $(printf '%s\n' "$dropins" | grep . | LC_ALL=C sort); do
+            for dir in $dirs; do
+                [ -f "$dir/$1.d/$name" ] && { cat "$dir/$1.d/$name"; break; }
+            done
+        done
+    } | sed -n 's/^[[:space:]]*Unit[[:space:]]*=[[:space:]]*\([^[:space:]]*\).*/\1/p' | tail -n 1
+}
+job_of() {
+    job=$(awk -v t="$1" '$1 == t { print $2 }' "$resolved" 2>/dev/null)
+    [ -z "$job" ] || { printf '%s\n' "$job"; return 0; }
+    case "$(systemctl show -P LoadState "$1")" in
+    loaded)
+        job=$(systemctl show -P Triggers "$1")
+        case "$job" in ""|*" "*) return 1 ;; esac ;;
+    masked)
+        job=$(files_job "$1")
+        job=${job:-${1%.timer}.service} ;;
+    *) return 1 ;;
+    esac
     # Its real name: the journal records a unit under its own name, never under an alias.
     id=$(systemctl show -P Id "$job" 2>/dev/null || :)
-    jobs="$jobs ${id:-$job}"
+    printf '%s\n' "${id:-$job}"
+}
+[ "${1:-}" != stop ] || rm -f /run/way-scheduler-jobs
+[ "${1:-}" = stop ] || [ -s "$resolved" ] || fail "no record of the timers' jobs from the first step ($resolved)"
+jobs=''
+pairs=''
+for timer in $timers; do
+    job=$(job_of "$timer") || fail "the job of $timer cannot be resolved (load state $(systemctl show -P LoadState "$timer"), triggers '$(systemctl show -P Triggers "$timer")')"
+    jobs="$jobs $job"
+    pairs=$(printf '%s\n%s %s' "$pairs" "$timer" "$job")
 done
+[ "${1:-}" != stop ] || printf '%s\n' "$pairs" | grep . > "$resolved" || [ -z "$timers" ]
 units=$(printf '%s\n' $timers $jobs $daemons | grep . | LC_ALL=C sort -u)
 case "$mode" in stop|check|masks) ;; *) fail "usage: scheduler.sh stop|check|masks <results>" ;; esac
 if [ "$mode" = masks ]; then

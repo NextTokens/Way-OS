@@ -1070,7 +1070,7 @@ its own three timers, not through `timers.target`) masked on its command line
 (`tools/instance/boot.sh`, `WL_INSTANCE_NO_SCHEDULER=1`, set by `image/build.sh`,
 `image/secureboot/build.sh` and `services/agentic/image.sh`), so no timer starts;
 `image/guest/scheduler.sh` then masks, for that boot only (in `/run`), every timer the system knows,
-the job each starts (read from the timer's file) and those daemons, before any package moves, so
+the job each starts and those daemons, before any package moves, so
 that no maintainer script can start one. Before it masks any, it requires that no job and no
 daemon ran in the boot: the boot's journal of each may name no start and no job, and none still
 loaded may ever have left the inactive state or started its main process. The journal is the record
@@ -1084,14 +1084,22 @@ archive step checks the masks once more. (Until this unit's last round that seco
 ran at the archive, after the removal, and read nothing: the proven read below showed it.) The
 journal's read is proven before an empty answer is trusted: the query must succeed and must show
 the journal daemon's own start in the boot, which every boot has; each unit's query must succeed;
-a timer's job is looked up under its real name (an alias is never in the journal). Each step keeps
+a timer's job is looked up under its real name (an alias is never in the journal). The job is
+the one the service manager has for the timer (its trigger: `Unit=` after every drop-in), exactly
+one, resolved by the first step before it masks anything and kept in `/run` for the later steps
+of the boot; the build fails when it cannot be resolved. A timer already masked when the guard
+first reads it (the instance's command line masks the package tool's own timers) cannot start in
+that boot; its job is taken from its unit file and drop-ins, the last `Unit=` in systemd's order.
+The same job is masked and its journal read, on both bases. Each step keeps
 its own list in the build's results (`scheduler-stop.txt`, read before any mask, and
 `scheduler-check.txt`). The control `tests/way-image/scheduler-control.sh`
 runs one daily job (`dpkg-db-backup.service`) in a builder guest before the guard, and the build
 must stop at the guard naming it (it does, from the journal); the earlier rule (active state and
 entry into it, with the journal of the daemons only) let it pass. With `--blind` it gives the
 guard a journal reader that answers nothing at all, and the build must stop there too (an earlier
-guard took that silence for "no job ran").
+guard took that silence for "no job ran"). With `--dropin` a drop-in of `dpkg-db-backup.timer`
+names another job, which runs before the guard, and the build must stop at the guard naming that
+job (an earlier guard read the job from the timer's main file only).
 The shipped image is not touched by any of it: the image walk checks the booted image's own timer
 set (`assert_shipped_timers`; host cases `tests/way-image/timer_set_test.py`): the trim timer, the
 cleaning of temporary files, dpkg's status backup, the manual pages' index and the file systems'

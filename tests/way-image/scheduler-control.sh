@@ -15,11 +15,22 @@
 #         the guard's PATH that prints nothing and exits 0): the build must stop at the guard, which
 #         requires the journal daemon's own start in the boot's journal before it trusts an empty
 #         answer. An earlier guard took the empty answer for "no job ran".
+#     WL_INSTANCE_DIST=debian sh tests/way-image/scheduler-control.sh --dropin
+#         A drop-in of dpkg-db-backup.timer (in /run, this builder guest only) names another job,
+#         a one-shot service that runs and finishes before the guard looks: the build must stop
+#         at the guard naming that job, which it takes from the service manager (the timer's
+#         effective Unit=). An earlier guard read the job from the timer's main file only, and
+#         looked at dpkg-db-backup.service, which did not run.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
 mode=job
-case "${1:-}" in '') ;; --blind) mode=blind ;; *) echo 'usage: scheduler-control.sh [--blind]' >&2; exit 2 ;; esac
+case "${1:-}" in
+'') ;;
+--blind) mode=blind ;;
+--dropin) mode=dropin ;;
+*) echo 'usage: scheduler-control.sh [--blind|--dropin]' >&2; exit 2 ;;
+esac
 export WL_INSTANCE_DIST=${WL_INSTANCE_DIST:-debian}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 scratch=${WL_IMAGE_SCRATCH:-$WL/local/tmp/way-image-scheduler-control}
@@ -34,6 +45,20 @@ if [ "$mode" = job ]; then
     # The fault: a daily job runs, and finishes, before the guard looks.
     sed -i "\\|^sh guest/scheduler.sh stop \"\$WAY_RESULTS\"\$|i systemctl start dpkg-db-backup.service" "$builder"
     expect='^WAY-IMAGE FAILED scheduler: (ran in this boot:.* dpkg-db-backup\.service|dpkg-db-backup\.service ran in this boot)'
+elif [ "$mode" = dropin ]; then
+    # The fault: the timer's drop-in redirects it to another job, which runs before the guard.
+    fault=$scratch/builder/dropin-fault.sh
+    {
+        printf '#!/bin/sh\nset -eu\n'
+        printf 'printf "[Service]\\nType=oneshot\\nExecStart=/bin/true\\n" > /run/systemd/system/way-control-job.service\n'
+        printf 'mkdir -p /run/systemd/system/dpkg-db-backup.timer.d\n'
+        printf 'printf "[Timer]\\nUnit=way-control-job.service\\n" > /run/systemd/system/dpkg-db-backup.timer.d/way-control.conf\n'
+        printf 'systemctl daemon-reload\n'
+        printf 'systemctl start way-control-job.service\n'
+        printf 'echo "scheduler control: dpkg-db-backup.timer triggers $(systemctl show -P Triggers dpkg-db-backup.timer)"\n'
+    } > "$fault"
+    sed -i "\\|^sh guest/scheduler.sh stop \"\$WAY_RESULTS\"\$|i sh /way/payload/dropin-fault.sh" "$builder"
+    expect='^WAY-IMAGE FAILED scheduler: (ran in this boot:.* way-control-job\.service|way-control-job\.service ran in this boot)'
 else
     # The fault: the guard's journal reader answers nothing (the stand-in lives in /run, in this
     # builder guest only).
@@ -58,6 +83,10 @@ if [ "$mode" = job ]; then
     *) earlier='the earlier rule would have caught it too' ;;
     esac
     what="a daily job that ran and finished before the guard fails the build; $earlier"
+elif [ "$mode" = dropin ]; then
+    grep -aq '^scheduler control: dpkg-db-backup.timer triggers way-control-job\.service' "$serial" ||
+        { echo "scheduler control: FAIL (the drop-in did not redirect the timer; see $serial)"; exit 1; }
+    what='a timer whose drop-in redirects it to a job that ran fails the build, the job named from the service manager'
 else
     what='a journal reader that answers nothing fails the build; the earlier guard took the empty answer for "no job ran"'
 fi

@@ -216,6 +216,9 @@ rm -f /etc/way/setup /etc/way/setup.new
 # The distribution's persistent journal behavior remains in force.
 rm -f /etc/systemd/journald.conf.d/way-image.conf
 # Each clone receives its own identity at its next boot; no copied login keys.
+# No timer, cron or anacron job ran in this boot (guest/scheduler.sh): checked here, while the
+# boot's journal, its record, is still there (the next line removes it).
+sh guest/scheduler.sh check "$WAY_RESULTS"
 rm -rf /var/lib/cloud /var/log/journal/* /var/lib/systemd/random-seed
 rm -f /var/lib/dbus/machine-id
 ln -s /etc/machine-id /var/lib/dbus/machine-id

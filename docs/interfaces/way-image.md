@@ -980,8 +980,11 @@ loaded may ever have left the inactive state or started its main process. The jo
 that holds: most daily jobs are one-shot and never enter the active state, and systemd unloads a
 finished unit nothing refers to, after which its timestamps read as never started (a mask drops
 them too); the unit's control showed both (a timer another unit started at boot is named, and
-stopped before the build). The archive step checks again that every one is
-still masked and inactive (a masked unit cannot start) and that the journal names no start. The
+stopped before the build). Late in the build, while the boot's journal is still there (the
+builder removes it for the clone's identity just after), the guard checks again that every one is
+still masked and inactive (a masked unit cannot start) and that the journal names no start; the
+archive step checks the masks once more. (Until this unit's last round that second journal check
+ran at the archive, after the removal, and read nothing: the proven read below showed it.) The
 journal's read is proven before an empty answer is trusted: the query must succeed and must show
 the journal daemon's own start in the boot, which every boot has; each unit's query must succeed;
 a timer's job is looked up under its real name (an alias is never in the journal). Each step keeps

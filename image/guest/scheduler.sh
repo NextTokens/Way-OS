@@ -21,7 +21,11 @@
 #                                           scheduler daemons are stopped and masked for this boot
 #                                           only (in /run, not in the root), so that no package's
 #                                           maintainer script can start one during the build
-#   sh guest/scheduler.sh check <results>   before the archive: each is still masked and inactive
+#   sh guest/scheduler.sh masks <results>   at the archive, after the builder removed the boot's
+#                                           journal: each is still masked and inactive (a masked unit
+#                                           cannot start, so none ran since the check)
+#   sh guest/scheduler.sh check <results>   late in the builder, while the boot's journal is still
+#                                           there: each is still masked and inactive
 #                                           (a masked unit cannot start, so none ran since the stop),
 #                                           and the journal names no start of a job or a daemon; a
 #                                           timer another unit started at boot is named (stop and
@@ -57,7 +61,16 @@ for timer in $timers; do
     jobs="$jobs ${id:-$job}"
 done
 units=$(printf '%s\n' $timers $jobs $daemons | grep . | LC_ALL=C sort -u)
-[ "$mode" = stop ] || [ "$mode" = check ] || fail "usage: scheduler.sh stop|check <results>"
+case "$mode" in stop|check|masks) ;; *) fail "usage: scheduler.sh stop|check|masks <results>" ;; esac
+if [ "$mode" = masks ]; then
+    for unit in $units; do
+        load=$(systemctl show -P LoadState "$unit")
+        [ "$load" = masked ] || [ "$load" = not-found ] || fail "$unit is $load, not masked"
+        [ "$(systemctl show -P ActiveState "$unit")" = inactive ] || fail "$unit is still $(systemctl show -P ActiveState "$unit")"
+    done
+    echo "WAY-IMAGE scheduler masks: $(printf '%s\n' $timers | grep -c .) timers, their jobs and $daemons still masked and inactive"
+    exit 0
+fi
 # Each step keeps its own record (scheduler-stop.txt, scheduler-check.txt).
 record=$results/scheduler-$mode.txt
 : > "$record"

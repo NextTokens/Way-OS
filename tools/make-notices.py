@@ -7,13 +7,84 @@ import io
 from pathlib import Path
 import sys
 import tarfile
+import time
 
 spec = importlib.util.spec_from_file_location('check_sources', Path(__file__).with_name('check-sources.py'))
 check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
+fetch_spec = importlib.util.spec_from_file_location('fetch_sources',
+                                                     Path(__file__).with_name('fetch-debian-sources.py'))
+fetcher = importlib.util.module_from_spec(fetch_spec)
+fetch_spec.loader.exec_module(fetcher)
 
 
-def build(root_tar, destination, epoch, extra=None):
+def source_copyright(record, cache):
+    """Read only a bounded copyright member from a verified source package archive."""
+    choices = [(path, proof) for path, proof in check.source_files(record).items()
+               if '.debian.tar.' in path or path.endswith(('.tar.xz', '.tar.gz', '.tar.bz2'))]
+    choices.sort(key=lambda row: ('.debian.tar.' not in row[0], row[0]))
+    for path, proof in choices:
+        archive_path = cache / path
+        check.require(check.digest(archive_path, proof[0]) == proof, 'source notice digest')
+        count, total, found = 0, 0, None
+        deadline = time.monotonic() + 180
+        with tarfile.open(archive_path, 'r|*') as archive:
+            for member in archive:
+                count += 1
+                check.require(time.monotonic() <= deadline and count <= 100000 and
+                              member.size <= 256 * 1024 * 1024, 'source notice bounds')
+                total += member.size
+                check.require(total <= 2 * 1024 ** 3, 'source notice expanded size')
+                relative = member.name.removeprefix('./').rstrip('/')
+                if relative in ('', '.'):
+                    continue
+                check.name(relative)
+                if not member.isfile() or not relative.endswith('/debian/copyright') and \
+                        relative != 'debian/copyright':
+                    continue
+                check.require(member.size <= check.MAX_COPYRIGHT and found is None,
+                              'source copyright size')
+                found = archive.extractfile(member).read(member.size + 1)
+                check.require(len(found) == member.size, 'source copyright read')
+        if found:
+            return found
+    raise check.Refusal('source copyright absent')
+
+
+def project_notices(path):
+    check.regular(path, 128 * 1024 * 1024)
+    result, count, total = {}, 0, 0
+    with tarfile.open(path, 'r:') as archive:
+        for member in archive:
+            count += 1
+            check.require(count <= 20000, 'project notice entry count')
+            if member.isdir():
+                continue
+            relative = check.name(member.name)
+            if not relative.startswith('project/'):
+                continue
+            key = relative.removeprefix('project/')
+            if key not in ('COPYING', 'NOTICE', 'docs/LICENSING.md', 'docs/TRADEMARKS.md') and \
+                    not key.startswith('LICENSES/'):
+                continue
+            check.require(member.isfile() and member.size <= check.MAX_COPYRIGHT and
+                          key not in result, 'project notice member')
+            total += member.size
+            check.require(total <= 16 * 1024 * 1024, 'project notice size')
+            data = archive.extractfile(member).read(member.size + 1)
+            check.require(len(data) == member.size, 'project notice read')
+            result['project/' + key] = data
+    check.require(all(key in result for key in ('project/COPYING', 'project/NOTICE',
+                                                'project/docs/LICENSING.md',
+                                                'project/docs/TRADEMARKS.md')),
+                  'project notice set')
+    return result
+
+
+def build(root_tar, destination, epoch, extra=None, source_plan=None, cache=None,
+          project_archive=None):
+    check.require(not destination.exists() and not destination.is_symlink() and
+                  destination.parent.is_dir(), 'notices output')
     selected, links = check.image_tar(root_tar)
     check.require('var/lib/dpkg/status' in selected, 'status absent')
     packages = {}
@@ -31,17 +102,30 @@ def build(root_tar, destination, epoch, extra=None):
     for path, data in selected.items():
         if path.startswith('usr/share/doc/waylinux/'):
             files['project/' + path.removeprefix('usr/share/doc/waylinux/')] = data
+    if project_archive:
+        for key, data in project_notices(project_archive).items():
+            if key in files:
+                check.require(files[key] == data, 'project notice image match')
+            else:
+                files[key] = data
     if extra:
+        check.require(extra.is_dir() and not extra.is_symlink(), 'extra notice directory')
         for path in sorted(extra.rglob('*')):
             if path.is_dir():
                 continue
             relative = path.relative_to(extra).as_posix()
             check.name(relative)
             files['extra-notices/' + relative] = check.small(path, check.MAX_COPYRIGHT)
+    if source_plan:
+        for pair, reasons in sorted(source_plan['needed'].items()):
+            if 'installed' not in reasons:
+                key = 'extra-notices/' + pair[0] + '_' + pair[1] + '/copyright'
+                check.require(key not in files, 'duplicate extra notice')
+                files[key] = source_copyright(source_plan['sources'][pair], cache)
     check.require(all(data for data in files.values()), 'empty notice')
     check.require(len(files) <= 20000 and sum(map(len, files.values())) <= 128 * 1024 * 1024,
                   'notice size')
-    with tarfile.open(destination, 'w', format=tarfile.USTAR_FORMAT) as archive:
+    with tarfile.open(destination, 'w', format=tarfile.GNU_FORMAT) as archive:
         for path, data in sorted(files.items()):
             info = tarfile.TarInfo(path)
             info.size = len(data)
@@ -59,10 +143,22 @@ def main():
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--epoch', type=int, required=True)
     parser.add_argument('--extra', type=Path)
+    parser.add_argument('--project-archive', type=Path)
+    parser.add_argument('--inrelease-dir', type=Path)
+    parser.add_argument('--cache', type=Path, default=Path('local/downloads/debian-sources'))
+    parser.add_argument('--pins', type=Path, default=Path('tools/instance/debian/archive-pins'))
+    parser.add_argument('--extra-source', action='append', default=[])
+    parser.add_argument('--vars', action='store_true')
     args = parser.parse_args()
     try:
-        packages, files = build(args.root_tar, args.output, args.epoch, args.extra)
-    except (check.Refusal, OSError, UnicodeError, ValueError, tarfile.TarError) as error:
+        source_plan = None
+        if args.inrelease_dir:
+            source_plan = fetcher.plan(args.root_tar, args.inrelease_dir, args.cache, args.pins,
+                                       args.extra_source, args.vars, True, offline=True)
+        packages, files = build(args.root_tar, args.output, args.epoch, args.extra,
+                                source_plan, args.cache, args.project_archive)
+    except (check.Refusal, OSError, UnicodeError, ValueError, tarfile.TarError,
+            EOFError, AttributeError, KeyError, TypeError) as error:
         print(f'make-notices: refused: {error}', file=sys.stderr)
         return 1
     print(f'make-notices: {packages} packages, {files} notices')

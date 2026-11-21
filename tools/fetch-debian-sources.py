@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Fetch exact Debian source bytes through the already pinned snapshot indexes.
+
+Only the pinned Sources.xz files and files named by their SHA-256 stanzas are requested.
+The service is contacted serially. A response is bounded by its signed expected size,
+and an incomplete or different response never becomes a cached source file.
+"""
+import argparse
+import hashlib
+import importlib.util
+import os
+from pathlib import Path
+import stat
+import sys
+import tempfile
+from urllib import error, parse, request
+
+spec = importlib.util.spec_from_file_location('check_sources', Path(__file__).with_name('check-sources.py'))
+check = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(check)
+HOST = 'snapshot.debian.org'
+LIMIT = 12 * 1024 ** 3
+
+
+class SameHost(request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        url = parse.urlparse(newurl)
+        check.require(url.scheme == 'https' and url.hostname == HOST and not url.port and
+                      not url.username and not url.password, 'snapshot redirect host')
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+OPENER = request.build_opener(request.ProxyHandler({}), SameHost())
+
+
+def cache_path(cache, target):
+    check.require(cache.is_dir() and not cache.is_symlink(), 'cache directory')
+    relative = target.relative_to(cache)
+    check.name(relative.as_posix())
+    parent = cache
+    for part in relative.parts[:-1]:
+        parent = parent / part
+        parent.mkdir(exist_ok=True)
+        check.require(stat.S_ISDIR(parent.lstat().st_mode), 'cache path kind')
+
+
+def fetch(url, target, proof, cache=Path('local/downloads/debian-sources')):
+    """Proof is (size, sha256); cache only complete verified bytes."""
+    check.require(parse.urlparse(url).scheme == 'https' and parse.urlparse(url).hostname == HOST,
+                  'snapshot host')
+    cache_path(cache, target)
+    if target.exists() or target.is_symlink():
+        check.require(check.digest(target, proof[0]) == proof, 'cached source digest')
+        return False
+    with tempfile.NamedTemporaryFile(dir=target.parent) as temporary:
+        h, size = hashlib.sha256(), 0
+        req = request.Request(url, headers={'User-Agent': 'waylinux-source-bundle/1'})
+        with OPENER.open(req, timeout=45) as response:
+            check.require(parse.urlparse(response.geturl()).hostname == HOST,
+                          'snapshot response host')
+            while block := response.read(min(1024 * 1024, proof[0] + 1 - size)):
+                size += len(block)
+                check.require(size <= proof[0], 'source response size')
+                h.update(block)
+                temporary.write(block)
+        check.require((size, h.hexdigest()) == proof, 'source response digest')
+        temporary.flush()
+        os.link(temporary.name, target)
+    return True
+
+
+def inrelease_path(folder, snapshot, key):
+    archive, suite = key.split('/', 1)
+    label = 'snapshot.debian.org_archive_' + archive.replace('/', '_') + '_' + snapshot + \
+            '_dists_' + suite + '_InRelease'
+    return folder / label
+
+
+def plan(root_tar, inrelease_dir, cache, pin_file, extras=(), vars_present=False,
+         indexes_only=False, offline=False):
+    snapshot, pins = check.pins(pin_file)
+    sources, origin, expected_indexes = {}, {}, {}
+    newly_fetched, new_bytes = 0, 0
+    for key, (import_time, inrelease_sha) in sorted(pins.items()):
+        signed = inrelease_path(inrelease_dir, snapshot, key)
+        check.require(check.digest(signed, 300000)[1] == inrelease_sha, 'pinned InRelease')
+        checks = check.inrelease(check.small(signed, 300000))
+        index_path = 'main/source/Sources.xz'
+        check.require(index_path in checks, 'pinned Sources index')
+        archive, suite = key.split('/', 1)
+        label = key.replace('/', '_')
+        cached = cache / 'indexes' / (label + '-Sources.xz')
+        url = 'https://' + HOST + '/archive/' + archive + '/' + import_time + \
+              '/dists/' + suite + '/' + index_path
+        if offline:
+            check.require(check.digest(cached, checks[index_path][0]) == checks[index_path],
+                          'offline Sources index')
+        elif fetch(url, cached, checks[index_path], cache):
+            newly_fetched += 1
+            new_bytes += checks[index_path][0]
+        expected_indexes[key] = (signed, cached)
+        for item in check.stanzas(check.xz(cached), check.MAX_ENTRIES):
+            pair = (item.get('Package'), item.get('Version'))
+            check.require(all(pair) and all(check.ATOM.fullmatch(x) for x in pair),
+                          'Sources key')
+            files = check.source_files(item)
+            if pair in sources:
+                old = {path.rsplit('/', 1)[1]: proof for path, proof in
+                       check.source_files(sources[pair]).items()}
+                new = {path.rsplit('/', 1)[1]: proof for path, proof in files.items()}
+                check.require(old == new, 'Sources duplicate')
+            else:
+                sources[pair], origin[pair] = item, (archive, import_time)
+    selected, _ = check.image_tar(root_tar)
+    check.require('var/lib/dpkg/status' in selected, 'image status')
+    installed, needed = check.closure(selected['var/lib/dpkg/status'], None, sources,
+                                      selected.get('etc/way/guest-built', b''), vars_present)
+    for text in extras:
+        check.require('=' in text, 'extra source')
+        package, version = text.split('=', 1)
+        pair = (package, version)
+        check.require(all(check.ATOM.fullmatch(x) for x in pair) and pair in sources,
+                      'extra source stanza')
+        needed.setdefault(pair, set()).add('explicit')
+    files = {}
+    for pair in sorted(needed):
+        archive, import_time = origin[pair]
+        for path, proof in check.source_files(sources[pair]).items():
+            if path in files:
+                check.require(files[path][0] == proof, 'source file collision')
+            else:
+                files[path] = (proof, archive, import_time)
+    total = sum(proof[0] for proof, _, _ in files.values())
+    check.require(total <= LIMIT, 'source estimate exceeds 12 GiB')
+    if not indexes_only and not offline:
+        for path, (proof, archive, import_time) in sorted(files.items()):
+            url = 'https://' + HOST + '/archive/' + archive + '/' + import_time + '/' + \
+                  parse.quote(path, safe='/')
+            if fetch(url, cache / path, proof, cache):
+                newly_fetched += 1
+                new_bytes += proof[0]
+    return {'installed': installed, 'needed': needed, 'files': files,
+            'sources': sources, 'indexes': expected_indexes, 'snapshot': snapshot,
+            'estimate': total, 'fetched': newly_fetched, 'fetched_bytes': new_bytes}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--root-tar', type=Path, required=True)
+    parser.add_argument('--inrelease-dir', type=Path, required=True)
+    parser.add_argument('--cache', type=Path, default=Path('local/downloads/debian-sources'))
+    parser.add_argument('--pins', type=Path, default=Path('tools/instance/debian/archive-pins'))
+    parser.add_argument('--extra-source', action='append', default=[])
+    parser.add_argument('--vars', action='store_true')
+    parser.add_argument('--plan-only', action='store_true')
+    args = parser.parse_args()
+    try:
+        check.require(args.cache.resolve() == Path('local/downloads/debian-sources').resolve(),
+                      'cache location')
+        args.cache.mkdir(parents=True, exist_ok=True)
+        result = plan(args.root_tar, args.inrelease_dir, args.cache, args.pins,
+                      args.extra_source, args.vars, args.plan_only)
+    except (check.Refusal, OSError, UnicodeError, ValueError, error.URLError,
+            TimeoutError, EOFError, AttributeError, KeyError, TypeError) as failure:
+        print(f'fetch-debian-sources: refused: {failure}', file=sys.stderr)
+        return 1
+    print('fetch-debian-sources: installed={installed} source_pairs={pairs} files={files} '
+          'estimate_bytes={estimate} fetched_files={fetched} fetched_bytes={fetched_bytes}'.format(
+              installed=len(result['installed']), pairs=len(result['needed']),
+              files=len(result['files']), estimate=result['estimate'],
+              fetched=result['fetched'], fetched_bytes=result['fetched_bytes']))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

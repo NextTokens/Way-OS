@@ -93,7 +93,13 @@ cat >/usr/lib/way-prompt/session-control <<'MOCK'
 #!/bin/sh
 printf '%s\n' "$1" >> /run/way-seats-boundary/controls
 MOCK
-chmod 755 "$work/bin/"* /usr/lib/way-w1/way-launch /usr/lib/way-prompt/session-control
+cat >/usr/lib/way-prompt/kiosk-session <<'MOCK'
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+[ "$1" = check ] || exit 2
+printf '%s\n' "$1" >> /run/way-seats-boundary/kiosk-checks
+MOCK
+chmod 755 "$work/bin/"* /usr/lib/way-w1/way-launch /usr/lib/way-prompt/session-control /usr/lib/way-prompt/kiosk-session
 export PATH="$work/bin:$PATH"
 sh /way/payload/session-supervisor >"$WAY_RESULTS/supervisor.log" 2>&1 &
 supervisor=$!
@@ -125,6 +131,7 @@ printf 'race\n' > "$work/mode"
 if sh /way/payload/session-control start >"$WAY_RESULTS/race.log" 2>&1; then
     fail 'card activated after greeter won seat'
 fi
+grep -q '^check$' "$work/kiosk-checks" || fail 'kiosk readiness check skipped'
 [ ! -e "$work/activations" ] && [ ! -e /run/way-prompt/return ] &&
     grep -q 'way-prompt-kiosk.service' "$work/stops" || fail 'race cleanup'
 : > "$work/controls"

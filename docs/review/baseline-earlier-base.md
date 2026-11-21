@@ -24,14 +24,20 @@ regression and the image guard, ran unchanged inside the sak suite's regressions
 tree (three in a test, one in the product), and ran those four again at its commits: `379e4d0`
 for three, and `85da04b` for the seats row (it changes only that test's teardown, which now keeps
 the final verifier's status). They pass now. Their `note` begins "fix unit" and keeps round 2's verdict and why.
-2 rows read FAIL, the two image comparisons, which another unit has; both depend on timing:
+No row reads FAIL. The last two, the image comparisons, pass since the Debian image unit
+(way-debimage) fixed their cause and built each image twice at its commit `505b39e` (kernel
+`b6c5e03ee`). Their `note` begins "fix unit way-debimage" and keeps round 2's verdict and why:
 
-- **`image build`, standard and Secure Boot, each built twice and compared:** not byte-identical,
-  and the packages and versions are the same. Per the unit's account (the comparison's output
-  was not kept), the builds of each pair differ in one file only: anacron's daily time stamp
-  (`/var/spool/anacron/cron.daily`), present in the longer build of each pair. The kept block
-  list and superblocks of the standard pair fit that; for the Secure Boot pair only the account
-  says it. Timing-dependent, one pair each: another pair could come out equal or not.
+- **`image build`, standard and Secure Boot, each built twice and compared:** byte-identical
+  now, one pair each. In round 2 they were not, with the same packages and versions; per that
+  unit's account the builds of each pair differed in anacron's daily time stamp
+  (`/var/spool/anacron/cron.daily`), present in the longer build. The cause: a timer, cron or
+  anacron job could run in the builder guest at a time no build controls and write into the
+  root. The builder guest now boots with the timers' target and the scheduler daemons masked,
+  and the build stops every timer, its job and the daemons before any package moves and fails
+  if one ran (`image/guest/scheduler.sh`); nothing is excluded from the comparison. The pairs
+  now: standard `de6d3b91f401d719207bfb48f71731d972e6e22e2982446f62339c5f539ce362` both,
+  Secure Boot `83599868da8059bbc74fb6c53b955aeadc44163d561f672081899c14792e02da` both.
 
 The four that failed in round 2 and pass now:
 
@@ -69,7 +75,7 @@ Rows differ in strength. Two columns tell them apart without this document:
 
 - `main` says whether the run's commit is on `main` (`yes`), is this record's own branch
   (`branch`: the second round's runs at `80e8b2a`, and the fix unit's at `379e4d0` and
-  `85da04b` on its own branch), or is a commit of a branch that reached
+  `85da04b` on its own branch, and the Debian image unit's at `505b39e` on its own), or is a commit of a branch that reached
   `main` later by a rebase, with the commit it became there (`as <commit>`). The first, third
   and fourth red-team batteries, the second battery's normal, debug and groups runs, the fifth
   battery's automation mode and regressions, the engine-fail check, and `tests/way-lsm`
@@ -136,7 +142,7 @@ row are not always in that log:
 | Kind | Rows | Verdicts | Source |
 |---|---|---|---|
 | redteam | 621 | 561 HELD, 2 OPEN, 23 NOT APPLICABLE, 35 NOT COVERED, 0 NOT RUN, 0 FAILED | 621 log |
-| suite | 93 | 91 PASS, 2 FAIL, 0 NO RECORD | 93 log |
+| suite | 93 | 93 PASS, 0 FAIL, 0 NO RECORD | 93 log |
 | allow | 17 | 17 USED, 0 NOT USED | 17 log |
 | limit | 11 | 11 KNOWN LIMIT | 11 doc |
 | image | 3 | 3 KEPT | 3 report |
@@ -336,7 +342,8 @@ images, and are no rows of their own. Its rows name the second build of each:
 | Secure Boot | `ce148a2313afc83628417f16c9ff98c217612ac8aaf6a696f43d79f216fcbe44` | `0d252e37110f630b66986baabc9b4276b4301f999b52dbea1067b0b45008db34` |
 
 Their digests differ from the baseline images': they are builds of another commit, and the
-two builds of each differ from each other (see "Start here").
+two builds of each differed from each other. The rows of the two comparisons now name the Debian
+image unit's builds at `505b39e`, each pair byte-identical (their digests are under "Start here").
 
 ## Which scripts are rows
 

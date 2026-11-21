@@ -286,9 +286,13 @@ def main():
              lambda parts: parts['root'].update({
                  'usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed': SDBOOT,
                  'usr/lib/systemd/boot/efi/linuxx64.efi.stub.signed': SDBOOT}),
-             ['FOREIGN signed p3:/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed (a file of a '
+             ['FOREIGN signed p3:/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed (a program of a '
               "distribution's signed loader package, by its name)",
               'FOREIGN signed p3:/usr/lib/systemd/boot/efi/linuxx64.efi.stub.signed'])
+        # dpkg's record of an alternative by that name is text, no program: it passes.
+        case('alternatives-record-by-signed-name', 'grub',
+             lambda parts: parts['root'].update({'var/lib/dpkg/alternatives/shimx64.efi.signed':
+                                                 b'auto\n/usr/lib/shim/shimx64.efi.signed\n\n'}), None)
         project_uki = sbsign(work, ours, UKI)
 
         def project_signed(parts):

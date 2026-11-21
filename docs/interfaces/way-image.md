@@ -489,8 +489,9 @@ partition (for `uki`: only the signed systemd-boot, which must carry no vendor c
 two UKIs and a `loader.conf` naming one of them, which must be there; for `grub`: nothing that
 runs), a shim anywhere, an EFI program a distribution signed anywhere on the disk (by a
 certificate of `tools/distributor-signers.txt` in its signature, its own key identifier or its
-issuer's, whatever its name, and by the names of the signed loader packages' files,
-`*.efi.signed` and `*.efi.stub.signed`; this project's own signed files pass),
+issuer's, whatever its name, and a program by the names of the signed loader packages' files,
+`*.efi.signed` and `*.efi.stub.signed`; this project's own signed files pass, and so does dpkg's
+text record of an alternative by such a name),
 a kernel, initrd or companion file of another release in a boot area or a `/boot` link that
 does not lead to ours, a module tree other than ours or a module outside it, another kernel's
 initramfs state or package archive, a GRUB loader command (`linux`, `initrd`, `chainloader`,

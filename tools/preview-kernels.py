@@ -20,8 +20,8 @@ It refuses, on every partition of the disk:
   - an EFI program a distribution signed for Secure Boot, anywhere (the EFI partition, a boot
     area, a package's files in the root): by its signature, when a certificate in it is one of
     the distributors' signing certificates or authorities of tools/distributor-signers.txt (by
-    key identifier, its own or its issuer's), and by its name (*.efi.signed, *.efi.stub.signed:
-    the files of the distributions' signed loader packages);
+    key identifier, its own or its issuer's), and by its name (a PE file named *.efi.signed or
+    *.efi.stub.signed: the files of the distributions' signed loader packages);
   - a kernel, initrd, System.map, config, vmlinux or memtest file by name in a boot area
     for anything but <release>, and a /boot link that does not lead to one of ours;
   - a module tree (/usr/lib/modules/*, /lib/modules/*) other than <release>, and a kernel
@@ -510,8 +510,6 @@ class Check:
                                                root and names[0] == 'grub' and len(names) > 1):
                 self.grub(label, system.read(inode).decode('utf-8', 'replace'))
                 continue
-            if SIGNED_NAME.fullmatch(names[-1]):
-                self.foreign('signed', label, "a file of a distribution's signed loader package, by its name")
             if INITRD_NAME.fullmatch(names[-1]):
                 if not (in_area and len(rel) == 1 and names[-1] in ours):
                     self.foreign('file', label, 'initrd by name')
@@ -522,6 +520,10 @@ class Check:
                 continue
             head = system.read(inode, CHUNK)
             kernelish = kernel_version(head) is not None or head[:2] == b'MZ'
+            if head[:2] == b'MZ' and SIGNED_NAME.fullmatch(names[-1]):
+                # A program by the name of a signed loader package's file (dpkg's alternatives
+                # record of the same name is text, and no program).
+                self.foreign('signed', label, "a program of a distribution's signed loader package, by its name")
             if kernelish:
                 if inode.size > ext4.MAX_FILE:
                     raise RuntimeError(f'{label} is larger than the check reads')

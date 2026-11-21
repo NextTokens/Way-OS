@@ -30,11 +30,11 @@ SCRATCH=${WL_TOOLS_TEST_SCRATCH:-$WL/local/tmp/way-tools-test}/audit-flood-insta
 QUIET=${WL_TOOLS_QUIET_BOOTS:-5}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 fail() { echo "audit-flood-instance: FAIL $*" >&2; exit 1; }
-[ "$(sh tools/kernel-variant.sh --stamp instance)" = "$(cat local/build/kernel-instance/.way-stamp 2>/dev/null)" ] ||
-    fail "the instance kernel is not built or not current: build it first, outside the heavy lane: sh tools/kernel-variant.sh instance"
 . tools/kernel-out.sh
 kernel_out instance
 export WL_KERNEL_OUT
+[ "$(sh tools/kernel-variant.sh --stamp instance)" = "$(cat "$WL_KERNEL_OUT/.way-stamp" 2>/dev/null)" ] ||
+    fail "the instance kernel is not built or not current: build it first, outside the heavy lane: sh tools/kernel-variant.sh instance"
 for case in quiet flood last; do
     rm -rf "${SCRATCH:?}/${case:?}"
     mkdir -p "$SCRATCH/$case"

@@ -1,27 +1,41 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
+# The recipe of the desktop presenter (image/programs.policy, way-desktop-presenter).
+#
+#   sh desktop/build.sh [OUT=dir] [KERNEL_SRC=dir] [CC=cc] [AR=ar] [RUSTC=rustc]
+#
+# OUT is the output folder (the presenter is OUT/bin/way-desktop-presenter), KERNEL_SRC the
+# kernel tree whose interface headers are copied in (default: WL_KERNEL_SRC, then linux/).
+# The compile and link properties come from tools/buildflags.sh alone.
 set -eu
 WL=$(cd "$(dirname "$0")/.." && pwd)
 export TMPDIR=$WL/local/tmp/way-desktop
 OUT=$WL/local/build/way-desktop
 SRC=${WL_KERNEL_SRC:-$WL/linux}
-repro_cflags=
-repro_rustflags=
-if [ -n "${HOME:-}" ] && [ "$HOME" != / ]; then
-    repro_cflags="-ffile-prefix-map=$HOME=/home/build"
-    repro_rustflags="--remap-path-prefix=$HOME=/home/build"
-fi
-repro_cflags="$repro_cflags -ffile-prefix-map=$WL=/waylinux"
-repro_rustflags="$repro_rustflags --remap-path-prefix=$WL=/waylinux"
+CC=cc AR=ar RUSTC=rustc
+for arg; do
+    case $arg in
+        OUT=/?*) OUT=${arg#OUT=} ;;
+        KERNEL_SRC=/?*) SRC=${arg#KERNEL_SRC=} ;;
+        CC=?*) CC=${arg#CC=} ;;
+        AR=?*) AR=${arg#AR=} ;;
+        RUSTC=?*) RUSTC=${arg#RUSTC=} ;;
+        *) echo "desktop/build.sh: unknown parameter: $arg" >&2; exit 2 ;;
+    esac
+done
 mkdir -p "$TMPDIR" "$OUT/obj" "$OUT/bin" "$OUT/include/linux"
+cflags="-std=gnu11 -Wall -Wextra -Werror $(sh "$WL/tools/buildflags.sh" c-exe "$WL" "$OUT" /build/desktop)"
+rustflags="-D warnings $(sh "$WL/tools/buildflags.sh" rust "$WL" "$OUT" /build/desktop)"
+static=$(sh "$WL/tools/buildflags.sh" rust-static)
 for h in way way_consent lsm landlock; do cp "$SRC/include/uapi/linux/$h.h" "$OUT/include/linux/"; done
 objects=""
 for src in desktop/helper/adapter.c services/consent/prompt_rules.c services/compat/way_ipc.c services/compat/way_proc.c services/compat/way_rights_kernel.c; do
     obj=$OUT/obj/$(basename "$src" .c).o
-    cc -std=gnu11 -O2 -g -Wall -Wextra -Werror $repro_cflags -DWAY_KERNEL -I "$OUT/include" -c "$WL/$src" -o "$obj"
+    $CC $cflags -DWAY_KERNEL -I "$OUT/include" -c "$WL/$src" -o "$obj"
     objects="$objects $obj"
 done
-ar rcs "$OUT/libdesktop.a" $objects
-rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static $repro_rustflags \
+rm -f "$OUT/libdesktop.a"
+$AR rcs "$OUT/libdesktop.a" $objects
+$RUSTC --edition=2024 $rustflags $static \
     -L "$OUT" -l static=desktop "$WL/desktop/helper/main.rs" -o "$OUT/bin/way-desktop-presenter"
 echo "desktop build: PASS"

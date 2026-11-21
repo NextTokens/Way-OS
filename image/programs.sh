@@ -1,0 +1,41 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The recipes of the image's own programs (image/programs.policy): way-firstboot, way-ai-setup,
+# way-ai-setup-client and way-audit-verify, into OUT/bin.
+#
+#   sh image/programs.sh OUT=dir [KERNEL_SRC=dir] [CC=cc] [RUSTC=rustc]
+#
+# KERNEL_SRC is the kernel tree whose interface headers are copied in (default: WL_KERNEL_SRC,
+# then linux/). The compile and link properties come from tools/buildflags.sh alone.
+set -eu
+WL=$(cd "$(dirname "$0")/.." && pwd)
+OUT=
+SRC=${WL_KERNEL_SRC:-$WL/linux}
+CC=cc RUSTC=rustc
+for arg; do
+    case $arg in
+        OUT=/?*) OUT=${arg#OUT=} ;;
+        KERNEL_SRC=/?*) SRC=${arg#KERNEL_SRC=} ;;
+        CC=?*) CC=${arg#CC=} ;;
+        RUSTC=?*) RUSTC=${arg#RUSTC=} ;;
+        *) echo "image/programs.sh: unknown parameter: $arg" >&2; exit 2 ;;
+    esac
+done
+[ -n "$OUT" ] || { echo 'image/programs.sh: OUT=<absolute folder> is required' >&2; exit 2; }
+mkdir -p "$OUT/obj" "$OUT/bin" "$OUT/include/linux"
+flags=$WL/tools/buildflags.sh
+cflags="-Wall -Wextra -Werror $(sh "$flags" c-exe "$WL" "$OUT" /build/image)"
+rustflags="-D warnings $(sh "$flags" rust "$WL" "$OUT" /build/image)"
+rust_static=$(sh "$flags" rust-static)
+ld_static=$(sh "$flags" ld-static)
+for h in way way_consent lsm landlock; do cp "$SRC/include/uapi/linux/$h.h" "$OUT/include/linux/"; done
+$RUSTC --edition=2024 $rustflags $rust_static "$WL/image/firstboot.rs" -o "$OUT/bin/way-firstboot"
+$CC -std=gnu11 $cflags -I "$OUT/include" -c "$WL/services/compat/way_audit_kernel.c" -o "$OUT/obj/ai_setup_audit.o"
+$CC -std=gnu11 $cflags -I "$OUT/include" -c "$WL/image/ai_setup_peer.c" -o "$OUT/obj/ai_setup_peer.o"
+$RUSTC --edition=2024 $rustflags $rust_static \
+    -C link-arg="$OUT/obj/ai_setup_audit.o" -C link-arg="$OUT/obj/ai_setup_peer.o" \
+    "$WL/image/ai_setup.rs" -o "$OUT/bin/way-ai-setup"
+$CC -std=gnu11 $cflags $ld_static "$WL/image/ai_setup_client.c" -o "$OUT/bin/way-ai-setup-client"
+$CC -D_GNU_SOURCE $cflags $ld_static -I "$OUT/include" \
+    -o "$OUT/bin/way-audit-verify" "$WL"/tests/way-audit/verify/*.c
+echo 'image programs build: PASS'

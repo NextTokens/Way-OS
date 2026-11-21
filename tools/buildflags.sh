@@ -1,0 +1,100 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The compile and link properties of this project's programs, written in one place.
+#
+# Every make file and build script of a program the image carries takes its flags from here
+# (docs/interfaces/way-linkpolicy.md); nothing relies on what a distribution's compiler turns
+# on by itself. image/programs.policy says which properties each built file must show, and
+# tools/linkpolicy.py reads them back from the file.
+#
+#   sh tools/buildflags.sh SET [TREE OUT NAME]
+#
+# prints the flags of SET on one line. The compile sets (c-*, rust*) need TREE, OUT and NAME:
+# the build-path remapping maps TREE (the sources) to /waylinux, OUT (the output folder) to
+# NAME (an absolute neutral path, /build/<something>), and the home folder, when HOME names
+# one, to /home/build. Paths must be absolute and hold no blank, quote, backslash or '='.
+#
+# Sets:
+#   c-exe          compile C code that goes into an executable (dynamic or static PIE)
+#   c-pic          compile C code that goes into a shared object
+#   ld-pie         link a dynamic position-independent executable
+#   ld-static      link a static executable at a fixed address
+#   ld-static-pie  link a static position-independent executable
+#   ld-shared      link a shared object
+#   rust           rustc options for every program (position-independent, linked as above)
+#   rust-static    rustc options added for a static program (the C library linked in)
+#
+# What the stable Rust compiler cannot give (no stack protector, no control-flow marking of
+# its own code) is stated in image/programs.policy, not worked around here.
+set -eu
+
+# C: stack protection, stack-clash protection, control-flow protection (IBT and shadow stack
+# marking), source fortification at level 3 (one compiler predefines the macro, so it is
+# undefined first; redefining it would be a warning, and warnings are errors), format checks,
+# optimisation (fortification needs it) and debug information (the record the check reads).
+c_common='-O2 -g -fstack-protector-strong -fstack-clash-protection -fcf-protection=full -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -Wformat -Wformat-security'
+# Link: full read-only relocations with immediate binding, no executable stack, a build id, and
+# only the libraries a file uses (one distribution's linker does that by default, one does not).
+ld_common='-Wl,-z,relro,-z,now -Wl,-z,noexecstack -Wl,--build-id=sha1 -Wl,--as-needed'
+# Rust (stable options only): position-independent code, full read-only relocations (relro and
+# now), no executable stack and a build id, through the same linker driver.
+rust_common='-C opt-level=2 -C relocation-model=pie -C relro-level=full -C link-arg=-Wl,-z,noexecstack -C link-arg=-Wl,--build-id=sha1 -C link-arg=-Wl,--as-needed'
+
+die() { echo "buildflags: $*" >&2; exit 2; }
+
+checked_path() {
+    case $1 in
+        /*) ;;
+        *) die "not an absolute path: $1" ;;
+    esac
+    case $1 in
+        *[[:space:]]*|*\'*|*\"*|*\\*|*=*) die "a path with a blank, quote, backslash or '=' cannot be remapped: $1" ;;
+    esac
+    printf '%s' "${1%/}"
+}
+
+# remap C|RUST TREE OUT NAME
+remap() {
+    tree=$(checked_path "$2")
+    out=$(checked_path "$3")
+    name=$(checked_path "$4")
+    case $1 in
+        C) opt=-ffile-prefix-map ;;
+        RUST) opt=--remap-path-prefix ;;
+    esac
+    maps=
+    if [ -n "${HOME:-}" ] && [ "$HOME" != / ]; then
+        maps="$opt=$(checked_path "$HOME")=/home/build "
+    fi
+    printf '%s' "$maps$opt=$tree=/waylinux $opt=$out=$name"
+}
+
+way_flags() {
+    [ $# -ge 1 ] || die 'usage: buildflags.sh SET [TREE OUT NAME]'
+    set_name=$1
+    shift
+    case $set_name in
+        c-exe|c-pic|rust)
+            [ $# -eq 3 ] || die "$set_name needs TREE OUT NAME" ;;
+        ld-pie|ld-static|ld-static-pie|ld-shared|rust-static)
+            [ $# -eq 0 ] || die "$set_name takes no paths" ;;
+        *) die "unknown set: $set_name" ;;
+    esac
+    # A failed remapping ends the script here (set -e), before anything is printed.
+    case $set_name in
+        c-*) maps=$(remap C "$@") ;;
+        rust) maps=$(remap RUST "$@") ;;
+    esac
+    case $set_name in
+        c-exe) printf '%s -fPIE %s\n' "$c_common" "$maps" ;;
+        c-pic) printf '%s -fPIC %s\n' "$c_common" "$maps" ;;
+        ld-pie) printf '%s %s\n' -pie "$ld_common" ;;
+        ld-static) printf '%s %s\n' '-static -no-pie' "$ld_common" ;;
+        ld-static-pie) printf '%s %s\n' -static-pie "$ld_common" ;;
+        ld-shared) printf '%s %s\n' '-shared -Wl,-z,defs' "$ld_common" ;;
+        rust) printf '%s %s\n' "$rust_common" "$maps" ;;
+        rust-static) printf '%s\n' '-C target-feature=+crt-static' ;;
+    esac
+}
+
+way_flags "$@"

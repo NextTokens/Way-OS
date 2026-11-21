@@ -4,39 +4,45 @@ OUT ?= $(ROOT)/local/build/way-auditlog
 KERNEL_SRC ?= $(ROOT)/linux
 RUSTC ?= rustc
 RUSTFLAGS ?=
-CFLAGS := -O2 -g -Wall -Wextra -Werror
+CFLAGS ?=
+# The OpenSSL headers and the static libraries the program links (the tool root's on the
+# build machine): parameters, given on the command line.
 OPENSSL_ROOT := $(ROOT)/local/toolroot/usr
 CRYPTO := $(ROOT)/local/toolroot/usr/lib/x86_64-linux-gnu/libcrypto.a
-override REPRO_HOME_CFLAGS :=
-override REPRO_HOME_RUSTFLAGS :=
-ifneq ($(strip $(HOME)),)
-ifneq ($(HOME),/)
-override REPRO_HOME_CFLAGS := -ffile-prefix-map=$(HOME)=/home/build
-override REPRO_HOME_RUSTFLAGS := --remap-path-prefix=$(HOME)=/home/build
-endif
-endif
-override REPRO_CFLAGS := $(REPRO_HOME_CFLAGS) -ffile-prefix-map=$(ROOT)=/waylinux -ffile-prefix-map=$(abspath $(OUT))=/build/auditlog
-override REPRO_RUSTFLAGS := $(REPRO_HOME_RUSTFLAGS) --remap-path-prefix=$(ROOT)=/waylinux --remap-path-prefix=$(abspath $(OUT))=/build/auditlog
+CRYPTO_LIBS := -l static=crypto -l static=z -l static=zstd -l static=jitterentropy
+# Compile and link properties: tools/buildflags.sh, the one place they are written.
+$(foreach v,CC AR RUSTC CFLAGS CPPFLAGS LDFLAGS RUSTFLAGS,$(if $(filter environment%,$(origin $(v))),$(error $(v) is read from the command line only, not from the environment)))
 ifneq ($(findstring remap-path-,$(RUSTFLAGS)),)
 $(error RUSTFLAGS must not override the build path remapping)
 endif
+WAY_FLAGS := sh $(ROOT)/tools/buildflags.sh
+override WAY_CFLAGS := $(shell $(WAY_FLAGS) c-exe $(ROOT) $(abspath $(OUT)) /build/auditlog)
+ifneq ($(.SHELLSTATUS),0)
+$(error tools/buildflags.sh c-exe failed)
+endif
+override WAY_RUSTFLAGS := $(shell $(WAY_FLAGS) rust $(ROOT) $(abspath $(OUT)) /build/auditlog) $(shell $(WAY_FLAGS) rust-static)
+ifneq ($(.SHELLSTATUS),0)
+$(error tools/buildflags.sh rust failed)
+endif
+override C_ALL := $(WAY_CFLAGS) -Wall -Wextra -Werror $(CFLAGS)
+override RUST_LINK := -L native=$(OUT) -l static=auditlog -L native=$(dir $(CRYPTO)) $(CRYPTO_LIBS)
 all: $(OUT)/way-auditlog
 test: $(OUT)/libauditlog.a $(CRYPTO)
-	$(RUSTC) --test --edition=2021 -D warnings -C target-feature=+crt-static $(RUSTFLAGS) $(REPRO_RUSTFLAGS) -L native=$(OUT) -l static=auditlog -L native=$(dir $(CRYPTO)) -l static=crypto -l static=z -l static=zstd -l static=jitterentropy main.rs -o $(OUT)/auditlog-tests
+	$(RUSTC) --test --edition=2021 -D warnings $(WAY_RUSTFLAGS) $(RUSTFLAGS) $(RUST_LINK) main.rs -o $(OUT)/auditlog-tests
 	$(OUT)/auditlog-tests
 $(OUT)/include/linux/way.h: $(KERNEL_SRC)/include/uapi/linux/way.h
 	mkdir -p $(OUT)/include/linux
 	cp $< $@
 	cp $(KERNEL_SRC)/include/uapi/linux/lsm.h $(OUT)/include/linux/
 $(OUT)/platform.o: platform.c $(OUT)/include/linux/way.h
-	$(CC) $(CFLAGS) $(REPRO_CFLAGS) -I$(OUT)/include -c $< -o $@
+	$(CC) $(C_ALL) -I$(OUT)/include -c $< -o $@
 $(OUT)/quote.o: quote.c
-	$(CC) $(CFLAGS) -Wno-deprecated-declarations $(REPRO_CFLAGS) -I$(OPENSSL_ROOT)/include -I$(OPENSSL_ROOT)/include/x86_64-linux-gnu -c $< -o $@
+	$(CC) $(C_ALL) -Wno-deprecated-declarations -I$(OPENSSL_ROOT)/include -I$(OPENSSL_ROOT)/include/x86_64-linux-gnu -c $< -o $@
 $(OUT)/sha256.o: ../compat/sha256.c ../compat/sha256.h
 	mkdir -p $(OUT)
-	$(CC) $(CFLAGS) $(REPRO_CFLAGS) -c $< -o $@
+	$(CC) $(C_ALL) -c $< -o $@
 $(OUT)/libauditlog.a: $(OUT)/platform.o $(OUT)/sha256.o $(OUT)/quote.o
 	$(AR) rcs $@ $^
 $(OUT)/way-auditlog: main.rs journal.rs verify.rs collect.rs measured.rs $(OUT)/libauditlog.a $(CRYPTO)
-	$(RUSTC) --edition=2021 -D warnings -O -g -C target-feature=+crt-static $(RUSTFLAGS) $(REPRO_RUSTFLAGS) -L native=$(OUT) -l static=auditlog -L native=$(dir $(CRYPTO)) -l static=crypto -l static=z -l static=zstd -l static=jitterentropy main.rs -o $@
+	$(RUSTC) --edition=2021 -D warnings -g $(WAY_RUSTFLAGS) $(RUSTFLAGS) $(RUST_LINK) main.rs -o $@
 .PHONY: all test

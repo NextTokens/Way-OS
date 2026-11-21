@@ -3,15 +3,19 @@
 OUT ?= ../local/build/way-services/kernel
 KERNEL_SRC ?= ../linux
 CC ?= cc
-CFLAGS ?= -O2 -g
-REPRO_HOME_CFLAGS :=
-ifneq ($(strip $(HOME)),)
-ifneq ($(HOME),/)
-REPRO_HOME_CFLAGS := -ffile-prefix-map=$(HOME)=/home/build
+CFLAGS ?=
+# Compile and link properties: tools/buildflags.sh, the one place they are written.
+$(foreach v,CC CFLAGS CPPFLAGS LDFLAGS,$(if $(filter environment%,$(origin $(v))),$(error $(v) is read from the command line only, not from the environment)))
+WAY_FLAGS := sh $(abspath ../tools/buildflags.sh)
+override WAY_CFLAGS := $(shell $(WAY_FLAGS) c-exe $(abspath ..) $(abspath $(OUT)) /build/w1)
+ifneq ($(.SHELLSTATUS),0)
+$(error tools/buildflags.sh c-exe failed)
 endif
+override WAY_LDFLAGS := $(shell $(WAY_FLAGS) ld-static)
+ifneq ($(.SHELLSTATUS),0)
+$(error tools/buildflags.sh ld-static failed)
 endif
-override REPRO_CFLAGS := $(REPRO_HOME_CFLAGS) -ffile-prefix-map=$(abspath ..)=/waylinux -ffile-prefix-map=$(abspath $(OUT))=/build/w1
-KFLAGS = -std=gnu11 -Wall -Wextra -Werror -static $(CFLAGS) $(REPRO_CFLAGS) -DWAY_KERNEL -I$(OUT)/include
+KFLAGS = -std=gnu11 -Wall -Wextra -Werror $(WAY_CFLAGS) $(CFLAGS) -DWAY_KERNEL -I$(OUT)/include
 COMMON = compat/way_ipc.c compat/way_proc.c compat/way_rights_kernel.c \
          compat/way_audit_kernel.c compat/way_ticket_kernel.c compat/sha256.c
 PLANE = consent/consent_plane.c consent/prompt_rules.c
@@ -32,5 +36,5 @@ $(OUT)/bin/way-launch: tools/way_launch.c $(COMMON) $(HEADERS)
 $(OUT)/bin/way-quota-record: tools/way_quota_record.c compat/way_audit_kernel.c $(HEADERS)
 $(OUT)/bin/%:
 	@mkdir -p $(dir $@)
-	$(CC) $(KFLAGS) -o $@ $(filter %.c,$^)
+	$(CC) $(KFLAGS) $(WAY_LDFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^)
 .PHONY: all

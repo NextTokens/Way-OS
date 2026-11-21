@@ -21,21 +21,25 @@ endif
 OUT := $(OUT_ROOT)/$(VARIANT)
 CC ?= cc
 AR ?= ar
-CFLAGS ?= -O2 -g
-REPRO_HOME_CFLAGS :=
-ifneq ($(strip $(HOME)),)
-ifneq ($(HOME),/)
-REPRO_HOME_CFLAGS := -ffile-prefix-map=$(HOME)=/home/build
+CFLAGS ?=
+# Compile and link properties: tools/buildflags.sh, the one place they are written.
+$(foreach v,CC AR CFLAGS CPPFLAGS LDFLAGS EXTRA_CFLAGS,$(if $(filter environment%,$(origin $(v))),$(error $(v) is read from the command line only, not from the environment)))
+WAY_FLAGS := sh $(abspath ../tools/buildflags.sh)
+override WAY_CFLAGS := $(shell $(WAY_FLAGS) c-exe $(abspath ..) $(abspath $(OUT_ROOT)) /build/ask)
+ifneq ($(.SHELLSTATUS),0)
+$(error tools/buildflags.sh c-exe failed)
 endif
+override WAY_LDFLAGS := $(shell $(WAY_FLAGS) ld-pie)
+ifneq ($(.SHELLSTATUS),0)
+$(error tools/buildflags.sh ld-pie failed)
 endif
-override REPRO_CFLAGS := $(REPRO_HOME_CFLAGS) -ffile-prefix-map=$(abspath ..)=/waylinux -ffile-prefix-map=$(abspath $(OUT_ROOT))=/build/ask
-ALL_CFLAGS := -std=gnu11 -Wall -Wextra $(CFLAGS) $(REPRO_CFLAGS) $(SANFLAGS) $(MOCKFLAGS) $(EXTRA_CFLAGS) -MMD -MP
+ALL_CFLAGS := -std=gnu11 -Wall -Wextra $(WAY_CFLAGS) $(CFLAGS) $(SANFLAGS) $(MOCKFLAGS) $(EXTRA_CFLAGS) -MMD -MP
 $(OUT)/obj/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(ALL_CFLAGS) -c -o $@ $<
 $(OUT)/lib/libwaycompat.a: $(addprefix $(OUT)/obj/,compat/way_ipc.o compat/way_proc.o)
 	@mkdir -p $(dir $@)
 	$(AR) rcs $@ $^
-LINK = @mkdir -p $(dir $@); echo "link $@"; $(CC) $(ALL_CFLAGS) -o $@ $^
+LINK = @mkdir -p $(dir $@); echo "link $@"; $(CC) $(ALL_CFLAGS) $(WAY_LDFLAGS) $(LDFLAGS) -o $@ $^
 include broker/targets.mk
 -include $(OUT)/obj/compat/way_ipc.d $(OUT)/obj/compat/way_proc.d

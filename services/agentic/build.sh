@@ -7,18 +7,24 @@ export TMPDIR=${WL_AGENTIC_SCRATCH:-$WL/local/tmp/way-agentic}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 mkdir -p "$TMPDIR"
 mode=${1:-plain}
+[ $# -eq 0 ] || shift
+# The compilers are parameters (CC=, AR=, RUSTC=), the build machine's own by default.
+CC=cc AR=ar RUSTC=rustc
+for arg; do
+ case $arg in
+  CC=?*) CC=${arg#CC=} ;;
+  AR=?*) AR=${arg#AR=} ;;
+  RUSTC=?*) RUSTC=${arg#RUSTC=} ;;
+  *) echo "services/agentic/build.sh: unknown parameter: $arg" >&2; exit 2 ;;
+ esac
+done
 out=${WL_AGENTIC_OUT:-$WL/local/build/way-agentic/$mode}
 mkdir -p "$out/obj" "$out/bin" "$out/include/linux"
 exec 9>"$out/build.lock"
 flock 9
-flags='-O2 -g -std=gnu11 -Wall -Wextra -Werror'
-rustflags='-Dwarnings -C opt-level=2'
-if [ -n "${HOME:-}" ] && [ "$HOME" != / ]; then
- flags="$flags -ffile-prefix-map=$HOME=/home/build"
- rustflags="$rustflags --remap-path-prefix=$HOME=/home/build"
-fi
-flags="$flags -ffile-prefix-map=$WL=/waylinux"
-rustflags="$rustflags --remap-path-prefix=$WL=/waylinux"
+# Compile and link properties: tools/buildflags.sh, the one place they are written.
+flags="-std=gnu11 -Wall -Wextra -Werror $(sh tools/buildflags.sh c-exe "$WL" "$out" /build/agentic)"
+rustflags="-Dwarnings $(sh tools/buildflags.sh rust "$WL" "$out" /build/agentic)"
 case $mode in
  plain|san)
  # The host stand-ins: the gate client (wayagent_cli.c, through platform.c) speaks their wire.
@@ -32,19 +38,24 @@ case $mode in
  src=${WL_KERNEL_SRC:-$WL/linux}
  for h in way.h way_consent.h lsm.h landlock.h; do cp "$src/include/uapi/linux/$h" "$out/include/linux/"; done
  flags="$flags -DWAY_KERNEL -I$out/include"
- rustflags="$rustflags -C target-feature=+crt-static"
+ rustflags="$rustflags $(sh tools/buildflags.sh rust-static)"
  backend='services/compat/way_rights_kernel.c services/compat/way_audit_kernel.c services/compat/way_ticket_kernel.c' ;;
  *) exit 2 ;;
 esac
 objects=
 for f in services/agentic/platform.c services/compat/way_ipc.c services/compat/way_proc.c $backend; do
  obj=$out/obj/$(basename "$f" .c).o
- cc $flags -c "$f" -o "$obj"
+ $CC $flags -c "$f" -o "$obj"
  objects="$objects $obj"
 done
 obj=$out/obj/sha256.o
-cc $flags -c services/compat/sha256.c -o "$obj"
+$CC $flags -c services/compat/sha256.c -o "$obj"
 objects="$objects $obj"
-ar rcs "$out/libagentic.a" $objects
-rustc --edition=2021 $rustflags services/agentic/main.rs -L "$out" -l static=agentic -o "$out/bin/way-agentic"
+$AR rcs "$out/libagentic.a" $objects
+$RUSTC --edition=2021 $rustflags services/agentic/main.rs -L "$out" -l static=agentic -o "$out/bin/way-agentic"
+if [ "$mode" = kernel ]; then
+ # The first-boot console drain of the agentic image (/usr/lib/way-agentic/console-drain).
+ ldflags=$(sh tools/buildflags.sh ld-static)
+ $CC $flags $ldflags services/agentic/console-drain.c -o "$out/bin/console-drain"
+fi
 printf '%s\n' "$out/bin/way-agentic"

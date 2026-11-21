@@ -1,22 +1,60 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
+# The recipes of the prompt's programs (image/programs.policy): way-prompt, way-sak-listener,
+# way-prompt-failure and no-xwayland.so in OUT/bin, and the two that link the PAM library,
+# pam_way_rights.so and way-phrase, in OUT/pam.
+#
+#   sh desktop/prompt/build.sh [OUT=dir] [KERNEL_SRC=dir] [PAM_INCLUDE=dir] [PAM_LIB=dir]
+#                              [CC=cc] [AR=ar] [RUSTC=rustc]
+#
+# OUT defaults to WL_PROMPT_OUT, then local/build/way-prompt; KERNEL_SRC to WL_KERNEL_SRC,
+# then linux/. PAM_INCLUDE and PAM_LIB are the PAM headers and library folder (the tool
+# root's by default; the build machine's own are never searched for them). The compile and
+# link properties come from tools/buildflags.sh alone.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export TMPDIR=${WL_PROMPT_SCRATCH:-$WL/local/tmp/way-prompt}
 OUT=${WL_PROMPT_OUT:-$WL/local/build/way-prompt}
 SRC=${WL_KERNEL_SRC:-$WL/linux}
-mkdir -p "$TMPDIR" "$OUT/obj" "$OUT/bin" "$OUT/include/linux"
+PAM_INCLUDE=$WL/local/toolroot/usr/include
+PAM_LIB=$WL/local/toolroot/usr/lib/x86_64-linux-gnu
+CC=cc AR=ar RUSTC=rustc
+for arg; do
+    case $arg in
+        OUT=/?*) OUT=${arg#OUT=} ;;
+        KERNEL_SRC=/?*) SRC=${arg#KERNEL_SRC=} ;;
+        PAM_INCLUDE=/?*) PAM_INCLUDE=${arg#PAM_INCLUDE=} ;;
+        PAM_LIB=/?*) PAM_LIB=${arg#PAM_LIB=} ;;
+        CC=?*) CC=${arg#CC=} ;;
+        AR=?*) AR=${arg#AR=} ;;
+        RUSTC=?*) RUSTC=${arg#RUSTC=} ;;
+        *) echo "desktop/prompt/build.sh: unknown parameter: $arg" >&2; exit 2 ;;
+    esac
+done
+mkdir -p "$TMPDIR" "$OUT/obj" "$OUT/bin" "$OUT/pam" "$OUT/include/linux"
+flags=$WL/tools/buildflags.sh
+cflags="-std=gnu11 -Wall -Wextra -Werror $(sh "$flags" c-exe "$WL" "$OUT" /build/prompt)"
+picflags="-std=gnu11 -Wall -Wextra -Werror $(sh "$flags" c-pic "$WL" "$OUT" /build/prompt)"
+rustflags="-D warnings $(sh "$flags" rust "$WL" "$OUT" /build/prompt)"
+rust_static=$(sh "$flags" rust-static)
+ld_static=$(sh "$flags" ld-static)
+ld_pie=$(sh "$flags" ld-pie)
+ld_shared=$(sh "$flags" ld-shared)
 for h in way way_consent lsm landlock; do cp "$SRC/include/uapi/linux/$h.h" "$OUT/include/linux/"; done
 objects=""
 for src in desktop/prompt/adapter.c services/consent/prompt_rules.c services/compat/way_ipc.c services/compat/way_proc.c services/compat/way_rights_kernel.c; do
     obj=$OUT/obj/$(basename "$src" .c).o
-    cc -std=gnu11 -O2 -g -Wall -Wextra -Werror -DWAY_KERNEL -I "$OUT/include" -c "$WL/$src" -o "$obj"
+    $CC $cflags -DWAY_KERNEL -I "$OUT/include" -c "$WL/$src" -o "$obj"
     objects="$objects $obj"
 done
-ar rcs "$OUT/libprompt.a" $objects
-rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static -L "$OUT" -l static=prompt "$WL/desktop/prompt/main.rs" -o "$OUT/bin/way-prompt"
-rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static "$WL/desktop/prompt/attention.rs" -o "$OUT/bin/way-sak-listener"
-cc -static -std=gnu11 -O2 -Wall -Wextra -Werror -I "$OUT/include" "$WL/desktop/prompt/failure.c" "$WL/services/compat/way_audit_kernel.c" -o "$OUT/bin/way-prompt-failure"
-cc -std=gnu11 -O2 -fPIC -shared -nostdlib -Wall -Wextra -Werror -Wl,-z,defs -Wl,-z,relro,-z,now \
-    "$WL/desktop/prompt/no_xwayland.c" -o "$OUT/bin/no-xwayland.so"
+rm -f "$OUT/libprompt.a"
+$AR rcs "$OUT/libprompt.a" $objects
+$RUSTC --edition=2024 $rustflags $rust_static -L "$OUT" -l static=prompt "$WL/desktop/prompt/main.rs" -o "$OUT/bin/way-prompt"
+$RUSTC --edition=2024 $rustflags $rust_static "$WL/desktop/prompt/attention.rs" -o "$OUT/bin/way-sak-listener"
+$CC $cflags $ld_static -I "$OUT/include" "$WL/desktop/prompt/failure.c" "$WL/services/compat/way_audit_kernel.c" -o "$OUT/bin/way-prompt-failure"
+# No C library at all: it is preloaded into the kiosk compositor and defines one function.
+$CC $picflags -nostdlib $ld_shared "$WL/desktop/prompt/no_xwayland.c" -o "$OUT/bin/no-xwayland.so"
+$CC $picflags -I "$PAM_INCLUDE" -I "$OUT/include" "$WL/desktop/prompt/pam_way_rights.c" \
+    $ld_shared -L "$PAM_LIB" -lpam -o "$OUT/pam/pam_way_rights.so"
+$CC $cflags -I "$PAM_INCLUDE" "$WL/desktop/prompt/phrase.c" $ld_pie -L "$PAM_LIB" -lpam -o "$OUT/pam/way-phrase"
 echo 'prompt build: PASS'

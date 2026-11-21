@@ -40,5 +40,6 @@ ldd "$SWTPM" | awk '$2 == "=>" && $3 ~ /^\// { print $3 }
                     $1 ~ /^\/.*ld-linux/ { print $1 }' |
 while read -r library; do cp -L "$library" "$PAYLOAD/swtpm/lib/"; done
 cp "$WL"/tests/way-interface/guest/*.sh "$PAYLOAD/"
+cp "$WL/tests/way-interface/guest/bases" "$PAYLOAD/"
 chmod 755 "$PAYLOAD"/bin/* "$PAYLOAD"/ship/* "$PAYLOAD"/old/* "$PAYLOAD"/*.sh
 printf '%s\n' "$PAYLOAD"

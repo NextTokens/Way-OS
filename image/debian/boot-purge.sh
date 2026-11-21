@@ -65,7 +65,7 @@ if [ -b "$esp" ]; then
 fi
 # The pin is proved, not assumed: with it, apt has no candidate for a kernel or a distributor
 # loader; without it (the same indexes), it has one.
-held='linux-image-cloud-amd64 linux-image-amd64 linux-headers-amd64 shim-signed grub-efi-amd64-signed systemd-boot-efi-amd64-signed debian-installer-13-netboot-amd64'
+held='linux-image-cloud-amd64 linux-image-amd64 linux-headers-amd64 shim-signed grub-efi-amd64-signed systemd-boot-efi-amd64-signed debian-installer-13-netboot-amd64 golang-1.24-src'
 unpinned='-o Dir::Etc::PreferencesParts=/nonexistent -o Dir::Etc::Preferences=/nonexistent'
 # shellcheck disable=SC2086
 if ! apt-cache $unpinned policy linux-image-cloud-amd64 | grep -q 'Candidate: [0-9]'; then
@@ -74,9 +74,9 @@ fi
 # shellcheck disable=SC2086
 apt-cache $unpinned policy $held > "$results/boot-hold-unpinned.log"
 apt-cache policy $held > "$results/boot-hold.log"
-[ "$(grep -c 'Candidate: [0-9]' "$results/boot-hold-unpinned.log")" = 7 ] ||
+[ "$(grep -c 'Candidate: [0-9]' "$results/boot-hold-unpinned.log")" = 8 ] ||
     fail 'the archive offers no kernel to prove the pin against'
-[ "$(grep -c 'Candidate: (none)' "$results/boot-hold.log")" = 7 ] || fail 'the APT pin does not hold'
+[ "$(grep -c 'Candidate: (none)' "$results/boot-hold.log")" = 8 ] || fail 'the APT pin does not hold'
 if apt-get -s install linux-image-amd64 > "$results/boot-hold-install.log" 2>&1; then
     fail 'apt would install a distribution kernel'
 fi

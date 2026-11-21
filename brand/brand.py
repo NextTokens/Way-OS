@@ -2,15 +2,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The WayLinux brand: its one configuration, the files it puts in an image, and their packages.
 
-    brand.py value KEY            one value of brand/brand.conf (after WL_HOME_URL)
-    brand.py identity DIR BUILD   the identity files (os-release ...) under DIR
-    brand.py stage DIR BUILD      both package trees and their .deb files under DIR
-    brand.py svg NAME [VARIANT]   a filled SVG source on standard output
-    brand.py overlay DIR          the test instances' brand overlay (wallpaper, settings) under DIR
+    brand.py [--base B] value KEY            one value of brand/brand.conf (after WL_HOME_URL)
+    brand.py [--base B] identity DIR BUILD   the identity files (os-release ...) under DIR
+    brand.py [--base B] stage DIR BUILD      both package trees and their .deb files under DIR
+    brand.py svg NAME [VARIANT]              a filled SVG source on standard output
+    brand.py overlay DIR                     the test instances' brand overlay (wallpaper, settings)
 
-BUILD is the outer commit (12 hex digits are used as BUILD_ID). Packages are built with the
-build machine's dpkg-deb, owned by root, with every time set to SOURCE_DATE_EPOCH, so two
-stagings of one commit give the same bytes.
+B is the base the packages are made for, by the tree's base selector: ubuntu (the default, the
+earlier base) or debian. BUILD is the outer commit (12 hex digits are used as BUILD_ID). Packages
+are built with the build machine's dpkg-deb, owned by root, with every time set to
+SOURCE_DATE_EPOCH, so two stagings of one commit give the same bytes.
 """
 import os
 import re
@@ -35,9 +36,59 @@ DIVERTED = ('/usr/lib/os-release', '/etc/lsb-release', '/etc/issue', '/etc/issue
 REPLACES = ('ubuntu-wallpapers', 'ubuntu-wallpapers-resolute', 'plymouth-theme-ubuntu-text',
             'ubuntu-settings')
 PROVIDES = ('ubuntu-wallpapers', 'plymouth-theme')
+# The keys of brand.conf that name the base; DEBIAN_<key> holds the Debian base's value.
+BASE_KEYS = ('ID_LIKE', 'BASE_CODENAME', 'BASE_NAME', 'BASE_MARK', 'BASE_OWNER', 'BASE_PARTY')
+# Where the Debian base's packages find a vendor logo: the vendor-logos alternative (a folder),
+# and its files: (name, drawing, PNG height or None for the SVG source).
+VENDOR_LOGOS = '/usr/share/waylinux/vendor-logos'
+VENDOR_LOGO_FILES = tuple(
+    [('logo.svg', 'logo', None), ('logo-text.svg', 'wordmark', None), ('logo-text-version.svg', 'wordmark', None)] +
+    [(f'logo-{h}.png', 'logo', h) for h in (64, 128, 256)] +
+    [(f'logo-text{v}-{h}.png', 'wordmark', h) for v in ('', '-version') for h in (64, 128, 256)])
+# What the packages are on each base. diverted: the identity files waylinux-base-files diverts
+# and writes; attribution: the one of them that carries the attribution text; codename: the
+# os-release key of the base's codename (None: none); replaces: the packages waylinux-brand
+# conflicts with and replaces; provides: the names it provides (the base's Settings or shell
+# depend on that name); splash: the Plymouth theme; alternatives: (name, link, path, priority)
+# registered by waylinux-brand's postinst and removed by its prerm; start_in_overview: the
+# shell key the base's desktop has; affiliation and mark_verb: the words of the attribution's
+# second paragraph (on Debian the trademark policy's own example: "X is not affiliated with
+# Debian. Debian is a registered trademark owned by Software in the Public Interest, Inc.");
+# brand_excludes and base_excludes: the dpkg path-exclude lines (with their comment) of each
+# package, None for no file.
+BASES = {
+    'ubuntu': dict(
+        diverted=DIVERTED, attribution='/etc/legal', codename='UBUNTU_CODENAME',
+        replaces=REPLACES, provides=PROVIDES, splash=True,
+        alternatives=(('default.plymouth', '/usr/share/plymouth/themes/default.plymouth',
+                       '/usr/share/plymouth/themes/waylinux/waylinux.plymouth', 150),),
+        start_in_overview=True, affiliation='is not affiliated with or endorsed by', mark_verb='of',
+        brand_excludes="# The distributor's Settings panel for its dock is not installed on WayLinux.\n"
+                       'path-exclude=/usr/share/applications/gnome-ubuntu-panel.desktop\n'
+                       "# Nor the shell mode of the distributor's session, which is not installed.\n"
+                       'path-exclude=/usr/share/gnome-shell/modes/ubuntu.json\n',
+        base_excludes="# The distributor's logos from base-files are not installed on WayLinux.\n"
+                      'path-exclude=/usr/share/pixmaps/ubuntu-logo*\n'),
+    # Debian 13: no lsb-release file, no legal file and no motd scripts in base-files; the
+    # message of the day is /etc/motd. dpkg's vendor is the project's own (/etc/dpkg/origins/
+    # <ID>, Parent: Debian), and the name dpkg reads, origins/default, points at it (Debian's
+    # guidance for derivatives). desktop-base is the package of the base's artwork (its
+    # wallpaper, lock and login backgrounds, the loader's background and the vendor logos);
+    # Settings depends on it by name. No boot splash: the base's image has no Plymouth.
+    'debian': dict(
+        diverted=('/usr/lib/os-release', '/etc/issue', '/etc/issue.net', '/etc/motd',
+                  '/etc/dpkg/origins/default'),
+        attribution='/etc/motd', codename=None,
+        replaces=('desktop-base',), provides=('desktop-base',), splash=False,
+        alternatives=(('vendor-logos', '/usr/share/images/vendor-logos', VENDOR_LOGOS, 60),),
+        start_in_overview=False, affiliation='is not affiliated with', mark_verb='owned by',
+        brand_excludes=None, base_excludes=None),
+}
 
 
-def conf(path=HERE / 'brand.conf'):
+def conf(path=HERE / 'brand.conf', base='ubuntu'):
+    if base not in BASES:
+        raise ValueError(f'no base {base!r}: one of {", ".join(BASES)}')
     values = {}
     for number, line in enumerate(path.read_text().splitlines(), 1):
         if not line.strip() or line.lstrip().startswith('#'):
@@ -46,6 +97,9 @@ def conf(path=HERE / 'brand.conf'):
         if not match:
             raise ValueError(f'{path}:{number}: not KEY="value"')
         values[match[1]] = match[2]
+    if base != 'ubuntu':
+        for key in BASE_KEYS:
+            values[key] = values.get(f'{base.upper()}_{key}', '')
     home = os.environ.get('WL_HOME_URL')
     if home:
         if not re.fullmatch(r'https://[A-Za-z0-9.-]+(/[A-Za-z0-9._~/-]*)?', home):
@@ -87,7 +141,7 @@ def source(name, values, variant=None):
     return fill(template, extra)
 
 
-def os_release(values, build):
+def os_release(values, build, base='ubuntu'):
     build_id = build[:12]
     if not re.fullmatch(r'[0-9a-f]{12}', build_id):
         raise ValueError('BUILD must be a commit id')
@@ -104,8 +158,9 @@ def os_release(values, build):
         ('VENDOR_NAME', values['VENDOR_NAME']), ('VENDOR_URL', values['HOME_URL']),
         ('LOGO', values['LOGO']), ('ANSI_COLOR', ansi(values['LUMEN'])),
         ('DEFAULT_HOSTNAME', values['DEFAULT_HOSTNAME']),
-        ('UBUNTU_CODENAME', values['BASE_CODENAME']),
     ]
+    if BASES[base]['codename']:
+        lines.append((BASES[base]['codename'], values['BASE_CODENAME']))
     out = []
     for key, value in lines:
         if value:
@@ -114,8 +169,8 @@ def os_release(values, build):
     return '\n'.join(out) + '\n'
 
 
-def legal(values):
-    """The factual attribution of /etc/legal, wrapped for an 80-column console."""
+def legal(values, base='ubuntu'):
+    """The factual attribution (/etc/legal, on Debian /etc/motd), wrapped for an 80-column console."""
     import textwrap
     # True of the interim root (the distributor's cloud image plus packages) and of the root built
     # from a pinned package list alike, and true before the project's source is public: the
@@ -124,31 +179,41 @@ def legal(values):
              f"{values['BASE_NAME']} packages. Each program's licence is in "
              f"/usr/share/doc/*/copyright. The source of the {values['NAME']} project's own parts "
              f"is kept by the project, whose address is {values['HOME_URL']}.")
-    second = (f"{values['NAME']} is not affiliated with or endorsed by "
-              f"{values['BASE_OWNER'].removesuffix(' Ltd.')}. "
-              f"{values['BASE_MARK']} is a registered trademark of {values['BASE_OWNER']}")
+    second = (f"{values['NAME']} {BASES[base]['affiliation']} {values['BASE_PARTY']}. "
+              f"{values['BASE_MARK']} is a registered trademark {BASES[base]['mark_verb']} "
+              f"{values['BASE_OWNER']}")
     return '\n'.join(textwrap.fill(p, 76) for p in (first, '', second)).replace('\n\n\n', '\n\n') + '\n'
 
 
-def identity(values, build):
-    """{absolute path: (mode, text)} of the identity files."""
+def origins(values):
+    """dpkg's vendor record of the project (deb-origin(5)); its addresses are brand.conf's."""
+    return (f"Vendor: {values['NAME']}\nVendor-URL: {values['HOME_URL']}\n"
+            f"Bugs: {values['BUG_REPORT_URL']}\nParent: Debian\n")
+
+
+def identity(values, build, base='ubuntu'):
+    """{absolute path: (mode, text)} of the identity files of the base (BASES diverted); a mode of
+    None is a symbolic link to the text."""
     pretty = values['PRETTY_NAME']
-    return {
-        '/usr/lib/os-release': (0o644, os_release(values, build)),
+    files = {
+        '/usr/lib/os-release': (0o644, os_release(values, build, base)),
         '/etc/lsb-release': (0o644, f"DISTRIB_ID={values['NAME']}\nDISTRIB_RELEASE={values['VERSION_ID']}\n"
                                     f'DISTRIB_DESCRIPTION="{pretty}"\n'),
         '/etc/issue': (0o644, f'{pretty} \\n \\l\n\n'),
         '/etc/issue.net': (0o644, f'{pretty}\n'),
-        '/etc/legal': (0o644, '\n' + legal(values) + '\n'),
+        '/etc/legal': (0o644, '\n' + legal(values, base) + '\n'),
+        '/etc/motd': (0o644, '\n' + legal(values, base) + '\n'),
+        '/etc/dpkg/origins/default': (None, values['ID']),
         '/etc/update-motd.d/00-header': (0o755, '#!/bin/sh\n# The WayLinux message-of-the-day header.\n'
             f'printf "Welcome to {pretty} (%s %s %s)\\n" "$(uname -o)" "$(uname -r)" "$(uname -m)"\n'),
         '/etc/update-motd.d/10-help-text': (0o755, '#!/bin/sh\n# Where WayLinux help is.\nprintf "\\n"\n'
             f'printf " * Documentation:  %s\\n" "{values["DOCUMENTATION_URL"]}"\n'
             f'printf " * Report problems: %s\\n" "{values["BUG_REPORT_URL"]}"\n'),
     }
+    return {path: files[path] for path in BASES[base]['diverted']}
 
 
-def gschema_override(values):
+def gschema_override(values, base='ubuntu'):
     bg = '/usr/share/backgrounds/waylinux'
     start = values['DESKTOP_WALLPAPER']
     if start not in ('dark', 'light'):
@@ -180,8 +245,7 @@ logo='/usr/share/pixmaps/{values['LOGO']}-text-dark.svg'
 
 [org.gnome.shell]
 favorite-apps=['org.gnome.Nautilus.desktop', 'org.gnome.Terminal.desktop', 'org.gnome.Settings.desktop', 'yelp.desktop']
-start-in-overview=false
-
+{'start-in-overview=false' + chr(10) if BASES[base]['start_in_overview'] else ''}
 [org.gnome.crypto.pgp]
 keyservers=['hkps://keys.openpgp.org']
 """
@@ -234,6 +298,9 @@ ScriptFile=/usr/share/plymouth/themes/waylinux/waylinux.script
 def write(root, path, data, mode=0o644):
     target = root / path.lstrip('/')
     target.parent.mkdir(parents=True, exist_ok=True)
+    if mode is None:
+        target.symlink_to(data)
+        return
     if isinstance(data, str):
         data = data.encode()
     target.write_bytes(data)
@@ -250,7 +317,7 @@ def render_png(text, size, fit='stretch', ground=None):
     return out.getvalue()
 
 
-def brand_tree(root, values):
+def brand_tree(root, values, base='ubuntu'):
     logo = source('logo', values)
     dark_mark, light_mark = source('wordmark', values, 'dark'), source('wordmark', values, 'light')
     name = values['LOGO']
@@ -264,7 +331,37 @@ def brand_tree(root, values):
         write(root, f'/usr/share/backgrounds/waylinux/waylinux-{variant}.png',
               render_png(source('wallpaper', values, variant), WALLPAPER, ground=rgb(values['NIGHT'])))
     write(root, '/usr/share/gnome-background-properties/waylinux.xml', background_properties(values))
-    write(root, '/usr/share/glib-2.0/schemas/90_waylinux-brand.gschema.override', gschema_override(values))
+    write(root, '/usr/share/glib-2.0/schemas/90_waylinux-brand.gschema.override', gschema_override(values, base))
+    if base == 'debian':
+        vendor_logos(root, values)
+    if BASES[base]['splash']:
+        splash_tree(root, values, logo)
+    write(root, '/usr/share/doc/waylinux-brand/copyright', copyright_text(values, 'brand', base))
+    if BASES[base]['brand_excludes']:
+        # Settings lists a panel only with its desktop file: the distributor's own panel (dock and
+        # desktop icons, which are gone) is not installed. Nor is the shell's mode file of the
+        # distributor's session (gnome-shell-common), whose session package is purged.
+        write(root, '/etc/dpkg/dpkg.cfg.d/waylinux-brand', BASES[base]['brand_excludes'])
+
+
+def vendor_logos(root, values):
+    """The vendor-logos folder: the brand's mark and wordmark under the file names Debian's
+    packages read there (desktop-base's debian-logos), the wordmark in the ink for dark grounds
+    (the login screen's). A PNG's number is its height."""
+    sources = {'logo': source('logo', values), 'wordmark': source('wordmark', values, 'dark')}
+    for name, drawing, height in VENDOR_LOGO_FILES:
+        text = sources[drawing]
+        if height is None:
+            write(root, f'{VENDOR_LOGOS}/{name}', text)
+            continue
+        _x, _y, box_width, box_height = svg.Drawing(text).box
+        width = round(box_width * height / box_height)
+        write(root, f'{VENDOR_LOGOS}/{name}', render_png(text, (width, height)))
+    # The alternative's link is made in this folder; desktop-base, whose place it was, is gone.
+    (root / 'usr/share/images').mkdir(parents=True, exist_ok=True)
+
+
+def splash_tree(root, values, logo):
     theme, script = plymouth_files(values)
     write(root, '/usr/share/plymouth/themes/waylinux/waylinux.plymouth', theme)
     write(root, '/usr/share/plymouth/themes/waylinux/waylinux.script', script)
@@ -275,18 +372,9 @@ def brand_tree(root, values):
     pixel = BytesIO()
     Image.new('RGB', (1, 1), rgb(values['LUMEN'])).save(pixel, 'PNG')
     write(root, '/usr/share/plymouth/themes/waylinux/progress.png', pixel.getvalue())
-    write(root, '/usr/share/doc/waylinux-brand/copyright', copyright_text(values, 'brand'))
-    # Settings lists a panel only with its desktop file: the distributor's own panel (dock and
-    # desktop icons, which are gone) is not installed. Nor is the shell's mode file of the
-    # distributor's session (gnome-shell-common), whose session package is purged.
-    write(root, '/etc/dpkg/dpkg.cfg.d/waylinux-brand',
-          "# The distributor's Settings panel for its dock is not installed on WayLinux.\n"
-          'path-exclude=/usr/share/applications/gnome-ubuntu-panel.desktop\n'
-          "# Nor the shell mode of the distributor's session, which is not installed.\n"
-          'path-exclude=/usr/share/gnome-shell/modes/ubuntu.json\n')
 
 
-def copyright_text(values, kind):
+def copyright_text(values, kind, base='ubuntu'):
     head = ('Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n'
             f"Upstream-Name: {values['NAME']}\nSource: {values['HOME_URL']}\n\n")
     if kind == 'brand':
@@ -295,21 +383,23 @@ def copyright_text(values, kind):
             " The terms of the brand's own artwork are not settled. Proposed, not yet confirmed\n"
             ' by the owner: CC BY-SA 4.0 for the wallpaper and decorative artwork, and the logo\n'
             " and wordmark reserved, usable under the project's trademark policy. Until the\n"
-            ' owner confirms, all rights are reserved.\n\n'
-            'Files: usr/share/plymouth/themes/waylinux/waylinux.script\n'
-            'Copyright: The WayLinux project\nLicense: GPL-3.0-or-later\n'
-            ' On WayLinux systems the full text is in /usr/share/common-licenses/GPL-3.\n')
+            ' owner confirms, all rights are reserved.\n' + (
+                '\nFiles: usr/share/plymouth/themes/waylinux/waylinux.script\n'
+                'Copyright: The WayLinux project\nLicense: GPL-3.0-or-later\n'
+                ' On WayLinux systems the full text is in /usr/share/common-licenses/GPL-3.\n'
+                if BASES[base]['splash'] else ''))
     return head + ('Files: *\nCopyright: The WayLinux project\nLicense: GPL-3.0-or-later\n'
                    ' On WayLinux systems the full text is in /usr/share/common-licenses/GPL-3.\n')
 
 
-def base_tree(root, values, build):
-    for path, (mode, text) in identity(values, build).items():
+def base_tree(root, values, build, base='ubuntu'):
+    for path, (mode, text) in identity(values, build, base).items():
         write(root, path, text, mode)
-    write(root, '/etc/dpkg/dpkg.cfg.d/waylinux-base-files',
-          '# The distributor\'s logos from base-files are not installed on WayLinux.\n'
-          'path-exclude=/usr/share/pixmaps/ubuntu-logo*\n')
-    write(root, '/usr/share/doc/waylinux-base-files/copyright', copyright_text(values, 'base'))
+    if base == 'debian':
+        write(root, f"/etc/dpkg/origins/{values['ID']}", origins(values))
+    if BASES[base]['base_excludes']:
+        write(root, '/etc/dpkg/dpkg.cfg.d/waylinux-base-files', BASES[base]['base_excludes'])
+    write(root, '/usr/share/doc/waylinux-base-files/copyright', copyright_text(values, 'base', base))
 
 
 def control(values, package, description, extra=''):
@@ -318,8 +408,8 @@ def control(values, package, description, extra=''):
             f"Homepage: {values['HOME_URL']}\n{extra}Description: {description}\n")
 
 
-def divert_scripts():
-    paths = ' '.join(DIVERTED)
+def divert_scripts(base='ubuntu'):
+    paths = ' '.join(BASES[base]['diverted'])
     preinst = f"""#!/bin/sh
 # Keep the distributor's identity files aside so that its base-files upgrades write there.
 set -e
@@ -352,19 +442,22 @@ fi
     return preinst, postrm
 
 
-def brand_scripts():
-    postinst = """#!/bin/sh
+def brand_scripts(base='ubuntu'):
+    """postinst and prerm of waylinux-brand: each alternative of the base registered on
+    configure, removed on remove."""
+    install = ''.join(f'    update-alternatives --install {link} {name} \\\n        {path} {priority}\n'
+                      for name, link, path, priority in BASES[base]['alternatives'])
+    remove = ''.join(f'    update-alternatives --remove {name} {path}\n'
+                     for name, _link, path, _priority in BASES[base]['alternatives'])
+    postinst = f"""#!/bin/sh
 set -e
 if [ "$1" = configure ]; then
-    update-alternatives --install /usr/share/plymouth/themes/default.plymouth default.plymouth \\
-        /usr/share/plymouth/themes/waylinux/waylinux.plymouth 150
-fi
+{install}fi
 """
-    prerm = """#!/bin/sh
+    prerm = f"""#!/bin/sh
 set -e
 if [ "$1" = remove ]; then
-    update-alternatives --remove default.plymouth /usr/share/plymouth/themes/waylinux/waylinux.plymouth
-fi
+{remove}fi
 """
     return postinst, prerm
 
@@ -382,35 +475,40 @@ def build_deb(tree, out, epoch):
                    check=True, env=env, stdout=subprocess.DEVNULL)
 
 
-def stage(out, build):
+def stage(out, build, base='ubuntu'):
     epoch = int(os.environ['SOURCE_DATE_EPOCH'])
-    values = conf()
+    values = conf(base=base)
+    spec = BASES[base]
     out = Path(out)
     if out.exists():
         shutil.rmtree(out)
     brand = out / 'waylinux-brand'
-    base = out / 'waylinux-base-files'
-    brand_tree(brand, values)
-    base_tree(base, values, build)
+    identity_tree = out / 'waylinux-base-files'
+    brand_tree(brand, values, base)
+    base_tree(identity_tree, values, build, base)
     rel = lambda names: ', '.join(names)
     write(brand, '/DEBIAN/control', control(
         values, 'waylinux-brand', f"{values['NAME']} artwork and desktop defaults",
-        f'Provides: {rel(PROVIDES)}\nConflicts: {rel(REPLACES)}\nReplaces: {rel(REPLACES)}\n'))
-    write(brand, '/DEBIAN/conffiles', '/etc/dpkg/dpkg.cfg.d/waylinux-brand\n')
-    postinst, prerm = brand_scripts()
+        f"Provides: {rel(spec['provides'])}\nConflicts: {rel(spec['replaces'])}\n"
+        f"Replaces: {rel(spec['replaces'])}\n"))
+    if spec['brand_excludes']:
+        write(brand, '/DEBIAN/conffiles', '/etc/dpkg/dpkg.cfg.d/waylinux-brand\n')
+    postinst, prerm = brand_scripts(base)
     write(brand, '/DEBIAN/postinst', postinst, 0o755)
     write(brand, '/DEBIAN/prerm', prerm, 0o755)
-    write(base, '/DEBIAN/control', control(
-        values, 'waylinux-base-files', f"{values['NAME']} identity files (os-release, issue, legal, motd)",
+    summary = 'os-release, issue, legal, motd' if base == 'ubuntu' else 'os-release, issue, motd, dpkg vendor'
+    write(identity_tree, '/DEBIAN/control', control(
+        values, 'waylinux-base-files', f"{values['NAME']} identity files ({summary})",
         'Depends: base-files\n'))
-    preinst, postrm = divert_scripts()
-    write(base, '/DEBIAN/preinst', preinst, 0o755)
-    write(base, '/DEBIAN/postrm', postrm, 0o755)
+    preinst, postrm = divert_scripts(base)
+    write(identity_tree, '/DEBIAN/preinst', preinst, 0o755)
+    write(identity_tree, '/DEBIAN/postrm', postrm, 0o755)
     # The identity texts are not conffiles: they are made from brand.conf (change them there), the
     # distributor's own conffiles wait under .distrib, and a kept conffile would stand in the way of
     # putting those back on removal (divert_scripts()).
-    write(base, '/DEBIAN/conffiles', '/etc/dpkg/dpkg.cfg.d/waylinux-base-files\n')
-    for tree in (brand, base):
+    if spec['base_excludes']:
+        write(identity_tree, '/DEBIAN/conffiles', '/etc/dpkg/dpkg.cfg.d/waylinux-base-files\n')
+    for tree in (brand, identity_tree):
         build_deb(tree, out / f'{tree.name}.deb', epoch)
     return out
 
@@ -441,14 +539,19 @@ start-in-overview=false
 
 
 def main(argv):
+    base = 'ubuntu'
+    if len(argv) >= 2 and argv[0] == '--base':
+        base, argv = argv[1], argv[2:]
+        if base not in BASES:
+            raise SystemExit(f'brand.py: no base {base!r}: one of {", ".join(BASES)}')
     if len(argv) >= 2 and argv[0] == 'value':
-        print(conf()[argv[1]])
+        print(conf(base=base)[argv[1]])
     elif len(argv) == 3 and argv[0] == 'identity':
-        values = conf()
-        for path, (mode, text) in identity(values, argv[2]).items():
+        values = conf(base=base)
+        for path, (mode, text) in identity(values, argv[2], base).items():
             write(Path(argv[1]), path, text, mode)
     elif len(argv) == 3 and argv[0] == 'stage':
-        print(stage(argv[1], argv[2]))
+        print(stage(argv[1], argv[2], base))
     elif len(argv) == 2 and argv[0] == 'overlay':
         overlay(Path(argv[1]))
     elif len(argv) in (2, 3) and argv[0] == 'svg':

@@ -978,6 +978,15 @@ build must stop at the next package step naming it. The desktop layer (`tools/in
 installs in one transaction right after its own proof and fetches nothing after it; it checks the
 indexes again immediately before that transaction in the same way.
 
+**What the pin guarantees, and what it does not.** Every package installed in the Debian image,
+at every version, comes from the pinned signed indexes: the package tool takes nothing from any
+other index during the build, and the installed versions are checked against those indexes. Its
+limits: the packages' own maintainer scripts run as the administrator in a builder guest that has
+the network, and nothing confines what they fetch or write outside the package tool, so the pin
+covers the packages and their versions, not every byte a script could bring in; and this
+project's own programs (all but the Ask programs, below) are still compiled on the build machine,
+whose compiler and tool set are trusted inputs that the pin does not cover.
+
 **This project's own programs** in the Debian image are, in this unit, still compiled on the build
 machine as on the default base; only the Ask programs are compiled in the builder guest. Compiling
 all of them in the builder guest against the image's libraries is the next unit of the move.

@@ -42,6 +42,14 @@ stand-in resolver; no real lookup is ever made (see "The stand-ins" below).
             end totals and counts that differ from the lines, every abnormal end; the base bound
             to its list in the helper; a pin of port 0; pipelined requests; extensions of the
             hello in several orders and odd bytes in its server name; the launcher's own guard.
+  round 5   the connector by enumerated orders of events (connector_orders): a driver with
+            stand-ins on both sides holds the connector still (SIGSTOP), applies an order of the
+            seven events (the relay sends, half-closes, fully closes, stops reading; the guest
+            sends, ends, stops reading), lets it run, and checks against the rules: every byte
+            sent toward a side that read to the end arrives once and in order, the ends are passed
+            on, the status and the time bound are the stated ones. All 2280 orders the two sides
+            can make, each queued while held and stepwise: 4560 runs. The two orders of the
+            round-4 review on their own (connector_review_orders).
   round 4   the relay's half-close is not its full close: a guest that uploads after the host's
             answer and half-close (every byte arrives, the record counts them); a silent guest
             after the half-close (the connector ends after CLOSE_SECONDS); a full close with a
@@ -1584,6 +1592,38 @@ def connector_guest_never_reads(tools):
             raise Fail('a connector whose guest never reads did not end within its idle bound')
         check(status == 3 and time.monotonic() - start < 7, f'it ended with {status} after {time.monotonic() - start:.1f}s')
         check(sent > 0, 'nothing was sent towards the guest')
+        # A guest output that takes less than is held at once (a pipe nobody reads): a write must
+        # not wait for room, or the idle bound would never come.
+        guest2, mine2 = guest_pair()
+        held.append(guest2)
+        r_pipe, w_pipe = os.pipe()
+        import fcntl
+        fcntl.fcntl(w_pipe, 1031, 4096)     # F_SETPIPE_SZ: one page, less than the connector holds
+        start = time.monotonic()
+        p = subprocess.Popen(LIMITED + ['30', str(prog), str(folder / 'talk')], stdin=mine2, stdout=w_pipe)
+        mine2.close()
+        os.close(w_pipe)
+        try:
+            peer2, _ = talk.accept()
+            held.append(peer2)
+            peer2.setblocking(False)
+            end = time.monotonic() + 4
+            while time.monotonic() < end and p.poll() is None:
+                try:
+                    peer2.send(bytes(65536))
+                except BlockingIOError:
+                    time.sleep(0.05)
+                except OSError:
+                    break
+            try:
+                status = p.wait(6)
+            except subprocess.TimeoutExpired:
+                p.terminate()
+                p.wait(10)
+                raise Fail('a connector writing to an output with less room than it holds did not end within its idle bound')
+        finally:
+            os.close(r_pipe)
+        check(status == 3 and time.monotonic() - start < 7, f'to a pipe nobody reads: {status} after {time.monotonic() - start:.1f}s')
     finally:
         for s in held:
             s.close()
@@ -1785,6 +1825,341 @@ def full_close_guest_keeps_sending(tools):
         check(took < 3 and status == 0, f'a full close with a guest that keeps sending: {status} after {took:.1f}s')
         env.wait_for('refuse')
     with_env(tools, body=body)
+
+
+# ---- round 5: the connector by enumerated orders of events --------------------------------------
+#
+# A driver with stand-ins on both sides: the relay's end (a UNIX listener in a 0700 folder) and
+# the guest's (one end of a socket pair, the other the connector's standard input and output).
+# It holds the connector still (SIGSTOP to its own process), applies a sequence of events, lets
+# it run (SIGCONT) and checks delivery, the ends passed on, the exit status and the time bound
+# against a model of the rules. Two schedules: every event queued while the connector is held
+# ("queued"), and the connector running a moment between events ("stepwise").
+
+EVENTS = {'RS': 'the relay sends bytes', 'RH': 'the relay half-closes', 'RF': 'the relay fully closes',
+          'RX': 'the relay stops reading', 'GS': 'the guest sends bytes', 'GE': 'the guest ends its side',
+          'GX': 'the guest stops reading'}
+ORDER_BUILD = ('-DIDLE_SECONDS=4', '-DCLOSE_SECONDS=1', '-DREPLY_SECONDS=3', '-DLIFE_SECONDS=40', '-DCONNECT_SECONDS=2')
+IDLE, CLOSE, REPLY = 4, 1, 3
+# A send is MEDIUM (more than the buffers on the way hold at once, so writes stop part way and go
+# on) toward a side that reads, BIG toward one that stopped reading before it.
+MEDIUM, BIG = 600 << 10, 4 << 20
+# The two orders of the round-4 review: the relay's last bytes and full close with guest input
+# queued; a relay that stops reading after its half-close while the guest has a burst to send.
+REVIEW_ORDERS = ((('RS', 'RF', 'GS'), 'queued'), (('RS', 'RH', 'RX', 'GS'), 'queued'))
+
+
+def all_orders():
+    """Every order of the seven events that can happen: each side's own events in an order it can
+    make them (bytes before an end, the half-close before the full close, no stop of reading after
+    the full close; the guest's bytes before its end), and every interleaving of the two sides."""
+    import itertools
+
+    def before(c, a, b):
+        return not (a in c and b in c) or c.index(a) < c.index(b)
+
+    def stories(events, ok):
+        return [c for n in range(len(events) + 1) for c in itertools.permutations(events, n) if ok(c)]
+
+    def interleave(a, b):
+        if not a or not b:
+            yield a + b
+            return
+        for rest in interleave(a[1:], b):
+            yield (a[0],) + rest
+        for rest in interleave(a, b[1:]):
+            yield (b[0],) + rest
+
+    relay = stories(('RS', 'RH', 'RF', 'RX'), lambda c: before(c, 'RS', 'RH') and before(c, 'RS', 'RF') and
+                    before(c, 'RH', 'RF') and before(c, 'RX', 'RF'))
+    guest = stories(('GS', 'GE', 'GX'), lambda c: before(c, 'GS', 'GE'))
+    return [o for r in relay for g in guest for o in interleave(r, g)]
+
+
+def payload(tag, n):
+    unit = bytes((i * 31 + tag) % 251 for i in range(251))
+    return (unit * (n // 251 + 1))[:n]
+
+
+class End:
+    """One side held by the driver: reads (until told to stop, or the end of stream) and sends."""
+
+    def __init__(self, sock):
+        self.sock = sock
+        sock.setblocking(False)
+        self.got, self.eof, self.reading, self.sent, self.sending = bytearray(), False, True, 0, False
+        self.reader = threading.Thread(target=self.read_loop, daemon=True)
+        self.sender = None
+        self.reader.start()
+
+    def read_loop(self):
+        end = time.monotonic() + 30
+        while self.reading and time.monotonic() < end:
+            r, _, _ = select.select([self.sock], [], [], 0.02)
+            if not r or not self.reading:
+                continue
+            if not self.recv_once():
+                return
+
+    def recv_once(self):
+        try:
+            data = self.sock.recv(65536)
+        except BlockingIOError:
+            return True
+        except OSError:
+            self.eof = True
+            return False
+        if not data:
+            self.eof = True
+            return False
+        self.got += data
+        return True
+
+    def stop_reading(self):
+        self.reading = False
+        self.reader.join(2)
+
+    def drain(self):
+        while not self.eof and self.recv_once():
+            r, _, _ = select.select([self.sock], [], [], 0)
+            if not r:
+                break
+
+    def send(self, data):
+        self.sending = True
+
+        def loop():
+            end = time.monotonic() + 8
+            view = memoryview(data)
+            while self.sent < len(data) and self.sending and time.monotonic() < end:
+                _, w, _ = select.select([], [self.sock], [], 0.02)
+                if not w:
+                    continue
+                try:
+                    self.sent += self.sock.send(view[self.sent:self.sent + 65536])
+                except BlockingIOError:
+                    continue
+                except OSError:
+                    return
+        self.sender = threading.Thread(target=loop, daemon=True)
+        self.sender.start()
+
+    def stop_sending(self):
+        self.sending = False
+        if self.sender:
+            self.sender.join(2)
+
+
+def child_of(pid, seconds=5):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            with open(f'/proc/{pid}/task/{pid}/children') as f:
+                kids = f.read().split()
+            if kids:
+                return int(kids[0])
+        except OSError:
+            pass
+        time.sleep(0.01)
+    raise Fail('the connector did not start under its time limit')
+
+
+def expected(order):
+    """(rs_big, gs_big, the outcomes each direction may have: {True} done, {False} not, or both).
+
+    Every send is more than the buffers on the way hold at once (4 MiB when the other side stopped
+    reading before it, 600 KiB else). Toward a side that stopped reading (before or after the send),
+    whether what was sent by the end still fits the buffers is the kernel's, not the connector's:
+    both outcomes are allowed for that direction, each with its own bound. Toward a side that reads
+    to the end, the outcome is fixed."""
+    has = set(order)
+
+    def after(a, *later):
+        return any(e in has and order.index(e) > order.index(a) for e in later)
+    rs_big = 'RS' in has and 'GX' in has and order.index('GX') < order.index('RS')
+    gs_big = 'GS' in has and 'RX' in has and order.index('RX') < order.index('GS')
+    relay_ends = 'RH' in has or 'RF' in has
+    if not relay_ends:
+        down = {False}
+    elif rs_big or ('RS' in has and after('RS', 'GX')):
+        down = {True, False}          # bytes toward a guest that stopped reading: the buffers decide
+    else:
+        down = {True}
+    if 'RF' in has:
+        up = {True}
+    elif 'GE' not in has:
+        up = {False}
+    elif gs_big or ('GS' in has and after('GS', 'RX')):
+        up = {True, False}
+    else:
+        up = {True}
+    return rs_big, gs_big, down, up
+
+
+def run_order(prog, where, order, schedule):
+    """One order on one schedule: None, or what went wrong."""
+    folder = where / 'f'
+    folder.mkdir(mode=0o700)
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(str(folder / 'sock'))
+    listener.listen(1)
+    guest_sock, mine = socket.socketpair()
+    started = time.monotonic()
+    p = subprocess.Popen(LIMITED + ['30', str(prog), str(folder / 'sock')], stdin=mine, stdout=mine)
+    mine.close()
+    relay = guest = None
+    held = None
+    try:
+        listener.settimeout(5)
+        relay_sock, _ = listener.accept()
+        held = child_of(p.pid)
+        relay, guest = End(relay_sock), End(guest_sock)
+        rs_big, gs_big, downs, ups = expected(order)
+        sent = {'R': b'', 'G': b''}
+        os.kill(held, signal.SIGSTOP)
+        for event in order:
+            if schedule == 'stepwise':
+                try:
+                    os.kill(held, signal.SIGCONT)
+                    time.sleep(0.1)
+                    os.kill(held, signal.SIGSTOP)
+                except ProcessLookupError:
+                    pass                # it ended between events: what it did is judged below
+            if event == 'RS':
+                sent['R'] = payload(1, BIG if rs_big else MEDIUM)
+                relay.send(sent['R'])
+            elif event == 'GS':
+                sent['G'] = payload(2, BIG if gs_big else MEDIUM)
+                guest.send(sent['G'])
+            elif event == 'RH':
+                relay.sock.shutdown(socket.SHUT_WR)
+            elif event == 'GE':
+                guest.sock.shutdown(socket.SHUT_WR)
+            elif event == 'RX':
+                relay.stop_reading()
+            elif event == 'GX':
+                guest.stop_reading()
+            elif event == 'RF':
+                relay.stop_reading()
+                relay.drain()
+                relay.stop_sending()
+                relay.sock.close()
+        last = time.monotonic()
+        try:
+            os.kill(held, signal.SIGCONT)
+        except ProcessLookupError:
+            pass
+        answered = bool({'RS', 'RH', 'RF'} & set(order))
+        outcomes = {}
+        for down_done in downs:
+            for up_done in ups:
+                if down_done and up_done:
+                    outcomes.setdefault(0, []).append(last + 1.5)
+                elif down_done:
+                    outcomes.setdefault(3, []).append(last + CLOSE + 1.5)
+                elif not answered:
+                    outcomes.setdefault(3, []).append(started + REPLY + 1.5)
+                else:
+                    outcomes.setdefault(3, []).append(last + IDLE + 3)
+        bound = max(b for bs in outcomes.values() for b in bs)
+        try:
+            status = p.wait(max(0.5, bound - time.monotonic()) + 5)
+        except subprocess.TimeoutExpired:
+            status = None
+        ended = time.monotonic()
+        if status is None:
+            return 'it never ended'
+        if status not in outcomes:
+            return f'status {status}, not {" or ".join(map(str, sorted(outcomes)))}'
+        if ended > max(outcomes[status]):
+            return f'status {status} {ended - last:.1f}s after the last event, beyond its bound'
+        for end in (relay, guest):
+            end.stop_sending()
+        # What reached each side: all of it where that side read to the end, else a prefix.
+        guest.reader.join(2)
+        if 'RF' not in order:
+            relay.reader.join(2)
+        r_sent = sent['R'][:relay.sent]
+        g_sent = sent['G'][:guest.sent]
+        if 'GX' not in order:
+            if bytes(guest.got) != r_sent:
+                return f'the guest got {len(guest.got)} bytes of the relay\'s {len(r_sent)}, or other ones'
+            if True in downs and len(downs) == 1 and not guest.eof:
+                return 'the relay\'s end did not reach the guest'
+        elif not r_sent.startswith(bytes(guest.got)):
+            return 'the guest got bytes the relay did not send in that order'
+        relay_reads_all = 'RX' not in order and ('RF' not in order or (
+            schedule == 'stepwise' and 'GS' in order and order.index('GS') < order.index('RF')))
+        if relay_reads_all:
+            if bytes(relay.got) != g_sent:
+                return f'the relay got {len(relay.got)} bytes of the guest\'s {len(g_sent)}, or other ones'
+            if 'GE' in order and 'RF' not in order and not relay.eof:
+                return 'the guest\'s end did not reach the relay'
+        elif not g_sent.startswith(bytes(relay.got)):
+            return 'the relay got bytes the guest did not send in that order'
+        return None
+    finally:
+        for end in (relay, guest):
+            if end:
+                end.reading = False
+                end.sending = False
+        if held:
+            try:
+                os.kill(held, signal.SIGCONT)
+            except ProcessLookupError:
+                pass
+        if p.poll() is None:
+            p.terminate()
+            p.wait(10)
+        for s in (listener, guest_sock):
+            s.close()
+        if relay:
+            relay.sock.close()
+
+
+def run_orders(tools, orders, workers=12, stop_after=5):
+    import concurrent.futures
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    where = Path(tempfile.mkdtemp(prefix='p', dir=SCRATCH))
+    failures, count = [], [0]
+    try:
+        prog = build(tools, where, *ORDER_BUILD)
+
+        def one(n, order, schedule):
+            if len(failures) >= stop_after:
+                return
+            run_dir = where / f'r{n}'
+            run_dir.mkdir()
+            try:
+                why = run_order(prog, run_dir, order, schedule)
+            except Exception as error:  # noqa: BLE001 - a broken run is a failed one
+                why = f'{type(error).__name__}: {error}'
+            count[0] += 1
+            if why:
+                failures.append(f'{"-".join(order) or "(none)"} {schedule}: {why}')
+        with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+            list(pool.map(lambda a: one(*a), [(n, o, s) for n, (o, s) in enumerate(orders)]))
+    finally:
+        shutil.rmtree(where, ignore_errors=True)
+    return count[0], failures
+
+
+@case
+def connector_review_orders(tools):
+    ran, failures = run_orders(tools, list(REVIEW_ORDERS), workers=2)
+    check(not failures, '; '.join(failures))
+
+
+@case
+def connector_orders(tools):
+    import random
+    orders = all_orders()
+    check(len(orders) == 2280, f'{len(orders)} orders, not the 2280 the rules allow')
+    runs = [(o, s) for o in orders for s in ('queued', 'stepwise')]
+    random.Random(5).shuffle(runs)          # a mutation shows on an early run, whatever it breaks
+    ran, failures = run_orders(tools, runs)
+    check(not failures, f'{len(failures)} of {ran} runs failed (first ones): ' + '; '.join(failures[:5]))
+    print(f'egress-test: note connector_orders: {len(orders)} orders x 2 schedules = {ran} runs, all as the rules say')
 
 
 # ---- the connector --------------------------------------------------------------------------
@@ -2124,20 +2499,29 @@ MUTATIONS = [
     ('round 3: the total bound closes a tunnel still open', 'relay',
      [("                        flags['stop'] = 'connections'\n                        break",
        "                        pass")], 'cap_with_tunnel_open'),
-    ('round 4: after the relay\'s half-close the guest\'s bytes go on', 'connect',
-     [("\t\t\t\t\tif (!in_open)\n\t\t\t\t\t\treturn 0;\n\t\t\t\t\trelay_ended = answered = 1;",
-       "\t\t\t\t\treturn 0;\n\t\t\t\t\trelay_ended = answered = 1;")], 'half_close_upload'),
-    ('round 4: the relay\'s full close (its hang-up) ends the connector at once', 'connect',
-     [("\t\tif (relay_ended && (fds[1].revents & (POLLHUP | POLLERR)))\n\t\t\treturn 0;",
-       "\t\tif (0)\n\t\t\treturn 0;")], 'connector_done_frees_slot'),
-    ('round 4: a silent guest after the half-close ends within CLOSE_SECONDS', 'connect',
-     [("\t\t\twait = close_by - now_ms();\n\t\t\tif (wait <= 0)\n\t\t\t\treturn 3;\n",
-       "\t\t\twait = IDLE_SECONDS * 1000LL + (close_by - close_by);\n")], 'half_close_silent_guest'),
-    ('round 4: a full close ends a guest that keeps sending (hang-up, failed write)', 'connect',
-     [("\t\tif (relay_ended && (fds[1].revents & (POLLHUP | POLLERR)))\n\t\t\treturn 0;",
-       "\t\tif (0)\n\t\t\treturn 0;"),
-      ("\t\t\t\treturn relay_ended && !i ? 0 : 1;", "\t\t\t\tif (relay_ended && !i)\n\t\t\t\t\tbreak;\n\t\t\t\treturn 1;")],
-     'full_close_guest_keeps_sending'),
+    ('round 5: a direction reads only into its empty buffer', 'connect',
+     [("\treturn !done(w) && !w->ended && w->off == w->len;", "\treturn !done(w) && !w->ended;")], 'connector_orders'),
+    ('round 5: a failed destination ends its own direction only', 'connect',
+     [("\tw->closed = 1;\n\tif (n < 0 && !peer_gone(errno))\n\t\tw->error = 1;\n\treturn 0;\n}\n\n/* A direction",
+       "\t_exit(1);\n}\n\n/* A direction")], 'connector_orders'),
+    ('round 5: the program ends only when both directions are done', 'connect',
+     [("\t\tif (done(&up) && done(&down))\n", "\t\tif (done(&up) || done(&down))\n")], 'connector_review_orders'),
+    ("round 5: the relay's full close closes the guest's direction only", 'connect',
+     [("\t\tif (r >= 0 && (fds[r].revents & (POLLHUP | POLLERR)) && !done(&up))\n\t\t\tup.closed = 1;",
+       "\t\tif (r >= 0 && (fds[r].revents & (POLLHUP | POLLERR)) && !done(&up))\n\t\t\tup.closed = down.closed = 1;")],
+     'connector_review_orders'),
+    ("round 5: the relay's full close (its hang-up) ends the guest's direction at once", 'connect',
+     [("\t\tif (r >= 0 && (fds[r].revents & (POLLHUP | POLLERR)) && !done(&up))\n\t\t\tup.closed = 1;", "")],
+     'connector_done_frees_slot'),
+    ('round 5: after the relay\'s half-close the guest\'s bytes go on', 'connect',
+     [("\t\tif (done(&up) && done(&down))\n", "\t\tif (done(&down))\n")], 'half_close_upload'),
+    ("round 5: one deadline: the guest's silence once the relay's direction is done", 'connect',
+     [("\t\tif (down_done)\n\t\t\tdeadline = sooner(", "\t\tif (0)\n\t\t\tdeadline = sooner(")], 'connector_review_orders'),
+    ("round 5: one deadline: the relay's first answer", 'connect',
+     [("\t\tif (!answered)\n\t\t\tdeadline = sooner(", "\t\tif (answered < 0)\n\t\t\tdeadline = sooner(")], 'connector_bounds'),
+    ("round 5: one deadline: no byte moved for the idle time", 'connect',
+     [("\t\tdeadline = moved + IDLE_SECONDS * 1000LL;\n", "\t\tdeadline = moved + 3600 * 1000LL;\n")],
+     'connector_guest_never_reads'),
     ('round 3: the connector never blocks in a write', 'connect',
      [("nonblocking(0) != 0 || nonblocking(1) != 0 || ", "")], 'connector_guest_never_reads'),
     ('round 3: a connector without a slot leaves the mark', 'connect', [('\t\tmark(argv[1], len, "slots");\n', '\n')],
@@ -2168,9 +2552,6 @@ MUTATIONS = [
      'lists'),
     ('round 2: the connector reaches the relay within its bound', 'connect',
      [("\t\tif (now_ms() >= end)\n", "\t\tif (end < 0)\n")], 'connector_bounds'),
-    ('round 2: the connector waits for the first answer within its bound', 'connect',
-     [("\t\t\twait = reply_by - now_ms();\n", "\t\t\twait = reply_by - now_ms() + IDLE_SECONDS * 1000LL;\n")],
-     'connector_bounds'),
     ('round 2: at most SLOTS connectors at once', 'connect',
      [('\tif (slot == -1) {\n\t\tmark(argv[1], len, "slots");\n\t\treturn 4;\n\t}\n', '\n')], 'connector_bounds'),
     ('the end of the watched descriptor', 'relay', [("                    if not data:\n                        flags['stop'] = 'run-ended'",

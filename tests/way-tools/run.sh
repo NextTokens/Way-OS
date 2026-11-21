@@ -2876,7 +2876,7 @@ expect 0 "$status" "source bundle verifier and notices builder (tests/way-source
 
 # --- 15. the egress relay ----------------------------------------------------------------------
 status=0
-WL_TOOLS_TEST_SCRATCH="$SCRATCH" prlimit --core=1:1 timeout 900 python3 -B "$HERE/tests/way-egress/host_test.py" > "$SCRATCH/egress-test.out" 2>&1 || status=$?
+WL_TOOLS_TEST_SCRATCH="$SCRATCH" prlimit --core=1:1 timeout 2400 python3 -B "$HERE/tests/way-egress/host_test.py" > "$SCRATCH/egress-test.out" 2>&1 || status=$?
 grep -v '^egress-test: ok ' "$SCRATCH/egress-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "the egress relay, its connector, its judge and the runner's helper (tests/way-egress/host_test.py, exit status)"
 

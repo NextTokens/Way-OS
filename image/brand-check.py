@@ -256,9 +256,11 @@ SETTINGS = [
     ('org.gnome.desktop.screensaver', 'picture-uri', 'user', (BACKGROUNDS,)),
     ('org.gnome.login-screen', 'logo', 'gdm', LOGOS),
 ]
-# The compiled databases a dconf profile names by file (file-db:), and the keyfiles each is
-# compiled from (Debian's gdm3 builds the login screen's defaults from that folder).
-FILE_DBS = {'/usr/share/gdm/greeter-dconf-defaults': '/usr/share/gdm/dconf'}
+# The compiled databases a dconf profile names by file (file-db:) that are made again from a
+# folder of keyfiles at every start: Debian's gdm3 (48.0-2) compiles the login screen's defaults
+# from /usr/share/gdm/dconf before it starts (gdm.service ExecStartPre=generate-config), so that
+# folder is what the login screen reads, whether a compiled copy lies on the disk or not.
+FILE_DBS = {'/var/lib/gdm3/greeter-dconf-defaults': '/usr/share/gdm/dconf'}
 # The alternative the brand registers, and its folder.
 ALTERNATIVES = {'vendor-logos': ('/usr/share/images/vendor-logos', brand_conf.VENDOR_LOGOS)}
 PROFILES = {
@@ -749,6 +751,16 @@ def compiled_value(image, profile, schema, key, schemas):
         kind, _sep, where = entry.partition(':')
         if kind == 'system-db' and re.fullmatch(r'[A-Za-z0-9_.-]+', where):
             path = f'/etc/dconf/db/{where}'
+        elif kind == 'file-db' and where in FILE_DBS:
+            # Made again from its folder at every start of the login manager (gdm3's
+            # generate-config): what the screen reads is that folder, whatever lies compiled.
+            values = {}
+            for source, body in keyfiles(image, FILE_DBS[where]):
+                values.update({k: (v, source) for k, v in keyfile(body).items()})
+            if (schema, key) in values:
+                value, source = values[(schema, key)]
+                return unquote(value), f'{source} (compiled into {where} at each start)'
+            continue
         elif kind == 'file-db' and where.startswith('/'):
             path = where
         else:

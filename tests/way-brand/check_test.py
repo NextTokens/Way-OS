@@ -200,7 +200,7 @@ def main():
 # profile, the compiled defaults built from /usr/share/gdm/dconf, whose 90-debian-settings is a
 # link to the administrator's /etc/gdm3/greeter.dconf-defaults, and the logo that file names
 # through the vendor-logos alternative.
-GREETER_PROFILE = 'user-db:user\nsystem-db:gdm\nfile-db:/usr/share/gdm/greeter-dconf-defaults\n'
+GREETER_PROFILE = 'user-db:user\nfile-db:/var/lib/gdm3/greeter-dconf-defaults\n'
 GREETER_DEFAULTS = 'etc/gdm3/greeter.dconf-defaults'
 GREETER_LOGO = '/usr/share/images/vendor-logos/logo-text-version-64.png'
 DEBIAN_ORIGIN = 'Vendor: Debian\nVendor-URL: https://www.debian.org/\nBugs: debbugs://bugs.debian.org\n'
@@ -309,7 +309,6 @@ def compile_settings(work, files, links):
     out['usr/share/glib-2.0/schemas/gschemas.compiled'] = (schemas / 'gschemas.compiled').read_bytes()
     folders = {f'etc/dconf/db/{k.split("/")[3][:-2]}': f'{k.rsplit("/", 1)[0]}/'
                for k in resolved if k.startswith('etc/dconf/db/') and k.split('/')[3].endswith('.d')}
-    folders['usr/share/gdm/greeter-dconf-defaults'] = 'usr/share/gdm/dconf/'
     for target, folder in folders.items():
         source = work / target.replace('/', '_')
         source.mkdir()
@@ -320,6 +319,18 @@ def compile_settings(work, files, links):
         out[target] = (work / 'db').read_bytes()
     shutil.rmtree(work)
     return out
+
+
+def dconf_db(text, work):
+    """A compiled dconf database of one keyfile, made by dconf itself."""
+    folder = work / 'dconf-one'
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / 'keys').write_text(text)
+    subprocess.run(['dconf', 'compile', str(work / 'dconf-one.db'), str(folder)], check=True, capture_output=True)
+    data = (work / 'dconf-one.db').read_bytes()
+    shutil.rmtree(folder)
+    (work / 'dconf-one.db').unlink()
+    return data
 
 
 def rules_of(out):
@@ -429,7 +440,7 @@ def debian_cases(work):
     case('debian-alternative-missing', 'brand', 'alternative',
          drop=['var/lib/dpkg/alternatives/vendor-logos'],
          drop_links=['usr/share/images/vendor-logos', 'etc/alternatives/vendor-logos'],
-         root={'etc/dconf/db/gdm.d/90-way': "[org/gnome/login-screen]\nlogo='/usr/share/pixmaps/waylinux-logo-text-dark.svg'\n"})
+         root={'usr/share/gdm/dconf/95-way': "[org/gnome/login-screen]\nlogo='/usr/share/pixmaps/waylinux-logo-text-dark.svg'\n"})
     case('debian-setting-background', 'brand', 'setting', root={'etc/dconf/db/local.d/50-x':
          "[org/gnome/desktop/background]\npicture-uri='file:///usr/share/images/desktop-base/desktop-background.xml'\n"})
     case('debian-setting-lock-screen', 'brand', 'setting', root={'etc/dconf/db/local.d/50-x':
@@ -446,8 +457,10 @@ def debian_cases(work):
                        "desktop-background.xml'\n")
     case('debian-setting-compiled-stale', 'brand', 'setting', compiled_from={
          'usr/share/glib-2.0/schemas/90_waylinux-brand.gschema.override': debian_override})
-    case('debian-setting-login-compiled-stale', 'brand', 'setting', compiled_from={
-         GREETER_DEFAULTS: "[org/gnome/login-screen]\nlogo='/usr/share/desktop-base/debian-logos/logo-text-version-64.png'\n"})
+    # The login screen's defaults are made again at every start of gdm3 from their folder: a
+    # stale compiled copy on the disk is not what the screen reads, and passes.
+    case('debian-setting-login-compiled-regenerated', None, None, raw={'var/lib/gdm3/greeter-dconf-defaults': dconf_db(
+         "[org/gnome/login-screen]\nlogo='/usr/share/desktop-base/debian-logos/logo-text-version-64.png'\n", work)})
     case('debian-setting-source-not-compiled', 'brand', 'setting',
          root={'usr/share/glib-2.0/schemas/95_x.gschema.override': debian_override},
          compiled_from={'usr/share/glib-2.0/schemas/95_x.gschema.override': '# empty\n'})

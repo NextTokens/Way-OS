@@ -136,10 +136,11 @@ itself. `tests/way-packages/run.sh` fails when a guest script installs packages 
   not, unless `tools/kernel-log.allow` names it for this run. The run's scope words there
   are `guest:instance`, `payload:<the payload folder's name>`, `suite:<the name of the
   folder it lies in>` (the suites build their payloads in a scratch folder of their own
-  name; a caller that points a suite at another scratch folder changes that word, the
-  suite's entries are then out of scope and the judge is only stricter), `config:<fragment>`
-  for each configuration fragment of the kernel, and what `WL_INSTANCE_SCOPE` adds. A payload that makes the kernel warn on purpose needs an entry
-  with a reason, scoped to itself.
+  name; a caller that points a suite at another scratch folder changes that word: unless it
+  also gives the suite's word through `WL_INSTANCE_SCOPE`, the suite's entries are then out of
+  scope and the judge is only stricter), `config:<fragment>` for each configuration fragment
+  of the kernel, and what `WL_INSTANCE_SCOPE` adds. A payload that makes the kernel warn on
+  purpose needs an entry with a reason, scoped to itself.
 - The judge runs `run.sh` through a `run.sh` of its own on the payload disk, the static
   program `tools/guest/handover.c`: the payload's is there as `.way-run.sh` (its `$0`),
   started from the same directory, in a control group of its own, its output read by that

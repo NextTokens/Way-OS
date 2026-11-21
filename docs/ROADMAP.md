@@ -95,7 +95,7 @@ Exit condition for the first release:
 - The refusal tests pass (unsigned kernel, unsigned module, altered image).
 - Audit records keep their subject and object context under the shipped module order.
 
-Where it stands: The hardening configuration and the artifact checks are merged. The Secure Boot walks on the hardened kernel pass in secure, UEFI and BIOS modes in guests, with whole audit serials and clean kernel logs. The module order and the audit patches that keep the context of Linux audit records are merged, with a suite that asserts them. The boot chain is shown again on the Debian base.
+Where it stands: The hardening configuration and the artifact checks are merged. The Secure Boot walks on the hardened kernel pass in secure, UEFI and BIOS modes in guests, with whole audit serials and clean kernel logs. The module order and the audit patches that keep the context of Linux audit records are merged, with a suite that asserts them. These results are on the earlier base; the boot chain is not yet shown on the Debian base, and that work is in progress.
 
 ### Goal 3: an installable system that people can use
 
@@ -169,7 +169,7 @@ Exit condition for the first release:
 - An installation guide, a user guide, the security model with its stated limits and a contribution guide exist.
 - Checks run automatically on every change.
 
-Where it stands: The publish-safety audit is done. In the tree: the licence texts and notices, the component table, the provenance inventory with the owner's answers, a licence line on every source file with its check, the publish check, the history export tools, the security policy text and the known limitations, the contribution terms, and Apache-2.0 interface headers for client programs. Decided 2026-11-19: source first, not urgent; the earlier desktop screenshots leave the tip and the exported history first; the README says what still refers to the earlier base. Nothing is pushed yet. Open: the role address for security reports, the public name (target: Way-OS, after a name search), and the terms of the brand's artwork.
+Where it stands: The publish-safety audit is done. In the tree: the licence texts and notices, the component table, the provenance inventory with the owner's answers, a licence line on every source file or a listed exception, with its check, the publish check, the history export tools, the security policy text and the known limitations, the contribution terms, and Apache-2.0 interface headers for client programs. Decided 2026-11-19: source first, not urgent; the earlier desktop screenshots leave the tip and the exported history first; the README says what still refers to the earlier base. Nothing is pushed yet. Open: the role address for security reports, the public name (target: Way-OS, after a name search), and the terms of the brand's artwork.
 
 ### Goal 9: independent assurance, and keeping up with upstream
 
@@ -182,7 +182,7 @@ Exit condition for the first release:
 - Stable updates of the base kernel are applied by a documented routine.
 - Fixes that are not specific to this project are sent upstream.
 
-Where it stands: Independent review of every change and the batteries are routine. A workflow for the host checks on every push is in the tree; nothing is pushed, so it has not run. No outside review and no rebase onto a newer kernel base yet.
+Where it stands: Independent review of every change before it merges and the batteries are routine; the small document commits that land between reviews are read afterwards in a closing read (the last on 2026-11-21; its findings are fixed). A workflow for the host checks on every push is in the tree; nothing is pushed, so it has not run. No outside review and no rebase onto a newer kernel base yet.
 
 ## The work, stage by stage
 
@@ -196,7 +196,7 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | Machine details out of the tip, with a repeatable check | 8 | Done |  |
 | Publish the security reviews and the known limitations | 8 | Done |  |
 | Provenance inventory of everything carried over from the earlier projects | 8 | Done |  |
-| A licence line on every source file | 8 | Done |  |
+| A licence line on every source file, or a listed exception | 8 | Done |  |
 | Licence texts, the component boundary and third-party notices | 8 | Done |  |
 | README for readers outside the project | 8 | Done |  |
 | Contribution guide | 8 | Done |  |
@@ -232,6 +232,8 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | The image pipeline on the Debian base | 3 | Done |  |
 | Desktop, consent card and the trusted screens on the Debian desktop | 3 | Done |  |
 | AppArmor loads a profile with a large table when memory is fragmented | 2 | Done |  |
+| The consent card says clearly who asks and what state it is in | 3 | In Progress |  |
+| Remove the superseded approval dialog from the image | 3 | In Progress |  |
 | Evidence pictures that match the current build | 9 | In Progress |  |
 | After a change to the test runner, run every suite that boots another suite's test | 9 | In Progress |  |
 | Build the preview image from the signed kernel line | 3 | In Progress |  |
@@ -242,20 +244,17 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | 'AI not configured' as an operating mode, and bring-your-own-key setup | 4 | In Progress |  |
 | Preview download-signing key and signed downloads | 5 | In Progress | Owner input |
 | Byte-identical builds of both image kinds | 5 | In Progress |  |
+| The security model and its stated limits | 8 | In Progress |  |
 | Every program of ours in the image is compiled in the builder guest | 5 | In Progress |  |
 | Source bundle and notices for the image built from Debian | 5 | In Progress |  |
 | The earlier base leaves the tree | 9 | In Progress |  |
 | Everything proved again on the build based on Debian | 9 | In Progress |  |
 | The public name, and a trademarks document | 8 | In Progress | Owner input |
-| AppArmor's policy loader needs no large contiguous block for any table of a profile | 2 | In Progress |  |
-| A clean power-off: the network device and the audit anchor | 2 | In Progress |  |
+| Kernel fixes found while proving the system on Debian | 2 | In Progress |  |
 | Run the red-team coverage cases still listed as not run | 1 | Todo |  |
-| The consent card says clearly who asks and what state it is in | 3 | Todo |  |
-| Remove the superseded approval dialog from the image | 3 | Todo |  |
 | First-boot setup on the screen | 3 | Todo |  |
 | Recipe for testers' virtual machines | 5 | Todo |  |
 | Install-and-use guide for the preview | 8 | Todo |  |
-| The security model and its stated limits | 8 | Todo |  |
 | State the preview's update story plainly | 6 | Todo |  |
 | Alpha exit: an outside tester completes the walk from the guide alone | 9 | Todo |  |
 | The published root installed fresh from the pinned list | 3 | Todo |  |

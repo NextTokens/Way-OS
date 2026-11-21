@@ -109,13 +109,13 @@ decision 6 said about the name.
 not urgent, and this sets an order, not a date. Before that export, the old desktop screenshots
 taken on the old base leave the tip and the exported history, and the README says plainly which
 parts of the tree still refer to the old base. Downloadable images wait for the verified
-Debian-based build.
+build based on Debian.
 
 **15. The preview built on the old base.** The assembled preview (this project's kernels only, the
 root built from a pinned package list, the brand, the "AI not configured" mode) lands on `main`
 once the fix that lets the owner configure AI from the desktop is reviewed and the five guest
 checks that failed on that step pass. Its results are kept case by case as the reference the
-Debian-based build is compared against. No other new guest proof of the old-base preview is made.
+build based on Debian is compared against. No other new guest proof of the old-base preview is made.
 
 **16. The broker's licence.** This project's broker is published under GPL-3.0-or-later, as its
 files say. It shares its origin with a broker the owner publishes separately under other terms; the

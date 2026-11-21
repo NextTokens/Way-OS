@@ -1,11 +1,11 @@
 # What held on the earlier base
 
 The published system will be built from Debian 13 (`docs/DECISIONS.md`, decision 10). The
-preview built on the earlier base, Ubuntu 26.04 LTS user space, is the baseline the Debian-based
-build is compared against (decision 15). This record says what held on that baseline, case by
-case, so that after the move a difference can be told from a regression. The last item of the
-move, "everything proved again on the Debian-based build" (`docs/ROADMAP.md`), is judged
-against it.
+preview built on the earlier base, Ubuntu 26.04 LTS user space, is the baseline the build based
+on Debian is compared against (decision 15). This record says what held on that baseline, case
+by case, so that after the move a difference can be told from a regression. The last item of
+the move in `docs/ROADMAP.md`, that everything is proved again on the build based on Debian, is
+judged against it.
 
 The record is the table `baseline-earlier-base.tsv` beside this file: one row per case or
 check, 745 rows. This document explains the table. It was made in two rounds. The first read

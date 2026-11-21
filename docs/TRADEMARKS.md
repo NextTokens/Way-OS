@@ -41,8 +41,9 @@ published system is to be built from Debian 13 instead (decision 10); a test ima
 endorsed by Canonical. Linux® is the registered trademark of Linus Torvalds in the U.S. and other
 countries; by project policy, this project will not publish an identifier containing "Linux"
 without the mark holder's sublicence (decision 13). Debian is a registered trademark owned by
-Software in the Public Interest, Inc.; today's test image names it only as the family its packages
-belong to (`ID_LIKE` in os-release). GNOME and the GNOME logo are trademarks of the GNOME
+Software in the Public Interest, Inc. (Debian's trademark policy: https://www.debian.org/trademark).
+This project is not affiliated with Debian, and Debian does not endorse it. Today's test image names
+Debian only as the family its packages belong to (`ID_LIKE` in os-release). GNOME and the GNOME logo are trademarks of the GNOME
 Foundation; the image's desktop is GNOME, unmodified in name. Every other name of a program,
 project or company that appears in the image or in this repository is its owner's, and names what a
 component is; none of them is affiliated with or endorses WayLinux, and this policy grants nothing

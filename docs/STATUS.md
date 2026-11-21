@@ -31,7 +31,7 @@ every trusted screen and live. Per the units' reports (not tracked), this is sho
 guests on both bases and, from the image's own provisioning through its first boot, on the
 Debian image (its walk approves a real card; a control build without the mask fails at
 provisioning). The old-base preview is the baseline the
-Debian-based build will be compared against (decision 15); what held on it, case by case, is in
+build based on Debian will be compared against (decision 15); what held on it, case by case, is in
 [`review/baseline-earlier-base.md`](review/baseline-earlier-base.md): every suite and mode has a
 run on it; the six that failed there were all fixed and pass (the two image comparisons last:
 each image built twice is byte-identical), and the legs behind three of them have run. `waylinux`, and "WayLinux" in the brand, are the working name; the public

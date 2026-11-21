@@ -415,7 +415,8 @@ def main():
         git(repo, 'add', '-A')
         suggestion = run(repo, '--suggest')
         expect('rise suggests raised existing row', suggestion.returncode == 1 and
-               'tools/fetch.sh\tcurl\t2\tvendor\tB10\tReviewed scratch fetch.' in suggestion.stdout and
+               'tools/fetch.sh\tcurl\t2\t?\tB10\tReviewed scratch fetch.' in suggestion.stdout and
+               '# review raised tools/fetch.sh curl: prior class vendor' in suggestion.stdout and
                (repo / guard.BASELINE_NAME).read_bytes() == before)
         put(repo, 'tools/fetch.sh', 'curl ' + VENDOR + '\n')
         git(repo, 'add', '-A')
@@ -585,6 +586,8 @@ def main():
                'NEW HELPER tools/net grab' in result.stderr)
     for label, content in (
             ('dotted Python API forwarder', 'import requests\ndef grab(url):\n    return requests.get(url)\n'),
+            ('dotted module opener forwarder',
+             'import urllib.request\ndef grab(url):\n    return urllib.request.urlopen(url)\n'),
             ('Python command list forwarder', 'import subprocess\ndef grab(url):\n    return subprocess.run(["curl", url])\n')):
         with tempfile.TemporaryDirectory(prefix='src-', dir=SCRATCH) as folder:
             repo = Path(folder)
@@ -593,6 +596,10 @@ def main():
             git(repo, 'add', '-A')
             result = run(repo)
             expect(label, result.returncode == 1 and 'NEW HELPER tools/net.py grab' in result.stderr)
+    definition = 'def grab(url):\n    return url\n'
+    expect('Python helper definition is not counted as a call',
+           'helper:grab' not in guard.residual(definition, (set(), set()), Path('tools/net.py'),
+                                               guard.load_vocabulary(ROOT), {'grab'}))
     for interpreter in ('sh', 'bash'):
         with tempfile.TemporaryDirectory(prefix='src-', dir=SCRATCH) as folder:
             repo = Path(folder)
@@ -628,6 +635,26 @@ def main():
     with tempfile.TemporaryDirectory(prefix='src-', dir=SCRATCH) as folder:
         repo = Path(folder)
         repository(repo)
+        put(repo, 'tools/net.sh', 'curl https://example.invalid/one\n')
+        git(repo, 'add', '-A')
+        baseline(repo, {('tools/net.sh', 'curl'): 'host-config'})
+        old = (repo / guard.BASELINE_NAME).read_text()
+        put(repo, 'tools/net.sh', 'curl https://example.invalid/one\ncurl https://example.invalid/two\n')
+        result = run(repo, '--suggest')
+        raised = next((line for line in result.stdout.splitlines()
+                       if line.startswith('tools/net.sh\tcurl\t2\t')), '')
+        expect('raised suggestion needs a class review',
+               result.returncode == 1 and '\t?\t' in raised and
+               '# review raised tools/net.sh curl' in result.stdout)
+        if raised:
+            old_row = next(line for line in old.splitlines() if line.startswith('tools/net.sh\tcurl\t'))
+            put(repo, 'tools/base-sources-baseline.tsv', old.replace(old_row, raised))
+            result = run(repo)
+            expect('raised suggestion cannot be pasted as a valid row',
+                   result.returncode == 2 and 'invalid input' in result.stderr)
+    with tempfile.TemporaryDirectory(prefix='src-', dir=SCRATCH) as folder:
+        repo = Path(folder)
+        repository(repo)
         for name in sorted(guard.INVENTORY_FILES):
             path = repo / name
             original = path.read_text()
@@ -637,8 +664,16 @@ def main():
             number = len(original.splitlines()) + 1 + (not original)
             expect('inventory error names file line row: ' + str(name),
                    result.returncode == 2 and f'{name}:{number}:' in result.stderr and
-                   repr(first) in result.stderr)
+                   repr(first) in result.stderr and str(repo) not in result.stderr)
             path.write_text(original)
+    with tempfile.TemporaryDirectory(prefix='src-', dir=SCRATCH) as folder:
+        repo = Path(folder)
+        repository(repo)
+        (repo / guard.BASELINE_NAME).unlink()
+        result = run(repo)
+        expect('missing inventory error uses a repository path',
+               result.returncode == 2 and 'tools/base-sources-baseline.tsv:0:' in result.stderr and
+               str(repo) not in result.stderr)
     with tempfile.TemporaryDirectory(prefix='src-', dir=SCRATCH) as folder:
         repo = Path(folder)
         repository(repo)

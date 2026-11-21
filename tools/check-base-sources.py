@@ -421,32 +421,33 @@ def safe_name(name):
                 name == path.as_posix() and not any(char in name for char in '\t\r\n'))
 
 
-def inventory_error(path, line, row, reason):
-    return GuardError(f'{path.as_posix()}:{line}: {reason}; row={row!r}')
+def inventory_error(path, line, row, reason, root):
+    shown = path.relative_to(root).as_posix() if path.is_relative_to(root) else path.name
+    return GuardError(f'{shown}:{line}: {reason}; row={row!r}')
 
 
 def tsv_lines(path, root, width, comments=False):
     try:
         raw = read_bounded(path, root)
     except GuardError as error:
-        raise inventory_error(path, 0, '', str(error)) from error
+        raise inventory_error(path, 0, '', str(error).replace(root.as_posix() + '/', ''), root) from error
     if not raw:
         return []
     lines = raw.split('\n')
     if lines[-1]:
-        raise inventory_error(path, len(lines), lines[-1], 'TSV needs an LF-terminated line')
+        raise inventory_error(path, len(lines), lines[-1], 'TSV needs an LF-terminated line', root)
     rows = []
     previous = None
     for number, line in enumerate(lines[:-1], 1):
         encoded = line.encode('utf-8')
         if previous is not None and encoded <= previous:
-            raise inventory_error(path, number, line, 'invalid, duplicate or unsorted row')
+            raise inventory_error(path, number, line, 'invalid, duplicate or unsorted row', root)
         previous = encoded
         if comments and line.startswith('#'):
             continue
         fields = line.split('\t')
         if '\r' in line or len(fields) != width or not all(fields):
-            raise inventory_error(path, number, line, 'malformed TSV row')
+            raise inventory_error(path, number, line, 'malformed TSV row', root)
         rows.append((number, line, fields))
     return rows
 
@@ -459,13 +460,13 @@ def load_vocabulary(root):
         if (kind not in {'vendor', 'command', 'download', 'api'} or
                 previous is not None and raw <= previous or
                 not re.fullmatch(r'[A-Za-z0-9_.:()\-]+', word)):
-            raise inventory_error(path, number, raw, 'invalid, duplicate or unsorted row')
+            raise inventory_error(path, number, raw, 'invalid, duplicate or unsorted row', root)
         categories[kind].append(word)
         previous = raw
     if (not all(categories[kind] for kind in ('vendor', 'command', 'download', 'api')) or
             'git-remote' not in categories['download'] or 'fetch()' not in categories['api'] or
             any(not re.fullmatch(r'[a-z0-9-]+(?:\.[a-z0-9-]+)+', word) for word in categories['vendor'])):
-        raise inventory_error(path, 0, '', 'fetch vocabulary is incomplete')
+        raise inventory_error(path, 0, '', 'fetch vocabulary is incomplete', root)
     ordinary = categories['command'] + categories['download'] + categories['api']
     patterns = {word: re.compile(r'(?<![A-Za-z0-9_])(?<![A-Za-z0-9_]-)' +
                                  re.escape(word) + r'(?![A-Za-z0-9_-])')
@@ -491,7 +492,7 @@ def parse_word_rows(path, root, allowed):
                 not re.fullmatch(r'[1-9][0-9]*', count) or
                 kind not in CLASSES or kind == 'mention' and reason not in MENTION_REASONS or
                 key in seen or previous is not None and raw <= previous):
-            raise inventory_error(path, number, raw, 'invalid, duplicate or unsorted row')
+            raise inventory_error(path, number, raw, 'invalid, duplicate or unsorted row', root)
         seen.add(key)
         previous = raw
         rows.append((file, word, int(count), kind, owner, reason))
@@ -510,10 +511,10 @@ def load_configs(root):
         if (not safe_name(file) or not re.fullmatch(r'[0-9a-f]{64}', digest) or
                 kind not in CONFIG_CLASSES or kind == 'mention' and reason not in MENTION_REASONS or
                 file in rows or previous is not None and raw <= previous):
-            raise inventory_error(path, number, raw, 'invalid, duplicate or unsorted row')
+            raise inventory_error(path, number, raw, 'invalid, duplicate or unsorted row', root)
         prefix = 'sha256=' + digest[:12] + ' '
         if kind != 'mention' and (not reason.startswith(prefix) or not reason[len(prefix):].strip()):
-            raise inventory_error(path, number, raw, 'config reason must be reviewed with its digest')
+            raise inventory_error(path, number, raw, 'config reason must be reviewed with its digest', root)
         rows[file] = (digest, kind, owner, reason)
         previous = raw
     return rows
@@ -526,7 +527,7 @@ def load_config_classes(root):
     for number, raw, (file, kind) in tsv_lines(path, root, 2):
         if (not safe_name(file) or kind not in CONFIG_CLASSES or
                 file in classes or previous is not None and raw <= previous):
-            raise inventory_error(path, number, raw, 'invalid, duplicate or unsorted row')
+            raise inventory_error(path, number, raw, 'invalid, duplicate or unsorted row', root)
         classes[file] = kind
         previous = raw
     return classes
@@ -619,7 +620,7 @@ def load_helpers(root, texts, vocabulary):
         if (not safe_name(file) or
                 not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', name) or
                 previous is not None and raw <= previous):
-            raise inventory_error(path, number, raw, 'invalid, duplicate or unsorted row')
+            raise inventory_error(path, number, raw, 'invalid, duplicate or unsorted row', root)
         declarations.append((file, name))
         previous = raw
     derived = derived_forwarders(texts, vocabulary)
@@ -674,7 +675,8 @@ def suggest_inventory(root, baseline, actual, configs, configs_actual,
         prior = expected.get((file, word), 0)
         if actual_count > prior and len(by_word[file, word]) == 1:
             _, _, _, kind, owner, reason = by_word[file, word][0]
-            word_rows.append(f'{file}\t{word}\t{actual_count}\t{kind}\t{owner}\t{reason}')
+            word_rows.append(f'# review raised {file} {word}: prior class {kind}; set the class after checking the new occurrences')
+            word_rows.append(f'{file}\t{word}\t{actual_count}\t?\t{owner}\t{reason}')
         elif actual_count > prior:
             word_rows.append(f'{file}\t{word}\t{actual_count - prior}\t?\t?\t')
         elif actual_count < prior and len(by_word[file, word]) == 1:
@@ -728,10 +730,10 @@ def main():
         paths = tracked(root)
         if not INVENTORY_FILES.issubset(set(paths)):
             missing = sorted(INVENTORY_FILES - set(paths))[0]
-            raise inventory_error(root / missing, 0, '', 'guard inventory is not tracked')
+            raise inventory_error(root / missing, 0, '', 'guard inventory is not tracked', root)
         baseline_path = args.baseline or root / BASELINE_NAME
         if not baseline_path.resolve().is_relative_to(root):
-            raise inventory_error(baseline_path, 0, '', 'baseline must be inside the repository')
+            raise inventory_error(baseline_path, 0, '', 'baseline must be inside the repository', root)
         vocabulary = load_vocabulary(root)
         approved = approved_sources(root, paths, vocabulary)
         if args.approved:

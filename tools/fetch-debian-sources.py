@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import zlib
 from urllib import error, parse, request
 
@@ -62,15 +63,22 @@ def fetch(url, target, proof, cache=Path('local/downloads/debian-sources')):
         return False
     with tempfile.NamedTemporaryFile(dir=target.parent) as temporary:
         h, size = hashlib.sha256(), 0
+        deadline = time.monotonic() + 180
         req = request.Request(url, headers={'User-Agent': 'waylinux-source-bundle/1'})
         with OPENER.open(req, timeout=45) as response:
             snapshot_url(response.geturl())
-            while block := response.read(min(1024 * 1024, proof[0] + 1 - size)):
+            while True:
+                check.require(time.monotonic() <= deadline, 'source response time')
+                block = response.read(min(1024 * 1024, proof[0] + 1 - size))
+                check.require(time.monotonic() <= deadline, 'source response time')
+                if not block:
+                    break
                 size += len(block)
                 check.require(size <= proof[0], 'source response size')
                 h.update(block)
                 temporary.write(block)
         check.require((size, h.hexdigest()) == proof, 'source response digest')
+        check.require(time.monotonic() <= deadline, 'source response time')
         temporary.flush()
         os.chmod(temporary.name, 0o644)
         os.link(temporary.name, target)
@@ -184,6 +192,7 @@ def main():
         result = plan(args.root_tar, args.inrelease_dir, args.cache, args.pins,
                       args.extra_source, args.vars, args.plan_only, companion=companion)
     except (check.Refusal, OSError, UnicodeError, ValueError, error.URLError,
+            MemoryError,
             lzma.LZMAError, zlib.error, subprocess.TimeoutExpired,
             TimeoutError, EOFError, AttributeError, KeyError, TypeError) as failure:
         print(f'fetch-debian-sources: refused: {failure}', file=sys.stderr)

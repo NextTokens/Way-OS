@@ -102,12 +102,13 @@ def grouped_sources(needed, sources):
 
 def project_kernel_files(project_tar):
     selected = {}
-    with tarfile.open(project_tar, 'r:') as archive:
+    with check.tar_reader(project_tar) as archive:
         count, total = 0, 0
         for member in archive:
             count += 1
             check.require(count <= 20000, 'project entry count')
-            check.require(member.isfile() and 0 <= member.size <= 8 * 1024 * 1024,
+            check.require(member.isfile() and not member.issparse() and
+                          0 <= member.size <= 8 * 1024 * 1024,
                           'project file size')
             name = check.name(member.name)
             if name.startswith(('project/kernel/series/', 'project/kernel/configs/')) or name in (
@@ -264,6 +265,7 @@ def main():
     try:
         installed, sources, files, shards = bundle(args)
     except (check.Refusal, OSError, UnicodeError, ValueError, tarfile.TarError,
+            MemoryError,
             lzma.LZMAError, zlib.error, subprocess.TimeoutExpired,
             EOFError, AttributeError, KeyError, TypeError) as failure:
         print(f'bundle-sources: refused: {failure}', file=sys.stderr)

@@ -7,6 +7,7 @@ import gzip
 import importlib.util
 import io
 import lzma
+import os
 from pathlib import Path
 import resource
 import shutil
@@ -16,6 +17,7 @@ import tempfile
 import unittest
 from unittest import mock
 import sys
+import time
 import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -38,6 +40,14 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def tracked_paths(root):
+    if (root / '.git').exists():
+        return [entry.decode('utf-8') for entry in subprocess.check_output(
+            ['git', 'ls-files', '-z'], cwd=root).split(b'\0') if entry]
+    return sorted(path.relative_to(root).as_posix() for path in root.rglob('*')
+                  if path.is_file() and path.relative_to(root).parts[0] not in ('local', '.git'))
+
+
 def tar(path, files, epoch=100, gzip=False, metadata=None, sorted_names=True):
     with tarfile.open(path, 'w:gz' if gzip else 'w', format=tarfile.USTAR_FORMAT) as archive:
         for key, value in (sorted(files.items()) if sorted_names else files.items()):
@@ -52,6 +62,8 @@ def tar(path, files, epoch=100, gzip=False, metadata=None, sorted_names=True):
 
 class SourceCases(unittest.TestCase):
     def setUp(self):
+        if hasattr(check, 'private_directory'):
+            check.private_directory(ROOT / 'local')
         self.temp = tempfile.TemporaryDirectory(prefix='way-sources-', dir=ROOT / 'local')
         self.root = Path(self.temp.name)
 
@@ -61,6 +73,109 @@ class SourceCases(unittest.TestCase):
     def refuses(self, reason, call):
         with self.assertRaisesRegex(Exception, reason):
             call()
+
+    def test_archive_header_read_is_bounded(self):
+        header = tarfile.TarInfo('pax')
+        header.type = tarfile.XHDTYPE
+        header.size = 256 * 1024 * 1024
+        compressed = self.root / 'header.tar.gz'
+        with gzip.open(compressed, 'wb') as output:
+            output.write(header.tobuf(format=tarfile.USTAR_FORMAT))
+            for _ in range(256):
+                output.write(b'\0' * (1024 * 1024))
+        code = ("import importlib.util,pathlib,sys;"
+                "s=importlib.util.spec_from_file_location('check','tools/check-sources.py');"
+                "c=importlib.util.module_from_spec(s);s.loader.exec_module(c);"
+                "\ntry:c.image_tar(pathlib.Path(sys.argv[1]))"
+                "\nexcept c.Refusal as e:sys.exit(0 if 'tar read size' in str(e) else 2)"
+                "\nsys.exit(3)")
+
+        def limits():
+            resource.setrlimit(resource.RLIMIT_CORE, (1, 1))
+            resource.setrlimit(resource.RLIMIT_AS, (128 * 1024 * 1024,) * 2)
+        result = subprocess.run([sys.executable, '-B', '-c', code, str(compressed)],
+                                cwd=ROOT, capture_output=True, timeout=30, preexec_fn=limits)
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace')[-500:])
+
+    def test_plain_header_read_is_bounded(self):
+        header = tarfile.TarInfo('pax')
+        header.type = tarfile.XHDTYPE
+        header.size = 256 * 1024 * 1024
+        plain = self.root / 'header.tar'
+        plain.write_bytes(header.tobuf(format=tarfile.USTAR_FORMAT) + b'\0' * 1024)
+        def read_plain():
+            with check.tar_reader(plain) as archive:
+                list(archive)
+        self.refuses('tar read size', read_plain)
+
+    def test_sparse_member_rejected(self):
+        sparse = tarfile.TarInfo('sparse')
+        sparse.type = tarfile.GNUTYPE_SPARSE
+        path = self.root / 'sparse.tar'
+        path.write_bytes(sparse.tobuf(format=tarfile.GNU_FORMAT) + b'\0' * 1024)
+        def read_sparse():
+            with check.tar_reader(path) as archive:
+                list(archive)
+        self.refuses('tar sparse member', read_sparse)
+
+    def test_default_scratch_from_clean_export(self):
+        default = self.root / 'local/tmp'
+        original = check.DEFAULT_SCRATCH
+        try:
+            check.DEFAULT_SCRATCH = default
+            with check.scratch(default) as workspace:
+                self.assertTrue(workspace.is_dir())
+            for path in (default.parent, default):
+                self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+            linked = self.root / 'linked'
+            linked.symlink_to(default.parent, target_is_directory=True)
+            check.DEFAULT_SCRATCH = linked / 'tmp'
+            self.refuses('scratch directory', lambda: check.scratch(check.DEFAULT_SCRATCH).__enter__())
+        finally:
+            check.DEFAULT_SCRATCH = original
+
+    def test_default_pins_come_from_verifier_tree(self):
+        other = self.root / 'other-cwd'
+        planted = other / 'tools/instance/debian/archive-pins'
+        planted.parent.mkdir(parents=True)
+        planted.write_text('snapshot 20200101T000000Z\n')
+        seen = []
+        def fake(args):
+            seen.append(args.pins)
+            return 1, 2
+        previous = Path.cwd()
+        try:
+            os.chdir(other)
+            with mock.patch.object(check, 'verify', side_effect=fake), \
+                    mock.patch.object(sys, 'argv', ['check', '--bundle', 'bundle',
+                                                     '--root-tar', 'root', '--source-only']), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(check.main(), 0)
+        finally:
+            os.chdir(previous)
+        self.assertEqual(Path(seen[0]), ROOT / 'tools/instance/debian/archive-pins')
+
+    def test_source_only_wording_names_unchecked_rules(self):
+        output = io.StringIO()
+        with mock.patch.object(check, 'verify', return_value=(1, 2)), \
+                mock.patch.object(sys, 'argv', ['check', '--bundle', 'bundle',
+                                                 '--root-tar', 'root', '--source-only']), \
+                contextlib.redirect_stdout(output):
+            self.assertEqual(check.main(), 0)
+        self.assertIn('not checked (not yet verifiable on this bundle)', output.getvalue())
+
+    def test_bundle_tool_versions_are_recorded(self):
+        description = (ROOT / 'tests/way-sources/README.md').read_text()
+        self.assertIn('Python 3.14.4', description)
+        self.assertIn('zstd 1.5.7', description)
+
+    def test_tracked_paths_without_git(self):
+        export = self.root / 'plain-export'
+        export.mkdir()
+        (export / 'COPYING').write_text('terms\n')
+        (export / 'local').mkdir()
+        (export / 'local/generated').write_text('scratch\n')
+        self.assertEqual(tracked_paths(export), ['COPYING'])
 
     def test_r1_index_digest_and_main(self):
         index = self.root / 'source.xz'
@@ -267,6 +382,11 @@ class SourceCases(unittest.TestCase):
         misplaced['kernel/series/0000.patch'] = 'sources-debian-part001.tar'
         self.refuses('R6 kernel asset', lambda: check.kernel_inputs(
             project, anchors, proofs, fields, selected, sha(b'kernel'), misplaced))
+        for config in ('image/kernel.config', 'image/secureboot/kernel.config'):
+            location = {**{key: 'sources-kernel.tar' for key in proofs},
+                        config: 'sources-debian-part001.tar'}
+            self.refuses('R6 kernel asset', lambda location=location: check.kernel_inputs(
+                project, anchors, proofs, fields, selected, sha(b'kernel'), location))
 
     def test_r6_series_replay_on_small_fixture(self):
         repo = self.root / 'kernel-repo'
@@ -302,6 +422,10 @@ class SourceCases(unittest.TestCase):
             archive.addfile(file, io.BytesIO(b'one\n'))
         check.replay_kernel(upstream, sha(upstream.read_bytes()), '1.0.0',
                             {'project/kernel/series/0001.patch': patch}, tree, self.root)
+        large_literal = patch + b'\nGIT binary patch\nliteral 536870912\n'
+        self.refuses('R6 binary patch', lambda: check.replay_kernel(
+            upstream, sha(upstream.read_bytes()), '1.0.0',
+            {'project/kernel/series/0001.patch': large_literal}, tree, self.root))
         (repo / 'foo.txt').write_bytes(b'three\n')
         git('add', '-A')
         git('commit', '-q', '-m', 'second change')
@@ -314,6 +438,32 @@ class SourceCases(unittest.TestCase):
         self.refuses('R6 series tree replay', lambda: check.replay_kernel(
             upstream, sha(upstream.read_bytes()), '1.0.0',
             {'project/kernel/series/0001.patch': patch}, 'a' * 40, self.root))
+
+    def test_replay_children_have_resource_limits(self):
+        upstream = self.root / 'limited-kernel.tar.xz'
+        with tarfile.open(upstream, 'w:xz') as archive:
+            info = tarfile.TarInfo('linux-1.0.0')
+            info.type = tarfile.DIRTYPE
+            archive.addfile(info)
+        actual_run = subprocess.run
+        observed = []
+
+        def fake(command, **kwargs):
+            probe = actual_run([sys.executable, '-B', '-c',
+                                'import resource; print(resource.getrlimit(resource.RLIMIT_FSIZE)[0], '
+                                'resource.getrlimit(resource.RLIMIT_AS)[0])'],
+                               capture_output=True, timeout=10,
+                               preexec_fn=kwargs['preexec_fn'])
+            self.assertEqual(probe.returncode, 0)
+            observed.append(tuple(map(int, probe.stdout.split())))
+            return subprocess.CompletedProcess(command, 0, b'a' * 40)
+
+        with mock.patch.object(check.subprocess, 'run', side_effect=fake):
+            check.replay_kernel(upstream, sha(upstream.read_bytes()), '1.0.0',
+                                {}, 'a' * 40, self.root)
+        self.assertTrue(observed)
+        self.assertTrue(all(file_size == 256 * 1024 * 1024 and
+                            memory == 3 * 1024 ** 3 for file_size, memory in observed))
 
     def _tar(self, files):
         path = self.root / 'other.tar'
@@ -542,6 +692,7 @@ class SourceCases(unittest.TestCase):
             'project/kernel/series.tree': (tree + '\n').encode(),
             'project/kernel/series/0001.patch': patch,
             'project/image/kernel.config': b'CONFIG_TEST=y\n',
+            'project/image/secureboot/kernel.config': b'CONFIG_TEST=y\n',
         }
         tar(project, project_files, epoch)
 
@@ -716,7 +867,7 @@ class SourceCases(unittest.TestCase):
         for suffix in ('orig.tar.xz', 'debian.tar.xz'):
             bad = broken('r3-missing-' + suffix)
             rewrite_tar(bad, shard, {'pool/main/e/example/example_1.' + suffix: None})
-            self.refuses('R3 source file proof', lambda bad=bad: check.verify(
+            self.refuses('R3 source member set', lambda bad=bad: check.verify(
                 SimpleNamespace(**{**vars(verdict), 'bundle': bad})))
         bad = broken('r4-bad')
         missing = self.root / 'missing-notice.tar'
@@ -779,7 +930,7 @@ class SourceCases(unittest.TestCase):
             **{**vars(verdict), 'bundle': bad})))
         bad = broken('r6-bad')
         rewrite_tar(bad, 'sources-kernel.tar', {'kernel/series/0001.patch': None})
-        self.refuses('R6 kernel series set', lambda: check.verify(SimpleNamespace(**{**vars(verdict), 'bundle': bad})))
+        self.refuses('R6 kernel member set', lambda: check.verify(SimpleNamespace(**{**vars(verdict), 'bundle': bad})))
         bad = broken('r7-bad')
         with (bad / shard).open('ab') as stream:
             stream.write(b'extra')
@@ -788,19 +939,74 @@ class SourceCases(unittest.TestCase):
         manifest = bad / 'SOURCES-MANIFEST'
         manifest.write_text(manifest.read_text().replace(
             'project sources-project.tar.zst', 'project absent.tar.zst'))
-        self.refuses('R7 referenced asset', lambda: check.verify(SimpleNamespace(
+        self.refuses('R7 manifest field', lambda: check.verify(SimpleNamespace(
             **{**vars(verdict), 'bundle': bad})))
         bad = broken('r7-project-kind')
         manifest = bad / 'SOURCES-MANIFEST'
         manifest.write_text(manifest.read_text().replace(
             'project sources-project.tar.zst', 'project SOURCES-INDEX.tsv'))
-        self.refuses('R7 referenced asset', lambda: check.verify(SimpleNamespace(
+        self.refuses('R7 manifest field', lambda: check.verify(SimpleNamespace(
             **{**vars(verdict), 'bundle': bad})))
         bad = broken('r7-asset-alias')
         manifest = bad / 'SOURCES-MANIFEST'
         manifest.write_text(manifest.read_text().replace(
             'notices notices.tar.zst', 'notices sources-project.tar.zst'))
-        self.refuses('R7 referenced asset', lambda: check.verify(SimpleNamespace(
+        self.refuses('R7 manifest field', lambda: check.verify(SimpleNamespace(
+            **{**vars(verdict), 'bundle': bad})))
+
+        bad = broken('surplus-debian-member')
+        rewrite_tar(bad, shard, {'pool/main/z/extra.bin': b'extra'})
+        self.refuses('R3 source member set', lambda: check.verify(SimpleNamespace(
+            **{**vars(verdict), 'bundle': bad})))
+        bad = broken('surplus-kernel-member')
+        rewrite_tar(bad, 'sources-kernel.tar', {'kernel/extra': b'extra'})
+        self.refuses('R6 kernel member set', lambda: check.verify(SimpleNamespace(
+            **{**vars(verdict), 'bundle': bad})))
+        for name, data in (('extra.tar', b''), ('extra.sh', b'#!/bin/sh\n')):
+            bad = broken('surplus-' + name)
+            asset = bad / name
+            if name.endswith('.tar'):
+                tar(asset, {'x': b'x'}, epoch)
+            else:
+                asset.write_bytes(data)
+            data = asset.read_bytes()
+            with (bad / 'SOURCES-MANIFEST').open('a') as stream:
+                stream.write(f'asset {name} {len(data)} {sha(data)}\n')
+            self.refuses('R7 asset set', lambda bad=bad: check.verify(SimpleNamespace(
+                **{**vars(verdict), 'bundle': bad})))
+        bad = broken('shard-gap')
+        (bad / shard).rename(bad / 'sources-debian-part002.tar')
+        manifest = bad / 'SOURCES-MANIFEST'
+        manifest.write_text(manifest.read_text().replace(shard, 'sources-debian-part002.tar'))
+        self.refuses('R7 shard set', lambda: check.verify(SimpleNamespace(
+            **{**vars(verdict), 'bundle': bad})))
+        for label, old, new, reason in (
+                ('unknown-field', 'outer_commit ' + 'a' * 40,
+                 'run-command ignored\nouter_commit ' + 'a' * 40, 'R7 manifest field'),
+                ('wrong-pin', 'inrelease-debian-trixie ' + pins[1].split()[-1],
+                 'inrelease-debian-trixie ' + 'b' * 64, 'R1 manifest pin'),
+                ('bad-commit', 'outer_commit ' + 'a' * 40,
+                 'outer_commit wrong', 'R7 manifest field'),
+                ('bad-image-digest', 'image_manifest_sha256 ' + sha(b'fixture\n'),
+                 'image_manifest_sha256 wrong', 'R7 manifest field')):
+            bad = broken(label)
+            manifest = bad / 'SOURCES-MANIFEST'
+            manifest.write_text(manifest.read_text().replace(old, new))
+            self.refuses(reason, lambda bad=bad: check.verify(SimpleNamespace(
+                **{**vars(verdict), 'bundle': bad})))
+        for config in ('image/kernel.config', 'image/secureboot/kernel.config'):
+            bad = broken('misplaced-' + config.replace('/', '-'))
+            rewrite_tar(bad, 'sources-kernel.tar', {config: None})
+            rewrite_tar(bad, shard, {config: project_files['project/' + config]})
+            self.refuses('R3 source member set', lambda bad=bad: check.verify(SimpleNamespace(
+                **{**vars(verdict), 'bundle': bad})))
+        bad = broken('surplus-notice')
+        added = self.root / 'added-notice.tar'
+        tar(added, {**notice_files, 'other/surplus': b'extra'}, epoch)
+        compressed = self.root / 'added-notice.tar.zst'
+        bundler.compress_tar(added, compressed)
+        rewrite_asset(bad, 'notices.tar.zst', compressed.read_bytes())
+        self.refuses('R4 notice member set', lambda: check.verify(SimpleNamespace(
             **{**vars(verdict), 'bundle': bad})))
 
     def test_serial_fetch_keeps_only_verified_bytes(self):
@@ -835,6 +1041,43 @@ class SourceCases(unittest.TestCase):
                 'https://another.example.invalid/file', target, (4, sha(b'good')), cache))
         finally:
             fetcher.OPENER = original
+
+    def test_fetch_redirect_and_total_deadline(self):
+        cache = self.root / 'cache'
+        cache.mkdir()
+        target = cache / 'pool/main/e/example/example.dsc'
+        url = 'https://snapshot.debian.org/archive/debian/import/pool/main/e/example/example.dsc'
+
+        class Redirect:
+            def open(self, request_obj, timeout):
+                return fetcher.SameHost().redirect_request(
+                    request_obj, None, 302, 'redirect', {},
+                    'https://other.invalid/archive/debian/import/file')
+
+        with mock.patch.object(fetcher, 'OPENER', Redirect()):
+            self.refuses('snapshot host', lambda: fetcher.fetch(url, target,
+                                                                 (4, sha(b'good')), cache))
+        self.assertFalse(target.exists())
+
+        class Slow(io.BytesIO):
+            def geturl(self):
+                return url
+            def __enter__(self):
+                return self
+            def __exit__(self, *_args):
+                self.close()
+
+        class SlowOpener:
+            def open(self, _request, timeout):
+                self_test.assertEqual(timeout, 45)
+                return Slow(b'good')
+
+        self_test = self
+        with mock.patch.object(fetcher, 'OPENER', SlowOpener()), \
+                mock.patch.object(fetcher.time, 'monotonic', side_effect=[0, 181]):
+            self.refuses('source response time', lambda: fetcher.fetch(
+                url, target, (4, sha(b'good')), cache))
+        self.assertFalse(target.exists())
 
     def test_review_input_boundaries(self):
         own = self.root / 'own.list'
@@ -933,8 +1176,7 @@ class SourceCases(unittest.TestCase):
         self.assertGreater(bundler.rounded(1, 'a' * 101), bundler.rounded(1, 'a' * 100))
 
     def test_release_on_real_tracked_export(self):
-        names = [n.decode('utf-8') for n in subprocess.check_output(
-            ['git', 'ls-files', '-z'], cwd=ROOT).split(b'\0') if n]
+        names = tracked_paths(ROOT)
         files = {'project/' + name: (ROOT / name).read_bytes() for name in names}
 
         def export(path, contents):
@@ -978,6 +1220,22 @@ class SourceCases(unittest.TestCase):
         self.refuses('R5 release licence', lambda: check.project_archive(project, 100, True,
                                                                           self.root))
 
+    def test_release_rejects_placeholder_exception(self):
+        project = self.root / 'exception-project.tar'
+        tar(project, {
+            'project/COPYING': b'Copying terms\n',
+            'project/tools/publish-check.sh':
+                b'#!/bin/sh\n# SPDX-License-Identifier: GPL-3.0-or-later WITH '
+                b'LicenseRef-waylinux-brand-proposed\n',
+            'project/LICENSES/preferred/GPL-3.0':
+                (ROOT / 'LICENSES/preferred/GPL-3.0').read_bytes(),
+            'project/LICENSES/exceptions/LicenseRef-waylinux-brand-proposed':
+                b'Exception terms\n',
+        })
+        self.assertTrue(check.project_archive(project, 100, False, self.root)[0])
+        self.refuses('R5 release licence', lambda: check.project_archive(
+            project, 100, True, self.root))
+
     def test_capture_limits_before_buffering(self):
         archive = self.root / 'capture.tar'
         tar(archive, {'indexes/unpinned-Sources.xz': b'x' * 600})
@@ -1009,7 +1267,7 @@ class SourceCases(unittest.TestCase):
                                  '--image-manifest', 'manifest', '--outer-commit', 'a' * 40,
                                  '--epoch', '100']))
         errors = (zlib.error('bad gzip'), subprocess.TimeoutExpired('decoder', 1),
-                  lzma.LZMAError('bad xz'))
+                  lzma.LZMAError('bad xz'), MemoryError('allocation refused'))
         for module, function, argv in cases:
             for failure in errors:
                 with self.subTest(module=module.__name__, failure=type(failure).__name__):

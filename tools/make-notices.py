@@ -36,6 +36,7 @@ def source_copyright(record, cache):
                 count += 1
                 check.require(count <= 100000 and 0 <= member.size <= 256 * 1024 * 1024,
                               'source notice bounds')
+                check.require(not member.issparse(), 'source notice bounds')
                 total += member.size
                 check.require(total <= 2 * 1024 ** 3, 'source notice expanded size')
                 relative = member.name.removeprefix('./').rstrip('/')
@@ -61,11 +62,12 @@ def source_copyright(record, cache):
 def project_notices(path):
     check.regular(path, 128 * 1024 * 1024)
     result, count, total = {}, 0, 0
-    with tarfile.open(path, 'r:') as archive:
+    with check.tar_reader(path) as archive:
         for member in archive:
             count += 1
             check.require(count <= 20000, 'project notice entry count')
-            check.require(member.isfile() and 0 <= member.size <= 8 * 1024 * 1024,
+            check.require(member.isfile() and not member.issparse() and
+                          0 <= member.size <= 8 * 1024 * 1024,
                           'project notice member')
             relative = check.name(member.name)
             if not relative.startswith('project/'):
@@ -177,6 +179,7 @@ def main():
         packages, files = build(args.root_tar, args.output, args.epoch, args.extra,
                                 source_plan, args.cache, args.project_archive)
     except (check.Refusal, OSError, UnicodeError, ValueError, tarfile.TarError,
+            MemoryError,
             lzma.LZMAError, zlib.error, subprocess.TimeoutExpired,
             EOFError, AttributeError, KeyError, TypeError) as error:
         print(f'make-notices: refused: {error}', file=sys.stderr)

@@ -6,9 +6,13 @@
  * forwarded address (-netdev user,restrict=on,guestfwd=tcp:<address>:<port>-cmd:<this> <socket>),
  * with that connection on its standard input and output. It connects to the relay's UNIX
  * socket (tools/egress-relay.py), the one argument, given by the build machine's runner and
- * never by the guest, and passes bytes both ways unchanged. It ends as soon as the relay has
- * closed its side and what the relay sent has been passed on: the relay is done with the
- * connection then (a guest that keeps its side open holds nothing), and the slot is free.
+ * never by the guest, and passes bytes both ways unchanged. The relay's end of stream is one of
+ * two things. A half-close: the far host has finished sending, the relay shut down its sending
+ * side and still reads; the connector passes that end on to the guest and goes on carrying the
+ * guest's bytes to the relay until the guest's side ends, or the relay closes for good, or the
+ * guest has sent nothing for CLOSE_SECONDS. A full close: the relay has closed the connection
+ * (its socket hangs up, or a write to it fails); the connector ends at once, its slot free,
+ * whatever the guest still does.
  * It does nothing else: it reads no environment, interprets no byte, and prints nothing, as
  * its standard error may be the guest's connection too; how it ended is its exit status alone.
  *
@@ -19,7 +23,8 @@
  * relay reached within CONNECT_SECONDS (a relay that is gone ends it at once, one that does not
  * accept within that time too); the relay's first byte within REPLY_SECONDS (the relay answers
  * every request, refusal or tunnel, well within it: a connector that is never admitted ends);
- * then a connection closed after IDLE_SECONDS without a byte either way, and a lifetime of
+ * then a connection closed after IDLE_SECONDS without a byte either way (CLOSE_SECONDS without a
+ * byte from the guest once the relay has ended its stream), and a lifetime of
  * LIFE_SECONDS. Every read and write is non-blocking: a write that cannot go on (a guest that
  * stops reading) waits IDLE_SECONDS at most, then the connector ends. One 64 KiB buffer.
  *
@@ -31,7 +36,7 @@
  * guest. The relay has bounds of its own, tighter than these. The
  * constants can be set when it is built (-D), which the host test does to keep its waits short.
  *
- * Exit status: 0 when the relay ended the connection, 1 when the socket could not be reached or a
+ * Exit status: 0 when the connection ended (both sides, or the relay's full close), 1 when the socket could not be reached or a
  * transfer failed, 2 when called wrongly, 3 on a time bound, 4 when no slot was free.
  */
 #define _GNU_SOURCE
@@ -59,6 +64,9 @@
 #endif
 #ifndef REPLY_SECONDS
 #define REPLY_SECONDS 45
+#endif
+#ifndef CLOSE_SECONDS
+#define CLOSE_SECONDS 5
 #endif
 #ifndef SLOTS
 #define SLOTS 64
@@ -188,8 +196,8 @@ int main(int argc, char **argv)
 {
 	struct rlimit core = { 1, 1 };
 	struct sockaddr_un addr;
-	int s, in_open = 1, devnull, slot, answered = 0;
-	long long reply_by;
+	int s, in_open = 1, devnull, slot, answered = 0, relay_ended = 0;
+	long long reply_by, close_by = 0;
 	size_t len;
 
 	if (setrlimit(RLIMIT_CORE, &core) != 0)
@@ -226,15 +234,21 @@ int main(int argc, char **argv)
 	reply_by = now_ms() + REPLY_SECONDS * 1000LL;
 
 	for (;;) {
+		/* After the relay's end of stream its socket is watched for the hang-up of a full close only. */
 		struct pollfd fds[2] = {
 			{ .fd = in_open ? 0 : -1, .events = POLLIN },
-			{ .fd = s, .events = POLLIN },
+			{ .fd = s, .events = relay_ended ? 0 : POLLIN },
 		};
 		long long wait = IDLE_SECONDS * 1000LL;
 		int ready;
 
-		/* Until the relay has said its first byte, it has not served this connection. */
-		if (!answered) {
+		if (relay_ended) {
+			/* Half-closed: the guest's bytes go on, while it sends them within CLOSE_SECONDS. */
+			wait = close_by - now_ms();
+			if (wait <= 0)
+				return 3;
+		} else if (!answered) {
+			/* Until the relay has said its first byte, it has not served this connection. */
 			wait = reply_by - now_ms();
 			if (wait <= 0)
 				return 3;
@@ -246,11 +260,14 @@ int main(int argc, char **argv)
 			return 1;
 		if (ready == 0)
 			return 3;
+		/* The relay's full close: it hangs up (a half-close leaves its reading side open). */
+		if (relay_ended && (fds[1].revents & (POLLHUP | POLLERR)))
+			return 0;
 		for (int i = 0; i < 2; i++) {
 			int from = i ? s : 0, to = i ? 1 : s;
 			ssize_t n;
 
-			if (!fds[i].revents)
+			if (!fds[i].revents || (i && relay_ended))
 				continue;
 			n = read(from, buffer, sizeof(buffer));
 			if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
@@ -259,23 +276,32 @@ int main(int argc, char **argv)
 				return 1;
 			if (n <= 0) {
 				shut(to);
-				/* The relay closed, and all it sent has been passed on: done, whatever the guest does. */
-				if (i)
-					return 0;
+				if (i) {
+					/* The relay's end of stream, all it sent passed on: a half-close or a full close. */
+					if (!in_open)
+						return 0;
+					relay_ended = answered = 1;
+					close_by = now_ms() + CLOSE_SECONDS * 1000LL;
+					continue;
+				}
 				in_open = 0;
+				if (relay_ended)
+					return 0;
 				continue;
 			}
 			if (i)
 				answered = 1;
+			else if (relay_ended)
+				close_by = now_ms() + CLOSE_SECONDS * 1000LL;
 			switch (write_all(to, buffer, (size_t)n)) {
 			case 0:
 				break;
 			case -2:
 				return 3;
 			default:
-				return 1;
+				/* A write to a relay that has ended its stream fails on its full close: done. */
+				return relay_ended && !i ? 0 : 1;
 			}
 		}
 	}
-	return 0;
 }

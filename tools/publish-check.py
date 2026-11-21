@@ -30,8 +30,9 @@ machine at large: a secret that exists only in the environment or in a path OUTS
 repository, shown by a failure of the operating system or of the language runtime before the
 filter is installed, is outside its job. The check's two output streams are replaced first thing
 by the filter of tools/redact-streams.py (whose PURPOSE says what runs before it: the
-interpreter's start and the standard-library imports; a filter that cannot be loaded ends the
-check with one fixed line and status 2), so every line that leaves it, on either stream and
+interpreter's start, the removal of the check's own directory from the import path, so that no
+tracked file is read as a module, and the standard-library imports; a filter that cannot be
+loaded, checked or installed ends the check with one fixed line and status 2), so every line that leaves it, on either stream and
 whoever writes it (its prints, the argument parser, the trace of an uncaught error), has every
 credential-shaped span (the credential class's shapes, also across a line end) abbreviated to its
 first six characters; its own lines also have the local part of every e-mail address masked. A finding of any class is printed
@@ -176,6 +177,16 @@ blob in the tree of the revision checked (a file put back to an allowed old vers
 that revision's own message. It holds digests and ids only, no finding text, and no check of a
 tree reads it. Tag and note records are never covered by it.
 """
+import sys
+if __name__ == "__main__":
+    # RULE (tools/redact-streams.py, PURPOSE): until the output filter is installed, the import
+    # path holds no directory of the repository. The tool's own directory (as the interpreter
+    # put it there, symbolic links resolved) and the empty entry leave the path before any other
+    # import; no other entry is touched. os is frozen into the interpreter and already loaded at
+    # its start, so importing it here searches no directory.
+    import os
+    _own = os.path.realpath(os.path.dirname(os.path.abspath(__file__)))
+    sys.path[:] = [entry for entry in sys.path if entry and os.path.realpath(entry) != _own]
 import argparse
 import importlib.util
 import bisect
@@ -191,21 +202,27 @@ import sys
 import threading
 from array import array
 from pathlib import Path
-# The output streams are masked first thing (tools/redact-streams.py: PURPOSE). If the filter
-# cannot be loaded, one fixed line with no path and no error text, and status 2: nothing else.
+# RULE (tools/redact-streams.py, PURPOSE): the output streams are masked first thing. The
+# filter is loaded by its explicit path, its interface checked (install and mask callable, the
+# pattern finds and mask changes a sample credential) and installed, all inside this block; if any of it fails, one fixed line with no
+# path and no error text, on the stream as it was, and status 2: nothing else.
+_stream = sys.stderr
 try:
     _spec = importlib.util.spec_from_file_location("redact_streams", Path(__file__).resolve().parent / "redact-streams.py")
     REDACT = importlib.util.module_from_spec(_spec)
     _spec.loader.exec_module(REDACT)
-    REDACT.install, REDACT.mask, REDACT.CREDENTIAL
+    _sample = "tok" + "en = '" + "abcdefgh" + "12345678'"  # a credential shape, put together here
+    if not (callable(REDACT.install) and callable(REDACT.mask) and REDACT.CREDENTIAL.search(_sample)
+            and isinstance(REDACT.mask(_sample), str) and REDACT.mask(_sample) != _sample):
+        raise TypeError("unusable filter")
+    if __name__ == "__main__":
+        REDACT.install()
 except BaseException:
     if __name__ != "__main__":
         raise
-    sys.stderr.write("publish-check: its output filter could not be loaded; it stops here\n")
-    sys.stderr.flush()
+    _stream.write("publish-check: its output filter could not be loaded; it stops here\n")
+    _stream.flush()
     os._exit(2)
-if __name__ == "__main__":
-    REDACT.install()
 
 LARGE = 1_000_000
 SCAN_LIMIT = 16 * 1024 * 1024
@@ -1032,7 +1049,7 @@ def names_of(repo, rev, history):
         if record:
             out.add(record.split(b"\t", 1)[1])
     if history:
-        out.update(path for _, _, path in raw_records(repo, rev))
+        out.update(path for _, _, path in raw_records(repo, "--root", rev))
     return out
 
 
@@ -1187,32 +1204,17 @@ def pairs_of_tree(repo, rev):
 
 def pairs_of_history(repo, rev):
     """(path, oid, commit) of every (path, blob) pair reachable from rev, with the first commit
-    that put that blob at that path (merges included, against each parent)."""
+    that put that blob at that path. RULE: a path of the history comes from exactly one reader,
+    raw_records (git's exact records, every merge against each parent, the root's files shown),
+    through label_of; no reader splits names on line ends or decodes them with replacement. That
+    reader is complete: a blob in the tree of a commit either is the one its parent (each parent,
+    for a merge) holds at that path, so an earlier record shows it, or differs, so this commit's
+    record shows it; the root's records show every file it holds."""
     first = {}
-    out = git(repo, "log", "--reverse", "-m", "--format=commit %H", "--raw", "--no-abbrev", "-z",
-              "--no-renames", rev)
-    fields = out.split(b"\0")
-    commit, i = None, 0
-    while i < len(fields):
-        field = fields[i].lstrip(b"\n")
-        if field.startswith(b"commit "):
-            line, _, field = field.partition(b"\n")
-            commit = line.split()[1].decode()
-            field = field.lstrip(b"\n")
-        if field.startswith(b":") and i + 1 < len(fields):
-            parts = field.split()
-            oid = parts[3].decode()
-            path = label_of(fields[i + 1])
-            i += 1
-            if oid.strip("0") and parts[0] != b":160000" and parts[1] != b"160000":
-                first.setdefault((path, oid), commit)
-        i += 1
-    # Every blob of every tree is in some commit's raw diff; rev-list adds any it did not show.
-    listing = git(repo, "rev-list", "--objects", "--filter=object:type=blob", rev)
-    for line in listing.decode("utf-8", "replace").splitlines():
-        oid, _, path = line.partition(" ")
-        if path:
-            first.setdefault((path, oid), None)
+    for commit, parts, raw in raw_records(repo, "--reverse", "--root", rev):
+        oid = parts[3].decode()
+        if oid.strip("0") and parts[0] != b":160000" and parts[1] != b"160000":
+            first.setdefault((label_of(raw), oid), commit)
     for (path, oid), commit in first.items():
         yield path, oid, commit
 

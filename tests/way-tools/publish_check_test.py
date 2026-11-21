@@ -83,6 +83,16 @@ withheld whole with the value below it masked; a filter that is missing, broken 
 the check with one fixed line and status 2; under --history a deleted name that ends in a line
 end is a name of its own beside its live twin, and a name with a backslash and one with a line
 end are two labels.
+Round 6, each case failing on the code before its fix: a scratch repository tracks the tools
+beside two files named for standard modules (one the check imports, one the filter imports),
+each a syntax error on a line with a credential-shaped text; started by its path, from another
+folder, through its shell wrapper, with the safe-path switch, and from the repository's root with
+the empty entry on the path, the check reads neither as a module and does its work; a filter
+that loads but cannot be used (no install, an install that fails, one that breaks the stream
+first, a pattern that is none) ends it with one fixed line and status 2; a deleted name that
+holds a line end has exactly one finding under its label, cleared by an entry for that label
+and not by one for the prefix before the line end; a blob that first appears in a merge, and the
+root commit's files with log.showRoot set to false, are read.
 
 Every planted string is put together at run time, so this file itself holds none of them.
 No network. Scratch: $WL_TOOLS_TEST_SCRATCH/publish (default local/tmp/way-tools-test).
@@ -1329,6 +1339,125 @@ def round5_cases():
            f"(exit {status}: {out}{err})", status == 1 and out.count("credential name:") == 1)
 
 
+TOOLS = ("publish-check.py", "publish-check.sh", "sanitize-export.py", "sanitize-verify.py", "sanitize-dryrun.py",
+         "redact-streams.py")
+SHADOW = "token = '" + "s3cr3t" + "SHADOWx9'  (\n"  # a credential-shaped text on a line that is no Python
+
+
+def shadowed(name, *, filter_text=None, root_shadow=False):
+    """A scratch repository that tracks the publication tools and, beside them, a module named
+    for one the tools import (argparse) and one the filter imports (re), each a syntax error on
+    a line holding a credential-shaped text; with root_shadow, argparse.py at its root too."""
+    repo = new_repo(name)
+    (repo / "tools").mkdir()
+    for tool in TOOLS:
+        shutil.copy(ROOT / "tools" / tool, repo / "tools" / tool)
+    (repo / "tools/publish-allow.txt").write_text("# nothing allowed\n")
+    for module in ("argparse", "re"):
+        (repo / "tools" / (module + ".py")).write_text(SHADOW)
+    if root_shadow:
+        (repo / "argparse.py").write_text(SHADOW)
+    if filter_text is not None:
+        (repo / "tools/redact-streams.py").write_text(filter_text)
+    commit(repo, "Tools, and two tracked files named for standard modules")
+    return repo
+
+
+def round6_cases():
+    """The fifth review's findings, each a case that fails on the code before its fix."""
+    hidden = "SHADOWx9"
+
+    # 1. Until the filter is installed, nothing is imported from the repository.
+    repo = shadowed("r6-shadow")
+    tool = repo / "tools/publish-check.py"
+    starts = (("by its path", [sys.executable, "-B", str(tool), "--repo", str(repo)], None),
+              ("from another folder, by a relative path", [sys.executable, "-B", "../" + repo.name + "/tools/publish-check.py",
+                                                         "--repo", str(repo)], SCRATCH / "elsewhere"),
+              ("through its shell wrapper", ["sh", str(repo / "tools/publish-check.sh"), "--repo", str(repo)], None),
+              ("with the interpreter's safe-path switch", [sys.executable, "-B", "-P", str(tool), "--repo", str(repo)], None))
+    (SCRATCH / "elsewhere").mkdir(exist_ok=True)
+    for label, command, cwd in starts:
+        run = subprocess.run(command, capture_output=True, text=True, cwd=cwd)
+        expect(f"started {label}, the check reads no tracked file as a module and does its work "
+               f"(exit {run.returncode}: {run.stdout[-200:]}{run.stderr[-300:]})",
+               run.returncode == 1 and "credential tools/argparse.py:1:" in run.stdout
+               and "SyntaxError" not in run.stderr and hidden not in run.stdout + run.stderr)
+    repo = shadowed("r6-shadow-root", root_shadow=True)
+    code = "import runpy, sys; sys.argv = [sys.argv[1], '--repo', '.']; runpy.run_path(sys.argv[0], run_name='__main__')"
+    run = subprocess.run([sys.executable, "-B", "-c", code, "tools/publish-check.py"], capture_output=True, text=True, cwd=repo)
+    expect(f"run from the repository's root with the empty entry on the path, no tracked file is read as a module "
+           f"(exit {run.returncode}: {run.stderr[-300:]})",
+           run.returncode == 1 and "SyntaxError" not in run.stderr and hidden not in run.stdout + run.stderr)
+
+    # 3. A filter that loads but cannot be used: one fixed line and status 2.
+    line = "publish-check: its output filter could not be loaded; it stops here\n"
+    base = ("import re\nCREDENTIAL = re.compile(r\"token\\s*=\\s*'[^']+'\")\n"
+            "def mask(text):\n    return CREDENTIAL.sub('token=...', text)\n")
+    for label, text in (("no install", base + "install = None\n"),
+                        ("an install that fails", base + "def install():\n    raise RuntimeError('" + KEY_ID + "')\n"),
+                        ("an install that breaks the stream, then fails",
+                         base + "def install():\n    import sys\n    sys.stderr = None\n    raise RuntimeError('" + KEY_ID + "')\n"),
+                        ("a pattern that is no pattern", "CREDENTIAL = 'x'\ndef mask(text):\n    return text\ndef install():\n    pass\n"),
+                        ("a mask that masks nothing", "import re\nCREDENTIAL = re.compile(r\"token\\s*=\\s*'[^']+'\")\n"
+                         "def mask(text):\n    return text\ndef install():\n    pass\n")):
+        repo = shadowed("r6-unusable-" + label.replace(" ", "-").replace(",", ""), filter_text=text)
+        run = subprocess.run([sys.executable, "-B", str(repo / "tools/publish-check.py"), "--repo", str(repo)],
+                             capture_output=True, text=True)
+        expect(f"a filter with {label}: one fixed line and status 2 (exit {run.returncode}: {run.stderr[-300:]!r})",
+               run.returncode == 2 and run.stdout == "" and run.stderr == line)
+
+    # 2. One reader of history paths, the exact one, through the label function.
+    home = SLASH + "ho" + "me" + SLASH + "someone"
+    repo = new_repo("r6-history-name")
+    root = os.fsencode(str(repo))
+    os.makedirs(os.path.join(root, b"docs"))
+    with open(os.path.join(root, b"docs/f\n.txt"), "w") as handle:
+        handle.write(f"notes in {home}/x\n")
+    commit(repo, "A file whose name holds a line end")
+    os.unlink(os.path.join(root, b"docs/f\n.txt"))
+    (repo / "a.txt").write_text("a\n")
+    commit(repo, "It leaves")
+    status, out, err = check(repo, "--history", "main")
+    lines = [l for l in out.splitlines() if l.startswith("home-path ")]
+    expect(f"a deleted name that holds a line end: exactly one finding, under its label ({lines})",
+           status == 1 and len(lines) == 1 and ":docs/f\\x0a.txt:1: " in lines[0])
+    real = f"home-path | docs/f\\x0a.txt | {home} | a made-up home in a test file\n"
+    status, out, err = check(repo, "--history", "main", allow_text=real)
+    expect(f"an entry for the real path allows it (exit {status}: {out}{err})", status == 0)
+    status, out, err = check(repo, "--history", "main", allow_text=f"home-path | docs/f | {home} | a prefix of the name, no path\n")
+    expect(f"an entry for the prefix before the line end does not (exit {status}: {out})", status == 1)
+    repo = new_repo("r6-merge-blob")
+    (repo / "a.txt").write_text("a\n")
+    commit(repo, "Start")
+    git(repo, "checkout", "-q", "-b", "side")
+    (repo / "s.txt").write_text("s\n")
+    commit(repo, "Side")
+    git(repo, "checkout", "-q", "main")
+    (repo / "m.txt").write_text("m\n")
+    commit(repo, "Main")
+    git(repo, "merge", "-q", "--no-commit", "--no-ff", "side")
+    (repo / "merged.txt").write_text(f"only the merge holds {home}/x\n")
+    commit(repo, "Merge, with a file that only the merge adds")
+    (repo / "merged.txt").unlink()
+    commit(repo, "It leaves")
+    status, out, err = check(repo, "--history", "main")
+    expect(f"a blob that first appears in a merge is checked (exit {status}: {out})",
+           status == 1 and ":merged.txt:1: " in out)
+    repo = new_repo("r6-root-blob")
+    (repo / "first.txt").write_text(f"the root holds {home}/x\n")
+    commit(repo, "Root")
+    (repo / "first.txt").unlink()
+    (repo / "a.txt").write_text("a\n")
+    commit(repo, "It leaves")
+    allow = repo.parent / (repo.name + "-allow.txt")
+    allow.write_text("# none\n")
+    env = dict(os.environ, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="log.showRoot", GIT_CONFIG_VALUE_0="false")
+    run = subprocess.run([sys.executable, "-B", str(CHECK), "--repo", str(repo), "--allow", str(allow), "--history", "main"],
+                         capture_output=True, text=True, env=env)
+    expect(f"with log.showRoot set to false, the root commit's files are still read (exit {run.returncode}: {run.stdout})",
+           run.returncode == 1 and ":first.txt:1: " in run.stdout)
+
+
 def main():
     shutil.rmtree(SCRATCH, ignore_errors=True)  # what an interrupted run left
     SCRATCH.mkdir(parents=True)
@@ -1513,6 +1642,7 @@ def all_cases():
     round3_cases()
     round4_cases()
     round5_cases()
+    round6_cases()
     if wrong:
         print(f"publish-check-test: FAIL ({wrong} of {cases} cases)", file=sys.stderr)
         return 1

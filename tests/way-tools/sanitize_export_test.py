@@ -40,7 +40,10 @@ Each tool's two output streams are masked first thing: a credential-shaped span 
 error, in an uncaught error's trace (forced, and natural ones of the export and the dry run) and
 in a report line naming a file is in neither stream, nor in the export's saved report or the
 dry run's proof files; the map, which holds ids only, is written as it is. A filter that is
-missing, broken or empty ends each tool with one fixed line and status 2.
+missing, broken or empty ends each tool with one fixed line and status 2. Beside a scratch copy
+of each tool, tracked files named for standard modules, each a syntax error on a line with a
+credential-shaped text, are never read as modules and the tool does its work; a filter that
+loads but cannot be used ends each tool with one fixed line and status 2.
 
 No network. Scratch: $WL_TOOLS_TEST_SCRATCH/sanitize (default local/tmp/way-tools-test).
 """
@@ -277,6 +280,57 @@ def stream_cases(other, private):
     status, out, *_ = export(source, other, private, "streams-again", "--report", folder)
     expect(f"sanitize-export.py: an uncaught error writing its report to a folder is masked (exit {status})",
            "Traceback" in out and hidden not in out)
+
+
+def import_path_cases(other, private):
+    """Until its filter is installed a tool imports nothing from the repository: beside a scratch
+    copy of each tool, tracked files named for a module the tool imports (argparse) and one the
+    filter imports (re), each a syntax error on a line with a credential-shaped text, are never
+    read as modules; the tool does its work. A filter that loads but cannot be used ends each tool
+    with one fixed line and status 2."""
+    shadow_text = "token = '" + "s3cr3t" + "SHADOWx9'  (\n"
+    hidden = "SHADOWx9"
+
+    def shadowed(name, filter_text=None):
+        repo = SCRATCH / name
+        (repo / "tools").mkdir(parents=True)
+        for tool_name in ("publish-check.py", "sanitize-export.py", "sanitize-verify.py", "sanitize-dryrun.py",
+                          "redact-streams.py"):
+            shutil.copy(SCRIPT_DIR / tool_name, repo / "tools" / tool_name)
+        (repo / "tools/publish-allow.txt").write_text("# nothing allowed\n")
+        for module in ("argparse", "re"):
+            (repo / "tools" / (module + ".py")).write_text(shadow_text)
+        if filter_text is not None:
+            (repo / "tools/redact-streams.py").write_text(filter_text)
+        git(repo, "init", "-q", "-b", "main")
+        History().commit(repo, "Tools, and two tracked files named for standard modules")
+        return repo
+
+    repo = shadowed("shadow")
+    tools = repo / "tools"
+    status, out, err = tool(tools / "sanitize-export.py", "--source", repo, "--out", SCRATCH / "shadow.git", "--map",
+                            SCRATCH / "shadow.map", "--rules", RULES, "--private", private, "--other-repo", other)
+    expect(f"sanitize-export.py beside the shadow files exports and reads none of them (exit {status}: {err[-300:]})",
+           status == 0 and "SyntaxError" not in err and hidden not in out + err)
+    status, out, err = tool(tools / "sanitize-verify.py", "--source", repo, "--export", SCRATCH / "shadow.git", "--map",
+                            SCRATCH / "shadow.map", "--rules", RULES, "--private", private, "--other-repo", other)
+    expect(f"sanitize-verify.py beside them verifies and reads none of them (exit {status}: {err[-300:]})",
+           status == 0 and "SyntaxError" not in err and hidden not in out + err)
+    status, out, err = tool(tools / "sanitize-dryrun.py", "--source", repo, "--work", SCRATCH / "dry-shadow", "--kernel",
+                            other, "--private", private, "--rules", RULES, "--no-host-suite")
+    expect(f"sanitize-dryrun.py beside them runs its gates and reads none of them (exit {status}: {out[-300:]}{err[-200:]})",
+           "ok export" in out and "SyntaxError" not in out + err and hidden not in out + err)
+    base = ("import re\nCREDENTIAL = re.compile(r\"token\\s*=\\s*'[^']+'\")\n"
+            "def mask(text):\n    return CREDENTIAL.sub('token=...', text)\n")
+    for label, text in (("no install", base + "install = None\n"),
+                        ("an install that fails", base + "def install():\n    raise RuntimeError('fails')\n"),
+                        ("a mask that masks nothing", "import re\nCREDENTIAL = re.compile(r\"token\\s*=\\s*'[^']+'\")\n"
+                         "def mask(text):\n    return text\ndef install():\n    pass\n")):
+        repo = shadowed("unusable-" + label.replace(" ", "-"), filter_text=text)
+        for script in ("sanitize-export.py", "sanitize-verify.py", "sanitize-dryrun.py"):
+            status, out, err = tool(repo / "tools" / script, "--source", repo)
+            expect(f"{script}: a filter with {label}: one fixed line and status 2 (exit {status}: {err[-200:]!r})",
+                   status == 2 and out == "" and err == f"{script[:-3]}: its output filter could not be loaded; it stops here\n")
 
 
 def main():
@@ -699,6 +753,7 @@ def main():
     status, out, *_ = export(repo, other, private, "alias-short", rules=alias_rules)
     expect(f"an alias names full ids (exit {status})", status == 2)
     stream_cases(other, private)
+    import_path_cases(other, private)
 
     if not wrong:
         shutil.rmtree(SCRATCH)

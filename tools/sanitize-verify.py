@@ -29,6 +29,16 @@ It also prints the tip's diff summary: each changed path with its replaced and r
 The rules' own semantics come from tools/sanitize-export.py; the id check does not.
 Exit 0 when every check holds, 1 otherwise, 2 on a wrong command.
 """
+import sys
+if __name__ == "__main__":
+    # RULE (tools/redact-streams.py, PURPOSE): until the output filter is installed, the import
+    # path holds no directory of the repository. The tool's own directory (as the interpreter
+    # put it there, symbolic links resolved) and the empty entry leave the path before any other
+    # import; no other entry is touched. os is frozen into the interpreter and already loaded at
+    # its start, so importing it here searches no directory.
+    import os
+    _own = os.path.realpath(os.path.dirname(os.path.abspath(__file__)))
+    sys.path[:] = [entry for entry in sys.path if entry and os.path.realpath(entry) != _own]
 import argparse
 import importlib.util
 import os
@@ -36,21 +46,27 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-# The output streams are masked first thing (tools/redact-streams.py: PURPOSE). If the filter
-# cannot be loaded, one fixed line with no path and no error text, and status 2: nothing else.
+# RULE (tools/redact-streams.py, PURPOSE): the output streams are masked first thing. The
+# filter is loaded by its explicit path, its interface checked (install and mask callable, the
+# pattern finds and mask changes a sample credential) and installed, all inside this block; if any of it fails, one fixed line with no
+# path and no error text, on the stream as it was, and status 2: nothing else.
+_stream = sys.stderr
 try:
     _spec = importlib.util.spec_from_file_location("redact_streams", Path(__file__).resolve().parent / "redact-streams.py")
     REDACT = importlib.util.module_from_spec(_spec)
     _spec.loader.exec_module(REDACT)
-    REDACT.install, REDACT.mask, REDACT.CREDENTIAL
+    _sample = "tok" + "en = '" + "abcdefgh" + "12345678'"  # a credential shape, put together here
+    if not (callable(REDACT.install) and callable(REDACT.mask) and REDACT.CREDENTIAL.search(_sample)
+            and isinstance(REDACT.mask(_sample), str) and REDACT.mask(_sample) != _sample):
+        raise TypeError("unusable filter")
+    if __name__ == "__main__":
+        REDACT.install()
 except BaseException:
     if __name__ != "__main__":
         raise
-    sys.stderr.write("sanitize-verify: its output filter could not be loaded; it stops here\n")
-    sys.stderr.flush()
+    _stream.write("sanitize-verify: its output filter could not be loaded; it stops here\n")
+    _stream.flush()
     os._exit(2)
-if __name__ == "__main__":
-    REDACT.install()
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("sanitize_export", HERE / "sanitize-export.py")

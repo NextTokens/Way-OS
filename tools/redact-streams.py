@@ -7,9 +7,15 @@ failing run, and when the tool itself fails. The filter is not a scrubber for th
 large: a secret that exists only in the environment or in a path OUTSIDE the repository, shown by
 a failure of the operating system or of the language runtime before the filter is installed, is
 outside its job; the tools are written so that the filter is installed first and that nothing is
-printed before it. What runs before it: the interpreter's start and the standard-library imports
-at the top of each tool. If this file cannot be loaded, the tool writes one fixed line that
-holds no path and no error text and stops with status 2; nothing else is printed.
+printed before it. What runs before it: the interpreter's start; `import sys`; the removal of the
+tool's own directory and of the empty entry from the import path (RULE: until the filter is
+installed, the import path holds no directory of the repository, so no tracked file is read as a
+module); then the standard-library imports. The filter is loaded by its explicit path, its
+interface checked (install and mask callable; the pattern finds, and mask changes, a sample
+credential) and installed inside one
+guarded block: if any of that fails, the tool writes one fixed line that holds no path and no
+error text and stops with status 2; nothing else is printed. A module a tool takes from beside
+it is loaded by its explicit path after the filter is installed.
 
 tools/publish-check.py, tools/sanitize-export.py, tools/sanitize-verify.py and
 tools/sanitize-dryrun.py load this file first thing and, when run as programs, replace their two

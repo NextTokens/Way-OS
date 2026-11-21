@@ -22,6 +22,8 @@ fail() { echo "two-builds: FAIL $*"; exit 1; }
 compare() {
     first=$1 second=$2 stage=$3
     [ -f "$first" ] && [ -f "$second" ] && [ -d "$stage" ] || { echo "two-builds: ERROR missing image or stage" >&2; exit 2; }
+    # Two builds are two files: one file given twice (by any name) compares nothing.
+    ! [ "$first" -ef "$second" ] || { echo "two-builds: ERROR the same file given twice: $first" >&2; exit 2; }
     a=$(sha256sum "$first" | cut -d' ' -f1)
     b=$(sha256sum "$second" | cut -d' ' -f1)
     echo "two-builds: sha256 first=$a second=$b"

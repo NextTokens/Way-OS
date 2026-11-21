@@ -879,12 +879,17 @@ say which later unit moves them (the boot chain, B7; the agent set).
 | Desktop background | the WayLinux wallpaper | no picture (`picture-options='none'`): the background's own colour; Debian's artwork (`desktop-base`, which `gnome-control-center` needs) is installed and not shown |
 | Terminal shortcut | the distribution binds Ctrl+Alt+T | upstream GNOME 48 has no terminal shortcut (no such key in the settings daemon): the image binds Ctrl+Alt+T to `gnome-terminal` as a custom shortcut |
 | Session start | the desktop | Shell 48 starts in the Overview; the walk leaves it with Esc right after a login, nowhere else |
-| Kernel log limiter's first window | AppArmor loads its profiles 3 to 4.4 s into the boot, after the first window | Debian loads them about a second in, inside the first window, which keeps the default burst it opened with (ten; `lib/ratelimit.c`): the walk's judge failed on `kauditd_printk_skb: 24 callbacks suppressed` at 1.07 s. `way-ratelimit-window.service` (`image/debian/ratelimit-window`), ordered before `apparmor.service`, waits until the kernel log's own time of the first audit record (the window's start: the limiter's first call prints it) plus the limiter's interval plus 50 ms has passed, so that the next record opens a window with the raised burst; bounded (never longer than the interval plus 50 ms from when it starts), and when no record can be read it waits that whole bound and says so in the journal. Host case: `tests/way-image/ratelimit_window_test.sh` (a late first record, at 2.5 s, which the earlier bound, PID 1's start plus the interval, ended two seconds too soon). No allow-list entry; the limiter and its values are unchanged. **A stop-gap of the Debian preview:** the real fix is the kernel's (its limiter keeps the burst a window opened with, so the boot-time `sysctl.` values reach it only at its next window: re-arm the limiter when they are written, or apply them before the first window), a kernel unit's work; this unit goes then |
+| Kernel log limiter's first window | AppArmor loads its profiles 3 to 4.4 s into the boot, after the first window | Debian loads them about a second in, inside the first window, which keeps the default burst it opened with (ten; `lib/ratelimit.c`): the walk's judge failed on `kauditd_printk_skb: 24 callbacks suppressed` at 1.07 s. `way-ratelimit-window.service` (`image/debian/ratelimit-window`), ordered before `apparmor.service`, waits until the kernel log's own time of the first audit record (the window's start: the limiter's first call prints it) plus the limiter's interval plus 50 ms has passed, so that the next record opens a window with the raised burst; bounded (never longer than the interval plus 50 ms from when it starts, and the interval it uses is at most 10 s: a larger value on the command line would otherwise hold the boot that long; the journal says when the cap applies), and when the kernel log cannot be read, or holds no audit record, it waits that whole bound and the journal names which. Had another caller of the limiter opened the window earlier, that window would close sooner than the deadline: the safe side. Host case: `tests/way-image/ratelimit_window_test.sh` (a late first record, at 2.5 s, which the earlier bound, PID 1's start plus the interval, ended two seconds too soon). No allow-list entry; the limiter and its values are unchanged. **A stop-gap of the Debian preview:** the real fix is the kernel's (its limiter keeps the burst a window opened with, so the boot-time `sysctl.` values reach it only at its next window: re-arm the limiter when they are written, or apply them before the first window), a kernel unit's work; this unit goes then |
 | Firewall, scheduler, log daemon | `ufw` and `nftables` installed (no rule set loaded, the product turns neither on); `cron`, `anacron`, `logrotate`, `rsyslog` | none of them: the product turns no firewall on and listens on no network port (no remote-login server); its daily work runs as systemd timers (below); journald keeps and rotates the system log itself, and the audit chain is the project's own collector. No security property of the product rests on any of them |
+
+**This project's own programs** in the Debian image are, in this unit, still compiled on the build
+machine as on the default base; only the Ask programs are compiled in the builder guest. Compiling
+all of them in the builder guest against the image's libraries is the next unit of the move.
 
 **The boot layout is provisional** for the boot-chain unit (B7): an empty, unmounted FAT32 EFI
 partition, no `grub-pc` package, Debian's unsigned BIOS GRUB (`grub-pc-bin`, installed by
-`grub-install --target=i386-pc`), the root named by its file system's UUID. What boots the Debian
+`grub-install --target=i386-pc`); GRUB's entries name the root by its file system's UUID, the mount
+table (`fstab`) by its label. What boots the Debian
 image today: BIOS, then that GRUB from Debian's `main` (signed by no one), then this project's
 kernel, the only one on the disk (`tools/preview-kernels.py`).
 
@@ -951,7 +956,12 @@ default base each fail). The check attributes program files only: a script, a co
 data file is not judged by its origin (as on the default base, "The root's packages"). On the
 Debian base it also fails a file of `/etc` whose path names the cloud image (its release note
 `/etc/cloud-release` and an empty GRUB fragment `/etc/grub.d/enable_cloud`, which no package owns,
-were left in the first builds; the builder removes them and fails if such an entry remains).
+were left in the first builds; the builder removes them and fails if such an entry remains), or a
+compiled Python file whose source is absent: the remains of a purged package, as the refused
+`netplan.io` left an empty `/etc/netplan` and the compiled files of its command under
+`/usr/share/netplan` (no Debian package ships compiled files; they are made at installation beside
+the sources it ships). The builder's package step removes those two folders when no installed
+package owns them.
 
 ### No scheduled job in a builder guest (both bases)
 
@@ -971,11 +981,17 @@ that holds: most daily jobs are one-shot and never enter the active state, and s
 finished unit nothing refers to, after which its timestamps read as never started (a mask drops
 them too); the unit's control showed both (a timer another unit started at boot is named, and
 stopped before the build). The archive step checks again that every one is
-still masked and inactive (a masked unit cannot start) and that the journal names no start; both
-list them in the build's results (`scheduler.txt`). The control `tests/way-image/scheduler-control.sh`
+still masked and inactive (a masked unit cannot start) and that the journal names no start. The
+journal's read is proven before an empty answer is trusted: the query must succeed and must show
+the journal daemon's own start in the boot, which every boot has; each unit's query must succeed;
+a timer's job is looked up under its real name (an alias is never in the journal). Each step keeps
+its own list in the build's results (`scheduler-stop.txt`, read before any mask, and
+`scheduler-check.txt`). The control `tests/way-image/scheduler-control.sh`
 runs one daily job (`dpkg-db-backup.service`) in a builder guest before the guard, and the build
 must stop at the guard naming it (it does, from the journal); the earlier rule (active state and
-entry into it, with the journal of the daemons only) let it pass.
+entry into it, with the journal of the daemons only) let it pass. With `--blind` it gives the
+guard a journal reader that answers nothing at all, and the build must stop there too (an earlier
+guard took that silence for "no job ran").
 The shipped image is not touched by any of it: the image walk checks the booted image's own timer
 set (`assert_shipped_timers`; host cases `tests/way-image/timer_set_test.py`): the trim timer, the
 cleaning of temporary files, dpkg's status backup, the manual pages' index and the file systems'

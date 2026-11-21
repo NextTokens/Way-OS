@@ -341,15 +341,26 @@ for suspend.
 
 **The way down.** At a power-off, reboot or kexec nothing is frozen, and the kernel shuts the
 TPM down with every other device. A reboot notifier, which runs before any device is shut down,
-stops the worker (waiting for an extension under way) and makes the boot's last extension of
-the newest record, if a record asked for one and the TPM did not fail in the last ten seconds;
-from then on nothing is extended and nothing is reported about the TPM. What is anchored at the
-end is therefore the chain up to the newest record at that moment. Records appended later (by
-tasks that still run, or by the kernel on its way down) are not; that changes nothing for the
-next boot: the register is reset with the power, the kernel's records go with its memory, and
-what the next boot verifies is the journal its collector kept (`way-auditlog.md`), which ends at
-the collector's own orderly stop, before all of this. A TPM that goes away during a run is still
-a failure as above (`tests/way-kshutdown`, case `anchor-kill`).
+sets a mark: from then on the work is not queued again, and the worker, which looks at the mark
+between extensions, ends the one it has under way, makes the boot's last extension of the newest
+record (if a record asked for one and the TPM did not fail in the last ten seconds), and stops.
+The notifier waits for that last extension one second at most, so however many tasks append
+records, the way down waits for the module no longer than that. What is anchored at the end is
+the chain up to the newest record when the worker made its last extension. Records appended
+later (by tasks that still run, or by the kernel on its way down) are not, and neither is
+anything after the last extension that a TPM which does not answer within that second made; a
+TPM command still under way is then bounded by the TPM driver's own timeouts, which the TPM's
+shutdown waits for in any case. That changes nothing for the next boot: the register is reset
+with the power, the kernel's records go with its memory, and what the next boot verifies is the
+journal its collector kept (`way-auditlog.md`), which ends at the collector's own orderly stop,
+before all of this.
+
+After the mark a failure of the TPM is still an `ANCHOR_FAILED` record on the chain, but it is no
+longer in the kernel log: a TPM the kernel is shutting down fails in the same way as a broken
+one, and the two cannot be told apart then. So a TPM that really fails in the last second of a
+boot goes unreported; that is accepted because nothing anchored then outlives the boot anyway.
+A TPM that goes away during a run is a failure as above, with its warning (`tests/way-kshutdown`,
+case `anchor-kill`).
 
 ## User interface: requests on `/dev/way`
 

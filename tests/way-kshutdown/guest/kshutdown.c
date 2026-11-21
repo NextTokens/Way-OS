@@ -7,25 +7,39 @@
  *
  *   kshutdown net <poweroff|reboot>
  *       A sender on CPU1 sends UDP datagrams to a static neighbour on eth0 (test.sh sets the
- *       address and the neighbour) without a pause; once they flow, CPU0 powers the guest off.
+ *       address and the neighbour) without a pause; once they flow, CPU0 powers off.
+ *   kshutdown net-toggle <poweroff|reboot>
+ *       The same sender, and on CPU2 and CPU3 a loop that switches eth0's receive mode
+ *       (promiscuous, all-multicast: each a control command of the driver's rx mode work)
+ *       and its link (down and up) without a pause, while CPU0 powers off.
  *   kshutdown anchor <poweroff|reboot>
  *       An appender on CPU1 keeps one record of the Way audit chain waiting to be extended
- *       into the TPM at all times: it appends the next one as soon as the last is anchored.
- *       Once ten anchors were made that way, CPU0 powers the guest off; the appender goes on.
+ *       into the TPM at all times: it appends the next as soon as the last is anchored. Once
+ *       ten anchors were made that way, CPU0 powers off; the appender goes on.
+ *   kshutdown anchor-flood <poweroff|reboot>
+ *       Producers on every other CPU (CPU1 to CPU3), 40 a CPU, each under a uid of its own,
+ *       so that each is charged to an account of its own (100 records at once, 10 a second):
+ *       each asks for a record without the right to, as fast as it can, and the module
+ *       records every refusal its limit admits, far more than the worker can extend. Once
+ *       the chain grows that way, CPU0 powers off; the producers go on.
+ *   kshutdown anchor-stop <pid of the TPM emulator>
+ *       The same producers; then the TPM emulator is stopped (SIGSTOP: it keeps the
+ *       connection and answers nothing) and CPU0 powers off at once.
  *   kshutdown anchor-kill <pid of the TPM emulator>
- *       The same appender; then the TPM emulator is killed, as a TPM can go away during a
- *       run. The module must say that its register could not be read or extended; this
- *       program waits for that line in the kernel log, says whether it came, and powers off.
+ *       The appender of "anchor"; then the TPM emulator is killed, as a TPM can go away
+ *       during a run. The module must say that its register could not be read or extended;
+ *       this program waits for that line in the kernel log, says whether it came, and powers
+ *       off.
  *
- * Lines: "WAY-KSHUTDOWN ok|FAILED|note ..."; "WAY-KSHUTDOWN early <record>" for each kernel
- * record of priority 0 to 4 made before the console was opened; then
- * "WAY-KSHUTDOWN going-down <case> <mode>", after which every kernel line on the console
- * is a message of priority 0 to 4 (or the kernel's own power-off line, which is printed at
- * priority 0).
+ * Lines: "WAY-KSHUTDOWN ok|FAILED|note ..."; "WAY-KSHUTDOWN console-open" once the console
+ * takes the kernel's messages of priority 0 to 4; then "WAY-KSHUTDOWN early <P><record>" for
+ * each kernel record of priority 0 to 4 made before (some may also be on the console, after
+ * console-open: nothing is missed between the two); then
+ * "WAY-KSHUTDOWN going-down <case> <mode> t=<seconds since boot>", the instant from which the
+ * time to the kernel's last line is counted.
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
-#include <stdarg.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/reboot.h>
@@ -33,6 +47,7 @@
 #include <netinet/in.h>
 #include <sched.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -49,6 +64,8 @@
 
 #define NEIGHBOUR "10.0.2.9"
 #define MODULE_WARNING "audit chain: TPM register "
+#define PRODUCERS_PER_CPU 40
+#define PRODUCER_UID 20000
 
 static int failed;
 
@@ -138,13 +155,23 @@ static int kernel_log(int print, const char *find)
 	return found;
 }
 
-/* From here on the console takes the kernel's messages of priority 0 to 4. */
-static void open_console(const char *what, const char *mode)
+/*
+ * From here on the console takes the kernel's messages of priority 0 to 4; then the records
+ * made before are printed, so that none falls between the two.
+ */
+static void open_console(void)
 {
-	kernel_log(1, NULL);
 	if (klogctl(8, NULL, 5))	/* SYSLOG_ACTION_CONSOLE_LEVEL: below 5 */
 		bad("console level: %s", strerror(errno));
-	say("WAY-KSHUTDOWN going-down %s %s", what, mode);
+	say("WAY-KSHUTDOWN console-open");
+	kernel_log(1, NULL);
+}
+
+static void going_down(const char *what, const char *mode)
+{
+	long t = now_us();
+
+	say("WAY-KSHUTDOWN going-down %s %s t=%ld.%06ld", what, mode, t / 1000000L, t % 1000000L);
 }
 
 static void go_down(const char *mode)
@@ -158,6 +185,38 @@ static void go_down(const char *mode)
 }
 
 /* --- the network device -------------------------------------------------- */
+
+struct sends {
+	atomic_ulong ok;
+	atomic_ulong err;
+	atomic_int last_errno;
+};
+
+static void read_sys(const char *path, char *buf, size_t size)
+{
+	FILE *f = fopen(path, "r");
+
+	buf[0] = 0;
+	if (f) {
+		if (!fgets(buf, size, f))
+			buf[0] = 0;
+		fclose(f);
+	}
+	buf[strcspn(buf, "\n")] = 0;
+}
+
+static void link_state(void)
+{
+	const char *names[] = { "operstate", "carrier", "flags" };
+	char path[96], buf[64];
+	unsigned int i;
+
+	for (i = 0; i < 3; i++) {
+		snprintf(path, sizeof(path), "/sys/class/net/eth0/%s", names[i]);
+		read_sys(path, buf, sizeof(buf));
+		say("WAY-KSHUTDOWN note eth0 %s=%s", names[i], buf);
+	}
+}
 
 static unsigned long long net_stat(const char *name)
 {
@@ -174,35 +233,6 @@ static unsigned long long net_stat(const char *name)
 	return v;
 }
 
-struct sends {
-	atomic_ulong ok;
-	atomic_ulong err;
-	atomic_int last_errno;
-};
-
-static void link_state(void)
-{
-	char buf[64] = "";
-	const char *names[] = { "operstate", "carrier", "flags" };
-	unsigned int i;
-
-	for (i = 0; i < 3; i++) {
-		char path[96];
-		FILE *f;
-
-		snprintf(path, sizeof(path), "/sys/class/net/eth0/%s", names[i]);
-		f = fopen(path, "r");
-		buf[0] = 0;
-		if (f) {
-			if (!fgets(buf, sizeof(buf), f))
-				buf[0] = 0;
-			fclose(f);
-		}
-		buf[strcspn(buf, "\n")] = 0;
-		say("WAY-KSHUTDOWN note eth0 %s=%s", names[i], buf);
-	}
-}
-
 static void sender(struct sends *st)
 {
 	struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(9) };
@@ -214,7 +244,7 @@ static void sender(struct sends *st)
 	fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 	if (fd < 0)
 		_exit(1);
-	for (;;) {	/* errors (a full queue) are only counted */
+	for (;;) {	/* errors (a full queue, a link that is down) are only counted */
 		if (sendto(fd, payload, sizeof(payload), 0, (struct sockaddr *)&to,
 			   sizeof(to)) < 0) {
 			atomic_fetch_add(&st->err, 1);
@@ -225,12 +255,26 @@ static void sender(struct sends *st)
 	}
 }
 
-static int net_case(const char *mode)
+/* Switches eth0's receive mode and link without a pause, with BusyBox's ip. */
+static void toggler(int cpu)
+{
+	pin(cpu);
+	execl("/bin/busybox", "sh", "-c",
+	      "while :; do ip link set eth0 promisc on; ip link set eth0 allmulticast on; "
+	      "ip link set eth0 promisc off; ip link set eth0 allmulticast off; "
+	      "ip link set eth0 down; ip link set eth0 up; done", (char *)NULL);
+	_exit(127);
+}
+
+static int net_case(const char *what, const char *mode)
 {
 	unsigned long long before, after;
+	char napi[16];
 	struct sends *st;
 	pid_t pid;
 
+	read_sys("/sys/module/virtio_net/parameters/napi_tx", napi, sizeof(napi));
+	say("WAY-KSHUTDOWN note napi_tx=%s", napi);
 	st = mmap(NULL, sizeof(*st), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 	if (st == MAP_FAILED) {
 		bad("mmap: %s", strerror(errno));
@@ -253,13 +297,30 @@ static int net_case(const char *mode)
 		    "(sendto: %lu sent, %lu failed, last error %s)", after - before,
 		    atomic_load(&st->ok), atomic_load(&st->err),
 		    strerror(atomic_load(&st->last_errno)));
-	} else
+	} else {
 		say("WAY-KSHUTDOWN ok sender: %llu packets in a second", after - before);
+	}
 	if (net_stat("tx_fifo_errors"))
 		bad("transmit errors before the power-off: %llu", net_stat("tx_fifo_errors"));
 	if (failed)
 		return 1;
-	open_console("net", mode);
+	if (!strcmp(what, "net-toggle")) {
+		int cpu;
+
+		for (cpu = 2; cpu <= 3; cpu++) {
+			pid = fork();
+			if (pid == 0)
+				toggler(cpu);
+			if (pid < 0) {
+				bad("fork: %s", strerror(errno));
+				return 1;
+			}
+		}
+		pause_us(300000);
+		say("WAY-KSHUTDOWN ok togglers running");
+	}
+	open_console();
+	going_down(what, mode);
 	go_down(mode);
 	return 1;
 }
@@ -276,6 +337,16 @@ static int way_status(int fd, struct way_audit_status *st)
 {
 	memset(st, 0, sizeof(*st));
 	return ioctl(fd, WAY_IOC_AUDIT_STATUS, st);
+}
+
+static int emit(int fd)
+{
+	struct way_audit_emit req;
+
+	memset(&req, 0, sizeof(req));
+	req.len = 8;
+	memcpy(req.payload, "kshutdwn", 8);
+	return ioctl(fd, WAY_IOC_AUDIT_EMIT, &req) ? -1 : 0;
 }
 
 /*
@@ -308,6 +379,40 @@ static void appender(int fd, struct shared *sh)
 	_exit(0);
 }
 
+/*
+ * A producer under a uid of its own: it lacks the right to append, so each request is
+ * refused, and the module records each refusal its limit admits for that uid.
+ */
+static void producer(int fd, int cpu, unsigned int uid)
+{
+	pin(cpu);
+	if (setresgid(uid, uid, uid) || setresuid(uid, uid, uid))
+		_exit(1);
+	for (;;)
+		emit(fd);
+}
+
+static int start_producers(int fd)
+{
+	unsigned int n = 0;
+	int cpu, i;
+
+	for (cpu = 1; cpu <= 3; cpu++) {
+		for (i = 0; i < PRODUCERS_PER_CPU; i++) {
+			pid_t pid = fork();
+
+			if (pid == 0)
+				producer(fd, cpu, PRODUCER_UID + n);
+			if (pid < 0) {
+				bad("fork: %s", strerror(errno));
+				return -1;
+			}
+			n++;
+		}
+	}
+	return n;
+}
+
 static int wait_anchored(int fd, int seconds)
 {
 	struct way_audit_status st;
@@ -322,9 +427,9 @@ static int wait_anchored(int fd, int seconds)
 	return -1;
 }
 
-static int anchor_case(const char *mode, pid_t tpm)
+static int anchor_case(const char *what, const char *mode, pid_t tpm)
 {
-	struct way_audit_status st;
+	struct way_audit_status st, st1;
 	struct shared *sh;
 	uint64_t count0;
 	long t0;
@@ -337,20 +442,48 @@ static int anchor_case(const char *mode, pid_t tpm)
 		return 1;
 	}
 	/* The module finds a TPM that came up after boot at the next record. */
-	{
-		struct way_audit_emit first;
-
-		memset(&first, 0, sizeof(first));
-		first.len = 8;
-		memcpy(first.payload, "kshutdwn", 8);
-		if (ioctl(fd, WAY_IOC_AUDIT_EMIT, &first))
-			bad("the first record: %s", strerror(errno));
-	}
+	if (emit(fd))
+		bad("the first record: %s", strerror(errno));
 	if (wait_anchored(fd, 20)) {
 		way_status(fd, &st);
 		bad("the chain is not anchored: anchor=%u error=%d", st.anchor, st.anchor_error);
 		return 1;
 	}
+
+	if (!strcmp(what, "anchor-flood") || !strcmp(what, "anchor-stop")) {
+		int n;
+
+		pin(0);
+		way_status(fd, &st);
+		t0 = now_us();
+		n = start_producers(fd);
+		if (n < 0)
+			return 1;
+		pause_us(300000);
+		way_status(fd, &st1);
+		if (st1.head_seq < st.head_seq + 2000 || st1.anchor_count < st.anchor_count + 10)
+			bad("the producers do not keep the worker busy: %llu records and %llu anchors "
+			    "in %ld us", (unsigned long long)(st1.head_seq - st.head_seq),
+			    (unsigned long long)(st1.anchor_count - st.anchor_count), now_us() - t0);
+		else
+			say("WAY-KSHUTDOWN ok producers: %d under uids of their own, %llu records "
+			    "and %llu anchors in %ld us", n,
+			    (unsigned long long)(st1.head_seq - st.head_seq),
+			    (unsigned long long)(st1.anchor_count - st.anchor_count), now_us() - t0);
+		if (failed)
+			return 1;
+		open_console();
+		if (tpm) {
+			if (kill(tpm, SIGSTOP))
+				bad("stop %d: %s", (int)tpm, strerror(errno));
+			else
+				say("WAY-KSHUTDOWN note the TPM emulator is stopped");
+		}
+		going_down(what, mode);
+		go_down(mode);
+		return 1;
+	}
+
 	/* The limit gives 100 records at once and 10 a second: start with a full allowance. */
 	pause_us(11000000);
 	sh = mmap(NULL, sizeof(*sh), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
@@ -386,14 +519,14 @@ static int anchor_case(const char *mode, pid_t tpm)
 	}
 	say("WAY-KSHUTDOWN ok appender: 10 anchors in %ld us, %lu emitted, %lu refused",
 	    now_us() - t0, atomic_load(&sh->emitted), atomic_load(&sh->refused));
+	open_console();
 	if (!tpm) {
-		open_console("anchor", mode);
+		going_down(what, mode);
 		go_down(mode);
 		return 1;
 	}
 
 	/* The control: the TPM goes away while the run goes on. */
-	open_console("anchor-kill", mode);
 	if (kill(tpm, SIGKILL))
 		bad("kill %d: %s", (int)tpm, strerror(errno));
 	t0 = now_us();
@@ -406,7 +539,7 @@ static int anchor_case(const char *mode, pid_t tpm)
 	else
 		bad("control: no warning of the module after the TPM went away (anchor=%u error=%d)",
 		    st.anchor, st.anchor_error);
-	say("WAY-KSHUTDOWN going-down anchor-kill-end %s", mode);
+	going_down(what, mode);
 	go_down(mode);
 	return 1;
 }
@@ -414,12 +547,14 @@ static int anchor_case(const char *mode, pid_t tpm)
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IONBF, 0);
-	if (argc == 3 && !strcmp(argv[1], "net"))
-		return net_case(argv[2]);
-	if (argc == 3 && !strcmp(argv[1], "anchor"))
-		return anchor_case(argv[2], 0);
-	if (argc == 3 && !strcmp(argv[1], "anchor-kill") && atoi(argv[2]) > 1)
-		return anchor_case("poweroff", atoi(argv[2]));
-	dprintf(2, "usage: kshutdown net|anchor <poweroff|reboot> | anchor-kill <pid>\n");
+	if (argc == 3 && (!strcmp(argv[1], "net") || !strcmp(argv[1], "net-toggle")))
+		return net_case(argv[1], argv[2]);
+	if (argc == 3 && (!strcmp(argv[1], "anchor") || !strcmp(argv[1], "anchor-flood")))
+		return anchor_case(argv[1], argv[2], 0);
+	if (argc == 3 && (!strcmp(argv[1], "anchor-kill") || !strcmp(argv[1], "anchor-stop")) &&
+	    atoi(argv[2]) > 1)
+		return anchor_case(argv[1], "poweroff", atoi(argv[2]));
+	dprintf(2, "usage: kshutdown net|net-toggle|anchor|anchor-flood <poweroff|reboot> | "
+		"anchor-kill|anchor-stop <pid>\n");
 	return 2;
 }

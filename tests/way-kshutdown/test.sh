@@ -29,7 +29,7 @@ start_tpm() {
 }
 
 case "$case_" in
-net)
+net|net-toggle)
 	[ -d /sys/class/net/eth0 ] || failed "setup: no eth0 (the guest has no network device)"
 	echo "WAY-KSHUTDOWN note eth0 driver $(basename "$(readlink /sys/class/net/eth0/device/driver)")"
 	ip link set eth0 up || failed "setup: eth0 up"
@@ -37,15 +37,15 @@ net)
 	# busybox ip has no "neigh add"; arp -s makes the entry permanent
 	arp -i eth0 -s 10.0.2.9 02:00:00:00:00:09 || failed "setup: neighbour"
 	arp -n -i eth0 -a | sed "s/^/WAY-KSHUTDOWN note neighbour /"
-	/way/kshutdown net "$mode"
+	/way/kshutdown "$case_" "$mode"
 	;;
-anchor)
+anchor|anchor-flood)
 	start_tpm
-	/way/kshutdown anchor "$mode"
+	/way/kshutdown "$case_" "$mode"
 	;;
-anchor-kill)
+anchor-kill|anchor-stop)
 	start_tpm
-	/way/kshutdown anchor-kill "$tpm_pid"
+	/way/kshutdown "$case_" "$tpm_pid"
 	;;
 *) failed "setup: unknown case '$case_'" ;;
 esac

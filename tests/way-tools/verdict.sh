@@ -16,8 +16,9 @@
 # already there), a command substitution or a background job of the suite's shell is in it,
 # though the counters of the suite's own shell ($cases, $wrong) never see it. Any WRONG line in
 # the ledger fails the suite. The suite checks itself: the ledger must be its opening line and
-# then exactly the cases its own shell counted, as many WRONG as it counted, and nothing else; a
-# case run outside that shell, a lost, emptied or extra ledger line fails the suite and says
+# then exactly the cases its own shell counted, as many WRONG as it counted, plus named skips
+# recorded through verdict_skip, and nothing else; a case run outside that shell, a lost,
+# emptied or extra ledger line fails the suite and says
 # so. Once the verdict is given the ledger is closed: a later expect in the suite's shell (after
 # verdict_end, in an EXIT trap) prints that it came too late and exits with status 1. A got or a
 # name over several lines is printed on one line (its line breaks as " | "): one case, one line.

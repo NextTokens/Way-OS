@@ -1108,6 +1108,24 @@ def measured_cases(scratch):
                result.returncode == want and words in last, f'exit {result.returncode}: {last}')
 
 
+def agentic_archive_cases(scratch):
+    """Low 6: one output folder used for two modes of the agentic recipe: the archive each mode
+    links holds the objects of that mode alone."""
+    out = scratch / 'agentic-modes'
+    kernel = os.environ.get('WL_KERNEL_SRC', str(ROOT / 'linux'))
+    env = dict(os.environ, WL_AGENTIC_OUT=str(out), WL_AGENTIC_SCRATCH=str(out) + '-scratch',
+               WL_KERNEL_SRC=kernel)
+    for mode in ('kernel', 'plain'):
+        result = run(['sh', str(ROOT / 'services/agentic/build.sh'), mode], env=env)
+        if result.returncode:
+            expect(f'r3 L6: the agentic recipe builds in {mode} mode', False, result.stderr[-300:])
+            return
+    members = run(['ar', 't', str(out / 'libagentic-plain.a')])
+    names = members.stdout.split()
+    expect('r3 L6: after a kernel build in the same folder, the plain archive holds no kernel '
+           'object', members.returncode == 0 and names and
+           not any(n.endswith('_kernel.o') for n in names), members.stdout + members.stderr)
+
 def write_manifest(scratch):
     with open(scratch / 'manifest.tsv', 'w') as handle:
         for row in MANIFEST:
@@ -1138,6 +1156,7 @@ def main():
     round3_cases(scratch, build)
     shape_cases(scratch)
     measured_cases(scratch)
+    agentic_archive_cases(scratch)
     write_manifest(scratch)
     expect('no check ended other than by a verdict or a refusal (no traceback)', not TRACEBACKS,
            '; '.join(TRACEBACKS[:3]))

@@ -52,8 +52,10 @@ done
 obj=$out/obj/sha256.o
 $CC $flags -c services/compat/sha256.c -o "$obj"
 objects="$objects $obj"
-$AR rcs "$out/libagentic.a" $objects
-$RUSTC --edition=2021 $rustflags services/agentic/main.rs -L "$out" -l static=agentic -o "$out/bin/way-agentic"
+# One archive per mode, its members the fixed list of that mode: an output folder used for
+# two modes keeps two archives, never one with the objects of both.
+$AR rcs "$out/libagentic-$mode.a" $objects
+$RUSTC --edition=2021 $rustflags services/agentic/main.rs -L "$out" -l static=agentic-$mode -o "$out/bin/way-agentic"
 if [ "$mode" = kernel ]; then
  # The first-boot console drain of the agentic image (/usr/lib/way-agentic/console-drain).
  $CC $flags $ldflags services/agentic/console-drain.c -o "$out/bin/console-drain"

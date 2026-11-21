@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # GUEST ONLY, on the Debian base: image/guest/boot-purge.sh with Debian's names (its kernel
 # packages linux-image-*-cloud-amd64 and the meta package linux-image-cloud-amd64, Debian's
-# shim, signed GRUB and their helpers, the /EFI/debian folder), run by image/debian/builder.sh
+# shim, signed GRUB, signed systemd-boot and their helpers, the installer's netboot images, the
+# /EFI/debian folder; the set is derived from the pinned archive by
+# tools/instance/payloads/boot-packages and recorded in image/debian/boot-packages.txt), run by image/debian/builder.sh
 # on the private builder disk. Owner decision 9: the image
 # boots this project's kernel only. This removes the distribution kernel's boot PATH, not its
 # menu entry: every distribution kernel package with its modules, initrds, headers and boot
@@ -22,7 +24,7 @@ install -m 644 guest/way-boot.pref /etc/apt/preferences.d/way-boot.pref
 kernel_re='^linux-(image|headers|kbuild|signed)-'
 # grub-cloud-amd64 (the cloud image's GRUB configuration) depends on the signed loaders: it goes
 # with them, named, so that the plan check sees no removal it was not told of.
-loader_re='^(shim|shim-signed|shim-signed-common|shim-unsigned|shim-helpers-amd64-signed|grub-efi-amd64-signed|grub-efi-amd64|fwupd-amd64-signed|grub-cloud-amd64)$'
+loader_re='^(shim|shim-signed|shim-signed-common|shim-unsigned|shim-helpers-amd64-signed|grub-efi-amd64-signed|grub-efi-amd64|fwupd-amd64-signed|systemd-boot-efi-amd64-signed|debian-installer-.+-netboot-.+|grub-cloud-amd64)$'
 dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' |
     awk -v k="$kernel_re" -v l="$loader_re" '$1 !~ /^u?n/ && ($2 ~ k || $2 ~ l) {print $2}' |
     LC_ALL=C sort > /var/tmp/way-boot-purge.list
@@ -63,7 +65,7 @@ if [ -b "$esp" ]; then
 fi
 # The pin is proved, not assumed: with it, apt has no candidate for a kernel or a distributor
 # loader; without it (the same indexes), it has one.
-held='linux-image-cloud-amd64 linux-image-amd64 linux-headers-amd64 shim-signed grub-efi-amd64-signed'
+held='linux-image-cloud-amd64 linux-image-amd64 linux-headers-amd64 shim-signed grub-efi-amd64-signed systemd-boot-efi-amd64-signed debian-installer-13-netboot-amd64'
 unpinned='-o Dir::Etc::PreferencesParts=/nonexistent -o Dir::Etc::Preferences=/nonexistent'
 # shellcheck disable=SC2086
 if ! apt-cache $unpinned policy linux-image-cloud-amd64 | grep -q 'Candidate: [0-9]'; then
@@ -72,13 +74,13 @@ fi
 # shellcheck disable=SC2086
 apt-cache $unpinned policy $held > "$results/boot-hold-unpinned.log"
 apt-cache policy $held > "$results/boot-hold.log"
-[ "$(grep -c 'Candidate: [0-9]' "$results/boot-hold-unpinned.log")" = 5 ] ||
+[ "$(grep -c 'Candidate: [0-9]' "$results/boot-hold-unpinned.log")" = 7 ] ||
     fail 'the archive offers no kernel to prove the pin against'
-[ "$(grep -c 'Candidate: (none)' "$results/boot-hold.log")" = 5 ] || fail 'the APT pin does not hold'
+[ "$(grep -c 'Candidate: (none)' "$results/boot-hold.log")" = 7 ] || fail 'the APT pin does not hold'
 if apt-get -s install linux-image-amd64 > "$results/boot-hold-install.log" 2>&1; then
     fail 'apt would install a distribution kernel'
 fi
-if apt-get -s dist-upgrade 2>&1 | grep -E '^Inst (linux-(image|headers|kbuild)|shim|grub-efi)'; then
+if apt-get -s dist-upgrade 2>&1 | grep -E '^Inst (linux-(image|headers|kbuild)|shim|grub-efi|systemd-boot-efi-amd64-signed|debian-installer-)'; then
     fail 'an upgrade would install a distribution kernel or loader'
 fi
 ls /boot/vmlinuz-* /usr/lib/modules | grep -v -e "^/boot/vmlinuz-$release\$" -e "^$release\$" -e '^/usr/lib/modules:$' -e '^$' &&

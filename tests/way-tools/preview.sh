@@ -58,7 +58,7 @@ INREPO=$WL/local/tmp/preview-sign-test.$$
 TOP=$WL/preview-sign-test.$$
 die() { echo "preview-test: FAIL $*" >&2; exit 2; }
 
-for tool in qemu-img ssh-keygen zstd sha256sum dd tr head cmp find xargs grep sed truncate git stat env ln mkfifo; do
+for tool in qemu-img ssh-keygen zstd sha256sum dd od tr head cmp find xargs grep sed truncate git stat env ln mkfifo; do
     command -v "$tool" > /dev/null || die "$tool is needed to test the preview tools"
 done
 REALSK=$(command -v ssh-keygen)
@@ -92,6 +92,15 @@ expect() {
         echo "preview-test: WRONG $3: $2, expected $1" >&2
     fi
 }
+alter_byte() {
+    byte=$(dd if="$1" bs=1 skip="$2" count=1 status=none | od -An -tu1)
+    [ -n "$byte" ] || die "no byte at offset $2"
+    printf "\\$(printf '%03o' "$((byte ^ 1))")" |
+        dd of="$1" bs=1 seek="$2" conv=notrunc status=none
+}
+printf X > "$SCRATCH/alter-byte.fixture"
+alter_byte "$SCRATCH/alter-byte.fixture" 0
+expect Y "$(cat "$SCRATCH/alter-byte.fixture")" "byte alteration changes the existing byte"
 # verdicts <output>: the tool's verdict lines (PASS or FAIL), one per line.
 verdicts() { printf '%s\n' "$1" | grep -E '^(package|sign|verify): (PASS|FAIL)( |$)' || true; }
 # run_ok <name> <command...>: the command must succeed, and its one verdict line, its
@@ -379,11 +388,11 @@ fi
 
 # --- tampering with the default form ---------------------------------------------------------
 fresh out1 d-altered
-printf 'X' | dd of="$SCRATCH/d-altered/way-preview-alpha1.qcow2" bs=1 seek=70000 conv=notrunc status=none
+alter_byte "$SCRATCH/d-altered/way-preview-alpha1.qcow2" 70000
 run_fail "verify: an altered image asset (default form)" "asset 'way-preview-alpha1.qcow2' has SHA-256" \
     sh "$P/verify" "$SCRATCH/d-altered/MANIFEST" "$S"
 fresh out1 d-varsaltered
-printf 'X' | dd of="$SCRATCH/d-varsaltered/way-preview-alpha1-vars.fd" bs=1 seek=100 conv=notrunc status=none
+alter_byte "$SCRATCH/d-varsaltered/way-preview-alpha1-vars.fd" 100
 run_fail "verify: an altered firmware variable file" "asset 'way-preview-alpha1-vars.fd' has SHA-256" \
     sh "$P/verify" "$SCRATCH/d-varsaltered/MANIFEST" "$S"
 fresh out1 d-varstrunc
@@ -572,7 +581,7 @@ expect "the built image's bytes" "$defout" "verify: the default output path hold
 
 # --- tampering with the split form ---------------------------------------------------------
 fresh sout1 tamper-altered
-printf 'X' | dd of="$SCRATCH/tamper-altered/way-preview-alpha2.qcow2.zst.part002" bs=1 seek=99 conv=notrunc status=none
+alter_byte "$SCRATCH/tamper-altered/way-preview-alpha2.qcow2.zst.part002" 99
 run_fail "verify: an altered part" "part002" \
     sh "$P/verify" "$SCRATCH/tamper-altered/MANIFEST" "$S" "$SCRATCH/t1.qcow2"
 fresh sout1 tamper-truncated

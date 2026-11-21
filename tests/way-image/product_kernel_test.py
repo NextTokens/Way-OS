@@ -5,9 +5,10 @@
 Small fixture kernels are made here, in memory and in a private folder: an x86 bzImage header
 around a gzip or zstd payload that holds an IKCFG_ST...IKCFG_ED block, as a real kernel built
 with CONFIG_IKCONFIG does. Their configuration is a real product configuration: by default
-the image variant's, resolved by tools/build-kernel.sh (the configuration step only, with the
-target kernelrelease) into a scratch output; `--config FILE` gives resolved configurations
-instead (each must be a product one). For each it checks that the real configuration passes,
+the image, secureboot and release variants', resolved by tools/build-kernel.sh (the
+configuration step only, with the target kernelrelease) into scratch outputs; `--config FILE`
+gives resolved configurations instead (each must be a product one). For each it checks that
+the real configuration passes,
 and that a kernel is refused when its configuration lacks one hardening option, lacks one of
 the fragment's named dependants, has a wrong number (mmap_min_addr), turns a product option
 back on (sample code, the kernel's fault injection, function error injection), has UBSAN in
@@ -23,6 +24,7 @@ Usage: python3 tests/way-image/product_kernel_test.py [--config FILE]...
 import bz2
 import gzip
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -32,6 +34,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / 'tools/product-kernel.py'
+TEST_OPTIONS = ROOT / 'kernel/configs/product-test-options.tsv'
 
 
 def bzimage(vmlinux, compress='gzip'):
@@ -119,21 +122,75 @@ def run(kernel, label):
     return result.returncode, result.stdout
 
 
-def resolve_image(scratch):
-    """The image variant's configuration, resolved by the real build script (no compile)."""
-    out = scratch / 'kernel-image-config'
-    fragments = subprocess.run(['sh', str(ROOT / 'tools/kernel-variant.sh'), '--fragments', 'image'],
+def resolve_variant(scratch, variant):
+    """A product variant's configuration, resolved by the real build script (no compile)."""
+    out = scratch / f'kernel-{variant}-config'
+    fragments = subprocess.run(['sh', str(ROOT / 'tools/kernel-variant.sh'), '--fragments', variant],
                                check=True, stdout=subprocess.PIPE, text=True).stdout.split()
+    if variant in ('secureboot', 'release'):
+        signing = scratch / f'{variant}-signing.config'
+        signing.write_text('CONFIG_MODULE_SIG_KEY="way-module-signing.pem"\n')
+        fragments.append(str(signing))
     env = dict(os.environ, WL_KERNEL_OUT=str(out), WL_KERNEL_FRAGMENTS=' '.join(fragments),
                WL_JOBS=os.environ.get('WL_JOBS', '6'))
-    log = scratch / 'resolve-image.log'
+    log = scratch / f'resolve-{variant}.log'
     with log.open('w') as stream:
         status = subprocess.run(['sh', str(ROOT / 'tools/build-kernel.sh'), 'dev', 'kernelrelease'],
                                 env=env, stdout=stream, stderr=subprocess.STDOUT).returncode
     if status:
         sys.stderr.write(log.read_text())
-        raise SystemExit('product-kernel test: the image configuration could not be resolved')
+        raise SystemExit(f'product-kernel test: the {variant} configuration could not be resolved')
     return out / '.config'
+
+
+def listed_options():
+    return {line.split('\t', 1)[0] for line in TEST_OPTIONS.read_text().splitlines()
+            if line and not line.startswith('#')}
+
+
+def series_test_options():
+    """Read added Kconfig entries in the patch series, including prompts and help."""
+    found = set()
+    for patch in sorted((ROOT / 'kernel/series').glob('*.patch')):
+        source = patch.read_text()
+        for match in re.finditer(r'^\+config ([A-Z0-9_]+)\s*$', source, re.M):
+            block = source[match.end():].split('\ndiff --git', 1)[0].split('\n@@', 1)[0]
+            block = block.split('\n+config ', 1)[0]
+            prompt = re.search(r'^\+\s+(?:bool|tristate) "([^"]+)"', block, re.M)
+            if prompt and re.search(r'(?i)\b(tests?|testing|kunit|inject|injection)\b', prompt[1]):
+                found.add('CONFIG_' + match[1])
+            elif re.search(r'(?i)\b(tests?|testing|kunit)\b', block):
+                found.add('CONFIG_' + match[1])
+    return found
+
+
+def build_guard_cases(scratch):
+    """Exercise the real fragment guard, including an announced override."""
+    fragments = subprocess.run(['sh', str(ROOT / 'tools/kernel-variant.sh'), '--fragments', 'image'],
+                               check=True, capture_output=True, text=True).stdout.split()
+    forced = scratch / 'force-input.config'
+    out = scratch / 'kernel-forced-config'
+    failed = 0
+    for name, override, wanted in (
+            ('unannounced', '', 'without an override line'),
+            ('announced', '# override: test the product gate\n',
+             'CONFIG_INPUT_UINPUT: wanted not set, found y')):
+        forced.write_text(override + 'CONFIG_INPUT_UINPUT=y\n')
+        env = dict(os.environ, WL_KERNEL_OUT=str(out),
+                   WL_KERNEL_FRAGMENTS=' '.join(fragments + [str(forced)]),
+                   WL_JOBS=os.environ.get('WL_JOBS', '6'))
+        log = scratch / f'build-guard-{name}.log'
+        with log.open('w') as stream:
+            code = subprocess.run(['sh', str(ROOT / 'tools/build-kernel.sh'), 'dev', 'kernelrelease'],
+                                  env=env, stdout=stream, stderr=subprocess.STDOUT).returncode
+        output = log.read_text()
+        ok = code != 0 and wanted in output and 'CONFIG_INPUT_UINPUT' in output
+        print(f"product-kernel test: {'ok' if ok else 'FAIL'} build guard {name} "
+              f'CONFIG_INPUT_UINPUT (exit {code})')
+        if not ok:
+            print(output[-4000:])
+        failed += not ok
+    return failed
 
 
 def main(argv):
@@ -152,6 +209,14 @@ def main(argv):
     base.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix='product-kernel-', dir=base))
     failures = 0
+    listed = listed_options()
+    project = series_test_options()
+    missing = sorted(project - listed)
+    if missing:
+        print(f'product-kernel test: FAIL project test options missing from shared list: {missing}')
+        failures += 1
+    else:
+        print(f'product-kernel test: ok all {len(project)} project test options in the shared list')
 
     def expect(name, kernel, status, *words):
         nonlocal failures
@@ -164,7 +229,8 @@ def main(argv):
 
     try:
         if not configs:
-            configs = [resolve_image(scratch)]
+            configs = [resolve_variant(scratch, variant) for variant in ('image', 'secureboot', 'release')]
+            failures += build_guard_cases(scratch)
         for path in configs:
             config = path.read_text()
             tag = path.parent.name if path.name == '.config' else path.stem
@@ -246,6 +312,9 @@ def main(argv):
                 ('not a kernel at all', b'not a kernel\n' * 100, 1,
                  ('refused: not a kernel this check reads',)),
             ]
+            cases.extend((f'{option} on', bzimage(vmlinux(edit(config, option, 'y'))), 1,
+                          (f'refused: {option}: wanted not set, found y',))
+                         for option in sorted(listed))
             for name, data, status, words in cases:
                 kernel = scratch / 'kernel'
                 kernel.write_bytes(data)
@@ -294,6 +363,30 @@ def main(argv):
                     ok = result.returncode == 1 and not result.stdout and b'refused:' in result.stderr
                 print(f"product-kernel test: {'ok' if ok else 'FAIL'} {tag}: --extract, {name} "
                       f"(exit {result.returncode}, {len(result.stdout)} bytes out)")
+                failures += not ok
+            # The build guard and image build call --check-config; the artifact gate checks
+            # the same made-up configurations embedded in a kernel.
+            for option in (None, 'CONFIG_INPUT_UINPUT', 'CONFIG_WAY_ENGINE_TEST',
+                           'CONFIG_SND_JACK_INJECTION_DEBUG'):
+                table_config = config if option is None else edit(config, option, 'y')
+                config_file = scratch / 'table.config'
+                config_file.write_text(table_config)
+                kernel = scratch / 'kernel'
+                kernel.write_bytes(bzimage(vmlinux(table_config)))
+                expected = 0 if option is None else 1
+                checks = []
+                for label in ('build-kernel', 'image build kernel'):
+                    result = subprocess.run([sys.executable, str(TOOL), '--check-config',
+                                             str(config_file), label], capture_output=True, text=True)
+                    checks.append(result)
+                artifact = subprocess.run([sys.executable, str(TOOL), str(kernel), 'artifact'],
+                                          capture_output=True, text=True)
+                results = checks + [artifact]
+                ok = all(result.returncode == expected for result in results)
+                if option:
+                    ok = ok and all(option in result.stdout for result in results)
+                print(f"product-kernel test: {'ok' if ok else 'FAIL'} {tag}: checker agreement "
+                      f'{option or "all off"} ({[r.returncode for r in results]})')
                 failures += not ok
     finally:
         shutil.rmtree(scratch)

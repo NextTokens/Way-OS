@@ -5,13 +5,23 @@
   `tools/build-kernel.sh <name>`. `dev` is the small configuration for the development guest.
   Every variant also merges `way-hardening.config` (the kernel self-protection a stock
   distribution kernel has); the product variants and those that boot their user space merge
-  `way-product.config` too (no samples or test menu, UBSAN in trap mode with the bounds check
-  only, and the defconfig debug options it lists; DEBUG_MEMORY_INIT and `/proc/config.gz` stay,
-  as that file says).
+  `way-product.config` too (no samples or test and injection facilities, UBSAN in trap mode
+  with the bounds check only, and the defconfig debug options it lists; DEBUG_MEMORY_INIT and
+  `/proc/config.gz` stay, as that file says). The product-like variants are `image`,
+  `secureboot`, `release`, `instance`, `auditquote-delay` and `sak`.
+  `configs/product-test-options.tsv` is the single reasoned list of test and injection
+  facilities to keep off. Each is named as not set in `way-product.config`, including symbols
+  that a parent menu currently hides. The list was assembled from the kernel's testing and
+  fault-injection menus, Kconfig prompts and help outside those menus, the project's patch
+  series, and the product configuration reviews. A facility with a neutral prompt and help
+  outside those menus can escape that scan; review new Kconfig menus and help at each rebase.
   A fragment may change a value an earlier fragment set only with `# override: <why>` on the
   line directly above; any other change fails the build, naming the option and both fragments.
   The last fragment to name an option then decides, and the build refuses an option whose last
   value the configuration does not hold (lost to a dependency, or brought back by a select).
+  The build also checks the resolved configuration against `product-test-options.tsv` whenever
+  it merges `way-product.config`; an override cannot turn a listed facility on. A refusal
+  names the option.
   Values are compared as text, so a fragment must spell each value as Kconfig writes it in
   `.config`; when the texts differ the build refuses and names what `.config` holds. (The
   numbers tried kept their spelling, `200000` and `0X200000` for a hex option, and an invalid
@@ -76,7 +86,10 @@
   Kconfig and declaring each option once; anything else is refused with a sentence. It then
   refuses the kernel unless that configuration holds every option `way-hardening.config` (its
   dependants included) and `way-product.config` name, each with its value, read from the two
-  fragments when it runs, naming the option, the value wanted and the value found. With
+  fragments when it runs, naming the option, the value wanted and the value found. It also
+  reads `product-test-options.tsv` and refuses an option there that the product fragment does
+  not name off. The image build checks both the build output and extracted packed configuration
+  against the same list. With
   `--extract` it prints that one verified configuration instead of checking it; `image/build.sh`
   and `tests/way-sak/image-guard.sh` read packed configurations that way (the kernel tree's
   `extract-ikconfig` writes temporary files into the host's `/tmp`). It runs wherever a kernel enters a

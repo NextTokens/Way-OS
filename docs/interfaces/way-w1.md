@@ -202,8 +202,8 @@ the instance run's `results/` directory. The instance's root disk is discarded a
   executor must continue honoring the plane's veto. The adapter never impersonates WITHDRAW.
 - Service principals currently share id 0 and uid 0, so they share an audit admission budget.
   Audit pressure fails closed for intents; recorded outcomes use the carried retry queues.
-  Service-specific non-agent principals do not exist. A persistent audit collector exists
-  since this unit (`services/auditlog/`, [way-auditlog.md](way-auditlog.md)).
+  Service-specific non-agent principals do not exist. A persistent audit collector was added
+  after this unit (`services/auditlog/`, [way-auditlog.md](way-auditlog.md)).
 - Audit records older than the kernel ring, remote TPM attestation, general broker file
   authorization, and wire widening are outside this gate. Existing audit limits still apply.
 

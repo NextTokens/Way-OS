@@ -27,7 +27,11 @@ lets the guest reach nothing but one forwarded address, whose every connection t
             records it once and stops listening, so that nothing a guest does after it makes
             the build machine accept, answer or record more. A byte bound is checked before
             the bytes pass, and the bytes counted are those each send delivered, also when a
-            send fails part way;
+            send fails part way. The total bound is checked first, sealed or not. A connector
+            that finds no free slot or cannot reach the relay leaves one mark, `overflow`, in the
+            socket's folder: the relay records it once (limit connector-slots or
+            connector-unreached) and ends, and tools/instance/egress.sh's egress_tripped tells the
+            runner to end the guest (the only bound on how often the emulator starts connectors);
   seals     on SIGUSR1, a barrier: from the signal on no connection is admitted; then every
             tunnel open is closed, and once each has ended (its line written) the relay writes
             the acknowledgement, a `seal` line of reason closed-all (incomplete when one did not
@@ -54,7 +58,8 @@ duration; a tunnel idle for --idle-timeout is closed, which is no failure.
 Kinds of record lines: start; allow (a tunnel that ran, written when it ends, with its bytes);
 idle (a tunnel closed after carrying nothing for --idle-timeout); error (a tunnel whose transfer
 to or from the approved host failed, with the bytes that did pass); refuse; limit; unreached (an
-approved host whose name did not resolve or that refused the connection); seal; end.
+approved host whose name did not resolve or that refused the connection); seal; end. A send that
+cannot go on for --idle-timeout (its reader stopped reading) is idle too, by intent.
 
 Usage:
   egress-relay.py --socket <path> --record <file> --list <name> [--watch-fd <n>]
@@ -635,15 +640,17 @@ class Relay:
             uid = -1
         with self.lock:
             self.total += 1
-            if uid != os.geteuid():
+            # The total bound first, whatever state the relay is in (sealed, stopping): the one
+            # failing event, after which the listener ends.
+            if self.total > self.o['max_connections']:
+                why = ('limit', 'connections')
+                self.capped = True
+            elif uid != os.geteuid():
                 why = ('refuse', 'peer-not-this-user')
             elif self.stopping:
                 why = ('refuse', 'stopped')
             elif self.sealed:
                 why = ('refuse', 'sealed')
-            elif self.total > self.o['max_connections']:
-                why = ('limit', 'connections')
-                self.capped = True
             elif len(self.active) >= self.o['max_concurrent']:
                 why = ('limit', 'concurrent')
             elif self.up >= self.o['max_bytes_up'] or self.down >= self.o['max_bytes_down']:
@@ -763,6 +770,29 @@ def unlink_own(path, mine):
         pass
 
 
+OVERFLOW = 'overflow'
+OVERFLOW_WORDS = ('slots', 'unreached')
+
+
+def overflow_reason(folder):
+    """The reason word of the connectors' overflow mark in the socket's folder, or None.
+
+    A connector that finds no free slot or cannot reach the relay makes that one file
+    (tools/egress-connect.c), once: its fixed word says which."""
+    path = os.path.join(folder, OVERFLOW)
+    if not os.path.lexists(path):
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            word = os.read(fd, 32).decode('ascii', 'replace').strip()
+        finally:
+            os.close(fd)
+    except OSError:
+        word = ''
+    return 'connector-' + word if word in OVERFLOW_WORDS else 'connector-overflow'
+
+
 def die_with_parent():
     try:
         libc = ctypes.CDLL(None, use_errno=True)
@@ -834,6 +864,13 @@ def main(argv, *, resolver=None, dialer=None, exempt=(), own=None, sources=SOURC
                 break
             if os.getppid() != parent:
                 flags['stop'] = 'parent-gone'
+                break
+            over = overflow_reason(os.path.dirname(o['socket']))
+            if over:
+                # More connections than the connectors may carry, or one that could not reach the
+                # relay: recorded once, and the run's network ends (the runner ends the guest).
+                relay.write('limit', host='-', port=0, up=0, down=0, reason=over)
+                flags['stop'] = 'overflow'
                 break
             for key, _ in sel.select(min(0.25, max(0.0, deadline - time.monotonic()))):
                 if key.data == 'accept':

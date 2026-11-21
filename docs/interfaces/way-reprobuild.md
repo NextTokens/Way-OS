@@ -611,8 +611,10 @@ the full 10 GiB each time, so sparse targets did not reduce its allocation.
 output folder (`local/tmp/way-repro-<base>-a|b`, `local/build/way-repro-<base>-a|b`), and compares
 the two with nothing excluded: their SHA-256, `cmp` of the bytes, `qemu-img compare` of the
 contents, the packages and versions (`packages.py`) and the path scan of the first (`run.sh`). It
-prints `two-builds: PASS <sha256>` only when all agree. `--compare FIRST SECOND STAGE` compares two
-images already built (it refuses one file given twice, by any name). Each build and the comparison take the shared lane's lock themselves, one at
+prints `two-builds: PASS <sha256>` only after its two builds and when all agree. `--compare FIRST
+SECOND STAGE` compares two image files already there (it refuses one file given twice, by any
+name) and prints a comparison's verdict, `two-builds: comparison PASS <sha256>`: two equal files,
+not a proof that two builds made them (`tests/way-reprobuild/selftest.py` holds both). Each build and the comparison take the shared lane's lock themselves, one at
 a time (`WL_KERNEL_SRC` names the kernel tree, as for `image/build.sh`). Since the builder guests run
 no timer or scheduled job ([way-image.md](way-image.md), "No scheduled job in a builder guest"), two
 builds of the standard image are byte-identical on both bases.

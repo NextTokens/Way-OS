@@ -6,11 +6,15 @@
 #         builds the image twice, each in its own scratch and output folder
 #         (local/tmp/way-repro-<base>-a|b, local/build/way-repro-<base>-a|b), then compares them
 #     sh tests/way-reprobuild/two-builds.sh --compare FIRST.qcow2 SECOND.qcow2 STAGE
-#         compares two images already built; STAGE is the first build's payload folder
+#         compares two image files already there (one file given twice, by any name, is refused);
+#         STAGE is the first one's payload folder. Its verdict is a comparison's,
+#         "two-builds: comparison PASS <sha256>": it proves the two files equal, not that they
+#         came from two builds
 # The comparison, with nothing excluded: the SHA-256 of both images, cmp of their bytes, qemu-img
 # compare of their contents, the packages and versions of both (tests/way-reprobuild/packages.py)
-# and the path scan of the first (tests/way-reprobuild/run.sh). It prints "two-builds: PASS <sha256>"
-# only when every one agrees. Each build and the comparison take the shared lane's lock
+# and the path scan of the first (tests/way-reprobuild/run.sh). Only the two-build mode, after
+# its two builds, prints "two-builds: PASS <sha256>", and only when its comparison passed with
+# that digest. Each build and the comparison take the shared lane's lock
 # (local/locks/lane-heavy.lock) themselves, one at a time; run the driver itself without it.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
@@ -34,7 +38,7 @@ compare() {
         fail 'the packages differ'
     TMPDIR=$WL/local/tmp/way-reprobuild WL_IMAGE_SCRATCH=$(dirname "$stage") WL_REPRO_IMAGE=$first \
         sh tests/way-reprobuild/run.sh || fail 'the path scan of the first image'
-    echo "two-builds: PASS $a (cmp, qemu-img compare, packages, path scan; nothing excluded)"
+    echo "two-builds: comparison PASS $a (cmp, qemu-img compare, packages, path scan; nothing excluded)"
 }
 
 if [ "${1:-}" = --compare ]; then
@@ -54,5 +58,13 @@ for side in a b; do
         { tail -n 20 "$scratch/build.log"; fail "build $side failed (see $scratch/build.log)"; }
     grep '^way-image: built ' "$scratch/build.log" | sed 's/^/two-builds: /'
 done
+compared=$WL/local/tmp/way-repro-$base-a/compare.log
+status=0
 flock "$LOCK" sh "$0" --compare "$WL/local/build/way-repro-$base-a/way-test.qcow2" \
-    "$WL/local/build/way-repro-$base-b/way-test.qcow2" "$WL/local/tmp/way-repro-$base-a/builder"
+    "$WL/local/build/way-repro-$base-b/way-test.qcow2" "$WL/local/tmp/way-repro-$base-a/builder" > "$compared" 2>&1 ||
+    status=$?
+cat "$compared"
+[ "$status" -eq 0 ] || exit "$status"
+sum=$(sed -n 's/^two-builds: comparison PASS \([0-9a-f]\{64\}\) .*/\1/p' "$compared")
+[ -n "$sum" ] || fail 'the comparison of the two builds printed no verdict'
+echo "two-builds: PASS $sum (two builds of the $base image, a and b, each in its own folders; cmp, qemu-img compare, packages, path scan; nothing excluded)"

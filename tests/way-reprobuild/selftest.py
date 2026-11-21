@@ -1616,6 +1616,36 @@ def socket_path_test(check, work):
           f'with the socket; an address holds {check.UNIX_SOCKET_PATH})')
 
 
+def two_builds_test(work):
+    """tests/way-reprobuild/two-builds.sh --compare refuses one file given twice, by any name
+    (the same path, a symbolic link, a hard link), before it compares anything; its verdict is
+    a comparison's, and only the two-build mode prints the two-build verdict."""
+    folder = work / 'two-builds'
+    stage = folder / 'stage'
+    stage.mkdir(parents=True)
+    image = folder / 'a.qcow2'
+    image.write_bytes(b'image\n')
+    (folder / 'link.qcow2').symlink_to(image)
+    os.link(image, folder / 'hard.qcow2')
+    script = ROOT / 'tests/way-reprobuild/two-builds.sh'
+    for what, second in (('the same path', image), ('a symbolic link', folder / 'link.qcow2'),
+                         ('a hard link', folder / 'hard.qcow2')):
+        done = subprocess.run(['sh', str(script), '--compare', str(image), str(second), str(stage)],
+                              capture_output=True, text=True, timeout=60)
+        assert done.returncode == 2 and 'the same file given twice' in done.stderr and \
+            'sha256' not in done.stdout, \
+            f'two-builds.sh --compare with {what} given twice: {done.returncode} {done.stdout!r} {done.stderr!r}'
+    text = script.read_text()
+    start = text.index('compare() {')
+    body = text[start:text.index('\n}\n', start)]
+    assert 'two-builds: comparison PASS' in body and 'two-builds: PASS' not in body, \
+        'the comparison prints a two-build verdict'
+    assert 'echo "two-builds: PASS $sum' in text[text.index('for side in a b; do'):], \
+        'the two-build mode prints no two-build verdict'
+    print('way-reprobuild: two-builds self-test PASS (one file given twice refused by path, symbolic '
+          'and hard link; --compare gives a comparison verdict, only two builds the two-build one)')
+
+
 def main():
     if not SCRATCH.is_relative_to((ROOT / 'local/tmp').resolve()):
         raise RuntimeError('TMPDIR must stay under local/tmp')
@@ -1653,6 +1683,7 @@ def main():
         dotdot_test(work)
         home_forms_test(work)
         refusal_test(work)
+        two_builds_test(work)
 
 
 if __name__ == '__main__':

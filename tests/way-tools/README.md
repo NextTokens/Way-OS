@@ -288,15 +288,21 @@ and 4 and fail a boot unless an entry describes the report (the hook suite has o
   one that never ends; a journal exported without priorities or with a record too few; the
   stub's words above and below each boundary, a machine that started twice, a console that
   begins in the middle of the boot, a second hand-over after the judged one; and the ways
-  `run-vm.sh` ends once its run exists (a clean run with a TPM, a copy of the console that
-  failed early or late, a command of its own that failed, TERM, QUIT, PIPE, USR1 and HUP while
-  the guest runs, a guest that ignores TERM, with a second signal during the clean-up, a TERM
-  while the run's folder is made, a PASS line that could not be written): its status, its
-  verdict as its last line with the reason, no stand-in left running, nothing but the log in
-  the run's folder; a folder that cannot be made (no run: its reason, status 2); a guest that
-  prints a line of the verdict's shape; and that a negative case whose console copy failed,
-  early or late, is not taken for its expected failure (`vm()` and the other callers read the
-  runner through `tools/run-vm-verdict.sh`).
+  `run-vm.sh` ends once its run exists, by the enumerations of its four rules: A, the signals
+  that end a process and this shell can catch, measured here, are the runner's set, trapped
+  and held, and each of them mid-run gives one FAIL, its status and its record; B, guests that
+  exit on TERM, ignore it, fork a child and exit, fork one that keeps the console open, or fork
+  a grandchild, each ended normally, by the time limit, TERM, HUP and INT, leave nothing of the
+  run running, and a sibling of the suite's own survives every ending and cannot join the
+  guest's process group; C, every subset of {the expected rule, another rule, QEMU's status, a
+  copy failing early or late} x {the guest prints nothing, or the runner's and the judge's
+  lines}, and on the helper alone every subset of six reasons x two outputs: exactly the
+  expected rule alone is accepted; D, the runner's output read, closed, never read and read
+  slowly, x consoles small, larger than a pipe and very large: inside the deadline, with the
+  right status, its log whole. Also a clean run with a TPM, a late copy failure, a command of
+  the runner that fails, a TERM while the folder is made, a folder that cannot be made, a PASS
+  line that could not be written. Every negative `vm` case names its record's codes exactly
+  (`vm()` and the other callers read the runner through `tools/run-vm-verdict.sh`).
   Every case runs; the last line says how many gave another verdict than expected. Each case is
   one call of `expect` (`verdict.sh`), which appends its verdict line, `way-tools: ok …` or
   `way-tools: WRONG …`, to a ledger file in the scratch and then prints the same line. The

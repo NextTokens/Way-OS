@@ -94,7 +94,7 @@ mkdir -p "$WL/tools/guest"
 mkdir -p "$WL/tools/instance/debian"
 mkdir -p "$WL/tools/release"
 # instance/guest/apt-snapshot.sh: run-instance.sh puts it on every payload disk of the default base.
-for file in run-vm.sh judge-log.sh judge-boot.sh kernel-log.allow kernel-out.sh copy-stream.sh copy-stream.py instance/run-instance.sh instance/boot.sh \
+for file in run-vm.sh judge-log.sh judge-boot.sh kernel-log.allow kernel-out.sh copy-stream.sh copy-stream.py run-session.py run-session.sh run-reasons.sh instance/run-instance.sh instance/boot.sh \
     instance/image.env instance/base.sh instance/debian/image.env instance/debian/apt-snapshot.sh \
     instance/debian/keyring.py instance/debian/archive-pins instance/debian/check-run.sh instance/debian/pin-update.sh \
     instance/screenshot.sh \
@@ -840,35 +840,46 @@ change() {
     "$@" "$SCRATCH/case/serial" > "$SCRATCH/changed"
     cp "$SCRATCH/changed" "$SCRATCH/case/serial"
 }
-# How the runner is read: its status, and the log its own last line names
-# (tools/run-vm-verdict.sh).
+# How the runner is read: its status, the log its own last line names, and why a run failed
+# from its record of reasons (tools/run-reasons.sh, tools/run-vm-verdict.sh), never from text.
+. "$HERE/tools/run-reasons.sh"
 . "$HERE/tools/run-vm-verdict.sh"
-# vm_got <pass|fail>: run tools/run-vm.sh on the prepared console (with $VM_PATH first on PATH);
-# its result in $got. The verdict is the runner's status; the log is the one its last line names.
-# A run expected to fail must fail for the judge's reasons and no other: a failed console copy or
-# a run stopped short beside them is not the failure expected.
+# vm_got <pass|fail> [code...]: run tools/run-vm.sh on the prepared console (with $VM_PATH first
+# on PATH); its result in $got. The verdict is the runner's status; the log is the one its last
+# line names. A run expected to fail must fail for exactly the reasons named (run_vm_failed_for):
+# a failed console copy or another rule beside them is not the failure expected.
 VM_PATH=""
 vm_got() {
+    want=$1
+    shift
     status=0
     PATH=${VM_PATH:+$VM_PATH:}$SCRATCH/bin:$PATH WL_TOOLS_CASE=$SCRATCH/case WL_KERNEL_OUT=$KERNEL WL_VM_SECONDS=20 \
         sh "$WL/tools/run-vm.sh" "$NAME" > "$SCRATCH/run.out" 2>&1 || status=$?
     got=pass
     [ "$status" -eq 0 ] || got=fail
-    # The run folder the runner made holds a copy of the console and nothing else.
+    # The run folder the runner made holds a copy of the console, its record and nothing else.
     if ! log=$(run_vm_log "$SCRATCH/run.out" "$status"); then
         got="$got, without the runner's verdict as its last line"
     else
         cmp -s "$log" "$SCRATCH/case/serial" || got="$got on another log than the prepared one"
-        [ "$1" != fail ] || [ "$got" != fail ] || run_vm_failed_for "$SCRATCH/run.out" "$status" ||
+        if [ "$want" = fail ] && [ "$got" = fail ] && ! run_vm_failed_for "$SCRATCH/run.out" "$status" "$@"; then
             got="fail, $run_vm_why"
-        rm -f "$log"
-        rmdir "$(dirname "$log")" 2>/dev/null || got="$got, and files left in the run folder"
+        fi
+        if [ "$status" -eq 0 ] && { [ ! -f "${log%/*}/reasons" ] || [ -s "${log%/*}/reasons" ]; }; then
+            got="$got, without an empty record of reasons"
+        fi
+        # The record is kept for a case's further questions ($SCRATCH/last.reasons).
+        cp "${log%/*}/reasons" "$SCRATCH/last.reasons" 2>/dev/null || : > "$SCRATCH/last.reasons"
+        rm -f "$log" "${log%/*}/reasons"
+        rmdir "${log%/*}" 2>/dev/null || got="$got, and files left in the run folder"
     fi
 }
-# vm <pass|fail> <name>: the same, as a case.
+# vm <pass|fail> <name> [code...]: the same, as a case; a negative case names its reasons' codes.
 vm() {
-    vm_got "$1"
-    expect "$1" "$got" "run-vm $2"
+    vm_want=$1 vm_name=$2
+    shift 2
+    vm_got "$vm_want" "$@"
+    expect "$vm_want" "$got" "run-vm $vm_name"
 }
 SPLAT_TEXT="WARNING: security/way/core.c:120 at way_task_alloc+0x4c/0x90, CPU#2: rt/312"
 LATE="clocksource: Watchdog remote CPU 1 read timed out"
@@ -894,7 +905,7 @@ flush_record() { echo "@5 audit: type=1107 audit(1795010075.000:2): pid=1 uid=0 
 flush_apparmor() { echo "@5 audit: type=1400 audit(1795010075.000:2): apparmor=\"STATUS\" operation=\"profile_remove\" info=\"profile does not exist\" error=-2 profile=\"unconfined\" name=\"way-handover-flush-$1\" pid=692 comm=\"run.sh\""; }
 printf '%s\n' "$AUDIT_START" > "$SCRATCH/audited"
 vm_serial "$SCRATCH/none" "$SCRATCH/audited"
-vm fail "a kernel with Linux audit whose log holds no flush of its rate limiter at the end"
+vm fail "a kernel with Linux audit whose log holds no flush of its rate limiter at the end" judge.no-ratelimit-flush
 { echo "$AUDIT_START"; flush_record "$(printf %s "$SECRET" | cut -c1-16)"; } > "$SCRATCH/audited"
 vm_serial "$SCRATCH/none" "$SCRATCH/audited"
 vm pass "a kernel with Linux audit whose log holds the hand-over's flush of its rate limiter"
@@ -903,12 +914,12 @@ vm_serial "$SCRATCH/none" "$SCRATCH/audited"
 vm pass "the same flush made through AppArmor's refusal to remove a profile that does not exist"
 { echo "$AUDIT_START"; flush_record 0123456789abcdef; } > "$SCRATCH/audited"
 vm_serial "$SCRATCH/none" "$SCRATCH/audited"
-vm fail "a flush record of the rate limiter that is not bound to this end line's secret (a test's own)"
+vm fail "a flush record of the rate limiter that is not bound to this end line's secret (a test's own)" judge.no-ratelimit-flush
 
 while read -r name line; do
     printf '%s\n' "$line" > "$SCRATCH/lines"
     vm_serial "$SCRATCH/lines" "$SCRATCH/none"
-    vm fail "marker $name"
+    vm fail "marker $name" judge.log.marker
 done < "$SCRATCH/markers"
 texts "$SCRATCH/not-markers" > "$SCRATCH/lines"
 vm_serial "$SCRATCH/lines" "$SCRATCH/none"
@@ -917,10 +928,10 @@ vm pass "lines that are not markers"
 while read -r name line; do
     printf '%s\n' "$line" > "$SCRATCH/lines"
     vm_serial "$SCRATCH/none" "$SCRATCH/lines"
-    vm fail "splat during the test: $name"
+    vm fail "splat during the test: $name" judge.log.splat
     # The same after the hand-over, on the way to the power-off.
     vm_serial "$SCRATCH/none" "$SCRATCH/none" 0 "$SCRATCH/lines"
-    vm fail "splat after the hand-over: $name"
+    vm fail "splat after the hand-over: $name" judge.log.splat judge.log.warning
 done < "$SCRATCH/splats"
 texts "$SCRATCH/healthy" > "$SCRATCH/lines"
 vm_serial "$SCRATCH/none" "$SCRATCH/lines"
@@ -928,16 +939,16 @@ vm pass "what the kernel prints in a healthy run"
 # After the hand-over's last read the console takes priority 0 to 4 alone: a kernel line
 # there is a warning or worse, whatever it says, and fails unless the allow-list names it.
 vm_serial "$SCRATCH/none" "$SCRATCH/none" 0 "$SCRATCH/lines"
-vm fail "the same lines on the console after the hand-over's last read"
+vm fail "the same lines on the console after the hand-over's last read" judge.log.warning
 
 # The kernel's warnings: a record of priority 0 to 4 fails the run, splat or not.
 for priority in 0 1 2 3 4; do
     printf '%s\n' "@$priority something the kernel thought worth a warning or more" > "$SCRATCH/lines"
     vm_serial "$SCRATCH/none" "$SCRATCH/lines"
-    vm fail "a kernel record of priority $priority that is no splat"
+    vm fail "a kernel record of priority $priority that is no splat" judge.log.warning
 done
-grep -q -F "warning: <4> [   12.345679] something the kernel thought worth a warning or more" "$SCRATCH/run.out" ||
-    expect named "not named" "run-vm names the warning it found, with its priority"
+grep -q -F "judge.log.warning 1 <4> [   12.345679] something the kernel thought worth a warning or more" "$SCRATCH/last.reasons" ||
+    expect named "not named" "run-vm's record names the warning it found, with its priority"
 printf '%s\n' "@5 something the kernel thought worth a notice" "@7 and a debugging line" > "$SCRATCH/lines"
 vm_serial "$SCRATCH/none" "$SCRATCH/lines"
 vm pass "kernel records of priority 5 and 7"
@@ -960,44 +971,44 @@ change sed 's/ @4 test: / test: /'
 vm pass "the same warning on the console after the last read, where its priority is not known"
 allow_entry "vm:another-guest" 4 "$REASON"
 vm_serial "$SCRATCH/none" "$SCRATCH/lines"
-vm fail "the same warning when the entry is for another guest"
+vm fail "the same warning when the entry is for another guest" judge.log.warning
 allow_entry "guest:small" 4 "$REASON"
 vm_serial "$SCRATCH/none" "$SCRATCH/lines"
 vm pass "the same warning when the entry is for every small guest"
 allow_entry "guest:instance" 4 "$REASON"
 vm_serial "$SCRATCH/none" "$SCRATCH/lines"
-vm fail "the same warning when the entry is for instances"
+vm fail "the same warning when the entry is for instances" judge.log.warning
 allow_entry "vm:$NAME" 3 "$REASON"
 vm_serial "$SCRATCH/none" "$SCRATCH/lines"
-vm fail "the same warning when the entry is for another priority"
+vm fail "the same warning when the entry is for another priority" judge.log.warning
 allow_entry "vm:$NAME" 4 ""
 vm_serial "$SCRATCH/none" "$SCRATCH/lines"
-vm fail "an entry without a reason: the list is refused, and the run with it"
+vm fail "an entry without a reason: the list is refused, and the run with it" judge.log.refused
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
-vm fail "a clean run under a list with an entry without a reason"
+vm fail "a clean run under a list with an entry without a reason" judge.log.refused
 allow_entry "vm:$NAME" 4 "reason: because."
 vm_serial "$SCRATCH/none" "$SCRATCH/lines"
-vm fail "an entry whose reason is no sentence"
+vm fail "an entry whose reason is no sentence" judge.log.refused
 allow_entry "vm:$NAME" 4 "$REASON"
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 vm pass "a clean run under an entry that nothing met"
 grep -q "entries for this boot that no record met: .*test-warning" "$SCRATCH/run.out" || expect said "not said" "run-vm names an entry that no record met"
 printf '%s\n' "@4 test: a harmless warning 17 of this guest, and more" > "$SCRATCH/lines"
 vm_serial "$SCRATCH/none" "$SCRATCH/lines"
-vm fail "a warning that only begins like the entry's pattern"
+vm fail "a warning that only begins like the entry's pattern" judge.log.warning
 cp "$SCRATCH/real.allow" "$WL/tools/kernel-log.allow"
 
 # The test's verdict is its exit status as the first process saw it, in the end line. What
 # the test printed, or did not get to print, does not stand in for it.
 vm_serial "$SCRATCH/none" "$SCRATCH/none" 0 "" 3
-vm fail "a test script that exits 3"
+vm fail "a test script that exits 3" judge.log.marker judge.test-status
 vm_serial "$SCRATCH/none" "$SCRATCH/none" 0 "" 137
 change grep -v '^WAY-TEST exit='
-vm fail "a script that was killed before its exit line (the test killed its parent)"
+vm fail "a script that was killed before its exit line (the test killed its parent)" judge.test-status
 printf '%s\n' "WAY-TEST exit=0" > "$SCRATCH/lines"
 vm_serial "$SCRATCH/lines" "$SCRATCH/none" 0 "" 137
 change grep -v '^WAY-TEST exit=137'
-vm fail "the same, and the test printed an exit line of 0 itself"
+vm fail "the same, and the test printed an exit line of 0 itself" judge.test-status
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change grep -v '^WAY-TEST exit='
 vm pass "a guest without a test: no exit line, and the script's status is 0"
@@ -1027,23 +1038,37 @@ change sed "s|^WAY-KMSG-END|[   12.345679] $LATE\n&|"
 vm pass "a healthy record of the print that the console showed again before the end line"
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed "s|^WAY-KMSG-END|[   13.590000] $LATE\n&|"
-vm fail "a kernel line between the console's opening and the end line that is in no record"
+vm fail "a kernel line between the console's opening and the end line that is in no record" judge.log.warning
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed "s|^WAY-KMSG-END|[   13.590000] $SPLAT_TEXT\n&|"
-vm fail "a splat the console showed between its opening and the end line"
+vm fail "a splat the console showed between its opening and the end line" judge.log.splat judge.log.warning
 for count in 30 300 3000; do
     awk -v late="$LATE" -v n="$count" 'BEGIN { for (i = 0; i < n; i++) print late }' > "$SCRATCH/lines"
     vm_serial "$SCRATCH/none" "$SCRATCH/lines"
     vm pass "a burst of $count late records in the log"
 done
 # Every way out of the runner gives its status and, from the moment the run's folder exists, one
-# verdict line, its last, and leaves nothing running. The stand-ins here say their processes: a
-# guest that plays the prepared console (with WL_TOOLS_HOLD, it then stays until it is stopped;
-# with WL_TOOLS_HOLD=ignore, it ignores TERM too), a TPM that stays until stopped.
+# verdict line, its last, and its record of reasons; it leaves no process of the run behind. Each
+# of the four rules of tools/run-vm.sh is proved by an enumeration (A signals, B the run's
+# session, C the record, D the deadline). The stand-ins say their processes in
+# $SCRATCH/case/pids (every process of theirs, children and grandchildren too).
 mkdir -p "$SCRATCH/hold" "$SCRATCH/badtr" "$SCRATCH/slowmkdir"
-printf '%s\n' '#!/bin/sh' 'echo "$$" >> "$WL_TOOLS_CASE/pids"' 'cat "$WL_TOOLS_CASE/serial"' \
-    '[ "${WL_TOOLS_HOLD:-}" != ignore ] || trap "" TERM' \
-    '[ -z "${WL_TOOLS_HOLD:-}" ] || exec sleep 60' > "$SCRATCH/hold/qemu-system-x86_64"
+# hold: the guest plays the prepared console; WL_TOOLS_HOLD=1 then stays until stopped; =ignore
+# ignores TERM too; =fork, =forkhold, =grandchild leave a child (not on the console, on it, a
+# grandchild on it) and the guest itself exits at once; =exit exits after the console.
+cat > "$SCRATCH/hold/qemu-system-x86_64" <<'STANDIN'
+#!/bin/sh
+echo "$$" >> "$WL_TOOLS_CASE/pids"
+cat "$WL_TOOLS_CASE/serial"
+case ${WL_TOOLS_HOLD:-} in
+"") exit 0 ;;
+ignore) trap '' TERM; exec sleep 60 ;;
+fork) sh -c 'echo "$$" >> "$WL_TOOLS_CASE/pids"; exec sleep 60' > /dev/null 2>&1 & exit 0 ;;
+forkhold) sh -c 'echo "$$" >> "$WL_TOOLS_CASE/pids"; exec sleep 60' & exit 0 ;;
+grandchild) sh -c 'sh -c '\''echo "$$" >> "$WL_TOOLS_CASE/pids"; exec sleep 60'\'' & echo "$$" >> "$WL_TOOLS_CASE/pids"; exit 0' & exit 0 ;;
+*) exec sleep 60 ;;
+esac
+STANDIN
 printf '%s\n' '#!/bin/sh' 'echo "$$" >> "$WL_TOOLS_CASE/pids"' 'exec sleep 60' > "$SCRATCH/hold/swtpm"
 # The runner's copy of the console failing, early and late (tools/run-vm-verdict.sh).
 run_vm_failing_copies "$SCRATCH/copies"
@@ -1052,26 +1077,30 @@ printf '%s\n' '#!/bin/sh' 'exit 1' > "$SCRATCH/badtr/tr"
 # The run's folder, made slowly: a signal may come while it is made.
 printf '%s\n' '#!/bin/sh' 'case "$*" in *"/vm-$WL_TOOLS_NAME-"*) : > "$WL_TOOLS_CASE/mkdir"; sleep 1 ;; esac' \
     "exec $(command -v mkdir) \"\$@\"" > "$SCRATCH/slowmkdir/mkdir"
-# A launcher that gives HUP, INT, QUIT and PIPE their default handling back before it starts the
-# runner: a shell that began with a signal ignored cannot catch it, and a job started with &
-# begins with INT and QUIT ignored, as nohup leaves HUP (and Python itself, PIPE); the cases
+# A launcher that gives every signal a process can be given back its default handling before it
+# starts the runner: a shell that began with a signal ignored cannot catch it (a job started
+# with & begins with INT and QUIT ignored, nohup leaves HUP so, Python itself PIPE); the cases
 # hold however this suite was started.
-printf '%s\n' 'import os, signal, sys' 'for name in ("SIGHUP", "SIGINT", "SIGQUIT", "SIGPIPE"):' \
-    '    signal.signal(getattr(signal, name), signal.SIG_DFL)' \
+printf '%s\n' 'import os, signal, sys' 'for number in range(1, 65):' \
+    '    try:' '        signal.signal(number, signal.SIG_DFL)' '    except (OSError, ValueError):' '        pass' \
     'os.execvp(sys.argv[1], sys.argv[1:])' > "$SCRATCH/signals-default.py"
 chmod 755 "$SCRATCH/hold/qemu-system-x86_64" "$SCRATCH/hold/swtpm" "$SCRATCH/badtr/tr" "$SCRATCH/slowmkdir/mkdir"
-# vm_end <pass|fail> <name> <line the output must hold> <signal or -> [PATH entries]: run the
-# runner with the TPM on those stand-ins, and send it the signal once its guest is up (or, with
-# VM_END_WAIT=mkdir, while its folder is made; VM_END_SECOND: a second signal half a second
-# later; VM_END_HOLD: the guest's WL_TOOLS_HOLD). It is started with HUP, INT, QUIT and PIPE at
-# their default handling.
-# The status, the last line the runner's verdict for it, that line in the output, no stand-in
-# still running, the run's folder empty but for the log.
-VM_END_WAIT="" VM_END_SECOND="" VM_END_HOLD=""
-vm_end() {
+RUN_TOOLS=$HERE/tools
+. "$HERE/tools/run-session.sh"
+# vm_end <pass|fail> <name> <codes or -> <signal or -> [PATH entries]: run the runner on the
+# prepared console, with the TPM, on those stand-ins, started by the launcher above; send it the
+# signal once its guest is up (VM_END_WAIT=mkdir: while its folder is made; VM_END_SECOND: a
+# second signal half a second later; VM_END_HOLD: the guest's WL_TOOLS_HOLD; VM_END_SECONDS:
+# its time limit; VM_END_STATUS, VM_END_DETAIL: the status and the first reason's detail it
+# must give). The status, its verdict as the last line, the record: empty for a pass, exactly the
+# codes named (space-separated) for a failure, any for "any"; no process of the stand-ins still
+# running; the run's folder empty but for the log and the record. vm_end_got leaves it in $got.
+VM_END_WAIT="" VM_END_SECOND="" VM_END_HOLD="" VM_END_SECONDS=20 VM_END_STATUS="" VM_END_DETAIL=""
+vm_end_got() {
     rm -f "$SCRATCH/case/pids" "$SCRATCH/case/mkdir"
     PATH=${5:+$5:}$SCRATCH/hold:$SCRATCH/bin:$PATH WL_TOOLS_CASE=$SCRATCH/case WL_TOOLS_NAME=$NAME \
-        WL_KERNEL_OUT=$KERNEL WL_VM_SECONDS=20 WL_VM_TPM=1 WL_TOOLS_HOLD=${VM_END_HOLD:-${4#-}} \
+        WL_KERNEL_OUT=$KERNEL WL_VM_SECONDS=$VM_END_SECONDS WL_VM_TPM=1 \
+        WL_TOOLS_HOLD=${VM_END_HOLD:-$(case $4 in -) ;; *) echo 1 ;; esac)} \
         python3 -I "$SCRATCH/signals-default.py" sh "$WL/tools/run-vm.sh" "$NAME" > "$SCRATCH/run.out" 2>&1 &
     runner=$!
     if [ "$4" != - ]; then
@@ -1091,36 +1120,244 @@ vm_end() {
     wait "$runner" || status=$?
     got=pass
     [ "$status" -eq 0 ] || got=fail
-    log=$(run_vm_log "$SCRATCH/run.out" "$status") || got="$got, without the runner's verdict as its last line"
-    grep -q -F -e "$3" "$SCRATCH/run.out" || got="$got, without '$3'"
+    if ! log=$(run_vm_log "$SCRATCH/run.out" "$status"); then
+        got="$got, without the runner's verdict as its last line"
+        log=""
+    elif [ "$1" = fail ] && [ "$got" = fail ]; then
+        # shellcheck disable=SC2086  # the codes are words
+        run_vm_failed_for "$SCRATCH/run.out" "$status" $3 || got="fail, $run_vm_why"
+    elif [ "$got" = pass ] && [ -s "${log%/*}/reasons" ]; then
+        got="$got, with reasons in its record"
+    fi
+    [ -z "$VM_END_STATUS" ] || [ "$status" = "$VM_END_STATUS" ] || got="$got, status $status"
+    if [ -n "$VM_END_DETAIL" ] && [ "$(run_vm_reason "$SCRATCH/run.out" "$status" "${VM_END_DETAIL%% *}" 2>/dev/null)" != "${VM_END_DETAIL#* }" ]; then
+        got="$got, without the reason '$VM_END_DETAIL'"
+    fi
+    vm_alive=""
     tries=0
     for pid in $(cat "$SCRATCH/case/pids" 2>/dev/null); do
-        while kill -0 "$pid" 2>/dev/null && [ "$tries" -lt 30 ]; do sleep 0.1; tries=$((tries + 1)); done
-        ! kill -0 "$pid" 2>/dev/null || got="$got, a stand-in left running"
+        while [ -n "$(ps -o stat= -p "$pid" 2>/dev/null | grep -v Z)" ] && [ "$tries" -lt 30 ]; do sleep 0.1; tries=$((tries + 1)); done
+        [ -z "$(ps -o stat= -p "$pid" 2>/dev/null | grep -v Z)" ] || vm_alive="$vm_alive $pid"
     done
+    [ -z "$vm_alive" ] || got="$got, a process of the run left running:$vm_alive"
     if [ -n "$log" ]; then
-        rm -f "$log"
-        [ ! -d "$(dirname "$log")/tpm" ] || rmdir "$(dirname "$log")/tpm" 2>/dev/null || :
-        rmdir "$(dirname "$log")" 2>/dev/null || got="$got, and files left in the run folder"
+        rm -f "$log" "${log%/*}/reasons"
+        [ ! -d "${log%/*}/tpm" ] || rmdir "${log%/*}/tpm" 2>/dev/null || :
+        rmdir "${log%/*}" 2>/dev/null || got="$got, and files left in the run folder"
     fi
+}
+vm_end() {
+    vm_end_got "$@"
     expect "$1" "$got" "run-vm $2"
 }
-vm_end pass "a clean run with a TPM" "run-vm: PASS (" -
-vm_end fail "a copy of the console that failed early" "run-vm: the copy of the console ended with status 1: " - "$SCRATCH/copies/early"
-vm_end fail "a copy of the console that failed late, the whole console copied" "run-vm: the copy of the console ended with status 1: " - "$SCRATCH/copies/late"
-vm_end fail "a command of the runner that failed after the guest" "run-vm: the run stopped before its verdict (status 1)" - "$SCRATCH/badtr"
-for signal in TERM:143 HUP:129 INT:130 QUIT:131 PIPE:141 USR1:138; do
-    vm_end fail "a runner stopped by ${signal%:*} while its guest runs" "run-vm: the run stopped before its verdict (status ${signal#*:})" "${signal%:*}"
-done
-# A guest that ignores TERM is KILLed after the bound; a second signal meanwhile changes nothing.
-VM_END_HOLD=ignore
-vm_end fail "a runner stopped by TERM while its guest ignores TERM" "run-vm: the run stopped before its verdict (status 143)" TERM
-VM_END_SECOND=QUIT
-vm_end fail "the same, and a QUIT while it cleans up" "run-vm: the run stopped before its verdict (status 143)" TERM
-VM_END_HOLD="" VM_END_SECOND=""
+vm_serial "$SCRATCH/none" "$SCRATCH/none"
+vm_end pass "a clean run with a TPM" - -
+vm_end fail "a command of the runner that failed after the guest" stopped - "$SCRATCH/badtr"
+# The copy of the console failing early (the guest's writes refused, its log cut short, so the
+# judge fails it too) and late (the whole console copied, then the copy's failure).
+vm_end fail "a copy of the console that failed late, the whole console copied" copy - "$SCRATCH/copies/late"
 VM_END_WAIT=mkdir
-vm_end fail "a runner stopped by TERM while it makes the run's folder" "run-vm: the run stopped before its verdict (status 143)" TERM "$SCRATCH/slowmkdir"
+vm_end fail "a runner stopped by TERM while it makes the run's folder" signal TERM "$SCRATCH/slowmkdir"
 VM_END_WAIT=""
+
+# --- rule A: every signal by number ---
+# Which numbers end a shell that does not catch them, and which this shell can catch, measured
+# here; with the shell's own faults set aside (4 5 7 8 11), they must be the runner's set, the
+# set it traps and the set it holds; and each of them, sent mid-run, ends the run with one FAIL,
+# its record "signal <number>", status 128 + the number, nothing left running.
+vm_measured=""
+for number in $(seq 1 64); do
+    case $number in 4|5|7|8|11) continue ;; esac
+    ends=0 caught=0
+    python3 -I -c 'import os, signal, subprocess, sys, time
+number = int(sys.argv[1])
+def run(script):
+    process = subprocess.Popen(["sh", "-c", script], stdout=subprocess.PIPE, preexec_fn=lambda: [
+        signal.signal(n, signal.SIG_DFL) for n in range(1, 65) if n not in (9, 19, 32, 33)])
+    process.stdout.readline()
+    os.kill(process.pid, number)
+    try:
+        out, _ = process.communicate(timeout=2)
+    except subprocess.TimeoutExpired:
+        os.kill(process.pid, signal.SIGKILL); process.communicate(); return "on", b""
+    return process.returncode, out
+code, _ = run("echo up; while :; do sleep 0.05; done")
+ends = code == -number
+code, out = run("trap \"echo caught; exit 0\" %d; echo up; while :; do sleep 0.05; done" % number)
+caught = b"caught" in out
+sys.exit((1 if ends else 0) + (2 if caught else 0))' "$number" || case $? in 1) ends=1 ;; 2) caught=1 ;; 3) ends=1 caught=1 ;; esac
+    [ "$ends" = 0 ] || [ "$caught" = 0 ] || vm_measured="$vm_measured $number"
+done
+vm_trapped=$( (run_signals_trap; trap) | sed -n "s/^trap -- 'RUN_CAUGHT=\([0-9]*\); exit [0-9]*' .*/\1/p" | sort -n | tr '\n' ' ')
+vm_held=$( (run_signals_trap; run_signals_hold; trap) | sed -n "s/^trap -- '' .*/held/p" | wc -l)
+got="measured:$vm_measured; runner's set:$RUN_SIGNALS; trapped: $vm_trapped; held: $vm_held"
+expect "measured:$RUN_SIGNALS; runner's set:$RUN_SIGNALS; trapped: $(echo $RUN_SIGNALS) ; held: $(set -- $RUN_SIGNALS; echo $#)" \
+    "$got" "run-vm rule A: the signals that end a process and this shell can catch are the runner's set, trapped and held"
+for number in $RUN_SIGNALS; do
+    VM_END_STATUS=$((128 + number)) VM_END_DETAIL="signal $number"
+    vm_end fail "rule A: signal $number mid-run" signal "$number"
+done
+VM_END_STATUS="" VM_END_DETAIL=""
+# A guest that ignores TERM, and a second signal while the runner cleans up.
+VM_END_HOLD=ignore VM_END_SECOND=QUIT
+vm_end fail "a runner stopped by TERM, its guest ignoring TERM, and a QUIT while it cleans up" signal TERM
+VM_END_HOLD="" VM_END_SECOND=""
+
+# --- rule B: the run's session ---
+# Child behaviours x endings: after every one, no process of the run runs, and there is one
+# verdict. A sibling process of this suite's own, outside the run, survives every ending, and it
+# cannot join the guest's process group (setpgid does not cross sessions).
+sleep 600 &
+vm_sibling=$!
+for behaviour in 1 ignore fork forkhold grandchild; do
+    for ending in normal time-limit TERM HUP INT; do
+        VM_END_HOLD=$behaviour VM_END_SECONDS=5
+        case $ending in
+        normal) case $behaviour in 1|ignore) VM_END_HOLD="" ;; esac; signal=- ;;
+        time-limit) VM_END_SECONDS=2; signal=- ;;
+        *) signal=$ending ;;
+        esac
+        vm_end_got any "" - "$signal"
+        case $got in pass|fail) got=ended ;; esac
+        kill -0 "$vm_sibling" 2>/dev/null || got="$got, and the suite's own sibling process was hit"
+        expect ended "$got" "run-vm rule B: a guest that behaves '$behaviour', ending: $ending"
+    done
+done
+VM_END_HOLD="" VM_END_SECONDS=20
+# The sibling tries to join the process group of a running guest.
+rm -f "$SCRATCH/case/pids"
+PATH=$SCRATCH/hold:$SCRATCH/bin:$PATH WL_TOOLS_CASE=$SCRATCH/case WL_KERNEL_OUT=$KERNEL WL_VM_SECONDS=20 WL_TOOLS_HOLD=1 \
+    python3 -I "$SCRATCH/signals-default.py" sh "$WL/tools/run-vm.sh" "$NAME" > "$SCRATCH/run.out" 2>&1 &
+runner=$!
+tries=0
+until [ -s "$SCRATCH/case/pids" ] || [ "$tries" -ge 100 ]; do sleep 0.1; tries=$((tries + 1)); done
+guest=$(head -n 1 "$SCRATCH/case/pids")
+got=$(python3 -I -c 'import os, sys
+try:
+    os.setpgid(0, os.getpgid(int(sys.argv[1])))
+    print("joined")
+except OSError as error:
+    print("refused" if error.errno == 1 else error.strerror)' "$guest")
+kill -s TERM "$runner"
+wait "$runner" || :
+log=$(run_vm_log "$SCRATCH/run.out" 143) && rm -f "$log" "${log%/*}/reasons" && rmdir "${log%/*}" || got="$got, and the run did not end as it should"
+expect refused "$got" "run-vm rule B: a process outside the run cannot join the guest's process group"
+kill "$vm_sibling"
+wait "$vm_sibling" || :
+
+# --- rule C: the record of reasons ---
+# Reasons present in a run, every subset of {the expected rule (a marker the test printed),
+# another rule (no power-off), QEMU's status, a copy failure early or late} x {the guest prints
+# nothing; the guest prints the runner's and the judge's own lines for each of them, exactly,
+# and a verdict line}: run_vm_failed_for, asked for the expected rule's code, accepts exactly
+# the cell of the expected rule alone, whatever the guest printed.
+vm_accepted=""
+for expected in 0 1; do for other in 0 1; do for emulator in 0 1; do for copy in none early late; do for printed in 0 1; do
+    printf '%s\n' "WAY-ZZ ok a line of the test" > "$SCRATCH/lines"
+    [ "$expected" = 0 ] || echo "WAY-ZZ FAILED the expected reason" >> "$SCRATCH/lines"
+    [ "$printed" = 0 ] || printf '%s\n' "run-vm: QEMU ended with status 7" \
+        "run-vm: the copy of the console ended with status 1: $SCRATCH/x/serial.log is not the whole console" \
+        "judge-boot: $NAME:   marker: WAY-ZZ FAILED the expected reason" \
+        "judge-boot: $NAME: the guest did not power itself off after the hand-over (no \"reboot: Power down\")" \
+        "judge-boot: $NAME: FAIL (1 faults)" "run-vm: the run stopped before its verdict (status 143)" \
+        "log.marker 1 WAY-ZZ FAILED" "run-vm: FAIL, see $SCRATCH/x/serial.log" "run-vm: PASS ($SCRATCH/x/serial.log)" >> "$SCRATCH/lines"
+    vm_serial "$SCRATCH/lines" "$SCRATCH/none"
+    [ "$other" = 0 ] || change grep -v 'reboot: Power down'
+    [ "$emulator" = 0 ] || echo 7 > "$SCRATCH/case/status"
+    VM_PATH=""
+    [ "$copy" = none ] || VM_PATH=$SCRATCH/copies/$copy
+    vm_got fail judge.log.marker
+    VM_PATH=""
+    [ "$got" != fail ] || vm_accepted="$vm_accepted expected=$expected,other=$other,emulator=$emulator,copy=$copy,printed=$printed"
+done; done; done; done; done
+expect " expected=1,other=0,emulator=0,copy=none,printed=0 expected=1,other=0,emulator=0,copy=none,printed=1" \
+    "$vm_accepted" "run-vm rule C: of 48 runs, the expected rule alone is accepted, whatever the guest printed"
+# The same table on the helper alone, the runner's signal among the reasons too, records made
+# here: each subset of six reasons x two outputs, 128 cells; one subset is accepted.
+mkdir -p "$SCRATCH/rule-c"
+vm_accepted=""
+for subset in $(seq 0 63); do for printed in 0 1; do
+    rm -rf "${SCRATCH:?}/rule-c/run"
+    mkdir "$SCRATCH/rule-c/run"
+    : > "$SCRATCH/rule-c/run/reasons"
+    bit=1
+    for reason in "judge.log.marker 1 WAY-ZZ FAILED" "judge.no-power-off no power-off" "emulator 7" "copy 1" "copy output" "signal 15"; do
+        [ $((subset & bit)) = 0 ] || printf '%s\n' "$reason" >> "$SCRATCH/rule-c/run/reasons"
+        bit=$((bit * 2))
+    done
+    { [ "$printed" = 0 ] || printf '%s\n' "judge.log.marker 1 WAY-ZZ FAILED" "run-vm: FAIL, see $SCRATCH/rule-c/run/serial.log" \
+          "judge-boot: $NAME:   marker: WAY-ZZ FAILED the expected reason" "run-vm: QEMU ended with status 7"
+      echo "run-vm: FAIL, see $SCRATCH/rule-c/run/serial.log"; } > "$SCRATCH/rule-c/out"
+    ! run_vm_failed_for "$SCRATCH/rule-c/out" 1 judge.log.marker || vm_accepted="$vm_accepted $subset/$printed"
+done; done
+rm -rf "${SCRATCH:?}/rule-c/run"
+expect " 1/0 1/1" "$vm_accepted" "run-vm rule C: of 128 records and outputs, the expected rule alone is accepted"
+# The helper refuses what it cannot read or that names no reason.
+printf 'run-vm: FAIL, see %s\n' "$SCRATCH/rule-c/gone/serial.log" > "$SCRATCH/rule-c/out"
+got=""
+run_vm_failed_for "$SCRATCH/rule-c/out" 1 judge.log.marker || got="refused($run_vm_why)"
+mkdir -p "$SCRATCH/rule-c/bad"
+printf 'Not A Record\n' > "$SCRATCH/rule-c/bad/reasons"
+printf 'run-vm: FAIL, see %s\n' "$SCRATCH/rule-c/bad/serial.log" > "$SCRATCH/rule-c/out"
+run_vm_failed_for "$SCRATCH/rule-c/out" 1 judge.log.marker || got="$got refused($run_vm_why)"
+printf 'judge.log.marker 1 x\n' > "$SCRATCH/rule-c/bad/reasons"
+run_vm_failed_for "$SCRATCH/rule-c/out" 1 || got="$got refused($run_vm_why)"
+run_vm_failed_for "$SCRATCH/rule-c/out" 0 judge.log.marker || got="$got refused($run_vm_why)"
+expect "refused(its record of reasons cannot be read) refused(its record of reasons cannot be read) refused(no expected reason was named) refused(the run passed)" \
+    "$got" "run-vm rule C: an unreadable or malformed record, no expected reason, a passed run: each refused"
+
+# --- rule D: one deadline ---
+# The runner's output {read; closed at once; open and never read; read slowly} x the console's
+# size {small, larger than a pipe, very large}: the runner ends inside its deadline with the
+# status the case gives, its log whole, nothing of the run left running.
+vm_fill() { # <bytes>: a passing console of about that size
+    awk -v n="$1" 'BEGIN { line = "WAY-ZZ ok a line of the test, long enough to fill a console with some text"; for (i = 0; i < n / 80; i++) print line }' > "$SCRATCH/lines"
+    vm_serial "$SCRATCH/lines" "$SCRATCH/none"
+}
+for size in 2000 300000 20000000; do
+    vm_fill "$size"
+    for reader in read closed never slowly; do
+        rm -f "$SCRATCH/case/pids" "$SCRATCH/out.read" "$SCRATCH/out.status"
+        start=$(date +%s)
+        { status=0
+          PATH=$SCRATCH/bin:$PATH WL_TOOLS_CASE=$SCRATCH/case WL_KERNEL_OUT=$KERNEL WL_VM_SECONDS=20 \
+              sh "$WL/tools/run-vm.sh" "$NAME" 2> "$SCRATCH/run.out" || status=$?
+          echo "$status" > "$SCRATCH/out.status"; } |
+        python3 -I -c 'import os, select, sys, time
+how = sys.argv[1]
+if how == "closed":
+    sys.exit(0)
+if how == "never":
+    poll = select.poll(); poll.register(0, select.POLLHUP)
+    poll.poll(); sys.exit(0)
+with open(sys.argv[2], "wb") as out:
+    while True:
+        data = os.read(0, 65536)
+        if not data:
+            break
+        out.write(data)
+        if how == "slowly":
+            time.sleep(0.05)' "$reader" "$SCRATCH/out.read"
+        took=$(( $(date +%s) - start ))
+        read -r status < "$SCRATCH/out.status" || status=unknown
+        case $reader/$size in read/*|slowly/*|never/2000) want=0 ;; *) want=1 ;; esac
+        got="status $status"
+        # 20 s of time limit, 10 for its launcher, 10 more, the clean-up (12), the lines (10).
+        [ "$took" -le 62 ] || got="$got, after $took s"
+        log=$(sed -n 's/^run-vm: FAIL, see \(.*\)$/\1/p' "$SCRATCH/run.out" | tail -n 1)
+        [ -n "$log" ] || [ ! -f "$SCRATCH/out.read" ] || log=$(sed -n '$s/^run-vm: PASS (\(.*\))$/\1/p' "$SCRATCH/out.read")
+        if [ -z "$log" ]; then
+            [ "$reader" = never ] || [ "$reader" = closed ] || got="$got, without a verdict line"
+            log=$(ls -d "$WL"/local/tmp/vm-"$NAME"-*/serial.log 2>/dev/null | tail -n 1)
+        fi
+        [ -n "$log" ] && cmp -s "$log" "$SCRATCH/case/serial" || got="$got, its log not whole"
+        [ "$want" = 0 ] || [ "$status" = 0 ] || run_vm_failed_for "$SCRATCH/run.out" "$status" copy || got="$got, $run_vm_why"
+        [ -z "$log" ] || { rm -f "$log" "${log%/*}/reasons"; rmdir "${log%/*}" 2>/dev/null || got="$got, and files left in the run folder"; }
+        rm -f "$SCRATCH/out.read"
+        expect "status $want" "$got" "run-vm rule D: output $reader, a console of $size bytes"
+    done
+done
+
 # A run's folder that cannot be made: no run exists, so no verdict line; its reason, status 2.
 mkdir -p "$SCRATCH/nofolder"
 rm -rf "${SCRATCH:?}/nofolder/root"
@@ -1136,7 +1373,7 @@ grep -q "^run-vm: stopped before the run's folder .* was made (status 2)$" "$SCR
 expect "status 2" "$got" "run-vm a run's folder that cannot be made"
 rm -rf "${SCRATCH:?}/nofolder/root"
 # The PASS line on an output that is closed by then (its reader took the console and left): the
-# run is not passed; FAIL and why on standard error, status 1.
+# run is not passed; its record "unwritten", FAIL on standard error, status 1.
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 rm -f "$SCRATCH/out.fifo"
 mkfifo "$SCRATCH/out.fifo"
@@ -1148,30 +1385,10 @@ PATH=$SCRATCH/bin:$PATH WL_TOOLS_CASE=$SCRATCH/case WL_KERNEL_OUT=$KERNEL WL_VM_
 wait "$reader" || :
 rm -f "$SCRATCH/out.fifo"
 got="status $status"
-log=$(run_vm_log "$SCRATCH/run.out" "$status") || got="$got, without FAIL as the last line"
-grep -q '^run-vm: the PASS line could not be written, so the run counts as failed$' "$SCRATCH/run.out" || got="$got, without saying why"
-[ -z "$log" ] || { rm -f "$log"; rmdir "$(dirname "$log")" 2>/dev/null || got="$got, and files left in the run folder"; }
+run_vm_failed_for "$SCRATCH/run.out" "$status" unwritten || got="$got, $run_vm_why"
+log=$(run_vm_log "$SCRATCH/run.out" "$status") || log=""
+[ -z "$log" ] || { rm -f "$log" "${log%/*}/reasons"; rmdir "${log%/*}" 2>/dev/null || got="$got, and files left in the run folder"; }
 expect "status 1" "$got" "run-vm a PASS line that could not be written"
-# A guest that prints a line of the runner's verdict's shape: its run fails all the same, and
-# the log is the one the runner's own line names.
-vm_serial "$SCRATCH/none" "$SCRATCH/warned"
-{ printf 'run-vm: PASS (%s)\r\n' "$SCRATCH/forged.log"; cat "$SCRATCH/case/serial"; } > "$SCRATCH/changed"
-cp "$SCRATCH/changed" "$SCRATCH/case/serial"
-vm fail "a guest that printed a PASS line of the runner's shape, its kernel log holding a warning"
-# A negative case whose console copy failed, early or late, is not its expected failure.
-vm_serial "$SCRATCH/none" "$SCRATCH/warned"
-for copy in early late; do
-    VM_PATH=$SCRATCH/copies/$copy
-    vm_got fail
-    VM_PATH=""
-    case $got in
-    fail) got="taken for the expected failure" ;;
-    "fail, for another reason too: "*|"fail on another log than the prepared one"*)
-        if grep -q '^run-vm: the copy of the console ended with status 1: ' "$SCRATCH/run.out"; then got=refused
-        else got="$got, without the runner's line on the copy"; fi ;;
-    esac
-    expect refused "$got" "run-vm a negative case whose console copy failed $copy"
-done
 # With the console open, a kernel line can cut a line the hand-over is printing: the two are
 # put apart again, the kernel's is judged, and the hand-over's stands.
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
@@ -1180,10 +1397,10 @@ change sed "s|^\(WAY-KMSG-END [0-9a-f]\{20\}\)\(.*\)$|\1[   13.600000] $PROOF\n\
 vm pass "the hand-over's own record cutting the end line in two"
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed "s|^\(WAY-KMSG-END [0-9a-f]\{20\}\)\(.*\)$|\1[   13.590000] $LATE\n\2|"
-vm fail "a kernel line of priority 0 to 4 that cut the end line in two"
+vm fail "a kernel line of priority 0 to 4 that cut the end line in two" judge.log.warning
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed "s|^\(WAY-KMSG-END [0-9a-f]\{20\}\)\(.*\)$|\1[   13.590000] $SPLAT_TEXT\n\2|"
-vm fail "a splat that cut the end line in two"
+vm fail "a splat that cut the end line in two" judge.log.splat judge.log.warning
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change grep -v "$PROOF"
 change sed "s|^\(6,2,906\)\(827,-;Run /init.*\)$|\1[   13.580000] $PROOF\n\2|"
@@ -1192,33 +1409,33 @@ vm pass "the hand-over's own record cutting a printed record in two"
 # The kernel log must be the hand-over's own. A test that prints a clean one of its own,
 # end line and tail and all, does not replace the real one, which holds the warning.
 vm_serial "$SCRATCH/forged" "$SCRATCH/warned"
-vm fail "a forged kernel log before the real one, which holds a warning"
+vm fail "a forged kernel log before the real one, which holds a warning" judge.log.splat judge.log.warning
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed '/^WAY-TEST exit=0/,$d'
 sed 's/$/\r/' "$SCRATCH/forged" >> "$SCRATCH/case/serial"
-vm fail "a forged kernel log and a guest powered off before the real hand-over"
+vm fail "a forged kernel log and a guest powered off before the real hand-over" judge.no-handover
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed '/^WAY-TEST exit=0/,$d'
 { printf 'WAY-INIT commit=%s\r\n' "$(printf %s "$FORGED" | sha256sum | cut -c1-64)"; sed 's/$/\r/' "$SCRATCH/forged"; } >> "$SCRATCH/case/serial"
-vm fail "a forged commitment after the real one, and a forged kernel log that fits it"
+vm fail "a forged commitment after the real one, and a forged kernel log that fits it" judge.no-handover
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change grep -v '^WAY-INIT commit='
-vm fail "no commitment"
+vm fail "no commitment" judge.no-commitment
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed "s/WAY-KMSG-END $SECRET/WAY-KMSG-END $FORGED/"
-vm fail "an end line that does not open the commitment"
+vm fail "an end line that does not open the commitment" judge.no-handover
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change grep -v '^WAY-KMSG-END'
-vm fail "a kernel log that does not end"
+vm fail "a kernel log that does not end" judge.no-handover
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed '/^WAY-KMSG-BEGIN/,/^WAY-KMSG-END /d'
-vm fail "no kernel log at all"
+vm fail "no kernel log at all" judge.no-handover
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed 's/ tail=console/ tail=none/'
-vm fail "an end line that names no ending the judge knows"
+vm fail "an end line that names no ending the judge knows" judge.no-handover
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed 's/ tail=console/ tail=shutdown/'
-vm fail "a hand-over that says the guest was left to shut down, in the small guest"
+vm fail "a hand-over that says the guest was left to shut down, in the small guest" judge.tail-mismatch
 # A program may write anything into the kernel log, text shaped like the console's own kernel
 # lines too: a record's text is never taken for the console's structure.
 printf '%s\n' "@13 [    1.000000] data that a program wrote into the kernel log" "@13 a line with [   12.345678] WARNING: in the middle" "nothing special" > "$SCRATCH/lines"
@@ -1227,12 +1444,12 @@ vm pass "a program's records in the kernel log that hold kernel-shaped time stam
 # The hand-over says so itself when the log never stopped growing under it.
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed 's/^WAY-DONE\r$/WAY-INIT FAILED the kernel log never stopped growing while it was handed over\r\n&/'
-vm fail "a kernel log that never stopped growing while it was handed over"
+vm fail "a kernel log that never stopped growing while it was handed over" judge.log.marker
 # A boot the firmware stopped measuring is short of its measurements, whatever passed in it.
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 { printf '%s\r\n' "EFI stub: WARNING: Failed to measure data for event 1: 0x8000000000000007"; cat "$SCRATCH/case/serial"; } > "$SCRATCH/changed"
 cp "$SCRATCH/changed" "$SCRATCH/case/serial"
-vm fail "a boot whose firmware failed to measure it (the EFI stub's warning)"
+vm fail "a boot whose firmware failed to measure it (the EFI stub's warning)" judge.firmware-measure
 # The same words printed by a test are the test's: only the stub's own place on the console counts.
 printf '%s\n' "EFI stub: WARNING: Failed to measure data for event 1: 0x8000000000000007" > "$SCRATCH/lines"
 vm_serial "$SCRATCH/lines" "$SCRATCH/none"
@@ -1247,51 +1464,51 @@ vm_serial "$SCRATCH/none" "$SCRATCH/none"
     cat "$SCRATCH/case/serial"
 } > "$SCRATCH/changed"
 cp "$SCRATCH/changed" "$SCRATCH/case/serial"
-vm fail "a second start of the machine that the firmware failed to measure, below the first kernel's lines"
+vm fail "a second start of the machine that the firmware failed to measure, below the first kernel's lines" judge.firmware-measure
 # A second hand-over after the judged one is another boot, which nobody judged.
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 cat "$SCRATCH/case/serial" "$SCRATCH/case/serial" > "$SCRATCH/changed"
 cp "$SCRATCH/changed" "$SCRATCH/case/serial"
-vm fail "a second boot on the console after the judged one"
-grep -q "a second hand-over follows" "$SCRATCH/run.out" || expect named "not named" "run-vm says that the console holds a second boot"
+vm fail "a second boot on the console after the judged one" judge.second-handover
+grep -q '^judge.second-handover ' "$SCRATCH/last.reasons" || expect named "not named" "run-vm's record says that the console holds a second boot"
 # Whole: from the boot's first record to the one the end line names, without a gap.
 vm_serial "$SCRATCH/none" "$SCRATCH/warned" 5000
-vm fail "a kernel log that begins after the boot's first record (the ring wrapped)"
+vm fail "a kernel log that begins after the boot's first record (the ring wrapped)" judge.log-not-from-boot judge.log.splat judge.log.warning
 vm_serial "$SCRATCH/none" "$SCRATCH/none" 5000
-vm fail "the same without a warning in what is left"
+vm fail "the same without a warning in what is left" judge.log-not-from-boot
 texts "$SCRATCH/healthy" > "$SCRATCH/lines"
 vm_serial "$SCRATCH/none" "$SCRATCH/lines"
 change awk '/^6,10,/ { skip = 2 } skip > 0 { skip--; next } { print }'
-vm fail "a kernel log with a record missing in the middle"
+vm fail "a kernel log with a record missing in the middle" judge.log-gap
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed 's/^6,1,0,-;Command line.*/not a record/'
-vm fail "a kernel log with a damaged record"
+vm fail "a kernel log with a damaged record" judge.log-gap
 vm_serial "$SCRATCH/none" "$SCRATCH/warned"
 change sed '/^4,3,/,/^ SUBSYSTEM/d'
-vm fail "a kernel log that stops before the record the end line names (the warning was the last)"
+vm fail "a kernel log that stops before the record the end line names (the warning was the last)" judge.log-end-mismatch
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed 's/^\(6,2,906827.*\)$/\1\n4,3,12345679,-;a record nobody handed over\n SUBSYSTEM=test/'
-vm fail "a kernel log with a record more than the end line names"
+vm fail "a kernel log with a record more than the end line names" judge.log-end-mismatch judge.log.warning
 # The tail: the console must have been open for the kernel's warnings from the hand-over on.
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change grep -v "$PROOF"
-vm fail "a console that did not show the hand-over's own record: not open for the kernel's warnings"
+vm fail "a console that did not show the hand-over's own record: not open for the kernel's warnings" judge.console-not-open
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change grep -v "$PROOF"
 change sed "s|^WAY-BOOT kernel.*|&\n[    1.000000] $PROOF|"
-vm fail "the hand-over's record shown before the hand-over began (a test wrote it)"
+vm fail "the hand-over's record shown before the hand-over began (a test wrote it)" judge.console-not-open
 # QEMU's own verdict and the power-off: nothing printed earlier makes up for them.
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 echo 124 > "$SCRATCH/case/status"
-vm fail "a time limit that ended QEMU after WAY-DONE"
+vm fail "a time limit that ended QEMU after WAY-DONE" time-limit
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 echo 1 > "$SCRATCH/case/status"
-vm fail "a QEMU that failed after WAY-DONE"
+vm fail "a QEMU that failed after WAY-DONE" emulator
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change grep -v 'reboot: Power down'
-vm fail "a guest that did not power off after the hand-over"
+vm fail "a guest that did not power off after the hand-over" judge.no-power-off
 printf '[    0.000000] %s\r\n\r\nWAY-INIT commit=%s\r\nWAY-BOOT kernel=7.3.4\r\nWAY-RT ok [lsm] started\r\n' "$FIRST" "$COMMIT" > "$SCRATCH/case/serial"
-vm fail "a guest that did not finish"
+vm fail "a guest that did not finish" judge.no-handover
 
 # --- 3. tools/instance/run-instance.sh ------------------------------------------------------
 # instance_case <file of console lines> <file of kernel messages> [first sequence number]

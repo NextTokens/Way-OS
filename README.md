@@ -90,13 +90,18 @@ sh tests/way-lsm/run.sh normal      # builds the dev kernel, boots a guest, judg
 ```
 
 The last command passes when it prints `run-vm: PASS`. The exit status of `tools/run-vm.sh` is its verdict of
-record: 0 for a pass, and only then. Once its run's folder exists, its last line is its verdict,
-`run-vm: PASS (<log>)` on standard output or `run-vm: FAIL, see <log>` on standard error, whatever ends the
-run (a failed console copy or helper, a signal it can catch), and it stops what it started within a bound;
-no line can be promised on an output that is closed or full (the status still says FAIL), nor after KILL or
-STOP. A refusal before a run exists (no kernel, no initramfs, no KVM, no folder) gives its reason and status
-2. A line of the verdict's shape anywhere but last may be the guest's: `tools/run-vm-verdict.sh` reads the
-runner. `sh tools/check-series.sh` checks that
+record: 0 for a pass, and only then. Once its run's folder exists, four rules hold. A: every signal that
+would end it, by number, gives the FAIL and the clean-up (`tools/run-session.sh` names the ones that cannot,
+KILL, STOP, 32 and 33, and why). B: every process of the run is in one session the runner makes, the clean-up
+stops that session whole, and the runner returns only when it is empty. C: why a run failed is in the
+record `<run>/reasons`, fixed codes only the runner writes (`tools/run-reasons.sh`; the judge hands its
+failing rules over by identifier); nothing the guest prints is evidence of it. D: one deadline bounds every
+wait, the guest's time limit plus stated bounds, its own output included. Its last line is its verdict,
+`run-vm: PASS (<log>)` on standard output or `run-vm: FAIL, see <log>` on standard error; no line can be
+promised on an output that is closed or full (the status still says FAIL). A refusal before a run exists (no
+kernel, no initramfs, no KVM, no folder) gives its reason and status 2. A caller reads the runner through
+`tools/run-vm-verdict.sh`: the status, the last line, and the record's codes, which a negative case names
+exactly. `sh tools/check-series.sh` checks that
 the series gives exactly the tree the project tests. The other suites are the `run.sh` of each
 `tests/way-<area>/`; heavy ones (instance, image and desktop walks) are described in their
 interface documents. For a guest of your own: `sh tools/build-kernel.sh`, then

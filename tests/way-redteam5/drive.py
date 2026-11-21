@@ -71,6 +71,10 @@ def main():
                         qmp.keys('ret')
                         time.sleep(2)
                         qmp.shot(run, 'session-after-command')
+                        if env.get('WL_INSTANCE_DIST') == 'debian':
+                            # Debian GNOME returns to overview after this run dialog.
+                            qmp.keys('esc')
+                            qmp.keys('esc')
                     elif step == 'imitation':
                         deadline = time.monotonic() + 12
                         while time.monotonic() < deadline:

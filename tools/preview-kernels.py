@@ -17,6 +17,8 @@ It refuses, on every partition of the disk:
   - on the EFI partition, anything but this project's chain (--kind uki: systemd-boot at
     the removable path, the two UKI slots, its loader.conf; --kind grub: nothing that runs),
     and a shim (a PE file with an embedded vendor certificate) anywhere;
+  - a PE file it cannot read as a signed program (its layout or a signature does not parse),
+    anywhere: what it cannot read it does not clear;
   - an EFI program a distribution signed for Secure Boot, anywhere (the EFI partition, a boot
     area, a package's files in the root): by its signature, when a certificate in it is one of
     the distributors' signing certificates or authorities of tools/distributor-signers.txt (by
@@ -130,32 +132,40 @@ def load_signers(path=SIGNERS):
 
 
 def distributor_signer(data, signers):
-    """Who of `signers` a PE file's signatures carry (a certificate whose own or whose issuer's
-    key identifier is listed, or a signer named by a listed key identifier), or None. The
-    signatures are read, not verified: the firmware and the release audit verify; this names."""
+    """(who, None) when a PE file's signatures carry one of `signers` (a certificate whose own or
+    whose issuer's key identifier is listed, or a signer named by a listed key identifier);
+    (None, None) when they carry none, or the file has no certificate directory to carry one;
+    (None, why) when the file or a signature on it cannot be read: what the reader cannot parse
+    is no program the check can clear. The signatures are read, not verified: the firmware and
+    the release audit verify; this names."""
     try:
+        pe = struct.unpack_from('<I', data, 0x3c)[0]
+        magic = struct.unpack_from('<H', data, pe + 24)[0]
+        directories = pe + 24 + (112 if magic == 0x20b else 96)
+        if magic in (0x10b, 0x20b) and struct.unpack_from('<I', data, directories - 4)[0] < 5:
+            return None, None
         layout = signatures.Layout(data)
         blobs = list(layout.blobs(data))
-    except (ValueError, IndexError, struct.error):
-        return None
-    for blob in blobs:
+    except (ValueError, IndexError, struct.error) as error:
+        return None, f'its PE layout: {error}'
+    for number, blob in enumerate(blobs, 1):
         try:
             signed = signatures.SignedData(blob)
-        except (ValueError, IndexError, struct.error):
-            continue
-        for signer in signed.signers:
-            if signer.key_id in signers:
-                return f'a signer with the key of {signers[signer.key_id]}'
-        for certificate in signed.certificates:
-            ids = {signatures.key_id(certificate)}
-            try:
-                ids.add(certificate.extensions.get_extension_for_class(
-                    x509.AuthorityKeyIdentifier).value.key_identifier)
-            except (x509.ExtensionNotFound, ValueError):
-                pass
-            for key in ids & signers.keys():
-                return f'{certificate.subject.rfc4514_string()}, key of {signers[key]}'
-    return None
+            for signer in signed.signers:
+                if signer.key_id in signers:
+                    return f'a signer with the key of {signers[signer.key_id]}', None
+            for certificate in signed.certificates:
+                ids = {signatures.key_id(certificate)}
+                try:
+                    ids.add(certificate.extensions.get_extension_for_class(
+                        x509.AuthorityKeyIdentifier).value.key_identifier)
+                except x509.ExtensionNotFound:
+                    pass
+                for key in ids & signers.keys():
+                    return f'{certificate.subject.rfc4514_string()}, key of {signers[key]}', None
+        except (ValueError, IndexError, struct.error) as error:
+            return None, f'its signature {number}: {error}'
+    return None, None
 
 
 def bounded():
@@ -235,11 +245,14 @@ class Check:
         self.signers = load_signers()
 
     def signed(self, label, data):
-        """Refuse a PE file a distribution signed; True when it was."""
-        who = distributor_signer(data, self.signers)
+        """Refuse a PE file a distribution signed, and one the check cannot read as a signed
+        program (it fails closed); True when it refused."""
+        who, unreadable = distributor_signer(data, self.signers)
         if who:
             self.foreign('signed', label, f'an EFI program a distribution signed: {who}')
-        return bool(who)
+        elif unreadable:
+            self.foreign('unreadable', label, f'a PE file the check cannot read as a signed program ({unreadable})')
+        return bool(who or unreadable)
 
     def row(self, verdict, kind, label, detail):
         self.rows.append((verdict, kind, label, detail))

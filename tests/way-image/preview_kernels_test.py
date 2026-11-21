@@ -301,6 +301,20 @@ def main():
             parts['root'].update({'usr/lib/systemd/boot/efi/systemd-bootx64.efi': SDBOOT,
                                   'usr/lib/systemd/boot/efi/linuxx64.efi.stub': SDBOOT})
         case('project-signed-chain-passes', 'uki', project_signed, None)
+        # A PE file the check cannot read as a signed program is refused, in the root tree and
+        # on the EFI partition: its certificate table cut short, or its signature unreadable.
+        cut = sbsign(work, ours, SDBOOT)[:-16]
+        signed_once = sbsign(work, ours, SDBOOT)
+        table = struct.unpack_from('<I', signed_once, struct.unpack_from('<I', signed_once, 0x3c)[0] + 24 + 112 + 32)[0]
+        garbled = signed_once[:table + 8] + bytes(len(signed_once) - table - 8)
+        case('unreadable-pe-in-root', 'grub',
+             lambda parts: parts['root'].update({'opt/tools/helper.bin': cut, 'opt/tools/other.bin': garbled}),
+             ['FOREIGN unreadable p3:/opt/tools/helper.bin (a PE file the check cannot read as a signed '
+              'program (its PE layout:', 'FOREIGN unreadable p3:/opt/tools/other.bin (a PE file the check '
+              'cannot read as a signed program (its signature 1:'])
+        case('unreadable-pe-at-removable-path', 'uki',
+             lambda parts: parts['esp'].update({'EFI/BOOT/BOOTX64.EFI': cut}),
+             ['FOREIGN unreadable p1:/EFI/BOOT/BOOTX64.EFI (a PE file the check cannot read'])
         case('distributor-signed-packages-installed', 'uki',
              lambda parts: parts['root'].update({'var/lib/dpkg/status': STATUS + (
                  'Package: systemd-boot-efi-amd64-signed\nStatus: install ok installed\nVersion: 1\n\n'

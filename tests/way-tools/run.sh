@@ -2757,6 +2757,12 @@ status=0
 PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/tests/way-image/timer_set_test.py" > "$SCRATCH/timer-set-test.out" 2>&1 || status=$?
 tail -n 1 "$SCRATCH/timer-set-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "the walk's check of the shipped timer set (timer_set_test.py, exit status)"
+# The Debian base's purge, pin and image check against the recorded answer of the pinned archive
+# (tools/instance/payloads/boot-packages; tests/way-image/boot_packages_test.py).
+status=0
+PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/tests/way-image/boot_packages_test.py" > "$SCRATCH/boot-packages-test.out" 2>&1 || status=$?
+tail -n 1 "$SCRATCH/boot-packages-test.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "the Debian purge and pin cover the derived boot packages (boot_packages_test.py, exit status)"
 # The suite's own verdict: a case run in a subshell, a pipeline or a command substitution, or a
 # verdict line lost, fails the suite (tests/way-tools/verdict-test.sh).
 status=0

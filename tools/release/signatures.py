@@ -260,9 +260,23 @@ def anchor_of(certificate, pool, anchors):
 
 
 class Layout:
-    """The parts of a PE file that the Authenticode digest and signatures use."""
+    """The parts of a PE file that the Authenticode digest and signatures use, parsed whole:
+    the headers, the data directories within the optional header, the section table and every
+    section within the file, no two sections overlapping, and the certificate table, if any, at
+    the end of the file. Anything else is a ValueError, a header cut short included.
 
-    def __init__(self, data):
+    With require_directory (the release audit's form) a file without a certificate directory is
+    refused too; without it (tools/preview-kernels.py, and the boot-packages derivation, which
+    carries this file into its guest) such a file, once parsed whole, has no certificate table
+    and so no signature: `directory` says which."""
+
+    def __init__(self, data, require_directory=True):
+        try:
+            self._parse(data, require_directory)
+        except struct.error as error:
+            raise ValueError(f'PE header cut short ({error})') from error
+
+    def _parse(self, data, require_directory):
         expect(len(data) >= 0x40 and data[:2] == b'MZ', 'not a PE image')
         pe = struct.unpack_from('<I', data, 0x3c)[0]
         expect(pe + 24 <= len(data) and data[pe:pe + 4] == b'PE\0\0', 'not a PE image')
@@ -274,12 +288,15 @@ class Layout:
         magic, = struct.unpack_from('<H', data, self.optional)
         expect(magic in (0x10b, 0x20b), 'unsupported PE format')
         directories = self.optional + (112 if magic == 0x20b else 96)
+        named_directories, = struct.unpack_from('<I', data, directories - 4)
+        expect(directories <= table and directories + 8 * named_directories <= table,
+               'PE data directories outside the optional header')
         self.entry = directories + 4 * 8
-        expect(self.entry + 8 <= table and
-               struct.unpack_from('<I', data, directories - 4)[0] >= 5,
-               'PE image has no certificate directory')
+        self.directory = named_directories >= 5
+        expect(self.directory or not require_directory, 'PE image has no certificate directory')
         self.headers, = struct.unpack_from('<I', data, self.optional + 60)
-        self.table_offset, self.table_size = struct.unpack_from('<II', data, self.entry)
+        self.table_offset, self.table_size = struct.unpack_from('<II', data, self.entry) \
+            if self.directory else (0, 0)
         expect(table + 40 * count <= self.headers <= len(data), 'invalid PE header size')
         self.sections = {}
         self.spans = []

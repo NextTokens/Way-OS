@@ -136,17 +136,14 @@ def load_signers(path=SIGNERS):
 def distributor_signer(data, signers):
     """(who, None) when a PE file's signatures carry one of `signers` (a certificate whose own or
     whose issuer's key identifier is listed, or a signer named by a listed key identifier);
-    (None, None) when they carry none, or the file has no certificate directory to carry one;
-    (None, why) when the file or a signature on it cannot be read: what the reader cannot parse
-    is no program the check can clear. The signatures are read, not verified: the firmware and
-    the release audit verify; this names."""
+    (None, None) when they carry none; (None, why) when the file or a signature on it cannot be
+    read. The file is parsed whole by the release tools' reader (signatures.Layout, the one the
+    boot-packages derivation uses too): a file without a certificate directory has no signature
+    only once it parsed whole; what the reader cannot parse is no program the check can clear.
+    The signatures are read, not verified: the firmware and the release audit verify; this
+    names."""
     try:
-        pe = struct.unpack_from('<I', data, 0x3c)[0]
-        magic = struct.unpack_from('<H', data, pe + 24)[0]
-        directories = pe + 24 + (112 if magic == 0x20b else 96)
-        if magic in (0x10b, 0x20b) and struct.unpack_from('<I', data, directories - 4)[0] < 5:
-            return None, None
-        layout = signatures.Layout(data)
+        layout = signatures.Layout(data, require_directory=False)
         blobs = list(layout.blobs(data))
     except (ValueError, IndexError, struct.error) as error:
         return None, f'its PE layout: {error}'

@@ -4,7 +4,8 @@
 distribution, a shim, a MOK manager or an EFI program the distribution signed.
 
 Run by run.sh after .way-apt-snapshot.sh has made the pinned snapshot the only package source
-and compared its indexes with their pins. Usage: derive.py <work folder> <results folder>.
+and compared its indexes with their pins, from a payload staged by tools/boot-packages.sh.
+Usage: derive.py <work folder> <results folder>.
 
 The rule: NO SILENT SKIP. Every input the derivation needs is present and parsed, or the run
 fails with a line that names it. Every package version that may carry boot code is examined to
@@ -34,7 +35,12 @@ trusted). The method, so that the list can be derived again when the pin moves:
      download checks it against them) and unpacked here, except packages that are kernels by
      their name (each in the answer by that name). Every regular file is judged by its content:
      a Linux kernel by its x86 boot header (the format known here), and, for other formats, by
-     its path (a kernel image's name in an installer, netboot or boot folder); a PE file by its
+     its path (a kernel image's name in an installer, netboot or boot folder); a PE file (the MZ
+     header pointing to a PE signature) is parsed whole by the release tools' reader,
+     tools/release/signatures.py, the one tools/preview-kernels.py uses (staged beside this file
+     by tools/boot-packages.sh; the answer records its SHA-256): headers, data directories,
+     section table, sections and certificate table, or the package is unexamined; a file without
+     a certificate directory is unsigned only once it parsed whole. It is then judged by its
      Authenticode signatures, whose certificates are listed (openssl), and by shim's embedded
      vendor certificate. A certificate is checked against the one a Debian shim embeds (openssl
      verify), which tells a program Debian's signing service signed from one signed by someone
@@ -50,6 +56,7 @@ candidate and its rules.
 """
 import gzip
 import hashlib
+import importlib.util
 import os
 import pwd
 from pathlib import Path
@@ -83,6 +90,7 @@ MOK_PATH = re.compile(r'.*/mm[a-z0-9]*\.efi(\.signed)?', re.I)
 MAX_DOWNLOAD = 2 * 1024 ** 3
 FIELD = re.compile(r'([A-Za-z0-9][A-Za-z0-9-]*):(.*)')
 CLASSES = ('kernel', 'mok-manager', 'shim', 'signed-efi', 'signed-source', 'unexamined')
+SIGNATURES = None  # the shared reader, loaded by main()
 
 
 def say(text):
@@ -262,56 +270,32 @@ def contents(work, releases, scope):
     return shipped, listed
 
 
-def pe_parts(data):
-    """(certificate blobs, {section name: bytes}) of a PE file; None if it is no PE file (no PE
-    signature where the MZ header points); ValueError if it has one and cannot be read."""
-    if len(data) < 0x40 or data[:2] != b'MZ':
-        return None
-    pe = struct.unpack_from('<I', data, 0x3c)[0]
-    if data[pe:pe + 4] != b'PE\0\0':
-        return None
+def reader():
+    """The release tools' reader of signed programs (tools/release/signatures.py), the one
+    tools/preview-kernels.py uses: staged beside this file by tools/boot-packages.sh. Returns the
+    module and the SHA-256 of the file, which the answer records."""
+    path = Path(__file__).resolve().with_name('signatures.py')
+    if not path.is_file():
+        fail('signatures.py is not beside derive.py: stage the payload with tools/boot-packages.sh')
+    spec = importlib.util.spec_from_file_location('signatures', path)
+    module = importlib.util.module_from_spec(spec)
     try:
-        return _pe_parts(data, pe)
-    except (struct.error, IndexError) as error:
-        raise ValueError(f'a PE file whose layout cannot be read ({error})') from error
+        spec.loader.exec_module(module)
+    except ImportError as error:
+        fail(f'the reader of signed programs does not load here: {error}')
+    return module, hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _pe_parts(data, pe):
-    sections, optional_size = struct.unpack_from('<H', data, pe + 6)[0], struct.unpack_from('<H', data, pe + 20)[0]
-    optional = pe + 24
-    magic = struct.unpack_from('<H', data, optional)[0]
-    if magic not in (0x10b, 0x20b):
-        raise ValueError(f'a PE file of unknown optional header 0x{magic:x}')
-    directories = optional + (96 if magic == 0x10b else 112)
-    count = struct.unpack_from('<I', data, directories - 4)[0]
-    blobs = []
-    if count > 4:
-        offset, size = struct.unpack_from('<II', data, directories + 8 * 4)
-        end = offset + size
-        if size and end > len(data):
-            raise ValueError('a certificate table beyond the end of the file')
-        while size and offset < end:
-            length, revision, kind = struct.unpack_from('<IHH', data, offset)
-            if length < 8 or offset + length > end:
-                raise ValueError('a certificate table entry that does not parse')
-            if kind == 2:
-                blobs.append(data[offset + 8:offset + length])
-            offset += (length + 7) & ~7
-    table = optional + optional_size
-    symbols, symbol_count = struct.unpack_from('<II', data, pe + 12)
-    parts = {}
-    for index in range(sections):
-        header = data[table + 40 * index:table + 40 * index + 40]
-        if len(header) != 40:
-            raise ValueError('a section table beyond the end of the file')
-        name = header[:8].rstrip(b'\0')
-        if name[:1] == b'/' and name[1:].isdigit() and symbols:
-            # A long name (.vendor_cert) is an offset into the string table after the symbols.
-            place = symbols + symbol_count * 18 + int(name[1:])
-            name = data[place:data.find(b'\0', place, place + 64)]
-        virtual, _, raw_size, raw = struct.unpack_from('<IIII', header, 8)
-        parts[name.decode('ascii', 'replace')] = data[raw:raw + min(virtual, raw_size)]
-    return blobs, parts
+def pe_parts(data):
+    """(certificate blobs, {section name: bytes}) of a PE file, parsed whole by the shared reader;
+    None if it is no PE file (no PE signature where the MZ header points); ValueError when it has
+    one and the reader cannot parse it whole (a file without a certificate directory has no
+    signature only once it parsed whole)."""
+    if not SIGNATURES.pe_image(data):
+        return None
+    layout = SIGNATURES.Layout(data, require_directory=False)
+    return list(layout.blobs(data)), {name.decode('ascii', 'replace'): value
+                                      for name, value in layout.sections.items()}
 
 
 def certificates(work, blob):
@@ -386,6 +370,53 @@ def kernel_by_path(path):
     return bool(KERNEL_FILE.fullmatch(parts[-1])) and bool(KERNEL_FOLDERS & set(parts[:-1]))
 
 
+def judge_file(work, name, version, path, head, read, files, vendor, seen):
+    """Judge one regular file of a package by its first bytes `head` (read() gives them all):
+    the findings 'kernel' and 'unexamined: <path>: <why>'; its row goes to `files`."""
+    found = set()
+    # A kernel by content (the x86 boot header) or, for another format, by its path; a kernel
+    # that is also a PE file is judged by its signatures as well, below.
+    linux = kernel_header(head)
+    if linux:
+        found.add('kernel')
+        files.append((name, version, path, f'Linux kernel {linux.split(" ", 1)[0]}', ''))
+    elif linux == '':
+        files.append((name, version, path, 'a Linux boot header without a kernel version', ''))
+    elif kernel_by_path(path):
+        found.add('kernel')
+        files.append((name, version, path, 'a kernel by its path (a format the content test does not know)', ''))
+    if head[:2] != b'MZ':
+        return found
+    try:
+        parts = pe_parts(read())
+        if parts is None:
+            return found
+        blobs, sections = parts
+        if '.vendor_cert' in sections:
+            table = sections['.vendor_cert']
+            if len(table) < 16:
+                raise ValueError('a shim vendor table that does not parse')
+            size, _, offset, _ = struct.unpack_from('<IIII', table, 0)
+            if not size or offset + size > len(table):
+                raise ValueError('a shim vendor table that does not parse')
+            vendor.append((name, version, path, describe(work, table[offset:offset + size], 'DER')))
+        if not blobs:
+            files.append((name, version, path, 'unsigned', ''))
+            return found
+        chain = []
+        for blob in blobs:
+            for digest, subject, issuer, pem, ski, aki in certificates(work, blob):
+                seen.setdefault(digest, (subject, issuer, pem, set(), ski, aki))[3].add(f'{name}:{path}')
+                chain.append(digest)
+    except ValueError as error:
+        found.add(f'unexamined: {path}: {error}')
+        files.append((name, version, path, f'unreadable: {error}', ''))
+        return found
+    shim = ' shim' if '.vendor_cert' in sections else ''
+    files.append((name, version, path, f'signed ({len(blobs)} signature){shim}', ' '.join(chain)))
+    return found
+
+
 def examine(work, debs, name, version, files, vendor, seen):
     """Download one package version and judge every regular file it ships. Returns the set of
     its findings: 'kernel', and the reasons it is unexamined ('unexamined: ...')."""
@@ -407,49 +438,10 @@ def examine(work, debs, name, version, files, vendor, seen):
     for member in sorted(tree.rglob('*')):
         if member.is_symlink() or not member.is_file():
             continue
-        path = str(member.relative_to(tree))
         with open(member, 'rb') as stream:
             head = stream.read(65536)
-        # A kernel by content (the x86 boot header) or, for another format, by its path; a kernel
-        # that is also a PE file is judged by its signatures as well, below.
-        linux = kernel_header(head)
-        if linux:
-            found.add('kernel')
-            files.append((name, version, path, f'Linux kernel {linux.split(" ", 1)[0]}', ''))
-        elif linux == '':
-            files.append((name, version, path, 'a Linux boot header without a kernel version', ''))
-        elif kernel_by_path(path):
-            found.add('kernel')
-            files.append((name, version, path, 'a kernel by its path (a format the content test does not know)', ''))
-        if head[:2] != b'MZ':
-            continue
-        try:
-            parts = pe_parts(member.read_bytes())
-            if parts is None:
-                continue
-            blobs, sections = parts
-            if '.vendor_cert' in sections:
-                table = sections['.vendor_cert']
-                if len(table) < 16:
-                    raise ValueError('a shim vendor table that does not parse')
-                size, _, offset, _ = struct.unpack_from('<IIII', table, 0)
-                if not size or offset + size > len(table):
-                    raise ValueError('a shim vendor table that does not parse')
-                vendor.append((name, version, path, describe(work, table[offset:offset + size], 'DER')))
-            if not blobs:
-                files.append((name, version, path, 'unsigned', ''))
-                continue
-            chain = []
-            for blob in blobs:
-                for digest, subject, issuer, pem, ski, aki in certificates(work, blob):
-                    seen.setdefault(digest, (subject, issuer, pem, set(), ski, aki))[3].add(f'{name}:{path}')
-                    chain.append(digest)
-        except ValueError as error:
-            found.add(f'unexamined: {path}: {error}')
-            files.append((name, version, path, f'unreadable: {error}', ''))
-            continue
-        shim = ' shim' if '.vendor_cert' in sections else ''
-        files.append((name, version, path, f'signed ({len(blobs)} signature){shim}', ' '.join(chain)))
+        found |= judge_file(work, name, version, str(member.relative_to(tree)), head, member.read_bytes,
+                            files, vendor, seen)
     shutil.rmtree(tree)
     archive.unlink()
     return found
@@ -463,7 +455,10 @@ def closed(lines):
 
 
 def main():
+    global SIGNATURES
     work, out = Path(sys.argv[1]), Path(sys.argv[2])
+    SIGNATURES, reader_digest = reader()
+    say(f'reader signatures.py sha256={reader_digest}')
     if work.exists():
         shutil.rmtree(work)
     work.mkdir(parents=True)
@@ -580,7 +575,8 @@ def main():
         fail('the snapshot step left no record of the pinned indexes')
     index_lines = ['# index ' + ' '.join(line.split()[:3]) for line in pins.read_text().splitlines()]
     suites = sorted({prefix.split('_dists_', 1)[1].rstrip('_') for _, prefix, _ in releases})
-    header = [f'# suites {" ".join(suites)}', '# components main', f'# architectures {" ".join(ARCHES)}',
+    header = [f'# reader signatures.py sha256={reader_digest}',
+              f'# suites {" ".join(suites)}', '# components main', f'# architectures {" ".join(ARCHES)}',
               f'# dpkg native {native} foreign {",".join(foreign) or "none"}',
               f'# read indexes={len(indexes)} stanzas={len(versions)} packages={len(packages)} '
               f'file-lists={len(scope["contents"])} empty-file-lists={len(scope["contents-empty"])} '

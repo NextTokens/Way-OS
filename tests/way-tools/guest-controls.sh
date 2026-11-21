@@ -32,6 +32,8 @@ OUT=${WL_KERNEL_OUT:-$(WL_KERNEL_SRC=$SRC sh tools/kernel-variant.sh dev)}
 SCRATCH=${WL_TOOLS_TEST_SCRATCH:-$WL/local/tmp/way-tools-test}/guest-controls
 NAME=way-tools-controls
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+# How the runner is read (tools/run-vm-verdict.sh).
+. "$WL/tools/run-vm-verdict.sh"
 fail() { echo "guest-controls: FAIL $*" >&2; exit 1; }
 [ -f "$OUT/arch/x86/boot/bzImage" ] || fail "no kernel build at $OUT (WL_KERNEL_OUT names one; without it tools/kernel-variant.sh dev builds it)"
 mkdir -p "$SCRATCH/module" "$SCRATCH/forged-exit" "$SCRATCH/killed" "$SCRATCH/burst" "$SCRATCH/stamps" \
@@ -58,18 +60,22 @@ printf '%s\n' 'echo "[    1.000000] data that a test wrote into the kernel log" 
 # guest <name>: boot it; the runner's verdict in $verdict, the console in $log.
 guest() {
     WL_KERNEL_OUT=$OUT WL_GUEST_PAYLOAD=$SCRATCH/$1 WL_GUEST_MODULES=none sh tools/mk-initramfs.sh "$NAME" > /dev/null
+    status=0
+    WL_KERNEL_OUT=$OUT sh tools/run-vm.sh "$NAME" > "$SCRATCH/$1.out" 2>&1 || status=$?
     verdict=pass
-    WL_KERNEL_OUT=$OUT sh tools/run-vm.sh "$NAME" > "$SCRATCH/$1.out" 2>&1 || verdict=fail
-    log=$(sed -n 's/^run-vm: PASS (\(.*\))$/\1/p; s/^run-vm: FAIL, see \(.*\)$/\1/p' "$SCRATCH/$1.out")
-    [ -n "$log" ] || fail "$1: the runner gave no verdict: $(tail -n 3 "$SCRATCH/$1.out")"
+    [ "$status" -eq 0 ] || verdict=fail
+    # The verdict is the status; the log is the one the runner's own last line names.
+    log=$(run_vm_log "$SCRATCH/$1.out" "$status") || fail "$1: the runner's last line is not its verdict: $(tail -n 3 "$SCRATCH/$1.out")"
     echo "guest-controls: $1 guest judged $verdict ($log)"
 }
 why() { grep '^judge-boot' "$SCRATCH/$1.out" | head -n 4; }
 guest forged-exit
 [ "$verdict" = fail ] || fail "a test that exits 3 passed because it printed an exit line of 0"
+run_vm_failed_for "$SCRATCH/forged-exit.out" "$status" || fail "forged-exit: the run did not fail for the judge's reasons alone: $run_vm_why"
 grep -q "exit status, as the hand-over saw it, was 3" "$SCRATCH/forged-exit.out" || fail "forged-exit failed for another reason: $(why forged-exit)"
 guest killed
 [ "$verdict" = fail ] || fail "a test that killed the script around it passed"
+run_vm_failed_for "$SCRATCH/killed.out" "$status" || fail "killed: the run did not fail for the judge's reasons alone: $run_vm_why"
 grep -q "exit status, as the hand-over saw it, was 137" "$SCRATCH/killed.out" || fail "killed failed for another reason: $(why killed)"
 guest burst
 [ "$verdict" = pass ] || fail "a healthy burst of late kernel records failed the run: $(why burst)"
@@ -92,6 +98,7 @@ echo "guest-controls:   late records of priority 6: $total printed by the hand-o
 # print, with its priority, or on the console after the print, where every line is a warning.
 guest warn-burst
 [ "$verdict" = fail ] || fail "a burst of kernel records of priority 4 passed"
+run_vm_failed_for "$SCRATCH/warn-burst.out" "$status" || fail "warn-burst: the run did not fail for the judge's reasons alone: $run_vm_why"
 grep -q 'warning: <4> .*way-tools: late record ' "$SCRATCH/warn-burst.out" || fail "warn-burst failed for another reason: $(why warn-burst)"
 seen warn-burst
 echo "guest-controls:   late records of priority 4: $total in all, $handed in the hand-over's print, $((total - handed)) on the console after it, none missing between"
@@ -100,6 +107,7 @@ echo "guest-controls:   late records of priority 4: $total in all, $handed in th
 # about its console under lists made here.)
 guest warn-line
 [ "$verdict" = fail ] || fail "a kernel record of priority 4 that is no splat passed"
+run_vm_failed_for "$SCRATCH/warn-line.out" "$status" || fail "warn-line: the run did not fail for the judge's reasons alone: $run_vm_why"
 grep -q 'warning: <4> .*way-tools: a line of priority 4 that is no splat' "$SCRATCH/warn-line.out" || fail "warn-line failed for another reason: $(why warn-line)"
 rejudge() { # <list> <pass|fail> <what>
     got=pass

@@ -42,14 +42,18 @@ cat > "$SCRATCH/warning/test.sh" <<TEST
 echo $ACTION > /sys/kernel/debug/provoke-crash/DIRECT
 echo "WAY-WARN ok asked the kernel for $ACTION; this test exits 0"
 TEST
+# How the runner is read (tools/run-vm-verdict.sh).
+. "$WL/tools/run-vm-verdict.sh"
 fail() { echo "real-warning: FAIL $*" >&2; exit 1; }
 # guest <control|warning>: boot it; the runner's verdict in $verdict, its output in $SCRATCH/<name>.out.
 guest() {
     WL_KERNEL_OUT=$OUT WL_GUEST_PAYLOAD=$SCRATCH/$1 WL_GUEST_MODULES=none sh tools/mk-initramfs.sh "$NAME" > /dev/null
+    status=0
+    WL_KERNEL_OUT=$OUT sh tools/run-vm.sh "$NAME" > "$SCRATCH/$1.out" 2>&1 || status=$?
     verdict=pass
-    WL_KERNEL_OUT=$OUT sh tools/run-vm.sh "$NAME" > "$SCRATCH/$1.out" 2>&1 || verdict=fail
-    log=$(sed -n 's/^run-vm: PASS (\(.*\))$/\1/p; s/^run-vm: FAIL, see \(.*\)$/\1/p' "$SCRATCH/$1.out")
-    [ -n "$log" ] || fail "$1: the runner gave no verdict: $(tail -n 3 "$SCRATCH/$1.out")"
+    [ "$status" -eq 0 ] || verdict=fail
+    # The verdict is the status; the log is the one the runner's own last line names.
+    log=$(run_vm_log "$SCRATCH/$1.out" "$status") || fail "$1: the runner's last line is not its verdict: $(tail -n 3 "$SCRATCH/$1.out")"
     echo "real-warning: $1 guest judged $verdict ($log)"
 }
 guest control
@@ -58,6 +62,7 @@ guest warning
 grep -q '^WAY-TEST exit=0' "$log" || fail "the test of the warning guest did not exit 0"
 grep -a -q -E "$EXPECT" "$log" || fail "the kernel log of the warning guest holds no report of $ACTION ($EXPECT)"
 [ "$verdict" = fail ] || fail "a guest whose kernel reported $ACTION passed"
+run_vm_failed_for "$SCRATCH/warning.out" "$status" || fail "warning: the run did not fail for the judge's reasons alone: $run_vm_why"
 grep -E 'judge-boot: .*splat: ' "$SCRATCH/warning.out" | grep -q -E "$EXPECT" || fail "the runner failed the warning guest for another reason: $(grep '^judge-boot' "$SCRATCH/warning.out" | head -n 5)"
 grep '^judge-boot: .*splat: ' "$SCRATCH/warning.out" | head -n 3 | sed 's/^/real-warning:   /'
 rm -f "$WL/local/build/initramfs-$NAME.cpio.gz"

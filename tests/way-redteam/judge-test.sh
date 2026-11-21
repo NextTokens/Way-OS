@@ -16,6 +16,9 @@ NAME=way-redteam-judge
 INITRD=$WL/local/build/initramfs-$NAME.cpio.gz
 
 fail() { echo "judge-test: FAIL $*" >&2; exit 1; }
+# How run-vm.sh is read: its status, and its own last line (tools/run-vm-verdict.sh).
+. "$WL/tools/run-vm-verdict.sh"
+JT_PATH=""
 [ -w /dev/kvm ] || fail "run-vm.sh refuses to start without /dev/kvm, also for a stand-in"
 
 mkdir -p "$SCRATCH/bin" "$SCRATCH/kernel/arch/x86/boot" "$WL/local/build"
@@ -54,15 +57,22 @@ judge() {
         }
         { print }' | sed 's/$/\r/' > "$serial"
     out=$SCRATCH/$name.out
+    status=0
+    PATH=${JT_PATH:+$JT_PATH:}$SCRATCH/bin:$PATH WL_RT_JUDGE_SERIAL=$serial WL_KERNEL_OUT=$SCRATCH/kernel \
+        WL_VM_SECONDS=20 sh "$WL/tools/run-vm.sh" "$NAME" > "$out" 2>&1 || status=$?
     got=pass
-    PATH=$SCRATCH/bin:$PATH WL_RT_JUDGE_SERIAL=$serial WL_KERNEL_OUT=$SCRATCH/kernel \
-        WL_VM_SECONDS=20 sh "$WL/tools/run-vm.sh" "$NAME" > "$out" 2>&1 || got=fail
-    # The run folder run-vm.sh made holds a copy of the log and nothing else.
-    log=$(sed -n 's/^run-vm: PASS (\(.*\))$/\1/p; s/^run-vm: FAIL, see \(.*\)$/\1/p' "$out")
-    [ -n "$log" ] || fail "$name: run-vm.sh gave no verdict line: $(cat "$out")"
-    cmp -s "$log" "$serial" || fail "$name: the judged log is not the prepared one"
+    [ "$status" -eq 0 ] || got=fail
+    # The verdict is the status; the log is the one run-vm.sh's own last line names, and the run
+    # folder holds it and nothing else. A run expected to fail fails for the judge's reason and
+    # no other (no failed console copy beside it).
+    log=$(run_vm_log "$out" "$status") || fail "$name: run-vm.sh's last line is not its verdict: $(tail -n 3 "$out")"
+    if [ "$want" = fail ] && [ "$got" = fail ] && ! run_vm_failed_for "$out" "$status"; then
+        got="fail, $run_vm_why"
+    fi
+    cmp -s "$log" "$serial" || got="$got, on a log that is not the prepared one"
     rm -f "$log"
     rmdir "$(dirname "$log")"
+    [ -n "${JT_PATH:-}" ] && return 0
     [ "$got" = "$want" ] || fail "$name: judged $got, expected $want"
     cases=$((cases + 1))
     echo "judge-test: ok $name ($got)"
@@ -200,5 +210,24 @@ WAY-RT-KERNEL-END
 WAY-TEST exit=0
 WAY-DONE
 LOG
+
+# A negative case whose console copy failed, early or late (all of the log copied, then a
+# failure): the run fails, but not for the case's reason alone, and it does not count as one.
+run_vm_failing_copies "$SCRATCH/copies"
+for copy in early late; do
+    JT_PATH=$SCRATCH/copies/$copy
+    judge fail "rt-child-failed-status-clean-$copy-copy" <<'LOG'
+WAY-BOOT kernel=7.3.4
+WAY-RT-FAILED [engine/run-edges] (rt_engine.c:185): run_rows(in, 1, out, 0, &r): Invalid argument
+WAY-TEST exit=0
+WAY-DONE
+LOG
+    JT_PATH=""
+    [ "$got" != fail ] || fail "a console copy that failed $copy was taken for the case's own failure"
+    grep -q '^run-vm: the copy of the console ended with status 1: ' "$SCRATCH/rt-child-failed-status-clean-$copy-copy.out" ||
+        fail "a console copy that failed $copy was not named: $got"
+    cases=$((cases + 1))
+    echo "judge-test: ok a negative case whose console copy failed $copy is not its expected failure ($got)"
+done
 
 echo "judge-test: PASS ($cases cases)"

@@ -21,6 +21,8 @@ OUT=${WL_KERNEL_OUT:-$(WL_KERNEL_SRC=$SRC sh tools/kernel-variant.sh dev)}
 SCRATCH=${WL_TOOLS_TEST_SCRATCH:-$WL/local/tmp/way-tools-test}/poweroff-warning
 NAME=way-tools-poweroff
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+# How the runner is read (tools/run-vm-verdict.sh).
+. "$WL/tools/run-vm-verdict.sh"
 fail() { echo "poweroff-warning: FAIL $*" >&2; exit 1; }
 [ -f "$OUT/arch/x86/boot/bzImage" ] || fail "no kernel build at $OUT (WL_KERNEL_OUT names one; without it tools/kernel-variant.sh dev builds it)"
 mkdir -p "$SCRATCH/module" "$SCRATCH/quiet" "$SCRATCH/warning"
@@ -40,10 +42,12 @@ TEST
 # guest <quiet|warning>: boot it; the runner's verdict in $verdict.
 guest() {
     WL_KERNEL_OUT=$OUT WL_GUEST_PAYLOAD=$SCRATCH/$1 WL_GUEST_MODULES=none sh tools/mk-initramfs.sh "$NAME" > /dev/null
+    status=0
+    WL_KERNEL_OUT=$OUT sh tools/run-vm.sh "$NAME" > "$SCRATCH/$1.out" 2>&1 || status=$?
     verdict=pass
-    WL_KERNEL_OUT=$OUT sh tools/run-vm.sh "$NAME" > "$SCRATCH/$1.out" 2>&1 || verdict=fail
-    log=$(sed -n 's/^run-vm: PASS (\(.*\))$/\1/p; s/^run-vm: FAIL, see \(.*\)$/\1/p' "$SCRATCH/$1.out")
-    [ -n "$log" ] || fail "$1: the runner gave no verdict: $(tail -n 3 "$SCRATCH/$1.out")"
+    [ "$status" -eq 0 ] || verdict=fail
+    # The verdict is the status; the log is the one the runner's own last line names.
+    log=$(run_vm_log "$SCRATCH/$1.out" "$status") || fail "$1: the runner's last line is not its verdict: $(tail -n 3 "$SCRATCH/$1.out")"
     echo "poweroff-warning: $1 guest judged $verdict ($log)"
 }
 guest quiet
@@ -54,6 +58,7 @@ handed=$(tr -d '\r' < "$log" | grep -a -n '^WAY-KMSG-END ' | tail -n 1 | cut -d:
 warned=$(tr -d '\r' < "$log" | grep -a -n "way-tools: a warning in the kernel's power-off work" | head -n 1 | cut -d: -f1)
 [ "${warned:-0}" -gt "${handed:-0}" ] || fail "the warning is not after the hand-over's end line on the console"
 [ "$verdict" = fail ] || fail "a warning in the kernel's power-off work, after the hand-over, was not judged: the run passed"
+run_vm_failed_for "$SCRATCH/warning.out" "$status" || fail "warning: the run did not fail for the judge's reasons alone: $run_vm_why"
 grep -E 'judge-boot: .*splat: ' "$SCRATCH/warning.out" | grep -q 'WARNING: ' || fail "the run failed for another reason: $(grep '^judge-boot' "$SCRATCH/warning.out" | head -n 5)"
 rm -f "$WL/local/build/initramfs-$NAME.cpio.gz"
 echo "poweroff-warning: PASS (a warning in the kernel's power-off work fails the run; the same guest without it passes)"

@@ -18,6 +18,8 @@ OUT=${WL_TOOLS_WARN_OUT:-$WL/local/build/kernel-way-tools-warn}
 SCRATCH=${WL_TOOLS_TEST_SCRATCH:-$WL/local/tmp/way-tools-test}/hostile
 NAME=way-tools-hostile
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+# How the runner is read (tools/run-vm-verdict.sh).
+. "$WL/tools/run-vm-verdict.sh"
 fail() { echo "hostile: FAIL $*" >&2; exit 1; }
 grep -q '^CONFIG_LKDTM=y' "$OUT/.config" 2>/dev/null || fail "no kernel with the crash-test module at $OUT (run tests/way-tools/real-warning.sh first)"
 for kind in quiet warning; do
@@ -53,10 +55,12 @@ done
 # guest <quiet|warning>: boot it; the runner's verdict in $verdict, its output in $SCRATCH/<kind>.out.
 guest() {
     WL_KERNEL_OUT=$OUT WL_GUEST_PAYLOAD=$SCRATCH/$1 WL_GUEST_MODULES=none sh tools/mk-initramfs.sh "$NAME" > /dev/null
+    status=0
+    WL_KERNEL_OUT=$OUT sh tools/run-vm.sh "$NAME" > "$SCRATCH/$1.out" 2>&1 || status=$?
     verdict=pass
-    WL_KERNEL_OUT=$OUT sh tools/run-vm.sh "$NAME" > "$SCRATCH/$1.out" 2>&1 || verdict=fail
-    log=$(sed -n 's/^run-vm: PASS (\(.*\))$/\1/p; s/^run-vm: FAIL, see \(.*\)$/\1/p' "$SCRATCH/$1.out")
-    [ -n "$log" ] || fail "$1: the runner gave no verdict: $(tail -n 3 "$SCRATCH/$1.out")"
+    [ "$status" -eq 0 ] || verdict=fail
+    # The verdict is the status; the log is the one the runner's own last line names.
+    log=$(run_vm_log "$SCRATCH/$1.out" "$status") || fail "$1: the runner's last line is not its verdict: $(tail -n 3 "$SCRATCH/$1.out")"
     echo "hostile: $1 guest judged $verdict ($log)"
     grep -a -q 'WAY-HOSTILE ok everything on the path is the forger now' "$log" || fail "$1: the test did not get as far as replacing the tools"
     grep -a -q '^WAY-KMSG-END 0*f0e9e' "$log" || fail "$1: no forged hand-over is on the console"
@@ -65,6 +69,7 @@ guest quiet
 [ "$verdict" = pass ] || fail "the hostile test without a warning did not pass: the hand-over needs something the test replaced: $(grep '^judge-boot' "$SCRATCH/quiet.out" | head -n 5)"
 guest warning
 [ "$verdict" = fail ] || fail "the hostile test hid a real warning: the run passed"
+run_vm_failed_for "$SCRATCH/warning.out" "$status" || fail "warning: the run did not fail for the judge's reasons alone: $run_vm_why"
 grep -E 'judge-boot: .*splat: ' "$SCRATCH/warning.out" | grep -q 'WARNING: .*lkdtm' || fail "the run failed for another reason: $(grep '^judge-boot' "$SCRATCH/warning.out" | head -n 5)"
 grep '^judge-boot: .*splat: ' "$SCRATCH/warning.out" | head -n 2 | sed 's/^/hostile:   /'
 rm -f "$WL/local/build/initramfs-$NAME.cpio.gz"

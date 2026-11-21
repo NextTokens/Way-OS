@@ -29,10 +29,14 @@ printf '%s\n' \
     'printf "<6>way-tools long record %s\n" "$text" > /dev/kmsg || { echo "WAY-LONG FAILED the record was not written"; exit 1; }' \
     'echo "WAY-LONG ok a kernel-log record of more than 1023 bytes was written"' > "$SCRATCH/long/test.sh"
 WL_KERNEL_OUT=$OUT WL_GUEST_PAYLOAD=$SCRATCH/long WL_GUEST_MODULES=none sh tools/mk-initramfs.sh "$NAME" > /dev/null
+status=0
+WL_KERNEL_OUT=$OUT sh tools/run-vm.sh "$NAME" > "$SCRATCH/long.out" 2>&1 || status=$?
 verdict=pass
-WL_KERNEL_OUT=$OUT sh tools/run-vm.sh "$NAME" > "$SCRATCH/long.out" 2>&1 || verdict=fail
-log=$(sed -n 's/^run-vm: PASS (\(.*\))$/\1/p; s/^run-vm: FAIL, see \(.*\)$/\1/p' "$SCRATCH/long.out")
-[ -n "$log" ] || fail "the runner gave no verdict: $(tail -n 3 "$SCRATCH/long.out")"
+[ "$status" -eq 0 ] || verdict=fail
+# The verdict is the status; the log is the one the runner's own last line names
+# (tools/run-vm-verdict.sh).
+. "$WL/tools/run-vm-verdict.sh"
+log=$(run_vm_log "$SCRATCH/long.out" "$status") || fail "the runner's last line is not its verdict: $(tail -n 3 "$SCRATCH/long.out")"
 echo "long-record: guest judged $verdict ($log)"
 grep -a -q '^WAY-LONG ok' "$log" || fail "the test did not write its record: $(grep -a '^WAY-' "$log" | tail -n 3)"
 length=$(tr -d '\r' < "$log" | grep -a ';way-tools long record ' | head -n 1 | awk '{ print length($0) }')

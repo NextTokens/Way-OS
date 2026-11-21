@@ -27,5 +27,7 @@ status=255
 read -r status < "$OUTPUT.status" || true
 rm -f "$OUTPUT.status"
 [ "$status" -eq 0 ] || exit "$status"
-LOG=$(sed -n 's/^run-vm: PASS (\(.*\))$/\1/p' "$OUTPUT" | tail -n 1)
+# The log the runner's own (last) line names (tools/run-vm-verdict.sh).
+. "$WL/tools/run-vm-verdict.sh"
+LOG=$(run_vm_log "$OUTPUT" 0)
 sh "$WL/tests/way-sched/check-log.sh" "$LOG"

@@ -85,7 +85,7 @@ guest forged-exit
 failed_for forged-exit judge.test-status "exit status, as the hand-over saw it, was 3" judge.log.marker judge.test-status
 guest killed
 [ "$verdict" = fail ] || fail "a test that killed the script around it passed"
-failed_for killed judge.test-status "exit status, as the hand-over saw it, was 137" judge.log.marker judge.test-status
+failed_for killed judge.test-status "exit status, as the hand-over saw it, was 137" judge.test-status
 guest burst
 [ "$verdict" = pass ] || fail "a healthy burst of late kernel records failed the run: $(why burst)"
 # seen <payload>: which late records the console holds from the hand-over's beginning on

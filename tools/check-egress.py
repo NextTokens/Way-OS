@@ -13,19 +13,27 @@ The record is a file on the build machine, out of the guest's reach. It is read 
              short, a line lost and a half line all fail;
   well-formed  every line is a JSON object with exactly the fields of its kind, each of its
              type and within its range (a time, a known reason word, a host that is a name);
-  clean      no line of kind `refuse` or `limit`: one refused connection or one bound reached
-             fails the run, whatever the guest did after it;
-  expected   every tunnel that ran (`allow`) went to a pair of the expected set, and the start
+  clean      no line of kind `refuse`, `limit`, `unreached` or `error`: one refused connection,
+             one bound reached, one approved host that could not be reached and one transfer
+             that failed each fail the run, whatever the guest did after it (a fetch that failed
+             is not hidden by another that worked);
+  counted    the end line's byte totals are the sums of the lines' bytes, and its count of
+             connections the number of connection lines: no line lost, no byte left out;
+  ended      the relay ended as a run ends: its watched descriptor reached its end (run-ended)
+             or the runner stopped it (signal). Any other end (it never listened, its parent
+             went away, a bound, a record it could not write) fails the run; so does a seal
+             whose acknowledgement says a tunnel was still open (incomplete);
+  expected   every tunnel that ran (`allow`, `idle`, `error`) went to a pair of the expected set, and the start
              line's list holds no pair outside it; with --expect-none no tunnel ran at all
              (whatever the relay's list);
   used       unless --may-be-quiet or --expect-none, at least one tunnel ran: a networked run
              that fetched nothing through the relay fetched nothing, or not through it.
-Lines of kind `unreached` (an approved host that could not be reached) and `seal` are counted
-and do not fail the run.
+Lines of kind `idle` (a tunnel closed after it carried nothing for the relay's idle time: a
+client may keep a connection open between fetches) and `seal` (closed-all) do not fail the run.
 
 Prints one verdict line on standard output, the reasons on standard error:
   WAY-VERDICT egress/<run> PASS|FAIL lines=N tunnels=N refused=N limits=N unreached=N
-      sealed=yes|no up=N down=N pairs=<host:port,...|->
+      errors=N idle=N sealed=yes|no up=N down=N pairs=<host:port,...|->
 Exit status: 0 when the run passes, 1 when it does not, 2 when called wrongly.
 """
 import json
@@ -41,6 +49,10 @@ NAME = re.compile(r'(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z
 TIME = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z')
 WORD = re.compile(r'[a-z][a-z0-9-]{0,39}')
 PAIR = re.compile(r'([a-z0-9.-]{1,253}):([1-9][0-9]{0,4})')
+TUNNELS = ('allow', 'idle', 'error')
+FAILING = ('refuse', 'limit', 'unreached', 'error')
+ENDS = ('run-ended', 'signal')
+CONNECTION_LIMITS = ('concurrent', 'connections', 'bytes-up', 'bytes-down')
 COMMON = {'seq', 'time', 'kind', 'host', 'port', 'up', 'down', 'reason'}
 FIELDS = {
     'start': (COMMON | {'pairs', 'pid'}, set()),
@@ -48,6 +60,8 @@ FIELDS = {
     'refuse': (COMMON, {'ms', 'address'}),
     'limit': (COMMON, {'ms', 'address'}),
     'unreached': (COMMON | {'ms'}, {'address'}),
+    'error': (COMMON | {'ms'}, {'address'}),
+    'idle': (COMMON | {'ms'}, {'address'}),
     'seal': (COMMON | {'open'}, set()),
     'end': (COMMON | {'events', 'connections'}, set()),
 }
@@ -86,7 +100,7 @@ def line_fault(entry, n):
     host, port = entry['host'], entry['port']
     if not (host == '-' and port == 0) and not (isinstance(host, str) and NAME.fullmatch(host) and number(port, 1, 65535)):
         return f'line {n + 1} names no host and port'
-    if kind == 'allow' and host == '-':
+    if kind in TUNNELS and host == '-':
         return f'line {n + 1} is a tunnel to no host'
     if not (number(entry['up']) and number(entry['down'])):
         return f'line {n + 1} has no byte counts'
@@ -146,19 +160,33 @@ def judge(lines, expect, none, quiet):
         faults.append('the record does not open with its one start line')
     if lines[-1]['kind'] != 'end' or any(e['kind'] == 'end' for e in lines[:-1]):
         faults.append('the record does not close with its end line: the relay did not finish it')
-    elif lines[-1]['events'] != len(lines) - 1:
-        faults.append(f'the end line counts {lines[-1]["events"]} lines before it, and there are {len(lines) - 1}')
+    else:
+        end = lines[-1]
+        if end['events'] != len(lines) - 1:
+            faults.append(f'the end line counts {end["events"]} lines before it, and there are {len(lines) - 1}')
+        if end['reason'] not in ENDS:
+            faults.append(f'the relay did not end as a run ends: {end["reason"]}')
+        body = lines[1:-1]
+        up, down = sum(e['up'] for e in body), sum(e['down'] for e in body)
+        if (end['up'], end['down']) != (up, down):
+            faults.append(f'the end line counts {end["up"]} bytes up and {end["down"]} down; the lines hold {up} and {down}')
+        made = sum(1 for e in body if e['kind'] in TUNNELS + ('refuse', 'unreached') or
+                   (e['kind'] == 'limit' and e['reason'] in CONNECTION_LIMITS))
+        if end['connections'] != made:
+            faults.append(f'the end line counts {end["connections"]} connections; the lines hold {made}')
     if lines[0]['kind'] == 'start' and not none:
         extra = sorted(p for p in lines[0]['pairs'] if pair_word(p) not in expect)
         if extra:
             faults.append(f'the relay let through pairs outside the expected set: {", ".join(extra)}')
     for e in lines:
-        if e['kind'] in ('refuse', 'limit'):
+        if e['kind'] in FAILING:
             where = f'{e["host"]}:{e["port"]}' if e['host'] != '-' else 'a connection'
             faults.append(f'line {e["seq"] + 1}: {e["kind"]} {e["reason"]} ({where})')
-        if e['kind'] == 'allow' and (e['host'], e['port']) not in expect:
+        if e['kind'] == 'seal' and e['reason'] != 'closed-all':
+            faults.append(f'line {e["seq"] + 1}: the seal did not close every tunnel ({e["reason"]})')
+        if e['kind'] in TUNNELS and (e['host'], e['port']) not in expect:
             faults.append(f'line {e["seq"] + 1}: a tunnel to {e["host"]}:{e["port"]}, outside the expected set')
-    tunnels = [e for e in lines if e['kind'] == 'allow']
+    tunnels = [e for e in lines if e['kind'] in TUNNELS]
     if none and tunnels:
         faults.append(f'{len(tunnels)} tunnel(s) ran in a run that was to make none')
     if not none and not quiet and not tunnels:
@@ -204,7 +232,8 @@ def main(argv):
     lines, why = read_record(record)
     if why:
         print(f'check-egress: {name}: {why}', file=sys.stderr)
-        print(f'WAY-VERDICT egress/{name} FAIL lines=0 tunnels=0 refused=0 limits=0 unreached=0 sealed=no up=0 down=0 pairs=-')
+        print(f'WAY-VERDICT egress/{name} FAIL lines=0 tunnels=0 refused=0 limits=0 unreached=0 errors=0 idle=0 '
+              'sealed=no up=0 down=0 pairs=-')
         return 1
     faults, tunnels = judge(lines, expect, none, quiet)
     for fault in faults[:20]:
@@ -217,6 +246,7 @@ def main(argv):
     down = sum(e['down'] for e in tunnels)
     print(f'WAY-VERDICT egress/{name} {"FAIL" if faults else "PASS"} lines={len(lines)} tunnels={len(tunnels)} '
           f'refused={count["refuse"]} limits={count["limit"]} unreached={count["unreached"]} '
+          f'errors={count["error"]} idle={count["idle"]} '
           f'sealed={"yes" if count["seal"] else "no"} up={up} down={down} pairs={pairs}')
     return 1 if faults else 0
 

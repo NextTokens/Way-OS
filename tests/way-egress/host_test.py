@@ -42,6 +42,13 @@ stand-in resolver; no real lookup is ever made (see "The stand-ins" below).
             end totals and counts that differ from the lines, every abnormal end; the base bound
             to its list in the helper; a pin of port 0; pipelined requests; extensions of the
             hello in several orders and odd bytes in its server name; the launcher's own guard.
+  round 3   a flood after the seal (the total bound first: one line, the listener gone); the total
+            bound with a tunnel still open; a connector that frees its slot when the relay has
+            closed, though its guest keeps its side open; a guest that never reads (the connector
+            ends within its idle bound); the overflow mark (one record line, the folder does not
+            grow, egress_tripped trips; without a relay, the mark alone trips it); a recorded limit
+            trips it; a relay killed in mid-run trips it; a clean run never does; the relay's
+            status on the one verdict line, on a record that would otherwise pass.
   mutations every requirement of the relay (and the judge's rules) switched off in a copy: the
             case written for it must then fail. A mutation whose text is no longer in the tool
             fails the suite (the table is stale).
@@ -52,8 +59,10 @@ cannot give: a stand-in resolver (answers from the case's own table and logs eac
 dialer that connects only to the case's stand-in servers (anything else is refused and logged),
 and the loopback exception: the exact (address, port) pairs of those servers, let through
 although they are not global. The real lookup and connection functions of the socket module
-are replaced in that process by ones that refuse and log, so that even a mutated relay cannot
-reach the network. The relay reads no environment and has no flag for any of it (a case shows
+(lookups, the connection helper, and the socket's connect, connect_ex, sendto and sendmsg) are
+replaced in that process by ones that refuse and log, so that neither the cases nor the
+mutations of the suite's table reach the network: an in-process guard for the code this suite
+runs, not a sandbox for arbitrary code. The relay reads no environment and has no flag for any of it (a case shows
 both), so neither a guest nor the runner's environment can switch the exception on.
 
 Usage: python3 -B tests/way-egress/host_test.py [--tools <folder>] [<case>...]
@@ -1176,8 +1185,15 @@ def connector_bounds(tools):
 
 
 def helper_sh(tools, script, *args, timeout=60):
-    return subprocess.run(LIMITED + [str(timeout), 'sh', '-c', f'. "{tools.helper}"; ' + script, 'sh', *map(str, args)],
-                          capture_output=True, text=True, env=dict(os.environ, WL=str(ROOT)))
+    """The helper under test, in a root of the tools under test (its relay, judge, connector)."""
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    where = Path(tempfile.mkdtemp(prefix='w', dir=SCRATCH))
+    try:
+        root = helper_root(where, tools)
+        return subprocess.run(LIMITED + [str(timeout), 'sh', '-c', '. "$WL/tools/instance/egress.sh"; ' + script, 'sh',
+                                         *map(str, args)], capture_output=True, text=True, env=dict(os.environ, WL=str(root)))
+    finally:
+        shutil.rmtree(where, ignore_errors=True)
 
 
 @case
@@ -1297,9 +1313,13 @@ def write_out_fails(tools):
         os.kill(env.pid, signal.SIGTERM)
         status = env.proc.wait(10)
         check(status == 4, f'a record that could not be written out gave status {status}')
-        # The record reads well; the helper still refuses the run on the relay's status.
-        p = helper_sh(tools, 'EGRESS_RECORD=$1; EGRESS_STATUS=4; egress_judge case debian --may-be-quiet', env.record)
-        check(p.returncode != 0 and 'status 4' in p.stderr, f'the helper took a record whose relay failed: {p.stderr}')
+        # On a record that passes as it reads, the relay's status decides the one verdict line.
+        good = env.dir / 'good'
+        good.write_text(made(good_record()))
+        for status, want in (('0', 'PASS'), ('4', 'FAIL'), ('', 'FAIL')):
+            p = helper_sh(tools, f'EGRESS_RECORD=$1; EGRESS_STATUS={status}; egress_judge case debian', good)
+            check(verdict_ok(p.stdout, 'case', want) and (p.returncode == 0) == (want == 'PASS'),
+                  f'relay status {status or "unset"}: {p.returncode} {p.stdout!r} {p.stderr}')
     with_env(tools, body=body, env_kw={'fsync_fails': True})
 
 
@@ -1422,6 +1442,235 @@ def hello_forms(tools):
 def launcher_guard(tools):
     log = with_env(tools, body=lambda env: None, env_kw={'probe': True}, probe=True)
     check('raw-connect-refused' in log, 'the launcher let a raw connect to another address through')
+
+
+# ---- round 3: the cap first, connectors that end, the overflow mark, the one verdict line ------
+
+def flood(env, n):
+    for _ in range(n):
+        try:
+            s = env.client()
+        except OSError:
+            continue
+        send(s, connect_line('archive.test', env.p))
+        status_of(s)
+        s.close()
+
+
+@case
+def flood_after_seal(tools):
+    def body(env):
+        p = helper_sh(tools, 'EGRESS_RECORD=$1; EGRESS_RELAY_PID=$2; egress_seal 5', env.record, env.pid)
+        check(p.returncode == 0, f'no acknowledgement: {p.stderr}')
+        flood(env, 60)
+        status = env.proc.wait(8)
+        check(status == 0, f'the relay ended with {status}')
+        check(not os.path.lexists(env.sock), 'the listener is still there after the total bound, sealed')
+        kinds = [(e['kind'], e['reason']) for e in env.lines()]
+        check(kinds.count(('limit', 'connections')) == 1 and kinds.count(('refuse', 'sealed')) == 4,
+              f'not 4 sealed refusals and one total bound: {kinds}')
+        check(len(kinds) == 1 + 1 + 4 + 1 + 1 and kinds[-1] == ('end', 'connections'), f'the record grew: {kinds}')
+        refusal(env, tools, 'connections', kind='limit')
+    with_env(tools, '--max-connections', '4', body=body)
+
+
+@case
+def cap_with_tunnel_open(tools):
+    def body(env):
+        a = env.client()
+        a.sendall(connect_line('archive.test', env.p))
+        check(status_of(a) == 200, 'no tunnel')
+        h = hello('archive.test')
+        a.sendall(h)
+        deadline = time.monotonic() + 5
+        while not env.up.received and time.monotonic() < deadline:
+            time.sleep(0.02)
+        flood(env, 5)
+        check(env.proc.wait(8) == 0, 'the relay did not end on the total bound')
+        a.settimeout(3)
+        check(drain(a) == b'', 'the open tunnel was not closed by the total bound')
+        send(a, b'after the bound' * 50)
+        a.close()
+        time.sleep(0.2)
+        check(bytes(env.up.received[0]) == h, f'bytes passed after the total bound: {env.up.received}')
+        kinds = [(e['kind'], e['reason']) for e in env.lines()]
+        check(('allow', 'connections') in kinds and kinds.index(('allow', 'connections')) < len(kinds) - 1,
+              f'the open tunnel has no line before the end: {kinds}')
+        refusal(env, tools, 'connections', kind='limit')
+    with_env(tools, '--max-connections', '2', body=body, env_kw={'hold': True})
+
+
+def guest_pair():
+    guest, mine = socket.socketpair()
+    guest.settimeout(5)
+    return guest, mine
+
+
+@case
+def connector_done_frees_slot(tools):
+    def body(env):
+        prog = build(tools, env.dir, '-DSLOTS=1', '-DCONNECT_SECONDS=1', '-DREPLY_SECONDS=2', '-DIDLE_SECONDS=30')
+        guests = []
+        for n in range(2):
+            guest, mine = guest_pair()
+            p = subprocess.Popen(LIMITED + ['30', str(prog), str(env.sock)], stdin=mine, stdout=mine)
+            mine.close()
+            guest.sendall(connect_line('other.test', env.p))
+            check(status_of(guest) == 403, f'connector {n + 1}: no refusal came through')
+            # The guest keeps its side open; the relay is done: the connector ends, its slot free.
+            try:
+                status = p.wait(3)
+            except subprocess.TimeoutExpired:
+                p.terminate()
+                p.wait(10)
+                raise Fail(f'connector {n + 1} held its slot after the relay had closed')
+            check(status == 0, f'connector {n + 1} ended with {status}')
+            guests.append(guest)
+        check(not os.path.lexists(env.folder / 'overflow'), 'a slot was found taken')
+        for g in guests:
+            g.close()
+    with_env(tools, body=body)
+
+
+@case
+def connector_guest_never_reads(tools):
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    where = Path(tempfile.mkdtemp(prefix='n', dir=SCRATCH))
+    held = []
+    try:
+        prog = build(tools, where, '-DIDLE_SECONDS=2', '-DREPLY_SECONDS=5')
+        folder = where / 's'
+        folder.mkdir(mode=0o700)
+        talk = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        talk.bind(str(folder / 'talk'))
+        talk.listen(4)
+        held.append(talk)
+        guest, mine = guest_pair()
+        held.append(guest)
+        start = time.monotonic()
+        p = subprocess.Popen(LIMITED + ['30', str(prog), str(folder / 'talk')], stdin=mine, stdout=mine)
+        mine.close()
+        talk.settimeout(5)
+        peer, _ = talk.accept()
+        held.append(peer)
+        peer.setblocking(False)
+        sent = 0
+        end = time.monotonic() + 4
+        while time.monotonic() < end and p.poll() is None:
+            try:
+                sent += peer.send(bytes(65536))
+            except BlockingIOError:
+                time.sleep(0.05)
+            except OSError:
+                break
+        try:
+            status = p.wait(6)
+        except subprocess.TimeoutExpired:
+            p.terminate()
+            p.wait(10)
+            raise Fail('a connector whose guest never reads did not end within its idle bound')
+        check(status == 3 and time.monotonic() - start < 7, f'it ended with {status} after {time.monotonic() - start:.1f}s')
+        check(sent > 0, 'nothing was sent towards the guest')
+    finally:
+        for s in held:
+            s.close()
+        shutil.rmtree(where, ignore_errors=True)
+
+
+def tripped(tools, env, pid=None):
+    p = helper_sh(tools, 'EGRESS_SOCK=$1; EGRESS_RECORD=$2; EGRESS_PID=$3; EGRESS_RELAY_PID=$4; egress_tripped',
+                  env.sock, env.record, pid or env.proc.pid, env.pid)
+    return p.returncode == 0
+
+
+@case
+def overflow_trips(tools):
+    def body(env):
+        prog = build(tools, env.dir, '-DSLOTS=1', '-DCONNECT_SECONDS=1', '-DREPLY_SECONDS=20', '-DIDLE_SECONDS=30')
+        check(not tripped(tools, env), 'a fresh relay trips')
+        holder_guest, mine = guest_pair()
+        holder = subprocess.Popen(LIMITED + ['30', str(prog), str(env.sock)], stdin=mine, stdout=mine)
+        mine.close()
+        holder_guest.sendall(b'CONN')     # admitted, its request not finished: it holds the one slot
+        time.sleep(0.3)
+        check(not tripped(tools, env), 'a relay with one open connection trips')
+        listing = None
+        for n in range(20):
+            q = subprocess.run(LIMITED + ['10', str(prog), str(env.sock)], stdin=subprocess.DEVNULL,
+                               capture_output=True)
+            check(q.returncode in (1, 4), f'an overflowing connector ended with {q.returncode}')
+            if n == 0:
+                env.proc.wait(5)
+                listing = sorted(os.listdir(env.folder))
+        check(sorted(os.listdir(env.folder)) == listing, f'the folder grew: {listing} -> {sorted(os.listdir(env.folder))}')
+        check((env.folder / 'overflow').read_text() == 'slots', 'the mark does not say slots')
+        kinds = [(e['kind'], e['reason']) for e in env.lines()]
+        check(kinds.count(('limit', 'connector-slots')) == 1 and kinds[-1][0] == 'end' and
+              len([k for k in kinds if k[0] == 'limit']) == 1, f'not one overflow line: {kinds}')
+        check(tripped(tools, env), 'an overflow does not trip egress_tripped')
+        holder.terminate()
+        holder.wait(10)
+        holder_guest.close()
+        status, out, err = env.judge(tools, '--name', 'case', *env.expect_all(), '--may-be-quiet')
+        check(status == 1 and 'connector-slots' in err and 'overflow' in err, f'the judge took an overflow: {out} {err}')
+    with_env(tools, '--head-timeout', '30', body=body)
+    # Without a relay (gone): the mark alone, from the first connector that cannot reach it.
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    where = Path(tempfile.mkdtemp(prefix='o', dir=SCRATCH))
+    try:
+        prog = build(tools, where, '-DCONNECT_SECONDS=1')
+        folder = where / 's'
+        folder.mkdir(mode=0o700)
+        for _ in range(5):
+            status, _ = timed([prog, folder / 'sock'])
+            check(status == 1, f'a connector without its relay ended with {status}')
+        check((folder / 'overflow').read_text() == 'unreached', 'no unreached mark')
+        p = helper_sh(tools, 'EGRESS_SOCK=$1; EGRESS_RECORD=$2; egress_tripped', folder / 'sock', where / 'none')
+        check(p.returncode == 0, 'the mark alone does not trip egress_tripped')
+    finally:
+        shutil.rmtree(where, ignore_errors=True)
+
+
+@case
+def limit_trips(tools):
+    def body(env):
+        a = env.client()
+        a.sendall(connect_line('archive.test', env.p))
+        check(status_of(a) == 200, 'no tunnel')
+        a.sendall(hello('archive.test'))
+        check(not tripped(tools, env), 'a relay with one tunnel trips')
+        b = env.client()
+        send(b, connect_line('archive.test', env.p))
+        check(status_of(b) == 503, 'a second tunnel at once was not refused')
+        b.close()
+        env.wait_for('limit')
+        check(env.proc.poll() is None and os.path.lexists(env.sock), 'the relay ended on the concurrent bound')
+        check(tripped(tools, env), 'a recorded limit does not trip egress_tripped while the relay runs on')
+        env.up.release.set()
+        a.close()
+    with_env(tools, '--max-concurrent', '1', body=body, env_kw={'hold': True})
+
+
+@case
+def killed_relay_trips(tools):
+    def body(env):
+        check(not tripped(tools, env), 'a fresh relay trips')
+        os.kill(env.pid, signal.SIGKILL)
+        env.proc.wait(10)
+        check(os.path.lexists(env.sock), 'the stand-in did not leave its socket (the check needs it)')
+        check(tripped(tools, env, pid=env.proc.pid), 'a relay killed in mid-run does not trip egress_tripped')
+    with_env(tools, body=body)
+
+
+@case
+def clean_never_trips(tools):
+    def body(env):
+        for n in range(3):
+            check(tunnel(env, 'archive.test')[1] == b'ok', f'tunnel {n + 1}')
+            check(not tripped(tools, env), f'a clean run tripped after tunnel {n + 1}')
+        env.wait_for('allow', 3)
+        check(not tripped(tools, env), 'a clean run tripped')
+    with_env(tools, body=body, env_kw={'reply': b'ok'})
 
 
 # ---- the connector --------------------------------------------------------------------------
@@ -1652,6 +1901,9 @@ echo "judge=$?"
 # ---- mutations ------------------------------------------------------------------------------
 # (requirement, tool, [(text, replacement)...], the case that must fail)
 
+# egress_tripped's look at the record's limit lines, as it stands in the helper.
+LIMIT_LINE = '    grep -q \'"kind":"limit",\' "$EGRESS_RECORD" 2>/dev/null && return 0\n'
+
 MUTATIONS = [
     ('the socket folder only this user may enter', 'relay',
      [("if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o077:", "if not stat.S_ISDIR(st.st_mode):")],
@@ -1695,7 +1947,7 @@ MUTATIONS = [
     ('a bound on connections at once', 'relay',
      [("            elif len(self.active) >= self.o['max_concurrent']:", "            elif False:")], 'limit_concurrent'),
     ('a bound on connections in total', 'relay',
-     [("            elif self.total > self.o['max_connections']:", "            elif False:")], 'limit_connections'),
+     [("            if self.total > self.o['max_connections']:", "            if False:")], 'limit_connections'),
     ('a bound on bytes down', 'relay', [("            if way == 1 and self.down + n > self.o['max_bytes_down']:", "            if False:")],
      'limit_bytes_down'),
     ('a bound on bytes up', 'relay', [("            if way == 0 and self.up + n > self.o['max_bytes_up']:", "            if False:")],
@@ -1742,9 +1994,45 @@ MUTATIONS = [
     ('round 2: a record that cannot be written out fails the relay', 'relay',
      [("        try:\n            os.fsync(self.fd)\n        except OSError:\n            ok = False",
        "        try:\n            os.fsync(self.fd)\n        except OSError:\n            pass")], 'write_out_fails'),
-    ('round 2: the helper takes the relay status', 'helper',
-     [('    *) egress_fail "the relay ended with status $EGRESS_STATUS: its record is not taken"; egress_verdict=1 ;;',
-       '    *) ;;')], 'write_out_fails'),
+    ('round 3: the helper folds the relay status into the one verdict line', 'helper',
+     [('        --relay-status "${EGRESS_STATUS:-none}" "$EGRESS_RECORD"', '        "$EGRESS_RECORD"')], 'write_out_fails'),
+    ('judge, round 3: a relay status other than 0 fails the run', 'judge',
+     [("    if status is None or status == '0':\n        return None", "    if True:\n        return None")], 'write_out_fails'),
+    ('round 3: the total bound first, also when sealed', 'relay',
+     [("            if self.total > self.o['max_connections']:\n                why = ('limit', 'connections')\n"
+       "                self.capped = True\n            elif uid != os.geteuid():\n                why = ('refuse', 'peer-not-this-user')\n"
+       "            elif self.stopping:\n                why = ('refuse', 'stopped')\n            elif self.sealed:\n"
+       "                why = ('refuse', 'sealed')\n",
+       "            if uid != os.geteuid():\n                why = ('refuse', 'peer-not-this-user')\n"
+       "            elif self.stopping:\n                why = ('refuse', 'stopped')\n            elif self.sealed:\n"
+       "                why = ('refuse', 'sealed')\n            elif self.total > self.o['max_connections']:\n"
+       "                why = ('limit', 'connections')\n                self.capped = True\n")], 'flood_after_seal'),
+    ('round 3: the total bound closes a tunnel still open', 'relay',
+     [("                        flags['stop'] = 'connections'\n                        break",
+       "                        pass")], 'cap_with_tunnel_open'),
+    ('round 3: the connector ends when the relay has closed', 'connect',
+     [("\t\t\t\tif (i)\n\t\t\t\t\treturn 0;\n\t\t\t\tin_open = 0;",
+       "\t\t\t\tif (i) {\n\t\t\t\t\tpoll(NULL, 0, 50);\n\t\t\t\t\tcontinue;\n\t\t\t\t}\n\t\t\t\tin_open = 0;")],
+     'connector_done_frees_slot'),
+    ('round 3: the connector never blocks in a write', 'connect',
+     [("nonblocking(0) != 0 || nonblocking(1) != 0 || ", "")], 'connector_guest_never_reads'),
+    ('round 3: a connector without a slot leaves the mark', 'connect', [('\t\tmark(argv[1], len, "slots");\n', '\n')],
+     'overflow_trips'),
+    ('round 3: a connector that cannot reach the relay leaves the mark', 'connect',
+     [('\t\tmark(argv[1], len, "unreached");\n', '\n')], 'overflow_trips'),
+    ('round 3: the mark is made once', 'connect', [("O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);\n\tif (fd < 0)\n\t\treturn;",
+                                                    "O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);\n\tif (fd < 0)\n\t\treturn;\n"
+                                                    "\tif (write(fd, word, strlen(word)) < 0) {\n\t}")],
+     'overflow_trips'),
+    ('round 3: the relay records the overflow once and ends', 'relay',
+     [("            over = overflow_reason(os.path.dirname(o['socket']))", "            over = None")], 'overflow_trips'),
+    ('round 3: egress_tripped sees the mark', 'helper', [('    [ ! -e "${EGRESS_SOCK%/*}/overflow" ] || return 0\n', '')],
+     'overflow_trips'),
+    ('round 3: egress_tripped sees a relay gone', 'helper',
+     [('        { [ -n "$EGRESS_RELAY_PID" ] && kill -0 "$EGRESS_RELAY_PID" 2>/dev/null; } || return 0\n', '')],
+     'killed_relay_trips'),
+    ('round 3: egress_tripped sees a limit line', 'helper', [(LIMIT_LINE, '')],
+     'limit_trips'),
     ('round 2: the helper takes a base, never a list', 'helper',
      [("    debian|ubuntu) printf '%s\\n' \"$1\" ;;", "    *[!a-z-]*|\"\") ;;\n    *) printf '%s\\n' \"$1\" ;;")],
      'base_binding'),
@@ -1759,7 +2047,8 @@ MUTATIONS = [
     ('round 2: the connector waits for the first answer within its bound', 'connect',
      [("\t\t\twait = reply_by - now_ms();\n", "\t\t\twait = reply_by - now_ms() + IDLE_SECONDS * 1000LL;\n")],
      'connector_bounds'),
-    ('round 2: at most SLOTS connectors at once', 'connect', [("\tif (slot == -1)\n\t\treturn 4;\n", "\n")], 'connector_bounds'),
+    ('round 2: at most SLOTS connectors at once', 'connect',
+     [('\tif (slot == -1) {\n\t\tmark(argv[1], len, "slots");\n\t\treturn 4;\n\t}\n', '\n')], 'connector_bounds'),
     ('the end of the watched descriptor', 'relay', [("                    if not data:\n                        flags['stop'] = 'run-ended'",
                                                      "                    if False:\n                        flags['stop'] = 'run-ended'")],
      'watched_end'),

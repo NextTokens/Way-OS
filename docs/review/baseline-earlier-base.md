@@ -102,7 +102,7 @@ A tab-separated file with one header line. Columns:
 | `preview` | `yes` when the run's tree holds the preview and the AI setup service as they reached `main` (at `6920505`, or at `5918202` or `28ad88f` just before it, which differ from it in tests only); `stack` when it holds the preview stack without the AI setup service; `-` where no run is meant |
 | `commit` | the outer repository's commit of the run |
 | `main` | `yes` when that commit is on `main`; `as <commit>` for a commit of a branch that reached `main` by a rebase, with the commit it became there (from the units' range-diffs and the changes' patch-ids); `-` where no run is meant |
-| `kernel` | the kernel repository's commit: `0d3c4405f` for every run but those of rows 669 and 670, which ran on `b6c5e03ee` |
+| `kernel` | the kernel repository's commit: `0d3c4405f` for every run but those of rows 669 and 670, which ran on `b6c5e03ee`. A cell that names two commits (`0d3c4405f, b6c5e03ee`: the `power-down` row) counts boots of both kernels; its note says which boots ran on which |
 | `image` | the sha256 of the image the run used, else `-`: a baseline image for the first round's rows, an image of the second round for its rows, and for rows 669 and 670 the image both builds of the Debian image unit gave (see "The images" and "Start here") |
 | `note` | what the reader needs: a changed verdict and why, the listed reason of a case that is not applicable or not covered, counts the suite printed |
 
@@ -282,8 +282,11 @@ Every entry is named by at least one judged boot of the record (each row names t
 - `power-down`: 166 judged boots (counted in every log a row names: its own and the others its
   index line names, such as the seats row's three runs; not the round-2 logs a fixed row keeps
   as its earlier verdict). Four of them, the builder boots of the two image comparisons at
-  `505b39e`, ran on kernel `b6c5e03ee`; the others on `0d3c4405f`. Every boot whose kernel log
-  is judged must end with it. The base disk's preparing boot judges only its console markers, and its
+  `505b39e`, ran on kernel `b6c5e03ee`; the others on `0d3c4405f`. 158 of the 166 are read in
+  kept logs, 107 of the 115, the four builder boots among them (the index beside the work names
+  their four logs); the other 8, boots of the runner's own controls (`tests/way-tools`), rest on
+  the index's own lines: their output files were not kept. Every boot whose kernel log is judged
+  must end with it. The base disk's preparing boot judges only its console markers, and its
   judge says that no record met the entry.
 - `engine-test-switch`: the first battery's four non-engine modes. `redteam-kexec-image`: the
   first battery's rt normal and rt debug modes, and the second battery's normal and debug

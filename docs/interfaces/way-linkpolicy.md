@@ -145,9 +145,9 @@ Each rule prints a line, `ok` or `FAILED`, then a verdict line; status 0 when ev
 | `build-id` | one GNU build-id note | |
 | `glibc` | the highest `GLIBC_` version the file requires is at most the row's, and none is private | |
 | `cet` | the GNU property note marks IBT and shadow stack (the linker's AND over every object linked in) | |
-| `stack-protector` | | every GCC C compile record (`DW_AT_producer`) in the debug strings names `-fstack-protector-strong` or `-all` as its last stack-protector setting; units without debug information, and Rust code, are not covered |
-| `fortify` | | no compile record states a level other than 3 last, and the file shows fortification: a record stating level 3 (GCC 15 writes it, GCC 14 does not) or a checked call (`__*_chk`) named by our own units' debug information (the C library's archive carries none); not every unit, not every call |
-| `build-path` | none of these byte strings is in the file: `/home/` (except the neutral `/home/build`), `/root/`, `/data/`, `/mnt/`, `/media/`, `/srv/`, `/tmp/`, `/var/tmp/`, `/run/user/`, and each `--forbid` prefix where a path starts; a compressed section fails it (it cannot be read for paths) | a path written in another encoding is not seen |
+| `stack-protector` | | every GCC C compile record (`DW_AT_producer`) in the debug strings names `-fstack-protector-strong` or `-all` as its last stack-protector setting: the evidence is the compile records of the C units with debug information (every recipe compiles with `-g`); Rust code carries no such record |
+| `fortify` | | no compile record states a level other than 3 last, and the file shows fortification: a record stating level 3 (GCC 15 writes it, GCC 14 does not) or a checked call (`__*_chk`) named by our own units' debug information (the C library's archive carries none): the evidence is per file, from the records and calls the file holds |
+| `build-path` | none of these byte strings is in the file: `/home/` (except the neutral `/home/build`), `/root/`, `/data/`, `/mnt/`, `/media/`, `/srv/`, `/tmp/`, `/var/tmp/`, `/run/user/`, and each `--forbid` prefix where a path starts; a compressed section fails it (it cannot be read for paths) | the strings are matched as the bytes the compilers write them in (ASCII) |
 | `compiler` | reported, not judged: the `.comment` strings (and, for a static file, the C library's identity) | |
 
 `--describe FILE` prints what a file shows without a row.
@@ -184,7 +184,7 @@ the logs, the tool versions (`tools.txt`), the compiler's defaults (`defaults.tx
 probes. On this machine each file is judged against its target row and, where the row has one,
 its host expectation. Nothing built there is installed anywhere.
 
-Measured at the pin `20261118T000000Z`: gcc 14.2.0-19 (`gcc` 4:14.2.0-1), binutils 2.44-3,
+Measured at the snapshot `tools/instance/debian/archive-pins` names: gcc 14.2.0-19 (`gcc` 4:14.2.0-1), binutils 2.44-3,
 make 4.4.1-2, libc6-dev 2.41-12+deb13u4, rustc and libstd-rust-dev 1.85.1+dfsg1-1+deb13u1
 (LLVM 19.1.7), libpam0g-dev 1.7.0-5, libssl-dev 3.5.7-1~deb13u3, zlib1g-dev
 1:1.3.dfsg+really1.3.1-1+deb13u1, libzstd-dev 1.5.7+dfsg-1, libcurl4-openssl-dev

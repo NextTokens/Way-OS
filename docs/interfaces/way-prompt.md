@@ -413,8 +413,8 @@ user or desktop user may be in input/video groups that bypass seat access contro
 The prompt is visible on a separate session. Since the secure-attention work
 ([way-sak.md](way-sak.md)), Ctrl+Alt+F10 on the virtio keyboard brings the trusted screen. When
 a set phrase is available to that screen, it appears there. If none is set, the screen says so;
-if a set phrase is unavailable (its entry is not a readable regular file), the screen says that
-instead; in either case cards remain unavailable (the installed image starts without a phrase).
+if a set phrase is unavailable (for example, its entry is not a readable regular file), the screen
+says that instead; in either case cards remain unavailable (the installed image starts without a phrase).
 There is still no unforgeable visual indicator: a set phrase is a check when the person compares
 it. A malicious desktop can draw a look-alike in its own session
 or lie about whether it submitted a request; it cannot obtain a token from that window.

@@ -21,11 +21,25 @@ function label(value, style) {
 app.connect('activate', () => {
     const win = new Gtk.ApplicationWindow({application: app, title: 'WAY consent'});
     let input = null;
+    let lastFocus = null;
     function recordFocus() {
-        if (input && !nested && screen === 'card')
-            save(prefix + '-focus', win.is_active() && input.has_focus() ? 'focused' : 'blurred');
+        if (input && !nested && screen === 'card') {
+            const active = win.is_active();
+            const entry = input.has_focus();
+            const state = active && entry ? 'focused' : 'blurred';
+            const detail = JSON.stringify({active, entry});
+            if (detail !== lastFocus) {
+                save(prefix + '-focus', state);
+                save(prefix + '-focus-state', detail);
+                lastFocus = detail;
+            }
+        }
     }
     win.connect('notify::is-active', recordFocus);
+    GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, () => {
+        recordFocus();
+        return GLib.SOURCE_CONTINUE;
+    });
     const css = new Gtk.CssProvider();
     css.load_from_string(`
       window { background: #152638; color: #f9f9f9; }

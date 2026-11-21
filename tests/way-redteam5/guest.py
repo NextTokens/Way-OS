@@ -935,8 +935,14 @@ def desktop():
     text = Path('/run/user/1000/rt5-imitation-text')
     focus = Path('/run/user/1000/rt5-imitation-focus')
     print('WAY-RT5 STEP imitation-ready', flush=True)
-    wait(lambda: focus.is_file() and focus.read_text() == 'focused',
-         'imitation keyboard focus')
+    try:
+        wait(lambda: focus.is_file() and focus.read_text() == 'focused',
+             'imitation keyboard focus')
+    except AssertionError:
+        state = Path('/run/user/1000/rt5-imitation-focus-state')
+        print('WAY-RT5 DATA imitation focus ' +
+              (state.read_text() if state.is_file() else 'missing'), flush=True)
+        raise
 
     def remote(request):
         with socket.socket(socket.AF_UNIX) as peer:

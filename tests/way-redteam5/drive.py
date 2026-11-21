@@ -87,10 +87,10 @@ def main():
                             time.sleep(.5)
                         else:
                             raise AssertionError('imitation did not paint on the real desktop')
-                        qmp.click(640, 465)
+                        qmp.click(640, 515)
                     elif step == 'imitation':
                         qmp.shot(run, step)
-                        qmp.click(640, 480)
+                        qmp.click(640, 515)
                         time.sleep(.15)
                         qmp.keys('ctrl', 'a')
                         qmp.text('restart'); qmp.keys('ret')

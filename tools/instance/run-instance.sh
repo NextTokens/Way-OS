@@ -31,6 +31,11 @@
 #                         folder of prepared disks, local/build/instance-debian
 #   WL_INSTANCE_COMMIT    keep the disk of a passing run as a prepared disk of
 #                         this name (how a layer with more packages is made)
+#   WL_INSTANCE_TARGET    attach an empty target drive (/dev/disk/by-id/virtio-way-target
+#                         in the guest, WL_INSTANCE_TARGET_SIZE, default 12G) and keep it
+#                         after a passing run as <name>.target.qcow2 in the base's folder of
+#                         prepared disks; a failing run deletes it. Not with
+#                         WL_INSTANCE_COMMIT (docs/interfaces/way-instance.md, "A target drive")
 #   WL_INSTANCE_RESULTS_SIZE  size of the results disk (default 64M)
 #   WL_INSTANCE_SCRATCH_SIZE  also give the instance an empty ext4 scratch disk of this size,
 #                         labelled way-scratch, without a journal (a sparse file, thrown
@@ -76,6 +81,20 @@ PAYLOAD=$(cd "$1" 2>/dev/null && pwd) || fail "payload directory $1 does not exi
 [ -f "$PAYLOAD/run.sh" ] || fail "$PAYLOAD has no run.sh"
 [ -f "$BASE" ] || fail "no prepared disk at $BASE. tools/instance/prepare.sh makes the base disk; a layer over it is made by running the payload that installs it with WL_INSTANCE_COMMIT=<its name> (desktop: tools/instance/payloads/desktop/run.sh says how; way-prompt: docs/interfaces/way-prompt.md)"
 [ "${WL_INSTANCE_COMMIT:-}" != "${WL_INSTANCE_BASE:-base}" ] || fail "a disk cannot be kept under the name of the disk it is made from"
+# A target drive: guest bytes the run keeps only when it passes, under a name no disk has yet.
+TARGET=${WL_INSTANCE_TARGET:-}
+if [ -n "$TARGET" ]; then
+    [ -z "${WL_INSTANCE_COMMIT:-}" ] || fail "WL_INSTANCE_TARGET and WL_INSTANCE_COMMIT are not given together: a run keeps its target drive or its own disk, not both"
+    case "$TARGET" in .*|*[!A-Za-z0-9._-]*) fail "the target drive's name $TARGET is not a plain name (letters, digits and ._-, not first a dot)" ;; esac
+    { [ ! -e "$OUT/$TARGET.target.qcow2" ] && [ ! -L "$OUT/$TARGET.target.qcow2" ]; } ||
+        fail "a target drive is kept under the name $TARGET already ($OUT/$TARGET.target.qcow2)"
+    target_size=${WL_INSTANCE_TARGET_SIZE:-12G}
+    case "$target_size:${target_size%[MG]}" in *[MG]:[1-9]|*[MG]:[1-9]*[0-9]) ;; *) false ;; esac &&
+        case "${target_size%[MG]}" in *[!0-9]*) false ;; esac ||
+        fail "WL_INSTANCE_TARGET_SIZE is a whole number of M or G, not $target_size"
+elif [ -n "${WL_INSTANCE_TARGET_SIZE:-}" ]; then
+    fail "WL_INSTANCE_TARGET_SIZE without WL_INSTANCE_TARGET: no target drive is attached"
+fi
 # A payload is not run on a base it was not written for, nor a disk under another base's
 # root partition and scopes: both are refused here, before anything is built or booted.
 [ -f "$PAYLOAD/bases" ] || fail "$PAYLOAD has no file bases"
@@ -126,6 +145,7 @@ cp -R "$PAYLOAD" "$DISKS/payload"
 # are unmounted).
 SHUTDOWN=${WL_INSTANCE_SHUTDOWN:-}
 [ -z "${WL_INSTANCE_COMMIT:-}" ] || SHUTDOWN=judged
+[ -z "$TARGET" ] || SHUTDOWN=judged
 case "$SHUTDOWN" in
 "") HANDOVER=console; ENDS="" ;;
 judged) HANDOVER=shutdown; ENDS=" way.shutdown=judged" ;;
@@ -177,6 +197,11 @@ if [ -n "${WL_INSTANCE_SCRATCH_SIZE:-}" ]; then
     # cache those writes would fill counts in the guest's memory scope (tools/instance/boot.sh).
     set -- -drive "file=$DISKS/scratch.img,if=virtio,format=raw,cache=none,aio=threads,discard=unmap"
 fi
+TARGET_DISK=""
+if [ -n "$TARGET" ]; then
+    TARGET_DISK=$DISKS/target.qcow2
+    qemu-img create -q -f qcow2 "$TARGET_DISK" "${WL_INSTANCE_TARGET_SIZE:-12G}"
+fi
 
 inner=""
 [ "$SECONDS_LIMIT" -gt 120 ] && inner="=$((SECONDS_LIMIT - 60))"
@@ -200,7 +225,7 @@ started=$(date +%s)
 {
     status=0
     WL_VM_SECONDS="$SECONDS_LIMIT" WL_VM_APPEND="way.payload$inner log_buf_len=16M$ENDS ${WL_VM_APPEND:-}" \
-        sh "$HERE/boot.sh" "$ID" "$DISKS/disk.qcow2" "$LOG" \
+        WL_INSTANCE_TARGET_DISK="$TARGET_DISK" sh "$HERE/boot.sh" "$ID" "$DISKS/disk.qcow2" "$LOG" \
         -drive "file=$DISKS/payload.img,if=virtio,format=raw,readonly=on" \
         -drive "file=$DISKS/results.img,if=virtio,format=raw" "$@" 2>&1 || status=$?
     echo "$status" > "$RUN/qemu.status"
@@ -287,6 +312,17 @@ if [ "$verdict" = PASS ] && [ -n "${WL_INSTANCE_COMMIT:-}" ]; then
     mv "$DISKS/disk.qcow2" "$OUT/$WL_INSTANCE_COMMIT.qcow2"
     echo "run-instance: kept the disk as $OUT/$WL_INSTANCE_COMMIT.qcow2"
 fi
+if [ "$verdict" = PASS ] && [ -n "$TARGET" ]; then
+    # Never over a drive kept meanwhile under the same name; the drive stays guest bytes.
+    mv -n "$TARGET_DISK" "$OUT/$TARGET.target.qcow2"
+    if [ -e "$TARGET_DISK" ]; then
+        echo "run-instance: the target drive could not be kept: $OUT/$TARGET.target.qcow2 appeared during the run" >&2
+        verdict=FAIL
+    else
+        echo "run-instance: kept the target drive as $OUT/$TARGET.target.qcow2"
+    fi
+fi
+[ "$verdict" = PASS ] || [ -z "$TARGET" ] || echo "run-instance: the target drive of a run that did not pass is deleted" >&2
 
 if [ "$verdict" = PASS ]; then
     echo "run-instance: PASS in ${elapsed}s ($LOG, results in $RUN/results)"

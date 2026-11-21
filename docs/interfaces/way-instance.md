@@ -95,6 +95,7 @@ so that no login prompt lands in the log.
 | `WL_KERNEL_OUT` | `local/build/kernel-instance` | Kernel build to boot; it must exist (`WL_KERNEL_BUILD=1` builds the instance variant there). Without it, the instance variant, built from `linux/` by `tools/kernel-variant.sh` when stale. The run holds the build (`tools/kernel-out.sh`) until it ends. Its modules image is made when missing or older |
 | `WL_INSTANCE_BASE` | `base` | Prepared disk to start from (`local/build/instance/<name>.qcow2`) |
 | `WL_INSTANCE_COMMIT` | unset | Keep the disk of a passing run as a prepared disk of this name |
+| `WL_INSTANCE_TARGET`, `WL_INSTANCE_TARGET_SIZE` | unset, `12G` | Attach an empty target drive (`/dev/disk/by-id/virtio-way-target`) and keep it after a passing run as `<name>.target.qcow2` ("A target drive"); not with `WL_INSTANCE_COMMIT` |
 | `WL_INSTANCE_NET=1` | off | A network card on QEMU's user-mode network: outbound only, address by DHCP, no host configuration |
 | `WL_INSTANCE_DISPLAY=1` | off | A display, keyboard and pointer, reachable only through sockets in the run directory |
 | `WL_INSTANCE_UNMASK=1` | off | Let snapd and the timers above start |
@@ -549,6 +550,35 @@ gate runs before the fix, 2 of them on the default base). The changes:
   FAILED` line. What the payload wrote was already safe before: the hand-over syncs after the
   stop, the failed requests were the kernel's own zeroing of unused inode tables, and a disk
   that is kept is shut down in the normal way, whose kernel messages are judged.
+
+### A target drive
+
+`WL_INSTANCE_TARGET=<name>` gives the instance one more disk: empty (a new qcow2 file of
+`WL_INSTANCE_TARGET_SIZE`, default `12G`, a whole number of `M` or `G`), writable, attached with
+the serial `way-target`, so the guest finds it as `/dev/disk/by-id/virtio-way-target` whatever
+the order of its disks. It is how an image builder installs a root onto a disk of its own and
+hands only that disk out of the guest (unit B3b, the fresh root: `image/debian/layout`,
+`image/disklayout.py`), instead of keeping its own disk (`WL_INSTANCE_COMMIT`).
+
+- A passing run keeps it as `<name>.target.qcow2` in the base's folder of prepared disks
+  (`local/build/instance-debian/` on the Debian base); a run that did not pass deletes it with
+  its other disks and says so. It is never kept over a file of that name: the name is refused
+  before anything boots when such a file exists, and a file that appeared during the run fails it.
+- A run with a target drive is always shut down in the normal way, its shutdown judged
+  (`WL_INSTANCE_SHUTDOWN=judged`), so that the guest's file systems on it are unmounted; the
+  drive honours the guest's flushes (`cache=writeback`).
+- Refused before anything boots: together with `WL_INSTANCE_COMMIT` (a run keeps its target
+  drive or its own disk, not both); a name that is not plain (letters, digits and `._-`, not
+  first a dot); a size that is not a whole number of `M` or `G`; `WL_INSTANCE_TARGET_SIZE`
+  without `WL_INSTANCE_TARGET`.
+- The kept drive is guest bytes. Nothing on the host parses what is in it except the project's
+  bounded readers (`image/reproducible.py`, `image/disklayout.py verify`,
+  `tests/way-reprobuild/check.py`, `tools/readback.py`); `qemu-img` reads its container only, as
+  for every disk a run keeps.
+- Cases: `tests/way-tools/run.sh` (attached once under its serial, kept with what the guest wrote,
+  deleted after a failing run, each refusal); one instance run proves it end to end (a payload
+  writes a known pattern onto the drive, the kept drive holds exactly the pattern, and a failing
+  twin leaves no drive).
 
 ## The kernel
 

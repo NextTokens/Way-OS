@@ -142,8 +142,13 @@ for argument in "$@"; do
     *logfile=*) log=${argument##*logfile=} ;;
     file=*/results.img,*) results=${argument#file=}; results=${results%%,*} ;;
     file=*/payload.img,*) payload=${argument#file=}; payload=${payload%%,*} ;;
+    file=*/target.qcow2,*serial=way-target*) target=${argument#file=}; target=${target%%,*} ;;
     esac
 done
+# What a guest writes on its target drive, when the case has a pattern for it.
+if [ -n "${target:-}" ] && [ -f "$WL_TOOLS_CASE/target-pattern" ]; then
+    qemu-io -f qcow2 -c "write -P 0x$(cat "$WL_TOOLS_CASE/target-pattern") 0 64k" "$target" > /dev/null
+fi
 # What the runner put on the payload disk, by name.
 if [ -n "$payload" ]; then
     debugfs -R 'ls /' "$payload" 2>/dev/null | tr -s ' ' '\n' > "$WL_TOOLS_CASE/payload-files"
@@ -3129,6 +3134,47 @@ instance pass "a disk that is kept is shut down in the normal way" WL_INSTANCE_C
 if grep -q 'way.shutdown=judged' "$SCRATCH/case/arguments"; then got=told; else got="not told"; fi
 expect told "$got" "run-instance has a kept disk shut down in the normal way"
 rm -f "$WL/local/build/instance/$NAME-kept.qcow2"
+
+# The target drive (WL_INSTANCE_TARGET): attached empty under a stable serial, kept after a passing
+# run under the caller's name, deleted after a failing one, and refused with WL_INSTANCE_COMMIT.
+KEPT=$WL/local/build/instance/$NAME-target.target.qcow2
+rm -f "$KEPT" "$SCRATCH/case/target-pattern"
+shutdown_case "$SCRATCH/none" "$SCRATCH/none" "$SCRATCH/none"
+printf '5a\n' > "$SCRATCH/case/target-pattern"
+instance pass "a run with a target drive" WL_INSTANCE_TARGET=$NAME-target WL_INSTANCE_TARGET_SIZE=16M
+got=$(grep -o 'file=[^ ]*/target.qcow2,if=virtio,format=qcow2,cache=writeback,discard=unmap,serial=way-target' \
+    "$SCRATCH/case/arguments" | wc -l)
+expect 1 "$got" "run-instance attaches the target drive once, under the serial way-target"
+if grep -q 'way.shutdown=judged' "$SCRATCH/case/arguments"; then got=told; else got="not told"; fi
+expect told "$got" "run-instance has a run with a target drive shut down in the normal way"
+got=missing
+if [ -f "$KEPT" ]; then
+    got="$(qemu-img info "$KEPT" | sed -n 's/^virtual size: .*(\([0-9]*\) bytes)$/\1/p')"
+    qemu-io -f qcow2 -c 'read -P 0x5a 0 64k' "$KEPT" > /dev/null 2>&1 || got="$got without the guest's bytes"
+    qemu-io -f qcow2 -c 'read -P 0 64k 64k' "$KEPT" > /dev/null 2>&1 || got="$got with more than the guest wrote"
+fi
+expect 16777216 "$got" "run-instance keeps the target drive of a passing run, of its size, with what the guest wrote"
+refused "$SCRATCH/payload" "a target drive under a name that is kept already" "kept under the name $NAME-target already" \
+    WL_INSTANCE_TARGET=$NAME-target
+rm -f "$KEPT"
+shutdown_case "$SCRATCH/none" "$SCRATCH/none" "$SCRATCH/none"
+instance_change grep -v "$PROOF"
+instance fail "a failing run with a target drive" WL_INSTANCE_TARGET=$NAME-target WL_INSTANCE_TARGET_SIZE=16M
+got=kept
+[ -e "$KEPT" ] || got=deleted
+ls -d "$WL/local/build/instance/run-"* > /dev/null 2>&1 && got="$got, and a run's disks are left"
+expect deleted "$got" "run-instance deletes the target drive of a failing run"
+grep -q 'the target drive of a run that did not pass is deleted' "$SCRATCH/run.out" && got=said || got="not said"
+expect said "$got" "run-instance says that it deleted the target drive"
+rm -f "$SCRATCH/case/target-pattern"
+refused "$SCRATCH/payload" "a target drive and a kept disk together" "are not given together" \
+    WL_INSTANCE_TARGET=$NAME-target WL_INSTANCE_COMMIT=$NAME-kept
+refused "$SCRATCH/payload" "a target drive's name that is a path" "is not a plain name" WL_INSTANCE_TARGET=../$NAME
+refused "$SCRATCH/payload" "a target drive's name that begins with a dot" "is not a plain name" WL_INSTANCE_TARGET=.$NAME
+refused "$SCRATCH/payload" "a target drive's size that is no size" "a whole number of M or G" \
+    WL_INSTANCE_TARGET=$NAME-target WL_INSTANCE_TARGET_SIZE=12T
+refused "$SCRATCH/payload" "a target drive's size without a target drive" "without WL_INSTANCE_TARGET" \
+    WL_INSTANCE_TARGET_SIZE=16M
 
 # --- 4. tools/judge-boot.sh -----------------------------------------------------------------
 # boot <pass|fail|usage> <name> <arguments...>: what the judge of one boot says.

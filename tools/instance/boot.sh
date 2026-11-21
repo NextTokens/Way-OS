@@ -93,6 +93,12 @@ if [ "${WL_INSTANCE_DISK_BOOT:-0}" != 1 ] && [ -f "$MODULES" ]; then
     set -- "$@" -drive "file=$MODULES,if=virtio,format=raw,readonly=on"
     APPEND="$APPEND way.modules"
 fi
+# A target drive (tools/instance/run-instance.sh, WL_INSTANCE_TARGET): found in the guest by its
+# serial, /dev/disk/by-id/virtio-way-target; it is kept, so the guest's flushes are honoured.
+if [ -n "${WL_INSTANCE_TARGET_DISK:-}" ]; then
+    [ -f "$WL_INSTANCE_TARGET_DISK" ] || fail "no target drive at $WL_INSTANCE_TARGET_DISK"
+    set -- "$@" -drive "file=$WL_INSTANCE_TARGET_DISK,if=virtio,format=qcow2,cache=writeback,discard=unmap,serial=way-target"
+fi
 if [ "${WL_INSTANCE_NET:-0}" = 1 ]; then
     set -- "$@" -nic user,model=virtio-net-pci
 fi

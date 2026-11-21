@@ -2866,9 +2866,13 @@ expect 0 "$status" "the AppArmor guard of the desktop layer's install: refusals,
 
 # --- 14. the source bundle's offline checks --------------------------------------------------
 status=0
-(ulimit -c 1; python3 -B "$HERE/tests/way-sources/selftest.py") > "$SCRATCH/sources-test.out" 2>&1 || status=$?
+prlimit --core=1:1 -- python3 -B "$HERE/tests/way-sources/selftest.py" > "$SCRATCH/sources-test.out" 2>&1 || status=$?
 grep '^test_' "$SCRATCH/sources-test.out" | sed 's/^/way-tools:   /'
-expect 0 "$status" "source bundle verifier and notices builder (tests/way-sources/selftest.py, exit status)"
+source_note=''
+if grep -q '^test_real_pinned_kernel_series_replay .* skipped ' "$SCRATCH/sources-test.out"; then
+    source_note='; real-series replay skipped'
+fi
+expect 0 "$status" "source bundle verifier and notices builder${source_note} (tests/way-sources/selftest.py, exit status)"
 
 # --- 15. the egress relay ----------------------------------------------------------------------
 status=0

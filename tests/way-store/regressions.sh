@@ -71,7 +71,7 @@ s=rw.sub(s,'$WL/local/build/way-engine/models', '$WL/local/tmp/way-store/regress
 s=rw.sub(s,'cd "$WL/hosttests/way-engine"', 'cd "$WL/local/tmp/way-store/regressions"')
 s=rw.sub(s,'cargo "+$WL_RUST_TOOLCHAIN" "$@"', 'cargo "+$WL_RUST_TOOLCHAIN" "$@" --manifest-path "$WL/hosttests/way-engine/Cargo.toml"')
 # Cargo arguments after -- are program arguments; specify the manifest before run.
-s=rw.sub(s,'cargo_ run --quiet --bin mkmodels --', 'cargo "+$WL_RUST_TOOLCHAIN" run --offline --manifest-path "$WL/hosttests/way-engine/Cargo.toml" --quiet --bin mkmodels --')
+s=rw.sub(s,'cargo_ run --offline --quiet --bin mkmodels --', 'cargo "+$WL_RUST_TOOLCHAIN" run --offline --manifest-path "$WL/hosttests/way-engine/Cargo.toml" --quiet --bin mkmodels --')
 rw.check()
 (base/'engine-host.sh').write_text(s)
 PY

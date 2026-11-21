@@ -94,7 +94,7 @@ mkdir -p "$WL/tools/guest"
 mkdir -p "$WL/tools/instance/debian"
 mkdir -p "$WL/tools/release"
 # instance/guest/apt-snapshot.sh: run-instance.sh puts it on every payload disk of the default base.
-for file in run-vm.sh judge-log.sh judge-boot.sh kernel-log.allow kernel-out.sh copy-stream.sh instance/run-instance.sh instance/boot.sh \
+for file in run-vm.sh judge-log.sh judge-boot.sh kernel-log.allow kernel-out.sh copy-stream.sh copy-stream.py instance/run-instance.sh instance/boot.sh \
     instance/image.env instance/base.sh instance/debian/image.env instance/debian/apt-snapshot.sh \
     instance/debian/keyring.py instance/debian/archive-pins instance/debian/check-run.sh instance/debian/pin-update.sh \
     instance/screenshot.sh \
@@ -840,22 +840,34 @@ change() {
     "$@" "$SCRATCH/case/serial" > "$SCRATCH/changed"
     cp "$SCRATCH/changed" "$SCRATCH/case/serial"
 }
-# vm <pass|fail> <name>: run tools/run-vm.sh on the prepared console.
-vm() {
+# How the runner is read: its status, and the log its own last line names
+# (tools/run-vm-verdict.sh).
+. "$HERE/tools/run-vm-verdict.sh"
+# vm_got <pass|fail>: run tools/run-vm.sh on the prepared console (with $VM_PATH first on PATH);
+# its result in $got. The verdict is the runner's status; the log is the one its last line names.
+# A run expected to fail must fail for the judge's reasons and no other: a failed console copy or
+# a run stopped short beside them is not the failure expected.
+VM_PATH=""
+vm_got() {
+    status=0
+    PATH=${VM_PATH:+$VM_PATH:}$SCRATCH/bin:$PATH WL_TOOLS_CASE=$SCRATCH/case WL_KERNEL_OUT=$KERNEL WL_VM_SECONDS=20 \
+        sh "$WL/tools/run-vm.sh" "$NAME" > "$SCRATCH/run.out" 2>&1 || status=$?
     got=pass
-    PATH=$SCRATCH/bin:$PATH WL_TOOLS_CASE=$SCRATCH/case WL_KERNEL_OUT=$KERNEL WL_VM_SECONDS=20 \
-        sh "$WL/tools/run-vm.sh" "$NAME" > "$SCRATCH/run.out" 2>&1 || got=fail
+    [ "$status" -eq 0 ] || got=fail
     # The run folder the runner made holds a copy of the console and nothing else.
-    log=$(sed -n 's/^run-vm: PASS (\(.*\))$/\1/p; s/^run-vm: FAIL, see \(.*\)$/\1/p' "$SCRATCH/run.out")
-    if [ -z "$log" ]; then
-        got="no verdict line"
-    elif [ "$(printf '%s\n' "$log" | wc -l)" -ne 1 ]; then
-        got="$got, with more than one verdict line"
+    if ! log=$(run_vm_log "$SCRATCH/run.out" "$status"); then
+        got="$got, without the runner's verdict as its last line"
     else
         cmp -s "$log" "$SCRATCH/case/serial" || got="$got on another log than the prepared one"
+        [ "$1" != fail ] || [ "$got" != fail ] || run_vm_failed_for "$SCRATCH/run.out" "$status" ||
+            got="fail, $run_vm_why"
         rm -f "$log"
         rmdir "$(dirname "$log")" 2>/dev/null || got="$got, and files left in the run folder"
     fi
+}
+# vm <pass|fail> <name>: the same, as a case.
+vm() {
+    vm_got "$1"
     expect "$1" "$got" "run-vm $2"
 }
 SPLAT_TEXT="WARNING: security/way/core.c:120 at way_task_alloc+0x4c/0x90, CPU#2: rt/312"
@@ -1024,57 +1036,142 @@ for count in 30 300 3000; do
     vm_serial "$SCRATCH/none" "$SCRATCH/lines"
     vm pass "a burst of $count late records in the log"
 done
-# Every way out of the runner, once the run's folder exists, gives one verdict line and leaves
-# nothing running. The stand-ins here say their processes: a guest that plays the prepared
-# console (and, with WL_TOOLS_HOLD, stays until it is stopped), a TPM that stays until stopped.
-mkdir -p "$SCRATCH/hold" "$SCRATCH/badcopy" "$SCRATCH/badtr"
+# Every way out of the runner gives its status and, from the moment the run's folder exists, one
+# verdict line, its last, and leaves nothing running. The stand-ins here say their processes: a
+# guest that plays the prepared console (with WL_TOOLS_HOLD, it then stays until it is stopped;
+# with WL_TOOLS_HOLD=ignore, it ignores TERM too), a TPM that stays until stopped.
+mkdir -p "$SCRATCH/hold" "$SCRATCH/badtr" "$SCRATCH/slowmkdir"
 printf '%s\n' '#!/bin/sh' 'echo "$$" >> "$WL_TOOLS_CASE/pids"' 'cat "$WL_TOOLS_CASE/serial"' \
+    '[ "${WL_TOOLS_HOLD:-}" != ignore ] || trap "" TERM' \
     '[ -z "${WL_TOOLS_HOLD:-}" ] || exec sleep 60' > "$SCRATCH/hold/qemu-system-x86_64"
 printf '%s\n' '#!/bin/sh' 'echo "$$" >> "$WL_TOOLS_CASE/pids"' 'exec sleep 60' > "$SCRATCH/hold/swtpm"
-# The runner's copy of the console, failing after a little of it; every other sed is the real one.
-printf '%s\n' '#!/bin/sh' 'if [ "$*" = "-u -n -e p -e w /dev/fd/3" ]; then head -c 100 > /dev/fd/3; exit 4; fi' \
-    "exec $(command -v sed) \"\$@\"" > "$SCRATCH/badcopy/sed"
+# The runner's copy of the console failing, early and late (tools/run-vm-verdict.sh).
+run_vm_failing_copies "$SCRATCH/copies"
 # A command of the runner itself that fails (tr names the run's scopes, after the guest ended).
 printf '%s\n' '#!/bin/sh' 'exit 1' > "$SCRATCH/badtr/tr"
-chmod 755 "$SCRATCH/hold/qemu-system-x86_64" "$SCRATCH/hold/swtpm" "$SCRATCH/badcopy/sed" "$SCRATCH/badtr/tr"
+# The run's folder, made slowly: a signal may come while it is made.
+printf '%s\n' '#!/bin/sh' 'case "$*" in *"/vm-$WL_TOOLS_NAME-"*) : > "$WL_TOOLS_CASE/mkdir"; sleep 1 ;; esac' \
+    "exec $(command -v mkdir) \"\$@\"" > "$SCRATCH/slowmkdir/mkdir"
+# A launcher that gives HUP, INT, QUIT and PIPE their default handling back before it starts the
+# runner: a shell that began with a signal ignored cannot catch it, and a job started with &
+# begins with INT and QUIT ignored, as nohup leaves HUP (and Python itself, PIPE); the cases
+# hold however this suite was started.
+printf '%s\n' 'import os, signal, sys' 'for name in ("SIGHUP", "SIGINT", "SIGQUIT", "SIGPIPE"):' \
+    '    signal.signal(getattr(signal, name), signal.SIG_DFL)' \
+    'os.execvp(sys.argv[1], sys.argv[1:])' > "$SCRATCH/signals-default.py"
+chmod 755 "$SCRATCH/hold/qemu-system-x86_64" "$SCRATCH/hold/swtpm" "$SCRATCH/badtr/tr" "$SCRATCH/slowmkdir/mkdir"
 # vm_end <pass|fail> <name> <line the output must hold> <signal or -> [PATH entries]: run the
-# runner with the TPM on those stand-ins (and the signal sent to it once its guest is up); one
-# verdict line, that line, no stand-in still running, the run folder empty but for the log.
-# (TERM: a signal the shell ignored when it started, as nohup does to HUP, cannot be caught.)
+# runner with the TPM on those stand-ins, and send it the signal once its guest is up (or, with
+# VM_END_WAIT=mkdir, while its folder is made; VM_END_SECOND: a second signal half a second
+# later; VM_END_HOLD: the guest's WL_TOOLS_HOLD). It is started with HUP, INT, QUIT and PIPE at
+# their default handling.
+# The status, the last line the runner's verdict for it, that line in the output, no stand-in
+# still running, the run's folder empty but for the log.
+VM_END_WAIT="" VM_END_SECOND="" VM_END_HOLD=""
 vm_end() {
-    rm -f "$SCRATCH/case/pids"
-    got=pass
-    PATH=${5:+$5:}$SCRATCH/hold:$SCRATCH/bin:$PATH WL_TOOLS_CASE=$SCRATCH/case WL_KERNEL_OUT=$KERNEL WL_VM_SECONDS=20 \
-        WL_VM_TPM=1 WL_TOOLS_HOLD=${4#-} sh "$WL/tools/run-vm.sh" "$NAME" > "$SCRATCH/run.out" 2>&1 &
+    rm -f "$SCRATCH/case/pids" "$SCRATCH/case/mkdir"
+    PATH=${5:+$5:}$SCRATCH/hold:$SCRATCH/bin:$PATH WL_TOOLS_CASE=$SCRATCH/case WL_TOOLS_NAME=$NAME \
+        WL_KERNEL_OUT=$KERNEL WL_VM_SECONDS=20 WL_VM_TPM=1 WL_TOOLS_HOLD=${VM_END_HOLD:-${4#-}} \
+        python3 -I "$SCRATCH/signals-default.py" sh "$WL/tools/run-vm.sh" "$NAME" > "$SCRATCH/run.out" 2>&1 &
     runner=$!
     if [ "$4" != - ]; then
         tries=0
-        until [ "$(cat "$SCRATCH/case/pids" 2>/dev/null | wc -l)" -ge 2 ] && [ -s "$SCRATCH/run.out" ] || [ "$tries" -ge 100 ]; do
-            sleep 0.1
-            tries=$((tries + 1))
-        done
+        if [ "$VM_END_WAIT" = mkdir ]; then
+            until [ -e "$SCRATCH/case/mkdir" ] || [ "$tries" -ge 100 ]; do sleep 0.1; tries=$((tries + 1)); done
+        else
+            until [ "$(cat "$SCRATCH/case/pids" 2>/dev/null | wc -l)" -ge 2 ] && [ -s "$SCRATCH/run.out" ] || [ "$tries" -ge 100 ]; do
+                sleep 0.1
+                tries=$((tries + 1))
+            done
+        fi
         kill -s "$4" "$runner"
+        [ -z "$VM_END_SECOND" ] || { sleep 0.5; kill -s "$VM_END_SECOND" "$runner"; }
     fi
-    wait "$runner" || got=fail
-    verdicts=$(grep -c -e '^run-vm: PASS (' -e '^run-vm: FAIL, see ' "$SCRATCH/run.out" || true)
-    [ "$verdicts" = 1 ] || got="$got, with $verdicts verdict lines"
+    status=0
+    wait "$runner" || status=$?
+    got=pass
+    [ "$status" -eq 0 ] || got=fail
+    log=$(run_vm_log "$SCRATCH/run.out" "$status") || got="$got, without the runner's verdict as its last line"
     grep -q -F -e "$3" "$SCRATCH/run.out" || got="$got, without '$3'"
     tries=0
     for pid in $(cat "$SCRATCH/case/pids" 2>/dev/null); do
         while kill -0 "$pid" 2>/dev/null && [ "$tries" -lt 30 ]; do sleep 0.1; tries=$((tries + 1)); done
         ! kill -0 "$pid" 2>/dev/null || got="$got, a stand-in left running"
     done
-    log=$(sed -n 's/^run-vm: PASS (\(.*\))$/\1/p; s/^run-vm: FAIL, see \(.*\)$/\1/p' "$SCRATCH/run.out" | head -n 1)
     if [ -n "$log" ]; then
         rm -f "$log"
-        rmdir "$(dirname "$log")/tpm" "$(dirname "$log")" 2>/dev/null || got="$got, and files left in the run folder"
+        [ ! -d "$(dirname "$log")/tpm" ] || rmdir "$(dirname "$log")/tpm" 2>/dev/null || :
+        rmdir "$(dirname "$log")" 2>/dev/null || got="$got, and files left in the run folder"
     fi
     expect "$1" "$got" "run-vm $2"
 }
 vm_end pass "a clean run with a TPM" "run-vm: PASS (" -
-vm_end fail "a copy of the console that failed" "run-vm: the copy of the console ended with status 4: " - "$SCRATCH/badcopy"
+vm_end fail "a copy of the console that failed early" "run-vm: the copy of the console ended with status 1: " - "$SCRATCH/copies/early"
+vm_end fail "a copy of the console that failed late, the whole console copied" "run-vm: the copy of the console ended with status 1: " - "$SCRATCH/copies/late"
 vm_end fail "a command of the runner that failed after the guest" "run-vm: the run stopped before its verdict (status 1)" - "$SCRATCH/badtr"
-vm_end fail "a runner stopped by TERM while its guest runs" "run-vm: the run stopped before its verdict (status 143)" TERM
+for signal in TERM:143 HUP:129 INT:130 QUIT:131 PIPE:141 USR1:138; do
+    vm_end fail "a runner stopped by ${signal%:*} while its guest runs" "run-vm: the run stopped before its verdict (status ${signal#*:})" "${signal%:*}"
+done
+# A guest that ignores TERM is KILLed after the bound; a second signal meanwhile changes nothing.
+VM_END_HOLD=ignore
+vm_end fail "a runner stopped by TERM while its guest ignores TERM" "run-vm: the run stopped before its verdict (status 143)" TERM
+VM_END_SECOND=QUIT
+vm_end fail "the same, and a QUIT while it cleans up" "run-vm: the run stopped before its verdict (status 143)" TERM
+VM_END_HOLD="" VM_END_SECOND=""
+VM_END_WAIT=mkdir
+vm_end fail "a runner stopped by TERM while it makes the run's folder" "run-vm: the run stopped before its verdict (status 143)" TERM "$SCRATCH/slowmkdir"
+VM_END_WAIT=""
+# A run's folder that cannot be made: no run exists, so no verdict line; its reason, status 2.
+mkdir -p "$SCRATCH/nofolder"
+rm -rf "${SCRATCH:?}/nofolder/root"
+cp -R "$WL" "$SCRATCH/nofolder/root"
+rm -rf "${SCRATCH:?}/nofolder/root/local/tmp"
+: > "$SCRATCH/nofolder/root/local/tmp"
+status=0
+PATH=$SCRATCH/bin:$PATH WL_TOOLS_CASE=$SCRATCH/case WL_KERNEL_OUT=$KERNEL WL_VM_SECONDS=20 \
+    sh "$SCRATCH/nofolder/root/tools/run-vm.sh" "$NAME" > "$SCRATCH/run.out" 2>&1 || status=$?
+got="status $status"
+grep -q "^run-vm: stopped before the run's folder .* was made (status 2)$" "$SCRATCH/run.out" || got="$got, without its reason"
+! grep -q -e '^run-vm: PASS (' -e '^run-vm: FAIL, see ' "$SCRATCH/run.out" || got="$got, with a verdict line"
+expect "status 2" "$got" "run-vm a run's folder that cannot be made"
+rm -rf "${SCRATCH:?}/nofolder/root"
+# The PASS line on an output that is closed by then (its reader took the console and left): the
+# run is not passed; FAIL and why on standard error, status 1.
+vm_serial "$SCRATCH/none" "$SCRATCH/none"
+rm -f "$SCRATCH/out.fifo"
+mkfifo "$SCRATCH/out.fifo"
+head -c "$(wc -c < "$SCRATCH/case/serial")" < "$SCRATCH/out.fifo" > /dev/null &
+reader=$!
+status=0
+PATH=$SCRATCH/bin:$PATH WL_TOOLS_CASE=$SCRATCH/case WL_KERNEL_OUT=$KERNEL WL_VM_SECONDS=20 \
+    sh "$WL/tools/run-vm.sh" "$NAME" > "$SCRATCH/out.fifo" 2> "$SCRATCH/run.out" || status=$?
+wait "$reader" || :
+rm -f "$SCRATCH/out.fifo"
+got="status $status"
+log=$(run_vm_log "$SCRATCH/run.out" "$status") || got="$got, without FAIL as the last line"
+grep -q '^run-vm: the PASS line could not be written, so the run counts as failed$' "$SCRATCH/run.out" || got="$got, without saying why"
+[ -z "$log" ] || { rm -f "$log"; rmdir "$(dirname "$log")" 2>/dev/null || got="$got, and files left in the run folder"; }
+expect "status 1" "$got" "run-vm a PASS line that could not be written"
+# A guest that prints a line of the runner's verdict's shape: its run fails all the same, and
+# the log is the one the runner's own line names.
+vm_serial "$SCRATCH/none" "$SCRATCH/warned"
+{ printf 'run-vm: PASS (%s)\r\n' "$SCRATCH/forged.log"; cat "$SCRATCH/case/serial"; } > "$SCRATCH/changed"
+cp "$SCRATCH/changed" "$SCRATCH/case/serial"
+vm fail "a guest that printed a PASS line of the runner's shape, its kernel log holding a warning"
+# A negative case whose console copy failed, early or late, is not its expected failure.
+vm_serial "$SCRATCH/none" "$SCRATCH/warned"
+for copy in early late; do
+    VM_PATH=$SCRATCH/copies/$copy
+    vm_got fail
+    VM_PATH=""
+    case $got in
+    fail) got="taken for the expected failure" ;;
+    "fail, for another reason too: "*|"fail on another log than the prepared one"*)
+        if grep -q '^run-vm: the copy of the console ended with status 1: ' "$SCRATCH/run.out"; then got=refused
+        else got="$got, without the runner's line on the copy"; fi ;;
+    esac
+    expect refused "$got" "run-vm a negative case whose console copy failed $copy"
+done
 # With the console open, a kernel line can cut a line the hand-over is printing: the two are
 # put apart again, the kernel's is judged, and the hand-over's stands.
 vm_serial "$SCRATCH/none" "$SCRATCH/none"

@@ -289,8 +289,14 @@ and 4 and fail a boot unless an entry describes the report (the hook suite has o
   stub's words above and below each boundary, a machine that started twice, a console that
   begins in the middle of the boot, a second hand-over after the judged one; and the ways
   `run-vm.sh` ends once its run exists (a clean run with a TPM, a copy of the console that
-  failed, a command of its own that failed, a TERM while the guest runs): one verdict
-  line each, the reason, no stand-in left running, nothing but the log in the run's folder.
+  failed early or late, a command of its own that failed, TERM, QUIT, PIPE, USR1 and HUP while
+  the guest runs, a guest that ignores TERM, with a second signal during the clean-up, a TERM
+  while the run's folder is made, a PASS line that could not be written): its status, its
+  verdict as its last line with the reason, no stand-in left running, nothing but the log in
+  the run's folder; a folder that cannot be made (no run: its reason, status 2); a guest that
+  prints a line of the verdict's shape; and that a negative case whose console copy failed,
+  early or late, is not taken for its expected failure (`vm()` and the other callers read the
+  runner through `tools/run-vm-verdict.sh`).
   Every case runs; the last line says how many gave another verdict than expected. Each case is
   one call of `expect` (`verdict.sh`), which appends its verdict line, `way-tools: ok …` or
   `way-tools: WRONG …`, to a ledger file in the scratch and then prints the same line. The

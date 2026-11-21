@@ -89,9 +89,14 @@ git -C linux am "$PWD"/kernel/series/*.patch   # this project's kernel (an absol
 sh tests/way-lsm/run.sh normal      # builds the dev kernel, boots a guest, judges it
 ```
 
-The last command passes when it prints `run-vm: PASS`. Once its run's folder exists, `tools/run-vm.sh` always
-ends with one verdict line, `run-vm: PASS (<log>)` or `run-vm: FAIL, see <log>`, however it ends; a refusal
-before that (no kernel, no initramfs, no KVM) gives its reason and status 2. `sh tools/check-series.sh` checks that
+The last command passes when it prints `run-vm: PASS`. The exit status of `tools/run-vm.sh` is its verdict of
+record: 0 for a pass, and only then. Once its run's folder exists, its last line is its verdict,
+`run-vm: PASS (<log>)` on standard output or `run-vm: FAIL, see <log>` on standard error, whatever ends the
+run (a failed console copy or helper, a signal it can catch), and it stops what it started within a bound;
+no line can be promised on an output that is closed or full (the status still says FAIL), nor after KILL or
+STOP. A refusal before a run exists (no kernel, no initramfs, no KVM, no folder) gives its reason and status
+2. A line of the verdict's shape anywhere but last may be the guest's: `tools/run-vm-verdict.sh` reads the
+runner. `sh tools/check-series.sh` checks that
 the series gives exactly the tree the project tests. The other suites are the `run.sh` of each
 `tests/way-<area>/`; heavy ones (instance, image and desktop walks) are described in their
 interface documents. For a guest of your own: `sh tools/build-kernel.sh`, then

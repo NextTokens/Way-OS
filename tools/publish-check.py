@@ -21,7 +21,15 @@ size git states for it: blobs; in --history the raw commit objects with their id
 messages; and the annotated tags and notes that belong to what is checked (a tag whose target
 is the checked commit, or in --history any commit of the history, and the notes of those
 commits with the commits of their notes refs), since pushing them publishes their text. Each finding is printed as `<class> <where>:<line>: <text>`, the text
-abbreviated for printing and the local part of every e-mail address masked. Exit 1 on a
+abbreviated for printing and the local part of every e-mail address masked.
+
+REDACTION. Every line the check prints, on either stream, leaves through one function, which
+abbreviates every credential-shaped span in it (the credential class's shapes) to its first six
+characters and masks the local part of every e-mail address. A finding of any class is printed
+from its text with every character that lay inside a credential-shaped span of the text it was
+found in written as `*`, so a path or an address found around or inside a secret does not show
+it; a run name found inside one is printed as `*` only. Allow entries and digests are compared
+with the full text, never printed. Exit 1 on a
 finding, a stale allow entry, a cap reached or an object git cannot give; 2 on a wrong
 command or allow-list; 0 otherwise.
 
@@ -77,7 +85,10 @@ The run's last line counts the sign-off addresses admitted.
 
 SIGN-OFF in the kernel patch series. The published patches under kernel/series/ are files, and
 each mail of such a file (`git format-patch` output: a `From <40-digit id> ` line, its headers up
-to the first empty line, the message up to the line `---`) carries its commit's message. The
+to the first empty line with a Subject: among them, the message up to the line `---`) carries
+its commit's message. The first mail starts at the file's first line; a further mail is
+recognised only where the one before it ends, its patch read to its end as git writes it (the
+diffstat, each `diff --git` section with its hunks counted by their headers, the signature). The
 address of a `Signed-off-by:` line standing in that message's closing trailer block is admitted
 on the same terms as in a commit record: the same spelling, one address, the last paragraph of
 the message, every line of it a trailer (the subject is in a header, so the message's paragraphs
@@ -87,30 +98,39 @@ diff, in a file of kernel/series/ that is no mail, or in a patch at any other pa
 FREEZE. The file tools/publish-freeze.txt, read from the tree of the revision checked (by the
 tree check and by --history alike), records one commit (`since <id>`), the pictures of that
 commit under tests/*/evidence/ that may stay (`picture <path> sha256:<digest of its content>`),
-and the pictures that came in after it through a reviewed line
-(`cleared <path> sha256:<digest> | <reason>`). The check then refuses, as a freeze finding that
-no entry allows:
+and the files that are not text and came in after it through a reviewed line
+(`cleared <path> sha256:<digest> | <reason>`). A file is text when it holds no NUL byte and is
+valid UTF-8, the tree's encoding; an empty file is text. The check then refuses, as a freeze
+finding that no entry allows:
   - in the commit record of every commit after the recorded one (since..REV): a run-name shape
     (the shapes of tools/sanitize-export.py, less what the run-name-ok and run-shape-ok rules of
     scope all or messages in the tree's tools/sanitize-rules.txt explain; such a rule there that
     tools/sanitize-export.py would refuse is a finding itself), and any finding of the classes
     above (the sign-off address of the closing trailer block admitted as before);
-  - under tests/*/evidence/, in the tree of REV and in what any commit after the recorded one
-    wrote there: a picture (a name ending in a picture extension, or PNG, JPEG, GIF, WebP or
-    TIFF bytes) that no picture or cleared line names with its path and digest; an object
-    there the check cannot read whole (above the scan limit, or missing); a link to another
-    repository;
+  - anywhere in the tree, in a file a commit after the recorded one wrote (its version at that
+    path in the recorded commit excepted): content that is not text, unless a cleared line
+    names it with its path and digest; an object the check cannot read whole (above the scan
+    limit, or missing: it cannot tell whether it is text, so it fails closed, and only a larger
+    --scan-limit lets such a file be judged and cleared); a link to another repository;
+  - the recorded pictures, followed by their object: in the tree of REV, or written after the
+    recorded commit, at any path, one of them is refused unless it is at a recorded path that
+    held it, with that path's picture line still in the list (moved, copied, its folder renamed,
+    its line removed: all refused);
   - a picture line that names no picture of the recorded commit's tree; a cleared line whose
     digest is that of a picture anywhere in the recorded commit's tree, whose path held a
-    picture under tests/*/evidence/ there (a new picture takes a new path), or that names no
-    picture of REV's tree or of a commit after the recorded one (none booked ahead, none left
-    behind); a cleared line without a reason of four words or more;
+    picture under tests/*/evidence/ there (a new file takes a new path), or that names no file
+    that is not text of a commit after the recorded one (none booked ahead, none left behind);
+    a cleared line without a reason of four words or more;
   - in every commit after the recorded one, against each of its parents that holds the file:
     a version without the file, another recorded commit, or a picture line the parent's
     version does not hold (the picture lines may only shrink, through merges too);
   - a recorded commit that is not an ancestor of REV, a shallow repository (its history may
     end before what it must judge), a line of the file it cannot read, and a tree that holds
     tools/publish-check.py but not the file.
+A limit no digest can pass: a picture saved again in another encoding has other bytes and
+another digest, so no rule here can tell that it shows the same thing as one of the recorded
+pictures. A cleared line is therefore accepted only after a reviewer has LOOKED AT the file it
+names; its reason says what the file is and where it comes from.
 A repository whose tree holds neither (a test's own) has no freeze.
 
 The allow-list (default tools/publish-allow.txt) has one entry per line:
@@ -125,8 +145,9 @@ allow-list itself is covered when an entry there names exactly its text.
 default tools/publish-allow-history.txt) for findings that exist only in past versions:
   <class> | <path> | sha256:<digest of the finding> | blob:<id>[,<id>...] | <reason>
   <class> | commit | sha256:<digest of the finding> | commit:<id>[,<id>...] | <reason>
-An entry there allows its finding only in the blobs it names (at its path), or only in the
-messages of the commits it names: the versions it was reviewed for, never a later one, never a
+Each id is written whole (40 hexadecimal digits) and compared whole. An entry there allows its
+finding only in the blobs it names (at its path), or only in the messages of the commits it
+names: the versions it was reviewed for, never a later one, never a
 blob in the tree of the revision checked (a file put back to an allowed old version) and never
 that revision's own message. It holds digests and ids only, no finding text, and no check of a
 tree reads it. Tag and note records are never covered by it.
@@ -445,8 +466,41 @@ class Machine:
             self.patterns.append(("home-path", re.compile(r"/(?:home|Users)/" + re.escape(user) + r"\b")))
 
 
+class Found(str):
+    """The full text of a finding (what allow entries and digests are compared with), carrying
+    `display`: the same text with every character that lies inside a credential-shaped span of
+    the text it was found in written as `*`. Only `display` is ever printed (shown())."""
+
+    def __new__(cls, text, display):
+        self = super().__new__(cls, text)
+        self.display = display
+        return self
+
+
+def masked(text, start, secrets):
+    """text, found at offset start of a larger text, with the characters inside any of the
+    (start, end) spans in secrets written as `*`."""
+    chars = list(text)
+    for a, b in secrets:
+        for i in range(max(a, start), min(b, start + len(text))):
+            chars[i - start] = "*"
+    return "".join(chars)
+
+
 def text_findings(text, machine):
-    """(class, offset, full matched text) in one text."""
+    """(class, offset, full matched text) in one text; each text a Found whose display masks the
+    credential-shaped spans of `text` (REDACTION in the module text)."""
+    secrets = [(m.start(), m.end()) for m in CREDENTIAL.finditer(text)]
+    for found in _text_findings(text, machine):
+        cls, offset, match = found
+        if cls == "credential":
+            display = match[:6] + "..." if len(match) > 6 else "..."
+        else:
+            display = masked(match, offset, secrets)
+        yield cls, offset, Found(match, display)
+
+
+def _text_findings(text, machine):
     for cls, pattern in (("machine-path", MACHINE), ("home-path", HOME), ("session", SESSION),
                          ("private-key", KEY_MARKER), ("credential", CREDENTIAL)):
         for m in pattern.finditer(text):
@@ -500,9 +554,57 @@ SERIES = "kernel/series/"
 MAIL_START = re.compile(rb"From [0-9a-f]{40} ")
 
 
+HUNK = re.compile(rb"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+
+
+def mail_end(lines, k):
+    """The index of the line after the patch of a mail whose `---` line is lines[k], read as
+    git format-patch writes it: the diffstat, then each `diff --git` section with its hunks
+    counted by their headers, then the signature (`-- `, a version line, an empty line). None
+    when the patch is not read to that end: then no further mail of the file is recognised."""
+    i = k + 1
+    while i < len(lines) and not lines[i].startswith(b"diff --git "):
+        if lines[i] == b"-- ":
+            break  # a mail without a diff (git format-patch of an empty commit)
+        i += 1
+    while i < len(lines) and lines[i].startswith(b"diff --git "):
+        i += 1
+        while i < len(lines) and not lines[i].startswith((b"@@ ", b"diff --git ")) and lines[i] != b"-- ":
+            i += 1  # the section's header lines (index, mode, ---, +++, binary)
+        while i < len(lines) and lines[i].startswith(b"@@ "):
+            m = HUNK.match(lines[i])
+            if not m:
+                return None
+            old = int(m.group(1)) if m.group(1) is not None else 1
+            new = int(m.group(2)) if m.group(2) is not None else 1
+            i += 1
+            while old > 0 or new > 0:
+                if i >= len(lines):
+                    return None
+                line = lines[i]
+                if line.startswith(b" ") or line == b"":
+                    old, new = old - 1, new - 1
+                elif line.startswith(b"-"):
+                    old -= 1
+                elif line.startswith(b"+"):
+                    new -= 1
+                elif not line.startswith(b"\\"):
+                    return None
+                i += 1
+                if old < 0 or new < 0:
+                    return None
+            while i < len(lines) and lines[i].startswith(b"\\"):
+                i += 1  # "\ No newline at end of file"
+    if i + 2 < len(lines) and lines[i] == b"-- " and lines[i + 1] and lines[i + 2] == b"":
+        return i + 3
+    return None
+
+
 def series_signoff_addresses(data):
     """{(start, end)} of the address on each sign-off line of the closing trailer block of each
-    mail of a format-patch file (SIGN-OFF in the kernel patch series), as offsets into it."""
+    mail of a format-patch file (SIGN-OFF in the kernel patch series), as offsets into it. The
+    first mail starts at the file's first line; each further one only where the one before it
+    ended, read to its end (mail_end)."""
     spans = set()
     lines = data.split(b"\n")
     offsets, at = [], 0
@@ -510,22 +612,17 @@ def series_signoff_addresses(data):
         offsets.append(at)
         at += len(line) + 1
     i = 0
-    while i < len(lines):
-        if not MAIL_START.match(lines[i]) or (i and lines[i - 1] not in (b"", b"\r")):
-            i += 1
-            continue  # a mail starts at the start of the file or after an empty line
+    while i is not None and i < len(lines) and MAIL_START.match(lines[i]):
         j = i + 1
         while j < len(lines) and lines[j] not in (b"", b"\r"):
             j += 1  # the mail's headers
         if not any(line.startswith(b"Subject: ") for line in lines[i + 1:j]):
-            i = j
-            continue  # no Subject: header: no patch mail
+            break  # no Subject: header: no patch mail
         k = j + 1
-        while k < len(lines) and lines[k] != b"---" and not MAIL_START.match(lines[k]):
+        while k < len(lines) and lines[k] != b"---":
             k += 1  # the message
-        if k >= len(lines) or lines[k] != b"---":
-            i = k
-            continue  # no message separator: no patch mail, no admitted line
+        if k >= len(lines):
+            break  # no message separator: no patch mail, no admitted line
         message = lines[j + 1:k]
         while message and message[-1] == b"":
             message.pop()
@@ -537,13 +634,18 @@ def series_signoff_addresses(data):
                 if m and EMAIL.fullmatch(m.group(1).decode("latin-1")):
                     start = offsets[j + 1 + cut + 1 + n]
                     spans.add((start + m.start(1), start + m.end(1)))
-        i = k
+        i = mail_end(lines, k)
     return spans
 
 
 FREEZE_FILE = "tools/publish-freeze.txt"
 PICTURE_NAME = re.compile(r"\.(?:png|jpe?g|gif|webp|bmp|tiff?|ico|svg|avif|heic)$", re.I)
 PICTURE_MAGIC = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a", b"II*\0", b"MM\0*")
+
+
+def plain_path(path):
+    """A path of the tree as git writes it: relative, no empty, `.` or `..` part."""
+    return not path.startswith("/") and all(part not in ("", ".", "..") for part in path.split("/"))
 
 
 def evidence_path(path):
@@ -554,6 +656,18 @@ def evidence_path(path):
 def picture(path, data):
     return bool(PICTURE_NAME.search(path)) or data.startswith(PICTURE_MAGIC) \
         or (data[:4] == b"RIFF" and data[8:12] == b"WEBP")
+
+
+def text_file(data):
+    """Text, for the freeze: no NUL byte and valid UTF-8 (the tree's encoding). An empty file is
+    text."""
+    if b"\0" in data:
+        return False
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
 
 
 def shown_at(repo, rev, path):
@@ -577,14 +691,14 @@ def freeze_list(text):
         elif not bar and len(fields) == 3 and fields[0] == "picture" and evidence_path(fields[1]) \
                 and re.fullmatch(r"sha256:[0-9a-f]{64}", fields[2]) and fields[1] not in pictures:
             pictures[fields[1]] = fields[2]
-        elif bar and len(fields) == 3 and fields[0] == "cleared" and evidence_path(fields[1]) \
+        elif bar and len(fields) == 3 and fields[0] == "cleared" and plain_path(fields[1]) \
                 and re.fullmatch(r"sha256:[0-9a-f]{64}", fields[2]) and fields[1] not in cleared \
                 and len(reason.split()) >= 4:
             cleared[fields[1]] = fields[2]
         else:
             errors.append(f"line {number} is not `since <40-digit id>` (once), `picture <path under "
-                          "tests/*/evidence/> sha256:<digest>` or `cleared <path under tests/*/evidence/> "
-                          "sha256:<digest> | <reason of four words or more>` (once per path and kind)")
+                          "tests/*/evidence/> sha256:<digest>` or `cleared <path> sha256:<digest> | <reason of "
+                          "four words or more>` (once per path and kind)")
     if not since and not errors:
         errors.append("no `since <40-digit id>` line")
     for path in sorted(set(pictures) & set(cleared)):
@@ -679,19 +793,23 @@ def freeze_findings(repo, rev, machine, limit, signed):
             yield where, 0, "a commit record the check could not read whole"
             continue
         head = data.find(b"\n\n")
+        secrets = [m.group() for m in CREDENTIAL.finditer(data.decode("latin-1"))]
         for shape, line, word in SX.run_names(data[head + 2:] if head >= 0 else b"", ok, None):
+            if any(word in secret for secret in secrets):
+                word = "*" * len(word)  # a run name inside a credential-shaped span is not shown
             # message line 1 is the record's line after its headers and the empty line
             yield where, line + (data.count(b"\n", 0, head) + 2 if head >= 0 else 0), f"a {shape} run name: {word}"
         for cls, line, found in blob_findings(data, machine, signoff_addresses(data), signed):
             yield where, line, f"{cls}: {shown(cls, found)}"
     # The recorded commit's pictures: anywhere in its tree, and under tests/*/evidence/.
     since_tree = list(pairs_of_tree(repo, since))
-    since_pictures, base = set(), {}
+    since_pictures, base, base_oids = set(), {}, {}
     for (path, oid, _), (_, _, _, data) in zip(since_tree, objects(repo, [o for _, o, _ in since_tree], limit)):
         if data is not None and picture(path, data):
             since_pictures.add(sha(data.decode("latin-1")))
             if evidence_path(path):
                 base[path] = sha(data.decode("latin-1"))
+                base_oids[path] = oid
     for path, digest in sorted(listed.items()):
         if base.get(path) != digest:
             yield FREEZE_FILE, 0, f"the picture line for {path} names no picture of the recorded commit {since[:12]}"
@@ -700,7 +818,7 @@ def freeze_findings(repo, rev, machine, limit, signed):
             yield FREEZE_FILE, 0, f"the cleared line for {path} names the content of a picture of the recorded commit"
         if path in base:
             yield FREEZE_FILE, 0, f"the cleared line for {path} names a path that held a picture of the recorded commit"
-    # What is under tests/*/evidence/: in the tree of REV, and what a commit after the recorded one wrote.
+    # The tree of REV and what every commit after the recorded one wrote, at any path.
     present = []
     for record in git(repo, "ls-tree", "-r", "-z", "--full-tree", tip).split(b"\0"):
         if record:
@@ -708,7 +826,7 @@ def freeze_findings(repo, rev, machine, limit, signed):
             mode, kind, oid = meta.split()
             present.append((path.decode("utf-8", "replace"), mode, oid.decode(), None))
     raw = git(repo, "log", "--raw", "--no-renames", "--no-abbrev", "-m", "--format=commit %H", "-z",
-              f"{since}..{tip}", "--", "tests").split(b"\0")
+              f"{since}..{tip}").split(b"\0")
     written, commit = [], None
     i = 0
     while i < len(raw):
@@ -724,29 +842,39 @@ def freeze_findings(repo, rev, machine, limit, signed):
             if parts[3].strip(b"0"):
                 written.append((path, parts[1], parts[3].decode(), commit))
         i += 1
-    seen, booked = set(), set()
+    # The recorded pictures, followed by their object wherever they are: in the tree of REV or
+    # written after the recorded commit, one of them is allowed only at a recorded path that
+    # held it, with that path's picture line still in the list.
+    recorded = {oid for oid in base_oids.values()}
     for path, mode, oid, commit in present + written:
-        if not evidence_path(path) or (path, oid) in seen:
-            continue
+        if oid in recorded and not (base_oids.get(path) == oid and listed.get(path) == base.get(path)):
+            yield (path if commit is None else f"{commit[:12]}:{path}"), 0, (
+                "one of the recorded pictures, at a path that did not hold it or without its picture line")
+    # Default deny: a file a commit after the recorded one wrote, anywhere, that is not text.
+    seen, booked, todo = {(path, oid) for path, oid, _ in since_tree}, set(), []
+    for path, mode, oid, commit in written:
+        if (path, oid) in seen:
+            continue  # once each, and not what the recorded commit held at that path (a merge's diff)
         seen.add((path, oid))
-        where = path if commit is None else f"{commit[:12]}:{path}"
+        where = f"{commit[:12]}:{path}"
         if mode == b"160000":
-            yield where, 0, "a link to another repository under tests/*/evidence/: what it holds is not judged"
+            yield where, 0, "a link to another repository: what it holds is not judged"
             continue
-        data = next(d for _, _, _, d in objects(repo, [oid], limit))
+        todo.append((path, oid, where))
+    for (path, oid, where), (_, kind, size, data) in zip(todo, objects(repo, [o for _, o, _ in todo], limit)):
         if data is None:
-            yield where, 0, ("an object under tests/*/evidence/ the check cannot read whole (above the scan "
-                             "limit, or missing): it cannot tell whether it is a picture")
+            yield where, 0, ("a file the check cannot read whole (above the scan limit, or missing): it cannot "
+                             "tell whether it is text")
             continue
-        if not picture(path, data):
+        if text_file(data):
             continue
         digest = sha(data.decode("latin-1"))
         booked.add((path, digest))
-        if listed.get(path) != digest and cleared.get(path) != digest:
-            yield where, 0, f"a picture under tests/*/evidence/ that {FREEZE_FILE} does not list with this content"
+        if cleared.get(path) != digest:
+            yield where, 0, f"a file that is not text, and no cleared line of {FREEZE_FILE} names it with this content"
     for path, digest in sorted(cleared.items()):
         if (path, digest) not in booked:
-            yield FREEZE_FILE, 0, (f"the cleared line for {path} names no picture of {rev} or of a commit after "
+            yield FREEZE_FILE, 0, (f"the cleared line for {path} names no file that is not text in a commit after "
                                    "the recorded one")
     # Against every parent: the file stays, the recorded commit stays, the picture lines only shrink.
     blobs = dict(zip(list(parents) + [p for ps in parents.values() for p in ps],
@@ -785,13 +913,27 @@ def mask_emails(text):
     return EMAIL.sub(lambda m: "***@" + m.group(2), text)
 
 
+def redact(text):
+    """A line as it may leave the program: every credential-shaped span abbreviated to its first
+    six characters and every e-mail address with its local part masked."""
+    text = CREDENTIAL.sub(lambda m: m.group()[:6] + "...", text)
+    return mask_emails(text)
+
+
 def shown(cls, text):
-    """What a finding prints: never a whole secret or address, never more than one short line."""
+    """What a finding prints: never a whole secret or address, never more than one short line.
+    A Found prints its display (its credential-shaped spans masked where it was found)."""
+    text = getattr(text, "display", text)
     text = text.replace("\n", " ").replace("\r", " ")
-    if cls == "credential":
-        return text[:6] + "..." if len(text) > 6 else text
-    text = mask_emails(text)
+    if cls == "credential" and not isinstance(text, Found):
+        text = text[:6] + "..." if len(text) > 6 else text
+    text = redact(text)
     return text if len(text) <= 120 else text[:117] + "..."
+
+
+def emit(text, stream=None):
+    """The one place a line leaves the program (REDACTION), on either stream."""
+    print(redact(text), file=stream or sys.stdout)
 
 
 def blob_findings(data, machine, admitted=None, counted=None):
@@ -892,8 +1034,9 @@ class PastAllow:
             elif fields[0] not in CLASSES or not re.fullmatch(r"sha256:[0-9a-f]{64}", fields[2]):
                 self.errors.append(f"line {number}: a known class and the finding's sha256: digest")
             elif kind not in ("blob", "commit") or (kind == "commit") != (fields[1] == "commit") or not ids \
-                    or not all(re.fullmatch(r"[0-9a-f]{7,40}", i) for i in ids):
-                self.errors.append(f"line {number}: blob:<ids> for a path, commit:<ids> for path commit")
+                    or not all(re.fullmatch(r"[0-9a-f]{40}", i) for i in ids):
+                self.errors.append(f"line {number}: blob:<ids> for a path, commit:<ids> for path commit, "
+                                   "each id written whole (40 hexadecimal digits)")
             elif len(fields[4].split()) < 4:
                 self.errors.append(f"line {number}: an entry needs a written reason (four words or more)")
             else:
@@ -906,7 +1049,7 @@ class PastAllow:
             return False
         for entry in self.entries:
             if entry["cls"] == cls and entry["path"] == path and entry["digest"] == sha(text) \
-                    and any(oid.startswith(i) for i in entry["ids"]):
+                    and oid in entry["ids"]:
                 entry["used"] += 1
                 return True
         return False
@@ -1121,14 +1264,14 @@ def main(argv=None):
     history_path = allow_path.with_name(allow_path.stem + "-history" + allow_path.suffix)
     past = PastAllow(history_path) if args.history and history_path.exists() else None
     for error in allow.errors + (past.errors if past else []):
-        print(f"publish-check: allow-list {error}", file=sys.stderr)
+        emit(f"publish-check: allow-list {error}", sys.stderr)
     if allow.errors or (past and past.errors):
         return 2
     rev = args.history or args.rev
     try:
         git(repo, "rev-parse", "--verify", "--quiet", rev + "^{commit}")
     except subprocess.CalledProcessError:
-        print(f"publish-check: no commit {rev} in {repo}", file=sys.stderr)
+        emit(f"publish-check: no commit {rev} in {repo}", sys.stderr)
         return 2
     machine = Machine(repo, args.mailbox_domain)
     report = Report(allow, past, args.total_findings, args.digests)
@@ -1191,19 +1334,19 @@ def main(argv=None):
         report.add("freeze", where.split(":", 1)[0], where, line, text)
     stale = [e for e in allow.entries if not e["used"]]
     for finding in sorted(report.kept):
-        print(finding)
+        emit(finding)
     for entry in (past.entries if past else []):
         if not entry["used"]:
-            print(f"publish-check: note: history allow-list line {entry['line']} allows nothing in this history",
-                  file=sys.stderr)
+            emit(f"publish-check: note: history allow-list line {entry['line']} allows nothing in this history",
+                  sys.stderr)
     if report.dropped:
-        print(f"finding-cap total: {report.dropped} more findings beyond the cap of {args.total_findings} are not listed")
+        emit(f"finding-cap total: {report.dropped} more findings beyond the cap of {args.total_findings} are not listed")
     for entry in stale:
         message = f"allow-list line {entry['line']} ({entry['cls']} {entry['path']}) allows nothing"
         if args.history:
-            print(f"publish-check: note: {message} in this history", file=sys.stderr)
+            emit(f"publish-check: note: {message} in this history", sys.stderr)
         else:
-            print(f"stale-allow {own or allow_path.name}:{entry['line']}: {message}")
+            emit(f"stale-allow {own or allow_path.name}:{entry['line']}: {message}")
     what = (f"history of {rev}: {pairs} path and blob pairs, {blobs} blobs, {commits} commits"
             if args.history else f"tree of {rev}: {pairs} files")
     what += f", {len(extra)} tag and note records, {signed[0]} sign-off addresses admitted"
@@ -1212,10 +1355,10 @@ def main(argv=None):
         what += f"; {skipped} blobs above the scan limit not scanned"
     stale_failing = 0 if args.history else len(stale)
     if report.kept or report.dropped or stale_failing:
-        print(f"publish-check: FAIL ({len(report.kept) + report.dropped} findings, {stale_failing} stale allow "
-              f"entries, {report.allowed} allowed; {what})", file=sys.stderr)
+        emit(f"publish-check: FAIL ({len(report.kept) + report.dropped} findings, {stale_failing} stale allow "
+              f"entries, {report.allowed} allowed; {what})", sys.stderr)
         return 1
-    print(f"publish-check: PASS ({report.allowed} allowed; {what})")
+    emit(f"publish-check: PASS ({report.allowed} allowed; {what})")
     return 0
 
 

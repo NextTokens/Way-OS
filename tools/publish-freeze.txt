@@ -8,12 +8,16 @@
 #                                   leave the tree by decision 14 (docs/DECISIONS.md), and each
 #                                   one's line goes with it.
 #   cleared <path> sha256:<digest> | <reason>
-#                                   a NEW picture under tests/*/evidence/, let in by this reviewed
-#                                   line: at a path that held none of that commit's pictures, with
-#                                   content that is none of them, and only while the picture is in
-#                                   the tree or in a commit after that commit (never booked ahead).
-#                                   Its line stays when the picture leaves the tree again, because
-#                                   the history still holds it.
+#                                   a file that is NOT TEXT (a NUL byte, or not valid UTF-8), new
+#                                   or changed anywhere in the tree after that commit, let in by
+#                                   this reviewed line: at a path that held none of that commit's
+#                                   pictures, with content that is none of them, and only while a
+#                                   commit after that commit holds it (never booked ahead). Its
+#                                   line stays when the file leaves the tree again, because the
+#                                   history still holds it. A reviewer LOOKS AT the file before
+#                                   the line is accepted: a picture saved again in another
+#                                   encoding has another digest, and no digest shows that it is
+#                                   one of the recorded pictures.
 since a6916e112d2bcfab20d32cb78a65206b8d848ba6
 picture tests/way-agentic/evidence/consent.png sha256:ccf57f3c0067fec6b456cd465ac95e30db7155b0fcf74525f42f75b05f1b4e9b
 picture tests/way-desktop/evidence/01-desktop.png sha256:b9772cdb83fde3e8940024d9c73fd3b59e25875f73f279604ca4f9eff91404d6

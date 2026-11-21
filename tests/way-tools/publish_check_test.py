@@ -59,6 +59,16 @@ rule of the tree that the export would refuse is a finding, not a pass or a cras
 clone fails closed; a run name and a path on one message line show one line number; a series
 mail starts at the file's start or after an empty line and has a Subject: header, a sign-off after
 its --- line is found, and one blob at a series path and another path is judged at each.
+Round 3, each case failing on the code before its fix: a credential inside a path found in a
+message, a secret around a home path in a file, a run name inside a credential and a credential
+in an argument echoed on the error stream are in neither output stream; a recorded picture moved
+with its folder renamed, copied outside the evidence folders, kept without its line, or moved to
+another evidence folder is refused; a valid BMP with an odd suffix (inside or outside an evidence
+folder), text that is not UTF-8 and a text file above the scan limit are refused after the
+recorded commit, an empty file and UTF-8 text pass, a file that is not text passes anywhere with
+its cleared line, and a merge whose diff lists the recorded commit's own files again passes; a
+mail-shaped block inside a series mail's patch area admits nothing; a history entry with an id
+cut short is refused.
 
 Every planted string is put together at run time, so this file itself holds none of them.
 No network. Scratch: $WL_TOOLS_TEST_SCRATCH/publish (default local/tmp/way-tools-test).
@@ -647,7 +657,6 @@ def freeze_cases():
 
     for change, what in ((new_picture, "a new picture under tests/*/evidence/"),
                          (by_bytes, "a picture known by its bytes alone"),
-                         (by_name, "a file named as a picture in a deeper folder"),
                          (changed, "a listed picture whose content changed"),
                          (entry, "an entry for a picture the recorded commit does not have"),
                          (grows, "a list that grows back"),
@@ -655,6 +664,10 @@ def freeze_cases():
                          (stranger, "a recorded commit that is no ancestor"),
                          (unreadable, "a freeze line it cannot read")):
         picture_case(change.__name__, change, what)
+    repo, base = frozen_repo("text-named-picture")
+    by_name(repo, base)
+    status, out, err = check(repo)
+    expect(f"a text file named as a picture is judged as text: it passes (exit {status}: {out}{err})", status == 0)
     picture_case("passing", passing, "a picture written and removed after the recorded commit")
     picture_case("passing-history", passing, "under --history, a picture written and removed after the recorded commit",
                  "--history", "main")
@@ -812,7 +825,8 @@ def round2_cases():
         (repo / "brand/logo.png").write_bytes(PICTURE + b"logo")
         commit(repo, "A logo")
         (repo / (ev + "logo.png")).write_bytes(PICTURE + b"logo")
-        write_freeze(repo, base, {ev + "a.png": PICTURE}, cleared={ev + "logo.png": PICTURE + b"logo"})
+        write_freeze(repo, base, {ev + "a.png": PICTURE},
+                     cleared={ev + "logo.png": PICTURE + b"logo", "brand/logo.png": PICTURE + b"logo"})
         commit(repo, "The logo as evidence")
     status, out, err = cleared_case("cleared-after-since", elsewhere)
     expect(f"a cleared picture whose content entered after the recorded commit passes (exit {status}: {out}{err})",
@@ -844,7 +858,7 @@ def round2_cases():
         write_freeze(repo, base, {ev + "a.png": PICTURE}, cleared={ev + "later.png": PICTURE + b"later"})
         commit(repo, "A line booked ahead")
     status, out, err = cleared_case("cleared-ahead", ahead)
-    fails("a cleared line that names no picture", status, out, err, "names no picture of")
+    fails("a cleared line that names no file", status, out, err, "names no file that is not text")
 
     def passing(repo, base):
         (repo / (ev + "brief.png")).write_bytes(PICTURE + b"brief")
@@ -929,6 +943,160 @@ def round2_cases():
     fails("one blob at a series path and at another path: found at the other path only", status, out, err,
           "email docs/0001-a.patch:")
     expect("and admitted at the series path", f"email {patch}:" not in out and "1 sign-off addresses admitted" in err)
+
+
+def bmp():
+    """A valid picture of one pixel in the BMP format: no suffix or short magic list names it."""
+    pixels = b"\x00\x00\xff\x00"
+    info = (40).to_bytes(4, "little") + (1).to_bytes(4, "little") + (1).to_bytes(4, "little") \
+        + (1).to_bytes(2, "little") + (24).to_bytes(2, "little") + bytes(4) + len(pixels).to_bytes(4, "little") \
+        + bytes(16)
+    head = b"BM" + (14 + len(info) + len(pixels)).to_bytes(4, "little") + bytes(4) + (14 + len(info)).to_bytes(4, "little")
+    return head + info + pixels
+
+
+def round3_cases():
+    """The second review's findings, each a case that fails on the code before its fix."""
+    ev = "tests/way-x/evidence/"
+
+    def fails(label, status, out, err, *needles):
+        expect(f"{label} (exit {status}: {out[-400:]}{err[-300:]})",
+               status == 1 and "Traceback" not in err and all(n in out for n in needles))
+
+    # 1. Redaction by content: whatever the class, on both streams.
+    repo, base = frozen_repo("r3-overlap")
+    (repo / "b.txt").write_text("b\n")
+    commit(repo, "Copied to " + SLASH + "mn" + "t" + SLASH + KEY_ID + SLASH + "x")
+    status, out, err = check(repo)
+    fails("a credential inside a path in a message after the recorded commit is a finding", status, out, err, "freeze commit:")
+    expect(f"and it is in neither output stream ({out}{err})", KEY_ID[6:] not in out + err)
+    secret = "s3cr3t" + "VALUEx9"
+    repo = new_repo("r3-file-overlap")
+    (repo / "f.cfg").write_text("token='" + SLASH + "ho" + "me" + SLASH + secret + "'\n")
+    commit(repo)
+    status, out, err = check(repo)
+    expect(f"a home path that lies inside a credential is a finding (exit {status})", status == 1 and "home-path f.cfg:1:" in out)
+    expect(f"and the secret is in neither output stream ({out}{err})", secret[3:] not in out + err)
+    repo, base = frozen_repo("r3-runname-secret")
+    (repo / "b.txt").write_text("b\n")
+    commit(repo, "Set token='run-" + "2026" + "0102-030405'")
+    status, out, err = check(repo)
+    fails("a run name inside a credential in a message is a finding", status, out, err, "a date-time run name")
+    expect(f"and is printed masked ({out})", "0102-030405" not in out + err)
+    repo = new_repo("r3-stream")
+    (repo / "a.txt").write_text("a\n")
+    commit(repo)
+    status, out, err = check(repo, "--rev", "token='" + secret + "'")
+    expect(f"a credential in a line written to the error stream is abbreviated (exit {status}: {err})",
+           status == 2 and secret[3:] not in out + err)
+
+    # 2. The recorded pictures are followed by their object, at any path.
+    def moved_folder(repo, base):
+        (repo / "tests/way-x/evidence").rename(repo / "tests/way-x/old-shots")
+        write_freeze(repo, base, {})
+        commit(repo, "The evidence folder renamed, its lines removed")
+
+    def copied(repo, base):
+        (repo / "docs").mkdir()
+        (repo / "docs/a.png").write_bytes(PICTURE)
+        commit(repo, "A copy of a recorded picture")
+
+    def line_gone(repo, base):
+        write_freeze(repo, base, {})
+        commit(repo, "The line removed, the picture kept")
+
+    def other_folder(repo, base):
+        (repo / "tests/way-y/evidence").mkdir(parents=True)
+        (repo / (ev + "a.png")).rename(repo / "tests/way-y/evidence/a.png")
+        commit(repo, "A recorded picture moved to another evidence folder, its line kept")
+    for change, what in ((moved_folder, "a recorded picture whose folder was renamed and its line removed"),
+                         (copied, "a copy of a recorded picture outside the evidence folders"),
+                         (line_gone, "a recorded picture kept at its path without its line"),
+                         (other_folder, "a recorded picture moved to another evidence folder")):
+        repo, base = frozen_repo("r3-" + change.__name__)
+        change(repo, base)
+        status, out, err = check(repo)
+        fails(what, status, out, err, "one of the recorded pictures")
+
+    # 3. Default deny for what is not text, anywhere, decided by content.
+    def deny(label, files, what, *mode, cleared=None, ok=False):
+        repo, base = frozen_repo("r3-" + label)
+        for path, data in files.items():
+            (repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (repo / path).write_bytes(data)
+        if cleared:
+            write_freeze(repo, base, {ev + "a.png": PICTURE}, cleared=cleared)
+        commit(repo, "Files after the recorded commit")
+        status, out, err = check(repo, *mode)
+        if ok:
+            expect(f"{what} passes (exit {status}: {out}{err})", status == 0)
+        else:
+            fails(what, status, out, err, "freeze ")
+    deny("bmp-evidence", {ev + "pixel.dat": bmp()}, "a valid BMP with an odd suffix under an evidence folder")
+    deny("bmp-docs", {"docs/pixel.dat": bmp()}, "a valid BMP with an odd suffix outside the evidence folders")
+    deny("latin1", {"docs/notes.txt": b"caf\xe9\n"}, "text that is not valid UTF-8 (no NUL byte)")
+    deny("large-text", {"docs/big.txt": b"x" * 5000 + b"\n"}, "a text file above the scan limit (fails closed)",
+         "--scan-limit", "4000")
+    deny("empty", {"docs/empty": b""}, "an empty file (text)", ok=True)
+    deny("utf8", {"docs/word.txt": "na\u00efve caf\u00e9\n".encode()}, "UTF-8 text with letters beyond ASCII", ok=True)
+    deny("cleared-font", {"fonts/x.bin": b"\0font\0"}, "a file that is not text, outside the evidence folders, with its cleared line",
+         cleared={"fonts/x.bin": b"\0font\0"}, ok=True)
+    # A merge of a branch that left before the recorded commit: its diff lists the recorded
+    # commit's own files again; they are not new.
+    repo = new_repo("freeze-r3-old-side")
+    (repo / "tools").mkdir()
+    (repo / "tools/publish-check.py").write_text("# a stand-in\n")
+    commit(repo, "Start")
+    git(repo, "branch", "side")
+    (repo / "data.bin").write_bytes(b"\0data\0")
+    commit(repo, "A file that is not text, before the recorded commit")
+    base = rev(repo, "HEAD")
+    write_freeze(repo, base, {})
+    commit(repo, "Freeze")
+    git(repo, "checkout", "-q", "side")
+    (repo / "side.txt").write_text("side\n")
+    commit(repo, "Side work")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--no-ff", "-m", "Merge side", "side")
+    status, out, err = check(repo)
+    expect(f"a merge whose diff lists a file of the recorded commit again passes (exit {status}: {out}{err})", status == 0)
+
+    # A finding's text is redacted before it is cut to its printed length: a credential that
+    # straddles the cut is not printed in part.
+    long_path = "docs/" + "d" * 78 + "/" + KEY_ID + ".bin"
+    repo, base = frozen_repo("r3-cut")
+    write_freeze(repo, base, {ev + "a.png": PICTURE}, cleared={long_path: b"\0x"})
+    commit(repo, "A cleared line booked ahead, at a long path")
+    status, out, err = check(repo)
+    fails("a cleared line booked ahead at a long path is a freeze finding", status, out, err,
+          "freeze tools/publish-freeze.txt:0: the cleared line for docs/")
+    expect(f"and the credential in its path is not printed in part ({out})", KEY_ID[6:12] not in out + err)
+
+    # Every line leaves through the one redaction, the notes on the error stream too.
+    repo = new_repo("r3-note")
+    (repo / "a.txt").write_text("a\n")
+    commit(repo)
+    (repo.parent / "r3-note-allow-history.txt").write_text(
+        f"home-path | a.txt | sha256:{'0' * 64} | blob:{'1' * 40} | an entry that allows nothing here\n")
+    status, out, err = check(repo, "--history", "main")
+    expect(f"an unused history entry is a note on the error stream (exit {status}: {err})",
+           status == 0 and "allows nothing in this history" in err and "Traceback" not in err)
+
+    # 4. A second mail of a series file only where the first one ended.
+    domain = "signoff" + ".test"
+    address = "ada.example" + AT + domain
+    line = f"Signed-off-by: Ada Example <{address}>"
+    start = "From " + "0123456789abcdef" * 2 + "01234567 Mon Sep 17 00:00:00 2001\n"
+    headers = "From: A Writer <noreply" + AT + "example.org>\nDate: Fri, 20 Nov 2026 15:10:58 +0000\n"
+    patch = "kernel/series/0001-a.patch"
+    nested = (start + headers + "Subject: [PATCH] a\n\nWhy.\n---\n a.c | 1 +\n\n"
+              + start + headers + "Subject: [PATCH] b\n\nWhy.\n\n" + line + "\n---\n")
+    repo = new_repo("r3-series-nested")
+    (repo / "kernel/series").mkdir(parents=True)
+    (repo / patch).write_text(nested)
+    commit(repo)
+    status, out, err = check(repo, "--mailbox-domain", domain)
+    fails("a mail-shaped block inside the first mail's patch area admits nothing", status, out, err, f"email {patch}:")
 
 
 def main():
@@ -1060,7 +1228,7 @@ def all_cases():
     commit(past)
     history_allow = past.parent / "past-allow-history.txt"
     bound = (f"home-path | probe.py | {digest(old_home)} | blob:{old_blob} | a guest fixture home in a past version\n"
-             f"home-path | commit | {digest(old_home)} | commit:{old_commit[:12]} | a guest fixture home in a past message\n")
+             f"home-path | commit | {digest(old_home)} | commit:{old_commit} | a guest fixture home in a past message\n")
     history_allow.write_text(bound)
     status, out, err = check(past, "--history", "main")
     expect(f"a bound history entry allows its blob and its commit message (exit {status}: {out}{err})", status == 0)
@@ -1094,7 +1262,8 @@ def all_cases():
     for broken in (f"home-path | probe.py | {old_home} | blob:{old_blob} | the text is not a digest here\n",
                    f"home-path | probe.py | {digest(old_home)} | a guest fixture home with no ids\n",
                    f"home-path | commit | {digest(old_home)} | blob:{old_blob} | a message bound to a blob\n",
-                   f"home-path | probe.py | {digest(old_home)} | blob:{old_blob} | short\n"):
+                   f"home-path | probe.py | {digest(old_home)} | blob:{old_blob} | short\n",
+                   f"home-path | commit | {digest(old_home)} | commit:{old_commit[:12]} | a guest fixture home, its id cut\n"):
         history_allow.write_text(broken)
         status, out, err = check(past, "--history", "main")
         expect(f"a malformed history entry is refused under --history ({broken[:40]}...; got {status})", status == 2)
@@ -1111,6 +1280,7 @@ def all_cases():
     series_signoff_cases()
     freeze_cases()
     round2_cases()
+    round3_cases()
     if wrong:
         print(f"publish-check-test: FAIL ({wrong} of {cases} cases)", file=sys.stderr)
         return 1

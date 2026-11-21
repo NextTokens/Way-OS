@@ -20,13 +20,13 @@ cargo_() { cargo "+$WL_RUST_TOOLCHAIN" "$@"; }
 what="${1:-all}"
 case "$what" in
 test|all)
-    cargo_ test --quiet
+    cargo_ test --offline --quiet
     ;;
 esac
 case "$what" in
 lint|all)
     # The logic files deny unchecked arithmetic and indexing under clippy.
-    cargo_ clippy --quiet --all-targets -- -D warnings
+    cargo_ clippy --offline --quiet --all-targets -- -D warnings
     ;;
 esac
 echo "way-consent hosttests: $what done"

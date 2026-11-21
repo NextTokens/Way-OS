@@ -22,19 +22,19 @@ what="${1:-all}"
 case "$what" in
 test|all)
     # The model files first: one test checks that the tracked ones are current.
-    cargo_ run --quiet --bin mkmodels -- "$WL/models/small" "$WL/local/build/way-engine/models"
-    cargo_ test --quiet
+    cargo_ run --offline --quiet --bin mkmodels -- "$WL/models/small" "$WL/local/build/way-engine/models"
+    cargo_ test --offline --quiet
     ;;
 esac
 case "$what" in
 models)
-    cargo_ run --quiet --bin mkmodels -- "$WL/models/small" "$WL/local/build/way-engine/models"
+    cargo_ run --offline --quiet --bin mkmodels -- "$WL/models/small" "$WL/local/build/way-engine/models"
     ;;
 esac
 case "$what" in
 lint|all)
     # The logic files deny unchecked arithmetic and indexing under clippy.
-    cargo_ clippy --quiet --all-targets -- -D warnings
+    cargo_ clippy --offline --quiet --all-targets -- -D warnings
     ;;
 esac
 echo "way-engine hosttests: $what done"

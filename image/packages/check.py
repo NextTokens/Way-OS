@@ -359,7 +359,7 @@ class Judge:
                 self.fail(f'the seal records the index {match[2]} twice')
             elif match:
                 sealed[match[2]] = match[1]
-            elif not re.fullmatch(r'[a-z_]+=\S*', line):
+            elif not re.fullmatch(r'[a-z_]+=\S+(?: \S+)*', line):
                 self.fail(f'the seal\'s record has a line of no known form: {line[:80]!r}')
         for name, (index, digest) in sorted(pins.items()):
             if name not in sealed:

@@ -256,7 +256,8 @@ def debian_tree():
     files['etc/way/image-manifest'] = (
         f'format=1\nkernel_release={RELEASE}\narchive_snapshot={values["WL_ARCHIVE_SNAPSHOT"]}\n').encode()
     files['etc/way/archive-snapshot'] = (
-        f'snapshot={values["WL_ARCHIVE_SNAPSHOT"]}\nurl={url}\nkind=standard\n'
+        f'snapshot={values["WL_ARCHIVE_SNAPSHOT"]}\nurl={url}\n'
+        f'suites={values["WL_ARCHIVE_SUITES"]}\ncomponents={values["WL_ARCHIVE_COMPONENTS"]}\nkind=standard\n'
         + ''.join(f'{digest}  {name}\n' for name, digest in sealed_pins(values))
         + f'security_url={values["WL_ARCHIVE_SECURITY_URL"]}/{values["WL_ARCHIVE_SNAPSHOT"]}/\n').encode()
     del files[image_check.SOURCES]

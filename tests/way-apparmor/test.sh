@@ -139,18 +139,27 @@ fi
 
 # The other tables of the loader whose size comes from the profile, each 30000 entries (240 KB
 # to 480 KB in the kernel, order 6 or 7 when contiguous), under the same injection. For each
-# write: it met the injection, and the kernel printed neither an allocation failure nor the
-# injection's stack (a contiguous request without a fallback prints both; the fallback's first,
-# contiguous try is quiet and its pages are of order 0, below the injected order).
+# write: it met the injection, and the kernel printed neither the injection's line and stack nor
+# an allocation failure (the injection prints for a request that may warn, as a contiguous one
+# without a fallback; the fallback's first, contiguous try may not warn and its pages are of
+# order 0, below the injected order).
 echo 100 > "$F/probability"
 TABLE=30000
+# Every write below leaves one audit record, and the kernel prints them through the rate limit
+# it shares with every caller of printk_ratelimit() (ten in five seconds): a second between
+# writes keeps them all, so none is missing from the log and no suppression line is printed.
+aa() {
+	sleep 1
+	/way/aa_perms "$@"
+}
+sleep 5
 memlines() { dmesg | grep -c -e 'page allocation failure' -e 'FAULT_INJECTION: forcing a failure'; }
 # One write of "aa_perms $*" under the injection, its output in $out; returns its status.
 inject_write() {
 	label=$1
 	shift
 	m0=$(memlines)
-	out=$(/way/aa_perms "$@" inject)
+	out=$(aa "$@" inject)
 	rc=$?
 	m1=$(memlines)
 	case "$out" in
@@ -175,13 +184,13 @@ answer() { records "$1" error= | tail -n 1 | grep -o 'info="[^"]*" error=-[0-9]*
 # are a load, a replacement and a removal with no error. With $3 = nocut there is no cut case.
 table_cases() {
 	t=$1 info=$2 p=way-aa$1
-	if out=$(/way/aa_perms with "$t" "$TABLE" "$p-control"); then
+	if out=$(aa with "$t" "$TABLE" "$p-control"); then
 		ok "${t}_control_loads_without_injection: $(echo $out)"
 	else
 		bad "${t}_control_loads_without_injection: $(echo $out)"
 	fi
 	listed "$p-control" && ok "${t}_control_is_listed" || bad "${t}_control_is_listed"
-	/way/aa_perms remove "$p-control" > /dev/null || bad "${t}_control_removed"
+	aa remove "$p-control" > /dev/null || bad "${t}_control_removed"
 	for step in load replace; do
 		n=$TABLE
 		[ "$step" = replace ] && n=$((TABLE + 1))
@@ -211,7 +220,7 @@ table_cases() {
 		fi
 		listed "$p-cut" && bad "${t}_cut_is_not_listed" || ok "${t}_cut_is_not_listed"
 	fi
-	if out=$(/way/aa_perms remove "$p"); then
+	if out=$(aa remove "$p"); then
 		ok "${t}_removed: $out"
 	else
 		bad "${t}_removed: $out"
@@ -263,7 +272,7 @@ table_cases secmark "failed to unpack profile secmark rules"
 # tag set. Under the injection the kernel must give the answer it gives without it (the control),
 # whatever that is; a profile cut in the middle of the header table is refused as broken, the
 # header table freed on its error path and the string table with the tags.
-if out=$(/way/aa_perms with tags "$TABLE" way-aatags-control); then
+if out=$(aa with tags "$TABLE" way-aatags-control); then
 	ctl=accepted
 else
 	ctl="$(echo "$out" | grep -o 'errno=[0-9]*') $(answer way-aatags-control)"
@@ -277,7 +286,7 @@ fi
 [ "$got" = "$ctl" ] && ok "tags_load_answers_as_without_injection: $got" ||
 	bad "tags_load_answers_as_without_injection: $got (control: $ctl)"
 for p in way-aatags-control way-aatags; do
-	listed "$p" && { /way/aa_perms remove "$p" > /dev/null || bad "tags_removed: $p"; }
+	listed "$p" && { aa remove "$p" > /dev/null || bad "tags_removed: $p"; }
 done
 if inject_write tags_cut cut tags "$TABLE" way-aatags-cut; then
 	bad "tags_cut_is_refused: accepted: $(echo $out)"

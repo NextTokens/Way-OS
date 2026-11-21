@@ -51,7 +51,7 @@ once the owner has configured a provider (until then the system says AI is not c
 no real provider is contacted in the tests. Do not install it on a machine you rely on. `docs/ROADMAP.md` lists what
 stands between today and a first release. The security model (who acts, which boundaries the
 kernel and the services enforce, what each one does not promise, and what the preview must not
-be relied on for) is `docs/SECURITY-MODEL.md`. What the system does not protect is stated plainly
+be relied on for) is the [security model](docs/SECURITY-MODEL.md). What the system does not protect is stated plainly
 in `docs/LIMITATIONS.md`; the security review records are indexed in `docs/review/README.md`;
 and security reports go through the private channel in `SECURITY.md`.
 

@@ -106,6 +106,6 @@ report thread instead of going quiet; a complex report, or one that needs a gues
 may take longer, and the assessment will say so.
 
 The security model, with each boundary, where it is enforced, what it promises and what it does
-not, is `docs/SECURITY-MODEL.md`; a report that the system enforces less than it states there is
+not, is the [security model](docs/SECURITY-MODEL.md); a report that the system enforces less than it states there is
 in scope. The system's known limitations are published in `docs/LIMITATIONS.md`, and the public
 record of the security reviews is indexed in `docs/review/README.md`.

@@ -10,7 +10,7 @@ import time
 import uuid
 
 sys.dont_write_bytecode = True
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(os.path.abspath(__file__)).parents[2]
 spec = importlib.util.spec_from_file_location('desktop_qmp', ROOT / 'tests/way-desktop/drive.py')
 desktop = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(desktop)

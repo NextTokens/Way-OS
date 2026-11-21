@@ -9,6 +9,15 @@ under local/ first). It is read through the project's unprivileged readers only:
 boot filesystems with tools/release/ext4.py, the EFI partition with mtools. Nothing is mounted
 and no name from the image becomes a host path.
 
+Every ending of the check is one `brand-check:` verdict line: whatever stops it before its verdict
+on the disk (a refusal of its own, a host tool that fails, a bound reached, an interrupt, an
+exception nobody foresaw) prints `brand-check: FAIL (refused: <reason>)`, a reason of a fixed form
+that says the kind and never the input's bytes or a tool's text, exits 1 and removes its private
+scratch folder. Every host tool it starts (qemu-img to convert a qcow2, mdir and mtype to read the
+EFI partition) runs in a session of its own under a time limit, a bound on what it prints and a
+bound on what it writes (the converter at most the image's stated virtual size, itself at most
+64 GiB; mtools nothing), and is killed with its group at any of them.
+
 Rules come in groups. A group is enforced once the unit that removes what it finds has landed;
 the rules themselves are this check's (the release plan's brand investigation, 5: U8 checks
 what U3, U4, U5, U6 and U7 remove). What each group checks today:
@@ -89,6 +98,7 @@ import fnmatch
 import json
 import os
 import re
+import signal
 import stat
 import struct
 import subprocess
@@ -282,8 +292,10 @@ def legal_allowed(base='ubuntu'):
 class Image:
     """Read-only access to one built disk's root, boot and EFI partitions."""
 
-    def __init__(self, raw, boot=True):
+    def __init__(self, raw, boot=True, scratch=None):
         self.raw = Path(raw)
+        # The folder mtools run in (the check's private scratch folder).
+        self.scratch = scratch
         self.layout = partitions(self.raw, boot)
         self.root = ext4.Ext4(self.raw, seconds=900, offset=self.layout['root'][0])
         self.boot = ext4.Ext4(self.raw, seconds=300, offset=self.layout['boot'][0]) if boot else None
@@ -405,12 +417,10 @@ class Image:
         """Every path on the EFI partition, from mtools."""
         if self._esp is None:
             offset = self.layout['esp'][0]
-            result = subprocess.run(['mdir', '-i', f'{self.raw}@@{offset}', '-/', '-b', '::/'],
-                                    capture_output=True, text=True, env={**os.environ, 'MTOOLS_SKIP_CHECK': '1'})
-            if result.returncode:
-                raise RuntimeError(f'mdir failed: {result.stderr.strip()}')
+            listing = run_tool(['mdir', '-i', f'{self.raw}@@{offset}', '-/', '-b', '::/'], writes=0,
+                               cwd=self.scratch, env={**os.environ, 'MTOOLS_SKIP_CHECK': '1'})
             listed = sorted(line.strip()[2:] if line.startswith('::') else line.strip()
-                            for line in result.stdout.splitlines() if line.strip())
+                            for line in listing.decode('utf-8', 'replace').splitlines() if line.strip())
             # mdir ends a folder's name with '/'; the paths are kept without it.
             self._esp = ['/' + p.strip('/') for p in listed]
             self._esp_folders = {'/' + p.strip('/') for p in listed if p.endswith('/')}
@@ -422,9 +432,8 @@ class Image:
 
     def esp_file(self, path):
         offset = self.layout['esp'][0]
-        result = subprocess.run(['mtype', '-i', f'{self.raw}@@{offset}', f'::{path}'],
-                                capture_output=True, env={**os.environ, 'MTOOLS_SKIP_CHECK': '1'})
-        return result.stdout if result.returncode == 0 else None
+        return run_tool(['mtype', '-i', f'{self.raw}@@{offset}', f'::{path}'], writes=0,
+                        cwd=self.scratch, env={**os.environ, 'MTOOLS_SKIP_CHECK': '1'})
 
 
 def installed_packages(image):
@@ -951,20 +960,20 @@ def positive_findings(image, base):
     return findings
 
 
-def open_image(raw, base):
+def open_image(raw, base, scratch=None):
     """The disk read in the base's layout: the earlier base's always has a boot partition; the
     Debian disk has none today and may get one (both are read)."""
     if base == 'ubuntu':
-        return Image(raw)
+        return Image(raw, scratch=scratch)
     try:
         partitions(Path(raw))
-        return Image(raw)
+        return Image(raw, scratch=scratch)
     except ValueError:
-        return Image(raw, boot=False)
+        return Image(raw, boot=False, scratch=scratch)
 
 
-def check(raw, base='ubuntu'):
-    image = open_image(raw, base)
+def check(raw, base='ubuntu', scratch=None):
+    image = open_image(raw, base, scratch)
     profile = PROFILES[base]
     try:
         findings, kept = [], []
@@ -1053,18 +1062,177 @@ def other_layout(raw):
     return found[0][:40] if found else ''
 
 
+class Refused(Exception):
+    """The check stops: its one verdict line says this fixed reason (never the input's bytes)."""
+
+
+class ToolFailed(Refused):
+    """A host tool the check started did not give its answer (its name and how, both fixed)."""
+
+    def __init__(self, tool, how):
+        super().__init__(f'{tool} {how}')
+
+
+# The host tools the check starts on the disk or its parts, each bounded: (seconds, bytes it may
+# print on its standard output; on its error output at most 64 KiB). What each may write to disk
+# is set where it is started: the converter its output image, the stated virtual size; mtools
+# nothing. A tool's own text never reaches the verdict. BRAND_CHECK_TOOL_SECONDS and
+# BRAND_CHECK_TOOL_PRINTS in the environment may only LOWER these (the tests' stand-ins).
+TOOLS = {'qemu-img': (1800, 64 * 1024), 'mdir': (120, 16 * 1024 * 1024), 'mtype': (120, ext4.MAX_FILE)}
+TOOL_ERRORS = 64 * 1024
+# The largest disk image the converter is given: what its header states, at most this.
+IMAGE_MAX = 64 * 1024 ** 3
+
+
+def lowered(name, bound):
+    try:
+        return max(1, min(bound, int(os.environ.get(name, bound))))
+    except ValueError:
+        return bound
+
+
+def run_tool(argv, writes, cwd, env=None):
+    """The standard output of a host tool run to its end within its bounds, or ToolFailed: it is
+    missing, did not finish in time (it is killed), printed or wrote more than its bound (it is
+    killed, or the kernel stops it at the write bound), was killed, or refused the input (a
+    non-zero status). It runs in a session of its own, so the whole group is killed."""
+    import resource
+    import selectors
+    import time
+    tool = argv[0]
+    seconds = lowered('BRAND_CHECK_TOOL_SECONDS', TOOLS[tool][0])
+    prints = lowered('BRAND_CHECK_TOOL_PRINTS', TOOLS[tool][1])
+
+    def limits():
+        resource.setrlimit(resource.RLIMIT_FSIZE, (writes, writes))
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+    try:
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, cwd=cwd, env=env, preexec_fn=limits,
+                                start_new_session=True)
+    except FileNotFoundError:
+        raise ToolFailed(tool, 'is missing') from None
+    except OSError:
+        raise ToolFailed(tool, 'could not be started') from None
+    out, errors, failure = bytearray(), 0, None
+    deadline = time.monotonic() + seconds
+    try:
+        with selectors.DefaultSelector() as watch:
+            watch.register(proc.stdout, selectors.EVENT_READ)
+            watch.register(proc.stderr, selectors.EVENT_READ)
+            while watch.get_map() and failure is None:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    failure = f'did not finish within {seconds} s'
+                    break
+                for key, _mask in watch.select(timeout=min(left, 1.0)):
+                    chunk = os.read(key.fd, 65536)
+                    if not chunk:
+                        watch.unregister(key.fileobj)
+                    elif key.fileobj is proc.stdout:
+                        out += chunk
+                        if len(out) > prints:
+                            failure = 'printed more than its bound'
+                    else:
+                        errors += len(chunk)
+                        if errors > TOOL_ERRORS:
+                            failure = 'printed more than its bound'
+        if failure is None:
+            try:
+                proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                failure = f'did not finish within {seconds} s'
+    finally:
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            proc.wait()
+        proc.stdout.close()
+        proc.stderr.close()
+    if failure:
+        raise ToolFailed(tool, failure)
+    if proc.returncode == -signal.SIGXFSZ:
+        raise ToolFailed(tool, 'wrote more than its bound')
+    if proc.returncode < 0:
+        raise ToolFailed(tool, 'was killed')
+    if proc.returncode:
+        raise ToolFailed(tool, 'refused the input')
+    return bytes(out)
+
+
+def stated_size(disk):
+    """The virtual size a qcow2 image's header states (big-endian, at byte 24), or Refused."""
+    with open(disk, 'rb') as stream:
+        header = stream.read(32)
+    if len(header) < 32:
+        raise Refused('the image header is short')
+    size = struct.unpack_from('>Q', header, 24)[0]
+    if not 0 < size <= IMAGE_MAX:
+        raise Refused('the image states a size beyond the bound')
+    return size
+
+
 def private_raw(disk, scratch):
-    """A raw copy of a qcow2 under local/, or the raw itself."""
+    """The raw disk to read: a qcow2 converted into the private scratch folder, within the
+    converter's bounds (it may write at most the image's stated size), or the raw file itself."""
     with open(disk, 'rb') as stream:
         magic = stream.read(4)
     if magic != b'QFI\xfb':
-        return Path(disk), None
-    raw = Path(scratch) / f'brand-check-{os.getpid()}.raw'
-    subprocess.run(['qemu-img', 'convert', '-O', 'raw', '-S', '4k', str(disk), str(raw)], check=True)
-    return raw, raw
+        return Path(disk)
+    size = stated_size(disk)
+    raw = Path(scratch) / 'disk.raw'
+    run_tool(['qemu-img', 'convert', '-O', 'raw', '-S', '4k', str(Path(disk).resolve()), str(raw)],
+             writes=size + 1024 * 1024, cwd=scratch)
+    return raw
+
+
+def reason_of(error):
+    """The fixed reason of an ending that is not a verdict on the disk: its kind only."""
+    if isinstance(error, Refused):
+        return str(error)
+    if isinstance(error, KeyboardInterrupt):
+        return 'interrupted'
+    if isinstance(error, SystemExit):
+        return 'bad arguments'
+    if isinstance(error, (ext4.Unsupported, Unreadable, ValueError, struct.error, RecursionError,
+                          OSError, UnicodeError)):
+        return f'the disk cannot be read ({type(error).__name__})'
+    return f'internal error ({type(error).__name__})'
 
 
 def main(argv=None):
+    """The one top level: whatever ends the check, of any kind, ends it with exactly one
+    `brand-check:` verdict line; a refusal of any kind is `brand-check: FAIL (refused: <fixed
+    reason>)` with status 1, its scratch folder removed."""
+    import shutil
+
+    def on_term(_signum, _frame):
+        raise KeyboardInterrupt
+
+    previous = signal.signal(signal.SIGTERM, on_term)
+    state = {'json': None, 'scratch': None}
+    try:
+        return judge(argv, state)
+    except BaseException as error:  # noqa: B036  every ending is a verdict, by rule
+        reason = reason_of(error)
+        if state['json']:
+            try:
+                Path(state['json']).write_text(json.dumps({'verdict': 'fail', 'refused': reason}, indent=2) + '\n')
+            except OSError:
+                pass
+        print(f'brand-check: FAIL (refused: {reason})', flush=True)
+        return 1
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+        if state['scratch']:
+            shutil.rmtree(state['scratch'], ignore_errors=True)
+
+
+def judge(argv, state):
+    import tempfile
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('disk')
     parser.add_argument('--base', choices=sorted(PROFILES), default='ubuntu')
@@ -1074,34 +1242,26 @@ def main(argv=None):
     parser.add_argument('--builder', action='store_true',
                         help='enforce the landed groups (LANDED) and report the others')
     args = parser.parse_args(argv)
+    state['json'] = args.json
     if args.builder:
         args.enforce, args.report = ','.join(LANDED), ','.join(g for g in GROUPS if g not in LANDED)
     enforce = [g for g in args.enforce.split(',') if g]
     report = [g for g in args.report.split(',') if g]
-    unknown = set(enforce + report) - set(GROUPS)
-    if unknown or set(enforce) & set(report):
-        raise SystemExit(f'brand-check: bad groups {sorted(unknown) or sorted(set(enforce) & set(report))}')
-    scratch = Path(os.environ.get('TMPDIR', ROOT / 'local/tmp'))
-    raw, temporary = private_raw(args.disk, scratch)
-    try:
-        found = other_layout(raw) if args.base == 'ubuntu' else None
-        if found is not None:
-            reason = (f'the disk is in the Debian base\'s layout (no boot partition; os-release ID '
-                      f'{found!r}): the Debian base\'s rules judge it, with --base debian')
-            if args.json:
-                Path(args.json).write_text(json.dumps({'verdict': 'not-run', 'id': found, 'reason': reason},
-                                                      indent=2) + '\n')
-            print(f'brand-check: NOT RUN ({reason})')
-            return 3
-        try:
-            findings, count, kept = check(raw, args.base)
-        except (ext4.Unsupported, Unreadable, ValueError, struct.error, RecursionError) as error:
-            # A disk the readers refuse is a failure said in one line, never a pass.
-            print(f'brand-check: FAIL (the disk cannot be read: {str(error)[:200]})')
-            return 1
-    finally:
-        if temporary:
-            temporary.unlink(missing_ok=True)
+    if set(enforce + report) - set(GROUPS) or set(enforce) & set(report):
+        raise Refused('bad groups')
+    base_scratch = Path(os.environ.get('TMPDIR', ROOT / 'local/tmp'))
+    state['scratch'] = tempfile.mkdtemp(prefix='brand-check-', dir=base_scratch)
+    raw = private_raw(args.disk, state['scratch'])
+    found = other_layout(raw) if args.base == 'ubuntu' else None
+    if found is not None:
+        reason = (f'the disk is in the Debian base\'s layout (no boot partition; os-release ID '
+                  f'{found!r}): the Debian base\'s rules judge it, with --base debian')
+        if args.json:
+            Path(args.json).write_text(json.dumps({'verdict': 'not-run', 'id': found, 'reason': reason},
+                                                  indent=2) + '\n')
+        print(f'brand-check: NOT RUN ({reason})')
+        return 3
+    findings, count, kept = check(raw, args.base, state['scratch'])
     failed = 0
     for group in GROUPS:
         mine = [f for f in findings if f[0] == group]

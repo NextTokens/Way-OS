@@ -581,7 +581,7 @@ def debian_cases(work):
         if group == 'refused':
             disk = make_disk(work, name, files, boot or {}, {**esp, **extra_esp}, links, boot_partition=boot is not None)
             code, out = run_check(disk, '--base', 'debian')
-            ok = code == 1 and 'brand-check: FAIL (the disk cannot be read' in out and 'Traceback' not in out
+            ok = code == 1 and 'brand-check: FAIL (refused: the disk cannot be read (Unsupported))' in out and 'Traceback' not in out
             print(f'brand-check case {name}: {"PASS" if ok else "FAIL"} (exit={code}, a clean refusal)')
             failures += 0 if ok else 1
             if not ok:
@@ -605,7 +605,143 @@ def debian_cases(work):
             failures += 1
             print(out)
         shutil.rmtree(work / name)
-    return failures + long_link_case(), len(cases) + 1
+    tool_failures, tool_count = tool_cases(work)
+    return failures + long_link_case() + tool_failures, len(cases) + 1 + tool_count
+
+
+# The host tools the check starts, and what a stand-in for one does in each way it can fail.
+CHECK_TOOLS = ('qemu-img', 'mdir', 'mtype')
+STAND_INS = {
+    'refuses': 'printf "stand-in \\033[31mrefused\\n" >&2\nexit 1\n',
+    'hangs': 'exec sleep 601\n',
+    'prints': 'exec yes stand-in\n',
+    # The converter writes its output image (its last operand); mtools would write in their
+    # working folder, where they may write nothing.
+    'writes': 'for out; do :; done\ncase "$0" in *qemu-img) ;; *) out=stand-in.blob ;; esac\n'
+              'exec dd if=/dev/zero of="$out" bs=1048576 count=1024 2>/dev/null\n',
+    'killed': 'kill -9 $$\n',
+}
+HOW_SAYS = {'refuses': 'refused the input', 'hangs': 'did not finish within 3 s',
+            'prints': 'printed more than its bound', 'writes': 'wrote more than its bound',
+            'missing': 'is missing', 'killed': 'was killed'}
+
+
+def tool_path(work, tool=None, how=None):
+    """A PATH of one folder: the real tools the check starts, but `tool` replaced by its stand-in
+    for `how` (or absent when missing), and the commands the stand-ins use."""
+    folder = work / f'path-{tool}-{how}'
+    if folder.exists():
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True)
+    for name in CHECK_TOOLS + ('sleep', 'yes', 'dd', 'kill'):
+        real = shutil.which(name)
+        if name == tool:
+            if how != 'missing':
+                (folder / name).write_text('#!/bin/sh\n' + STAND_INS[how])
+                (folder / name).chmod(0o755)
+        elif real:
+            (folder / name).symlink_to(real)
+    return str(folder)
+
+
+def verdict_of(out, reason):
+    """Exactly one verdict line, of the fixed form, saying `reason`; no traceback, nothing of a
+    stand-in's text."""
+    lines = [line for line in out.splitlines() if line.startswith('brand-check:')]
+    return lines == [f'brand-check: FAIL (refused: {reason})'] and 'Traceback' not in out and 'stand-in' not in out
+
+
+def tool_cases(work):
+    """Every ending of the check that is not a verdict on the disk: each host tool the check starts
+    x each way it can fail, odd image headers, an exception nobody foresaw, an interrupt. Each must
+    end in one verdict line of the fixed form, status 1, within its time, its scratch folder gone
+    and no process of a tool left. (failures, count)"""
+    import signal
+    import time
+    files, links = debian_root()
+    files.update(compile_settings(work / 'tools-compile', files, links))
+    esp = {'EFI/BOOT/BOOTX64.EFI': fixtures.pe_image({'.text': b'stub'})}
+    disk = make_disk(work, 'tools-disk', files, {}, esp, links, boot_partition=False)
+    results = []
+
+    def run(name, reason, argv, path=None, extra=None, term_after=None, seconds=60):
+        scratch = work / f'scratch-{name}'
+        scratch.mkdir(parents=True)
+        env = {**os.environ, 'TMPDIR': str(scratch), 'BRAND_CHECK_TOOL_SECONDS': '3',
+               'BRAND_CHECK_TOOL_PRINTS': '65536', **(extra or {})}
+        if path:
+            env['PATH'] = path
+        start = time.monotonic()
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
+                                preexec_fn=bounded)
+        if term_after:
+            time.sleep(term_after)
+            proc.send_signal(signal.SIGTERM)
+        try:
+            out, _ = proc.communicate(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out = 'TIMEOUT ' + proc.communicate()[0]
+        took = time.monotonic() - start
+        left = list(scratch.iterdir())
+        alive = subprocess.run(['pgrep', '-f', 'sleep 601'], capture_output=True).returncode == 0
+        ok = proc.returncode == 1 and verdict_of(out, reason) and took < seconds and not left and not alive
+        print(f'brand-check case {name}: {"PASS" if ok else "FAIL"} (exit={proc.returncode}, {took:.1f} s, '
+              f'scratch {len(left)} left{", a tool still runs" if alive else ""})')
+        if not ok:
+            print(out[-1500:])
+        if alive:
+            subprocess.run(['pkill', '-f', 'sleep 601'])
+        shutil.rmtree(scratch, ignore_errors=True)
+        results.append(ok)
+
+    check = [sys.executable, '-B', str(ROOT / 'image/brand-check.py'), '--base', 'debian']
+
+    def tool_case(tool, how):
+        run(f'debian-tool-{tool}-{how}', f'{tool} {HOW_SAYS[how]}', check + [str(disk)], tool_path(work, tool, how))
+
+    tool_case('qemu-img', 'refuses')
+    tool_case('qemu-img', 'hangs')
+    tool_case('qemu-img', 'prints')
+    tool_case('qemu-img', 'writes')
+    tool_case('qemu-img', 'missing')
+    tool_case('qemu-img', 'killed')
+    tool_case('mdir', 'refuses')
+    tool_case('mdir', 'hangs')
+    tool_case('mdir', 'prints')
+    tool_case('mdir', 'writes')
+    tool_case('mdir', 'missing')
+    tool_case('mdir', 'killed')
+    tool_case('mtype', 'refuses')
+    tool_case('mtype', 'hangs')
+    tool_case('mtype', 'prints')
+    tool_case('mtype', 'writes')
+    tool_case('mtype', 'missing')
+    tool_case('mtype', 'killed')
+    # Odd image headers, the real converter: the third review's 104-byte header (a cluster size
+    # the converter refuses), a header too short to state a size, a size beyond the bound.
+    odd = work / 'odd'
+    odd.mkdir(parents=True, exist_ok=True)
+    header = b'QFI\xfb' + struct.pack('>IQII', 3, 0, 0, 99) + struct.pack('>Q', 1 << 20)
+    (odd / 'h104.qcow2').write_bytes(header + b'\0' * (104 - len(header)))
+    (odd / 'short.qcow2').write_bytes(b'QFI\xfb\0\0\0\3')
+    (odd / 'huge.qcow2').write_bytes(b'QFI\xfb' + struct.pack('>IQII', 3, 0, 0, 16) + struct.pack('>Q', 1 << 50))
+    real = tool_path(work)
+    run('debian-image-header-104', 'qemu-img refused the input', check + [str(odd / 'h104.qcow2')], real)
+    run('debian-image-header-short', 'the image header is short', check + [str(odd / 'short.qcow2')], real)
+    run('debian-image-size-beyond-bound', 'the image states a size beyond the bound',
+        check + [str(odd / 'huge.qcow2')], real)
+    # An exception nobody foresaw, raised by a stand-in for the check's own work.
+    code = ('import importlib.util, sys; spec = importlib.util.spec_from_file_location("bc", sys.argv[1]);'
+            'bc = importlib.util.module_from_spec(spec); spec.loader.exec_module(bc);'
+            'bc.check = lambda *a, **k: 1 / 0; sys.exit(bc.main(sys.argv[2:]))')
+    run('debian-internal-error', 'internal error (ZeroDivisionError)',
+        [sys.executable, '-B', '-c', code, str(ROOT / 'image/brand-check.py'), '--base', 'debian', str(disk)], real)
+    # An interrupt while a tool runs: the verdict, the tool's group killed, the scratch gone.
+    run('debian-interrupted', 'interrupted', check + [str(disk)], tool_path(work, 'qemu-img', 'hangs'),
+        extra={'BRAND_CHECK_TOOL_SECONDS': '600'}, term_after=3)
+    shutil.rmtree(work / 'tools-disk', ignore_errors=True)
+    return results.count(False), len(results)
 
 
 if __name__ == '__main__':

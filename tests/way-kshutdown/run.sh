@@ -63,6 +63,12 @@ while [ "$i" -lt "$BOOTS" ]; do
     fi
     [ "$ok" = yes ] && clean=$((clean + 1))
     [ "$(v control)" = yes ] && controls=$((controls + 1))
+    # A boot whose setup failed says nothing of the way down: the run stops there.
+    if [ "$(v start)" != yes ]; then
+        echo "way-kshutdown: boot $i did not reach the way down; stopping (see $SCRATCH/boot-$i.console)"
+        BOOTS=$i
+        break
+    fi
 done
 rm -f "$WL/local/build/initramfs-$NAME.cpio.gz"
 echo "way-kshutdown: $CASE $MODE boots=$BOOTS down=$down passed=$clean txq-lines=$txq anchor-lines=$anchor other-lines=$other controls=$controls"

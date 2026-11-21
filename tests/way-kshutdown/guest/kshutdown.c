@@ -174,7 +174,36 @@ static unsigned long long net_stat(const char *name)
 	return v;
 }
 
-static void sender(void)
+struct sends {
+	atomic_ulong ok;
+	atomic_ulong err;
+	atomic_int last_errno;
+};
+
+static void link_state(void)
+{
+	char buf[64] = "";
+	const char *names[] = { "operstate", "carrier", "flags" };
+	unsigned int i;
+
+	for (i = 0; i < 3; i++) {
+		char path[96];
+		FILE *f;
+
+		snprintf(path, sizeof(path), "/sys/class/net/eth0/%s", names[i]);
+		f = fopen(path, "r");
+		buf[0] = 0;
+		if (f) {
+			if (!fgets(buf, sizeof(buf), f))
+				buf[0] = 0;
+			fclose(f);
+		}
+		buf[strcspn(buf, "\n")] = 0;
+		say("WAY-KSHUTDOWN note eth0 %s=%s", names[i], buf);
+	}
+}
+
+static void sender(struct sends *st)
 {
 	struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(9) };
 	char payload[64] = "way-kshutdown";
@@ -185,28 +214,46 @@ static void sender(void)
 	fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 	if (fd < 0)
 		_exit(1);
-	for (;;)	/* errors (a full queue) are not this test's business */
-		sendto(fd, payload, sizeof(payload), 0, (struct sockaddr *)&to, sizeof(to));
+	for (;;) {	/* errors (a full queue) are only counted */
+		if (sendto(fd, payload, sizeof(payload), 0, (struct sockaddr *)&to,
+			   sizeof(to)) < 0) {
+			atomic_fetch_add(&st->err, 1);
+			atomic_store(&st->last_errno, errno);
+		} else {
+			atomic_fetch_add(&st->ok, 1);
+		}
+	}
 }
 
 static int net_case(const char *mode)
 {
 	unsigned long long before, after;
+	struct sends *st;
 	pid_t pid;
 
+	st = mmap(NULL, sizeof(*st), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	if (st == MAP_FAILED) {
+		bad("mmap: %s", strerror(errno));
+		return 1;
+	}
+	memset(st, 0, sizeof(*st));
 	before = net_stat("tx_packets");
 	pid = fork();
 	if (pid == 0)
-		sender();
+		sender(st);
 	if (pid < 0) {
 		bad("fork: %s", strerror(errno));
 		return 1;
 	}
 	pause_us(1000000);
 	after = net_stat("tx_packets");
-	if (after < before + 1000)
-		bad("the sender does not reach the device: %llu packets in a second", after - before);
-	else
+	if (after < before + 1000) {
+		link_state();
+		bad("the sender does not reach the device: %llu packets in a second "
+		    "(sendto: %lu sent, %lu failed, last error %s)", after - before,
+		    atomic_load(&st->ok), atomic_load(&st->err),
+		    strerror(atomic_load(&st->last_errno)));
+	} else
 		say("WAY-KSHUTDOWN ok sender: %llu packets in a second", after - before);
 	if (net_stat("tx_fifo_errors"))
 		bad("transmit errors before the power-off: %llu", net_stat("tx_fifo_errors"));

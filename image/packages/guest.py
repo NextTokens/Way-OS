@@ -154,7 +154,20 @@ def environment():
                 LC_ALL='C.UTF-8', APT_LISTCHANGES_FRONTEND='none')
 
 
+def index_check(step):
+    """The package indexes in use are the proven ones; a base whose indexes are pinned checks so
+    (packages/debian.py). The default base's snapshot has no pins of its indexes."""
+
+
+def transaction(command):
+    """Every apt-get, apt-mark or dpkg command of the step (a simulation too: its answer decides
+    what moves) runs only after the indexes have been checked; apt-get clean reads none."""
+    if command[0] in ('apt-get', 'apt-mark', 'dpkg') and 'clean' not in command:
+        index_check('-'.join(word for word in command[:2] if NAME.fullmatch(word)) or command[0])
+
+
 def run(command, log, check=True):
+    transaction(command)
     with (RESULTS / log).open('a') as output:
         output.write('$ ' + ' '.join(command) + '\n')
         output.flush()
@@ -168,6 +181,7 @@ def run(command, log, check=True):
 
 
 def output(command):
+    transaction(command)
     return subprocess.run(command, capture_output=True, text=True, check=True,
                           env=environment()).stdout
 
@@ -201,6 +215,7 @@ def snapshot_lists(values):
 
 
 def snapshot_versions(values):
+    index_check('versions')
     versions = set()
     for path in snapshot_lists(values):
         if '_Packages' not in path.name:
@@ -419,6 +434,7 @@ def seal():
         # a distribution kernel).
         run(['apt-mark', 'unhold'] + held, 'packages-seal.log')
     inrelease = []
+    index_check('seal')
     for path in snapshot_lists(values):
         if path.name.endswith('InRelease'):
             inrelease.append(f'{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}')

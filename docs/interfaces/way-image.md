@@ -952,6 +952,32 @@ say which later unit moves them (the boot chain, B7; the agent set).
 | Kernel log limiter's first window | AppArmor loads its profiles 3 to 4.4 s into the boot, after the first window | Debian loads them about a second in, inside the first window, which keeps the default burst it opened with (ten; `lib/ratelimit.c`): the walk's judge failed on `kauditd_printk_skb: 24 callbacks suppressed` at 1.07 s. `way-ratelimit-window.service` (`image/debian/ratelimit-window`), ordered before `apparmor.service`, waits until the kernel log's own time of the first audit record (the window's start: the limiter's first call prints it) plus the limiter's interval plus 50 ms has passed, so that the next record opens a window with the raised burst; bounded (never longer than the interval plus 50 ms from when it starts, and the interval it uses is at most 10 s: a larger value on the command line would otherwise hold the boot that long; the journal says when the cap applies), and when the kernel log cannot be read, or holds no audit record, it waits that whole bound and the journal names which. Had another caller of the limiter opened the window earlier, that window would close sooner than the deadline: the safe side. Host case: `tests/way-image/ratelimit_window_test.sh` (a late first record, at 2.5 s, which the earlier bound, PID 1's start plus the interval, ended two seconds too soon). No allow-list entry; the limiter and its values are unchanged. **A stop-gap of the Debian preview:** the real fix is the kernel's (its limiter keeps the burst a window opened with, so the boot-time `sysctl.` values reach it only at its next window: re-arm the limiter when they are written, or apply them before the first window), a kernel unit's work; this unit goes then |
 | Firewall, scheduler, log daemon | `ufw` and `nftables` installed (no rule set loaded, the product turns neither on); `cron`, `anacron`, `logrotate`, `rsyslog` | none of them: the product turns no firewall on and listens on no network port (no remote-login server); its daily work runs as systemd timers (below); journald keeps and rotates the system log itself, and the audit chain is the project's own collector. No security property of the product rests on any of them |
 
+**The pinned indexes hold for the whole build.** The package-source step proves the signed
+indexes once, at the start (`tools/instance/debian/apt-snapshot.sh`: each signed by its archive's
+key, served by the snapshot service for the pinned time, each at its pinned SHA-256), and no
+later step fetches them again: a step that finds them missing fails (the boot purge's pin proof
+too). Immediately before each package transaction of the build (the boot purge, and every
+`apt-get`, `apt-mark` and `dpkg` command of the package step, simulations included, and the
+seal) the step checks them again with `--recheck`, fetching nothing: the list folder holds only
+the pinned indexes and their components' lists, each pinned index at its pinned SHA-256, and every
+other list is the file that its pinned index names (its SHA-256 in the signed text). A fault
+withdraws every package source and stops the build with the line that names the index. The
+package tool's own periodic refresh (`apt-daily.timer`) cannot run in a builder guest: the
+scheduler guard (below) masks every timer before the proof and fails the build if any job ran.
+The seal records the digests of the signed indexes in use at its end (`/etc/way/archive-snapshot`),
+and the build machine compares them with the tracked pins before it accepts the image
+(`image/packages/check.py --base debian`, reading the built disk: every pinned index at its pinned
+digest, and no other), as its check of the run compares each recheck the console shows with the
+first proof's record (`tools/instance/debian/check-run.sh`). Host cases: a seal with one digest
+changed, with a pinned index missing and with an extra one each fail (`tests/way-packages/selftest.py`,
+which also holds the Debian build's guest steps to no index refresh); a recheck naming another
+digest or leaving one out fails the run (`tests/way-tools/run.sh`). The guest control
+`tests/way-image/index-control.sh` replaces, right after the proof, a pinned index with another
+validly signed one of the same archive (with `--late`: just before the package step), and the
+build must stop at the next package step naming it. The desktop layer (`tools/instance/payloads/desktop`)
+installs in one transaction right after its own proof and fetches nothing after it; it checks the
+indexes again immediately before that transaction in the same way.
+
 **This project's own programs** in the Debian image are, in this unit, still compiled on the build
 machine as on the default base; only the Ask programs are compiled in the builder guest. Compiling
 all of them in the builder guest against the image's libraries is the next unit of the move.

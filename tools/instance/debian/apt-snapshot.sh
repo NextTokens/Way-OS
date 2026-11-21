@@ -50,6 +50,16 @@
 #   the hand-over passes on whole), and the file .way-archive-unpinned on the results disk
 #   (/way/results, whatever WAY_RESULTS says). The host fails every run with any of them: a run
 #   that used an unpinned snapshot never passes.
+#     sh .way-apt-snapshot.sh --recheck <step>
+#   In an instance, after a pinned run and immediately before a package transaction of <step> (a
+#   word): step 1, then the lists in use, with nothing fetched: the list folder holds what step 4
+#   allows, every pinned index's list is there with its pinned SHA-256, and every other list is
+#   the file that its pinned index names (its SHA-256 in that index's signed text, of the file
+#   or, kept compressed, of its text); APT's caches are dropped, to be made again from those
+#   lists. It prints "WAY-ARCHIVE recheck <step>: <n> indexes as pinned, <m> lists as they name
+#   them: <archive>/<suite>=<sha256> ..." (the host compares those digests with the record:
+#   tools/instance/debian/check-run.sh). A fault withdraws everything, as above. A pinned list
+#   that is gone is a fault: no step of a build fetches the indexes again after the proof.
 #     sh apt-snapshot.sh --check-pins <pin file> <record> <scratch folder>
 #   On the host: steps 1 and 6 alone, on a pin file and a record (archive-indexes.txt); it
 #   changes nothing.
@@ -140,6 +150,38 @@ is_sha256() {
 # with "-" or "." and without "..".
 is_name() {
     case "$1" in ""|-*|.*|*..*|*[!a-z0-9.+-]*) return 1 ;; esac
+}
+
+# list_shape: every list APT keeps is a regular file of an index asked for ($work/wanted) or of
+# a component the sources ask for of one (step 4, and --recheck); a fault for each other one.
+list_shape() {
+    find /var/lib/apt/lists -mindepth 1 -maxdepth 1 ! -name lock ! -name partial > "$work/lists"
+    find /var/lib/apt/lists/partial -mindepth 1 >> "$work/lists" 2>/dev/null || true
+    while IFS= read -r list; do
+        name=${list##*/}
+        if [ -d "$list" ] && [ ! -L "$list" ] && [ "$name" = auxfiles ] && [ -z "$(find "$list" -mindepth 1 | head -n 1)" ]; then
+            continue
+        fi
+        case "$list" in
+        */partial/*) fault "list $name: a partial download was left by APT"; continue ;;
+        esac
+        if [ ! -f "$list" ] || [ -L "$list" ]; then
+            fault "list $name: not a regular file (a folder, a link or another kind of file)"
+            continue
+        fi
+        case "$name" in
+        *_Release|*_Release.gpg) fault "list $name: a Release file, not a signed index, was fetched"; continue ;;
+        *_InRelease)
+            way_f=$name awk '$NF == ENVIRON["way_f"] { found = 1 } END { exit !found }' "$work/wanted" ||
+                fault "index file $name was fetched and no source asks for it"
+            continue ;;
+        esac
+        way_f=$name way_c=$WL_ARCHIVE_COMPONENTS awk '
+            BEGIN { n = split(ENVIRON["way_c"], component, " ") }
+            { p = $NF; sub(/InRelease$/, "", p); for (k = 1; k <= n; k++) if (index(ENVIRON["way_f"], p component[k] "_") == 1) found = 1 }
+            END { exit !found }' "$work/wanted" ||
+            fault "list $name was fetched and belongs to no component ($WL_ARCHIVE_COMPONENTS) of an index the sources ask for"
+    done < "$work/lists"
 }
 
 # 1. parse_pins <scratch>: WL_ARCHIVE_INDEX_PINS into <scratch>/way-pins, one
@@ -254,11 +296,15 @@ trap 'exit 131' QUIT
 trap 'exit 141' PIPE
 trap 'exit 143' TERM
 unpinned=""
+recheck=""
 if [ "${1:-}" = --unpinned ]; then
     { [ $# -ge 3 ] && is_time "$2"; } || failed "usage: .way-apt-snapshot.sh --unpinned <time> <command>..."
     unpinned=$2
     shift 2
     # "$@" is now the command, run with the unpinned sources (nothing below sets the positionals).
+elif [ "${1:-}" = --recheck ]; then
+    { [ $# -eq 2 ] && is_name "$2"; } || failed "usage: .way-apt-snapshot.sh --recheck <step>"
+    recheck=$2
 fi
 . "$here/.way-archive"
 [ -z "$unpinned" ] || WL_ARCHIVE_SNAPSHOT=$unpinned
@@ -302,6 +348,91 @@ for suite in $WL_ARCHIVE_SECURITY_SUITES; do
         "$(printf '%s' "${WL_ARCHIVE_SECURITY_URL#https://}/$WL_ARCHIVE_SNAPSHOT/dists/$suite/InRelease" | tr / _)"
 done >> "$work/wanted"
 [ -s "$work/wanted" ] || failed "no suite to fetch"
+
+# --recheck <step>: immediately before a package transaction, the lists in use are the proven
+# ones. Nothing is fetched: a pinned index that is gone is a fault, never fetched again.
+if [ -n "$recheck" ]; then
+    list_shape
+    while read -r index rest; do
+        way_i=$index awk '$1 == ENVIRON["way_i"] { found = 1 } END { exit !found }' "$work/wanted" ||
+            fault "index $index: pinned, and no source asks for it"
+    done < "$work/way-pins"
+    : > "$work/rechecked"
+    pairs=""
+    while read -r index address suite keyring key file; do
+        list=/var/lib/apt/lists/$file
+        if [ ! -f "$list" ] || [ -L "$list" ]; then
+            fault "index $index: its list $file is gone (the indexes are proved once and never fetched again)"
+            continue
+        fi
+        sum=$(sha256sum < "$list" | cut -d' ' -f1)
+        pin=$(way_i=$index awk '$1 == ENVIRON["way_i"] { print $3 }' "$work/way-pins")
+        if [ "$sum" != "$pin" ]; then
+            owner=$(way_s=$sum awk '$3 == ENVIRON["way_s"] { print $1 }' "$work/way-pins")
+            fault "index $index: the list in use has sha256 $sum${owner:+, the pin of $owner,} not its pin ${pin:-(none)}"
+            continue
+        fi
+        printf '%s %s\n' "$index" "$file" >> "$work/rechecked"
+        pairs="$pairs $index=$sum"
+    done < "$work/wanted"
+    settle "the package indexes in use before $recheck are not the pinned ones"
+    # Every other list is the file its pinned index names (its SHA-256 there, as fetched or, for
+    # a list APT keeps compressed, of its text). The signed text is the part the signature covers.
+    if ! lists=$(python3 -I -c '
+import hashlib, subprocess, sys, urllib.parse
+from pathlib import Path
+LISTS = Path("/var/lib/apt/lists")
+SUFFIXES = (".gz", ".xz", ".lz4", ".zst", ".bz2", ".lzma")
+faults, count, owners = [], 0, []
+for line in Path(sys.argv[1]).read_text().splitlines():
+    index, name = line.split(" ")
+    text = (LISTS / name).read_text(errors="replace")
+    signed = text.split("-----BEGIN PGP SIGNATURE-----", 1)[0]
+    entries, section = {}, None
+    for row in signed.splitlines():
+        if row and not row[0].isspace():
+            section = row.split(":", 1)[0]
+        elif section == "SHA256" and row.strip():
+            digest, _, path = row.split()
+            entries[path] = digest
+    owners.append((name[:-len("InRelease")], index, entries))
+for path in sorted(LISTS.iterdir()):
+    name = path.name
+    if name in ("lock", "partial", "auxfiles") or name.endswith("_InRelease"):
+        continue
+    match = [owner for owner in owners if name.startswith(owner[0])]
+    if len(match) != 1:
+        faults.append(f"list {name}: of no pinned index")
+        continue
+    prefix, index, entries = match[0]
+    wanted = urllib.parse.unquote(name[len(prefix):].replace("_", "/"))
+    data = path.read_bytes()
+    if entries.get(wanted) == hashlib.sha256(data).hexdigest():
+        count += 1
+        continue
+    plain = wanted
+    for suffix in SUFFIXES:
+        if wanted.endswith(suffix):
+            plain = wanted[:-len(suffix)]
+    if plain != wanted and plain in entries:
+        text = subprocess.run(["/usr/lib/apt/apt-helper", "cat-file", str(path)], capture_output=True).stdout
+        if entries[plain] == hashlib.sha256(text).hexdigest():
+            count += 1
+            continue
+    faults.append(f"list {name}: not the file {wanted} that the pinned index {index} names")
+if faults:
+    print("; ".join(faults[:5]) + (f" (and {len(faults) - 5} more)" if len(faults) > 5 else ""))
+    sys.exit(1)
+print(count)
+' "$work/rechecked"); then
+        failed "the package lists in use before $recheck are not those of the pinned indexes: ${lists:-the check did not run}"
+    fi
+    # APT's caches are made again from the lists just checked.
+    rm -f /var/cache/apt/pkgcache.bin /var/cache/apt/srcpkgcache.bin
+    echo "WAY-ARCHIVE recheck $recheck: $(wc -l < "$work/rechecked") indexes as pinned, $lists lists as they name them:$pairs"
+    completed=pinned
+    exit 0
+fi
 
 # 2. One keyring per archive, holding its one key, cut out of the keyrings the image carries.
 mkdir -p /etc/apt/keyrings
@@ -373,33 +504,7 @@ echo "WAY-ARCHIVE update seconds=$(( $(date +%s) - started ))"
 # component the sources ask for (its name begins as that index's does, then the component), and
 # none is a Release or Release.gpg (an index signed apart from its text). Names reach awk as
 # data (ENVIRON), never as program text.
-find /var/lib/apt/lists -mindepth 1 -maxdepth 1 ! -name lock ! -name partial > "$work/lists"
-find /var/lib/apt/lists/partial -mindepth 1 >> "$work/lists" 2>/dev/null || true
-while IFS= read -r list; do
-    name=${list##*/}
-    if [ -d "$list" ] && [ ! -L "$list" ] && [ "$name" = auxfiles ] && [ -z "$(find "$list" -mindepth 1 | head -n 1)" ]; then
-        continue
-    fi
-    case "$list" in
-    */partial/*) fault "list $name: a partial download was left by APT"; continue ;;
-    esac
-    if [ ! -f "$list" ] || [ -L "$list" ]; then
-        fault "list $name: not a regular file (a folder, a link or another kind of file)"
-        continue
-    fi
-    case "$name" in
-    *_Release|*_Release.gpg) fault "list $name: a Release file, not a signed index, was fetched"; continue ;;
-    *_InRelease)
-        way_f=$name awk '$NF == ENVIRON["way_f"] { found = 1 } END { exit !found }' "$work/wanted" ||
-            fault "index file $name was fetched and no source asks for it"
-        continue ;;
-    esac
-    way_f=$name way_c=$WL_ARCHIVE_COMPONENTS awk '
-        BEGIN { n = split(ENVIRON["way_c"], component, " ") }
-        { p = $NF; sub(/InRelease$/, "", p); for (k = 1; k <= n; k++) if (index(ENVIRON["way_f"], p component[k] "_") == 1) found = 1 }
-        END { exit !found }' "$work/wanted" ||
-        fault "list $name was fetched and belongs to no component ($WL_ARCHIVE_COMPONENTS) of an index the sources ask for"
-done < "$work/lists"
+list_shape
 : > "$work/accepted"
 while read -r index address suite keyring key file; do
     if [ ! -f "/var/lib/apt/lists/$file" ]; then

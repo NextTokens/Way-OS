@@ -344,13 +344,25 @@ the SHA-256 of the `InRelease` file. `base.sh` reads the file: its snapshot line
   sha256=<digest> date=<Date of the signed text> signer=<key>` per index, `WAY-ARCHIVE pin
   snapshot=<time> age-days=<days>` and `WAY-ARCHIVE snapshot=<time>`, and keeps the record
   (`archive-indexes.txt`) and a copy of each index (`archive-indexes/`) in the results.
+- **In the guest, before each later package transaction** (`sh /way/payload/.way-apt-snapshot.sh
+  --recheck <step>`, after a pinned run): nothing is fetched (no step fetches the indexes again
+  after the proof, and a pinned index that is gone is a fault); the list folder holds what the
+  proof allows, every pinned index is there at its pinned SHA-256, and every other list is the
+  file its pinned index names (its SHA-256 in the signed text, of the file or, when APT keeps it
+  compressed, of its text); APT's caches are dropped, to be made again from those lists. It
+  prints `WAY-ARCHIVE recheck <step>: <n> indexes as pinned, <m> lists as they name them:
+  <archive>/<suite>=<sha256> ...`; a fault is a `WAY-ARCHIVE FAILED index ...` line and
+  withdraws everything, as above. The Debian image's builder runs it before each package
+  transaction ([way-image.md](way-image.md), "The Debian base"), the desktop layer before its one
+  install.
 - **On the host, from the run's record** (`tools/instance/debian/check-run.sh`, which
   `run-instance.sh` calls for every run of this base that had the network (`WL_INSTANCE_NET=1`:
   such a run must have used the step, as the network of this base is for the package archives
   alone), and for every other run whose console shows a `WAY-ARCHIVE` line or the unpinned mark
   or whose results hold the record or the mark; `INSTANCE_ARCHIVE_CHECK` in `base.sh`, empty on
   the default base): no mark of an unpinned snapshot anywhere; the record is there; the
-  console's index lines are exactly its lines; each index was
+  console's index lines are exactly its lines; every recheck line on the console names exactly
+  the record's indexes at the record's digests; each index was
   fetched for the pinned time (APT's file name holds it); each copy brought back has the recorded
   SHA-256; and the record against the tracked pin file by the step's own comparison
   (`apt-snapshot.sh --check-pins`). Any fault fails the run (`run-instance: the package indexes

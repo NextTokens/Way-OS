@@ -23,7 +23,9 @@ image fails when
     refusing APT preference is missing, package indexes are shipped, or the image's
     records of the snapshot disagree;
   - on the Debian base, a file of /etc whose path names the cloud image is left, or a compiled
-    Python file whose source is absent;
+    Python file whose source is absent, or the signed indexes the seal recorded as in use at
+    its end (/etc/way/archive-snapshot) are not every pinned one, each at its pinned SHA-256
+    (tools/instance/debian/archive-pins), and no other;
   - the kernel exposure settings of image/guest/99-way-kernel-exposure.conf are not
     shipped as they are, or a sysctl file read after them sets one of their keys;
   - a program file (an ELF object, anywhere in the root or boot file system) is neither
@@ -122,6 +124,22 @@ def archive():
         pins = (ROOT / 'tools/instance/debian/archive-pins').read_text()
         values['WL_ARCHIVE_SNAPSHOT'] = re.findall(r'^snapshot (\S+)$', pins, re.M)[0]
     return values
+
+
+def pinned_indexes(values):
+    """The Debian base's pinned signed indexes: APT's file name of each, at the pinned snapshot
+    -> (<archive>/<suite>, its pinned SHA-256)."""
+    addresses = {values[key].rstrip('/').rsplit('/', 1)[-1]: values[key].rstrip('/')
+                 for key in ('WL_ARCHIVE_URL', 'WL_ARCHIVE_SECURITY_URL')}
+    found = {}
+    for line in (ROOT / 'tools/instance/debian/archive-pins').read_text().splitlines():
+        words = line.split()
+        if words[:1] == ['index'] and len(words) == 4:
+            archive_name, _, suite = words[1].partition('/')
+            address = re.sub(r'^https://', '', addresses.get(archive_name, 'unknown-archive/' + archive_name))
+            name = f'{address}/{values["WL_ARCHIVE_SNAPSHOT"]}/dists/{suite}/InRelease'.replace('/', '_')
+            found[name] = (words[1], words[3])
+    return found
 
 
 def archive_urls(values):
@@ -327,6 +345,30 @@ class Judge:
             self.fail(f'the image records snapshot {manifest} / {record}, not {snapshot}')
         if f'kind={self.kind}' not in tree.text('etc/way/archive-snapshot').splitlines():
             self.fail('the image records another kind')
+        if BASE != 'ubuntu':
+            self.sealed_indexes(tree.text('etc/way/archive-snapshot'))
+
+    def sealed_indexes(self, record):
+        """The Debian base: the signed indexes in use at the seal (their SHA-256, as the seal
+        recorded them) are the pinned ones of tools/instance/debian/archive-pins, every one and
+        no other."""
+        pins, sealed = pinned_indexes(self.archive), {}
+        for line in record.splitlines():
+            match = re.fullmatch(r'([0-9a-f]{64})  (\S+)', line)
+            if match and match[2] in sealed:
+                self.fail(f'the seal records the index {match[2]} twice')
+            elif match:
+                sealed[match[2]] = match[1]
+            elif not re.fullmatch(r'[a-z_]+=\S*', line):
+                self.fail(f'the seal\'s record has a line of no known form: {line[:80]!r}')
+        for name, (index, digest) in sorted(pins.items()):
+            if name not in sealed:
+                self.fail(f'the seal records no digest of the pinned index {index}')
+            elif sealed[name] != digest:
+                self.fail(f'the seal records the index {index} with sha256 {sealed[name]}, not its pin {digest}')
+        extra = sorted(set(sealed) - set(pins))
+        if extra:
+            self.fail(f'the seal records indexes that no pin names: {extra[:3]}')
 
     def cloud_leftovers(self, tree):
         """The Debian base: no file of /etc whose path names the cloud image (its release note, a

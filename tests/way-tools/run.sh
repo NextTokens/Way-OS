@@ -1866,6 +1866,29 @@ grep -q -F "archive-pins: pinned snapshot $T0, $age days old" "$SCRATCH/run.out"
 expect printed "$got" "the host's check prints the pin's age"
 [ ! -e "$SCRATCH/arun/archive-check" ] && got=none || got=left
 expect none "$got" "the host's check leaves no scratch of its own in the run folder"
+# The checks before later package transactions (apt-snapshot.sh --recheck) name the record's
+# digests; one that names another, or leaves an index out, fails the run.
+recheck_line() { printf 'WAY-ARCHIVE recheck %s: %s indexes as pinned, 4 lists as they name them:%s\n' "$1" "$2" "$3"; }
+arun
+recheck_line boot-purge 3 " $P1=$A1 $P2=$A2 $P3=$A3" >> "$SCRATCH/arun/serial.txt"
+recheck_line apt-get-install 3 " $P3=$A3 $P1=$A1 $P2=$A2" >> "$SCRATCH/arun/serial.txt"
+checked pass "rechecks before later transactions that name the record's digests" "archive-pins: 3 indexes as pinned"
+arun
+recheck_line boot-purge 3 " $P1=$A1 $P2=$A2 $P3=$A3" >> "$SCRATCH/arun/serial.txt"
+recheck_line apt-get-install 3 " $P1=$A2 $P2=$A2 $P3=$A3" >> "$SCRATCH/arun/serial.txt"
+checked fail "a recheck that names another digest of an index than the record" \
+    "archive-pins: the recheck before the step 'apt-get-install' names other indexes or digests than the record"
+arun
+recheck_line seal 2 " $P1=$A1 $P2=$A2" >> "$SCRATCH/arun/serial.txt"
+checked fail "a recheck that leaves out an index of the record" \
+    "archive-pins: the recheck before the step 'seal' names other indexes or digests than the record"
+arun
+recheck_line seal 4 " $P1=$A1 $P2=$A2 $P3=$A3 $P3=$A3" >> "$SCRATCH/arun/serial.txt"
+checked fail "a recheck that names an index twice" \
+    "archive-pins: the recheck before the step 'seal' names other indexes or digests than the record"
+arun
+printf 'WAY-ARCHIVE recheck seal: all as pinned\n' >> "$SCRATCH/arun/serial.txt"
+checked fail "a recheck line of another form" "archive-pins: the console's recheck line of the step 'seal' is not of the form"
 arun
 printf 'other bytes\n' > "$SCRATCH/arun/results/archive-indexes/$F3"
 checked fail "a guest that names the pinned digest and brought back other bytes" \

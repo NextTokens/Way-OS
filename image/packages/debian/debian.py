@@ -11,7 +11,8 @@ file and unchanged; this file replaces only what names the default base's source
   - during the build the only package sources are Debian's two archives at the pinned snapshot,
     as tools/instance/debian/apt-snapshot.sh wrote them (way-snapshot.sources: the archive and
     the security archive, each with its own one-key keyring), and every index APT fetched comes
-    from one of the two;
+    from one of the two; immediately before each package transaction the lists in use are checked
+    against the pinned indexes again (index_check), and none is ever fetched again;
   - the image ships the two archives' entry disabled (debian.sources), the refusing preference
     with this base's wording, and none of the builder's sources, keyrings or settings;
   - the cleanup after the purge removes what the Debian cloud image leaves outside its packages
@@ -99,6 +100,16 @@ def snapshot_lists(values):
     return files
 
 
+def index_check(step):
+    """Immediately before each package transaction of the step: the indexes in use are the pinned
+    ones, and every list is the file they name (the package-source step's --recheck; it fetches
+    nothing, and withdraws every source when they are not)."""
+    done = subprocess.run(['sh', str(guest.PAYLOAD / '.way-apt-snapshot.sh'), '--recheck', step],
+                          stdin=subprocess.DEVNULL)
+    if done.returncode:
+        guest.fail(f'the package indexes in use are not the pinned ones (before {step})')
+
+
 def keyring():
     for path in PACKAGE_KEYRINGS:
         if path.is_file():
@@ -181,6 +192,7 @@ def seal():
 guest_enforce, guest_seal = guest.enforce, guest.seal
 guest.sources_check = sources_check
 guest.snapshot_lists = snapshot_lists
+guest.index_check = index_check
 guest.sources_text = sources_text
 guest.quiet_coredump = quiet_coredump
 guest.enforce = enforce

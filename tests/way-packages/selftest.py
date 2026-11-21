@@ -217,6 +217,20 @@ def run_check(image, kind, manifest_path, base=None):
     return done.returncode, done.stdout + done.stderr
 
 
+def sealed_pins(values):
+    """(APT's file name, pinned SHA-256) of each pinned signed index, as packages/guest.py's seal
+    records them: the file name as tools/instance/debian/apt-snapshot.sh makes it."""
+    url = {'debian': values['WL_ARCHIVE_URL'], 'debian-security': values['WL_ARCHIVE_SECURITY_URL']}
+    rows = []
+    for line in (ROOT / 'tools/instance/debian/archive-pins').read_text().splitlines():
+        if line.startswith('index '):
+            _, index, _, digest = line.split()
+            archive_name, suite = index.split('/')
+            path = url[archive_name].removeprefix('https://') + f'/{values["WL_ARCHIVE_SNAPSHOT"]}/dists/{suite}/InRelease'
+            rows.append((path.replace('/', '_'), digest))
+    return rows
+
+
 def debian_tree():
     """The good tree of a Debian image (image/packages/check.py --base debian): its lists, its
     two archives' entry as packages/debian.py seals it, its pin."""
@@ -242,7 +256,9 @@ def debian_tree():
     files['etc/way/image-manifest'] = (
         f'format=1\nkernel_release={RELEASE}\narchive_snapshot={values["WL_ARCHIVE_SNAPSHOT"]}\n').encode()
     files['etc/way/archive-snapshot'] = (
-        f'snapshot={values["WL_ARCHIVE_SNAPSHOT"]}\nurl={url}\nkind=standard\n').encode()
+        f'snapshot={values["WL_ARCHIVE_SNAPSHOT"]}\nurl={url}\nkind=standard\n'
+        + ''.join(f'{digest}  {name}\n' for name, digest in sealed_pins(values))
+        + f'security_url={values["WL_ARCHIVE_SECURITY_URL"]}/{values["WL_ARCHIVE_SNAPSHOT"]}/\n').encode()
     del files[image_check.SOURCES]
     files['etc/apt/sources.list.d/debian.sources'] = debian.sources_text(values).encode()
     files[image_check.PREFERENCES] = (
@@ -268,6 +284,10 @@ def debian_cases(work, ubuntu_good):
     code, text = run_check(disk(work, 'debian-good', files, None), 'standard', manifest_path, 'debian')
     result('Debian: good image passes', code == 0 and 'base=debian' in text and 'built=1' in text, text[-400:])
     sources = 'etc/apt/sources.list.d/debian.sources'
+    seal = 'etc/way/archive-snapshot'
+    sealed = files[seal].decode()
+    first = re.search(r'^([0-9a-f]{64})  (\S+)$', sealed, re.M)
+    other = '0' * 64 if first[1] != '0' * 64 else '1' * 64
     text_of = files[sources].decode()
     security = text_of[text_of.index('\nTypes: deb\nURIs: https://snapshot.debian.org/archive/debian-security'):]
     cases = [
@@ -283,6 +303,12 @@ def debian_cases(work, ubuntu_good):
         ('Debian: a refused package installed', 'var/lib/dpkg/status',
          files['var/lib/dpkg/status'].decode() + 'Package: cloud-init\nStatus: install ok installed\nVersion: 1\n\n',
          'refused packages installed'),
+        ('Debian: the seal records one index at another digest than its pin', seal,
+         sealed.replace(first[0], f'{other}  {first[2]}'), 'not its pin'),
+        ('Debian: the seal records no digest of one pinned index', seal,
+         sealed.replace(first[0] + '\n', ''), 'records no digest of the pinned index'),
+        ('Debian: the seal records an index that no pin names', seal,
+         sealed + f'{first[1]}  {first[2].replace("_dists_", "_dists_x")}\n', 'that no pin names'),
     ]
     for name, path, text_new, expected in cases:
         root = dict(files)
@@ -669,8 +695,9 @@ def guest_scripts_case():
         # composes the two), whose snapshot stays the only source until the seal.
         if path == 'image/secureboot/builder.sh':
             continue
-        # Runs from image/builder.sh after the snapshot helper, in the same builder guest
-        # (its apt-get update only when the snapshot's indexes are not there yet).
+        # Runs from the builder after the snapshot helper, in the same builder guest: a purge and
+        # simulations (the default base's also an apt-get update when the snapshot's indexes are
+        # not there yet; on the Debian base nothing fetches them again: debian_refresh_case).
         if path in ('image/guest/boot-purge.sh', 'image/debian/boot-purge.sh'):
             continue
         # A host test (no guest): its package lines are fixture text it feeds the desktop payload's
@@ -684,6 +711,24 @@ def guest_scripts_case():
            '.way-apt-snapshot.sh' in helper and '.way-archive' in helper)
 
 
+REFRESH = re.compile(r'apt-get\s+(-\S+\s+)*update|\bapt\s+(-\S+\s+)*update|apt-helper\s+(-\S+\s+)*download|apt\.systemd\.daily')
+
+
+def debian_refresh_case():
+    """No guest step or helper of the Debian image's build fetches the package indexes again after
+    the package-source step has proved them (a step that finds them missing fails): the files
+    image/build.sh stages for that base (its boot purge over the default base's)."""
+    staged = sorted(path for folder in ('image/debian', 'image/guest') for path in (ROOT / folder).iterdir()
+                    if path.is_file() and not (folder == 'image/guest' and path.name == 'boot-purge.sh'))
+    staged += [ROOT / 'image/packages/guest.py', ROOT / 'image/packages/debian/debian.py', ROOT / 'image/ask-build.sh']
+    found = [f'{path.relative_to(ROOT)}: {match[0]}' for path in staged
+             for match in REFRESH.finditer(path.read_text(errors='replace'))]
+    result('the Debian build fetches no index after the proof', not found, str(found[:3]))
+    # The rule itself: it finds the refresh the Debian boot purge once had.
+    result('the refresh rule finds an index refresh',
+           bool(REFRESH.search('    apt-get update > "$results/boot-purge-apt-update.log" 2>&1')))
+
+
 def main():
     if not SCRATCH.is_relative_to((ROOT / 'local/tmp').resolve()):
         raise SystemExit('TMPDIR must stay under local/tmp')
@@ -692,6 +737,7 @@ def main():
     list_case()
     exposure_case()
     guest_scripts_case()
+    debian_refresh_case()
     image_builders_case()
     agreement_case()
     staging_case()

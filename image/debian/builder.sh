@@ -33,6 +33,13 @@ sh guest/scheduler.sh stop "$WAY_RESULTS"
 export SOURCE_DATE_EPOCH=$(cat kernel/source-date-epoch)
 case "$SOURCE_DATE_EPOCH" in ''|*[!0-9]*) fail 'invalid source date epoch';; esac
 sh /way/payload/.way-apt-snapshot.sh || fail 'the archive snapshot could not be used'
+# The indexes are proved once, above, and fetched never again. Immediately before each package
+# transaction they are checked against the pins again (.way-apt-snapshot.sh --recheck): here for
+# the boot purge (in guest/boot-purge.sh nothing before its purge touches them), and in the
+# package step before each of its own (packages/debian.py). The seal records them as they were
+# at the end, and the build machine compares that record with the pins (image/packages/check.py).
+sh /way/payload/.way-apt-snapshot.sh --recheck boot-purge ||
+    fail 'the package indexes in use are not the pinned ones (before the boot purge)'
 # Owner decision 9: no distribution kernel or distributor-signed loader stays (guest/boot-purge.sh).
 # First, with the pin it installs, so that the package step's solver never sees one: the list
 # names none, and enforce would otherwise purge them without the plan check of purge-plan.sh.

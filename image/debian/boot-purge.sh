@@ -68,8 +68,9 @@ fi
 held='linux-image-cloud-amd64 linux-image-amd64 linux-headers-amd64 shim-signed grub-efi-amd64-signed systemd-boot-efi-amd64-signed debian-installer-13-netboot-amd64 golang-1.24-src ipxe'
 unpinned='-o Dir::Etc::PreferencesParts=/nonexistent -o Dir::Etc::Preferences=/nonexistent'
 # shellcheck disable=SC2086
+# The indexes are the ones the package-source step proved; none is fetched again here.
 if ! apt-cache $unpinned policy linux-image-cloud-amd64 | grep -q 'Candidate: [0-9]'; then
-    apt-get update > "$results/boot-purge-apt-update.log" 2>&1 || fail 'package indexes unavailable'
+    fail 'the pinned package indexes are missing (no step fetches them again after the proof)'
 fi
 # shellcheck disable=SC2086
 apt-cache $unpinned policy $held > "$results/boot-hold-unpinned.log"

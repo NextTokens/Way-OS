@@ -20,6 +20,9 @@
 #     kernel log's dump included, or results/.way-archive-unpinned): such a run never passes;
 #   - the record (results/archive-indexes.txt) is there, and the indexes the console names
 #     (WAY-ARCHIVE index ...) are exactly its lines;
+#   - every check of the indexes before a later package transaction that the console shows
+#     (WAY-ARCHIVE recheck <step>: ...: <archive>/<suite>=<sha256> ...) names exactly the
+#     record's indexes with the record's digests (the indexes did not change after the proof);
 #   - each index was fetched for the pinned time (APT's file name holds the time asked for),
 #     and the copy the run brought back (results/archive-indexes/<file>) has the recorded SHA-256;
 #   - the record against the pins, with the step's own comparison
@@ -170,6 +173,29 @@ if ! cmp -s "$work/said" "$work/kept"; then
     done < "$work/names"
     [ "$faults" -gt "$before" ] || fault "the console's index lines are not the record's lines (the files differ, no index told apart)"
 fi
+# Each recheck the console shows names the record's indexes and digests, no other (awk reads the
+# record and the console as data; a step's name is printed only through shown).
+awk -v record="$work/record" '
+    BEGIN {
+        while ((getline line < record) > 0) { split(line, f, " "); want[f[1] "=" f[3]] = 1; n++ }
+    }
+    /^WAY-ARCHIVE recheck / {
+        rest = $0; sub(/^WAY-ARCHIVE recheck /, "", rest)
+        step = rest; sub(/:.*/, "", step)
+        if (!sub(/^[^:]*: [0-9]+ indexes as pinned, [0-9]+ lists as they name them:/, "", rest)) {
+            print "bad\t" step; next
+        }
+        m = split(rest, pair, " "); delete got; good = (m == n)
+        for (k = 1; k <= m; k++) { if (!(pair[k] in want) || (pair[k] in got)) good = 0; got[pair[k]] = 1 }
+        print (good ? "same" : "other") "\t" step
+    }' "$work/console" > "$work/rechecks"
+while IFS='	' read -r verdict step || [ -n "$verdict" ]; do
+    case "$verdict" in
+    same) ;;
+    bad) fault "the console's recheck line of the step '$(shown "$step")' is not of the form the step prints" ;;
+    *) fault "the recheck before the step '$(shown "$step")' names other indexes or digests than the record (the indexes changed after the proof)" ;;
+    esac
+done < "$work/rechecks"
 
 # Each index for the pinned time, and the bytes brought back are the recorded ones.
 # The record is in the one form (read_record): six fields, each line ended by a newline.

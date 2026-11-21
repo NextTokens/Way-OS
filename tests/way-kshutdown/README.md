@@ -14,7 +14,8 @@ the `audit` variant (`kernel/variants.conf`: the dev variant with the kernel's v
 proxy, so that the anchor cases can run the TPM emulator inside the guest as `tests/way-audit`
 does). Takes `WL_KERNEL_SRC`, or `WL_KERNEL_OUT` for a build that exists. Each boot has a time
 limit (`WL_VM_SECONDS`: 90 s, 400 s for `anchor-stop`), and the way down a bound of its own,
-from the guest's `going-down` line to the kernel's last line: 5 s, and 260 s for
+from the guest's `going-down` line to the kernel's last line: 5 s (10 s for `anchor-kill`, which
+waits for the module's warning first), and 260 s for
 `anchor-stop`, whose TPM answers nothing (the TPM driver waits up to 120 s for a command under
 way and up to 120 s for its own shutdown command, with or without the Way module).
 

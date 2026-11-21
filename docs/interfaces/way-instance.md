@@ -564,6 +564,10 @@ hands only that disk out of the guest (unit B3b, the fresh root: `image/debian/l
   (`local/build/instance-debian/` on the Debian base); a run that did not pass deletes it with
   its other disks and says so. It is never kept over a file of that name: the name is refused
   before anything boots when such a file exists, and a file that appeared during the run fails it.
+- The instance disk stays the guest's first disk, `/dev/vda` (the image builders' guards name
+  it): the target drive has a PCI slot of its own (`0x18`), after every slot the instance's other
+  devices are given, so it is the last virtio disk the guest finds. Without it, a disk given as
+  `-device` is created before the other disks and takes the first name.
 - A run with a target drive is always shut down in the normal way, its shutdown judged
   (`WL_INSTANCE_SHUTDOWN=judged`), so that the guest's file systems on it are unmounted; the
   drive honours the guest's flushes (`cache=writeback`).
@@ -578,7 +582,8 @@ hands only that disk out of the guest (unit B3b, the fresh root: `image/debian/l
 - Cases: `tests/way-tools/run.sh` (attached once under its serial, kept with what the guest wrote,
   deleted after a failing run, each refusal); one instance run proves it end to end (a payload
   writes a known pattern onto the drive, the kept drive holds exactly the pattern, and a failing
-  twin leaves no drive).
+  twin leaves no drive; the payload fails unless the root is on `/dev/vda` and the target is the
+  last virtio disk).
 
 ## The kernel
 

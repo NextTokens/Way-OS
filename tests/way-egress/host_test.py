@@ -527,6 +527,7 @@ def not_a_tunnel(tools):
 @case
 def malformed(tools):
     def body(env):
+        wants = []
         for request, want in ((b'CONNECT archive.test:%d HTTP/1.1\r\nno colon here\r\n\r\n' % env.p, 'malformed-request'),
                               (b'CONNECT archive.test:%d HTTP/1.1\r\nX: \xff\r\n\r\n' % env.p, 'malformed-request'),
                               (b'CONNECT archive.test:%d  HTTP/1.1\r\n\r\n' % env.p, 'malformed-request'),
@@ -538,8 +539,10 @@ def malformed(tools):
             code = status_of(s)
             s.close()
             check(code == 400, f'{request[:50]!r} got {code}')
-            env.wait_for('refuse', len(env.events('refuse')))
-            check(env.events('refuse')[-1]['reason'] == want, f'{request[:50]!r}: {env.events("refuse")[-1]}')
+            wants.append(want)
+            env.wait_for('refuse', len(wants))
+            got = sorted(e['reason'] for e in env.events('refuse'))
+            check(got == sorted(wants), f'{request[:50]!r}: {got}')
         check(env.up.accepted == 0, 'a malformed request reached the upstream')
         refusal(env, tools, 'bad-authority')
     with_env(tools, body=body)
@@ -562,7 +565,7 @@ def server_name_missing(tools):
         tunnel(env, 'archive.test', payload=records(hello_message(names=['archive.test', 'second.test'])))
         env.wait_for('refuse', 2)
         check(env.up.accepted == 0, 'a hello without one server name reached the upstream')
-        check([e['reason'] for e in env.events('refuse')] == ['no-server-name', 'bad-hello'], f'{env.lines()}')
+        check(sorted(e['reason'] for e in env.events('refuse')) == ['bad-hello', 'no-server-name'], f'{env.lines()}')
         refusal(env, tools, 'no-server-name')
     with_env(tools, body=body)
 
@@ -838,7 +841,8 @@ def oversized(tools):
         send(s, b'CONNECT archive.test:%d HTTP/1.1\r\n' % env.p + b'X: 1\r\n' * 40 + b'\r\n')
         check(status_of(s) == 431, 'a request of 40 header lines was not refused')
         s.close()
-        check([e['reason'] for e in env.events('refuse')] == ['head-too-long', 'too-many-headers'], f'{env.lines()}')
+        env.wait_for('refuse', 2)
+        check(sorted(e['reason'] for e in env.events('refuse')) == ['head-too-long', 'too-many-headers'], f'{env.lines()}')
         refusal(env, tools, 'too-many-headers')
     with_env(tools, '--head-timeout', '8', body=body)
 

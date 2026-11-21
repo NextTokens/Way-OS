@@ -5,14 +5,14 @@ workload, active mode does not beat the kernel's default scheduler: median
 wake-up lateness rises from 63.49 us to 1320.38 us and the 99th percentile from
 2073.07 us to 2328.49 us. Throughput differences are small. Shadow itself is a
 simple BPF fair scheduler, and also has worse latency than the kernel default.
-Leave the kernel default running outside experiments; nothing installs or
+Leave the kernel default running outside experiments; no service or boot script installs or
 starts this scheduler automatically.
 
-All BPF execution and all scheduler tests take place in QEMU guests. No kernel
-patch is needed. The tested kernel is commit
-`ca281681149daf18c1c6fcb689535d629ba855c1` (Linux 7.3.4, including consent), built
-in the unit's own output directory. The product is under `kernel/bpf/sched/`;
-test-only fault injection is under `tests/way-sched/`.
+BPF loading and scheduler tests run inside QEMU guests. No kernel
+patch is needed. The 2026-11-14 measurements ran on kernel commit
+`ca281681149daf18c1c6fcb689535d629ba855c1` (Linux 7.3.4, including consent, now an ancestor of
+`main`), built in the unit's own output directory. The product is under `kernel/bpf/sched/`;
+test fault injection is under `tests/way-sched/`.
 
 ## Build and run
 
@@ -39,7 +39,7 @@ The development kernel already enables sched_ext, BPF, and BTF. Without a
   tools already unpacked in `local/toolroot`. No new packages were needed.
 - Explicitly supplies the selected build's `vmlinux` to the in-tree sched_ext
   Makefile. Generates `build/include/vmlinux.h` from that file, including when
-  switching to an older build. It never uses the host kernel's BTF.
+  switching to an older build, via `VMLINUX_BTF="$KOUT/vmlinux"` rather than host kernel BTF.
 - Uses the in-tree Makefile and headers for `scx_simple`, then compiles
   `scx_way`. Both loaders are static ELF binaries in `build/bin/`; their BPF
   programs are embedded in their generated skeletons.
@@ -47,7 +47,7 @@ The development kernel already enables sched_ext, BPF, and BTF. Without a
   bounds address space and make parallelism. The kernel build uses the
   project's separate build-slot and resource limits.
 
-Only `WL_BPF_TEST=1` builds `build/test-bin/scx_broken`. It has its own source,
+Setting `WL_BPF_TEST=1` adds `build/test-bin/scx_broken` to the build. It has its own source,
 BPF object, skeleton, and loader; no fault injection exists in `scx_way` or in
 the normal kernel image. The test payload adds this binary and a static Rust
 workload without external crates. The guest has four vCPUs and 2 GiB; the host
@@ -59,7 +59,7 @@ default wall-time limit is 240 seconds (`WL_VM_SECONDS` overrides it).
 The loaders `scx_way` and `scx_broken` check for the harness's
 `way.sched_guest=1` kernel-command-line token before opening a BPF object. This
 is an operational guard, not a security boundary. The unmodified `scx_simple`
-example has no such guard and must also only be run in the guest.
+example has no such guard and should also be run inside a guest.
 
 Inside that guest, the interface is:
 
@@ -90,7 +90,7 @@ Task names set with `prctl(PR_SET_NAME, ...)` are hints:
 
 Classification is sampled when a task becomes runnable and retained until it
 becomes quiescent. Renaming an already runnable task takes effect on its next
-runnable episode. Labels are per thread; set each worker's name. A task can
+runnable episode. Labels are per thread; set the worker thread's name. A task can
 choose its own label, so this is not a trusted identity, entitlement, principal,
 or cgroup isolation mechanism.
 
@@ -99,13 +99,13 @@ The virtual-time mechanism is adapted from in-tree
 `tools/sched_ext/scx_simple.bpf.c` at the kernel commit above. Runtime is charged
 inversely to the task's normal weight. An idling task can accumulate at most one
 slice of virtual-time credit. Actual elapsed execution is charged, so a yield
-does not count as consuming a whole slice. Each individual runtime observation
+does not count as consuming a whole slice. An individual runtime observation
 is capped at one second before weight scaling.
 
 Shadow never uses the winner to change scheduling. Active divides the winner's
 virtual-time charge by two, giving that class at most a 2x effective weight
-multiplier relative to each task's normal weight. It never lowers anyone else's
-weight, changes scheduling class, or lengthens the 2 ms slice. This is a bounded
+multiplier relative to the task's normal weight. It does not lower another
+class's weight, change scheduling class, or lengthen the 2 ms slice. This is a bounded
 priority adjustment, not a hard latency or bandwidth guarantee. RT/deadline
 classes retain their kernel semantics. Full sched_ext switching is used for the
 normal, batch, idle, and ext policies.
@@ -118,21 +118,21 @@ bear on how long a task may wait under this scheduler:
 - The **stall watchdog** (`timeout_ms`, `check_rq_for_timeouts` in `ext.c`):
   once a runnable task has waited longer than the timeout, the kernel ejects
   the scheduler (exit kind 1026) and the fair class takes over. The check runs
-  as delayed work every half timeout, and the tick catches a watchdog work
-  that fails to check in. Every time quoted for it is nominal: delayed work has
-  no wall-time deadline, and a paused guest reports longer waits. The kernel
-  default and maximum timeout is 30 s.
+  as delayed work with interval `watchdog_timeout / 2` (at least 1 jiffy), and
+  the tick catches a watchdog work that fails to check in. Times quoted for it
+  are nominal: delayed work has no wall-time deadline, and a paused guest
+  reports longer waits. The kernel default and maximum timeout is 30 s.
 - **Rescue** (`sub.c`) runs sub-scheduler tasks that lack the caps for their
-  CPU, at a bandwidth only the root scheduler sets (`rescue_bandwidth_ppt`,
+  CPU, at a bandwidth configured on the root scheduler (`rescue_bandwidth_ppt`,
   `rescue_quantum_us`). A waiter parked on a CPU's rescue queue past the
   overload threshold, 16 funding periods (quantum divided by bandwidth,
   clamped to 1 to 15 s; 4096 ms with the defaults, 2% and 5 ms), makes the
   rescue timer look for the sub that used the most rescue time and eject it.
   That ejection is conditional: the timer runs as paced work without a hard
   deadline, no sub is judged within one threshold of the last ejection on that
-  CPU, and the search can find no eligible victim at all.
+  CPU, and the search can find no eligible victim.
 
-While rescue is on, the kernel warns at every load of a scheduler whose
+While rescue is on, the kernel warns when loading a scheduler whose
 watchdog is not longer than the threshold (`scx_rescue_check_timeout`), since
 such a scheduler can be stall-killed over its parked waiters first:
 
@@ -141,12 +141,12 @@ sched_ext: way: watchdog timeout 1000ms <= rescue overload threshold 4096ms
 ```
 
 Until wave 13 both `scx_way` and `scx_broken` asked for 1000 ms with rescue at
-its defaults, so each `run.sh test` boot printed it seven times (five `way`
+its defaults, so a `run.sh test` boot printed it seven times (five `way`
 loads, two `way_broken`).
 
-Neither scheduler can use rescue. Their ops have no `sub_attach`, so the
-kernel refuses any sub-scheduler under them (`-EOPNOTSUPP`), and with no subs a
-local insert goes straight to the CPU's local queue, never to its rescue queue
+Neither scheduler uses rescue. Their ops have no `sub_attach`, so the
+kernel refuses sub-schedulers under them (`-EOPNOTSUPP`, `sub.c`), and with no
+subs a local insert returns the CPU's local queue rather than its rescue queue
 (`scx_resolve_local_dsq`). Both therefore set `rescue_bandwidth_ppt =
 SCX_RESCUE_DISABLE` and keep a 1000 ms watchdog: the kernel's check then stands
 down, and a lost runnable task ejects the scheduler after a nominal 1 to 1.5 s.
@@ -154,28 +154,28 @@ down, and a lost runnable task ejects the scheduler after a nominal 1 to 1.5 s.
 | Scheduler | `timeout_ms` | Rescue |
 |---|---:|---|
 | `scx_way` | 1,000 | off (`SCX_RESCUE_DISABLE`) |
-| `scx_broken` (test only) | 1,000 | off (`SCX_RESCUE_DISABLE`) |
+| `scx_broken` (test) | 1,000 | off (`SCX_RESCUE_DISABLE`) |
 
-**If `scx_way` ever gains `sub_attach`**, rescue must be configured and the
+**If `scx_way` ever gains `sub_attach`**, rescue has to be configured and the
 watchdog raised above the overload threshold first. The loader refuses ops
 that set `sub_attach` with rescue off; with rescue on, the kernel's warning
 and this suite's log check below catch a watchdog not above the threshold.
 
 `test.sh` prints the kernel's own measure of the stall test's wait as
-`WAY-STALL caught=<s>`, as evidence only; the gate is exit kind 1026 and the
+`WAY-STALL caught=<s>`, as diagnostic evidence; the gate is exit kind 1026 and the
 ejection. The in-tree `scx_simple` keeps the 30 s default and rescue at its
 defaults, and does not warn.
 
 After `tools/run-vm.sh` passes a run, which authenticates the kernel log the
 guest handed over, `run.sh` judges that log with `tests/way-sched/check-log.sh`:
-any `sched_ext:` record of warning priority fails the run (`WAY-SCHED FAILED:
-<n> sched_ext warning(s)`). The script is sound only in that order. The
-expected ejection reports of `scx_broken` are of error priority and are not
-matched; the backtrace the kernel prints after each of them
-(`scx_log_sched_disable`, `stack_trace_print`) has no level of its own, so it
-is recorded at the default level, 4, but its lines do not start with
-`sched_ext:`. A judge of every warning-priority record must treat that
-backtrace (eight or nine lines on this kernel) after each expected ejection as
+a `sched_ext:` record of warning priority fails the run (`WAY-SCHED FAILED:
+<n> sched_ext warning(s)`). The script is sound in that order (after `run-vm.sh`
+authenticates the log). The expected ejection reports of `scx_broken` are of
+error priority and are not matched; the backtrace the kernel prints after those
+ejections (`scx_log_sched_disable`, `stack_trace_print`) has no level of its
+own, so it is recorded at the default level, 4, but its lines do not start with
+`sched_ext:`. A judge checking warning-priority records needs to treat that
+backtrace (eight or nine lines on this kernel) after an expected ejection as
 part of it.
 
 ## Scorer and observations
@@ -197,7 +197,7 @@ Linux mapping of the old inputs:
 | Recent consumption | Sum of the class's completed running intervals since the last decision, in whole milliseconds, clamped to 1,000,000 |
 | Pending inference | Number of runnable **including running** inference-labelled tasks, clamped to 1,000,000; zero for other classes |
 | Urgency rank | `3 - class_index`: 3, 2, 1 |
-| Entitlement | Nominal 100 ms period cap shifted right by 6: `100 >> 6 = 1`, equal for all classes |
+| Entitlement | Nominal 100 ms period cap shifted right by 6: `100 >> 6 = 1`, the same for the three classes |
 
 ```text
 score = -28 * consumption + 208 * pending + 836 * rank - 284 * entitlement
@@ -207,8 +207,8 @@ winner = first class with the largest score
 Weights are Q8.8, accumulated as a signed 64-bit integer without rescaling.
 The bounds above make overflow impossible. Ties choose the first class, even
 if the class is empty. The cap is a feature, not an enforced CPU quota; because
-it is equal for all classes, that weight does not affect their ranking here.
-Runnable tasks are only a stand-in for an application's actual request queue.
+it is the same for the three classes, that weight does not affect their ranking here.
+Runnable tasks are a stand-in for an application's actual request queue.
 These differences from the old six-class governor are intentional and are
 limits on transferring its learned weights.
 
@@ -219,7 +219,7 @@ There are no allocations in the scorer. Per-task BPF storage is allocated by
 last features and scores, winner, decisions per class, runnable counts,
 runtime, enqueues, and applied boosts. The loader reads it with `BPF_F_LOCK`,
 prints `WAY-SCHED` and three `WAY-SCORE` lines once a second, and prints a final
-snapshot after detaching. Counters count all events; printed rows are sampled
+snapshot after detaching. Counters accumulate across events; printed rows are sampled
 decisions, not an exhaustive decision trace. This is a local experimental map
 layout, not a stable kernel ABI.
 
@@ -227,25 +227,25 @@ layout, not a stable kernel ABI.
 
 Recorded on 2026-11-14 in the guest described above, with the kernel's normal
 1000 Hz tick and lazy preemption. No scheduler tuning or CPU-frequency setting
-was changed. All five measured workers are pinned to guest CPU 0 to create
+was changed. The five measured workers are pinned to guest CPU 0 to create
 reproducible contention; the control thread is pinned to CPU 1:
 
-- One interactive thread wakes to an absolute deadline every 5 ms and does
+- One interactive thread wakes to an absolute deadline at 5 ms intervals and does
   1,000 integer recurrence steps. Lateness is measured with CLOCK_MONOTONIC.
-- Two batch threads each run fixed 16,384-step xorshift units continuously.
-- Two inference threads each run fixed 64-by-64 integer matrix-vector units
+- Two batch threads run fixed 16,384-step xorshift units continuously.
+- Two inference threads run fixed 64-by-64 integer matrix-vector units
   continuously, with fixed inputs and bounded outputs. These are a CPU-heavy
   stand-in, not a language-model benchmark.
 
 Threads synchronize before a common start. CPU work warms up for half a second.
-Only complete units entirely within the common four-second window count toward
+Complete units entirely within the common four-second window count toward
 throughput. Every interactive deadline is recorded, including missed deadlines
 and catch-up wakes. `workload.rs` is the exact workload specification.
 
-Each mode runs five times, rotating order between default/shadow/active. The
+Default, shadow, and active run five times in rotating order. The
 table gives medians of the five per-pass statistics, not pooled percentiles.
-Each pass has 800 wake-ups; throughput is aggregate units/second across the two
-workers of that type. The gate requires no regression in any of the four
+A four-second pass has 800 wake-ups; throughput is aggregate units/second across the two
+workers of that type. The gate requires no regression across the four
 aggregate metrics and at least a 5% improvement in one; a positive synthetic
 result would still need representative workloads before promotion.
 
@@ -266,7 +266,7 @@ Per-pass p99 lateness, microseconds:
 **Verdict: the active scorer fails the benefit gate and stays shadow.** Default
 wins latency. Active reduces the shadow baseline's median and p99, but is still
 about 20.8x worse than default at the median and 12.3% worse at p99. Its batch
-and inference throughput medians improve only about 0.9% and 1.3%. Those small
+and inference throughput medians improve by about 0.9% and 1.3%. Those small
 throughput differences are not evidence of a win on this shared development
 machine. Some individual throughput passes were visibly disturbed; rotating
 order and taking five-pass medians does not eliminate host interference.
@@ -276,7 +276,7 @@ longer slice produced about 10.17 ms median and 20.16 ms p99 lateness in the
 measurement run. It is not the 2 ms shadow baseline in the table.
 
 [The measurement record](../../tests/way-sched/results/20261114-measure.log)
-contains every wake-up sample, per-pass counts, and 70 sampled three-row scorer
+contains the 12,200 wake-up samples, per-pass counts, and 70 sampled three-row scorer
 decisions. Recompute dot products, first-max choices, percentiles, throughputs,
 and the gate with:
 
@@ -293,8 +293,8 @@ interference can affect accounting as well as the measurements.
 
 ## Guest checks and integration
 
-`run.sh test` checks the unmodified example's switch and clean detach; all three
-classes; shadow with no applied boosts; active with boosts; rank-only, reversed
+`run.sh test` checks the unmodified example's switch and clean detach; the three
+classes; shadow with no applied boosts; active with boosts; rank, reversed
 rank, and tied weights; invalid weight files; and both containment cases. The
 shell's pre-existing task is checked through `/proc/<pid>/sched`:
 `ext.enabled=1` while attached and `0` after detachment or ejection. Sysfs
@@ -303,7 +303,7 @@ independently checks the scheduler name and enabled/disabled transitions.
 The broken variant behaves normally for two seconds, then either dispatches to
 an uncreated DSQ or stops dispatching runnable tasks. The kernel ejects it with
 exit kind 1024 (runtime error) or 1026 (watchdog stall), respectively. Its timeout
-is 1,000 ms with rescue off (see the watchdog section above). No test signal stops that loader: it exits only after the kernel
+is 1,000 ms with rescue off (see the watchdog section above). No test signal stops that loader: it loops on `UEI_EXITED` until the kernel
 reports the ejection. Work already running survives; a fresh workload then
 completes on the default scheduler. The kernel log is checked for warnings,
 oopses, and panics. Expected sched_ext error dumps are retained inside the guest
@@ -311,9 +311,9 @@ and their exit kinds are recorded.
 
 The functional record is
 [20261114-test.log](../../tests/way-sched/results/20261114-test.log), checked with
-the same `summarize.py`. Both functional and measurement runs report
-`run-vm: PASS`. The following required existing suites also report PASS on the
-same kernel source and build, with no kernel changes:
+the same `summarize.py`. On 2026-11-14, both functional and measurement runs reported
+`run-vm: PASS`, and the following existing suites also reported PASS on that
+kernel source and build, with no kernel changes:
 
 ```sh
 sh tests/way-lsm/run.sh normal       # 19 tests, 0 failed
@@ -327,6 +327,6 @@ No tracked existing file was changed for this unit. No tool-root additions,
 external source downloads, host BPF loads, or kernel patches were needed.
 
 Next consumers should keep active mode experimental, use the documented label
-semantics only as scheduling hints, and replace the workload proxy and collect
+semantics as scheduling hints, and replace the workload proxy and collect
 representative evidence before changing the default. Telemetry scoring is a
-separate W4 unit; this interface covers scheduling only.
+separate W4 unit; this interface covers scheduling.

@@ -1,4 +1,4 @@
-.github/workflows/host.yml	1fcfe3ced96b3ae2e88583ad21294b9cecfdd965adcbb9b045c091dc54b909ba	host-config	H	sha256=1fcfe3ced96b Hosted CI retrieves actions and a toolchain through runner registries.
+.github/workflows/host.yml	c32e0ce089da7fb898b34b739f13fa5108062e92342af9e409787c0ac91d0efc	host-config	H	sha256=c32e0ce089da Hosted CI retrieves actions and a toolchain through runner registries; the publish job's checkout also fetches this repository's whole history (fetch-depth 0) for the publication freeze.
 hosttests/way-consent/Cargo.lock	93a44f02dd5e6db1e00006360cdea5364a98588ef1729380a5a1d2b89a54a5ad	config-local	B10	sha256=93a44f02dd5e Host-test lock has no external packages; the digest guards registry additions.
 hosttests/way-consent/Cargo.toml	b837e88a3533f0f873f5345bbe79983a3bf2a46e5d2596aea8f4f233ff0324cc	config-local	B10	sha256=b837e88a3533 Host-test crate has no external dependencies; the digest guards dependency additions.
 hosttests/way-decide/Cargo.lock	f94fa4e8975fac9aca457fa853e3983958db0ff90eabd57a96635b2851154b3f	config-local	B10	sha256=f94fa4e8975f Host-test lock has no external packages; the digest guards registry additions.

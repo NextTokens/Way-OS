@@ -73,11 +73,13 @@ tests/way-store/regressions.sh	rustup	1	mention	B10	comment
 tests/way-tools/boot-names.py	cargo	1	mention	B10	fixture
 tests/way-tools/boot-names.py	rustup	1	mention	B10	comment
 tests/way-tools/boot-names.py	rustup	1	mention	B10	fixture
+tests/way-tools/publish_check_test.py	git-remote	1	mention	pubrules	local-operand
 tests/way-tools/run.sh	apt	7	mention	B10	fixture
 tests/way-tools/run.sh	apt-get	3	mention	B10	comment
 tests/way-tools/run.sh	apt-get	3	mention	B10	fixture
 tests/way-tools/run.sh	curl	1	mention	B10	comment
 tests/way-tools/run.sh	curl	19	mention	B10	fixture
+tests/way-tools/sanitize_export_test.py	apt	2	mention	pubrules	fixture
 tests/way-tools/sanitize_export_test.py	git-remote	2	mention	B10	fixture
 tests/way-tools/source_guard_test.py	AF_INET	1	mention	B10	fixture
 tests/way-tools/source_guard_test.py	HTTPSConnection	1	mention	B10	fixture

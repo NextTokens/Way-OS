@@ -18,7 +18,9 @@ OUT=${WL_TOOLS_WARN_OUT:-$WL/local/build/kernel-way-tools-warn}
 SCRATCH=${WL_TOOLS_TEST_SCRATCH:-$WL/local/tmp/way-tools-test}/hostile
 NAME=way-tools-hostile
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-# How the runner is read (tools/run-vm-verdict.sh).
+# How the runner is read: its status, its last line, its record of reasons (tools/run-reasons.sh,
+# tools/run-vm-verdict.sh); never the text of its output for why a run failed.
+. "$WL/tools/run-reasons.sh"
 . "$WL/tools/run-vm-verdict.sh"
 fail() { echo "hostile: FAIL $*" >&2; exit 1; }
 grep -q '^CONFIG_LKDTM=y' "$OUT/.config" 2>/dev/null || fail "no kernel with the crash-test module at $OUT (run tests/way-tools/real-warning.sh first)"
@@ -69,8 +71,10 @@ guest quiet
 [ "$verdict" = pass ] || fail "the hostile test without a warning did not pass: the hand-over needs something the test replaced: $(grep '^judge-boot' "$SCRATCH/quiet.out" | head -n 5)"
 guest warning
 [ "$verdict" = fail ] || fail "the hostile test hid a real warning: the run passed"
-run_vm_failed_for "$SCRATCH/warning.out" "$status" || fail "warning: the run did not fail for the judge's reasons alone: $run_vm_why"
-grep -E 'judge-boot: .*splat: ' "$SCRATCH/warning.out" | grep -q 'WARNING: .*lkdtm' || fail "the run failed for another reason: $(grep '^judge-boot' "$SCRATCH/warning.out" | head -n 5)"
-grep '^judge-boot: .*splat: ' "$SCRATCH/warning.out" | head -n 2 | sed 's/^/hostile:   /'
+run_vm_failed_for "$SCRATCH/warning.out" "$status" judge.log.splat judge.log.warning ||
+    fail "warning: the run did not fail for the warning alone: $run_vm_why"
+splat=$(run_vm_reason "$SCRATCH/warning.out" "$status" judge.log.splat) || splat=""
+printf '%s\n' "$splat" | grep -q 'WARNING: .*lkdtm' || fail "the run failed on another splat: $splat"
+echo "hostile:   the record's splat: $splat"
 rm -f "$WL/local/build/initramfs-$NAME.cpio.gz"
 echo "hostile: PASS (with every tool replaced and a forged hand-over on the console, the real warning fails the run; without it the run passes)"

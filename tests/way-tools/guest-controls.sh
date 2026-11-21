@@ -32,8 +32,19 @@ OUT=${WL_KERNEL_OUT:-$(WL_KERNEL_SRC=$SRC sh tools/kernel-variant.sh dev)}
 SCRATCH=${WL_TOOLS_TEST_SCRATCH:-$WL/local/tmp/way-tools-test}/guest-controls
 NAME=way-tools-controls
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-# How the runner is read (tools/run-vm-verdict.sh).
+# How the runner is read: its status, its last line, its record of reasons (tools/run-reasons.sh,
+# tools/run-vm-verdict.sh); never the text of its output for why a run failed.
+. "$WL/tools/run-reasons.sh"
 . "$WL/tools/run-vm-verdict.sh"
+# failed_for <guest> <code> <what its detail holds> <code...>: the guest's run failed for exactly
+# those codes, and the first reason of <code> in its record holds that text.
+failed_for() {
+    guest_name=$1 guest_code=$2 guest_text=$3
+    shift 3
+    run_vm_failed_for "$SCRATCH/$guest_name.out" "$status" "$@" || fail "$guest_name: not for exactly $*: $run_vm_why"
+    run_vm_reason "$SCRATCH/$guest_name.out" "$status" "$guest_code" | grep -q -F -e "$guest_text" ||
+        fail "$guest_name: its record's $guest_code does not say '$guest_text': $(run_vm_reason "$SCRATCH/$guest_name.out" "$status" "$guest_code")"
+}
 fail() { echo "guest-controls: FAIL $*" >&2; exit 1; }
 [ -f "$OUT/arch/x86/boot/bzImage" ] || fail "no kernel build at $OUT (WL_KERNEL_OUT names one; without it tools/kernel-variant.sh dev builds it)"
 mkdir -p "$SCRATCH/module" "$SCRATCH/forged-exit" "$SCRATCH/killed" "$SCRATCH/burst" "$SCRATCH/stamps" \
@@ -71,12 +82,10 @@ guest() {
 why() { grep '^judge-boot' "$SCRATCH/$1.out" | head -n 4; }
 guest forged-exit
 [ "$verdict" = fail ] || fail "a test that exits 3 passed because it printed an exit line of 0"
-run_vm_failed_for "$SCRATCH/forged-exit.out" "$status" || fail "forged-exit: the run did not fail for the judge's reasons alone: $run_vm_why"
-grep -q "exit status, as the hand-over saw it, was 3" "$SCRATCH/forged-exit.out" || fail "forged-exit failed for another reason: $(why forged-exit)"
+failed_for forged-exit judge.test-status "exit status, as the hand-over saw it, was 3" judge.log.marker judge.test-status
 guest killed
 [ "$verdict" = fail ] || fail "a test that killed the script around it passed"
-run_vm_failed_for "$SCRATCH/killed.out" "$status" || fail "killed: the run did not fail for the judge's reasons alone: $run_vm_why"
-grep -q "exit status, as the hand-over saw it, was 137" "$SCRATCH/killed.out" || fail "killed failed for another reason: $(why killed)"
+failed_for killed judge.test-status "exit status, as the hand-over saw it, was 137" judge.log.marker judge.test-status
 guest burst
 [ "$verdict" = pass ] || fail "a healthy burst of late kernel records failed the run: $(why burst)"
 # seen <payload>: which late records the console holds from the hand-over's beginning on
@@ -98,8 +107,7 @@ echo "guest-controls:   late records of priority 6: $total printed by the hand-o
 # print, with its priority, or on the console after the print, where every line is a warning.
 guest warn-burst
 [ "$verdict" = fail ] || fail "a burst of kernel records of priority 4 passed"
-run_vm_failed_for "$SCRATCH/warn-burst.out" "$status" || fail "warn-burst: the run did not fail for the judge's reasons alone: $run_vm_why"
-grep -q 'warning: <4> .*way-tools: late record ' "$SCRATCH/warn-burst.out" || fail "warn-burst failed for another reason: $(why warn-burst)"
+failed_for warn-burst judge.log.warning "way-tools: late record " judge.log.warning
 seen warn-burst
 echo "guest-controls:   late records of priority 4: $total in all, $handed in the hand-over's print, $((total - handed)) on the console after it, none missing between"
 # A kernel line of priority 4 that is no splat fails the run; an entry of the allow-list
@@ -107,8 +115,7 @@ echo "guest-controls:   late records of priority 4: $total in all, $handed in th
 # about its console under lists made here.)
 guest warn-line
 [ "$verdict" = fail ] || fail "a kernel record of priority 4 that is no splat passed"
-run_vm_failed_for "$SCRATCH/warn-line.out" "$status" || fail "warn-line: the run did not fail for the judge's reasons alone: $run_vm_why"
-grep -q 'warning: <4> .*way-tools: a line of priority 4 that is no splat' "$SCRATCH/warn-line.out" || fail "warn-line failed for another reason: $(why warn-line)"
+failed_for warn-line judge.log.warning "way-tools: a line of priority 4 that is no splat" judge.log.warning
 rejudge() { # <list> <pass|fail> <what>
     got=pass
     sh tools/judge-boot.sh --name warn-line --scope guest:small --scope "vm:$NAME" --console "$log" --printed --allow "$1" > "$SCRATCH/rejudge.out" 2>&1 || got=fail
@@ -138,7 +145,7 @@ unset WL_KERNEL_LOG_ALLOW
 # console, which then takes priority 0 to 4 alone, and so a warning.
 guest poweroff-line
 [ "$verdict" = fail ] || fail "a kernel line of priority 4 in the power-off's work passed"
-grep -q "warning: <w> .*way-tools: a line of priority 4 in the kernel's power-off work" "$SCRATCH/poweroff-line.out" || fail "poweroff-line failed for another reason: $(why poweroff-line)"
+failed_for poweroff-line judge.log.warning "way-tools: a line of priority 4 in the kernel's power-off work" judge.log.warning
 guest stamps
 [ "$verdict" = pass ] || fail "records with kernel-shaped time stamps, written by the test, failed the run: $(why stamps)"
 tr -d '\r' < "$log" | grep -a -q ';\\x5b    1.000000\] data that a test wrote' || fail "the stamped record is not in the hand-over"

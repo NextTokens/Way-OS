@@ -35,6 +35,7 @@ verdict=pass
 [ "$status" -eq 0 ] || verdict=fail
 # The verdict is the status; the log is the one the runner's own last line names
 # (tools/run-vm-verdict.sh).
+. "$WL/tools/run-reasons.sh"
 . "$WL/tools/run-vm-verdict.sh"
 log=$(run_vm_log "$SCRATCH/long.out" "$status") || fail "the runner's last line is not its verdict: $(tail -n 3 "$SCRATCH/long.out")"
 echo "long-record: guest judged $verdict ($log)"

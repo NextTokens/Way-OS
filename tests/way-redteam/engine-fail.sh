@@ -20,9 +20,10 @@ fail() { echo "engine-fail: FAIL $*" >&2; exit 1; }
 [ "$status" -ne 0 ] || fail "the sweep passed with $group failing"
 # run-vm.sh's own FAIL (run-rt.sh ends with its output), for this reason and no other: a failing
 # status alone, or a failed console copy beside the reason, is no failure as expected.
+. "$WL/tools/run-reasons.sh"
 . "$WL/tools/run-vm-verdict.sh"
-run_vm_failed_for "$log" "$status" "  marker: WAY-RT-FAILED [$group] " ||
-    fail "run-vm.sh did not fail the run on the failure line of $group alone: $run_vm_why"
+run_vm_failed_for "$log" "$status" judge.log.marker ||
+    fail "run-vm.sh did not fail the run on the battery's failure markers alone: $run_vm_why"
 grep -q "^WAY-RT-FAILED \[$group\] .*failure injected by RT_ENGINE_FAIL" "$log.lines" ||
     fail "the injected failure of $group was not reported"
 grep -q "^WAY-RT-FAILED \[$group\] .*child ended with status" "$log.lines" ||

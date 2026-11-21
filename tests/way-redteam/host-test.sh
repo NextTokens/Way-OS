@@ -471,36 +471,62 @@ cat > "$SCRATCH/bin/qemu-system-x86_64" <<'STANDIN'
 cat "$RT_HOST_SERIAL"
 STANDIN
 chmod 755 "$SCRATCH/bin/qemu-system-x86_64"
-# How run-vm.sh is read (tools/run-vm-verdict.sh): its status, and its own last line, which
-# run.sh and run-rt.sh keep in a file of their scratch; with it, stand-ins for a console copy
-# that fails, early or late, which no negative case may take for its own failure.
+# How run-vm.sh is read (tools/run-reasons.sh, tools/run-vm-verdict.sh): its status, its own
+# last line, which run.sh and run-rt.sh keep in a file of their scratch, and its record of
+# reasons; with them, stand-ins for a console copy that fails, early or late, which no negative
+# case may take for its own failure.
+. "$WL/tools/run-reasons.sh"
 . "$WL/tools/run-vm-verdict.sh"
 run_vm_failing_copies "$SCRATCH/copies"
 RT_HOST_PATH=""
-# runner_got <pass|fail> <what> <prepared log> <script> <mode> [line]: the run's result in $got.
-# Every case here is judged by judge.sh after run-vm.sh passed: pass or fail when run-vm.sh's own
-# last line is its PASS and judge.sh gives its PASS, or its FAIL and the line (whole) that says
-# why. A failing status alone is not a failure as expected.
+# judged_after <run-vm.sh's output> <run.sh's output>: judge.sh's own lines, those run.sh printed
+# after run-vm.sh's verdict line (judge.sh runs after it, and nothing the guest printed stands
+# there), never a line of the guest's.
+judged_after() {
+    awk -v verdict="$(sed -n '$p' "$1")" '
+        $0 == verdict { n = 0; next }
+        { keep[++n] = $0 }
+        END { for (i = 1; i <= n; i++) print keep[i] }' "$2"
+}
+# runner_got <pass|fail> <what> <prepared log> <script> <mode> [judge.sh's failing rule...]: the
+# run's result in $got. Every case here is judged by judge.sh after run-vm.sh passed: pass or
+# fail when run-vm.sh's own last line is its PASS with an empty record, and judge.sh gives its
+# PASS, or its FAIL with exactly the failing rules named (its lines "judge: FAIL <rule>", as a
+# set; never a substring, never the guest's text). A failing status alone is not a failure as
+# expected.
 runner_got() {
     case $4 in run.sh) own=$SCRATCH/first/way-redteam-host.log ;; *) own=$SCRATCH/rt/way-redteam-host.log ;; esac
     rm -f "$own"
-    got=pass
+    status=0
     env PATH="${RT_HOST_PATH:+$RT_HOST_PATH:}$SCRATCH/bin:$PATH" RT_HOST_SERIAL="$3" WL_KERNEL_OUT="$SCRATCH/kernel" \
         WL_RT_NAME=way-redteam-host WL_RT_SCRATCH="$SCRATCH/first" WL_RT_RT_SCRATCH="$SCRATCH/rt" \
-        sh "$HERE/$4" "$5" > "$SCRATCH/run.out" 2>&1 || got=fail
-    log=$(run_vm_log "$own" 0) || got="$got, without run-vm.sh's PASS as its last line"
-    if [ "$1" = pass ]; then
-        grep -q '^judge: PASS (' "$SCRATCH/run.out" || got="$got, without judge.sh's PASS"
-    else
-        grep -q '^judge: FAIL (' "$SCRATCH/run.out" && grep -q -x -F -e "$6" "$SCRATCH/run.out" ||
-            got="$got, without judge.sh's FAIL and its line '$6'"
+        sh "$HERE/$4" "$5" > "$SCRATCH/run.out" 2>&1 || status=$?
+    got=pass
+    [ "$status" -eq 0 ] || got=fail
+    if ! log=$(run_vm_log "$own" 0); then
+        got="$got, without run-vm.sh's PASS as its last line"
+        log=$(run_vm_log "$own" 1) || log=""
+    elif [ ! -f "${log%/*}/reasons" ] || [ -s "${log%/*}/reasons" ]; then
+        got="$got, without run-vm.sh's empty record"
     fi
-    # The folder run-vm.sh made for the run holds the serial log and nothing else; the log of a
-    # run that failed is the one its FAIL names.
-    [ -n "$log" ] || log=$(run_vm_log "$own" 1) || log=""
+    judged=$(judged_after "$own" "$SCRATCH/run.out")
+    want=$1
+    shift 5
+    if [ "$want" = pass ]; then
+        printf '%s\n' "$judged" | grep -q '^judge: PASS (' || got="$got, without judge.sh's PASS"
+    else
+        rules=$(printf '%s\n' "$judged" | grep '^judge: FAIL ' | grep -v '^judge: FAIL (' | LC_ALL=C sort -u || :)
+        named=$(printf '%s\n' "$@" | LC_ALL=C sort -u)
+        if [ "$#" -eq 0 ] || [ "$rules" != "$named" ] || ! printf '%s\n' "$judged" | grep -q '^judge: FAIL ('; then
+            got="$got, judge.sh's failing rules: $(printf '%s' "$rules" | tr '\n' '|')"
+        fi
+    fi
+    # The folder run-vm.sh made for the run holds the serial log and its record, nothing else.
+    rt_codes=""
     if [ -n "$log" ]; then
-        rm -f "$log"
-        rmdir "$(dirname "$log")"
+        rt_codes=$(reasons_codes "${log%/*}/reasons" | tr '\n' ' ') || rt_codes="(unreadable)"
+        rm -f "$log" "${log%/*}/reasons"
+        rmdir "${log%/*}"
     fi
     rm -f "$WL/local/build/initramfs-way-redteam-host.cpio.gz"
 }
@@ -515,22 +541,33 @@ runner fail "scenarios that printed ok fixture" "$SCRATCH/fixture.log" run.sh no
     "judge: FAIL the first battery's expiry scenario gave no verdict"
 runner pass "both batteries" "$SCRATCH/rt.log" run-rt.sh normal
 runner fail "the first battery alone" "$SCRATCH/first.log" run-rt.sh normal \
-    "judge: FAIL the rt battery did not reach its last line with failed=0"
+    "judge: FAIL the rt battery did not reach its last line with failed=0" \
+    "judge: FAIL the rt battery's lsm group did not finish" "judge: FAIL the rt battery's consent group did not finish" \
+    "judge: FAIL the rt battery's audit group did not finish" "judge: FAIL the rt battery's decide group did not finish" \
+    "judge: FAIL the rt battery's store group did not finish" "judge: FAIL the rt battery's fuzz group did not finish" \
+    "judge: FAIL the rt battery's engine group did not finish" \
+    "judge: FAIL the one rule of the batteries failed (the WAY-VERDICT lines above)"
 runner pass "the engine sweep" "$SCRATCH/engine.log" run-rt.sh engine
 runner fail "a sealed kernel" "$SCRATCH/rt.log" run-rt.sh engine \
-    "judge: FAIL the engine was sealed: the hostile-model sweep did not run"
+    "judge: FAIL the engine was sealed: the hostile-model sweep did not run" \
+    "judge: FAIL the engine's test-only switch was not on" \
+    "judge: FAIL the hostile-model sweep did not finish on an unsealed engine" \
+    "judge: FAIL no long run was interrupted (engine/interrupt)" \
+    "judge: FAIL an engine case did not run in engine mode" \
+    "judge: FAIL the one rule of the batteries failed (the WAY-VERDICT lines above)"
 runner fail "no interrupted run" "$SCRATCH/nointerrupt.log" run-rt.sh engine \
-    "judge: FAIL no long run was interrupted (engine/interrupt)"
+    "judge: FAIL no long run was interrupted (engine/interrupt)" \
+    "judge: FAIL the one rule of the batteries failed (the WAY-VERDICT lines above)"
 # The same negative case, its console copy failed early and late: the run fails, not as the case
 # expects.
 for copy in early late; do
     RT_HOST_PATH=$SCRATCH/copies/$copy
     runner_got fail "no interrupted run" "$SCRATCH/nointerrupt.log" run-rt.sh engine \
-        "judge: FAIL no long run was interrupted (engine/interrupt)"
+        "judge: FAIL no long run was interrupted (engine/interrupt)" \
+        "judge: FAIL the one rule of the batteries failed (the WAY-VERDICT lines above)"
     RT_HOST_PATH=""
     [ "$got" != fail ] || fail "run-rt.sh engine: a console copy that failed $copy was taken for the case's own failure"
-    grep -q '^run-vm: the copy of the console ended with status 1: ' "$SCRATCH/run.out" ||
-        fail "run-rt.sh engine: a console copy that failed $copy was not named: $(tail -5 "$SCRATCH/run.out")"
+    case " $rt_codes " in *" copy "*) ;; *) fail "run-rt.sh engine: a console copy that failed $copy is not in run-vm.sh's record: $rt_codes" ;; esac
 done
 ok "run.sh and run-rt.sh pass and fail the prepared runs they should, for the reasons they should ($runs runs; a console copy that failed early or late is no expected failure)"
 

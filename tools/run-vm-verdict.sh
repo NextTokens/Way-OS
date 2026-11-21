@@ -1,21 +1,22 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# How a caller reads tools/run-vm.sh, sourced. The runner's exit status is its verdict of record
-# (0 is PASS). Its own verdict line is the LAST line it writes, standard output and error taken
-# together in the order written ("> file 2>&1"). The guest writes what it likes onto the console,
-# which the runner passes on, so a line of the verdict's shape anywhere else may be the guest's:
-# a caller takes neither the verdict nor the log's path from such a line.
+# How a caller reads tools/run-vm.sh, sourced after tools/run-reasons.sh. The runner's exit status
+# is its verdict of record (0 is PASS). Its own verdict line is the LAST line it writes, standard
+# output and error taken together in the order written ("> file 2>&1"). Why a run failed is in
+# the run's record of reasons (<run>/reasons, tools/run-reasons.sh), which the runner alone
+# writes: nothing the guest prints is read for it, here or by a caller (rule C). A line of the
+# verdict's shape anywhere but last may be the guest's.
 #
 #   run_vm_log <output> <status>
 #       The log the runner's verdict names: printed, and status 0, when the output's last line
 #       is the verdict the status gives (PASS for 0, FAIL for any other); else nothing, and 1.
-#   run_vm_failed_for <output> <status> [reason]
-#       This run failed, with this reason and for no other: the status is not 0, the last line
-#       is the runner's FAIL, and among the lines that are not the console's (the log's lines are
-#       the guest's) the reason stands (a fixed string; without one, the judge's FAIL line or
-#       QEMU's status), and no other line of the runner's or the copier's own: no failed console
-#       copy, early or late, no run stopped before its verdict, no verdict that was not written,
-#       no QEMU status that is not the reason. Status 0 when it holds; else 1, why in
-#       $run_vm_why. Writes <output>.own (the output's own lines) beside the output.
+#   run_vm_failed_for <output> <status> <code>...
+#       This run failed for exactly these reasons: the status is not 0, the last line is the
+#       runner's FAIL, the record was read without error, and its set of codes EQUALS the set
+#       given (at least one; tools/run-reasons.sh lists the codes). Status 0 when it holds;
+#       else 1, with why in $run_vm_why. Every failure to read or parse is a refusal.
+#   run_vm_reason <output> <status> <code>
+#       The detail of the record's first reason of that code (the run's status not 0, its last
+#       line its FAIL); status 1, and nothing, when there is none or it cannot be read.
 
 run_vm_log() {
     run_vm_last=$(sed -n '$p' "$1" 2> /dev/null) || return 1
@@ -27,45 +28,58 @@ run_vm_log() {
     printf '%s\n' "$run_vm_path"
 }
 
+# run_vm_record <output> <status>: the record of a failed run, by its FAIL line.
+run_vm_record() {
+    case $2 in ""|*[!0-9]*|0) return 1 ;; esac
+    run_vm_console=$(run_vm_log "$1" "$2") || return 1
+    printf '%s\n' "${run_vm_console%/*}/reasons"
+}
+
 run_vm_failed_for() {
     run_vm_why=""
-    if [ "$2" -eq 0 ]; then
-        run_vm_why="the run passed"
-        return 1
-    fi
-    if ! run_vm_console=$(run_vm_log "$1" "$2"); then
+    [ "$#" -ge 3 ] || { run_vm_why="no expected reason was named"; return 1; }
+    command -v reasons_codes > /dev/null 2>&1 || { run_vm_why="tools/run-reasons.sh is not sourced"; return 1; }
+    case $2 in
+    ""|*[!0-9]*) run_vm_why="no status"; return 1 ;;
+    0) run_vm_why="the run passed"; return 1 ;;
+    esac
+    if ! run_vm_reasons=$(run_vm_record "$1" "$2"); then
         run_vm_why="its last line is not the runner's FAIL: $(sed -n '$p' "$1" 2> /dev/null | cut -c1-200)"
         return 1
     fi
-    if [ -r "$run_vm_console" ]; then
-        sed '$d' "$1" | grep -a -v -x -F -f "$run_vm_console" > "$1.own" || :
-    else
-        sed '$d' "$1" > "$1.own"
+    if ! run_vm_got=$(reasons_codes "$run_vm_reasons"); then
+        run_vm_why="its record of reasons cannot be read"
+        return 1
     fi
-    if [ -n "${3:-}" ]; then
-        grep -a -q -F -e "$3" "$1.own" || { run_vm_why="without the reason '$3'"; return 1; }
-        run_vm_other=$(grep -a -e '^run-vm: ' -e '^copy-stream: ' "$1.own" | grep -a -v -F -e "$3" | head -n 1 || :)
-    else
-        grep -a -q -e '^judge-boot: .*: FAIL (' -e '^run-vm: QEMU ended with status ' "$1.own" ||
-            { run_vm_why="without a FAIL of the judge or QEMU's status"; return 1; }
-        run_vm_other=$(grep -a -e '^run-vm: ' -e '^copy-stream: ' "$1.own" | grep -a -v '^run-vm: QEMU ended with status ' | head -n 1 || :)
-    fi
-    [ -z "$run_vm_other" ] || { run_vm_why="for another reason too: $(printf '%s' "$run_vm_other" | cut -c1-200)"; return 1; }
+    shift 2
+    run_vm_want=$(printf '%s\n' "$@" | LC_ALL=C sort -u)
+    [ "$run_vm_got" = "$run_vm_want" ] ||
+        { run_vm_why="its reasons are $(printf '%s' "$run_vm_got" | tr '\n' ' '), not $(printf '%s' "$run_vm_want" | tr '\n' ' ')"; return 1; }
+}
+
+run_vm_reason() {
+    run_vm_reasons=$(run_vm_record "$1" "$2") || return 1
+    [ -r "$run_vm_reasons" ] || return 1
+    awk -v code="$3" '$1 == code { sub(/^[^ ]* /, ""); print; found = 1; exit } END { exit !found }' "$run_vm_reasons"
 }
 
 #   run_vm_failing_copies <folder>
 #       Stand-ins for a test of the above: <folder>/early/python3 and <folder>/late/python3,
 #       each first on PATH for a run, make the runner's console copy (tools/copy-stream.py)
 #       fail: early, after 100 bytes, without reading on; late, after the whole console. Every
-#       other python3 is the real one.
+#       other python3 (the copier's --say among them) is the real one.
 run_vm_failing_copies() {
     run_vm_python=$(command -v python3)
     mkdir -p "$1/early" "$1/late"
-    printf '%s\n' '#!/bin/sh' 'case "$*" in *tools/copy-stream.py*) ;; *) exec '"$run_vm_python"' "$@" ;; esac' \
-        'for file; do :; done' 'head -c 100 > "$file"; cat "$file"' \
+    # Which program Python runs: the first argument that is no option; the stand-in acts only
+    # for the copier in its copy form (not --say), and is the real python3 for anything else.
+    run_vm_which='script=""; for argument; do case $argument in -*) ;; *) script=$argument; break ;; esac; done
+case $script in */tools/copy-stream.py) ;; *) exec '"$run_vm_python"' "$@" ;; esac
+case " $* " in *" --say "*) exec '"$run_vm_python"' "$@" ;; esac
+for file; do :; done'
+    printf '%s\n' '#!/bin/sh' "$run_vm_which" 'head -c 100 > "$file"; cat "$file"' \
         'echo "copy-stream: writing the output failed: a stand-in" >&2; exit 1' > "$1/early/python3"
-    printf '%s\n' '#!/bin/sh' 'case "$*" in *tools/copy-stream.py*) ;; *) exec '"$run_vm_python"' "$@" ;; esac' \
-        'for file; do :; done' "$run_vm_python"' "$@" || exit $?' \
+    printf '%s\n' '#!/bin/sh' "$run_vm_which" "$run_vm_python"' "$@" || exit $?' \
         'echo "copy-stream: closing $file failed: a stand-in" >&2; exit 1' > "$1/late/python3"
     chmod 755 "$1/early/python3" "$1/late/python3"
 }

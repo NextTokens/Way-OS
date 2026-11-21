@@ -316,20 +316,23 @@ made_initrd=0
 [ -e "$INITRD" ] || made_initrd=1
 cleanup() { [ "$made_initrd" = 0 ] || rm -f "$INITRD"; }
 trap cleanup EXIT
-# How run-vm.sh is read (tools/run-vm-verdict.sh): its status, and its own last line, which
-# run.sh keeps in $SCRATCH/$NAME.log; with it, stand-ins for a console copy that fails, early or
-# late, which no negative case may take for its own failure.
+# How run-vm.sh is read (tools/run-reasons.sh, tools/run-vm-verdict.sh): its status, its own
+# last line, which run.sh keeps in $SCRATCH/$NAME.log, and its record of reasons; with them,
+# stand-ins for a console copy that fails, early or late, which no negative case may take for
+# its own failure.
+. "$WL/tools/run-reasons.sh"
 . "$WL/tools/run-vm-verdict.sh"
 run_vm_failing_copies "$SCRATCH/copies"
 RT2_HOST_PATH=""
-# runner_got <pass|fail> <started|unstarted> <what> <line> [VAR=value...]: the run's result in
-# $got and $started. A run that started and passes, or fails in judge.sh's reading (a line of
-# run-rt2's own), has run-vm.sh's PASS as its last line; one that fails in run-vm.sh's own
-# reading fails there with the line as its reason and for no other (run_vm_failed_for); one that
-# did not start has no output of run-vm.sh. The output holds the line either way, and a failing
-# status alone is not a failure as expected.
+# runner_got <pass|fail> <started|unstarted> <what> <expected> [VAR=value...]: the run's result in
+# $got and $started. <expected>: the line run.sh gives its verdict with, or why it refused (its
+# own text: the lines it printed after run-vm.sh's verdict line, where nothing of the guest's
+# stands, or before any run); or, for a run that run-vm.sh itself fails, "codes:" and the codes
+# of its record, exactly (run_vm_failed_for). A run that passes, or that run.sh fails, has
+# run-vm.sh's PASS as its last line and an empty record; one that did not start has no output
+# of run-vm.sh. A failing status alone is not a failure as expected.
 runner_got() {
-    want=$1 want_started=$2 what=$3 line=$4
+    want=$1 want_started=$2 what=$3 expected=$4
     shift 4
     own=$SCRATCH/$NAME.log
     rm -f "$SCRATCH/started" "$own"
@@ -341,20 +344,33 @@ runner_got() {
     [ "$status" -eq 0 ] || got=fail
     started=unstarted
     [ ! -e "$SCRATCH/started" ] || started=started
-    log=""
-    if [ "$started" = unstarted ]; then
+    log="" rt2_codes=""
+    case $started/$expected in
+    unstarted/*)
         [ ! -e "$own" ] || got="$got, with an output of run-vm.sh"
-    elif [ "$want" = pass ] || [ "${line#run-rt2: }" != "$line" ]; then
-        log=$(run_vm_log "$own" 0) || got="$got, without run-vm.sh's PASS as its last line"
-    elif ! run_vm_failed_for "$own" "$status" "$line"; then
-        got="$got, not as expected: $run_vm_why"
-    fi
-    grep -q -F -e "$line" "$SCRATCH/run.out" || got="$got, without the line '$line'"
-    # The folder run-vm.sh made for the run holds the serial log and nothing else.
-    [ -n "$log" ] || [ ! -e "$own" ] || log=$(run_vm_log "$own" 1) || log=""
+        grep -q -x -F -e "$expected" "$SCRATCH/run.out" || got="$got, without the line '$expected'" ;;
+    started/codes:*)
+        # shellcheck disable=SC2086  # the codes are words
+        run_vm_failed_for "$own" "$status" ${expected#codes:} || got="$got, not as expected: $run_vm_why"
+        log=$(run_vm_log "$own" "$status") || log="" ;;
+    *)
+        if ! log=$(run_vm_log "$own" 0); then
+            got="$got, without run-vm.sh's PASS as its last line"
+            log=$(run_vm_log "$own" 1) || log=""
+        elif [ ! -f "${log%/*}/reasons" ] || [ -s "${log%/*}/reasons" ]; then
+            got="$got, without run-vm.sh's empty record"
+        fi
+        said=$(awk -v verdict="$(sed -n '$p' "$own")" '
+            $0 == verdict { n = 0; next }
+            /^run-rt2: / { keep[++n] = $0 }
+            END { for (i = 1; i <= n; i++) print keep[i] }' "$SCRATCH/run.out")
+        case $said in "$expected"*) ;; *) got="$got, run.sh's own line is not '$expected': $said" ;; esac ;;
+    esac
+    # The folder run-vm.sh made for the run holds the serial log and its record, nothing else.
     if [ -n "$log" ]; then
-        rm -f "$log"
-        rmdir "$(dirname "$log")"
+        rt2_codes=$(reasons_codes "${log%/*}/reasons" | tr '\n' ' ') || rt2_codes="(unreadable)"
+        rm -f "$log" "${log%/*}/reasons"
+        rmdir "${log%/*}"
     fi
 }
 runner() {
@@ -367,13 +383,13 @@ runner pass started "several groups" "run-rt2: PASS (pool oracle)" WL_RT2_GROUPS
 grep -qx "run-rt2: PASS (pool oracle)" "$SCRATCH/run.out" || fail "run.sh: several groups: verdict line"
 runner pass started "several groups, commas" "run-rt2: PASS (wedge handoff)" WL_RT2_GROUPS="wedge,handoff"
 runner pass started "one group" "run-rt2: PASS (handoff)" WL_RT2_GROUPS=handoff
-runner fail unstarted "an unknown group" "rt2: unknown group 'bogus'" WL_RT2_GROUPS=bogus
-runner fail unstarted "an unknown group beside a real one" "rt2: unknown group 'bogus'" WL_RT2_GROUPS="pool bogus"
+runner fail unstarted "an unknown group" "rt2: unknown group 'bogus' (all, or any of: pool oracle wedge handoff routes regress)" WL_RT2_GROUPS=bogus
+runner fail unstarted "an unknown group beside a real one" "rt2: unknown group 'bogus' (all, or any of: pool oracle wedge handoff routes regress)" WL_RT2_GROUPS="pool bogus"
 runner fail started "the guest ran one group of the two asked for" "run-rt2: FAIL (group oracle did not run to its end; " \
     WL_RT2_GROUPS="pool oracle" RT2_HOST_RAN=pool
 runner fail started "the guest ran all, one was asked for" "run-rt2: FAIL (the battery did not finish the groups asked for (pool); " \
     WL_RT2_GROUPS=pool RT2_HOST_RAN=all
-runner fail started "a failing group" "marker: WAY-RT2-FAILED [regress] " RT2_STUB_FAIL=regress
+runner fail started "a failing group" "codes:judge.log.marker judge.test-status" RT2_STUB_FAIL=regress
 # Both kinds of negative case again, their console copy failed early and late: each run fails,
 # not as the case expects (the late one after the expected marker was copied).
 for copy in early late; do
@@ -382,11 +398,10 @@ for copy in early late; do
         case $kind in
         judge) runner_got fail started "the guest ran one group of the two asked for" "run-rt2: FAIL (group oracle did not run to its end; " \
             WL_RT2_GROUPS="pool oracle" RT2_HOST_RAN=pool ;;
-        runner) runner_got fail started "a failing group" "marker: WAY-RT2-FAILED [regress] " RT2_STUB_FAIL=regress ;;
+        runner) runner_got fail started "a failing group" "codes:judge.log.marker judge.test-status" RT2_STUB_FAIL=regress ;;
         esac
         [ "$got" != fail ] || fail "run.sh: $what: a console copy that failed $copy was taken for the case's own failure"
-        grep -q '^run-vm: the copy of the console ended with status 1: ' "$SCRATCH/run.out" ||
-            fail "run.sh: $what: a console copy that failed $copy was not named: $(tail -5 "$SCRATCH/run.out")"
+        case " $rt2_codes " in *" copy "*) ;; *) fail "run.sh: $what: a console copy that failed $copy is not in run-vm.sh's record: $rt2_codes" ;; esac
     done
 done
 RT2_HOST_PATH=""

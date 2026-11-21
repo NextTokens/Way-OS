@@ -16,7 +16,9 @@ NAME=way-redteam-judge
 INITRD=$WL/local/build/initramfs-$NAME.cpio.gz
 
 fail() { echo "judge-test: FAIL $*" >&2; exit 1; }
-# How run-vm.sh is read: its status, and its own last line (tools/run-vm-verdict.sh).
+# How run-vm.sh is read: its status, its own last line and its record of reasons
+# (tools/run-reasons.sh, tools/run-vm-verdict.sh).
+. "$WL/tools/run-reasons.sh"
 . "$WL/tools/run-vm-verdict.sh"
 JT_PATH=""
 [ -w /dev/kvm ] || fail "run-vm.sh refuses to start without /dev/kvm, also for a stand-in"
@@ -43,8 +45,11 @@ cases=0
 # tests/way-tools/run.sh has the cases about that hand-over and about kernel splats.
 SECRET=5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de
 COMMIT=$(printf %s "$SECRET" | sha256sum | cut -c1-64)
+# judge <pass|fail> <name> [code...]: the prepared log through run-vm.sh; a negative case names
+# the codes of its record of reasons (tools/run-reasons.sh), all of them.
 judge() {
     want=$1 name=$2
+    shift 2
     serial=$SCRATCH/$name.serial
     awk -v secret="$SECRET" -v commit="$COMMIT" -v status=0 '
         NR == 1 { print "[    0.000000] Linux version 7.3.4"; print "WAY-INIT commit=" commit }
@@ -63,15 +68,16 @@ judge() {
     got=pass
     [ "$status" -eq 0 ] || got=fail
     # The verdict is the status; the log is the one run-vm.sh's own last line names, and the run
-    # folder holds it and nothing else. A run expected to fail fails for the judge's reason and
-    # no other (no failed console copy beside it).
+    # folder holds it and its record, nothing else. A run expected to fail fails for exactly the
+    # reasons named in its record, and no other (no failed console copy beside them).
     log=$(run_vm_log "$out" "$status") || fail "$name: run-vm.sh's last line is not its verdict: $(tail -n 3 "$out")"
-    if [ "$want" = fail ] && [ "$got" = fail ] && ! run_vm_failed_for "$out" "$status"; then
+    if [ "$want" = fail ] && [ "$got" = fail ] && ! run_vm_failed_for "$out" "$status" "$@"; then
         got="fail, $run_vm_why"
     fi
     cmp -s "$log" "$serial" || got="$got, on a log that is not the prepared one"
-    rm -f "$log"
-    rmdir "$(dirname "$log")"
+    jt_codes=$(reasons_codes "${log%/*}/reasons" | tr '\n' ' ') || jt_codes="(unreadable)"
+    rm -f "$log" "${log%/*}/reasons"
+    rmdir "${log%/*}"
     [ -n "${JT_PATH:-}" ] && return 0
     [ "$got" = "$want" ] || fail "$name: judged $got, expected $want"
     cases=$((cases + 1))
@@ -86,7 +92,7 @@ WAY-DONE
 LOG
 
 # The false pass: the child's line is in the log, the script's status is clean.
-judge fail rt-child-failed-status-clean <<'LOG'
+judge fail rt-child-failed-status-clean judge.log.marker <<'LOG'
 WAY-BOOT kernel=7.3.4
 WAY-RT-FAILED [engine/run-edges] (rt_engine.c:185): run_rows(in, 1, out, 0, &r): Invalid argument
 WAY-RT ok [engine] engine attack group done
@@ -95,7 +101,7 @@ WAY-TEST exit=0
 WAY-DONE
 LOG
 
-judge fail rt2-child-failed-status-clean <<'LOG'
+judge fail rt2-child-failed-status-clean judge.log.marker <<'LOG'
 WAY-BOOT kernel=7.3.4
 WAY-RT2-FAILED rt2_pool.c:300 victim issue: Input/output error
 WAY-RT2 done all failed=0
@@ -103,46 +109,46 @@ WAY-TEST exit=0
 WAY-DONE
 LOG
 
-judge fail suite-failed-with-a-space <<'LOG'
+judge fail suite-failed-with-a-space judge.log.marker <<'LOG'
 WAY-BOOT kernel=7.3.4
 WAY-CONSENT FAILED approve
 WAY-TEST exit=0
 WAY-DONE
 LOG
 
-judge fail first-battery-failed <<'LOG'
+judge fail first-battery-failed judge.log.marker <<'LOG'
 WAY-BOOT kernel=7.3.4
 WAY-REDTEAM FAILED consent_limits_fixture setup exit 90
 WAY-TEST exit=0
 WAY-DONE
 LOG
 
-judge fail test-exit-status <<'LOG'
+judge fail test-exit-status judge.log.marker judge.test-status <<'LOG'
 WAY-BOOT kernel=7.3.4
 WAY-TEST exit=1
 WAY-DONE
 LOG
 
-judge fail guest-did-not-finish <<'LOG'
+judge fail guest-did-not-finish judge.no-handover <<'LOG'
 WAY-BOOT kernel=7.3.4
 WAY-RT ok [lsm] started
 LOG
 
 # A guest that panicked never reaches the init's hand-over of the kernel log.
-judge fail kernel-panic <<'LOG'
+judge fail kernel-panic judge.no-handover <<'LOG'
 WAY-BOOT kernel=7.3.4
 [    3.141593] Kernel panic - not syncing: Attempted to kill init!
 LOG
 
 # The marker alone on its line, as a suite that says nothing more prints it.
-judge fail failed-alone-on-its-line <<'LOG'
+judge fail failed-alone-on-its-line judge.log.marker <<'LOG'
 WAY-BOOT kernel=7.3.4
 WAY-CONSENT FAILED
 WAY-TEST exit=0
 WAY-DONE
 LOG
 
-judge fail rt-failed-alone-on-its-line <<'LOG'
+judge fail rt-failed-alone-on-its-line judge.log.marker <<'LOG'
 WAY-BOOT kernel=7.3.4
 WAY-RT2-FAILED
 WAY-TEST exit=0
@@ -151,35 +157,35 @@ LOG
 
 # Every form the suites print after the space form, as the judge took them before the hyphen
 # form was added: a colon (tests/way-hook/test.sh), a quote, text run on.
-judge fail failed-with-a-colon <<'LOG'
+judge fail failed-with-a-colon judge.log.marker <<'LOG'
 WAY-BOOT kernel=7.3.4
 WAY-HOOK FAILED: no oom kill was scored
 WAY-TEST exit=0
 WAY-DONE
 LOG
 
-judge fail failed-with-a-quote <<'LOG'
+judge fail failed-with-a-quote judge.log.marker <<'LOG'
 WAY-BOOT kernel=7.3.4
 WAY-AUDITQUOTE FAILED'
 WAY-TEST exit=0
 WAY-DONE
 LOG
 
-judge fail failed-with-text-run-on <<'LOG'
+judge fail failed-with-text-run-on judge.log.marker <<'LOG'
 WAY-BOOT kernel=7.3.4
 WAY-RT FAILEDOVER to the second path
 WAY-TEST exit=0
 WAY-DONE
 LOG
 
-judge fail rt-failed-with-a-colon <<'LOG'
+judge fail rt-failed-with-a-colon judge.log.marker <<'LOG'
 WAY-BOOT kernel=7.3.4
 WAY-RT-FAILED: a child
 WAY-TEST exit=0
 WAY-DONE
 LOG
 
-judge fail rt2-failed-with-a-comma <<'LOG'
+judge fail rt2-failed-with-a-comma judge.log.marker <<'LOG'
 WAY-BOOT kernel=7.3.4
 WAY-RT2-FAILED, said the group
 WAY-TEST exit=0
@@ -216,7 +222,7 @@ LOG
 run_vm_failing_copies "$SCRATCH/copies"
 for copy in early late; do
     JT_PATH=$SCRATCH/copies/$copy
-    judge fail "rt-child-failed-status-clean-$copy-copy" <<'LOG'
+    judge fail "rt-child-failed-status-clean-$copy-copy" judge.log.marker <<'LOG'
 WAY-BOOT kernel=7.3.4
 WAY-RT-FAILED [engine/run-edges] (rt_engine.c:185): run_rows(in, 1, out, 0, &r): Invalid argument
 WAY-TEST exit=0
@@ -224,8 +230,7 @@ WAY-DONE
 LOG
     JT_PATH=""
     [ "$got" != fail ] || fail "a console copy that failed $copy was taken for the case's own failure"
-    grep -q '^run-vm: the copy of the console ended with status 1: ' "$SCRATCH/rt-child-failed-status-clean-$copy-copy.out" ||
-        fail "a console copy that failed $copy was not named: $got"
+    case " $jt_codes" in *" copy "*) ;; *) fail "a console copy that failed $copy is not in the run's record: $jt_codes" ;; esac
     cases=$((cases + 1))
     echo "judge-test: ok a negative case whose console copy failed $copy is not its expected failure ($got)"
 done

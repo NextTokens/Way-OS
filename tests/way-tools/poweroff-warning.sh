@@ -21,7 +21,9 @@ OUT=${WL_KERNEL_OUT:-$(WL_KERNEL_SRC=$SRC sh tools/kernel-variant.sh dev)}
 SCRATCH=${WL_TOOLS_TEST_SCRATCH:-$WL/local/tmp/way-tools-test}/poweroff-warning
 NAME=way-tools-poweroff
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-# How the runner is read (tools/run-vm-verdict.sh).
+# How the runner is read: its status, its last line, its record of reasons (tools/run-reasons.sh,
+# tools/run-vm-verdict.sh); never the text of its output for why a run failed.
+. "$WL/tools/run-reasons.sh"
 . "$WL/tools/run-vm-verdict.sh"
 fail() { echo "poweroff-warning: FAIL $*" >&2; exit 1; }
 [ -f "$OUT/arch/x86/boot/bzImage" ] || fail "no kernel build at $OUT (WL_KERNEL_OUT names one; without it tools/kernel-variant.sh dev builds it)"
@@ -58,7 +60,9 @@ handed=$(tr -d '\r' < "$log" | grep -a -n '^WAY-KMSG-END ' | tail -n 1 | cut -d:
 warned=$(tr -d '\r' < "$log" | grep -a -n "way-tools: a warning in the kernel's power-off work" | head -n 1 | cut -d: -f1)
 [ "${warned:-0}" -gt "${handed:-0}" ] || fail "the warning is not after the hand-over's end line on the console"
 [ "$verdict" = fail ] || fail "a warning in the kernel's power-off work, after the hand-over, was not judged: the run passed"
-run_vm_failed_for "$SCRATCH/warning.out" "$status" || fail "warning: the run did not fail for the judge's reasons alone: $run_vm_why"
-grep -E 'judge-boot: .*splat: ' "$SCRATCH/warning.out" | grep -q 'WARNING: ' || fail "the run failed for another reason: $(grep '^judge-boot' "$SCRATCH/warning.out" | head -n 5)"
+run_vm_failed_for "$SCRATCH/warning.out" "$status" judge.log.splat judge.log.warning ||
+    fail "warning: the run did not fail for the warning alone: $run_vm_why"
+splat=$(run_vm_reason "$SCRATCH/warning.out" "$status" judge.log.splat) || splat=""
+printf '%s\n' "$splat" | grep -q 'WARNING: ' || fail "the run failed on another splat: $splat"
 rm -f "$WL/local/build/initramfs-$NAME.cpio.gz"
 echo "poweroff-warning: PASS (a warning in the kernel's power-off work fails the run; the same guest without it passes)"

@@ -42,7 +42,9 @@ cat > "$SCRATCH/warning/test.sh" <<TEST
 echo $ACTION > /sys/kernel/debug/provoke-crash/DIRECT
 echo "WAY-WARN ok asked the kernel for $ACTION; this test exits 0"
 TEST
-# How the runner is read (tools/run-vm-verdict.sh).
+# How the runner is read: its status, its last line, its record of reasons (tools/run-reasons.sh,
+# tools/run-vm-verdict.sh); never the text of its output for why a run failed.
+. "$WL/tools/run-reasons.sh"
 . "$WL/tools/run-vm-verdict.sh"
 fail() { echo "real-warning: FAIL $*" >&2; exit 1; }
 # guest <control|warning>: boot it; the runner's verdict in $verdict, its output in $SCRATCH/<name>.out.
@@ -62,8 +64,10 @@ guest warning
 grep -q '^WAY-TEST exit=0' "$log" || fail "the test of the warning guest did not exit 0"
 grep -a -q -E "$EXPECT" "$log" || fail "the kernel log of the warning guest holds no report of $ACTION ($EXPECT)"
 [ "$verdict" = fail ] || fail "a guest whose kernel reported $ACTION passed"
-run_vm_failed_for "$SCRATCH/warning.out" "$status" || fail "warning: the run did not fail for the judge's reasons alone: $run_vm_why"
-grep -E 'judge-boot: .*splat: ' "$SCRATCH/warning.out" | grep -q -E "$EXPECT" || fail "the runner failed the warning guest for another reason: $(grep '^judge-boot' "$SCRATCH/warning.out" | head -n 5)"
-grep '^judge-boot: .*splat: ' "$SCRATCH/warning.out" | head -n 3 | sed 's/^/real-warning:   /'
+run_vm_failed_for "$SCRATCH/warning.out" "$status" judge.log.splat judge.log.warning ||
+    fail "warning: the run did not fail for the warning alone: $run_vm_why"
+splat=$(run_vm_reason "$SCRATCH/warning.out" "$status" judge.log.splat) || splat=""
+printf '%s\n' "$splat" | grep -q -E "$EXPECT" || fail "the runner failed the warning guest on another splat: $splat"
+echo "real-warning:   the record's splat: $splat"
 rm -f "$WL/local/build/initramfs-$NAME.cpio.gz"
 echo "real-warning: PASS (the kernel's own report of $ACTION fails the run; the same guest without it passes)"

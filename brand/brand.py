@@ -56,7 +56,8 @@ VENDOR_LOGO_FILES = tuple(
 # second paragraph (on Debian the trademark policy's own example: "X is not affiliated with
 # Debian. Debian is a registered trademark owned by Software in the Public Interest, Inc.");
 # brand_excludes and base_excludes: the dpkg path-exclude lines (with their comment) of each
-# package, None for no file.
+# package, None for no file; divert: how the identity files are diverted, 'rename' or 'copy'
+# (without rename, from the package's private copy, so no live file is ever absent: divert_copy).
 BASES = {
     'ubuntu': dict(
         diverted=DIVERTED, hidden=(), attribution='/etc/legal', codename='UBUNTU_CODENAME',
@@ -64,6 +65,7 @@ BASES = {
         alternatives=(('default.plymouth', '/usr/share/plymouth/themes/default.plymouth',
                        '/usr/share/plymouth/themes/waylinux/waylinux.plymouth', 150),),
         start_in_overview=True, affiliation='is not affiliated with or endorsed by', mark_verb='of',
+        divert='rename',
         brand_excludes="# The distributor's Settings panel for its dock is not installed on WayLinux.\n"
                        'path-exclude=/usr/share/applications/gnome-ubuntu-panel.desktop\n'
                        "# Nor the shell mode of the distributor's session, which is not installed.\n"
@@ -83,8 +85,8 @@ BASES = {
         hidden=('/usr/share/pixmaps/debian-logo.png',), attribution='/etc/motd', codename=None,
         replaces=('desktop-base',), provides=('desktop-base',), splash=False,
         alternatives=(('vendor-logos', '/usr/share/images/vendor-logos', VENDOR_LOGOS, 60),),
-        start_in_overview=False, affiliation='is not affiliated with', mark_verb='owned by',
-        brand_excludes=None, base_excludes=None),
+        start_in_overview=False, affiliation='is not affiliated with or endorsed by', mark_verb='owned by',
+        divert='copy', brand_excludes=None, base_excludes=None),
 }
 
 
@@ -394,9 +396,16 @@ def copyright_text(values, kind, base='ubuntu'):
                    ' On WayLinux systems the full text is in /usr/share/common-licenses/GPL-3.\n')
 
 
+# Where waylinux-base-files keeps its identity files when it diverts without rename: the live
+# path is never a file of the package (dpkg would delete it on removal, before the base's copy
+# is back), only this private copy, from which postinst puts it over the live file.
+PRIVATE = '/usr/share/waylinux-base-files/live'
+
+
 def base_tree(root, values, build, base='ubuntu'):
+    prefix = PRIVATE if BASES[base]['divert'] == 'copy' else ''
     for path, (mode, text) in identity(values, build, base).items():
-        write(root, path, text, mode)
+        write(root, prefix + path, text, mode)
     if base == 'debian':
         write(root, f"/etc/dpkg/origins/{values['ID']}", origins(values))
     if BASES[base]['base_excludes']:
@@ -411,6 +420,9 @@ def control(values, package, description, extra=''):
 
 
 def divert_scripts(base='ubuntu'):
+    """The maintainer scripts of waylinux-base-files: {name: text}."""
+    if BASES[base]['divert'] == 'copy':
+        return divert_copy(base)
     paths = ' '.join(BASES[base]['diverted'] + BASES[base]['hidden'])
     preinst = f"""#!/bin/sh
 # Keep the distributor's identity files aside so that its base-files upgrades write there.
@@ -441,7 +453,112 @@ if [ "$1" = purge ]; then
     done
 fi
 """
-    return preinst, postrm
+    return {'preinst': preinst, 'postrm': postrm}
+
+
+# Shell helpers of divert_copy(): whether a path is there (a dangling link counts), whether two
+# paths hold the same file or link, an atomic put (a copy beside the target, then rename(2) over
+# it, so a reader sees the old file or the new one and never none), and whether this package
+# diverts a path.
+COPY_HELPERS = r'''PKG=waylinux-base-files
+here() { [ -e "$1" ] || [ -L "$1" ]; }
+same() {
+    if [ -L "$1" ] || [ -L "$2" ]; then
+        [ -L "$1" ] && [ -L "$2" ] && [ "$(readlink "$1")" = "$(readlink "$2")" ]
+    else
+        cmp -s "$1" "$2"
+    fi
+}
+put() { rm -f "$2.waylinux-new" && cp -P -p "$1" "$2.waylinux-new" && mv -f -T "$2.waylinux-new" "$2"; }
+# A failed query stops the script: read as "not diverted", it would copy our file over the saved
+# original on an upgrade.
+ours() { owner=$(dpkg-divert --listpackage "$1") || exit 1; [ "$owner" = "$PKG" ]; }
+'''
+
+
+def divert_copy(base):
+    """The scripts of waylinux-base-files diverting WITHOUT rename.
+
+    preinst (install, upgrade): for each path this package does not divert yet, the live file
+    (still the base's own) is copied aside to *.distrib, then the diversion is added with
+    --no-rename; the live file stays. A path already diverted (a second install, an upgrade) is
+    left alone, so the saved original is never overwritten. postinst (configure, and the abort-*
+    calls that undo a failed removal or upgrade) puts the private copy over the live file
+    atomically. prerm (remove) puts the saved original back over the live file atomically while
+    the diversion still stands; a live file changed by hand since is kept as *.waylinux-old.
+    postrm (remove, purge, abort-install) then drops the copy aside and removes the diversion
+    with --no-rename. A failure at any step leaves every live path present, holding the base's
+    file or ours. The hidden paths (no replacement) are diverted with rename, as before."""
+    spec = BASES[base]
+    paths = ' '.join(spec['diverted'])
+    hidden = ' '.join(spec['hidden'])
+    head = ("#!/bin/sh\n# waylinux-base-files: the base's identity files diverted without rename "
+            "(brand.py divert_copy).\nset -e\n" + COPY_HELPERS)
+    preinst = head + f'''if [ "$1" = install ] || [ "$1" = upgrade ]; then
+    for path in {paths}; do
+        ours "$path" && continue
+        live="$DPKG_ROOT$path"
+        if here "$live"; then
+            if here "$live.distrib" && ! same "$live" "$live.distrib"; then
+                mv -f -T "$live.distrib" "$live.distrib.waylinux-old"
+                echo "$PKG: kept $path.distrib as $path.distrib.waylinux-old" >&2
+            fi
+            put "$live" "$live.distrib"
+        fi
+        dpkg-divert --package "$PKG" --add --no-rename --divert "$path.distrib" "$path"
+    done
+    for path in {hidden}; do
+        dpkg-divert --package "$PKG" --add --rename --divert "$path.distrib" "$path"
+    done
+fi
+'''
+    postinst = head + f'''case "$1" in
+configure|abort-remove|abort-deconfigure|abort-upgrade)
+    for path in {paths}; do
+        put "$DPKG_ROOT{PRIVATE}$path" "$DPKG_ROOT$path"
+    done
+    ;;
+esac
+'''
+    prerm = head + f'''if [ "$1" = remove ]; then
+    for path in {paths}; do
+        live="$DPKG_ROOT$path"
+        # No original was there to keep: the base had none, so neither is one left.
+        here "$live.distrib" || {{ rm -f "$live"; continue; }}
+        if here "$live" && ! same "$live" "$DPKG_ROOT{PRIVATE}$path" && ! same "$live" "$live.distrib"; then
+            cp -P -p "$live" "$live.waylinux-old"
+            echo "$PKG: kept $path as $path.waylinux-old" >&2
+        fi
+        put "$live.distrib" "$live"
+    done
+fi
+'''
+    postrm = head + f'''case "$1" in
+remove|purge|abort-install)
+    for path in {paths}; do
+        live="$DPKG_ROOT$path"
+        if here "$live.distrib"; then
+            if here "$live"; then
+                rm -f "$live.distrib"
+            else
+                mv -f -T "$live.distrib" "$live"
+            fi
+        fi
+        dpkg-divert --package "$PKG" --remove --no-rename --divert "$path.distrib" "$path"
+    done
+    for path in {hidden}; do
+        dpkg-divert --package "$PKG" --remove --rename --divert "$path.distrib" "$path"
+    done
+    ;;
+esac
+if [ "$1" = purge ]; then
+    for path in {paths}; do
+        rm -f "$DPKG_ROOT$path.waylinux-old" "$DPKG_ROOT$path.distrib.waylinux-old" \
+            "$DPKG_ROOT$path.waylinux-new" "$DPKG_ROOT$path.distrib.waylinux-new"
+    done
+fi
+'''
+    return {'preinst': preinst, 'postinst': postinst, 'prerm': prerm, 'postrm': postrm}
 
 
 def brand_scripts(base='ubuntu'):
@@ -502,9 +619,8 @@ def stage(out, build, base='ubuntu'):
     write(identity_tree, '/DEBIAN/control', control(
         values, 'waylinux-base-files', f"{values['NAME']} identity files ({summary})",
         'Depends: base-files\n'))
-    preinst, postrm = divert_scripts(base)
-    write(identity_tree, '/DEBIAN/preinst', preinst, 0o755)
-    write(identity_tree, '/DEBIAN/postrm', postrm, 0o755)
+    for name, text in divert_scripts(base).items():
+        write(identity_tree, f'/DEBIAN/{name}', text, 0o755)
     # The identity texts are not conffiles: they are made from brand.conf (change them there), the
     # distributor's own conffiles wait under .distrib, and a kept conffile would stand in the way of
     # putting those back on removal (divert_scripts()).

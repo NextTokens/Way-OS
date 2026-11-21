@@ -266,6 +266,10 @@ COMPOUND = re.compile(r'(?i)[A-Za-z0-9][-_]?debian|debian[-_]?[A-Za-z0-9]')
 def debian(staging, values, work):
     """The Debian base's packages: what they replace, divert, register and write."""
     tree, base = staging / 'waylinux-brand', staging / 'waylinux-base-files'
+    # Diverted without rename: the identity files ship at the private path only.
+    private = base / brand.PRIVATE.lstrip('/')
+    shipped = [p for p in brand.BASES['debian']['diverted'] if os.path.lexists(base / p.lstrip('/'))]
+    check('debian-live-paths-not-shipped', not shipped, str(shipped))
     info = subprocess.run(['dpkg-deb', '-f', str(staging / 'waylinux-brand.deb'), 'Provides', 'Conflicts',
                            'Replaces'], capture_output=True, text=True).stdout
     check('debian-control-brand', info == 'Provides: desktop-base\nConflicts: desktop-base\n'
@@ -280,7 +284,7 @@ def debian(staging, values, work):
     override = (tree / 'usr/share/glib-2.0/schemas/90_waylinux-brand.gschema.override').read_text()
     check('debian-override-no-start-in-overview', 'start-in-overview' not in override)
     check('debian-override-wallpaper', "picture-uri='file:///usr/share/backgrounds/waylinux/" in override)
-    release = (base / 'usr/lib/os-release').read_text()
+    release = (private / 'usr/lib/os-release').read_text()
     fields = dict(line.split('=', 1) for line in release.splitlines())
     check('debian-os-release-id', fields['ID'] == values['ID'] and fields['ID_LIKE'] == 'debian')
     check('debian-os-release-no-codename', not {'UBUNTU_CODENAME', 'VERSION_CODENAME'} & set(fields))
@@ -291,16 +295,19 @@ def debian(staging, values, work):
              and not line.startswith('ID_LIKE=')]
     check('debian-os-release-no-base-name', not shown, str(shown))
     for path in ('etc/issue', 'etc/issue.net'):
-        text = (base / path).read_text()
+        text = (private / path).read_text()
         check(f'debian-identity-{path}', values['NAME'] in text and not re.search(r'(?i)debian|ubuntu', text))
-    motd = ' '.join((base / 'etc/motd').read_text().split())
-    check('debian-motd-notice', NOTICE in motd and f"{values['NAME']} is not affiliated with Debian." in motd, motd)
+    motd = ' '.join((private / 'etc/motd').read_text().split())
+    # Both words of the disclaimer (the policy's example says "not affiliated"; the project's
+    # texts say "not affiliated with or endorsed by"), and the notice.
+    check('debian-motd-notice', NOTICE in motd and
+          f"{values['NAME']} is not affiliated with or endorsed by Debian." in motd, motd)
     check('debian-motd-no-earlier-base', not re.search(r'(?i)ubuntu|canonical', motd), motd)
     origin = base / 'etc/dpkg/origins' / values['ID']
     vendor = dict(line.split(': ', 1) for line in origin.read_text().splitlines())
     check('debian-vendor-record', vendor == {'Vendor': values['NAME'], 'Vendor-URL': values['HOME_URL'],
                                               'Bugs': values['BUG_REPORT_URL'], 'Parent': 'Debian'}, str(vendor))
-    default = base / 'etc/dpkg/origins/default'
+    default = private / 'etc/dpkg/origins/default'
     check('debian-vendor-default', default.is_symlink() and os.readlink(default) == values['ID'])
     identity = [p for p in base.rglob('*') if p.is_file() and 'DEBIAN' not in p.parts]
     compounds = [f'{p.name}: {line}' for p in identity for line in p.read_text().splitlines() if COMPOUND.search(line)]
@@ -311,9 +318,231 @@ def debian(staging, values, work):
         check(f'debian-alternative-{name}-parent', (tree / link.lstrip('/')).parent.is_dir())
     preinst = (base / 'DEBIAN/preinst').read_text()
     check('debian-diverts-every-identity-file', all(p in preinst for p in brand.BASES['debian']['diverted']))
-    diversions(base, work / 'debian-divert', 'debian')
+    copy_diversions(base, work / 'debian-divert')
     alternatives(tree, work / 'debian-alternatives', 'debian')
     packaged(staging, 'debian')
+
+
+# The dpkg tools the copy scripts change state with: a stand-in for each counts its calls and
+# fails the one whose number is in FAIL_AT, so every step of every script can be made to fail.
+FAILING = {'cp': '', 'mv': '', 'rm': '', 'dpkg-divert': '--instdir="{root}" --admindir="{admin}"'}
+
+
+class CopyRoot:
+    """A scratch root, a dpkg database and the stand-ins, for waylinux-base-files' copy scripts.
+    unpack() and drop() do what dpkg does with the package's own files; run() runs one script."""
+
+    def __init__(self, package, scratch):
+        self.package, self.scratch = package, scratch
+        self.root, self.admin, self.env = scratch_root(scratch, {})
+        stub = scratch / 'bin'
+        self.count = scratch / 'count'
+        for tool, options in FAILING.items():
+            (stub / tool).write_text(
+                '#!/bin/sh\nn=$(($(cat "$WAY_COUNT" 2>/dev/null || echo 0) + 1)); echo "$n" > "$WAY_COUNT"\n'
+                '[ "$n" = "${WAY_FAIL_AT:-0}" ] && exit 1\n'
+                f'exec /usr/bin/{tool} {options.format(root=self.root, admin=self.admin)} "$@"\n')
+            (stub / tool).chmod(0o755)
+        self.paths = brand.BASES['debian']['diverted']
+        self.hidden = brand.BASES['debian']['hidden']
+
+    def place(self, path):
+        return self.root / path.lstrip('/')
+
+    def base_install(self, tag='distributor'):
+        """The base's own files at the live paths (origins/default is a link, as on Debian)."""
+        for path in self.paths + self.hidden:
+            target = self.place(path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if path.endswith('/default'):
+                target.symlink_to(tag)
+            else:
+                target.write_text(tag + '\n')
+
+    def unpack(self, tag=None):
+        """dpkg unpacks the package's files; tag changes the private copies (a later version)."""
+        for source in sorted(self.package.rglob('*')):
+            if 'DEBIAN' in source.relative_to(self.package).parts or source.is_dir():
+                continue
+            target = self.root / source.relative_to(self.package)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if os.path.lexists(target):
+                target.unlink()
+            if source.is_symlink():
+                target.symlink_to(os.readlink(source))
+            else:
+                target.write_bytes(source.read_bytes() + (tag.encode() if tag else b''))
+
+    def drop(self):
+        """dpkg removes the package's files."""
+        for source in self.package.rglob('*'):
+            target = self.root / source.relative_to(self.package)
+            if 'DEBIAN' not in source.relative_to(self.package).parts and not source.is_dir() and \
+                    os.path.lexists(target):
+                target.unlink()
+
+    def run(self, script, *args, fail_at=0):
+        self.count.write_text('0')
+        env = dict(self.env, WAY_COUNT=str(self.count), WAY_FAIL_AT=str(fail_at))
+        return subprocess.run(['sh', str(self.package / 'DEBIAN' / script), *args], env=env,
+                              capture_output=True, text=True)
+
+    def calls(self):
+        return int(self.count.read_text() or 0)
+
+    def got(self, path):
+        target = self.place(path)
+        if not os.path.lexists(target):
+            return None
+        return os.readlink(target) if target.is_symlink() else target.read_text()
+
+    def ours(self, path):
+        source = self.package / brand.PRIVATE.lstrip('/') / path.lstrip('/')
+        return os.readlink(source) if source.is_symlink() else source.read_text()
+
+    def diversions(self):
+        listed = (self.admin / 'diversions').read_text() if (self.admin / 'diversions').exists() else ''
+        lines = listed.splitlines()
+        return {tuple(lines[i:i + 3]) for i in range(0, len(lines) - 2, 3)}
+
+    def whole(self, allowed):
+        """Every live path present and holding one of the allowed contents ('base' or 'ours')."""
+        bad = []
+        for path in self.paths:
+            now = self.got(path)
+            right = {'base': self.base_text(path), 'ours': self.ours(path)}
+            if now is None or now not in {right[a] for a in allowed}:
+                bad.append(f'{path}={now!r}')
+        return bad
+
+    def base_text(self, path, tag='distributor'):
+        return tag if path.endswith('/default') else tag + '\n'
+
+
+def copy_diversions(package, scratch):
+    """waylinux-base-files on the Debian base, diverting without rename, in scratch roots: first
+    install, second install, a base-files upgrade then an upgrade of ours, removal, purge, a file
+    in the way at install and at removal, and a failure at every step of install and of removal.
+    After each step and each failure, every live path is present and holds the base's file or
+    ours; dpkg's own recovery call then gives a whole state."""
+    counter = iter(range(10 ** 6))
+    fresh = lambda: CopyRoot(package, scratch / f'r{next(counter)}')
+    divs = lambda r: {(p, p + '.distrib', 'waylinux-base-files') for p in r.paths + r.hidden}
+
+    def install(r, *, fail_at=0, upgrade=False):
+        pre = r.run('preinst', 'upgrade' if upgrade else 'install', '0.1.0', fail_at=fail_at)
+        used = r.calls()
+        if pre.returncode:
+            return 'preinst', pre, used
+        # Between preinst and unpack, and while dpkg unpacks: the live files are the base's own.
+        if r.whole({'base'} if not upgrade else {'base', 'ours'}):
+            return 'gap-before-unpack', pre, used
+        r.unpack()
+        if r.whole({'base', 'ours'}):
+            return 'gap-after-unpack', pre, used
+        post = r.run('postinst', 'configure', '', fail_at=max(fail_at - used, 0) if fail_at else 0)
+        return ('postinst' if post.returncode else None), post, used + r.calls()
+
+    r = fresh()
+    r.base_install()
+    step, out, _ = install(r)
+    check('copy-install', step is None and not r.whole({'ours'}) and r.diversions() == divs(r) and
+          all(r.got(p + '.distrib') == r.base_text(p) for p in r.paths) and
+          not os.path.lexists(r.place(r.hidden[0])), f'{step} {out.stderr[-300:]} {r.whole({"ours"})}')
+    step, out, _ = install(r, upgrade=True)
+    check('copy-second-install', step is None and not r.whole({'ours'}) and
+          all(r.got(p + '.distrib') == r.base_text(p) for p in r.paths), out.stderr[-300:])
+    # base-files is upgraded: dpkg writes its new files to the diverted names. Then ours is.
+    for path in r.paths:
+        aside = r.place(path + '.distrib')
+        aside.unlink()
+        if path.endswith('/default'):
+            aside.symlink_to('distributor-2')
+        else:
+            aside.write_text('distributor-2\n')
+    pre = r.run('preinst', 'upgrade', '0.1.0')
+    r.unpack(tag='v2')
+    post = r.run('postinst', 'configure', '0.1.0')
+    check('copy-upgrade', not pre.returncode and not post.returncode and
+          all(r.got(p) == r.ours(p) + ('' if p.endswith('/default') else 'v2') for p in r.paths) and
+          all(r.got(p + '.distrib') == r.base_text(p, 'distributor-2') for p in r.paths),
+          pre.stderr[-200:] + post.stderr[-200:])
+    r.unpack()
+    r.run('postinst', 'configure', '0.1.0')
+    # Removal, with one live file changed by hand since: it is kept aside, not lost.
+    hand = r.paths[1]
+    r.place(hand).write_text('by hand\n')
+    pre = r.run('prerm', 'remove')
+    after_prerm = [p for p in r.paths if r.got(p) != r.base_text(p, 'distributor-2')]
+    r.drop()
+    # Between dpkg removing the package's files and postrm: the base's files are in place.
+    after_prerm += [p for p in r.paths if r.got(p) != r.base_text(p, 'distributor-2')]
+    post = r.run('postrm', 'remove')
+    check('copy-remove', not pre.returncode and not post.returncode and not after_prerm and
+          not r.diversions() and all(r.got(p) == r.base_text(p, 'distributor-2') for p in r.paths) and
+          not any(os.path.lexists(r.place(p + '.distrib')) for p in r.paths) and
+          r.got(r.hidden[0]) == 'distributor\n', pre.stderr[-200:] + post.stderr[-200:])
+    check('copy-remove-keeps-a-file-in-the-way', r.got(hand + '.waylinux-old') == 'by hand\n')
+    purged = r.run('postrm', 'purge')
+    check('copy-purge', not purged.returncode and not os.path.lexists(r.place(hand + '.waylinux-old')),
+          purged.stderr[-200:])
+    # A file already at a diverted name when the package is first installed: kept aside.
+    r = fresh()
+    r.base_install()
+    r.place(r.paths[2] + '.distrib').write_text('in the way\n')
+    step, out, _ = install(r)
+    check('copy-install-keeps-a-file-in-the-way', step is None and
+          r.got(r.paths[2] + '.distrib.waylinux-old') == 'in the way\n' and
+          r.got(r.paths[2] + '.distrib') == r.base_text(r.paths[2]), out.stderr[-200:])
+    # A failure at each step of install: present after it, then dpkg's abort-install (a failed
+    # preinst) gives back the base's state, or a configure run again finishes (a failed postinst).
+    faults, n = [], 0
+    while True:
+        n += 1
+        r = fresh()
+        r.base_install()
+        step, out, used = install(r, fail_at=n)
+        if step is None:
+            break
+        if r.whole({'base', 'ours'}):
+            faults.append(f'install step {n} ({step}): {r.whole({"base", "ours"})}')
+        if step == 'preinst':
+            undo = r.run('postrm', 'abort-install', '')
+            if undo.returncode or r.whole({'base'}) or r.diversions() or \
+                    any(os.path.lexists(r.place(p + '.distrib')) for p in r.paths) or \
+                    r.got(r.hidden[0]) != 'distributor\n':
+                faults.append(f'install step {n}: abort-install left {r.whole({"base"})} {r.diversions()}')
+        else:
+            again = r.run('postinst', 'configure', '')
+            if again.returncode or r.whole({'ours'}):
+                faults.append(f'install step {n}: configure again left {r.whole({"ours"})}')
+    check('copy-install-fails-at-every-step', n > 10 and not faults, f'{n - 1} steps; ' + '; '.join(faults[:3]))
+    # A failure at each step of removal: present after it; dpkg's abort-remove (a failed prerm)
+    # gives back the installed state; a failed postrm leaves the base's files in place.
+    faults, n = [], 0
+    while True:
+        n += 1
+        r = fresh()
+        r.base_install()
+        install(r)
+        pre = r.run('prerm', 'remove', fail_at=n)
+        used = r.calls()
+        if pre.returncode:
+            if r.whole({'base', 'ours'}):
+                faults.append(f'remove step {n} (prerm): {r.whole({"base", "ours"})}')
+            undo = r.run('postinst', 'abort-remove')
+            if undo.returncode or r.whole({'ours'}) or r.diversions() != divs(r):
+                faults.append(f'remove step {n}: abort-remove left {r.whole({"ours"})}')
+            continue
+        r.drop()
+        post = r.run('postrm', 'remove', fail_at=n - used)
+        if not post.returncode and n - used > 0:
+            break
+        if r.whole({'base'}):
+            faults.append(f'remove step {n} (postrm): {r.whole({"base"})}')
+        if not post.returncode:
+            break
+    check('copy-remove-fails-at-every-step', n > 10 and not faults, f'{n} steps; ' + '; '.join(faults[:3]))
 
 
 if __name__ == '__main__':

@@ -58,9 +58,8 @@ On both bases:
   (3840x2160, rendered from SVG at build time) in `/usr/share/backgrounds/waylinux/`, their
   GNOME background entry, and the GSettings overrides `90_waylinux-brand.gschema.override`
   (wallpaper, lock screen, accent, Adwaita, login logo, neutral favourites and key server).
-- **`waylinux-base-files`**: the identity files. It diverts the base's copies
-  (`dpkg-divert --rename` to `*.distrib`), so a later upgrade of `base-files` writes beside them
-  and never over them. Rebuilding `base-files` itself from source (the investigation's first
+- **`waylinux-base-files`**: the identity files. It diverts the base's copies to `*.distrib`,
+  so a later upgrade of `base-files` writes beside them and never over them. Rebuilding `base-files` itself from source (the investigation's first
   choice) would mean fetching and building third-party source, which needs the owner's
   approval; the diversion gives the same result without it.
 
@@ -73,9 +72,10 @@ What differs per base (`BASES` in `brand.py`):
 | alternative registered by its `postinst`, removed by its `prerm` | `default.plymouth`: the Plymouth theme `waylinux` | `vendor-logos`: `/usr/share/images/vendor-logos` points at the brand's folder `/usr/share/waylinux/vendor-logos`, which holds the mark and the wordmark under the file names *Debian*'s packages read there (the login screen's logo among them) |
 | boot splash | the Plymouth theme `waylinux` | none |
 | settings override | also no overview at start-up (`start-in-overview`, a key of that base's shell) | without that key (GNOME 48's shell has none) |
+| how they are diverted | `dpkg-divert --rename`: the package ships the files at their own paths | without rename (`divert_copy()` in `brand.py`): the package ships them at a private path (`/usr/share/waylinux-base-files/live/`); its preinst copies each live original aside and adds the diversion, its postinst puts our copy over the live file atomically, its prerm puts the original back atomically before the diversion is removed. No live file is ever absent, during an install, an upgrade, a removal, or after one that failed |
 | identity files diverted and written | `os-release`, `lsb-release`, `issue`, `issue.net`, `legal`, the message-of-the-day header and help text | `os-release`, `issue`, `issue.net`, `motd`, and dpkg's `origins/default`, which points at the project's own vendor record `/etc/dpkg/origins/waylinux` (`Vendor`, `Vendor-URL` and `Bugs` from `brand.conf`, `Parent: Debian`) |
 | `os-release` | `ID_LIKE="ubuntu debian"`, `UBUNTU_CODENAME` | `ID_LIKE=debian`, no codename key |
-| attribution | `/etc/legal` | `/etc/motd`: "WayLinux is not affiliated with Debian. Debian is a registered trademark owned by Software in the Public Interest, Inc." (the trademark policy's own sentences) |
+| attribution | `/etc/legal` | `/etc/motd`: "WayLinux is not affiliated with or endorsed by Debian. Debian is a registered trademark owned by Software in the Public Interest, Inc." (the disclaimer and the notice of *Debian*'s trademark policy) |
 | dpkg `path-exclude` | the distributor's logos from `base-files`, its dock panel and session mode | none |
 
 Every address in the identity files (`os-release`, the vendor record) is the project's own, from

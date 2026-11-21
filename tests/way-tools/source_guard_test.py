@@ -675,6 +675,18 @@ def main():
                result.returncode == 2 and 'tools/base-sources-baseline.tsv:0:' in result.stderr and
                str(repo) not in result.stderr)
     with tempfile.TemporaryDirectory(prefix='src-', dir=SCRATCH) as folder:
+        outer = Path(folder)
+        repo = outer / 'repo'
+        repo.mkdir()
+        repository(repo)
+        link = outer / 'checkout'
+        link.symlink_to(repo, target_is_directory=True)
+        (repo / guard.BASELINE_NAME).unlink()
+        result = run(link, '--baseline', str(link / guard.BASELINE_NAME))
+        expect('missing inventory through linked checkout uses a repository path',
+               result.returncode == 2 and 'tools/base-sources-baseline.tsv:0:' in result.stderr and
+               str(outer) not in result.stderr and 'Traceback' not in result.stderr)
+    with tempfile.TemporaryDirectory(prefix='src-', dir=SCRATCH) as folder:
         repo = Path(folder)
         repository(repo)
         rows = ('tools/net.sh\tcurl\t2\tmention\tB10\tfixture\n'

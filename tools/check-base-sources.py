@@ -133,29 +133,42 @@ def config_kind(path, text):
     return None
 
 
+def display_path(path, root):
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        try:
+            return path.resolve().relative_to(root).as_posix()
+        except (ValueError, OSError, RuntimeError):
+            return path.name
+
+
 def read_bounded(path, root):
     try:
         mode = path.lstat().st_mode
         if stat.S_ISLNK(mode):
             destination = path.resolve(strict=True)
             if not destination.is_relative_to(root):
-                raise GuardError(f'{path.relative_to(root)}: link leaves repository')
-            raise GuardError(f'{path.relative_to(root)}: selected file is a link')
+                raise GuardError(f'{display_path(path, root)}: link leaves repository')
+            raise GuardError(f'{display_path(path, root)}: selected file is a link')
         if not stat.S_ISREG(mode):
-            raise GuardError(f'{path.relative_to(root)}: not a regular file')
+            raise GuardError(f'{display_path(path, root)}: not a regular file')
         if not mode & 0o444:
-            raise GuardError(f'{path.relative_to(root)}: unreadable file')
+            raise GuardError(f'{display_path(path, root)}: unreadable file')
         if path.stat().st_size > LIMIT:
-            raise GuardError(f'{path.relative_to(root)}: file exceeds scan limit')
+            raise GuardError(f'{display_path(path, root)}: file exceeds scan limit')
         with path.open('rb') as stream:
             data = stream.read(LIMIT + 1)
         if len(data) > LIMIT:
-            raise GuardError(f'{path.relative_to(root)}: file exceeds scan limit')
+            raise GuardError(f'{display_path(path, root)}: file exceeds scan limit')
         if b'\0' in data:
-            raise GuardError(f'{path.relative_to(root)}: binary input')
+            raise GuardError(f'{display_path(path, root)}: binary input')
         return data.decode('utf-8')
-    except (OSError, UnicodeDecodeError, RuntimeError) as error:
-        raise GuardError(f'{path.relative_to(root)}: unreadable or invalid encoding: {error}') from error
+    except OSError as error:
+        detail = error.strerror or type(error).__name__
+        raise GuardError(f'{display_path(path, root)}: unreadable or invalid encoding: {detail}') from error
+    except (UnicodeDecodeError, RuntimeError) as error:
+        raise GuardError(f'{display_path(path, root)}: unreadable or invalid encoding: {error}') from error
 
 
 def pin_values(text):
@@ -422,7 +435,7 @@ def safe_name(name):
 
 
 def inventory_error(path, line, row, reason, root):
-    shown = path.relative_to(root).as_posix() if path.is_relative_to(root) else path.name
+    shown = display_path(path, root)
     return GuardError(f'{shown}:{line}: {reason}; row={row!r}')
 
 

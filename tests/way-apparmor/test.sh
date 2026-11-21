@@ -8,8 +8,11 @@
 # usual profile records. Before the fix it refused the load with -ENOMEM ("failed to unpack -
 # perms"), as it did by luck of fragmentation in a 2 GiB guest installing a desktop.
 # A broken profile with the same table under the same injection is then refused as broken, not
-# for memory: the table's error-path free runs on memory from the fallback. One
-# "WAY-APPARMOR ok|FAILED <name>" line per check.
+# for memory: the table's error-path free runs on memory from the fallback. Then the same for
+# every other table of the loader whose size comes from the profile (the transition table, kept
+# whole or cut down, the secmark rules, the tags' string and header tables, the extended-attribute
+# names): each loads, is replaced and removed, or is refused as broken, under the same injection.
+# One "WAY-APPARMOR ok|FAILED <name>" line per check.
 set -u
 A=/sys/kernel/security/apparmor
 F=/sys/kernel/debug/fail_page_alloc
@@ -132,6 +135,168 @@ if rec=$(records way-aaperms-table profile_remove); then
 else
 	bad "records: none for way-aaperms-table"
 fi
+
+
+# The other tables of the loader whose size comes from the profile, each 30000 entries (240 KB
+# to 480 KB in the kernel, order 6 or 7 when contiguous), under the same injection. For each
+# write: it met the injection, and the kernel printed neither an allocation failure nor the
+# injection's stack (a contiguous request without a fallback prints both; the fallback's first,
+# contiguous try is quiet and its pages are of order 0, below the injected order).
+echo 100 > "$F/probability"
+TABLE=30000
+memlines() { dmesg | grep -c -e 'page allocation failure' -e 'FAULT_INJECTION: forcing a failure'; }
+# One write of "aa_perms $*" under the injection, its output in $out; returns its status.
+inject_write() {
+	label=$1
+	shift
+	m0=$(memlines)
+	out=$(/way/aa_perms "$@" inject)
+	rc=$?
+	m1=$(memlines)
+	case "$out" in
+	*"injected=0"*) bad "${label}_met_the_injection: no request was failed" ;;
+	*injected=*) ok "${label}_met_the_injection" ;;
+	*) bad "${label}_met_the_injection: no count ($(echo $out))" ;;
+	esac
+	if [ "$m1" -eq "$m0" ]; then
+		ok "${label}_said_nothing_of_memory"
+	else
+		bad "${label}_said_nothing_of_memory: $((m1 - m0)) allocation-failure or injection lines"
+	fi
+	return $rc
+}
+# The info and error of the newest record of profile $1 that has an error.
+answer() { records "$1" error= | tail -n 1 | grep -o 'info="[^"]*" error=-[0-9]*'; }
+
+# A profile with table $1: a control loads without injection; under the injection it loads,
+# is replaced by one with an entry more (the kernel frees the old profile's table), the same
+# profile cut in the middle of that table is refused as broken (errno 71 and the record "$2"
+# error=-71, its error path freeing the table), and it is removed; the kernel's records of it
+# are a load, a replacement and a removal with no error. With $3 = nocut there is no cut case.
+table_cases() {
+	t=$1 info=$2 p=way-aa$1
+	if out=$(/way/aa_perms with "$t" "$TABLE" "$p-control"); then
+		ok "${t}_control_loads_without_injection: $(echo $out)"
+	else
+		bad "${t}_control_loads_without_injection: $(echo $out)"
+	fi
+	listed "$p-control" && ok "${t}_control_is_listed" || bad "${t}_control_is_listed"
+	/way/aa_perms remove "$p-control" > /dev/null || bad "${t}_control_removed"
+	for step in load replace; do
+		n=$TABLE
+		[ "$step" = replace ] && n=$((TABLE + 1))
+		if inject_write "${t}_${step}" with "$t" "$n" "$p"; then
+			ok "${t}_${step}_without_a_contiguous_block: $(echo $out)"
+		else
+			bad "${t}_${step}_without_a_contiguous_block: $(echo $out)"
+			rec=$(answer "$p") && bad "${t}_${step}_refused_with_the_record: $rec"
+		fi
+		listed "$p" && ok "${t}_${step}_is_listed" || bad "${t}_${step}_is_listed"
+	done
+	if [ "${3:-}" != nocut ]; then
+		if inject_write "${t}_cut" cut "$t" "$TABLE" "$p-cut"; then
+			bad "${t}_cut_is_refused: accepted: $(echo $out)"
+		else
+			case "$out" in
+			*"errno=71 "*) ok "${t}_cut_is_refused_as_broken: $(echo $out)" ;;
+			*) bad "${t}_cut_is_refused_as_broken: $(echo $out)" ;;
+			esac
+		fi
+		if rec=$(answer "$p-cut"); then
+			[ "$rec" = "info=\"$info\" error=-71" ] &&
+				ok "${t}_cut_record_says_protocol_error: $rec" ||
+				bad "${t}_cut_record_says_protocol_error: $rec"
+		else
+			bad "${t}_cut_record: none for $p-cut"
+		fi
+		listed "$p-cut" && bad "${t}_cut_is_not_listed" || ok "${t}_cut_is_not_listed"
+	fi
+	if out=$(/way/aa_perms remove "$p"); then
+		ok "${t}_removed: $out"
+	else
+		bad "${t}_removed: $out"
+	fi
+	listed "$p" && bad "${t}_removed_is_gone" || ok "${t}_removed_is_gone"
+	if rec=$(records "$p" profile_remove); then
+		if echo "$rec" | grep -q -e ' error=' -e 'skipping'; then
+			echo "$rec" | sed 's/^/WAY-APPARMOR record /'
+			bad "${t}_records_have_no_error"
+		else
+			ok "${t}_records_have_no_error"
+		fi
+		for op in profile_load profile_replace profile_remove; do
+			echo "$rec" | grep -q "operation=\"$op\"" && ok "${t}_record_$op" || bad "${t}_record_$op"
+		done
+	else
+		bad "${t}_records: none for $p"
+	fi
+}
+
+# The transition table of the file rules, which no permission names: the kernel keeps it
+# until it has checked the permissions, then frees it.
+table_cases xtable "failed to unpack profile transition table"
+# The same table whole, its middle entry one that the kernel's check of an entry refuses after it
+# has copied the entry (it starts with a space): refused as broken; the error path frees that
+# copy with the table and the entries before it. A wrong free shows as a splat; a copy left
+# unfreed does not show here (the variant has no leak detector).
+if inject_write xtable_reject reject xtable "$TABLE" way-aaxtable-reject; then
+	bad "xtable_reject_is_refused: accepted: $(echo $out)"
+else
+	case "$out" in
+	*"errno=71 "*) ok "xtable_reject_is_refused_as_broken: $(echo $out)" ;;
+	*) bad "xtable_reject_is_refused_as_broken: $(echo $out)" ;;
+	esac
+fi
+rec=$(answer way-aaxtable-reject)
+[ "$rec" = 'info="failed to unpack profile transition table" error=-71' ] &&
+	ok "xtable_reject_record_says_protocol_error: $rec" ||
+	bad "xtable_reject_record_says_protocol_error: $rec"
+listed way-aaxtable-reject && bad "xtable_reject_is_not_listed" || ok "xtable_reject_is_not_listed"
+# The same table with its entry 15000 named by the first permission: the kernel cuts it down to
+# 15001 entries (a second table, 240 KB, order 6) and frees the first; the replacement frees the
+# loaded profile's cut-down table, the removal the replacement's.
+table_cases xtable-used "" nocut
+# The secmark rules of the profile.
+table_cases secmark "failed to unpack profile secmark rules"
+
+# The tags of the file rules: a string table and a header table of 30000 entries each, and one
+# tag set. Under the injection the kernel must give the answer it gives without it (the control),
+# whatever that is; a profile cut in the middle of the header table is refused as broken, the
+# header table freed on its error path and the string table with the tags.
+if out=$(/way/aa_perms with tags "$TABLE" way-aatags-control); then
+	ctl=accepted
+else
+	ctl="$(echo "$out" | grep -o 'errno=[0-9]*') $(answer way-aatags-control)"
+fi
+echo "WAY-APPARMOR note tags_control: $ctl"
+if inject_write tags_load with tags "$TABLE" way-aatags; then
+	got=accepted
+else
+	got="$(echo "$out" | grep -o 'errno=[0-9]*') $(answer way-aatags)"
+fi
+[ "$got" = "$ctl" ] && ok "tags_load_answers_as_without_injection: $got" ||
+	bad "tags_load_answers_as_without_injection: $got (control: $ctl)"
+for p in way-aatags-control way-aatags; do
+	listed "$p" && { /way/aa_perms remove "$p" > /dev/null || bad "tags_removed: $p"; }
+done
+if inject_write tags_cut cut tags "$TABLE" way-aatags-cut; then
+	bad "tags_cut_is_refused: accepted: $(echo $out)"
+else
+	case "$out" in
+	*"errno=71 "*) ok "tags_cut_is_refused_as_broken: $(echo $out)" ;;
+	*) bad "tags_cut_is_refused_as_broken: $(echo $out)" ;;
+	esac
+fi
+rec=$(answer way-aatags-cut)
+[ "$rec" = 'info="failed to unpack profile tag.headers" error=-71' ] &&
+	ok "tags_cut_record_says_protocol_error: $rec" || bad "tags_cut_record_says_protocol_error: $rec"
+listed way-aatags-cut && bad "tags_cut_is_not_listed" || ok "tags_cut_is_not_listed"
+
+# The attachment's extended-attribute names, last: a kernel that counts the names before it has
+# their array dereferences the missing array when that allocation fails, and the dev kernel
+# panics on the oops.
+table_cases xattrs "failed to unpack profile xattrs"
+echo 0 > "$F/probability"
 
 echo "WAY-APPARMOR checks failed=$failed"
 [ "$failed" -eq 0 ]

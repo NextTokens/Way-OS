@@ -1,0 +1,54 @@
+From c6e93173bcb3b90ed11cb7e336970c4f55bb8cd6 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 16:59:27 +0000
+Subject: [PATCH 57/58] apparmor: set the xattr count only once the xattr array
+ is allocated
+
+unpack_xattrs() stores the number of extended-attribute names of a
+profile's attachment before it allocates the array that holds them.
+When kcalloc() fails, the profile is refused and freed, and
+free_attachment() walks attach->xattrs for attach->xattr_count entries
+although attach->xattrs is NULL: a NULL pointer dereference in the
+task writing the policy.
+
+The array holds one pointer per name and its count comes from the
+policy, up to 65535 entries, so above 4096 names it is a costly
+allocation of up to 512 KiB that fails when memory is fragmented. The
+policy writer is privileged, but a well-formed profile is enough.
+
+Store the count after the allocation has succeeded. A failed
+allocation then leaves count and array empty, and the profile is
+refused with -EPROTO and the audit record 'info="failed to unpack
+profile xattrs"', as for any other failure there.
+
+Seen with a test that makes every allocation of order 4 or more of the
+loading task fail (fail_page_alloc with task-filter): a profile with
+30000 xattr names oopses in free_attachment() before this change and
+is refused as described after it (outer repository,
+tests/way-apparmor).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ security/apparmor/policy_unpack.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/security/apparmor/policy_unpack.c b/security/apparmor/policy_unpack.c
+index ba4a4342c..8781a832f 100644
+--- a/security/apparmor/policy_unpack.c
++++ b/security/apparmor/policy_unpack.c
+@@ -598,10 +598,10 @@ static bool unpack_xattrs(struct aa_ext *e, struct aa_profile *profile)
+ 
+ 		if (!aa_unpack_array(e, NULL, &size))
+ 			goto fail;
+-		profile->attach.xattr_count = size;
+ 		profile->attach.xattrs = kcalloc(size, sizeof(char *), GFP_KERNEL);
+ 		if (!profile->attach.xattrs)
+ 			goto fail;
++		profile->attach.xattr_count = size;
+ 		for (i = 0; i < size; i++) {
+ 			if (!aa_unpack_strdup(e, &profile->attach.xattrs[i], NULL))
+ 				goto fail;
+-- 
+2.53.0
+

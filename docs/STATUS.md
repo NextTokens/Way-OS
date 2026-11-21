@@ -246,8 +246,12 @@ Done 2026-11-14: the rest of the old project's agent side (`services/agentic`, `
 
 - **A kernel fix after wave 13, on `main`** (2026-11-20). Kernel `main` is at `b6c5e03ee`;
   `kernel/series/` has 54 patches against `base-v7.3.4`. Patch 54 is in AppArmor's policy loader:
-  the permission table of a profile is allocated with a fallback to vmalloc, so a profile with a
-  large table loads when no run of contiguous pages is free. `tests/way-apparmor` loads such a
+  the permission table of a profile is allocated with a fallback to vmalloc, so a large permission
+  table loads when no run of contiguous pages is free. (The loader's other tables of that kind
+  still needed one contiguous block, and the same evince profile set was refused again a day later
+  for its transition table; patches 55 to 58, on a unit branch, give every one of them the
+  fallback, set the xattr count only after its array exists, and carry upstream's fix of a leak on
+  a refused string-table entry.) `tests/way-apparmor` loads such a
   table with the page allocator made to fail, on a test-only kernel variant, and a broken table
   under the same condition; the product kernel configuration names the two injection options it
   uses as off (`tests/way-image/product_kernel_test.py`). The desktop payload of the test instance

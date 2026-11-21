@@ -18,17 +18,40 @@
  *       large table under the injection, that free runs on memory from the
  *       fallback; with 64 entries it is the refused load of the layer guard's
  *       control.
+ *   aa_perms with <table> <entries> <name> [inject]
+ *       a profile with a two-entry permission table that also carries
+ *       <table> with <entries> entries: "xattrs" (extended-attribute names
+ *       of the attachment, 8 bytes each in the kernel), "secmark" (secmark
+ *       rules, 16 bytes), "tags" (the tags of the file rules: a string table
+ *       and a header table of <entries> entries each, 16 bytes per entry,
+ *       and one tag set), "xtable" (the transition table of the file rules,
+ *       16 bytes per entry, named by no permission) or "xtable-used" (the
+ *       same, its entry <entries>/2 named by the first permission, so the
+ *       kernel cuts the table down to <entries>/2 + 1 entries).
+ *   aa_perms cut <table> <entries> <name> [inject]
+ *       the same profile, ended in the middle of that table (for "tags", of
+ *       its header table).
+ *   aa_perms reject xtable <entries> <name> [inject]
+ *       the "with xtable" profile whole, but its middle transition-table
+ *       entry starts with a space, which the kernel's check of an entry
+ *       refuses after it has copied the entry: the profile is refused
+ *       (-EPROTO) and the copy and the table are freed on the error path.
  *   aa_perms remove <name>
  *       removes the profile (.remove).
  *   aa_perms dump <entries> <name>
  *       prints the profile "load" would write, for a look on the host.
+ *   aa_perms dumpwith <table> <entries> <name>
+ *       prints the profile "with" would write.
  *
  * The profile: no attachment, enforce mode, no capabilities, no policydb, and
  * file rules made of a "perms" table of <entries> zeroed entries and the
  * smallest DFA the kernel accepts (two states, every accept index 0). Each
  * entry is fourteen tagged u32 values in the blob (70 bytes) and becomes one
  * 52-byte struct aa_perms in the kernel: 30000 entries are a 1.56 MB table,
- * an order-9 request when it must be one contiguous block.
+ * an order-9 request when it must be one contiguous block. The other tables
+ * sit where the kernel reads them: the extended-attribute names and the
+ * secmark rules after the capabilities, the tags before the permission
+ * table, the transition table after the DFA.
  *
  * Exits 0 when the kernel accepted the request, 1 when it refused it, 2 on a
  * usage or setup error.
@@ -45,7 +68,7 @@
 #define TIMES "/sys/kernel/debug/fail_page_alloc/times"
 
 /* enum aa_code, security/apparmor/include/policy_unpack.h */
-enum { AA_U32 = 2, AA_NAME = 4, AA_STRING = 5, AA_BLOB = 6, AA_STRUCT = 7,
+enum { AA_U8 = 0, AA_U32 = 2, AA_NAME = 4, AA_STRING = 5, AA_BLOB = 6, AA_STRUCT = 7,
        AA_STRUCTEND = 8, AA_ARRAY = 11, AA_ARRAYEND = 12 };
 
 struct buf {
@@ -183,7 +206,26 @@ static void dfa(struct buf *b)
 	free(d.p);
 }
 
-static struct buf profile(unsigned entries, const char *pname, int broken)
+/*
+ * What the profile carries besides its permission table. A table "cut"
+ * makes the profile end in the middle of that table's entries.
+ */
+struct extra {
+	unsigned xattrs;	/* extended-attribute names of the attachment */
+	unsigned secmark;	/* secmark rules */
+	unsigned tags;		/* tags of the file rules: string and header tables */
+	unsigned xtable;	/* transition table of the file rules */
+	int xref;		/* entry of the transition table permission 0 names, or -1 */
+	const char *cut;	/* "perms", "xattrs", "secmark", "tags", "xtable" or NULL */
+	int reject;		/* the middle transition-table entry starts with a space */
+};
+
+static int cut(const struct extra *x, const char *table, unsigned i, unsigned n)
+{
+	return x->cut && !strcmp(x->cut, table) && i == n / 2;
+}
+
+static struct buf profile(unsigned entries, const char *pname, const struct extra *x)
 {
 	struct buf b = { 0 };
 	unsigned i, j;
@@ -199,20 +241,108 @@ static struct buf profile(unsigned entries, const char *pname, int broken)
 	for (i = 0; i < 4; i++)	/* caps allow, audit, quiet, denied */
 		u32_ent(&b, NULL, 0);
 
-	/* file rules: the permission table, then the DFA indexing it */
+	/* the attachment's extended-attribute names (unpack_xattrs) */
+	if (x->xattrs) {
+		struct_ent(&b, "xattrs");
+		put8(&b, AA_ARRAY);
+		le16(&b, x->xattrs);
+		for (i = 0; i < x->xattrs; i++) {
+			if (cut(x, "xattrs", i, x->xattrs))
+				return b;
+			str_ent(&b, NULL, "user.x");
+		}
+		put8(&b, AA_ARRAYEND);
+		put8(&b, AA_STRUCTEND);
+	}
+
+	/* secmark rules: audit, deny, label (unpack_secmark) */
+	if (x->secmark) {
+		struct_ent(&b, "secmark");
+		put8(&b, AA_ARRAY);
+		le16(&b, x->secmark);
+		for (i = 0; i < x->secmark; i++) {
+			if (cut(x, "secmark", i, x->secmark))
+				return b;
+			put8(&b, AA_U8);
+			put8(&b, 0);
+			put8(&b, AA_U8);
+			put8(&b, 0);
+			str_ent(&b, NULL, "*");
+		}
+		put8(&b, AA_ARRAYEND);
+		put8(&b, AA_STRUCTEND);
+	}
+
+	/*
+	 * file rules: the tags (a string table of one-string entries, one
+	 * header per entry, one tag set), the permission table, the DFA
+	 * indexing it, the transition table
+	 */
+	if (x->tags) {
+		struct_ent(&b, "tags");
+		u32_ent(&b, "version", 1);
+		struct_ent(&b, "strs");
+		put8(&b, AA_ARRAY);
+		le16(&b, x->tags);
+		for (i = 0; i < x->tags; i++) {
+			/* a multi-string entry ends with two NULs */
+			put8(&b, AA_STRING);
+			le16(&b, 3);
+			put(&b, "t\0\0", 3);
+		}
+		put8(&b, AA_ARRAYEND);
+		put8(&b, AA_STRUCTEND);
+		name(&b, "hdrs");
+		put8(&b, AA_ARRAY);
+		le16(&b, x->tags);
+		for (i = 0; i < x->tags; i++) {
+			if (cut(x, "tags", i, x->tags))
+				return b;
+			u32_ent(&b, NULL, 0);	/* mask */
+			u32_ent(&b, NULL, 1);	/* count: one string */
+			u32_ent(&b, NULL, 3);	/* size of the entry */
+			u32_ent(&b, NULL, i);	/* its string table entry */
+		}
+		put8(&b, AA_ARRAYEND);
+		name(&b, "sets");
+		put8(&b, AA_ARRAY);
+		le16(&b, 2);
+		u32_ent(&b, NULL, 1);	/* one tag in the set */
+		u32_ent(&b, NULL, 0);	/* header 0 */
+		put8(&b, AA_ARRAYEND);
+		put8(&b, AA_STRUCTEND);
+	}
 	struct_ent(&b, "perms");
 	u32_ent(&b, "version", 1);
 	put8(&b, AA_ARRAY);
 	le16(&b, entries);
 	for (i = 0; i < entries; i++) {
-		if (broken && i == entries / 2)
+		if (cut(x, "perms", i, entries))
 			return b;
-		for (j = 0; j < 14; j++)
-			u32_ent(&b, NULL, 0);
+		for (j = 0; j < 14; j++) {
+			/* the twelfth value is xindex: AA_X_TABLE and the entry */
+			if (j == 11 && i == 0 && x->xref >= 0)
+				u32_ent(&b, NULL, 0x08000000 | x->xref);
+			else
+				u32_ent(&b, NULL, 0);
+		}
 	}
 	put8(&b, AA_ARRAYEND);
 	put8(&b, AA_STRUCTEND);
 	dfa(&b);
+	if (x->xtable) {
+		struct_ent(&b, "xtable");
+		put8(&b, AA_ARRAY);
+		le16(&b, x->xtable);
+		for (i = 0; i < x->xtable; i++) {
+			if (cut(x, "xtable", i, x->xtable))
+				return b;
+			/* the kernel refuses an entry that starts with a space */
+			str_ent(&b, NULL, x->reject && i == x->xtable / 2 ? " x" : "/x");
+		}
+		put8(&b, AA_ARRAYEND);
+		put8(&b, AA_STRUCTEND);
+	}
 	put8(&b, AA_STRUCTEND);
 	return b;
 }
@@ -273,8 +403,33 @@ static int send(const char *file, const void *p, size_t n, int inject)
 	return 1;
 }
 
+/*
+ * Sets *x for a table name of "with" and "cut": its entry count goes to
+ * that table, the permission table keeps two entries. "xtable-used" is a
+ * transition table whose entry <entries>/2 the first permission names.
+ */
+static int pick(const char *table, unsigned long n, struct extra *x)
+{
+	if (!strcmp(table, "xattrs"))
+		x->xattrs = n;
+	else if (!strcmp(table, "secmark"))
+		x->secmark = n;
+	else if (!strcmp(table, "tags"))
+		x->tags = n;
+	else if (!strcmp(table, "xtable"))
+		x->xtable = n;
+	else if (!strcmp(table, "xtable-used")) {
+		x->xtable = n;
+		x->xref = n / 2;
+	} else
+		return -1;
+	x->cut = NULL;
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
+	struct extra x = { .xref = -1 };
 	struct buf b;
 	int rc;
 
@@ -284,20 +439,49 @@ int main(int argc, char **argv)
 
 		if (entries < 1 || entries > 65535)
 			return fprintf(stderr, "aa_perms: entries 1 to 65535\n"), 2;
-		b = profile(entries, argv[3], !strcmp(argv[1], "broken"));
+		if (!strcmp(argv[1], "broken"))
+			x.cut = "perms";
+		b = profile(entries, argv[3], &x);
 		rc = send(AA_DIR "/.replace", b.p, b.len,
 			  argc >= 5 && !strcmp(argv[4], "inject"));
 		free(b.p);
 		return rc;
 	}
+	if (argc >= 5 && (!strcmp(argv[1], "with") || !strcmp(argv[1], "cut") ||
+			  !strcmp(argv[1], "reject"))) {
+		unsigned long n = strtoul(argv[3], NULL, 10);
+
+		if (n < 2 || n > 65535 || pick(argv[2], n, &x))
+			return fprintf(stderr, "aa_perms: a table xattrs, secmark, tags, xtable or xtable-used of 2 to 65535 entries\n"), 2;
+		if (!strcmp(argv[1], "cut"))
+			x.cut = !strncmp(argv[2], "xtable", 6) ? "xtable" : argv[2];
+		if (!strcmp(argv[1], "reject")) {
+			if (strncmp(argv[2], "xtable", 6))
+				return fprintf(stderr, "aa_perms: reject takes xtable or xtable-used\n"), 2;
+			x.reject = 1;
+		}
+		b = profile(2, argv[4], &x);
+		rc = send(AA_DIR "/.replace", b.p, b.len,
+			  argc >= 6 && !strcmp(argv[5], "inject"));
+		free(b.p);
+		return rc;
+	}
 	if (argc == 4 && !strcmp(argv[1], "dump")) {
-		b = profile(strtoul(argv[2], NULL, 10), argv[3], 0);
+		b = profile(strtoul(argv[2], NULL, 10), argv[3], &x);
+		rc = fwrite(b.p, 1, b.len, stdout) == b.len ? 0 : 2;
+		free(b.p);
+		return rc;
+	}
+	if (argc == 5 && !strcmp(argv[1], "dumpwith")) {
+		if (pick(argv[2], strtoul(argv[3], NULL, 10), &x))
+			return 2;
+		b = profile(2, argv[4], &x);
 		rc = fwrite(b.p, 1, b.len, stdout) == b.len ? 0 : 2;
 		free(b.p);
 		return rc;
 	}
 	if (argc == 3 && !strcmp(argv[1], "remove"))
 		return send(AA_DIR "/.remove", argv[2], strlen(argv[2]) + 1, 0);
-	fprintf(stderr, "usage: aa_perms load <entries> <name> [inject] | broken <entries> <name> [inject] | remove <name> | dump <entries> <name>\n");
+	fprintf(stderr, "usage: aa_perms load <entries> <name> [inject] | broken <entries> <name> [inject] | with|cut|reject <table> <entries> <name> [inject] | remove <name> | dump <entries> <name> | dumpwith <table> <entries> <name>\n");
 	return 2;
 }

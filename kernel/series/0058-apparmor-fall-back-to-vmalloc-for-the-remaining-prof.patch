@@ -1,0 +1,157 @@
+From 5bb8486e9fd80afef31f546c4e8290c14c1a2eed Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 16:59:51 +0000
+Subject: [PATCH 58/58] apparmor: fall back to vmalloc for the remaining
+ profile-sized tables
+
+Three more arrays of a policy are allocated with kzalloc() or kcalloc()
+in one block whose size comes from a u16 count in the policy:
+
+  - the extended-attribute names of a profile's attachment
+    (unpack_xattrs(), 8 bytes per name, up to 512 KiB),
+  - the secmark rules of a ruleset (unpack_secmark(), 16 bytes per
+    rule, up to 1 MiB),
+  - the tag headers and tag sets of a policy DFA
+    (unpack_tag_headers(), 16 bytes per header, up to 1 MiB;
+    unpack_tagsets(), 4 bytes per set, up to 256 KiB).
+
+Above 32 KiB each is a costly order that fails when memory is free but
+fragmented, and the whole policy blob is then refused like for the
+permission and string tables: 'info="failed to unpack profile
+xattrs"', '"failed to unpack profile secmark rules"' or '"failed to
+unpack profile tag.headers"', with a page allocation failure warning
+from the function named above.
+
+Use kvcalloc() or kvzalloc_objs() for each of them, and
+kvfree_sensitive() with the array's size wherever it is freed: on the
+error paths of unpack_secmark(), unpack_tag_headers() and
+unpack_tagsets(), in free_attachment(), free_ruleset() and
+aa_destroy_tags(). Nothing else frees these arrays. Each is only read
+by index. The entries' strings are still allocated and freed one by
+one, and the error codes and audit records are unchanged.
+
+A test that makes every allocation of order 4 or more of the loading
+task fail (fail_page_alloc with task-filter) refuses profiles with
+30000 xattr names or 30000 secmark rules before this change and
+loads, replaces and removes them after; profiles that end in the
+middle of either array, or of a 30000-entry tag header table, are
+refused as broken after it, and a profile carrying a tags struct with
+30000-entry string and header tables gets under the injection the same
+answer as without it (outer repository, tests/way-apparmor). No test
+reaches the allocation in unpack_tagsets(); it is changed so that the
+tag tables are allocated and freed alike.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ security/apparmor/policy.c        | 12 ++++++++----
+ security/apparmor/policy_unpack.c | 14 +++++++-------
+ 2 files changed, 15 insertions(+), 11 deletions(-)
+
+diff --git a/security/apparmor/policy.c b/security/apparmor/policy.c
+index 63f7821b4..7e900e001 100644
+--- a/security/apparmor/policy.c
++++ b/security/apparmor/policy.c
+@@ -101,8 +101,10 @@ const char *const aa_profile_mode_names[] = {
+ 
+ void aa_destroy_tags(struct aa_tags_struct *tags)
+ {
+-	kfree_sensitive(tags->hdrs.table);
+-	kfree_sensitive(tags->sets.table);
++	kvfree_sensitive(tags->hdrs.table,
++			 tags->hdrs.size * sizeof(*tags->hdrs.table));
++	kvfree_sensitive(tags->sets.table,
++			 tags->sets.size * sizeof(*tags->sets.table));
+ 	aa_destroy_str_table(&tags->strs);
+ 	memset(tags, 0, sizeof(*tags));
+ }
+@@ -281,7 +283,8 @@ static void free_attachment(struct aa_attachment *attach)
+ 
+ 	for (i = 0; i < attach->xattr_count; i++)
+ 		kfree_sensitive(attach->xattrs[i]);
+-	kfree_sensitive(attach->xattrs);
++	kvfree_sensitive(attach->xattrs,
++			 attach->xattr_count * sizeof(*attach->xattrs));
+ 	aa_put_pdb(attach->xmatch);
+ }
+ 
+@@ -299,7 +302,8 @@ static void free_ruleset(struct aa_ruleset *rules)
+ 
+ 	for (i = 0; i < rules->secmark_count; i++)
+ 		kfree_sensitive(rules->secmark[i].label);
+-	kfree_sensitive(rules->secmark);
++	kvfree_sensitive(rules->secmark,
++			 rules->secmark_count * sizeof(*rules->secmark));
+ 	kfree_sensitive(rules);
+ }
+ 
+diff --git a/security/apparmor/policy_unpack.c b/security/apparmor/policy_unpack.c
+index 8781a832f..df5daf5a0 100644
+--- a/security/apparmor/policy_unpack.c
++++ b/security/apparmor/policy_unpack.c
+@@ -598,7 +598,7 @@ static bool unpack_xattrs(struct aa_ext *e, struct aa_profile *profile)
+ 
+ 		if (!aa_unpack_array(e, NULL, &size))
+ 			goto fail;
+-		profile->attach.xattrs = kcalloc(size, sizeof(char *), GFP_KERNEL);
++		profile->attach.xattrs = kvcalloc(size, sizeof(char *), GFP_KERNEL);
+ 		if (!profile->attach.xattrs)
+ 			goto fail;
+ 		profile->attach.xattr_count = size;
+@@ -629,7 +629,7 @@ static bool unpack_secmark(struct aa_ext *e, struct aa_ruleset *rules)
+ 		if (!aa_unpack_array(e, NULL, &size))
+ 			goto fail;
+ 
+-		rules->secmark = kzalloc_objs(struct aa_secmark, size);
++		rules->secmark = kvzalloc_objs(struct aa_secmark, size);
+ 		if (!rules->secmark)
+ 			goto fail;
+ 
+@@ -655,7 +655,7 @@ static bool unpack_secmark(struct aa_ext *e, struct aa_ruleset *rules)
+ 	if (rules->secmark) {
+ 		for (i = 0; i < size; i++)
+ 			kfree_sensitive(rules->secmark[i].label);
+-		kfree_sensitive(rules->secmark);
++		kvfree_sensitive(rules->secmark, size * sizeof(*rules->secmark));
+ 		rules->secmark_count = 0;
+ 		rules->secmark = NULL;
+ 	}
+@@ -785,7 +785,7 @@ static int unpack_tagsets(struct aa_ext *e, struct aa_tags_struct *tags)
+ 
+ 	if (!aa_unpack_array(e, "sets", &size))
+ 		goto fail_reset;
+-	sets = kcalloc(size, sizeof(u32), GFP_KERNEL);
++	sets = kvcalloc(size, sizeof(u32), GFP_KERNEL);
+ 	if (!sets) {
+ 		error = -ENOMEM;
+ 		goto fail_reset;
+@@ -803,7 +803,7 @@ static int unpack_tagsets(struct aa_ext *e, struct aa_tags_struct *tags)
+ 	return 0;
+ 
+ fail:
+-	kfree_sensitive(sets);
++	kvfree_sensitive(sets, size * sizeof(*sets));
+ fail_reset:
+ 	e->pos = pos;
+ 	return error;
+@@ -826,7 +826,7 @@ static int unpack_tag_headers(struct aa_ext *e, struct aa_tags_struct *tags)
+ 
+ 	if (!aa_unpack_array(e, "hdrs", &size))
+ 		goto fail_reset;
+-	hdrs = kzalloc_objs(struct aa_tags_header, size);
++	hdrs = kvzalloc_objs(struct aa_tags_header, size);
+ 	if (!hdrs) {
+ 		error = -ENOMEM;
+ 		goto fail_reset;
+@@ -844,7 +844,7 @@ static int unpack_tag_headers(struct aa_ext *e, struct aa_tags_struct *tags)
+ 	return true;
+ 
+ fail:
+-	kfree_sensitive(hdrs);
++	kvfree_sensitive(hdrs, size * sizeof(*hdrs));
+ fail_reset:
+ 	e->pos = pos;
+ 	return error;
+-- 
+2.53.0
+

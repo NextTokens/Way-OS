@@ -1,0 +1,99 @@
+From 555b6a0cf00e0fbe590918bb2bd1336f836e9ba0 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 16:58:59 +0000
+Subject: [PATCH 56/58] apparmor: fall back to vmalloc for the policy string
+ tables
+
+unpack_strs_table() allocates a string table of a policy DFA (the
+transition table "xtable" of each table set and the string table of
+its tags) with kzalloc(). The table holds one struct aa_str_table_ent
+(16 bytes) per entry, and its count comes from the policy, up to 65535
+entries, so a large profile asks the page allocator for a physically
+contiguous block of up to 1 MiB. Above 32 KiB that is a costly order,
+which the page allocator gives up on after one failed compaction.
+aa_resize_str_table(), which verify_perms() calls to cut a transition
+table down to the entries the permissions use, allocates the smaller
+copy the same way.
+
+When memory is free but fragmented, the allocation fails and the
+whole policy blob is refused: none of its profiles is loaded or
+replaced. For the transition table of the file rules it shows as a
+page allocation failure warning for an order-7 request from
+unpack_strs_table(), the audit record 'info="failed to unpack profile
+transition table" error=-12', and apparmor_parser reporting "Out of
+memory" while most of memory is page cache; the program the profile
+was meant to confine runs unconfined until the policy is loaded
+again.
+
+Use kvzalloc_objs() for the table and its resized copy, and free the
+table with kvfree_sensitive() in aa_resize_str_table() and
+aa_destroy_str_table(), which are the only places that free it. The
+table is only read by index, so it does not need to be physically
+contiguous; its strings are still allocated and freed one by one as
+before.
+
+Seen in a 2 GiB QEMU guest installing a Debian desktop, on the
+/usr/bin/evince profile (a policy blob of about 2.2 MB), one table
+after the permission table that the previous change moved to kvzalloc.
+A test that makes every allocation of order 4 or more of the loading
+task fail (fail_page_alloc with task-filter) refuses profiles with a
+30000-entry transition table, kept whole or cut down to 15001 entries,
+before this change and loads, replaces and removes them after; a
+profile that ends in the middle of that table is refused as broken
+(-EPROTO) after it, not for memory (outer repository,
+tests/way-apparmor).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ security/apparmor/lib.c           | 6 +++---
+ security/apparmor/policy_unpack.c | 2 +-
+ 2 files changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/security/apparmor/lib.c b/security/apparmor/lib.c
+index 73b88bde4..1267120e8 100644
+--- a/security/apparmor/lib.c
++++ b/security/apparmor/lib.c
+@@ -126,7 +126,7 @@ bool aa_resize_str_table(struct aa_str_table *t, int newsize, gfp_t gfp)
+ 
+ 	if (t->size == newsize)
+ 		return true;
+-	n = kzalloc_objs(*n, newsize, gfp);
++	n = kvzalloc_objs(*n, newsize, gfp);
+ 	if (!n)
+ 		return false;
+ 	for (i = 0; i < min(t->size, newsize); i++)
+@@ -135,7 +135,7 @@ bool aa_resize_str_table(struct aa_str_table *t, int newsize, gfp_t gfp)
+ 		kfree_sensitive(t->table[i].strs);
+ 	if (newsize > t->size)
+ 		memset(&n[t->size], 0, (newsize-t->size)*sizeof(*n));
+-	kfree_sensitive(t->table);
++	kvfree_sensitive(t->table, t->size * sizeof(*t->table));
+ 	t->table = n;
+ 	t->size = newsize;
+ 
+@@ -156,7 +156,7 @@ void aa_destroy_str_table(struct aa_str_table *t)
+ 
+ 		for (i = 0; i < t->size; i++)
+ 			kfree_sensitive(t->table[i].strs);
+-		kfree_sensitive(t->table);
++		kvfree_sensitive(t->table, t->size * sizeof(*t->table));
+ 		t->table = NULL;
+ 		t->size = 0;
+ 	}
+diff --git a/security/apparmor/policy_unpack.c b/security/apparmor/policy_unpack.c
+index 46d0724c4..ba4a4342c 100644
+--- a/security/apparmor/policy_unpack.c
++++ b/security/apparmor/policy_unpack.c
+@@ -545,7 +545,7 @@ static int unpack_strs_table(struct aa_ext *e, const char *name, bool multi,
+ 			 * for size check here
+ 			 */
+ 			goto fail;
+-		table = kzalloc_objs(struct aa_str_table_ent, size);
++		table = kvzalloc_objs(struct aa_str_table_ent, size);
+ 		if (!table) {
+ 			error = -ENOMEM;
+ 			goto fail;
+-- 
+2.53.0
+

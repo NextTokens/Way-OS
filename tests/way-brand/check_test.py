@@ -611,9 +611,12 @@ def debian_cases(work):
 
 # The host tools the check starts, and what a stand-in for one does in each way it can fail.
 CHECK_TOOLS = ('qemu-img', 'mdir', 'mtype')
+# A hanging stand-in sleeps for a time of this test run's own (from its process id), so that a
+# run looks for, and kills, only its own stand-ins, never another run's.
+HANG = 70_000_000 + os.getpid()
 STAND_INS = {
     'refuses': 'printf "stand-in \\033[31mrefused\\n" >&2\nexit 1\n',
-    'hangs': 'exec sleep 601\n',
+    'hangs': f'exec sleep {HANG}\n',
     'prints': 'exec yes stand-in\n',
     # The converter writes its output image (its last operand); mtools would write in their
     # working folder, where they may write nothing.
@@ -684,14 +687,14 @@ def tool_cases(work):
             out = 'TIMEOUT ' + proc.communicate()[0]
         took = time.monotonic() - start
         left = list(scratch.iterdir())
-        alive = subprocess.run(['pgrep', '-f', 'sleep 601'], capture_output=True).returncode == 0
+        alive = subprocess.run(['pgrep', '-f', f'^sleep {HANG}$'], capture_output=True).returncode == 0
         ok = proc.returncode == 1 and verdict_of(out, reason) and took < seconds and not left and not alive
         print(f'brand-check case {name}: {"PASS" if ok else "FAIL"} (exit={proc.returncode}, {took:.1f} s, '
               f'scratch {len(left)} left{", a tool still runs" if alive else ""})')
         if not ok:
             print(out[-1500:])
         if alive:
-            subprocess.run(['pkill', '-f', 'sleep 601'])
+            subprocess.run(['pkill', '-f', f'^sleep {HANG}$'])
         shutil.rmtree(scratch, ignore_errors=True)
         results.append(ok)
 

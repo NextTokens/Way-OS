@@ -30,7 +30,10 @@ runs in the ordinary class with its service manager masked, checked at provision
 every trusted screen and live. Per the units' reports (not tracked), this is shown on instance
 guests on both bases and, from the image's own provisioning through its first boot, on the
 Debian image (its walk approves a real card; a control build without the mask fails at
-provisioning). The old-base preview is the baseline the
+provisioning). The instance suites and their payloads declare both bases and take the selected
+base's disk, kernel and account; on the Debian instance the fifth red-team battery (desktop and
+automation) and the audit-quote runs give the verdicts of the record case for case (per the
+unit's report, not tracked). The old-base preview is the baseline the
 build based on Debian will be compared against (decision 15); what held on it, case by case, is in
 [`review/baseline-earlier-base.md`](review/baseline-earlier-base.md): every suite and mode has a
 run on it; the six that failed there were all fixed and pass (the two image comparisons last:

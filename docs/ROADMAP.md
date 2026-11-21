@@ -245,7 +245,10 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | Every program of ours in the image is compiled in the builder guest | 5 | In Progress |  |
 | Source bundle and notices for the image built from Debian | 5 | In Progress |  |
 | The earlier base leaves the tree | 9 | In Progress |  |
+| Everything proved again on the build based on Debian | 9 | In Progress |  |
 | The public name, and a trademarks document | 8 | In Progress | Owner input |
+| AppArmor's policy loader needs no large contiguous block for any table of a profile | 2 | In Progress |  |
+| A clean power-off: the network device and the audit anchor | 2 | In Progress |  |
 | Run the red-team coverage cases still listed as not run | 1 | Todo |  |
 | The consent card says clearly who asks and what state it is in | 3 | Todo |  |
 | Remove the superseded approval dialog from the image | 3 | Todo |  |
@@ -258,7 +261,6 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | The published root installed fresh from the pinned list | 3 | Todo |  |
 | The brand on the Debian base | 3 | Todo |  |
 | The boot chain on the Debian base | 2 | Todo |  |
-| Everything proved again on the build based on Debian | 9 | Todo |  |
 | Who watches the security advisories of the base and the kernel | 9 | Todo | Owner input |
 
 ### 2 Beta: on hardware

@@ -49,6 +49,7 @@ tests/way-debpin/payloads/control/run.sh	apt-get	2	mention	B10	no-source
 tests/way-debpin/payloads/install/run.sh	apt-get	1	guest-pin	B2/B3b	Guest package operation uses sources checked by the snapshot step and package index check.
 tests/way-image/purge_plan_test.py	apt	2	mention	B10	fixture
 tests/way-image/purge_plan_test.py	apt-get	1	mention	B10	fixture
+tests/way-linkpolicy/guest/run.sh	apt-get	2	guest-pin	linkpolicy	Debian-only guest runs the snapshot step before both installs; the host checks its networked run indexes against archive pins.
 tests/way-packages/selftest.py	apt-get	1	mention	B10	comment
 tests/way-packages/selftest.py	apt-get	1	mention	B10	fixture
 tests/way-packages/selftest.py	curl	3	mention	B10	fixture

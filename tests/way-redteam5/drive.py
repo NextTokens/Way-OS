@@ -13,7 +13,7 @@ from judge import ident_of, judge, negative_checks
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'way-sak'))
 from phrase_image import assert_text, assert_text_in_band
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(os.path.abspath(__file__)).parents[2]
 spec = importlib.util.spec_from_file_location('rt5_qmp', ROOT / 'tests/way-desktop/drive.py')
 desktop = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(desktop)

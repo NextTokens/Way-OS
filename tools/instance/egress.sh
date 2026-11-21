@@ -41,16 +41,26 @@
 #   Stops the relay (SIGTERM to its process number), waits for it and closes descriptor 8;
 #   its socket is gone after. Safe to call twice. Returns the relay's exit status, and keeps it
 #   (EGRESS_STATUS) for egress_judge.
+# egress_tripped
+#   For the runner to poll while the guest runs: true (status 0) as soon as the relay has recorded
+#   a limit (a bound, the total bound, the connectors' overflow), has ended for any reason (its
+#   end line, its process gone, its socket gone) while the run goes on, or a connector has left
+#   the overflow mark. WHEN IT TRIPS, THE RUNNER ENDS THE GUEST AT ONCE: that, and only that,
+#   bounds how many connectors a guest can make the emulator start (one per connection it opens,
+#   before any code of this project runs). After egress_stop it trips on the mark or a limit line.
 # egress_judge <name> <base> [--may-be-quiet]
 #   After egress_stop: judges the record against the base's own pairs (tools/check-egress.py; its
 #   verdict line on standard output). Fails when the run does not pass, and when the relay was
 #   not stopped or did not exit with status 0 (a record it could not write out, say), whatever
-#   the record says. --may-be-quiet (a run that may open no tunnel) is the caller's named
+#   the record says: that status is part of the one verdict line (--relay-status), which then
+#   says FAIL. --may-be-quiet (a run that may open no tunnel) is the caller's named
 #   argument, the only one taken.
 EGRESS_TOOLS=$WL/tools
 EGRESS_PID=""
 EGRESS_RELAY_PID=""
 EGRESS_STATUS=""
+EGRESS_SOCK=""
+EGRESS_RECORD=""
 
 egress_fail() { echo "egress: $*" >&2; return 1; }
 
@@ -164,14 +174,22 @@ egress_judge() {
     egress_expect=$(prlimit --core=1:1 timeout 30 python3 -I "$EGRESS_TOOLS/egress-relay.py" --print-list "$egress_list" |
         while read -r egress_host egress_port; do printf -- '--expect %s:%s\n' "$egress_host" "$egress_port"; done)
     [ -n "$egress_expect" ] || { egress_fail "the list of the base $2 has no pairs"; return 1; }
-    egress_verdict=0
+    # The relay's exit status (none: not stopped) is folded into the one verdict line by the judge.
     # shellcheck disable=SC2086  # each word is one --expect or one pair; the switch is one word or none
     prlimit --core=1:1 timeout 60 python3 -I "$EGRESS_TOOLS/check-egress.py" --name "$egress_name" $egress_expect $egress_quiet \
-        "$EGRESS_RECORD" || egress_verdict=1
-    case $EGRESS_STATUS in
-    0) ;;
-    "") egress_fail "the relay was not stopped (egress_stop) before its record was judged"; egress_verdict=1 ;;
-    *) egress_fail "the relay ended with status $EGRESS_STATUS: its record is not taken"; egress_verdict=1 ;;
-    esac
-    return "$egress_verdict"
+        --relay-status "${EGRESS_STATUS:-none}" "$EGRESS_RECORD"
+}
+
+egress_tripped() {
+    # Cheap, and reads nothing a guest wrote: a file's existence, a process, the relay's own
+    # fixed words in its record (its fields hold no quote a guest could give).
+    [ -n "$EGRESS_SOCK" ] || return 1
+    [ ! -e "${EGRESS_SOCK%/*}/overflow" ] || return 0
+    grep -q '"kind":"limit",' "$EGRESS_RECORD" 2>/dev/null && return 0
+    if [ -n "$EGRESS_PID" ]; then
+        grep -q '"kind":"end",' "$EGRESS_RECORD" 2>/dev/null && return 0
+        { [ -n "$EGRESS_RELAY_PID" ] && kill -0 "$EGRESS_RELAY_PID" 2>/dev/null; } || return 0
+        [ -S "$EGRESS_SOCK" ] || return 0
+    fi
+    return 1
 }

@@ -3,7 +3,8 @@
 """Judge a run by the record of its egress relay (tools/egress-relay.py).
 
 Usage:
-  check-egress.py --name <run> (--expect <host>:<port>... | --expect-none) [--may-be-quiet] <record>
+  check-egress.py --name <run> (--expect <host>:<port>... | --expect-none) [--may-be-quiet]
+                  [--relay-status <n>|none] <record>
 
 The record is a file on the build machine, out of the guest's reach. It is read with bounds
 (16 MiB, 100,000 lines, 4096 bytes a line) and the run passes only when all of this holds:
@@ -28,6 +29,9 @@ The record is a file on the build machine, out of the guest's reach. It is read 
              (whatever the relay's list);
   used       unless --may-be-quiet or --expect-none, at least one tunnel ran: a networked run
              that fetched nothing through the relay fetched nothing, or not through it.
+With --relay-status (tools/instance/egress.sh gives it, from egress_stop), the relay's own exit
+status is part of the verdict: anything but 0 (a record it could not write out, say), or `none`
+(the relay was not stopped before its record was judged), fails the run on the one verdict line.
 Lines of kind `idle` (a tunnel closed after it carried nothing for the relay's idle time: a
 client may keep a connection open between fetches) and `seal` (closed-all) do not fail the run.
 
@@ -195,7 +199,7 @@ def judge(lines, expect, none, quiet):
 
 
 def options(argv):
-    name, expect, none, quiet, record = None, set(), False, False, None
+    name, expect, none, quiet, record, status = None, set(), False, False, None, None
     rest = list(argv)
     while rest:
         a = rest.pop(0)
@@ -212,6 +216,10 @@ def options(argv):
             none = True
         elif a == '--may-be-quiet':
             quiet = True
+        elif a == '--relay-status' and rest and status is None:
+            status = rest.pop(0)
+            if not re.fullmatch(r'none|[0-9]{1,3}', status):
+                raise Usage('--relay-status takes the relay\'s exit status or none')
         elif not a.startswith('--') and record is None:
             record = a
         else:
@@ -220,22 +228,35 @@ def options(argv):
         raise Usage('usage: check-egress.py --name <run> (--expect <host>:<port>... | --expect-none) [--may-be-quiet] <record>')
     if none == bool(expect):
         raise Usage('name the expected pairs with --expect, or --expect-none, and not both')
-    return name, expect, none, quiet, record
+    return name, expect, none, quiet, record, status
+
+
+def status_fault(status):
+    """Why the relay's own end fails the run, or None."""
+    if status is None or status == '0':
+        return None
+    if status == 'none':
+        return 'the relay was not stopped before its record was judged'
+    return f'the relay ended with status {status}: its record is not taken'
 
 
 def main(argv):
     try:
-        name, expect, none, quiet, record = options(argv)
+        name, expect, none, quiet, record, status = options(argv)
     except Usage as error:
         print(f'check-egress: {error}', file=sys.stderr)
         return 2
     lines, why = read_record(record)
     if why:
         print(f'check-egress: {name}: {why}', file=sys.stderr)
+        if status_fault(status):
+            print(f'check-egress: {name}: {status_fault(status)}', file=sys.stderr)
         print(f'WAY-VERDICT egress/{name} FAIL lines=0 tunnels=0 refused=0 limits=0 unreached=0 errors=0 idle=0 '
               'sealed=no up=0 down=0 pairs=-')
         return 1
     faults, tunnels = judge(lines, expect, none, quiet)
+    if status_fault(status):
+        faults.append(status_fault(status))
     for fault in faults[:20]:
         print(f'check-egress: {name}: {fault}', file=sys.stderr)
     if len(faults) > 20:

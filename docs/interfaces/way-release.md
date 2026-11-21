@@ -382,7 +382,8 @@ image lands in `local/build/way-releasekeys` (`WL_SECUREBOOT_OUT`).
 The build creates a signed image with separate kernel, module and boot test
 certificates. The image builder uses its distinct staging project key. After the
 manifest gate, `tools/release/resign-image.py` replaces the staging signatures on
-these files, all of them this project's: the removable-path loader (systemd-boot), the UKI
+these files of the project-controlled boot chain: the removable-path loader (a
+distributor-built systemd-boot signed by this project), the UKI
 in both of its slots, the kernel inside the UKI and `/boot/vmlinuz-<release>`, the
 release being read from the UKI's `.uname` section. Since owner decision 9 the image
 carries no distributor kernel or loader to keep a vendor signature

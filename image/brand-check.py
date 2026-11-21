@@ -52,8 +52,8 @@ Rules are per base, chosen by --base with the tree's selector values (as image/p
     by it (/var/lib/dpkg/diversions);
   - POSITIVE rules, because Debian's artwork sits behind paths that do not say its name: dpkg's
     vendor (origins/default) is the brand's, with Parent: Debian; the vendor-logos alternative
-    is registered and points at the brand's folder; no alternative has a choice in a denied
-    folder or one that names the base; the effective background, lock-screen and login-logo
+    is registered and points at the brand's folder; no alternative's record or link names a
+    path of the denied paths; the effective background, lock-screen and login-logo
     settings name the brand's files, and the background is drawn (picture-options is not
     'none'). An effective value is read from the keyfiles, not from compiled databases: the
     schema overrides, then the dconf databases of the user's and the login screen's profiles
@@ -519,11 +519,11 @@ def boot_findings(image, packages, base='ubuntu'):
 
 
 def denied(path, base):
-    """Whether a root path is in a denied folder or file of the base's PATHS, or names the base."""
+    """Whether a root path is, or is inside, a denied path of the base's PATHS. A file name that
+    holds the base's name (a package's own, such as which.debianutils) is not shown by itself."""
     parts = path.rstrip('/').split('/')
     ancestors = ['/'.join(parts[:i]) for i in range(2, len(parts) + 1)]
-    return bool(PROFILES[base]['shown'].search(path)) or any(
-        fnmatch.fnmatchcase(a, pattern) for a in ancestors for _g, pattern in PROFILES[base]['paths'])
+    return any(fnmatch.fnmatchcase(a, pattern) for a in ancestors for _g, pattern in PROFILES[base]['paths'])
 
 
 def keyfile(text):

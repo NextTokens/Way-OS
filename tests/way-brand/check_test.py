@@ -241,6 +241,9 @@ def debian_root():
             "[org.gnome.desktop.background]\npicture-uri='file:///usr/share/backgrounds/gnome/adwaita-l.jxl'\n",
         brand.VENDOR_LOGOS.lstrip('/') + '/logo-text-version-64.png': b'\x89PNG logo',
         'var/lib/dpkg/alternatives/vendor-logos': f'auto\n/usr/share/images/vendor-logos\n\n{brand.VENDOR_LOGOS}\n60\n\n',
+        # A package's own file name with the base's name in it is not shown (debianutils' which).
+        'var/lib/dpkg/alternatives/which': 'auto\n/usr/bin/which\n\n/usr/bin/which.debianutils\n0\n\n',
+        'usr/bin/which.debianutils': '#!/bin/sh\n',
         'etc/dconf/profile/user': 'user-db:user\nsystem-db:local\n',
         'usr/share/dconf/profile/gdm': GREETER_PROFILE,
         'usr/share/gdm/dconf/00-upstream-settings': "[org/gnome/desktop/session]\nsession-name='gnome-login'\n",
@@ -255,6 +258,7 @@ def debian_root():
         'boot/vmlinuz-7.3.4-way+': fixtures.pe_image({'.text': b'stub'}),
     })
     links += [('usr/share/gdm/dconf/90-debian-settings', '/etc/gdm3/greeter.dconf-defaults'),
+              ('etc/alternatives/which', '/usr/bin/which.debianutils'),
               ('usr/share/images/vendor-logos', '/etc/alternatives/vendor-logos'),
               ('etc/alternatives/vendor-logos', brand.VENDOR_LOGOS)]
     return files, links

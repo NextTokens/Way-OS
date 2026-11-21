@@ -1,7 +1,7 @@
 From 2ab19c6e12851c5275976b12943b040f02ec6a8b Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Tue, 17 Nov 2026 04:40:02 +0000
-Subject: [PATCH 35/54] way: refuse agents taking a loaded kexec image away
+Subject: [PATCH 35/55] way: refuse agents taking a loaded kexec image away
 
 kexec_file_load() with KEXEC_FILE_UNLOAD frees the loaded image, or the
 crash kernel, and reads no file, so the kernel_read_file hook that

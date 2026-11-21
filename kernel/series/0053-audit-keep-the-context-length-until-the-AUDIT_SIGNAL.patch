@@ -1,7 +1,7 @@
 From 606dfaa225cb4c992a10de3daf2fc1daa88813a6 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Wed, 18 Nov 2026 23:42:42 +0000
-Subject: [PATCH 53/54] audit: keep the context length until the
+Subject: [PATCH 53/55] audit: keep the context length until the
  AUDIT_SIGNAL_INFO reply is sized
 
 The AUDIT_SIGNAL_INFO reply copies the sender's security context and

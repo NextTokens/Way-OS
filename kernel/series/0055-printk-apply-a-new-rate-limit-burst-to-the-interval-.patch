@@ -1,0 +1,222 @@
+From fef88cc73858ac3f064db700ccf9502773925683 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 19:48:14 +0000
+Subject: [PATCH 55/55] printk: apply a new rate limit burst to the interval that is
+ running
+
+printk_ratelimit_state is opened with the default burst of 10 by its
+first caller, and that caller comes early: kauditd copies the audit
+subsystem's first record to the log through printk_ratelimit() during
+the initcalls. The values of sysctl.kernel.printk_ratelimit_burst=
+given on the command line are written by do_sysctl_args() just before
+init runs, after that. The handler stored the burst and nothing else,
+and ___ratelimit() loads rs_n_left from the burst only when an interval
+begins, so the interval that was running kept its 10 until it ended:
+a boot that raised the burst to keep every audit record still lost
+those past the tenth in its first interval (an AppArmor profile set
+loaded by init's units a second into the boot, for one). A burst
+written later through the sysctl has the same delay.
+
+Add ratelimit_state_set_burst(), which applies a new burst to the
+running interval as if it had begun with it. Under the state's lock,
+rs_n_left moves by the change of the burst, so the callbacks already
+let through count against the new value. For every argument:
+
+ - a negative burst is refused with -EINVAL and changes nothing;
+ - with no interval running, the burst is stored and the next callback
+   opens an interval with it;
+ - otherwise, with P callbacks let through in the interval, at most
+   burst - P more pass from this call on (none when that is not
+   positive), never more than the burst: 0 lets nothing more through,
+   a value at or below P nothing, a larger one exactly the difference,
+   INT_MAX up to INT_MAX - P;
+ - the start of the interval and the count of suppressed callbacks are
+   kept: writing a value again moves nothing, lowering and raising it
+   moves back to where it was (a lowered burst leaves rs_n_left below
+   zero, a debt), and the suppressed callbacks are still reported when
+   the interval ends;
+ - rs_n_left is kept at INT_MIN / 2 or more, so the decrement of a
+   caller that saw it positive just before cannot wrap it; only a debt
+   of more than about INT_MAX / 2 callbacks in one interval is cut.
+
+rs_n_left is moved with a compare-and-exchange because callers that
+find the lock taken still take from it. ___ratelimit() is not changed.
+The function relies on ___ratelimit() reading rs->burst under rs->lock
+where it refills rs_n_left (when it opens an interval and when one
+turns over); a change that refills from the value read before the lock
+must read it under the lock there instead.
+
+The printk_ratelimit_burst sysctl uses it, and now takes a burst of
+zero or more (a negative one made ___ratelimit() warn). It applies the
+burst only when a value was parsed: a write of nothing, or one at a
+non-zero position in the strict mode, succeeds and changes nothing. The
+interval needs nothing: ___ratelimit() reads it at every call.
+
+Shown in a QEMU guest booted with sysctl.kernel.printk_ratelimit=60
+sysctl.kernel.printk_ratelimit_burst=400 that makes 40 audit records
+through AUDIT_USER_AVC: before this change 9 of the 40 reach the log,
+after it all 40; with a burst of 3 at most 3 copies are in the first
+interval, and writing 3 again before each record lets no more through
+(outer repository, tests/way-ratelimit).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ Documentation/admin-guide/sysctl/kernel.rst |  3 ++
+ include/linux/ratelimit.h                   |  2 +
+ kernel/printk/sysctl.c                      | 30 ++++++++++-
+ lib/ratelimit.c                             | 59 +++++++++++++++++++++
+ 4 files changed, 93 insertions(+), 1 deletion(-)
+
+diff --git a/Documentation/admin-guide/sysctl/kernel.rst b/Documentation/admin-guide/sysctl/kernel.rst
+index ffea61d44..c400365cc 100644
+--- a/Documentation/admin-guide/sysctl/kernel.rst
++++ b/Documentation/admin-guide/sysctl/kernel.rst
+@@ -1151,6 +1151,9 @@ seconds, we do allow a burst of messages to pass through.
+ ``printk_ratelimit_burst`` specifies the number of messages we can
+ send before ratelimiting kicks in.  After `printk_ratelimit`_ seconds
+ have elapsed, another burst of messages may be sent.
++A new value applies at once, to the interval that is running: the
++messages already sent in it count against the new burst. The value is
++zero or more; a negative one is refused.
+ 
+ The default value is 10 messages.
+ 
+diff --git a/include/linux/ratelimit.h b/include/linux/ratelimit.h
+index 7aaad158e..3e8ee31e0 100644
+--- a/include/linux/ratelimit.h
++++ b/include/linux/ratelimit.h
+@@ -67,6 +67,8 @@ ratelimit_set_flags(struct ratelimit_state *rs, unsigned long flags)
+ 	rs->flags = flags;
+ }
+ 
++extern int ratelimit_state_set_burst(struct ratelimit_state *rs, int burst);
++
+ extern struct ratelimit_state printk_ratelimit_state;
+ 
+ #ifdef CONFIG_PRINTK
+diff --git a/kernel/printk/sysctl.c b/kernel/printk/sysctl.c
+index f15732e93..de3c9f515 100644
+--- a/kernel/printk/sysctl.c
++++ b/kernel/printk/sysctl.c
+@@ -19,6 +19,33 @@ static int proc_dointvec_minmax_sysadmin(const struct ctl_table *table, int writ
+ 	return proc_dointvec_minmax(table, write, buffer, lenp, ppos);
+ }
+ 
++/*
++ * A new burst applies to the interval that is running, as if it had begun
++ * with it, not only from the next interval on: the values given on the
++ * command line are written here just before init runs, after the first
++ * callers have already opened an interval with the default burst.  The
++ * burst is zero or more; it is applied only when a value was parsed (a
++ * write of nothing, or one at a non-zero position in the strict mode,
++ * succeeds and parses nothing).
++ */
++static int proc_dointvec_printk_ratelimit_burst(const struct ctl_table *table, int write,
++				void *buffer, size_t *lenp, loff_t *ppos)
++{
++	struct ctl_table t;
++	int burst = -1;
++	int ret;
++
++	if (!write)
++		return proc_dointvec_minmax(table, write, buffer, lenp, ppos);
++
++	t = *table;
++	t.data = &burst;
++	ret = proc_dointvec_minmax(&t, write, buffer, lenp, ppos);
++	if (ret || burst < 0)
++		return ret;
++	return ratelimit_state_set_burst(&printk_ratelimit_state, burst);
++}
++
+ static const struct ctl_table printk_sysctls[] = {
+ 	{
+ 		.procname	= "printk",
+@@ -39,7 +66,8 @@ static const struct ctl_table printk_sysctls[] = {
+ 		.data		= &printk_ratelimit_state.burst,
+ 		.maxlen		= sizeof(int),
+ 		.mode		= 0644,
+-		.proc_handler	= proc_dointvec,
++		.proc_handler	= proc_dointvec_printk_ratelimit_burst,
++		.extra1		= SYSCTL_ZERO,
+ 	},
+ 	{
+ 		.procname	= "printk_delay",
+diff --git a/lib/ratelimit.c b/lib/ratelimit.c
+index e2d65d3b1..7685377ce 100644
+--- a/lib/ratelimit.c
++++ b/lib/ratelimit.c
+@@ -11,6 +11,8 @@
+ #include <linux/ratelimit.h>
+ #include <linux/jiffies.h>
+ #include <linux/export.h>
++#include <linux/limits.h>
++#include <linux/minmax.h>
+ 
+ /*
+  * __ratelimit - rate limiting
+@@ -103,3 +105,60 @@ int ___ratelimit(struct ratelimit_state *rs, const char *func)
+ 	return ret;
+ }
+ EXPORT_SYMBOL(___ratelimit);
++
++/**
++ * ratelimit_state_set_burst - change the burst of a ratelimit_state at once
++ * @rs: ratelimit_state data
++ * @burst: the new burst, zero or more
++ *
++ * A burst stored by itself takes effect only when the next interval
++ * begins: the interval that is running keeps the count it began with.
++ * This applies @burst to the running interval instead, as if that
++ * interval had begun with it: the callbacks it has already let through
++ * count against @burst, so from this call on it lets through @burst less
++ * those, never more than @burst.  The start of the interval and the count
++ * of suppressed callbacks are kept, so writing a value again, or lowering
++ * and raising it, grants nothing, and the suppressed callbacks are still
++ * reported when the interval ends.  When no interval is running, @burst is
++ * stored and the next callback opens one with it.
++ *
++ * Every mutation of @rs->burst must go through this function or hold
++ * @rs->lock.  It relies on ___ratelimit() reading @rs->burst under
++ * @rs->lock where it refills rs_n_left (when an interval is opened and
++ * when one turns over): a refill from a value read before the lock could
++ * fill a whole interval with a burst this function has already replaced.
++ *
++ * Return: 0, or -EINVAL for a negative @burst, which changes nothing.
++ */
++int ratelimit_state_set_burst(struct ratelimit_state *rs, int burst)
++{
++	unsigned long flags;
++
++	if (burst < 0)
++		return -EINVAL;
++
++	raw_spin_lock_irqsave(&rs->lock, flags);
++	if (rs->flags & RATELIMIT_INITIALIZED) {
++		int left = atomic_read(&rs->rs_n_left);
++		int now;
++
++		/*
++		 * rs_n_left may go below zero: a lowered burst leaves a
++		 * debt that a raise must pay first.  Callers that find the
++		 * lock taken may still take from it, so it is moved by the
++		 * change, not stored.  It is kept at INT_MIN / 2 or more,
++		 * so that the decrement of a caller that saw it positive
++		 * before this cannot wrap it; a debt that large needs more
++		 * than INT_MAX / 2 callbacks let through in one interval.
++		 */
++		do {
++			long long n = (long long)left + burst - rs->burst;
++
++			now = clamp_t(long long, n, INT_MIN / 2, burst);
++		} while (!atomic_try_cmpxchg(&rs->rs_n_left, &left, now));
++	}
++	/* Paired with READ_ONCE() in ___ratelimit(). */
++	WRITE_ONCE(rs->burst, burst);
++	raw_spin_unlock_irqrestore(&rs->lock, flags);
++	return 0;
++}
+-- 
+2.53.0
+

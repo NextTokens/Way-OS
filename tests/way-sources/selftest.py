@@ -655,7 +655,7 @@ class SourceCases(unittest.TestCase):
         self.assertEqual(check.digest(upstream, 256 * 1024 * 1024)[1], pinned)
         paths = [path for path in tracked_paths(ROOT)
                  if path.startswith('kernel/series/') and path.endswith('.patch')]
-        self.assertEqual(len(paths), 54)
+        self.assertEqual(len(paths), 55)
         patches = {'project/' + path: (ROOT / path).read_bytes() for path in paths}
         expected = (ROOT / 'kernel/series.tree').read_text().strip()
         check.replay_kernel(upstream, pinned, version, patches, expected, self.root)

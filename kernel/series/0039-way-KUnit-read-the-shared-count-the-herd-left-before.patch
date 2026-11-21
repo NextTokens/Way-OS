@@ -1,7 +1,7 @@
 From 217297b106ea54abf3075587b11a8fbed236240d Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Tue, 17 Nov 2026 22:22:02 +0000
-Subject: [PATCH 39/54] way: KUnit: read the shared count the herd left before
+Subject: [PATCH 39/55] way: KUnit: read the shared count the herd left before
  the victims act
 
 On the kernel with the fault a victim charged to the shared account

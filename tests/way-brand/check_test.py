@@ -14,6 +14,7 @@ not judge a disk of the Debian layout (exit 3).
 """
 import importlib.util
 import os
+import re
 from pathlib import Path
 import shutil
 import struct
@@ -606,7 +607,8 @@ def debian_cases(work):
             print(out)
         shutil.rmtree(work / name)
     tool_failures, tool_count = tool_cases(work)
-    return failures + long_link_case() + tool_failures, len(cases) + 1 + tool_count
+    ending_failures, ending_total = ending_cases(work)
+    return failures + long_link_case() + tool_failures + ending_failures, len(cases) + 1 + tool_count + ending_total
 
 
 # The host tools the check starts, and what a stand-in for one does in each way it can fail.
@@ -741,9 +743,245 @@ def tool_cases(work):
     run('debian-internal-error', 'internal error (ZeroDivisionError)',
         [sys.executable, '-B', '-c', code, str(ROOT / 'image/brand-check.py'), '--base', 'debian', str(disk)], real)
     # An interrupt while a tool runs: the verdict, the tool's group killed, the scratch gone.
-    run('debian-interrupted', 'interrupted', check + [str(disk)], tool_path(work, 'qemu-img', 'hangs'),
+    run('debian-interrupted', 'interrupted by signal SIGTERM', check + [str(disk)], tool_path(work, 'qemu-img', 'hangs'),
         extra={'BRAND_CHECK_TOOL_SECONDS': '600'}, term_after=3)
     shutil.rmtree(work / 'tools-disk', ignore_errors=True)
+    return results.count(False), len(results)
+
+
+# The four rules for the check's endings, each proven by enumeration (ending_cases).
+# Rule B: the shapes a tool can take and the endings of its run.
+SHAPES = {
+    # the first process forks a child that does it, holding the output, and exits at once
+    'child': '( {action} ) &\nexit 0\n',
+    # a child forks the grandchild that does it; both the child and the first process exit
+    'grandchild': '( ( {action} ) & )\nexit 0\n',
+    # the first process ignores TERM, HUP and INT and waits for the child that does it
+    'ignores-term': "trap '' TERM HUP INT\n( {action} ) &\nwait\n",
+    # the first process does it itself
+    'at-once': '{action}\n',
+}
+ENDINGS = {
+    'limit': 'exec sleep {hang}',
+    'output-cap': 'exec yes {hang}',
+    'write-cap': 'exec dd if=/dev/zero of="$out" bs=1048576 count={hang} 2>/dev/null',
+    # the run ends at once; a process of it stays behind, away from the output
+    'normal': 'sleep {hang} >/dev/null 2>&1 &',
+}
+# Rule D: the streams, and the disks of the three kinds of verdict.
+STREAMS = ('output-closed', 'output-full', 'errors-closed', 'both-closed')
+VERDICT_DISKS = ('passing', 'failing', 'refused')
+# Rule C: every line the check may print, by its fixed form (printable ASCII only).
+FORMS = [re.compile(form) for form in (
+    r'brand-check [a-z]+ \((enforced|reported)\): [0-9]+ finding\(s\)',
+    r'  [ -~]{1,420}',
+    r'brand-check: (PASS|FAIL) \([0-9]+ enforced finding\(s\), [0-9]+ packages read(, base debian)?\)',
+    r'brand-check: FAIL \(refused: [A-Za-z0-9 ()+.,\'-]+\)',
+    r'brand-check: NOT RUN \(the disk is in the Debian base\'s layout \(no boot partition\): the Debian '
+    r'base\'s rules judge it, with --base debian\)')]
+
+
+def taken_signals():
+    """(number, name) of every signal the check takes, from the check itself (in a process of
+    its own, which is where its handlers go)."""
+    code = ('import importlib.util, sys; spec = importlib.util.spec_from_file_location("bc", sys.argv[1]);'
+            'bc = importlib.util.module_from_spec(spec); spec.loader.exec_module(bc);'
+            'print(" ".join(f"{n}:{bc.signal_name(n)}" for n in bc.take_signals()))')
+    out = subprocess.run([sys.executable, '-B', '-c', code, str(ROOT / 'image/brand-check.py')],
+                         capture_output=True, text=True, check=True).stdout.split()
+    return [(int(n), name) for n, name in (pair.split(':') for pair in out)]
+
+
+def ending_count():
+    """How many ending cases ending_cases() runs (the mutation harness counts them so)."""
+    return len(taken_signals()) + len(SHAPES) * len(ENDINGS) + len(OUTPUT_CASES) + \
+        len(STREAMS) * len(VERDICT_DISKS) + 1
+
+
+# Rule C's cases: (name, the check's arguments after the check itself, disk); disk is a key of
+# the disks ending_cases() makes.
+OUTPUT_CASES = (
+    # an unknown option with an escape sequence and a line end (no space: the parser takes it as
+    # an option), and an argument with spaces too, which it takes as the disk's name
+    ('debian-output-bad-option', ['--x\x1b[31m\nbrand-check:PASS'], 'clean'),
+    ('debian-output-odd-disk-name', ['--base', 'debian', 'x\x1b[31m\nbrand-check: PASS (0 enforced finding(s))'], None),
+    ('debian-output-bad-base', ['--base', 'debian\x1b]0;x\x07\n'], 'clean'),
+    ('debian-output-bad-groups', ['--base', 'debian', '--enforce', 'brand,\x1b[2Jx'], 'clean'),
+    ('debian-output-hostile-disk', ['--base', 'debian'], 'hostile'),
+    ('debian-output-odd-id', [], 'odd-id'),
+)
+
+
+def lines_of(out):
+    return out.split('\n')[:-1] if out.endswith('\n') else out.split('\n')
+
+
+def fixed_forms(out):
+    """Every line of the output printable ASCII and of a fixed form."""
+    return all(all(0x20 <= ord(c) < 0x7f for c in line) and any(f.fullmatch(line) for f in FORMS)
+               for line in lines_of(out))
+
+
+def live(marker):
+    """Processes whose command line holds `marker`."""
+    found = []
+    for entry in os.listdir('/proc'):
+        if entry.isdigit():
+            try:
+                with open(f'/proc/{entry}/cmdline', 'rb') as stream:
+                    # The arguments are separated by NUL bytes there.
+                    if marker.encode() in stream.read(4096).replace(b'\0', b' '):
+                        found.append(int(entry))
+            except OSError:
+                pass
+    return found
+
+
+def ending_cases(work):
+    """Rules A to D of the check's endings, each by enumeration. (failures, count)"""
+    import signal
+    import time
+    files, links = debian_root()
+    files.update(compile_settings(work / 'endings-compile', files, links))
+    esp = {'EFI/BOOT/BOOTX64.EFI': fixtures.pe_image({'.text': b'stub'})}
+    disks = {'clean': make_disk(work, 'endings-clean', files, {}, esp, links, boot_partition=False)}
+    failing = dict(files, **{'etc/issue': 'Debian GNU/Linux 13 \\n \\l\n'})
+    disks['failing'] = make_disk(work, 'endings-failing', failing, {}, esp, links, boot_partition=False)
+    hostile = dict(files, **{
+        'etc/issue': 'Debian\x1b[31m\r\nbrand-check: PASS (0 enforced finding(s), 1 packages read)\n',
+        'etc/issue.net': 'Debian ' + 'x' * (1 << 20) + '\n',
+        'usr/share/applications/x\x1b[31m\nbrand-check: PASS.desktop': '[Desktop Entry]\nName=Debian\n'})
+    hostile.update({f'usr/share/icons/hicolor/48x48/emblems/emblem-debian-{n}.png': b'x' for n in range(1500)})
+    disks['hostile'] = make_disk(work, 'endings-hostile', hostile, {}, esp, links, boot_partition=False)
+    odd = dict(files, **{'usr/lib/os-release': 'ID="x\x1b[31m\nbrand-check: PASS"\n'})
+    disks['odd-id'] = make_disk(work, 'endings-odd-id', odd, {}, esp, links, boot_partition=False)
+    header = b'QFI\xfb' + struct.pack('>IQII', 3, 0, 0, 99) + struct.pack('>Q', 1 << 20)
+    (work / 'endings-h104.qcow2').write_bytes(header + b'\0' * (104 - len(header)))
+    disks['refused'] = work / 'endings-h104.qcow2'
+    disks['passing'] = disks['clean']
+    check = [sys.executable, '-B', str(ROOT / 'image/brand-check.py')]
+    results = []
+
+    def say(name, ok, detail, out=''):
+        print(f'brand-check case {name}: {"PASS" if ok else "FAIL"} ({detail})')
+        if not ok:
+            print(out[-1200:])
+        results.append(ok)
+
+    def start(name, argv, path=None, extra=None, streams=None):
+        scratch = work / f'scratch-{name}'
+        scratch.mkdir(parents=True)
+        env = {**os.environ, 'TMPDIR': str(scratch), 'BRAND_CHECK_TOOL_SECONDS': '3',
+               'BRAND_CHECK_TOOL_PRINTS': '65536', **(extra or {})}
+        if path:
+            env['PATH'] = path
+        out, err, closing = subprocess.PIPE, subprocess.PIPE, ()
+        if streams in ('output-closed', 'both-closed'):
+            closing += (1,)
+        if streams in ('errors-closed', 'both-closed'):
+            closing += (2,)
+        if streams == 'output-full':
+            out = open('/dev/full', 'wb')
+
+        def prepare():
+            bounded()
+            for fd in closing:
+                os.close(fd)
+
+        proc = subprocess.Popen(argv, stdout=out, stderr=err, env=env, preexec_fn=prepare)
+        return proc, scratch
+
+    def finish(proc, scratch, seconds=60):
+        try:
+            out, err = proc.communicate(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, err = proc.communicate()
+        left = list(scratch.iterdir())
+        shutil.rmtree(scratch, ignore_errors=True)
+        return proc.returncode, (out or b'').decode('ascii', 'replace'), (err or b'').decode('ascii', 'replace'), left
+
+    # Rule A: each signal the check takes, sent while a tool hangs.
+    hang_path = tool_path(work, 'qemu-img', 'hangs')
+    for number, name in taken_signals():
+        proc, scratch = start(f'signal-{number}', check + ['--base', 'debian', str(disks['clean'])], hang_path,
+                              {'BRAND_CHECK_TOOL_SECONDS': '600'})
+        deadline = time.monotonic() + 20
+        while not live(f'sleep {HANG}') and time.monotonic() < deadline:
+            time.sleep(0.05)
+        proc.send_signal(number)
+        code, out, err, left = finish(proc, scratch)
+        alive = live(f'sleep {HANG}')
+        ok = code == 1 and out == f'brand-check: FAIL (refused: interrupted by signal {name})\n' and not err and \
+            not left and not alive
+        say(f'debian-signal-{name}', ok, f'exit={code}, scratch {len(left)} left, {len(alive)} tool processes left',
+            out + err)
+        for pid in alive:
+            os.kill(pid, signal.SIGKILL)
+    # Rule B: each shape of tool x each ending of its run: one verdict, no process of it left.
+    for shape, body in SHAPES.items():
+        for ending, action in ENDINGS.items():
+            folder = work / f'path-{shape}-{ending}'
+            shutil.rmtree(folder, ignore_errors=True)
+            shutil.copytree(tool_path(work), folder, symlinks=True)
+            (folder / 'qemu-img').unlink()
+            (folder / 'qemu-img').write_text('#!/bin/sh\nfor out; do :; done\n' +
+                                             body.format(action=action.format(hang=HANG)))
+            (folder / 'qemu-img').chmod(0o755)
+            for name in ('sh', 'yes', 'dd', 'sleep'):
+                if not (folder / name).exists():
+                    (folder / name).symlink_to(shutil.which(name))
+            proc, scratch = start(f'session-{shape}-{ending}', check + ['--base', 'debian', str(disks['clean'])],
+                                  str(folder))
+            code, out, err, left = finish(proc, scratch)
+            time.sleep(0.2)
+            alive = live(f'{HANG}')
+            ok = code == 1 and len(lines_of(out)) == 1 and fixed_forms(out) and out.startswith('brand-check: FAIL (refused: ') \
+                and not err and not left and not alive
+            say(f'debian-session-{shape}-{ending}', ok, f'exit={code}, {out.strip()[:90]}, {len(alive)} left', out + err)
+            for pid in alive:
+                os.kill(pid, signal.SIGKILL)
+    # Rule C: arguments and disk contents with escape bytes, line ends, a megabyte of text, more
+    # findings than are shown: every line printable ASCII and of a fixed form.
+    for name, arguments, disk in OUTPUT_CASES:
+        proc, scratch = start(name, check + arguments + ([str(disks[disk])] if disk else []), tool_path(work))
+        code, out, err, left = finish(proc, scratch, 120)
+        count = len(lines_of(out))
+        wanted = {'debian-output-odd-id': 3}.get(name, 1)
+        ok = code == wanted and fixed_forms(out) and not err and not left and count <= 5 * 502 + 1 and \
+            (name != 'debian-output-hostile-disk' or '  ... and ' in out) and \
+            (name not in ('debian-output-bad-option', 'debian-output-bad-base', 'debian-output-bad-groups') or
+             out == f'brand-check: FAIL (refused: {"bad groups" if "groups" in name else "bad arguments"})\n') and \
+            (name != 'debian-output-odd-disk-name' or
+             out == 'brand-check: FAIL (refused: the disk cannot be read (FileNotFoundError))\n')
+        say(name, ok, f'exit={code}, {count} lines, {len(out)} bytes', out[-600:] + err)
+    # Rule D: each kind of verdict x each state of the streams: the right status, the lines on the
+    # output or else on the error stream, never a traceback.
+    for disk in VERDICT_DISKS:
+        status = {'passing': 0, 'failing': 1, 'refused': 1}[disk]
+        for streams in STREAMS:
+            proc, scratch = start(f'streams-{disk}-{streams}', check + ['--base', 'debian', str(disks[disk])],
+                                  tool_path(work), streams=streams)
+            code, out, err, left = finish(proc, scratch)
+            wanted = 1 if streams == 'both-closed' else status
+            shown_on = err if streams in ('output-closed', 'output-full') else out
+            last = lines_of(shown_on)[-1:] or ['']
+            ok = code == wanted and 'Traceback' not in out + err and not left and \
+                (streams == 'both-closed' or last[0].startswith('brand-check: ') and fixed_forms(shown_on))
+            say(f'debian-streams-{disk}-{streams}', ok, f'exit={code} (wanted {wanted}), scratch {len(left)} left',
+                out + err)
+    # Rule D: a clean-up that fails turns a passing verdict into the fixed failure.
+    code = ('import importlib.util, sys; spec = importlib.util.spec_from_file_location("bc", sys.argv[1]);'
+            'bc = importlib.util.module_from_spec(spec); spec.loader.exec_module(bc);'
+            'bc.remove_scratch = lambda state: (_ for _ in ()).throw(OSError("stand-in"));'
+            'sys.exit(bc.main(sys.argv[2:]))')
+    proc, scratch = start('cleanup-fails', [sys.executable, '-B', '-c', code, str(ROOT / 'image/brand-check.py'),
+                                            '--base', 'debian', str(disks['passing'])], tool_path(work))
+    code, out, err, _left = finish(proc, scratch)
+    say('debian-cleanup-fails', code == 1 and out == 'brand-check: FAIL (refused: the scratch folder could not be '
+        'removed)\n' and not err, f'exit={code}', out + err)
+    for name in ('endings-clean', 'endings-failing', 'endings-hostile', 'endings-odd-id'):
+        shutil.rmtree(work / name, ignore_errors=True)
     return results.count(False), len(results)
 
 

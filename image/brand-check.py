@@ -9,14 +9,19 @@ under local/ first). It is read through the project's unprivileged readers only:
 boot filesystems with tools/release/ext4.py, the EFI partition with mtools. Nothing is mounted
 and no name from the image becomes a host path.
 
-Every ending of the check is one `brand-check:` verdict line: whatever stops it before its verdict
-on the disk (a refusal of its own, a host tool that fails, a bound reached, an interrupt, an
-exception nobody foresaw) prints `brand-check: FAIL (refused: <reason>)`, a reason of a fixed form
-that says the kind and never the input's bytes or a tool's text, exits 1 and removes its private
-scratch folder. Every host tool it starts (qemu-img to convert a qcow2, mdir and mtype to read the
-EFI partition) runs in a session of its own under a time limit, a bound on what it prints and a
-bound on what it writes (the converter at most the image's stated virtual size, itself at most
-64 GiB; mtools nothing), and is killed with its group at any of them.
+Every ending of the check is its verdict, by four rules. (A) Every signal whose default would end
+it ends it through the verdict (the signals not taken are named where they are taken). (B) Every
+host tool it starts (qemu-img to convert a qcow2, mdir and mtype to read the EFI partition) runs
+in a session of its own under a time limit, a bound on what it prints and one on what it writes
+(the converter at most the image's stated virtual size, itself at most 64 GiB; mtools nothing),
+and on any ending of the run every member of that session is killed and waited for. (C) Nothing
+but its verdict lines leaves the check: whatever stops it before a verdict on the disk (a
+refusal of its own, a bad argument, a tool that fails, a bound reached, a signal, an exception
+nobody foresaw) is `brand-check: FAIL (refused: <reason>)`, a reason of a fixed form that holds
+no byte of an argument, a file name or the disk; finding lines are escaped and bounded. (D) The
+verdict is computed, then the private scratch folder is removed (a failure to is the verdict),
+then the lines are written once: to the output, else to the error stream, else the failing
+status alone; never a traceback.
 
 Rules come in groups. A group is enforced once the unit that removes what it finds has landed;
 the rules themselves are this check's (the release plan's brand investigation, 5: U8 checks
@@ -93,12 +98,68 @@ A package that matches a rule but must stay is an exact exception (KEPT): one na
 package that depends on it, and why it shows nothing to a person by itself. It is printed as kept,
 not as a finding, and only while that dependent is installed; no pattern is widened for it.
 """
+import signal
+
+# Rule A: every signal whose default would end the check ends it through its verdict instead
+# (taken by the module's first lines, when the check runs as a program; until main() runs, one is
+# only recorded). Outside: the interpreter's own start-up before the first line runs.
+# Not taken: SIGKILL and SIGSTOP (they cannot be caught); those whose default is to be ignored or
+# to stop (SIGCHLD, SIGURG, SIGWINCH, SIGCONT, SIGTSTP, SIGTTIN, SIGTTOU); SIGPIPE, which the
+# interpreter ignores (a closed output is an error of the write, which main() handles); the
+# faults SIGSEGV, SIGBUS, SIGFPE and SIGILL (a handler that returns from a real fault re-runs the
+# faulting instruction for ever; their default ends the process, under the caller's core
+# limit); and the real-time numbers the C library keeps for itself (it refuses them).
+GUARD = {'on': False, 'pending': 0}
+NOT_TAKEN = {signal.SIGKILL, signal.SIGSTOP, signal.SIGCHLD, signal.SIGURG, signal.SIGWINCH,
+             signal.SIGCONT, signal.SIGTSTP, signal.SIGTTIN, signal.SIGTTOU, signal.SIGPIPE,
+             signal.SIGSEGV, signal.SIGBUS, signal.SIGFPE, signal.SIGILL}
+
+
+class Signalled(Exception):
+    """A signal ended the check (its number; its name is the reason)."""
+
+    def __init__(self, number):
+        super().__init__(number)
+        self.number = number
+
+
+def signal_name(number):
+    if signal.SIGRTMIN < number < signal.SIGRTMAX:
+        return f'SIGRTMIN+{number - signal.SIGRTMIN}'
+    try:
+        return signal.Signals(number).name
+    except ValueError:
+        return str(number)
+
+
+def on_signal(number, _frame):
+    if GUARD['on']:
+        raise Signalled(number)
+    GUARD['pending'] = GUARD['pending'] or number
+
+
+def take_signals():
+    """Every signal number but NOT_TAKEN handled by on_signal; the numbers taken."""
+    taken = []
+    for number in range(1, signal.NSIG):
+        if number in NOT_TAKEN:
+            continue
+        try:
+            signal.signal(number, on_signal)
+        except (OSError, ValueError, RuntimeError):
+            continue
+        taken.append(number)
+    return taken
+
+
+if __name__ == '__main__':
+    take_signals()
+
 import argparse
 import fnmatch
 import json
 import os
 import re
-import signal
 import stat
 import struct
 import subprocess
@@ -1082,6 +1143,8 @@ TOOLS = {'qemu-img': (1800, 64 * 1024), 'mdir': (120, 16 * 1024 * 1024), 'mtype'
 TOOL_ERRORS = 64 * 1024
 # The largest disk image the converter is given: what its header states, at most this.
 IMAGE_MAX = 64 * 1024 ** 3
+# How long the members of a tool's session may take to be gone once they are killed.
+SESSION_GONE = 5
 
 
 def lowered(name, bound):
@@ -1091,11 +1154,64 @@ def lowered(name, bound):
         return bound
 
 
+def session_members(session):
+    """The live processes whose session is `session`, read from /proc (a zombie is dead and is
+    not counted)."""
+    members = []
+    for entry in os.listdir('/proc'):
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f'/proc/{entry}/stat', 'rb') as stream:
+                line = stream.read(4096)
+        except OSError:
+            continue
+        fields = line[line.rfind(b')') + 2:].split()
+        # After the name: state, parent, process group, session.
+        if len(fields) > 3 and fields[0] != b'Z' and fields[3] == str(session).encode():
+            members.append(int(entry))
+    return members
+
+
+def leader_status(proc):
+    """The tool's first process's exit as (code, signal), or None while it runs; it is NOT
+    reaped, so its process id (the session's id) cannot be taken by another process yet."""
+    found = os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    if found is None or found.si_pid == 0:
+        return None
+    if found.si_code == os.CLD_EXITED:
+        return found.si_status, 0
+    return 0, found.si_status
+
+
+def end_session(tool, proc):
+    """Every member of the session the check made for the tool is killed and gone, whatever
+    became of its first process: the session is looked at in /proc, not inferred from its
+    leader; the leader is reaped last. A member still there after SESSION_GONE seconds is its
+    own failure. Outside this: a child that leaves the session on purpose (setsid). The three
+    tools are the project's own trusted host programs: this guards against leaving one of their
+    processes behind; it is not a jail, and no host mechanism beyond sessions is used."""
+    import time
+    deadline = time.monotonic() + SESSION_GONE
+    while True:
+        for pid in session_members(proc.pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        if not session_members(proc.pid) and leader_status(proc) is not None:
+            proc.wait()
+            return
+        if time.monotonic() > deadline:
+            raise ToolFailed(tool, 'left a process behind')
+        time.sleep(0.02)
+
+
 def run_tool(argv, writes, cwd, env=None):
     """The standard output of a host tool run to its end within its bounds, or ToolFailed: it is
-    missing, did not finish in time (it is killed), printed or wrote more than its bound (it is
-    killed, or the kernel stops it at the write bound), was killed, or refused the input (a
-    non-zero status). It runs in a session of its own, so the whole group is killed."""
+    missing, did not finish in time, printed or wrote more than its bound (the kernel stops it
+    at the write bound), was killed, refused the input (a non-zero status), or left a process
+    behind. It runs in a session of its own; on every ending the whole session is ended."""
     import resource
     import selectors
     import time
@@ -1115,7 +1231,7 @@ def run_tool(argv, writes, cwd, env=None):
         raise ToolFailed(tool, 'is missing') from None
     except OSError:
         raise ToolFailed(tool, 'could not be started') from None
-    out, errors, failure = bytearray(), 0, None
+    out, errors, failure, ended = bytearray(), 0, None, None
     deadline = time.monotonic() + seconds
     try:
         with selectors.DefaultSelector() as watch:
@@ -1138,27 +1254,33 @@ def run_tool(argv, writes, cwd, env=None):
                         errors += len(chunk)
                         if errors > TOOL_ERRORS:
                             failure = 'printed more than its bound'
-        if failure is None:
-            try:
-                proc.wait(timeout=max(0.0, deadline - time.monotonic()))
-            except subprocess.TimeoutExpired:
-                failure = f'did not finish within {seconds} s'
+        while failure is None and ended is None:
+            ended = leader_status(proc)
+            if ended is None:
+                if time.monotonic() > deadline:
+                    failure = f'did not finish within {seconds} s'
+                else:
+                    time.sleep(0.02)
     finally:
-        if proc.poll() is None:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:
-                pass
-            proc.wait()
-        proc.stdout.close()
-        proc.stderr.close()
+        # The session is ended with signals only recorded meanwhile, so that a signal to the
+        # check cannot cut its clean-up short; a recorded one is raised once it is done.
+        was, GUARD['on'] = GUARD['on'], False
+        try:
+            end_session(tool, proc)
+        finally:
+            proc.stdout.close()
+            proc.stderr.close()
+            GUARD['on'] = was
+        if was and GUARD['pending']:
+            raise Signalled(GUARD['pending'])
     if failure:
         raise ToolFailed(tool, failure)
-    if proc.returncode == -signal.SIGXFSZ:
+    code, killed = ended
+    if killed == signal.SIGXFSZ:
         raise ToolFailed(tool, 'wrote more than its bound')
-    if proc.returncode < 0:
+    if killed:
         raise ToolFailed(tool, 'was killed')
-    if proc.returncode:
+    if code:
         raise ToolFailed(tool, 'refused the input')
     return bytes(out)
 
@@ -1189,58 +1311,124 @@ def private_raw(disk, scratch):
     return raw
 
 
+def shown(text, limit=160):
+    """Text of the disk as one finding field may show it: every character outside printable
+    ASCII (and the backslash) escaped, at most `limit` characters, so no byte of the disk can
+    end a line, start a terminal sequence or pass for a verdict."""
+    out, length = [], 0
+    for char in str(text):
+        code = ord(char)
+        piece = ('\\\\' if char == '\\' else char if 0x20 <= code < 0x7f else
+                 f'\\x{code:02x}' if code < 0x100 else f'\\u{code:04x}' if code < 0x10000 else f'\\U{code:08x}')
+        out.append(piece)
+        length += len(piece)
+        if length > limit:
+            return ''.join(out)[:limit] + '...'
+    return ''.join(out)
+
+
+# At most this many finding lines a group; the rest are counted in one line.
+FINDINGS_SHOWN = 500
+
+
+def refusal(reason):
+    return f'brand-check: FAIL (refused: {reason})'
+
+
 def reason_of(error):
     """The fixed reason of an ending that is not a verdict on the disk: its kind only."""
     if isinstance(error, Refused):
         return str(error)
-    if isinstance(error, KeyboardInterrupt):
-        return 'interrupted'
-    if isinstance(error, SystemExit):
-        return 'bad arguments'
+    if isinstance(error, Signalled):
+        return f'interrupted by signal {signal_name(error.number)}'
     if isinstance(error, (ext4.Unsupported, Unreadable, ValueError, struct.error, RecursionError,
                           OSError, UnicodeError)):
         return f'the disk cannot be read ({type(error).__name__})'
     return f'internal error ({type(error).__name__})'
 
 
-def main(argv=None):
-    """The one top level: whatever ends the check, of any kind, ends it with exactly one
-    `brand-check:` verdict line; a refusal of any kind is `brand-check: FAIL (refused: <fixed
-    reason>)` with status 1, its scratch folder removed."""
+class QuietParser(argparse.ArgumentParser):
+    """The check's arguments, read without ever printing: any fault in them is the one fixed
+    refusal "bad arguments" (the offending argument is not repeated anywhere)."""
+
+    def error(self, message):
+        raise Refused('bad arguments')
+
+    def exit(self, status=0, message=None):
+        raise Refused('bad arguments')
+
+    def print_usage(self, file=None):
+        pass
+
+    def print_help(self, file=None):
+        pass
+
+
+def remove_scratch(state):
+    """The private scratch folder removed; still there is an error (the verdict becomes one)."""
     import shutil
+    if state['scratch']:
+        shutil.rmtree(state['scratch'])
+        if os.path.lexists(state['scratch']):
+            raise OSError('the scratch folder is still there')
 
-    def on_term(_signum, _frame):
-        raise KeyboardInterrupt
 
-    previous = signal.signal(signal.SIGTERM, on_term)
+def deliver(lines, status):
+    """The verdict's lines written once: to the output, else to the error stream; when neither
+    can be written, the status alone, and a failing one."""
+    data = ('\n'.join(lines) + '\n').encode('ascii', 'backslashreplace')
+    for fd in (1, 2):
+        try:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view):]
+            return status
+        except OSError:
+            continue
+    return status or 1
+
+
+def main(argv=None):
+    """The one top level. The verdict is computed (a refusal of any kind, a signal included, is
+    `brand-check: FAIL (refused: <fixed reason>)`, status 1); then the scratch folder is removed
+    (a failure to is the verdict); then the report file, if one was asked for, and the verdict's
+    lines are written, once (deliver). Nothing else is printed, and never a traceback."""
+    import warnings
     state = {'json': None, 'scratch': None}
+    status, lines, report = 1, [refusal('internal error (start)')], None
     try:
-        return judge(argv, state)
+        GUARD['on'] = True
+        if GUARD['pending']:
+            raise Signalled(GUARD['pending'])
+        warnings.simplefilter('ignore')
+        status, lines, report = judge(argv, state)
     except BaseException as error:  # noqa: B036  every ending is a verdict, by rule
-        reason = reason_of(error)
-        if state['json']:
-            try:
-                Path(state['json']).write_text(json.dumps({'verdict': 'fail', 'refused': reason}, indent=2) + '\n')
-            except OSError:
-                pass
-        print(f'brand-check: FAIL (refused: {reason})', flush=True)
-        return 1
-    finally:
-        signal.signal(signal.SIGTERM, previous)
-        if state['scratch']:
-            shutil.rmtree(state['scratch'], ignore_errors=True)
+        GUARD['on'] = False
+        status, lines, report = 1, [refusal(reason_of(error))], {'verdict': 'fail', 'refused': reason_of(error)}
+    GUARD['on'] = False
+    try:
+        remove_scratch(state)
+    except BaseException:  # noqa: B036
+        status, lines, report = 1, [refusal('the scratch folder could not be removed')], \
+            {'verdict': 'fail', 'refused': 'the scratch folder could not be removed'}
+    if state['json'] and report is not None:
+        try:
+            Path(state['json']).write_text(json.dumps(report, indent=2) + '\n')
+        except BaseException:  # noqa: B036
+            status, lines = 1, [refusal('the report file could not be written')]
+    return deliver(lines, status)
 
 
 def judge(argv, state):
+    """(status, lines, report) of the check on the disk; it prints nothing."""
     import tempfile
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = QuietParser(description=__doc__.splitlines()[0], add_help=False, allow_abbrev=False)
     parser.add_argument('disk')
     parser.add_argument('--base', choices=sorted(PROFILES), default='ubuntu')
     parser.add_argument('--enforce', default=','.join(GROUPS))
     parser.add_argument('--report', default='')
     parser.add_argument('--json')
-    parser.add_argument('--builder', action='store_true',
-                        help='enforce the landed groups (LANDED) and report the others')
+    parser.add_argument('--builder', action='store_true')
     args = parser.parse_args(argv)
     state['json'] = args.json
     if args.builder:
@@ -1252,38 +1440,33 @@ def judge(argv, state):
     base_scratch = Path(os.environ.get('TMPDIR', ROOT / 'local/tmp'))
     state['scratch'] = tempfile.mkdtemp(prefix='brand-check-', dir=base_scratch)
     raw = private_raw(args.disk, state['scratch'])
-    found = other_layout(raw) if args.base == 'ubuntu' else None
-    if found is not None:
-        reason = (f'the disk is in the Debian base\'s layout (no boot partition; os-release ID '
-                  f'{found!r}): the Debian base\'s rules judge it, with --base debian')
-        if args.json:
-            Path(args.json).write_text(json.dumps({'verdict': 'not-run', 'id': found, 'reason': reason},
-                                                  indent=2) + '\n')
-        print(f'brand-check: NOT RUN ({reason})')
-        return 3
+    if args.base == 'ubuntu' and other_layout(raw) is not None:
+        reason = ('the disk is in the Debian base\'s layout (no boot partition): the Debian base\'s rules '
+                  'judge it, with --base debian')
+        return 3, [f'brand-check: NOT RUN ({reason})'], {'verdict': 'not-run', 'reason': reason}
     findings, count, kept = check(raw, args.base, state['scratch'])
-    failed = 0
+    failed, lines = 0, []
     for group in GROUPS:
         mine = [f for f in findings if f[0] == group]
         mode = 'enforced' if group in enforce else 'reported' if group in report else 'skipped'
         if mode == 'skipped':
             continue
-        print(f'brand-check {group} ({mode}): {len(mine)} finding(s)')
-        for _g, rule, where, what in mine:
-            print(f'  {rule} {where}: {what}')
+        lines.append(f'brand-check {group} ({mode}): {len(mine)} finding(s)')
+        for _g, rule, where, what in mine[:FINDINGS_SHOWN]:
+            lines.append(f'  {shown(rule, 40)} {shown(where)}: {shown(what)}')
+        if len(mine) > FINDINGS_SHOWN:
+            lines.append(f'  ... and {len(mine) - FINDINGS_SHOWN} more')
         for _g, name, pattern, users in (k for k in kept if k[0] == group):
-            print(f'  kept {name} ({pattern}): needed by {", ".join(users)}; {KEPT[name][1]}')
+            lines.append(f'  kept {shown(name, 80)} ({shown(pattern, 80)}): needed by '
+                         f'{shown(", ".join(users))}; {KEPT[name][1]}')
         failed += len(mine) if mode == 'enforced' else 0
-    if args.json:
-        Path(args.json).write_text(json.dumps(
-            {'base': args.base, 'packages': count, 'enforced': enforce, 'reported': report,
-             'findings': [dict(zip(('group', 'rule', 'where', 'what'), f)) for f in findings],
-             'kept': [dict(zip(('group', 'package', 'pattern', 'needed_by'), k)) for k in kept]},
-            indent=2) + '\n')
     verdict = 'FAIL' if failed else 'PASS'
-    print(f'brand-check: {verdict} ({failed} enforced finding(s), {count} packages read'
-          f'{"" if args.base == "ubuntu" else ", base " + args.base})')
-    return 1 if failed else 0
+    lines.append(f'brand-check: {verdict} ({failed} enforced finding(s), {count} packages read'
+                 f'{"" if args.base == "ubuntu" else ", base " + args.base})')
+    data = {'base': args.base, 'packages': count, 'enforced': enforce, 'reported': report,
+            'findings': [dict(zip(('group', 'rule', 'where', 'what'), f)) for f in findings],
+            'kept': [dict(zip(('group', 'package', 'pattern', 'needed_by'), k)) for k in kept]}
+    return (1 if failed else 0), lines, data
 
 
 if __name__ == '__main__':

@@ -339,6 +339,18 @@ everything recorded before. The anchor needs the TPM core built in (`CONFIG_TCG_
 The worker runs on the freezable workqueue, so it does not meet a TPM that is powered down
 for suspend.
 
+**The way down.** At a power-off, reboot or kexec nothing is frozen, and the kernel shuts the
+TPM down with every other device. A reboot notifier, which runs before any device is shut down,
+stops the worker (waiting for an extension under way) and makes the boot's last extension of
+the newest record, if a record asked for one and the TPM did not fail in the last ten seconds;
+from then on nothing is extended and nothing is reported about the TPM. What is anchored at the
+end is therefore the chain up to the newest record at that moment. Records appended later (by
+tasks that still run, or by the kernel on its way down) are not; that changes nothing for the
+next boot: the register is reset with the power, the kernel's records go with its memory, and
+what the next boot verifies is the journal its collector kept (`way-auditlog.md`), which ends at
+the collector's own orderly stop, before all of this. A TPM that goes away during a run is still
+a failure as above (`tests/way-kshutdown`, case `anchor-kill`).
+
 ## User interface: requests on `/dev/way`
 
 Requests on the existing device and not files in the security file system, because

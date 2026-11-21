@@ -65,8 +65,7 @@ Rules are per base, chosen by --base with the tree's selector values (as image/p
   sources give them (what the next compile makes). The compiled files are read by this check's
   own GVDB reader, which looks up only the keys it needs, as GLib does (by their hash and
   bucket), and never expands the others: little-endian version 0 only, every pointer inside
-  the file, at most 16 MiB, 200,000 items a table, keys of at most 1,024 bytes, a parent chain of
-  at most 64 steps, at most 100,000 items and steps looked at for one key, a value in at most 64
+  the file, at most 16 MiB, 200,000 items a table, a parent chain of at most 64 steps, at most 100,000 items and steps looked at for one key, a value in at most 64
   nested variants. A file outside these bounds is a finding, in one line.
 Limits (the walk of a built image looks at the screens themselves, and must): this check does not
 look at a picture's content (the base's artwork copied under one of the brand's paths, or a
@@ -618,12 +617,11 @@ class Unreadable(Exception):
 
 
 # Bounds of the compiled settings reader: the file size, the items of one table, the depth of a
-# key's parent chain, of a nested GVariant type and of variants held in variants, the length of
-# a key looked up, and the work of one lookup (items and parent-chain steps looked at).
+# key's parent chain, of a nested GVariant type and of variants held in variants, and the work
+# of one lookup (items and parent-chain steps looked at).
 GVDB_MAX = 16 * 1024 * 1024
 GVDB_ITEMS = 200_000
 GVDB_DEPTH = 64
-GVDB_KEY = 1024
 GVDB_WORK = 100_000
 
 
@@ -671,8 +669,6 @@ class GvdbTable:
     def get(self, name):
         """(type, value start, value end) of a full key, or None."""
         key = name.encode('utf-8')
-        if len(key) > GVDB_KEY:
-            raise Unreadable('a key too long to look up')
         if not self.buckets or not self.count:
             return None
         hashed = gvdb_hash(key)

@@ -546,6 +546,10 @@ def debian_cases(work):
     case('debian-setting-compiled-crowded-bucket', 'brand', 'setting',
          raw={'usr/share/glib-2.0/schemas/gschemas.compiled': gvdb_file(crowded)})
     SAYS['debian-setting-compiled-crowded-bucket'] = 'compiled settings unreadable: a lookup that takes too much work'
+    # An item whose parent is itself, under the looked-up key's hash: a chain that never ends.
+    case('debian-setting-compiled-key-loop', 'brand', 'setting', raw={'usr/share/glib-2.0/schemas/gschemas.compiled':
+         gvdb_file([(b'', 0, 'H', b'', gvdb_hash(b'org.gnome.desktop.background'))])})
+    SAYS['debian-setting-compiled-key-loop'] = 'compiled settings unreadable: a key whose parent chain does not end'
     case('debian-setting-not-drawn-compiled', 'brand', 'background-drawn',
          compiled_from={'etc/dconf/db/local.d/02-way-background': "[org/gnome/desktop/background]\npicture-options='none'\n"})
     case('debian-setting-not-drawn', 'brand', 'background-drawn', root={'etc/dconf/db/local.d/02-way-background':

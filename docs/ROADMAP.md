@@ -225,6 +225,7 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | Kernel builds that do not depend on where the folders are | 5 | Done |  |
 | Measure the packaged preview image against the hosting limit | 5 | Done |  |
 | Release key hierarchy, signing gate, rotation and revocation tooling | 5 | Done |  |
+| The security model and its stated limits | 8 | Done |  |
 | Decided: the system is built from Debian 13 | 8 | Done |  |
 | A record of what held on the earlier base, case by case | 9 | Done |  |
 | A Debian 13 test instance beside the present one, behind one selector | 3 | Done |  |
@@ -244,7 +245,6 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | 'AI not configured' as an operating mode, and bring-your-own-key setup | 4 | In Progress |  |
 | Preview download-signing key and signed downloads | 5 | In Progress | Owner input |
 | Byte-identical builds of both image kinds | 5 | In Progress |  |
-| The security model and its stated limits | 8 | In Progress |  |
 | Every program of ours in the image is compiled in the builder guest | 5 | In Progress |  |
 | Source bundle and notices for the image built from Debian | 5 | In Progress |  |
 | The earlier base leaves the tree | 9 | In Progress |  |

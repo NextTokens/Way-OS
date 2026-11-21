@@ -27,7 +27,10 @@ At this tree the lists are `debian` (`snapshot.debian.org` port 443, from `WL_AR
 (`snapshot.ubuntu.com` port 443, from `WL_ARCHIVE_URL` of `tools/instance/image.env`):
 `python3 -I tools/egress-relay.py --print-list <list>` prints them. A pin file whose variable is
 not set once, as one plain quoted value, to an https address that names its host by a name
-refuses the list, and the relay does not start.
+(and not port 0) refuses the list, and the relay does not start. A run is bound to its base's
+list: the helper takes the base's word as the runner has it from its own selection
+(`INSTANCE_DIST`), never a list or a path, and derives the list from `tools/egress-sources`; the
+Debian base cannot reach the earlier base's host, nor the reverse.
 
 ## How a guest is meant to reach it (slice E1)
 
@@ -39,14 +42,24 @@ forwarded address, `egress_netdev` printing the option:
 
 For every connection the guest opens to `10.0.2.100:3128` the emulator starts the connector with
 that connection on its standard input and output; the connector connects to the relay's socket
-and passes bytes both ways unchanged. The guest's package tools use the address as their proxy.
+and passes bytes both ways unchanged. What a guest can make the build machine start before the
+relay has admitted anything is bounded in the connector itself: at most 64 connectors alive at
+once (each holds one of 64 lock files in the socket's folder; without a free one it ends at
+once), the relay reached within 5 s (a relay that is gone ends it at once), the relay's first
+byte within 45 s (the relay answers every request well within it), then 600 s without a byte
+either way and a lifetime of 6 h. The emulator's task bound for its scope (slice E1) bounds the
+processes it can start in all. The guest's package tools use the address as their proxy.
 A run would use the helper in a few lines:
 
     . "$HERE/egress.sh"
     egress_start "$RUN" "$INSTANCE_DIST" "$SECONDS_LIMIT" || fail "the egress relay did not start"
     ...  boot.sh with -netdev "$(egress_netdev)" -device virtio-net-pci,netdev=net0  ...
     egress_stop
-    egress_judge "$ID" || fault "egress: the run reached what its list does not hold"
+    egress_judge "$ID" "$INSTANCE_DIST" || fault "egress: the run's network did not pass its record"
+
+A run with an offline phase (slice E3) calls `egress_seal` before it and goes on only when it
+returns success: the relay's acknowledgement, written after every tunnel that was open has been
+closed and has ended.
 
 ## What the relay enforces
 
@@ -72,11 +85,20 @@ A run would use the helper in a few lines:
 - **Bounds.** Tunnels at once (`--max-concurrent`, 16), connections in all
   (`--max-connections`, 2000), bytes up and bytes down over the run (`--max-bytes-up` 256 MiB,
   `--max-bytes-down` 2 GiB; no byte past a bound is passed on), the run's duration
-  (`--max-duration`, the helper passes the run's time limit), a tunnel idle for
-  `--idle-timeout` (60 s) is closed. Reaching one of the first five is an event of its own kind,
-  `limit`.
-- **The seal.** On SIGUSR1 (`egress_seal`) every tunnel open is closed and every new connection
-  refused (`refuse`, `sealed`).
+  (`--max-duration`, the helper passes the run's time limit). Reaching one is an event of its
+  own kind, `limit`. The total bound ends the run's network: the relay records the first
+  connection over it once and stops listening, so the record and the work stay bounded whatever
+  the guest does after it. The bytes a line counts are those each send delivered, also when a
+  send fails part way (that tunnel is then an `error`).
+- **A guest that stalls.** A tunnel that carries nothing for `--idle-timeout` (60 s) is closed
+  and recorded as `idle`, which is no failure: a client may keep a connection open between
+  fetches. What bounds a guest that opens tunnels and sends nothing is the bound on tunnels at
+  once and the run's duration.
+- **The seal.** A barrier, on SIGUSR1 (`egress_seal`): from the signal on no connection is
+  admitted; every tunnel open is closed; once each has ended the relay writes the
+  acknowledgement, a `seal` line of reason `closed-all` (`incomplete` if one had not ended in
+  5 s, which fails the run). `egress_seal` waits for that line, up to a deadline (10 s by
+  default), and fails without it. A connection after the seal is refused (`sealed`).
 - **The end.** The relay ends when the descriptor it watches reaches its end (the helper's
   pipe, held by the runner's shell and what it starts), when its parent goes away, when the
   duration bound is reached, or on SIGTERM, SIGINT or SIGHUP. It then closes every tunnel,
@@ -96,25 +118,36 @@ the relay starts). Fields: `seq` (0, 1, 2 ...), `time` (UTC, milliseconds), `kin
 | Kind | When |
 |---|---|
 | `start` | first line: the list and its pairs, the relay's process number |
-| `allow` | a tunnel that ran, written when it ends, with its bytes and address; reason `closed`, `idle`, `sealed`, `stopped` |
+| `allow` | a tunnel that ran, written when it ends, with its bytes and address; reason `closed`, `guest-closed`, `sealed`, `stopped` |
+| `idle` | a tunnel closed after it carried nothing for the idle time, with its bytes |
+| `error` | a tunnel whose transfer to or from the approved host failed (`send-failed`, `receive-failed`), with the bytes that did pass |
 | `refuse` | a connection not let through, with its reason (`not-listed`, `not-a-tunnel`, `malformed-request`, `bad-authority`, `head-too-long`, `too-many-headers`, `head-timeout`, `non-global-address`, `own-address`, `not-tls`, `bad-hello`, `no-server-name`, `server-name-mismatch`, `hello-timeout`, `sealed`, `closed-early`, `internal-error`, ...) |
 | `limit` | a bound reached: `concurrent`, `connections`, `bytes-up`, `bytes-down`, `duration` |
 | `unreached` | an approved host that could not be reached (`resolve-failed`, `connect-failed`) |
-| `seal` | the seal, and how many tunnels it closed |
-| `end` | last line: why the relay ended, the bytes, and how many lines stand before it |
+| `seal` | the seal's acknowledgement (`closed-all` or `incomplete`), and how many tunnels it closed |
+| `end` | last line: why the relay ended (`run-ended` or `signal` when a run ends as it should), the bytes and the connections of the run, and how many lines stand before it |
+
+The relay's exit status says whether the record was written and written out to disk (4 when not);
+`egress_judge` fails a run whose relay was not stopped or did not exit with 0, whatever the
+record says.
 
 ## The judge
 
 `python3 -I tools/check-egress.py --name <run> (--expect <host>:<port>... | --expect-none)
-[--may-be-quiet] <record>` (the helper's `egress_judge` passes the list's pairs). It reads the
-record with bounds (16 MiB, 100,000 lines, 4096 bytes a line) and fails closed: a missing,
-empty, linked, truncated (no end line, or a last line without its line break), damaged or
-malformed record, a gap in the sequence or an end line that miscounts; any `refuse` or `limit`
-line; a tunnel to a pair outside the expected set or a relay list wider than it; with
-`--expect-none` any tunnel; without `--may-be-quiet` a run in which no tunnel ran. `unreached`
-and `seal` lines are counted and do not fail the run. One verdict line on standard output:
+[--may-be-quiet] <record>` (the helper's `egress_judge` passes the base's pairs; `--may-be-quiet`
+only as the caller's named argument). It reads the record with bounds (16 MiB, 100,000 lines,
+4096 bytes a line) and fails closed: a missing, empty, linked, truncated (no end line, or a last
+line without its line break), damaged or malformed record, a gap in the sequence, an end line
+that miscounts its lines, whose byte totals are not the sums of the lines' bytes or whose count
+of connections is not the number of connection lines; an end other than `run-ended` or
+`signal` (a relay that never listened, whose parent went away, that hit a bound or could not
+write its record); any `refuse`, `limit`, `unreached` or `error` line (a fetch that failed is not
+hidden by another that worked); a seal that is not `closed-all`; a tunnel to a pair outside the
+expected set or a relay list wider than it; with `--expect-none` any tunnel; without
+`--may-be-quiet` a run in which no tunnel ran. `idle` and `seal` (`closed-all`) lines do not
+fail the run. One verdict line on standard output:
 
-    WAY-VERDICT egress/<run> PASS|FAIL lines=N tunnels=N refused=N limits=N unreached=N sealed=yes|no up=N down=N pairs=<host:port,...|->
+    WAY-VERDICT egress/<run> PASS|FAIL lines=N tunnels=N refused=N limits=N unreached=N errors=N idle=N sealed=yes|no up=N down=N pairs=<host:port,...|->
 
 the reasons on standard error; exit 0 (pass), 1 (fail), 2 (called wrongly).
 
@@ -122,25 +155,29 @@ the reasons on standard error; exit 0 (pass), 1 (fail), 2 (called wrongly).
 
 It is a control on where a build fetches from, and nothing more:
 
-- it does not inspect what passes through a tunnel to an approved host: what is fetched is
-  judged by the archive's pins and signatures (`tools/instance/debian/check-run.sh`, the guest's
-  own checks), and a guest can still send data to an approved host;
+- after a valid TLS hello it does not look at what passes through the tunnel: a guest can speak
+  any protocol to the SAME approved host and port, send it data and fetch whatever it serves,
+  and cannot reach another host or port that way. What is fetched is judged by the archive's
+  pins and signatures (`tools/instance/debian/check-run.sh`, the guest's own checks);
 - traffic the emulator's restricted mode drops never reaches the relay and leaves no line in its
   record (slice E1 has a guest control for it);
 - it does not confine the build machine's own fetchers (slice E4).
 
 ## The host suite
 
-`python3 -B tests/way-egress/host_test.py [<case>...]` (scratch under `WL_TOOLS_TEST_SCRATCH`),
-about two minutes. No guest and no network: the stand-in servers listen on `127.0.0.1` and the
+`python3 -B tests/way-egress/host_test.py [--tools <folder>] [<case>...]` (scratch under
+`WL_TOOLS_TEST_SCRATCH`), about two and a half minutes; `--tools` runs the cases on another copy
+of the four tools, to show what a case says of an earlier version. No guest and no network: the stand-in servers listen on `127.0.0.1` and the
 relay on a socket in the scratch folder. The relay is started through a launcher the suite
 writes into its scratch folder; it calls the relay's `main()` with a stand-in resolver, a dialer
 that connects to the case's stand-ins alone, and the loopback exception (the exact address and
 port pairs of those stand-ins). That exception exists only in the suite's own configuration:
 the relay's command line has no flag for it and the relay reads no environment (a case shows
-both), and the launcher replaces the socket module's lookup and connection functions with ones
-that refuse, so no lookup or connection beyond the stand-ins can be made even by a mutated
-relay. Each case is listed in the suite's header. After the cases, every requirement of the
+both), and the launcher replaces the socket module's lookup functions, its connection helper
+and the socket's own connect, connect_ex, sendto and sendmsg with ones that refuse anything but
+the stand-ins (a case shows a raw connect refused), so no lookup or connection beyond them can
+be made even by a mutated relay. The connector's waits are built shorter for its cases (`-D`),
+and the suite checks that the shipped values stand in the source. Each case is listed in the suite's header. After the cases, every requirement of the
 relay, of the connector and of the judge's rules is switched off in a copy of the tool and the
 case written for it must then fail; a mutation whose text is no longer in the tool fails the
 suite.

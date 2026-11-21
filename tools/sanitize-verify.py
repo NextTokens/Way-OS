@@ -22,7 +22,8 @@ What it proves, over every commit of the export (not only the tip):
   ids        no word of the export names a source commit that is not published; every
              rewritten word names exactly one object of the export and none of an --other-repo
   leftovers  no text blob or message of the export holds a literal of the text rules, a word of
-             a run-name shape (tools/sanitize-export.py RUN_SHAPES, less run-name-ok words),
+             a run-name shape (tools/sanitize-export.py RUN_SHAPES, less what the run-name-ok
+             and run-shape-ok rules of that text's scope explain),
              or this machine's host or user name
 It also prints the tip's diff summary: each changed path with its replaced and rewritten words.
 The rules' own semantics come from tools/sanitize-export.py; the id check does not.
@@ -55,7 +56,7 @@ class Check:
         self.replaces = [r for r in rules if r.kind == "replace-path"]
         self.pinned = {r.match: r.replacement for r in rules if r.kind == "alias"}
         self.literals = [r.match.encode() for r in rules if r.kind == "text"]
-        self.run_ok = [r.match.encode() for r in rules if r.kind == "run-name-ok"]
+        self.run_ok = [r for r in rules if r.kind in ("run-name-ok", "run-shape-ok")]
         self.machine = machine_words()
         self.source_ids, self.source_commits = sx.all_objects(args.source)
         self.export_ids, self.export_commits = sx.all_objects(args.export)
@@ -295,7 +296,7 @@ class Check:
         for pub in published:
             head, msg = self.record(self.out, pub)
             self.classify(msg or b"", f"message of {pub[:12]}", pub_commits, kinds, False)
-            self.leftovers(msg or b"", f"message of {pub[:12]}")
+            self.leftovers(msg or b"", f"message of {pub[:12]}", None)
         for path, old, new in self.seen:
             if (new, path) in blobs:
                 continue
@@ -303,18 +304,19 @@ class Check:
             data = self.out.read(new)[1]
             if not sx.binary(data):
                 self.classify(data, path, pub_commits, kinds, self.scope(path)[1])
-                self.leftovers(data, f"{path} ({new[:12]})")
+                self.leftovers(data, f"{path} ({new[:12]})", path)
         for kind, places in sorted(kinds.items()):
             self.count(f"words naming {kind}", len(places))
         self.word_kinds = kinds
 
-    def leftovers(self, data, where):
+    def leftovers(self, data, where, path):
         """What the export must not hold: a literal of the private rules, a word of a run-name
-        shape (less the run-name-ok words), this machine's host or user name."""
+        shape (less what the run-name rules of the scope of path explain; None: a message), this
+        machine's host or user name."""
         for literal in self.literals:
             if literal in data:
                 self.fail(f"{where}: still holds a literal of the rules ({len(literal)} bytes)")
-        for shape, line, word in sx.run_names(data, self.run_ok):
+        for shape, line, word in sx.run_names(data, self.run_ok, path):
             self.fail(f"{where}:{line}: a {shape} run name is left: {word}")
         for name, rx in self.machine:
             m = rx.search(data)

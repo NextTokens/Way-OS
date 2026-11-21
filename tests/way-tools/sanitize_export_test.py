@@ -20,6 +20,14 @@ verifier, the series refresh's date step (tools/patch-dates-utc.py), and the gat
 it, its freeze gate refusing a tag, and each of its options reaching every tool it stands for.
 Wrong rules files and a dangling citation under --strict are refused;
 an alias rule pins the rebased copy of a commit whose old object was pruned from the store.
+Rules for words of a run-name shape that are no runs act in their scope only: a run-shape-ok
+rule for an archive's snapshot time at one path, and the tracked one for a snapshot day in
+messages, explain those words there and nowhere else (the same blob at another path, and
+another form, are still listed, by the export and by the verifier), a run-name-ok rule with a
+path scope explains its word at that path only, and a run-shape-ok rule that is no regular
+expression is refused. The tracked rule for a build run named by its date and time writes it
+<id>. The dry run's messages gate allows a mount path in a past message that the export's own
+history allow-list allows there, and refuses it without that entry.
 
 Every planted string is put together at run time, so this file itself holds none of them.
 No network. Scratch: $WL_TOOLS_TEST_SCRATCH/sanitize (default local/tmp/way-tools-test).
@@ -339,6 +347,82 @@ def main():
                         f"run-name-ok | all | {novel_hex} | - | a made-up case name of a test\n")
     status, out, *_ = export(novel, other, private, "novel-ok", "--strict", rules=ok_rules)
     expect(f"run-name-ok rules explain such words (exit {status})", status == 0 and "run-name shapes left in the export: 0" in out)
+    # Words of a run-name shape that are no runs: each rule acts in its own scope only.
+    shapes = SCRATCH / "shapes"
+    shapes.mkdir()
+    git(shapes, "init", "-q", "-b", "main")
+    snap = "2026" + "1118T000000Z"
+    run_dated = "run-" + "2026" + "0102-030405"
+    (shapes / "pins").write_text(f"snapshot {snap}\n")
+    (shapes / "copy").write_text(f"snapshot {snap}\n")  # the same blob at a path no rule names
+    (shapes / "case.md").write_text(f"see local/tmp/way-x/{novel_hex}/log\n")
+    (shapes / "other.md").write_text(f"see local/tmp/way-x/{novel_hex}/log\n")
+    (shapes / "time.txt").write_text("at " + "2026" + "1031T211000 local\n")  # no Z: another form
+    History().commit(shapes, f"Asked for {snap}; the build {run_dated} passed")
+    shape = r"(?<![0-9A-Za-z])20[0-9]{6}T[0-9]{6}Z(?![0-9A-Za-z])"
+    scoped = SCRATCH / "scoped-rules.txt"
+    scoped.write_text(RULES.read_text() + f"run-shape-ok | path:pins | {shape} | - | the snapshot time of a made-up pin file\n"
+                      f"run-name-ok | path:case.md | {novel_hex} | - | a made-up case name of one file\n")
+    status, out, shapes_pub, shapes_map = export(shapes, other, private, "shapes", "--strict", rules=scoped)
+    left = [l for l in out.splitlines() if l.startswith("  run-name ")]
+    expect(f"run-name rules explain words in their scope only (exit {status}: {left})",
+           status == 1 and len(left) == 3 and any("copy (blob " in l and snap[:15] in l for l in left)
+           and any("other.md (blob " in l for l in left) and any("time.txt (blob " in l for l in left)
+           and not any(" pins (blob " in l or "case.md" in l or "commit:" in l for l in left))
+    expect("the report counts the words each such rule explained",
+           any(l.startswith("rule scoped-rules.txt:") and "run-shape-ok path:pins: 1 run-name words explained" in l
+               for l in out.splitlines()))
+    message = git(shapes_pub, "log", "-1", "--format=%B", "main")
+    expect("a build run named by its date and time is written <id>; a snapshot day in a message is left",
+           "the build run-<id> passed" in message and run_dated not in message and f"Asked for {snap}" in message)
+    status, out, err = tool(VERIFY, "--source", shapes, "--export", shapes_pub, "--map", shapes_map, "--rules", scoped,
+                            "--private", private, "--other-repo", other)
+    fails = [l for l in out.splitlines() if "run name is left" in l]
+    expect(f"the verifier judges the same words by the same scopes (exit {status}: {fails})",
+           status == 1 and len(fails) == 3 and any(l.startswith("FAIL copy (") for l in fails)
+           and not any(l.startswith(("FAIL pins (", "FAIL case.md", "FAIL message")) for l in fails))
+    scoped.write_text(scoped.read_text() + f"run-shape-ok | path:copy | {shape} | - | the snapshot time of its copy\n"
+                      f"run-name-ok | path:other.md | {novel_hex} | - | a made-up case name of the other file\n"
+                      "run-name-ok | path:time.txt | " + "2026" + "1031T211000 | - | a made-up local time of a test\n")
+    status, out, shapes_pub2, shapes_map2 = export(shapes, other, private, "shapes2", "--strict", rules=scoped)
+    expect(f"with a rule for each place the strict export passes (exit {status})", status == 0)
+    status, out, err = tool(VERIFY, "--source", shapes, "--export", shapes_pub2, "--map", shapes_map2, "--rules", scoped,
+                            "--private", private, "--other-repo", other)
+    expect(f"and so does the verifier (exit {status}: {out[-300:]})", status == 0)
+    broken = SCRATCH / "broken-shape.txt"
+    broken.write_text(RULES.read_text() + "run-shape-ok | all | 20[0-9 | - | an unclosed set of a test\n")
+    status, out, *_ = export(shapes, other, private, "broken-shape", rules=broken)
+    expect(f"a run-shape-ok rule that is no regular expression is refused (exit {status})",
+           status == 2 and "not a regular expression" in out)
+
+    # The dry run's messages gate and the export's own history allow-list.
+    allowed = SCRATCH / "allowed"
+    (allowed / "tools").mkdir(parents=True)
+    for name in ("publish-check.py", "sanitize-export.py"):
+        shutil.copy(SCRIPT_DIR / name, allowed / "tools" / name)
+    (allowed / "tools/publish-allow.txt").write_text("# nothing\n")
+    git(allowed, "init", "-q", "-b", "main")
+    seed = SLASH + "mn" + "t"
+    past = History().commit(allowed, f"The guest's seed lines name {seed} as the default seed does")
+    import hashlib
+    entry = (f"machine-path | commit | sha256:{hashlib.sha256(seed.encode()).hexdigest()} | commit:{past} | "
+             "the test guest's own seed mount in a past message\n")
+    (allowed / "tools/publish-allow-history.txt").write_text(entry)
+    (allowed / "tools/publish-freeze.txt").write_text(f"since {past}\n")
+    History().commit(allowed, "The freeze and the history allow-list")
+    status, out, err = tool(DRYRUN, "--source", allowed, "--work", SCRATCH / "dry-allowed", "--kernel", other,
+                            "--private", private, "--rules", RULES, "--no-host-suite")
+    expect(f"the messages gate allows a mount path the export's history allow-list allows in that message "
+           f"(exit {status}: {out[-400:]}{err[-200:]})",
+           status == 0 and "1 mount paths allowed by entries of the history allow-list" in out)
+    (allowed / "tools/publish-allow-history.txt").write_text("# nothing\n")
+    History().commit(allowed, "Without the entry")
+    (allowed / "tools/publish-allow.txt").write_text("# nothing\n")
+    status, out, err = tool(DRYRUN, "--source", allowed, "--work", SCRATCH / "dry-unallowed", "--kernel", other,
+                            "--private", private, "--rules", RULES, "--no-host-suite")
+    expect(f"without the entry the mount path in that message stops the dry run (exit {status}: {out[-300:]})",
+           status == 1 and "sanitize-dryrun: FAIL at history-check" in out)
+
     # Each widened form of the leftover detector is listed (none of them was before).
     wide = SCRATCH / "wide"
     wide.mkdir()

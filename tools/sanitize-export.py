@@ -46,7 +46,11 @@ rule has a written reason (four words or more). Kinds:
   patch-date-utc  the `Date:` header of each mail-format patch (`git format-patch` output) in
                 the blobs of the scope is written as the same instant in UTC (+0000)
   run-name-ok   <match> is a word of a run-name shape that is no run identifier (a fixture, a
-                placeholder): the report does not list it among the run names left
+                placeholder): the report does not list a found word that holds it, in the texts of
+                the rule's scope
+  run-shape-ok  <match> is a Python regular expression over bytes for a form that has a run-name
+                shape and is no run identifier (a public archive's timestamp, say): a found word
+                inside one of its matches, in the texts of the rule's scope, is not listed
   drop-path     the paths of the scope leave every tree
   replace-path  the blobs at the paths of the scope get the content of the file <replacement>
                 (relative to the rules file)
@@ -75,12 +79,12 @@ import zlib
 from pathlib import Path
 
 TOKEN = re.compile(rb"(?<![0-9A-Za-z_])[0-9a-f]{7,40}(?![0-9A-Za-z_])")
-KINDS = ("text", "pattern", "patch-date-utc", "run-name-ok", "private", "keep-ids", "foreign-id", "alias",
+KINDS = ("text", "pattern", "patch-date-utc", "run-name-ok", "run-shape-ok", "private", "keep-ids", "foreign-id", "alias",
          "drop-path", "replace-path")
 EDITS = ("text", "pattern", "patch-date-utc")
 # Shapes of run-specific names, looked for in the export (see the report). A date and time; a
 # name with a random hexadecimal suffix; a process number or a mktemp-style suffix in a scratch
-# or build path. Each found word is listed unless a run-name-ok rule names it.
+# or build path. Each found word is listed unless a run-name-ok or run-shape-ok rule explains it.
 # Prefixes the suites give their run folders, read from their generators (tests/, tools/,
 # image/): with a random hexadecimal suffix (secrets.token_hex(3) or (4)) ...
 RUN_HEX_PREFIXES = (rb"replay-run|quote-run|permissive-run|release-run|run|walk|fw|change|image-action|"
@@ -199,7 +203,7 @@ class Rule:
         self.kind, self.scope, self.reason, self.origin = kind, scope, reason, origin
         self.match, self.replacement = match, replacement
         self.hits = 0
-        if kind == "pattern":
+        if kind in ("pattern", "run-shape-ok"):
             try:
                 self.regex = re.compile(match.encode())
             except re.error as error:
@@ -267,13 +271,31 @@ def utc_patch_dates(data):
     return b"\n".join(lines), count
 
 
-def run_names(data, allowed):
-    """(shape, line, word) of every word of a run-name shape in a text, less the allowed words."""
+def run_names(data, allowed, path=None):
+    """(shape, line, word) of every word of a run-name shape in a text, less the allowed words.
+    allowed: run-name-ok and run-shape-ok rules, each for the texts of its scope (path: the text
+    blob's path, None for a commit message; a bytes word stands for a run-name-ok rule of scope
+    all). Each rule counts the words it explained in its hits."""
+    words, shapes = [], []
+    for rule in allowed:
+        if isinstance(rule, bytes):
+            words.append((rule, None))
+        elif rule.applies(path):
+            if rule.kind == "run-shape-ok":
+                shapes.append((rule, [(m.start(), m.end()) for m in rule.regex.finditer(data)]))
+            else:
+                words.append((rule.match.encode(), rule))
     out = []
     for shape, rx in RUN_SHAPES:
         for m in rx.finditer(data):
             word = m.group()
-            if any(a in word for a in allowed):
+            why = next((r for w, r in words if w in word), False)
+            if why is False:
+                why = next((r for r, spans in shapes if any(s <= m.start() and m.end() <= e for s, e in spans)),
+                           False)
+            if why is not False:
+                if why is not None:
+                    why.hits += 1
                 continue
             out.append((shape, data.count(b"\n", 0, m.start()) + 1, word.decode("latin-1")))
     return out
@@ -338,7 +360,7 @@ class Export:
         self.source = Path(args.source)
         self.rules, self.rule_files = load_rules(Path(args.rules), args.private)
         self.edits = [r for r in self.rules if r.kind in EDITS]
-        self.run_ok = [r.match.encode() for r in self.rules if r.kind == "run-name-ok"]
+        self.run_ok = [r for r in self.rules if r.kind in ("run-name-ok", "run-shape-ok")]
         self.left = []
         self.keep_ids = [r for r in self.rules if r.kind == "keep-ids"]
         self.drops = [r for r in self.rules if r.kind == "drop-path"]
@@ -368,7 +390,7 @@ class Export:
         self.inactive = sorted(old for old, new in self.pinned.items() if new not in self.position or old in self.position)
         for old in self.inactive:
             del self.pinned[old]  # an alias for another history: reported, not used
-        self.scope_cache, self.resolved, self.findings = {}, {}, {}
+        self.scope_cache, self.resolved, self.findings, self.ok_cache = {}, {}, {}, {}
         self.aliases = {}
 
     # --- what a word names -----------------------------------------------------------------
@@ -468,8 +490,8 @@ class Export:
         self.written.append((published[:n], published, token, where))
         return published[:n]
 
-    def look_for_run_names(self, data, where):
-        for shape, line, word in run_names(data, self.run_ok):
+    def look_for_run_names(self, data, where, path):
+        for shape, line, word in run_names(data, self.run_ok, path):
             self.left.append((where, line, shape, word))
 
     def scan_tree(self, oid, prefix):
@@ -518,7 +540,12 @@ class Export:
         if repl:
             repl.hits += 1
             return self.put("blob", Path(repl.replacement).read_bytes())
-        key = (oid, edits, keep)
+        # the run-name rules of this path's scope: a blob judged at one path is judged again at
+        # a path whose rules differ
+        oks = self.ok_cache.get(path)
+        if oks is None:
+            oks = self.ok_cache[path] = tuple(i for i, r in enumerate(self.run_ok) if r.applies(path))
+        key = (oid, edits, keep, oks)
         if key not in self.blob_out:
             if keep:
                 next(r for r in self.keep_ids if r.applies(path)).hits += 1
@@ -528,7 +555,7 @@ class Export:
                 data, binary, _ = self.blob_text[(oid, edits)]
             if not binary:
                 data = self.rewrite_ids(data, f"{path} (blob {oid[:12]})")
-                self.look_for_run_names(data, f"{path} (blob {oid[:12]})")
+                self.look_for_run_names(data, f"{path} (blob {oid[:12]})", path)
             self.blob_out[key] = self.put("blob", data)
         return self.blob_out[key]
 
@@ -640,14 +667,14 @@ class Export:
         if message is None:
             return self.put("commit", b"\n".join(out) + b"\n")
         message = self.rewrite_ids(message, f"commit:{oid[:12]}")
-        self.look_for_run_names(message, f"commit:{oid[:12]}")
+        self.look_for_run_names(message, f"commit:{oid[:12]}", None)
         return self.put("commit", b"\n".join(out) + b"\n\n" + message)
 
     def one_pass(self):
         self.objects, self.published, self.published_sorted, self.written = {}, {}, [], []
         self.left = []
         self.blob_out, self.tree_out, self.dropped_signatures = {}, {}, 0
-        for rule in self.drops + self.replaces + self.keep_ids:
+        for rule in self.drops + self.replaces + self.keep_ids + self.run_ok:
             rule.hits = 0  # counted again in each pass; replacements are counted once, at the scan
         for c in self.schedule_order:
             new = self.commit(c)
@@ -709,7 +736,8 @@ class Export:
                     "pattern": "occurrences in distinct blob versions and messages",
                     "patch-date-utc": "Date: headers written in UTC in distinct blob versions",
                     "drop-path": "paths dropped", "replace-path": "blobs replaced",
-                    "keep-ids": "blob versions kept without id rewriting"}.get(rule.kind, "")
+                    "keep-ids": "blob versions kept without id rewriting",
+                    "run-name-ok": "run-name words explained", "run-shape-ok": "run-name words explained"}.get(rule.kind, "")
             lines.append(f"rule {rule.origin} {rule.kind} {rule.scope}: {rule.hits} {unit}".rstrip())
         words = sorted(set(self.written), key=lambda w: (w[3], w[2]))
         lines.append(f"commit-id words rewritten: {len(words)} (each with its path or original commit, "

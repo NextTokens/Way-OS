@@ -24,8 +24,11 @@ Gates, in order:
                 map is the original's; git fsck --full --strict
   history-check tools/publish-check.py --history on a checkout of the export (the export's own
                 check and allow-list when it has them, else this checkout's)
-  messages      every published commit message: no run-name shape, no literal of the private
-                rules, no data or removable-drive mount path, no host or user name
+  messages      every published commit message: no run-name shape (less what the run-name-ok
+                and run-shape-ok rules of scope all or messages explain), no literal of the
+                private rules, no data or removable-drive mount path (but one that an entry of
+                the export's own history allow-list, tools/publish-allow-history.txt, allows in
+                that commit's message), no host or user name
   tip           the tips' trees: the same paths, modes and types; every binary blob the same id
   patch-dates   every Date: header of kernel/series/*.patch at the published tip in UTC
   check-series  (--check-series DOWNLOADS) tools/check-series.sh at the published tip, offline,
@@ -52,6 +55,9 @@ HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("sanitize_export", HERE / "sanitize-export.py")
 sx = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sx)
+spec = importlib.util.spec_from_file_location("publish_check", HERE / "publish-check.py")
+pc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(pc)
 MOUNT = re.compile(rb"(?<![\w.$/-])/(?:data|mnt|media|Volumes|run/media)(?=[/\s'\"`)\],;:]|$)")
 
 
@@ -200,8 +206,13 @@ class Run:
     def messages(self):
         rules, _ = sx.load_rules(Path(self.args.rules), self.args.private)
         literals = [r.match.encode() for r in rules if r.kind == "text"]
-        ok = [r.match.encode() for r in rules if r.kind == "run-name-ok"]
+        ok = [r for r in rules if r.kind in ("run-name-ok", "run-shape-ok")]
         names = machine_words()
+        listed = self.co / "tools/publish-allow-history.txt"
+        past = pc.PastAllow(listed) if listed.exists() else None
+        if past and past.errors:
+            raise Stop(f"the export's history allow-list: {past.errors[0]}")
+        allowed = 0
         log = subprocess.run(["git", "-C", str(self.pub), "log", "--format=%H%x1f%B%x1e", "main"],
                              capture_output=True, check=True).stdout
         bad, count = [], 0
@@ -211,14 +222,22 @@ class Run:
             count += 1
             commit, _, body = record.strip(b"\n").partition(b"\x1f")
             where = commit.decode()[:12]
-            bad += [f"{where}:{l}: {shape} {w}" for shape, l, w in sx.run_names(body, ok)]
+            bad += [f"{where}:{l}: {shape} {w}" for shape, l, w in sx.run_names(body, ok, None)]
             bad += [f"{where}: a literal of the private rules" for lit in literals if lit in body]
-            bad += [f"{where}: a mount path" for _ in MOUNT.finditer(body)]
+            for m in MOUNT.finditer(body):
+                found = pc.MACHINE.match(body.decode("latin-1"), m.start())
+                text = found.group() if found else m.group().decode("latin-1")
+                if past and past.covers("machine-path", "commit", text, commit.decode()):
+                    allowed += 1
+                    continue
+                bad.append(f"{where}: a mount path")
             bad += [f"{where}: this machine's {n}" for n, rx in names if rx.search(body)]
-        (self.proof / "messages.txt").write_text(f"{count} messages searched\n" + "\n".join(bad) + "\n")
+        (self.proof / "messages.txt").write_text(f"{count} messages searched, {allowed} mount paths allowed by "
+                                                 "the history allow-list\n" + "\n".join(bad) + "\n")
         if bad:
             raise Stop(f"{len(bad)} findings in messages, first: {bad[0]}")
-        return f"{count} messages: no run name, private literal, mount, host or user name"
+        return (f"{count} messages: no run name, private literal, mount, host or user name"
+                + (f" ({allowed} mount paths allowed by entries of the history allow-list)" if allowed else ""))
 
     def tip(self):
         def tree(repo):

@@ -2779,6 +2779,26 @@ PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/tests/way-lsmorder/order-check.py" > "$
 tail -n 1 "$SCRATCH/order-check.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "every LSM order in the tracked files agrees with lsm-order (order-check.py, exit status)"
 
+# --- 7. the tracked source guard -------------------------------------------------------------
+status=0
+WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -B "$HERE/tests/way-tools/source_guard_test.py" > "$SCRATCH/source-guard-test.out" 2>&1 || status=$?
+tail -n 1 "$SCRATCH/source-guard-test.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "the tracked source guard's host cases (source_guard_test.py, exit status)"
+status=0
+python3 -B "$HERE/tools/check-base-sources.py" --repo "$HERE" > "$SCRATCH/source-guard-tree.out" 2>&1 || status=$?
+tail -n 1 "$SCRATCH/source-guard-tree.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "the source guard's reporting baseline matches this tracked tree (exit status)"
+strict_status=0
+python3 -B "$HERE/tools/check-base-sources.py" --repo "$HERE" --strict > "$SCRATCH/source-guard-strict.out" 2>&1 || strict_status=$?
+strict_expected=$(python3 -B -c 'import csv,sys; read=lambda p:list(csv.reader(open(p),delimiter="\t")); w=[r for r in read(sys.argv[1]) if r[3] in ("vendor", "host-config")]; c=[r for r in read(sys.argv[2]) if r[2] in ("vendor", "host-config")]; print("strict mode: %d rows, %d occurrences" % (len(w)+len(c), sum(int(r[2]) for r in w)+len(c)))' "$HERE/tools/base-sources-baseline.tsv" "$HERE/tools/base-source-configs.tsv")
+strict_classes=$(python3 -B -c 'import csv,sys; read=lambda p:list(csv.reader(open(p),delimiter="\t")); w=read(sys.argv[1]); c=read(sys.argv[2]); print(" ".join("%s=%d" % (kind, sum(int(r[2]) for r in w if r[3]==kind)+sum(r[2]==kind for r in c)) for kind in ("vendor","host-config")))' "$HERE/tools/base-sources-baseline.tsv" "$HERE/tools/base-source-configs.tsv")
+status=1
+[ "$strict_status" -eq 1 ] && grep -Fq "$strict_expected" "$SCRATCH/source-guard-strict.out" && grep -Fq '0 new, 0 stale, 0 changed' "$SCRATCH/source-guard-strict.out" && status=0
+for item in $strict_classes; do
+    grep -Fq "$item" "$SCRATCH/source-guard-strict.out" || status=1
+done
+expect 0 "$status" "strict mode lists the exact vendor and host-configuration counts (exit status)"
+
 # --- 8. the publish check -------------------------------------------------------------------
 status=0
 WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -B "$HERE/tests/way-tools/publish_check_test.py" || status=$?

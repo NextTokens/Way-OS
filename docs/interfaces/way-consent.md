@@ -416,8 +416,14 @@ performs the action once only after return 0. This unit consumes authorizations;
 not attach a token to arbitrary file writes or service-management syscalls. Confining
 execution to a trusted executor remains necessary.
 
-`services/compat/way_ticket.h` can map its six calls as follows, but its current stand-in
-cannot be replaced without adapting the requester protocol:
+The table and the paragraph after it are the plan this document set out on 2026-11-14,
+before the services were joined to the device. What was built is in [way-w1.md](way-w1.md)
+("Request, presentation and execution", "Wire bounds and failure behavior"):
+`services/compat/way_ticket_kernel.c` is the device adapter, built with
+`make -C services BACKEND=kernel`; the stand-in `services/compat/way_ticket_stub.c` remains
+for the default host build; and the services take one exact argument of 1–52 printable
+bytes and refuse a larger one rather than split it. The plan mapped the six calls of
+`services/compat/way_ticket.h` as follows:
 
 | Service call | Device mapping and required change |
 |---|---|
@@ -433,7 +439,8 @@ and redeem needs the token and decoded request. Risk must come from the trusted 
 The old unstructured empty-verb cards cannot be submitted as actionable tickets. A single
 old 160-byte argument does not fit one 52-byte slot: the service needs an agreed canonical
 split into up to four slots, shown without truncation and reconstructed identically by the
-executor, or a separately reviewed widening of this ABI. No services code is changed here.
+executor, or a separately reviewed widening of this ABI. No services code was changed by the
+consent unit itself.
 
 ## Changes from WayOS2
 

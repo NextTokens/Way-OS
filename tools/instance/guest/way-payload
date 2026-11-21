@@ -37,6 +37,8 @@ if [ -x /way/payload/run.sh ]; then
     export WAY_RESULTS
     # The output reaches the console and the results disk by GNU sed, byte for byte (not by the
     # base's tee, which does not always copy a stream whole); a copy that failed fails the run.
+    # sed, not the build machine's tools/copy-stream.py: the payload owns this machine anyway,
+    # and a line held until its end costs only what the payload chose to print.
     (
         cd /way/payload || exit 127
         ${limit:+timeout --kill-after=10 "$limit"} ./run.sh < /dev/null

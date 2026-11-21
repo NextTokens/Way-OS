@@ -1449,13 +1449,9 @@ refused "$SCRATCH/payload" "a default-base run on a prepared disk made from the 
 refused "$SCRATCH/payload" "a prepared disk made from no image at all" \
     "does not belong to the base ubuntu" WL_INSTANCE_BASE=$NAME-alone
 refused "$SCRATCH/payload" "a base it does not know" "ubuntu or debian, not fedora" WL_INSTANCE_DIST=fedora
-# The AI setup payload removes packages on the default base alone (no file bases): refused on the
-# Debian base, before anything is built or booted. The desktop layer is written for both bases
-# (its package list per base; tools/instance/payloads/desktop/bases).
-for payload in way-ask; do
-    refused "$HERE/tools/instance/payloads/$payload" "the $payload payload on the Debian base" \
-        "written for the default base only" WL_INSTANCE_DIST=debian
-done
+# Both payloads declare the bases they have been audited for.
+got=$(tr '\n' ' ' < "$HERE/tools/instance/payloads/way-ask/bases" 2>/dev/null)
+expect "ubuntu debian " "$got" "the ask payload is written for both bases"
 got=$(tr '\n' ' ' < "$HERE/tools/instance/payloads/desktop/bases" 2>/dev/null)
 expect "ubuntu debian " "$got" "the desktop layer's payload is written for both bases"
 CASE_PAYLOAD=$SCRATCH/payload-debian

@@ -14,21 +14,27 @@
 # that window, and the kernel dropped the copies of their audit records.
 #
 # The deadline: the kernel log's own time of the first audit record (the window's start: the
-# limiter's first call prints it; it is assumed that no other caller of printk_ratelimit opened a
-# window earlier) plus the limiter's interval plus MARGIN_MS. Bounded: never later than now plus
-# the interval plus the margin, so a boot waits no longer than that whatever the log says. When the
-# anchor cannot be read, the wait is that whole bound from now (the safe side), and the journal
-# says so.
+# limiter's first call prints it) plus the limiter's interval plus MARGIN_MS. Had another caller of
+# printk_ratelimit opened the window earlier, that window would close sooner than this deadline:
+# that case is on the safe side. Bounded: never later than now plus the interval plus the margin,
+# and the interval it uses is at most CAP_S (a larger value on the command line would otherwise
+# hold the boot that long; the journal says when the cap applies). When the kernel log cannot be
+# read, or holds no audit record, the wait is that whole bound from now (the safe side), and the
+# journal names which.
 #     ratelimit-window                         wait (the unit)
 #     ratelimit-window --deadline NOW_MS INTERVAL_S < KERNEL_LOG
-#         print "<deadline_ms> <anchor_ms|none>" for a kernel log in `dmesg -r` form, without
-#         waiting (the host case, tests/way-image/ratelimit_window_test.sh)
+#         print "<deadline_ms> <anchor_ms|none> <interval_s used>" for a kernel log in `dmesg -r`
+#         form, without waiting (the host case, tests/way-image/ratelimit_window_test.sh)
 set -eu
 MARGIN_MS=50
+CAP_S=10
 
-# deadline NOW_MS INTERVAL_S: reads the kernel log on stdin, prints "<deadline_ms> <anchor_ms|none>".
+# deadline NOW_MS INTERVAL_S: reads the kernel log on stdin, prints
+# "<deadline_ms> <anchor_ms|none> <interval_s used>".
 deadline() {
-    awk -v now="$1" -v interval="$2" -v margin="$MARGIN_MS" '
+    interval=$2
+    [ "$interval" -le "$CAP_S" ] || interval=$CAP_S
+    awk -v now="$1" -v interval="$interval" -v margin="$MARGIN_MS" '
         anchor == "" && /\] audit: type=[0-9]+ audit\(/ {
             if (match($0, /\[ *[0-9]+\.[0-9]+\]/)) {
                 t = substr($0, RSTART + 1, RLENGTH - 2)
@@ -38,10 +44,10 @@ deadline() {
         }
         END {
             bound = now + interval * 1000 + margin
-            if (anchor == "") { print bound, "none"; exit }
+            if (anchor == "") { print bound, "none", interval; exit }
             d = anchor + interval * 1000 + margin
             if (d > bound) d = bound
-            print d, anchor
+            print d, anchor, interval
         }'
 }
 
@@ -54,10 +60,18 @@ fi
 interval=$(cat /proc/sys/kernel/printk_ratelimit)
 case "$interval" in ''|*[!0-9]*) echo 'ratelimit-window: cannot read the limiter' >&2; exit 1 ;; esac
 now=$(awk '{ printf "%d", $1 * 1000 }' /proc/uptime)
-set -- $(dmesg -r 2>/dev/null | deadline "$now" "$interval")
-target=$1 anchor=$2
+if log=$(dmesg -r 2>&1); then
+    cause='no audit record in the kernel log to anchor on'
+else
+    cause="the kernel log could not be read ($(printf '%s\n' "$log" | tail -n 1))"
+    log=''
+fi
+set -- $(printf '%s\n' "$log" | deadline "$now" "$interval")
+target=$1 anchor=$2 used=$3
+[ "$used" = "$interval" ] ||
+    echo "ratelimit-window: the limiter's interval is ${interval}s; this wait uses at most ${used}s"
 if [ "$anchor" = none ]; then
-    echo "ratelimit-window: no audit record in the kernel log to anchor on; waiting the whole bound from now (until ${target} ms of uptime)"
+    echo "ratelimit-window: ${cause}; waiting the whole bound from now (until ${target} ms of uptime)"
 else
     echo "ratelimit-window: first audit record at ${anchor} ms of uptime; waiting until ${target} ms (now ${now} ms)"
 fi

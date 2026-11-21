@@ -3,10 +3,11 @@
 # Host case of the Debian image's wait before AppArmor loads its profiles
 # (image/debian/ratelimit-window --deadline): its deadline for made-up kernel logs. No guest.
 #     sh tests/way-image/ratelimit_window_test.sh
-# The control: a boot whose first audit record comes late (2.5 s, after slow initcalls). The
-# window it opens closes at 3.5 s; the earlier bound (PID 1's start + the interval + 20 ms, about
-# 1.09 s on such a boot, PID 1 starting at 0.07 s) ended the wait two seconds too soon, and this
-# case fails on it; the anchored deadline is 3.55 s.
+# The control is the late-record case: a boot whose first audit record comes at 2.5 s (after slow
+# initcalls) opens a window that closes at 3.5 s; the expected deadline, 3.55 s, is what the
+# anchored rule gives, and a deadline from PID 1's start (0.07 s + the interval + 20 ms: 1.09 s,
+# the earlier rule) fails that case. The cap case: an interval of an hour on the command line
+# gives a wait of at most 10 s.
 set -eu
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
 tool=$HERE/image/debian/ratelimit-window
@@ -27,24 +28,21 @@ first='<5>[    0.073737] audit: type=2000 audit(1795214745.116:1): state=initial
 late='<5>[    2.500000] audit: type=2000 audit(1795214745.116:1): state=initialized audit_enabled=0 res=1\n'
 load='<5>[    3.061579] audit: type=1400 audit(1795214746.102:2): apparmor="STATUS" operation="profile_load" profile="unconfined" name="x" pid=269 comm="apparmor_parser"\n'
 # The walk's boot of record: the first record at 73.7 ms, the unit asked at 900 ms.
-case_ 'the walk boot: first record + interval + margin' 900 1 '1123 73' "$pid1$netlink$first"
-# The control: a late first record; the window closes at 3500 ms.
-case_ 'a late first audit record (the control)' 2600 1 '3550 2500' "$pid1$late$load"
-old=$((70 + 1 * 1000 + 20))
-if [ "$old" -lt 3500 ]; then
-    echo "ratelimit-window test: ok the earlier bound (PID 1 + interval) ends at ${old} ms, before the window closes at 3500 ms: it fails this case"
-else
-    echo "ratelimit-window test: FAIL the control does not tell the bounds apart"; failed=$((failed + 1))
-fi
+case_ 'the walk boot: first record + interval + margin' 900 1 '1123 73 1' "$pid1$netlink$first"
+# The control: a late first record; the window closes at 3500 ms (a PID-1 bound gives 1090).
+case_ 'a late first audit record (the control)' 2600 1 '3550 2500 1' "$pid1$late$load"
+# The cap: an interval of 3600 s on the command line; the wait uses 10 s.
+case_ 'an interval above the cap' 900 3600 '10123 73 10' "$first"
+case_ 'an interval above the cap, no record' 900 3600 '10950 none 10' ''
 # Without the image's command line the interval is 5 s.
-case_ 'the default interval of 5 s' 900 5 '5123 73' "$first"
+case_ 'the default interval of 5 s' 900 5 '5123 73 5' "$first"
 # No record to anchor on: the whole bound from now.
-case_ 'no audit record: the whole bound from now' 1200 1 '2250 none' "$pid1$netlink"
-case_ 'an empty kernel log' 1200 1 '2250 none' ''
+case_ 'no audit record: the whole bound from now' 1200 1 '2250 none 1' "$pid1$netlink"
+case_ 'an empty kernel log' 1200 1 '2250 none 1' ''
 # A record time later than now (an unreadable or foreign log): never past the bound.
-case_ 'a record later than now is bounded' 1000 1 '2050 9000' '<5>[    9.000000] audit: type=1400 audit(1.1:2): x\n'
+case_ 'a record later than now is bounded' 1000 1 '2050 9000 1' '<5>[    9.000000] audit: type=1400 audit(1.1:2): x\n'
 # Only a record counts, not the audit subsystem's own start line.
-case_ 'the netlink line is not a record' 500 1 '1550 none' "$netlink"
+case_ 'the netlink line is not a record' 500 1 '1550 none 1' "$netlink"
 if sh "$tool" --deadline x 1 < /dev/null > /dev/null 2>&1; then
     echo "ratelimit-window test: FAIL a malformed time was accepted"; failed=$((failed + 1))
 else

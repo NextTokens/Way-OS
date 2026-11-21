@@ -790,3 +790,58 @@ enough for tests; it says nothing about graphics performance.
   confinement on our kernel (above).
 - One warning in the shell's log, `Extension web-search-provider@ubuntu.com: TypeError`,
   comes from the distribution's own extension.
+
+## Tracked source guard
+
+`python3 -B tools/check-base-sources.py` keeps the tracked list of fetches from the earlier
+base's vendor and through the build machine's package configuration from growing by an ordinary
+edit, and shows it shrink. It reads tracked build and test inputs from `git ls-files`.
+The lexical tripwire counts the fixed `tools/base-source-vocabulary.tsv`: the vendor's DNS names
+in addresses or source text, package and registry tools, download tools, and exact Internet
+programming interfaces. Tool words are whole tokens; Git and Snap count only beside a
+fetching subcommand on the same logical line. It does not count generic unit, CI or container keys, local
+sockets, or English words about sources and addresses. Comments remain counted because shell
+here-documents make broad comment subtraction uncertain; this costs 31 comment rows in the
+current baseline. The reader subtracts a token only when
+a local rule identifies its span as a pinned or non-fetching use; uncertain syntax leaves a
+count. Prose, licence texts, pictures and known binary formats are excluded for the reasons
+beside the selection rule in the tool. Added lines of kernel patches are scanned. An
+unrecognized binary input is refused cleanly.
+
+Files that can change a fetch through configuration alone are guarded by one file and SHA-256
+digest row in `tools/base-source-configs.tsv`. Recognition covers workflows under
+`.github/workflows/` and `.github/actions/`, cloud-init seeds and the cloud-init marker,
+container and Compose files, `.gitmodules`, APT sources, preferences and snippets, image
+package selection lists, `.env` pins, Debian control files, and language package, lock,
+toolchain and registry configuration. A new file of those kinds or a changed digest fails
+until its reviewed row changes. `config-local` means the current file names no network fetch.
+The file and class pair is listed in the sorted, tracked
+`tools/base-source-config-classes.tsv`. Each digest change also requires its reason to repeat
+the new digest prefix. That prefix asks a reviewer to reconsider the reason; it does not prove
+the reason or class is true of the changed content.
+
+`tools/base-source-helpers.tsv` declares forwarding functions and command-list bindings. Its
+sorted, tracked rows are the review seal. A declaration can cover a shape the derivation does
+not find; a newly derived, undeclared binding is reported as `NEW HELPER`. Their names count in the defining file and
+in files that source it through literal paths or the tree-root variable, including transitive
+source users.
+
+`tools/base-sources-baseline.tsv` has file, word, count, class, owner and reason rows,
+sorted by the whole TSV line in `LC_ALL=C` order. The remaining count per file and word
+must equal the sum of its rows exactly. A mention's reason
+is a true kind: comment, fixture, no-network switch, runtime client, guard text, local data,
+diagnostic message, local operand or no source. The tracked baseline is the word inventory seal: counts may fall freely, while a rise
+or new row requires a visible baseline line edit. Configuration digests can be replaced in
+a visible review. `--suggest` prints candidate TSV rows, retaining known class and owner
+for existing rows and leaving new classifications and explanations for a person, without
+changing a file. Strict mode fails on vendor and host-configuration rows.
+The `guest-pin` class is used only where the Debian guest snapshot check covers that run;
+`pinned-source` covers host fetches constrained to a pinned source. Computed sources have an
+owner and a specific reason.
+Approved paths derive from the tracked Debian image, archive and kernel pins.
+
+This guard does not defend against an author who deliberately assembles a tool name or encodes
+a program. Builder and test guests need a recording relay limited to approved hosts for that
+purpose. The derivation rule reports newly derived forwarding bindings; dynamically sourced
+helpers and same-count changes remain limits of static text counting. The relay must check
+actual destinations.

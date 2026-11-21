@@ -13,9 +13,12 @@
 # run's indexes against tools/instance/debian/archive-pins). The results disk is read back by
 # tools/readback.py inside run-instance.sh, never mounted.
 #
-# Writes <scratch>/verdicts/<program>.target (and .host where the row has a host expectation),
-# <scratch>/describe/<probe>, and <scratch>/summary.txt; the last line says how many rows
-# failed their target and why, for the report.
+# Writes <scratch>/verdicts/<program>.target and .host, <scratch>/describe/<probe> and
+# <scratch>/summary.txt. The files are judged by tests/way-linkpolicy/measured.sh, whose last
+# line and status are the measurement's: 0 only when every target row held; 1 when a row fails
+# its target (the line says how many of those only where their temporary host expectation
+# differs); 4 when no row fails and some were not judged on this compiler; 2 when the
+# measurement did not complete.
 #   WL_LINKPOLICY_SCRATCH  scratch (default local/tmp/way-linkpolicy-debian); its folder name
 #                          is the run's suite word
 #   WL_KERNEL_SRC          kernel tree (default linux/)
@@ -47,37 +50,13 @@ WL_INSTANCE_DIST=debian WL_INSTANCE_NET=1 WL_INSTANCE_RESULTS_SIZE=512M WL_VM_ME
     WL_VM_SECONDS=1500 sh tools/instance/run-instance.sh "$S/payload" > "$S/run.out" 2>&1 || status=$?
 grep -E '^(WAY-|run-instance:|archive-pins:)' "$S/run.out" || true
 run=$(sed -n 's/^run-instance: PASS in [0-9]*s (\(.*\)\/serial\.log, results in .*)$/\1/p' "$S/run.out" | tail -n 1)
-[ "$status" -eq 0 ] && [ -n "$run" ] || { echo "way-linkpolicy: debian: FAIL the instance run failed (see $S/run.out)"; exit 1; }
+[ "$status" -eq 0 ] && [ -n "$run" ] || { echo "way-linkpolicy: debian: FAIL the instance run failed (see $S/run.out)"; exit 2; }
 printf '%s\n' "$run" > "$S/run"
 results=$run/results
-[ -d "$results" ] && [ ! -L "$results" ] || { echo 'way-linkpolicy: debian: FAIL no results folder of its own'; exit 1; }
-failed=0
-target_failures=
-unjudged=
-python3 -I tools/linkpolicy.py --rows > "$S/rows"
-while IFS="$(printf '\t')" read -r name recipe built; do
-    file=$results/out/$recipe/$built
-    if [ ! -f "$file" ] || [ -L "$file" ]; then
-        echo "way-linkpolicy: debian: $name: not built"
-        failed=$((failed + 1))
-        target_failures="$target_failures $name(not-built)"
-        continue
-    fi
-    rc=0
-    prlimit --core=1:1 -- python3 -I tools/linkpolicy.py --expect target --forbid /var/tmp/way-build \
-        "$name" "$file" > "$S/verdicts/$name.target" 2>&1 || rc=$?
-    tail -n 1 "$S/verdicts/$name.target"
-    # Status 4: every rule it could judge holds, one could not be judged on this compiler.
-    if [ "$rc" -eq 4 ]; then
-        unjudged="$unjudged $name"
-    elif [ "$rc" -ne 0 ]; then
-        failed=$((failed + 1))
-        target_failures="$target_failures $name($(sed -n 's/^linkpolicy: FAIL [^:]*: //p; s/^linkpolicy: REFUSED [^:]*: /refused: /p' "$S/verdicts/$name.target" | tr ' ' ','))"
-    fi
-    prlimit --core=1:1 -- python3 -I tools/linkpolicy.py --expect host --forbid /var/tmp/way-build \
-        "$name" "$file" > "$S/verdicts/$name.host" 2>&1 || true
-    grep -q 'against the host expectation' "$S/verdicts/$name.host" && tail -n 1 "$S/verdicts/$name.host" || true
-done < "$S/rows"
+[ -d "$results" ] && [ ! -L "$results" ] || { echo 'way-linkpolicy: debian: FAIL no results folder of its own'; exit 2; }
+status=0
+sh tests/way-linkpolicy/measured.sh "$results" "$S/verdicts" > "$S/measured" 2>&1 || status=$?
+cat "$S/measured"
 for probe in rust-dynamic c-dynamic c-static-pie c-plain; do
     if [ -f "$results/probe/$probe" ] && [ ! -L "$results/probe/$probe" ]; then
         prlimit --core=1:1 -- python3 -I tools/linkpolicy.py --describe "$results/probe/$probe" > "$S/describe/$probe" 2>&1 || true
@@ -86,7 +65,8 @@ done
 {
     printf 'run %s\n' "$run"
     cat "$results/recipes.txt"
-    printf 'target failures %s:%s\n' "$failed" "$target_failures"
-    printf 'not judged on this compiler (fortify):%s\n' "$unjudged"
+    tail -n 1 "$S/measured"
 } > "$S/summary.txt"
-echo "way-linkpolicy: debian: measured, $failed row(s) not holding their target:$target_failures; fortify not judged on this compiler:$unjudged"
+# The measurement's status is the judgement's (tests/way-linkpolicy/measured.sh): 0 only when
+# every target row held, 1 when a row fails, 4 when none fails and some were not judged.
+exit "$status"

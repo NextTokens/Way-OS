@@ -17,10 +17,11 @@
 #   loader   the dynamic loader of a pie
 #   needed   the exact set of libraries a dynamic file needs (none: no library at all)
 #   glibc    the highest C-library symbol version it may require
-#   require  the evidence its file must carry besides what every file must show:
-#            stack-protector, fortify (docs/interfaces/way-linkpolicy.md says what each
-#            proves), or none; cet (the IBT and shadow-stack note) is accepted but no row
-#            demands it (below)
+#   require  the evidence its file must carry besides what every file must show: cet (the
+#            IBT and shadow-stack note), stack-protector, stack-clash, fortify
+#            (docs/interfaces/way-linkpolicy.md says what each proves and what is evidence
+#            only), or none; cet is demanded where the file is made only of our own objects
+#            (below)
 # Every file must show, whatever its row: its kind, loader and libraries as stated, no run
 # path, a read-only-after-relocation segment, immediate binding (a fixed-address static file
 # has nothing to bind), a stack that is not executable, no segment both writable and

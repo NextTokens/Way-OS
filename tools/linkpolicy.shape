@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The shape of a file tools/linkpolicy.py reads: every program-header kind, dynamic tag, note
+# and x86 property that the toolchains the policy names (image/programs.policy) emit for the
+# kinds of file the policy has, each with how often one file may hold it. Anything else, or
+# more of it than stated, refuses the file by name: what is not on this list is never ignored.
+#
+# Derived from the 24 files built on the build machine (Ubuntu GCC 15.2.0, binutils 2.46,
+# rustc 1.99.1) and the 93 files of the four Debian 13 measurements (GCC 14.2.0, binutils 2.44,
+# rustc 1.85.1); "seen" says where each entry was found. An entry seen in neither is there
+# because a rule judges it and names it when it fails ("rule").
+#
+#   segment <name> <value> <most> <seen...>        a program-header kind
+#   tag <name> <value> <most> <seen...>            a dynamic tag
+#   note <segment> <owner> <type> <most> <seen...> a note in a note or property segment
+#   property <name> <value> <size> <most> <seen...> a property of the GNU property note
+#
+# Values are hexadecimal. A field more or less, an unknown kind of line, a value given twice or
+# a "seen" word other than host, debian and rule is an error.
+
+segment PT_PHDR          0x6          1 host debian
+segment PT_INTERP        0x3          1 host debian
+segment PT_LOAD          0x1          4 host debian
+segment PT_DYNAMIC       0x2          1 host debian
+segment PT_NOTE          0x4          3 host debian
+segment PT_TLS           0x7          1 host debian
+segment PT_GNU_PROPERTY  0x6474e553   1 host debian
+segment PT_GNU_EH_FRAME  0x6474e550   1 host debian
+segment PT_GNU_STACK     0x6474e551   1 host debian
+segment PT_GNU_RELRO     0x6474e552   1 host debian
+
+# DT_NEEDED: up to 2 seen; the needed rule judges the exact set, so the bound is the policy's
+# largest set (4) with room for a mistake the rule then names.
+tag DT_NEEDED            0x1          16 host debian
+tag DT_PLTRELSZ          0x2          1 host debian
+tag DT_PLTGOT            0x3          1 host debian
+tag DT_STRTAB            0x5          1 host debian
+tag DT_SYMTAB            0x6          1 host debian
+tag DT_RELA              0x7          1 host debian
+tag DT_RELASZ            0x8          1 host debian
+tag DT_RELAENT           0x9          1 host debian
+tag DT_STRSZ             0xa          1 host debian
+tag DT_SYMENT            0xb          1 host debian
+tag DT_INIT              0xc          1 host debian
+tag DT_FINI              0xd          1 host debian
+tag DT_PLTREL            0x14         1 host debian
+tag DT_DEBUG             0x15         1 host debian
+tag DT_JMPREL            0x17         1 host debian
+tag DT_INIT_ARRAY        0x19         1 host debian
+tag DT_FINI_ARRAY        0x1a         1 host debian
+tag DT_INIT_ARRAYSZ      0x1b         1 host debian
+tag DT_FINI_ARRAYSZ      0x1c         1 host debian
+tag DT_FLAGS             0x1e         1 host debian
+tag DT_GNU_HASH          0x6ffffef5   1 host debian
+tag DT_VERSYM            0x6ffffff0   1 host debian
+tag DT_RELACOUNT         0x6ffffff9   1 host debian
+tag DT_FLAGS_1           0x6ffffffb   1 host debian
+tag DT_VERNEED           0x6ffffffe   1 host debian
+tag DT_VERNEEDNUM        0x6fffffff   1 host debian
+# A run path: in no file of ours; listed so that the runpath rule judges it and names it.
+tag DT_RPATH             0xf          1 rule
+tag DT_RUNPATH           0x1d         1 rule
+
+note PT_NOTE         GNU 0x1  1 host debian
+note PT_NOTE         GNU 0x3  1 host debian
+note PT_NOTE         GNU 0x5  1 host debian
+note PT_GNU_PROPERTY GNU 0x5  1 host debian
+
+property GNU_PROPERTY_X86_FEATURE_1_AND  0xc0000002 4 1 host debian
+property GNU_PROPERTY_X86_ISA_1_NEEDED   0xc0008002 4 1 host debian

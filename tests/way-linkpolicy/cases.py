@@ -161,8 +161,6 @@ def rule_cases(scratch, policy, build):
         ('no read-only relocations', dict(link_extra=['-Wl,-z,norelro']), 'relro', 'good-pie'),
         ('an executable stack', dict(link_extra=['-Wl,-z,execstack']), 'stack', 'good-pie'),
         ('a run path', dict(link_extra=['-Wl,-rpath,/opt/lib']), 'runpath', 'good-pie'),
-        ('an old-style run path', dict(link_extra=['-Wl,--disable-new-dtags,-rpath,/opt/lib']),
-         'runpath', 'good-pie'),
         ('an extra library', dict(link_extra=['-Wl,--no-as-needed', '-lm']), 'needed',
          'good-pie'),
         ('another loader', dict(link_extra=['-Wl,--dynamic-linker=/lib/ld-other.so.1']),
@@ -318,7 +316,9 @@ def crafted_cases(scratch, policy, good):
     refused('two sections overlapping', elf([stack], shdrs=two, body=body), 'overlap')
     refused(f'{129} program headers, one above the bound', elf([stack] * 129),
             'more than 128 program headers')
-    judged('128 program headers, at the bound', elf([stack] + [(0,) * 8] * 127))
+    # At the bound the headers are read; the shape list then refuses what is not on it.
+    refused('128 program headers, at the bound', elf([stack] + [(0,) * 8] * 127),
+            'a program header of kind PT_NULL is not on the shape list')
     refused('4097 section headers, one above the bound',
             elf([stack], shdrs=[(0,) * 10] * 4097), 'more than 4096 section headers')
     judged('4096 section headers, at the bound', elf([stack], shdrs=[(0,) * 10] * 4096))
@@ -484,6 +484,15 @@ loader = {loader}
 needed = libc.so.6
 glibc = 2.41
 require = stack-protector stack-clash
+
+[plain-static]
+recipe = image
+built = x
+path = /usr/lib/test/plain-static
+lang = c
+kind = static-pie
+reason = a case
+require = cet stack-protector fortify
 
 [nolibc]
 recipe = image
@@ -660,7 +669,7 @@ def round2_cases(scratch, build):
         image.set_tag(tag, image.tag(tag) if value is None else value, after_end=True)
         case(scratch, policy, f'r2 F2: {label} given twice is refused',
              image.save(scratch / f'r2-twice-{label}'), 'plain-pie', 3,
-             refused('a dynamic tag the loader reads once is given twice'), forbid)
+             refused(f'{label} occurs 2 times; the shape list allows 1'), forbid)
 
     # Finding 3: a section name twice; the property read from one place; one property once.
     for name in ('.comment', '.debug_str'):
@@ -680,19 +689,21 @@ def round2_cases(scratch, build):
     fields = image.phdr(index)
     fields[0] = 0                                       # PT_NULL: the note stays in PT_NOTE
     image.set_phdr(index, fields)
-    case(scratch, policy, 'r2 F3: a property note in a note segment only does not mark the file',
-         image.save(scratch / 'r2-property-note-only'), 'plain-pie', 1, failed_only('cet'),
-         forbid)
+    case(scratch, policy, 'r2 F3: a property note in a note segment only (the property segment '
+         'made PT_NULL) is refused', image.save(scratch / 'r2-property-note-only'), 'plain-pie', 3,
+         refused('a program header of kind PT_NULL is not on the shape list'))
     image = Image(good)
     image.replace(struct.pack('<III', 0xC0008002, 4, 1), struct.pack('<III', 0xC0000002, 4, 0),
                   every=False)
     case(scratch, policy, 'r2 F3: the x86 feature property given twice is refused',
          image.save(scratch / 'r2-feature-twice'), 'plain-pie', 3,
-         refused('a property given twice'))
+         refused('GNU_PROPERTY_X86_FEATURE_1_AND of another size, or more often than the '
+                 'shape list allows'))
     image = Image(good)
     image.replace(struct.pack('<III', 4, 16, 1) + b'GNU\0', struct.pack('<III', 4, 16, 3) + b'GNU\0')
     case(scratch, policy, 'r2 F3: two build ids are refused', image.save(scratch / 'r2-two-ids'),
-         'plain-pie', 3, refused('more than one build id'))
+         'plain-pie', 3, refused('GNU note 0x3 in PT_NOTE occurs more often than the shape list '
+                                 'allows'))
     image = Image(good)
     index = image.segment(0x6474E553)[0]
     fields = image.phdr(index)
@@ -774,7 +785,7 @@ def round2_cases(scratch, build):
         image.set_phdr(index, fields)
         case(scratch, policy, f'r2 F5: two {label} segments are refused',
              image.save(scratch / f'r2-two-{label}'), 'plain-pie', 3,
-             refused(f'more than one {label} segment'))
+             refused(f'PT_GNU_{label.upper()} occurs 2 times; the shape list allows 1'))
     case(scratch, policy, 'r2 F5: a unit without stack-clash protection fails stack-clash',
          build.build('r2-no-clash', compile_extra=['-fno-stack-clash-protection']),
          'clash-row', 1, failed_only('stack-clash'), forbid)
@@ -957,6 +968,146 @@ def unjudged_cases(scratch):
            sorted(listed) == ['prompt/bin/extra.so', 'prompt/bin/no-xwayland.so'],
            result.stdout + result.stderr)
 
+# ------------------------------------------------------------------------------- round 3
+# The loader's view and the check's must not differ (two mappings at one address, a tag that
+# loads an object, a note not as the format writes it); and default deny: every shape not on
+# tools/linkpolicy.shape is refused by name.
+
+def round3_cases(scratch, build):
+    policy = scratch / 'policy2'
+    forbid = ['--forbid', str(ROOT)]
+    good = build.dir / 'r2-good'
+    static = build.build('r3-static', link='ld-static-pie')
+
+    def loads(image):
+        return [i for i in range(image.phnum) if image.phdr(i)[0] == 1]
+
+    # Old-style dynamic tags (--disable-new-dtags: DT_RPATH, DT_BIND_NOW) are not what the
+    # named toolchains emit for our recipes: refused by name.
+    case(scratch, policy, 'r3: old-style dynamic tags are refused by name',
+         build.build('r3-old-dtags', link_extra=['-Wl,--disable-new-dtags,-rpath,/opt/lib']),
+         'plain-pie', 3, refused('the dynamic tag DT_BIND_NOW is not on the shape list'))
+
+    # High 1: two loaded mappings at one address (the later one is what the loader leaves).
+    image = Image(good)
+    text, data_load = loads(image)[1], loads(image)[-1]
+    fields = image.phdr(text)
+    fields[3] = fields[4] = image.phdr(data_load)[3]
+    image.set_phdr(text, fields)
+    case(scratch, policy, 'r3 H1: two loaded segments mapped at one address are refused',
+         image.save(scratch / 'r3-load-same-address'), 'plain-pie', 3,
+         refused('two loaded segments overlap in memory'))
+    image = Image(good)
+    first, second = loads(image)[0], loads(image)[1]       # headers, then text (no notes)
+    end = image.phdr(first)[3] + image.phdr(first)[6]
+    fields = image.phdr(second)
+    fields[3] = fields[4] = end + 16                    # same page, no byte in common
+    image.set_phdr(second, fields)
+    case(scratch, policy, 'r3 H1: two loaded segments that share a page are refused',
+         image.save(scratch / 'r3-load-same-page'), 'plain-pie', 3,
+         refused('two loaded segments overlap in memory'))
+
+    # High 2: dynamic tags that load further objects, each naming a real string.
+    for tag, name in ((0x7FFFFFFF, 'DT_FILTER'), (0x7FFFFFFD, 'DT_AUXILIARY'),
+                      (0x6FFFFEFC, 'DT_AUDIT'), (0x6FFFFEFB, 'DT_DEPAUDIT')):
+        image = Image(good)
+        image.set_tag(tag, image.tag(1), after_end=True)   # the string DT_NEEDED names
+        case(scratch, policy, f'r3 H2: {name} is refused by name',
+             image.save(scratch / f'r3-tag-{name}'), 'plain-pie', 3,
+             refused(f'the dynamic tag {name} is not on the shape list'))
+
+    # High 3: notes and properties counted only as the format writes them.
+    image = Image(good)
+    image.replace(struct.pack('<III', 4, 0x20, 5) + b'GNU\0', struct.pack('<III', 3, 0x20, 5)
+                  + b'GNU\0')
+    case(scratch, policy, 'r3 H3: a property note named GNU without its terminator is refused',
+         image.save(scratch / 'r3-note-no-nul'), 'plain-pie', 3,
+         refused('a note whose name is not one NUL-terminated string'))
+    image = Image(good)
+    image.replace(struct.pack('<IIII', 0xC0008002, 4, 1, 0), struct.pack('<IIII', 0xC0008002, 4,
+                                                                         1, 0x41))
+    case(scratch, policy, 'r3 H3: a property with padding that is not zero is refused',
+         image.save(scratch / 'r3-property-padding'), 'plain-pie', 3,
+         refused('a property with padding that is not zero'))
+    image = Image(good)
+    image.replace(struct.pack('<III', 4, 16, 1) + b'GNU\0', struct.pack('<III', 4, 16, 0x42)
+                  + b'GNU\0')
+    case(scratch, policy, 'r3 H3: a note of a type not on the shape list is refused by name',
+         image.save(scratch / 'r3-note-unknown'), 'plain-pie', 3,
+         refused('a note of type 0x42 owned by'))
+    image = Image(good)
+    image.replace(struct.pack('<III', 0xC0008002, 4, 1), struct.pack('<III', 0xC0008001, 4, 1))
+    case(scratch, policy, 'r3 H3: a property of a type not on the shape list is refused',
+         image.save(scratch / 'r3-property-unknown'), 'plain-pie', 3,
+         refused('a property of type 0xc0008001 is not on the shape list'))
+
+    # Medium: a second TLS segment (the static program's exception-frame header made one).
+    image = Image(static)
+    index = image.segment(0x6474E550)[0]
+    fields = image.phdr(index)
+    fields[0] = 7
+    image.set_phdr(index, fields)
+    case(scratch, policy, 'r3 M: two TLS segments are refused', image.save(scratch / 'r3-two-tls'),
+         'plain-static', 3, refused('PT_TLS occurs 2 times; the shape list allows 1'))
+    image = Image(good)
+    index = image.segment(0x6474E550)[0]
+    fields = image.phdr(index)
+    fields[0] = 5                                       # PT_SHLIB
+    image.set_phdr(index, fields)
+    case(scratch, policy, 'r3 M: a program-header kind not on the shape list is refused by name',
+         image.save(scratch / 'r3-segment-unknown'), 'plain-pie', 3,
+         refused('a program header of kind PT_SHLIB is not on the shape list'))
+
+    # Medium 4: a version need of another namespace where the row needs no library version.
+    image = Image(good)
+    image.replace(b'libc.so.6\0', b'libx.so.6\0')
+    image.replace(b'GLIBC_2.', b'XLIBC_2.')
+    case(scratch, policy, 'r3 M4: any version need fails where the row needs no library version',
+         image.save(scratch / 'r3-version-other'), 'nolibc', 1, failed_only('glibc'), forbid)
+
+
+def shape_cases(scratch):
+    """The shape list is strictly parsed."""
+    def refused_list(name, text, why):
+        path = scratch / 'shape-case'
+        path.write_text(text)
+        result = run([sys.executable, '-I', str(CHECK), '--shape', str(path), '--check'])
+        expect(f'r3 shape list: {name}: refused', result.returncode == 2 and why in result.stderr,
+               f'exit {result.returncode}: {result.stderr[-300:]}')
+    good = 'segment PT_LOAD 0x1 4 host debian\n'
+    refused_list('an unknown kind of line', good + 'section .text 0x1 1 host\n', 'not a segment')
+    refused_list('a field missing', good + 'tag DT_NEEDED 0x1 host\n', 'not a segment')
+    refused_list('a value given twice', good + 'segment PT_LOAD2 0x1 4 host\n', 'given twice')
+    refused_list('a count of 0', good + 'tag DT_NEEDED 0x1 0 host\n', 'count below 1')
+    refused_list('an unknown seen word', good + 'tag DT_NEEDED 0x1 1 elsewhere\n', '"seen"')
+    refused_list('a value that is not a number', good + 'tag DT_NEEDED one 1 host\n',
+                 'not a number')
+    result = run([sys.executable, '-I', str(CHECK), '--check'])
+    expect('r3 shape list: the tracked list is well formed', result.returncode == 0, result.stderr)
+
+
+def measured_cases(scratch):
+    """Medium 5: the measurement's judgement says "held" only when every target row held."""
+    one = scratch / 'policy-one'
+    one.write_text(ROWS2.split('[clash-row]')[0])
+    good = scratch / 'built' / 'r2-good'
+    for label, source, want, words in (
+            ('every row held', good, 0, 'every target row held'),
+            ('a row not judged on this compiler', scratch / 'r2-gcc14', 4,
+             'no row fails its target; 1 row(s) not judged on this compiler'),
+            ('a row that fails', scratch / 'r2-no-pie-flag', 1, '1 row(s) fail their target'),
+            ('a row not built', None, 1, 'fail their target')):
+        results = scratch / f'measured-{want}-{label.split()[-1]}'
+        (results / 'out' / 'image').mkdir(parents=True, exist_ok=True)
+        if source is not None:
+            (results / 'out' / 'image' / 'x').write_bytes(source.read_bytes())
+        result = run(['sh', str(ROOT / 'tests/way-linkpolicy/measured.sh'), str(results),
+                      str(results / 'verdicts'), str(one)])
+        last = result.stdout.rstrip().split('\n')[-1]
+        expect(f'r3 M5: measured, {label}: status {want}',
+               result.returncode == want and words in last, f'exit {result.returncode}: {last}')
+
+
 def write_manifest(scratch):
     with open(scratch / 'manifest.tsv', 'w') as handle:
         for row in MANIFEST:
@@ -984,6 +1135,9 @@ def main():
     makefile_cases(scratch)
     readonly_cases(scratch)
     unjudged_cases(scratch)
+    round3_cases(scratch, build)
+    shape_cases(scratch)
+    measured_cases(scratch)
     write_manifest(scratch)
     expect('no check ended other than by a verdict or a refusal (no traceback)', not TRACEBACKS,
            '; '.join(TRACEBACKS[:3]))

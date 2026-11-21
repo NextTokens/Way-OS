@@ -10,6 +10,17 @@ reads the built file. Three files:
 | `services/compat/buildflags.sh` | The flag set: every compile and link property of our programs, in one place. Its place is for this slice only: the image builder stages the services' shared sources and no folder of tools, so the file lies there; the guest build (B4.2) widens the staged sources and moves it to `tools/buildflags.sh`. Nothing is to be built on the present place |
 | `image/programs.policy` | The policy: per compiled file, how it is linked and what its file must show |
 | `tools/linkpolicy.py` | The check: reads one ELF file and judges it against its policy row |
+| `tools/linkpolicy.shape` | The shape list: what a file the check reads may hold (default deny) |
+
+**What the check is for.** It catches mistakes of this project's own recipes (a program built
+without a protection, linked the wrong way, against a library the policy does not name, with a
+build path in it) in files made by the toolchains the policy names. It is not a proof against
+a file crafted to deceive it: whoever can craft such a file inside the builder can put any code
+into it, and no reading of headers would notice. What an image's trust rests on is the
+builder: packages pinned by the digests of signed indexes, the recorded network path, and two
+independent builds compared byte for byte. What the check holds to on any bytes is that it is
+safe to run: it is bounded, it never prints a line the file wrote, and a file it cannot read as
+stated, or whose shape is not on its list, is refused with one line that says why.
 
 The suite `tests/way-linkpolicy/run.sh` (host only, about 15 s) builds every row through its
 recipe and judges it; `tests/way-linkpolicy/debian.sh` does the same with Debian 13's compilers
@@ -81,8 +92,8 @@ compilers' temporary folder, so that they build from a source folder they cannot
 | `way-auditlog` | `services/auditlog/Makefile` | `OUT`, `KERNEL_SRC`, `OPENSSL_ROOT`, `CRYPTO`, `CRYPTO_LIBS` |
 | `wayllm-broker`, `way-askd`, `ai` | `services/broker/Makefile` (`TEST_MOCK=0`) | `OUT_ROOT`, `ASK_ROOT` |
 | `way-agentic`, `console-drain` | `services/agentic/build.sh kernel` | `WL_AGENTIC_OUT`, `WL_KERNEL_SRC` |
-| `way-desktop-presenter` | `desktop/build.sh` | `OUT=`, `KERNEL_SRC=` |
-| `way-prompt`, `way-sak-listener`, `way-prompt-failure`, `no-xwayland.so`, `pam_way_rights.so`, `way-phrase` | `desktop/prompt/build.sh` | `OUT=`, `KERNEL_SRC=`, `PAM_INCLUDE=`, `PAM_LIB=` |
+| `way-desktop-presenter` | `desktop/build.sh` | `OUT=`, `KERNEL_SRC=`, `SCRATCH=` |
+| `way-prompt`, `way-sak-listener`, `way-prompt-failure`, `no-xwayland.so`, `pam_way_rights.so`, `way-phrase` | `desktop/prompt/build.sh` | `OUT=`, `KERNEL_SRC=`, `PAM_INCLUDE=`, `PAM_LIB=`, `SCRATCH=` |
 | `way-firstboot`, `way-ai-setup`, `way-ai-setup-client`, `way-audit-verify` | `image/programs.sh` | `OUT=`, `KERNEL_SRC=` |
 
 The defaults are the build machine's compilers and the tool root's PAM, OpenSSL and curl
@@ -95,7 +106,7 @@ folders; nothing of the build machine's own include or library folders is named.
 `path` (where the image installs it), `lang` (`c` or `rust`), `kind` (`pie`, `static-pie`,
 `static` for a fixed address, `shared`), `reason` (why it is static, or why it links no C
 library), `loader`, `needed` (the exact libraries, or `none`), `glibc` (the highest C-library
-symbol version) and `require` (`stack-protector`, `fortify`, `cet`, or `none`). The parser is
+symbol version) and `require` (`stack-protector`, `stack-clash`, `fortify`, `cet`, or `none`). The parser is
 strict: an unknown field, a field given twice, a second row of a name, two rows installed at one
 path, or a field a row's kind cannot have (a loader on a static file, libraries on a static file,
 a ceiling without `libc.so.6`) is an error with its line.
@@ -123,10 +134,24 @@ eight rows of the standard image, B4.4 for the two of the agentic image.
 ## The check
 
 ```
-python3 tools/linkpolicy.py [--policy FILE] [--expect target|host] [--forbid PREFIX ...] PROGRAM FILE
-python3 tools/linkpolicy.py [--policy FILE] --rows | --check
-python3 tools/linkpolicy.py --describe FILE
+python3 tools/linkpolicy.py [--policy FILE] [--shape FILE] [--expect target|host] [--forbid PREFIX ...] PROGRAM FILE
+python3 tools/linkpolicy.py [--policy FILE] [--shape FILE] --rows | --check
+python3 tools/linkpolicy.py [--shape FILE] --describe FILE
 ```
+
+**Default deny on shape.** `tools/linkpolicy.shape` lists every program-header kind, dynamic
+tag, note (segment, owner, type) and x86 property that the named toolchains emit for the kinds
+of file the policy has, each with how often one file may hold it and where it was seen: in the
+24 files built on the build machine, in the 93 files of the four Debian measurements, or (the
+two run-path tags) nowhere, listed so that the `runpath` rule judges them and names them.
+Anything else, or more of it than stated, refuses the file by name (`linkpolicy: REFUSED
+<program>: the dynamic tag DT_FILTER is not on the shape list`). So a tag that loads an object
+other than `DT_NEEDED` (`DT_FILTER`, `DT_AUXILIARY`, `DT_AUDIT`, `DT_DEPAUDIT`), a second TLS
+segment, old-style tags (`DT_BIND_NOW`) or a note no toolchain of ours writes are refused,
+never ignored. The list is strictly parsed: an unknown kind of line, a field more or less, an
+entry given twice, a count below 1 or a "seen" word other than `host`, `debian` and `rule` is
+an error (status 2). A new toolchain, or a new kind of file in the policy, comes with its
+entries, seen in its files.
 
 It treats the file as hostile input. It sets its core limit to exactly 1 byte (soft and hard)
 before it reads a byte, and reads nothing when it cannot. It opens the file without following a
@@ -142,10 +167,15 @@ breaks one of these is refused (status 3) with one line, `linkpolicy: REFUSED <p
 
 What the loader reads, this reader reads the same way, or it refuses the file:
 
-- a single-valued thing stated twice refuses the file: a dynamic tag other than `DT_NEEDED`,
-  `DT_AUXILIARY` and `DT_FILTER` (the loader keeps one value of each), two sections of one
-  name, a second interpreter, dynamic, stack, RELRO or property segment, a second property
-  note, a property given twice in it, a second build id;
+- loaded segments ascend in memory and share no page (their ranges rounded out to 4096 bytes do
+  not meet): one address, one mapping;
+- a note counts only as the format writes it: its exact name size, a name of one string ending
+  in its one NUL, zero padding after the name and after the descriptor, and the notes filling
+  their segment exactly; every property of the property note likewise, of its listed size;
+
+- a single-valued thing stated twice refuses the file: every dynamic tag but `DT_NEEDED`, every
+  segment kind but `PT_LOAD` and `PT_NOTE`, every note and property, are listed once (the
+  shape list's counts), and two sections of one name refuse the file too;
 - the dynamic, note and property segments must lie, at the address they state, in a loaded
   segment's file bytes (the loader reads them from memory); the string table and every
   version-need record are read inside the loaded segment that maps them;
@@ -176,7 +206,7 @@ of:
 | `stack` | one `PT_GNU_STACK` segment, without the execute flag | |
 | `wx` | no loaded segment both writable and executable | |
 | `build-id` | one GNU build-id note | |
-| `glibc` | no private `GLIBC_` version; the highest one at most the row's ceiling; none at all where the row has no ceiling | |
+| `glibc` | no private `GLIBC_` version; the highest one at most the row's ceiling; where the row has no ceiling, no version need of any library at all | |
 | `cet` | the property segment's x86 feature property marks IBT and shadow stack (the linker's AND over every object linked in) | |
 | `stack-protector` | | each compile unit of `.debug_info` whose record is a GCC C record names `-fstack-protector-strong` or `-all` as its last stack-protector setting; a C unit without a readable GCC record fails the rule. The units judged are those with debug information (every recipe compiles with `-g`); Rust units carry no such record |
 | `stack-clash` | | the same, for `-fstack-clash-protection` |
@@ -185,6 +215,18 @@ of:
 | `compiler` | reported, not judged: the `.comment` strings (and, for a static file, the C library's identity, when the file holds one) | |
 
 `--describe FILE` prints what a file shows without a row.
+
+**What a pass means, where a file is admitted.** A pass (status 0) says that the file's program
+headers, dynamic section, notes and properties, read as the loader reads them, have the shape
+of the named toolchains' output and the linkage, protections and paths its row states. The
+loader-visible facts (kind, loader, libraries, run path, RELRO, binding, stack, segments,
+build id, versions, the control-flow note) are what the loader acts on. The rules
+`stack-protector`, `stack-clash` and `fortify` read the compile records of `.debug_info` and
+`.debug_str`, sections the loader ignores: they are evidence written by the compiler, and a
+file can omit or invent them. A later slice that admits files into an image on this check's
+word (B4.3) takes those three rules as what they are: a check of our recipes on the named
+toolchains' honest output, not proof of how each loaded unit was compiled; that proof is the
+builder's (pinned packages, two builds compared). Status 4 is never a pass.
 
 ## The cases
 
@@ -224,6 +266,15 @@ as its recipe builds it, a static position-independent executable: on a terminal
 first-boot program, passes on its status and is loaded at a new address each run; on a file it
 fails, as its source says.
 
+The round-3 cases, each made from a file built on the spot: a loaded segment moved to another's
+address, and one moved into another's page; `DT_FILTER`, `DT_AUXILIARY`, `DT_AUDIT` and
+`DT_DEPAUDIT` each naming a real string; old-style tags; a property note named `GNU` without its
+terminator, a property with non-zero padding, a note and a property of types not on the list;
+a second TLS segment and a segment kind not on the list; a version need of another library
+where the row needs none; the shape list's parser, one case per rule; and the measurement's
+judgement (`measured.sh`) with every row held (status 0), one not judged (4), one failing and
+one missing (1).
+
 ## The measurement on Debian 13
 
 `flock local/locks/lane-heavy.lock sh tests/way-linkpolicy/debian.sh` stages the tracked
@@ -233,8 +284,12 @@ package-source step; the runner checks the run's indexes against the pins) `gcc 
 libc6-dev rustc libpam0g-dev libssl-dev zlib1g-dev libzstd-dev libcurl4-openssl-dev`, builds
 every recipe with `CC=gcc` and the Debian folders as parameters, and brings back the files,
 the logs, the tool versions (`tools.txt`), the compiler's defaults (`defaults.txt`) and four
-probes. On this machine each file is judged against its target row and, where the row has one,
-its host expectation. Nothing built there is installed anywhere.
+probes. On this machine `tests/way-linkpolicy/measured.sh` judges each file against its target
+row and its host expectation. Its last line and status are the measurement's: 0 only when every
+target row held; 1 when a row fails its target (the line says how many of those fail only where
+their temporary host expectation differs); 4 when no row fails and some were not judged on this
+compiler; `debian.sh` adds 2 for a measurement that did not complete. Nothing built there is
+installed anywhere.
 
 Measured at the snapshot `tools/instance/debian/archive-pins` names: gcc 14.2.0-19 (`gcc` 4:14.2.0-1), binutils 2.44-3,
 make 4.4.1-2, libc6-dev 2.41-12+deb13u4, rustc and libstd-rust-dev 1.85.1+dfsg1-1+deb13u1

@@ -6,6 +6,21 @@
   linkpolicy.py [--policy FILE] --rows      every row: name, recipe, built path (tab-separated)
   linkpolicy.py [--policy FILE] --check     the policy file alone
   linkpolicy.py --describe FILE             what the file shows, judged against no row
+  (--shape FILE: the shape list, default tools/linkpolicy.shape)
+
+What it is for. It catches mistakes of this project's own recipes (a program built without a
+protection, linked the wrong way, against a library the policy does not name, with a build
+path in it) in files made by the toolchains the policy names. It is not a proof against a
+file crafted to deceive it: whoever can craft such a file inside the builder can put any code
+into it, and no reading of headers would notice. What an image's trust rests on is the
+builder: packages pinned by the digests of signed indexes, the recorded network path, two
+independent builds compared byte for byte. What the check does hold to on any bytes: it is
+bounded, it never prints a line the file wrote, and a file it cannot read as stated is
+refused with one line that says why.
+
+Default deny on shape: the program-header kinds, dynamic tags, notes and x86 properties a file
+may hold, and how often, are the tracked list tools/linkpolicy.shape (what the named
+toolchains emit for the kinds of file the policy has). Anything else refuses the file by name.
 
 The file may come out of a guest's image, so it is the other side's word. It is read by this
 program alone (no tool is run on it), within fixed bounds, and every offset and count in it
@@ -58,9 +73,7 @@ DT_NULL, DT_NEEDED, DT_STRTAB, DT_STRSZ = 0, 1, 5, 10
 DT_RPATH, DT_BIND_NOW, DT_RUNPATH, DT_FLAGS = 15, 24, 29, 30
 DT_FLAGS_1, DT_VERNEED, DT_VERNEEDNUM = 0x6FFFFFFB, 0x6FFFFFFE, 0x6FFFFFFF
 DF_BIND_NOW, DF_1_NOW, DF_1_PIE = 0x8, 0x1, 0x08000000
-# Dynamic tags that may stand more than once: the loader reads every one of them. Any other tag
-# given twice refuses the file (the loader keeps one value and this reader would judge another).
-REPEATABLE_TAGS = {DT_NEEDED, 0x7FFFFFFD, 0x7FFFFFFF}     # DT_AUXILIARY, DT_FILTER
+PAGE, PAGE_MASK = 0x1000, 0xFFF
 NT_GNU_BUILD_ID, NT_GNU_PROPERTY_TYPE_0 = 3, 5
 GNU_PROPERTY_X86_FEATURE_1_AND = 0xC0000002
 X86_FEATURE_1_IBT, X86_FEATURE_1_SHSTK = 1, 2
@@ -231,6 +244,70 @@ def needed_set(text):
     return set(words)
 
 
+# ---------------------------------------------------------------------------- shape list
+
+SHAPE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'linkpolicy.shape')
+SEEN = {'host', 'debian', 'rule'}
+# Names for messages about kinds the list does not hold (and for those it does).
+KNOWN_TAGS = {0xE: 'DT_SONAME', 0x10: 'DT_SYMBOLIC', 0x16: 'DT_TEXTREL', 0x18: 'DT_BIND_NOW',
+              0x23: 'DT_RELRSZ', 0x24: 'DT_RELR', 0x25: 'DT_RELRENT', 0x6FFFFEFB: 'DT_DEPAUDIT',
+              0x6FFFFEFC: 'DT_AUDIT', 0x7FFFFFFD: 'DT_AUXILIARY', 0x7FFFFFFF: 'DT_FILTER',
+              0x6FFFFFFC: 'DT_VERDEF', 0x6FFFFFFD: 'DT_VERDEFNUM'}
+KNOWN_SEGMENTS = {0x0: 'PT_NULL', 0x5: 'PT_SHLIB', 0x6474E554: 'PT_GNU_SFRAME'}
+
+
+class Shape:
+    """The tracked list of what a file may hold (tools/linkpolicy.shape), strictly parsed."""
+
+    def __init__(self, text):
+        self.segments, self.tags, self.notes, self.properties = {}, {}, {}, {}
+        names = set()
+        for number, raw in enumerate(text.split('\n'), 1):
+            line = raw.strip()
+            if not line or line.startswith('#'):
+                continue
+            words = line.split()
+            where = f'shape list line {number}'
+            kind = words[0]
+            width = {'segment': 4, 'tag': 4, 'note': 5, 'property': 5}.get(kind)
+            if width is None or len(words) < width + 1:
+                raise PolicyError(f'{where}: not a segment, tag, note or property line')
+            seen = words[width:]
+            if not set(seen) <= SEEN or len(set(seen)) != len(seen):
+                raise PolicyError(f'{where}: "seen" is of {", ".join(sorted(SEEN))}, each once')
+            try:
+                if kind in ('segment', 'tag'):
+                    name, value, most = words[1], int(words[2], 16), int(words[3])
+                    key = value
+                    table = self.segments if kind == 'segment' else self.tags
+                elif kind == 'note':
+                    name = f'{words[2]} note {words[3]} in {words[1]}'
+                    segment = {'PT_NOTE': PT_NOTE, 'PT_GNU_PROPERTY': PT_GNU_PROPERTY}[words[1]]
+                    key = (segment, words[2].encode(), int(words[3], 16))
+                    most = int(words[4])
+                    table = self.notes
+                else:
+                    name, key, size, most = words[1], int(words[2], 16), int(words[3]), int(words[4])
+                    table = self.properties
+            except (ValueError, KeyError):
+                raise PolicyError(f'{where}: a value that is not a number or a segment') from None
+            if most < 1 or key in table or name in names:
+                raise PolicyError(f'{where}: a count below 1, or an entry given twice')
+            names.add(name)
+            table[key] = (name, most) if kind != 'property' else (name, size, most)
+
+    def segment_name(self, value):
+        return self.segments.get(value, (KNOWN_SEGMENTS.get(value, f'{value:#x}'),))[0]
+
+    def tag_name(self, value):
+        return self.tags.get(value, (KNOWN_TAGS.get(value, f'{value:#x}'),))[0]
+
+
+def load_shape(path):
+    with open(path, encoding='utf-8') as handle:
+        return Shape(handle.read(1 << 20))
+
+
 # ------------------------------------------------------------------------------ ELF reader
 
 def plain(raw, what):
@@ -254,8 +331,9 @@ class Elf:
     is refused: the reader never picks one where the loader might pick the other.
     """
 
-    def __init__(self, data):
+    def __init__(self, data, shape):
         self.data = data
+        self.shape = shape
         self.size = len(data)
         if self.size < 64:
             raise Refused('shorter than an ELF header')
@@ -296,11 +374,23 @@ class Elf:
             self.span(offset, filesz, 'a segment')
             if p_type == PT_LOAD and filesz > memsz:
                 raise Refused('a loaded segment is larger in the file than in memory')
-        for p_type, what in ((PT_INTERP, 'interpreter'), (PT_DYNAMIC, 'dynamic'),
-                             (PT_GNU_STACK, 'stack'), (PT_GNU_RELRO, 'RELRO'),
-                             (PT_GNU_PROPERTY, 'property')):
-            if len(self.of_type(p_type)) > 1:
-                raise Refused(f'more than one {what} segment')
+        # Default deny: every program-header kind on the shape list, no more often than it says.
+        counts = {}
+        for segment in self.segments:
+            counts[segment[0]] = counts.get(segment[0], 0) + 1
+        for p_type, count in counts.items():
+            if p_type not in shape.segments:
+                raise Refused(f'a program header of kind {shape.segment_name(p_type)} is not on '
+                              'the shape list')
+            if count > shape.segments[p_type][1]:
+                raise Refused(f'{shape.segment_name(p_type)} occurs {count} times; the shape '
+                              f'list allows {shape.segments[p_type][1]}')
+        # Loaded segments ascend in memory and share no page: one address, one mapping.
+        loads = [s for s in self.segments if s[0] == PT_LOAD]
+        for earlier, later in zip(loads, loads[1:]):
+            if later[3] & ~PAGE_MASK < -(-(earlier[3] + earlier[6]) // PAGE) * PAGE:
+                raise Refused('two loaded segments overlap in memory (or are not in ascending '
+                              'order)')
         self.sections = [struct.unpack_from('<IIQQQQIIQQ', data, shoff + 64 * i)
                          for i in range(shnum)]
         if shnum:
@@ -318,6 +408,7 @@ class Elf:
         self.shstrndx = shstrndx if shnum else None
         # Section index 0 names no table: the sections then have no names.
         self.names = [self.section_name(s[0]) if self.shstrndx else '' for s in self.sections]
+        self.counted_notes = []
         seen = set()
         for name in self.names:
             if name and name in seen:
@@ -401,9 +492,16 @@ class Elf:
             entries.append((tag, value))
         table = {}
         for tag, value in entries:
-            if tag in table and tag not in REPEATABLE_TAGS:
-                raise Refused('a dynamic tag the loader reads once is given twice')
             table.setdefault(tag, []).append(value)
+        # Default deny: every tag on the shape list, no more often than it says (a tag the
+        # loader reads once is listed once; one that loads an object, other than DT_NEEDED,
+        # is not listed at all).
+        for tag, values in table.items():
+            if tag not in self.shape.tags:
+                raise Refused(f'the dynamic tag {self.shape.tag_name(tag)} is not on the shape list')
+            if len(values) > self.shape.tags[tag][1]:
+                raise Refused(f'{self.shape.tag_name(tag)} occurs {len(values)} times; the shape '
+                              f'list allows {self.shape.tags[tag][1]}')
         return entries, table
 
     def interp(self):
@@ -419,7 +517,10 @@ class Elf:
         return plain(name, 'the interpreter name')
 
     def notes(self, p_type):
-        """(type, name, descriptor) of every note in the segments of one type."""
+        """(type, owner, descriptor) of every note in the segments of one type. A note counts
+        only as the format writes it: its exact name size, a name ending in its one NUL, zero
+        padding, and the notes filling their segment exactly. Every note's owner and type
+        must be on the shape list, no more often than it says."""
         found = []
         for segment in self.of_type(p_type):
             self.mapped(segment, 'note' if p_type == PT_NOTE else 'property')
@@ -427,7 +528,7 @@ class Elf:
             step = 8 if align == 8 else 4
             position, end = offset, offset + filesz
             while position < end:
-                if len(found) >= MAX_NOTES:
+                if len(self.counted_notes) >= MAX_NOTES:
                     raise Refused(f'more than {MAX_NOTES} notes')
                 namesz, descsz, n_type = self.u('<III', position, end)
                 # Offsets are aligned from the note's start (8 for property notes, 4 else).
@@ -437,42 +538,62 @@ class Elf:
                 desc_at = position + aligned(12 + namesz, step)
                 if desc_at > end or descsz > end - desc_at:
                     raise Refused('a note lies beyond its segment')
-                after = min(end, position + aligned(desc_at - position + descsz, step))
-                name = self.data[name_at:name_at + namesz].rstrip(b'\0')
-                found.append((n_type, name, self.data[desc_at:desc_at + descsz]))
+                after = position + aligned(desc_at - position + descsz, step)
+                if after > end:
+                    raise Refused('a note lies beyond its segment')
+                name = self.data[name_at:name_at + namesz]
+                if namesz == 0 or name[-1] != 0 or b'\0' in name[:-1]:
+                    raise Refused('a note whose name is not one NUL-terminated string of its '
+                                  'stated size')
+                if self.data[name_at + namesz:desc_at].strip(b'\0') or \
+                        self.data[desc_at + descsz:after].strip(b'\0'):
+                    raise Refused('a note with padding that is not zero')
+                owner = name[:-1]
+                key = (p_type, owner, n_type)
+                if key not in self.shape.notes:
+                    raise Refused(f'a note of type {n_type:#x} owned by {shown(owner, 16)!r} in '
+                                  f'{self.shape.segment_name(p_type)} is not on the shape list')
+                self.counted_notes.append(key)
+                if self.counted_notes.count(key) > self.shape.notes[key][1]:
+                    raise Refused(f'{self.shape.notes[key][0]} occurs more often than the shape '
+                                  'list allows')
+                found.append((n_type, owner, self.data[desc_at:desc_at + descsz]))
                 position = after
         return found
 
     def build_ids(self):
         """GNU build ids, from note segments only (where the build id is read from)."""
-        ids = [d for t, n, d in self.notes(PT_NOTE) if t == NT_GNU_BUILD_ID and n == b'GNU']
-        if len(ids) > 1:
-            raise Refused('more than one build id')
-        return ids
+        return [d for t, n, d in self.notes(PT_NOTE) if t == NT_GNU_BUILD_ID and n == b'GNU']
 
     def x86_features(self):
         """The x86 feature property, from the property segment alone (the one place the
-        kernel and the loader read it from); stated twice, the file is refused."""
+        kernel and the loader read it from). Every property must be on the shape list, of its
+        stated size, no more often than it says, with zero padding, filling its note."""
         notes = [d for t, n, d in self.notes(PT_GNU_PROPERTY)
                  if t == NT_GNU_PROPERTY_TYPE_0 and n == b'GNU']
-        if len(notes) > 1:
-            raise Refused('more than one property note')
         features = None
         for desc in notes:
-            position, types = 0, set()
-            while position + 8 <= len(desc):
+            position, types = 0, []
+            while position < len(desc):
+                if position + 8 > len(desc):
+                    raise Refused('a property lies beyond its note')
                 pr_type, size = struct.unpack_from('<II', desc, position)
                 data_at = position + 8
-                if size > len(desc) - data_at:
+                following = data_at + aligned(size, 8)
+                if size > len(desc) - data_at or following > len(desc):
                     raise Refused('a property lies beyond its note')
-                if pr_type in types:
-                    raise Refused('a property given twice')
-                types.add(pr_type)
+                if pr_type not in self.shape.properties:
+                    raise Refused(f'a property of type {pr_type:#x} is not on the shape list')
+                name, listed_size, most = self.shape.properties[pr_type]
+                types.append(pr_type)
+                if size != listed_size or types.count(pr_type) > most:
+                    raise Refused(f'{name} of another size, or more often than the shape list '
+                                  'allows')
+                if desc[data_at + size:following].strip(b'\0'):
+                    raise Refused('a property with padding that is not zero')
                 if pr_type == GNU_PROPERTY_X86_FEATURE_1_AND:
-                    if size != 4:
-                        raise Refused('a feature property of the wrong size')
                     features = struct.unpack_from('<I', desc, data_at)[0]
-                position = data_at + aligned(size, 8)
+                position = following
         return features or 0
 
     def verneed(self, table, strtab, strsz):
@@ -920,8 +1041,9 @@ class Judge:
         if private:
             self.rule('glibc', False, 'needs ' + ' '.join(private[:16]))
         elif ceiling is None:
-            self.rule('glibc', not released, f'needs GLIBC_{highest} where the row needs no C '
-                      'library version' if released else 'no C library version needed')
+            self.rule('glibc', not names, f'needs {len(names)} version(s), among them '
+                      f'{names[0]}, where the row needs no library version'
+                      if names else 'no library version needed')
         elif not released:
             self.rule('glibc', 'libc.so.6' not in needed, 'libc.so.6 needed without version needs'
                       if 'libc.so.6' in needed else 'no C library version needed')
@@ -1069,14 +1191,14 @@ def read_file(path):
         os.close(fd)
 
 
-def describe(path):
+def describe(path, shape):
     if not core_limit():
         print('linkpolicy: the core limit of 1 byte could not be set: nothing is read',
               file=sys.stderr)
         return 3
     want = {'kind': None, 'loader': None, 'needed': None, 'glibc': None, 'require': ''}
     try:
-        judge = Judge(Elf(read_file(path)), want, [], describe=True)
+        judge = Judge(Elf(read_file(path), shape), want, [], describe=True)
         judge.run()
     except Refused as error:
         print(f'linkpolicy: REFUSED: {error}')
@@ -1097,9 +1219,18 @@ def main(argv):
     parser.add_argument('--describe', metavar='FILE')
     parser.add_argument('program', nargs='?')
     parser.add_argument('file', nargs='?')
+    parser.add_argument('--shape', default=SHAPE)
     args = parser.parse_args(argv)
+    try:
+        shape = load_shape(args.shape)
+    except (OSError, UnicodeDecodeError) as error:
+        print(f'linkpolicy: the shape list cannot be read: {error}', file=sys.stderr)
+        return 2
+    except PolicyError as error:
+        print(f'linkpolicy: shape list {args.shape}: {error}', file=sys.stderr)
+        return 2
     if args.describe:
-        return describe(args.describe)
+        return describe(args.describe, shape)
     try:
         with open(args.policy, encoding='utf-8') as handle:
             rows = parse_policy(handle.read(1 << 20))
@@ -1135,7 +1266,7 @@ def main(argv):
               file=sys.stderr)
         return 3
     try:
-        elf = Elf(read_file(args.file))
+        elf = Elf(read_file(args.file), shape)
         judge = Judge(elf, expectation(row, 'host.' if host else ''), forbid)
         judge.run()
     except Refused as error:

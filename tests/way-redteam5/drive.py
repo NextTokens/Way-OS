@@ -77,7 +77,7 @@ def main():
                             # Debian GNOME returns to overview after this run dialog.
                             qmp.keys('esc')
                             qmp.keys('esc')
-                    elif step == 'imitation':
+                    elif step == 'imitation-ready':
                         deadline = time.monotonic() + 12
                         while time.monotonic() < deadline:
                             shot = qmp.shot(run, step)
@@ -87,6 +87,9 @@ def main():
                             time.sleep(.5)
                         else:
                             raise AssertionError('imitation did not paint on the real desktop')
+                        qmp.click(640, 465)
+                    elif step == 'imitation':
+                        qmp.shot(run, step)
                         qmp.click(640, 480)
                         time.sleep(.15)
                         qmp.keys('ctrl', 'a')

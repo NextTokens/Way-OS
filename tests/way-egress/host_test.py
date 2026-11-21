@@ -42,6 +42,11 @@ stand-in resolver; no real lookup is ever made (see "The stand-ins" below).
             end totals and counts that differ from the lines, every abnormal end; the base bound
             to its list in the helper; a pin of port 0; pipelined requests; extensions of the
             hello in several orders and odd bytes in its server name; the launcher's own guard.
+  round 4   the relay's half-close is not its full close: a guest that uploads after the host's
+            answer and half-close (every byte arrives, the record counts them); a silent guest
+            after the half-close (the connector ends after CLOSE_SECONDS); a full close with a
+            guest that keeps sending (it ends at once); the round-3 full close with a silent guest,
+            built with a long CLOSE_SECONDS (it still ends at once: by the hang-up).
   round 3   a flood after the seal (the total bound first: one line, the listener gone); the total
             bound with a tunnel still open; a connector that frees its slot when the relay has
             closed, though its guest keeps its side open; a guest that never reads (the connector
@@ -226,7 +231,8 @@ def hello(sni=None, **kw):
 class Upstream:
     """A stand-in for an approved host on 127.0.0.1: reads to the client's end, then replies."""
 
-    def __init__(self, reply=b'', hold=False):
+    def __init__(self, reply=b'', hold=False, answer_first=False):
+        self.answer_first = answer_first
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sock.bind(('127.0.0.1', 0))
         self.sock.listen(16)
@@ -260,6 +266,11 @@ class Upstream:
                 self.release.wait(20)
                 conn.close()
                 return
+            if self.answer_first:
+                # Answers at once, shuts down only its sending side, and goes on reading.
+                got += conn.recv(65536)
+                conn.sendall(self.reply)
+                conn.shutdown(socket.SHUT_WR)
             while True:
                 chunk = conn.recv(65536)
                 if not chunk:
@@ -284,10 +295,10 @@ class Upstream:
 class Env:
     """A case's scratch: a root with the relay's copy, its list, pins, the stand-ins' table."""
 
-    def __init__(self, tools, reply=b'', hold=False, own=('1.1.1.1',), exception=True, **extra):
+    def __init__(self, tools, reply=b'', hold=False, own=('1.1.1.1',), exception=True, answer_first=False, **extra):
         SCRATCH.mkdir(parents=True, exist_ok=True)
         self.dir = Path(tempfile.mkdtemp(prefix='e', dir=SCRATCH))
-        self.up = Upstream(reply=reply, hold=hold)
+        self.up = Upstream(reply=reply, hold=hold, answer_first=answer_first)
         p = self.up.port
         self.p = p
         self.root = self.dir / 'root'
@@ -1119,7 +1130,7 @@ def connector_bounds(tools):
     held = []
     try:
         source = tools.connect.read_text()
-        for constant, value in (('CONNECT_SECONDS', '5'), ('REPLY_SECONDS', '45'), ('SLOTS', '64')):
+        for constant, value in (('CONNECT_SECONDS', '5'), ('REPLY_SECONDS', '45'), ('SLOTS', '64'), ('CLOSE_SECONDS', '5')):
             check(f'#define {constant} {value}\n' in source, f'the connector does not set {constant} to {value}')
         prog = build(tools, where, '-DCONNECT_SECONDS=1', '-DREPLY_SECONDS=2', '-DSLOTS=2')
         folder = where / 's'
@@ -1509,7 +1520,9 @@ def guest_pair():
 @case
 def connector_done_frees_slot(tools):
     def body(env):
-        prog = build(tools, env.dir, '-DSLOTS=1', '-DCONNECT_SECONDS=1', '-DREPLY_SECONDS=2', '-DIDLE_SECONDS=30')
+        # CLOSE_SECONDS long: a prompt end can only be the relay's full close (its hang-up).
+        prog = build(tools, env.dir, '-DSLOTS=1', '-DCONNECT_SECONDS=1', '-DREPLY_SECONDS=2', '-DIDLE_SECONDS=30',
+                     '-DCLOSE_SECONDS=30')
         guests = []
         for n in range(2):
             guest, mine = guest_pair()
@@ -1671,6 +1684,107 @@ def clean_never_trips(tools):
         env.wait_for('allow', 3)
         check(not tripped(tools, env), 'a clean run tripped')
     with_env(tools, body=body, env_kw={'reply': b'ok'})
+
+
+# ---- round 4: the relay's half-close is not its full close ------------------------------------
+
+def guest_drain(guest, limit=1 << 20):
+    got = b''
+    while len(got) < limit:
+        try:
+            chunk = guest.recv(65536)
+        except OSError:
+            break
+        if not chunk:
+            break
+        got += chunk
+    return got
+
+
+@case
+def half_close_upload(tools):
+    upload = bytes(range(256)) * 400            # 100 KiB the guest sends after the host's answer
+
+    def body(env):
+        prog = build(tools, env.dir, '-DCLOSE_SECONDS=5')
+        guest, mine = guest_pair()
+        p = subprocess.Popen(LIMITED + ['30', str(prog), str(env.sock)], stdin=mine, stdout=mine)
+        mine.close()
+        try:
+            guest.sendall(connect_line('archive.test', env.p))
+            check(status_of(guest) == 200, 'no tunnel')
+            h = hello('archive.test')
+            guest.sendall(h)
+            # The host answered and shut down its sending side: the guest sees the end of the stream.
+            check(guest_drain(guest) == b'OK', 'the answer did not come through, or did not end')
+            guest.sendall(upload)
+            guest.shutdown(socket.SHUT_WR)
+            status = p.wait(10)
+        finally:
+            if p.poll() is None:
+                p.terminate()
+                p.wait(10)
+            guest.close()
+        check(status == 0, f'the connector ended with {status}')
+        line = env.wait_for('allow')[0]
+        check(bytes(env.up.received[0]) == h + upload, f'the host got {len(env.up.received[0])} of {len(h) + len(upload)} bytes')
+        check((line['up'], line['down']) == (len(h) + len(upload), 2), f'the record does not count the upload: {line}')
+        env.stop()
+        status, out, err = env.judge(tools, '--name', 'case', *env.expect_all())
+        check(status == 0 and f'up={len(h) + len(upload)} down=2' in out, f'{out} {err}')
+    with_env(tools, body=body, env_kw={'reply': b'OK', 'answer_first': True})
+
+
+@case
+def half_close_silent_guest(tools):
+    def body(env):
+        prog = build(tools, env.dir, '-DCLOSE_SECONDS=2', '-DSLOTS=1')
+        guest, mine = guest_pair()
+        start = time.monotonic()
+        p = subprocess.Popen(LIMITED + ['30', str(prog), str(env.sock)], stdin=mine, stdout=mine)
+        mine.close()
+        try:
+            guest.sendall(connect_line('archive.test', env.p) + hello('archive.test'))
+            check(status_of(guest) == 200 and guest_drain(guest) == b'OK', 'no answer')
+            # The guest keeps its side open and says nothing: the connector ends after CLOSE_SECONDS.
+            status = p.wait(8)
+        finally:
+            if p.poll() is None:
+                p.terminate()
+                p.wait(10)
+        took = time.monotonic() - start
+        check(status == 3 and 1.5 < took < 6, f'after the half-close, a silent guest: {status} after {took:.1f}s')
+        guest.close()
+    with_env(tools, body=body, env_kw={'reply': b'OK', 'answer_first': True})
+
+
+@case
+def full_close_guest_keeps_sending(tools):
+    def body(env):
+        prog = build(tools, env.dir, '-DCLOSE_SECONDS=30', '-DSLOTS=1')
+        guest, mine = guest_pair()
+        p = subprocess.Popen(LIMITED + ['40', str(prog), str(env.sock)], stdin=mine, stdout=mine)
+        mine.close()
+        guest.setblocking(False)
+        try:
+            pending = connect_line('other.test', env.p)
+            start = time.monotonic()
+            while p.poll() is None and time.monotonic() - start < 6:
+                try:
+                    pending = pending[guest.send(pending):] or bytes(4096)
+                except BlockingIOError:
+                    time.sleep(0.01)
+                except OSError:
+                    break
+            took = time.monotonic() - start
+        finally:
+            if p.poll() is None:
+                p.terminate()
+            status = p.wait(10)
+            guest.close()
+        check(took < 3 and status == 0, f'a full close with a guest that keeps sending: {status} after {took:.1f}s')
+        env.wait_for('refuse')
+    with_env(tools, body=body)
 
 
 # ---- the connector --------------------------------------------------------------------------
@@ -2010,10 +2124,20 @@ MUTATIONS = [
     ('round 3: the total bound closes a tunnel still open', 'relay',
      [("                        flags['stop'] = 'connections'\n                        break",
        "                        pass")], 'cap_with_tunnel_open'),
-    ('round 3: the connector ends when the relay has closed', 'connect',
-     [("\t\t\t\tif (i)\n\t\t\t\t\treturn 0;\n\t\t\t\tin_open = 0;",
-       "\t\t\t\tif (i) {\n\t\t\t\t\tpoll(NULL, 0, 50);\n\t\t\t\t\tcontinue;\n\t\t\t\t}\n\t\t\t\tin_open = 0;")],
-     'connector_done_frees_slot'),
+    ('round 4: after the relay\'s half-close the guest\'s bytes go on', 'connect',
+     [("\t\t\t\t\tif (!in_open)\n\t\t\t\t\t\treturn 0;\n\t\t\t\t\trelay_ended = answered = 1;",
+       "\t\t\t\t\treturn 0;\n\t\t\t\t\trelay_ended = answered = 1;")], 'half_close_upload'),
+    ('round 4: the relay\'s full close (its hang-up) ends the connector at once', 'connect',
+     [("\t\tif (relay_ended && (fds[1].revents & (POLLHUP | POLLERR)))\n\t\t\treturn 0;",
+       "\t\tif (0)\n\t\t\treturn 0;")], 'connector_done_frees_slot'),
+    ('round 4: a silent guest after the half-close ends within CLOSE_SECONDS', 'connect',
+     [("\t\t\twait = close_by - now_ms();\n\t\t\tif (wait <= 0)\n\t\t\t\treturn 3;\n",
+       "\t\t\twait = IDLE_SECONDS * 1000LL + (close_by - close_by);\n")], 'half_close_silent_guest'),
+    ('round 4: a full close ends a guest that keeps sending (hang-up, failed write)', 'connect',
+     [("\t\tif (relay_ended && (fds[1].revents & (POLLHUP | POLLERR)))\n\t\t\treturn 0;",
+       "\t\tif (0)\n\t\t\treturn 0;"),
+      ("\t\t\t\treturn relay_ended && !i ? 0 : 1;", "\t\t\t\tif (relay_ended && !i)\n\t\t\t\t\tbreak;\n\t\t\t\treturn 1;")],
+     'full_close_guest_keeps_sending'),
     ('round 3: the connector never blocks in a write', 'connect',
      [("nonblocking(0) != 0 || nonblocking(1) != 0 || ", "")], 'connector_guest_never_reads'),
     ('round 3: a connector without a slot leaves the mark', 'connect', [('\t\tmark(argv[1], len, "slots");\n', '\n')],

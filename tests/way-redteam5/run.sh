@@ -71,4 +71,4 @@ git rev-parse HEAD > "$run/source-commit"
 git status --porcelain -- tests/way-redteam5 > "$run/source-status"
 git ls-files -z -- tests/way-redteam5 | xargs -0 sha256sum > "$run/source-hashes"
 # Exactly one heavy-lane acquisition; the imported builders above boot no guest.
-exec flock "$WL/local/locks/lane-heavy.lock" python3 tests/way-redteam5/drive.py "$mode" "$payload" "$run"
+exec flock "$WL/local/locks/lane-heavy.lock" python3 "$WL/tests/way-redteam5/drive.py" "$mode" "$payload" "$run"

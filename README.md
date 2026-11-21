@@ -49,7 +49,9 @@ The installable-system side has barely started: the product kernel is configured
 no update mechanism, and the images are signed with test keys. The `ai` command answers only
 once the owner has configured a provider (until then the system says AI is not configured), and
 no real provider is contacted in the tests. Do not install it on a machine you rely on. `docs/ROADMAP.md` lists what
-stands between today and a first release. What the system does not protect is stated plainly
+stands between today and a first release. The security model (who acts, which boundaries the
+kernel and the services enforce, what each one does not promise, and what the preview must not
+be relied on for) is `docs/SECURITY-MODEL.md`. What the system does not protect is stated plainly
 in `docs/LIMITATIONS.md`; the security review records are indexed in `docs/review/README.md`;
 and security reports go through the private channel in `SECURITY.md`.
 
@@ -145,6 +147,7 @@ Each guest boot is judged by `tools/judge-boot.sh` with the lists in `tools/judg
 | `docs/STATUS.md` | Where the work stands |
 | `docs/DECISIONS.md` | Decisions the owner has taken about publication and the first release |
 | `SECURITY.md` | How to report a security problem, what is supported, what to expect |
+| `docs/SECURITY-MODEL.md` | The security model: actors, boundaries, what each promises and does not |
 | `docs/LIMITATIONS.md` | What the system does not protect and does not yet claim |
 | `docs/review/` | The security review records and their index |
 | `kernel/` | Base release, configuration fragments, exported patch series |

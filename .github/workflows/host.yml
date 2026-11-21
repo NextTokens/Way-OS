@@ -25,6 +25,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+          fetch-depth: 0  # the freeze judges every commit after the one tools/publish-freeze.txt records
       - name: no machine, personal or secret data in the tree
         run: sh tools/publish-check.sh
       - name: the publish check's host cases

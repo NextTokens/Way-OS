@@ -12,6 +12,9 @@ Usage:
                       5000 in all); reaching either is itself a failing finding
   --digests           also print the sha256 of each finding's full text, to write an allow
                       entry (never in a public log)
+  --mailbox-domain D  judge addresses at domain D as mailboxes although D is reserved (for host
+                      cases, which then show the address rules with a made-up address at a
+                      reserved test domain); it only adds findings
 
 No network; reads the repository through git only, one object at a time and framed by the
 size git states for it: blobs; in --history the raw commit objects with their identities and
@@ -46,6 +49,7 @@ Classes:
                 hex run longer than the hex decode limit (bounds on work); never allowed
   finding-cap   an object had more findings that no entry allows than the cap keeps, or the
                 whole run had more than the total cap; never allowed
+  freeze        what the publication freeze refuses (FREEZE below); never allowed
 
 What it does NOT cover: run identifiers (dates, times, process numbers and random suffixes in
 paths); host names, user names and paths of machines other than the one it runs on; the time
@@ -70,6 +74,33 @@ another trailer, on a sign-off line outside that block, in the name part of the 
 author or committer line, in a file, a tag or a note is found as before; and every other class
 applies to the sign-off line as to any text (a path, a host name or a secret in it is found).
 The run's last line counts the sign-off addresses admitted.
+
+SIGN-OFF in the kernel patch series. The published patches under kernel/series/ are files, and
+each mail of such a file (`git format-patch` output: a `From <40-digit id> ` line, its headers up
+to the first empty line, the message up to the line `---`) carries its commit's message. The
+address of a `Signed-off-by:` line standing in that message's closing trailer block is admitted
+on the same terms as in a commit record: the same spelling, one address, the last paragraph of
+the message, every line of it a trailer (the subject is in a header, so the message's paragraphs
+all come after its first). Nowhere else in a file: the same line in the message body, in the
+diff, in a file of kernel/series/ that is no mail, or in a patch at any other path is found.
+
+FREEZE. The file tools/publish-freeze.txt, read from the tree of the revision checked (by the
+tree check and by --history alike), records one commit (`since <id>`) and the pictures under
+tests/*/evidence/ that may stay (`picture <path> sha256:<digest of its content>`). The check
+then refuses, as a freeze finding that no entry allows:
+  - in the commit record of every commit after the recorded one (since..REV): a run-name shape
+    (the shapes of tools/sanitize-export.py, less what the run-name-ok and run-shape-ok rules of
+    scope all or messages in the tree's tools/sanitize-rules.txt explain), and any finding of
+    the classes above (the sign-off address of the closing trailer block admitted as before);
+  - a picture under tests/*/evidence/ (a name ending in a picture extension, or PNG, JPEG, GIF,
+    WebP or TIFF bytes) that is not listed with its path and digest: in the tree of REV, and
+    one that any commit after the recorded one wrote there;
+  - a list entry that names no such picture of the recorded commit's tree, and a version of the
+    list, in a commit after the recorded one, that holds an entry its first parent's version
+    does not: the list may only shrink;
+  - a recorded commit that is not an ancestor of REV (a shallow clone does not hold it), a line
+    of the file it cannot read, and a tree that holds tools/publish-check.py but not the file.
+A repository whose tree holds neither (a test's own) has no freeze.
 
 The allow-list (default tools/publish-allow.txt) has one entry per line:
   <class> | <path> | <exact finding> | <reason>
@@ -117,8 +148,8 @@ OVERLAP = -(-LARGEST_KEY // 3) * 4 + 8  # carried into the next window: a whole 
 CANDIDATES = 4096      # keys decoded in full per window, at most (a bound on work)
 HEX_DECODE = 1 << 20   # hex characters of one run decoded
 CLASSES = ("machine-path", "home-path", "host-name", "session", "email",
-           "private-key", "credential", "large-file", "unscanned", "finding-cap")
-NEVER_ALLOWED = ("unscanned", "finding-cap")
+           "private-key", "credential", "large-file", "unscanned", "finding-cap", "freeze")
+NEVER_ALLOWED = ("unscanned", "finding-cap", "freeze")
 
 # Paths that exist on one machine only. A path inside a guest or a build (the neutral home
 # of reproducible builds, a guest's own mounts) is allowed by an entry with its reason.
@@ -383,8 +414,9 @@ def strings(data, least=6):
 class Machine:
     """What names the machine the check runs on: its user, home, host and this checkout."""
 
-    def __init__(self, repo):
+    def __init__(self, repo, mailbox=()):
         self.patterns = []
+        self.mailbox = {d.lower() for d in mailbox}  # --mailbox-domain
         home = os.path.expanduser("~")
         if len(home) > 5:
             self.patterns.append(("home-path", re.compile(re.escape(home) + r"(?![\w.-])")))
@@ -410,7 +442,7 @@ def text_findings(text, machine):
             yield cls, m.start(), m.group()
     for m in EMAIL.finditer(text):
         local, domain, tld = m.group(1), m.group(2), m.group(3)
-        if tld.lower() in EMAIL_NOT_TLD or EMAIL_RESERVED.search(domain):
+        if domain.lower() not in machine.mailbox and (tld.lower() in EMAIL_NOT_TLD or EMAIL_RESERVED.search(domain)):
             continue
         if local.lower() in ("noreply", "no-reply") or domain.lower() == "users.noreply.github.com":
             continue
@@ -451,6 +483,200 @@ def signoff_addresses(record):
                 spans.add((offset + m.start(1), offset + m.end(1)))
         offset += len(line) + 1
     return spans
+
+
+SERIES = "kernel/series/"
+MAIL_START = re.compile(rb"From [0-9a-f]{40} ")
+
+
+def series_signoff_addresses(data):
+    """{(start, end)} of the address on each sign-off line of the closing trailer block of each
+    mail of a format-patch file (SIGN-OFF in the kernel patch series), as offsets into it."""
+    spans = set()
+    lines = data.split(b"\n")
+    offsets, at = [], 0
+    for line in lines:
+        offsets.append(at)
+        at += len(line) + 1
+    i = 0
+    while i < len(lines):
+        if not MAIL_START.match(lines[i]):
+            i += 1
+            continue
+        j = i + 1
+        while j < len(lines) and lines[j] not in (b"", b"\r"):
+            j += 1  # the mail's headers
+        k = j + 1
+        while k < len(lines) and lines[k] != b"---" and not MAIL_START.match(lines[k]):
+            k += 1  # the message
+        if k >= len(lines) or lines[k] != b"---":
+            i = k
+            continue  # no message separator: no patch mail, no admitted line
+        message = lines[j + 1:k]
+        while message and message[-1] == b"":
+            message.pop()
+        cut = max((n for n, line in enumerate(message) if line == b""), default=-1)
+        block = message[cut + 1:]
+        if block and all(TRAILER.fullmatch(line) for line in block):
+            for n, line in enumerate(block):
+                m = SIGNOFF.fullmatch(line)
+                if m and EMAIL.fullmatch(m.group(1).decode("latin-1")):
+                    start = offsets[j + 1 + cut + 1 + n]
+                    spans.add((start + m.start(1), start + m.end(1)))
+        i = k
+    return spans
+
+
+FREEZE_FILE = "tools/publish-freeze.txt"
+PICTURE_NAME = re.compile(r"\.(?:png|jpe?g|gif|webp|bmp|tiff?|ico|svg|avif|heic)$", re.I)
+PICTURE_MAGIC = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a", b"II*\0", b"MM\0*")
+
+
+def evidence_path(path):
+    parts = path.split("/")
+    return len(parts) >= 4 and parts[0] == "tests" and parts[2] == "evidence"
+
+
+def picture(path, data):
+    return bool(PICTURE_NAME.search(path)) or data.startswith(PICTURE_MAGIC) \
+        or (data[:4] == b"RIFF" and data[8:12] == b"WEBP")
+
+
+def shown_at(repo, rev, path):
+    """The bytes of path in the tree of rev, or None when it is not there."""
+    run = subprocess.run(["git", "-C", repo, "cat-file", "blob", f"{rev}:{path}"], capture_output=True)
+    return run.stdout if run.returncode == 0 else None
+
+
+def freeze_list(text):
+    """(since, {path: digest}, errors) of the text of a freeze file."""
+    since, pictures, errors = None, {}, []
+    for number, line in enumerate(text.decode("utf-8", "replace").splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        fields = line.split()
+        if len(fields) == 2 and fields[0] == "since" and re.fullmatch(r"[0-9a-f]{40}", fields[1]) and not since:
+            since = fields[1]
+        elif len(fields) == 3 and fields[0] == "picture" and evidence_path(fields[1]) \
+                and re.fullmatch(r"sha256:[0-9a-f]{64}", fields[2]) and fields[1] not in pictures:
+            pictures[fields[1]] = fields[2]
+        else:
+            errors.append(f"line {number} is not `since <40-digit id>` (once) or `picture <path under "
+                          "tests/*/evidence/> sha256:<digest>` (once per path)")
+    if not since and not errors:
+        errors.append("no `since <40-digit id>` line")
+    return since, pictures, errors
+
+
+def run_ok_rules(repo, rev):
+    """The run-name-ok and run-shape-ok rules of scope all or messages of the tree's
+    tools/sanitize-rules.txt, as tools/sanitize-export.py reads them (an empty list without it)."""
+    text = shown_at(repo, rev, "tools/sanitize-rules.txt")
+    rules = []
+    for number, line in enumerate((text or b"").decode("utf-8", "replace").splitlines(), 1):
+        fields = [field.strip() for field in line.split(" | ")]
+        if line.lstrip().startswith("#") or len(fields) != 5 or fields[0] not in ("run-name-ok", "run-shape-ok") \
+                or fields[1] not in ("all", "messages"):
+            continue
+        rules.append(SX.Rule(fields[0], fields[1], fields[2], fields[3], fields[4], f"sanitize-rules.txt:{number}"))
+    return rules
+
+
+def load_sanitize_export():
+    import importlib.util
+    path = Path(__file__).resolve().parent / "sanitize-export.py"
+    if not path.exists():
+        return None
+    spec = importlib.util.spec_from_file_location("sanitize_export", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+SX = None
+
+
+def freeze_findings(repo, rev, machine, limit, signed):
+    """(where, line, text) of what the publication freeze refuses (FREEZE in the module text)."""
+    global SX
+    text = shown_at(repo, rev, FREEZE_FILE)
+    if text is None:
+        if shown_at(repo, rev, "tools/publish-check.py") is not None:
+            yield FREEZE_FILE, 0, "the tree holds tools/publish-check.py but not this file: the freeze is missing"
+        return
+    since, listed, errors = freeze_list(text)
+    for error in errors:
+        yield FREEZE_FILE, 0, error
+    if not since:
+        return
+    tip = git(repo, "rev-parse", rev + "^{commit}").decode().strip()
+    known = subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", since, tip], capture_output=True)
+    if known.returncode:
+        yield FREEZE_FILE, 0, (f"the recorded commit {since[:12]} is not an ancestor of {rev} here (a shallow "
+                               "clone does not hold it): nothing after it can be judged")
+        return
+    SX = SX or load_sanitize_export()
+    if SX is None:
+        yield FREEZE_FILE, 0, "tools/sanitize-export.py is not beside the check: run names cannot be judged"
+        return
+    ok = run_ok_rules(repo, rev)
+    # Commit records after the recorded commit.
+    after = git(repo, "rev-list", f"{since}..{tip}").decode().split()
+    for oid, kind, size, data in objects(repo, after, limit):
+        where = f"commit:{oid[:12]}"
+        if data is None:
+            yield where, 0, "a commit record the check could not read whole"
+            continue
+        head = data.find(b"\n\n")
+        for shape, line, word in SX.run_names(data[head + 2:] if head >= 0 else b"", ok, None):
+            yield where, line + (data.count(b"\n", 0, head) + 1 if head >= 0 else 0), f"a {shape} run name: {word}"
+        for cls, line, found in blob_findings(data, machine, signoff_addresses(data), signed):
+            yield where, line, f"{cls}: {found}"
+    # Pictures under tests/*/evidence/.
+    base = {path: oid for path, oid, _ in pairs_of_tree(repo, since) if evidence_path(path)}
+    base_data = dict(zip(base, (d for _, _, _, d in objects(repo, list(base.values()), limit))))
+    for path, digest in sorted(listed.items()):
+        data = base_data.get(path)
+        if data is None or not picture(path, data) or sha(data.decode("latin-1")) != digest:
+            yield FREEZE_FILE, 0, f"the entry for {path} names no picture of the recorded commit {since[:12]}"
+    seen = set()
+    tree = [(path, oid) for path, oid, _ in pairs_of_tree(repo, tip) if evidence_path(path)]
+    raw = git(repo, "log", "--raw", "--no-renames", "--no-abbrev", "-m", "--format=commit %H", "-z",
+              f"{since}..{tip}", "--", "tests").split(b"\0")
+    written, commit = [], None
+    i = 0
+    while i < len(raw):
+        field = raw[i].lstrip(b"\n")
+        if field.startswith(b"commit "):
+            line, _, field = field.partition(b"\n")
+            commit = line.split()[1].decode()
+            field = field.lstrip(b"\n")
+        if field.startswith(b":") and i + 1 < len(raw):
+            parts = field.split()
+            path = raw[i + 1].decode("utf-8", "replace")
+            i += 1
+            if evidence_path(path) and parts[3].strip(b"0"):
+                written.append((path, parts[3].decode(), commit))
+        i += 1
+    for path, oid, commit in [(p, o, None) for p, o in tree] + written:
+        if (path, oid) in seen:
+            continue
+        seen.add((path, oid))
+        data = next(d for _, _, _, d in objects(repo, [oid], limit))
+        if data is None or not picture(path, data):
+            continue
+        if listed.get(path) != sha(data.decode("latin-1")):
+            yield (path if commit is None else f"{commit[:12]}:{path}"), 0, \
+                f"a picture under tests/*/evidence/ that {FREEZE_FILE} does not list with this content"
+    # The list may only shrink.
+    for commit in git(repo, "rev-list", f"{since}..{tip}", "--", FREEZE_FILE).decode().split():
+        mine = shown_at(repo, commit, FREEZE_FILE)
+        parent = shown_at(repo, commit + "^", FREEZE_FILE)
+        if mine is None or parent is None:
+            continue
+        grown = sorted(set(freeze_list(mine)[1].items()) - set(freeze_list(parent)[1].items()))
+        if grown:
+            yield f"commit:{commit[:12]}", 0, f"the freeze list grew by {len(grown)} entries ({grown[0][0]} first)"
 
 
 def mask_emails(text):
@@ -778,6 +1004,7 @@ def main(argv=None):
     parser.add_argument("--object-findings", type=int, default=OBJECT_FINDINGS)
     parser.add_argument("--total-findings", type=int, default=TOTAL_FINDINGS)
     parser.add_argument("--digests", action="store_true")
+    parser.add_argument("--mailbox-domain", action="append", default=[])
     which = parser.add_mutually_exclusive_group()
     which.add_argument("--rev", default="HEAD")
     which.add_argument("--history", metavar="REV")
@@ -801,7 +1028,7 @@ def main(argv=None):
     except subprocess.CalledProcessError:
         print(f"publish-check: no commit {rev} in {repo}", file=sys.stderr)
         return 2
-    machine = Machine(repo)
+    machine = Machine(repo, args.mailbox_domain)
     report = Report(allow, past, args.total_findings, args.digests)
     # The history allow-list is for the past: never for a blob in the tree of rev (a file put
     # back byte for byte to an allowed old version) nor for the message of rev itself.
@@ -812,6 +1039,7 @@ def main(argv=None):
         places.setdefault(oid, []).append((path, f"{commit[:12]}:{path}" if commit else path,
                                            None if (path, oid) in present else oid))
     skipped = 0
+    signed = [0]
     for oid, kind, size, data in objects(repo, list(places), args.scan_limit):
         if kind is None:
             found = [("unscanned", 0, f"object {oid} missing from the repository: not scanned")]
@@ -819,7 +1047,15 @@ def main(argv=None):
             skipped += 1
             found = [("large-file", 0, f"{size} bytes, not scanned: above the scan limit of {args.scan_limit} bytes")]
         else:
-            found = blob_findings(data, machine)
+            # SIGN-OFF in the kernel patch series: at a path under kernel/series/ only.
+            series = [place for place in places[oid] if place[0].startswith(SERIES)]
+            if series:
+                judge(report, blob_findings(data, machine, series_signoff_addresses(data), signed), series,
+                      args.object_findings)
+            rest = [place for place in places[oid] if not place[0].startswith(SERIES)]
+            if rest:
+                judge(report, blob_findings(data, machine), rest, args.object_findings)
+            continue
         judge(report, found, places[oid], args.object_findings)
     pairs = sum(len(v) for v in places.values())
     blobs = len(places)
@@ -834,7 +1070,6 @@ def main(argv=None):
     for label, oid in records:
         labels.setdefault(oid, []).append(label)
     commits = len(ids) if args.history else 0
-    signed = [0]
     for oid, kind, size, data in objects(repo, list(labels), args.scan_limit):
         if kind is None:
             found = [("unscanned", 0, f"object {oid} missing from the repository: not scanned")]
@@ -848,6 +1083,10 @@ def main(argv=None):
         judge(report, found, [(label.split(":", 1)[0], label,
                                oid if label.startswith("commit:") and oid != tip else None)
                               for label in where], args.object_findings)
+    frozen = 0
+    for where, line, text in freeze_findings(repo, rev, machine, args.scan_limit, [0]):
+        frozen += 1
+        report.add("freeze", where.split(":", 1)[0], where, line, text)
     stale = [e for e in allow.entries if not e["used"]]
     for finding in sorted(report.kept):
         print(finding)
@@ -866,6 +1105,7 @@ def main(argv=None):
     what = (f"history of {rev}: {pairs} path and blob pairs, {blobs} blobs, {commits} commits"
             if args.history else f"tree of {rev}: {pairs} files")
     what += f", {len(extra)} tag and note records, {signed[0]} sign-off addresses admitted"
+    what += f", {frozen} freeze findings"
     if skipped:
         what += f"; {skipped} blobs above the scan limit not scanned"
     stale_failing = 0 if args.history else len(stale)

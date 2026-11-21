@@ -35,6 +35,19 @@ in a file, in an annotated tag, in a git note and in a notes ref's commit is fou
 found; a tree check reads no message and passes a signed tip. The signer is an invented name;
 its address is the suite's invented address, because a reserved-domain address is never a
 finding and could not show the rule (one case shows that too).
+SIGN-OFF in the kernel patch series: the address of a sign-off line in the closing trailer block
+of a mail in a file under kernel/series/ is admitted (in a tree check and under --history, in
+each mail of a file), and found in the mail's body, after a line that is no trailer, on another
+trailer, in a mail without its `---` line, in a file there that is no mail, at another path and
+beside a home path. These cases use a made-up address at a reserved test domain, which
+--mailbox-domain makes a mailbox; without it the same address is no finding (shown too).
+FREEZE: with tools/publish-freeze.txt in the tree, a commit after the recorded one whose message
+holds a run-name shape, a home path or a machine path is refused (one before it is not), and no
+allow entry of either list allows that; a run-shape-ok rule of the tree's sanitize rules
+explains its form; a picture under tests/*/evidence/ that is new, changed, recognised by its
+bytes alone, or written and removed again after the recorded commit is refused; so are an entry
+for a picture the recorded commit does not have (in the list's first version too), a list that grows back, a recorded commit that
+is no ancestor, an unreadable line, and a missing file in a tree that holds the check.
 
 Every planted string is put together at run time, so this file itself holds none of them.
 No network. Scratch: $WL_TOOLS_TEST_SCRATCH/publish (default local/tmp/way-tools-test).
@@ -437,6 +450,221 @@ def signoff_cases():
            status == 1 and "credential commit:" in out and "email " not in out)
 
 
+def series_signoff_cases():
+    """SIGN-OFF in the kernel patch series (module text of tools/publish-check.py)."""
+    domain = "signoff" + ".test"  # a reserved test domain, judged as a mailbox with --mailbox-domain
+    address = "ada.example" + AT + domain
+    line = f"Signed-off-by: Ada Example <{address}>"
+    masked = "***" + AT + domain
+    hunk = ("---\n a.c | 1 +\n 1 file changed, 1 insertion(+)\n\ndiff --git a/a.c b/a.c\n"
+            "--- a/a.c\n+++ b/a.c\n@@ -1 +1,2 @@\n int a;\n+int b;\n-- \n2.47.0\n\n")
+
+    def mail(message, separator=True):
+        return ("From " + "0123456789abcdef" * 2 + "01234567 Mon Sep 17 00:00:00 2001\n"
+                "From: A Writer <noreply" + AT + "example.org>\nDate: Fri, 20 Nov 2026 15:10:58 +0000\n"
+                "Subject: [PATCH] add a line\n\n" + message + (hunk if separator else "\n"))
+
+    def run(label, files, *mode, mailbox=True):
+        repo = new_repo("series-" + label)
+        for path, text in files.items():
+            (repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (repo / path).write_text(text)
+        commit(repo, "Add the series")
+        return check(repo, *mode, *(["--mailbox-domain", domain] if mailbox else []))
+
+    patch = "kernel/series/0001-add-a-line.patch"
+    plain = mail(f"Why the line is added.\n\nCo-authored-by: tool <noreply{AT}tool.example>\n{line}\n")
+    status, out, err = run("tree", {patch: plain})
+    expect(f"a tree check admits the sign-off address of a series patch's closing trailer block (exit {status}: {out}{err})",
+           status == 0 and "1 sign-off addresses admitted" in out)
+    status, out, err = run("history", {patch: plain}, "--history", "main")
+    expect(f"--history admits it the same way (exit {status}: {out}{err})", status == 0 and "1 sign-off addresses admitted" in out)
+    status, out, err = run("two", {patch: plain + mail(f"Another reason.\n\n{line}\n")})
+    expect(f"each mail of a series file has its own closing block (exit {status}: {out}{err})",
+           status == 0 and "2 sign-off addresses admitted" in out)
+    status, out, err = run("only", {patch: mail(f"{line}\n")})
+    expect(f"a message that is only its trailer block is admitted: the subject is a header (exit {status}: {out}{err})",
+           status == 0 and "1 sign-off addresses admitted" in out)
+    status, out, err = run("reserved", {patch: mail(f"Why.\n\n{line}\n"), "NOTE.txt": line + "\n"}, mailbox=False)
+    expect(f"without --mailbox-domain the reserved address is no finding and no admission (exit {status})",
+           status == 0 and "0 sign-off addresses admitted" in out)
+    status, out, err = run("mailbox", {"NOTE.txt": line + "\n"})
+    expect(f"with --mailbox-domain the same address in a file is found (exit {status})",
+           status == 1 and f"email NOTE.txt:1: {masked}" in out)
+    found = (
+        ("elsewhere", {"docs/0001-add-a-line.patch": plain}, "the same patch at a path outside kernel/series/"),
+        ("body", {patch: mail(f"{line}\n\nWhy the line is added.\n\nCo-authored-by: tool <noreply{AT}tool.example>\n")},
+         "a sign-off line in the mail's body"),
+        ("mixed", {patch: mail(f"Why.\n\n{line}\nthis line is no trailer\n")}, "a closing block with a line that is no trailer"),
+        ("trailer", {patch: mail(f"Why.\n\nReviewed-by: Ada Example <{address}>\n")}, "the address on another trailer"),
+        ("noseparator", {patch: mail(f"Why.\n\n{line}\n", separator=False)}, "a mail without its --- line"),
+        ("nomail", {"kernel/series/README": f"About the series.\n\n{line}\n"}, "a file under kernel/series/ that is no mail"),
+    )
+    for label, files, what in found:
+        status, out, err = run(label, files)
+        expect(f"{what} is found (exit {status}: {out}{err})", status == 1 and f"email " in out and masked in out)
+    status, out, err = run("home", {patch: mail(f"Why.\n\nSigned-off-by: {HOME_BUILD}x <{address}>\n")})
+    expect(f"a home path on an admitted series line is found, its address not (exit {status}: {out})",
+           status == 1 and "home-path kernel/series/" in out and "email " not in out)
+
+
+PICTURE = b"\x89PNG\r\n\x1a\n" + bytes(range(64))
+
+
+def frozen_repo(name, *, rules=None):
+    """A repository under the freeze: a stand-in of the check, one picture listed, and a first
+    commit whose message holds a run-name shape (before the recorded commit: not judged)."""
+    repo = new_repo("freeze-" + name)
+    (repo / "tools").mkdir()
+    (repo / "tools/publish-check.py").write_text("# a stand-in: the tree holds the check\n")
+    if rules:
+        (repo / "tools/sanitize-rules.txt").write_text(rules)
+    (repo / "tests/way-x/evidence").mkdir(parents=True)
+    (repo / "tests/way-x/evidence/a.png").write_bytes(PICTURE)
+    (repo / "tests/way-x/evidence/README.md").write_text("what the pictures show\n")
+    commit(repo, "Base, from the run " + "2026" + "0101-101010")
+    base = rev(repo, "HEAD")
+    write_freeze(repo, base, {"tests/way-x/evidence/a.png": PICTURE})
+    commit(repo, "Freeze")
+    return repo, base
+
+
+def write_freeze(repo, since, pictures, extra=""):
+    lines = [f"since {since}"] + [f"picture {path} sha256:{hashlib.sha256(data).hexdigest()}"
+                                  for path, data in pictures.items()]
+    (repo / "tools/publish-freeze.txt").write_text("# the freeze\n" + "\n".join(lines) + "\n" + extra)
+
+
+def freeze_cases():
+    """FREEZE (module text of tools/publish-check.py)."""
+    repo, base = frozen_repo("clean")
+    status, out, err = check(repo)
+    expect(f"a frozen tree passes; a run name before the recorded commit is not judged (exit {status}: {out}{err})",
+           status == 0 and "0 freeze findings" in out)
+    status, out, err = check(repo, "--history", "main")
+    expect(f"--history passes it too (exit {status}: {out}{err})", status == 0)
+
+    def after(label, message, *mode, rules=None, allow_text="# none\n"):
+        repo, base = frozen_repo(label, rules=rules)
+        (repo / "b.txt").write_text("b\n")
+        commit(repo, message)
+        return check(repo, *mode, allow_text=allow_text)
+
+    home = SLASH + "ho" + "me" + SLASH + "someone"
+    mount = SLASH + "mn" + "t" + SLASH + "disk"
+    for label, message, what in (
+            ("runname", "Build b1 (run-" + "2026" + "0102-030405) passed", "a run-name shape"),
+            ("tempname", "Scratch in local/tmp/way-x/tmp" + "a8k2" + "m9q1 kept", "a tempfile run name"),
+            ("home", f"Notes in {home}/x", "a home path"),
+            ("mount", f"Copied to {mount} first", "a machine path")):
+        status, out, err = after(label, message)
+        expect(f"a message after the recorded commit with {what} is refused (exit {status}: {out})",
+               status == 1 and "freeze commit:" in out)
+    status, out, err = after("history-allowed", f"Notes in {home}/x", "--history", "main",
+                             allow_text=f"home-path | commit | {home} | an entry that must not cover the freeze\n"
+                             f"freeze | commit | home-path: {home} | an entry that must not cover the freeze\n")
+    expect(f"no allow entry covers a freeze finding (exit {status}: {out})",
+           status == 1 and f"freeze commit:" in out and f": home-path: {home}" in out)
+    snapshot = "Pinned the snapshot " + "2026" + "1125T000000Z"
+    status, out, err = after("snapshot", snapshot)
+    expect(f"an archive snapshot day in a message has a run-name shape (exit {status})", status == 1 and "freeze commit:" in out)
+    shape = r"(?<![0-9A-Za-z])20[0-9]{6}T000000Z(?![0-9A-Za-z])"
+    status, out, err = after("snapshot-ok", snapshot,
+                             rules=f"run-shape-ok | messages | {shape} | - | a day of the snapshot archive, no run\n")
+    expect(f"a run-shape-ok rule of the tree's sanitize rules explains it (exit {status}: {out}{err})", status == 0)
+    status, out, err = after("snapshot-path", snapshot,
+                             rules=f"run-shape-ok | path:docs/x.md | {shape} | - | a rule for one file, not for messages\n")
+    expect(f"a rule scoped to a path does not explain a message (exit {status})", status == 1 and "freeze commit:" in out)
+
+    def picture_case(label, change, what, *mode):
+        repo, base = frozen_repo(label)
+        change(repo, base)
+        status, out, err = check(repo, *mode)
+        expect(f"{what} is refused (exit {status}: {out}{err})", status == 1 and "freeze " in out)
+
+    ev = "tests/way-x/evidence/"
+
+    def new_picture(repo, base):
+        (repo / (ev + "b.png")).write_bytes(PICTURE + b"b")
+        commit(repo, "Another picture")
+
+    def by_bytes(repo, base):
+        (repo / (ev + "c.dat")).write_bytes(PICTURE + b"c")
+        commit(repo, "A picture without its extension")
+
+    def by_name(repo, base):
+        (repo / "tests/way-y/evidence/deep").mkdir(parents=True)
+        (repo / "tests/way-y/evidence/deep/d.jpg").write_text("not even an image\n")
+        commit(repo, "A file named as a picture, deeper down")
+
+    def changed(repo, base):
+        (repo / (ev + "a.png")).write_bytes(PICTURE + b"new")
+        commit(repo, "The listed picture, retaken")
+
+    def passing(repo, base):
+        (repo / (ev + "e.png")).write_bytes(PICTURE + b"e")
+        commit(repo, "A picture for a while")
+        (repo / (ev + "e.png")).unlink()
+        commit(repo, "And gone again")
+
+    def entry(repo, base):
+        (repo / (ev + "f.png")).write_bytes(PICTURE + b"f")
+        write_freeze(repo, base, {ev + "a.png": PICTURE, ev + "f.png": PICTURE + b"f"})
+        commit(repo, "A new picture and its entry")
+
+    def grows(repo, base):
+        (repo / (ev + "a.png")).unlink()
+        write_freeze(repo, base, {})
+        commit(repo, "The picture leaves, its line too")
+        (repo / (ev + "a.png")).write_bytes(PICTURE)
+        write_freeze(repo, base, {ev + "a.png": PICTURE})
+        commit(repo, "And comes back")
+
+    def missing(repo, base):
+        (repo / "tools/publish-freeze.txt").unlink()
+        commit(repo, "Without the freeze")
+
+    def stranger(repo, base):
+        write_freeze(repo, "f" * 40, {ev + "a.png": PICTURE})
+        commit(repo, "A commit that is no ancestor")
+
+    def unreadable(repo, base):
+        write_freeze(repo, base, {ev + "a.png": PICTURE}, extra="picture docs/a.png sha256:" + "0" * 64 + "\n")
+        commit(repo, "A line outside the evidence folders")
+
+    for change, what in ((new_picture, "a new picture under tests/*/evidence/"),
+                         (by_bytes, "a picture known by its bytes alone"),
+                         (by_name, "a file named as a picture in a deeper folder"),
+                         (changed, "a listed picture whose content changed"),
+                         (entry, "an entry for a picture the recorded commit does not have"),
+                         (grows, "a list that grows back"),
+                         (missing, "a tree that holds the check but not the freeze file"),
+                         (stranger, "a recorded commit that is no ancestor"),
+                         (unreadable, "a freeze line it cannot read")):
+        picture_case(change.__name__, change, what)
+    picture_case("passing", passing, "a picture written and removed after the recorded commit")
+    picture_case("passing-history", passing, "under --history, a picture written and removed after the recorded commit",
+                 "--history", "main")
+    repo = new_repo("freeze-first-entry")  # the list's first version names a picture made after the commit it records
+    (repo / "tools").mkdir()
+    (repo / "tools/publish-check.py").write_text("# a stand-in: the tree holds the check\n")
+    commit(repo, "Base without pictures")
+    base = rev(repo, "HEAD")
+    (repo / (ev + "g.png")).parent.mkdir(parents=True)
+    (repo / (ev + "g.png")).write_bytes(PICTURE + b"g")
+    write_freeze(repo, base, {ev + "g.png": PICTURE + b"g"})
+    commit(repo, "The freeze, listing a picture of its own")
+    status, out, err = check(repo)
+    expect(f"a first list that names a picture the recorded commit does not have is refused (exit {status}: {out})",
+           status == 1 and "names no picture of the recorded commit" in out)
+    repo, base = frozen_repo("shrinks")
+    (repo / (ev + "a.png")).unlink()
+    write_freeze(repo, base, {})
+    commit(repo, "The picture leaves, its line too")
+    status, out, err = check(repo)
+    expect(f"the list may shrink with its picture (exit {status}: {out}{err})", status == 0)
+
+
 def main():
     shutil.rmtree(SCRATCH, ignore_errors=True)  # what an interrupted run left
     SCRATCH.mkdir(parents=True)
@@ -614,6 +842,8 @@ def all_cases():
     allowed_cap_case()
     cap_text_and_tag_chain_cases()
     signoff_cases()
+    series_signoff_cases()
+    freeze_cases()
     if wrong:
         print(f"publish-check-test: FAIL ({wrong} of {cases} cases)", file=sys.stderr)
         return 1

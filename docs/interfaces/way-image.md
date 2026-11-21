@@ -1054,7 +1054,9 @@ data file is not judged by its origin (as on the default base, "The root's packa
 Debian base it also fails a file of `/etc` whose path names the cloud image (its release note
 `/etc/cloud-release` and an empty GRUB fragment `/etc/grub.d/enable_cloud`, which no package owns,
 were left in the first builds; the builder removes them and fails if such an entry remains), or a
-compiled Python file whose source is absent: the remains of a purged package, as the refused
+compiled Python file whose source is absent (the source counts when it is a regular file, or a
+link that resolves inside the image to one; a dangling link, a link to a folder or a loop, and a
+folder of the source's name do not): the remains of a purged package, as the refused
 `netplan.io` left an empty `/etc/netplan` and the compiled files of its command under
 `/usr/share/netplan` (no Debian package ships compiled files; they are made at installation beside
 the sources it ships). The builder's package step removes those two folders when no installed

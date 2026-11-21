@@ -196,7 +196,7 @@ printf '%s\n' "$DEFAULT_HOSTNAME" > /etc/hostname
 sed -i "s/\bway-instance\b/$DEFAULT_HOSTNAME/g" /etc/hosts
 echo 'WAY-IMAGE no brand on the Debian base (unit B6): Debian'"'"'s own marks stay'
 grep -q '^ID=debian$' /etc/os-release || fail 'os-release is not Debian'"'"'s'
-[ -f /usr/share/wayland-sessions/gnome.desktop ] || fail 'plain GNOME session missing' 
+[ -f /usr/share/wayland-sessions/gnome.desktop ] || fail 'plain GNOME session missing'
 for unit in way-w1-plane way-w1-gate wayllm-broker way-ask; do
     mkdir -p "/etc/systemd/system/$unit.service.d"
     cat > "/etc/systemd/system/$unit.service.d/image.conf" <<'UNIT'

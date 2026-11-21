@@ -270,6 +270,12 @@ def debian_tree():
     # And one whose source is a link, as python3.13's sitecustomize.py is on Debian.
     files['usr/lib/python3.13/__pycache__/sitecustomize.cpython-313.pyc'] = b'compiled'
     files['usr/lib/python3.13/sitecustomize.py'] = ('symlink', '/etc/python3.13/sitecustomize.py')
+    files['etc/python3.13/sitecustomize.py'] = b'# site\n'
+    # And one through a relative link that passes a linked folder.
+    files['usr/lib/python3/dist-packages/way_fixture/__pycache__/r.cpython-313.pyc'] = b'compiled'
+    files['usr/lib/python3/dist-packages/way_fixture/r.py'] = ('symlink', '../../../../../etc/python3/link/r.py')
+    files['etc/python3/link'] = ('symlink', 'real')
+    files['etc/python3/real/r.py'] = b'# source\n'
     # GRUB's BIOS modules are in the root's /boot (no boot partition).
     files['boot/grub/i386-pc/normal.mod'] = files['usr/lib/grub/i386-pc/normal.mod']
     return files, manifest
@@ -316,6 +322,27 @@ def debian_cases(work, ubuntu_good):
         image = disk(work, 'debian-case', root, None)
         code, text = run_check(image, 'standard', manifest_path, 'debian')
         result(name, code == 1 and expected in text, text[-400:])
+        image.unlink()
+    # A compiled file's source counts only as a regular file of the image, or a link that resolves
+    # inside it to one.
+    fixture = 'usr/lib/python3/dist-packages/way_fixture/'
+    link_cases = [
+        ('a dangling link', {'etc/python3.13/sitecustomize.py': None}),
+        ('a link to a folder', {fixture + 'r.py': ('symlink', '/etc/python3/real')}),
+        ('a link to itself', {fixture + 'r.py': ('symlink', 'r.py')}),
+        ('a folder of its name', {fixture + 'm.py': None, fixture + 'm.py/inner': b'x\n'}),
+    ]
+    for name, change in link_cases:
+        root = dict(files)
+        for path, data in change.items():
+            if data is None:
+                del root[path]
+            else:
+                root[path] = data
+        image = disk(work, 'debian-case', root, None)
+        code, text = run_check(image, 'standard', manifest_path, 'debian')
+        result(f'Debian: a compiled Python file whose source is {name}',
+               code == 1 and 'compiled Python files without their source' in text, text[-400:])
         image.unlink()
     image = disk(work, 'debian-with-boot', files, {'grub/grub.cfg': b'# fixture\n'})
     code, text = run_check(image, 'standard', manifest_path, 'debian')
@@ -678,6 +705,55 @@ def staging_case():
     result('every list of image/packages is staged', sources <= copied, str(sorted(sources - copied)))
 
 
+INSTALL = re.compile(r'apt-get\s+(-\S+\s+)*(install|update|upgrade|dist-upgrade)')
+
+
+def install_lines_outside_fixtures(text):
+    """The lines of a host test that install packages and are not inside a quoted argument of a
+    payload_case call (its case name and its fixture text, which may span lines)."""
+    # Each character's state, as the shell reads it: in a quoted string of a payload_case
+    # statement or not (comments, double quotes and backslashes as the shell takes them).
+    fixture = bytearray(len(text))
+    state, statement, start, index = 'plain', '', True, 0
+    while index < len(text):
+        char = text[index]
+        if state == 'plain':
+            if start and not char.isspace():
+                statement, start = text[index:].split(None, 1)[0], False
+            if char == '#' and (index == 0 or text[index - 1] in ' \t\n;'):
+                index = text.find('\n', index)
+                index = len(text) if index < 0 else index
+                continue
+            if char == '\\':
+                index += 2
+                continue
+            if char == "'":
+                state = 'single'
+            elif char == '"':
+                state = 'double'
+            elif char in '\n;':
+                start = True
+        elif state == 'single':
+            if char == "'":
+                state = 'plain'
+            elif statement == 'payload_case':
+                fixture[index] = 1
+        else:
+            if char == '\\':
+                index += 2
+                continue
+            if char == '"':
+                state = 'plain'
+            elif statement == 'payload_case':
+                fixture[index] = 1
+        index += 1
+    lines = {}
+    for match in INSTALL.finditer(text):
+        if not fixture[match.start()]:
+            lines[text.count('\n', 0, match.start()) + 1] = True
+    return sorted(lines)
+
+
 def guest_scripts_case():
     """Every guest script that installs packages takes them from the snapshot."""
     tracked = subprocess.run(['git', '-C', str(ROOT), 'ls-files', 'image', 'tools/instance', 'services',
@@ -701,11 +777,20 @@ def guest_scripts_case():
         if path in ('image/guest/boot-purge.sh', 'image/debian/boot-purge.sh'):
             continue
         # A host test (no guest): its package lines are fixture text it feeds the desktop payload's
-        # guard (tools/instance/payloads/desktop/apparmor-loads.sh), which must refuse them.
-        if path == 'tests/way-apparmor/guard_test.sh':
+        # guard (tools/instance/payloads/desktop/apparmor-loads.sh), which must refuse them. Only
+        # those lines are exempt: every match there must sit inside a payload_case argument.
+        if path == 'tests/way-apparmor/guard_test.sh' and not install_lines_outside_fixtures(text):
             continue
         offenders.append(path)
     result('guest scripts that install packages use the snapshot', not offenders, str(offenders))
+    # The host test's exemption covers its fixture lines only: a new install line there fails.
+    guard = (ROOT / 'tests/way-apparmor/guard_test.sh').read_text()
+    added = guard + "# the payload's install\napt-get install -y extra-package\n"
+    quoted = guard + "payload_case 1 \"another's case\" '/^x$/a\\\napt-get install -y other'\n"
+    result('the guard test\'s exemption: an install line outside its fixtures fails the rule',
+           install_lines_outside_fixtures(added) == [added.count('\n')], str(install_lines_outside_fixtures(added)))
+    result('the guard test\'s exemption: an install line in a fixture argument does not',
+           install_lines_outside_fixtures(quoted) == [], str(install_lines_outside_fixtures(quoted)))
     helper = (ROOT / 'tools/instance/run-instance.sh').read_text()
     result('the instance runner hands every guest the snapshot',
            '.way-apt-snapshot.sh' in helper and '.way-archive' in helper)

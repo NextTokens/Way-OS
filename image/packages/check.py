@@ -381,33 +381,56 @@ class Judge:
 
     def orphan_bytecode(self, tree):
         """The Debian base: no compiled Python file (__pycache__/<name>.<tag>.pyc) whose source
-        <name>.py is absent beside its folder: the remains of a purged package (no Debian package
+        <name>.py beside its folder is not a regular file, or a link that resolves inside the image
+        to a regular file: the remains of a purged package (no Debian package
         ships compiled files; they are made at installation from the sources it ships)."""
         if BASE == 'ubuntu':
             return
         orphans, listed = [], {}
 
-        def names_in(folder):
-            """Every entry's name in a folder of the tree, links too (Debian ships some sources
-            as links: python3.13's sitecustomize.py and _sysconfigdata__*.py)."""
-            if folder not in listed:
-                inode = tree.system.inode(2)
-                for part in [part for part in folder.split('/') if part]:
-                    found = [number for number, kind, name in tree.system.entries(inode)
-                             if name == part and kind == stat.S_IFDIR]
-                    if not found:
-                        listed[folder] = set()
-                        return listed[folder]
-                    inode = tree.system.inode(found[0])
-                listed[folder] = {name for _, _, name in tree.system.entries(inode)}
-            return listed[folder]
+        def listing(number):
+            if number not in listed:
+                listed[number] = {name: (child, kind) for child, kind, name in
+                                  tree.system.entries(tree.system.inode(number))}
+            return listed[number]
+
+        def regular(path):
+            """Whether the path, its links followed inside the image (Debian ships some sources
+            as links: python3.13's sitecustomize.py and _sysconfigdata__*.py), is a regular
+            file of the image; a dangling link, a directory or a loop is not."""
+            parts, folders, hops = [part for part in path.split('/') if part], [2], 0
+            while parts:
+                part = parts.pop(0)
+                if part == '.':
+                    continue
+                if part == '..':
+                    folders = folders[:-1] or [2]
+                    continue
+                if part not in listing(folders[-1]):
+                    return False
+                child, kind = listing(folders[-1])[part]
+                if kind == stat.S_IFLNK:
+                    hops += 1
+                    inode = tree.system.inode(child)
+                    if hops > 40 or inode.size > 4096:
+                        return False
+                    fast = inode.size < 60 and not inode.flags & (ext4.EXTENTS_FL | ext4.INLINE_FL)
+                    target = (inode.block[:inode.size] if fast else tree.system.read(inode)).decode(
+                        'utf-8', 'surrogateescape')
+                    if target.startswith('/'):
+                        folders = [2]
+                    parts = [piece for piece in target.split('/') if piece] + parts
+                elif kind == stat.S_IFDIR:
+                    folders.append(child)
+                else:
+                    return kind == stat.S_IFREG and not parts
+            return False
         for path in tree.files:
             parent, _, name = path.rpartition('/')
             if not parent.endswith('__pycache__') or not name.endswith('.pyc'):
                 continue
             folder = parent[:-len('__pycache__')].rstrip('/')
-            source = name.split('.', 1)[0] + '.py'
-            if source not in names_in(folder):
+            if not regular(f'{folder}/{name.split(".", 1)[0]}.py'):
                 orphans.append(path)
         if orphans:
             self.fail(f'compiled Python files without their source: {sorted(orphans)[:5]}')

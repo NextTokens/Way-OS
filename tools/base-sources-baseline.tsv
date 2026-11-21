@@ -11,7 +11,6 @@ image/ask-build.sh	curl	1	mention	B10	comment
 image/brand-check.py	vendor-name	1	mention	B10	local-data
 image/debian/boot-purge.sh	apt	1	mention	B10	diagnostic
 image/debian/boot-purge.sh	apt	2	mention	B10	comment
-image/debian/boot-purge.sh	apt-get	1	guest-pin	B2/B3b	Guest package operation uses sources checked by the snapshot step and package index check.
 image/debian/builder.sh	apt	1	mention	B10	comment
 image/guest/boot-purge.sh	apt	1	mention	B10	diagnostic
 image/guest/boot-purge.sh	apt	2	mention	B10	comment
@@ -20,7 +19,9 @@ image/guest/purge-plan.sh	apt	1	mention	B10	comment
 image/guest/purge-plan.sh	apt-get	1	mention	B10	comment
 image/packages/debian/debian.py	apt	1	mention	B10	local-data
 image/packages/guest.py	apt	1	mention	B10	local-data
+image/packages/guest.py	apt-get	1	mention	B10	guard-text
 image/packages/guest.py	apt-get	1	vendor	B1/B3b	The earlier-base image package step uses its retained archive; this file runs on that base.
+image/packages/guest.py	apt-get	2	mention	B10	comment
 image/packages/guest.py	helper:APT	3	vendor	B1/B3b	The earlier-base image package step uses its retained archive; this file runs on that base.
 image/packages/guest.py	vendor-name	1	mention	B10	local-data
 image/secureboot/builder.sh	apt-get	2	vendor	B1/B7	Secure Boot builder runs only on the earlier base and uses its archive.
@@ -55,8 +56,11 @@ tests/way-egress/host_test.py	vendor-name	2	mention	B10	fixture
 tests/way-image/purge_plan_test.py	apt	2	mention	B10	fixture
 tests/way-image/purge_plan_test.py	apt-get	1	mention	B10	fixture
 tests/way-linkpolicy/guest/run.sh	apt-get	2	guest-pin	linkpolicy	Debian-only guest runs the snapshot step before both installs; the host checks its networked run indexes against archive pins.
+tests/way-packages/selftest.py	apt	1	mention	B10	guard-text
 tests/way-packages/selftest.py	apt-get	1	mention	B10	comment
-tests/way-packages/selftest.py	apt-get	1	mention	B10	fixture
+tests/way-packages/selftest.py	apt-get	2	mention	B10	fixture
+tests/way-packages/selftest.py	apt-get	3	mention	B10	guard-text
+tests/way-packages/selftest.py	apt-helper	1	mention	B10	guard-text
 tests/way-packages/selftest.py	curl	3	mention	B10	fixture
 tests/way-packages/selftest.py	vendor-name	2	mention	B10	fixture
 tests/way-redteam/guest/redteam.c	AF_INET	2	mention	B10	fixture
@@ -73,9 +77,11 @@ tests/way-tools/boot-names.py	cargo	1	mention	B10	fixture
 tests/way-tools/boot-names.py	rustup	1	mention	B10	comment
 tests/way-tools/boot-names.py	rustup	1	mention	B10	fixture
 tests/way-tools/publish_check_test.py	git-remote	1	mention	pubrules	local-operand
-tests/way-tools/run.sh	apt	7	mention	B10	fixture
+tests/way-tools/run.sh	apt	10	mention	B10	fixture
 tests/way-tools/run.sh	apt-get	3	mention	B10	comment
 tests/way-tools/run.sh	apt-get	3	mention	B10	fixture
+tests/way-tools/run.sh	apt-helper	1	mention	B10	comment
+tests/way-tools/run.sh	apt-helper	2	mention	B10	fixture
 tests/way-tools/run.sh	curl	1	mention	B10	comment
 tests/way-tools/run.sh	curl	19	mention	B10	fixture
 tests/way-tools/sanitize_export_test.py	apt	2	mention	pubrules	fixture
@@ -139,6 +145,7 @@ tools/instance/debian/apt-snapshot.sh	HTTPSConnection	1	computed	B2/B10	Direct H
 tools/instance/debian/apt-snapshot.sh	apt	1	mention	B10	comment
 tools/instance/debian/apt-snapshot.sh	apt-get	1	guest-pin	B2/B3b	Debian-only guest operation uses the checked snapshot sources.
 tools/instance/debian/apt-snapshot.sh	apt-get	1	mention	B10	comment
+tools/instance/debian/apt-snapshot.sh	apt-helper	1	mention	B10	local-operand
 tools/instance/debian/apt-snapshot.sh	helper:probe	1	mention	B10	comment
 tools/instance/debian/apt-snapshot.sh	helper:probe	2	computed	B2/B10	Direct HTTPS probe assembles snapshot paths; resolve against signed index and archive pins.
 tools/instance/debian/pin-update/versions.sh	apt-get	1	mention	B10	comment

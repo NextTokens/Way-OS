@@ -302,7 +302,7 @@ def apparmor_check(step):
     missing = sorted(name for name in shipped if name not in loaded)
     if missing:
         fail(f'{len(missing)} AppArmor profiles shipped and not loaded after {step}: '
-             + ', '.join(missing[:10]))
+             + ', '.join(missing))
     say(f'apparmor {step}: {len(shipped)} profiles shipped, every one loaded ({len(loaded)} in the kernel)')
 
 

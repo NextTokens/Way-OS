@@ -28,7 +28,7 @@ Gates, in order:
                 and run-shape-ok rules of scope all or messages explain), no literal of the
                 private rules, no data or removable-drive mount path (but one that an entry of
                 the export's own history allow-list, tools/publish-allow-history.txt, allows in
-                that commit's message), no host or user name
+                that commit's message, never in the tip's), no host or user name
   tip           the tips' trees: the same paths, modes and types; every binary blob the same id
   patch-dates   every Date: header of kernel/series/*.patch at the published tip in UTC
   check-series  (--check-series DOWNLOADS) tools/check-series.sh at the published tip, offline,
@@ -215,6 +215,7 @@ class Run:
         allowed = 0
         log = subprocess.run(["git", "-C", str(self.pub), "log", "--format=%H%x1f%B%x1e", "main"],
                              capture_output=True, check=True).stdout
+        tip = self.git(self.pub, "rev-parse", "main").strip()
         bad, count = [], 0
         for record in log.split(b"\x1e"):
             if not record.strip():
@@ -225,10 +226,7 @@ class Run:
             bad += [f"{where}:{l}: {shape} {w}" for shape, l, w in sx.run_names(body, ok, None)]
             bad += [f"{where}: a literal of the private rules" for lit in literals if lit in body]
             for m in MOUNT.finditer(body):
-                # only the whole path the history check would find can be allowed; a mount that
-                # check does not see as a path is refused here
-                found = pc.MACHINE.match(body.decode("latin-1"), m.start())
-                if found and past and past.covers("machine-path", "commit", found.group(), commit.decode()):
+                if mount_allowed(past, body, m.start(), commit.decode(), tip):
                     allowed += 1
                     continue
                 bad.append(f"{where}: a mount path")
@@ -303,6 +301,16 @@ class Run:
             two = self.sh("sh", "tools/publish-check.sh", cwd=self.co, save="host-publish-check.txt")
             line += "; " + two.stdout.strip().splitlines()[-1]
         return line
+
+
+def mount_allowed(past, body, at, commit, tip):
+    """Whether the history allow-list allows the mount path found at offset `at` of the message of
+    `commit`: only the whole path the history check would find (a mount that check does not see
+    as a path is refused), and never in the message of the tip, as in that check."""
+    if past is None or commit == tip:
+        return False
+    found = pc.MACHINE.match(body.decode("latin-1"), at)
+    return bool(found) and past.covers("machine-path", "commit", found.group(), commit)
 
 
 def machine_words():

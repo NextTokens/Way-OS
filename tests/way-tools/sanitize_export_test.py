@@ -32,7 +32,8 @@ entry (which the history check honours) the messages gate itself refuses it, and
 to a letter, which the history check does not read as a path, is refused there too
 whatever entry names the bare mount. The tracked run-shape-ok rules leave listed a time of day
 where a place only ever named days, a name glued to a time with - or _, and explain APT's list
-file of a snapshot.
+file of a snapshot. The messages gate, called directly, never allows a mount in the tip's
+message.
 
 Every planted string is put together at run time, so this file itself holds none of them.
 No network. Scratch: $WL_TOOLS_TEST_SCRATCH/sanitize (default local/tmp/way-tools-test).
@@ -458,6 +459,22 @@ def main():
                             "--private", private, "--rules", RULES, "--no-host-suite")
     expect(f"a mount the history check does not see as a path is refused by the messages gate (exit {status}: "
            f"{out[-300:]})", status == 1 and "sanitize-dryrun: FAIL at messages" in out)
+
+    # The messages gate never allows a mount in the tip's message, whatever the history
+    # allow-list says (checked directly: a history entry cannot name the commit whose tree holds it).
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("sanitize_dryrun", DRYRUN)
+    dryrun = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(dryrun)
+
+    class Everything:
+        def covers(self, *args):
+            return True
+    body = b"Copied to " + seed.encode() + b"/disk\n"
+    gate = getattr(dryrun, "mount_allowed", None)
+    expect("the messages gate allows an allowed mount in a past message, never in the tip's",
+           gate is not None and gate(Everything(), body, 10, "a" * 40, "b" * 40)
+           and not gate(Everything(), body, 10, "b" * 40, "b" * 40) and not gate(None, body, 10, "a" * 40, "b" * 40))
 
     # The tracked run-shape-ok rules explain the archive's times only: nothing glued to them, and
     # where a place has only ever named a day of the archive, nothing but its midnight.

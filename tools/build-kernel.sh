@@ -540,6 +540,13 @@ case "$guard" in
 "guard pass "*) ;;
 *) echo "build-kernel: the fragment check did not complete" >&2; rm -f "$wanted"; return 1 ;;
 esac
+case " $FRAGMENTS " in
+*" $WL/kernel/configs/way-product.config "*)
+    if ! python3 "$WL/tools/product-kernel.py" --check-config "$OUT/.config" 'build-kernel' >&2; then
+        rm -f "$wanted"
+        return 1
+    fi ;;
+esac
 
 # way-hardening.config names every symbol whose value its requests change (Kconfig defaults,
 # selects, and symbols that appear or vanish with them), so the check above holds each one and a

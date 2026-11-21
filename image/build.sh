@@ -46,15 +46,8 @@ flock -n 8 || { echo 'way-image: another image build is active' >&2; exit 1; }
 if ! grep -qx 'CONFIG_WAY_SAK=y' "$WL_KERNEL_OUT/.config"; then
     echo 'way-image: kernel lacks built-in secure attention' >&2; exit 1
 fi
-if grep -Eq '^CONFIG_INPUT_UINPUT=[ym]$' "$WL_KERNEL_OUT/.config"; then
-    echo 'way-image: refusing test-only uinput driver' >&2; exit 1
-fi
-if grep -Eq '^CONFIG_(WAY_|SECURITY_WAY).*TEST.*=[ym]$' "$WL_KERNEL_OUT/.config"; then
-    echo 'way-image: refusing a test kernel' >&2; exit 1
-fi
-# Sample modules and KUnit are test code: kernel/configs/way-product.config leaves them out.
-if grep -Eq '^CONFIG_(SAMPLES|KUNIT)=[ym]$' "$WL_KERNEL_OUT/.config"; then
-    echo 'way-image: refusing a kernel with sample or KUnit code' >&2; exit 1
+if ! python3 tools/product-kernel.py --check-config "$WL_KERNEL_OUT/.config" 'image build kernel' >&2; then
+    exit 1
 fi
 rm -rf "${PAYLOAD:?}"
 mkdir -p "$PAYLOAD/bin" "$PAYLOAD/packages" "$PAYLOAD/ask-src" "$OUT/helper" "$PAYLOAD/kernel"
@@ -75,14 +68,8 @@ fi
 if ! grep -qx 'CONFIG_WAY_SAK=y' "$packed_config"; then
     echo 'way-image: packed kernel lacks built-in secure attention' >&2; exit 1
 fi
-if grep -Eq '^CONFIG_INPUT_UINPUT=[ym]$' "$packed_config"; then
-    echo 'way-image: refusing packed test-only uinput driver' >&2; exit 1
-fi
-if grep -Eq '^CONFIG_(WAY_|SECURITY_WAY).*TEST.*=[ym]$' "$packed_config"; then
-    echo 'way-image: refusing a packed test kernel' >&2; exit 1
-fi
-if grep -Eq '^CONFIG_(SAMPLES|KUNIT)=[ym]$' "$packed_config"; then
-    echo 'way-image: refusing a packed kernel with sample or KUnit code' >&2; exit 1
+if ! python3 tools/product-kernel.py --check-config "$packed_config" 'packed kernel' >&2; then
+    exit 1
 fi
 # The check on the artifact (kernel/README.md): every option way-hardening.config and
 # way-product.config name, with its value, in the configuration embedded in the kernel packed.

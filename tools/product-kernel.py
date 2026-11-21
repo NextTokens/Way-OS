@@ -9,7 +9,8 @@ holds every option kernel/configs/way-hardening.config (its dependants included)
 kernel/configs/way-product.config name, each with its value. The list is read from those two
 fragments when the check runs; when both name an option, the later one (way-product.config)
 gives the value, as in the variants' merge order. Values are compared as text, as the build
-guard compares them.
+guard compares them. The test and injection symbols also come from the single reasoned list
+kernel/configs/product-test-options.tsv; the product fragment must name each one not set.
 
 What it is for: a kernel that the kernel's own build produced without those options (a wrong
 variant, a stale output, a build that went around the guard) is refused before it is packed.
@@ -36,6 +37,7 @@ be a configuration Kconfig wrote, and one that declares an option twice, or both
 says it is not set, is refused naming the option.
 
 Usage: python3 tools/product-kernel.py <kernel> [<label>]
+       python3 tools/product-kernel.py --check-config <.config> [<label>]
        python3 tools/product-kernel.py --extract <kernel> [<label>]
        python3 tools/product-kernel.py --uki <uki> <kernel> [<label>]
   kernel     the kernel file
@@ -62,6 +64,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 FRAGMENTS = (ROOT / 'kernel/configs/way-hardening.config', ROOT / 'kernel/configs/way-product.config')
+TEST_OPTIONS = ROOT / 'kernel/configs/product-test-options.tsv'
 MAX_KERNEL = 256 * 1024 ** 2
 MAX_IMAGE = 1024 ** 3
 MAX_CONFIG = 4 * 1024 ** 2
@@ -74,9 +77,27 @@ class Refused(Exception):
     pass
 
 
+def test_options():
+    """One reasoned list for all product configuration gates."""
+    options = {}
+    for number, line in enumerate(TEST_OPTIONS.read_text().splitlines(), 1):
+        if not line or line.startswith('#'):
+            continue
+        parts = line.split('\t')
+        if len(parts) != 2 or not re.fullmatch(r'CONFIG_[A-Z0-9_]+', parts[0]) or not parts[1].strip():
+            raise Refused(f'{TEST_OPTIONS.name}:{number}: expected CONFIG symbol, tab, reason')
+        if parts[0] in options:
+            raise Refused(f'{TEST_OPTIONS.name}:{number}: duplicate {parts[0]}')
+        options[parts[0]] = parts[1]
+    if not options:
+        raise Refused(f'{TEST_OPTIONS.name} names no option')
+    return options
+
+
 def wanted():
     """The options the two fragments name, with their last value (None: not set)."""
     want = {}
+    product_off = set()
     for fragment in FRAGMENTS:
         count = 0
         for line in fragment.read_text().splitlines():
@@ -88,10 +109,49 @@ def wanted():
             match = OFF.match(line)
             if match:
                 want[match[1]] = None
+                if fragment == FRAGMENTS[-1]:
+                    product_off.add(match[1])
                 count += 1
         if not count:
             raise Refused(f'{fragment.name} names no option')
+    for option in test_options():
+        if option not in product_off:
+            raise Refused(f'{option}: {FRAGMENTS[-1].name} must name it not set')
     return want
+
+
+def check_config(path, label):
+    """Check the shared test list in a resolved .config (build and image gates)."""
+    options = test_options()
+    # Also require the fragment to make every listed refusal explicit in the product build.
+    wanted()
+    data = path.read_bytes()
+    if len(data) > MAX_CONFIG:
+        raise Refused('configuration exceeds the size limit')
+    lines = data.decode('utf-8').splitlines()
+    if len(lines) < 3 or lines[1] != '# Automatically generated file; DO NOT EDIT.':
+        raise Refused('configuration is not one Kconfig wrote')
+    have = {}
+    for line in lines:
+        match = OPTION.match(line)
+        if match:
+            if match[1] in have:
+                raise Refused(f'{match[1]} is declared twice')
+            have[match[1]] = match[2]
+        else:
+            match = OFF.match(line)
+            if match:
+                if match[1] in have:
+                    raise Refused(f'{match[1]} is declared twice')
+                have[match[1]] = 'n'
+    faults = [f'{option}: wanted not set, found {have[option]}'
+              for option in sorted(options) if have.get(option, 'n') != 'n']
+    for fault in faults:
+        print(f'product-kernel: {label}: refused: {fault}')
+    if faults:
+        return 1
+    print(f'product-kernel: {label}: passes: {len(options)} test and injection options off')
+    return 0
 
 
 def bounded(stream, data, what, sized):
@@ -297,6 +357,14 @@ def extract(path, label):
 
 
 def main(argv):
+    if len(argv) in (3, 4) and argv[1] == '--check-config':
+        label = argv[3] if len(argv) == 4 else argv[2]
+        try:
+            return check_config(Path(argv[2]), label)
+        except Exception as error:
+            reason = str(error) if isinstance(error, Refused) else f'{type(error).__name__}: {error}'
+            print(f'product-kernel: {label}: refused: {reason}')
+            return 1
     if len(argv) in (3, 4) and argv[1] == '--extract':
         return extract(Path(argv[2]), argv[3] if len(argv) == 4 else argv[2])
     if len(argv) in (4, 5) and argv[1] == '--uki':

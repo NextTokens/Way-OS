@@ -171,7 +171,9 @@ configuration instead of by the class, and checked when provisioning and live:
   259 alike, which the check refuses; the comparison of the drop-ins on disk with the loaded
   ones stays as a second guard that no systemd state seen here reaches first.
 - **The check's cost.** It runs in the presenter's unit before every trusted screen, so it reads
-  each unit with one query, parses in the shell and starts one program at a time: one check
+  each unit with two queries (its properties with `systemctl show`; its start steps from the bus
+  with `busctl`, where no argument can pose as a step, field or property), parses in the shell
+  and starts one program at a time: one check
   starts about twenty processes, at most 3 at once (before fix round 2: 114 and 143, at most 9;
   the figures of this tip are in the unit's report). Measured peaks with it in the path: `way-sak.service` 6 tasks of 16 on
   both bases, `way-prompt.service` 8 of 32, the image's `way-image-session.service` 11 of 16.

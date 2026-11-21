@@ -280,14 +280,17 @@ and 4 and fail a boot unless an entry describes the report (the hook suite has o
   killed before its exit line, a forged hand-over (before the real one, with the guest
   powered off early, with a forged commitment, printed again once the secret is out), a ring
   that wrapped, a gap, a record too few or too many, a kernel line that cut the end line in
-  two, a burst of late records, a console that did not show the hand-over's own record,
+  two, a burst of late records (30, 300 and 3000), a console that did not show the hand-over's own record,
   lines a surviving process printed after the instance's end line, a QEMU that failed or
   ran into its time limit, a journal without its stop, a quiet image's shutdown offered as
   judged; a kernel record of each priority from 0 to 7, an entry of the allow-list in and
   out of its scope, without a reason, for another priority, a report an entry describes and
   one that never ends; a journal exported without priorities or with a record too few; the
   stub's words above and below each boundary, a machine that started twice, a console that
-  begins in the middle of the boot, a second hand-over after the judged one.
+  begins in the middle of the boot, a second hand-over after the judged one; and the ways
+  `run-vm.sh` ends once its run exists (a clean run with a TPM, a copy of the console that
+  failed, a command of its own that failed, a TERM while the guest runs): one verdict
+  line each, the reason, no stand-in left running, nothing but the log in the run's folder.
   Every case runs; the last line says how many gave another verdict than expected. Each case is
   one call of `expect` (`verdict.sh`), which appends its verdict line, `way-tools: ok …` or
   `way-tools: WRONG …`, to a ledger file in the scratch and then prints the same line. The

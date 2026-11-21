@@ -849,6 +849,8 @@ vm() {
     log=$(sed -n 's/^run-vm: PASS (\(.*\))$/\1/p; s/^run-vm: FAIL, see \(.*\)$/\1/p' "$SCRATCH/run.out")
     if [ -z "$log" ]; then
         got="no verdict line"
+    elif [ "$(printf '%s\n' "$log" | wc -l)" -ne 1 ]; then
+        got="$got, with more than one verdict line"
     else
         cmp -s "$log" "$SCRATCH/case/serial" || got="$got on another log than the prepared one"
         rm -f "$log"
@@ -1017,9 +1019,62 @@ vm fail "a kernel line between the console's opening and the end line that is in
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed "s|^WAY-KMSG-END|[   13.590000] $SPLAT_TEXT\n&|"
 vm fail "a splat the console showed between its opening and the end line"
-awk -v late="$LATE" 'BEGIN { for (i = 0; i < 300; i++) print late }' > "$SCRATCH/lines"
-vm_serial "$SCRATCH/none" "$SCRATCH/lines"
-vm pass "a burst of three hundred late records in the log"
+for count in 30 300 3000; do
+    awk -v late="$LATE" -v n="$count" 'BEGIN { for (i = 0; i < n; i++) print late }' > "$SCRATCH/lines"
+    vm_serial "$SCRATCH/none" "$SCRATCH/lines"
+    vm pass "a burst of $count late records in the log"
+done
+# Every way out of the runner, once the run's folder exists, gives one verdict line and leaves
+# nothing running. The stand-ins here say their processes: a guest that plays the prepared
+# console (and, with WL_TOOLS_HOLD, stays until it is stopped), a TPM that stays until stopped.
+mkdir -p "$SCRATCH/hold" "$SCRATCH/badcopy" "$SCRATCH/badtr"
+printf '%s\n' '#!/bin/sh' 'echo "$$" >> "$WL_TOOLS_CASE/pids"' 'cat "$WL_TOOLS_CASE/serial"' \
+    '[ -z "${WL_TOOLS_HOLD:-}" ] || exec sleep 60' > "$SCRATCH/hold/qemu-system-x86_64"
+printf '%s\n' '#!/bin/sh' 'echo "$$" >> "$WL_TOOLS_CASE/pids"' 'exec sleep 60' > "$SCRATCH/hold/swtpm"
+# The runner's copy of the console, failing after a little of it; every other sed is the real one.
+printf '%s\n' '#!/bin/sh' 'if [ "$*" = "-u -n -e p -e w /dev/fd/3" ]; then head -c 100 > /dev/fd/3; exit 4; fi' \
+    "exec $(command -v sed) \"\$@\"" > "$SCRATCH/badcopy/sed"
+# A command of the runner itself that fails (tr names the run's scopes, after the guest ended).
+printf '%s\n' '#!/bin/sh' 'exit 1' > "$SCRATCH/badtr/tr"
+chmod 755 "$SCRATCH/hold/qemu-system-x86_64" "$SCRATCH/hold/swtpm" "$SCRATCH/badcopy/sed" "$SCRATCH/badtr/tr"
+# vm_end <pass|fail> <name> <line the output must hold> <signal or -> [PATH entries]: run the
+# runner with the TPM on those stand-ins (and the signal sent to it once its guest is up); one
+# verdict line, that line, no stand-in still running, the run folder empty but for the log.
+# (TERM: a signal the shell ignored when it started, as nohup does to HUP, cannot be caught.)
+vm_end() {
+    rm -f "$SCRATCH/case/pids"
+    got=pass
+    PATH=${5:+$5:}$SCRATCH/hold:$SCRATCH/bin:$PATH WL_TOOLS_CASE=$SCRATCH/case WL_KERNEL_OUT=$KERNEL WL_VM_SECONDS=20 \
+        WL_VM_TPM=1 WL_TOOLS_HOLD=${4#-} sh "$WL/tools/run-vm.sh" "$NAME" > "$SCRATCH/run.out" 2>&1 &
+    runner=$!
+    if [ "$4" != - ]; then
+        tries=0
+        until [ "$(cat "$SCRATCH/case/pids" 2>/dev/null | wc -l)" -ge 2 ] && [ -s "$SCRATCH/run.out" ] || [ "$tries" -ge 100 ]; do
+            sleep 0.1
+            tries=$((tries + 1))
+        done
+        kill -s "$4" "$runner"
+    fi
+    wait "$runner" || got=fail
+    verdicts=$(grep -c -e '^run-vm: PASS (' -e '^run-vm: FAIL, see ' "$SCRATCH/run.out" || true)
+    [ "$verdicts" = 1 ] || got="$got, with $verdicts verdict lines"
+    grep -q -F -e "$3" "$SCRATCH/run.out" || got="$got, without '$3'"
+    tries=0
+    for pid in $(cat "$SCRATCH/case/pids" 2>/dev/null); do
+        while kill -0 "$pid" 2>/dev/null && [ "$tries" -lt 30 ]; do sleep 0.1; tries=$((tries + 1)); done
+        ! kill -0 "$pid" 2>/dev/null || got="$got, a stand-in left running"
+    done
+    log=$(sed -n 's/^run-vm: PASS (\(.*\))$/\1/p; s/^run-vm: FAIL, see \(.*\)$/\1/p' "$SCRATCH/run.out" | head -n 1)
+    if [ -n "$log" ]; then
+        rm -f "$log"
+        rmdir "$(dirname "$log")/tpm" "$(dirname "$log")" 2>/dev/null || got="$got, and files left in the run folder"
+    fi
+    expect "$1" "$got" "run-vm $2"
+}
+vm_end pass "a clean run with a TPM" "run-vm: PASS (" -
+vm_end fail "a copy of the console that failed" "run-vm: the copy of the console ended with status 4: " - "$SCRATCH/badcopy"
+vm_end fail "a command of the runner that failed after the guest" "run-vm: the run stopped before its verdict (status 1)" - "$SCRATCH/badtr"
+vm_end fail "a runner stopped by TERM while its guest runs" "run-vm: the run stopped before its verdict (status 143)" TERM
 # With the console open, a kernel line can cut a line the hand-over is printing: the two are
 # put apart again, the kernel's is judged, and the hand-over's stands.
 vm_serial "$SCRATCH/none" "$SCRATCH/none"

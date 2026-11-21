@@ -63,13 +63,14 @@ def fetch(url, target, proof, cache=Path('local/downloads/debian-sources')):
         return False
     with tempfile.NamedTemporaryFile(dir=target.parent) as temporary:
         h, size = hashlib.sha256(), 0
-        deadline = time.monotonic() + 180
+        # Allow a minute of setup, then at least 256 KiB/s for the pinned size.
+        deadline = time.monotonic() + 60 + proof[0] / 262144
         req = request.Request(url, headers={'User-Agent': 'waylinux-source-bundle/1'})
         with OPENER.open(req, timeout=45) as response:
             snapshot_url(response.geturl())
             while True:
                 check.require(time.monotonic() <= deadline, 'source response time')
-                block = response.read(min(1024 * 1024, proof[0] + 1 - size))
+                block = response.read1(min(65536, proof[0] + 1 - size))
                 check.require(time.monotonic() <= deadline, 'source response time')
                 if not block:
                     break
@@ -192,7 +193,7 @@ def main():
         result = plan(args.root_tar, args.inrelease_dir, args.cache, args.pins,
                       args.extra_source, args.vars, args.plan_only, companion=companion)
     except (check.Refusal, OSError, UnicodeError, ValueError, error.URLError,
-            MemoryError,
+            MemoryError, RecursionError,
             lzma.LZMAError, zlib.error, subprocess.TimeoutExpired,
             TimeoutError, EOFError, AttributeError, KeyError, TypeError) as failure:
         print(f'fetch-debian-sources: refused: {failure}', file=sys.stderr)

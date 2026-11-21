@@ -265,7 +265,7 @@ def main():
     try:
         installed, sources, files, shards = bundle(args)
     except (check.Refusal, OSError, UnicodeError, ValueError, tarfile.TarError,
-            MemoryError,
+            MemoryError, RecursionError,
             lzma.LZMAError, zlib.error, subprocess.TimeoutExpired,
             EOFError, AttributeError, KeyError, TypeError) as failure:
         print(f'bundle-sources: refused: {failure}', file=sys.stderr)

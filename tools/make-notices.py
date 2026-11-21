@@ -179,7 +179,7 @@ def main():
         packages, files = build(args.root_tar, args.output, args.epoch, args.extra,
                                 source_plan, args.cache, args.project_archive)
     except (check.Refusal, OSError, UnicodeError, ValueError, tarfile.TarError,
-            MemoryError,
+            MemoryError, RecursionError,
             lzma.LZMAError, zlib.error, subprocess.TimeoutExpired,
             EOFError, AttributeError, KeyError, TypeError) as error:
         print(f'make-notices: refused: {error}', file=sys.stderr)

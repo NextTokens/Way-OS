@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Host fixtures for the source verifier and notices builder."""
+import base64
 import hashlib
 import contextlib
 import gzip
@@ -44,8 +45,10 @@ def tracked_paths(root):
     if (root / '.git').exists():
         return [entry.decode('utf-8') for entry in subprocess.check_output(
             ['git', 'ls-files', '-z'], cwd=root).split(b'\0') if entry]
+    # Plain export only: generated Python cache files are not tracked content.
     return sorted(path.relative_to(root).as_posix() for path in root.rglob('*')
-                  if path.is_file() and path.relative_to(root).parts[0] not in ('local', '.git'))
+                  if path.is_file() and path.relative_to(root).parts[0] not in
+                  ('local', '.git') and '__pycache__' not in path.relative_to(root).parts)
 
 
 def tar(path, files, epoch=100, gzip=False, metadata=None, sorted_names=True):
@@ -108,6 +111,53 @@ class SourceCases(unittest.TestCase):
                 list(archive)
         self.refuses('tar read size', read_plain)
 
+    def test_extension_header_chain_count(self):
+        for kind in (tarfile.XHDTYPE, tarfile.GNUTYPE_LONGNAME,
+                     tarfile.GNUTYPE_LONGLINK):
+            with self.subTest(kind=kind):
+                path = self.root / ('chain-' + kind.decode('ascii') + '.tar')
+                payload = (b'11 x=abcde\n' if kind == tarfile.XHDTYPE
+                           else b'foo\0')
+                with path.open('wb') as output:
+                    for _ in range(1200):
+                        header = tarfile.TarInfo('extension')
+                        header.type, header.size = kind, 1024
+                        output.write(header.tobuf(format=tarfile.USTAR_FORMAT))
+                        output.write(payload.ljust(1024, b'\0'))
+                    output.write(tarfile.TarInfo('member').tobuf(
+                        format=tarfile.USTAR_FORMAT))
+                    output.write(b'\0' * 1024)
+                def consume():
+                    with check.tar_reader(path) as archive:
+                        list(archive)
+                self.refuses('tar extension bounds', consume)
+
+    def test_extension_header_chain_bytes_under_memory_limit(self):
+        path = self.root / 'large-chain.tar'
+        with path.open('wb') as output:
+            for _ in range(40):
+                header = tarfile.TarInfo('extension')
+                header.type, header.size = tarfile.XHDTYPE, 8 * 1024 * 1024
+                output.write(header.tobuf(format=tarfile.USTAR_FORMAT))
+                output.write(b'11 x=abcde\n')
+                output.seek(header.size - 11, os.SEEK_CUR)
+            output.write(tarfile.TarInfo('member').tobuf(
+                format=tarfile.USTAR_FORMAT))
+            output.write(b'\0' * 1024)
+        code = ("import importlib.util,pathlib,sys;"
+                "s=importlib.util.spec_from_file_location('check','tools/check-sources.py');"
+                "c=importlib.util.module_from_spec(s);s.loader.exec_module(c);"
+                "\ntry:\n with c.tar_reader(pathlib.Path(sys.argv[1])) as a:list(a)"
+                "\nexcept c.Refusal as e:sys.exit(0 if 'tar extension bounds' in str(e) else 2)"
+                "\nsys.exit(3)")
+        def limits():
+            resource.setrlimit(resource.RLIMIT_CORE, (1, 1))
+            resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024,) * 2)
+        result = subprocess.run([sys.executable, '-B', '-c', code, str(path)],
+                                cwd=ROOT, capture_output=True, timeout=60,
+                                preexec_fn=limits)
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace')[-500:])
+
     def test_sparse_member_rejected(self):
         sparse = tarfile.TarInfo('sparse')
         sparse.type = tarfile.GNUTYPE_SPARSE
@@ -163,6 +213,8 @@ class SourceCases(unittest.TestCase):
                 contextlib.redirect_stdout(output):
             self.assertEqual(check.main(), 0)
         self.assertIn('not checked (not yet verifiable on this bundle)', output.getvalue())
+        self.assertIn('kernel, project and notices assets checked by digest only',
+                      output.getvalue())
 
     def test_bundle_tool_versions_are_recorded(self):
         description = (ROOT / 'tests/way-sources/README.md').read_text()
@@ -175,6 +227,8 @@ class SourceCases(unittest.TestCase):
         (export / 'COPYING').write_text('terms\n')
         (export / 'local').mkdir()
         (export / 'local/generated').write_text('scratch\n')
+        (export / '__pycache__').mkdir()
+        (export / '__pycache__/generated.pyc').write_bytes(b'cache')
         self.assertEqual(tracked_paths(export), ['COPYING'])
 
     def test_r1_index_digest_and_main(self):
@@ -435,6 +489,30 @@ class SourceCases(unittest.TestCase):
                             {'project/kernel/series/first/0001.patch': patch,
                              'project/kernel/series/second/0001.patch': second_patch},
                             second_tree, self.root)
+        (repo / 'binary.bin').write_bytes(b'\0' * (1024 * 1024))
+        git('add', '-A')
+        git('commit', '-q', '-m', 'binary change')
+        binary_patch = git('format-patch', '--binary', '-1', '--stdout')
+        self.assertIn(b'GIT binary patch', binary_patch)
+        binary_tree = git('rev-parse', 'HEAD^{tree}').decode().strip()
+        headers, body = binary_patch.split(b'\n\n', 1)
+        encoded = (headers + b'\nMIME-Version: 1.0\n'
+                   b'Content-Type: text/plain; charset=UTF-8\n'
+                   b'Content-Transfer-Encoding: base64\n\n' +
+                   base64.encodebytes(body))
+        self.assertNotIn(b'GIT binary patch', encoded)
+        self.refuses('R6 raw patch', lambda: check.replay_kernel(
+            upstream, sha(upstream.read_bytes()), '1.0.0',
+            {'project/kernel/series/first/0001.patch': patch,
+             'project/kernel/series/second/0001.patch': second_patch,
+             'project/kernel/series/third/0001.patch': encoded},
+            binary_tree, self.root))
+        with mock.patch.object(check, 'MAX_REPLAY_BYTES', 8, create=True):
+            self.refuses('R6 replay output bounds', lambda: check.replay_kernel(
+                upstream, sha(upstream.read_bytes()), '1.0.0',
+                {'project/kernel/series/first/0001.patch': patch,
+                 'project/kernel/series/second/0001.patch': second_patch},
+                second_tree, self.root))
         self.refuses('R6 series tree replay', lambda: check.replay_kernel(
             upstream, sha(upstream.read_bytes()), '1.0.0',
             {'project/kernel/series/0001.patch': patch}, 'a' * 40, self.root))
@@ -1079,6 +1157,51 @@ class SourceCases(unittest.TestCase):
                 url, target, (4, sha(b'good')), cache))
         self.assertFalse(target.exists())
 
+    def test_fetch_trickle_and_size_scaled_deadline(self):
+        cache = self.root / 'cache'
+        cache.mkdir()
+        url = 'https://snapshot.debian.org/archive/debian/import/pool/main/e/example/example.dsc'
+
+        class Response:
+            def __init__(self, block, count):
+                self.block, self.left = block, count
+            def geturl(self):
+                return url
+            def __enter__(self):
+                return self
+            def __exit__(self, *_args):
+                pass
+            def read(self, *_args):
+                raise AssertionError('blocking read used')
+            def read1(self, amount):
+                assert amount <= 65536
+                if not self.left:
+                    return b''
+                self.left -= 1
+                return self.block
+
+        class Opener:
+            def __init__(self, block, count):
+                self.block, self.count = block, count
+            def open(self, _request, timeout):
+                self_test.assertEqual(timeout, 45)
+                return Response(self.block, self.count)
+
+        self_test = self
+        with mock.patch.object(fetcher, 'OPENER', Opener(b'g', 4)):
+            self.assertTrue(fetcher.fetch(url, cache / 'small', (4, sha(b'gggg')), cache))
+        block = b'\0' * 65536
+        total = 64 * 1024 * 1024
+        h = hashlib.sha256()
+        for _ in range(total // len(block)):
+            h.update(block)
+        moments = iter([0])
+        with mock.patch.object(fetcher, 'OPENER', Opener(block, total // len(block))), \
+                mock.patch.object(fetcher.time, 'monotonic',
+                                  side_effect=lambda: next(moments, 200)):
+            self.assertTrue(fetcher.fetch(url, cache / 'large',
+                                          (total, h.hexdigest()), cache))
+
     def test_review_input_boundaries(self):
         own = self.root / 'own.list'
         own.write_text('# example\n# a comment\nlocal-package\n')
@@ -1267,7 +1390,8 @@ class SourceCases(unittest.TestCase):
                                  '--image-manifest', 'manifest', '--outer-commit', 'a' * 40,
                                  '--epoch', '100']))
         errors = (zlib.error('bad gzip'), subprocess.TimeoutExpired('decoder', 1),
-                  lzma.LZMAError('bad xz'), MemoryError('allocation refused'))
+                  lzma.LZMAError('bad xz'), MemoryError('allocation refused'),
+                  RecursionError('nested archive headers'))
         for module, function, argv in cases:
             for failure in errors:
                 with self.subTest(module=module.__name__, failure=type(failure).__name__):

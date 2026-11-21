@@ -136,7 +136,8 @@ class BoundedReader:
         if amount < 0:
             amount = min(1024 * 1024, self.limit + 1 - self.total)
         else:
-            require(amount <= MAX_TAR_READ, 'tar read size')
+            # tarfile's stream asks for small records; SafeTarInfo bounds the
+            # extension payload that tarfile assembles from those records.
             amount = min(amount, self.limit + 1 - self.total)
         require(amount > 0, self.reason)
         data = self.source.read(amount)
@@ -146,13 +147,31 @@ class BoundedReader:
 
 
 class SafeTarInfo(tarfile.TarInfo):
+    def _extension(self, archive):
+        count = getattr(archive, '_source_extension_count', 0) + 1
+        total = (getattr(archive, '_source_extension_bytes', 0) +
+                 512 + self._block(self.size))
+        # Four headers cover pax plus GNU long path/link metadata. The payload
+        # budget also covers the longest metadata emitted by our archivers.
+        require(count <= 4 and total <= MAX_TAR_READ + 4 * 512,
+                'tar extension bounds')
+        archive._source_extension_count = count
+        archive._source_extension_bytes = total
+
     def _proc_pax(self, archive):
         require(0 <= self.size <= MAX_TAR_READ, 'tar read size')
+        self._extension(archive)
         return super()._proc_pax(archive)
 
     def _proc_gnulong(self, archive):
         require(0 <= self.size <= MAX_TAR_READ, 'tar read size')
+        self._extension(archive)
         return super()._proc_gnulong(archive)
+
+    def _proc_builtin(self, archive):
+        archive._source_extension_count = 0
+        archive._source_extension_bytes = 0
+        return super()._proc_builtin(archive)
 
     def _proc_sparse(self, _archive):
         raise Refusal('tar sparse member')
@@ -823,6 +842,10 @@ def kernel_inputs(project, anchors, tar_values, fields, selected, kernel_sha, sh
             tar_values['kernel/.config'], 'R6 image kernel config')
 
 
+MAX_REPLAY_BYTES = 256 * 1024 * 1024
+MAX_REPLAY_FILES = 20000
+
+
 def replay_kernel(kernel_tar, kernel_sha, version, patches, expected_tree, scratch_parent):
     """Replay the series in a bounded private tree, without mounting or running source code."""
     require(digest(kernel_tar, 256 * 1024 * 1024)[1] == kernel_sha, 'R6 replay tarball')
@@ -902,7 +925,7 @@ def replay_kernel(kernel_tar, kernel_sha, version, patches, expected_tree, scrat
                                     preexec_fn=limit_core,
                                     env=clean_env)
             require(result.returncode == 0, 'R6 series replay')
-            return result.stdout.strip().decode('ascii')
+            return result.stdout
 
         # The verified upstream tar has no .git member. This fresh scratch repository has
         # no inherited configuration; hooks, filters and the filesystem monitor are off.
@@ -912,27 +935,81 @@ def replay_kernel(kernel_tar, kernel_sha, version, patches, expected_tree, scrat
         run([*safe, 'add', '-A'])
         run([*safe, '-c', 'user.name=source-check',
              '-c', 'user.email=source-check@invalid', 'commit', '-q', '-m', 'Base import'])
-        patch_paths = []
+        written_bytes, written_files = 0, 0
         for number, (relative, data) in enumerate(sorted(patches.items())):
             require(not any(line.strip() == b'GIT binary patch' for line in data.splitlines()),
                     'R6 binary patch')
+            require(any(line.startswith(b'diff --git ') for line in data.splitlines()),
+                    'R6 raw patch')
             for line in data.splitlines():
                 candidate = None
                 if line.startswith(b'diff --git '):
                     candidate = line.rsplit(b' b/', 1)[-1]
                 elif line.startswith((b'+++ b/', b'--- a/')):
                     candidate = line[6:]
-                elif line.startswith((b'rename to ', b'copy to ')):
+                elif line.startswith((b'rename from ', b'rename to ',
+                                      b'copy from ', b'copy to ')):
                     candidate = line.split(b' ', 2)[-1]
                 if candidate is not None:
                     require(b'.git' not in candidate.split(b'/'), 'R6 patch repository metadata')
             path = temporary / f'patch-{number:05d}.patch'
             path.write_bytes(data)
-            patch_paths.append(str(path))
-        run([*safe, '-c', 'user.name=source-check',
-             '-c', 'user.email=source-check@invalid', 'am', '-q', '--keep-cr',
-             *patch_paths])
-        require(run([*safe, 'rev-parse', 'HEAD^{tree}']) == expected_tree,
+            # Ask git to parse the same raw bytes it will apply. With -z, a
+            # rename/copy entry has an empty path followed by old and new names.
+            stats = run([*safe, 'apply', '--numstat', '-z', str(path)])
+            touched = []
+            fields = stats.split(b'\0')
+            i = 0
+            while i < len(fields) and fields[i]:
+                row = fields[i]
+                require(row.count(b'\t') >= 2, 'R6 patch paths')
+                path_bytes = row.split(b'\t', 2)[2]
+                if not path_bytes:
+                    require(i + 2 < len(fields), 'R6 patch paths')
+                    touched.append(name(fields[i + 1].decode('utf-8')))
+                    path_bytes = fields[i + 2]
+                    i += 2
+                touched.append(name(path_bytes.decode('utf-8')))
+                i += 1
+            require(bool(touched), 'R6 patch paths')
+            written_files += len(touched)
+            # A text patch can add no more payload bytes than it carries.
+            # Existing touched files may be rewritten by git apply.
+            estimate = len(data)
+            for relative_path in touched:
+                target = tree / relative_path
+                require(target.resolve(strict=False) == tree or
+                        tree in target.resolve(strict=False).parents,
+                        'R6 patch path root')
+                if target.is_symlink():
+                    estimate += len(os.readlink(target).encode('utf-8'))
+                elif target.exists():
+                    estimate += target.stat().st_size
+            require(written_files <= MAX_REPLAY_FILES and
+                    written_bytes + estimate <= MAX_REPLAY_BYTES,
+                    'R6 replay output bounds')
+            run([*safe, 'apply', '--index', str(path)])
+            changed = [item for item in run([*safe, 'diff', '--cached',
+                                               '--name-only', '-z', 'HEAD']).split(b'\0')
+                       if item]
+            require(bool(changed) and len(changed) <= len(touched), 'R6 patch paths')
+            actual = 0
+            for raw in changed:
+                relative_path = name(raw.decode('utf-8'))
+                target = tree / relative_path
+                require(target.resolve(strict=False) == tree or
+                        tree in target.resolve(strict=False).parents,
+                        'R6 patch path root')
+                if target.is_symlink():
+                    actual += len(os.readlink(target).encode('utf-8'))
+                elif target.exists():
+                    actual += target.stat().st_size
+            written_bytes += actual
+            require(written_bytes <= MAX_REPLAY_BYTES, 'R6 replay output bounds')
+            run([*safe, '-c', 'user.name=source-check',
+                 '-c', 'user.email=source-check@invalid', 'commit', '-q',
+                 '-m', f'Patch {number + 1}'])
+        require(run([*safe, 'rev-parse', 'HEAD^{tree}']).decode('ascii').strip() == expected_tree,
                 'R6 series tree replay')
 
 
@@ -1127,7 +1204,7 @@ def main():
         require(args.source_only or args.kernel_sha is not None, 'R6 kernel sha required')
         packages, sources = verify(args)
     except (Refusal, OSError, UnicodeError, tarfile.TarError, lzma.LZMAError, zlib.error,
-            MemoryError,
+            MemoryError, RecursionError,
             subprocess.TimeoutExpired,
             ValueError, EOFError, AttributeError, KeyError, TypeError) as error:
         print(f'check-sources: refused: {error}', file=sys.stderr)
@@ -1135,7 +1212,8 @@ def main():
     if args.source_only:
         print(f'check-sources: source-only passed: {packages} installed packages, {sources} source pairs; '
               'R1 Sources chain, R3 and R7 checked; R1 binary indexes, R2, R4, R5 and R6 '
-              'not checked (not yet verifiable on this bundle)')
+              'not checked (not yet verifiable on this bundle); '
+              'kernel, project and notices assets checked by digest only')
     else:
         print(f'check-sources: passed: {packages} installed packages, {sources} source pairs')
     return 0

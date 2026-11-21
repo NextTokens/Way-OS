@@ -1,0 +1,16 @@
+# The signers of the distribution's Secure Boot programs at the pinned archive, by
+# subject key identifier: <key id> <certificate SHA-256> <subject>. Derived by
+# tools/instance/payloads/boot-packages (derive.py) from:
+# index debian/trixie 20261117T203056Z 0584fba32e13e0ab8285fb16c27adea1ec03a73669c18702821094fd6ca86675
+# index debian/trixie-updates 20261117T203056Z 871ca324ca5e0d5e848fafbd9be0b6ff245563ef2362f685d15ccefc55a0a294
+# index debian-security/trixie-security 20261117T223407Z 619dd69e766c1f8ea8dd5bb1741154960804a8b9849b021e14c8fd1c6af269ab
+6ccece7e4c6c0d1f6149f3dd27dfcc5cbb419ea1 079646974bce09b1f04da67bd722d1fb0947ae4c4010bccdbba52d5b23cbf1a2 CN=Debian Secure Boot CA
+ab9649fffe4acd9d7227ca13bfe270bd05097cad a84a932361ca073ccc186d4cd5a465194e4b38aba08e01f7f5c4624cac361c77 CN=Debian Secure Boot Signer 2022 - fwupd
+0c8739172d1638175fe7a03b2a842be6a287953a 71024100bf7718749440e65f9360f8df6f9a28d0842d3a493dfcbfcbc478991d CN=Debian Secure Boot Signer 2022 - grub2
+14011249c2675ea8e5148542202005810584b25f 65378fdbd50b85960563bac3923b4cf6e43f60b7c969c1527ce2ca34f82f2dc5 CN=Debian Secure Boot Signer 2022 - linux
+b92f3302ffad80a77403cc3af669bf1145246a30 bc75dc6b1bf285c2cf2e9c4e10aa24c1e3e152ca3a0e2bd1392c702968121a31 CN=Debian Secure Boot Signer 2022 - shim
+94242386d459614639fab9ab02e0bdeaac07d4ac 68495b49f7ea64b0467069b491e0676b229349f0670a1327184352e271649a22 CN=Debian Secure Boot Signer 2024 - 20425036 - systemd-boot
+13adbf4309bd82709c8cd54f316ed522988a1bd4 48e99b991f57fc52f76149599bff0a58c47154229b9f8d603ac40d3500248507 CN=Microsoft Corporation UEFI CA 2011,O=Microsoft Corporation,L=Redmond,ST=Washington,C=US
+58787a0481a55da2d32a81dca454f2e50c5eb9b0 a538829c015ee28bf0c9a4ed9d2bb346e245c6bbab85724bad1a3265228ac271 CN=Microsoft UEFI CA 2023 signer,O=Microsoft Corporation,L=Redmond,ST=Washington,C=US
+81aa6b3244c935bce0d6628af39827421e32497d f6124e34125bee3fe6d79a574eaa7b91c0e7bd9d929c1a321178efd611dad901 CN=Microsoft UEFI CA 2023,O=Microsoft Corporation,C=US
+01a8fb40f7653c39356755e3e5381a3dee91b65d 9bb5d35801594fa0101e044fcc54c364d6e268daa0a07d9951f9eae5da7b6e79 CN=Microsoft Windows UEFI Driver Publisher,O=Microsoft Corporation,L=Redmond,ST=Washington,C=US

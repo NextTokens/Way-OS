@@ -1,0 +1,332 @@
+# Product kernel test and injection facilities. CONFIG symbol, TAB, reason.
+# Scan: prompted bool/tristate entries in lib/Kconfig.debug Kernel Testing and Coverage
+# and its KUnit/crypto-test sources; prompted test/injection/benchmark entries in other
+# x86-relevant Kconfig files; the Way patch series; both review notes.
+# The prompt scan may miss a facility described only in help or under a neutral prompt;
+# review Kconfig help and new menus when the kernel version changes.
+CONFIG_ACPI_APEI_EINJ	Kconfig test or injection facility: APEI Error INJection (EINJ)
+CONFIG_ACPI_APEI_EINJ_CXL	Kconfig test or injection facility: CXL Error INJection Support
+CONFIG_ACPI_WMI_MARSHALLING_KUNIT_TEST	Kconfig test or injection facility: KUnit Test for ACPI-WMI marshalling
+CONFIG_ACPI_WMI_STRING_KUNIT_TEST	Kconfig test or injection facility: KUnit Test for ACPI-WMI string conversion
+CONFIG_AF_RXRPC_INJECT_LOSS	Kconfig test or injection facility: Inject packet loss into RxRPC packet stream
+CONFIG_AF_RXRPC_INJECT_RX_DELAY	Kconfig test or injection facility: Inject delay into packet reception
+CONFIG_AF_RXRPC_KUNIT_TEST	Kconfig test or injection facility: RxRPC crypto KUnit test
+CONFIG_ASYNC_RAID6_TEST	Kconfig test or injection facility: Self test for hardware accelerated raid6 recovery
+CONFIG_ATH5K_TEST_CHANNELS	Kconfig test or injection facility: Enables testing channels on ath5k
+CONFIG_ATH9K_TX99	Kconfig test or injection facility: Atheros ath9k TX99 testing support
+CONFIG_ATH_REG_DYNAMIC_USER_CERT_TESTING	Kconfig test or injection facility: Atheros dynamic user regulatory testing
+CONFIG_ATOMIC64_SELFTEST	Kconfig test or injection facility: Perform an atomic64_t self-test
+CONFIG_BACKTRACE_SELF_TEST	Kconfig test or injection facility: Self test for the backtrace code
+CONFIG_BASE64_KUNIT	Kconfig test or injection facility: KUnit test for base64 decoding and encoding
+CONFIG_BITFIELD_KUNIT	Kconfig test or injection facility: KUnit test bitfield functions at runtime
+CONFIG_BITOPS_KUNIT	Kconfig test or injection facility: KUnit test for bitops
+CONFIG_BITS_TEST	Kconfig test or injection facility: KUnit test for bit functions and macros
+CONFIG_BLACKHOLE_DEV_KUNIT_TEST	Kconfig test or injection facility: Test blackhole netdev functionality
+CONFIG_BLK_DEV_NULL_BLK	Kconfig test or injection facility: Null test block driver
+CONFIG_BLK_DEV_NULL_BLK_FAULT_INJECTION	Kconfig test or injection facility: Support fault injection for Null test block driver
+CONFIG_BLK_ERROR_INJECTION	Injects block layer errors
+CONFIG_BT_SELFTEST	Kconfig test or injection facility: Bluetooth self testing support
+CONFIG_BT_SELFTEST_ECDH	Kconfig test or injection facility: ECDH test cases
+CONFIG_BT_SELFTEST_SMP	Kconfig test or injection facility: SMP test cases
+CONFIG_CACHEFILES_ERROR_INJECTION	Kconfig test or injection facility: Provide error injection for cachefiles
+CONFIG_CEC_PIN_ERROR_INJ	Kconfig test or injection facility: Enable CEC error injection support
+CONFIG_CHECKSUM_KUNIT	Kconfig test or injection facility: KUnit test checksum functions at runtime
+CONFIG_CLK_FD_KUNIT_TEST	Kconfig test or injection facility: Basic fractional divider type Kunit test
+CONFIG_CLK_FIXED_RATE_KUNIT_TEST	Kconfig test or injection facility: Basic fixed rate clk type KUnit test
+CONFIG_CLK_GATE_KUNIT_TEST	Kconfig test or injection facility: Basic gate type Kunit test
+CONFIG_CMDLINE_KUNIT_TEST	Kconfig test or injection facility: KUnit test for cmdline API
+CONFIG_COMEDI_TESTS_EXAMPLE	Kconfig test or injection facility: Comedi example unit-test module
+CONFIG_COMEDI_TESTS_NI_ROUTES	Kconfig test or injection facility: NI routing unit-test module
+CONFIG_CONTEXT_ANALYSIS_TEST	Kconfig test or injection facility: Compiler context-analysis warnings test
+CONFIG_CPA_DEBUG	Kconfig test or injection facility: CPA self-test code
+CONFIG_CPUMASK_KUNIT_TEST	Kconfig test or injection facility: KUnit test for cpumask
+CONFIG_CRC_BENCHMARK	Kconfig test or injection facility: Benchmark for the CRC functions
+CONFIG_CRC_ENABLE_ALL_FOR_KUNIT	Kconfig test or injection facility: Enable all CRC functions for KUnit test
+CONFIG_CRYPTO_DEV_FSL_CAAM_RNG_TEST	Kconfig test or injection facility: Test caam rng
+CONFIG_CRYPTO_DEV_QAT_ERROR_INJECTION	Kconfig test or injection facility: Support for Intel(R) QAT Devices Heartbeat Error Injection
+CONFIG_CRYPTO_JITTERENTROPY_TESTINTERFACE	Kconfig support for test facility CRYPTO_JITTERENTROPY_TESTINTERFACE
+CONFIG_CRYPTO_LIB_AES_CBC_MACS_KUNIT_TEST	Kconfig test or injection facility: KUnit tests for AES-CMAC, AES-XCBC-MAC, and AES-CBC-MAC
+CONFIG_CRYPTO_LIB_AES_CCM_KUNIT_TEST	Kconfig test or injection facility: KUnit tests for AES-CCM
+CONFIG_CRYPTO_LIB_AES_GCM_KUNIT_TEST	Kconfig test or injection facility: KUnit tests for AES-GCM
+CONFIG_CRYPTO_LIB_BENCHMARK	Kconfig test or injection facility: Include benchmarks in KUnit tests for cryptographic functions
+CONFIG_CRYPTO_LIB_BLAKE2B_KUNIT_TEST	Kconfig test or injection facility: KUnit tests for BLAKE2b
+CONFIG_CRYPTO_LIB_BLAKE2S_KUNIT_TEST	Kconfig test or injection facility: KUnit tests for BLAKE2s
+CONFIG_CRYPTO_LIB_CHACHA20POLY1305_KUNIT_TEST	Kconfig test or injection facility: KUnit tests for ChaCha20Poly1305
+CONFIG_CRYPTO_LIB_CURVE25519_KUNIT_TEST	Kconfig test or injection facility: KUnit tests for Curve25519
+CONFIG_CRYPTO_LIB_ENABLE_ALL_FOR_KUNIT	Kconfig test or injection facility: Enable all crypto library code for KUnit tests
+CONFIG_CRYPTO_LIB_GHASH_KUNIT_TEST	Kconfig test or injection facility: KUnit tests for GHASH
+CONFIG_CRYPTO_LIB_MD5_KUNIT_TEST	Kconfig test or injection facility: KUnit tests for MD5
+CONFIG_CRYPTO_LIB_MLDSA_KUNIT_TEST	Kconfig test or injection facility: KUnit tests for ML-DSA
+CONFIG_CRYPTO_LIB_NH_KUNIT_TEST	Kconfig test or injection facility: KUnit tests for NH
+CONFIG_CRYPTO_LIB_POLY1305_KUNIT_TEST	Kconfig test or injection facility: KUnit tests for Poly1305
+CONFIG_CRYPTO_LIB_POLYVAL_KUNIT_TEST	Kconfig test or injection facility: KUnit tests for POLYVAL
+CONFIG_CRYPTO_LIB_SHA1_KUNIT_TEST	Kconfig test or injection facility: KUnit tests for SHA-1
+CONFIG_CRYPTO_LIB_SHA256_KUNIT_TEST	Kconfig test or injection facility: KUnit tests for SHA-224 and SHA-256
+CONFIG_CRYPTO_LIB_SHA3_KUNIT_TEST	Kconfig test or injection facility: KUnit tests for SHA-3
+CONFIG_CRYPTO_LIB_SHA512_KUNIT_TEST	Kconfig test or injection facility: KUnit tests for SHA-384 and SHA-512
+CONFIG_CRYPTO_LIB_SM3_KUNIT_TEST	Kconfig test or injection facility: KUnit tests for SM3
+CONFIG_CRYPTO_USER_API_RNG_CAVP	Kconfig test or injection facility: Enable CAVP testing of DRBG
+CONFIG_CXL_REGION_INVALIDATION_TEST	Kconfig test or injection facility: CXL: Region Cache Management Bypass (TEST)
+CONFIG_DAMON_KUNIT_TEST	Kconfig test or injection facility: Test for damon
+CONFIG_DAMON_SYSFS_KUNIT_TEST	Kconfig test or injection facility: Test for damon sysfs interface
+CONFIG_DAMON_VADDR_KUNIT_TEST	Kconfig test or injection facility: Test for DAMON operations
+CONFIG_DEBUG_IMR_SELFTEST	Kconfig test or injection facility: Isolated Memory Region self test
+CONFIG_DEBUG_NMI_SELFTEST	Kconfig test or injection facility: NMI Selftest
+CONFIG_DEBUG_OBJECTS_SELFTEST	Kconfig test or injection facility: Debug objects selftest
+CONFIG_DEBUG_TEST_DRIVER_REMOVE	Kconfig test or injection facility: Test driver remove calls during probe (UNSTABLE)
+CONFIG_DEBUG_WW_MUTEX_SLOWPATH	Kconfig test or injection facility: Wait/wound mutex debugging: Slowpath testing
+CONFIG_DIMLIB_KUNIT_TEST	Kconfig test or injection facility: KUnit test for the DIM library
+CONFIG_DMATEST	DMA test client
+CONFIG_DRBD_FAULT_INJECTION	Kconfig test or injection facility: DRBD fault injection
+CONFIG_DRM_XE_USERPTR_INVAL_INJECT	Kconfig test or injection facility: Inject userptr invalidation -EINVAL errors
+CONFIG_DVB_TEST_DRIVERS	Kconfig test or injection facility: DVB test drivers
+CONFIG_EFI_TEST	EFI test driver
+CONFIG_EVENT_TRACE_STARTUP_TEST	Kconfig test or injection facility: Run selftest on trace events
+CONFIG_EVENT_TRACE_TEST_SYSCALLS	Kconfig test or injection facility: Run selftest on syscall events
+CONFIG_F2FS_FAULT_INJECTION	Kconfig test or injection facility: F2FS fault injection facility
+CONFIG_FAILSLAB	Kconfig test or injection facility: Fault-injection capability for kmalloc
+CONFIG_FAIL_FUNCTION	Kconfig test or injection facility: Fault-injection capability for functions
+CONFIG_FAIL_FUTEX	Kconfig test or injection facility: Fault-injection capability for futexes
+CONFIG_FAIL_IO_TIMEOUT	Kconfig test or injection facility: Fault-injection capability for faking disk interrupts
+CONFIG_FAIL_MAKE_REQUEST	Kconfig test or injection facility: Fault-injection capability for disk IO
+CONFIG_FAIL_MMC_REQUEST	Kconfig test or injection facility: Fault-injection capability for MMC IO
+CONFIG_FAIL_PAGE_ALLOC	Kconfig test or injection facility: Fault-injection capability for alloc_pages()
+CONFIG_FAIL_SKB_REALLOC	Kconfig test or injection facility: Fault-injection capability forcing skb to reallocate
+CONFIG_FAIL_SUNRPC	Kconfig test or injection facility: Fault-injection capability for SunRPC
+CONFIG_FAULT_INJECTION	Kernel fault injection framework
+CONFIG_FAULT_INJECTION_CONFIGFS	Kconfig test or injection facility: Configfs interface for fault-injection capabilities
+CONFIG_FAULT_INJECTION_DEBUG_FS	Kconfig test or injection facility: Debugfs entries for fault-injection capabilities
+CONFIG_FAULT_INJECTION_STACKTRACE_FILTER	Kconfig test or injection facility: stacktrace filter for fault-injection capabilities
+CONFIG_FAULT_INJECTION_USERCOPY	Kconfig test or injection facility: Fault injection capability for usercopy functions
+CONFIG_FB_VIRTUAL	Kconfig test or injection facility: Virtual Frame Buffer support (ONLY FOR TESTING!)
+CONFIG_FFS_KUNIT_TEST	Kconfig test or injection facility: KUnit test ffs-family functions at runtime
+CONFIG_FIND_BIT_BENCHMARK	Kconfig test or injection facility: Test find_bit functions
+CONFIG_FIND_BIT_BENCHMARK_RUST	Kconfig test or injection facility: Test find_bit functions in Rust
+CONFIG_FORTIFY_KUNIT_TEST	Kconfig test or injection facility: Test fortified str*() and mem*() function internals at runtime
+CONFIG_FPGA_KUNIT_TESTS	Kconfig test or injection facility: KUnit test for the FPGA subsystem
+CONFIG_FPROBE_SANITY_TEST	Kconfig test or injection facility: Self test for fprobe
+CONFIG_FSL_BMAN_TEST_API	Kconfig test or injection facility: High-level API self-test
+CONFIG_FSL_QMAN_TEST_API	Kconfig test or injection facility: QMan high-level self-test
+CONFIG_FSL_QMAN_TEST_STASH	Kconfig test or injection facility: QMan 'hot potato' data-stashing self-test
+CONFIG_FTRACE_STARTUP_TEST	Kconfig test or injection facility: Perform a startup test on ftrace
+CONFIG_FUNCTION_ERROR_INJECTION	Overrides annotated function return values for error testing
+CONFIG_GCD_KUNIT_TEST	Kconfig test or injection facility: Greatest common divisor test
+CONFIG_GLOB_KUNIT_TEST	Kconfig test or injection facility: Glob matching test
+CONFIG_GPIO_KUNIT	Kconfig test or injection facility: Build GPIO Kunit test cases
+CONFIG_GPIO_MOCKUP	Kconfig test or injection facility: GPIO Testing Driver (DEPRECATED)
+CONFIG_GPIO_VIRTUSER	Kconfig test or injection facility: GPIO Virtual User Testing Module
+CONFIG_GUP_TEST	get-user-pages test driver
+CONFIG_HASHTABLE_KUNIT_TEST	Kconfig test or injection facility: KUnit Test for Kernel Hashtable structures
+CONFIG_HASH_KUNIT_TEST	Kconfig test or injection facility: KUnit Test for integer hash functions
+CONFIG_HTE_TEGRA194_TEST	Kconfig test or injection facility: NVIDIA Tegra194 HTE Test
+CONFIG_HWPOISON_INJECT	Injects hardware poison into memory pages
+CONFIG_HW_BREAKPOINT_KUNIT_TEST	Kconfig test or injection facility: Test hw_breakpoint constraints accounting
+CONFIG_HYPERV_TESTING	Kconfig test or injection facility: Microsoft Hyper-V driver testing
+CONFIG_I2C_STUB	Kconfig test or injection facility: I2C/SMBus Test Stub
+CONFIG_IBMVETH_KUNIT_TEST	Kconfig test or injection facility: KUnit test for IBM LAN Virtual Ethernet support
+CONFIG_IEEE802154_HWSIM	Kconfig test or injection facility: Simulated radio testing tool for mac802154
+CONFIG_IIO_FORMAT_KUNIT_TEST	Kconfig test or injection facility: Test IIO formatting functions
+CONFIG_IIO_GTS_KUNIT_TEST	Kconfig test or injection facility: Test IIO gain-time-scale helpers
+CONFIG_IIO_MULTIPLY_KUNIT_TEST	Kconfig test or injection facility: Test IIO multiply functions
+CONFIG_IIO_RESCALE_KUNIT_TEST	Kconfig test or injection facility: Test IIO rescale conversion functions
+CONFIG_INITRAMFS_TEST	Kconfig test or injection facility: Test initramfs cpio archive extraction
+CONFIG_INPUT_UINPUT	Userspace input event injection device
+CONFIG_INTEL_POWERCLAMP	Kconfig test or injection facility: Intel PowerClamp idle injection driver
+CONFIG_INTERVAL_TREE_TEST	Kconfig test or injection facility: Interval tree test
+CONFIG_INT_LOG_KUNIT_TEST	Kconfig test or injection facility: Integer log (int_log) test
+CONFIG_INT_POW_KUNIT_TEST	Kconfig test or injection facility: Integer exponentiation (int_pow) test
+CONFIG_INT_SQRT_KUNIT_TEST	Kconfig test or injection facility: Integer square root test
+CONFIG_IOMMUFD_TEST	Kconfig test or injection facility: IOMMU Userspace API Test support
+CONFIG_IOMMU_PT_KUNIT_TEST	Kconfig test or injection facility: IOMMU Page Table KUnit Test
+CONFIG_IS_SIGNED_TYPE_KUNIT_TEST	Kconfig test or injection facility: Test is_signed_type() macro
+CONFIG_KALLSYMS_SELFTEST	Kconfig test or injection facility: Test the basic functions and performance of kallsyms
+CONFIG_KCOV	Kconfig test or injection facility: Code coverage for fuzzing
+CONFIG_KCOV_ENABLE_COMPARISONS	Kconfig test or injection facility: Enable comparison operands collection by KCOV
+CONFIG_KCOV_INSTRUMENT_ALL	Kconfig test or injection facility: Instrument all code by default
+CONFIG_KCOV_SELFTEST	Kconfig test or injection facility: Perform short selftests on boot
+CONFIG_KCSAN_KUNIT_TEST	Kconfig test or injection facility: KCSAN test for integrated runtime behaviour
+CONFIG_KFENCE_KUNIT_TEST	Kconfig test or injection facility: KFENCE integration test suite
+CONFIG_KFIFO_KUNIT_TEST	Kconfig test or injection facility: KUnit Test for the generic kernel FIFO implementation
+CONFIG_KGDB_TESTS	Kconfig test or injection facility: KGDB: internal test suite
+CONFIG_KMSAN_KUNIT_TEST	Kconfig test or injection facility: KMSAN integration test suite
+CONFIG_KPROBES_SANITY_TEST	Kconfig test or injection facility: Kprobes sanity tests
+CONFIG_KPROBE_EVENT_GEN_TEST	Kconfig test or injection facility: Test module for in-kernel kprobe event generation
+CONFIG_KUNIT	Kernel unit test framework
+CONFIG_KUNIT_ALL_TESTS	Kconfig test or injection facility: All KUnit tests with satisfied dependencies
+CONFIG_KUNIT_AUTORUN_ENABLED	Kconfig test or injection facility: Default value of kunit.autorun
+CONFIG_KUNIT_DEBUGFS	Kconfig test or injection facility: KUnit - Enable /sys/kernel/debug/kunit debugfs representation
+CONFIG_KUNIT_DEFAULT_ENABLED	Kconfig test or injection facility: Default value of kunit.enable
+CONFIG_KUNIT_EXAMPLE_TEST	Kconfig test or injection facility: Example test for KUnit
+CONFIG_KUNIT_FAULT_TEST	Kconfig test or injection facility: Enable KUnit tests which print BUG stacktraces
+CONFIG_KUNIT_TEST	Kconfig test or injection facility: KUnit test for KUnit
+CONFIG_KUNIT_UML_PCI	Kconfig test or injection facility: KUnit UML PCI Support
+CONFIG_LINEAR_RANGES_TEST	Kconfig test or injection facility: KUnit test for linear_ranges
+CONFIG_LIST_KUNIT_TEST	Kconfig test or injection facility: KUnit Test for Kernel Linked-list structures
+CONFIG_LIST_PRIVATE_KUNIT_TEST	Kconfig test or injection facility: KUnit Test for Kernel Private Linked-list structures
+CONFIG_LIVEUPDATE_TEST	Kconfig test or injection facility: Live Update Kernel Test
+CONFIG_LKDTM	Kconfig test or injection facility: Linux Kernel Dump Test Tool Module
+CONFIG_LONGEST_SYM_KUNIT_TEST	Kconfig test or injection facility: Test the longest symbol possible
+CONFIG_LWQ_TEST	Kconfig test or injection facility: Boot-time test for lwq queuing
+CONFIG_MAC80211_HWSIM	Kconfig test or injection facility: Simulated radio testing tool for mac80211
+CONFIG_MAILBOX_TEST	Kconfig test or injection facility: Mailbox Test Client
+CONFIG_MEMCPY_KUNIT_TEST	Kconfig test or injection facility: Test memcpy(), memmove(), and memset() functions at runtime
+CONFIG_MEMORY_NOTIFIER_ERROR_INJECT	Kconfig test or injection facility: Memory hotplug notifier error injection module
+CONFIG_MEMTEST	Kconfig test or injection facility: Memtest
+CONFIG_MIN_HEAP_KUNIT_TEST	Kconfig test or injection facility: Min heap test
+CONFIG_MMC_TEST	Kconfig test or injection facility: MMC host test driver
+CONFIG_MMIOTRACE_TEST	Kconfig test or injection facility: Test module for mmiotrace
+CONFIG_MTD_MTDRAM	Kconfig test or injection facility: Test driver using RAM
+CONFIG_MTD_UBI_FAULT_INJECTION	Kconfig test or injection facility: Fault injection capability of UBI device
+CONFIG_NETDEV_NOTIFIER_ERROR_INJECT	Kconfig test or injection facility: Netdev notifier error injection module
+CONFIG_NOTIFIER_ERROR_INJECTION	Injects notifier callback errors
+CONFIG_NTB_MSI_TEST	Kconfig test or injection facility: NTB MSI Test Client
+CONFIG_NTB_PINGPONG	Kconfig test or injection facility: NTB Ping Pong Test Client
+CONFIG_NTB_TOOL	Kconfig test or injection facility: NTB Debugging Tool Test Client
+CONFIG_NVDIMM_TEST_BUILD	Kconfig test or injection facility: Build the unit test core
+CONFIG_NVME_TARGET_FCLOOP	Kconfig test or injection facility: NVMe over Fabrics FC Transport Loopback Test driver
+CONFIG_OF_KUNIT_TEST	Kconfig test or injection facility: Devicetree KUnit Test
+CONFIG_OF_RECONFIG_NOTIFIER_ERROR_INJECT	Kconfig test or injection facility: OF reconfig notifier error injection module
+CONFIG_OVERFLOW_KUNIT_TEST	Kconfig test or injection facility: Test check_*_overflow() functions at runtime
+CONFIG_PCIEAER_INJECT	Kconfig test or injection facility: PCI Express error injection support
+CONFIG_PCI_ENDPOINT_TEST	Kconfig test or injection facility: PCI Endpoint Test driver
+CONFIG_PCI_EPF_TEST	Kconfig test or injection facility: PCI Endpoint Test driver
+CONFIG_PERCPU_TEST	Kconfig test or injection facility: Per cpu operations test
+CONFIG_PINCTRL_TLMM_TEST	Kconfig test or injection facility: Qualcomm TLMM test driver
+CONFIG_PKCS7_TEST_KEY	Test payload key type
+CONFIG_PM_NOTIFIER_ERROR_INJECT	Kconfig test or injection facility: PM notifier error injection module
+CONFIG_PM_QOS_KUNIT_TEST	Kconfig test or injection facility: KUnit Test for PM QoS features
+CONFIG_PM_TEST_SUSPEND	Kconfig test or injection facility: Test suspend/resume and wakealarm during bootup
+CONFIG_POLYNOMIAL_KUNIT_TEST	Kconfig test or injection facility: Polynomial calculation (polynomial_calc) test
+CONFIG_PPS_CLIENT_KTIMER	Kconfig test or injection facility: Kernel timer client (Testing client, use for debug)
+CONFIG_PPS_GENERATOR_DUMMY	Kconfig test or injection facility: Dummy PPS generator (Testing generator, use for debug)
+CONFIG_PRANDOM_KUNIT_TEST	Kconfig test or injection facility: KUnit test for prandom
+CONFIG_PREEMPTIRQ_DELAY_TEST	Kconfig test or injection facility: Test module to create a preempt / IRQ disable delay thread to test latency tracers
+CONFIG_PRIME_NUMBERS_KUNIT_TEST	Kconfig test or injection facility: Prime number generator test
+CONFIG_PRINTF_KUNIT_TEST	Kconfig test or injection facility: KUnit test printf() family of functions at runtime
+CONFIG_PRINTK_RINGBUFFER_KUNIT_TEST	Kconfig test or injection facility: KUnit Test for the printk ringbuffer
+CONFIG_RAID6_PQ_KUNIT_BENCHMARK	Kconfig test or injection facility: Benchmark for RAID6 PQ
+CONFIG_RANDSTRUCT_KUNIT_TEST	Kconfig test or injection facility: Test randstruct structure layout randomization at runtime
+CONFIG_RATELIMIT_KUNIT_TEST	Kconfig test or injection facility: KUnit Test for correctness and stress of ratelimit
+CONFIG_RATIONAL_KUNIT_TEST	Kconfig test or injection facility: KUnit test for rational.c
+CONFIG_RBTREE_TEST	Kconfig test or injection facility: Red-Black tree test
+CONFIG_REED_SOLOMON_TEST	Kconfig test or injection facility: Reed-Solomon library test
+CONFIG_REFCOUNT_INTERRUPT_KUNIT_TEST	Kconfig test or injection facility: Test refcounted interrupt enable/disable
+CONFIG_REGION_ALLOC_BENCHMARK	Kconfig test or injection facility: Benchmark bitmap, IDA and Maple Tree region allocation
+CONFIG_RESOURCE_KUNIT_TEST	Kconfig test or injection facility: KUnit test for resource API
+CONFIG_RING_BUFFER_BENCHMARK	Kconfig test or injection facility: Ring buffer benchmark stress tester
+CONFIG_RING_BUFFER_PERSISTENT_INJECT	Injects persistent ring buffer errors
+CONFIG_RING_BUFFER_STARTUP_TEST	Kconfig test or injection facility: Ring buffer startup self test
+CONFIG_RTC_DRV_TEST	Kconfig test or injection facility: Test driver/device
+CONFIG_RTC_LIB_KUNIT_TEST	Kconfig test or injection facility: KUnit test for RTC lib functions
+CONFIG_RUNTIME_TESTING_MENU	Kconfig test or injection facility: Runtime Testing
+CONFIG_RXPERF	Kconfig test or injection facility: RxRPC test service
+CONFIG_SAMPLES	Sample code excluded from product kernels
+CONFIG_SAMPLES_RUST	Sample code excluded from product kernels
+CONFIG_SAMPLE_RUST_MINIMAL	Sample code excluded from product kernels
+CONFIG_SAMPLE_RUST_MISC_DEVICE	Sample code excluded from product kernels
+CONFIG_SAMPLE_RUST_PRINT	Sample code excluded from product kernels
+CONFIG_SCANF_KUNIT_TEST	Kconfig test or injection facility: KUnit test scanf() family of functions at runtime
+CONFIG_SCSI_UFS_DWC_TC_PCI	Kconfig test or injection facility: DesignWare pci support using a G210 Test Chip
+CONFIG_SCSI_UFS_DWC_TC_PLATFORM	Kconfig test or injection facility: DesignWare platform support using a G210 Test Chip
+CONFIG_SCSI_UFS_FAULT_INJECTION	Kconfig test or injection facility: UFS Fault Injection Support
+CONFIG_SECURITY_WAY_AUDITQUOTE_TEST_DELAY	Project audit quote delay injection
+CONFIG_SECURITY_WAY_AUDIT_TEST	Project audit chain damage switch
+CONFIG_SECURITY_WAY_KUNIT_TEST	Project Way security KUnit cases
+CONFIG_SEQ_BUF_KUNIT_TEST	Kconfig test or injection facility: KUnit test for seq_buf
+CONFIG_SHDI3_KUNIT_TEST	Kconfig test or injection facility: KUnit test for __ashldi3(), __ashrdi3(), and __lshrdi3()
+CONFIG_SIPHASH_KUNIT_TEST	Kconfig test or injection facility: Perform selftest on siphash functions
+CONFIG_SLUB_KUNIT_TEST	Kconfig test or injection facility: KUnit test for SLUB cache error detection
+CONFIG_SND_CORE_TEST	Kconfig test or injection facility: Sound core KUnit test
+CONFIG_SND_HDA_CIRRUS_SCODEC_KUNIT_TEST	Kconfig test or injection facility: KUnit test for Cirrus side-codec library
+CONFIG_SND_JACK_INJECTION_DEBUG	Kconfig test or injection facility: Sound jack injection interface via debugfs
+CONFIG_SND_PCMTEST	Kconfig test or injection facility: Virtual PCM test driver
+CONFIG_SND_SOC_CS35L56_SHARED_TEST	Kconfig test or injection facility: KUnit test for Cirrus Logic cs35l56-shared
+CONFIG_SND_SOC_CS35L56_TEST	Kconfig test or injection facility: KUnit test for Cirrus Logic cs35l56 driver
+CONFIG_SND_SOC_CS_AMP_LIB_TEST	Kconfig test or injection facility: KUnit test for Cirrus Logic cs-amp-lib
+CONFIG_SND_SOC_INTEL_AVS_MACH_I2S_TEST	Kconfig test or injection facility: I2S test board
+CONFIG_SND_SOC_SOF_DEBUG_IPC_FLOOD_TEST	Kconfig test or injection facility: SOF enable IPC flood test
+CONFIG_SND_TEST_COMPONENT	Kconfig test or injection facility: ASoC Test component sound support
+CONFIG_SPEAKUP_SYNTH_DUMMY	Kconfig test or injection facility: Dummy synthesizer driver (for testing)
+CONFIG_SPI_LOOPBACK_TEST	Kconfig test or injection facility: spi loopback test framework support
+CONFIG_STACKINIT_KUNIT_TEST	Kconfig test or injection facility: Test level of stack variable initialization
+CONFIG_STRING_HELPERS_KUNIT_TEST	Kconfig test or injection facility: KUnit test string helpers at runtime
+CONFIG_STRING_KUNIT_BENCH	Kconfig test or injection facility: Benchmark string functions at runtime
+CONFIG_STRING_KUNIT_TEST	Kconfig test or injection facility: KUnit test string functions at runtime
+CONFIG_SURFACE_AGGREGATOR_ERROR_INJECTION	Kconfig test or injection facility: Surface System Aggregator Module Error Injection Capabilities
+CONFIG_SYNTH_EVENT_GEN_TEST	Kconfig test or injection facility: Test module for in-kernel synthetic event generation
+CONFIG_SYSCTL_KUNIT_TEST	Kconfig test or injection facility: KUnit test for sysctl
+CONFIG_TEST_ASYNC_DRIVER_PROBE	Kconfig test or injection facility: Build kernel module to test asynchronous driver probing
+CONFIG_TEST_BITMAP	Kconfig test or injection facility: Test bitmap_*() family of functions at runtime
+CONFIG_TEST_BITOPS	Kconfig test or injection facility: Test module for compilation of bitops operations
+CONFIG_TEST_BPF	Kconfig test or injection facility: Test BPF filter functionality
+CONFIG_TEST_CLOCKSOURCE_WATCHDOG	Kconfig test or injection facility: Test clocksource watchdog in kernel space
+CONFIG_TEST_DEBUG_VIRTUAL	Kconfig test or injection facility: Test CONFIG_DEBUG_VIRTUAL feature
+CONFIG_TEST_DHRY	Kconfig test or injection facility: Dhrystone benchmark test
+CONFIG_TEST_DIV64	Kconfig test or injection facility: 64bit/32bit division and modulo test
+CONFIG_TEST_DYNAMIC_DEBUG	Kconfig test or injection facility: Test DYNAMIC_DEBUG
+CONFIG_TEST_FIRMWARE	Kconfig test or injection facility: Test firmware loading via userspace interface
+CONFIG_TEST_FPU	Kconfig test or injection facility: Test floating point operations in kernel space
+CONFIG_TEST_FREE_PAGES	Kconfig test or injection facility: Test freeing pages
+CONFIG_TEST_HEXDUMP	Kconfig test or injection facility: Test functions located in the hexdump module at runtime
+CONFIG_TEST_HMM	Kconfig test or injection facility: Test HMM (Heterogeneous Memory Management)
+CONFIG_TEST_IDA	Kconfig test or injection facility: Perform selftest on IDA functions
+CONFIG_TEST_IOV_ITER	Kconfig test or injection facility: Test iov_iter operation
+CONFIG_TEST_KALLSYMS	Kconfig test or injection facility: module kallsyms find_symbol() test
+CONFIG_TEST_KALLSYMS_FAST	Kconfig test or injection facility: Fast builds
+CONFIG_TEST_KALLSYMS_LARGE	Kconfig test or injection facility: Enable testing kallsyms with large exports
+CONFIG_TEST_KALLSYMS_MAX	Kconfig test or injection facility: Known kallsysms limits
+CONFIG_TEST_KEXEC_HANDOVER	Kconfig test or injection facility: Test for Kexec HandOver
+CONFIG_TEST_KMOD	Kconfig test or injection facility: kmod stress tester
+CONFIG_TEST_KSTRTOX	Kconfig test or injection facility: Test kstrto*() family of functions at runtime
+CONFIG_TEST_LIST_SORT	Kconfig test or injection facility: Linked list sorting test
+CONFIG_TEST_LKM	Kconfig test or injection facility: Test module loading with 'hello world' module
+CONFIG_TEST_LOCKUP	Generates lockups to test watchdogs
+CONFIG_TEST_MAPLE_TREE	Kconfig test or injection facility: Test the Maple Tree code at runtime or module load
+CONFIG_TEST_MEMCAT_P	Kconfig test or injection facility: Test memcat_p() helper function
+CONFIG_TEST_MEMINIT	Kconfig test or injection facility: Test heap/page initialization
+CONFIG_TEST_MISC_MINOR	Kconfig test or injection facility: miscdevice KUnit test
+CONFIG_TEST_MULDIV64	Kconfig test or injection facility: mul_u64_u64_div_u64() test
+CONFIG_TEST_OBJAGG	Kconfig test or injection facility: Perform selftest on object aggreration manager
+CONFIG_TEST_OBJPOOL	Kconfig test or injection facility: Test module for correctness and stress of objpool
+CONFIG_TEST_PARMAN	Kconfig test or injection facility: Perform selftest on priority array manager
+CONFIG_TEST_POWER	Kconfig test or injection facility: Test power driver
+CONFIG_TEST_REF_TRACKER	Kconfig test or injection facility: Self test for reference tracker
+CONFIG_TEST_RHASHTABLE	Kconfig test or injection facility: Perform selftest on resizable hash table
+CONFIG_TEST_SORT	Kconfig test or injection facility: Array-based sort test
+CONFIG_TEST_STATIC_KEYS	Kconfig test or injection facility: Test static keys
+CONFIG_TEST_SYSCTL	Kconfig test or injection facility: sysctl test driver
+CONFIG_TEST_UBSAN	Kconfig test or injection facility: Module for testing for undefined behavior detection
+CONFIG_TEST_UDELAY	Kconfig test or injection facility: udelay test driver
+CONFIG_TEST_VMALLOC	Kconfig test or injection facility: Test module for stress/performance analysis of vmalloc allocator
+CONFIG_TEST_WORKQUEUE	Kconfig test or injection facility: Test module for stress/performance analysis of workqueue
+CONFIG_TEST_XARRAY	Kconfig test or injection facility: Test the XArray code at runtime
+CONFIG_THERMAL_CORE_TESTING	Kconfig test or injection facility: Thermal core testing facility
+CONFIG_TIME_KUNIT_TEST	Kconfig test or injection facility: KUnit test for kernel/time functions
+CONFIG_TMR_INJECT	Kconfig test or injection facility: Select TMR Inject
+CONFIG_TRACE_EVENT_INJECT	Injects trace events
+CONFIG_TRACE_REMOTE_TEST	Kconfig test or injection facility: Test module for remote tracing
+CONFIG_TSNEP_SELFTESTS	Kconfig test or injection facility: TSN endpoint self test support
+CONFIG_UAPI_HEADER_TEST	Kconfig test or injection facility: Compile test UAPI headers
+CONFIG_UNICODE_NORMALIZATION_KUNIT_TEST	Kconfig test or injection facility: Test UTF-8 normalization support
+CONFIG_USB4_DMA_TEST	Kconfig test or injection facility: DMA traffic test driver
+CONFIG_USB_CONFIGFS_F_LB_SS	Kconfig test or injection facility: Loopback and sourcesink function (for testing)
+CONFIG_USB_EHSET_TEST_FIXTURE	Kconfig test or injection facility: USB EHSET Test Fixture driver
+CONFIG_USB_HCD_TEST_MODE	Kconfig test or injection facility: HCD test mode support
+CONFIG_USB_LINK_LAYER_TEST	Kconfig test or injection facility: USB Link Layer Test driver
+CONFIG_USB_TEST	Kconfig test or injection facility: USB testing driver
+CONFIG_USB_TMC	Kconfig test or injection facility: USB Test and Measurement Class support
+CONFIG_USB_ZERO_HNPTEST	Kconfig test or injection facility: HNP Test Device
+CONFIG_USERCOPY_KUNIT_TEST	Kconfig test or injection facility: KUnit Test for user/kernel boundary protections
+CONFIG_UTIL_MACROS_KUNIT	Kconfig test or injection facility: KUnit test util_macros.h functions at runtime
+CONFIG_UUID_KUNIT_TEST	Kconfig test or injection facility: KUnit test for UUID
+CONFIG_V4L_TEST_DRIVERS	Kconfig test or injection facility: V4L test drivers
+CONFIG_VCAP_KUNIT_TEST	Kconfig test or injection facility: KUnit test for VCAP library
+CONFIG_VIDEO_VIVID	Kconfig test or injection facility: Virtual Video Test Driver
+CONFIG_VIDEO_VIVID_OSD	Kconfig test or injection facility: Enable Framebuffer for testing Output Overlay
+CONFIG_VIDEO_XILINX_TPG	Kconfig test or injection facility: Xilinx Video Test Pattern Generator
+CONFIG_WAY_CONSENT_TEST	Project consent audit failure injection
+CONFIG_WAY_ENGINE_TEST	Project engine test module
+CONFIG_X86_AMD_PSTATE_UT	Kconfig test or injection facility: selftest for AMD Processor P-State driver
+CONFIG_X86_DECODER_SELFTEST	Kconfig test or injection facility: x86 instruction decoder selftest
+CONFIG_X86_MCE_INJECT	Injects x86 machine-check errors
+CONFIG_XOR_BENCHMARK	Kconfig test or injection facility: Benchmark for xor_gen

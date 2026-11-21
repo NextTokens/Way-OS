@@ -1,0 +1,17 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Builds the guest payload of tests/way-ratelimit and prints its directory: the static program
+# that makes the audit records (guest/auditrec.c) and test.sh.
+#
+# Usage: sh tests/way-ratelimit/build.sh
+#   WL_TEST_OUT  payload directory (default local/tmp/way-ratelimit/payload)
+set -eu
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+HERE=$WL/tests/way-ratelimit
+PAYLOAD=${WL_TEST_OUT:-$WL/local/tmp/way-ratelimit/payload}
+rm -rf "${PAYLOAD:?}"
+mkdir -p "$PAYLOAD"
+gcc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Werror -o "$PAYLOAD/auditrec" "$HERE/guest/auditrec.c"
+cp "$HERE/test.sh" "$PAYLOAD/"
+chmod 755 "$PAYLOAD" "$PAYLOAD/auditrec" "$PAYLOAD/test.sh"
+echo "$PAYLOAD"

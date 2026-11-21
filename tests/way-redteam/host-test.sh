@@ -471,29 +471,63 @@ cat > "$SCRATCH/bin/qemu-system-x86_64" <<'STANDIN'
 cat "$RT_HOST_SERIAL"
 STANDIN
 chmod 755 "$SCRATCH/bin/qemu-system-x86_64"
-# runner <pass|fail> <what> <prepared log> <script> <mode>
-runner() {
+# A stand-in for run-vm.sh's copy of the console that fails after a little of it: the run then
+# fails for that reason, which no negative case may take for its own.
+mkdir -p "$SCRATCH/badcopy"
+printf '%s\n' '#!/bin/sh' '# Stand-in for host-test.sh: the console copy fails; every other sed is the real one.' \
+    'if [ "$*" = "-u -n -e p -e w /dev/fd/3" ]; then head -c 100 > /dev/fd/3; exit 4; fi' \
+    "exec $(command -v sed) \"\$@\"" > "$SCRATCH/badcopy/sed"
+chmod 755 "$SCRATCH/badcopy/sed"
+RT_HOST_PATH=""
+# runner_got <pass|fail> <what> <prepared log> <script> <mode> [line]: the run's result in $got,
+# pass or fail when it has one verdict line of run-vm.sh and judge.sh's own verdict: its PASS,
+# or its FAIL and the line (whole) that says why. A failing status alone is not a failure as
+# expected.
+runner_got() {
     got=pass
-    env PATH="$SCRATCH/bin:$PATH" RT_HOST_SERIAL="$3" WL_KERNEL_OUT="$SCRATCH/kernel" \
+    env PATH="${RT_HOST_PATH:+$RT_HOST_PATH:}$SCRATCH/bin:$PATH" RT_HOST_SERIAL="$3" WL_KERNEL_OUT="$SCRATCH/kernel" \
         WL_RT_NAME=way-redteam-host WL_RT_SCRATCH="$SCRATCH/first" WL_RT_RT_SCRATCH="$SCRATCH/rt" \
         sh "$HERE/$4" "$5" > "$SCRATCH/run.out" 2>&1 || got=fail
+    [ "$(grep -c -e '^run-vm: PASS (' -e '^run-vm: FAIL, see ' "$SCRATCH/run.out")" = 1 ] ||
+        got="$got, without one verdict line of run-vm.sh"
+    if [ "$1" = pass ]; then
+        grep -q '^judge: PASS (' "$SCRATCH/run.out" || got="$got, without judge.sh's PASS"
+    else
+        grep -q '^judge: FAIL (' "$SCRATCH/run.out" && grep -q -x -F -e "$6" "$SCRATCH/run.out" ||
+            got="$got, without judge.sh's FAIL and its line '$6'"
+    fi
     # The folder run-vm.sh made for the run holds the serial log and nothing else.
     for log in $(sed -n 's/^run-vm: PASS (\(.*\))$/\1/p; s/^run-vm: FAIL, see \(.*\)$/\1/p' "$SCRATCH/run.out"); do
         rm -f "$log"
         rmdir "$(dirname "$log")"
     done
     rm -f "$WL/local/build/initramfs-way-redteam-host.cpio.gz"
+}
+runner() {
+    runner_got "$@"
     [ "$got" = "$1" ] || fail "$4 $5: $2: $got, expected $1: $(tail -5 "$SCRATCH/run.out")"
     runs=$((runs + 1))
 }
 runs=0
 runner pass "a run that did its work" "$SCRATCH/first.log" run.sh normal
-runner fail "scenarios that printed ok fixture" "$SCRATCH/fixture.log" run.sh normal
+runner fail "scenarios that printed ok fixture" "$SCRATCH/fixture.log" run.sh normal \
+    "judge: FAIL the first battery's expiry scenario gave no verdict"
 runner pass "both batteries" "$SCRATCH/rt.log" run-rt.sh normal
-runner fail "the first battery alone" "$SCRATCH/first.log" run-rt.sh normal
+runner fail "the first battery alone" "$SCRATCH/first.log" run-rt.sh normal \
+    "judge: FAIL the rt battery did not reach its last line with failed=0"
 runner pass "the engine sweep" "$SCRATCH/engine.log" run-rt.sh engine
-runner fail "a sealed kernel" "$SCRATCH/rt.log" run-rt.sh engine
-runner fail "no interrupted run" "$SCRATCH/nointerrupt.log" run-rt.sh engine
-ok "run.sh and run-rt.sh pass and fail the prepared runs they should ($runs runs)"
+runner fail "a sealed kernel" "$SCRATCH/rt.log" run-rt.sh engine \
+    "judge: FAIL the engine was sealed: the hostile-model sweep did not run"
+runner fail "no interrupted run" "$SCRATCH/nointerrupt.log" run-rt.sh engine \
+    "judge: FAIL no long run was interrupted (engine/interrupt)"
+# The same negative case, its console copy failed: the run fails, not as the case expects.
+RT_HOST_PATH=$SCRATCH/badcopy
+runner_got fail "no interrupted run" "$SCRATCH/nointerrupt.log" run-rt.sh engine \
+    "judge: FAIL no long run was interrupted (engine/interrupt)"
+RT_HOST_PATH=""
+[ "$got" != fail ] || fail "run-rt.sh engine: a failed copy of the console was taken for the case's own failure"
+grep -q '^run-vm: the copy of the console ended with status 4: ' "$SCRATCH/run.out" ||
+    fail "run-rt.sh engine: a failed copy of the console was not named: $(tail -5 "$SCRATCH/run.out")"
+ok "run.sh and run-rt.sh pass and fail the prepared runs they should, for the reasons they should ($runs runs; a failed console copy is no expected failure)"
 
 echo "rt-host-test: PASS ($checks checks)"

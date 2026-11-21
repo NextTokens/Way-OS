@@ -316,35 +316,72 @@ made_initrd=0
 [ -e "$INITRD" ] || made_initrd=1
 cleanup() { [ "$made_initrd" = 0 ] || rm -f "$INITRD"; }
 trap cleanup EXIT
-# runner <pass|fail> <started|unstarted> <what> [VAR=value...]
-runner() {
-    want=$1 want_started=$2 what=$3
-    shift 3
+# A stand-in for run-vm.sh's copy of the console that fails after a little of it: the run then
+# fails for that reason, which no negative case may take for its own.
+mkdir -p "$SCRATCH/badcopy"
+printf '%s\n' '#!/bin/sh' '# Stand-in for host-test.sh: the console copy fails; every other sed is the real one.' \
+    'if [ "$*" = "-u -n -e p -e w /dev/fd/3" ]; then head -c 100 > /dev/fd/3; exit 4; fi' \
+    "exec $(command -v sed) \"\$@\"" > "$SCRATCH/badcopy/sed"
+chmod 755 "$SCRATCH/badcopy/sed"
+RT2_HOST_PATH=""
+# runner_got <pass|fail> <started|unstarted> <what> <line> [VAR=value...]: the run's result in
+# $got and $started. A started run has one verdict line of run-vm.sh, an unstarted one none;
+# either way the output holds the line that gives the verdict expected (or says why), and a
+# failing status alone is not a failure as expected.
+runner_got() {
+    want=$1 want_started=$2 what=$3 line=$4
+    shift 4
     rm -f "$SCRATCH/started"
     got=pass
-    env PATH="$SCRATCH/bin:$PATH" RT2_HOST_SCRATCH="$SCRATCH" WL_KERNEL_OUT="$SCRATCH/kernel" \
+    env PATH="${RT2_HOST_PATH:+$RT2_HOST_PATH:}$SCRATCH/bin:$PATH" RT2_HOST_SCRATCH="$SCRATCH" WL_KERNEL_OUT="$SCRATCH/kernel" \
         WL_RT2_NAME=$NAME WL_RT2_SCRATCH="$SCRATCH" "$@" \
         sh "$HERE/run.sh" normal > "$SCRATCH/run.out" 2>&1 || got=fail
     started=unstarted
     [ ! -e "$SCRATCH/started" ] || started=started
+    verdicts=$(grep -c -e '^run-vm: PASS (' -e '^run-vm: FAIL, see ' "$SCRATCH/run.out" || true)
+    case $started in
+    started) [ "$verdicts" = 1 ] || got="$got, with $verdicts verdict lines of run-vm.sh" ;;
+    *) [ "$verdicts" = 0 ] || got="$got, with a verdict line of run-vm.sh" ;;
+    esac
+    grep -q -F -e "$line" "$SCRATCH/run.out" || got="$got, without the line '$line'"
     # The folder run-vm.sh made for the run holds the serial log and nothing else.
     for log in $(sed -n 's/^run-vm: PASS (\(.*\))$/\1/p; s/^run-vm: FAIL, see \(.*\)$/\1/p' "$SCRATCH/run.out"); do
         rm -f "$log"
         rmdir "$(dirname "$log")"
     done
+}
+runner() {
+    runner_got "$@"
     [ "$got" = "$want" ] && [ "$started" = "$want_started" ] ||
         fail "run.sh: $what: $got and $started, expected $want and $want_started: $(tail -5 "$SCRATCH/run.out")"
 }
-runner pass started "all groups"
-runner pass started "several groups" WL_RT2_GROUPS="pool oracle"
+runner pass started "all groups" "run-rt2: PASS (all)"
+runner pass started "several groups" "run-rt2: PASS (pool oracle)" WL_RT2_GROUPS="pool oracle"
 grep -qx "run-rt2: PASS (pool oracle)" "$SCRATCH/run.out" || fail "run.sh: several groups: verdict line"
-runner pass started "several groups, commas" WL_RT2_GROUPS="wedge,handoff"
-runner pass started "one group" WL_RT2_GROUPS=handoff
-runner fail unstarted "an unknown group" WL_RT2_GROUPS=bogus
-runner fail unstarted "an unknown group beside a real one" WL_RT2_GROUPS="pool bogus"
-runner fail started "the guest ran one group of the two asked for" WL_RT2_GROUPS="pool oracle" RT2_HOST_RAN=pool
-runner fail started "the guest ran all, one was asked for" WL_RT2_GROUPS=pool RT2_HOST_RAN=all
-runner fail started "a failing group" RT2_STUB_FAIL=regress
-ok "run.sh passes runs of several groups and fails an unknown group before anything starts (9 runs)"
+runner pass started "several groups, commas" "run-rt2: PASS (wedge handoff)" WL_RT2_GROUPS="wedge,handoff"
+runner pass started "one group" "run-rt2: PASS (handoff)" WL_RT2_GROUPS=handoff
+runner fail unstarted "an unknown group" "rt2: unknown group 'bogus'" WL_RT2_GROUPS=bogus
+runner fail unstarted "an unknown group beside a real one" "rt2: unknown group 'bogus'" WL_RT2_GROUPS="pool bogus"
+runner fail started "the guest ran one group of the two asked for" "run-rt2: FAIL (group oracle did not run to its end; " \
+    WL_RT2_GROUPS="pool oracle" RT2_HOST_RAN=pool
+runner fail started "the guest ran all, one was asked for" "run-rt2: FAIL (the battery did not finish the groups asked for (pool); " \
+    WL_RT2_GROUPS=pool RT2_HOST_RAN=all
+runner fail started "a failing group" "marker: WAY-RT2-FAILED [regress] " RT2_STUB_FAIL=regress
+grep -q '^run-vm: FAIL, see ' "$SCRATCH/run.out" || fail "run.sh: a failing group: run-vm.sh's own FAIL line"
+# Both kinds of negative case again, their console copy failed: each run fails, not as the case
+# expects.
+RT2_HOST_PATH=$SCRATCH/badcopy
+for kind in judge runner; do
+    case $kind in
+    judge) runner_got fail started "the guest ran one group of the two asked for" "run-rt2: FAIL (group oracle did not run to its end; " \
+        WL_RT2_GROUPS="pool oracle" RT2_HOST_RAN=pool ;;
+    runner) runner_got fail started "a failing group" "marker: WAY-RT2-FAILED [regress] " RT2_STUB_FAIL=regress ;;
+    esac
+    [ "$got" != fail ] || fail "run.sh: $what: a failed copy of the console was taken for the case's own failure"
+    grep -q '^run-vm: the copy of the console ended with status 4: ' "$SCRATCH/run.out" ||
+        fail "run.sh: $what: a failed copy of the console was not named: $(tail -5 "$SCRATCH/run.out")"
+done
+RT2_HOST_PATH=""
+ok "run.sh passes runs of several groups and fails an unknown group before anything starts, each for its reason (9 runs; a failed console copy is no expected failure)"
 
 echo "rt2-host-test: PASS ($checks checks)"

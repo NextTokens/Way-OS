@@ -1,8 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The engine sweep must fail when one of its hostile groups fails. Runs run-rt.sh engine with
-# one group's child made to fail (WL_RT_ENGINE_FAIL) and requires: the run fails, the battery
-# names the group, and the completion line the outside judge accepts is absent.
+# one group's child made to fail (WL_RT_ENGINE_FAIL) and requires: the run fails, with run-vm.sh's
+# own FAIL on that group's failure line, the battery names the group, and the completion line the
+# outside judge accepts is absent.
 # Takes the variables of run-rt.sh; uses scratch and a guest name of its own.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
@@ -17,6 +18,10 @@ WL_RT_ENGINE_FAIL=$group WL_RT_NAME=way-redteam-engine-fail \
 tr -d '\r' < "$log" > "$log.lines"
 fail() { echo "engine-fail: FAIL $*" >&2; exit 1; }
 [ "$status" -ne 0 ] || fail "the sweep passed with $group failing"
+# The runner's own verdict, for this reason: a failing status alone is no failure as expected.
+grep -q '^run-vm: FAIL, see ' "$log.lines" || fail "run-vm.sh gave the run no FAIL verdict of its own"
+grep -q -F "  marker: WAY-RT-FAILED [$group] " "$log.lines" ||
+    fail "run-vm.sh did not fail the run on the failure line of $group: $(grep '^run-vm: ' "$log.lines" | head -n 3)"
 grep -q "^WAY-RT-FAILED \[$group\] .*failure injected by RT_ENGINE_FAIL" "$log.lines" ||
     fail "the injected failure of $group was not reported"
 grep -q "^WAY-RT-FAILED \[$group\] .*child ended with status" "$log.lines" ||

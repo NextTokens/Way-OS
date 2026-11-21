@@ -323,6 +323,9 @@ fi
 if [ "$verdict" = PASS ] && [ -n "$TARGET" ]; then
     # The drive gets its name by a hard link (link(2): never over an entry of that name, a file, a
     # folder or a link, and never into a folder), and the name must then be this run's own file.
+    # A process with this user's own rights that changes the output folder between this check and
+    # the end of the run is outside what the runner holds against: it guards against a guest and
+    # against names taken by mistake, not against the user who runs it.
     kept=$OUT/$TARGET.target.qcow2
     if ln -T "$TARGET_DISK" "$kept" 2>/dev/null && [ -f "$kept" ] && [ ! -L "$kept" ] &&
         [ "$(stat -c %d:%i "$kept")" = "$target_id" ]; then

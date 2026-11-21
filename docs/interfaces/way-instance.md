@@ -577,14 +577,18 @@ hands only that disk out of the guest (unit B3b, the fresh root: `image/debian/l
   without `WL_INSTANCE_TARGET`.
 - The kept drive is guest bytes, and on the build machine only these take them:
   `image/disklayout.py verify` (the two table copies at the layout's fixed places);
-  `image/reproducible.py` (`normalize-target`, `scan-target`), which runs with a core limit of
-  exactly 1 byte and starts every program it gives guest bytes to (e2fsprogs, `fsck.fat`,
-  `qemu-img`) through `image/bounded.py`: a core limit of 1 byte, memory, the size of what the
-  program writes, a deadline, and a bound on what it prints; it expands a guest's archive within
-  the partition's size and a deadline, and checks a guest file system's counts against its
-  partition before a program is given them; and the path-leak scanner
-  `tests/way-reprobuild/check.py` (its own deadline and expansion budget, under the same core
-  limit). `qemu-img` on the drive's container is run the same way.
+  `image/reproducible.py` (`normalize-target`, `scan-target`, `scan-expanded`) and the path-leak
+  scanner it runs, `tests/way-reprobuild/check.py`. Both run with a core limit of exactly 1 byte,
+  and every program either of them starts on guest bytes (e2fsprogs, `fsck.fat`, `qemu-img`,
+  `qemu-nbd`, the decompressors, `journalctl`) starts through ONE helper, `tools/bounded.py`: a
+  core limit of 1 byte read back before the program runs, memory, the size of what it writes, a
+  deadline, and a bound on its output (a stream's by the scanner's expansion budget); a self-test
+  reads their source and fails on any other way of starting a program. A guest's archive is
+  checked member by member from its headers before any program parses it (names inside the
+  root, kinds a root holds, links, counts, a deadline), expanded within the partition's size, and
+  a guest file system's counts are checked against its partition before a program is given them.
+  A call removes nothing it was given and, on failure, exactly what it made; a refusal is one
+  line naming the program.
 - Cases: `tests/way-tools/run.sh` (attached once under its serial, kept with what the guest wrote,
   deleted after a failing run, each refusal); one instance run proves it end to end (a payload
   writes a known pattern onto the drive, the kept drive holds exactly the pattern, and a failing

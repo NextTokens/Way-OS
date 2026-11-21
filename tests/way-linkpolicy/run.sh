@@ -54,12 +54,8 @@ while IFS="$(printf '\t')" read -r name recipe built; do
         ${HOME:+--forbid "$HOME"} "$name" "$B/$recipe/$built" > "$S/verdicts/$name" 2>&1 || rc=$?
     check "$rc" "$(tail -n 1 "$S/verdicts/$name")"
 done < "$S/rows"
-# Every recipe's output that the policy does not name would be a file no row judges.
-unjudged=$(cd "$B" && find . -type f -perm -u+x ! -name '*.o' ! -name '*.a' ! -name '*.d' \
-    ! -name '*.h' ! -name 'auditlog-tests' | sed 's@^\./@@' | LC_ALL=C sort |
-    while read -r path; do
-        cut -f2,3 "$S/rows" | tr '\t' '/' | grep -qx "$path" || printf '%s ' "$path"
-    done)
+# Every ELF file the recipes build that the policy does not name would be a file no row judges.
+unjudged=$(sh tests/way-linkpolicy/unjudged.sh "$B" "$S/rows" | tr '\n' ' ')
 [ -z "$unjudged" ]; check $? "every program the recipes build has a row${unjudged:+ (not: $unjudged)}"
 [ "$rows" -eq 24 ]; check $? "the policy names the 24 compiled files of the inventory ($rows rows)"
 rc=0

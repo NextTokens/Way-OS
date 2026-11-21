@@ -5,8 +5,12 @@
 # Every make file and build script of a program the image carries takes its flags from here
 # (docs/interfaces/way-linkpolicy.md); nothing relies on what a distribution's compiler turns
 # on by itself. image/programs.policy says which properties each built file must show, and
-# tools/linkpolicy.py reads them back from the file. It lies beside the shared sources of the
-# services so that every source set staged for a build carries it.
+# tools/linkpolicy.py reads them back from the file.
+#
+# Its place is for this slice only: it lies beside the shared sources of the services because
+# the image builder stages those sources and no other folder of tools. The next slice (the
+# guest build, B4.2) widens the staged sources and moves this file to tools/buildflags.sh;
+# nothing is to be built on the present place.
 #
 #   sh services/compat/buildflags.sh SET [TREE OUT NAME]
 #
@@ -51,6 +55,7 @@ checked_path() {
     case $1 in
         *[[:space:]]*|*\'*|*\"*|*\\*|*=*) die "a path with a blank, quote, backslash or '=' cannot be remapped: $1" ;;
     esac
+    [ "$1" != / ] || die 'the root folder cannot be remapped'
     printf '%s' "${1%/}"
 }
 

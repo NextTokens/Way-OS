@@ -25,6 +25,7 @@ flock 9
 # Compile and link properties: services/compat/buildflags.sh, the one place they are written.
 flags="-std=gnu11 -Wall -Wextra -Werror $(sh services/compat/buildflags.sh c-exe "$WL" "$out" /build/agentic)"
 rustflags="-Dwarnings $(sh services/compat/buildflags.sh rust "$WL" "$out" /build/agentic)"
+ldflags=$(sh services/compat/buildflags.sh ld-static-pie)
 case $mode in
  plain|san)
  # The host stand-ins: the gate client (wayagent_cli.c, through platform.c) speaks their wire.
@@ -55,7 +56,6 @@ $AR rcs "$out/libagentic.a" $objects
 $RUSTC --edition=2021 $rustflags services/agentic/main.rs -L "$out" -l static=agentic -o "$out/bin/way-agentic"
 if [ "$mode" = kernel ]; then
  # The first-boot console drain of the agentic image (/usr/lib/way-agentic/console-drain).
- ldflags=$(sh services/compat/buildflags.sh ld-static-pie)
  $CC $flags $ldflags services/agentic/console-drain.c -o "$out/bin/console-drain"
 fi
 printf '%s\n' "$out/bin/way-agentic"

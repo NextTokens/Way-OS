@@ -5,15 +5,17 @@
 # pam_way_rights.so and way-phrase, in OUT/pam.
 #
 #   sh desktop/prompt/build.sh [OUT=dir] [KERNEL_SRC=dir] [PAM_INCLUDE=dir] [PAM_LIB=dir]
-#                              [CC=cc] [AR=ar] [RUSTC=rustc]
+#                              [SCRATCH=dir] [CC=cc] [AR=ar] [RUSTC=rustc]
 #
 # OUT defaults to WL_PROMPT_OUT, then local/build/way-prompt; KERNEL_SRC to WL_KERNEL_SRC,
 # then linux/. PAM_INCLUDE and PAM_LIB are the PAM headers and library folder (the tool
 # root's by default; the build machine's own are never searched for them). The compile and
-# link properties come from services/compat/buildflags.sh alone.
+# link properties come from services/compat/buildflags.sh alone. SCRATCH is the compilers'
+# temporary folder (default: WL_PROMPT_SCRATCH, then local/tmp/way-prompt), so that the
+# sources may lie on a read-only folder.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
-export TMPDIR=${WL_PROMPT_SCRATCH:-$WL/local/tmp/way-prompt}
+TMPDIR=${WL_PROMPT_SCRATCH:-$WL/local/tmp/way-prompt}
 OUT=${WL_PROMPT_OUT:-$WL/local/build/way-prompt}
 SRC=${WL_KERNEL_SRC:-$WL/linux}
 PAM_INCLUDE=$WL/local/toolroot/usr/include
@@ -25,12 +27,14 @@ for arg; do
         KERNEL_SRC=/?*) SRC=${arg#KERNEL_SRC=} ;;
         PAM_INCLUDE=/?*) PAM_INCLUDE=${arg#PAM_INCLUDE=} ;;
         PAM_LIB=/?*) PAM_LIB=${arg#PAM_LIB=} ;;
+        SCRATCH=/?*) TMPDIR=${arg#SCRATCH=} ;;
         CC=?*) CC=${arg#CC=} ;;
         AR=?*) AR=${arg#AR=} ;;
         RUSTC=?*) RUSTC=${arg#RUSTC=} ;;
         *) echo "desktop/prompt/build.sh: unknown parameter: $arg" >&2; exit 2 ;;
     esac
 done
+export TMPDIR
 mkdir -p "$TMPDIR" "$OUT/obj" "$OUT/bin" "$OUT/pam" "$OUT/include/linux"
 flags=$WL/services/compat/buildflags.sh
 cflags="-std=gnu11 -Wall -Wextra -Werror $(sh "$flags" c-exe "$WL" "$OUT" /build/prompt)"

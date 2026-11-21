@@ -15,20 +15,25 @@ $(foreach v,CC AR RUSTC CFLAGS CPPFLAGS LDFLAGS RUSTFLAGS,$(if $(filter environm
 ifneq ($(findstring remap-path-,$(RUSTFLAGS)),)
 $(error RUSTFLAGS must not override the build path remapping)
 endif
-WAY_FLAGS := sh $(ROOT)/services/compat/buildflags.sh
+override WAY_FLAGS := sh $(ROOT)/services/compat/buildflags.sh
 override WAY_CFLAGS := $(shell $(WAY_FLAGS) c-exe $(ROOT) $(abspath $(OUT)) /build/auditlog)
 ifneq ($(.SHELLSTATUS),0)
 $(error services/compat/buildflags.sh c-exe failed)
 endif
-override WAY_RUSTFLAGS := $(shell $(WAY_FLAGS) rust $(ROOT) $(abspath $(OUT)) /build/auditlog) $(shell $(WAY_FLAGS) rust-static)
+# One flag set per call: make keeps the status of the last call alone.
+override WAY_RUSTFLAGS := $(shell $(WAY_FLAGS) rust $(ROOT) $(abspath $(OUT)) /build/auditlog)
 ifneq ($(.SHELLSTATUS),0)
 $(error services/compat/buildflags.sh rust failed)
+endif
+override WAY_RUST_STATIC := $(shell $(WAY_FLAGS) rust-static)
+ifneq ($(.SHELLSTATUS),0)
+$(error services/compat/buildflags.sh rust-static failed)
 endif
 override C_ALL := $(WAY_CFLAGS) -Wall -Wextra -Werror $(CFLAGS)
 override RUST_LINK := -L native=$(OUT) -l static=auditlog -L native=$(dir $(CRYPTO)) $(CRYPTO_LIBS)
 all: $(OUT)/way-auditlog
 test: $(OUT)/libauditlog.a $(CRYPTO)
-	$(RUSTC) --test --edition=2021 -D warnings $(WAY_RUSTFLAGS) $(RUSTFLAGS) $(RUST_LINK) main.rs -o $(OUT)/auditlog-tests
+	$(RUSTC) --test --edition=2021 -D warnings $(WAY_RUSTFLAGS) $(WAY_RUST_STATIC) $(RUSTFLAGS) $(RUST_LINK) main.rs -o $(OUT)/auditlog-tests
 	$(OUT)/auditlog-tests
 $(OUT)/include/linux/way.h: $(KERNEL_SRC)/include/uapi/linux/way.h
 	mkdir -p $(OUT)/include/linux
@@ -44,5 +49,5 @@ $(OUT)/sha256.o: ../compat/sha256.c ../compat/sha256.h
 $(OUT)/libauditlog.a: $(OUT)/platform.o $(OUT)/sha256.o $(OUT)/quote.o
 	$(AR) rcs $@ $^
 $(OUT)/way-auditlog: main.rs journal.rs verify.rs collect.rs measured.rs $(OUT)/libauditlog.a $(CRYPTO)
-	$(RUSTC) --edition=2021 -D warnings -g $(WAY_RUSTFLAGS) $(RUSTFLAGS) $(RUST_LINK) main.rs -o $@
+	$(RUSTC) --edition=2021 -D warnings -g $(WAY_RUSTFLAGS) $(WAY_RUST_STATIC) $(RUSTFLAGS) $(RUST_LINK) main.rs -o $@
 .PHONY: all test

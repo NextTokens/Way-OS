@@ -15,8 +15,16 @@ byte, and reads nothing when it cannot.
 
 What each rule proves, and what it only finds evidence of, is in docs/interfaces/way-linkpolicy.md.
 
+Nothing taken from the file reaches the output as it is: a name a rule compares (the
+interpreter, a library, a run path, a version, a section name) must be printable ASCII or the
+file is refused, and what is only reported (the compiler's record, the C library's name) is
+made printable and cut. Every line this program prints begins with its own words, and every
+detail is cut at a fixed length, so no file can forge a verdict line.
+
 Exit status: 0 the file holds its row; 1 it does not (each failed rule named); 2 usage or a
-policy file that is not well formed; 3 the file was refused (malformed or out of bounds).
+policy file that is not well formed; 3 the file was refused (malformed or out of bounds); 4 every
+rule it could judge holds, and a required rule could not be judged on the compiler the file
+records (named on the last line, never counted as held).
 """
 import argparse
 import os
@@ -36,6 +44,8 @@ MAX_VERNEED_AUX = 4096
 MAX_SYMBOLS = 4_000_000
 MAX_NOTES = 256
 MAX_STRING = 4096
+SHOWN = 160            # bytes of one reported string
+MAX_LINE = 1024        # characters of one printed line
 
 ET_EXEC, ET_DYN = 2, 3
 EM_X86_64 = 62
@@ -48,13 +58,16 @@ DT_NULL, DT_NEEDED, DT_STRTAB, DT_STRSZ = 0, 1, 5, 10
 DT_RPATH, DT_BIND_NOW, DT_RUNPATH, DT_FLAGS = 15, 24, 29, 30
 DT_FLAGS_1, DT_VERNEED, DT_VERNEEDNUM = 0x6FFFFFFB, 0x6FFFFFFE, 0x6FFFFFFF
 DF_BIND_NOW, DF_1_NOW, DF_1_PIE = 0x8, 0x1, 0x08000000
+# Dynamic tags that may stand more than once: the loader reads every one of them. Any other tag
+# given twice refuses the file (the loader keeps one value and this reader would judge another).
+REPEATABLE_TAGS = {DT_NEEDED, 0x7FFFFFFD, 0x7FFFFFFF}     # DT_AUXILIARY, DT_FILTER
 NT_GNU_BUILD_ID, NT_GNU_PROPERTY_TYPE_0 = 3, 5
 GNU_PROPERTY_X86_FEATURE_1_AND = 0xC0000002
 X86_FEATURE_1_IBT, X86_FEATURE_1_SHSTK = 1, 2
 
 KINDS = ('pie', 'static-pie', 'static', 'shared')
 LANGS = ('c', 'rust')
-REQUIRES = ('cet', 'stack-protector', 'fortify')
+REQUIRES = ('cet', 'stack-protector', 'stack-clash', 'fortify')
 RECIPES = ('w1', 'auditlog', 'ask', 'agentic', 'desktop', 'prompt', 'image')
 # Absolute paths of a build machine that no file of ours may hold; the build's own folders are
 # added with --forbid. /home/build is the neutral name the home folder is remapped to.
@@ -220,8 +233,26 @@ def needed_set(text):
 
 # ------------------------------------------------------------------------------ ELF reader
 
+def plain(raw, what):
+    """A name a rule compares: printable ASCII only, or the file is refused."""
+    if any(b < 0x20 or b > 0x7E for b in raw):
+        raise Refused(f'{what} holds a byte that is not printable ASCII')
+    return raw.decode('ascii')
+
+
+def shown(raw, limit=SHOWN):
+    """A string that is only reported: printable ASCII, every other byte as '?', cut."""
+    text = ''.join(chr(b) if 0x20 <= b <= 0x7E else '?' for b in raw[:limit])
+    return text + (f'...({len(raw)} bytes)' if len(raw) > limit else '')
+
+
 class Elf:
-    """A bounded reader of one x86-64 ELF file held in memory."""
+    """A bounded reader of one x86-64 ELF file held in memory.
+
+    Where the format lets a file state a single-valued thing twice (a dynamic tag the loader
+    keeps one of, a section name, a property note, a segment the loader reads once), the file
+    is refused: the reader never picks one where the loader might pick the other.
+    """
 
     def __init__(self, data):
         self.data = data
@@ -265,6 +296,11 @@ class Elf:
             self.span(offset, filesz, 'a segment')
             if p_type == PT_LOAD and filesz > memsz:
                 raise Refused('a loaded segment is larger in the file than in memory')
+        for p_type, what in ((PT_INTERP, 'interpreter'), (PT_DYNAMIC, 'dynamic'),
+                             (PT_GNU_STACK, 'stack'), (PT_GNU_RELRO, 'RELRO'),
+                             (PT_GNU_PROPERTY, 'property')):
+            if len(self.of_type(p_type)) > 1:
+                raise Refused(f'more than one {what} segment')
         self.sections = [struct.unpack_from('<IIQQQQIIQQ', data, shoff + 64 * i)
                          for i in range(shnum)]
         if shnum:
@@ -272,14 +308,21 @@ class Elf:
                 raise Refused('extended section name index')
             if shstrndx >= shnum:
                 raise Refused('section name table index beyond the table')
+            if shstrndx and self.sections[shstrndx][1] != SHT_STRTAB:
+                raise Refused('the section name table is not a string table')
         spans = list(tables)
-        for sh_name, sh_type, _fl, _addr, offset, size, _l, _i, _al, _es in self.sections:
+        for _n, sh_type, _fl, _addr, offset, size, _l, _i, _al, _es in self.sections:
             if sh_type != SHT_NOBITS and size:
                 spans.append(self.span(offset, size, 'a section'))
         overlapping(spans)
         self.shstrndx = shstrndx if shnum else None
         # Section index 0 names no table: the sections then have no names.
         self.names = [self.section_name(s[0]) if self.shstrndx else '' for s in self.sections]
+        seen = set()
+        for name in self.names:
+            if name and name in seen:
+                raise Refused('two sections of one name')
+            seen.add(name)
 
     def span(self, offset, size, what):
         if offset > self.size or size > self.size - offset:
@@ -303,7 +346,7 @@ class Elf:
 
     def section_name(self, offset):
         _n, _t, _f, _a, base, size, _l, _i, _al, _e = self.sections[self.shstrndx]
-        return self.cstring(base + offset, base + size).decode('ascii', 'replace')
+        return plain(self.cstring(base + offset, base + size), 'a section name')
 
     def section(self, name):
         for index, title in enumerate(self.names):
@@ -319,21 +362,33 @@ class Elf:
     def of_type(self, p_type):
         return [s for s in self.segments if s[0] == p_type]
 
+    def mapped(self, segment, what):
+        """A segment the loader reads from memory must lie, at the same place, in a loaded
+        segment's file bytes: the loader then reads what this reader reads."""
+        _t, _f, offset, vaddr, _p, filesz, _m, _a = segment
+        for p_type, _lf, l_offset, l_vaddr, _lp, l_filesz, _lm, _la in self.segments:
+            if p_type == PT_LOAD and l_offset <= offset and \
+                    filesz <= l_filesz - (offset - l_offset) and \
+                    vaddr - l_vaddr == offset - l_offset:
+                return
+        raise Refused(f'the {what} segment is not where a loaded segment maps it')
+
     def file_offset(self, vaddr, size):
-        """The file offset of size bytes at vaddr, inside one loaded segment's file part."""
+        """(file offset, end of that loaded segment's file bytes) of size bytes at vaddr."""
         for p_type, _f, offset, start, _p, filesz, _m, _a in self.segments:
             if p_type == PT_LOAD and start <= vaddr and vaddr - start <= filesz \
                     and size <= filesz - (vaddr - start):
-                return offset + (vaddr - start)
+                return offset + (vaddr - start), offset + filesz
         raise Refused('an address of the dynamic section is not in the file')
 
     # The dynamic section, through its segment.
     def dynamic(self):
+        """(entries, table): every entry up to the first DT_NULL, and the tags by value.
+        A tag the loader keeps one value of, given twice, refuses the file."""
         segments = self.of_type(PT_DYNAMIC)
         if not segments:
-            return None
-        if len(segments) > 1:
-            raise Refused('more than one dynamic segment')
+            return None, {}
+        self.mapped(segments[0], 'dynamic')
         _t, _f, offset, _v, _p, filesz, _m, _a = segments[0]
         entries = []
         end = offset + filesz
@@ -344,28 +399,31 @@ class Elf:
             if tag == DT_NULL:
                 break
             entries.append((tag, value))
-        return entries
+        table = {}
+        for tag, value in entries:
+            if tag in table and tag not in REPEATABLE_TAGS:
+                raise Refused('a dynamic tag the loader reads once is given twice')
+            table.setdefault(tag, []).append(value)
+        return entries, table
 
     def interp(self):
         segments = self.of_type(PT_INTERP)
         if not segments:
             return None
-        if len(segments) > 1:
-            raise Refused('more than one interpreter')
         _t, _f, offset, _v, _p, filesz, _m, _a = segments[0]
         if filesz == 0 or filesz > MAX_STRING or self.data[offset + filesz - 1] != 0:
             raise Refused('a malformed interpreter name')
         name = self.data[offset:offset + filesz - 1]
         if b'\0' in name:
             raise Refused('a malformed interpreter name')
-        return name.decode('ascii', 'replace')
+        return plain(name, 'the interpreter name')
 
-    def notes(self):
-        """(type, name, descriptor) of every note in a note or property segment."""
+    def notes(self, p_type):
+        """(type, name, descriptor) of every note in the segments of one type."""
         found = []
-        for p_type, _f, offset, _v, _p, filesz, _m, align in self.segments:
-            if p_type not in (PT_NOTE, PT_GNU_PROPERTY):
-                continue
+        for segment in self.of_type(p_type):
+            self.mapped(segment, 'note' if p_type == PT_NOTE else 'property')
+            _t, _f, offset, _v, _p, filesz, _m, align = segment
             step = 8 if align == 8 else 4
             position, end = offset, offset + filesz
             while position < end:
@@ -385,22 +443,55 @@ class Elf:
                 position = after
         return found
 
-    def verneed(self, entries, strtab, strsz):
-        """{library: [version names]} from the dynamic section's version needs."""
-        table = dict(entries)
+    def build_ids(self):
+        """GNU build ids, from note segments only (where the build id is read from)."""
+        ids = [d for t, n, d in self.notes(PT_NOTE) if t == NT_GNU_BUILD_ID and n == b'GNU']
+        if len(ids) > 1:
+            raise Refused('more than one build id')
+        return ids
+
+    def x86_features(self):
+        """The x86 feature property, from the property segment alone (the one place the
+        kernel and the loader read it from); stated twice, the file is refused."""
+        notes = [d for t, n, d in self.notes(PT_GNU_PROPERTY)
+                 if t == NT_GNU_PROPERTY_TYPE_0 and n == b'GNU']
+        if len(notes) > 1:
+            raise Refused('more than one property note')
+        features = None
+        for desc in notes:
+            position, types = 0, set()
+            while position + 8 <= len(desc):
+                pr_type, size = struct.unpack_from('<II', desc, position)
+                data_at = position + 8
+                if size > len(desc) - data_at:
+                    raise Refused('a property lies beyond its note')
+                if pr_type in types:
+                    raise Refused('a property given twice')
+                types.add(pr_type)
+                if pr_type == GNU_PROPERTY_X86_FEATURE_1_AND:
+                    if size != 4:
+                        raise Refused('a feature property of the wrong size')
+                    features = struct.unpack_from('<I', desc, data_at)[0]
+                position = data_at + aligned(size, 8)
+        return features or 0
+
+    def verneed(self, table, strtab, strsz):
+        """{library: [version names]} from the dynamic section's version needs, every record
+        read inside the loaded segment that holds the first."""
         if DT_VERNEED not in table:
             return None
-        count = table.get(DT_VERNEEDNUM, 0)
+        count = table.get(DT_VERNEEDNUM, [0])[0]
         if count == 0 or count > MAX_VERNEED_FILES:
             raise Refused(f'version needs count is 0 or above {MAX_VERNEED_FILES}')
-        position = self.file_offset(table[DT_VERNEED], 16)
+        position, end = self.file_offset(table[DT_VERNEED][0], 16)
+        start = position
         result = {}
         aux_total = 0
         for index in range(count):
-            version, cnt, file_name, aux, nxt = self.u('<HHIII', position, self.size)
+            version, cnt, file_name, aux, nxt = self.u('<HHIII', position, end)
             if version != 1:
                 raise Refused('a version need of an unknown version')
-            library = self.cstring(strtab + file_name, strtab + strsz).decode('ascii', 'replace')
+            library = plain(self.cstring(strtab + file_name, strtab + strsz), 'a library name')
             names = result.setdefault(library, [])
             if aux < 16 or cnt == 0:
                 raise Refused('a version need without its entries')
@@ -409,8 +500,10 @@ class Elf:
                 aux_total += 1
                 if aux_total > MAX_VERNEED_AUX:
                     raise Refused(f'more than {MAX_VERNEED_AUX} version need entries')
-                _hash, _flags, _other, name, anext = self.u('<IHHII', at, self.size)
-                names.append(self.cstring(strtab + name, strtab + strsz).decode('ascii', 'replace'))
+                if at < start:
+                    raise Refused('a version need entry lies beyond its segment')
+                _hash, _flags, _other, name, anext = self.u('<IHHII', at, end)
+                names.append(plain(self.cstring(strtab + name, strtab + strsz), 'a version name'))
                 if item + 1 < cnt:
                     if anext < 16:
                         raise Refused('a version need entry chain that does not move on')
@@ -445,6 +538,243 @@ class Elf:
                 names[name] = names.get(name, False) or shndx != 0
         return names
 
+    # The compile units, from the debug information.
+    def units(self):
+        """(producer, language) of every compile unit of .debug_info, from its first entry.
+        None when the debug information is compressed (it cannot be read)."""
+        info = self.section('.debug_info')
+        if info is None:
+            return []
+        needed = [info] + [s for s in (self.section(n) for n in DEBUG_SECTIONS) if s]
+        if any(s[2] & SHF_COMPRESSED for s in needed):
+            return None
+        abbrev = self.section('.debug_abbrev')
+        if abbrev is None:
+            raise Refused('debug information without its abbreviations')
+        dwarf = Dwarf(self, info, abbrev)
+        return dwarf.units()
+
+
+DEBUG_SECTIONS = ('.debug_abbrev', '.debug_str', '.debug_line_str')
+# DWARF attribute forms, by how many bytes their value takes: a number, 'addr' (the unit's
+# address size), 'off' (the unit's offset size), 'uleb', 'sleb', 'string', or a block kind.
+FORMS = {
+    0x01: 'addr', 0x03: 'block2', 0x04: 'block4', 0x05: 2, 0x06: 4, 0x07: 8, 0x08: 'string',
+    0x09: 'block', 0x0A: 'block1', 0x0B: 1, 0x0C: 1, 0x0D: 'sleb', 0x0E: 'off', 0x0F: 'uleb',
+    0x10: 'off', 0x11: 1, 0x12: 2, 0x13: 4, 0x14: 8, 0x15: 'uleb', 0x16: 'indirect',
+    0x17: 'off', 0x18: 'block', 0x19: 0, 0x1A: 'uleb', 0x1B: 'uleb', 0x1C: 4, 0x1D: 'off',
+    0x1E: 16, 0x1F: 'off', 0x20: 8, 0x21: 0, 0x22: 'uleb', 0x23: 'uleb', 0x24: 8, 0x25: 1,
+    0x26: 2, 0x27: 3, 0x28: 4, 0x29: 1, 0x2A: 2, 0x2B: 3, 0x2C: 4,
+    0x1F01: 'uleb', 0x1F02: 'uleb', 0x1F20: 'off', 0x1F21: 'off',
+}
+DW_AT_PRODUCER, DW_AT_LANGUAGE = 0x25, 0x13
+DW_FORM_STRING, DW_FORM_STRP, DW_FORM_LINE_STRP, DW_FORM_IMPLICIT = 0x08, 0x0E, 0x1F, 0x21
+DW_UT_COMPILE, DW_UT_PARTIAL = 1, 3
+C_LANGUAGES = {0x01, 0x02, 0x0C, 0x1D, 0x2C, 0x3E}
+MAX_UNITS = 200_000
+MAX_ABBREVS = 100_000
+MAX_ATTRIBUTES = 256
+
+
+class Dwarf:
+    """The first entry of each compile unit, read within the bounds of its sections."""
+
+    def __init__(self, elf, info, abbrev):
+        self.elf = elf
+        self.info_at, self.info_end = info[4], info[4] + info[5]
+        self.abbrev_at, self.abbrev_end = abbrev[4], abbrev[4] + abbrev[5]
+        self.strings = {}
+        for name, form in (('.debug_str', DW_FORM_STRP), ('.debug_line_str', DW_FORM_LINE_STRP)):
+            section = elf.section(name)
+            if section is not None:
+                self.strings[form] = (section[4], section[4] + section[5])
+        self.tables = {}
+        self.read = 0
+
+    def leb(self, position, end, signed=False):
+        value, shift = 0, 0
+        for count in range(10):
+            if position >= end:
+                raise Refused('a number of the debug information lies beyond its section')
+            byte = self.elf.data[position]
+            position += 1
+            value |= (byte & 0x7F) << shift
+            shift += 7
+            if not byte & 0x80:
+                if signed and byte & 0x40:
+                    value -= 1 << shift
+                return value, position
+        raise Refused('a number of the debug information is too long')
+
+    def table(self, offset):
+        """The abbreviations at one offset: {code: (tag, [(attribute, form, constant)])}."""
+        if offset in self.tables:
+            return self.tables[offset]
+        position = self.abbrev_at + offset
+        if offset < 0 or position >= self.abbrev_end:
+            raise Refused('an abbreviation table lies beyond its section')
+        entries = {}
+        while True:
+            if len(entries) > MAX_ABBREVS or self.read > MAX_ABBREVS * 4:
+                raise Refused('too many abbreviations')
+            self.read += 1
+            code, position = self.leb(position, self.abbrev_end)
+            if code == 0:
+                break
+            tag, position = self.leb(position, self.abbrev_end)
+            if position >= self.abbrev_end:
+                raise Refused('an abbreviation lies beyond its section')
+            position += 1                                   # children
+            attributes = []
+            while True:
+                if len(attributes) > MAX_ATTRIBUTES:
+                    raise Refused('an abbreviation with too many attributes')
+                attribute, position = self.leb(position, self.abbrev_end)
+                form, position = self.leb(position, self.abbrev_end)
+                if attribute == 0 and form == 0:
+                    break
+                constant = None
+                if form == DW_FORM_IMPLICIT:
+                    constant, position = self.leb(position, self.abbrev_end, signed=True)
+                attributes.append((attribute, form, constant))
+            if code in entries:
+                raise Refused('an abbreviation code given twice')
+            entries[code] = (tag, attributes)
+        if len(self.tables) > MAX_UNITS:
+            raise Refused('too many abbreviation tables')
+        self.tables[offset] = entries
+        return entries
+
+    def value(self, form, position, end, address_size, offset_size, depth=0):
+        """(value, next position) of one attribute; strings and blocks as bytes."""
+        kind = FORMS.get(form)
+        if kind is None:
+            raise Refused('an attribute form this reader does not know')
+        data = self.elf.data
+        if kind == 'indirect':
+            if depth:
+                raise Refused('an indirect form of an indirect form')
+            form, position = self.leb(position, end)
+            return self.value(form, position, end, address_size, offset_size, 1)
+        if kind in ('uleb', 'sleb'):
+            return self.leb(position, end, signed=kind == 'sleb')
+        if kind == 'string':
+            stop = data.find(b'\0', position, min(end, position + MAX_STRING + 1))
+            if stop < 0:
+                raise Refused('a string of the debug information without its end')
+            return (form, data[position:stop]), stop + 1
+        if kind.startswith('block') if isinstance(kind, str) else False:
+            if kind == 'block':
+                length, position = self.leb(position, end)
+            else:
+                width = {'block1': 1, 'block2': 2, 'block4': 4}[kind]
+                if position + width > end:
+                    raise Refused('a block of the debug information lies beyond its section')
+                length = int.from_bytes(data[position:position + width], 'little')
+                position += width
+            if length > end - position:
+                raise Refused('a block of the debug information lies beyond its section')
+            return None, position + length
+        width = {'addr': address_size, 'off': offset_size}.get(kind, kind)
+        if position + width > end:
+            raise Refused('a value of the debug information lies beyond its section')
+        return int.from_bytes(data[position:position + width], 'little'), position + width
+
+    def string(self, form, value):
+        if isinstance(value, tuple):
+            return value[1]
+        if form not in self.strings:
+            return None                                     # an indexed string: not read
+        base, end = self.strings[form]
+        return self.elf.cstring(base + value, end)
+
+    def units(self):
+        found = []
+        position = self.info_at
+        while position < self.info_end:
+            if len(found) >= MAX_UNITS:
+                raise Refused(f'more than {MAX_UNITS} compile units')
+            length, = self.elf.u('<I', position, self.info_end)
+            offset_size, header = 4, position + 4
+            if length == 0xFFFFFFFF:
+                length, = self.elf.u('<Q', header, self.info_end)
+                offset_size, header = 8, header + 8
+            elif length >= 0xFFFFFFF0:
+                raise Refused('a compile unit of a reserved length')
+            end = header + length
+            if length < 4 or end > self.info_end:
+                raise Refused('a compile unit lies beyond its section')
+            version, = self.elf.u('<H', header, end)
+            at = header + 2
+            unit_type = DW_UT_COMPILE
+            if version == 5:
+                unit_type, address_size = self.elf.u('<BB', at, end)
+                at += 2
+                abbrev_offset = int.from_bytes(self.elf.data[at:at + offset_size], 'little')
+                at += offset_size
+                if unit_type in (2, 6):
+                    at += 8 + offset_size                   # type units: signature, offset
+                elif unit_type in (4, 5):
+                    at += 8                                 # skeleton and split units: id
+            elif version in (2, 3, 4):
+                abbrev_offset = int.from_bytes(self.elf.data[at:at + offset_size], 'little')
+                at += offset_size
+                address_size, = self.elf.u('<B', at, end)
+                at += 1
+            else:
+                raise Refused('a compile unit of a DWARF version this reader does not know')
+            if at > end or address_size not in (4, 8):
+                raise Refused('a compile unit header lies beyond its unit')
+            if unit_type in (DW_UT_COMPILE, DW_UT_PARTIAL):
+                found.append(self.first_entry(at, end, abbrev_offset, address_size, offset_size))
+            position = end
+        return found
+
+    def first_entry(self, position, end, abbrev_offset, address_size, offset_size):
+        code, position = self.leb(position, end)
+        if code == 0:
+            return Unit(None, None)
+        entries = self.table(abbrev_offset)
+        if code not in entries:
+            raise Refused('a compile unit names an abbreviation that is not there')
+        _tag, attributes = entries[code]
+        producer = language = None
+        for attribute, form, constant in attributes:
+            value, position = self.value(form, position, end, address_size, offset_size)
+            if form == DW_FORM_IMPLICIT:
+                value = constant
+            if attribute == DW_AT_PRODUCER:
+                producer = self.string(form, value) if value is not None else None
+                if producer is None:
+                    producer = b''                          # present, but not readable here
+            elif attribute == DW_AT_LANGUAGE and isinstance(value, int):
+                language = value
+        return Unit(producer, language)
+
+
+class Unit:
+    """One compile unit: its producer record (bytes; b'' when present but not readable here;
+    None when absent) and language code."""
+
+    def __init__(self, producer, language):
+        self.producer = producer
+        self.language = language
+
+    def gcc_c(self):
+        """Whether the unit is C compiled by GCC (its record names GNU C, not C++)."""
+        return bool(self.producer) and re.match(rb'GNU C(\d\d)? \d', self.producer) is not None
+
+    def c_language(self):
+        return self.language in C_LANGUAGES
+
+    def gcc_major(self):
+        match = re.match(rb'GNU C(?:\d\d)? (\d+)\.', self.producer or b'')
+        return int(match.group(1)) if match else None
+
+    def last(self, pattern):
+        found = re.findall(pattern, self.producer.decode('ascii', 'replace'))
+        return found[-1] if found else None
+
 
 def aligned(value, step):
     return (value + step - 1) // step * step
@@ -470,26 +800,35 @@ class Judge:
         self.want = want
         self.forbid = forbid
         self.failed = []
+        self.unjudged = []
         self.lines = []
+
+    def line(self, text):
+        self.lines.append(text if len(text) <= MAX_LINE else text[:MAX_LINE] + '...(cut)')
 
     def rule(self, name, ok, detail):
         if self.describe:
             self.report(name, detail.split(' (policy:')[0])
             return
-        self.lines.append(f'{name} {"ok" if ok else "FAILED"}: {detail}')
+        self.line(f'{name} {"ok" if ok else "FAILED"}: {detail}')
         if not ok:
             self.failed.append(name)
 
+    def not_judged(self, name, detail):
+        """A rule this compiler leaves nothing to judge by: it is said, never passed."""
+        if self.describe:
+            self.report(name, detail)
+            return
+        self.line(f'{name} NOT JUDGED on this compiler: {detail}')
+        self.unjudged.append(name)
+
     def report(self, name, detail):
-        self.lines.append(f'{name} (reported): {detail}')
+        self.line(f'{name} (reported): {detail}')
 
     def run(self):
         elf, want = self.elf, self.want
         interp = elf.interp()
-        entries = elf.dynamic()
-        table = {}
-        for tag, value in entries or ():
-            table.setdefault(tag, []).append(value)
+        entries, table = elf.dynamic()
         flags_1 = table.get(DT_FLAGS_1, [0])[0]
         flags = table.get(DT_FLAGS, [0])[0]
         strtab = strsz = None
@@ -498,16 +837,16 @@ class Judge:
             if DT_STRTAB not in table or DT_STRSZ not in table:
                 raise Refused('a dynamic section without its string table')
             strsz = table[DT_STRSZ][0]
-            strtab = elf.file_offset(table[DT_STRTAB][0], strsz)
+            strtab, _end = elf.file_offset(table[DT_STRTAB][0], strsz)
 
-        def dynstr(value):
-            return elf.cstring(strtab + value, strtab + strsz).decode('ascii', 'replace')
+        def dynstr(value, what):
+            return plain(elf.cstring(strtab + value, strtab + strsz), what)
 
         # Kind: from the file type, the interpreter and the PIE flag.
         if elf.type == ET_EXEC:
             kind = 'static' if interp is None else 'fixed-address dynamic'
         elif interp is not None:
-            kind = 'pie'
+            kind = 'pie' if flags_1 & DF_1_PIE else 'shared object with an interpreter'
         elif flags_1 & DF_1_PIE:
             kind = 'static-pie'
         else:
@@ -516,17 +855,19 @@ class Judge:
         expected_loader = want['loader']
         self.rule('loader', interp == expected_loader,
                   f'{interp or "none"} (policy: {expected_loader or "none"})')
-        needed = {dynstr(v) for v in table.get(DT_NEEDED, [])}
+        needed = {dynstr(v, 'a library name') for v in table.get(DT_NEEDED, [])}
         if len(needed) != len(table.get(DT_NEEDED, [])):
             raise Refused('a library needed twice')
         policy_needed = needed_set(want['needed']) if want['needed'] else set()
         self.rule('needed', needed == policy_needed,
                   f'{" ".join(sorted(needed)) or "none"} '
                   f'(policy: {" ".join(sorted(policy_needed)) or "none"})')
-        paths = [dynstr(v) for v in table.get(DT_RPATH, []) + table.get(DT_RUNPATH, [])]
+        paths = [dynstr(v, 'a run path') for v in table.get(DT_RPATH, []) + table.get(DT_RUNPATH, [])]
         self.rule('runpath', not paths, 'none' if not paths else 'run path ' + ':'.join(paths))
-        relro = bool(elf.of_type(PT_GNU_RELRO))
-        self.rule('relro', relro, 'read-only after relocation segment' if relro else 'no RELRO segment')
+        relros = elf.of_type(PT_GNU_RELRO)
+        relro = bool(relros) and relros[0][6] > 0
+        self.rule('relro', relro, 'read-only after relocation segment' if relro else
+                  'an empty RELRO segment' if relros else 'no RELRO segment')
         if entries is None:
             self.rule('bind-now', kind == 'static', 'no dynamic section: nothing is bound late'
                       if kind == 'static' else 'no dynamic section')
@@ -537,19 +878,17 @@ class Judge:
         if not stacks:
             self.rule('stack', False, 'no stack segment: the stack is executable')
         else:
-            executable = any(s[1] & PF_X for s in stacks)
+            executable = bool(stacks[0][1] & PF_X)
             self.rule('stack', not executable,
                       'executable stack' if executable else 'stack not executable')
         wx = [s for s in elf.segments if s[0] == PT_LOAD and s[1] & PF_W and s[1] & PF_X]
         self.rule('wx', not wx, f'{len(wx)} writable and executable loaded segment(s)' if wx
                   else 'no loaded segment both writable and executable')
-        notes = elf.notes()
-        build_ids = [d for t, n, d in notes if t == NT_GNU_BUILD_ID and n == b'GNU']
+        build_ids = elf.build_ids()
         self.rule('build-id', len(build_ids) == 1 and len(build_ids[0]) >= 16,
-                  build_ids[0].hex() if len(build_ids) == 1 else f'{len(build_ids)} build ids')
+                  build_ids[0].hex()[:128] if build_ids else 'no build id')
         self.glibc(entries, table, strtab, strsz, needed)
-        features = self.x86_features(notes)
-        cet = features & (X86_FEATURE_1_IBT | X86_FEATURE_1_SHSTK)
+        cet = elf.x86_features() & (X86_FEATURE_1_IBT | X86_FEATURE_1_SHSTK)
         marked = cet == X86_FEATURE_1_IBT | X86_FEATURE_1_SHSTK
         detail = {0: 'no IBT or shadow-stack marking', 1: 'IBT only', 2: 'shadow stack only',
                   3: 'IBT and shadow stack'}[cet]
@@ -558,107 +897,99 @@ class Judge:
             self.rule('cet', marked, detail)
         else:
             self.report('cet', detail)
-        producers = self.producers()
+        units = elf.units()
         symbols = elf.symbol_names()
-        self.protector(producers, symbols, 'stack-protector' in required)
-        self.fortify(producers, symbols, 'fortify' in required)
+        self.c_units(units, symbols, required)
         self.build_path()
         comment = elf.section('.comment')
         identities = strings(elf.section_bytes(comment)) if comment else []
-        self.report('compiler', '; '.join(i.decode('ascii', 'replace') for i in identities[:8])
-                    or 'none recorded')
+        self.report('compiler', '; '.join(shown(i) for i in identities[:8]) or 'none recorded')
         libc = re.search(rb'GNU C Library \(([^)\0]{1,80})\)', elf.data)
         if kind in ('static', 'static-pie'):
-            self.report('static C library', libc.group(1).decode('ascii', 'replace')
-                        if libc else 'none recorded')
+            self.report('static C library', shown(libc.group(1)) if libc else 'none recorded')
         return kind
 
     def glibc(self, entries, table, strtab, strsz, needed):
-        versions = self.elf.verneed(entries, strtab, strsz) if entries is not None else None
+        versions = self.elf.verneed(table, strtab, strsz) if entries is not None else None
         names = sorted({n for v in (versions or {}).values() for n in v})
         glibc = [n[6:] for n in names if n.startswith('GLIBC_')]
         private = ['GLIBC_' + v for v in glibc if version_key(v) is None]
         released = [v for v in glibc if version_key(v) is not None]
         highest = max(released, key=version_key) if released else None
-        keys = bool(released)
         ceiling = self.want['glibc']
-        if ceiling is None:
-            self.report('glibc', f'highest GLIBC_{highest}' if highest else 'no C library version needed')
-            return
-        if not keys:
+        if private:
+            self.rule('glibc', False, 'needs ' + ' '.join(private[:16]))
+        elif ceiling is None:
+            self.rule('glibc', not released, f'needs GLIBC_{highest} where the row needs no C '
+                      'library version' if released else 'no C library version needed')
+        elif not released:
             self.rule('glibc', 'libc.so.6' not in needed, 'libc.so.6 needed without version needs'
                       if 'libc.so.6' in needed else 'no C library version needed')
-        elif private:
-            self.rule('glibc', False, 'needs ' + ' '.join(private))
         else:
             self.rule('glibc', version_key(highest) <= version_key(ceiling),
                       f'highest GLIBC_{highest} (policy: at most GLIBC_{ceiling})')
 
-    def x86_features(self, notes):
-        features = 0
-        for n_type, name, desc in notes:
-            if n_type != NT_GNU_PROPERTY_TYPE_0 or name != b'GNU':
-                continue
-            position = 0
-            while position + 8 <= len(desc):
-                pr_type, size = struct.unpack_from('<II', desc, position)
-                data_at = position + 8
-                if size > len(desc) - data_at:
-                    raise Refused('a property lies beyond its note')
-                if pr_type == GNU_PROPERTY_X86_FEATURE_1_AND:
-                    if size != 4:
-                        raise Refused('a feature property of the wrong size')
-                    features |= struct.unpack_from('<I', desc, data_at)[0]
-                position = data_at + aligned(size, 8)
-        return features
+    def c_units(self, units, symbols, required):
+        """stack-protector, stack-clash and fortify, judged for every C unit compiled by GCC
+        whose record the file carries."""
+        if units is None:
+            for name in ('stack-protector', 'stack-clash', 'fortify'):
+                if name in required:
+                    self.rule(name, False, 'the debug information is compressed: not readable')
+                else:
+                    self.report(name, 'the debug information is compressed: not readable')
+            return
+        gcc = [u for u in units if u.gcc_c()]
+        unreadable = [u for u in units if u.c_language() and not u.gcc_c()]
+        others = len(units) - len(gcc) - len(unreadable)
+        base = (f'{len(gcc)} GCC C unit(s), {len(unreadable)} C unit(s) without a readable '
+                f'GCC record, {others} unit(s) of other compilers or languages')
 
-    def producers(self):
-        """The GCC C compile records (DW_AT_producer strings) of the debug string table."""
-        section = self.elf.section('.debug_str')
-        if section is None or section[2] & SHF_COMPRESSED:
-            return []
-        return [s.decode('ascii', 'replace') for s in strings(self.elf.section_bytes(section))
-                if re.match(rb'GNU C(\d\d| )', s)]
+        def judge(name, outcome):
+            bad = [u for u in gcc if outcome(u) == 'no']
+            open_ = [u for u in gcc if outcome(u) == 'open']
+            detail = f'{base}; {len(bad)} without it'
+            if name == 'fortify':
+                detail += f', {len(open_)} that record no level'
+            if name not in required:
+                self.report(name, detail)
+            elif not gcc or unreadable or bad:
+                self.rule(name, False, detail)
+            elif open_:
+                self.not_judged(name, detail + ' (GCC before 15 writes no fortification level)')
+            else:
+                self.rule(name, True, detail)
 
-    def protector(self, producers, symbols, required):
-        def setting(record):
-            found = re.findall(r' -f(no-)?stack-protector(-strong|-all|-explicit)?(?= |$)', record)
-            return ('no' if found[-1][0] else found[-1][1]) if found else None
-        missing = [p for p in producers if setting(p) not in ('-strong', '-all')]
-        detail = (f'{len(producers)} C compile record(s), {len(missing)} without '
-                  f'-fstack-protector-strong; __stack_chk_fail '
-                  f'{"present" if b"__stack_chk_fail" in symbols else "absent"}')
-        if required:
-            self.rule('stack-protector', bool(producers) and not missing, detail)
-        else:
-            self.report('stack-protector', detail)
+        def protector(unit):
+            last = unit.last(r' -f(no-)?stack-protector(-strong|-all|-explicit)?(?= |$)')
+            return 'yes' if last and not last[0] and last[1] in ('-strong', '-all') else 'no'
 
-    def fortify(self, producers, symbols, required):
-        def level(record):
-            settings = re.findall(r' -(D ?_FORTIFY_SOURCE=(\d)|U ?_FORTIFY_SOURCE)(?= |$)', record)
-            if not settings:
-                return None
-            return settings[-1][1] or 'undefined'
-        stated = [level(p) for p in producers if level(p) is not None]
-        below = [lv for lv in stated if lv != '3']
-        # The checked functions our own compile units call, as their debug information names
-        # them (the C library's archive carries none); GCC 14 records no level, GCC 15 does.
+        def clash(unit):
+            last = unit.last(r' -f(no-)?stack-clash-protection(?= |$)')
+            return 'yes' if last is not None and not last else 'no'
+
+        def fortify(unit):
+            last = unit.last(r' -(D|U) ?_FORTIFY_SOURCE(?:=(\d+))?(?= |$)')
+            if last is None:
+                major = unit.gcc_major()
+                return 'no' if major is None or major >= 15 else 'open'
+            if last[0] == 'U':
+                return 'no'
+            return 'yes' if (last[1] or '1') == '3' else 'no'
+
+        judge('stack-protector', protector)
+        judge('stack-clash', clash)
+        judge('fortify', fortify)
         section = self.elf.section('.debug_str')
         named = set()
         if section is not None and not section[2] & SHF_COMPRESSED:
-            named = {n for n in re.findall(rb'__(?:builtin___)?\w+?_chk(?=\0)',
+            named = {n for n in re.findall(rb'(?:^|(?<=\0))__(?:builtin___)?\w+?_chk(?=\0)',
                                            self.elf.section_bytes(section))
                      if not n.startswith(b'__stack_chk')}
-        checked = sorted(n for n in symbols if re.fullmatch(rb'__\w+_chk', n)
-                         and n != b'__stack_chk_fail')
-        detail = (f'{len(producers)} C compile record(s): {len(stated)} state a level, '
-                  f'{len(below)} of them not 3; {len(named)} checked call(s) named by the '
-                  f'debug information; {len(checked)} checked function symbol(s)')
-        shown = '3' in stated or bool(named)
-        if required:
-            self.rule('fortify', bool(producers) and not below and shown, detail)
-        else:
-            self.report('fortify', detail)
+        checked = [n for n in symbols if re.fullmatch(rb'__\w+_chk', n) and n != b'__stack_chk_fail']
+        self.report('checked calls', f'{len(named)} named by the debug information, '
+                    f'{len(checked)} checked function symbol(s); __stack_chk_fail '
+                    f'{"present" if b"__stack_chk_fail" in symbols else "absent"}')
 
     def build_path(self):
         data = self.elf.data
@@ -666,26 +997,39 @@ class Judge:
                       if s[2] & SHF_COMPRESSED]
         if compressed:
             self.rule('build-path', False, 'compressed section(s) cannot be read for paths: '
-                      + ' '.join(compressed[:4]))
+                      + ' '.join(shown(n.encode(), 40) for n in compressed[:4]))
             return
         found = []
         for prefix in FORBIDDEN + tuple(self.forbid):
             start = data.find(prefix)
             while start >= 0 and len(found) < 4:
                 after = data[start + len(prefix):start + len(prefix) + 1]
-                # A path starts where no file-name character or folder separator stands
-                # before it (/dev/way is not /way).
-                if start and (data[start - 1:start] not in PATH_END or data[start - 1] == 0x2F):
-                    start = data.find(prefix, start + 1)
-                    continue
                 home = prefix == b'/home/' and data.startswith(ALLOWED_HOME, start) and \
                     data[start + len(ALLOWED_HOME):start + len(ALLOWED_HOME) + 1] in PATH_END
-                if not home and (prefix.endswith(b'/') or after in PATH_END):
+                if path_start(data, start) and not home and \
+                        (prefix.endswith(b'/') or after in PATH_END):
                     found.append(prefix.decode('ascii', 'replace'))
                     break
                 start = data.find(prefix, start + 1)
         self.rule('build-path', not found, 'no path of the build machine' if not found
                   else 'holds ' + ' '.join(found))
+
+
+def path_start(data, start):
+    """Whether an absolute path begins at start: not inside a longer path component (/dev/way
+    holds no /way), but after a separator, a second slash (//home, file:///data), or a
+    compiler option that takes a folder (-I/data, -L/home, -isystem/srv)."""
+    if start == 0:
+        return True
+    before = data[start - 1]
+    if not (chr(before).isalnum() and before < 128) and chr(before) not in '._':
+        return True
+    letters = start
+    while letters > 0 and start - letters < 16 and chr(data[letters - 1]).isalpha() \
+            and data[letters - 1] < 128:
+        letters -= 1
+    return letters > 0 and data[letters - 1] == 0x2D and \
+        (letters == 1 or not (chr(data[letters - 2]).isalnum() and data[letters - 2] < 128))
 
 
 # ------------------------------------------------------------------------------------ main
@@ -719,6 +1063,8 @@ def read_file(path):
             if total > MAX_FILE:
                 raise Refused(f'larger than {MAX_FILE} bytes')
         return b''.join(chunks)
+    except OSError as error:
+        raise Refused(f'cannot be read ({error.strerror})') from None
     finally:
         os.close(fd)
 
@@ -800,6 +1146,10 @@ def main(argv):
     if judge.failed:
         print(f'linkpolicy: FAIL {args.program} against {against}: {" ".join(judge.failed)}')
         return 1
+    if judge.unjudged:
+        print(f'linkpolicy: NOT JUDGED {args.program} against {against}: '
+              f'{" ".join(judge.unjudged)} not judged on this compiler; every other rule holds')
+        return 4
     print(f'linkpolicy: PASS {args.program} against {against}')
     return 0
 

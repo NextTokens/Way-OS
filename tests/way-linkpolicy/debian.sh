@@ -53,6 +53,7 @@ results=$run/results
 [ -d "$results" ] && [ ! -L "$results" ] || { echo 'way-linkpolicy: debian: FAIL no results folder of its own'; exit 1; }
 failed=0
 target_failures=
+unjudged=
 python3 -I tools/linkpolicy.py --rows > "$S/rows"
 while IFS="$(printf '\t')" read -r name recipe built; do
     file=$results/out/$recipe/$built
@@ -63,25 +64,29 @@ while IFS="$(printf '\t')" read -r name recipe built; do
         continue
     fi
     rc=0
-    python3 -I tools/linkpolicy.py --expect target --forbid /var/tmp/way-build \
+    prlimit --core=1:1 -- python3 -I tools/linkpolicy.py --expect target --forbid /var/tmp/way-build \
         "$name" "$file" > "$S/verdicts/$name.target" 2>&1 || rc=$?
     tail -n 1 "$S/verdicts/$name.target"
-    if [ "$rc" -ne 0 ]; then
+    # Status 4: every rule it could judge holds, one could not be judged on this compiler.
+    if [ "$rc" -eq 4 ]; then
+        unjudged="$unjudged $name"
+    elif [ "$rc" -ne 0 ]; then
         failed=$((failed + 1))
         target_failures="$target_failures $name($(sed -n 's/^linkpolicy: FAIL [^:]*: //p; s/^linkpolicy: REFUSED [^:]*: /refused: /p' "$S/verdicts/$name.target" | tr ' ' ','))"
     fi
-    python3 -I tools/linkpolicy.py --expect host --forbid /var/tmp/way-build \
+    prlimit --core=1:1 -- python3 -I tools/linkpolicy.py --expect host --forbid /var/tmp/way-build \
         "$name" "$file" > "$S/verdicts/$name.host" 2>&1 || true
-    grep -q 'against the host expectation' "$S/verdicts/$name.host" && tail -n 1 "$S/verdicts/$name.host" || rm -f "$S/verdicts/$name.host"
+    grep -q 'against the host expectation' "$S/verdicts/$name.host" && tail -n 1 "$S/verdicts/$name.host" || true
 done < "$S/rows"
 for probe in rust-dynamic c-dynamic c-static-pie c-plain; do
     if [ -f "$results/probe/$probe" ] && [ ! -L "$results/probe/$probe" ]; then
-        python3 -I tools/linkpolicy.py --describe "$results/probe/$probe" > "$S/describe/$probe" 2>&1 || true
+        prlimit --core=1:1 -- python3 -I tools/linkpolicy.py --describe "$results/probe/$probe" > "$S/describe/$probe" 2>&1 || true
     fi
 done
 {
     printf 'run %s\n' "$run"
     cat "$results/recipes.txt"
     printf 'target failures %s:%s\n' "$failed" "$target_failures"
+    printf 'not judged on this compiler (fortify):%s\n' "$unjudged"
 } > "$S/summary.txt"
-echo "way-linkpolicy: debian: measured, $failed row(s) not holding their target:$target_failures"
+echo "way-linkpolicy: debian: measured, $failed row(s) not holding their target:$target_failures; fortify not judged on this compiler:$unjudged"

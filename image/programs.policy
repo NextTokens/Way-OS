@@ -34,21 +34,25 @@
 #
 # What the toolchains deliver, as measured on Debian 13's (gcc 14.2.0-19, binutils 2.44-3,
 # libc6-dev 2.41-12+deb13u4, rustc 1.85.1+dfsg1-1+deb13u1; tests/way-linkpolicy/debian.sh):
-# - The IBT and shadow-stack note: our C code is compiled with -fcf-protection=full, but the
-#   linker keeps a file's note only when every object in it has one, and Debian's C library
-#   start files (crt1.o, rcrt1.o, crti.o) have none: no file built there, dynamic or static,
-#   carries the note. No row demands it; the check reports it.
-# - Fortification: GCC 14 does not write the level into its compile record (GCC 15 does), so
-#   the evidence is the checked functions our own units call, as their debug information names
-#   them. A program whose sources make no such call cannot show it: its row does not require
-#   fortify (pam_way_rights.so, way-prompt-failure, console-drain; no-xwayland.so has no C
-#   library to fortify against).
+# - The IBT and shadow-stack note: our C code is compiled with -fcf-protection=full, and the
+#   linker keeps a file's note only when every object in it has one. Debian's C library start
+#   files (crt1.o, rcrt1.o, crti.o) have none, so no file linked with them carries the note.
+#   One file links none of them: no-xwayland.so (-nostdlib), which keeps the note with both
+#   compilers measured. The rule is the same for every row: cet is required where the file is
+#   made only of our own objects (no-xwayland.so), and on no other row, because the start
+#   files of the image's C library cannot carry it.
+# - Stack protection and stack-clash protection: GCC writes both settings into every compile
+#   record, so every C unit is judged (stack-protector, stack-clash), on both compilers.
+# - Fortification: GCC 15 writes the level into its compile record and GCC 14 does not. On a
+#   GCC 15 record a missing level fails; on a GCC 14 record the check says "not judged on this
+#   compiler" (exit status 4) and never counts it as held. A program whose sources make no
+#   checked call cannot show it either: its row does not require fortify (pam_way_rights.so,
+#   way-prompt-failure, console-drain; no-xwayland.so has no C library to fortify against).
 # - Rust: no stable option marks Rust code for IBT and shadow stack (so a Rust file carries no
 #   note either) or protects its stack (Rust code is bounds-checked instead). A Rust row with
-#   C objects requires stack-protector and fortify of those objects' compile records; one
-#   without C requires none. A dynamic Rust file needs libgcc_s.so.1 (unwinding), libc.so.6
-#   and ld-linux-x86-64.so.2, on both compilers measured.
-
+#   C objects requires stack-protector, stack-clash and fortify of those objects' compile
+#   units; one without C requires none. A dynamic Rust file needs libgcc_s.so.1 (unwinding),
+#   libc.so.6 and ld-linux-x86-64.so.2, on both compilers measured.
 [agentd]
 recipe = w1
 built = bin/agentd
@@ -56,7 +60,7 @@ path = /usr/lib/way-w1/agentd
 lang = c
 kind = static-pie
 reason = an agent's Landlock domain may execute only beneath /usr/lib/way-w1 (services/tools/way_agent_confine.h): the dynamic loader and the C library cannot be opened from inside it
-require = stack-protector fortify
+require = stack-protector stack-clash fortify
 
 [wayconsent]
 recipe = w1
@@ -65,7 +69,7 @@ path = /usr/lib/way-w1/wayconsent
 lang = c
 kind = static-pie
 reason = an agent's Landlock domain may execute only beneath /usr/lib/way-w1 (services/tools/way_agent_confine.h): the dynamic loader and the C library cannot be opened from inside it
-require = stack-protector fortify
+require = stack-protector stack-clash fortify
 
 [wayagent]
 recipe = w1
@@ -74,7 +78,7 @@ path = /usr/lib/way-w1/wayagent
 lang = c
 kind = static-pie
 reason = an agent's Landlock domain may execute only beneath /usr/lib/way-w1 (services/tools/way_agent_confine.h): the dynamic loader and the C library cannot be opened from inside it
-require = stack-protector fortify
+require = stack-protector stack-clash fortify
 
 [wayagent-cli]
 recipe = w1
@@ -83,7 +87,7 @@ path = /usr/lib/way-w1/wayagent-cli
 lang = c
 kind = static-pie
 reason = an agent's Landlock domain may execute only beneath /usr/lib/way-w1 (services/tools/way_agent_confine.h): the dynamic loader and the C library cannot be opened from inside it
-require = stack-protector fortify
+require = stack-protector stack-clash fortify
 
 [way-session]
 recipe = w1
@@ -92,7 +96,7 @@ path = /usr/lib/way-w1/way-session
 lang = c
 kind = static-pie
 reason = an agent's Landlock domain may execute only beneath /usr/lib/way-w1 (services/tools/way_agent_confine.h): the dynamic loader and the C library cannot be opened from inside it
-require = stack-protector fortify
+require = stack-protector stack-clash fortify
 
 [way-launch]
 recipe = w1
@@ -101,7 +105,7 @@ path = /usr/lib/way-w1/way-launch
 lang = c
 kind = static-pie
 reason = an agent's Landlock domain may execute only beneath /usr/lib/way-w1 (services/tools/way_agent_confine.h): the dynamic loader and the C library cannot be opened from inside it
-require = stack-protector fortify
+require = stack-protector stack-clash fortify
 
 [way-quota-record]
 recipe = w1
@@ -110,7 +114,7 @@ path = /usr/lib/way-w1/way-quota-record
 lang = c
 kind = static-pie
 reason = an agent's Landlock domain may execute only beneath /usr/lib/way-w1 (services/tools/way_agent_confine.h): the dynamic loader and the C library cannot be opened from inside it
-require = stack-protector fortify
+require = stack-protector stack-clash fortify
 
 [way-desktop-presenter]
 recipe = desktop
@@ -119,7 +123,7 @@ path = /usr/lib/way-w1/way-desktop-presenter
 lang = rust
 kind = static-pie
 reason = an agent's Landlock domain may execute only beneath /usr/lib/way-w1 (services/tools/way_agent_confine.h): the dynamic loader and the C library cannot be opened from inside it
-require = stack-protector fortify
+require = stack-protector stack-clash fortify
 
 [way-auditlog]
 recipe = auditlog
@@ -130,10 +134,9 @@ kind = pie
 loader = /lib64/ld-linux-x86-64.so.2
 needed = libcrypto.so.3 libgcc_s.so.1 libc.so.6 ld-linux-x86-64.so.2
 glibc = 2.41
-require = stack-protector fortify
+require = stack-protector stack-clash fortify
 host.kind = static-pie
-host.require = stack-protector fortify
-host.reason = the host build links it statically; dynamic linking against the image libraries comes with the guest build
+host.reason = the host build links it statically; slice B4.2 (the guest build of the image) links it dynamically against the image libraries and removes this line
 
 [pam_way_rights.so]
 recipe = prompt
@@ -143,7 +146,7 @@ lang = c
 kind = shared
 needed = libpam.so.0 libc.so.6
 glibc = 2.41
-require = stack-protector
+require = stack-protector stack-clash
 
 [way-prompt]
 recipe = prompt
@@ -154,9 +157,9 @@ kind = pie
 loader = /lib64/ld-linux-x86-64.so.2
 needed = libgcc_s.so.1 libc.so.6 ld-linux-x86-64.so.2
 glibc = 2.41
-require = stack-protector fortify
+require = stack-protector stack-clash fortify
 host.kind = static-pie
-host.reason = the host build links it statically; dynamic linking against the image libraries comes with the guest build
+host.reason = the host build links it statically; slice B4.2 (the guest build of the image) links it dynamically against the image libraries and removes this line
 
 [way-prompt-failure]
 recipe = prompt
@@ -167,9 +170,9 @@ kind = pie
 loader = /lib64/ld-linux-x86-64.so.2
 needed = libc.so.6
 glibc = 2.41
-require = stack-protector
+require = stack-protector stack-clash
 host.kind = static-pie
-host.reason = the host build links it statically; dynamic linking against the image libraries comes with the guest build
+host.reason = the host build links it statically; slice B4.2 (the guest build of the image) links it dynamically against the image libraries and removes this line
 
 [no-xwayland.so]
 recipe = prompt
@@ -179,7 +182,7 @@ lang = c
 kind = shared
 reason = preloaded into the kiosk compositor; it defines one function and links no library at all, not even the C library
 needed = none
-require = stack-protector
+require = cet stack-protector stack-clash
 
 [way-sak-listener]
 recipe = prompt
@@ -192,7 +195,7 @@ needed = libgcc_s.so.1 libc.so.6 ld-linux-x86-64.so.2
 glibc = 2.41
 require = none
 host.kind = static-pie
-host.reason = the host build links it statically; dynamic linking against the image libraries comes with the guest build
+host.reason = the host build links it statically; slice B4.2 (the guest build of the image) links it dynamically against the image libraries and removes this line
 
 [way-phrase]
 recipe = prompt
@@ -203,7 +206,7 @@ kind = pie
 loader = /lib64/ld-linux-x86-64.so.2
 needed = libpam.so.0 libc.so.6
 glibc = 2.41
-require = stack-protector fortify
+require = stack-protector stack-clash fortify
 
 [way-firstboot]
 recipe = image
@@ -216,7 +219,7 @@ needed = libgcc_s.so.1 libc.so.6 ld-linux-x86-64.so.2
 glibc = 2.41
 require = none
 host.kind = static-pie
-host.reason = the host build links it statically; dynamic linking against the image libraries comes with the guest build
+host.reason = the host build links it statically; slice B4.2 (the guest build of the image) links it dynamically against the image libraries and removes this line
 
 [way-ai-setup]
 recipe = image
@@ -227,9 +230,9 @@ kind = pie
 loader = /lib64/ld-linux-x86-64.so.2
 needed = libgcc_s.so.1 libc.so.6 ld-linux-x86-64.so.2
 glibc = 2.41
-require = stack-protector fortify
+require = stack-protector stack-clash fortify
 host.kind = static-pie
-host.reason = the host build links it statically; dynamic linking against the image libraries comes with the guest build
+host.reason = the host build links it statically; slice B4.2 (the guest build of the image) links it dynamically against the image libraries and removes this line
 
 [way-ai-setup-client]
 recipe = image
@@ -240,9 +243,9 @@ kind = pie
 loader = /lib64/ld-linux-x86-64.so.2
 needed = libc.so.6
 glibc = 2.41
-require = stack-protector fortify
+require = stack-protector stack-clash fortify
 host.kind = static-pie
-host.reason = the host build links it statically; dynamic linking against the image libraries comes with the guest build
+host.reason = the host build links it statically; slice B4.2 (the guest build of the image) links it dynamically against the image libraries and removes this line
 
 [way-audit-verify]
 recipe = image
@@ -253,9 +256,9 @@ kind = pie
 loader = /lib64/ld-linux-x86-64.so.2
 needed = libc.so.6
 glibc = 2.41
-require = stack-protector fortify
+require = stack-protector stack-clash fortify
 host.kind = static-pie
-host.reason = the host build links it statically; dynamic linking against the image libraries comes with the guest build
+host.reason = the host build links it statically; slice B4.2 (the guest build of the image) links it dynamically against the image libraries and removes this line
 
 [wayllm-broker]
 recipe = ask
@@ -266,7 +269,7 @@ kind = pie
 loader = /lib64/ld-linux-x86-64.so.2
 needed = libcurl.so.4 libc.so.6
 glibc = 2.41
-require = stack-protector fortify
+require = stack-protector stack-clash fortify
 
 [way-askd]
 recipe = ask
@@ -277,7 +280,7 @@ kind = pie
 loader = /lib64/ld-linux-x86-64.so.2
 needed = libc.so.6
 glibc = 2.41
-require = stack-protector fortify
+require = stack-protector stack-clash fortify
 
 [ai]
 recipe = ask
@@ -288,7 +291,7 @@ kind = pie
 loader = /lib64/ld-linux-x86-64.so.2
 needed = libc.so.6
 glibc = 2.41
-require = stack-protector fortify
+require = stack-protector stack-clash fortify
 
 [way-agentic]
 recipe = agentic
@@ -299,9 +302,9 @@ kind = pie
 loader = /lib64/ld-linux-x86-64.so.2
 needed = libgcc_s.so.1 libc.so.6 ld-linux-x86-64.so.2
 glibc = 2.41
-require = stack-protector fortify
+require = stack-protector stack-clash fortify
 host.kind = static-pie
-host.reason = the host build links it statically; dynamic linking against the image libraries comes with the guest build
+host.reason = the host build links it statically; slice B4.4 (the agentic image built in the guest) links it dynamically against the image libraries and removes this line
 
 [console-drain]
 recipe = agentic
@@ -312,6 +315,6 @@ kind = pie
 loader = /lib64/ld-linux-x86-64.so.2
 needed = libc.so.6
 glibc = 2.41
-require = stack-protector
+require = stack-protector stack-clash
 host.kind = static-pie
-host.reason = the host build links it statically; dynamic linking against the image libraries comes with the guest build
+host.reason = the host build links it statically; slice B4.4 (the agentic image built in the guest) links it dynamically against the image libraries and removes this line

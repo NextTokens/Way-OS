@@ -93,12 +93,19 @@ recipe image sh "$src/image/programs.sh" OUT="$out/image" KERNEL_SRC="$kernel" C
 flags=$src/services/compat/buildflags.sh
 printf 'fn main() { println!("{}", std::env::args().count()); }\n' > "$work/probe.rs"
 printf '#include <stdio.h>\nint main(int c, char **v) { char b[16]; snprintf(b, sizeof b, "%%s", v[c - 1]); puts(b); return 0; }\n' > "$work/probe.c"
-recipe probe-rust env -u HOME rustc --edition=2024 $(env -u HOME sh "$flags" rust "$src" "$work" /build/probe) \
+# Each set read on its own (a failure of the flag script ends the payload here, under set -e).
+set -e
+probe_rust=$(env -u HOME sh "$flags" rust "$src" "$work" /build/probe)
+probe_c=$(env -u HOME sh "$flags" c-exe "$src" "$work" /build/probe)
+probe_pie=$(sh "$flags" ld-pie)
+probe_static=$(sh "$flags" ld-static-pie)
+set +e
+recipe probe-rust env -u HOME rustc --edition=2024 $probe_rust \
     "$work/probe.rs" -o "$results/probe/rust-dynamic"
-recipe probe-c env -u HOME gcc -std=gnu11 -Wall -Wextra -Werror $(env -u HOME sh "$flags" c-exe "$src" "$work" /build/probe) \
-    $(sh "$flags" ld-pie) "$work/probe.c" -o "$results/probe/c-dynamic"
-recipe probe-c-static env -u HOME gcc -std=gnu11 -Wall -Wextra -Werror $(env -u HOME sh "$flags" c-exe "$src" "$work" /build/probe) \
-    $(sh "$flags" ld-static-pie) "$work/probe.c" -o "$results/probe/c-static-pie"
+recipe probe-c env -u HOME gcc -std=gnu11 -Wall -Wextra -Werror $probe_c \
+    $probe_pie "$work/probe.c" -o "$results/probe/c-dynamic"
+recipe probe-c-static env -u HOME gcc -std=gnu11 -Wall -Wextra -Werror $probe_c \
+    $probe_static "$work/probe.c" -o "$results/probe/c-static-pie"
 # What the compiler does with no flag of ours at all (its defaults, as the file shows them).
 printf '#include <stdio.h>\n#include <string.h>\nint main(int c, char **v) { char b[16]; strcpy(b, v[c - 1]); puts(b); return 0; }\n' > "$work/plain.c"
 recipe probe-plain env -u HOME gcc -O2 -g "$work/plain.c" -o "$results/probe/c-plain"

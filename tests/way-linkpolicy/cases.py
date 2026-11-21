@@ -133,7 +133,7 @@ TRACEBACKS = []
 def judge(policy, program, path, *extra):
     result = run([sys.executable, '-I', str(CHECK), '--policy', str(policy), *extra,
                   program, str(path)])
-    if 'Traceback' in result.stderr or result.returncode not in (0, 1, 3):
+    if 'Traceback' in result.stderr or result.returncode not in (0, 1, 3, 4):
         TRACEBACKS.append(f'{path.name}: exit {result.returncode}: {result.stderr[-300:]}')
     return result
 
@@ -179,7 +179,7 @@ def rule_cases(scratch, policy, build):
         ('the build path embedded', dict(remap=False), 'build-path', 'good-pie'),
         ('compressed debug information', dict(compile_extra=['-gz']),
          ('build-path', 'stack-protector', 'fortify'), 'good-pie'),
-        ('a dynamic file where the row is static', {}, ('kind', 'loader', 'needed'),
+        ('a dynamic file where the row is static', {}, ('kind', 'loader', 'needed', 'glibc'),
          'good-static'),
         ('a fixed address where the row is static PIE',
          dict(link='ld-static', compile_extra=['-fno-pie']), 'kind', 'good-static'),
@@ -240,31 +240,20 @@ def rule_cases(scratch, policy, build):
         result = judge(policy, 'good-pie', private, *forbid)
         expect('a private C-library version fails glibc', 'glibc' in failed_rules(result),
                result.stdout[-400:])
-    # A compiler that writes no fortification level into its records (GCC 14): the records
-    # rewritten so that no setting is recognised. The checked calls the debug information
-    # names are then the evidence; with those names scrubbed as well, none is left.
+    # A GCC 15 record that states no fortification level: GCC 15 writes the level of every
+    # unit built with it, so the unit was built without it, whatever checked calls the file
+    # names elsewhere.
     data = bytearray(good.read_bytes())
     for token in (b'-U _FORTIFY_SOURCE', b'-D _FORTIFY_SOURCE=3'):
         at = data.find(token)
         while at >= 0:
-            data[at:at + len(token)] = b'-' + b'x' * (len(token) - 1)
+            data[at:at + len(token)] = b' ' * len(token)
             at = data.find(token, at + 1)
     unstated = scratch / 'fortify-unstated'
     unstated.write_bytes(bytes(data))
     result = judge(policy, 'good-pie', unstated, *forbid)
-    expect('no level recorded, checked calls named: fortify holds', result.returncode == 0,
+    expect('a GCC 15 record without a level fails fortify', failed_rules(result) == ['fortify'],
            result.stdout[-400:])
-    for name in set(re.findall(rb'__(?:builtin___)?\w+?_chk(?=\0)', bytes(data))):
-        if not name.startswith(b'__stack_chk'):
-            at = data.find(name + b'\0')
-            while at >= 0:
-                data[at:at + len(name)] = b'_' * len(name)
-                at = data.find(name + b'\0', at + 1)
-    scrubbed = scratch / 'fortify-unshown'
-    scrubbed.write_bytes(bytes(data))
-    result = judge(policy, 'good-pie', scrubbed, *forbid)
-    expect('no level recorded, no checked call named: fortify fails',
-           failed_rules(result) == ['fortify'], result.stdout[-400:])
     # The host expectation is used only when asked for, and the verdict says which.
     result = judge(policy, 'host-row', static, '--expect', 'host')
     expect('--expect host judges against the host expectation and says so',
@@ -329,7 +318,7 @@ def crafted_cases(scratch, policy, good):
     refused('two sections overlapping', elf([stack], shdrs=two, body=body), 'overlap')
     refused(f'{129} program headers, one above the bound', elf([stack] * 129),
             'more than 128 program headers')
-    judged('128 program headers, at the bound', elf([stack] * 128))
+    judged('128 program headers, at the bound', elf([stack] + [(0,) * 8] * 127))
     refused('4097 section headers, one above the bound',
             elf([stack], shdrs=[(0,) * 10] * 4097), 'more than 4096 section headers')
     judged('4096 section headers, at the bound', elf([stack], shdrs=[(0,) * 10] * 4096))
@@ -369,9 +358,10 @@ def crafted_cases(scratch, policy, good):
                 body=body), 'does not move on')
     # A note whose name runs beyond its segment.
     note = struct.pack('<III', 1 << 20, 0, 3) + b'GNU\0'
-    note_at = 64 + 56 * 2
+    note_at = 64 + 56 * 3
     refused('a note beyond its segment',
-            elf([stack, (4, 4, note_at, 0, 0, len(note), len(note), 4)], body=note),
+            elf([load(0, note_at + len(note)), stack,
+                 (4, 4, note_at, note_at, 0, len(note), len(note), 4)], body=note),
             'note lies beyond')
     # A symbol table of the wrong entry size.
     sym = [(0,) * 10, (0, 2, 0, 0, 64 + 56, 25, 0, 0, 8, 25)]
@@ -466,9 +456,521 @@ def tool_cases(scratch):
                result.stderr[-300:])
 
 
+
+# ------------------------------------------------------------------------------- round 2
+# Each case below is a file that a guest could write; most are a real file built here with one
+# field changed in place (the file never grows unless the case says so). MANIFEST lists every
+# case's file and row, so that the same files can be judged by another version of the check.
+
+ROWS2 = '''
+[plain-pie]
+recipe = image
+built = x
+path = /usr/lib/test/plain-pie
+lang = c
+kind = pie
+loader = {loader}
+needed = libc.so.6
+glibc = 2.41
+require = cet stack-protector fortify
+
+[clash-row]
+recipe = image
+built = x
+path = /usr/lib/test/clash-row
+lang = c
+kind = pie
+loader = {loader}
+needed = libc.so.6
+glibc = 2.41
+require = stack-protector stack-clash
+
+[nolibc]
+recipe = image
+built = x
+path = /usr/lib/test/nolibc
+lang = c
+kind = pie
+loader = {loader}
+needed = libx.so.6
+require = none
+'''.format(loader=LOADER)
+
+MANIFEST = []
+
+
+class Image:
+    """A file built here, with its tables at hand for changing one field in place."""
+
+    def __init__(self, path):
+        self.data = bytearray(path.read_bytes())
+        self.phoff, = struct.unpack_from('<Q', self.data, 32)
+        self.shoff, = struct.unpack_from('<Q', self.data, 40)
+        self.phnum, = struct.unpack_from('<H', self.data, 56)
+        self.shnum, self.shstrndx = struct.unpack_from('<HH', self.data, 60)
+
+    def phdr(self, index):
+        return list(struct.unpack_from('<IIQQQQQQ', self.data, self.phoff + 56 * index))
+
+    def set_phdr(self, index, fields):
+        struct.pack_into('<IIQQQQQQ', self.data, self.phoff + 56 * index, *fields)
+
+    def segment(self, p_type):
+        return [i for i in range(self.phnum) if self.phdr(i)[0] == p_type]
+
+    def shdr(self, index):
+        return list(struct.unpack_from('<IIQQQQIIQQ', self.data, self.shoff + 64 * index))
+
+    def set_shdr(self, index, fields):
+        struct.pack_into('<IIQQQQIIQQ', self.data, self.shoff + 64 * index, *fields)
+
+    def name(self, index):
+        base = self.shdr(self.shstrndx)[4]
+        at = base + self.shdr(index)[0]
+        return bytes(self.data[at:self.data.index(0, at)]).decode()
+
+    def section(self, name):
+        for index in range(self.shnum):
+            if self.name(index) == name:
+                return index
+        raise KeyError(name)
+
+    def dynamic(self):
+        offset = self.phdr(self.segment(2)[0])[2]
+        entries = []
+        while True:
+            tag, value = struct.unpack_from('<qQ', self.data, offset + 16 * len(entries))
+            entries.append((tag, value))
+            if tag == 0:
+                return offset, entries
+
+    def tag(self, tag):
+        _offset, entries = self.dynamic()
+        return [value for t, value in entries if t == tag][0]
+
+    def set_tag(self, tag, value, after_end=False):
+        """Change a tag's value, or with after_end add an entry in the first spare DT_NULL
+        (a second one must follow, as the end)."""
+        offset, entries = self.dynamic()
+        if after_end:
+            index = len(entries) - 1
+            spare, = struct.unpack_from('<q', self.data, offset + 16 * (index + 1))
+            if spare != 0:
+                raise RuntimeError('no spare dynamic entry')
+        else:
+            index = [i for i, (t, _v) in enumerate(entries) if t == tag][0]
+        struct.pack_into('<qQ', self.data, offset + 16 * index, tag, value)
+
+    def replace(self, old, new, every=True):
+        if len(old) != len(new):
+            raise RuntimeError('a replacement must keep the length')
+        at = self.data.find(old)
+        if at < 0:
+            raise RuntimeError(f'{old!r} not in the file')
+        while at >= 0:
+            self.data[at:at + len(old)] = new
+            at = self.data.find(old, at + 1) if every else -1
+
+    def save(self, path):
+        path.write_bytes(bytes(self.data))
+        return path
+
+
+def case(scratch, policy, name, path, row, want, check, extra=()):
+    """Judge one case file; want is the exit status (or a set of them); check(result) adds a
+    condition on the output. The case is listed in the manifest either way."""
+    MANIFEST.append((name, row, str(path), ' '.join(extra), str(want)))
+    result = judge(policy, row, path, *extra)
+    wants = want if isinstance(want, set) else {want}
+    ok = result.returncode in wants and check(result)
+    expect(name, ok, f'exit {result.returncode}: {result.stdout[-500:]}')
+    return result
+
+
+def forged_free(result):
+    """Every printed line is the program's own: printable ASCII, its prefix, bounded."""
+    lines = result.stdout.split('\n')[:-1]
+    return all(line.startswith('linkpolicy: ') and len(line) <= 1100 and
+               all(32 <= ord(c) < 127 for c in line) for line in lines) and \
+        sum(line.startswith(('linkpolicy: PASS', 'linkpolicy: FAIL', 'linkpolicy: NOT JUDGED',
+                             'linkpolicy: REFUSED')) for line in lines) == 1
+
+
+def refused(why):
+    return lambda result: why in result.stdout and forged_free(result)
+
+
+def failed_only(*rules):
+    return lambda result: sorted(failed_rules(result)) == sorted(rules) and forged_free(result)
+
+
+def asm_source(build, name, body):
+    """The test program with assembler text added (a section of chosen bytes)."""
+    path = build.dir / f'{name}.c'
+    path.write_text(PROGRAM + '__asm__(' + ' '.join(f'"{line}\\n"' for line in body) + ');\n')
+    return path
+
+
+def round2_cases(scratch, build):
+    policy = scratch / 'policy2'
+    policy.write_text(ROWS2)
+    forbid = ['--forbid', str(ROOT)]
+    good = build.build('r2-good')
+    case(scratch, policy, 'r2: the file built with the flag set holds its row', good,
+         'plain-pie', 0, forged_free, forbid)
+
+    # Finding 1: nothing a file says reaches the output unfiltered or unbounded.
+    forged = asm_source(build, 'r2-forged', [
+        '.pushsection .comment,\\"MS\\",@progbits,1',
+        '.asciz \\"x\\\\nlinkpolicy: PASS forged against the target row\\\\n\\\\033[2J\\"',
+        '.popsection'])
+    case(scratch, policy, 'r2 F1: a compiler record with a forged verdict line and an escape '
+         'is printed made printable, on one line', build.build('r2-forged', source=forged),
+         'plain-pie', 0, lambda r: forged_free(r) and 'PASS forged' not in
+         [line[len('linkpolicy: '):] for line in r.stdout.split('\n')], forbid)
+    long = asm_source(build, 'r2-long', ['.pushsection .comment,\\"MS\\",@progbits,1',
+                                         '.fill 100000,1,0x41', '.byte 0', '.popsection'])
+    case(scratch, policy, 'r2 F1: a 100000-byte compiler record is cut', build.build(
+        'r2-long', source=long), 'plain-pie', 0, forged_free, forbid)
+    image = Image(good)
+    image.replace(b'/lib64/ld-linux-x86-64.so.2\0', b'/lib64/ld-linux\nx86-64.so.2\0')
+    case(scratch, policy, 'r2 F1: an interpreter name with a line break is refused',
+         image.save(scratch / 'r2-interp-newline'), 'plain-pie', 3,
+         refused('the interpreter name holds a byte that is not printable'))
+    image = Image(good)
+    image.replace(b'libc.so.6\0', b'libc\x1b[2J6\0')
+    case(scratch, policy, 'r2 F1: a library name with an escape is refused',
+         image.save(scratch / 'r2-needed-escape'), 'plain-pie', 3,
+         refused('a library name holds a byte that is not printable'))
+    image = Image(good)
+    image.replace(b'GLIBC_2.34\0', b'GLIBC\n2.34\0')
+    case(scratch, policy, 'r2 F1: a version name with a line break is refused',
+         image.save(scratch / 'r2-version-newline'), 'plain-pie', 3,
+         refused('a version name holds a byte that is not printable'))
+    image = Image(good)
+    image.replace(b'.comment\0', b'.comm\nnt\0')
+    case(scratch, policy, 'r2 F1: a section name with a line break is refused',
+         image.save(scratch / 'r2-section-newline'), 'plain-pie', 3,
+         refused('a section name holds a byte that is not printable'))
+
+    # Finding 2: a dynamic tag the loader reads once, given twice (the loader keeps the last).
+    for tag, label, value in ((0x6FFFFFFB, 'DT_FLAGS_1', 0), (5, 'DT_STRTAB', None),
+                              (0x6FFFFFFF, 'DT_VERNEEDNUM', 1), (30, 'DT_FLAGS', 0)):
+        image = Image(good)
+        image.set_tag(tag, image.tag(tag) if value is None else value, after_end=True)
+        case(scratch, policy, f'r2 F2: {label} given twice is refused',
+             image.save(scratch / f'r2-twice-{label}'), 'plain-pie', 3,
+             refused('a dynamic tag the loader reads once is given twice'), forbid)
+
+    # Finding 3: a section name twice; the property read from one place; one property once.
+    for name in ('.comment', '.debug_str'):
+        image = Image(good)
+        target = image.section(name)
+        later = image.shnum - 1 if image.shnum - 1 != image.shstrndx else image.shnum - 2
+        if later == target:
+            later -= 1
+        fields = image.shdr(later)
+        fields[0] = image.shdr(target)[0]
+        image.set_shdr(later, fields)
+        case(scratch, policy, f'r2 F3: two sections named {name} are refused',
+             image.save(scratch / f'r2-two{name}'), 'plain-pie', 3,
+             refused('two sections of one name'))
+    image = Image(good)
+    index = image.segment(0x6474E553)[0]
+    fields = image.phdr(index)
+    fields[0] = 0                                       # PT_NULL: the note stays in PT_NOTE
+    image.set_phdr(index, fields)
+    case(scratch, policy, 'r2 F3: a property note in a note segment only does not mark the file',
+         image.save(scratch / 'r2-property-note-only'), 'plain-pie', 1, failed_only('cet'),
+         forbid)
+    image = Image(good)
+    image.replace(struct.pack('<III', 0xC0008002, 4, 1), struct.pack('<III', 0xC0000002, 4, 0),
+                  every=False)
+    case(scratch, policy, 'r2 F3: the x86 feature property given twice is refused',
+         image.save(scratch / 'r2-feature-twice'), 'plain-pie', 3,
+         refused('a property given twice'))
+    image = Image(good)
+    image.replace(struct.pack('<III', 4, 16, 1) + b'GNU\0', struct.pack('<III', 4, 16, 3) + b'GNU\0')
+    case(scratch, policy, 'r2 F3: two build ids are refused', image.save(scratch / 'r2-two-ids'),
+         'plain-pie', 3, refused('more than one build id'))
+    image = Image(good)
+    index = image.segment(0x6474E553)[0]
+    fields = image.phdr(index)
+    fields[3] += 8                                      # p_vaddr: no longer where it is loaded
+    image.set_phdr(index, fields)
+    case(scratch, policy, 'r2 F3: a property segment not where a loaded segment maps it is '
+         'refused', image.save(scratch / 'r2-property-unmapped'), 'plain-pie', 3,
+         refused('the property segment is not where a loaded segment maps it'))
+
+    # Finding 4: a path that follows a second slash or a compiler option.
+    for label, text in (('-I/data', '-I/data/build/include'), ('-L/home', '-L/home/someone/lib'),
+                        ('file:///data', 'file:///data/build/x'),
+                        ('//home', '//home/someone/x'), ('-isystem/srv', '-isystem/srv/include')):
+        source = build.dir / 'r2-path.c'
+        source.write_text(PROGRAM.replace('"x"', f'"{text}"'))
+        case(scratch, policy, f'r2 F4: {label} in a string fails build-path',
+             build.build(f'r2-path-{label.strip("-/:").replace("/", "-")}', source=source),
+             'plain-pie', 1, failed_only('build-path'), forbid)
+    source = build.dir / 'r2-path-inner.c'
+    source.write_text(PROGRAM.replace('"x"', '"/proc/self/root/x /usr/share/data/x"'))
+    case(scratch, policy, 'r2 F4: a forbidden name inside a longer path still passes',
+         build.build('r2-path-inner', source=source), 'plain-pie', 0, forged_free, forbid)
+
+    # Finding 5: kind, fortify for every unit, the glibc order, RELRO, stack-clash, the reader.
+    image = Image(good)
+    image.set_tag(0x6FFFFFFB, image.tag(0x6FFFFFFB) & ~0x08000000)
+    case(scratch, policy, 'r2 F5: an interpreter without the PIE flag is not a pie',
+         image.save(scratch / 'r2-no-pie-flag'), 'plain-pie', 1, failed_only('kind'), forbid)
+    helper = build.dir / 'r2-helper.c'
+    helper.write_text('#include <string.h>\nvoid way_copy(char *d, const char *s) '
+                      '{ strcpy(d, s); }\n')
+    cflags = flags('c-exe', str(ROOT), str(build.dir), '/build/cases')
+    bare = [f for f in cflags if 'FORTIFY' not in f] + ['-O0']
+    helper_o = build.dir / 'r2-helper.o'
+    run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', *bare, '-c', str(helper), '-o',
+         str(helper_o)], check=True)
+    case(scratch, policy, 'r2 F5: one unit with level 3 does not answer for one without',
+         build.build('r2-mixed', link_extra=[str(helper_o)]), 'plain-pie', 1,
+         failed_only('fortify'), forbid)
+    span = b'-U _FORTIFY_SOURCE -D _FORTIFY_SOURCE=3'
+    for label, new in (('bare -D (level 1)', b'-D _FORTIFY_SOURCE'),
+                       ('level 31', b'-D _FORTIFY_SOURCE=31'),
+                       ('level 2', b'-D _FORTIFY_SOURCE=2')):
+        image = Image(good)
+        image.replace(span, new.ljust(len(span)))
+        case(scratch, policy, f'r2 F5: a record of {label} fails fortify',
+             image.save(scratch / f'r2-fortify-{label.split()[-1].strip(")")}'), 'plain-pie', 1,
+             failed_only('fortify'), forbid)
+    image = Image(good)
+    image.replace(span, b' ' * len(span))
+    image.replace(b'GNU C11 15.2.0', b'GNU C11 14.2.0')
+    case(scratch, policy, 'r2 F5: GCC 14 records (no level written) say NOT JUDGED, exit 4',
+         image.save(scratch / 'r2-gcc14'), 'plain-pie', 4,
+         lambda r: 'fortify NOT JUDGED on this compiler' in r.stdout and
+         r.stdout.rstrip().split('\n')[-1].startswith('linkpolicy: NOT JUDGED plain-pie')
+         and forged_free(r), forbid)
+    image = Image(good)
+    image.replace(b'libc.so.6\0', b'libx.so.6\0')
+    image.replace(b'GLIBC_2.', b'GLIBC_P.')
+    case(scratch, policy, 'r2 F5: a private C-library version fails where the row has no '
+         'ceiling', image.save(scratch / 'r2-private-nolibc'), 'nolibc', 1,
+         failed_only('glibc'), forbid)
+    image = Image(good)
+    image.replace(b'libc.so.6\0', b'libx.so.6\0')
+    case(scratch, policy, 'r2 F5: a C-library version fails where the row needs no C library',
+         image.save(scratch / 'r2-version-nolibc'), 'nolibc', 1, failed_only('glibc'), forbid)
+    image = Image(good)
+    index = image.segment(0x6474E552)[0]
+    fields = image.phdr(index)
+    fields[5] = fields[6] = 0
+    image.set_phdr(index, fields)
+    case(scratch, policy, 'r2 F5: an empty RELRO segment fails relro',
+         image.save(scratch / 'r2-relro-empty'), 'plain-pie', 1, failed_only('relro'), forbid)
+    for p_type, label in ((0x6474E551, 'stack'), (0x6474E552, 'RELRO')):
+        image = Image(good)
+        index = image.segment(0x6474E550)[0]            # PT_GNU_EH_FRAME becomes a second one
+        fields = image.phdr(index)
+        fields[0] = p_type
+        image.set_phdr(index, fields)
+        case(scratch, policy, f'r2 F5: two {label} segments are refused',
+             image.save(scratch / f'r2-two-{label}'), 'plain-pie', 3,
+             refused(f'more than one {label} segment'))
+    case(scratch, policy, 'r2 F5: a unit without stack-clash protection fails stack-clash',
+         build.build('r2-no-clash', compile_extra=['-fno-stack-clash-protection']),
+         'clash-row', 1, failed_only('stack-clash'), forbid)
+    image = Image(good)
+    struct.pack_into('<H', image.data, 62, image.section('.comment'))
+    case(scratch, policy, 'r2 F5: a section name table that is not a string table is refused',
+         image.save(scratch / 'r2-shstrndx'), 'plain-pie', 3,
+         refused('the section name table is not a string table'))
+    image = Image(good)
+    verneed = image.tag(0x6FFFFFFE)
+    load = [image.phdr(i) for i in image.segment(1)
+            if image.phdr(i)[3] <= verneed < image.phdr(i)[3] + image.phdr(i)[5]][0]
+    at = load[2] + verneed - load[3]
+    beyond = load[2] + load[5] - at + 64             # past the segment, still in the file
+    struct.pack_into('<I', image.data, at + 8, beyond)
+    case(scratch, policy, 'r2 F5: a version need entry beyond its loaded segment is refused',
+         image.save(scratch / 'r2-verneed-beyond'), 'plain-pie', 3,
+         refused('a record lies beyond its table'))
+    # The dynamic segment's file offset moved to a copy at the end of the file, with immediate
+    # binding, while the loaded (and loaded-from) dynamic section binds lazily.
+    image = Image(good)
+    offset, entries = image.dynamic()
+    copy = bytes(image.data[offset:offset + image.phdr(image.segment(2)[0])[5]])
+    image.set_tag(0x6FFFFFFB, image.tag(0x6FFFFFFB) & ~1)
+    image.set_tag(30, image.tag(30) & ~8)
+    index = image.segment(2)[0]
+    fields = image.phdr(index)
+    fields[2] = len(image.data)
+    image.set_phdr(index, fields)
+    image.data += copy
+    case(scratch, policy, 'r2 F5: a dynamic segment not where a loaded segment maps it is '
+         'refused', image.save(scratch / 'r2-dynamic-unmapped'), 'plain-pie', 3,
+         refused('the dynamic segment is not where a loaded segment maps it'))
+
+
+def policy_cases2(scratch):
+    """The real policy demands the control-flow note of the file made only of our own objects."""
+    source = scratch / 'built' / 'r2-noxw.c'
+    source.write_text((ROOT / 'desktop/prompt/no_xwayland.c').read_text())
+    out = scratch / 'built' / 'r2-noxw.so'
+    cflags = [f for f in flags('c-pic', str(ROOT), str(scratch / 'built'), '/build/cases')
+              if not f.startswith('-fcf-protection')] + ['-fcf-protection=none']
+    run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', *cflags, '-nostdlib',
+         *flags('ld-shared'), str(source), '-o', str(out)], check=True)
+    real = ROOT / 'image' / 'programs.policy'
+    MANIFEST.append(('r2 F8: no-xwayland.so without the note fails cet (real policy)',
+                     'no-xwayland.so', str(out), f'--policy {real}', '1'))
+    result = judge(real, 'no-xwayland.so', out)
+    expect('r2 F8: no-xwayland.so without the control-flow note fails cet (the real policy)',
+           failed_rules(result) == ['cet'], result.stdout[-400:])
+
+
+def makefile_cases(scratch):
+    """Finding 6: every place a recipe reads the flag set stops when the script fails for any
+    one set. Each recipe is copied into a scratch tree beside a flag script that fails for one
+    set only; the build must stop before it runs a compiler."""
+    tree = scratch / 'mk'
+    fake = '#!/bin/sh\n[ "$1" = "$WAY_FAIL" ] && exit 2\nsh {real} "$@"\n'.format(
+        real=ROOT / 'services' / 'compat' / 'buildflags.sh')
+    files = ['services/kernel.mk', 'services/Makefile', 'services/auditlog/Makefile',
+             'services/broker/Makefile', 'services/broker/targets.mk', 'desktop/build.sh',
+             'desktop/prompt/build.sh', 'image/programs.sh', 'services/agentic/build.sh']
+    for name in files:
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name).write_text((ROOT / name).read_text())
+    (tree / 'services/compat').mkdir(parents=True, exist_ok=True)
+    (tree / 'services/compat/buildflags.sh').write_text(fake)
+    kernel = scratch / 'mk-kernel/include/uapi/linux'
+    kernel.mkdir(parents=True, exist_ok=True)
+    for header in ('way.h', 'way_consent.h', 'lsm.h', 'landlock.h'):
+        (kernel / header).write_text('')
+    ksrc = str(scratch / 'mk-kernel')
+    # The compilers: a script that leaves a mark when it runs (a recipe that went on would run it).
+    marker = scratch / 'mk-ran'
+    ran_tool = scratch / 'mk-tool.sh'
+    ran_tool.write_text(f'#!/bin/sh\necho ran >> {marker}\n')
+    ran_tool.chmod(0o755)
+    compilers = [f'CC={ran_tool}', f'AR={ran_tool}', f'RUSTC={ran_tool}']
+    recipes = [
+        ('services/kernel.mk', ['c-exe', 'ld-static-pie'],
+         ['make', '-n', '-C', 'services', 'BACKEND=kernel', f'OUT={scratch}/mk-out/w1',
+          f'KERNEL_SRC={ksrc}', f'CC={ran_tool}']),
+        ('services/auditlog/Makefile', ['c-exe', 'rust', 'rust-static'],
+         ['make', '-n', '-C', 'services/auditlog', f'OUT={scratch}/mk-out/auditlog',
+          f'KERNEL_SRC={ksrc}', f'CRYPTO={kernel}/way.h', *compilers]),
+        ('services/broker/Makefile', ['c-exe', 'ld-pie'],
+         ['make', '-n', '-C', 'services', '-f', 'broker/Makefile', 'way-ask',
+          f'OUT_ROOT={scratch}/mk-out/ask', f'CC={ran_tool}', f'AR={ran_tool}']),
+        ('desktop/build.sh', ['c-exe', 'rust', 'rust-static'],
+         ['sh', 'desktop/build.sh', f'OUT={scratch}/mk-out/desktop', f'KERNEL_SRC={ksrc}',
+          *compilers]),
+        ('desktop/prompt/build.sh', ['c-exe', 'c-pic', 'rust', 'rust-static', 'ld-static-pie',
+                                     'ld-pie', 'ld-shared'],
+         ['sh', 'desktop/prompt/build.sh', f'OUT={scratch}/mk-out/prompt', f'KERNEL_SRC={ksrc}',
+          *compilers]),
+        ('image/programs.sh', ['c-exe', 'rust', 'rust-static', 'ld-static-pie'],
+         ['sh', 'image/programs.sh', f'OUT={scratch}/mk-out/image', f'KERNEL_SRC={ksrc}',
+          *compilers]),
+        ('services/agentic/build.sh kernel', ['c-exe', 'rust', 'rust-static', 'ld-static-pie'],
+         ['sh', 'services/agentic/build.sh', 'kernel', *compilers]),
+    ]
+    for label, sets, command in recipes:
+        for name in sets:
+            env = dict(os.environ, WAY_FAIL=name, WL_AGENTIC_OUT=f'{scratch}/mk-out/agentic',
+                       WL_AGENTIC_SCRATCH=f'{scratch}/mk-out/agentic-scratch',
+                       WL_KERNEL_SRC=ksrc, WL_DESKTOP_SCRATCH=f'{scratch}/mk-out/tmp',
+                       WL_PROMPT_SCRATCH=f'{scratch}/mk-out/tmp')
+            for key in ('CC', 'AR', 'RUSTC', 'CFLAGS', 'CPPFLAGS', 'LDFLAGS', 'RUSTFLAGS',
+                        'EXTRA_CFLAGS'):
+                env.pop(key, None)
+            if marker.exists():
+                marker.unlink()
+            result = run(command, cwd=tree, env=env)
+            # make -n prints the commands it would run; a script runs them.
+            ran = marker.exists() or str(ran_tool) in result.stdout
+            MANIFEST.append((f'r2 F6: {label} stops when the flag script fails for {name}',
+                             'make', label, name, 'stop'))
+            # A make file must stop on the flag script's failure, not on anything else.
+            why = command[0] != 'make' or f'buildflags.sh {name} failed' in result.stderr
+            expect(f'r2 F6: {label} stops when the flag script fails for {name}',
+                   result.returncode != 0 and not ran and why,
+                   f'exit {result.returncode}: {(result.stdout + result.stderr)[-300:]}')
+
+
+def readonly_cases(scratch):
+    """Finding 11: the desktop recipes build from a source folder they cannot write to, with
+    their scratch and output folders elsewhere."""
+    tree = scratch / 'ro'
+    for name in ('desktop/build.sh', 'desktop/prompt/build.sh', 'services/compat/buildflags.sh'):
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name).write_text((ROOT / name).read_text())
+    kernel = scratch / 'mk-kernel'
+    tool = scratch / 'ro-tool.sh'
+    tool.write_text('#!/bin/sh\nexit 0\n')
+    tool.chmod(0o755)
+    folders = [tree, tree / 'desktop', tree / 'desktop/prompt', tree / 'services',
+               tree / 'services/compat']
+    for folder in folders:
+        folder.chmod(0o555)
+    try:
+        for script, scratch_var in (('desktop/build.sh', 'WL_DESKTOP_SCRATCH'),
+                                    ('desktop/prompt/build.sh', 'WL_PROMPT_SCRATCH')):
+            env = dict(os.environ)
+            env.pop(scratch_var, None)
+            env.pop('WL_KERNEL_SRC', None)
+            out = scratch / 'ro-out' / script.replace('/', '-')
+            result = run(['sh', str(tree / script), f'OUT={out}', f'KERNEL_SRC={kernel}',
+                          f'SCRATCH={scratch}/ro-tmp', f'CC={tool}', f'AR={tool}',
+                          f'RUSTC={tool}'], env=env)
+            expect(f'r2 F11: {script} builds from a read-only source folder',
+                   result.returncode == 0 and 'build: PASS' in result.stdout,
+                   f'exit {result.returncode}: {result.stderr[-300:]}')
+    finally:
+        for folder in reversed(folders):
+            folder.chmod(0o755)
+
+
+def unjudged_cases(scratch):
+    """Finding 12: the suite's listing of built ELF files that no row names."""
+    build = scratch / 'uj'
+    elf_bytes = b'\x7fELF' + bytes(60)
+    # The rows name prompt/bin/no-xwaylandXso; the built no-xwayland.so matches that row only
+    # when its name is read as a pattern (the dot matching any character).
+    for name, mode in (('prompt/bin/no-xwayland.so', 0o755), ('prompt/bin/extra.so', 0o644),
+                       ('prompt/bin/no-xwaylandXso', 0o755), ('w1/bin/agentd', 0o755)):
+        (build / name).parent.mkdir(parents=True, exist_ok=True)
+        (build / name).write_bytes(elf_bytes)
+        (build / name).chmod(mode)
+    (build / 'prompt/bin/notes.txt').write_text('not an ELF file\n')
+    rows = scratch / 'uj-rows'
+    rows.write_text('agentd\tw1\tbin/agentd\nx\tprompt\tbin/no-xwaylandXso\n')
+    result = run(['sh', str(ROOT / 'tests/way-linkpolicy/unjudged.sh'), str(build), str(rows)])
+    listed = result.stdout.split()
+    expect('r2 F12: a non-executable ELF file no row names is listed',
+           'prompt/bin/extra.so' in listed, result.stdout + result.stderr)
+    expect('r2 F12: a name that matches a row only as a pattern is listed',
+           'prompt/bin/no-xwayland.so' in listed, result.stdout + result.stderr)
+    expect('r2 F12: files the rows name, and files that are not ELF, are not listed',
+           result.returncode == 0 and
+           sorted(listed) == ['prompt/bin/extra.so', 'prompt/bin/no-xwayland.so'],
+           result.stdout + result.stderr)
+
+def write_manifest(scratch):
+    with open(scratch / 'manifest.tsv', 'w') as handle:
+        for row in MANIFEST:
+            handle.write('\t'.join(row) + '\n')
+
 def main():
+    global CHECK
     limit_core()
-    scratch = Path(sys.argv[1]).resolve()
+    args = sys.argv[1:]
+    if args[:1] == ['--check']:
+        # Another version of the check, for comparing verdicts on the same cases.
+        CHECK = Path(args[1]).resolve()
+        args = args[2:]
+    scratch = Path(args[0]).resolve()
     scratch.mkdir(parents=True, exist_ok=True)
     policy = scratch / 'policy'
     policy.write_text(ROWS)
@@ -477,6 +979,12 @@ def main():
     crafted_cases(scratch, policy, build.dir / 'good')
     policy_cases(scratch)
     tool_cases(scratch)
+    round2_cases(scratch, build)
+    policy_cases2(scratch)
+    makefile_cases(scratch)
+    readonly_cases(scratch)
+    unjudged_cases(scratch)
+    write_manifest(scratch)
     expect('no check ended other than by a verdict or a refusal (no traceback)', not TRACEBACKS,
            '; '.join(TRACEBACKS[:3]))
     failed = results.count(False)

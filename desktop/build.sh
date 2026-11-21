@@ -2,14 +2,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The recipe of the desktop presenter (image/programs.policy, way-desktop-presenter).
 #
-#   sh desktop/build.sh [OUT=dir] [KERNEL_SRC=dir] [CC=cc] [AR=ar] [RUSTC=rustc]
+#   sh desktop/build.sh [OUT=dir] [KERNEL_SRC=dir] [SCRATCH=dir] [CC=cc] [AR=ar] [RUSTC=rustc]
 #
 # OUT is the output folder (the presenter is OUT/bin/way-desktop-presenter), KERNEL_SRC the
-# kernel tree whose interface headers are copied in (default: WL_KERNEL_SRC, then linux/).
+# kernel tree whose interface headers are copied in (default: WL_KERNEL_SRC, then linux/),
+# SCRATCH the compilers' temporary folder (default: WL_DESKTOP_SCRATCH, then
+# local/tmp/way-desktop), so that the sources may lie on a read-only folder.
 # The compile and link properties come from services/compat/buildflags.sh alone.
 set -eu
 WL=$(cd "$(dirname "$0")/.." && pwd)
-export TMPDIR=$WL/local/tmp/way-desktop
+TMPDIR=${WL_DESKTOP_SCRATCH:-$WL/local/tmp/way-desktop}
 OUT=$WL/local/build/way-desktop
 SRC=${WL_KERNEL_SRC:-$WL/linux}
 CC=cc AR=ar RUSTC=rustc
@@ -17,12 +19,14 @@ for arg; do
     case $arg in
         OUT=/?*) OUT=${arg#OUT=} ;;
         KERNEL_SRC=/?*) SRC=${arg#KERNEL_SRC=} ;;
+        SCRATCH=/?*) TMPDIR=${arg#SCRATCH=} ;;
         CC=?*) CC=${arg#CC=} ;;
         AR=?*) AR=${arg#AR=} ;;
         RUSTC=?*) RUSTC=${arg#RUSTC=} ;;
         *) echo "desktop/build.sh: unknown parameter: $arg" >&2; exit 2 ;;
     esac
 done
+export TMPDIR
 mkdir -p "$TMPDIR" "$OUT/obj" "$OUT/bin" "$OUT/include/linux"
 cflags="-std=gnu11 -Wall -Wextra -Werror $(sh "$WL/services/compat/buildflags.sh" c-exe "$WL" "$OUT" /build/desktop)"
 rustflags="-D warnings $(sh "$WL/services/compat/buildflags.sh" rust "$WL" "$OUT" /build/desktop)"

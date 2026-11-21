@@ -24,7 +24,7 @@ AR ?= ar
 CFLAGS ?=
 # Compile and link properties: services/compat/buildflags.sh, the one place they are written.
 $(foreach v,CC AR CFLAGS CPPFLAGS LDFLAGS EXTRA_CFLAGS,$(if $(filter environment%,$(origin $(v))),$(error $(v) is read from the command line only, not from the environment)))
-WAY_FLAGS := sh $(abspath compat/buildflags.sh)
+override WAY_FLAGS := sh $(abspath compat/buildflags.sh)
 override WAY_CFLAGS := $(shell $(WAY_FLAGS) c-exe $(abspath ..) $(abspath $(OUT_ROOT)) /build/ask)
 ifneq ($(.SHELLSTATUS),0)
 $(error services/compat/buildflags.sh c-exe failed)

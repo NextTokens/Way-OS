@@ -42,34 +42,49 @@ viewer and the desktop's own loader show.
 
 ## What an image gets
 
-This section describes the packages as built for the old-base preview (Ubuntu 26.04 LTS user space,
-"the distributor" below); the published system is to be built from Debian 13 (decision 10), and
-nothing in this tree builds them for that base yet.
+Two packages, made for one base at a time by `brand.py [--base ubuntu|debian] stage` (the tree's
+base selector; `ubuntu`, the earlier base, when none is given). They are built on the build
+machine with its `dpkg-deb`, owned by root, every time at `SOURCE_DATE_EPOCH`, so two stagings of
+one commit give the same bytes. Which base's packages an image build installs is the image
+build's choice (`image/build.sh`); on the earlier base they are installed in the builder guest by
+the image's package step with the package list (`image/packages/own.list`, one solver run) and
+finished by `image/brand.sh`.
 
-Two packages, built on the build machine by `brand.py stage` (owned by root, every time at
-`SOURCE_DATE_EPOCH`), installed in the builder guest by the image's package step with the package
-list (`image/packages/own.list`, one solver run) and finished by `image/brand.sh`:
+On both bases:
 
 - **`waylinux-brand`**: the mark as `waylinux-logo` in the `hicolor` sizes 16 to 512 and
   scalable, `waylinux-logo-text` and `waylinux-logo-text-dark` (the wordmark; GNOME's About page
   and the login screen read these), the same files in `/usr/share/pixmaps`, the two wallpapers
   (3840x2160, rendered from SVG at build time) in `/usr/share/backgrounds/waylinux/`, their
-  GNOME background entry, the Plymouth theme `waylinux` (made the default), and the GSettings
-  overrides `90_waylinux-brand.gschema.override` (wallpaper, lock screen, accent, Adwaita, login
-  logo, no overview at start-up, neutral favourites and key server). It conflicts with and
-  replaces the distributor's wallpaper, settings and text-splash packages; it *provides* the
-  wallpaper package's name because the distributor's `gnome-shell` depends on that name.
-- **`waylinux-base-files`**: the identity files (`os-release`, `lsb-release`, `issue`,
-  `issue.net`, `legal`, the message-of-the-day header and help text). It diverts the
-  distributor's copies (`dpkg-divert --rename` to `*.distrib`), so a later upgrade of
-  `base-files` writes beside them and never over them, and it keeps the distributor's logos out
-  of the image (`path-exclude`). Rebuilding `base-files` itself from source (the investigation's
-  first choice) would mean fetching and building third-party source, which needs the owner's
+  GNOME background entry, and the GSettings overrides `90_waylinux-brand.gschema.override`
+  (wallpaper, lock screen, accent, Adwaita, login logo, neutral favourites and key server).
+- **`waylinux-base-files`**: the identity files. It diverts the base's copies
+  (`dpkg-divert --rename` to `*.distrib`), so a later upgrade of `base-files` writes beside them
+  and never over them. Rebuilding `base-files` itself from source (the investigation's first
+  choice) would mean fetching and building third-party source, which needs the owner's
   approval; the diversion gives the same result without it.
+
+What differs per base (`BASES` in `brand.py`):
+
+| | Ubuntu 26.04 LTS (the earlier base) | Debian 13 |
+|---|---|---|
+| `waylinux-brand` replaces (conflicts with, replaces) | the distributor's wallpaper, settings and text-splash packages | `desktop-base`, the package of Debian's artwork (wallpaper, lock and login backgrounds, the loader's background, vendor logos) |
+| ... and provides | the wallpaper package's name (the distributor's `gnome-shell` depends on it) and `plymouth-theme` | `desktop-base` (Debian's `gnome-control-center` depends on that name) |
+| alternative registered by its `postinst`, removed by its `prerm` | `default.plymouth`: the Plymouth theme `waylinux` | `vendor-logos`: `/usr/share/images/vendor-logos` points at the brand's folder `/usr/share/waylinux/vendor-logos`, which holds the mark and the wordmark under the file names Debian's packages read there (the login screen's logo among them) |
+| boot splash | the Plymouth theme `waylinux` | none |
+| settings override | also no overview at start-up (`start-in-overview`, a key of that base's shell) | without that key (GNOME 48's shell has none) |
+| identity files diverted and written | `os-release`, `lsb-release`, `issue`, `issue.net`, `legal`, the message-of-the-day header and help text | `os-release`, `issue`, `issue.net`, `motd`, and dpkg's `origins/default`, which points at the project's own vendor record `/etc/dpkg/origins/waylinux` (`Vendor`, `Vendor-URL` and `Bugs` from `brand.conf`, `Parent: Debian`) |
+| `os-release` | `ID_LIKE="ubuntu debian"`, `UBUNTU_CODENAME` | `ID_LIKE=debian`, no codename key |
+| attribution | `/etc/legal` | `/etc/motd`: "WayLinux is not affiliated with Debian. Debian is a registered trademark owned by Software in the Public Interest, Inc." (the trademark policy's own sentences) |
+| dpkg `path-exclude` | the distributor's logos from `base-files`, its dock panel and session mode | none |
+
+Every address in the identity files (`os-release`, the vendor record) is the project's own, from
+`brand.conf`; where an image names Debian, the word stands on its own, never joined or hyphenated
+to another word.
 
 ## What waits for the owner
 
 The logo concept and palette (A and the palette are built), the asset terms above, the project's
 home address (`HOME_URL`; today the repository's planned public address, where nothing is
-published yet), the attribution wording in `/etc/legal`, and whether to keep `UBUNTU_CODENAME`
-(kept, not shown). See the investigation's section 6.
+published yet; the vendor record's `Vendor-URL` and `Bugs` follow it), the attribution wording in
+`/etc/legal` and `/etc/motd`, and whether to keep `UBUNTU_CODENAME` (kept, not shown). See the investigation's section 6.

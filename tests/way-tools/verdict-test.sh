@@ -27,6 +27,12 @@ suite() {
     fi
 }
 suite all-ok 0 '^way-tools: PASS (3 cases)$' 'expect a a one; expect b b two; expect c c three'
+suite skipped-ok 0 '^way-tools: PASS (2 cases; 1 skipped: real-series replay)$' \
+    'expect a a one; verdict_skip "real-series replay"; expect b b two'
+suite skipped-wrong 1 '^way-tools: FAIL (1 of 2 cases gave another verdict than expected; 1 skipped: real-series replay)$' \
+    'expect a b one; verdict_skip "real-series replay"; expect b b two'
+suite skipped-subshell 0 '^way-tools: PASS (1 cases; 1 skipped: real-series replay)$' \
+    '( verdict_skip "real-series replay" ); expect a a one'
 suite parent-wrong 1 '^way-tools: FAIL (1 of 3 cases' 'expect a a one; expect b x two; expect c c three'
 suite subshell-wrong 1 'self-check' 'expect a a one; ( expect b x "in a subshell" ); expect c c three'
 suite subshell-ok 1 'self-check' 'expect a a one; ( expect b b "in a subshell" ); expect c c three'

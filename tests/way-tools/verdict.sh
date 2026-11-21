@@ -7,6 +7,7 @@
 #   expect <want> <got> <name>    one case: appends its verdict line to the ledger, THEN prints the
 #                                 same line, "way-tools: ok <name> (<got>)" or, on standard error,
 #                                 "way-tools: WRONG <name>: <got>, expected <want>"
+#   verdict_skip <what>           records a named skipped part in the same ledger
 #   verdict_end                   after the last case: waits for the shell's background jobs,
 #                                 closes the ledger, and gives the verdict from it
 #
@@ -56,6 +57,16 @@ expect() {
     fi
 }
 
+verdict_skip() {
+    if [ "${VERDICT_CLOSED:-0}" != 0 ]; then
+        printf 'way-tools: WRONG a skip after the verdict was given\n' >> "${VERDICT_LEDGER:?}"
+        echo 'way-tools: FAIL (a skip after the verdict was given)' >&2
+        exit 1
+    fi
+    [ -n "${1:-}" ] || { echo 'way-tools: FAIL (a skip needs a name)' >&2; exit 1; }
+    printf 'way-tools-ledger: skipped %s\n' "$(verdict_line "$1")" >> "${VERDICT_LEDGER:?}"
+}
+
 verdict_end() {
     # The suite's background jobs write their cases before the ledger is read.
     wait
@@ -63,18 +74,23 @@ verdict_end() {
     opened=$(head -n 1 "${VERDICT_LEDGER:?}")
     printed=$(grep -E -c '^way-tools: (ok|WRONG) ' "$VERDICT_LEDGER" || true)
     failed=$(grep -E -c '^way-tools: WRONG ' "$VERDICT_LEDGER" || true)
+    skipped=$(grep -E -c '^way-tools-ledger: skipped .+' "$VERDICT_LEDGER" || true)
+    skip_names=$(sed -n 's/^way-tools-ledger: skipped //p' "$VERDICT_LEDGER" |
+        awk 'NF { if (seen) printf ", "; printf "%s", $0; seen = 1 }')
+    skip_note=''
+    [ "$skipped" -eq 0 ] || skip_note="; $skipped skipped: $skip_names"
     total=$(wc -l < "$VERDICT_LEDGER")
-    others=$((total - printed))
+    others=$((total - printed - skipped))
     [ "$opened" != 'way-tools-ledger: open' ] || others=$((others - 1))
     echo "way-tools: self-check: $printed verdict lines printed ($failed WRONG) in a ledger of $total lines, $cases cases counted ($wrong WRONG) by the suite's own shell"
     if [ "$opened" != 'way-tools-ledger: open' ] || [ "$printed" -ne "$cases" ] || [ "$failed" -ne "$wrong" ] ||
-       [ "$total" -ne $((printed + 1)) ]; then
-        echo "way-tools: FAIL (self-check: the ledger holds $printed verdict lines, $failed of them WRONG, in $total lines (its opening line $([ "$opened" = 'way-tools-ledger: open' ] && echo there || echo missing), $others other lines), and the suite's own shell counted $cases cases, $wrong of them WRONG: a case ran outside the suite's shell, in a subshell, a pipeline, a command substitution or a background job, or a ledger line was lost, emptied or added)" >&2
+       [ "$total" -ne $((printed + skipped + 1)) ]; then
+        echo "way-tools: FAIL (self-check: the ledger holds $printed verdict lines, $failed of them WRONG, in $total lines (its opening line $([ "$opened" = 'way-tools-ledger: open' ] && echo there || echo missing), $others other lines), and the suite's own shell counted $cases cases, $wrong of them WRONG: a case ran outside the suite's shell, in a subshell, a pipeline, a command substitution or a background job, or a ledger line was lost, emptied or added${skip_note})" >&2
         return 1
     fi
     if [ "$failed" -ne 0 ]; then
-        echo "way-tools: FAIL ($failed of $printed cases gave another verdict than expected)" >&2
+        echo "way-tools: FAIL ($failed of $printed cases gave another verdict than expected${skip_note})" >&2
         return 1
     fi
-    echo "way-tools: PASS ($printed cases)"
+    echo "way-tools: PASS ($printed cases${skip_note})"
 }

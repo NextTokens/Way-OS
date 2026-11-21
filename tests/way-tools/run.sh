@@ -2871,6 +2871,7 @@ grep '^test_' "$SCRATCH/sources-test.out" | sed 's/^/way-tools:   /'
 source_note=''
 if grep -q '^test_real_pinned_kernel_series_replay .* skipped ' "$SCRATCH/sources-test.out"; then
     source_note='; real-series replay skipped'
+    verdict_skip 'real-series replay'
 fi
 expect 0 "$status" "source bundle verifier and notices builder${source_note} (tests/way-sources/selftest.py, exit status)"
 

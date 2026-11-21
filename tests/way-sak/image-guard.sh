@@ -51,4 +51,4 @@ check_refusal() {
     printf 'way-image packed kernel %s: refused\n' "$case_name"
 }
 check_refusal no-sak "$no_sak" 'packed kernel lacks built-in secure attention'
-check_refusal uinput "$uinput" 'refusing packed test-only uinput driver'
+check_refusal uinput "$uinput" 'CONFIG_INPUT_UINPUT: wanted not set, found y'

@@ -94,11 +94,14 @@ if [ "${WL_INSTANCE_DISK_BOOT:-0}" != 1 ] && [ -f "$MODULES" ]; then
     APPEND="$APPEND way.modules"
 fi
 # A target drive (tools/instance/run-instance.sh, WL_INSTANCE_TARGET): found in the guest by its
-# serial, /dev/disk/by-id/virtio-way-target; it is kept, so the guest's flushes are honoured.
+# serial, /dev/disk/by-id/virtio-way-target; it is kept, so the guest's flushes are honoured. Its
+# PCI slot is fixed after every slot QEMU gives the other devices (at most ten here), so it is
+# probed last and the instance disk stays the guest's first disk (/dev/vda), which the builders'
+# guards name: without a slot of its own it is created first and takes that name.
 if [ -n "${WL_INSTANCE_TARGET_DISK:-}" ]; then
     [ -f "$WL_INSTANCE_TARGET_DISK" ] || fail "no target drive at $WL_INSTANCE_TARGET_DISK"
     set -- "$@" -drive "file=$WL_INSTANCE_TARGET_DISK,if=none,id=way-target,format=qcow2,cache=writeback,discard=unmap" \
-        -device virtio-blk-pci,drive=way-target,serial=way-target
+        -device virtio-blk-pci,drive=way-target,serial=way-target,bus=pcie.0,addr=0x18
 fi
 if [ "${WL_INSTANCE_NET:-0}" = 1 ]; then
     set -- "$@" -nic user,model=virtio-net-pci

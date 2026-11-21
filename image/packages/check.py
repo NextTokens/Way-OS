@@ -41,6 +41,7 @@ import importlib.util
 import json
 from pathlib import Path
 import re
+import stat
 import struct
 import subprocess
 import sys
@@ -342,13 +343,29 @@ class Judge:
         ships compiled files; they are made at installation from the sources it ships)."""
         if BASE == 'ubuntu':
             return
-        orphans = []
+        orphans, listed = [], {}
+
+        def names_in(folder):
+            """Every entry's name in a folder of the tree, links too (Debian ships some sources
+            as links: python3.13's sitecustomize.py and _sysconfigdata__*.py)."""
+            if folder not in listed:
+                inode = tree.system.inode(2)
+                for part in [part for part in folder.split('/') if part]:
+                    found = [number for number, kind, name in tree.system.entries(inode)
+                             if name == part and kind == stat.S_IFDIR]
+                    if not found:
+                        listed[folder] = set()
+                        return listed[folder]
+                    inode = tree.system.inode(found[0])
+                listed[folder] = {name for _, _, name in tree.system.entries(inode)}
+            return listed[folder]
         for path in tree.files:
             parent, _, name = path.rpartition('/')
             if not parent.endswith('__pycache__') or not name.endswith('.pyc'):
                 continue
-            source = parent[:-len('__pycache__')] + name.split('.', 1)[0] + '.py'
-            if source not in tree.files:
+            folder = parent[:-len('__pycache__')].rstrip('/')
+            source = name.split('.', 1)[0] + '.py'
+            if source not in names_in(folder):
                 orphans.append(path)
         if orphans:
             self.fail(f'compiled Python files without their source: {sorted(orphans)[:5]}')

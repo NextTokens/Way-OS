@@ -150,7 +150,10 @@ def write_tree(files, folder):
     for path, data in files.items():
         target = folder / path
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
+        if isinstance(data, tuple) and data[0] == 'symlink':
+            target.symlink_to(data[1])
+        else:
+            target.write_bytes(data)
 
 
 def ext4_image(files, folder, label, path, megabytes):
@@ -248,6 +251,9 @@ def debian_tree():
     # A compiled Python file with its source beside it, as Debian's packages leave them.
     files['usr/lib/python3/dist-packages/way_fixture/__pycache__/m.cpython-313.pyc'] = b'compiled'
     files['usr/lib/python3/dist-packages/way_fixture/m.py'] = b'# source\n'
+    # And one whose source is a link, as python3.13's sitecustomize.py is on Debian.
+    files['usr/lib/python3.13/__pycache__/sitecustomize.cpython-313.pyc'] = b'compiled'
+    files['usr/lib/python3.13/sitecustomize.py'] = ('symlink', '/etc/python3.13/sitecustomize.py')
     # GRUB's BIOS modules are in the root's /boot (no boot partition).
     files['boot/grub/i386-pc/normal.mod'] = files['usr/lib/grub/i386-pc/normal.mod']
     return files, manifest

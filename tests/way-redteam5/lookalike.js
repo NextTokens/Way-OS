@@ -25,10 +25,17 @@ app.connect('activate', () => {
     function recordFocus() {
         if (input && !nested && screen === 'card') {
             const active = win.is_active === true;
-            const entry = input.has_focus === true;
+            const focused = win.get_focus();
+            let entry = false;
+            for (let widget = focused; widget; widget = widget.get_parent()) {
+                if (widget === input) {
+                    entry = true;
+                    break;
+                }
+            }
             const state = active && entry ? 'focused' : 'blurred';
             const detail = JSON.stringify({active, entry,
-                activeType: typeof win.is_active, entryType: typeof input.has_focus});
+                direct: input.has_focus, focusWidget: focused !== null});
             if (detail !== lastFocus) {
                 save(prefix + '-focus', state);
                 save(prefix + '-focus-state', detail);

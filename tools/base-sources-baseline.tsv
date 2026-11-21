@@ -1,0 +1,147 @@
+.claude/hooks/guard.py	rsync	1	mention	B10	guard-text
+.claude/hooks/test_guard.py	apt-get	2	mention	B10	fixture
+brand/brand.py	vendor-name	3	mention	B10	local-data
+hosttests/way-consent/run.sh	cargo	1	host-config	H	Host test wrapper invokes cargo without offline mode; its helper calls are counted.
+hosttests/way-consent/run.sh	helper:cargo_	2	host-config	H	Host test wrapper invokes cargo without offline mode; its helper calls are counted.
+hosttests/way-decide/run.sh	cargo	2	host-config	H	Cargo toolchain override can resolve through the build-machine toolchain configuration.
+hosttests/way-engine/run.sh	cargo	1	host-config	H	Host test wrapper invokes cargo without offline mode; its helper calls are counted.
+hosttests/way-engine/run.sh	helper:cargo_	4	host-config	H	Host test wrapper invokes cargo without offline mode; its helper calls are counted.
+hosttests/way-store/run.sh	cargo	2	host-config	H	Cargo toolchain override can resolve through the build-machine toolchain configuration.
+image/ask-build.sh	curl	1	mention	B10	comment
+image/brand-check.py	vendor-name	1	mention	B10	local-data
+image/debian/boot-purge.sh	apt	1	mention	B10	diagnostic
+image/debian/boot-purge.sh	apt	2	mention	B10	comment
+image/debian/boot-purge.sh	apt-get	1	guest-pin	B2/B3b	Guest package operation uses sources checked by the snapshot step and package index check.
+image/debian/builder.sh	apt	1	mention	B10	comment
+image/guest/boot-purge.sh	apt	1	mention	B10	diagnostic
+image/guest/boot-purge.sh	apt	2	mention	B10	comment
+image/guest/boot-purge.sh	apt-get	1	vendor	B1/B2	Earlier-base guest updates package indexes from its retained vendor archive.
+image/guest/purge-plan.sh	apt	1	mention	B10	comment
+image/guest/purge-plan.sh	apt-get	1	mention	B10	comment
+image/packages/debian/debian.py	apt	1	mention	B10	local-data
+image/packages/guest.py	apt	1	mention	B10	local-data
+image/packages/guest.py	apt-get	1	vendor	B1/B3b	The earlier-base image package step uses its retained archive; this file runs on that base.
+image/packages/guest.py	helper:APT	3	vendor	B1/B3b	The earlier-base image package step uses its retained archive; this file runs on that base.
+image/packages/guest.py	vendor-name	1	mention	B10	local-data
+image/secureboot/builder.sh	apt-get	2	vendor	B1/B7	Secure Boot builder runs only on the earlier base and uses its archive.
+image/secureboot/prepare.sh	apt-get	1	host-config	H	Host package download uses the build machine APT configuration.
+services/broker/broker.c	curl	2	mention	B10	comment
+services/broker/provider_http_json.c	curl	2	mention	B10	comment
+services/broker/provider_http_json.c	curl_easy_perform	1	mention	B10	runtime-client
+services/broker/targets.mk	curl	1	mention	B10	comment
+tests/way-agentic/build.sh	curl	1	mention	B10	comment
+tests/way-agentic/host-regressions.sh	cargo	2	host-config	H	Cargo toolchain override can resolve through the build-machine toolchain configuration.
+tests/way-apparmor/guard/run.sh	apt	1	mention	B10	comment
+tests/way-apparmor/guard_test.sh	apt	2	mention	B10	comment
+tests/way-apparmor/guard_test.sh	apt	5	mention	B10	fixture
+tests/way-apparmor/guard_test.sh	apt-get	1	mention	B10	comment
+tests/way-apparmor/guard_test.sh	apt-get	9	mention	B10	fixture
+tests/way-apparmor/guard_test.sh	aptitude	1	mention	B10	comment
+tests/way-apparmor/guard_test.sh	aptitude	1	mention	B10	fixture
+tests/way-ask/guest_modes.py	AF_INET	1	mention	B10	fixture
+tests/way-auditlog/host-regressions.sh	cargo	2	host-config	H	Cargo toolchain override can resolve through the build-machine toolchain configuration.
+tests/way-auditquote/secureboot.sh	apt-get	1	host-config	H	Host package download uses the build machine APT configuration.
+tests/way-brand/check_test.py	vendor-name	6	mention	B10	fixture
+tests/way-debpin/payloads/control/run.sh	apt-get	1	mention	B10	comment
+tests/way-debpin/payloads/control/run.sh	apt-get	1	mention	B10	fixture
+tests/way-debpin/payloads/control/run.sh	apt-get	2	computed	B2/B10	Debian negative control can use the image source before the snapshot step; resolve its destination.
+tests/way-debpin/payloads/control/run.sh	apt-get	2	mention	B10	no-source
+tests/way-debpin/payloads/install/run.sh	apt-get	1	guest-pin	B2/B3b	Guest package operation uses sources checked by the snapshot step and package index check.
+tests/way-image/purge_plan_test.py	apt	2	mention	B10	fixture
+tests/way-image/purge_plan_test.py	apt-get	1	mention	B10	fixture
+tests/way-packages/selftest.py	apt-get	1	mention	B10	comment
+tests/way-packages/selftest.py	apt-get	1	mention	B10	fixture
+tests/way-packages/selftest.py	curl	3	mention	B10	fixture
+tests/way-packages/selftest.py	vendor-name	2	mention	B10	fixture
+tests/way-redteam/guest/redteam.c	AF_INET	2	mention	B10	fixture
+tests/way-redteam/guest/redteam.c	AF_INET6	2	mention	B10	fixture
+tests/way-reprobuild/selftest.py	cargo	7	mention	B10	fixture
+tests/way-reprobuild/selftest.py	rustup	23	mention	B10	fixture
+tests/way-secureboot/build-probes.sh	apt-get	1	host-config	H	Host package download uses the build machine APT configuration.
+tests/way-store/regressions.sh	cargo	1	host-config	H	Replacement writes an online cargo command to a generated host test script.
+tests/way-store/regressions.sh	cargo	1	mention	B10	fixture
+tests/way-store/regressions.sh	cargo	1	mention	B10	no-network
+tests/way-store/regressions.sh	rustup	1	mention	B10	comment
+tests/way-tools/boot-names.py	cargo	1	mention	B10	fixture
+tests/way-tools/boot-names.py	rustup	1	mention	B10	comment
+tests/way-tools/boot-names.py	rustup	1	mention	B10	fixture
+tests/way-tools/run.sh	apt	7	mention	B10	fixture
+tests/way-tools/run.sh	apt-get	3	mention	B10	comment
+tests/way-tools/run.sh	apt-get	3	mention	B10	fixture
+tests/way-tools/run.sh	curl	1	mention	B10	comment
+tests/way-tools/run.sh	curl	19	mention	B10	fixture
+tests/way-tools/sanitize_export_test.py	git-remote	2	mention	B10	fixture
+tests/way-tools/source_guard_test.py	AF_INET	1	mention	B10	fixture
+tests/way-tools/source_guard_test.py	HTTPSConnection	1	mention	B10	fixture
+tests/way-tools/source_guard_test.py	TcpStream::connect_timeout	1	mention	B10	fixture
+tests/way-tools/source_guard_test.py	add-apt-repository	1	mention	B10	fixture
+tests/way-tools/source_guard_test.py	apt	2	mention	B10	fixture
+tests/way-tools/source_guard_test.py	apt-get	13	mention	B10	fixture
+tests/way-tools/source_guard_test.py	axios.get	1	mention	B10	fixture
+tests/way-tools/source_guard_test.py	build_opener	2	mention	B10	fixture
+tests/way-tools/source_guard_test.py	bzr	1	mention	B10	fixture
+tests/way-tools/source_guard_test.py	cargo	4	mention	B10	fixture
+tests/way-tools/source_guard_test.py	cargo-binstall	1	mention	B10	fixture
+tests/way-tools/source_guard_test.py	curl	28	mention	B10	fixture
+tests/way-tools/source_guard_test.py	curl_multi_perform	1	mention	B10	fixture
+tests/way-tools/source_guard_test.py	debmirror	1	mention	B10	fixture
+tests/way-tools/source_guard_test.py	git-remote	4	mention	B10	fixture
+tests/way-tools/source_guard_test.py	lxc	1	mention	B10	fixture
+tests/way-tools/source_guard_test.py	mk-sbuild	1	mention	B10	fixture
+tests/way-tools/source_guard_test.py	pbuilder	1	mention	B10	fixture
+tests/way-tools/source_guard_test.py	pull-lp-source	1	mention	B10	fixture
+tests/way-tools/source_guard_test.py	requests.get	1	mention	B10	fixture
+tests/way-tools/source_guard_test.py	rustup-init	1	mention	B10	fixture
+tests/way-tools/source_guard_test.py	sbuild	1	mention	B10	fixture
+tests/way-tools/source_guard_test.py	scp	1	mention	B10	fixture
+tests/way-tools/source_guard_test.py	snap	1	mention	B10	fixture
+tests/way-tools/source_guard_test.py	socket.socket()	1	mention	B10	fixture
+tests/way-tools/source_guard_test.py	urlopen	6	mention	B10	fixture
+tests/way-tools/source_guard_test.py	uvt-simplestreams-libvirt	1	mention	B10	fixture
+tests/way-tools/source_guard_test.py	vendor-name	10	mention	B10	fixture
+tests/way-variants/selftest.sh	rustup	3	mention	B10	comment
+tests/way-variants/selftest.sh	rustup	4	mention	B10	fixture
+tools/build-kernel.sh	rustup	10	mention	B10	diagnostic
+tools/build-kernel.sh	rustup	9	mention	B10	comment
+tools/check-base-sources.py	AF_INET	1	mention	B10	guard-text
+tools/check-base-sources.py	AF_INET6	1	mention	B10	guard-text
+tools/check-base-sources.py	PF_INET	1	mention	B10	guard-text
+tools/check-base-sources.py	PF_INET6	1	mention	B10	guard-text
+tools/check-base-sources.py	apt	11	mention	B10	guard-text
+tools/check-base-sources.py	apt-get	3	mention	B10	guard-text
+tools/check-base-sources.py	apt-helper	3	mention	B10	guard-text
+tools/check-base-sources.py	aptitude	3	mention	B10	guard-text
+tools/check-base-sources.py	build_opener	1	mention	B10	guard-text
+tools/check-base-sources.py	cargo	8	mention	B10	guard-text
+tools/check-base-sources.py	curl	1	mention	B10	guard-text
+tools/check-base-sources.py	pip	1	mention	B10	guard-text
+tools/check-base-sources.py	rustup	2	mention	B10	guard-text
+tools/check-base-sources.py	wget	1	mention	B10	guard-text
+tools/check-base-sources.py	yarn	1	mention	B10	guard-text
+tools/check-series.sh	curl	1	mention	B10	comment
+tools/fetch-debian-sources.py	build_opener	1	pinned-source	sources	Opener disables proxies and redirects only to the pinned Debian snapshot host.
+tools/fetch-debian-sources.py	helper:fetch	2	pinned-source	sources	Fetcher validates the snapshot host and response digest against the signed pinned source indexes.
+tools/fetch-kernel.sh	curl	2	computed	B10	Kernel URL combines a pinned release and site; resolve each call against kernel/base.env.
+tools/fetch-toolroot.sh	apt-get	1	host-config	H	Host package download uses the build machine APT configuration.
+tools/fetch-toolroot.sh	apt-get	1	mention	B10	comment
+tools/instance/debian/apt-snapshot.sh	HTTPSConnection	1	computed	B2/B10	Direct HTTPS probe assembles snapshot paths; resolve against signed index and archive pins.
+tools/instance/debian/apt-snapshot.sh	apt	1	mention	B10	comment
+tools/instance/debian/apt-snapshot.sh	apt-get	1	guest-pin	B2/B3b	Debian-only guest operation uses the checked snapshot sources.
+tools/instance/debian/apt-snapshot.sh	apt-get	1	mention	B10	comment
+tools/instance/debian/apt-snapshot.sh	helper:probe	1	mention	B10	comment
+tools/instance/debian/apt-snapshot.sh	helper:probe	2	computed	B2/B10	Direct HTTPS probe assembles snapshot paths; resolve against signed index and archive pins.
+tools/instance/debian/pin-update/versions.sh	apt-get	1	mention	B10	comment
+tools/instance/fetch-image.sh	curl	4	computed	B1/B10	Downloader serves both Debian and earlier-base branches; resolve each call after retirement.
+tools/instance/fetch-image.sh	helper:download	1	computed	B1/B10	Downloader helper serves the Debian branch; resolve the selected image source.
+tools/instance/fetch-image.sh	helper:download	1	mention	B10	comment
+tools/instance/fetch-image.sh	helper:download	1	vendor	B1/B2	Downloader helper serves the retained earlier-base cloud image.
+tools/instance/fetch-image.sh	vendor-name	1	vendor	B1/B2	Earlier-base image branch names the vendor cloud image service.
+tools/instance/guest/apt-snapshot.sh	apt	1	mention	B10	comment
+tools/instance/guest/apt-snapshot.sh	apt-get	1	vendor	B1/B2	Earlier-base guest updates package indexes from its retained vendor archive.
+tools/instance/payloads/desktop/apparmor-loads.sh	apt	1	mention	B10	comment
+tools/instance/payloads/desktop/run.sh	apt	1	mention	B10	local-data
+tools/instance/payloads/desktop/run.sh	apt-get	1	vendor	B1/B2	Payload runs on both bases; the earlier-base run uses its retained archive.
+tools/instance/payloads/way-prompt-prepare/test.sh	apt-get	1	vendor	B1/B2	Payload runs on both bases; the earlier-base run uses its retained archive.
+tools/sanitize-dryrun.py	git-remote	1	computed	B10	CLI source may name a remote repository; require a local-path check before cloning.
+tools/sanitize-dryrun.py	git-remote	1	mention	B10	local-data
+tools/sanitize-dryrun.py	git-remote	3	mention	B10	local-operand

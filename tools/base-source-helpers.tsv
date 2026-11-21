@@ -1,0 +1,7 @@
+# Known gap: calls through dynamically loaded Python modules are outside static helper scope; a runtime relay must check destinations.
+hosttests/way-consent/run.sh	cargo_
+hosttests/way-engine/run.sh	cargo_
+image/packages/guest.py	APT
+tools/fetch-debian-sources.py	fetch
+tools/instance/debian/apt-snapshot.sh	probe
+tools/instance/fetch-image.sh	download

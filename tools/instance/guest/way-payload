@@ -35,11 +35,17 @@ if [ -x /way/payload/run.sh ]; then
     say "PAYLOAD start"
     WAY_RESULTS=/way/results
     export WAY_RESULTS
+    # The output reaches the console and the results disk by GNU sed, byte for byte (not by the
+    # base's tee, which does not always copy a stream whole); a copy that failed fails the run.
     (
         cd /way/payload || exit 127
         ${limit:+timeout --kill-after=10 "$limit"} ./run.sh < /dev/null
         echo $? > /run/way-payload.status
-    ) 2>&1 | tee /way/results/output.log > /dev/console
+    ) 2>&1 | {
+        LC_ALL=C sed -u -n -e p -e 'w /dev/fd/3' 3> /way/results/output.log ||
+            { echo $? > /run/way-payload.copy; cat > /dev/null; }
+    } > /dev/console
+    [ ! -s /run/way-payload.copy ] || say "PAYLOAD FAILED the copy of its output ended with status $(cat /run/way-payload.copy)"
     read -r status < /run/way-payload.status || status=255
     say "TEST exit=$status"
 else

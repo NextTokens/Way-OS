@@ -15,6 +15,7 @@ mkdir -p "$PAYLOAD"
 gcc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Werror \
     -o "$PAYLOAD/audit_probe" "$HERE/guest/audit_probe.c"
 cp "$HERE/instance-run.sh" "$PAYLOAD/run.sh"
+cp "$HERE/bases" "$PAYLOAD/"
 cp "$HERE/lsm-order" "$PAYLOAD/expected-order"
 chmod 755 "$PAYLOAD" "$PAYLOAD/run.sh" "$PAYLOAD/audit_probe"
 sh "$WL/tools/instance/run-instance.sh" "$PAYLOAD"

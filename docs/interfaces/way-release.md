@@ -551,7 +551,9 @@ themselves. None of the following is done by any script here:
 - **Module trust over time.** Old signed modules stay valid for an old kernel, the
   sealed model-store ring cannot take a replacement certificate, and nothing here
   rebuilds or revokes on a schedule.
-- **Everything around the image**: an update and recovery system, removal of the
-  distribution's branding, a real model provider, and tests on hardware (the walks run
+- **Everything around the image**: an update system and a recovery policy for physical
+  machines (the VM preview has a recovery procedure run from outside it,
+  `docs/preview-recovery.md`), the public name (the image carries a proposed brand in place
+  of the distribution's, `image/brand-check.py`), a real model provider, and tests on hardware (the walks run
   in QEMU with a software TPM, where the owner of the VM can replace firmware, TPM state
   and disk).

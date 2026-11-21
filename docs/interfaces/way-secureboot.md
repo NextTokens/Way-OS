@@ -224,14 +224,25 @@ This is a test image. Secure Boot authenticates the selected boot code and the
 kernel enforces module trust and lockdown. It does not authenticate the mutable
 root filesystem, the administrator's pre-seal model policy, user-space services,
 GNOME UI, provider configuration, journal storage or every action those services
-take. It does not provide encryption, remote attestation, a secure-attention key,
-rollback protection, physical-device acceptance or a release update/recovery
-system. The virtual machine owner can rewrite its firmware and TPM state; the
-software TPM is evidence for these tests, not an anchor against that owner.
+take. It does not provide encryption, remote attestation, rollback protection,
+physical-device acceptance or an update system; recovering the VM is a procedure
+run from outside it ([../preview-recovery.md](../preview-recovery.md)). Its kernel
+carries the secure-attention chord (the `secureboot` variant in `kernel/variants.conf`
+includes `kernel/configs/way-sak.config`), on the virtio keyboard only
+([way-sak.md](way-sak.md)). The virtual machine owner can rewrite its firmware and
+TPM state; the software TPM is evidence for these tests, not an anchor against that
+owner.
 
-The existing distribution branding, mock provider, single-seat restrictions and
-unsigned archived audit checkpoints remain as documented in
-[way-image.md](way-image.md). Kernel debug/configuration data can contain build
+Still stand-ins: the keys, which are test keys made for the run; the software TPM;
+and one seat (concurrent seats do not exist, [way-seats.md](way-seats.md)). No longer stand-ins: the image is staged by
+`image/build.sh` as the product, with no mock provider (`image/ask-build.sh` builds
+the AI programs with `TEST_MOCK=0` and `image/product_ai_check.py` refuses a test
+double); it carries the project's proposed brand instead of the distribution's,
+checked when it is built (`image/brand-check.py`, run by `image/secureboot/build.sh`);
+and the audit collector follows each anchored checkpoint with a TPM-signed quote
+(a quote that fails leaves the checkpoint unquoted; [way-auditlog.md](way-auditlog.md),
+"Signed quotes"). This image builds on the
+earlier base only: `image/secureboot/build.sh` refuses another. Kernel debug/configuration data can contain build
 paths; the path check in [way-reprobuild.md](way-reprobuild.md) is required
 before publication. No hardware or host
 Secure Boot enrollment is authorized by these scripts or tests.

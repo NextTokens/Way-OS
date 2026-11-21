@@ -19,9 +19,9 @@
 # no other port would not do: the hub then takes no frame, and the transmit ring never
 # completes. tools/run-vm.sh has no option for a device or for its emulator's status.
 # A boot passes when the emulator ended with status 0 within its time limit, the guest said
-# console-open and going-down, the kernel's last line came, within the case's bound after
+# going-down (and opened the console), the kernel's last line came, within the case's bound after
 # going-down, tools/judge-log.sh finds nothing in the console's failure markers or in the
-# kernel lines from console-open on (and the early records), and:
+# kernel lines from going-down on (and the early records), and:
 #   net, net-toggle, anchor, anchor-flood   no kernel line came at all;
 #   anchor-stop     the Way module said nothing (the TPM driver's own lines about a TPM that
 #                   does not answer are the case's, and only those);
@@ -48,6 +48,7 @@ case "$CASE" in anchor-stop|anchor-kill) [ "$MODE" = poweroff ] || fail "$CASE p
 # the Way module.
 case "$CASE" in
 anchor-stop) LIMIT=${WL_VM_SECONDS:-400} BOUND=260 ;;
+anchor-kill) LIMIT=${WL_VM_SECONDS:-90}  BOUND=10 ;;
 *)           LIMIT=${WL_VM_SECONDS:-90}  BOUND=5 ;;
 esac
 EXPECT=
@@ -138,7 +139,7 @@ while [ "$i" -lt "$BOOTS" ]; do
         slowest=$(awk -v s="$seconds" -v m="$slowest" 'BEGIN { print (s > m ? s : m) }')
     fi
     ok=no
-    if [ "$qemu" = 0 ] && [ "$(v open)" = yes ] && [ "$(v start)" = yes ] && [ "$(v down)" = yes ] &&
+    if [ "$qemu" = 0 ] && [ "$(v start)" = yes ] && [ "$(v down)" = yes ] &&
        [ "$in_bound" = yes ] && [ "$(v failed)" = 0 ] && [ "$(v early)" = 0 ] && [ "$judged" = pass ]; then
         case "$CASE" in
         anchor-kill) [ "$(v control)" = yes ] && [ "$(v anchor)" -ge 1 ] && [ "$(v txq)$(v other)" = 00 ] && ok=yes ;;

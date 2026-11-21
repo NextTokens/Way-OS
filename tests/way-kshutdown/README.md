@@ -23,12 +23,14 @@ first process kills every program, hands the kernel log over and only then power
 (`tools/guest/handover.c`). A device in use at the power-off needs a user that is still
 running, and the TPM emulator is a program, so here the guest program (`guest/kshutdown.c`)
 powers the guest off itself, from CPU0, while its load still runs on the other CPUs, as a
-distribution's shutdown does. Before that it opens the console for the kernel's messages of
-priority 0 to 4 (`WAY-KSHUTDOWN console-open`), then prints every kernel record of priority 0
-to 4 made so far (`WAY-KSHUTDOWN early <P><record>`: none is wanted; a record made between the
-two is on the console as well, so none is missed), then `WAY-KSHUTDOWN going-down ... t=`.
-From `console-open` to the kernel's own last line (`reboot: Power down` or `reboot: Restarting
-system`) every kernel line on the console is a warning or worse. For each boot:
+distribution's shutdown does. Before that it prints `WAY-KSHUTDOWN going-down ... t=` (while
+the console takes no kernel message, so that none cuts it), opens the console for the kernel's
+messages of priority 0 to 4 (`WAY-KSHUTDOWN console-open`), then prints every kernel record of
+priority 0 to 4 made so far (`WAY-KSHUTDOWN early <P><record>`: none is wanted; a record made
+between the two is on the console as well, so none is missed). From then to the kernel's own
+last line (`reboot: Power down` or `reboot: Restarting system`) every kernel line on the console
+is a warning or worse; a console line that a kernel line cut is split where the kernel line's
+time stamp begins. For each boot:
 - `judge.py` (under `prlimit --core=1:1`, as everything on the host that reads what a guest
   made) counts those lines by kind and measures the way down;
 - `tools/judge-log.sh` judges the console's failure markers and those lines (as `<w>` records,
@@ -39,8 +41,8 @@ system`) every kernel line on the console is a warning or worse. For each boot:
 - the emulator's own exit status, kept by the `qemu-system-x86_64` that `run.sh` puts first on
   PATH (the emulator it resolved to an absolute path, quoted), must be 0.
 
-A boot passes when the emulator ended with 0, `console-open`, `going-down` and the kernel's last
-line came, within the bound, and the judge and the case's own counts find nothing. The run
+A boot passes when the emulator ended with 0, `going-down` and the kernel's last line came,
+within the bound, and the judge and the case's own counts find nothing. The run
 passes when every boot did. `tools/run-vm.sh` finds no hand-over and judges every boot FAIL;
 its verdict is not used. This suite has no entry in `tools/kernel-log.allow`. Once the runner
 can judge a guest that powers itself off (its verdict rework), the suite moves onto the

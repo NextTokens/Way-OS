@@ -7,14 +7,15 @@ Prints one line:
   open=<yes|no> start=<yes|no> down=<yes|no> seconds=<s|-> txq=<n> anchor=<n> tpm=<n>
   other=<n> failed=<n> control=<yes|no> early=<n> napi_tx=<value|->
 then each kernel line it counted, prefixed "  kernel: ".
-open: the guest said the console takes the kernel's priority 0 to 4 from there on
-(console-open); start: it said it goes down (going-down, with the time t since boot);
-down: the kernel's own last line ("reboot: Power down" or "reboot: Restarting system")
-came after it; seconds: that line's time stamp minus t; txq: the network driver's transmit
+start: the guest said it goes down (going-down, with the time t since boot; printed while
+the console takes no kernel message); open: it then said the console takes the kernel's
+priority 0 to 4 (console-open); down: the kernel's own last line ("reboot: Power down" or
+"reboot: Restarting system") came after going-down; seconds: that line's time stamp minus t; txq: the network driver's transmit
 queue failure; anchor: the Way module's "audit chain: TPM register ... could not be ...";
 tpm: the TPM driver's own lines ("tpm tpm0: ..."); other: any other kernel line after
-console-open; failed: WAY-KSHUTDOWN FAILED lines; early: kernel records of priority 0 to 4
-made before console-open (the guest prints them itself).
+going-down; failed: WAY-KSHUTDOWN FAILED lines; early: kernel records of priority 0 to 4
+made before console-open (the guest prints them itself). A console line that a kernel line
+cut is split where the kernel line's time stamp begins.
 <kernel records out> gets every kernel line counted in the form tools/judge-log.sh takes
 (`<w>` and the line for a console line, `<P>` and the text for an early record), except
 "reboot: Restarting system" and any line that holds one of the expected texts: what the case itself
@@ -24,6 +25,8 @@ import re
 import sys
 
 STAMP = re.compile(r'\[\s*(\d+\.\d+)\] (.*)$')
+# A kernel line may cut a line a program was printing; the time stamp is where it begins.
+CUT = re.compile(r'(?=\[\s*\d+\.\d+\] )')
 EARLY = re.compile(r'^WAY-KSHUTDOWN early <([0-7])>(.*)$')
 GOING = re.compile(r'^WAY-KSHUTDOWN going-down \S+ \S+ t=(\d+\.\d+)')
 NAPI = re.compile(r'^WAY-KSHUTDOWN note napi_tx=(\S*)')
@@ -33,7 +36,9 @@ END = ('reboot: Power down', 'reboot: Restarting system')
 def main(path, out, expected):
     with open(path, 'rb') as f:
         data = f.read(64 << 20).decode('utf-8', 'replace')
-    lines = data.replace('\r', '\n').split('\n')
+    lines = []
+    for raw in data.replace('\r', '\n').split('\n'):
+        lines.extend(part for part in CUT.split(raw) if part)
     opened = start = down = control = False
     t0 = seconds = None
     napi = '-'
@@ -60,8 +65,8 @@ def main(path, out, expected):
             t0 = float(going.group(1))
         elif napi_line:
             napi = napi_line.group(1) or '-'
-        m = STAMP.search(line)
-        if not opened or not m:
+        m = STAMP.match(line)
+        if not start or not m:
             continue
         text = m.group(2)
         if text.startswith(END):

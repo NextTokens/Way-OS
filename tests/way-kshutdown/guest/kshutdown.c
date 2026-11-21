@@ -31,12 +31,12 @@
  *       this program waits for that line in the kernel log, says whether it came, and powers
  *       off.
  *
- * Lines: "WAY-KSHUTDOWN ok|FAILED|note ..."; "WAY-KSHUTDOWN console-open" once the console
- * takes the kernel's messages of priority 0 to 4; then "WAY-KSHUTDOWN early <P><record>" for
- * each kernel record of priority 0 to 4 made before (some may also be on the console, after
- * console-open: nothing is missed between the two); then
- * "WAY-KSHUTDOWN going-down <case> <mode> t=<seconds since boot>", the instant from which the
- * time to the kernel's last line is counted.
+ * Lines: "WAY-KSHUTDOWN ok|FAILED|note ..."; "WAY-KSHUTDOWN going-down <case> <mode>
+ * t=<seconds since boot>", the instant from which the time to the kernel's last line is
+ * counted, printed while the console still takes no kernel message, so that none cuts it;
+ * "WAY-KSHUTDOWN console-open" once the console takes the kernel's messages of priority 0 to
+ * 4; then "WAY-KSHUTDOWN early <P><record>" for each kernel record of priority 0 to 4 made
+ * before (some may also be on the console: nothing is missed between the two).
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -319,8 +319,8 @@ static int net_case(const char *what, const char *mode)
 		pause_us(300000);
 		say("WAY-KSHUTDOWN ok togglers running");
 	}
-	open_console();
 	going_down(what, mode);
+	open_console();
 	go_down(mode);
 	return 1;
 }
@@ -472,14 +472,10 @@ static int anchor_case(const char *what, const char *mode, pid_t tpm)
 			    (unsigned long long)(st1.anchor_count - st.anchor_count), now_us() - t0);
 		if (failed)
 			return 1;
-		open_console();
-		if (tpm) {
-			if (kill(tpm, SIGSTOP))
-				bad("stop %d: %s", (int)tpm, strerror(errno));
-			else
-				say("WAY-KSHUTDOWN note the TPM emulator is stopped");
-		}
 		going_down(what, mode);
+		open_console();
+		if (tpm && kill(tpm, SIGSTOP))
+			bad("stop %d: %s", (int)tpm, strerror(errno));
 		go_down(mode);
 		return 1;
 	}
@@ -519,12 +515,14 @@ static int anchor_case(const char *what, const char *mode, pid_t tpm)
 	}
 	say("WAY-KSHUTDOWN ok appender: 10 anchors in %ld us, %lu emitted, %lu refused",
 	    now_us() - t0, atomic_load(&sh->emitted), atomic_load(&sh->refused));
-	open_console();
 	if (!tpm) {
 		going_down(what, mode);
+		open_console();
 		go_down(mode);
 		return 1;
 	}
+	going_down(what, mode);
+	open_console();
 
 	/* The control: the TPM goes away while the run goes on. */
 	if (kill(tpm, SIGKILL))
@@ -539,7 +537,6 @@ static int anchor_case(const char *what, const char *mode, pid_t tpm)
 	else
 		bad("control: no warning of the module after the TPM went away (anchor=%u error=%d)",
 		    st.anchor, st.anchor_error);
-	going_down(what, mode);
 	go_down(mode);
 	return 1;
 }

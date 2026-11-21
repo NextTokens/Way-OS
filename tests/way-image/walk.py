@@ -1263,8 +1263,8 @@ def shipped_timer_problems(base, masked_output, timers_output):
 
 
 def assert_shipped_timers(boot):
-    masked = boot.command('systemctl list-unit-files --state=masked --no-legend --plain --no-pager', expected=None)
-    timers = boot.command('systemctl list-timers --no-legend --plain --no-pager', expected=None)
+    masked = boot.command('systemctl list-unit-files --state=masked --no-legend --plain --no-pager --full', expected=None)
+    timers = boot.command('systemctl list-timers --no-legend --plain --no-pager --full', expected=None)
     problems = shipped_timer_problems(BASE, masked, timers)
     assert not problems, f'the shipped timer set: {"; ".join(problems)}'
     print(f'shipped timers: {" ".join(sorted(SHIPPED_TIMERS[BASE][0]))} active; masked only '

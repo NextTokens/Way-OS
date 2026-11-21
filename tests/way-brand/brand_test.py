@@ -89,7 +89,8 @@ def diversions(base, scratch, kind):
     (--instdir, --admindir) by a stand-in first on PATH, and the scripts reach files through
     $DPKG_ROOT as dpkg gives it to them. A diverted path that is a symbolic link in the package
     (dpkg's origins/default) is one in the distributor's root too."""
-    paths = brand.BASES[kind]['diverted']
+    paths = brand.BASES[kind]['diverted'] + brand.BASES[kind]['hidden']
+    hidden = set(brand.BASES[kind]['hidden'])
     root, admin, env = scratch_root(scratch, {'dpkg-divert': '--instdir="{root}" --admindir="{admin}"'})
     run = lambda script, *args: subprocess.run(['sh', str(base / 'DEBIAN' / script), *args], env=env,
                                                capture_output=True, text=True)
@@ -111,14 +112,16 @@ def diversions(base, scratch, kind):
         put(path, 'distributor')
     added = run('preinst', 'install')
     for path in paths:
-        put(path, 'ours')  # dpkg unpacks the package
+        if path not in hidden:
+            put(path, 'ours')  # dpkg unpacks the package
     check(f'{kind}-divert-install', added.returncode == 0 and all(
-        got(path + '.distrib') == 'distributor' for path in paths), added.stderr[-300:])
+        got(path + '.distrib') == 'distributor' for path in paths) and
+        not any(os.path.lexists(place(path)) for path in hidden), added.stderr[-300:])
     # dpkg remove: the package's files (none of the diverted ones is a conffile) go before postrm.
     # One stays, as if made again by hand: it must be kept aside, not block the removal.
     kept = paths[1]
     for path in paths:
-        if path != kept:
+        if path != kept and path not in hidden:
             place(path).unlink()
     removed = run('postrm', 'remove')
     listed = (admin / 'diversions').read_text() if (admin / 'diversions').exists() else ''
@@ -131,6 +134,8 @@ def diversions(base, scratch, kind):
           purged.stderr[-300:])
     conffiles = (base / 'DEBIAN/conffiles').read_text().split() if (base / 'DEBIAN/conffiles').exists() else []
     check(f'{kind}-identity-not-conffiles', not set(conffiles) & set(paths), str(conffiles))
+    shipped = [path for path in hidden if os.path.lexists(base / path.lstrip('/'))]
+    check(f'{kind}-hidden-not-shipped', not shipped, str(shipped))
 
 
 def alternatives(tree, scratch, kind):

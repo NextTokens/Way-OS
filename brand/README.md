@@ -66,11 +66,11 @@ On both bases:
 
 What differs per base (`BASES` in `brand.py`):
 
-| | Ubuntu 26.04 LTS (the earlier base) | Debian 13 |
+| | Ubuntu 26.04 LTS (the earlier base) | *Debian* 13 |
 |---|---|---|
-| `waylinux-brand` replaces (conflicts with, replaces) | the distributor's wallpaper, settings and text-splash packages | `desktop-base`, the package of Debian's artwork (wallpaper, lock and login backgrounds, the loader's background, vendor logos) |
-| ... and provides | the wallpaper package's name (the distributor's `gnome-shell` depends on it) and `plymouth-theme` | `desktop-base` (Debian's `gnome-control-center` depends on that name) |
-| alternative registered by its `postinst`, removed by its `prerm` | `default.plymouth`: the Plymouth theme `waylinux` | `vendor-logos`: `/usr/share/images/vendor-logos` points at the brand's folder `/usr/share/waylinux/vendor-logos`, which holds the mark and the wordmark under the file names Debian's packages read there (the login screen's logo among them) |
+| `waylinux-brand` replaces (conflicts with, replaces) | the distributor's wallpaper, settings and text-splash packages | `desktop-base`, the package of *Debian*'s artwork (wallpaper, lock and login backgrounds, the loader's background, vendor logos) |
+| ... and provides | the wallpaper package's name (the distributor's `gnome-shell` depends on it) and `plymouth-theme` | `desktop-base` (*Debian*'s `gnome-control-center` depends on that name) |
+| alternative registered by its `postinst`, removed by its `prerm` | `default.plymouth`: the Plymouth theme `waylinux` | `vendor-logos`: `/usr/share/images/vendor-logos` points at the brand's folder `/usr/share/waylinux/vendor-logos`, which holds the mark and the wordmark under the file names *Debian*'s packages read there (the login screen's logo among them) |
 | boot splash | the Plymouth theme `waylinux` | none |
 | settings override | also no overview at start-up (`start-in-overview`, a key of that base's shell) | without that key (GNOME 48's shell has none) |
 | identity files diverted and written | `os-release`, `lsb-release`, `issue`, `issue.net`, `legal`, the message-of-the-day header and help text | `os-release`, `issue`, `issue.net`, `motd`, and dpkg's `origins/default`, which points at the project's own vendor record `/etc/dpkg/origins/waylinux` (`Vendor`, `Vendor-URL` and `Bugs` from `brand.conf`, `Parent: Debian`) |
@@ -79,8 +79,10 @@ What differs per base (`BASES` in `brand.py`):
 | dpkg `path-exclude` | the distributor's logos from `base-files`, its dock panel and session mode | none |
 
 Every address in the identity files (`os-release`, the vendor record) is the project's own, from
-`brand.conf`; where an image names Debian, the word stands on its own, never joined or hyphenated
-to another word.
+`brand.conf`; where an image names *Debian*, the word stands on its own, never joined or hyphenated
+to another word, and the not-affiliated sentence is beside it. This project is not affiliated with
+*Debian*, and *Debian* does not endorse it; *Debian* is a registered trademark owned by Software in
+the Public Interest, Inc.
 
 ## What waits for the owner
 

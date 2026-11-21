@@ -46,7 +46,8 @@ VENDOR_LOGO_FILES = tuple(
     [(f'logo-{h}.png', 'logo', h) for h in (64, 128, 256)] +
     [(f'logo-text{v}-{h}.png', 'wordmark', h) for v in ('', '-version') for h in (64, 128, 256)])
 # What the packages are on each base. diverted: the identity files waylinux-base-files diverts
-# and writes; attribution: the one of them that carries the attribution text; codename: the
+# and writes; hidden: files of other packages it diverts aside and writes nothing in their place
+# (a renamed icon is no longer found by its name); attribution: the one of them that carries the attribution text; codename: the
 # os-release key of the base's codename (None: none); replaces: the packages waylinux-brand
 # conflicts with and replaces; provides: the names it provides (the base's Settings or shell
 # depend on that name); splash: the Plymouth theme; alternatives: (name, link, path, priority)
@@ -58,7 +59,7 @@ VENDOR_LOGO_FILES = tuple(
 # package, None for no file.
 BASES = {
     'ubuntu': dict(
-        diverted=DIVERTED, attribution='/etc/legal', codename='UBUNTU_CODENAME',
+        diverted=DIVERTED, hidden=(), attribution='/etc/legal', codename='UBUNTU_CODENAME',
         replaces=REPLACES, provides=PROVIDES, splash=True,
         alternatives=(('default.plymouth', '/usr/share/plymouth/themes/default.plymouth',
                        '/usr/share/plymouth/themes/waylinux/waylinux.plymouth', 150),),
@@ -72,13 +73,14 @@ BASES = {
     # Debian 13: no lsb-release file, no legal file and no motd scripts in base-files; the
     # message of the day is /etc/motd. dpkg's vendor is the project's own (/etc/dpkg/origins/
     # <ID>, Parent: Debian), and the name dpkg reads, origins/default, points at it (Debian's
-    # guidance for derivatives). desktop-base is the package of the base's artwork (its
+    # guidance for derivatives). debconf's logo (its graphical front end's, which the image does
+    # not install) is diverted aside. desktop-base is the package of the base's artwork (its
     # wallpaper, lock and login backgrounds, the loader's background and the vendor logos);
     # Settings depends on it by name. No boot splash: the base's image has no Plymouth.
     'debian': dict(
         diverted=('/usr/lib/os-release', '/etc/issue', '/etc/issue.net', '/etc/motd',
                   '/etc/dpkg/origins/default'),
-        attribution='/etc/motd', codename=None,
+        hidden=('/usr/share/pixmaps/debian-logo.png',), attribution='/etc/motd', codename=None,
         replaces=('desktop-base',), provides=('desktop-base',), splash=False,
         alternatives=(('vendor-logos', '/usr/share/images/vendor-logos', VENDOR_LOGOS, 60),),
         start_in_overview=False, affiliation='is not affiliated with', mark_verb='owned by',
@@ -409,7 +411,7 @@ def control(values, package, description, extra=''):
 
 
 def divert_scripts(base='ubuntu'):
-    paths = ' '.join(BASES[base]['diverted'])
+    paths = ' '.join(BASES[base]['diverted'] + BASES[base]['hidden'])
     preinst = f"""#!/bin/sh
 # Keep the distributor's identity files aside so that its base-files upgrades write there.
 set -e

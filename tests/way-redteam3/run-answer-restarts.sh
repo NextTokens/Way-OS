@@ -48,7 +48,7 @@ for mode in route broker; do
 	printf '%s\n' "$mode" > "$TMPDIR/payload/mode"
 	{ flock "$WL/local/locks/lane-heavy.lock" \
 		sh "$WL/tools/instance/run-instance.sh" "$TMPDIR/payload" 2>&1 || echo $? > "$TMPDIR/$mode.status"; } |
-		tee "$TMPDIR/$mode.log"
+		sh "$WL/tools/copy-stream.sh" "$TMPDIR/$mode.log"
 	[ ! -s "$TMPDIR/$mode.status" ] || exit "$(cat "$TMPDIR/$mode.status")"
 done
 sh "$WL/tests/way-redteam3/judge.sh" answer-restarts "$TMPDIR/route.log" "$TMPDIR/broker.log"

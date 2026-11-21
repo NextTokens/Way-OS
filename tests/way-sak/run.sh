@@ -23,7 +23,7 @@ runtime_log=$TMPDIR/runtime-instance.log
     WL_INSTANCE_BASE=way-prompt WL_INSTANCE_DISPLAY=1 WL_VM_MEMORY=2048 WL_VM_SECONDS=180 \
         sh "$WL/tools/instance/run-instance.sh" "$runtime_payload" 2>&1 || status=$?
     echo "$status" > "$runtime_log.status"
-} | tee "$runtime_log"
+} | sh "$WL/tools/copy-stream.sh" "$runtime_log"
 rm -rf "$runtime_payload"
 read -r status < "$runtime_log.status"
 [ "$status" -eq 0 ] || exit "$status"

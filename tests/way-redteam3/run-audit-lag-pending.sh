@@ -23,7 +23,7 @@ cp "$WL/tests/way-redteam3/audit-lag-fixture.sh" "$payload/"
 	flock "$WL/local/locks/lane-heavy.lock" \
 		sh "$WL/tools/instance/run-instance.sh" "$payload" 2>&1 || status=$?
 	echo "$status" > "$TMPDIR/instance.status"
-} | tee "$TMPDIR/instance.log"
+} | sh "$WL/tools/copy-stream.sh" "$TMPDIR/instance.log"
 read -r status < "$TMPDIR/instance.status"
 # lag-verdict.sh (a fixture that did not hold exits 4, a regression 1) and the rule, which
 # names the case and gives the result line; lag-verdict's PASS line is printed only after both.

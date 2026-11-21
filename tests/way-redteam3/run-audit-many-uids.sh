@@ -53,5 +53,5 @@ if [ "$many_total" -gt "$one_total" ] && [ "$many_pool" -gt "$one_pool" ]; then
 	echo "WAY-RT3-OPEN RT3-2 more agents added $((many_total-one_total)) target records across 24s, including $((many_pool-one_pool)) pool GAPs; 43/s bound held"
 else
 	echo "WAY-RT3-HELD B1 no measured gain from more agents: one=$one_total sixteen=$many_total pool=$one_pool/$many_pool"
-fi | tee "$TMPDIR/verdict.log"
+fi | sh "$WL/tools/copy-stream.sh" "$TMPDIR/verdict.log"
 sh "$WL/tests/way-redteam3/judge.sh" many-uids "$TMPDIR/audit-many-uids-1.log" "$TMPDIR/audit-many-uids-16.log" "$TMPDIR/verdict.log"

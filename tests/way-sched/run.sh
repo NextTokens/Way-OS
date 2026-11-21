@@ -17,12 +17,12 @@ PAYLOAD=$(sh "$WL/tests/way-sched/build.sh")
 NAME=way-sched-$WL_SCHED_MODE
 WL_GUEST_PAYLOAD="$PAYLOAD" WL_GUEST_MODULES=none sh "$WL/tools/mk-initramfs.sh" "$NAME"
 OUTPUT="$TMPDIR/$NAME.out"
-# run-vm.sh's own status, not that of the tee that shows and keeps its output.
+# run-vm.sh's own status, not that of the copy that shows and keeps its output.
 { status=0
   WL_VM_APPEND="way.sched_guest=1 ${WL_VM_APPEND:-}" \
   WL_VM_CPU_QUOTA=${WL_VM_CPU_QUOTA:-600} WL_VM_CPUS=4 WL_VM_SECONDS=${WL_VM_SECONDS:-240} \
       sh "$WL/tools/run-vm.sh" "$NAME" 2>&1 || status=$?
-  echo "$status" > "$OUTPUT.status"; } | tee "$OUTPUT"
+  echo "$status" > "$OUTPUT.status"; } | sh "$WL/tools/copy-stream.sh" "$OUTPUT"
 status=255
 read -r status < "$OUTPUT.status" || true
 rm -f "$OUTPUT.status"

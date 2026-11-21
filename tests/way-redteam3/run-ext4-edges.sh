@@ -14,6 +14,6 @@ cp "$WL/tests/way-redteam3/ext4-edges-instance.sh" "$TMPDIR/payload/run.sh"
 cp "$WL/tests/way-redteam3/bases" "$TMPDIR/payload/"
 { flock "$WL/local/locks/lane-heavy.lock" \
 	sh "$WL/tools/instance/run-instance.sh" "$TMPDIR/payload" 2>&1 || echo $? > "$TMPDIR/instance.status"; } |
-	tee "$TMPDIR/instance.log"
+	sh "$WL/tools/copy-stream.sh" "$TMPDIR/instance.log"
 [ ! -s "$TMPDIR/instance.status" ] || exit "$(cat "$TMPDIR/instance.status")"
 sh "$WL/tests/way-redteam3/judge.sh" ext4-edges "$TMPDIR/instance.log"

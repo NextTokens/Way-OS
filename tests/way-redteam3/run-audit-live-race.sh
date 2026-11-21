@@ -18,7 +18,7 @@ for mode in rewrite truncate; do
 	printf '%s\n' "$mode" > "$payload/mode"
 	{ flock "$WL/local/locks/lane-heavy.lock" \
 		sh "$WL/tools/instance/run-instance.sh" "$payload" 2>&1 || echo $? > "$TMPDIR/$mode.status"; } |
-		tee "$TMPDIR/$mode.log"
+		sh "$WL/tools/copy-stream.sh" "$TMPDIR/$mode.log"
 	[ ! -s "$TMPDIR/$mode.status" ] || exit "$(cat "$TMPDIR/$mode.status")"
 done
 sh "$WL/tests/way-redteam3/judge.sh" audit-live-race "$TMPDIR/rewrite.log" "$TMPDIR/truncate.log"

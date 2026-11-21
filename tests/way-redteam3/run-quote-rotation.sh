@@ -26,5 +26,5 @@ WL_INSTANCE_BASE=way-redteam3-quote-rotation \
 cat "$TMPDIR/second.log"
 grep -q '^WAY-RT3-HELD two real TPM quotes require both independent pins$' "$TMPDIR/second.log"
 grep -q '^run-instance: PASS' "$TMPDIR/second.log"
-echo 'WAY-RT3-HELD quote rotation two-boot guest complete' | tee "$TMPDIR/verdict.log"
+echo 'WAY-RT3-HELD quote rotation two-boot guest complete' | sh "$WL/tools/copy-stream.sh" "$TMPDIR/verdict.log"
 sh "$WL/tests/way-redteam3/judge.sh" quote-rotation "$TMPDIR/first.log" "$TMPDIR/second.log" "$TMPDIR/verdict.log"

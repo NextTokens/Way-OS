@@ -94,7 +94,7 @@ mkdir -p "$WL/tools/guest"
 mkdir -p "$WL/tools/instance/debian"
 mkdir -p "$WL/tools/release"
 # instance/guest/apt-snapshot.sh: run-instance.sh puts it on every payload disk of the default base.
-for file in run-vm.sh judge-log.sh judge-boot.sh kernel-log.allow kernel-out.sh instance/run-instance.sh instance/boot.sh \
+for file in run-vm.sh judge-log.sh judge-boot.sh kernel-log.allow kernel-out.sh copy-stream.sh instance/run-instance.sh instance/boot.sh \
     instance/image.env instance/base.sh instance/debian/image.env instance/debian/apt-snapshot.sh \
     instance/debian/keyring.py instance/debian/archive-pins instance/debian/check-run.sh instance/debian/pin-update.sh \
     instance/screenshot.sh \

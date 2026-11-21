@@ -112,7 +112,7 @@ echo
 echo "Versions that change for the installed set ($(wc -l < "$results/old-versions.txt") packages before, $(wc -l < "$results/new-versions.txt") after;"
 echo "(none): the sources offer none; (not-in-the-set): only the other side's sources pull it in):"
 LC_ALL=C join -a 1 -a 2 -e '(not-in-the-set)' -o 0,1.2,2.2 "$results/old-versions.txt" "$results/new-versions.txt" |
-    awk '$2 != $3 { print "  " $1 " " $2 " -> " $3; n++ } END { if (!n) print "  none" }' | tee "$scratch/changes.txt"
+    awk '$2 != $3 { print "  " $1 " " $2 " -> " $3; n++ } END { if (!n) print "  none" }' | sh "$WL/tools/copy-stream.sh" "$scratch/changes.txt"
 
 {
     sed -n '/^#/p; /^[^#]/q' "$old"

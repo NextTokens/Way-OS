@@ -7,7 +7,6 @@ import io
 from pathlib import Path
 import sys
 import tarfile
-import time
 
 spec = importlib.util.spec_from_file_location('check_sources', Path(__file__).with_name('check-sources.py'))
 check = importlib.util.module_from_spec(spec)
@@ -21,26 +20,31 @@ fetch_spec.loader.exec_module(fetcher)
 def source_copyright(record, cache):
     """Read only a bounded copyright member from a verified source package archive."""
     choices = [(path, proof) for path, proof in check.source_files(record).items()
-               if '.debian.tar.' in path or path.endswith(('.tar.xz', '.tar.gz', '.tar.bz2'))]
+               if path.endswith(('.tar.xz', '.tar.gz', '.tar.bz2'))]
     choices.sort(key=lambda row: ('.debian.tar.' not in row[0], row[0]))
     for path, proof in choices:
         archive_path = cache / path
         check.require(check.digest(archive_path, proof[0]) == proof, 'source notice digest')
-        count, total, found = 0, 0, None
-        deadline = time.monotonic() + 180
-        with tarfile.open(archive_path, 'r|*') as archive:
+        count, total, found, seen = 0, 0, None, set()
+        kind = 'xz' if path.endswith('.xz') else 'gz' if path.endswith('.gz') else 'bz2'
+        with check.compressed_tar(archive_path, kind, proof[0], 2 * 1024 ** 3, 180,
+                                  'source notice compressed bounds') as archive:
             for member in archive:
                 count += 1
-                check.require(time.monotonic() <= deadline and count <= 100000 and
-                              member.size <= 256 * 1024 * 1024, 'source notice bounds')
+                check.require(count <= 100000 and 0 <= member.size <= 256 * 1024 * 1024,
+                              'source notice bounds')
                 total += member.size
                 check.require(total <= 2 * 1024 ** 3, 'source notice expanded size')
                 relative = member.name.removeprefix('./').rstrip('/')
                 if relative in ('', '.'):
                     continue
                 check.name(relative)
-                if not member.isfile() or not relative.endswith('/debian/copyright') and \
-                        relative != 'debian/copyright':
+                check.require('.git' not in relative.split('/'), 'source notice repository metadata')
+                check.require(relative not in seen and (member.isfile() or member.isdir()),
+                              'source notice member')
+                seen.add(relative)
+                if not member.isfile() or relative not in ('debian/copyright',
+                        relative.split('/')[0] + '/debian/copyright') or relative.count('/') > 2:
                     continue
                 check.require(member.size <= check.MAX_COPYRIGHT and found is None,
                               'source copyright size')
@@ -58,8 +62,8 @@ def project_notices(path):
         for member in archive:
             count += 1
             check.require(count <= 20000, 'project notice entry count')
-            if member.isdir():
-                continue
+            check.require(member.isfile() and 0 <= member.size <= check.MAX_COPYRIGHT,
+                          'project notice member')
             relative = check.name(member.name)
             if not relative.startswith('project/'):
                 continue
@@ -110,9 +114,15 @@ def build(root_tar, destination, epoch, extra=None, source_plan=None, cache=None
                 files[key] = data
     if extra:
         check.require(extra.is_dir() and not extra.is_symlink(), 'extra notice directory')
-        for path in sorted(extra.rglob('*')):
+        paths = []
+        for path in extra.rglob('*'):
+            check.require(len(paths) < 20000, 'extra notice entry count')
+            paths.append(path)
+        for path in sorted(paths):
+            check.require(not path.is_symlink(), 'extra notice link')
             if path.is_dir():
                 continue
+            check.require(path.is_file(), 'extra notice kind')
             relative = path.relative_to(extra).as_posix()
             check.name(relative)
             files['extra-notices/' + relative] = check.small(path, check.MAX_COPYRIGHT)
@@ -134,6 +144,7 @@ def build(root_tar, destination, epoch, extra=None, source_plan=None, cache=None
             info.uname = info.gname = ''
             info.mtime = epoch
             archive.addfile(info, io.BytesIO(data))
+    destination.chmod(0o644)
     return len(packages), len(files)
 
 
@@ -149,12 +160,17 @@ def main():
     parser.add_argument('--pins', type=Path, default=Path('tools/instance/debian/archive-pins'))
     parser.add_argument('--extra-source', action='append', default=[])
     parser.add_argument('--vars', action='store_true')
+    parser.add_argument('--companion')
     args = parser.parse_args()
     try:
         source_plan = None
         if args.inrelease_dir:
+            companion = tuple(args.companion.split('=', 1)) if args.companion and '=' in args.companion else None
+            check.require(not args.companion or companion and
+                          all(check.ATOM.fullmatch(x) for x in companion), 'companion source')
             source_plan = fetcher.plan(args.root_tar, args.inrelease_dir, args.cache, args.pins,
-                                       args.extra_source, args.vars, True, offline=True)
+                                       args.extra_source, args.vars, True, offline=True,
+                                       companion=companion)
         packages, files = build(args.root_tar, args.output, args.epoch, args.extra,
                                 source_plan, args.cache, args.project_archive)
     except (check.Refusal, OSError, UnicodeError, ValueError, tarfile.TarError,

@@ -29,8 +29,10 @@ check = load('check_sources', 'check-sources.py')
 fetcher = load('fetch_sources', 'fetch-debian-sources.py')
 
 
-def rounded(size):
-    return 512 + (size + 511) // 512 * 512
+def rounded(size, path=''):
+    longname = (512 + (len(path.encode('utf-8')) + 1 + 511) // 512 * 512
+                if len(path.encode('utf-8')) > 100 else 0)
+    return 512 + (size + 511) // 512 * 512 + longname
 
 
 def tar_asset(output, members, epoch):
@@ -47,6 +49,7 @@ def tar_asset(output, members, epoch):
             info.mtime = epoch
             with path.open('rb') as stream:
                 archive.addfile(info, stream)
+    output.chmod(0o644)
     check.require(check.regular(output, check.GATE) <= check.GATE, 'shard size')
 
 
@@ -60,10 +63,13 @@ def compress_tar(source, destination):
                                (128 * 1024 * 1024, 128 * 1024 * 1024))
         result = subprocess.run(['zstd', '-19', '-T1', '-q', '-c'], stdin=stream,
                                 stdout=output, stderr=subprocess.DEVNULL,
-                                timeout=180, check=False, preexec_fn=limits)
+                                timeout=180, check=False, preexec_fn=limits,
+                                env={key: os.environ[key] for key in ('PATH', 'LANG', 'LC_ALL')
+                                     if key in os.environ})
         check.require(result.returncode == 0 and output.tell() <= 128 * 1024 * 1024,
                       'compressed asset bounds')
         output.flush()
+        os.chmod(output.name, 0o644)
         os.link(output.name, destination)
 
 
@@ -99,9 +105,7 @@ def project_kernel_files(project_tar):
         for member in archive:
             count += 1
             check.require(count <= 20000, 'project entry count')
-            if member.isdir():
-                continue
-            check.require(member.isfile() and member.size <= 8 * 1024 * 1024,
+            check.require(member.isfile() and 0 <= member.size <= 8 * 1024 * 1024,
                           'project file size')
             name = check.name(member.name)
             if name.startswith(('project/kernel/series/', 'project/kernel/configs/')) or name in (
@@ -142,18 +146,25 @@ def make_kernel(output, project_tar, upstream, root_tar, epoch):
             info.uname = info.gname = ''
             with stream:
                 archive.addfile(info, stream)
+    output.chmod(0o644)
     check.require(check.regular(output, check.GATE) <= check.GATE, 'kernel asset size')
     return pin.group(1).decode(), selected['kernel/series.tree'].strip().decode('ascii')
 
 
 def bundle(args):
+    check.require(args.epoch >= 0 and re.fullmatch(r'[0-9a-f]{40}', args.outer_commit),
+                  'bundle metadata')
     output = args.output
     check.require(not output.is_symlink() and
                   (not output.exists() or output.is_dir() and not any(output.iterdir())),
                   'output directory')
     output.mkdir(parents=True, exist_ok=True)
+    companion_text = getattr(args, 'companion', None)
+    companion = tuple(companion_text.split('=', 1)) if companion_text and '=' in companion_text else None
+    check.require(not companion_text or companion and
+                  all(check.ATOM.fullmatch(x) for x in companion), 'companion source')
     source = fetcher.plan(args.root_tar, args.inrelease_dir, args.cache, args.pins,
-                          args.extra_source, args.vars, True, offline=True)
+                          args.extra_source, args.vars, True, offline=True, companion=companion)
     check.require(source['fetched'] == 0, 'offline source cache')
     for path, (proof, _, _) in source['files'].items():
         check.require(check.digest(args.cache / path, proof[0]) == proof,
@@ -164,17 +175,22 @@ def bundle(args):
         label = key.replace('/', '_')
         shutil.copyfile(signed, index_dir / (label + '-InRelease'))
         shutil.copyfile(cached, index_dir / (label + '-source-Sources.xz'))
+        (index_dir / (label + '-InRelease')).chmod(0o644)
+        (index_dir / (label + '-source-Sources.xz')).chmod(0o644)
     grouped = grouped_sources(source['needed'], source['sources'])
     shards, current, amount = [], [], 10240
     index_members = []
     for file in sorted(index_dir.iterdir()):
         index_members.append(('indexes/' + file.name, file,
                               check.digest(file, check.MAX_INDEX)))
-    amount += sum(rounded(proof[0]) for _, _, proof in index_members)
+    amount += sum(rounded(proof[0], name) for name, _, proof in index_members)
     path_to_shard = {}
     for group in grouped:
-        group_size = sum(rounded(source['files'][path][0][0]) for path in group)
+        group_size = sum(rounded(source['files'][path][0][0], path) for path in group)
         check.require(group_size + 10240 <= check.GATE, 'source package shard size')
+        if not current:
+            check.require(amount + group_size <= check.GATE,
+                          'source package shard size')
         if current and amount + group_size > check.GATE:
             shards.append(current)
             current, amount = [], 10240
@@ -197,6 +213,7 @@ def bundle(args):
     index = check.index_rows(source['installed'], source['needed'], source['sources'],
                              path_to_shard)
     (output / 'SOURCES-INDEX.tsv').write_bytes(index)
+    (output / 'SOURCES-INDEX.tsv').chmod(0o644)
     assets.append('SOURCES-INDEX.tsv')
     check.require(check.regular(args.project_archive, 128 * 1024 * 1024) <= 128 * 1024 * 1024,
                   'project archive size')
@@ -204,6 +221,7 @@ def bundle(args):
     assets.append('sources-project.tar.zst')
     kernel_sha, series_tree = make_kernel(output / 'sources-kernel.tar', args.project_archive,
                                           args.kernel_tar, args.root_tar, args.epoch)
+    check.require(re.fullmatch(r'[0-9a-f]{40}', series_tree), 'bundle series tree')
     assets.append('sources-kernel.tar')
     check.regular(args.notices_tar, 128 * 1024 * 1024)
     compress_tar(args.notices_tar, output / 'notices.tar.zst')
@@ -220,6 +238,7 @@ def bundle(args):
         size, digest = check.digest(output / asset, check.GATE)
         manifest.append(f'asset {asset} {size} {digest}')
     (output / 'SOURCES-MANIFEST').write_text('\n'.join(manifest) + '\n', encoding='ascii')
+    (output / 'SOURCES-MANIFEST').chmod(0o644)
     return len(source['installed']), len(source['needed']), len(source['files']), len(shards)
 
 
@@ -238,6 +257,7 @@ def main():
     parser.add_argument('--epoch', type=int, required=True)
     parser.add_argument('--extra-source', action='append', default=[])
     parser.add_argument('--vars', action='store_true')
+    parser.add_argument('--companion')
     args = parser.parse_args()
     try:
         installed, sources, files, shards = bundle(args)

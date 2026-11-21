@@ -25,13 +25,18 @@ LIMIT = 12 * 1024 ** 3
 
 class SameHost(request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        url = parse.urlparse(newurl)
-        check.require(url.scheme == 'https' and url.hostname == HOST and not url.port and
-                      not url.username and not url.password, 'snapshot redirect host')
+        snapshot_url(newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 OPENER = request.build_opener(request.ProxyHandler({}), SameHost())
+
+
+def snapshot_url(value):
+    url = parse.urlparse(value)
+    check.require(url.scheme == 'https' and url.hostname == HOST and url.port is None and
+                  url.username is None and url.password is None and not url.fragment,
+                  'snapshot host')
 
 
 def cache_path(cache, target):
@@ -47,8 +52,7 @@ def cache_path(cache, target):
 
 def fetch(url, target, proof, cache=Path('local/downloads/debian-sources')):
     """Proof is (size, sha256); cache only complete verified bytes."""
-    check.require(parse.urlparse(url).scheme == 'https' and parse.urlparse(url).hostname == HOST,
-                  'snapshot host')
+    snapshot_url(url)
     cache_path(cache, target)
     if target.exists() or target.is_symlink():
         check.require(check.digest(target, proof[0]) == proof, 'cached source digest')
@@ -57,8 +61,7 @@ def fetch(url, target, proof, cache=Path('local/downloads/debian-sources')):
         h, size = hashlib.sha256(), 0
         req = request.Request(url, headers={'User-Agent': 'waylinux-source-bundle/1'})
         with OPENER.open(req, timeout=45) as response:
-            check.require(parse.urlparse(response.geturl()).hostname == HOST,
-                          'snapshot response host')
+            snapshot_url(response.geturl())
             while block := response.read(min(1024 * 1024, proof[0] + 1 - size)):
                 size += len(block)
                 check.require(size <= proof[0], 'source response size')
@@ -66,6 +69,7 @@ def fetch(url, target, proof, cache=Path('local/downloads/debian-sources')):
                 temporary.write(block)
         check.require((size, h.hexdigest()) == proof, 'source response digest')
         temporary.flush()
+        os.chmod(temporary.name, 0o644)
         os.link(temporary.name, target)
     return True
 
@@ -78,19 +82,26 @@ def inrelease_path(folder, snapshot, key):
 
 
 def plan(root_tar, inrelease_dir, cache, pin_file, extras=(), vars_present=False,
-         indexes_only=False, offline=False):
+         indexes_only=False, offline=False, companion=None):
     snapshot, pins = check.pins(pin_file)
     sources, origin, expected_indexes = {}, {}, {}
     newly_fetched, new_bytes = 0, 0
     for key, (import_time, inrelease_sha) in sorted(pins.items()):
         signed = inrelease_path(inrelease_dir, snapshot, key)
-        check.require(check.digest(signed, 300000)[1] == inrelease_sha, 'pinned InRelease')
-        checks = check.inrelease(check.small(signed, 300000))
+        signed_data = check.small(signed, 300000)
+        check.require(hashlib.sha256(signed_data).hexdigest() == inrelease_sha,
+                      'pinned InRelease')
+        checks = check.inrelease(signed_data)
         index_path = 'main/source/Sources.xz'
         check.require(index_path in checks, 'pinned Sources index')
         archive, suite = key.split('/', 1)
         label = key.replace('/', '_')
-        cached = cache / 'indexes' / (label + '-Sources.xz')
+        cached = cache / 'indexes' / (label + '-' + checks[index_path][1][:16] + '-Sources.xz')
+        legacy = cache / 'indexes' / (label + '-Sources.xz')
+        if not cached.exists() and legacy.is_file() and not legacy.is_symlink():
+            if check.digest(legacy, checks[index_path][0]) == checks[index_path]:
+                cache_path(cache, cached)
+                os.link(legacy, cached)
         url = 'https://' + HOST + '/archive/' + archive + '/' + import_time + \
               '/dists/' + suite + '/' + index_path
         if offline:
@@ -115,7 +126,8 @@ def plan(root_tar, inrelease_dir, cache, pin_file, extras=(), vars_present=False
     selected, _ = check.image_tar(root_tar)
     check.require('var/lib/dpkg/status' in selected, 'image status')
     installed, needed = check.closure(selected['var/lib/dpkg/status'], None, sources,
-                                      selected.get('etc/way/guest-built', b''), vars_present)
+                                      selected.get('etc/way/guest-built', b''), vars_present,
+                                      companion=companion)
     for text in extras:
         check.require('=' in text, 'extra source')
         package, version = text.split('=', 1)
@@ -153,14 +165,18 @@ def main():
     parser.add_argument('--pins', type=Path, default=Path('tools/instance/debian/archive-pins'))
     parser.add_argument('--extra-source', action='append', default=[])
     parser.add_argument('--vars', action='store_true')
+    parser.add_argument('--companion')
     parser.add_argument('--plan-only', action='store_true')
     args = parser.parse_args()
     try:
         check.require(args.cache.resolve() == Path('local/downloads/debian-sources').resolve(),
                       'cache location')
         args.cache.mkdir(parents=True, exist_ok=True)
+        companion = tuple(args.companion.split('=', 1)) if args.companion and '=' in args.companion else None
+        check.require(not args.companion or companion and
+                      all(check.ATOM.fullmatch(x) for x in companion), 'companion source')
         result = plan(args.root_tar, args.inrelease_dir, args.cache, args.pins,
-                      args.extra_source, args.vars, args.plan_only)
+                      args.extra_source, args.vars, args.plan_only, companion=companion)
     except (check.Refusal, OSError, UnicodeError, ValueError, error.URLError,
             TimeoutError, EOFError, AttributeError, KeyError, TypeError) as failure:
         print(f'fetch-debian-sources: refused: {failure}', file=sys.stderr)

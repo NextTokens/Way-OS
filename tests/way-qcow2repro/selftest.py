@@ -308,9 +308,20 @@ def main():
                 raise AssertionError('UUID in FAT directory cluster accepted')
             print('compare_ext4 self-test real UUID FAT directory cluster refusal: PASS')
             same_extent(root_real, raw_real, real_layout['root'])
-            with raw_real.open('r+b') as stream:
-                stream.seek(real_layout['root'][0] + 8192)
+            with root_real.open('r+b') as stream:
+                stream.seek(8192)
                 stream.write(b'changed')
+            with raw_real.open('r+b') as stream:
+                offset = real_layout['root'][0] + 8192
+                stream.seek(offset)
+                stream.write(b'changed')
+            same_extent(root_real, raw_real, real_layout['root'])
+            with raw_real.open('r+b') as stream:
+                stream.seek(offset)
+                original = stream.read(1)
+                assert original
+                stream.seek(offset)
+                stream.write(bytes([original[0] ^ 1]))
             try:
                 same_extent(root_real, raw_real, real_layout['root'])
             except RuntimeError as error:

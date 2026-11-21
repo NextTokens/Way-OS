@@ -419,6 +419,19 @@ def includes_of(name: str, text: str):
     return []
 
 
+def licence_line(text: str):
+    """Return the first licence expression in a source file's header."""
+    for line in text.splitlines()[:HEAD_LINES]:
+        if "SPDX-License-Identifier:" in line:
+            return expression(line)
+    return None
+
+
+def patch_licence_lines(added):
+    """Return every licence expression added to one file by a patch."""
+    return [expression(line) for line in added if "SPDX-License-Identifier:" in line]
+
+
 def licence_rules(root: Path, paths, include_exceptions: dict, forbidden=FORBIDDEN) -> list:
     """The TEXTS and FORBIDDEN rules of the module text; their failure lines."""
     failures = []
@@ -448,17 +461,15 @@ def licence_rules(root: Path, paths, include_exceptions: dict, forbidden=FORBIDD
                 node = f"{name}:{inner}"
                 kernel_nodes.setdefault(inner, node)
                 parsed = None
-                for line in added:
-                    if "SPDX-License-Identifier:" in line:
-                        got = note_use(node, expression(line))
-                        parsed = parsed or got
+                for expr in patch_licence_lines(added):
+                    got = note_use(node, expr)
+                    parsed = parsed or got
                 labels[node] = parsed or ({"GPL-2.0-only"}, set(), [frozenset({"GPL-2.0-only"})])
                 includes[node] = (os.path.dirname(inner), includes_of(inner, "\n".join(added)), True)
             continue
-        for line in text.splitlines()[:HEAD_LINES]:
-            if "SPDX-License-Identifier:" in line:
-                labels[name] = note_use(name, expression(line))
-                break
+        expr = licence_line(text)
+        if expr is not None:
+            labels[name] = note_use(name, expr)
         includes[name] = (os.path.dirname(name), includes_of(name, text), False)
 
     tracked_set = set(tracked)

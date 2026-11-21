@@ -4,9 +4,12 @@
 import argparse
 import importlib.util
 import io
+import lzma
 from pathlib import Path
+import subprocess
 import sys
 import tarfile
+import zlib
 
 spec = importlib.util.spec_from_file_location('check_sources', Path(__file__).with_name('check-sources.py'))
 check = importlib.util.module_from_spec(spec)
@@ -62,7 +65,7 @@ def project_notices(path):
         for member in archive:
             count += 1
             check.require(count <= 20000, 'project notice entry count')
-            check.require(member.isfile() and 0 <= member.size <= check.MAX_COPYRIGHT,
+            check.require(member.isfile() and 0 <= member.size <= 8 * 1024 * 1024,
                           'project notice member')
             relative = check.name(member.name)
             if not relative.startswith('project/'):
@@ -174,6 +177,7 @@ def main():
         packages, files = build(args.root_tar, args.output, args.epoch, args.extra,
                                 source_plan, args.cache, args.project_archive)
     except (check.Refusal, OSError, UnicodeError, ValueError, tarfile.TarError,
+            lzma.LZMAError, zlib.error, subprocess.TimeoutExpired,
             EOFError, AttributeError, KeyError, TypeError) as error:
         print(f'make-notices: refused: {error}', file=sys.stderr)
         return 1

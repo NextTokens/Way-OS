@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Host fixtures for the source verifier and notices builder."""
 import hashlib
+import contextlib
 import gzip
 import importlib.util
 import io
@@ -13,6 +14,9 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
+import sys
+import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -74,6 +78,8 @@ class SourceCases(unittest.TestCase):
         self.refuses('index', lambda: check.inrelease(signature.replace(b'Origin: Debian',
                                                                        b'Origin: Other')))
         self.refuses('name', lambda: check.name('non-free/source/Sources.xz/../index'))
+        self.assertEqual(check.name('non-free/source/Sources.xz'),
+                         'non-free/source/Sources.xz')
         pins = self.root / 'pins'
         pins.write_text('snapshot 20261118T000000Z\nindex debian/trixie 20261117T000000Z ' +
                         'a' * 64 + '\n')
@@ -109,6 +115,15 @@ class SourceCases(unittest.TestCase):
         companion = ('edk2', '2025.02-8+deb13u1')
         self.assertEqual(len(check.closure(status, binary, source, b'# tool rustc 3\n', True,
                                            companion=companion)[1]), 4)
+        ovmf_status = status + (b'Package: ovmf\nVersion: 2025.02-8+deb13u1\n'
+                                b'Architecture: all\nStatus: install ok installed\n'
+                                b'Source: edk2 (2025.02-8+deb13u1)\n\n')
+        ovmf_binary = {**binary, ('ovmf', '2025.02-8+deb13u1', 'all'):
+                       {'Package': 'ovmf', 'Version': '2025.02-8+deb13u1',
+                        'Filename': 'pool/main/e/edk2/ovmf.deb',
+                        'Source': 'edk2 (2025.02-8+deb13u1)'}}
+        self.assertIn(companion, check.closure(
+            ovmf_status, ovmf_binary, source, b'# tool rustc 3\n', True)[1])
         for missing, guest, vars_present in ((('unicode-data', '2'), b'# tool rustc 3\n', True),
                                              (('rustc', '3'), b'# tool rustc 3\n', True),
                                              (('edk2', '2025.02-8+deb13u1'), b'# tool rustc 3\n', True)):
@@ -153,6 +168,11 @@ class SourceCases(unittest.TestCase):
         with_project = self.root / 'with-project.tar'
         notices.build(root_tar, with_project, 100, project_archive=project)
         self.assertIn('project/COPYING', check.notice_bytes(with_project))
+        tar(project, {'project/COPYING': b'copying', 'project/NOTICE': b'notice',
+                      'project/docs/LICENSING.md': b'licensing',
+                      'project/docs/TRADEMARKS.md': b'trademarks',
+                      'project/unselected.bin': b'x' * (3 * 1024 * 1024)})
+        self.assertIn('project/COPYING', notices.project_notices(project))
         tar(root_tar, {'./var/lib/dpkg/status': status}, gzip=True)
         self.refuses('R4 copyright absent', lambda: notices.build(
             root_tar, self.root / 'other-notices.tar', 100))
@@ -243,6 +263,10 @@ class SourceCases(unittest.TestCase):
         self.refuses('R6 kernel config', lambda: check.kernel_inputs(
             project, anchors, {k: v for k, v in proofs.items() if k != 'kernel/.config'},
             fields, selected, sha(b'kernel')))
+        misplaced = {key: 'sources-kernel.tar' for key in proofs}
+        misplaced['kernel/series/0000.patch'] = 'sources-debian-part001.tar'
+        self.refuses('R6 kernel asset', lambda: check.kernel_inputs(
+            project, anchors, proofs, fields, selected, sha(b'kernel'), misplaced))
 
     def test_r6_series_replay_on_small_fixture(self):
         repo = self.root / 'kernel-repo'
@@ -278,6 +302,15 @@ class SourceCases(unittest.TestCase):
             archive.addfile(file, io.BytesIO(b'one\n'))
         check.replay_kernel(upstream, sha(upstream.read_bytes()), '1.0.0',
                             {'project/kernel/series/0001.patch': patch}, tree, self.root)
+        (repo / 'foo.txt').write_bytes(b'three\n')
+        git('add', '-A')
+        git('commit', '-q', '-m', 'second change')
+        second_patch = git('format-patch', '-1', '--stdout')
+        second_tree = git('rev-parse', 'HEAD^{tree}').decode().strip()
+        check.replay_kernel(upstream, sha(upstream.read_bytes()), '1.0.0',
+                            {'project/kernel/series/first/0001.patch': patch,
+                             'project/kernel/series/second/0001.patch': second_patch},
+                            second_tree, self.root)
         self.refuses('R6 series tree replay', lambda: check.replay_kernel(
             upstream, sha(upstream.read_bytes()), '1.0.0',
             {'project/kernel/series/0001.patch': patch}, 'a' * 40, self.root))
@@ -409,6 +442,10 @@ class SourceCases(unittest.TestCase):
                                   source_only=True, kernel_sha=sha(kernel_data), release=False,
                                   companion='edk2=2025.02-8+deb13u1', scratch=self.root)
         self.assertEqual(check.verify(verdict), (1, 5))
+        workspace = self.root / 'source-only-workspace'
+        workspace.mkdir()
+        self.assertEqual(check.verify_in_scratch(verdict, workspace), (1, 5))
+        self.assertFalse((workspace / 'linux.tar.xz').exists())
         before = bundler.check.GATE
         bundler.check.GATE = 1024
         try:
@@ -416,6 +453,22 @@ class SourceCases(unittest.TestCase):
                 self.root / 'too-small')))
         finally:
             bundler.check.GATE = before
+
+        key = keys[0]
+        signed_file = fetcher.inrelease_path(signed, snapshot, key)
+        original = signed_file.read_bytes()
+        smaller = lzma.compress(b'')
+        old_line = next(line for line in original.splitlines()
+                        if line.endswith(b' main/source/Sources.xz'))
+        new_line = (' ' + sha(smaller) + ' ' + str(len(smaller)) +
+                    ' main/source/Sources.xz').encode()
+        self.assertLess(len(smaller), (cache / 'indexes/debian_trixie-Sources.xz').stat().st_size)
+        updated = original.replace(old_line, new_line)
+        signed_file.write_bytes(updated)
+        pin.write_text(pin.read_text().replace(sha(original), sha(updated)))
+        self.refuses('offline Sources index', lambda: fetcher.plan(
+            root_tar, signed, cache, pin, vars_present=True, indexes_only=True, offline=True,
+            companion=('edk2', '2025.02-8+deb13u1')))
 
     def test_extra_copyright_from_verified_source(self):
         archive_path = self.root / 'pool/main/e/example/example_1.debian.tar.xz'
@@ -641,11 +694,21 @@ class SourceCases(unittest.TestCase):
         rewrite_tar(bad, shard, {'indexes/debian-security_trixie-security-InRelease': None})
         self.refuses('R1 pinned index absent', lambda: check.verify(SimpleNamespace(
             **{**vars(verdict), 'bundle': bad})))
+        bad = broken('r1-unpinned-index')
+        rewrite_tar(bad, shard, {'indexes/debian_trixie-non-free-Sources.xz': b'other'})
+        self.refuses('R1 unexpected embedded index', lambda: check.verify(SimpleNamespace(
+            **{**vars(verdict), 'bundle': bad})))
         bad_root = self.root / 'r2-root.tar.gz'
         tar(bad_root, {**root_files, './var/lib/dpkg/status': status +
                        b'Package: forbidden\nVersion: 1\nArchitecture: amd64\n'
                        b'Status: install ok installed\nSection: non-free\n\n'}, epoch, gzip=True)
         self.refuses('R2 package section', lambda: check.verify(SimpleNamespace(
+            **{**vars(verdict), 'root_tar': bad_root})))
+        bad_root = self.root / 'r2-pinned-root.tar.gz'
+        tar(bad_root, {**root_files, './var/lib/dpkg/status': status +
+                       b'Package: extra-installed\nVersion: 1\nArchitecture: amd64\n'
+                       b'Status: install ok installed\nSection: utils\n\n'}, epoch, gzip=True)
+        self.refuses('R2 pinned main', lambda: check.verify(SimpleNamespace(
             **{**vars(verdict), 'root_tar': bad_root})))
         bad = broken('r3-bad')
         rewrite_tar(bad, shard, {'pool/main/e/example/example_1.dsc': b'changed'})
@@ -666,6 +729,11 @@ class SourceCases(unittest.TestCase):
         bundler.compress_tar(missing, compressed)
         rewrite_asset(bad, 'notices.tar.zst', compressed.read_bytes())
         self.refuses('R4 common licence', lambda: check.verify(SimpleNamespace(**{**vars(verdict), 'bundle': bad})))
+        absent = self.root / 'r4-referenced-root.tar.gz'
+        tar(absent, {key: value for key, value in root_files.items()
+                     if key != './usr/share/common-licenses/GPL-3'}, epoch, gzip=True)
+        self.refuses('R4 referenced licence', lambda: check.verify(SimpleNamespace(
+            **{**vars(verdict), 'root_tar': absent})))
         for missing_key, reason in (('copyright/example', 'R4 copyright notice'),
                                     ('extra-notices/extra_2/copyright', 'R4 extra notice')):
             bad = broken('r4-missing-' + missing_key.replace('/', '-'))
@@ -720,6 +788,18 @@ class SourceCases(unittest.TestCase):
         manifest = bad / 'SOURCES-MANIFEST'
         manifest.write_text(manifest.read_text().replace(
             'project sources-project.tar.zst', 'project absent.tar.zst'))
+        self.refuses('R7 referenced asset', lambda: check.verify(SimpleNamespace(
+            **{**vars(verdict), 'bundle': bad})))
+        bad = broken('r7-project-kind')
+        manifest = bad / 'SOURCES-MANIFEST'
+        manifest.write_text(manifest.read_text().replace(
+            'project sources-project.tar.zst', 'project SOURCES-INDEX.tsv'))
+        self.refuses('R7 referenced asset', lambda: check.verify(SimpleNamespace(
+            **{**vars(verdict), 'bundle': bad})))
+        bad = broken('r7-asset-alias')
+        manifest = bad / 'SOURCES-MANIFEST'
+        manifest.write_text(manifest.read_text().replace(
+            'notices notices.tar.zst', 'notices sources-project.tar.zst'))
         self.refuses('R7 referenced asset', lambda: check.verify(SimpleNamespace(
             **{**vars(verdict), 'bundle': bad})))
 
@@ -785,6 +865,22 @@ class SourceCases(unittest.TestCase):
             info.type = tarfile.CHRTYPE
             archive.addfile(info)
         self.refuses('image member kind', lambda: check.image_tar(bad_root))
+        with tarfile.open(bad_root, 'w:gz') as archive:
+            root = tarfile.TarInfo('.')
+            root.size = 1
+            archive.addfile(root, io.BytesIO(b'x'))
+        self.refuses('image root member', lambda: check.image_tar(bad_root))
+        scratch_link = self.root / 'scratch-link'
+        scratch_link.symlink_to(self.root, target_is_directory=True)
+        self.refuses('scratch directory', lambda: check.scratch(scratch_link).__enter__())
+        self.refuses('scratch inside bundle', lambda: check.scratch(self.root, self.root).__enter__())
+        original_scratch = check.DEFAULT_SCRATCH
+        try:
+            check.DEFAULT_SCRATCH = self.root / 'new-scratch'
+            with check.scratch(check.DEFAULT_SCRATCH):
+                self.assertTrue(check.DEFAULT_SCRATCH.is_dir())
+        finally:
+            check.DEFAULT_SCRATCH = original_scratch
         compressed = self.root / 'large-decoded.tar.gz'
         with gzip.open(compressed, 'wb') as output:
             output.write(b'x' * 4096)
@@ -805,6 +901,18 @@ class SourceCases(unittest.TestCase):
             archive.addfile(info)
         self.refuses('R6 replay link root', lambda: check.replay_kernel(
             upstream, sha(upstream.read_bytes()), '1.0.0', {}, 'a' * 40, self.root))
+        with tarfile.open(upstream, 'w:xz') as archive:
+            directory = tarfile.TarInfo('linux-1.0.0/dir')
+            directory.type = tarfile.DIRTYPE
+            archive.addfile(directory)
+            for filename, target in (('linux-1.0.0/dir/link', '../inside'),
+                                     ('linux-1.0.0/dir/entry', 'link/../../escape')):
+                info = tarfile.TarInfo(filename)
+                info.type = tarfile.SYMTYPE
+                info.linkname = target
+                archive.addfile(info)
+        self.refuses('R6 replay link root', lambda: check.replay_kernel(
+            upstream, sha(upstream.read_bytes()), '1.0.0', {}, 'a' * 40, self.root))
 
         self.refuses('snapshot host', lambda: fetcher.snapshot_url(
             'https://snapshot.debian.org:8443/archive/debian/'))
@@ -823,6 +931,94 @@ class SourceCases(unittest.TestCase):
         finally:
             check.GATE = prior
         self.assertGreater(bundler.rounded(1, 'a' * 101), bundler.rounded(1, 'a' * 100))
+
+    def test_release_on_real_tracked_export(self):
+        names = [n.decode('utf-8') for n in subprocess.check_output(
+            ['git', 'ls-files', '-z'], cwd=ROOT).split(b'\0') if n]
+        files = {'project/' + name: (ROOT / name).read_bytes() for name in names}
+
+        def export(path, contents):
+            with tarfile.open(path, 'w', format=tarfile.GNU_FORMAT) as archive:
+                for name, data in sorted(contents.items()):
+                    info = tarfile.TarInfo(name)
+                    info.size, info.mode, info.mtime = len(data), 0o644, 100
+                    info.uid = info.gid = 0
+                    info.uname = info.gname = ''
+                    archive.addfile(info, io.BytesIO(data))
+
+        original = self.root / 'real-project.tar'
+        export(original, files)
+        self.refuses('R5 release licence', lambda: check.project_archive(
+            original, 100, True, self.root))
+        placeholder = b'LicenseRef-waylinux-brand-proposed'
+        clean = {name: data.replace(placeholder, b'Apache-2.0') for name, data in files.items()
+                 if name != 'project/LICENSES/other/LicenseRef-waylinux-brand-proposed'}
+        clean['project/LICENSES/preferred/Apache-2.0'] = clean[
+            'project/LICENSES/other/Apache-2.0']
+        cleaned = self.root / 'clean-project.tar'
+        export(cleaned, clean)
+        self.assertEqual(len(check.project_archive(cleaned, 100, True, self.root)[0]), len(clean))
+
+    def test_release_renamed_text_and_late_patch(self):
+        base = {'project/COPYING': b'Copying terms\n',
+                'project/tools/publish-check.sh':
+                    b'#!/bin/sh\n# SPDX-License-Identifier: GPL-3.0-or-later\n',
+                'project/LICENSES/preferred/GPL-3.0':
+                    (ROOT / 'LICENSES/preferred/GPL-3.0').read_bytes()}
+        renamed = {'project/LICENSES/other/renamed':
+                   b'Valid-License-Identifier: LicenseRef-waylinux-brand-proposed\n'}
+        project = self.root / 'renamed-licence.tar'
+        tar(project, {**base, **renamed})
+        self.refuses('R5 release licence', lambda: check.project_archive(project, 100, True,
+                                                                          self.root))
+        late = (b'comment\n' * 31 + b'diff --git a/example.c b/example.c\n'
+                b'@@ -0,0 +1 @@\n+// SPDX-License-Identifier: '
+                b'LicenseRef-waylinux-brand-proposed\n')
+        tar(project, {**base, 'project/notes/later.patch': late})
+        self.refuses('R5 release licence', lambda: check.project_archive(project, 100, True,
+                                                                          self.root))
+
+    def test_capture_limits_before_buffering(self):
+        archive = self.root / 'capture.tar'
+        tar(archive, {'indexes/unpinned-Sources.xz': b'x' * 600})
+        self.refuses('R1 unexpected embedded index', lambda: check.members(
+            archive, 100, capture={}, expected_indexes={'indexes/pinned-Sources.xz'}))
+        tar(archive, {'indexes/one': b'a' * 600, 'indexes/two': b'b' * 600})
+        self.refuses('R1 embedded index bounds', lambda: check.members(
+            archive, 100, capture={}, expected_indexes={'indexes/one', 'indexes/two'},
+            capture_limit=1024))
+        tar(archive, {'copyright/one': b'a' * 600, 'copyright/two': b'b' * 600})
+        self.refuses('R4 notice bounds', lambda: check.members(
+            archive, 100, capture={}, capture_all=True, capture_limit=1024,
+            total_limit=2048))
+        self.refuses('R7 tar expanded size', lambda: check.members(
+            archive, 100, total_limit=1024))
+        tar(archive, {'kernel/linux.tar.xz': b'k' * 600})
+        self.refuses('R6 kernel extraction size', lambda: check.members(
+            archive, 100, extract={'kernel/linux.tar.xz': self.root / 'extracted'},
+            extract_limit=512))
+
+    def test_command_errors_refuse_cleanly(self):
+        cases = (
+            (check, 'verify', ['--bundle', 'bundle', '--root-tar', 'root', '--source-only']),
+            (fetcher, 'plan', ['--root-tar', 'root', '--inrelease-dir', 'signed']),
+            (notices, 'build', ['--root-tar', 'root', '--output', 'out', '--epoch', '100']),
+            (bundler, 'bundle', ['--root-tar', 'root', '--inrelease-dir', 'signed',
+                                 '--output', 'out', '--project-archive', 'project',
+                                 '--kernel-tar', 'kernel', '--notices-tar', 'notices',
+                                 '--image-manifest', 'manifest', '--outer-commit', 'a' * 40,
+                                 '--epoch', '100']))
+        errors = (zlib.error('bad gzip'), subprocess.TimeoutExpired('decoder', 1),
+                  lzma.LZMAError('bad xz'))
+        for module, function, argv in cases:
+            for failure in errors:
+                with self.subTest(module=module.__name__, failure=type(failure).__name__):
+                    stderr = io.StringIO()
+                    with mock.patch.object(module, function, side_effect=failure), \
+                            mock.patch.object(sys, 'argv', ['command', *argv]), \
+                            contextlib.redirect_stderr(stderr):
+                        self.assertEqual(module.main(), 1)
+                    self.assertIn('refused:', stderr.getvalue())
 
     def _pin(self, data):
         path = self.root / 'bad-pins'

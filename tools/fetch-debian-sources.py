@@ -9,11 +9,14 @@ and an incomplete or different response never becomes a cached source file.
 import argparse
 import hashlib
 import importlib.util
+import lzma
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import tempfile
+import zlib
 from urllib import error, parse, request
 
 spec = importlib.util.spec_from_file_location('check_sources', Path(__file__).with_name('check-sources.py'))
@@ -99,12 +102,15 @@ def plan(root_tar, inrelease_dir, cache, pin_file, extras=(), vars_present=False
         cached = cache / 'indexes' / (label + '-' + checks[index_path][1][:16] + '-Sources.xz')
         legacy = cache / 'indexes' / (label + '-Sources.xz')
         if not cached.exists() and legacy.is_file() and not legacy.is_symlink():
-            if check.digest(legacy, checks[index_path][0]) == checks[index_path]:
+            if legacy.stat().st_size == checks[index_path][0] and \
+                    check.digest(legacy, checks[index_path][0]) == checks[index_path]:
                 cache_path(cache, cached)
                 os.link(legacy, cached)
         url = 'https://' + HOST + '/archive/' + archive + '/' + import_time + \
               '/dists/' + suite + '/' + index_path
         if offline:
+            check.require(cached.is_file() and not cached.is_symlink(),
+                          'offline Sources index')
             check.require(check.digest(cached, checks[index_path][0]) == checks[index_path],
                           'offline Sources index')
         elif fetch(url, cached, checks[index_path], cache):
@@ -178,6 +184,7 @@ def main():
         result = plan(args.root_tar, args.inrelease_dir, args.cache, args.pins,
                       args.extra_source, args.vars, args.plan_only, companion=companion)
     except (check.Refusal, OSError, UnicodeError, ValueError, error.URLError,
+            lzma.LZMAError, zlib.error, subprocess.TimeoutExpired,
             TimeoutError, EOFError, AttributeError, KeyError, TypeError) as failure:
         print(f'fetch-debian-sources: refused: {failure}', file=sys.stderr)
         return 1

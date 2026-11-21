@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import importlib.util
 import io
+import lzma
 import os
 from pathlib import Path
 import re
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import zlib
 
 HERE = Path(__file__).resolve().parent
 
@@ -262,6 +264,7 @@ def main():
     try:
         installed, sources, files, shards = bundle(args)
     except (check.Refusal, OSError, UnicodeError, ValueError, tarfile.TarError,
+            lzma.LZMAError, zlib.error, subprocess.TimeoutExpired,
             EOFError, AttributeError, KeyError, TypeError) as failure:
         print(f'bundle-sources: refused: {failure}', file=sys.stderr)
         return 1

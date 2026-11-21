@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import io
 import lzma
+import zlib
 import os
 from pathlib import Path
 import re
@@ -88,10 +89,19 @@ def trusted_module(path, module_name):
 
 
 @contextlib.contextmanager
-def scratch(parent):
+def scratch(parent, bundle=None):
     """Use a caller-selected directory outside the bundle and clean up on termination."""
-    parent = Path(parent).resolve()
-    require(parent.is_dir() and not parent.is_symlink(), 'scratch directory')
+    parent = Path(parent)
+    require(not parent.is_symlink(), 'scratch directory')
+    if parent == DEFAULT_SCRATCH and not parent.exists():
+        require(parent.parent.is_dir() and not parent.parent.is_symlink(), 'scratch directory')
+        parent.mkdir(mode=0o700, exist_ok=True)
+    require(not parent.is_symlink(), 'scratch directory')
+    parent = parent.resolve()
+    require(parent.is_dir(), 'scratch directory')
+    if bundle is not None:
+        root = Path(bundle).resolve()
+        require(parent != root and root not in parent.parents, 'scratch inside bundle')
     with tempfile.TemporaryDirectory(prefix='source-check-', dir=parent) as temporary:
         def interrupted(signum, _frame):
             raise Refusal('verification interrupted')
@@ -302,6 +312,7 @@ def image_tar(path):
                     'image entry count or size')
             value = member.name.removeprefix('./').rstrip('/')
             if value in ('', '.'):
+                require(member.isdir() and member.size == 0, 'image root member')
                 continue
             name(value)
             require('.git' not in value.split('/') and value not in seen,
@@ -519,9 +530,11 @@ def manifest(bundle, github_limit=False):
 
 
 def members(path, epoch=None, limit=MAX_ARCHIVE, capture=None, scratch_dir=None,
-            extract=None, capture_all=False):
+            extract=None, capture_all=False, expected_indexes=None,
+            capture_limit=256 * 1024 * 1024, total_limit=MAX_ARCHIVE,
+            extract_limit=256 * 1024 * 1024):
     regular(path, limit)
-    names, values, total = [], {}, 0
+    names, values, total, captured_total, extracted_total = [], {}, 0, 0, 0
     with tar_reader(path, scratch_dir=scratch_dir) as archive:
         for member in archive:
             require(len(names) < MAX_ENTRIES and member.isfile() and
@@ -533,7 +546,7 @@ def members(path, epoch=None, limit=MAX_ARCHIVE, capture=None, scratch_dir=None,
                     member.uname == '' and member.gname == '' and
                     (epoch is None or member.mtime == epoch), 'R7 tar metadata')
             total += member.size
-            require(total <= MAX_ARCHIVE, 'R7 tar expanded size')
+            require(total <= total_limit, 'R7 tar expanded size')
             names.append(value)
             stream = archive.extractfile(member)
             h = hashlib.sha256()
@@ -541,10 +554,19 @@ def members(path, epoch=None, limit=MAX_ARCHIVE, capture=None, scratch_dir=None,
             captured = bytearray() if capture is not None and (capture_all or
                                     value.startswith('indexes/')) else None
             if captured is not None:
+                if not capture_all and expected_indexes is not None:
+                    require(value in expected_indexes, 'R1 unexpected embedded index')
                 require(member.size <= (MAX_COPYRIGHT if capture_all else MAX_INDEX) and
                         (not capture_all or len(capture) < 20000),
                         'R4 notice bounds' if capture_all else 'R1 embedded index size')
+                require(captured_total + member.size <= capture_limit and
+                        (capture_all or expected_indexes is None or len(capture) < len(expected_indexes)),
+                        'R4 notice bounds' if capture_all else 'R1 embedded index bounds')
+                captured_total += member.size
             destination = extract.get(value) if extract else None
+            if destination is not None:
+                extracted_total += member.size
+                require(extracted_total <= extract_limit, 'R6 kernel extraction size')
             with destination.open('xb') if destination else contextlib.nullcontext() as output:
                 while block := stream.read(1024 * 1024):
                     read += len(block)
@@ -657,17 +679,23 @@ def project_archive(path, epoch, release=False, scratch_dir=None):
                     key not in exceptions and not spdx.labelled(root, key)]
         failures += spdx.licence_rules(root, paths, include_exceptions)
         if release:
-            require('LICENSES/other/LicenseRef-waylinux-brand-proposed' not in paths,
-                    'R5 release licence')
+            placeholder = 'LicenseRef-waylinux-brand-proposed'
+            require(placeholder not in spdx.known_texts(root, paths)[0], 'R5 release licence')
             for key in paths:
                 if key.startswith('LICENSES/'):
                     continue
-                for line in (root / key).read_text(errors='replace').splitlines()[:30]:
-                    if 'SPDX-License-Identifier:' in line:
-                        parsed = spdx.parse(spdx.expression(line))
-                        require(parsed is not None and
-                                'LicenseRef-waylinux-brand-proposed' not in parsed[0],
-                                'R5 release licence')
+                data = (root / key).read_text(errors='replace')
+                if key.endswith('.patch'):
+                    expressions = (expr for added in spdx.patch_files(data).values()
+                                   for expr in spdx.patch_licence_lines(added))
+                else:
+                    expr = spdx.licence_line(data)
+                    expressions = () if expr is None else (expr,)
+                # Release additionally forbids the proposed brand identifier.
+                for expr in expressions:
+                    parsed = spdx.parse(expr)
+                    require(parsed is not None and placeholder not in parsed[0],
+                            'R5 release licence')
         require(not failures, 'R5 licence lines')
         allow = publish.Allow(here / 'tools/publish-allow.txt', 'tools/publish-allow.txt')
         require(not allow.errors, 'R5 trusted publish allow')
@@ -686,7 +714,7 @@ def project_archive(path, epoch, release=False, scratch_dir=None):
     return proofs, anchors, patches_data
 
 
-def kernel_inputs(project, anchors, tar_values, fields, selected, kernel_sha):
+def kernel_inputs(project, anchors, tar_values, fields, selected, kernel_sha, shard_for=None):
     require('project/kernel/series.tree' in project and 'project/kernel/base.env' in project,
             'R6 kernel export')
     patches = [path for path in project if path.startswith('project/kernel/series/') and
@@ -694,6 +722,11 @@ def kernel_inputs(project, anchors, tar_values, fields, selected, kernel_sha):
     require(patches and set(path.removeprefix('project/') for path in patches) ==
             {path for path in tar_values if path.startswith('kernel/series/') and
              path.endswith('.patch')}, 'R6 kernel series set')
+    if shard_for is not None:
+        require(all(asset == 'sources-kernel.tar' for path, asset in shard_for.items()
+                    if path.startswith(('kernel/series/', 'kernel/configs/')) or
+                    path in ('kernel/.config', 'kernel/series.tree', 'kernel/base.env',
+                             'kernel/linux.tar.xz')), 'R6 kernel asset')
     for path, proof in project.items():
         if path.startswith(('project/kernel/series/', 'project/kernel/configs/')) or \
                 path in ('project/kernel/series.tree', 'project/kernel/base.env',
@@ -781,6 +814,9 @@ def replay_kernel(kernel_tar, kernel_sha, version, patches, expected_tree, scrat
             require(not any('/'.join(parts[:i]) in symlinks for i in range(1, len(parts))),
                     'R6 replay link parent')
             os.symlink(symlinks[relative], tree / relative)
+        for relative in symlinks:
+            resolved = Path(os.path.realpath(tree / relative))
+            require(resolved == tree or tree in resolved.parents, 'R6 replay link root')
 
         def run(command):
             def limit_core():
@@ -805,7 +841,7 @@ def replay_kernel(kernel_tar, kernel_sha, version, patches, expected_tree, scrat
         run([*safe, '-c', 'user.name=source-check',
              '-c', 'user.email=source-check@invalid', 'commit', '-q', '-m', 'Base import'])
         patch_paths = []
-        for relative, data in sorted(patches.items()):
+        for number, (relative, data) in enumerate(sorted(patches.items())):
             for line in data.splitlines():
                 candidate = None
                 if line.startswith(b'diff --git '):
@@ -816,7 +852,7 @@ def replay_kernel(kernel_tar, kernel_sha, version, patches, expected_tree, scrat
                     candidate = line.split(b' ', 2)[-1]
                 if candidate is not None:
                     require(b'.git' not in candidate.split(b'/'), 'R6 patch repository metadata')
-            path = temporary / Path(relative).name
+            path = temporary / f'patch-{number:05d}.patch'
             path.write_bytes(data)
             patch_paths.append(str(path))
         run([*safe, '-c', 'user.name=source-check',
@@ -828,7 +864,7 @@ def replay_kernel(kernel_tar, kernel_sha, version, patches, expected_tree, scrat
 
 def verify(args):
     scratch_dir = getattr(args, 'scratch', None) or DEFAULT_SCRATCH
-    with scratch(scratch_dir) as workspace:
+    with scratch(scratch_dir, args.bundle) as workspace:
         return verify_in_scratch(args, workspace)
 
 
@@ -849,7 +885,17 @@ def verify_in_scratch(args, workspace):
     bundle = Path(args.bundle)
     fields, assets = manifest(bundle, args.github_limit)
     require(fields.get('project') in assets and fields.get('notices') in assets and
+            fields['project'] != fields['notices'] and
+            all(fields[key].endswith(('.tar', '.tar.zst')) for key in ('project', 'notices')) and
             'sources-kernel.tar' in assets, 'R7 referenced asset')
+    _, pin_entries = pins(Path(args.pins))
+    expected_indexes = set()
+    for key in pin_entries:
+        label = key.replace('/', '_')
+        expected_indexes.add('indexes/' + label + '-InRelease')
+        kinds = ('source-Sources.xz',) if args.source_only else (
+            'source-Sources.xz', 'binary-amd64-Packages.xz', 'binary-all-Packages.xz')
+        expected_indexes.update('indexes/' + label + '-' + kind for kind in kinds)
     epoch_text = fields.get('epoch', '')
     require(epoch_text.isdigit(), 'R7 epoch')
     epoch = int(epoch_text)
@@ -860,9 +906,15 @@ def verify_in_scratch(args, workspace):
         if asset.endswith(('.tar', '.tar.zst')):
             capture = embedded if asset == 'sources-debian-part001.tar' else (
                 notices if asset == fields['notices'] else None)
-            values = members(bundle / asset, epoch, limit, capture, workspace,
-                             {'kernel/linux.tar.xz': kernel_tar} if asset == 'sources-kernel.tar' else None,
-                             asset == fields['notices'])
+            bounded = asset in (fields['project'], fields['notices'])
+            values = members(bundle / asset, epoch, min(limit, 128 * 1024 * 1024) if bounded else limit,
+                             capture, workspace,
+                             {'kernel/linux.tar.xz': kernel_tar} if asset == 'sources-kernel.tar'
+                             and not args.source_only else None,
+                             asset == fields['notices'],
+                             expected_indexes if asset == 'sources-debian-part001.tar' else None,
+                             128 * 1024 * 1024 if asset == fields['notices'] else 256 * 1024 * 1024,
+                             128 * 1024 * 1024 if bounded else MAX_ARCHIVE)
             if asset == fields['notices']:
                 continue
             for path, proof in values.items():
@@ -945,7 +997,7 @@ def verify_in_scratch(args, workspace):
                  needed, selected, links, notice_data)
     project, anchors, patches = project_archive(bundle / fields['project'], epoch,
                                                  args.release, workspace)
-    kernel_inputs(project, anchors, tar_values, fields, selected, args.kernel_sha)
+    kernel_inputs(project, anchors, tar_values, fields, selected, args.kernel_sha, shard_for)
     require(shard_for.get('kernel/linux.tar.xz') == 'sources-kernel.tar',
             'R6 kernel asset')
     version = re.search(rb'^WL_KERNEL_VERSION="([0-9.]+)"$',
@@ -974,7 +1026,8 @@ def main():
     try:
         require(args.source_only or args.kernel_sha is not None, 'R6 kernel sha required')
         packages, sources = verify(args)
-    except (Refusal, OSError, UnicodeError, tarfile.TarError, lzma.LZMAError,
+    except (Refusal, OSError, UnicodeError, tarfile.TarError, lzma.LZMAError, zlib.error,
+            subprocess.TimeoutExpired,
             ValueError, EOFError, AttributeError, KeyError, TypeError) as error:
         print(f'check-sources: refused: {error}', file=sys.stderr)
         return 1

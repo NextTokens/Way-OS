@@ -92,7 +92,7 @@ tests/way-tools/source_guard_test.py	build_opener	2	mention	B10	fixture
 tests/way-tools/source_guard_test.py	bzr	1	mention	B10	fixture
 tests/way-tools/source_guard_test.py	cargo	4	mention	B10	fixture
 tests/way-tools/source_guard_test.py	cargo-binstall	1	mention	B10	fixture
-tests/way-tools/source_guard_test.py	curl	28	mention	B10	fixture
+tests/way-tools/source_guard_test.py	curl	33	mention	B10	fixture
 tests/way-tools/source_guard_test.py	curl_multi_perform	1	mention	B10	fixture
 tests/way-tools/source_guard_test.py	debmirror	1	mention	B10	fixture
 tests/way-tools/source_guard_test.py	git-remote	4	mention	B10	fixture
@@ -106,7 +106,7 @@ tests/way-tools/source_guard_test.py	sbuild	1	mention	B10	fixture
 tests/way-tools/source_guard_test.py	scp	1	mention	B10	fixture
 tests/way-tools/source_guard_test.py	snap	1	mention	B10	fixture
 tests/way-tools/source_guard_test.py	socket.socket()	1	mention	B10	fixture
-tests/way-tools/source_guard_test.py	urlopen	6	mention	B10	fixture
+tests/way-tools/source_guard_test.py	urlopen	7	mention	B10	fixture
 tests/way-tools/source_guard_test.py	uvt-simplestreams-libvirt	1	mention	B10	fixture
 tests/way-tools/source_guard_test.py	vendor-name	10	mention	B10	fixture
 tests/way-variants/selftest.sh	rustup	3	mention	B10	comment

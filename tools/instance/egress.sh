@@ -9,43 +9,64 @@
 # (tools/check-egress.py). They are called in the runner's own shell (not in a command
 # substitution or a pipeline), so that the relay is this shell's child.
 #
-# egress_start <run folder> <list> <seconds>
+# A run is bound to its base's list: egress_start and egress_judge take the base's word, as the
+# runner has it from its own selection (tools/instance/base.sh: INSTANCE_DIST), never a list or a
+# path; the list is the one of tools/egress-sources named after that base, and a word that is
+# not a base's is refused.
+#
+# egress_start <run folder> <base> <seconds>
 #   Makes <run folder>/egress (mode 0700; it must not exist), builds the connector there, and
-#   starts the relay on <run folder>/egress/sock for the list of tools/egress-sources named
-#   <list> (a base's name), its record <run folder>/egress.log, its duration bound <seconds>.
+#   starts the relay on <run folder>/egress/sock for the base's list, its record
+#   <run folder>/egress.log, its duration bound <seconds>.
 #   The relay watches a pipe whose writing end this shell holds open on descriptor 8 (and
 #   every program it starts after, the emulator among them): when the last of them ends, so
 #   does the relay. Returns once the relay listens; fails, with the reason on stderr, when the
 #   run folder's path holds a character the emulator's option cannot carry, when the socket's
 #   path is too long, when the connector does not build or the relay does not start.
-#   Sets EGRESS_SOCK, EGRESS_CONNECT, EGRESS_RECORD, EGRESS_LIST, EGRESS_PID (the time limit's
-#   process, this shell's child) and EGRESS_RELAY_PID (the relay's own, from its record).
+#   Sets EGRESS_SOCK, EGRESS_CONNECT, EGRESS_RECORD, EGRESS_PID (the time limit's process, this
+#   shell's child) and EGRESS_RELAY_PID (the relay's own, from its record).
 # egress_socket
 #   Prints the socket's path.
 # egress_netdev
 #   Prints the emulator's network option for the guest (-netdev <it> -device
 #   virtio-net-pci,netdev=net0): restricted, without IPv6, and the forwarded address
 #   10.0.2.100:3128 alone, each of its connections given to the connector.
-# egress_seal
-#   Seals the relay (SIGUSR1 to its process number): every tunnel open is closed, every new
-#   connection refused and recorded, which fails the run.
+# egress_seal [<seconds>]
+#   Seals the relay (SIGUSR1 to its process number) and waits, up to <seconds> (default 10), for
+#   its acknowledgement: the record's seal line, which the relay writes only after every tunnel
+#   that was open has been closed and has ended (no connection is admitted from the signal on).
+#   Returns 0 only on that acknowledgement (closed-all); a caller starts what must run offline
+#   only then. A connection after the seal is refused and recorded, which fails the run.
 # egress_stop
 #   Stops the relay (SIGTERM to its process number), waits for it and closes descriptor 8;
-#   its socket is gone after. Safe to call twice. Returns the relay's exit status.
-# egress_judge <name> [--may-be-quiet]
-#   Judges the record against the list's own pairs (tools/check-egress.py; its verdict line
-#   on standard output). Fails when the run does not pass.
+#   its socket is gone after. Safe to call twice. Returns the relay's exit status, and keeps it
+#   (EGRESS_STATUS) for egress_judge.
+# egress_judge <name> <base> [--may-be-quiet]
+#   After egress_stop: judges the record against the base's own pairs (tools/check-egress.py; its
+#   verdict line on standard output). Fails when the run does not pass, and when the relay was
+#   not stopped or did not exit with status 0 (a record it could not write out, say), whatever
+#   the record says. --may-be-quiet (a run that may open no tunnel) is the caller's named
+#   argument, the only one taken.
 EGRESS_TOOLS=$WL/tools
 EGRESS_PID=""
 EGRESS_RELAY_PID=""
+EGRESS_STATUS=""
 
 egress_fail() { echo "egress: $*" >&2; return 1; }
 
+# egress_list <base>: the base's list, by its name; refuses a word that names no base.
+egress_list() {
+    case $1 in
+    debian|ubuntu) printf '%s\n' "$1" ;;
+    *) egress_fail "$1 is not the name of a base (tools/instance/base.sh)"; return 1 ;;
+    esac
+}
+
 egress_start() {
-    [ $# -eq 3 ] || { egress_fail "usage: egress_start <run folder> <list> <seconds>"; return 1; }
+    [ $# -eq 3 ] || { egress_fail "usage: egress_start <run folder> <base> <seconds>"; return 1; }
     case $1 in /*) ;; *) egress_fail "the run folder $1 is not an absolute path"; return 1 ;; esac
     case $1 in *[!A-Za-z0-9/_.-]*) egress_fail "the run folder's path holds a character the emulator's option cannot carry: $1"; return 1 ;; esac
-    case $2 in ""|*[!a-z0-9-]*) egress_fail "the list is one word of letters, digits and -, not $2"; return 1 ;; esac
+    egress_list=$(egress_list "$2") || return 1
     case $3 in ""|*[!0-9]*) egress_fail "the seconds are a whole number, not $3"; return 1 ;; esac
     [ -z "$EGRESS_PID" ] || { egress_fail "a relay of this shell runs already"; return 1; }
     [ -d "$1" ] || { egress_fail "no run folder at $1"; return 1; }
@@ -53,7 +74,7 @@ egress_start() {
     EGRESS_SOCK=$EGRESS_DIR/sock
     EGRESS_CONNECT=$EGRESS_DIR/connect
     EGRESS_RECORD=$1/egress.log
-    EGRESS_LIST=$2
+    EGRESS_STATUS=""
     [ "$(printf '%s' "$EGRESS_SOCK" | wc -c)" -le 107 ] ||
         { egress_fail "the socket path $EGRESS_SOCK is longer than the 107 bytes a socket address holds"; return 1; }
     mkdir -m 700 "$EGRESS_DIR" || { egress_fail "cannot make $EGRESS_DIR (it must not exist)"; return 1; }
@@ -65,7 +86,7 @@ egress_start() {
     exec 8<> "$EGRESS_DIR/watch"
     # The relay's own bound ends it at <seconds>; the outer limit is for a relay that hangs.
     prlimit --core=1:1 timeout -k 10 "$(($3 + 60))" python3 -I "$EGRESS_TOOLS/egress-relay.py" \
-        --socket "$EGRESS_SOCK" --record "$EGRESS_RECORD" --list "$EGRESS_LIST" --max-duration "$3" \
+        --socket "$EGRESS_SOCK" --record "$EGRESS_RECORD" --list "$egress_list" --max-duration "$3" \
         --watch-fd 0 < "$EGRESS_DIR/watch" > "$EGRESS_DIR/relay.out" 2>&1 8>&- &
     EGRESS_PID=$!
     egress_wait=0
@@ -90,8 +111,24 @@ egress_netdev() {
 }
 
 egress_seal() {
+    egress_seconds=${1:-10}
+    case $egress_seconds in ""|*[!0-9]*) egress_fail "the seconds are a whole number, not $egress_seconds"; return 1 ;; esac
     [ -n "$EGRESS_RELAY_PID" ] || { egress_fail "no relay runs"; return 1; }
-    kill -USR1 "$EGRESS_RELAY_PID"
+    kill -USR1 "$EGRESS_RELAY_PID" || { egress_fail "the relay could not be signalled"; return 1; }
+    egress_wait=0
+    while [ "$egress_wait" -lt $((egress_seconds * 10)) ]; do
+        # One read of the seal's line, judged as read (two reads could see it appear in between).
+        egress_line=$(grep -m 1 '"kind":"seal",' "$EGRESS_RECORD" 2>/dev/null) || egress_line=""
+        case $egress_line in
+        "") ;;
+        *'"kind":"seal","host":"-","port":0,"up":0,"down":0,"reason":"closed-all",'*) return 0 ;;
+        *) egress_fail "the seal did not close every tunnel"; return 1 ;;
+        esac
+        sleep 0.1
+        egress_wait=$((egress_wait + 1))
+    done
+    egress_fail "the relay did not acknowledge the seal within ${egress_seconds}s"
+    return 1
 }
 
 egress_stop() {
@@ -107,21 +144,34 @@ egress_stop() {
     else
         kill -TERM "$EGRESS_PID" 2>/dev/null || true
     fi
-    egress_status=0
-    wait "$EGRESS_PID" || egress_status=$?
+    EGRESS_STATUS=0
+    wait "$EGRESS_PID" || EGRESS_STATUS=$?
     exec 8>&-
     EGRESS_PID=""
     EGRESS_RELAY_PID=""
-    return "$egress_status"
+    return "$EGRESS_STATUS"
 }
 
 egress_judge() {
-    [ $# -ge 1 ] || { egress_fail "usage: egress_judge <name> [--may-be-quiet]"; return 1; }
+    case $# in
+    2) egress_quiet="" ;;
+    3) [ "$3" = --may-be-quiet ] || { egress_fail "egress_judge takes --may-be-quiet and nothing else, not $3"; return 1; }
+       egress_quiet=$3 ;;
+    *) egress_fail "usage: egress_judge <name> <base> [--may-be-quiet]"; return 1 ;;
+    esac
     egress_name=$1
-    shift
-    egress_expect=$(prlimit --core=1:1 timeout 30 python3 -I "$EGRESS_TOOLS/egress-relay.py" --print-list "$EGRESS_LIST" |
+    egress_list=$(egress_list "$2") || return 1
+    egress_expect=$(prlimit --core=1:1 timeout 30 python3 -I "$EGRESS_TOOLS/egress-relay.py" --print-list "$egress_list" |
         while read -r egress_host egress_port; do printf -- '--expect %s:%s\n' "$egress_host" "$egress_port"; done)
-    [ -n "$egress_expect" ] || { egress_fail "the list $EGRESS_LIST has no pairs"; return 1; }
-    # shellcheck disable=SC2086  # each word is one --expect or one pair
-    prlimit --core=1:1 timeout 60 python3 -I "$EGRESS_TOOLS/check-egress.py" --name "$egress_name" $egress_expect "$@" "$EGRESS_RECORD"
+    [ -n "$egress_expect" ] || { egress_fail "the list of the base $2 has no pairs"; return 1; }
+    egress_verdict=0
+    # shellcheck disable=SC2086  # each word is one --expect or one pair; the switch is one word or none
+    prlimit --core=1:1 timeout 60 python3 -I "$EGRESS_TOOLS/check-egress.py" --name "$egress_name" $egress_expect $egress_quiet \
+        "$EGRESS_RECORD" || egress_verdict=1
+    case $EGRESS_STATUS in
+    0) ;;
+    "") egress_fail "the relay was not stopped (egress_stop) before its record was judged"; egress_verdict=1 ;;
+    *) egress_fail "the relay ended with status $EGRESS_STATUS: its record is not taken"; egress_verdict=1 ;;
+    esac
+    return "$egress_verdict"
 }

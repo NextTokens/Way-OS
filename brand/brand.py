@@ -89,6 +89,9 @@ BASES = {
         hidden=('/usr/share/pixmaps/debian-logo.png',), attribution='/etc/motd', codename=None,
         # base-files is Essential: these three are never left without the base's file or ours.
         essential=('/usr/lib/os-release', '/etc/issue', '/etc/issue.net'),
+        # Of those, the configuration files of base-files 13.8+deb13u7 (its Conffiles field on the
+        # Debian desktop): a reinstall puts a missing one back only with dpkg's confmiss switch.
+        conffiles=('/etc/issue', '/etc/issue.net'),
         replaces=('desktop-base',), provides=('desktop-base (= 13.0.4)',), splash=False,
         alternatives=(('vendor-logos', '/usr/share/images/vendor-logos', VENDOR_LOGOS, 60),),
         start_in_overview=False, affiliation='is not affiliated with or endorsed by', mark_verb='owned by',
@@ -483,7 +486,15 @@ ours() { owner=$(dpkg-divert --listpackage "$1") || exit 1; [ "$owner" = "$PKG" 
 # unlinked or copied over it; the script says what repairs it and stops.
 lost() {
     echo "$PKG: $1 is diverted but its saved original $1.distrib is missing; $1 is left as it is." >&2
-    echo "$PKG: reinstall base-files (it writes $1.distrib while the diversion stands), then try again." >&2
+    # base-files writes $1.distrib while the diversion stands; a configuration file of it only
+    # when dpkg is told to put missing ones back (dpkg(1): confmiss, "Always install the missing
+    # conffile without prompting").
+    if conffile "$1"; then
+        echo "$PKG: to repair: apt-get install --reinstall -o Dpkg::Options::=--force-confmiss base-files" >&2
+    else
+        echo "$PKG: to repair: apt-get install --reinstall base-files" >&2
+    fi
+    echo "$PKG: then run the same operation again." >&2
 }
 '''
 
@@ -503,14 +514,17 @@ def divert_copy(base):
     original. A failure at any step leaves every live path present, holding the base's file or
     ours. A diversion of ours whose saved original is missing (a damaged system) is never acted
     on for an Essential path: preinst refuses to install over it, prerm refuses to remove the live
-    file without it, abort-install leaves it; each says that a reinstall of base-files (which
-    writes *.distrib while the diversion stands) repairs it. Rebuilding the original from the live
+    file without it, postrm's remove and purge refuse and keep the diversion, abort-install
+    keeps it; each names the repair for that path: a reinstall of base-files (which writes
+    *.distrib while the diversion stands), with dpkg's confmiss switch for its configuration
+    files. Rebuilding the original from the live
     file is not done: that file may be ours. The hidden paths (no replacement) are diverted with
     rename, as before."""
     spec = BASES[base]
     paths = ' '.join(spec['diverted'])
     hidden = ' '.join(spec['hidden'])
-    essential = f'essential() {{ case " {" ".join(spec["essential"])} " in *" $1 "*) return 0 ;; esac; return 1; }}\n'
+    essential = (f'essential() {{ case " {" ".join(spec["essential"])} " in *" $1 "*) return 0 ;; esac; return 1; }}\n'
+                 f'conffile() {{ case " {" ".join(spec["conffiles"])} " in *" $1 "*) return 0 ;; esac; return 1; }}\n')
     head = ("#!/bin/sh\n# waylinux-base-files: the base's identity files diverted without rename "
             "(brand.py divert_copy).\nset -e\n" + COPY_HELPERS + essential)
     preinst = head + f'''if [ "$1" = install ] || [ "$1" = upgrade ]; then
@@ -572,23 +586,29 @@ fi
 remove|purge|abort-install)
     for path in {paths}; do
         live="$DPKG_ROOT$path"
-        # The saved original takes the live path first if nothing is there.
-        if here "$live.distrib" && ! here "$live"; then
-            mv -f -T "$live.distrib" "$live"
-        fi
         if ours "$path"; then
-            if essential "$path" && ! here "$live.distrib" && [ "$1" = abort-install ]; then
-                # A refused install over a lost original: the diversion stays, so that a
-                # reinstall of base-files can put the original back where it belongs.
+            if essential "$path" && ! here "$live.distrib"; then
+                # A lost original: the diversion stays, so that the repair can put the original
+                # back where it belongs; remove and purge refuse, abort-install leaves it.
                 lost "$path"
-                continue
+                [ "$1" = abort-install ] && continue
+                exit 1
             fi
-            # Unregistered BEFORE the saved original is deleted: if this fails, the diversion
-            # still has its original and the next install and removal find a whole state.
+            # The live file is the base's own before the diversion goes (prerm has done it on a
+            # removal; an aborted install over our files has not).
+            if here "$live" && ! same "$live" "$live.distrib"; then
+                put "$live.distrib" "$live"
+            fi
+            # Unregistered BEFORE the saved original is deleted or moved: if this fails, the
+            # diversion still has its original and the next install and removal find a whole state.
             dpkg-divert --package "$PKG" --remove --no-rename --divert "$path.distrib" "$path"
         fi
-        if here "$live.distrib" && here "$live"; then
-            rm -f "$live.distrib"
+        if here "$live.distrib"; then
+            if here "$live"; then
+                rm -f "$live.distrib"
+            else
+                mv -f -T "$live.distrib" "$live"
+            fi
         fi
     done
     for path in {hidden}; do

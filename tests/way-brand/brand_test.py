@@ -559,48 +559,74 @@ def copy_diversions(package, scratch):
 ESSENTIAL = ('/usr/lib/os-release', '/etc/issue', '/etc/issue.net')
 
 
+# The repair each lost original's refusal must name (base-files' Conffiles: /etc/issue and
+# /etc/issue.net; a configuration file comes back on a reinstall only with dpkg's confmiss).
+REPAIR = {'/usr/lib/os-release': 'apt-get install --reinstall base-files',
+          '/etc/issue': 'apt-get install --reinstall -o Dpkg::Options::=--force-confmiss base-files',
+          '/etc/issue.net': 'apt-get install --reinstall -o Dpkg::Options::=--force-confmiss base-files'}
+
+
 def lost_original(fresh):
-    """A diversion of ours whose saved original is gone (a damaged system): an upgrade, a removal
-    and dpkg's abort-install refuse to act on it and leave the live file; a reinstall of
-    base-files (it writes the original to *.distrib) repairs it and the removal then succeeds."""
-    r = fresh()
-    r.base_install()
-    path = ESSENTIAL[0]
-    r.run('preinst', 'install')
-    r.unpack()
-    r.run('postinst', 'configure', '')
-    r.place(path + '.distrib').unlink()
+    """For each Essential path, a diversion of ours whose saved original is gone (a damaged
+    system): an upgrade, a removal (prerm, and postrm's remove and purge) and dpkg's
+    abort-install refuse to act on it, keep the diversion and leave the live file, each naming
+    the repair for that path; once the original is back (what the repair does: base-files
+    writes it to *.distrib) the removal succeeds. The repair itself is run in the guest cycle."""
     faults = []
+    for path in ESSENTIAL:
+        r = fresh()
+        r.base_install()
+        r.run('preinst', 'install')
+        r.unpack()
+        r.run('postinst', 'configure', '')
+        r.place(path + '.distrib').unlink()
+        said = f'waylinux-base-files: to repair: {REPAIR[path]}'
 
-    def present(step):
-        if r.got(path) is None:
-            faults.append(f'{step}: {path} is gone')
+        def refused(step, out):
+            if r.got(path) is None:
+                faults.append(f'{path} {step}: the live file is gone')
+            if path not in {d[0] for d in r.diversions()}:
+                faults.append(f'{path} {step}: the diversion is gone')
+            if out is not None and (not out.returncode or said not in out.stderr.splitlines()):
+                faults.append(f'{path} {step}: no refusal naming {REPAIR[path]!r}: {out.stderr[-160:]!r}')
 
-    up = r.run('preinst', 'upgrade', '0.1.0')
-    present('preinst upgrade')
-    if not up.returncode or 'is missing' not in up.stderr:
-        faults.append('preinst upgrade did not refuse')
-    out = r.run('prerm', 'remove')
-    present('prerm remove')
-    if not out.returncode or 'is missing' not in out.stderr or r.got(path) != r.ours(path):
-        faults.append(f'prerm remove did not refuse and keep ours: {r.got(path)!r}')
-    r.run('postinst', 'abort-remove')
-    present('postinst abort-remove')
-    out = r.run('postrm', 'abort-install', '')
-    present('postrm abort-install')
-    if path not in {d[0] for d in r.diversions()}:
-        faults.append('abort-install dropped the diversion of the lost original')
-    # base-files reinstalled: dpkg writes its file to the diverted name.
-    r.place(path + '.distrib').write_text(r.base_text(path))
-    r.run('preinst', 'install')
-    r.unpack()
-    r.run('postinst', 'configure', '')
-    pre = r.run('prerm', 'remove')
-    r.drop()
-    post = r.run('postrm', 'remove')
-    present('removal after the repair')
-    if pre.returncode or post.returncode or r.got(path) != r.base_text(path) or r.diversions():
-        faults.append(f'the repair did not give a whole removal: {r.got(path)!r} {r.diversions()}')
+        refused('preinst upgrade', r.run('preinst', 'upgrade', '0.1.0'))
+        refused('prerm remove', r.run('prerm', 'remove'))
+        if r.got(path) != r.ours(path):
+            faults.append(f'{path} prerm remove: the live file changed: {r.got(path)!r}')
+        r.run('postinst', 'abort-remove')
+        refused('postinst abort-remove', None)
+        # The repair's effect: base-files writes its file to the diverted name. Then the removal.
+        r.place(path + '.distrib').write_text(r.base_text(path))
+        pre = r.run('prerm', 'remove')
+        r.drop()
+        post = r.run('postrm', 'remove')
+        if pre.returncode or post.returncode or any(r.got(p) != r.base_text(p) for p in ESSENTIAL) or r.diversions():
+            faults.append(f'{path}: after the repair the removal is not whole: {pre.stderr[-120:]!r} {r.diversions()}')
+        # postrm's remove and purge reached with the original lost (prerm passed over): both refuse.
+        for how in ('remove', 'purge'):
+            r = fresh()
+            r.base_install()
+            r.run('preinst', 'install')
+            r.unpack()
+            r.run('postinst', 'configure', '')
+            r.place(path + '.distrib').unlink()
+            r.drop()
+            refused(f'postrm {how}', r.run('postrm', how))
+        # An aborted install over the lost original keeps its diversion; the other paths end whole.
+        r = fresh()
+        r.base_install()
+        r.run('preinst', 'install')
+        r.unpack()
+        r.run('postinst', 'configure', '')
+        r.place(path + '.distrib').unlink()
+        out = r.run('postrm', 'abort-install', '')
+        refused('postrm abort-install', None)
+        if said not in out.stderr.splitlines():
+            faults.append(f'{path} postrm abort-install: no repair named')
+        others = [p for p in ESSENTIAL if p != path and (r.got(p) != r.base_text(p) or os.path.lexists(r.place(p + '.distrib')))]
+        if others or {d[0] for d in r.diversions()} != {path}:
+            faults.append(f'{path} postrm abort-install: the other paths are not the base\'s: {others} {r.diversions()}')
     check('copy-saved-original-missing', not faults, '; '.join(faults[:4]))
 
 

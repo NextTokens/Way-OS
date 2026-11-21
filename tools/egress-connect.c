@@ -6,7 +6,9 @@
  * forwarded address (-netdev user,restrict=on,guestfwd=tcp:<address>:<port>-cmd:<this> <socket>),
  * with that connection on its standard input and output. It connects to the relay's UNIX
  * socket (tools/egress-relay.py), the one argument, given by the build machine's runner and
- * never by the guest, and passes bytes both ways unchanged until both directions have ended.
+ * never by the guest, and passes bytes both ways unchanged. It ends as soon as the relay has
+ * closed its side and what the relay sent has been passed on: the relay is done with the
+ * connection then (a guest that keeps its side open holds nothing), and the slot is free.
  * It does nothing else: it reads no environment, interprets no byte, and prints nothing, as
  * its standard error may be the guest's connection too; how it ended is its exit status alone.
  *
@@ -18,10 +20,18 @@
  * accept within that time too); the relay's first byte within REPLY_SECONDS (the relay answers
  * every request, refusal or tunnel, well within it: a connector that is never admitted ends);
  * then a connection closed after IDLE_SECONDS without a byte either way, and a lifetime of
- * LIFE_SECONDS. One 64 KiB buffer. The relay has bounds of its own, tighter than these. The
+ * LIFE_SECONDS. Every read and write is non-blocking: a write that cannot go on (a guest that
+ * stops reading) waits IDLE_SECONDS at most, then the connector ends. One 64 KiB buffer.
+ *
+ * What it cannot bound: how often the emulator STARTS it (once per forwarded connection, before
+ * any code of this project runs). That bound is the run's end: a connector that finds no free
+ * slot, or cannot reach the relay, makes the one mark "overflow" in the socket's folder (created
+ * once, its word "slots" or "unreached"; it never grows), on which the relay records one limit
+ * line and ends, and the runner, polling tools/instance/egress.sh's egress_tripped, ends the
+ * guest. The relay has bounds of its own, tighter than these. The
  * constants can be set when it is built (-D), which the host test does to keep its waits short.
  *
- * Exit status: 0 when both directions ended, 1 when the socket could not be reached or a
+ * Exit status: 0 when the relay ended the connection, 1 when the socket could not be reached or a
  * transfer failed, 2 when called wrongly, 3 on a time bound, 4 when no slot was free.
  */
 #define _GNU_SOURCE
@@ -57,19 +67,63 @@
 
 static char buffer[BUFFER];
 
+static long long now_ms(void);
+
+/* Write all of it, the descriptor non-blocking: -1 on an error, -2 when it could not go on for
+ * IDLE_SECONDS (the reader stopped reading). */
 static int write_all(int fd, const char *p, size_t n)
 {
+	long long end = now_ms() + IDLE_SECONDS * 1000LL;
+
 	while (n) {
 		ssize_t w = write(fd, p, n);
 
 		if (w < 0 && errno == EINTR)
 			continue;
+		if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			struct pollfd out = { .fd = fd, .events = POLLOUT };
+			long long left = end - now_ms();
+
+			if (left <= 0)
+				return -2;
+			if (poll(&out, 1, (int)left) < 0 && errno != EINTR)
+				return -1;
+			continue;
+		}
 		if (w <= 0)
 			return -1;
 		p += w;
 		n -= (size_t)w;
+		end = now_ms() + IDLE_SECONDS * 1000LL;
 	}
 	return 0;
+}
+
+/* The one overflow mark in the socket's folder, made once: later ones find it there and add nothing. */
+static void mark(const char *path, size_t len, const char *word)
+{
+	char name[sizeof(((struct sockaddr_un *)0)->sun_path) + 16];
+	size_t folder = len;
+	int fd;
+
+	while (folder > 0 && path[folder - 1] != '/')
+		folder--;
+	if (folder <= 1 || snprintf(name, sizeof(name), "%.*soverflow", (int)folder, path) >= (int)sizeof(name))
+		return;
+	fd = open(name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+	if (fd < 0)
+		return;
+	if (write(fd, word, strlen(word)) < 0) {
+		/* The file is the mark; its word only says which. */
+	}
+	close(fd);
+}
+
+static int nonblocking(int fd)
+{
+	int flags = fcntl(fd, F_GETFL);
+
+	return flags < 0 ? -1 : fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 }
 
 /* The end of one direction: the reader saw its end, so the writer's side is shut. */
@@ -134,7 +188,7 @@ int main(int argc, char **argv)
 {
 	struct rlimit core = { 1, 1 };
 	struct sockaddr_un addr;
-	int s, in_open = 1, sock_open = 1, devnull, slot, answered = 0;
+	int s, in_open = 1, devnull, slot, answered = 0;
 	long long reply_by;
 	size_t len;
 
@@ -152,8 +206,10 @@ int main(int argc, char **argv)
 	signal(SIGPIPE, SIG_IGN);
 	alarm(LIFE_SECONDS);
 	slot = take_slot(argv[1], len);
-	if (slot == -1)
+	if (slot == -1) {
+		mark(argv[1], len, "slots");
 		return 4;
+	}
 	if (slot < 0)
 		return 1;
 
@@ -161,14 +217,18 @@ int main(int argc, char **argv)
 	addr.sun_family = AF_UNIX;
 	memcpy(addr.sun_path, argv[1], len);
 	s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-	if (s < 0 || reach(s, &addr) != 0)
+	if (s < 0 || reach(s, &addr) != 0) {
+		mark(argv[1], len, "unreached");
+		return 1;
+	}
+	if (nonblocking(0) != 0 || nonblocking(1) != 0 || nonblocking(s) != 0)
 		return 1;
 	reply_by = now_ms() + REPLY_SECONDS * 1000LL;
 
-	while (in_open || sock_open) {
+	for (;;) {
 		struct pollfd fds[2] = {
 			{ .fd = in_open ? 0 : -1, .events = POLLIN },
-			{ .fd = sock_open ? s : -1, .events = POLLIN },
+			{ .fd = s, .events = POLLIN },
 		};
 		long long wait = IDLE_SECONDS * 1000LL;
 		int ready;
@@ -193,22 +253,28 @@ int main(int argc, char **argv)
 			if (!fds[i].revents)
 				continue;
 			n = read(from, buffer, sizeof(buffer));
-			if (n < 0 && errno == EINTR)
+			if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
 				continue;
 			if (n < 0 && errno != ECONNRESET)
 				return 1;
 			if (n <= 0) {
-				if (i)
-					sock_open = 0, answered = 1;
-				else
-					in_open = 0;
 				shut(to);
+				/* The relay closed, and all it sent has been passed on: done, whatever the guest does. */
+				if (i)
+					return 0;
+				in_open = 0;
 				continue;
 			}
 			if (i)
 				answered = 1;
-			if (write_all(to, buffer, (size_t)n) != 0)
+			switch (write_all(to, buffer, (size_t)n)) {
+			case 0:
+				break;
+			case -2:
+				return 3;
+			default:
 				return 1;
+			}
 		}
 	}
 	return 0;

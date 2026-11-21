@@ -3,15 +3,17 @@
 # An entry allows one exact finding (its full text, or sha256: of it) in one file, and fails
 # the check when it allows nothing. Key material found by parsing is never allowed here.
 # Write a digest with: python3 tools/publish-check.py --digests (locally, never in a public log).
-home-path | desktop/build.sh | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
+home-path | tools/buildflags.sh | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
+home-path | tools/linkpolicy.py | /home/build | the neutral name builds remap the home folder to, which the check accepts in a built file; it is no one's home
+machine-path | tools/linkpolicy.py | /data/ | a prefix the check refuses in a built file (a build machine's path); not a path of this machine
+machine-path | tools/linkpolicy.py | /media/ | a prefix the check refuses in a built file (a build machine's path); not a path of this machine
+machine-path | tools/linkpolicy.py | /mnt/ | a prefix the check refuses in a built file (a build machine's path); not a path of this machine
+home-path | tests/way-linkpolicy/cases.py | /home/someone | a made-up home folder a case compiles into a program to show the check refuses it; no account exists
+home-path | tests/way-linkpolicy/cases.py | /home/build | the neutral name builds remap the home folder to, compiled into a program to show the check accepts it; it is no one's home
 home-path | docs/interfaces/way-reprobuild.md | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
 home-path | image/build.sh | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
 home-path | services/Makefile | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
-home-path | services/agentic/build.sh | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
 home-path | services/agentic/image.sh | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
-home-path | services/auditlog/Makefile | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
-home-path | services/broker/Makefile | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
-home-path | services/kernel.mk | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
 home-path | tools/build-kernel.sh | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
 home-path | tests/way-reprobuild/selftest.py | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
 home-path | hosttests/way-consent/tests/transitions.rs | /home/user | a sample file path inside a consent request of a unit test; no account exists

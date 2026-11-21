@@ -32,17 +32,12 @@ printf 'subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n' > "$work/pa
 openssl x509 -req -in "$work/payload/server.csr" -CA "$work/payload/ca.pem" \
     -CAkey "$work/payload/ca.key" -CAcreateserial -days 1 -extfile "$work/payload/extensions" \
     -out "$work/payload/server.pem" >> "$work/certificate.log" 2>&1
-cc -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-cpp -I "$kernel_src/include/uapi" \
-    -c "$root/services/compat/way_audit_kernel.c" -o "$work/ai_setup_audit.o"
-cc -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-cpp -I "$kernel_src/include/uapi" \
-    -c "$root/image/ai_setup_peer.c" -o "$work/ai_setup_peer.o"
-rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static \
-    -C link-arg="$work/ai_setup_audit.o" -C link-arg="$work/ai_setup_peer.o" "$root/image/ai_setup.rs" \
-    -o "$work/payload/bin/way-ai-setup"
-cc -static -std=gnu11 -O2 -Wall -Wextra -Werror "$root/image/ai_setup_client.c" \
-    -o "$work/payload/bin/way-ai-setup-client"
-cc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Werror -Wno-cpp -I "$kernel_src/include/uapi" \
-    -o "$work/payload/bin/way-audit-verify" "$root/tests/way-audit/verify/"*.c
+# The setup service, its client and the audit verifier as their recipe builds them
+# (image/programs.sh, image/programs.policy).
+sh "$root/image/programs.sh" OUT="$work/image" KERNEL_SRC="$kernel_src" > "$work/image-build.log" 2>&1 ||
+    { cat "$work/image-build.log"; exit 1; }
+cp "$work/image/bin/way-ai-setup" "$work/image/bin/way-ai-setup-client" "$work/image/bin/way-audit-verify" \
+    "$work/payload/bin/"
 for name in wayllm-broker way-askd ai; do
     binary="$root/local/build/way-ask/product/bin/$name"
     cp "$binary" "$work/payload/bin/"

@@ -9,7 +9,7 @@
 # compiler turns on by itself), recipes.txt (one line per recipe: name, exit status), the
 # recipes' logs under logs/, the built files under out/<recipe>/, and probe/ (a dynamic Rust
 # program and a dynamic C program built with the flag set, for the libraries a target row
-# names).
+# names, and one built with no flag of ours, for the compiler's defaults).
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 results=${WAY_RESULTS:-/way/results}
@@ -99,6 +99,9 @@ recipe probe-c env -u HOME gcc -std=gnu11 -Wall -Wextra -Werror $(env -u HOME sh
     $(sh "$flags" ld-pie) "$work/probe.c" -o "$results/probe/c-dynamic"
 recipe probe-c-static env -u HOME gcc -std=gnu11 -Wall -Wextra -Werror $(env -u HOME sh "$flags" c-exe "$src" "$work" /build/probe) \
     $(sh "$flags" ld-static-pie) "$work/probe.c" -o "$results/probe/c-static-pie"
+# What the compiler does with no flag of ours at all (its defaults, as the file shows them).
+printf '#include <stdio.h>\n#include <string.h>\nint main(int c, char **v) { char b[16]; strcpy(b, v[c - 1]); puts(b); return 0; }\n' > "$work/plain.c"
+recipe probe-plain env -u HOME gcc -O2 -g "$work/plain.c" -o "$results/probe/c-plain"
 # Whether a static program keeps the control-flow note depends on the C library's own objects.
 for object in /usr/lib/x86_64-linux-gnu/crt1.o /usr/lib/x86_64-linux-gnu/rcrt1.o /usr/lib/x86_64-linux-gnu/crti.o; do
     printf '%s: %s\n' "$object" "$(readelf -n "$object" 2>/dev/null | grep -o 'x86 feature: .*' || echo 'no feature note')"

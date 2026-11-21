@@ -11,8 +11,8 @@
 #
 # prints the flags of SET on one line. The compile sets (c-*, rust*) need TREE, OUT and NAME:
 # the build-path remapping maps TREE (the sources) to /waylinux, OUT (the output folder) to
-# NAME (an absolute neutral path, /build/<something>), and the home folder, when HOME names
-# one, to /home/build. Paths must be absolute and hold no blank, quote, backslash or '='.
+# NAME (an absolute neutral path, /build/<something>), and, when HOME names a folder, maps it
+# to /home/build as well. Paths must be absolute and hold no blank, quote, backslash or '='.
 #
 # Sets:
 #   c-exe          compile C code that goes into an executable (dynamic or static PIE)

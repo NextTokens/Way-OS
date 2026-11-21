@@ -112,6 +112,7 @@ engine and store with clippy. These need a development machine and are not run t
 | `python3 tests/way-image/product_kernel_test.py` | `ukify` from the tool root |
 | `python3 tests/way-release/gate-test.py`, `audit-test.py` | `sbsign`, which a stock runner does not have |
 | `sh tests/way-auditlog/host.sh`, `host-regressions.sh`; `sh tests/way-agentic/host.sh`, `host-regressions.sh` | static crypto, compression and entropy libraries from the tool root |
+| `sh tests/way-linkpolicy/run.sh` | builds every program row through its recipe: the tool root's static crypto libraries and its PAM and curl folders, and the kernel tree's interface headers |
 
 Nothing in the workflow boots a guest. The guest gates are run by hand on a machine with KVM,
 before a change to the kernel or its tests is merged and at each integration:

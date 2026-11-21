@@ -11,8 +11,9 @@ kernel_out image
 export WL_KERNEL_OUT
 payload=$TMPDIR/admin-payload
 mkdir -p "$payload"
-rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static \
-    image/firstboot.rs -o "$payload/way-firstboot"
+# way-firstboot as its recipe builds it (image/programs.sh, image/programs.policy).
+sh image/programs.sh OUT="$WL/local/build/way-seats/image" KERNEL_SRC="$WL_KERNEL_SRC" >/dev/null
+cp "$WL/local/build/way-seats/image/bin/way-firstboot" "$payload/way-firstboot"
 cp tests/way-seats/admin-test.sh "$payload/test.sh"
 cp tests/way-seats/boundary-test.sh image/guest/session desktop/prompt/session-control "$payload/"
 mv "$payload/session" "$payload/session-supervisor"

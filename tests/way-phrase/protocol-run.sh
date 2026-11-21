@@ -12,8 +12,9 @@ export WL_KERNEL_OUT
 payload=$TMPDIR/protocol-payload
 out=$WL/local/build/way-phrase/w1
 mkdir -p "$payload" "$out"
-cc -std=gnu11 -O2 -Wall -Wextra -Werror -I "$WL/local/toolroot/usr/include" \
-    desktop/prompt/phrase.c -Wl,-l:libpam.so.0 -o "$payload/way-phrase"
+# way-phrase as its recipe builds it (desktop/prompt/build.sh, image/programs.policy).
+sh desktop/prompt/build.sh OUT="$WL/local/build/way-phrase/prompt" KERNEL_SRC="$WL_KERNEL_SRC" >/dev/null
+cp "$WL/local/build/way-phrase/prompt/pam/way-phrase" "$payload/way-phrase"
 cc -static -std=gnu11 -O2 -Wall -Wextra -Werror \
     tests/way-phrase/agent-probe.c -o "$payload/phrase-agent-probe"
 make -C services BACKEND=kernel OUT="$out" KERNEL_SRC="$WL_KERNEL_SRC" >/dev/null

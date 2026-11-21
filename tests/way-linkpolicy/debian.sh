@@ -74,7 +74,7 @@ while IFS="$(printf '\t')" read -r name recipe built; do
         "$name" "$file" > "$S/verdicts/$name.host" 2>&1 || true
     grep -q 'against the host expectation' "$S/verdicts/$name.host" && tail -n 1 "$S/verdicts/$name.host" || rm -f "$S/verdicts/$name.host"
 done < "$S/rows"
-for probe in rust-dynamic c-dynamic c-static-pie; do
+for probe in rust-dynamic c-dynamic c-static-pie c-plain; do
     if [ -f "$results/probe/$probe" ] && [ ! -L "$results/probe/$probe" ]; then
         python3 -I tools/linkpolicy.py --describe "$results/probe/$probe" > "$S/describe/$probe" 2>&1 || true
     fi

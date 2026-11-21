@@ -46,6 +46,30 @@ set -- qemu-system-x86_64 -name "waylinux-$NAME" -machine q35,accel=kvm -cpu hos
     -display none -monitor none -serial stdio \
     -device virtio-rng-pci
 
+# From here on a run exists, and every way out gives one verdict line (a refused command, a
+# signal and a failed helper too: FAIL) and stops what the run started.
+verdict="" TPM_PID="" GUEST_PID="" COPY_PID=""
+end_run() {
+    code=$?
+    set +e
+    trap '' HUP INT TERM
+    [ -z "$GUEST_PID" ] || { kill "$GUEST_PID" 2>/dev/null; wait "$GUEST_PID"; }
+    # A copy still waiting for the guest's end of the console gets it, and an end of input.
+    [ -z "$COPY_PID" ] || { exec 4<> "$RUN/console"; exec 4>&-; wait "$COPY_PID"; }
+    [ -z "$TPM_PID" ] || kill "$TPM_PID" 2>/dev/null
+    rm -f "$RUN/console"
+    if [ -z "$verdict" ]; then
+        [ "$code" -ne 0 ] || code=1
+        echo "run-vm: the run stopped before its verdict (status $code)" >&2
+        echo "run-vm: FAIL, see $LOG" >&2
+    fi
+    exit "$code"
+}
+trap end_run EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 TPM_PID=""
 if [ "${WL_VM_TPM:-0}" = 1 ]; then
     mkdir -p "$RUN/tpm"
@@ -64,12 +88,24 @@ else
     set -- timeout --kill-after=10s "${SECONDS_LIMIT}s" "$@"
 fi
 
-# QEMU's own exit status, not that of the tee that shows and keeps its output.
-{ status=0; "$@" < /dev/null 2>&1 || status=$?; echo "$status" > "$RUN/qemu.status"; } | tee "$LOG"
-status=255
-read -r status < "$RUN/qemu.status" || true
-rm -f "$RUN/qemu.status"
+# QEMU's console reaches the output and the log through a pipe of the run's own, copied by GNU
+# sed byte for byte and line by line, not by the host's tee, which does not always copy it
+# whole. The run's status is QEMU's own and the copy's is its own: a copy that failed fails the
+# run, and still reads to the end, so that QEMU's output is never refused.
+mkfifo "$RUN/console"
+"$@" < /dev/null > "$RUN/console" 2>&1 &
+GUEST_PID=$!
+{ LC_ALL=C sed -u -n -e p -e 'w /dev/fd/3' 3> "$LOG" || { copied=$?; cat > /dev/null; exit "$copied"; }; } < "$RUN/console" &
+COPY_PID=$!
+status=0
+wait "$GUEST_PID" || status=$?
+GUEST_PID=""
+copied=0
+wait "$COPY_PID" || copied=$?
+COPY_PID=""
+rm -f "$RUN/console"
 [ -z "$TPM_PID" ] || kill "$TPM_PID" 2>/dev/null || true
+TPM_PID=""
 
 # The verdict. The guest's init keeps kernel messages off the console while a
 # test runs, so a warning the test provoked is not among the lines the test
@@ -95,11 +131,15 @@ if [ -f "$OUT/.way-fragments" ]; then
 fi
 faults=0
 [ "$status" -eq 0 ] || { echo "run-vm: QEMU ended with status $status" >&2; faults=1; }
+[ "$copied" -eq 0 ] || { echo "run-vm: the copy of the console ended with status $copied: $LOG is not the whole console" >&2; faults=1; }
 # shellcheck disable=SC2086  # the scopes are single words
 TMPDIR="$RUN" sh "$WL/tools/judge-boot.sh" --name "$NAME" $scopes --console "$LOG" --printed > /dev/null || faults=1
+trap '' HUP INT TERM
 if [ "$faults" -eq 0 ]; then
+    verdict=pass
     echo "run-vm: PASS ($LOG)"
     exit 0
 fi
+verdict=fail
 echo "run-vm: FAIL, see $LOG" >&2
 exit 1

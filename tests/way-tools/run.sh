@@ -2197,11 +2197,15 @@ STANDIN
 cat > "$SB/python3" <<'STANDIN'
 #!/bin/sh
 # -I <tool> <key> <keyring> ...: the keyring holds the key. -I -c <code> <address>: the service.
+# -I -c <code> <file>: the step's own reading of the lists (--recheck), by the real interpreter.
 R=$WAY_STEP_ROOT
 [ "$1" = -I ] || exit 100
 if [ "$2" != -c ]; then
     printf '%s\n' "$3" > "$4"
     exit 0
+fi
+if [ -f "${4:-}" ]; then
+    exec /usr/bin/python3 "$@"
 fi
 path=${4#https://snapshot.debian.org}
 archive=${path#/archive/}
@@ -2223,7 +2227,7 @@ chmod 755 "$SB/id" "$SB/ip" "$SB/apt-config" "$SB/apt-get" "$SB/sqv" "$SB/python
 # a path in a quoted string moves too).
 step_copy() {
     sed -e "s#/etc/apt#$SR/etc/apt#g" -e "s#/var/lib/apt#$SR/var/lib/apt#g" -e "s#/var/cache/apt#$SR/var/cache/apt#g" \
-        -e "s#/usr/share/keyrings#$SR/usr/share/keyrings#g" -e "s#/proc/cmdline#$SR/proc/cmdline#g" \
+        -e "s#/usr/share/keyrings#$SR/usr/share/keyrings#g" -e "s#/usr/lib/apt#$SR/usr/lib/apt#g" -e "s#/proc/cmdline#$SR/proc/cmdline#g" \
         -e "s#/dev/kmsg#$SR/dev/kmsg#g" -e "s#/way/results#$SR/way/results#g" -e "s#/run/way-archive#$SR/run/way-archive#g" \
         -e "s#:-/run}#:-$SR/run}#g" "$1"
 }
@@ -2311,6 +2315,81 @@ withdrawn_step() {
     fi
     expect "$want" "$got" "the step played on the host: $1"
 }
+# recheck_root: the instance after a pinned run, as --recheck finds it: each pinned index's list,
+# its signed text naming its component's list by SHA-256, the pins of those indexes, the step's
+# record of the archives; a stand-in apt-helper that reads a list kept compressed.
+recheck_root() {
+    step_root
+    rm -f "$SR/var/lib/apt/lists/deb.debian.org_debian_dists_trixie_InRelease"
+    mkdir -p "$SR/usr/lib/apt"
+    printf '#!/bin/sh\n[ "$1" = cat-file ] && exec gzip -dc "$2"\nexit 1\n' > "$SR/usr/lib/apt/apt-helper"
+    chmod 755 "$SR/usr/lib/apt/apt-helper"
+    pin=""
+    for name in snapshot.debian.org_archive_debian_${T0}_dists_trixie_ snapshot.debian.org_archive_debian_${T0}_dists_trixie-updates_ \
+        snapshot.debian.org_archive_debian-security_${T0}_dists_trixie-security_; do
+        printf 'packages of %s\n' "$name" > "$SR/var/lib/apt/lists/${name}main_binary-amd64_Packages"
+        listed=$(sha256sum < "$SR/var/lib/apt/lists/${name}main_binary-amd64_Packages" | cut -d' ' -f1)
+        printf -- '-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\nOrigin: Debian\nSHA256:\n %s 99 main/binary-amd64/Packages\n %s 99 main/binary-amd64/Packages.gz\n-----BEGIN PGP SIGNATURE-----\nsignature\n' \
+            "$listed" "$(printf '%064d' 0)" > "$SR/var/lib/apt/lists/${name}InRelease"
+        sum=$(sha256sum < "$SR/var/lib/apt/lists/${name}InRelease" | cut -d' ' -f1)
+        case "$name" in
+        *debian-security*) pin="${pin}index debian-security/trixie-security $TS $sum
+" ;;
+        *trixie-updates*) pin="${pin}index debian/trixie-updates $TA $sum
+" ;;
+        *) pin="${pin}index debian/trixie $TA $sum
+" ;;
+        esac
+    done
+    {
+        printf 'WL_ARCHIVE_URL="https://snapshot.debian.org/archive/debian"\nWL_ARCHIVE_SNAPSHOT="%s"\n' "$T0"
+        printf 'WL_ARCHIVE_SUITES="trixie trixie-updates"\nWL_ARCHIVE_COMPONENTS="main"\nWL_ARCHIVE_KEY="%s"\n' "$AK"
+        printf 'WL_ARCHIVE_SECURITY_URL="https://snapshot.debian.org/archive/debian-security"\n'
+        printf 'WL_ARCHIVE_SECURITY_SUITES="trixie-security"\nWL_ARCHIVE_SECURITY_KEY="%s"\n' "$SK"
+        printf 'WL_ARCHIVE_INDEX_PINS="snapshot %s\n%s"\n' "$T0" "${pin%
+}"
+    } > "$SR/payload/.way-archive"
+}
+RT=snapshot.debian.org_archive_debian_${T0}_dists_trixie_
+RU=snapshot.debian.org_archive_debian_${T0}_dists_trixie-updates_
+recheck_root
+stepped -- --recheck boot-purge
+got="status $status"
+grep -q -E "^WAY-ARCHIVE recheck boot-purge: 3 indexes as pinned, 3 lists as they name them: debian/trixie=[0-9a-f]{64} debian/trixie-updates=[0-9a-f]{64} debian-security/trixie-security=[0-9a-f]{64}\$" "$SCRATCH/step.out" ||
+    got="$got, no recheck line: $(head -n 2 "$SCRATCH/step.out" | tr '\n' ' ')"
+[ ! -e "$SR/var/cache/apt/pkgcache.bin" ] || got="$got, the cache kept"
+[ -f "$SR/etc/apt/sources.list.d/debian.sources" ] || got="$got, the sources changed"
+expect "status 0" "$got" "the step's recheck: the proven lists pass, each index named with its digest, the caches dropped, nothing withdrawn"
+recheck_root
+gzip -n < "$SR/var/lib/apt/lists/${RT}main_binary-amd64_Packages" > "$SR/var/lib/apt/lists/${RT}main_binary-amd64_Packages.gz"
+rm "$SR/var/lib/apt/lists/${RT}main_binary-amd64_Packages"
+stepped -- --recheck sync
+expect "status 0" "status $status$(grep -m 1 'FAILED' "$SCRATCH/step.out" | sed 's/^/, /')" \
+    "the step's recheck: a list kept compressed passes by its text's digest"
+recheck_root
+cp "$SR/var/lib/apt/lists/${RU}InRelease" "$SR/var/lib/apt/lists/${RT}InRelease"
+stepped -- --recheck boot-purge
+withdrawn_step "a recheck after a pinned index was replaced by another validly formed one fails, and withdraws" 1 \
+    "WAY-ARCHIVE FAILED index debian/trixie: the list in use has sha256 "
+grep -q -F ', the pin of debian/trixie-updates, not its pin ' "$SCRATCH/step.out" && got=named || got="not named"
+expect named "$got" "the step's recheck: the replaced index names whose pin its digest is"
+recheck_root
+rm "$SR/var/lib/apt/lists/${RT}InRelease"
+stepped -- --recheck seal
+withdrawn_step "a recheck after a pinned index is gone fails (nothing is fetched again)" 1 \
+    "WAY-ARCHIVE FAILED index debian/trixie: its list ${RT}InRelease is gone"
+recheck_root
+printf 'other packages\n' > "$SR/var/lib/apt/lists/${RT}main_binary-amd64_Packages"
+stepped -- --recheck apt-get-install
+withdrawn_step "a recheck after a component's list changed under its pinned index fails" 1 \
+    "list ${RT}main_binary-amd64_Packages: not the file main/binary-amd64/Packages that the pinned index debian/trixie names"
+recheck_root
+printf 'x\n' > "$SR/var/lib/apt/lists/${RT}contrib_binary-amd64_Packages"
+stepped -- --recheck apt-get-install
+withdrawn_step "a recheck with a list of a component the sources do not ask for fails" 1 "belongs to no component"
+recheck_root
+stepped -- --recheck
+withdrawn_step "a recheck without its step's name is a usage fault" 1 "usage: .way-apt-snapshot.sh --recheck <step>"
 step_root
 stepped --
 got="status $status, $(grep -c '^WAY-ARCHIVE index ' "$SCRATCH/step.out" || true) indexes"

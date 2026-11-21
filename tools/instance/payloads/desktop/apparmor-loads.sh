@@ -27,8 +27,22 @@
 # the journal or the install log it was given cannot be read, or the kernel says it dropped
 # records in that window (a printk rate-limit suppression line, which names whichever function
 # reset the shared limit, not necessarily kauditd's; a full audit hold queue), a refusal could be
-# missing, and the payload fails with a line saying which.
+# missing, and the payload fails with a line saying which. Such a line from an unrelated
+# rate-limited message fails the layer too, on purpose: the limit is shared.
+#
+# Two more failures make "nothing refused" a statement and not a silence:
+# - Records must be seen to flow. Before it reads, check asks the kernel to remove a profile that
+#   does not exist (a random name, written to AppArmor's .remove), which the kernel refuses with a
+#   STATUS record of its own; that record must be in the window. With audit off, or records lost
+#   on the way, it is not, and the guard fails. (The record also passes the shared rate limit, so
+#   a pending suppression line is printed before the guard reads.)
+# - The journal must have every kernel record: journald logs its own "Missed N kernel messages"
+#   (message id e9bf28e6e834481bb6f48f548ad13606, not on the kernel transport) when the kernel's
+#   log ran past it; one after the mark fails the guard.
 set -u
+# AppArmor's interface; a host test points it at a file of its own.
+AA_REMOVE=${WAY_AA_REMOVE:-/sys/kernel/security/apparmor/.remove}
+JOURNAL_MISSED=e9bf28e6e834481bb6f48f548ad13606
 mode=${1:-}
 file=${2:-}
 usage="usage: apparmor-loads.sh mark <file> | check <file> <PREFIX> [<install log>]"
@@ -46,13 +60,20 @@ check) prefix=${3:?prefix}; install_log=${4:-} ;;
 esac
 
 [ -s "$file" ] || { echo "$prefix FAILED apparmor guard: no mark from before the install"; exit 1; }
+cursor=$(cat "$file")
+probe=way-apparmor-guard-probe-$(od -An -tx1 -N8 /dev/urandom | tr -d ' \n')
+printf '%s' "$probe" 2> /dev/null > "$AA_REMOVE" || true
 # kauditd prints a record a moment after the load; the journal reads the kernel's log on its own.
 sleep 2
 journalctl --sync > /dev/null 2>&1
-if ! log=$(journalctl -k -b -q -o cat --cursor-file="$file" 2>&1); then
+if ! log=$(journalctl -k -b -q -o cat --after-cursor="$cursor" 2>&1); then
     echo "$prefix FAILED apparmor guard: the journal's kernel records cannot be read: $log"
     exit 1
 fi
+# journald's own record of kernel messages it missed. A query that matches nothing may end with a
+# failing status on some versions, so its output decides; the query above showed the journal reads.
+missed=$(journalctl -b -q -o cat --after-cursor="$cursor" MESSAGE_ID=$JOURNAL_MISSED 2> /dev/null |
+    grep -i 'missed')
 status=$(printf '%s\n' "$log" | grep 'apparmor="STATUS"')
 refused=$(printf '%s\n' "$status" | grep ' error=' | grep -v 'operation="profile_remove"')
 accepted=$(printf '%s\n' "$status" | grep -v ' error=' |
@@ -68,6 +89,14 @@ if [ -n "$install_log" ]; then
     parser=$(grep -E 'apparmor_parser: Unable to (replace|add|load)|AppArmor parser error' "$install_log")
 fi
 bad=0
+if ! printf '%s\n' "$status" | grep 'operation="profile_remove"' | grep -q -F "name=\"$probe\""; then
+    echo "$prefix FAILED apparmor guard: no record flowed: the kernel's record of the probe $probe is not in the journal (audit off, or records lost)"
+    bad=1
+fi
+if [ -n "$missed" ]; then
+    echo "$prefix FAILED apparmor guard: the journal missed kernel records during the install, a refusal may be missing: $(printf '%s\n' "$missed" | head -n 1)"
+    bad=1
+fi
 if [ -n "$refused" ]; then
     printf '%s\n' "$refused" | while IFS= read -r rec; do
         name=$(printf '%s\n' "$rec" | sed -n 's/.* name=\("[^"]*"\|[0-9A-F]*\).*/\1/p')

@@ -44,9 +44,27 @@ permission table, which the kernel refuses with `-EPROTO`, the guard fails with
 `FAILED apparmor refused "way-aaguard-broken": ...` and counts it. A source profile with a
 syntax error makes the real `apparmor_parser` fail before the kernel sees anything: given that
 output as the install log, the guard fails with `FAILED apparmor parser: AppArmor parser error
-...` (`refused=0 parser-failures=1`), and passes an empty log. The guard's lines are shown
+...` (`refused=0 parser-failures=1`), and passes an empty log. The guard's probe records are then
+found in the kernel log, and the base's journald is shown to carry the missed-messages record
+(its catalog entry and the text in its binary), with the systemd version named. The guard's lines are shown
 with the prefix `WAY-AAGUARD guard said:`, so the refusal it reports is not taken for this
 payload's failure.
+
+What the guard fails on besides a refusal, on purpose:
+- **No record flowed.** Before it reads, the guard asks the kernel to remove a profile that does not
+  exist (a random `way-apparmor-guard-probe-…` name) and requires the kernel's own record of that
+  refusal in the window; with audit off, or the records lost on their way to the journal, it is
+  missing and the layer fails with `no record flowed`.
+- **The journal missed kernel records.** journald's own record "Missed N kernel messages" (message
+  id `e9bf28e6e834481bb6f48f548ad13606`, not on the kernel transport) after the mark fails the
+  layer. The record exists on both bases' journald (the instance control checks the catalog and
+  the binary); it cannot be made to happen in a judged instance run, whose judge already fails a
+  boot whose kernel log has a gap.
+- **Any rate-limit suppression line in the window.** The kernel's `<function>: N callbacks
+  suppressed` names whichever caller reset the limit, and the limit kauditd's copies go through is
+  shared with every caller of `printk_ratelimit()`: the guard cannot tell an unrelated message from
+  a dropped audit record, so an unrelated rate-limited kernel message during the install fails the
+  layer too. Such a failure is read (the line names the function), not retried until it passes.
 
 ## The layer guard's host cases
 
@@ -59,11 +77,16 @@ whichever function it names (kauditd's, another caller of the shared limit, prin
 does a full audit hold queue; an unreadable journal and a missing mark fail; the loader's own
 lines in the install log fail (the refused evince load's `apparmor_parser: Unable to replace
 "/usr/bin/evince".  Out of memory`, and `AppArmor parser error ...`); a clean install log passes
-and an unreadable one fails. Then the desktop payload itself (`tools/instance/payloads/desktop/run.sh`,
+and an unreadable one fails; no probe record, or only another check's probe, fails as "no record
+flowed"; journald's missed-messages record fails; the audit-lost line and the loader's `Unable to
+add` and `Unable to load` lines fail. Then the desktop payload itself (`tools/instance/payloads/desktop/run.sh`,
 or `WL_DESKTOP_PAYLOAD`): its one install line, serving both bases, has the guard's `mark` before
 it and its `check` with apt's log after it, whose failure the payload keeps in the status it fails
 on; copies without the mark, without the check, with the check's failure dropped, without apt's
-log, with the check before the install, or with a second install path are refused. Given an
+log, with the check before the install, with a second install path (also spelled `apt-get -y
+install`, `apt install` or `dpkg -i`), with the check inside one base's `if`, with an `exit` or a
+`status=` between the check and the status test, without the status test, or with a status test
+that does not exit, are refused. Given an
 older copy of the guard as `guard`, it shows which cases that copy did not hold.
 
 ## Files

@@ -49,6 +49,18 @@ grep -q 'refused=0 parser-failures=1$' "$mark.out" && ok "the kernel refused not
 : > "$mark.log"
 if guard "$mark.log"; then ok "the guard passes a clean install log"; else bad "the guard passes a clean install log"; fi
 
+# Each check above asked the kernel to remove a profile that does not exist and required the
+# kernel's record of it: the records are in the kernel's log as such.
+dmesg | grep 'apparmor="STATUS"' | grep 'operation="profile_remove"' | grep -q 'name="way-apparmor-guard-probe-' &&
+    ok "the guard's probe records are in the kernel log" || bad "the guard's probe records are in the kernel log"
+# journald's own record of kernel messages it missed (the guard's other window check): this
+# base's journald has it, under the message id the guard asks for.
+v=$(systemctl --version | head -n 1)
+grep -rqs 'e9bf28e6e834481bb6f48f548ad13606' /usr/lib/systemd/catalog/ &&
+    ok "journald's missed-messages record is catalogued here ($v)" || bad "journald's missed-messages record is catalogued here ($v)"
+grep -aqs 'kernel messages' /usr/lib/systemd/systemd-journald /usr/lib/systemd/libsystemd-shared-*.so /usr/lib/*/systemd/libsystemd-shared-*.so &&
+    ok "journald's binary writes the missed-messages record" || bad "journald's binary writes the missed-messages record"
+
 "$P/aa_perms" remove way-aaguard-good > /dev/null || bad "remove the good profile"
 rm -f "$mark" "$mark.out" "$mark.log" "$mark.profile"
 echo "WAY-AAGUARD checks failed=$failed"

@@ -19,19 +19,32 @@ rm -rf "${S:?}"
 mkdir -p "$S/bin"
 cat > "$S/bin/journalctl" <<'EOF'
 #!/bin/sh
-# Stand-in: --sync succeeds; a query with -n (the mark) writes a cursor; any other query prints
-# the case's records, or fails when the case says the journal cannot be read.
-cursor=
+# Stand-in: --sync succeeds; a query with -n (the mark) writes a cursor; a query for journald's
+# own missed-messages id prints the case's GT_MISSED text; any other query prints the case's
+# kernel records and, unless the case says no record flows, the kernel's record of the probe the
+# guard wrote (GT_OTHER_PROBE: of another name). GT_JOURNAL_FAIL: the journal cannot be read.
+cursor= mark= msgid=
 for a in "$@"; do
     case "$a" in
     --sync) exit 0 ;;
     --cursor-file=*) cursor=${a#--cursor-file=} ;;
     -n) mark=1 ;;
+    MESSAGE_ID=*) msgid=${a#MESSAGE_ID=} ;;
     esac
 done
-if [ -n "${mark:-}" ]; then echo "s=case;i=1" > "$cursor"; exit 0; fi
+if [ -n "$mark" ]; then echo "s=case;i=1" > "$cursor"; exit 0; fi
 [ -z "${GT_JOURNAL_FAIL:-}" ] || { echo "No journal files were found." >&2; exit 1; }
+if [ -n "$msgid" ]; then
+    [ -z "${GT_MISSED:-}" ] && exit 1
+    printf '%s\n' "$GT_MISSED"
+    exit 0
+fi
 cat "$GT_JOURNAL"
+if [ -z "${GT_NO_FLOW:-}" ] && [ -s "${WAY_AA_REMOVE:-}" ]; then
+    name=$(cat "$WAY_AA_REMOVE")
+    [ -z "${GT_OTHER_PROBE:-}" ] || name=way-apparmor-guard-probe-0000000000000000
+    echo "audit: type=1400 audit(1.000:11): apparmor=\"STATUS\" operation=\"profile_remove\" info=\"profile does not exist\" error=-2 profile=\"unconfined\" name=\"$name\" pid=99 comm=\"sh\""
+fi
 EOF
 printf '#!/bin/sh\nexit 0\n' > "$S/bin/sleep"
 chmod 755 "$S/bin/journalctl" "$S/bin/sleep"
@@ -47,7 +60,7 @@ cases=0
 guard_case() {
     cases=$((cases + 1))
     printf '%s\n' "$3" > "$S/journal"
-    rm -f "$S/mark"
+    rm -f "$S/mark" "$S/remove"
     log=
     if [ $# -ge 5 ]; then
         log=$S/install.log
@@ -58,7 +71,7 @@ guard_case() {
         PATH="$S/bin:$PATH" sh "$GUARD" mark "$S/mark" > "$S/out" 2>&1 || status=$?
     fi
     [ "$status" -eq 0 ] &&
-        { PATH="$S/bin:$PATH" GT_JOURNAL=$S/journal sh "$GUARD" check "$S/mark" WAY-CASE $log > "$S/out" 2>&1 || status=$?; }
+        { PATH="$S/bin:$PATH" GT_JOURNAL=$S/journal WAY_AA_REMOVE=$S/remove sh "$GUARD" check "$S/mark" WAY-CASE $log > "$S/out" 2>&1 || status=$?; }
     if [ "$status" -eq "$1" ] && grep -q -F -- "$4" "$S/out"; then
         echo "guard-test: ok $2"
     else
@@ -98,17 +111,44 @@ guard_case 0 "a clean install log passes" "$loads" "accepted=2 refused=0 parser-
     'Setting up evince (48.1-3+deb13u1) ...
 Processing triggers for man-db (2.13.1-1) ...'
 guard_case 1 "an install log that cannot be read fails" "$loads" "cannot be read" -
+GT_NO_FLOW=1 guard_case 1 "no record of the guard's probe: no record flowed (audit off)" "$loads" "no record flowed"
+GT_OTHER_PROBE=1 guard_case 1 "only another check's probe: no record flowed" "$loads" "no record flowed"
+GT_MISSED="Missed 312 kernel messages" guard_case 1 "journald's own record of missed kernel messages fails" "$loads" \
+    "the journal missed kernel records during the install, a refusal may be missing: Missed 312 kernel messages"
+guard_case 1 "the audit-lost line fails" "$loads
+audit: audit_lost=3 audit_rate_limit=0 audit_backlog_limit=64" "dropped audit records"
+guard_case 1 "the loader's line of a refused add fails" "$loads" \
+    'WAY-CASE FAILED apparmor parser: apparmor_parser: Unable to add "/usr/bin/evince".' \
+    'apparmor_parser: Unable to add "/usr/bin/evince".  Profile already exists'
+guard_case 1 "the loader's line of a refused load fails" "$loads" \
+    'WAY-CASE FAILED apparmor parser: apparmor_parser: Unable to load "/usr/bin/evince".' \
+    'apparmor_parser: Unable to load "/usr/bin/evince".  Permission denied'
 # The desktop payload calls the guard around its install, on every base's path: one install
 # line, the mark before it, the check after it with apt's log, its failure kept in the status
 # the payload then fails on. The tracked payload passes; each way of losing the guard is refused.
+# Every spelling of an install counts (apt-get, apt or aptitude, options before "install"; dpkg
+# -i or --install); the mark, the install and the check stand at the top level, not inside an
+# if, case or loop of one base; nothing between the check and the status test exits or resets
+# the status; and the status test exits 1.
 PAYLOAD=${WL_DESKTOP_PAYLOAD:-$WL/tools/instance/payloads/desktop/run.sh}
 calls_guard() { # <run.sh>: exit 0 when the payload calls the guard as above
     awk '
-        !/^[ \t]*#/ && /apt-get install / { installs++; if (!i) i = NR }
-        /^sh \/way\/payload\/apparmor-loads\.sh mark "\$mark" / && !m { m = NR }
-        /^sh \/way\/payload\/apparmor-loads\.sh check "\$mark" [A-Z-]+ "\$WAY_RESULTS\/apt-install\.log" \|\| status=1$/ && !c { c = NR }
+        /^[ \t]*#/ { next }
+        /(^|[^A-Za-z0-9_.\/-])(apt-get|apt|aptitude)([ \t]+-[^ \t]+)*[ \t]+install([ \t]|$)/ ||
+        /(^|[^A-Za-z0-9_.\/-])dpkg([ \t]+-[^ \t]+)*[ \t]+(-i|--install)([ \t]|$)/ {
+            installs++; if (!i) { i = NR; idepth = depth } }
+        /^sh \/way\/payload\/apparmor-loads\.sh mark "\$mark" / && !m { m = NR; mdepth = depth }
+        /^sh \/way\/payload\/apparmor-loads\.sh check "\$mark" [A-Z-]+ "\$WAY_RESULTS\/apt-install\.log" \|\| status=1$/ && !c { c = NR; cdepth = depth }
+        c && !f && NR > c && (/(^|[;&|[:space:]])(exit|return)([[:space:]]|;|$)/ || /(^|[;&|[:space:]])status=/) { between = 1 }
         /^if \[ \$status -ne 0 \]; then$/ && c && !f { f = NR }
-        END { exit !(installs == 1 && m && m < i && i < c && c < f) }
+        f && NR > f && !closed && /^[ \t]+exit 1$/ { e = NR }
+        f && NR > f && /^fi$/ { closed = 1 }
+        { opens = 0; closes = 0 }
+        /^[ \t]*(if|case|for|while|until)[ \t]/ { opens = 1 }
+        /(^|[;[:space:]])(fi|esac|done)[ \t]*(;|\)|$)/ { closes = 1 }
+        { depth += opens - closes }
+        END { exit !(installs == 1 && m && m < i && i < c && c < f && e &&
+                     mdepth == 0 && idepth == 0 && cdepth == 0 && !between) }
     ' "$1"
 }
 payload_case() { # <expected status> <name> <sed script applied to the payload, or "">
@@ -132,6 +172,24 @@ payload_case 1 "a check before the install is refused" '/apparmor-loads.sh check
 sh /way/payload/apparmor-loads.sh check "$mark" WAY-DESKTOP "$WAY_RESULTS/apt-install.log" || status=1'
 payload_case 1 "a second install path (another base) is refused" '/^apt-get install /i\
 [ "$WAY_DIST" = debian ] && apt-get install -y $packages'
+payload_case 1 "a second install spelled apt-get -y install is refused" '/^rm -f "$mark"$/a\
+apt-get -y install extra-package'
+payload_case 1 "a second install spelled apt install is refused" '/^rm -f "$mark"$/a\
+apt install -y extra-package'
+payload_case 1 "a second install spelled dpkg -i is refused" '/^apt-get clean$/a\
+dpkg -i /tmp/extra.deb'
+payload_case 1 "a check hidden inside one base's branch is refused" '/apparmor-loads.sh check/{
+i\
+if [ "$WAY_DIST" = debian ]; then
+a\
+fi
+}'
+payload_case 1 "an exit between the check and the status test is refused" '/^rm -f "$mark"$/a\
+exit 0'
+payload_case 1 "a status reset between the check and the status test is refused" '/^rm -f "$mark"$/a\
+status=0'
+payload_case 1 "a payload without the status test is refused" '/^if \[ \$status -ne 0 \]; then$/d'
+payload_case 1 "a status test that does not exit is refused" '/^if \[ \$status -ne 0 \]; then$/,/^fi$/s/^    exit 1$/    true/'
 
 rm -rf "${S:?}"
 if [ "$wrong" -eq 0 ]; then

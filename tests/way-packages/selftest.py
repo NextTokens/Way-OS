@@ -9,8 +9,10 @@ image/reproducible.py names the partitions in both GPT copies, deterministically
 that tests/way-reprobuild/packages.py tells two package lists apart; and that the
 lists themselves and every guest script that installs packages keep the rules.
 """
+import contextlib
 import copy
 import hashlib
+import io
 import os
 from pathlib import Path
 import re
@@ -706,7 +708,10 @@ def staging_case():
     result('every list of image/packages is staged', sources <= copied, str(sorted(sources - copied)))
 
 
-INSTALL = re.compile(r'apt-get\s+(-\S+\s+)*(install|update|upgrade|dist-upgrade)')
+INSTALL = re.compile(
+    r'apt-get\s+(-\S+\s+)*(install|update|upgrade|dist-upgrade)'
+    r'|(?m:^[ \t]*(?:/usr/bin/)?dpkg(?:[ \t]+--root[ \t]+\S+)?[ \t]+'
+    r'(?:-i|--install|--unpack|--configure|--triggers-only)\b)')
 
 
 def install_lines_outside_fixtures(text):
@@ -792,9 +797,94 @@ def guest_scripts_case():
            install_lines_outside_fixtures(added) == [added.count('\n')], str(install_lines_outside_fixtures(added)))
     result('the guard test\'s exemption: an install line in a fixture argument does not',
            install_lines_outside_fixtures(quoted) == [], str(install_lines_outside_fixtures(quoted)))
+    for command in ('dpkg -i /tmp/extra.deb', 'dpkg --root /target -i /tmp/extra.deb',
+                    'dpkg --unpack /tmp/extra.deb', 'dpkg --configure -a'):
+        outside = guard + command + '\n'
+        inside = guard + f'payload_case 1 "package fixture" \'/^x$/a\\\n{command}\'\n'
+        result(f'the guard test\'s exemption: {command} is confined to a fixture argument',
+               install_lines_outside_fixtures(outside) == [outside.count('\n')]
+               and install_lines_outside_fixtures(inside) == [],
+               f'{install_lines_outside_fixtures(outside)} / {install_lines_outside_fixtures(inside)}')
     helper = (ROOT / 'tools/instance/run-instance.sh').read_text()
     result('the instance runner hands every guest the snapshot',
            '.way-apt-snapshot.sh' in helper and '.way-archive' in helper)
+
+
+def apparmor_case(work):
+    """The package step's AppArmor rule (image/packages/guest.py apparmor_check), on stand-ins: a
+    profile folder, a loader that names the directory's profiles, and the kernel's list. Every
+    profile shipped and not disabled must be loaded; the lists go into the results."""
+    folder = work / 'apparmor'
+    profiles, results = folder / 'apparmor.d', folder / 'results'
+    (profiles / 'disable').mkdir(parents=True)
+    (profiles / 'abstractions').mkdir()
+    results.mkdir()
+    parser = folder / 'apparmor_parser'
+    parser.write_text('#!/bin/sh\n[ "$1" = -N ] && [ -d "$2" ] || exit 2\n'
+                      'for file in "$2"/*; do\n'
+                      '    [ -f "$file" ] || continue\n'
+                      '    case "${file##*/}" in README|*.dpkg-old) continue ;; esac\n'
+                      '    [ -e "$2/disable/${file##*/}" ] && continue\n'
+                      '    grep -q "^unreadable" "$file" && { echo "AppArmor parser error at line 1" >&2; exit 1; }\n'
+                      '    sed -n "s/^profile \\([^ ]*\\) .*/\\1/p" "$file"\n'
+                      'done\n')
+    parser.chmod(0o755)
+    kernel = folder / 'profiles'
+    for name, text in (('usr.bin.a', 'profile /usr/bin/a /usr/bin/a {\n}\nprofile helper flags=() {\n}\n'),
+                       ('b', 'profile b /usr/bin/b {\n}\n'),
+                       ('c', 'profile c /usr/bin/c {\n}\n'),
+                       ('namespaced', 'profile :glycin://bwrap /usr/bin/bwrap {\n}\n'),
+                       ('c.dpkg-old', 'profile old-c /usr/bin/c {\n}\n'),
+                       ('README', 'profile none x {\n}\n'),
+                       ('abstractions/base', 'profile abstract x {\n}\n')):
+        (profiles / name).write_text(text)
+    (profiles / 'disable/c').symlink_to('../c')
+    saved = (image_guest.APPARMOR, image_guest.APPARMOR_LOADED, image_guest.APPARMOR_PARSER, image_guest.RESULTS)
+    image_guest.APPARMOR, image_guest.APPARMOR_LOADED = profiles, kernel
+    image_guest.APPARMOR_PARSER, image_guest.RESULTS = str(parser), results
+
+    def check(loaded):
+        kernel.write_text(''.join(f'{name} (enforce)\n' for name in loaded))
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                image_guest.apparmor_check('sync')
+        except SystemExit as exit_:
+            return f'exit {exit_.code}', out.getvalue()
+        return 'pass', out.getvalue()
+    try:
+        got, text = check(['/usr/bin/a', 'helper', 'b', ':glycin:bwrap', 'unrelated'])
+        shipped = (results / 'apparmor-sync-shipped.txt').read_text()
+        result('AppArmor rule: every profile shipped and not disabled is loaded',
+               got == 'pass' and shipped == '/usr/bin/a\n:glycin:bwrap\nb\nhelper\n'
+               and (results / 'apparmor-sync-loaded.txt').is_file(), f'{got} {text} {shipped!r}')
+        got, text = check(['/usr/bin/a', 'helper', ':glycin:bwrap'])
+        result('AppArmor rule: a profile shipped and not loaded fails, named',
+               got == 'exit 1' and 'WAY-PACKAGES FAILED 1 AppArmor profiles shipped and not loaded after sync: b' in text
+               and (results / 'apparmor-sync-loaded.txt').read_text() == '/usr/bin/a\n:glycin:bwrap\nhelper\n',
+               f'{got} {text}')
+        (profiles / 'disable/c').unlink()
+        got, text = check(['/usr/bin/a', 'helper', 'b', ':glycin:bwrap'])
+        result('AppArmor rule: a profile no longer disabled must be loaded',
+               got == 'exit 1' and 'after sync: c' in text, f'{got} {text}')
+        (profiles / 'd').write_text('unreadable\n')
+        got, text = check(['/usr/bin/a', 'helper', 'b', 'c', ':glycin:bwrap'])
+        result('AppArmor rule: a profile file the loader cannot read fails',
+               got == 'exit 1' and 'cannot list shipped profiles: AppArmor parser error' in text, f'{got} {text}')
+        (profiles / 'd').unlink()
+        image_guest.APPARMOR_LOADED = folder / 'no-such-list'
+        got, text = check([])
+        result('AppArmor rule: no kernel list (AppArmor off) fails',
+               got == 'exit 1' and 'AppArmor is not enabled' in text, f'{got} {text}')
+    finally:
+        image_guest.APPARMOR, image_guest.APPARMOR_LOADED, image_guest.APPARMOR_PARSER, image_guest.RESULTS = saved
+    text = (ROOT / 'image/packages/guest.py').read_text()
+    sync_body = text[text.index('def sync(extra):'):text.index('\ndef report(')]
+    enforce_body = text[text.index('def enforce():'):text.index('\ndef verify(')]
+    seal_body = text[text.index('def seal():'):text.index('\ndef main():')]
+    result('AppArmor rule: the package step runs it after its transactions',
+           "apparmor_check('sync')" in sync_body and "apparmor_check('enforce')" in enforce_body
+           and "apparmor_check('seal')" in seal_body)
 
 
 REFRESH = re.compile(r'apt-get\s+(-\S+\s+)*update|\bapt\s+(-\S+\s+)*update|apt-helper\s+(-\S+\s+)*download|apt\.systemd\.daily')
@@ -842,6 +932,7 @@ def main():
         work = Path(name)
         good, uefi = check_cases(work)
         debian_cases(work, good)
+        apparmor_case(work)
         naming_case(work)
         compare_case(work, good, uefi)
     print('way-packages selftest: ' + ('PASS' if not FAILED else f'FAIL ({len(FAILED)}: {", ".join(FAILED)})'))

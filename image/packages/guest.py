@@ -260,6 +260,52 @@ def quiet_coredump():
     SUID_DUMPABLE.write_text('0\n')
 
 
+APPARMOR = Path('/etc/apparmor.d')
+APPARMOR_LOADED = Path('/sys/kernel/security/apparmor/profiles')
+APPARMOR_PARSER = 'apparmor_parser'
+
+
+def apparmor_shipped():
+    """Ask this base's loader for the names in its profile directory. The parser's names
+    mode uses its normal directory and disable rules without loading policy into the kernel."""
+    if not APPARMOR.is_dir():
+        fail(f'no AppArmor profile directory: {APPARMOR}')
+    done = subprocess.run([APPARMOR_PARSER, '-N', str(APPARMOR)], capture_output=True, text=True)
+    if done.returncode:
+        reason = (done.stderr.strip().splitlines() or [f'exit status {done.returncode}'])[-1]
+        fail(f'the AppArmor loader cannot list shipped profiles: {reason[:200]}')
+    names = set()
+    for line in done.stdout.splitlines():
+        name = line.strip()
+        if not name:
+            continue
+        # Parser 5 prints a namespaced profile as :namespace://name; the kernel's
+        # profile list prints the same name as :namespace:name.
+        if name.startswith(':'):
+            namespace, separator, profile = name[1:].partition('://')
+            if separator and namespace:
+                name = f':{namespace}:{profile}'
+        names.add(name)
+    return names
+
+
+def apparmor_check(step):
+    """After the package transactions of a step: every AppArmor profile the root ships and has not
+    disabled is loaded in the kernel (its own list). Both lists go into the build's results."""
+    if not APPARMOR_LOADED.is_file():
+        fail(f'AppArmor is not enabled in the builder guest ({APPARMOR_LOADED}): no profile can be checked')
+    loaded = {line.rpartition(' (')[0] or line for line in APPARMOR_LOADED.read_text().splitlines() if line}
+    shipped = apparmor_shipped()
+    (RESULTS / f'apparmor-{step}-shipped.txt').write_text(
+        ''.join(f'{name}\n' for name in sorted(shipped)))
+    (RESULTS / f'apparmor-{step}-loaded.txt').write_text(''.join(f'{name}\n' for name in sorted(loaded)))
+    missing = sorted(name for name in shipped if name not in loaded)
+    if missing:
+        fail(f'{len(missing)} AppArmor profiles shipped and not loaded after {step}: '
+             + ', '.join(missing[:10]))
+    say(f'apparmor {step}: {len(shipped)} profiles shipped, every one loaded ({len(loaded)} in the kernel)')
+
+
 def sync(extra):
     values = archive()
     sources_check(values)
@@ -284,6 +330,7 @@ def sync(extra):
         # The holds only kept the upgrade above off the kernels and the boot chain; the
         # Secure Boot builder's own installation runs after this as it always did.
         run(['apt-mark', 'unhold'] + held, 'packages-sync.log')
+    apparmor_check('sync')
     say(f'synced snapshot={values["WL_ARCHIVE_SNAPSHOT"]} installed={len(present(installed()))} '
         f'held={len(held)}')
 
@@ -367,6 +414,7 @@ def enforce():
         if leftover.exists() or leftover.is_symlink():
             leftover.unlink()
     verify(values, image_kind, want, ours)
+    apparmor_check('enforce')
 
 
 def verify(values, image_kind, want, ours):
@@ -476,6 +524,7 @@ def seal():
         f'kind={image_kind}\npackages={len(packages)}\n'
         + ''.join(f'own={name}={version}\n' for name, version in sorted(own().items()))
         + ''.join(line + '\n' for line in inrelease))
+    apparmor_check('seal')
     say(f'sealed kind={image_kind} snapshot={values["WL_ARCHIVE_SNAPSHOT"]} packages={len(packages)}')
 
 

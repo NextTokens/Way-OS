@@ -430,8 +430,9 @@ uid, and the retained objects marked "carry it" above.
   `way_cred_has_right()` are real functions and can be bound once `linux/way.h` is added to
   `rust/bindings/bindings_helper.h`. The rest are `static inline` and need a line each in
   `rust/helpers/` to be called from Rust.
-- **Loadable modules.** The four functions named above are exported with `EXPORT_SYMBOL_GPL`
-  (`security/way/cred.c`, `security/way/audit.c`). A unit built as
+- **Loadable modules.** `way_enabled()`, `way_cred_principal()`, `way_cred_has_right()`, and
+  `way_audit_record_seq()` are exported with `EXPORT_SYMBOL_GPL` (`security/way/cred.c`;
+  `security/way/audit.c`). A unit built as
   a module that calls another function adds `EXPORT_SYMBOL_GPL` for it.
 
 ## Tests

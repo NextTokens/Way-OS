@@ -42,20 +42,35 @@ forwarded address, `egress_netdev` printing the option:
 
 For every connection the guest opens to `10.0.2.100:3128` the emulator starts the connector with
 that connection on its standard input and output; the connector connects to the relay's socket
-and passes bytes both ways unchanged. The relay's end of stream is one of two closes, told
-apart. A **half-close**: the far host has finished sending, and the relay shut down only its
-sending side and still reads; the connector passes that end on to the guest and goes on
-carrying the guest's bytes to the relay, until the guest's side ends, the relay closes for
-good, or the guest has sent nothing for 5 s (`CLOSE_SECONDS`). A **full close**: the relay has
-closed the connection (its socket hangs up, or a write to it fails); the connector ends at once,
-whatever the guest still does, and its slot is free. A guest therefore holds a slot for at most
-5 s after the far host's half-close, and not at all after a refusal (a full close). Each
-connector is bounded in itself: at most 64 alive at once (each holds one of 64 lock files in
-the socket's folder), the relay reached within 5 s, the relay's first byte within 45 s (the
-relay answers every request well within it), then 600 s without a byte either way, a write
-that cannot go on (a guest that stops reading) given up after those 600 s too, as every read and
-write is non-blocking, and a lifetime of 6 h. The guest's package tools use the address as their
-proxy.
+and passes bytes both ways unchanged. It is a two-direction pump: guest to relay and relay to
+guest, each with its own 64 KiB buffer and state (its source has ended; its destination is
+closed). A direction reads only into its empty buffer, writes what it holds, and passes its end
+on (a half-close) once its source has ended and nothing is held; a destination that fails ends
+that direction only. One poll waits for what the two directions need, with one deadline, and no
+read or write happens outside it. The connector ends when both directions are done, or on the
+deadline; in no order of events does it drop a byte already on its way to a side that still
+reads (the host suite runs every order of seven events, on two schedules).
+
+The relay's end of stream is one of two closes, told apart. A **half-close**: the far host has
+finished sending, the relay shut down only its sending side and still reads; the connector
+passes the end on to the guest and keeps carrying the guest's bytes to the relay. A **full
+close**: the relay has closed the connection (its socket hangs up); the guest's direction is
+done at once (the relay reads nothing more), and the connector ends as soon as everything the
+relay sent before its close has reached the guest. The promise on the slot, exactly: once the
+relay's direction is done, a guest that is **silent for 5 s** (`CLOSE_SECONDS`) loses its
+connection and its slot; a guest that keeps uploading keeps them, up to the idle bound and the
+lifetime; a guest whose bytes the relay no longer reads is silent to the connector (it reads
+nothing more from a guest it cannot deliver for) and loses them after those 5 s. After a
+refusal (a full close) the slot is free as soon as the refusal has reached the guest.
+
+Each connector is bounded in itself: at most 64 alive at once (each holds one of 64 lock files in
+the socket's folder; released however it ends), the relay reached within 5 s, the relay's first
+byte (or its end) within 45 s (the relay answers every request well within it), 600 s without a
+byte moved either way, the 5 s above, and a lifetime of 6 h. Every read and write is
+non-blocking. Exit status: 0 when both directions are done, 1 on a failure other than a closed
+peer (or the relay not reached), 2 called wrongly, 3 on the deadline, 4 without a free slot.
+
+The guest's package tools use the address as their proxy.
 
 **What no connector can bound, and the rule for it.** The emulator starts one connector for each
 connection the guest opens, before any code of this project runs; nothing inside the connector

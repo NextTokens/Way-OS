@@ -5,26 +5,22 @@
 #     WL_INSTANCE_DIST=debian sh tests/way-image/scheduler-control.sh            (the default: debian)
 #         A daily job runs and finishes before the guard looks: the build must stop at the guard
 #         naming it. The job is dpkg-db-backup.service, a one-shot job (it writes a backup of dpkg's
-#         status into /var/backups) of both bases: it goes from inactive to activating and back and
-#         never enters the active state, which is all the earlier guard asked about; and once it has
-#         finished, systemd unloads it and its timestamps read as never started. The boot's journal
-#         holds the start; from the guard's own record (scheduler-stop.txt) the control also shows
-#         that the earlier rule (active state and entry into it) would have let it pass.
+#         status into /var/backups) of both bases. The boot's journal holds its start even after
+#         it finishes; the control shows the guard's record in scheduler-stop.txt.
 #     WL_INSTANCE_DIST=debian sh tests/way-image/scheduler-control.sh --blind
 #         The guard is given a journal reader that answers nothing at all (a `journalctl` first on
 #         the guard's PATH that prints nothing and exits 0): the build must stop at the guard, which
 #         requires the journal daemon's own start in the boot's journal before it trusts an empty
-#         answer. An earlier guard took the empty answer for "no job ran".
+#         answer.
 #     WL_INSTANCE_DIST=debian sh tests/way-image/scheduler-control.sh --dropin
 #         A drop-in of dpkg-db-backup.timer (in /run, this builder guest only) names another job,
 #         a one-shot service that runs and finishes before the guard looks: the build must stop
 #         at the guard naming that job, which it takes from the service manager (the timer's
-#         effective Unit=). An earlier guard read the job from the timer's main file only, and
-#         looked at dpkg-db-backup.service, which did not run.
+#         effective Unit=).
 #     WL_INSTANCE_DIST=debian sh tests/way-image/scheduler-control.sh --noisy
 #         The guard's journal reader prints a warning on its error stream, nothing on its output,
 #         and exits 0: the build must stop at the guard, which requires the journal daemon's start
-#         record on the output. An earlier guard took the warning for that record.
+#         record on the output.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
@@ -93,20 +89,15 @@ grep -aE '^WAY-IMAGE (scheduler|FAILED)|^run-instance:' "$log" "$serial" | sed '
 if [ "$mode" = job ]; then
     line=$(grep '^stop dpkg-db-backup.service ' "$record" 2>/dev/null || :)
     echo "scheduler control: the guard's record: $line"
-    # The earlier rule: ActiveState inactive and ActiveEnterTimestampMonotonic 0 meant "never ran".
-    case "$line" in
-    *' active=inactive entered=0 '*) earlier='the earlier rule would have passed it' ;;
-    *) earlier='the earlier rule would have caught it too' ;;
-    esac
-    what="a daily job that ran and finished before the guard fails the build; $earlier"
+    what='a daily job that ran and finished before the guard fails the build'
 elif [ "$mode" = dropin ]; then
     grep -aq '^scheduler control: dpkg-db-backup.timer triggers way-control-job\.service' "$serial" ||
         { echo "scheduler control: FAIL (the drop-in did not redirect the timer; see $serial)"; exit 1; }
     what='a timer whose drop-in redirects it to a job that ran fails the build, the job named from the service manager'
 elif [ "$mode" = noisy ]; then
-    what='a journal reader that prints only a warning on its error stream fails the build; the earlier guard took the warning for the start record'
+    what='a journal reader that prints only a warning on its error stream fails the build'
 else
-    what='a journal reader that answers nothing fails the build; the earlier guard took the empty answer for "no job ran"'
+    what='a journal reader that answers nothing fails the build'
 fi
 if [ "$status" -ne 0 ] && grep -aqE "$expect" "$serial" && ! grep -aq '^WAY-IMAGE installed' "$serial"; then
     echo "scheduler control: PASS ($what)"

@@ -1115,14 +1115,12 @@ The same job is masked and its journal read, on both bases. Each step keeps
 its own list in the build's results (`scheduler-stop.txt`, read before any mask, and
 `scheduler-check.txt`). The control `tests/way-image/scheduler-control.sh`
 runs one daily job (`dpkg-db-backup.service`) in a builder guest before the guard, and the build
-must stop at the guard naming it (it does, from the journal); the earlier rule (active state and
-entry into it, with the journal of the daemons only) let it pass. With `--blind` it gives the
-guard a journal reader that answers nothing at all, and the build must stop there too (an earlier
-guard took that silence for "no job ran"). With `--dropin` a drop-in of `dpkg-db-backup.timer`
-names another job, which runs before the guard, and the build must stop at the guard naming that
-job (an earlier guard read the job from the timer's main file only). With `--noisy` the reader
-prints only a warning on its error stream and exits 0, and the build must stop at the guard (an
-earlier guard took the warning for the start record).
+must stop at the guard naming it from the journal. With `--blind` it gives the guard a journal
+reader that answers nothing, and the build must stop because the daemon's start is absent. With
+`--dropin` a drop-in of `dpkg-db-backup.timer` names another job, which runs before the guard;
+the build must stop naming that effective job. With `--noisy` the reader prints a warning only
+on its error stream and exits 0; the build must stop because the daemon's start is absent from
+the output.
 The shipped image is not touched by any of it: the image walk checks the booted image's own timer
 set (`assert_shipped_timers`; host cases `tests/way-image/timer_set_test.py`): the trim timer, the
 cleaning of temporary files, dpkg's status backup, the manual pages' index and the file systems'

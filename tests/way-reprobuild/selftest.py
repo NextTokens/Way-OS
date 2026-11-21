@@ -8,6 +8,8 @@ import hashlib
 import importlib.util
 import os
 from pathlib import Path
+import re
+import resource
 import shutil
 import socket
 import struct
@@ -2287,6 +2289,155 @@ def guest_stage_test(check, work):
     refused(stage('digest-other', extra=[f'{"0" * 64}  guest-build.sh']), 'does not list its guest-build.sh once')
     print('way-reprobuild: guest-build stage self-test PASS (a Debian stage without staged '
           'programs accepted; an earlier-base stage, four mixed stages and five manifests with a field not exactly once refused)')
+def created_files_test(disklayout, reproducible, work):
+    """Both normalisers (normalize-target and the older normalize) remove only what they made
+    themselves: a file that was there before at the output's name or at any of their side names
+    is refused and left as it was, whether the refusal is about that file or about something else
+    (a broken archive); and nothing a refused call made is left behind."""
+    layout_file = work / 'created-layout'
+    layout_file.write_text(SMALL_LAYOUT)
+    layout = disklayout.load(layout_file)
+    excludes = work / 'created-excludes'
+    excludes.write_text('./var/log/*\n')
+    output = work / 'created-out.raw'
+    calls = {
+        'normalize-target': lambda raw, archives: reproducible.normalize_target(
+            raw, layout_file, archives['root'], archives['boot'], output, EPOCH, OUTER, KERNEL, excludes),
+        'normalize': lambda raw, archives: reproducible.normalize(
+            raw, archives['root'], archives['boot'], output, EPOCH, OUTER, KERNEL, excludes),
+    }
+    refusals = 0
+    for call_name, call in calls.items():
+        for side in ('', '.root', '.boot', '.esp', '.source-root', '.source-boot'):
+            for cause in ('the file itself', 'a broken boot archive'):
+                raw, archives = target_disk(disklayout, reproducible, work, layout)
+                if cause == 'a broken boot archive':
+                    archives['boot'].write_bytes(b'not a gzip stream')
+                theirs = output.with_name(output.name + side)
+                theirs.write_bytes(b"another call's file\n")
+                before = set(work.iterdir())
+                try:
+                    call(raw, archives)
+                except (ValueError, RuntimeError, OSError):
+                    refusals += 1
+                else:
+                    raise AssertionError(f'{call_name} took a disk whose {side or "output"} name was taken')
+                assert theirs.is_file() and theirs.read_bytes() == b"another call's file\n", \
+                    f'{call_name} removed or changed a file it did not make ({side or "the output"}, {cause})'
+                left = sorted(path.name for path in set(work.iterdir()) - before)
+                assert not left, f'{call_name} left what it made after a refusal ({side or "the output"}, {cause}): {left}'
+                for path in (raw, theirs, *archives.values()):
+                    path.unlink(missing_ok=True)
+    for path in (layout_file, excludes):
+        path.unlink()
+    print(f'way-reprobuild: created-files self-test PASS (both normalisers, {refusals} refusals, '
+          'every file that was there before left as it was)')
+
+
+def bounds_test(reproducible, work):
+    """Every program image/reproducible.py and image/compare_ext4.py start runs through
+    image/bounded.py: a core limit of exactly 1 byte (no run without it), memory, the size of what
+    it writes, a deadline and a bound on its output, each refused with the program's name; the
+    archive a guest wrote is expanded within a bound and a deadline; and a guest file system's
+    counts are checked before a program is given them."""
+    import bounded  # pylint: disable=import-outside-toplevel
+    refusals = 0
+
+    def refused(words, call):
+        nonlocal refusals
+        try:
+            call()
+        except bounded.Refused as error:
+            assert words in str(error), f'{words!r} not in {error}'
+            refusals += 1
+        else:
+            raise AssertionError(f'not refused: {words}')
+
+    limits = bounded.run(['cat', '/proc/self/limits'], seconds=10, file_size=0).text()
+    for pattern in (r'Max core file size\s+1\s+1\s+bytes', rf'Max address space\s+{bounded.MEMORY}\s+{bounded.MEMORY}\s',
+                    r'Max file size\s+0\s+0\s'):
+        assert re.search(pattern, limits), f'{pattern} not in the program\'s limits:\n{limits}'
+    refused('sleep: ended at its deadline of 1 s', lambda: bounded.run(['sleep', '30'], seconds=1, file_size=0))
+    refused('head: printed more than its bound of 65536 bytes',
+            lambda: bounded.run(['head', '-c', '70000', '/dev/zero'], seconds=10, file_size=0, output=65536))
+    big = work / 'bounds-big'
+    refused('dd: wrote a file beyond its bound of 4096 bytes',
+            lambda: bounded.run(['dd', 'if=/dev/zero', f'of={big}', 'bs=8192', 'count=1'], seconds=10, file_size=4096))
+    big.unlink(missing_ok=True)
+    refused('false: exited with status 1', lambda: bounded.run(['false'], seconds=10, file_size=0))
+    refused('missing-program: not started', lambda: bounded.run([work / 'missing-program'], seconds=10, file_size=0))
+    fed = bounded.run(['cat'], seconds=10, file_size=0, feed=iter([b'a' * 70000, b'b']))
+    assert fed.stdout == b'a' * 70000 + b'b'
+    # Without a core limit of 1 byte nothing runs: neither a bounded program nor the module itself.
+    def no_core():
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    done = subprocess.run([sys.executable, '-B', '-c',
+                           'import sys; sys.path.insert(0, sys.argv[1]); import bounded\n'
+                           'try:\n    bounded.run(["true"], seconds=5, file_size=0)\n'
+                           'except bounded.Refused as error:\n    print("refused:", error)',
+                           str(ROOT / 'image')], capture_output=True, text=True, preexec_fn=no_core)
+    assert done.stdout.startswith('refused: true: not started within its bounds (core limit of 1 byte'), done.stdout + done.stderr
+    done = subprocess.run([sys.executable, '-B', str(ROOT / 'image/reproducible.py'), 'identities', 'a', 'b'],
+                          capture_output=True, text=True, preexec_fn=no_core)
+    assert done.returncode and 'the core limit of 1 byte cannot be set' in done.stderr, done.stdout + done.stderr
+    refusals += 2
+    done = subprocess.run([sys.executable, '-B', str(ROOT / 'image/reproducible.py'), 'identities', 'a', 'b'],
+                          capture_output=True, text=True, check=True)
+    assert done.stdout.startswith('root_uuid='), done.stdout
+    # The guest's archive: expanded whole within its bound, refused beyond it, past the deadline,
+    # with bytes after its stream, cut short, or not gzip at all.
+    archive = work / 'bounds.tar.gz'
+    later = time.monotonic() + 60
+    archive.write_bytes(gzip.compress(b'a' * 100000))
+    assert b''.join(reproducible.archive_chunks(archive, 100000, later)) == b'a' * 100000
+    for words, data, limit, deadline in (
+            ('expands beyond its bound of 99999 bytes', gzip.compress(b'a' * 100000), 99999, later),
+            ('expansion went past its deadline', gzip.compress(b'a' * 100000), 100000, time.monotonic() - 1),
+            ('bytes after its compressed stream', gzip.compress(b'a' * 1000) + b'more', 100000, later),
+            ('it ends before its compressed stream', gzip.compress(b'a' * 1000)[:-12], 100000, later),
+            ('not a gzip stream', b'not a gzip stream', 100000, later)):
+        archive.write_bytes(data)
+        refused(words, lambda: b''.join(reproducible.archive_chunks(archive, limit, deadline)))
+    reader = reproducible.ExpandedReader(iter([b'abc', b'', b'defgh']))
+    assert (reader.read(2), reader.read(4), reader.read(), reader.read(5)) == (b'ab', b'cdef', b'gh', b'')
+    archive.unlink()
+    # A guest file system's counts, checked before mke2fs and tune2fs are given them.
+    tree = work / 'bounds-tree'
+    tree.mkdir()
+    fixture_tree(tree, {'etc/hostname': b'image\n'})
+    part, tar = work / 'bounds.part', work / 'bounds-part.tar.gz'
+    fixture_ext4(reproducible, tree, part, 16 * 1024 * 1024, 'waylinux-root', reproducible.identity(OUTER, KERNEL, 'x'), tar)
+    shutil.rmtree(tree)
+    extent = (0, part.stat().st_size)
+    inodes, label, reserved, blocks = reproducible.source_geometry(part, extent)
+    assert label == 'waylinux-root' and 16 <= inodes and blocks * 4096 == extent[1]
+    assert reproducible.expansion_limit(extent, inodes) == extent[1] + 4096 * inodes
+    original = part.read_bytes()[1024:2048]
+    for words, offset, value in (('inode count 4294967295 is not one its partition', 0, struct.pack('<I', 0xffffffff)),
+                                 ('does not fit its partition', 4, struct.pack('<I', blocks + 1)),
+                                 ('more than half', 8, struct.pack('<I', blocks // 2 + 1)),
+                                 ('label is not a plain name', 0x78, b'bad label\n\0\0\0\0\0\0\0')):
+        with part.open('r+b') as stream:
+            stream.seek(1024)
+            stream.write(original)
+            stream.seek(1024 + offset)
+            stream.write(value)
+        try:
+            reproducible.source_geometry(part, extent)
+        except ValueError as error:
+            assert words in str(error), f'{words!r} not in {error}'
+            refusals += 1
+        else:
+            raise AssertionError(f'a guest file system with {words} was taken')
+    for path in (part, tar):
+        path.unlink()
+    # No program of these two modules starts outside image/bounded.py.
+    for module in ('image/reproducible.py', 'image/compare_ext4.py'):
+        text = (ROOT / module).read_text()
+        for word in ('subprocess', 'os.system', 'os.popen', 'os.exec', 'os.spawn'):
+            assert word not in text, f'{module} starts a program outside image/bounded.py ({word})'
+    print(f'way-reprobuild: bounds self-test PASS ({refusals} refusals: core limit, memory, file size, deadline, '
+          'output, archive expansion, guest counts)')
 
 
 def main():
@@ -2315,7 +2466,10 @@ def main():
         work = Path(name)
         check = scanner_test(work)
         socket_path_test(check, work)
-        target_normalize_test(*target_layout_test(check, work), work)
+        disklayout, reproducible = target_layout_test(check, work)
+        target_normalize_test(disklayout, reproducible, work)
+        created_files_test(disklayout, reproducible, work)
+        bounds_test(reproducible, work)
         compressed_test(check, work)
         crafted_fat_test(check, work)
         ext4_limits_test(check, work, work / 'initrd.img-fixture')

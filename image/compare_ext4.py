@@ -7,11 +7,15 @@ from pathlib import Path
 import re
 import stat
 import struct
-import subprocess
 import tempfile
+import bounded
 
 ROOT = Path(__file__).resolve().parent.parent
 DEBUGFS = ROOT / 'local/toolroot/usr/sbin/debugfs'
+# One debugfs batch over a whole file system: a deadline and a bound on what it prints (its
+# listings of every folder, inode and attribute); measured in unit B3b's two-build runs.
+DEBUGFS_SECONDS = 1800
+DEBUGFS_OUTPUT = 1024 ** 3
 ENTRY = re.compile(r'^/(\d+)/([0-7]{6})/(\d+)/(\d+)/(.*)/(\d*)/$')
 ATTRIBUTE = re.compile(r'^  (\S+) \((\d+)\)(?: = (.*))?$')
 COMMAND = re.compile(r'^debugfs: (ls -p|ea_list|ea_get|stat) <(\d+)>(?: (.*))?$')
@@ -38,8 +42,10 @@ def load_excludes(path):
 def debugfs(image, lines, work):
     script = work / 'commands'
     script.write_text(''.join(line + '\n' for line in lines))
-    result = subprocess.run([str(DEBUGFS), '-f', str(script), str(image)],
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    # The image is a guest's file system (or one rebuilt from its archive): debugfs runs within
+    # image/bounded.py's bounds; what it dumps is never larger than the file system.
+    result = bounded.run([DEBUGFS, '-f', script, image], seconds=DEBUGFS_SECONDS,
+                         file_size=image.stat().st_size, output=DEBUGFS_OUTPUT, check=False)
     if result.returncode:
         raise RuntimeError(f'debugfs failed: {result.stderr.decode(errors="replace")[:400]}')
     return result.stdout.decode('utf-8', 'surrogateescape').splitlines()

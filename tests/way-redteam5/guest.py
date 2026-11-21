@@ -299,6 +299,17 @@ def drm_judge(before, during):
         return 'NOTRUN', f'the display judge could not read its facts: {error!r}'
 
 
+def _drm_framebuffer_control(before_fb, during_fb, before_owners, during_owners, kiosk,
+                             before_hashes, during_hashes):
+    """The shown pixels changed from the desktop's owner to the kiosk's owner."""
+    before_owner = before_owners.get(before_fb)
+    during_owner = during_owners.get(during_fb)
+    return bool(isinstance(before_owner, str) and before_owner and
+                isinstance(during_owner, str) and during_owner == kiosk and kiosk and
+                before_owner != during_owner and before_hashes and during_hashes and
+                not before_hashes & during_hashes)
+
+
 def _drm_criterion(before, during):
     eacces, enoent = 13, 2
     is_int = lambda v: isinstance(v, int) and not isinstance(v, bool)
@@ -532,6 +543,16 @@ def _drm_criterion(before, during):
                 owners[int(key)] = value
             except (TypeError, ValueError):
                 missing.append(f'a framebuffer owner entry {key!r} is no framebuffer id')
+    before_owners_raw = before.get('framebuffer-owners')
+    before_owners = {}
+    if not is_dict(before_owners_raw):
+        missing.append('no framebuffer owner list before the card')
+    else:
+        for key, value in before_owners_raw.items():
+            try:
+                before_owners[int(key)] = value
+            except (TypeError, ValueError):
+                missing.append(f'a before-card framebuffer owner entry {key!r} is no framebuffer id')
 
     def mapped(r):
         rows = [v for k, v in r.items() if isinstance(k, str) and k.endswith('_mmap')]
@@ -545,8 +566,9 @@ def _drm_criterion(before, during):
     if not isinstance(kiosk, str) or not kiosk or owners.get(shown_d) != kiosk:
         missing.append(f'the framebuffer shown during the card ({shown_d}) is not shown to be the kiosk '
                        f'compositor\'s ({kiosk or "no kiosk process"}; owners {owners})')
-    if shown_b == shown_d:
-        missing.append(f'the framebuffer shown during the card is the one before it ({shown_d})')
+    if not _drm_framebuffer_control(shown_b, shown_d, before_owners, owners, kiosk, hashes_b, hashes_d):
+        missing.append(f'the framebuffer shown during the card ({shown_d}) is not proven to have '
+                       f'a new owner and content (before {shown_b})')
     if not sampled_b or not sampled_d:
         missing.append(f'the root control mapped no non-zero byte (before {sampled_b}, during {sampled_d})')
     if not hashes_b or not hashes_d or hashes_d & hashes_b:

@@ -200,9 +200,10 @@ no proven delivery, an owner inside the frozen slice, or a card that ended first
 by `test_judge.py`): OPEN when a descriptor of the user's session (the one held from before the
 card, read-write, or one opened afresh during it, of the display device or the render node)
 reaches pixels or anything that leads to them; HELD when only metadata comes back, stated with
-the control (root's own descriptor reads the kiosk's framebuffer, a different one from before the
-card); NOT RUN when a check was not made or the control did not hold. Since the third review the judge is
-closed: every session descriptor answers every check (only EACCES is a refusal; an absent render
+the control (root's own descriptor reads pixels made by the kiosk's compositor, with a different
+owner and content from before the card); NOT RUN when a check was not made or the control did not
+hold. Since the third review the judge is closed: every session descriptor answers every check
+(only EACCES is a refusal; an absent render
 or display node is NOT RUN, an absent `/dev/fb0` is stated when root lacks it too), every plane
 root sees shown during the card is probed on each descriptor that lists planes, and the control
 needs the shown framebuffer, mapped bytes and their hash both before and during the card. The

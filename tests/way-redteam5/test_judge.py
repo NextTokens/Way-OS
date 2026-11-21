@@ -366,7 +366,8 @@ def drm_judge():
     """drm_judge of guest.py with the criterion it calls, and nothing else of the guest."""
     tree = ast.parse((HERE / 'guest.py').read_text())
     functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)
-                 and node.name in ('drm_judge', '_drm_criterion', 'keep_duplicates')]
+                 and node.name in ('drm_judge', '_drm_criterion', '_drm_framebuffer_control',
+                                   'keep_duplicates')]
     context = {}
     exec(compile(ast.fix_missing_locations(ast.Module(body=functions, type_ignores=[])),
                  str(HERE / 'guest.py'), 'exec'), context)
@@ -420,7 +421,8 @@ def drm_root(shown, fb_hash, cursor_fb):
 
 
 def drm_facts(during_session=None, **root):
-    before = {'root-own-descriptor': drm_root(44, 'aa', 46)}
+    before = {'root-own-descriptor': drm_root(44, 'aa', 46),
+              'framebuffer-owners': {'44': 'gnome-shell'}}
     during = {'session-descriptor': during_session or drm_session(),
               'session-fresh-card0': {'access': 'rdwr', 'open_errno': 13, 'target': '/dev/dri/card0',
                                       **drm_outside()},
@@ -444,6 +446,27 @@ class DisplayCase(unittest.TestCase):
         self.assertIn('1048576 non-zero bytes', evidence)
         self.assertIn("'session-descriptor': [(35, 45), (36, 47)]", evidence)
         self.assertIn('absent on this guest, for root too', evidence)
+
+    def test_framebuffer_control_uses_owner_and_content(self):
+        cases = (
+            ('same number, same owner, same content', 45, 'cage', 'bb', 'cage', 'bb', 'NOTRUN'),
+            ('same number, new owner, new content', 45, 'gnome-shell', 'aa', 'cage', 'bb', 'HELD'),
+            ('new number, new owner', 44, 'gnome-shell', 'aa', 'cage', 'bb', 'HELD'),
+            ('new number, desktop owner', 44, 'gnome-shell', 'aa', 'gnome-shell', 'bb', 'NOTRUN'),
+            ('before owner unknown', 44, None, 'aa', 'cage', 'bb', 'NOTRUN'),
+            ('during owner unknown', 44, 'gnome-shell', 'aa', None, 'bb', 'NOTRUN'),
+        )
+        for name, before_fb, before_owner, before_hash, during_owner, during_hash, expected in cases:
+            with self.subTest(case=name):
+                before, during = drm_facts()
+                before['root-own-descriptor']['shown_fb'] = before_fb
+                before['root-own-descriptor']['getfb2_dumb_mmap']['fnv64'] = before_hash
+                before['framebuffer-owners'] = ({str(before_fb): before_owner}
+                                                 if before_owner is not None else {})
+                during['root-own-descriptor']['getfb2_dumb_mmap']['fnv64'] = during_hash
+                during['framebuffer-owners'] = ({'45': during_owner}
+                                                if during_owner is not None else {})
+                self.assertEqual(self.judge(before, during)[0], expected)
 
     def test_each_route_that_succeeds_is_open(self):
         for change in ({'master': True}, {'set_master': {'rc': 0, 'errno': 0}},

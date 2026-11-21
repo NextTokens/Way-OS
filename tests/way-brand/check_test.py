@@ -5,6 +5,12 @@
 One clean branded disk must pass; one disk per rule, each changing one thing, must fail in that
 rule's group (and only be reported, exit 0, when that group is not enforced). Disks are made by
 an ordinary user with mke2fs -d, mkfs.vfat/mtools and sgdisk (tests/way-release/fixtures.py).
+
+The Debian base's profile (--base debian) has its own disks in that base's layout (no boot
+partition, /boot in the root file system), and one of the layout with a boot partition: a clean
+disk passes, and each failing disk fails with findings of exactly one rule, so that every rule
+(the positive ones included) is the only one that catches its case. The earlier base's rules do
+not judge a disk of the Debian layout (exit 3).
 """
 import importlib.util
 import os
@@ -64,7 +70,7 @@ def clean_esp():
             'EFI/Linux/way.efi': fixtures.pe_image({'.osrel': osrel, '.cmdline': b'quiet'})}
 
 
-def make_disk(work, name, root, boot, esp, links=()):
+def make_disk(work, name, root, boot, esp, links=(), boot_partition=True):
     folder = work / name
     if folder.exists():
         shutil.rmtree(folder)
@@ -74,11 +80,12 @@ def make_disk(work, name, root, boot, esp, links=()):
     for link, target in links:
         (source / link).parent.mkdir(parents=True, exist_ok=True)
         os.symlink(target, source / link)
-    boot_source = fixtures.tree(folder / 'boot', {k: (v.encode() if isinstance(v, str) else v)
-                                                  for k, v in boot.items()}, EPOCH)
-    parts = [('esp', fixtures.fat_image(folder / 'esp.img', esp, size=40 * MIB)),
-             ('boot', fixtures.ext4_image(folder / 'boot.img', boot_source, 16 * MIB, EPOCH)),
-             ('root', fixtures.ext4_image(folder / 'root.img', source, 24 * MIB, EPOCH))]
+    parts = [('esp', fixtures.fat_image(folder / 'esp.img', esp, size=40 * MIB))]
+    if boot_partition:
+        boot_source = fixtures.tree(folder / 'boot', {k: (v.encode() if isinstance(v, str) else v)
+                                                      for k, v in boot.items()}, EPOCH)
+        parts.append(('boot', fixtures.ext4_image(folder / 'boot.img', boot_source, 16 * MIB, EPOCH)))
+    parts.append(('root', fixtures.ext4_image(folder / 'root.img', source, 24 * MIB, EPOCH)))
     disk = fixtures.disk(folder / 'disk.qcow2', parts)
     for _kind, path in parts:
         Path(path).unlink()
@@ -183,7 +190,187 @@ def main():
             print(out + out_builder)
         shutil.rmtree(work / name)
     print(f'brand-check fixtures: {len(cases) - failures}/{len(cases)} PASS')
-    return 1 if failures else 0
+    debian_failures, debian_count = debian_cases(work)
+    print(f'brand-check debian fixtures: {debian_count - debian_failures}/{debian_count} PASS')
+    return 1 if failures or debian_failures else 0
+
+
+
+# The Debian base's login screen as gdm3 48.0-2 ships it (read on the Debian desktop): its dconf
+# profile, the compiled defaults built from /usr/share/gdm/dconf, whose 90-debian-settings is a
+# link to the administrator's /etc/gdm3/greeter.dconf-defaults, and the logo that file names
+# through the vendor-logos alternative.
+GREETER_PROFILE = 'user-db:user\nsystem-db:gdm\nfile-db:/usr/share/gdm/greeter-dconf-defaults\n'
+GREETER_DEFAULTS = 'etc/gdm3/greeter.dconf-defaults'
+GREETER_LOGO = '/usr/share/images/vendor-logos/logo-text-version-64.png'
+DEBIAN_ORIGIN = 'Vendor: Debian\nVendor-URL: https://www.debian.org/\nBugs: debbugs://bugs.debian.org\n'
+
+
+def debian_root():
+    """A clean root of the Debian layout as the Debian packages leave it: (files, links)."""
+    values = brand.conf(base='debian')
+    files, links = {}, [('etc/os-release', '../usr/lib/os-release')]
+    for path, (mode, text) in brand.identity(values, BUILD, 'debian').items():
+        if mode is None:
+            links.append((path.lstrip('/'), text))
+        else:
+            files[path.lstrip('/')] = text
+    diverted = brand.BASES['debian']['diverted'] + brand.BASES['debian']['hidden']
+    files.update({
+        'var/lib/dpkg/status': dpkg_status(['base-files', 'gnome-shell', 'gdm3', 'gnome-control-center',
+                                            'waylinux-brand', 'waylinux-base-files']),
+        'var/lib/dpkg/diversions': ''.join(f'{p}\n{p}.distrib\nwaylinux-base-files\n' for p in diverted),
+        # Debian's own copies, kept aside by the diversions: never read as shown files.
+        'usr/lib/os-release.distrib': 'PRETTY_NAME="Debian GNU/Linux 13 (trixie)"\nID=debian\n',
+        'etc/issue.distrib': 'Debian GNU/Linux 13 \\n \\l\n\n',
+        # debconf's logo, diverted aside: no icon lookup finds it by that name.
+        'usr/share/pixmaps/debian-logo.png.distrib': b'\x89PNG debconf',
+        # A comment of a keyfile is not shown (gsettings-desktop-schemas' override has one).
+        'usr/share/glib-2.0/schemas/10_gsettings-desktop-schemas.gschema.override':
+            '# not in Debian yet, see https://bugs.debian.org/1\n[org.gnome.desktop.interface]\nclock-show-date=true\n',
+        'etc/dpkg/origins/debian': DEBIAN_ORIGIN,
+        f"etc/dpkg/origins/{values['ID']}": brand.origins(values),
+        'usr/share/icons/hicolor/scalable/apps/waylinux-logo.svg': brand.source('logo', values),
+        'usr/share/pixmaps/waylinux-logo-text-dark.svg': brand.source('wordmark', values, 'dark'),
+        'usr/share/backgrounds/waylinux/waylinux-dark.png': b'\x89PNG dark',
+        'usr/share/backgrounds/waylinux/waylinux-light.png': b'\x89PNG light',
+        'usr/share/gnome-background-properties/waylinux.xml': brand.background_properties(values),
+        'usr/share/glib-2.0/schemas/90_waylinux-brand.gschema.override': brand.gschema_override(values, 'debian'),
+        # GNOME's own defaults, overridden by ours (a later name wins).
+        'usr/share/glib-2.0/schemas/10_gnome.gschema.override':
+            "[org.gnome.desktop.background]\npicture-uri='file:///usr/share/backgrounds/gnome/adwaita-l.jxl'\n",
+        brand.VENDOR_LOGOS.lstrip('/') + '/logo-text-version-64.png': b'\x89PNG logo',
+        'var/lib/dpkg/alternatives/vendor-logos': f'auto\n/usr/share/images/vendor-logos\n\n{brand.VENDOR_LOGOS}\n60\n\n',
+        'etc/dconf/profile/user': 'user-db:user\nsystem-db:local\n',
+        'usr/share/dconf/profile/gdm': GREETER_PROFILE,
+        'usr/share/gdm/dconf/00-upstream-settings': "[org/gnome/desktop/session]\nsession-name='gnome-login'\n",
+        'etc/dconf/db/local.d/01-way': "[org/gnome/desktop/interface]\nclock-format='24h'\n",
+        GREETER_DEFAULTS: f"[org/gnome/login-screen]\nlogo='{GREETER_LOGO}'\nenable-smartcard-authentication=false\n",
+        'usr/share/applications/org.gnome.Terminal.desktop': '[Desktop Entry]\nName=Terminal\nExec=gnome-terminal\n',
+        'etc/hostname': values['DEFAULT_HOSTNAME'] + '\n',
+        'etc/apt/sources.list.d/debian.sources': '# The Debian archive, a dated snapshot\nTypes: deb\n'
+            'URIs: https://snapshot.debian.org/archive/debian/20261118T000000Z\nSuites: trixie\n'
+            'Components: main\nEnabled: no\n',
+        'boot/grub/grub.cfg': "menuentry 'WayLinux' --class waylinux {\n  linux /boot/vmlinuz-7.3.4-way+\n}\n",
+        'boot/vmlinuz-7.3.4-way+': fixtures.pe_image({'.text': b'stub'}),
+    })
+    links += [('usr/share/gdm/dconf/90-debian-settings', '/etc/gdm3/greeter.dconf-defaults'),
+              ('usr/share/images/vendor-logos', '/etc/alternatives/vendor-logos'),
+              ('etc/alternatives/vendor-logos', brand.VENDOR_LOGOS)]
+    return files, links
+
+
+def rules_of(out):
+    """The rule names of the findings a run printed."""
+    return {line.split()[0] for line in out.splitlines() if line.startswith('  ') and not line.startswith('  kept ')}
+
+
+def debian_cases(work):
+    cases = []
+
+    def case(name, group, rule, root=None, drop=(), links=None, drop_links=(), esp=None, boot=None):
+        files, base_links = debian_root()
+        files.update(root or {})
+        for key in drop:
+            files.pop(key)
+        base_links = [l for l in base_links if l[0] not in drop_links] + list(links or ())
+        cases.append((name, group, rule, files, base_links, esp or {}, boot))
+
+    esp = {'EFI/BOOT/BOOTX64.EFI': fixtures.pe_image({'.text': b'stub'})}
+    status = lambda *names: dpkg_status(['waylinux-brand', *names])
+    case('debian-clean', None, None)
+    # The same disk with a boot partition (the layout a later unit gives the Debian disk): the
+    # loader's menu is read there.
+    case('debian-clean-boot-partition', None, None, drop=['boot/grub/grub.cfg', 'boot/vmlinuz-7.3.4-way+'],
+         boot={'grub/grub.cfg': "menuentry 'WayLinux' {\n}\n"})
+    case('debian-grub-boot-partition', 'identity', 'shown-name', drop=['boot/grub/grub.cfg'],
+         boot={'grub/grub.cfg': "menuentry 'Debian GNU/Linux' {\n}\n"})
+    case('debian-identity-os-release-id', 'identity', 'os-release', root={'usr/lib/os-release': 'NAME="Other"\nID=other\n'})
+    case('debian-identity-issue', 'identity', 'shown-name', root={'etc/issue': 'Debian GNU/Linux 13 \\n \\l\n'})
+    # getty shows every line of issue: a line starting with '#' is no comment there.
+    case('debian-identity-issue-hash', 'identity', 'shown-name', root={'etc/issue': '# Debian GNU/Linux 13\n'})
+    case('debian-identity-earlier-base-name', 'identity', 'shown-name',
+         root={'usr/share/applications/x.desktop': '[Desktop Entry]\nName=Ubuntu Software\n'})
+    case('debian-identity-motd-extra-line', 'identity', 'shown-name',
+         root={'etc/motd': '\n' + brand.legal(brand.conf(base='debian'), 'debian') +
+               'The programs included with the Debian GNU/Linux system are free software;\n'})
+    case('debian-identity-codename', 'identity', 'shown-name', root={'etc/issue.net': 'WayLinux (trixie)\n'})
+    case('debian-identity-compound', 'identity', 'compound-name', root={'usr/lib/os-release':
+         brand.os_release(brand.conf(base='debian'), BUILD, 'debian').replace('ID_LIKE=debian', 'ID_LIKE=debian-like')})
+    case('debian-identity-not-diverted', 'identity', 'diversion', root={'var/lib/dpkg/diversions':
+         ''.join(f'{p}\n{p}.distrib\nwaylinux-base-files\n' for p in brand.BASES['debian']['diverted'] if p != '/etc/motd')})
+    # The hidden file's diversion is required too (its .distrib alone is no proof).
+    case('debian-identity-hidden-not-diverted', 'identity', 'diversion', root={'var/lib/dpkg/diversions':
+         ''.join(f'{p}\n{p}.distrib\nwaylinux-base-files\n' for p in brand.BASES['debian']['diverted'])})
+    case('debian-identity-vendor', 'identity', 'vendor', drop_links=['etc/dpkg/origins/default'],
+         links=[('etc/dpkg/origins/default', 'debian')])
+    case('debian-identity-grub', 'identity', 'shown-name',
+         root={'boot/grub/grub.cfg': "menuentry 'Debian GNU/Linux' --class debian {\n}\n"})
+    case('debian-brand-package', 'brand', 'package', root={'var/lib/dpkg/status': status('desktop-base')})
+    case('debian-brand-path', 'brand', 'path', root={'usr/share/desktop-base/active-theme/info': 'x\n'})
+    case('debian-brand-logo-file', 'brand', 'path', root={'usr/share/pixmaps/debian-security.png': b'\x89PNG'})
+    case('debian-brand-debconf-logo', 'brand', 'path', root={'usr/share/pixmaps/debian-logo.png': b'\x89PNG'})
+    case('debian-identity-keyfile-value', 'identity', 'shown-name', root={'etc/dconf/db/local.d/60-x':
+         "[org/gnome/desktop/interface]\n# a comment\ndocument-font-name='Debian Sans 11'\n"})
+    case('debian-brand-emblem', 'brand', 'path',
+         root={'usr/share/icons/hicolor/64x64/emblems/emblem-debian.png': b'\x89PNG'})
+    case('debian-brand-user-picture', 'brand', 'path', root={'etc/skel/.face': b'\x89PNG'})
+    case('debian-brand-own-logo-missing', 'brand', 'logo', drop=['usr/share/icons/hicolor/scalable/apps/waylinux-logo.svg'])
+    # The positive rules.
+    case('debian-alternative-choice', 'brand', 'alternative-choice', root={'var/lib/dpkg/alternatives/vendor-logos':
+         f'auto\n/usr/share/images/vendor-logos\n\n{brand.VENDOR_LOGOS}\n60\n/usr/share/desktop-base/debian-logos\n50\n\n'})
+    case('debian-alternative-other-link', 'brand', 'alternative-choice',
+         links=[('etc/alternatives/desktop-grub', '/usr/share/images/desktop-base/desktop-grub.png')])
+    # The login screen names our wordmark itself: only the vendor-logos registration is missing.
+    case('debian-alternative-missing', 'brand', 'alternative',
+         drop=['var/lib/dpkg/alternatives/vendor-logos'],
+         drop_links=['usr/share/images/vendor-logos', 'etc/alternatives/vendor-logos'],
+         root={'etc/dconf/db/gdm.d/90-way': "[org/gnome/login-screen]\nlogo='/usr/share/pixmaps/waylinux-logo-text-dark.svg'\n"})
+    case('debian-setting-background', 'brand', 'setting', root={'etc/dconf/db/local.d/50-x':
+         "[org/gnome/desktop/background]\npicture-uri='file:///usr/share/images/desktop-base/desktop-background.xml'\n"})
+    case('debian-setting-lock-screen', 'brand', 'setting', root={'etc/dconf/db/local.d/50-x':
+         "[org/gnome/desktop/screensaver]\npicture-uri='file:///usr/share/backgrounds/gnome/adwaita-l.jxl'\n"})
+    case('debian-setting-later-override', 'brand', 'setting', root={'usr/share/glib-2.0/schemas/95_x.gschema.override':
+         "[org.gnome.desktop.background]\npicture-uri-dark='file:///usr/share/backgrounds/gnome/adwaita-d.jxl'\n"})
+    # A setting that names a folder under the brand's own: not a picture.
+    case('debian-setting-folder', 'brand', 'setting', root={
+         'usr/share/backgrounds/waylinux/old/waylinux-dark.png': b'\x89PNG',
+         'etc/dconf/db/local.d/50-x': "[org/gnome/desktop/screensaver]\npicture-uri='file:///usr/share/backgrounds/waylinux/old'\n"})
+    case('debian-setting-not-drawn', 'brand', 'background-drawn', root={'etc/dconf/db/local.d/02-way-background':
+         "[org/gnome/desktop/background]\npicture-options='none'\n"})
+    case('debian-setting-login-logo', 'brand', 'setting',
+         root={GREETER_DEFAULTS: "[org/gnome/login-screen]\nlogo='/usr/share/images/desktop-base/login-logo.png'\n"})
+    case('debian-setting-login-logo-missing-file', 'brand', 'setting',
+         drop=[brand.VENDOR_LOGOS.lstrip('/') + '/logo-text-version-64.png'],
+         root={brand.VENDOR_LOGOS.lstrip('/') + '/logo.svg': 'x'})
+    case('debian-services-package', 'services', 'package', root={'var/lib/dpkg/status': status('reportbug')})
+    case('debian-services-archive-source', 'services', 'archive-source', root={'etc/apt/sources.list.d/debian.sources':
+         'Types: deb\nURIs: http://deb.debian.org/debian/\nSuites: trixie\nComponents: main\n'})
+    case('debian-boot-esp-directory', 'boot', 'path', esp={'EFI/debian/grubx64.efi': b'MZ'})
+    case('debian-boot-kernel-file', 'boot', 'path', root={'boot/vmlinuz-6.12.48+deb13-amd64': b'x'})
+    case('debian-boot-kernel-package', 'boot', 'package', root={'var/lib/dpkg/status': status('linux-image-amd64')})
+
+    failures = 0
+    groups = ('brand', 'dress', 'identity', 'services', 'boot')
+    for name, group, rule, files, links, extra_esp, boot in cases:
+        disk = make_disk(work, name, files, boot or {}, {**esp, **extra_esp}, links, boot_partition=boot is not None)
+        code, out = run_check(disk, '--base', 'debian')
+        rules = rules_of(out)
+        if group is None:
+            ok = code == 0 and not rules
+        else:
+            ok = code == 1 and rules == {rule} and f'brand-check {group} (enforced): 0' not in out and \
+                all(f'brand-check {g} (enforced): 0 finding' in out for g in groups if g != group)
+        if name == 'debian-clean':
+            # The earlier base's rules do not judge a disk of this layout, and say how it is judged.
+            default, said = run_check(disk)
+            ok = ok and default == 3 and '--base debian' in said
+        print(f'brand-check case {name}: {"PASS" if ok else "FAIL"} (exit={code}, rules={sorted(rules)})')
+        if not ok:
+            failures += 1
+            print(out)
+        shutil.rmtree(work / name)
+    return failures, len(cases)
 
 
 if __name__ == '__main__':

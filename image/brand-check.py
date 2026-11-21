@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Build-time brand check of a BUILT image: the distributor's marks must not be shown.
 
-    brand-check.py [--builder | --enforce G,.. --report G,..] [--json OUT] DISK
+    brand-check.py [--base ubuntu|debian] [--builder | --enforce G,.. --report G,..] [--json OUT] DISK
 
 DISK is the raw canonical disk the builders make, or a qcow2 (converted to a private raw copy
 under local/ first). It is read through the project's unprivileged readers only: the root and
@@ -41,12 +41,30 @@ are deny-listed instead, so their carrier cannot be installed without a finding.
 
 Enforced groups fail the check (exit 1) on any finding; reported groups are printed only.
 
-The rules name the marks of the default base's distributor (Ubuntu). On an image built on the
-Debian base (its os-release ID is debian, and it has no boot partition) the check does NOT RUN:
-it prints "brand-check: NOT RUN" with the reason and exits 3, never 0, and its JSON says
-"verdict": "not-run". The brand packages and these lists are re-aimed at Debian by the unit
-after the Debian image (B6 way-debbrand); until then such an image may carry Debian's marks. The
-default enforces every group: what a published preview needs, and what the image builders run
+Rules are per base, chosen by --base with the tree's selector values (as image/packages/check.py
+--base debian is): ubuntu (the default, the earlier base) or debian. The Debian profile:
+  - the groups above with Debian's names beside the earlier base's (shown names, packages,
+    paths: desktop-base's artwork folders and Debian's logos, the loader's folder /EFI/debian and
+    the base's kernels and initrds in /boot);
+  - the identity files of the Debian packages (os-release, issue, issue.net, motd with its
+    attribution lines, dpkg's vendor record), no compound of the base's name in them (Debian's
+    trademark policy: the word on its own), and every path waylinux-base-files diverts diverted
+    by it (/var/lib/dpkg/diversions);
+  - POSITIVE rules, because Debian's artwork sits behind paths that do not say its name: dpkg's
+    vendor (origins/default) is the brand's, with Parent: Debian; the vendor-logos alternative
+    is registered and points at the brand's folder; no alternative has a choice in a denied
+    folder or one that names the base; the effective background, lock-screen and login-logo
+    settings name the brand's files, and the background is drawn (picture-options is not
+    'none'). An effective value is read from the keyfiles, not from compiled databases: the
+    schema overrides, then the dconf databases of the user's and the login screen's profiles
+    (the login screen's compiled defaults by the folder they are made from), each in the order
+    GLib and dconf apply them;
+  - the loader's menu where the disk has it: the boot partition when the disk has one, else
+    /boot in the root file system (the Debian disk today).
+A disk whose layout is not the chosen base's is not judged: on a disk in the Debian base's layout
+(no boot partition) without --base debian the check says so, names the option and exits 3, never
+0 (its JSON says "verdict": "not-run"). --base debian reads a disk of either layout.
+The default enforces every group: what a published preview needs, and what the image builders run
 since the preview stack (all five groups landed). A finding names its group, rule and path.
 
 A package that matches a rule but must stay is an exact exception (KEPT): one name, the kept
@@ -177,11 +195,72 @@ OS_RELEASE_ALLOWED = re.compile(r'^(ID_LIKE|UBUNTU_CODENAME)=')
 # Exactly these two lines, with one Debian version token and nothing else.
 LOADER_VERSION = re.compile(r'^(NAME="systemd-boot |VERSION=")[0-9][0-9A-Za-z.+~]*-[0-9A-Za-z.+~]+"$')
 
+# The Debian base's profile (--base debian): Debian's names beside the earlier base's, which no
+# image may show either. Debian 13's look: desktop-base (its theme is "ceratopsian").
+DEBIAN_SHOWN = re.compile(SHOWN.pattern + r'|debian|trixie|ceratopsian')
+DEBIAN_PACKAGES = PACKAGES + [
+    ('brand', 'desktop-base'), ('brand', 'plymouth-themes'), ('brand', 'plymouth-theme-*'),
+    ('services', 'reportbug'), ('services', 'python3-reportbug'), ('services', 'popularity-contest'),
+]
+# What desktop-base 13.0.4 installs outside the folders of other packages (its file list, read
+# on the Debian desktop), and Debian's logos by name wherever they are.
+DEBIAN_PATHS = PATHS + [
+    ('brand', '/usr/share/desktop-base'), ('brand', '/usr/share/images/desktop-base'),
+    ('brand', '/usr/share/icons/desktop-base'), ('brand', '/usr/share/icons/vendor'),
+    ('brand', '/usr/share/icons/*/*/emblems/emblem-debian*'),
+    # An icon of /usr/share/pixmaps is found by its name and these suffixes; waylinux-base-files
+    # diverts debconf's logo aside (to *.distrib, a name no icon lookup finds).
+    ('brand', '/usr/share/pixmaps/debian*.png'), ('brand', '/usr/share/pixmaps/debian*.svg'),
+    ('brand', '/usr/share/pixmaps/debian*.xpm'),
+    ('brand', '/usr/share/gnome-background-properties/debian*'), ('brand', '/usr/share/wallpapers/*'),
+    ('brand', '/usr/share/plymouth/themes/*'), ('brand', '/usr/share/plasma/look-and-feel/org.debian.*'),
+    ('brand', '/etc/skel/.face*'), ('brand', '/etc/xdg/kcm-about-distrorc'),
+]
+DEBIAN_BOOT_PATHS = BOOT_PATHS + [('boot', 'esp', '/EFI/debian'), ('boot', 'boot', '/vmlinuz-*-amd64'),
+                                  ('boot', 'boot', '/initrd.img-*-amd64')]
+DEBIAN_SHOWN_FILES = SHOWN_FILES + [
+    ('identity', '/etc/motd'), ('identity', '/usr/share/gnome-background-properties/*.xml'),
+    ('identity', '/usr/share/gdm/dconf/*'),
+]
+# The identity files the Debian packages write, read for a compound of the base's name (the
+# trademark policy: the word on its own, "neither abbreviated or hyphenated, nor combined with
+# any other word"), allowed lines included.
+DEBIAN_IDENTITY = ('/usr/lib/os-release', '/etc/os-release', '/etc/issue', '/etc/issue.net', '/etc/motd',
+                   '/etc/dpkg/origins/default')
+COMPOUND = re.compile(r'(?i)[A-Za-z0-9][-_]?debian|debian[-_]?[A-Za-z0-9]')
+# A gnome-background-properties entry shows its <name> only.
+XML_NAME = re.compile(r'<name>')
+# Files whose lines starting with '#' are comments, never shown (keyfiles, GRUB's defaults).
+COMMENTED = ('/usr/share/glib-2.0/schemas/*', '/etc/dconf/db/*', '/usr/share/gdm/dconf/*',
+             '/etc/gdm3/greeter.dconf-defaults', '/etc/default/grub', '/etc/default/grub.d/*')
+# The settings that show artwork, and what each must name (the positive rules): (schema, key,
+# profile, allowed path prefixes). A value is the last one GLib and dconf give for that profile.
+BACKGROUNDS = '/usr/share/backgrounds/waylinux/'
+LOGOS = ('/usr/share/pixmaps/waylinux-logo', '/usr/share/icons/hicolor/', brand_conf.VENDOR_LOGOS + '/')
+SETTINGS = [
+    ('org.gnome.desktop.background', 'picture-uri', 'user', (BACKGROUNDS,)),
+    ('org.gnome.desktop.background', 'picture-uri-dark', 'user', (BACKGROUNDS,)),
+    ('org.gnome.desktop.screensaver', 'picture-uri', 'user', (BACKGROUNDS,)),
+    ('org.gnome.login-screen', 'logo', 'gdm', LOGOS),
+]
+# The compiled databases a dconf profile names by file (file-db:), and the keyfiles each is
+# compiled from (Debian's gdm3 builds the login screen's defaults from that folder).
+FILE_DBS = {'/usr/share/gdm/greeter-dconf-defaults': '/usr/share/gdm/dconf'}
+# The alternative the brand registers, and its folder.
+ALTERNATIVES = {'vendor-logos': ('/usr/share/images/vendor-logos', brand_conf.VENDOR_LOGOS)}
+PROFILES = {
+    'ubuntu': dict(shown=SHOWN, packages=PACKAGES, paths=PATHS, boot_paths=BOOT_PATHS,
+                   shown_files=SHOWN_FILES, attribution='/etc/legal', positive=False),
+    'debian': dict(shown=DEBIAN_SHOWN, packages=DEBIAN_PACKAGES, paths=DEBIAN_PATHS,
+                   boot_paths=DEBIAN_BOOT_PATHS, shown_files=DEBIAN_SHOWN_FILES, attribution='/etc/motd',
+                   positive=True),
+}
 
-def legal_allowed():
-    """The attribution lines of /etc/legal, from the brand's one configuration."""
-    values = brand_conf.conf()
-    return {line.strip() for line in brand_conf.legal(values).splitlines() if line.strip()}
+
+def legal_allowed(base='ubuntu'):
+    """The attribution lines (/etc/legal, on Debian /etc/motd), from the brand's one configuration."""
+    values = brand_conf.conf(base=base)
+    return {line.strip() for line in brand_conf.legal(values, base).splitlines() if line.strip()}
 
 
 class Image:
@@ -201,6 +280,40 @@ class Image:
 
     def fs(self, name):
         return {'root': self.root, 'boot': self.boot}[name]
+
+    def boot_place(self, path):
+        """(filesystem, path) of a path of /boot: the boot partition when the disk has one, else
+        /boot in the root file system (the Debian disk today)."""
+        return ('boot', path) if self.boot else ('root', '/boot' + path)
+
+    def realpath(self, name, path, depth=0):
+        """The path with every symbolic link resolved inside the filesystem, or None when a
+        component is missing."""
+        fs = self.fs(name)
+        if depth > 16:
+            raise ext4.Unsupported(f'symbolic link loop at {path}')
+        inode, done = fs.inode(2), []
+        parts = [p for p in os.path.normpath('/' + path).strip('/').split('/') if p]
+        for index, part in enumerate(parts):
+            if not stat.S_ISDIR(inode.mode):
+                return None
+            number = next((n for n, _k, entry in fs.entries(inode) if entry == part), None)
+            if number is None:
+                return None
+            inode = fs.inode(number)
+            if stat.S_ISLNK(inode.mode):
+                target = self.link(fs, inode)
+                base = '/' if target.startswith('/') else '/' + '/'.join(done)
+                return self.realpath(name, os.path.join(base, target, *parts[index + 1:]), depth + 1)
+            done.append(part)
+        return '/' + '/'.join(done)
+
+    def readlink(self, name, path):
+        """The target of a symbolic link, or None when the path is not one."""
+        inode = self.lookup(name, path, follow=False)
+        if inode is None or not stat.S_ISLNK(inode.mode):
+            return None
+        return self.link(self.fs(name), inode)
 
     def lookup(self, name, path, follow=True, depth=0):
         """The inode of a path, or None; symbolic links are followed inside the filesystem."""
@@ -236,14 +349,22 @@ class Image:
         return fs.read(inode).decode('utf-8', 'surrogateescape')
 
     def glob(self, name, pattern):
-        """Paths matching a glob whose wildcards are in the last component only."""
+        """Paths matching a glob; a wildcard matches names in one directory level, as fnmatch
+        does, in any component."""
         folder, leaf = pattern.rsplit('/', 1)
-        directory = self.lookup(name, folder or '/')
-        if directory is None or not stat.S_ISDIR(directory.mode):
-            return []
+        if any(c in folder for c in '*?['):
+            folders = self.glob(name, folder)
+        else:
+            folders = [folder]
+        found = []
         fs = self.fs(name)
-        return sorted(f'{folder}/{entry}' for _n, _k, entry in fs.entries(directory)
-                      if fnmatch.fnmatchcase(entry, leaf))
+        for path in folders:
+            directory = self.lookup(name, path or '/')
+            if directory is None or not stat.S_ISDIR(directory.mode):
+                continue
+            found += [f'{path}/{entry}' for _n, _k, entry in fs.entries(directory)
+                      if entry not in ('.', '..') and fnmatch.fnmatchcase(entry, leaf)]
+        return sorted(found)
 
     def text(self, name, path):
         inode = self.lookup(name, path)
@@ -307,13 +428,18 @@ def pe_section(data, wanted):
 
 
 def pe_files(image):
-    """(partition, path, bytes) of every PE file on the EFI partition and the boot partition."""
+    """(partition, path, bytes) of every PE file on the EFI partition and in /boot (the boot
+    partition, or the root file system's /boot)."""
     for path in image.esp_regular():
         data = image.esp_file(path)
         if data and data[:2] == b'MZ':
             yield 'esp', path, data
-    fs = image.fs('boot')
-    folders = [('', fs.inode(2))]
+    name, top = image.boot_place('')
+    fs = image.fs(name)
+    start = image.lookup(name, top or '/')
+    if start is None or not stat.S_ISDIR(start.mode):
+        return
+    folders = [(top, start)]
     while folders:
         folder, inode = folders.pop()
         for number, _kind, entry in fs.entries(inode):
@@ -323,7 +449,7 @@ def pe_files(image):
                 folders.append((path, child))
             elif stat.S_ISREG(child.mode) and 0x40 <= child.size <= ext4.MAX_FILE and \
                     fs.read(child, limit=2) == b'MZ':
-                yield 'boot', path, fs.read(child)
+                yield name, path, fs.read(child)
 
 
 def enabled_sources(path, text):
@@ -348,19 +474,23 @@ def enabled_sources(path, text):
     return found
 
 
-def shown_findings(image, group, path, text, kind='root', os_release=False):
+def shown_findings(image, group, path, text, kind='root', os_release=False, base='ubuntu'):
     findings = []
-    legal = legal_allowed() if path == '/etc/legal' else set()
+    profile = PROFILES[base]
+    legal = legal_allowed(base) if path == profile['attribution'] and kind == 'root' else set()
     lines_rule = SHOWN_LINES.get(Path(path).suffix)
+    if base != 'ubuntu' and path.startswith('/usr/share/gnome-background-properties/'):
+        lines_rule = XML_NAME
     group = next((g for pattern, g in FILE_GROUPS if fnmatch.fnmatchcase(path, pattern)), group)
     # A script shows what it prints, not its comments.
-    script = path.startswith('/etc/update-motd.d/')
+    script = path.startswith('/etc/update-motd.d/') or base != 'ubuntu' and kind == 'root' and \
+        any(fnmatch.fnmatchcase(path, pattern) for pattern in COMMENTED)
     for number, line in enumerate(text.splitlines(), 1):
         if lines_rule and not lines_rule.match(line):
             continue
         if script and line.lstrip().startswith('#'):
             continue
-        if not SHOWN.search(line):
+        if not profile['shown'].search(line):
             continue
         if line.strip() in legal or (os_release or path.endswith('/os-release')) and \
                 OS_RELEASE_ALLOWED.match(line):
@@ -371,30 +501,168 @@ def shown_findings(image, group, path, text, kind='root', os_release=False):
     return findings
 
 
-def boot_findings(image, packages):
+def boot_findings(image, packages, base='ubuntu'):
     """The boot group: way-previewkernel's seam (kernels, boot entries, EFI signatures)."""
     findings = []
     for group, pattern in BOOT_RULES:
         for name in packages:
             if fnmatch.fnmatchcase(name, pattern):
                 findings.append((group, 'package', name, pattern))
-    for group, part, pattern in BOOT_PATHS:
+    for group, part, pattern in PROFILES[base]['boot_paths']:
         if part == 'esp':
-            hits = [p for p in image.esp_paths() if fnmatch.fnmatchcase(p.lower(), pattern.lower())]
+            hits = [(part, p) for p in image.esp_paths() if fnmatch.fnmatchcase(p.lower(), pattern.lower())]
         else:
-            hits = image.glob(part, pattern)
-        findings += [(group, 'path', f'{part}:{hit}', pattern) for hit in hits]
+            name, place = image.boot_place(pattern)
+            hits = [(name, hit) for hit in image.glob(name, place)]
+        findings += [(group, 'path', f'{name}:{hit}', pattern) for name, hit in hits]
     return findings
 
 
-def check(raw):
-    image = Image(raw)
+def denied(path, base):
+    """Whether a root path is in a denied folder or file of the base's PATHS, or names the base."""
+    parts = path.rstrip('/').split('/')
+    ancestors = ['/'.join(parts[:i]) for i in range(2, len(parts) + 1)]
+    return bool(PROFILES[base]['shown'].search(path)) or any(
+        fnmatch.fnmatchcase(a, pattern) for a in ancestors for _g, pattern in PROFILES[base]['paths'])
+
+
+def keyfile(text):
+    """{(schema, key): value} of a GSettings override or a dconf keyfile; dconf's paths
+    (org/gnome/x) are read as the schema ids they hold (org.gnome.x)."""
+    values, group = {}, None
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith('#'):
+            continue
+        match = re.fullmatch(r'\[([^]]*)\]', line)
+        if match:
+            group = match[1].strip().strip('/').replace('/', '.')
+            continue
+        key, sep, value = line.partition('=')
+        if group is not None and sep and re.fullmatch(r'[a-z0-9-]+', key.strip()):
+            values[(group, key.strip())] = value.strip()
+    return values
+
+
+def keyfiles(image, folder):
+    """The keyfiles of a folder in the order they are applied (the last one wins)."""
+    files = []
+    for path in image.glob('root', folder.rstrip('/') + '/*'):
+        text = image.text('root', path)
+        if text is not None:
+            files.append((path, text))
+    return files
+
+
+def effective(image, profile):
+    """{(schema, key): (value, where)} as a profile's sessions read it: the schema overrides in
+    name order (the last wins, as glib-compile-schemas applies them), then the profile's dconf
+    databases from the last to the first (the first wins), each database's keyfiles in name
+    order. The user's own database is empty in an image and is not read."""
+    values = {}
+    for path, text in keyfiles(image, '/usr/share/glib-2.0/schemas'):
+        if path.endswith('.gschema.override'):
+            values.update({k: (v, path) for k, v in keyfile(text).items()})
+    text = image.text('root', f'/etc/dconf/profile/{profile}') or \
+        image.text('root', f'/usr/share/dconf/profile/{profile}') or ''
+    databases = [line.strip() for line in text.splitlines() if line.strip() and not line.startswith('#')]
+    for entry in reversed(databases):
+        kind, _sep, name = entry.partition(':')
+        if kind == 'system-db' and re.fullmatch(r'[A-Za-z0-9_.-]+', name):
+            folder = f'/etc/dconf/db/{name}.d'
+        elif kind == 'file-db' and name in FILE_DBS:
+            folder = FILE_DBS[name]
+        else:
+            continue
+        for path, body in keyfiles(image, folder):
+            values.update({k: (v, path) for k, v in keyfile(body).items()})
+    return values
+
+
+def unquote(value):
+    match = re.fullmatch(r"'([^'\\]*)'", value)
+    return match[1] if match else None
+
+
+def positive_findings(image, base):
+    """The rules that require the brand's own files where Debian's artwork hides behind paths
+    that do not name it."""
+    findings = []
+    values = brand_conf.conf(base=base)
+    # dpkg's vendor is the brand's, child of Debian.
+    origin = f'/etc/dpkg/origins/{values["ID"]}'
+    vendor = image.text('root', origin) or ''
+    if image.realpath('root', '/etc/dpkg/origins/default') != origin or \
+            f'Vendor: {values["NAME"]}' not in vendor.splitlines() or 'Parent: Debian' not in vendor.splitlines():
+        findings.append(('identity', 'vendor', 'root:/etc/dpkg/origins/default',
+                         f'dpkg\'s vendor is not {values["NAME"]} with Parent: Debian'))
+    # Every identity file of the packages, and every file it hides, is diverted by
+    # waylinux-base-files.
+    lines = (image.text('root', '/var/lib/dpkg/diversions') or '').splitlines()
+    diverted = {tuple(lines[i:i + 3]) for i in range(0, len(lines) - 2, 3)}
+    for path in brand_conf.BASES[base]['diverted'] + brand_conf.BASES[base]['hidden']:
+        if (path, path + '.distrib', 'waylinux-base-files') not in diverted:
+            findings.append(('identity', 'diversion', f'root:{path}', 'not diverted by waylinux-base-files'))
+    # The brand's alternatives point at its folders; no alternative's record (its links and
+    # choices) names a denied path, and no link of /etc/alternatives points at one.
+    for name, (link, folder) in ALTERNATIVES.items():
+        target = image.readlink('root', f'/etc/alternatives/{name}')
+        folder_inode = image.lookup('root', folder)
+        if image.readlink('root', link) != f'/etc/alternatives/{name}' or target != folder or \
+                folder_inode is None or not stat.S_ISDIR(folder_inode.mode):
+            findings.append(('brand', 'alternative', f'root:/etc/alternatives/{name}',
+                             f'{link} does not resolve to {folder} (is {target!r})'))
+    for path in image.glob('root', '/var/lib/dpkg/alternatives/*'):
+        text = image.text('root', path) or ''
+        for choice in sorted({line.strip() for line in text.splitlines() if line.startswith('/')}):
+            if denied(choice, base):
+                findings.append(('brand', 'alternative-choice', f'root:{path}', choice[:160]))
+    for path in image.glob('root', '/etc/alternatives/*'):
+        target = image.readlink('root', path)
+        if target and denied(target, base):
+            findings.append(('brand', 'alternative-choice', f'root:{path}', target[:160]))
+    # The effective settings name the brand's files, and the background is drawn.
+    profiles = {}
+    for schema, key, profile, prefixes in SETTINGS:
+        current = profiles.setdefault(profile, effective(image, profile))
+        value, where = current.get((schema, key), ('', 'no setting'))
+        path = unquote(value) or ''
+        path = path[len('file://'):] if path.startswith('file://') else path
+        real = image.realpath('root', path) if path.startswith('/') else None
+        if not real or not any(real.startswith(p) for p in prefixes) or image.text('root', real) is None:
+            findings.append(('brand', 'setting', f'root:{where}', f'{schema} {key}={value[:120]} is not the brand\'s file'))
+    value, where = profiles['user'].get(('org.gnome.desktop.background', 'picture-options'), ('', ''))
+    if unquote(value) == 'none':
+        findings.append(('brand', 'background-drawn', f'root:{where}', 'org.gnome.desktop.background picture-options=none'))
+    # No compound of the base's name in the identity files, allowed lines included.
+    for path in DEBIAN_IDENTITY:
+        for number, line in enumerate((image.text('root', path) or '').splitlines(), 1):
+            if COMPOUND.search(line):
+                findings.append(('identity', 'compound-name', f'root:{path}:{number}', line.strip()[:160]))
+    return findings
+
+
+def open_image(raw, base):
+    """The disk read in the base's layout: the earlier base's always has a boot partition; the
+    Debian disk has none today and may get one (both are read)."""
+    if base == 'ubuntu':
+        return Image(raw)
+    try:
+        partitions(Path(raw))
+        return Image(raw)
+    except ValueError:
+        return Image(raw, boot=False)
+
+
+def check(raw, base='ubuntu'):
+    image = open_image(raw, base)
+    profile = PROFILES[base]
     try:
         findings, kept = [], []
         packages = installed_packages(image)
         if not packages:
             findings.append(('identity', 'unreadable', '/var/lib/dpkg/status', 'no installed packages'))
-        for group, pattern in PACKAGES:
+        for group, pattern in profile['packages']:
             for name in packages:
                 if not fnmatch.fnmatchcase(name, pattern):
                     continue
@@ -403,10 +671,10 @@ def check(raw):
                     kept.append((group, name, pattern, users))
                 else:
                     findings.append((group, 'package', name, pattern))
-        for group, pattern in PATHS:
+        for group, pattern in profile['paths']:
             findings += [(group, 'path', f'root:{hit}', pattern) for hit in image.glob('root', pattern)]
         seen = set()
-        for group, pattern in SHOWN_FILES:
+        for group, pattern in profile['shown_files']:
             for path in (image.glob('root', pattern) if '*' in pattern else [pattern]):
                 if path in seen:
                     continue
@@ -415,52 +683,51 @@ def check(raw):
                     continue
                 text = image.text('root', path)
                 if text is not None:
-                    findings += shown_findings(image, group, path, text)
+                    findings += shown_findings(image, group, path, text, base=base)
         # The image must say who it is: os-release present and naming the brand.
-        values = brand_conf.conf()
+        values = brand_conf.conf(base=base)
         release = image.text('root', '/etc/os-release') or ''
         if f'ID={values["ID"]}' not in release.splitlines():
             findings.append(('identity', 'os-release', 'root:/etc/os-release', f'ID is not {values["ID"]}'))
         logo = image.lookup('root', f'/usr/share/icons/hicolor/scalable/apps/{values["LOGO"]}.svg')
         if logo is None:
             findings.append(('brand', 'logo', 'root:/usr/share/icons/hicolor', f'{values["LOGO"]} icon missing'))
-        # The boot menu as GRUB shows it, on the boot partition.
+        # The boot menu as GRUB shows it, where the disk keeps /boot.
         for path in ('/grub/grub.cfg', '/grub/way-bios.cfg'):
-            text = image.text('boot', path)
+            name, place = image.boot_place(path)
+            text = image.text(name, place)
             if text is not None:
                 menu = '\n'.join(line if re.match(r'\s*(menuentry|submenu)\b', line) else ''
                                  for line in text.splitlines())
-                findings += shown_findings(image, 'identity', path, menu, 'boot')
+                findings += shown_findings(image, 'identity', place, menu, name, base=base)
         # A unified kernel image carries a copy of os-release that boot menus show: every PE file
         # on the EFI and boot partitions, wherever it is placed.
         for kind, path, data in pe_files(image):
             osrel = pe_section(data, b'.osrel')
             if osrel is not None:
-                findings += shown_findings(image, 'identity', path,
-                                           osrel.decode('utf-8', 'replace'), kind, True)
+                text = osrel.decode('utf-8', 'replace')
+                findings += shown_findings(image, 'identity', path, text, kind, True, base)
+                if profile['positive']:
+                    findings += [('identity', 'compound-name', f'{kind}:{path}:{number}', line.strip()[:160])
+                                 for number, line in enumerate(text.splitlines(), 1) if COMPOUND.search(line)]
         for pattern in SOURCES:
             for path in (image.glob('root', pattern) if '*' in pattern else [pattern]):
                 text = image.text('root', path)
                 if text is not None:
                     findings += [('services', 'archive-source', f'root:{path}:{line}', entry)
                                  for line, entry in enabled_sources(path, text)]
-        findings += boot_findings(image, packages)
+        findings += boot_findings(image, packages, base)
+        if profile['positive']:
+            findings += positive_findings(image, base)
         return findings, len(packages), kept
     finally:
         image.close()
 
 
-# The bases whose marks these rules do not name yet, by the image's os-release ID: the check does
-# not run on them (exit 3), it never passes them.
-NOT_AIMED = {'debian': 'the image is built on the Debian base; the brand packages and this check\'s '
-                       'lists name the default base\'s distributor and are re-aimed at Debian by unit '
-                       'B6 way-debbrand, so the image may carry Debian\'s own marks until then'}
-
-
-def image_base(raw):
-    """The os-release ID of a Debian disk, in either of its layouts (the fresh root's, with a boot
-    partition, or the earlier one without), or None for any other disk (which check() reads as
-    before)."""
+def other_layout(raw):
+    """The os-release ID of a disk the earlier base's rules (the default) do not judge: a disk in
+    the Debian base's earlier layout (no boot partition), or a fresh-root Debian disk (with a boot
+    partition) whose os-release is still Debian's; None for any other disk."""
     try:
         partitions(Path(raw))
         boot = True
@@ -474,7 +741,7 @@ def image_base(raw):
     found = re.findall(r'^ID=["\']?([^"\'\n]*)', text, re.M)
     if boot:
         return 'debian' if found and found[0] == 'debian' else None
-    return found[0] if found else ''
+    return found[0][:40] if found else ''
 
 
 def private_raw(disk, scratch):
@@ -491,6 +758,7 @@ def private_raw(disk, scratch):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('disk')
+    parser.add_argument('--base', choices=sorted(PROFILES), default='ubuntu')
     parser.add_argument('--enforce', default=','.join(GROUPS))
     parser.add_argument('--report', default='')
     parser.add_argument('--json')
@@ -507,18 +775,16 @@ def main(argv=None):
     scratch = Path(os.environ.get('TMPDIR', ROOT / 'local/tmp'))
     raw, temporary = private_raw(args.disk, scratch)
     try:
-        base = image_base(raw)
-        if base is not None:
-            reason = NOT_AIMED.get(base)
-            if reason is None:
-                raise SystemExit(f'brand-check: a disk without a boot partition whose os-release ID is '
-                                 f'{base!r}: no base this check knows')
+        found = other_layout(raw) if args.base == 'ubuntu' else None
+        if found is not None:
+            reason = (f'the disk is in the Debian base\'s layout (no boot partition; os-release ID '
+                      f'{found!r}): the Debian base\'s rules judge it, with --base debian')
             if args.json:
-                Path(args.json).write_text(json.dumps({'verdict': 'not-run', 'base': base, 'reason': reason},
+                Path(args.json).write_text(json.dumps({'verdict': 'not-run', 'id': found, 'reason': reason},
                                                       indent=2) + '\n')
             print(f'brand-check: NOT RUN ({reason})')
             return 3
-        findings, count, kept = check(raw)
+        findings, count, kept = check(raw, args.base)
     finally:
         if temporary:
             temporary.unlink(missing_ok=True)
@@ -536,12 +802,13 @@ def main(argv=None):
         failed += len(mine) if mode == 'enforced' else 0
     if args.json:
         Path(args.json).write_text(json.dumps(
-            {'packages': count, 'enforced': enforce, 'reported': report,
+            {'base': args.base, 'packages': count, 'enforced': enforce, 'reported': report,
              'findings': [dict(zip(('group', 'rule', 'where', 'what'), f)) for f in findings],
              'kept': [dict(zip(('group', 'package', 'pattern', 'needed_by'), k)) for k in kept]},
             indent=2) + '\n')
     verdict = 'FAIL' if failed else 'PASS'
-    print(f'brand-check: {verdict} ({failed} enforced finding(s), {count} packages read)')
+    print(f'brand-check: {verdict} ({failed} enforced finding(s), {count} packages read'
+          f'{"" if args.base == "ubuntu" else ", base " + args.base})')
     return 1 if failed else 0
 
 

@@ -67,6 +67,7 @@ Exit status: 0 done; 1 with --strict when a cited commit stays dangling, a word 
 run-name shape is left; 2 on a wrong command, rules file or repository.
 """
 import argparse
+import importlib.util
 import bisect
 import fnmatch
 import hashlib
@@ -77,6 +78,12 @@ import subprocess
 import sys
 import zlib
 from pathlib import Path
+# The output streams are masked first thing (tools/redact-streams.py: REDACTION).
+_spec = importlib.util.spec_from_file_location("redact_streams", Path(__file__).resolve().parent / "redact-streams.py")
+REDACT = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(REDACT)
+if __name__ == "__main__":
+    REDACT.install()
 
 TOKEN = re.compile(rb"(?<![0-9A-Za-z_])[0-9a-f]{7,40}(?![0-9A-Za-z_])")
 KINDS = ("text", "pattern", "patch-date-utc", "run-name-ok", "run-shape-ok", "private", "keep-ids", "foreign-id", "alias",
@@ -154,7 +161,8 @@ class Reader:
 
     def __init__(self, repo):
         self.proc = subprocess.Popen(["git", "-C", str(repo), "cat-file", "--batch"],
-                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=ENV)
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, env=ENV)  # a missing object is a Fail
         self.cache = {}
 
     def read(self, oid):
@@ -794,7 +802,7 @@ def main(argv=None):
         print(f"sanitize-export: {error}", file=sys.stderr)
         return 2
     if args.report:
-        Path(args.report).write_text(text)
+        Path(args.report).write_text(REDACT.mask(text))  # it holds paths and words of the tree
     print(text, end="")
     bad = export.failed()
     if bad:

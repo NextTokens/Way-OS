@@ -49,6 +49,12 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+# The output streams are masked first thing (tools/redact-streams.py: REDACTION).
+_spec = importlib.util.spec_from_file_location("redact_streams", Path(__file__).resolve().parent / "redact-streams.py")
+REDACT = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(REDACT)
+if __name__ == "__main__":
+    REDACT.install()
 
 HERE = Path(__file__).resolve().parent
 
@@ -77,7 +83,7 @@ class Run:
         run = subprocess.run([str(c) for c in cmd], cwd=cwd, env=env or self.env, capture_output=True, text=True,
                              errors="replace")
         if save:
-            (self.proof / save).write_text(f"$ {' '.join(map(str, cmd))}\n{run.stdout}{run.stderr}\nexit {run.returncode}\n")
+            save_masked(self.proof / save, f"$ {' '.join(map(str, cmd))}\n{run.stdout}{run.stderr}\nexit {run.returncode}\n")
         if check and run.returncode:
             raise Stop(f"`{' '.join(map(str, cmd[:4]))} ...` exit {run.returncode}: "
                        f"{(run.stderr or run.stdout).strip().splitlines()[-1:] or ''}")
@@ -106,7 +112,7 @@ class Run:
         tip = self.git(self.src, "rev-parse", "main").strip()
         count = self.git(self.src, "rev-list", "--count", "main").strip()
         refs = self.git(a.source, "for-each-ref", "--format=%(refname)")
-        (self.proof / "source.txt").write_text(f"source {a.source} ref {a.ref}: {tip}, {count} commits\n"
+        save_masked(self.proof / "source.txt", f"source {a.source} ref {a.ref}: {tip}, {count} commits\n"
                                                f"refs of the source:\n{refs}")
         return f"{a.ref} = {tip[:12]}, {count} commits"
 
@@ -179,7 +185,7 @@ class Run:
             raise Stop("the parent graph mapped back through the map is not the original's")
         self.sh("git", "-C", self.pub, "fsck", "--full", "--strict", save="fsck.txt")
         lines.append(f"parent graph mapped back: identical ({len(orig)} commits); fsck --full --strict clean")
-        (self.proof / "structure.txt").write_text("\n".join(lines) + "\n")
+        save_masked(self.proof / "structure.txt", "\n".join(lines) + "\n")
         return "; ".join(lines)
 
     def checkout(self):
@@ -200,7 +206,7 @@ class Run:
             lone.unlink()
         used = self.sh(sys.executable, "-B", tool, "--repo", self.co, "--allow", empty, "--history", "main",
                        check=False)
-        (self.proof / "publish-history-without-allow.txt").write_text(used.stdout + used.stderr)
+        save_masked(self.proof / "publish-history-without-allow.txt", used.stdout + used.stderr)
         return f"{run.stdout.strip().splitlines()[-1]} (check {tool}, allow {allow} and its -history file)"
 
     def messages(self):
@@ -231,7 +237,7 @@ class Run:
                     continue
                 bad.append(f"{where}: a mount path")
             bad += [f"{where}: this machine's {n}" for n, rx in names if rx.search(body)]
-        (self.proof / "messages.txt").write_text(f"{count} messages searched, {allowed} mount paths allowed by "
+        save_masked(self.proof / "messages.txt", f"{count} messages searched, {allowed} mount paths allowed by "
                                                  "the history allow-list\n" + "\n".join(bad) + "\n")
         if bad:
             raise Stop(f"{len(bad)} findings in messages, first: {bad[0]}")
@@ -256,7 +262,7 @@ class Run:
         changed = [path for path in o if o[path][2] != p[path][2]]
         if any(path in changed for path in binary):
             raise Stop("a binary blob changed at the tip")
-        (self.proof / "tip.txt").write_text(f"paths {len(o)}, changed {len(changed)}, binary {len(binary)} identical\n"
+        save_masked(self.proof / "tip.txt", f"paths {len(o)}, changed {len(changed)}, binary {len(binary)} identical\n"
                                             + "\n".join(sorted(changed)) + "\n")
         return f"{len(o)} paths, modes and types identical; {len(binary)} binary blobs identical; {len(changed)} paths changed"
 
@@ -301,6 +307,11 @@ class Run:
             two = self.sh("sh", "tools/publish-check.sh", cwd=self.co, save="host-publish-check.txt")
             line += "; " + two.stdout.strip().splitlines()[-1]
         return line
+
+
+def save_masked(path, text):
+    """A proof file, written through the stream filter's mask: it holds what the tools printed."""
+    path.write_text(REDACT.mask(text))
 
 
 def mount_allowed(past, body, at, commit, tip):

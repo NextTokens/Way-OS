@@ -35,6 +35,12 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+# The output streams are masked first thing (tools/redact-streams.py: REDACTION).
+_spec = importlib.util.spec_from_file_location("redact_streams", Path(__file__).resolve().parent / "redact-streams.py")
+REDACT = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(REDACT)
+if __name__ == "__main__":
+    REDACT.install()
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("sanitize_export", HERE / "sanitize-export.py")

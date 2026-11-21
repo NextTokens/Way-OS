@@ -36,6 +36,11 @@ file of a snapshot. The messages gate, called directly, never allows a mount in 
 message.
 
 Every planted string is put together at run time, so this file itself holds none of them.
+Each tool's two output streams are masked first thing: a credential-shaped span in an argument
+error, in an uncaught error's trace (forced, and natural ones of the export and the dry run) and
+in a report line naming a file is in neither stream, nor in the export's saved report or the
+dry run's proof files; the map, which holds ids only, is written as it is.
+
 No network. Scratch: $WL_TOOLS_TEST_SCRATCH/sanitize (default local/tmp/way-tools-test).
 """
 import hashlib
@@ -191,6 +196,72 @@ def read_map(mapping):
     if not mapping.exists():
         return {}
     return dict(line.split() for line in mapping.read_text().splitlines())
+
+
+FORCED_TRACE = """import argparse, runpy, sys
+TOKEN = sys.argv[1]
+def boom(self, *args, **kwargs):
+    raise RuntimeError("planted " + TOKEN)
+argparse.ArgumentParser.parse_args = boom
+tool = sys.argv[2]
+sys.argv = [tool]
+runpy.run_path(tool, run_name="__main__")
+"""
+
+
+def stream_cases(other, private):
+    """Each tool's two output streams are masked first thing (tools/redact-streams.py): a
+    credential-shaped span in an argument error, in an uncaught error's trace and in a report
+    line is in neither stream, nor in a saved report or proof file."""
+    token = "AK" + "IA" + "QRSTUVWXYZ234567"
+    hidden = token[6:]
+    for script in (EXPORT, VERIFY, DRYRUN):
+        run = subprocess.run([sys.executable, "-B", "-c", FORCED_TRACE, token, str(script)], capture_output=True,
+                             text=True, env=ENV)
+        expect(f"{script.name}: an uncaught error's trace is masked ({run.stderr[-200:]})",
+               "RuntimeError: planted" in run.stderr and hidden not in run.stdout + run.stderr)
+    for script, args in ((EXPORT, ["--source", "x", "--out", "y", "--map", "z", "--timezone", token]),
+                         (VERIFY, ["--source", "x", "--export", "y", "--map", "z", "--list", token]),
+                         (DRYRUN, ["--source", "x", "--work", "y", "--private", "z", "--kernel", "k", "--extra", token])):
+        status, out, err = tool(script, *args)
+        expect(f"{script.name}: a credential in an argument error is in neither stream (exit {status}: {err[-200:]})",
+               status == 2 and "usage:" in err and hidden not in out + err)
+    # A report line: a file named by the token cites a commit, so the export reports its path.
+    source = SCRATCH / ("streams-" + token)  # its path is in what the dry run itself writes
+    source.mkdir()
+    git(source, "init", "-q", "-b", "main")
+    first = History().commit(source, "First")
+    (source / (token + ".md")).write_text(f"See {first[:9]}.\n")
+    History().commit(source, "Cite it")
+    report = SCRATCH / "streams-report.txt"
+    status, out, published, mapping = export(source, other, private, "streams", "--report", report)
+    expect(f"sanitize-export.py: the report line naming the file is masked on the stream and in the saved "
+           f"report (exit {status})", status == 0 and f"{token[:6]}....md" in out and hidden not in out
+           and report.exists() and hidden not in report.read_text())
+    expect("and the map, ids only, is written as it is", len(read_map(mapping)) == 2)
+    status, out, err = tool(VERIFY, "--source", source, "--export", published, "--map", mapping, "--rules", RULES,
+                            "--private", private, "--other-repo", other)
+    expect(f"sanitize-verify.py: its summary line naming the file is masked (exit {status}: {out[-300:]})",
+           f"{token[:6]}....md" in out and hidden not in out + err)
+    status, out, err = tool(DRYRUN, "--source", source, "--work", SCRATCH / "dry-streams", "--kernel", other,
+                            "--private", private, "--rules", RULES, "--no-host-suite")
+    saved = "".join(f.read_text() for f in (SCRATCH / "dry-streams/proof").glob("*"))
+    expect(f"sanitize-dryrun.py: what it prints and its proof files are masked (exit {status})",
+           f"{token[:6]}..." in saved and hidden not in out + err + saved)
+    blocker = SCRATCH / "streams-file"
+    blocker.write_text("a file, not a folder\n")
+    status, out, err = tool(DRYRUN, "--source", source, "--work", blocker / token / "w", "--kernel", other,
+                            "--private", private, "--rules", RULES)
+    expect(f"sanitize-dryrun.py: an uncaught error naming a work folder under a file is masked ({err[-200:]})",
+           "Traceback" in err and hidden not in out + err)
+    status, out, *_ = export(SCRATCH / ("no-source-" + token), other, private, "streams-nosource")
+    expect(f"sanitize-export.py: a child's error about a missing source never reaches the streams unmasked "
+           f"(exit {status}: {out[-200:]})", status == 2 and hidden not in out)
+    folder = SCRATCH / ("report-" + token)
+    folder.mkdir()
+    status, out, *_ = export(source, other, private, "streams-again", "--report", folder)
+    expect(f"sanitize-export.py: an uncaught error writing its report to a folder is masked (exit {status})",
+           "Traceback" in out and hidden not in out)
 
 
 def main():
@@ -405,7 +476,7 @@ def main():
     # The dry run's messages gate and the export's own history allow-list.
     allowed = SCRATCH / "allowed"
     (allowed / "tools").mkdir(parents=True)
-    for name in ("publish-check.py", "sanitize-export.py"):
+    for name in ("publish-check.py", "sanitize-export.py", "redact-streams.py"):
         shutil.copy(SCRIPT_DIR / name, allowed / "tools" / name)
     (allowed / "tools/publish-allow.txt").write_text("# nothing\n")
     git(allowed, "init", "-q", "-b", "main")
@@ -442,7 +513,7 @@ def main():
     # mount in that message does not let the messages gate pass it.
     glued = SCRATCH / "glued"
     (glued / "tools").mkdir(parents=True)
-    for name in ("publish-check.py", "sanitize-export.py"):
+    for name in ("publish-check.py", "sanitize-export.py", "redact-streams.py"):
         shutil.copy(SCRIPT_DIR / name, glued / "tools" / name)
     (glued / "tools/publish-allow.txt").write_text("# nothing\n")
     git(glued, "init", "-q", "-b", "main")
@@ -612,6 +683,7 @@ def main():
     alias_rules.write_text(RULES.read_text() + f"alias | all | {old[:20]} | {copy} | the rebased copy of a pruned commit\n")
     status, out, *_ = export(repo, other, private, "alias-short", rules=alias_rules)
     expect(f"an alias names full ids (exit {status})", status == 2)
+    stream_cases(other, private)
 
     if not wrong:
         shutil.rmtree(SCRATCH)

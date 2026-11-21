@@ -23,9 +23,11 @@ is the checked commit, or in --history any commit of the history, and the notes 
 commits with the commits of their notes refs), since pushing them publishes their text. Each finding is printed as `<class> <where>:<line>: <text>`, the text
 abbreviated for printing and the local part of every e-mail address masked.
 
-REDACTION. Every line the check prints, on either stream, leaves through one function, which
-abbreviates every credential-shaped span in it (the credential class's shapes) to its first six
-characters and masks the local part of every e-mail address. A finding of any class is printed
+REDACTION. The check's two output streams are replaced first thing by the filter of
+tools/redact-streams.py, so every line that leaves it, on either stream and whoever writes it
+(its prints, the argument parser, the trace of an uncaught error), has every credential-shaped
+span (the credential class's shapes) abbreviated to its first six characters; its own lines also
+have the local part of every e-mail address masked. A finding of any class is printed
 from its text with every character that lay inside a credential-shaped span of the text it was
 found in written as `*`, so a path or an address found around or inside a secret does not show
 it; a run name found inside one is printed as `*` only. Allow entries and digests are compared
@@ -72,6 +74,13 @@ end on a 3-byte boundary); a key split across files; a PKCS#12 file; a key insid
 or encrypted container; tags that point at no checked commit and refs other than tags and
 notes. Read the diff.
 
+NAMES. Every path is published as well as its content, so each path, as the bytes git holds,
+is judged as a name at the place `name:<path>`, line 0: the classes above, and the run-name
+shapes of tools/sanitize-export.py (class run-name; no rule explains one in a name, since the
+export never rewrites a name). The tree check judges the names of the tree of REV; --history
+judges the names of every path any commit of the history wrote. An entry of the allow-list
+names `name:<path>` as its path.
+
 SIGN-OFF. One thing is admitted without an entry: the address of a Developer Certificate of
 Origin sign-off in a commit message, read by --history. It is the address between the angle
 brackets of a line that is exactly `Signed-off-by: <name> <address>` (that spelling of the
@@ -107,9 +116,12 @@ finding that no entry allows:
     scope all or messages in the tree's tools/sanitize-rules.txt explain; such a rule there that
     tools/sanitize-export.py would refuse is a finding itself), and any finding of the classes
     above (the sign-off address of the closing trailer block admitted as before);
-  - anywhere in the tree, in a file a commit after the recorded one wrote (its version at that
-    path in the recorded commit excepted): content that is not text, unless a cleared line
-    names it with its path and digest; an object the check cannot read whole (above the scan
+  - anywhere in the tree, in a file a commit after the recorded one wrote: content that is not
+    text, unless a cleared line names it with its path and digest (a merge's own diff that
+    repeats what the recorded commit held at that path is no write, and a recorded picture at
+    its recorded path has its picture line for its line; a file deleted and written again on a
+    straight line of history needs its line like any new one); a path that is not valid UTF-8
+    (paths are compared as the exact text git holds, so two names never share one line); an object the check cannot read whole (above the scan
     limit, or missing: it cannot tell whether it is text, so it fails closed, and only a larger
     --scan-limit lets such a file be judged and cleared); a link to another repository;
   - the recorded pictures, followed by their object: in the tree of REV, or written after the
@@ -130,7 +142,10 @@ finding that no entry allows:
 A limit no digest can pass: a picture saved again in another encoding has other bytes and
 another digest, so no rule here can tell that it shows the same thing as one of the recorded
 pictures. A cleared line is therefore accepted only after a reviewer has LOOKED AT the file it
-names; its reason says what the file is and where it comes from.
+names; its reason says what the file is and where it comes from. A limit of the text rule: a
+picture or an archive in a TEXT form (a vector drawing, an image or an archive written out in
+base64, hex or another text encoding) is text here and needs no line; it shows in a diff, and a
+reviewer looks at a drawing and at any long encoded block in a text file as at a cleared file.
 A repository whose tree holds neither (a test's own) has no freeze.
 
 The allow-list (default tools/publish-allow.txt) has one entry per line:
@@ -153,6 +168,7 @@ that revision's own message. It holds digests and ids only, no finding text, and
 tree reads it. Tag and note records are never covered by it.
 """
 import argparse
+import importlib.util
 import bisect
 import base64
 import binascii
@@ -166,6 +182,12 @@ import sys
 import threading
 from array import array
 from pathlib import Path
+# The output streams are masked first thing (tools/redact-streams.py: REDACTION).
+_spec = importlib.util.spec_from_file_location("redact_streams", Path(__file__).resolve().parent / "redact-streams.py")
+REDACT = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(REDACT)
+if __name__ == "__main__":
+    REDACT.install()
 
 LARGE = 1_000_000
 SCAN_LIMIT = 16 * 1024 * 1024
@@ -180,7 +202,7 @@ OVERLAP = -(-LARGEST_KEY // 3) * 4 + 8  # carried into the next window: a whole 
 CANDIDATES = 4096      # keys decoded in full per window, at most (a bound on work)
 HEX_DECODE = 1 << 20   # hex characters of one run decoded
 CLASSES = ("machine-path", "home-path", "host-name", "session", "email",
-           "private-key", "credential", "large-file", "unscanned", "finding-cap", "freeze")
+           "private-key", "credential", "run-name", "large-file", "unscanned", "finding-cap", "freeze")
 NEVER_ALLOWED = ("unscanned", "finding-cap", "freeze")
 
 # Paths that exist on one machine only. A path inside a guest or a build (the neutral home
@@ -199,13 +221,7 @@ EMAIL_NOT_TLD = {"service", "socket", "target", "timer", "mount", "path", "slice
 EMAIL_RESERVED = re.compile(r"(?:^|\.)(?:example\.(?:com|org|net)|example|invalid|test|localhost|local)$",
                             re.I)
 KEY_MARKER = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|PuTTY-User-Key-File-\d")
-CREDENTIAL = re.compile(
-    r"github_pat_[A-Za-z0-9_]{22,}|\bgh[pousr]_[A-Za-z0-9]{36,}|\bglpat-[A-Za-z0-9_-]{20,}"
-    r"|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bxox[abposr]-[A-Za-z0-9-]{10,}|\bAIza[0-9A-Za-z_-]{35}\b"
-    r"|\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{32,}|\bhf_[A-Za-z0-9]{30,}"
-    r"|\b[a-z][a-z0-9+.-]*://[^/\s:@'\"]+:[^/\s@'\"]{3,}@[^/\s'\"]+"
-    r"|\b(?:password|passwd|secret|api[_-]?key|token)\s*[:=]\s*['\"][^'\"\s$]{8,}['\"]"
-    r"|\bAuthorization:\s*(?:Bearer|token)\s+[A-Za-z0-9._~+/-]{20,}", re.I)
+CREDENTIAL = REDACT.CREDENTIAL  # one definition, beside the stream filter
 # DER bodies of the key-algorithm identifiers a PKCS#8 structure names.
 KEY_OIDS = {
     bytes.fromhex("2a864886f70d010101"),  # rsaEncryption
@@ -819,12 +835,23 @@ def freeze_findings(repo, rev, machine, limit, signed):
         if path in base:
             yield FREEZE_FILE, 0, f"the cleared line for {path} names a path that held a picture of the recorded commit"
     # The tree of REV and what every commit after the recorded one wrote, at any path.
-    present = []
+    present, undecodable = [], set()
+
+    def strict(raw, where):
+        """A path as text, exactly: one that is not valid UTF-8 fails closed (two different names
+        must never read as one and share one cleared line)."""
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError:
+            undecodable.add((raw, where))
+            return None
     for record in git(repo, "ls-tree", "-r", "-z", "--full-tree", tip).split(b"\0"):
         if record:
-            meta, path = record.split(b"\t", 1)
+            meta, raw_path = record.split(b"\t", 1)
             mode, kind, oid = meta.split()
-            present.append((path.decode("utf-8", "replace"), mode, oid.decode(), None))
+            path = strict(raw_path, None)
+            if path is not None:
+                present.append((path, mode, oid.decode(), None))
     raw = git(repo, "log", "--raw", "--no-renames", "--no-abbrev", "-m", "--format=commit %H", "-z",
               f"{since}..{tip}").split(b"\0")
     written, commit = [], None
@@ -837,11 +864,15 @@ def freeze_findings(repo, rev, machine, limit, signed):
             field = field.lstrip(b"\n")
         if field.startswith(b":") and i + 1 < len(raw):
             parts = field.split()
-            path = raw[i + 1].decode("utf-8", "replace")
+            path = strict(raw[i + 1], commit)
             i += 1
-            if parts[3].strip(b"0"):
+            if parts[3].strip(b"0") and path is not None:
                 written.append((path, parts[1], parts[3].decode(), commit))
         i += 1
+    for raw_path, commit in sorted(undecodable, key=lambda x: (x[0], x[1] or "")):
+        yield (raw_path.decode("utf-8", "replace") if commit is None else
+               f"{commit[:12]}:{raw_path.decode('utf-8', 'replace')}"), 0, (
+            "a path that is not valid UTF-8: it cannot be named exactly by a line of " + FREEZE_FILE)
     # The recorded pictures, followed by their object wherever they are: in the tree of REV or
     # written after the recorded commit, one of them is allowed only at a recorded path that
     # held it, with that path's picture line still in the list.
@@ -851,10 +882,15 @@ def freeze_findings(repo, rev, machine, limit, signed):
             yield (path if commit is None else f"{commit[:12]}:{path}"), 0, (
                 "one of the recorded pictures, at a path that did not hold it or without its picture line")
     # Default deny: a file a commit after the recorded one wrote, anywhere, that is not text.
-    seen, booked, todo = {(path, oid) for path, oid, _ in since_tree}, set(), []
+    held = {(path, oid) for path, oid, _ in since_tree}
+    seen, booked, todo = set(), set(), []
     for path, mode, oid, commit in written:
         if (path, oid) in seen:
-            continue  # once each, and not what the recorded commit held at that path (a merge's diff)
+            continue  # once each
+        if (path, oid) in held and len(parents.get(commit, ())) > 1:
+            continue  # a merge's own diff repeating what the recorded commit held at that path
+        if base_oids.get(path) == oid and listed.get(path) == base.get(path):
+            continue  # a recorded picture at its recorded path, with its picture line: its line
         seen.add((path, oid))
         where = f"{commit[:12]}:{path}"
         if mode == b"160000":
@@ -916,8 +952,7 @@ def mask_emails(text):
 def redact(text):
     """A line as it may leave the program: every credential-shaped span abbreviated to its first
     six characters and every e-mail address with its local part masked."""
-    text = CREDENTIAL.sub(lambda m: m.group()[:6] + "...", text)
-    return mask_emails(text)
+    return mask_emails(REDACT.mask(text))
 
 
 def shown(cls, text):
@@ -934,6 +969,35 @@ def shown(cls, text):
 def emit(text, stream=None):
     """The one place a line leaves the program (REDACTION), on either stream."""
     print(redact(text), file=stream or sys.stdout)
+
+
+def names_of(repo, rev, history):
+    """The paths (raw bytes, as git holds them) of every entry of the tree of rev, and with
+    history of every path any commit reachable from rev wrote."""
+    out = set()
+    for record in git(repo, "ls-tree", "-r", "-z", "--full-tree", rev).split(b"\0"):
+        if record:
+            out.add(record.split(b"\t", 1)[1])
+    if history:
+        listing = git(repo, "log", "-m", "--no-renames", "--format=", "--name-only", "-z", rev)
+        out.update(name.strip(b"\n") for name in listing.split(b"\0") if name.strip(b"\n"))
+    return out
+
+
+def name_findings(name, machine):
+    """(class, line, text) of one path as a name (NAMES in the module text): the classes of
+    text_findings, and the run-name shapes of tools/sanitize-export.py with no rule explaining
+    any of them (the export does not rewrite names)."""
+    text = name.decode("latin-1")  # one character per byte: the name is judged as git holds it
+    for cls, _, found in text_findings(text, machine):
+        yield cls, 0, found
+    if SX is None:
+        yield "unscanned", 0, "tools/sanitize-export.py is not beside the check: run names in names are not judged"
+        return
+    secrets = [m.group() for m in CREDENTIAL.finditer(text)]
+    for shape, _, word in SX.run_names(name, [], None):
+        shown_word = "*" * len(word) if any(word in secret for secret in secrets) else word
+        yield "run-name", 0, Found(word, f"a {shape} run name: {shown_word}")
 
 
 def blob_findings(data, machine, admitted=None, counted=None):
@@ -1275,6 +1339,13 @@ def main(argv=None):
         return 2
     machine = Machine(repo, args.mailbox_domain)
     report = Report(allow, past, args.total_findings, args.digests)
+    global SX
+    SX = SX or load_sanitize_export()
+    # NAMES: every path is published; each is judged as a name, at the place name:<path>.
+    names = names_of(repo, rev, bool(args.history))
+    for name in sorted(names):
+        label = "name:" + name.decode("utf-8", "replace")
+        judge(report, name_findings(name, machine), [(label, label, None)], args.object_findings)
     # The history allow-list is for the past: never for a blob in the tree of rev (a file put
     # back byte for byte to an allowed old version) nor for the message of rev itself.
     present = {(path, oid) for path, oid, _ in pairs_of_tree(repo, rev)} if past else set()
@@ -1349,7 +1420,7 @@ def main(argv=None):
             emit(f"stale-allow {own or allow_path.name}:{entry['line']}: {message}")
     what = (f"history of {rev}: {pairs} path and blob pairs, {blobs} blobs, {commits} commits"
             if args.history else f"tree of {rev}: {pairs} files")
-    what += f", {len(extra)} tag and note records, {signed[0]} sign-off addresses admitted"
+    what += f", {len(names)} names, {len(extra)} tag and note records, {signed[0]} sign-off addresses admitted"
     what += f", {frozen} freeze findings"
     if skipped:
         what += f"; {skipped} blobs above the scan limit not scanned"

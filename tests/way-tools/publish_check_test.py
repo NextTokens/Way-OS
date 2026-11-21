@@ -69,6 +69,13 @@ recorded commit, an empty file and UTF-8 text pass, a file that is not text pass
 its cleared line, and a merge whose diff lists the recorded commit's own files again passes; a
 mail-shaped block inside a series mail's patch area admits nothing; a history entry with an id
 cut short is refused.
+Round 4, each case failing on the code before its fix: a credential in an argument error, in the
+trace of an uncaught error and in a forced error's trace is in neither stream; a harmless file
+whose name holds a credential, a run name or an address is a finding in the tree and in the
+history, and an entry naming name:<path> allows one; a recorded file that is not text, deleted
+and written again on a straight line, needs its cleared line (and then passes); a recorded
+picture back at its path with its line passes; two names that are not valid UTF-8 cannot share
+one cleared line.
 
 Every planted string is put together at run time, so this file itself holds none of them.
 No network. Scratch: $WL_TOOLS_TEST_SCRATCH/publish (default local/tmp/way-tools-test).
@@ -1099,6 +1106,136 @@ def round3_cases():
     fails("a mail-shaped block inside the first mail's patch area admits nothing", status, out, err, f"email {patch}:")
 
 
+FORCED_TRACE = """import argparse, runpy, sys
+TOKEN = sys.argv[1]
+def boom(self, *args, **kwargs):
+    raise RuntimeError("planted " + TOKEN)
+argparse.ArgumentParser.parse_args = boom
+tool = sys.argv[2]
+sys.argv = [tool]
+runpy.run_path(tool, run_name="__main__")
+"""
+
+
+def forced_trace(tool, token):
+    """An uncaught error inside a tool run as a program, after its own start: its trace names
+    the token. (stdout, stderr)."""
+    run = subprocess.run([sys.executable, "-B", "-c", FORCED_TRACE, token, str(tool)], capture_output=True, text=True)
+    return run.stdout, run.stderr
+
+
+def round4_cases():
+    """The third review's findings, each a case that fails on the code before its fix."""
+    ev = "tests/way-x/evidence/"
+
+    def fails(label, status, out, err, *needles):
+        expect(f"{label} (exit {status}: {out[-400:]}{err[-300:]})",
+               status == 1 and "Traceback" not in err and all(n in out for n in needles))
+
+    # 1. The streams themselves are masked: the argument parser, an uncaught error's trace.
+    run = subprocess.run([sys.executable, "-B", str(CHECK), "--scan-limit", KEY_ID], capture_output=True, text=True)
+    expect(f"a credential in an argument error is in neither stream (exit {run.returncode}: {run.stderr})",
+           run.returncode == 2 and "--scan-limit" in run.stderr and KEY_ID[6:] not in run.stdout + run.stderr)
+    folder = SCRATCH / ("allow-" + KEY_ID)
+    folder.mkdir(parents=True)
+    repo = new_repo("r4-trace")
+    (repo / "a.txt").write_text("a\n")
+    commit(repo)
+    run = subprocess.run([sys.executable, "-B", str(CHECK), "--repo", str(repo), "--allow", str(folder)],
+                         capture_output=True, text=True)
+    expect(f"a credential in the trace of an uncaught error is in neither stream ({run.stderr[-300:]})",
+           "Traceback" in run.stderr and KEY_ID[6:] not in run.stdout + run.stderr)
+    out, err = forced_trace(CHECK, KEY_ID)
+    expect(f"a forced uncaught error's trace is masked ({err[-200:]})",
+           "RuntimeError: planted" in err and KEY_ID[6:] not in out + err)
+
+    # The filter itself: a span written in two pieces is seen whole; what is left without a line
+    # end is written, masked, when the program ends.
+    code = ("import importlib.util, sys\n"
+            "spec = importlib.util.spec_from_file_location('r', sys.argv[1])\n"
+            "r = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(r)\n"
+            "r.install()\n"
+            "token = sys.argv[2]\n"
+            "sys.stdout.write('key ' + token[:9]); sys.stdout.flush(); sys.stdout.write(token[9:] + ' end\\n')\n"
+            "sys.stderr.write('last ' + token)\n")
+    run = subprocess.run([sys.executable, "-B", "-c", code, str(ROOT / "tools/redact-streams.py"), KEY_ID],
+                         capture_output=True, text=True)
+    expect(f"a span written in two pieces, and a last line without its end, are masked ({run.stdout}{run.stderr})",
+           run.stdout == "key " + KEY_ID[:6] + "... end\n" and run.stderr == "last " + KEY_ID[:6] + "...")
+
+    # 2. Names are judged like content: a harmless file whose name alone holds the span.
+    for label, name, cls in (("credential", "docs/" + KEY_ID + ".txt", "credential"),
+                             ("runname", "logs/run-" + "2026" + "0102-030405" + ".txt", "run-name"),
+                             ("address", "docs/" + ADDRESS + ".txt", "email")):
+        repo = new_repo("r4-name-" + label)
+        (repo / name).parent.mkdir(parents=True)
+        (repo / name).write_text("harmless\n")
+        commit(repo)
+        status, out, err = check(repo)
+        fails(f"a name that holds a {label} is a finding", status, out, err, f"{cls} name:")
+        expect(f"and its span is printed masked ({out})", KEY_ID[6:] not in out + err and "jane.roe" not in out + err)
+        (repo / name).unlink()
+        commit(repo)
+        status, out, err = check(repo, "--history", "main")
+        fails(f"under --history, a past name that holds a {label} is a finding", status, out, err, f"{cls} name:")
+    repo = new_repo("r4-name-secret")
+    name = "docs/token='run-" + "2026" + "0102-030405'.txt"
+    (repo / name).parent.mkdir(parents=True)
+    (repo / name).write_text("harmless\n")
+    commit(repo)
+    status, out, err = check(repo)
+    fails("a run name inside a credential in a name is a finding", status, out, err, "run-name name:")
+    expect(f"and the run name is printed masked ({out})", "0102-030405" not in out + err)
+    repo = new_repo("r4-name-allowed")
+    name = "logs/run-" + "2026" + "0102-030405" + ".txt"
+    (repo / name).parent.mkdir(parents=True)
+    (repo / name).write_text("harmless\n")
+    commit(repo)
+    status, out, err = check(repo, allow_text=f"run-name | name:{name} | {'2026' + '0102-030405'} | a made-up run name of a test\n")
+    expect(f"an entry naming name:<path> allows a name finding (exit {status}: {out}{err})", status == 0)
+
+    # 3. A recorded file that is not text, deleted and written again on a straight line.
+    def deleted_again(label, cleared):
+        repo = new_repo("freeze-r4-" + label)
+        (repo / "tools").mkdir()
+        (repo / "tools/publish-check.py").write_text("# a stand-in\n")
+        (repo / "data.bin").write_bytes(b"\0data\0")
+        commit(repo, "Base with a file that is not text")
+        base = rev(repo, "HEAD")
+        write_freeze(repo, base, {})
+        commit(repo, "Freeze")
+        (repo / "data.bin").unlink()
+        commit(repo, "The file leaves")
+        (repo / "data.bin").write_bytes(b"\0data\0")
+        if cleared:
+            write_freeze(repo, base, {}, cleared={"data.bin": b"\0data\0"})
+        commit(repo, "And is written again")
+        return check(repo)
+    status, out, err = deleted_again("readd", False)
+    fails("a recorded file that is not text, deleted and written again, without its line", status, out, err,
+          "a file that is not text")
+    status, out, err = deleted_again("readd-cleared", True)
+    expect(f"with its cleared line it passes, the line not stale (exit {status}: {out}{err})", status == 0)
+    repo, base = frozen_repo("r4-picture-again")
+    (repo / (ev + "a.png")).unlink()
+    commit(repo, "The recorded picture leaves, its line kept")
+    (repo / (ev + "a.png")).write_bytes(PICTURE)
+    commit(repo, "And comes back at its path")
+    status, out, err = check(repo)
+    expect(f"a recorded picture back at its path with its picture line passes (exit {status}: {out}{err})", status == 0)
+
+    # 4. Two names that read as one text never share one cleared line.
+    repo, base = frozen_repo("r4-names-collide")
+    for raw in (b"x\xff.bin", b"x\xfe.bin"):
+        with open(os.path.join(os.fsencode(str(repo)), raw), "wb") as handle:
+            handle.write(b"\0same\0")
+    write_freeze(repo, base, {ev + "a.png": PICTURE}, cleared={"x\ufffd.bin": b"\0same\0"})
+    commit(repo, "Two files whose names are not UTF-8")
+    status, out, err = check(repo)
+    fails("two names that are not valid UTF-8 and one cleared line", status, out, err, "not valid UTF-8")
+
+
 def main():
     shutil.rmtree(SCRATCH, ignore_errors=True)  # what an interrupted run left
     SCRATCH.mkdir(parents=True)
@@ -1281,6 +1418,7 @@ def all_cases():
     freeze_cases()
     round2_cases()
     round3_cases()
+    round4_cases()
     if wrong:
         print(f"publish-check-test: FAIL ({wrong} of {cases} cases)", file=sys.stderr)
         return 1

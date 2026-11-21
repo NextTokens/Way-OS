@@ -17,7 +17,11 @@
 #                                   history still holds it. A reviewer LOOKS AT the file before
 #                                   the line is accepted: a picture saved again in another
 #                                   encoding has another digest, and no digest shows that it is
-#                                   one of the recorded pictures.
+#                                   one of the recorded pictures. A picture or an archive in a
+#                                   TEXT form (a vector drawing; an image or an archive written
+#                                   out in base64, hex or another text encoding) is text and needs
+#                                   no line: it shows in a diff, and a reviewer looks at it, and at
+#                                   any long encoded block in a text file, as at a cleared file.
 since a6916e112d2bcfab20d32cb78a65206b8d848ba6
 picture tests/way-agentic/evidence/consent.png sha256:ccf57f3c0067fec6b456cd465ac95e30db7155b0fcf74525f42f75b05f1b4e9b
 picture tests/way-desktop/evidence/01-desktop.png sha256:b9772cdb83fde3e8940024d9c73fd3b59e25875f73f279604ca4f9eff91404d6

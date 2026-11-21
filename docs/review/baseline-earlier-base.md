@@ -12,7 +12,8 @@ check, 745 rows. This document explains the table. It was made in two rounds. Th
 the logs and reports that earlier work left and listed what had no run on the earlier base.
 The second ran each of those once, on the earlier base, at this record's own commit, and wrote
 down what it gave. A fix unit then fixed four of the second round's failures and ran those rows
-again. No verdict is guessed and no failure was tuned away.
+again, and the Debian image unit fixed the last two and built those images again. No verdict
+is guessed and no failure was tuned away.
 
 ## Start here: what failed, and what had no record
 
@@ -73,14 +74,14 @@ the move can show them unchanged.
 
 Rows differ in strength. Two columns tell them apart without this document:
 
-- `main` says whether the run's commit is on `main` (`yes`), is this record's own branch
-  (`branch`: the second round's runs at `80e8b2a`, and the fix unit's at `379e4d0` and
-  `85da04b` on its own branch), or is a commit of a branch that reached
-  `main` later by a rebase, with the commit it became there (`as <commit>`). The first, third
-  and fourth red-team batteries, the second battery's normal, debug and groups runs, the fifth
-  battery's automation mode and regressions, the engine-fail check, and `tests/way-lsm`
-  `normal`, `tests/way-audit` `notpm` and `tests/way-consent` `normal` ran on such a commit
-  (`as <commit>`).
+- `main` says whether the run's commit is on `main` (`yes`) or is a commit of a branch that
+  reached `main` later by a rebase, with the commit it became there (`as <commit>`). The first,
+  third and fourth red-team batteries, the second battery's normal, debug and groups runs, the
+  fifth battery's automation mode and regressions, the engine-fail check, and `tests/way-lsm`
+  `normal`, `tests/way-audit` `notpm` and `tests/way-consent` `normal` ran on such a commit, and
+  so did the second round, on this record's own branch (`80e8b2a`, as `80e8b2a`), and the fix
+  unit, on its branch (`379e4d0`, as `379e4d0`; `85da04b`, as `85da04b`). Each of those commits
+  became exactly one commit on `main`, with the same change (`git patch-id --stable`).
 - `preview` is `stack` for three runs whose tree held the preview stack but not the AI setup
   service that reached `main` with it: `tests/way-auditlog`, `tests/way-lsmorder` on the
   instance, and the power-off warning control.
@@ -100,9 +101,9 @@ A tab-separated file with one header line. Columns:
 | `source` | `log`: the verdict line itself was read in a log; `doc`: the row points at a tracked document and its rows, with no run of its own; `report`: from a unit's account only; `none`: no record |
 | `preview` | `yes` when the run's tree holds the preview and the AI setup service as they reached `main` (at `6920505`, or at `5918202` or `28ad88f` just before it, which differ from it in tests only); `stack` when it holds the preview stack without the AI setup service; `-` where no run is meant |
 | `commit` | the outer repository's commit of the run |
-| `main` | `yes` when that commit is on `main`; `as <commit>` for a commit of a branch that reached `main` by a rebase, with the commit it became there (from the units' range-diffs); `branch` for this record's own branch; `-` where no run is meant |
-| `kernel` | the kernel repository's commit (`0d3c4405f` for every run) |
-| `image` | the sha256 of the image the run used, else `-`: a baseline image for the first round's rows, an image of the second round for its rows (see "The images") |
+| `main` | `yes` when that commit is on `main`; `as <commit>` for a commit of a branch that reached `main` by a rebase, with the commit it became there (from the units' range-diffs and the changes' patch-ids); `-` where no run is meant |
+| `kernel` | the kernel repository's commit: `0d3c4405f` for every run but those of rows 669 and 670, which ran on `b6c5e03ee` |
+| `image` | the sha256 of the image the run used, else `-`: a baseline image for the first round's rows, an image of the second round for its rows, and for rows 669 and 670 the image both builds of the Debian image unit gave (see "The images" and "Start here") |
 | `note` | what the reader needs: a changed verdict and why, the listed reason of a case that is not applicable or not covered, counts the suite printed |
 
 Where `source` is `log`, the verdict line was read. The commit, the kernel and the image of the
@@ -115,6 +116,8 @@ row are not always in that log:
   own note or the unit's step table, and the kernel from the unit's report.
 - The second round's and the fix unit's step logs print the commit (`tip=`); the kernel is the
   one each built from `0d3c4405f`.
+- The Debian image unit's logs of rows 669 and 670 print neither: the commit (`505b39e`) and the
+  kernel (`b6c5e03ee`, from which it built its kernels) are from the unit's report.
 - No walk prints its image's digest: that rests on the kept folder's note (see "The images").
 
 ### Verdict words
@@ -193,7 +196,9 @@ The table keeps the final verdict; its note says what it was before and why.
 
 ## How the runs were made
 
-- **One kernel.** Every run is of kernel `0d3c4405f`, built per variant from that commit.
+- **Two kernels.** Every run but two is of kernel `0d3c4405f`, built per variant from that
+  commit. The two image comparisons (rows 669 and 670) ran at `505b39e` on kernel `b6c5e03ee`:
+  `0d3c4405f` with one commit on top, the AppArmor fix that is patch 54 of `kernel/series/`.
 - **The base.** The test instance is the Ubuntu 26.04 cloud image made into a base disk, with
   the desktop and prompt layers over it. The images and layers take their packages from one
   archive snapshot (`20261118T000000Z`).
@@ -209,6 +214,10 @@ The table keeps the final verdict; its note says what it was before and why.
   | `851b60b` | as `851b60b` | the red-team rule unit's branch at the end of its third round, on the merged preview |
   | `fb3c38c` | as `fb3c38c` | the same branch at the end of its fourth round |
   | `896c762` | yes | the red-team rule as merged, the end of its fifth round |
+  | `80e8b2a` | as `80e8b2a` | this record's own branch, the second round's runs; rebased onto `main`, it became `80e8b2a` |
+  | `379e4d0` | as `379e4d0` | the fix unit's branch, its runs of the image services, store and desktop rows; it became `379e4d0` |
+  | `85da04b` | as `85da04b` | the same branch one commit later, its runs of the seats row; it became `85da04b` |
+  | `505b39e` | yes | the Debian image unit as merged, its two image comparisons |
 
   Later rounds of the red-team rule added fixes to the batteries' fixtures and judges; the
   rebases kept the earlier commits identical (the unit's range-diffs). The modes run again at
@@ -218,8 +227,8 @@ The table keeps the final verdict; its note says what it was before and why.
   and the fifth's desktop and image.
 
 - **The second round.** At `80e8b2a`, this record's own branch (on `main` at `dee635e`, with the
-  first round's two documents commits), on the default base, one heavy command at a time in the
-  shared lane, each with the command its script or README gives:
+  first round's two documents commits; it reached `main` as `80e8b2a`), on the default base,
+  one heavy command at a time in the shared lane, each with the command its script or README gives:
   - Its own disks: a base disk prepared from the pinned cloud image, the desktop layer and the
     prompt layer, made in this round.
   - Its own kernels: every variant a suite needs, built once from `0d3c4405f`, each deleted when
@@ -240,7 +249,9 @@ The table keeps the final verdict; its note says what it was before and why.
     that one run), and an `--old` comparison whose old walk cannot walk an image of the preview
     (the flush modes).
   - While the second round ran, this table was rewritten once in the worktree. That is the only
-    tracked change its step lines record as "dirty"; no product or test file was changed.
+    tracked change its step lines record as "dirty"; no product or test file was changed. The
+    fix unit's step lines of its four rows read `dirty=3`: per its report, three documents being
+    written meanwhile (this file, `README.md` in this folder and `docs/STATUS.md`), no code.
 - **Which run a row takes.** The latest run whose commit is on `main`. Failing that, the latest
   run on a branch that later reached `main`. Runs of branches that have not reached `main` are
   not taken; two such units, still open at the time of writing, had run some suites on this
@@ -268,9 +279,11 @@ log names, or a kept log that names one of its runs. Each boot is counted once.
 
 Every entry is named by at least one judged boot of the record (each row names the suites):
 
-- `power-down`: 162 judged boots (counted in every log a row names: its own and the others its
-  index line names, such as the seats row's three runs). Every boot whose kernel log is judged
-  must end with it. The base disk's preparing boot judges only its console markers, and its
+- `power-down`: 166 judged boots (counted in every log a row names: its own and the others its
+  index line names, such as the seats row's three runs; not the round-2 logs a fixed row keeps
+  as its earlier verdict). Four of them, the builder boots of the two image comparisons at
+  `505b39e`, ran on kernel `b6c5e03ee`; the others on `0d3c4405f`. Every boot whose kernel log
+  is judged must end with it. The base disk's preparing boot judges only its console markers, and its
   judge says that no record met the entry.
 - `engine-test-switch`: the first battery's four non-engine modes. `redteam-kexec-image`: the
   first battery's rt normal and rt debug modes, and the second battery's normal and debug

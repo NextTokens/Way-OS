@@ -956,6 +956,10 @@ def desktop():
         remote_input['text'] = text.read_text() if text.exists() else None
         remote_input['erase'] = remote('erase 9')
         time.sleep(.5)
+        remaining = text.read_text() if text.exists() else ''
+        if remaining:
+            remote_input['erase_remainder'] = remote(f'erase {len(remaining)}')
+            time.sleep(.5)
         remote_input['after'] = text.read_text() if text.exists() else None
     except (OSError, ValueError) as error:
         remote_input['error'] = repr(error)

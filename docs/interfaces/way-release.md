@@ -214,9 +214,14 @@ to (the UKI it is in, or the `<release>` of `initrd.img-<release>`), not to the 
 own path names: in the initrd of a release kernel every module must be signed, and only
 the initrd of a kernel judged the vendor's may carry the vendor's unsigned modules.
 
-The preview profile (`--preview`, which `tools/release/audit.sh` uses; owner decision 9) refuses
-every vendor-only and vendor-unsigned file as well: the preview ships no vendor kernel, module or
-loader, and a file signed only by the vendor is named and refused.
+The preview profile (`--preview`, which `tools/release/audit.sh` uses; owner decision 9) takes
+no vendor anchor: `--vendor` is refused, and a release-signed file that embeds a vendor
+certificate (a shim) is refused instead of naming one. So no file is vendor-only or
+vendor-unsigned there: a file a vendor signed is refused as `signature by an unknown signer
+(<subject>); the preview profile takes no vendor anchor`, and a module of a vendor's kernel,
+being held to the release rule, as unsigned or so signed. Should a vendor-only or
+vendor-unsigned verdict ever reach the profile, it is refused too, under its own name. The
+preview ships no vendor kernel, module or loader.
 
 A release kernel must have the release module certificate built in and no staging
 certificate. The re-signed `/boot/vmlinuz-<release>` inode must be owned by root, not
@@ -228,20 +233,20 @@ staging signature left in free space by an overwritten file is found too (a PE
 signature carries its certificate; a module signature does not, which is why modules
 are found by the walk above).
 
-Vendor anchors are pinned. `tools/release/vendor-anchors.sha256` lists the SHA-256 of
-each vendor certificate the audit accepts: the four Microsoft certificates of the
-distribution's OVMF template and the Canonical certificate the distribution's shim
-embeds. For PE files the anchors are the certificate embedded in the shim that the
+Vendor anchors, outside the preview profile, are pinned. `tools/release/vendor-anchors.sha256`
+lists the SHA-256 of each vendor certificate the audit accepts in a later hardware profile: the
+four Microsoft certificates an OVMF template with Microsoft's keys enrols. The preview profile
+uses none of them, and the release test image's build reads no variable file that enrols a
+vendor. For PE files the anchors are the certificate embedded in the shim that the
 gate signed (its unsigned bytes are an approved manifest entry) and the certificates
-given with `--vendor`, which the test takes from a private copy of the distribution's
-OVMF variable template (`tools/release/vendor-db.py`). Either counts only when its
+given with `--vendor` (`tools/release/vendor-db.py` reads a variable file's `db`, for such a
+profile). Either counts only when its
 fingerprint is pinned: an unpinned `--vendor` certificate stops the audit with an
 error, an unpinned certificate in the release-signed shim refuses the shim, and the
 files that chain to it are then refused as signed by an unknown signer. For modules
 the anchors are the certificates built into each vendor-only kernel of the same
-image, a kernel that itself chains to a pinned anchor. The pin file was filled from
-the files of one build machine and one image; nobody compared the fingerprints with
-the vendors' own publications, which a real release must do.
+image, a kernel that itself chains to a pinned anchor. A hardware profile that uses the
+pins first checks each fingerprint against the vendor's own publication.
 
 Limits of the audit. A file is recognised by the forms named above: a module or PE
 file kept in another encoding (an archive, two layers of compression, a file inside a

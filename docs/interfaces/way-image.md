@@ -371,7 +371,8 @@ the kernel accepts.
 
 ## Kernel files, what can boot them, what checks them
 
-The distribution kernels, GRUB entries and loaders named in this section are those of the old base.
+The distribution kernels, GRUB entries and loaders named in this section are those of the old base,
+but in the paragraph "Decision 9 on the Debian base".
 
 **Owner decision 9.** The replaceable VM preview carries this project's kernels only, with a
 tested procedure for recovering the VM from outside ([../preview-recovery.md](../preview-recovery.md)).
@@ -437,6 +438,45 @@ fails, and the distributor's signed firmware-update program (`fwupd-signed`).
 
 GRUB has no password, and recovery entries are off (`GRUB_DISABLE_RECOVERY=true`).
 
+**Decision 9 on the Debian base.** The preview's images boot this project's kernels only. No
+distribution kernel, no shim, no MOK manager and no loader that the distribution signed for
+Secure Boot is in an image or can be installed by APT. The set is derived from the pinned
+archive itself, not from a list kept by hand: `tools/instance/payloads/boot-packages` (run on the
+Debian base with `WL_INSTANCE_NET=1`) reads every package index of the pinned snapshot (names,
+sources, what each package provides and was built using), the snapshot's file lists (`Contents`,
+fetched by the digests the pinned `InRelease` gives), and the files themselves of every package
+that ships an EFI program or a kernel image (downloaded through the pinned indexes): a kernel by
+its boot header, a PE file by its signatures and by an embedded shim certificate, each signing
+certificate checked against the one Debian's shim embeds. Its answer is recorded in
+`image/debian/boot-packages.txt` with the indexes it was derived from; at snapshot
+`20261118T000000Z` it is Debian's kernel packages (`linux-image-*`, `linux-headers-*`,
+`linux-kbuild-*`), `shim-signed`, `shim-signed-common`, `shim-unsigned`,
+`shim-helpers-amd64-signed` (the MOK manager and the fallback loader), `grub-efi-amd64-signed`,
+`fwupd-amd64-signed`, `systemd-boot-efi-amd64-signed`, and the installer's netboot images
+`debian-installer-13-netboot-amd64` and `-arm64` (each carries Debian's signed shim and GRUB;
+the amd64 one a Debian kernel). Every name of it is purged when present
+(`image/debian/boot-purge.sh`), pinned to priority -1 (`image/debian/way-boot.pref`, which takes
+the netboot images as `debian-installer-*-netboot-*`: every one carries a distribution kernel),
+and refused in the dpkg database by the check below; the build proves the pin on the archive's
+indexes for a kernel, the shim, the signed GRUB, the signed systemd-boot and a netboot image.
+`tests/way-image/boot_packages_test.py` holds the purge, the pin and the check to the recorded
+answer, and fails when the archive pin moves until the payload is run again and its answer
+recorded. The signers it finds (Debian's Secure Boot CA and the signer certificates it issued,
+and the firmware vendor's chain on Debian's shim) are `tools/distributor-signers.txt`, by which
+the check refuses a signed program whatever its name.
+
+Two pieces of the distribution's own code stay in the boot path, named here as exceptions:
+
+- Debian's unsigned BIOS GRUB (`grub-pc-bin`). It starts this project's kernel on BIOS
+  machines and verifies nothing, as BIOS verifies nothing.
+- Debian's builds of systemd-boot and of the UKI stub (`systemd-boot-efi`, unsigned as Debian
+  ships them). On UEFI they are signed by this project and trusted for their code, not for any
+  key of the distribution's.
+
+The firmware variable store of the Secure Boot preview holds this project's certificate only in
+`db`, and the release audit's preview profile takes no vendor anchor (`tools/release/audit.sh`;
+[way-release.md](way-release.md)). Physical machines remain decided at hardware acceptance.
+
 **The check on the built image.** `tools/preview-kernels.py IMAGE --release <release> --kind
 grub|uki --kernel <checked kernel>` (the kernel file is required: without it the tool refuses
 to run unless given `--version-only`, which compares kernels by their version string alone and
@@ -447,7 +487,10 @@ other than this project's boot chain is present: a Linux kernel by content anywh
 than the two slots (both required for `uki`, none allowed for `grub`), any other file on the EFI
 partition (for `uki`: only the signed systemd-boot, which must carry no vendor certificate, the
 two UKIs and a `loader.conf` naming one of them, which must be there; for `grub`: nothing that
-runs), a shim anywhere,
+runs), a shim anywhere, an EFI program a distribution signed anywhere on the disk (by a
+certificate of `tools/distributor-signers.txt` in its signature, its own key identifier or its
+issuer's, whatever its name, and by the names of the signed loader packages' files,
+`*.efi.signed` and `*.efi.stub.signed`; this project's own signed files pass),
 a kernel, initrd or companion file of another release in a boot area or a `/boot` link that
 does not lead to ours, a module tree other than ours or a module outside it, another kernel's
 initramfs state or package archive, a GRUB loader command (`linux`, `initrd`, `chainloader`,
@@ -458,10 +501,11 @@ check reads itself (literally, or as GRUB's `$prefix`/`$config_directory`), a co
 in another loader's language (`legacy_configfile`, `syslinux_configfile`, ...), a script that
 points `$prefix` or `$config_directory` anywhere but a grub folder (GRUB's own `load.cfg`
 sets `prefix=($root)/grub`, which passes), a kernel or loader
-package in the dpkg database, and a missing or altered pin. `image/build.sh` (`--kind grub`),
+package in the dpkg database (by its name, any `-signed` name among them, or by a `-signed`
+source package), and a missing or altered pin. `image/build.sh` (`--kind grub`),
 `services/agentic/image.sh` (`grub`), `image/secureboot/build.sh` (`uki`) and
 `tools/release/build-test-image.sh` (`uki`, with the gate-signed kernel, beside the release
-audit, which now runs with `--preview`: no vendor-signed file may ship) run it before the image
+audit, which runs with `--preview`: no vendor anchor, no vendor-signed file may ship) run it before the image
 is kept. Host test: `python3 tests/way-image/preview_kernels_test.py`, a good disk of each kind
 and one deliberately wrong disk per rule. What it does not cover: which kernel a running guest's
 root installs later by hand (`dpkg -i`, or a file copied into `/boot` and started from GRUB's
@@ -872,7 +916,7 @@ say which later unit moves them (the boot chain, B7; the agent set).
 | Package step | `image/packages/guest.py` | the same file, through `image/packages/debian/debian.py`, which replaces only what names the sources |
 | Lists | `image/packages/*.list` | `image/packages/debian/*.list` (below) |
 | Package sources | one archive at the snapshot | Debian's archive and security archive at the pinned snapshot (`tools/instance/debian/archive-pins`), the host's check of the indexes passing for the build run; the image ships both entries disabled (`debian.sources`) |
-| Kernel and loader purge, APT pin | `image/guest/boot-purge.sh`, `way-boot.pref` | `image/debian/boot-purge.sh`, `image/debian/way-boot.pref` (`linux-image-*`, `linux-headers-*`, `linux-kbuild-*`; Debian's shim, signed GRUB and helpers; `grub-cloud-amd64`, which depends on them, goes with them); `check.py --base debian` and `preview-kernels.py --pin` require that pin |
+| Kernel and loader purge, APT pin | `image/guest/boot-purge.sh`, `way-boot.pref` | `image/debian/boot-purge.sh`, `image/debian/way-boot.pref` (`linux-image-*`, `linux-headers-*`, `linux-kbuild-*`; Debian's shim, signed GRUB, signed systemd-boot and helpers, the installer's netboot images: derived from the pinned archive, "Decision 9 on the Debian base"; `grub-cloud-amd64`, which depends on them, goes with them); `check.py --base debian` and `preview-kernels.py --pin` require that pin |
 | Partitions | root, boot, BIOS, EFI | root, BIOS, EFI: `/boot` is a folder of the root file system (`reproducible.py` reads both layouts; `uuids --no-boot`, `normalize` with `-` for the boot archive) |
 | EFI partition | the cloud image's, FAT32 | Debian's is FAT16; after the purge it holds nothing, and a BIOS image does not use it, so the builder makes it again as FAT32 (what the normaliser and the readers of the built disk read) and does not mount it |
 | Root in `fstab` and GRUB | by label | the cloud image names root and EFI by partition id (`root=PARTUUID=`, from its GRUB settings), which the build replaces: root by its label in `fstab`, by its file system UUID in GRUB's entries (checked); the cloud image's GRUB settings and its EFI GRUB copy in `/boot/grub/x86_64-efi` go |
@@ -891,7 +935,8 @@ say which later unit moves them (the boot chain, B7; the agent set).
 machine as on the default base; only the Ask programs are compiled in the builder guest. Compiling
 all of them in the builder guest against the image's libraries is the next unit of the move.
 
-**The boot layout is provisional** for the boot-chain unit (B7): an empty, unmounted FAT32 EFI
+**The boot layout is provisional** for the boot-chain unit (B7; what it enforces already:
+"Decision 9 on the Debian base" above): an empty, unmounted FAT32 EFI
 partition, no `grub-pc` package, Debian's unsigned BIOS GRUB (`grub-pc-bin`, installed by
 `grub-install --target=i386-pc`); GRUB's entries name the root by its file system's UUID, the mount
 table (`fstab`) by its label. What boots the Debian

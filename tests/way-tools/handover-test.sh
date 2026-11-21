@@ -21,6 +21,7 @@ on_exit() {
     fi
 }
 trap 'on_exit $?' EXIT
+trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 if [ -n "${WL_TOOLS_TEST_SCRATCH:-}" ]; then
     SCRATCH=$WL_TOOLS_TEST_SCRATCH/handover
@@ -34,6 +35,7 @@ fi
 export TMPDIR="$SCRATCH"
 # Generous limit against hanging (~14x the slowest 2 s quiesce that waits out its tries).
 SELFTEST_TIMEOUT=30
+# Above the program's 60 s stop bound, so its give-up line is reported.
 STOP_TIMEOUT=90
 runner=""
 fail() {

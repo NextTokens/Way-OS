@@ -17,12 +17,13 @@ import time
 import uuid
 import zlib
 from compare_ext4 import compare as compare_ext4, entries as ext4_entries, load_excludes
+# The partition types, names and derived identifiers are the layout module's (image/disklayout.py),
+# which also writes the target disk's table from image/debian/layout.
+from disklayout import (BIOS_TYPE, BOOT_TYPE, ESP_TYPE, PARTITION_NAMES, ROOT_TYPE,  # noqa: F401
+                        extents as layout_extents, identity, load as load_layout, verify as verify_table,
+                        volume_id, write as write_table)
 
 ROOT = Path(__file__).resolve().parent.parent
-ROOT_TYPE = uuid.UUID('4f68bce3-e8cd-4db1-96e7-fbcaf984b709')
-BOOT_TYPE = uuid.UUID('bc13c2ff-59e6-4262-a352-b275fd6f7172')
-ESP_TYPE = uuid.UUID('c12a7328-f81f-11d2-ba4b-00a0c93ec93b')
-BIOS_TYPE = uuid.UUID('21686148-6449-6e6f-744e-656564454649')
 FEATURES = ('has_journal,ext_attr,resize_inode,dir_index,orphan_file,filetype,'
             'extent,64bit,flex_bg,metadata_csum_seed,sparse_super,large_file,'
             'huge_file,dir_nlink,extra_isize,metadata_csum')
@@ -40,11 +41,6 @@ def require_e2fsprogs():
             raise RuntimeError(f'{name} must be e2fsprogs {E2FSPROGS_VERSION}')
     if not E2FSPROGS_CONFIG.is_file() or not (E2FSPROGS / 'tune2fs').is_file():
         raise RuntimeError('pinned e2fsprogs tools or configuration missing')
-
-
-def identity(outer, kernel, label):
-    value = hashlib.sha256(f'waylinux-image-v1:{outer}:{kernel}:{label}'.encode()).digest()
-    return str(uuid.UUID(bytes=value[:16], version=5))
 
 
 def private(path):
@@ -134,11 +130,9 @@ def partitions(raw, boot=True):
     return result
 
 
-# This project's names for the four partitions of the image (the builder's base disk is
-# the distribution's cloud image, whose names are not ours). The Debian base's disk has no
-# boot partition: its image carries the other three.
-PARTITION_NAMES = {ROOT_TYPE: 'waylinux-root', BOOT_TYPE: 'waylinux-boot',
-                   BIOS_TYPE: 'waylinux-bios', ESP_TYPE: 'waylinux-efi'}
+# PARTITION_NAMES (image/disklayout.py): this project's names for the four partitions of the
+# image (the builder's base disk is the distribution's cloud image, whose names are not ours). The
+# Debian base's in-place disk has no boot partition: its image carries the other three.
 
 
 def layout_names(boot=True):
@@ -542,7 +536,7 @@ def scan_expanded_uuids(qcow2, old_uuids):
           f'duration_s={time.monotonic() - started:.1f}', flush=True)
 
 
-def canonicalize_fat(raw, extent, epoch, outer, kernel):
+def canonicalize_fat(raw, extent, epoch, outer, kernel, key='efi-volume'):
     with raw.open('r+b') as stream:
         stream.seek(extent[0])
         volume = bytearray(stream.read(extent[1]))
@@ -608,13 +602,12 @@ def canonicalize_fat(raw, extent, epoch, outer, kernel):
                 if next_cluster >= 0x0ffffff8:
                     break
                 cluster = next_cluster
-        volume_id = hashlib.sha256(
-            f'waylinux-image-v1:{outer}:{kernel}:efi-volume'.encode()).digest()[:4]
+        fat_id = volume_id(outer, kernel, key)
         backup = struct.unpack_from('<H', volume, 50)[0]
         fsinfo = struct.unpack_from('<H', volume, 48)[0]
         for boot_sector in (0, backup):
             if boot_sector < reserved:
-                volume[boot_sector * sector + 67:boot_sector * sector + 71] = volume_id
+                volume[boot_sector * sector + 67:boot_sector * sector + 71] = fat_id
         for info_sector in (fsinfo, backup + fsinfo):
             offset = info_sector * sector
             if info_sector < reserved and volume[offset:offset + 4] == b'RRaA':
@@ -810,8 +803,102 @@ def normalize(raw, root_archive, boot_archive, output, epoch, outer, kernel, exc
             output.unlink(missing_ok=True)
 
 
+def target_filesystems(raw, layout, outer, kernel):
+    """A target disk (unit B3b: the root installed fresh onto an empty disk of the tracked layout)
+    must carry this project's identifiers already: its table is the layout's, byte for byte, and
+    its file systems were made with their final UUIDs and labels, so nothing is renamed or
+    rewritten after the guest. Returns the layout's partitions by type."""
+    verify_table(raw, layout, outer, kernel)
+    places = layout_extents(layout)
+    by_type = {part['type']: part for part in layout['partitions']}
+    for name in ('root', 'boot'):
+        found = source_uuid(raw, places[name]), source_geometry(raw, places[name])[1]
+        wanted = identity(outer, kernel, by_type[name]['uuid']), by_type[name]['label']
+        if found != wanted:
+            raise ValueError(f'the target\'s {name} file system is {found[1]} {found[0]}, not {wanted[1]} '
+                             f'{wanted[0]}: it was not made with its final identifier')
+    with raw.open('rb') as stream:
+        stream.seek(places['esp'][0])
+        boot = stream.read(512)
+    if boot[510:512] != b'\x55\xaa' or boot[82:90] != b'FAT32   ' or \
+            boot[71:82] != by_type['esp']['label'].encode('ascii').ljust(11):
+        raise ValueError(f'the target\'s EFI partition is not FAT32 labelled {by_type["esp"]["label"]}')
+    return by_type
+
+
+def normalize_target(raw, layout_file, root_archive, boot_archive, output, epoch, outer, kernel,
+                     exclusions):
+    """normalize for a target disk: the two ext4 file systems rebuilt from their archives and
+    compared with the guest's, as normalize does; the loader's MBR code, the BIOS boot partition
+    and the canonicalised EFI partition taken from the target; the table written by this project's
+    writer (image/disklayout.py); every other byte zero. No identifier is rewritten: a target whose
+    root does not already carry its final one is refused (target_filesystems)."""
+    require_e2fsprogs()
+    raw, root_archive, boot_archive = private(raw), private(root_archive), private(boot_archive)
+    patterns = load_excludes(private(exclusions))
+    output = Path(output).absolute()
+    if (output != output.parent.resolve(strict=True) / output.name or
+            not output.is_relative_to(ROOT / 'local') or output.exists()):
+        raise ValueError('output must be a new path under local/')
+    layout = load_layout(layout_file)
+    by_type = target_filesystems(raw, layout, outer, kernel)
+    places = layout_extents(layout)
+    parts = {name: output.with_name(output.name + '.' + name) for name in ('root', 'boot')}
+    esp = output.with_name(output.name + '.esp')
+    complete = False
+    try:
+        for name, archive in (('root', root_archive), ('boot', boot_archive)):
+            rebuild(raw, places[name], archive, parts[name], epoch,
+                    identity(outer, kernel, by_type[name]['uuid']),
+                    identity(outer, kernel, by_type[name]['seed']))
+            source_part = output.with_name(output.name + '.source-' + name)
+            try:
+                sized_file(source_part, places[name][1])
+                copy_sparse(raw, source_part, places[name][0], places[name][1], 0)
+                compare_ext4(source_part, parts[name], name, output.parent, patterns, epoch)
+            finally:
+                source_part.unlink(missing_ok=True)
+        sized_file(output, layout['disk'])
+        # Of the target itself only the loader's MBR code (bytes 0-439), the BIOS boot partition
+        # (GRUB's core) and the EFI partition: no gap and no table byte of the guest's.
+        with raw.open('rb') as source, output.open('r+b') as target:
+            target.write(source.read(440))
+        for name in ('bios', 'esp'):
+            copy_sparse(raw, output, *places[name])
+        raw.unlink()
+        for name, part in parts.items():
+            copy_sparse(part, output, 0, places[name][1], places[name][0])
+        write_table(output, layout, outer, kernel)
+        canonicalize_fat(output, places['esp'], epoch, outer, kernel, by_type['esp']['uuid'])
+        sized_file(esp, places['esp'][1])
+        copy_sparse(output, esp, places['esp'][0], places['esp'][1], 0)
+        check_rewritten_filesystems(parts, esp, output, places)
+        for part in parts.values():
+            part.unlink()
+        esp.unlink()
+        target_filesystems(output, layout, outer, kernel)
+        print(f'way-image: target disk normalised to the layout {layout_file}')
+        complete = True
+    finally:
+        for part in parts.values():
+            part.unlink(missing_ok=True)
+        esp.unlink(missing_ok=True)
+        if not complete:
+            output.unlink(missing_ok=True)
+
+
+def scan_target(raw, layout_file, outer, kernel, old_uuids):
+    """The raw-sector scan of a target disk: its table and identifiers are the layout's, and none
+    of the builder's identifiers (its file systems' UUIDs, its root partition's id) is in it."""
+    layout = load_layout(layout_file)
+    by_type = target_filesystems(raw, layout, outer, kernel)
+    reject_old_uuids(raw, old_uuids, tuple(identity(outer, kernel, by_type[name]['uuid'])
+                                           for name in ('root', 'boot')))
+    print(f'way-image: target scan PASS old_identifiers={len(old_uuids)}')
+
+
 if __name__ == '__main__':
-    if len(sys.argv) > 1 and sys.argv[1] == 'normalize':
+    if len(sys.argv) > 1 and sys.argv[1] in ('normalize', 'normalize-target'):
         # Let normalize's finally remove partial ext4 and raw images on TERM.
         signal.signal(signal.SIGTERM, lambda _sig, _frame: sys.exit(143))
     if len(sys.argv) == 4 and sys.argv[1] == 'identities':
@@ -819,6 +906,11 @@ if __name__ == '__main__':
             print(f'{key}={identity(sys.argv[2], sys.argv[3], key.replace("_", "-"))}')
     elif len(sys.argv) == 10 and sys.argv[1] == 'normalize':
         normalize(*sys.argv[2:6], int(sys.argv[6]), sys.argv[7], sys.argv[8], sys.argv[9])
+    elif len(sys.argv) == 11 and sys.argv[1] == 'normalize-target':
+        normalize_target(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6], int(sys.argv[7]),
+                         sys.argv[8], sys.argv[9], sys.argv[10])
+    elif len(sys.argv) >= 7 and sys.argv[1] == 'scan-target':
+        scan_target(private(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], tuple(sys.argv[6:]))
     elif len(sys.argv) == 6 and sys.argv[1] == 'fat':
         raw = private(sys.argv[2])
         canonicalize_fat(raw, partitions(raw)['esp'], int(sys.argv[3]),
@@ -845,4 +937,4 @@ if __name__ == '__main__':
         # '-' for the boot file system's: the Debian base's layout has none.
         scan_expanded_uuids(sys.argv[2], tuple(value for value in sys.argv[3:5] if value != '-'))
     else:
-        raise SystemExit('usage: reproducible.py identities OUTER KERNEL | convert-raw QCOW2 RAW | normalize RAW ROOT_TAR BOOT_TAR|- OUTPUT EPOCH OUTER KERNEL STAGED_EXCLUDES | fat RAW EPOCH OUTER KERNEL | uuids RAW [--no-boot] | scan RAW OLD_ROOT OLD_BOOT OUTER KERNEL')
+        raise SystemExit('usage: reproducible.py identities OUTER KERNEL | convert-raw QCOW2 RAW | normalize RAW ROOT_TAR BOOT_TAR|- OUTPUT EPOCH OUTER KERNEL STAGED_EXCLUDES | normalize-target RAW LAYOUT ROOT_TAR BOOT_TAR OUTPUT EPOCH OUTER KERNEL STAGED_EXCLUDES | fat RAW EPOCH OUTER KERNEL | uuids RAW [--no-boot] | scan RAW OLD_ROOT OLD_BOOT OUTER KERNEL | scan-target RAW LAYOUT OUTER KERNEL OLD_ID... | scan-expanded QCOW2 OLD_ROOT OLD_BOOT|-')

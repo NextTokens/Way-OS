@@ -1949,6 +1949,295 @@ def two_builds_test(work):
         'the two-build mode prints no two-build verdict'
     print('way-reprobuild: two-builds self-test PASS (one file given twice refused by path, symbolic '
           'and hard link; --compare gives a comparison verdict, only two builds the two-build one)')
+OUTER, KERNEL = 'a' * 40, 'b' * 40
+# Each wrong layout: what is changed in image/debian/layout, and the words of its refusal.
+LAYOUT_REFUSALS = (
+    ('an unknown field', ('seed=root-hash', 'seed=root-hash colour=red'), "unknown field 'colour'"),
+    ('an unknown line', ('layout version=1', 'disk 12GiB\nlayout version=1'), "unknown line 'disk'"),
+    ('a missing field', ('label=none uuid=none seed=none', 'label=none uuid=none'), "missing field 'seed'"),
+    ('a field given twice', ('entry=3 type=bios', 'entry=3 entry=3 type=bios'), "field 'entry' given twice"),
+    ('a field without a value', ('entry=3 type=bios', 'entry=3 type= '), 'is not a field=value'),
+    ('another version', ('version=1', 'version=2'), "layout version '2', not 1"),
+    ('a partition before the layout line', ('layout version=1', 'partition entry=9\nlayout version=1'),
+     'a partition before the layout line'),
+    ('two layout lines', ('partition entry=3', 'layout version=1 disk=12GiB align=1MiB guid=disk-guid\npartition entry=3'),
+     'the layout line must come first, once'),
+    ('a disk too small', ('disk=12GiB', 'disk=32MiB'), 'between 64 MiB and 2 TiB'),
+    ('a size that is no size', ('size=4MiB', 'size=4MB'), "'4MB' is not a size"),
+    ('an unknown type', ('type=bios', 'type=swap'), "unknown type 'swap'"),
+    ('the wrong file system for a type', ('fs=fat32', 'fs=vfat'), 'has the file system fat32'),
+    ('another name than this project\'s', ('name=waylinux-root', 'name=root'), 'is named waylinux-root'),
+    ('an invalid entry', ('entry=3', 'entry=129'), "invalid table entry '129'"),
+    ('an entry used twice', ('entry=4', 'entry=3'), "entry '3' is used twice"),
+    ('a label a FAT volume cannot hold', ('label=WAYLINUXEFI', 'label=waylinux-efi'), 'invalid fat32 label'),
+    ('an identifier key used twice', ('uuid=boot-uuid', 'uuid=root-uuid'), "'root-uuid' is used twice"),
+    ('an identifier for a partition without a file system', ('label=none uuid=none', 'label=none uuid=bios-uuid'),
+     "invalid uuid key 'bios-uuid'"),
+    ('overlapping partitions', ('start=517MiB', 'start=500MiB'), 'overlaps the partition'),
+    ('a partition off its alignment', ('align=1MiB', 'align=2MiB'), 'not aligned to 2MiB'),
+    ('a partition beyond the disk', ('size=1024MiB', 'size=12GiB'), "outside the disk's usable sectors"),
+    ('two partitions that take the rest', ('size=1024MiB', 'size=rest'), 'only one partition takes the rest'),
+    ('a partition missing', ('partition entry=3 type=bios', '# partition entry=3 type=bios'),
+     'exactly one root, boot, bios and esp partition'),
+)
+
+
+def raw_disk(path, size):
+    """A sparse disk file of the size (the writer writes only the table's sectors)."""
+    with path.open('wb') as stream:
+        stream.truncate(size)
+    return path
+
+
+def table_bytes(path, size):
+    with path.open('rb') as stream:
+        head = stream.read(34 * 512)
+        stream.seek(size - 33 * 512)
+        return head + stream.read()
+
+
+def target_layout_test(check, work):
+    """The target disk's tracked layout (image/debian/layout) and this project's GPT writer
+    (image/disklayout.py): written onto an empty disk, read back by the tree's own partition
+    parsers, the same bytes for the same commits and the names and identifiers own_partition_table
+    gives, the loader's MBR code kept, and every wrong layout and every wrong disk refused."""
+    sys.path.insert(0, str(ROOT / 'image'))
+    import disklayout  # pylint: disable=import-outside-toplevel
+    import reproducible  # pylint: disable=import-outside-toplevel
+    text = (ROOT / 'image/debian/layout').read_text()
+    layout = disklayout.parse(text)
+    size = layout['disk']
+    raw = raw_disk(work / 'target-layout.raw', size)
+    code = bytes((index * 7 + 3) % 256 for index in range(440))
+    with raw.open('r+b') as stream:
+        stream.write(code + b'\xff' * 72)
+    disklayout.write(raw, layout, OUTER, KERNEL)
+    disklayout.verify(raw, layout, OUTER, KERNEL)
+    with raw.open('rb') as stream:
+        assert stream.read(440) == code, 'the writer changed the loader\'s MBR code'
+        assert stream.read(6) == b'\0' * 6
+        assert stream.read(16)[4] == 0xee, 'no protective MBR record'
+    # The tree's own parsers: the image scanner's (through qemu-nbd, as for a built image) and
+    # the normaliser's own.
+    image = work / 'target-layout.qcow2'
+    subprocess.run(['qemu-img', 'convert', '-O', 'qcow2', str(raw), str(image)], check=True)
+    found = sorted(check.gpt_partitions(image, work, size))
+    image.unlink()
+    wanted = sorted((part['entry'] - 1, part['first'] * 512, (part['last'] + 1 - part['first']) * 512,
+                     disklayout.TYPES[part['type']].bytes_le) for part in layout['partitions'])
+    assert found == wanted, f'the scanner reads another table: {found} {wanted}'
+    with raw.open('rb') as stream:
+        stream.seek(512)
+        primary = stream.read(512)
+        stream.seek(size - 512)
+        backup = stream.read(512)
+    sectors = size // 512
+    assert reproducible.gpt_header(primary, sectors, 1)[0] == sectors - 1
+    assert reproducible.gpt_header(backup, sectors, sectors - 1)[0] == 1
+    places = disklayout.extents(layout)
+    assert reproducible.partitions(raw) == {name: places[name] for name in ('root', 'boot', 'esp')}
+    assert reproducible.bios_extent(raw) == places['bios']
+    # own_partition_table, which names a builder's disk today, finds nothing to change.
+    renamed = raw_disk(work / 'target-renamed.raw', size)
+    with raw.open('rb') as source, renamed.open('r+b') as target:
+        target.write(source.read(34 * 512))
+        source.seek(size - 33 * 512)
+        target.seek(size - 33 * 512)
+        target.write(source.read())
+    reproducible.own_partition_table(renamed, OUTER, KERNEL)
+    assert table_bytes(renamed, size) == table_bytes(raw, size), 'own_partition_table names the disk otherwise'
+    # The same commits give the same bytes on a fresh disk; other commits other identifiers.
+    again = raw_disk(work / 'target-again.raw', size)
+    disklayout.write(again, layout, OUTER, KERNEL)
+    assert table_bytes(again, size)[440:] == table_bytes(raw, size)[440:], 'two writes differ'
+    disklayout.write(again, layout, OUTER, 'c' * 40)
+    assert table_bytes(again, size)[440:] != table_bytes(raw, size)[440:], 'the identifiers ignore the commits'
+    refusals = 0
+    for name, offset in (('the primary table', 2 * 512 + 40), ('the backup header', size - 512 + 60),
+                         ('the protective record', 450)):
+        disklayout.write(again, layout, OUTER, KERNEL)
+        with again.open('r+b') as stream:
+            stream.seek(offset)
+            byte = stream.read(1)
+            stream.seek(offset)
+            stream.write(bytes((byte[0] ^ 1,)))
+        try:
+            disklayout.verify(again, layout, OUTER, KERNEL)
+        except disklayout.LayoutError:
+            refusals += 1
+        else:
+            raise AssertionError(f'a disk with one byte of {name} changed was verified')
+    for path in (renamed, again):
+        path.unlink()
+    small = raw_disk(work / 'target-small.raw', size - 1024 * 1024)
+    for action in (disklayout.write, disklayout.verify):
+        try:
+            action(small, layout, OUTER, KERNEL)
+        except disklayout.LayoutError as error:
+            assert 'the disk is' in str(error)
+            refusals += 1
+        else:
+            raise AssertionError(f'{action.__name__} took a disk of another size than the layout')
+    small.unlink()
+    for name, (old, new), words in LAYOUT_REFUSALS:
+        assert old in text, name
+        try:
+            disklayout.parse(text.replace(old, new, 1))
+        except disklayout.LayoutError as error:
+            assert words in str(error), f'{name}: {error}'
+            refusals += 1
+        else:
+            raise AssertionError(f'a layout with {name} was accepted')
+    bad = work / 'target-bad-layout'
+    bad.write_text(text.replace('seed=root-hash', 'seed=root-hash colour=red'))
+    done = subprocess.run([sys.executable, '-B', '-I', str(ROOT / 'image/disklayout.py'), 'check', str(bad)],
+                          capture_output=True, text=True)
+    assert done.returncode == 1 and done.stderr.startswith('disklayout: refused: line '), done.stderr
+    bad.unlink()
+    raw.unlink()
+    print(f'way-reprobuild: target layout and GPT writer self-test PASS '
+          f'({len(layout["partitions"])} partitions, {refusals} refusals)')
+    return disklayout, reproducible
+
+
+# A small layout of the same form, for the normaliser's target cases.
+SMALL_LAYOUT = '''layout version=1 disk=128MiB align=1MiB guid=disk-guid
+partition entry=3 type=bios start=1MiB size=1MiB fs=none name=waylinux-bios label=none uuid=none seed=none
+partition entry=4 type=esp start=2MiB size=40MiB fs=fat32 name=waylinux-efi label=WAYLINUXEFI uuid=efi-volume seed=none
+partition entry=2 type=boot start=42MiB size=16MiB fs=ext4 name=waylinux-boot label=waylinux-boot uuid=boot-uuid seed=boot-hash
+partition entry=1 type=root start=58MiB size=rest fs=ext4 name=waylinux-root label=waylinux-root uuid=root-uuid seed=root-hash
+'''
+EPOCH = 1700000000
+
+
+def fixture_tree(path, files):
+    for name, data in files.items():
+        (path / name).parent.mkdir(parents=True, exist_ok=True)
+        (path / name).write_bytes(data)
+    for item in sorted(path.rglob('*'), reverse=True) + [path]:
+        os.utime(item, (1000000000, 1000000000), follow_symlinks=False)
+
+
+def fixture_ext4(reproducible, tree, part, size, label, fs_uuid, archive):
+    """The archive of a tree as image/debian/archive.sh writes one (owned by root), and an ext4 file
+    system of it as a guest would make it (this project's mke2fs and configuration)."""
+    subprocess.run(['tar', '--sort=name', '--numeric-owner', '--owner=0', '--group=0', '--format=posix',
+                    '--pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime', '-C', str(tree),
+                    '-czf', str(archive), '.'], check=True, env=dict(os.environ, GZIP='-n'))
+    raw_disk(part, size)
+    env = dict(os.environ, E2FSPROGS_FAKE_TIME=str(EPOCH), MKE2FS_CONFIG=str(reproducible.E2FSPROGS_CONFIG),
+               TZ='UTC', LC_ALL='C.UTF-8')
+    unzip = subprocess.Popen(['gzip', '-dc', str(archive)], stdout=subprocess.PIPE)
+    subprocess.run([str(reproducible.E2FSPROGS / 'mke2fs'), '-q', '-F', '-t', 'ext4', '-b', '4096', '-I', '256',
+                    '-L', label, '-U', fs_uuid, '-O', reproducible.FEATURES,
+                    '-E', 'lazy_itable_init=0,lazy_journal_init=0,root_owner=0:0', '-d', '-', str(part)],
+                   stdin=unzip.stdout, env=env, check=True)
+    unzip.stdout.close()
+    assert unzip.wait() == 0
+
+
+def target_disk(disklayout, reproducible, work, layout, root_uuid=None, esp_label='WAYLINUXEFI'):
+    """A target disk as a builder guest would leave it: the layout's table, the two ext4 file
+    systems with their final identifiers, a FAT32 EFI partition, GRUB's MBR code and BIOS core."""
+    raw = raw_disk(work / 'target.raw', layout['disk'])
+    places = disklayout.extents(layout)
+    disklayout.write(raw, layout, OUTER, KERNEL)
+    archives = {}
+    for name, files in (('root', {'etc/fstab': b'LABEL=waylinux-root / ext4 defaults 0 1\n',
+                                  'var/log/journal/.keep': b''}),
+                        ('boot', {'grub/grub.cfg': b'search --fs-uuid --set=root ' +
+                                  reproducible.identity(OUTER, KERNEL, 'root-uuid').encode() + b'\n'})):
+        tree = work / f'target-tree-{name}'
+        tree.mkdir()
+        fixture_tree(tree, files)
+        part = work / f'target-{name}.part'
+        archives[name] = work / f'target-{name}.tar.gz'
+        fs_uuid = reproducible.identity(OUTER, KERNEL, name + '-uuid')
+        if name == 'root' and root_uuid:
+            fs_uuid = root_uuid
+        fixture_ext4(reproducible, tree, part, places[name][1], 'waylinux-' + name, fs_uuid, archives[name])
+        shutil.rmtree(tree)
+        reproducible.copy_sparse(part, raw, 0, places[name][1], places[name][0])
+        part.unlink()
+    esp = raw_disk(work / 'target-esp.part', places['esp'][1])
+    subprocess.run(['mkfs.vfat', '-F', '32', '-s', '1', '-n', esp_label, '-i', '12345678', str(esp)],
+                   check=True, capture_output=True)
+    reproducible.copy_sparse(esp, raw, 0, places['esp'][1], places['esp'][0])
+    esp.unlink()
+    with raw.open('r+b') as stream:
+        stream.write(b'\xeb\x63GRUB' + b'\x90' * 434)
+        stream.seek(places['bios'][0])
+        stream.write(b'GRUB core' * 100)
+    return raw, archives
+
+
+def target_normalize_test(disklayout, reproducible, work):
+    """normalize-target on a small disk of the layout's form: the file systems rebuilt and
+    compared, the table the writer's, the loader's sectors kept, nothing else of the target; a
+    target whose root does not carry its final identifier, a target with another table and an
+    EFI partition with another label refused; scan-target finds a builder identifier."""
+    layout_file = work / 'target-small-layout'
+    layout_file.write_text(SMALL_LAYOUT)
+    layout = disklayout.load(layout_file)
+    places = disklayout.extents(layout)
+    excludes = work / 'target-excludes'
+    excludes.write_text('./var/log/*\n')
+    raw, archives = target_disk(disklayout, reproducible, work, layout)
+    # Data in a gap between partitions: never published.
+    with raw.open('r+b') as stream:
+        stream.seek(places['bios'][0] - 4096)
+        stream.write(b'gap' * 100)
+    output = work / 'target-out.raw'
+    reproducible.normalize_target(raw, layout_file, archives['root'], archives['boot'], output, EPOCH,
+                                  OUTER, KERNEL, excludes)
+    assert not raw.exists(), 'normalize-target kept the target disk'
+    disklayout.verify(output, layout, OUTER, KERNEL)
+    reproducible.target_filesystems(output, layout, OUTER, KERNEL)
+    with output.open('rb') as stream:
+        assert stream.read(6) == b'\xeb\x63GRUB', 'the loader\'s MBR code was not kept'
+        stream.seek(places['bios'][0])
+        assert stream.read(9) == b'GRUB core', 'the BIOS core was not kept'
+        stream.seek(places['bios'][0] - 4096)
+        assert stream.read(300) == b'\0' * 300, 'a gap of the target was published'
+        stream.seek(places['esp'][0] + 67)
+        assert stream.read(4) == disklayout.volume_id(OUTER, KERNEL, 'efi-volume'), 'the EFI volume id is not ours'
+    refusals = 0
+    # A builder's identifier in the published disk is found by scan-target.
+    stranger = 'c22cbf12-3ed0-418c-bdd9-35c3c3173b96'
+    reproducible.scan_target(output, layout_file, OUTER, KERNEL, (stranger,))
+    with output.open('r+b') as stream:
+        stream.seek(places['bios'][0] + 2048)
+        stream.write(stranger.encode())
+    try:
+        reproducible.scan_target(output, layout_file, OUTER, KERNEL, (stranger,))
+    except ValueError as error:
+        assert 'remains in final disk' in str(error)
+        refusals += 1
+    else:
+        raise AssertionError('scan-target missed a builder identifier')
+    output.unlink()
+    cases = (('a root not made with its final identifier', {'root_uuid': '00000000-1111-5222-8333-444444444444'},
+              'it was not made with its final identifier'),
+             ('an EFI partition with another label', {'esp_label': 'NO NAME'}, 'is not FAT32 labelled WAYLINUXEFI'),
+             ('another table', {}, "the primary GPT is not the layout's"))
+    for name, changes, words in cases:
+        raw, archives = target_disk(disklayout, reproducible, work, layout, **changes)
+        if name == 'another table':
+            disklayout.write(raw, layout, OUTER, 'c' * 40)
+        try:
+            reproducible.normalize_target(raw, layout_file, archives['root'], archives['boot'], output, EPOCH,
+                                          OUTER, KERNEL, excludes)
+        except ValueError as error:
+            assert words in str(error), f'{name}: {error}'
+            refusals += 1
+        else:
+            raise AssertionError(f'normalize-target took {name}')
+        assert not output.exists(), f'normalize-target left an output for {name}'
+        for path in (raw, *archives.values()):
+            path.unlink()
+    for path in (layout_file, excludes):
+        path.unlink()
+    print(f'way-reprobuild: normalize-target self-test PASS ({refusals} refusals)')
 
 
 def guest_stage_test(check, work):
@@ -2026,6 +2315,7 @@ def main():
         work = Path(name)
         check = scanner_test(work)
         socket_path_test(check, work)
+        target_normalize_test(*target_layout_test(check, work), work)
         compressed_test(check, work)
         crafted_fat_test(check, work)
         ext4_limits_test(check, work, work / 'initrd.img-fixture')

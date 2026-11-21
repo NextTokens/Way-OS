@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The Debian image's disk (unit B3b, the fresh root): every partition, its place and size, its
+# file system and label, and the keys its identifiers are derived from. image/disklayout.py reads
+# it strictly (an unknown line or field is an error) and writes the partition table from it; every
+# identifier is identity(outer commit, kernel commit, key) of image/disklayout.py, so two builds of
+# the same commits give the same bytes:
+#   guid   the disk's GUID; a partition's GUID is always the key "partition-<name>"
+#   uuid   the file system's UUID (ext4) or volume id (FAT, its first four bytes)
+#   seed   the ext4 directory hash seed
+# The table entries are numbered as on both distributions' cloud disks: the root is entry 1.
+# On the disk the partitions lie in this order, each on a 1 MiB boundary, the root last so that
+# it is the one a larger disk can grow.
+#
+# Sizes and why:
+#   bios  4 MiB, as on the earlier base's image (Debian's cloud disk has 3 MiB): GRUB's BIOS core.
+#   esp   512 MiB FAT32. For two unified kernel images and systemd-boot (unit B7's request). Not
+#         measured on this base: the kernel is about 20 MB; an initramfs-tools initrd with
+#         MODULES=most of this kernel is estimated at up to 80 MB, so a UKI at up to 100 MB and two
+#         at 200 MB; 512 MiB is that with a margin of more than two, and it is above the 256 MiB
+#         under which FAT32 with 4 KiB clusters is not possible. The earlier base's ESP was 106 MiB
+#         and Debian's cloud disk's 124 MiB, both without UKIs on them.
+#   boot  1024 MiB ext4, of the earlier base's type (XBOOTLDR) and size (1023 MiB there): the
+#         kernels, initrds and GRUB's files, which the recovery tool, the re-signing tool and the
+#         recovery walk find on a boot partition.
+#   root  the rest of a 12 GiB disk (10746 MiB), the size of today's builder disk.
+layout version=1 disk=12GiB align=1MiB guid=disk-guid
+partition entry=3 type=bios start=1MiB size=4MiB fs=none name=waylinux-bios label=none uuid=none seed=none
+partition entry=4 type=esp start=5MiB size=512MiB fs=fat32 name=waylinux-efi label=WAYLINUXEFI uuid=efi-volume seed=none
+partition entry=2 type=boot start=517MiB size=1024MiB fs=ext4 name=waylinux-boot label=waylinux-boot uuid=boot-uuid seed=boot-hash
+partition entry=1 type=root start=1541MiB size=rest fs=ext4 name=waylinux-root label=waylinux-root uuid=root-uuid seed=root-hash

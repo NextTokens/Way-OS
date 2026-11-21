@@ -21,7 +21,7 @@ sh "$TMPDIR/ask-run.sh" > "$TMPDIR/ask.log" 2>&1 || { cat "$TMPDIR/ask.log"; exi
 stage=$TMPDIR/regressions-$$
 mkdir -p "$stage/tests" "$stage/tools/guest" "$stage/local/build"
 cp -R "$WL/tests/way-lsm" "$WL/tests/way-audit" "$WL/tests/way-consent" "$stage/tests/"
-cp "$WL/tools/run-vm.sh" "$WL/tools/judge-boot.sh" "$WL/tools/judge-log.sh" "$WL/tools/kernel-log.allow" \
+cp "$WL/tools/run-vm.sh" "$WL/tools/copy-stream.py" "$WL/tools/judge-boot.sh" "$WL/tools/judge-log.sh" "$WL/tools/kernel-log.allow" \
     "$WL/tools/mk-initramfs.sh" "$WL/tools/kernel-out.sh" "$stage/tools/"
 cp "$WL/tools/guest/init" "$WL/tools/guest/handover.c" "$stage/tools/guest/"
 cd "$stage"

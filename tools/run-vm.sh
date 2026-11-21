@@ -37,7 +37,6 @@ fail() { echo "run-vm: $*" >&2; exit 2; }
 [ -f "$KERNEL" ] || fail "no kernel image at $KERNEL (run tools/build-kernel.sh)"
 [ -f "$INITRD" ] || fail "no initramfs at $INITRD (run tools/mk-initramfs.sh)"
 [ -w /dev/kvm ] || fail "/dev/kvm is not usable by this user"
-mkdir -p "$RUN"
 
 set -- qemu-system-x86_64 -name "waylinux-$NAME" -machine q35,accel=kvm -cpu host \
     -smp "$CPUS" -m "${MEMORY}M" -nodefaults -no-reboot \
@@ -46,17 +45,47 @@ set -- qemu-system-x86_64 -name "waylinux-$NAME" -machine q35,accel=kvm -cpu hos
     -display none -monitor none -serial stdio \
     -device virtio-rng-pci
 
-# From here on a run exists, and every way out gives one verdict line (a refused command, a
-# signal and a failed helper too: FAIL) and stops what the run started.
-verdict="" TPM_PID="" GUEST_PID="" COPY_PID=""
+# The verdict of record is the exit status: 0 is PASS, and nothing else is. From the moment the
+# run's folder exists, every way out of this script also gives one verdict line, the last line it
+# writes (PASS on standard output, FAIL on standard error), and stops what the run started within
+# a bound. A line cannot be promised on an output that is closed or full (the status still says
+# FAIL), nor an end by KILL or STOP, or by a fault of the shell itself (ILL, TRAP, BUS, FPE, SEGV,
+# left to end it). The handler is set before the folder is made.
+verdict="" RUN_MADE=0 TPM_PID="" GUEST_PID="" COPY_PID=""
+SIGNALS="HUP:1 INT:2 QUIT:3 ABRT:6 USR1:10 USR2:12 PIPE:13 ALRM:14 TERM:15 XCPU:24 XFSZ:25 VTALRM:26 PROF:27 IO:29 PWR:30 SYS:31"
+hold_signals() { for signal in $SIGNALS; do trap '' "${signal%:*}"; done; }
+# alive <pid>: the process runs (one that ended and is not reaped yet does not).
+alive() {
+    read -r state 2> /dev/null < "/proc/$1/stat" || return 1
+    state=${state##*) }
+    case ${state%% *} in Z|X) return 1 ;; esac
+}
+# reap <pid> <signal or ->: send the signal, give the process ten seconds to end, then KILL it
+# and its process group (timeout makes one of its own); it is reaped either way.
+reap() {
+    [ "$2" = - ] || kill -s "$2" "$1" 2> /dev/null
+    tries=0
+    while alive "$1" && [ "$tries" -lt 100 ]; do sleep 0.1; tries=$((tries + 1)); done
+    ! alive "$1" || kill -s KILL -- "-$1" 2> /dev/null || kill -s KILL "$1" 2> /dev/null
+    wait "$1" 2> /dev/null || :
+}
 end_run() {
     code=$?
     set +e
-    trap '' HUP INT TERM
-    [ -z "$GUEST_PID" ] || { kill "$GUEST_PID" 2>/dev/null; wait "$GUEST_PID"; }
+    hold_signals
+    # The folder's name is this process's own: when it is there, the run exists.
+    if [ "$RUN_MADE" = 0 ] && [ ! -d "$RUN" ]; then
+        [ "$code" -gt 128 ] || code=2
+        echo "run-vm: stopped before the run's folder $RUN was made (status $code)" >&2
+        exit "$code"
+    fi
+    [ -z "$GUEST_PID" ] || reap "$GUEST_PID" TERM
     # A copy still waiting for the guest's end of the console gets it, and an end of input.
-    [ -z "$COPY_PID" ] || { exec 4<> "$RUN/console"; exec 4>&-; wait "$COPY_PID"; }
-    [ -z "$TPM_PID" ] || kill "$TPM_PID" 2>/dev/null
+    if [ -n "$COPY_PID" ]; then
+        [ ! -p "$RUN/console" ] || { exec 4<> "$RUN/console"; exec 4>&-; }
+        reap "$COPY_PID" -
+    fi
+    [ -z "$TPM_PID" ] || reap "$TPM_PID" TERM
     rm -f "$RUN/console"
     if [ -z "$verdict" ]; then
         [ "$code" -ne 0 ] || code=1
@@ -66,9 +95,13 @@ end_run() {
     exit "$code"
 }
 trap end_run EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+for signal in $SIGNALS; do
+    # shellcheck disable=SC2064  # the status is fixed here, per signal
+    trap "exit $((128 + ${signal#*:}))" "${signal%:*}"
+done
+mkdir -p "${RUN%/*}"
+mkdir "$RUN"
+RUN_MADE=1
 
 TPM_PID=""
 if [ "${WL_VM_TPM:-0}" = 1 ]; then
@@ -88,14 +121,16 @@ else
     set -- timeout --kill-after=10s "${SECONDS_LIMIT}s" "$@"
 fi
 
-# QEMU's console reaches the output and the log through a pipe of the run's own, copied by GNU
-# sed byte for byte and line by line, not by the host's tee, which does not always copy it
-# whole. The run's status is QEMU's own and the copy's is its own: a copy that failed fails the
-# run, and still reads to the end, so that QEMU's output is never refused.
+# QEMU's console reaches the output and the log through a pipe of the run's own, copied byte
+# for byte as it arrives by tools/copy-stream.py (bounded memory; not by the host's tee, which
+# does not always copy it whole). The onward copy ends with a line end, so that the verdict line
+# always begins a line of its own; the log is the console as it came. The run's status is QEMU's
+# own and the copy's is its own: a copy that failed fails the run, and still reads to the end, so
+# that QEMU's output is never refused.
 mkfifo "$RUN/console"
 "$@" < /dev/null > "$RUN/console" 2>&1 &
 GUEST_PID=$!
-{ LC_ALL=C sed -u -n -e p -e 'w /dev/fd/3' 3> "$LOG" || { copied=$?; cat > /dev/null; exit "$copied"; }; } < "$RUN/console" &
+python3 -I -B "$WL/tools/copy-stream.py" --end-line "$LOG" < "$RUN/console" &
 COPY_PID=$!
 status=0
 wait "$GUEST_PID" || status=$?
@@ -104,7 +139,7 @@ copied=0
 wait "$COPY_PID" || copied=$?
 COPY_PID=""
 rm -f "$RUN/console"
-[ -z "$TPM_PID" ] || kill "$TPM_PID" 2>/dev/null || true
+[ -z "$TPM_PID" ] || reap "$TPM_PID" TERM
 TPM_PID=""
 
 # The verdict. The guest's init keeps kernel messages off the console while a
@@ -134,11 +169,15 @@ faults=0
 [ "$copied" -eq 0 ] || { echo "run-vm: the copy of the console ended with status $copied: $LOG is not the whole console" >&2; faults=1; }
 # shellcheck disable=SC2086  # the scopes are single words
 TMPDIR="$RUN" sh "$WL/tools/judge-boot.sh" --name "$NAME" $scopes --console "$LOG" --printed > /dev/null || faults=1
-trap '' HUP INT TERM
+# Signals are held from here; the PASS is given only once its line is written: a line that
+# cannot be written leaves the run failed, and says so on standard error.
+hold_signals
 if [ "$faults" -eq 0 ]; then
-    verdict=pass
-    echo "run-vm: PASS ($LOG)"
-    exit 0
+    if echo "run-vm: PASS ($LOG)"; then
+        verdict=pass
+        exit 0
+    fi
+    echo "run-vm: the PASS line could not be written, so the run counts as failed" >&2 || true
 fi
 verdict=fail
 echo "run-vm: FAIL, see $LOG" >&2

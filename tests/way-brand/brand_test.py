@@ -272,8 +272,12 @@ def debian(staging, values, work):
     check('debian-live-paths-not-shipped', not shipped, str(shipped))
     info = subprocess.run(['dpkg-deb', '-f', str(staging / 'waylinux-brand.deb'), 'Provides', 'Conflicts',
                            'Replaces'], capture_output=True, text=True).stdout
-    check('debian-control-brand', info == 'Provides: desktop-base\nConflicts: desktop-base\n'
+    check('debian-control-brand', info == 'Provides: desktop-base (= 13.0.4)\nConflicts: desktop-base\n'
           'Replaces: desktop-base\n', info)
+    # gdm3 48.0-2 recommends desktop-base (>= 10.0.0): the provided version must satisfy it.
+    provided = re.search(r'desktop-base \(= ([^)]+)\)', info)
+    satisfies = provided and subprocess.run(['dpkg', '--compare-versions', provided[1], 'ge', '10.0.0']).returncode == 0
+    check('debian-provides-satisfies-gdm3-recommends', bool(satisfies), info)
     info = subprocess.run(['dpkg-deb', '-f', str(staging / 'waylinux-base-files.deb'), 'Depends'],
                           capture_output=True, text=True).stdout
     check('debian-control-base-files', info.strip() == 'base-files', info)

@@ -78,12 +78,16 @@ BASES = {
     # guidance for derivatives). debconf's logo (its graphical front end's, which the image does
     # not install) is diverted aside. desktop-base is the package of the base's artwork (its
     # wallpaper, lock and login backgrounds, the loader's background and the vendor logos);
-    # Settings depends on it by name. No boot splash: the base's image has no Plymouth.
+    # Settings depends on it by name; gdm3 recommends it with a version (>= 10.0.0), which only a
+    # versioned Provides satisfies. The version provided is that of desktop-base 13.0.4, whose
+    # interface (the vendor-logos alternative and its file names, the background defaults) the
+    # brand was made against on the Debian 13 desktop. No boot splash: the base's image has no
+    # Plymouth.
     'debian': dict(
         diverted=('/usr/lib/os-release', '/etc/issue', '/etc/issue.net', '/etc/motd',
                   '/etc/dpkg/origins/default'),
         hidden=('/usr/share/pixmaps/debian-logo.png',), attribution='/etc/motd', codename=None,
-        replaces=('desktop-base',), provides=('desktop-base',), splash=False,
+        replaces=('desktop-base',), provides=('desktop-base (= 13.0.4)',), splash=False,
         alternatives=(('vendor-logos', '/usr/share/images/vendor-logos', VENDOR_LOGOS, 60),),
         start_in_overview=False, affiliation='is not affiliated with or endorsed by', mark_verb='owned by',
         divert='copy', brand_excludes=None, base_excludes=None),

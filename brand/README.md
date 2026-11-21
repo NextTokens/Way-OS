@@ -84,6 +84,25 @@ to another word, and the not-affiliated sentence is beside it. This project is n
 *Debian*, and *Debian* does not endorse it; *Debian* is a registered trademark owned by Software in
 the Public Interest, Inc.
 
+## What the build-time check does not see (limits)
+
+`image/brand-check.py --base debian` judges names, paths, package records and settings; it does
+not prove what a screen shows:
+
+- It does not look at a picture's content: a picture of the base's artwork copied under one of
+  the brand's paths, or a loader background left under `/boot/grub`, passes it.
+- Of compiled resources it reads only the settings (the compiled schemas and the dconf databases
+  of the user's and the login screen's profiles); GResource bundles, icon caches and message
+  catalogs are not opened.
+- An existing user's account picture (AccountsService, `~/.face`) is outside it; only the
+  new-user template `/etc/skel/.face*` is checked.
+- Its deny rules for every wallpaper folder (`/usr/share/wallpapers/*`) and every Plymouth theme
+  (`/usr/share/plymouth/themes/*`) are broader than their purpose: they also refuse artwork that
+  is not the base's; the slice that adds the brand's own splash narrows them.
+
+The walk of a built image looks at the screens themselves (the desktop, the lock screen, the login
+screen's logo) and must.
+
 ## What waits for the owner
 
 The logo concept and palette (A and the palette are built), the asset terms above, the project's

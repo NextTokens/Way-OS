@@ -225,9 +225,10 @@ class Run:
             bad += [f"{where}:{l}: {shape} {w}" for shape, l, w in sx.run_names(body, ok, None)]
             bad += [f"{where}: a literal of the private rules" for lit in literals if lit in body]
             for m in MOUNT.finditer(body):
+                # only the whole path the history check would find can be allowed; a mount that
+                # check does not see as a path is refused here
                 found = pc.MACHINE.match(body.decode("latin-1"), m.start())
-                text = found.group() if found else m.group().decode("latin-1")
-                if past and past.covers("machine-path", "commit", text, commit.decode()):
+                if found and past and past.covers("machine-path", "commit", found.group(), commit.decode()):
                     allowed += 1
                     continue
                 bad.append(f"{where}: a mount path")

@@ -50,20 +50,23 @@ foreign-id | all | a581659e | - | the commit of the earlier project tree that po
 # pins, the times of the indexes it accepts, the folders the archive served, and the made-up
 # times of the pin tools' host cases (one is no date on purpose). A public archive's state, no run
 # of any machine; each place that names one has its own rule, so a new place is listed again.
-run-shape-ok | path:tools/instance/debian/archive-pins | (?<![0-9A-Za-z])20[0-9]{6}T[0-9]{6}Z(?![0-9A-Za-z]) | - | the snapshot archive times the Debian image build pins and accepts, a public archive state
-run-shape-ok | path:tools/instance/debian/image.env | (?<![0-9A-Za-z])20[0-9]{6}T[0-9]{6}Z(?![0-9A-Za-z]) | - | the snapshot archive time the Debian image build pins, a public archive state
-run-shape-ok | path:tools/instance/image.env | (?<![0-9A-Za-z])20[0-9]{6}T[0-9]{6}Z(?![0-9A-Za-z]) | - | the snapshot archive time the image build pins, a public archive state
-run-shape-ok | path:docs/interfaces/way-instance.md | (?<![0-9A-Za-z])20[0-9]{6}T[0-9]{6}Z(?![0-9A-Za-z]) | - | the snapshot archive times the instance document records as pinned, accepted or served, public archive states
-run-shape-ok | path:docs/interfaces/way-desktop.md | (?<![0-9A-Za-z])20[0-9]{6}T[0-9]{6}Z(?![0-9A-Za-z]) | - | the snapshot archive time the Debian desktop was built from, a public archive state
-run-shape-ok | path:docs/review/baseline-earlier-base.md | (?<![0-9A-Za-z])20[0-9]{6}T[0-9]{6}Z(?![0-9A-Za-z]) | - | the snapshot archive time the baseline record names, a public archive state
-run-shape-ok | path:tests/way-desktop/evidence/README.md | (?<![0-9A-Za-z])20[0-9]{6}T[0-9]{6}Z(?![0-9A-Za-z]) | - | the snapshot archive time the evidence was taken on, a public archive state
-run-shape-ok | path:tests/way-image/evidence/README.md | (?<![0-9A-Za-z])20[0-9]{6}T[0-9]{6}Z(?![0-9A-Za-z]) | - | the snapshot archive time the evidence was taken on, a public archive state
-run-shape-ok | path:tests/way-prompt/evidence/README.md | (?<![0-9A-Za-z])20[0-9]{6}T[0-9]{6}Z(?![0-9A-Za-z]) | - | the snapshot archive time the evidence was taken on, a public archive state
-run-shape-ok | path:tests/way-tools/run.sh | (?<![0-9A-Za-z])20[0-9]{6}T[0-9]{6}Z(?![0-9A-Za-z]) | - | snapshot archive times of the pin tools' host cases, the real pin and made-up ones, no run
-run-shape-ok | path:tests/way-debpin/run.sh | (?<![0-9A-Za-z])20[0-9]{6}T[0-9]{6}Z(?![0-9A-Za-z]) | - | a snapshot archive time the unpinned-run case of the pin suite expects, no run
-run-shape-ok | path:tests/way-debpin/payloads/control/run.sh | (?<![0-9A-Za-z])20[0-9]{6}T[0-9]{6}Z(?![0-9A-Za-z]) | - | a snapshot archive time the pin suite's control payload asks for on purpose, no run
-run-shape-ok | path:tests/way-brand/check_test.py | (?<![0-9A-Za-z])20[0-9]{6}T[0-9]{6}Z(?![0-9A-Za-z]) | - | a snapshot archive address in a made-up sources file of the brand check's host case
+# A word or name glued to the time on either side (a letter, a digit, - or _) is not explained;
+# where a place has only ever named a day of the archive, only its midnight is. The one glued
+# form the host cases name is APT's list file of a snapshot, its address with _ for /.
+run-shape-ok | path:tools/instance/debian/archive-pins | (?<![0-9A-Za-z_-])20[0-9]{6}T[0-9]{6}Z(?![0-9A-Za-z_-]) | - | the snapshot archive times the Debian image build pins and accepts, a public archive state
+run-shape-ok | path:tools/instance/debian/image.env | (?<![0-9A-Za-z_-])20[0-9]{6}T000000Z(?![0-9A-Za-z_-]) | - | the snapshot archive time the Debian image build pins, a public archive state
+run-shape-ok | path:tools/instance/image.env | (?<![0-9A-Za-z_-])20[0-9]{6}T000000Z(?![0-9A-Za-z_-]) | - | the snapshot archive time the image build pins, a public archive state
+run-shape-ok | path:docs/interfaces/way-instance.md | (?<![0-9A-Za-z_-])20[0-9]{6}T[0-9]{6}Z(?![0-9A-Za-z_-]) | - | the snapshot archive times the instance document records as pinned, accepted or served, public archive states
+run-shape-ok | path:docs/interfaces/way-desktop.md | (?<![0-9A-Za-z_-])20[0-9]{6}T000000Z(?![0-9A-Za-z_-]) | - | the snapshot archive time the Debian desktop was built from, a public archive state
+run-shape-ok | path:docs/review/baseline-earlier-base.md | (?<![0-9A-Za-z_-])20[0-9]{6}T000000Z(?![0-9A-Za-z_-]) | - | the snapshot archive time the baseline record names, a public archive state
+run-shape-ok | path:tests/way-desktop/evidence/README.md | (?<![0-9A-Za-z_-])20[0-9]{6}T000000Z(?![0-9A-Za-z_-]) | - | the snapshot archive time the evidence was taken on, a public archive state
+run-shape-ok | path:tests/way-image/evidence/README.md | (?<![0-9A-Za-z_-])20[0-9]{6}T000000Z(?![0-9A-Za-z_-]) | - | the snapshot archive time the evidence was taken on, a public archive state
+run-shape-ok | path:tests/way-prompt/evidence/README.md | (?<![0-9A-Za-z_-])20[0-9]{6}T000000Z(?![0-9A-Za-z_-]) | - | the snapshot archive time the evidence was taken on, a public archive state
+run-shape-ok | path:tests/way-tools/run.sh | (?<![0-9A-Za-z_-])20[0-9]{6}T[0-9]{6}Z(?![0-9A-Za-z_-])|(?<=snapshot\.debian\.org_archive_debian_)20[0-9]{6}T000000Z(?=_dists_) | - | snapshot archive times of the pin tools' host cases, the real pin and made-up ones, no run
+run-shape-ok | path:tests/way-debpin/run.sh | (?<![0-9A-Za-z_-])20[0-9]{6}T000000Z(?![0-9A-Za-z_-]) | - | a snapshot archive time the unpinned-run case of the pin suite expects, no run
+run-shape-ok | path:tests/way-debpin/payloads/control/run.sh | (?<![0-9A-Za-z_-])20[0-9]{6}T000000Z(?![0-9A-Za-z_-]) | - | a snapshot archive time the pin suite's control payload asks for on purpose, no run
+run-shape-ok | path:tests/way-brand/check_test.py | (?<![0-9A-Za-z_-])20[0-9]{6}T000000Z(?![0-9A-Za-z_-]) | - | a snapshot archive address in a made-up sources file of the brand check's host case
 # In commit messages only a day of the archive (its midnight, the form an image pin takes).
-run-shape-ok | messages | (?<![0-9A-Za-z])20[0-9]{6}T000000Z(?![0-9A-Za-z]) | - | a day of the snapshot archive named in a commit message, a public archive state and no run
+run-shape-ok | messages | (?<![0-9A-Za-z_-])20[0-9]{6}T000000Z(?![0-9A-Za-z_-]) | - | a day of the snapshot archive named in a commit message, a public archive state and no run
 run-name-ok | all | kernel-fake-abcd1234 | - | a made-up kernel output name in the kernel-variant selftest, not a run of any machine
 run-name-ok | all | ssh-ed25519 | - | the OpenSSH key-type name (also inside sk-ssh-ed25519) in the preview tools, whose "ed25519" reads as a hexadecimal suffix; no run

@@ -27,11 +27,17 @@ another form, are still listed, by the export and by the verifier), a run-name-o
 path scope explains its word at that path only, and a run-shape-ok rule that is no regular
 expression is refused. The tracked rule for a build run named by its date and time writes it
 <id>. The dry run's messages gate allows a mount path in a past message that the export's own
-history allow-list allows there, and refuses it without that entry.
+history allow-list allows there, and refuses it without that entry; with only a tree allow-list
+entry (which the history check honours) the messages gate itself refuses it, and a mount glued
+to a letter, which the history check does not read as a path, is refused there too
+whatever entry names the bare mount. The tracked run-shape-ok rules leave listed a time of day
+where a place only ever named days, a name glued to a time with - or _, and explain APT's list
+file of a snapshot.
 
 Every planted string is put together at run time, so this file itself holds none of them.
 No network. Scratch: $WL_TOOLS_TEST_SCRATCH/sanitize (default local/tmp/way-tools-test).
 """
+import hashlib
 import os
 import shutil
 import subprocess
@@ -404,7 +410,6 @@ def main():
     git(allowed, "init", "-q", "-b", "main")
     seed = SLASH + "mn" + "t"
     past = History().commit(allowed, f"The guest's seed lines name {seed} as the default seed does")
-    import hashlib
     entry = (f"machine-path | commit | sha256:{hashlib.sha256(seed.encode()).hexdigest()} | commit:{past} | "
              "the test guest's own seed mount in a past message\n")
     (allowed / "tools/publish-allow-history.txt").write_text(entry)
@@ -417,11 +422,64 @@ def main():
            status == 0 and "1 mount paths allowed by entries of the history allow-list" in out)
     (allowed / "tools/publish-allow-history.txt").write_text("# nothing\n")
     History().commit(allowed, "Without the entry")
-    (allowed / "tools/publish-allow.txt").write_text("# nothing\n")
     status, out, err = tool(DRYRUN, "--source", allowed, "--work", SCRATCH / "dry-unallowed", "--kernel", other,
                             "--private", private, "--rules", RULES, "--no-host-suite")
     expect(f"without the entry the mount path in that message stops the dry run (exit {status}: {out[-300:]})",
            status == 1 and "sanitize-dryrun: FAIL at history-check" in out)
+    # The messages gate itself: an entry of the tree allow-list lets the history check pass, and
+    # the messages gate reads only the history allow-list, so it must refuse the mount.
+    (allowed / "tools/publish-allow.txt").write_text(
+        f"machine-path | commit | {seed} | the test guest's own seed mount, an entry the messages gate does not read\n"
+        f"machine-path | tools/publish-allow.txt | {seed} | the entry above names the mount itself\n")
+    History().commit(allowed, "The mount allowed by the tree allow-list only")
+    status, out, err = tool(DRYRUN, "--source", allowed, "--work", SCRATCH / "dry-messages", "--kernel", other,
+                            "--private", private, "--rules", RULES, "--no-host-suite")
+    expect(f"the messages gate refuses a mount path no history entry allows in that message (exit {status}: {out[-300:]})",
+           status == 1 and "sanitize-dryrun: FAIL at messages" in out)
+    # A mount glued to a letter is no path to the history check (it reads a message byte by byte
+    # as Latin-1: the last byte of the UTF-8 letter is a letter there); an entry for the bare
+    # mount in that message does not let the messages gate pass it.
+    glued = SCRATCH / "glued"
+    (glued / "tools").mkdir(parents=True)
+    for name in ("publish-check.py", "sanitize-export.py"):
+        shutil.copy(SCRIPT_DIR / name, glued / "tools" / name)
+    (glued / "tools/publish-allow.txt").write_text("# nothing\n")
+    git(glued, "init", "-q", "-b", "main")
+    (glued / "msg").write_bytes("Copied to b\u00ea".encode() + seed.encode() + b"/disk\n")
+    git(glued, "commit", "-q", "--allow-empty", "-F", str(glued / "msg"))
+    (glued / "msg").unlink()
+    past_glued = git(glued, "rev-parse", "HEAD")
+    (glued / "tools/publish-allow-history.txt").write_text(
+        f"machine-path | commit | sha256:{hashlib.sha256(seed.encode()).hexdigest()} | commit:{past_glued} | "
+        "the bare mount, allowed in that message\n")
+    (glued / "tools/publish-freeze.txt").write_text(f"since {past_glued}\n")
+    History().commit(glued, "The freeze and the history allow-list")
+    status, out, err = tool(DRYRUN, "--source", glued, "--work", SCRATCH / "dry-glued", "--kernel", other,
+                            "--private", private, "--rules", RULES, "--no-host-suite")
+    expect(f"a mount the history check does not see as a path is refused by the messages gate (exit {status}: "
+           f"{out[-300:]})", status == 1 and "sanitize-dryrun: FAIL at messages" in out)
+
+    # The tracked run-shape-ok rules explain the archive's times only: nothing glued to them, and
+    # where a place has only ever named a day of the archive, nothing but its midnight.
+    tight = SCRATCH / "tight"
+    (tight / "tests/way-debpin").mkdir(parents=True)
+    (tight / "tests/way-tools").mkdir(parents=True)
+    # the two places' scripts, named in pieces: this test runs neither (tests/way-tools/boot-names.py)
+    debpin, tools_run = "tests/way-debpin/" + "run.s" + "h", "tests/way-tools/" + "run.s" + "h"
+    noon = "2026" + "1101T120000Z"
+    glued_time = "probe-" + "2026" + "1118T000000Z"
+    apt = "snapshot.debian.org_archive_debian_" + "2026" + "1118T000000Z" + "_dists_trixie_InRelease"
+    (tight / debpin).write_text(f"want {noon}\n")
+    (tight / tools_run).write_text(f"dir {glued_time}\nlist {apt}\n")
+    git(tight, "init", "-q", "-b", "main")
+    History().commit(tight, "Probe " + "run_" + "2026" + "1118T000000Z" + " done")
+    status, out, *_ = export(tight, other, private, "tight", "--strict")
+    left = [l for l in out.splitlines() if l.startswith("  run-name ")]
+    expect(f"a time of day where only days were named, a name glued to a time with - and a message's _ form are "
+           f"listed; APT's list file name is not ({left})",
+           status == 1 and len(left) == 3 and any(debpin in l for l in left)
+           and any(tools_run in l and ":1:" in l for l in left)
+           and any(l.startswith("  run-name date-time commit:") for l in left))
 
     # Each widened form of the leftover detector is listed (none of them was before).
     wide = SCRATCH / "wide"

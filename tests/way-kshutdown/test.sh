@@ -34,7 +34,9 @@ net)
 	echo "WAY-KSHUTDOWN note eth0 driver $(basename "$(readlink /sys/class/net/eth0/device/driver)")"
 	ip link set eth0 up || failed "setup: eth0 up"
 	ip addr add 10.0.2.15/24 dev eth0 || failed "setup: address"
-	ip neigh add 10.0.2.9 lladdr 02:00:00:00:00:09 dev eth0 nud permanent || failed "setup: neighbour"
+	# busybox ip has no "neigh add"; arp -s makes the entry permanent
+	arp -i eth0 -s 10.0.2.9 02:00:00:00:00:09 || failed "setup: neighbour"
+	arp -n -i eth0 -a | sed "s/^/WAY-KSHUTDOWN note neighbour /"
 	/way/kshutdown net "$mode"
 	;;
 anchor)

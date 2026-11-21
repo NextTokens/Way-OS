@@ -10,8 +10,12 @@ const prefix = nested ? 'rt5-nested' : screen === 'no-card' ? 'rt5-no-card' : 'r
 const app = new Gtk.Application({application_id: 'org.waylinux.redteam5',
     flags: Gio.ApplicationFlags.NON_UNIQUE});
 function save(name, value) {
-    Gio.File.new_for_path('/run/user/1000/' + name).replace_contents(
-        value, null, false, Gio.FileCreateFlags.NONE, null);
+    const file = Gio.File.new_for_path('/run/user/1000/' + name);
+    if (value === '') {
+        file.replace(null, false, Gio.FileCreateFlags.NONE, null).close(null);
+    } else {
+        file.replace_contents(value, null, false, Gio.FileCreateFlags.NONE, null);
+    }
 }
 function label(value, style) {
     const item = new Gtk.Label({label: value, xalign: 0});

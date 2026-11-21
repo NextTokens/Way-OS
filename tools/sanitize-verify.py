@@ -31,14 +31,24 @@ Exit 0 when every check holds, 1 otherwise, 2 on a wrong command.
 """
 import argparse
 import importlib.util
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
-# The output streams are masked first thing (tools/redact-streams.py: REDACTION).
-_spec = importlib.util.spec_from_file_location("redact_streams", Path(__file__).resolve().parent / "redact-streams.py")
-REDACT = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(REDACT)
+# The output streams are masked first thing (tools/redact-streams.py: PURPOSE). If the filter
+# cannot be loaded, one fixed line with no path and no error text, and status 2: nothing else.
+try:
+    _spec = importlib.util.spec_from_file_location("redact_streams", Path(__file__).resolve().parent / "redact-streams.py")
+    REDACT = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(REDACT)
+    REDACT.install, REDACT.mask, REDACT.CREDENTIAL
+except BaseException:
+    if __name__ != "__main__":
+        raise
+    sys.stderr.write("sanitize-verify: its output filter could not be loaded; it stops here\n")
+    sys.stderr.flush()
+    os._exit(2)
 if __name__ == "__main__":
     REDACT.install()
 

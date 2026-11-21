@@ -76,6 +76,13 @@ history, and an entry naming name:<path> allows one; a recorded file that is not
 and written again on a straight line, needs its cleared line (and then passes); a recorded
 picture back at its path with its line passes; two names that are not valid UTF-8 cannot share
 one cleared line.
+Round 5, each case failing on the code before its fix: on either stream a label and its quoted
+value on the next line are masked (in one write and in two), a label followed by other text and
+a label never followed by a value are released unchanged, and a carry that reaches its bound is
+withheld whole with the value below it masked; a filter that is missing, broken or empty ends
+the check with one fixed line and status 2; under --history a deleted name that ends in a line
+end is a name of its own beside its live twin, and a name with a backslash and one with a line
+end are two labels.
 
 Every planted string is put together at run time, so this file itself holds none of them.
 No network. Scratch: $WL_TOOLS_TEST_SCRATCH/publish (default local/tmp/way-tools-test).
@@ -1236,6 +1243,92 @@ def round4_cases():
     fails("two names that are not valid UTF-8 and one cleared line", status, out, err, "not valid UTF-8")
 
 
+FILTER_PROBE = """import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("r", sys.argv[1])
+r = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(r)
+r.install()
+stream = sys.stdout if sys.argv[2] == "out" else sys.stderr
+for piece in json.loads(sys.argv[3]):
+    stream.write(piece)
+"""
+
+
+def through_filter(stream, *pieces):
+    """What the installed filter lets out of one stream for these writes, in this order."""
+    import json
+    run = subprocess.run([sys.executable, "-B", "-c", FILTER_PROBE, str(ROOT / "tools/redact-streams.py"), stream,
+                          json.dumps(pieces)], capture_output=True, text=True)
+    return run.stdout if stream == "out" else run.stderr
+
+
+def round5_cases():
+    """The fourth review's findings, each a case that fails on the code before its fix."""
+    value = "'" + "s3cr3t" + "VALUEx9" + "'"
+    hidden = value[4:-1]
+    # 1. A credential whose shape spans two lines: a label, then its quoted value below it.
+    for stream in ("out", "err"):
+        got = through_filter(stream, "token:\n", "  " + value + "\n")
+        expect(f"std{stream}: a label and its value on the next line, in two writes, are masked ({got!r})",
+               hidden not in got and got.startswith("token:..."))
+        got = through_filter(stream, "token:\n  " + value + "\n")
+        expect(f"std{stream}: the same two lines in one write are masked ({got!r})", hidden not in got)
+        got = through_filter(stream, "Authorization:\n", "Bearer " + "abcdefghij" * 3 + "\n")
+        expect(f"std{stream}: an Authorization label and its value below it are masked ({got!r})",
+               "abcdefghij" not in got)
+        got = through_filter(stream, "the token\n", "is described below\n")
+        expect(f"std{stream}: a label followed by other text is released as it is ({got!r})",
+               got == "the token\nis described below\n")
+        got = through_filter(stream, "start\n", "token =\n")
+        expect(f"std{stream}: a label never followed by a value is released, unchanged, when the stream ends "
+               f"({got!r})", got == "start\ntoken =\n")
+        got = through_filter(stream, "token =\n", *(["\n"] * 5000), value + "\n")
+        expect(f"std{stream}: a carry that reaches its bound is withheld whole and the value below it masked "
+               f"({got[:80]!r})", hidden not in got and got.startswith("[withheld: a possible credential across lines]"))
+
+    # 2. A filter that cannot be loaded: one fixed line, no path, no error text, status 2.
+    line = "publish-check: its output filter could not be loaded; it stops here\n"
+    for label, content in (("missing", None), ("broken", "this is not ( python\n"), ("empty", "")):
+        folder = SCRATCH / f"bootstrap-{label}-{KEY_ID}"
+        folder.mkdir(parents=True)
+        shutil.copy(CHECK, folder / "publish-check.py")
+        if content is not None:
+            (folder / "redact-streams.py").write_text(content)
+        run = subprocess.run([sys.executable, "-B", str(folder / "publish-check.py"), "--repo", str(folder)],
+                             capture_output=True, text=True)
+        expect(f"a filter that is {label}: one fixed line and status 2 (exit {run.returncode}: {run.stderr[-300:]!r})",
+               run.returncode == 2 and run.stdout == "" and run.stderr == line)
+
+    # 3. Names are read as the exact bytes git holds: a deleted name that ends in a line end
+    # beside its otherwise identical live name is a name of its own.
+    repo = new_repo("r5-names-exact")
+    live = b"docs/" + KEY_ID.encode() + b".txt"
+    root = os.fsencode(str(repo))
+    os.makedirs(os.path.join(root, b"docs"))
+    for raw in (live, live + b"\n"):
+        with open(os.path.join(root, raw), "wb") as handle:
+            handle.write(b"harmless\n")
+    commit(repo, "Two names")
+    os.unlink(os.path.join(root, live + b"\n"))
+    commit(repo, "One of them leaves")
+    entry = f"credential | name:docs/{KEY_ID}.txt | {KEY_ID} | a made-up key in the name of a test file\n"
+    status, out, err = check(repo, "--history", "main", allow_text=entry)
+    expect(f"under --history the deleted name with its line end is judged as its own name, printed as \\x0a "
+           f"(exit {status}: {out}{err})", status == 1 and "credential name:" in out and "\\x0a" in out)
+    repo = new_repo("r5-names-backslash")
+    root = os.fsencode(str(repo))
+    os.makedirs(os.path.join(root, b"docs"))
+    literal = b"docs/" + KEY_ID.encode() + b"\\x0a.txt"  # a backslash, an x, a zero, an a
+    for raw in (literal, b"docs/" + KEY_ID.encode() + b"\n.txt"):
+        with open(os.path.join(root, raw), "wb") as handle:
+            handle.write(b"harmless\n")
+    commit(repo, "A backslash in one name, a line end in the other")
+    entry = f"credential | name:docs/{KEY_ID}\\\\x0a.txt | {KEY_ID} | a made-up key in the name of a test file\n"
+    status, out, err = check(repo, allow_text=entry)
+    expect(f"a name with a backslash and one with a line end are two labels: one entry allows one "
+           f"(exit {status}: {out}{err})", status == 1 and out.count("credential name:") == 1)
+
+
 def main():
     shutil.rmtree(SCRATCH, ignore_errors=True)  # what an interrupted run left
     SCRATCH.mkdir(parents=True)
@@ -1419,6 +1512,7 @@ def all_cases():
     round2_cases()
     round3_cases()
     round4_cases()
+    round5_cases()
     if wrong:
         print(f"publish-check-test: FAIL ({wrong} of {cases} cases)", file=sys.stderr)
         return 1

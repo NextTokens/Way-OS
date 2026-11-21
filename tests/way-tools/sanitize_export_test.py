@@ -39,7 +39,8 @@ Every planted string is put together at run time, so this file itself holds none
 Each tool's two output streams are masked first thing: a credential-shaped span in an argument
 error, in an uncaught error's trace (forced, and natural ones of the export and the dry run) and
 in a report line naming a file is in neither stream, nor in the export's saved report or the
-dry run's proof files; the map, which holds ids only, is written as it is.
+dry run's proof files; the map, which holds ids only, is written as it is. A filter that is
+missing, broken or empty ends each tool with one fixed line and status 2.
 
 No network. Scratch: $WL_TOOLS_TEST_SCRATCH/sanitize (default local/tmp/way-tools-test).
 """
@@ -257,6 +258,20 @@ def stream_cases(other, private):
     status, out, *_ = export(SCRATCH / ("no-source-" + token), other, private, "streams-nosource")
     expect(f"sanitize-export.py: a child's error about a missing source never reaches the streams unmasked "
            f"(exit {status}: {out[-200:]})", status == 2 and hidden not in out)
+    # A filter that cannot be loaded: each tool writes one fixed line, no path and no error text,
+    # and stops with status 2.
+    for script in (EXPORT, VERIFY, DRYRUN):
+        name = script.stem
+        for label, content in (("missing", None), ("broken", "this is not ( python\n"), ("empty", "")):
+            folder = SCRATCH / f"bootstrap-{name}-{label}-{token}"
+            folder.mkdir()
+            for sibling in ("sanitize-export.py", "publish-check.py", script.name):
+                shutil.copy(SCRIPT_DIR / sibling, folder / sibling)
+            if content is not None:
+                (folder / "redact-streams.py").write_text(content)
+            status, out, err = tool(folder / script.name, "--source", folder)
+            expect(f"{script.name}: a filter that is {label}: one fixed line and status 2 (exit {status}: {err[-200:]!r})",
+                   status == 2 and out == "" and err == f"{name}: its output filter could not be loaded; it stops here\n")
     folder = SCRATCH / ("report-" + token)
     folder.mkdir()
     status, out, *_ = export(source, other, private, "streams-again", "--report", folder)

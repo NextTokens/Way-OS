@@ -23,11 +23,18 @@ is the checked commit, or in --history any commit of the history, and the notes 
 commits with the commits of their notes refs), since pushing them publishes their text. Each finding is printed as `<class> <where>:<line>: <text>`, the text
 abbreviated for printing and the local part of every e-mail address masked.
 
-REDACTION. The check's two output streams are replaced first thing by the filter of
-tools/redact-streams.py, so every line that leaves it, on either stream and whoever writes it
-(its prints, the argument parser, the trace of an uncaught error), has every credential-shaped
-span (the credential class's shapes) abbreviated to its first six characters; its own lines also
-have the local part of every e-mail address masked. A finding of any class is printed
+REDACTION. Its purpose: nothing that these tools print or save about TRACKED content, file
+names, commit messages or history reproduces a credential-shaped text: on either stream, in a
+normal run, in a failing run, and when the tool itself fails. It is not a scrubber for the
+machine at large: a secret that exists only in the environment or in a path OUTSIDE the
+repository, shown by a failure of the operating system or of the language runtime before the
+filter is installed, is outside its job. The check's two output streams are replaced first thing
+by the filter of tools/redact-streams.py (whose PURPOSE says what runs before it: the
+interpreter's start and the standard-library imports; a filter that cannot be loaded ends the
+check with one fixed line and status 2), so every line that leaves it, on either stream and
+whoever writes it (its prints, the argument parser, the trace of an uncaught error), has every
+credential-shaped span (the credential class's shapes, also across a line end) abbreviated to its
+first six characters; its own lines also have the local part of every e-mail address masked. A finding of any class is printed
 from its text with every character that lay inside a credential-shaped span of the text it was
 found in written as `*`, so a path or an address found around or inside a secret does not show
 it; a run name found inside one is printed as `*` only. Allow entries and digests are compared
@@ -75,7 +82,9 @@ or encrypted container; tags that point at no checked commit and refs other than
 notes. Read the diff.
 
 NAMES. Every path is published as well as its content, so each path, as the bytes git holds,
-is judged as a name at the place `name:<path>`, line 0: the classes above, and the run-name
+is judged as a name at the place `name:<path>`, line 0 (a path is written everywhere as one
+label, one to one with its bytes: a backslash twice, a control character or a byte that is not
+UTF-8 as \\xNN; git's records are read as the exact bytes between their separators): the classes above, and the run-name
 shapes of tools/sanitize-export.py (class run-name; no rule explains one in a name, since the
 export never rewrites a name). The tree check judges the names of the tree of REV; --history
 judges the names of every path any commit of the history wrote. An entry of the allow-list
@@ -182,10 +191,19 @@ import sys
 import threading
 from array import array
 from pathlib import Path
-# The output streams are masked first thing (tools/redact-streams.py: REDACTION).
-_spec = importlib.util.spec_from_file_location("redact_streams", Path(__file__).resolve().parent / "redact-streams.py")
-REDACT = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(REDACT)
+# The output streams are masked first thing (tools/redact-streams.py: PURPOSE). If the filter
+# cannot be loaded, one fixed line with no path and no error text, and status 2: nothing else.
+try:
+    _spec = importlib.util.spec_from_file_location("redact_streams", Path(__file__).resolve().parent / "redact-streams.py")
+    REDACT = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(REDACT)
+    REDACT.install, REDACT.mask, REDACT.CREDENTIAL
+except BaseException:
+    if __name__ != "__main__":
+        raise
+    sys.stderr.write("publish-check: its output filter could not be loaded; it stops here\n")
+    sys.stderr.flush()
+    os._exit(2)
 if __name__ == "__main__":
     REDACT.install()
 
@@ -971,16 +989,50 @@ def emit(text, stream=None):
     print(redact(text), file=stream or sys.stdout)
 
 
+def label_of(raw):
+    """A path's raw bytes as one printable label, one to one: a backslash is written twice, and a
+    control character or a byte that is not UTF-8 as \\xNN; any other character as itself."""
+    out = []
+    for ch in raw.decode("utf-8", "surrogateescape"):
+        code = ord(ch)
+        if ch == "\\":
+            out.append("\\\\")
+        elif 0xDC80 <= code <= 0xDCFF:
+            out.append(f"\\x{code - 0xDC00:02x}")
+        elif code < 0x20 or code == 0x7F:
+            out.append(f"\\x{code:02x}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def raw_records(repo, *args):
+    """(commit, record fields, path) of every record of `git log --raw -z` over args: each path the
+    exact bytes between its separators (NUL), never stripped or decoded."""
+    fields = git(repo, "log", "--raw", "-z", "--no-abbrev", "--no-renames", "-m", "--format=commit %H", *args).split(b"\0")
+    commit, i = None, 0
+    while i < len(fields):
+        field = fields[i]
+        head = field.lstrip(b"\n")  # a record or a commit line, never a path
+        if head.startswith(b"commit "):
+            line, _, head = head.partition(b"\n")
+            commit = line.split()[1].decode()
+            head = head.lstrip(b"\n")
+        if head.startswith(b":") and i + 1 < len(fields):
+            yield commit, head.split(), fields[i + 1]
+            i += 1
+        i += 1
+
+
 def names_of(repo, rev, history):
     """The paths (raw bytes, as git holds them) of every entry of the tree of rev, and with
-    history of every path any commit reachable from rev wrote."""
+    history of every path any commit reachable from rev wrote or removed."""
     out = set()
     for record in git(repo, "ls-tree", "-r", "-z", "--full-tree", rev).split(b"\0"):
         if record:
             out.add(record.split(b"\t", 1)[1])
     if history:
-        listing = git(repo, "log", "-m", "--no-renames", "--format=", "--name-only", "-z", rev)
-        out.update(name.strip(b"\n") for name in listing.split(b"\0") if name.strip(b"\n"))
+        out.update(path for _, _, path in raw_records(repo, rev))
     return out
 
 
@@ -1130,7 +1182,7 @@ def pairs_of_tree(repo, rev):
             meta, path = record.split(b"\t", 1)
             mode, kind, oid = meta.split()
             if kind == b"blob":
-                yield path.decode("utf-8", "replace"), oid.decode(), None
+                yield label_of(path), oid.decode(), None
 
 
 def pairs_of_history(repo, rev):
@@ -1150,7 +1202,7 @@ def pairs_of_history(repo, rev):
         if field.startswith(b":") and i + 1 < len(fields):
             parts = field.split()
             oid = parts[3].decode()
-            path = fields[i + 1].decode("utf-8", "replace")
+            path = label_of(fields[i + 1])
             i += 1
             if oid.strip("0") and parts[0] != b":160000" and parts[1] != b"160000":
                 first.setdefault((path, oid), commit)
@@ -1344,7 +1396,7 @@ def main(argv=None):
     # NAMES: every path is published; each is judged as a name, at the place name:<path>.
     names = names_of(repo, rev, bool(args.history))
     for name in sorted(names):
-        label = "name:" + name.decode("utf-8", "replace")
+        label = "name:" + label_of(name)
         judge(report, name_findings(name, machine), [(label, label, None)], args.object_findings)
     # The history allow-list is for the past: never for a blob in the tree of rev (a file put
     # back byte for byte to an allowed old version) nor for the message of rev itself.

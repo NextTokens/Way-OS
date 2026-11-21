@@ -128,7 +128,9 @@ int way_audit_record_seq(u32 kind, const struct way_kprincipal *subject, int res
 - `way_audit_record_seq()` also gives the record's sequence number, for a caller that needs
   to refer to its record later.
 - Both are real functions, so they can be bound from Rust once `linux/way.h` is in
-  `rust/bindings/bindings_helper.h`. Nothing is exported to loadable modules.
+  `rust/bindings/bindings_helper.h`. `way_audit_record_seq()` is exported to loadable
+  modules, GPL-only (`EXPORT_SYMBOL_GPL` in `security/way/audit.c`); `way_audit_record()` is
+  not exported.
 
 | Return | Meaning |
 |---|---|

@@ -180,7 +180,10 @@ void way_principal_to_user(const struct way_kprincipal *p, struct user_namespace
   credential has a principal or any right: `has_right` is false and principals read as id 0
   with no rights. Units that depend on principals should refuse to work in that case. The same
   answers are compiled in when `CONFIG_SECURITY_WAY` is off.
-- All of this is built in. Nothing is exported to loadable modules yet.
+- All of this is built in. Three of these functions are exported to loadable modules, GPL-only
+  (`EXPORT_SYMBOL_GPL` in `security/way/cred.c`): `way_enabled()`, `way_cred_principal()` and
+  `way_cred_has_right()`. The audit chain's `way_audit_record_seq()` is exported the same way
+  (`security/way/audit.c`). Nothing else is exported.
 
 ### Naming a principal in an audit record
 
@@ -199,8 +202,9 @@ well. Rights are left out on purpose: they shrink while the principal stays the 
 ## What an agent is refused
 
 All in `security/way/enforce.c`; each returns `EPERM` through one function, `way_refuse()`,
-which is where the audit chain can record refusals. Today it writes a rate-limited line to the
-kernel log (`way: agent <id> refused: <what>`). One kind of refusal does not pass through it:
+which puts one record on the audit chain for it (below, "What the caller sees, and the
+record"); no kernel log line is written. An agent over its audit limit is refused all the same,
+and the chain counts the record it did not write. One kind of refusal does not pass through it:
 a `ptrace_may_access()` check made with `PTRACE_MODE_NOAUDIT`, which is what reading
 `/proc/<pid>/stat` does for every process listed. It is refused all the same.
 
@@ -403,10 +407,15 @@ uid, and the retained objects marked "carry it" above.
   in `security/way/cred.c`).
 - **Recording refusals.** `way_refuse()` is called with spinlocks held or under RCU in several
   hooks (`ptrace_access_check`, `ptrace_traceme`, `task_kill`, `file_send_sigiotask`).
-  Whatever the audit chain does there must not sleep. An agent can cause refusals as fast as it
-  can make system calls, and a refused I/O signal repeats with every I/O event, so records
-  need a limit per principal. Minting and dropping happen in `security/way/attr.c` in process
-  context and may sleep; neither is recorded yet.
+  The audit chain's record path takes one spinlock, allocates nothing and never sleeps
+  (`security/way/audit.c`). An agent can cause refusals as fast as it can make system calls,
+  and a refused I/O signal repeats with every I/O event, so records are limited per principal
+  (`security/way/audit_limit.c`; `way-audit.md`, "The limit per principal"). Minting and
+  dropping happen in `security/way/attr.c` in process context and are recorded: a mint as
+  `MINT` before the new credential is committed (a mint whose record is refused does not
+  happen), a refused mint as `MINT` with `-EPERM`, and a drop as `DROP` once it is committed
+  (a drop never waits for the chain: a principal over its limit still drops; a drop that
+  removes no right writes no record).
 - **New requests on `/dev/way`** go in the `switch` in `security/way/dev.c`. Magic `0xE8`;
   number `0x01` is taken.
 - **New rights** are new bits in `include/uapi/linux/way.h`; `WAY_RIGHTS_ALL` must cover them
@@ -415,8 +424,8 @@ uid, and the retained objects marked "carry it" above.
   `way_cred_has_right()` are real functions and can be bound once `linux/way.h` is added to
   `rust/bindings/bindings_helper.h`. The rest are `static inline` and need a line each in
   `rust/helpers/` to be called from Rust.
-- **Loadable modules.** Nothing is exported. A unit built as a module adds
-  `EXPORT_SYMBOL_GPL` for what it calls.
+- **Loadable modules.** Only the four functions named above are exported, GPL-only. A unit
+  built as a module that calls anything else adds `EXPORT_SYMBOL_GPL` for it.
 
 ## Tests
 

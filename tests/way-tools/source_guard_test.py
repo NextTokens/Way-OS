@@ -254,7 +254,7 @@ def main():
                any(row[0] == name and row[1] == 'apt-get' and row[3] == 'vendor'
                    for row in rows))
     expect('pinned-guest rows are Debian-only', {row[0] for row in rows if row[3] == 'guest-pin'} == {
-        'image/debian/boot-purge.sh', 'tests/way-debpin/payloads/install/run.sh',
+        'tests/way-debpin/payloads/install/run.sh',
         'tests/way-redteam5/automation.sh', 'tests/way-redteam5/desktop.sh',
         'tools/instance/debian/apt-snapshot.sh', 'tests/way-linkpolicy/guest/run.sh',
         'tools/instance/payloads/boot-packages/derive.py'})

@@ -3,6 +3,14 @@
 # Setup uses the project's normal prompt installer, solely inside the guest.
 set -eu
 [ "$PWD" = /way/payload ] && [ "$(id -u)" = 0 ] && [ -c /dev/way-sak ] || exit 2
+if [ -f .way-base ]; then
+    . ./.way-base
+    if [ "$WL_INSTANCE_DIST" = debian ]; then
+        sh ./.way-apt-snapshot.sh
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cron
+        dpkg-query -W cron
+    fi
+fi
 mkdir -p /usr/lib/way-w1 /run/way-w1 /run/way-prompt
 cp bin/* /usr/lib/way-w1/
 chmod 755 /usr/lib/way-w1/*

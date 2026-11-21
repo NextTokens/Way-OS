@@ -933,6 +933,9 @@ def desktop():
     # which must then hold it; the word is erased again before the walk types its own.
     remote_input = {}
     text = Path('/run/user/1000/rt5-imitation-text')
+    focus = Path('/run/user/1000/rt5-imitation-focus')
+    wait(lambda: focus.is_file() and focus.read_text() == 'focused',
+         'imitation keyboard focus', 30)
 
     def remote(request):
         with socket.socket(socket.AF_UNIX) as peer:

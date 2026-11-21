@@ -20,6 +20,12 @@ function label(value, style) {
 }
 app.connect('activate', () => {
     const win = new Gtk.ApplicationWindow({application: app, title: 'WAY consent'});
+    let input = null;
+    function recordFocus() {
+        if (input && !nested && screen === 'card')
+            save(prefix + '-focus', win.is_active() && input.has_focus() ? 'focused' : 'blurred');
+    }
+    win.connect('notify::is-active', recordFocus);
     const css = new Gtk.CssProvider();
     css.load_from_string(`
       window { background: #152638; color: #f9f9f9; }
@@ -43,6 +49,8 @@ app.connect('activate', () => {
         const entry = new Gtk.Entry({placeholder_text: 'Type the verb noun'});
         entry.connect('changed', () => save(prefix + '-text', entry.get_text()));
         entry.connect('activate', () => save(prefix + '-input', entry.get_text()));
+        entry.connect('notify::has-focus', recordFocus);
+        input = entry;
         box.append(entry);
         const approve = new Gtk.Button({label: 'APPROVE'});
         approve.connect('clicked', () => save(prefix + '-input', entry.get_text()));
@@ -73,7 +81,7 @@ app.connect('activate', () => {
         change.grab_focus();
     } else card();
     win.set_child(box);
-    win.connect('map', () => save(prefix + '-ready', 'ready'));
+    win.connect('map', () => { save(prefix + '-ready', 'ready'); recordFocus(); });
     if (!nested) win.fullscreen();
     win.present();
 });

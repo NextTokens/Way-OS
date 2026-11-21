@@ -41,6 +41,8 @@ def main():
     env = dict(os.environ, WL_VM_SECONDS='480', WL_VM_MEMORY='2048',
                WL_INSTANCE_BASE='way-prompt' if mode == 'desktop' else 'base',
                WL_INSTANCE_DISPLAY='1' if mode == 'desktop' else '0')
+    if env.get('WL_INSTANCE_DIST') == 'debian':
+        env['WL_INSTANCE_NET'] = '1'
     p = subprocess.Popen(['sh', str(ROOT / 'tools/instance/run-instance.sh'), str(payload)],
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
     qmp = run = None

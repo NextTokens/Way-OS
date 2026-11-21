@@ -455,9 +455,10 @@ Call the adversary **root** when it can do what the kernel lets a privileged pro
   visible suffix leads to the current register, but cannot authenticate the history before
   it. An adversary with kernel memory and TPM access could forge a suffix, extend its new hash
   from the present register, and lie about the earlier extensions and break count. Detecting
-  that replacement needs the records since record 1. The image's collector keeps them: it
-  appends the records it collects, starting at record 1 of a boot, to a journal, and its verifier
-  works the audit register out from that journal and compares it with the live one
+  that replacement needs the records since record 1. The image's collector reads for that: it
+  begins each boot's cursor at record 1, appends the records still in the ring to a journal,
+  and writes a collector gap record when the ring has already lost an earlier interval; its
+  verifier works the audit register out from that journal and compares it with the live one
   (`services/auditlog/`, [way-auditlog.md](way-auditlog.md), "Verification and guarantees").
   What the journal does not cover, such as records lost before they were collected or an
   archive root deleted, is stated there ("Limits that remain").

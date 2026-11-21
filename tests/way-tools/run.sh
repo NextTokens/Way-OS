@@ -1307,7 +1307,8 @@ expect "refused(its record of reasons cannot be read) refused(its record of reas
     "$got" "run-vm rule C: an unreadable or malformed record, no expected reason, a passed run: each refused"
 
 # --- rule D: one deadline ---
-# The runner's output {read; closed at once; open and never read; read slowly} x the console's
+# The runner's output {read; closed at once; open and never read; read slowly (4 MiB a second)}
+# x the console's
 # size {small, larger than a pipe, very large}: the runner ends inside its deadline with the
 # status the case gives, its log whole, nothing of the run left running.
 vm_fill() { # <bytes>: a passing console of about that size
@@ -1337,7 +1338,7 @@ with open(sys.argv[2], "wb") as out:
             break
         out.write(data)
         if how == "slowly":
-            time.sleep(0.05)' "$reader" "$SCRATCH/out.read"
+            time.sleep(len(data) / 4194304)' "$reader" "$SCRATCH/out.read"
         took=$(( $(date +%s) - start ))
         read -r status < "$SCRATCH/out.status" || status=unknown
         case $reader/$size in read/*|slowly/*|never/2000) want=0 ;; *) want=1 ;; esac

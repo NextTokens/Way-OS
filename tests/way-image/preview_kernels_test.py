@@ -312,6 +312,18 @@ def main():
              ['FOREIGN unreadable p3:/opt/tools/helper.bin (a PE file the check cannot read as a signed '
               'program (its PE layout:', 'FOREIGN unreadable p3:/opt/tools/other.bin (a PE file the check '
               'cannot read as a signed program (its signature 1:'])
+        # The release tools' reader parses a program whole before "no certificate directory" means
+        # unsigned (tests/way-image/pe_reader_test.py has every case through both users).
+        sys.path.insert(0, str(ROOT / 'tests/way-image'))
+        import pe_reader_test  # noqa: E402
+        _, malformed = pe_reader_test.cases(work)
+        case('zero-section-program-in-root', 'grub',
+             lambda parts: parts['root'].update({'opt/tools/zero.bin': malformed['zero sections, no certificate directory']}),
+             ['FOREIGN unreadable p3:/opt/tools/zero.bin (a PE file the check cannot read as a signed '
+              'program (its PE layout: invalid PE section table'])
+        case('valid-unsigned-program-without-directory', 'grub',
+             lambda parts: parts['root'].update({'opt/tools/plain.efi': malformed['valid, no certificate directory']}),
+             None)
         case('unreadable-pe-at-removable-path', 'uki',
              lambda parts: parts['esp'].update({'EFI/BOOT/BOOTX64.EFI': cut}),
              ['FOREIGN unreadable p1:/EFI/BOOT/BOOTX64.EFI (a PE file the check cannot read'])

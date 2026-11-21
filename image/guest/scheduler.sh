@@ -143,13 +143,17 @@ done
 [ -z "$ran" ] || fail "ran in this boot:$ran"
 # The journal of this boot names no start of a job or a daemon, and no job a daemon ran. It is the
 # record that holds, so its read is proven first: the query must succeed, and it must show the
-# journal daemon's own start in this boot, which every boot has; an empty answer is trusted only
-# then. Each unit's query must succeed too.
-proof=$(journalctl -b -q -o cat -u systemd-journald.service 2>&1) ||
-    fail "the journal of this boot cannot be read ($(printf '%s\n' "$proof" | tail -n 1)): no job that ran could be seen"
-[ -n "$proof" ] || fail "the journal of this boot shows no start of its own daemon: no job that ran could be seen"
+# journal daemon's own start in this boot, which every boot has (on the query's standard output,
+# its own record "Journal started" or the service manager's "Started systemd-journald.service");
+# an empty answer is trusted only then. Each unit's query must succeed too. A query's error stream is kept apart: it is
+# never taken for the record, only shown when the query fails.
+errors=/run/way-scheduler-journal.err
+proof=$(journalctl -b -q -o cat -u systemd-journald.service 2> "$errors") ||
+    fail "the journal of this boot cannot be read ($(tail -n 1 "$errors")): no job that ran could be seen"
+printf '%s\n' "$proof" | grep -Eq '^(Journal started|Started systemd-journald\.service( .*)?)$' ||
+    fail "the journal of this boot shows no start of its own daemon: no job that ran could be seen"
 for unit in $jobs $daemons; do
-    lines=$(journalctl -b -q -o cat -u "$unit" 2>&1) || fail "the journal query for $unit failed: $(printf '%s\n' "$lines" | tail -n 1)"
+    lines=$(journalctl -b -q -o cat -u "$unit" 2> "$errors") || fail "the journal query for $unit failed: $(tail -n 1 "$errors")"
     if printf '%s\n' "$lines" |
             grep -Eq '^(Starting|Started|Finished|Stopping|Stopped) |Deactivated successfully|Job .* started|CMD \('; then
         fail "$unit ran in this boot (its journal)"

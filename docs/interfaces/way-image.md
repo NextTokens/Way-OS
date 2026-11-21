@@ -1083,7 +1083,10 @@ still masked and inactive (a masked unit cannot start) and that the journal name
 archive step checks the masks once more. (Until this unit's last round that second journal check
 ran at the archive, after the removal, and read nothing: the proven read below showed it.) The
 journal's read is proven before an empty answer is trusted: the query must succeed and must show
-the journal daemon's own start in the boot, which every boot has; each unit's query must succeed;
+the journal daemon's own start in the boot, which every boot has: the start record itself on the
+query's standard output (journald's `Journal started`, or the service manager's `Started
+systemd-journald.service`), its error stream kept apart and shown only when the query fails;
+each unit's query must succeed, its error stream kept apart the same way;
 a timer's job is looked up under its real name (an alias is never in the journal). The job is
 the one the service manager has for the timer (its trigger: `Unit=` after every drop-in), exactly
 one, resolved by the first step before it masks anything and kept in `/run` for the later steps
@@ -1099,7 +1102,9 @@ entry into it, with the journal of the daemons only) let it pass. With `--blind`
 guard a journal reader that answers nothing at all, and the build must stop there too (an earlier
 guard took that silence for "no job ran"). With `--dropin` a drop-in of `dpkg-db-backup.timer`
 names another job, which runs before the guard, and the build must stop at the guard naming that
-job (an earlier guard read the job from the timer's main file only).
+job (an earlier guard read the job from the timer's main file only). With `--noisy` the reader
+prints only a warning on its error stream and exits 0, and the build must stop at the guard (an
+earlier guard took the warning for the start record).
 The shipped image is not touched by any of it: the image walk checks the booted image's own timer
 set (`assert_shipped_timers`; host cases `tests/way-image/timer_set_test.py`): the trim timer, the
 cleaning of temporary files, dpkg's status backup, the manual pages' index and the file systems'

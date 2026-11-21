@@ -21,6 +21,10 @@
 #         at the guard naming that job, which it takes from the service manager (the timer's
 #         effective Unit=). An earlier guard read the job from the timer's main file only, and
 #         looked at dpkg-db-backup.service, which did not run.
+#     WL_INSTANCE_DIST=debian sh tests/way-image/scheduler-control.sh --noisy
+#         The guard's journal reader prints a warning on its error stream, nothing on its output,
+#         and exits 0: the build must stop at the guard, which requires the journal daemon's start
+#         record on the output. An earlier guard took the warning for that record.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
@@ -29,7 +33,8 @@ case "${1:-}" in
 '') ;;
 --blind) mode=blind ;;
 --dropin) mode=dropin ;;
-*) echo 'usage: scheduler-control.sh [--blind|--dropin]' >&2; exit 2 ;;
+--noisy) mode=noisy ;;
+*) echo 'usage: scheduler-control.sh [--blind|--dropin|--noisy]' >&2; exit 2 ;;
 esac
 export WL_INSTANCE_DIST=${WL_INSTANCE_DIST:-debian}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
@@ -59,6 +64,17 @@ elif [ "$mode" = dropin ]; then
     } > "$fault"
     sed -i "\\|^sh guest/scheduler.sh stop \"\$WAY_RESULTS\"\$|i sh /way/payload/dropin-fault.sh" "$builder"
     expect='^WAY-IMAGE FAILED scheduler: (ran in this boot:.* way-control-job\.service|way-control-job\.service ran in this boot)'
+elif [ "$mode" = noisy ]; then
+    # The fault: the guard's journal reader prints a warning on its error stream and nothing
+    # else, and exits 0 (the stand-in lives in /run, in this builder guest only).
+    fault=$scratch/builder/noisy-fault.sh
+    {
+        printf 'mkdir -p /run/way-noisy-journal\n'
+        printf 'printf "#!/bin/sh\\necho \\"Warning: journal files were found to be corrupted\\" >&2\\nexit 0\\n" > /run/way-noisy-journal/journalctl\n'
+        printf 'chmod 755 /run/way-noisy-journal/journalctl\n'
+    } > "$fault"
+    sed -i "\\|^sh guest/scheduler.sh stop \"\$WAY_RESULTS\"\$|i . /way/payload/noisy-fault.sh; export PATH=/run/way-noisy-journal:\$PATH" "$builder"
+    expect='^WAY-IMAGE FAILED scheduler: the journal of this boot shows no start of its own daemon'
 else
     # The fault: the guard's journal reader answers nothing (the stand-in lives in /run, in this
     # builder guest only).
@@ -87,6 +103,8 @@ elif [ "$mode" = dropin ]; then
     grep -aq '^scheduler control: dpkg-db-backup.timer triggers way-control-job\.service' "$serial" ||
         { echo "scheduler control: FAIL (the drop-in did not redirect the timer; see $serial)"; exit 1; }
     what='a timer whose drop-in redirects it to a job that ran fails the build, the job named from the service manager'
+elif [ "$mode" = noisy ]; then
+    what='a journal reader that prints only a warning on its error stream fails the build; the earlier guard took the warning for the start record'
 else
     what='a journal reader that answers nothing fails the build; the earlier guard took the empty answer for "no job ran"'
 fi

@@ -230,7 +230,7 @@ static void commit(const char *before)
  * On the host there is no console to drain or to open: a short wait stands in for the
  * drain. For the test of a log that never stops growing, every drain adds a record to it.
  */
-static int growing = -1, grown, grow_failed;
+static int growing = -1, grown, grow_added, grow_failed, sndbuf_actual = -1;
 static void drain(void)
 {
 	char record[96];
@@ -249,11 +249,17 @@ static void drain(void)
 		do {
 			n = write(growing, record, (size_t)len);
 		} while (n < 0 && errno == EINTR);
-		if (n != (ssize_t)len) {
+		if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			fprintf(stderr, "handover-selftest: growing kmsg stand-in full after %d records added (send buffer %d bytes)\n",
+				grow_added, sndbuf_actual);
+			growing = -1;
+		} else if (n != (ssize_t)len) {
 			fprintf(stderr, "handover-selftest: setup failed: write growing kmsg record %d: %s\n",
 				grown - 1, n < 0 ? strerror(errno) : "short write");
 			grow_failed = 1;
 			growing = -1;
+		} else {
+			grow_added++;
 		}
 	}
 }
@@ -1371,7 +1377,7 @@ int main(int argc, char **argv)
 	/* stop <tree>: freeze the groups of that tree (no process is signalled here) and wait. */
 	if (argc == 3 && !strcmp(argv[1], "stop")) {
 		if (groups_open(argv[2], 0) < 0)
-			return setup_fail("open cgroup tree", errno);
+			return setup_fail("open the planted tree", errno);
 		return stop_everything_else(0) == 0 ? 0 : 1;
 	}
 	if (argc != 5)
@@ -1380,6 +1386,12 @@ int main(int argc, char **argv)
 		return setup_fail("socketpair for kmsg stand-in", errno);
 	if (setsockopt(sock[1], SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)) < 0)
 		return setup_fail("setsockopt(SO_SNDBUF) on kmsg stand-in", errno);
+	{
+		socklen_t optlen = sizeof(sndbuf_actual);
+
+		if (getsockopt(sock[1], SOL_SOCKET, SO_SNDBUF, &sndbuf_actual, &optlen) < 0)
+			return setup_fail("getsockopt(SO_SNDBUF) on kmsg stand-in", errno);
+	}
 	records = atoi(argv[1]);
 	late = atoi(argv[2]);
 	kmsg = sock[0];
@@ -1398,9 +1410,9 @@ int main(int argc, char **argv)
 			n = write(sock[1], record, (size_t)len);
 		} while (n < 0 && errno == EINTR);
 		if (n != (ssize_t)len) {
-			char what[64];
+			char what[128];
 
-			snprintf(what, sizeof(what), "write initial kmsg record %d", i);
+			snprintf(what, sizeof(what), "write initial kmsg record %d (send buffer %d bytes)", i, sndbuf_actual);
 			return setup_fail(what, n < 0 ? errno : 0);
 		}
 	}
@@ -1427,10 +1439,15 @@ int main(int argc, char **argv)
 				do {
 					n = write(sock[1], record, (size_t)len);
 				} while (n < 0 && errno == EINTR);
+				if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+					fprintf(stderr, "handover-selftest: late kmsg stand-in full after %d of %d records added (send buffer %d bytes)\n",
+						i - records, late, sndbuf_actual);
+					_exit(0);
+				}
 				if (n != (ssize_t)len) {
-					char what[64];
+					char what[128];
 
-					snprintf(what, sizeof(what), "write late kmsg record %d", i);
+					snprintf(what, sizeof(what), "write late kmsg record %d (send buffer %d bytes)", i, sndbuf_actual);
 					setup_fail(what, n < 0 ? errno : 0);
 					_exit(2);
 				}

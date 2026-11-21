@@ -1,11 +1,11 @@
 .claude/hooks/guard.py	rsync	1	mention	B10	guard-text
 .claude/hooks/test_guard.py	apt-get	2	mention	B10	fixture
 brand/brand.py	vendor-name	3	mention	B10	local-data
-hosttests/way-consent/run.sh	cargo	1	host-config	H	Host test wrapper invokes cargo without offline mode; its helper calls are counted.
-hosttests/way-consent/run.sh	helper:cargo_	2	host-config	H	Host test wrapper invokes cargo without offline mode; its helper calls are counted.
+hosttests/way-consent/run.sh	cargo	1	mention	H	no-network
+hosttests/way-consent/run.sh	helper:cargo_	2	mention	H	no-network
 hosttests/way-decide/run.sh	cargo	2	host-config	H	Cargo toolchain override can resolve through the build-machine toolchain configuration.
-hosttests/way-engine/run.sh	cargo	1	host-config	H	Host test wrapper invokes cargo without offline mode; its helper calls are counted.
-hosttests/way-engine/run.sh	helper:cargo_	4	host-config	H	Host test wrapper invokes cargo without offline mode; its helper calls are counted.
+hosttests/way-engine/run.sh	cargo	1	mention	H	no-network
+hosttests/way-engine/run.sh	helper:cargo_	4	mention	H	no-network
 hosttests/way-store/run.sh	cargo	2	host-config	H	Cargo toolchain override can resolve through the build-machine toolchain configuration.
 image/ask-build.sh	curl	1	mention	B10	comment
 image/brand-check.py	vendor-name	1	mention	B10	local-data

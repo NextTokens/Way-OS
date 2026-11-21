@@ -456,10 +456,10 @@ Call the adversary **root** when it can do what the kernel lets a privileged pro
   it. An adversary with kernel memory and TPM access could forge a suffix, extend its new hash
   from the present register, and lie about the earlier extensions and break count. Detecting
   that replacement needs the records since record 1. The image's collector keeps them: it
-  appends every record it collects, from record 1 of each boot, to a journal, and its verifier
+  appends the records it collects, starting at record 1 of a boot, to a journal, and its verifier
   works the audit register out from that journal and compares it with the live one
   (`services/auditlog/`, [way-auditlog.md](way-auditlog.md), "Verification and guarantees").
-  What the journal cannot cover, such as records lost before they were collected or an
+  What the journal does not cover, such as records lost before they were collected or an
   archive root deleted, is stated there ("Limits that remain").
 - **No remote proof.** The live checks run on the machine they check and trust their own
   reading of the TPM. The collector stores TPM quotes of the register with its journal, signed

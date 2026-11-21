@@ -239,10 +239,10 @@ and one seat (concurrent seats do not exist, [way-seats.md](way-seats.md)). No l
 the AI programs with `TEST_MOCK=0` and `image/product_ai_check.py` refuses a test
 double); it carries the project's proposed brand instead of the distribution's,
 checked when it is built (`image/brand-check.py`, run by `image/secureboot/build.sh`);
-and the audit collector follows each anchored checkpoint with a TPM-signed quote
+and the audit collector follows an anchored checkpoint with a TPM-signed quote
 (a quote that fails leaves the checkpoint unquoted; [way-auditlog.md](way-auditlog.md),
-"Signed quotes"). This image builds on the
-earlier base only: `image/secureboot/build.sh` refuses another. Kernel debug/configuration data can contain build
+"Signed quotes"). `image/secureboot/build.sh`
+refuses a base other than the earlier one. Kernel debug/configuration data can contain build
 paths; the path check in [way-reprobuild.md](way-reprobuild.md) is required
 before publication. No hardware or host
 Secure Boot enrollment is authorized by these scripts or tests.

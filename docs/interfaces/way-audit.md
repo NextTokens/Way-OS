@@ -454,12 +454,20 @@ Call the adversary **root** when it can do what the kernel lets a privileged pro
 - **Once the ring has wrapped, the ring alone proves less.** The verifier checks that the
   visible suffix leads to the current register, but cannot authenticate the history before
   it. An adversary with kernel memory and TPM access could forge a suffix, extend its new hash
-  from the present register, and lie about the earlier extensions and break count. A collector
-  that keeps every record since boot, or a verifier that remembers a trusted earlier head,
-  is needed to detect that replacement. Neither exists yet.
-- **No remote proof.** The verifier runs on the machine it checks and trusts its own reading
-  of the TPM. Proof to another machine needs a signed quote of the register from the TPM, and
-  the full list of records. Not built.
+  from the present register, and lie about the earlier extensions and break count. Detecting
+  that replacement needs the records since record 1. The image's collector keeps them: it
+  appends every record it collects, from record 1 of each boot, to a journal, and its verifier
+  works the audit register out from that journal and compares it with the live one
+  (`services/auditlog/`, [way-auditlog.md](way-auditlog.md), "Verification and guarantees").
+  What the journal cannot cover, such as records lost before they were collected or an
+  archive root deleted, is stated there ("Limits that remain").
+- **No remote proof.** The live checks run on the machine they check and trust their own
+  reading of the TPM. The collector stores TPM quotes of the register with its journal, signed
+  by a key in the TPM, and a copied journal can be verified offline
+  ([way-auditlog.md](way-auditlog.md), "Signed quotes"; [way-auditquote.md](way-auditquote.md));
+  but the quote key is not bound to a machine, and an audit-only quote does not prove which
+  kernel extended the register (way-auditlog.md, "Limits that remain"). There is no remote
+  attestation.
 - **Hibernation, `kexec`, and anything else that resets or carries the register** show up as a
   break or as a non-zero starting value. They are reported, not hidden; they are not handled
   specially.

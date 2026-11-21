@@ -2,6 +2,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
 [ "$PWD" = /way/payload ] && [ "$(id -u)" = 0 ] && [ -c /dev/way-consent ] || exit 2
+if [ -f .way-base ]; then
+    . ./.way-base
+    if [ "$WL_INSTANCE_DIST" = debian ]; then
+        sh ./.way-apt-snapshot.sh
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends dbus-user-session
+        dpkg-query -W dbus-user-session
+    fi
+fi
 mkdir -p /usr/lib/way-w1 /run/way-w1
 cp bin/* /usr/lib/way-w1/
 chmod 755 /usr/lib/way-w1/*

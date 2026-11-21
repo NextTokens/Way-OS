@@ -114,6 +114,7 @@ TEST
 # guest <payload> [VAR=value]: boot it; the runner's verdict in \$verdict, its output in \$SCRATCH/<payload>.out.
 guest() {
     verdict=pass
+    cp tools/instance/payloads/gate/bases "$SCRATCH/$1/bases"
     env WL_KERNEL_OUT="$OUT" ${2:-WL_TOOLS_NOTHING=} sh tools/instance/run-instance.sh "$SCRATCH/$1" > "$SCRATCH/$1.out" 2>&1 || verdict=fail
     log=$(sed -n 's/^run-instance: PASS in [0-9]*s (\(.*\), results in .*)$/\1/p; s/^run-instance: FAIL (QEMU status [0-9]*), see \(.*\)$/\1/p' "$SCRATCH/$1.out")
     [ -n "$log" ] || fail "$1: the runner gave no verdict: $(tail -n 3 "$SCRATCH/$1.out")"
@@ -172,8 +173,9 @@ grep -q "warning: <w> .*way-tools: a line of priority 4 in the kernel's power-of
 guest quiet WL_INSTANCE_COMMIT=way-tools-kept-$$
 [ "$verdict" = pass ] || fail "the quiet payload did not pass when its disk was kept: $(grep 'judge-boot\|^run-instance' "$SCRATCH/quiet.out" | head -n 5)"
 grep -a -q ' status=0 tail=shutdown' "$log" || fail "a kept disk was not shut down in the normal way"
-[ -f "$WL/local/build/instance/way-tools-kept-$$.qcow2" ] || fail "the disk was not kept"
-rm -f "$WL/local/build/instance/way-tools-kept-$$.qcow2"
+. tools/instance/base.sh
+[ -f "$INSTANCE_OUT/way-tools-kept-$$.qcow2" ] || fail "the disk was not kept"
+rm -f "$INSTANCE_OUT/way-tools-kept-$$.qcow2"
 guest quiet
 grep -a -q ' status=0 tail=console' "$log" || fail "the default run was not ended by the hand-over"
 [ "$verdict" = pass ] || fail "the payload that asks for nothing did not pass: $(grep 'judge-boot\|^run-instance' "$SCRATCH/quiet.out" | head -n 5)"

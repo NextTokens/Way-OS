@@ -44,6 +44,7 @@ printf '%s\n' '#!/bin/sh' "sh -c '$writer; exec sleep 1000' &" "$wait_moved" 'ec
 # guest <case>: boot it; the verdict in $verdict, the console in $log, the results in $results.
 guest() {
     verdict=pass
+    cp tools/instance/payloads/gate/bases "$SCRATCH/$1/bases"
     sh tools/instance/run-instance.sh "$SCRATCH/$1" > "$SCRATCH/$1.out" 2>&1 || verdict=fail
     log=$(sed -n 's/^run-instance: PASS in [0-9]*s (\(.*\), results in .*)$/\1/p; s/^run-instance: FAIL.*see \(.*\)$/\1/p' "$SCRATCH/$1.out" | head -n 1)
     [ -n "$log" ] || fail "$1: the runner gave no verdict: $(tail -n 3 "$SCRATCH/$1.out")"

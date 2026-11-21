@@ -228,6 +228,7 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | A Debian 13 test instance beside the present one, behind one selector | 3 | Done |  |
 | The Debian package source pinned by what it serves | 5 | Done |  |
 | Desktop, consent card and the trusted screens on the Debian desktop | 3 | Done |  |
+| AppArmor loads a profile with a large table when memory is fragmented | 2 | Done |  |
 | Evidence pictures that match the current build | 9 | In Progress |  |
 | After a change to the test runner, run every suite that boots another suite's test | 9 | In Progress |  |
 | Build the preview image from the signed kernel line | 3 | In Progress |  |

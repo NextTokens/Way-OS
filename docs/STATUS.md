@@ -236,6 +236,20 @@ Done 2026-11-14: the rest of the old project's agent side (`services/agentic`, `
   the test instance (see "Toward the first release"). And the one rule of the red-team batteries: a case that did
   not run fails its battery.
 
+- **A kernel fix after wave 13, on `main`** (2026-11-20). Kernel `main` is at `b6c5e03ee`;
+  `kernel/series/` has 54 patches against `base-v7.3.4`. Patch 54 is in AppArmor's policy loader:
+  the permission table of a profile is allocated with a fallback to vmalloc, so a profile with a
+  large table loads when no run of contiguous pages is free. `tests/way-apparmor` loads such a
+  table with the page allocator made to fail, on a test-only kernel variant, and a broken table
+  under the same condition; the product kernel configuration names the two injection options it
+  uses as off (`tests/way-image/product_kernel_test.py`). The desktop payload of the test instance
+  now fails, on both bases, when the kernel refused a profile during its package install or when
+  the kernel's records of that install are not whole (`tools/instance/payloads/desktop/apparmor-loads.sh`,
+  with a host test and an instance control). The run a kernel change needs (the series check, the
+  module's suite, the audit and consent suites, the five red-team batteries on rebuilt kernels)
+  was made on the unit's tree and compared with the record of the old base case for case, per
+  the unit's report and the lead's re-run, which are not tracked.
+
 ## Waiting on the owner
 
 - **A second machine with shared-memory graphics** for the GPU and NPU part of W2. Those tests can

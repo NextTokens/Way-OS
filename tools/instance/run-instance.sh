@@ -111,6 +111,13 @@ if [ ! -f "$MODULES" ] || [ "$KERNEL_OUT/arch/x86/boot/bzImage" -nt "$MODULES" ]
     sh "$HERE/mk-modules.sh"
 fi
 
+# A run with a target drive keeps guest bytes from this folder: it must be this run's own, made
+# here (mkdir fails on any entry of that name, a link too), before anything is put in it and
+# before the removal of it at the exit is armed.
+if [ -n "$TARGET" ]; then
+    { [ ! -e "$DISKS" ] && [ ! -L "$DISKS" ] && mkdir "$DISKS" 2>/dev/null &&
+      [ -d "$DISKS" ] && [ ! -L "$DISKS" ]; } || fail "the run folder $DISKS exists already: a run with a target drive makes its own"
+fi
 mkdir -p "$DISKS" "$RUN/results"
 if [ -n "${WL_PEAK_OVERLAY_MARKER:-}" ]; then
     printf '%s\n' "$DISKS" > "$WL_PEAK_OVERLAY_MARKER"
@@ -201,6 +208,7 @@ TARGET_DISK=""
 if [ -n "$TARGET" ]; then
     TARGET_DISK=$DISKS/target.qcow2
     qemu-img create -q -f qcow2 "$TARGET_DISK" "${WL_INSTANCE_TARGET_SIZE:-12G}"
+    target_id=$(stat -c %d:%i "$TARGET_DISK")
 fi
 
 inner=""
@@ -313,13 +321,16 @@ if [ "$verdict" = PASS ] && [ -n "${WL_INSTANCE_COMMIT:-}" ]; then
     echo "run-instance: kept the disk as $OUT/$WL_INSTANCE_COMMIT.qcow2"
 fi
 if [ "$verdict" = PASS ] && [ -n "$TARGET" ]; then
-    # Never over a drive kept meanwhile under the same name; the drive stays guest bytes.
-    mv -n "$TARGET_DISK" "$OUT/$TARGET.target.qcow2"
-    if [ -e "$TARGET_DISK" ]; then
-        echo "run-instance: the target drive could not be kept: $OUT/$TARGET.target.qcow2 appeared during the run" >&2
-        verdict=FAIL
+    # The drive gets its name by a hard link (link(2): never over an entry of that name, a file, a
+    # folder or a link, and never into a folder), and the name must then be this run's own file.
+    kept=$OUT/$TARGET.target.qcow2
+    if ln -T "$TARGET_DISK" "$kept" 2>/dev/null && [ -f "$kept" ] && [ ! -L "$kept" ] &&
+        [ "$(stat -c %d:%i "$kept")" = "$target_id" ]; then
+        rm -f "$TARGET_DISK"
+        echo "run-instance: kept the target drive as $kept"
     else
-        echo "run-instance: kept the target drive as $OUT/$TARGET.target.qcow2"
+        echo "run-instance: the target drive could not be kept: $kept is not this run's drive (something took the name during the run)" >&2
+        verdict=FAIL
     fi
 fi
 [ "$verdict" = PASS ] || [ -z "$TARGET" ] || echo "run-instance: the target drive of a run that did not pass is deleted" >&2

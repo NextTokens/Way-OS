@@ -149,6 +149,16 @@ done
 if [ -n "${target:-}" ] && [ -f "$WL_TOOLS_CASE/target-pattern" ]; then
     qemu-io -f qcow2 -c "write -P 0x$(cat "$WL_TOOLS_CASE/target-pattern") 0 64k" "$target" > /dev/null
 fi
+# What appears meanwhile at the name a target drive is to be kept under, when the case says so:
+# "<kind> <path>", the kind a file, a folder, or a link to a folder.
+if [ -n "${target:-}" ] && [ -f "$WL_TOOLS_CASE/target-appear" ]; then
+    read -r kind path < "$WL_TOOLS_CASE/target-appear"
+    case $kind in
+    file) printf 'not the drive\n' > "$path" ;;
+    folder) mkdir "$path" ;;
+    link) mkdir "$path.real" && ln -s "$path.real" "$path" ;;
+    esac
+fi
 # What the runner put on the payload disk, by name.
 if [ -n "$payload" ]; then
     debugfs -R 'ls /' "$payload" 2>/dev/null | tr -s ' ' '\n' > "$WL_TOOLS_CASE/payload-files"
@@ -3175,6 +3185,61 @@ refused "$SCRATCH/payload" "a target drive's size that is no size" "a whole numb
     WL_INSTANCE_TARGET=$NAME-target WL_INSTANCE_TARGET_SIZE=12T
 refused "$SCRATCH/payload" "a target drive's size without a target drive" "without WL_INSTANCE_TARGET" \
     WL_INSTANCE_TARGET_SIZE=16M
+# The name to keep the drive under taken during a passing run, by a file, a folder or a link to a
+# folder: the run fails, the drive is not put in or over what appeared, and nothing of it is left.
+for kind in file folder link; do
+    rm -rf "$KEPT" "$KEPT.real"
+    shutdown_case "$SCRATCH/none" "$SCRATCH/none" "$SCRATCH/none"
+    printf '%s %s\n' "$kind" "$KEPT" > "$SCRATCH/case/target-appear"
+    instance fail "a passing run whose target drive's name a $kind took during the run" \
+        WL_INSTANCE_TARGET=$NAME-target WL_INSTANCE_TARGET_SIZE=16M
+    case $kind in
+    file) [ -f "$KEPT" ] && [ ! -L "$KEPT" ] && [ "$(cat "$KEPT")" = 'not the drive' ] && got=untouched || got=changed ;;
+    folder) [ -d "$KEPT" ] && [ ! -L "$KEPT" ] && [ -z "$(ls -A "$KEPT")" ] && got=untouched || got=changed ;;
+    link) [ -L "$KEPT" ] && [ -z "$(ls -A "$KEPT.real")" ] && got=untouched || got=changed ;;
+    esac
+    ls -d "$WL/local/build/instance/run-"* > /dev/null 2>&1 && got="$got, and a run's disks are left"
+    grep -q "the target drive could not be kept: $KEPT is not this run's drive" "$SCRATCH/run.out" || got="$got, not said"
+    expect untouched "$got" "run-instance leaves a $kind that took the target drive's name as it was, and keeps nothing"
+done
+rm -rf "$KEPT" "$KEPT.real"
+rm -f "$SCRATCH/case/target-appear"
+# A run folder that exists already, or is a link, when a run with a target drive starts: refused
+# before anything is made or removed in it. The stand-in date fixes the run's stamp; the run's
+# process id is the one of the shell that makes the folder and then becomes the runner.
+mkdir -p "$SCRATCH/bin-date"
+printf '#!/bin/sh\ncase "$*" in +%%Y%%m%%d-%%H%%M%%S) echo 20000101-000000 ;; *) exec /usr/bin/date "$@" ;; esac\n' \
+    > "$SCRATCH/bin-date/date"
+chmod 755 "$SCRATCH/bin-date/date"
+for kind in folder link; do
+    rm -f "$SCRATCH/case/arguments" "$KEPT"
+    status=0
+    env PATH="$SCRATCH/bin-date:$SCRATCH/bin:$PATH" WL_TOOLS_CASE="$SCRATCH/case" WL_KERNEL_OUT="$KERNEL" \
+        WL_VM_SECONDS=20 WL_INSTANCE_BASE=$NAME-base WL_INSTANCE_RESULTS_SIZE=8M \
+        WL_INSTANCE_TARGET=$NAME-target WL_INSTANCE_TARGET_SIZE=16M \
+        sh -c 'folder=$1/run-20000101-000000-$$
+            case $2 in
+            folder) mkdir "$folder" && : > "$folder/theirs" ;;
+            link) mkdir "$folder.real" && : > "$folder.real/theirs" && ln -s "$folder.real" "$folder" ;;
+            esac
+            printf "%s\n" "$folder" > "$3/run-folder"
+            exec sh "$4" "$5"' run-folder "$WL/local/build/instance" "$kind" "$SCRATCH" \
+        "$WL/tools/instance/run-instance.sh" "$SCRATCH/payload" > "$SCRATCH/run.out" 2>&1 || status=$?
+    folder=$(cat "$SCRATCH/run-folder")
+    got=refused
+    [ "$status" -eq 2 ] || got="exit status $status"
+    [ ! -f "$SCRATCH/case/arguments" ] || got="$got, after a guest was started"
+    grep -q "the run folder $folder exists already" "$SCRATCH/run.out" || got="$got, without saying so: $(tail -n 1 "$SCRATCH/run.out")"
+    case $kind in
+    folder) [ -d "$folder" ] && [ ! -L "$folder" ] && [ "$(ls -A "$folder")" = theirs ] || got="$got, the folder changed" ;;
+    link) [ -L "$folder" ] && [ "$(ls -A "$folder.real")" = theirs ] || got="$got, the link or its folder changed" ;;
+    esac
+    expect refused "$got" "run-instance refuses a run with a target drive whose run folder is a $kind that was there before"
+    rm -f "$folder.real/theirs" "$folder/theirs"
+    [ ! -L "$folder" ] || rm -f "$folder"
+    rmdir "$folder" "$folder.real" 2>/dev/null || true
+done
+rm -f "$SCRATCH/run-folder"
 
 # --- 4. tools/judge-boot.sh -----------------------------------------------------------------
 # boot <pass|fail|usage> <name> <arguments...>: what the judge of one boot says.

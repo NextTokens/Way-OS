@@ -7,7 +7,7 @@ reads the built file. Three files:
 
 | File | What it is |
 |---|---|
-| `services/compat/buildflags.sh` | The flag set: every compile and link property of our programs, in one place |
+| `services/compat/buildflags.sh` | The flag set: every compile and link property of our programs, in one place. Its place is for this slice only: the image builder stages the services' shared sources and no folder of tools, so the file lies there; the guest build (B4.2) widens the staged sources and moves it to `tools/buildflags.sh`. Nothing is to be built on the present place |
 | `image/programs.policy` | The policy: per compiled file, how it is linked and what its file must show |
 | `tools/linkpolicy.py` | The check: reads one ELF file and judges it against its policy row |
 
@@ -19,10 +19,14 @@ well formed and names every program the recipes build.
 
 ## The flag set
 
-`sh services/compat/buildflags.sh SET [TREE OUT NAME]` prints the flags of a set on one line. A make file
-reads it with `$(shell ...)` and stops when the script fails (`.SHELLSTATUS`); a shell script
-assigns it to a variable under `set -e`. A path it cannot remap (not absolute, or with a blank,
-quote, backslash or `=`) ends it with status 2 before anything is printed.
+`sh services/compat/buildflags.sh SET [TREE OUT NAME]` prints the flags of a set on one line. Every
+recipe reads every set it needs before it runs a compiler, one set per read: a make file with
+one `$(shell ...)` per assignment, each followed by its own `.SHELLSTATUS` check (make keeps the
+status of the last call only), a shell script by assigning one set to a variable under
+`set -e`. A failure of the script therefore stops the recipe before anything is compiled. A
+path it cannot remap (not absolute, the root folder, or with a blank, quote, backslash or `=`)
+ends it with status 2 before anything is printed. The make files name the script with
+`override`, so a command line cannot put another in its place.
 
 | Set | Flags |
 |---|---|
@@ -64,9 +68,12 @@ offered; Rust code is bounds-checked instead). The C objects linked into a Rust 
 compiled with `c-exe` and carry their own evidence.
 
 The recipes take their compilers (`CC=`, `AR=`, `RUSTC=`), their output folder and their
-include and library folders as parameters, and no compiler flag from the environment (a make
-file stops when `CC`, `CFLAGS`, `CPPFLAGS`, `LDFLAGS`, `RUSTFLAGS` or `EXTRA_CFLAGS` come from
-the environment rather than the command line):
+include and library folders as parameters, and no compiler flag from the environment. A make
+file stops when one of these variables comes from the environment rather than the command
+line: `services/kernel.mk` `CC CFLAGS CPPFLAGS LDFLAGS`; `services/auditlog/Makefile`
+`CC AR RUSTC CFLAGS CPPFLAGS LDFLAGS RUSTFLAGS`; `services/broker/Makefile`
+`CC AR CFLAGS CPPFLAGS LDFLAGS EXTRA_CFLAGS`. The two desktop recipes also take `SCRATCH=`, the
+compilers' temporary folder, so that they build from a source folder they cannot write to:
 
 | Rows | Recipe | Parameters besides the compilers |
 |---|---|---|
@@ -106,8 +113,12 @@ statically), the row carries `host.kind` and `host.reason`. `tools/linkpolicy.py
 judges a host-built file against that expectation, and its verdict line says which of the two
 it judged. Nothing else is allowed for the host build.
 
-What Debian's toolchain does not deliver, as measured (below), is not demanded: no row requires
-`cet`, and `fortify` is required only of files whose sources make a checked call.
+What Debian's toolchain does not deliver, as measured (below), is not demanded, by one rule for
+every row: `cet` is required of the one file made only of our own objects (`no-xwayland.so`,
+linked without the C library's start files), and of no file linked with the image's C library,
+whose start files carry no note; `fortify` is required only of files whose sources make a
+checked call. Each temporary host expectation names the slice that removes it: B4.2 for the
+eight rows of the standard image, B4.4 for the two of the agentic image.
 
 ## The check
 
@@ -122,33 +133,56 @@ before it reads a byte, and reads nothing when it cannot. It opens the file with
 link, refuses anything but a regular file of at most 256 MiB, and runs no tool on it. Its own
 reader checks every offset and count before use: an x86-64 little-endian ELF of version 1,
 executable or shared object; at most 128 program headers and 4096 section headers; the header,
-the two tables and every section with bytes inside the file and none overlapping another; at
-most 4096 dynamic entries, 256 version-need files and 4096 version-need entries (each chain
-must move forward), 4,000,000 symbols and 256 notes; every string ends inside its table, within
-4096 bytes; every address of the dynamic section falls in a loaded segment's file bytes. A file
-that breaks one of these is refused (status 3) with one line, `linkpolicy: REFUSED <program>:
+the two tables and every section with bytes inside the file and none overlapping another; the
+section name table a string table; at most 4096 dynamic entries, 256 version-need files and
+4096 version-need entries (each chain must move forward), 4,000,000 symbols, 256 notes and
+200,000 compile units; every string ends inside its table, within 4096 bytes. A file that
+breaks one of these is refused (status 3) with one line, `linkpolicy: REFUSED <program>:
 <why>`, never followed further.
 
-Each rule prints a line, `ok` or `FAILED`, then a verdict line; status 0 when every rule holds,
-1 otherwise. What each rule proves, and what it only finds evidence of:
+What the loader reads, this reader reads the same way, or it refuses the file:
+
+- a single-valued thing stated twice refuses the file: a dynamic tag other than `DT_NEEDED`,
+  `DT_AUXILIARY` and `DT_FILTER` (the loader keeps one value of each), two sections of one
+  name, a second interpreter, dynamic, stack, RELRO or property segment, a second property
+  note, a property given twice in it, a second build id;
+- the dynamic, note and property segments must lie, at the address they state, in a loaded
+  segment's file bytes (the loader reads them from memory); the string table and every
+  version-need record are read inside the loaded segment that maps them;
+- the x86 feature property is read from the property segment alone, the build id from the note
+  segments alone.
+
+Nothing taken from the file reaches the output as it is. A name a rule compares (the
+interpreter, a library, a run path, a version, a section name) must be printable ASCII, or the
+file is refused. What is only reported (the compiler's record in `.comment`, the C library's
+name) is made printable (every other byte as `?`) and cut at 160 bytes; every printed line is
+cut at 1024 characters and begins with this program's own words, so no file can forge a verdict
+line.
+
+Each rule prints a line, `ok`, `FAILED` or `NOT JUDGED on this compiler`, then a verdict line:
+status 0 when every rule holds, 1 when one does not, 4 when every rule it could judge holds and
+a required rule could not be judged on the compiler the file records (that rule is named on the
+last line and is never counted as held). What each rule proves, and what it only finds evidence
+of:
 
 | Rule | Proves | Evidence only |
 |---|---|---|
-| `kind` | the file type, the interpreter's presence and the PIE flag | |
+| `kind` | the file type, the interpreter's presence and the PIE flag (`pie` needs the interpreter and `DF_1_PIE`; an object with an interpreter and no PIE flag is a shared object, not a `pie`) | |
 | `loader` | the interpreter string | |
 | `needed` | the exact set of `DT_NEEDED` names | |
 | `runpath` | no `DT_RPATH` or `DT_RUNPATH` | |
-| `relro` | a `PT_GNU_RELRO` segment is there | not which data it covers |
+| `relro` | one non-empty `PT_GNU_RELRO` segment | not which data it covers |
 | `bind-now` | `DF_BIND_NOW`, `DF_1_NOW` or `DT_BIND_NOW` (a fixed-address static file has no dynamic section: nothing to bind) | |
-| `stack` | a `PT_GNU_STACK` segment without the execute flag | |
+| `stack` | one `PT_GNU_STACK` segment, without the execute flag | |
 | `wx` | no loaded segment both writable and executable | |
 | `build-id` | one GNU build-id note | |
-| `glibc` | the highest `GLIBC_` version the file requires is at most the row's, and none is private | |
-| `cet` | the GNU property note marks IBT and shadow stack (the linker's AND over every object linked in) | |
-| `stack-protector` | | every GCC C compile record (`DW_AT_producer`) in the debug strings names `-fstack-protector-strong` or `-all` as its last stack-protector setting: the evidence is the compile records of the C units with debug information (every recipe compiles with `-g`); Rust code carries no such record |
-| `fortify` | | no compile record states a level other than 3 last, and the file shows fortification: a record stating level 3 (GCC 15 writes it, GCC 14 does not) or a checked call (`__*_chk`) named by our own units' debug information (the C library's archive carries none): the evidence is per file, from the records and calls the file holds |
-| `build-path` | none of these byte strings is in the file: `/home/` (except the neutral `/home/build`), `/root/`, `/data/`, `/mnt/`, `/media/`, `/srv/`, `/tmp/`, `/var/tmp/`, `/run/user/`, and each `--forbid` prefix where a path starts; a compressed section fails it (it cannot be read for paths) | the strings are matched as the bytes the compilers write them in (ASCII) |
-| `compiler` | reported, not judged: the `.comment` strings (and, for a static file, the C library's identity) | |
+| `glibc` | no private `GLIBC_` version; the highest one at most the row's ceiling; none at all where the row has no ceiling | |
+| `cet` | the property segment's x86 feature property marks IBT and shadow stack (the linker's AND over every object linked in) | |
+| `stack-protector` | | each compile unit of `.debug_info` whose record is a GCC C record names `-fstack-protector-strong` or `-all` as its last stack-protector setting; a C unit without a readable GCC record fails the rule. The units judged are those with debug information (every recipe compiles with `-g`); Rust units carry no such record |
+| `stack-clash` | | the same, for `-fstack-clash-protection` |
+| `fortify` | | each GCC C unit's record states `_FORTIFY_SOURCE` at level 3 last (a bare `-D` is level 1, `-U` none); one unit does not answer for another. GCC 15 writes the level, so a GCC 15 record without one fails. GCC 14 writes none: on its records the rule is NOT JUDGED (status 4), and nothing in the file can tell level 3 from 1 or 2 there. The checked calls the debug information names are reported, not counted |
+| `build-path` | none of these byte strings is in the file where a path starts: `/home/` (except the neutral `/home/build`), `/root/`, `/data/`, `/mnt/`, `/media/`, `/srv/`, `/tmp/`, `/var/tmp/`, `/run/user/`, and each `--forbid` prefix. A path starts after any byte that is not a letter, digit, `.` or `_` (a slash too: `//home`, `file:///data`) and after a compiler option that takes a folder (`-I`, `-L`, `-isystem`); not inside a longer component (`/proc/self/root/` holds no `/root/`). A compressed section fails it (it cannot be read for paths) | the strings are matched as the bytes the compilers write them in (ASCII) |
+| `compiler` | reported, not judged: the `.comment` strings (and, for a static file, the C library's identity, when the file holds one) | |
 
 `--describe FILE` prints what a file shows without a row.
 
@@ -157,20 +191,38 @@ Each rule prints a line, `ok` or `FAILED`, then a verdict line; status 0 when ev
 `tests/way-linkpolicy/cases.py` (run by the suite) holds for every rule a file that fails it,
 built on the spot by the build machine's compiler with the flag set and one property taken
 away: lazy binding, no RELRO, an executable stack, a run path (new and old style), an extra
-library, another loader, no build id, no control-flow marking, no stack protector,
-fortification at level 2 and none, the build path embedded, compressed debug information, a
-dynamic file and a fixed-address one where the row says static PIE, a version above the ceiling
-and a real `GLIBC_2.42` symbol against the 2.41 ceiling, a home folder in a string; and patched
-copies: a segment made writable and executable, a private C-library version, compile records
-without a level, with and without named checked calls. Crafted bytes that must be refused: a
+library, another loader, no build id, no control-flow marking, no stack protector, no
+stack-clash protection, fortification at level 2 and none, a second unit without a level, the
+build path embedded (also after `-I`, `-L`, `-isystem`, `//` and `file://`), compressed debug
+information, a dynamic file and a fixed-address one where the row says static PIE, a version
+above the ceiling and a real `GLIBC_2.42` symbol against the 2.41 ceiling, a home folder in a
+string; and patched copies of a built file: a segment made writable and executable, an empty
+RELRO segment, the PIE flag cleared, a private C-library version (and one where the row needs no
+C library), records of level 1, 2, 31 and none, records of GCC 14 (NOT JUDGED, status 4), a
+compiler record with a forged verdict line, an escape and 100,000 bytes, a line break or escape
+in the interpreter, a library, a version and a section name, each single-valued dynamic tag
+given twice, two sections of one name, the property note outside the property segment, a
+feature property twice, two build ids, two stack and two RELRO segments, a section name table
+that is not a string table, a version-need record beyond its segment, and dynamic and property
+segments not where a loaded segment maps them. Crafted bytes that must be refused: a
 truncated header, a file that is not ELF, a 32-bit file, another machine, each table beyond the
 file, tables overlapping the header and each other, overlapping sections, one program header
 and one section header above the bounds (and the bounds themselves read and judged), extended
 numbering, 4097 dynamic entries, a library name and a string table outside their tables, a
 version-need chain that does not move on, a note beyond its segment, a symbol table of the
 wrong entry size, a file above 256 MiB, a link and a folder. Malformed policies, one per parser
-rule, are refused; the flag set refuses a path it cannot remap and an unknown set; the make
-files refuse compiler flags from the environment. No case may end in a traceback.
+rule, are refused; the real policy fails `no-xwayland.so` built without the note. The flag set
+refuses a path it cannot remap, the root folder and an unknown set; the make files refuse
+compiler flags from the environment; every recipe, copied beside a flag script that fails for
+one set, stops before it runs a compiler, for each set it reads; the desktop recipes build from
+a read-only source folder; the suite's listing of built files no row names (`unjudged.sh`)
+finds a non-executable one and one whose name matches a row only as a pattern. No case may end
+in a traceback.
+
+`tests/way-linkpolicy/drain.sh` (one instance, heavy lane) runs the agentic image's console drain
+as its recipe builds it, a static position-independent executable: on a terminal it starts the
+first-boot program, passes on its status and is loaded at a new address each run; on a file it
+fails, as its source says.
 
 ## The measurement on Debian 13
 
@@ -180,7 +232,7 @@ a Debian instance with the network, installs from the pinned snapshot only (the 
 package-source step; the runner checks the run's indexes against the pins) `gcc make binutils
 libc6-dev rustc libpam0g-dev libssl-dev zlib1g-dev libzstd-dev libcurl4-openssl-dev`, builds
 every recipe with `CC=gcc` and the Debian folders as parameters, and brings back the files,
-the logs, the tool versions (`tools.txt`), the compiler's defaults (`defaults.txt`) and three
+the logs, the tool versions (`tools.txt`), the compiler's defaults (`defaults.txt`) and four
 probes. On this machine each file is judged against its target row and, where the row has one,
 its host expectation. Nothing built there is installed anywhere.
 
@@ -188,13 +240,16 @@ Measured at the snapshot `tools/instance/debian/archive-pins` names: gcc 14.2.0-
 make 4.4.1-2, libc6-dev 2.41-12+deb13u4, rustc and libstd-rust-dev 1.85.1+dfsg1-1+deb13u1
 (LLVM 19.1.7), libpam0g-dev 1.7.0-5, libssl-dev 3.5.7-1~deb13u3, zlib1g-dev
 1:1.3.dfsg+really1.3.1-1+deb13u1, libzstd-dev 1.5.7+dfsg-1, libcurl4-openssl-dev
-8.14.1-2+deb13u7. Every recipe built every row; every file holds its target row except in
-`kind`, `loader` and `needed` for the rows whose linkage moves with the guest build, and those
-hold their host expectation. What Debian's toolchain does not deliver:
+8.14.1-2+deb13u7. Every recipe built every row. Judged by this check: `pam_way_rights.so` and
+`no-xwayland.so` hold their target rows; the twelve other rows the target already describes
+hold every rule but `fortify`, which is NOT JUDGED on GCC 14; the ten rows whose linkage moves
+with the guest build fail their target in `kind`, `loader` and `needed` only, and hold their
+host expectation (six of them with `fortify` NOT JUDGED). What Debian's toolchain does not deliver:
 
-- the IBT and shadow-stack note: Debian's C library start files (`crt1.o`, `rcrt1.o`,
-  `crti.o`) carry none, so the linker keeps it for no file, dynamic or static;
-- a fortification level in GCC 14's compile record (the evidence is then the checked calls).
+- the IBT and shadow-stack note on a file linked with the C library: Debian's start files
+  (`crt1.o`, `rcrt1.o`, `crti.o`) carry none, so the linker keeps it for no such file, dynamic
+  or static; `no-xwayland.so`, linked without them (`-nostdlib`), keeps it;
+- a fortification level in GCC 14's compile record: on those records `fortify` is NOT JUDGED.
 
 A dynamic Rust file needs `libgcc_s.so.1`, `libc.so.6` and `ld-linux-x86-64.so.2` with both
 compilers; the highest C-library version of the probes is `GLIBC_2.34`.

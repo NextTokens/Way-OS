@@ -42,8 +42,14 @@ forwarded address, `egress_netdev` printing the option:
 
 For every connection the guest opens to `10.0.2.100:3128` the emulator starts the connector with
 that connection on its standard input and output; the connector connects to the relay's socket
-and passes bytes both ways unchanged. It ends as soon as the relay has closed its side and what
-the relay sent has been passed on (a guest that keeps its own side open holds nothing). Each
+and passes bytes both ways unchanged. The relay's end of stream is one of two closes, told
+apart. A **half-close**: the far host has finished sending, and the relay shut down only its
+sending side and still reads; the connector passes that end on to the guest and goes on
+carrying the guest's bytes to the relay, until the guest's side ends, the relay closes for
+good, or the guest has sent nothing for 5 s (`CLOSE_SECONDS`). A **full close**: the relay has
+closed the connection (its socket hangs up, or a write to it fails); the connector ends at once,
+whatever the guest still does, and its slot is free. A guest therefore holds a slot for at most
+5 s after the far host's half-close, and not at all after a refusal (a full close). Each
 connector is bounded in itself: at most 64 alive at once (each holds one of 64 lock files in
 the socket's folder), the relay reached within 5 s, the relay's first byte within 45 s (the
 relay answers every request well within it), then 600 s without a byte either way, a write
@@ -182,7 +188,10 @@ It is a control on where a build fetches from, and nothing more:
 - traffic the emulator's restricted mode drops never reaches the relay and leaves no line in its
   record (slice E1 has a guest control for it);
 - it does not by itself bound how often the emulator starts connectors: the runner must end the
-  guest when `egress_tripped` says so. The first guest run (slice E1) must prove that it does,
+  guest when `egress_tripped` says so. The first guest run (slice E1) must also show that real
+  package traffic passes whole through both closes (an upload after the far host's half-close
+  arrives whole; whether any client pauses for more than 5 s after a half-close, which would
+  close its connection there); and it must prove that the runner ends the guest,
   with the measured number of connector starts between the trip and the guest's end;
 - it does not confine the build machine's own fetchers (slice E4).
 

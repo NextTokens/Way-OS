@@ -52,6 +52,9 @@
 #  13. The AppArmor guard of the desktop layer's package install
 #      (tools/instance/payloads/desktop/apparmor-loads.sh) on made-up kernel records and install
 #      logs, with a stand-in journalctl (tests/way-apparmor/guard_test.sh).
+#  15. The egress relay of networked guests, its connector, its judge and the runner's helper
+#      (tests/way-egress/host_test.py): every refusal, bound, the seal and the end of the run,
+#      against stand-ins on loopback, and each requirement switched off in a copy.
 #
 # Every case runs; the last line says how many did not give the expected verdict. The verdict is
 # read from the verdict lines themselves (tests/way-tools/verdict.sh): a case that ran outside
@@ -2870,5 +2873,11 @@ status=0
 (ulimit -c 1; python3 -B "$HERE/tests/way-sources/selftest.py") > "$SCRATCH/sources-test.out" 2>&1 || status=$?
 grep '^test_' "$SCRATCH/sources-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "source bundle verifier and notices builder (tests/way-sources/selftest.py, exit status)"
+
+# --- 15. the egress relay ----------------------------------------------------------------------
+status=0
+WL_TOOLS_TEST_SCRATCH="$SCRATCH" prlimit --core=1:1 timeout 900 python3 -B "$HERE/tests/way-egress/host_test.py" > "$SCRATCH/egress-test.out" 2>&1 || status=$?
+grep -v '^egress-test: ok ' "$SCRATCH/egress-test.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "the egress relay, its connector, its judge and the runner's helper (tests/way-egress/host_test.py, exit status)"
 
 verdict_end || exit 1

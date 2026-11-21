@@ -55,17 +55,19 @@ Rules are per base, chosen by --base with the tree's selector values (as image/p
     is registered and points at the brand's folder; no alternative's record or link names a
     path of the denied paths; the effective background, lock-screen and login-logo
     settings name the brand's files, and the background is drawn (picture-options is not
-    'none'). An effective value is read from the keyfiles, not from compiled databases: the
-    schema overrides, then the dconf databases of the user's and the login screen's profiles
-    (the login screen's compiled defaults by the folder they are made from), each in the order
-    GLib and dconf apply them;
+    'none'), each in the order GLib and dconf apply them (the profile's databases first, then
+    the schema defaults with their overrides), judged twice as said below;
   - the loader's menu where the disk has it: the boot partition when the disk has one, else
     /boot in the root file system (the Debian disk today).
   The settings are judged twice: as GNOME reads them now (the compiled schemas,
-  gschemas.compiled, and the compiled dconf databases a profile names; read by this check's own
-  GVDB reader: little-endian version 0 only, every pointer inside the file, at most 16 MiB and
-  200,000 items a table, a key's parent chain ending within 64 steps; a file it refuses is a
-  finding), and as the sources give them (what the next compile makes).
+  gschemas.compiled, and the compiled dconf databases a profile names; the login screen's
+  database, which gdm3 makes again at every start, by the folder it is made from), and as the
+  sources give them (what the next compile makes). The compiled files are read by this check's
+  own GVDB reader, which looks up only the keys it needs, as GLib does (by their hash and
+  bucket), and never expands the others: little-endian version 0 only, every pointer inside
+  the file, at most 16 MiB, 200,000 items a table, keys of at most 1,024 bytes, a parent chain of
+  at most 64 steps, at most 100,000 items and steps looked at for one key, a value in at most 64
+  nested variants. A file outside these bounds is a finding, in one line.
 Limits (the walk of a built image looks at the screens themselves, and must): this check does not
 look at a picture's content (the base's artwork copied under one of the brand's paths, or a
 loader background under /boot/grub, passes it); of compiled resources it reads only the settings;
@@ -615,63 +617,105 @@ class Unreadable(Exception):
     """A compiled settings file this check refuses to read (the reason is the message)."""
 
 
-# Bounds of the compiled settings reader: the file size, the items of one table, and the depth of
-# a key's parent chain and of nested GVariant types.
+# Bounds of the compiled settings reader: the file size, the items of one table, the depth of a
+# key's parent chain, of a nested GVariant type and of variants held in variants, the length of
+# a key looked up, and the work of one lookup (items and parent-chain steps looked at).
 GVDB_MAX = 16 * 1024 * 1024
 GVDB_ITEMS = 200_000
 GVDB_DEPTH = 64
+GVDB_KEY = 1024
+GVDB_WORK = 100_000
 
 
-def gvdb_tables(data):
-    """The root table of a GVDB file (GLib's compiled settings: gschemas.compiled, a dconf
-    database): {full key: (type, start, end)}. Only the little-endian form of version 0 is read;
-    every pointer must lie inside the file and every key's parent chain must end; anything else
-    is refused."""
-    if len(data) < 24 or data[:8] != b'GVariant':
-        raise Unreadable('not a little-endian GVDB file')
-    version, _options, start, end = struct.unpack_from('<IIII', data, 8)
-    if version != 0:
-        raise Unreadable(f'GVDB version {version}')
-    return gvdb_table(data, start, end)
+def gvdb_hash(key):
+    """GLib's GVDB key hash (djb over signed bytes), as its builder stores it for a full key."""
+    value = 5381
+    for byte in key:
+        value = (value * 33 + (byte - 256 if byte > 127 else byte)) & 0xFFFFFFFF
+    return value
 
 
-def gvdb_table(data, start, end):
-    if not 0 <= start <= end <= len(data) or end - start < 8:
-        raise Unreadable('a table outside the file')
-    bloom, buckets = struct.unpack_from('<II', data, start)
-    bloom &= (1 << 27) - 1
-    first = start + 8 + 4 * bloom + 4 * buckets
-    if first > end or (end - first) % 24:
-        raise Unreadable('a table of the wrong size')
-    count = (end - first) // 24
-    if count > GVDB_ITEMS:
-        raise Unreadable('a table with too many items')
-    items = [struct.unpack_from('<IIIHccII', data, first + 24 * i) for i in range(count)]
-    keys = {}
+class GvdbTable:
+    """One hash table of a GVDB file (GLib's compiled settings: gschemas.compiled, a dconf
+    database). Only the little-endian form of version 0 is read. Nothing is expanded: a key is
+    looked up as GLib looks it up (its hash names a bucket; an item of that bucket with that
+    hash is the key when its own key and its parents' keys, read from the end, spell it), within
+    the bounds above; anything outside them, or any pointer outside the file, is refused."""
 
-    def key(index, depth=0):
-        if index in keys:
-            return keys[index]
-        if depth > GVDB_DEPTH:
-            raise Unreadable('a key whose parent chain does not end')
-        _hash, parent, key_start, key_size, _type, _unused, _a, _b = items[index]
-        if key_start + key_size > len(data):
-            raise Unreadable('a key outside the file')
-        own = data[key_start:key_start + key_size].decode('utf-8', 'replace')
-        if parent == 0xFFFFFFFF:
-            keys[index] = own
-        elif parent < count:
-            keys[index] = key(parent, depth + 1) + own
-        else:
-            raise Unreadable('a key with a parent outside its table')
-        return keys[index]
+    def __init__(self, data, start, end):
+        if not 0 <= start <= end <= len(data) or end - start < 8:
+            raise Unreadable('a table outside the file')
+        self.data = data
+        bloom, self.buckets = struct.unpack_from('<II', data, start)
+        bloom &= (1 << 27) - 1
+        self.bucket_at = start + 8 + 4 * bloom
+        self.first = self.bucket_at + 4 * self.buckets
+        if self.first > end or (end - self.first) % 24:
+            raise Unreadable('a table of the wrong size')
+        self.count = (end - self.first) // 24
+        if self.count > GVDB_ITEMS:
+            raise Unreadable('a table with too many items')
 
-    table = {}
-    for index, (_hash, _parent, _ks, _kz, kind, _unused, value_start, value_end) in enumerate(items):
-        if kind in (b'v', b'H') and not 0 <= value_start <= value_end <= len(data):
-            raise Unreadable('a value outside the file')
-        table[key(index)] = (kind.decode('latin-1'), value_start, value_end)
-    return table
+    @classmethod
+    def root(cls, data):
+        if len(data) < 24 or data[:8] != b'GVariant':
+            raise Unreadable('not a little-endian GVDB file')
+        version, _options, start, end = struct.unpack_from('<IIII', data, 8)
+        if version != 0:
+            raise Unreadable(f'GVDB version {version}')
+        return cls(data, start, end)
+
+    def item(self, index):
+        return struct.unpack_from('<IIIHccII', self.data, self.first + 24 * index)
+
+    def get(self, name):
+        """(type, value start, value end) of a full key, or None."""
+        key = name.encode('utf-8')
+        if len(key) > GVDB_KEY:
+            raise Unreadable('a key too long to look up')
+        if not self.buckets or not self.count:
+            return None
+        hashed = gvdb_hash(key)
+        bucket = hashed % self.buckets
+        first = struct.unpack_from('<I', self.data, self.bucket_at + 4 * bucket)[0]
+        last = struct.unpack_from('<I', self.data, self.bucket_at + 4 * (bucket + 1))[0] \
+            if bucket + 1 < self.buckets else self.count
+        if not first <= last <= self.count:
+            raise Unreadable('a bucket outside its table')
+        work = 0
+        for index in range(first, last):
+            work += 1
+            if work > GVDB_WORK:
+                raise Unreadable('a lookup that takes too much work')
+            item = self.item(index)
+            if item[0] != hashed:
+                continue
+            found, steps = self.spells(index, key)
+            work += steps
+            if found:
+                kind, start, end = item[4].decode('latin-1'), item[6], item[7]
+                if kind in ('v', 'H') and not 0 <= start <= end <= len(self.data):
+                    raise Unreadable('a value outside the file')
+                return kind, start, end
+        return None
+
+    def spells(self, index, key):
+        """Whether an item's key with its parents' keys is `key`, and the steps it took."""
+        rest = key
+        for step in range(1, GVDB_DEPTH + 2):
+            _hash, parent, key_start, key_size, _k, _u, _a, _b = self.item(index)
+            if key_start + key_size > len(self.data):
+                raise Unreadable('a key outside the file')
+            own = self.data[key_start:key_start + key_size]
+            if len(own) > len(rest) or not rest.endswith(own):
+                return False, step
+            rest = rest[:len(rest) - len(own)]
+            if parent == 0xFFFFFFFF:
+                return not rest, step
+            if parent >= self.count:
+                raise Unreadable('a key with a parent outside its table')
+            index = parent
+        raise Unreadable('a key whose parent chain does not end')
 
 
 def gvdb_value(data, table, name):
@@ -712,12 +756,15 @@ def variant_type_end(kind, at, depth=0):
     return -1
 
 
-def variant_string(kind, blob):
-    """A string GVariant ('s'), or a variant holding one, or the first member of a tuple whose
-    first member is one (a compiled schema stores a key as (default, ...)); None for any other."""
+def variant_string(kind, blob, depth=0):
+    """A string GVariant ('s'), or a variant holding one (at most GVDB_DEPTH variants deep), or
+    the first member of a tuple whose first member is one (a compiled schema stores a key as
+    (default, ...)); None for any other."""
     if kind == 'v':
+        if depth >= GVDB_DEPTH:
+            raise Unreadable(f'a value held in more than {GVDB_DEPTH} variants')
         cut = blob.rfind(b'\0')
-        return None if cut < 0 else variant_string(blob[cut + 1:].decode('ascii', 'replace'), blob[:cut])
+        return None if cut < 0 else variant_string(blob[cut + 1:].decode('ascii', 'replace'), blob[:cut], depth + 1)
     if kind == 's':
         if not blob.endswith(b'\0') or b'\0' in blob[:-1]:
             raise Unreadable('a string without its end')
@@ -768,14 +815,14 @@ def compiled_value(image, profile, schema, key, schemas):
         data = image.data('root', path, GVDB_MAX)
         if data is None:
             continue
-        found = gvdb_value(data, gvdb_tables(data), name)
+        found = gvdb_value(data, GvdbTable.root(data), name)
         if found is not None:
             return variant_string(*found), f'{path} {name}'
     data, table = schemas
     entry = table.get(schema)
     if entry is None or entry[0] != 'H':
         return None, f'{SCHEMAS} {schema}: no such schema'
-    found = gvdb_value(data, gvdb_table(data, entry[1], entry[2]), key)
+    found = gvdb_value(data, GvdbTable(data, entry[1], entry[2]), key)
     if found is None:
         return None, f'{SCHEMAS} {schema} {key}: no such key'
     return variant_string(*found), f'{SCHEMAS} {schema} {key}'
@@ -861,7 +908,7 @@ def positive_findings(image, base):
         data = image.data('root', SCHEMAS, GVDB_MAX)
         if data is None:
             raise Unreadable(f'{SCHEMAS} is not there')
-        schemas = (data, gvdb_tables(data))
+        schemas = (data, GvdbTable.root(data))
     except Unreadable as error:
         schemas = None
         findings.append(('brand', 'setting', f'root:{SCHEMAS}', f'compiled settings unreadable: {error}'[:160]))
@@ -895,7 +942,8 @@ def positive_findings(image, base):
         try:
             value, where = compiled_value(image, 'user', 'org.gnome.desktop.background', 'picture-options', schemas)
         except Unreadable as error:
-            value, where = None, str(error)
+            value, where = None, None
+            findings.append(('brand', 'setting', 'root:user profile', f'compiled settings unreadable: {error}'[:160]))
         if value == 'none':
             findings.append(('brand', 'background-drawn', f'root:{where}'[:160],
                              'compiled org.gnome.desktop.background picture-options=none'))
@@ -1051,7 +1099,7 @@ def main(argv=None):
             return 3
         try:
             findings, count, kept = check(raw, args.base)
-        except (ext4.Unsupported, Unreadable, ValueError, struct.error) as error:
+        except (ext4.Unsupported, Unreadable, ValueError, struct.error, RecursionError) as error:
             # A disk the readers refuse is a failure said in one line, never a pass.
             print(f'brand-check: FAIL (the disk cannot be read: {str(error)[:200]})')
             return 1

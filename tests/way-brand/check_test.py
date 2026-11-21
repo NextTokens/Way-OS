@@ -16,6 +16,7 @@ import importlib.util
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 
@@ -92,10 +93,60 @@ def make_disk(work, name, root, boot, esp, links=(), boot_partition=True):
     return disk
 
 
+def bounded():
+    """The check's run on a fixture is bounded, so a reader that does unbounded work fails its
+    case instead of loading the machine: 2 GiB of address space, no core file."""
+    import resource
+    resource.setrlimit(resource.RLIMIT_AS, (2 << 30, 2 << 30))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+
 def run_check(disk, *options):
-    result = subprocess.run([sys.executable, str(ROOT / 'image/brand-check.py'), *options, str(disk)],
-                            capture_output=True, text=True, env={**os.environ})
+    try:
+        result = subprocess.run([sys.executable, str(ROOT / 'image/brand-check.py'), *options, str(disk)],
+                                capture_output=True, text=True, env={**os.environ}, preexec_fn=bounded,
+                                timeout=180)
+    except subprocess.TimeoutExpired:
+        return 124, 'brand-check: TIMEOUT (180 s)'
     return result.returncode, result.stdout + result.stderr
+
+
+def gvdb_hash(key):
+    """GLib's GVDB key hash (djb, over signed bytes)."""
+    value = 5381
+    for byte in key:
+        value = (value * 33 + (byte - 256 if byte > 127 else byte)) & 0xFFFFFFFF
+    return value
+
+
+def gvdb_file(items, buckets=1):
+    """A GVDB file of one table, laid out as GLib's builder lays one out (header, table without
+    bloom words, then keys and values). items: (key bytes, parent index or None, type, value
+    bytes, stored hash or None for the right one). For the malformed fixtures."""
+    count = len(items)
+    first = 24 + 8 + 4 * buckets
+    blob_at = first + 24 * count
+    tail, records, full = bytearray(), [], {}
+    for index, (key, parent, kind, value, hashed) in enumerate(items):
+        if hashed is None:
+            full[index] = (full[parent] if parent is not None else b'') + key
+        key_at = blob_at + len(tail)
+        tail += key
+        value_at = blob_at + len(tail)
+        tail += value
+        records.append(struct.pack('<IIIHccII', gvdb_hash(full[index]) if hashed is None else hashed,
+                                   0xFFFFFFFF if parent is None else parent, key_at, len(key),
+                                   kind.encode(), b'\0', value_at, value_at + len(value)))
+    header = b'GVariant' + struct.pack('<IIII', 0, 0, 24, first + 24 * count)
+    return header + struct.pack('<II', 0, buckets) + b'\0' * 4 * buckets + b''.join(records) + bytes(tail)
+
+
+def nested_variant(depth, text='file:///usr/share/backgrounds/waylinux/waylinux-dark.png'):
+    """A string held in `depth` variants, serialized as a GVDB value of type v."""
+    blob = text.encode() + b'\0' + b'\0s'
+    for _ in range(depth):
+        blob = blob + b'\0v'
+    return blob
 
 
 def main():
@@ -359,6 +410,10 @@ def long_link_case():
     return 0 if refused else 1
 
 
+# Words a case's output must hold besides its rule (a bound that names itself).
+SAYS = {}
+
+
 def debian_cases(work):
     cases = []
 
@@ -476,6 +531,21 @@ def debian_cases(work):
     case('debian-setting-login-source', 'brand', 'setting',
          root={GREETER_DEFAULTS: "[org/gnome/login-screen]\nlogo='/usr/share/images/desktop-base/login-logo.png'\n"},
          compiled_from={GREETER_DEFAULTS: f"[org/gnome/login-screen]\nlogo='{GREETER_LOGO}'\nenable-smartcard-authentication=false\n"})
+    # Malformed compiled settings, small on disk: a long parent key shared by very many children
+    # (expanding every key would take gigabytes), and a value held in thousands of nested
+    # variants (unwrapping it without a bound overflows the stack). Each is one finding.
+    long_parent = [(b'p' * 65535, None, 'L', b'', None)] + [(b'x', 0, 'v', b'\0s', 0)] * 40000
+    case('debian-setting-compiled-long-keys', 'brand', 'setting',
+         raw={'usr/share/glib-2.0/schemas/gschemas.compiled': gvdb_file(long_parent)})
+    case('debian-setting-compiled-deep-value', 'brand', 'setting', raw={'etc/dconf/db/local': gvdb_file(
+         [(b'/org/gnome/desktop/background/picture-uri', None, 'v', nested_variant(3000), None)])})
+    SAYS['debian-setting-compiled-deep-value'] = 'compiled settings unreadable: a value held in more than 64 variants'
+    SAYS['debian-setting-compiled-long-keys'] = 'org.gnome.desktop.background: no such schema'
+    # A bucket crowded with items that carry the looked-up key's hash: the lookup's work is bounded.
+    crowded = [(b'x', None, 'v', b'\0s', gvdb_hash(b'org.gnome.desktop.background'))] * 150000
+    case('debian-setting-compiled-crowded-bucket', 'brand', 'setting',
+         raw={'usr/share/glib-2.0/schemas/gschemas.compiled': gvdb_file(crowded)})
+    SAYS['debian-setting-compiled-crowded-bucket'] = 'compiled settings unreadable: a lookup that takes too much work'
     case('debian-setting-not-drawn-compiled', 'brand', 'background-drawn',
          compiled_from={'etc/dconf/db/local.d/02-way-background': "[org/gnome/desktop/background]\npicture-options='none'\n"})
     case('debian-setting-not-drawn', 'brand', 'background-drawn', root={'etc/dconf/db/local.d/02-way-background':
@@ -520,7 +590,7 @@ def debian_cases(work):
         if group is None:
             ok = code == 0 and not rules
         else:
-            ok = code == 1 and rules == rule and f'brand-check {group} (enforced): 0' not in out and \
+            ok = code == 1 and rules == rule and SAYS.get(name, '') in out and 'Traceback' not in out and f'brand-check {group} (enforced): 0' not in out and \
                 all(f'brand-check {g} (enforced): 0 finding' in out for g in groups if g != group)
         if name == 'debian-clean':
             # The earlier base's rules do not judge a disk of this layout, and say how it is judged.

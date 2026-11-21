@@ -9,10 +9,11 @@ export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 kernel_out instance
 export WL_KERNEL_OUT
 export WL_AUDITLOG_OUT=${WL_AUDITLOG_OUT:-$WL/local/build/way-auditlog}
+. "$WL/tools/instance/base.sh"
 mkdir -p "$TMPDIR"
 payload=$(sh "$WL/tests/way-auditlog/build.sh")
 name=way-auditlog-$$
 WL_INSTANCE_COMMIT=$name sh "$WL/tools/instance/run-instance.sh" "$payload"
 WL_INSTANCE_BASE=$name sh "$WL/tools/instance/run-instance.sh" "$payload"
 printf 'way-auditlog: PASS two boots (private disk %s)\n' "$name"
-rm "$WL/local/build/instance/$name.qcow2"
+rm "$INSTANCE_OUT/$name.qcow2"

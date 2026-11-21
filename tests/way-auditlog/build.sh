@@ -13,6 +13,7 @@ cp "$WL/services/auditlog/way-auditlog.service" "$PAYLOAD/systemd/"
 cp "$WL/services/auditlog/way-auditlog.sysusers" "$PAYLOAD/systemd/"
 cp "$WL/tests/way-auditlog/check.py" "$PAYLOAD/"
 cp "$WL"/tools/instance/payloads/way-auditlog/*.sh "$PAYLOAD/"
+cp "$WL/tools/instance/payloads/way-auditlog/bases" "$PAYLOAD/"
 # The image's audit check chain, run by test.sh against a paused collector.
 mkdir -p "$PAYLOAD/image"
 cp "$WL/image/guest/way-audit-check" "$WL/image/guest/audit-check" \

@@ -15,6 +15,7 @@ cp "$WL/services/auditlog/way-auditlog.service" "$PAYLOAD/systemd/"
 cp "$WL/services/auditlog/way-auditlog.sysusers" "$PAYLOAD/systemd/"
 cp "$WL/tests/way-auditquote/test.sh" "$PAYLOAD/"
 cp "$WL/tests/way-auditquote/guest-run.sh" "$PAYLOAD/run.sh"
+cp "$WL/tests/way-auditquote/bases" "$PAYLOAD/"
 cp "$WL/tests/way-auditquote/tamper.py" "$PAYLOAD/"
 cp "$WL/tests/way-auditquote/replay.py" "$WL/tests/way-auditquote/replay-forge.sh" "$PAYLOAD/"
 cc -static -O2 -Wall -Wextra -Werror -I "$OUT/include" -I "$WL/tests/way-audit/verify" \

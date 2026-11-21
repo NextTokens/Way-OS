@@ -10,11 +10,12 @@ export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 kernel_out instance
 export WL_KERNEL_OUT
 export WL_AUDITQUOTE_OUT=${WL_AUDITQUOTE_OUT:-$WL/local/build/way-auditquote}
+. "$WL/tools/instance/base.sh"
 mkdir -p "$TMPDIR"
 payload=$(sh "$WL/tests/way-auditquote/build.sh")
 source_disk=way-auditquote-replay-source-$$
 forged_disk=way-auditquote-replay-forged-$$
-trap 'rm -f "$WL/local/build/instance/$source_disk.qcow2" "$WL/local/build/instance/$forged_disk.qcow2"' EXIT
+trap 'rm -f "$INSTANCE_OUT/$source_disk.qcow2" "$INSTANCE_OUT/$forged_disk.qcow2"' EXIT
 printf 'replay-source\n' > "$payload/mode"
 WL_INSTANCE_COMMIT=$source_disk sh "$WL/tools/instance/run-instance.sh" "$payload"
 printf 'replay-forge\n' > "$payload/mode"

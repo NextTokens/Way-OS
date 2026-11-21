@@ -477,7 +477,7 @@ def run_audit(image, public, report, *staging, success=True):
     epoch = (SCRATCH / 'builder/kernel/source-date-epoch').read_text().strip()
     return command('python3', AUDIT, image, '--keys', public, '--gate', SCRATCH / 'gate',
                    '--staging', *sorted((SCRATCH / 'keys').glob('*.crt')), *staging,
-                   '--vendor', SCRATCH / 'vendor-db.pem', '--source-date-epoch', epoch,
+                   '--source-date-epoch', epoch,
                    '--report', report, '--preview', success=success, env={**os.environ, 'TMPDIR': str(work)})
 
 

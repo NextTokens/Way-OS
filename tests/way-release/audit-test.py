@@ -303,15 +303,33 @@ def shipped():
 
 
 def preview():
-    """The preview profile refuses every file the vendor signed or shipped for its kernel."""
-    result, rows = run_audit(made['clean'], '--preview', status=1)
-    vendor = {(kind, label.split(':', 1)[1]) for verdict, kind, label, _ in rows
+    """The preview profile takes no vendor anchor, and every file a vendor signed or shipped for
+    its kernel is refused there with a line that says why."""
+    _, plain = run_audit(made['clean'])
+    vendor = {(kind, label.split(':', 1)[1]): verdict for verdict, kind, label, _ in plain
               if verdict in ('vendor-only', 'vendor-unsigned')}
-    refused = {(kind, label.split(':', 1)[1]) for verdict, kind, label, reason in rows
-               if verdict == 'REFUSED' and 'preview profile' in reason}
-    assert vendor and refused == vendor, (sorted(vendor), sorted(refused))
-    assert not [row for row in rows if row[0] == 'REFUSED' and 'preview profile' not in row[3]], rows
+    result, rows = run_audit(made['clean'], '--preview', status=1)
+    refused = {(kind, label.split(':', 1)[1]): reason for verdict, kind, label, reason in rows
+               if verdict == 'REFUSED'}
+    assert vendor and set(vendor) <= set(refused), (sorted(vendor), sorted(refused))
+    assert not [row for row in rows if row[0] in ('vendor-only', 'vendor-unsigned')], rows
+    for key, verdict in vendor.items():
+        reason = refused[key]
+        # Signed by the vendor: outside this project, and the profile says it has no anchor. The
+        # vendor kernel's unsigned modules are held to the release rule, there being no vendor kernel.
+        good = reason == 'unsigned module' if verdict == 'vendor-unsigned' else \
+            reason.startswith('signature by an unknown signer') and \
+            reason.endswith('; the preview profile takes no vendor anchor')
+        assert good, (key, verdict, reason)
+    # The release-signed shim names no anchor in the profile: it is refused itself.
+    shim = ('pe', '/EFI/BOOT/BOOTX64.EFI')
+    assert refused.get(shim, '').startswith('embeds a vendor certificate (a shim): the preview profile '
+                                            'takes no vendor anchor'), refused
+    assert set(refused) == set(vendor) | {shim}, sorted(set(refused) - set(vendor))
     assert 'way-release audit: FAIL' in result.stderr, result.stderr[-800:]
+    # No vendor anchor is taken on the command line either.
+    result, _ = run_audit(made['clean'], '--preview', vendor=[work / 'vendor-ca.crt'], status=2)
+    assert 'the preview profile takes no vendor anchor (--vendor)' in result.stderr, result.stderr
 
 
 def planted():
@@ -369,7 +387,8 @@ def nameless():
 
 def pins():
     """A vendor anchor counts only when it is pinned, wherever it was read from."""
-    assert len(audit.load_pins(audit.PINS)) == 5
+    # Microsoft's four, kept for a later hardware profile; the preview profile uses none.
+    assert len(audit.load_pins(audit.PINS)) == 4
     # The anchor the release-signed shim embeds, against the pins of the repository.
     result, rows = run_audit(made['clean'], pins=audit.PINS, status=1)
     refused = {label.split(':', 1)[-1].casefold(): reason for verdict, _, label, reason in rows
@@ -907,7 +926,7 @@ def main():
                   'whenever the swap is made', swapped_kernel)
         made['clean'], made['planted'] = image('clean', False), image('planted', True)
         cases.run('an image a release may ship passes, each file for its reason', shipped)
-        cases.run('the preview profile refuses every vendor-signed file and vendor kernel module',
+        cases.run('the preview profile takes no vendor anchor and refuses every vendor-signed file and vendor kernel module, saying why',
                   preview)
         cases.run('modules and PE files anywhere in the root, hidden initrd modules, modules of a '
                   "release kernel's initrd under another tree, an unread partition: each refused", planted)

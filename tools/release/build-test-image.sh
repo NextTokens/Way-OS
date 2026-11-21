@@ -50,17 +50,13 @@ python3 "$WL_SECUREBOOT_SCRATCH/tools/usr/bin/virt-fw-vars" \
     --sb -o "$WL_SECUREBOOT_SCRATCH/firmware/enrolled.fd.new"
 # Moved into place: the keys of this scratch are held shared, and a reader sees one or the other.
 mv "$WL_SECUREBOOT_SCRATCH/firmware/enrolled.fd.new" "$WL_SECUREBOOT_SCRATCH/firmware/enrolled.fd"
-# Vendor anchors for the audit, from a private copy of the distribution's
-# firmware template that carries Microsoft's certificates.
-cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$WL_SECUREBOOT_SCRATCH/firmware/vendor.fd"
-python3 tools/release/vendor-db.py "$WL_SECUREBOOT_SCRATCH/firmware/vendor.fd" \
-    "$WL_SECUREBOOT_SCRATCH/vendor-db.pem"
 SOURCE_DATE_EPOCH=$(cat "$WL_SECUREBOOT_SCRATCH/builder/kernel/source-date-epoch")
 export SOURCE_DATE_EPOCH
 release_space
 rm -f "$WL_SECUREBOOT_OUT/way-release.qcow2"
 python3 tools/release/resign-image.py "$WL_SECUREBOOT_OUT/way-test.qcow2" \
     "$release" "$WL_SECUREBOOT_OUT/way-release.qcow2"
+# The preview profile: no vendor anchor, no variable file that enrols a vendor is read.
 sh tools/release/audit.sh
 # Owner decision 9 on the release disk: only the release kernel, in the gate-signed form, can boot.
 python3 tools/preview-kernels.py "$WL_SECUREBOOT_OUT/way-release.qcow2" --kind uki \

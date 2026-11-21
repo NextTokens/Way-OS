@@ -13,7 +13,11 @@ signature must make its file
   vendor-only    every signature verifies under a pinned vendor anchor.
 Any other signature is refused: by a staging key, by a release key outside the
 gate, by an unknown key, or beside a release one. With --preview (the preview
-profile, owner decision 9) every vendor-only and vendor-unsigned file is refused too. A file with no signature is
+profile, owner decision 9) the audit takes no vendor anchor at all: --vendor is refused, a
+release-signed file that embeds a vendor certificate (a shim) is refused instead of naming an
+anchor, and so nothing can be vendor-only or vendor-unsigned; a file a vendor signed is refused
+as signed outside this project, a module of a vendor kernel as unsigned or so signed, each with
+its own line; every vendor-only and vendor-unsigned file would be refused too. A file with no signature is
 refused where one is required: on the EFI partition, as a kernel in /boot, as
 a module in the tree or the initrd of a release kernel. Elsewhere it is counted
 apart: vendor-unsigned for a module in the tree or initrd of a vendor kernel,
@@ -193,8 +197,10 @@ class Clock:
 
 
 class Audit:
-    def __init__(self, policy, scratch, clock=None):
+    def __init__(self, policy, scratch, clock=None, preview=False):
         self.policy = policy
+        # Said on every refusal of a signer outside this project in the preview profile.
+        self.why = '; the preview profile takes no vendor anchor' if preview else ''
         self.scratch = Path(scratch)
         self.clock = clock or Clock()
         self.rows = []
@@ -257,7 +263,7 @@ class Audit:
             if kind == 'staging':
                 return self.refuse('pe', label, f'staging signature ships ({who})')
             if kind == 'unknown':
-                return self.refuse('pe', label, f'signature by an unknown signer ({who})')
+                return self.refuse('pe', label, f'signature by an unknown signer ({who}){self.why}')
         if all(kind == 'vendor' for kind, _ in found):
             return self.accept('vendor-only', 'pe', label,
                                '; '.join(sorted({who for _, who in found})))
@@ -291,7 +297,7 @@ class Audit:
             certificate = signatures.module_signer(
                 body, blocks[0], (*policy.release.values(), *policy.staging, *policy.module_vendor))
         except LookupError as error:
-            return self.refuse('module', label, f'signature by an unknown signer ({error})')
+            return self.refuse('module', label, f'signature by an unknown signer ({error}){self.why}')
         except ValueError as error:
             return self.refuse('module', label, f'signature is not valid: {error}')
         kind, who = policy.attribute(certificate, [], policy.module_vendor)
@@ -561,7 +567,9 @@ def audit_image(image, policy, scratch, epoch=None, seconds=AUDIT_SECONDS, previ
     check = reader()
     scratch = Path(scratch)
     clock = Clock(seconds)
-    audit = Audit(policy, scratch, clock)
+    if preview and (policy.pe_vendor or policy.module_vendor):
+        raise ValueError('the preview profile takes no vendor anchor (--vendor)')
+    audit = Audit(policy, scratch, clock, preview)
     found = collect(check, image, scratch, clock)
     for label, reason in found['broken']:
         audit.refuse('pe', label, reason)
@@ -596,6 +604,12 @@ def audit_image(image, policy, scratch, epoch=None, seconds=AUDIT_SECONDS, previ
             verdicts[label] = audit.pe(label, data, required)
             if verdicts[label] == 'gated-release':
                 for certificate in signatures.shim_vendor_certificates(data):
+                    if preview:
+                        # No shim in the preview, and no anchor from one.
+                        verdicts[label] = audit.refuse(
+                            'pe', label, 'embeds a vendor certificate (a shim): the preview profile '
+                            f'takes no vendor anchor ({subject(certificate)})')
+                        break
                     if policy.pinned(certificate):
                         policy.pe_vendor.append(certificate)
                     else:
@@ -672,7 +686,10 @@ def audit_image(image, policy, scratch, epoch=None, seconds=AUDIT_SECONDS, previ
         audit.accept('clean', 'disk', 'every sector', f'{len(patterns)} staging certificates absent')
     if preview:
         # The preview profile (owner decision 9): no loader, kernel or module the distributor
-        # signed or shipped for its kernel. Each such file is refused under its own name.
+        # signed or shipped for its kernel. With no anchor nothing is judged vendor-only or
+        # vendor-unsigned above (the vendor's PE files and modules are refused there as signed
+        # by an unknown signer or as unsigned); this holds the rule should an anchor ever
+        # reach the profile. Each such file is refused under its own name.
         for verdict, kind, label, _ in list(audit.rows):
             if verdict in ('vendor-only', 'vendor-unsigned'):
                 audit.refuse(kind, label, f'{verdict} file in the preview profile: only this '
@@ -701,7 +718,8 @@ def main():
                         help='the time the whole audit may take')
     parser.add_argument('--report')
     parser.add_argument('--preview', action='store_true',
-                        help='the preview profile: refuse every vendor-signed or vendor-kernel file')
+                        help='the preview profile: no vendor anchor (--vendor is refused); refuse every '
+                             'vendor-signed or vendor-kernel file')
     args = parser.parse_args()
     check = reader()
     try:

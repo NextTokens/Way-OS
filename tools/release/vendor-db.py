@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Write the X.509 certificates of a firmware variable file's db as a PEM bundle.
 
-The audit holds vendor-signed boot files to these anchors. The test fixture
-takes them from a private copy of the distribution's OVMF template that carries
-Microsoft's certificates; a real release pins its vendor certificates instead.
+For a later hardware profile, whose audit holds vendor-signed boot files to such
+anchors (each must be pinned in vendor-anchors.sha256). The preview profile takes
+no vendor anchor, and nothing of the preview's build calls this.
 Only the named file is read: never the firmware of the machine this runs on.
 """
 from pathlib import Path

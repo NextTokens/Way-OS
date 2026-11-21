@@ -14,16 +14,17 @@ hardware, there is no update mechanism, and the images are test builds: do not r
 in several places: the instance and image tooling (`tools/instance/`, `image/`) and the host tool
 root (`tools/fetch-toolroot.sh`), the image's package lists (`image/packages/`), the brand's
 packaging (`brand/`), the tests that boot those guests and the results they record, and the
-screenshots under `tests/*/evidence/`. The published system will be built from Debian 13. This
-project is not affiliated with Debian, and Debian does not endorse it. The test instance can
-already boot Debian 13 beside the old base (`tools/instance/debian/`,
+screenshots under `tests/*/evidence/`. The published system will be built from *Debian* 13.
+This project is not affiliated with *Debian*, and *Debian* does not endorse it; *Debian* is a
+registered trademark owned by Software in the Public Interest, Inc. The test instance can
+already boot *Debian* 13 beside the old base (`tools/instance/debian/`,
 `docs/interfaces/way-instance.md`, "Bases"), and the standard test image also builds on it
 (`docs/interfaces/way-image.md`, "The Debian base"); the Secure Boot and agentic images do not
-yet, and the old-base preview is kept as the baseline the build based on Debian is compared
+yet, and the old-base preview is kept as the baseline the build based on *Debian* is compared
 against. This is a state of transition, not the intended base. The decisions are in
 `docs/DECISIONS.md` (decisions 10, 14 and 15): the screenshots taken on the old base leave the
 tip and its exported history before the source is published, and downloadable images wait for
-the verified build based on Debian. `waylinux`, and "WayLinux" in the brand, are a working name; the public name
+the verified build based on *Debian*. `waylinux`, and "WayLinux" in the brand, are a working name; the public name
 is not chosen yet (decision 13).
 
 ## For readers outside the project

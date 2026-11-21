@@ -22,8 +22,17 @@ lets the guest reach nothing but one forwarded address, whose every connection t
             the plain-text hello, 16 KiB at most, within a deadline); anything else closes the
             connection. It does not decrypt, and alters no byte it passes on;
   bounds    the tunnels open at once, the connections in all, the bytes in each direction and
-            the run's duration; reaching a bound is an event of its own kind, `limit`;
-  seals     on SIGUSR1: every tunnel open is closed and every new connection refused;
+            the run's duration; reaching a bound is an event of its own kind, `limit`. The
+            total bound ends the run's network: on the first connection over it the relay
+            records it once and stops listening, so that nothing a guest does after it makes
+            the build machine accept, answer or record more. A byte bound is checked before
+            the bytes pass, and the bytes counted are those each send delivered, also when a
+            send fails part way;
+  seals     on SIGUSR1, a barrier: from the signal on no connection is admitted; then every
+            tunnel open is closed, and once each has ended (its line written) the relay writes
+            the acknowledgement, a `seal` line of reason closed-all (incomplete when one did not
+            end within 5 s). tools/instance/egress.sh's egress_seal returns success on that
+            line alone;
   records   one line per event in its record, a file on the build machine the guest has no
             access to: a JSON object of time, kind, host, port, bytes each way and reason.
             Each line is written whole with one write(2) to a file opened for appending, and
@@ -35,12 +44,17 @@ lets the guest reach nothing but one forwarded address, whose every connection t
             SIGHUP. It then closes every tunnel, removes its socket and exits; nothing of it
             stays behind but the record.
 
-What it does not do: inspect what passes through a tunnel. A guest can still send data to an
-approved host and fetch from it whatever the host serves; what is fetched is judged by the
-pins of the archive (tools/instance/debian/check-run.sh and the guest's own checks), not here.
+What it does not do: look at what passes through a tunnel after a valid hello. A guest can
+speak anything to the SAME approved host and port, send it data and fetch from it whatever it
+serves; it cannot reach another host or port that way. What is fetched is judged by the pins of
+the archive (tools/instance/debian/check-run.sh and the guest's own checks), not here. A guest
+that stalls (opens tunnels and sends nothing) is bounded by the tunnels at once and the run's
+duration; a tunnel idle for --idle-timeout is closed, which is no failure.
 
-Kinds of record lines: start, allow (a tunnel that ran, written when it ends, with its bytes),
-refuse, limit, unreached (an approved host that could not be reached), seal, end.
+Kinds of record lines: start; allow (a tunnel that ran, written when it ends, with its bytes);
+idle (a tunnel closed after carrying nothing for --idle-timeout); error (a tunnel whose transfer
+to or from the approved host failed, with the bytes that did pass); refuse; limit; unreached (an
+approved host whose name did not resolve or that refused the connection); seal; end.
 
 Usage:
   egress-relay.py --socket <path> --record <file> --list <name> [--watch-fd <n>]
@@ -51,7 +65,8 @@ Usage:
 
 The relay reads no environment variable, and the list comes from tools/egress-sources beside
 this file alone. Exit status: 0 after an orderly end, 2 when called wrongly, 3 when it refuses
-to start (the folder, the socket, the record, the list), 4 when its record cannot be written.
+to start (the folder, the socket, the record, the list), 4 when its record could not be written
+or written out to disk (the run must then fail, whatever the record says).
 """
 import ctypes
 import ipaddress
@@ -128,7 +143,9 @@ def pair_of(address):
     host = u.hostname
     if not NAME.fullmatch(host) or u.netloc.lower() not in (host, f'{host}:{port}'):
         raise Unstartable(f'the address {address!r} does not name its host by a name')
-    return host, port or 443
+    if port == 0:
+        raise Unstartable(f'the address {address!r} names port 0')
+    return host, 443 if port is None else port
 
 
 def derive(name, sources=SOURCES, root=ROOT):
@@ -353,16 +370,23 @@ class Record:
             return True
 
     def close(self):
+        """Write the record out to disk; False when that failed (the run must then fail)."""
+        ok = not self.broken
         try:
             os.fsync(self.fd)
         except OSError:
-            pass
-        os.close(self.fd)
+            ok = False
+        try:
+            os.close(self.fd)
+        except OSError:
+            ok = False
+        return ok
 
 
 class Conn:
     def __init__(self, sock):
         self.sock, self.up, self.early, self.closing, self.answered = sock, None, b'', None, False
+        self.thread = None
 
     def settimeout(self, t):
         self.sock.settimeout(t)
@@ -387,7 +411,7 @@ class Relay:
         self.resolver, self.dialer, self.exempt, self.own = resolver, dialer, frozenset(exempt), own
         self.lock = threading.Lock()
         self.active, self.total, self.up, self.down = set(), 0, 0, 0
-        self.sealed = self.stopping = False
+        self.sealed = self.stopping = self.capped = self.acknowledged = False
         self.threads = []
 
     # -- what one connection goes through
@@ -413,13 +437,11 @@ class Relay:
             conn.up, address = self.connect(addresses, port)
             if self.sealed or self.stopping:
                 raise Refused('sealed' if self.sealed else 'stopped', kind='allow')
-            over = self.account(0, len(raw))
+            conn.up.settimeout(self.o['idle_timeout'])
+            over = self.pass_on(conn.up, raw, moved, 0)
             if over:
                 raise Refused(over, kind='limit')
-            conn.up.sendall(raw)
-            moved[0] += len(raw)
-            reason = self.splice(conn, moved)
-            kind = 'limit' if reason in ('bytes-up', 'bytes-down') else 'allow'
+            kind, reason = self.splice(conn, moved)
         except Refused as r:
             kind, reason = r.kind, r.reason
             if reason == 'closed-early' and conn.closing:
@@ -427,10 +449,12 @@ class Relay:
             if r.reply and not conn.answered:
                 self.reply(conn, r.reply)
         except OSError:
-            if conn.up:
-                kind, reason = 'allow', conn.closing or 'closed'
+            if conn.closing:
+                kind, reason = ('allow' if conn.up else 'refuse'), conn.closing
+            elif conn.up:
+                kind, reason = 'error', 'send-failed'
             else:
-                kind, reason = 'refuse', conn.closing or 'closed-early'
+                kind, reason = 'refuse', 'closed-early'
         except Exception:  # noqa: BLE001 - recorded as a refusal, never as a tunnel that ran
             kind, reason = 'refuse', 'internal-error'
         finally:
@@ -510,30 +534,70 @@ class Relay:
         except OSError:
             pass
 
-    def account(self, down, up):
-        """Count bytes against the run's bounds before they pass: the bound's name when over."""
+    def reserve(self, way, n):
+        """Take n bytes of the run's bound for one direction before they pass: the bound's name
+        when that would cross it (nothing is taken then)."""
         with self.lock:
-            if self.up + up > self.o['max_bytes_up']:
+            if way == 0 and self.up + n > self.o['max_bytes_up']:
                 return 'bytes-up'
-            if self.down + down > self.o['max_bytes_down']:
+            if way == 1 and self.down + n > self.o['max_bytes_down']:
                 return 'bytes-down'
-            self.up += up
-            self.down += down
+            if way == 0:
+                self.up += n
+            else:
+                self.down += n
             return None
 
+    def release(self, way, n):
+        with self.lock:
+            if way == 0:
+                self.up -= n
+            else:
+                self.down -= n
+
+    def pass_on(self, dst, data, moved, way):
+        """Send data on, counting each part as it goes: the tunnel's line and the run's totals
+        hold the bytes that were sent, also when a send fails part way. The bound's name when
+        the data would cross it; OSError from the send itself."""
+        over = self.reserve(way, len(data))
+        if over:
+            return over
+        sent = 0
+        try:
+            while sent < len(data):
+                n = dst.send(data[sent:sent + CHUNK])
+                if n <= 0:
+                    raise OSError('nothing was sent')
+                sent += n
+                moved[way] += n
+        finally:
+            if sent < len(data):
+                self.release(way, len(data) - sent)
+        return None
+
     def splice(self, conn, moved):
+        """Pass bytes both ways until both have ended: the kind and reason for the record."""
         sel = selectors.DefaultSelector()
         sel.register(conn.sock, selectors.EVENT_READ, (conn.sock, conn.up, 0))
         sel.register(conn.up, selectors.EVENT_READ, (conn.up, conn.sock, 1))
+        conn.sock.settimeout(self.o['idle_timeout'])
         open_ways = 2
         try:
             while open_ways:
                 ready = sel.select(self.o['idle_timeout'])
                 if not ready:
-                    return 'idle'
+                    return 'idle', 'idle'
                 for key, _ in ready:
                     src, dst, way = key.data
-                    chunk = src.recv(CHUNK)
+                    try:
+                        chunk = src.recv(CHUNK)
+                    except OSError:
+                        if conn.closing:
+                            return 'allow', conn.closing
+                        if way == 0:
+                            chunk = b''      # the guest's side went away: its end
+                        else:
+                            return 'error', 'receive-failed'
                     if not chunk:
                         sel.unregister(src)
                         open_ways -= 1
@@ -542,17 +606,18 @@ class Relay:
                         except OSError:
                             pass
                         continue
-                    over = self.account(len(chunk) if way else 0, 0 if way else len(chunk))
+                    try:
+                        over = self.pass_on(dst, chunk, moved, way)
+                    except socket.timeout:
+                        return 'idle', 'idle'
+                    except OSError:
+                        if conn.closing:
+                            return 'allow', conn.closing
+                        # The guest that stopped reading ended its tunnel; the host's side failing is an error.
+                        return ('allow', 'guest-closed') if way == 1 else ('error', 'send-failed')
                     if over:
-                        return over
-                    dst.settimeout(self.o['idle_timeout'])
-                    dst.sendall(chunk)
-                    moved[way] += len(chunk)
-            return conn.closing or 'closed'
-        except socket.timeout:
-            return 'idle'
-        except OSError:
-            return conn.closing or 'closed'
+                        return 'limit', over
+            return 'allow', conn.closing or 'closed'
         finally:
             sel.close()
 
@@ -578,6 +643,7 @@ class Relay:
                 why = ('refuse', 'sealed')
             elif self.total > self.o['max_connections']:
                 why = ('limit', 'connections')
+                self.capped = True
             elif len(self.active) >= self.o['max_concurrent']:
                 why = ('limit', 'concurrent')
             elif self.up >= self.o['max_bytes_up'] or self.down >= self.o['max_bytes_down']:
@@ -596,18 +662,31 @@ class Relay:
             self.write(why[0], host='-', port=0, up=0, down=0, reason=why[1])
             return
         t = threading.Thread(target=self.handle, args=(conn,), daemon=True)
+        conn.thread = t
         t.start()
         self.threads = [x for x in self.threads if x.is_alive()] + [t]
 
-    def seal(self):
+    def gate(self):
+        """The seal's first half, from the signal itself: no connection is admitted after it."""
+        self.sealed = True
+
+    def seal(self, wait=5):
+        """The seal's barrier: close every tunnel open, wait until each has ended, and only then
+        write the acknowledgement (reason closed-all; incomplete when one did not end in time)."""
         with self.lock:
-            if self.sealed:
+            if self.acknowledged:
                 return
-            self.sealed = True
+            self.sealed = self.acknowledged = True
             open_now = list(self.active)
-        self.write('seal', host='-', port=0, up=0, down=0, reason='signal', open=len(open_now))
         for conn in open_now:
             conn.cancel('sealed')
+        deadline = time.monotonic() + wait
+        for conn in open_now:
+            if conn.thread is not None:
+                conn.thread.join(max(0.0, deadline - time.monotonic()))
+        left = sum(1 for c in open_now if c.thread is not None and c.thread.is_alive())
+        self.write('seal', host='-', port=0, up=0, down=0, reason='incomplete' if left else 'closed-all',
+                   open=len(open_now))
 
     def stop(self, reason):
         with self.lock:
@@ -723,7 +802,7 @@ def main(argv, *, resolver=None, dialer=None, exempt=(), own=None, sources=SOURC
         listener, mine = listen(o['socket'])
     except (Unstartable, OSError) as error:
         print(f'egress-relay: {error}', file=sys.stderr)
-        relay.write('end', host='-', port=0, up=0, down=0, reason='not-started', events=record.seq)
+        relay.write('end', host='-', port=0, up=0, down=0, reason='not-started', events=record.seq, connections=0)
         record.close()
         return 3
     flags = {'stop': None, 'seal': False}
@@ -733,7 +812,7 @@ def main(argv, *, resolver=None, dialer=None, exempt=(), own=None, sources=SOURC
     signal.set_wakeup_fd(wake_w.fileno(), warn_on_full_buffer=False)
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, lambda *_: flags.__setitem__('stop', flags['stop'] or 'signal'))
-    signal.signal(signal.SIGUSR1, lambda *_: flags.__setitem__('seal', True))
+    signal.signal(signal.SIGUSR1, lambda *_: (relay.gate(), flags.__setitem__('seal', True)))
     signal.signal(signal.SIGPIPE, signal.SIG_IGN)
     sel = selectors.DefaultSelector()
     sel.register(listener, selectors.EVENT_READ, 'accept')
@@ -764,6 +843,10 @@ def main(argv, *, resolver=None, dialer=None, exempt=(), own=None, sources=SOURC
                         continue
                     sock.setblocking(True)
                     relay.admit(sock)
+                    if relay.capped:
+                        # The total bound ends the run's network: no more accepts, answers or lines.
+                        flags['stop'] = 'connections'
+                        break
                 elif key.data == 'wake':
                     try:
                         wake_r.recv(256)
@@ -787,9 +870,8 @@ def main(argv, *, resolver=None, dialer=None, exempt=(), own=None, sources=SOURC
         relay.stop(flags['stop'] or 'stopped')
         relay.write('end', host='-', port=0, up=relay.up, down=relay.down,
                     reason=flags['stop'] or 'record-unwritable', events=record.seq, connections=relay.total)
-        broken = record.broken
-        record.close()
-    return 4 if broken else 0
+        written = record.close()
+    return 0 if written else 4
 
 
 if __name__ == '__main__':

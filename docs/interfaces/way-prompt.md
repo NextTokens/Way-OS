@@ -407,8 +407,10 @@ supervisor work. The root-owned return-session configuration must be refreshed a
 new login; a stale binding fails closed. VT 8 and uid 61200 must be reserved. No prompt
 user or desktop user may be in input/video groups that bypass seat access control.
 
-The prompt is visible on a separate session, but there is no secure-attention gesture or
-unforgeable visual indicator. A malicious desktop can draw a look-alike in its own session
+The prompt is visible on a separate session. Since the secure-attention work
+([way-sak.md](way-sak.md)), Ctrl+Alt+F10 on the virtio keyboard brings the trusted screen and
+the person's private phrase appears on it; there is still no unforgeable visual indicator:
+the phrase is a check only when the person compares it. A malicious desktop can draw a look-alike in its own session
 or lie about whether it submitted a request; it cannot obtain a token from that window.
 Availability is not guaranteed: requester withdrawal, expiry or loss of the return session
 can deny/cancel a card. A user who escalates to distribution root is outside this boundary. Root compromise,

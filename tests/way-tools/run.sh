@@ -2845,4 +2845,10 @@ WL_TOOLS_TEST_SCRATCH="$SCRATCH" sh "$HERE/tests/way-apparmor/guard_test.sh" > "
 grep -v '^guard-test: ok ' "$SCRATCH/apparmor-guard-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "the AppArmor guard of the desktop layer's install: refusals, dropped records, the loader's lines (tests/way-apparmor/guard_test.sh, exit status)"
 
+# --- 14. the source bundle's offline checks --------------------------------------------------
+status=0
+(ulimit -c 1; python3 -B "$HERE/tests/way-sources/selftest.py") > "$SCRATCH/sources-test.out" 2>&1 || status=$?
+grep '^test_' "$SCRATCH/sources-test.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "source bundle verifier and notices builder (tests/way-sources/selftest.py, exit status)"
+
 verdict_end || exit 1

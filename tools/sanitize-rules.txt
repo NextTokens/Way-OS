@@ -68,6 +68,7 @@ run-shape-ok | path:tests/way-debpin/payloads/control/run.sh | (?<![0-9A-Za-z_-]
 run-shape-ok | path:tests/way-brand/check_test.py | (?<![0-9A-Za-z_-])20[0-9]{6}T000000Z(?![0-9A-Za-z_-]) | - | a snapshot archive address in a made-up sources file of the brand check's host case
 run-shape-ok | path:docs/interfaces/way-linkpolicy.md | (?<![0-9A-Za-z_-])20[0-9]{6}T000000Z(?![0-9A-Za-z_-]) | - | the snapshot archive day the link policy was measured at, a public archive state
 run-shape-ok | path:tests/way-sources/selftest.py | (?<![0-9A-Za-z_-])20[0-9]{6}T000000Z(?![0-9A-Za-z_-]) | - | snapshot archive days of the source bundle tool's host cases, the real pin and made-up ones, no run
+run-shape-ok | path:tests/way-tools/source_guard_test.py | (?<![0-9A-Za-z_-])20[0-9]{6}T000000Z(?![0-9A-Za-z_-]) | - | snapshot archive addresses at the pinned day in the fetch guard's host cases, no run
 # In commit messages only a day of the archive (its midnight, the form an image pin takes).
 run-shape-ok | messages | (?<![0-9A-Za-z_-])20[0-9]{6}T000000Z(?![0-9A-Za-z_-]) | - | a day of the snapshot archive named in a commit message, a public archive state and no run
 run-name-ok | all | kernel-fake-abcd1234 | - | a made-up kernel output name in the kernel-variant selftest, not a run of any machine

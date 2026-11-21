@@ -149,6 +149,11 @@ tools/instance/fetch-image.sh	helper:download	1	vendor	B1/B2	Downloader helper s
 tools/instance/fetch-image.sh	vendor-name	1	vendor	B1/B2	Earlier-base image branch names the vendor cloud image service.
 tools/instance/guest/apt-snapshot.sh	apt	1	mention	B10	comment
 tools/instance/guest/apt-snapshot.sh	apt-get	1	vendor	B1/B2	Earlier-base guest updates package indexes from its retained vendor archive.
+tools/instance/payloads/boot-packages/derive.py	apt-get	1	guest-pin	B7	Debian-only payload downloads candidate packages with apt-get download after the snapshot step; the run has the network, so the host checks its indexes against the archive pins.
+tools/instance/payloads/boot-packages/derive.py	apt-get	1	mention	B7	comment
+tools/instance/payloads/boot-packages/derive.py	apt-get	1	mention	B7	diagnostic
+tools/instance/payloads/boot-packages/derive.py	apt-helper	1	guest-pin	B7	Debian-only payload fetches the snapshot's Contents files by the SHA-256 the pinned InRelease gives them, after the snapshot step; the host checks that InRelease against the archive pins.
+tools/instance/payloads/boot-packages/derive.py	apt-helper	1	mention	B7	local-operand
 tools/instance/payloads/desktop/apparmor-loads.sh	apt	1	mention	B10	comment
 tools/instance/payloads/desktop/run.sh	apt	1	mention	B10	local-data
 tools/instance/payloads/desktop/run.sh	apt-get	1	vendor	B1/B2	Payload runs on both bases; the earlier-base run uses its retained archive.

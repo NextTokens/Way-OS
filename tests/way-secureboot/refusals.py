@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import secrets
 import struct
+import shutil
 import subprocess
 import sys
 import time
@@ -142,8 +143,14 @@ def run():
         target.write_bytes(changed)
         cases.append((name, target))
     rogue = run / 'wrong-key.efi'
-    subprocess.run(['sbsign', '--key', str(scratch/'keys/rogue.key'), '--cert', str(scratch/'keys/rogue.crt'),
-                    '--output', str(rogue), str(scratch/'uki.unsigned.efi')], check=True)
+    if os.environ.get('WL_INSTANCE_DIST', 'debian') == 'debian':
+        # Signed with the rogue test key in the probe guest (tests/way-secureboot/guest-probes.sh).
+        shutil.copyfile(scratch / 'probes/wrong-key.efi', rogue)
+    else:
+        # <earlier-base> the earlier base only (unit B10 removes it): signed here.
+        subprocess.run(['sbsign', '--key', str(scratch/'keys/rogue.key'), '--cert', str(scratch/'keys/rogue.crt'),
+                        '--output', str(rogue), str(scratch/'uki.unsigned.efi')], check=True)
+        # </earlier-base>
     cases += [('wrong-key', rogue), ('unsigned', scratch/'uki.unsigned.efi')]
     for name, uki in cases:
         disk = disk_with(uki, name, previous=True)

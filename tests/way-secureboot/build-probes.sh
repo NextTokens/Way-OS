@@ -54,8 +54,68 @@ assert data.startswith(b'\x7fELF')
 for name in ('unsigned', 'rogue'):
     (p / (name + '.ko')).write_bytes(data)
 PY
-"$WL_KERNEL_OUT/scripts/sign-file" sha256 "$TMPDIR/keys/rogue.key" "$TMPDIR/keys/rogue.crt" "$payload/rogue.ko"
 probe_name=${WL_SECUREBOOT_PROBES_NAME:-way-secureboot-probes}
+if [ "${WL_INSTANCE_DIST:-debian}" = debian ]; then
+    # Owner decision 10: on Debian the probes are signed and assembled in a builder guest
+    # (tests/way-secureboot/guest-probes.sh), with Debian's ukify, stub and sbsigntool from the
+    # pinned snapshot; this machine stages, checks what comes back and copies it. The rogue module
+    # goes to the guest unsigned and comes back inside the probe's initramfs.
+    stage=$(mktemp -d "$TMPDIR/probes/guest.XXXXXXXX")
+    mv "$payload/rogue.ko" "$stage/rogue.ko"
+    WL_GUEST_PAYLOAD=$payload WL_GUEST_MODULES=none sh tools/mk-initramfs.sh "$probe_name"
+    trap 'rm -f -- "$stage"/keys/*.key' EXIT
+    mkdir "$stage/keys"
+    cp tests/way-secureboot/guest-probes.sh "$stage/run.sh"
+    printf 'debian\n' > "$stage/bases"
+    cp "$WL/local/build/initramfs-$probe_name.cpio.gz" "$stage/initramfs.cpio.gz"
+    cp "$WL_KERNEL_OUT/arch/x86/boot/bzImage" "$stage/bzImage"
+    cp "$WL_KERNEL_OUT/include/config/kernel.release" "$stage/kernel.release"
+    cp "$WL_KERNEL_OUT/scripts/sign-file" "$stage/sign-file"
+    for name in project rogue; do
+        cp "$TMPDIR/keys/$name.crt" "$stage/keys/$name.crt"
+        install -m 600 "$TMPDIR/keys/$name.key" "$stage/keys/$name.key"
+    done
+    # The product's UKI, read from the image (its unsigned and wrong-key cases are made from it).
+    medium=${WL_SECUREBOOT_OUT:-$WL/local/build/way-secureboot-debian}/way-test.qcow2
+    python3 image/reproducible.py convert-raw "$medium" "$stage/disk.raw"
+    python3 - "$stage/disk.raw" "$stage/product.efi" <<'PY'
+import sys
+sys.path.insert(0, 'image/secureboot')
+from disk import copy_out
+copy_out(sys.argv[1], '/EFI/Linux/way.efi', sys.argv[2])
+PY
+    rm -f "$stage/disk.raw"
+    log=$TMPDIR/probes/guest.log
+    WL_INSTANCE_DIST=debian WL_INSTANCE_BASE=base WL_INSTANCE_NET=1 WL_INSTANCE_RESULTS_SIZE=512M \
+        WL_VM_MEMORY=3072 WL_VM_SECONDS=1200 sh tools/instance/run-instance.sh "$stage" > "$log" 2>&1 || {
+        grep -E 'WAY-|run-instance:' "$log" | tail -n 20 >&2; echo 'way-secureboot: the probe guest failed' >&2; exit 1; }
+    rm -f -- "$stage"/keys/*.key
+    grep -E '^WAY-PROBES ' "$log"
+    [ "$(grep -c '^WAY-PROBES built and signed in the guest' "$log")" = 1 ] || {
+        echo 'way-secureboot: the probe guest did not end its work' >&2; exit 1; }
+    results=$(sed -n 's@^run-instance: PASS .*results in \(.*\))$@\1@p' "$log" | tail -n 1)
+    case "$results" in "$WL"/local/tmp/*) ;; *) echo 'way-secureboot: invalid probe results folder' >&2; exit 1 ;; esac
+    (cd "$results/probes" && prlimit --core=1:1 -- sha256sum --quiet --strict -c probes.sha256) || {
+        echo 'way-secureboot: a probe file does not match the guest digest list' >&2; exit 1; }
+    for name in project rogue; do
+        prlimit --core=1:1 -- python3 tools/key-absent.py "$TMPDIR/keys/$name.key" "$results" > /dev/null || {
+            echo "way-secureboot: the $name test key's private bytes are in what the guest returned" >&2; exit 1; }
+    done
+    # Reads: the signer of each, as the walk expects it.
+    sbverify --cert "$TMPDIR/keys/project.crt" "$results/probes/signed.efi" > /dev/null 2>&1 || {
+        echo 'way-secureboot: the probe UKI is not signed by the project key' >&2; exit 1; }
+    sbverify --cert "$TMPDIR/keys/rogue.crt" "$results/probes/wrong-key.efi" > /dev/null 2>&1 || {
+        echo 'way-secureboot: the wrong-key UKI is not signed by the rogue key' >&2; exit 1; }
+    cp "$results/probes/signed.efi" "$TMPDIR/probes/signed.efi"
+    cp "$results/probes/wrong-key.efi" "$TMPDIR/probes/wrong-key.efi"
+    cp "$results/probes/uki.unsigned.efi" "$TMPDIR/uki.unsigned.efi"
+    python3 tools/product-kernel.py --uki "$TMPDIR/probes/signed.efi" "$WL_KERNEL_OUT/arch/x86/boot/bzImage" \
+        'Secure Boot probe UKI' >&2
+    echo "way-secureboot: signed test-only UKI ready (signed in the builder guest: $(awk -F '\t' '{ printf "%s=%s ", $1, $2 }' "$results/probes/tools.tsv"))"
+    exit 0
+fi
+# <earlier-base> the earlier base only (unit B10 removes it): its probes assembled and signed here.
+"$WL_KERNEL_OUT/scripts/sign-file" sha256 "$TMPDIR/keys/rogue.key" "$TMPDIR/keys/rogue.crt" "$payload/rogue.ko"
 WL_GUEST_PAYLOAD=$payload WL_GUEST_MODULES=none sh tools/mk-initramfs.sh "$probe_name"
 TOOLS=$TMPDIR/tools
 if [ ! -f "$TOOLS/usr/lib/systemd/ukify" ]; then
@@ -74,3 +134,4 @@ sbsign --key "$TMPDIR/keys/project.key" --cert "$TMPDIR/keys/project.crt" \
 python3 tools/product-kernel.py --uki "$TMPDIR/probes/signed.efi" "$WL_KERNEL_OUT/arch/x86/boot/bzImage" \
     'Secure Boot probe UKI' >&2
 echo 'way-secureboot: signed test-only UKI ready'
+# </earlier-base>

@@ -77,6 +77,9 @@ tests/way-redteam5/desktop.sh	apt-get	1	guest-pin	way-debinstance	Debian guest i
 tests/way-reprobuild/selftest.py	cargo	7	mention	B10	fixture
 tests/way-reprobuild/selftest.py	rustup	24	mention	B10	fixture
 tests/way-secureboot/build-probes.sh	apt-get	1	host-config	H	Host package download uses the build machine APT configuration.
+tests/way-secureboot/guest-probes.sh	apt-get	1	guest-pin	B7	Debian-only Secure Boot probe step installs ukify, the stub and sbsigntool in a builder guest after the snapshot step; the run has the network, so the host checks its indexes against the archive pins.
+tests/way-secureboot/host_steps_test.py	apt	1	mention	B7	fixture
+tests/way-secureboot/host_steps_test.py	apt-get	2	mention	B7	fixture
 tests/way-store/regressions.sh	rustup	1	mention	B10	comment
 tests/way-tools/boot-names.py	cargo	1	mention	B10	fixture
 tests/way-tools/boot-names.py	cargo	1	mention	way-debrust	diagnostic

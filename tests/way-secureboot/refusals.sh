@@ -22,5 +22,10 @@ export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 kernel_out secureboot
 . "$WL/image/secureboot/keys.sh"
 secureboot_keys
-sh tests/way-secureboot/build-probes.sh > "$TMPDIR/probes-build.log" 2>&1
+# The probe build's own error, and a verdict line, when it fails: never a silent exit.
+if ! sh tests/way-secureboot/build-probes.sh > "$TMPDIR/probes-build.log" 2>&1; then
+    tail -n 25 "$TMPDIR/probes-build.log" >&2
+    echo "way-secureboot refusal judge: FAIL the probe build failed (its log: $TMPDIR/probes-build.log)" >&2
+    exit 1
+fi
 exec python3 tests/way-secureboot/refusals.py

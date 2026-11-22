@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/env.sh"
 export TMPDIR=${TMPDIR:-$WL/local/tmp/way-auditlog}
 OUT=${WL_AUDITLOG_OUT:-$WL/local/build/way-auditlog}
 PAYLOAD=$TMPDIR/payload

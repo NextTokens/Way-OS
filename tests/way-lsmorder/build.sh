@@ -9,6 +9,7 @@
 #          then report; product and default must report lsm-order
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/env.sh"
 HERE=$WL/tests/way-lsmorder
 MODE=${1:?mode}
 PAYLOAD=${WL_TEST_OUT:-$WL/local/tmp/way-lsmorder/payload-$MODE}

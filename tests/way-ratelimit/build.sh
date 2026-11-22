@@ -7,6 +7,7 @@
 #   WL_TEST_OUT  payload directory (default local/tmp/way-ratelimit/payload)
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/env.sh"
 HERE=$WL/tests/way-ratelimit
 PAYLOAD=${WL_TEST_OUT:-$WL/local/tmp/way-ratelimit/payload}
 rm -rf "${PAYLOAD:?}"

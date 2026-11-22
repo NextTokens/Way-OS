@@ -10,6 +10,7 @@
 #   WL_TEST_OUT  payload directory (default local/tmp/way-apparmor/guard-payload)
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/env.sh"
 HERE=$WL/tests/way-apparmor
 PAYLOAD=${WL_TEST_OUT:-$WL/local/tmp/way-apparmor/guard-payload}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus

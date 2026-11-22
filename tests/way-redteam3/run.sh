@@ -3,6 +3,7 @@
 # Build and run the third-pass connector probe in a private BusyBox guest.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/env.sh"
 export WL_KERNEL_SRC="${WL_KERNEL_SRC:-$WL/linux}"
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus

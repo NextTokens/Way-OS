@@ -1156,8 +1156,9 @@ def flood_after_cap(tools):
 
 def build(tools, where, *defines, name='connect'):
     out = where / name
-    p = subprocess.run(LIMITED + ['120', 'cc', '-O2', '-Wall', '-Wextra', '-Werror', *defines, '-o', str(out),
-                                  str(tools.connect)], capture_output=True, text=True)
+    # The selected tool root's compilers (tools/toolroot-bin first, as env.sh puts them), never the machine's.
+    p = subprocess.run(LIMITED + ['120', str(ROOT / 'tools/toolroot-bin/cc'), '-O2', '-Wall', '-Wextra', '-Werror',
+                                  *defines, '-o', str(out), str(tools.connect)], capture_output=True, text=True)
     check(p.returncode == 0, f'tools/egress-connect.c did not build: {p.stderr}')
     return out
 

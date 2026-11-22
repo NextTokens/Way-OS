@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/env.sh"
 : "${TMPDIR:?private signing scratch required}"
 : "${SOURCE_DATE_EPOCH:?source date required}"
 case "$SOURCE_DATE_EPOCH" in *[!0-9]*) exit 2;; esac

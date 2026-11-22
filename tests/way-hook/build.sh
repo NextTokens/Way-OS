@@ -3,6 +3,7 @@
 # Build artifacts run only inside the project's QEMU guest.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/env.sh"
 export TMPDIR=${TMPDIR:-$WL/local/tmp/way-hook}
 SRC=${WL_KERNEL_SRC:-$WL/linux}
 . "$WL/tools/kernel-out.sh"

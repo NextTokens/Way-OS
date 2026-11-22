@@ -22,6 +22,7 @@
 #   sh tests/way-interface/run.sh        WL_IFACE_SCRATCH: scratch (default local/tmp/way-interface)
 set -u
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/env.sh"
 S=${WL_IFACE_SCRATCH:-$WL/local/tmp/way-interface}/run-$$
 . "$WL/tests/way-interface/common.sh"
 mkdir -p "$S/sock" "$S/config" "$S/keys"

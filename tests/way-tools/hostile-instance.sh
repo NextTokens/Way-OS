@@ -30,6 +30,7 @@
 # It boots the instance fourteen times: run it in the heavy lane.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/env.sh"
 cd "$WL"
 OUT=${WL_TOOLS_WARN_INSTANCE_OUT:-$WL/local/build/kernel-way-tools-warn-instance}
 SCRATCH=${WL_TOOLS_TEST_SCRATCH:-$WL/local/tmp/way-tools-test}/hostile-instance

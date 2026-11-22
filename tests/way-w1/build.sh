@@ -3,6 +3,7 @@
 # Builds only; never executes a guest binary on the host.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/env.sh"
 SRC=${WL_KERNEL_SRC:-$WL/linux}
 . "$WL/tools/kernel-out.sh"
 kernel_out instance

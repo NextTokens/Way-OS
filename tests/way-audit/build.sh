@@ -13,6 +13,7 @@
 set -eu
 
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/env.sh"
 HERE="$WL/tests/way-audit"
 MODE="${1:-normal}"
 case "$MODE" in

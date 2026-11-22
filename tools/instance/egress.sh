@@ -88,7 +88,8 @@ egress_start() {
     EGRESS_RECORD=$1/egress.log
     EGRESS_STATUS=""
     mkdir -m 700 "$EGRESS_DIR" || { egress_fail "cannot make $EGRESS_DIR (it must not exist)"; return 1; }
-    prlimit --core=1:1 timeout 120 cc -O2 -Wall -Wextra -Werror -o "$EGRESS_CONNECT" "$EGRESS_TOOLS/egress-connect.c" ||
+    # The selected tool root's compiler (tools/toolroot-bin), whatever the runner's PATH holds.
+    prlimit --core=1:1 timeout 120 "$EGRESS_TOOLS/toolroot-bin/cc" -O2 -Wall -Wextra -Werror -o "$EGRESS_CONNECT" "$EGRESS_TOOLS/egress-connect.c" ||
         { egress_fail "tools/egress-connect.c did not build"; return 1; }
     mkfifo -m 600 "$EGRESS_DIR/watch" || { egress_fail "cannot make the watched pipe"; return 1; }
     # Opened for reading and writing, so that neither side waits for the other; the relay

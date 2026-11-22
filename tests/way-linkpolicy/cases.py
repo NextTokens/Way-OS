@@ -5,7 +5,7 @@ that is refused, and the policy parser refuses each malformed policy.
 
   python3 -I tests/way-linkpolicy/cases.py SCRATCH
 
-Files that fail a rule are built here with the build machine's compiler and the flag set
+Files that fail a rule are built here with the selected tool root's compiler and the flag set
 (services/compat/buildflags.sh), one property taken away each; files that must be refused are crafted
 bytes. The cases run with a core limit of exactly 1 byte (soft and hard), and so does every
 compiler and check they start. Each case prints one line "PASS <case>" or "FAIL <case>: why";
@@ -20,6 +20,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+# Every program here is built with the selected tool root's compilers (tools/toolroot-bin first,
+# as env.sh puts them), whoever runs this file and whatever PATH it is given.
+os.environ['PATH'] = os.pathsep.join([str(ROOT / 'tools/toolroot-bin'), os.environ.get('PATH', '')])
 CHECK = ROOT / 'tools' / 'linkpolicy.py'
 FLAGS = ROOT / 'services' / 'compat' / 'buildflags.sh'
 LOADER = '/lib64/ld-linux-x86-64.so.2'

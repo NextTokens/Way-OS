@@ -17,6 +17,7 @@
 #   WL_RT2_HOST_SCRATCH    scratch folder (default local/tmp/way-redteam2-host)
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/env.sh"
 HERE=$WL/tests/way-redteam2
 SCRATCH=${WL_RT2_HOST_SCRATCH:-$WL/local/tmp/way-redteam2-host}
 NAME=way-redteam2-host

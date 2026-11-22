@@ -3,6 +3,8 @@
 # Ordinary-user host tests. All fixtures, credentials, sockets and logs are private.
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$root
+. "$WL/env.sh"
 work="${WAY_ASK_SCRATCH:-$root/local/tmp/way-ask}/run-$$"
 mkdir -p "$work"
 chmod 700 "$work"

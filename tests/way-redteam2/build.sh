@@ -9,6 +9,7 @@
 set -eu
 
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/env.sh"
 HERE="$WL/tests/way-redteam2"
 SRC="${WL_KERNEL_SRC:-$WL/linux}"
 SCRATCH="${WL_RT2_SCRATCH:-$WL/local/tmp/way-redteam2}"

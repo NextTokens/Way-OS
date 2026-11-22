@@ -12,6 +12,7 @@
 set -eu
 
 WL=$(cd "$(dirname "$0")/../../.." && pwd)
+. "$WL/env.sh"
 HERE="$WL/tests/way-audit"
 SRC="${WL_KERNEL_SRC:-$WL/linux}"
 OUT="${WL_TEST_OUT:-$WL/local/tmp/way-audit/names}"

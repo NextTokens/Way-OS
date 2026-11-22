@@ -3,6 +3,7 @@
 # Build artifacts only. These programs and modules run exclusively in the guest.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/env.sh"
 export TMPDIR="$WL/local/tmp/way-decide"
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 SRC=${WL_KERNEL_SRC:-$WL/linux}

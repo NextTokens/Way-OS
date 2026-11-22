@@ -3,6 +3,7 @@
 # Build a signed test-only UKI and boot it under private OVMF and swtpm.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/env.sh"
 cd "$WL"
 export TMPDIR=${TMPDIR:-$WL/local/tmp/way-auditquote}
 export WL_SECUREBOOT_SCRATCH=${WL_SECUREBOOT_SCRATCH:-$TMPDIR/secureboot}

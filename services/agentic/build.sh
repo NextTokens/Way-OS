@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+# A checkout build uses the selected tool root's compilers (env.sh). The builder guest stages
+# this recipe without env.sh and names its own compilers.
+if [ -f "$WL/env.sh" ]; then
+    . "$WL/env.sh"
+fi
 cd "$WL"
 export TMPDIR=${WL_AGENTIC_SCRATCH:-$WL/local/tmp/way-agentic}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus

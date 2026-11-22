@@ -13,6 +13,7 @@
 #   WL_TOOLS_TEST_SCRATCH  scratch folder (default local/tmp/way-tools-test)
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/env.sh"
 cd "$WL"
 OUT=${WL_TOOLS_WARN_OUT:-$WL/local/build/kernel-way-tools-warn}
 SCRATCH=${WL_TOOLS_TEST_SCRATCH:-$WL/local/tmp/way-tools-test}/hostile

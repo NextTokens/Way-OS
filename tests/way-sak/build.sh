@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/env.sh"
 export WL_PROMPT_SCRATCH=${WL_PROMPT_SCRATCH:-${TMPDIR:-$WL/local/tmp/way-sak}}
 export WL_PROMPT_OUT=${WL_PROMPT_OUT:-$WL/local/build/way-sak-prompt}
 mkdir -p "$WL_PROMPT_SCRATCH"

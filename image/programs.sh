@@ -12,6 +12,11 @@
 # links them statically, for the test guests that carry a build of this machine.
 set -eu
 WL=$(cd "$(dirname "$0")/.." && pwd)
+# A checkout build uses the selected tool root's compilers (env.sh). The builder guest stages
+# this recipe without env.sh and names its own compilers.
+if [ -f "$WL/env.sh" ]; then
+    . "$WL/env.sh"
+fi
 OUT=
 SRC=${WL_KERNEL_SRC:-$WL/linux}
 CC=cc AR=ar RUSTC=rustc LINK=static

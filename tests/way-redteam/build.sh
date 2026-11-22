@@ -6,6 +6,7 @@
 # this battery up from. No guest program is ever executed on the host.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/env.sh"
 SRC=${WL_KERNEL_SRC:-$WL/linux}
 SCRATCH="${WL_RT_SCRATCH:-$WL/local/tmp/way-redteam}"
 PAYLOAD="$SCRATCH/payload"

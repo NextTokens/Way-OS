@@ -11,6 +11,7 @@
 #   WL_TEST_OUT    payload directory (default local/tmp/way-kshutdown/payload-<case>)
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/env.sh"
 HERE=$WL/tests/way-kshutdown
 CASE=$1 MODE=$2
 case "$CASE" in net|net-toggle|anchor|anchor-flood|anchor-stop|anchor-kill) ;; *) echo "build: unknown case $CASE" >&2; exit 2 ;; esac

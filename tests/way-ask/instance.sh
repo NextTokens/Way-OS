@@ -7,6 +7,8 @@
 # (tests/way-ask/guest_modes.py, docs/interfaces/way-ai-modes.md).
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$root
+. "$WL/env.sh"
 kernel_src=${WL_KERNEL_SRC:-$root/linux}
 work="${WAY_ASK_SCRATCH:-$root/local/tmp/way-ask}/instance-$$"
 mkdir -p "$work/payload/bin" "$work/payload/lib"

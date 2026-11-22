@@ -10,6 +10,7 @@ tests/way-ask/run.sh does, run serve_test.py, and require that it FAILS with the
 its failure. The unmutated build must pass (the first line). A mutation that still passes is a
 guard the host test does not see.
 """
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -92,7 +93,9 @@ MUTATIONS = [
 
 
 def build(folder):
-    run = lambda *argv: subprocess.run(argv, check=True, capture_output=True, text=True)
+    # The selected tool root's compilers (tools/toolroot-bin first, as env.sh puts them), never the machine's.
+    env = dict(os.environ, PATH=os.pathsep.join([str(ROOT / 'tools/toolroot-bin'), os.environ.get('PATH', '')]))
+    run = lambda *argv: subprocess.run(argv, check=True, capture_output=True, text=True, env=env)
     # A removed guard leaves unused names behind: warnings are not errors in a mutant.
     run('cc', '-std=gnu11', '-O2', '-w', '-DWAY_AI_SETUP_TEST', '-c', str(folder / PEER), '-o', str(folder / 'peer.o'))
     run('rustc', '--edition=2024', '--cfg', 'way_ai_setup_test', '-A', 'warnings',

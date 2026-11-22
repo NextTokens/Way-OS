@@ -11,6 +11,11 @@
 # The compile and link properties come from services/compat/buildflags.sh alone.
 set -eu
 WL=$(cd "$(dirname "$0")/.." && pwd)
+# A checkout build uses the selected tool root's compilers (env.sh). The builder guest stages
+# this recipe without env.sh and names its own compilers.
+if [ -f "$WL/env.sh" ]; then
+    . "$WL/env.sh"
+fi
 TMPDIR=${WL_DESKTOP_SCRATCH:-$WL/local/tmp/way-desktop}
 OUT=$WL/local/build/way-desktop
 SRC=${WL_KERNEL_SRC:-$WL/linux}

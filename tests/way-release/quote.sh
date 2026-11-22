@@ -6,6 +6,7 @@
 # WL_RELEASE_KEEP_TEST_KEYS=1 leaves them for tests/way-release/run.sh.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/env.sh"
 cd "$WL"
 . tools/release/common.sh
 export WL_AUDITQUOTE_OUT="$WL/local/build/way-releasekeys-audit"

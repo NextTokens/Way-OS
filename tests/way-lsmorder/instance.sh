@@ -7,6 +7,7 @@
 # Takes the variables of run-instance.sh (WL_KERNEL_SRC, WL_KERNEL_OUT, WL_INSTANCE_BASE).
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/env.sh"
 HERE=$WL/tests/way-lsmorder
 PAYLOAD=${WL_TEST_OUT:-$WL/local/tmp/way-lsmorder/payload-instance}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus

@@ -3,6 +3,7 @@
 # Builds the payload of guest.sh; never executes a guest binary on the host. Prints its folder.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/env.sh"
 SRC=${WL_KERNEL_SRC:-$WL/linux}
 : "${TMPDIR:?}"
 S=$TMPDIR/guest-build

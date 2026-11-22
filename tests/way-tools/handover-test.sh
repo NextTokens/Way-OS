@@ -23,6 +23,7 @@ on_exit() {
 trap 'on_exit $?' EXIT
 trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/env.sh"
 if [ -n "${WL_TOOLS_TEST_SCRATCH:-}" ]; then
     SCRATCH=$WL_TOOLS_TEST_SCRATCH/handover
     mkdir -p "$SCRATCH"

@@ -20,7 +20,9 @@ if variant not in ("baseline", "current"):
     raise SystemExit("usage: run.py [baseline|current]")
 scratch = root / "local/tmp/way-auditload"
 scratch.mkdir(parents=True, exist_ok=True)
+# The selected tool root's compilers (tools/toolroot-bin first, as env.sh puts them), never the machine's.
 env = dict(os.environ, TMPDIR=str(scratch),
+           PATH=os.pathsep.join([str(root / "tools/toolroot-bin"), os.environ.get("PATH", "")]),
            XDG_RUNTIME_DIR=f"/run/user/{os.getuid()}",
            DBUS_SESSION_BUS_ADDRESS=f"unix:path=/run/user/{os.getuid()}/bus",
            WL_PROMPT_SCRATCH=str(scratch / "prompt"),

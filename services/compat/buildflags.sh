@@ -74,13 +74,31 @@ remap() {
     fi
     # The selected tool root, by its physical path: the compiler wrapper (tools/toolroot-bin)
     # gives the compilers that path as their sysroot, and a checkout's tool root is often a link
-    # to a shared one outside the checkout, which the checkout's own map does not cover. With no
-    # tool root (the image's builder guest, whose compilers are the system's), nothing is added.
+    # to a shared one outside the checkout, which the checkout's own map does not cover. Mapped
+    # ONLY when it is a tool root: it carries the marker tools/fetch-toolroot.py writes at its top
+    # (MANIFEST, first line "<package> <version> <arch> <sha256>"), and it is neither /, the
+    # checkout or a folder that holds it, nor the home folder or a folder that holds it. The map
+    # names the folder with its separator on both sides (<root>/=/toolroot/), so a sibling whose
+    # name only begins with the root's is not rewritten. With no tool root (the image's builder
+    # guest, whose compilers are the system's), nothing is added.
     root=$(WL=$(cd "$(dirname -- "$0")/../.." && pwd) && [ -f "$WL/tools/toolroot-select.sh" ] &&
         . "$WL/tools/toolroot-select.sh" &&
         toolroot_select 2>/dev/null && printf '%s' "$WL_TOOLROOT_SELECTED") || root=
-    if [ -n "$root" ]; then
-        maps="$maps$opt=$(checked_path "$root")=/toolroot "
+    if [ -n "$root" ] && [ "$root" != / ] &&
+        head -n 1 "$root/MANIFEST" 2>/dev/null |
+            grep -qE '^[a-z0-9][a-z0-9+.-]* [^ ]+ (amd64|all) [0-9a-f]{64}$'; then
+        tree_physical=$(cd "$tree" 2>/dev/null && pwd -P) || tree_physical=$tree
+        home_physical=
+        [ -z "${HOME:-}" ] || home_physical=$(cd "$HOME" 2>/dev/null && pwd -P) || home_physical=
+        broad=0
+        case "$tree_physical/" in "$root"/*) broad=1 ;; esac
+        if [ -n "$home_physical" ]; then
+            case "$home_physical/" in "$root"/*) broad=1 ;; esac
+        fi
+        if [ "$broad" = 0 ]; then
+            root=$(checked_path "$root")
+            maps="$maps$opt=$root/=/toolroot/ "
+        fi
     fi
     printf '%s' "$maps$opt=$tree=/waylinux $opt=$out=$name"
 }

@@ -1266,52 +1266,97 @@ class ToolrootCcTest(unittest.TestCase):
                                  timeout=60, check=True)
         self.assertEqual(subject.stdout, 'subject=CN=way-test\n')
 
+    MARKER = 'gcc-14 14.2.0-19 amd64 ' + '0' * 64 + '\n'
+
+    def flags_with(self, kind, env_root, tree=None, home=None):
+        env = dict(os.environ)
+        env.pop('WL_TOOLROOT', None)
+        if env_root is not None:
+            env['WL_TOOLROOT'] = env_root
+        if home is not None:
+            env['HOME'] = home
+        tree = tree or str(ROOT)
+        result = subprocess.run(['sh', str(ROOT / 'services/compat/buildflags.sh'), kind, tree,
+                                 str(ROOT / 'local/tmp/o'), '/build/o'],
+                                env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+        self.assertEqual((result.returncode, result.stderr), (0, ''), (kind, env_root))
+        return result.stdout.split()
+
     def test_buildflags_map_the_selected_tool_root(self):
-        flags = ROOT / 'services/compat/buildflags.sh'
         outside = Path(self.tmp.name) / 'shared-root'
         (outside / 'usr/include').mkdir(parents=True, exist_ok=True)
+        (outside / 'MANIFEST').write_text(self.MARKER, encoding='ascii')
         link = Path(self.tmp.name) / 'root-link'
         if not link.is_symlink():
             link.symlink_to(outside)
-        def run_flags(kind, env_root):
-            env = dict(os.environ)
-            env.pop('WL_TOOLROOT', None)
-            if env_root is not None:
-                env['WL_TOOLROOT'] = env_root
-            return subprocess.run(['sh', str(flags), kind, str(ROOT), str(ROOT / 'local/tmp/o'), '/build/o'],
-                                  env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
-        # A selected tool root reached through a link outside the checkout: its physical path is
-        # mapped, for C and for Rust.
+        real = os.path.realpath(outside)
+        # A marked tool root reached through a link: its physical path is mapped, with the
+        # separator on both sides, for C and for Rust.
         for kind, option in (('c-exe', '-ffile-prefix-map'), ('rust', '--remap-path-prefix')):
-            result = run_flags(kind, str(link))
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn(f'{option}={os.path.realpath(outside)}=/toolroot', result.stdout.split())
-        # No tool root at all (the builder guest's case): no map, nothing said.
-        result = run_flags('c-exe', str(Path(self.tmp.name) / 'no-such-root'))
-        self.assertEqual((result.returncode, result.stderr), (0, ''))
-        self.assertNotIn('/toolroot', result.stdout)
+            self.assertIn(f'{option}={real}/=/toolroot/', self.flags_with(kind, str(link)))
+        def unmapped(env_root, **kw):
+            for kind in ('c-exe', 'rust'):
+                words = self.flags_with(kind, env_root, **kw)
+                self.assertFalse([w for w in words if w.endswith('=/toolroot/')], (env_root, kw, words))
+        # Broad or unmarked folders: never mapped (top: the checkout's top-level folder).
+        top = '/' + ROOT.resolve().parts[1]
+        broad_link = Path(self.tmp.name) / 'broad-link'
+        if not broad_link.is_symlink():
+            broad_link.symlink_to(top)
+        unmarked = Path(self.tmp.name) / 'unmarked-root'
+        unmarked.mkdir(exist_ok=True)
+        for env_root in ('/', top, os.environ.get('HOME', '/'), '..', '../..', str(broad_link),
+                         str(unmarked), str(Path(self.tmp.name) / 'no-such-root')):
+            unmapped(env_root)
+        # A marked root that holds the checkout, or the home folder: never mapped.
+        (outside / 'checkout').mkdir(exist_ok=True)
+        unmapped(str(link), tree=str(outside / 'checkout'))
+        unmapped(str(link), tree=str(outside))
+        (outside / 'home').mkdir(exist_ok=True)
+        unmapped(str(link), home=str(outside / 'home'))
+        unmapped(str(link), home=str(outside))
 
     @unittest.skipUnless((ROOT / 'local/toolroot-debian/usr/bin/x86_64-linux-gnu-gcc-14').is_file(),
                          'the Debian tool root has no compiler')
     def test_a_program_built_through_a_linked_tool_root_names_no_machine_path(self):
         real = (ROOT / 'local/toolroot-debian').resolve()
-        link = Path(self.tmp.name) / 'linked-debian-root'
-        if not link.is_symlink():
-            link.symlink_to(real)
-        env = {k: v for k, v in os.environ.items() if k not in ('C_INCLUDE_PATH', 'LIBRARY_PATH')}
-        env.update({'WL_TOOLROOT': str(link),
-                    'PATH': f"{ROOT / 'tools/toolroot-bin'}:{env.get('PATH', os.defpath)}"})
+        # The real tool root, with the checkout's map narrowed to tests/: wherever the tool root
+        # lies (inside this checkout or shared outside it), the checkout's map does not cover it,
+        # as it does not cover a shared one in a checkout whose tool root is a link. Without the
+        # tool root's own map its physical path stays in the program.
+        env = {k: v for k, v in os.environ.items() if k not in ('C_INCLUDE_PATH', 'LIBRARY_PATH', 'WL_TOOLROOT')}
+        env['PATH'] = f"{ROOT / 'tools/toolroot-bin'}:{env.get('PATH', os.defpath)}"
         cflags = subprocess.check_output(['sh', str(ROOT / 'services/compat/buildflags.sh'), 'c-exe',
-                                          str(ROOT), self.tmp.name, '/build/t'], env=env, text=True).split()
+                                          str(ROOT / 'tests'), self.tmp.name, '/build/t'],
+                                         env=env, text=True).split()
         out = Path(self.tmp.name) / 'mapped-handover'
         subprocess.run(['prlimit', '--core=1:1', '--', 'cc', '-std=gnu11', *cflags, '-static', '-o', str(out),
-                        str(ROOT / 'tools/guest/handover.c')], env=env, check=True, timeout=120)
+                        str(ROOT / 'tools/guest/handover.c')], env=env, check=True, timeout=120,
+                       stdin=subprocess.DEVNULL)
         data = out.read_bytes()
-        # The physical path is gone; the headers are named by a mapped path: /toolroot (a tool
-        # root outside the checkout) or the checkout's own /waylinux (one inside it).
-        self.assertFalse(str(real).encode() in data, f'{real} in the program')
-        self.assertTrue(b'/toolroot/usr/include' in data or b'/waylinux/local/toolroot-debian/usr/include' in data,
-                        'no mapped tool-root header path in the program')
+        self.assertFalse((str(real) + '/usr/include').encode() in data, f'{real} in the program')
+        self.assertTrue(b'/toolroot/usr/include' in data, 'no /toolroot/usr/include in the program')
+
+    @unittest.skipUnless((ROOT / 'local/toolroot-debian/usr/bin/x86_64-linux-gnu-gcc-14').is_file(),
+                         'the Debian tool root has no compiler')
+    def test_the_tool_root_map_leaves_a_sibling_prefix_alone(self):
+        outside = Path(self.tmp.name) / 'sibling-root'
+        outside.mkdir(exist_ok=True)
+        (outside / 'MANIFEST').write_text(self.MARKER, encoding='ascii')
+        sibling = Path(self.tmp.name) / 'sibling-root-extra'
+        sibling.mkdir(exist_ok=True)
+        source = sibling / 'source.c'
+        source.write_text('int main(void) { return 0; }\n', encoding='ascii')
+        cflags = self.flags_with('c-exe', str(outside), tree=str(ROOT / 'tests'))
+        self.assertIn(f'-ffile-prefix-map={os.path.realpath(outside)}/=/toolroot/', cflags)
+        env = dict(os.environ, PATH=f"{ROOT / 'tools/toolroot-bin'}:{os.environ.get('PATH', os.defpath)}")
+        env.pop('WL_TOOLROOT', None)
+        out = Path(self.tmp.name) / 'sibling-program'
+        subprocess.run(['prlimit', '--core=1:1', '--', 'cc', '-std=gnu11', *cflags, '-static', '-o', str(out),
+                        str(source)], env=env, check=True, timeout=120)
+        data = out.read_bytes()
+        self.assertFalse(b'/toolroot-extra' in data, 'a sibling of the tool root was rewritten')
+        self.assertTrue(str(source.resolve()).encode() in data, 'the sibling source path is not as it was')
 
     def test_wrappers_are_executable_in_the_index(self):
         listing = subprocess.check_output(['git', '-C', str(ROOT), 'ls-files', '-s', '--',

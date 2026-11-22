@@ -16,7 +16,6 @@ NAME="${1:-dev}"
 OUT="${WL_KERNEL_OUT:-$WL/local/build/kernel-$NAME}"
 STAGE="$WL/local/tmp/initramfs-$NAME"
 IMAGE="$WL/local/build/initramfs-$NAME.cpio.gz"
-BUSYBOX="${WL_BUSYBOX:-/usr/bin/busybox}"
 
 fail() { echo "mk-initramfs: $*" >&2; exit 1; }
 # A guest build's output is read only when it passes the shared check (a host build's passes),
@@ -24,7 +23,27 @@ fail() { echo "mk-initramfs: $*" >&2; exit 1; }
 if [ -d "$OUT" ]; then
     sh "$WL/tools/kernel-guest-verify.sh" "$OUT" || fail "the kernel output $OUT does not pass the shared check of a guest build"
 fi
+
+# The BusyBox, in this order: WL_BUSYBOX when set; else the selected tool root's
+# (WL_TOOLROOT resolved as env.sh resolves it); else the machine's. The Debian
+# tool root never falls back to the machine's file.
+TOOLROOT="${WL_TOOLROOT:-$WL/local/toolroot}"
+case "$TOOLROOT" in
+    /*) ;;
+    *) TOOLROOT="$WL/$TOOLROOT" ;;
+esac
+while [ "$TOOLROOT" != / ] && [ "${TOOLROOT%/}" != "$TOOLROOT" ]; do TOOLROOT=${TOOLROOT%/}; done
+if [ -n "${WL_BUSYBOX:-}" ]; then
+    BUSYBOX=$WL_BUSYBOX
+elif [ -f "$TOOLROOT/usr/bin/busybox" ]; then
+    BUSYBOX=$TOOLROOT/usr/bin/busybox
+elif [ "${TOOLROOT##*/}" = toolroot-debian ]; then
+    fail "the Debian tool root $TOOLROOT has no BusyBox: run sh tools/fetch-toolroot.sh"
+else
+    BUSYBOX=/usr/bin/busybox
+fi
 file -L "$BUSYBOX" | grep -q "statically linked" || fail "$BUSYBOX is not a static binary"
+echo "mk-initramfs: busybox $BUSYBOX sha256 $(sha256sum < "$BUSYBOX" | cut -d' ' -f1)"
 
 rm -rf "$STAGE"
 mkdir -p "$STAGE/bin" "$STAGE/lib/modules" "$STAGE/way" "$STAGE/etc"

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Host tests for tools/fetch-toolroot.py, tools/toolroot-packages.list and env.sh."""
+"""Host tests for tools/fetch-toolroot.py, tools/toolroot-packages.list, env.sh and the
+BusyBox that tools/mk-initramfs.sh takes from the selected tool root."""
 import ast
 import hashlib
 import importlib.util
@@ -221,6 +222,7 @@ class ToolrootTests(unittest.TestCase):
         self.assertGreaterEqual(len(names), 30)
         self.assertIn('e2fsprogs', names)
         self.assertIn('systemd-boot-tools', names)
+        self.assertIn('busybox-static', names)
 
         for bad_text in ('m4=1.4.19-8\n', 'm4 1.4.19-8\n', 'm4\nm4\n', '# only comment\n'):
             path = self.root / 'bad.list'
@@ -326,6 +328,85 @@ class ToolrootTests(unittest.TestCase):
         self.assertTrue(path2.startswith(
             f'{repo}/local/toolroot-debian/usr/sbin:{repo}/local/toolroot-debian/usr/bin:'))
         self.assertIn(f'{repo}/local/toolroot-debian/usr/lib/x86_64-linux-gnu/systemd', ldlib2)
+
+
+class MkInitramfsBusyBoxTest(unittest.TestCase):
+    """Where tools/mk-initramfs.sh takes the small guests' BusyBox from."""
+
+    MACHINE = Path('/usr/bin/busybox')
+
+    @classmethod
+    def setUpClass(cls):
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        cls.tmp = tempfile.TemporaryDirectory(dir=SCRATCH)
+        cls.repo = Path(cls.tmp.name) / 'repo'
+        (cls.repo / 'tools/guest').mkdir(parents=True)
+        shutil.copy2(ROOT / 'tools/mk-initramfs.sh', cls.repo / 'tools/mk-initramfs.sh')
+        shutil.copy2(ROOT / 'tools/guest/init', cls.repo / 'tools/guest/init')
+        shutil.copy2(ROOT / 'tools/guest/handover.c', cls.repo / 'tools/guest/handover.c')
+        shutil.copy2(ROOT / 'env.sh', cls.repo / 'env.sh')
+        # A static program stands in for a BusyBox: the script checks only that.
+        source = Path(cls.tmp.name) / 'stand-in.c'
+        source.write_text('int main(void) { return 0; }\n', encoding='ascii')
+        cls.static = Path(cls.tmp.name) / 'stand-in'
+        subprocess.run(['cc', '-static', '-o', str(cls.static), str(source)], check=True)
+        cls.debian = cls.repo / 'local/toolroot-debian'
+        (cls.debian / 'usr/bin').mkdir(parents=True)
+        (cls.repo / 'local/toolroot/usr/bin').mkdir(parents=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        busybox = self.debian / 'usr/bin/busybox'
+        if busybox.exists():
+            busybox.unlink()
+
+    def pack(self, extra_env):
+        env = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT', 'WL_BUSYBOX')}
+        env.update({'WL_GUEST_MODULES': 'none', 'WL_KERNEL_OUT': str(self.repo / 'none')})
+        env.update(extra_env)
+        return subprocess.run(['sh', str(self.repo / 'tools/mk-initramfs.sh'), 'busybox-case'],
+                              env=env, text=True, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=120, check=False)
+
+    def used(self, result):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = [line for line in result.stdout.splitlines()
+                 if line.startswith('mk-initramfs: busybox ')]
+        self.assertEqual(len(lines), 1, result.stdout)
+        path, digest = lines[0].split()[2], lines[0].split()[4]
+        self.assertEqual(digest, sha(Path(path).read_bytes()))
+        return Path(path)
+
+    def test_wl_busybox_wins(self):
+        shutil.copy2(self.static, self.debian / 'usr/bin/busybox')
+        chosen = Path(self.tmp.name) / 'chosen-busybox'
+        shutil.copy2(self.static, chosen)
+        result = self.pack({'WL_BUSYBOX': str(chosen), 'WL_TOOLROOT': 'local/toolroot-debian'})
+        self.assertEqual(self.used(result), chosen)
+
+    def test_debian_root_busybox_is_taken(self):
+        shutil.copy2(self.static, self.debian / 'usr/bin/busybox')
+        for selected in ('local/toolroot-debian', str(self.debian), str(self.debian) + '/'):
+            result = self.pack({'WL_TOOLROOT': selected})
+            self.assertEqual(self.used(result), self.debian / 'usr/bin/busybox', selected)
+
+    def test_debian_root_without_busybox_fails(self):
+        image = self.repo / 'local/build/initramfs-busybox-case.cpio.gz'
+        if image.exists():
+            image.unlink()
+        result = self.pack({'WL_TOOLROOT': 'local/toolroot-debian'})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('has no BusyBox: run sh tools/fetch-toolroot.sh', result.stderr)
+        self.assertNotIn('mk-initramfs: busybox ', result.stdout)
+        self.assertFalse(image.exists())
+
+    @unittest.skipUnless(MACHINE.is_file(), 'the machine carries no /usr/bin/busybox')
+    def test_default_root_falls_to_machine(self):
+        result = self.pack({})
+        self.assertEqual(self.used(result), self.MACHINE)
 
 
 if __name__ == '__main__':

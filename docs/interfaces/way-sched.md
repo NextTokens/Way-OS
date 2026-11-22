@@ -5,12 +5,12 @@ workload, active mode does not beat the kernel's default scheduler: median
 wake-up lateness rises from 63.49 us to 1320.38 us and the 99th percentile from
 2073.07 us to 2328.49 us. Throughput differences are small. Shadow itself is a
 simple BPF fair scheduler, and also has worse latency than the kernel default.
-Leave the kernel default running outside experiments. `scx_way` is started manually inside a
-QEMU guest by `tests/way-sched/run.sh` (via `tests/way-sched/test.sh`); the image package and
-program lists (`image/packages/preview.list`, `image/packages/own.list`,
-`image/packages/debian/preview.list`, `image/packages/debian/own.list`, `image/programs.policy`)
-and unit files (`image/guest/*.service`, `image/debian/*.service`) name no `scx_way` loader or
-service.
+Leave the kernel default running outside experiments. The host runner `tests/way-sched/run.sh`
+launches a QEMU guest, where `tests/way-sched/test.sh` starts `scx_way` during tests. On both
+image bases the package lists (`image/packages/preview.list`, `image/packages/own.list` and
+their counterparts under `image/packages/debian/`) select packages, while `image/build.sh` and
+the chosen builder script stage and install the project's programs and services; these paths do
+not name `scx_way`.
 
 BPF loading and scheduler tests run inside QEMU guests. No kernel
 patch is needed. The 2026-11-14 measurements ran on kernel commit

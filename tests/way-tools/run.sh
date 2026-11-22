@@ -73,7 +73,7 @@ SCRATCH=${WL_TOOLS_TEST_SCRATCH:-$HERE/local/tmp/way-tools-test}
 WL=$SCRATCH/root
 NAME=way-tools-test
 INITRD=$WL/local/build/initramfs-$NAME.cpio.gz
-BASE=$WL/local/build/instance/$NAME-base.qcow2
+BASE=$WL/local/build/instance-debian/$NAME-base.qcow2
 KERNEL=$SCRATCH/kernel-$NAME
 MODULES=$WL/local/build/instance/modules-kernel-$NAME.img
 PATH="$PATH:/usr/sbin:/sbin"
@@ -93,42 +93,39 @@ mkdir -p "$WL/tools/instance/guest"
 mkdir -p "$WL/tools/guest"
 mkdir -p "$WL/tools/instance/debian"
 mkdir -p "$WL/tools/release"
-# instance/guest/apt-snapshot.sh: run-instance.sh puts it on every payload disk of the default base.
+# The shared guest files remain in tools/instance/guest; the archive step is Debian's.
 for file in run-vm.sh kernel-guest-verify.sh judge-log.sh judge-boot.sh kernel-log.allow kernel-out.sh copy-stream.sh copy-stream.py run-session.py run-session.sh run-reasons.sh instance/run-instance.sh instance/boot.sh \
-    instance/image.env instance/base.sh instance/debian/image.env instance/debian/apt-snapshot.sh \
+    instance/base.sh instance/debian/image.env instance/debian/apt-snapshot.sh \
     instance/debian/keyring.py instance/debian/archive-pins instance/debian/check-run.sh instance/debian/pin-update.sh \
-    instance/screenshot.sh \
-    instance/guest/apt-snapshot.sh instance/prepare.sh instance/fetch-image.sh guest/handover.c readback.py release/ext4.py; do
+    instance/screenshot.sh instance/prepare.sh instance/fetch-image.sh guest/handover.c readback.py release/ext4.py; do
     [ ! -f "$HERE/tools/$file" ] || cp "$HERE/tools/$file" "$WL/tools/$file"
 done
 [ ! -d "$HERE/tools/instance/debian/pin-update" ] || cp -R "$HERE/tools/instance/debian/pin-update" "$WL/tools/instance/debian/"
 : > "$KERNEL/arch/x86/boot/bzImage"
 : > "$INITRD"
-# Stand-ins for each base's pinned image, where tools/instance/base.sh looks for it, and prepared
-# disks over them: the default base's, the Debian base's, and three that belong to no base they
-# are used under (one made from the other base's image in each folder, one made from none).
+# A pinned Debian image, a prepared disk, and disks with an unrelated or no backing image.
 pinned() { (WL=$WL WL_INSTANCE_DIST=$1; . "$WL/tools/instance/base.sh"; printf '%s\n' "$INSTANCE_IMAGE"); }
-UBUNTU_IMAGE=$(pinned ubuntu)
 DEBIAN_IMAGE=$(pinned debian)
 DEBIAN_DISKS=$WL/local/build/instance-debian
-mkdir -p "$(dirname "$UBUNTU_IMAGE")" "$(dirname "$DEBIAN_IMAGE")" "$DEBIAN_DISKS"
-rm -f "$BASE" "$UBUNTU_IMAGE" "$DEBIAN_IMAGE" "$DEBIAN_DISKS/$NAME-base.qcow2" "$DEBIAN_DISKS/$NAME-wrong.qcow2" \
-    "$WL/local/build/instance/$NAME-wrong.qcow2" "$WL/local/build/instance/$NAME-alone.qcow2"
-qemu-img create -q -f qcow2 "$UBUNTU_IMAGE" 1M
+UNRELATED_IMAGE=$SCRATCH/unrelated.qcow2
+mkdir -p "$(dirname "$DEBIAN_IMAGE")" "$DEBIAN_DISKS"
+rm -f "$BASE" "$DEBIAN_IMAGE" "$UNRELATED_IMAGE" "$DEBIAN_DISKS/$NAME-wrong.qcow2" "$DEBIAN_DISKS/$NAME-alone.qcow2"
 qemu-img create -q -f qcow2 "$DEBIAN_IMAGE" 1M
-qemu-img create -q -f qcow2 -F qcow2 -b "$UBUNTU_IMAGE" "$BASE" 1M
-qemu-img create -q -f qcow2 -F qcow2 -b "$DEBIAN_IMAGE" "$DEBIAN_DISKS/$NAME-base.qcow2" 1M
-qemu-img create -q -f qcow2 -F qcow2 -b "$UBUNTU_IMAGE" "$DEBIAN_DISKS/$NAME-wrong.qcow2" 1M
-qemu-img create -q -f qcow2 -F qcow2 -b "$DEBIAN_IMAGE" "$WL/local/build/instance/$NAME-wrong.qcow2" 1M
-qemu-img create -q -f qcow2 "$WL/local/build/instance/$NAME-alone.qcow2" 1M
+qemu-img create -q -f qcow2 "$UNRELATED_IMAGE" 1M
+qemu-img create -q -f qcow2 -F qcow2 -b "$DEBIAN_IMAGE" "$BASE" 1M
+qemu-img create -q -f qcow2 -F qcow2 -b "$UNRELATED_IMAGE" "$DEBIAN_DISKS/$NAME-wrong.qcow2" 1M
+qemu-img create -q -f qcow2 "$DEBIAN_DISKS/$NAME-alone.qcow2" 1M
 # Not older than the kernel image, or the runner would pack modules from a build that is not one.
 : > "$MODULES"
 printf '#!/bin/sh\nexit 0\n' > "$SCRATCH/payload/run.sh"
-# Payloads that name their bases: the Debian base alone, the default base alone, and both.
-for bases in debian ubuntu both; do
+printf 'debian\n' > "$SCRATCH/payload/bases"
+mkdir -p "$SCRATCH/payload-no-bases"
+cp "$SCRATCH/payload/run.sh" "$SCRATCH/payload-no-bases/run.sh"
+# A payload with no eligibility, one for Debian, and one for an unsupported base.
+for bases in debian other; do
     mkdir -p "$SCRATCH/payload-$bases"
     cp "$SCRATCH/payload/run.sh" "$SCRATCH/payload-$bases/run.sh"
-    case $bases in both) printf 'ubuntu\ndebian\n' ;; *) printf '%s\n' "$bases" ;; esac > "$SCRATCH/payload-$bases/bases"
+    case $bases in debian) echo debian ;; other) echo fedora ;; esac > "$SCRATCH/payload-$bases/bases"
 done
 
 cat > "$SCRATCH/bin/qemu-system-x86_64" <<'STANDIN'
@@ -1880,69 +1877,67 @@ refused() {
     expect refused "$got" "run-instance refuses $what"
 }
 instance_case "$SCRATCH/none" "$SCRATCH/none"
-refused "$SCRATCH/payload" "a payload with no file bases on the Debian base" \
-    "written for the default base only" WL_INSTANCE_DIST=debian
-refused "$SCRATCH/payload-ubuntu" "a payload written for the default base alone, on the Debian base" \
-    "and not for debian" WL_INSTANCE_DIST=debian
-refused "$SCRATCH/payload-debian" "a payload written for the Debian base alone, on the default base" \
-    "and not for ubuntu"
-refused "$SCRATCH/payload-debian" "a Debian-base run on a prepared disk made from the default base's image" \
-    "does not belong to the base debian" WL_INSTANCE_DIST=debian WL_INSTANCE_BASE=$NAME-wrong
-refused "$SCRATCH/payload" "a default-base run on a prepared disk made from the Debian image" \
-    "does not belong to the base ubuntu" WL_INSTANCE_BASE=$NAME-wrong
-refused "$SCRATCH/payload" "a prepared disk made from no image at all" \
-    "does not belong to the base ubuntu" WL_INSTANCE_BASE=$NAME-alone
-refused "$SCRATCH/payload" "a base it does not know" "ubuntu or debian, not fedora" WL_INSTANCE_DIST=fedora
-# Both payloads declare the bases they have been audited for.
-got=$(tr '\n' ' ' < "$HERE/tools/instance/payloads/way-ask/bases" 2>/dev/null)
-expect "ubuntu debian " "$got" "the ask payload is written for both bases"
-got=$(tr '\n' ' ' < "$HERE/tools/instance/payloads/desktop/bases" 2>/dev/null)
-expect "ubuntu debian " "$got" "the desktop layer's payload is written for both bases"
+# Each independent selector must choose Debian when its caller leaves the selector unset.
+# This catches a consumer that would silently inspect or build an earlier-base disk.
+status=0
+python3 -B - "$HERE" <<'PY' || status=$?
+from pathlib import Path
+import sys
+root = Path(sys.argv[1])
+shell = (
+    'tools/instance/base.sh', 'image/build.sh', 'image/secureboot/build.sh',
+    'services/agentic/image.sh', 'tests/way-image/run.sh',
+    'tests/way-reprobuild/two-builds.sh', 'tests/way-desktop/layer-control.sh',
+    'tests/way-debpin/run.sh',
+)
+for name in shell:
+    source = (root / name).read_text()
+    if '${WL_INSTANCE_DIST:-debian}' not in source:
+        print(f'{name}: no Debian fallback')
+        raise SystemExit(1)
+if "BASE = 'debian'" not in (root / 'image/packages/check.py').read_text():
+    raise SystemExit('image/packages/check.py: no Debian default')
+if "os.environ.get('WL_INSTANCE_DIST', 'debian')" not in (root / 'tests/way-image/walk.py').read_text():
+    raise SystemExit('tests/way-image/walk.py: no Debian default')
+PY
+expect 0 "$status" "every independent base consumer defaults to Debian"
+refused "$SCRATCH/payload-no-bases" "a payload with no file bases" "has no file bases"
+refused "$SCRATCH/payload-other" "a payload for another base" "and not for debian"
+refused "$SCRATCH/payload-debian" "a disk backed by an unrelated image" \
+    "does not belong to the base debian" WL_INSTANCE_BASE=$NAME-wrong
+refused "$SCRATCH/payload-debian" "a prepared disk made from no image" \
+    "does not belong to the base debian" WL_INSTANCE_BASE=$NAME-alone
+refused "$SCRATCH/payload-debian" "an unsupported base" "WL_INSTANCE_DIST is debian, not fedora" WL_INSTANCE_DIST=fedora
+refused "$SCRATCH/payload-debian" "the retired base" "WL_INSTANCE_DIST is debian, not ubuntu" WL_INSTANCE_DIST=ubuntu
+for payload in way-ask desktop; do
+    got=$(tr '\n' ' ' < "$HERE/tools/instance/payloads/$payload/bases" 2>/dev/null)
+    expect "debian " "$got" "$payload is eligible for Debian alone"
+done
 CASE_PAYLOAD=$SCRATCH/payload-debian
 instance_case "$SCRATCH/none" "$SCRATCH/none"
-instance pass "a payload for the Debian base on it" WL_INSTANCE_DIST=debian
+instance pass "a payload with no selector uses the Debian disk"
 grep -q '^run-instance: base debian (trixie, ' "$SCRATCH/run.out" && got=named || got="not named"
-expect named "$got" "run-instance names the base it ran on"
+expect named "$got" "run-instance names Debian as the default base"
 got=$(grep -c -x -e '.way-base' -e '.way-archive' -e '.way-apt-snapshot.sh' -e '.way-apt-keyring.py' "$SCRATCH/case/payload-files" || true)
-expect 4 "$got" "run-instance puts the base's name and its two-archive step on a Debian payload disk"
+expect 4 "$got" "run-instance records the base, archive and Debian snapshot step on its payload disk"
+got=$(tr '\n' '|' < "$SCRATCH/case/payload-way-base" 2>/dev/null) || got="no base record"
+expect "WL_INSTANCE_DIST=debian|WL_INSTANCE_USER=debian|" "$got" "the payload disk names Debian and its account"
 cmp -s "$SCRATCH/case/payload-way-step" "$HERE/tools/instance/debian/apt-snapshot.sh" && got=its || got=another
-expect its "$got" "run-instance puts the Debian base's own package-source step on its payload disk"
-CASE_PAYLOAD=$SCRATCH/payload-both
-instance_case "$SCRATCH/none" "$SCRATCH/none"
-instance pass "a payload for both bases on the default one"
-grep -q '^run-instance: base ubuntu (26.04, ' "$SCRATCH/run.out" && got=named || got="not named"
-expect named "$got" "run-instance names the default base"
-got=$(grep -c -x -e '.way-base' -e '.way-archive' -e '.way-apt-snapshot.sh' -e '.way-apt-keyring.py' "$SCRATCH/case/payload-files" || true)
-expect 2 "$got" "run-instance puts the default base's package-source step and its record, and no base name, on its payload disk"
-# Byte for byte what the runner put there before bases existed (the preview stack's 05d6a5e:
-# these four values from tools/instance/image.env in this form, and tools/instance/guest/apt-snapshot.sh).
-(
-    . "$HERE/tools/instance/image.env"
-    printf 'WL_ARCHIVE_URL="%s"\nWL_ARCHIVE_SNAPSHOT="%s"\nWL_ARCHIVE_SUITES="%s"\nWL_ARCHIVE_COMPONENTS="%s"\n' \
-        "$WL_ARCHIVE_URL" "$WL_ARCHIVE_SNAPSHOT" "$WL_ARCHIVE_SUITES" "$WL_ARCHIVE_COMPONENTS"
-) > "$SCRATCH/archive-before"
-cmp -s "$SCRATCH/case/payload-way-archive" "$SCRATCH/archive-before" && got=same || got=changed
-expect same "$got" "run-instance's package-source record on a default-base payload disk is byte for byte the one before bases"
-cmp -s "$SCRATCH/case/payload-way-step" "$HERE/tools/instance/guest/apt-snapshot.sh" && got=same || got=changed
-expect same "$got" "run-instance's package-source step on a default-base payload disk is the default base's own, byte for byte"
-# base:<name> reaches the judge, and an entry joined with & applies only where both words do.
+expect its "$got" "run-instance puts the Debian snapshot step on its payload disk"
+# The base scope reaches the judge, and joined scopes apply only when both words match.
 printf '%s\n' "@4 test: a harmless warning 17 of this guest" > "$SCRATCH/lines"
 allow_entry "base:debian" 4 "$REASON"
 instance_case "$SCRATCH/none" "$SCRATCH/lines"
-instance pass "a warning an entry names for the Debian base, on it" WL_INSTANCE_DIST=debian
+instance pass "a warning scoped to Debian"
+allow_entry "payload:payload-debian&base:debian" 4 "$REASON"
 instance_case "$SCRATCH/none" "$SCRATCH/lines"
-instance fail "the same on the default base"
-allow_entry "payload:payload-both&base:ubuntu" 4 "$REASON"
+instance pass "a warning scoped to the payload and Debian"
+allow_entry "payload:another&base:debian" 4 "$REASON"
 instance_case "$SCRATCH/none" "$SCRATCH/lines"
-instance pass "a warning an entry names for this payload on the default base, there"
+instance fail "a warning scoped to another payload"
+allow_entry "payload:payload-debian&" 4 "$REASON"
 instance_case "$SCRATCH/none" "$SCRATCH/lines"
-instance fail "the same on the Debian base" WL_INSTANCE_DIST=debian
-allow_entry "payload:another&base:ubuntu" 4 "$REASON"
-instance_case "$SCRATCH/none" "$SCRATCH/lines"
-instance fail "the same when the entry is for another payload on this base"
-allow_entry "payload:payload-both&" 4 "$REASON"
-instance_case "$SCRATCH/none" "$SCRATCH/lines"
-instance fail "the same when the entry's joined word has an empty part"
+instance fail "a warning with an empty joined scope"
 cp "$SCRATCH/real.allow" "$WL/tools/kernel-log.allow"
 CASE_PAYLOAD=
 
@@ -1966,7 +1961,7 @@ for name in WL_INSTANCE_RELEASE WL_INSTANCE_SERIAL WL_INSTANCE_IMAGE WL_INSTANCE
 done
 printf 'image=[%s]\n' "$INSTANCE_IMAGE"
 EOF
-for dist in ubuntu debian; do
+for dist in debian; do
     env WL_INSTANCE_DIST=$dist sh "$SCRATCH/base-values.sh" "$WL" > "$SCRATCH/base-clean" 2>&1
     # shellcheck disable=SC2086 # the words of HOSTILE are separate assignments
     env WL_INSTANCE_DIST=$dist $HOSTILE sh "$SCRATCH/base-values.sh" "$WL" > "$SCRATCH/base-hostile" 2>&1
@@ -1975,17 +1970,11 @@ for dist in ubuntu debian; do
         got="changed: $(diff "$SCRATCH/base-clean" "$SCRATCH/base-hostile" | grep '^>' | tr '\n' ' ')"
     expect unchanged "$got" "base.sh: a caller's environment does not change the $dist base's pin, folders, account, masked units or archives"
 done
-CASE_PAYLOAD=$SCRATCH/payload-both
+CASE_PAYLOAD=$SCRATCH/payload-debian
 instance_case "$SCRATCH/none" "$SCRATCH/none"
 rm -f "$SCRATCH/case/payload-files" "$SCRATCH/case/payload-way-base" "$SCRATCH/case/payload-way-archive" "$SCRATCH/case/payload-way-step"
 # shellcheck disable=SC2086
-instance pass "a payload for both bases on the default one, under a hostile environment" $HOSTILE
-got=$(grep -c -x -e '.way-base' -e '.way-archive' -e '.way-apt-snapshot.sh' -e '.way-apt-keyring.py' "$SCRATCH/case/payload-files" 2>&1) ||
-    [ -f "$SCRATCH/case/payload-files" ] || got="no payload disk"
-expect 2 "$got" "run-instance puts the default base's step and record and no base name on its payload disk, whatever the caller's environment says"
-cmp -s "$SCRATCH/case/payload-way-archive" "$SCRATCH/archive-before" && got=same || got=changed
-expect same "$got" "the default base's package-source record is byte for byte the one before bases, whatever the caller's environment says"
-CASE_PAYLOAD=$SCRATCH/payload-debian
+instance pass "a Debian payload under a hostile environment" $HOSTILE
 # A pin file with lines the record must carry whole: a quote, a double quote, a dollar sign, a
 # backquote and a backslash (the step refuses such lines; here only their transport is tested).
 printf '%s\n' "a_InRelease=$(printf '%064d' 1)" "b_InRelease=it's \"\$HOME\" \`x\` \\" >> "$WL/tools/instance/debian/archive-pins"
@@ -2010,7 +1999,7 @@ CASE_PAYLOAD=
 # A disk is never made on an image that only has the pinned image's name (review F1): prepare.sh
 # checks both pins first, and fetch-image.sh moves a download into place only once every check
 # passed, leaving nothing behind when one fails.
-for dist in ubuntu debian; do
+for dist in debian; do
     rm -f "$SCRATCH/case/arguments"
     status=0
     env PATH="$SCRATCH/bin:$PATH" WL_TOOLS_CASE="$SCRATCH/case" WL_KERNEL_OUT="$KERNEL" WL_INSTANCE_DIST=$dist \
@@ -2061,16 +2050,11 @@ fetched() {
     expect "$3" "$got" "fetch-image.sh: $2"
 }
 DEBIAN_NAME=$(basename "$DEBIAN_IMAGE")
-UBUNTU_NAME=$(basename "$UBUNTU_IMAGE")
 printf 'not the pinned image\n' > "$SCRATCH/curl/$DEBIAN_NAME"
 printf '%s  %s\n' "$(sha512sum < "$SCRATCH/curl/$DEBIAN_NAME" | cut -d' ' -f1)" "$DEBIAN_NAME" > "$SCRATCH/curl/SHA512SUMS"
 fetched debian "a Debian download the site lists and the pins do not" refused "hash mismatch against"
 printf '%s  %s\n' "$(printf 'another' | sha512sum | cut -d' ' -f1)" "$DEBIAN_NAME" > "$SCRATCH/curl/SHA512SUMS"
 fetched debian "a Debian download the site's list does not match" refused "the site lists"
-cp "$SCRATCH/curl/$DEBIAN_NAME" "$SCRATCH/curl/$UBUNTU_NAME"
-printf '%s *%s\n' "$(sha256sum < "$SCRATCH/curl/$UBUNTU_NAME" | cut -d' ' -f1)" "$UBUNTU_NAME" > "$SCRATCH/curl/SHA256SUMS"
-: > "$SCRATCH/curl/SHA256SUMS.gpg"
-fetched ubuntu "a default-base download the list matches and the pin does not" refused "hash mismatch against"
 # One that passes every check: a small image with the root partition the file pins, and its
 # hashes pinned in a copy of the file.
 truncate -s 4M "$SCRATCH/fake.raw"
@@ -2155,7 +2139,7 @@ status=0
 (cd "$SCRATCH" && env WL_INSTANCE_DIST=fedora sh "$HERE/image/build.sh") > "$SCRATCH/run.out" 2>&1 || status=$?
 got=refused
 [ "$status" -eq 2 ] || got="exit status $status"
-grep -q -F "WL_INSTANCE_DIST is ubuntu or debian, not fedora" "$SCRATCH/run.out" || got="$got, without saying so: $(tail -n 1 "$SCRATCH/run.out")"
+grep -q -F "WL_INSTANCE_DIST is debian, not fedora" "$SCRATCH/run.out" || got="$got, without saying so: $(tail -n 1 "$SCRATCH/run.out")"
 expect refused "$got" "image/build.sh refuses a base it does not know before it does anything"
 
 # The index pins of the Debian base (tools/instance/debian/archive-pins): the step's reading of
@@ -2552,13 +2536,6 @@ archive_case
 instance pass "a Debian run that did not use the step: nothing to check" WL_INSTANCE_DIST=debian
 grep -q '^archive-pins' "$SCRATCH/run.out" && got=checked || got="not checked"
 expect "not checked" "$got" "run-instance checks no indexes for a run that did not use the step"
-CASE_PAYLOAD=$SCRATCH/payload-both
-arun
-sed -i "s/sha256=$A2/sha256=$A1/" "$SCRATCH/arun/serial.txt"
-archive_case
-instance pass "the same lines on the default base, which has no pins"
-grep -q '^archive-pins' "$SCRATCH/run.out" && got=checked || got="not checked"
-expect "not checked" "$got" "run-instance checks no pinned indexes on the default base"
 CASE_PAYLOAD=
 cp "$SCRATCH/archive-pins-copy" "$WL/tools/instance/debian/archive-pins"
 # The step in its guest mode, played on the host (review r2, R2-3 and R2-5): a copy of

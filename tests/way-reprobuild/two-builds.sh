@@ -47,7 +47,7 @@ if [ "${1:-}" = --compare ]; then
     exit 0
 fi
 [ $# -eq 0 ] || { echo 'usage: two-builds.sh | two-builds.sh --compare FIRST SECOND STAGE' >&2; exit 2; }
-base=${WL_INSTANCE_DIST:-ubuntu}
+base=${WL_INSTANCE_DIST:-debian}
 case "$base" in ubuntu|debian) ;; *) echo "two-builds: WL_INSTANCE_DIST is ubuntu or debian, not $base" >&2; exit 2 ;; esac
 for side in a b; do
     scratch=$WL/local/tmp/way-repro-$base-$side

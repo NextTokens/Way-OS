@@ -39,7 +39,7 @@ spec.loader.exec_module(screens)
 # The base the walked image is built on (image/build.sh, WL_INSTANCE_DIST): ubuntu, the default,
 # or debian, whose disk has no boot partition (/boot is in its root file system) and whose
 # kernel log is judged with that base's scope too.
-BASE = os.environ.get('WL_INSTANCE_DIST', 'ubuntu')
+BASE = os.environ.get('WL_INSTANCE_DIST', 'debian')
 if BASE not in ('ubuntu', 'debian'):
     raise SystemExit(f'walk: WL_INSTANCE_DIST is ubuntu or debian, not {BASE}')
 HAS_BOOT = BASE == 'ubuntu'

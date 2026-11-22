@@ -101,10 +101,10 @@ layer)
     verdict PASS "the gate on the layer debpin-$n ($run)"
     ;;
 gate)
-    fresh "gate-${WL_INSTANCE_DIST:-ubuntu}"
-    instance "$WL/tools/instance/payloads/gate" "$S/gate-${WL_INSTANCE_DIST:-ubuntu}/run.out"
-    [ "$status" -eq 0 ] || verdict FAIL "the gate failed (see $S/gate-${WL_INSTANCE_DIST:-ubuntu}/run.out)"
-    verdict PASS "$(grep -h -e 'judge-log: records' -e '^run-instance: PASS' "$S/gate-${WL_INSTANCE_DIST:-ubuntu}/run.out" | tr '\n' ' ')"
+    fresh "gate-${WL_INSTANCE_DIST:-debian}"
+    instance "$WL/tools/instance/payloads/gate" "$S/gate-${WL_INSTANCE_DIST:-debian}/run.out"
+    [ "$status" -eq 0 ] || verdict FAIL "the gate failed (see $S/gate-${WL_INSTANCE_DIST:-debian}/run.out)"
+    verdict PASS "$(grep -h -e 'judge-log: records' -e '^run-instance: PASS' "$S/gate-${WL_INSTANCE_DIST:-debian}/run.out" | tr '\n' ' ')"
     ;;
 control)
     name=${2:?control <name> [<layer>]}

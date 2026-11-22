@@ -1065,7 +1065,7 @@ def lists(tools):
     check(p.returncode == 0 and p.stdout == 'snapshot.debian.org 443\n', f'debian: {p.stdout!r} {p.stderr}')
     p = subprocess.run(LIMITED + ['20', sys.executable, '-I', str(tools.relay), '--print-list', 'ubuntu'],
                        capture_output=True, text=True)
-    check(p.returncode == 0 and p.stdout == 'snapshot.ubuntu.com 443\n', f'ubuntu: {p.stdout!r} {p.stderr}')
+    check(p.returncode != 0, 'a retired base has a source list')
 
     def body(env):
         for pin, why in (('WL_A="http://archive.test/x"\n', 'not https'),
@@ -1382,17 +1382,17 @@ def base_binding(tools):
     where = Path(tempfile.mkdtemp(prefix='b', dir=SCRATCH))
     try:
         root = helper_root(where, tools)
-        for base, other in (('debian', 'snapshot.ubuntu.com'), ('ubuntu', 'snapshot.debian.org')):
+        for base, other in (('debian', 'snapshot.ubuntu.com'),):
             run = where / base
             run.mkdir()
             script = (f'egress_start "$1" {base} 30 || exit 10; '
                       f"printf 'CONNECT {other}:443 HTTP/1.1\\r\\n\\r\\n' | \"$EGRESS_CONNECT\" \"$EGRESS_SOCK\" | head -c 12; echo; "
                       'egress_stop; egress_judge case ' + base + '; echo "own=$?"; '
-                      'egress_judge case ' + ('ubuntu' if base == 'debian' else 'debian') + ' --may-be-quiet; echo "other=$?"')
+                      'egress_judge case ubuntu --may-be-quiet; echo "other=$?"')
             p = sh(root, script, str(run))
             check('HTTP/1.1 403' in p.stdout, f'the {base} base reached {other}: {p.stdout} {p.stderr}')
             check('own=1' in p.stdout and 'not-listed' in p.stderr, f'{base}: the refusal did not fail the run: {p.stdout}')
-            check('other=1' in p.stdout and 'outside the expected set' in p.stderr,
+            check('other=1' in p.stdout and 'not the name of a base' in p.stderr,
                   f'{base}: a record judged under the other base passed: {p.stdout} {p.stderr}')
         for word in ('stand-in', 'Debian', '../debian', 'debian ubuntu', ''):
             run = where / 'w'
@@ -2307,7 +2307,7 @@ def helper_root(where, tools):
     """A copy of the tools the helper uses (those under test), under a path the emulator's option can carry."""
     root = where / 'wl'
     (root / 'tools/instance/debian').mkdir(parents=True)
-    for name in ('tools/egress-sources', 'tools/instance/debian/image.env', 'tools/instance/image.env'):
+    for name in ('tools/egress-sources', 'tools/instance/debian/image.env'):
         shutil.copy(ROOT / name, root / name)
     for source, name in ((tools.relay, 'tools/egress-relay.py'), (tools.judge, 'tools/check-egress.py'),
                          (tools.connect, 'tools/egress-connect.c'), (tools.helper, 'tools/instance/egress.sh')):
@@ -2353,8 +2353,8 @@ echo "judge=$?"
         check(stat.S_IMODE(os.stat(run / 'egress').st_mode) == 0o700, 'the socket folder is not 0700')
         run2 = where / 'quiet'
         run2.mkdir()
-        p = sh(root, 'egress_start "$1" ubuntu 30 || exit 10; egress_judge q ubuntu --may-be-quiet; echo "n=$?"; egress_stop; '
-                     'egress_judge q ubuntu --may-be-quiet; echo "a=$?"; egress_judge q ubuntu; echo "b=$?"', str(run2))
+        p = sh(root, 'egress_start "$1" debian 30 || exit 10; egress_judge q debian --may-be-quiet; echo "n=$?"; egress_stop; '
+                     'egress_judge q debian --may-be-quiet; echo "a=$?"; egress_judge q debian; echo "b=$?"', str(run2))
         check('n=1' in p.stdout and 'not stopped' in p.stderr, f'a record judged before the relay was stopped: {p.stdout}')
         check('a=0' in p.stdout and 'b=1' in p.stdout and 'pairs=-' in p.stdout, f'a quiet run: {p.stdout} {p.stderr}')
         bad = where / 'with space'
@@ -2542,7 +2542,7 @@ MUTATIONS = [
     ('round 3: egress_tripped sees a limit line', 'helper', [(LIMIT_LINE, '')],
      'limit_trips'),
     ('round 2: the helper takes a base, never a list', 'helper',
-     [("    debian|ubuntu) printf '%s\\n' \"$1\" ;;", "    *[!a-z-]*|\"\") ;;\n    *) printf '%s\\n' \"$1\" ;;")],
+     [("    debian) printf '%s\\n' \"$1\" ;;", "    *[!a-z-]*|\"\") ;;\n    *) printf '%s\\n' \"$1\" ;;")],
      'base_binding'),
     ('round 2: the helper judges by the base it is given', 'helper',
      [('    egress_list=$(egress_list "$2") || return 1\n    egress_expect=',
@@ -2614,7 +2614,7 @@ def mutated(tools, which, edits, where):
     if which == 'relay':
         # Beside the tracked list and the pin files it names, as in the tree.
         path = where / 'root/tools' / names[which]
-        for name in ('tools/egress-sources', 'tools/instance/image.env', 'tools/instance/debian/image.env'):
+        for name in ('tools/egress-sources', 'tools/instance/debian/image.env'):
             (where / 'root' / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / name, where / 'root' / name)
     path.write_text(source)

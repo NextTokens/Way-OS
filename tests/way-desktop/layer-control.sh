@@ -11,7 +11,7 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export TMPDIR=$WL/local/tmp/way-desktop
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-dist=${WL_INSTANCE_DIST:-ubuntu}
+dist=${WL_INSTANCE_DIST:-debian}
 [ $# -gt 0 ] || set -- gnome-session-xsession
 . "$WL/tools/instance/base.sh"
 keep=desktop-control

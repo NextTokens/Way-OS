@@ -293,10 +293,8 @@ written a prefix of the output.
 
 ## One card, shared by turns
 
-At most one ticket is Shown at any moment, and only a Shown ticket takes an answer. Before the
-turn change (red-team finding RT2-2, 2026-11-16, `docs/review/redteam2.md`), `SHOW` did not
-displace a shown card, so one user re-issuing and re-showing tickets could hold the slot
-indefinitely while another user's card waited.
+At most one ticket is Shown at any moment, and only a Shown ticket takes an answer. Since
+2026-11-16, waiting cards share that single slot by turns:
 
 - **A turn.** A card that goes up is not displaced for 15 seconds (unless it expires, is
   answered, is withdrawn or its issuing file closes first). Inside that turn a `SHOW` for
@@ -324,9 +322,9 @@ a line of users. Under the table's turn rules (when the audit chain admits trans
 whose presenter keeps asking within 2 seconds goes up after at most one turn per card ahead of
 it: at most three turns (45 seconds), plus up to 2 seconds per earlier card in the line whose
 presenter waits until the last moment (at most two such cards, as the shown card is not in the
-line and does not delay its own displacement), plus the presenter's own polling interval. This
-bound holds in the table simulation regardless of how other users time or reissue tickets
-(`hosttests/way-consent/tests/turns.rs`). The last of four cards still has a whole turn inside
+line and does not delay its own displacement), plus the presenter's own polling interval. The
+table simulations in `hosttests/way-consent/tests/turns.rs` check this bound for the tested
+timing and reissue patterns. The last of four cards still has a whole turn inside
 the longest life of a ticket (4 x 15 s against 120 s). A shorter ticket has no such assurance:
 under sustained contention a ticket whose remaining life is shorter than the turns ahead of it
 ends unanswered at its deadline.

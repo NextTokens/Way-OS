@@ -45,7 +45,12 @@ int ag_init(int role, unsigned uid, unsigned gid)
         gid_t group = role == 4 ? 61112 : gid;
         if (role == 6 && (uid < 1000 || uid > 60000 || geteuid() != 0)) return -1;
         if (role == 6 && (!gid || gid > 60000)) return -1;
-        if (setgroups(0, NULL) || setresgid(group,group,group) ||
+        /* The one supplementary group a worker keeps: way-requesters (fixed gid
+         * 61111 in the image's sysusers file), to which the image's device rule
+         * (image/guest/provision-prompt.sh) gives /dev/way and /dev/way-consent;
+         * each call is still judged by the kernel against the agent's rights. */
+        const gid_t requesters = 61111;
+        if (setgroups(1, &requesters) || setresgid(group,group,group) ||
             setresuid(worker,worker,worker)) return -1;
     }
     uint64_t rights = role == 5 ? WAY_RIGHT_MINT | WAY_RIGHT_CONSENT_ISSUE | WAY_RIGHT_AUDIT_WRITE :

@@ -5,15 +5,16 @@
 # GRUB, systemd-boot, the MOK manager, the firmware updater), the installer's netboot images
 # (each carries a Debian kernel; amd64's and arm64's also Debian's signed shim and GRUB), or a
 # package the derivation could not examine to its end (golang-1.24-src: a PE file named as a
-# kernel in its test data does not parse; what was not examined is not trusted): not when asked,
-# not as a dependency, not in an upgrade. The set is derived from the pinned archive
-# (tools/instance/payloads/boot-packages; recorded in image/debian/boot-packages.txt).
+# kernel in its test data does not parse; ipxe: its riscv64 EFI program repeats a section name;
+# what was not examined is not trusted): not when asked, not as a dependency, not in an upgrade.
+# The set is derived from the pinned archive (tools/instance/payloads/boot-packages; recorded in
+# image/debian/boot-packages.txt).
 # tools/preview-kernels.py --pin and image/packages/check.py --base debian fail the build when
 # this file is missing or differs.
 Package: linux-image-* linux-headers-* linux-kbuild-* linux-signed-*
 Pin: version *
 Pin-Priority: -1
 
-Package: shim shim-signed shim-signed-common shim-unsigned shim-helpers-amd64-signed grub-efi-amd64-signed grub-efi-amd64 fwupd-amd64-signed systemd-boot-efi-amd64-signed debian-installer-*-netboot-* golang-1.24-src
+Package: shim shim-signed shim-signed-common shim-unsigned shim-helpers-amd64-signed grub-efi-amd64-signed grub-efi-amd64 fwupd-amd64-signed systemd-boot-efi-amd64-signed debian-installer-*-netboot-* golang-1.24-src ipxe
 Pin: version *
 Pin-Priority: -1

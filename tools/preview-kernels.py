@@ -80,7 +80,7 @@ KERNEL_PACKAGE = re.compile(
     # distribution kernel (tools/instance/payloads/boot-packages derives the set).
     r'[a-z0-9][a-z0-9.+-]*-signed|debian-installer-.+-netboot-.+|'
     # A package the derivation could not examine to its end is denied as a boot package is.
-    r'golang-1\.24-src')
+    r'golang-1\.24-src|ipxe')
 # The signers of the distributions' Secure Boot programs, by key identifier: derived from the
 # pinned archive (tools/instance/payloads/boot-packages) and held to its recorded answer.
 SIGNERS = ROOT / 'tools/distributor-signers.txt'

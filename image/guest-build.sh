@@ -76,7 +76,7 @@ recipe prompt sh "$s/desktop/prompt/build.sh" OUT="$out/prompt" KERNEL_SRC="$ker
 recipe image sh "$s/image/programs.sh" OUT="$out/image" KERNEL_SRC="$kernel" CC=gcc AR=ar RUSTC=rustc \
     LINK=dynamic
 agentic=no
-if [ -d agentic ]; then
+if [ -d /way/payload/agentic ]; then
     agentic=yes
     recipe agentic env WL_AGENTIC_OUT="$out/agentic" WL_AGENTIC_SCRATCH="$TMPDIR/agentic" \
         WL_KERNEL_SRC="$kernel" sh "$s/services/agentic/build.sh" kernel CC=gcc AR=ar RUSTC=rustc LINK=dynamic

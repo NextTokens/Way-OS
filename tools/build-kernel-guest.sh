@@ -76,9 +76,52 @@ cp "$WL/kernel/series.tree" "$payload/series.tree"
 printf '%s\n' "$commit_date" > "$payload/commit-date"
 printf '%s\n' "$NAME" > "$payload/name"
 printf '%s\n' "$JOBS" > "$payload/jobs"
-cp "$WL/tools/build-kernel.sh" "$payload/waylinux/tools/"
-cp "$WL/env.sh" "$payload/waylinux/"
-cp "$WL/kernel/base.env" "$payload/waylinux/kernel/"
+# The checkout the guest build reads, derived from what reads it: tools/build-kernel.sh and,
+# file by file until nothing new is found, every file of the checkout a staged file names by a
+# literal path: from the checkout's root as the shell scripts do ($WL/<path> or ${WL}/<path>,
+# sourced, run or read), and as the Python helpers do (ROOT / '<path>', ROOT being the checkout;
+# Path(__file__).with_name('<name>'), beside the helper). A named path that is a tracked file is
+# staged, and an untracked file fails (it is no tracked input); a folder or a path that does not
+# exist (the default kernel tree linux/) is not a file read; local/ (locks, scratch) is the
+# guest's own. A name built from a variable cannot be followed: it is allowed only under
+# kernel/configs/ (the variant's fragments, staged below from the fragment list itself); any
+# other fails here, before the guest is started. So a helper the build script starts to call is
+# staged with what it reads, or the guest build stops and says which.
+# A function: its own positional parameters, so the fragments in this script's stay as they are.
+stage_checkout() {
+    staged=
+    stage_queue=tools/build-kernel.sh
+    while [ -n "$stage_queue" ]; do
+        set -- $stage_queue
+        stage_queue=
+        for rel in "$@"; do
+            case " $staged " in *" $rel "*) continue ;; esac
+            git -C "$WL" ls-files --error-unmatch -- "$rel" > /dev/null 2>&1 ||
+                fail "the build reads $rel, which is not a tracked file"
+            staged="$staged $rel"
+            mkdir -p "$payload/waylinux/$(dirname -- "$rel")"
+            cp "$WL/$rel" "$payload/waylinux/$rel"
+            dir=$(dirname -- "$rel")
+            names=$( {
+                grep -oE '\$\{?WL\}?/[A-Za-z0-9._/-]*\$?' "$WL/$rel" | sed -E 's@^\$\{?WL\}?/@@'
+                grep -oE "ROOT / '[A-Za-z0-9._/-]+'" "$WL/$rel" | sed -E "s@^ROOT / '(.*)'\$@\\1@"
+                grep -oE "with_name\('[A-Za-z0-9._-]+'\)" "$WL/$rel" | sed -E "s@^with_name\('(.*)'\)\$@$dir/\\1@"
+            } | LC_ALL=C sort -u) || :
+            for named in $names; do
+                case "$named" in
+                local/*|'') ;;
+                # This script: the guest path's host side, never run in the guest.
+                tools/build-kernel-guest.sh) ;;
+                kernel/configs/*'$') ;;
+                *'$') fail "$rel names a file of the checkout through a variable (${named%\$}...): the guest build cannot tell what to stage" ;;
+                *) [ ! -f "$WL/$named" ] || stage_queue="$stage_queue $named" ;;
+                esac
+            done
+        done
+    done
+}
+stage_checkout
+echo "build-kernel-guest: staged the build's own files:$staged" >&2
 # The fragments, at their places in the checkout; the first is way-<name>.config, which
 # tools/build-kernel.sh adds itself.
 first=yes

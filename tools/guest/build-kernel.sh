@@ -110,6 +110,9 @@ status=0
     sh "$w/waylinux/tools/build-kernel.sh" "$name") > "$WAY_RESULTS/build.log" 2>&1 || status=$?
 df -h / > "$WAY_RESULTS/disk-after.txt"
 [ "$status" -eq 0 ] || { grep -E 'error|Error|build-kernel:' "$WAY_RESULTS/build.log" | tail -n 30; fail "tools/build-kernel.sh exited $status"; }
+# The build's own verdicts, as it printed them here: the fragment validation and, for a product
+# configuration, the product gate (tools/product-kernel.py).
+grep -E '^(product-kernel|build-kernel): ' "$WAY_RESULTS/build.log" | sed 's/^/WAY-KBUILD gate: /'
 echo "WAY-KBUILD built in $(( $(date +%s) - started ))s"
 
 # The results: the kernel image, the map, the configuration and release, the module lists and

@@ -1,7 +1,7 @@
-From 94d5769086b0714fd929a36a370694571c890bb2 Mon Sep 17 00:00:00 2001
+From 06ddf6a254cc3466dfcbf04945c4d1e82f58706a Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sun, 22 Nov 2026 00:54:50 +0000
-Subject: [PATCH 60/60] apparmor: keep owned copies of the rename and attach
+Subject: [PATCH 61/61] apparmor: keep owned copies of the rename and attach
  strings
 
 unpack_profile() keeps the profile's rename string and its

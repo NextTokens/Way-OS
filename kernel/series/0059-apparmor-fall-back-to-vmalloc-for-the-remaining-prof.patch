@@ -1,7 +1,7 @@
-From 8ace6feb5e3a0c2b5f393a326b81dee7a23fb76a Mon Sep 17 00:00:00 2001
+From f256f5b17df37687fc61ffb7fb1888f2491b2a2b Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 21 Nov 2026 16:59:51 +0000
-Subject: [PATCH 58/60] apparmor: fall back to vmalloc for the remaining
+Subject: [PATCH 59/61] apparmor: fall back to vmalloc for the remaining
  profile-sized tables
 
 Four more arrays of a policy are allocated with kzalloc() or kcalloc()

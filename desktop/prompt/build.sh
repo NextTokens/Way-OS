@@ -18,8 +18,10 @@ WL=$(cd "$(dirname "$0")/../.." && pwd)
 TMPDIR=${WL_PROMPT_SCRATCH:-$WL/local/tmp/way-prompt}
 OUT=${WL_PROMPT_OUT:-$WL/local/build/way-prompt}
 SRC=${WL_KERNEL_SRC:-$WL/linux}
-PAM_INCLUDE=$WL/local/toolroot/usr/include
-PAM_LIB=$WL/local/toolroot/usr/lib/x86_64-linux-gnu
+TOOLROOT=${WL_TOOLROOT:-$WL/local/toolroot}
+case "$TOOLROOT" in /*) ;; *) TOOLROOT=$WL/$TOOLROOT ;; esac
+PAM_INCLUDE=$TOOLROOT/usr/include
+PAM_LIB=$TOOLROOT/usr/lib/x86_64-linux-gnu
 CC=cc AR=ar RUSTC=rustc
 for arg; do
     case $arg in

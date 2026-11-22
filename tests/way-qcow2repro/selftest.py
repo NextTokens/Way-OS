@@ -15,15 +15,27 @@ from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
+_raw_toolroot = os.environ.get('WL_TOOLROOT')
+TOOLROOT = (Path(_raw_toolroot) if _raw_toolroot and Path(_raw_toolroot).is_absolute()
+            else ROOT / (_raw_toolroot or 'local/toolroot'))
+_tr_lib = TOOLROOT / 'usr/lib/x86_64-linux-gnu'
+if _tr_lib.is_dir():
+    _existing = os.environ.get('LD_LIBRARY_PATH')
+    os.environ['LD_LIBRARY_PATH'] = (
+        f'{_tr_lib}{os.pathsep}{_existing}' if _existing else str(_tr_lib))
 sys.path.insert(0, str(ROOT / 'image'))
+import compare_ext4  # noqa: E402
+import reproducible  # noqa: E402
 from compare_ext4 import compare, load_excludes  # noqa: E402
 from reproducible import (restore_fractional_mtimes, rewrite_uuid_references,
                           same_extent, sized_file, uuid_matches, fat_owners)  # noqa: E402
 import disk_peak  # noqa: E402
 
-DEBUGFS = ROOT / 'local/toolroot/usr/sbin/debugfs'
-MKE2FS = ROOT / 'local/toolroot/usr/sbin/mke2fs'
-TUNE2FS = ROOT / 'local/toolroot/usr/sbin/tune2fs'
+DEBUGFS = TOOLROOT / 'usr/sbin/debugfs'
+MKE2FS = TOOLROOT / 'usr/sbin/mke2fs'
+TUNE2FS = TOOLROOT / 'usr/sbin/tune2fs'
+compare_ext4.DEBUGFS = DEBUGFS
+reproducible.E2FSPROGS = TOOLROOT / 'usr/sbin'
 WORK = ROOT / 'local/tmp/way-qcow2repro/compare-selftest'
 EPOCH = 2_000_000_000
 FIXED_MTIME = 1_700_000_000

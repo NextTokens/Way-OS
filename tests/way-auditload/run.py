@@ -65,11 +65,15 @@ if variant == "baseline":
                     "-l", "static=prompt", str(baseline / "prompt-main.rs"),
                     "-o", str(baseline / "way-prompt")], env=env, check=True)
     library = Path(env["WL_AUDITLOG_OUT"])
+    raw_tr = os.environ.get("WL_TOOLROOT")
+    tr_root = Path(raw_tr) if raw_tr and Path(raw_tr).is_absolute() else root / (raw_tr or "local/toolroot")
+    tr_lib = tr_root / "usr/lib/x86_64-linux-gnu"
+    jitter = ["-l", "static=jitterentropy"] if (tr_lib / "libjitterentropy.a").is_file() else []
     subprocess.run(["rustc", "--edition=2021", "-D", "warnings", "-O",
                     "-C", "target-feature=+crt-static", "-L", f"native={library}",
-                    "-l", "static=auditlog", "-L", f"native={root / 'local/toolroot/usr/lib/x86_64-linux-gnu'}",
+                    "-l", "static=auditlog", "-L", f"native={tr_lib}",
                     "-l", "static=crypto", "-l", "static=z", "-l", "static=zstd",
-                    "-l", "static=jitterentropy", str(baseline / "main.rs"),
+                    *jitter, str(baseline / "main.rs"),
                     "-o", str(baseline / "way-auditlog")], env=env, check=True)
     shutil.copy2(baseline / "way-prompt", payload / "bin/way-prompt")
     shutil.copy2(baseline / "way-auditlog", payload / "audit-bin/way-auditlog")

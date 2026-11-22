@@ -38,7 +38,9 @@ mkdir -p "$SCRATCH/module" "$SCRATCH/forged-exit" "$SCRATCH/killed" "$SCRATCH/bu
     "$SCRATCH/warn-line" "$SCRATCH/poweroff-line" "$SCRATCH/warn-burst"
 cp tests/way-tools/late-warn/late_warn.c tests/way-tools/late-warn/Kbuild "$SCRATCH/module/"
 # (pahole, which the module's type information needs, is in the project's tool root.)
-PATH="$WL/local/toolroot/usr/bin:$PATH" LD_LIBRARY_PATH="$WL/local/toolroot/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+TOOLROOT=${WL_TOOLROOT:-$WL/local/toolroot}
+case "$TOOLROOT" in /*) ;; *) TOOLROOT=$WL/$TOOLROOT ;; esac
+PATH="$TOOLROOT/usr/bin:$PATH" LD_LIBRARY_PATH="$TOOLROOT/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
     make -s -C "$SRC" O="$OUT" M="$SCRATCH/module" modules > "$SCRATCH/module.log" 2>&1 ||
     fail "the test module did not build: $(tail -n 3 "$SCRATCH/module.log")"
 for payload in burst warn-line poweroff-line warn-burst; do cp "$SCRATCH/module/late_warn.ko" "$SCRATCH/$payload/"; done

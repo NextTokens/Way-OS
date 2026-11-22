@@ -24,15 +24,21 @@ mkdir -p "$test_payload"
 cp "$payload/bin/way-auditlog" "$payload/bin/probe" "$payload/bin/tpm-fault" "$test_payload/"
 cp tests/way-release/quote-test.sh "$test_payload/test.sh"
 cp tests/way-release/permissive-test.sh tests/way-auditquote/measured.sh "$test_payload/"
+tools_root=${WL_TOOLROOT:-$WL/local/toolroot}
+case "$tools_root" in /*) ;; *) tools_root=$WL/$tools_root ;; esac
+jitter_lib=
+[ -f "$tools_root/usr/lib/x86_64-linux-gnu/libjitterentropy.a" ] && jitter_lib=-ljitterentropy
 cc -static -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations \
-    -I "$WL/tests/way-audit/verify" -I "$WL/local/toolroot/usr/include" \
-    -I "$WL/local/toolroot/usr/include/x86_64-linux-gnu" \
+    -I "$WL/tests/way-audit/verify" -I "$tools_root/usr/include" \
+    -I "$tools_root/usr/include/x86_64-linux-gnu" \
     -o "$test_payload/secureboot-replay" \
     tests/way-auditquote/secureboot-replay.c tests/way-audit/verify/wa_tpm.c \
     "$WL_AUDITQUOTE_OUT/libauditlog.a" \
-    -L "$WL/local/toolroot/usr/lib/x86_64-linux-gnu" -lcrypto -lz -lzstd -ljitterentropy
+    -L "$tools_root/usr/lib/x86_64-linux-gnu" -lcrypto -lz -lzstd $jitter_lib
 WL_GUEST_PAYLOAD=$test_payload WL_GUEST_MODULES=none sh tools/mk-initramfs.sh way-releasekeys-quote
-tools_root=$WL/local/toolroot
+if [ -d "$tools_root/usr/lib/python3/dist-packages" ]; then
+    export PYTHONPATH="$tools_root/usr/lib/python3/dist-packages${PYTHONPATH:+:$PYTHONPATH}"
+fi
 python3 "$tools_root/usr/lib/systemd/ukify" build \
     --stub="$tools_root/usr/lib/systemd/boot/efi/linuxx64.efi.stub" \
     --linux="$WL_KERNEL_OUT/arch/x86/boot/bzImage" \

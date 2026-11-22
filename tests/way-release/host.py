@@ -183,7 +183,9 @@ def model():
     tool('manifest-create', keys, manifest, sample)
     tool('sign-model', keys, sample, signature, '--work', work, '--manifest', manifest)
     assert signature.stat().st_size > 100
-    fsverity = ROOT / 'local/toolroot/usr/bin/fsverity'
+    raw_tr = os.environ.get('WL_TOOLROOT')
+    tr_root = Path(raw_tr) if raw_tr and Path(raw_tr).is_absolute() else ROOT / (raw_tr or 'local/toolroot')
+    fsverity = tr_root / 'usr/bin/fsverity'
     if not fsverity.exists():
         command('sh', ROOT / 'tools/fetch-toolroot.sh')
     env = dict(os.environ, LD_LIBRARY_PATH=str(fsverity.parents[1] / 'lib/x86_64-linux-gnu'))

@@ -131,7 +131,9 @@ def install_kiosk_probe(disk, run):
     # has no root rights, so it reads the probe's root-owned run logs instead.
     raw = run / 'kiosk-probe.raw'
     staged = run / 'kiosk-probe.qcow2'
-    debugfs = ROOT / 'local/toolroot/usr/sbin/debugfs'
+    raw_tr = os.environ.get('WL_TOOLROOT')
+    tr_root = Path(raw_tr) if raw_tr and Path(raw_tr).is_absolute() else ROOT / (raw_tr or 'local/toolroot')
+    debugfs = tr_root / 'usr/sbin/debugfs'
     try:
         subprocess.run(['qemu-img', 'convert', '-O', 'raw', '-S', '4k', str(disk), str(raw)], check=True)
         layout = disk_layout(raw)
@@ -1117,7 +1119,9 @@ def install_flush_at_stop(disk):
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir()
     raw = work / 'disk.raw'
-    debugfs = ROOT / 'local/toolroot/usr/sbin/debugfs'
+    raw_tr = os.environ.get('WL_TOOLROOT')
+    tr_root = Path(raw_tr) if raw_tr and Path(raw_tr).is_absolute() else ROOT / (raw_tr or 'local/toolroot')
+    debugfs = tr_root / 'usr/sbin/debugfs'
     try:
         (work / 'flush-token').write_text(token + '\n')
         subprocess.run(['qemu-img', 'convert', '-O', 'raw', '-S', '4k', str(disk), str(raw)], check=True)

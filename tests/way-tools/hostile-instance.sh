@@ -41,7 +41,9 @@ if [ "${1:-}" = --build ]; then
     # The test module of late-warn/, for that kernel (pahole is in the project's tool root).
     mkdir -p "$SCRATCH/module"
     cp tests/way-tools/late-warn/late_warn.c tests/way-tools/late-warn/Kbuild "$SCRATCH/module/"
-    PATH="$WL/local/toolroot/usr/bin:$PATH" LD_LIBRARY_PATH="$WL/local/toolroot/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+    TOOLROOT=${WL_TOOLROOT:-$WL/local/toolroot}
+    case "$TOOLROOT" in /*) ;; *) TOOLROOT=$WL/$TOOLROOT ;; esac
+    PATH="$TOOLROOT/usr/bin:$PATH" LD_LIBRARY_PATH="$TOOLROOT/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
         make -s -C "${WL_KERNEL_SRC:-$WL/linux}" O="$OUT" M="$SCRATCH/module" modules
     exit
 fi

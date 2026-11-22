@@ -25,6 +25,27 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SCRATCH = ROOT / 'local/tmp/way-reprobuild'
+
+
+def toolroot_dir():
+    value = os.environ.get('WL_TOOLROOT')
+    if not value:
+        return ROOT / 'local/toolroot'
+    path = Path(value)
+    return path if path.is_absolute() else ROOT / path
+
+
+def toolroot_env():
+    root = toolroot_dir()
+    lib_dirs = [str(p) for p in (
+        root / 'usr/lib/x86_64-linux-gnu/systemd',
+        root / 'usr/lib/x86_64-linux-gnu',
+    ) if p.is_dir()]
+    env = dict(os.environ)
+    if lib_dirs:
+        existing = env.get('LD_LIBRARY_PATH')
+        env['LD_LIBRARY_PATH'] = os.pathsep.join(lib_dirs + ([existing] if existing else []))
+    return env
 MAX_PARTITION_SIZE = 16 * 1024 ** 3
 MAX_PARTITION_WRITTEN = 8 * 1024 ** 3
 MAX_ARTIFACT_FILE = 256 * 1024 ** 2
@@ -284,14 +305,14 @@ def decompress(path, output, budget, offset=0):
     if path.stat().st_size > MAX_ARTIFACT_FILE:
         raise RuntimeError('compressed file exceeds size limit')
     command = decompressor(path, offset)
-    toolroot = ROOT / 'local/toolroot/usr/bin' / command[0]
+    toolroot = toolroot_dir() / 'usr/bin' / command[0]
     if not toolroot.is_file():
         raise RuntimeError(f'missing {command[0]} in tool root; run tools/fetch-toolroot.sh')
     command[0] = str(toolroot)
     with path.open('rb') as source, output.open('wb') as target:
         source.seek(offset)
         process = subprocess.Popen(command, stdin=source, stdout=subprocess.PIPE,
-                                   stderr=subprocess.DEVNULL)
+                                   stderr=subprocess.DEVNULL, env=toolroot_env())
         try:
             budget.copy(process.stdout, target)
             status = process.wait(timeout=60)
@@ -513,11 +534,12 @@ DIRENT_TYPES = {1: stat.S_IFREG, 2: stat.S_IFDIR, 3: stat.S_IFCHR,
 
 
 def debugfs_stream(reader, command, target, limit):
-    tool = ROOT / 'local/toolroot/usr/sbin/debugfs'
+    tool = toolroot_dir() / 'usr/sbin/debugfs'
     if not tool.is_file():
         raise RuntimeError('missing debugfs in tool root; unpack e2fsprogs there')
     process = subprocess.Popen([str(tool), '-R', command, str(reader.partition)],
-                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               env=toolroot_env())
     try:
         amount = reader.budget.copy(process.stdout, target, object_limit=limit,
                                     deadline=reader.deadline)
@@ -1142,13 +1164,12 @@ def scan_journal(path, label, patterns, work, failures, budget=None):
     budget = budget or ExpansionBudget(work)
     if path.stat().st_size > MAX_ARTIFACT_FILE:
         raise RuntimeError('journal file exceeds size limit')
-    tool = ROOT / 'local/toolroot/usr/bin/journalctl'
-    shared = ROOT / 'local/toolroot/usr/lib/x86_64-linux-gnu/systemd'
+    root = toolroot_dir()
+    tool = root / 'usr/bin/journalctl'
+    shared = root / 'usr/lib/x86_64-linux-gnu/systemd'
     if not tool.is_file() or not next(shared.glob('libsystemd-shared-*.so'), None):
         raise RuntimeError('missing journalctl or its shared library in tool root')
-    env = dict(os.environ)
-    multiarch = ROOT / 'local/toolroot/usr/lib/x86_64-linux-gnu'
-    env['LD_LIBRARY_PATH'] = os.pathsep.join((str(shared), str(multiarch)))
+    env = toolroot_env()
     with tempfile.TemporaryDirectory(prefix='journal-', dir=work) as temporary:
         export = Path(temporary) / 'journal.export'
         command = [str(tool), f'--file={path}', '--output=export', '--no-pager']

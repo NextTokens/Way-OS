@@ -3,18 +3,36 @@
 # they set WL to the repository root; not meant to be run.
 #
 # The host is never changed: build tools it lacks are distribution packages
-# unpacked under local/toolroot by tools/fetch-toolroot.sh, and this file only
+# unpacked under the tool root (local/toolroot by default; local/toolroot-debian
+# from tools/fetch-toolroot.sh, selected with WL_TOOLROOT), and this file only
 # points the build at them.
 
 : "${WL:?set WL to the repository root before sourcing env.sh}"
 
 WL_LOCAL="$WL/local"
-WL_TOOLROOT="$WL_LOCAL/toolroot"
+WL_TOOLROOT="${WL_TOOLROOT:-$WL_LOCAL/toolroot}"
+case "$WL_TOOLROOT" in
+    /*) ;;
+    *) WL_TOOLROOT="$WL/$WL_TOOLROOT" ;;
+esac
 WL_MULTIARCH="x86_64-linux-gnu"
-WL_LLVM="21"
+if [ -z "${WL_LLVM:-}" ]; then
+    WL_LLVM="21"
+    for wl_llvm_dir in "$WL_TOOLROOT/usr/lib/llvm-"*; do
+        if [ -d "$wl_llvm_dir/bin" ]; then
+            WL_LLVM="${wl_llvm_dir##*/llvm-}"
+            break
+        fi
+    done
+    unset wl_llvm_dir
+fi
 
-PATH="$WL_TOOLROOT/usr/bin:$WL_TOOLROOT/usr/lib/llvm-$WL_LLVM/bin:$PATH"
-LD_LIBRARY_PATH="$WL_TOOLROOT/usr/lib/$WL_MULTIARCH${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+PATH="$WL_TOOLROOT/usr/sbin:$WL_TOOLROOT/usr/bin:$WL_TOOLROOT/usr/lib/llvm-$WL_LLVM/bin:$PATH"
+LD_LIBRARY_PATH="$WL_TOOLROOT/usr/lib/$WL_MULTIARCH:$WL_TOOLROOT/usr/lib/$WL_MULTIARCH/systemd${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+if [ -d "$WL_TOOLROOT/usr/lib/python3/dist-packages" ]; then
+    PYTHONPATH="$WL_TOOLROOT/usr/lib/python3/dist-packages${PYTHONPATH:+:$PYTHONPATH}"
+    export PYTHONPATH
+fi
 
 # Headers and link-time libraries for the kernel's own host tools (objtool,
 # resolve_btfids, sign-file). The compiler reads these two variables itself.

@@ -40,14 +40,14 @@ if [ "$(cat "$OUT/btf-input" 2>/dev/null || true)" != "$identity" ]; then
 fi
 make -s -j"$JOBS" -C "$SRC/tools/sched_ext" O="$OUT" \
     VMLINUX_BTF="$KOUT/vmlinux" BPFTOOL="$BPFTOOL" \
-    CLANG="$WL_TOOLROOT/usr/bin/clang-21" LDFLAGS='-lelf -lz -lzstd -lpthread' "$OUT/build/include/vmlinux.h" scx_simple
+    CLANG="$WL_TOOLROOT/usr/bin/clang-$WL_LLVM" LDFLAGS='-lelf -lz -lzstd -lpthread' "$OUT/build/include/vmlinux.h" scx_simple
 gcc -static -o "$OUT/build/bin/scx_simple" \
     "$OUT/build/obj/sched_ext/scx_simple.o" "$OUT/build/obj/libbpf/libbpf.a" \
     -lelf -lz -lzstd -lpthread
 if [ -f "$WL/kernel/bpf/sched/Makefile" ]; then
     make -s -j"$JOBS" -C "$WL" -f kernel/bpf/sched/Makefile \
         SRC="$SRC" OUT="$OUT" BPFTOOL="$BPFTOOL" \
-        CLANG="$WL_TOOLROOT/usr/bin/clang-21" TEST="${WL_BPF_TEST:-0}"
+        CLANG="$WL_TOOLROOT/usr/bin/clang-$WL_LLVM" TEST="${WL_BPF_TEST:-0}"
 fi
 file "$OUT/build/bin/"*
 echo "build-bpf: ready: $OUT/build/bin"

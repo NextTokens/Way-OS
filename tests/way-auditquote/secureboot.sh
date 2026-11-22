@@ -16,7 +16,9 @@ secureboot_keys
 export WL_KERNEL_OUT
 export WL_AUDITQUOTE_OUT=${WL_AUDITQUOTE_OUT:-$WL/local/build/way-auditquote}
 mkdir -p "$WL_SECUREBOOT_SCRATCH/test"
-TOOLS=$WL/local/toolroot
+TOOLS=${WL_TOOLROOT:-$WL/local/toolroot}
+case "$TOOLS" in /*) ;; *) TOOLS=$WL/$TOOLS ;; esac
+TOOLROOT=$TOOLS
 if [ ! -f "$TOOLS/usr/lib/systemd/ukify" ]; then
     # Only the UKI tools are needed here; leave the shared toolroot to its owner.
     TOOLS=$WL_SECUREBOOT_SCRATCH/tools
@@ -34,13 +36,15 @@ payload=$(sh tests/way-auditquote/build.sh)
 cp "$payload/bin/way-auditlog" "$payload/bin/probe" "$payload/bin/tpm-fault" "$WL_SECUREBOOT_SCRATCH/test/"
 cp tests/way-auditquote/secureboot-test.sh "$WL_SECUREBOOT_SCRATCH/test/test.sh"
 cp tests/way-auditquote/secureboot-replay-test.sh tests/way-auditquote/measured.sh "$WL_SECUREBOOT_SCRATCH/test/"
+jitter_lib=
+[ -f "$TOOLROOT/usr/lib/x86_64-linux-gnu/libjitterentropy.a" ] && jitter_lib=-ljitterentropy
 cc -static -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations \
-    -I "$WL/tests/way-audit/verify" -I "$WL/local/toolroot/usr/include" \
-    -I "$WL/local/toolroot/usr/include/x86_64-linux-gnu" \
+    -I "$WL/tests/way-audit/verify" -I "$TOOLROOT/usr/include" \
+    -I "$TOOLROOT/usr/include/x86_64-linux-gnu" \
     -o "$WL_SECUREBOOT_SCRATCH/test/secureboot-replay" \
     tests/way-auditquote/secureboot-replay.c tests/way-audit/verify/wa_tpm.c \
     "$WL_AUDITQUOTE_OUT/libauditlog.a" \
-    -L "$WL/local/toolroot/usr/lib/x86_64-linux-gnu" -lcrypto -lz -lzstd -ljitterentropy
+    -L "$TOOLROOT/usr/lib/x86_64-linux-gnu" -lcrypto -lz -lzstd $jitter_lib
 mkdir -p "$WL_SECUREBOOT_SCRATCH/test/payload"
 ln -sfn ../test.sh "$WL_SECUREBOOT_SCRATCH/test/payload/test.sh"
 name=${WL_AUDITQUOTE_SECUREBOOT_NAME:-way-auditquote-secureboot}

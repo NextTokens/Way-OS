@@ -70,8 +70,10 @@ def main():
         cmdline = 'console=ttyS0,115200 panic=-1 way.release-permissive=' + mode
         if mode == 'middle':
             cmdline += ' lsm=capability,landlock,yama,ipe,apparmor,bpf,ima'
-        command('python3', ROOT / 'local/toolroot/usr/lib/systemd/ukify', 'build',
-                '--stub=' + str(ROOT / 'local/toolroot/usr/lib/systemd/boot/efi/linuxx64.efi.stub'),
+        raw_tr = os.environ.get('WL_TOOLROOT')
+        tr_root = Path(raw_tr) if raw_tr and Path(raw_tr).is_absolute() else ROOT / (raw_tr or 'local/toolroot')
+        command('python3', tr_root / 'usr/lib/systemd/ukify', 'build',
+                '--stub=' + str(tr_root / 'usr/lib/systemd/boot/efi/linuxx64.efi.stub'),
                 '--linux=' + str(KERNEL / 'arch/x86/boot/bzImage'),
                 '--initrd=' + str(ROOT / 'local/build/initramfs-way-releasekeys-quote.cpio.gz'),
                 '--cmdline=' + cmdline,

@@ -7,9 +7,10 @@ RUSTFLAGS ?=
 CFLAGS ?=
 # The OpenSSL headers and the static libraries the program links (the tool root's on the
 # build machine): parameters, given on the command line.
-OPENSSL_ROOT := $(ROOT)/local/toolroot/usr
-CRYPTO := $(ROOT)/local/toolroot/usr/lib/x86_64-linux-gnu/libcrypto.a
-CRYPTO_LIBS := -l static=crypto -l static=z -l static=zstd -l static=jitterentropy
+TOOLROOT := $(if $(WL_TOOLROOT),$(if $(filter /%,$(WL_TOOLROOT)),$(WL_TOOLROOT),$(abspath $(ROOT)/$(WL_TOOLROOT))),$(ROOT)/local/toolroot)
+OPENSSL_ROOT := $(TOOLROOT)/usr
+CRYPTO := $(TOOLROOT)/usr/lib/x86_64-linux-gnu/libcrypto.a
+CRYPTO_LIBS := -l static=crypto -l static=z -l static=zstd $(if $(wildcard $(dir $(CRYPTO))libjitterentropy.a),-l static=jitterentropy)
 # Compile and link properties: services/compat/buildflags.sh, the one place they are written.
 $(foreach v,CC AR RUSTC CFLAGS CPPFLAGS LDFLAGS RUSTFLAGS,$(if $(filter environment%,$(origin $(v))),$(error $(v) is read from the command line only, not from the environment)))
 ifneq ($(findstring remap-path-,$(RUSTFLAGS)),)

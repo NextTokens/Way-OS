@@ -511,8 +511,21 @@ def enrol(args):
             path = folder / name[1:]
             path.write_bytes(value)
             measure_args.append('--' + ('osrel' if name == '.osrel' else name[1:]) + '=' + str(path))
+        measure_env = dict(os.environ)
+        tool_path = Path(args.measure_tool).resolve()
+        if len(tool_path.parents) >= 4:
+            tool_root = tool_path.parents[3]
+            lib_dirs = [str(p) for p in (
+                tool_root / 'usr/lib/x86_64-linux-gnu/systemd',
+                tool_root / 'usr/lib/x86_64-linux-gnu',
+            ) if p.is_dir()]
+            if lib_dirs:
+                existing = measure_env.get('LD_LIBRARY_PATH')
+                measure_env['LD_LIBRARY_PATH'] = os.pathsep.join(
+                    lib_dirs + ([existing] if existing else []))
         output = subprocess.check_output([str(args.measure_tool), 'calculate',
-                                          '--bank=sha256', *measure_args], text=True)
+                                          '--bank=sha256', *measure_args], text=True,
+                                         env=measure_env)
     predicted = re.findall(r'^11:sha256=([0-9a-f]{64})$', output, re.M)
     if not predicted:
         raise ValueError('systemd-measure did not calculate PCR 11')
@@ -577,7 +590,7 @@ def main():
     module = sub.add_parser('sign-module'); module.add_argument('keys'); module.add_argument('sign_file'); module.add_argument('module'); module.add_argument('--manifest', required=True); module.set_defaults(func=sign_module)
     unsign = sub.add_parser('module-unsign'); unsign.add_argument('module'); unsign.set_defaults(func=unsign_module)
     model = sub.add_parser('sign-model'); model.add_argument('keys'); model.add_argument('model'); model.add_argument('output'); model.add_argument('--work', required=True); model.add_argument('--manifest', required=True); model.set_defaults(func=sign_model)
-    boot = sub.add_parser('enrol'); boot.add_argument('keys'); boot.add_argument('uki'); boot.add_argument('trusted_pcrs'); boot.add_argument('output'); boot.add_argument('report'); boot.add_argument('--work', required=True); boot.add_argument('--event-log'); boot.add_argument('--test-only-unverified', action='store_true'); boot.add_argument('--measure-tool', default='local/toolroot/usr/lib/systemd/systemd-measure'); boot.add_argument('--name'); boot.set_defaults(func=enrol)
+    boot = sub.add_parser('enrol'); boot.add_argument('keys'); boot.add_argument('uki'); boot.add_argument('trusted_pcrs'); boot.add_argument('output'); boot.add_argument('report'); boot.add_argument('--work', required=True); boot.add_argument('--event-log'); boot.add_argument('--test-only-unverified', action='store_true'); boot.add_argument('--measure-tool', default=os.path.join(os.environ.get('WL_TOOLROOT') or 'local/toolroot', 'usr/lib/systemd/systemd-measure')); boot.add_argument('--name'); boot.set_defaults(func=enrol)
     rev = sub.add_parser('revoke'); rev.add_argument('keys'); rev.add_argument('vars'); rev.add_argument('output'); rev.add_argument('sbat'); rev.add_argument('virt_fw_vars'); rev.add_argument('--uki', required=True); rev.add_argument('--name'); rev.add_argument('--generation', type=int, required=True); rev.add_argument('--owner-guid', default='9ee20b23-c64d-4cdb-a0b1-6db8c8510aad'); rev.set_defaults(func=revoke)
     embed = sub.add_parser('embed-kernel'); embed.add_argument('uki'); embed.add_argument('kernel'); embed.set_defaults(func=embed_kernel)
     sbat = sub.add_parser('sbat-set'); sbat.add_argument('input'); sbat.add_argument('output'); sbat.add_argument('--generation', type=int, required=True); sbat.set_defaults(func=set_sbat)

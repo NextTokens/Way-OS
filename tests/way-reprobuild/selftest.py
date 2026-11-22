@@ -17,7 +17,22 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRATCH = Path(os.environ.get('TMPDIR', ROOT / 'local/tmp/way-reprobuild')).resolve()
-DEBUGFS = ROOT / 'local/toolroot/usr/sbin/debugfs'
+_raw_toolroot = os.environ.get('WL_TOOLROOT')
+TOOLROOT = (Path(_raw_toolroot) if _raw_toolroot and Path(_raw_toolroot).is_absolute()
+            else ROOT / (_raw_toolroot or 'local/toolroot'))
+DEBUGFS = TOOLROOT / 'usr/sbin/debugfs'
+
+
+def toolroot_env():
+    lib_dirs = [str(p) for p in (
+        TOOLROOT / 'usr/lib/x86_64-linux-gnu/systemd',
+        TOOLROOT / 'usr/lib/x86_64-linux-gnu',
+    ) if p.is_dir()]
+    env = dict(os.environ)
+    if lib_dirs:
+        existing = env.get('LD_LIBRARY_PATH')
+        env['LD_LIBRARY_PATH'] = os.pathsep.join(lib_dirs + ([existing] if existing else []))
+    return env
 
 
 def scanner_test(work):
@@ -277,19 +292,20 @@ def crafted_image_test(check, work, initramfs):
 
 def crafted_fat_test(check, work):
     """Exercise FAT names, chain lengths and a bomb in a UKI section."""
-    mtools = ROOT / 'local/toolroot/usr/bin'
+    mtools = TOOLROOT / 'usr/bin'
+    tr_env = toolroot_env()
     def volume(label):
         partition = work / f'{label}.fat'
         with partition.open('wb') as stream:
             stream.truncate(64 * 1024 * 1024)
-        subprocess.run([str(ROOT / 'local/toolroot/usr/sbin/mkfs.vfat'), '-F', '32',
-                        str(partition)], check=True,
+        subprocess.run([str(TOOLROOT / 'usr/sbin/mkfs.vfat'), '-F', '32',
+                        str(partition)], check=True, env=tr_env,
                        stdout=subprocess.DEVNULL)
         return partition
 
-    zstd = ROOT / 'local/toolroot/usr/bin/zstd'
+    zstd = TOOLROOT / 'usr/bin/zstd'
     archive = cpio_entry('bomb', b'Z' * (1024 * 1024)) + cpio_entry('TRAILER!!!', b'')
-    compressed = subprocess.check_output([str(zstd), '-q', '-c'], input=archive)
+    compressed = subprocess.check_output([str(zstd), '-q', '-c'], input=archive, env=tr_env)
     sections = ((b'.osrel', b'ID=way\n'), (b'.cmdline', b'UKI_SECTION_NEEDLE'),
                 (b'.linux', fixture_bzimage(b'KERNEL_EXPANDED_NEEDLE')),
                 (b'.initrd', compressed + b'\0' * 165))
@@ -758,9 +774,10 @@ def compressed_test(check, work):
     pattern = b'A' * 128
     patterns = [('hidden', pattern, 'utf-8')]
     failures = []
-    zstd = ROOT / 'local/toolroot/usr/bin/zstd'
+    zstd = TOOLROOT / 'usr/bin/zstd'
     if not zstd.is_file():
         raise RuntimeError('missing zstd in tool root; run tools/fetch-toolroot.sh')
+    tr_env = toolroot_env()
     config = work / 'vmlinux'
     config.write_bytes(b'ELF IKCFG_ST' + gzip.compress(b'CONFIG_NOTE=' + pattern + b'\n') + b'IKCFG_ED')
     assert check.hits([check.embedded_config(config)], patterns).get('hidden') is not None
@@ -777,7 +794,7 @@ def compressed_test(check, work):
 
     compressed_module = work / 'fixture.ko.zst'
     subprocess.run([str(zstd), '-q', '-f', '-o', str(compressed_module)],
-                   input=pattern + b'\n', check=True)
+                   input=pattern + b'\n', env=tr_env, check=True)
     assert not check.hits(check.file_chunks(compressed_module), patterns)
     check.scan_expanded(compressed_module, 'module', patterns, work, failures)
     assert any(item.startswith('module: hidden') for item in failures)
@@ -786,7 +803,7 @@ def compressed_test(check, work):
                cpio_entry('lib/modules/fixture.ko.zst', compressed_module.read_bytes()) +
                cpio_entry('TRAILER!!!', b''))
     initramfs = work / 'initrd.img-fixture'
-    subprocess.run([str(zstd), '-q', '-f', '-o', str(initramfs)], input=archive, check=True)
+    subprocess.run([str(zstd), '-q', '-f', '-o', str(initramfs)], input=archive, env=tr_env, check=True)
     assert not check.hits(check.file_chunks(initramfs), patterns)
     check.scan_expanded(initramfs, 'initramfs', patterns, work, failures, archive=True)
     assert any(item.startswith('initramfs: hidden') for item in failures)
@@ -802,7 +819,7 @@ def compressed_test(check, work):
     assert any('early cpio byte' in item for item in early_failures)
     assert any('decompressed byte' in item for item in early_failures)
 
-    remote = ROOT / 'local/toolroot/usr/lib/systemd/systemd-journal-remote'
+    remote = TOOLROOT / 'usr/lib/systemd/systemd-journal-remote'
     if not remote.is_file():
         raise RuntimeError('missing systemd-journal-remote in tool root; run tools/fetch-toolroot.sh')
     export = work / 'fixture.export'
@@ -813,11 +830,8 @@ def compressed_test(check, work):
         b'_MACHINE_ID=00000000000000000000000000000002\n'
         b'MESSAGE=' + b'A' * 4000 + b'B' * 4000 + b'\n\n')
     journal = work / 'fixture.journal'
-    env = dict(os.environ)
-    lib = ROOT / 'local/toolroot/usr/lib/x86_64-linux-gnu'
-    env['LD_LIBRARY_PATH'] = str(lib)
     subprocess.run([str(remote), '--compress=yes', '-o', str(journal), str(export)],
-                   env=env, check=True, stdout=subprocess.DEVNULL)
+                   env=tr_env, check=True, stdout=subprocess.DEVNULL)
     assert not check.hits(check.file_chunks(journal), patterns)
     check.scan_journal(journal, 'journal', patterns, work, failures)
     assert any(item.startswith('journal: hidden') for item in failures)

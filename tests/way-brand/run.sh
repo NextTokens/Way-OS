@@ -13,7 +13,10 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export TMPDIR=${WL_BRAND_SCRATCH:-$WL/local/tmp/way-brand-test}
-export PATH="$WL/local/toolroot/usr/sbin:$WL/local/toolroot/usr/bin:$PATH" PYTHONDONTWRITEBYTECODE=1
+TOOLROOT=${WL_TOOLROOT:-$WL/local/toolroot}
+case "$TOOLROOT" in /*) ;; *) TOOLROOT=$WL/$TOOLROOT ;; esac
+export PATH="$TOOLROOT/usr/sbin:$TOOLROOT/usr/bin:$PATH" PYTHONDONTWRITEBYTECODE=1
+export LD_LIBRARY_PATH="$TOOLROOT/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 mkdir -p "$TMPDIR"
 rc=0
 python3 "$WL/tests/way-brand/brand_test.py" || rc=1

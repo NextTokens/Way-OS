@@ -3,9 +3,12 @@
 # Copy programs with the shared libraries and the ELF loader they need into a guest
 # payload, all from the selected tool root (WL_TOOLROOT, resolved as env.sh resolves it).
 #
-#   sh tools/toolroot-closure.sh <program>... --into <folder> [--lib <folder>]
+#   sh tools/toolroot-closure.sh [--tool] <program>... --into <folder> [--lib <folder>]
 #       each program goes into <folder>, its libraries and loader into --lib
-#       (default <folder>/lib); one line per copied file with its sha256.
+#       (default <folder>/lib); one line per copied file with its sha256. A program
+#       after --tool is a tool-root program (the TPM emulator, even when a caller names
+#       another file): under a non-default tool root it must lie inside that tool root,
+#       or the copy fails; a program without --tool is one the suite built.
 #   sh tools/toolroot-closure.sh --which <name>
 #       prints the program of that name to close: the selected tool root's (its guest
 #       runtime first), or /usr/bin/<name> under the default tool root.
@@ -68,6 +71,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --into) [ $# -ge 2 ] || fail "--into needs a folder"; into=$2; shift 2 ;;
         --lib) [ $# -ge 2 ] || fail "--lib needs a folder"; lib=$2; shift 2 ;;
+        --tool) [ $# -ge 2 ] || fail "--tool needs a program"; shift ;;
         *) programs="$programs$1
 "; shift ;;
     esac

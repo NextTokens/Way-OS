@@ -35,7 +35,7 @@ for c in $CLIENTS; do
     cp "$S/old/$c" "$PAYLOAD/old/"
 done
 SWTPM=${WL_SWTPM:-$(sh "$WL/tools/toolroot-closure.sh" --which swtpm)}
-sh "$WL/tools/toolroot-closure.sh" "$SWTPM" --into "$PAYLOAD/swtpm" >&2
+sh "$WL/tools/toolroot-closure.sh" --tool "$SWTPM" --into "$PAYLOAD/swtpm" >&2
 cp "$WL"/tests/way-interface/guest/*.sh "$PAYLOAD/"
 cp "$WL/tests/way-interface/guest/bases" "$PAYLOAD/"
 chmod 755 "$PAYLOAD"/bin/* "$PAYLOAD"/ship/* "$PAYLOAD"/old/* "$PAYLOAD"/*.sh

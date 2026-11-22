@@ -7,7 +7,8 @@
 #   WL_KERNEL_SRC   kernel tree that has the audit chain (default linux/)
 #   WL_TEST_OUT     where to put the payload
 #                   (default local/tmp/way-audit/payload-<mode>)
-#   WL_SWTPM        the TPM emulator to put in the guest (default /usr/bin/swtpm)
+#   WL_SWTPM        the TPM emulator to put in the guest (default: the selected tool
+#                   root's; under a non-default tool root it must lie inside it)
 # Prints the payload directory. tests/way-audit/run.sh does the rest.
 set -eu
 
@@ -55,7 +56,7 @@ gcc $CFLAGS -pthread -I "$WL/tests/way-lsm/guest" -o "$PAYLOAD/way_audit_guest" 
 if [ "$MODE" != notpm ]; then
     SWTPM="${WL_SWTPM:-$(sh "$WL/tools/toolroot-closure.sh" --which swtpm)}"
     [ -x "$SWTPM" ] || fail "no TPM emulator at $SWTPM (set WL_SWTPM)"
-    sh "$WL/tools/toolroot-closure.sh" "$SWTPM" --into "$PAYLOAD/swtpm" >&2 ||
+    sh "$WL/tools/toolroot-closure.sh" --tool "$SWTPM" --into "$PAYLOAD/swtpm" >&2 ||
         fail "could not copy $SWTPM with its libraries from the selected tool root"
     [ -f "$PAYLOAD/swtpm/lib/ld-linux-x86-64.so.2" ] ||
         fail "could not find the dynamic loader $SWTPM needs"

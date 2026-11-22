@@ -27,7 +27,7 @@ cc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Werror -I "$HEADERS" \
 # A module the instance kernel ships anyway (it has no samples), loaded and removed by the probe.
 cp "$OUT/net/netfilter/xt_mark.ko" "$PAYLOAD/test_module.ko"
 SWTPM=${WL_SWTPM:-$(sh "$WL/tools/toolroot-closure.sh" --which swtpm)}
-sh "$WL/tools/toolroot-closure.sh" "$SWTPM" --into "$PAYLOAD/swtpm" >&2
+sh "$WL/tools/toolroot-closure.sh" --tool "$SWTPM" --into "$PAYLOAD/swtpm" >&2
 cp "$WL"/tools/instance/payloads/way-w1/*.sh "$PAYLOAD/"
 cp "$WL/tools/instance/payloads/way-w1/bases" "$PAYLOAD/"
 chmod 755 "$PAYLOAD"/bin/* "$PAYLOAD"/*.sh

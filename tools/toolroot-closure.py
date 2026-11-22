@@ -181,13 +181,17 @@ class Closure:
                     return base, real
         raise Refusal(f'the loader {interp} is not in the tool root {self.root}')
 
-    def close(self, programs):
-        """[(kind, real source, destination name, subfolder)] for every file to copy."""
+    def close(self, programs, tools=()):
+        """[(kind, real source, destination name, subfolder)] for every file to copy.
+        A program in tools must itself lie inside the tool root."""
         files, libs = [], {}
         for program in programs:
             require(os.path.isfile(program), f'no program at {program}')
             real = Path(os.path.realpath(program))
             in_root = self.inside(program) is not None
+            require(in_root or program not in tools,
+                    f'the tool {program} resolves outside the tool root ({real}): '
+                    f'a program of the machine is not taken under this tool root')
             elf = Elf(real)
             require(elf.x86_64, f'{program}: not an x86-64 program')
             files.append(('toolroot' if in_root else 'program', real, Path(program).name, 'program'))
@@ -224,10 +228,14 @@ def sha256(path):
 def main(argv):
     args = list(argv)
     root = into = lib_dir = None
-    programs = []
+    programs, tools = [], []
     while args:
         arg = args.pop(0)
-        if arg in ('--root', '--into', '--lib'):
+        if arg == '--tool':
+            require(bool(args), '--tool needs a program')
+            tools.append(args[0])
+            programs.append(args.pop(0))
+        elif arg in ('--root', '--into', '--lib'):
             require(bool(args), f'{arg} needs a folder')
             value = args.pop(0)
             if arg == '--root':
@@ -239,11 +247,11 @@ def main(argv):
         else:
             programs.append(arg)
     require(root is not None and into is not None and programs,
-            'usage: toolroot-closure.py --root <tool root> <program>... --into <folder> [--lib <folder>]')
+            'usage: toolroot-closure.py --root <tool root> [--tool] <program>... --into <folder> [--lib <folder>]')
     into = Path(into)
     lib_dir = Path(lib_dir) if lib_dir else into / 'lib'
     closure = Closure(root)
-    files = closure.close(programs)
+    files = closure.close(programs, tools)
     into.mkdir(parents=True, exist_ok=True)
     lib_dir.mkdir(parents=True, exist_ok=True)
     lines = []

@@ -28,6 +28,6 @@ cc -static -O2 -Wall -Wextra -Werror -I "$OUT/include" -I "$WL/tests/way-audit/v
     "$OUT/libauditlog.a" -L "$TOOLROOT/usr/lib/x86_64-linux-gnu" -lcrypto \
     -lz -lzstd $jitter_lib
 SWTPM=${WL_SWTPM:-$(sh "$WL/tools/toolroot-closure.sh" --which swtpm)}
-sh "$WL/tools/toolroot-closure.sh" "$SWTPM" --into "$PAYLOAD/swtpm" >&2
+sh "$WL/tools/toolroot-closure.sh" --tool "$SWTPM" --into "$PAYLOAD/swtpm" >&2
 chmod 755 "$PAYLOAD/bin/"* "$PAYLOAD/"*.sh
 printf '%s\n' "$PAYLOAD"

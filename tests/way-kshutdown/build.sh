@@ -29,7 +29,7 @@ echo "$MODE" > "$PAYLOAD/mode"
 case "$CASE" in net*) ;; *)
     SWTPM=${WL_SWTPM:-$(sh "$WL/tools/toolroot-closure.sh" --which swtpm)}
     [ -x "$SWTPM" ] || { echo "build: no TPM emulator at $SWTPM (set WL_SWTPM)" >&2; exit 1; }
-    sh "$WL/tools/toolroot-closure.sh" "$SWTPM" --into "$PAYLOAD/swtpm" >&2
+    sh "$WL/tools/toolroot-closure.sh" --tool "$SWTPM" --into "$PAYLOAD/swtpm" >&2
     [ -f "$PAYLOAD/swtpm/lib/ld-linux-x86-64.so.2" ] || { echo "build: no dynamic loader for $SWTPM" >&2; exit 1; }
     ;;
 esac

@@ -68,6 +68,8 @@ class ToolrootClosureTest(unittest.TestCase):
         (cls.repo / 'tools').mkdir(parents=True)
         for name in ('toolroot-closure.sh', 'toolroot-closure.py', 'toolroot-select.sh'):
             shutil.copy2(ROOT / 'tools' / name, cls.repo / 'tools' / name)
+        (cls.repo / 'kernel/bpf/sched').mkdir(parents=True)
+        shutil.copy2(ROOT / 'kernel/bpf/sched/Makefile', cls.repo / 'kernel/bpf/sched/Makefile')
         (cls.repo / 'local/toolroot').mkdir(parents=True)
         # The fixture tool root: a guest runtime with a C library, its loader, a library
         # reached by a link, one reached through RUNPATH only, and one host-part library.
@@ -224,6 +226,58 @@ class ToolrootClosureTest(unittest.TestCase):
             (self.debian / 'usr/include/linux').rmdir()
         self.assertEqual((result.returncode, result.stdout),
                          (0, f'{self.debian.resolve()}/usr/include\n'))
+
+    def test_tool_override_outside_the_tool_root_fails(self):
+        # A machine TPM emulator named by WL_SWTPM is refused under a non-default tool root
+        # (the suites pass it with --tool), and taken as before under the default one.
+        machine = os.path.realpath(shutil.which('true') or '/bin/true')
+        result = self.run_helper(['--tool', machine, '--into', str(self.fresh('tool-out'))])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f'the tool {machine} resolves outside the tool root', result.stderr)
+        self.assertFalse((self.base / 'out/tool-out/.way-closure').exists())
+        inside = str(self.debian / 'guest/usr/bin/prog')
+        result = self.run_helper(['--tool', inside, '--into', str(self.fresh('tool-in'))])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.run_helper(['--tool', machine, '--into', str(self.fresh('tool-default'))],
+                                 toolroot=None)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.base / 'out/tool-default' / Path(machine).name).is_file())
+
+    def bpf_flags(self, toolroot, *extra):
+        env = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT', 'MULTIARCH_INCLUDE')}
+        if toolroot is not None:
+            env['WL_TOOLROOT'] = toolroot
+        return subprocess.run(['make', '-s', '-C', str(self.base), '-f',
+                               str(self.repo / 'kernel/bpf/sched/Makefile'),
+                               '--eval', 'way-flags: ; @echo $(BPF_FLAGS)', 'way-flags',
+                               'SRC=/none', 'OUT=/none'] + list(extra),
+                              env=env, text=True, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=60, check=False)
+
+    def test_bpf_makefile_follows_the_selected_tool_root(self):
+        for toolroot in (None, '', 'local/toolroot'):
+            result = self.bpf_flags(toolroot)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f'-idirafter /usr/include/{MULTIARCH} ', result.stdout + ' ')
+        # A non-default tool root without headers: the Makefile itself refuses.
+        result = self.bpf_flags('local/toolroot-debian')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('no C header folder for the selected tool root', result.stderr)
+        include = self.debian / 'usr/include'
+        (include / 'linux').mkdir(parents=True)
+        try:
+            result = self.bpf_flags('local/toolroot-debian')
+            refused = self.bpf_flags('local/toolroot-debian', f'MULTIARCH_INCLUDE=/usr/include/{MULTIARCH}')
+            escaped = self.bpf_flags('local/toolroot-debian',
+                                     f'MULTIARCH_INCLUDE={include.resolve()}/../../../../../../../../../../usr/include')
+        finally:
+            (include / 'linux').rmdir()
+            include.rmdir()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f'-idirafter {include.resolve()}/{MULTIARCH} ', result.stdout + ' ')
+        for bad in (refused, escaped):
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("lies outside the selected tool root's headers", bad.stderr)
 
     def test_selected_root_without_the_program_fails(self):
         result = self.run_helper(['--which', 'swtpm'])

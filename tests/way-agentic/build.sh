@@ -36,7 +36,7 @@ cc -static -O2 -std=gnu11 -Wall -Wextra -Werror -o "$payload/bin/way-askd" \
 cc -static -O2 -std=gnu11 -Wall -Wextra -Werror -o "$payload/bin/no-provider-broker" \
  tests/way-agentic/no_provider.c services/broker/server.c services/broker/protocol.c services/compat/way_ipc.c services/compat/way_proc.c
 swtpm=${WL_SWTPM:-$(sh tools/toolroot-closure.sh --which swtpm)}
-sh tools/toolroot-closure.sh "$swtpm" --into "$payload/swtpm" >&2
+sh tools/toolroot-closure.sh --tool "$swtpm" --into "$payload/swtpm" >&2
 cp tools/instance/payloads/way-agentic/*.sh "$payload/"
 cp tools/instance/payloads/way-agentic/bases "$payload/"
 cp tests/way-agentic/user-test.sh "$payload/"

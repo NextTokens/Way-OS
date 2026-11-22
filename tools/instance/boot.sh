@@ -48,8 +48,29 @@ CPUS="${WL_VM_CPUS:-4}"
 SECONDS_LIMIT="${WL_VM_SECONDS:-600}"
 
 fail() { echo "boot: $*" >&2; exit 2; }
+# kernel_tmpdir: a suite's TMPDIR that does not exist yet (a clean checkout's local/tmp/<suite>) is
+# made before the shared check (tools/kernel-guest-verify.sh) makes its scratch in it, when the
+# path, resolved physically from its nearest existing folder, lies inside the checkout's
+# local/tmp; any other TMPDIR is left as it is (and the check fails as before).
+kernel_tmpdir() {
+    _kt_dir=${TMPDIR:-}
+    case "$_kt_dir" in /*) ;; *) return 0 ;; esac
+    case "/$_kt_dir/" in */../*|*/./*) return 0 ;; esac
+    [ ! -e "$_kt_dir" ] && [ ! -L "$_kt_dir" ] || return 0
+    _kt_base=$(CDPATH= cd -P -- "${WL:?}" 2> /dev/null && pwd -P)/local/tmp || return 0
+    if [ -d "$WL/local/tmp" ]; then _kt_base=$(CDPATH= cd -P -- "$WL/local/tmp" && pwd -P) || return 0; fi
+    _kt_up=${_kt_dir%/} _kt_rest=
+    while [ ! -e "$_kt_up" ] && [ ! -L "$_kt_up" ]; do
+        _kt_rest=/${_kt_up##*/}$_kt_rest
+        _kt_up=${_kt_up%/*}
+        [ -n "$_kt_up" ] || return 0
+    done
+    _kt_real=$(CDPATH= cd -P -- "$_kt_up" 2> /dev/null && pwd -P)$_kt_rest || return 0
+    case "$_kt_real" in "$_kt_base"/?*) mkdir -p -- "$_kt_real" 2> /dev/null || : ;; esac
+}
 if [ "${WL_INSTANCE_DISK_BOOT:-0}" != 1 ]; then
     [ -f "$KERNEL" ] || fail "no kernel image at $KERNEL (see docs/interfaces/way-instance.md)"
+    kernel_tmpdir
     # A guest build's output boots only when it passes the shared check (a host build's passes).
     sh "$WL/tools/kernel-guest-verify.sh" "$OUT" || fail "the kernel output $OUT does not pass the shared check of a guest build"
 fi

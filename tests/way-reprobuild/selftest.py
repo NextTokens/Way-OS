@@ -1738,6 +1738,64 @@ def guest_verify_test(work):
     print(f'way-reprobuild: guest output check self-test PASS ({refusals} refusals, a whole output passes)')
 
 
+KERNEL_TMPDIR_ENTRIES = ('tools/kernel-out.sh', 'tools/kernel-variant.sh', 'tools/run-vm.sh',
+                         'tools/mk-initramfs.sh', 'tools/instance/boot.sh',
+                         'tools/instance/mk-modules.sh', 'tools/instance/prepare.sh')
+
+
+def suite_tmpdir_test(work):
+    """A suite that exports TMPDIR=$WL/local/tmp/<suite> before its kernel entry, in a clean
+    checkout where that folder does not exist yet: the entries that reach the shared check on its
+    behalf make that folder first (kernel_tmpdir), and only when it lies inside the checkout's
+    local/tmp; the check itself is unchanged. Each entry holds the same kernel_tmpdir and calls it
+    before its check."""
+    base = work / 'suite-tmpdir'
+    base.mkdir()
+    env = dict(os.environ)
+    env.pop('WL_KERNEL_REQUIRE_GUEST_BOOT', None)
+    texts = {}
+    for entry in KERNEL_TMPDIR_ENTRIES:
+        text = (ROOT / entry).read_text()
+        start = text.index('# kernel_tmpdir: ')
+        texts[entry] = text[start:text.index('\n}\n', start)]
+        call = text.index('kernel_tmpdir\n', text.index('\n}\n', start))
+        check = text.index('tools/kernel-guest-verify.sh" ', start)
+        assert call < check, f'{entry} calls kernel_tmpdir after its shared check'
+    assert len(set(texts.values())) == 1, 'the entries hold different kernel_tmpdir functions'
+
+    def kernel_out(out, tmpdir):
+        return subprocess.run(['sh', '-c', 'WL=$1; . "$WL/tools/kernel-out.sh"; WL_KERNEL_OUT=$2; kernel_out instance',
+                               'sh', str(ROOT), str(out)], env=dict(env, TMPDIR=str(tmpdir)),
+                              capture_output=True, text=True)
+    failures = []
+    good = guest_output_fixture(base, 'good')
+    extra = guest_output_fixture(base, 'extra')
+    (extra / 'drivers/way/old.ko').write_bytes(b'old')
+    suite = base / 'local-tmp' / 'way-suite'
+    result = kernel_out(good, suite)
+    if result.returncode != 0 or not suite.is_dir():
+        failures.append(f'a whole guest output under a missing suite TMPDIR: {result.returncode} {result.stderr!r}')
+    suite = base / 'local-tmp' / 'way-other'
+    result = kernel_out(extra, suite)
+    if not (result.returncode != 0 and 'does not list' in result.stderr):
+        failures.append(f'an extra file under a missing suite TMPDIR is not refused ({result.stderr!r})')
+    # Outside the checkout's local/tmp (still inside the checkout): left alone, refused as before.
+    outside = ROOT / 'local' / f'way-reprobuild-not-tmp-{os.getpid()}'
+    assert not outside.exists()
+    result = kernel_out(good, outside / 'suite')
+    if result.returncode == 0 or outside.exists():
+        failures.append(f'a missing TMPDIR outside local/tmp was made or passed ({result.stderr!r})')
+    # Below local/tmp by spelling, but through a link that leads out of it: left alone.
+    link = base / 'to-local'
+    link.symlink_to(ROOT / 'local', target_is_directory=True)
+    result = kernel_out(good, link / outside.name / 'suite')
+    if result.returncode == 0 or outside.exists():
+        failures.append(f'a missing TMPDIR reached through a link out of local/tmp was made or passed ({result.stderr!r})')
+    assert not failures, f'{len(failures)} suite TMPDIR cases fail:\n' + '\n'.join(failures)
+    print(f'way-reprobuild: suite TMPDIR self-test PASS ({len(KERNEL_TMPDIR_ENTRIES)} entries make a missing'
+          ' suite TMPDIR inside local/tmp before the shared check, and no other)')
+
+
 def boot_refusal_test(work):
     """tools/instance/boot.sh boots a guest build's output only when it passes the shared check: an
     altered one named by WL_KERNEL_OUT is refused before QEMU starts (and before /dev/kvm is asked)."""
@@ -2944,6 +3002,7 @@ def main():
         guest_stage_test(check, work)
         builder_test(work)
         guest_verify_test(work)
+        suite_tmpdir_test(work)
         layer_record_test(work)
         boot_refusal_test(work)
         module_folder_test(work)

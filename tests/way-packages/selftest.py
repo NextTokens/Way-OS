@@ -402,10 +402,19 @@ def debian_tree(kind='standard'):
 KERNEL_SRC = Path(os.environ.get('WL_KERNEL_SRC', ROOT / 'linux'))
 
 
+def build_env():
+    """The one compiler every fixture program is built with: the selected tool root's (WL_TOOLROOT,
+    or local/toolroot-debian when unset), its wrappers (tools/toolroot-bin) first on PATH, as
+    env.sh puts them; never the build machine's own compiler."""
+    return dict(os.environ, TMPDIR=str(SCRATCH),
+                PATH=os.pathsep.join([str(ROOT / 'tools/toolroot-bin'), os.environ.get('PATH', '')]))
+
+
 def build_rows(out, link='dynamic'):
     """Every program row of the standard image built through its recipe into out, linked as
-    image/guest-build.sh links them (LINK=dynamic) or as a test build (LINK=static)."""
-    env = dict(os.environ, TMPDIR=str(SCRATCH))
+    image/guest-build.sh links them (LINK=dynamic) or as a test build (LINK=static), each with
+    the selected tool root's compiler (build_env)."""
+    env = build_env()
     commands = [
         ['make', '-s', '-C', 'services', 'BACKEND=kernel', f'OUT={out}/w1', f'KERNEL_SRC={KERNEL_SRC}'],
         ['make', '-s', '-C', 'services/auditlog', f'OUT={out}/auditlog', f'KERNEL_SRC={KERNEL_SRC}', f'LINK={link}'],
@@ -423,11 +432,14 @@ def build_rows(out, link='dynamic'):
 
 
 def as_debian(data):
-    """A file built here, its compiler and C-library records rewritten in place (same length) to
-    what Debian's toolchain writes, and the linker record Debian's rustc does not write blanked:
-    the stand-in for a file built in the Debian builder guest."""
-    data = data.replace(b'GCC: (Ubuntu ', b'GCC: (Debian ').replace(b'(Ubuntu GLIBC ', b'(Debian GLIBC ')
-    return re.sub(rb'Linker: LLD [^\0]*', lambda match: b'\0' * len(match[0]), data)
+    """A file built here with the selected tool root's compilers (build_env), unchanged: the
+    stand-in for a file built in the Debian builder guest. Every compiler record in it must be
+    Debian's; a fixture built with any other compiler stops the self-test."""
+    foreign = sorted({m.decode(errors='replace') for m in re.findall(rb'GCC: \(([^)\0]*)\)', data)
+                      if not m.startswith(b'Debian ')})
+    if foreign:
+        raise SystemExit(f'way-packages selftest: a fixture program holds another compiler\'s record: {foreign}')
+    return data
 
 
 def comment_of(data, start):
@@ -529,8 +541,13 @@ def guest_build_cases(work):
     result('Debian: a program of ours not in the guest record is refused',
            code == 1 and "usr/lib/way-w1/agentd: a program file of no package and not this project's" in text
            and 'agentd (/usr/lib/way-w1/agentd): a program of the policy not recorded' in text, text[-600:])
-    host_ai = (out / 'ask/product/bin/ai').read_bytes()
-    code, text = judged(recorded(files, 'opt/way-ask/bin/ai', host_ai), 'guest-ubuntu-compiler')
+    # The build machine's compiler is never run here: the stand-in for a program it compiled is
+    # the program built with the selected root's compiler, its compiler record rewritten in
+    # place (same length) to name another vendor's build of the same version.
+    built_ai = (out / 'ask/product/bin/ai').read_bytes()
+    assert b'GCC: (Debian ' in built_ai, 'the fixture program carries no record of the Debian compiler'
+    machine_ai = built_ai.replace(b'GCC: (Debian ', b'GCC: (Native ')
+    code, text = judged(recorded(files, 'opt/way-ask/bin/ai', machine_ai), 'guest-machine-compiler')
     result('Debian: a recorded program compiled by the build machine\'s compiler is refused',
            code == 1 and 'opt/way-ask/bin/ai: compiled by another compiler than the one recorded' in text, text[-600:])
     flags = ROOT / 'services/compat/buildflags.sh'
@@ -542,7 +559,7 @@ def guest_build_cases(work):
                     '-pie', '-Wl,-z,relro', '-Wl,-z,lazy', '-Wl,-z,noexecstack', '-Wl,--build-id=sha1',
                     '-Wl,--as-needed', '-I', str(include), str(ROOT / 'desktop/prompt/failure.c'),
                     str(ROOT / 'services/compat/way_audit_kernel.c'), '-o', str(lazy)],
-                   check=True, env=dict(os.environ, TMPDIR=str(SCRATCH)))
+                   check=True, env=build_env())
     code, text = judged(recorded(files, 'usr/lib/way-prompt/way-prompt-failure', as_debian(lazy.read_bytes())),
                         'guest-lazy')
     result('Debian: a recorded dynamic program bound lazily is refused by its row',
@@ -551,7 +568,7 @@ def guest_build_cases(work):
     static_out = work / 'rows-static'
     subprocess.run(['prlimit', '--core=1:1', '--', 'sh', 'desktop/prompt/build.sh', f'OUT={static_out}',
                     f'KERNEL_SRC={KERNEL_SRC}'], cwd=ROOT, check=True, stdout=subprocess.DEVNULL,
-                   env=dict(os.environ, TMPDIR=str(SCRATCH)))
+                   env=build_env())
     static = as_debian((static_out / 'bin/way-prompt-failure').read_bytes())
     code, text = judged(recorded(files, 'usr/lib/way-prompt/way-prompt-failure', static), 'guest-static')
     result('Debian: a recorded static program whose row says dynamic is refused',
@@ -1245,16 +1262,18 @@ def exposure_case():
 
 def image_builders_case():
     """Every build that publishes an image runs check.py on it before it is moved into place."""
+    # The standard image's builder is Debian's only (its earlier base has left image/build.sh):
+    # its one check runs with the Debian base's rules.
     builders = {
-        'image/build.sh': ('standard', '"$OUT/way-test.new.qcow2"'),
-        'image/secureboot/build.sh': ('uefi', '"$WL_IMAGE_OUT/way-test.new.qcow2"'),
-        'services/agentic/image.sh': ('standard', '"$WL_IMAGE_OUT/way-agentic.new.qcow2"'),
+        'image/build.sh': ('standard', '"$OUT/way-test.new.qcow2"', '--base debian '),
+        'image/secureboot/build.sh': ('uefi', '"$WL_IMAGE_OUT/way-test.new.qcow2"', ''),
+        'services/agentic/image.sh': ('standard', '"$WL_IMAGE_OUT/way-agentic.new.qcow2"', ''),
     }
-    for path, (kind, image) in builders.items():
+    for path, (kind, image, base) in builders.items():
         # A guarded variable (${OUT:?}) names the same file.
         lines = [re.sub(r'\$\{(\w+):\?\}', r'$\1', line) for line in (ROOT / path).read_text().splitlines()]
         check = [n for n, line in enumerate(lines)
-                 if line.startswith(f'python3 image/packages/check.py {image} {kind} ')]
+                 if line.startswith(f'python3 image/packages/check.py {base}{image} {kind} ')]
         moved = [n for n, line in enumerate(lines) if line.startswith('mv ') and image in line]
         result(f'{path} checks its image ({kind}) before publishing it',
                len(check) == 1 and len(moved) == 1 and check[0] < moved[0], f'{check} {moved}')
@@ -1321,18 +1340,24 @@ def agreement_case():
 
 def staging_case():
     """image/build.sh puts in the payload's packages/ every file guest.py reads from there (the
-    host tests cannot run guest.py; a missing file would fail only in the builder guest)."""
+    host tests cannot run guest.py; a missing file would fail only in the builder guest). The
+    standard image is the Debian base's: its lists are image/packages/debian/'s, staged under
+    their own names beside guest.py."""
     guest_text = (ROOT / 'image/packages/guest.py').read_text()
     read = set(re.findall(r"HERE / '([^']+)'", guest_text))
     build = (ROOT / 'image/build.sh').read_text().replace('\\\n', ' ')
-    copied = set(re.findall(r'image/packages/([A-Za-z0-9_.-]+)', ' '.join(
+    copied = set(re.findall(r'image/packages/(?:debian/)?([A-Za-z0-9_.-]+)', ' '.join(
         line for line in build.splitlines() if line.lstrip().startswith('cp ') and '"$PAYLOAD/packages/"' in line)))
     written = set(re.findall(r'"\$PAYLOAD/packages/([A-Za-z0-9_.-]+)"', build))
     missing = sorted(read - copied - written)
     result('image/build.sh stages every file guest.py reads', bool(read) and not missing,
            f'missing {missing}')
-    sources = {p.name for p in (ROOT / 'image/packages').iterdir() if p.suffix == '.list'}
-    result('every list of image/packages is staged', sources <= copied, str(sorted(sources - copied)))
+    staged = re.findall(r'image/packages/[A-Za-z0-9_./-]+\.list', ' '.join(
+        line for line in build.splitlines() if line.lstrip().startswith('cp ') and '"$PAYLOAD/packages/"' in line))
+    sources = {f'image/packages/debian/{p.name}' for p in (ROOT / 'image/packages/debian').iterdir()
+               if p.suffix == '.list'}
+    result('every list of image/packages/debian is staged, and no other list',
+           bool(sources) and set(staged) == sources, str(sorted(set(staged) ^ sources)))
 
 
 INSTALL = re.compile(

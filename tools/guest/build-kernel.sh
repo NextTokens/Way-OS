@@ -134,7 +134,11 @@ echo "WAY-KBUILD built in $(( $(date +%s) - started ))s"
 out=$w/out
 res=$WAY_RESULTS/kernel
 mkdir -p "$res"
-files=$(sed -e '/^#/d' -e '/^[[:space:]]*$/d' "$here/export.list" | awk '{ print $1 }')
+# A file marked if-built is given back when this configuration made it.
+files=$(sed -e '/^#/d' -e '/^[[:space:]]*$/d' "$here/export.list" | while read -r file flags; do
+    case " $flags " in *' if-built '*) [ -e "$w/out/$file" ] || continue ;; esac
+    printf '%s\n' "$file"
+done)
 while read -r object; do
     files="$files ${object%.o}.ko"
 done < "$out/modules.order"

@@ -254,7 +254,7 @@ found=$(cd "$res" && find . -type f ! -name MANIFEST ! -name BUILD | sed 's@^\./
 [ "$listed" = "$found" ] || fail "the files the guest brought back are not the ones its manifest names"
 (cd "$res" && prlimit --core=1:1 -- sha256sum --quiet --strict -c MANIFEST) ||
     fail "a file the guest brought back does not match its manifest"
-for file in $(sed -e '/^#/d' -e '/^[[:space:]]*$/d' "$WL/tools/guest/kernel-export.list" | awk '{ print $1 }'); do
+for file in $(sed -e '/^#/d' -e '/^[[:space:]]*$/d' "$WL/tools/guest/kernel-export.list" | awk '!/ if-built/ { print $1 }'); do
     [ -f "$res/$file" ] || fail "the guest brought back no $file"
 done
 # The fragments the build read, by digest, beside the guest's record.
@@ -269,7 +269,8 @@ sed "s/^/fragment /" "$scratch/fragment-digests" >> "$res/BUILD"
 done)
 # The programs of the export list run on this machine (scripts/sign-file): executable here.
 for file in $(sed -e '/^#/d' -e '/^[[:space:]]*$/d' "$WL/tools/guest/kernel-export.list" | awk '$2 == "exec" { print $1 }'); do
-    chmod 755 "$OUT/$file"
+    [ ! -f "$OUT/$file" ] || [ -f "$res/$file" ] || rm -f "$OUT/$file"
+    [ ! -f "$res/$file" ] || chmod 755 "$OUT/$file"
 done
 cp "$res/MANIFEST" "$OUT/.way-guest-manifest"
 cp "$res/BUILD" "$OUT/.way-guest-built"

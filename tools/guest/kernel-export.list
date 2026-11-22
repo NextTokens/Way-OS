@@ -5,7 +5,8 @@
 # tests/way-reprobuild/check.py read it). An external module build (M=) needs the whole
 # configured tree, which no guest build gives back: tools/build-kernel.sh refuses one on a guest
 # build's output.
-# Format: <path in the output> [exec]; exec marks a program the host runs.
+# Format: <path in the output> [exec] [if-built]; exec marks a program the host runs, if-built a
+# file only some configurations make (scripts/sign-file: with module signing).
 arch/x86/boot/bzImage
 System.map
 .config
@@ -15,4 +16,4 @@ modules.order
 modules.builtin
 modules.builtin.modinfo
 vmlinux
-scripts/sign-file exec
+scripts/sign-file exec if-built

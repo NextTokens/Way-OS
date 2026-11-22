@@ -4,6 +4,15 @@
 set -eu
 [ -d /way ] && grep -q 'way.sched_guest=1' /proc/cmdline || exit 2
 cd /way
+# Loaders linked dynamically (under a non-default tool root, tests/way-sched/build.sh) come
+# with Debian's loader and libraries in /way/lib: the loader at the path they name, the
+# libraries by LD_LIBRARY_PATH, so ./scx_* start as themselves (their own PIDs and names).
+if [ -e /way/lib/ld-linux-x86-64.so.2 ]; then
+    mkdir -p /lib64
+    ln -sf /way/lib/ld-linux-x86-64.so.2 /lib64/ld-linux-x86-64.so.2
+    LD_LIBRARY_PATH=/way/lib
+    export LD_LIBRARY_PATH
+fi
 fail() { [ -z "${log:-}" ] || cat "$log"; echo "WAY-SCHED FAILED $*"; exit 1; }
 loader=
 cleanup() { if [ -n "$loader" ]; then kill -TERM "$loader" 2>/dev/null || true; wait "$loader" || true; fi; }

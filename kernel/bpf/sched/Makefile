@@ -36,6 +36,9 @@ USER_FLAGS := -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter \
 	-I$(INC) -I$(SCX)/include -I$(SRC)/tools/include -I$(SRC)/tools/include/uapi \
 	-fdebug-prefix-map=$(CURDIR)=.
 LIBS := $(OUT)/build/obj/libbpf/libbpf.a -lelf -lz -lzstd -lpthread
+# The loaders' link: static by default; tools/build-bpf.sh passes STATIC= under a
+# non-default tool root (a dynamic link against its guest runtime).
+STATIC ?= -static
 all: $(BIN)/scx_way
 ifeq ($(TEST),1)
 all: $(OUT)/build/test-bin/scx_broken
@@ -45,11 +48,11 @@ $(OBJ)/scx_way.bpf.o: kernel/bpf/sched/scx_way.bpf.c kernel/bpf/sched/way.h $(IN
 $(INC)/scx_way.bpf.skel.h: $(OBJ)/scx_way.bpf.o
 	$(BPFTOOL) gen skeleton $< name scx_way > $@
 $(BIN)/scx_way: kernel/bpf/sched/scx_way.c kernel/bpf/sched/way.h $(INC)/scx_way.bpf.skel.h
-	$(CC) $(USER_FLAGS) -static $< $(LIBS) -o $@
+	$(CC) $(USER_FLAGS) $(STATIC) $< $(LIBS) -o $@
 $(OBJ)/scx_broken.bpf.o: tests/way-sched/scx_broken.bpf.c $(INC)/vmlinux.h $(HEADERS)
 	$(CLANG) $(BPF_FLAGS) -c $< -o $@
 $(INC)/scx_broken.bpf.skel.h: $(OBJ)/scx_broken.bpf.o
 	$(BPFTOOL) gen skeleton $< name scx_broken > $@
 $(OUT)/build/test-bin/scx_broken: tests/way-sched/scx_broken.c $(INC)/scx_broken.bpf.skel.h
 	mkdir -p $(OUT)/build/test-bin
-	$(CC) $(USER_FLAGS) -static $< $(LIBS) -o $@
+	$(CC) $(USER_FLAGS) $(STATIC) $< $(LIBS) -o $@

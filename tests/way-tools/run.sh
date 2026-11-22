@@ -2190,8 +2190,10 @@ if "dist = env.get('WL_INSTANCE_DIST') or 'debian'" not in drive or drive.count(
 for name in ('kiosk-control.sh', 'index-control.sh'):
     if '[ "${WL_INSTANCE_DIST:-debian}" = debian ]' not in (root / 'tests/way-image' / name).read_text():
         raise SystemExit(f'tests/way-image/{name}: no Debian default')
-# A build may not pick the retired tool root independently of the selector. The one
-# retained image compile branch belongs to the explicitly selected retired base.
+# A build may not pick the retired tool root independently of the selector. The standard
+# image's builder has no retired compile branch left: all of it is judged.
+if re.search(r'"\$DIST" = ubuntu|WL_INSTANCE_DIST:-ubuntu', (root / 'image/build.sh').read_text()):
+    raise SystemExit('image/build.sh: a branch for the retired base is back')
 for raw in tracked:
     if not raw:
         continue
@@ -2199,12 +2201,6 @@ for raw in tracked:
     if not (name.endswith(('/build.sh', '/Makefile', '.mk')) or name == 'image/compare_ext4.py'):
         continue
     source = (root / name).read_text()
-    if name == 'image/build.sh':
-        start = source.find('if [ "$DIST" = ubuntu ]; then\n# The earlier base')
-        end = source.find('\nelse\n# Debian:', start)
-        if start < 0 or end < 0:
-            raise SystemExit('image/build.sh: retired compile branch boundary changed')
-        source = source[:start] + source[end:]
     if re.search(r'local/toolroot(?![-\w])', source):
         raise SystemExit(f'{name}: build path names the retired tool root')
 if '. "$WL/env.sh"' not in (root / 'desktop/prompt/build.sh').read_text():

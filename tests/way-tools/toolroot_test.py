@@ -284,6 +284,9 @@ class ToolrootTests(unittest.TestCase):
         self.assertFalse((dest / 'usr/share/sample').exists())
         self.assertEqual((dest / 'guest/usr/share/sample/data').read_bytes(), b'sample\n')
         self.assertEqual((dest / 'guest/usr/bin/pkgconf').read_bytes(), b'new-binary\n')
+        # The link view of a dynamic link: <root>/lib and <root>/lib64 lead into the guest runtime.
+        self.assertEqual(os.readlink(dest / 'lib'), 'guest/usr/lib')
+        self.assertEqual(os.readlink(dest / 'lib64'), 'guest/usr/lib64')
         self.assertEqual((dest / 'MANIFEST').read_text(encoding='ascii').splitlines(),
                          [f'pkgconf 1.8.1-4+deb13u1 amd64 {sha(deb_new)}'])
         self.assertEqual((dest / 'guest/MANIFEST').read_text(encoding='ascii').splitlines(), [
@@ -646,19 +649,56 @@ class ToolrootCcTest(unittest.TestCase):
         self.assertEqual(cinc, f'{self.debian}/usr/include')
         self.assertEqual(lib, '')
 
-    def test_dynamic_link_is_the_machines_and_says_so(self):
+    def guest_runtime(self, present):
+        guest_lib = self.debian / 'guest/usr/lib/x86_64-linux-gnu'
+        for name, target in (('lib', 'guest/usr/lib'), ('lib64', 'guest/usr/lib64')):
+            link = self.debian / name
+            if link.is_symlink():
+                link.unlink()
+            if present:
+                link.symlink_to(target)
+        if present:
+            guest_lib.mkdir(parents=True, exist_ok=True)
+            (guest_lib / 'libc.so.6').write_bytes(b'')
+            (self.debian / 'guest/usr/lib64').mkdir(parents=True, exist_ok=True)
+            (self.debian / 'guest/usr/lib64/ld-linux-x86-64.so.2').write_bytes(b'')
+
+    def test_dynamic_link_is_the_tool_roots(self):
         source = Path(self.tmp.name) / 'dyn.c'
         source.write_text('int main(void) { return 0; }\n', encoding='ascii')
-        for args, output in ((['-o', 'dyn-a'], 'dyn-a'), (['-odyn-b'], 'dyn-b'),
-                             (['-shared', '-fPIC', '-o', 'dyn.so'], 'dyn.so'), ([], 'a.out')):
-            argv_file = self.debian / 'argv'
-            if argv_file.exists():
-                argv_file.unlink()
-            result = self.run_cc('cc', args + [str(source)], {'WL_TOOLROOT': 'local/toolroot-debian'})
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stderr,
-                             f"toolroot-cc: dynamic link by the machine's compiler: {output}\n")
-            self.assertFalse(argv_file.exists(), args)
+        self.guest_runtime(True)
+        try:
+            for args in (['-o', 'dyn-a'], ['-odyn-b'], ['-shared', '-fPIC', '-o', 'dyn.so'], []):
+                argv_file = self.debian / 'argv'
+                if argv_file.exists():
+                    argv_file.unlink()
+                result = self.run_cc('cc', args + [str(source)], {'WL_TOOLROOT': 'local/toolroot-debian'})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, '', args)
+                argv = argv_file.read_text().splitlines()
+                self.assertEqual(argv[:2], [f'--sysroot={self.debian}', f'-B{self.debian}/usr/bin/'])
+                self.assertEqual(argv[-1], f'-Wl,-rpath-link,{self.debian}/guest/usr/lib/x86_64-linux-gnu')
+            # A host tool link: WL_HOST_LINK=1, or a sanitizer: the machine's, said once.
+            for args, extra, output in ((['-o', 'host-a'], {'WL_HOST_LINK': '1'}, 'host-a'),
+                                        (['-fsanitize=address', '-o', 'host-b'], {}, 'host-b')):
+                argv_file = self.debian / 'argv'
+                if argv_file.exists():
+                    argv_file.unlink()
+                env = {'WL_TOOLROOT': 'local/toolroot-debian'}
+                env.update(extra)
+                result = self.run_cc('cc', args + [str(source)], env)
+                self.assertEqual(result.stderr,
+                                 f"toolroot-cc: dynamic link by the machine's compiler: {output}\n")
+                self.assertFalse(argv_file.exists(), args)
+            # A machine library path is refused for a dynamic link too.
+            self.refused(['-o', 'dyn-c', str(source), '-L/usr/lib/x86_64-linux-gnu', '-lcurl'], '-L /usr/lib')
+        finally:
+            self.guest_runtime(False)
+        # Without the guest runtime a dynamic link fails, naming the fetcher.
+        result = self.run_cc('cc', ['-o', 'dyn-d', str(source)], {'WL_TOOLROOT': 'local/toolroot-debian'})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('has no guest runtime for a dynamic link', result.stderr)
+        self.assertIn('run sh tools/fetch-toolroot.sh', result.stderr)
         # Not links, or static: the tool root's compiler, nothing on stderr.
         for args in (['-c', '-o', 'dyn.o', str(source)], ['-static', '-o', 'st', str(source)],
                      ['-r', '-o', 'part.o', 'dyn.o'], ['-E', str(source)], ['--version'],
@@ -1069,11 +1109,23 @@ class ToolrootCcTest(unittest.TestCase):
                                 stdout=subprocess.PIPE, check=False)
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn(f'{out}: debian | GCC: (Debian ', result.stdout)
-        # A dynamic link under the Debian root: the machine's compiler, said once, read machine.
+        # A dynamic link under the Debian root: the tool root's, against its guest runtime,
+        # with Debian's loader path; a host tool link (WL_HOST_LINK=1) the machine's, said once.
+        if (root / 'lib64/ld-linux-x86-64.so.2').exists():
+            dyn = Path(self.tmp.name) / 'handover-dynamic-debian'
+            linked = subprocess.run(['prlimit', '--core=1:1', '--', 'cc', '-O2', '-o', str(dyn),
+                                     str(ROOT / 'tools/guest/handover.c')], env=env, text=True,
+                                    stderr=subprocess.PIPE, timeout=120, check=True)
+            self.assertEqual(linked.stderr, '')
+            result = subprocess.run(['sh', str(ROOT / 'tools/helper-origin.sh'), str(dyn)], text=True,
+                                    stdout=subprocess.PIPE, check=False)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertIn('Requesting program interpreter: /lib64/ld-linux-x86-64.so.2',
+                          subprocess.check_output(['readelf', '-l', str(dyn)], text=True))
         dyn = Path(self.tmp.name) / 'handover-dynamic'
         linked = subprocess.run(['prlimit', '--core=1:1', '--', 'cc', '-O2', '-o', str(dyn),
-                                 str(ROOT / 'tools/guest/handover.c')], env=env, text=True,
-                                stderr=subprocess.PIPE, timeout=120, check=True)
+                                 str(ROOT / 'tools/guest/handover.c')], env=dict(env, WL_HOST_LINK='1'),
+                                text=True, stderr=subprocess.PIPE, timeout=120, check=True)
         self.assertEqual(linked.stderr, f"toolroot-cc: dynamic link by the machine's compiler: {dyn}\n")
         result = subprocess.run(['sh', str(ROOT / 'tools/helper-origin.sh'), str(dyn)], text=True,
                                 stdout=subprocess.PIPE, check=False)

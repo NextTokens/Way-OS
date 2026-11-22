@@ -17,6 +17,7 @@ import tempfile
 ROLES = ('kernel', 'module', 'model', 'boot', 'approval')
 PCRS = (0, 2, 4, 7, 8, 9, 11, 12)
 SUBJECT = 'Way test release '
+REPO = Path(__file__).resolve().parents[2]
 # What a kernel release may be called: the UKI's .uname and the name of its module tree.
 RELEASE_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,63}')
 # A subkey signs artifacts; it never issues certificates.
@@ -29,6 +30,13 @@ def run(*args, **kwargs):
 
 def capture(*args, **kwargs):
     return subprocess.check_output([str(arg) for arg in args], **kwargs)
+
+
+def selected_measure_tool():
+    root = Path(os.environ.get('WL_TOOLROOT') or REPO / 'local/toolroot-debian')
+    if not root.is_absolute():
+        root = REPO / root
+    return root / 'usr/lib/systemd/systemd-measure'
 
 
 def private(path):
@@ -652,7 +660,7 @@ def main():
     guest = sub.add_parser('record-guest-modules'); guest.add_argument('keys'); guest.add_argument('manifest'); guest.add_argument('modules', nargs='+'); guest.set_defaults(func=record_guest_modules)
     unsign = sub.add_parser('module-unsign'); unsign.add_argument('module'); unsign.set_defaults(func=unsign_module)
     model = sub.add_parser('sign-model'); model.add_argument('keys'); model.add_argument('model'); model.add_argument('output'); model.add_argument('--work', required=True); model.add_argument('--manifest', required=True); model.set_defaults(func=sign_model)
-    boot = sub.add_parser('enrol'); boot.add_argument('keys'); boot.add_argument('uki'); boot.add_argument('trusted_pcrs'); boot.add_argument('output'); boot.add_argument('report'); boot.add_argument('--work', required=True); boot.add_argument('--event-log'); boot.add_argument('--test-only-unverified', action='store_true'); boot.add_argument('--measure-tool', default=os.path.join(os.environ.get('WL_TOOLROOT') or 'local/toolroot-debian', 'usr/lib/systemd/systemd-measure')); boot.add_argument('--name'); boot.set_defaults(func=enrol)
+    boot = sub.add_parser('enrol'); boot.add_argument('keys'); boot.add_argument('uki'); boot.add_argument('trusted_pcrs'); boot.add_argument('output'); boot.add_argument('report'); boot.add_argument('--work', required=True); boot.add_argument('--event-log'); boot.add_argument('--test-only-unverified', action='store_true'); boot.add_argument('--measure-tool', default=str(selected_measure_tool())); boot.add_argument('--name'); boot.set_defaults(func=enrol)
     rev = sub.add_parser('revoke'); rev.add_argument('keys'); rev.add_argument('vars'); rev.add_argument('output'); rev.add_argument('sbat'); rev.add_argument('virt_fw_vars'); rev.add_argument('--uki', required=True); rev.add_argument('--name'); rev.add_argument('--generation', type=int, required=True); rev.add_argument('--owner-guid', default='9ee20b23-c64d-4cdb-a0b1-6db8c8510aad'); rev.set_defaults(func=revoke)
     embed = sub.add_parser('embed-kernel'); embed.add_argument('uki'); embed.add_argument('kernel'); embed.set_defaults(func=embed_kernel)
     sbat = sub.add_parser('sbat-set'); sbat.add_argument('input'); sbat.add_argument('output'); sbat.add_argument('--generation', type=int, required=True); sbat.set_defaults(func=set_sbat)

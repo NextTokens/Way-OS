@@ -27,9 +27,17 @@ def _in_guest():
         return False
 
 
-# The e2fsprogs programs: the tool root's on the build machine (local/toolroot), the guest's own
+# The e2fsprogs programs: the selected tool root's on the build machine, the guest's own
 # in the builder guest (no link to them is made: the results disk holds no link).
-E2FSPROGS_DIR = Path('/usr/sbin') if _in_guest() else ROOT / 'local/toolroot/usr/sbin'
+def _host_e2fsprogs_dir():
+    value = os.environ.get('WL_TOOLROOT')
+    root = Path(value) if value else ROOT / 'local/toolroot-debian'
+    if not root.is_absolute():
+        root = ROOT / root
+    return root / 'usr/sbin'
+
+
+E2FSPROGS_DIR = Path('/usr/sbin') if _in_guest() else _host_e2fsprogs_dir()
 DEBUGFS = E2FSPROGS_DIR / 'debugfs'
 # One debugfs batch over a whole file system: a deadline and a bound on what it prints (its
 # listings of every folder, inode and attribute); measured in unit B3b's two-build runs.

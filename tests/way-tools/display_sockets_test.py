@@ -198,8 +198,16 @@ def main():
         ('a relative path= in an allowed -chardev', ['-chardev', 'socket,id=t,path=tpm.sock'],
          'a relative path in a QEMU argument: path=tpm.sock'),
         ('an option without its value', ['-device'], 'without its value'),
+        ('a relative romfile= in an allowed -device', ['-device', 'virtio-net-pci,romfile=efi.rom'],
+         'a relative path in a QEMU argument: romfile=efi.rom'),
+        ('a relative romfile as -global property=romfile,value=', ['-global', 'driver=virtio-net-pci,property=romfile,value=efi.rom'],
+         'a relative path in a QEMU argument: value=efi.rom'),
+        ('a relative romfile as -global driver.romfile=', ['-global', 'virtio-net-pci.romfile=efi.rom'],
+         'a relative path in a QEMU argument: virtio-net-pci.romfile=efi.rom'),
     ]
-    for name, extra, words in [('the tracked callers\' options (the Secure Boot set)', tracked, None)] + refused:
+    accepted = [('the tracked callers\' options (the Secure Boot set)', tracked, None),
+                ('an absolute romfile= in an allowed -device', ['-device', f'virtio-rng-pci,romfile={absolute}/r.rom'], None)]
+    for name, extra, words in accepted + refused:
         shutil.rmtree(private, ignore_errors=True)
         private.mkdir(mode=0o700)
         os.chmod(private, 0o700)
@@ -219,8 +227,9 @@ def main():
           'a private folder; a run folder of 200 bytes: vnc.sock and qmp.sock bound by their relative '
           'names from inside it, private under an umask of 000, the control socket answering a client that '
           'connects as desktop.QMP does; a socket folder open to others, or a link, refused before QEMU; the '
-          'tracked callers\' options accepted, 6 other options and 3 relative paths in allowed ones and an '
-          'option without its value refused before QEMU)')
+          'tracked callers\' options and an absolute romfile= accepted, 6 other options, 6 relative paths in '
+          'allowed ones (file=, filename=, path=, romfile= in three forms) and an option without its value '
+          'refused before QEMU)')
 
 
 if __name__ == '__main__':

@@ -201,8 +201,10 @@ if [ "${WL_INSTANCE_DISK_BOOT:-0}" != 1 ]; then
 fi
 if [ "${WL_INSTANCE_DISPLAY:-0}" = 1 ]; then
     # Started from inside the run folder: no path QEMU is given may be relative, or it would be
-    # read there: the values of file=, path=, logfile=, filename=, mem-path=, script= and
-    # downscript=, the argument of -kernel, -initrd, -bios, -pflash, and -incoming's file: form.
+    # read there: the values of file=, path=, logfile=, filename=, mem-path=, script=,
+    # downscript= and romfile= (also as a driver's property, driver.romfile=, and as -global's
+    # property=romfile,value=), the argument of -kernel, -initrd, -bios, -pflash, and -incoming's
+    # file: form.
     # The ones made here are absolute already.
     previous=
     for argument in "$@"; do
@@ -211,11 +213,20 @@ if [ "${WL_INSTANCE_DISPLAY:-0}" = 1 ]; then
         -incoming)
             case "$argument" in file:/*) ;; file:*) fail "a relative path for -incoming: $argument" ;; esac ;;
         esac
-        rest=$argument
+        # Every key=value whose key names a host path (a driver's property as driver.key=value
+        # too, and -global's property=<key>,value=<path>) must be absolute.
+        rest=$argument property=
         while [ -n "$rest" ]; do
             part=${rest%%,*}
-            case "$part" in file=*|path=*|logfile=*|filename=*|mem-path=*|script=*|downscript=*)
-                case "${part#*=}" in /*) ;; *) fail "a relative path in a QEMU argument: $part" ;; esac ;;
+            key=${part%%=*}
+            case "$part" in *=*) value=${part#*=} ;; *) value= ;; esac
+            case "$key" in property) property=$value ;; esac
+            name=${key##*.}
+            [ "$key" != value ] || name=$property
+            case "$name" in file|path|logfile|filename|mem-path|script|downscript|romfile)
+                case "$part" in *=*)
+                    case "$value" in /*) ;; *) fail "a relative path in a QEMU argument: $part" ;; esac ;;
+                esac ;;
             esac
             case "$rest" in *,*) rest=${rest#*,} ;; *) rest= ;; esac
         done

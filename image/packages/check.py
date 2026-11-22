@@ -654,17 +654,24 @@ class Judge:
         if BASE == 'ubuntu':
             return
         edits = {row[0] for row in entries(ROOT / 'image/debian/conffile-edits')}
+        # dpkg's diversions (records of three lines: the path, where it is diverted to, the package
+        # that holds the diversion). As dpkg matches them: by the literal path (a diversion of a
+        # /lib path, as usr-is-merged keeps, is not one of the /usr path); a package's file at a
+        # diverted path is at the diverted place unless the package holds the diversion itself.
         diverted = {}
         lines = tree.text('var/lib/dpkg/diversions').splitlines()
         for index in range(0, len(lines) - 2, 3):
-            diverted[canonical(lines[index])] = canonical(lines[index + 1])
+            diverted[lines[index].lstrip('/')] = (lines[index + 1].lstrip('/'), lines[index + 2])
         wrong, missing, checked = [], [], 0
         for path in sorted(tree.files):
             if not (path.startswith('var/lib/dpkg/info/') and path.endswith('.md5sums')):
                 continue
+            package = path.removeprefix('var/lib/dpkg/info/').removesuffix('.md5sums').split(':')[0]
             for line in tree.text(path).splitlines():
                 digest, _, name = line.partition('  ')
-                name = diverted.get(canonical(name), canonical(name))
+                if name in diverted and diverted[name][1] != package:
+                    name = diverted[name][0]
+                name = canonical(name)
                 if name not in tree.files:
                     missing.append(name)
                     continue

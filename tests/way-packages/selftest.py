@@ -316,6 +316,16 @@ def debian_tree(kind='standard'):
     files['usr/share/doc/libc6/copyright'] = b'fixture copyright\n'
     files['var/lib/dpkg/info/libc6.md5sums'] += (
         f'{hashlib.md5(files["usr/share/doc/libc6/copyright"]).hexdigest()}  usr/share/doc/libc6/copyright\n').encode()
+    # Two diversions as the image has them: one of a /lib path (usr-is-merged's), which is not one
+    # of the /usr path a package lists; one held by the package whose file it is (vim-tiny's), whose
+    # file stays at its path; the diverted place holds another file.
+    files['usr/lib/x86_64-linux-gnu/libfixture.so.1'] = b'fixture library\n'
+    files['usr/share/doc/libc6/help.txt'] = b'fixture help\n'
+    files['usr/share/doc/libc6/help.txt.libc6-tiny'] = b'the other help\n'
+    files['var/lib/dpkg/info/libc6.md5sums'] += ''.join(
+        f'{hashlib.md5(files[name]).hexdigest()}  {name}\n'
+        for name in ('usr/lib/x86_64-linux-gnu/libfixture.so.1', 'usr/share/doc/libc6/help.txt')).encode()
+    files['var/lib/dpkg/diversions'] = DIVERSIONS.encode()
     files['etc/ld.so.conf.d/x86_64-linux-gnu.conf'] = b'/usr/lib/x86_64-linux-gnu\n'
     files['etc/gdm3/daemon.conf'] = b'[daemon]\nWaylandEnable=true\n'
     conffiles = {'libc6': f' /etc/ld.so.conf.d/x86_64-linux-gnu.conf '
@@ -639,6 +649,10 @@ def payload_cases(work):
              'src/services/b.c: not a regular file')):
         code, text = staged('case', change)
         result(f'staging: {name} is refused', code == 1 and expected in text, text)
+DIVERSIONS = ('/lib/x86_64-linux-gnu/libfixture.so.1\n/lib/x86_64-linux-gnu/libfixture.so.1.usr-is-merged\n'
+              'usr-is-merged\n/usr/share/doc/libc6/help.txt\n/usr/share/doc/libc6/help.txt.libc6-tiny\nlibc6\n')
+
+
 def debian_boot(files):
     """The boot partition of a Debian fresh root: GRUB's BIOS modules."""
     return {'grub/i386-pc/normal.mod': files['usr/lib/grub/i386-pc/normal.mod']}
@@ -701,6 +715,9 @@ def debian_cases(work):
         # N2: every package file as its package installed it.
         ('Debian N2: a package\'s plain file changed', 'usr/share/doc/libc6/copyright', 'fixture copyright, changed\n',
          'differ from what their package installed'),
+        ('Debian N2: a file another package diverted is not at the diverted place', 'var/lib/dpkg/diversions',
+         DIVERSIONS + '/usr/lib/grub/i386-pc/normal.mod\n/usr/lib/grub/i386-pc/normal.mod.diverted\nlibc6\n',
+         'files packages installed are missing'),
         ('Debian N2: a configuration file changed, not one of this project\'s edits',
          'etc/ld.so.conf.d/x86_64-linux-gnu.conf', '/opt/elsewhere\n', 'differ from what their package installed'),
         # N6: the package database is the bootstrap's.

@@ -156,7 +156,8 @@ is_name() {
 # a component the sources ask for of one (step 4, and --recheck); a fault for each other one.
 list_shape() {
     find /var/lib/apt/lists -mindepth 1 -maxdepth 1 ! -name lock ! -name partial > "$work/lists"
-    find /var/lib/apt/lists/partial -mindepth 1 >> "$work/lists" 2>/dev/null || true
+    find /var/lib/apt/lists/partial -mindepth 1 >> "$work/lists" 2>/dev/null ||
+        failed "list partial: its contents cannot be read"
     while IFS= read -r list; do
         name=${list##*/}
         if [ -d "$list" ] && [ ! -L "$list" ] && [ "$name" = auxfiles ]; then

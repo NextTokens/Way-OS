@@ -11,9 +11,3 @@ GCC: (Debian *
 # The pinned Debian rustc (trixie's rustc 1.85.1, built by Debian from the source tarball),
 # exactly as it writes itself.
 rustc version 1.85.1 (4eb161250 2025-03-15) (built from a source tarball)
-
-# The pinned Debian rustc-web (trixie's rustc-web 1.96.0+dfsg1-1~deb13u1+b1, built by Debian
-# from the source tarball): the compiler of the kernel's Rust code, in the builder guest
-# (tools/guest/kernel-tools.list) and under <the tool root>/kernel-rust. Exactly as it writes
-# itself. The string names no distribution: another build of the same tarball may write it too.
-rustc version 1.96.0 (ac68faa20 2026-05-25) (built from a source tarball)

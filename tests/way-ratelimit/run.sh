@@ -20,19 +20,34 @@
 #   WL_RATELIMIT_SCRATCH  where the payload and each boot's output go (default local/tmp/way-ratelimit)
 # Takes WL_KERNEL_SRC, or WL_KERNEL_OUT for a build that exists (see tools/kernel-out.sh);
 # without them it builds the dev variant of linux/.
+#   sh tests/way-ratelimit/run.sh --judge <scratch folder>
+#       judges the boots' outputs a run left there again, as a run judges them, without a guest
+#       (each <case>-<n>.out it holds, for the cases asked).
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+JUDGE=
+if [ "${1:-}" = --judge ]; then
+    [ -d "${2:-}" ] || { echo "way-ratelimit: --judge needs the scratch folder of a run" >&2; exit 2; }
+    JUDGE=$2
+fi
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-. "$WL/tools/kernel-out.sh"
-kernel_out dev
-export WL_KERNEL_OUT
+if [ -z "$JUDGE" ]; then
+    . "$WL/tools/kernel-out.sh"
+    kernel_out dev
+    export WL_KERNEL_OUT
+fi
 CASES=${WL_RATELIMIT_CASES:-boot-allows sysctl-allows boot-forbids sysctl-rewrite sysctl-negative sysctl-noop sysctl-lowraise sysctl-stress}
 BOOTS=${WL_RATELIMIT_BOOTS:-1}
 SCRATCH=${WL_RATELIMIT_SCRATCH:-$WL/local/tmp/way-ratelimit}
 case "$BOOTS" in ''|*[!0-9]*|0) echo "way-ratelimit: WL_RATELIMIT_BOOTS must be a positive number" >&2; exit 2 ;; esac
-mkdir -p "$SCRATCH"
-payload=$(WL_TEST_OUT="$SCRATCH/payload" sh "$WL/tests/way-ratelimit/build.sh")
-WL_GUEST_PAYLOAD="$payload" WL_GUEST_MODULES=none sh "$WL/tools/mk-initramfs.sh" way-ratelimit
+if [ -n "$JUDGE" ]; then
+    SCRATCH=$JUDGE
+    BOOTS=100000
+else
+    mkdir -p "$SCRATCH"
+    payload=$(WL_TEST_OUT="$SCRATCH/payload" sh "$WL/tests/way-ratelimit/build.sh")
+    WL_GUEST_PAYLOAD="$payload" WL_GUEST_MODULES=none sh "$WL/tools/mk-initramfs.sh" way-ratelimit
+fi
 
 wrong=0 runs=0
 for case in $CASES; do
@@ -48,8 +63,13 @@ for case in $CASES; do
     n=1
     while [ "$n" -le "$BOOTS" ]; do
         out="$SCRATCH/$case-$n.out"
-        verdict=pass
-        WL_VM_APPEND="$append way.ratelimit=$case" sh "$WL/tools/run-vm.sh" way-ratelimit > "$out" 2>&1 || verdict=fail
+        if [ -n "$JUDGE" ]; then
+            [ -f "$out" ] || break
+        else
+            WL_VM_APPEND="$append way.ratelimit=$case" sh "$WL/tools/run-vm.sh" way-ratelimit > "$out" 2>&1 || true
+        fi
+        # The runner's own verdict line (tools/run-vm.sh exits 0 exactly when it prints PASS).
+        if grep -a -q '^run-vm: PASS (' "$out"; then verdict=pass; else verdict=fail; fi
         runs=$((runs + 1))
         grep -a '^WAY-RATELIMIT ' "$out" | sed "s/^/way-ratelimit: $case $n: /"
         why=
@@ -62,7 +82,8 @@ for case in $CASES; do
         elif [ "$want" = notice ]; then
             # The one fault: the kernel's records of priority 0 to 4, one line, the notice, with
             # the count the test computed.
-            expected=$(sed -n 's/^WAY-RATELIMIT expect suppressed=\([0-9]*\)$/\1/p' "$out" | tail -n 1)
+            # The console's lines end in a carriage return.
+            expected=$(tr -d '\r' < "$out" | sed -n 's/^WAY-RATELIMIT expect suppressed=\([0-9]*\)$/\1/p' | tail -n 1)
             notices=$(grep -a -E '^judge-boot: way-ratelimit: +warning: ' "$out" || true)
             got=$(printf '%s\n' "$notices" | sed -n 's/.*warning: <4> \{0,1\}\[ *[0-9]*\.[0-9]*\] kauditd_printk_skb: \([0-9]*\) callbacks suppressed$/\1/p')
             if [ "$verdict" != fail ]; then

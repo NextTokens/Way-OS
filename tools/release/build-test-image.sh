@@ -14,7 +14,15 @@ tool="python3 tools/release/release.py"
 # brand check judges with that base's rules and the kernel check takes that base's pin.
 DIST=${WL_INSTANCE_DIST:-debian}
 case "$DIST" in
-debian) pin=image/debian/way-boot.pref ;;
+debian)
+    pin=image/debian/way-boot.pref
+    # Owner decision 10: the release kernel is built in the builder guest and its modules signed
+    # there (tools/release/build-kernel.sh's guest branch); a host build would sign them here.
+    case "${WL_KERNEL_BUILDER:-guest}" in
+    guest) export WL_KERNEL_BUILDER=guest ;;
+    *) echo "way-release: on Debian the release kernel is built and its modules signed in the builder guest; WL_KERNEL_BUILDER=$WL_KERNEL_BUILDER is refused" >&2
+       exit 2 ;;
+    esac ;;
 ubuntu) pin=image/guest/way-boot.pref ;;
 *) echo "way-release: no release test image for the base WL_INSTANCE_DIST=$DIST (ubuntu or debian)" >&2; exit 2 ;;
 esac

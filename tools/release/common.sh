@@ -23,8 +23,11 @@ export WL_KERNEL_OUT="${WL_KERNEL_OUT:-$WL/local/build/kernel-release}"
 export WL_KERNEL_BUILD_IN_LANE=release
 export TMPDIR="$WL_SECUREBOOT_SCRATCH"
 export PYTHONDONTWRITEBYTECODE=1
-# The firmware and PE libraries image/secureboot/prepare.sh unpacks into the scratch.
-export PYTHONPATH="$WL_SECUREBOOT_SCRATCH/tools/usr/lib/python3/dist-packages"
+# On the earlier base, the firmware and PE libraries image/secureboot/prepare.sh unpacks into the
+# scratch; on Debian none (the release steps that use them run in the builder guest, with Debian's).
+case "${WL_INSTANCE_DIST:-debian}" in
+ubuntu) export PYTHONPATH="$WL_SECUREBOOT_SCRATCH/tools/usr/lib/python3/dist-packages" ;;
+esac
 # Every scratch, and every folder the release scripts remove recursively, lies strictly under
 # local/tmp/way-releasekeys. release_contained <path> checks one: an absolute path with no ., .. or
 # empty component and no symbolic link below that folder, strictly under it once resolved.

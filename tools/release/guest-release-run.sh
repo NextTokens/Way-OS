@@ -43,7 +43,7 @@ sh image/secureboot/boot-entries.sh > "$payload/boot-entries.args"
 cp "$WL_SECUREBOOT_SCRATCH/builder/kernel/source-date-epoch" "$payload/source-date-epoch"
 log=$WL_SECUREBOOT_SCRATCH/guest-release.log
 WL_INSTANCE_DIST=debian WL_INSTANCE_BASE=base WL_INSTANCE_NET=1 WL_INSTANCE_SCRATCH_SIZE=24G \
-    WL_INSTANCE_RESULTS_SIZE=6144M WL_VM_MEMORY=3072 WL_VM_SECONDS=2400 \
+    WL_INSTANCE_RESULTS_SIZE=6144M WL_VM_MEMORY=8192 WL_VM_SECONDS=2400 \
     sh tools/instance/run-instance.sh "$payload" > "$log" 2>&1 || {
     grep -E 'WAY-|run-instance:' "$log" | tail -n 20 >&2; fail 'the release guest failed'; }
 rm -f -- "$payload"/release/*.key

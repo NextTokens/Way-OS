@@ -8,14 +8,19 @@ tracked release scripts:
     names no host signer, variable store tool, re-signing step or the earlier scratch's tools;
   - tools/release/guest-release-run.sh (the host side) runs none of them either: it stages,
     checks and copies;
-  - tools/release/build-kernel.sh's guest branch makes no gate record on this machine;
+  - tools/release/build-kernel.sh's guest branch makes no gate record on this machine, and on
+    Debian build-test-image.sh makes the guest kernel build the default and refuses a host one
+    before it builds the kernel;
+  - on Debian tools/release/common.sh puts no earlier scratch's libraries on PYTHONPATH;
   - tools/release/guest-release.sh (the guest side) refuses outside the builder guest, mounts a
     tmpfs for the keys before it copies them, signs there, and removes the keys and unmounts
     the tmpfs before it writes the results.
 The checks are shown to find a host step put back.
 """
+import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -89,6 +94,38 @@ def main():
     check('a key copied before its tmpfs is mounted is found',
           faults(image, runner, kernel, guest.replace('cp -a "$here/release/." "$keys/"\n', '', 1).replace(
               'mount -t tmpfs', 'cp -a "$here/release/." "$keys/"\nmount -t tmpfs', 1)) != [])
+    # Before the Debian branch: the release kernel. On Debian build-test-image.sh makes the guest
+    # build the default and refuses a host one, before it builds the kernel (a host build signs
+    # the modules here, tools/release/build-kernel.sh's host branch).
+    def kernel_faults(text):
+        found = []
+        case = text[text.index('case "$DIST" in'):text.index('\nesac\n', text.index('case "$DIST" in'))]
+        debian = case[case.index('debian)'):case.index('\nubuntu)')]
+        if 'guest) export WL_KERNEL_BUILDER=guest ;;' not in debian or 'case "${WL_KERNEL_BUILDER:-guest}" in' not in debian \
+                or 'exit 2' not in debian:
+            found.append('the Debian base does not default to the guest kernel build and refuse a host one')
+        if text.index('case "$DIST" in') > text.index('tools/kernel-variant.sh'):
+            found.append('the kernel is built before the base is settled')
+        return found
+    check('on Debian the release kernel is built in the guest by default and a host build is refused, before the build',
+          not kernel_faults(image), '; '.join(kernel_faults(image)))
+    check('a Debian branch without that default is found',
+          kernel_faults(image.replace('guest) export WL_KERNEL_BUILDER=guest ;;', 'guest) ;;')) != [])
+
+    # The earlier scratch's libraries on PYTHONPATH: on the earlier base only.
+    def python_path(base, text=None):
+        common = ROOT / 'tools/release/common.sh'
+        script = text if text is not None else common.read_text()
+        env = {k: v for k, v in os.environ.items() if k != 'PYTHONPATH'}
+        env.update(WL_INSTANCE_DIST=base, WL=str(ROOT))
+        done = subprocess.run(['sh', '-c', script.split('\n# Every scratch, and every folder')[0] + '\nprintf "%s" "${PYTHONPATH:-}"'],
+                              cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
+        return done.stdout
+    check('on Debian no earlier scratch is on PYTHONPATH', 'tools/usr/lib' not in python_path('debian'), python_path('debian'))
+    check('on the earlier base its scratch libraries are', 'tools/usr/lib/python3/dist-packages' in python_path('ubuntu'))
+    common_text = (ROOT / 'tools/release/common.sh').read_text()
+    unconditional = common_text.replace('case "${WL_INSTANCE_DIST:-debian}" in\nubuntu) export PYTHONPATH=', 'export PYTHONPATH=', 1)
+    check('an unconditional earlier PYTHONPATH is found', 'tools/usr/lib' in python_path('debian', unconditional.replace(' ;;\nesac\n', '\n', 1)))
     # The gate's canonical unsigned bytes: the PE checksum zero (release.py zero_checksum), and the
     # audit zeroes it in what sbattach --remove gives back, whichever build of sbsigntool ran.
     sys.path[:0] = [str(ROOT / 'tools/release'), str(ROOT / 'tests/way-release')]

@@ -96,7 +96,7 @@ tests/way-tools/source_guard_test.py	HTTPSConnection	1	mention	B10	fixture
 tests/way-tools/source_guard_test.py	TcpStream::connect_timeout	1	mention	B10	fixture
 tests/way-tools/source_guard_test.py	add-apt-repository	1	mention	B10	fixture
 tests/way-tools/source_guard_test.py	apt	2	mention	B10	fixture
-tests/way-tools/source_guard_test.py	apt-get	13	mention	B10	fixture
+tests/way-tools/source_guard_test.py	apt-get	14	mention	B10	fixture
 tests/way-tools/source_guard_test.py	axios.get	1	mention	B10	fixture
 tests/way-tools/source_guard_test.py	build_opener	2	mention	B10	fixture
 tests/way-tools/source_guard_test.py	bzr	1	mention	B10	fixture

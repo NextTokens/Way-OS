@@ -84,7 +84,7 @@ python3 image/reproducible.py normalize "$TMPDIR/image.raw" \
 rm -f "$TMPDIR/image.raw"
 python3 image/secureboot/sign-disk.py "$TMPDIR/canonical.raw"
 python3 image/reproducible.py fat "$TMPDIR/canonical.raw" "$epoch" "$outer_commit" "$kernel_commit"
-python3 image/brand-check.py --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw"
+python3 image/brand-check.py --base ubuntu --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw"
 python3 image/reproducible.py scan "$TMPDIR/canonical.raw" "$old_root_uuid" "$old_boot_uuid" "$outer_commit" "$kernel_commit"
 qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$WL_IMAGE_OUT/way-test.new.qcow2"
 rm "$TMPDIR/canonical.raw"
@@ -92,7 +92,7 @@ qemu-img check "$WL_IMAGE_OUT/way-test.new.qcow2"
 python3 image/packages/check.py "$WL_IMAGE_OUT/way-test.new.qcow2" uefi "$payload/manifest"
 python3 image/reproducible.py scan-expanded "$WL_IMAGE_OUT/way-test.new.qcow2" "$old_root_uuid" "$old_boot_uuid"
 # Owner decision 9, judged on the built disk: only our kernel can boot (tools/preview-kernels.py).
-python3 tools/preview-kernels.py "$WL_IMAGE_OUT/way-test.new.qcow2" --kind uki \
+python3 tools/preview-kernels.py "$WL_IMAGE_OUT/way-test.new.qcow2" --kind uki --pin image/guest/way-boot.pref \
     --release "$(cat "$payload/kernel/kernel.release")" --kernel "$payload/kernel/bzImage"
 mv "$WL_IMAGE_OUT/way-test.new.qcow2" "$WL_IMAGE_OUT/way-test.qcow2"
 cp "$payload/manifest" "$WL_IMAGE_OUT/manifest"

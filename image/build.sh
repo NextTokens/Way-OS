@@ -333,7 +333,7 @@ fi
 python3 image/reproducible.py scan-expanded "$OUT/way-test.new.qcow2" "$old_root_uuid" "$old_boot_uuid"
 # Owner decision 9, judged on the built disk: only our kernel can boot (tools/preview-kernels.py).
 if [ "$DIST" = ubuntu ]; then
-python3 tools/preview-kernels.py "$OUT/way-test.new.qcow2" --kind grub \
+python3 tools/preview-kernels.py "$OUT/way-test.new.qcow2" --kind grub --pin image/guest/way-boot.pref \
     --release "$(cat "$PAYLOAD/kernel/kernel.release")" --kernel "$PAYLOAD/kernel/bzImage"
 else
 python3 tools/preview-kernels.py "$OUT/way-test.new.qcow2" --kind grub --pin image/debian/way-boot.pref \

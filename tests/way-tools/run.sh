@@ -3638,6 +3638,12 @@ status=0
 PYTHONDONTWRITEBYTECODE=1 prlimit --core=1:1 python3 "$HERE/tests/way-image/secureboot_swtpm_test.py" > "$SCRATCH/secureboot-swtpm-test.out" 2>&1 || status=$?
 tail -n 1 "$SCRATCH/secureboot-swtpm-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "the Debian Secure Boot TPM emulator is the tool root's, as recorded (secureboot_swtpm_test.py, exit status)"
+# Every tracked caller of the brand check names its base, and of the kernel check its pin
+# (tests/way-image/check_callers_test.py).
+status=0
+PYTHONDONTWRITEBYTECODE=1 prlimit --core=1:1 python3 "$HERE/tests/way-image/check_callers_test.py" > "$SCRATCH/check-callers-test.out" 2>&1 || status=$?
+tail -n 1 "$SCRATCH/check-callers-test.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "every caller of the brand and kernel checks names its base (check_callers_test.py, exit status)"
 # The module signing in the kernel's guest build: the key absent from every output, staged on the
 # payload only (tests/way-tools/ksign_test.py).
 status=0

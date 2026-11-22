@@ -4063,6 +4063,10 @@ WL_TOOLS_TEST_SCRATCH="$SCRATCH" prlimit --core=1:1 -- python3 -B "$HERE/tests/w
 grep '^test_' "$SCRATCH/toolroot-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "the Debian tool root fetcher, package list and env.sh selection (tests/way-tools/toolroot_test.py, exit status)"
 status=0
+TMPDIR="$SCRATCH" prlimit --core=1:1 -- python3 -B "$HERE/tests/way-tools/compiler_select_test.py" > "$SCRATCH/compiler-select.out" 2>&1 || status=$?
+grep -v ': ok ' "$SCRATCH/compiler-select.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "every compiling entry point takes the selected tool root's compilers with nothing set (tests/way-tools/compiler_select_test.py, exit status)"
+status=0
 WL_TOOLS_TEST_SCRATCH="$SCRATCH" prlimit --core=1:1 -- python3 -B "$HERE/tests/way-tools/toolroot_closure_test.py" > "$SCRATCH/toolroot-closure-test.out" 2>&1 || status=$?
 grep '^test_' "$SCRATCH/toolroot-closure-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "a program and its libraries copied from the selected tool root only (tests/way-tools/toolroot_closure_test.py, exit status)"

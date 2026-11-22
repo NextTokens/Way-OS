@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# TEST ONLY: never in an image's sources. tests/way-tools/image-flush.py writes this file into the
+# walk's PRIVATE disk copy (/etc/apparmor.d/way-test-who) before it boots, so that the burst of
+# `who` runs is denied its reads of /etc/nsswitch.conf and /etc/passwd, each denial an audit
+# record (the burst the flush control needs; Debian ships no profile for `who`). The profile is
+# named who: the control counts the records of profile="who".
+abi <abi/4.0>,
+include <tunables/global>
+
+profile who /usr/bin/who {
+  include <abstractions/base>
+  /usr/bin/who mr,
+  /{,var/}run/utmp rk,
+  /var/log/wtmp rk,
+  audit deny /etc/nsswitch.conf r,
+  audit deny /etc/passwd r,
+}

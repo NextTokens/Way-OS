@@ -190,11 +190,66 @@ def prepared(label, source_root):
     return module, run, run / 'installed.qcow2'
 
 
+WHO_PROFILE = ROOT / 'tests/way-tools/image-flush/way-test-who'
+WHO_TARGET = '/etc/apparmor.d/way-test-who'
+
+
+def debugfs_tool():
+    raw_tr = os.environ.get('WL_TOOLROOT')
+    tr_root = Path(raw_tr) if raw_tr and Path(raw_tr).is_absolute() else ROOT / (raw_tr or 'local/toolroot-debian')
+    return tr_root / 'usr/sbin/debugfs'
+
+
+def root_volume(module, image, work):
+    """A raw copy of image and the debugfs volume of its root file system."""
+    raw = work / f'{image.stem}.raw'
+    subprocess.run(['qemu-img', 'convert', '-O', 'raw', '-S', '4k', str(image), str(raw)], check=True)
+    layout = module.disk_layout(raw)
+    return raw, layout, f'{raw}?offset={layout["root"][0]}'
+
+
+def has_who_profile(module, image, work):
+    """Whether the root file system of image holds the test profile (debugfs stat)."""
+    raw, _, volume = root_volume(module, image, work)
+    try:
+        result = subprocess.run([str(debugfs_tool()), '-R', f'stat {WHO_TARGET}', volume],
+                                capture_output=True, text=True, check=False)
+        return 'Inode:' in result.stdout
+    finally:
+        raw.unlink(missing_ok=True)
+
+
+def install_who_profile(module, disk, run):
+    """The test profile for `who` into this PRIVATE installed copy (the walk's disk), loaded at boot
+    by the image's own apparmor.service; the boot and EFI partitions are checked unchanged."""
+    raw, layout, volume = root_volume(module, disk, run)
+    staged = run / 'who-profile.qcow2'
+    try:
+        protected = {name: module.partition_digest(raw, layout[name]) for name in module.PROTECTED}
+        result = subprocess.run([str(debugfs_tool()), '-w', '-R', f'write {WHO_PROFILE} {WHO_TARGET}', volume],
+                                capture_output=True, text=True, check=True)
+        assert 'Allocated inode:' in result.stdout, result
+        result = subprocess.run([str(debugfs_tool()), '-R', f'stat {WHO_TARGET}', volume],
+                                capture_output=True, text=True, check=True)
+        assert 'Inode:' in result.stdout, result
+        if module.disk_layout(raw) != layout or any(module.partition_digest(raw, layout[name]) != protected[name]
+                                                    for name in protected):
+            raise ValueError('the test profile changed a boot or EFI partition')
+        subprocess.run(['qemu-img', 'convert', '-O', 'qcow2', '-S', '4k', str(raw), str(staged)], check=True)
+        subprocess.run(['qemu-img', 'check', str(staged)], check=True, stdout=subprocess.DEVNULL)
+        os.replace(staged, disk)
+        print(f'image-flush: private disk: test profile for who installed at {WHO_TARGET}', flush=True)
+    finally:
+        raw.unlink(missing_ok=True)
+        staged.unlink(missing_ok=True)
+
+
 def walk_current(label, mode):
     """The current walk's first boot, on a disk from its combined installer (the kiosk probe
     and the shutdown flush unit, bound to this disk; tests/way-image/probe_contract_test.py)."""
     module, run, disk = prepared(label, ROOT)
     probe = module.install_with_kiosk_probe(MEDIUM, disk, run)
+    install_who_profile(module, disk, run)
     boot = module.Boot(disk, run / 'boot')
     return walk_once(module, run, disk, boot, mode, lambda password: module.on_walk(boot, password, probe))
 
@@ -205,6 +260,7 @@ def walk_old(label, source_root, mode):
     module.install(MEDIUM, disk)
     if hasattr(module, 'install_kiosk_probe'):   # that walk's main did so before the first boot
         module.install_kiosk_probe(disk, run)
+    install_who_profile(load('walk_current_tools', ROOT / 'tests/way-image/walk.py'), disk, run)
     boot = module.Boot(disk, run / 'boot')
     old_walk = module.on_walk
     return walk_once(module, run, disk, boot, mode, lambda password: old_walk(boot, password))
@@ -293,6 +349,12 @@ def main():
                      'shutdown\'s own audit records come after the window and have the kernel say the drop), so '
                      'there is no hole to contrast; dialog is one-sided, and --mode confirm is the two-sided proof')
     SCRATCH.mkdir(parents=True, exist_ok=True)
+    # The shipped image carries no test profile: the medium's root is checked before any walk.
+    walk_tools = load('walk_shipped_check', ROOT / 'tests/way-image/walk.py')
+    if has_who_profile(walk_tools, MEDIUM, SCRATCH):
+        print(f'image-flush: FAIL the shipped image {MEDIUM} holds the test profile {WHO_TARGET}')
+        return 1
+    print(f'image-flush: the shipped image holds no {WHO_TARGET}: PASS', flush=True)
     good = True
     if args.old:
         verdict, detail, serials, _, marker = walk_old(f'old-{args.mode}', old_root(args.old), args.mode)

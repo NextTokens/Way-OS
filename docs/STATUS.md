@@ -252,9 +252,14 @@ Done 2026-11-14: the rest of the old project's agent side (`services/agentic`, `
   for its transition table. On a unit branch, patches 55 to 59 give every table whose size is a
   count taken from the profile, and the strings the loader copies with its string helper, the
   fallback, set the xattr count only after its array exists, and carry upstream's fix of a leak on
-  a refused string-table entry. The profile's name is still one contiguous copy, bounded at 64 KiB
-  by the format; above 32 KiB such a load can be refused when memory is fragmented, and is then
-  refused cleanly; the longest profile name the two bases ship is 44 bytes (Debian; 41 on Ubuntu), against the 32 KiB where a refusal becomes possible.) `tests/way-apparmor` loads such a
+  a refused string-table entry. The remaining copy that can pass 32 KiB in a profile that can
+  load is the profile's name (a missing ancestor's name is the name of the profile made in its
+  place), bounded at 64 KiB by the format; above 32 KiB such a load can be refused when memory is
+  fragmented, and is then refused cleanly; the longest profile name the two bases ship is 44 bytes
+  (Debian; 41 on Ubuntu). The namespace names and the directory name are contiguous copies too,
+  below 9 KiB in any profile that can load; a longer one, which is then refused, can still ask for
+  a large contiguous copy before its length is checked, so under fragmentation its refusal can say
+  "out of memory" instead of "name too long".) `tests/way-apparmor` loads such a
   table with the page allocator made to fail, on a test-only kernel variant, and a broken table
   under the same condition; the product kernel configuration names the two injection options it
   uses as off (`tests/way-image/product_kernel_test.py`). The desktop payload of the test instance

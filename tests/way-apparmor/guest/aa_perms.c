@@ -53,6 +53,14 @@
  *       a profile whose name is <prefix> filled with '+' to <bytes> bytes; the
  *       kernel leaves '+' out of the profile's directory name, so only the name
  *       is long. "remove" removes it.
+ *   aa_perms rename <old> <name>
+ *       a profile with a two-entry permission table that replaces the loaded
+ *       profile <old> (its "rename" string).
+ *   aa_perms renamecut <old> <name>
+ *       the same, ended right after its rename string: refused as broken.
+ *   aa_perms attach <string> <name>
+ *       a profile with a two-entry permission table whose attachment's match
+ *       string is <string> (its "attach" string).
  *   aa_perms remove <name>
  *       removes the profile (.remove).
  *   aa_perms dump <entries> <name>
@@ -241,6 +249,9 @@ struct extra {
 				/* "secmark", "disconnected" or "data", or NULL */
 	const char *ls;		/* that string */
 	int lcut;		/* the profile ends right after the long string */
+	const char *rename;	/* the profile this one replaces, or NULL */
+	const char *attach;	/* the attachment's match string, or NULL */
+	int rcut;		/* the profile ends right after its rename string */
 };
 
 /* A string of <bytes> bytes with its NUL: <head>, then <fill> up to the length. */
@@ -275,6 +286,13 @@ static struct buf profile(unsigned entries, const char *pname, const struct extr
 	u32_ent(&b, "version", 9);
 	struct_ent(&b, "profile");
 	str_ent(&b, NULL, pname);
+	/* the profile it replaces, and its attachment's match string (optional) */
+	if (x->rename)
+		str_ent(&b, "rename", x->rename);
+	if (x->rcut)
+		return b;
+	if (x->attach)
+		str_ent(&b, "attach", x->attach);
 	/* the path a disconnected path is given (optional, before the flags) */
 	if (is_long(x, "disconnected"))
 		str_ent(&b, "disconnected", x->ls);
@@ -580,6 +598,19 @@ int main(int argc, char **argv)
 			rc = send(AA_DIR "/.replace", b.p, b.len,
 				  argc >= 6 && !strcmp(argv[5], "inject"));
 		free(b.p);
+		free((char *)x.ls);
+		return rc;
+	}
+	if (argc == 4 && (!strcmp(argv[1], "rename") || !strcmp(argv[1], "renamecut") ||
+			  !strcmp(argv[1], "attach"))) {
+		if (!strcmp(argv[1], "attach"))
+			x.attach = argv[2];
+		else
+			x.rename = argv[2];
+		x.rcut = !strcmp(argv[1], "renamecut");
+		b = profile(2, argv[3], &x);
+		rc = send(AA_DIR "/.replace", b.p, b.len, 0);
+		free(b.p);
 		return rc;
 	}
 	/*
@@ -620,6 +651,6 @@ int main(int argc, char **argv)
 	}
 	if (argc == 3 && !strcmp(argv[1], "remove"))
 		return send(AA_DIR "/.remove", argv[2], strlen(argv[2]) + 1, 0);
-	fprintf(stderr, "usage: aa_perms load <entries> <name> [inject] | broken <entries> <name> [inject] | with|cut|reject <table> <entries> <name> [inject] | long|longcut <kind> <bytes> <name> [inject] | name <bytes> <prefix> load|remove [inject] | remove <name> | dump <entries> <name> | dumpwith <table> <entries> <name>\n");
+	fprintf(stderr, "usage: aa_perms load <entries> <name> [inject] | broken <entries> <name> [inject] | with|cut|reject <table> <entries> <name> [inject] | long|longcut <kind> <bytes> <name> [inject] | name <bytes> <prefix> load|remove [inject] | rename|renamecut <old> <name> | attach <string> <name> | remove <name> | dump <entries> <name> | dumpwith <table> <entries> <name>\n");
 	return 2;
 }

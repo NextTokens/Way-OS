@@ -1,7 +1,7 @@
-From 9df7e2e13d9f5756bc04a9d323c884112b0a9ffe Mon Sep 17 00:00:00 2001
+From 430526104a2a501774ba0924cb516ecc578aeef7 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 21 Nov 2026 21:16:29 +0000
-Subject: [PATCH 59/59] apparmor: fall back to vmalloc for the strings the
+Subject: [PATCH 59/60] apparmor: fall back to vmalloc for the strings the
  policy loader copies
 
 aa_unpack_strdup() copies a string of the policy with kmemdup(). Its
@@ -13,38 +13,111 @@ The helper copies each transition-table and tag-table entry, each
 extended-attribute name of an attachment, each secmark label, the
 path given to disconnected paths and each data key.
 
-Copy with kvmemdup() and free each copy with kvfree_sensitive(): in
-aa_resize_str_table() and aa_destroy_str_table() with the entry's
-stored size; in free_attachment(), free_ruleset() and the secmark
-error path, in aa_free_profile() for the disconnected path, and in
-aa_free_data() and the data error paths with the string's length.
-Nothing else frees these copies; every reader reads them as strings.
-The KUnit cases free what they unpacked with kvfree().
+Copy with kvmemdup() and free each copy with kvfree_sensitive() and
+the length the helper copied. The table entries already keep that
+length; each other owner now keeps it beside its string: the
+attachment in a parallel array of extended-attribute name lengths,
+each secmark rule, the profile for its disconnected path, each data
+entry for its key. The frees are in aa_resize_str_table() and
+aa_destroy_str_table(), free_attachment(), free_ruleset() and the
+secmark error path, aa_free_profile(), aa_free_data() and the data
+error paths. Nothing else frees these copies; every reader reads them
+as strings.
 
-The wipe now covers each string up to its first NUL. A string the
-policy gives with an embedded NUL (the table entries excepted, which
-keep their size) leaves the bytes after it unwiped; nothing reads
-them. Error codes, audit records and the parse are unchanged.
+The policy may give a string with a NUL before its last byte; it is
+accepted as before, copied whole, and wiped whole when it is freed,
+as kfree_sensitive() did. Error codes, audit records and the parse
+are unchanged.
 
 The profile's name and the namespace names are copied elsewhere, into
 counted strings that the subsystem shares, and are not changed here.
 
-A test that makes every allocation of order 4 or more of the loading
-task fail (fail_page_alloc with task-filter) refuses profiles with
-one 65000-byte transition-table entry, extended-attribute name,
-secmark label, disconnected path or data key before this change and
-loads them after; profiles that end right after such a string are
-refused as broken after it (outer repository, tests/way-apparmor).
+A KUnit case unpacks a profile whose extended-attribute name, secmark
+label, disconnected path and data key each carry an earlier NUL and a
+tail, and checks that each owner kept the whole length and the tail;
+unpack_profile(), aa_free_profile() and nullpdb are made visible to
+the KUnit tests for it. A test that makes every allocation of order 4
+or more of the loading task fail (fail_page_alloc with task-filter)
+refuses profiles with one 65000-byte transition-table entry,
+extended-attribute name, secmark label, disconnected path or data key
+before this change and loads them after; profiles that end right
+after such a string are refused as broken after it (outer repository,
+tests/way-apparmor).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Co-authored-by: omnigent <noreply@omnigent.ai>
 ---
- security/apparmor/lib.c                |  4 ++--
- security/apparmor/policy.c             | 19 +++++++++++++------
- security/apparmor/policy_unpack.c      | 15 +++++++++------
- security/apparmor/policy_unpack_test.c |  6 +++---
- 4 files changed, 27 insertions(+), 17 deletions(-)
+ security/apparmor/include/net.h           |   1 +
+ security/apparmor/include/policy.h        |   3 +
+ security/apparmor/include/policy_unpack.h |   3 +
+ security/apparmor/lib.c                   |   4 +-
+ security/apparmor/lsm.c                   |   2 +
+ security/apparmor/policy.c                |  12 +-
+ security/apparmor/policy_unpack.c         |  35 +++--
+ security/apparmor/policy_unpack_test.c    | 158 +++++++++++++++++++++-
+ 8 files changed, 197 insertions(+), 21 deletions(-)
 
+diff --git a/security/apparmor/include/net.h b/security/apparmor/include/net.h
+index 375341929..be764b9cc 100644
+--- a/security/apparmor/include/net.h
++++ b/security/apparmor/include/net.h
+@@ -78,6 +78,7 @@ static inline struct aa_sk_ctx *aa_sock(const struct sock *sk)
+ struct aa_secmark {
+ 	u8 audit;
+ 	u8 deny;
++	u16 label_size;
+ 	u32 secid;
+ 	char *label;
+ };
+diff --git a/security/apparmor/include/policy.h b/security/apparmor/include/policy.h
+index bb851654c..de7038f3b 100644
+--- a/security/apparmor/include/policy.h
++++ b/security/apparmor/include/policy.h
+@@ -172,6 +172,7 @@ static inline struct aa_perms *aa_lookup_perms(struct aa_policydb *policy,
+  */
+ struct aa_data {
+ 	char *key;
++	u32 key_size;
+ 	u32 size;
+ 	char *data;
+ 	struct rhash_head head;
+@@ -216,6 +217,7 @@ struct aa_attachment {
+ 	unsigned int xmatch_len;
+ 	int xattr_count;
+ 	char **xattrs;
++	u16 *xattr_sizes;
+ };
+ 
+ /* struct aa_profile - basic confinement data
+@@ -266,6 +268,7 @@ struct aa_profile {
+ 	u32 path_flags;
+ 	int signal;
+ 	const char *disconnected;
++	u32 disconnected_size;
+ 
+ 	struct aa_attachment attach;
+ 
+diff --git a/security/apparmor/include/policy_unpack.h b/security/apparmor/include/policy_unpack.h
+index c01f6885d..87fe9310c 100644
+--- a/security/apparmor/include/policy_unpack.h
++++ b/security/apparmor/include/policy_unpack.h
+@@ -202,6 +202,8 @@ static inline void aa_put_profile_loaddata(struct aa_loaddata *data)
+ }
+ 
+ #if IS_ENABLED(CONFIG_KUNIT)
++struct aa_profile;
++
+ bool aa_inbounds(struct aa_ext *e, size_t size);
+ size_t aa_unpack_u16_chunk(struct aa_ext *e, char **chunk);
+ bool aa_unpack_X(struct aa_ext *e, enum aa_code code);
+@@ -212,6 +214,7 @@ bool aa_unpack_array(struct aa_ext *e, const char *name, u16 *size);
+ size_t aa_unpack_blob(struct aa_ext *e, char **blob, const char *name);
+ int aa_unpack_str(struct aa_ext *e, const char **string, const char *name);
+ int aa_unpack_strdup(struct aa_ext *e, char **string, const char *name);
++struct aa_profile *unpack_profile(struct aa_ext *e, char **ns_name);
+ #endif
+ 
+ #endif /* __POLICY_INTERFACE_H */
 diff --git a/security/apparmor/lib.c b/security/apparmor/lib.c
 index 1267120e8..343c0d424 100644
 --- a/security/apparmor/lib.c
@@ -67,59 +140,88 @@ index 1267120e8..343c0d424 100644
  		kvfree_sensitive(t->table, t->size * sizeof(*t->table));
  		t->table = NULL;
  		t->size = 0;
+diff --git a/security/apparmor/lsm.c b/security/apparmor/lsm.c
+index d502ad0ac..190bdaf63 100644
+--- a/security/apparmor/lsm.c
++++ b/security/apparmor/lsm.c
+@@ -8,6 +8,7 @@
+  * Copyright 2009-2010 Canonical Ltd.
+  */
+ 
++#include <kunit/visibility.h>
+ #include <linux/lsm_hooks.h>
+ #include <linux/moduleparam.h>
+ #include <linux/mm.h>
+@@ -2510,6 +2511,7 @@ static char stacksplitdfa_src[] __aligned(8) = {
+ };
+ struct aa_dfa *stacksplitdfa __ro_after_init;
+ struct aa_policydb *nullpdb __ro_after_init;
++EXPORT_SYMBOL_IF_KUNIT(nullpdb);
+ 
+ static int __init aa_setup_dfa_engine(void)
+ {
 diff --git a/security/apparmor/policy.c b/security/apparmor/policy.c
-index 7e900e001..89465651c 100644
+index 7e900e001..0598209a5 100644
 --- a/security/apparmor/policy.c
 +++ b/security/apparmor/policy.c
-@@ -270,7 +270,7 @@ static void aa_free_data(void *ptr, void *arg)
+@@ -68,6 +68,7 @@
+  * FIXME: move profile lists to using rcu_lists
+  */
+ 
++#include <kunit/visibility.h>
+ #include <linux/slab.h>
+ #include <linux/spinlock.h>
+ #include <linux/string.h>
+@@ -270,7 +271,7 @@ static void aa_free_data(void *ptr, void *arg)
  		return;
  
  	kvfree_sensitive(data->data, data->size);
 -	kfree_sensitive(data->key);
-+	kvfree_sensitive(data->key, strlen(data->key) + 1);
++	kvfree_sensitive(data->key, data->key_size);
  	kfree_sensitive(data);
  }
  
-@@ -281,8 +281,11 @@ static void free_attachment(struct aa_attachment *attach)
- 	if (!attach)
+@@ -282,9 +283,10 @@ static void free_attachment(struct aa_attachment *attach)
  		return;
  
--	for (i = 0; i < attach->xattr_count; i++)
+ 	for (i = 0; i < attach->xattr_count; i++)
 -		kfree_sensitive(attach->xattrs[i]);
-+	for (i = 0; i < attach->xattr_count; i++) {
-+		char *name = attach->xattrs[i];
-+
-+		kvfree_sensitive(name, name ? strlen(name) + 1 : 0);
-+	}
++		kvfree_sensitive(attach->xattrs[i], attach->xattr_sizes[i]);
  	kvfree_sensitive(attach->xattrs,
  			 attach->xattr_count * sizeof(*attach->xattrs));
++	kvfree(attach->xattr_sizes);
  	aa_put_pdb(attach->xmatch);
-@@ -300,8 +303,11 @@ static void free_ruleset(struct aa_ruleset *rules)
- 	aa_free_cap_rules(&rules->caps);
+ }
+ 
+@@ -301,7 +303,8 @@ static void free_ruleset(struct aa_ruleset *rules)
  	aa_free_rlimit_rules(&rules->rlimits);
  
--	for (i = 0; i < rules->secmark_count; i++)
+ 	for (i = 0; i < rules->secmark_count; i++)
 -		kfree_sensitive(rules->secmark[i].label);
-+	for (i = 0; i < rules->secmark_count; i++) {
-+		char *label = rules->secmark[i].label;
-+
-+		kvfree_sensitive(label, label ? strlen(label) + 1 : 0);
-+	}
++		kvfree_sensitive(rules->secmark[i].label,
++				 rules->secmark[i].label_size);
  	kvfree_sensitive(rules->secmark,
  			 rules->secmark_count * sizeof(*rules->secmark));
  	kfree_sensitive(rules);
-@@ -341,7 +347,8 @@ void aa_free_profile(struct aa_profile *profile)
+@@ -341,7 +344,7 @@ void aa_free_profile(struct aa_profile *profile)
  
  	aa_put_ns(profile->ns);
  	kfree_sensitive(profile->rename);
 -	kfree_sensitive(profile->disconnected);
-+	kvfree_sensitive(profile->disconnected,
-+			 profile->disconnected ? strlen(profile->disconnected) + 1 : 0);
++	kvfree_sensitive(profile->disconnected, profile->disconnected_size);
  
  	free_attachment(&profile->attach);
  
+@@ -367,6 +370,7 @@ void aa_free_profile(struct aa_profile *profile)
+ 
+ 	kfree_sensitive(profile);
+ }
++EXPORT_SYMBOL_IF_KUNIT(aa_free_profile);
+ 
+ /**
+  * aa_alloc_profile - allocate, initialize and return a new profile
 diff --git a/security/apparmor/policy_unpack.c b/security/apparmor/policy_unpack.c
-index df5daf5a0..e358cf202 100644
+index df5daf5a0..cb105c34b 100644
 --- a/security/apparmor/policy_unpack.c
 +++ b/security/apparmor/policy_unpack.c
 @@ -421,7 +421,7 @@ VISIBLE_IF_KUNIT int aa_unpack_strdup(struct aa_ext *e, char **string, const cha
@@ -131,52 +233,141 @@ index df5daf5a0..e358cf202 100644
  	if (!*string) {
  		e->pos = pos;
  		return 0;
-@@ -653,8 +653,11 @@ static bool unpack_secmark(struct aa_ext *e, struct aa_ruleset *rules)
+@@ -599,12 +599,16 @@ static bool unpack_xattrs(struct aa_ext *e, struct aa_profile *profile)
+ 		if (!aa_unpack_array(e, NULL, &size))
+ 			goto fail;
+ 		profile->attach.xattrs = kvcalloc(size, sizeof(char *), GFP_KERNEL);
+-		if (!profile->attach.xattrs)
++		profile->attach.xattr_sizes = kvcalloc(size, sizeof(u16), GFP_KERNEL);
++		if (!profile->attach.xattrs || !profile->attach.xattr_sizes)
+ 			goto fail;
+ 		profile->attach.xattr_count = size;
+ 		for (i = 0; i < size; i++) {
+-			if (!aa_unpack_strdup(e, &profile->attach.xattrs[i], NULL))
++			int n = aa_unpack_strdup(e, &profile->attach.xattrs[i], NULL);
++
++			if (!n)
+ 				goto fail;
++			profile->attach.xattr_sizes[i] = n;
+ 		}
+ 		if (!aa_unpack_nameX(e, AA_ARRAYEND, NULL))
+ 			goto fail;
+@@ -623,7 +627,7 @@ static bool unpack_secmark(struct aa_ext *e, struct aa_ruleset *rules)
+ {
+ 	void *pos = e->pos;
+ 	u16 size;
+-	int i;
++	int i, n;
  
+ 	if (aa_unpack_nameX(e, AA_STRUCT, "secmark")) {
+ 		if (!aa_unpack_array(e, NULL, &size))
+@@ -640,8 +644,10 @@ static bool unpack_secmark(struct aa_ext *e, struct aa_ruleset *rules)
+ 				goto fail;
+ 			if (!unpack_u8(e, &rules->secmark[i].deny, NULL))
+ 				goto fail;
+-			if (!aa_unpack_strdup(e, &rules->secmark[i].label, NULL))
++			n = aa_unpack_strdup(e, &rules->secmark[i].label, NULL);
++			if (!n)
+ 				goto fail;
++			rules->secmark[i].label_size = n;
+ 		}
+ 		if (!aa_unpack_nameX(e, AA_ARRAYEND, NULL))
+ 			goto fail;
+@@ -654,7 +660,8 @@ static bool unpack_secmark(struct aa_ext *e, struct aa_ruleset *rules)
  fail:
  	if (rules->secmark) {
--		for (i = 0; i < size; i++)
+ 		for (i = 0; i < size; i++)
 -			kfree_sensitive(rules->secmark[i].label);
-+		for (i = 0; i < size; i++) {
-+			char *label = rules->secmark[i].label;
-+
-+			kvfree_sensitive(label, label ? strlen(label) + 1 : 0);
-+		}
++			kvfree_sensitive(rules->secmark[i].label,
++					 rules->secmark[i].label_size);
  		kvfree_sensitive(rules->secmark, size * sizeof(*rules->secmark));
  		rules->secmark_count = 0;
  		rules->secmark = NULL;
-@@ -1368,7 +1371,7 @@ static struct aa_profile *unpack_profile(struct aa_ext *e, char **ns_name)
- 		while (aa_unpack_strdup(e, &key, NULL)) {
+@@ -1113,7 +1120,7 @@ static int datacmp(struct rhashtable_compare_arg *arg, const void *obj)
+  *
+  * NOTE: unpack profile sets audit struct if there is a failure
+  */
+-static struct aa_profile *unpack_profile(struct aa_ext *e, char **ns_name)
++VISIBLE_IF_KUNIT struct aa_profile *unpack_profile(struct aa_ext *e, char **ns_name)
+ {
+ 	struct aa_ruleset *rules;
+ 	struct aa_profile *profile = NULL;
+@@ -1122,6 +1129,7 @@ static struct aa_profile *unpack_profile(struct aa_ext *e, char **ns_name)
+ 	size_t ns_len;
+ 	struct rhashtable_params params = { 0 };
+ 	char *key = NULL, *disconnected = NULL;
++	int key_size;
+ 	struct aa_data *data;
+ 	int error = -EPROTO;
+ 	kernel_cap_t tmpcap;
+@@ -1191,7 +1199,8 @@ static struct aa_profile *unpack_profile(struct aa_ext *e, char **ns_name)
+ 	}
+ 
+ 	/* disconnected attachment string is optional */
+-	(void) aa_unpack_strdup(e, &disconnected, "disconnected");
++	profile->disconnected_size = aa_unpack_strdup(e, &disconnected,
++						      "disconnected");
+ 	profile->disconnected = disconnected;
+ 
+ 	/* optional */
+@@ -1365,19 +1374,20 @@ static struct aa_profile *unpack_profile(struct aa_ext *e, char **ns_name)
+ 			goto fail;
+ 		}
+ 
+-		while (aa_unpack_strdup(e, &key, NULL)) {
++		while ((key_size = aa_unpack_strdup(e, &key, NULL))) {
  			data = kzalloc_obj(*data);
  			if (!data) {
 -				kfree_sensitive(key);
-+				kvfree_sensitive(key, strlen(key) + 1);
++				kvfree_sensitive(key, key_size);
  				error = -ENOMEM;
  				goto fail;
  			}
-@@ -1377,7 +1380,7 @@ static struct aa_profile *unpack_profile(struct aa_ext *e, char **ns_name)
+ 
+ 			data->key = key;
++			data->key_size = key_size;
  			data->size = aa_unpack_blob(e, &data->data, NULL);
  			data->data = kvmemdup(data->data, data->size, GFP_KERNEL);
  			if (data->size && !data->data) {
 -				kfree_sensitive(data->key);
-+				kvfree_sensitive(data->key, strlen(data->key) + 1);
++				kvfree_sensitive(data->key, data->key_size);
  				kfree_sensitive(data);
  				error = -ENOMEM;
  				goto fail;
-@@ -1386,7 +1389,7 @@ static struct aa_profile *unpack_profile(struct aa_ext *e, char **ns_name)
+@@ -1386,7 +1396,7 @@ static struct aa_profile *unpack_profile(struct aa_ext *e, char **ns_name)
  			if (rhashtable_insert_fast(profile->data, &data->head,
  						   profile->data->p)) {
  				kvfree_sensitive(data->data, data->size);
 -				kfree_sensitive(data->key);
-+				kvfree_sensitive(data->key, strlen(data->key) + 1);
++				kvfree_sensitive(data->key, data->key_size);
  				kfree_sensitive(data);
  				info = "failed to insert data to table";
  				goto fail;
+@@ -1425,6 +1435,7 @@ static struct aa_profile *unpack_profile(struct aa_ext *e, char **ns_name)
+ 
+ 	return ERR_PTR(error);
+ }
++EXPORT_SYMBOL_IF_KUNIT(unpack_profile);
+ 
+ /**
+  * verify_header - unpack serialized stream header
 diff --git a/security/apparmor/policy_unpack_test.c b/security/apparmor/policy_unpack_test.c
-index cf18744da..97e66e860 100644
+index cf18744da..4628c49ae 100644
 --- a/security/apparmor/policy_unpack_test.c
 +++ b/security/apparmor/policy_unpack_test.c
-@@ -284,7 +284,7 @@ static void policy_unpack_test_unpack_strdup_with_null_name(struct kunit *test)
+@@ -6,9 +6,11 @@
+ #include <kunit/test.h>
+ #include <kunit/visibility.h>
+ 
++#include "include/net.h"
+ #include "include/policy.h"
+ #include "include/policy_unpack.h"
+ 
++#include <linux/rhashtable.h>
+ #include <linux/unaligned.h>
+ 
+ #define TEST_STRING_NAME "TEST_STRING"
+@@ -284,7 +286,7 @@ static void policy_unpack_test_unpack_strdup_with_null_name(struct kunit *test)
  			   && ((uintptr_t)string <= (uintptr_t)puf->e->end));
  	KUNIT_EXPECT_STREQ(test, string, TEST_STRING_DATA);
  
@@ -185,7 +376,7 @@ index cf18744da..97e66e860 100644
  }
  
  static void policy_unpack_test_unpack_strdup_with_name(struct kunit *test)
-@@ -301,7 +301,7 @@ static void policy_unpack_test_unpack_strdup_with_name(struct kunit *test)
+@@ -301,7 +303,7 @@ static void policy_unpack_test_unpack_strdup_with_name(struct kunit *test)
  			   && ((uintptr_t)string <= (uintptr_t)puf->e->end));
  	KUNIT_EXPECT_STREQ(test, string, TEST_STRING_DATA);
  
@@ -194,7 +385,7 @@ index cf18744da..97e66e860 100644
  }
  
  static void policy_unpack_test_unpack_strdup_out_of_bounds(struct kunit *test)
-@@ -320,7 +320,7 @@ static void policy_unpack_test_unpack_strdup_out_of_bounds(struct kunit *test)
+@@ -320,7 +322,7 @@ static void policy_unpack_test_unpack_strdup_out_of_bounds(struct kunit *test)
  	KUNIT_EXPECT_NULL(test, string);
  	KUNIT_EXPECT_PTR_EQ(test, puf->e->pos, start);
  
@@ -203,6 +394,170 @@ index cf18744da..97e66e860 100644
  }
  
  static void policy_unpack_test_unpack_nameX_with_null_name(struct kunit *test)
+@@ -570,6 +572,155 @@ static void policy_unpack_test_unpack_X_out_of_bounds(struct kunit *test)
+ 	KUNIT_EXPECT_FALSE(test, success);
+ }
+ 
++/*
++ * A profile whose copied strings (an xattr name, a secmark label, the
++ * disconnected path, a data key) each carry a NUL before their last byte and
++ * a tail after it: the loader accepts them, and each owner keeps the length
++ * it copied, the whole string with its tail.
++ */
++#define OWNER_TAIL "WAYTAIL"
++
++struct owner_blob {
++	char *p;
++	size_t len;
++};
++
++static void owner_put(struct owner_blob *b, const void *d, size_t n)
++{
++	memcpy(b->p + b->len, d, n);
++	b->len += n;
++}
++
++static void owner_put8(struct owner_blob *b, u8 v)
++{
++	owner_put(b, &v, 1);
++}
++
++static void owner_put16(struct owner_blob *b, u16 v)
++{
++	__le16 x = cpu_to_le16(v);
++
++	owner_put(b, &x, sizeof(x));
++}
++
++static void owner_put32(struct owner_blob *b, u32 v)
++{
++	__le32 x = cpu_to_le32(v);
++
++	owner_put(b, &x, sizeof(x));
++}
++
++static void owner_name(struct owner_blob *b, const char *name)
++{
++	if (!name)
++		return;
++	owner_put8(b, AA_NAME);
++	owner_put16(b, strlen(name) + 1);
++	owner_put(b, name, strlen(name) + 1);
++}
++
++static void owner_str(struct owner_blob *b, const char *name, const char *s,
++		      size_t size)
++{
++	owner_name(b, name);
++	owner_put8(b, AA_STRING);
++	owner_put16(b, size);
++	owner_put(b, s, size);
++}
++
++static void owner_u32(struct owner_blob *b, u32 v)
++{
++	owner_put8(b, AA_U32);
++	owner_put32(b, v);
++}
++
++static void policy_unpack_test_owners_keep_copied_length(struct kunit *test)
++{
++	static const char xattr[] = "user.x\0" OWNER_TAIL;
++	static const char label[] = "*\0" OWNER_TAIL;
++	static const char disconnected[] = "/d\0" OWNER_TAIL;
++	static const char key[] = "k\0" OWNER_TAIL;
++	const char *lookup = "k";
++	struct owner_blob b = { .p = kunit_kzalloc(test, 512, GFP_KERNEL) };
++	struct aa_profile *profile;
++	struct aa_ruleset *rules;
++	struct aa_data *data;
++	struct aa_ext e = { };
++	char *ns = NULL;
++	int i;
++
++	if (!nullpdb)
++		kunit_skip(test, "AppArmor is not initialised");
++	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, b.p);
++
++	owner_name(&b, "profile");
++	owner_put8(&b, AA_STRUCT);
++	owner_str(&b, NULL, "kunit-owners", sizeof("kunit-owners"));
++	owner_str(&b, "disconnected", disconnected, sizeof(disconnected));
++	owner_name(&b, "flags");
++	owner_put8(&b, AA_STRUCT);
++	for (i = 0; i < 3; i++)		/* not a hat, enforce, no audit */
++		owner_u32(&b, 0);
++	owner_put8(&b, AA_STRUCTEND);
++	for (i = 0; i < 4; i++)		/* capabilities */
++		owner_u32(&b, 0);
++	owner_name(&b, "xattrs");
++	owner_put8(&b, AA_STRUCT);
++	owner_put8(&b, AA_ARRAY);
++	owner_put16(&b, 1);
++	owner_str(&b, NULL, xattr, sizeof(xattr));
++	owner_put8(&b, AA_ARRAYEND);
++	owner_put8(&b, AA_STRUCTEND);
++	owner_name(&b, "secmark");
++	owner_put8(&b, AA_STRUCT);
++	owner_put8(&b, AA_ARRAY);
++	owner_put16(&b, 1);
++	owner_put8(&b, AA_U8);
++	owner_put8(&b, 0);		/* audit */
++	owner_put8(&b, AA_U8);
++	owner_put8(&b, 0);		/* deny */
++	owner_str(&b, NULL, label, sizeof(label));
++	owner_put8(&b, AA_ARRAYEND);
++	owner_put8(&b, AA_STRUCTEND);
++	owner_name(&b, "data");
++	owner_put8(&b, AA_STRUCT);
++	owner_str(&b, NULL, key, sizeof(key));
++	owner_put8(&b, AA_BLOB);
++	owner_put32(&b, 1);
++	owner_put8(&b, 'v');
++	owner_put8(&b, AA_STRUCTEND);
++	owner_put8(&b, AA_STRUCTEND);
++
++	e.start = b.p;
++	e.pos = b.p;
++	e.end = b.p + b.len;
++	profile = unpack_profile(&e, &ns);
++	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, profile);
++
++	KUNIT_EXPECT_EQ(test, profile->disconnected_size, sizeof(disconnected));
++	KUNIT_EXPECT_MEMEQ(test, profile->disconnected, disconnected,
++			   sizeof(disconnected));
++
++	KUNIT_EXPECT_EQ(test, profile->attach.xattr_count, 1);
++	KUNIT_EXPECT_EQ(test, profile->attach.xattr_sizes[0], sizeof(xattr));
++	KUNIT_EXPECT_MEMEQ(test, profile->attach.xattrs[0], xattr, sizeof(xattr));
++
++	rules = profile->label.rules[0];
++	KUNIT_EXPECT_EQ(test, rules->secmark_count, 1);
++	KUNIT_EXPECT_EQ(test, rules->secmark[0].label_size, sizeof(label));
++	KUNIT_EXPECT_MEMEQ(test, rules->secmark[0].label, label, sizeof(label));
++
++	data = rhashtable_lookup_fast(profile->data, &lookup, profile->data->p);
++	KUNIT_EXPECT_NOT_ERR_OR_NULL(test, data);
++	if (data) {
++		KUNIT_EXPECT_EQ(test, data->key_size, sizeof(key));
++		KUNIT_EXPECT_MEMEQ(test, data->key, key, sizeof(key));
++	}
++
++	aa_free_profile(profile);
++	kfree(ns);
++}
++
+ static struct kunit_case apparmor_policy_unpack_test_cases[] = {
+ 	KUNIT_CASE(policy_unpack_test_inbounds_when_inbounds),
+ 	KUNIT_CASE(policy_unpack_test_inbounds_when_out_of_bounds),
+@@ -601,6 +752,7 @@ static struct kunit_case apparmor_policy_unpack_test_cases[] = {
+ 	KUNIT_CASE(policy_unpack_test_unpack_X_code_match),
+ 	KUNIT_CASE(policy_unpack_test_unpack_X_code_mismatch),
+ 	KUNIT_CASE(policy_unpack_test_unpack_X_out_of_bounds),
++	KUNIT_CASE(policy_unpack_test_owners_keep_copied_length),
+ 	{},
+ };
+ 
 -- 
 2.53.0
 

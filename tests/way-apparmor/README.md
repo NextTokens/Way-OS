@@ -5,26 +5,34 @@
     sh tests/way-apparmor/run.sh
 
 Boots the `apparmor-test` variant (`kernel/variants.conf`: the dev variant, the hardening, and
-`kernel.config` here: AppArmor and the kernel's page-allocation fault injection) in the small guest
-of `tools/run-vm.sh`. Takes `WL_KERNEL_SRC`, or `WL_KERNEL_OUT` for a build that exists. Passes
+`kernel.config` here: AppArmor, the kernel's page-allocation fault injection, and KUnit with
+AppArmor's own KUnit suite, which runs at boot) in the small guest of `tools/run-vm.sh`, with the
+slab allocator's checks on the cache the suite's small policy blobs come from
+(`slub_debug=FP,kmalloc-2k`: a freed object is poisoned, a free of a pointer that is not an
+allocation is reported). Takes `WL_KERNEL_SRC`, or `WL_KERNEL_OUT` for a build that exists. Passes
 when the runner prints `run-vm: PASS`: every check passed, and the kernel log holds no splat and
 no record of priority 0 to 4 (this suite has no entry in `tools/kernel-log.allow`). One line
 `WAY-APPARMOR ok|FAILED <check>` per check.
 
 | Case | What it shows |
 |---|---|
+| the loader's KUnit suite (`kunit_…`) | Its results (`/sys/kernel/debug/kunit/apparmor_policy_unpack/results`) show every case passed and none skipped, among them `policy_unpack_test_owners_keep_copied_length`: a profile whose extended-attribute name, secmark label, disconnected path and data key each carry a NUL before their last byte and a tail after it is unpacked, and each owner keeps the whole copied length and the tail, which its free then wipes |
 | large permission table without a contiguous block | A profile whose file rules carry a 30000-entry permission table (1.56 MB in the kernel, an order-9 request if it must be contiguous) loads, is replaced by one with 30001 entries, and is removed, while every page request of order 4 or more of the loading task fails (`fail_page_alloc`: `task-filter`, `min-order=4`, `probability=100`, `ignore-gfp-wait=N`; `guest/aa_perms.c` marks itself through `/proc/self/make-it-fail` for the one write). A control first loads the same profile without injection. Each load must have met the injection (`aa_perms injected=N`, N > 0, read from the injection's own counter); the kernel's records of the profile must be a load, a replacement and a removal with no `error=`. A refusal is named for what it is: `..._refused_by_the_missing_fallback` when the kernel gave errno 12 and the record `"failed to unpack - perms" error=-12`, `..._refused_otherwise` for anything else |
 | broken profile with the same table | Under the same injection, a profile of 30000 entries that ends in the middle of its table: the kernel allocates the table from the fallback, finds the profile broken and frees the table on its error path (the changed `kvfree`, on vmalloc memory), and refuses it as broken: errno 71 and the record `"failed to unpack - perms" error=-71`; it is not listed. A kernel without the fallback refuses it with errno 12 before it reads an entry |
-| the loader's other tables (`xtable`, `xtable-used`, `secmark`, `xattrs`) | Under the same injection, each with 30000 entries (`aa_perms with <table>`): the file rules' transition table that no permission names (480 KB in the kernel, order 7 if contiguous; the kernel frees it once it has checked the permissions), the same table with entry 15000 named by the first permission (the kernel cuts it down to a second table of 15001 entries, 240 KB, order 6, and frees the first; the replacement frees the loaded profile's table, the removal the replacement's), the secmark rules (480 KB) and the attachment's extended-attribute names (240 KB). For each: a control loads without injection; then the profile loads, is replaced by one with an entry more and is removed, the records being a load, a replacement and a removal with no `error=`; the same profile cut in the middle of the table (`aa_perms cut`, not for `xtable-used`) is refused as broken, errno 71 and the record `"failed to unpack profile transition table"`, `"… secmark rules"` or `"… xattrs"` with `error=-71`, its error path freeing the table. Every injected write must have met the injection and the kernel must have printed neither `FAULT_INJECTION: forcing a failure` nor `page allocation failure` during it (`<table>_<step>_said_nothing_of_memory`): the injection prints its line and stack for a request that may warn, which a contiguous request without a fallback is; the fallback's contiguous first try may not warn (`__GFP_NOWARN`) and its pages are of order 0. (An injected failure returns before the allocator's own warning, so under the injection only the first line appears; `page allocation failure` is what memory that is really fragmented prints.) The `xattrs` cases run last, because a kernel that counts the names before their array exists dereferences the missing array when its allocation fails, and the dev variant panics on that oops |
+| the loader's other tables (`xtable`, `xtable-used`, `secmark`, `xattrs`) | Under the same injection, each with 30000 entries (`aa_perms with <table>`): the file rules' transition table that no permission names (480 KB in the kernel, order 7 if contiguous; the kernel frees it once it has checked the permissions), the same table with entry 15000 named by the first permission (the kernel cuts it down to a second table of 15001 entries, 240 KB, order 6, and frees the first; the replacement frees the loaded profile's table, the removal the replacement's), the secmark rules (480 KB) and the attachment's extended-attribute names (240 KB). For each: a control loads without injection; then the profile loads, is replaced by one with an entry more and is removed, the records being a load, a replacement and a removal with no `error=`; the same profile cut in the middle of the table (`aa_perms cut`, not for `xtable-used`) is refused as broken, errno 71 and the record `"failed to unpack profile transition table"`, `"… secmark rules"` or `"… xattrs"` with `error=-71`, its error path freeing the table. Every injected write must have met the injection and the kernel must have printed neither `FAULT_INJECTION: forcing a failure` nor `page allocation failure` during it (`<table>_<step>_said_nothing_of_memory`): the injection prints its line and stack for a request that may warn, which a contiguous request without a fallback is; the fallback's requests may not warn (`__GFP_NOWARN`): the injection fails its contiguous first try and vmalloc's first tries for large chunks quietly, and vmalloc then takes pieces below the injected order. (An injected failure returns before the allocator's own warning, so under the injection only the first line appears; `page allocation failure` is what memory that is really fragmented prints.) The `xattrs` cases run last, because a kernel that counts the names before their array exists dereferences the missing array when its allocation fails, and the dev variant panics on that oops |
 | a rejected transition-table entry | Under the same injection, the whole 30000-entry transition table with its entry 15000 one that the kernel's check of an entry refuses after copying it (it starts with a space; `aa_perms reject xtable`): refused as broken, errno 71 and `"failed to unpack profile transition table" error=-71`, not listed. The error path frees the entries copied so far and the table from the fallback; with patch 0055 (upstream's fix of this path, taken as it is) it frees the refused entry's copy too. A wrong free there would show as a splat; a copy left unfreed would not, since the variant has no leak detector (`CONFIG_DEBUG_KMEMLEAK` is off), so this case does not tell a kernel with 0055 from one without it |
 | the tags | A profile whose file rules carry tags: a string table and a header table of 30000 entries each (480 KB each) and one tag set. Under the injection the kernel must give the answer it gives without it, the control, whatever that is (`tags_load_answers_as_without_injection`, both answers printed); the same profile cut in the middle of its header table is refused as broken, errno 71 and `"failed to unpack profile tag.headers" error=-71`, freeing the header table on its error path and the string table with the tags. No case reaches the tag-set table: on this kernel the loader does not get to it |
 | one long string of each kind the loader copies (`long_<kind>`) | Under the same injection, one string of 65000 bytes with its NUL (an order-4 request if it must be contiguous; `aa_perms long <kind>`): the second of two transition-table entries, the second of two extended-attribute names, the label of the second of two secmark rules, the path given to disconnected paths, a data key. For each: a control loads without injection; the profile loads under the injection and is removed; the same profile ended right after the long string (`aa_perms longcut`, not for the disconnected path) is refused as broken, errno 71 and the record `"failed to unpack profile transition table"`, `"… xattrs"`, `"… secmark rules"` or `"failed to unpack end of key, value data table"` with `error=-71`, its error path or the profile's teardown freeing the copy. Every injected write must say nothing of memory, as above |
+| the strings the loader keeps (`attach_…`, `rename_…`) | Without injection, last in the run. A profile whose attachment carries the match string `/way/aa-attach-string` loads, its `attach` file under `policy/profiles/` reads back that string, and it is removed. A profile that replaces a loaded one by its rename string loads, is listed, the old profile is no longer listed, and it is removed; the same profile ended right after its rename string is refused as broken (errno 71) and not listed. The log must stay clean with the slab checks on |
 | a long profile name (`name_…`) | What is still one contiguous copy: the profile's name. A profile named with 65000 bytes (`aa_perms name`; `+` is left out of its directory name, so only the name is long) under an injection limited to the first three requests of order 4 or more of the write (the blob's contiguous first try and its fallback's first try for one 64 KB chunk, after which vmalloc takes smaller pieces, and the name's copy; the record of the refusal, whose buffer for so long a name is a request of the same order, is then written) is refused cleanly: `injected=3`, errno 12, the record `"out of memory" error=-12`, no profile listed and the count of profiles unchanged, no splat. Without the injection the same profile loads, is listed and is removed. For that one write the injection prints its line without the stack (`verbose` 1). The kernel log keeps about a kilobyte of one message, so the record loses its closing newline and stays open, unseen by readers, until the next message: the case then asks to remove a profile that does not exist, whose record closes it |
 
 Why it is deterministic: the injection fails every request at or above the order for that task,
 whatever memory holds, so the load meets "no free contiguous block" on every run; what memory
-looks like, and what other processes do, changes nothing. The per-entry strings (a few bytes
-each) and the fallback's pages are below the injected order, so only the tables meet it. A free
+looks like, and what other processes do, changes nothing. In the table cases the per-entry
+strings (a few bytes each) stay below the injected order, so only the tables meet it; each
+long-string case makes one string meet it on purpose. The fallback's contiguous first try and
+vmalloc's first tries for large chunks meet it too, quietly, and vmalloc then takes pieces below
+it. A free
 that cannot take the fallback's memory (a `kfree` of a vmalloc address) would show as a splat,
 which the judge fails. The cases of the other tables write one profile a second: each write
 leaves one audit record, which the kernel prints through the rate limit it shares with every
@@ -35,12 +43,16 @@ What the loader's fallback covers, as these cases show it: every table whose siz
 from the profile (the permission, transition, tag string, tag header and tag set tables, the
 extended-attribute names and the secmark rules), and the strings the loader copies with its string
 helper (table entries, extended-attribute names, secmark labels, the disconnected path, data
-keys), are allocated with a fallback to non-contiguous memory. Still one contiguous copy: the
-profile's name, which the format bounds at 64 KiB; above 32 KiB a load of such a profile can be
-refused when memory is fragmented, and is then refused cleanly (`name_…`); the longest profile
-name among the profiles both bases ship is 44 bytes (Debian; 41 on Ubuntu), against the 32 KiB where a refusal becomes possible. Namespace and directory names are
-at most 255 bytes in any profile that can load, since the policy file system refuses longer
-names.
+keys), are allocated with a fallback to non-contiguous memory. The remaining copy that can pass
+32 KiB in a profile that can load is the profile's name (a missing ancestor's name is the name of
+the profile made in its place), which the format bounds at 64 KiB: above 32 KiB a load of such a
+profile can be refused when memory is fragmented, and is then refused cleanly (`name_…`); the
+longest profile name among the profiles both bases ship is 44 bytes (Debian; 41 on Ubuntu). The
+namespace names and the directory name are contiguous copies too, below 9 KiB in any profile
+that can load (the policy file system refuses a name of more than 255 bytes, and namespaces nest
+at most 32 deep); a longer one, which is then refused, can still ask for a large contiguous copy
+before its length is checked, so under fragmentation its refusal can say "out of memory" instead
+of "name too long".
 
 What the cases show on each kernel:
 - Before patch 0054, both permission-table loads fail with `errno=12` and the record
@@ -67,8 +79,12 @@ What the cases show on each kernel:
   transition table"`, `"… xattrs"`, `"… secmark rules"`, `"profile missing flags"` for the
   disconnected path, `"failed to unpack end of key, value data table"` for the data key) and
   prints the injection's line and stack.
-- With 0059 (the strings the loader copies) every case passes and the log is clean. The long
-  name passes on every kernel: it is the residual, refused cleanly.
+- With 0059 (the strings the loader copies) every case before the strings the loader keeps
+  passes, the KUnit case included.
+- With 0060 (the loader keeps its own copies of the rename and attach strings) every case passes
+  and the log is clean.
+- The name case's check passes on every kernel: its injected load is refused cleanly, and the
+  same profile loads without the injection.
 
 The fragment never reaches a product kernel: no product variant merges it, and
 `kernel/configs/way-product.config` names `CONFIG_FAULT_INJECTION` off, so `tools/build-kernel.sh`
@@ -149,7 +165,7 @@ older copy of the guard as `guard`, it shows which cases that copy did not hold.
 | `run.sh` | Host: payload, initramfs, small guest |
 | `build.sh` | Host: builds `guest/aa_perms.c` as a static program and gathers the payload |
 | `test.sh` | Guest: the case above |
-| `guest/aa_perms.c` | Writes a profile in the kernel's binary policy format with a permission table of a chosen size (`load`), the same cut short in its table (`broken`), a profile with one of the loader's other tables of a chosen size (`with`) or cut short in it (`cut`), one long string of a kind the loader copies (`long`, `longcut`), a profile with a long name (`name`), either under the injection (`inject`), removes one (`remove`), or prints one (`dump`, `dumpwith`) |
+| `guest/aa_perms.c` | Writes a profile in the kernel's binary policy format with a permission table of a chosen size (`load`), the same cut short in its table (`broken`), a profile with one of the loader's other tables of a chosen size (`with`) or cut short in it (`cut`), one long string of a kind the loader copies (`long`, `longcut`), a profile with a long name (`name`), a profile with a rename or attach string (`rename`, `renamecut`, `attach`), a profile with a rejected transition-table entry (`reject`), either under the injection (`inject`), removes one (`remove`), or prints one (`dump`, `dumpwith`, `dumplong`) |
 | `kernel.config` | The test-only fragment of the `apparmor-test` variant |
 | `guard.sh`, `guard/` | The layer guard's control, an instance payload for both bases |
 | `guard_test.sh` | The layer guard's host cases |

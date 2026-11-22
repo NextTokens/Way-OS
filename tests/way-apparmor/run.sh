@@ -17,4 +17,9 @@ kernel_out apparmor-test
 export WL_KERNEL_OUT
 payload=$(sh "$WL/tests/way-apparmor/build.sh")
 WL_GUEST_PAYLOAD="$payload" WL_GUEST_MODULES=none sh "$WL/tools/mk-initramfs.sh" way-apparmor
+# The slab allocator's checks on the cache the suite's small policy blobs come from: a freed
+# blob is poisoned and a free of a pointer that is not an allocation is reported (test.sh, the
+# strings the loader keeps).
+WL_VM_APPEND="slub_debug=FP,kmalloc-2k ${WL_VM_APPEND:-}"
+export WL_VM_APPEND
 sh "$WL/tools/run-vm.sh" way-apparmor

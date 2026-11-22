@@ -1,0 +1,96 @@
+From 0eaa91ddbc1d2b42c7b1858c1f4f2663c5677d88 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sun, 22 Nov 2026 00:54:50 +0000
+Subject: [PATCH 60/60] apparmor: keep owned copies of the rename and attach
+ strings
+
+unpack_profile() keeps the profile's rename string and its
+attachment's match string as pointers into the policy blob. The blob
+is freed, or replaced by its compressed form, once the load is done,
+and aa_free_profile() frees the rename string as if it were an
+allocation of its own.
+
+Copy both strings with aa_unpack_strdup(), keep the length it copied,
+and free them with kvfree_sensitive() in aa_free_profile() and
+free_attachment().
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ security/apparmor/include/policy.h | 2 ++
+ security/apparmor/policy.c         | 3 ++-
+ security/apparmor/policy_unpack.c  | 8 ++++++--
+ 3 files changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/security/apparmor/include/policy.h b/security/apparmor/include/policy.h
+index de7038f3b..8c38b40a7 100644
+--- a/security/apparmor/include/policy.h
++++ b/security/apparmor/include/policy.h
+@@ -213,6 +213,7 @@ struct aa_ruleset {
+  */
+ struct aa_attachment {
+ 	const char *xmatch_str;
++	u32 xmatch_str_size;
+ 	struct aa_policydb *xmatch;
+ 	unsigned int xmatch_len;
+ 	int xattr_count;
+@@ -262,6 +263,7 @@ struct aa_profile {
+ 
+ 	struct aa_ns *ns;
+ 	const char *rename;
++	u32 rename_size;
+ 
+ 	enum audit_mode audit;
+ 	long mode;
+diff --git a/security/apparmor/policy.c b/security/apparmor/policy.c
+index 0598209a5..56e03de5b 100644
+--- a/security/apparmor/policy.c
++++ b/security/apparmor/policy.c
+@@ -287,6 +287,7 @@ static void free_attachment(struct aa_attachment *attach)
+ 	kvfree_sensitive(attach->xattrs,
+ 			 attach->xattr_count * sizeof(*attach->xattrs));
+ 	kvfree(attach->xattr_sizes);
++	kvfree_sensitive(attach->xmatch_str, attach->xmatch_str_size);
+ 	aa_put_pdb(attach->xmatch);
+ }
+ 
+@@ -343,7 +344,7 @@ void aa_free_profile(struct aa_profile *profile)
+ 	aa_put_profile(rcu_access_pointer(profile->parent));
+ 
+ 	aa_put_ns(profile->ns);
+-	kfree_sensitive(profile->rename);
++	kvfree_sensitive(profile->rename, profile->rename_size);
+ 	kvfree_sensitive(profile->disconnected, profile->disconnected_size);
+ 
+ 	free_attachment(&profile->attach);
+diff --git a/security/apparmor/policy_unpack.c b/security/apparmor/policy_unpack.c
+index cb105c34b..3db6f979a 100644
+--- a/security/apparmor/policy_unpack.c
++++ b/security/apparmor/policy_unpack.c
+@@ -1129,6 +1129,7 @@ VISIBLE_IF_KUNIT struct aa_profile *unpack_profile(struct aa_ext *e, char **ns_n
+ 	size_t ns_len;
+ 	struct rhashtable_params params = { 0 };
+ 	char *key = NULL, *disconnected = NULL;
++	char *rename = NULL, *xmatch_str = NULL;
+ 	int key_size;
+ 	struct aa_data *data;
+ 	int error = -EPROTO;
+@@ -1169,10 +1170,13 @@ VISIBLE_IF_KUNIT struct aa_profile *unpack_profile(struct aa_ext *e, char **ns_n
+ 	rules = profile->label.rules[0];
+ 
+ 	/* profile renaming is optional */
+-	(void) aa_unpack_str(e, &profile->rename, "rename");
++	profile->rename_size = aa_unpack_strdup(e, &rename, "rename");
++	profile->rename = rename;
+ 
+ 	/* attachment string is optional */
+-	(void) aa_unpack_str(e, &profile->attach.xmatch_str, "attach");
++	profile->attach.xmatch_str_size = aa_unpack_strdup(e, &xmatch_str,
++							   "attach");
++	profile->attach.xmatch_str = xmatch_str;
+ 
+ 	/* xmatch is optional and may be NULL */
+ 	error = unpack_pdb(e, &profile->attach.xmatch, false, false, &info);
+-- 
+2.53.0
+

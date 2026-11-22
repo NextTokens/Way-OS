@@ -41,6 +41,24 @@ esac
 [ -w "$A/.replace" ] || { bad "policy_interface: no $A/.replace"; exit 1; }
 [ -d "$F" ] || { bad "fault_injection: no $F (not the apparmor-test kernel)"; exit 1; }
 
+# The loader's KUnit suite ran at boot (security/apparmor/policy_unpack_test.c): every case
+# passed, among them the one whose copied strings carry an earlier NUL and a tail.
+K=/sys/kernel/debug/kunit/apparmor_policy_unpack/results
+if [ -r "$K" ]; then
+	sed 's/^/WAY-APPARMOR kunit /' "$K"
+	if grep -q 'not ok' "$K"; then
+		bad "kunit_suite_passed: a case failed"
+	elif grep -q '^# apparmor_policy_unpack: pass:[1-9][0-9]* fail:0 skip:0 total:' "$K"; then
+		ok "kunit_suite_passed"
+	else
+		bad "kunit_suite_passed: no summary with every case passed and none skipped"
+	fi
+	grep -q '^ *ok [0-9]* policy_unpack_test_owners_keep_copied_length$' "$K" &&
+		ok "kunit_owners_keep_copied_length" || bad "kunit_owners_keep_copied_length"
+else
+	bad "kunit_results: none at $K"
+fi
+
 # Control: without injection the same profile loads, so a refusal below is the allocation.
 if out=$(/way/aa_perms load "$ENTRIES" way-aaperms-control); then
 	ok "control_loads_without_injection: $out"
@@ -141,8 +159,9 @@ fi
 # to 480 KB in the kernel, order 6 or 7 when contiguous), under the same injection. For each
 # write: it met the injection, and the kernel printed neither the injection's line and stack nor
 # an allocation failure (the injection prints for a request that may warn, as a contiguous one
-# without a fallback; the fallback's first, contiguous try may not warn and its pages are of
-# order 0, below the injected order).
+# without a fallback; the fallback's requests do not: its contiguous first try and vmalloc's
+# first tries for large chunks are quiet (__GFP_NOWARN), and the pieces it then takes are below
+# the injected order).
 echo 100 > "$F/probability"
 TABLE=30000
 # Every write below leaves one audit record, and the kernel prints them through the rate limit
@@ -356,7 +375,8 @@ long_cases xattrs "failed to unpack profile xattrs"
 # of the write: the blob's contiguous first try and its fallback's first try for one 64 KB chunk
 # (vmalloc then takes smaller pieces), and the name's copy; so the record, whose buffer for so
 # long a name is a request of the same order, is written. It prints its line without the stack
-# (verbose 1) for that one write.
+# (verbose 1) for that one write. Three holds for this kernel's vmalloc, which makes exactly one
+# try of order 4 for a 17-page blob; on a newer kernel the check "injected=3" says if it changed.
 echo 3 > "$F/times"
 echo 1 > "$F/verbose"
 n0=$(wc -l < "$A/profiles")
@@ -403,6 +423,50 @@ grep -q '^way-aaname-' "$A/profiles" && bad "name_removed_is_gone" || ok "name_r
 # panics on the oops.
 table_cases xattrs "failed to unpack profile xattrs"
 echo 0 > "$F/probability"
+
+# The strings the loader keeps from a profile beyond its load: the profile it replaces (its
+# rename string) and its attachment's match string. The policy blob is freed, or replaced by its
+# compressed form, once the load is done, so the loader must keep copies of its own. The suite
+# boots with the slab allocator's checks on the cache these small blobs come from (run.sh:
+# slub_debug=FP,kmalloc-2k): a freed blob is poisoned, and a free of a pointer that is not an
+# allocation is reported. Last, because a kernel that keeps such pointers may not survive them.
+if out=$(aa attach /way/aa-attach-string way-aaattach); then
+	ok "attach_loads: $(echo $out)"
+else
+	bad "attach_loads: $(echo $out)"
+fi
+f=$(ls -d "$A"/policy/profiles/way-aaattach.*/attach 2>/dev/null | head -n 1)
+got=$(head -c 200 "$f" 2>/dev/null | tr -cd '[:print:]')
+[ "$got" = /way/aa-attach-string ] && ok "attach_reads_back" ||
+	bad "attach_reads_back: read $(echo "$got" | head -c 60)"
+aa remove way-aaattach > /dev/null || bad "attach_removed"
+listed way-aaattach && bad "attach_removed_is_gone" || ok "attach_removed_is_gone"
+if out=$(aa load 2 way-aarename-old); then ok "rename_old_loads"; else bad "rename_old_loads: $(echo $out)"; fi
+if out=$(aa rename way-aarename-old way-aarename-new); then
+	ok "rename_loads: $(echo $out)"
+else
+	bad "rename_loads: $(echo $out)"
+fi
+listed way-aarename-new && ok "rename_new_is_listed" || bad "rename_new_is_listed"
+listed way-aarename-old && bad "rename_replaced_the_old_profile" || ok "rename_replaced_the_old_profile"
+for p in way-aarename-new way-aarename-old; do
+	listed "$p" && { aa remove "$p" > /dev/null || bad "rename_removed: $p"; }
+done
+listed way-aarename-new && bad "rename_removed_is_gone" || ok "rename_removed_is_gone"
+# The same profile ended right after its rename string: refused as broken, the profile freed
+# on the loader's error path while the blob is still in use.
+if out=$(aa renamecut way-aarename-x way-aarename-cut); then
+	bad "rename_cut_is_refused: accepted: $(echo $out)"
+else
+	case "$out" in
+	*"errno=71 "*) ok "rename_cut_is_refused_as_broken: $(echo $out)" ;;
+	*) bad "rename_cut_is_refused_as_broken: $(echo $out)" ;;
+	esac
+fi
+listed way-aarename-cut && bad "rename_cut_is_not_listed" || ok "rename_cut_is_not_listed"
+# The profiles above are freed after an RCU grace period: give the log a moment to show a
+# wrong free before the guest hands it over.
+sleep 2
 
 echo "WAY-APPARMOR checks failed=$failed"
 [ "$failed" -eq 0 ]

@@ -49,6 +49,25 @@ if [ "$WL_TOOLROOT_DEFAULT" != 1 ]; then
     export PATH LD AR HOSTLD HOSTAR
     LINK_STATIC=
 fi
+# The BPF objects' compiler: the tool root's Clang. Under a non-default tool root it gets the
+# tool root as its sysroot (carried in CLANG, so both kernel-tree makes and the Makefile's own
+# include probe, `$(CLANG) -v -E -` turned into -idirafter flags, see it), and the include list
+# it reports must lie inside the tool root or the kernel trees, or the build stops.
+CLANG="$WL_TOOLROOT/usr/bin/clang-$WL_LLVM"
+if [ "$WL_TOOLROOT_DEFAULT" != 1 ]; then
+    CLANG="$CLANG --sysroot=$WL_TOOLROOT_SELECTED"
+    allowed="$WL_TOOLROOT_SELECTED $(cd "$SRC" && pwd -P) $(cd "$KOUT" && pwd -P) $(mkdir -p "$OUT" && cd "$OUT" && pwd -P)"
+    $CLANG -v -E - < /dev/null 2>&1 | sed -n '/search starts here:/,/End of search list./{ s|^ \(/.*\)|\1|p }' > "$TMPDIR/clang-includes"
+    [ -s "$TMPDIR/clang-includes" ] || { echo "build-bpf: $CLANG reported no include folder" >&2; exit 1; }
+    while IFS= read -r dir; do
+        real=$(readlink -m -- "$dir")
+        ok=0
+        for top in $allowed; do
+            case "$real" in "$top"|"$top"/*) ok=1 ;; esac
+        done
+        [ "$ok" = 1 ] || { echo "build-bpf: refused: Clang's include folder $dir ($real) lies outside the selected tool root and the kernel trees" >&2; exit 1; }
+    done < "$TMPDIR/clang-includes"
+fi
 mkdir -p "$OUT/host"
 # The bootstrap supports offline BTF dumping and skeleton generation. No probe
 # or load command is run here. Its dependencies are all from the kernel tree.
@@ -64,7 +83,7 @@ if [ "$(cat "$OUT/btf-input" 2>/dev/null || true)" != "$identity" ]; then
 fi
 make -s -j"$JOBS" -C "$SRC/tools/sched_ext" O="$OUT" \
     VMLINUX_BTF="$KOUT/vmlinux" BPFTOOL="$BPFTOOL" \
-    CLANG="$WL_TOOLROOT/usr/bin/clang-$WL_LLVM" LDFLAGS='-lelf -lz -lzstd -lpthread' "$OUT/build/include/vmlinux.h" scx_simple
+    CLANG="$CLANG" LDFLAGS='-lelf -lz -lzstd -lpthread' "$OUT/build/include/vmlinux.h" scx_simple
 gcc $LINK_STATIC -o "$OUT/build/bin/scx_simple" \
     "$OUT/build/obj/sched_ext/scx_simple.o" "$OUT/build/obj/libbpf/libbpf.a" \
     -lelf -lz -lzstd -lpthread
@@ -73,7 +92,7 @@ if [ -f "$WL/kernel/bpf/sched/Makefile" ]; then
     sysinc=$(sh "$WL/tools/toolroot-closure.sh" --include)
     make -s -j"$JOBS" -C "$WL" -f kernel/bpf/sched/Makefile \
         SRC="$SRC" OUT="$OUT" BPFTOOL="$BPFTOOL" MULTIARCH_INCLUDE="$sysinc/$WL_MULTIARCH" \
-        CLANG="$WL_TOOLROOT/usr/bin/clang-$WL_LLVM" TEST="${WL_BPF_TEST:-0}" STATIC="$LINK_STATIC"
+        CLANG="$CLANG" TEST="${WL_BPF_TEST:-0}" STATIC="$LINK_STATIC"
 fi
 file "$OUT/build/bin/"*
 echo "build-bpf: ready: $OUT/build/bin"

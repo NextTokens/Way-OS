@@ -18,7 +18,8 @@
 #     predicts the UKI's PCR 11 with the same ukify and systemd (the stub's own version);
 #   - makes the firmware files from Debian's OVMF (B7.1): the code, the blank store, and the store
 #     enrolled with this run's PK, KEK and db (the project certificate only) and the boot entries;
-#   - records every signed file's SHA-256 and the kernel's before it was signed (secureboot/signed.sha256), the tools' versions and the
+#   - records every signed file's SHA-256 and the kernel's as it was before signing, taken before it
+#     signs and written after (secureboot/signed.sha256), the tools' versions and the
 #     measurement in the results, beside the firmware files, for the host to copy and check.
 # The test key arrives on the read-only payload disk, which the runner deletes when the run ends;
 # it is copied to a tmpfs of the builder for sbsign and removed there; nothing of it is written
@@ -41,6 +42,7 @@ dpkg-query -W -f='${Package}\t${Version}\n' systemd systemd-ukify systemd-boot-e
     python3-virt-firmware gcc > "$out/tools.tsv"
 echo "WAY-SECUREBOOT tools in the guest: $(tr '\t\n' '= ' < "$out/tools.tsv")"
 # The key on a tmpfs of the builder only, for this step.
+[ "$(findmnt -n -o FSTYPE /run)" = tmpfs ] || fail '/run is not a tmpfs: the test key goes on no disk'
 keys=$(mktemp -d /run/way-secureboot-keys.XXXXXX)
 trap 'rm -rf -- "$keys"' EXIT
 install -m 600 "$here/project.key" "$keys/project.key"
@@ -56,8 +58,9 @@ sign() {
 work=$(mktemp -d /var/tmp/way-secureboot.XXXXXX)
 # The kernel: signed in place on the target's boot partition (GRUB's BIOS entry starts it too).
 kernel=$target/boot/vmlinuz-$release
-# The kernel as this guest was given it, before it signs it: the host binds it to the kernel
-# output's manifest (image/secureboot/guest-signed.py).
+# The kernel's digest as this guest was given it, computed before it signs it and written to the
+# record (the 'unsigned' row) after: the host binds it to the kernel output's manifest
+# (image/secureboot/guest-signed.py).
 [ -f "$kernel" ] || fail "no kernel $kernel"
 unsigned_kernel=$(sha256sum "$kernel" | cut -d' ' -f1)
 sign "$kernel" "$work/vmlinuz.signed" "/boot/vmlinuz-$release"

@@ -2,9 +2,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
-# The Debian base, the default, builds on the fresh-root builder, its boot chain made and signed in
-# the guest (image/secureboot/build-debian.sh, unit B7.2); what follows is the earlier base's.
-[ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || exec sh "$WL/image/secureboot/build-debian.sh" "$@"
+# The base (WL_INSTANCE_DIST; unset selects Debian, the default): Debian builds on the fresh-root
+# builder, its boot chain made and signed in the guest (image/secureboot/build-debian.sh, unit
+# B7.2); the earlier base is what follows; any other base is refused before anything is done.
+case "${WL_INSTANCE_DIST:-debian}" in
+debian) exec sh "$WL/image/secureboot/build-debian.sh" "$@" ;;
+ubuntu) ;;
+*) echo "image/secureboot/build.sh: no Secure Boot image for the base WL_INSTANCE_DIST=$WL_INSTANCE_DIST (ubuntu or debian)" >&2
+   exit 2 ;;
+esac
 cd "$WL"
 export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot} PYTHONDONTWRITEBYTECODE=1
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus

@@ -130,6 +130,9 @@ python3 image/reproducible.py scan-expanded "$OUT/way-test.new.qcow2" "$old_root
 # Owner decision 9, judged on the built disk: only our kernel can boot, the guest-signed one.
 python3 tools/preview-kernels.py "$OUT/way-test.new.qcow2" --kind uki --pin image/debian/way-boot.pref \
     --release "$release" --kernel "$payload/kernel/vmlinuz.signed"
+# The finished disk's packages, as image/build.sh checks the standard Debian image's: the boot chain
+# tools are installed in the builder, not on the target, so the root's package set is the standard one.
+python3 image/packages/check.py --base debian "$OUT/way-test.new.qcow2" standard "$payload/manifest"
 mv "$OUT/way-test.new.qcow2" "$OUT/way-test.qcow2"
 cp "$payload/manifest" "$OUT/manifest"
 cp "$results/tools.tsv" "$results/pcr11.txt" "$results/signed.sha256" "$OUT/"

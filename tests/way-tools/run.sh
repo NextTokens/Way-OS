@@ -2202,10 +2202,29 @@ itables failed "no group descriptors before the zeroing" "WAY-PREPARE FAILED no 
 planted_groups ITABLE_ZEROED INODE_UNINIT > "$IT/answer.last"
 itables failed "a group still not zeroed at the bound" "WAY-PREPARE FAILED the inode tables of / are not all zeroed after 3 s"
 
-# The Secure Boot image builds on Debian, the default, on the fresh-root builder (unit B7.2): its
-# builder hands an unset or Debian selector to image/secureboot/build-debian.sh before anything else.
-got=$(sed -n '1,12p' "$HERE/image/secureboot/build.sh" | grep -c -F '[ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || exec sh "$WL/image/secureboot/build-debian.sh" "$@"')
-expect 1 "$got" "image/secureboot/build.sh hands the Debian base (also when unset) to build-debian.sh first"
+# The Secure Boot image's base dispatch (image/secureboot/build.sh), on a copy with stand-ins for
+# both builders, so no build starts: debian and an unset selector reach the Debian builder
+# (image/secureboot/build-debian.sh, unit B7.2), ubuntu the earlier base's steps, any other base is
+# refused (exit 2) with a line naming it.
+SBD=$SCRATCH/sb-dispatch
+mkdir -p "$SBD/image/secureboot" "$SBD/tools"
+cp "$HERE/image/secureboot/build.sh" "$SBD/image/secureboot/build.sh"
+printf '#!/bin/sh\necho "dispatch: the Debian builder"\n' > "$SBD/image/secureboot/build-debian.sh"
+printf 'kernel_out() { echo "dispatch: the earlier base'"'"'s builder"; exit 0; }\n' > "$SBD/tools/kernel-out.sh"
+for selector in debian unset ubuntu fedora; do
+    status=0
+    if [ "$selector" = unset ]; then
+        env -u WL_INSTANCE_DIST sh "$SBD/image/secureboot/build.sh" > "$SCRATCH/sb-dispatch.out" 2>&1 || status=$?
+    else
+        env WL_INSTANCE_DIST=$selector sh "$SBD/image/secureboot/build.sh" > "$SCRATCH/sb-dispatch.out" 2>&1 || status=$?
+    fi
+    case "$selector" in
+    debian|unset) want="0 dispatch: the Debian builder" ;;
+    ubuntu) want="0 dispatch: the earlier base's builder" ;;
+    *) want="2 image/secureboot/build.sh: no Secure Boot image for the base WL_INSTANCE_DIST=fedora (ubuntu or debian)" ;;
+    esac
+    expect "$want" "$status $(tail -n 1 "$SCRATCH/sb-dispatch.out")" "image/secureboot/build.sh with the base $selector"
+done
 status=0
 (cd "$SCRATCH" && env WL_INSTANCE_DIST=fedora sh "$HERE/services/agentic/image.sh") > "$SCRATCH/run.out" 2>&1 || status=$?
 got=refused

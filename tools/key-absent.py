@@ -12,9 +12,10 @@ neither is anywhere; 1 with the file and what was found otherwise. The files are
 this under a core limit of one byte (prlimit --core=1:1). The search finds the key as it was
 given and in DER; a key re-encoded otherwise (another PEM form, compressed) is not looked for.
 
---certificate-only: exit 0 when FILE is PEM text of one or more CERTIFICATE blocks, each an
-X.509 certificate, and nothing else but blank space; 1 otherwise (a private key in PEM or DER,
-any other block, any other byte). A file a kernel build reads as its signing certificate is
+--certificate-only: exit 0 when FILE is X.509 certificates and nothing else: PEM text of one or
+more CERTIFICATE blocks and blank space, or one DER certificate; 1 otherwise: anything that
+parses as a private key (PEM or DER; PKCS#1, PKCS#8, SEC1; encrypted or not), any other PEM
+block, any other byte, anything unparseable. A file a kernel build reads from its output is
 checked so before it is staged.
 """
 import re
@@ -52,11 +53,33 @@ def found_in(path, found):
 CERT_BLOCK = re.compile(rb'-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----')
 
 
+def is_private_key(data):
+    """True when the bytes parse as a private key in any form this library reads."""
+    for load in (serialization.load_pem_private_key, serialization.load_der_private_key):
+        try:
+            load(data, password=None)
+            return True
+        except TypeError:
+            return True  # encrypted: a key all the same
+        except Exception:
+            pass
+    return b'PRIVATE KEY' in data
+
+
 def certificate_only(path):
     from cryptography import x509
     data = Path(path).read_bytes()
+    if is_private_key(data):
+        raise SystemExit(f'key-absent: FAIL {path} holds a private key')
     blocks = CERT_BLOCK.findall(data)
-    if not blocks or CERT_BLOCK.sub(b'', data).strip():
+    if not blocks:
+        try:
+            x509.load_der_x509_certificate(data)
+        except ValueError:
+            raise SystemExit(f'key-absent: FAIL {path} is not certificates only')
+        print(f'key-absent: PASS {path} is 1 DER certificate only')
+        return
+    if CERT_BLOCK.sub(b'', data).strip():
         raise SystemExit(f'key-absent: FAIL {path} is not certificates only')
     for block in blocks:
         try:

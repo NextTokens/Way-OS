@@ -66,6 +66,27 @@ def main():
         der.write_bytes(serialization.load_pem_private_key(key.read_bytes(), None).private_bytes(
             serialization.Encoding.DER, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
         check('a DER private key fails it', cert_only(der) == 1)
+        private = serialization.load_pem_private_key(key.read_bytes(), None)
+        pkcs1 = work / 'key-pkcs1.pem'
+        pkcs1.write_bytes(private.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL,
+                                                serialization.NoEncryption()))
+        check('a PKCS#1 PEM private key fails it', cert_only(pkcs1) == 1)
+        encrypted = work / 'key-encrypted.pem'
+        encrypted.write_bytes(private.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                                    serialization.BestAvailableEncryption(b'way test')))
+        check('an encrypted private key fails it', cert_only(encrypted) == 1)
+        from cryptography.hazmat.primitives.asymmetric import ec
+        sec1 = work / 'key-sec1.der'
+        sec1.write_bytes(ec.generate_private_key(ec.SECP256R1()).private_bytes(
+            serialization.Encoding.DER, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()))
+        check('a SEC1 DER private key fails it', cert_only(sec1) == 1)
+        junk = work / 'junk.bin'
+        junk.write_bytes(b'\x30\x82\x01\x00not a certificate')
+        check('an unparseable file fails it', cert_only(junk) == 1)
+        from cryptography import x509
+        der_cert = work / 'cert.der'
+        der_cert.write_bytes(x509.load_pem_x509_certificate(cert.read_bytes()).public_bytes(serialization.Encoding.DER))
+        check('a DER certificate passes it', cert_only(der_cert) == 0)
         mixed = work / 'mixed.pem'
         mixed.write_bytes(cert.read_bytes() + key.read_bytes())
         check('a certificate followed by a key fails it', cert_only(mixed) == 1)

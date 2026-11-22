@@ -176,4 +176,4 @@ tools/sanitize-dryrun.py	git-remote	1	computed	B10	CLI source may name a remote 
 tools/sanitize-dryrun.py	git-remote	1	mention	B10	local-data
 tools/sanitize-dryrun.py	git-remote	3	mention	B10	local-operand
 tools/toolroot-bin/rustc	rustup	1	mention	way-debrust	diagnostic
-tools/toolroot-bin/rustc	rustup	6	mention	way-debrust	comment
+tools/toolroot-bin/rustc	rustup	5	mention	way-debrust	comment

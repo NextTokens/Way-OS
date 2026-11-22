@@ -82,8 +82,13 @@ remap() {
     # names the folder with its separator on both sides (<root>/=/toolroot/), so a sibling whose
     # name only begins with the root's is not rewritten. With no tool root (the image's builder
     # guest, whose compilers are the system's), nothing is added.
-    checkout_physical=$(cd "$(dirname -- "$0")/../.." && pwd -P) || checkout_physical=
-    root=$(WL=$(cd "$(dirname -- "$0")/../.." && pwd) && [ -f "$WL/tools/toolroot-select.sh" ] &&
+    # This script's own checkout, from the script FILE resolved physically (a link to it from
+    # elsewhere, also one whose last component is buildflags.sh, names the real checkout).
+    script_physical=$(readlink -f -- "$0") || script_physical=
+    checkout_physical=
+    [ -z "$script_physical" ] ||
+        checkout_physical=$(cd "$(dirname -- "$script_physical")/../.." && pwd -P) || checkout_physical=
+    root=$([ -n "$checkout_physical" ] && WL=$checkout_physical && [ -f "$WL/tools/toolroot-select.sh" ] &&
         . "$WL/tools/toolroot-select.sh" &&
         toolroot_select 2>/dev/null && printf '%s' "$WL_TOOLROOT_SELECTED") || root=
     if [ -n "$root" ] && [ "$root" != / ] &&

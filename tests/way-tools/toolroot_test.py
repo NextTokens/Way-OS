@@ -1334,6 +1334,22 @@ class ToolrootCcTest(unittest.TestCase):
                                         text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
                 self.assertEqual((result.returncode, result.stderr), (0, ''), (env_root, kind))
                 self.assertNotIn('=/toolroot/', result.stdout, (env_root, kind))
+        # Called through a FILE link to the script, placed in another checkout outside the marked
+        # folder (that checkout has its own selection file): the script's real checkout is the
+        # one inside the marked folder, so no map.
+        other = Path(self.tmp.name) / 'other-checkout'
+        (other / 'services/compat').mkdir(parents=True, exist_ok=True)
+        (other / 'tools').mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / 'tools/toolroot-select.sh', other / 'tools/toolroot-select.sh')
+        script_link = other / 'services/compat/buildflags.sh'
+        if not script_link.is_symlink():
+            script_link.symlink_to(checkout / 'services/compat/buildflags.sh')
+        for kind in ('c-exe', 'rust'):
+            env = dict(os.environ, WL_TOOLROOT=str(outer))
+            result = subprocess.run(['sh', str(script_link), kind, '/tmp', '/tmp/o', '/build/o'], env=env,
+                                    text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+            self.assertEqual((result.returncode, result.stderr), (0, ''), kind)
+            self.assertNotIn('=/toolroot/', result.stdout, kind)
 
     @unittest.skipUnless((ROOT / 'local/toolroot-debian/usr/bin/x86_64-linux-gnu-gcc-14').is_file(),
                          'the Debian tool root has no compiler')

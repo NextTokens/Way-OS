@@ -3,6 +3,15 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
+# The base's own scratch and image, as tests/way-secureboot/run.sh and image/secureboot/boot.sh
+# name them (the Debian default: way-secureboot-debian): boot.sh takes only a run folder inside
+# that scratch, and refusals.py reads both from these values.
+case "${WL_INSTANCE_DIST:-debian}" in
+ubuntu) export WL_SECUREBOOT_SCRATCH=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot}
+   export WL_SECUREBOOT_OUT=${WL_SECUREBOOT_OUT:-$WL/local/build/way-secureboot} ;;
+*) export WL_SECUREBOOT_SCRATCH=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot-debian}
+   export WL_SECUREBOOT_OUT=${WL_SECUREBOOT_OUT:-$WL/local/build/way-secureboot-debian} ;;
+esac
 export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot} PYTHONDONTWRITEBYTECODE=1
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 mkdir -p "$TMPDIR"

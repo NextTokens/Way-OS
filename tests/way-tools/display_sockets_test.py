@@ -87,6 +87,40 @@ def boot(run, disk, standin, umask=None):
     return status, out_path.read_text(errors='replace'), greeting
 
 
+# The tracked files that put a display instance and tools/instance/boot.sh together, and what each
+# does: one that starts boot.sh with a display folder of its own makes that folder private (the
+# text named here must be in it); the others only reach the sockets, or are boot.sh and this test.
+DISPLAY_CALLERS = {
+    'tools/instance/run-instance.sh': 'mkdir -m 700 "$RUN"',
+    'tests/way-image/walk.py': 'run.mkdir(mode=0o700)',
+    'tests/way-secureboot/walk.py': 'run.mkdir(mode=0o700)',
+    'tests/way-desktop/drive.py': None,
+    'tools/instance/boot.sh': None,
+    'tests/way-tools/display_sockets_test.py': None,
+}
+
+
+def callers():
+    """Every tracked file naming both a display instance and boot.sh is one of DISPLAY_CALLERS, and
+    each that starts boot.sh with a folder of its own makes it private: a new caller, or one that
+    stops making its folder 0700, fails here on the host, not in a guest."""
+    listed = subprocess.run(['git', '-C', str(ROOT), 'grep', '-l', '-e', 'WL_INSTANCE_DISPLAY', '--',
+                             '*.sh', '*.py'], capture_output=True, text=True, check=True).stdout.split()
+    failures = []
+    for name in listed:
+        text = (ROOT / name).read_text(errors='replace')
+        if 'boot.sh' not in text:
+            continue
+        if name not in DISPLAY_CALLERS:
+            failures.append(f'{name}: a display caller of boot.sh not in DISPLAY_CALLERS: make its folder 0700 and list it')
+        elif DISPLAY_CALLERS[name] and DISPLAY_CALLERS[name] not in text:
+            failures.append(f'{name}: no longer makes its display folder private ({DISPLAY_CALLERS[name]!r})')
+    for name in DISPLAY_CALLERS:
+        if name not in listed:
+            failures.append(f'{name}: listed in DISPLAY_CALLERS but no longer a display caller of boot.sh')
+    return failures
+
+
 def main():
     shutil.rmtree(SCRATCH, ignore_errors=True)
     (SCRATCH / 'bin').mkdir(parents=True)
@@ -95,7 +129,7 @@ def main():
     standin.chmod(0o755)
     disk = SCRATCH / 'disk.qcow2'
     disk.write_bytes(b'')
-    failures = []
+    failures = callers()
     run = SCRATCH / 'run'
     pad = 200 - len(os.fsencode(run)) - 1
     if pad < 1:
@@ -139,7 +173,8 @@ def main():
         print(f'display-sockets-test: FAIL {failure}')
     if failures:
         sys.exit(1)
-    print('display-sockets-test: PASS (a run folder of 200 bytes: vnc.sock and qmp.sock bound by their relative '
+    print(f'display-sockets-test: PASS ({len(DISPLAY_CALLERS)} tracked display callers of boot.sh, each starting one with '
+          'a private folder; a run folder of 200 bytes: vnc.sock and qmp.sock bound by their relative '
           'names from inside it, private under an umask of 000, the control socket answering a client that '
           'connects as desktop.QMP does; a socket folder open to others, or a link, refused before QEMU)')
 

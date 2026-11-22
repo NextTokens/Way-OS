@@ -144,8 +144,8 @@ def quiet_coredump():
     guest.SUID_DUMPABLE.write_text('0\n')
 
 
-def enforce():
-    guest_enforce()
+def enforce(step='enforce'):
+    guest_enforce(step)
     for leftover in CLOUD_LEFTOVERS:
         if leftover.exists() or leftover.is_symlink():
             leftover.unlink()

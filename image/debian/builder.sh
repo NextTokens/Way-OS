@@ -235,16 +235,12 @@ brand_build() {
 # into "$TARGET" (its record $TARGET/etc/way/guest-built). Called once, after bootstrap_root and
 # before root_packages; nothing else of this script compiles.
 guest_build() {
-    if [ -f ./guest-build.sh ]; then
-        sh ./guest-build.sh "$TARGET"
-        return
-    fi
-    sh ./ask-build.sh
-    # Until the general guest build installs into its destination root itself: its programs and
-    # their record, from the builder into the root.
-    install -d "$TARGET/opt/way-ask/bin" "$TARGET/etc/way"
-    cp -p /opt/way-ask/bin/wayllm-broker /opt/way-ask/bin/way-askd /opt/way-ask/bin/ai "$TARGET/opt/way-ask/bin/"
-    cp -p /etc/way/guest-built "$TARGET/etc/way/guest-built"
+    # Every program of image/programs.policy, compiled here from the staged sources with the
+    # builder's tools from the snapshot, installed into the new root with its record
+    # (/etc/way/guest-built), which the image check requires.
+    [ -f ./guest-build.sh ] || fail 'the guest build (guest-build.sh) is not staged'
+    sh ./guest-build.sh "$TARGET"
+    [ -s "$TARGET/etc/way/guest-built" ] || fail 'the guest build left no record in the root'
 }
 
 root_packages() {

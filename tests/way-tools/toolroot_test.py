@@ -508,6 +508,7 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
         shutil.copy2(ROOT / 'tools/guest/init', cls.repo / 'tools/guest/init')
         shutil.copy2(ROOT / 'tools/guest/handover.c', cls.repo / 'tools/guest/handover.c')
         shutil.copy2(ROOT / 'env.sh', cls.repo / 'env.sh')
+        shutil.copy2(ROOT / 'tools/kernel-guest-verify.sh', cls.repo / 'tools/kernel-guest-verify.sh')
         install_toolroot_cc(cls.repo)
         # A static program stands in for a BusyBox: the script checks only that.
         source = Path(cls.tmp.name) / 'stand-in.c'
@@ -544,6 +545,30 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
         path, digest = lines[0].split()[2], lines[0].split()[4]
         self.assertEqual(digest, sha(Path(path).read_bytes()))
         return Path(path)
+
+    def test_default_modules_leave_out_the_printing_demo(self):
+        # A host build's kernel output with the three Rust samples: by default the guest takes
+        # rust_minimal and rust_misc_device, never rust_print (a demo that prints at priorities 0
+        # to 4, which the boot judge refuses); named explicitly it is still packed.
+        out = Path(self.tmp.name) / 'kernel-dev'
+        (out / 'samples/rust').mkdir(parents=True, exist_ok=True)
+        for name in ('rust_minimal.ko', 'rust_misc_device.ko', 'rust_print.ko'):
+            (out / 'samples/rust' / name).write_bytes(b'module')
+        chosen = Path(self.tmp.name) / 'modules-busybox'
+        shutil.copy2(self.static, chosen)
+        env = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT', 'WL_GUEST_MODULES')}
+        env.update({'WL_BUSYBOX': str(chosen), 'WL_KERNEL_OUT': str(out),
+                    'WL_TOOLROOT': 'local/toolroot-debian'})
+        shutil.copy2(self.static, self.debian / 'usr/bin/busybox')
+        def packed(extra):
+            result = subprocess.run(['sh', str(self.repo / 'tools/mk-initramfs.sh'), 'modules-case'],
+                                    env=dict(env, **extra), text=True, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, timeout=120, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return sorted(p.name for p in (self.repo / 'local/tmp/initramfs-modules-case/lib/modules').iterdir())
+        self.assertEqual(packed({}), ['rust_minimal.ko', 'rust_misc_device.ko'])
+        self.assertEqual(packed({'WL_GUEST_MODULES': 'samples/rust/rust_print.ko'}), ['rust_print.ko'])
+        self.assertEqual(packed({'WL_GUEST_MODULES': 'none'}), [])
 
     def test_wl_busybox_wins(self):
         shutil.copy2(self.static, self.debian / 'usr/bin/busybox')

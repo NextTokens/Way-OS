@@ -6,7 +6,10 @@
 #
 # Usage: sh tools/mk-initramfs.sh [name]
 #   WL_GUEST_MODULES   module paths or globs relative to the kernel build
-#                      directory (default: samples/rust/*.ko)
+#                      directory (default: the Rust samples rust_minimal and
+#                      rust_misc_device; not rust_print, a demo that prints at
+#                      every priority from 0, emergency, to 7, which the boot
+#                      judge rightly refuses)
 #   WL_GUEST_PAYLOAD   directory copied into the guest as /way; an executable
 #                      /way/test.sh is run by the guest's init
 set -eu
@@ -85,7 +88,8 @@ cp "$BUSYBOX" "$STAGE/bin/busybox"
 cp "$WL/tools/guest/init" "$STAGE/way-init.sh"
 chmod 755 "$STAGE/init" "$STAGE/way-init.sh" "$STAGE/bin/busybox"
 
-for pattern in ${WL_GUEST_MODULES:-samples/rust/*.ko}; do
+DEFAULT_GUEST_MODULES='samples/rust/rust_minimal.ko samples/rust/rust_misc_device.ko'
+for pattern in ${WL_GUEST_MODULES:-$DEFAULT_GUEST_MODULES}; do
     for module in "$OUT"/$pattern; do
         [ -f "$module" ] && cp "$module" "$STAGE/lib/modules/"
     done

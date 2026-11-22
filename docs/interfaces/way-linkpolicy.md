@@ -121,8 +121,8 @@ linked dynamically against the image's libraries, except where a row says why no
 The recipes link those rows as the target states when given `LINK=dynamic`, as the image's guest
 build (`image/guest-build.sh`) and the host suite do; `LINK=static`, their default, links them
 statically for the test guests that carry a build of this machine, and no row describes that
-build. Where the host build of a row still differs from the target because its linkage has not
-moved yet (the agentic image's two programs), the row carries `host.kind` and `host.reason`. `tools/linkpolicy.py --expect host`
+build. No row carries a host expectation now; the fields `host.kind` and `host.reason` remain
+in the format for a row whose host build has to differ from its target for a time. `tools/linkpolicy.py --expect host`
 judges a host-built file against that expectation, and its verdict line says which of the two
 it judged. Nothing else is allowed for the host build.
 
@@ -130,8 +130,7 @@ What Debian's toolchain does not deliver, as measured (below), is not demanded, 
 every row: `cet` is required of the one file made only of our own objects (`no-xwayland.so`,
 linked without the C library's start files), and of no file linked with the image's C library,
 whose start files carry no note; `fortify` is required only of files whose sources make a
-checked call. The remaining temporary host expectations name the slice that removes them: B4.4,
-for the two rows of the agentic image.
+checked call.
 
 ## The check
 

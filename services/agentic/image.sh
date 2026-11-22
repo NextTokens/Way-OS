@@ -4,14 +4,17 @@
 # No edits to another unit's recipe or installed development host.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
-# The default base only (tools/instance/base.sh, "Bases" in docs/interfaces/way-instance.md):
-# its builder disk, package lists (image/packages/), sources file and keyring are that base's.
-# The standard image builds on Debian too (image/build.sh); the agentic image's agent set on
-# Debian is a later unit's.
-[ "${WL_INSTANCE_DIST:-ubuntu}" = ubuntu ] || {
-    echo "services/agentic/image.sh: builds on the default base only, not WL_INSTANCE_DIST=$WL_INSTANCE_DIST: the agent set on Debian is a later unit's; image/build.sh builds the standard image on Debian" >&2
-    exit 2
-}
+# Either base (tools/instance/base.sh, "Bases" in docs/interfaces/way-instance.md), as
+# image/build.sh, whose staged payload this extends. On the Debian base nothing is compiled
+# here: the payload's agentic/ folder makes the builder guest's build (image/guest-build.sh)
+# compile way-agentic and console-drain beside the standard image's programs and record them in
+# /etc/way/guest-built; on the earlier base (until it leaves the tree) they are built here and
+# staged.
+DIST=${WL_INSTANCE_DIST:-ubuntu}
+case "$DIST" in
+ubuntu|debian) ;;
+*) echo "services/agentic/image.sh: WL_INSTANCE_DIST is ubuntu or debian, not $DIST" >&2; exit 2 ;;
+esac
 cd "$WL"
 export TMPDIR=${WL_AGENTIC_IMAGE_SCRATCH:-$WL/local/tmp/way-agentic/image}
 export WL_IMAGE_SCRATCH=$TMPDIR WL_IMAGE_OUT=${WL_AGENTIC_IMAGE_OUT:-$WL/local/build/way-agentic/image}
@@ -29,9 +32,11 @@ if [ "${WL_PEAK_MONITOR:-0}" != 1 ]; then
     exec python3 image/disk_peak.py "$TMPDIR/disk-peak.log" -- sh services/agentic/image.sh "$@"
 fi
 sh image/build.sh --stage-only
-sh services/agentic/build.sh kernel
 payload=$TMPDIR/builder
 mkdir -p "$payload/agentic/examples"
+built_here=
+if [ "$DIST" = ubuntu ]; then
+sh services/agentic/build.sh kernel
 home_map=
 if [ -n "${HOME:-}" ] && [ "$HOME" != / ]; then
     home_map="-ffile-prefix-map=$HOME=/home/build"
@@ -40,6 +45,8 @@ fi
 cc -static -O2 -Wall -Wextra -Werror $home_map -ffile-prefix-map="$WL=/waylinux" \
     services/agentic/console-drain.c -o "$payload/agentic/console-drain"
 cp "$WL_AGENTIC_OUT/bin/way-agentic" "$payload/agentic/"
+built_here='agentic/way-agentic agentic/console-drain'
+fi
 cp services/agentic/way-action services/agentic/user-start services/agentic/user-runtime-clean services/agentic/user-failed services/agentic/*.service services/agentic/50-way-agentic.rules services/agentic/install-guest.sh "$payload/agentic/"
 cp services/agentic/examples/* "$payload/agentic/examples/"
 # The base builder captures its deterministic archives at the end. Move that
@@ -60,45 +67,74 @@ sync
 echo 'WAY-AGENTIC image package installed'
 bash ./archive.sh
 GUEST
-(cd "$payload" && sha256sum agentic/*service agentic/way-agentic agentic/way-action agentic/user-start agentic/user-runtime-clean agentic/user-failed agentic/console-drain agentic/examples/*) >"$payload/agentic.manifest"
+# shellcheck disable=SC2086  # the two staged programs of the earlier base, or none
+(cd "$payload" && sha256sum agentic/*service $built_here agentic/way-action agentic/user-start agentic/user-runtime-clean agentic/user-failed agentic/examples/*) >"$payload/agentic.manifest"
+# On Debian the payload holds no compiled file (image/build.sh checked it; agentic/ is checked here).
+[ "$DIST" = ubuntu ] || python3 -I image/packages/check.py --payload "$payload"
 # Include the modified builder in the original image's exact binary manifest.
 sed -i '/  test.sh$/d' "$payload/manifest"
 (cd "$payload" && sha256sum test.sh agentic.manifest) >>"$payload/manifest"
 name=way-agentic-image-$(date +%Y%m%d-%H%M%S)-$$
-printf '%s\n' "$WL/local/build/instance/$name.qcow2" > "$TMPDIR/active-builder-disk"
+builder_dir=$WL/local/build/instance
+[ "$DIST" = ubuntu ] || builder_dir=$WL/local/build/instance-debian
+printf '%s\n' "$builder_dir/$name.qcow2" > "$TMPDIR/active-builder-disk"
 # No timer or daily job runs in the builder guest (image/guest/scheduler.sh, which image/builder.sh
 # runs, requires it).
 WL_INSTANCE_NO_SCHEDULER=1 WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT="$name" WL_INSTANCE_RESULTS_SIZE=4096M WL_INSTANCE_NET=1 WL_VM_MEMORY=3072 WL_VM_SECONDS=900 \
  sh tools/instance/run-instance.sh "$payload" >"$TMPDIR/build-instance.log" 2>&1 || { cat "$TMPDIR/build-instance.log"; exit 1; }
 grep '^WAY-\|^run-instance:' "$TMPDIR/build-instance.log"
 results_dir=$(sed -n 's@^run-instance: PASS .*results in \(.*\))$@\1@p' "$TMPDIR/build-instance.log" | tail -1)
-[ -f "$results_dir/root.tar.gz" ] && [ -f "$results_dir/boot.tar.gz" ] || {
+boot_archive=$results_dir/boot.tar.gz
+[ "$DIST" = ubuntu ] || boot_archive=-
+[ -f "$results_dir/root.tar.gz" ] && { [ "$boot_archive" = - ] || [ -f "$boot_archive" ]; } || {
     echo 'way-agentic: deterministic archives missing' >&2; exit 1;
 }
 outer_commit=$(sed -n 's/^outer_commit=//p' "$payload/manifest")
 kernel_commit=$(sed -n 's/^kernel_commit=//p' "$payload/manifest")
-python3 image/reproducible.py convert-raw "$WL/local/build/instance/$name.qcow2" "$TMPDIR/image.raw"
-rm "$WL/local/build/instance/$name.qcow2"
+python3 image/reproducible.py convert-raw "$builder_dir/$name.qcow2" "$TMPDIR/image.raw"
+if [ "$DIST" = ubuntu ]; then
+    rm "${WL:?}/local/build/instance/${name:?}.qcow2"
+    set -- $(python3 image/reproducible.py uuids "$TMPDIR/image.raw")
+else
+    rm "${WL:?}/local/build/instance-debian/${name:?}.qcow2"
+    # The Debian base's disk has no boot partition: /boot is in its root file system.
+    set -- $(python3 image/reproducible.py uuids "$TMPDIR/image.raw" --no-boot)
+fi
 rm -f "$TMPDIR/active-builder-disk"
-set -- $(python3 image/reproducible.py uuids "$TMPDIR/image.raw")
 old_root_uuid=$1 old_boot_uuid=$2
 python3 image/reproducible.py normalize "$TMPDIR/image.raw" \
-    "$results_dir/root.tar.gz" "$results_dir/boot.tar.gz" \
+    "$results_dir/root.tar.gz" "$boot_archive" \
     "$TMPDIR/canonical.raw" "$(cat "$payload/kernel/source-date-epoch")" "$outer_commit" "$kernel_commit" \
     "$payload/archive-excludes"
 rm -f "$TMPDIR/image.raw"
-# The strict brand check, as on the standard image this one extends.
-python3 image/brand-check.py --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw"
+# The strict brand check, as on the standard image this one extends: a pass on the earlier base;
+# on the Debian image its verdict is "not run" (exit 3), never a pass, until unit B6 re-aims it.
+brand_status=0
+python3 image/brand-check.py --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw" || brand_status=$?
+case "$DIST:$brand_status" in
+ubuntu:0|debian:3) ;;
+*) echo "way-agentic: the brand check exited $brand_status on the $DIST image" >&2; exit 1 ;;
+esac
 qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$WL_IMAGE_OUT/way-agentic.new.qcow2"
 rm "$TMPDIR/canonical.raw"
 qemu-img check "$WL_IMAGE_OUT/way-agentic.new.qcow2"
 # The root's package and file rules of image/packages/check.py, on this image too: its own
-# files are ours by the agentic manifest's hashes.
+# files are ours by the agentic manifest's hashes (on Debian its two programs are built in the
+# guest and judged against their policy rows, which the image's agentic manifest requires).
+if [ "$DIST" = ubuntu ]; then
 python3 image/packages/check.py "$WL_IMAGE_OUT/way-agentic.new.qcow2" standard "$payload/manifest" "$payload/agentic.manifest"
+else
+python3 image/packages/check.py --base debian "$WL_IMAGE_OUT/way-agentic.new.qcow2" standard "$payload/manifest" "$payload/agentic.manifest"
+fi
 python3 image/reproducible.py scan-expanded "$WL_IMAGE_OUT/way-agentic.new.qcow2" "$old_root_uuid" "$old_boot_uuid"
 # Owner decision 9, judged on the built disk: only our kernel can boot (tools/preview-kernels.py).
+if [ "$DIST" = ubuntu ]; then
 python3 tools/preview-kernels.py "$WL_IMAGE_OUT/way-agentic.new.qcow2" --kind grub \
     --release "$(cat "$payload/kernel/kernel.release")" --kernel "$payload/kernel/bzImage"
+else
+python3 tools/preview-kernels.py "$WL_IMAGE_OUT/way-agentic.new.qcow2" --kind grub --pin image/debian/way-boot.pref \
+    --release "$(cat "$payload/kernel/kernel.release")" --kernel "$payload/kernel/bzImage"
+fi
 mv "$WL_IMAGE_OUT/way-agentic.new.qcow2" "$WL_IMAGE_OUT/way-agentic.qcow2"
 sha256sum "$WL_IMAGE_OUT/way-agentic.qcow2" >"$WL_IMAGE_OUT/SHA256SUMS"
 echo "way-agentic image: $WL_IMAGE_OUT/way-agentic.qcow2"

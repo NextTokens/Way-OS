@@ -8,13 +8,18 @@ export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/ru
 mkdir -p "$TMPDIR"
 mode=${1:-plain}
 [ $# -eq 0 ] || shift
-# The compilers are parameters (CC=, AR=, RUSTC=), the build machine's own by default.
-CC=cc AR=ar RUSTC=rustc
+# The compilers are parameters (CC=, AR=, RUSTC=), the build machine's own by default. In kernel
+# mode LINK=dynamic links way-agentic and console-drain as their policy rows state (against the C
+# library of the system that builds them: the image builder guest, image/guest-build.sh);
+# LINK=static, the default, links them statically, for the test guests that carry a build of
+# this machine.
+CC=cc AR=ar RUSTC=rustc LINK=static
 for arg; do
  case $arg in
   CC=?*) CC=${arg#CC=} ;;
   AR=?*) AR=${arg#AR=} ;;
   RUSTC=?*) RUSTC=${arg#RUSTC=} ;;
+  LINK=static|LINK=dynamic) LINK=${arg#LINK=} ;;
   *) echo "services/agentic/build.sh: unknown parameter: $arg" >&2; exit 2 ;;
  esac
 done
@@ -26,6 +31,7 @@ flock 9
 flags="-std=gnu11 -Wall -Wextra -Werror $(sh services/compat/buildflags.sh c-exe "$WL" "$out" /build/agentic)"
 rustflags="-Dwarnings $(sh services/compat/buildflags.sh rust "$WL" "$out" /build/agentic)"
 ldflags=$(sh services/compat/buildflags.sh ld-static-pie)
+[ "$LINK" = static ] || ldflags=$(sh services/compat/buildflags.sh ld-pie)
 case $mode in
  plain|san)
  # The host stand-ins: the gate client (wayagent_cli.c, through platform.c) speaks their wire.
@@ -39,7 +45,7 @@ case $mode in
  src=${WL_KERNEL_SRC:-$WL/linux}
  for h in way.h way_consent.h lsm.h landlock.h; do cp "$src/include/uapi/linux/$h" "$out/include/linux/"; done
  flags="$flags -DWAY_KERNEL -I$out/include"
- rustflags="$rustflags $(sh services/compat/buildflags.sh rust-static)"
+ [ "$LINK" = dynamic ] || rustflags="$rustflags $(sh services/compat/buildflags.sh rust-static)"
  backend='services/compat/way_rights_kernel.c services/compat/way_audit_kernel.c services/compat/way_ticket_kernel.c' ;;
  *) exit 2 ;;
 esac

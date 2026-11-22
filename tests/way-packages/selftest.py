@@ -300,6 +300,8 @@ def build_rows(out, link='dynamic'):
         ['sh', 'desktop/build.sh', f'OUT={out}/desktop', f'KERNEL_SRC={KERNEL_SRC}'],
         ['sh', 'desktop/prompt/build.sh', f'OUT={out}/prompt', f'KERNEL_SRC={KERNEL_SRC}', f'LINK={link}'],
         ['sh', 'image/programs.sh', f'OUT={out}/image', f'KERNEL_SRC={KERNEL_SRC}', f'LINK={link}'],
+        ['env', f'WL_AGENTIC_OUT={out}/agentic', f'WL_AGENTIC_SCRATCH={SCRATCH}/agentic-scratch',
+         f'WL_KERNEL_SRC={KERNEL_SRC}', 'sh', 'services/agentic/build.sh', 'kernel', f'LINK={link}'],
     ]
     for command in commands:
         subprocess.run(['prlimit', '--core=1:1', '--', *command], cwd=ROOT, env=env, check=True,
@@ -323,7 +325,7 @@ def guest_programs(work):
     """{installed path: bytes} for the standard image's rows as the Debian builder guest would
     install them, and the record lines that name their compilers."""
     out = work / 'rows'
-    if not (out / 'image/bin/way-audit-verify').is_file():
+    if not (out / 'agentic/bin/console-drain').is_file():
         build_rows(out)
     rows = image_check.load_policy()
     programs = {path: as_debian((out / row['recipe'] / row['built']).read_bytes())
@@ -455,6 +457,29 @@ def guest_build_cases(work):
     code, text = judged(root, 'guest-compiler-version')
     result('Debian: a recorded C compiler of another version than the image\'s libgcc-s1 is refused',
            code == 1 and 'is not the version of the image\'s libgcc-s1' in text, text[-600:])
+    # The agentic image (services/agentic/image.sh): its record /etc/way/agentic-manifest makes
+    # its two programs required, and no other image may carry them.
+    rows = image_check.load_policy()
+    agentic = {path: as_debian((out / row['recipe'] / row['built']).read_bytes())
+               for path, row in rows.items() if row['recipe'] == image_check.AGENTIC}
+    root = dict(files)
+    root.update(agentic)
+    root[image_check.AGENTIC_RECORD] = b'# fixture\n'
+    root['etc/way/guest-built'] = guest_record(programs | agentic, gcc, rustc)
+    code, text = judged(root, 'agentic-good')
+    result('Debian agentic: the image with its two programs built in the guest passes',
+           code == 0 and f'built={len(programs) + len(agentic)}' in text, text[-600:])
+    drain = 'usr/lib/way-agentic/console-drain'
+    lacking = {path: data for path, data in root.items() if path != drain}
+    lacking['etc/way/guest-built'] = guest_record(programs | {p: d for p, d in agentic.items() if p != drain}, gcc, rustc)
+    code, text = judged(lacking, 'agentic-lacking')
+    result('Debian agentic: the image without its console drain is refused',
+           code == 1 and 'console-drain (/usr/lib/way-agentic/console-drain): a program of the policy not recorded' in text,
+           text[-600:])
+    standard = {path: data for path, data in root.items() if path != image_check.AGENTIC_RECORD}
+    code, text = judged(standard, 'agentic-in-standard')
+    result('Debian: the agentic programs in an image that is not the agentic one are refused',
+           code == 1 and 'a program of the agentic image in an image that is not it' in text, text[-600:])
 
 
 def payload_cases(work):

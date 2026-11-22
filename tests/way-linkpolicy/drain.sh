@@ -19,7 +19,8 @@ export TMPDIR=$S/tmp
 mkdir -p "$S/payload" "$TMPDIR"
 cd "$WL"
 WL_AGENTIC_OUT=$S/build WL_AGENTIC_SCRATCH=$S/build-scratch sh services/agentic/build.sh kernel > "$S/build.log" 2>&1
-# The file that runs is the one the policy judges: a static PIE, by its row's host expectation.
+# The file that runs is a static PIE (this test guest is of the earlier base and carries a build of
+# this machine); its verdict against the row, whose target is the image's dynamic one, is shown.
 python3 -I tools/linkpolicy.py --expect host --forbid "$WL" console-drain "$S/build/bin/console-drain" > "$S/verdict"
 tail -n 1 "$S/verdict"
 cp "$S/build/bin/console-drain" "$WL/tests/way-linkpolicy/drain/run.sh" "$S/payload/"

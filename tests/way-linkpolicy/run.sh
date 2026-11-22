@@ -40,7 +40,7 @@ status=0
     make -s -C services/auditlog OUT="$B/auditlog" KERNEL_SRC="$KSRC" LINK=dynamic &&
     make -s -C services -f broker/Makefile way-ask OUT_ROOT="$B/ask" TEST_MOCK=0 SAN=0 EXTRA_CFLAGS=-Werror &&
     WL_AGENTIC_OUT="$B/agentic" WL_AGENTIC_SCRATCH="$S/agentic-scratch" WL_KERNEL_SRC="$KSRC" \
-        sh services/agentic/build.sh kernel &&
+        sh services/agentic/build.sh kernel LINK=dynamic &&
     sh desktop/build.sh OUT="$B/desktop" KERNEL_SRC="$KSRC" &&
     sh desktop/prompt/build.sh OUT="$B/prompt" KERNEL_SRC="$KSRC" LINK=dynamic &&
     sh image/programs.sh OUT="$B/image" KERNEL_SRC="$KSRC" LINK=dynamic

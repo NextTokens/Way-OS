@@ -45,8 +45,9 @@ admits no program file there. The image fails when
 
   - a program file of ours is not recorded as built in the guest, or its hash differs from
     the record (a staged program linked on the build machine is refused by name);
-  - a recorded program has no row of the policy at its path, or a row of the standard image's
-    programs (every recipe but the agentic image's) is not recorded;
+  - a recorded program has no row of the policy at its path, or a row of the image's programs is
+    not recorded: every recipe's but the agentic image's, and on the agentic image (the one that
+    carries /etc/way/agentic-manifest) that recipe's too, which no other image may carry;
   - a recorded program does not hold its row (tools/linkpolicy.py, run on the file as the image
     carries it: status 0, or 4 where the compiler writes nothing to judge a rule by, which is
     counted and said, never taken as held);
@@ -113,8 +114,10 @@ LINKPOLICY = ROOT / 'tools/linkpolicy.py'
 # The distribution that compiles our programs in the builder guest, by base (its compilers'
 # own name in their version line and records).
 VENDOR = {'ubuntu': 'Ubuntu', 'debian': 'Debian'}
-# The recipe whose programs only the agentic image carries (services/agentic/image.sh).
+# The recipe whose programs only the agentic image carries (services/agentic/image.sh), and the
+# record that image installs (its manifest), by which an image is the agentic one.
 AGENTIC = 'agentic'
+AGENTIC_RECORD = 'etc/way/agentic-manifest'
 SYSCTL_DIRS = ('etc/sysctl.d/', 'run/sysctl.d/', 'usr/local/lib/sysctl.d/', 'usr/lib/sysctl.d/')
 
 
@@ -630,9 +633,12 @@ class Judge:
             if path not in root.files:
                 self.fail(f'{path}: recorded as built in the guest but missing')
         if policy is not None:
+            agentic = AGENTIC_RECORD in root.files
             for path, row in sorted(policy.items()):
-                if row['recipe'] != AGENTIC and path not in built:
+                if (row['recipe'] != AGENTIC or agentic) and path not in built:
                     self.fail(f'{row["name"]} (/{path}): a program of the policy not recorded as built in the guest')
+                elif row['recipe'] == AGENTIC and not agentic and path in built:
+                    self.fail(f'{row["name"]} (/{path}): a program of the agentic image in an image that is not it')
         return counts
 
     def compilers(self, tools, compilers):

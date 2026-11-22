@@ -1,8 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # GUEST ONLY, in the image builder after its package step installed the build tools from the
-# archive snapshot. Compiles and links every program of image/programs.policy that the
-# standard image carries, here, with the distribution's own compilers, from the tracked sources
+# archive snapshot. Compiles and links every program of image/programs.policy that the image
+# carries (the standard image's; with the agentic image's two as well when the payload holds
+# agentic/, as services/agentic/image.sh stages it), here, with the distribution's own compilers, from the tracked sources
 # image/build.sh staged in src/ (and the kernel's interface headers in src/linux), through the
 # same recipes and the one flag set (services/compat/buildflags.sh) a build on the development
 # machine uses; each program is linked as its policy row states (LINK=dynamic: against this
@@ -74,16 +75,23 @@ recipe prompt sh "$s/desktop/prompt/build.sh" OUT="$out/prompt" KERNEL_SRC="$ker
     PAM_INCLUDE=/usr/include PAM_LIB=/usr/lib/x86_64-linux-gnu CC=gcc AR=ar RUSTC=rustc LINK=dynamic
 recipe image sh "$s/image/programs.sh" OUT="$out/image" KERNEL_SRC="$kernel" CC=gcc AR=ar RUSTC=rustc \
     LINK=dynamic
+agentic=no
+if [ -d agentic ]; then
+    agentic=yes
+    recipe agentic env WL_AGENTIC_OUT="$out/agentic" WL_AGENTIC_SCRATCH="$TMPDIR/agentic" \
+        WL_KERNEL_SRC="$kernel" sh "$s/services/agentic/build.sh" kernel CC=gcc AR=ar RUSTC=rustc LINK=dynamic
+fi
 # No test double and no test credential in what is installed (image/product_ai_check.py,
 # staged with the sources; image/packages/check.py applies the same rule to the built image).
 python3 -I "$s/image/product_ai_check.py" --binaries "$out/ask/product/bin" ||
     fail 'the Ask programs built in the guest are not the product'
 # The rows of the policy: name, recipe, built path, installed path. The agentic recipe's rows
-# belong to the agentic image (services/agentic/image.sh), not to this one.
+# belong to the agentic image (services/agentic/image.sh) alone.
 rows=$(awk -F ' = ' '
     /^\[/ { if (name != "") print name, recipe, built, path; name = substr($0, 2, length($0) - 2); recipe = built = path = "" }
     $1 == "recipe" { recipe = $2 } $1 == "built" { built = $2 } $1 == "path" { path = $2 }
-    END { if (name != "") print name, recipe, built, path }' "$s/image/programs.policy" | awk '$2 != "agentic"')
+    END { if (name != "") print name, recipe, built, path }' "$s/image/programs.policy" |
+    awk -v agentic="$agentic" '$2 != "agentic" || agentic == "yes"')
 [ -n "$rows" ] && [ "$(printf '%s\n' "$rows" | awk 'NF != 4' | wc -l)" = 0 ] ||
     fail 'a row of the policy has no recipe, built file or path'
 record=/var/tmp/way-guest-build/guest-built

@@ -288,8 +288,6 @@ loader = /lib64/ld-linux-x86-64.so.2
 needed = libgcc_s.so.1 libc.so.6 ld-linux-x86-64.so.2
 glibc = 2.41
 require = stack-protector stack-clash fortify
-host.kind = static-pie
-host.reason = the host build links it statically; slice B4.4 (the agentic image built in the guest) links it dynamically against the image libraries and removes this line
 
 [console-drain]
 recipe = agentic
@@ -301,5 +299,3 @@ loader = /lib64/ld-linux-x86-64.so.2
 needed = libc.so.6
 glibc = 2.41
 require = stack-protector stack-clash
-host.kind = static-pie
-host.reason = the host build links it statically; slice B4.4 (the agentic image built in the guest) links it dynamically against the image libraries and removes this line

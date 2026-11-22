@@ -316,7 +316,8 @@ GUIDs derived from the commits, `image/reproducible.py`), and the root file syst
 labelled `waylinux-root`.
 
 No file of the build machine is in an image. On the Debian base every program of ours the
-image carries (each row of `image/programs.policy` but the agentic image's) is compiled in the
+image carries (each row of `image/programs.policy`; the agentic image's two only on the agentic
+image, `services/agentic/image.sh`) is compiled in the
 builder guest by `image/guest-build.sh`, with Debian's own compilers from the pinned snapshot,
 which are purged again, from the tracked sources `image/build.sh` stages, and linked as its row
 states: dynamically against the image's own libraries, statically only in `/usr/lib/way-w1`

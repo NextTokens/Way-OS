@@ -1,7 +1,7 @@
 From 9ca7b4ca39975b82dc243b2f349654dc8d23f1dc Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Wed, 18 Nov 2026 23:16:44 +0000
-Subject: [PATCH 52/55] audit: ask the subject-context LSM by its ID, not the
+Subject: [PATCH 52/59] audit: ask the subject-context LSM by its ID, not the
  first provider
 
 audit_log_subj_ctx() and the AUDIT_SIGNAL_INFO reply ask for a subject

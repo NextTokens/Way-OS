@@ -1,7 +1,7 @@
 From af298845a9b0212a64e836794ed4101b54a0897d Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Wed, 18 Nov 2026 17:12:26 +0000
-Subject: [PATCH 51/55] Keep decision and model use rights at non-root
+Subject: [PATCH 51/59] Keep decision and model use rights at non-root
  effective uid
 
 Co-authored-by: omnigent <noreply@omnigent.ai>

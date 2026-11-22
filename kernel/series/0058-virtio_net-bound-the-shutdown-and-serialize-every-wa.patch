@@ -1,0 +1,168 @@
+From 637589da0d6510d396f7ec6cbf6a190175cc7e74 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 21:17:33 +0000
+Subject: [PATCH 58/59] virtio_net: bound the shutdown and serialize every wake
+ with the detach
+
+The .shutdown handler flushed the config work and waited for the rx mode
+work before it detached and broke the device. Both works may be sending
+a command on the control queue, whose helper spins until the device
+answers or the queue is broken, and the rx mode work also takes rtnl:
+with a device that does not answer, the reboot waited for ever. And the
+wake check added to virtnet_tx_wake_queue() was not atomic with the
+detach: netif_tx_lock() only freezes the queues, so a TX NAPI poll, the
+RX poll's TX cleaning or, with napi_tx=0, the TX interrupt could read
+the device as present, lose the race with the detach and wake a queue
+it had just stopped, and the qdisc then called start_xmit() on the
+broken device: the "Unexpected TXQ" line this handler exists to remove.
+
+The handler now does, in order:
+
+1. Detach under the transmit lock. Waits only for the transmit locks,
+   held by a transmit in progress or a TX poll, neither of which waits
+   for the device.
+2. Disable config change reporting, cancel a pending config work and
+   disable the rx mode work, none of which waits.
+3. Wait for the completion callbacks that are running
+   (virtio_synchronize_cbs(), interrupt handlers) and for the NAPI
+   polls that are running (synchronize_rcu(), one grace period), and
+   stop the queues again under the transmit lock. A wake that raced
+   the detach is undone, and every later waker sees the device
+   detached. That is one mechanism for both TX modes.
+4. Give a config or rx mode work that is already running up to 100 ms
+   to finish while the device still answers, so that a healthy device
+   does not see its last control command cut off. This is the only
+   wait for the device, and it is bounded.
+5. Call virtio_device_shutdown(): the break ends a control command
+   still waiting for the device, and then the device is reset (the
+   transport waits for the device to acknowledge the reset, as for
+   every virtio device).
+
+The config work's link-up wake of all queues is done under the
+transmit lock and only for a present device, so it is serialized with
+the detach as well.
+
+Not covered: an administrative change already past the core's presence
+check when the shutdown starts (an open that enables config reporting
+again, a VLAN or feature change that sends a control command after the
+break, which then fails and says so).
+
+In a QEMU guest with one virtio-net device without a backend, a task
+sending UDP datagrams on one CPU while another CPU powers off, and two
+more CPUs switching the device's receive mode and link in a loop, the
+outer repository's tests/way-kshutdown counts the lines in both TX
+modes (counts in its report).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ drivers/net/virtio_net.c | 66 ++++++++++++++++++++++++++++++++++------
+ 1 file changed, 57 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/net/virtio_net.c b/drivers/net/virtio_net.c
+index b4eb1c772..1da424b4c 100644
+--- a/drivers/net/virtio_net.c
++++ b/drivers/net/virtio_net.c
+@@ -20,6 +20,7 @@
+ #include <linux/filter.h>
+ #include <linux/kernel.h>
+ #include <linux/dim.h>
++#include <linux/delay.h>
+ #include <net/route.h>
+ #include <net/xdp.h>
+ #include <net/net_failover.h>
+@@ -6304,7 +6305,11 @@ static void virtnet_config_changed_work(struct work_struct *work)
+ 	if (vi->status & VIRTIO_NET_S_LINK_UP) {
+ 		virtnet_update_settings(vi);
+ 		netif_carrier_on(vi->dev);
+-		netif_tx_wake_all_queues(vi->dev);
++		/* Under the lock of the detach: a detached device stays stopped. */
++		netif_tx_lock_bh(vi->dev);
++		if (netif_device_present(vi->dev))
++			netif_tx_wake_all_queues(vi->dev);
++		netif_tx_unlock_bh(vi->dev);
+ 	} else {
+ 		netif_carrier_off(vi->dev);
+ 		netif_tx_stop_all_queues(vi->dev);
+@@ -7201,27 +7206,70 @@ static void virtnet_remove(struct virtio_device *vdev)
+ 	free_netdev(vi->dev);
+ }
+ 
++/* The longest the shutdown waits for a work that may be talking to the device. */
++#define VIRTNET_SHUTDOWN_WAIT_MS	100
++
+ /*
+  * The generic shutdown breaks and resets the device while the network device
+  * is still up, so a packet the stack sends in that window fails with -EIO and
+- * is logged as a transmit queue failure. Detach the network device first,
+- * under the transmit lock, so that start_xmit() is no longer called; this is
+- * what virtnet_freeze_down() does, without the close: nothing here waits for
+- * the device, and nothing is freed, so a reboot is not slowed down.
++ * is logged as a transmit queue failure. Detach the network device first, so
++ * that start_xmit() is no longer called, as virtnet_freeze_down() does but
++ * without the close: nothing is freed, so a reboot is not slowed down.
++ *
++ * Nothing here waits without a bound for the device or for another task. What
++ * may sleep, and what bounds it:
++ *  - netif_tx_lock_bh(): the transmit locks, held by a transmit in progress
++ *    or a TX poll, neither of which waits for the device;
++ *  - virtio_synchronize_cbs(): interrupt handlers that are running;
++ *  - synchronize_rcu(): one grace period, i.e. NAPI polls that are running;
++ *  - the wait for the config and rx mode works, which may be waiting for the
++ *    device's answer on the control queue (and the rx mode work for rtnl):
++ *    VIRTNET_SHUTDOWN_WAIT_MS at most; the break that follows ends a wait
++ *    for the device that is still going on;
++ *  - virtio_device_shutdown(): the device's reset, which the transport may
++ *    wait for the device to acknowledge, as for every virtio device.
++ * cancel_work(), disable_work() and virtio_config_driver_disable() do not
++ * wait.
++ *
++ * Not covered: an administrative change already past the core's presence
++ * check when the shutdown starts (an open that enables config reporting
++ * again, a VLAN or feature change that sends a control command after the
++ * break, which then fails and says so).
+  */
+ static void virtnet_shutdown(struct virtio_device *vdev)
+ {
+ 	struct virtnet_info *vi = vdev->priv;
++	unsigned long end;
++
++	/* No new transmit: the queues are stopped and the device is not present. */
++	netif_tx_lock_bh(vi->dev);
++	netif_device_detach(vi->dev);
++	netif_tx_unlock_bh(vi->dev);
+ 
+-	/* No config change may wake the queues or use the control queue. */
++	/* No new config work or rx mode work; a pending config work is dropped. */
+ 	virtio_config_driver_disable(vdev);
+-	flush_work(&vi->config_work);
+-	disable_rx_mode_work(vi);
++	cancel_work(&vi->config_work);
++	disable_work(&vi->rx_mode_work);
+ 
++	/*
++	 * A completion callback or a NAPI poll that saw the device present
++	 * before the detach may have woken a queue after it. Wait for them to
++	 * end, and stop the queues again: every later one sees the device
++	 * detached (virtnet_tx_wake_queue()), in either TX mode.
++	 */
++	virtio_synchronize_cbs(vdev);
++	synchronize_rcu();
+ 	netif_tx_lock_bh(vi->dev);
+-	netif_device_detach(vi->dev);
++	netif_tx_stop_all_queues(vi->dev);
+ 	netif_tx_unlock_bh(vi->dev);
+ 
++	/* Let a work that is running finish while the device still answers. */
++	end = jiffies + msecs_to_jiffies(VIRTNET_SHUTDOWN_WAIT_MS);
++	while ((work_busy(&vi->config_work) || work_busy(&vi->rx_mode_work)) &&
++	       time_before(jiffies, end))
++		msleep(1);
++
++	/* Break (which ends a control command still waiting), then reset. */
+ 	virtio_device_shutdown(vdev);
+ }
+ 
+-- 
+2.53.0
+

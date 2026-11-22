@@ -1,0 +1,113 @@
+From 60fe95098d50397766face5eac6971b4e34f6a00 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 20:10:04 +0000
+Subject: [PATCH 56/59] virtio_net: detach the network device before the device
+ is shut down
+
+Since virtio devices are broken and reset on device_shutdown(), a
+virtio-net device is broken while its network device is still up and
+its queues are running. A packet the stack sends in the last
+milliseconds before power-off, reboot or kexec then fails in
+virtqueue_add_*() with -EIO, and start_xmit() logs
+
+  net eth0: Unexpected TXQ (0) queue failure: -5
+
+The packet can come from a user task (nothing is frozen at power-off)
+or from the kernel itself (a TCP retransmission, neighbour discovery,
+an ARP reply). The device is being reset, so the drop is harmless, but
+the warning says that the device failed, and it is the same warning as
+for a backend that really went away during a run.
+
+Add a .shutdown handler that does what virtnet_freeze_down() does to
+stop the stack from transmitting, and then calls the generic
+virtio_device_shutdown(), as virtio_balloon does: disable config change
+reporting and flush the config work, disable the rx mode work, and
+detach the network device under the transmit lock, so that a transmit
+in progress finishes and no later one is started.
+
+The handler is kept light on purpose: it does not close the device,
+free anything or wait for the device, so a reboot takes no longer than
+before. That leaves the NAPI instances running, and a TX NAPI poll (or
+the RX poll's TX cleaning) that runs after the detach would wake the
+stopped queue again through virtnet_tx_wake_queue(), and the qdisc
+would call start_xmit() on the broken device. So virtnet_tx_wake_queue()
+no longer wakes a queue of a detached device; netif_device_attach()
+wakes every queue when the device comes back, as on resume, so suspend
+and resume behave as before.
+
+Not covered: ndo_xdp_xmit() does not look at the queue state, but a
+failure there is counted as an XDP drop and not logged; and with
+napi_tx=0 the TX interrupt may wake a queue in the instant of the
+detach.
+
+Seen at the judged power-off of Debian guests (2 of 30 runs). In a
+QEMU guest with one virtio-net device without a backend, a task sending
+UDP datagrams to a static neighbour on one CPU while another CPU powers
+the guest off, the line was logged on 18 of 20 boots before this change
+and on none of 20 after it (none of 5 reboots either). With the
+.shutdown handler alone, without the check in virtnet_tx_wake_queue(),
+it was still logged on 2 of 20 boots (outer repository,
+tests/way-kshutdown).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ drivers/net/virtio_net.c | 28 +++++++++++++++++++++++++++-
+ 1 file changed, 27 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/virtio_net.c b/drivers/net/virtio_net.c
+index 4e8a792ce..b4eb1c772 100644
+--- a/drivers/net/virtio_net.c
++++ b/drivers/net/virtio_net.c
+@@ -749,7 +749,8 @@ static void virtnet_tx_wake_queue(struct virtnet_info *vi,
+ 	unsigned int index = vq2txq(sq->vq);
+ 	struct netdev_queue *txq = netdev_get_tx_queue(vi->dev, index);
+ 
+-	if (netif_tx_queue_stopped(txq)) {
++	/* A detached device stays stopped: netif_device_attach() wakes it. */
++	if (netif_tx_queue_stopped(txq) && netif_device_present(vi->dev)) {
+ 		u64_stats_update_begin(&sq->stats.syncp);
+ 		u64_stats_inc(&sq->stats.wake);
+ 		u64_stats_update_end(&sq->stats.syncp);
+@@ -7200,6 +7201,30 @@ static void virtnet_remove(struct virtio_device *vdev)
+ 	free_netdev(vi->dev);
+ }
+ 
++/*
++ * The generic shutdown breaks and resets the device while the network device
++ * is still up, so a packet the stack sends in that window fails with -EIO and
++ * is logged as a transmit queue failure. Detach the network device first,
++ * under the transmit lock, so that start_xmit() is no longer called; this is
++ * what virtnet_freeze_down() does, without the close: nothing here waits for
++ * the device, and nothing is freed, so a reboot is not slowed down.
++ */
++static void virtnet_shutdown(struct virtio_device *vdev)
++{
++	struct virtnet_info *vi = vdev->priv;
++
++	/* No config change may wake the queues or use the control queue. */
++	virtio_config_driver_disable(vdev);
++	flush_work(&vi->config_work);
++	disable_rx_mode_work(vi);
++
++	netif_tx_lock_bh(vi->dev);
++	netif_device_detach(vi->dev);
++	netif_tx_unlock_bh(vi->dev);
++
++	virtio_device_shutdown(vdev);
++}
++
+ static __maybe_unused int virtnet_freeze(struct virtio_device *vdev)
+ {
+ 	struct virtnet_info *vi = vdev->priv;
+@@ -7277,6 +7302,7 @@ static struct virtio_driver virtio_net_driver = {
+ 	.validate =	virtnet_validate,
+ 	.probe =	virtnet_probe,
+ 	.remove =	virtnet_remove,
++	.shutdown =	virtnet_shutdown,
+ 	.config_changed = virtnet_config_changed,
+ #ifdef CONFIG_PM_SLEEP
+ 	.freeze =	virtnet_freeze,
+-- 
+2.53.0
+

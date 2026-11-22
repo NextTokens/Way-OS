@@ -1,7 +1,7 @@
 From 9048aa89d2da47d5c8479110bf86e0587a122d2e Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Mon, 16 Nov 2026 02:01:08 +0000
-Subject: [PATCH 27/55] module: ask the unload hook before the name enters the
+Subject: [PATCH 27/59] module: ask the unload hook before the name enters the
  audit context
 
 delete_module called audit_log_kern_module() and then

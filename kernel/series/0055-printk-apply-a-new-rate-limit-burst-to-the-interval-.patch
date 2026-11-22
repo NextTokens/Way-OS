@@ -1,7 +1,7 @@
 From fef88cc73858ac3f064db700ccf9502773925683 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 21 Nov 2026 19:48:14 +0000
-Subject: [PATCH 55/55] printk: apply a new rate limit burst to the interval that is
+Subject: [PATCH 55/59] printk: apply a new rate limit burst to the interval that is
  running
 
 printk_ratelimit_state is opened with the default burst of 10 by its

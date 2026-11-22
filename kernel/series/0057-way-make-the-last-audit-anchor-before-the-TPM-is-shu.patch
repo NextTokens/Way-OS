@@ -1,0 +1,150 @@
+From e4c9265d7a88a29c7ea0a7e2823aea231d64d907 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 20:10:04 +0000
+Subject: [PATCH 57/59] way: make the last audit anchor before the TPM is shut
+ down
+
+On power-off, reboot or kexec the kernel calls the reboot notifiers and
+then shuts every device down while nothing is frozen. The TPM's class
+shutdown sends TPM2_Shutdown and clears the chip's operations, and from
+then on every command fails with -EIO. The audit chain's anchor worker
+runs on a freezable workqueue, which is not frozen then, and records can
+still be appended by the tasks that run, so an anchor still queued, or
+one asked for by a later record, fails and the module logs
+
+  way: audit chain: TPM register 13 could not be read (-5)
+
+and appends an ANCHOR_FAILED record: the same as for a TPM that went
+away during a run.
+
+Register a reboot notifier. It marks the chain as ending, after which
+the worker does nothing; cancels the worker, waiting for an extension
+under way; and extends the newest record once more if a record asked
+for it and the TPM did not fail in the last ten seconds. That is the
+last extension of the boot. Records appended after it are not extended;
+the register is reset with the power and the records go with the memory
+that holds them, so nothing that survives the boot loses its anchor.
+The way down waits for at most one extension (two TPM commands) besides
+one the worker had under way, and both are bounded by the TPM driver's
+own timeouts.
+
+In a QEMU guest whose TPM is the software emulator behind the vTPM
+proxy, a task keeping one record waiting for the anchor at every instant
+while another CPU powers the guest off made the module log "could not be
+read (-5)" on 20 of 20 boots before this change and on none of 20 after
+it (outer repository, tests/way-kshutdown). A TPM that goes away during
+a run is handled as before: the worker
+fails, warns and appends ANCHOR_FAILED. Suspend is unchanged (the worker
+is frozen with user space).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ security/way/audit_anchor.c | 48 ++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 47 insertions(+), 1 deletion(-)
+
+diff --git a/security/way/audit_anchor.c b/security/way/audit_anchor.c
+index a4566bc9f..657a320ff 100644
+--- a/security/way/audit_anchor.c
++++ b/security/way/audit_anchor.c
+@@ -22,6 +22,12 @@
+  * extends the newest hash, which covers every record before it: a slow TPM
+  * means fewer extensions, never a queue. One work item never runs twice at
+  * the same time, so extensions reach the TPM in the order of the chain.
++ *
++ * At a power-off, reboot or kexec the TPM is shut down with every other
++ * device while nothing is frozen, and from then on each command fails as if
++ * the chip had gone away. So before any device is shut down the newest
++ * record is extended a last time, and from then on nothing is: see
++ * way_audit_anchor_reboot().
+  */
+ 
+ #define pr_fmt(fmt) "way: " fmt
+@@ -33,7 +39,9 @@
+ #include <linux/device.h>
+ #include <linux/init.h>
+ #include <linux/jiffies.h>
++#include <linux/notifier.h>
+ #include <linux/printk.h>
++#include <linux/reboot.h>
+ #include <linux/sched.h>
+ #include <linux/spinlock.h>
+ #include <linux/string.h>
+@@ -78,6 +86,8 @@ static struct tpm_chip *way_audit_chip;
+ static bool way_audit_expecting;
+ static unsigned long way_audit_retry_at;
+ static bool way_audit_resting;
++/* Set once the system is going down; the worker then does nothing. */
++static bool way_audit_ending;
+ 
+ static void way_audit_anchor_state(u32 state)
+ {
+@@ -259,6 +269,8 @@ static bool way_audit_anchor_once(void)
+ 
+ static void way_audit_anchor_fn(struct work_struct *work)
+ {
++	if (READ_ONCE(way_audit_ending))
++		return;
+ 	if (way_audit_resting) {
+ 		if (time_before(jiffies, way_audit_retry_at)) {
+ 			way_audit_anchor_requeue(way_audit_retry_at - jiffies);
+@@ -270,6 +282,34 @@ static void way_audit_anchor_fn(struct work_struct *work)
+ 		cond_resched();
+ }
+ 
++/*
++ * Called before any device is shut down. The worker is stopped first, so
++ * that its state is this function's alone, and the newest record is then
++ * extended once if a record asked for it, unless the TPM failed less than
++ * WAY_AUDIT_ANCHOR_RETRY ago. Records appended later are not extended: the
++ * register is reset with the power, and the records go with the memory that
++ * holds them. One extension at most, so the way down waits for two TPM
++ * commands at most, besides one the worker had under way.
++ */
++static int way_audit_anchor_reboot(struct notifier_block *nb,
++				   unsigned long action, void *cmd)
++{
++	WRITE_ONCE(way_audit_ending, true);
++	cancel_delayed_work_sync(&way_audit_anchor_work);
++	if (!way_audit_resting || !time_before(jiffies, way_audit_retry_at))
++		way_audit_anchor_once();
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block way_audit_reboot_nb = {
++	.notifier_call = way_audit_anchor_reboot,
++};
++
++static void way_audit_anchor_watch_reboot(void)
++{
++	register_reboot_notifier(&way_audit_reboot_nb);
++}
++
+ #else /* !IS_BUILTIN(CONFIG_TCG_TPM) */
+ 
+ /* No TPM interface to call: the chain stays as it starts, unanchored. */
+@@ -277,6 +317,10 @@ static void way_audit_anchor_fn(struct work_struct *work)
+ {
+ }
+ 
++static void way_audit_anchor_watch_reboot(void)
++{
++}
++
+ #endif /* IS_BUILTIN(CONFIG_TCG_TPM) */
+ 
+ /**
+@@ -289,7 +333,9 @@ static void way_audit_anchor_fn(struct work_struct *work)
+  */
+ int __init way_audit_late_init(void)
+ {
+-	if (way_audit.ring)
++	if (way_audit.ring) {
++		way_audit_anchor_watch_reboot();
+ 		way_audit_anchor_requeue(0);
++	}
+ 	return 0;
+ }
+-- 
+2.53.0
+

@@ -1,7 +1,7 @@
 From f9480b53f33b7b4cd70e2bd6d46663672a87c5a9 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Wed, 18 Nov 2026 13:16:24 +0000
-Subject: [PATCH 50/55] Restrict Way rights for every non-root effective uid
+Subject: [PATCH 50/59] Restrict Way rights for every non-root effective uid
 
 Co-authored-by: omnigent <noreply@omnigent.ai>
 ---

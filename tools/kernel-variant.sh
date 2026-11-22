@@ -10,6 +10,8 @@
 #       local/build/kernel-<variant>-<tree directory name>, so a unit's branch never replaces
 #       the build of main. A variant built by a script (`@script` in variants.conf) may add a
 #       scope of its own to the name (the Secure Boot scratch whose keys it carries).
+#       With WL_KERNEL_BUILDER=guest the variant is built in the Debian builder guest
+#       (tools/build-kernel-guest.sh) into an output of its own, ending in -guest.
 #   sh tools/kernel-variant.sh --into <output> <variant>
 #       The same, into a given output directory (an explicit request to build there).
 #   sh tools/kernel-variant.sh --stamp <variant>
@@ -114,6 +116,15 @@ stamp_inputs() {
     for input in tools/build-kernel.sh env.sh kernel/base.env; do
         echo "input=$input $(sha256sum < "$WL/$input" | cut -c1-64)"
     done
+    # A build in the Debian builder guest (WL_KERNEL_BUILDER=guest): its scripts and the archive
+    # snapshot its tools come from. A host build's stamp has no such line.
+    if [ "${WL_KERNEL_BUILDER:-host}" = guest ]; then
+        echo "builder=guest"
+        for input in tools/build-kernel-guest.sh tools/guest/build-kernel.sh \
+                tools/instance/debian/archive-pins kernel/series.tree; do
+            echo "input=$input $(sha256sum < "$WL/$input" | cut -c1-64)"
+        done
+    fi
     if [ -n "$builder" ]; then
         echo "builder=$builder $(sha256sum < "$builder" | cut -c1-64)"
         WL_KERNEL_SRC=$src sh "$builder" --stamp
@@ -135,6 +146,8 @@ default_output() {
     fi
     linux=$(cd -P -- "$WL/linux" 2>/dev/null && pwd -P) || linux=
     [ "$src" = "$linux" ] || out=$out-$(basename -- "$src")
+    # A guest build has an output of its own, beside the host build of the same variant.
+    [ "${WL_KERNEL_BUILDER:-host}" != guest ] || out=$out-guest
 }
 
 # A fragment newer than .config (same contents, touched) would make tools/build-kernel.sh

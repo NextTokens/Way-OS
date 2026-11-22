@@ -13,6 +13,8 @@
 #   WL_KERNEL_OUT        output directory (default local/build/kernel-<name>)
 #   WL_KERNEL_FRAGMENTS  further configuration fragments, space separated
 #   WL_JOBS              parallel jobs (default 12)
+#   WL_KERNEL_BUILDER    host (default) or guest: build in the Debian builder guest with Debian's
+#                        compilers from the pinned snapshot (tools/build-kernel-guest.sh)
 set -eu
 unset CDPATH
 
@@ -158,6 +160,60 @@ else
     resolve "the output's nearest existing directory" "$parent"
     out_create=yes
 fi
+# The builder (WL_KERNEL_BUILDER): host, the default, builds here with the toolchain env.sh and
+# kernel/base.env name; guest builds the same configuration in the Debian builder guest with
+# Debian's compilers from the pinned archive snapshot, from tracked inputs only, and brings the
+# results back into the output with a manifest of their digests (tools/build-kernel-guest.sh).
+# An output a guest build made holds those results only, never a build tree: a host build into
+# it is refused.
+case "${WL_KERNEL_BUILDER:-host}" in
+host)
+    [ ! -e "$out_path/.way-guest-built" ] ||
+        fail "the output $OUT was built in the builder guest (WL_KERNEL_BUILDER=guest): a host build into it is refused" ;;
+guest)
+    [ $# -eq 0 ] || fail "WL_KERNEL_BUILDER=guest builds bzImage and the modules only: make arguments ($*) need a host build"
+    [ -z "${WL_KERNEL_TOOLCHAIN:-}" ] || fail "WL_KERNEL_TOOLCHAIN is set by the builder guest itself, not by a caller of the guest build"
+    set -f
+    # shellcheck disable=SC2086  # the fragments are resolved paths without blanks
+    exec sh "$WL/tools/build-kernel-guest.sh" "$NAME" "$SRC" "$out_path" $FRAGMENTS ;;
+*) fail "WL_KERNEL_BUILDER is host or guest, not ${WL_KERNEL_BUILDER:-}" ;;
+esac
+# The toolchain (WL_KERNEL_TOOLCHAIN): rustup, the default, is the one env.sh and kernel/base.env
+# name, the Rust compiler rustup's (checked below). debian is the builder guest's own
+# (tools/guest/build-kernel.sh): every tool is the Debian system's, installed from the pinned
+# archive snapshot, nothing of env.sh's tool root is used, and the Rust compiler is Debian's
+# rustc-web, named by the guest with its library sources and the folder of the libclang bindgen
+# loads (WL_KERNEL_RUSTC, WL_KERNEL_RUST_LIB_SRC, WL_KERNEL_LIBCLANG_PATH). Kbuild is handed the
+# compiler and the library sources as make variables (rust_make); the library sources are mapped
+# to /rust/library in the Rust flags. Refused on any system that is not Debian.
+rust_make=
+rust_lib_src=
+case "${WL_KERNEL_TOOLCHAIN:-rustup}" in
+rustup) rust_from=rustup ;;
+debian)
+    rust_from=debian
+    os_id=$(. /etc/os-release 2>/dev/null && printf '%s' "${ID:-}") || os_id=
+    [ "$os_id" = debian ] || fail "WL_KERNEL_TOOLCHAIN=debian: refused: this system is not Debian"
+    PATH=/usr/sbin:/usr/bin:/sbin:/bin
+    unset LD_LIBRARY_PATH C_INCLUDE_PATH LIBRARY_PATH PKG_CONFIG_PATH M4 BISON_PKGDATADIR \
+        RUSTUP_TOOLCHAIN RUSTUP_HOME CARGO_HOME
+    for var in WL_KERNEL_RUSTC WL_KERNEL_RUST_LIB_SRC WL_KERNEL_LIBCLANG_PATH; do
+        eval "value=\${$var:-}"
+        case "$value" in /*) ;; *) fail "$var '$value': refused: not an absolute path (WL_KERNEL_TOOLCHAIN=debian)" ;; esac
+    done
+    check_path WL_KERNEL_RUSTC "$WL_KERNEL_RUSTC"
+    [ -f "$WL_KERNEL_RUSTC" ] && [ -x "$WL_KERNEL_RUSTC" ] ||
+        fail "WL_KERNEL_RUSTC $WL_KERNEL_RUSTC: refused: not a program"
+    resolve WL_KERNEL_RUST_LIB_SRC "$WL_KERNEL_RUST_LIB_SRC"
+    rust_lib_src=$resolved
+    not_root WL_KERNEL_RUST_LIB_SRC "$rust_lib_src"
+    [ -f "$rust_lib_src/core/src/lib.rs" ] ||
+        fail "WL_KERNEL_RUST_LIB_SRC $rust_lib_src: refused: it holds no core/src/lib.rs"
+    resolve WL_KERNEL_LIBCLANG_PATH "$WL_KERNEL_LIBCLANG_PATH"
+    LIBCLANG_PATH=$resolved
+    rust_make="RUSTC=$WL_KERNEL_RUSTC HOSTRUSTC=$WL_KERNEL_RUSTC RUST_LIB_SRC=$rust_lib_src" ;;
+*) fail "WL_KERNEL_TOOLCHAIN is rustup or debian, not ${WL_KERNEL_TOOLCHAIN:-}" ;;
+esac
 # HOME: unset or empty, it is left so; otherwise it must be an absolute path to a directory and
 # is used resolved.
 home_map=
@@ -169,82 +225,84 @@ if [ -n "${HOME:-}" ]; then
     HOME=$resolved
     [ "$HOME" = / ] || home_map=$HOME
 fi
-# The kernel's Rust toolchain is rustup's (kernel/base.env names it; rustc on PATH is rustup's
-# proxy, here and in Kbuild). The proxy takes its home from RUSTUP_HOME, else HOME/.rustup (with
-# HOME unset or empty, from the password database); it creates that home if it is missing, and
-# when the toolchain it is asked for (RUSTUP_TOOLCHAIN, which overrides every other choice) is
-# not installed there it downloads and installs it. So nothing runs rustc until it is certain the
-# proxy only has to run an installed toolchain: its home exists with its settings, and the
-# toolchain's rustc is there. RUSTUP_HOME and CARGO_HOME, when set, are used resolved.
-case "${RUSTUP_TOOLCHAIN:-}" in
-''|-*|*/*|*[!$path_chars]*) fail "RUSTUP_TOOLCHAIN '${RUSTUP_TOOLCHAIN:-}': refused: not a toolchain name (kernel/base.env sets it)" ;;
-esac
-for var in RUSTUP_HOME CARGO_HOME; do
-    eval "value=\${$var:-}"
-    [ -n "$value" ] || continue
-    check_path "$var" "$value"
-    case "$value" in /*) ;; *) fail "$var $value: refused: not an absolute path" ;; esac
-    [ -d "$value" ] || fail "$var $value: refused: not a directory (rustup would create it)"
-    resolve "$var" "$value"
-    eval "$var=\$resolved"
-    export "$var"
-done
-if [ -n "${RUSTUP_HOME:-}" ]; then
-    rustup_home=$RUSTUP_HOME
-elif [ -n "${HOME:-}" ]; then
-    rustup_home=${HOME%/}/.rustup
-else
-    fail "HOME is unset or empty and RUSTUP_HOME is not set: refused: rustup would choose a home of its own"
-fi
-[ -d "$rustup_home" ] && [ -f "$rustup_home/settings.toml" ] ||
-    fail "rustup's home $rustup_home: refused: it does not exist or has no settings.toml, so rustc would create it and download a toolchain"
-# The proxy completes a toolchain name without a target with its default host triple: the one
-# settings.toml names (default_host_triple, a top-level key, before any [table]; TOML allows any
-# blanks around '=' and either quote), else the host it detects. That detection is read here
-# without running anything only where it is known: Linux on x86_64, whose triple is
-# x86_64-unknown-linux-gnu for the distribution's rustup this project uses. Elsewhere, with no
-# triple in the settings, the build is refused. An empty triple in quotes is not a triple: it is
-# refused, never taken as no triple named.
-host=$(awk '/^[[:space:]]*\[/ { exit }
-    /^[[:space:]]*default_host_triple[[:space:]]*=/ {
-        v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]]*(#.*)?$/, "", v)
-        if (v ~ /^"[^"]+"$/ || v ~ /^\047[^\047]+\047$/) print substr(v, 2, length(v) - 2); else print "?"
-        exit
-    }' "$rustup_home/settings.toml") || fail "rustup's settings $rustup_home/settings.toml: cannot be read"
-case "$host" in
-'')
-    if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
-        host=x86_64-unknown-linux-gnu
+if [ "$rust_from" = rustup ]; then
+    # The kernel's Rust toolchain is rustup's (kernel/base.env names it; rustc on PATH is rustup's
+    # proxy, here and in Kbuild). The proxy takes its home from RUSTUP_HOME, else HOME/.rustup (with
+    # HOME unset or empty, from the password database); it creates that home if it is missing, and
+    # when the toolchain it is asked for (RUSTUP_TOOLCHAIN, which overrides every other choice) is
+    # not installed there it downloads and installs it. So nothing runs rustc until it is certain the
+    # proxy only has to run an installed toolchain: its home exists with its settings, and the
+    # toolchain's rustc is there. RUSTUP_HOME and CARGO_HOME, when set, are used resolved.
+    case "${RUSTUP_TOOLCHAIN:-}" in
+    ''|-*|*/*|*[!$path_chars]*) fail "RUSTUP_TOOLCHAIN '${RUSTUP_TOOLCHAIN:-}': refused: not a toolchain name (kernel/base.env sets it)" ;;
+    esac
+    for var in RUSTUP_HOME CARGO_HOME; do
+        eval "value=\${$var:-}"
+        [ -n "$value" ] || continue
+        check_path "$var" "$value"
+        case "$value" in /*) ;; *) fail "$var $value: refused: not an absolute path" ;; esac
+        [ -d "$value" ] || fail "$var $value: refused: not a directory (rustup would create it)"
+        resolve "$var" "$value"
+        eval "$var=\$resolved"
+        export "$var"
+    done
+    if [ -n "${RUSTUP_HOME:-}" ]; then
+        rustup_home=$RUSTUP_HOME
+    elif [ -n "${HOME:-}" ]; then
+        rustup_home=${HOME%/}/.rustup
     else
-        fail "rustup's settings $rustup_home/settings.toml name no default_host_triple and this machine is not Linux on x86_64: refused: the host triple rustup would complete the toolchain name with is not known without running it"
-    fi ;;
--*|*[!$path_chars]*|*/*)
-    fail "rustup's settings $rustup_home/settings.toml: refused: default_host_triple is not a plain triple in quotes" ;;
-esac
-# The toolchain rustup would run: RUSTUP_TOOLCHAIN with the host triple added, unless the name
-# already ends with it. It must be installed as rustup and its installer leave a release
-# toolchain: bin/rustc, the installer's records under lib/rustlib (rust-installer-version, the
-# components list naming rustc-<host>, and that component's manifest) and rustup's own
-# (multirust-channel-manifest.toml, multirust-config.toml). With any of them missing the
-# toolchain is not taken as installed and the build is refused, as rustup might install it
-# again in place.
-case "$RUSTUP_TOOLCHAIN" in
-*-"$host") name=$RUSTUP_TOOLCHAIN ;;
-*) name=$RUSTUP_TOOLCHAIN-$host ;;
-esac
-toolchain=$rustup_home/toolchains/$name
-rustlib=$toolchain/lib/rustlib
-[ -x "$toolchain/bin/rustc" ] ||
-    fail "the Rust toolchain $name: refused: not installed in rustup's home $rustup_home, so rustc would download it"
-for record in rust-installer-version components "manifest-rustc-$host" \
-        multirust-channel-manifest.toml multirust-config.toml; do
-    [ -f "$rustlib/$record" ] && [ -s "$rustlib/$record" ] ||
-        fail "the Rust toolchain $name: refused: lib/rustlib/$record is missing or empty, so rustup may not take it as installed and install it again"
-done
-grep -Fqx -- "rustc-$host" "$rustlib/components" ||
-    fail "the Rust toolchain $name: refused: its lib/rustlib/components does not list rustc-$host"
-resolve "the Rust toolchain" "$toolchain"
-toolchain=$resolved
+        fail "HOME is unset or empty and RUSTUP_HOME is not set: refused: rustup would choose a home of its own"
+    fi
+    [ -d "$rustup_home" ] && [ -f "$rustup_home/settings.toml" ] ||
+        fail "rustup's home $rustup_home: refused: it does not exist or has no settings.toml, so rustc would create it and download a toolchain"
+    # The proxy completes a toolchain name without a target with its default host triple: the one
+    # settings.toml names (default_host_triple, a top-level key, before any [table]; TOML allows any
+    # blanks around '=' and either quote), else the host it detects. That detection is read here
+    # without running anything only where it is known: Linux on x86_64, whose triple is
+    # x86_64-unknown-linux-gnu for the distribution's rustup this project uses. Elsewhere, with no
+    # triple in the settings, the build is refused. An empty triple in quotes is not a triple: it is
+    # refused, never taken as no triple named.
+    host=$(awk '/^[[:space:]]*\[/ { exit }
+        /^[[:space:]]*default_host_triple[[:space:]]*=/ {
+            v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]]*(#.*)?$/, "", v)
+            if (v ~ /^"[^"]+"$/ || v ~ /^\047[^\047]+\047$/) print substr(v, 2, length(v) - 2); else print "?"
+            exit
+        }' "$rustup_home/settings.toml") || fail "rustup's settings $rustup_home/settings.toml: cannot be read"
+    case "$host" in
+    '')
+        if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
+            host=x86_64-unknown-linux-gnu
+        else
+            fail "rustup's settings $rustup_home/settings.toml name no default_host_triple and this machine is not Linux on x86_64: refused: the host triple rustup would complete the toolchain name with is not known without running it"
+        fi ;;
+    -*|*[!$path_chars]*|*/*)
+        fail "rustup's settings $rustup_home/settings.toml: refused: default_host_triple is not a plain triple in quotes" ;;
+    esac
+    # The toolchain rustup would run: RUSTUP_TOOLCHAIN with the host triple added, unless the name
+    # already ends with it. It must be installed as rustup and its installer leave a release
+    # toolchain: bin/rustc, the installer's records under lib/rustlib (rust-installer-version, the
+    # components list naming rustc-<host>, and that component's manifest) and rustup's own
+    # (multirust-channel-manifest.toml, multirust-config.toml). With any of them missing the
+    # toolchain is not taken as installed and the build is refused, as rustup might install it
+    # again in place.
+    case "$RUSTUP_TOOLCHAIN" in
+    *-"$host") name=$RUSTUP_TOOLCHAIN ;;
+    *) name=$RUSTUP_TOOLCHAIN-$host ;;
+    esac
+    toolchain=$rustup_home/toolchains/$name
+    rustlib=$toolchain/lib/rustlib
+    [ -x "$toolchain/bin/rustc" ] ||
+        fail "the Rust toolchain $name: refused: not installed in rustup's home $rustup_home, so rustc would download it"
+    for record in rust-installer-version components "manifest-rustc-$host" \
+            multirust-channel-manifest.toml multirust-config.toml; do
+        [ -f "$rustlib/$record" ] && [ -s "$rustlib/$record" ] ||
+            fail "the Rust toolchain $name: refused: lib/rustlib/$record is missing or empty, so rustup may not take it as installed and install it again"
+    done
+    grep -Fqx -- "rustc-$host" "$rustlib/components" ||
+        fail "the Rust toolchain $name: refused: its lib/rustlib/components does not list rustc-$host"
+    resolve "the Rust toolchain" "$toolchain"
+    toolchain=$resolved
+fi
 # Is $1 one of the mapped directories or inside one? (The output does not exist yet.)
 mapped_dirs="$home_map$nl$WL$nl$SRC"
 inside_mapped() {
@@ -291,15 +349,17 @@ env_words() {
 # reported. So the answer must be a resolved path, the toolchain found above, and inside a
 # mapped directory (under HOME, for rustup's home). rustc is asked with the variables it reads
 # from the environment make will have.
-env_words PATH HOME LD_LIBRARY_PATH RUSTUP_TOOLCHAIN RUSTUP_HOME CARGO_HOME
-rust_sysroot=$(eval "exec env -i $words rustc --print sysroot") || fail "rustc --print sysroot failed"
-resolve "the Rust sysroot" "$rust_sysroot"
-[ "$resolved" = "$rust_sysroot" ] ||
-    fail "the Rust sysroot $rust_sysroot: refused: reported through a link or with '.' or '..' (it is $resolved), which no map names"
-[ "$rust_sysroot" = "$toolchain" ] ||
-    fail "the Rust sysroot $rust_sysroot: refused: not the toolchain rustup's home holds ($toolchain)"
-inside_mapped "$rust_sysroot" ||
-    fail "the Rust sysroot $rust_sysroot: refused: it lies outside HOME, the checkout and the kernel tree, so the paths of Rust's core library would stay in the kernel"
+if [ "$rust_from" = rustup ]; then
+    env_words PATH HOME LD_LIBRARY_PATH RUSTUP_TOOLCHAIN RUSTUP_HOME CARGO_HOME
+    rust_sysroot=$(eval "exec env -i $words rustc --print sysroot") || fail "rustc --print sysroot failed"
+    resolve "the Rust sysroot" "$rust_sysroot"
+    [ "$resolved" = "$rust_sysroot" ] ||
+        fail "the Rust sysroot $rust_sysroot: refused: reported through a link or with '.' or '..' (it is $resolved), which no map names"
+    [ "$rust_sysroot" = "$toolchain" ] ||
+        fail "the Rust sysroot $rust_sysroot: refused: not the toolchain rustup's home holds ($toolchain)"
+    inside_mapped "$rust_sysroot" ||
+        fail "the Rust sysroot $rust_sysroot: refused: it lies outside HOME, the checkout and the kernel tree, so the paths of Rust's core library would stay in the kernel"
+fi
 # Nothing above wrote anything. Now the output is made, if it is new, and resolved once.
 if [ -n "$out_create" ]; then
     mkdir -p -- "$out_path" || fail "the output $OUT: cannot be created"
@@ -332,6 +392,8 @@ for mapping in $(printf '%s' "$map_list" | awk '!seen[$0]++' | LC_ALL=C sort -s 
     KRUSTFLAGS="${KRUSTFLAGS:+$KRUSTFLAGS }--remap-path-prefix=$mapping"
 done
 set +f
+# Debian's Rust library sources lie outside every directory above: Rust alone is told their name.
+[ -z "$rust_lib_src" ] || KRUSTFLAGS="$KRUSTFLAGS --remap-path-prefix=$rust_lib_src=/rust/library"
 KBUILD_BUILD_VERSION=1
 if [ -e "$SRC/.git" ] &&
    KBUILD_BUILD_TIMESTAMP=$(git -C "$SRC" show -s --format=%cD HEAD 2>/dev/null) &&
@@ -383,7 +445,8 @@ bounded() {
         nice -n 10 "$@"
     fi
 }
-kmake() { bounded make -C "$SRC" O="$OUT" "$@"; }
+# shellcheck disable=SC2086  # rust_make: words of checked paths, empty for rustup
+kmake() { bounded make -C "$SRC" O="$OUT" $rust_make "$@"; }
 
 # Resolves the configuration of output directory $1 from the fragments that follow, the way
 # every output here is configured: the x86_64 defconfig with kvm_guest.config, the fragments
@@ -391,7 +454,7 @@ kmake() { bounded make -C "$SRC" O="$OUT" "$@"; }
 resolve_into() {
     rdir=$1
     shift
-    if ! bounded make -C "$SRC" O="$rdir" defconfig kvm_guest.config >/dev/null; then
+    if ! bounded make -C "$SRC" O="$rdir" $rust_make defconfig kvm_guest.config >/dev/null; then
         echo "build-kernel: resolving the configuration in $rdir: defconfig kvm_guest.config failed" >&2
         return 1
     fi
@@ -399,7 +462,7 @@ resolve_into() {
         echo "build-kernel: resolving the configuration in $rdir: merging the fragments failed" >&2
         return 1
     fi
-    if ! bounded make -C "$SRC" O="$rdir" olddefconfig >/dev/null; then
+    if ! bounded make -C "$SRC" O="$rdir" $rust_make olddefconfig >/dev/null; then
         echo "build-kernel: resolving the configuration in $rdir: olddefconfig failed" >&2
         return 1
     fi

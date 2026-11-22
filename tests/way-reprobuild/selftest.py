@@ -1697,13 +1697,48 @@ def guest_verify_test(work):
     plain.mkdir()
     if run(plain).returncode != 0:
         failures.append('a host output that is not expected to be a guest one is refused')
+    refusals = len(cases) + 1
     if run(plain, '--guest').returncode == 0:
         failures.append('--guest accepts an output without a record')
+    refusals += 1
     result = run(good, WL_KERNEL_REQUIRE_GUEST_BOOT='1')
     if not (result.returncode == 1 and 'booted a host-built kernel' in result.stderr):
         failures.append(f'a host-built boot kernel is not refused under WL_KERNEL_REQUIRE_GUEST_BOOT=1 ({result.stderr!r})')
+    refusals += 1
+    # The reviewer's alias: a link named otherwise to a guest folder without its record. The check
+    # judges the resolved folder, and kernel_out (tools/kernel-out.sh) refuses it under its hold.
+    stripped = guest_output_fixture(base, 'stripped-guest')
+    (stripped / '.way-guest-built').unlink()
+    alias = base / 'neutral-name'
+    alias.symlink_to(stripped, target_is_directory=True)
+    result = run(alias)
+    if not (result.returncode == 1 and 'without its record' in result.stderr):
+        failures.append(f'a link named otherwise to a guest folder without its record: not refused ({result.stderr!r})')
+    refusals += 1
+    held = subprocess.run(['sh', '-c', 'WL=$1; . "$WL/tools/kernel-out.sh"; WL_KERNEL_OUT=$2; kernel_out instance',
+                           'sh', str(ROOT), str(alias)], env=env, capture_output=True, text=True)
+    if not (held.returncode != 0 and 'without its record' in held.stderr):
+        failures.append(f'kernel_out accepts the alias ({held.returncode} {held.stderr!r})')
+    refusals += 1
     assert not failures, f'{len(failures)} shared-check cases fail:\n' + '\n'.join(failures)
-    print(f'way-reprobuild: guest output check self-test PASS ({len(cases) + 4} refusals, a whole output passes)')
+    print(f'way-reprobuild: guest output check self-test PASS ({refusals} refusals, a whole output passes)')
+
+
+def boot_refusal_test(work):
+    """tools/instance/boot.sh boots a guest build's output only when it passes the shared check: an
+    altered one named by WL_KERNEL_OUT is refused before QEMU starts (and before /dev/kvm is asked)."""
+    base = work / 'boot-refusal'
+    base.mkdir()
+    out = guest_output_fixture(base, 'altered-guest')
+    (out / 'drivers/way/way_engine.ko').write_bytes(b'altered')
+    env = dict(os.environ, TMPDIR=str(base), WL_KERNEL_OUT=str(out), WL_INSTANCE_DIST='debian')
+    result = subprocess.run(['sh', str(ROOT / 'tools/instance/boot.sh'), 'refusal', str(base / 'no-disk.qcow2'),
+                             str(base / 'serial.log')], env=env, capture_output=True, text=True)
+    assert result.returncode != 0 and 'does not match its manifest' in result.stderr \
+        and 'does not pass the shared check' in result.stderr, \
+        f'boot.sh boots an altered guest output ({result.returncode} {result.stderr!r})'
+    assert not (base / 'serial.log').exists(), 'boot.sh started a guest'
+    print('way-reprobuild: boot refusal self-test PASS (boot.sh refuses an altered guest output before QEMU)')
 
 
 def layer_record_test(work):
@@ -1719,6 +1754,8 @@ def layer_record_test(work):
                if line.startswith('WL_INSTANCE_SHA256='))
 
     def record(image=pin):
+        Path(f'{disk}.record').write_text(f'base {hashlib.sha256(disk.read_bytes()).hexdigest()}\n'
+                                          f'image {pin}\nmade prepare\n')
         Path(f'{layer}.record').write_text(f'layer {hashlib.sha256(layer.read_bytes()).hexdigest()}\n'
                                            f'base {hashlib.sha256(disk.read_bytes()).hexdigest()}\n'
                                            f'image {image}\n')
@@ -1741,19 +1778,26 @@ def layer_record_test(work):
     data = bytearray(layer.read_bytes())
     data[7] ^= 1
     layer.write_bytes(bytes(data))
-    refused('one changed byte of the prepared disk', 'is not the one that was made')
+    refused('one changed byte of the prepared disk', 'differs from its record')
     data[7] ^= 1
     layer.write_bytes(bytes(data))
     disk.write_bytes(disk.read_bytes() + b'!')
-    refused('a changed base disk', 'is not the one the builder')
+    refused('a changed base disk', 'differs from its record')
     disk.write_bytes(disk.read_bytes()[:-1])
+    Path(f'{disk}.record').unlink()
+    refused('a base disk without the record tools/instance/prepare.sh writes', 'has no record of its bytes')
+    record()
+    Path(f'{disk}.record').write_text(f'base {"5" * 64}\nimage {pin}\nmade prepare\n')
+    refused('a base disk other than its record names', 'differs from its record')
+    record()
     record(image='0' * 64)
     refused('another image pin', 'another Debian image than the pinned one')
     Path(f'{layer}.record').unlink()
     refused('a missing record', 'has no record of its bytes')
     assert not failures, f'{len(failures)} prepared-disk cases fail:\n' + '\n'.join(failures)
-    print('way-reprobuild: prepared builder disk self-test PASS (one changed byte, a changed base disk, '
-          'another image pin and a missing record refused)')
+    print('way-reprobuild: prepared builder disk self-test PASS (6 refusals: one changed byte of the disk, '
+          'a changed base disk, a base without its record, a base other than its record names, another '
+          'image pin, a disk without its record)')
 
 
 def socket_path_test(check, work):
@@ -1910,6 +1954,7 @@ def main():
         builder_test(work)
         guest_verify_test(work)
         layer_record_test(work)
+        boot_refusal_test(work)
 
 
 if __name__ == '__main__':

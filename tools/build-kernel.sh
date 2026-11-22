@@ -138,6 +138,7 @@ FRAGMENTS=$fragments_resolved
 # own build and its bytes are the same with or without them.
 set -f
 ext_modules=
+ext_dirs=
 for module in ${WL_KERNEL_MODULES:-}; do
     check_path "external module folder" "$module"
     resolve "external module folder" "$module"
@@ -147,6 +148,7 @@ for module in ${WL_KERNEL_MODULES:-}; do
     esac
     [ -f "$resolved/Kbuild" ] || fail "external module folder $module: refused: it has no Kbuild file"
     ext_modules="${ext_modules:+$ext_modules }${resolved#"$WL"/}"
+    ext_dirs="${ext_dirs:+$ext_dirs }$resolved"
 done
 set +f
 check_path "the kernel tree" "$SRC"
@@ -830,12 +832,13 @@ esac
 # extmod/<folder> of the output (inside the output, which the path maps name), built there.
 if [ -n "$build_ext" ] && [ -n "$ext_modules" ]; then
     set -f
-    for rel in $ext_modules; do
+    for dir in $ext_dirs; do
+        rel=${dir#"$WL"/}
         dest=$OUT/extmod/$rel
         case "$dest" in "$OUT"/extmod/?*) ;; *) fail "external module folder $rel: no place in the output" ;; esac
         rm -rf -- "$dest" || fail "cannot clear $dest"
         mkdir -p -- "$dest" || fail "cannot make $dest"
-        (cd "$WL/$rel" && find . -maxdepth 1 -type f -exec cp -p -- {} "$dest/" \;) ||
+        (cd "$dir" && find . -maxdepth 1 -type f -exec cp -p -- {} "$dest/" \;) ||
             fail "cannot copy the external module folder $rel"
         kmake -j"$JOBS" M="$dest" modules || fail "the external module $rel did not build"
         echo "build-kernel: built the external module $rel into $dest" >&2

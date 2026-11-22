@@ -108,7 +108,8 @@ end_run() {
         exit "$code"
     fi
     stop_run
-    rm -f "$RUN/console" "$RUN/statuses" "$RUN/judge.reasons"
+    # After a delivered line nothing here may write: its errors go nowhere.
+    rm -f "$RUN/console" "$RUN/statuses" "$RUN/judge.reasons" 2> /dev/null
     if [ -z "$verdict" ]; then
         [ "$code" -ne 0 ] || code=1
         if [ -n "$RUN_CAUGHT" ]; then
@@ -227,13 +228,14 @@ fi
 rm -f "$RUN/judge.reasons"
 # Signals are held from here. The record is written whole before the verdict line; the PASS is
 # given only when there is no reason and its line was written: a line that cannot be written
-# leaves the run failed, and says so on standard error.
+# leaves the run failed, and says so on standard error. Nothing that can fail runs after the
+# PASS line: the file of lines is removed before it (and a removal that fails is harmless).
 run_signals_hold
 if [ -z "$RUN_REASONS" ] && reasons_write "$RUN/reasons"; then
-    [ ! -s "$RUN/lines" ] || say 2 "" "$RUN/lines" || :
+    { [ ! -s "$RUN/lines" ] || say 2 "" "$RUN/lines"; } || :
+    rm -f "$RUN/lines" 2> /dev/null || :
     if say 1 "run-vm: PASS ($LOG)"; then
         verdict=pass
-        rm -f "$RUN/lines"
         exit 0
     fi
     : > "$RUN/lines"

@@ -1159,6 +1159,14 @@ vm_end fail "a copy of the console that failed late, the whole console copied" c
 VM_END_WAIT=mkdir
 vm_end fail "a runner stopped by TERM while it makes the run's folder" signal TERM "$SCRATCH/slowmkdir"
 VM_END_WAIT=""
+# Nothing that can fail runs after the verdict line. A removal of the runner's file of lines that
+# fails (rm, a stand-in) must neither turn a PASS into status 1 nor leave a PASS line beside a
+# failing status.
+mkdir -p "$SCRATCH/badrm"
+printf '%s\n' '#!/bin/sh' 'for argument; do case $argument in */lines) exit 1 ;; esac; done' \
+    "exec $(command -v rm) \"\$@\"" > "$SCRATCH/badrm/rm"
+chmod 755 "$SCRATCH/badrm/rm"
+vm_end pass "a removal of the file of lines that fails, the judge passing: PASS and status 0" - - "$SCRATCH/badrm"
 
 # --- rule A: every signal by number ---
 # Which numbers end a shell that does not catch them, and which this shell can catch, measured

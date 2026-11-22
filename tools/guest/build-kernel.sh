@@ -4,8 +4,9 @@
 # Builds the kernel with Debian's own tools from the pinned archive snapshot, from the tracked
 # inputs the host staged, through the same tools/build-kernel.sh with its toolchain set to
 # Debian's (WL_KERNEL_TOOLCHAIN=debian), and writes the results with a manifest of their digests
-# under $WAY_RESULTS/kernel. The tools are installed into this throwaway instance only; no image
-# carries them.
+# under $WAY_RESULTS/kernel. It runs on an overlay of the builder's prepared disk, which holds
+# the pinned tools (tools/guest/kernel-tools.sh), without a network: nothing is installed here,
+# and no image carries the tools.
 #
 # The payload, as tools/build-kernel-guest.sh stages it:
 #   linux.tar.xz      the upstream release tarball (kernel/base.env pins its SHA-256)
@@ -15,8 +16,16 @@
 #                     source date are that tree's, as in a host build of it
 #   name, fragments   the configuration: way-<name>.config and the further fragments, relative
 #                     to the staged checkout
-#   waylinux/         the staged checkout: tools/build-kernel.sh, env.sh, kernel/base.env and
-#                     the fragments
+#   waylinux/         the staged checkout: what tools/build-kernel.sh and its helpers read
+#                     (tools/build-kernel-guest.sh derives it) and the fragments; a fragment from
+#                     outside the checkout is under waylinux/.fragments/
+#   out-inputs/       files the configuration names that the build reads from its output folder
+#                     (a module signing key), put into the output before the build
+#   kernel-tools.list the pinned tools; the prepared disk (tools/guest/kernel-tools.sh) holds
+#                     exactly these, checked here
+#   export.list       what the build tree gives back besides the image and the modules
+#                     (tools/guest/kernel-export.list)
+#   min-free-mb       the free space the build needs at its start, in MiB; less fails at once
 # The tree is made as tools/check-series.sh makes it (the tarball imported into a fresh
 # repository, the series applied with git am) and must hold the tree kernel/series.tree names,
 # with nothing else in its folder; the build never sees another tree.
@@ -30,25 +39,22 @@ here=/way/payload
 started=$(date +%s)
 os_id=$(. /etc/os-release && printf '%s' "$ID")
 [ "$os_id" = debian ] || fail "this guest is not Debian ($os_id)"
-DEBIAN_FRONTEND=noninteractive
-export DEBIAN_FRONTEND
-n=0
-until ip route | grep -q '^default' || [ $n -ge 30 ]; do sleep 1; n=$((n + 1)); done
-ip route | grep -q '^default' || fail 'no network for the archive snapshot (WL_INSTANCE_NET=1)'
-sh "$here/.way-apt-snapshot.sh" || fail 'the archive snapshot could not be used'
-# What the kernel build takes (the table of point 1 in the unit's record): the C compiler and
-# binutils, make, the lexer and parser generators, bc and perl, the host tools' headers (libelf,
-# OpenSSL), the certificate tool, pahole for the type information, bindgen with libclang and its
-# headers, Debian's rustc-web with its standard library and library sources, git for the tree,
-# and the compression and module tools.
-tools='make gcc libc6-dev binutils flex bison m4 bc perl python3 libelf-dev libssl-dev openssl
-    dwarves bindgen libclang1-19 libclang-common-19-dev rustc-web libstd-rust-web-dev rust-web-src
-    git xz-utils gzip zstd cpio kmod pkgconf'
-# shellcheck disable=SC2086  # one package name a word
-apt-get install -y --no-install-recommends $tools > "$WAY_RESULTS/apt-install.log" 2>&1 ||
-    { tail -n 25 "$WAY_RESULTS/apt-install.log"; fail 'the build tools could not be installed'; }
-apt-get clean
-echo "WAY-KBUILD tools installed in $(( $(date +%s) - started ))s"
+# The tools: the prepared disk's record, the installed packages and the pinned list agree.
+wanted=$(sed -e '/^#/d' -e '/^[[:space:]]*$/d' "$here/kernel-tools.list" | LC_ALL=C sort)
+[ -f /etc/way/kernel-tools ] || fail 'this disk is not the kernel builder'"'"'s prepared disk (no /etc/way/kernel-tools)'
+[ "$(LC_ALL=C sort /etc/way/kernel-tools)" = "$wanted" ] ||
+    fail 'the prepared disk holds other tools than kernel-tools.list pins'
+# shellcheck disable=SC2086  # package names, one a word
+tools=$(printf '%s\n' "$wanted" | awk '{ print $1 }')
+# shellcheck disable=SC2086
+have=$(dpkg-query -W -f='${Package} ${Version}\n' $tools | LC_ALL=C sort)
+[ "$have" = "$wanted" ] || fail "the installed tools are not the pinned ones: $(printf '%s\n' "$have" | tr '\n' ' ')"
+# The free space the largest build needs, or nothing starts.
+need=$(cat "$here/min-free-mb")
+free=$(df -m --output=avail / | tail -n 1 | tr -d ' ')
+[ "$free" -ge "$need" ] ||
+    fail "the builder's disk has ${free} MiB free at the start; a build needs ${need} MiB (WL_KERNEL_GUEST_MIN_FREE_MB): make the prepared disk larger"
+echo "WAY-KBUILD tools: $(printf '%s\n' "$have" | wc -l) pinned, checked; ${free} MiB free"
 
 # Debian's rustc-web: the compiler its package installs, its library sources, and libclang.
 rustc=
@@ -101,6 +107,8 @@ fragments=
 for fragment in $(cat "$here/fragments"); do
     fragments="${fragments:+$fragments }$w/waylinux/$fragment"
 done
+mkdir -p "$w/out"
+[ ! -d "$here/out-inputs" ] || cp -a "$here/out-inputs/." "$w/out/"
 df -h / > "$WAY_RESULTS/disk-before.txt"
 status=0
 (cd "$w" && env -u LOCALVERSION HOME=/root TMPDIR="$w/tmp" WL_KERNEL_TOOLCHAIN=debian \
@@ -121,14 +129,14 @@ echo "WAY-KBUILD built in $(( $(date +%s) - started ))s"
 out=$w/out
 res=$WAY_RESULTS/kernel
 mkdir -p "$res"
-files='arch/x86/boot/bzImage System.map .config include/config/kernel.release Module.symvers
-    modules.order modules.builtin modules.builtin.modinfo'
+files=$(sed -e '/^#/d' -e '/^[[:space:]]*$/d' "$here/export.list" | awk '{ print $1 }')
 while read -r object; do
     files="$files ${object%.o}.ko"
 done < "$out/modules.order"
 for file in $files; do
     [ -f "$out/$file" ] || fail "the build left no $file"
-    install -D -m 644 "$out/$file" "$res/$file"
+    if [ -x "$out/$file" ]; then mode=755; else mode=644; fi
+    install -D -m "$mode" "$out/$file" "$res/$file"
 done
 objcopy -O binary --only-section=.BTF "$out/vmlinux" "$res/vmlinux.btf"
 [ -s "$res/vmlinux.btf" ] || fail 'vmlinux has no type information (.BTF)'
@@ -145,6 +153,8 @@ mv "$WAY_RESULTS/MANIFEST" "$res/MANIFEST"
     printf 'compiler pahole %s\n' "$(pahole --version)"
     printf 'tree %s\n' "$tree"
     printf 'vmlinux %s\n' "$(sha256sum < "$out/vmlinux" | cut -d ' ' -f 1)"
+    printf 'disk free-at-start-mib=%s free-after-mib=%s used-by-build-mib=%s\n' "$free" \
+        "$(df -m --output=avail / | tail -n 1 | tr -d ' ')" "$(du -sm "$w" | cut -f 1)"
 } > "$WAY_RESULTS/BUILD"
 mv "$WAY_RESULTS/BUILD" "$res/BUILD"
 echo "WAY-KBUILD results: $(wc -l < "$res/MANIFEST") files, release $(cat "$res/include/config/kernel.release"), $(( $(date +%s) - started ))s"

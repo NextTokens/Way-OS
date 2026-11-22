@@ -53,12 +53,16 @@ tarball=$WL/local/downloads/linux-$WL_KERNEL_VERSION.tar.xz
 [ "$(sha256sum < "$tarball" | cut -d ' ' -f 1)" = "$WL_KERNEL_SHA256" ] ||
     fail "$tarball has not the SHA-256 kernel/base.env pins"
 
-# The output: new, empty, or an earlier guest build's (whose files are replaced).
+# The output: new, an earlier guest build's (whose files are replaced), or one holding only
+# what a builder script put there for the build (a signing key); never a host build tree.
 mkdir -p -- "$OUT"
 OUT=$(cd -P -- "$OUT" && pwd -P)
 [ "$OUT" != / ] || fail "the output cannot be the root directory"
-if [ -n "$(ls -A "$OUT")" ] && [ ! -f "$OUT/.way-guest-built" ]; then
-    fail "the output $OUT holds a build that was not made in the builder guest: refused"
+if [ ! -f "$OUT/.way-guest-built" ]; then
+    for tree_file in .config Makefile vmlinux arch scripts; do
+        [ ! -e "$OUT/$tree_file" ] ||
+            fail "the output $OUT holds a build that was not made in the builder guest ($tree_file): refused"
+    done
 fi
 
 # The payload.
@@ -122,18 +126,22 @@ stage_checkout() {
 }
 stage_checkout
 echo "build-kernel-guest: staged the build's own files:$staged" >&2
-# The fragments, at their places in the checkout; the first is way-<name>.config, which
-# tools/build-kernel.sh adds itself.
+# The fragments, what the build reads besides the checkout: a tracked one at its place in the
+# checkout; one from elsewhere (a scratch's signing.config, which a Secure Boot build writes) under
+# .fragments/<n>/ with its own name, its digest recorded in the output's manifest. The first is
+# way-<name>.config, which tools/build-kernel.sh adds itself.
 first=yes
 : > "$payload/fragments"
 fragment_list=
+n=0
 for fragment in "$@"; do
+    n=$((n + 1))
+    rel=
     case "$fragment" in
-    "$WL"/*) rel=${fragment#"$WL"/} ;;
-    *) fail "the fragment $fragment lies outside the checkout: it is not a tracked input" ;;
+    "$WL"/*) rel=${fragment#"$WL"/}
+             git -C "$WL" ls-files --error-unmatch -- "$rel" > /dev/null 2>&1 || rel= ;;
     esac
-    git -C "$WL" ls-files --error-unmatch -- "$rel" > /dev/null 2>&1 ||
-        fail "the fragment $rel is not tracked"
+    [ -n "$rel" ] || rel=.fragments/$n/$(basename -- "$fragment")
     mkdir -p "$payload/waylinux/$(dirname -- "$rel")"
     cp "$fragment" "$payload/waylinux/$rel"
     fragment_list="$fragment_list$fragment
@@ -144,7 +152,76 @@ for fragment in "$@"; do
     else
         printf '%s\n' "$rel" >> "$payload/fragments"
     fi
+    printf '%s  %s\n' "$(sha256sum < "$fragment" | cut -d ' ' -f 1)" "$fragment" >> "$scratch/fragment-digests"
 done
+# Files the configuration names that the build reads from its output folder: a string option of
+# a fragment whose value is a relative path to a file that is in the output before the build
+# (CONFIG_MODULE_SIG_KEY="way-module-signing.pem", copied there by image/secureboot/build-kernel.sh
+# and tools/release/build-kernel.sh). They go into the guest's output at the same place. An
+# absolute path a fragment names cannot be the same in the guest: refused.
+for fragment in "$@"; do
+    for value in $(sed -n 's/^CONFIG_[A-Z0-9_]*="\([^"]*\)"$/\1/p' "$fragment"); do
+        case "$value" in
+        ''|pkcs11:*) continue ;;
+        /*) [ ! -e "$value" ] || fail "the fragment $fragment names the file $value by an absolute path, which the guest build cannot have" ;;
+        *) if [ -f "$OUT/$value" ]; then
+               case "$value" in *..*) fail "the fragment $fragment names $value, outside the output" ;; esac
+               mkdir -p "$payload/out-inputs/$(dirname -- "$value")"
+               cp "$OUT/$value" "$payload/out-inputs/$value"
+               chmod 600 "$payload/out-inputs/$value"
+               echo "build-kernel-guest: the output's $value goes to the guest's output (the configuration names it)" >&2
+           fi ;;
+        esac
+    done
+done
+cp "$WL/tools/guest/kernel-tools.list" "$payload/kernel-tools.list"
+cp "$WL/tools/guest/kernel-export.list" "$payload/export.list"
+printf '%s\n' "${WL_KERNEL_GUEST_MIN_FREE_MB:-16000}" > "$payload/min-free-mb"
+
+# The builder's prepared disk: an overlay of the Debian base, grown to WL_KERNEL_GUEST_DISK
+# (default 40G; a sparse file), with the pinned tools installed once by tools/guest/kernel-tools.sh
+# from the pinned snapshot, kept as kbuild-<digest>.qcow2 among the base's prepared disks. The
+# digest covers the tool list, that script, the archive pins and the size, so a change makes a
+# new disk. Every build starts from it read-only, through an overlay of its own, without a
+# network. Made under local/locks/kguest-disk.lock, so two builds never make it twice.
+disk_size=${WL_KERNEL_GUEST_DISK:-40G}
+case "$disk_size" in [0-9]*G) ;; *) fail "WL_KERNEL_GUEST_DISK $disk_size: a size in G" ;; esac
+[ "${disk_size%G}" -ge 20 ] || fail "WL_KERNEL_GUEST_DISK $disk_size: the builder's disk is 20G or more"
+instance_out=$(WL="$WL" WL_INSTANCE_DIST=debian sh -c '. "$WL/tools/instance/base.sh" && printf %s "$INSTANCE_OUT"')
+layer=kbuild-$( { cat "$WL/tools/guest/kernel-tools.list" "$WL/tools/guest/kernel-tools.sh" \
+    "$WL/tools/instance/debian/archive-pins"; echo "$disk_size"; } | sha256sum | cut -c1-12)
+# Runs "$@" (assignments, then the command) with the kernel the builder guest boots, and with no
+# network unless an assignment asks for one: env's own options come first.
+boot_env() {
+    if [ -n "${WL_KERNEL_GUEST_BOOT:-}" ]; then
+        env -u WL_INSTANCE_NET WL_KERNEL_OUT="$WL_KERNEL_GUEST_BOOT" "$@"
+    else
+        env -u WL_INSTANCE_NET -u WL_KERNEL_OUT "$@"
+    fi
+}
+mkdir -p "$WL/local/locks"
+exec 8>"$WL/local/locks/kguest-disk.lock"
+flock 8
+if [ ! -f "$instance_out/$layer.qcow2" ]; then
+    echo "build-kernel-guest: making the builder's prepared disk $layer ($disk_size) with the pinned tools" >&2
+    [ -f "$instance_out/base.qcow2" ] || fail "no Debian base disk $instance_out/base.qcow2 (WL_INSTANCE_DIST=debian sh tools/instance/prepare.sh)"
+    rm -f "$instance_out/$layer-root.qcow2"
+    (cd "$instance_out" && qemu-img create -q -f qcow2 -F qcow2 -b base.qcow2 "$layer-root.qcow2" "$disk_size")
+    prep=$scratch/prepare
+    mkdir -p "$prep"
+    cp "$WL/tools/guest/kernel-tools.sh" "$prep/run.sh"
+    cp "$WL/tools/guest/kernel-tools.list" "$prep/kernel-tools.list"
+    printf 'debian\n' > "$prep/bases"
+    status=0
+    boot_env WL_INSTANCE_DIST=debian WL_INSTANCE_BASE="$layer-root" WL_INSTANCE_COMMIT="$layer" \
+        WL_INSTANCE_NET=1 WL_VM_CPUS=4 WL_VM_MEMORY=4096 WL_VM_SECONDS=1200 \
+        nice -n 10 sh "$WL/tools/instance/run-instance.sh" "$prep" > "$scratch/prepare.log" 2>&1 || status=$?
+    sed 's/^/build-kernel-guest: /' "$scratch/prepare.log" | grep -E 'WAY-KTOOLS|run-instance:' >&2 || :
+    [ "$status" -eq 0 ] && [ -f "$instance_out/$layer.qcow2" ] ||
+        fail "the builder's prepared disk could not be made (status $status; $scratch/prepare.log is removed: see the run's serial log)"
+    echo "build-kernel-guest: prepared disk $layer: $(du -h "$instance_out/$layer.qcow2" | cut -f 1) on disk" >&2
+fi
+exec 8>&-
 
 # One of the two build slots, held until this script exits.
 mkdir -p "$WL/local/locks"
@@ -160,12 +237,7 @@ fi
 log=$scratch/instance.log
 echo "build-kernel-guest: building $NAME in the Debian builder guest ($JOBS CPUs)" >&2
 status=0
-if [ -n "${WL_KERNEL_GUEST_BOOT:-}" ]; then
-    set -- env WL_KERNEL_OUT="$WL_KERNEL_GUEST_BOOT"
-else
-    set -- env -u WL_KERNEL_OUT
-fi
-"$@" WL_INSTANCE_DIST=debian WL_INSTANCE_BASE=base WL_INSTANCE_NET=1 WL_VM_CPUS="$JOBS" \
+boot_env WL_INSTANCE_DIST=debian WL_INSTANCE_BASE="$layer" WL_VM_CPUS="$JOBS" \
     WL_VM_MEMORY=12288 WL_VM_SECONDS="${WL_KERNEL_GUEST_SECONDS:-7200}" WL_INSTANCE_RESULTS_SIZE=2048M \
     nice -n 10 sh "$WL/tools/instance/run-instance.sh" "$payload" > "$log" 2>&1 || status=$?
 sed 's/^/build-kernel-guest: /' "$log" | grep -E 'WAY-|run-instance:' >&2 || :
@@ -180,9 +252,11 @@ found=$(cd "$res" && find . -type f ! -name MANIFEST ! -name BUILD | sed 's@^\./
 [ "$listed" = "$found" ] || fail "the files the guest brought back are not the ones its manifest names"
 (cd "$res" && prlimit --core=1:1 -- sha256sum --quiet --strict -c MANIFEST) ||
     fail "a file the guest brought back does not match its manifest"
-for file in arch/x86/boot/bzImage System.map .config include/config/kernel.release modules.order vmlinux.btf; do
+for file in $(sed -e '/^#/d' -e '/^[[:space:]]*$/d' "$WL/tools/guest/kernel-export.list" | awk '{ print $1 }') vmlinux.btf; do
     [ -f "$res/$file" ] || fail "the guest brought back no $file"
 done
+# The fragments the build read, by digest, beside the guest's record.
+sed "s/^/fragment /" "$scratch/fragment-digests" >> "$res/BUILD"
 
 # Into the output: the files at their places, the record, the fragments as this checkout names
 # them (tools/kernel-variant.sh and tools/instance/run-instance.sh read them).
@@ -191,6 +265,10 @@ done
     mkdir -p "$OUT/$(dirname -- "$file")"
     cp "$file" "$OUT/$file"
 done)
+# The programs of the export list run on this machine (scripts/sign-file): executable here.
+for file in $(sed -e '/^#/d' -e '/^[[:space:]]*$/d' "$WL/tools/guest/kernel-export.list" | awk '$2 == "exec" { print $1 }'); do
+    chmod 755 "$OUT/$file"
+done
 cp "$res/MANIFEST" "$OUT/.way-guest-manifest"
 cp "$res/BUILD" "$OUT/.way-guest-built"
 printf '%s' "$fragment_list" > "$OUT/.way-fragments"

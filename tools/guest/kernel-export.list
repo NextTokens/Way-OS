@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# What a guest kernel build (tools/build-kernel-guest.sh) gives back from its build tree, beside
+# every module of modules.order and the type information (vmlinux.btf, the .BTF section of
+# vmlinux): each file that tools/, image/ and tests/ read from a kernel output folder.
+# Format: <path in the output> [exec]; exec marks a program the host runs.
+arch/x86/boot/bzImage
+System.map
+.config
+include/config/kernel.release
+Module.symvers
+modules.order
+modules.builtin
+modules.builtin.modinfo
+scripts/sign-file exec

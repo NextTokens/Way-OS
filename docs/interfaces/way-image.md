@@ -1162,14 +1162,17 @@ status backup in `/var/backups`, log rotation, the manual pages' index), `dpkg-d
 checks; what reads the screen or the guest differently there, and why it still fails a wrong
 screen:
 
-- **The desktop is ready** when the background's colour (read from the image's own settings over
-  the serial login: `picture-options` must be `none`, `primary-color` is the colour, `#023c88`)
-  shows over the centre and over both side strips of the screen (`screens.solid_desktop_visible`).
-  The centre alone is not enough: Shell 48's Overview shows the same colour in its workspace view,
-  but darkens the sides. Controls (`tests/way-image/screens_test.py`, run by way-tools, and the
-  walk's own screenshots): the Overview, with or without the next workspace's edge, a dark or a
-  light terminal over the centre, the Ask Bar, a window over one side strip, the greeter, a trusted
-  screen and a colour 10 off all fail; the plain desktop drawn 4 off passes.
+- **The desktop is ready** when the image's own settings (read over the serial login) name the
+  brand's wallpaper (`picture-uri`, the `DESKTOP_WALLPAPER` variant of `brand/brand.conf`) drawn
+  with `zoom`, and that wallpaper (`brand/marker.py`) shows over the centre and over both side
+  strips of the screen (`screens.wallpaper_desktop_visible`). The centre alone is not enough:
+  Shell 48's Overview shows the workspace smaller on a plain surround (34, 34, 38), which the walk
+  leaves with Esc at a session's start (`screens.wallpaper_overview_visible`). Controls
+  (`tests/way-image/screens_test.py`, run by way-tools, and the kept Debian walks' screenshots):
+  the Overview, with or without the next workspace's edge, a terminal over the centre, the Ask
+  Bar, a window over one side strip, the greeter, a trusted screen, GNOME's default blue and
+  another picture all fail; both wallpaper variants and the wallpaper 8 off pass; a guest whose
+  settings name Debian's background or no picture is refused.
 - **The session starts in the Overview** on Shell 48: right after a login (the image walk's and the
   seats walk's logins, `wait_desktop(from_login=True)`), a screen the Overview detector recognises
   (the colour over the centre, a darkened side) is left with Esc, as a person would, and noted in

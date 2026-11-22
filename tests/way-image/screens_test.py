@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Host-side controls of the Debian image's desktop detector (tests/way-image/screens.py,
-solid_desktop_visible): the plain desktop passes; the screens the walk must not take for it fail.
+"""Host-side controls of the Debian image's desktop detectors (tests/way-image/screens.py,
+wallpaper_desktop_visible and wallpaper_overview_visible): the brand's wallpaper as the desktop
+passes; the screens the walk must not take for it fail; the Overview is told from both.
 
     python3 tests/way-image/screens_test.py
 
-The screens are drawn here with the colours and places measured on the Debian image's walk
-(1280x800; background #023c88, drawn as (2, 60, 136); the Overview's surround (34, 34, 38); the
-Ask Bar's panel (24, 33, 43); the trusted screens' (21, 38, 56)). No guest is started.
+The screens are drawn here at the walk's size (1280x800) from the marker itself (the wallpaper
+as GNOME shows it, brand/marker.py), with the colours measured on the Debian image's walk (the
+Overview's and the greeter's surround (34, 34, 38); the Ask Bar's panel (24, 33, 43); the
+trusted screens' (21, 38, 56)). No guest is started.
 """
 import importlib.util
 from pathlib import Path
@@ -20,14 +22,19 @@ ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('screens', ROOT / 'tests/way-image/screens.py')
 screens = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(screens)
+marker = screens.marker
 
-COLOUR = screens.parse_colour("'#023c88'")
-DRAWN = (2, 60, 136)
+SIZE = (1280, 800)
+SURROUND = (34, 34, 38)
 FAILED = []
 
 
-def screen(fill=DRAWN, boxes=()):
-    image = Image.new('RGB', (1280, 800), fill)
+def wallpaper(variant='dark'):
+    return marker.expected(variant, SIZE).copy()
+
+
+def screen(base=None, boxes=()):
+    image = wallpaper() if base is None else (Image.new('RGB', SIZE, base) if isinstance(base, tuple) else base)
     draw = ImageDraw.Draw(image)
     draw.rectangle((0, 0, 1279, 31), fill=(0, 0, 0))  # the top bar
     for box, colour in boxes:
@@ -35,43 +42,47 @@ def screen(fill=DRAWN, boxes=()):
     return image
 
 
-def case(name, image, expected):
-    got = screens.solid_desktop_visible(image, COLOUR)
+def overview(peek=False):
+    """Shell 48's Overview: the workspace, smaller, on the plain surround."""
+    image = screen(SURROUND)
+    image.paste(wallpaper().resize((922, 552)), (179, 108))
+    if peek:
+        image.paste(wallpaper().resize((87, 518)), (1192, 125))
+    return image
+
+
+def check(detector, name, image, expected):
+    got = detector(image)
     good = got == expected
-    print(f"screens test: {'ok' if good else 'FAIL'} {name} (visible={got})")
+    print(f"screens test: {'ok' if good else 'FAIL'} {detector.__name__}: {name} (got={got})")
     if not good:
-        FAILED.append(name)
+        FAILED.append(f'{detector.__name__}: {name}')
 
 
 def main():
-    case('the colour parses as gsettings prints it', screen(), True)
-    case('the plain desktop', screen(), True)
-    case('the plain desktop, drawn 4 off the colour', screen((6, 64, 132)), True)
-    case('another colour, 10 off', screen((12, 70, 146)), False)
-    # Shell 48's Overview: the workspace view in the colour, its surround darkened.
-    overview = screen((34, 34, 38), [((179, 108, 1101, 660), DRAWN)])
-    # As the Debian image's walk shows it: the next workspace's edge at the right.
-    overview_peek = screen((34, 34, 38), [((179, 108, 1101, 660), DRAWN), ((1192, 125, 1279, 643), DRAWN)])
-    case('the Overview (same colour over the centre)', overview, False)
-    case('the Overview with the next workspace at the right', overview_peek, False)
-    case('a terminal over the centre', screen(boxes=[((300, 150, 980, 650), (36, 31, 49))]), False)
-    case('a light terminal over the centre', screen(boxes=[((300, 150, 980, 650), (250, 250, 250))]), False)
-    case('the Ask Bar', screen(boxes=[((100, 433, 1180, 780), (24, 33, 43))]), False)
-    case('a window over one side strip only', screen(boxes=[((0, 300, 140, 500), (250, 250, 250))]), False)
-    case('the greeter', screen((34, 34, 38)), False)
-    case('a trusted screen', Image.new('RGB', (1280, 800), (21, 38, 56)), False)
-    # The Overview detector (the walk leaves the Overview with Esc only at a session's start).
-    for name, image, expected in (('the Overview', overview, True), ('the Overview with the next workspace', overview_peek, True),
-                                  ('the plain desktop', screen(), False),
-                                  ('the greeter', screen((34, 34, 38)), False),
-                                  ('a terminal over the Overview', screen((34, 34, 38), [
-                                      ((179, 108, 1101, 660), DRAWN), ((300, 150, 980, 650), (36, 31, 49))]), False)):
-        got = screens.overview_visible(image, COLOUR)
-        print(f"screens test: {'ok' if got == expected else 'FAIL'} Overview detector: {name} (overview={got})")
-        if got != expected:
-            FAILED.append(f'Overview detector: {name}')
-    # The walk's reference colour is pinned, and the guest's answer must equal it (walk.py,
-    # desktop_colour): a stand-in guest that names another colour is refused.
+    for name, image, expected in (
+            ("the brand's wallpaper", screen(), True),
+            ('the light variant', screen(wallpaper('light')), True),
+            ('the wallpaper 8 off in every channel', screen(Image.eval(wallpaper(), lambda v: min(255, v + 8))), True),
+            ('the Overview', overview(), False),
+            ('the Overview with the next workspace at the right', overview(True), False),
+            ('a terminal over the centre', screen(boxes=[((300, 150, 980, 650), (36, 31, 49))]), False),
+            ('a window over one side strip only', screen(boxes=[((0, 300, 140, 500), (250, 250, 250))]), False),
+            ('the Ask Bar', screen(boxes=[((100, 433, 1180, 780), (24, 33, 43))]), False),
+            ('the greeter', screen(SURROUND), False),
+            ('a trusted screen', Image.new('RGB', SIZE, (21, 38, 56)), False),
+            ("GNOME's default blue", screen((2, 60, 136)), False),
+            ('another picture (a grey gradient)', screen(Image.linear_gradient('L').resize(SIZE).convert('RGB')), False)):
+        check(screens.wallpaper_desktop_visible, name, image, expected)
+    for name, image, expected in (
+            ('the Overview', overview(), True),
+            ('the Overview with the next workspace at the right', overview(True), True),
+            ('the desktop', screen(), False),
+            ('the greeter', screen(SURROUND), False),
+            ('a trusted screen', Image.new('RGB', SIZE, (21, 38, 56)), False)):
+        check(screens.wallpaper_overview_visible, name, image, expected)
+    # The walk's settings check (walk.py, desktop_brand): the guest's background must be the
+    # brand's wallpaper, drawn with "zoom"; a stand-in guest naming anything else is refused.
     import os  # pylint: disable=import-outside-toplevel
     os.environ['WL_INSTANCE_DIST'] = 'debian'
     walk_spec = importlib.util.spec_from_file_location('image_walk', ROOT / 'tests/way-image/walk.py')
@@ -79,28 +90,22 @@ def main():
     walk_spec.loader.exec_module(walk)
 
     class Guest:  # pylint: disable=too-few-public-methods
-        def __init__(self, colour, options="'none'"):
-            self.answers = {'picture-options': options, 'primary-color': f"'{colour}'"}
+        def __init__(self, uri=walk.DEBIAN_WALLPAPER, options="'zoom'"):
+            self.answers = {'picture-uri': uri, 'picture-options': options}
 
         def command(self, command):
             return self.answers[command.rsplit(' ', 1)[1]] + '\n'
-    for name, guest, good in (('the pinned colour', Guest('#023c88'), True),
-                              ('another colour named by the guest', Guest('#112233'), False),
-                              ('a picture drawn', Guest('#023c88', "'zoom'"), False)):
-        walk.DESKTOP_COLOUR.clear()
+    for name, guest, good in (("the brand's wallpaper", Guest(), True),
+                              ("Debian's background", Guest("'file:///usr/share/images/desktop-base/desktop-background.xml'"), False),
+                              ('no picture drawn', Guest(options="'none'"), False)):
+        walk.DESKTOP_BRAND.clear()
         try:
-            got = walk.Boot.desktop_colour(guest) == COLOUR
+            got = walk.Boot.desktop_brand(guest)
         except AssertionError:
             got = False
-        print(f"screens test: {'ok' if got == good else 'FAIL'} the walk's desktop colour: {name} (taken={got})")
+        print(f"screens test: {'ok' if got == good else 'FAIL'} the walk's desktop settings: {name} (taken={got})")
         if got != good:
-            FAILED.append(f'desktop colour: {name}')
-    try:
-        screens.parse_colour("'not a colour'")
-        FAILED.append('a malformed colour is refused')
-        print('screens test: FAIL a malformed colour is refused')
-    except ValueError:
-        print('screens test: ok a malformed colour is refused')
+            FAILED.append(f'desktop settings: {name}')
     print('screens test: ' + ('PASS' if not FAILED else f'FAIL ({", ".join(FAILED)})'))
     sys.exit(1 if FAILED else 0)
 

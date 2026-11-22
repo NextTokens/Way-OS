@@ -34,13 +34,10 @@ def desktop_visible(image):
     return marker.visible(image, DESKTOP_REGION)
 
 
-# The Debian image has no wallpaper picture until the brand (unit B6): GNOME draws the background's
-# own colour (picture-options 'none'; the walk reads the colour from the image's settings). The
-# centre alone cannot tell the desktop from the Overview, which Shell 48 starts the session in:
-# its workspace view shows the same colour over the centre, but what is around it is darkened. So
-# the colour must show over the centre and over both side strips: the Overview (sides dark), an
-# open terminal or the Ask Bar (centre covered), the greeter and the trusted screens (no colour)
-# all fail it (tests/way-image/screens_test.py, and the walk's own screenshots).
+# The Debian image's desktop (wallpaper_desktop_visible, below): the centre alone cannot tell it
+# from the Overview, which Shell 48 starts the session in, so the wallpaper must show over the
+# centre and over both side strips (tests/way-image/screens_test.py, and the walk's own
+# screenshots).
 SIDE_REGIONS = ((0, 200, 150, 600), (1130, 200, 1280, 600))
 
 
@@ -55,31 +52,25 @@ def solid_share(image, region, colour, tolerance=6, step=6):
     return good / max(1, total)
 
 
-def solid_desktop_visible(image, colour, minimum=0.98):
-    """Whether the plain desktop of the given colour shows, unobscured, over the centre and both
-    side strips (the Debian image, before the brand)."""
+# The Debian image with the brand (unit B6): GNOME draws our wallpaper (marker.py). Shell 48
+# starts a session in the Overview, which shows the workspace smaller in the middle on a plain
+# surround of this colour (measured on the Debian image's walk), so the wallpaper must show over
+# the centre AND both side strips; the Overview is a side strip of the surround with something
+# else than the surround over the centre (the greeter is the surround everywhere).
+OVERVIEW_SURROUND = (34, 34, 38)
+
+
+def wallpaper_desktop_visible(image):
+    """Whether our wallpaper shows, unobscured, over the centre and both side strips."""
     image = image.convert('RGB')
-    return all(solid_share(image, region, colour) >= minimum
-               for region in (DESKTOP_REGION, *SIDE_REGIONS))
+    return all(marker.visible(image, region) for region in (DESKTOP_REGION, *SIDE_REGIONS))
 
 
-def overview_visible(image, colour, minimum=0.98):
-    """Whether the Overview shows (Shell 48 starts a session in it): the colour over the centre
-    (its workspace view), not over a side strip (darkened around it; the next workspace's edge
-    may show in the right one)."""
+def wallpaper_overview_visible(image, minimum=0.98):
+    """Whether the Overview shows: a side strip of its plain surround, the centre not."""
     image = image.convert('RGB')
-    return solid_share(image, DESKTOP_REGION, colour) >= minimum and \
-        any(solid_share(image, region, colour) < .5 for region in SIDE_REGIONS)
-
-
-def parse_colour(text):
-    """'#rrggbb' (as gsettings prints it, quoted) -> (r, g, b)."""
-    import re  # pylint: disable=import-outside-toplevel
-    match = re.search(r"'#([0-9a-fA-F]{6})'", text)
-    if not match:
-        raise ValueError(f'no colour in {text!r}')
-    value = match[1]
-    return tuple(int(value[i:i + 2], 16) for i in (0, 2, 4))
+    return any(solid_share(image, region, OVERVIEW_SURROUND) >= minimum for region in SIDE_REGIONS) and \
+        solid_share(image, DESKTOP_REGION, OVERVIEW_SURROUND) < .5
 
 
 def _clusters(ink, gap):

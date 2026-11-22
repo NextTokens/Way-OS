@@ -3485,8 +3485,9 @@ status=0
 PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/tests/way-image/probe_contract_test.py" > "$SCRATCH/probe-contract.out" 2>&1 || status=$?
 tail -n 1 "$SCRATCH/probe-contract.out" | sed 's/^/way-tools:   probe contract: /'
 expect 0 "$status" "every on_walk caller uses the combined installer (probe_contract_test.py, exit status)"
-# The Debian image's desktop detector against the screens it must not take for the desktop (the
-# Overview, a terminal, the Ask Bar, the greeter, a trusted screen; tests/way-image/screens_test.py).
+# The Debian image's desktop detectors (the brand's wallpaper) against the screens they must not
+# take for the desktop (the Overview, a terminal, the Ask Bar, the greeter, a trusted screen,
+# another picture; tests/way-image/screens_test.py).
 status=0
 PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/tests/way-image/screens_test.py" > "$SCRATCH/screens-test.out" 2>&1 || status=$?
 tail -n 1 "$SCRATCH/screens-test.out" | sed 's/^/way-tools:   /'

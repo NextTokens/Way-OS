@@ -75,15 +75,12 @@ def disk_layout(raw):
 # The partitions a test probe written into the root must leave as they were: the boot (where
 # there is one) and EFI partitions.
 PROTECTED = ('boot', 'esp') if HAS_BOOT else ('esp',)
-# The Debian image's desktop colour (it has no wallpaper picture until the brand): read once from
-# the image's own settings over the serial login (desktop_colour), then shared by every boot of the
-# walk, which all boot the same image.
-DESKTOP_COLOUR = []
-# The colour itself is pinned here, not taken from the guest under test: GNOME 48's default
-# background colour (gsettings-desktop-schemas' primary-color), which the Debian image shows with no
-# picture. The guest's own setting must equal it (desktop_colour); a guest that named another
-# colour could otherwise have another screen taken for its desktop.
-DEBIAN_DESKTOP_COLOUR = '#023c88'
+# The Debian image's desktop is our wallpaper (the brand, unit B6): its settings, read once over the
+# serial login (desktop_brand) and shared by every boot of the walk, must name the brand's
+# wallpaper, drawn with "zoom" (what the marker is rendered as). The screen then shows it over the
+# centre and both side strips (screens.wallpaper_desktop_visible).
+DESKTOP_BRAND = []
+DEBIAN_WALLPAPER = f"'file:///usr/share/backgrounds/waylinux/waylinux-{screens.brand.conf()['DESKTOP_WALLPAPER']}.png'"
 
 
 def trusted_notice(image):
@@ -442,27 +439,24 @@ class Boot:
             time.sleep(.2)
         raise AssertionError(f'{name} did not reach its expected screen; see {self.run}')
 
-    def desktop_colour(self):
-        """The Debian image's desktop colour: DEBIAN_DESKTOP_COLOUR, which the image's settings must
-        give the logged-in user (picture-options 'none': no picture is drawn; primary-color that
-        colour)."""
-        if not DESKTOP_COLOUR:
-            options = self.command('gsettings get org.gnome.desktop.background picture-options')
-            assert re.search(r"^'none'$", options, re.M), f'the desktop draws a picture: {options}'
-            colour = screens.parse_colour(self.command('gsettings get org.gnome.desktop.background primary-color'))
-            pinned = screens.parse_colour(f"'{DEBIAN_DESKTOP_COLOUR}'")
-            assert colour == pinned, f'the desktop colour is {colour}, not the pinned {pinned}'
-            print(f'walk: the Debian image\'s desktop is the plain colour {colour}, as pinned (no picture until the brand)',
-                  flush=True)
-            DESKTOP_COLOUR.append(colour)
-        return DESKTOP_COLOUR[0]
+    def desktop_brand(self):
+        """The Debian image's desktop settings, as the logged-in user has them: the brand's
+        wallpaper, drawn with "zoom" (a guest that named another picture could otherwise have
+        another screen taken for its desktop)."""
+        if not DESKTOP_BRAND:
+            for key, want in (('picture-uri', DEBIAN_WALLPAPER), ('picture-options', "'zoom'")):
+                got = self.command(f'gsettings get org.gnome.desktop.background {key}')
+                assert re.search(rf'^{re.escape(want)}$', got, re.M), f'the desktop {key} is {got.strip()!r}, not {want}'
+            print('walk: the Debian image\'s desktop is the brand\'s wallpaper (its settings)', flush=True)
+            DESKTOP_BRAND.append(True)
+        return True
 
     def desktop_visible(self, image):
         # Our own wallpaper, unobscured over the centre, distinguishes the ready
-        # desktop from an open terminal, the Ask Bar or the overview (screens.py). The Debian
-        # image has no wallpaper yet: its plain colour over the centre and both sides.
+        # desktop from an open terminal, the Ask Bar or the overview (screens.py); on the Debian
+        # image over both side strips too, which Shell 48's Overview does not show.
         if BASE == 'debian':
-            return screens.solid_desktop_visible(image, self.desktop_colour())
+            return self.desktop_brand() and screens.wallpaper_desktop_visible(image)
         return screens.desktop_visible(image)
 
     def wait_desktop(self, name='desktop-ready', timeout=20, from_login=False):
@@ -471,13 +465,13 @@ class Boot:
         Esc is noted in commands.log). Anywhere else the Overview fails the wait."""
         if BASE != 'debian' or not from_login:
             return self.wait_screen(name, self.desktop_visible, timeout)
-        colour = self.desktop_colour()
+        self.desktop_brand()
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             image = desktop.Image.open(self.shot(name)).convert('RGB')
-            if screens.solid_desktop_visible(image, colour):
+            if screens.wallpaper_desktop_visible(image):
                 return image
-            if screens.overview_visible(image, colour):
+            if screens.wallpaper_overview_visible(image):
                 with (self.run / 'commands.log').open('a') as file:
                     file.write(f'{name}: the session started in the Overview; Esc leaves it\n')
                 self.qmp.keys('esc')

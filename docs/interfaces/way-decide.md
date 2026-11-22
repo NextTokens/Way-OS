@@ -36,12 +36,16 @@ ENODEV and no device remains registered.
 DECIDE may survive a root-started transition to a non-root effective uid,
 unless the launcher drops it. The PAM login hook drops it from ordinary login
 sessions. CALL requires DECIDE; BIND requires MODEL_ADMIN and remains a root role.
-Who therefore still holds DECIDE on an installed image: processes that root starts
+Who therefore may hold DECIDE on an installed image: processes that root starts
 at a non-root uid without a login session and without a launcher that drops it, the
-distribution's own services with `User=` among them. Before wave 13 those processes
-kept the full right mask; they now hold the two rights of use (DECIDE, MODEL_USE)
-and keep MINT, CONSENT_ISSUE, AUDIT_READ and AUDIT_WRITE (the non-root set, value
-413), without the four trusted-role rights. What bounds them here is this device's
+distribution's own services with `User=` among them. Before 2026-11-18 (wave 13),
+those processes kept their pre-transition right mask across the uid change; since
+2026-11-18, the non-root uid transition intersects existing rights with the non-root
+mask (`MINT`, `CONSENT_ISSUE`, `AUDIT_READ`, `AUDIT_WRITE`, `DECIDE`, and `MODEL_USE`,
+value 413) without granting missing rights. A root-started process retains whichever
+of its existing rights are in the non-root mask, without the four trusted-role rights;
+if it started with the full mask and did not drop rights, the resulting mask is 413
+and includes DECIDE. What bounds them here is this device's
 own checks: the per-principal queue and quota, the fixed schemas, and audit records
 for completed calls (required for success) and for missing-right refusals when the
 audit limit permits (a call refused as malformed, with `EINVAL`, leaves no record).
@@ -246,10 +250,10 @@ is exercised by `tests/way-hook/run.sh`). No test code is part of a normal image
 or product module. Tests use a synthetic zero-weight wide model to keep a real
 engine call in flight; no test switches are added to `way_decide.ko`.
 
-At the unit's earlier verification tip (now an ancestor of `main`), 12 host tests
-and clippy passed; kernel and modules built without warnings; 17 decision guest
-cases passed; and existing suite payloads also passed on that kernel (`way-lsm`
-normal 19/19, `way-audit` notpm 16/16, `way-consent` normal 8/8 at that tip).
+On 2026-11-14, at the unit's verification tip (now an ancestor of `main`), 12 host
+tests and clippy passed; kernel and modules built without warnings; 17 decision
+guest cases passed; and existing suite payloads also passed on that kernel (`way-lsm`
+normal 19/19, `way-audit` notpm 16/16, `way-consent` normal 8/8 on that date).
 The regression runner copies the unit harnesses, rewrites their artifact paths,
 and runs the original test sources and guest payloads; it does not edit the
 shared suites. The decision guest also verifies module teardown with live schema

@@ -54,10 +54,16 @@ admits no program file there. The image fails when
     recorded C compiler is not the distribution's own at the version of the image's libgcc-s1
     (both come from one source), or a static program's C library is not the image's libc6.
 
---payload FOLDER is the staging check (image/build.sh on the Debian base): the payload staged
-for the builder guest holds no compiled file at all, neither an ELF object nor an archive of
-them, and nothing but regular files and folders, so nothing linked on this machine, current or
-stale, reaches the guest. The kernel image is not an ELF file.
+--payload FOLDER is the staging check (image/build.sh on the Debian base) of the payload staged
+for the builder guest. It refuses a regular file that begins as an ELF object or an object
+archive (the kernel image is neither), any entry that is not a regular file or a folder (a link,
+a special file), and in extension/ (the desktop extension) any member that is not one of the
+tracked files of desktop/extension (git ls-files, read here), whatever its bytes, and a tracked
+one that is missing. It reads the first bytes of each file only: it does not look inside a tar,
+a compressed file or a script.
+
+The comparison of a program's compiler records shows which toolchain made the file, not where it
+was made: the place is shown by the record the guest step writes (/etc/way/guest-built).
 """
 import fnmatch
 import hashlib
@@ -120,11 +126,29 @@ def load_policy():
     return {row['path'].lstrip('/'): row for row in rows.values()}
 
 
+def tracked_extension():
+    """The tracked files of desktop/extension, relative to it (what image/build.sh stages)."""
+    listing = subprocess.run(['git', '-C', str(ROOT / 'desktop'), 'ls-files', '-z', 'extension'],
+                             capture_output=True, check=True).stdout.decode()
+    return {name[len('extension/'):] for name in listing.split('\0') if name}
+
+
 def staged_compiled(folder):
-    """Every entry of a staged payload that is a compiled file (an ELF object or an archive)
-    or not a regular file or folder, as (relative path, what it is)."""
+    """Every entry of a staged payload that the staging check refuses, as (relative path, why):
+    a file that begins as an ELF object or an object archive, an entry that is not a regular file
+    or a folder, a member of extension/ that is not a tracked file of desktop/extension, and a
+    tracked one that is missing there."""
     found = []
     root = Path(folder)
+    extension = root / 'extension'
+    if extension.is_dir():
+        wanted = tracked_extension()
+        present = {str(path.relative_to(extension)) for path in extension.rglob('*')
+                   if not path.is_dir() or path.is_symlink()}
+        found += [(f'extension/{name}', 'not a tracked file of desktop/extension')
+                  for name in sorted(present - wanted)]
+        found += [(f'extension/{name}', 'a tracked file of desktop/extension that is not staged')
+                  for name in sorted(wanted - present)]
     for path in sorted(root.rglob('*')):
         mode = path.lstat().st_mode
         name = str(path.relative_to(root))
@@ -668,10 +692,11 @@ def main():
         for name, what in found[:20]:
             print(f'way-packages: FAIL staged {name}: {what}', file=sys.stderr)
         if found:
-            print(f'way-packages: FAIL {len(found)} compiled or special files staged for the builder '
-                  'guest: it builds from sources alone', file=sys.stderr)
+            print(f'way-packages: FAIL {len(found)} staged entries refused for the builder guest, '
+                  'which builds from sources alone', file=sys.stderr)
             sys.exit(1)
-        print('way-packages: PASS the staged payload holds no compiled file')
+        print('way-packages: PASS the staged payload: no file begins as an ELF object or an object '
+              'archive, no link or special file, the extension holds its tracked files only')
         return
     if argv[:2] == ['--base', 'debian']:
         BASE, argv = 'debian', argv[2:]

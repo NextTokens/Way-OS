@@ -320,11 +320,15 @@ image carries (each row of `image/programs.policy` but the agentic image's) is c
 builder guest by `image/guest-build.sh`, with Debian's own compilers from the pinned snapshot,
 which are purged again, from the tracked sources `image/build.sh` stages, and linked as its row
 states: dynamically against the image's own libraries, statically only in `/usr/lib/way-w1`
-(an agent's Landlock domain) and without any library for `no-xwayland.so`. The staging check
-(`image/packages/check.py --payload`) refuses a payload that holds any compiled file, and on the
-built disk a program of ours is admitted only as recorded in `/etc/way/guest-built` and holding
-its policy row, compiled by the recorded Debian compilers (`docs/interfaces/way-linkpolicy.md`);
-a staged file's hash admits no program there. The kernel, its modules and its boot files are not
+(an agent's Landlock domain) and without any library for `no-xwayland.so`. The desktop extension
+is staged from its tracked files only. The staging check (`image/packages/check.py --payload`)
+refuses a staged file that begins as an ELF object or an object archive, a link or special file,
+and any member of the staged extension that is not one of its tracked files; it reads each file's
+first bytes only and does not look inside a tar, a compressed file or a script. On the built disk
+a program of ours is admitted only as recorded in `/etc/way/guest-built` and holding its policy
+row, compiled by the recorded Debian compilers (`docs/interfaces/way-linkpolicy.md`); a staged
+file's hash admits no program there. The comparison of compiler records shows which toolchain
+made a file, not where it was made: the place is shown by the record the guest step writes. The kernel, its modules and its boot files are not
 programs of the policy: they come from the kernel build and are checked as `kernel/README.md` and
 `tools/preview-kernels.py` say. On the earlier base, until it leaves the tree, only the Ask
 programs are compiled in the guest (`image/ask-build.sh`) and the others are staged built, ours

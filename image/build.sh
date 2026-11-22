@@ -142,7 +142,7 @@ cp image/ask-build.sh "$PAYLOAD/ask-build.sh"
 cp image/product_ai_check.py "$PAYLOAD/ask-src/product_ai_check.py"
 build_files='ask-src ask-build.sh'
 else
-# Debian: no compiled file is staged. Every program of image/programs.policy the image carries
+# Debian: no program is staged built. Every program of image/programs.policy the image carries
 # is compiled in the builder guest by image/guest-build.sh, with Debian's compilers from the
 # pinned snapshot, from the tracked sources its recipes read (git ls-files: no untracked or
 # built file) and the kernel's interface headers; the policy and the product check travel with
@@ -186,7 +186,9 @@ printf 'WL_ARCHIVE_URL="%s"\nWL_ARCHIVE_SNAPSHOT="%s"\nWL_ARCHIVE_SUITES="%s"\nW
     "$WL_ARCHIVE_URL" "$WL_ARCHIVE_SNAPSHOT" "$WL_ARCHIVE_SUITES" "$WL_ARCHIVE_COMPONENTS" \
     "$WL_ARCHIVE_SECURITY_URL" "$WL_ARCHIVE_SECURITY_SUITES" > "$PAYLOAD/packages/archive.env"
 fi
-cp -R desktop/extension "$PAYLOAD/"
+# The desktop extension: its tracked files only (git ls-files), never the folder as it lies, which
+# may hold files of this machine; on Debian the staging check refuses any other member.
+(cd desktop && git ls-files -z extension | xargs -0 cp --parents -t "$PAYLOAD")
 cp -R image/guest "$PAYLOAD/"
 # The Debian base's own boot purge and APT pin (Debian's kernel and loader package names).
 [ "$DIST" = ubuntu ] || cp image/debian/boot-purge.sh image/debian/way-boot.pref \
@@ -229,8 +231,10 @@ printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$PAYLOAD/ru
     [ "$DIST" = ubuntu ] || (cd "$PAYLOAD" && sha256sum wayland-only.sh account.sh)
 } > "$PAYLOAD/manifest"
 python3 image/product_ai_check.py "$PAYLOAD"
-# The staging check: on Debian the payload holds no compiled file at all (the kernel image is
-# not one), so nothing linked on this machine can reach the builder guest.
+# The staging check on Debian (image/packages/check.py --payload): no staged file begins as an ELF
+# object or an object archive (the kernel image is neither; it does not look inside a tar, a
+# compressed file or a script), no link or special file is staged, and the extension folder holds
+# exactly its tracked files.
 [ "$DIST" = ubuntu ] || python3 -I image/packages/check.py --payload "$PAYLOAD"
 [ "${1:-}" != --stage-only ] || { echo "way-image: staged $PAYLOAD"; exit 0; }
 name=way-image-builder-$(date +%Y%m%d-%H%M%S)-$$

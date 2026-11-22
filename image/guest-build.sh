@@ -6,8 +6,9 @@
 # image/build.sh staged in src/ (and the kernel's interface headers in src/linux), through the
 # same recipes and the one flag set (services/compat/buildflags.sh) a build on the development
 # machine uses; each program is linked as its policy row states (LINK=dynamic: against this
-# image's own libraries, statically only where the row says why). No compiled file is staged
-# (image/packages/check.py --payload refuses one): no file of the build machine is in an image.
+# image's own libraries, statically only where the row says why). No program is staged built
+# (image/packages/check.py --payload refuses a staged file that begins as an ELF object or an
+# object archive, and any link or special file).
 # The tools are purged again by the package step's enforce; their versions are recorded beside
 # the programs' hashes in /etc/way/guest-built, which image/packages/check.py judges on the
 # built disk against the policy.

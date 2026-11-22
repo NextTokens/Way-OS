@@ -459,7 +459,11 @@ def guest_build_cases(work):
 
 def payload_cases(work):
     """The staging check (check.py --payload, run by image/build.sh on Debian): a payload of
-    sources passes; a compiled file or a link anywhere in it is refused."""
+    sources and of the extension's tracked files passes; a file that begins as an ELF object or
+    an object archive, a link, and any member of the extension that is not one of its tracked
+    files is refused."""
+    tracked = image_check.tracked_extension()
+
     def staged(name, change):
         folder = work / f'payload-{name}'
         shutil.rmtree(folder, ignore_errors=True)
@@ -467,13 +471,33 @@ def payload_cases(work):
         (folder / 'src/services/a.c').write_text('int a;\n')
         (folder / 'kernel').mkdir()
         (folder / 'kernel/bzImage').write_bytes(b'MZ' + b'\0' * 62)
+        for member in tracked:
+            (folder / 'extension' / member).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / 'desktop/extension' / member, folder / 'extension' / member)
         change(folder)
         done = subprocess.run([sys.executable, '-B', str(ROOT / 'image/packages/check.py'), '--payload', str(folder)],
                               capture_output=True, text=True)
         shutil.rmtree(folder)
         return done.returncode, done.stdout + done.stderr
     code, text = staged('good', lambda folder: None)
-    result('staging: a payload of sources passes', code == 0 and 'holds no compiled file' in text, text)
+    result('staging: a payload of sources and the extension\'s tracked files passes',
+           code == 0 and 'the extension holds its tracked files only' in text and bool(tracked), text)
+
+    def pyc(folder):
+        (folder / 'extension/helper.py').write_text('print(1)\n')
+        (folder / 'extension/__pycache__').mkdir()
+        (folder / 'extension/__pycache__/helper.cpython-313.pyc').write_bytes(
+            b'\xf3\r\r\n' + b'\0' * 12 + b'\xe3' + b'\0' * 40)
+    code, text = staged('case', pyc)
+    result('staging: a bytecode file beside its source in the extension is refused',
+           code == 1 and 'extension/__pycache__/helper.cpython-313.pyc: not a tracked file of desktop/extension' in text
+           and 'extension/helper.py: not a tracked file' in text, text)
+    code, text = staged('case', lambda folder: (folder / 'extension/module.wasm').write_bytes(b'\0asm\x01\0\0\0'))
+    result('staging: a WebAssembly file in the extension is refused',
+           code == 1 and 'extension/module.wasm: not a tracked file of desktop/extension' in text, text)
+    code, text = staged('case', lambda folder: (folder / 'extension' / sorted(tracked)[0]).unlink())
+    result('staging: a tracked file of the extension missing is refused',
+           code == 1 and 'a tracked file of desktop/extension that is not staged' in text, text)
     for name, change, expected in (
             ('a program of the build machine in bin/',
              lambda folder: ((folder / 'bin').mkdir(), (folder / 'bin/agentd').write_bytes(elf(salt=b'host'))),

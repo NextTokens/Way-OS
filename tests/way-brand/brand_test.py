@@ -278,9 +278,11 @@ def debian(staging, values, work):
     provided = re.search(r'desktop-base \(= ([^)]+)\)', info)
     satisfies = provided and subprocess.run(['dpkg', '--compare-versions', provided[1], 'ge', '10.0.0']).returncode == 0
     check('debian-provides-satisfies-gdm3-recommends', bool(satisfies), info)
-    info = subprocess.run(['dpkg-deb', '-f', str(staging / 'waylinux-base-files.deb'), 'Depends'],
+    # Pre-Depends: base-files is configured before the preinst diverts its configuration files
+    # (the fresh root's one bootstrap left /etc/issue.dpkg-new and no checksum with Depends).
+    info = subprocess.run(['dpkg-deb', '-f', str(staging / 'waylinux-base-files.deb'), 'Pre-Depends', 'Depends'],
                           capture_output=True, text=True).stdout
-    check('debian-control-base-files', info.strip() == 'base-files', info)
+    check('debian-control-base-files', info.strip() == 'Pre-Depends: base-files', info)
     files = {str(p.relative_to(tree)) for p in tree.rglob('*')} | {str(p.relative_to(base)) for p in base.rglob('*')}
     check('debian-no-splash', not [f for f in files if 'plymouth' in f], str([f for f in files if 'plymouth' in f]))
     check('debian-no-earlier-base-files', not files & {'etc/lsb-release', 'etc/legal', 'etc/update-motd.d',

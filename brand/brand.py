@@ -681,9 +681,14 @@ def stage(out, build, base='ubuntu'):
     write(brand, '/DEBIAN/postinst', postinst, 0o755)
     write(brand, '/DEBIAN/prerm', prerm, 0o755)
     summary = 'os-release, issue, legal, motd' if base == 'ubuntu' else 'os-release, issue, motd, dpkg vendor'
+    # Without rename (Debian), base-files must be configured before this package's preinst adds
+    # the diversions: dpkg configures a configuration file at its diverted name, so a base-files
+    # unpacked in the same transaction (the fresh root's one bootstrap) would never install its
+    # /etc/issue.dpkg-new nor record its checksum. Pre-Depends orders that configuration first.
+    relation = 'Pre-Depends' if spec['divert'] == 'copy' else 'Depends'
     write(identity_tree, '/DEBIAN/control', control(
         values, 'waylinux-base-files', f"{values['NAME']} identity files ({summary})",
-        'Depends: base-files\n'))
+        f'{relation}: base-files\n'))
     for name, text in divert_scripts(base).items():
         write(identity_tree, f'/DEBIAN/{name}', text, 0o755)
     # The identity texts are not conffiles: they are made from brand.conf (change them there), the

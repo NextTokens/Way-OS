@@ -83,11 +83,16 @@ def kind_names(kind):
 
 
 def snapshot():
-    return image_check.archive()
+    saved = image_check.BASE
+    image_check.BASE = 'debian'
+    try:
+        return image_check.archive()
+    finally:
+        image_check.BASE = saved
 
 
-def good_tree(kind='standard'):
-    """path -> bytes for the root file system, and for the boot file system."""
+def old_image_tree(kind='standard'):
+    """The retained earlier image path's package and four-partition fixture."""
     values = snapshot()
     url = values['WL_ARCHIVE_URL'].rstrip('/') + '/' + values['WL_ARCHIVE_SNAPSHOT'] + '/'
     names = kind_names(kind)
@@ -146,6 +151,16 @@ def good_tree(kind='standard'):
     manifest = (f'format=1\nkernel_release={RELEASE}\n'
                 f'{hashlib.sha256(ours).hexdigest()}  bin/agentd\n')
     return files, boot, manifest
+
+
+def good_tree(kind='standard'):
+    """An earlier image fixture for naming and Debian rejection checks."""
+    saved = image_check.BASE, image_check.PACKAGES
+    image_check.BASE, image_check.PACKAGES = 'ubuntu', ROOT / 'image/packages'
+    try:
+        return old_image_tree(kind)
+    finally:
+        image_check.BASE, image_check.PACKAGES = saved
 
 
 def write_tree(files, folder):
@@ -233,10 +248,10 @@ def sealed_pins(values):
     return rows
 
 
-def debian_tree():
+def debian_tree(kind='standard'):
     """The good tree of a Debian image (image/packages/check.py --base debian): its lists, its
     two archives' entry as packages/debian.py seals it, its pin."""
-    files, _, manifest = good_tree()
+    files, _, manifest = good_tree(kind)
     spec = importlib.util.spec_from_file_location('debian_packages', ROOT / 'image/packages/debian/debian.py')
     debian = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(debian)
@@ -245,7 +260,7 @@ def debian_tree():
     image_check.BASE, image_check.PACKAGES = 'debian', ROOT / 'image/packages/debian'
     try:
         values = image_check.archive()
-        names = sorted(image_check.listed('standard') | image_check.own())
+        names = sorted(image_check.listed(kind) | image_check.own())
         refused_names = image_check.refused('refused')
     finally:
         image_check.BASE, image_check.PACKAGES = saved
@@ -259,7 +274,7 @@ def debian_tree():
         f'format=1\nkernel_release={RELEASE}\narchive_snapshot={values["WL_ARCHIVE_SNAPSHOT"]}\n').encode()
     files['etc/way/archive-snapshot'] = (
         f'snapshot={values["WL_ARCHIVE_SNAPSHOT"]}\nurl={url}\n'
-        f'suites={values["WL_ARCHIVE_SUITES"]}\ncomponents={values["WL_ARCHIVE_COMPONENTS"]}\nkind=standard\n'
+        f'suites={values["WL_ARCHIVE_SUITES"]}\ncomponents={values["WL_ARCHIVE_COMPONENTS"]}\nkind={kind}\n'
         + ''.join(f'{digest}  {name}\n' for name, digest in sealed_pins(values))
         + f'security_url={values["WL_ARCHIVE_SECURITY_URL"]}/{values["WL_ARCHIVE_SNAPSHOT"]}/\n').encode()
     del files[image_check.SOURCES]
@@ -562,15 +577,17 @@ def payload_cases(work):
         result(f'staging: {name} is refused', code == 1 and expected in text, text)
 
 
-def debian_cases(work, ubuntu_good):
+def debian_cases(work):
     """The Debian base's judge (check.py --base debian): a good image passes; each wrong one fails
     for its own reason, and an image of the default base is not taken for one."""
     files, manifest, _, _, _, _ = debian_guest_tree(work)
     manifest_path = work / 'manifest-debian'
     manifest_path.write_text(manifest)
-    code, text = run_check(disk(work, 'debian-good', files, None, root_megabytes=DEBIAN_ROOT_MB),
-                           'standard', manifest_path, 'debian')
+    good = disk(work, 'debian-good', files, None, root_megabytes=DEBIAN_ROOT_MB)
+    code, text = run_check(good, 'standard', manifest_path, 'debian')
     result('Debian: good image passes', code == 0 and 'base=debian' in text and 'built=' in text, text[-400:])
+    code, text = run_check(good, 'standard', manifest_path)
+    result('Debian: no base selector checks the Debian image', code == 0 and 'base=debian' in text, text[-400:])
     sources = 'etc/apt/sources.list.d/debian.sources'
     seal = 'etc/way/archive-snapshot'
     sealed = files[seal].decode()
@@ -632,18 +649,22 @@ def debian_cases(work, ubuntu_good):
     result('Debian: a disk with a boot partition is not this base\'s layout',
            code == 1 and "not this base's layout" in text, text[-400:])
     image.unlink()
-    code, text = run_check(ubuntu_good, 'standard', manifest_path, 'debian')
-    result('Debian: an image of the default base fails the Debian judge', code == 1, text[-400:])
+    old_files, old_boot, _ = good_tree()
+    old_image = disk(work, 'earlier-base', old_files, old_boot)
+    code, text = run_check(old_image, 'standard', manifest_path, 'debian')
+    result('Debian: an image of the earlier base fails the Debian judge', code == 1, text[-400:])
+    old_image.unlink()
 
 
 def check_cases(work):
-    files, boot, manifest = good_tree()
+    files, manifest = debian_tree()
+    boot = None
     manifest_path = work / 'manifest'
     manifest_path.write_text(manifest)
     code, text = run_check(disk(work, 'good', files, boot), 'standard', manifest_path)
     result('good image passes', code == 0 and 'way-packages: PASS' in text and 'built=1' in text, text)
-    uefi_files, uefi_boot, _ = good_tree('uefi')
-    code, text = run_check(disk(work, 'uefi', uefi_files, uefi_boot), 'uefi', manifest_path)
+    uefi_files, _ = debian_tree('uefi')
+    code, text = run_check(disk(work, 'uefi', uefi_files, None), 'uefi', manifest_path)
     result('good uefi image passes', code == 0, text)
     code, text = run_check(work / 'good.qcow2', 'uefi', manifest_path)
     result('standard image judged as uefi fails', code == 1 and 'differ from preview.list' in text, text)
@@ -675,7 +696,7 @@ def check_cases(work):
     first = names[0]
     cases = [
         ('extra refused package', add('var/lib/dpkg/status',
-                                      (status + 'Package: snapd\nStatus: install ok installed\n'
+                                      (status + 'Package: cloud-init\nStatus: install ok installed\n'
                                        'Version: 2\n\n').encode()), 'refused packages installed'),
         ('missing listed package', replace('var/lib/dpkg/status',
                                            f'Package: {first}\nStatus: install ok installed\n',
@@ -685,8 +706,8 @@ def check_cases(work):
                                                   'deinstall ok config-files'), 'not plainly installed'),
         ('package record differs', replace('etc/way/distribution-packages', '\t1.0-0', '\t9'),
          'distribution-packages differs'),
-        ('archive entry enabled', replace(image_check.SOURCES, 'Enabled: no\n', ''), 'entry is enabled'),
-        ('archive entry live', replace(image_check.SOURCES, 'URIs: https://snapshot.ubuntu.com', 'URIs: https://archive.ubuntu.com'),
+        ('archive entry enabled', replace('etc/apt/sources.list.d/debian.sources', 'Enabled: no\n', ''), 'entry is enabled'),
+        ('archive entry live', replace('etc/apt/sources.list.d/debian.sources', 'URIs: https://snapshot.debian.org', 'URIs: https://deb.debian.org'),
          'does not name the snapshot'),
         ('second archive entry', add('etc/apt/sources.list.d/extra.list', b'deb http://x y z\n'),
          'other archive entries'),
@@ -698,7 +719,7 @@ def check_cases(work):
         ('legacy archive line', add('etc/apt/sources.list', b'deb http://x y z\n'),
          'sources.list has an entry'),
         ('refusal missing', remove(image_check.PREFERENCES), 'APT preference'),
-        ('refusal short', replace(image_check.PREFERENCES, 'snapd ', ''), 'APT preference'),
+        ('refusal short', replace(image_check.PREFERENCES, 'cloud-init ', ''), 'APT preference'),
         ('indexes shipped', add('var/lib/apt/lists/x_Packages', b'Package: a\n'), 'indexes are shipped'),
         ('snapshot record differs', replace('etc/way/archive-snapshot', 'snapshot=2', 'snapshot=1'),
          'records snapshot'),
@@ -743,8 +764,8 @@ def check_cases(work):
                                        hashlib.sha256(files['opt/way-ask/bin/ai']).hexdigest().encode(),
                                        hashlib.sha256(own_loader).hexdigest().encode()))),
                   'is not the image'))
-    cases.append(('foreign program on the boot file system',
-                  lambda _, boot_files: boot_files.__setitem__('grub/i386-pc/extra.mod', elf(salt=b'boot')),
+    cases.append(('foreign program under boot/grub',
+                  lambda root, _: root.__setitem__('boot/grub/i386-pc/extra.mod', elf(salt=b'boot')),
                   'boot/grub/i386-pc/extra.mod: a program file of no package'))
     for index, (name, change, expected) in enumerate(cases):
         root, boot_files = mutate(change)
@@ -754,7 +775,7 @@ def check_cases(work):
         image.unlink()
     for name, names_change, label, expected in (
             ('cloud image partition name', {'root': 'cloudimg-rootfs'}, 'waylinux-root', 'cloud image'),
-            ('unnamed boot partition', {'boot': ''}, 'waylinux-root', 'is named'),
+            ('unnamed EFI partition', {'esp': ''}, 'waylinux-root', 'is named'),
             ('cloud image root label', {}, 'cloudimg-rootfs', 'cloud image')):
         wanted = {kind: reproducible.PARTITION_NAMES[guid] for kind, guid in SFDISK_TYPES.items()}
         wanted.update(names_change)
@@ -842,9 +863,9 @@ def compare_case(work, good, uefi):
                             capture_output=True, text=True)
     result('two different package lists are told apart', differ.returncode == 1 and 'differ' in
            differ.stdout + differ.stderr, differ.stdout + differ.stderr)
-    files, boot, _ = good_tree()
+    files, _ = debian_tree()
     files['var/lib/dpkg/status'] = files['var/lib/dpkg/status'].replace(b'Version: 1.0-0\n', b'Version: 2.0\n')
-    version = disk(work, 'version', files, boot)
+    version = disk(work, 'version', files, None)
     differ = subprocess.run([sys.executable, '-B', str(script), str(good), str(version)],
                             capture_output=True, text=True)
     result('one version apart is told apart', differ.returncode == 1 and '2.0' in differ.stdout + differ.stderr,
@@ -1387,6 +1408,10 @@ def main():
         raise SystemExit('TMPDIR must stay under local/tmp')
     SCRATCH.mkdir(parents=True, exist_ok=True)
     os.environ['TMPDIR'] = str(SCRATCH)
+    result('package checker defaults to Debian',
+           image_check.BASE == 'debian' and image_check.PACKAGES == ROOT / 'image/packages/debian')
+    # The still-retained image/package and brand path is replaced by U2.
+    image_check.BASE, image_check.PACKAGES = 'ubuntu', ROOT / 'image/packages'
     list_case()
     exposure_case()
     guest_scripts_case()
@@ -1395,10 +1420,11 @@ def main():
     image_builders_case()
     agreement_case()
     staging_case()
+    image_check.BASE, image_check.PACKAGES = 'debian', ROOT / 'image/packages/debian'
     with tempfile.TemporaryDirectory(prefix='selftest-', dir=SCRATCH) as name:
         work = Path(name)
         good, uefi = check_cases(work)
-        debian_cases(work, good)
+        debian_cases(work)
         apparmor_case(work)
         build_console_case(work)
         guest_build_cases(work)

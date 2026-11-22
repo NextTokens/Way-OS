@@ -78,6 +78,14 @@ fail() { echo "run-instance: $*" >&2; exit 2; }
 PATH="$PATH:/usr/sbin:/sbin"
 [ $# -eq 1 ] || fail "usage: run-instance.sh <payload directory>"
 PAYLOAD=$(cd "$1" 2>/dev/null && pwd) || fail "payload directory $1 does not exist"
+# With a display, QEMU's control and display sockets are made in the run folder
+# (tools/instance/boot.sh), and a Unix socket's path holds at most 107 bytes: QEMU refuses a
+# longer one at its start, before the console. Said here, before any disk is made.
+if [ "${WL_INSTANCE_DISPLAY:-0}" = 1 ]; then
+    socket_bytes=$(printf '%s' "$RUN/qmp.sock" | wc -c)
+    [ "$socket_bytes" -le 107 ] ||
+        fail "the run folder's socket path is $socket_bytes bytes, more than the 107 a Unix socket holds: a checkout at a shorter path runs this display instance"
+fi
 [ -f "$PAYLOAD/run.sh" ] || fail "$PAYLOAD has no run.sh"
 [ -f "$BASE" ] || fail "no prepared disk at $BASE. tools/instance/prepare.sh makes the base disk; a layer over it is made by running the payload that installs it with WL_INSTANCE_COMMIT=<its name> (desktop: tools/instance/payloads/desktop/run.sh says how; way-prompt: docs/interfaces/way-prompt.md)"
 [ "${WL_INSTANCE_COMMIT:-}" != "${WL_INSTANCE_BASE:-base}" ] || fail "a disk cannot be kept under the name of the disk it is made from"
@@ -235,10 +243,15 @@ started=$(date +%s)
     WL_VM_SECONDS="$SECONDS_LIMIT" WL_VM_APPEND="way.payload$inner log_buf_len=16M$ENDS ${WL_VM_APPEND:-}" \
         WL_INSTANCE_TARGET_DISK="$TARGET_DISK" sh "$HERE/boot.sh" "$ID" "$DISKS/disk.qcow2" "$LOG" \
         -drive "file=$DISKS/payload.img,if=virtio,format=raw,readonly=on" \
-        -drive "file=$DISKS/results.img,if=virtio,format=raw" "$@" 2>&1 || status=$?
+        -drive "file=$DISKS/results.img,if=virtio,format=raw" "$@" 2> "$RUN/qemu.stderr" || status=$?
     echo "$status" > "$RUN/qemu.status"
 } | show
 read -r status < "$RUN/qemu.status"
+# QEMU's own error output stays in the run folder only when there is any.
+[ -s "$RUN/qemu.stderr" ] || rm -f "$RUN/qemu.stderr"
+# A QEMU that ended before it opened the console left no console file: an empty one, so that the
+# readers below judge an empty console instead of stopping on a missing file.
+[ -e "$LOG" ] || : > "$LOG"
 elapsed=$(( $(date +%s) - started ))
 
 # Read the results disk back without mounting it, with tools/readback.py alone:
@@ -277,6 +290,12 @@ case $summary in
     fault "the results disk's journal was not finished: its results were read as they stand, without replay" ;;
 esac
 [ "$status" -eq 0 ] || fault "QEMU ended with status $status"
+# QEMU's own error output (and boot.sh's), kept in the run folder; its last lines when QEMU ended
+# with an error, above all when it ended before the console began.
+if [ "$status" -ne 0 ] && [ -s "$RUN/qemu.stderr" ]; then
+    [ -s "$LOG" ] || echo "run-instance: QEMU ended before the console began" >&2
+    tail -n 15 "$RUN/qemu.stderr" | sed 's/^/run-instance: qemu: /' >&2
+fi
 # A kernel record of priority 0 to 4 fails the run too, unless the allow-list
 # (tools/kernel-log.allow) names it for what this boot is: an instance, with
 # this payload, built in this folder (the suites build theirs in a scratch

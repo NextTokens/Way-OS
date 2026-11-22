@@ -144,6 +144,11 @@ cat > "$SCRATCH/bin/qemu-system-x86_64" <<'STANDIN'
 printf '%s\n' "$*" > "$WL_TOOLS_CASE/arguments"
 status=0
 [ ! -f "$WL_TOOLS_CASE/status" ] || read -r status < "$WL_TOOLS_CASE/status"
+# QEMU refusing at its start, before the console: its own error line, and status 1.
+if [ -f "$WL_TOOLS_CASE/qemu-error" ]; then
+    cat "$WL_TOOLS_CASE/qemu-error" >&2
+    exit 1
+fi
 log="" results="" payload=""
 for argument in "$@"; do
     case "$argument" in
@@ -1671,7 +1676,7 @@ instance() {
     else
         cmp -s "$log" "$SCRATCH/case/serial" || got="$got on another log than the prepared one"
         run=$(dirname "$log")
-        rm -f "$run/serial.log" "$run/serial.txt" "$run/qemu.status" "$run/base" "$run/archive-pin" \
+        rm -f "$run/serial.log" "$run/serial.txt" "$run/qemu.status" "$run/qemu.stderr" "$run/base" "$run/archive-pin" \
             "$run/results/archive-indexes.txt" "$run/results/.way-archive-unpinned"
         if [ -L "$run/results/archive-indexes" ]; then
             rm -f "$run/results/archive-indexes"
@@ -1689,6 +1694,28 @@ instance_change() {
 
 instance_case "$SCRATCH/none" "$SCRATCH/none"
 instance pass "a clean run"
+# QEMU that ends at its start, before the console (here its refusal of a socket path too long):
+# its own error line is kept in the run folder and shown, and the run fails.
+instance_case "$SCRATCH/none" "$SCRATCH/none"
+printf '%s\n' "qemu-system-x86_64: -vnc unix:/x/vnc.sock: UNIX socket path '/x/vnc.sock' is too long" \
+    'Path must be less than 108 bytes' > "$SCRATCH/case/qemu-error"
+got=pass
+env PATH="$SCRATCH/bin:$PATH" WL_TOOLS_CASE="$SCRATCH/case" WL_KERNEL_OUT="$KERNEL" WL_VM_SECONDS=20 \
+    WL_INSTANCE_BASE=$NAME-base WL_INSTANCE_RESULTS_SIZE=8M \
+    sh "$WL/tools/instance/run-instance.sh" "${CASE_PAYLOAD:-$SCRATCH/payload}" > "$SCRATCH/run.out" 2>&1 || got=fail
+rm -f "$SCRATCH/case/qemu-error"
+grep -q "^run-instance: qemu: qemu-system-x86_64: -vnc unix:/x/vnc.sock: UNIX socket path '/x/vnc.sock' is too long$" \
+    "$SCRATCH/run.out" || got="$got, QEMU's error line not shown"
+grep -q '^run-instance: QEMU ended before the console began$' "$SCRATCH/run.out" || got="$got, its early end not said"
+log=$(sed -n 's/^run-instance: FAIL (QEMU status [0-9]*), see \(.*\)$/\1/p' "$SCRATCH/run.out")
+if [ -n "$log" ] && [ -f "$(dirname "$log")/qemu.stderr" ]; then
+    grep -q 'Path must be less than 108 bytes' "$(dirname "$log")/qemu.stderr" || got="$got, its error not kept"
+    rm -rf "$(dirname "$log")"
+else
+    got="$got, no run folder with its error"
+fi
+[ "$got" = fail ] || got="$got (its last lines: $(tail -n 4 "$SCRATCH/run.out" | tr '\n' ' '))"
+expect fail "$got" "run-instance keeps and shows QEMU's own error when QEMU ends before the console"
 if grep -q 'log_buf_len=' "$SCRATCH/case/arguments"; then got=asked; else got="not asked"; fi
 expect asked "$got" "run-instance gives the kernel log a ring that payloads do not fill"
 if grep -q 'way.shutdown=judged' "$SCRATCH/case/arguments"; then got="judged shutdown"; else got="ended by the hand-over"; fi

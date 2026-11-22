@@ -176,8 +176,10 @@ UNIT
     # The desktop layer's check: it reads the base's desktop account (account.sh) only for the name
     # of the login manager's file, and a fresh root has no such account: the copy run here is
     # given Debian's file instead.
-    sed 's@^\. /way/payload/account\.sh$@WAY_GDM_CONF=/etc/gdm3/daemon.conf@' ./wayland-only.sh > /run/way-wayland-only.sh
-    grep -qx 'WAY_GDM_CONF=/etc/gdm3/daemon.conf' /run/way-wayland-only.sh || fail 'the Wayland-only check changed its account line'
+    # The check sources the desktop account (account.sh), which a root without an account has
+    # not: of its values the check reads the base and the login manager's file, set here.
+    sed 's@^\. /way/payload/account\.sh$@WAY_DIST=debian WAY_GDM_CONF=/etc/gdm3/daemon.conf@' ./wayland-only.sh > /run/way-wayland-only.sh
+    grep -qx 'WAY_DIST=debian WAY_GDM_CONF=/etc/gdm3/daemon.conf' /run/way-wayland-only.sh || fail 'the Wayland-only check changed its account line'
     sh /run/way-wayland-only.sh layer > /way/results/wayland-only.log 2>&1 || { cat /way/results/wayland-only.log; fail 'not Wayland only'; }
     rm -f /run/way-wayland-only.sh
 }

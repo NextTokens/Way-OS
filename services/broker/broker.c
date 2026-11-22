@@ -63,11 +63,6 @@ static void invoke(const way_ask_request *q, way_ask_response *r, way_msg_t *msg
         return;
     }
     for (int i = 0; i < count; ++i) if (!strcmp(name, configs[i].name)) {
-        if (!provider_http_key_ready(&configs[i], keys)) {
-            way_ask_error(r, WAYLLM_ERR_NOT_CONFIGURED,
-                          "AI not configured. Provider credential is missing or unsafe.");
-            return;
-        }
         provider_http_json(&configs[i], q, r, keys, ca); return;
     }
     way_ask_error(r, WAYLLM_ERR_NO_PROVIDER, "requested provider is not registered");

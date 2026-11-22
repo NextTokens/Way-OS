@@ -508,6 +508,80 @@ try:
         check(resource.prlimit(p.pid, resource.RLIMIT_CORE) == (0, 0),
               'service core dumps disabled')
     stop(a); stop(b)
+    egress_root = WORK / 'egress-order'
+    egress_conf = egress_root / 'providers.d'
+    egress_keys = egress_root / 'keys'
+    egress_conf.mkdir(mode=0o700, parents=True)
+    egress_keys.mkdir(mode=0o700, parents=True)
+
+    def write_egress_provider(name, allowed_hosts, key_name):
+        (egress_conf / f'{name}.conf').write_text(
+            f'name = {name}\n'
+            f'base_url = https://localhost:{server.server_port}/answer\n'
+            f'default_model = test-model\n'
+            f'key_name = {key_name}\n'
+            f'auth_header = Authorization: Bearer ${{API_KEY}}\n'
+            f'allowed_hosts = {allowed_hosts}\n'
+            f'max_output_tokens = 256\n'
+            'request_template = {"model":"${MODEL}","messages":[{"role":"user","content":"${PROMPT}"}]}\n'
+            'response_path = choices[0].message.content\n'
+        )
+
+    def make_egress_key(name, mode):
+        path = egress_keys / name
+        path.write_text(token)
+        path.chmod(mode)
+        os.utime(path, (1_000_000, 1_000_001))
+        return path
+
+    allowed_key = make_egress_key('primary-egress-allowed', 0o600)
+    present_key = make_egress_key('primary-egress-present', 0o600)
+    unsafe_key = make_egress_key('primary-egress-unsafe', 0o644)
+    write_egress_provider('allowed', 'localhost', 'primary-egress-allowed')
+    write_egress_provider('denied-present', 'allowed.example', 'primary-egress-present')
+    write_egress_provider('denied-missing', 'allowed.example', 'primary-egress-missing')
+    write_egress_provider('denied-unsafe', 'allowed.example', 'primary-egress-unsafe')
+
+    eb = start('wayllm-broker', ['--config', str(egress_conf),
+                                 '--keys', str(egress_keys),
+                                 '--ca-file', str(WORK / 'ca.pem')])
+    ea = start('way-askd', [])
+    result = ai('--provider', 'allowed', 'hello')
+    check(result.returncode == 0 and allowed_key.stat().st_atime > 1_000_000,
+          'allowed host reads credential and updates its access time')
+    egress_failures = []
+    before = len(requests)
+    result = ai('--provider', 'denied-present', 'hello')
+    if not (result.returncode == 1 and b'status=-11' in result.stdout and
+            b'provider host refused by allow-list' in result.stdout and
+            len(requests) == before and present_key.stat().st_atime == 1_000_000):
+        egress_failures.append(
+            f'denied-present: rc={result.returncode} atime={present_key.stat().st_atime} '
+            f'out={result.stdout!r}'
+        )
+    else:
+        check(True, 'refused host with present key is refused by allow-list without reading key')
+    result = ai('--provider', 'denied-missing', 'hello')
+    if not (result.returncode == 1 and b'status=-11' in result.stdout and
+            b'provider host refused by allow-list' in result.stdout and
+            len(requests) == before):
+        egress_failures.append(
+            f'denied-missing: rc={result.returncode} out={result.stdout!r}'
+        )
+    else:
+        check(True, 'refused host with missing key is refused by allow-list')
+    result = ai('--provider', 'denied-unsafe', 'hello')
+    if not (result.returncode == 1 and b'status=-11' in result.stdout and
+            b'provider host refused by allow-list' in result.stdout and
+            len(requests) == before and unsafe_key.stat().st_atime == 1_000_000):
+        egress_failures.append(
+            f'denied-unsafe: rc={result.returncode} atime={unsafe_key.stat().st_atime} '
+            f'out={result.stdout!r}'
+        )
+    else:
+        check(True, 'refused host with unsafe key file is refused by allow-list without reading key')
+    stop(ea); stop(eb)
+    check(not egress_failures, 'egress allow-list before credential read: ' + '; '.join(egress_failures))
     for path in [*WORK.rglob('*.log'), *install.rglob('*.conf')]:
         data = path.read_bytes()
         check(token.encode() not in data and wrong.encode() not in data,

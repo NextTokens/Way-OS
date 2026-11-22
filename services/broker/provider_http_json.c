@@ -55,14 +55,6 @@ static int read_key(const char *dir, const char *name, char key[129])
     key[n] = 0;
     return 0;
 }
-int provider_http_key_ready(const provider_config_t *cfg, const char *keys)
-{
-    if (!cfg->key_name[0]) return 1;
-    char key[129] = {0};
-    int ready = read_key(keys, cfg->key_name, key) == 0;
-    explicit_bzero(key, sizeof(key));
-    return ready;
-}
 /* Header fields cannot override framing, routing or libcurl's request machinery. */
 static int header_safe(const char *s)
 {
@@ -93,13 +85,6 @@ static int auth_template_valid(const provider_config_t *cfg)
 void provider_http_json(const provider_config_t *cfg, const way_ask_request *q,
                         way_ask_response *r, const char *keys, const char *ca)
 {
-    uint32_t tokens;
-    if (provider_config_admit_output_tokens(cfg, q->max_tokens, &tokens)) {
-        way_ask_error(r, WAYLLM_ERR_QUOTA_EXCEEDED, cfg->max_output_tokens ?
-                      "requested output tokens exceed provider budget" :
-                      "provider has no output-token budget configured");
-        return;
-    }
     CURLU *url = curl_url(); CURL *c = NULL;
     struct curl_slist *headers = NULL;
     char *host = NULL, *scheme = NULL, *part = NULL;
@@ -123,6 +108,14 @@ void provider_http_json(const provider_config_t *cfg, const way_ask_request *q,
     if (cfg->key_name[0] && read_key(keys, cfg->key_name, key)) {
         error = WAYLLM_ERR_NOT_CONFIGURED;
         why = "AI not configured. Provider credential is missing or unsafe."; goto done;
+    }
+    uint32_t tokens;
+    if (provider_config_admit_output_tokens(cfg, q->max_tokens, &tokens)) {
+        error = WAYLLM_ERR_QUOTA_EXCEEDED;
+        why = cfg->max_output_tokens ?
+              "requested output tokens exceed provider budget" :
+              "provider has no output-token budget configured";
+        goto done;
     }
     if (provider_config_render(cfg->auth_header, "", 0, "", 0, 0, key, auth, sizeof(auth)) < 0)
         goto done;

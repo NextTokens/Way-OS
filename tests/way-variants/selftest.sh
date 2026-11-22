@@ -25,7 +25,14 @@ export TMPDIR=$SCRATCH
 fail() { echo "way-variants: FAIL $*" >&2; exit 1; }
 pass() { echo "way-variants: ok $*"; }
 
-cp "$WL/tools/kernel-variant.sh" "$WL/tools/kernel-out.sh" "$WL/tools/kernel-guest-verify.sh" "$T/tools/"
+cp "$WL/tools/kernel-variant.sh" "$WL/tools/kernel-out.sh" "$WL/tools/kernel-guest-verify.sh" \
+    "$WL/tools/toolroot-select.sh" "$T/tools/"
+# The Debian base's Secure Boot scratch takes its TPM emulator from a Debian tool root with its
+# MANIFEST (keys.sh, secureboot_swtpm_root): the checkout gets the repository's, by the same link
+# the unit worktrees have (local/toolroot-debian), selected for the key steps below.
+toolroot=$(CDPATH= cd -P -- "$WL/local/toolroot-debian" 2>/dev/null && pwd -P) && [ -f "$toolroot/MANIFEST" ] || {
+    echo "way-variants: FAIL no Debian tool root with its MANIFEST at $WL/local/toolroot-debian (tools/fetch-toolroot.sh)" >&2; exit 1; }
+ln -s "$toolroot" "$T/local/toolroot-debian"
 cp "$WL/image/secureboot/keys.sh" "$WL/image/secureboot/build-kernel.sh" \
     "$WL/image/secureboot/boot-entries.sh" "$T/image/secureboot/"
 cp "$WL/env.sh" "$T/"
@@ -90,13 +97,23 @@ rm -f "$(secureboot_scratch)/keys/module.pem"
 secureboot_keys
 WL_KERNEL_FRAGMENTS="$WL/kernel/configs/alpha.config" sh "$WL/tools/build-kernel.sh" dev
 EOF
-# Makes every file keys.sh requires and records the run; refuses to run unlocked.
+# Makes every file keys.sh requires and records the run; refuses to run unlocked. On the Debian
+# base that includes the TPM emulator as the real prepare.sh makes it: the selected tool root's
+# (keys.sh secureboot_swtpm_root refuses any other), here one file of its closure, copied byte for
+# byte with the closure list, the digest list, the wrapper and the record keys.sh checks.
 cat > "$T/image/secureboot/prepare.sh" <<'EOF'
 #!/bin/sh
 set -eu
+WL=$(cd "$(dirname "$0")/../.." && pwd)
 s=$WL_SECUREBOOT_SCRATCH
 [ "${WL_SECUREBOOT_KEYS_LOCKED:-0}" = 1 ] || exit 7
 flock -n -s "$s/keys.lock" true && { echo "fake prepare: keys.lock not exclusive" >&2; exit 7; }
+debian=0
+[ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || debian=1
+if [ "$debian" = 1 ]; then
+    . "$WL/image/secureboot/keys.sh"
+    secureboot_swtpm_root || exit 1
+fi
 mkdir -p "$s/keys" "$s/firmware" "$s/tools/usr/bin"
 for n in pk kek project rogue model; do
     [ -s "$s/keys/$n.key" ] || echo "$n-key-$(date +%s%N)" > "$s/keys/$n.key"
@@ -106,6 +123,19 @@ cat "$s/keys/project.key" "$s/keys/project.crt" > "$s/keys/module.pem"
 echo 'CONFIG_MODULE_SIG_KEY="way-module-signing.pem"' > "$s/signing.config"
 for f in firmware/code.fd firmware/blank.fd firmware/enrolled.fd firmware/enrolled.json \
          tools/swtpm tools/usr/bin/virt-fw-vars; do echo x > "$s/$f"; done
+if [ "$debian" = 1 ]; then
+    p=$(cd -P "$s" && pwd -P)
+    c=$p/tools/swtpm-closure.fake
+    rm -rf "$c"
+    mkdir -p "$c"
+    cp "$_sb_root/guest/usr/bin/swtpm" "$c/swtpm"
+    printf '# MANIFEST %s\ntoolroot swtpm %s guest/usr/bin/swtpm\n' "$_sb_manifest" "$(sha256sum < "$c/swtpm" | cut -d' ' -f1)" > "$c/.way-closure"
+    (cd "$c" && sha256sum .way-closure swtpm) > "$p/tools/sums.new"
+    mv "$p/tools/sums.new" "$c/.way-sums"
+    secureboot_swtpm_wrapper "$c" > "$s/tools/swtpm"
+    printf 'root %s\nmanifest %s\nguest-manifest %s\nclosure %s\nsums %s\n' "$_sb_root" "$_sb_manifest" \
+        "$_sb_guest_manifest" "$c" "$(sha256sum < "$c/.way-sums" | cut -d' ' -f1)" > "$s/tools/swtpm.record"
+fi
 sh "$(dirname "$0")/boot-entries.sh" --stamp > "$s/firmware/boot-entries"
 echo run >> "$s/prepare-runs"
 EOF
@@ -271,12 +301,19 @@ pass 'an external module builds while the output is held'
 
 # 6: the Secure Boot scratch keys.
 . "$T/image/secureboot/keys.sh"
-sb=$T/local/tmp/way-secureboot
+sb=$T/local/tmp/way-secureboot-debian
+# No tool root selected: the Debian base's key preparation is refused (the rule, not a fault).
+( unset WL_TOOLROOT; WL_SECUREBOOT_SCRATCH=$T/local/tmp/no-root-scratch secureboot_keys ) 2>"$SCRATCH/no-root.err" &&
+    fail 'keys were prepared on the Debian base with no tool root selected'
+grep -q 'set WL_TOOLROOT' "$SCRATCH/no-root.err" || fail "the refusal without a tool root says what to set: $(tail -n 1 "$SCRATCH/no-root.err")"
+[ ! -e "$T/local/tmp/no-root-scratch/keys/project.key" ] || fail 'a key was written with no tool root selected'
+pass 'the Debian base refuses key preparation with no tool root selected'
+export WL_TOOLROOT=$T/local/toolroot-debian
 ( secureboot_keys ) || fail 'first keys'
 [ "$(wc -l < "$sb/prepare-runs")" = 1 ] || fail 'prepare did not run for an empty scratch'
 ( secureboot_keys ) || fail 'second keys'
 [ "$(wc -l < "$sb/prepare-runs")" = 1 ] || fail 'prepare ran for a complete scratch'
-for missing in keys/project.crt keys/module.pem signing.config firmware/enrolled.fd; do
+for missing in keys/project.crt keys/module.pem signing.config tools/swtpm.record; do
     rm "$sb/$missing"
     ( secureboot_keys ) || fail "keys without $missing"
     [ -s "$sb/$missing" ] || fail "prepare did not restore $missing"
@@ -383,6 +420,8 @@ rm "$sb/keys/module.pem"
 [ "$(wc -l < "$sb/prepare-runs")" = "$runs" ] || fail 'prepare ran above the disk limit'
 ( secureboot_keys ) || fail 'keys after the disk check'
 pass 'prepare.sh does not run above the disk limit'
+# The tool root was selected for the key steps only: the steps below run as they always did.
+unset WL_TOOLROOT
 
 # A suite killed by a signal gives its outputs up; one run can hold two outputs at once.
 (

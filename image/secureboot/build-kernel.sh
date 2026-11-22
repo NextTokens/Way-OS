@@ -14,7 +14,12 @@ cd "$WL"
 case "${1:-}" in
 --scope)
     scratch=$(secureboot_scratch)
-    default=$(CDPATH= cd -P -- "$WL/local/tmp/way-secureboot" 2>/dev/null && pwd -P) || default=
+    # The default scratch of the selected base, as keys.sh's secureboot_scratch names it.
+    case "${WL_INSTANCE_DIST:-debian}" in
+    ubuntu) default=$WL/local/tmp/way-secureboot ;;
+    *) default=$WL/local/tmp/way-secureboot-debian ;;
+    esac
+    default=$(CDPATH= cd -P -- "$default" 2>/dev/null && pwd -P) || default=
     [ "$scratch" = "$default" ] ||
         printf '%s' "$scratch" | sha256sum | cut -c1-8
     exit 0 ;;

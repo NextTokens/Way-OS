@@ -236,10 +236,20 @@ class ToolrootTests(unittest.TestCase):
             self.assertIn(name, guest)
         for name in ('rustc', 'libstd-rust-dev', 'libstd-rust-1.85'):
             self.assertIn(name, names)
+        # The kernel Rust compiler has the default rustc's paths: a section of its own, and the
+        # compiler packages are the ones the builder guest builds the kernel with.
+        kernel_rust = toolroot.read_package_parts(real_list)['kernel-rust']
+        guest_tools = {line.split()[0] for line in (ROOT / 'tools/guest/kernel-tools.list').read_text().splitlines()
+                       if line.strip() and not line.startswith('#')}
+        for name in ('rustc-web', 'libstd-rust-web-dev', 'cargo-web', 'rust-web-clippy'):
+            self.assertIn(name, kernel_rust)
+            self.assertNotIn(name, names)
+        self.assertTrue({'rustc-web', 'libstd-rust-web-dev'} <= guest_tools)
 
         for bad_text in ('m4=1.4.19-8\n', 'm4 1.4.19-8\n', 'm4\nm4\n', '# only comment\n',
                          '[guest]\nm4\n', 'm4\n[guest]\n', 'm4\n[guest]\nx\n[guest]\ny\n',
-                         'm4\n[guest]\nx\nx\n', 'm4\n[host]\nx\n'):
+                         'm4\n[guest]\nx\nx\n', 'm4\n[host]\nx\n', 'm4\n[kernel-rust]\n',
+                         'm4\n[kernel-rust]\nx\n[kernel-rust]\ny\n', '[kernel-rust]\nx\n'):
             path = self.root / 'bad.list'
             path.write_text(bad_text, encoding='utf-8')
             with self.assertRaises(check.Refusal):
@@ -293,6 +303,35 @@ class ToolrootTests(unittest.TestCase):
             f'pkgconf 1.8.1-4+deb13u1 amd64 {sha(deb_new)}',
             f'sample-data 2.0-1 all {sha(deb_all)}',
         ])
+
+    def test_kernel_rust_section_unpacks_under_kernel_rust(self):
+        pins_path, pkg_list, responses, deb_new, deb_all = self._fixture()
+        pkg_list.write_text('pkgconf\n[kernel-rust]\nsample-data\npkgconf\n', encoding='utf-8')
+        cache = self.root / 'cache'
+        dest = self.root / 'local/toolroot-debian'
+        with mock.patch.object(fetcher, 'OPENER', FakeOpener(responses)):
+            result = toolroot.run(pkg_list, pins_path, cache, dest, self.root)
+        self.assertEqual([i['package'] for i in result['kernel_rust_resolved']], ['sample-data', 'pkgconf'])
+        self.assertFalse((dest / 'usr/share/sample').exists())
+        self.assertEqual((dest / 'kernel-rust/usr/share/sample/data').read_bytes(), b'sample\n')
+        self.assertEqual((dest / 'kernel-rust/MANIFEST').read_text(encoding='ascii').splitlines(), [
+            f'pkgconf 1.8.1-4+deb13u1 amd64 {sha(deb_new)}',
+            f'sample-data 2.0-1 all {sha(deb_all)}',
+        ])
+        self.assertEqual((dest / 'MANIFEST').read_text(encoding='ascii').splitlines(),
+                         [f'pkgconf 1.8.1-4+deb13u1 amd64 {sha(deb_new)}'])
+
+    @unittest.skipUnless((ROOT / 'local/toolroot-debian/kernel-rust/MANIFEST').is_file(),
+                         'the Debian tool root has no kernel Rust compiler (run sh tools/fetch-toolroot.sh)')
+    def test_kernel_rust_versions_are_the_builder_guests(self):
+        unpacked = {line.split()[0]: line.split()[1] for line in
+                    (ROOT / 'local/toolroot-debian/kernel-rust/MANIFEST').read_text().splitlines()}
+        pinned = {line.split()[0]: line.split()[1] for line in
+                  (ROOT / 'tools/guest/kernel-tools.list').read_text().splitlines()
+                  if line.strip() and not line.startswith('#')}
+        for name in ('rustc-web', 'libstd-rust-web-dev'):
+            self.assertEqual(unpacked[name], pinned[name], name)
+        self.assertEqual(unpacked['cargo-web'], pinned['rustc-web'])
 
     def test_refuses_corrupt_inrelease_packages_deb_and_non_main(self):
         cases = [
@@ -371,7 +410,12 @@ def install_toolroot_cc(repo):
     made-up repository."""
     (repo / 'tools/toolroot-bin').mkdir(parents=True, exist_ok=True)
     for path in (ROOT / 'tools/toolroot-bin').iterdir():
-        shutil.copy2(path, repo / 'tools/toolroot-bin' / path.name)
+        if path.is_dir():
+            shutil.copytree(path, repo / 'tools/toolroot-bin' / path.name, dirs_exist_ok=True)
+        else:
+            shutil.copy2(path, repo / 'tools/toolroot-bin' / path.name)
+    (repo / 'kernel').mkdir(exist_ok=True)
+    shutil.copy2(ROOT / 'kernel/base.env', repo / 'kernel/base.env')
     for name in ('toolroot-select.sh', 'helper-origin.sh', 'helper-origin.debian'):
         shutil.copy2(ROOT / 'tools' / name, repo / 'tools' / name)
 
@@ -410,6 +454,26 @@ def stand_in_rustc(root):
     std.parent.mkdir(parents=True, exist_ok=True)
     std.write_bytes(b'')
     return driver
+
+
+def stand_in_kernel_rust(root):
+    """Stand-ins for the tool root's kernel Rust compiler and cargo (under kernel-rust/): each
+    records its arguments and the variables cargo-kernel sets, and builds nothing."""
+    base = root / 'kernel-rust/usr'
+    (base / 'bin').mkdir(parents=True, exist_ok=True)
+    for name in ('rustc', 'cargo'):
+        tool = base / 'bin' / name
+        tool.write_text(
+            '#!/bin/sh\n'
+            '[ "${1:-}" != --version ] || { echo "' + name + ' 9.9.9 (stand-in)"; exit 0; }\n'
+            f'printf "%s\\n" "$@" > "$(dirname "$0")/../../{name}-argv"\n'
+            f'printf "%s\\n" "${{RUSTC:-}}" "${{CARGO_INCREMENTAL:-}}" "${{CARGO_HOME:-}}" "${{RUSTUP_TOOLCHAIN:-}}" > "$(dirname "$0")/../../{name}-env"\n',
+            encoding='ascii')
+        tool.chmod(0o755)
+    std = base / 'lib/rustlib/x86_64-unknown-linux-gnu/lib/libstd-0001.rlib'
+    std.parent.mkdir(parents=True, exist_ok=True)
+    std.write_bytes(b'')
+    return base / 'bin'
 
 
 def machine_cc(name='cc'):
@@ -1057,6 +1121,68 @@ class ToolrootCcTest(unittest.TestCase):
                 self.assertIn('called again from its own run', result.stderr)
             elif name == 'cc' or found is not None:
                 self.assertEqual(result.returncode, 0, (name, active, result.stderr))
+
+    def test_kernel_rust_names(self):
+        kbin = stand_in_kernel_rust(self.debian)
+        root = {'WL_TOOLROOT': 'local/toolroot-debian'}
+        for name, tool in (('rustc-kernel', 'rustc'), ('cargo-kernel', 'cargo')):
+            result = self.run_cc(name, ['--way-resolve'], root)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), str(kbin / tool))
+            # Never the default rustc of the tool root for kernel Rust.
+            self.assertNotEqual(result.stdout.strip(), str(self.rustc))
+        # rustc-kernel: the same argument rule as rustc.
+        result = self.run_cc('rustc-kernel', ['-L', 'native=/usr/lib', 'main.rs'], root)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('refused: -L /usr/lib resolves', result.stderr)
+        result = self.run_cc('rustc-kernel', ['main.rs', '-o', 'main'], root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        argv = (self.debian / 'kernel-rust/rustc-argv').read_text().splitlines()
+        self.assertEqual(argv[0], f'--sysroot={self.debian}/kernel-rust/usr')
+        # cargo-kernel: the tool root's cargo, compiling through kernel/rustc; no rustup, no
+        # incremental cache, a cargo home of the checkout; --offline required; flag variables refused.
+        result = self.run_cc('cargo-kernel', ['test', '--offline'], dict(root, RUSTUP_TOOLCHAIN='1.0.0'))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f'cargo-kernel: {kbin}/cargo (cargo 9.9.9 (stand-in))', result.stderr)
+        self.assertEqual((self.debian / 'kernel-rust/cargo-argv').read_text().splitlines(), ['test', '--offline'])
+        rustc, incremental, home, toolchain = (self.debian / 'kernel-rust/cargo-env').read_text().splitlines()
+        self.assertEqual(rustc, f'{self.wrapper_dir.resolve()}/kernel/rustc')
+        self.assertEqual((incremental, toolchain), ('0', ''))
+        self.assertEqual(home, f'{self.repo}/local/tmp/cargo-kernel-home')
+        for args, extra, line in ((['test'], {}, '--offline is required'),
+                                  (['test', '--offline'], {'RUSTFLAGS': '-L/usr/lib'}, 'RUSTFLAGS is set'),
+                                  (['+1.0.0', 'test', '--offline'], {}, 'a rustup toolchain (+1.0.0)')):
+            result = self.run_cc('cargo-kernel', args, dict(root, **extra))
+            self.assertNotEqual(result.returncode, 0, args)
+            self.assertIn(line, result.stderr, args)
+        # kernel/rustc is rustc-kernel under the file name clippy's driver knows.
+        result = subprocess.run([str(self.wrapper_dir / 'kernel/rustc'), '--way-resolve'], text=True,
+                                env=dict(os.environ, WL_TOOLROOT=str(self.debian), PATH=os.environ['PATH']),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False)
+        self.assertEqual(result.stdout.strip(), str(kbin / 'rustc'), result.stderr)
+        # A tool root without the kernel Rust compiler fails; never the machine's.
+        for name in ('rustc-kernel', 'cargo-kernel'):
+            result = self.run_cc(name, ['--version'], {'WL_TOOLROOT': 'local/empty-root'})
+            self.assertNotEqual(result.returncode, 0, name)
+            self.assertIn('run sh tools/fetch-toolroot.sh', result.stderr)
+
+    def test_kernel_rust_names_under_the_default_root(self):
+        # The machine's rustc and cargo with the toolchain kernel/base.env names, as before.
+        machine = Path(self.tmp.name) / 'machine-rust'
+        machine.mkdir(exist_ok=True)
+        for name in ('rustc', 'cargo'):
+            (machine / name).write_text('#!/bin/sh\necho "machine ' + name + ' $*"\n', encoding='ascii')
+            (machine / name).chmod(0o755)
+        toolchain = [line.split('=', 1)[1].strip('"') for line in
+                     (ROOT / 'kernel/base.env').read_text().splitlines() if line.startswith('WL_RUST_TOOLCHAIN=')][0]
+        env = {k: v for k, v in os.environ.items()
+               if k not in ('WL_TOOLROOT', 'WL_TOOLROOT_BIN_ACTIVE', 'WL_RUST_TOOLCHAIN')}
+        env['PATH'] = f'{self.wrapper_dir}:{machine}:/usr/bin:/bin'
+        for name, tool in (('rustc-kernel', 'rustc'), ('cargo-kernel', 'cargo')):
+            result = subprocess.run([name, 'test', '--offline'], env=env, text=True, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, timeout=60, check=False)
+            self.assertEqual(result.stdout, f'machine {tool} +{toolchain} test --offline\n', result.stderr)
+            self.assertEqual(result.stderr, '')
 
     def test_rustc_other_root_without_compiler_fails(self):
         for selected, line in (('local/empty-root', 'has no Rust compiler'),

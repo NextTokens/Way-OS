@@ -400,7 +400,7 @@ def stand_in_rustc(root):
     driver.write_text(
         '#!/bin/sh\n'
         'printf "%s\\n" "$@" > "$(dirname "$0")/../../rust-argv"\n'
-        'printf "%s\\n" "${RUSTUP_TOOLCHAIN:-}" "${WL_TOOLROOT:-}" "${LD_LIBRARY_PATH:-}" > "$(dirname "$0")/../../rust-env"\n',
+        'printf "%s\\n" "${RUSTUP_TOOLCHAIN:-}" "${WL_TOOLROOT:-}" "${LD_LIBRARY_PATH:-}" "${RUSTC_BOOTSTRAP:-}" > "$(dirname "$0")/../../rust-env"\n',
         encoding='ascii')
     driver.chmod(0o755)
     std = root / 'usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libstd-0000.rlib'
@@ -874,13 +874,14 @@ class ToolrootCcTest(unittest.TestCase):
         # The machine's toolchain selection does not reach it.
         result = self.run_cc('rustc', ['--edition=2021', 'main.rs', '-o', 'main'],
                              {'WL_TOOLROOT': 'local/debian-alias', 'RUSTUP_TOOLCHAIN': '1.0.0',
-                              'WL_RUST_TOOLCHAIN': '1.0.0'})
+                              'WL_RUST_TOOLCHAIN': '1.0.0', 'RUSTC_BOOTSTRAP': '1'})
         self.assertEqual(result.returncode, 0, result.stderr)
         argv = (self.debian / 'rust-argv').read_text().splitlines()
         self.assertEqual(argv, [f'--sysroot={self.debian}/usr', '--edition=2021', 'main.rs', '-o',
                                 'main', '-C', f'linker={self.wrapper_dir.resolve()}/cc'])
-        toolchain, root, ldlib = (self.debian / 'rust-env').read_text().splitlines()
+        toolchain, root, ldlib, bootstrap = (self.debian / 'rust-env').read_text().splitlines()
         self.assertEqual(toolchain, '')
+        self.assertEqual(bootstrap, '')
         self.assertEqual(root, str(self.debian))
         self.assertTrue(ldlib.startswith(f'{self.debian}/usr/lib/x86_64-linux-gnu'))
         result = self.run_cc('rustc', ['+1.0.0', '--version'], {'WL_TOOLROOT': 'local/toolroot-debian'})
@@ -905,7 +906,14 @@ class ToolrootCcTest(unittest.TestCase):
                            ([f'@{listing}'], f'refused: -L {machine} resolves'),
                            (['--sysroot', '/usr'], 'refused: --sysroot: the wrapper sets the only sysroot'),
                            (['--sysroot=/usr'], 'the wrapper sets the only sysroot'),
-                           (['-C', 'linker=/usr/bin/cc'], 'the wrapper sets the only linker')):
+                           (['-C', 'linker=/usr/bin/cc'], 'the wrapper sets the only linker'),
+                           (['-C', f'profile-use={machine}/x.profdata'],
+                            f'refused: -C profile-use {machine}/x.profdata resolves'),
+                           ([f'-Cprofile-use={machine}/x.profdata'], f'refused: -C profile-use {machine}/x.profdata'),
+                           ([f'--codegen=profile-use={machine}/x.profdata'], f'refused: -C profile-use {machine}/x.profdata'),
+                           (['--codegen', f'profile-use={machine}/x.profdata'], f'refused: -C profile-use {machine}/x.profdata'),
+                           (['-C', f'incremental={self.tmp.name}/cache'], 'refused: -C incremental='),
+                           ([f'-Cincremental={self.tmp.name}/cache'], 'refused: -C incremental=')):
             if argv_file.exists():
                 argv_file.unlink()
             result = self.run_cc('rustc', args + ['main.rs', '-o', 'main'], root)
@@ -917,7 +925,8 @@ class ToolrootCcTest(unittest.TestCase):
         project = Path(self.tmp.name) / 'crates'
         project.mkdir(exist_ok=True)
         args = ['-L', f'dependency={project}', f'-Lnative={project}', '--extern', f'l={project}/libl.rlib',
-                '-C', f'link-arg={project}/x.o', '--emit=link', 'main.rs', '-o', '/usr/main']
+                '-C', f'link-arg={project}/x.o', f'-Cprofile-use={project}/x.profdata', '--emit=link',
+                'main.rs', '-o', '/usr/main']
         result = self.run_cc('rustc', args, root)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(argv_file.read_text().splitlines()[1:-2], args)

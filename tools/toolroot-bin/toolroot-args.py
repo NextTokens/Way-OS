@@ -25,7 +25,10 @@ In rustc mode the same rule holds for rustc's own path arguments, which rustc re
 native libraries) before its linker runs: -L in every form (-L path, -Lpath, -L kind=path),
 --extern name=path, --target given as a file, every input operand, and -C/--codegen
 link-arg= and link-args= (their values checked as the C compiler's arguments, by the rule
-above). A caller's --sysroot and -C linker= are refused (the wrapper sets the only ones).
+above), -C profile-use= (a profile is an input that shapes the code). A caller's --sysroot
+and -C linker= are refused (the wrapper sets the only ones), and -C incremental= (a cache
+read as well as written). -Z options are not read here: the pinned compiler is a stable one,
+which refuses them itself, and the wrapper unsets RUSTC_BOOTSTRAP, which would allow them.
 Outputs (-o, --out-dir, --emit) are not checked. An @file (one argument a line, as rustc
 reads it; @shell:file with shell quoting) is expanded and checked; it is passed on
 unchanged. rustc mode prints nothing on success.
@@ -176,7 +179,12 @@ def check_codegen(root, value):
     key, sep, rest = value.partition('=')
     if key == 'linker':
         raise Refused(f'-C {value}: the wrapper sets the only linker')
-    if key == 'link-arg' and sep:
+    if key == 'incremental':
+        raise Refused(f'-C {value}: a compiler cache is read as well as written, and one another '
+                      'compiler made is an input nobody checked')
+    if key == 'profile-use' and sep:
+        check_path(root, rest, '-C profile-use')
+    elif key == 'link-arg' and sep:
         check_args(root, [rest])
     elif key == 'link-args' and sep:
         check_args(root, rest.split())

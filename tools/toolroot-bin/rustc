@@ -62,6 +62,10 @@ esac
 python3 -B -I "$here/toolroot-args.py" --rustc "$root" "$@" || exit 1
 
 unset RUSTUP_TOOLCHAIN RUSTUP_HOME RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
+# The pinned compiler is a stable one, which refuses an unstable -Z option on its command line
+# itself (some name a path: the argument rule does not read them); RUSTC_BOOTSTRAP would let
+# the environment switch them on, so it goes too.
+unset RUSTC_BOOTSTRAP
 WL_TOOLROOT=$root
 export WL_TOOLROOT
 LD_LIBRARY_PATH="$root/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"

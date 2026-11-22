@@ -36,6 +36,7 @@ SOURCES = {'ask-src': 'ask-build.sh', 'src': 'guest-build.sh'}
 # settings (docs/interfaces/way-image.md). Exact paths; any other .conf is refused.
 NOT_PROVIDER_CONF = {
     'brand/brand.conf': 'the WayLinux brand values (name, palette, addresses)',
+    'brand-src/brand.conf': 'the same file, beside the brand sources the Debian builder builds its packages from',
     'guest/99-way-kernel-exposure.conf': 'the kernel exposure sysctl settings',
     'mke2fs.conf': "the image's file system settings (image/mke2fs.conf, the Debian fresh-root builder's mkfs)",
 }

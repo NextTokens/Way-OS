@@ -2114,6 +2114,8 @@ def target_layout_test(check, work):
     sys.path.insert(0, str(ROOT / 'image'))
     import disklayout  # pylint: disable=import-outside-toplevel
     import reproducible  # pylint: disable=import-outside-toplevel
+    assert reproducible.E2FSPROGS == TOOLROOT / 'usr/sbin', \
+        'the host normaliser must use the selected tool root for e2fsprogs'
     text = (ROOT / 'image/debian/layout').read_text()
     layout = disklayout.parse(text)
     size = layout['disk']

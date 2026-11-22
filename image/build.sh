@@ -3,6 +3,7 @@
 # Rootless staging; installation and bootloader work happen in the builder guest.
 set -eu
 WL=$(cd "$(dirname "$0")/.." && pwd)
+. "$WL/env.sh"
 [ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || . "$WL/tools/toolroot-path.sh"  # the tool root's qemu-img (and the rest of tools/toolroot-bin) by name, on the Debian base
 # The base (tools/instance/base.sh, "Bases" in docs/interfaces/way-instance.md): ubuntu, the
 # default, or debian ("The Debian base" in docs/interfaces/way-image.md). Each base has its own

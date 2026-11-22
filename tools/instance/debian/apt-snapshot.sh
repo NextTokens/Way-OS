@@ -280,7 +280,11 @@ compare_pins() {
 if [ "${1:-}" = --check-pins ]; then
     [ $# -eq 4 ] || { echo "usage: apt-snapshot.sh --check-pins <pin file> <record> <scratch>" >&2; exit 2; }
     WL_ARCHIVE_INDEX_PINS=$(sed -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' "$2" 2>/dev/null) || WL_ARCHIVE_INDEX_PINS=""
-    WL_ARCHIVE_SNAPSHOT=$(awk '/^snapshot / {print substr($0, 10); exit}' "$2") || failed "the snapshot pin cannot be read"
+    if [ -f "$2" ]; then
+        WL_ARCHIVE_SNAPSHOT=$(awk '/^snapshot / {print substr($0, 10); exit}' "$2") || failed "the snapshot pin cannot be read"
+    else
+        WL_ARCHIVE_SNAPSHOT=""
+    fi
     parse_pins "$4"
     [ -f "$3" ] || fault "no record of the indexes ($3)"
     settle "the pins or the record cannot be compared"

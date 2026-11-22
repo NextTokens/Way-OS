@@ -1791,6 +1791,21 @@ def suite_tmpdir_test(work):
     result = kernel_out(good, link / outside.name / 'suite')
     if result.returncode == 0 or outside.exists():
         failures.append(f'a missing TMPDIR reached through a link out of local/tmp was made or passed ({result.stderr!r})')
+    # A checkout whose local/tmp itself is a link to a folder elsewhere: a TMPDIR below it by
+    # spelling is not made (it would land in the link's target), and the check fails as before.
+    checkout = base / 'linked-checkout'
+    (checkout / 'tools').mkdir(parents=True)
+    (checkout / 'local').mkdir()
+    for name in ('kernel-out.sh', 'kernel-guest-verify.sh'):
+        (checkout / 'tools' / name).write_bytes((ROOT / 'tools' / name).read_bytes())
+    elsewhere = base / 'elsewhere'
+    elsewhere.mkdir()
+    (checkout / 'local/tmp').symlink_to(elsewhere, target_is_directory=True)
+    result = subprocess.run(['sh', '-c', 'WL=$1; . "$WL/tools/kernel-out.sh"; WL_KERNEL_OUT=$2; kernel_out instance',
+                             'sh', str(checkout), str(good)],
+                            env=dict(env, TMPDIR=str(checkout / 'local/tmp/new')), capture_output=True, text=True)
+    if result.returncode == 0 or (elsewhere / 'new').exists():
+        failures.append(f'a missing TMPDIR below a local/tmp that is a link was made or passed ({result.stderr!r})')
     assert not failures, f'{len(failures)} suite TMPDIR cases fail:\n' + '\n'.join(failures)
     print(f'way-reprobuild: suite TMPDIR self-test PASS ({len(KERNEL_TMPDIR_ENTRIES)} entries make a missing'
           ' suite TMPDIR inside local/tmp before the shared check, and no other)')

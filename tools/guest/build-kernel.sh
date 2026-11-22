@@ -64,14 +64,12 @@ rust_lib_src=${core%/core/src/lib.rs}
 libclang=$(dpkg -L libclang1-19 | grep '/llvm-19/lib/libclang[-.0-9]*\.so[.0-9]*$' | head -n 1)
 [ -n "$libclang" ] || fail 'libclang1-19 holds no libclang under llvm-19/lib'
 
-# The build folder is the run's scratch disk (WL_INSTANCE_SCRATCH_SIZE), made empty here.
+# The build folder is the run's empty scratch disk (WL_INSTANCE_SCRATCH_SIZE, label way-scratch).
 w=/var/tmp/way-kbuild
-scratch_disk=/dev/disk/by-id/virtio-way-scratch
-[ -b "$scratch_disk" ] || fail 'no scratch disk (virtio serial way-scratch)'
+scratch_disk=$(blkid -L way-scratch) && [ -b "$scratch_disk" ] || fail 'no scratch disk (label way-scratch)'
 mkdir -p "$w"
-mkfs.ext4 -q -F -i 65536 -E lazy_itable_init=0,lazy_journal_init=0 -O ^has_journal "$scratch_disk" ||
-    fail 'the scratch disk could not be formatted'
 mount -o noatime "$scratch_disk" "$w" || fail 'the scratch disk could not be mounted'
+[ -z "$(ls -A "$w" | grep -v '^lost+found$')" ] || fail 'the scratch disk is not empty'
 mkdir -p "$w/tmp"
 # The free space the largest build needs, or nothing starts.
 need=$(cat "$here/min-free-mb")

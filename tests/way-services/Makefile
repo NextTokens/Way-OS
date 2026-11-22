@@ -20,6 +20,7 @@ endif
 SVC := $(OUT_ROOT)/$(VARIANT)
 OUT := $(SVC)/tests
 
+include ../../services/compat/compilers.mk
 CC      ?= cc
 CFLAGS  ?= -O2 -g
 ALL_CFLAGS := -std=gnu11 -Wall -Wextra $(CFLAGS) $(SANFLAGS) $(EXTRA_CFLAGS) -DWAY_STANDIN_WIRE

@@ -19,6 +19,7 @@ VARIANT := product
 endif
 endif
 OUT := $(OUT_ROOT)/$(VARIANT)
+include compat/compilers.mk
 CC ?= cc
 AR ?= ar
 CFLAGS ?=

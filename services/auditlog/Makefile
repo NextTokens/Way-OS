@@ -2,6 +2,7 @@
 ROOT := $(abspath ../..)
 OUT ?= $(ROOT)/local/build/way-auditlog
 KERNEL_SRC ?= $(ROOT)/linux
+include ../compat/compilers.mk
 RUSTC ?= rustc
 RUSTFLAGS ?=
 CFLAGS ?=

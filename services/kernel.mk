@@ -2,6 +2,7 @@
 # Explicit real-device build. The default Makefile still links host stand-ins.
 OUT ?= ../local/build/way-services/kernel
 KERNEL_SRC ?= ../linux
+include compat/compilers.mk
 CC ?= cc
 CFLAGS ?=
 # Compile and link properties: services/compat/buildflags.sh, the one place they are written.

@@ -4,6 +4,7 @@
 import datetime
 import getpass
 import gzip
+import hashlib
 import importlib.util
 import os
 from pathlib import Path
@@ -1646,6 +1647,48 @@ def two_builds_test(work):
           'and hard link; --compare gives a comparison verdict, only two builds the two-build one)')
 
 
+def guest_stage_test(check, work):
+    """No staged program is accepted only of a Debian guest-build stage: its manifest says
+    dist=debian, its base file debian, its guest-build.sh is the tracked script of the commit it
+    names and listed by digest; an earlier-base stage or a mixed one with a file of that name is
+    refused."""
+    commit = subprocess.run(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], capture_output=True,
+                            text=True, check=True).stdout.strip()
+    script = subprocess.run(['git', '-C', str(ROOT), 'show', f'{commit}:image/guest-build.sh'],
+                            capture_output=True, check=True).stdout
+
+    def stage(name, dist=True, base='debian', body=script, listed=True, earlier=False):
+        folder = work / f'stage-{name}'
+        shutil.rmtree(folder, ignore_errors=True)
+        (folder / 'src').mkdir(parents=True)
+        (folder / 'src/a.c').write_text('int a;\n')
+        (folder / 'guest-build.sh').write_bytes(body)
+        (folder / 'bases').write_text(base + '\n')
+        if earlier:
+            (folder / 'ask-build.sh').write_text('#!/bin/sh\n')
+        lines = ['format=1', f'outer_commit={commit}'] + (['dist=debian'] if dist else [])
+        if listed:
+            lines.append(f'{hashlib.sha256(body).hexdigest()}  guest-build.sh')
+        (folder / 'manifest').write_text('\n'.join(lines) + '\n')
+        return folder
+
+    def refused(folder, reason):
+        try:
+            check.staged_programs(folder)
+        except RuntimeError as error:
+            assert 'no staged service binaries found' in str(error) and reason in str(error), error
+        else:
+            raise AssertionError(f'{folder.name}: a stage with no staged program was accepted')
+    assert check.staged_programs(stage('debian')) == []
+    refused(stage('earlier', dist=False, base='ubuntu', body=b''), 'does not declare dist=debian')
+    refused(stage('mixed-empty', body=b''), 'is not image/guest-build.sh')
+    refused(stage('mixed-ask', earlier=True), "the earlier base's guest build")
+    refused(stage('mixed-base', base='ubuntu'), 'base file does not say debian')
+    refused(stage('unlisted', listed=False), 'does not list its guest-build.sh')
+    print('way-reprobuild: guest-build stage self-test PASS (a Debian stage without staged '
+          'programs accepted; an earlier-base stage and four mixed stages with a guest-build.sh refused)')
+
+
 def main():
     if not SCRATCH.is_relative_to((ROOT / 'local/tmp').resolve()):
         raise RuntimeError('TMPDIR must stay under local/tmp')
@@ -1684,6 +1727,7 @@ def main():
         home_forms_test(work)
         refusal_test(work)
         two_builds_test(work)
+        guest_stage_test(check, work)
 
 
 if __name__ == '__main__':

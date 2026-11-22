@@ -4,6 +4,7 @@
 import getpass
 import errno
 import gzip
+import hashlib
 import io
 import json
 import mmap
@@ -1189,6 +1190,53 @@ def scan_journal(path, label, patterns, work, failures, budget=None):
             failures.append(f'{label}: {found} at exported byte {offset}')
 
 
+def debian_guest_stage(stage):
+    """Why a stage is not one of the Debian base's, whose programs the builder guest compiles
+    (image/guest-build.sh), or None when it is: its manifest declares dist=debian and its base
+    file says debian; its guest build script is byte for byte image/guest-build.sh of the commit
+    the manifest names, and listed in the manifest by that digest; and it holds nothing of the
+    earlier base's guest build (ask-build.sh, ask-src/)."""
+    manifest = (stage / 'manifest').read_text(errors='replace').splitlines()
+    if 'dist=debian' not in manifest:
+        return 'its manifest does not declare dist=debian'
+    if not (stage / 'bases').is_file() or (stage / 'bases').read_text().split() != ['debian']:
+        return 'its base file does not say debian'
+    if (stage / 'ask-build.sh').exists() or (stage / 'ask-src').exists():
+        return "it holds the earlier base's guest build (ask-build.sh or ask-src)"
+    script = stage / 'guest-build.sh'
+    commits = [line[len('outer_commit='):] for line in manifest if line.startswith('outer_commit=')]
+    if not script.is_file() or script.is_symlink() or len(commits) != 1 or \
+            not re.fullmatch(r'[0-9a-f]{40}', commits[0]):
+        return 'it has no guest build script, or its manifest names no one commit'
+    shown = subprocess.run(['git', '-C', str(ROOT), 'show', f'{commits[0]}:image/guest-build.sh'],
+                           capture_output=True, check=False)
+    data = script.read_bytes()
+    if shown.returncode != 0 or shown.stdout != data:
+        return f'its guest-build.sh is not image/guest-build.sh of {commits[0][:12]}'
+    digest = hashlib.sha256(data).hexdigest()
+    if f'{digest}  guest-build.sh' not in manifest:
+        return 'its manifest does not list its guest-build.sh'
+    return None
+
+
+def staged_programs(stage):
+    """The staged ELF programs of a stage. None is required only of a stage of the Debian base
+    (debian_guest_stage): there the builder guest compiles every program and the scan of the
+    image reads them as installed; any other stage without one is refused."""
+    required(stage / 'manifest')
+    services = []
+    for path in stage.rglob('*'):
+        if path.is_file():
+            with path.open('rb') as stream:
+                if stream.read(4) == b'\x7fELF':
+                    services.append(path)
+    if not services:
+        why = debian_guest_stage(stage)
+        if why is not None:
+            raise RuntimeError(f'no staged service binaries found, and the stage is not a Debian guest-build stage: {why}')
+    return services
+
+
 def main():
     if len(sys.argv) != 4:
         raise RuntimeError('usage: check.py KERNEL_OUT STAGED_PAYLOAD QCOW2_IMAGE')
@@ -1203,17 +1251,7 @@ def main():
         raise RuntimeError('modules.order is empty')
     files = [('kernel image', root), ('uncompressed kernel', vmlinux)]
     files += [(f'module {name}', required(kernel / name)) for name in module_names]
-    required(stage / 'manifest')
-    services = []
-    for path in stage.rglob('*'):
-        if path.is_file():
-            with path.open('rb') as stream:
-                if stream.read(4) == b'\x7fELF':
-                    services.append(path)
-    # A payload of the Debian base stages no program at all: the builder guest compiles them
-    # (image/guest-build.sh), and the scan of the image below reads them as installed.
-    if not services and not (stage / 'guest-build.sh').is_file():
-        raise RuntimeError('no staged service binaries found')
+    services = staged_programs(stage)
     files += [(f'staged {path.relative_to(stage)}', path) for path in services]
     failures = []
     for label, path in files:

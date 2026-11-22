@@ -27,13 +27,16 @@ class QMP:
     def __init__(self, path):
         self.sock = socket.socket(socket.AF_UNIX)
         self.sock.settimeout(4)
-        # Through the folder's descriptor: a run folder in a deep worktree can be longer than
-        # a socket address may be (108 bytes).
-        folder = os.open(Path(path).parent, os.O_PATH | os.O_DIRECTORY)
+        # From inside the run folder, by the socket's relative name, as QEMU made it
+        # (tools/instance/boot.sh): a run folder in a deep checkout can be longer than a socket
+        # address may be (107 bytes). The working folder is put back at once.
+        back = os.open('.', os.O_RDONLY | os.O_DIRECTORY)
         try:
-            self.sock.connect(f'/proc/self/fd/{folder}/{Path(path).name}')
+            os.chdir(Path(path).parent)
+            self.sock.connect(Path(path).name)
         finally:
-            os.close(folder)
+            os.fchdir(back)
+            os.close(back)
         self.file = self.sock.makefile('rwb', buffering=0)
         self.file.readline()
         self.call('qmp_capabilities')

@@ -231,9 +231,11 @@ class Boot:
     def __init__(self, disk, run):
         self.run = run
         self.disk = disk
-        run.mkdir()
-        # No bound on the run folder's path: boot.sh makes the sockets through a descriptor of
-        # the folder, and desktop.QMP connects the same way.
+        # Private (tools/instance/boot.sh refuses another display folder: whoever can open its
+        # control socket drives the instance); no bound on its path: the sockets are made and
+        # reached from inside it by their relative names.
+        run.mkdir(mode=0o700)
+        os.chmod(run, 0o700)
         self.log = run / 'serial.log'
         self.output = (run / 'boot.log').open('wb')
         env = dict(os.environ, WL_INSTANCE_DISK_BOOT='1', WL_INSTANCE_CONSOLE='1',

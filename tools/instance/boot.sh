@@ -38,7 +38,14 @@ WL=$(cd "$(dirname "$0")/../.." && pwd)
 [ $# -ge 3 ] || { echo "usage: boot.sh <name> <disk.qcow2> <serial.log> [qemu arguments...]" >&2; exit 2; }
 NAME="$1"; DISK="$2"; LOG="$3"
 shift 3
+# What this boot makes (the display's sockets) is this user's alone, whatever the caller's umask.
+umask 077
+# A display instance starts QEMU from inside its run folder (below): every path QEMU is given is
+# absolute first, so that none changes meaning there.
+absolute() { case "$1" in /*) printf '%s\n' "$1" ;; *) printf '%s/%s\n' "$PWD" "$1" ;; esac; }
+DISK=$(absolute "$DISK") LOG=$(absolute "$LOG")
 OUT="${WL_KERNEL_OUT:-$WL/local/build/kernel-instance}"
+OUT=$(absolute "$OUT")
 KERNEL="$OUT/arch/x86/boot/bzImage"
 MODULES="$WL/local/build/instance/modules-$(basename "$OUT").img"
 MEMORY="${WL_VM_MEMORY:-2048}"
@@ -125,6 +132,7 @@ fi
 # guards name: without a slot of its own it is created first and takes that name.
 if [ -n "${WL_INSTANCE_TARGET_DISK:-}" ]; then
     [ -f "$WL_INSTANCE_TARGET_DISK" ] || fail "no target drive at $WL_INSTANCE_TARGET_DISK"
+    WL_INSTANCE_TARGET_DISK=$(absolute "$WL_INSTANCE_TARGET_DISK")
     set -- "$@" -drive "file=$WL_INSTANCE_TARGET_DISK,if=none,id=way-target,format=qcow2,cache=writeback,discard=unmap" \
         -device virtio-blk-pci,drive=way-target,serial=way-target,bus=pcie.0,addr=0x18
 fi
@@ -133,19 +141,16 @@ if [ "${WL_INSTANCE_NET:-0}" = 1 ]; then
 fi
 if [ "${WL_INSTANCE_DISPLAY:-0}" = 1 ]; then
     SOCKETS=$(dirname "$LOG")
-    # The sockets are made in the run folder through a descriptor of it that QEMU inherits
-    # (/proc/self/fd/7/...): a Unix socket's address holds at most 107 bytes, and the run
-    # folder's own path depends on the checkout's depth; this one does not. The clients reach
-    # them the same way (tests/way-desktop/drive.py QMP) or from inside the folder
-    # (tools/instance/screenshot.sh).
-    [ -d "$SOCKETS" ] || fail "no run folder at $SOCKETS for the display's sockets"
-    exec 7< "$SOCKETS"
-    for socket in vnc.sock qmp.sock; do
-        [ "$(printf '%s' "/proc/self/fd/7/$socket" | wc -c)" -le 107 ] ||
-            fail "the display socket's address /proc/self/fd/7/$socket is longer than a Unix socket holds"
-    done
+    # The display's two sockets are made in the run folder under the RELATIVE addresses vnc.sock
+    # and qmp.sock, QEMU started from inside that folder: a Unix socket's address holds at most
+    # 107 bytes, and the folder's own path depends on the checkout's depth. The clients connect
+    # from inside it the same way (tests/way-desktop/drive.py QMP, tools/instance/screenshot.sh).
+    # The folder must be this user's own and private (whoever can open qmp.sock drives the
+    # instance): a folder, not a link, owned by this user, mode 0700.
+    [ -d "$SOCKETS" ] && [ ! -L "$SOCKETS" ] && [ "$(stat -c '%u %a' "$SOCKETS")" = "$(id -u) 700" ] ||
+        fail "the display's socket folder $SOCKETS is not a private folder of this user (a folder, not a link, mode 0700)"
     set -- "$@" -device virtio-vga -device virtio-keyboard-pci -device virtio-tablet-pci \
-        -vnc "unix:/proc/self/fd/7/vnc.sock" -qmp "unix:/proc/self/fd/7/qmp.sock,server=on,wait=off"
+        -vnc unix:vnc.sock -qmp unix:qmp.sock,server=on,wait=off
 fi
 
 LIMIT="timeout --kill-after=10s ${SECONDS_LIMIT}s"
@@ -161,6 +166,27 @@ fi
 
 if [ "${WL_INSTANCE_DISK_BOOT:-0}" != 1 ]; then
     set -- -kernel "$KERNEL" -append "$APPEND ${WL_VM_APPEND:-}" "$@"
+fi
+if [ "${WL_INSTANCE_DISPLAY:-0}" = 1 ]; then
+    # Started from inside the run folder: no path the callers gave QEMU may be relative (file=,
+    # path= and logfile= values, and the argument of -kernel, -initrd, -bios, -pflash), or it would
+    # be read there; the ones made here are absolute already.
+    previous=
+    for argument in "$@"; do
+        case "$previous" in -kernel|-initrd|-bios|-pflash)
+            case "$argument" in /*) ;; *) fail "a relative path for $previous: $argument" ;; esac ;;
+        esac
+        rest=$argument
+        while [ -n "$rest" ]; do
+            part=${rest%%,*}
+            case "$part" in file=*|path=*|logfile=*)
+                case "${part#*=}" in /*) ;; *) fail "a relative path in a QEMU argument: $part" ;; esac ;;
+            esac
+            case "$rest" in *,*) rest=${rest#*,} ;; *) rest= ;; esac
+        done
+        previous=$argument
+    done
+    cd "$SOCKETS" || fail "cannot enter the run folder $SOCKETS"
 fi
 set -- qemu-system-x86_64 -name "waylinux-instance-$NAME" -machine q35,accel=kvm -cpu host \
     -smp "$CPUS" -m "${MEMORY}M" -nodefaults -no-reboot -display none \

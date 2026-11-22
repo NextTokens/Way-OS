@@ -3279,6 +3279,56 @@ for kind in folder link; do
     [ ! -L "$folder" ] || rm -f "$folder"
     rmdir "$folder" "$folder.real" 2>/dev/null || true
 done
+# Any run's own folder of logs and sockets (the scratch folder's run-<stamp>-<pid>) is made new and
+# private: an entry there already, a folder or a link, is refused before a guest starts and left
+# as it was; a run under an inherited umask of 000 leaves its folder and its logs to this user.
+for kind in folder link; do
+    rm -f "$SCRATCH/case/arguments"
+    status=0
+    env PATH="$SCRATCH/bin-date:$SCRATCH/bin:$PATH" WL_TOOLS_CASE="$SCRATCH/case" WL_KERNEL_OUT="$KERNEL" \
+        WL_VM_SECONDS=20 WL_INSTANCE_BASE=$NAME-base WL_INSTANCE_RESULTS_SIZE=8M \
+        sh -c 'folder=$1/run-20000101-000000-$$
+            mkdir -p "$1"
+            case $2 in
+            folder) mkdir "$folder" && : > "$folder/theirs" ;;
+            link) mkdir "$folder.real" && : > "$folder.real/theirs" && ln -s "$folder.real" "$folder" ;;
+            esac
+            printf "%s\n" "$folder" > "$3/run-folder"
+            exec sh "$4" "$5"' run-folder "$WL/local/tmp/way-instance-debian" "$kind" "$SCRATCH" \
+        "$WL/tools/instance/run-instance.sh" "${CASE_PAYLOAD:-$SCRATCH/payload}" > "$SCRATCH/run.out" 2>&1 || status=$?
+    folder=$(cat "$SCRATCH/run-folder")
+    got=refused
+    [ "$status" -eq 2 ] || got="exit status $status"
+    [ ! -f "$SCRATCH/case/arguments" ] || got="$got, after a guest was started"
+    grep -q "the run folder $folder exists already: a run makes its own" "$SCRATCH/run.out" ||
+        got="$got, without saying so: $(tail -n 1 "$SCRATCH/run.out")"
+    case $kind in
+    folder) [ -d "$folder" ] && [ ! -L "$folder" ] && [ "$(ls -A "$folder")" = theirs ] || got="$got, the folder changed" ;;
+    link) [ -L "$folder" ] && [ "$(ls -A "$folder.real")" = theirs ] || got="$got, the link or its folder changed" ;;
+    esac
+    expect refused "$got" "run-instance refuses a run whose own run folder is a $kind that was there before"
+    rm -f "$folder.real/theirs" "$folder/theirs"
+    [ ! -L "$folder" ] || rm -f "$folder"
+    rmdir "$folder" "$folder.real" 2>/dev/null || true
+done
+instance_case "$SCRATCH/none" "$SCRATCH/none"
+status=0
+(umask 000; env PATH="$SCRATCH/bin:$PATH" WL_TOOLS_CASE="$SCRATCH/case" WL_KERNEL_OUT="$KERNEL" WL_VM_SECONDS=20 \
+    WL_INSTANCE_BASE=$NAME-base WL_INSTANCE_RESULTS_SIZE=8M \
+    sh "$WL/tools/instance/run-instance.sh" "${CASE_PAYLOAD:-$SCRATCH/payload}") > "$SCRATCH/run.out" 2>&1 || status=$?
+log=$(sed -n 's/^run-instance: PASS in [0-9]*s (\(.*\), results in .*)$/\1/p' "$SCRATCH/run.out")
+got=private
+if [ "$status" -ne 0 ] || [ -z "$log" ]; then
+    got="the run did not pass: $(tail -n 1 "$SCRATCH/run.out")"
+else
+    run=$(dirname "$log")
+    [ "$(stat -c %a "$run")" = 700 ] || got="the run folder is $(stat -c %a "$run")"
+    for file in "$run/serial.log" "$run/serial.txt" "$run/qemu.status"; do
+        [ ! -e "$file" ] || [ "$(( $(stat -c '0%a' "$file") & 077 ))" = 0 ] || got="$got, ${file##*/} is $(stat -c %a "$file")"
+    done
+    rm -rf "${run:?}"
+fi
+expect private "$got" "run-instance under an inherited umask of 000: its run folder (0700) and logs are this user's alone"
 rm -f "$SCRATCH/run-folder"
 
 # --- 4. tools/judge-boot.sh -----------------------------------------------------------------

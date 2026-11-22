@@ -24,7 +24,9 @@ class Boot(walk.Boot):
         # project boot wrapper and private evidence directory differ.
         self.run = run
         self.disk = disk
-        run.mkdir()
+        # Private (tools/instance/boot.sh refuses another display folder).
+        run.mkdir(mode=0o700)
+        os.chmod(run, 0o700)
         if len(os.fsencode(run / 'qmp.sock')) >= 108:
             raise ValueError(f'QMP socket path exceeds UNIX limit: {run}')
         self.log = run / 'serial.log'

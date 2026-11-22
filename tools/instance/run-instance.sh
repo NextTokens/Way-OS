@@ -75,6 +75,10 @@ RUN="$INSTANCE_SCRATCH/$ID"
 LOG="$RUN/serial.log"
 
 fail() { echo "run-instance: $*" >&2; exit 2; }
+# Everything this run makes is this user's alone, whatever the caller's umask: the run folder, its
+# logs, QEMU's error output and the display's control sockets (whoever can open qmp.sock drives
+# the instance), the disks. No reader of them is another user.
+umask 077
 PATH="$PATH:/usr/sbin:/sbin"
 [ $# -eq 1 ] || fail "usage: run-instance.sh <payload directory>"
 PAYLOAD=$(cd "$1" 2>/dev/null && pwd) || fail "payload directory $1 does not exist"
@@ -118,7 +122,15 @@ if [ -n "$TARGET" ]; then
     { [ ! -e "$DISKS" ] && [ ! -L "$DISKS" ] && mkdir "$DISKS" 2>/dev/null &&
       [ -d "$DISKS" ] && [ ! -L "$DISKS" ]; } || fail "the run folder $DISKS exists already: a run with a target drive makes its own"
 fi
-mkdir -p "$DISKS" "$RUN/results"
+# This run's own folder of logs and sockets: made here first, new and private (mkdir fails on any
+# entry of that name, a link too; its parents may exist).
+mkdir -p "$INSTANCE_SCRATCH"
+{ mkdir -m 700 "$RUN" 2>/dev/null && [ -d "$RUN" ] && [ ! -L "$RUN" ]; } || {
+    [ -z "$TARGET" ] || rmdir "$DISKS"
+    fail "the run folder $RUN exists already: a run makes its own"
+}
+mkdir -p "$DISKS"
+mkdir "$RUN/results"
 if [ -n "${WL_PEAK_OVERLAY_MARKER:-}" ]; then
     printf '%s\n' "$DISKS" > "$WL_PEAK_OVERLAY_MARKER"
 fi

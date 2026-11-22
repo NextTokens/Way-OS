@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A display instance's sockets work from a run folder of any depth (tools/instance/boot.sh).
+"""A display instance's sockets work from a run folder of any depth, and are private
+(tools/instance/boot.sh).
 
 A Unix socket's address holds at most 107 bytes, and a run folder's own path depends on the
-checkout's depth: boot.sh gives QEMU the sockets through a descriptor of the run folder it
-inherits (/proc/self/fd/7/...), and the clients reach them the same way (tests/way-desktop/
-drive.py QMP) or from inside the folder (tools/instance/screenshot.sh). Here a stand-in QEMU
-binds the two addresses it is given and answers on qmp.sock, from a run folder whose absolute
-path is 200 bytes long; a client connects as desktop.QMP does and reads QEMU's greeting.
-Nothing is booted. Run: WL_TOOLS_TEST_SCRATCH=<folder> python3 -B tests/way-tools/display_sockets_test.py
+checkout's depth: boot.sh starts QEMU from inside the run folder with the relative addresses
+vnc.sock and qmp.sock, and the clients connect from inside it the same way (tests/way-desktop/
+drive.py QMP, tools/instance/screenshot.sh). Here a stand-in QEMU binds the two addresses it is
+given, relative to its working folder, and answers on qmp.sock: from a run folder whose absolute
+path is 200 bytes long, a client connecting as desktop.QMP does reads QEMU's greeting; under an
+inherited umask of 000 the sockets are private; a socket folder that is not this user's private
+one (mode 0755, or a link) is refused before QEMU starts. Nothing is booted.
+Run: WL_TOOLS_TEST_SCRATCH=<folder> python3 -B tests/way-tools/display_sockets_test.py
 """
 import os
 from pathlib import Path
@@ -31,7 +34,8 @@ arguments = sys.argv[1:]
 for flag, value in zip(arguments, arguments[1:]):
     if flag in ('-vnc', '-qmp') and value.startswith('unix:'):
         addresses.append((flag, value[len('unix:'):].split(',')[0]))
-open(sys.argv[0] + '.addresses', 'w').write(''.join(f'{f} {a}\n' for f, a in addresses))
+import os
+open(sys.argv[0] + '.addresses', 'w').write(''.join(f'{f} {a}\n' for f, a in addresses) + 'cwd ' + os.getcwd() + '\n')
 listeners = {}
 for flag, address in addresses:
     if len(address.encode()) > 107:
@@ -44,8 +48,43 @@ control = listeners['-qmp']
 control.settimeout(20)
 client, _ = control.accept()
 client.sendall(b'{"QMP": {"version": {}, "capabilities": []}}\r\n')
+stream = client.makefile('rb')
+stream.readline()
+client.sendall(b'{"return": {}}\r\n')
+stream.readline()
 client.close()
 '''
+
+
+def boot(run, disk, standin, umask=None):
+    """boot.sh with the stand-in, its run folder run; (status, output, greeting read through
+    desktop.QMP's way of connecting)."""
+    sys.path.insert(0, str(ROOT / 'tests/way-desktop'))
+    import drive  # pylint: disable=import-outside-toplevel
+    env = dict(os.environ, PATH=f'{standin.parent}:{os.environ["PATH"]}', WL=str(ROOT),
+               WL_INSTANCE_DISK_BOOT='1', WL_INSTANCE_DISPLAY='1', WL_VM_SECONDS='30',
+               WL_VM_MEMORY='256')
+    out_path = SCRATCH / 'boot.out'
+    with out_path.open('wb') as output:
+        process = subprocess.Popen(['sh', str(ROOT / 'tools/instance/boot.sh'), 'display-sockets', str(disk),
+                                    str(run / 'serial.log')], env=env, stdin=subprocess.DEVNULL,
+                                   stdout=output, stderr=subprocess.STDOUT,
+                                   preexec_fn=(lambda: os.umask(umask)) if umask is not None else None)
+        deadline = time.monotonic() + 20
+        while not (run / 'qmp.sock').exists() and process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.1)
+        greeting = b''
+        if (run / 'qmp.sock').exists():
+            qmp = drive.QMP(run / 'qmp.sock')  # reads the greeting, negotiates capabilities
+            greeting = GREETING
+            qmp.file.close()
+            qmp.sock.close()
+        try:
+            status = process.wait(30)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            status = 'killed'
+    return status, out_path.read_text(errors='replace'), greeting
 
 
 def main():
@@ -56,58 +95,53 @@ def main():
     standin.chmod(0o755)
     disk = SCRATCH / 'disk.qcow2'
     disk.write_bytes(b'')
+    failures = []
     run = SCRATCH / 'run'
     pad = 200 - len(os.fsencode(run)) - 1
     if pad < 1:
         sys.exit('display-sockets-test: the scratch folder is already longer than 200 bytes')
     run = run / ('d' * pad)
     run.mkdir(parents=True)
+    os.chmod(run, 0o700)
     assert len(os.fsencode(run)) == 200, len(os.fsencode(run))
-    env = dict(os.environ, PATH=f'{SCRATCH / "bin"}:{os.environ["PATH"]}', WL=str(ROOT),
-               WL_INSTANCE_DISK_BOOT='1', WL_INSTANCE_DISPLAY='1', WL_VM_SECONDS='30',
-               WL_VM_MEMORY='256')
-    failures = []
-    with (SCRATCH / 'boot.out').open('wb') as output:
-        boot = subprocess.Popen(['sh', str(ROOT / 'tools/instance/boot.sh'), 'display-sockets', str(disk),
-                                 str(run / 'serial.log')], env=env, stdin=subprocess.DEVNULL,
-                                stdout=output, stderr=subprocess.STDOUT)
-        deadline = time.monotonic() + 20
-        while not (run / 'qmp.sock').exists() and boot.poll() is None and time.monotonic() < deadline:
-            time.sleep(0.1)
-        greeting = b''
-        if (run / 'qmp.sock').exists():
-            folder = os.open(run, os.O_PATH | os.O_DIRECTORY)
-            try:
-                with socket.socket(socket.AF_UNIX) as client:
-                    client.settimeout(10)
-                    client.connect(f'/proc/self/fd/{folder}/qmp.sock')
-                    greeting = client.recv(4096)
-            finally:
-                os.close(folder)
-        try:
-            status = boot.wait(30)
-        except subprocess.TimeoutExpired:
-            boot.kill()
-            status = 'killed'
-    out = (SCRATCH / 'boot.out').read_text(errors='replace')
+    status, out, greeting = boot(run, disk, standin, umask=0)
     addresses = Path(str(standin) + '.addresses')
     given = addresses.read_text() if addresses.exists() else ''
     for name in ('vnc.sock', 'qmp.sock'):
         if not (run / name).is_socket():
             failures.append(f'no {name} socket in the run folder of 200 bytes')
-        if f'/proc/self/fd/7/{name}' not in given:
-            failures.append(f'QEMU was not given {name} through the run folder\'s descriptor: {given!r}')
+        elif (run / name).stat().st_mode & 0o077:
+            failures.append(f'{name} is open to others under an umask of 000: {oct((run / name).stat().st_mode)}')
+        if f' {name}\n' not in given:
+            failures.append(f'QEMU was not given {name} by its relative name: {given!r}')
+    if f'cwd {run}\n' not in given:
+        failures.append(f'QEMU was not started from inside the run folder: {given!r}')
     if greeting != GREETING:
-        failures.append(f'no greeting on qmp.sock through the folder\'s descriptor: {greeting!r}')
+        failures.append(f'no greeting on qmp.sock, connecting as desktop.QMP does: {greeting!r}')
     if status != 0:
         failures.append(f'boot.sh ended with {status}: {out[-300:]!r}')
+    if run.stat().st_mode & 0o077:
+        failures.append(f'the run folder is open to others: {oct(run.stat().st_mode)}')
+    # A socket folder that is not this user's private one: refused before QEMU starts.
+    for name, make in (('open to others (0755)', lambda folder: (folder.mkdir(), os.chmod(folder, 0o755))),
+                       ('a link to a private folder', lambda folder: (
+                           (folder.parent / 'real').mkdir(mode=0o700), folder.symlink_to(folder.parent / 'real')))):
+        case = SCRATCH / 'case' / 'run'
+        shutil.rmtree(SCRATCH / 'case', ignore_errors=True)
+        case.parent.mkdir()
+        make(case)
+        addresses.unlink(missing_ok=True)
+        status, out, _ = boot(case, disk, standin)
+        if status == 0 or 'is not a private folder of this user' not in out or addresses.exists():
+            failures.append(f'a socket folder {name} was not refused before QEMU: {status} {out[-200:]!r}')
     shutil.rmtree(SCRATCH, ignore_errors=True)
     for failure in failures:
         print(f'display-sockets-test: FAIL {failure}')
     if failures:
         sys.exit(1)
-    print('display-sockets-test: PASS (a run folder of 200 bytes: vnc.sock and qmp.sock bound through its '
-          'descriptor, the control socket answering a client that connects the same way)')
+    print('display-sockets-test: PASS (a run folder of 200 bytes: vnc.sock and qmp.sock bound by their relative '
+          'names from inside it, private under an umask of 000, the control socket answering a client that '
+          'connects as desktop.QMP does; a socket folder open to others, or a link, refused before QEMU)')
 
 
 if __name__ == '__main__':

@@ -2546,7 +2546,7 @@ MUTATIONS = [
      'base_binding'),
     ('round 2: the helper judges by the base it is given', 'helper',
      [('    egress_list=$(egress_list "$2") || return 1\n    egress_expect=',
-       '    egress_list=$(egress_list "$2") || return 1\n    egress_list=$(sed -n \'1s/.*"reason":"list \\([a-z-]*\\)".*/\\1/p\' "$EGRESS_RECORD")\n    egress_expect=')],
+       '    egress_list=$(egress_list "$2") || return 1\n    egress_list=$(egress_list ubuntu) || return 1\n    egress_expect=')],
      'base_binding'),
     ('round 2: a pin of port 0 refused', 'relay', [("    if port == 0:\n        raise Unstartable", "    if False:\n        raise Unstartable")],
      'lists'),

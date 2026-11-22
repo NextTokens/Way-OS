@@ -496,6 +496,7 @@ pass "release key retirement waits for the keys lock, then retires (${waited}s)"
 T2=$SCRATCH/real
 rm -rf "$T2"
 mkdir -p "$T2/tools" "$T2/kernel/configs" "$T2/local/build" "$T2/bin" "$T2/src/scripts/kconfig"
+ln -s "$toolroot" "$T2/local/toolroot-debian"
 cp "$REPO/tools/kernel-variant.sh" "$REPO/tools/build-kernel.sh" "$REPO/tools/kernel-guest-verify.sh" "$T2/tools/"
 cp "$REPO/env.sh" "$T2/"
 cp "$REPO/kernel/base.env" "$T2/kernel/"
@@ -556,7 +557,8 @@ rm -rf "$T2"
 T3=$SCRATCH/closed
 case "$T3" in "$REPO"/local/tmp/*) ;; *) fail 'the fail-closed fixture must be under local/tmp' ;; esac
 rm -rf "$T3"
-mkdir -p "$T3/tools" "$T3/kernel/configs" "$T3/bin" "$T3/src/scripts/kconfig"
+mkdir -p "$T3/tools" "$T3/kernel/configs" "$T3/local" "$T3/bin" "$T3/src/scripts/kconfig"
+ln -s "$toolroot" "$T3/local/toolroot-debian"
 cp "$REPO/tools/build-kernel.sh" "$T3/tools/"
 cp "$REPO/env.sh" "$T3/"
 cp "$REPO/kernel/base.env" "$T3/kernel/"
@@ -609,8 +611,10 @@ printf 'version = "12"\n' > "$T3/rustup/settings.toml"
 printf '#!/bin/sh\n[ "$*" = "--print sysroot" ] || exit 1\ncd -P "$(dirname "$0")/.." && pwd -P\n' > "$T3_TOOLCHAIN/bin/rustc"
 printf '#!/bin/sh\n[ -n "${RUSTUP_HOME:-}" ] || exit 1\nexec "$RUSTUP_HOME/toolchains/$RUSTUP_TOOLCHAIN-x86_64-unknown-linux-gnu/bin/rustc" "$@"\n' > "$T3/bin/rustc"
 chmod 755 "$T3_TOOLCHAIN/bin/rustc" "$T3/bin/rustc"
-[ "$(WL=$T3 PATH="$T3/bin:$PATH" sh -c '. "$WL/env.sh"; command -v rustc')" = "$T3/bin/rustc" ] ||
-    fail 'the fixture would run another rustc than its stub'
+# build-kernel.sh saves the caller's PATH before env.sh prepends the Debian root, then
+# chooses rustup's proxy from that saved PATH for this fixture's host kernel build.
+[ "$(PATH="$T3/bin:$PATH" sh -c 'command -v rustc')" = "$T3/bin/rustc" ] ||
+    fail 'the fixture caller path would select another rustc than its stub'
 echo 'all:' > "$T3/src/Makefile"
 closed() {
     printf '%s\n' "$1" > "$T3/mode"

@@ -970,12 +970,11 @@ def build_console_case(work):
     spec = importlib.util.spec_from_file_location('build_console', ROOT / 'image/build-console.py')
     checker = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(checker)
-    transaction_pin = next(prefix for modes, prefix, _ in checker.REQUIRED_LINES
-                           if modes == ('debian',) and prefix.endswith('get:'))
+    transaction_pin = 'WAY-ARCHIVE recheck apt-get:'
     for base in ('ubuntu', 'debian', 'debian-fresh'):
         console, record = work / f'{base}-console', work / f'{base}-rechecks'
-        lines = [prefix + ' checked' for modes, prefix, _ in checker.REQUIRED_LINES
-                 if base in modes]
+        lines = [prefix + ' checked' for modes, prefix, minimum in checker.REQUIRED_LINES
+                 if base in modes for _ in range(minimum)]
         checks = [line for line in lines if line.startswith('WAY-ARCHIVE recheck ')]
         console.write_text('\n'.join(lines) + '\n')
         record.write_text('\n'.join(checks) + '\n')
@@ -987,6 +986,36 @@ def build_console_case(work):
         done = run()
         result(f'{base}: required package-step lines pass', done.returncode == 0,
                done.stdout + done.stderr)
+        for modes, prefix, minimum in checker.REQUIRED_LINES:
+            if base not in modes or minimum == 1:
+                continue
+            kept = lines.copy()
+            kept.remove(prefix + ' checked')
+            console.write_text('\n'.join(kept) + '\n')
+            record.write_text('\n'.join(line for line in kept
+                                        if line.startswith('WAY-ARCHIVE recheck ')) + '\n')
+            done = run()
+            result(f'{base}: fewer than {minimum} {prefix} lines stops the image build',
+                   done.returncode != 0 and prefix in done.stderr,
+                   done.stdout + done.stderr)
+        for separator in ('\r', '\x0c'):
+            malformed = lines.copy()
+            malformed[0] = 'PREFIX' + separator + malformed[0]
+            console.write_text('\n'.join(malformed) + '\n')
+            record.write_text('\n'.join(checks) + '\n')
+            done = run()
+            result(f'{base}: {separator!r} cannot start a console proof line',
+                   done.returncode != 0 and lines[0].split(' checked')[0] in done.stderr,
+                   done.stdout + done.stderr)
+            if base != 'ubuntu':
+                malformed_record = checks.copy()
+                malformed_record[0] = 'PREFIX' + separator + malformed_record[0]
+                console.write_text('\n'.join(lines) + '\n')
+                record.write_text('\n'.join(malformed_record) + '\n')
+                done = run()
+                result(f'{base}: {separator!r} cannot start a recheck record line',
+                       done.returncode != 0 and 'invalid Debian recheck record line' in done.stderr,
+                       done.stdout + done.stderr)
         if base != 'debian-fresh':
             console.write_text('\n'.join(line for line in lines if 'apparmor sync:' not in line) + '\n')
             done = run()
@@ -1013,8 +1042,9 @@ def build_console_case(work):
             record.write_text('\n'.join(line for line in kept
                                         if line.startswith('WAY-ARCHIVE recheck ')) + '\n')
             done = run()
-            result('Debian fresh root: the package-transaction pin line may be absent',
-                   done.returncode == 0, done.stdout + done.stderr)
+            result('Debian fresh root: a missing package-transaction pin line stops the image build',
+                   done.returncode != 0 and transaction_pin in done.stderr,
+                   done.stdout + done.stderr)
             for prefix in ('WAY-ARCHIVE recheck builder-tools:', 'WAY-ARCHIVE recheck bootstrap:',
                            'WAY-ARCHIVE recheck enforce:', 'WAY-ARCHIVE recheck seal:',
                            'WAY-PACKAGES apparmor enforce:'):

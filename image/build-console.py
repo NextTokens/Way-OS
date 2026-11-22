@@ -21,10 +21,14 @@ REQUIRED_LINES = (
     (('debian-fresh',), 'WAY-ARCHIVE recheck builder-tools:', 1),
     (('debian-fresh',), 'WAY-ARCHIVE recheck bootstrap:', 1),
     (('debian-fresh',), 'WAY-ARCHIVE recheck enforce:', 1),
-    (('debian',), 'WAY-ARCHIVE recheck apt-get:', 1),
-    (('debian', 'debian-fresh'), 'WAY-ARCHIVE recheck apt-get-check:', 1),
-    (('debian', 'debian-fresh'), 'WAY-ARCHIVE recheck versions:', 1),
-    (('debian', 'debian-fresh'), 'WAY-ARCHIVE recheck seal:', 1),
+    (('debian',), 'WAY-ARCHIVE recheck apt-get:', 4),
+    (('debian-fresh',), 'WAY-ARCHIVE recheck apt-get:', 2),
+    (('debian',), 'WAY-ARCHIVE recheck apt-get-check:', 2),
+    (('debian-fresh',), 'WAY-ARCHIVE recheck apt-get-check:', 2),
+    (('debian',), 'WAY-ARCHIVE recheck versions:', 2),
+    (('debian-fresh',), 'WAY-ARCHIVE recheck versions:', 2),
+    (('debian',), 'WAY-ARCHIVE recheck seal:', 1),
+    (('debian-fresh',), 'WAY-ARCHIVE recheck seal:', 2),
 )
 
 
@@ -32,10 +36,15 @@ def fail(message):
     raise SystemExit('way-image: required console line missing or invalid: ' + message)
 
 
+def newline_lines(path, *, errors=None):
+    with path.open('r', errors=errors, newline='') as stream:
+        return stream.read().split('\n')
+
+
 def check(base, console, record):
     if base not in ('ubuntu', 'debian', 'debian-fresh'):
         fail('unknown base')
-    lines = console.read_text(errors='replace').splitlines()
+    lines = newline_lines(console, errors='replace')
     for modes, prefix, minimum in REQUIRED_LINES:
         if base in modes and sum(line.startswith(prefix) for line in lines) < minimum:
             fail(prefix)
@@ -43,7 +52,9 @@ def check(base, console, record):
     if base in ('debian', 'debian-fresh'):
         if not record.is_file() or record.is_symlink():
             fail('the Debian recheck record')
-        recorded = record.read_text().splitlines()
+        recorded = newline_lines(record)
+        if recorded[-1] == '':
+            recorded.pop()
         if not recorded:
             fail('the Debian recheck record is empty')
         for line, needed in Counter(recorded).items():

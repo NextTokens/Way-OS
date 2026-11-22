@@ -1,4 +1,4 @@
-From 430526104a2a501774ba0924cb516ecc578aeef7 Mon Sep 17 00:00:00 2001
+From 03cfbde57bb0b55e46efd664734facb14c09d7f0 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 21 Nov 2026 21:16:29 +0000
 Subject: [PATCH 59/60] apparmor: fall back to vmalloc for the strings the
@@ -352,16 +352,14 @@ index df5daf5a0..cb105c34b 100644
  /**
   * verify_header - unpack serialized stream header
 diff --git a/security/apparmor/policy_unpack_test.c b/security/apparmor/policy_unpack_test.c
-index cf18744da..4628c49ae 100644
+index cf18744da..037ebd4d3 100644
 --- a/security/apparmor/policy_unpack_test.c
 +++ b/security/apparmor/policy_unpack_test.c
-@@ -6,9 +6,11 @@
- #include <kunit/test.h>
- #include <kunit/visibility.h>
+@@ -8,7 +8,9 @@
  
-+#include "include/net.h"
  #include "include/policy.h"
  #include "include/policy_unpack.h"
++#include "include/net.h"
  
 +#include <linux/rhashtable.h>
  #include <linux/unaligned.h>

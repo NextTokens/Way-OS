@@ -1,4 +1,4 @@
-From 0eaa91ddbc1d2b42c7b1858c1f4f2663c5677d88 Mon Sep 17 00:00:00 2001
+From 94d5769086b0714fd929a36a370694571c890bb2 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sun, 22 Nov 2026 00:54:50 +0000
 Subject: [PATCH 60/60] apparmor: keep owned copies of the rename and attach

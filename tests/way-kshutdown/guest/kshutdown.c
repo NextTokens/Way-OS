@@ -43,6 +43,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/reboot.h>
+#include <net/if.h>
 #include <linux/way.h>
 #include <netinet/in.h>
 #include <sched.h>
@@ -255,15 +256,30 @@ static void sender(struct sends *st)
 	}
 }
 
-/* Switches eth0's receive mode and link without a pause, with BusyBox's ip. */
+/*
+ * Switches eth0's receive mode (promiscuous, all-multicast: each change is a control
+ * command of the driver's rx mode work) and its link (down, up) without a pause, by
+ * SIOCSIFFLAGS from this process: no program is started, so the loop costs no memory.
+ */
 static void toggler(int cpu)
 {
+	static const short flip[] = { IFF_PROMISC, IFF_ALLMULTI, IFF_UP };
+	struct ifreq ifr;
+	unsigned int i;
+	int fd;
+
 	pin(cpu);
-	execl("/bin/busybox", "sh", "-c",
-	      "while :; do ip link set eth0 promisc on; ip link set eth0 allmulticast on; "
-	      "ip link set eth0 promisc off; ip link set eth0 allmulticast off; "
-	      "ip link set eth0 down; ip link set eth0 up; done", (char *)NULL);
-	_exit(127);
+	fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	if (fd < 0)
+		_exit(1);
+	for (i = 0;; i++) {
+		memset(&ifr, 0, sizeof(ifr));
+		strcpy(ifr.ifr_name, "eth0");
+		if (ioctl(fd, SIOCGIFFLAGS, &ifr))
+			continue;
+		ifr.ifr_flags ^= flip[i % 3];
+		ioctl(fd, SIOCSIFFLAGS, &ifr);	/* fails once the device is detached */
+	}
 }
 
 static int net_case(const char *what, const char *mode)

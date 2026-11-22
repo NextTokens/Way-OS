@@ -32,6 +32,7 @@
 # each boot FAIL; its verdict is not used here.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/tools/toolroot-path.sh"  # the tool root's qemu-system-x86_64 (and the rest of tools/toolroot-bin) by name
 HERE=$WL/tests/way-kshutdown
 CASE=${1:?usage: run.sh <case> [boots] [poweroff|reboot]}
 BOOTS=${2:-20}

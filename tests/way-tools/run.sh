@@ -107,7 +107,9 @@ for file in run-vm.sh kernel-guest-verify.sh judge-log.sh judge-boot.sh kernel-l
     instance/base.sh instance/debian/image.env instance/debian/apt-snapshot.sh \
     instance/debian/keyring.py instance/debian/archive-pins instance/debian/check-run.sh instance/debian/pin-update.sh \
     instance/screenshot.sh instance/prepare.sh instance/fetch-image.sh guest/handover.c readback.py release/ext4.py \
-    toolroot-select.sh toolroot-bin/cc toolroot-bin/gcc toolroot-bin/toolroot-args.py; do
+    toolroot-select.sh toolroot-bin/cc toolroot-bin/gcc toolroot-bin/toolroot-args.py \
+    toolroot-path.sh toolroot_path.py toolroot-run.sh toolroot-bin/qemu-img toolroot-bin/qemu-io toolroot-bin/qemu-nbd \
+    toolroot-bin/qemu-system-x86_64; do
     [ ! -f "$HERE/tools/$file" ] || cp "$HERE/tools/$file" "$WL/tools/$file"
 done
 [ ! -d "$HERE/tools/instance/debian/pin-update" ] || cp -R "$HERE/tools/instance/debian/pin-update" "$WL/tools/instance/debian/"

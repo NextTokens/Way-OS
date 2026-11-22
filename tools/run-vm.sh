@@ -28,6 +28,7 @@
 set -eu
 
 WL=$(cd "$(dirname "$0")/.." && pwd)
+. "$WL/tools/toolroot-path.sh"  # the tool root's qemu-system-x86_64 (and the rest of tools/toolroot-bin) by name
 NAME="${1:-dev}"
 OUT="${WL_KERNEL_OUT:-$WL/local/build/kernel-$NAME}"
 KERNEL="$OUT/arch/x86/boot/bzImage"

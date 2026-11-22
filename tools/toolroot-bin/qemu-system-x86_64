@@ -1,0 +1,47 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The name qemu-system-x86_64: Debian's qemu-system-x86 of the selected tool root's [host-run]
+# section, run through that section's own Debian loader and C library (tools/toolroot-run.sh).
+# Its data files (BIOS, option ROMs, keymaps) are the section's: -L with the section's three
+# firmware folders comes before the caller's arguments, so QEMU finds every file it loads by name there first,
+# and the program refuses to start when a file it is known to load is missing there (it would
+# then search its built-in folder, the machine's /usr/share/qemu). Its loadable modules are the
+# section's too (QEMU_MODULE_DIR). The machine's qemu-system-x86_64 is never taken for this name:
+# a tool root without the package fails with the fetcher line. Put this folder first in PATH
+# (env.sh, tools/toolroot-path.sh).
+#   qemu-system-x86_64 --way-resolve   prints the program file this would run, and nothing else.
+#   qemu-system-x86_64 --way-list      prints the libraries the Debian loader would load for it.
+set -eu
+
+name=qemu-system-x86_64
+self=$(realpath -e -- "$0") || { echo "toolroot-bin/$name: cannot resolve $0" >&2; exit 1; }
+WL=$(cd "${self%/*}/../.." && pwd)
+. "$WL/tools/toolroot-select.sh"
+toolroot_select || exit 1
+. "$WL/tools/toolroot-run.sh"
+case "${1:-}" in
+    --way-resolve) toolroot_run_resolve qemu-system-x86 "usr/bin/$name"; exit 0 ;;
+    --way-list) toolroot_run_list qemu-system-x86 "usr/bin/$name" ;;
+esac
+# Debian builds QEMU with the firmware path /usr/share/qemu:/usr/share/seabios:/usr/lib/ipxe/qemu;
+# the same three folders of the section, by -L, in that order.
+run_root=$WL_TOOLROOT_SELECTED/host-run
+set -- -L "$run_root/usr/share/qemu" -L "$run_root/usr/share/seabios" -L "$run_root/usr/lib/ipxe/qemu" "$@"
+# The files a q35 or pc machine loads by name with the project's options (SeaBIOS, the VGA and
+# virtio option ROMs, the default keymap), each found inside the tool root.
+for file in bios-256k.bin vgabios-stdvga.bin vgabios-virtio.bin efi-virtio.rom kvmvapic.bin \
+    linuxboot_dma.bin keymaps/en-us; do
+    found=
+    for dir in usr/share/qemu usr/share/seabios usr/lib/ipxe/qemu; do
+        if [ -e "$run_root/$dir/$file" ]; then
+            toolroot_run_inside "$run_root/$dir/$file" "QEMU data file" -e > /dev/null || exit 1
+            found=1
+            break
+        fi
+    done
+    [ -n "$found" ] || toolroot_run_fail "the selected tool root $WL_TOOLROOT_SELECTED has no QEMU data file $file in host-run: run sh tools/fetch-toolroot.sh"
+done
+QEMU_MODULE_DIR=$WL_TOOLROOT_SELECTED/host-run/usr/lib/x86_64-linux-gnu/qemu
+GNUTLS_SYSTEM_PRIORITY_FILE=$WL_TOOLROOT_SELECTED/host-run/etc/gnutls/config
+export QEMU_MODULE_DIR GNUTLS_SYSTEM_PRIORITY_FILE
+toolroot_run qemu-system-x86 "usr/bin/$name" "$name" "$@"

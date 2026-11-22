@@ -344,7 +344,7 @@ class ToolrootTests(unittest.TestCase):
         # The [host-run] programs run through their own Debian loader: libc6 is in that section,
         # and every program family the wrappers name is there with it.
         host_run = toolroot.read_package_parts(ROOT / 'tools/toolroot-packages.list')['host-run']
-        for name in ('libc6', 'qemu-utils'):
+        for name in ('libc6', 'qemu-utils', 'qemu-system-x86', 'qemu-system-data', 'seabios', 'ipxe-qemu'):
             self.assertIn(name, host_run)
 
     @unittest.skipUnless((ROOT / 'local/toolroot-debian/host-run/MANIFEST').is_file(),
@@ -352,7 +352,7 @@ class ToolrootTests(unittest.TestCase):
     def test_host_run_programs_load_only_the_tool_roots_files(self):
         root = (ROOT / 'local/toolroot-debian').resolve()
         env = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT', 'LD_PRELOAD', 'LD_AUDIT')}
-        for name in ('qemu-img', 'qemu-io', 'qemu-nbd'):
+        for name in ('qemu-img', 'qemu-io', 'qemu-nbd', 'qemu-system-x86_64'):
             wrapper = str(ROOT / 'tools/toolroot-bin' / name)
             program = subprocess.run(['sh', wrapper, '--way-resolve'], env=env, text=True,
                                      stdout=subprocess.PIPE, check=True).stdout.strip()
@@ -365,11 +365,22 @@ class ToolrootTests(unittest.TestCase):
             version = subprocess.run(['sh', wrapper, '--version'], env=env, text=True,
                                      stdout=subprocess.PIPE, check=True).stdout
             self.assertIn('Debian', version.splitlines()[0])
-        # Selection by name: with tools/toolroot-path.sh's PATH, qemu-img is the wrapper.
-        env['PATH'] = '/usr/bin:/bin'
-        found = subprocess.run(['sh', '-c', f'WL={ROOT}; . "$WL/tools/toolroot-path.sh"; command -v qemu-img'],
-                               env=env, text=True, stdout=subprocess.PIPE, check=True).stdout.strip()
-        self.assertEqual(found, str(ROOT / 'tools/toolroot-bin/qemu-img'))
+        # QEMU's firmware folders are the section's, before its built-in ones.
+        folders = subprocess.run(['sh', str(ROOT / 'tools/toolroot-bin/qemu-system-x86_64'), '-L', 'help'],
+                                 env=env, text=True, stdout=subprocess.PIPE, check=True).stdout.split()
+        self.assertEqual(folders[:3], [f'{root}/host-run/usr/share/qemu', f'{root}/host-run/usr/share/seabios',
+                                       f'{root}/host-run/usr/lib/ipxe/qemu'])
+        # Selection by name: with tools/toolroot-path.sh's PATH, each name is the wrapper; a folder
+        # a caller put before the machine's (a test's stand-ins) still comes first.
+        for path, first in (('/usr/bin:/bin', str(ROOT / 'tools/toolroot-bin')),
+                            (f'{self.root}:/usr/local/bin:/usr/bin', str(self.root))):
+            env['PATH'] = path
+            for name in ('qemu-img', 'qemu-system-x86_64'):
+                (self.root / name).write_text('#!/bin/sh\nexit 0\n')
+                (self.root / name).chmod(0o755)
+                found = subprocess.run(['sh', '-c', f'WL={ROOT}; . "$WL/tools/toolroot-path.sh"; command -v {name}'],
+                                       env=env, text=True, stdout=subprocess.PIPE, check=True).stdout.strip()
+                self.assertEqual(found, f'{first}/{name}')
 
     @unittest.skipUnless((ROOT / 'local/toolroot-debian/kernel-rust/MANIFEST').is_file(),
                          'the Debian tool root has no kernel Rust compiler (run sh tools/fetch-toolroot.sh)')

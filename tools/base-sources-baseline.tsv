@@ -135,8 +135,6 @@ tools/egress-relay.py	helper:resolve	2	pinned-source	egress	The egress relay's o
 tools/fetch-debian-sources.py	build_opener	1	pinned-source	sources	Opener disables proxies and redirects only to the pinned Debian snapshot host.
 tools/fetch-debian-sources.py	helper:fetch	2	pinned-source	sources	Fetcher validates the snapshot host and response digest against the signed pinned source indexes.
 tools/fetch-kernel.sh	curl	2	computed	B10	Kernel URL combines a pinned release and site; resolve each call against kernel/base.env.
-tools/fetch-toolroot.sh	apt-get	1	host-config	H	Host package download uses the build machine APT configuration.
-tools/fetch-toolroot.sh	apt-get	1	mention	B10	comment
 tools/instance/debian/apt-snapshot.sh	HTTPSConnection	1	computed	B2/B10	Direct HTTPS probe assembles snapshot paths; resolve against signed index and archive pins.
 tools/instance/debian/apt-snapshot.sh	apt	1	mention	B10	comment
 tools/instance/debian/apt-snapshot.sh	apt-get	1	guest-pin	B2/B3b	Debian-only guest operation uses the checked snapshot sources.

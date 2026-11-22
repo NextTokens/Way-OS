@@ -22,3 +22,4 @@ tools/instance/debian/image.env	config-local
 tools/instance/debian/seed/user-data	config-local
 tools/instance/image.env	vendor
 tools/instance/seed/user-data	config-local
+tools/toolroot-packages.list	pinned-source

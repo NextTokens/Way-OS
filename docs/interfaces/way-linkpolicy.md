@@ -211,7 +211,7 @@ of:
 | `cet` | the property segment's x86 feature property marks IBT and shadow stack (the linker's AND over every object linked in) | |
 | `stack-protector` | | each compile unit of `.debug_info` whose record is a GCC C record names `-fstack-protector-strong` or `-all` as its last stack-protector setting; a C unit without a readable GCC record fails the rule. The units judged are those with debug information (every recipe compiles with `-g`); Rust units carry no such record |
 | `stack-clash` | | the same, for `-fstack-clash-protection` |
-| `fortify` | | each GCC C unit's record states `_FORTIFY_SOURCE` at level 3 last (a bare `-D` is level 1, `-U` none); one unit does not answer for another. GCC 15 writes the level, so a GCC 15 record without one fails. GCC 14 writes none: on its records the rule is NOT JUDGED (status 4), and nothing in the file can tell level 3 from 1 or 2 there. The checked calls the debug information names are reported, not counted |
+| `fortify` | | each GCC C unit's record states `_FORTIFY_SOURCE` at level 3 last (a bare `-D` is level 1, `-U` none); one unit does not answer for another. GCC 15 writes the level, so a GCC 15 record without one fails (that record shows neither the optimisation level nor a source that touches the macro: two limits of the GCC 15 path). GCC 14 writes none into its record; its evidence is the unit's macro table (`-g3`, `.debug_macro`): the command line's last word on `_FORTIFY_SOURCE` is level 3, the same table defines `__OPTIMIZE__` above 0 (glibc fortifies nothing without optimisation: `-Og`, `-O1`, `-Os`, `-O2`, `-O3` pass, `-O0` fails), and no later event in the unit (its own table or one it imports) defines or removes `_FORTIFY_SOURCE`; a GCC 14 unit without a macro table fails. The checked calls the debug information names are reported, not counted |
 | `build-path` | none of these byte strings is in the file where a path starts: `/home/` (except the neutral `/home/build`), `/root/`, `/data/`, `/mnt/`, `/media/`, `/srv/`, `/tmp/`, `/var/tmp/`, `/run/user/`, and each `--forbid` prefix. A path starts after any byte that is not a letter, digit, `.` or `_` (a slash too: `//home`, `file:///data`) and after a compiler option that takes a folder (`-I`, `-L`, `-isystem`); not inside a longer component (`/proc/self/root/` holds no `/root/`). A compressed section fails it (it cannot be read for paths) | the strings are matched as the bytes the compilers write them in (ASCII) |
 | `compiler` | reported, not judged: the `.comment` strings (and, for a static file, the C library's identity, when the file holds one) | |
 
@@ -241,7 +241,9 @@ information, a dynamic file and a fixed-address one where the row says static PI
 above the ceiling and a real `GLIBC_2.42` symbol against the 2.41 ceiling, a home folder in a
 string; and patched copies of a built file: a segment made writable and executable, an empty
 RELRO segment, the PIE flag cleared, a private C-library version (and one where the row needs no
-C library), records of level 1, 2, 31 and none, records of GCC 14 (NOT JUDGED, status 4), a
+C library), records of level 1, 2, 31 and none, GCC 14 records (with the macro table at level 3: held;
+without a macro table, one unit of several without it, at -O0, with a source that removes or
+lowers `_FORTIFY_SOURCE`: fortify fails), a
 compiler record with a forged verdict line, an escape and 100,000 bytes, a line break or escape
 in the interpreter, a library, a version and a section name, each single-valued dynamic tag
 given twice, two sections of one name, the property note outside the property segment, a
@@ -298,14 +300,17 @@ make 4.4.1-2, libc6-dev 2.41-12+deb13u4, rustc and libstd-rust-dev 1.85.1+dfsg1-
 1:1.3.dfsg+really1.3.1-1+deb13u1, libzstd-dev 1.5.7+dfsg-1, libcurl4-openssl-dev
 8.14.1-2+deb13u7. Every recipe built every row. Judged by this check: `pam_way_rights.so` and
 `no-xwayland.so` hold their target rows; the twelve other rows the target already describes
-hold every rule but `fortify`, which is NOT JUDGED on GCC 14; the ten rows whose linkage moves
-with the guest build fail their target in `kind`, `loader` and `needed` only, and hold their
-host expectation (six of them with `fortify` NOT JUDGED). What Debian's toolchain does not deliver:
+hold every rule but `fortify`, which was then NOT JUDGED on GCC 14 (that measurement predates
+the macro-table evidence: built with `-g3`, all 24 rows now hold `fortify` under the Debian tool
+root); the ten rows whose linkage moves with the guest build fail their target in `kind`,
+`loader` and `needed` only, and hold their host expectation (six of them with `fortify` then
+NOT JUDGED). What Debian's toolchain does not deliver:
 
 - the IBT and shadow-stack note on a file linked with the C library: Debian's start files
   (`crt1.o`, `rcrt1.o`, `crti.o`) carry none, so the linker keeps it for no such file, dynamic
   or static; `no-xwayland.so`, linked without them (`-nostdlib`), keeps it;
-- a fortification level in GCC 14's compile record: on those records `fortify` is NOT JUDGED.
+- a fortification level in GCC 14's compile record: the evidence is the unit's macro table
+  instead (`-g3`; see the `fortify` rule above), and a GCC 14 unit without it fails.
 
 A dynamic Rust file needs `libgcc_s.so.1`, `libc.so.6` and `ld-linux-x86-64.so.2` with both
 compilers; the highest C-library version of the probes is `GLIBC_2.34`.

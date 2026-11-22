@@ -44,9 +44,12 @@
 #   files of the image's C library cannot carry it.
 # - Stack protection and stack-clash protection: GCC writes both settings into every compile
 #   record, so every C unit is judged (stack-protector, stack-clash), on both compilers.
-# - Fortification: GCC 15 writes the level into its compile record and GCC 14 does not. On a
-#   GCC 15 record a missing level fails; on a GCC 14 record the check says "not judged on this
-#   compiler" (exit status 4) and never counts it as held. A program whose sources make no
+# - Fortification: GCC 15 writes the level into its compile record; GCC 14 does not, and its
+#   evidence is each C unit's macro table (-g3, services/compat/buildflags.sh): level 3 as the
+#   command line's last word on _FORTIFY_SOURCE, __OPTIMIZE__ defined (optimisation on), and no
+#   later definition or removal of _FORTIFY_SOURCE in the unit. A GCC 15 record without a level
+#   fails; a GCC 14 unit without a macro table, below level 3, without optimisation or with
+#   _FORTIFY_SOURCE touched in a source or header fails. A program whose sources make no
 #   checked call cannot show it either: its row does not require fortify (pam_way_rights.so,
 #   way-prompt-failure, console-drain; no-xwayland.so has no C library to fortify against).
 # - Rust: no stable option marks Rust code for IBT and shadow stack (so a Rust file carries no

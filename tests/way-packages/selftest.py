@@ -818,6 +818,17 @@ def payload_pin_case():
     root = ROOT / 'tools/instance/payloads'
     command = re.compile(r'^\s*(?:DEBIAN_FRONTEND=\S+\s+)?apt-get\b.*\b'
                          r'(?:install|purge|upgrade|dist-upgrade)\b')
+    account = (root / 'desktop/account.sh').read_text()
+
+    def dist_bound(text):
+        """The first distribution test must follow an assignment or the account setup."""
+        use = re.search(r'\$(?:WAY_DIST\b|\{WAY_DIST\})', text)
+        if not use:
+            return True
+        before = text[:use.start()]
+        direct = re.search(r'(?m)^[ \t]*WAY_DIST=ubuntu[ \t]*$', before)
+        sourced = re.search(r'(?m)^[ \t]*\. /way/payload/account\.sh[ \t]*$', before)
+        return bool(direct or (sourced and re.search(r'(?m)^WAY_DIST=ubuntu$', account)))
 
     def checked(text):
         lines = text.splitlines()
@@ -850,12 +861,18 @@ def payload_pin_case():
             if transactions:
                 name = str(script.relative_to(root))
                 found.append(name)
+                if not dist_bound(text):
+                    faults.append(f'{name}: WAY_DIST is unbound before its first use')
                 faults.extend(f'{name}:{line}' for line in wrong)
                 removed = '\n'.join(line for line in text.splitlines()
                                     if '--recheck ' not in line or line.lstrip().startswith('#'))
                 _, control = checked(removed)
                 if not control:
                     faults.append(f'{name}: removal control did not fail')
+                if name in ('way-ask/run.sh', 'way-prompt-prepare/test.sh'):
+                    without_binding = text.replace('WAY_DIST=ubuntu\n', '', 1)
+                    if dist_bound(without_binding):
+                        faults.append(f'{name}: unbound WAY_DIST control did not fail')
     expected = ['desktop/run.sh', 'way-ask/run.sh', 'way-prompt-prepare/test.sh']
     result('every Debian capable payload package transaction has a preceding pin recheck',
            found == expected and not faults, f'payloads={found}; faults={faults}')

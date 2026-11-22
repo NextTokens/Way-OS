@@ -17,6 +17,11 @@ systemd-sysusers /etc/sysusers.d/way-ask.conf
 # (both refused in the image too). Purged here with what depends on it, offline (a removal
 # fetches nothing), so the suite runs as on the image; the removed packages are in the results.
 if dpkg-query -W -f='${Status}' pkexec 2>/dev/null | grep -q 'install ok installed'; then
+    WAY_DIST=ubuntu
+    if [ -f /way/payload/.way-base ]; then
+        . /way/payload/.way-base
+        WAY_DIST=$WL_INSTANCE_DIST
+    fi
     if [ "$WAY_DIST" = debian ]; then
         sh /way/payload/.way-apt-snapshot.sh --recheck ask-purge || exit 1
     fi

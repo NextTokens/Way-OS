@@ -6,6 +6,11 @@ set -eu
 export DEBIAN_FRONTEND=noninteractive
 # The archive snapshot of the base's environment file is the only source (and fetched).
 sh /way/payload/.way-apt-snapshot.sh
+WAY_DIST=ubuntu
+if [ -f /way/payload/.way-base ]; then
+    . /way/payload/.way-base
+    WAY_DIST=$WL_INSTANCE_DIST
+fi
 if [ "$WAY_DIST" = debian ]; then
     sh /way/payload/.way-apt-snapshot.sh --recheck prompt-prepare-install
 fi

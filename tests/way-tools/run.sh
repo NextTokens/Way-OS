@@ -87,6 +87,14 @@ done
 rm -rf "${SCRATCH:?}/case/results-files"
 mkdir -p "$SCRATCH/bin" "$SCRATCH/tmp" "$SCRATCH/case" "$SCRATCH/payload" \
     "$KERNEL/arch/x86/boot" "$WL/local/build/instance" "$WL/local/tmp"
+# The copied instance runner uses this checkout's default tool-root path. Give that
+# path the same Debian root as the repository under test, without selecting it by hand.
+debian_toolroot=$(cd "$HERE/local/toolroot-debian" && pwd -P) || die "no Debian tool root for the host suite"
+[ -f "$debian_toolroot/MANIFEST" ] || die "the Debian tool root has no MANIFEST"
+if [ ! -e "$WL/local/toolroot-debian" ] && [ ! -L "$WL/local/toolroot-debian" ]; then
+    ln -s "$debian_toolroot" "$WL/local/toolroot-debian"
+fi
+[ "$(cd "$WL/local/toolroot-debian" && pwd -P)" = "$debian_toolroot" ] || die "the host suite's Debian tool root differs"
 export TMPDIR="$SCRATCH/tmp"
 rm -rf "$WL/tools"
 mkdir -p "$WL/tools/instance/guest"

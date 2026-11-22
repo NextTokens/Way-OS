@@ -116,15 +116,18 @@ stamp_inputs() {
     for input in tools/build-kernel.sh env.sh kernel/base.env; do
         echo "input=$input $(sha256sum < "$WL/$input" | cut -c1-64)"
     done
-    # A build in the Debian builder guest (WL_KERNEL_BUILDER=guest): its scripts and the archive
-    # snapshot its tools come from. A host build's stamp has no such line.
+    # A build in the Debian builder guest (WL_KERNEL_BUILDER=guest): its scripts, the archive
+    # snapshot its tools come from, the Debian image pin, and what build-kernel-guest.sh --identity
+    # names: the prepared builder disk by its recorded bytes and the kernel its guest boots. A
+    # host build's stamp has no such line.
     if [ "${WL_KERNEL_BUILDER:-host}" = guest ]; then
         echo "builder=guest"
         for input in tools/build-kernel-guest.sh tools/guest/build-kernel.sh tools/guest/kernel-tools.sh \
-                tools/guest/kernel-tools.list tools/guest/kernel-export.list \
-                tools/instance/debian/archive-pins kernel/series.tree; do
+                tools/guest/kernel-tools.list tools/guest/kernel-export.list tools/kernel-guest-verify.sh \
+                tools/instance/debian/archive-pins tools/instance/debian/image.env kernel/series.tree; do
             echo "input=$input $(sha256sum < "$WL/$input" | cut -c1-64)"
         done
+        sh "$WL/tools/build-kernel-guest.sh" --identity || echo "identity-failed=$(date +%s%N)-$$"
     fi
     if [ -n "$builder" ]; then
         echo "builder=$builder $(sha256sum < "$builder" | cut -c1-64)"
@@ -162,7 +165,18 @@ fragments_older() {
 current() {
     case "$stamp" in always-build) return 1 ;; esac
     [ -f "$out/arch/x86/boot/bzImage" ] && [ -f "$out/.way-stamp" ] &&
-        [ "$(cat "$out/.way-stamp")" = "$stamp" ] && fragments_older "$out"
+        [ "$(cat "$out/.way-stamp")" = "$stamp" ] && fragments_older "$out" || return 1
+    # A guest build's output is current only when it passes the shared check; one that does not is
+    # refused, never built over in silence.
+    guest_checked "$out" || fail "$out does not pass the shared check of a guest build (tools/kernel-guest-verify.sh)"
+}
+# The shared check of a guest output (expected to be one with WL_KERNEL_BUILDER=guest).
+guest_checked() {
+    if [ "${WL_KERNEL_BUILDER:-host}" = guest ]; then
+        sh "$WL/tools/kernel-guest-verify.sh" --guest "$1"
+    else
+        sh "$WL/tools/kernel-guest-verify.sh" "$1"
+    fi
 }
 
 # Is this process run under the heavy lane? An ancestor is then
@@ -212,6 +226,8 @@ ensure() {
             # The inputs may have moved during a build of several minutes.
             [ "$(stamp_of)" = "$stamp" ] ||
                 fail "$src or a fragment changed during the build; run it again"
+            # A guest build passes the shared check before its stamp is written, last.
+            guest_checked "$out" || fail "$out does not pass the shared check of a guest build"
             [ "$stamp" = always-build ] || printf '%s\n' "$stamp" > "$out/.way-stamp"
         fi
     fi

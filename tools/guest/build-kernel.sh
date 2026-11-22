@@ -49,7 +49,12 @@ tools=$(printf '%s\n' "$wanted" | awk '{ print $1 }')
 # shellcheck disable=SC2086
 have=$(dpkg-query -W -f='${Package} ${Version}\n' $tools | LC_ALL=C sort)
 [ "$have" = "$wanted" ] || fail "the installed tools are not the pinned ones: $(printf '%s\n' "$have" | tr '\n' ' ')"
-echo "WAY-KBUILD tools: $(printf '%s\n' "$have" | wc -l) pinned, checked"
+# Their installed files, against the checksums their packages carry (dpkg --verify): a changed
+# file refuses the build.
+# shellcheck disable=SC2086
+changed=$(dpkg --verify $tools 2>&1) || :
+[ -z "$changed" ] || fail "a file of the pinned tools is not the one its package installed: $(printf '%s\n' "$changed" | head -n 3 | tr '\n' ' ')"
+echo "WAY-KBUILD tools: $(printf '%s\n' "$have" | wc -l) pinned, versions and installed files checked"
 
 # Debian's rustc-web: the compiler its package installs, its library sources, and libclang.
 rustc=

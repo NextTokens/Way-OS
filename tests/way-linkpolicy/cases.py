@@ -237,6 +237,27 @@ def rule_cases(scratch, policy, build):
          dict(link='ld-static', compile_extra=['-fno-pie']), 'kind', 'good-static'),
         ('a version above the ceiling', {}, 'glibc', 'ceiling'),
     ]
+    # GCC 14's evidence is the unit's macro table: optimisation must be on (glibc fortifies
+    # nothing without __OPTIMIZE__) and no source or header may touch _FORTIFY_SOURCE. The
+    # GCC 15 producer path does not see either (a known limit of that path, unchanged).
+    if compiler_major() < 15:
+        undef = build.dir / 'source-undef.c'
+        undef.write_text('#undef _FORTIFY_SOURCE\n' + PROGRAM)
+        lower = build.dir / 'source-lower.c'
+        lower.write_text('#undef _FORTIFY_SOURCE\n#define _FORTIFY_SOURCE 1\n' + PROGRAM)
+        cases += [
+            ('fortification without optimisation', dict(compile_extra=['-O0']), 'fortify',
+             'good-pie'),
+            ('a source that removes _FORTIFY_SOURCE', dict(source=undef), 'fortify', 'good-pie'),
+            ('a source that lowers _FORTIFY_SOURCE', dict(source=lower), 'fortify', 'good-pie'),
+        ]
+        for level in ('-Og', '-O1', '-Os', '-O3'):
+            path = build.build(f'optimised{level}', compile_extra=[level])
+            result = judge(policy, 'good-pie', path, *forbid)
+            expect(f'level 3 at {level} holds the row', result.returncode == 0, result.stdout[-400:])
+    else:
+        print('note: GCC 15 judges fortify from its producer record, which shows neither the '
+              'optimisation level nor a source that touches _FORTIFY_SOURCE')
     for name, change, rule, row in cases:
         path = build.build(name.replace(' ', '-'), **change)
         result = judge(policy, row, path, *forbid)

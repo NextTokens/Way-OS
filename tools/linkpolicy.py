@@ -30,6 +30,13 @@ byte, and reads nothing when it cannot.
 
 What each rule proves, and what it only finds evidence of, is in docs/interfaces/way-linkpolicy.md.
 
+Fortify, by compiler. GCC 14 (Debian's): from each C unit's macro table (-g3): level 3 as the
+command line's last word on _FORTIFY_SOURCE, __OPTIMIZE__ defined above 0 (without it glibc
+fortifies nothing), and no later definition or removal of _FORTIFY_SOURCE by a source or
+header; a unit without a macro table fails. GCC 15: from the producer record's -D and -U
+options; that record shows neither the optimisation level nor a source that touches
+_FORTIFY_SOURCE: two limits of the GCC 15 path, left as they are while that path is in use.
+
 Nothing taken from the file reaches the output as it is: a name a rule compares (the
 interpreter, a library, a run path, a version, a section name) must be printable ASCII or the
 file is refused, and what is only reported (the compiler's record, the C library's name) is
@@ -695,6 +702,7 @@ MACRO_DEFINE, MACRO_UNDEF, MACRO_START_FILE, MACRO_END_FILE = 0x01, 0x02, 0x03, 
 MACRO_DEFINE_STRP, MACRO_UNDEF_STRP, MACRO_IMPORT = 0x05, 0x06, 0x07
 MACRO_DEFINE_STRX, MACRO_UNDEF_STRX = 0x0B, 0x0C
 MAX_MACRO_OPS = 2_000_000
+MAX_MACRO_STRING = 1 << 20      # an inline macro (op 0x01/0x02) is skipped to its end within this
 DW_FORM_STRING, DW_FORM_STRP, DW_FORM_LINE_STRP, DW_FORM_IMPLICIT = 0x08, 0x0E, 0x1F, 0x21
 DW_UT_COMPILE, DW_UT_PARTIAL = 1, 3
 C_LANGUAGES = {0x01, 0x02, 0x0C, 0x1D, 0x2C, 0x3E}
@@ -883,14 +891,50 @@ class Dwarf:
         unit = Unit(producer, language)
         unit.name = name
         if macros is not None:
-            unit.command_line = self.command_line(macros)
+            unit.command_line, unit.macro_later = self.command_line(macros)
         return unit
 
-    def command_line(self, offset, depth=0):
-        """The command line's macro operations of one unit's .debug_macro table: the
-        definitions and removals at line 0 before the unit's first source file opens, in
-        order, as ('D'|'U', name, value). GCC 14 records the -D and -U options there (with
-        -g3) and not in its producer record."""
+    def command_line(self, offset):
+        """What one unit's .debug_macro table says about fortification, as
+        (command_line, later): command_line holds the definitions and removals at line 0
+        before the unit's first source file opens (the predefined and command-line macros, in
+        a table the unit imports first), in order, as ('D'|'U', name, value); later holds
+        every definition or removal of _FORTIFY_SOURCE after that, in the unit's own table or
+        any table it imports (a source or header that touches it). GCC 14 records the -D and
+        -U options there (with -g3) and not in its producer record."""
+        found, later = [], []
+        self.macro_walk(offset, 0, True, found, later)
+        return found, later
+
+    def macro_string(self, at):
+        """A macro's text in .debug_str: whole when it ends within MAX_STRING bytes, else its
+        name alone (a long definition: only the names this reader judges matter, and their
+        values are short)."""
+        if DW_FORM_STRP not in self.strings:
+            raise Refused('a macro names a string, and there is no .debug_str')
+        base, end = self.strings[DW_FORM_STRP]
+        start = base + at
+        if at < 0 or start >= end:
+            raise Refused('a macro names a string beyond its section')
+        stop = self.elf.data.find(b'\0', start, min(end, start + MAX_STRING + 1))
+        if stop >= 0:
+            return self.elf.data[start:stop]
+        prefix = self.elf.data[start:min(end, start + MAX_STRING)]
+        name = re.match(rb'[A-Za-z_][A-Za-z0-9_]*', prefix)
+        if name is None:
+            raise Refused('a macro string without a name')
+        return name.group(0) + b' ?'
+
+    def macro_walk(self, offset, depth, command_phase, found, later):
+        """Walks one macro table. Returns whether the command line is still being read when
+        the table ends (no source file opened in it)."""
+        if depth > 8:
+            raise Refused('macro imports nested too deeply')
+        if not command_phase:
+            cached = self.macro_cache.get(offset) if hasattr(self, 'macro_cache') else None
+            if cached is not None:
+                later.extend(cached)
+                return False
         section = self.elf.section('.debug_macro')
         if section is None:
             raise Refused('a compile unit names a macro table, and there is no .debug_macro')
@@ -907,35 +951,40 @@ class Dwarf:
             position += offset_size                         # the line table's offset
         if flags & 4:
             raise Refused('a macro table with its own operand forms')
-        found, ops = [], 0
+        mine = []                                           # this table's later events
+        ops = 0
         while True:
             if position >= end:
                 raise Refused('a macro table without its end')
             ops += 1
-            if ops > MAX_MACRO_OPS:
-                raise Refused('a macro table with too many operations')
+            self.macro_ops = getattr(self, 'macro_ops', 0) + 1
+            if self.macro_ops > MAX_MACRO_OPS:
+                raise Refused('macro tables with too many operations')
             op = self.elf.data[position]
             position += 1
             if op == 0:
-                return found
+                break
             if op == MACRO_END_FILE:
                 continue
             if op == MACRO_IMPORT:
-                # GCC puts the predefined and command-line macros into an imported table that
-                # the unit imports before its first source file: follow it (bounded).
                 if position + offset_size > end:
                     raise Refused('a macro import lies beyond its section')
                 target = int.from_bytes(self.elf.data[position:position + offset_size], 'little')
                 position += offset_size
-                if depth >= 4:
-                    raise Refused('macro imports nested too deeply')
-                found.extend(self.command_line(target, depth + 1))
+                # GCC puts the predefined and command-line macros into an imported table the
+                # unit imports before its first source file; tables imported later are headers'.
+                sub = []
+                command_phase = self.macro_walk(target, depth + 1, command_phase,
+                                                found if command_phase else [], sub)
+                mine.extend(sub)
                 continue
             line, position = self.leb(position, end)
             if op == MACRO_START_FILE:
-                return found                                # the command line is over
+                _file, position = self.leb(position, end)
+                command_phase = False                       # the command line is over
+                continue
             if op in (MACRO_DEFINE, MACRO_UNDEF):
-                stop = self.elf.data.find(b'\0', position, min(end, position + MAX_STRING + 1))
+                stop = self.elf.data.find(b'\0', position, min(end, position + MAX_MACRO_STRING + 1))
                 if stop < 0:
                     raise Refused('a macro of the debug information without its end')
                 text, position = self.elf.data[position:stop], stop + 1
@@ -944,18 +993,25 @@ class Dwarf:
                     raise Refused('a macro operand lies beyond its section')
                 at = int.from_bytes(self.elf.data[position:position + offset_size], 'little')
                 position += offset_size
-                text = self.string(DW_FORM_STRP, at)
-                if text is None:
-                    raise Refused('a macro names a string that cannot be read')
+                text = self.macro_string(at)
             elif op in (MACRO_DEFINE_STRX, MACRO_UNDEF_STRX):
                 _index, position = self.leb(position, end)
                 raise Refused('a macro names an indexed string: not read')
             else:
                 raise Refused('a macro operation this reader does not know')
-            if line == 0:
-                kind = 'D' if op in (MACRO_DEFINE, MACRO_DEFINE_STRP) else 'U'
-                name, _, rest = text.decode('ascii', 'replace').partition(' ')
+            kind = 'D' if op in (MACRO_DEFINE, MACRO_DEFINE_STRP) else 'U'
+            name, _, rest = text.decode('ascii', 'replace').partition(' ')
+            name = name.split('(', 1)[0]
+            if command_phase and line == 0:
                 found.append((kind, name, rest))
+            elif name == '_FORTIFY_SOURCE':
+                mine.append((kind, name, rest, line))
+        later.extend(mine)
+        if not command_phase:
+            if not hasattr(self, 'macro_cache'):
+                self.macro_cache = {}
+            self.macro_cache.setdefault(offset, mine)
+        return command_phase
 
 
 class Unit:
@@ -967,6 +1023,20 @@ class Unit:
         self.language = language
         self.command_line = None                            # its macro table's command line
         self.name = None                                    # its DW_AT_name (the source)
+        self.macro_later = []                               # later events on _FORTIFY_SOURCE
+
+    def optimised(self):
+        """Whether the macro table's command line defines __OPTIMIZE__ above 0 (GCC
+        predefines it at -Og, -O1, -Os, -O2, -O3, not at -O0): what glibc's headers require
+        before they fortify anything (features.h: defined __OPTIMIZE__ && __OPTIMIZE__ > 0)."""
+        value = None
+        for kind, name, rest in self.command_line or ():
+            if name == '__OPTIMIZE__':
+                value = None if kind == 'U' else rest
+        try:
+            return value is not None and int(value or '1') > 0
+        except ValueError:
+            return False
 
     def fortify_level(self):
         """From the macro table's command line: 'U' when _FORTIFY_SOURCE was last removed,
@@ -1202,8 +1272,13 @@ class Judge:
                 major = unit.gcc_major()
                 if major is None or major >= 15:
                     return 'no'
+                # Level 3 on the command line, optimisation (without it glibc fortifies
+                # nothing), and no later definition or removal of _FORTIFY_SOURCE by a
+                # source or header (conservative: anywhere in the unit).
                 level = unit.fortify_level()
-                return 'yes' if level == '3' else 'no'
+                if level != '3' or not unit.optimised() or unit.macro_later:
+                    return 'no'
+                return 'yes'
             if last[0] == 'U':
                 return 'no'
             return 'yes' if (last[1] or '1') == '3' else 'no'

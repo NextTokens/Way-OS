@@ -612,7 +612,7 @@ printf '#!/bin/sh\n[ "$*" = "--print sysroot" ] || exit 1\ncd -P "$(dirname "$0"
 printf '#!/bin/sh\n[ -n "${RUSTUP_HOME:-}" ] || exit 1\nexec "$RUSTUP_HOME/toolchains/$RUSTUP_TOOLCHAIN-x86_64-unknown-linux-gnu/bin/rustc" "$@"\n' > "$T3/bin/rustc"
 chmod 755 "$T3_TOOLCHAIN/bin/rustc" "$T3/bin/rustc"
 # build-kernel.sh saves the caller's PATH before env.sh prepends the Debian root, then
-# chooses rustup's proxy from that saved PATH for this fixture's host kernel build.
+# chooses the host Rust proxy from that saved PATH for this fixture's kernel build.
 [ "$(PATH="$T3/bin:$PATH" sh -c 'command -v rustc')" = "$T3/bin/rustc" ] ||
     fail 'the fixture caller path would select another rustc than its stub'
 echo 'all:' > "$T3/src/Makefile"

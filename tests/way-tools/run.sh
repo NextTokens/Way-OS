@@ -3156,11 +3156,11 @@ shutdown_case "$SCRATCH/none" "$SCRATCH/none" "$SCRATCH/none"
 instance pass "a disk that is kept is shut down in the normal way" WL_INSTANCE_COMMIT=$NAME-kept
 if grep -q 'way.shutdown=judged' "$SCRATCH/case/arguments"; then got=told; else got="not told"; fi
 expect told "$got" "run-instance has a kept disk shut down in the normal way"
-rm -f "$WL/local/build/instance/$NAME-kept.qcow2"
+rm -f "$DEBIAN_DISKS/$NAME-kept.qcow2"
 
 # The target drive (WL_INSTANCE_TARGET): attached empty under a stable serial, kept after a passing
 # run under the caller's name, deleted after a failing one, and refused with WL_INSTANCE_COMMIT.
-KEPT=$WL/local/build/instance/$NAME-target.target.qcow2
+KEPT=$DEBIAN_DISKS/$NAME-target.target.qcow2
 rm -f "$KEPT" "$SCRATCH/case/target-pattern"
 shutdown_case "$SCRATCH/none" "$SCRATCH/none" "$SCRATCH/none"
 printf '5a\n' > "$SCRATCH/case/target-pattern"
@@ -3185,7 +3185,7 @@ instance_change grep -v "$PROOF"
 instance fail "a failing run with a target drive" WL_INSTANCE_TARGET=$NAME-target WL_INSTANCE_TARGET_SIZE=16M
 got=kept
 [ -e "$KEPT" ] || got=deleted
-ls -d "$WL/local/build/instance/run-"* > /dev/null 2>&1 && got="$got, and a run's disks are left"
+ls -d "$DEBIAN_DISKS/run-"* > /dev/null 2>&1 && got="$got, and a run's disks are left"
 expect deleted "$got" "run-instance deletes the target drive of a failing run"
 grep -q 'the target drive of a run that did not pass is deleted' "$SCRATCH/run.out" && got=said || got="not said"
 expect said "$got" "run-instance says that it deleted the target drive"
@@ -3211,7 +3211,7 @@ for kind in file folder link; do
     folder) [ -d "$KEPT" ] && [ ! -L "$KEPT" ] && [ -z "$(ls -A "$KEPT")" ] && got=untouched || got=changed ;;
     link) [ -L "$KEPT" ] && [ -z "$(ls -A "$KEPT.real")" ] && got=untouched || got=changed ;;
     esac
-    ls -d "$WL/local/build/instance/run-"* > /dev/null 2>&1 && got="$got, and a run's disks are left"
+    ls -d "$DEBIAN_DISKS/run-"* > /dev/null 2>&1 && got="$got, and a run's disks are left"
     grep -q "the target drive could not be kept: $KEPT is not this run's drive" "$SCRATCH/run.out" || got="$got, not said"
     expect untouched "$got" "run-instance leaves a $kind that took the target drive's name as it was, and keeps nothing"
 done

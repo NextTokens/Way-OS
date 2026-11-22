@@ -70,3 +70,6 @@ mtools
 dosfstools
 fsverity
 libfsverity0
+
+# The small test guests' whole userland (tools/mk-initramfs.sh): a static BusyBox.
+busybox-static

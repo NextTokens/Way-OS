@@ -89,8 +89,13 @@ def main():
         machine = Path('/usr/bin/swtpm')
         link = work / 'swtpm-link'
         link.symlink_to(machine)
+        # A selected tool root without the emulator (its MANIFEST and nothing else): the earlier
+        # base's root was one; the checkout need not carry it for this case.
+        bare = work / 'root-without-swtpm'
+        bare.mkdir()
+        (bare / 'MANIFEST').write_text('# a tool root without swtpm\n')
         for label, extra, words in (
-                ('the earlier tool root', {'WL_TOOLROOT': ROOT / 'local/toolroot'}, 'has no swtpm'),
+                ('a tool root without the emulator', {'WL_TOOLROOT': bare}, 'has no swtpm'),
                 ('an emulator outside the tool root', {'WL_TOOLROOT': TOOLROOT, 'WL_SWTPM': machine}, 'is not inside the tool root'),
                 ('an emulator link out of the tool root', {'WL_TOOLROOT': TOOLROOT, 'WL_SWTPM': link}, 'is not inside the tool root')):
             scratch = work / ('refused-' + secrets.token_hex(2))

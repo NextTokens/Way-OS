@@ -34,6 +34,12 @@ if [ "${WL_KERNEL_VARIANT_BUILD:-0}" != 1 ]; then
     fi
     exec sh tools/kernel-variant.sh secureboot
 fi
+# A guest build boots the builder guest with WL_KERNEL_GUEST_BOOT, a kernel output the runner holds:
+# kernel outputs are held before the keys (tools/kernel-out.sh), so it is held here first.
+if [ "${WL_KERNEL_BUILDER:-host}" = guest ]; then
+    . "$WL/tools/kernel-out.sh"
+    kernel_hold "${WL_KERNEL_GUEST_BOOT:?WL_KERNEL_GUEST_BOOT names the kernel the builder guest boots}"
+fi
 secureboot_keys
 export TMPDIR=$(secureboot_scratch)
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus

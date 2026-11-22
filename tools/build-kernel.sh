@@ -427,6 +427,17 @@ is_resolution() {
     return 1
 }
 
+# The positional parameters belong to this helper, leaving validate's make targets intact.
+check_product_config() {
+    set -- $test_fragments
+    if [ "$#" -gt 0 ]; then
+        python3 "$WL/tools/product-kernel.py" --check-config "$OUT/.config" 'build-kernel' \
+            --allow-fragments "$@" >&2
+    else
+        python3 "$WL/tools/product-kernel.py" --check-config "$OUT/.config" 'build-kernel' >&2
+    fi
+}
+
 stale=0
 [ -f "$OUT/.config" ] || stale=1
 fragment_set=$(printf '%s\n' $FRAGMENTS)
@@ -510,6 +521,13 @@ FNR == 1 { dangling(); marker = ""; name = FILENAME; sub(/.*\//, "", name); nfil
         if (marker != "") err(name ":" mline ": the override of " opt " overrides nothing (no earlier fragment sets it)")
         nopt++
     }
+    if (marker != "" && reason ~ /^product-test-allow /) {
+        allowed = reason
+        sub(/^product-test-allow /, "", allowed)
+        sub(/:.*/, "", allowed)
+        if (allowed != opt || (val != "y" && val != "m"))
+            err(name ":" mline ": product-test-allow must name the enabled option " opt)
+    }
     value[opt] = val; from[opt] = name; marker = ""
 }
 END {
@@ -540,19 +558,22 @@ case "$guard" in
 "guard pass "*) ;;
 *) echo "build-kernel: the fragment check did not complete" >&2; rm -f "$wanted"; return 1 ;;
 esac
-case " $FRAGMENTS " in
-*" $WL/kernel/configs/way-product.config "*)
-    # These two guest test variants deliberately enable one injection facility each. They
-    # are never signed or shipped; a product variant that merges their test fragment still
-    # reaches this check because kernel-variant.sh passes its own variant name.
-    case "${WL_KERNEL_VARIANT:-}" in auditquote-delay|sak) : ;;
-    *)
-    if ! python3 "$WL/tools/product-kernel.py" --check-config "$OUT/.config" 'build-kernel' >&2; then
+product_seen=
+test_fragments=
+for fragment in $FRAGMENTS; do
+    if [ "$fragment" -ef "$WL/kernel/configs/way-product.config" ]; then
+        product_seen=yes
+        test_fragments=
+    elif [ -n "$product_seen" ]; then
+        test_fragments="${test_fragments:+$test_fragments }$fragment"
+    fi
+done
+if [ -n "$product_seen" ]; then
+    if ! check_product_config; then
         rm -f "$wanted"
         return 1
-    fi ;;
-    esac ;;
-esac
+    fi
+fi
 
 # way-hardening.config names every symbol whose value its requests change (Kconfig defaults,
 # selects, and symbols that appear or vanish with them), so the check above holds each one and a

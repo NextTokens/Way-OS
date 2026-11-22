@@ -38,10 +38,14 @@ says it is not set, is refused naming the option.
 
 Usage: python3 tools/product-kernel.py <kernel> [<label>]
        python3 tools/product-kernel.py --check-config <.config> [<label>]
+       python3 tools/product-kernel.py --check-config <.config> <label> --allow-fragments <test-fragment>...
        python3 tools/product-kernel.py --extract <kernel> [<label>]
        python3 tools/product-kernel.py --uki <uki> <kernel> [<label>]
   kernel     the kernel file
   label      names the kernel in the messages (default: the path)
+  --allow-fragments  for a build guard only: allow listed options named by an immediately
+             following # override: product-test-allow CONFIG_...: reason line in a test
+             fragment after way-product.config. The artifact check has no allowance.
   --extract  print the kernel's one embedded configuration, read and verified as above, to
              standard output, byte for byte as Kconfig wrote it, without checking the fragments'
              options; a kernel whose configuration cannot be read that way is refused on
@@ -120,9 +124,35 @@ def wanted():
     return want
 
 
-def check_config(path, label):
+ALLOW = re.compile(r'^# override: product-test-allow (CONFIG_[A-Z0-9_]+): (.+)$')
+
+
+def test_allowances(fragments, options):
+    """Only explicit, adjacent test-fragment overrides may pass the build guard."""
+    allowed = set()
+    for fragment in fragments:
+        lines = fragment.read_text().splitlines()
+        for number, line in enumerate(lines, 1):
+            if not line.startswith('# override: product-test-allow'):
+                continue
+            marker = ALLOW.fullmatch(line)
+            if not marker:
+                raise Refused(f'{fragment.name}:{number}: malformed product-test-allow line')
+            option = marker[1]
+            if option not in options:
+                raise Refused(f'{fragment.name}:{number}: {option} is not on the shared test list')
+            if number >= len(lines) or lines[number] not in (f'{option}=y', f'{option}=m'):
+                raise Refused(f'{fragment.name}:{number}: {option} allowance must be directly above its enabled option')
+            if option in allowed:
+                raise Refused(f'{fragment.name}:{number}: duplicate allowance for {option}')
+            allowed.add(option)
+    return allowed
+
+
+def check_config(path, label, allow_fragments=()):
     """Check the shared test list in a resolved .config (build and image gates)."""
     options = test_options()
+    allowed = test_allowances(allow_fragments, options)
     # Also require the fragment to make every listed refusal explicit in the product build.
     wanted()
     data = path.read_bytes()
@@ -145,12 +175,13 @@ def check_config(path, label):
                     raise Refused(f'{match[1]} is declared twice')
                 have[match[1]] = 'n'
     faults = [f'{option}: wanted not set, found {have[option]}'
-              for option in sorted(options) if have.get(option, 'n') != 'n']
+              for option in sorted(options) if option not in allowed and have.get(option, 'n') != 'n']
     for fault in faults:
         print(f'product-kernel: {label}: refused: {fault}')
     if faults:
         return 1
-    print(f'product-kernel: {label}: passes: {len(options)} test and injection options off')
+    print(f'product-kernel: {label}: passes: {len(options) - len(allowed)} test and injection options off'
+          + (f'; test fragment allows {", ".join(sorted(allowed))}' if allowed else ''))
     return 0
 
 
@@ -357,6 +388,14 @@ def extract(path, label):
 
 
 def main(argv):
+    if len(argv) >= 6 and argv[1] == '--check-config' and argv[4] == '--allow-fragments':
+        label = argv[3]
+        try:
+            return check_config(Path(argv[2]), label, [Path(name) for name in argv[5:]])
+        except Exception as error:
+            reason = str(error) if isinstance(error, Refused) else f'{type(error).__name__}: {error}'
+            print(f'product-kernel: {label}: refused: {reason}')
+            return 1
     if len(argv) in (3, 4) and argv[1] == '--check-config':
         label = argv[3] if len(argv) == 4 else argv[2]
         try:

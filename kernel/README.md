@@ -10,23 +10,26 @@
   `/proc/config.gz` stay, as that file says). The product variants are `image`, `secureboot`
   and `release`; `instance` boots their user space with the same product exclusions.
   `auditquote-delay` and `sak` are guest test variants. They merge the product fragment for its
-  other settings, then deliberately enable one test facility each with an override line;
+  other settings, then deliberately enable one test facility each with a named allowance;
   neither is a kernel accepted by the artifact check.
   `configs/product-test-options.tsv` is the single reasoned list of test and injection
   facilities to keep off. Each is named as not set in `way-product.config`, including symbols
-  that a parent menu currently hides. The list was assembled from the kernel's testing and
-  fault-injection menus, Kconfig prompts and help outside those menus, the project's patch
-  series, and the product configuration reviews. A facility with a neutral prompt and help
-  outside those menus can escape that scan; review new Kconfig menus and help at each rebase.
+  that a parent menu currently hides. The scan inspected prompted bool/tristate entries in
+  testing and fault-injection menus, prompts and help in other x86-relevant Kconfig files,
+  the project's patch series, and product configuration reviews. Names locate candidates;
+  prompt, help and purpose decide inclusion. A facility with neutral or misleading Kconfig
+  text, an unreviewed menu or an indirect select can escape; review Kconfig and resolved
+  variants at each rebase.
   A fragment may change a value an earlier fragment set only with `# override: <why>` on the
   line directly above; any other change fails the build, naming the option and both fragments.
   The last fragment to name an option then decides, and the build refuses an option whose last
   value the configuration does not hold (lost to a dependency, or brought back by a select).
   The build also checks the resolved configuration against `product-test-options.tsv` whenever
-  it merges `way-product.config`; an override cannot turn a listed facility on. A refusal
-  names the option. The two named guest test variants are exempt from that product gate;
-  their overrides remain subject to the general fragment guard. A product variant that merges
-  either test fragment is still refused.
+  it merges the product fragment, identified by file identity. A test fragment after it may
+  enable a listed option only with `# override: product-test-allow CONFIG_NAME: <why>` directly
+  above that option. The build gate exempts exactly those named options and refuses any other
+  listed option it finds on. The artifact check has no exemption, so a kernel built with a
+  test fragment cannot enter a signed or published image.
   Values are compared as text, so a fragment must spell each value as Kconfig writes it in
   `.config`; when the texts differ the build refuses and names what `.config` holds. (The
   numbers tried kept their spelling, `200000` and `0X200000` for a hex option, and an invalid

@@ -10,7 +10,11 @@ drive.py QMP, tools/instance/screenshot.sh). Here a stand-in QEMU binds the two 
 given, relative to its working folder, and answers on qmp.sock: from a run folder whose absolute
 path is 200 bytes long, a client connecting as desktop.QMP does reads QEMU's greeting; under an
 inherited umask of 000 the sockets are private; a socket folder that is not this user's private
-one (mode 0755, or a link) is refused before QEMU starts. Nothing is booted.
+one (mode 0755, or a link) is refused before QEMU starts. A display instance's extra QEMU
+arguments are closed: the options the tracked callers pass (the Secure Boot boot's whole set)
+start QEMU; any other option (-object with a mem-path, -blockdev with a filename, -incoming
+file:, relative or absolute) is refused by its name, and a relative path inside an allowed one
+(filename=, file=, path=) is refused, each before QEMU starts. Nothing is booted.
 Run: WL_TOOLS_TEST_SCRATCH=<folder> python3 -B tests/way-tools/display_sockets_test.py
 """
 import os
@@ -56,7 +60,7 @@ client.close()
 '''
 
 
-def boot(run, disk, standin, umask=None):
+def boot(run, disk, standin, umask=None, extra=()):
     """boot.sh with the stand-in, its run folder run; (status, output, greeting read through
     desktop.QMP's way of connecting)."""
     sys.path.insert(0, str(ROOT / 'tests/way-desktop'))
@@ -67,7 +71,7 @@ def boot(run, disk, standin, umask=None):
     out_path = SCRATCH / 'boot.out'
     with out_path.open('wb') as output:
         process = subprocess.Popen(['sh', str(ROOT / 'tools/instance/boot.sh'), 'display-sockets', str(disk),
-                                    str(run / 'serial.log')], env=env, stdin=subprocess.DEVNULL,
+                                    str(run / 'serial.log'), *extra], env=env, stdin=subprocess.DEVNULL,
                                    stdout=output, stderr=subprocess.STDOUT,
                                    preexec_fn=(lambda: os.umask(umask)) if umask is not None else None)
         deadline = time.monotonic() + 20
@@ -168,6 +172,44 @@ def main():
         status, out, _ = boot(case, disk, standin)
         if status == 0 or 'is not a private folder of this user' not in out or addresses.exists():
             failures.append(f'a socket folder {name} was not refused before QEMU: {status} {out[-200:]!r}')
+    # The caller's extra QEMU arguments on a display run: closed to the tracked callers' options.
+    private = SCRATCH / 'options'
+    absolute = SCRATCH / 'abs'
+    tracked = ['-machine', 'smm=on', '-global', 'driver=cfi.pflash01,property=secure,value=on',
+               '-drive', f'if=pflash,format=raw,unit=0,readonly=on,file={absolute}/code.fd',
+               '-drive', f'if=pflash,format=raw,unit=1,file={absolute}/vars.fd',
+               '-chardev', f'socket,id=waytpm,path={absolute}/tpm.sock',
+               '-tpmdev', 'emulator,id=waytpm,chardev=waytpm', '-device', 'tpm-tis,tpmdev=waytpm']
+    refused = [
+        ('-object with a relative mem-path', ['-object', 'memory-backend-file,id=m,size=64M,mem-path=memory'],
+         'takes no QEMU option -object'),
+        ('-object with an absolute mem-path', ['-object', f'memory-backend-file,id=m,size=64M,mem-path={absolute}/m'],
+         'takes no QEMU option -object'),
+        ('-blockdev with a relative filename', ['-blockdev', 'driver=file,node-name=d,filename=disk.raw'],
+         'takes no QEMU option -blockdev'),
+        ('-blockdev with an absolute filename', ['-blockdev', f'driver=file,node-name=d,filename={absolute}/d'],
+         'takes no QEMU option -blockdev'),
+        ('-incoming file: relative', ['-incoming', 'file:state'], 'takes no QEMU option -incoming'),
+        ('-incoming file: absolute', ['-incoming', f'file:{absolute}/state'], 'takes no QEMU option -incoming'),
+        ('a relative filename= in an allowed -drive', ['-drive', 'driver=file,filename=disk.raw,if=virtio'],
+         'a relative path in a QEMU argument: filename=disk.raw'),
+        ('a relative file= in an allowed -drive', ['-drive', 'file=disk.raw,if=virtio'],
+         'a relative path in a QEMU argument: file=disk.raw'),
+        ('a relative path= in an allowed -chardev', ['-chardev', 'socket,id=t,path=tpm.sock'],
+         'a relative path in a QEMU argument: path=tpm.sock'),
+        ('an option without its value', ['-device'], 'without its value'),
+    ]
+    for name, extra, words in [('the tracked callers\' options (the Secure Boot set)', tracked, None)] + refused:
+        shutil.rmtree(private, ignore_errors=True)
+        private.mkdir(mode=0o700)
+        os.chmod(private, 0o700)
+        addresses.unlink(missing_ok=True)
+        status, out, greeting = boot(private, disk, standin, extra=extra)
+        if words is None:
+            if status != 0 or greeting != GREETING:
+                failures.append(f'{name}: not started: {status} {out[-200:]!r}')
+        elif status == 0 or words not in out or addresses.exists():
+            failures.append(f'{name}: not refused before QEMU ({status}): {out[-200:]!r}')
     shutil.rmtree(SCRATCH, ignore_errors=True)
     for failure in failures:
         print(f'display-sockets-test: FAIL {failure}')
@@ -176,7 +218,9 @@ def main():
     print(f'display-sockets-test: PASS ({len(DISPLAY_CALLERS)} tracked display callers of boot.sh, each starting one with '
           'a private folder; a run folder of 200 bytes: vnc.sock and qmp.sock bound by their relative '
           'names from inside it, private under an umask of 000, the control socket answering a client that '
-          'connects as desktop.QMP does; a socket folder open to others, or a link, refused before QEMU)')
+          'connects as desktop.QMP does; a socket folder open to others, or a link, refused before QEMU; the '
+          'tracked callers\' options accepted, 6 other options and 3 relative paths in allowed ones and an '
+          'option without its value refused before QEMU)')
 
 
 if __name__ == '__main__':

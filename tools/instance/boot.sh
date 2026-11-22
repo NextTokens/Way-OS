@@ -41,6 +41,25 @@ WL=$(cd "$(dirname "$0")/../.." && pwd)
 [ $# -ge 3 ] || { echo "usage: boot.sh <name> <disk.qcow2> <serial.log> [qemu arguments...]" >&2; exit 2; }
 NAME="$1"; DISK="$2"; LOG="$3"
 shift 3
+fail() { echo "boot: $*" >&2; exit 2; }
+# A display instance starts QEMU from inside its run folder (below), so a caller's extra QEMU
+# arguments are closed there: only the options the tracked callers pass (the runner's drives,
+# the Secure Boot boot's firmware, TPM and machine settings: -drive, -chardev, -tpmdev, -device,
+# -machine, -global), each with its one value; any other option is refused by its name.
+if [ "${WL_INSTANCE_DISPLAY:-0}" = 1 ]; then
+    expect=option
+    for argument in "$@"; do
+        if [ "$expect" = option ]; then
+            case "$argument" in
+            -drive|-chardev|-tpmdev|-device|-machine|-global) expect=value ;;
+            *) fail "a display instance takes no QEMU option $argument from its caller (only -drive, -chardev, -tpmdev, -device, -machine, -global)" ;;
+            esac
+        else
+            expect=option
+        fi
+    done
+    [ "$expect" = option ] || fail "a QEMU option without its value at the end of the caller's arguments"
+fi
 # What this boot makes (the display's sockets) is this user's alone, whatever the caller's umask.
 umask 077
 # A display instance starts QEMU from inside its run folder (below): every path QEMU is given is
@@ -62,7 +81,6 @@ case "$HEADROOM" in ''|*[!0-9]*) echo "boot: WL_VM_MEMORY_HEADROOM $HEADROOM is 
 CPUS="${WL_VM_CPUS:-4}"
 SECONDS_LIMIT="${WL_VM_SECONDS:-600}"
 
-fail() { echo "boot: $*" >&2; exit 2; }
 # kernel_tmpdir: a suite's TMPDIR that does not exist yet (a clean checkout's local/tmp/<suite>) is
 # made before the shared check (tools/kernel-guest-verify.sh) makes its scratch in it, when the
 # path, resolved physically from its nearest existing folder, lies inside the checkout's
@@ -182,18 +200,21 @@ if [ "${WL_INSTANCE_DISK_BOOT:-0}" != 1 ]; then
     [ -z "$INITRD" ] || set -- -initrd "$INITRD" "$@"
 fi
 if [ "${WL_INSTANCE_DISPLAY:-0}" = 1 ]; then
-    # Started from inside the run folder: no path the callers gave QEMU may be relative (file=,
-    # path= and logfile= values, and the argument of -kernel, -initrd, -bios, -pflash), or it would
-    # be read there; the ones made here are absolute already.
+    # Started from inside the run folder: no path QEMU is given may be relative, or it would be
+    # read there: the values of file=, path=, logfile=, filename=, mem-path=, script= and
+    # downscript=, the argument of -kernel, -initrd, -bios, -pflash, and -incoming's file: form.
+    # The ones made here are absolute already.
     previous=
     for argument in "$@"; do
         case "$previous" in -kernel|-initrd|-bios|-pflash)
             case "$argument" in /*) ;; *) fail "a relative path for $previous: $argument" ;; esac ;;
+        -incoming)
+            case "$argument" in file:/*) ;; file:*) fail "a relative path for -incoming: $argument" ;; esac ;;
         esac
         rest=$argument
         while [ -n "$rest" ]; do
             part=${rest%%,*}
-            case "$part" in file=*|path=*|logfile=*)
+            case "$part" in file=*|path=*|logfile=*|filename=*|mem-path=*|script=*|downscript=*)
                 case "${part#*=}" in /*) ;; *) fail "a relative path in a QEMU argument: $part" ;; esac ;;
             esac
             case "$rest" in *,*) rest=${rest#*,} ;; *) rest= ;; esac

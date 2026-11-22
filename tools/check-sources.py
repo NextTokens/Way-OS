@@ -27,6 +27,7 @@ HEX = re.compile(r'^[0-9a-f]{64}$')
 ATOM = re.compile(r'^[A-Za-z0-9][A-Za-z0-9+._:~\-]*$')
 MAX_TEXT = 128 * 1024 * 1024
 MAX_INDEX = 80 * 1024 * 1024
+MAX_LINE = 262144
 # At 1,024 UTF-8 bytes per name, each retained name collection has at most
 # 200,000 * 1,024 = 204,800,000 name bytes; image link targets can add the same
 # bound. Python container overhead and separately capped captures add to this.
@@ -268,7 +269,7 @@ def stanzas(data, limit=MAX_ENTRIES):
         raise Refusal('index encoding') from error
     out, item, key = [], {}, None
     for line in lines + ['']:
-        require(len(line) <= 65536, 'index line size')
+        require(len(line) <= MAX_LINE, 'index line size')
         if not line:
             if item:
                 out.append(item)

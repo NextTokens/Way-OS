@@ -54,31 +54,43 @@ def cache_path(cache, target):
         check.require(stat.S_ISDIR(parent.lstat().st_mode), 'cache path kind')
 
 
-def fetch(url, target, proof, cache=Path('local/downloads/debian-sources')):
-    """Proof is (size, sha256); cache only complete verified bytes."""
+def fetch(url, target, proof, cache=Path('local/downloads/debian-sources'), limit=None):
+    """Proof is (size, sha256) or (None, sha256) with limit; cache only verified bytes."""
     snapshot_url(url)
     cache_path(cache, target)
+    expected_size, expected_sha = proof
+    check.require(isinstance(expected_sha, str) and check.HEX.fullmatch(expected_sha),
+                  'source response digest')
+    if expected_size is None:
+        check.require(isinstance(limit, int) and limit > 0, 'source response size')
+        bound = limit
+    else:
+        check.require(isinstance(expected_size, int) and expected_size >= 0, 'source response size')
+        bound = expected_size
     if target.exists() or target.is_symlink():
-        check.require(check.digest(target, proof[0]) == proof, 'cached source digest')
+        actual = check.digest(target, bound)
+        check.require(actual == proof if expected_size is not None else actual[1] == expected_sha,
+                      'cached source digest')
         return False
     with tempfile.NamedTemporaryFile(dir=target.parent) as temporary:
         h, size = hashlib.sha256(), 0
         # Allow a minute of setup, then at least 256 KiB/s for the pinned size.
-        deadline = time.monotonic() + 60 + proof[0] / 262144
+        deadline = time.monotonic() + 60 + bound / 262144
         req = request.Request(url, headers={'User-Agent': 'waylinux-source-bundle/1'})
         with OPENER.open(req, timeout=45) as response:
             snapshot_url(response.geturl())
             while True:
                 check.require(time.monotonic() <= deadline, 'source response time')
-                block = response.read1(min(65536, proof[0] + 1 - size))
+                block = response.read1(min(65536, bound + 1 - size))
                 check.require(time.monotonic() <= deadline, 'source response time')
                 if not block:
                     break
                 size += len(block)
-                check.require(size <= proof[0], 'source response size')
+                check.require(size <= bound, 'source response size')
                 h.update(block)
                 temporary.write(block)
-        check.require((size, h.hexdigest()) == proof, 'source response digest')
+        check.require((size, h.hexdigest()) == proof if expected_size is not None
+                      else h.hexdigest() == expected_sha, 'source response digest')
         check.require(time.monotonic() <= deadline, 'source response time')
         temporary.flush()
         os.chmod(temporary.name, 0o644)

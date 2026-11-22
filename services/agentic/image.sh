@@ -47,8 +47,10 @@ cc -static -O2 -Wall -Wextra -Werror $home_map -ffile-prefix-map="$WL=/waylinux"
 cp "$WL_AGENTIC_OUT/bin/way-agentic" "$payload/agentic/"
 built_here='agentic/way-agentic agentic/console-drain'
 fi
-cp services/agentic/way-action services/agentic/user-start services/agentic/user-runtime-clean services/agentic/user-failed services/agentic/*.service services/agentic/50-way-agentic.rules services/agentic/install-guest.sh "$payload/agentic/"
-cp services/agentic/examples/* "$payload/agentic/examples/"
+# The runtime files and examples: the tracked ones only, as the staging check names them
+# (image/packages/check.py --agentic-members), never the folders as they lie.
+members=$(python3 -I image/packages/check.py --agentic-members)
+(cd services/agentic && printf '%s\n' "$members" | xargs -d '\n' cp --parents -t "$payload/agentic")
 # The base builder captures its deterministic archives at the end. Move that
 # capture after this package's installation in the private staged payload.
 grep -qx 'bash ./archive.sh' "$payload/test.sh" || {
@@ -69,7 +71,8 @@ bash ./archive.sh
 GUEST
 # shellcheck disable=SC2086  # the two staged programs of the earlier base, or none
 (cd "$payload" && sha256sum agentic/*service $built_here agentic/way-action agentic/user-start agentic/user-runtime-clean agentic/user-failed agentic/examples/*) >"$payload/agentic.manifest"
-# On Debian the payload holds no compiled file (image/build.sh checked it; agentic/ is checked here).
+# On Debian the staging check runs again with agentic/ staged (image/packages/check.py --payload):
+# agentic/ must hold exactly the listed runtime files.
 [ "$DIST" = ubuntu ] || python3 -I image/packages/check.py --payload "$payload"
 # Include the modified builder in the original image's exact binary manifest.
 sed -i '/  test.sh$/d' "$payload/manifest"

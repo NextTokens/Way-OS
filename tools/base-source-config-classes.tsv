@@ -22,4 +22,5 @@ tools/guest/kernel-export.list	config-local
 tools/guest/kernel-tools.list	guest-pin
 tools/instance/debian/image.env	config-local
 tools/instance/debian/seed/user-data	config-local
+tools/instance/image.env	vendor
 tools/toolroot-packages.list	pinned-source

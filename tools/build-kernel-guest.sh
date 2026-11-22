@@ -338,14 +338,18 @@ done
 # (tools/guest/build-kernel.sh, sign/): the key travels on the run's read-only payload disk, which
 # the runner deletes when the run ends, and on a tmpfs of the guest; it never enters an output.
 # Every file the build reads from its output, and the certificate, must be certificates only
-# (tools/key-absent.py --certificate-only: PEM certificate blocks and nothing else; a private key
-# in PEM or DER, or any other byte, is refused before anything is staged).
+# and is staged by tools/key-absent.py --stage: opened once without following a link (for an
+# output file, no link anywhere below the output either), a regular file, checked (certificates
+# only: a private key in PEM or DER, or any other byte, is refused), and exactly the checked bytes
+# written to a new file. The certificate is staged once, into this script's scratch, and every
+# copy of it is made from there.
 sign_key=${WL_KERNEL_GUEST_MODULE_KEY:-} sign_cert=${WL_KERNEL_GUEST_MODULE_CERT:-}
 [ -z "$sign_key" ] || [ -n "$sign_cert" ] || fail 'WL_KERNEL_GUEST_MODULE_KEY without WL_KERNEL_GUEST_MODULE_CERT'
 if [ -n "$sign_cert" ]; then
-    [ -f "$sign_cert" ] || fail "no certificate $sign_cert"
-    prlimit --core=1:1 -- python3 "$WL/tools/key-absent.py" --certificate-only "$sign_cert" >&2 ||
-        fail "the certificate $sign_cert is not certificates only"
+    staged_cert=$scratch/module-cert.pem
+    prlimit --core=1:1 -- python3 "$WL/tools/key-absent.py" --stage "$sign_cert" "$staged_cert" >&2 ||
+        fail "the certificate $sign_cert is not a regular file of certificates only"
+    sign_cert=$staged_cert
 fi
 if [ -n "$sign_key" ]; then
     [ -f "$sign_key" ] && grep -q 'PRIVATE KEY' "$sign_key" || fail "no private key in $sign_key"
@@ -363,12 +367,11 @@ for fragment in "$@"; do
                mkdir -p "$payload/out-inputs/$(dirname -- "$value")"
                install -m 644 "$sign_cert" "$payload/out-inputs/$value"
                echo "build-kernel-guest: the module signing certificate goes to the guest's output as $value (the configuration names it)" >&2
-           elif [ -f "$OUT/$value" ]; then
-               prlimit --core=1:1 -- python3 "$WL/tools/key-absent.py" --certificate-only "$OUT/$value" >&2 ||
-                   fail "the output's $value is not certificates only: a guest build takes no other file from its output"
+           elif [ -e "$OUT/$value" ] || [ -L "$OUT/$value" ]; then
                case "$value" in *..*) fail "the fragment $fragment names $value, outside the output" ;; esac
                mkdir -p "$payload/out-inputs/$(dirname -- "$value")"
-               cp "$OUT/$value" "$payload/out-inputs/$value"
+               prlimit --core=1:1 -- python3 "$WL/tools/key-absent.py" --stage --below "$OUT" "$OUT/$value" "$payload/out-inputs/$value" >&2 ||
+                   fail "the output's $value is not a regular file of certificates only below the output: a guest build takes no other file from its output"
                chmod 600 "$payload/out-inputs/$value"
                echo "build-kernel-guest: the output's $value goes to the guest's output (the configuration names it)" >&2
            fi ;;

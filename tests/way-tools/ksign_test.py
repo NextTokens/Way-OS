@@ -90,11 +90,55 @@ def main():
         mixed = work / 'mixed.pem'
         mixed.write_bytes(cert.read_bytes() + key.read_bytes())
         check('a certificate followed by a key fails it', cert_only(mixed) == 1)
+        def stage(*args):
+            done = subprocess.run([sys.executable, '-B', str(ROOT / 'tools/key-absent.py'), '--stage', *map(str, args)],
+                                  capture_output=True, text=True, timeout=60)
+            return done.returncode, done.stdout + done.stderr
+        code, text = stage(cert, work / 'staged.pem')
+        check('a certificate is staged byte for byte', code == 0 and (work / 'staged.pem').read_bytes() == cert.read_bytes(), text)
+        (work / 'link.pem').symlink_to(cert)
+        code, text = stage(work / 'link.pem', work / 'staged-link.pem')
+        check('a link to a valid certificate is refused, nothing staged',
+              code == 1 and not (work / 'staged-link.pem').exists(), text)
+        base = work / 'base'
+        (base / 'real').mkdir(parents=True)
+        shutil.copy(cert, base / 'real/cert.pem')
+        (base / 'linked').symlink_to(base / 'real')
+        code, text = stage('--below', base, base / 'real/cert.pem', work / 'staged-below.pem')
+        check('a certificate below the output folder is staged', code == 0, text)
+        code, text = stage('--below', base, base / 'linked/cert.pem', work / 'staged-component.pem')
+        check('a linked folder below the output folder is refused, nothing staged',
+              code == 1 and not (work / 'staged-component.pem').exists(), text)
+        code, text = stage('--below', base, base / 'real', work / 'staged-folder.pem')
+        check('a folder is refused (not a regular file)', code == 1 and not (work / 'staged-folder.pem').exists(), text)
+        code, text = stage(key, work / 'staged-key.pem')
+        check('a private key is refused, nothing staged', code == 1 and not (work / 'staged-key.pem').exists(), text)
+        # The source swapped for a key after it was read and before the check ends: the staged
+        # bytes are the ones checked, read once from one descriptor.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('key_absent', ROOT / 'tools/key-absent.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        swapped = work / 'swapped.pem'
+        shutil.copy(cert, swapped)
+        checked = module.certificate_only
+
+        def swap_then_check(path, data=None):
+            swapped.write_bytes(key.read_bytes())
+            return checked(path, data)
+        module.certificate_only = swap_then_check
+        try:
+            module.stage(str(swapped), str(work / 'staged-swap.pem'))
+        except SystemExit:
+            pass
+        check('a source swapped after it was read: the staged bytes are the checked certificate',
+              (work / 'staged-swap.pem').read_bytes() == cert.read_bytes())
         guest = (ROOT / 'tools/build-kernel-guest.sh').read_text()
         check('the guest build stages the key on the payload only and the certificate as the input',
               'install -m 600 "$sign_key" "$payload/sign/key.pem"' in guest and
               'install -m 644 "$sign_cert" "$payload/out-inputs/$value"' in guest and
-              '--certificate-only "$OUT/$value"' in guest and '--certificate-only "$sign_cert"' in guest)
+              '--stage --below "$OUT" "$OUT/$value" "$payload/out-inputs/$value"' in guest and
+              '--stage "$sign_cert" "$staged_cert"' in guest and 'cp "$OUT/$value"' not in guest)
         script = (ROOT / 'image/secureboot/build-kernel.sh').read_text()
         opening = 'if [ "${WL_KERNEL_BUILDER:-host}" = guest ]; then\n    # The guest build signs'
         branch = script[script.index(opening):script.index('\nfi\n', script.index(opening))]

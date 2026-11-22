@@ -2207,6 +2207,8 @@ for raw in tracked:
         source = source[:start] + source[end:]
     if re.search(r'local/toolroot(?![-\w])', source):
         raise SystemExit(f'{name}: build path names the retired tool root')
+if '. "$WL/env.sh"' not in (root / 'desktop/prompt/build.sh').read_text():
+    raise SystemExit('desktop/prompt/build.sh: checkout build bypasses the selected compiler')
 PY
 expect 0 "$status" "every independent base consumer defaults to Debian"
 # The second layer, which does not depend on how a default is spelled: every place code names

@@ -18,6 +18,11 @@
 # them statically, for the test guests that carry a build of this machine.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+# A checkout build uses the selected tool root's compiler wrappers. The builder guest
+# stages this recipe without env.sh and supplies its own compilers and PAM paths.
+if [ -f "$WL/env.sh" ]; then
+    . "$WL/env.sh"
+fi
 TMPDIR=${WL_PROMPT_SCRATCH:-$WL/local/tmp/way-prompt}
 OUT=${WL_PROMPT_OUT:-$WL/local/build/way-prompt}
 SRC=${WL_KERNEL_SRC:-$WL/linux}

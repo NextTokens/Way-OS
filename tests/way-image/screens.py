@@ -95,11 +95,12 @@ def wallpaper_overview_visible(image, minimum=0.98, workspace=0.92):
 
 
 # The greeter's logo on the Debian image (the brand's dark wordmark, the login screen's logo key):
-# GDM draws it at its own size (260x64) centred near the bottom, measured on the kept Debian
-# greeter at (510, 706). Matched on the wordmark's own ink, rendered here (svg.py), over a small
-# window of places around that one; Debian's or the earlier base's logo there does not match.
+# GDM draws it at its own size (260x64) centred near the bottom; its height moves with the
+# greeter's content (measured at (510, 706) on a kept Debian greeter, at (510, 692) on the B6.3
+# image's walk). Matched on the wordmark's own ink, rendered here (svg.py), at every place of a
+# window around (510, 700); Debian's or the earlier base's logo there does not match.
 GREETER_GROUND = OVERVIEW_SURROUND
-GREETER_LOGO_AT = (510, 706)
+GREETER_LOGO_AT = (510, 700)
 
 
 def _greeter_logo():
@@ -110,14 +111,14 @@ def _greeter_logo():
     return mark, ink[::3]
 
 
-def greeter_logo_share(image, reach=12, tolerance=30):
+def greeter_logo_share(image, reach=(6, 20), tolerance=30):
     """The best share of the wordmark's ink points that the screen shows, over the places within
-    `reach` pixels of GREETER_LOGO_AT."""
+    `reach` (x, y) pixels of GREETER_LOGO_AT."""
     image = image.convert('RGB')
     mark, ink = _greeter_logo()
     best = 0.0
-    for oy in range(GREETER_LOGO_AT[1] - reach, GREETER_LOGO_AT[1] + reach + 1, 2):
-        for ox in range(GREETER_LOGO_AT[0] - reach, GREETER_LOGO_AT[0] + reach + 1, 2):
+    for oy in range(GREETER_LOGO_AT[1] - reach[1], GREETER_LOGO_AT[1] + reach[1] + 1):
+        for ox in range(GREETER_LOGO_AT[0] - reach[0], GREETER_LOGO_AT[0] + reach[0] + 1):
             good = sum(max(abs(a - b) for a, b in zip(image.getpixel((ox + x, oy + y)), mark.getpixel((x, y)))) <= tolerance
                        for x, y in ink)
             best = max(best, good / len(ink))

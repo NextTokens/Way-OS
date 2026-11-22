@@ -1179,10 +1179,12 @@ screen:
   is refused.
 - **The greeter's logo is ours** (`screens.greeter_logo_visible`, checked on `01-login`): the
   brand's dark wordmark, rendered here (`brand/svg.py`) at GDM's size, matches the screen's ink
-  near its measured place (510, 706). GDM's own defaults outrank the brand's override if they
-  name another logo, so only the screen shows which one won. Controls: no logo, another logo of
-  text, the wordmark 40 pixels off and the desktop fail (`screens_test.py`); on the kept
-  screenshots, Debian 13's and the earlier base's greeters fail and ours pass.
+  at some place within 6 pixels sideways and 20 up or down of (510, 700): GDM's logo moves with
+  the greeter's content (692 and 706 measured). GDM's own defaults outrank the brand's override
+  if they name another logo, so only the screen shows which one won. Controls: no logo, another
+  logo of text, the wordmark 40 pixels sideways or too high and the desktop fail
+  (`screens_test.py`); on the kept screenshots, Debian 13's and the earlier base's greeters fail
+  and ours pass.
 - **The serial console speaks the brand** (`walk.serial_brand_faults`, at each serial login): the
   issue line before the login prompt is the brand's `PRETTY_NAME` and names no base; the message
   of the day carries the brand's not-affiliated sentence and neither of Debian's own motd

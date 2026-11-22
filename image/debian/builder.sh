@@ -180,13 +180,14 @@ bootstrap_root() {
     # lists right here, which the setup hook then copies into the root unchanged; --skip=update
     # fetches no index, so the bootstrap's solver sees those proven lists and no other.
     recheck bootstrap
-    # The tool copies the builder's host name and resolver file into a root that has none: the
-    # root's own are written first (its resolver file the final link).
+    # The tool copies the builder's host name and resolver file into a root that has none, the
+    # resolver file before the setup hooks run: the hook writes the root's own host name and
+    # replaces that copy with the final link (N5 of the check refuses the builder's).
     mmdebstrap --mode=root --format=directory --variant=custom --include="$(paste -sd, /run/way-include)" "$@" \
         --aptopt='APT::Install-Recommends "false"' --aptopt='APT::Install-Suggests "false"' \
         --dpkgopt=force-unsafe-io --skip=update \
         --setup-hook='sh /run/way-copy-lists "$1"' \
-        --setup-hook="mkdir -p \"\$1/etc\" && printf '%s\\n' $DEFAULT_HOSTNAME > \"\$1/etc/hostname\" && ln -s ../run/systemd/resolve/stub-resolv.conf \"\$1/etc/resolv.conf\"" \
+        --setup-hook="mkdir -p \"\$1/etc\" && printf '%s\\n' $DEFAULT_HOSTNAME > \"\$1/etc/hostname\" && ln -sfn ../run/systemd/resolve/stub-resolv.conf \"\$1/etc/resolv.conf\"" \
         trixie "$TARGET" /etc/apt/sources.list.d/way-snapshot.sources > "$WAY_RESULTS/bootstrap.log" 2>&1 ||
         { tail -30 "$WAY_RESULTS/bootstrap.log"; fail 'the bootstrap of the list'; }
     # The tool's own settings, the build's source and the builder's resolver backup do not ship.

@@ -23,6 +23,10 @@ The rules it holds, each with a control that must fail:
     the dpkg database by tools/preview-kernels.py. An unexamined package is denied as a
     distribution's boot package is.
   - SIGNERS. Every signer line is well formed and loaded by tools/preview-kernels.py.
+  - READER. The answer names the SHA-256 of the reader of signed programs it was derived with
+    (tools/release/signatures.py, the image check's too, staged beside derive.py by
+    tools/boot-packages.sh); it must be the tracked file's: a changed reader fails until the
+    payload is run again.
 Nothing is booted and nothing is fetched.
 """
 import fnmatch
@@ -61,6 +65,16 @@ def whole(text, label):
     if hashlib.sha256(body.encode()).hexdigest() != digest:
         faults.append(f'{label}: the body is not the one the closing line was written for')
     return faults
+
+
+def reader(answer):
+    """Faults when the answer was derived with another reader of signed programs than the
+    tracked one (tools/release/signatures.py, staged by tools/boot-packages.sh beside derive.py)."""
+    tracked = hashlib.sha256((ROOT / 'tools/release/signatures.py').read_bytes()).hexdigest()
+    recorded = header(answer, 'reader')
+    if recorded != f'signatures.py sha256={tracked}':
+        return [f'the answer was derived with the reader {recorded!r}, the tracked one is sha256={tracked}']
+    return []
 
 
 def pinned_indexes():
@@ -195,6 +209,7 @@ def main():
     check('both were derived from the pinned indexes', [] if pins and recorded_indexes(answer) == pins ==
           recorded_indexes(signers) else [recorded_indexes(answer), recorded_indexes(signers)])
     check('the answer read what the image\'s sources name', scope(answer) + image_sources())
+    check('the answer was derived with the tracked reader of signed programs', reader(answer))
     listed = [row[0] for row in rows(answer)]
     check('the answer names a kernel, a shim and a signed loader', [] if any(
         name.startswith('linux-image-') for name in listed) and 'shim-signed' in listed and
@@ -224,6 +239,8 @@ def main():
     control('an answer of another pin', [] if recorded_indexes(
         answer.replace(pins[0].split()[-1], '0' * 64)) == pins else ['moved'])
     control('a component added to the sources', scope(answer.replace('# components main\n', '# components main contrib\n')))
+    control('an answer derived with another reader', reader(answer.replace('# reader signatures.py sha256=',
+                                                                            '# reader signatures.py sha256=0', 1)))
     control('an architecture read beyond amd64 and all', scope(answer.replace('# architectures amd64 all', '# architectures amd64 all i386')))
     print('boot-packages test: ' + ('PASS' if not failures else f'FAIL ({len(failures)})'))
     return 1 if failures else 0

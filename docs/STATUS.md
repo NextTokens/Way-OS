@@ -249,7 +249,7 @@ Done 2026-11-14: the rest of the old project's agent side (`services/agentic`, `
   the permission table of a profile is allocated with a fallback to vmalloc, so a large permission
   table loads when no run of contiguous pages is free. (The loader's other tables of that kind
   still needed one contiguous block, and the same evince profile set was refused again a day later
-  for its transition table. On a unit branch, patches 55 to 59 give every table whose size is a
+  for its transition table. On a unit branch, patches 60 to 64 give every table whose size is a
   count taken from the profile, and the strings the loader copies with its string helper, the
   fallback, set the xattr count only after its array exists, and carry upstream's fix of a leak on
   a refused string-table entry. The remaining copy that can pass 32 KiB in a profile that can

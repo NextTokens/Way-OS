@@ -1,7 +1,7 @@
 From b6c5e03ee075c059ad99d19cd9becb9d024e1856 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Fri, 20 Nov 2026 15:10:58 +0000
-Subject: [PATCH 54/59] apparmor: fall back to vmalloc for the policy permission
+Subject: [PATCH 54/65] apparmor: fall back to vmalloc for the policy permission
  table
 
 unpack_perms_table() allocates the permission table of a policy DFA

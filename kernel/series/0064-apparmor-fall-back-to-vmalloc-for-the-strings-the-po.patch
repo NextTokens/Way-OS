@@ -1,7 +1,7 @@
-From 8120b97249469c5776cd0cbc48d5384f7b4866be Mon Sep 17 00:00:00 2001
+From 8d03f6549b909afe966b3c1d8c2df321e8c05ead Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 21 Nov 2026 21:16:29 +0000
-Subject: [PATCH 60/61] apparmor: fall back to vmalloc for the strings the
+Subject: [PATCH 64/65] apparmor: fall back to vmalloc for the strings the
  policy loader copies
 
 aa_unpack_strdup() copies a string of the policy with kmemdup(). Its

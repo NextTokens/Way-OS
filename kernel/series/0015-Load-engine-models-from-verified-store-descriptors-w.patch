@@ -1,7 +1,7 @@
 From 026d7ae6d91b4c210971ec6f5b6934c697f5169c Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 16:08:07 +0000
-Subject: [PATCH 15/59] Load engine models from verified store descriptors
+Subject: [PATCH 15/65] Load engine models from verified store descriptors
  without copying weights
 
 Co-authored-by: omnigent <noreply@omnigent.ai>

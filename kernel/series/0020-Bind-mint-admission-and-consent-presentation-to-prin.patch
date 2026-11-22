@@ -1,7 +1,7 @@
 From 7df309d74208c46b50f75c1beaafb2b61c356c18 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sun, 15 Nov 2026 21:39:59 +0000
-Subject: [PATCH 20/59] Bind mint admission and consent presentation to
+Subject: [PATCH 20/65] Bind mint admission and consent presentation to
  principals
 
 Co-authored-by: omnigent <noreply@omnigent.ai>

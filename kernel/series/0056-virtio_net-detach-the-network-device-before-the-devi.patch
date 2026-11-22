@@ -1,7 +1,7 @@
 From 60fe95098d50397766face5eac6971b4e34f6a00 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 21 Nov 2026 20:10:04 +0000
-Subject: [PATCH 56/59] virtio_net: detach the network device before the device
+Subject: [PATCH 56/65] virtio_net: detach the network device before the device
  is shut down
 
 Since virtio devices are broken and reset on device_shutdown(), a

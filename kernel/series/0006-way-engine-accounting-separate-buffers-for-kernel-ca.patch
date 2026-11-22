@@ -1,7 +1,7 @@
 From acc47e6a3290a0883887c85beb77702588dc8295 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 16:08:06 +0000
-Subject: [PATCH 06/59] way: engine: accounting, separate buffers for kernel
+Subject: [PATCH 06/65] way: engine: accounting, separate buffers for kernel
  callers, small frames
 
 Co-authored-by: omnigent <noreply@omnigent.ai>

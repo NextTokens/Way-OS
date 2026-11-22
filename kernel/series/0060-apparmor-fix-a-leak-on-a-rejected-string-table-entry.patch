@@ -1,7 +1,7 @@
-From 022d2d6639356942583104c51ca6c8ce2383528e Mon Sep 17 00:00:00 2001
+From bc0fbe2a658beda7c80e692ef9b839aa5df1296b Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Maxime=20B=C3=A9lair?= <maxime.belair@canonical.com>
 Date: Wed, 19 Aug 2026 13:19:44 +0000
-Subject: [PATCH 56/61] apparmor: fix a leak on a rejected string table entry
+Subject: [PATCH 60/65] apparmor: fix a leak on a rejected string table entry
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit

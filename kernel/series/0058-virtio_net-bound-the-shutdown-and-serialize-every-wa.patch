@@ -1,7 +1,7 @@
 From 637589da0d6510d396f7ec6cbf6a190175cc7e74 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 21 Nov 2026 21:17:33 +0000
-Subject: [PATCH 58/59] virtio_net: bound the shutdown and serialize every wake
+Subject: [PATCH 58/65] virtio_net: bound the shutdown and serialize every wake
  with the detach
 
 The .shutdown handler flushed the config work and waited for the rx mode

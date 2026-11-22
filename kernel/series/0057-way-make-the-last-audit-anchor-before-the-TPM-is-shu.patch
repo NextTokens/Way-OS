@@ -1,7 +1,7 @@
 From e4c9265d7a88a29c7ea0a7e2823aea231d64d907 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 21 Nov 2026 20:10:04 +0000
-Subject: [PATCH 57/59] way: make the last audit anchor before the TPM is shut
+Subject: [PATCH 57/65] way: make the last audit anchor before the TPM is shut
  down
 
 On power-off, reboot or kexec the kernel calls the reboot notifiers and

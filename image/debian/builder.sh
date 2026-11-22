@@ -24,8 +24,12 @@
 #   PLACE loader      (unit way-bootnames): the loader onto the target's boot and EFI partitions;
 #                     one replaceable step (today Debian's unsigned BIOS GRUB)
 #   root_finish       identity, accounts, the shipped state; nothing of the builder left
-#   archive_target    the package seal, then the root's and the boot partition's archives to the
-#                     results disk
+#   archive_target    the package seal, then the root's and the boot partition's archives
+#   finalise_target   the disk made final HERE, with Debian's own tools from the snapshot: the
+#                     host's normaliser (image/reproducible.py normalize-target, staged) rebuilds
+#                     both file systems from their archives, writes the table, canonicalises the
+#                     EFI partition; its result is copied onto the target drive, checked, and its
+#                     digest recorded (the host then only converts the container and checks it)
 # The steps that run inside the target root are image/debian/root.sh's, through in_root.
 set -euo pipefail
 fail() { echo "WAY-IMAGE FAILED $*"; exit 1; }
@@ -252,6 +256,41 @@ archive_target() {
     echo 'WAY-IMAGE deterministic archives complete'
 }
 
+finalise_target() {
+    # A working tree of the normaliser on the results disk (the builder's own disk is too small for
+    # its scratch): its code as staged, Debian's e2fsprogs as its tools, its scratch in local/.
+    work=/way/results/way-normalise
+    rm -rf /way/results/way-normalise
+    mkdir -p "$work/image" "$work/tools" "$work/local/toolroot/usr/sbin"
+    cp normalise/reproducible.py normalise/compare_ext4.py normalise/disklayout.py mke2fs.conf "$work/image/"
+    cp normalise/bounded.py "$work/tools/"
+    for tool in mke2fs debugfs e2fsck tune2fs; do
+        ln -s "/usr/sbin/$tool" "$work/local/toolroot/usr/sbin/$tool"
+    done
+    mv "$WAY_RESULTS/root.tar.gz" "$WAY_RESULTS/boot.tar.gz" "$work/local/"
+    cp layout archive-excludes "$work/local/"
+    echo "WAY-IMAGE finalise tools: $(dpkg-query -W -f='${Package} ${Version}, ' e2fsprogs dosfstools python3 util-linux coreutils)"
+    started_final=$(date +%s)
+    WL_NORMALISE_IN_GUEST=1 python3 -I "$work/image/reproducible.py" normalize-target "$TARGET_DRIVE" "$work/local/layout" \
+        "$work/local/root.tar.gz" "$work/local/boot.tar.gz" "$work/local/final.raw" "$SOURCE_DATE_EPOCH" \
+        "$outer_commit" "$kernel_commit" "$work/local/archive-excludes" > "$WAY_RESULTS/normalise.log" 2>&1 ||
+        { cat "$WAY_RESULTS/normalise.log"; fail 'the disk was not made final'; }
+    sed 's/^/WAY-IMAGE normalise: /' "$WAY_RESULTS/normalise.log" | grep -E 'PASS|normalised|named' || :
+    WL_NORMALISE_IN_GUEST=1 python3 -I "$work/image/reproducible.py" scan-target "$work/local/final.raw" "$work/local/layout" \
+        "$outer_commit" "$kernel_commit" "$(blkid -s UUID -o value /dev/vda1)" "$(blkid -s PARTUUID -o value /dev/vda1)" ||
+        fail 'an identifier of the builder is in the final disk'
+    # The final bytes onto the target drive: zeroed whole first, then every block that is not zero.
+    blkdiscard -z "$DISK"
+    dd if="$work/local/final.raw" of="$DISK" bs=4M conv=sparse,notrunc,fsync status=none
+    sync
+    final=$(sha256sum "$work/local/final.raw" | cut -d' ' -f1)
+    written=$(head -c "$(blockdev --getsize64 "$DISK")" "$DISK" | sha256sum | cut -d' ' -f1)
+    [ "$final" = "$written" ] || fail 'the target drive does not hold the final disk'
+    printf 'sha256 %s size %s\n' "$final" "$(blockdev --getsize64 "$DISK")" > "$WAY_RESULTS/target-disk.sha256"
+    rm -rf /way/results/way-normalise
+    echo "WAY-IMAGE final disk made in the guest: sha256 $final seconds=$(( $(date +%s) - started_final ))"
+}
+
 sh guest/scheduler.sh stop "$WAY_RESULTS"
 sh /way/payload/.way-apt-snapshot.sh || fail 'the archive snapshot could not be used'
 builder_tools
@@ -267,3 +306,4 @@ root_finish
 sh guest/scheduler.sh check "$WAY_RESULTS"
 echo "WAY-IMAGE installed kernel=$release seconds=$(( $(date +%s) - started ))"
 archive_target
+finalise_target

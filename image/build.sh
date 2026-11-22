@@ -210,6 +210,9 @@ cp image/archive-excludes "$PAYLOAD/archive-excludes"
 # The fresh root (unit B3b): the target disk's layout and its writer, the target-root steps, and
 # the file systems' settings as the host's normaliser rebuilds them (image/reproducible.py).
 cp image/debian/root.sh image/debian/layout image/disklayout.py image/mke2fs.conf "$PAYLOAD/"
+# The normaliser itself, run by the builder on the target disk (the final disk is made in the guest).
+mkdir -p "$PAYLOAD/normalise"
+cp image/reproducible.py image/compare_ext4.py image/disklayout.py tools/bounded.py "$PAYLOAD/normalise/"
 python3 -c 'import sys; sys.path.insert(0, "image"); import reproducible; print(reproducible.FEATURES)' > "$PAYLOAD/mke2fs.features"
 printf 'outer_commit=%s\nkernel_commit=%s\n' "$outer_commit" "$kernel_commit" > "$PAYLOAD/kernel/commits"
 # Not the brand: the WayLinux packages and the brand check are re-aimed at Debian by the next
@@ -233,7 +236,7 @@ printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$PAYLOAD/ru
     (cd "$PAYLOAD" && sha256sum kernel/bzImage kernel/config kernel/source-date-epoch kernel/repro-ids bin/* guest/* prompt/* brand/* archive.sh archive-excludes test.sh)
     # shellcheck disable=SC2086  # two names
     (cd "$PAYLOAD" && find packages $build_files -type f | LC_ALL=C sort | xargs sha256sum)
-    [ "$DIST" = ubuntu ] || (cd "$PAYLOAD" && sha256sum wayland-only.sh account.sh root.sh layout disklayout.py mke2fs.conf mke2fs.features kernel/commits)
+    [ "$DIST" = ubuntu ] || (cd "$PAYLOAD" && sha256sum wayland-only.sh account.sh root.sh layout disklayout.py mke2fs.conf mke2fs.features kernel/commits normalise/*)
 } > "$PAYLOAD/manifest"
 python3 image/product_ai_check.py "$PAYLOAD"
 # The staging check on Debian (image/packages/check.py --payload): no staged file begins as an ELF
@@ -282,30 +285,25 @@ python3 image/reproducible.py normalize "$TMPDIR/image.raw" \
 rm -f "${TMPDIR:?}/image.raw"
 else
 # The Debian base: the fresh root (unit B3b). The builder installs the root onto an empty target
-# drive of the layout (WL_INSTANCE_TARGET) and is thrown away; only the target drive is kept.
+# drive of the layout (WL_INSTANCE_TARGET), makes that disk final itself (image/debian/builder.sh,
+# finalise_target) and is thrown away; only the target drive is kept. Its results disk holds the
+# normaliser's scratch for a while (16 GiB, sparse); its time limit, 1800 s: the in-place builder
+# used 65 s of 900, one bootstrap of the list takes 112-183 s (F2), the normaliser's programs at
+# most 36.5 s each (round 2's measurements), and the fresh root adds the list's installation.
 WL_INSTANCE_NO_SCHEDULER=1 WL_INSTANCE_BASE=base WL_INSTANCE_TARGET="$name" WL_INSTANCE_TARGET_SIZE=12G \
-    WL_INSTANCE_RESULTS_SIZE=4096M WL_INSTANCE_NET=1 WL_VM_MEMORY=3072 WL_VM_SECONDS=900 \
+    WL_INSTANCE_RESULTS_SIZE=16384M WL_INSTANCE_NET=1 WL_VM_MEMORY=3072 WL_VM_SECONDS=1800 \
     sh tools/instance/run-instance.sh "$PAYLOAD" | tee "$TMPDIR/build-instance.log"
 grep -q '^run-instance: PASS ' "$TMPDIR/build-instance.log"
 rm -f "${TMPDIR:?}/active-builder-disk"
-python3 image/reproducible.py convert-raw "$builder_dir/$name.target.qcow2" "$TMPDIR/image.raw"
+python3 image/reproducible.py convert-raw "$builder_dir/$name.target.qcow2" "$TMPDIR/canonical.raw"
 rm "${WL:?}/local/build/instance-debian/${name:?}.target.qcow2"
 results_dir=$(sed -n 's@^run-instance: PASS .*results in \(.*\))$@\1@p' "$TMPDIR/build-instance.log" | tail -1)
-[ -f "$results_dir/root.tar.gz" ] && [ -f "$results_dir/boot.tar.gz" ] || {
-    echo 'way-image: deterministic archives missing' >&2; exit 1;
-}
-# The builder's own identifiers, which no byte of the image may carry: read as data, never run.
+# Nothing of the disk is written here: it is the one the guest left (its record, checked), and
+# only its container changes (qcow2 to raw for the readers, raw to qcow2 for the image).
+python3 image/reproducible.py guest-disk "$TMPDIR/canonical.raw" "$results_dir/target-disk.sha256"
 old_root_uuid=$(prlimit --core=1:1 -- sed -n 's/^root_uuid=\([0-9a-f-]\{36\}\)$/\1/p' "$results_dir/builder-ids")
-old_partuuid=$(prlimit --core=1:1 -- sed -n 's/^root_partuuid=\([0-9a-f-]\{36\}\)$/\1/p' "$results_dir/builder-ids")
-[ -n "$old_root_uuid" ] && [ -n "$old_partuuid" ] || { echo 'way-image: the builder did not record its identifiers' >&2; exit 1; }
+[ -n "$old_root_uuid" ] || { echo 'way-image: the builder did not record its identifiers' >&2; exit 1; }
 old_boot_uuid=-
-python3 image/reproducible.py normalize-target "$TMPDIR/image.raw" image/debian/layout \
-    "$results_dir/root.tar.gz" "$results_dir/boot.tar.gz" \
-    "$TMPDIR/canonical.raw" "$(cat "$PAYLOAD/kernel/source-date-epoch")" "$outer_commit" "$kernel_commit" \
-    "$PAYLOAD/archive-excludes"
-rm -f "${TMPDIR:?}/image.raw"
-python3 image/reproducible.py scan-target "$TMPDIR/canonical.raw" image/debian/layout "$outer_commit" "$kernel_commit" \
-    "$old_root_uuid" "$old_partuuid"
 fi
 # The strict brand check: a pass on the default base; on the Debian image its verdict is "not
 # run" (exit 3, said with the reason), never a pass, until unit B6 re-aims it.

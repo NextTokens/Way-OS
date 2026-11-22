@@ -126,8 +126,25 @@ def require_e2fsprogs():
         raise RuntimeError('pinned e2fsprogs tools or configuration missing')
 
 
+# The builder guest's own run of the normaliser (unit B3b: image/debian/builder.sh makes the final
+# disk there, with Debian's tools): the disk it reads is the runner's target drive itself, read
+# only, and its working files are sparse (the guest's ext4; the host's sequential zero fill below
+# is for NTFS3). Only inside an instance (way.payload) and only for that one drive.
+GUEST_TARGET = Path('/dev/disk/by-id/virtio-way-target')
+
+
+def in_guest():
+    try:
+        return (os.environ.get('WL_NORMALISE_IN_GUEST') == '1' and
+                'way.payload' in Path('/proc/cmdline').read_text())
+    except OSError:
+        return False
+
+
 def private(path):
     step('private')
+    if in_guest() and Path(path).resolve() == GUEST_TARGET.resolve() and stat.S_ISBLK(os.stat(path).st_mode):
+        return Path(path)
     path = Path(path).absolute()
     if path != path.resolve(strict=True) or not path.is_relative_to(ROOT / 'local'):
         raise ValueError('image files must be real paths under local/')
@@ -147,6 +164,12 @@ def sized_file(path, size, created=None):
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     if created is not None:
         created.add(path, fd)
+    if in_guest():
+        try:
+            os.ftruncate(fd, size)
+        finally:
+            os.close(fd)
+        return
     try:
         zero = b'\0' * (4 * 1024 * 1024)
         remaining = size
@@ -1253,6 +1276,26 @@ def scan_target(raw, layout_file, outer, kernel, old_uuids):
     print(f'way-image: target scan PASS old_identifiers={len(old_uuids)}')
 
 
+def guest_disk(raw, record):
+    """The finished disk is, byte for byte, the one the builder guest left (its record, made
+    before it powered off: 'sha256 <64 hex> size <bytes>'): nothing of it, its partition table or
+    its file systems' identifiers among it, was written on the build machine after that."""
+    raw = private(raw)
+    text = Path(record).read_bytes()[:200].decode('ascii', 'replace')
+    match = re.fullmatch(r'sha256 ([0-9a-f]{64}) size ([0-9]{1,15})\n', text)
+    if not match:
+        raise ValueError('the guest\'s record of its disk is not one line "sha256 <hex> size <bytes>"')
+    if raw.stat().st_size != int(match[2]):
+        raise ValueError(f'the disk is {raw.stat().st_size} bytes, the guest left {match[2]}')
+    digest = hashlib.sha256()
+    with raw.open('rb') as stream:
+        while block := stream.read(4 * 1024 * 1024):
+            digest.update(block)
+    if digest.hexdigest() != match[1]:
+        raise ValueError('the disk is not the one the guest left: its bytes were changed after the guest powered off')
+    print(f'way-image: the disk is the one the builder guest left (sha256 {match[1][:16]}...)')
+
+
 class Usage(Exception):
     """A command line this tool does not take."""
 
@@ -1289,6 +1332,8 @@ def main(argv):
     elif len(argv) == 11 and argv[1] == 'normalize-target':
         normalize_target(argv[2], argv[3], argv[4], argv[5], argv[6], int(argv[7]),
                          argv[8], argv[9], argv[10])
+    elif len(argv) == 4 and argv[1] == 'guest-disk':
+        guest_disk(argv[2], argv[3])
     elif len(argv) >= 7 and argv[1] == 'scan-target':
         scan_target(private(argv[2]), argv[3], argv[4], argv[5], tuple(argv[6:]))
     elif len(argv) == 6 and argv[1] == 'fat':

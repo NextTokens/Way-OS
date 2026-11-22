@@ -119,12 +119,12 @@ tests/way-tools/source_guard_test.py	vendor-name	10	mention	B10	fixture
 tests/way-tools/toolroot_test.py	cargo	10	mention	way-debrust	comment
 tests/way-tools/toolroot_test.py	cargo	16	mention	way-debrust	fixture
 tests/way-tools/toolroot_test.py	rsync	1	mention	way-debcc	guard-text
-tests/way-tools/toolroot_test.py	rustup	2	mention	way-debrust	comment
+tests/way-tools/toolroot_test.py	rustup	1	mention	way-debrust	comment
 tests/way-tools/toolroot_test.py	rustup	2	mention	way-debrust	fixture
 tests/way-variants/selftest.sh	rustup	3	mention	B10	comment
 tests/way-variants/selftest.sh	rustup	4	mention	B10	fixture
 tools/build-kernel.sh	rustup	11	mention	B10	diagnostic
-tools/build-kernel.sh	rustup	12	mention	B10	comment
+tools/build-kernel.sh	rustup	14	mention	B10	comment
 tools/build-kernel.sh	rustup	5	mention	kguest	local-data
 tools/check-base-sources.py	AF_INET	1	mention	B10	guard-text
 tools/check-base-sources.py	AF_INET6	1	mention	B10	guard-text
@@ -183,4 +183,4 @@ tools/toolroot-bin/cargo-kernel	cargo	6	mention	way-debrust	local-operand
 tools/toolroot-bin/cargo-kernel	rustup	1	mention	way-debrust	comment
 tools/toolroot-bin/cargo-kernel	rustup	1	mention	way-debrust	diagnostic
 tools/toolroot-bin/rustc	rustup	1	mention	way-debrust	diagnostic
-tools/toolroot-bin/rustc	rustup	5	mention	way-debrust	comment
+tools/toolroot-bin/rustc	rustup	4	mention	way-debrust	comment

@@ -93,11 +93,13 @@ mkdir -p "$WL/tools/instance/guest"
 mkdir -p "$WL/tools/guest"
 mkdir -p "$WL/tools/instance/debian"
 mkdir -p "$WL/tools/release"
+mkdir -p "$WL/tools/toolroot-bin"
 # The shared guest files remain in tools/instance/guest; the archive step is Debian's.
 for file in run-vm.sh kernel-guest-verify.sh judge-log.sh judge-boot.sh kernel-log.allow kernel-out.sh copy-stream.sh copy-stream.py run-session.py run-session.sh run-reasons.sh instance/run-instance.sh instance/boot.sh \
     instance/base.sh instance/debian/image.env instance/debian/apt-snapshot.sh \
     instance/debian/keyring.py instance/debian/archive-pins instance/debian/check-run.sh instance/debian/pin-update.sh \
-    instance/screenshot.sh instance/prepare.sh instance/fetch-image.sh guest/handover.c readback.py release/ext4.py; do
+    instance/screenshot.sh instance/prepare.sh instance/fetch-image.sh guest/handover.c readback.py release/ext4.py \
+    toolroot-select.sh toolroot-bin/cc toolroot-bin/gcc toolroot-bin/toolroot-args.py; do
     [ ! -f "$HERE/tools/$file" ] || cp "$HERE/tools/$file" "$WL/tools/$file"
 done
 [ ! -d "$HERE/tools/instance/debian/pin-update" ] || cp -R "$HERE/tools/instance/debian/pin-update" "$WL/tools/instance/debian/"

@@ -253,7 +253,7 @@ def main():
                any(row[0] == name and row[1] == 'apt-get' and row[3] == 'vendor'
                    for row in rows))
     for name in ('tools/instance/payloads/desktop/run.sh',
-                 'tools/instance/payloads/way-prompt-prepare/test.sh'):
+                 'tools/instance/payloads/way-prompt-prepare/test.sh', 'image/debian/brand.sh'):
         expect('Debian payload package path uses the pinned snapshot: ' + name,
                any(row[0] == name and row[1] == 'apt-get' and row[3] == 'guest-pin'
                    for row in rows))
@@ -261,7 +261,7 @@ def main():
         'tests/way-debpin/payloads/install/run.sh',
         'tests/way-redteam5/automation.sh', 'tests/way-redteam5/desktop.sh',
         'tools/instance/debian/apt-snapshot.sh', 'tests/way-linkpolicy/guest/run.sh',
-        'tools/guest/kernel-tools.sh', 'image/debian/builder.sh',
+        'tools/guest/kernel-tools.sh', 'image/debian/builder.sh', 'image/debian/brand.sh',
         'tools/instance/payloads/boot-packages/derive.py',
         'tools/instance/payloads/desktop/run.sh',
         'tools/instance/payloads/way-prompt-prepare/test.sh', 'image/secureboot/debian-loader.sh'})

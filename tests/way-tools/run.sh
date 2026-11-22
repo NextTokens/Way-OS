@@ -2266,6 +2266,7 @@ itables failed "a group still not zeroed at the bound" "WAY-PREPARE FAILED the i
 SBD=$SCRATCH/sb-dispatch
 mkdir -p "$SBD/image/secureboot" "$SBD/tools"
 cp "$HERE/image/secureboot/build.sh" "$SBD/image/secureboot/build.sh"
+cp "$HERE/tools/toolroot-path.sh" "$SBD/tools/toolroot-path.sh"
 printf '#!/bin/sh\necho "dispatch: the Debian builder"\n' > "$SBD/image/secureboot/build-debian.sh"
 printf 'kernel_out() { echo "dispatch: the earlier base'"'"'s builder"; exit 0; }\n' > "$SBD/tools/kernel-out.sh"
 for selector in debian unset ubuntu fedora; do

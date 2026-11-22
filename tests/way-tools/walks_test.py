@@ -484,7 +484,14 @@ def main():
 
     # The one-sided dialog control's verdict (tests/way-tools/image-flush.py, burst_reason).
     flush_control = load('image_flush', ROOT / 'tests/way-tools/image-flush.py')
-    DONE = 'way-burst-done-0123456789abcdef ran=200 executed=200 statuses=0:200'
+    # The fixtures follow the control's own numbers: its runs, and its records per run; the
+    # limiter prints 400 copies of a window (the image's printk_ratelimit_burst) and drops the rest.
+    RUNS = flush_control.BURST_RUNS
+    PRINTED = 400
+    DROPPED = flush_control.BURST_RUNS * flush_control.BURST_DENIALS - PRINTED
+    expect('dialog control: the fixtures make the burst the control counts',
+           PRINTED + DROPPED == flush_control.BURST_RECORDS and DROPPED >= 100)
+    DONE = f'way-burst-done-0123456789abcdef ran={RUNS} executed={RUNS} statuses=0:{RUNS}'
 
     def export_of(printed_who, dropped, notice=True, before=5):
         lines = [f'<5>[ 1.0] audit: type=1400 audit(1.0:{n}): apparmor="DENIED" profile="other"' for n in range(1, before + 1)]
@@ -507,36 +514,152 @@ def main():
                 + 'judge-boot: boot:   judge-log: passed by the allow-list: power-down (1)\n'
                 + 'judge-boot: boot: a failure marker on the console, a splat in the kernel log, or a kernel record of priority 0 to 4 that the allow-list does not name\n'
                 + f'judge-boot: boot: FAIL ({faults} faults)\n')
-    notice = 'warning: <4> [   86.4] kauditd_printk_skb: 400 callbacks suppressed'
+    notice = f'warning: <4> [   86.4] kauditd_printk_skb: {DROPPED} callbacks suppressed'
     expect('dialog control: a walk failed by the burst\'s notice alone, its drops all said, passes the control',
-           flush_control.burst_reason(detail_of(notice), export_of(400, 400), DONE) is None)
-    for name, detail, export, marker in [
-            ('a burst whose completion marker is missing', detail_of(notice), export_of(400, 400), None),
-            ('a burst that did not complete its runs', detail_of(notice), export_of(400, 400), DONE.replace('ran=200', 'ran=120')),
-            ('a burst whose who was not executed', detail_of(notice), export_of(400, 400),
-             DONE.replace('executed=200 statuses=0:200', 'executed=0 statuses=127:200')),
+           flush_control.burst_reason(detail_of(notice), export_of(PRINTED, DROPPED), DONE) is None)
+    negative = [
+            ('a burst whose completion marker is missing', detail_of(notice), export_of(PRINTED, DROPPED), None),
+            ('a burst that did not complete its runs', detail_of(notice), export_of(PRINTED, DROPPED), DONE.replace(f'ran={RUNS}', f'ran={RUNS - 80}')),
+            ('a burst whose who was not executed', detail_of(notice), export_of(PRINTED, DROPPED),
+             DONE.replace(f'executed={RUNS} statuses=0:{RUNS}', f'executed=0 statuses=127:{RUNS}')),
             ('ten notices and an eleventh, unrelated warning the judge did not show',
-             detail_of(*[notice.replace('86.4', f'86.{n}') for n in range(10)], counted=11), export_of(400, 400), DONE),
+             detail_of(*[notice.replace('86.4', f'86.{n}') for n in range(10)], counted=11), export_of(PRINTED, DROPPED), DONE),
             ('a judge count that is not of warnings (a splat counted)',
              detail_of(notice).replace('judge-log: 1 warning lines (1 different)', 'judge-log: 1 warning lines (1 different)\njudge-boot: boot:   judge-log: 1 splat lines (1 different)'),
-             export_of(400, 400), DONE),
+             export_of(PRINTED, DROPPED), DONE),
             ('no count line of the judge', detail_of(notice).replace('judge-boot: boot:   judge-log: 1 warning lines (1 different)\n', ''),
-             export_of(400, 400), DONE),
+             export_of(PRINTED, DROPPED), DONE),
             ('a substring-only match (the notice text in a failure outside the judge)',
-             'the power-off dialog did not appear; screen: kauditd_printk_skb: 400 callbacks suppressed', export_of(400, 400), DONE),
+             f'the power-off dialog did not appear; screen: kauditd_printk_skb: {DROPPED} callbacks suppressed', export_of(PRINTED, DROPPED), DONE),
             ('the notice text inside another finding of the judge',
-             detail_of('warning: <4> [ 9.0] way: note kauditd_printk_skb: 400 callbacks suppressed'), export_of(400, 400), DONE),
-            ('a notice of zero drops', detail_of(notice.replace('400 callbacks', '0 callbacks')), export_of(400, 400), DONE),
-            ('a walk that passed', '', export_of(400, 400), DONE),
-            ('a walk that failed before its log was judged', 'the power-off dialog did not appear', export_of(400, 400), DONE),
-            ('a second finding beside the notice', detail_of(notice, 'splat: <4> [ 9.0] WARNING: at x'), export_of(400, 400), DONE),
-            ('a second fault of the judge', detail_of(notice, faults=2), export_of(400, 400), DONE),
-            ('a finding that is not the notice', detail_of('warning: <3> [ 9.0] some error'), export_of(400, 400), DONE),
-            ('missing serials the notices do not say', detail_of(notice), export_of(400, 400, notice=False) + '<4>[ 4.0] kauditd_printk_skb: 7 callbacks suppressed\n', DONE),
+             detail_of(f'warning: <4> [ 9.0] way: note kauditd_printk_skb: {DROPPED} callbacks suppressed'), export_of(PRINTED, DROPPED), DONE),
+            ('a notice of zero drops', detail_of(notice.replace(f' {DROPPED} callbacks', ' 0 callbacks')), export_of(PRINTED, DROPPED), DONE),
+            ('a walk that passed', '', export_of(PRINTED, DROPPED), DONE),
+            ('a walk that failed before its log was judged', 'the power-off dialog did not appear', export_of(PRINTED, DROPPED), DONE),
+            ('a second finding beside the notice', detail_of(notice, 'splat: <4> [ 9.0] WARNING: at x'), export_of(PRINTED, DROPPED), DONE),
+            ('a second fault of the judge', detail_of(notice, faults=2), export_of(PRINTED, DROPPED), DONE),
+            ('a finding that is not the notice', detail_of('warning: <3> [ 9.0] some error'), export_of(PRINTED, DROPPED), DONE),
+            ('missing serials the notices do not say', detail_of(notice), export_of(PRINTED, DROPPED, notice=False) + '<4>[ 4.0] kauditd_printk_skb: 7 callbacks suppressed\n', DONE),
             ('a small loss, not the burst', detail_of(notice), export_of(200, 40), DONE),
-            ('no who denial in the export', detail_of(notice), export_of(0, 400).replace('profile="who"', 'profile="x"'), DONE),
-            ('a loss that does not add up to the burst', detail_of(notice), export_of(20, 200), DONE)]:
-        expect(f'dialog control: {name} fails the control', flush_control.burst_reason(detail, export, marker) is not None)
+            ('no who denial in the export', detail_of(notice), export_of(0, DROPPED).replace('profile="who"', 'profile="x"'), DONE),
+            ('a loss that does not add up to the burst', detail_of(notice), export_of(20, 200), DONE)]
+    # The reason each case must fail for, in the list's order: the case bites only when its own
+    # condition refuses it (a stale fixture, such as another run count in DONE, fails (i) first).
+    because = [
+        "(i) not met: the burst's completion marker",
+        '(i) not met: the burst did not run',
+        '(i) not met: the burst did not run',
+        '(ii) not met: the judge counted 11 different warning lines and showed 10',
+        "(ii) not met: the judge's counts are not of warnings alone: judge-log: 1 warning lines (1 different), "
+        'judge-log: 1 splat lines',
+        "(ii) not met: the judge's counts are not of warnings alone: no count line",
+        '(ii) not met: the walk failed outside the kernel-log judge: the power-off dialog did not appear; screen',
+        '(ii) not met: the judge names findings other than the notice of dropped copies: warning: <4> [ 9.0] way: note',
+        '(ii) not met: a notice says no copy was dropped',
+        '(ii) not met: the walk passed',
+        '(ii) not met: the walk failed outside the kernel-log judge: the power-off dialog did not appear',
+        '(ii) not met: the judge names findings other than the notice of dropped copies: splat:',
+        "(ii) not met: the judge did not fail with exactly one fault: ['2']",
+        '(ii) not met: the judge names findings other than the notice of dropped copies: warning: <3>',
+        f'(iii) not met: {DROPPED} serials are missing but the notices say 7 copies were dropped',
+        '(iii) not met: only 40 serials are missing',
+        '(iii) not met: the export holds no audit record of the burst',
+        "(iii) not met: the burst's printed `who` denials (20) and the missing serials (200) do not add up"]
+    for (name, detail, export, marker), reason_wanted in zip(negative, because, strict=True):
+        reason = flush_control.burst_reason(detail, export, marker)
+        expect(f'dialog control: {name} fails the control for its own reason',
+               reason is not None and reason.startswith(reason_wanted), reason)
+    # The shipped-image check fails closed (tests/way-tools/image-flush.py, has_who_profile): only a
+    # root file system read whole, with its /etc/apparmor.d, and debugfs's own "not found" count
+    # as an image without the test profile; anything else stops the run.
+    work = SCRATCH / 'who-profile'
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+
+    class Whole:   # an image that is one file system, its root at offset 0
+        @staticmethod
+        def disk_layout(raw):
+            return {'root': (0, raw.stat().st_size)}
+
+    def file_system(name, folder=True, profile=False):
+        source = work / f'{name}-tree'
+        (source / 'etc').mkdir(parents=True)
+        if folder:
+            (source / 'etc/apparmor.d').mkdir()
+            (source / 'etc/apparmor.d/usr.bin.example').write_text('profile example /usr/bin/example {}\n')
+        if profile:
+            (source / 'etc/apparmor.d/way-test-who').write_text('profile who /usr/bin/who {}\n')
+        image = work / f'{name}.img'
+        subprocess.run([str(ROOT / 'local/toolroot-debian/usr/sbin/mke2fs'), '-q', '-F', '-t', 'ext4', '-d', str(source),
+                        str(image), '8M'], check=True, capture_output=True)
+        return image
+
+    def fake_debugfs(name, script):
+        tool = work / name / 'usr/sbin/debugfs'
+        tool.parent.mkdir(parents=True)
+        tool.write_text('#!/bin/sh\necho "debugfs 1.47.2 (1-Jan-2025)" >&2\n' + script)
+        tool.chmod(0o755)
+        return work / name
+
+    def profile_verdict(image, toolroot=None):
+        saved = os.environ.get('WL_TOOLROOT')
+        if toolroot:
+            os.environ['WL_TOOLROOT'] = str(toolroot)
+        try:
+            return flush_control.has_who_profile(Whole, image, work)
+        except Exception as error:  # pylint: disable=broad-except
+            return f'refused: {error}'
+        finally:
+            if saved is None:
+                os.environ.pop('WL_TOOLROOT', None)
+            else:
+                os.environ['WL_TOOLROOT'] = saved
+
+    zeroed = work / 'zeroed.img'
+    zeroed.write_bytes(bytes(8 << 20))
+    plain = file_system('plain')
+    for name, image, toolroot, wanted in [
+            ('an image whose root holds the profile', file_system('present', profile=True), None, True),
+            ('an image whose root has no such file', plain, None, False),
+            ('a file system without /etc/apparmor.d (not a root)', file_system('bare', folder=False), None,
+             'refused: ' + str(work / 'bare.img') + ': its root file system has no /etc/apparmor.d directory'),
+            ('bytes that are no file system', zeroed, None, 'refused: debugfs '),
+            ('a file system debugfs cannot open, it exiting 0 (as it does for a plain path)', plain,
+             fake_debugfs('unopened', 'echo "debugfs: Bad magic number in super-block while trying to open x" >&2\n'
+                          'echo "stat: Filesystem not open" >&2\nexit 0\n'),
+             'refused: debugfs gave no clear answer to stat /etc/apparmor.d'),
+            ('an image that cannot be read', work / 'missing.img', None, 'refused: Command '),
+            ('a debugfs that exits with an error', plain, fake_debugfs('exits', 'exit 1\n'),
+             'refused: debugfs exited 1 on stat /etc/apparmor.d'),
+            ('a debugfs that says nothing', plain, fake_debugfs('silent', 'exit 0\n'),
+             'refused: debugfs gave no clear answer to stat /etc/apparmor.d'),
+            ('a debugfs whose answer of the profile is unexpected', plain, fake_debugfs('odd',
+             'case "$2" in "stat /etc/apparmor.d") echo "Inode: 12   Type: directory    Mode:  0755";;\n'
+             '*) echo "stat: Filesystem not open" >&2;; esac\n'),
+             'refused: debugfs gave no clear answer to stat /etc/apparmor.d/way-test-who')]:
+        got = profile_verdict(image, toolroot)
+        expect(f'shipped-image check: {name}',
+               got is wanted if isinstance(wanted, bool) else isinstance(got, str) and got.startswith(wanted), got)
+    # The walk's private copy: the profile written there is root's, mode 0644, and then found.
+    class WholeDisk(Whole):
+        PROTECTED = ()
+    private = file_system('private')
+    flush_control.install_who_profile(WholeDisk, private, work)
+    raw, _, volume = flush_control.root_volume(WholeDisk, private, work)
+    stat_of = flush_control.debugfs_stat(volume, flush_control.WHO_TARGET)
+    raw.unlink()
+    expect('private disk: the test profile is written root\'s, mode 0644, and the check then finds it',
+           bool(stat_of) and bool(re.search(r'Mode:\s+0644\b', stat_of)) and
+           bool(re.search(r'User:\s+0\s+Group:\s+0\b', stat_of)) and profile_verdict(private) is True, stat_of)
+    expect('shipped-image check: no raw copy is left, also when the image could not be read',
+           not list(work.glob('*.raw')), sorted(path.name for path in work.glob('*.raw')))
+    stopped = subprocess.run([sys.executable, str(ROOT / 'tests/way-tools/image-flush.py'), '--mode', 'line'],
+                             capture_output=True, text=True, timeout=120,
+                             env=dict(os.environ, WL_IMAGE_OUT=str(work / 'no-image'), WL_TOOLS_TEST_SCRATCH=str(work)))
+    expect('shipped-image check: an image that cannot be checked stops the control before any walk',
+           stopped.returncode == 1 and 'could not be checked for /etc/apparmor.d/way-test-who' in stopped.stdout
+           and 'installed' not in stopped.stdout, stopped.stdout[-300:] + stopped.stderr[-300:])
+    shutil.rmtree(work, ignore_errors=True)
     refused = subprocess.run([sys.executable, str(ROOT / 'tests/way-tools/image-flush.py'), '--mode', 'dialog', '--old', 'b6edf11'],
                              capture_output=True, text=True)
     expect('dialog control: --old with --mode dialog is refused with its reason',

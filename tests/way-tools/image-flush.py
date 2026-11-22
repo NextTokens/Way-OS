@@ -215,21 +215,52 @@ def debugfs_tool():
     return tr_root / 'usr/sbin/debugfs'
 
 
-def root_volume(module, image, work):
-    """A raw copy of image and the debugfs volume of its root file system."""
+def root_volume(module, image, work, shared=False):
+    """A raw copy of image and the debugfs volume of its root file system; the copy is removed
+    when it cannot be made or its layout read. shared: read an image others may hold open."""
     raw = work / f'{image.stem}.raw'
-    subprocess.run(['qemu-img', 'convert', '-O', 'raw', '-S', '4k', str(image), str(raw)], check=True)
-    layout = module.disk_layout(raw)
-    return raw, layout, f'{raw}?offset={layout["root"][0]}'
+    try:
+        subprocess.run(['qemu-img', 'convert', *(['-U'] if shared else []), '-O', 'raw', '-S', '4k',
+                        str(image), str(raw)], check=True)
+        layout = module.disk_layout(raw)
+        return raw, layout, f'{raw}?offset={layout["root"][0]}'
+    except BaseException:
+        raw.unlink(missing_ok=True)
+        raise
+
+
+DEBUGFS_BANNER = re.compile(r'^debugfs [0-9][0-9.]* \([^)]*\)$')
+
+
+def debugfs_stat(volume, path):
+    """debugfs's stat of path in volume: its output when the name is there, None when debugfs
+    read the file system and said the name is not there, and an error for anything else: a
+    non-zero exit, a file system it could not open (it says so on stderr and exits 0), or any
+    other output."""
+    result = subprocess.run([str(debugfs_tool()), '-R', f'stat {path}', volume],
+                            capture_output=True, text=True, check=False)
+    said = [line.strip() for line in result.stderr.splitlines() if line.strip()]
+    said = [line for line in said if not DEBUGFS_BANNER.match(line)]
+    if result.returncode != 0:
+        raise RuntimeError(f'debugfs exited {result.returncode} on stat {path}: {"; ".join(said)[:200]}')
+    if result.stdout.startswith('Inode:') and not said:
+        return result.stdout
+    if not result.stdout.strip() and said == [f'{path}: File not found by ext2_lookup']:
+        return None
+    raise RuntimeError(f'debugfs gave no clear answer to stat {path}: '
+                       f'{(result.stdout.strip() or "no output")[:120]!r}; {"; ".join(said)[:200]}')
 
 
 def has_who_profile(module, image, work):
-    """Whether the root file system of image holds the test profile (debugfs stat)."""
-    raw, _, volume = root_volume(module, image, work)
+    """Whether the root file system of image holds the test profile. Fails closed: the image
+    must convert, its root file system open and hold /etc/apparmor.d as a directory, and debugfs
+    say of the profile either its inode or that it is not found; anything else is an error."""
+    raw, _, volume = root_volume(module, image, work, shared=True)
     try:
-        result = subprocess.run([str(debugfs_tool()), '-R', f'stat {WHO_TARGET}', volume],
-                                capture_output=True, text=True, check=False)
-        return 'Inode:' in result.stdout
+        folder = debugfs_stat(volume, '/etc/apparmor.d')
+        if folder is None or 'Type: directory' not in folder.splitlines()[0]:
+            raise RuntimeError(f'{image}: its root file system has no /etc/apparmor.d directory: not read as a root')
+        return debugfs_stat(volume, WHO_TARGET) is not None
     finally:
         raw.unlink(missing_ok=True)
 
@@ -244,9 +275,11 @@ def install_who_profile(module, disk, run):
         result = subprocess.run([str(debugfs_tool()), '-w', '-R', f'write {WHO_PROFILE} {WHO_TARGET}', volume],
                                 capture_output=True, text=True, check=True)
         assert 'Allocated inode:' in result.stdout, result
-        result = subprocess.run([str(debugfs_tool()), '-R', f'stat {WHO_TARGET}', volume],
-                                capture_output=True, text=True, check=True)
-        assert 'Inode:' in result.stdout, result
+        # As the packages install their profiles: root's, mode 0644.
+        for command in (f'sif {WHO_TARGET} uid 0', f'sif {WHO_TARGET} gid 0', f'sif {WHO_TARGET} mode 0100644'):
+            subprocess.run([str(debugfs_tool()), '-w', '-R', command, volume], capture_output=True, check=True)
+        written = debugfs_stat(volume, WHO_TARGET)
+        assert written and re.search(r'Mode:\s+0644\b', written) and re.search(r'User:\s+0\s+Group:\s+0\b', written), written
         if module.disk_layout(raw) != layout or any(module.partition_digest(raw, layout[name]) != protected[name]
                                                     for name in protected):
             raise ValueError('the test profile changed a boot or EFI partition')
@@ -366,7 +399,12 @@ def main():
     SCRATCH.mkdir(parents=True, exist_ok=True)
     # The shipped image carries no test profile: the medium's root is checked before any walk.
     walk_tools = load('walk_shipped_check', ROOT / 'tests/way-image/walk.py')
-    if has_who_profile(walk_tools, MEDIUM, SCRATCH):
+    try:
+        shipped = has_who_profile(walk_tools, MEDIUM, SCRATCH)
+    except Exception as error:   # fail closed: an image not read is not an image without the profile
+        print(f'image-flush: FAIL the shipped image {MEDIUM} could not be checked for {WHO_TARGET}: {error}')
+        return 1
+    if shipped:
         print(f'image-flush: FAIL the shipped image {MEDIUM} holds the test profile {WHO_TARGET}')
         return 1
     print(f'image-flush: the shipped image holds no {WHO_TARGET}: PASS', flush=True)

@@ -1055,7 +1055,11 @@ def scan_image_kernel(path, label, patterns, work, failures, budget):
 
 
 def expected_image_kernel(stage, image):
-    secure_stage = (stage / 'secureboot-builder.sh').is_file()
+    # A Secure Boot stage: the earlier base's (image/secureboot/build.sh stages
+    # secureboot-builder.sh) or Debian's (image/secureboot/build-debian.sh stages secureboot/,
+    # whose loader.sh image/debian/builder.sh runs to make and sign the boot chain).
+    secure_stage = ((stage / 'secureboot-builder.sh').is_file() or
+                    (stage / 'secureboot/loader.sh').is_file())
     secure_output = (image.parent / 'public-key-fingerprints').is_file()
     if secure_stage != secure_output:
         raise RuntimeError('Secure Boot stage and image markers disagree')

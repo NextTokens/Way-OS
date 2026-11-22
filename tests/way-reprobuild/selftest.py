@@ -1625,6 +1625,137 @@ def builder_test(work):
           'from host builds, host build unchanged)')
 
 
+def guest_output_fixture(base, name):
+    """A guest build's output as tools/build-kernel-guest.sh imports it: files, manifest, record
+    (fragments, builder disk, boot kernel, the manifest's digest), fragment list."""
+    out = base / name
+    (out / 'arch/x86/boot').mkdir(parents=True)
+    (out / 'drivers/way').mkdir(parents=True)
+    files = {'arch/x86/boot/bzImage': b'kernel image', 'drivers/way/way_engine.ko': b'module',
+             '.config': b'CONFIG_WAY=y\n', 'modules.order': b'drivers/way/way_engine.o\n'}
+    for rel, data in files.items():
+        (out / rel).write_bytes(data)
+    manifest = ''.join(f'{hashlib.sha256(data).hexdigest()}  {rel}\n' for rel, data in sorted(files.items()))
+    (out / '.way-guest-manifest').write_text(manifest)
+    fragment = base / 'fragment.config'
+    fragment.write_text('CONFIG_WAY=y\n')
+    record = (f'fragment {hashlib.sha256(fragment.read_bytes()).hexdigest()}  {fragment}\n'
+              f'builder-disk layer={"1" * 64} base={"2" * 64} image={"3" * 64}\n'
+              f'boot-kernel host-built-bootstrap bzImage={"4" * 64}\n'
+              f'manifest {hashlib.sha256(manifest.encode()).hexdigest()}\n')
+    (out / '.way-guest-built').write_text(record)
+    (out / '.way-fragments').write_text(f'{fragment}\n')
+    (out / '.way-stamp').write_text('stamp\n')
+    return out
+
+
+def guest_verify_test(work):
+    """The shared check of a guest output (tools/kernel-guest-verify.sh): every file as listed and
+    nothing else, the manifest the record names, the fragment list the record names, the record
+    there; each case changes one thing of a passing output and is refused with one line."""
+    base = work / 'guest-verify'
+    base.mkdir()
+    check = ROOT / 'tools/kernel-guest-verify.sh'
+    env = dict(os.environ, TMPDIR=str(base))
+    env.pop('WL_KERNEL_REQUIRE_GUEST_BOOT', None)
+
+    def run(out, *flags, **extra):
+        return subprocess.run(['sh', str(check), *flags, str(out)], env=dict(env, **extra),
+                              capture_output=True, text=True)
+
+    good = guest_output_fixture(base, 'good')
+    result = run(good, '--guest')
+    assert result.returncode == 0, f'a whole guest output is refused: {result.stderr}'
+    cases = {
+        'a module signed in place': (lambda o: (o / 'drivers/way/way_engine.ko').write_bytes(b'module~sig~'),
+                                     'does not match its manifest'),
+        'an extra file': (lambda o: (o / 'drivers/way/old.ko').write_bytes(b'old'), 'does not list'),
+        'a missing file': (lambda o: (o / '.config').unlink(), 'does not match its manifest'),
+        'a missing record': (lambda o: (o / '.way-guest-built').unlink(), 'without its record'),
+        'a manifest other than the record names': (
+            lambda o: (o / '.way-guest-manifest').write_text(
+                (o / '.way-guest-manifest').read_text().replace('kernel image', '') + '\n'),
+            'not the one its record names'),
+        'another fragment list': (lambda o: (o / '.way-fragments').write_text('/elsewhere.config\n'),
+                                  'fragment list is not'),
+    }
+    failures = []
+    for case, (change, why) in cases.items():
+        out = guest_output_fixture(base, case.replace(' ', '-'))
+        change(out)
+        result = run(out)
+        lines = result.stderr.strip().splitlines()
+        if not (result.returncode == 1 and len(lines) == 1 and why in lines[0]):
+            failures.append(f'{case}: not refused for {why!r} ({result.returncode} {result.stderr!r})')
+    named = base / 'no-record-guest'
+    named.mkdir()
+    (named / 'bzImage').write_bytes(b'x')
+    result = run(named)
+    if not (result.returncode == 1 and 'without its record' in result.stderr):
+        failures.append(f'a -guest folder without a record: not refused ({result.stderr!r})')
+    plain = base / 'host-output'
+    plain.mkdir()
+    if run(plain).returncode != 0:
+        failures.append('a host output that is not expected to be a guest one is refused')
+    if run(plain, '--guest').returncode == 0:
+        failures.append('--guest accepts an output without a record')
+    result = run(good, WL_KERNEL_REQUIRE_GUEST_BOOT='1')
+    if not (result.returncode == 1 and 'booted a host-built kernel' in result.stderr):
+        failures.append(f'a host-built boot kernel is not refused under WL_KERNEL_REQUIRE_GUEST_BOOT=1 ({result.stderr!r})')
+    assert not failures, f'{len(failures)} shared-check cases fail:\n' + '\n'.join(failures)
+    print(f'way-reprobuild: guest output check self-test PASS ({len(cases) + 4} refusals, a whole output passes)')
+
+
+def layer_record_test(work):
+    """The builder's prepared disk is used only with the bytes its record names, on the base disk
+    it names, from the pinned image (tools/build-kernel-guest.sh --check-layer)."""
+    base = work / 'layer-record'
+    base.mkdir()
+    layer, disk = base / 'kbuild-test.qcow2', base / 'base.qcow2'
+    layer.write_bytes(b'prepared layer bytes' * 100)
+    disk.write_bytes(b'base disk bytes' * 100)
+    pin = next(line.split('=', 1)[1].strip('"') for line in
+               (ROOT / 'tools/instance/debian/image.env').read_text().splitlines()
+               if line.startswith('WL_INSTANCE_SHA256='))
+
+    def record(image=pin):
+        Path(f'{layer}.record').write_text(f'layer {hashlib.sha256(layer.read_bytes()).hexdigest()}\n'
+                                           f'base {hashlib.sha256(disk.read_bytes()).hexdigest()}\n'
+                                           f'image {image}\n')
+
+    def run():
+        return subprocess.run(['sh', str(ROOT / 'tools/build-kernel-guest.sh'), '--check-layer', str(layer), str(disk)],
+                              capture_output=True, text=True)
+
+    record()
+    result = run()
+    assert result.returncode == 0 and result.stdout.startswith('builder-disk layer='), \
+        f'a prepared disk with its record is refused: {result.stderr}'
+    failures = []
+
+    def refused(case, why):
+        result = run()
+        if not (result.returncode == 1 and why in result.stderr):
+            failures.append(f'{case}: not refused for {why!r} ({result.returncode} {result.stderr!r})')
+
+    data = bytearray(layer.read_bytes())
+    data[7] ^= 1
+    layer.write_bytes(bytes(data))
+    refused('one changed byte of the prepared disk', 'is not the one that was made')
+    data[7] ^= 1
+    layer.write_bytes(bytes(data))
+    disk.write_bytes(disk.read_bytes() + b'!')
+    refused('a changed base disk', 'is not the one the builder')
+    disk.write_bytes(disk.read_bytes()[:-1])
+    record(image='0' * 64)
+    refused('another image pin', 'another Debian image than the pinned one')
+    Path(f'{layer}.record').unlink()
+    refused('a missing record', 'has no record of its bytes')
+    assert not failures, f'{len(failures)} prepared-disk cases fail:\n' + '\n'.join(failures)
+    print('way-reprobuild: prepared builder disk self-test PASS (one changed byte, a changed base disk, '
+          'another image pin and a missing record refused)')
+
+
 def socket_path_test(check, work):
     """The disk reader's socket must not depend on how long the scratch path is."""
     raw = work / 'socket-path.raw'
@@ -1777,6 +1908,8 @@ def main():
         two_builds_test(work)
         guest_stage_test(check, work)
         builder_test(work)
+        guest_verify_test(work)
+        layer_record_test(work)
 
 
 if __name__ == '__main__':

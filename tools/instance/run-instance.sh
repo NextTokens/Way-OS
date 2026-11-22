@@ -76,9 +76,11 @@ LOG="$RUN/serial.log"
 
 fail() { echo "run-instance: $*" >&2; exit 2; }
 # What is this user's alone gets explicit modes, whatever the caller's umask: the run folder
-# (0700, below), QEMU's error output (0600), the display's sockets (boot.sh, in that folder). What
-# goes INTO a guest keeps its own modes (the payload is copied with them): a guest's unprivileged
-# services read it, and an image builder copies it into the image. No global umask here.
+# (0700, below), and, once the payload disk is made, everything else the run makes (umask 077
+# there): its logs, QEMU's error output (0600), the display's sockets (boot.sh, in that folder).
+# What goes INTO a guest keeps its own modes (the payload is copied with them, under the
+# caller's umask): a guest's unprivileged services read it, and an image builder copies it into
+# the image.
 PATH="$PATH:/usr/sbin:/sbin"
 [ $# -eq 1 ] || fail "usage: run-instance.sh <payload directory>"
 PAYLOAD=$(cd "$1" 2>/dev/null && pwd) || fail "payload directory $1 does not exist"
@@ -205,6 +207,10 @@ chmod 755 "$DISKS/payload/run.sh" "$DISKS/payload/.way-run.sh"
 size=$(( $(du -sm "$DISKS/payload" | cut -f1) * 5 / 4 + 8 ))
 tar --owner=0 --group=0 --numeric-owner -cf - -C "$DISKS/payload" . |
     mkfs.ext4 -q -F -d - -L way-payload -O ^has_journal "$DISKS/payload.img" "${size}M"
+# Everything that goes into the guest is staged above, under the caller's umask and with the
+# payload's own modes; what the run makes from here on (its disks, its logs, QEMU's status and
+# error output, the read-back results) is this user's alone, whatever the caller's umask.
+umask 077
 # Its inode tables are zeroed here, not by the instance's kernel in the background while the
 # payload runs (docs/interfaces/way-instance.md, "Nothing in flight at the power-off").
 mkfs.ext4 -q -F -E lazy_itable_init=0 -L way-results "$DISKS/results.img" "${WL_INSTANCE_RESULTS_SIZE:-64M}"

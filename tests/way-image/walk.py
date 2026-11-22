@@ -625,8 +625,14 @@ class Boot:
 
     def graphical_login(self, password):
         # The first-boot account can appear in GDM after its greeter starts.
-        self.wait_screen('01-login', lambda im: greeter_score(
+        login = self.wait_screen('01-login', lambda im: greeter_score(
             im, 'wayuser', (550, 337, 650, 365), 20, 160) > .9, timeout=40)
+        if BASE == 'debian':
+            # The brand's logo on the greeter (GDM's own defaults outrank the brand's override if
+            # they name another: only the screen shows which one won).
+            share = screens.greeter_logo_share(login)
+            assert share >= .75, f'the greeter does not show the brand\'s logo (wordmark match {share:.2f}); see {self.run}'
+            print(f'walk: the greeter shows the brand\'s logo (wordmark match {share:.2f})', flush=True)
         self.qmp.keys('ret')
         self.wait_screen('01-password-entry', lambda im: greeter_score(
             im, 'wayuser', (575, 414, 705, 448), 27, 160) > .9)

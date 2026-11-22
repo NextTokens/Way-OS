@@ -85,6 +85,25 @@ def main():
             ('a terminal over the Overview', screen(overview(), [((300, 150, 980, 650), (36, 31, 49))]), False),
             ('a trusted screen', Image.new('RGB', SIZE, (21, 38, 56)), False)):
         check(screens.wallpaper_overview_visible, name, image, expected)
+    # The greeter's logo (screens.greeter_logo_visible): our wordmark, drawn by GDM near the
+    # bottom of the plain surround; within the reach of its measured place it passes.
+    logo, _ = screens._greeter_logo()  # pylint: disable=protected-access
+
+    def greeter(at=screens.GREETER_LOGO_AT, mark=logo):
+        image = screen(SURROUND, [((450, 250, 830, 330), (52, 52, 58))])
+        if mark is not None:
+            image.paste(mark, at)
+        return image
+    other = Image.new('RGB', (260, 64), SURROUND)
+    ImageDraw.Draw(other).text((40, 10), 'debian 13', fill=(200, 200, 200), font_size=40)
+    for name, image, expected in (
+            ('our wordmark at its place', greeter(), True),
+            ('our wordmark 8 pixels off', greeter((518, 698)), True),
+            ('no logo', greeter(mark=None), False),
+            ('another logo of text at the place', greeter(mark=other), False),
+            ('our wordmark 40 pixels off', greeter((550, 706)), False),
+            ('the desktop', screen(), False)):
+        check(screens.greeter_logo_visible, name, image, expected)
     # The walk's settings check (walk.py, desktop_brand): the guest's background must be the
     # brand's wallpaper, drawn with "zoom"; a stand-in guest naming anything else is refused.
     import os  # pylint: disable=import-outside-toplevel

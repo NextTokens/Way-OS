@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / 'brand'))
 sys.path.insert(0, str(ROOT / 'tests/way-sak'))
 import brand  # noqa: E402
 import marker  # noqa: E402
+import svg  # noqa: E402
 from phrase_image import text_score  # noqa: E402
 
 # The region the old emblem detector read: under an opened terminal and the Ask Bar.
@@ -91,6 +92,41 @@ def wallpaper_overview_visible(image, minimum=0.98, workspace=0.92):
     image = image.convert('RGB')
     return any(solid_share(image, region, OVERVIEW_SURROUND) >= minimum for region in SIDE_REGIONS) and \
         workspace_share(image) >= workspace
+
+
+# The greeter's logo on the Debian image (the brand's dark wordmark, the login screen's logo key):
+# GDM draws it at its own size (260x64) centred near the bottom, measured on the kept Debian
+# greeter at (510, 706). Matched on the wordmark's own ink, rendered here (svg.py), over a small
+# window of places around that one; Debian's or the earlier base's logo there does not match.
+GREETER_GROUND = OVERVIEW_SURROUND
+GREETER_LOGO_AT = (510, 706)
+
+
+def _greeter_logo():
+    values = brand.conf()
+    mark = svg.flatten(svg.render(brand.source('wordmark', values, 'dark'), 260, 64), GREETER_GROUND)
+    ink = [(x, y) for y in range(64) for x in range(260)
+           if max(abs(a - b) for a, b in zip(mark.getpixel((x, y)), GREETER_GROUND)) > 40]
+    return mark, ink[::3]
+
+
+def greeter_logo_share(image, reach=12, tolerance=30):
+    """The best share of the wordmark's ink points that the screen shows, over the places within
+    `reach` pixels of GREETER_LOGO_AT."""
+    image = image.convert('RGB')
+    mark, ink = _greeter_logo()
+    best = 0.0
+    for oy in range(GREETER_LOGO_AT[1] - reach, GREETER_LOGO_AT[1] + reach + 1, 2):
+        for ox in range(GREETER_LOGO_AT[0] - reach, GREETER_LOGO_AT[0] + reach + 1, 2):
+            good = sum(max(abs(a - b) for a, b in zip(image.getpixel((ox + x, oy + y)), mark.getpixel((x, y)))) <= tolerance
+                       for x, y in ink)
+            best = max(best, good / len(ink))
+    return best
+
+
+def greeter_logo_visible(image, minimum=0.75):
+    """Whether the greeter shows our wordmark as its logo (the Debian image)."""
+    return greeter_logo_share(image) >= minimum
 
 
 def _clusters(ink, gap):

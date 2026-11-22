@@ -1177,6 +1177,12 @@ screen:
   greeter with or without its user list, the Overview of another picture, a terminal over it
   and a trusted screen all fail; a guest whose settings name Debian's background or no picture
   is refused.
+- **The greeter's logo is ours** (`screens.greeter_logo_visible`, checked on `01-login`): the
+  brand's dark wordmark, rendered here (`brand/svg.py`) at GDM's size, matches the screen's ink
+  near its measured place (510, 706). GDM's own defaults outrank the brand's override if they
+  name another logo, so only the screen shows which one won. Controls: no logo, another logo of
+  text, the wordmark 40 pixels off and the desktop fail (`screens_test.py`); on the kept
+  screenshots, Debian 13's and the earlier base's greeters fail and ours pass.
 - **The session starts in the Overview** on Shell 48: right after a login (the image walk's and the
   seats walk's logins, `wait_desktop(from_login=True)`), a screen the Overview detector recognises
   (the colour over the centre, a darkened side) is left with Esc, as a person would, and noted in

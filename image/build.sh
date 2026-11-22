@@ -146,8 +146,8 @@ else
 # is compiled in the builder guest by image/guest-build.sh, with Debian's compilers from the
 # pinned snapshot, from the tracked sources its recipes read (git ls-files: no untracked or
 # built file) and the kernel's interface headers; the policy and the product check travel with
-# them. None of it enters the image. The kernel, its modules and its boot files are the one
-# exception: built on this machine (kernel/README.md), checked above and by
+# them. None of it enters the image. The kernel, its modules and its boot files are not built
+# here: they come from the kernel build (kernel/README.md) and are checked above and by
 # tools/preview-kernels.py below.
 mkdir -p "$PAYLOAD/src/linux/include/uapi/linux"
 git ls-files -z services desktop/build.sh desktop/helper desktop/prompt image/programs.sh \

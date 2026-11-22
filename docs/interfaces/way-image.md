@@ -324,8 +324,8 @@ states: dynamically against the image's own libraries, statically only in `/usr/
 (`image/packages/check.py --payload`) refuses a payload that holds any compiled file, and on the
 built disk a program of ours is admitted only as recorded in `/etc/way/guest-built` and holding
 its policy row, compiled by the recorded Debian compilers (`docs/interfaces/way-linkpolicy.md`);
-a staged file's hash admits no program there. The kernel, its modules and its boot files are the
-one exception: built on the build machine and checked as `kernel/README.md` and
+a staged file's hash admits no program there. The kernel, its modules and its boot files are not
+programs of the policy: they come from the kernel build and are checked as `kernel/README.md` and
 `tools/preview-kernels.py` say. On the earlier base, until it leaves the tree, only the Ask
 programs are compiled in the guest (`image/ask-build.sh`) and the others are staged built, ours
 by their hash in the manifest. The Ask programs are built as the product (`TEST_MOCK=0`).

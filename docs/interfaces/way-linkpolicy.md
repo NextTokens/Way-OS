@@ -319,5 +319,5 @@ On the Debian base the image's programs are compiled in the builder guest throug
 target row, with the compiler identity required (`docs/interfaces/way-image.md`). Status 4 (a
 rule GCC 14 writes nothing to judge by: `fortify`) admits the file there and is counted apart in
 the check's verdict line, never as held. The kernel, its modules and its boot files are not
-programs of this policy: they are built on the build machine and checked as `kernel/README.md`
+programs of this policy: they come from the kernel build and are checked as `kernel/README.md`
 says.

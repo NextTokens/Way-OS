@@ -6,9 +6,21 @@ The first boot of the image walk (tests/way-image/walk.py, on_walk: first-boot s
 graphical login, the AI, the desktop terminal, one approved restart, the audit check, and the
 desktop power-off: the terminal, the power-off dialog, the click that confirms it), with a burst
 of Linux-audit records late in its ending: a script of the image's user runs the distribution's
-`who` 200 times, twenty at a time, each denied four reads by its AppArmor profile (/etc/nsswitch.conf and
-/etc/passwd, twice each; measured in round 14), about 800
-records in well under the limiter's one-second window. Where (--mode):
+`who -a` 267 times, twenty at a time, each denied three reads by a TEST-ONLY AppArmor profile that
+the control writes into the walk's private disk before it boots (tests/way-tools/image-flush/
+way-test-who; Debian ships no profile for `who`), about 800 records in well under the limiter's
+one-second window (the image's command line: printk_ratelimit=1, printk_ratelimit_burst=400; so
+about 400 copies printed and about 400 dropped). The burst's density, not its count, is what the
+control keeps from the earlier base (four denials for each of 200 runs there): about 800 records
+inside one window. Measured on Debian 13 (2026-11-22; tests/way-tools/image-flush/way-test-who
+says how): Debian's `who` makes exactly three reads the profile can deny without stopping it, each
+once per run: the loader's cache /etc/ld.so.cache, the logind session folder
+/run/systemd/sessions/ (refused, it reads no session file and no /dev/pts), and, for the
+"system boot" line of -a, the time zone file (LC_ALL=C and TZ=:/etc/localtime make the reads
+the same in every session); so 267 runs give 801 records. The walk of --mode line (2026-11-22):
+133 runs printed with exactly these three records each (and one run's first), 400 copies printed
+from the burst's first record in 70 ms, the next 401 (serials 509 to 909) dropped inside the
+same window, and the kernel's "kauditd_printk_skb: 401 callbacks suppressed" at the flush.
   line     in the typed line that asks for the power-off, before it (round 12);
   dialog   while the power-off dialog is shown: started from that line, three seconds later,
            and the walk's click waits until it has run;
@@ -19,8 +31,8 @@ Then the shutdown, and the journal read from the disk and judged.
                  private disk, after every service, session and the display manager have stopped):
                  the kernel's notice of the dropped copies is in the journal, and the walk must FAIL,
                  for that reason alone (burst_reason): (i) the burst completed: its own marker,
-                 "way-burst-done-<token> ran=200 executed=200 statuses=...", logged by the burst
-                 once its 200 `who` runs have returned (each executed: no status 126 or 127), is
+                 "way-burst-done-<token> ran=267 executed=267 statuses=...", logged by the burst
+                 once its 267 `who` runs have returned (each executed: no status 126 or 127), is
                  in the journal on the disk; (ii) the walk failed in the kernel-log judge, whose one
                  fault is the record of
                  priority 0 to 4, every finding it names (its own lines, not a text anywhere) is a
@@ -70,12 +82,14 @@ BURST_TOKEN = secrets.token_hex(8)
 # got that far, executed those whose `who` was executed at all (any status but the shell's 126,
 # not executable, and 127, not found: `who` has run and been denied its reads, whatever its own
 # status then), statuses how often each status came.
-BURST = ("statuses=$(seq 200 | xargs -P 20 -I@ sh -c 'who > /dev/null 2>&1; echo $?')\n"
+BURST_RUNS = 267
+BURST = (f"statuses=$(seq {BURST_RUNS} | xargs -P 20 -I@ sh -c "
+         "'LC_ALL=C TZ=:/etc/localtime who -a > /dev/null 2>&1; echo $?')\n"
          "ran=$(printf '%s\\n' \"$statuses\" | grep -c .)\n"
          "executed=$(printf '%s\\n' \"$statuses\" | grep -c -v -x -e 126 -e 127)\n"
          "counted=$(printf '%s\\n' \"$statuses\" | sort -n | uniq -c | awk '{ printf \"%s%s:%s\", s, $2, $1; s = \",\" }')\n"
          f"logger -t way-burst \"way-burst-done-{BURST_TOKEN} ran=$ran executed=$executed statuses=$counted\"\n")
-COMPLETE = re.compile(r' ran=200 executed=200 statuses=[0-9:,]+$')
+COMPLETE = re.compile(rf' ran={BURST_RUNS} executed={BURST_RUNS} statuses=[0-9:,]+$')
 # The scripts the modes start from the power-off line (written through the serial login).
 STAGED = {
     '/tmp/way-burst.sh': BURST,
@@ -86,7 +100,8 @@ PREFIX = {'line': 'sh /tmp/way-burst.sh; ', 'dialog': 'sh /tmp/way-burst-later.s
           'confirm': 'sh /tmp/way-burst-at-exit.sh & '}
 
 
-BURST_RECORDS = 800   # 200 runs of `who`, four denials each (measured: nsswitch.conf and passwd, twice each)
+BURST_DENIALS = 3      # per run of `who -a` (measured on Debian 13: ld.so.cache, sessions/, the time zone file)
+BURST_RECORDS = BURST_RUNS * BURST_DENIALS   # 801
 AUDIT = re.compile(r'audit: type=\d+ audit\([0-9.]+:(\d+)\): (.*)')
 NOTICE = re.compile(r'kauditd_printk_skb: (\d+) callbacks suppressed')
 
@@ -97,7 +112,7 @@ def burst_reason(detail, export_text, marker):
     if not marker:
         return '(i) not met: the burst\'s completion marker is not in the journal on the disk'
     if not COMPLETE.search(marker):
-        return f'(i) not met: the burst did not run `who` 200 times ({marker!r})'
+        return f'(i) not met: the burst did not run `who` {BURST_RUNS} times ({marker!r})'
     if not detail:
         return '(ii) not met: the walk passed'
     if not detail.startswith('kernel log of boot '):

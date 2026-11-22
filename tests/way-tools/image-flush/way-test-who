@@ -1,11 +1,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # TEST ONLY: never in an image's sources. tests/way-tools/image-flush.py writes this file into the
-# walk's PRIVATE disk copy (/etc/apparmor.d/way-test-who) before it boots, so that the burst of
-# `who` runs is denied its reads, each denial an audit record (the burst the flush control needs;
-# Debian ships no profile for `who`). The profile is named who: the control counts the records of
-# profile="who". Measured on Debian 13 (2026-11-22, --mode line): `who` reads the logind session
-# folder /run/systemd/sessions/, denied once per run (200 records for the burst's 200 runs), and
-# never reads /etc/nsswitch.conf or /etc/passwd (the earlier base's four denials per run).
+# walk's PRIVATE disk copy (/etc/apparmor.d/way-test-who) before it boots, so that each run of the
+# burst's `LC_ALL=C TZ=:/etc/localtime who -a` is denied its reads, each denial an audit record
+# (Debian ships no profile for `who`). The profile is named who: the control counts the records of
+# profile="who". Measured on Debian 13 (2026-11-22): the image's `who` (coreutils, libsystemd)
+# traced on the host with the reads made to fail, and one walk in the lane: per run it opens the
+# loader's cache once, /run/systemd/sessions/ (refused, it opens no session file and no /dev/pts:
+# 200 records for 200 runs in the walk), and the time zone file once for the "system boot" line;
+# /etc/localtime is a link, so AppArmor judges its target under /usr/share/zoneinfo/. It has no
+# utmp on Debian 13 (no systemd-update-utmp); its stat of /var/lib/systemd/random-seed is a
+# getattr and made no record in the walk. With the cache refused, the loader finds the libraries in
+# its built-in folders, and `who` still runs to its end (status 0 in all 267 runs). Three records
+# per run: in the walk of --mode line, every run whose records were all printed had exactly these
+# three (/etc/ld.so.cache, /run/systemd/sessions/, /usr/share/zoneinfo/Etc/UTC).
 abi <abi/4.0>,
 include <tunables/global>
 
@@ -13,8 +20,7 @@ profile who /usr/bin/who {
   include <abstractions/base>
   /usr/bin/who mr,
   audit deny /run/systemd/sessions/ r,
-  /{,var/}run/utmp rk,
-  /var/log/wtmp rk,
-  audit deny /etc/nsswitch.conf r,
-  audit deny /etc/passwd r,
+  audit deny /etc/ld.so.cache r,
+  audit deny /etc/localtime r,
+  audit deny /usr/share/zoneinfo/** r,
 }

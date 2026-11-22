@@ -67,7 +67,6 @@ tests/way-packages/selftest.py	apt-get	3	mention	B10	fixture
 tests/way-packages/selftest.py	apt-get	7	mention	B10	guard-text
 tests/way-packages/selftest.py	apt-helper	1	mention	B10	guard-text
 tests/way-packages/selftest.py	curl	3	mention	B10	fixture
-tests/way-packages/selftest.py	vendor-name	2	mention	B10	fixture
 tests/way-redteam/guest/redteam.c	AF_INET	2	mention	B10	fixture
 tests/way-redteam/guest/redteam.c	AF_INET6	2	mention	B10	fixture
 tests/way-redteam5/automation.sh	apt-get	1	guest-pin	way-debinstance	Debian guest installs dbus-user-session after the snapshot step; the networked run checks returned indexes against archive pins.

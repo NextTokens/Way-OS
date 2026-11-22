@@ -111,18 +111,14 @@ prlimit --core=1:1 -- python3 image/secureboot/guest-signed.py "$TMPDIR/canonica
     "$payload/kernel/vmlinuz.signed" "$WL_KERNEL_OUT"
 old_root_uuid=$(prlimit --core=1:1 -- sed -n 's/^root_uuid=\([0-9a-f-]\{36\}\)$/\1/p' "$results_dir/builder-ids")
 [ -n "$old_root_uuid" ] || { echo 'way-secureboot: the builder did not record its identifiers' >&2; exit 1; }
-# The strict brand check with the Debian base's rules, as image/build.sh calls it (unit
-# way-debbrand1): only a pass is accepted. Until that unit's check, which knows --base, is in the
-# tree, the check without it says "not run" (exit 3), and that alone is accepted, said here.
+# The strict brand check with the Debian base's rules, as image/build.sh calls it: only a pass
+# builds the image ("not run", a failure or a refusal stops it; tests/way-brand/gate_test.py).
 brand_status=0
-if grep -q -- "'--base'" image/brand-check.py; then
-    python3 image/brand-check.py --base debian --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw" || brand_status=$?
-    [ "$brand_status" = 0 ] || { echo "way-secureboot: the brand check exited $brand_status on the Debian image" >&2; exit 1; }
-else
-    python3 image/brand-check.py --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw" || brand_status=$?
-    [ "$brand_status" = 3 ] || { echo "way-secureboot: the brand check exited $brand_status on the Debian image" >&2; exit 1; }
-    echo 'way-secureboot: brand check NOT RUN on the Debian image (unit way-debbrand1 not in this tree)'
-fi
+python3 image/brand-check.py --base debian --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw" || brand_status=$?
+case "$brand_status" in
+0) ;;
+*) echo "way-secureboot: the brand check exited $brand_status on the Debian image" >&2; exit 1 ;;
+esac
 qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$OUT/way-test.new.qcow2"
 rm "${TMPDIR:?}/canonical.raw"
 qemu-img check "$OUT/way-test.new.qcow2"

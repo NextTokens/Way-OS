@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Host cases of the brand's gates on the Debian image path, run from the tracked scripts' own text:
 
-  - image/build.sh and services/agentic/image.sh accept the strict brand check's verdict only as
-    a pass (exit 0) for the Debian base, run with --base "$DIST": "not run" (exit 3), a failure
-    or a refusal stops the build;
+  - image/build.sh, services/agentic/image.sh and image/secureboot/build-debian.sh accept the
+    strict brand check's verdict only as a pass (exit 0) for the Debian base, run with the base's
+    rules: "not run" (exit 3), a failure or a refusal stops the build;
   - image/debian/builder.sh's two marked places of the brand (brand_build, brand) call the
     staged brand script with the builder's target root and package folder, and stop the build
     when it is not staged (no fallback that builds the image without the brand).
@@ -34,23 +34,29 @@ def verdict_block(path):
     """The lines from brand_status=0 to the esac of the verdict's case."""
     text = path.read_text()
     match = re.search(r'^brand_status=0\n.*?^esac\n', text, re.M | re.S)
-    if not match:
-        raise SystemExit(f'gate test: no brand verdict block in {path}')
-    return match[0]
+    return match[0] if match else None
 
 
 def verdict_cases():
-    for script in ('image/build.sh', 'services/agentic/image.sh'):
+    # Each builder's verdict block, the brand check's call it must make, and the bases it builds.
+    for script, call_prefix, dists in (
+            ('image/build.sh', 'python3 image/brand-check.py --base "$DIST" ', ('debian', 'ubuntu')),
+            ('services/agentic/image.sh', 'python3 image/brand-check.py --base "$DIST" ', ('debian', 'ubuntu')),
+            ('image/secureboot/build-debian.sh', 'python3 image/brand-check.py --base debian ', ('debian',))):
         block = verdict_block(ROOT / script)
+        result(f'{script}: one verdict block (brand_status=0 to its esac)', block is not None, script)
+        if block is None:
+            continue
         call = block.splitlines()[1]
-        result(f'{script}: the brand check runs with the base\'s rules',
-               call.startswith('python3 image/brand-check.py --base "$DIST" '), call)
+        result(f'{script}: the brand check runs with the base\'s rules', call.startswith(call_prefix), call)
         stub = re.sub(r'^python3 image/brand-check\.py .*\|\| brand_status=\$\?$',
                       'sh -c "exit $STUB_STATUS" || brand_status=$?', block, flags=re.M)
         if stub == block:
             raise SystemExit(f'gate test: the brand check call of {script} has changed its form')
         for dist, status, good in (('debian', 0, True), ('debian', 3, False), ('debian', 1, False),
                                    ('debian', 2, False), ('ubuntu', 0, True), ('ubuntu', 3, False)):
+            if dist not in dists:
+                continue
             done = subprocess.run(['sh', '-c', 'set -eu\n' + stub + 'echo accepted\n'],
                                   env={'PATH': '/usr/bin:/bin', 'DIST': dist, 'STUB_STATUS': str(status),
                                        'TMPDIR': '/nonexistent'},
@@ -59,6 +65,12 @@ def verdict_cases():
             what = {0: 'a pass', 3: '"not run"', 1: 'a failure', 2: 'a refusal'}[status]
             result(f'{script}: {what} of the brand check on the {dist} image is '
                    + ('accepted' if good else 'refused'), accepted == good, done.stdout + done.stderr)
+    # No builder keeps a second way past the verdict: no "not run" accepted anywhere on the path.
+    for script in ('image/build.sh', 'services/agentic/image.sh', 'image/secureboot/build-debian.sh'):
+        text = (ROOT / script).read_text()
+        block = verdict_block(ROOT / script) or ''
+        result(f'{script}: one brand check call, no "NOT RUN" branch',
+               text.count('python3 image/brand-check.py') == 1 and 'NOT RUN' not in block, script)
 
 
 def function(text, name):

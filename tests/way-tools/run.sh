@@ -2179,11 +2179,9 @@ itables failed "no group descriptors before the zeroing" "WAY-PREPARE FAILED no 
 planted_groups ITABLE_ZEROED INODE_UNINIT > "$IT/answer.last"
 itables failed "a group still not zeroed at the bound" "WAY-PREPARE FAILED the inode tables of / are not all zeroed after 3 s"
 
-# The Secure Boot and agentic image builders are the default base's alone: under the Debian
-# selector each refuses before it does anything and says which later unit moves it (round 2, after
-# the preview stack's builders came in; way-debimage). The standard image builds on both bases
-# (image/build.sh) and refuses any other before it does anything.
-for builder in image/secureboot/build.sh services/agentic/image.sh; do
+# The Secure Boot image still awaits the Debian boot chain. An unset selector chooses Debian
+# and refuses cleanly before starting a build. The agentic image now builds on Debian.
+for builder in image/secureboot/build.sh; do
     for selector in explicit unset; do
         status=0
         if [ "$selector" = unset ]; then
@@ -2199,6 +2197,12 @@ for builder in image/secureboot/build.sh services/agentic/image.sh; do
         expect refused "$got" "$builder refuses the $selector Debian base before it does anything"
     done
 done
+status=0
+(cd "$SCRATCH" && env WL_INSTANCE_DIST=fedora sh "$HERE/services/agentic/image.sh") > "$SCRATCH/run.out" 2>&1 || status=$?
+got=refused
+[ "$status" -eq 2 ] || got="exit status $status"
+grep -q -F "WL_INSTANCE_DIST is ubuntu or debian, not fedora" "$SCRATCH/run.out" || got="$got, without the selected base: $(tail -n 1 "$SCRATCH/run.out")"
+expect refused "$got" "agentic image refuses an unsupported base before it does anything"
 status=0
 (cd "$SCRATCH" && env WL_INSTANCE_DIST=fedora sh "$HERE/image/build.sh") > "$SCRATCH/run.out" 2>&1 || status=$?
 got=refused

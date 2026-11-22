@@ -42,10 +42,10 @@ def screen(base=None, boxes=()):
     return image
 
 
-def overview(peek=False):
+def overview(peek=False, picture=None):
     """Shell 48's Overview: the workspace, smaller, on the plain surround."""
     image = screen(SURROUND)
-    image.paste(wallpaper().resize((922, 552)), (179, 108))
+    image.paste((picture or wallpaper()).resize((922, 553)), (179, 108))
     if peek:
         image.paste(wallpaper().resize((87, 518)), (1192, 125))
     return image
@@ -79,6 +79,10 @@ def main():
             ('the Overview with the next workspace at the right', overview(True), True),
             ('the desktop', screen(), False),
             ('the greeter', screen(SURROUND), False),
+            ('the greeter with its user list', screen(SURROUND, [((450, 250, 830, 330), (52, 52, 58)),
+                                                                 ((450, 340, 830, 420), (52, 52, 58))]), False),
+            ('the Overview of another picture', overview(picture=Image.new('RGB', SIZE, (40, 110, 140))), False),
+            ('a terminal over the Overview', screen(overview(), [((300, 150, 980, 650), (36, 31, 49))]), False),
             ('a trusted screen', Image.new('RGB', SIZE, (21, 38, 56)), False)):
         check(screens.wallpaper_overview_visible, name, image, expected)
     # The walk's settings check (walk.py, desktop_brand): the guest's background must be the

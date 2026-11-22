@@ -53,11 +53,13 @@ def solid_share(image, region, colour, tolerance=6, step=6):
 
 
 # The Debian image with the brand (unit B6): GNOME draws our wallpaper (marker.py). Shell 48
-# starts a session in the Overview, which shows the workspace smaller in the middle on a plain
-# surround of this colour (measured on the Debian image's walk), so the wallpaper must show over
-# the centre AND both side strips; the Overview is a side strip of the surround with something
-# else than the surround over the centre (the greeter is the surround everywhere).
+# starts a session in the Overview: the workspace, smaller, with our wallpaper, at
+# OVERVIEW_WORKSPACE, on a plain surround of OVERVIEW_SURROUND (both measured on the kept Debian
+# walks at 1280x800). So the desktop needs the wallpaper over the centre AND both side strips;
+# the Overview needs the surround on a side strip AND our wallpaper, at the workspace's size,
+# over the workspace (the greeter is the same surround with its own content in the middle).
 OVERVIEW_SURROUND = (34, 34, 38)
+OVERVIEW_WORKSPACE = (179, 108, 1101, 661)
 
 
 def wallpaper_desktop_visible(image):
@@ -66,11 +68,29 @@ def wallpaper_desktop_visible(image):
     return all(marker.visible(image, region) for region in (DESKTOP_REGION, *SIDE_REGIONS))
 
 
-def wallpaper_overview_visible(image, minimum=0.98):
-    """Whether the Overview shows: a side strip of its plain surround, the centre not."""
+def workspace_share(image, margin=24, tolerance=14, step=6):
+    """The best share, over both variants, of a grid of points inside the Overview's workspace
+    (its rounded corners left out) that match our wallpaper drawn at the workspace's size."""
+    x0, y0, x1, y1 = OVERVIEW_WORKSPACE
+    best = 0.0
+    for variant in ('dark', 'light'):
+        want = marker.expected(variant, (x1 - x0, y1 - y0))
+        total = good = 0
+        for y in range(y0 + margin, y1 - margin, step):
+            for x in range(x0 + margin, x1 - margin, step):
+                a, b = image.getpixel((x, y)), want.getpixel((x - x0, y - y0))
+                total += 1
+                good += max(abs(a[i] - b[i]) for i in range(3)) <= tolerance
+        best = max(best, good / max(1, total))
+    return best
+
+
+def wallpaper_overview_visible(image, minimum=0.98, workspace=0.92):
+    """Whether the Overview of our desktop shows: its surround on a side strip, our wallpaper in
+    its workspace."""
     image = image.convert('RGB')
     return any(solid_share(image, region, OVERVIEW_SURROUND) >= minimum for region in SIDE_REGIONS) and \
-        solid_share(image, DESKTOP_REGION, OVERVIEW_SURROUND) < .5
+        workspace_share(image) >= workspace
 
 
 def _clusters(ink, gap):

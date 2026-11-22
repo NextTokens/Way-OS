@@ -1166,13 +1166,17 @@ screen:
   brand's wallpaper (`picture-uri`, the `DESKTOP_WALLPAPER` variant of `brand/brand.conf`) drawn
   with `zoom`, and that wallpaper (`brand/marker.py`) shows over the centre and over both side
   strips of the screen (`screens.wallpaper_desktop_visible`). The centre alone is not enough:
-  Shell 48's Overview shows the workspace smaller on a plain surround (34, 34, 38), which the walk
-  leaves with Esc at a session's start (`screens.wallpaper_overview_visible`). Controls
-  (`tests/way-image/screens_test.py`, run by way-tools, and the kept Debian walks' screenshots):
-  the Overview, with or without the next workspace's edge, a terminal over the centre, the Ask
-  Bar, a window over one side strip, the greeter, a trusted screen, GNOME's default blue and
-  another picture all fail; both wallpaper variants and the wallpaper 8 off pass; a guest whose
-  settings name Debian's background or no picture is refused.
+  Shell 48's Overview shows the workspace smaller on a plain surround (34, 34, 38); the walk
+  leaves it with Esc at a session's start when the surround shows on a side strip and our
+  wallpaper, at the workspace's size, over the workspace (`screens.wallpaper_overview_visible`;
+  the greeter is the same surround). Controls (`tests/way-image/screens_test.py`, run by
+  way-tools, and the kept Debian walks' screenshots): for the desktop, the Overview, with or
+  without the next workspace's edge, a terminal over the centre, the Ask Bar, a window over one
+  side strip, the greeter, a trusted screen, GNOME's default blue and another picture all fail,
+  and both wallpaper variants and the wallpaper 8 off pass; for the Overview, the desktop, the
+  greeter with or without its user list, the Overview of another picture, a terminal over it
+  and a trusted screen all fail; a guest whose settings name Debian's background or no picture
+  is refused.
 - **The session starts in the Overview** on Shell 48: right after a login (the image walk's and the
   seats walk's logins, `wait_desktop(from_login=True)`), a screen the Overview detector recognises
   (the colour over the centre, a darkened side) is left with Esc, as a person would, and noted in

@@ -43,19 +43,19 @@ The repository is public and anyone with a KVM machine can build the system and 
 
 A signed image for virtual machines, clearly labelled as a preview that is not to be relied on. This is the shortest honest path to something a person outside the project can install: it needs no hardware and no release keys.
 
-**Exit condition.** An outside tester, following only the published guide on their own machine with KVM, downloads the image, verifies its signature, boots it, completes first boot on the screen, sees a governed agent action through the consent card and verifies the audit chain. Every suite and battery passes on the published kernel.
+**Exit condition.** A reader who has only the published guide and a machine with KVM can download the image, verify its signature, boot it, complete first boot on the screen, see a governed agent action through the consent card and verify the audit chain; a fresh reviewer who was given nothing but the guide shows it. Every suite and battery passes on the published kernel.
 
 ### 2 Beta: on hardware
 
-The system on real machines, with a small group of testers. This is the first stage at which anyone could rely on it.
+The system on real machines, tested on each listed machine class. This is the first stage at which anyone could rely on it.
 
 **Exit condition.** On each listed machine class: installation from the published medium, first boot, the acceptance walk, suspend and resume, one update and one rollback, all recorded. No open finding of high severity.
 
 ### 3 Release candidate
 
-Release keys, a rebuildable base, an outside review and a full red-team rerun.
+Release keys, a rebuildable base, an independent review of the candidate and a full red-team rerun.
 
-**Exit condition.** The candidate builds twice to the same bytes from the tagged source and the pinned base; every shipped signature was made through the signing gate with release keys; the outside review's findings are fixed or published as limits; every red-team battery holds on the candidate, on hardware.
+**Exit condition.** The candidate builds twice to the same bytes from the tagged source and the pinned base; every shipped signature was made through the signing gate with release keys; the independent review's findings are fixed or published as limits; every red-team battery holds on the candidate, on hardware.
 
 ### 4 First release
 
@@ -178,11 +178,11 @@ The release is checked by reviewers and tools other than those that wrote it, an
 Exit condition for the first release:
 
 - Every change is reviewed independently of its author before it merges, and the small commits that close a reviewer's last notes are read in a closing review of each wave.
-- A full red-team rerun and an outside security review on the release candidate.
+- A full red-team rerun and an independent security review of the release candidate by reviewers who wrote none of it.
 - Stable updates of the base kernel are applied by a documented routine.
-- Fixes that are not specific to this project are sent upstream.
+- Fixes to shared code that are not specific to this project are carried in the patch series, each with its test (decision 21).
 
-Where it stands: Independent review of every change before it merges and the batteries are routine; the small document commits that land between reviews are read afterwards in a closing read (the last on 2026-11-21; its findings are fixed). A workflow for the host checks on every push is in the tree; nothing is pushed, so it has not run. No outside review and no rebase onto a newer kernel base yet.
+Where it stands: Independent review of every change before it merges and the batteries are routine; the small document commits that land between reviews are read afterwards in a closing read (the last on 2026-11-21; its findings are fixed). A workflow for the host checks on every push is in the tree; nothing is pushed, so it has not run. No review of a whole release candidate and no rebase onto a newer kernel base yet.
 
 ## The work, stage by stage
 
@@ -259,7 +259,7 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | Recipe for testers' virtual machines | 5 | Todo |  |
 | Install-and-use guide for the preview | 8 | Todo |  |
 | State the preview's update story plainly | 6 | Todo |  |
-| Alpha exit: an outside tester completes the walk from the guide alone | 9 | Todo |  |
+| Alpha exit: a reader with only the guide completes the walk | 9 | Todo |  |
 | Who watches the security advisories of the base and the kernel | 9 | Todo | Owner input |
 
 ### 2 Beta: on hardware
@@ -287,11 +287,10 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | Release keys in custody | 5 | Todo | Owner decision |
 | A rebuildable base | 5 | Todo |  |
 | Versioning, release notes, bill of materials, signed checksums, hosting | 5 | Todo | Owner decision |
-| Outside security review | 9 | Todo | Owner decision |
+| Independent security review of the release candidate | 9 | Todo |  |
 | Coverage-guided fuzzing of the kernel interfaces | 9 | Todo |  |
 | Full red-team rerun on the candidate, on hardware | 9 | Todo |  |
 | Stable updates of the base kernel, and the long-term base | 9 | Todo | Owner decision |
-| Send general fixes upstream | 9 | Todo | Owner decision |
 | Sign-offs on the kernel patch series | 9 | Todo | Owner input |
 | Complete documentation | 8 | Todo |  |
 | Release-candidate exit | 5 | Todo |  |
@@ -338,9 +337,7 @@ What is left is of two kinds.
 - Beta exit: the walk on every listed machine class (2 Beta: on hardware; hardware).
 - Release keys in custody (3 Release candidate; owner decision).
 - Versioning, release notes, bill of materials, signed checksums, hosting (3 Release candidate; owner decision).
-- Outside security review (3 Release candidate; owner decision).
 - Stable updates of the base kernel, and the long-term base (3 Release candidate; owner decision).
-- Send general fixes upstream (3 Release candidate; owner decision).
 - One copy of a model shared by CPU and GPU (After first release; hardware).
 
 ## How this document is kept

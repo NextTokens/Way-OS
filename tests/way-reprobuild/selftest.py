@@ -1715,6 +1715,17 @@ def guest_verify_test(work):
     if not (result.returncode == 1 and 'without its record' in result.stderr):
         failures.append(f'a link named otherwise to a guest folder without its record: not refused ({result.stderr!r})')
     refusals += 1
+    # Both the record and the manifest removed: only the resolved name ends in -guest, and that
+    # alone makes it a guest output, reached through a link named otherwise.
+    bare = guest_output_fixture(base, 'bare-guest')
+    (bare / '.way-guest-built').unlink()
+    (bare / '.way-guest-manifest').unlink()
+    bare_alias = base / 'plain-name'
+    bare_alias.symlink_to(bare, target_is_directory=True)
+    result = run(bare_alias)
+    if not (result.returncode == 1 and 'without its record' in result.stderr):
+        failures.append(f'a link to a -guest folder without record or manifest: not refused ({result.stderr!r})')
+    refusals += 1
     held = subprocess.run(['sh', '-c', 'WL=$1; . "$WL/tools/kernel-out.sh"; WL_KERNEL_OUT=$2; kernel_out instance',
                            'sh', str(ROOT), str(alias)], env=env, capture_output=True, text=True)
     if not (held.returncode != 0 and 'without its record' in held.stderr):
@@ -1766,8 +1777,14 @@ def layer_record_test(work):
 
     record()
     result = run()
-    assert result.returncode == 0 and result.stdout.startswith('builder-disk layer='), \
-        f'a prepared disk with its record is refused: {result.stderr}'
+    assert result.returncode == 0 and result.stdout.startswith('builder-disk layer=') \
+        and result.stdout.rstrip().endswith('base-record=at-creation'), \
+        f'a prepared disk with its record is refused, or its base record is not named: {result.stdout!r} {result.stderr}'
+    # A base recorded after the fact (prepare.sh --record) is named so.
+    Path(f'{disk}.record').write_text(Path(f'{disk}.record').read_text().replace('made prepare', 'made before-record'))
+    result = run()
+    assert result.returncode == 0 and result.stdout.rstrip().endswith('base-record=after-the-fact'), \
+        f'a base recorded after the fact is not named so: {result.stdout!r} {result.stderr}'
     failures = []
 
     def refused(case, why):
@@ -1792,12 +1809,16 @@ def layer_record_test(work):
     record()
     record(image='0' * 64)
     refused('another image pin', 'another Debian image than the pinned one')
+    Path(f'{disk}.record').write_text(Path(f'{disk}.record').read_text().replace('made prepare\n', ''))
+    refused('a base record that does not say when it was written', 'does not say when it was written')
+    record()
     Path(f'{layer}.record').unlink()
     refused('a missing record', 'has no record of its bytes')
     assert not failures, f'{len(failures)} prepared-disk cases fail:\n' + '\n'.join(failures)
-    print('way-reprobuild: prepared builder disk self-test PASS (6 refusals: one changed byte of the disk, '
+    print('way-reprobuild: prepared builder disk self-test PASS (7 refusals: one changed byte of the disk, '
           'a changed base disk, a base without its record, a base other than its record names, another '
-          'image pin, a disk without its record)')
+          'image pin, a base record without its origin, a disk without its record; base-record named '
+          'at-creation and after-the-fact)')
 
 
 def socket_path_test(check, work):

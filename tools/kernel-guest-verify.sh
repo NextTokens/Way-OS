@@ -23,11 +23,20 @@
 # as with any record kept on the same machine. The anchor is the caller that made the build: it
 # records the manifest digest at that moment (the integration driver does) and compares it later.
 #
-#   sh tools/kernel-guest-verify.sh [--guest] <kernel output>
+#   sh tools/kernel-guest-verify.sh [--guest] [--show] <kernel output>
+# --show prints, when the output passes, its record's builder-disk and boot-kernel lines (the
+# builder disk's base record: at creation or after the fact).
 set -eu
 expect=
-if [ "${1:-}" = --guest ]; then expect=guest; shift; fi
-[ $# -eq 1 ] || { echo 'usage: kernel-guest-verify.sh [--guest] <kernel output>' >&2; exit 2; }
+show=
+while :; do
+    case "${1:-}" in
+    --guest) expect=guest; shift ;;
+    --show) show=yes; shift ;;
+    *) break ;;
+    esac
+done
+[ $# -eq 1 ] || { echo 'usage: kernel-guest-verify.sh [--guest] [--show] <kernel output>' >&2; exit 2; }
 out=$1
 fail() { echo "kernel-guest-verify: $out: $*" >&2; exit 1; }
 [ -d "$out" ] || fail 'no such folder'
@@ -61,5 +70,14 @@ extra=$(LC_ALL=C comm -23 "$work/found" "$work/listed")
     fail 'its fragment list is not the one its record names'
 if [ "${WL_KERNEL_REQUIRE_GUEST_BOOT:-0}" = 1 ] && grep -q '^boot-kernel host-built-bootstrap' .way-guest-built; then
     fail 'its builder guest booted a host-built kernel (WL_KERNEL_REQUIRE_GUEST_BOOT=1)'
+fi
+if [ -n "$show" ]; then
+    disk=$(grep '^builder-disk ' .way-guest-built || :)
+    case "$disk" in
+    *' base-record='*) printf '%s\n' "$disk" ;;
+    ?*) printf '%s (its base record not named: the output predates that field)\n' "$disk" ;;
+    *) echo 'builder-disk not named (the output predates that line)' ;;
+    esac
+    grep '^boot-kernel ' .way-guest-built || echo 'boot-kernel not named'
 fi
 exit 0

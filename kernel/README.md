@@ -102,12 +102,21 @@
   `tools/instance/prepare.sh` and `tools/instance/mk-modules.sh`; an output is judged by its
   resolved path and what it holds (a record, a manifest, a name ending in `-guest`), and a host
   build's output passes as before. The builder disk and the base disk it stands on are checked
-  the same way against records written when each was made (`<disk>.record`,
-  `base.qcow2.record` by `tools/instance/prepare.sh`). What these records do: they DETECT a
+  the same way against their records: `<disk>.record`, written when the builder disk is made, and
+  `base.qcow2.record`, written by `tools/instance/prepare.sh` when it makes the base or once later
+  by `prepare.sh --record` for a base made before that record existed; the output's
+  `builder-disk` line says which (`base-record=at-creation` or `base-record=after-the-fact`), and
+  `sh tools/kernel-guest-verify.sh --show <output>` prints it. What these records do: they DETECT a
   change made after they were written. They do not authenticate: whoever can write both a file
   and its record can make them agree, as with any record kept on the same machine. The anchor
   is the caller that made the build, which records the digests of the output's record at that
-  moment (the integration driver does) and compares them later.
+  moment (the integration driver does) and compares them later. Eight test scripts take an
+  output from `tools/kernel-variant.sh` or `WL_KERNEL_OUT` themselves and read from it besides
+  booting it through a checked runner (`tests/way-tools/poweroff-warning.sh`, `guest-controls.sh`,
+  `long-record.sh`, `real-warning.sh`, `hostile.sh`, `hostile-instance.sh`,
+  `tests/way-redteam3/run-alg.sh`, `run-binfmt.sh`): on a standalone run of those, the tree's check
+  is not in front of every read; the integration driver compares against its own record before
+  every use.
   What the dependant check does not prove: it compares final configurations, so a future
   default of the hardening that a later fragment explicitly turns off has the same final value
   with and without the fragment and stays unseen.

@@ -19,6 +19,11 @@ IMAGE="$WL/local/build/initramfs-$NAME.cpio.gz"
 BUSYBOX="${WL_BUSYBOX:-/usr/bin/busybox}"
 
 fail() { echo "mk-initramfs: $*" >&2; exit 1; }
+# A guest build's output is read only when it passes the shared check (a host build's passes),
+# before anything of it is copied into the initramfs.
+if [ -d "$OUT" ]; then
+    sh "$WL/tools/kernel-guest-verify.sh" "$OUT" || fail "the kernel output $OUT does not pass the shared check of a guest build"
+fi
 file -L "$BUSYBOX" | grep -q "statically linked" || fail "$BUSYBOX is not a static binary"
 
 rm -rf "$STAGE"

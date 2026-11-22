@@ -39,8 +39,11 @@ fail() { echo "build-kernel-guest: $*" >&2; exit 1; }
 # were written (they do not authenticate a disk: whoever can write a disk and its record can
 # make them agree; the anchor is the caller that made the build, which records the digests the
 # output's record names at that moment): base.qcow2.record, written by tools/instance/prepare.sh
-# when the base was made, and <disk>.record, written here when the builder disk was made, with
-# its SHA-256, the base's and the Debian image pin (tools/instance/debian/image.env). Both disks
+# when it made the base ("made prepare") or once later by `prepare.sh --record` for a base made
+# before that record existed ("made before-record"), and <disk>.record, written here when the
+# builder disk was made, with its SHA-256, the base's and the Debian image pin
+# (tools/instance/debian/image.env). The output's builder-disk line names which kind of base
+# record it rests on: base-record=at-creation or base-record=after-the-fact. Both disks
 # are checked against them before every boot; a mismatch or a missing record refuses (a disk is
 # never made again over it). Every build starts from the builder disk read-only, through an
 # overlay of its own, without a network.
@@ -57,6 +60,11 @@ check_base() {
         fail "the base disk's record $1.record names no digest or another image than the pinned one: refused"
     [ "$(sha256sum < "$1" | cut -d ' ' -f 1)" = "$base_recorded" ] ||
         fail "the base disk $1 differs from its record (changed after it was made): refused"
+    case "$(sed -n 's/^made //p' "$1.record")" in
+    prepare) base_origin=at-creation ;;
+    before-record) base_origin=after-the-fact ;;
+    *) fail "the base disk's record $1.record does not say when it was written: refused" ;;
+    esac
 }
 # check_layer <layer disk> <base disk>: the base, the record beside the layer, and the layer's bytes.
 check_layer() {
@@ -72,7 +80,7 @@ check_layer() {
         fail "the builder's prepared disk $1 was made on another base disk than $2: refused"
     [ "$(sha256sum < "$1" | cut -d ' ' -f 1)" = "$want_layer" ] ||
         fail "the builder's prepared disk $1 differs from its record (changed after it was made): refused"
-    builder_disk="builder-disk layer=$want_layer base=$want_base image=$want_image"
+    builder_disk="builder-disk layer=$want_layer base=$want_base image=$want_image base-record=$base_origin"
 }
 # boot_identity: the kernel the builder guest boots, named by WL_KERNEL_GUEST_BOOT, existing and
 # used as it is (asking tools/kernel-out.sh for one could start a build, with

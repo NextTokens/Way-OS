@@ -15,7 +15,7 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
-[ "${WL_INSTANCE_DIST:-}" = debian ] || {
+[ "${WL_INSTANCE_DIST:-debian}" = debian ] || {
     echo 'index control: the indexes are pinned on the Debian base only (WL_INSTANCE_DIST=debian)' >&2; exit 2;
 }
 mode=early

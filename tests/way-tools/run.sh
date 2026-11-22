@@ -1904,6 +1904,7 @@ fallbacks = (
     re.compile(r'\bget\(\s*["\x27]WL_INSTANCE_DIST["\x27]\s*\)\s+or\s+["\x27]' + old + r'["\x27]'),
     re.compile(r'(?m)^[ \t]*(?:WL_INSTANCE_DIST|WAY_DIST|DIST|BASE)\s*=\s*["\x27]?' + old + r'\b'),
 )
+empty_default_guard = re.compile(r'\[\s*"\$\{WL_INSTANCE_DIST:-\}"\s*=\s*debian\s*\]')
 tracked = subprocess.check_output(['git', '-C', str(root), 'ls-files', '-z']).split(b'\0')
 for raw in tracked:
     if not raw:
@@ -1912,6 +1913,10 @@ for raw in tracked:
     source = (root / name).read_bytes().decode(errors='replace')
     if any(pattern.search(source) for pattern in fallbacks):
         raise SystemExit(f'{name}: earlier-base selector fallback remains')
+    # Image controls inherit the default; desktop/account.sh instead validates an explicit
+    # base record and must refuse when it is absent.
+    if name.startswith('tests/way-image/') and empty_default_guard.search(source):
+        raise SystemExit(f'{name}: an unset selector must choose Debian')
 checker = (root / 'image/packages/check.py').read_text()
 if "BASE = 'debian'" not in checker or "PACKAGES = ROOT / 'image/packages/debian'" not in checker:
     raise SystemExit('image/packages/check.py: no Debian default or package folder')
@@ -1935,8 +1940,9 @@ for name, required in disk_consumers.items():
 drive = (root / 'tests/way-redteam5/drive.py').read_text()
 if "dist = env.get('WL_INSTANCE_DIST') or 'debian'" not in drive or drive.count("if dist == 'debian':") != 2:
     raise SystemExit('tests/way-redteam5/drive.py: no Debian default for network and desktop')
-if '[ "${WL_INSTANCE_DIST:-debian}" = debian ]' not in (root / 'tests/way-image/kiosk-control.sh').read_text():
-    raise SystemExit('tests/way-image/kiosk-control.sh: no Debian default')
+for name in ('kiosk-control.sh', 'index-control.sh'):
+    if '[ "${WL_INSTANCE_DIST:-debian}" = debian ]' not in (root / 'tests/way-image' / name).read_text():
+        raise SystemExit(f'tests/way-image/{name}: no Debian default')
 PY
 expect 0 "$status" "every independent base consumer defaults to Debian"
 mkdir -p "$SCRATCH/account"

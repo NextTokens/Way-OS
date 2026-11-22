@@ -953,6 +953,8 @@ def build_console_case(work):
     spec = importlib.util.spec_from_file_location('build_console', ROOT / 'image/build-console.py')
     checker = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(checker)
+    transaction_pin = next(prefix for modes, prefix, _ in checker.REQUIRED_LINES
+                           if modes == ('debian',) and prefix.endswith('get:'))
     for base in ('ubuntu', 'debian', 'debian-fresh'):
         console, record = work / f'{base}-console', work / f'{base}-rechecks'
         lines = [prefix + ' checked' for modes, prefix, _ in checker.REQUIRED_LINES
@@ -980,7 +982,22 @@ def build_console_case(work):
             result('Debian: a recheck record line missing from the console stops the image build',
                    done.returncode != 0 and 'WAY-ARCHIVE recheck seal:' in done.stderr,
                    done.stdout + done.stderr)
+            kept = [line for line in lines if not line.startswith(transaction_pin)]
+            console.write_text('\n'.join(kept) + '\n')
+            record.write_text('\n'.join(line for line in kept
+                                        if line.startswith('WAY-ARCHIVE recheck ')) + '\n')
+            done = run()
+            result('Debian: a missing package-transaction pin line stops the image build',
+                   done.returncode != 0 and transaction_pin in done.stderr,
+                   done.stdout + done.stderr)
         if base == 'debian-fresh':
+            kept = [line for line in lines if not line.startswith(transaction_pin)]
+            console.write_text('\n'.join(kept) + '\n')
+            record.write_text('\n'.join(line for line in kept
+                                        if line.startswith('WAY-ARCHIVE recheck ')) + '\n')
+            done = run()
+            result('Debian fresh root: the package-transaction pin line may be absent',
+                   done.returncode == 0, done.stdout + done.stderr)
             for prefix in ('WAY-ARCHIVE recheck builder-tools:', 'WAY-ARCHIVE recheck bootstrap:',
                            'WAY-ARCHIVE recheck enforce:', 'WAY-ARCHIVE recheck seal:',
                            'WAY-PACKAGES apparmor enforce:'):

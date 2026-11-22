@@ -323,13 +323,23 @@ def assert_persistent_journal(image, records, work):
             raise RuntimeError(f'installed journal is not persistent: {name}')
 
 
+def _shown(value):
+    """A superblock value for a refusal: numbers in hexadecimal, a label as its printable bytes."""
+    if isinstance(value, tuple):
+        return '/'.join(f'{part:#x}' for part in value)
+    if isinstance(value, int):
+        return f'{value:#x}'
+    return repr(bytes(value).rstrip(b'\0'))[:40]
+
+
 def compare(source, rebuilt, label, work, excludes, epoch):
     with tempfile.TemporaryDirectory(prefix=f'compare-{label}-', dir=work) as temporary:
         scratch = Path(temporary)
         before_fs, after_fs = filesystem_metadata(source), filesystem_metadata(rebuilt)
         for key in before_fs:
             if before_fs[key] != after_fs[key]:
-                raise RuntimeError(f'{label} ext4 filesystem {key} differs')
+                raise RuntimeError(f'{label} ext4 filesystem {key} differs: '
+                                   f'{_shown(before_fs[key])} in the source, {_shown(after_fs[key])} rebuilt')
         before, after = entries(source, scratch), entries(rebuilt, scratch)
         if label == 'root':
             assert_no_clone_secrets(before)

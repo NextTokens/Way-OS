@@ -146,6 +146,7 @@ target_disk() {
     mkfs.ext4 -q -F -t ext4 -b 4096 -I 256 -L waylinux-boot -U "$boot_uuid" -O "$features" \
         -E lazy_itable_init=0,lazy_journal_init=0,root_owner=0:0 "$(part 2)"
     mkfs.vfat -F 32 -n WAYLINUXEFI "$(part 4)" > "$WAY_RESULTS/esp-mkfs.log" 2>&1 || fail 'EFI partition not made'
+    echo "WAY-IMAGE root features after mkfs: $(dumpe2fs -h "$(part 1)" 2>/dev/null | sed -n 's/^Filesystem features: *//p')"
     unset MKE2FS_CONFIG
     mkdir -p "$TARGET"
     mount "$(part 1)" "$TARGET"
@@ -328,6 +329,8 @@ archive_target() {
     umount "$TARGET/boot"
     umount "$TARGET"
     sync
+    echo "WAY-IMAGE root features after the root: $(dumpe2fs -h "$(part 1)" 2>/dev/null | sed -n 's/^Filesystem features: *//p')"
+    echo "WAY-IMAGE boot features after the root: $(dumpe2fs -h "$(part 2)" 2>/dev/null | sed -n 's/^Filesystem features: *//p')"
     echo 'WAY-IMAGE deterministic archives complete'
 }
 

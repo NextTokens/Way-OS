@@ -14,8 +14,8 @@
 #       must exist), or /usr/include under the default tool root: where a build takes
 #       the kernel headers its kernel tree does not export.
 #
-# The DEFAULT tool root (WL_TOOLROOT unset or empty, or the same folder as local/toolroot
-# by physical path) copies what the machine's ldd names, as the suites did before this
+# The DEFAULT tool root (tools/toolroot-select.sh: WL_TOOLROOT unset or empty, or the same
+# folder as local/toolroot by physical path) copies what the machine's ldd names, as the suites did before this
 # helper. ANY OTHER tool root goes through tools/toolroot-closure.py: libraries are
 # resolved inside that tool root only (never the machine's search), the copy fails when
 # a needed library is missing there (by name) or a file resolves outside it, and
@@ -26,17 +26,14 @@ here=$(cd "$(dirname -- "$0")" && pwd -P)
 WL=$(cd "$here/.." && pwd)
 fail() { echo "toolroot-closure: $*" >&2; exit 1; }
 
-default_root=$(cd "$WL/local/toolroot" 2>/dev/null && pwd -P) || default_root=
-root=${WL_TOOLROOT:-}
-if [ -n "$root" ]; then
-    case "$root" in
-        /*) ;;
-        *) root="$WL/$root" ;;
-    esac
-    selected=$(cd "$root" 2>/dev/null && pwd -P) ||
-        fail "the selected tool root $root is not a folder: run sh tools/fetch-toolroot.sh"
-    [ -n "$default_root" ] && [ "$selected" = "$default_root" ] && root= || root=$selected
-fi
+# The selection rule of every tool-root fallback (tools/toolroot-select.sh).
+. "$WL/tools/toolroot-select.sh"
+toolroot_select 2>/dev/null || {
+    echo "toolroot-closure: $(toolroot_select 2>&1 >/dev/null)" >&2
+    exit 1
+}
+root=
+[ "$WL_TOOLROOT_DEFAULT" = 1 ] || root=$WL_TOOLROOT_SELECTED
 
 if [ "${1:-}" = --include ]; then
     [ $# -eq 1 ] || fail "usage: toolroot-closure.sh --include"

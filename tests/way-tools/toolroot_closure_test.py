@@ -66,7 +66,7 @@ class ToolrootClosureTest(unittest.TestCase):
         cls.base = Path(cls.tmp.name)
         cls.repo = cls.base / 'repo'
         (cls.repo / 'tools').mkdir(parents=True)
-        for name in ('toolroot-closure.sh', 'toolroot-closure.py'):
+        for name in ('toolroot-closure.sh', 'toolroot-closure.py', 'toolroot-select.sh'):
             shutil.copy2(ROOT / 'tools' / name, cls.repo / 'tools' / name)
         (cls.repo / 'local/toolroot').mkdir(parents=True)
         # The fixture tool root: a guest runtime with a C library, its loader, a library

@@ -1,0 +1,79 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copy programs with the shared libraries and the ELF loader they need into a guest
+# payload, all from the selected tool root (WL_TOOLROOT, resolved as env.sh resolves it).
+#
+#   sh tools/toolroot-closure.sh <program>... --into <folder> [--lib <folder>]
+#       each program goes into <folder>, its libraries and loader into --lib
+#       (default <folder>/lib); one line per copied file with its sha256.
+#   sh tools/toolroot-closure.sh --which <name>
+#       prints the program of that name to close: the selected tool root's (its guest
+#       runtime first), or /usr/bin/<name> under the default tool root.
+#
+# The DEFAULT tool root (WL_TOOLROOT unset or empty, or the same folder as local/toolroot
+# by physical path) copies what the machine's ldd names, as the suites did before this
+# helper. ANY OTHER tool root goes through tools/toolroot-closure.py: libraries are
+# resolved inside that tool root only (never the machine's search), the copy fails when
+# a needed library is missing there (by name) or a file resolves outside it, and
+# <folder>/.way-closure lists every copied file with its sha256 and tool-root path.
+set -eu
+
+here=$(cd "$(dirname -- "$0")" && pwd -P)
+WL=$(cd "$here/.." && pwd)
+fail() { echo "toolroot-closure: $*" >&2; exit 1; }
+
+default_root=$(cd "$WL/local/toolroot" 2>/dev/null && pwd -P) || default_root=
+root=${WL_TOOLROOT:-}
+if [ -n "$root" ]; then
+    case "$root" in
+        /*) ;;
+        *) root="$WL/$root" ;;
+    esac
+    selected=$(cd "$root" 2>/dev/null && pwd -P) ||
+        fail "the selected tool root $root is not a folder: run sh tools/fetch-toolroot.sh"
+    [ -n "$default_root" ] && [ "$selected" = "$default_root" ] && root= || root=$selected
+fi
+
+if [ "${1:-}" = --which ]; then
+    [ $# -eq 2 ] || fail "usage: toolroot-closure.sh --which <name>"
+    case "$2" in */*|'') fail "--which takes a program name" ;; esac
+    if [ -z "$root" ]; then echo "/usr/bin/$2"; exit 0; fi
+    for candidate in "$root/guest/usr/bin/$2" "$root/usr/bin/$2"; do
+        if [ -f "$candidate" ]; then
+            real=$(readlink -f -- "$candidate")
+            case "$real" in "$root"/*) echo "$candidate"; exit 0 ;; esac
+            fail "$candidate resolves outside the tool root ($real)"
+        fi
+    done
+    fail "the selected tool root $root has no $2: run sh tools/fetch-toolroot.sh"
+fi
+
+if [ -n "$root" ]; then
+    exec prlimit --core=1:1 -- python3 -B "$here/toolroot-closure.py" --root "$root" "$@"
+fi
+
+# The default tool root: the machine's ldd, as before.
+into= lib= programs=
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --into) [ $# -ge 2 ] || fail "--into needs a folder"; into=$2; shift 2 ;;
+        --lib) [ $# -ge 2 ] || fail "--lib needs a folder"; lib=$2; shift 2 ;;
+        *) programs="$programs$1
+"; shift ;;
+    esac
+done
+[ -n "$into" ] && [ -n "$programs" ] ||
+    fail "usage: toolroot-closure.sh <program>... --into <folder> [--lib <folder>]"
+lib=${lib:-$into/lib}
+mkdir -p "$into" "$lib"
+printf '%s' "$programs" | while IFS= read -r program; do
+    [ -f "$program" ] || fail "no program at $program"
+    cp "$program" "$into/"
+    echo "toolroot-closure: ${program##*/} sha256 $(sha256sum < "$program" | cut -d' ' -f1) from $program"
+    ldd "$program" | awk '$2 == "=>" && $3 ~ /^\// { print $3 }
+                          $1 ~ /^\/.*ld-linux/ { print $1 }' |
+    while IFS= read -r library; do
+        cp -L "$library" "$lib/"
+        echo "toolroot-closure: lib/${library##*/} sha256 $(sha256sum < "$library" | cut -d' ' -f1) from $library"
+    done
+done

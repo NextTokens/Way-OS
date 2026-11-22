@@ -15,7 +15,6 @@ machine-path | docs/interfaces/way-linkpolicy.md | /mnt/ | a prefix the check re
 home-path | tests/way-linkpolicy/cases.py | /home/someone | a made-up home folder a case compiles into a program to show the check refuses it; no account exists
 home-path | tests/way-linkpolicy/cases.py | /home/build | the neutral name builds remap the home folder to, compiled into a program to show the check accepts it; it is no one's home
 home-path | docs/interfaces/way-reprobuild.md | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
-home-path | image/build.sh | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
 home-path | services/Makefile | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
 home-path | services/agentic/image.sh | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
 home-path | tools/build-kernel.sh | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home

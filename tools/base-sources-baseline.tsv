@@ -2,7 +2,9 @@
 .claude/hooks/test_guard.py	apt-get	2	mention	B10	fixture
 brand/brand.py	vendor-name	3	mention	B10	local-data
 hosttests/way-consent/run.sh	helper:cargo_	2	host-config	H	Cargo toolchain override can resolve through the build-machine toolchain configuration.
+hosttests/way-decide/run.sh	cargo	1	mention	way-debrust	comment
 hosttests/way-engine/run.sh	helper:cargo_	4	host-config	H	Cargo toolchain override can resolve through the build-machine toolchain configuration.
+hosttests/way-store/run.sh	cargo	1	mention	way-debrust	comment
 image/ask-build.sh	curl	1	mention	B10	comment
 image/brand-check.py	vendor-name	1	mention	B10	local-data
 image/build-console.py	apt-get	1	mention	B10	guard-text
@@ -112,8 +114,8 @@ tests/way-tools/source_guard_test.py	socket.socket()	1	mention	B10	fixture
 tests/way-tools/source_guard_test.py	urlopen	7	mention	B10	fixture
 tests/way-tools/source_guard_test.py	uvt-simplestreams-libvirt	1	mention	B10	fixture
 tests/way-tools/source_guard_test.py	vendor-name	10	mention	B10	fixture
-tests/way-tools/toolroot_test.py	cargo	4	mention	way-debrust	comment
-tests/way-tools/toolroot_test.py	cargo	6	mention	way-debrust	fixture
+tests/way-tools/toolroot_test.py	cargo	10	mention	way-debrust	comment
+tests/way-tools/toolroot_test.py	cargo	16	mention	way-debrust	fixture
 tests/way-tools/toolroot_test.py	rsync	1	mention	way-debcc	guard-text
 tests/way-tools/toolroot_test.py	rustup	2	mention	way-debrust	comment
 tests/way-tools/toolroot_test.py	rustup	2	mention	way-debrust	fixture
@@ -172,10 +174,10 @@ tools/sanitize-dryrun.py	git-remote	1	computed	B10	CLI source may name a remote 
 tools/sanitize-dryrun.py	git-remote	1	mention	B10	local-data
 tools/sanitize-dryrun.py	git-remote	3	mention	B10	local-operand
 tools/toolroot-bin/cargo-kernel	cargo	1	host-config	H	Cargo toolchain override can resolve through the build-machine toolchain configuration.
-tools/toolroot-bin/cargo-kernel	cargo	1	mention	way-debrust	no-network
-tools/toolroot-bin/cargo-kernel	cargo	2	mention	way-debrust	diagnostic
-tools/toolroot-bin/cargo-kernel	cargo	4	mention	way-debrust	local-operand
-tools/toolroot-bin/cargo-kernel	cargo	7	mention	way-debrust	comment
+tools/toolroot-bin/cargo-kernel	cargo	14	mention	way-debrust	comment
+tools/toolroot-bin/cargo-kernel	cargo	2	mention	way-debrust	no-network
+tools/toolroot-bin/cargo-kernel	cargo	6	mention	way-debrust	diagnostic
+tools/toolroot-bin/cargo-kernel	cargo	6	mention	way-debrust	local-operand
 tools/toolroot-bin/cargo-kernel	rustup	1	mention	way-debrust	comment
 tools/toolroot-bin/cargo-kernel	rustup	1	mention	way-debrust	diagnostic
 tools/toolroot-bin/rustc	rustup	1	mention	way-debrust	diagnostic

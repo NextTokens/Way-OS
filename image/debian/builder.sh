@@ -353,12 +353,14 @@ finalise_target() {
     cp layout archive-excludes "$work/local/"
     echo "WAY-IMAGE finalise tools: $(dpkg-query -W -f='${Package} ${Version}, ' e2fsprogs dosfstools python3 util-linux coreutils)"
     started_final=$(date +%s)
-    WL_NORMALISE_IN_GUEST=1 python3 -I "$work/image/reproducible.py" normalize-target "$TARGET_DRIVE" "$work/local/layout" \
+    # Not -I: the normaliser imports its siblings (compare_ext4, disklayout) from its own folder,
+    # this project's staged copy; the environment's and the user's Python paths stay ignored.
+    WL_NORMALISE_IN_GUEST=1 python3 -E -s -B "$work/image/reproducible.py" normalize-target "$TARGET_DRIVE" "$work/local/layout" \
         "$work/local/root.tar.gz" "$work/local/boot.tar.gz" "$work/local/final.raw" "$SOURCE_DATE_EPOCH" \
         "$outer_commit" "$kernel_commit" "$work/local/archive-excludes" > "$WAY_RESULTS/normalise.log" 2>&1 ||
         { cat "$WAY_RESULTS/normalise.log"; fail 'the disk was not made final'; }
     sed 's/^/WAY-IMAGE normalise: /' "$WAY_RESULTS/normalise.log" | grep -E 'PASS|normalised|named' || :
-    WL_NORMALISE_IN_GUEST=1 python3 -I "$work/image/reproducible.py" scan-target "$work/local/final.raw" "$work/local/layout" \
+    WL_NORMALISE_IN_GUEST=1 python3 -E -s -B "$work/image/reproducible.py" scan-target "$work/local/final.raw" "$work/local/layout" \
         "$outer_commit" "$kernel_commit" "$(blkid -s UUID -o value /dev/vda1)" "$(blkid -s PARTUUID -o value /dev/vda1)" ||
         fail 'an identifier of the builder is in the final disk'
     # The final bytes onto the target drive: zeroed whole first, then every block that is not zero.

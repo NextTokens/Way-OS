@@ -11,8 +11,8 @@ mkdir -p "$TMPDIR" "$CARGO_HOME"
 . "$WL/kernel/base.env"
 cd "$TMPDIR"
 for unit in way-consent way-engine way-decide way-store; do
-    cargo "+$WL_RUST_TOOLCHAIN" test --offline --manifest-path "$WL/hosttests/$unit/Cargo.toml"
-    cargo "+$WL_RUST_TOOLCHAIN" clippy --offline --manifest-path "$WL/hosttests/$unit/Cargo.toml" --all-targets -- -D warnings
+    sh "$WL/tools/toolroot-bin/cargo-kernel" test --offline --manifest-path "$WL/hosttests/$unit/Cargo.toml"
+    sh "$WL/tools/toolroot-bin/cargo-kernel" clippy --offline --manifest-path "$WL/hosttests/$unit/Cargo.toml" --all-targets -- -D warnings
 done
 WL_SERVICE_TEST_ROOT=$TMPDIR sh "$WL/tests/way-services/run.sh"
 # The AI suite runs as it is, with a scratch folder of this suite's (no copy to rewrite).

@@ -44,7 +44,7 @@ gcc -O2 -Wall -Wextra -Werror -I "$HERE/guest" -o "$SCRATCH/long-model" "$HERE/h
 for file in fixed format infer; do
     printf '#[path = "%s/%s.rs"]\npub mod %s;\n' "$ENGINE" "$file" "$file"
 done > "$SCRATCH/engine_src.rs"
-RT_ENGINE_SRC=$SCRATCH/engine_src.rs rustc "+$WL_RUST_TOOLCHAIN" --edition 2021 -C opt-level=2 \
+RT_ENGINE_SRC=$SCRATCH/engine_src.rs sh "$WL/tools/toolroot-bin/rustc-kernel" --edition 2021 -C opt-level=2 \
     -A dead_code -A unknown_lints -o "$SCRATCH/long_model" "$HERE/host/long_model.rs" \
     2> "$SCRATCH/rustc.err" || fail "long_model.rs: $(cat "$SCRATCH/rustc.err")"
 # shellcheck disable=SC2046

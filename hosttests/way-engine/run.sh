@@ -17,7 +17,8 @@ CARGO_INCREMENTAL=0
 export CARGO_TARGET_DIR CARGO_INCREMENTAL
 cd "$WL/hosttests/way-engine"
 
-cargo_() { cargo "+$WL_RUST_TOOLCHAIN" "$@"; }
+# The kernel Rust toolchain of the selected tool root (tools/toolroot-bin/cargo-kernel).
+cargo_() { sh "$WL/tools/toolroot-bin/cargo-kernel" "$@"; }
 
 what="${1:-all}"
 case "$what" in

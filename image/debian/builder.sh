@@ -198,20 +198,34 @@ bootstrap_root() {
     . ./brand/brand.conf
     case "$DEFAULT_HOSTNAME" in ''|*[!a-z0-9-]*) fail 'invalid host name';; esac
     # This project's own packages, when brand_build made any: each its own --include of the one
-    # transaction (the list may need what they provide).
+    # transaction (the list may need what they provide: waylinux-brand provides desktop-base),
+    # except waylinux-base-files, which diverts configuration files of base-files: with
+    # --variant=custom every --include goes through the tool's essential stage, one forced
+    # dpkg --install that unpacks all before it configures any (no Pre-Depends order), and a
+    # diversion added there before base-files is configured leaves base-files' new /etc/issue
+    # files unplaced and unrecorded (rule N2 of the image check). It is installed by dpkg in the
+    # new root once the bootstrap has configured every package (a customize hook), after the pin
+    # recheck brand-install.
     set --
+    late=
     for deb in "$BRAND_DEBS"/*.deb; do
         [ -f "$deb" ] || continue
-        set -- "$@" "--include=$deb"
+        case "${deb##*/}" in
+            waylinux-base-files.deb) late=$deb ;;
+            *) set -- "$@" "--include=$deb" ;;
+        esac
     done
-    echo "WAY-IMAGE bootstrap: $# own packages from $BRAND_DEBS"
-    if [ "$#" -gt 0 ]; then
+    echo "WAY-IMAGE bootstrap: $# own packages from $BRAND_DEBS${late:+, ${late##*/} after it}"
+    if [ -n "$late$*" ]; then
         # The tool's apt runs dpkg chrooted: each --include file must be at its own path inside the
         # new root too ("not accessible from chroot directory" otherwise). A copy there for the one
         # transaction (a setup hook), removed after it with the folders made for it (a customize
         # hook), so none of it ships; enforce and seal read the builder's own files through the
         # results bind (mount_in_root).
-        set -- "$@" --setup-hook="mkdir -p \"\$1$BRAND_DEBS\" && cp $BRAND_DEBS/*.deb \"\$1$BRAND_DEBS/\"" \
+        set -- "$@" --setup-hook="mkdir -p \"\$1$BRAND_DEBS\" && cp $BRAND_DEBS/*.deb \"\$1$BRAND_DEBS/\""
+        [ -z "$late" ] || set -- "$@" \
+            --customize-hook="sh /way/payload/.way-apt-snapshot.sh --recheck brand-install > /run/way-brand-install 2>&1 && chroot \"\$1\" dpkg --install $late"
+        set -- "$@" \
             --customize-hook="rm \"\$1$BRAND_DEBS\"/*.deb && rmdir \"\$1$BRAND_DEBS\" \"\$1/way/results\" \"\$1/way\""
     fi
     # The pin is proved for the bootstrap as for every package step: the recheck of the builder's
@@ -227,7 +241,11 @@ bootstrap_root() {
         --setup-hook='sh /run/way-copy-lists "$1"' \
         --setup-hook="mkdir -p \"\$1/etc\" && printf '%s\\n' $DEFAULT_HOSTNAME > \"\$1/etc/hostname\" && ln -sfn ../run/systemd/resolve/stub-resolv.conf \"\$1/etc/resolv.conf\"" \
         trixie "$TARGET" /etc/apt/sources.list.d/way-snapshot.sources > "$WAY_RESULTS/bootstrap.log" 2>&1 ||
-        { tail -30 "$WAY_RESULTS/bootstrap.log"; fail 'the bootstrap of the list'; }
+        { [ ! -f /run/way-brand-install ] || cat /run/way-brand-install; tail -30 "$WAY_RESULTS/bootstrap.log"; fail 'the bootstrap of the list'; }
+    # The hook's recheck line on the console, where the host's console check requires it.
+    [ -z "$late" ] || cat /run/way-brand-install
+    [ -z "$late" ] || [ "$(dpkg-query --admindir="$TARGET/var/lib/dpkg" -W -f='${db:Status-Abbrev}' waylinux-base-files)" = 'ii ' ] ||
+        fail 'waylinux-base-files is not installed after the bootstrap'
     # The tool's own settings, the build's source and the builder's resolver backup do not ship.
     rm -f "$TARGET/etc/apt/apt.conf.d/99mmdebstrap" "$TARGET/etc/dpkg/dpkg.cfg.d/99mmdebstrap" \
         "$TARGET/etc/apt/sources.list.d/0000way-snapshot.sources" "$TARGET/etc/.resolv.conf.systemd-resolved.bak"

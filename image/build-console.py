@@ -21,6 +21,7 @@ REQUIRED_LINES = (
     (('debian-fresh', 'debian-secureboot'), 'WAY-ARCHIVE recheck builder-tools:', 1),
     (('debian-fresh', 'debian-secureboot'), 'WAY-ARCHIVE recheck brand-build:', 1),
     (('debian-fresh', 'debian-secureboot'), 'WAY-ARCHIVE recheck bootstrap:', 1),
+    (('debian-fresh', 'debian-secureboot'), 'WAY-ARCHIVE recheck brand-install:', 1),
     (('debian-fresh', 'debian-secureboot'), 'WAY-ARCHIVE recheck enforce:', 1),
     (('debian',), 'WAY-ARCHIVE recheck apt-get:', 4),
     (('debian-fresh', 'debian-secureboot'), 'WAY-ARCHIVE recheck apt-get:', 2),

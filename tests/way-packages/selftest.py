@@ -1622,7 +1622,7 @@ def build_console_case(work):
                    done.returncode != 0 and transaction_pin in done.stderr,
                    done.stdout + done.stderr)
             for prefix in ('WAY-ARCHIVE recheck builder-tools:', 'WAY-ARCHIVE recheck brand-build:',
-                           'WAY-ARCHIVE recheck bootstrap:',
+                           'WAY-ARCHIVE recheck bootstrap:', 'WAY-ARCHIVE recheck brand-install:',
                            'WAY-ARCHIVE recheck enforce:', 'WAY-ARCHIVE recheck seal:',
                            'WAY-PACKAGES apparmor enforce:'):
                 kept = [line for line in lines if not line.startswith(prefix)]

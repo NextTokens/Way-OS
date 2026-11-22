@@ -56,12 +56,14 @@ through the work item.
 No model bound and an unbind during a run give the rule answer. An audit
 admission failure gives an error, zero audit sequence and the rule answer; the
 audit chain counts the dropped event in a GAP. The OOM action already happened
-and never waits. If `way_engine.ko` or `way_decide.ko` is absent, the dependent hook module
-cannot load, so the ordinary OOM path runs alone. The guest test attempts and
-rejects loading `way_hook_oom.ko` before loading those modules, then triggers an OOM. The separate
+and never waits. In the test's modular configuration, inserting `way_hook_oom.ko` before its
+dependencies (`way_engine.ko` and `way_decide.ko`) fails, so the ordinary OOM path runs alone
+(with those dependencies built into the kernel, there is no separate dependency module to be
+absent). The guest test attempts and rejects loading `way_hook_oom.ko` before loading those
+modules, then triggers an OOM. The separate
 `oom_kill_allocating_task` shortcut also runs without a shadow call because it
 does not run `select_bad_process()`. Module removal unregisters
-the callback under `oom_lock` and drains every work item before unloading.
+the callback under `oom_lock` and calls `flush_work()` on the four work slots before unloading.
 
 The work item goes on `system_dfl_wq`, this kernel's unbound default queue
 (not bound to a CPU, may sleep). `system_unbound_wq` is the same kind of

@@ -245,7 +245,18 @@ def rule_cases(scratch, policy, build):
         undef.write_text('#undef _FORTIFY_SOURCE\n' + PROGRAM)
         lower = build.dir / 'source-lower.c'
         lower.write_text('#undef _FORTIFY_SOURCE\n#define _FORTIFY_SOURCE 1\n' + PROGRAM)
+        no_opt = build.dir / 'source-no-optimize.c'
+        no_opt.write_text('#undef __OPTIMIZE__\n' + PROGRAM)
+        zero_opt = build.dir / 'source-optimize-0.c'
+        zero_opt.write_text('#undef __OPTIMIZE__\n#define __OPTIMIZE__ 0\n' + PROGRAM)
         cases += [
+            ('a source that removes __OPTIMIZE__', dict(source=no_opt), 'fortify', 'good-pie'),
+            ('a source that sets __OPTIMIZE__ to 0', dict(source=zero_opt), 'fortify', 'good-pie'),
+            ('a function-like _FORTIFY_SOURCE on the command line',
+             dict(compile_extra=['-U_FORTIFY_SOURCE', '-D_FORTIFY_SOURCE(x)=3']), 'fortify',
+             'good-pie'),
+            ('a function-like __OPTIMIZE__ on the command line',
+             dict(compile_extra=['-U__OPTIMIZE__', '-D__OPTIMIZE__(x)=1']), 'fortify', 'good-pie'),
             ('fortification without optimisation', dict(compile_extra=['-O0']), 'fortify',
              'good-pie'),
             ('a source that removes _FORTIFY_SOURCE', dict(source=undef), 'fortify', 'good-pie'),

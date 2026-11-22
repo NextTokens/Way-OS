@@ -33,7 +33,10 @@ What each rule proves, and what it only finds evidence of, is in docs/interfaces
 Fortify, by compiler. GCC 14 (Debian's): from each C unit's macro table (-g3): level 3 as the
 command line's last word on _FORTIFY_SOURCE, __OPTIMIZE__ defined above 0 (without it glibc
 fortifies nothing), and no later definition or removal of _FORTIFY_SOURCE by a source or
-header; a unit without a macro table fails. GCC 15: from the producer record's -D and -U
+header, and no later definition or removal of __OPTIMIZE__; only the object-like macros count
+(a function-like definition of either fails); a unit without a macro table fails. Not covered: a
+command line that itself claims the compiler's built-in (-D__OPTIMIZE__=1 at -O0) is taken at its
+word. GCC 15: from the producer record's -D and -U
 options; that record shows neither the optimisation level nor a source that touches
 _FORTIFY_SOURCE: two limits of the GCC 15 path, left as they are while that path is in use.
 
@@ -702,6 +705,9 @@ MACRO_DEFINE, MACRO_UNDEF, MACRO_START_FILE, MACRO_END_FILE = 0x01, 0x02, 0x03, 
 MACRO_DEFINE_STRP, MACRO_UNDEF_STRP, MACRO_IMPORT = 0x05, 0x06, 0x07
 MACRO_DEFINE_STRX, MACRO_UNDEF_STRX = 0x0B, 0x0C
 MAX_MACRO_OPS = 2_000_000
+# The macros the fortify rule reads: after the command line, any definition or removal of
+# either (object-like or function-like) fails the unit.
+JUDGED_MACROS = ('_FORTIFY_SOURCE', '__OPTIMIZE__')
 MAX_MACRO_STRING = 1 << 20      # an inline macro (op 0x01/0x02) is skipped to its end within this
 DW_FORM_STRING, DW_FORM_STRP, DW_FORM_LINE_STRP, DW_FORM_IMPLICIT = 0x08, 0x0E, 0x1F, 0x21
 DW_UT_COMPILE, DW_UT_PARTIAL = 1, 3
@@ -919,6 +925,8 @@ class Dwarf:
         stop = self.elf.data.find(b'\0', start, min(end, start + MAX_STRING + 1))
         if stop >= 0:
             return self.elf.data[start:stop]
+        if self.elf.data.find(b'\0', start, end) < 0:
+            raise Refused('a macro string without its end in .debug_str')
         prefix = self.elf.data[start:min(end, start + MAX_STRING)]
         name = re.match(rb'[A-Za-z_][A-Za-z0-9_]*', prefix)
         if name is None:
@@ -1000,11 +1008,12 @@ class Dwarf:
             else:
                 raise Refused('a macro operation this reader does not know')
             kind = 'D' if op in (MACRO_DEFINE, MACRO_DEFINE_STRP) else 'U'
+            # The full name: a function-like definition keeps its parameter list
+            # ("_FORTIFY_SOURCE(x)"), which is not the object-like macro glibc reads.
             name, _, rest = text.decode('ascii', 'replace').partition(' ')
-            name = name.split('(', 1)[0]
             if command_phase and line == 0:
                 found.append((kind, name, rest))
-            elif name == '_FORTIFY_SOURCE':
+            elif name.split('(', 1)[0] in JUDGED_MACROS:
                 mine.append((kind, name, rest, line))
         later.extend(mine)
         if not command_phase:
@@ -1023,7 +1032,7 @@ class Unit:
         self.language = language
         self.command_line = None                            # its macro table's command line
         self.name = None                                    # its DW_AT_name (the source)
-        self.macro_later = []                               # later events on _FORTIFY_SOURCE
+        self.macro_later = []                    # later events on _FORTIFY_SOURCE or __OPTIMIZE__
 
     def optimised(self):
         """Whether the macro table's command line defines __OPTIMIZE__ above 0 (GCC
@@ -1032,11 +1041,10 @@ class Unit:
         value = None
         for kind, name, rest in self.command_line or ():
             if name == '__OPTIMIZE__':
-                value = None if kind == 'U' else rest
-        try:
-            return value is not None and int(value or '1') > 0
-        except ValueError:
-            return False
+                value = None if kind == 'U' else rest.strip()
+            elif name.startswith('__OPTIMIZE__('):
+                return False                                # function-like: not what glibc reads
+        return value is not None and value.isdigit() and int(value) > 0
 
     def fortify_level(self):
         """From the macro table's command line: 'U' when _FORTIFY_SOURCE was last removed,
@@ -1047,7 +1055,9 @@ class Unit:
         last = ''
         for kind, name, value in self.command_line:
             if name == '_FORTIFY_SOURCE':
-                last = 'U' if kind == 'U' else (value or '1')
+                last = 'U' if kind == 'U' else (value.strip() or '1')
+            elif name.startswith('_FORTIFY_SOURCE('):
+                last = 'F'                                  # function-like: never a level
         return last
 
     def gcc_c(self):
@@ -1272,9 +1282,10 @@ class Judge:
                 major = unit.gcc_major()
                 if major is None or major >= 15:
                     return 'no'
-                # Level 3 on the command line, optimisation (without it glibc fortifies
-                # nothing), and no later definition or removal of _FORTIFY_SOURCE by a
-                # source or header (conservative: anywhere in the unit).
+                # Level 3 on the command line (the object-like _FORTIFY_SOURCE), optimisation
+                # (the object-like __OPTIMIZE__ above 0: without it glibc fortifies nothing),
+                # and no later definition or removal of either by a source or header
+                # (conservative: anywhere in the unit).
                 level = unit.fortify_level()
                 if level != '3' or not unit.optimised() or unit.macro_later:
                     return 'no'

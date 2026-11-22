@@ -1,0 +1,332 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Host tests for tools/fetch-toolroot.py, tools/toolroot-packages.list and env.sh."""
+import ast
+import hashlib
+import importlib.util
+import io
+import lzma
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+from urllib import parse
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRATCH = Path(os.environ.get('WL_TOOLS_TEST_SCRATCH', ROOT / 'local/tmp/way-tools-test'))
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+toolroot = load('fetch_toolroot', ROOT / 'tools/fetch-toolroot.py')
+check = toolroot.check
+fetcher = toolroot.fetcher
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class FakeResponse:
+    def __init__(self, url, data):
+        self._url = url
+        self._stream = io.BytesIO(data)
+
+    def geturl(self):
+        return self._url
+
+    def read1(self, amount=-1):
+        return self._stream.read(amount)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+
+class FakeOpener:
+    def __init__(self, responses):
+        self.responses = dict(responses)
+        self.requested = []
+
+    def open(self, req, timeout=45):
+        url = req.full_url if hasattr(req, 'full_url') else str(req)
+        self.requested.append(url)
+        if url not in self.responses:
+            raise OSError(f'unexpected URL in test: {url}')
+        return FakeResponse(url, self.responses[url])
+
+
+def build_deb(work, package, version, arch, files):
+    """Build a minimal valid .deb package with dpkg-deb."""
+    stage = work / f'deb-{package}-{version}'
+    if stage.exists():
+        shutil.rmtree(stage)
+    (stage / 'DEBIAN').mkdir(parents=True)
+    (stage / 'DEBIAN/control').write_text(
+        f'Package: {package}\nVersion: {version}\nArchitecture: {arch}\n'
+        'Maintainer: test <test@example.invalid>\nDescription: test fixture\n',
+        encoding='utf-8')
+    for rel, content in files.items():
+        path = stage / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    out = work / f'{package}_{version}_{arch}.deb'
+    subprocess.run(['dpkg-deb', '-b', '-Zgzip', str(stage), str(out)],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return out.read_bytes()
+
+
+def make_inrelease(entries):
+    lines = [
+        '-----BEGIN PGP SIGNED MESSAGE-----',
+        'Hash: SHA256',
+        '',
+        'Origin: Debian',
+        'Suite: stable',
+        'SHA256:',
+    ]
+    for path, data in sorted(entries.items()):
+        lines.append(f' {sha(data)} {len(data):16d} {path}')
+    lines.extend([
+        '-----BEGIN PGP SIGNATURE-----',
+        '',
+        'dGVzdA==',
+        '-----END PGP SIGNATURE-----',
+        '',
+    ])
+    return '\n'.join(lines).encode('utf-8')
+
+
+def make_stanza(package, version, arch, filename, data):
+    return (
+        f'Package: {package}\n'
+        f'Version: {version}\n'
+        f'Architecture: {arch}\n'
+        f'Filename: {filename}\n'
+        f'Size: {len(data)}\n'
+        f'SHA256: {sha(data)}\n\n'
+    )
+
+
+class ToolrootTests(unittest.TestCase):
+    def setUp(self):
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        self.temp = tempfile.TemporaryDirectory(prefix='toolroot-test-', dir=SCRATCH)
+        self.root = Path(self.temp.name)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _fixture(self, *, corrupt_inrelease=False, corrupt_packages=False,
+                 corrupt_deb=False, component='pool/main/p/pkgconf',
+                 oversize_inrelease=False):
+        snapshot = '20261118T000000Z'
+        t_main = '20261117T203056Z'
+        t_sec = '20261117T223407Z'
+        deb_old = build_deb(self.root, 'pkgconf', '1.8.1-3', 'amd64',
+                            {'usr/bin/pkgconf': b'old-binary\n'})
+        deb_new = build_deb(self.root, 'pkgconf', '1.8.1-4+deb13u1', 'amd64',
+                            {'usr/bin/pkgconf': b'new-binary\n'})
+        deb_all = build_deb(self.root, 'sample-data', '2.0-1', 'all',
+                            {'usr/share/sample/data': b'sample\n'})
+        f_old = f'{component}/pkgconf_1.8.1-3_amd64.deb'
+        f_new = f'{component}/pkgconf_1.8.1-4+deb13u1_amd64.deb'
+        f_all = 'pool/main/s/sample/sample-data_2.0-1_all.deb'
+
+        trixie_amd64 = lzma.compress(make_stanza('pkgconf', '1.8.1-3', 'amd64', f_old, deb_old).encode())
+        trixie_all = lzma.compress(make_stanza('sample-data', '2.0-1', 'all', f_all, deb_all).encode())
+        updates_empty = lzma.compress(b'')
+        sec_amd64 = lzma.compress(make_stanza('pkgconf', '1.8.1-4+deb13u1', 'amd64', f_new, deb_new).encode())
+        sec_all = lzma.compress(b'')
+
+        inr_trixie = make_inrelease({
+            'main/binary-amd64/Packages.xz': trixie_amd64,
+            'main/binary-all/Packages.xz': trixie_all,
+        })
+        inr_updates = make_inrelease({
+            'main/binary-amd64/Packages.xz': updates_empty,
+            'main/binary-all/Packages.xz': updates_empty,
+        })
+        inr_sec = make_inrelease({
+            'main/binary-amd64/Packages.xz': sec_amd64,
+            'main/binary-all/Packages.xz': sec_all,
+        })
+
+        pins_path = self.root / 'archive-pins'
+        pins_path.write_text(
+            f'snapshot {snapshot}\n'
+            f'index debian/trixie {t_main} {sha(inr_trixie)}\n'
+            f'index debian/trixie-updates {t_main} {sha(inr_updates)}\n'
+            f'index debian-security/trixie-security {t_sec} {sha(inr_sec)}\n',
+            encoding='ascii')
+
+        pkg_list = self.root / 'packages.list'
+        pkg_list.write_text('# fixture\npkgconf\nsample-data\n', encoding='utf-8')
+
+        base = f'https://{fetcher.HOST}/archive'
+        responses = {
+            f'{base}/debian/{t_main}/dists/trixie/InRelease': (
+                b'X' * (toolroot.INRELEASE_LIMIT + 1) if oversize_inrelease
+                else (inr_trixie + b'tamper') if corrupt_inrelease else inr_trixie
+            ),
+            f'{base}/debian/{t_main}/dists/trixie-updates/InRelease': inr_updates,
+            f'{base}/debian-security/{t_sec}/dists/trixie-security/InRelease': inr_sec,
+            f'{base}/debian/{t_main}/dists/trixie/main/binary-amd64/Packages.xz': (
+                trixie_amd64[:-1] + bytes([trixie_amd64[-1] ^ 1]) if corrupt_packages else trixie_amd64
+            ),
+            f'{base}/debian/{t_main}/dists/trixie/main/binary-all/Packages.xz': trixie_all,
+            f'{base}/debian/{t_main}/dists/trixie-updates/main/binary-amd64/Packages.xz': updates_empty,
+            f'{base}/debian/{t_main}/dists/trixie-updates/main/binary-all/Packages.xz': updates_empty,
+            f'{base}/debian-security/{t_sec}/dists/trixie-security/main/binary-amd64/Packages.xz': sec_amd64,
+            f'{base}/debian-security/{t_sec}/dists/trixie-security/main/binary-all/Packages.xz': sec_all,
+            f'{base}/debian-security/{t_sec}/{parse.quote(f_new, safe="/")}': (
+                deb_new[:-1] + bytes([deb_new[-1] ^ 1]) if corrupt_deb else deb_new
+            ),
+            f'{base}/debian/{t_main}/{parse.quote(f_all, safe="/")}': deb_all,
+        }
+        return pins_path, pkg_list, responses, deb_new, deb_all
+
+    def test_version_ordering_matches_dpkg(self):
+        pairs = [
+            ('1.4.19-8', '1.4.21-1', -1),
+            ('1:1.3.dfsg+really1.3.1-1+b1', '1:1.3.dfsg+really1.3.1-1+deb13u1', -1),
+            ('3.5.7-1~deb13u2', '3.5.7-1~deb13u3', -1),
+            ('3.5.7-1~deb13u3', '3.5.7-1', -1),
+            ('2:3.8.2+dfsg-1+b2', '1:3.9.0-1', 1),
+            ('1.8.1-4', '1.8.1-4', 0),
+            ('8.14.1-2+deb13u5', '8.14.1-2+deb13u7', -1),
+        ]
+        has_dpkg = shutil.which('dpkg') is not None
+        for left, right, expected in pairs:
+            self.assertEqual(toolroot.compare_versions(left, right), expected, (left, right))
+            if has_dpkg:
+                op = 'lt' if expected < 0 else ('gt' if expected > 0 else 'eq')
+                res = subprocess.run(['dpkg', '--compare-versions', left, op, right])
+                self.assertEqual(res.returncode, 0, (left, op, right))
+
+    def test_package_list_names_only(self):
+        real_list = ROOT / 'tools/toolroot-packages.list'
+        names = toolroot.read_package_list(real_list)
+        self.assertGreaterEqual(len(names), 30)
+        self.assertIn('e2fsprogs', names)
+        self.assertIn('systemd-boot-tools', names)
+
+        for bad_text in ('m4=1.4.19-8\n', 'm4 1.4.19-8\n', 'm4\nm4\n', '# only comment\n'):
+            path = self.root / 'bad.list'
+            path.write_text(bad_text, encoding='utf-8')
+            with self.assertRaises(check.Refusal):
+                toolroot.read_package_list(path)
+
+    def test_verified_fetch_unpack_and_offline(self):
+        pins_path, pkg_list, responses, deb_new, deb_all = self._fixture()
+        cache = self.root / 'cache'
+        dest = self.root / 'local/toolroot-debian'
+        opener = FakeOpener(responses)
+        with mock.patch.object(fetcher, 'OPENER', opener):
+            result = toolroot.run(pkg_list, pins_path, cache, dest, self.root)
+        self.assertEqual(len(result['resolved']), 2)
+        by_name = {item['package']: item for item in result['resolved']}
+        # Higher version from trixie-security wins over trixie.
+        self.assertEqual(by_name['pkgconf']['version'], '1.8.1-4+deb13u1')
+        self.assertEqual((dest / 'usr/bin/pkgconf').read_bytes(), b'new-binary\n')
+        self.assertTrue((dest / 'usr/bin/pkg-config').is_symlink())
+        self.assertEqual(os.readlink(dest / 'usr/bin/pkg-config'), 'pkgconf')
+        self.assertEqual((dest / 'usr/share/sample/data').read_bytes(), b'sample\n')
+        manifest = (dest / 'MANIFEST').read_text(encoding='ascii').splitlines()
+        self.assertEqual(manifest, [
+            f'pkgconf 1.8.1-4+deb13u1 amd64 {sha(deb_new)}',
+            f'sample-data 2.0-1 all {sha(deb_all)}',
+        ])
+
+        # Offline rerun makes zero network requests and succeeds from verified cache.
+        offline_opener = FakeOpener({})
+        with mock.patch.object(fetcher, 'OPENER', offline_opener):
+            off = toolroot.run(pkg_list, pins_path, cache, dest, self.root, offline=True)
+        self.assertEqual(offline_opener.requested, [])
+        self.assertEqual(off['fetched_files'], 0)
+
+    def test_refuses_corrupt_inrelease_packages_deb_and_non_main(self):
+        cases = [
+            ({'corrupt_inrelease': True}, 'source response digest'),
+            ({'oversize_inrelease': True}, 'source response size'),
+            ({'corrupt_packages': True}, 'source response digest'),
+            ({'corrupt_deb': True}, 'source response digest'),
+            ({'component': 'pool/non-free/p/pkgconf'}, 'binary package component'),
+        ]
+        for idx, (kwargs, expected_msg) in enumerate(cases):
+            pins_path, pkg_list, responses, _, _ = self._fixture(**kwargs)
+            cache = self.root / f'cache-{idx}'
+            dest = self.root / f'dest-{idx}'
+            opener = FakeOpener(responses)
+            with mock.patch.object(fetcher, 'OPENER', opener):
+                with self.assertRaisesRegex(check.Refusal, expected_msg):
+                    toolroot.run(pkg_list, pins_path, cache, dest, self.root)
+            self.assertFalse(dest.exists(), kwargs)
+
+    def test_refuses_shared_toolroot_and_symlink_destination(self):
+        fake_repo = self.root / 'repo'
+        (fake_repo / 'local/toolroot').mkdir(parents=True)
+        with self.assertRaisesRegex(check.Refusal, 'shared local/toolroot'):
+            toolroot.verify_destination(fake_repo / 'local/toolroot', fake_repo)
+        link = fake_repo / 'local/toolroot-link'
+        link.symlink_to(fake_repo / 'local/toolroot')
+        with self.assertRaisesRegex(check.Refusal, 'symlink'):
+            toolroot.verify_destination(link, fake_repo)
+
+    def test_single_verifier_no_second_http_client(self):
+        tree = ast.parse((ROOT / 'tools/fetch-toolroot.py').read_text(encoding='utf-8'))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == 'urllib':
+                names = {alias.name for alias in node.names}
+                self.assertNotIn('request', names)
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    self.assertFalse(alias.name.startswith('urllib.request'))
+
+    def test_env_sh_defaults_and_override(self):
+        repo = self.root / 'env-repo'
+        (repo / 'local/toolroot/usr/lib/llvm-21/bin').mkdir(parents=True)
+        (repo / 'local/toolroot-debian/usr/lib/llvm-19/bin').mkdir(parents=True)
+        (repo / 'local/toolroot-debian/usr/lib/llvm-19/lib').mkdir(parents=True)
+        (repo / 'local/toolroot-debian/usr/lib/llvm-19/lib/libclang-19.so.1').write_bytes(b'')
+        shutil.copy2(ROOT / 'env.sh', repo / 'env.sh')
+
+        def probe(extra_env):
+            env = {k: v for k, v in os.environ.items()
+                   if k not in ('WL_TOOLROOT', 'WL_LLVM', 'LIBCLANG_PATH', 'LD_LIBRARY_PATH')}
+            env.update(extra_env)
+            out = subprocess.check_output(
+                ['sh', '-eu', '-c',
+                 'WL=$1; . "$WL/env.sh"; printf "%s\\n%s\\n%s\\n%s\\n%s\\n" '
+                 '"$WL_TOOLROOT" "$WL_LLVM" "$LIBCLANG_PATH" "$PATH" "$LD_LIBRARY_PATH"',
+                 'sh', str(repo)],
+                env=env, text=True).splitlines()
+            return out
+
+        tr, llvm, libclang, path, ldlib = probe({})
+        self.assertEqual(tr, str(repo / 'local/toolroot'))
+        self.assertEqual(llvm, '21')
+        self.assertTrue(path.startswith(f'{repo}/local/toolroot/usr/sbin:{repo}/local/toolroot/usr/bin:'))
+
+        tr2, llvm2, libclang2, path2, ldlib2 = probe({'WL_TOOLROOT': 'local/toolroot-debian'})
+        self.assertEqual(tr2, str(repo / 'local/toolroot-debian'))
+        self.assertEqual(llvm2, '19')
+        self.assertEqual(libclang2, str(repo / 'local/toolroot-debian/usr/lib/llvm-19/lib'))
+        self.assertTrue(path2.startswith(
+            f'{repo}/local/toolroot-debian/usr/sbin:{repo}/local/toolroot-debian/usr/bin:'))
+        self.assertIn(f'{repo}/local/toolroot-debian/usr/lib/x86_64-linux-gnu/systemd', ldlib2)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

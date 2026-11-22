@@ -2881,4 +2881,10 @@ WL_TOOLS_TEST_SCRATCH="$SCRATCH" prlimit --core=1:1 timeout 2400 python3 -B "$HE
 grep -v '^egress-test: ok ' "$SCRATCH/egress-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "the egress relay, its connector, its judge and the runner's helper (tests/way-egress/host_test.py, exit status)"
 
+# --- 16. the Debian tool root fetcher ---------------------------------------------------------
+status=0
+WL_TOOLS_TEST_SCRATCH="$SCRATCH" prlimit --core=1:1 -- python3 -B "$HERE/tests/way-tools/toolroot_test.py" > "$SCRATCH/toolroot-test.out" 2>&1 || status=$?
+grep '^test_' "$SCRATCH/toolroot-test.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "the Debian tool root fetcher, package list and env.sh selection (tests/way-tools/toolroot_test.py, exit status)"
+
 verdict_end || exit 1

@@ -115,8 +115,9 @@ builder_tools() {
     # source and verified its indexes): never installed into the root.
     recheck builder-tools
     # The guest build's tools (unit way-guestbld): the builder's, never part of the new root.
+    # libarchive: mke2fs -d loads it to read the root's archive when the normaliser runs here.
     apt-get install -y --no-install-recommends mmdebstrap make gcc libc6-dev libcurl4-openssl-dev \
-        rustc libpam0g-dev libssl-dev \
+        rustc libpam0g-dev libssl-dev libarchive13t64 \
         > "$WAY_RESULTS/builder-tools.log" 2>&1 || { tail -20 "$WAY_RESULTS/builder-tools.log"; fail 'the builder tools'; }
     # The builder's own identity, for the host's check that none of it is in the image.
     printf 'root_uuid=%s\nroot_partuuid=%s\n' "$(blkid -s UUID -o value /dev/vda1)" \
@@ -342,7 +343,7 @@ finalise_target() {
     cp normalise/bounded.py "$work/tools/"
     mv "$WAY_RESULTS/root.tar.gz" "$WAY_RESULTS/boot.tar.gz" "$work/local/"
     cp layout archive-excludes "$work/local/"
-    echo "WAY-IMAGE finalise tools: $(dpkg-query -W -f='${Package} ${Version}, ' e2fsprogs dosfstools python3 util-linux coreutils)"
+    echo "WAY-IMAGE finalise tools: $(dpkg-query -W -f='${Package} ${Version}, ' e2fsprogs libarchive13t64 dosfstools python3 util-linux coreutils)"
     started_final=$(date +%s)
     # Not -I: the normaliser imports its siblings (compare_ext4, disklayout) from its own folder,
     # this project's staged copy; the environment's and the user's Python paths stay ignored.

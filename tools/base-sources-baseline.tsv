@@ -10,6 +10,7 @@ hosttests/way-store/run.sh	cargo	2	host-config	H	Cargo toolchain override can re
 image/ask-build.sh	curl	1	mention	B10	comment
 image/brand-check.py	vendor-name	1	mention	B10	local-data
 image/build-console.py	apt-get	1	mention	B10	guard-text
+image/build-console.py	apt-get	1	mention	way-closefix	guard-text
 image/debian/boot-purge.sh	apt	1	mention	B10	diagnostic
 image/debian/boot-purge.sh	apt	2	mention	B10	comment
 image/debian/builder.sh	apt	1	mention	B10	comment
@@ -59,6 +60,7 @@ tests/way-image/purge_plan_test.py	apt-get	1	mention	B10	fixture
 tests/way-linkpolicy/guest/run.sh	apt-get	2	guest-pin	linkpolicy	Debian-only guest runs the snapshot step before both installs; the host checks its networked run indexes against archive pins.
 tests/way-packages/selftest.py	apt	1	mention	B10	guard-text
 tests/way-packages/selftest.py	apt-get	1	mention	B10	comment
+tests/way-packages/selftest.py	apt-get	1	mention	way-closefix	guard-text
 tests/way-packages/selftest.py	apt-get	3	mention	B10	fixture
 tests/way-packages/selftest.py	apt-get	7	mention	B10	guard-text
 tests/way-packages/selftest.py	apt-helper	1	mention	B10	guard-text

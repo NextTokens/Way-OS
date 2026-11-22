@@ -5,10 +5,11 @@
 
 `folder` is a new folder below the checkout's local/tmp; `steps` the shell text the guest runs
 from the tree's root (with IN, KEYS, WORK and OUT set: tools/release/guest-step.sh); `inputs`
-maps a name in IN to a file here; `keys` is a folder whose files (the private keys and their
+maps a name in IN to a file or folder here; `keys` is a folder whose files (the private keys and their
 certificates the step uses) go to the guest's tmpfs. tools/release/guest-step-run.sh runs it and
 checks what comes back; the returned folder holds the step's results.
 """
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -16,13 +17,16 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def run(name, folder, steps, inputs, keys=None):
+def run(name, folder, steps, inputs, keys=None, scratch=None):
     folder = Path(folder)
     folder.mkdir(mode=0o700, parents=True)
     (folder / 'steps.sh').write_text(steps)
     (folder / 'in').mkdir()
     for label, path in inputs.items():
-        shutil.copyfile(path, folder / 'in' / label)
+        if Path(path).is_dir():
+            shutil.copytree(path, folder / 'in' / label, symlinks=True)
+        else:
+            shutil.copyfile(path, folder / 'in' / label)
     if keys is not None:
         (folder / 'keys').mkdir(mode=0o700)
         for path in sorted(Path(keys).iterdir()):
@@ -31,8 +35,9 @@ def run(name, folder, steps, inputs, keys=None):
                 if path.suffix == '.key':
                     (folder / 'keys' / path.name).chmod(0o600)
     try:
+        env = dict(os.environ, **({'WL_GUEST_STEP_SCRATCH_SIZE': scratch} if scratch else {}))
         done = subprocess.run(['sh', str(ROOT / 'tools/release/guest-step-run.sh'), name, str(folder)],
-                              cwd=ROOT, capture_output=True, text=True)
+                              cwd=ROOT, capture_output=True, text=True, env=env)
     finally:
         if (folder / 'keys').exists():
             shutil.rmtree(folder / 'keys')

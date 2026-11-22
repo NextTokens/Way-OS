@@ -31,12 +31,15 @@ SIGN = re.compile(r"(^|[\s;&|(`$])sbsign(\s|$)|['\"]sbsign['\"]")
 UKIFY = re.compile(r"systemd/ukify\b|(^|[\s;&|(`$])ukify\s+build\b|['\"]ukify['\"]")
 # The variable store tool, which finalises firmware variables (an enrolment, a revocation).
 VARS = re.compile(r"\bvirt-fw-vars\b")
+# tools/release/release.py's subcommands that sign or finalise: called by name from a test script.
+RELEASE = re.compile(r"(['\"]|\s)(sign-efi|sign-module|sign-model|manifest-create|record-guest-modules|revoke|"
+                     r"embed-kernel|sbat-set)(['\"]|\s|$)")
 # Host steps on the Debian path that remain, under owner decision 10, until they move into a
 # builder guest. Each is reported as OUTSTANDING by name.
-OUTSTANDING = {
-    'tests/way-release/host.py': 'the release suite signs its refusal fixtures with its own fixture hierarchy here '
-                                 '(its revocations run in a builder guest since unit B7.4)',
-}
+OUTSTANDING = {}
+# A script that re-runs itself whole in a builder guest on Debian says so in its first lines, and
+# its entry hands itself to the guest step (in_builder_guest(), through tools/release/guest_step.py).
+WHOLE = 'RUNS IN A BUILDER GUEST ON DEBIAN'
 HOST_TEST = re.compile(r'(_test|-test)\.(py|sh)$|(^|/)selftest\.(py|sh)$|(^|/)fixtures\.py$')
 
 
@@ -57,7 +60,7 @@ def hits(text):
         if earlier or stripped.startswith('#'):
             continue
         for kind, pattern in (('package download', DOWNLOAD), ('host signing', SIGN), ('host UKI assembly', UKIFY),
-                              ('variable store', VARS)):
+                              ('variable store', VARS), ('release signing', RELEASE)):
             if pattern.search(line):
                 found.append(f'{number}: {kind}: {stripped[:100]}')
     return found
@@ -70,6 +73,12 @@ def scan(files=None):
         text = path.read_text(errors='replace')
         rel = name
         if HOST_TEST.search(rel) or 'GUEST ONLY' in text[:400] or 'Runs only as root inside' in text[:400]:
+            continue
+        if WHOLE in text[:600]:
+            entry = text[text.find("if __name__ == '__main__':"):] if "if __name__ == '__main__':" in text else ''
+            if 'guest_step.run(' in text and 'in_builder_guest()' in entry:
+                continue
+            faults.append(f'{rel}: says it runs in a builder guest on Debian but hands nothing to the guest step')
             continue
         found = hits(text)
         if not found:
@@ -100,6 +109,9 @@ def main():
                  'ukify build --linux=k', "subprocess.run(['ukify', 'build'])"):
         check(f'a script with "{line[:30]}" is found', hits(line + '\n') != [])
     check('a marked earlier-base region is not', hits('# <earlier-base>\nsbsign --key k\n# </earlier-base>\n') == [])
+    check('a release.py signing subcommand called here is found',
+          hits("command('python3', ROOT / 'tools/release/release.py', 'sign-efi', keys)\n") != [] and
+          hits('python3 tools/release/release.py manifest-create "$K" m f\n') != [])
     check('a marked guest step is not', hits('# <in-guest>\nX = "virt-fw-vars -i v"\n# </in-guest>\n') == [])
     check('a host call of the variable store tool is found', hits('python3 "$S/tools/usr/bin/virt-fw-vars" -i v\n') != [])
     check('a comment is not', hits('# sbsign --key k\n') == [])

@@ -20,7 +20,22 @@ sys.path.insert(0, str(ROOT / 'image/secureboot'))
 sys.path.append(str(ROOT / 'tests/way-auditquote'))  # measured.py: appended, shadows nothing
 from disk import copy_in  # noqa: E402
 from measured import refusal  # noqa: E402
+sys.path.append(str(ROOT / 'tools/release'))  # guest_step.py: appended, shadows nothing
+import guest_step  # noqa: E402
 
+
+# <in-guest> the step's text, run in a builder guest (tools/release/guest-step.sh)
+PERMISSIVE = r'''set -eu
+T="python3 tools/release/release.py"
+for mode in source middle; do
+    cp "$IN/$mode.efi" "$WORK/$mode.unsigned.efi"
+    $T sbat-set "$WORK/$mode.unsigned.efi" "$WORK/$mode.unsigned.efi" --generation 1
+    $T manifest-create "$KEYS" "$WORK/$mode.manifest" "$WORK/$mode.unsigned.efi"
+    $T sign-efi "$KEYS" kernel "$WORK/$mode.unsigned.efi" "$OUT/$mode.signed.efi" --manifest "$WORK/$mode.manifest"
+    cp "$WORK/$mode.unsigned.efi" "$WORK"/$mode.manifest* "$OUT/"
+done
+'''
+# </in-guest>
 
 def command(*args, **kwargs):
     subprocess.run([str(arg) for arg in args], check=True, **kwargs)
@@ -63,6 +78,23 @@ def main():
     command('mkfs.ext4', '-q', '-F', '-L', 'way-release-replay', state, '64M')
     medium = OUT / 'way-release.qcow2'
     uki = {}
+    guest_signed = None
+    if os.environ.get('WL_INSTANCE_DIST', 'debian') == 'debian':
+        # Both modes' UKIs: SBAT level, the gate's approval and the kernel role's signature, in one
+        # builder guest session (tools/release/guest-step-run.sh).
+        keys = run / 'sign-keys'
+        keys.mkdir(mode=0o700)
+        for cert in (SCRATCH / 'release').glob('*.crt'):
+            shutil.copyfile(cert, keys / cert.name)
+        for role in ('approval', 'kernel'):
+            shutil.copyfile(SCRATCH / 'release' / (role + '.key'), keys / (role + '.key'))
+            (keys / (role + '.key')).chmod(0o600)
+        try:
+            guest_signed = guest_step.run('release-permissive-ukis', run / 'sign', PERMISSIVE,
+                                          {mode + '.efi': SCRATCH / 'ukis' / ('permissive-' + mode + '.efi')
+                                           for mode in disks}, keys=keys)
+        finally:
+            shutil.rmtree(keys)
     for mode in disks:
         unsigned = run / (mode + '.unsigned.efi')
         signed = run / (mode + '.signed.efi')
@@ -70,13 +102,22 @@ def main():
         # Assembled in the builder guest by quote.sh (owner decision 10), with the command line
         # 'console=ttyS0,115200 panic=-1 way.release-permissive=<mode>' and, for the middle boot,
         # the permissive LSM list; it is signed here by the gate below.
-        shutil.copyfile(SCRATCH / 'ukis' / ('permissive-' + mode + '.efi'), unsigned)
-        command('python3', ROOT / 'tools/release/release.py', 'sbat-set',
-                unsigned, unsigned, '--generation', '1')
-        command('python3', ROOT / 'tools/release/release.py', 'manifest-create',
-                SCRATCH / 'release', manifest, unsigned)
-        command('python3', ROOT / 'tools/release/release.py', 'sign-efi',
-                SCRATCH / 'release', 'kernel', unsigned, signed, '--manifest', manifest)
+        if os.environ.get('WL_INSTANCE_DIST', 'debian') == 'debian':
+            # Owner decision 10: made in a builder guest with the release keys (guest_signed below).
+            for suffix, target in (('.unsigned.efi', unsigned), ('.signed.efi', signed)):
+                shutil.copyfile(guest_signed / (mode + suffix), target)
+            for record in guest_signed.glob(mode + '.manifest*'):
+                shutil.copyfile(record, run / record.name)
+        else:
+            # <earlier-base> the earlier base only (unit B10 removes it): signed here.
+            shutil.copyfile(SCRATCH / 'ukis' / ('permissive-' + mode + '.efi'), unsigned)
+            command('python3', ROOT / 'tools/release/release.py', 'sbat-set',
+                    unsigned, unsigned, '--generation', '1')
+            command('python3', ROOT / 'tools/release/release.py', 'manifest-create',
+                    SCRATCH / 'release', manifest, unsigned)
+            command('python3', ROOT / 'tools/release/release.py', 'sign-efi',
+                    SCRATCH / 'release', 'kernel', unsigned, signed, '--manifest', manifest)
+            # </earlier-base>
         command('python3', ROOT / 'tools/product-kernel.py', '--uki', signed,
                 KERNEL / 'arch/x86/boot/bzImage', 'release test UKI ' + mode)
         command('python3', ROOT / 'image/reproducible.py', 'convert-raw', medium, raw)

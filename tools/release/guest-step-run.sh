@@ -44,7 +44,8 @@ if [ -d "$folder/keys" ]; then
     staged_keys=$(find "$folder/keys" -name '*.key' | LC_ALL=C sort)
 fi
 log=$folder/guest.log
-WL_KERNEL_OUT=$kernel WL_INSTANCE_DIST=debian WL_INSTANCE_BASE=base WL_INSTANCE_NET=1 \
+env WL_KERNEL_OUT="$kernel" WL_INSTANCE_DIST=debian WL_INSTANCE_BASE=base WL_INSTANCE_NET=1 \
+    ${WL_GUEST_STEP_SCRATCH_SIZE:+WL_INSTANCE_SCRATCH_SIZE=$WL_GUEST_STEP_SCRATCH_SIZE} \
     WL_INSTANCE_RESULTS_SIZE=${WL_GUEST_STEP_RESULTS_SIZE:-1024M} WL_VM_MEMORY=${WL_GUEST_STEP_MEMORY:-4096} \
     WL_VM_SECONDS=1800 sh tools/instance/run-instance.sh "$payload" > "$log" 2>&1 || {
     grep -E 'WAY-|run-instance:' "$log" | tail -n 20 >&2; fail "the step $name failed in the guest"; }

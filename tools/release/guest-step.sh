@@ -5,7 +5,9 @@
 # The payload holds the tracked tree at the caller's commit (tree.tar), the step (steps.sh, written
 # by the caller on the host), its inputs (in/) and the private keys it uses (keys/, optional).
 # Debian's tools come from the pinned snapshot (openssl, python3-cryptography, python3-pefile,
-# python3-virt-firmware, sbsigntool), installed here by name and recorded with their versions.
+# python3-virt-firmware, sbsigntool, systemd-boot-tools, qemu-utils, e2fsprogs, mtools,
+# dosfstools), installed here by name and recorded with their versions. With a scratch disk
+# (label way-scratch) the tree and the step's own files are on it.
 # The step runs from the tree's root with
 #   IN    the inputs (read-only)
 #   KEYS  a copy of keys/ on a tmpfs mounted for it, below the tree's local/tmp/way-releasekeys
@@ -28,7 +30,7 @@ n=0
 until ip route | grep -q '^default' || [ $n -ge 30 ]; do sleep 1; n=$((n + 1)); done
 ip route | grep -q '^default' || fail 'no network for the archive snapshot (WL_INSTANCE_NET=1)'
 sh "$here/.way-apt-snapshot.sh" || fail 'the archive snapshot could not be used'
-tools='openssl python3-cryptography python3-pefile python3-virt-firmware sbsigntool'
+tools='openssl python3-cryptography python3-pefile python3-virt-firmware sbsigntool systemd-boot-tools qemu-utils e2fsprogs mtools dosfstools'
 # shellcheck disable=SC2086  # one package name a word
 apt-get install -y --no-install-recommends $tools > "$WAY_RESULTS/apt-install.log" 2>&1 ||
     { tail -n 25 "$WAY_RESULTS/apt-install.log"; fail 'the step tools could not be installed'; }
@@ -38,6 +40,10 @@ dpkg-query -W -f='${Package}\t${Version}\n' $tools > "$WAY_RESULTS/tools.tsv"
 echo "WAY-STEP tools in the guest: $(awk -F '\t' '{ printf "%s=%s ", $1, $2 }' "$WAY_RESULTS/tools.tsv")"
 
 w=/var/tmp/way-step
+mkdir -p "$w"
+if scratch_disk=$(blkid -L way-scratch 2>/dev/null) && [ -b "$scratch_disk" ]; then
+    mount -o noatime "$scratch_disk" "$w" || fail 'the scratch disk could not be mounted'
+fi
 mkdir -p "$w/tree"
 tar -xf "$here/tree.tar" -C "$w/tree"
 step=$w/tree/local/tmp/way-releasekeys/step
@@ -64,4 +70,5 @@ umount "$step" || fail 'the step tmpfs could not be unmounted'
 trap - EXIT
 [ -z "$(ls -A "$step")" ] || fail 'the step folder is not empty after its tmpfs'
 sync
+if findmnt -n "$w" > /dev/null; then umount "$w" || fail 'the scratch disk could not be unmounted'; fi
 echo "WAY-STEP done in the guest: $name"

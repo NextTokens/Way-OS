@@ -56,6 +56,36 @@ cp "$TMPDIR/ukis/quote.efi" "$TMPDIR/quote.unsigned.efi"
 # As in the image, the UKI carries a kernel the gate signed, which is larger than
 # the one the UKI was built around: this boot covers a kernel section that grew.
 rm -f "$TMPDIR"/quote.manifest* "$TMPDIR"/quote-kernel.*
+if [ "${WL_INSTANCE_DIST:-debian}" = debian ]; then
+    # Owner decision 10: the gate's approvals and the kernel role's signatures of the release test
+    # kernel and UKI, and the kernel's embedding and the SBAT level, are made in a builder guest
+    # (tools/release/guest-step-run.sh) with the release keys; this machine checks and copies.
+    step=$(mktemp -d "$TMPDIR/quote-sign.XXXXXXXX")
+    mkdir "$step/in" "$step/keys"
+    cp "$TMPDIR/ukis/quote.efi" "$step/in/quote.efi"
+    cp "$WL_KERNEL_OUT/arch/x86/boot/bzImage" "$step/in/bzImage"
+    cp "$TMPDIR/release"/*.crt "$step/keys/"
+    for role in approval kernel; do install -m 600 "$TMPDIR/release/$role.key" "$step/keys/$role.key"; done
+    # <in-guest> the step's text, run in a builder guest
+    cat > "$step/steps.sh" <<'STEPS'
+set -eu
+T="python3 tools/release/release.py"
+cp "$IN/bzImage" "$WORK/quote-kernel.unsigned.efi"
+$T manifest-create "$KEYS" "$WORK/quote-kernel.manifest" "$WORK/quote-kernel.unsigned.efi"
+$T sign-efi "$KEYS" kernel "$WORK/quote-kernel.unsigned.efi" "$OUT/quote-kernel.signed.efi" --manifest "$WORK/quote-kernel.manifest"
+cp "$IN/quote.efi" "$WORK/quote.unsigned.efi"
+$T embed-kernel "$WORK/quote.unsigned.efi" "$OUT/quote-kernel.signed.efi"
+$T sbat-set "$WORK/quote.unsigned.efi" "$WORK/quote.unsigned.efi" --generation 1
+$T manifest-create "$KEYS" "$WORK/quote.manifest" "$WORK/quote.unsigned.efi"
+$T sign-efi "$KEYS" kernel "$WORK/quote.unsigned.efi" "$OUT/quote.signed.efi" --manifest "$WORK/quote.manifest"
+cp "$WORK/quote.unsigned.efi" "$WORK/quote-kernel.unsigned.efi" "$WORK"/quote-kernel.manifest* "$WORK"/quote.manifest* "$OUT/"
+STEPS
+    # </in-guest>
+    sh tools/release/guest-step-run.sh release-quote-ukis "$step"
+    rm -rf -- "$step/keys"
+    for file in "$step"/out/*; do cp "$file" "$TMPDIR/${file##*/}"; done
+else
+# <earlier-base> the earlier base only (unit B10 removes it): signed here.
 cp "$WL_KERNEL_OUT/arch/x86/boot/bzImage" "$TMPDIR/quote-kernel.unsigned.efi"
 python3 tools/release/release.py manifest-create "$TMPDIR/release" \
     "$TMPDIR/quote-kernel.manifest" "$TMPDIR/quote-kernel.unsigned.efi"
@@ -70,6 +100,8 @@ python3 tools/release/release.py manifest-create "$TMPDIR/release" \
     "$TMPDIR/quote.manifest" "$TMPDIR/quote.unsigned.efi"
 python3 tools/release/release.py sign-efi "$TMPDIR/release" kernel \
     "$TMPDIR/quote.unsigned.efi" "$TMPDIR/quote.signed.efi" --manifest "$TMPDIR/quote.manifest"
+# </earlier-base>
+fi
 python3 tools/product-kernel.py --uki "$TMPDIR/quote.signed.efi" "$TMPDIR/quote-kernel.signed.efi" \
     'release test UKI' >&2
 python3 tests/way-release/quote.py

@@ -1014,6 +1014,10 @@ class ToolrootCcTest(unittest.TestCase):
         program.chmod(0o755)
         (root / 'etc/ssl').mkdir(parents=True, exist_ok=True)
         (root / 'etc/ssl/openssl.cnf').write_text('# stand-in\n', encoding='ascii')
+        manifest = root / 'MANIFEST'
+        text = manifest.read_text() if manifest.exists() else ''
+        if '\nopenssl ' not in '\n' + text:
+            manifest.write_text(text + 'openssl 0 amd64 0\n')
         return program
 
     def test_openssl_follows_the_selected_tool_root(self):
@@ -1032,15 +1036,16 @@ class ToolrootCcTest(unittest.TestCase):
         program = self.stand_in_openssl(self.debian)
         for selected in ('local/toolroot-debian', 'local/debian-alias', str(self.debian)):
             result = self.run_cc('openssl', ['--way-resolve'], {'WL_TOOLROOT': selected})
-            self.assertEqual(result.stdout.strip(), str(program), result.stderr)
+            self.assertEqual(result.stdout.strip(), os.path.realpath(program), result.stderr)
         result = self.run_cc('openssl', ['req', '-x509', '-noout'], {'WL_TOOLROOT': 'local/toolroot-debian',
                                                                     'OPENSSL_CONF': '/etc/ssl/openssl.cnf'})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, f'toolroot-openssl: {program} (OpenSSL stand-in)\n')
         args, conf, modules, ldlib = (self.debian / 'openssl-call').read_text().splitlines()
         self.assertEqual(args, 'req -x509 -noout')
-        self.assertEqual(conf, f'{self.debian}/etc/ssl/openssl.cnf')
-        self.assertEqual(modules, f'{self.debian}/usr/lib/x86_64-linux-gnu/ossl-modules')
+        real = os.path.realpath(self.debian)
+        self.assertEqual(conf, f'{real}/etc/ssl/openssl.cnf')
+        self.assertEqual(modules, f'{real}/usr/lib/x86_64-linux-gnu/ossl-modules')
         self.assertEqual(ldlib, f'{self.debian}/usr/lib/x86_64-linux-gnu')
         # A root without the program is refused, naming the fetcher; nothing runs.
         for selected in ('local/empty-root', 'local/no-such-root'):
@@ -1049,6 +1054,54 @@ class ToolrootCcTest(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, (selected, args))
                 self.assertIn('run sh tools/fetch-toolroot.sh', result.stderr)
                 self.assertEqual(result.stdout, '')
+
+    def test_openssl_refuses_what_leaves_the_tool_root(self):
+        program = self.stand_in_openssl(self.debian)
+        outside = Path(self.tmp.name) / 'outside-openssl'
+        outside.write_text('#!/bin/sh\necho ran > "$0.ran"\necho OpenSSL outside\n', encoding='ascii')
+        outside.chmod(0o755)
+        saved = program.with_name('openssl.saved')
+        program.rename(saved)
+        try:
+            # A link at usr/bin/openssl to a program outside the root: refused, nothing runs.
+            program.symlink_to(outside)
+            for args in (['--way-resolve'], ['version'], ['req', '-x509']):
+                result = self.run_cc('openssl', args, {'WL_TOOLROOT': 'local/toolroot-debian'})
+                self.assertNotEqual(result.returncode, 0, args)
+                self.assertIn(f'resolves to {os.path.realpath(outside)}, outside the selected tool root', result.stderr)
+                self.assertIn(str(program), result.stderr)
+                self.assertEqual(result.stdout, '')
+            self.assertFalse(Path(str(outside) + '.ran').exists())
+            # A link that stays inside the root is the root's program.
+            program.unlink()
+            program.symlink_to('openssl.saved')
+            result = self.run_cc('openssl', ['--way-resolve'], {'WL_TOOLROOT': 'local/toolroot-debian'})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), os.path.realpath(saved))
+            result = self.run_cc('openssl', ['version'], {'WL_TOOLROOT': 'local/toolroot-debian'})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            # A configuration file that is a link out of the root: refused before anything runs.
+            conf = self.debian / 'etc/ssl/openssl.cnf'
+            conf.unlink()
+            outside_conf = Path(self.tmp.name) / 'outside.cnf'
+            outside_conf.write_text('# outside\n', encoding='ascii')
+            conf.symlink_to(outside_conf)
+            call = self.debian / 'openssl-call'
+            if call.exists():
+                call.unlink()
+            result = self.run_cc('openssl', ['req', '-x509'], {'WL_TOOLROOT': 'local/toolroot-debian'})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('the openssl configuration', result.stderr)
+            self.assertIn('outside the selected tool root', result.stderr)
+            self.assertFalse(call.exists())
+        finally:
+            if program.is_symlink() or program.exists():
+                program.unlink()
+            saved.rename(program)
+            conf = self.debian / 'etc/ssl/openssl.cnf'
+            if conf.is_symlink():
+                conf.unlink()
+                conf.write_text('# stand-in\n', encoding='ascii')
 
     @unittest.skipUnless((ROOT / 'local/toolroot-debian/usr/bin/openssl').is_file(),
                          'the Debian tool root has no openssl (run sh tools/fetch-toolroot.sh)')

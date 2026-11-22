@@ -31,12 +31,15 @@ name=${WL_TOOLROOT_BIN_NAME:-cc}
 here=$(cd "$(dirname -- "$0")" && pwd -P)
 WL=$(cd "$here/../.." && pwd)
 fail() { echo "toolroot-bin/$name: $*" >&2; exit 1; }
-# A second entry from this wrapper's own fallback (a PATH entry or link that leads back
-# here) stops with one line instead of looping.
-if [ -n "${WL_TOOLROOT_BIN_ACTIVE:-}" ]; then
-    fail "called again from its own run ($WL_TOOLROOT_BIN_ACTIVE): a PATH entry leads back to tools/toolroot-bin"
-fi
-WL_TOOLROOT_BIN_ACTIVE=$name
+# A second entry of this name from its own run (a PATH entry or link that leads back here)
+# stops with one line instead of looping. WL_TOOLROOT_BIN_ACTIVE lists the names of this
+# folder running in the chain, ':'-separated: another name is a call, not a loop (rustc
+# runs cc as its linker).
+case ":${WL_TOOLROOT_BIN_ACTIVE:-}:" in
+    *":$name:"*)
+        fail "called again from its own run ($WL_TOOLROOT_BIN_ACTIVE): a PATH entry leads back to tools/toolroot-bin" ;;
+esac
+WL_TOOLROOT_BIN_ACTIVE=${WL_TOOLROOT_BIN_ACTIVE:+$WL_TOOLROOT_BIN_ACTIVE:}$name
 export WL_TOOLROOT_BIN_ACTIVE
 . "$WL/tools/toolroot-select.sh"
 toolroot_select || exit 1

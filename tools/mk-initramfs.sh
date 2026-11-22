@@ -25,22 +25,33 @@ if [ -d "$OUT" ]; then
 fi
 
 # The BusyBox, in this order: WL_BUSYBOX when set; else the selected tool root's
-# (WL_TOOLROOT resolved as env.sh resolves it); else the machine's. The Debian
-# tool root never falls back to the machine's file.
-TOOLROOT="${WL_TOOLROOT:-$WL/local/toolroot}"
+# (WL_TOOLROOT resolved as env.sh resolves it); else the machine's, but ONLY when the
+# selected tool root is the default one (unset or empty, or the same folder as
+# local/toolroot by physical path). Any other selected tool root supplies its own
+# BusyBox or the script fails, whatever the folder is called.
+DEFAULT_TOOLROOT="$WL/local/toolroot"
+TOOLROOT="${WL_TOOLROOT:-$DEFAULT_TOOLROOT}"
 case "$TOOLROOT" in
     /*) ;;
     *) TOOLROOT="$WL/$TOOLROOT" ;;
 esac
-while [ "$TOOLROOT" != / ] && [ "${TOOLROOT%/}" != "$TOOLROOT" ]; do TOOLROOT=${TOOLROOT%/}; done
 if [ -n "${WL_BUSYBOX:-}" ]; then
     BUSYBOX=$WL_BUSYBOX
-elif [ -f "$TOOLROOT/usr/bin/busybox" ]; then
-    BUSYBOX=$TOOLROOT/usr/bin/busybox
-elif [ "${TOOLROOT##*/}" = toolroot-debian ]; then
-    fail "the Debian tool root $TOOLROOT has no BusyBox: run sh tools/fetch-toolroot.sh"
 else
-    BUSYBOX=/usr/bin/busybox
+    default_physical=$(cd "$DEFAULT_TOOLROOT" 2>/dev/null && pwd -P) || default_physical=
+    if selected_physical=$(cd "$TOOLROOT" 2>/dev/null && pwd -P); then :; else
+        [ -z "${WL_TOOLROOT:-}" ] ||
+            fail "the selected tool root $TOOLROOT is not a folder: run sh tools/fetch-toolroot.sh"
+        selected_physical=
+    fi
+    if [ -n "$selected_physical" ] && [ -f "$selected_physical/usr/bin/busybox" ]; then
+        BUSYBOX=$selected_physical/usr/bin/busybox
+    elif [ -z "${WL_TOOLROOT:-}" ] ||
+         { [ -n "$default_physical" ] && [ "$selected_physical" = "$default_physical" ]; }; then
+        BUSYBOX=/usr/bin/busybox
+    else
+        fail "the selected tool root $TOOLROOT has no BusyBox: run sh tools/fetch-toolroot.sh"
+    fi
 fi
 file -L "$BUSYBOX" | grep -q "statically linked" || fail "$BUSYBOX is not a static binary"
 echo "mk-initramfs: busybox $BUSYBOX sha256 $(sha256sum < "$BUSYBOX" | cut -d' ' -f1)"

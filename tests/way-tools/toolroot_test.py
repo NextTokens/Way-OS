@@ -403,10 +403,46 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
         self.assertNotIn('mk-initramfs: busybox ', result.stdout)
         self.assertFalse(image.exists())
 
+    def assert_fails_closed(self, selected, line='has no BusyBox: run sh tools/fetch-toolroot.sh'):
+        image = self.repo / 'local/build/initramfs-busybox-case.cpio.gz'
+        if image.exists():
+            image.unlink()
+        result = self.pack({'WL_TOOLROOT': selected})
+        self.assertNotEqual(result.returncode, 0, selected)
+        self.assertIn(line, result.stderr, selected)
+        self.assertNotIn('mk-initramfs: busybox ', result.stdout, selected)
+        self.assertFalse(image.exists(), selected)
+
+    def test_debian_root_dot_suffix_without_busybox_fails(self):
+        self.assert_fails_closed('local/toolroot-debian/.')
+        self.assert_fails_closed(str(self.debian) + '/.')
+
+    def test_debian_root_alias_link_without_busybox_fails(self):
+        alias = self.repo / 'local/debian-alias'
+        if not alias.is_symlink():
+            alias.symlink_to('toolroot-debian')
+        self.assert_fails_closed('local/debian-alias')
+
+    def test_renamed_root_without_busybox_fails(self):
+        (self.repo / 'local/tools-renamed/usr/bin').mkdir(parents=True, exist_ok=True)
+        self.assert_fails_closed('local/tools-renamed')
+
+    def test_missing_root_fails(self):
+        self.assert_fails_closed('local/no-such-root', 'is not a folder: run sh tools/fetch-toolroot.sh')
+
     @unittest.skipUnless(MACHINE.is_file(), 'the machine carries no /usr/bin/busybox')
     def test_default_root_falls_to_machine(self):
         result = self.pack({})
         self.assertEqual(self.used(result), self.MACHINE)
+        result = self.pack({'WL_TOOLROOT': ''})
+        self.assertEqual(self.used(result), self.MACHINE)
+        # The default named another way (a link to it, a '/.' suffix) is still the default.
+        link = self.repo / 'local/default-link'
+        if not link.is_symlink():
+            link.symlink_to('toolroot')
+        for selected in ('local/toolroot', 'local/toolroot/.', 'local/default-link'):
+            result = self.pack({'WL_TOOLROOT': selected})
+            self.assertEqual(self.used(result), self.MACHINE, selected)
 
 
 if __name__ == '__main__':

@@ -30,9 +30,12 @@ if [ -f "$uapi/linux/way.h" ]; then
         -o "$work/ai_setup_audit.o"
     cc -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-cpp -I "$uapi" -c "$root/image/ai_setup_peer.c" \
         -o "$work/ai_setup_peer.o"
+    # The C objects as an archive, as image/programs.sh links them: rustc places a native
+    # library before the C library, which a static link with GNU ld needs (an object given as
+    # a link argument comes after it; only a linker that ignores the order resolves it).
+    ar rcs "$work/libaisetup.a" "$work/ai_setup_audit.o" "$work/ai_setup_peer.o"
     rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static \
-        -C link-arg="$work/ai_setup_audit.o" -C link-arg="$work/ai_setup_peer.o" \
-        "$root/image/ai_setup.rs" -o "$work/way-ai-setup-product"
+        -L "$work" -l static=aisetup "$root/image/ai_setup.rs" -o "$work/way-ai-setup-product"
     cc -static -std=gnu11 -O2 -Wall -Wextra -Werror "$root/image/ai_setup_client.c" \
         -o "$work/way-ai-setup-client-product"
     if grep -Fqa WAY_AI_SETUP_TEST "$work/way-ai-setup-product" "$work/way-ai-setup-client-product"; then

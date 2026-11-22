@@ -118,6 +118,11 @@ fi
 # 185 of them within a second; the limiter stays on, with room for 400 a second
 # (docs/interfaces/way-instance.md, the same as the installed images' command line).
 APPEND="root=PARTUUID=$WL_INSTANCE_ROOT_PARTUUID ro console=ttyS0 panic=-1 security=apparmor sysctl.kernel.printk_ratelimit=1 sysctl.kernel.printk_ratelimit_burst=400"
+# The pinned image's own kernel keeps the kernel's default audit backlog of 64 records, which the
+# boot's burst of AppArmor profile loads can overrun while the records are copied to the console
+# (no audit daemon runs): "audit: backlog limit exceeded", records lost. Its command line raises
+# the backlog, so none is lost; the project's kernels' command line is unchanged.
+[ -z "$INITRD" ] || APPEND="$APPEND audit_backlog_limit=8192"
 if [ "${WL_INSTANCE_UNMASK:-0}" != 1 ]; then
     for unit in $MASKED; do
         APPEND="$APPEND systemd.mask=$unit"

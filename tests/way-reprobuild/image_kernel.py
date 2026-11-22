@@ -185,10 +185,13 @@ def main(work=None):
             if not (result.returncode == 0 and '-initrd' in argv and argv[argv.index('-initrd') + 1] == str(whole / 'initrd.img')
                     and argv[argv.index('-kernel') + 1] == str(whole / 'arch/x86/boot/bzImage')
                     and 'root=PARTUUID=' in append and 'way.modules' not in append
+                    and ' audit_backlog_limit=8192' in append
                     and not any('way-modules' in a or 'modules-' in a for a in argv)):
                 failures.append(f'boot.sh does not boot the image kernel with its initramfs alone ({result.stderr!r} {argv!r})')
             result, argv = boot(host)
-            if not (result.returncode == 0 and '-kernel' in argv and '-initrd' not in argv):
+            host_append = argv[argv.index('-append') + 1] if '-append' in argv else ''
+            if not (result.returncode == 0 and '-kernel' in argv and '-initrd' not in argv
+                    and 'audit_backlog_limit' not in host_append):
                 failures.append(f'boot.sh gives a host output an initramfs ({result.stderr!r} {argv!r})')
             result, argv = boot(altered)
             if not (result.returncode != 0 and not argv and 'initramfs is not the one' in result.stderr):

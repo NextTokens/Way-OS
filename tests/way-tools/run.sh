@@ -3263,7 +3263,7 @@ for kind in folder link; do
             link) mkdir "$folder.real" && : > "$folder.real/theirs" && ln -s "$folder.real" "$folder" ;;
             esac
             printf "%s\n" "$folder" > "$3/run-folder"
-            exec sh "$4" "$5"' run-folder "$WL/local/build/instance" "$kind" "$SCRATCH" \
+            exec sh "$4" "$5"' run-folder "$DEBIAN_DISKS" "$kind" "$SCRATCH" \
         "$WL/tools/instance/run-instance.sh" "$SCRATCH/payload" > "$SCRATCH/run.out" 2>&1 || status=$?
     folder=$(cat "$SCRATCH/run-folder")
     got=refused

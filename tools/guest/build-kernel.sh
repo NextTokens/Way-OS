@@ -26,6 +26,8 @@
 #   export.list       what the build tree gives back besides the image and the modules
 #                     (tools/guest/kernel-export.list)
 #   min-free-mb       the free space the build needs at its start, in MiB; less fails at once
+#   modules           the external module folders to build after the kernel (paths in the
+#                     staged checkout, one a line; empty for most variants)
 # The tree is made as tools/check-series.sh makes it (the tarball imported into a fresh
 # repository, the series applied with git am) and must hold the tree kernel/series.tree names,
 # with nothing else in its folder; the build never sees another tree.
@@ -117,6 +119,10 @@ fragments=
 for fragment in $(cat "$here/fragments"); do
     fragments="${fragments:+$fragments }$w/waylinux/$fragment"
 done
+ext_modules=
+for rel in $(cat "$here/modules"); do
+    ext_modules="${ext_modules:+$ext_modules }$w/waylinux/$rel"
+done
 mkdir -p "$w/out"
 [ ! -d "$here/out-inputs" ] || cp -a "$here/out-inputs/." "$w/out/"
 df -h "$w" > "$WAY_RESULTS/disk-before.txt"
@@ -124,7 +130,7 @@ status=0
 (cd "$w" && env -u LOCALVERSION HOME=/root TMPDIR="$w/tmp" WL_KERNEL_TOOLCHAIN=debian \
     WL_KERNEL_RUSTC="$rustc" WL_KERNEL_RUST_LIB_SRC="$rust_lib_src" \
     WL_KERNEL_LIBCLANG_PATH="$(dirname "$libclang")" WL_KERNEL_SRC="$w/linux" WL_KERNEL_OUT="$w/out" \
-    WL_KERNEL_FRAGMENTS="$fragments" WL_JOBS="$(cat "$here/jobs")" \
+    WL_KERNEL_FRAGMENTS="$fragments" WL_KERNEL_MODULES="$ext_modules" WL_JOBS="$(cat "$here/jobs")" \
     sh "$w/waylinux/tools/build-kernel.sh" "$name") > "$WAY_RESULTS/build.log" 2>&1 || status=$?
 df -h "$w" > "$WAY_RESULTS/disk-after.txt"
 [ "$status" -eq 0 ] || { grep -E 'error|Error|build-kernel:' "$WAY_RESULTS/build.log" | tail -n 30; fail "tools/build-kernel.sh exited $status"; }
@@ -147,6 +153,12 @@ done)
 while read -r object; do
     files="$files ${object%.o}.ko"
 done < "$out/modules.order"
+# The external modules (extmod/<folder>/*.ko), each folder's modules.
+for rel in $(cat "$here/modules"); do
+    built=$(cd "$out" && find "extmod/$rel" -maxdepth 1 -type f -name '*.ko' | LC_ALL=C sort)
+    [ -n "$built" ] || fail "the external module folder $rel built no module"
+    files="$files $built"
+done
 for file in $files; do
     [ -f "$out/$file" ] || fail "the build left no $file"
     if [ -x "$out/$file" ]; then mode=755; else mode=644; fi

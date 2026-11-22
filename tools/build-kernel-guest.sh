@@ -313,6 +313,27 @@ done
 cp "$WL/tools/guest/kernel-tools.list" "$payload/kernel-tools.list"
 cp "$WL/tools/guest/kernel-export.list" "$payload/export.list"
 printf '%s\n' "${WL_KERNEL_GUEST_MIN_FREE_MB:-16000}" > "$payload/min-free-mb"
+# The external module folders (WL_KERNEL_EXT_MODULES, checked by tools/build-kernel.sh: folders
+# of the checkout with a Kbuild file): their tracked files, at their places; a folder holding an
+# untracked file is refused. Built in the guest after the kernel, their modules come back in the
+# manifest under extmod/<folder>/, each folder named in the record by the digest of its files.
+: > "$payload/modules"
+: > "$scratch/module-digests"
+set -f
+for rel in ${WL_KERNEL_EXT_MODULES:-}; do
+    set +f
+    [ -z "$(git -C "$WL" ls-files --others --exclude-standard -- "$rel")" ] ||
+        fail "the external module folder $rel holds untracked files: it is not a tracked input"
+    tracked=$(git -C "$WL" ls-files -- "$rel" | awk -v d="$rel/" 'index($0, d) == 1 && substr($0, length(d) + 1) !~ /\//')
+    [ -n "$tracked" ] || fail "the external module folder $rel holds no tracked file"
+    mkdir -p "$payload/waylinux/$rel"
+    for file in $tracked; do cp "$WL/$file" "$payload/waylinux/$file"; done
+    printf '%s\n' "$rel" >> "$payload/modules"
+    printf 'module %s  %s\n' "$(cd "$WL" && printf '%s\n' $tracked | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -d ' ' -f 1)" "$rel" \
+        >> "$scratch/module-digests"
+    set -f
+done
+set +f
 
 # The build's scratch disk: WL_KERNEL_GUEST_DISK (default 40G, at least 20G; a sparse file, thrown
 # away with the run). A scratch disk, not a larger root: a disk larger than its partition table
@@ -358,6 +379,7 @@ done
 # The record: the guest's, then the fragments the build read by digest, the builder disk and the
 # boot kernel, and the manifest's own digest, which the shared check holds the manifest to.
 sed "s/^/fragment /" "$scratch/fragment-digests" >> "$res/BUILD"
+cat "$scratch/module-digests" >> "$res/BUILD"
 printf '%s\n%s\n' "$builder_disk" "$boot_kernel" >> "$res/BUILD"
 printf 'manifest %s\n' "$(sha256sum < "$res/MANIFEST" | cut -d ' ' -f 1)" >> "$res/BUILD"
 

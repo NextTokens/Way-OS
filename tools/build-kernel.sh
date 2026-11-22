@@ -13,6 +13,9 @@
 #   WL_KERNEL_OUT        output directory (default local/build/kernel-<name>)
 #   WL_KERNEL_FRAGMENTS  further configuration fragments, space separated
 #   WL_JOBS              parallel jobs (default 12)
+#   WL_KERNEL_MODULES    folders of the checkout, space separated, each an external module (a
+#                        Kbuild file and its sources; kernel/variants.conf names them with +):
+#                        built against this kernel in the same run, into <output>/extmod/<folder>
 #   WL_KERNEL_BUILDER    host (default) or guest: build in the Debian builder guest with Debian's
 #                        compilers from the pinned snapshot (tools/build-kernel-guest.sh)
 set -eu
@@ -130,6 +133,22 @@ for fragment in $FRAGMENTS; do
 done
 set +f
 FRAGMENTS=$fragments_resolved
+# The external module folders: inside the checkout, each with its Kbuild file; each is built
+# after the kernel, in a copy under the output (extmod/<its path in the checkout>), so the kernel's
+# own build and its bytes are the same with or without them.
+set -f
+ext_modules=
+for module in ${WL_KERNEL_MODULES:-}; do
+    check_path "external module folder" "$module"
+    resolve "external module folder" "$module"
+    case "$resolved" in
+    "$WL"/?*) ;;
+    *) fail "external module folder $module: refused: not a folder of the checkout $WL" ;;
+    esac
+    [ -f "$resolved/Kbuild" ] || fail "external module folder $module: refused: it has no Kbuild file"
+    ext_modules="${ext_modules:+$ext_modules }${resolved#"$WL"/}"
+done
+set +f
 check_path "the kernel tree" "$SRC"
 [ -f "$SRC/Makefile" ] || fail "no kernel tree at $SRC (run tools/fetch-kernel.sh)"
 resolve "the kernel tree" "$SRC"
@@ -175,6 +194,9 @@ guest)
     [ -z "${WL_KERNEL_TOOLCHAIN:-}" ] || fail "WL_KERNEL_TOOLCHAIN is set by the builder guest itself, not by a caller of the guest build"
     set -f
     # shellcheck disable=SC2086  # the fragments are resolved paths without blanks
+    # The external module folders go along checked, as paths in the checkout.
+    WL_KERNEL_EXT_MODULES=$ext_modules
+    export WL_KERNEL_EXT_MODULES
     exec sh "$WL/tools/build-kernel-guest.sh" "$NAME" "$SRC" "$out_path" $FRAGMENTS ;;
 *) fail "WL_KERNEL_BUILDER is host or guest, not ${WL_KERNEL_BUILDER:-}" ;;
 esac
@@ -772,8 +794,12 @@ if [ ! -f "$OUT/.way-fragments" ] || [ "$(cat "$OUT/.way-fragments")" != "$fragm
     mv "$OUT/.way-fragments.new.$$" "$OUT/.way-fragments" || fail "cannot write $OUT/.way-fragments"
 fi
 
+build_ext=
 if [ $# -eq 0 ]; then
     set -- bzImage modules
+    build_ext=yes
+elif [ -n "$ext_modules" ]; then
+    fail "WL_KERNEL_MODULES is built with the default targets only, not with make arguments ($*)"
 fi
 # A successful exit means the output holds the validated configuration. If the final make
 # changed .config (Kbuild's own syncconfig, or anything not foreseen above), the symbols that
@@ -800,4 +826,20 @@ case "$same" in
    validate "$@" || fail "the configuration make left does not match its fragments" ;;
 *) fail "cannot compare $OUT/.config with the validated configuration" ;;
 esac
+# The external modules, against the kernel just built: each folder's files copied into a fresh
+# extmod/<folder> of the output (inside the output, which the path maps name), built there.
+if [ -n "$build_ext" ] && [ -n "$ext_modules" ]; then
+    set -f
+    for rel in $ext_modules; do
+        dest=$OUT/extmod/$rel
+        case "$dest" in "$OUT"/extmod/?*) ;; *) fail "external module folder $rel: no place in the output" ;; esac
+        rm -rf -- "$dest" || fail "cannot clear $dest"
+        mkdir -p -- "$dest" || fail "cannot make $dest"
+        (cd "$WL/$rel" && find . -maxdepth 1 -type f -exec cp -p -- {} "$dest/" \;) ||
+            fail "cannot copy the external module folder $rel"
+        kmake -j"$JOBS" M="$dest" modules || fail "the external module $rel did not build"
+        echo "build-kernel: built the external module $rel into $dest" >&2
+    done
+    set +f
+fi
 echo "build-kernel: done: $OUT"

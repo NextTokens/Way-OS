@@ -58,9 +58,12 @@ read_variant() {
         "$REGISTRY") || fail "no variant '$1' in kernel/variants.conf"
     builder=
     fragments=
+    modules=
     for word in $words; do
         case "$word" in
         @*) builder=$WL/${word#@} ;;
+        +*) [ -f "$WL/${word#+}/Kbuild" ] || fail "variant $1 names a module folder without a Kbuild file: ${word#+}"
+            modules="${modules:+$modules }$WL/${word#+}" ;;
         *)  [ -f "$WL/$word" ] || fail "variant $1 names a missing fragment $word"
             fragments="${fragments:+$fragments }$WL/$word" ;;
         esac
@@ -111,6 +114,10 @@ stamp_inputs() {
     fi
     for fragment in "$WL/kernel/configs/way-dev.config" $fragments; do
         echo "fragment=$fragment $(sha256sum < "$fragment" | cut -c1-64)"
+    done
+    # The external module folders: every file in them, by content.
+    for module in $modules; do
+        echo "module=$module $(cd "$module" && find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-64)"
     done
     # tools/build-kernel.sh and what it sources: env.sh, and kernel/base.env through it.
     for input in tools/build-kernel.sh env.sh kernel/base.env; do
@@ -221,7 +228,7 @@ ensure() {
                     sh "$builder" >&2
             else
                 WL_KERNEL_SRC=$src WL_KERNEL_OUT=$out WL_KERNEL_VARIANT=$variant WL_KERNEL_FRAGMENTS=$fragments \
-                    WL_JOBS=${WL_JOBS:-8} sh "$WL/tools/build-kernel.sh" dev >&2
+                    WL_KERNEL_MODULES=$modules WL_JOBS=${WL_JOBS:-8} sh "$WL/tools/build-kernel.sh" dev >&2
             fi
             # The inputs may have moved during a build of several minutes.
             [ "$(stamp_of)" = "$stamp" ] ||

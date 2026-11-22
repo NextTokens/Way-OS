@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Host tests for tools/fetch-toolroot.py, tools/toolroot-packages.list, env.sh and the
-BusyBox that tools/mk-initramfs.sh takes from the selected tool root."""
+"""Host tests for tools/fetch-toolroot.py, tools/toolroot-packages.list, env.sh, the
+BusyBox and C compiler that tools/mk-initramfs.sh takes from the selected tool root,
+tools/toolroot-cc (the names cc and gcc) and tools/helper-origin.sh."""
 import ast
 import hashlib
 import importlib.util
@@ -223,6 +224,11 @@ class ToolrootTests(unittest.TestCase):
         self.assertIn('e2fsprogs', names)
         self.assertIn('systemd-boot-tools', names)
         self.assertIn('busybox-static', names)
+        for name in ('gcc-14', 'binutils', 'libc6-dev', 'linux-libc-dev'):
+            self.assertIn(name, names)
+        # The C library's shared files would shadow the machine's through env.sh's
+        # LD_LIBRARY_PATH (the tool root's library folder comes first there).
+        self.assertNotIn('libc6', names)
 
         for bad_text in ('m4=1.4.19-8\n', 'm4 1.4.19-8\n', 'm4\nm4\n', '# only comment\n'):
             path = self.root / 'bad.list'
@@ -330,6 +336,34 @@ class ToolrootTests(unittest.TestCase):
         self.assertIn(f'{repo}/local/toolroot-debian/usr/lib/x86_64-linux-gnu/systemd', ldlib2)
 
 
+def install_toolroot_cc(repo):
+    """Copy tools/toolroot-cc and tools/helper-origin.sh into a made-up repository."""
+    (repo / 'tools/toolroot-cc').mkdir(parents=True, exist_ok=True)
+    for name in ('cc', 'gcc'):
+        shutil.copy2(ROOT / 'tools/toolroot-cc' / name, repo / 'tools/toolroot-cc' / name)
+    shutil.copy2(ROOT / 'tools/helper-origin.sh', repo / 'tools/helper-origin.sh')
+
+
+def stand_in_compiler(root):
+    """A stand-in for the tool root's GCC: records its arguments and LD_LIBRARY_PATH, then
+    compiles with the machine's cc without the tool-root options."""
+    driver = root / 'usr/bin/x86_64-linux-gnu-gcc-14'
+    driver.parent.mkdir(parents=True, exist_ok=True)
+    driver.write_text(
+        '#!/bin/sh\n'
+        'printf "%s\\n" "$@" > "$(dirname "$0")/../../argv"\n'
+        'printf "%s\\n" "${LD_LIBRARY_PATH:-}" "${C_INCLUDE_PATH:-}" "${LIBRARY_PATH:-}" > "$(dirname "$0")/../../env"\n'
+        'for a do shift; case $a in --sysroot=*|-B*) ;; *) set -- "$@" "$a" ;; esac; done\n'
+        'PATH=/usr/bin:/bin exec cc "$@"\n', encoding='ascii')
+    driver.chmod(0o755)
+    return driver
+
+
+def machine_cc(name='cc'):
+    found = shutil.which(name, path=os.defpath + ':/usr/local/bin:/usr/bin:/bin')
+    return os.path.realpath(found) if found else None
+
+
 class MkInitramfsBusyBoxTest(unittest.TestCase):
     """Where tools/mk-initramfs.sh takes the small guests' BusyBox from."""
 
@@ -345,6 +379,7 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
         shutil.copy2(ROOT / 'tools/guest/init', cls.repo / 'tools/guest/init')
         shutil.copy2(ROOT / 'tools/guest/handover.c', cls.repo / 'tools/guest/handover.c')
         shutil.copy2(ROOT / 'env.sh', cls.repo / 'env.sh')
+        install_toolroot_cc(cls.repo)
         # A static program stands in for a BusyBox: the script checks only that.
         source = Path(cls.tmp.name) / 'stand-in.c'
         source.write_text('int main(void) { return 0; }\n', encoding='ascii')
@@ -352,6 +387,7 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
         subprocess.run(['cc', '-static', '-o', str(cls.static), str(source)], check=True)
         cls.debian = cls.repo / 'local/toolroot-debian'
         (cls.debian / 'usr/bin').mkdir(parents=True)
+        stand_in_compiler(cls.debian)
         (cls.repo / 'local/toolroot/usr/bin').mkdir(parents=True)
 
     @classmethod
@@ -392,6 +428,26 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
         for selected in ('local/toolroot-debian', str(self.debian), str(self.debian) + '/'):
             result = self.pack({'WL_TOOLROOT': selected})
             self.assertEqual(self.used(result), self.debian / 'usr/bin/busybox', selected)
+            driver = self.debian / 'usr/bin/x86_64-linux-gnu-gcc-14'
+            self.assertIn(f'mk-initramfs: cc {driver} sha256 {sha(driver.read_bytes())}',
+                          result.stdout, selected)
+
+    def test_debian_root_without_compiler_fails(self):
+        shutil.copy2(self.static, self.debian / 'usr/bin/busybox')
+        driver = self.debian / 'usr/bin/x86_64-linux-gnu-gcc-14'
+        driver.rename(driver.with_name('moved-away'))
+        image = self.repo / 'local/build/initramfs-busybox-case.cpio.gz'
+        if image.exists():
+            image.unlink()
+        try:
+            result = self.pack({'WL_TOOLROOT': 'local/toolroot-debian'})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('has no C compiler', result.stderr)
+            self.assertIn('run sh tools/fetch-toolroot.sh', result.stderr)
+            self.assertNotIn('mk-initramfs: cc ', result.stdout)
+            self.assertFalse(image.exists())
+        finally:
+            driver.with_name('moved-away').rename(driver)
 
     def test_debian_root_without_busybox_fails(self):
         image = self.repo / 'local/build/initramfs-busybox-case.cpio.gz'
@@ -403,7 +459,7 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
         self.assertNotIn('mk-initramfs: busybox ', result.stdout)
         self.assertFalse(image.exists())
 
-    def assert_fails_closed(self, selected, line='has no BusyBox: run sh tools/fetch-toolroot.sh'):
+    def assert_fails_closed(self, selected, line='run sh tools/fetch-toolroot.sh'):
         image = self.repo / 'local/build/initramfs-busybox-case.cpio.gz'
         if image.exists():
             image.unlink()
@@ -427,6 +483,9 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
         (self.repo / 'local/tools-renamed/usr/bin').mkdir(parents=True, exist_ok=True)
         self.assert_fails_closed('local/tools-renamed')
 
+    def test_busybox_line_names_the_fetcher(self):
+        self.assert_fails_closed('local/toolroot-debian', 'has no BusyBox: run sh tools/fetch-toolroot.sh')
+
     def test_missing_root_fails(self):
         self.assert_fails_closed('local/no-such-root', 'is not a folder: run sh tools/fetch-toolroot.sh')
 
@@ -443,6 +502,130 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
         for selected in ('local/toolroot', 'local/toolroot/.', 'local/default-link'):
             result = self.pack({'WL_TOOLROOT': selected})
             self.assertEqual(self.used(result), self.MACHINE, selected)
+            self.assertIn(f'mk-initramfs: cc {machine_cc()} sha256 ', result.stdout, selected)
+
+
+class ToolrootCcTest(unittest.TestCase):
+    """tools/toolroot-cc: cc and gcc follow the selected tool root, fail closed under any
+    other than the default one; tools/helper-origin.sh tells the two compilers apart."""
+
+    @classmethod
+    def setUpClass(cls):
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        cls.tmp = tempfile.TemporaryDirectory(dir=SCRATCH)
+        cls.repo = Path(cls.tmp.name) / 'repo'
+        install_toolroot_cc(cls.repo)
+        (cls.repo / 'local/toolroot/usr/bin').mkdir(parents=True)
+        cls.debian = cls.repo / 'local/toolroot-debian'
+        cls.driver = stand_in_compiler(cls.debian)
+        (cls.repo / 'local/empty-root/usr/bin').mkdir(parents=True)
+        (cls.repo / 'local/debian-alias').symlink_to('toolroot-debian')
+        (cls.repo / 'local/default-link').symlink_to('toolroot')
+        cls.wrapper_dir = cls.repo / 'tools/toolroot-cc'
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def run_cc(self, name, args, extra_env):
+        env = {k: v for k, v in os.environ.items()
+               if k not in ('WL_TOOLROOT', 'C_INCLUDE_PATH', 'LIBRARY_PATH', 'LD_LIBRARY_PATH')}
+        env['PATH'] = f"{self.wrapper_dir}:{env.get('PATH', os.defpath)}"
+        env.update(extra_env)
+        return subprocess.run([name] + args, env=env, text=True, cwd=self.tmp.name,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              timeout=120, check=False)
+
+    def test_default_root_is_the_machines(self):
+        for selected in (None, '', 'local/toolroot', 'local/toolroot/.', 'local/default-link'):
+            extra = {} if selected is None else {'WL_TOOLROOT': selected}
+            for name in ('cc', 'gcc'):
+                result = self.run_cc(name, ['--way-resolve'], extra)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), machine_cc(name), (selected, name))
+            result = self.run_cc('cc', ['--version'], extra)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_other_root_takes_its_compiler(self):
+        for selected in ('local/toolroot-debian', 'local/toolroot-debian/.',
+                         'local/debian-alias', str(self.debian)):
+            for name in ('cc', 'gcc'):
+                result = self.run_cc(name, ['--way-resolve'], {'WL_TOOLROOT': selected})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), str(self.driver), (selected, name))
+        out = Path(self.tmp.name) / 'probe'
+        source = Path(self.tmp.name) / 'probe.c'
+        source.write_text('int main(void) { return 0; }\n', encoding='ascii')
+        result = self.run_cc('gcc', ['-o', str(out), str(source)],
+                             {'WL_TOOLROOT': 'local/toolroot-debian',
+                              'C_INCLUDE_PATH': f'/usr/include:{self.debian}/usr/include',
+                              'LIBRARY_PATH': '/usr/lib/x86_64-linux-gnu'})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        argv = (self.debian / 'argv').read_text().splitlines()
+        self.assertEqual(argv[:2], [f'--sysroot={self.debian}', f'-B{self.debian}/usr/bin/'])
+        ldlib, cinc, lib = (self.debian / 'env').read_text().splitlines()
+        self.assertTrue(ldlib.startswith(f'{self.debian}/usr/lib/x86_64-linux-gnu'))
+        self.assertEqual(cinc, f'{self.debian}/usr/include')
+        self.assertEqual(lib, '')
+
+    def test_other_root_without_compiler_fails(self):
+        for selected in ('local/empty-root', 'local/no-such-root'):
+            for name in ('cc', 'gcc'):
+                for args in (['--way-resolve'], ['--version']):
+                    result = self.run_cc(name, args, {'WL_TOOLROOT': selected})
+                    self.assertNotEqual(result.returncode, 0, (selected, name, args))
+                    self.assertIn('run sh tools/fetch-toolroot.sh', result.stderr)
+                    self.assertEqual(result.stdout, '')
+
+    def test_helper_origin(self):
+        script = ROOT / 'tools/helper-origin.sh'
+        source = Path(self.tmp.name) / 'origin.c'
+        source.write_text('int main(void) { return 0; }\n', encoding='ascii')
+        machine = Path(self.tmp.name) / 'origin-machine'
+        subprocess.run([machine_cc(), '-static', '-o', str(machine), str(source)], check=True)
+        result = subprocess.run(['sh', str(script), str(machine)], text=True,
+                                stdout=subprocess.PIPE, check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f'{machine}: machine GCC: ', result.stdout)
+        result = subprocess.run(['sh', str(script), str(ROOT / 'README.md')], text=True,
+                                stdout=subprocess.PIPE, check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('machine (not an ELF file)', result.stdout)
+
+    @unittest.skipUnless((ROOT / 'local/toolroot-debian/usr/bin/x86_64-linux-gnu-gcc-14').is_file(),
+                         'the Debian tool root has no compiler (run sh tools/fetch-toolroot.sh)')
+    def test_real_debian_compiler_builds_the_first_process(self):
+        root = (ROOT / 'local/toolroot-debian').resolve()
+        env = {k: v for k, v in os.environ.items() if k not in ('C_INCLUDE_PATH', 'LIBRARY_PATH')}
+        env.update({'WL_TOOLROOT': 'local/toolroot-debian',
+                    'PATH': f"{ROOT / 'tools/toolroot-cc'}:{env.get('PATH', os.defpath)}"})
+        out = Path(self.tmp.name) / 'handover-debian'
+        subprocess.run(['prlimit', '--core=1:1', '--', 'cc', '-static', '-O2', '-Wall', '-Wextra',
+                        '-Werror', '-o', str(out), str(ROOT / 'tools/guest/handover.c')],
+                       env=env, check=True, timeout=120)
+        result = subprocess.run(['sh', str(ROOT / 'tools/helper-origin.sh'), str(out)], text=True,
+                                stdout=subprocess.PIPE, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn(f'{out}: debian GCC: (Debian ', result.stdout)
+        self.assertIn('statically linked', subprocess.check_output(['file', str(out)], text=True))
+        # Every search path is inside the tool root, with env.sh's variables set.
+        shenv = subprocess.check_output(
+            ['sh', '-c', 'WL=$1; . "$WL/env.sh"; printf "%s\\n%s\\n" "$C_INCLUDE_PATH" "$LIBRARY_PATH"',
+             'sh', str(ROOT)], env=env, text=True).splitlines()
+        env.update({'C_INCLUDE_PATH': shenv[0], 'LIBRARY_PATH': shenv[1]})
+        verbose = subprocess.run(['prlimit', '--core=1:1', '--', 'cc', '-v', '-E', '-'],
+                                 env=env, text=True, input='', stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, check=True).stderr
+        include = verbose.split('search starts here:')[-1].split('End of search list.')[0]
+        dirs = [line.strip() for line in include.splitlines() if line.strip().startswith('/')]
+        self.assertTrue(dirs)
+        search = subprocess.check_output(['prlimit', '--core=1:1', '--', 'cc', '-print-search-dirs'],
+                                         env=env, text=True)
+        for line in search.splitlines():
+            dirs += [d for d in line.split('=', 1)[-1].split(':') if d.startswith('/')]
+        for d in dirs:
+            self.assertTrue(os.path.realpath(d).startswith(str(root) + '/') or
+                            os.path.realpath(d) == str(root), d)
 
 
 if __name__ == '__main__':

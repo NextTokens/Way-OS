@@ -14,6 +14,7 @@ image/build-console.py	apt-get	1	mention	way-closefix	guard-text
 image/debian/boot-purge.sh	apt	1	mention	B10	diagnostic
 image/debian/boot-purge.sh	apt	2	mention	B10	comment
 image/debian/builder.sh	apt	1	mention	B10	comment
+image/guest-build.sh	curl	1	mention	B4	comment
 image/guest/boot-purge.sh	apt	1	mention	B10	diagnostic
 image/guest/boot-purge.sh	apt	2	mention	B10	comment
 image/guest/boot-purge.sh	apt-get	1	vendor	B1/B2	Earlier-base guest updates package indexes from its retained vendor archive.

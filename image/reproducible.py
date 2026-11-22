@@ -949,14 +949,36 @@ def preflight_archive(archive, limit, deadline, inodes):
     bytes without a control character and, if relative, does not climb above the root from the
     link's own folder (absolute targets and targets that climb but stay inside are what a root
     holds: inside the installed root they resolve within it, and no tool here follows them); a
-    hard link names a regular file that
-    came before it; there are at most as many members as the file system has inodes (and as many
+    hard link names a regular file that is there when it comes (below folders that are still
+    the folders it was made in); there are at most as many members as the file system has inodes (and as many
     hard links again); all of it within the archive's byte bound and the deadline. Returns what
     it saw: the counts by kind, the deepest and the longest path."""
     step('preflight_archive')
-    # The CURRENT kind of every path the archive has made so far: a later member of the same name
-    # replaces it (tar's own order), and a member may only lie under paths that are folders now.
-    seen, current = {}, {'': 'folder'}
+    # Every path the archive has made so far, as (kind, serial, the serials of the folders above
+    # it when it was made): a later member of the same name replaces it (tar's own order). A path
+    # is there NOW only while each folder above it is still the folder it was made in: a folder
+    # replaced by anything else (or made again after that) has a new serial, so every path below
+    # the old one is gone at once (the class, not one sequence), checked in the path's depth.
+    # A member may only lie under folders that are there now; a hard link only names a regular
+    # file that is there now.
+    made = {b'': ('folder', 0, ())}
+    serials = [0]
+
+    def now(path):
+        record = made.get(path)
+        if record is None:
+            return None
+        parts = path.split(b'/') if path else []
+        for depth in range(1, len(parts)):
+            above = made.get(b'/'.join(parts[:depth]))
+            if above is None or above[0] != 'folder' or above[1] != record[2][depth - 1]:
+                return None
+        return record[0]
+
+    def new_serial():
+        serials[0] += 1
+        return serials[0]
+    seen = {}
     count, links, deepest, longest = 0, 0, 0, 0
     for kind, name, link, _, major, minor in archive_members(archive, limit, deadline):
         what = MEMBER_KINDS.get(kind)
@@ -967,14 +989,23 @@ def preflight_archive(archive, limit, deadline, inodes):
         if reason:
             raise ValueError(f'archive member {printable}: {reason}')
         parts = path.split(b'/') if path else []
+        ancestry = []
         for depth in range(1, len(parts)):
-            above = current.get(b'/'.join(parts[:depth]))
-            if above not in (None, 'folder'):
-                raise ValueError(f'archive member {printable}: it lies below a {above}, not a folder')
+            folder = b'/'.join(parts[:depth])
+            above = now(folder)
+            if above is None and folder not in made or above is None and made[folder][0] == 'folder':
+                # A folder tar makes on the way (never named, or named and gone with its own
+                # parent): a new one, its old contents gone.
+                made[folder] = ('folder', new_serial(), tuple(ancestry))
+                above = 'folder'
+            if above != 'folder':
+                raise ValueError(f'archive member {printable}: it lies below a {above or "path that is not there"}, '
+                                 'not a folder')
+            ancestry.append(made[folder][1])
         if what == 'hardlink':
             target, reason = _member_path(link)
-            if reason or current.get(target) != 'file':
-                raise ValueError(f'archive member {printable}: a hard link to no regular file before it')
+            if reason or now(target) != 'file':
+                raise ValueError(f'archive member {printable}: a hard link to no regular file there now')
             links += 1
         else:
             count += 1
@@ -984,7 +1015,10 @@ def preflight_archive(archive, limit, deadline, inodes):
                              f'{NAME_BYTES} bytes, or with a control character')
         if what == 'symlink' and not link.startswith(b'/') and _climbs_above(path, link):
             raise ValueError(f'archive member {printable}: a symbolic link whose target climbs above the root')
-        current[path] = 'file' if what == 'hardlink' else what
+        kind_now = 'file' if what == 'hardlink' else what
+        if not (kind_now == 'folder' and now(path) == 'folder'):
+            # A folder named again keeps what it holds; anything else is a new path.
+            made[path] = (kind_now, new_serial(), tuple(ancestry))
         if what == 'device' and DEVICE_NODES.get(path) != (major, minor):
             raise ValueError(f'archive member {printable}: a device ({major}:{minor}) that is not one of the nodes '
                              'a root holds under dev/')

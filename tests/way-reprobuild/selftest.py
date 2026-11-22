@@ -2772,12 +2772,12 @@ def archive_preflight_test(reproducible, work):
     good = (tar_member(b'./', b'5') + tar_member(b'./etc/', b'5') + tar_member(b'./etc/hostname', data=b'x\n') +
             tar_member(b'./etc/alias', b'2', b'/usr/share/x') + tar_member(b'./usr/lib/link', b'2', b'../../etc/hostname') +
             tar_member(b'./etc/hard', b'1', b'./etc/hostname') + tar_member(b'./dev/null', b'3', major=1, minor=3) +
-            tar_member(b'./etc/', b'5') +
+            tar_member(b'./etc/', b'5') + tar_member(b'./etc/hard-again', b'1', b'./etc/hostname') +
             tar_member(b'./opt/' + b'x' * 120 + b'/name', pax=[(b'path', b'./opt/' + b'x' * 120 + b'/name')]))
     end = b'\0' * 1024
     archive.write_bytes(gzip.compress(good + end))
     seen = reproducible.preflight_archive(archive, 10 ** 7, later, 100)
-    assert seen['kinds'] == {'folder': 3, 'file': 2, 'symlink': 2, 'hardlink': 1, 'device': 1}, seen
+    assert seen['kinds'] == {'folder': 3, 'file': 2, 'symlink': 2, 'hardlink': 2, 'device': 1}, seen
     cases = (('a name that climbs out of the root', tar_member(b'../escape', data=b'x')),
              ('a symbolic link whose target climbs above the root', tar_member(b'./link', b'2', b'../../outside')),
              ('a device (1:1) that is not one of the nodes', tar_member(b'./dev/mem', b'3', major=1, minor=1)),
@@ -2790,13 +2790,22 @@ def archive_preflight_test(reproducible, work):
              ("a kind (type b'6') an image root does not hold", tar_member(b'./run/fifo', b'6')),
              ("a kind (type b'L') an image root does not hold", tar_member(b'./long', b'L', data=b'x')),
              ("a kind (type b'g') an image root does not hold", tar_member(b'./global', b'g', data=b'0 \n')),
-             ('a hard link to no regular file before it', tar_member(b'./etc/hard', b'1', b'./etc/later')),
+             ('a hard link to no regular file there now', tar_member(b'./etc/hard', b'1', b'./etc/later')),
              # A member below a link, below a regular file, and a hard link to a path that was a
              # regular file and is a link now (the review of round 3).
              ('it lies below a symlink, not a folder', tar_member(b'./a', b'2', b'/tmp') + tar_member(b'./a/child', data=b'x')),
              ('it lies below a file, not a folder', tar_member(b'./b', data=b'x') + tar_member(b'./b/child', data=b'x')),
-             ('a hard link to no regular file before it', tar_member(b'./c', data=b'x') + tar_member(b'./c', b'2', b'/etc') +
+             ('a hard link to no regular file there now', tar_member(b'./c', data=b'x') + tar_member(b'./c', b'2', b'/etc') +
               tar_member(b'./d', b'1', b'./c')),
+             # A hard link to a file below a folder that is gone (the review of round 4): the
+             # folder replaced by a link (its old children went with it), the mirror (a file
+             # replaced by a folder of its name), and a folder made again after its link.
+             ('a hard link to no regular file there now', tar_member(b'./a/', b'5') + tar_member(b'./a/file', data=b'x') +
+              tar_member(b'./a', b'2', b'/tmp') + tar_member(b'./h', b'1', b'./a/file')),
+             ('a hard link to no regular file there now', tar_member(b'./f', data=b'x') + tar_member(b'./f/', b'5') +
+              tar_member(b'./h', b'1', b'./f')),
+             ('a hard link to no regular file there now', tar_member(b'./g/', b'5') + tar_member(b'./g/file', data=b'x') +
+              tar_member(b'./g', b'2', b'/tmp') + tar_member(b'./g/', b'5') + tar_member(b'./h', b'1', b'./g/file')),
              ('a symbolic link target that is empty', tar_member(b'./etc/empty', b'2', b'')),
              (f'with a component longer than {reproducible.NAME_COMPONENT}',
               tar_member(b'./' + b'n' * 300, pax=[(b'path', b'./' + b'n' * 300)])),

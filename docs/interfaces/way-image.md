@@ -315,15 +315,25 @@ package does not change that file. The partitions carry this project's names and
 GUIDs derived from the commits, `image/reproducible.py`), and the root file system is
 labelled `waylinux-root`.
 
-No file of the build machine is in an image. The Ask programs, which need libcurl, are
-compiled and linked in the builder guest against the image's own libraries with tools
-from the same snapshot, which are purged again. They are built as the product (`TEST_MOCK=0`).
+No file of the build machine is in an image. On the Debian base every program of ours the
+image carries (each row of `image/programs.policy` but the agentic image's) is compiled in the
+builder guest by `image/guest-build.sh`, with Debian's own compilers from the pinned snapshot,
+which are purged again, from the tracked sources `image/build.sh` stages, and linked as its row
+states: dynamically against the image's own libraries, statically only in `/usr/lib/way-w1`
+(an agent's Landlock domain) and without any library for `no-xwayland.so`. The staging check
+(`image/packages/check.py --payload`) refuses a payload that holds any compiled file, and on the
+built disk a program of ours is admitted only as recorded in `/etc/way/guest-built` and holding
+its policy row, compiled by the recorded Debian compilers (`docs/interfaces/way-linkpolicy.md`);
+a staged file's hash admits no program there. The kernel, its modules and its boot files are the
+one exception: built on the build machine and checked as `kernel/README.md` and
+`tools/preview-kernels.py` say. On the earlier base, until it leaves the tree, only the Ask
+programs are compiled in the guest (`image/ask-build.sh`) and the others are staged built, ours
+by their hash in the manifest. The Ask programs are built as the product (`TEST_MOCK=0`).
 `image/product_ai_check.py` judges them twice: in the guest right after they are built, and
 on the built image through `image/packages/check.py`. Its payload check runs in every image
-build. The AI setup helper `/usr/lib/way-image/way-ai-setup` is built on the build machine
-like this project's other programs, statically, and is ours by its hash in the manifest.
-Its client (`/usr/local/bin/way-ai-setup`, built the same way), its socket and service units,
-its polkit action and its rule are staged files of this repository. Every image build ends with
+build. The AI setup helper `/usr/lib/way-image/way-ai-setup`, its client
+(`/usr/local/bin/way-ai-setup`), its socket and service units, its polkit action and its rule
+are this repository's: the two programs built as above, the rest staged files. Every image build ends with
 `image/packages/check.py`, which reads the built qcow2 itself (GPT, both ext4 file
 systems, the package database) and fails the build when a partition name, the package
 set, the archive entry or the refusals are wrong, or when a program file (any ELF

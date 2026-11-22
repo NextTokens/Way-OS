@@ -3,8 +3,9 @@
 """Refuse an image payload that contains an answer test double or test credential.
 
     product_ai_check.py PAYLOAD          the staged payload (image/build.sh, every image build)
-    product_ai_check.py --binaries DIR   the Ask programs as built (image/ask-build.sh, in the
-                                         builder guest, before they are installed)
+    product_ai_check.py --binaries DIR   the Ask programs as built (image/ask-build.sh or
+                                         image/guest-build.sh, in the builder guest, before
+                                         they are installed)
 
 The preview stack builds the Ask programs in the builder guest from staged sources (ask-src/,
 image/ask-build.sh) instead of staging host-built ones in ask/bin. The sources carry the test
@@ -26,8 +27,10 @@ CREDENTIAL = (
     b'WAY_AI_SETUP_TEST_ROOT',
 )
 ASK = ('wayllm-broker', 'way-askd', 'ai')
-# The sources the builder guest compiles (image/build.sh stages them; image/ask-build.sh).
-SOURCES = 'ask-src'
+# The sources the builder guest compiles (image/build.sh stages them) and the script that
+# compiles them: the Ask programs' (ask-src/, image/ask-build.sh) on the earlier base, every
+# program's (src/, image/guest-build.sh) on Debian.
+SOURCES = {'ask-src': 'ask-build.sh', 'src': 'guest-build.sh'}
 # Configuration files of the stack's other units that the payload carries and that configure no
 # AI provider: the brand's one configuration (brand/README.md) and the kernel exposure
 # settings (docs/interfaces/way-image.md). Exact paths; any other .conf is refused.
@@ -57,12 +60,13 @@ def check(root: Path) -> None:
             if not (staged / name).is_file():
                 raise ValueError(f'missing product answer binary: {name}')
     else:
-        build = root / 'ask-build.sh'
-        if not (root / SOURCES).is_dir() or not build.is_file() or \
-                'TEST_MOCK=0' not in build.read_text():
+        builds = [root / build for folder, build in SOURCES.items()
+                  if (root / folder).is_dir() and (root / build).is_file()]
+        if len(builds) != 1 or 'TEST_MOCK=0' not in builds[0].read_text():
             raise ValueError('the Ask programs are neither staged nor built in the guest as the '
-                             'product (ask-build.sh with TEST_MOCK=0)')
-    paths = [path for path in root.rglob('*') if SOURCES not in path.relative_to(root).parts[:1]]
+                             'product (ask-build.sh or guest-build.sh with TEST_MOCK=0)')
+    paths = [path for path in root.rglob('*')
+             if not set(SOURCES) & set(path.relative_to(root).parts[:1])]
     if any(path.name == 'keys' or path.suffix in ('.key', '.pem') for path in paths):
         raise ValueError('credential file staged in product image')
     for path in paths:

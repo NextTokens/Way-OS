@@ -5,12 +5,23 @@ KERNEL_SRC ?= $(ROOT)/linux
 RUSTC ?= rustc
 RUSTFLAGS ?=
 CFLAGS ?=
-# The OpenSSL headers and the static libraries the program links (the tool root's on the
-# build machine): parameters, given on the command line.
+# The OpenSSL headers and the libraries the program links (the tool root's on the build
+# machine): parameters, given on the command line. LINK=dynamic links the program as its policy
+# row states, against the system's libcrypto.so.3 (the image builder guest, image/guest-build.sh);
+# LINK=static, the default, links the static libraries, for the test guests that carry a build
+# of this machine; the test target is built with LINK=static only.
+LINK := static
 TOOLROOT := $(if $(WL_TOOLROOT),$(if $(filter /%,$(WL_TOOLROOT)),$(WL_TOOLROOT),$(abspath $(ROOT)/$(WL_TOOLROOT))),$(ROOT)/local/toolroot)
 OPENSSL_ROOT := $(TOOLROOT)/usr
+ifeq ($(LINK),static)
 CRYPTO := $(TOOLROOT)/usr/lib/x86_64-linux-gnu/libcrypto.a
 CRYPTO_LIBS := -l static=crypto -l static=z -l static=zstd $(if $(wildcard $(dir $(CRYPTO))libjitterentropy.a),-l static=jitterentropy)
+else ifeq ($(LINK),dynamic)
+CRYPTO := $(OPENSSL_ROOT)/lib/x86_64-linux-gnu/libcrypto.so
+CRYPTO_LIBS := -l dylib=crypto
+else
+$(error LINK is static or dynamic, not $(LINK))
+endif
 # Compile and link properties: services/compat/buildflags.sh, the one place they are written.
 $(foreach v,CC AR RUSTC CFLAGS CPPFLAGS LDFLAGS RUSTFLAGS,$(if $(filter environment%,$(origin $(v))),$(error $(v) is read from the command line only, not from the environment)))
 ifneq ($(findstring remap-path-,$(RUSTFLAGS)),)
@@ -31,6 +42,7 @@ ifneq ($(.SHELLSTATUS),0)
 $(error services/compat/buildflags.sh rust-static failed)
 endif
 override C_ALL := $(WAY_CFLAGS) -Wall -Wextra -Werror $(CFLAGS)
+override PROGRAM_STATIC := $(if $(filter static,$(LINK)),$(WAY_RUST_STATIC))
 override RUST_LINK := -L native=$(OUT) -l static=auditlog -L native=$(dir $(CRYPTO)) $(CRYPTO_LIBS)
 all: $(OUT)/way-auditlog
 test: $(OUT)/libauditlog.a $(CRYPTO)
@@ -50,5 +62,5 @@ $(OUT)/sha256.o: ../compat/sha256.c ../compat/sha256.h
 $(OUT)/libauditlog.a: $(OUT)/platform.o $(OUT)/sha256.o $(OUT)/quote.o
 	$(AR) rcs $@ $^
 $(OUT)/way-auditlog: main.rs journal.rs verify.rs collect.rs measured.rs $(OUT)/libauditlog.a $(CRYPTO)
-	$(RUSTC) --edition=2021 -D warnings -g $(WAY_RUSTFLAGS) $(WAY_RUST_STATIC) $(RUSTFLAGS) $(RUST_LINK) main.rs -o $@
+	$(RUSTC) --edition=2021 -D warnings -g $(WAY_RUSTFLAGS) $(PROGRAM_STATIC) $(RUSTFLAGS) $(RUST_LINK) main.rs -o $@
 .PHONY: all test

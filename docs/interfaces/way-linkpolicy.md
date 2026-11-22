@@ -118,9 +118,11 @@ linked dynamically against the image's libraries, except where a row says why no
   execute only beneath that folder and cannot open the loader or the C library;
 - a shared object without any library: `no-xwayland.so`, preloaded into the kiosk compositor.
 
-Where the host build differs from the target only because its linkage has not moved yet (the
-audit log, and the Rust and C programs outside `/usr/lib/way-w1` that the host links
-statically), the row carries `host.kind` and `host.reason`. `tools/linkpolicy.py --expect host`
+The recipes link those rows as the target states when given `LINK=dynamic`, as the image's guest
+build (`image/guest-build.sh`) and the host suite do; `LINK=static`, their default, links them
+statically for the test guests that carry a build of this machine, and no row describes that
+build. Where the host build of a row still differs from the target because its linkage has not
+moved yet (the agentic image's two programs), the row carries `host.kind` and `host.reason`. `tools/linkpolicy.py --expect host`
 judges a host-built file against that expectation, and its verdict line says which of the two
 it judged. Nothing else is allowed for the host build.
 
@@ -128,8 +130,8 @@ What Debian's toolchain does not deliver, as measured (below), is not demanded, 
 every row: `cet` is required of the one file made only of our own objects (`no-xwayland.so`,
 linked without the C library's start files), and of no file linked with the image's C library,
 whose start files carry no note; `fortify` is required only of files whose sources make a
-checked call. Each temporary host expectation names the slice that removes it: B4.2 for the
-eight rows of the standard image, B4.4 for the two of the agentic image.
+checked call. The remaining temporary host expectations name the slice that removes them: B4.4,
+for the two rows of the agentic image.
 
 ## The check
 
@@ -311,6 +313,11 @@ compilers; the highest C-library version of the probes is `GLIBC_2.34`.
 
 ## What the guest build adds
 
-The guest build moves the image's own compile lines (`image/build.sh`) to these recipes, links
-the rows outside `/usr/lib/way-w1` dynamically (their host expectations then go), and runs the
-check on the files of the image against their target rows, with the compiler identity required.
+On the Debian base the image's programs are compiled in the builder guest through these recipes
+(`image/guest-build.sh`), the rows outside `/usr/lib/way-w1` linked dynamically, and
+`image/packages/check.py` runs this check on each file as the image carries it, against its
+target row, with the compiler identity required (`docs/interfaces/way-image.md`). Status 4 (a
+rule GCC 14 writes nothing to judge by: `fortify`) admits the file there and is counted apart in
+the check's verdict line, never as held. The kernel, its modules and its boot files are not
+programs of this policy: they are built on the build machine and checked as `kernel/README.md`
+says.

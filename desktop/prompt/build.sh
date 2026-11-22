@@ -5,14 +5,17 @@
 # pam_way_rights.so and way-phrase, in OUT/pam.
 #
 #   sh desktop/prompt/build.sh [OUT=dir] [KERNEL_SRC=dir] [PAM_INCLUDE=dir] [PAM_LIB=dir]
-#                              [SCRATCH=dir] [CC=cc] [AR=ar] [RUSTC=rustc]
+#                              [SCRATCH=dir] [CC=cc] [AR=ar] [RUSTC=rustc] [LINK=static|dynamic]
 #
 # OUT defaults to WL_PROMPT_OUT, then local/build/way-prompt; KERNEL_SRC to WL_KERNEL_SRC,
 # then linux/. PAM_INCLUDE and PAM_LIB are the PAM headers and library folder (the tool
 # root's by default; the build machine's own are never searched for them). The compile and
 # link properties come from services/compat/buildflags.sh alone. SCRATCH is the compilers'
 # temporary folder (default: WL_PROMPT_SCRATCH, then local/tmp/way-prompt), so that the
-# sources may lie on a read-only folder.
+# sources may lie on a read-only folder. LINK=dynamic links way-prompt, way-sak-listener and
+# way-prompt-failure as their policy rows state (against the C library of the system that
+# builds them: the image builder guest, image/guest-build.sh); LINK=static, the default, links
+# them statically, for the test guests that carry a build of this machine.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 TMPDIR=${WL_PROMPT_SCRATCH:-$WL/local/tmp/way-prompt}
@@ -22,7 +25,7 @@ TOOLROOT=${WL_TOOLROOT:-$WL/local/toolroot}
 case "$TOOLROOT" in /*) ;; *) TOOLROOT=$WL/$TOOLROOT ;; esac
 PAM_INCLUDE=$TOOLROOT/usr/include
 PAM_LIB=$TOOLROOT/usr/lib/x86_64-linux-gnu
-CC=cc AR=ar RUSTC=rustc
+CC=cc AR=ar RUSTC=rustc LINK=static
 for arg; do
     case $arg in
         OUT=/?*) OUT=${arg#OUT=} ;;
@@ -33,6 +36,7 @@ for arg; do
         CC=?*) CC=${arg#CC=} ;;
         AR=?*) AR=${arg#AR=} ;;
         RUSTC=?*) RUSTC=${arg#RUSTC=} ;;
+        LINK=static|LINK=dynamic) LINK=${arg#LINK=} ;;
         *) echo "desktop/prompt/build.sh: unknown parameter: $arg" >&2; exit 2 ;;
     esac
 done
@@ -46,6 +50,10 @@ rust_static=$(sh "$flags" rust-static)
 ld_static=$(sh "$flags" ld-static-pie)
 ld_pie=$(sh "$flags" ld-pie)
 ld_shared=$(sh "$flags" ld-shared)
+if [ "$LINK" = dynamic ]; then
+    rust_static=
+    ld_static=$ld_pie
+fi
 for h in way way_consent lsm landlock; do cp "$SRC/include/uapi/linux/$h.h" "$OUT/include/linux/"; done
 objects=""
 for src in desktop/prompt/adapter.c services/consent/prompt_rules.c services/compat/way_ipc.c services/compat/way_proc.c services/compat/way_rights_kernel.c; do

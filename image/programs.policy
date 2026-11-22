@@ -136,8 +136,6 @@ loader = /lib64/ld-linux-x86-64.so.2
 needed = libcrypto.so.3 libgcc_s.so.1 libc.so.6 ld-linux-x86-64.so.2
 glibc = 2.41
 require = stack-protector stack-clash fortify
-host.kind = static-pie
-host.reason = the host build links it statically; slice B4.2 (the guest build of the image) links it dynamically against the image libraries and removes this line
 
 [pam_way_rights.so]
 recipe = prompt
@@ -159,8 +157,6 @@ loader = /lib64/ld-linux-x86-64.so.2
 needed = libgcc_s.so.1 libc.so.6 ld-linux-x86-64.so.2
 glibc = 2.41
 require = stack-protector stack-clash fortify
-host.kind = static-pie
-host.reason = the host build links it statically; slice B4.2 (the guest build of the image) links it dynamically against the image libraries and removes this line
 
 [way-prompt-failure]
 recipe = prompt
@@ -172,8 +168,6 @@ loader = /lib64/ld-linux-x86-64.so.2
 needed = libc.so.6
 glibc = 2.41
 require = stack-protector stack-clash
-host.kind = static-pie
-host.reason = the host build links it statically; slice B4.2 (the guest build of the image) links it dynamically against the image libraries and removes this line
 
 [no-xwayland.so]
 recipe = prompt
@@ -195,8 +189,6 @@ loader = /lib64/ld-linux-x86-64.so.2
 needed = libgcc_s.so.1 libc.so.6 ld-linux-x86-64.so.2
 glibc = 2.41
 require = none
-host.kind = static-pie
-host.reason = the host build links it statically; slice B4.2 (the guest build of the image) links it dynamically against the image libraries and removes this line
 
 [way-phrase]
 recipe = prompt
@@ -219,8 +211,6 @@ loader = /lib64/ld-linux-x86-64.so.2
 needed = libgcc_s.so.1 libc.so.6 ld-linux-x86-64.so.2
 glibc = 2.41
 require = none
-host.kind = static-pie
-host.reason = the host build links it statically; slice B4.2 (the guest build of the image) links it dynamically against the image libraries and removes this line
 
 [way-ai-setup]
 recipe = image
@@ -232,8 +222,6 @@ loader = /lib64/ld-linux-x86-64.so.2
 needed = libgcc_s.so.1 libc.so.6 ld-linux-x86-64.so.2
 glibc = 2.41
 require = stack-protector stack-clash fortify
-host.kind = static-pie
-host.reason = the host build links it statically; slice B4.2 (the guest build of the image) links it dynamically against the image libraries and removes this line
 
 [way-ai-setup-client]
 recipe = image
@@ -245,8 +233,6 @@ loader = /lib64/ld-linux-x86-64.so.2
 needed = libc.so.6
 glibc = 2.41
 require = stack-protector stack-clash fortify
-host.kind = static-pie
-host.reason = the host build links it statically; slice B4.2 (the guest build of the image) links it dynamically against the image libraries and removes this line
 
 [way-audit-verify]
 recipe = image
@@ -258,8 +244,6 @@ loader = /lib64/ld-linux-x86-64.so.2
 needed = libc.so.6
 glibc = 2.41
 require = stack-protector stack-clash fortify
-host.kind = static-pie
-host.reason = the host build links it statically; slice B4.2 (the guest build of the image) links it dynamically against the image libraries and removes this line
 
 [wayllm-broker]
 recipe = ask

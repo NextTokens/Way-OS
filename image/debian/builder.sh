@@ -28,8 +28,8 @@ release=$(cat kernel/kernel.release)
 sh guest/scheduler.sh stop "$WAY_RESULTS"
 # The root's packages: exactly image/packages/preview.list, every one at the version of
 # the archive snapshot (tools/instance/image.env), the only source the guest is given.
-# The Ask programs are compiled and linked here against the image's own libraries with
-# tools from the same snapshot, which enforce then purges with everything else unlisted.
+# Our programs are compiled and linked here against the image's own libraries with tools
+# from the same snapshot, which enforce then purges with everything else unlisted.
 export SOURCE_DATE_EPOCH=$(cat kernel/source-date-epoch)
 case "$SOURCE_DATE_EPOCH" in ''|*[!0-9]*) fail 'invalid source date epoch';; esac
 sh /way/payload/.way-apt-snapshot.sh || fail 'the archive snapshot could not be used'
@@ -58,9 +58,11 @@ mkfs.vfat -F 32 "$esp_dev" > "$WAY_RESULTS/esp-mkfs.log" 2>&1 || fail 'EFI parti
 # is a copy of grub-efi-amd64-bin's files, which the purge took: it goes with them. The BIOS
 # GRUB that boots the image is installed below.
 rm -r /boot/grub/x86_64-efi
-# One solver run: the list and the Ask build tools (no own packages on this base yet).
-python3 -I packages/debian.py sync make gcc libc6-dev libcurl4-openssl-dev
-sh ./ask-build.sh
+# One solver run: the list and the build tools (no own packages on this base yet). Every program
+# of ours the image carries is compiled here (guest-build.sh), with these tools from the
+# snapshot; enforce purges them again with everything else the list does not name.
+python3 -I packages/debian.py sync make gcc libc6-dev libcurl4-openssl-dev rustc libpam0g-dev libssl-dev
+sh ./guest-build.sh
 python3 -I packages/debian.py enforce
 # The owner configures AI through the setup service (way-ai-setup.socket), which asks polkit
 # itself with pkcheck (polkitd's): pkexec, a setuid-root program, is neither needed nor shipped
@@ -84,10 +86,8 @@ install -d /usr/lib/way-w1 /usr/lib/way-image /usr/lib/way-desktop /usr/lib/way-
     /etc/way /etc/wayllm/providers.d /etc/sysusers.d /etc/tmpfiles.d /etc/modules-load.d \
     /usr/local/bin /etc/polkit-1/rules.d /usr/share/polkit-1/actions \
     /usr/share/gnome-shell/extensions/way-desktop@waylinux
-cp bin/agentd bin/wayconsent bin/wayagent bin/wayagent-cli bin/way-session bin/way-launch \
-    bin/way-quota-record bin/way-agent-run bin/way-desktop-presenter /usr/lib/way-w1/
-cp bin/way-firstboot bin/way-ai-setup bin/way-audit-verify /usr/lib/way-image/
-install -m 755 bin/way-auditlog /usr/lib/way-auditlog/
+# The compiled programs are installed by guest-build.sh; the agent launcher is a script.
+cp bin/way-agent-run /usr/lib/way-w1/
 install -m 755 guest/audit-check /usr/lib/way-image/
 cp guest/session /usr/lib/way-image/session
 cp guest/agent-request /usr/lib/way-image/agent-request
@@ -139,8 +139,8 @@ cat > /usr/lib/way-desktop/ask <<'WRAPPER'
 exec /usr/local/bin/ai "$@"
 WRAPPER
 chmod 755 /usr/lib/way-desktop/ask
-# The owner's client of the setup service; the service itself is the helper in serve mode.
-install -m 755 bin/way-ai-setup-client /usr/local/bin/way-ai-setup
+# The owner's client of the setup service (/usr/local/bin/way-ai-setup, installed by
+# guest-build.sh); the service itself is the helper in serve mode.
 install -m 644 guest/49-way-ai-setup.rules /etc/polkit-1/rules.d/49-way-ai-setup.rules
 install -m 644 guest/org.waylinux.ai-setup.policy /usr/share/polkit-1/actions/org.waylinux.ai-setup.policy
 cat > /usr/local/bin/way-restart-demo <<'WRAPPER'

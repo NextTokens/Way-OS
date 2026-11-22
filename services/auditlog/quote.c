@@ -26,6 +26,17 @@ static void u16(uint8_t *p, unsigned v) { p[0] = v >> 8; p[1] = v; }
 static void u32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
 static unsigned g16(const uint8_t *p) { return (unsigned)p[0] << 8 | p[1]; }
 static uint32_t g32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+/* The bits set in the low 24 bits of a selection mask, counted here: the compiler's popcount
+ * built-in becomes a call into a support library on a processor without the instruction, and a
+ * dynamically linked program would take that function from the Rust runtime instead of from
+ * the compiler that compiled this file. */
+static unsigned bits24(uint32_t mask)
+{
+    unsigned count = 0;
+    for (unsigned bit = 0; bit < 24; bit++)
+        count += (mask >> bit) & 1u;
+    return count;
+}
 
 static int command(uint8_t *cmd, size_t len, uint8_t *rsp, size_t cap)
 {
@@ -154,7 +165,7 @@ int al_verify_quote(const uint8_t pub[256], const uint8_t *attest, uint16_t len,
                     const uint8_t *pcrs, unsigned count)
 {
     if (len < 75 || len > 160 || count == 0 || count > 24 ||
-        __builtin_popcount(mask & 0xffffff) != (int)count || mask >> 24)
+        bits24(mask) != count || mask >> 24)
         return -EINVAL;
     BIGNUM *n = BN_bin2bn(pub, 256, NULL), *e = BN_new();
     RSA *rsa = RSA_new();

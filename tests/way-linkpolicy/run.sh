@@ -3,7 +3,8 @@
 # Host suite of the linkage policy (docs/interfaces/way-linkpolicy.md). No guest, no network.
 #
 #  1. Every row of image/programs.policy built through its recipe into a fresh folder, with the
-#     build machine's compilers and the tool root's libraries, and each file judged against its
+#     build machine's compilers and the tool root's libraries, linked as the image builder links
+#     them (LINK=dynamic, image/guest-build.sh), and each file judged against its
 #     row (tools/linkpolicy.py --expect host: the target row, or the host expectation where the
 #     row names one), with this tree, the home folder and the scratch folder as paths that must
 #     not be in it.
@@ -36,13 +37,13 @@ python3 -I tools/linkpolicy.py --check > /dev/null 2>&1; check $? 'the policy fi
 status=0
 {
     make -s -C services BACKEND=kernel OUT="$B/w1" KERNEL_SRC="$KSRC" &&
-    make -s -C services/auditlog OUT="$B/auditlog" KERNEL_SRC="$KSRC" &&
+    make -s -C services/auditlog OUT="$B/auditlog" KERNEL_SRC="$KSRC" LINK=dynamic &&
     make -s -C services -f broker/Makefile way-ask OUT_ROOT="$B/ask" TEST_MOCK=0 SAN=0 EXTRA_CFLAGS=-Werror &&
     WL_AGENTIC_OUT="$B/agentic" WL_AGENTIC_SCRATCH="$S/agentic-scratch" WL_KERNEL_SRC="$KSRC" \
         sh services/agentic/build.sh kernel &&
     sh desktop/build.sh OUT="$B/desktop" KERNEL_SRC="$KSRC" &&
-    sh desktop/prompt/build.sh OUT="$B/prompt" KERNEL_SRC="$KSRC" &&
-    sh image/programs.sh OUT="$B/image" KERNEL_SRC="$KSRC"
+    sh desktop/prompt/build.sh OUT="$B/prompt" KERNEL_SRC="$KSRC" LINK=dynamic &&
+    sh image/programs.sh OUT="$B/image" KERNEL_SRC="$KSRC" LINK=dynamic
 } > "$S/build.log" 2>&1 || status=$?
 check "$status" "every recipe builds (log: $S/build.log)"
 python3 -I tools/linkpolicy.py --rows > "$S/rows"

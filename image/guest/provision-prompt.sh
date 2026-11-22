@@ -8,13 +8,18 @@ useradd --system --uid 61200 --no-create-home --home-dir /nonexistent --shell /u
 groupadd --system way-prompt-desktop
 mkdir -p /etc/way-prompt/indicators /usr/lib/way-prompt /etc/dbus-1/system.d
 chmod 0700 /etc/way-prompt/indicators
-cp prompt/card.js prompt/no-card.js prompt/session-control prompt/restore-session prompt/kiosk-session bin/way-prompt bin/way-prompt-failure bin/way-sak-listener bin/way-phrase /usr/lib/way-prompt/
+cp prompt/card.js prompt/no-card.js prompt/session-control prompt/restore-session prompt/kiosk-session /usr/lib/way-prompt/
+# The compiled programs: staged built on the earlier base, compiled in this guest on Debian
+# (guest-build.sh installed them, and pam_way_rights.so below, at their paths).
+if [ ! -f guest-build.sh ]; then
+cp bin/way-prompt bin/way-prompt-failure bin/way-sak-listener bin/way-phrase /usr/lib/way-prompt/
 cp bin/no-xwayland.so /usr/lib/way-prompt/
+fi
 chmod 644 /usr/lib/way-prompt/no-xwayland.so
 chmod 755 /usr/lib/way-prompt/session-control /usr/lib/way-prompt/restore-session /usr/lib/way-prompt/way-prompt*
 chmod 755 /usr/lib/way-prompt/kiosk-session
 mkdir -p /usr/lib/security
-install -m 755 prompt/pam_way_rights.so /usr/lib/security/pam_way_rights.so
+[ -f guest-build.sh ] || install -m 755 prompt/pam_way_rights.so /usr/lib/security/pam_way_rights.so
 for stack in common-session common-session-noninteractive; do
     if ! grep -qx 'session required pam_way_rights.so' "/etc/pam.d/$stack"; then
         printf '\nsession required pam_way_rights.so\n' >> "/etc/pam.d/$stack"

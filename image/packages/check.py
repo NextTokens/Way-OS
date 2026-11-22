@@ -3,6 +3,7 @@
 """Judge a built image's root against image/packages, reading the image itself.
 
     python3 image/packages/check.py [--base debian] IMAGE.qcow2 standard|uefi MANIFEST [MANIFEST ...]
+    python3 image/packages/check.py --payload FOLDER
 
 --base debian judges an image of the Debian base (image/build.sh with WL_INSTANCE_DIST=debian)
 against that base's own files: the lists of image/packages/debian/, the APT pin of
@@ -36,6 +37,27 @@ image fails when
     boot loader's modules); or anything is left where host libraries used to be copied.
 
 The last rule is the check that no file of the build machine is in the image.
+
+On the Debian base every program of ours is compiled in the builder guest (image/guest-build.sh),
+so a program file is admitted as this project's only through /etc/way/guest-built and the
+linkage policy (image/programs.policy, docs/interfaces/way-linkpolicy.md); a staged file's hash
+admits no program file there. The image fails when
+
+  - a program file of ours is not recorded as built in the guest, or its hash differs from
+    the record (a staged program linked on the build machine is refused by name);
+  - a recorded program has no row of the policy at its path, or a row of the standard image's
+    programs (every recipe but the agentic image's) is not recorded;
+  - a recorded program does not hold its row (tools/linkpolicy.py, run on the file as the image
+    carries it: status 0, or 4 where the compiler writes nothing to judge a rule by, which is
+    counted and said, never taken as held);
+  - its compiler records (.comment) name another compiler than the one recorded, or the
+    recorded C compiler is not the distribution's own at the version of the image's libgcc-s1
+    (both come from one source), or a static program's C library is not the image's libc6.
+
+--payload FOLDER is the staging check (image/build.sh on the Debian base): the payload staged
+for the builder guest holds no compiled file at all, neither an ELF object nor an archive of
+them, and nothing but regular files and folders, so nothing linked on this machine, current or
+stale, reaches the guest. The kernel image is not an ELF file.
 """
 import fnmatch
 import hashlib
@@ -79,7 +101,45 @@ MERGED = {'bin': 'usr/bin', 'sbin': 'usr/sbin', 'lib': 'usr/lib', 'lib64': 'usr/
 LOADER = '/lib64/ld-linux-x86-64.so.2'
 LIBRARY_DIRS = ('usr/lib/x86_64-linux-gnu', 'usr/lib', 'usr/lib64')
 EXPOSURE = 'etc/sysctl.d/99-way-kernel-exposure.conf'
+POLICY = ROOT / 'image/programs.policy'
+LINKPOLICY = ROOT / 'tools/linkpolicy.py'
+# The distribution that compiles our programs in the builder guest, by base (its compilers'
+# own name in their version line and records).
+VENDOR = {'ubuntu': 'Ubuntu', 'debian': 'Debian'}
+# The recipe whose programs only the agentic image carries (services/agentic/image.sh).
+AGENTIC = 'agentic'
 SYSCTL_DIRS = ('etc/sysctl.d/', 'run/sysctl.d/', 'usr/local/lib/sysctl.d/', 'usr/lib/sysctl.d/')
+
+
+def load_policy():
+    """The rows of image/programs.policy by installed path (tools/linkpolicy.py's parser)."""
+    spec = importlib.util.spec_from_file_location('way_linkpolicy', LINKPOLICY)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    rows = module.parse_policy(POLICY.read_text())
+    return {row['path'].lstrip('/'): row for row in rows.values()}
+
+
+def staged_compiled(folder):
+    """Every entry of a staged payload that is a compiled file (an ELF object or an archive)
+    or not a regular file or folder, as (relative path, what it is)."""
+    found = []
+    root = Path(folder)
+    for path in sorted(root.rglob('*')):
+        mode = path.lstat().st_mode
+        name = str(path.relative_to(root))
+        if stat.S_ISDIR(mode):
+            continue
+        if not stat.S_ISREG(mode):
+            found.append((name, 'not a regular file'))
+            continue
+        with path.open('rb') as stream:
+            head = stream.read(8)
+        if head[:4] == b'\x7fELF':
+            found.append((name, 'an ELF object'))
+        elif head == b'!<arch>\n':
+            found.append((name, 'an archive of objects'))
+    return found
 
 
 def load_reader():
@@ -248,12 +308,29 @@ def elf_links(data):
     return interpreter, names
 
 
+def guest_record(text):
+    """/etc/way/guest-built: path -> sha256, and the recorded tools and compilers."""
+    built, tools, compilers = {}, {}, {}
+    for line in text.splitlines():
+        match = re.fullmatch(r'([0-9a-f]{64})  /(\S+)', line)
+        if match:
+            built[match[2]] = match[1]
+        elif (match := re.fullmatch(r'# tool (\S+) (\S+)', line)):
+            tools[match[1]] = match[2]
+        elif (match := re.fullmatch(r'# compiler (gcc|rustc) (.+)', line)):
+            compilers[match[1]] = match[2]
+    return built, tools, compilers
+
+
 class Judge:
     def __init__(self, kind, manifests):
         self.kind = kind
         self.failures, self.notes = [], []
         self.ours, self.release = our_hashes(manifests)
         self.archive = archive()
+        self.work = None
+        self.versions = {}
+        self.unjudged = 0
 
     def fail(self, message):
         self.failures.append(message)
@@ -296,6 +373,8 @@ class Judge:
                         tree.text('etc/way/distribution-packages').splitlines() if '\t' in line)
         if recorded != {name: version for name, (_, version) in status.items()}:
             self.fail('/etc/way/distribution-packages differs from the package database')
+        self.versions = {name: version for name, (state, version) in status.items()
+                         if state == 'install ok installed'}
         return status
 
     def sources(self, tree):
@@ -460,11 +539,9 @@ class Judge:
                     digest, _, name = line.partition('  ')
                     recorded[canonical(name)] = digest
         copies = set(recorded.values())
-        built = {}
-        for line in root.text('etc/way/guest-built').splitlines():
-            match = re.fullmatch(r'([0-9a-f]{64})  /(\S+)', line)
-            if match:
-                built[match[2]] = match[1]
+        built, tools, compilers = guest_record(root.text('etc/way/guest-built'))
+        policy = load_policy() if BASE != 'ubuntu' else None
+        expected = self.compilers(tools, compilers) if policy is not None else None
         modules = f'usr/lib/modules/{self.release}/' if self.release else None
         counts = dict(package=0, ours=0, built=0, module=0, copy=0)
         for tree in trees:
@@ -485,9 +562,14 @@ class Judge:
                     if name in recorded and recorded[name] != md5:
                         self.fail(f'{path}: differs from the file its package installed')
                     counts['package'] += 1
-                elif sha in self.ours:
+                elif sha in self.ours and policy is None:
                     counts['ours'] += 1
+                elif sha in self.ours:
+                    self.fail(f'{path}: a program staged from the build machine (its hash is in a '
+                              'staged manifest): on this base only programs built in the guest are admitted')
                 elif built.get(path) == sha:
+                    if policy is not None and not self.held(policy, expected, path, data):
+                        continue
                     self.linked(root, owned, path, data)
                     # The Ask programs as the image carries them: the product, no test double
                     # and no test credential (way-aimode's rule, image/product_ai_check.py).
@@ -505,11 +587,71 @@ class Judge:
         for path in built:
             if path not in root.files:
                 self.fail(f'{path}: recorded as built in the guest but missing')
+        if policy is not None:
+            for path, row in sorted(policy.items()):
+                if row['recipe'] != AGENTIC and path not in built:
+                    self.fail(f'{row["name"]} (/{path}): a program of the policy not recorded as built in the guest')
         return counts
+
+    def compilers(self, tools, compilers):
+        """The compiler records a program built in the guest may carry, from the record, after
+        checking that its C compiler is the distribution's own at the image's libgcc-s1 version."""
+        vendor = VENDOR[BASE]
+        gcc, rustc = compilers.get('gcc', ''), compilers.get('rustc', '')
+        match = re.fullmatch(r'gcc \(' + vendor + r' ([^()\s]+)\) (\S+)', gcc)
+        if not match:
+            self.fail(f'/etc/way/guest-built: the C compiler recorded is not {vendor}\'s: {gcc[:80]!r}')
+        elif match[1] != self.versions.get('libgcc-s1'):
+            self.fail(f'/etc/way/guest-built: the C compiler recorded ({match[1]}) is not the version '
+                      f'of the image\'s libgcc-s1 ({self.versions.get("libgcc-s1")})')
+        match_rust = re.fullmatch(r'rustc (\d+\.\d+\.\d+) .*', rustc)
+        if not match_rust or not tools.get('rustc', '').startswith(match_rust[1] + '+'):
+            self.fail(f'/etc/way/guest-built: the Rust compiler recorded ({rustc[:80]!r}) is not '
+                      f'the rustc package recorded ({tools.get("rustc")})')
+        return {'c': 'GCC: ' + gcc[len('gcc '):] if gcc else None,
+                'rust': 'rustc version ' + rustc[len('rustc '):] if rustc else None}
+
+    def held(self, policy, expected, path, data):
+        """A program built in the guest against its policy row (tools/linkpolicy.py on the file
+        as the image carries it) and its compiler records; False when the file is refused."""
+        row = policy.get(path)
+        if row is None:
+            self.fail(f'{path}: built in the guest but no row of image/programs.policy is installed there')
+            return False
+        file = Path(self.work) / 'program'
+        file.write_bytes(data)
+        done = subprocess.run([sys.executable, '-I', str(LINKPOLICY), '--policy', str(POLICY),
+                               row['name'], str(file)], capture_output=True, text=True, check=False)
+        file.unlink()
+        lines = done.stdout.splitlines()
+        if done.returncode not in (0, 4):
+            self.fail(f'{path}: does not hold its policy row: '
+                      f'{(lines or done.stderr.splitlines() or ["no verdict"])[-1][:300]}')
+            return done.returncode != 3
+        if done.returncode == 4:
+            self.unjudged += 1
+        prefix = f'linkpolicy: {row["name"]}: '
+        records = [line[len(prefix + 'compiler (reported): '):] for line in lines
+                   if line.startswith(prefix + 'compiler (reported): ')]
+        strings = records[0].split('; ') if records and records[0] != 'none recorded' else []
+        allowed = {value for value in expected.values() if value}
+        if len(strings) >= 8 or not set(strings) <= allowed:
+            self.fail(f'{path}: compiled by another compiler than the one recorded: '
+                      f'{sorted(set(strings) - allowed)[:3]!r}'[:300])
+        elif expected['c'] not in strings or (row['lang'] == 'rust' and expected['rust'] not in strings):
+            self.fail(f'{path}: lacks the record of the compiler it was built with ({row["lang"]})')
+        libraries = [line[len(prefix + 'static C library (reported): '):] for line in lines
+                     if line.startswith(prefix + 'static C library (reported): ')]
+        libc = f'{VENDOR[BASE]} GLIBC {self.versions.get("libc6")}'
+        if libraries and libraries[0] not in ('none recorded', libc):
+            self.fail(f'{path}: linked with another C library than the image\'s ({libc}): {libraries[0][:80]!r}')
+        return True
 
     def linked(self, root, owned, path, data):
         interpreter, needed = elf_links(data)
-        if interpreter != LOADER or canonical(interpreter) not in owned:
+        # A static program or shared object has no loader (its row, judged above, says which).
+        if (interpreter is not None or BASE == 'ubuntu') and (
+                interpreter != LOADER or canonical(interpreter) not in owned):
             self.fail(f'{path}: loader {interpreter!r} is not the image\'s')
         for library in needed:
             if not any(f'{folder}/{library}' in owned for folder in LIBRARY_DIRS):
@@ -519,6 +661,18 @@ class Judge:
 def main():
     global BASE, PACKAGES  # pylint: disable=global-statement
     argv = sys.argv[1:]
+    if argv[:1] == ['--payload']:
+        if len(argv) != 2 or not Path(argv[1]).is_dir():
+            raise SystemExit('usage: check.py --payload FOLDER')
+        found = staged_compiled(argv[1])
+        for name, what in found[:20]:
+            print(f'way-packages: FAIL staged {name}: {what}', file=sys.stderr)
+        if found:
+            print(f'way-packages: FAIL {len(found)} compiled or special files staged for the builder '
+                  'guest: it builds from sources alone', file=sys.stderr)
+            sys.exit(1)
+        print('way-packages: PASS the staged payload holds no compiled file')
+        return
     if argv[:2] == ['--base', 'debian']:
         BASE, argv = 'debian', argv[2:]
         PACKAGES = BASES[BASE]['packages']
@@ -554,6 +708,7 @@ def main():
         judge.exposure(trees[0])
         judge.cloud_leftovers(trees[0])
         judge.orphan_bytecode(trees[0])
+        judge.work = work
         counts = judge.programs(trees)
         for tree in trees:
             tree.system.close()
@@ -566,7 +721,9 @@ def main():
         sys.exit(1)
     print(f'way-packages: PASS {image.name} {"" if BASE == "ubuntu" else "base=" + BASE + " "}kind={kind} packages={len(status)} '
           f'snapshot={judge.archive["WL_ARCHIVE_SNAPSHOT"]} elf: ' +
-          ' '.join(f'{key}={value}' for key, value in counts.items()))
+          ' '.join(f'{key}={value}' for key, value in counts.items()) +
+          ('' if BASE == 'ubuntu' else
+           f' policy: {counts["built"]} held, {judge.unjudged} with a rule not judged on this compiler'))
 
 
 if __name__ == '__main__':

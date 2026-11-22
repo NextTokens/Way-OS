@@ -170,7 +170,7 @@ SFDISK_TYPES = {'root': reproducible.ROOT_TYPE, 'boot': reproducible.BOOT_TYPE,
                 'bios': reproducible.BIOS_TYPE, 'esp': reproducible.ESP_TYPE}
 
 
-def disk(work, name, root_files, boot_files, names=None, root_label='waylinux-root'):
+def disk(work, name, root_files, boot_files, names=None, root_label='waylinux-root', root_megabytes=48):
     """A raw GPT disk laid out like the image (root 1, boot 13, BIOS 14, ESP 15) as qcow2; with
     boot_files None, like the Debian image (root 1, BIOS 14, ESP 15, no boot partition)."""
     names = names or {kind: reproducible.PARTITION_NAMES[guid] for kind, guid in SFDISK_TYPES.items()}
@@ -178,15 +178,15 @@ def disk(work, name, root_files, boot_files, names=None, root_label='waylinux-ro
     shutil.rmtree(folder, ignore_errors=True)
     root = work / f'{name}.root'
     boot = work / f'{name}.boot'
-    ext4_image(root_files, folder / 'root', root_label, root, 48)
+    ext4_image(root_files, folder / 'root', root_label, root, root_megabytes)
     if boot_files is not None:
         ext4_image(boot_files, folder / 'boot', 'BOOT', boot, 16)
     raw = work / f'{name}.raw'
     raw.unlink(missing_ok=True)
     with raw.open('wb') as stream:
-        stream.truncate(96 * 1024 * 1024)
+        stream.truncate((48 + root_megabytes) * 1024 * 1024)
     layout = [
-        ('1', 2048 + 32768 + 2048 + 16384, 48 * 2048, 'root'),
+        ('1', 2048 + 32768 + 2048 + 16384, root_megabytes * 2048, 'root'),
         ('13', 2048, 32768, 'boot'),
         ('14', 2048 + 32768, 2048, 'bios'),
         ('15', 2048 + 32768 + 2048, 16384, 'esp'),
@@ -284,14 +284,222 @@ def debian_tree():
     return files, manifest
 
 
+KERNEL_SRC = Path(os.environ.get('WL_KERNEL_SRC', ROOT / 'linux'))
+DEBIAN_ROOT_MB = 96
+
+
+def build_rows(out, link='dynamic'):
+    """Every program row of the standard image built through its recipe into out, linked as
+    image/guest-build.sh links them (LINK=dynamic) or as a test build (LINK=static)."""
+    env = dict(os.environ, TMPDIR=str(SCRATCH))
+    commands = [
+        ['make', '-s', '-C', 'services', 'BACKEND=kernel', f'OUT={out}/w1', f'KERNEL_SRC={KERNEL_SRC}'],
+        ['make', '-s', '-C', 'services/auditlog', f'OUT={out}/auditlog', f'KERNEL_SRC={KERNEL_SRC}', f'LINK={link}'],
+        ['make', '-s', '-C', 'services', '-f', 'broker/Makefile', 'way-ask', f'OUT_ROOT={out}/ask',
+         'TEST_MOCK=0', 'SAN=0', 'EXTRA_CFLAGS=-Werror'],
+        ['sh', 'desktop/build.sh', f'OUT={out}/desktop', f'KERNEL_SRC={KERNEL_SRC}'],
+        ['sh', 'desktop/prompt/build.sh', f'OUT={out}/prompt', f'KERNEL_SRC={KERNEL_SRC}', f'LINK={link}'],
+        ['sh', 'image/programs.sh', f'OUT={out}/image', f'KERNEL_SRC={KERNEL_SRC}', f'LINK={link}'],
+    ]
+    for command in commands:
+        subprocess.run(['prlimit', '--core=1:1', '--', *command], cwd=ROOT, env=env, check=True,
+                       stdout=subprocess.DEVNULL)
+
+
+def as_debian(data):
+    """A file built here, its compiler and C-library records rewritten in place (same length) to
+    what Debian's toolchain writes, and the linker record Debian's rustc does not write blanked:
+    the stand-in for a file built in the Debian builder guest."""
+    data = data.replace(b'GCC: (Ubuntu ', b'GCC: (Debian ').replace(b'(Ubuntu GLIBC ', b'(Debian GLIBC ')
+    return re.sub(rb'Linker: LLD [^\0]*', lambda match: b'\0' * len(match[0]), data)
+
+
+def comment_of(data, start):
+    at = data.index(start)
+    return data[at:data.index(b'\0', at)].decode()
+
+
+def guest_programs(work):
+    """{installed path: bytes} for the standard image's rows as the Debian builder guest would
+    install them, and the record lines that name their compilers."""
+    out = work / 'rows'
+    if not (out / 'image/bin/way-audit-verify').is_file():
+        build_rows(out)
+    rows = image_check.load_policy()
+    programs = {path: as_debian((out / row['recipe'] / row['built']).read_bytes())
+                for path, row in rows.items() if row['recipe'] != image_check.AGENTIC}
+    sample = programs['usr/lib/way-prompt/way-prompt']
+    gcc = comment_of(sample, b'GCC: (Debian ')
+    rustc = comment_of(sample, b'rustc version ')
+    return programs, out, 'gcc ' + gcc[len('GCC: '):], 'rustc ' + rustc[len('rustc version '):]
+
+
+def guest_record(programs, gcc, rustc):
+    rust_version = re.match(r'rustc (\S+) ', rustc)[1]
+    return ('# fixture\n# tool gcc 1\n'
+            f'# tool rustc {rust_version}+fixture\n# compiler gcc {gcc}\n# compiler rustc {rustc}\n' +
+            ''.join(f'{hashlib.sha256(data).hexdigest()}  /{path}\n'
+                    for path, data in sorted(programs.items()))).encode()
+
+
+def debian_guest_tree(work):
+    """The good Debian tree with every program of ours built in the guest: no staged program,
+    each row's file at its path and in /etc/way/guest-built, the libraries they need owned by
+    the image's packages, libgcc-s1 at the version of the recorded C compiler."""
+    files, manifest = debian_tree()
+    programs, out, gcc, rustc = guest_programs(work)
+    del files['usr/lib/way-w1/agentd'], files['opt/way-ask/bin/ai']
+    manifest = ''.join(line + '\n' for line in manifest.splitlines() if not re.match(r'[0-9a-f]{64} ', line))
+    files.update(programs)
+    files['etc/way/guest-built'] = guest_record(programs, gcc, rustc)
+    for package, path in (('libgcc-s1', 'usr/lib/x86_64-linux-gnu/libgcc_s.so.1'),
+                          ('libssl3t64', 'usr/lib/x86_64-linux-gnu/libcrypto.so.3'),
+                          ('libpam0g', 'usr/lib/x86_64-linux-gnu/libpam.so.0')):
+        files[path] = elf(salt=package.encode())
+        files[f'var/lib/dpkg/info/{package}.list'] = f'/.\n/{path}\n'.encode()
+        files[f'var/lib/dpkg/info/{package}.md5sums'] = f'{hashlib.md5(files[path]).hexdigest()}  {path}\n'.encode()
+    version = re.match(r'gcc \(Debian (\S+)\) ', gcc)[1]
+    for name in ('var/lib/dpkg/status', 'etc/way/distribution-packages'):
+        text = files[name].decode()
+        if name.endswith('status'):
+            text = re.sub(r'(Package: libgcc-s1\nStatus: install ok installed\nVersion: )\S+', r'\g<1>' + version, text)
+        else:
+            text = re.sub(r'^libgcc-s1\t\S+$', 'libgcc-s1\t' + version, text, flags=re.M)
+        files[name] = text.encode()
+    return files, manifest, programs, out, gcc, rustc
+
+
+def guest_build_cases(work):
+    """The Debian base's rule on programs of ours (check.py --base debian, docs/interfaces/
+    way-linkpolicy.md): each is admitted only as built in the guest and holding its policy row."""
+    files, manifest, programs, out, gcc, rustc = debian_guest_tree(work)
+    manifest_path = work / 'manifest-guest'
+    manifest_path.write_text(manifest)
+
+    def judged(root, name, manifest_text=None):
+        path = manifest_path
+        if manifest_text is not None:
+            path = work / 'manifest-guest-case'
+            path.write_text(manifest_text)
+        image = disk(work, name, root, None, root_megabytes=DEBIAN_ROOT_MB)
+        code, text = run_check(image, 'standard', path, 'debian')
+        image.unlink()
+        return code, text
+
+    rows = len(programs)
+    code, text = judged(files, 'guest-good')
+    result('Debian: every program built in the guest holds its row: the image passes',
+           code == 0 and f'built={rows}' in text and f'policy: {rows} held' in text, text[-600:])
+
+    def recorded(root, path, data):
+        """root with the file at path replaced by data, and the record saying so."""
+        root = dict(root)
+        root[path] = data
+        root['etc/way/guest-built'] = guest_record(
+            {p: root[p] for p in programs if p in root} | ({path: data} if path not in programs else {}), gcc, rustc)
+        return root
+
+    host_agentd = (out / 'w1/bin/agentd').read_bytes()
+    root = dict(files)
+    root['usr/lib/way-w1/agentd'] = host_agentd
+    code, text = judged(root, 'guest-staged', manifest + f'{hashlib.sha256(host_agentd).hexdigest()}  bin/agentd\n')
+    result('Debian: a program staged from the build machine (its hash in the manifest) is refused',
+           code == 1 and 'usr/lib/way-w1/agentd: a program staged from the build machine' in text, text[-600:])
+    root = dict(files)
+    root['etc/way/guest-built'] = b''.join(line for line in files['etc/way/guest-built'].splitlines(True)
+                                           if not line.endswith(b' /usr/lib/way-w1/agentd\n'))
+    code, text = judged(root, 'guest-unrecorded')
+    result('Debian: a program of ours not in the guest record is refused',
+           code == 1 and "usr/lib/way-w1/agentd: a program file of no package and not this project's" in text
+           and 'agentd (/usr/lib/way-w1/agentd): a program of the policy not recorded' in text, text[-600:])
+    host_ai = (out / 'ask/product/bin/ai').read_bytes()
+    code, text = judged(recorded(files, 'opt/way-ask/bin/ai', host_ai), 'guest-ubuntu-compiler')
+    result('Debian: a recorded program compiled by the build machine\'s compiler is refused',
+           code == 1 and 'opt/way-ask/bin/ai: compiled by another compiler than the one recorded' in text, text[-600:])
+    flags = ROOT / 'services/compat/buildflags.sh'
+    cflags = subprocess.run(['sh', str(flags), 'c-exe', str(ROOT), str(work), '/build/case'],
+                            capture_output=True, text=True, check=True).stdout.split()
+    lazy = work / 'way-prompt-failure-lazy'
+    include = out / 'prompt/include'
+    subprocess.run(['prlimit', '--core=1:1', '--', 'cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', *cflags,
+                    '-pie', '-Wl,-z,relro', '-Wl,-z,lazy', '-Wl,-z,noexecstack', '-Wl,--build-id=sha1',
+                    '-Wl,--as-needed', '-I', str(include), str(ROOT / 'desktop/prompt/failure.c'),
+                    str(ROOT / 'services/compat/way_audit_kernel.c'), '-o', str(lazy)],
+                   check=True, env=dict(os.environ, TMPDIR=str(SCRATCH)))
+    code, text = judged(recorded(files, 'usr/lib/way-prompt/way-prompt-failure', as_debian(lazy.read_bytes())),
+                        'guest-lazy')
+    result('Debian: a recorded dynamic program bound lazily is refused by its row',
+           code == 1 and 'usr/lib/way-prompt/way-prompt-failure: does not hold its policy row' in text
+           and 'bind-now' in text, text[-600:])
+    static_out = work / 'rows-static'
+    subprocess.run(['prlimit', '--core=1:1', '--', 'sh', 'desktop/prompt/build.sh', f'OUT={static_out}',
+                    f'KERNEL_SRC={KERNEL_SRC}'], cwd=ROOT, check=True, stdout=subprocess.DEVNULL,
+                   env=dict(os.environ, TMPDIR=str(SCRATCH)))
+    static = as_debian((static_out / 'bin/way-prompt-failure').read_bytes())
+    code, text = judged(recorded(files, 'usr/lib/way-prompt/way-prompt-failure', static), 'guest-static')
+    result('Debian: a recorded static program whose row says dynamic is refused',
+           code == 1 and 'usr/lib/way-prompt/way-prompt-failure: does not hold its policy row' in text
+           and 'kind' in text, text[-600:])
+    extra = programs['usr/lib/way-w1/agentd']
+    code, text = judged(recorded(files, 'usr/lib/way-w1/extra', extra + b'\0'), 'guest-norow')
+    result('Debian: a recorded program at a path no row names is refused',
+           code == 1 and 'usr/lib/way-w1/extra: built in the guest but no row' in text, text[-600:])
+    root = {path: data for path, data in files.items() if path != 'usr/lib/way-auditlog/way-auditlog'}
+    root['etc/way/guest-built'] = guest_record({p: d for p, d in programs.items() if p in root}, gcc, rustc)
+    code, text = judged(root, 'guest-missing-row')
+    result('Debian: a program of the policy neither in the image nor in the record is refused',
+           code == 1 and 'way-auditlog (/usr/lib/way-auditlog/way-auditlog): a program of the policy not recorded' in text,
+           text[-600:])
+    root = dict(files)
+    root['etc/way/guest-built'] = files['etc/way/guest-built'].replace(b'# compiler gcc gcc (Debian ', b'# compiler gcc gcc (Debian 0')
+    code, text = judged(root, 'guest-compiler-version')
+    result('Debian: a recorded C compiler of another version than the image\'s libgcc-s1 is refused',
+           code == 1 and 'is not the version of the image\'s libgcc-s1' in text, text[-600:])
+
+
+def payload_cases(work):
+    """The staging check (check.py --payload, run by image/build.sh on Debian): a payload of
+    sources passes; a compiled file or a link anywhere in it is refused."""
+    def staged(name, change):
+        folder = work / f'payload-{name}'
+        shutil.rmtree(folder, ignore_errors=True)
+        (folder / 'src/services').mkdir(parents=True)
+        (folder / 'src/services/a.c').write_text('int a;\n')
+        (folder / 'kernel').mkdir()
+        (folder / 'kernel/bzImage').write_bytes(b'MZ' + b'\0' * 62)
+        change(folder)
+        done = subprocess.run([sys.executable, '-B', str(ROOT / 'image/packages/check.py'), '--payload', str(folder)],
+                              capture_output=True, text=True)
+        shutil.rmtree(folder)
+        return done.returncode, done.stdout + done.stderr
+    code, text = staged('good', lambda folder: None)
+    result('staging: a payload of sources passes', code == 0 and 'holds no compiled file' in text, text)
+    for name, change, expected in (
+            ('a program of the build machine in bin/',
+             lambda folder: ((folder / 'bin').mkdir(), (folder / 'bin/agentd').write_bytes(elf(salt=b'host'))),
+             'bin/agentd: an ELF object'),
+            ('an object file among the sources',
+             lambda folder: (folder / 'src/services/a.o').write_bytes(elf(interpreter=None, salt=b'obj')),
+             'src/services/a.o: an ELF object'),
+            ('an archive among the sources',
+             lambda folder: (folder / 'src/services/liba.a').write_bytes(b'!<arch>\n'),
+             'src/services/liba.a: an archive of objects'),
+            ('a link among the sources',
+             lambda folder: (folder / 'src/services/b.c').symlink_to('a.c'),
+             'src/services/b.c: not a regular file')):
+        code, text = staged('case', change)
+        result(f'staging: {name} is refused', code == 1 and expected in text, text)
+
+
 def debian_cases(work, ubuntu_good):
     """The Debian base's judge (check.py --base debian): a good image passes; each wrong one fails
     for its own reason, and an image of the default base is not taken for one."""
-    files, manifest = debian_tree()
+    files, manifest, _, _, _, _ = debian_guest_tree(work)
     manifest_path = work / 'manifest-debian'
     manifest_path.write_text(manifest)
-    code, text = run_check(disk(work, 'debian-good', files, None), 'standard', manifest_path, 'debian')
-    result('Debian: good image passes', code == 0 and 'base=debian' in text and 'built=1' in text, text[-400:])
+    code, text = run_check(disk(work, 'debian-good', files, None, root_megabytes=DEBIAN_ROOT_MB),
+                           'standard', manifest_path, 'debian')
+    result('Debian: good image passes', code == 0 and 'base=debian' in text and 'built=' in text, text[-400:])
     sources = 'etc/apt/sources.list.d/debian.sources'
     seal = 'etc/way/archive-snapshot'
     sealed = files[seal].decode()
@@ -322,7 +530,7 @@ def debian_cases(work, ubuntu_good):
     for name, path, text_new, expected in cases:
         root = dict(files)
         root[path] = text_new.encode()
-        image = disk(work, 'debian-case', root, None)
+        image = disk(work, 'debian-case', root, None, root_megabytes=DEBIAN_ROOT_MB)
         code, text = run_check(image, 'standard', manifest_path, 'debian')
         result(name, code == 1 and expected in text, text[-400:])
         image.unlink()
@@ -342,12 +550,13 @@ def debian_cases(work, ubuntu_good):
                 del root[path]
             else:
                 root[path] = data
-        image = disk(work, 'debian-case', root, None)
+        image = disk(work, 'debian-case', root, None, root_megabytes=DEBIAN_ROOT_MB)
         code, text = run_check(image, 'standard', manifest_path, 'debian')
         result(f'Debian: a compiled Python file whose source is {name}',
                code == 1 and 'compiled Python files without their source' in text, text[-400:])
         image.unlink()
-    image = disk(work, 'debian-with-boot', files, {'grub/grub.cfg': b'# fixture\n'})
+    image = disk(work, 'debian-with-boot', files, {'grub/grub.cfg': b'# fixture\n'},
+                 root_megabytes=DEBIAN_ROOT_MB)
     code, text = run_check(image, 'standard', manifest_path, 'debian')
     result('Debian: a disk with a boot partition is not this base\'s layout',
            code == 1 and "not this base's layout" in text, text[-400:])
@@ -1106,6 +1315,8 @@ def main():
         debian_cases(work, good)
         apparmor_case(work)
         build_console_case(work)
+        guest_build_cases(work)
+        payload_cases(work)
         naming_case(work)
         compare_case(work, good, uefi)
     print('way-packages selftest: ' + ('PASS' if not FAILED else f'FAIL ({len(FAILED)}: {", ".join(FAILED)})'))

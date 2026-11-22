@@ -50,7 +50,7 @@ if ! python3 tools/product-kernel.py --check-config "$WL_KERNEL_OUT/.config" 'im
     exit 1
 fi
 rm -rf "${PAYLOAD:?}"
-mkdir -p "$PAYLOAD/bin" "$PAYLOAD/packages" "$PAYLOAD/ask-src" "$OUT/helper" "$PAYLOAD/kernel"
+mkdir -p "$PAYLOAD/bin" "$PAYLOAD/packages" "$OUT/helper" "$PAYLOAD/kernel"
 cp "$WL_KERNEL_OUT/arch/x86/boot/bzImage" "$PAYLOAD/kernel/"
 cp "$WL_KERNEL_OUT/.config" "$PAYLOAD/kernel/config"
 cp "$WL_KERNEL_OUT/System.map" "$PAYLOAD/kernel/"
@@ -79,11 +79,14 @@ fi
 if ! cmp -s "$PAYLOAD/kernel/config" "$packed_config"; then
     echo 'way-image: packed kernel configuration differs from build output' >&2; exit 1
 fi
+cp services/tools/way-agent-run "$PAYLOAD/bin/"
+mkdir -p "$OUT/prompt" "$PAYLOAD/prompt"
+if [ "$DIST" = ubuntu ]; then
+# The earlier base (it leaves the tree with unit B10): the programs are compiled here and staged.
 make -C services BACKEND=kernel OUT="$OUT/w1" KERNEL_SRC="$WL_KERNEL_SRC"
 make -C services/auditlog OUT="$OUT/auditlog" KERNEL_SRC="$WL_KERNEL_SRC"
 cp "$OUT/auditlog/way-auditlog" "$PAYLOAD/bin/"
 cp "$OUT/w1/bin/"* "$PAYLOAD/bin/"
-cp services/tools/way-agent-run "$PAYLOAD/bin/"
 objects=''
 for src in desktop/helper/adapter.c services/consent/prompt_rules.c services/compat/way_ipc.c services/compat/way_proc.c services/compat/way_rights_kernel.c; do
     obj=$OUT/helper/$(basename "$src" .c).o
@@ -93,7 +96,6 @@ done
 ar rcs "$OUT/helper/libdesktop.a" $objects
 rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static $repro_rustflags \
     -L "$OUT/helper" -l static=desktop desktop/helper/main.rs -o "$PAYLOAD/bin/way-desktop-presenter"
-mkdir -p "$OUT/prompt" "$PAYLOAD/prompt"
 cc -shared -fPIC -std=gnu11 -O2 -Wall -Wextra -Werror $repro_cflags \
     -I "$WL/local/toolroot/usr/include" -I "$OUT/w1/include" \
     desktop/prompt/pam_way_rights.c -o "$PAYLOAD/prompt/pam_way_rights.so" \
@@ -115,10 +117,6 @@ rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static $r
     desktop/prompt/attention.rs -o "$PAYLOAD/bin/way-sak-listener"
 cc -std=gnu11 -O2 -Wall -Wextra -Werror $repro_cflags -I "$WL/local/toolroot/usr/include" \
     desktop/prompt/phrase.c -Wl,-l:libpam.so.0 -o "$PAYLOAD/bin/way-phrase"
-cp desktop/prompt/card.js desktop/prompt/no-card.js desktop/prompt/session-control \
-    desktop/prompt/restore-session desktop/prompt/kiosk-session \
-    desktop/prompt/way-prompt-kiosk.service desktop/prompt/way-sak-kiosk.service \
-    desktop/prompt/way-sak.service desktop/prompt/way-phrase.service "$PAYLOAD/prompt/"
 rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static $repro_rustflags \
     image/firstboot.rs -o "$PAYLOAD/bin/way-firstboot"
 cc -std=gnu11 -O2 -Wall -Wextra -Werror $repro_cflags -I "$OUT/w1/include" \
@@ -136,11 +134,36 @@ cc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Werror $repro_cflags -I "$OUT/w1/inc
 # libcurl, so their sources are staged and the builder guest compiles and links them
 # against the image's libraries (image/ask-build.sh); image/packages/check.py fails the
 # build if any program file of the image is neither a package's nor this project's.
+mkdir "$PAYLOAD/ask-src"
 git ls-files -z services/broker services/ask services/compat | xargs -0 cp --parents -t "$PAYLOAD/ask-src"
 cp image/ask-build.sh "$PAYLOAD/ask-build.sh"
 # The product check of the built Ask programs runs in the guest (image/ask-build.sh); it carries
 # the markers it refuses, so it travels with the sources, which never enter the image.
 cp image/product_ai_check.py "$PAYLOAD/ask-src/product_ai_check.py"
+build_files='ask-src ask-build.sh'
+else
+# Debian: no compiled file is staged. Every program of image/programs.policy the image carries
+# is compiled in the builder guest by image/guest-build.sh, with Debian's compilers from the
+# pinned snapshot, from the tracked sources its recipes read (git ls-files: no untracked or
+# built file) and the kernel's interface headers; the policy and the product check travel with
+# them. None of it enters the image. The kernel, its modules and its boot files are the one
+# exception: built on this machine (kernel/README.md), checked above and by
+# tools/preview-kernels.py below.
+mkdir -p "$PAYLOAD/src/linux/include/uapi/linux"
+git ls-files -z services desktop/build.sh desktop/helper desktop/prompt image/programs.sh \
+    image/programs.policy image/product_ai_check.py image/firstboot.rs image/ai_setup.rs \
+    image/ai_setup_peer.c image/ai_setup_client.c tests/way-audit/verify |
+    xargs -0 cp --parents -t "$PAYLOAD/src"
+for h in way way_consent lsm landlock; do
+    cp "$WL_KERNEL_SRC/include/uapi/linux/$h.h" "$PAYLOAD/src/linux/include/uapi/linux/"
+done
+cp image/guest-build.sh "$PAYLOAD/guest-build.sh"
+build_files='src guest-build.sh'
+fi
+cp desktop/prompt/card.js desktop/prompt/no-card.js desktop/prompt/session-control \
+    desktop/prompt/restore-session desktop/prompt/kiosk-session \
+    desktop/prompt/way-prompt-kiosk.service desktop/prompt/way-sak-kiosk.service \
+    desktop/prompt/way-sak.service desktop/prompt/way-phrase.service "$PAYLOAD/prompt/"
 if [ "$DIST" = ubuntu ]; then
 . tools/instance/image.env
 cp image/packages/guest.py image/packages/preview.list image/packages/refused.list \
@@ -201,10 +224,14 @@ printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$PAYLOAD/ru
     [ "$DIST" = ubuntu ] || printf 'dist=%s\n' "$DIST"
     printf 'archive_snapshot=%s\n' "$WL_ARCHIVE_SNAPSHOT"
     (cd "$PAYLOAD" && sha256sum kernel/bzImage kernel/config kernel/source-date-epoch kernel/repro-ids bin/* guest/* prompt/* brand/* archive.sh archive-excludes test.sh)
-    (cd "$PAYLOAD" && find packages ask-src ask-build.sh -type f | LC_ALL=C sort | xargs sha256sum)
+    # shellcheck disable=SC2086  # two names
+    (cd "$PAYLOAD" && find packages $build_files -type f | LC_ALL=C sort | xargs sha256sum)
     [ "$DIST" = ubuntu ] || (cd "$PAYLOAD" && sha256sum wayland-only.sh account.sh)
 } > "$PAYLOAD/manifest"
 python3 image/product_ai_check.py "$PAYLOAD"
+# The staging check: on Debian the payload holds no compiled file at all (the kernel image is
+# not one), so nothing linked on this machine can reach the builder guest.
+[ "$DIST" = ubuntu ] || python3 -I image/packages/check.py --payload "$PAYLOAD"
 [ "${1:-}" != --stage-only ] || { echo "way-image: staged $PAYLOAD"; exit 0; }
 name=way-image-builder-$(date +%Y%m%d-%H%M%S)-$$
 # The kept builder disk is in the base's folder of prepared disks (tools/instance/base.sh).

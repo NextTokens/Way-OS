@@ -279,6 +279,11 @@ else
     "$verify" verify "$log" --ak-sha256 "$pin" > "$WAY_RESULTS/key-change.log" || rc=$?
     [ "$rc" -eq 2 ] || fail 'midboot key change lacked weak verdict'
     rc=0
+    "$verify" verify "$log" --live > "$WAY_RESULTS/key-change-live.log" 2>&1 || rc=$?
+    [ "$rc" -eq 2 ] || fail 'changed live key lacked weak verdict'
+    grep -q 'live verification incomplete/unattested: attestation key changed from live TPM; journal_seq=' \
+        "$WAY_RESULTS/key-change-live.log" || fail 'changed live key lacked reason'
+    rc=0
     "$verify" verify "$log" --live --ak-sha256 0000000000000000000000000000000000000000000000000000000000000000 > "$WAY_RESULTS/key-change-wrong-pin.log" 2>&1 || rc=$?
     [ "$rc" -eq 2 ] || fail 'changed attestation key with wrong pin lacked weak live verdict'
     grep -q 'live verification incomplete/unattested: .*attestation key does not match supplied pin; journal_seq=.* kernel_head=.* pending=.* anchored=.* expected_pcr=.* live_pcr=' "$WAY_RESULTS/key-change-wrong-pin.log" || fail 'wrong attestation key pin lacked reason and snapshot'

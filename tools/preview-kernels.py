@@ -133,6 +133,14 @@ def load_signers(path=SIGNERS):
     return signers
 
 
+def sections(data):
+    """A PE file's sections, by the release tools' reader in the same unsigned mode the signature
+    check uses (signatures.Layout, require_directory=False): parsed whole, and read for a file
+    without a certificate directory too. Every decision of this check that depends on a program's
+    sections reads them here (program, uki, removable); the release audit keeps the strict form."""
+    return signatures.Layout(data, require_directory=False).sections
+
+
 def distributor_signer(data, signers):
     """(who, None) when a PE file's signatures carry one of `signers` (a certificate whose own or
     whose issuer's key identifier is listed, or a signer named by a listed key identifier);
@@ -274,7 +282,7 @@ class Check:
 
     def uki(self, label, data, place_ok):
         try:
-            parts = signatures.pe_sections(data)
+            parts = sections(data)
         except ValueError as error:
             self.foreign('uki', label, f'unreadable PE file with a kernel: {error}')
             return
@@ -299,7 +307,7 @@ class Check:
             return
         if signatures.pe_image(data):
             try:
-                parts = signatures.pe_sections(data)
+                parts = sections(data)
             except ValueError:
                 parts = {}
             if b'.linux' in parts:
@@ -425,7 +433,7 @@ class Check:
         if self.signed(label, data):
             return
         try:
-            parts = signatures.pe_sections(data)
+            parts = sections(data)
         except ValueError as error:
             self.foreign('efi', label, f'unreadable removable-path loader: {error}')
             return

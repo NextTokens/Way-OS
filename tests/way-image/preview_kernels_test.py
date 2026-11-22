@@ -321,6 +321,13 @@ def main():
              lambda parts: parts['root'].update({'opt/tools/zero.bin': malformed['zero sections, no certificate directory']}),
              ['FOREIGN unreadable p3:/opt/tools/zero.bin (a PE file the check cannot read as a signed '
               'program (its PE layout: invalid PE section table'])
+        sectioned = pe_reader_test.section_cases(work)
+        case('unsigned-uki-without-directory-in-root', 'grub',
+             lambda parts: parts['root'].update({'opt/tools/uki.efi': sectioned['an unsigned unified kernel image'][0]}),
+             ['FOREIGN uki p3:/opt/tools/uki.efi'])
+        case('unsigned-shim-without-directory-in-root', 'grub',
+             lambda parts: parts['root'].update({'opt/tools/shim.efi': sectioned['an unsigned shim-shaped program'][0]}),
+             ['FOREIGN shim p3:/opt/tools/shim.efi'])
         case('valid-unsigned-program-without-directory', 'grub',
              lambda parts: parts['root'].update({'opt/tools/plain.efi': malformed['valid, no certificate directory']}),
              None)

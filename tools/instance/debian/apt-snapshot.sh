@@ -64,7 +64,8 @@
 #   On the host: steps 1 and 6 alone, on a pin file and a record (archive-indexes.txt); it
 #   changes nothing.
 set -eu
-here=$(cd "$(dirname "$0")" && pwd) || exit 1
+script_dir=$(dirname "$0") || exit 1
+here=$(cd "$script_dir" && pwd) || exit 1
 faults=0
 completed=""
 reported=""
@@ -279,7 +280,7 @@ compare_pins() {
 if [ "${1:-}" = --check-pins ]; then
     [ $# -eq 4 ] || { echo "usage: apt-snapshot.sh --check-pins <pin file> <record> <scratch>" >&2; exit 2; }
     WL_ARCHIVE_INDEX_PINS=$(sed -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' "$2" 2>/dev/null) || WL_ARCHIVE_INDEX_PINS=""
-    WL_ARCHIVE_SNAPSHOT=$(printf '%s\n' "$WL_ARCHIVE_INDEX_PINS" | awk '/^snapshot / {print substr($0, 10); exit}') || failed "the snapshot pin cannot be read"
+    WL_ARCHIVE_SNAPSHOT=$(awk '/^snapshot / {print substr($0, 10); exit}' "$2") || failed "the snapshot pin cannot be read"
     parse_pins "$4"
     [ -f "$3" ] || fault "no record of the indexes ($3)"
     settle "the pins or the record cannot be compared"
@@ -312,7 +313,7 @@ fi
 . "$here/.way-archive"
 [ -z "$unpinned" ] || WL_ARCHIVE_SNAPSHOT=$unpinned
 is_time "$WL_ARCHIVE_SNAPSHOT" || failed 'no valid snapshot identifier'
-when=$(printf '%s' "$WL_ARCHIVE_SNAPSHOT" | sed 's/^\(....\)\(..\)\(..\)T\(..\)\(..\)\(..\)Z$/\1-\2-\3 \4:\5:\6 UTC/') || failed "the snapshot time cannot be read"
+when=$(awk -v time="$WL_ARCHIVE_SNAPSHOT" 'BEGIN {print substr(time,1,4) "-" substr(time,5,2) "-" substr(time,7,2) " " substr(time,10,2) ":" substr(time,12,2) ":" substr(time,14,2) " UTC"}') || failed "the snapshot time cannot be read"
 snapshot_seconds=$(date -u -d "$when" +%s 2>/dev/null) || failed "the snapshot time $WL_ARCHIVE_SNAPSHOT is no date"
 for url in "$WL_ARCHIVE_URL" "$WL_ARCHIVE_SECURITY_URL"; do
     case "$url" in
@@ -342,13 +343,13 @@ settle "the index pins cannot be used"
 # <key> <the file APT keeps it in>.
 : > "$work/wanted"
 for suite in $WL_ARCHIVE_SUITES; do
-    file=$(printf '%s' "${WL_ARCHIVE_URL#https://}/$WL_ARCHIVE_SNAPSHOT/dists/$suite/InRelease" | tr / _) ||
+    file=$(awk -v path="${WL_ARCHIVE_URL#https://}/$WL_ARCHIVE_SNAPSHOT/dists/$suite/InRelease" 'BEGIN {gsub(/\//, "_", path); print path}') ||
         failed "index $suite: its list name cannot be formed"
     printf '%s/%s %s %s /etc/apt/keyrings/way-archive.pgp %s %s\n' "${WL_ARCHIVE_URL##*/}" "$suite" "$WL_ARCHIVE_URL" "$suite" \
         "$WL_ARCHIVE_KEY" "$file"
 done >> "$work/wanted"
 for suite in $WL_ARCHIVE_SECURITY_SUITES; do
-    file=$(printf '%s' "${WL_ARCHIVE_SECURITY_URL#https://}/$WL_ARCHIVE_SNAPSHOT/dists/$suite/InRelease" | tr / _) ||
+    file=$(awk -v path="${WL_ARCHIVE_SECURITY_URL#https://}/$WL_ARCHIVE_SNAPSHOT/dists/$suite/InRelease" 'BEGIN {gsub(/\//, "_", path); print path}') ||
         failed "index $suite: its list name cannot be formed"
     printf '%s/%s %s %s /etc/apt/keyrings/way-security.pgp %s %s\n' "${WL_ARCHIVE_SECURITY_URL##*/}" "$suite" \
         "$WL_ARCHIVE_SECURITY_URL" "$suite" "$WL_ARCHIVE_SECURITY_KEY" "$file"

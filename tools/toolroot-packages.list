@@ -99,6 +99,13 @@ libmpc3
 libmpfr6
 libgmp10
 
+# The test path's Rust compiler (tools/toolroot-cc/rustc): Debian's rustc and its
+# standard library, used with --sysroot=<the tool root>/usr and the tool root's C
+# compiler as linker, for the Rust programs the test guests run.
+rustc
+libstd-rust-dev
+libstd-rust-1.85
+
 # The guest runtime, unpacked under <root>/guest (never on env.sh's search paths, so no
 # host program loads these): the TPM emulator the TPM test guests start, the libraries it
 # loads and the C library's shared files and loader. tools/toolroot-closure.sh copies a

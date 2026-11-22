@@ -21,7 +21,7 @@ $(OUT)/obj/broker/broker.o: broker/broker.c
 	@mkdir -p $(dir $@)
 	$(CC) $(ALL_CFLAGS) -I$(ASK_ROOT)/usr/include/$(shell $(CC) -dumpmachine) -c -o $@ $<
 $(OUT)/bin/wayllm-broker: $(addprefix $(OUT)/obj/,broker/broker.o broker/provider_config.o broker/provider_http_json.o broker/json_simple.o) $(MOCK_OBJ) $(ASK_SERVER) $(ASK_COMMON)
-	$(LINK) -L$(ASK_ROOT)/usr/lib/$(shell $(CC) -dumpmachine) -lcurl
+	$(LINK) -L$(ASK_ROOT)/usr/lib/$(shell $(CC) -dumpmachine) -Wl,-rpath-link,$(ASK_ROOT)/usr/lib/$(shell $(CC) -dumpmachine) -lcurl
 $(OUT)/bin/way-askd: $(OUT)/obj/ask/ask.o $(ASK_SERVER) $(ASK_COMMON)
 	$(LINK)
 $(OUT)/bin/ai: $(OUT)/obj/ask/ai.o $(ASK_COMMON)

@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The configuration files that Debian packages of the image record as remove-on-upgrade (dpkg's
+# flag: the package declares the file must not exist, so dpkg never installs it and removes it on
+# upgrade), each with the package that records it, as dpkg's status of the image says (read from
+# the first fresh-root image, unit B3b). image/packages/check.py --base debian (rule N2) accepts
+# an absent configuration file as such a removal ONLY when its exact path and package are here
+# AND the image's status carries the flag for it; the flag on any other path fails, a listed file
+# that is there fails, and a listed package installed without the flag on its path fails. One line
+# each: the path, the package, then the reason.
+/etc/dbus-1/system.d/org.freedesktop.PackageKit.conf  packagekit  its D-Bus policy moved to /usr/share/dbus-1/system.d
+/etc/gnome/defaults.list  desktop-file-utils  the file is no longer shipped
+/etc/sysctl.conf  procps  Debian 13 ships no /etc/sysctl.conf

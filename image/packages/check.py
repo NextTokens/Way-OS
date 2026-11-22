@@ -679,27 +679,48 @@ class Judge:
                 checked += 1
                 if hashlib.md5(tree.read(name)).hexdigest() != digest:
                     wrong.append(name)
+        # The removals dpkg records (remove-on-upgrade: the package declares the file must not
+        # exist) are taken only as image/debian/conffile-removals names them, path and package:
+        # the image's status is the image's own and authenticates nothing.
+        removals = {(row[0], row[1]) for row in entries(ROOT / 'image/debian/conffile-removals')}
+        flagged, installed = set(), set()
         for block in tree.text('var/lib/dpkg/status').split('\n\n'):
+            package = re.search(r'^Package: (\S+)$', block, re.M)
+            package = package[1] if package else '?'
+            if re.search(r'^Status: install ok installed$', block, re.M):
+                installed.add(package)
             conffiles = re.search(r'^Conffiles:\n((?: .*\n?)*)', block, re.M)
             for line in (conffiles[1].splitlines() if conffiles else []):
                 fields = line.split()
-                # dpkg's flags after the path and digest: obsolete (no longer shipped, kept if it is
-                # there) and remove-on-upgrade (the package declares the file must not exist:
-                # dpkg never installs it, and removes it on upgrade): in a fresh root that one is
-                # absent, a file there is a leftover.
-                if len(fields) < 2 or 'obsolete' in fields[2:] or fields[0] in edits:
+                if len(fields) < 2:
+                    continue
+                if 'remove-on-upgrade' in fields[2:]:
+                    flagged.add((fields[0], package))
+                    name = canonical(fields[0])
+                    if (fields[0], package) not in removals:
+                        wrong.append(f'{name} ({package}): recorded as remove-on-upgrade, not one of '
+                                     'image/debian/conffile-removals')
+                    elif name in tree.files:
+                        wrong.append(f'{name} ({package}): its package removes it, and it is there')
+                    continue
+                # obsolete: no longer shipped, kept if it is there (dpkg's own flag): a fresh root
+                # installs no older version, so it has none.
+                if 'obsolete' in fields[2:]:
+                    wrong.append(f'{canonical(fields[0])} ({package}): an obsolete configuration file record in a fresh root')
+                    continue
+                if fields[0] in edits:
                     continue
                 name = canonical(fields[0])
-                if 'remove-on-upgrade' in fields[2:]:
-                    if name in tree.files:
-                        wrong.append(f'{name} (its package removes it)')
-                    continue
                 if name not in tree.files:
                     missing.append(name)
                     continue
                 checked += 1
                 if hashlib.md5(tree.read(name)).hexdigest() != fields[1]:
                     wrong.append(name)
+        for path, package in sorted(removals):
+            if package in installed and (path, package) not in flagged:
+                wrong.append(f'{canonical(path)} ({package}): image/debian/conffile-removals names it, and the '
+                             'installed package does not record it as remove-on-upgrade')
         if missing:
             self.fail(f'files packages installed are missing: {missing[:5]}')
         if wrong:
@@ -948,10 +969,12 @@ def main():
     if argv[:2] == ['--base', 'debian']:
         BASE, argv = 'debian', argv[2:]
         PACKAGES = BASES[BASE]['packages']
-        if argv[:1] == ['--layout'] and len(argv) > 1:
-            LAYOUT, argv = Path(argv[1]), argv[2:]
+    # The disk layout the table is judged against (rule N4), image/debian/layout unless given
+    # (the self-test's small one); the Debian base is the default.
+    if BASE == 'debian' and argv[:1] == ['--layout'] and len(argv) > 1:
+        LAYOUT, argv = Path(argv[1]), argv[2:]
     if len(argv) < 3 or argv[1] not in KINDS:
-        raise SystemExit('usage: check.py [--base debian [--layout LAYOUT]] IMAGE.qcow2 standard|uefi MANIFEST [MANIFEST ...]')
+        raise SystemExit('usage: check.py [--base debian] [--layout LAYOUT] IMAGE.qcow2 standard|uefi MANIFEST [MANIFEST ...]')
     image, kind, manifests = Path(argv[0]).resolve(), argv[1], argv[2:]
     reader = load_reader()
     scratch = reader.scratch_dir()

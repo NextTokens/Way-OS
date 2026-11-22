@@ -230,7 +230,8 @@ def disk(work, name, root_files, boot_files, names=None, root_label='waylinux-ro
 
 def run_check(image, kind, manifest_path, base=None):
     options = ['--base', base] if base else []
-    if base == 'debian':
+    if base in (None, 'debian'):
+        # The Debian base (the default): its table is judged against the self-test's small layout.
         options += ['--layout', str(DEBIAN_LAYOUT)]
     done = subprocess.run([sys.executable, '-B', str(ROOT / 'image/packages/check.py'),
                            *options, str(image), kind, str(manifest_path)], capture_output=True, text=True)
@@ -328,11 +329,13 @@ def debian_tree(kind='standard'):
     files['var/lib/dpkg/diversions'] = DIVERSIONS.encode()
     files['etc/ld.so.conf.d/x86_64-linux-gnu.conf'] = b'/usr/lib/x86_64-linux-gnu\n'
     files['etc/gdm3/daemon.conf'] = b'[daemon]\nWaylandEnable=true\n'
-    # And one dpkg records as remove-on-upgrade (procps's /etc/sysctl.conf on Debian 13): never
-    # installed, absent from a fresh root.
+    # And the three dpkg records as remove-on-upgrade on Debian 13, as image/debian/conffile-removals
+    # names them with their packages: never installed, absent from a fresh root.
     conffiles = {'libc6': f' /etc/ld.so.conf.d/x86_64-linux-gnu.conf '
-                          f'{hashlib.md5(files["etc/ld.so.conf.d/x86_64-linux-gnu.conf"]).hexdigest()}\n'
-                          ' /etc/sysctl.conf newconffile remove-on-upgrade\n',
+                          f'{hashlib.md5(files["etc/ld.so.conf.d/x86_64-linux-gnu.conf"]).hexdigest()}\n',
+                 'procps': ' /etc/sysctl.conf newconffile remove-on-upgrade\n',
+                 'packagekit': ' /etc/dbus-1/system.d/org.freedesktop.PackageKit.conf newconffile remove-on-upgrade\n',
+                 'desktop-file-utils': ' /etc/gnome/defaults.list newconffile remove-on-upgrade\n',
                  'gdm3': f' /etc/gdm3/daemon.conf {"0" * 32}\n'}
     files['var/lib/dpkg/status'] = ''.join(
         f'Package: {name}\nStatus: install ok installed\nVersion: 1.0-{index}\n'
@@ -709,6 +712,13 @@ DIVERSIONS = ('/lib/x86_64-linux-gnu/libfixture.so.1\n/lib/x86_64-linux-gnu/libf
               'usr-is-merged\n/usr/share/doc/libc6/help.txt\n/usr/share/doc/libc6/help.txt.libc6-tiny\nlibc6\n')
 
 
+def debian_disk(work, name, root_files, boot_files=None):
+    """A Debian image of this base's layout (image/debian/layout's form, small): the root, and the
+    boot partition with GRUB's BIOS modules unless boot_files are given."""
+    DEBIAN_LAYOUT.write_text(DEBIAN_LAYOUT_TEXT)
+    return layout_disk(work, name, root_files, boot_files if boot_files is not None else debian_boot(root_files))
+
+
 def debian_boot(files):
     """The boot partition of a Debian fresh root: GRUB's BIOS modules."""
     return {'grub/i386-pc/normal.mod': files['usr/lib/grub/i386-pc/normal.mod']}
@@ -814,14 +824,37 @@ def debian_cases(work):
     code, text = run_check(image, 'standard', manifest_path, 'debian')
     result('Debian N6: a package without its file list', code == 1 and 'packages without their file list' in text, text[-400:])
     image.unlink()
-    # N2: a configuration file its package removes (remove-on-upgrade) that is there: refused.
-    root = dict(files)
-    root['etc/sysctl.conf'] = b'# left over\n'
-    image = layout_disk(work, 'debian-case', root, boot)
-    code, text = run_check(image, 'standard', manifest_path, 'debian')
-    result('Debian N2: a configuration file its package removes, there, is refused',
-           code == 1 and 'etc/sysctl.conf (its package removes it)' in text, text[-400:])
-    image.unlink()
+    # N2: dpkg's remove-on-upgrade records, taken only as image/debian/conffile-removals names them.
+    status = files['var/lib/dpkg/status'].decode()
+    ldso = 'etc/ld.so.conf.d/x86_64-linux-gnu.conf'
+    digest = hashlib.md5(files[ldso]).hexdigest()
+    flag_cases = (
+        ('an ordinary configuration file removed and its status line given the flag (review round 5)',
+         {ldso: None}, status.replace(f' /{ldso} {digest}\n', f' /{ldso} {digest} remove-on-upgrade\n'),
+         f'{ldso} (libc6): recorded as remove-on-upgrade, not one of image/debian/conffile-removals'),
+        ('a listed removal that is there', {'etc/sysctl.conf': b'# left over\n'}, status,
+         'etc/sysctl.conf (procps): its package removes it, and it is there'),
+        ('an unlisted path with the flag, its file there', {'etc/hostname-flagged': b'x\n'},
+         status.replace(' /etc/sysctl.conf newconffile remove-on-upgrade\n',
+                        ' /etc/sysctl.conf newconffile remove-on-upgrade\n /etc/hostname-flagged newconffile remove-on-upgrade\n'),
+         'etc/hostname-flagged (procps): recorded as remove-on-upgrade, not one of'),
+        ('a listed removal whose installed package records it without the flag', {},
+         status.replace(' /etc/sysctl.conf newconffile remove-on-upgrade\n', ''),
+         'etc/sysctl.conf (procps): image/debian/conffile-removals names it, and the installed package does not'),
+    )
+    assert all(text != status for name, _, text, _ in flag_cases if name != 'a listed removal that is there')
+    for name, change, text_new, expected in flag_cases:
+        root = dict(files)
+        for path, data in change.items():
+            if data is None:
+                del root[path]
+            else:
+                root[path] = data
+        root['var/lib/dpkg/status'] = text_new.encode()
+        image = layout_disk(work, 'debian-case', root, boot)
+        code, text = run_check(image, 'standard', manifest_path, 'debian')
+        result(f'Debian N2: {name} is refused', code == 1 and expected in text, text[-500:])
+        image.unlink()
     # N2: a configuration file of a package absent: refused, unless image/debian/conffile-edits
     # names its exact path (the fixture's gdm3 daemon.conf).
     for name, path, refused in (('a configuration file absent', 'etc/ld.so.conf.d/x86_64-linux-gnu.conf', True),
@@ -865,10 +898,10 @@ def check_cases(work):
     boot = None
     manifest_path = work / 'manifest'
     manifest_path.write_text(manifest)
-    code, text = run_check(disk(work, 'good', files, boot, root_megabytes=DEBIAN_ROOT_MB), 'standard', manifest_path)
+    code, text = run_check(debian_disk(work, 'good', files, boot), 'standard', manifest_path)
     result('good image passes', code == 0 and 'way-packages: PASS' in text and 'built=' in text, text)
     uefi_files, _manifest, _, _, _, _ = debian_guest_tree(work, 'uefi')
-    code, text = run_check(disk(work, 'uefi', uefi_files, None, root_megabytes=DEBIAN_ROOT_MB), 'uefi', manifest_path)
+    code, text = run_check(debian_disk(work, 'uefi', uefi_files, None), 'uefi', manifest_path)
     result('good uefi image passes', code == 0, text)
     code, text = run_check(work / 'good.qcow2', 'uefi', manifest_path)
     result('standard image judged as uefi fails', code == 1 and 'differ from preview.list' in text, text)
@@ -973,7 +1006,7 @@ def check_cases(work):
                   'boot/grub/i386-pc/extra.mod: a program file of no package'))
     for index, (name, change, expected) in enumerate(cases):
         root, boot_files = mutate(change)
-        image = disk(work, f'case{index}', root, boot_files, root_megabytes=DEBIAN_ROOT_MB)
+        image = debian_disk(work, f'case{index}', root, boot_files)
         code, text = run_check(image, 'standard', manifest_path)
         result(name, code == 1 and expected in text, text[-400:])
         image.unlink()
@@ -983,8 +1016,7 @@ def check_cases(work):
             ('cloud image root label', {}, 'cloudimg-rootfs', 'cloud image')):
         wanted = {kind: reproducible.PARTITION_NAMES[guid] for kind, guid in SFDISK_TYPES.items()}
         wanted.update(names_change)
-        image = disk(work, 'layout', files, boot, names=wanted, root_label=label,
-                     root_megabytes=DEBIAN_ROOT_MB)
+        image = disk(work, 'layout', files, boot, names=wanted, root_label=label, root_megabytes=96)
         code, text = run_check(image, 'standard', manifest_path)
         result(name, code == 1 and expected in text, text[-400:])
         image.unlink()
@@ -1079,13 +1111,13 @@ def compare_case(work, good, uefi):
     boot = None
     record = files['etc/way/guest-built']
     files['etc/way/guest-built'] = re.sub(rb'^[0-9a-f]{64}', b'0' * 64, record, count=1, flags=re.M)
-    program = disk(work, 'guest-record', files, boot, root_megabytes=DEBIAN_ROOT_MB)
+    program = debian_disk(work, 'guest-record', files, boot)
     differ = subprocess.run([sys.executable, '-B', str(script), str(good), str(program)],
                             capture_output=True, text=True)
     result('two images whose guest-built programs differ are told apart',
            differ.returncode == 1 and 'guest-built /opt/way-ask/bin/ai: ' in differ.stdout, differ.stdout + differ.stderr)
     files['etc/way/guest-built'] = b'# no program\n'
-    program = disk(work, 'guest-record', files, boot, root_megabytes=DEBIAN_ROOT_MB)
+    program = debian_disk(work, 'guest-record', files, boot)
     differ = subprocess.run([sys.executable, '-B', str(script), str(program), str(program)],
                             capture_output=True, text=True)
     result('an image without a guest-built record fails the comparison',

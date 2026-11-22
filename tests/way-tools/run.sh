@@ -1902,6 +1902,7 @@ fallbacks = (
     re.compile(r'\$\{WL_INSTANCE_DIST:-\s*' + old + r'\}'),
     re.compile(r'\bget\(\s*["\x27]WL_INSTANCE_DIST["\x27]\s*,\s*["\x27]' + old + r'["\x27]\s*\)'),
     re.compile(r'\bget\(\s*["\x27]WL_INSTANCE_DIST["\x27]\s*\)\s+or\s+["\x27]' + old + r'["\x27]'),
+    re.compile(r'(?m)^[ \t]*(?:WL_INSTANCE_DIST|WAY_DIST|DIST|BASE)\s*=\s*["\x27]?' + old + r'\b'),
 )
 tracked = subprocess.check_output(['git', '-C', str(root), 'ls-files', '-z']).split(b'\0')
 for raw in tracked:

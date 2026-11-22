@@ -7,6 +7,9 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
+dist=${WL_INSTANCE_DIST:-debian}
+suffix=
+[ "$dist" = ubuntu ] || suffix=-$dist
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export PYTHONDONTWRITEBYTECODE=1
 case "${1:-}" in
@@ -18,10 +21,10 @@ uki)
     export WAY_SECUREBOOT_MODE=secure WL_RECOVERY_SCRATCH=$TMPDIR
     medium=${2:-${WL_SECUREBOOT_OUT:-$WL/local/build/way-secureboot}/way-test.qcow2} ;;
 grub)
-    export TMPDIR=${WL_IMAGE_SCRATCH:-$WL/local/tmp/way-image}
+    export TMPDIR=${WL_IMAGE_SCRATCH:-$WL/local/tmp/way-image$suffix}
     mkdir -p "$TMPDIR"
     export WL_RECOVERY_SCRATCH=$TMPDIR
-    medium=${2:-${WL_IMAGE_OUT:-$WL/local/build/way-image}/way-test.qcow2} ;;
+    medium=${2:-${WL_IMAGE_OUT:-$WL/local/build/way-image$suffix}/way-test.qcow2} ;;
 *) echo 'usage: run.sh uki|grub [IMAGE]' >&2; exit 2 ;;
 esac
 exec python3 tests/way-recovery/walk.py "$1" "$medium"

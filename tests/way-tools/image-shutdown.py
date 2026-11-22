@@ -68,7 +68,9 @@ def open_console(disk, work):
 
 
 def main():
-    medium = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / 'local/build/way-image/way-test.qcow2'
+    base = os.environ.get('WL_INSTANCE_DIST', 'debian')
+    suffix = '' if base == 'ubuntu' else '-' + base
+    medium = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / f'local/build/way-image{suffix}/way-test.qcow2'
     if not medium.is_file():
         raise SystemExit(f'image-shutdown: no installed image at {medium}: image/build.sh makes it (in the heavy lane), '
                          'or name one as the first argument')

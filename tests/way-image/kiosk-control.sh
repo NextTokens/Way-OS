@@ -11,7 +11,7 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
-[ "${WL_INSTANCE_DIST:-}" = debian ] || {
+[ "${WL_INSTANCE_DIST:-debian}" = debian ] || {
     echo 'kiosk control: the mask exists on the Debian base only (WL_INSTANCE_DIST=debian)' >&2; exit 2;
 }
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus

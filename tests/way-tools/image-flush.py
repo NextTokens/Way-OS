@@ -61,7 +61,9 @@ import sys
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 SCRATCH = Path(os.environ.get('WL_TOOLS_TEST_SCRATCH', ROOT / 'local/tmp/way-tools-test')) / 'image-flush'
-MEDIUM = Path(os.environ.get('WL_IMAGE_OUT', ROOT / 'local/build/way-image')) / 'way-test.qcow2'
+BASE = os.environ.get('WL_INSTANCE_DIST', 'debian')
+SUFFIX = '' if BASE == 'ubuntu' else '-' + BASE
+MEDIUM = Path(os.environ.get('WL_IMAGE_OUT', ROOT / f'local/build/way-image{SUFFIX}')) / 'way-test.qcow2'
 BURST_TOKEN = secrets.token_hex(8)
 # The burst, then its marker in the user's journal (the journal on the disk is read after the walk).
 # Each run prints the exit status of its `who` once `who` has returned: ran counts the runs that

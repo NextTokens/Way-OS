@@ -15,6 +15,48 @@
 # silently releasing the first. WL_SECUREBOOT_KEYS_HELD names the scratch this run holds.
 # Lock order: a kernel output's lock (tools/kernel-out.sh) before this one, never after.
 
+# The Debian base's TPM emulator (prepare.sh): the swtpm of a non-default tool root that has its
+# MANIFEST, copied with its libraries and loader (tools/toolroot-closure.sh) into a closure folder
+# of the scratch, started by tools/swtpm, and recorded in tools/swtpm.record: the tool root's
+# physical path, the digests of its MANIFEST and guest/MANIFEST, the closure folder and the digest
+# of the closure's list of its files' digests (.way-sums).
+# secureboot_swtpm_root: the selected tool root, or 1 with the line that says what to set.
+secureboot_swtpm_root() {
+    . "${WL:?}/tools/toolroot-select.sh"
+    toolroot_select || return 1
+    if [ "$WL_TOOLROOT_DEFAULT" = 1 ] || [ ! -f "$WL_TOOLROOT_SELECTED/MANIFEST" ]; then
+        echo "secureboot: the Debian base's TPM emulator is a Debian tool root's: set WL_TOOLROOT to a tool root with its MANIFEST (local/toolroot-debian, made by tools/fetch-toolroot.sh); the machine's emulator is not used" >&2
+        return 1
+    fi
+    _sb_root=$WL_TOOLROOT_SELECTED
+    _sb_manifest=$(sha256sum < "$_sb_root/MANIFEST" | cut -d ' ' -f 1)
+    _sb_guest_manifest=-
+    [ ! -e "$_sb_root/guest" ] || _sb_guest_manifest=$(sha256sum < "$_sb_root/guest/MANIFEST" | cut -d ' ' -f 1) || return 1
+}
+# secureboot_swtpm_wrapper <closure>: the text of tools/swtpm.
+secureboot_swtpm_wrapper() {
+    printf '#!/bin/sh\nd=%s\nexec "$d/lib/ld-linux-x86-64.so.2" --library-path "$d/lib" "$d/swtpm" "$@"\n' "$1"
+}
+# secureboot_swtpm_current <scratch>: the scratch's emulator is the one its record names, from the
+# tool root selected now; any difference makes the scratch incomplete (prepare.sh makes it again).
+secureboot_swtpm_current() (
+    _sb_record=$1/tools/swtpm.record
+    [ -f "$1/tools/swtpm" ] && [ ! -L "$1/tools/swtpm" ] && [ -f "$_sb_record" ] && [ ! -L "$_sb_record" ] || exit 1
+    secureboot_swtpm_root 2>/dev/null || exit 1
+    [ "$(sed -n 's/^root //p' "$_sb_record")" = "$_sb_root" ] || exit 1
+    [ "$(sed -n 's/^manifest //p' "$_sb_record")" = "$_sb_manifest" ] || exit 1
+    [ "$(sed -n 's/^guest-manifest //p' "$_sb_record")" = "$_sb_guest_manifest" ] || exit 1
+    _sb_closure=$(sed -n 's/^closure //p' "$_sb_record")
+    case "$_sb_closure" in "$1"/tools/swtpm-closure.*) ;; *) exit 1 ;; esac
+    case "${_sb_closure#"$1"/tools/}" in */*) exit 1 ;; esac
+    [ -d "$_sb_closure" ] && [ ! -L "$_sb_closure" ] && [ -z "$(find "$_sb_closure" -type l)" ] || exit 1
+    secureboot_swtpm_wrapper "$_sb_closure" | cmp -s - "$1/tools/swtpm" || exit 1
+    [ "$(sed -n 's/^sums //p' "$_sb_record")" = "$(sha256sum < "$_sb_closure/.way-sums" | cut -d ' ' -f 1)" ] || exit 1
+    (cd "$_sb_closure" && sha256sum --quiet --strict -c .way-sums) > /dev/null 2>&1 || exit 1
+    [ "$(awk '{ print $2 }' "$_sb_closure/.way-sums" | LC_ALL=C sort)" = \
+      "$(cd "$_sb_closure" && find . -type f ! -name .way-sums | sed 's@^\./@@' | LC_ALL=C sort)" ] || exit 1
+)
+
 secureboot_scratch() {
     # The Debian base's Secure Boot image has a scratch of its own (its firmware files are made in
     # its builder guest, unit B7.2).
@@ -43,8 +85,8 @@ secureboot_keys_complete() {
         done
         sh "${WL:?}/image/secureboot/boot-entries.sh" --stamp | cmp -s - "$1/firmware/boot-entries" || return 1
     else
-        # The emulator is the tool root's (prepare.sh): a scratch with the machine's copy is made again.
-        grep -q 'ld-linux-x86-64.so.2' "$1/tools/swtpm" 2>/dev/null || return 1
+        # The emulator is the selected tool root's, as recorded (prepare.sh): any difference remakes it.
+        secureboot_swtpm_current "$1" || return 1
     fi
     cat "$1/keys/project.key" "$1/keys/project.crt" | cmp -s - "$1/keys/module.pem"
 }

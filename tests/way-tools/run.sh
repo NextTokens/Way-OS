@@ -3507,6 +3507,12 @@ status=0
 PYTHONDONTWRITEBYTECODE=1 prlimit --core=1:1 python3 "$HERE/tests/way-image/guest_signed_test.py" > "$SCRATCH/guest-signed-test.out" 2>&1 || status=$?
 tail -n 1 "$SCRATCH/guest-signed-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "the signed boot files are the guest's (guest_signed_test.py, exit status)"
+# The Debian base's TPM emulator in the Secure Boot scratch: a Debian tool root's only, its closure
+# recorded and checked (tests/way-image/secureboot_swtpm_test.py).
+status=0
+PYTHONDONTWRITEBYTECODE=1 prlimit --core=1:1 python3 "$HERE/tests/way-image/secureboot_swtpm_test.py" > "$SCRATCH/secureboot-swtpm-test.out" 2>&1 || status=$?
+tail -n 1 "$SCRATCH/secureboot-swtpm-test.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "the Debian Secure Boot TPM emulator is the tool root's, as recorded (secureboot_swtpm_test.py, exit status)"
 # The module signing in the kernel's guest build: the key absent from every output, staged on the
 # payload only (tests/way-tools/ksign_test.py).
 status=0

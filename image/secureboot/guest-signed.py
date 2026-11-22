@@ -2,15 +2,25 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The signed boot files of a Debian Secure Boot disk are the ones the builder guest signed.
 
-    guest-signed.py RAW RECORD KEY KERNEL
+    guest-signed.py RAW RECORD KEY KERNEL OUTPUT
 
 RAW is the finished disk (a private raw file under local/), which image/reproducible.py
 guest-disk has already found to be, byte for byte, the disk the guest left. RECORD is the guest's
 secureboot/signed.sha256 (image/secureboot/debian-loader.sh), written right after it signed each
-file with sbsign: `esp <path> <sha256>` for the EFI partition's signed files and `boot
-vmlinuz-<release> <sha256>` for the kernel. KEY is the run's test key, KERNEL the guest's copy of
-the signed kernel (which tools/preview-kernels.py then compares with the disk's /boot kernel, byte
-for byte).
+file with sbsign: `esp <path> <sha256>` for the EFI partition's signed files, `boot
+vmlinuz-<release> <sha256>` for the signed kernel and `unsigned vmlinuz-<release> <sha256>` for the
+kernel as the guest was given it, before it signed it. KEY is the run's test key, KERNEL the
+guest's copy of the signed kernel (which tools/preview-kernels.py then compares with the disk's
+/boot kernel, byte for byte), OUTPUT the kernel output the image was built from.
+
+The kernel output must be a guest build's: the shared check (tools/kernel-guest-verify.sh --guest)
+passes on it, its record (.way-guest-built) has exactly one line `module-signing guest
+modules=<n> cert=<sha256> sign-file=<sha256>` (its modules signed in that guest), and the kernel
+the guest was given is that output's: its digest is the one the output's manifest lists for
+arch/x86/boot/bzImage, and its release the output's include/config/kernel.release. The records
+detect a change made after they were written; they do not authenticate their writer.
+Nothing calls this reader before the Debian Secure Boot build is on the fresh-root builder
+(unit B7.2, image/secureboot/build-debian.sh).
 
 It fails when the record is not of the expected form, when a signed file on the EFI partition is
 not the one the guest signed, when the kernel copy is not the one it signed, or when the key's
@@ -20,6 +30,7 @@ guest-disk, a signed boot file that was last written on the build machine fails 
 import hashlib
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 
@@ -33,15 +44,48 @@ CHUNK = 16 * 1024 * 1024
 
 def record(path):
     rows = {}
-    for line in Path(path).read_bytes()[:4096].decode('ascii', 'strict').splitlines():
-        match = re.fullmatch(r'(esp|boot) ([A-Za-z0-9/._+~-]{1,128}) ([0-9a-f]{64})', line)
+    with open(path, 'rb') as stream:
+        data = stream.read(4097)
+    if len(data) > 4096:
+        raise ValueError('the guest\'s record of its signed files is longer than 4096 bytes')
+    for line in data.decode('ascii', 'strict').splitlines():
+        match = re.fullmatch(r'(esp|boot|unsigned) ([A-Za-z0-9/._+~-]{1,128}) ([0-9a-f]{64})', line)
         if not match or (match[1], match[2]) in rows:
             raise ValueError(f'the guest\'s record of its signed files has a line it should not: {line[:80]!r}')
         rows[match[1], match[2]] = match[3]
     if {name for kind, name in rows if kind == 'esp'} != EXPECTED['esp'] or \
-            len([name for kind, name in rows if kind == 'boot']) != 1:
+            len([name for kind, name in rows if kind == 'boot']) != 1 or \
+            {name for kind, name in rows if kind == 'unsigned'} != {name for kind, name in rows if kind == 'boot'}:
         raise ValueError(f'the guest\'s record names other signed files: {sorted(rows)}')
     return rows
+
+
+SIGNING = re.compile(r'module-signing guest modules=[0-9]+ cert=[0-9a-f]{64} sign-file=[0-9a-f]{64}')
+
+
+def kernel_output(output, rows):
+    """The output is a guest build's, its modules signed there, and the image's kernel is its kernel."""
+    ROOT = Path(__file__).resolve().parents[2]
+    done = subprocess.run(['sh', str(ROOT / 'tools/kernel-guest-verify.sh'), '--guest', str(output)],
+                          capture_output=True, text=True, timeout=600)
+    if done.returncode:
+        raise SystemExit(f'guest-signed: FAIL the kernel output does not pass the shared check: {(done.stdout + done.stderr).strip()[:300]}')
+    built = (Path(output) / '.way-guest-built').read_text(encoding='ascii').splitlines()
+    signing = [line for line in built if line.startswith('module-signing ')]
+    if len(signing) != 1 or not SIGNING.fullmatch(signing[0]):
+        raise SystemExit(f'guest-signed: FAIL the kernel output has not exactly one record of its modules signed in the guest: {signing[:2]}')
+    listed = {}
+    for line in (Path(output) / '.way-guest-manifest').read_text(encoding='ascii').splitlines():
+        digest, _, name = line.partition('  ')
+        listed[name] = digest
+    (kind, name), unsigned = next((key, value) for key, value in rows.items() if key[0] == 'unsigned')
+    if listed.get('arch/x86/boot/bzImage') != unsigned:
+        raise SystemExit('guest-signed: FAIL the kernel the guest signed is not the kernel output\'s '
+                         f'(the guest was given {unsigned[:16]}..., the output lists {str(listed.get("arch/x86/boot/bzImage"))[:16]}...)')
+    release = (Path(output) / 'include/config/kernel.release').read_text(encoding='ascii').strip()
+    if name != f'vmlinuz-{release}':
+        raise SystemExit(f'guest-signed: FAIL the guest signed {name}, the kernel output is release {release}')
+    print(f'guest-signed: the kernel is the guest-built output\'s (bzImage {unsigned[:16]}..., {signing[0][:40]}...)')
 
 
 def needles(key_path):
@@ -70,11 +114,14 @@ def scan(raw, found):
 
 
 def main():
-    if len(sys.argv) != 5:
-        raise SystemExit('usage: guest-signed.py RAW RECORD KEY KERNEL')
+    if len(sys.argv) != 6:
+        raise SystemExit('usage: guest-signed.py RAW RECORD KEY KERNEL OUTPUT')
     raw, rows, kernel = private(sys.argv[1]), record(sys.argv[2]), Path(sys.argv[4])
+    kernel_output(sys.argv[5], rows)
     with tempfile.TemporaryDirectory(dir=raw.parent) as work:
         for (kind, name), digest in sorted(rows.items()):
+            if kind == 'unsigned':
+                continue
             if kind == 'esp':
                 copy = Path(work) / 'file'
                 copy_out(raw, '/' + name, copy)

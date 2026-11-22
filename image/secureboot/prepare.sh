@@ -28,6 +28,19 @@ TOOLS=$TMPDIR/tools
 # firmware files in its builder guest from Debian's packages of the pinned snapshot (unit B7.2).
 debian=0
 [ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || debian=1
+# On Debian the TPM emulator is a Debian tool root's (keys.sh, secureboot_swtpm_root): checked
+# before anything is written; WL_SWTPM is taken only when its physical path lies inside that root.
+if [ "$debian" = 1 ]; then
+    . "$WL/image/secureboot/keys.sh"
+    secureboot_swtpm_root || exit 1
+    swtpm=${WL_SWTPM:-$(sh "$WL/tools/toolroot-closure.sh" --which swtpm)}
+    swtpm_physical=$(realpath -e -- "$swtpm") || { echo "prepare: no TPM emulator at $swtpm" >&2; exit 1; }
+    case "$swtpm_physical" in
+    "$_sb_root"/*) ;;
+    *) echo "prepare: the TPM emulator $swtpm is not inside the tool root $_sb_root (by its physical path $swtpm_physical): refused" >&2
+       exit 1 ;;
+    esac
+fi
 if [ "$debian" = 0 ] && [ ! -f "$TOOLS/usr/bin/virt-fw-vars" ]; then
     (cd "$TOOLS/debs" && apt-get download python3-virt-firmware python3-pefile python3-cryptography)
     for deb in "$TOOLS"/debs/*.deb; do dpkg-deb -x "$deb" "$TOOLS"; done
@@ -73,19 +86,23 @@ fi
 # copied with its libraries and loader by tools/toolroot-closure.sh as the TPM suites copy it, and
 # started through that loader (tools/swtpm is a wrapper of two lines); never the machine's.
 if [ "$debian" = 1 ]; then
-    swtpm=${WL_SWTPM:-$(sh "$WL/tools/toolroot-closure.sh" --which swtpm)}
-    closure=$(mktemp -d "$TMPDIR/tools/swtpm-closure.XXXXXXXX")
-    sh "$WL/tools/toolroot-closure.sh" --tool "$swtpm" --into "$closure" >&2
+    tools_dir=$(cd -P "$TMPDIR/tools" && pwd -P)
+    closure=$(mktemp -d "$tools_dir/swtpm-closure.XXXXXXXX")
+    sh "$WL/tools/toolroot-closure.sh" --tool "$swtpm_physical" --into "$closure" >&2
     [ -x "$closure/swtpm" ] && [ -f "$closure/lib/ld-linux-x86-64.so.2" ] ||
         { echo 'prepare: the closure of the tool root'"'"'s swtpm has no program or loader' >&2; exit 1; }
-    printf '#!/bin/sh\nd=%s\nexec "$d/lib/ld-linux-x86-64.so.2" --library-path "$d/lib" "$d/swtpm" "$@"\n' \
-        "$closure" > "$TMPDIR/tools/swtpm.new"
+    (cd "$closure" && find . -type f | sed 's@^\./@@' | LC_ALL=C sort | xargs sha256sum) > "$TMPDIR/tools/swtpm-sums.new"
+    mv "$TMPDIR/tools/swtpm-sums.new" "$closure/.way-sums"
+    secureboot_swtpm_wrapper "$closure" > "$TMPDIR/tools/swtpm.new"
     chmod 700 "$TMPDIR/tools/swtpm.new"
     "$TMPDIR/tools/swtpm.new" --version >&2
+    printf 'root %s\nmanifest %s\nguest-manifest %s\nclosure %s\nsums %s\n' "$_sb_root" "$_sb_manifest" \
+        "$_sb_guest_manifest" "$closure" "$(sha256sum < "$closure/.way-sums" | cut -d ' ' -f 1)" > "$TMPDIR/tools/swtpm.record.new"
 else
     cp /usr/bin/swtpm "$TMPDIR/tools/swtpm.new"
 fi
 mv "$TMPDIR/tools/swtpm.new" "$TMPDIR/tools/swtpm"
+[ "$debian" = 0 ] || mv "$TMPDIR/tools/swtpm.record.new" "$TMPDIR/tools/swtpm.record"
 if [ "$debian" = 1 ]; then
     echo 'way-secureboot: test signing material and the tool root'"'"'s TPM emulator ready (the firmware files are made in the builder guest)'
 else

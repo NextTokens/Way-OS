@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Host test of the Debian base's TPM emulator in the Secure Boot scratch (image/secureboot/prepare.sh,
+keys.sh secureboot_swtpm_root and secureboot_swtpm_current).
+
+prepare.sh on Debian refuses, before it writes a key: no tool root selected, the default tool
+root, an emulator override outside the selected root, and an override that is a link out of it.
+With the Debian tool root (local/toolroot-debian, which this test needs) it makes the scratch, whose
+completeness check then passes; a wrapper that is a link, a wrapper with the loader's name but other
+content, a closure file changed by one byte and a record naming another tool root each make the
+scratch incomplete, and prepare.sh makes it complete again without changing a key.
+"""
+import hashlib
+import os
+from pathlib import Path
+import secrets
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+TOOLROOT = ROOT / 'local/toolroot-debian'
+
+
+def env(scratch, **extra):
+    base = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT', 'WL_SWTPM', 'WL_SECUREBOOT_SCRATCH')}
+    base.update(WL_INSTANCE_DIST='debian', WL_SECUREBOOT_SCRATCH=str(scratch), WL_SECUREBOOT_KEYS_LOCKED='1')
+    base.update({k: str(v) for k, v in extra.items()})
+    return base
+
+
+def prepare(scratch, **extra):
+    done = subprocess.run(['sh', str(ROOT / 'image/secureboot/prepare.sh')], cwd=ROOT, env=env(scratch, **extra),
+                          capture_output=True, text=True, timeout=300)
+    return done.returncode, done.stdout + done.stderr
+
+
+def complete(scratch):
+    physical = Path(scratch).resolve()
+    done = subprocess.run(['sh', '-c', '. image/secureboot/keys.sh; secureboot_keys_complete "$1"', 'complete', str(physical)],
+                          cwd=ROOT, env=dict(env(scratch, WL_TOOLROOT=TOOLROOT), WL=str(ROOT)),
+                          capture_output=True, text=True, timeout=120)
+    return done.returncode == 0
+
+
+def keys(scratch):
+    folder = Path(scratch) / 'keys'
+    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(folder.glob('*'))} if folder.is_dir() else {}
+
+
+def main():
+    if not (TOOLROOT / 'MANIFEST').is_file():
+        print(f'secureboot-swtpm test: FAIL no Debian tool root with its MANIFEST at {TOOLROOT}')
+        return 1
+    work = ROOT / 'local/tmp' / ('secureboot-swtpm-test-' + secrets.token_hex(4))
+    work.mkdir(parents=True)
+    failures = 0
+
+    def check(label, good, detail=''):
+        nonlocal failures
+        failures += not good
+        print(f"secureboot-swtpm test: {'ok' if good else 'FAIL'} {label}" + ('' if good else f': {detail[-600:]}'))
+
+    try:
+        machine = Path('/usr/bin/swtpm')
+        link = work / 'swtpm-link'
+        link.symlink_to(machine)
+        for label, extra, words in (
+                ('no tool root selected', {}, 'set WL_TOOLROOT'),
+                ('the default tool root', {'WL_TOOLROOT': ROOT / 'local/toolroot'}, 'set WL_TOOLROOT'),
+                ('an emulator outside the tool root', {'WL_TOOLROOT': TOOLROOT, 'WL_SWTPM': machine}, 'is not inside the tool root'),
+                ('an emulator link out of the tool root', {'WL_TOOLROOT': TOOLROOT, 'WL_SWTPM': link}, 'is not inside the tool root')):
+            scratch = work / ('refused-' + secrets.token_hex(2))
+            code, text = prepare(scratch, **extra)
+            check(f'refused: {label}', code != 0 and words in text and not keys(scratch), text)
+
+        scratch = work / 'scratch'
+        code, text = prepare(scratch, WL_TOOLROOT=TOOLROOT)
+        check('prepared from the Debian tool root, complete', code == 0 and complete(scratch), text)
+        before = keys(scratch)
+        wrapper = scratch / 'tools/swtpm'
+        record = scratch / 'tools/swtpm.record'
+        closure = Path(next(line[8:] for line in record.read_text().splitlines() if line.startswith('closure ')))
+
+        def link_wrapper():
+            shutil.copy(wrapper, scratch / 'tools/swtpm.copy')
+            wrapper.unlink()
+            wrapper.symlink_to(scratch / 'tools/swtpm.copy')
+
+        def other_content():
+            wrapper.write_text(wrapper.read_text() + '# ld-linux-x86-64.so.2\n')
+
+        def one_byte():
+            target = closure / 'lib/libz.so.1'
+            target.write_bytes(target.read_bytes() + b'\0')
+
+        def other_root():
+            record.write_text(record.read_text().replace('root ', 'root ' + str(work / 'elsewhere'), 1))
+
+        for label, change in (('a wrapper that is a link', link_wrapper), ('a wrapper with the loader name but other content', other_content),
+                              ('a closure file changed by one byte', one_byte), ('a record naming another tool root', other_root)):
+            change()
+            stale = complete(scratch)
+            code, text = prepare(scratch, WL_TOOLROOT=TOOLROOT)
+            closure = Path(next(line[8:] for line in record.read_text().splitlines() if line.startswith('closure ')))
+            check(f'{label}: incomplete, then made again with the same keys',
+                  not stale and code == 0 and complete(scratch) and keys(scratch) == before and not wrapper.is_symlink(), text)
+    finally:
+        shutil.rmtree(work)
+    print('secureboot-swtpm test: ' + ('PASS' if not failures else f'FAIL ({failures})'))
+    return 1 if failures else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

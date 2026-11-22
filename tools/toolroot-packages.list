@@ -119,3 +119,42 @@ libssl3t64
 libzstd1
 zlib1g
 libc6
+# What a dynamically linked guest program needs (tools/toolroot-bin/cc links against this
+# folder through <root>/lib and <root>/lib64, and tools/toolroot-closure.sh copies from it):
+# the compiler's runtime library, and the runtime libraries of the -l libraries guest
+# programs link (-lcurl for the broker and the Ask programs, -lpam for the prompt, -lelf
+# for the scheduler's loaders), with everything they depend on in Debian.
+libgcc-s1
+gcc-14-base
+libcrypt1
+libcurl4t64
+libbrotli1
+libgssapi-krb5-2
+libkrb5-3
+libk5crypto3
+libkrb5support0
+libkeyutils1
+libcom-err2
+libidn2-0
+libunistring5
+libldap2
+libsasl2-2
+libsasl2-modules-db
+libdb5.3t64
+libgnutls30t64
+libhogweed6t64
+libnettle8t64
+libgmp10
+libp11-kit0
+libffi8
+libtasn1-6
+libnghttp2-14
+libnghttp3-9
+libpsl5t64
+librtmp1
+libssh2-1t64
+libpam0g
+libaudit1
+libaudit-common
+libcap-ng0
+libelf1t64

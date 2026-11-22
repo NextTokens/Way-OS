@@ -303,6 +303,16 @@ def unpack_root(resolved, cache, dest, repo, guest_resolved=()):
             guest_dir.mkdir(mode=0o755)
             guest_lines = _unpack(guest_resolved, guest_dir)
             (guest_dir / 'MANIFEST').write_text(''.join(guest_lines), encoding='ascii')
+            # The link view of a dynamic link (tools/toolroot-bin/cc, --sysroot=<root>): the
+            # C library's linker script names /lib/<multiarch>/libc.so.6 and
+            # /lib64/ld-linux-x86-64.so.2, which the linker reads inside the sysroot. These two
+            # links lead there into the guest runtime; env.sh names no path under <root>/lib,
+            # so no host program loads the guest's C library.
+            for name, target in (('lib', GUEST_DIR + '/usr/lib'), ('lib64', GUEST_DIR + '/usr/lib64')):
+                link = staging / name
+                check.require(not link.exists() and not link.is_symlink(),
+                              f'a host package already made {name}/')
+                os.symlink(target, link)
 
         # pkg-config is the name Kbuild asks for.
         pkgconfig = staging / 'usr/bin/pkg-config'

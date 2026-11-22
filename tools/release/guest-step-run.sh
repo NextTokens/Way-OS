@@ -1,0 +1,71 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Runs one step that signs, issues or finalises in a Debian builder guest (tools/release/guest-step.sh),
+# so that none of it happens on this machine (owner decision 10).
+#   sh tools/release/guest-step-run.sh <name> <folder>
+# <folder>, below the checkout's local/tmp, holds what the caller prepared: steps.sh (the step, run
+# from the tree's root in the guest with IN, KEYS, WORK and OUT set), in/ (its inputs, optional)
+# and keys/ (the private keys it uses, optional). Its results land in <folder>/out. Before the run
+# the tracked tree at HEAD is packed for the guest (git archive), nothing untracked. After it:
+# every returned file against the guest's digest list and no other; unless the step returns keys
+# (WL_GUEST_STEP_KEYS_BACK=1, the issuance), no private byte of any staged key in what came back.
+# The staged keys are removed from the payload when the run ends, and the run's own copy of the
+# results is emptied of private keys once copied (the runner deletes the payload disk itself).
+# The guest boots WL_GUEST_STEP_KERNEL, else WL_KERNEL_GUEST_BOOT, else WL_KERNEL_OUT: a
+# guest-built output (tools/kernel-guest-verify.sh --guest) the caller holds (tools/kernel-out.sh:
+# kernel outputs are held before the Secure Boot keys).
+set -eu
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$WL"
+fail() { echo "way-guest-step: $*" >&2; exit 1; }
+[ $# -eq 2 ] || fail 'usage: guest-step-run.sh <name> <folder>'
+name=$1
+folder=$(cd -P -- "$2" && pwd -P) || fail "no folder $2"
+case "$folder" in "$(cd -P -- "$WL/local/tmp" && pwd -P)"/*) ;; *) fail "the folder $folder is not below local/tmp" ;; esac
+[ -f "$folder/steps.sh" ] || fail "no steps.sh in $folder"
+[ ! -e "$folder/out" ] || fail "$folder/out exists already"
+kernel=${WL_GUEST_STEP_KERNEL:-${WL_KERNEL_GUEST_BOOT:-${WL_KERNEL_OUT:-}}}
+[ -n "$kernel" ] && [ -f "$kernel/arch/x86/boot/bzImage" ] ||
+    fail "the step $name runs in a builder guest: name the guest-built kernel it boots (WL_KERNEL_GUEST_BOOT or WL_KERNEL_OUT)"
+sh tools/kernel-guest-verify.sh --guest "$kernel" || fail "the kernel $kernel is not a guest build"
+payload=$folder/payload
+mkdir -m 700 "$payload"
+trap 'rm -rf -- "${payload:?}/keys"' EXIT
+cp tools/release/guest-step.sh "$payload/run.sh"
+printf 'debian\n' > "$payload/bases"
+printf '%s\n' "$name" > "$payload/name"
+git archive --format=tar HEAD > "$payload/tree.tar"
+cp "$folder/steps.sh" "$payload/steps.sh"
+[ ! -d "$folder/in" ] || cp -a "$folder/in" "$payload/in"
+staged_keys=
+if [ -d "$folder/keys" ]; then
+    mkdir -m 700 "$payload/keys"
+    cp -a "$folder/keys/." "$payload/keys/"
+    staged_keys=$(find "$folder/keys" -name '*.key' | LC_ALL=C sort)
+fi
+log=$folder/guest.log
+WL_KERNEL_OUT=$kernel WL_INSTANCE_DIST=debian WL_INSTANCE_BASE=base WL_INSTANCE_NET=1 \
+    WL_INSTANCE_RESULTS_SIZE=${WL_GUEST_STEP_RESULTS_SIZE:-1024M} WL_VM_MEMORY=${WL_GUEST_STEP_MEMORY:-4096} \
+    WL_VM_SECONDS=1800 sh tools/instance/run-instance.sh "$payload" > "$log" 2>&1 || {
+    grep -E 'WAY-|run-instance:' "$log" | tail -n 20 >&2; fail "the step $name failed in the guest"; }
+rm -rf -- "${payload:?}/keys"
+grep -E '^WAY-STEP ' "$log" >&2
+[ "$(grep -c "^WAY-STEP done in the guest: $name\$" "$log")" = 1 ] || fail "the guest did not finish the step $name"
+results=$(sed -n 's@^run-instance: PASS .*results in \(.*\))$@\1@p' "$log" | tail -n 1)
+case "$results" in "$WL"/local/tmp/*) ;; *) fail 'invalid results folder' ;; esac
+(cd "$results/out" && prlimit --core=1:1 -- sha256sum --quiet --strict -c ../out.sha256) ||
+    fail 'a returned file does not match the guest digest list'
+listed=$(awk '{ print $2 }' "$results/out.sha256" | LC_ALL=C sort)
+found=$(cd "$results/out" && find . -type f | sed 's@^\./@@' | LC_ALL=C sort)
+[ "$listed" = "$found" ] || fail 'the guest returned files its digest list does not name'
+if [ "${WL_GUEST_STEP_KEYS_BACK:-0}" != 1 ]; then
+    for key in $staged_keys; do
+        prlimit --core=1:1 -- python3 tools/key-absent.py "$key" "$results" > /dev/null ||
+            fail "the private bytes of $key are in what the guest returned"
+    done
+fi
+cp -a "$results/out" "$folder/out"
+cp "$results/tools.tsv" "$folder/tools.tsv"
+[ ! -f "$results/steps.log" ] || cp "$results/steps.log" "$folder/steps.log"
+find "$results" -name '*.key' -type f -delete
+echo "way-guest-step: $name done in the builder guest ($(awk -F '\t' '{ printf "%s=%s ", $1, $2 }' "$folder/tools.tsv"))" >&2

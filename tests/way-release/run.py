@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / 'image/secureboot'))
 from disk import copy_in, copy_out  # noqa: E402
 sys.path.insert(0, str(ROOT / 'tools/release'))
 from release import sections, way_generation  # noqa: E402
+import guest_step  # noqa: E402
 
 spec = importlib.util.spec_from_file_location('secure_walk', ROOT / 'tests/way-secureboot/walk.py')
 assert spec is not None and spec.loader is not None
@@ -27,6 +28,21 @@ spec.loader.exec_module(secure_walk)
 spec = importlib.util.spec_from_file_location('firmware', ROOT / 'tests/way-secureboot/firmware.py')
 firmware = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(firmware)  # the firmware's wording: expected, not yet seen in a guest
+
+
+# <in-guest> the step's text, run in a builder guest (tools/release/guest-step.sh)
+ROTATION = r'''set -eu
+T="python3 tools/release/release.py"
+mkdir -p "$WORK/gate" "$OUT/gate"
+cp "$IN/old.efi" "$OUT/next.unsigned.efi"
+sbattach --remove "$OUT/next.unsigned.efi"
+$T sbat-set "$OUT/next.unsigned.efi" "$OUT/next.unsigned.efi" --generation 2
+$T manifest-create "$KEYS" "$WORK/gate/next.manifest" "$OUT/next.unsigned.efi"
+$T sign-efi "$KEYS" kernel "$OUT/next.unsigned.efi" "$OUT/next.signed.efi" --name kernel-next --manifest "$WORK/gate/next.manifest"
+$T revoke "$KEYS" "$IN/enrolled.fd" "$OUT/revoked.fd" "$OUT/next.sbat" "$(command -v virt-fw-vars)" --uki "$IN/old.efi" --generation 2
+cp "$WORK"/gate/next.manifest* "$OUT/gate/"
+'''
+# </in-guest>
 
 
 def command(*args, **kwargs):
@@ -93,26 +109,46 @@ def main():
         command('qemu-img', 'convert', '-O', 'qcow2', raw, old_disk)
         next_unsigned = run / 'next.unsigned.efi'
         next_signed = run / 'next.signed.efi'
-        shutil.copyfile(old_uki, next_unsigned)
-        command('sbattach', '--remove', next_unsigned)
-        command('python3', ROOT / 'tools/release/release.py', 'sbat-set',
-                next_unsigned, next_unsigned, '--generation', '2')
-        assert way_generation(sections(next_unsigned)['.sbat']) == 2, \
-            'rotated UKI did not carry the new SBAT component generation'
         next_manifest = run / 'next.manifest'
-        command('python3', ROOT / 'tools/release/release.py', 'manifest-create', KEYS,
-                next_manifest, next_unsigned)
-        command('python3', ROOT / 'tools/release/release.py', 'sign-efi', KEYS,
-                'kernel', next_unsigned, next_signed, '--name', 'kernel-next',
-                '--manifest', next_manifest)
-        command('python3', ROOT / 'tools/product-kernel.py', '--uki', next_signed, old_kernel,
-                'rotated release UKI')
-        copy_in(raw, next_signed, '/EFI/Linux/way.efi')
-        command('qemu-img', 'convert', '-O', 'qcow2', raw, next_disk)
         revoked = run / 'revoked.fd'
-        command('python3', ROOT / 'tools/release/release.py', 'revoke', KEYS,
-                vars_file, revoked, run / 'next.sbat',
-                SCRATCH / 'tools/usr/bin/virt-fw-vars', '--uki', old_uki, '--generation', '2')
+        if os.environ.get('WL_INSTANCE_DIST', 'debian') == 'debian':
+            # Owner decision 10: the next release UKI (its SBAT generation raised and signed with
+            # the kernel-next subkey through the gate) and the revocation of the old one in the
+            # variable store are made in a builder guest (tools/release/guest-step-run.sh).
+            out = guest_step.run('release-rotation', run / 'rotation', ROTATION,
+                                 {'old.efi': old_uki, 'enrolled.fd': vars_file}, keys=KEYS)
+            for name, target in (('next.unsigned.efi', next_unsigned), ('next.signed.efi', next_signed),
+                                 ('revoked.fd', revoked), ('next.sbat', run / 'next.sbat')):
+                shutil.copyfile(out / name, target)
+            for record in (out / 'gate').iterdir():
+                shutil.copyfile(record, run / record.name)
+            assert way_generation(sections(next_unsigned)['.sbat']) == 2, \
+                'rotated UKI did not carry the new SBAT component generation'
+            command('python3', ROOT / 'tools/product-kernel.py', '--uki', next_signed, old_kernel,
+                    'rotated release UKI')
+            copy_in(raw, next_signed, '/EFI/Linux/way.efi')
+            command('qemu-img', 'convert', '-O', 'qcow2', raw, next_disk)
+        else:
+            # <earlier-base> the earlier base only (unit B10 removes it): made here.
+            shutil.copyfile(old_uki, next_unsigned)
+            command('sbattach', '--remove', next_unsigned)
+            command('python3', ROOT / 'tools/release/release.py', 'sbat-set',
+                    next_unsigned, next_unsigned, '--generation', '2')
+            assert way_generation(sections(next_unsigned)['.sbat']) == 2, \
+                'rotated UKI did not carry the new SBAT component generation'
+            command('python3', ROOT / 'tools/release/release.py', 'manifest-create', KEYS,
+                    next_manifest, next_unsigned)
+            command('python3', ROOT / 'tools/release/release.py', 'sign-efi', KEYS,
+                    'kernel', next_unsigned, next_signed, '--name', 'kernel-next',
+                    '--manifest', next_manifest)
+            command('python3', ROOT / 'tools/product-kernel.py', '--uki', next_signed, old_kernel,
+                    'rotated release UKI')
+            copy_in(raw, next_signed, '/EFI/Linux/way.efi')
+            command('qemu-img', 'convert', '-O', 'qcow2', raw, next_disk)
+            command('python3', ROOT / 'tools/release/release.py', 'revoke', KEYS,
+                    vars_file, revoked, run / 'next.sbat',
+                    SCRATCH / 'tools/usr/bin/virt-fw-vars', '--uki', old_uki, '--generation', '2')
+            # </earlier-base>
         assert way_generation((run / 'next.sbat').read_text()) == 2, \
             'SBAT component_generation did not advance'
         shutil.copyfile(revoked, vars_file)

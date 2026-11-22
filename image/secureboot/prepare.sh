@@ -49,14 +49,46 @@ export PYTHONPATH=$TOOLS/usr/lib/python3/dist-packages
 # Keep keys for this test build together. Remove the scratch directory to rotate
 # all of them, then rebuild the kernel, modules, image and variable template.
 umask 077
+missing=
 for name in pk kek project rogue model; do
     [ -s "$TMPDIR/keys/$name.key" ] && [ -s "$TMPDIR/keys/$name.crt" ] && continue
-    "$WL/tools/toolroot-bin/openssl" req -newkey rsa:3072 -nodes -x509 -sha256 -days 7 \
-        -subj "/CN=Way ephemeral $name/" \
-        -keyout "$TMPDIR/keys/$name.key.new" -out "$TMPDIR/keys/$name.crt.new" 2>/dev/null
-    mv "$TMPDIR/keys/$name.crt.new" "$TMPDIR/keys/$name.crt"
-    mv "$TMPDIR/keys/$name.key.new" "$TMPDIR/keys/$name.key"
+    missing="$missing $name"
 done
+if [ -n "$missing" ] && [ "$debian" = 1 ]; then
+    # Owner decision 10: on Debian the test keys are issued in a builder guest
+    # (tools/release/guest-step-run.sh), with Debian's openssl from the pinned snapshot; only the
+    # keys and their certificates come back, into the scratch's keys folder (mode 600).
+    issue=$(mktemp -d "$TMPDIR/keys-issue.XXXXXXXX")
+    {
+        echo 'set -eu'
+        for name in $missing; do
+            printf 'openssl req -newkey rsa:3072 -nodes -x509 -sha256 -days 7 -subj "/CN=Way ephemeral %s/" -keyout "$OUT/%s.key" -out "$OUT/%s.crt" 2>/dev/null\n' \
+                "$name" "$name" "$name"
+        done
+    } > "$issue/steps.sh"
+    WL_GUEST_STEP_KEYS_BACK=1 WL_GUEST_STEP_RESULTS_SIZE=64M sh "$WL/tools/release/guest-step-run.sh" test-keys "$issue"
+    for name in $missing; do
+        [ -s "$issue/out/$name.key" ] && [ -s "$issue/out/$name.crt" ] || { echo "prepare: the guest issued no $name key" >&2; exit 1; }
+        # Reads: the key is the certificate's.
+        [ "$("$WL/tools/toolroot-bin/openssl" pkey -in "$issue/out/$name.key" -pubout)" = \
+          "$("$WL/tools/toolroot-bin/openssl" x509 -in "$issue/out/$name.crt" -noout -pubkey)" ] ||
+            { echo "prepare: the issued $name key is not its certificate's" >&2; exit 1; }
+        install -m 600 "$issue/out/$name.key" "$TMPDIR/keys/$name.key.new"
+        install -m 644 "$issue/out/$name.crt" "$TMPDIR/keys/$name.crt.new"
+        mv "$TMPDIR/keys/$name.crt.new" "$TMPDIR/keys/$name.crt"
+        mv "$TMPDIR/keys/$name.key.new" "$TMPDIR/keys/$name.key"
+    done
+    rm -f -- "$issue"/out/*.key
+    echo "prepare: test keys issued in the builder guest:$missing" >&2
+else
+    for name in $missing; do
+        "$WL/tools/toolroot-bin/openssl" req -newkey rsa:3072 -nodes -x509 -sha256 -days 7 \
+            -subj "/CN=Way ephemeral $name/" \
+            -keyout "$TMPDIR/keys/$name.key.new" -out "$TMPDIR/keys/$name.crt.new" 2>/dev/null
+        mv "$TMPDIR/keys/$name.crt.new" "$TMPDIR/keys/$name.crt"
+        mv "$TMPDIR/keys/$name.key.new" "$TMPDIR/keys/$name.key"
+    done
+fi
 cat "$TMPDIR/keys/project.key" "$TMPDIR/keys/project.crt" > "$TMPDIR/keys/module.pem.new"
 mv "$TMPDIR/keys/module.pem.new" "$TMPDIR/keys/module.pem"
 printf 'CONFIG_MODULE_SIG_KEY="way-module-signing.pem"\n' > "$TMPDIR/signing.config.new"

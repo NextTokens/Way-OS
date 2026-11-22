@@ -22,8 +22,10 @@ debian)
     guest) export WL_KERNEL_BUILDER=guest ;;
     *) echo "way-release: on Debian the release kernel is built and its modules signed in the builder guest; WL_KERNEL_BUILDER=$WL_KERNEL_BUILDER is refused" >&2
        exit 2 ;;
-    esac ;;
-ubuntu) pin=image/guest/way-boot.pref ;;
+    esac
+    # The release test hierarchy is issued in a builder guest too (tools/release/guest-issue.sh).
+    issuer="sh tools/release/guest-issue.sh" ;;
+ubuntu) pin=image/guest/way-boot.pref; issuer=$tool ;;
 *) echo "way-release: no release test image for the base WL_INSTANCE_DIST=$DIST (ubuntu or debian)" >&2; exit 2 ;;
 esac
 release_space
@@ -47,7 +49,7 @@ secureboot_keys
 # A scratch whose keys were retired is not resumed: its hierarchy is removed there, under the
 # same lock, a new one starts, and everything the old one signed is rebuilt and signed again below.
 # shellcheck disable=SC2086
-release_create_keys $tool
+release_create_keys $issuer
 # The keys of prepare.sh are still this scratch's (nothing retired them while the lock changed).
 secureboot_keys_complete "$WL_SECUREBOOT_SCRATCH" || {
     echo 'way-release: the Secure Boot keys of the scratch changed while its hierarchy was made' >&2

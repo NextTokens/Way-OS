@@ -214,7 +214,7 @@ printf -- '-----BEGIN RSA PRIVATE KEY-----\nstand-in, not a key\n' > "$scratch/s
 
 # A release step that starts while the build makes the hierarchy waits for keys-complete or
 # refuses; it never enters a half-made hierarchy.
-grep -q '^release_create_keys \$tool$' tools/release/build-test-image.sh ||
+grep -q '^release_create_keys \$issuer$' tools/release/build-test-image.sh ||
     fail 'build-test-image.sh does not make its keys through release_create_keys'
 cat > "$base/slow-tool.sh" <<'TOOL'
 # Stand-in for tools/release/release.py: init writes one key, pauses, then the others.

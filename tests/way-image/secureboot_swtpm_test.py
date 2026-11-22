@@ -23,10 +23,34 @@ TOOLROOT = ROOT / 'local/toolroot-debian'
 
 
 def env(scratch, **extra):
-    base = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT', 'WL_SWTPM', 'WL_SECUREBOOT_SCRATCH')}
+    base = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT', 'WL_SWTPM', 'WL_SECUREBOOT_SCRATCH', 'WL_KERNEL_OUT',
+                                                               'WL_KERNEL_GUEST_BOOT', 'WL_GUEST_STEP_KERNEL')}
     base.update(WL_INSTANCE_DIST='debian', WL_SECUREBOOT_SCRATCH=str(scratch), WL_SECUREBOOT_KEYS_LOCKED='1')
     base.update({k: str(v) for k, v in extra.items()})
     return base
+
+
+def seed(scratch):
+    """Throwaway test keys, made here as fixtures: on Debian prepare.sh issues missing ones only in a
+    builder guest (owner decision 10), which this host test does not start."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+    import datetime
+    (scratch / 'keys').mkdir(parents=True, mode=0o700)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    for name in ('pk', 'kek', 'project', 'rogue', 'model'):
+        key = ec.generate_private_key(ec.SECP256R1())
+        subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f'Way fixture {name}')])
+        cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject).public_key(key.public_key())
+                .serial_number(x509.random_serial_number()).not_valid_before(now)
+                .not_valid_after(now + datetime.timedelta(days=1)).sign(key, hashes.SHA256()))
+        path = scratch / 'keys' / f'{name}.key'
+        path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                           serialization.NoEncryption()))
+        path.chmod(0o600)
+        (scratch / 'keys' / f'{name}.crt').write_bytes(cert.public_bytes(serialization.Encoding.PEM))
 
 
 def prepare(scratch, **extra):
@@ -73,11 +97,17 @@ def main():
             code, text = prepare(scratch, **extra)
             check(f'refused: {label}', code != 0 and words in text and not keys(scratch), text)
 
+        unseeded = work / 'unseeded'
+        code, text = prepare(unseeded, WL_TOOLROOT=TOOLROOT)
+        check('missing test keys with no builder kernel named: refused, no key issued here',
+              code != 0 and 'runs in a builder guest' in text and not list((unseeded / 'keys').glob('*.key')), text)
         default_scratch = work / 'default-scratch'
+        seed(default_scratch)
         code, text = prepare(default_scratch)
         check('prepared from the default Debian tool root, complete', code == 0 and complete(default_scratch), text)
 
         scratch = work / 'scratch'
+        seed(scratch)
         code, text = prepare(scratch, WL_TOOLROOT=TOOLROOT)
         check('prepared from the explicitly selected Debian tool root, complete', code == 0 and complete(scratch, WL_TOOLROOT=TOOLROOT), text)
         before = keys(scratch)

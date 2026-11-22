@@ -1,0 +1,48 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The release test hierarchy issued in a Debian builder guest (owner decision 10), with the
+# interface tools/release/common.sh's release_create_keys gives its tool:
+#   sh tools/release/guest-issue.sh init <folder>         the root, its roles and the next kernel
+#                                                         subkey (kernel-next), in one guest session
+#   sh tools/release/guest-issue.sh issue <folder> <name> confirms <name>'s key and certificate are
+#                                                         there (issued with the hierarchy by init)
+# In the guest, tools/release/release.py init and issue run with Debian's openssl from the pinned
+# snapshot (tools/release/guest-step-run.sh); the keys and certificates come back into <folder>
+# (mode 700, keys 600), nothing else.
+set -eu
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$WL"
+fail() { echo "way-release: $*" >&2; exit 1; }
+case "${1:-}" in
+init)
+    [ $# -eq 2 ] || fail 'usage: guest-issue.sh init <folder>'
+    dest=$2
+    [ ! -e "$dest" ] && [ ! -L "$dest" ] || fail "$dest exists already"
+    parent=$(dirname -- "$dest")
+    issue=$(mktemp -d "$parent/release-issue.XXXXXXXX")
+    cat > "$issue/steps.sh" <<'STEPS'
+set -eu
+python3 tools/release/release.py init "$WORK/release"
+python3 tools/release/release.py issue "$WORK/release" kernel-next
+cp -a "$WORK/release" "$OUT/release"
+openssl version > "$OUT/openssl.version"
+STEPS
+    WL_GUEST_STEP_KEYS_BACK=1 WL_GUEST_STEP_RESULTS_SIZE=64M sh tools/release/guest-step-run.sh release-keys "$issue"
+    mkdir -m 700 "$dest.new"
+    for file in "$issue"/out/release/*; do
+        case "$file" in
+        *.key) install -m 600 "$file" "$dest.new/${file##*/}" ;;
+        *.crt) install -m 644 "$file" "$dest.new/${file##*/}" ;;
+        *) fail "the guest returned another file than keys and certificates: ${file##*/}" ;;
+        esac
+    done
+    mv -T "$dest.new" "$dest"
+    rm -f -- "$issue"/out/release/*.key
+    echo "way-release: test release hierarchy issued in the builder guest ($(cat "$issue/out/openssl.version"))"
+    ;;
+issue)
+    [ $# -eq 3 ] || fail 'usage: guest-issue.sh issue <folder> <name>'
+    [ -s "$2/$3.key" ] && [ -s "$2/$3.crt" ] || fail "no $3 subkey in $2: the guest issues the subkeys with the hierarchy (init)"
+    ;;
+*) fail 'usage: guest-issue.sh init <folder> | issue <folder> <name>' ;;
+esac

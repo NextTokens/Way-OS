@@ -6,9 +6,11 @@ Every tracked script under tests/ (shell and Python) is read, except the host un
 fixtures are signed with throwaway keys and never boot: *_test.*, *-test.*, selftest.*,
 fixtures.py) and the scripts that run only inside a guest (their first lines say GUEST ONLY, or
 "Runs only as root inside"). A line that calls the package downloader (apt-get or apt, download or source;
-an install runs only in a guest, which is refused one elsewhere), the signer (sbsign) or the UKI
-assembler (ukify, called or named by its path) fails the test, unless it lies in a region marked
-`<earlier-base>` ... `</earlier-base>` (the earlier base's own steps, removed with it by unit B10)
+an install runs only in a guest, which is refused one elsewhere), the signer (sbsign), the UKI
+assembler (ukify, called or named by its path) or the variable store tool (virt-fw-vars) fails the
+test, unless it lies in a region marked `<earlier-base>` ... `</earlier-base>` (the earlier base's
+own steps, removed with it by unit B10), or `<in-guest>` ... `</in-guest>` (the text of a step the
+script hands to a builder guest, tools/release/guest-step-run.sh)
 or the script is in OUTSTANDING below, each named with its reason; a listed script with no such
 line any more fails too, so the list only shrinks. Comment lines are skipped. And: the refusal
 walk (tests/way-secureboot/refusals.sh) fails loudly, with the probe build's own error and a
@@ -27,10 +29,13 @@ ROOT = Path(__file__).resolve().parents[2]
 DOWNLOAD = re.compile(r'\bapt-get\s+(download|source)\b|\bapt\s+(download|source)\b')
 SIGN = re.compile(r"(^|[\s;&|(`$])sbsign(\s|$)|['\"]sbsign['\"]")
 UKIFY = re.compile(r"systemd/ukify\b|(^|[\s;&|(`$])ukify\s+build\b|['\"]ukify['\"]")
+# The variable store tool, which finalises firmware variables (an enrolment, a revocation).
+VARS = re.compile(r"\bvirt-fw-vars\b")
 # Host steps on the Debian path that remain, under owner decision 10, until they move into a
 # builder guest. Each is reported as OUTSTANDING by name.
 OUTSTANDING = {
-    'tests/way-release/host.py': 'the release suite signs its refusal fixtures with the release roles here (unit B7.4)',
+    'tests/way-release/host.py': 'the release suite signs its refusal fixtures with its own fixture hierarchy here '
+                                 '(its revocations run in a builder guest since unit B7.4)',
 }
 HOST_TEST = re.compile(r'(_test|-test)\.(py|sh)$|(^|/)selftest\.(py|sh)$|(^|/)fixtures\.py$')
 
@@ -44,14 +49,15 @@ def hits(text):
     found, earlier = [], False
     for number, line in enumerate(text.splitlines(), 1):
         stripped = line.strip()
-        if '<earlier-base>' in stripped:
+        if '<earlier-base>' in stripped or '<in-guest>' in stripped:
             earlier = True
-        if '</earlier-base>' in stripped:
+        if '</earlier-base>' in stripped or '</in-guest>' in stripped:
             earlier = False
             continue
         if earlier or stripped.startswith('#'):
             continue
-        for kind, pattern in (('package download', DOWNLOAD), ('host signing', SIGN), ('host UKI assembly', UKIFY)):
+        for kind, pattern in (('package download', DOWNLOAD), ('host signing', SIGN), ('host UKI assembly', UKIFY),
+                              ('variable store', VARS)):
             if pattern.search(line):
                 found.append(f'{number}: {kind}: {stripped[:100]}')
     return found
@@ -94,6 +100,8 @@ def main():
                  'ukify build --linux=k', "subprocess.run(['ukify', 'build'])"):
         check(f'a script with "{line[:30]}" is found', hits(line + '\n') != [])
     check('a marked earlier-base region is not', hits('# <earlier-base>\nsbsign --key k\n# </earlier-base>\n') == [])
+    check('a marked guest step is not', hits('# <in-guest>\nX = "virt-fw-vars -i v"\n# </in-guest>\n') == [])
+    check('a host call of the variable store tool is found', hits('python3 "$S/tools/usr/bin/virt-fw-vars" -i v\n') != [])
     check('a comment is not', hits('# sbsign --key k\n') == [])
     check('a name that only mentions the package is not', hits("tools='systemd-ukify systemd-boot-efi'\n") == [])
     # tests/way-secureboot/refusals.sh with a probe build that fails: the walk fails loudly, with

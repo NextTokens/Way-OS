@@ -40,6 +40,7 @@ import audit  # noqa: E402
 import signatures  # noqa: E402
 from disk import copy_in, copy_out  # noqa: E402
 from release import sections, way_generation  # noqa: E402
+import guest_step  # noqa: E402
 
 work = ROOT / 'local/tmp/way-releasekeys' / ('host-' + secrets.token_hex(4))
 keys = work / 'keys'
@@ -291,6 +292,14 @@ def uki(gate):
     # Revocation raises the generation above the image it revokes.
     variables = SCRATCH / 'firmware/enrolled.fd'
     assert variables.is_file(), 'build the release image first'
+    rotated = work / 'rotated.efi'
+    if os.environ.get('WL_INSTANCE_DIST', 'debian') == 'debian':
+        # Owner decision 10: the revocations, the rotated UKI's SBAT change and its kernel-next
+        # signature run in a builder guest (tools/release/guest-step-run.sh), with Debian's
+        # virt-fw-vars and sbsigntool; each case's verdict is judged here.
+        revocations_in_guest(variables, unsigned, signed, gate, rotated)
+        return unsigned, signed, rotated
+    # <earlier-base> the earlier base only (unit B10 removes it): the same cases here.
     env = {**os.environ, 'PYTHONPATH': str(TOOLS)}
 
     def revoke(image, generation, *more, refused=None):
@@ -301,7 +310,6 @@ def uki(gate):
     revoke(signed, 1, refused='must raise the SBAT generation above 1')
     revoke(signed, 2)
     assert way_generation((work / 'next.sbat').read_text()) == 2
-    rotated = work / 'rotated.efi'
     tool('sbat-set', unsigned, rotated, '--generation', '2')
     assert way_generation(sections(rotated)['.sbat']) == 2
     tool('sbat-set', rotated, work / 'downgrade.efi', '--generation', '1',
@@ -314,7 +322,58 @@ def uki(gate):
            refused='must raise the SBAT generation above 2')
     revoke(work / 'next.efi', 3, '--name', 'kernel-next')
     revoke(work / 'next.efi', 3, refused='exactly one signature, by kernel')
+    # </earlier-base>
     return unsigned, signed, rotated
+
+
+# <in-guest> the step's text, run in a builder guest (tools/release/guest-step.sh)
+GUEST_REVOCATIONS = r'''set -eu
+T="python3 tools/release/release.py"
+V=$(command -v virt-fw-vars)
+mkdir -p "$WORK/gate" "$OUT/gate"
+refused() {
+    want=$1; shift
+    if "$@" > "$WORK/case.out" 2> "$WORK/case.err"; then
+        echo "accepted, expected a refusal: $want" >&2; exit 1
+    fi
+    grep -qF -- "$want" "$WORK/case.err" || { echo "refused for another reason than '$want': $(tail -n 2 "$WORK/case.err")" >&2; exit 1; }
+    echo "refused: $want" >> "$OUT/cases.txt"
+}
+done_() { label=$1; shift; "$@" >> "$WORK/done.log" 2>&1 || { tail -n 5 "$WORK/done.log" >&2; exit 1; }; echo "done: $label" >> "$OUT/cases.txt"; }
+revoke() { uki=$1 generation=$2; shift 2; $T revoke "$KEYS" "$IN/enrolled.fd" "$OUT/revoked.fd" "$OUT/next.sbat" "$V" --uki "$uki" --generation "$generation" "$@"; }
+refused 'must raise the SBAT generation above 1' revoke "$IN/signed.efi" 1
+done_ revoke revoke "$IN/signed.efi" 2
+cp "$OUT/next.sbat" "$OUT/next-2.sbat"
+done_ sbat-set $T sbat-set "$IN/unsigned.efi" "$OUT/rotated.efi" --generation 2
+refused 'SBAT generation cannot decrease' $T sbat-set "$OUT/rotated.efi" "$WORK/downgrade.efi" --generation 1
+done_ manifest-create $T manifest-create "$KEYS" "$WORK/gate/next.manifest" "$OUT/rotated.efi"
+done_ sign-efi $T sign-efi "$KEYS" kernel "$OUT/rotated.efi" "$OUT/next.efi" --name kernel-next --manifest "$WORK/gate/next.manifest"
+refused 'must raise the SBAT generation above 2' revoke "$OUT/next.efi" 2 --name kernel-next
+done_ revoke revoke "$OUT/next.efi" 3 --name kernel-next
+cp "$OUT/next.sbat" "$OUT/next-3.sbat"
+refused 'exactly one signature, by kernel' revoke "$OUT/next.efi" 3
+cp "$WORK"/gate/next.manifest* "$OUT/gate/"
+'''
+# </in-guest>
+
+
+def revocations_in_guest(variables, unsigned, signed, gate, rotated):
+    """host.py's revocation cases, run in a builder guest; their verdicts judged here."""
+    out = guest_step.run('release-revocations', work / 'revocations', GUEST_REVOCATIONS,
+                         {'enrolled.fd': variables, 'unsigned.efi': unsigned, 'signed.efi': signed}, keys=keys)
+    cases = (out / 'cases.txt').read_text().splitlines()
+    assert cases == ['refused: must raise the SBAT generation above 1', 'done: revoke',
+                     'done: sbat-set', 'refused: SBAT generation cannot decrease', 'done: manifest-create',
+                     'done: sign-efi', 'refused: must raise the SBAT generation above 2', 'done: revoke',
+                     'refused: exactly one signature, by kernel'], cases
+    assert way_generation((out / 'next-2.sbat').read_text()) == 2
+    assert way_generation((out / 'next-3.sbat').read_text()) == 3
+    shutil.copyfile(out / 'rotated.efi', rotated)
+    assert way_generation(sections(rotated)['.sbat']) == 2
+    shutil.copyfile(out / 'next.efi', work / 'next.efi')
+    for record in (out / 'gate').iterdir():
+        shutil.copyfile(record, gate / record.name)
+    print('revocations and the kernel-next rotation in the builder guest PASS', flush=True)
 
 
 def classification(gate, unsigned, signed, rotated):

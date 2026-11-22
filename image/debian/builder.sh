@@ -94,7 +94,9 @@ builder_tools() {
     # The builder's own tools, from the pinned snapshot only (the step above made it the one
     # source and verified its indexes): never installed into the root.
     recheck builder-tools
+    # The guest build's tools (unit way-guestbld): the builder's, never part of the new root.
     apt-get install -y --no-install-recommends mmdebstrap make gcc libc6-dev libcurl4-openssl-dev \
+        rustc libpam0g-dev libssl-dev \
         > "$WAY_RESULTS/builder-tools.log" 2>&1 || { tail -20 "$WAY_RESULTS/builder-tools.log"; fail 'the builder tools'; }
     # The builder's own identity, for the host's check that none of it is in the image.
     printf 'root_uuid=%s\nroot_partuuid=%s\n' "$(blkid -s UUID -o value /dev/vda1)" \
@@ -186,6 +188,10 @@ brand_build() {
 # into "$TARGET" (its record $TARGET/etc/way/guest-built). Called once, after bootstrap_root and
 # before root_packages; nothing else of this script compiles.
 guest_build() {
+    if [ -f ./guest-build.sh ]; then
+        sh ./guest-build.sh "$TARGET"
+        return
+    fi
     sh ./ask-build.sh
     # Until the general guest build installs into its destination root itself: its programs and
     # their record, from the builder into the root.

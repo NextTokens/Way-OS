@@ -28,10 +28,16 @@ configure() {
         /etc/way /etc/wayllm/providers.d /etc/sysusers.d /etc/tmpfiles.d /etc/modules-load.d \
         /usr/local/bin /etc/polkit-1/rules.d /usr/share/polkit-1/actions \
         /usr/share/gnome-shell/extensions/way-desktop@waylinux
-    cp bin/agentd bin/wayconsent bin/wayagent bin/wayagent-cli bin/way-session bin/way-launch \
-        bin/way-quota-record bin/way-agent-run bin/way-desktop-presenter /usr/lib/way-w1/
-    cp bin/way-firstboot bin/way-ai-setup bin/way-audit-verify /usr/lib/way-image/
-    install -m 755 bin/way-auditlog /usr/lib/way-auditlog/
+    if [ -f guest-build.sh ]; then
+        # Every compiled program is installed by guest-build.sh (the builder's guest_build); the
+        # agent launcher is a script.
+        cp bin/way-agent-run /usr/lib/way-w1/
+    else
+        cp bin/agentd bin/wayconsent bin/wayagent bin/wayagent-cli bin/way-session bin/way-launch \
+            bin/way-quota-record bin/way-agent-run bin/way-desktop-presenter /usr/lib/way-w1/
+        cp bin/way-firstboot bin/way-ai-setup bin/way-audit-verify /usr/lib/way-image/
+        install -m 755 bin/way-auditlog /usr/lib/way-auditlog/
+    fi
     install -m 755 guest/audit-check /usr/lib/way-image/
     cp guest/session /usr/lib/way-image/session
     cp guest/agent-request /usr/lib/way-image/agent-request
@@ -78,7 +84,8 @@ WRAPPER
 exec /usr/local/bin/ai "$@"
 WRAPPER
     chmod 755 /usr/lib/way-desktop/ask
-    install -m 755 bin/way-ai-setup-client /usr/local/bin/way-ai-setup
+    # The owner's client of the setup service (installed by guest-build.sh when it is there).
+    [ -f guest-build.sh ] || install -m 755 bin/way-ai-setup-client /usr/local/bin/way-ai-setup
     install -m 644 guest/49-way-ai-setup.rules /etc/polkit-1/rules.d/49-way-ai-setup.rules
     install -m 644 guest/org.waylinux.ai-setup.policy /usr/share/polkit-1/actions/org.waylinux.ai-setup.policy
     cat > /usr/local/bin/way-restart-demo <<'WRAPPER'

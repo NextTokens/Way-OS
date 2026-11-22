@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The regular files of the Debian image's fresh root that no package owns, and why each is there
+# (image/packages/check.py --base debian, rule N1: any other file of no package fails). One line
+# each: a glob (fnmatch: '*' matches '/' too) of a path in the root, then its reason. The
+# generated ones were measured on two fresh roots of the list (unit B3b, F2) and on the image.
+#
+# Made by dpkg and by package scripts and triggers at installation:
+var/lib/dpkg/*                                      dpkg's database, its file lists, scripts, triggers, alternatives
+var/cache/debconf/*                                 debconf's database
+var/lib/ucf/*                                       ucf's registry of configuration files
+var/lib/pam/*                                       pam-auth-update's records
+etc/pam.d/common-*                                  pam-auth-update's PAM stacks (provision-prompt.sh adds its session line)
+usr/share/mime/*                                    update-mime-database (shared-mime-info's trigger)
+*/__pycache__/*.pyc                                 py3compile at installation
+etc/ssl/certs/ca-certificates.crt                   update-ca-certificates
+etc/ld.so.cache                                     ldconfig
+usr/lib/udev/hwdb.bin                               systemd-hwdb update
+usr/share/glib-2.0/schemas/gschemas.compiled        glib-compile-schemas (GSettings' trigger)
+usr/share/icons/*/icon-theme.cache                  gtk-update-icon-cache
+usr/share/applications/mimeinfo.cache               update-desktop-database
+usr/lib/x86_64-linux-gnu/gio/modules/giomodule.cache        gio-querymodules
+usr/lib/x86_64-linux-gnu/gtk-4.0/4.0.0/printbackends/giomodule.cache  gio-querymodules
+usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders.cache          gdk-pixbuf-query-loaders
+usr/lib/x86_64-linux-gnu/gtk-3.0/3.0.0/immodules.cache                gtk-query-immodules-3.0
+var/lib/systemd/catalog/database                    journalctl --update-catalog
+var/lib/systemd/deb-systemd-helper-enabled/*        deb-systemd-helper's records of enabled units
+var/lib/systemd/deb-systemd-user-helper-enabled/*   deb-systemd-helper's records of enabled user units
+var/cache/man/*                                     man-db's index
+var/lib/man-db/auto-update                          man-db
+var/cache/fontconfig/*                              fc-cache
+var/cache/dictionaries-common/*                     dictionaries-common
+etc/dictionaries-common/*                           dictionaries-common
+var/lib/emacsen-common/*                            emacsen-common's records
+etc/xml/*                                           xml-core's catalogs
+etc/sgml/catalog                                    sgml-base's catalog
+var/lib/xml-core/*                                  xml-core
+var/lib/sgml-base/*                                 sgml-base
+usr/share/info/dir                                  install-info's index
+var/lib/python/python3.13_installed                 python3's record
+var/lib/shells.state                                add-shell's record
+etc/shells                                          add-shell
+etc/passwd                                          the accounts (base-passwd, adduser, systemd-sysusers)
+etc/passwd-                                         the accounts' backup
+etc/group                                           the accounts
+etc/group-                                          the accounts' backup
+etc/shadow                                          the accounts
+etc/shadow-                                         the accounts' backup
+etc/gshadow                                         the accounts
+etc/gshadow-                                        the accounts' backup
+etc/subuid                                          the accounts
+etc/subgid                                          the accounts
+etc/.pwd.lock                                       the accounts' lock
+etc/security/opasswd                                libpam-modules
+etc/apparmor.d/local/*                              apparmor's local overrides, made empty by its packages
+etc/apparmor.d/tunables/home.d/*                    apparmor
+etc/apparmor.d/tunables/xdg-user-dirs.d/*           apparmor
+etc/default/locale                                  locales
+etc/environment                                     libpam-modules
+etc/inputrc                                         readline-common
+etc/profile                                         base-files' template, copied by its postinst
+etc/hosts.allow                                     libwrap0
+etc/hosts.deny                                      libwrap0
+etc/networks                                        netbase
+etc/nsswitch.conf                                   base-files
+etc/vconsole.conf                                   kbd
+etc/modules                                         kmod
+etc/motd                                            base-files
+etc/ca-certificates.conf                            ca-certificates
+etc/initramfs-tools/modules                         initramfs-tools
+etc/X11/default-display-manager                     gdm3
+etc/gdm3/greeter.dconf-defaults                     gdm3 (ucf)
+etc/apt/listchanges.conf                            apt-listchanges (ucf)
+etc/fonts/conf.d/*                                  fontconfig's links of its settings
+etc/python3/debian_config                           python3
+etc/tmpfiles.d/screen-cleanup.conf                  screen
+usr/lib/systemd/system/screen-cleanup.service       screen's postinst
+etc/dpkg/origins/default                            base-files
+root/.bashrc                                        base-files' template
+root/.profile                                       base-files' template
+var/log/*                                           logs of the installation (the archive leaves their content out)
+var/cache/apt/*                                     APT's cache (cleaned)
+var/lib/apt/*                                       APT's state
+#
+# Made by the bootstrap and by this project's builder (image/debian/builder.sh, root.sh):
+etc/machine-id                                      empty: each clone's id is made at its boot
+etc/fstab                                           the root and the boot partition by their labels
+etc/hostname                                        the brand's host name
+etc/hosts                                           the host name's line
+etc/apt/sources.list                                the seal's note that no source is active
+etc/apt/sources.list.d/debian.sources               the seal: the two archives at the snapshot, disabled
+etc/apt/preferences.d/waylinux-refused.pref         the seal: the refused packages
+etc/apt/preferences.d/way-boot.pref                 the APT pin of decision 9
+etc/way/*                                           this project's records (manifest, snapshot, packages, guest build)
+etc/wayllm/*                                        the broker's configuration folders
+opt/way-ask/*                                       the Ask programs built in the guest (etc/way/guest-built)
+usr/lib/way-w1/*                                    this project's programs (the manifest)
+usr/lib/way-image/*                                 this project's programs (the manifest)
+usr/lib/way-desktop/*                               this project's programs
+usr/lib/way-auditlog/*                              this project's programs (the manifest)
+usr/lib/way-prompt/*                                the trusted screens (provision-prompt.sh)
+usr/lib/security/pam_way_rights.so                  the trusted screens' PAM module
+usr/local/bin/*                                     this project's commands
+usr/share/gnome-shell/extensions/way-desktop@waylinux/*   this project's desktop extension
+usr/share/polkit-1/actions/org.waylinux.ai-setup.policy   the AI setup's polkit action
+etc/polkit-1/rules.d/49-way-ai-setup.rules          the AI setup's polkit rule
+etc/polkit-1/rules.d/50-way-image.rules             the image's polkit rule
+etc/sysusers.d/way-*.conf                           this project's accounts
+etc/tmpfiles.d/way-*.conf                           this project's runtime folders
+etc/modules-load.d/way.conf                         our kernel's modules to load
+etc/sysctl.d/99-way-kernel-exposure.conf            the kernel exposure settings
+etc/udev/rules.d/70-way-auditlog.rules              the audit collector's device
+etc/udev/rules.d/99-way-prompt.rules                the trusted screens' devices
+etc/dbus-1/system.d/*                               the trusted screens' D-Bus policy
+etc/pam.d/way-prompt                                the trusted screens' PAM stack
+etc/pam.d/way-phrase                                the trusted screens' PAM stack
+etc/way-prompt/*                                    the trusted screens' state
+etc/systemd/system/*                                this project's units, drop-ins, masks and enablement links
+etc/dconf/profile/user                              the desktop's settings profile
+etc/dconf/db/local.d/*                              the desktop's settings
+etc/dconf/db/local                                  dconf update's compiled settings
+etc/initramfs-tools/conf.d/way-image.conf           the initrd's settings
+etc/default/grub.d/99-way-image.cfg                 the loader's settings
+usr/lib/modules/*                                   our kernel's modules (the module rule)

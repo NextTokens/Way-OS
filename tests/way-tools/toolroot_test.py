@@ -1014,6 +1014,7 @@ class ToolrootCcTest(unittest.TestCase):
         program.chmod(0o755)
         (root / 'etc/ssl').mkdir(parents=True, exist_ok=True)
         (root / 'etc/ssl/openssl.cnf').write_text('# stand-in\n', encoding='ascii')
+        (root / 'usr/lib/x86_64-linux-gnu').mkdir(parents=True, exist_ok=True)
         manifest = root / 'MANIFEST'
         text = manifest.read_text() if manifest.exists() else ''
         if '\nopenssl ' not in '\n' + text:
@@ -1080,6 +1081,35 @@ class ToolrootCcTest(unittest.TestCase):
             self.assertEqual(result.stdout.strip(), os.path.realpath(saved))
             result = self.run_cc('openssl', ['version'], {'WL_TOOLROOT': 'local/toolroot-debian'})
             self.assertEqual(result.returncode, 0, result.stderr)
+            # The library folder linked out of the root, its module and engine folders linked
+            # back inside (so that their own checks pass): refused, nothing runs.
+            lib = self.debian / 'usr/lib/x86_64-linux-gnu'
+            lib_saved = lib.with_name('x86_64-linux-gnu.saved')
+            had_lib = lib.exists() or lib.is_symlink()
+            if had_lib:
+                lib.rename(lib_saved)
+            outside_lib = Path(self.tmp.name) / 'outside-lib'
+            outside_lib.mkdir(exist_ok=True)
+            back = self.debian / 'usr/lib/back-inside'
+            back.mkdir(parents=True, exist_ok=True)
+            for name in ('ossl-modules', 'engines-3'):
+                if not (outside_lib / name).is_symlink():
+                    (outside_lib / name).symlink_to(back)
+            lib.symlink_to(outside_lib)
+            call = self.debian / 'openssl-call'
+            if call.exists():
+                call.unlink()
+            try:
+                result = self.run_cc('openssl', ['req', '-x509'], {'WL_TOOLROOT': 'local/toolroot-debian'})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('the openssl library folder', result.stderr)
+                self.assertIn(f'resolves to {os.path.realpath(outside_lib)}, outside the selected tool root',
+                              result.stderr)
+                self.assertFalse(call.exists())
+            finally:
+                lib.unlink()
+                if had_lib:
+                    lib_saved.rename(lib)
             # A configuration file that is a link out of the root: refused before anything runs.
             conf = self.debian / 'etc/ssl/openssl.cnf'
             conf.unlink()

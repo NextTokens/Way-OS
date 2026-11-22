@@ -38,7 +38,7 @@ fi
 root=$WL_TOOLROOT_SELECTED
 root_physical=$(cd "$root" && pwd -P) || fail "the selected tool root $root cannot be entered"
 # A usable tool-root program: the root's MANIFEST lists the openssl package, and the program,
-# its configuration file and its module and engine folders resolve PHYSICALLY (links and '..'
+# its configuration file, its library folder and its module and engine folders resolve PHYSICALLY (links and '..'
 # followed) inside the selected root, checked before anything is run. A link that leaves the
 # root is refused with both paths.
 grep -q '^openssl ' "$root/MANIFEST" 2>/dev/null ||
@@ -57,7 +57,7 @@ if [ "${1:-}" = --way-resolve ]; then printf '%s\n' "$program"; exit 0; fi
 conf=$(inside "$root/etc/ssl/openssl.cnf" "openssl configuration" -e) || exit 1
 modules=$(inside "$root/usr/lib/x86_64-linux-gnu/ossl-modules" "openssl module folder" -m) || exit 1
 engines=$(inside "$root/usr/lib/x86_64-linux-gnu/engines-3" "openssl engine folder" -m) || exit 1
-LD_LIBRARY_PATH="$root/usr/lib/x86_64-linux-gnu"
+LD_LIBRARY_PATH=$(inside "$root/usr/lib/x86_64-linux-gnu" "openssl library folder" -e) || exit 1
 OPENSSL_CONF=$conf
 OPENSSL_MODULES=$modules
 OPENSSL_ENGINES=$engines

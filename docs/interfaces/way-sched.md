@@ -5,8 +5,12 @@ workload, active mode does not beat the kernel's default scheduler: median
 wake-up lateness rises from 63.49 us to 1320.38 us and the 99th percentile from
 2073.07 us to 2328.49 us. Throughput differences are small. Shadow itself is a
 simple BPF fair scheduler, and also has worse latency than the kernel default.
-Leave the kernel default running outside experiments; no service or boot script installs or
-starts this scheduler automatically.
+Leave the kernel default running outside experiments. `scx_way` is started manually inside a
+QEMU guest by `tests/way-sched/run.sh` (via `tests/way-sched/test.sh`); the image package and
+program lists (`image/packages/preview.list`, `image/packages/own.list`,
+`image/packages/debian/preview.list`, `image/packages/debian/own.list`, `image/programs.policy`)
+and unit files (`image/guest/*.service`, `image/debian/*.service`) name no `scx_way` loader or
+service.
 
 BPF loading and scheduler tests run inside QEMU guests. No kernel
 patch is needed. The 2026-11-14 measurements ran on kernel commit
@@ -58,8 +62,8 @@ default wall-time limit is 240 seconds (`WL_VM_SECONDS` overrides it).
 `tools/run-vm.sh` with separate `way-sched-test` / `way-sched-measure` images.
 The loaders `scx_way` and `scx_broken` check for the harness's
 `way.sched_guest=1` kernel-command-line token before opening a BPF object. This
-is an operational guard, not a security boundary. The unmodified `scx_simple`
-example has no such guard and should also be run inside a guest.
+is an operational guard, not a security boundary. The example loader `scx_simple`
+has no such guard. Run the unmodified `scx_simple` example inside the guest.
 
 Inside that guest, the interface is:
 
@@ -140,9 +144,9 @@ such a scheduler can be stall-killed over its parked waiters first:
 sched_ext: way: watchdog timeout 1000ms <= rescue overload threshold 4096ms
 ```
 
-Until wave 13 both `scx_way` and `scx_broken` asked for 1000 ms with rescue at
-its defaults, so a `run.sh test` boot printed it seven times (five `way`
-loads, two `way_broken`).
+Before 2026-11-18 (wave 13), both `scx_way` and `scx_broken` asked for 1000 ms
+with rescue at its defaults, so a `run.sh test` boot printed it seven times
+(five `way` loads, two `way_broken`).
 
 Neither scheduler uses rescue. Their ops have no `sub_attach`, so the
 kernel refuses sub-schedulers under them (`-EOPNOTSUPP`, `sub.c`), and with no

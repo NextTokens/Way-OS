@@ -98,3 +98,17 @@ libisl23
 libmpc3
 libmpfr6
 libgmp10
+
+# The guest runtime, unpacked under <root>/guest (never on env.sh's search paths, so no
+# host program loads these): the TPM emulator the TPM test guests start, the libraries it
+# loads and the C library's shared files and loader. tools/toolroot-closure.sh copies a
+# program with its libraries from here into a guest payload.
+[guest]
+swtpm
+swtpm-libs
+libtpms0
+libseccomp2
+libssl3t64
+libzstd1
+zlib1g
+libc6

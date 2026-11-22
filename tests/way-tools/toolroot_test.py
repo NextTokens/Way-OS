@@ -229,8 +229,15 @@ class ToolrootTests(unittest.TestCase):
         # The C library's shared files would shadow the machine's through env.sh's
         # LD_LIBRARY_PATH (the tool root's library folder comes first there).
         self.assertNotIn('libc6', names)
+        # They come in the guest runtime instead, with the TPM emulator the guests run.
+        host, guest = toolroot.read_package_sections(real_list)
+        self.assertEqual(host, names)
+        for name in ('swtpm', 'swtpm-libs', 'libtpms0', 'libc6'):
+            self.assertIn(name, guest)
 
-        for bad_text in ('m4=1.4.19-8\n', 'm4 1.4.19-8\n', 'm4\nm4\n', '# only comment\n'):
+        for bad_text in ('m4=1.4.19-8\n', 'm4 1.4.19-8\n', 'm4\nm4\n', '# only comment\n',
+                         '[guest]\nm4\n', 'm4\n[guest]\n', 'm4\n[guest]\nx\n[guest]\ny\n',
+                         'm4\n[guest]\nx\nx\n', 'm4\n[host]\nx\n'):
             path = self.root / 'bad.list'
             path.write_text(bad_text, encoding='utf-8')
             with self.assertRaises(check.Refusal):
@@ -263,6 +270,24 @@ class ToolrootTests(unittest.TestCase):
             off = toolroot.run(pkg_list, pins_path, cache, dest, self.root, offline=True)
         self.assertEqual(offline_opener.requested, [])
         self.assertEqual(off['fetched_files'], 0)
+
+    def test_guest_section_unpacks_under_guest(self):
+        pins_path, pkg_list, responses, deb_new, deb_all = self._fixture()
+        pkg_list.write_text('pkgconf\n[guest]\nsample-data\npkgconf\n', encoding='utf-8')
+        cache = self.root / 'cache'
+        dest = self.root / 'local/toolroot-debian'
+        with mock.patch.object(fetcher, 'OPENER', FakeOpener(responses)):
+            result = toolroot.run(pkg_list, pins_path, cache, dest, self.root)
+        self.assertEqual([i['package'] for i in result['guest_resolved']], ['sample-data', 'pkgconf'])
+        self.assertFalse((dest / 'usr/share/sample').exists())
+        self.assertEqual((dest / 'guest/usr/share/sample/data').read_bytes(), b'sample\n')
+        self.assertEqual((dest / 'guest/usr/bin/pkgconf').read_bytes(), b'new-binary\n')
+        self.assertEqual((dest / 'MANIFEST').read_text(encoding='ascii').splitlines(),
+                         [f'pkgconf 1.8.1-4+deb13u1 amd64 {sha(deb_new)}'])
+        self.assertEqual((dest / 'guest/MANIFEST').read_text(encoding='ascii').splitlines(), [
+            f'pkgconf 1.8.1-4+deb13u1 amd64 {sha(deb_new)}',
+            f'sample-data 2.0-1 all {sha(deb_all)}',
+        ])
 
     def test_refuses_corrupt_inrelease_packages_deb_and_non_main(self):
         cases = [

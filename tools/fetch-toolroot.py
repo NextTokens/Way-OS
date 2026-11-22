@@ -30,6 +30,8 @@ PKG_NAME = re.compile(r'^[a-z0-9][a-z0-9+.-]+$')
 DEBS_LIMIT = 2 * 1024 ** 3
 INRELEASE_LIMIT = 300000
 TRANSIENT_HTTP = {429, 500, 502, 503, 504}
+GUEST_SECTION = '[guest]'
+GUEST_DIR = 'guest'
 
 
 def load(name, filename):
@@ -105,20 +107,35 @@ def compare_versions(left, right):
     return _compare_part(lr, rr)
 
 
-def read_package_list(path):
-    """Read tracked package names (no versions, no duplicates)."""
+def read_package_sections(path):
+    """Read tracked package names (no versions, no duplicates within a section).
+
+    Names before the line '[guest]' are the host tool root's; names after it are the
+    guest runtime's: shared libraries and programs that only test guests run, unpacked
+    under <root>/guest so that no host program finds them through env.sh.
+    """
     raw = check.small(path, 65536).decode('utf-8')
-    names, seen = [], set()
+    names, guest, seen = [], None, set()
     for line in raw.splitlines():
         text = line.split('#', 1)[0].strip()
         if not text:
             continue
+        if text == GUEST_SECTION:
+            check.require(guest is None, f'second {GUEST_SECTION} section')
+            guest, seen = [], set()
+            continue
         check.require(PKG_NAME.fullmatch(text) is not None, f'invalid package name: {text}')
         check.require(text not in seen, f'duplicate package name: {text}')
         seen.add(text)
-        names.append(text)
+        (names if guest is None else guest).append(text)
     check.require(bool(names), 'empty package list')
-    return names
+    check.require(guest is None or bool(guest), f'empty {GUEST_SECTION} section')
+    return names, guest or []
+
+
+def read_package_list(path):
+    """The host tool root's package names (the part before '[guest]')."""
+    return read_package_sections(path)[0]
 
 
 def fetch_verified(url, target, proof, cache, limit=None):
@@ -196,7 +213,7 @@ def load_indexes(cache, pin_file, offline=False):
     return snapshot, binaries, fetched_files, fetched_bytes
 
 
-def resolve_packages(names, binaries):
+def resolve_packages(names, binaries, total_size=0):
     """Select the highest pinned version for each requested package name."""
     by_name = {}
     for (pkg, ver, arch), record in binaries.items():
@@ -212,7 +229,6 @@ def resolve_packages(names, binaries):
         return 0
 
     resolved = []
-    total_size = 0
     for pkg in names:
         candidates = by_name.get(pkg)
         check.require(bool(candidates), f'package absent from pinned indexes: {pkg}')
@@ -245,8 +261,11 @@ def verify_destination(dest, repo):
     return dest_resolved
 
 
-def unpack_root(resolved, cache, dest, repo):
-    """Verify every cached .deb and unpack into a fresh directory atomically."""
+def unpack_root(resolved, cache, dest, repo, guest_resolved=()):
+    """Verify every cached .deb and unpack into a fresh directory atomically.
+
+    The guest runtime's packages are unpacked under <root>/guest, with their own
+    MANIFEST there."""
     dest = verify_destination(dest, repo)
     dest.parent.mkdir(parents=True, exist_ok=True)
     staging = dest.parent / f'.{dest.name}.staging-{os.getpid()}'
@@ -257,22 +276,33 @@ def unpack_root(resolved, cache, dest, repo):
     def _limits():
         resource.setrlimit(resource.RLIMIT_CORE, (1, 1))
 
-    unpacked_bytes = 0
-    try:
-        manifest_lines = []
-        for item in sorted(resolved, key=lambda x: x['package']):
+    def _unpack(items, target):
+        lines = []
+        for item in sorted(items, key=lambda x: x['package']):
             deb = cache / item['filename']
             proof = (item['size'], item['sha256'])
             check.require(check.digest(deb, item['size']) == proof,
                           f'cached deb digest: {item["package"]}')
-            result = subprocess.run(['dpkg-deb', '-x', str(deb), str(staging)],
+            result = subprocess.run(['dpkg-deb', '-x', str(deb), str(target)],
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     timeout=120, check=False, preexec_fn=_limits)
             check.require(result.returncode == 0,
                           f'dpkg-deb failed for {item["package"]}: '
                           f'{result.stderr.decode(errors="replace").strip()[:200]}')
-            manifest_lines.append(
+            lines.append(
                 f"{item['package']} {item['version']} {item['arch']} {item['sha256']}\n")
+        return lines
+
+    unpacked_bytes = 0
+    try:
+        manifest_lines = _unpack(resolved, staging)
+        if guest_resolved:
+            guest_dir = staging / GUEST_DIR
+            check.require(not guest_dir.exists() and not guest_dir.is_symlink(),
+                          f'a host package already made {GUEST_DIR}/')
+            guest_dir.mkdir(mode=0o755)
+            guest_lines = _unpack(guest_resolved, guest_dir)
+            (guest_dir / 'MANIFEST').write_text(''.join(guest_lines), encoding='ascii')
 
         # pkg-config is the name Kbuild asks for.
         pkgconfig = staging / 'usr/bin/pkg-config'
@@ -317,11 +347,13 @@ def unpack_root(resolved, cache, dest, repo):
 
 
 def run(packages_file, pin_file, cache, dest, repo, offline=False, plan_only=False):
-    names = read_package_list(packages_file)
+    names, guest_names = read_package_sections(packages_file)
     cache.mkdir(parents=True, exist_ok=True)
     snapshot, binaries, fetched_files, fetched_bytes = load_indexes(cache, pin_file, offline=offline)
     resolved, debs_bytes = resolve_packages(names, binaries)
-    for item in resolved:
+    guest_resolved, debs_bytes = resolve_packages(guest_names, binaries, debs_bytes)
+    host_files = {item['filename'] for item in resolved}
+    for item in resolved + [g for g in guest_resolved if g['filename'] not in host_files]:
         target = cache / item['filename']
         proof = (item['size'], item['sha256'])
         if offline:
@@ -337,10 +369,11 @@ def run(packages_file, pin_file, cache, dest, repo, offline=False, plan_only=Fal
                 fetched_bytes += item['size']
     unpacked_bytes, dangling = 0, []
     if not plan_only:
-        unpacked_bytes, dangling = unpack_root(resolved, cache, dest, repo)
+        unpacked_bytes, dangling = unpack_root(resolved, cache, dest, repo, guest_resolved)
     return {
         'snapshot': snapshot,
         'resolved': resolved,
+        'guest_resolved': guest_resolved,
         'debs_bytes': debs_bytes,
         'unpacked_bytes': unpacked_bytes,
         'fetched_files': fetched_files,
@@ -368,10 +401,12 @@ def main():
         return 1
     for link in result['dangling']:
         print(f'fetch-toolroot: warning: dangling library link {link}', file=sys.stderr)
-    print('fetch-toolroot: snapshot={snapshot} packages={count} debs_bytes={debs} '
+    print('fetch-toolroot: snapshot={snapshot} packages={count} guest_packages={guest} '
+          'debs_bytes={debs} '
           'unpacked_bytes={unpacked} fetched_files={fetched} fetched_bytes={fetched_bytes} '
           'root={root}'.format(
               snapshot=result['snapshot'], count=len(result['resolved']),
+              guest=len(result['guest_resolved']),
               debs=result['debs_bytes'], unpacked=result['unpacked_bytes'],
               fetched=result['fetched_files'], fetched_bytes=result['fetched_bytes'],
               root=args.root))

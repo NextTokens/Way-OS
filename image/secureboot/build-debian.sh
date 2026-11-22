@@ -26,6 +26,7 @@
 # selected tool root's compiler (tools/toolroot-bin first in PATH; WL_TOOLROOT by absolute path).
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/tools/toolroot-path.sh"  # the tool root's qemu-img (and the rest of tools/toolroot-bin) by name
 cd "$WL"
 export WL_INSTANCE_DIST=debian
 export WL_SECUREBOOT_SCRATCH=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot-debian}

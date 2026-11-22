@@ -45,6 +45,8 @@ import sys
 import tempfile
 import time
 import uuid
+sys.path.append(str(Path(__file__).resolve().parents[2] / 'tools'))
+import toolroot_path  # noqa: E402,F401  tools/toolroot-bin first in PATH: the tool root's qemu-img
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))

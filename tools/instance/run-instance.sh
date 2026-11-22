@@ -66,6 +66,7 @@
 set -eu
 
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/tools/toolroot-path.sh"  # the tool root's qemu-img (and the rest of tools/toolroot-bin) by name
 HERE="$WL/tools/instance"
 . "$HERE/base.sh"
 OUT="$INSTANCE_OUT"

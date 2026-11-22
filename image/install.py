@@ -9,6 +9,8 @@ from pathlib import Path
 import stat
 import subprocess
 import sys
+sys.path.append(str(Path(__file__).resolve().parents[1] / 'tools'))
+import toolroot_path  # noqa: E402,F401  tools/toolroot-bin first in PATH: the tool root's qemu-img
 
 ROOT = Path(__file__).resolve().parents[1]
 

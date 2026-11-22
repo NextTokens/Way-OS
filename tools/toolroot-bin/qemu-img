@@ -1,0 +1,30 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The names qemu-img, qemu-io and qemu-nbd (tools/toolroot-bin/qemu-io and qemu-nbd run this
+# under their name): Debian's qemu-utils of the selected tool root's [host-run] section, run
+# through that section's own Debian loader and C library (tools/toolroot-run.sh). The
+# machine's qemu-img is never taken for these names: a tool root without qemu-utils fails
+# with the fetcher line. Put this folder first in PATH (env.sh, tools/toolroot-path.sh).
+#   qemu-img --way-resolve   prints the program file this would run, and nothing else.
+#   qemu-img --way-list      prints the libraries the Debian loader would load for it.
+set -eu
+
+name=${WL_TOOLROOT_BIN_NAME:-qemu-img}
+case "$name" in
+    qemu-img|qemu-io|qemu-nbd) ;;
+    *) echo "toolroot-bin/qemu-img: unknown name $name" >&2; exit 1 ;;
+esac
+# This file by physical path (also when a test's PATH folder links to it), its checkout from it.
+self=$(realpath -e -- "$0") || { echo "toolroot-bin/$name: cannot resolve $0" >&2; exit 1; }
+WL=$(cd "${self%/*}/../.." && pwd)
+. "$WL/tools/toolroot-select.sh"
+toolroot_select || exit 1
+. "$WL/tools/toolroot-run.sh"
+# gnutls (qemu-img's LUKS and TLS code) reads a system priority file; the machine's is never read.
+GNUTLS_SYSTEM_PRIORITY_FILE=$WL_TOOLROOT_SELECTED/host-run/etc/gnutls/config
+export GNUTLS_SYSTEM_PRIORITY_FILE
+case "${1:-}" in
+    --way-resolve) toolroot_run_resolve qemu-utils "usr/bin/$name"; exit 0 ;;
+    --way-list) toolroot_run_list qemu-utils "usr/bin/$name" ;;
+esac
+toolroot_run qemu-utils "usr/bin/$name" "$name" "$@"

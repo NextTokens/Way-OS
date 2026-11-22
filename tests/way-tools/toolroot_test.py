@@ -250,7 +250,8 @@ class ToolrootTests(unittest.TestCase):
         for bad_text in ('m4=1.4.19-8\n', 'm4 1.4.19-8\n', 'm4\nm4\n', '# only comment\n',
                          '[guest]\nm4\n', 'm4\n[guest]\n', 'm4\n[guest]\nx\n[guest]\ny\n',
                          'm4\n[guest]\nx\nx\n', 'm4\n[host]\nx\n', 'm4\n[kernel-rust]\n',
-                         'm4\n[kernel-rust]\nx\n[kernel-rust]\ny\n', '[kernel-rust]\nx\n'):
+                         'm4\n[kernel-rust]\nx\n[kernel-rust]\ny\n', '[kernel-rust]\nx\n',
+                         'm4\n[host-run]\n', 'm4\n[host-run]\nx\n[host-run]\ny\n', '[host-run]\nx\n'):
             path = self.root / 'bad.list'
             path.write_text(bad_text, encoding='utf-8')
             with self.assertRaises(check.Refusal):
@@ -321,6 +322,54 @@ class ToolrootTests(unittest.TestCase):
         ])
         self.assertEqual((dest / 'MANIFEST').read_text(encoding='ascii').splitlines(),
                          [f'pkgconf 1.8.1-4+deb13u1 amd64 {sha(deb_new)}'])
+
+    def test_host_run_section_unpacks_under_host_run(self):
+        pins_path, pkg_list, responses, deb_new, deb_all = self._fixture()
+        pkg_list.write_text('pkgconf\n[host-run]\nsample-data\npkgconf\n', encoding='utf-8')
+        cache = self.root / 'cache'
+        dest = self.root / 'local/toolroot-debian'
+        with mock.patch.object(fetcher, 'OPENER', FakeOpener(responses)):
+            result = toolroot.run(pkg_list, pins_path, cache, dest, self.root)
+        self.assertEqual([i['package'] for i in result['host_run_resolved']], ['sample-data', 'pkgconf'])
+        self.assertFalse((dest / 'usr/share/sample').exists())
+        self.assertEqual((dest / 'host-run/usr/share/sample/data').read_bytes(), b'sample\n')
+        self.assertEqual((dest / 'host-run/MANIFEST').read_text(encoding='ascii').splitlines(), [
+            f'pkgconf 1.8.1-4+deb13u1 amd64 {sha(deb_new)}',
+            f'sample-data 2.0-1 all {sha(deb_all)}',
+        ])
+        self.assertEqual((dest / 'MANIFEST').read_text(encoding='ascii').splitlines(),
+                         [f'pkgconf 1.8.1-4+deb13u1 amd64 {sha(deb_new)}'])
+
+    def test_host_run_list_carries_its_own_c_library(self):
+        # The [host-run] programs run through their own Debian loader: libc6 is in that section,
+        # and every program family the wrappers name is there with it.
+        host_run = toolroot.read_package_parts(ROOT / 'tools/toolroot-packages.list')['host-run']
+        for name in ('libc6', 'qemu-utils'):
+            self.assertIn(name, host_run)
+
+    @unittest.skipUnless((ROOT / 'local/toolroot-debian/host-run/MANIFEST').is_file(),
+                         'the Debian tool root has no host-run section (run sh tools/fetch-toolroot.sh)')
+    def test_host_run_programs_load_only_the_tool_roots_files(self):
+        root = (ROOT / 'local/toolroot-debian').resolve()
+        env = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT', 'LD_PRELOAD', 'LD_AUDIT')}
+        for name in ('qemu-img', 'qemu-io', 'qemu-nbd'):
+            wrapper = str(ROOT / 'tools/toolroot-bin' / name)
+            program = subprocess.run(['sh', wrapper, '--way-resolve'], env=env, text=True,
+                                     stdout=subprocess.PIPE, check=True).stdout.strip()
+            self.assertTrue(program.startswith(f'{root}/host-run/usr/bin/'), program)
+            listing = subprocess.run(['sh', wrapper, '--way-list'], env=env, text=True,
+                                     stdout=subprocess.PIPE, check=True).stdout
+            for line in listing.splitlines():
+                if '=>' in line:
+                    self.assertIn(f'=> {root}/host-run/', line, (name, line))
+            version = subprocess.run(['sh', wrapper, '--version'], env=env, text=True,
+                                     stdout=subprocess.PIPE, check=True).stdout
+            self.assertIn('Debian', version.splitlines()[0])
+        # Selection by name: with tools/toolroot-path.sh's PATH, qemu-img is the wrapper.
+        env['PATH'] = '/usr/bin:/bin'
+        found = subprocess.run(['sh', '-c', f'WL={ROOT}; . "$WL/tools/toolroot-path.sh"; command -v qemu-img'],
+                               env=env, text=True, stdout=subprocess.PIPE, check=True).stdout.strip()
+        self.assertEqual(found, str(ROOT / 'tools/toolroot-bin/qemu-img'))
 
     @unittest.skipUnless((ROOT / 'local/toolroot-debian/kernel-rust/MANIFEST').is_file(),
                          'the Debian tool root has no kernel Rust compiler (run sh tools/fetch-toolroot.sh)')

@@ -32,6 +32,8 @@ import subprocess
 import sys
 import tempfile
 import uuid
+sys.path.append(str(Path(__file__).resolve().parents[1] / 'tools'))
+import toolroot_path  # noqa: E402,F401  tools/toolroot-bin first in PATH: the tool root's qemu-img
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import readback  # noqa: E402  pylint: disable=wrong-import-position

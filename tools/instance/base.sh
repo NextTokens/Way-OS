@@ -49,6 +49,8 @@
 #   chosen base's pinned image: a disk of another base (or of none) is never booted under
 #   this base's root partition, scopes and report.
 
+. "$WL/tools/toolroot-path.sh"  # the tool root's qemu-img (and the rest of tools/toolroot-bin) by name
+
 # Every package-source value the environment file may set.
 INSTANCE_ARCHIVE_ALL="WL_ARCHIVE_URL WL_ARCHIVE_SNAPSHOT WL_ARCHIVE_SUITES WL_ARCHIVE_COMPONENTS
     WL_ARCHIVE_KEY WL_ARCHIVE_SECURITY_URL WL_ARCHIVE_SECURITY_SUITES WL_ARCHIVE_SECURITY_KEY

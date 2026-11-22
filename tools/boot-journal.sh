@@ -32,6 +32,9 @@
 # 1800 seconds; nothing it runs can hand a core to the host's crash handler.
 # Exit status: 0 when the journal was found and read, 1 otherwise.
 set -eu
+# The tool root's qemu-img (and the rest of tools/toolroot-bin) by name.
+WL=$(cd "$(dirname -- "$0")/.." && pwd)
+. "$WL/tools/toolroot-path.sh"
 PATH="$PATH:/usr/sbin:/sbin"
 [ $# -eq 2 ] || [ $# -eq 3 ] || {
     echo "usage: boot-journal.sh <disk.qcow2> <output file> [priority output]" >&2

@@ -18,6 +18,7 @@
 # (local/locks/lane-heavy.lock) themselves, one at a time; run the driver itself without it.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/tools/toolroot-path.sh"  # the tool root's qemu-img (and the rest of tools/toolroot-bin) by name
 cd "$WL"
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 LOCK=$WL/local/locks/lane-heavy.lock

@@ -4,6 +4,7 @@
 # No edits to another unit's recipe or installed development host.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/tools/toolroot-path.sh"  # the tool root's qemu-img (and the rest of tools/toolroot-bin) by name
 # Either base (tools/instance/base.sh, "Bases" in docs/interfaces/way-instance.md), as
 # image/build.sh, whose staged payload this extends. On the Debian base nothing is compiled
 # here and the builder's steps are not changed: the payload's agentic/ folder makes the fresh-root

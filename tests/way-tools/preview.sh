@@ -50,6 +50,7 @@ set -eu
 LC_ALL=C
 export LC_ALL
 WL=$(CDPATH= cd -P -- "$(dirname -- "$0")/../.." && pwd -P)
+. "$WL/tools/toolroot-path.sh"  # the tool root's qemu-img (and the rest of tools/toolroot-bin) by name
 SCRATCH=${WL_TOOLS_TEST_SCRATCH:-$WL/local/tmp/way-tools-test}/preview
 KEYS=$SCRATCH/keys
 # Places inside the repository for the key refusals: one in the untracked local/tmp/,

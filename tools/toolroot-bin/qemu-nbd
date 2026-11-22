@@ -1,0 +1,5 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The name qemu-nbd: tools/toolroot-bin/qemu-img under this name (see that file).
+self=$(realpath -e -- "$0") || exit 1
+WL_TOOLROOT_BIN_NAME=qemu-nbd exec sh "${self%/*}/qemu-img" "$@"

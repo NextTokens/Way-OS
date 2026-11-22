@@ -55,6 +55,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+sys.path.append(str(Path(__file__).resolve().parents[1] / 'tools'))
+import toolroot_path  # noqa: E402,F401  tools/toolroot-bin first in PATH: the tool root's qemu-img
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/release'))

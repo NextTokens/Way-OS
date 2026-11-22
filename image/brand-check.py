@@ -99,6 +99,10 @@ package that depends on it, and why it shows nothing to a person by itself. It i
 not as a finding, and only while that dependent is installed; no pattern is widened for it.
 """
 import signal
+import sys
+from pathlib import Path
+sys.path.append(str(Path(__file__).resolve().parents[1] / 'tools'))
+import toolroot_path  # noqa: E402,F401  tools/toolroot-bin first in PATH: the tool root's qemu-img
 
 # Rule A: every signal whose default would end the check ends it through its verdict instead
 # (taken by the module's first lines, when the check runs as a program; until main() runs, one is

@@ -194,3 +194,37 @@ libmbedtls21
 libmbedx509-7
 libmbedcrypto16
 libhttp-parser2.9
+
+# Host programs that run on this machine through their OWN Debian loader and C library
+# (tools/toolroot-run.sh, tools/toolroot-bin/), unpacked under <root>/host-run: the program's
+# package, every library package it loads, and libc6 with the loader. Off env.sh's paths, so
+# no other host program loads these, and the machine's loader and libraries are never used
+# for them.
+[host-run]
+libc6
+libgcc-s1
+gcc-14-base
+# qemu-img, qemu-io and qemu-nbd (tools/toolroot-bin/qemu-img ...): disk image creation,
+# conversion, checks and the read-only NBD reader of the tests.
+qemu-utils
+libaio1t64
+libfuse3-4
+libglib2.0-0t64
+libgmp10
+libgnutls30t64
+libhogweed6t64
+libnettle8t64
+libnuma1
+libselinux1
+liburing2
+libzstd1
+zlib1g
+libatomic1
+libffi8
+libmount1
+libpcre2-8-0
+libidn2-0
+libp11-kit0
+libtasn1-6
+libunistring5
+libblkid1

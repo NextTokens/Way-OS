@@ -34,6 +34,8 @@ GUEST_SECTION = '[guest]'
 GUEST_DIR = 'guest'
 KERNEL_RUST_SECTION = '[kernel-rust]'
 KERNEL_RUST_DIR = 'kernel-rust'
+HOST_RUN_SECTION = '[host-run]'
+HOST_RUN_DIR = 'host-run'
 
 
 def load(name, filename):
@@ -117,11 +119,16 @@ def read_package_parts(path):
     unpacked under <root>/guest so that no host program finds them through env.sh. Names
     after the line '[kernel-rust]' are the compiler of the kernel's Rust sources on this
     machine (Debian's rustc-web and cargo-web, whose files have the same paths as the default
-    rustc's), unpacked under <root>/kernel-rust, also off env.sh's paths. Each section at
-    most once, none empty. Returns {'host': [...], 'guest': [...], 'kernel-rust': [...]}.
+    rustc's), unpacked under <root>/kernel-rust, also off env.sh's paths. Names after the
+    line '[host-run]' are host programs that run on this machine through their OWN Debian
+    loader and C library (tools/toolroot-run.sh): the program, every library it loads and
+    libc6, unpacked under <root>/host-run, off env.sh's paths, so neither the machine's
+    loader nor its libraries are ever used for them. Each section at most once, none empty.
+    Returns {'host': [...], 'guest': [...], 'kernel-rust': [...], 'host-run': [...]}.
     """
     raw = check.small(path, 65536).decode('utf-8')
-    sections = {GUEST_SECTION: 'guest', KERNEL_RUST_SECTION: 'kernel-rust'}
+    sections = {GUEST_SECTION: 'guest', KERNEL_RUST_SECTION: 'kernel-rust',
+                HOST_RUN_SECTION: 'host-run'}
     parts, current, seen = {'host': []}, 'host', set()
     for line in raw.splitlines():
         text = line.split('#', 1)[0].strip()
@@ -277,11 +284,13 @@ def verify_destination(dest, repo):
     return dest_resolved
 
 
-def unpack_root(resolved, cache, dest, repo, guest_resolved=(), kernel_rust_resolved=()):
+def unpack_root(resolved, cache, dest, repo, guest_resolved=(), kernel_rust_resolved=(),
+                host_run_resolved=()):
     """Verify every cached .deb and unpack into a fresh directory atomically.
 
     The guest runtime's packages are unpacked under <root>/guest, the kernel Rust compiler's
-    under <root>/kernel-rust, each with its own MANIFEST there."""
+    under <root>/kernel-rust, the own-loader host programs' under <root>/host-run, each with
+    its own MANIFEST there."""
     dest = verify_destination(dest, repo)
     dest.parent.mkdir(parents=True, exist_ok=True)
     staging = dest.parent / f'.{dest.name}.staging-{os.getpid()}'
@@ -338,6 +347,14 @@ def unpack_root(resolved, cache, dest, repo, guest_resolved=(), kernel_rust_reso
             rust_lines = _unpack(kernel_rust_resolved, rust_dir)
             (rust_dir / 'MANIFEST').write_text(''.join(rust_lines), encoding='ascii')
 
+        if host_run_resolved:
+            run_dir = staging / HOST_RUN_DIR
+            check.require(not run_dir.exists() and not run_dir.is_symlink(),
+                          f'a host package already made {HOST_RUN_DIR}/')
+            run_dir.mkdir(mode=0o755)
+            run_lines = _unpack(host_run_resolved, run_dir)
+            (run_dir / 'MANIFEST').write_text(''.join(run_lines), encoding='ascii')
+
         # pkg-config is the name Kbuild asks for.
         pkgconfig = staging / 'usr/bin/pkg-config'
         if not pkgconfig.exists() and not pkgconfig.is_symlink() and (staging / 'usr/bin/pkgconf').exists():
@@ -388,11 +405,14 @@ def run(packages_file, pin_file, cache, dest, repo, offline=False, plan_only=Fal
     resolved, debs_bytes = resolve_packages(names, binaries)
     guest_resolved, debs_bytes = resolve_packages(guest_names, binaries, debs_bytes)
     kernel_rust_resolved, debs_bytes = resolve_packages(parts['kernel-rust'], binaries, debs_bytes)
-    host_files = {item['filename'] for item in resolved}
-    guest_files = {item['filename'] for item in guest_resolved}
-    for item in (resolved + [g for g in guest_resolved if g['filename'] not in host_files] +
-                 [k for k in kernel_rust_resolved
-                  if k['filename'] not in host_files and k['filename'] not in guest_files]):
+    host_run_resolved, debs_bytes = resolve_packages(parts['host-run'], binaries, debs_bytes)
+    # Each archive file is fetched once, whichever sections name it.
+    to_fetch, seen_files = [], set()
+    for item in resolved + guest_resolved + kernel_rust_resolved + host_run_resolved:
+        if item['filename'] not in seen_files:
+            seen_files.add(item['filename'])
+            to_fetch.append(item)
+    for item in to_fetch:
         target = cache / item['filename']
         proof = (item['size'], item['sha256'])
         if offline:
@@ -409,12 +429,13 @@ def run(packages_file, pin_file, cache, dest, repo, offline=False, plan_only=Fal
     unpacked_bytes, dangling = 0, []
     if not plan_only:
         unpacked_bytes, dangling = unpack_root(resolved, cache, dest, repo, guest_resolved,
-                                               kernel_rust_resolved)
+                                               kernel_rust_resolved, host_run_resolved)
     return {
         'snapshot': snapshot,
         'resolved': resolved,
         'guest_resolved': guest_resolved,
         'kernel_rust_resolved': kernel_rust_resolved,
+        'host_run_resolved': host_run_resolved,
         'debs_bytes': debs_bytes,
         'unpacked_bytes': unpacked_bytes,
         'fetched_files': fetched_files,
@@ -443,12 +464,13 @@ def main():
     for link in result['dangling']:
         print(f'fetch-toolroot: warning: dangling library link {link}', file=sys.stderr)
     print('fetch-toolroot: snapshot={snapshot} packages={count} guest_packages={guest} '
-          'kernel_rust_packages={kernel_rust} debs_bytes={debs} '
+          'kernel_rust_packages={kernel_rust} host_run_packages={host_run} debs_bytes={debs} '
           'unpacked_bytes={unpacked} fetched_files={fetched} fetched_bytes={fetched_bytes} '
           'root={root}'.format(
               snapshot=result['snapshot'], count=len(result['resolved']),
               guest=len(result['guest_resolved']),
               kernel_rust=len(result['kernel_rust_resolved']),
+              host_run=len(result['host_run_resolved']),
               debs=result['debs_bytes'], unpacked=result['unpacked_bytes'],
               fetched=result['fetched_files'], fetched_bytes=result['fetched_bytes'],
               root=args.root))

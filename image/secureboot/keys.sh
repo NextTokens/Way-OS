@@ -55,6 +55,21 @@ secureboot_swtpm_current() (
     (cd "$_sb_closure" && sha256sum --quiet --strict -c .way-sums) > /dev/null 2>&1 || exit 1
     [ "$(awk '{ print $2 }' "$_sb_closure/.way-sums" | LC_ALL=C sort)" = \
       "$(cd "$_sb_closure" && find . -type f ! -name .way-sums | sed 's@^\./@@' | LC_ALL=C sort)" ] || exit 1
+    # What decides: every closure file is, byte for byte, its source in the tool root selected now.
+    # The closure helper's list (.way-closure: "toolroot <file> <sha256> <source below the root>")
+    # names each; every source must resolve physically inside that root; a file without a row, a
+    # row without a file, a program given from outside the root, or any other row: incomplete.
+    [ -f "$_sb_closure/.way-closure" ] && [ ! -L "$_sb_closure/.way-closure" ] || exit 1
+    _sb_rows=$(grep -v '^#' "$_sb_closure/.way-closure") || exit 1
+    [ "$(printf '%s\n' "$_sb_rows" | awk '{ print $2 }' | LC_ALL=C sort)" = \
+      "$(cd "$_sb_closure" && find . -type f ! -name .way-sums ! -name .way-closure | sed 's@^\./@@' | LC_ALL=C sort)" ] || exit 1
+    printf '%s\n' "$_sb_rows" | while read -r _sb_kind _sb_file _sb_sum _sb_source _sb_more; do
+        [ "$_sb_kind" = toolroot ] && [ -n "$_sb_source" ] && [ -z "$_sb_more" ] || exit 1
+        case "$_sb_file$_sb_source" in *..*) exit 1 ;; esac
+        _sb_real=$(realpath -e -- "$_sb_root/$_sb_source") || exit 1
+        case "$_sb_real" in "$_sb_root"/*) ;; *) exit 1 ;; esac
+        cmp -s -- "$_sb_closure/$_sb_file" "$_sb_real" || exit 1
+    done || exit 1
 )
 
 secureboot_scratch() {

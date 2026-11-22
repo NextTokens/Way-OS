@@ -1,6 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Supply private virtual firmware/TPM devices to the bounded instance runner.
+# Not a direct entry point: the walk runners call it after secureboot_keys (keys.sh), which checks
+# the scratch it reads (its keys, firmware and TPM emulator) and makes it again when it is not complete.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"

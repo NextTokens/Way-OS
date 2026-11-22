@@ -105,6 +105,35 @@ def main():
             closure = Path(next(line[8:] for line in record.read_text().splitlines() if line.startswith('closure ')))
             check(f'{label}: incomplete, then made again with the same keys',
                   not stale and code == 0 and complete(scratch) and keys(scratch) == before and not wrapper.is_symlink(), text)
+
+        def forge(name, with_list):
+            """A closure of arbitrary bytes, with a wrapper, sums and a record that agree with it and
+            name the current tool root with its real MANIFEST digests."""
+            folder = scratch / 'tools' / f'swtpm-closure.{name}'
+            (folder / 'lib').mkdir(parents=True)
+            (folder / 'swtpm').write_bytes(b'#!/bin/sh\nexit 0\n')
+            (folder / 'lib/ld-linux-x86-64.so.2').write_bytes(b'arbitrary bytes')
+            if with_list:
+                (folder / '.way-closure').write_text(
+                    'toolroot swtpm ' + '0' * 64 + ' guest/usr/bin/swtpm\n'
+                    'toolroot lib/ld-linux-x86-64.so.2 ' + '0' * 64 + ' guest/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2\n')
+            files = sorted(str(f.relative_to(folder)) for f in folder.rglob('*') if f.is_file())
+            (folder / '.way-sums').write_text(''.join(f'{hashlib.sha256((folder / f).read_bytes()).hexdigest()}  {f}\n' for f in files))
+            wrapper.unlink()
+            wrapper.write_text(f'#!/bin/sh\nd={folder}\nexec "$d/lib/ld-linux-x86-64.so.2" --library-path "$d/lib" "$d/swtpm" "$@"\n')
+            wrapper.chmod(0o700)
+            real = TOOLROOT.resolve()
+            record.write_text(f'root {real}\nmanifest {hashlib.sha256((real / "MANIFEST").read_bytes()).hexdigest()}\n'
+                              f'guest-manifest {hashlib.sha256((real / "guest/MANIFEST").read_bytes()).hexdigest()}\n'
+                              f'closure {folder}\nsums {hashlib.sha256((folder / ".way-sums").read_bytes()).hexdigest()}\n')
+
+        for label, with_list in (('a forged closure with consistent record and sums, no closure list', False),
+                                 ('a forged closure whose list names real sources over other bytes', True)):
+            forge('forged' + ('-listed' if with_list else ''), with_list)
+            stale = complete(scratch)
+            code, text = prepare(scratch, WL_TOOLROOT=TOOLROOT)
+            check(f'{label}: incomplete, then made again with the same keys',
+                  not stale and code == 0 and complete(scratch) and keys(scratch) == before, text)
     finally:
         shutil.rmtree(work)
     print('secureboot-swtpm test: ' + ('PASS' if not failures else f'FAIL ({failures})'))

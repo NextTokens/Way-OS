@@ -18,7 +18,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'image/secureboot'))
 from disk import copy_in, copy_out, private  # noqa: E402
-from release import RELEASE_NAME, sections, signature_count  # noqa: E402
+from release import RELEASE_NAME, sections, signature_count, zero_checksum  # noqa: E402
 
 SCRATCH = Path(os.environ['TMPDIR'])
 GATE = SCRATCH / 'gate'
@@ -145,6 +145,7 @@ def gate_sign(name, role, keys, prepare=None):
     strip_signatures(unsigned)
     if prepare:
         prepare(unsigned)
+    zero_checksum(unsigned)
     for stale in (signed, manifest, Path(str(manifest) + '.sig'), Path(str(manifest) + '.signed')):
         stale.unlink(missing_ok=True)
     tool = ROOT / 'tools/release/release.py'

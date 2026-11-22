@@ -89,6 +89,31 @@ def main():
     check('a key copied before its tmpfs is mounted is found',
           faults(image, runner, kernel, guest.replace('cp -a "$here/release/." "$keys/"\n', '', 1).replace(
               'mount -t tmpfs', 'cp -a "$here/release/." "$keys/"\nmount -t tmpfs', 1)) != [])
+    # The gate's canonical unsigned bytes: the PE checksum zero (release.py zero_checksum), and the
+    # audit zeroes it in what sbattach --remove gives back, whichever build of sbsigntool ran.
+    sys.path[:0] = [str(ROOT / 'tools/release'), str(ROOT / 'tests/way-release')]
+    import tempfile
+    import fixtures
+    import release
+    with tempfile.TemporaryDirectory(dir=ROOT / 'local/tmp') as folder:
+        path = Path(folder) / 'image.efi'
+        data = fixtures.with_checksum(fixtures.pe_image({'.text': b'way' * 100}))
+        path.write_bytes(data)
+        pe = int.from_bytes(data[0x3c:0x40], 'little')
+        release.zero_checksum(path)
+        after = path.read_bytes()
+        check('a stated PE checksum is made zero, nothing else changed',
+              data[pe + 88:pe + 92] != bytes(4) and after[pe + 88:pe + 92] == bytes(4) and
+              after[:pe + 88] == data[:pe + 88] and after[pe + 92:] == data[pe + 92:])
+        path.write_bytes(b'not a program')
+        try:
+            release.zero_checksum(path)
+            refused = False
+        except ValueError:
+            refused = True
+        check('a file that is not a PE image is refused', refused)
+    audit_text = (ROOT / 'tools/release/audit.py').read_text()
+    check('the audit zeroes the checksum of what it strips', "struct.pack_into('<I', result, layout.optional + 64, 0)" in audit_text)
     print('guest-release test: ' + ('PASS' if not failures else f'FAIL ({failures})'))
     return 1 if failures else 0
 

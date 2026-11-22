@@ -39,6 +39,7 @@ import json
 from pathlib import Path
 import re
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -230,10 +231,14 @@ class Audit:
             copy.write_bytes(data)
             subprocess.run(['sbattach', '--remove', str(copy)], check=True, timeout=120,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            result = copy.read_bytes()
-        if signatures.Layout(result).table_size:
+            result = bytearray(copy.read_bytes())
+        layout = signatures.Layout(bytes(result))
+        if layout.table_size:
             raise ValueError('signature removal left a certificate table')
-        return result
+        # The gate approves its inputs with the PE checksum zero (release.py zero_checksum):
+        # sbattach --remove leaves zero in one build and the computed sum in another.
+        struct.pack_into('<I', result, layout.optional + 64, 0)
+        return bytes(result)
 
     def ours(self, data):
         """Whether a PE file can be judged before the vendor anchors are known."""

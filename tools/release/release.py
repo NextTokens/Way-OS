@@ -424,6 +424,24 @@ def clear_checksum(data, pe):
     struct.pack_into('<I', data, pe + 24 + 64, 0)
 
 
+def zero_checksum(path):
+    """The gate's canonical unsigned bytes: the PE checksum field zero.
+
+    sbattach --remove leaves zero in one build of sbsigntool and the computed sum in another
+    (Debian's 0.9.4-3.2+deb13u1); the field is outside the Authenticode digest. The gate approves
+    every input with it zero, and the audit zeroes it in what it strips, so that both agree
+    whichever build removed the signature.
+    """
+    data = bytearray(Path(path).read_bytes())
+    if len(data) < 0x40 or data[:2] != b'MZ':
+        raise ValueError('not a PE image')
+    pe, = struct.unpack_from('<I', data, 0x3c)
+    if pe + 24 + 68 > len(data) or data[pe:pe + 4] != b'PE\0\0':
+        raise ValueError('not a PE image')
+    clear_checksum(data, pe)
+    Path(path).write_bytes(bytes(data))
+
+
 def embed_kernel(args):
     """Put a signed kernel in an unsigned UKI's .linux section.
 

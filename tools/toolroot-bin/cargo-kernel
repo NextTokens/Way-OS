@@ -2,9 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The name cargo-kernel: cargo for the host tests of the KERNEL'S Rust sources (hosttests/),
 # by the rule of tools/toolroot-select.sh (toolroot_select):
-#   - the DEFAULT tool root: the machine's cargo with the toolchain kernel/base.env names
-#     (cargo +$WL_RUST_TOOLCHAIN), as those callers ran it before;
-#   - ANY OTHER tool root: its Debian cargo-web under <the tool root>/kernel-rust, the cargo of
+#   - the selected tool root: its Debian cargo-web under <the tool root>/kernel-rust, the cargo of
 #     the rustc-web the kernel is built with in the builder guest (tools/guest/kernel-tools.list),
 #     compiling through this folder's rustc-kernel (the argument rule, the tool root's standard
 #     library, this folder's cc as linker) and its clippy beside it. No rustup takes part. Every
@@ -30,13 +28,6 @@ export WL_TOOLROOT_BIN_ACTIVE
 . "$WL/tools/toolroot-select.sh"
 toolroot_select || exit 1
 
-if [ "$WL_TOOLROOT_DEFAULT" = 1 ]; then
-    found=$(toolroot_machine_program cargo "$here") || exit 1
-    if [ "${1:-}" = --way-resolve ]; then readlink -f -- "$found"; exit 0; fi
-    [ -n "${WL_RUST_TOOLCHAIN:-}" ] || . "$WL/kernel/base.env"
-    exec "$found" "+$WL_RUST_TOOLCHAIN" "$@"
-fi
-
 root=$WL_TOOLROOT_SELECTED
 cargo=$(toolroot_program kernel-rust/usr/bin/cargo "kernel Rust cargo") || exit 1
 [ -f "$here/kernel/rustc" ] || fail "no kernel/rustc beside this file ($here/kernel/rustc)"
@@ -58,7 +49,7 @@ for arg do
         clippy) clippy=1 ;;
     esac
 done
-[ "$offline" = 1 ] || fail "--offline is required under a non-default tool root (no registry)"
+[ "$offline" = 1 ] || fail "--offline is required under the selected tool root (no registry)"
 # The variables that would pass compiler flags, a compiler, a wrapper, a linker or a runner
 # around the argument rule (every cargo configuration key has one: CARGO_<SECTION>_<KEY>).
 for var in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTDOCFLAGS CARGO_ENCODED_RUSTDOCFLAGS; do
@@ -69,8 +60,8 @@ for var in $(env | sed -n 's/^\(CARGO_\(BUILD\|TARGET\|HOST\|UNSTABLE\|ENV\|PROF
     case "$var" in CARGO_TARGET_DIR|CARGO_BUILD_JOBS) continue ;; esac
     fail "$var is set: it would pass compiler flags or a compiler around the argument rule"
 done
-# A caller's CARGO_HOME is not honoured (five callers set one for the default root's machine
-# cargo): each run here takes a fresh empty one; the caller's is never read.
+# A caller's CARGO_HOME is not honoured: each run here takes a fresh empty one;
+# the caller's is never read.
 if [ -n "${CARGO_HOME:-}" ]; then
     echo "cargo-kernel: the caller's CARGO_HOME ($CARGO_HOME) is not used: a fresh empty one is" >&2
 fi

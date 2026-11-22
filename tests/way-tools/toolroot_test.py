@@ -1434,39 +1434,51 @@ class ToolrootCcTest(unittest.TestCase):
         self.assertNotIn('cargo-kernel: ', result.stderr.replace('toolroot-bin/cargo-kernel: ', ''))
         self.assertFalse((Path(self.tmp.name) / 'registry-target').exists())
 
-    def test_fixed_toolchain_callers_keep_their_selection(self):
-        # hosttests/way-decide and way-store always selected cargo +1.93.1; an inherited
-        # WL_RUST_TOOLCHAIN does not change that under the default tool root.
+    def test_hosttest_callers_follow_default_root(self):
+        # The hosttest callers use the selected root despite a machine cargo on PATH
+        # and an inherited Rust toolchain name.
+        kbin = stand_in_kernel_rust(self.debian)
+        for tool in ('cargo-clippy', 'clippy-driver'):
+            (kbin / tool).write_text('#!/bin/sh\n', encoding='ascii')
+            (kbin / tool).chmod(0o755)
         machine = Path(self.tmp.name) / 'machine-cargo'
         machine.mkdir(exist_ok=True)
-        (machine / 'cargo').write_text('#!/bin/sh\necho "machine cargo $1"\n', encoding='ascii')
+        marker = machine / 'used'
+        (machine / 'cargo').write_text(f'#!/bin/sh\n: > {marker}\nexit 7\n', encoding='ascii')
         (machine / 'cargo').chmod(0o755)
         env = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT', 'WL_TOOLROOT_BIN_ACTIVE')}
         env.update({'PATH': f'{self.wrapper_dir}:{machine}:/usr/bin:/bin', 'WL_RUST_TOOLCHAIN': '9.9.9'})
         for unit in ('way-decide', 'way-store'):
             (self.repo / 'hosttests' / unit).mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / 'hosttests' / unit / 'run.sh', self.repo / 'hosttests' / unit / 'run.sh')
+            shutil.copy2(ROOT / 'hosttests' / unit / 'Cargo.toml', self.repo / 'hosttests' / unit / 'Cargo.toml')
             result = subprocess.run(['sh', str(self.repo / 'hosttests' / unit / 'run.sh')], env=env, text=True,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout, 'machine cargo +1.93.1\nmachine cargo +1.93.1\n', unit)
+            self.assertEqual(result.stdout, '', unit)
+            self.assertFalse(marker.exists(), unit)
+            self.assertEqual((self.debian / 'kernel-rust/cargo-argv').read_text().splitlines()[:2],
+                             ['clippy', '--offline'], unit)
+        for tool in ('cargo-clippy', 'clippy-driver'):
+            (kbin / tool).unlink()
 
     def test_kernel_rust_names_under_the_default_root(self):
-        # The machine's rustc and cargo with the toolchain kernel/base.env names, as before.
+        # An unset selection takes the same kernel Rust tools as an explicit Debian root,
+        # even when the machine has Rust tools on PATH.
+        kbin = stand_in_kernel_rust(self.debian)
         machine = Path(self.tmp.name) / 'machine-rust'
         machine.mkdir(exist_ok=True)
         for name in ('rustc', 'cargo'):
             (machine / name).write_text('#!/bin/sh\necho "machine ' + name + ' $*"\n', encoding='ascii')
             (machine / name).chmod(0o755)
-        toolchain = [line.split('=', 1)[1].strip('"') for line in
-                     (ROOT / 'kernel/base.env').read_text().splitlines() if line.startswith('WL_RUST_TOOLCHAIN=')][0]
         env = {k: v for k, v in os.environ.items()
                if k not in ('WL_TOOLROOT', 'WL_TOOLROOT_BIN_ACTIVE', 'WL_RUST_TOOLCHAIN')}
         env['PATH'] = f'{self.wrapper_dir}:{machine}:/usr/bin:/bin'
         for name, tool in (('rustc-kernel', 'rustc'), ('cargo-kernel', 'cargo')):
-            result = subprocess.run([name, 'test', '--offline'], env=env, text=True, stdout=subprocess.PIPE,
+            result = subprocess.run([name, '--way-resolve'], env=env, text=True, stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE, timeout=60, check=False)
-            self.assertEqual(result.stdout, f'machine {tool} +{toolchain} test --offline\n', result.stderr)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), str(kbin / tool))
             self.assertEqual(result.stderr, '')
 
     def test_rustc_other_root_without_compiler_fails(self):

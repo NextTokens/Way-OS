@@ -21,13 +21,16 @@ medium = Path(os.environ.get('WL_SECUREBOOT_OUT', ROOT / 'local/build/way-secure
 subprocess.run([sys.executable, str(ROOT / 'image/reproducible.py'),
                 'convert-raw', str(medium), str(raw)], check=True)
 shim = run / 'shim.efi'
-signed_shim = run / 'shim.signed.efi'
 copy_out(raw, '/EFI/BOOT/BOOTX64.EFI', shim)
-subprocess.run(['sbsign', '--key', str(SCRATCH / 'keys/project.key'),
-                '--cert', str(SCRATCH / 'keys/project.crt'),
-                '--output', str(signed_shim), str(shim)], check=True)
-copy_in(raw, signed_shim, '/EFI/BOOT/BOOTX64.EFI')
-copy_in(raw, SCRATCH / 'test.signed.efi', '/EFI/Linux/way.efi')
+# The loader and the UKI were signed in the builder guest by secureboot.sh (owner decision 10);
+# this image must carry the very loader that was signed there.
+UKIS = SCRATCH / 'ukis'
+if shim.read_bytes() != (UKIS / 'shim.efi').read_bytes():
+    raw.unlink()
+    raise SystemExit(f'way-auditquote Secure Boot guest: FAIL; the loader of {medium} is not the one '
+                     f'signed in the builder guest ({UKIS}/shim.efi): run secureboot.sh again')
+copy_in(raw, UKIS / 'shim.signed.efi', '/EFI/BOOT/BOOTX64.EFI')
+copy_in(raw, UKIS / 'test.efi', '/EFI/Linux/way.efi')
 subprocess.run(['qemu-img', 'convert', '-O', 'qcow2', str(raw), str(disk)], check=True)
 raw.unlink()
 log = run / 'serial.log'

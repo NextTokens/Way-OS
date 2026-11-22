@@ -1,33 +1,35 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Host test: no tracked test script on the Debian path fetches packages or signs on this machine.
+"""Host test: no tracked test script on the Debian path fetches packages, signs or assembles a UKI on this machine.
 
 Every tracked script under tests/ (shell and Python) is read, except the host unit tests (their
 fixtures are signed with throwaway keys and never boot: *_test.*, *-test.*, selftest.*,
 fixtures.py) and the scripts that run only inside a guest (their first lines say GUEST ONLY, or
 "Runs only as root inside"). A line that calls the package downloader (apt-get or apt, download or source;
-an install runs only in a guest, which is refused one elsewhere) or the signer (sbsign) fails the test, unless it lies in a region marked
+an install runs only in a guest, which is refused one elsewhere), the signer (sbsign) or the UKI
+assembler (ukify, called or named by its path) fails the test, unless it lies in a region marked
 `<earlier-base>` ... `</earlier-base>` (the earlier base's own steps, removed with it by unit B10)
 or the script is in OUTSTANDING below, each named with its reason; a listed script with no such
 line any more fails too, so the list only shrinks. Comment lines are skipped. And: the refusal
 walk (tests/way-secureboot/refusals.sh) fails loudly, with the probe build's own error and a
-verdict line, when that build fails.
+verdict line, when that build fails; the audit-quote and release-quote walks take their UKIs from
+the builder guest's step (tests/way-auditquote/guest-ukis.sh), which keeps the project key on a
+tmpfs and removes it before it writes its digests, and whose host side checks digests, signer and
+key absence and fails loudly, naming the tool, when this machine lacks one it needs.
 """
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 DOWNLOAD = re.compile(r'\bapt-get\s+(download|source)\b|\bapt\s+(download|source)\b')
 SIGN = re.compile(r"(^|[\s;&|(`$])sbsign(\s|$)|['\"]sbsign['\"]")
+UKIFY = re.compile(r"systemd/ukify\b|(^|[\s;&|(`$])ukify\s+build\b|['\"]ukify['\"]")
 # Host steps on the Debian path that remain, under owner decision 10, until they move into a
 # builder guest. Each is reported as OUTSTANDING by name.
 OUTSTANDING = {
-    'tests/way-auditquote/secureboot.sh': 'the audit quote Secure Boot walk assembles its test UKI and signs it '
-                                          'with the project test key here; it downloads ukify when the tool root lacks it',
-    'tests/way-auditquote/secureboot.py': 'signs its test UKI with the project test key here',
-    'tests/way-auditquote/secureboot-replay.py': 'signs its replay UKIs with the project test key here',
     'tests/way-release/host.py': 'the release suite signs its refusal fixtures with the release roles here (unit B7.4)',
 }
 HOST_TEST = re.compile(r'(_test|-test)\.(py|sh)$|(^|/)selftest\.(py|sh)$|(^|/)fixtures\.py$')
@@ -49,7 +51,7 @@ def hits(text):
             continue
         if earlier or stripped.startswith('#'):
             continue
-        for kind, pattern in (('package download', DOWNLOAD), ('host signing', SIGN)):
+        for kind, pattern in (('package download', DOWNLOAD), ('host signing', SIGN), ('host UKI assembly', UKIFY)):
             if pattern.search(line):
                 found.append(f'{number}: {kind}: {stripped[:100]}')
     return found
@@ -82,18 +84,20 @@ def main():
         print(f"host-steps test: {'ok' if good else 'FAIL'} {label}" + ('' if good else f': {detail}'))
 
     faults, seen = scan()
-    check('no Debian-path test script fetches packages or signs on this machine outside the named list',
+    check('no Debian-path test script fetches packages, signs or assembles a UKI on this machine outside the named list',
           not faults, '; '.join(faults[:5]))
     stale = sorted(set(OUTSTANDING) - seen)
     check('every listed outstanding host step is still there (the list only shrinks)', not stale, ', '.join(stale))
     for line in ('apt-get download systemd-ukify', 'sbsign --key k --cert c --output o i',
-                 "subprocess.run(['sbsign', '--key', key])", 'x=$(sbsign --key k)'):
+                 "subprocess.run(['sbsign', '--key', key])", 'x=$(sbsign --key k)',
+                 'python3 "$TOOLS/usr/lib/systemd/ukify" build \\', "command('python3', tr_root / 'usr/lib/systemd/ukify', 'build',",
+                 'ukify build --linux=k', "subprocess.run(['ukify', 'build'])"):
         check(f'a script with "{line[:30]}" is found', hits(line + '\n') != [])
     check('a marked earlier-base region is not', hits('# <earlier-base>\nsbsign --key k\n# </earlier-base>\n') == [])
     check('a comment is not', hits('# sbsign --key k\n') == [])
+    check('a name that only mentions the package is not', hits("tools='systemd-ukify systemd-boot-efi'\n") == [])
     # tests/way-secureboot/refusals.sh with a probe build that fails: the walk fails loudly, with
     # the build's own error and a verdict line (a copy with stand-ins, so nothing is built).
-    import tempfile
     with tempfile.TemporaryDirectory(dir=ROOT / 'local/tmp') as folder:
         copy = Path(folder)
         for sub in ('tests/way-secureboot', 'tools', 'image/secureboot'):
@@ -112,6 +116,43 @@ def main():
               done.returncode == 1 and 'ModuleNotFoundError: the probe stand-in failed' in done.stderr and
               'way-secureboot refusal judge: FAIL the probe build failed' in done.stderr and
               'reached the walk' not in done.stderr, f'{done.returncode} {done.stderr[-300:]}')
+    # The audit-quote and release-quote UKIs: made in the builder guest, the key on its tmpfs.
+    guest = (ROOT / 'tests/way-auditquote/guest-ukis.sh').read_text()
+    runner = (ROOT / 'tests/way-auditquote/guest-ukis-run.sh').read_text()
+    for name in ('tests/way-auditquote/secureboot.sh', 'tests/way-release/quote.sh'):
+        check(f'{name} takes its UKIs from the builder guest step',
+              'sh tests/way-auditquote/guest-ukis-run.sh "$stage"' in (ROOT / name).read_text())
+    check('the guest UKI step refuses outside the builder guest and installs Debian\'s tools there',
+          'refusing to run outside the builder guest' in guest and 'GUEST ONLY' in guest[:400] and
+          'apt-get install -y --no-install-recommends $tools' in guest)
+    try:
+        order = [guest.index(step) for step in (
+            '[ "$(findmnt -n -o FSTYPE /run)" = tmpfs ]', 'install -m 600 "$here/keys/project.key" "$keys/"',
+            'sbsign --key "$keys/project.key"', 'rm -rf -- "$keys"\n', '> "$WAY_RESULTS/ukis.sha256"')]
+    except ValueError:
+        order = []
+    check('the guest UKI step keeps the key on a tmpfs and removes it before it writes its digests',
+          bool(order) and order == sorted(order))
+    check('the host side of the UKI step checks digests, signer and key absence, and signs nothing',
+          all(step in runner for step in ('sha256sum --quiet --strict -c ukis.sha256', 'tools/key-absent.py',
+                                          'sbverify --cert "$cert"', "grep -q '^signature [0-9]'")) and
+          not hits(runner))
+    with tempfile.TemporaryDirectory(dir=ROOT / 'local/tmp') as folder:
+        stage = Path(folder) / 'stage'
+        stage.mkdir()
+        for name in ('ukis.tsv', 'bzImage', 'kernel.release'):
+            (stage / name).write_text('')
+        tools = Path(folder) / 'bin'
+        tools.mkdir()
+        for name in ('sh', 'dirname', 'printf'):
+            (tools / name).symlink_to(subprocess.run(['sh', '-c', f'command -v {name}'], capture_output=True,
+                                                    text=True).stdout.strip() or f'/bin/{name}')
+        done = subprocess.run(['sh', str(ROOT / 'tests/way-auditquote/guest-ukis-run.sh'), str(stage),
+                               str(Path(folder) / 'out')], env={'PATH': str(tools), 'HOME': folder},
+                              capture_output=True, text=True, timeout=60)
+        check('the UKI step fails loudly, naming the tool, when this machine lacks sbverify',
+              done.returncode == 1 and 'no sbverify on this machine' in done.stderr and
+              not (Path(folder) / 'out').exists(), f'{done.returncode} {done.stderr[-300:]}')
     print('host-steps test: ' + ('PASS' if not failures else f'FAIL ({failures})'))
     return 1 if failures else 0
 

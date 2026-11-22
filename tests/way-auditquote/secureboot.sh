@@ -16,22 +16,8 @@ secureboot_keys
 export WL_KERNEL_OUT
 export WL_AUDITQUOTE_OUT=${WL_AUDITQUOTE_OUT:-$WL/local/build/way-auditquote}
 mkdir -p "$WL_SECUREBOOT_SCRATCH/test"
-TOOLS=${WL_TOOLROOT:-$WL/local/toolroot-debian}
-case "$TOOLS" in /*) ;; *) TOOLS=$WL/$TOOLS ;; esac
-TOOLROOT=$TOOLS
-if [ ! -f "$TOOLS/usr/lib/systemd/ukify" ]; then
-    # Only the UKI tools are needed here; leave the shared toolroot to its owner.
-    TOOLS=$WL_SECUREBOOT_SCRATCH/tools
-    mkdir -p "$TOOLS/debs"
-    for package in systemd-ukify systemd-boot-efi; do
-        set -- "$TOOLS/debs/$package"_*.deb
-        if [ ! -f "$1" ]; then
-            (cd "$TOOLS/debs" && apt-get download "$package")
-        fi
-        for deb in "$TOOLS/debs/$package"_*.deb; do dpkg-deb -x "$deb" "$TOOLS"; done
-    done
-fi
-export WL_AUDITQUOTE_UKIFY_TOOLS=$TOOLS
+TOOLROOT=${WL_TOOLROOT:-$WL/local/toolroot-debian}
+case "$TOOLROOT" in /*) ;; *) TOOLROOT=$WL/$TOOLROOT ;; esac
 payload=$(sh tests/way-auditquote/build.sh)
 cp "$payload/bin/way-auditlog" "$payload/bin/probe" "$payload/bin/tpm-fault" "$WL_SECUREBOOT_SCRATCH/test/"
 cp tests/way-auditquote/secureboot-test.sh "$WL_SECUREBOOT_SCRATCH/test/test.sh"
@@ -50,20 +36,45 @@ ln -sfn ../test.sh "$WL_SECUREBOOT_SCRATCH/test/payload/test.sh"
 name=${WL_AUDITQUOTE_SECUREBOOT_NAME:-way-auditquote-secureboot}
 export WL_AUDITQUOTE_SECUREBOOT_NAME=$name
 WL_GUEST_PAYLOAD=$WL_SECUREBOOT_SCRATCH/test WL_GUEST_MODULES=none sh tools/mk-initramfs.sh "$name"
-export PYTHONPATH=$TOOLS/usr/lib/python3/dist-packages:$WL_SECUREBOOT_SCRATCH/tools/usr/lib/python3/dist-packages
-python3 "$TOOLS/usr/lib/systemd/ukify" build \
-    --stub="$TOOLS/usr/lib/systemd/boot/efi/linuxx64.efi.stub" \
-    --linux="$WL_KERNEL_OUT/arch/x86/boot/bzImage" \
-    --initrd="$WL/local/build/initramfs-$name.cpio.gz" \
-    --cmdline='console=ttyS0,115200 panic=-1' \
-    --uname="$(cat "$WL_KERNEL_OUT/include/config/kernel.release")" \
-    --os-release='ID=way-auditquote-test' \
-    --output="$WL_SECUREBOOT_SCRATCH/test.unsigned.efi"
-sbsign --key "$WL_SECUREBOOT_SCRATCH/keys/project.key" \
-    --cert "$WL_SECUREBOOT_SCRATCH/keys/project.crt" \
-    --output "$WL_SECUREBOOT_SCRATCH/test.signed.efi" "$WL_SECUREBOOT_SCRATCH/test.unsigned.efi"
-python3 tools/product-kernel.py --uki "$WL_SECUREBOOT_SCRATCH/test.signed.efi" \
-    "$WL_KERNEL_OUT/arch/x86/boot/bzImage" 'Secure Boot audit test UKI' >&2
+# Owner decision 10: every UKI of this suite, and the image's loader, is assembled and signed with
+# the project test key in a Debian builder guest (tests/way-auditquote/guest-ukis.sh), with
+# Debian's ukify, stub and sbsigntool from the pinned snapshot; this machine stages, checks what
+# comes back (digests, signer, no private key byte) and copies it. secureboot.py and
+# secureboot-replay.py boot these files and sign nothing.
+medium=${WL_SECUREBOOT_OUT:-$WL/local/build/way-secureboot}/way-test.qcow2
+ukis=$WL_SECUREBOOT_SCRATCH/ukis
+stage=$(mktemp -d "$WL_SECUREBOOT_SCRATCH/ukis-stage.XXXXXXXX")
+mkdir "$stage/sign"
+cp "$WL/local/build/initramfs-$name.cpio.gz" "$stage/initramfs.cpio.gz"
+cp "$WL_KERNEL_OUT/arch/x86/boot/bzImage" "$stage/bzImage"
+cp "$WL_KERNEL_OUT/include/config/kernel.release" "$stage/kernel.release"
+python3 image/reproducible.py convert-raw "$medium" "$stage/disk.raw"
+python3 - "$stage/disk.raw" "$stage/sign/shim.efi" <<'PY'
+import sys
+sys.path.insert(0, 'image/secureboot')
+from disk import copy_out
+copy_out(sys.argv[1], '/EFI/BOOT/BOOTX64.EFI', sys.argv[2])
+PY
+rm -f "$stage/disk.raw"
+base='console=ttyS0,115200 panic=-1'
+{
+    printf 'test\tinitramfs.cpio.gz\tway-auditquote-test\tsigned\t%s\n' "$base"
+    for mode in source middle control; do
+        extra=
+        [ "$mode" = middle ] && extra=' lsm=capability,landlock,yama,ipe,apparmor,bpf,ima'
+        printf 'replay-%s\tinitramfs.cpio.gz\tway-auditquote-test\tsigned\t%s way.audit-replay=%s%s\n' \
+            "$mode" "$base" "$mode" "$extra"
+    done
+} > "$stage/ukis.tsv"
+sh tests/way-auditquote/guest-ukis-run.sh "$stage" "$ukis" \
+    "$WL_SECUREBOOT_SCRATCH/keys/project.key" "$WL_SECUREBOOT_SCRATCH/keys/project.crt"
+# The loader as the image carries it: the walks refuse an image whose loader is not this one.
+cp "$stage/sign/shim.efi" "$ukis/shim.efi"
+rm -rf -- "$stage"
+for uki in test replay-source replay-middle replay-control; do
+    python3 tools/product-kernel.py --uki "$ukis/$uki.efi" \
+        "$WL_KERNEL_OUT/arch/x86/boot/bzImage" "Secure Boot audit test UKI $uki" >&2
+done
 # Every software TPM of this suite keeps a log of its commands beside the console log.
 export WL_SECUREBOOT_TPM_LOG_LEVEL=20
 if [ "${WAY_AUDITQUOTE_CONTROL:-}" = unmeasured ]; then

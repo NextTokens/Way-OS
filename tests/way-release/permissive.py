@@ -67,18 +67,10 @@ def main():
         unsigned = run / (mode + '.unsigned.efi')
         signed = run / (mode + '.signed.efi')
         manifest = run / (mode + '.manifest')
-        cmdline = 'console=ttyS0,115200 panic=-1 way.release-permissive=' + mode
-        if mode == 'middle':
-            cmdline += ' lsm=capability,landlock,yama,ipe,apparmor,bpf,ima'
-        raw_tr = os.environ.get('WL_TOOLROOT')
-        tr_root = Path(raw_tr) if raw_tr and Path(raw_tr).is_absolute() else ROOT / (raw_tr or 'local/toolroot-debian')
-        command('python3', tr_root / 'usr/lib/systemd/ukify', 'build',
-                '--stub=' + str(tr_root / 'usr/lib/systemd/boot/efi/linuxx64.efi.stub'),
-                '--linux=' + str(KERNEL / 'arch/x86/boot/bzImage'),
-                '--initrd=' + str(ROOT / 'local/build/initramfs-way-releasekeys-quote.cpio.gz'),
-                '--cmdline=' + cmdline,
-                '--uname=' + (KERNEL / 'include/config/kernel.release').read_text().strip(),
-                '--os-release=ID=way-release-test', '--output=' + str(unsigned))
+        # Assembled in the builder guest by quote.sh (owner decision 10), with the command line
+        # 'console=ttyS0,115200 panic=-1 way.release-permissive=<mode>' and, for the middle boot,
+        # the permissive LSM list; it is signed here by the gate below.
+        shutil.copyfile(SCRATCH / 'ukis' / ('permissive-' + mode + '.efi'), unsigned)
         command('python3', ROOT / 'tools/release/release.py', 'sbat-set',
                 unsigned, unsigned, '--generation', '1')
         command('python3', ROOT / 'tools/release/release.py', 'manifest-create',

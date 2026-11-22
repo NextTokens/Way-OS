@@ -13,7 +13,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRATCH = Path(os.environ['WL_SECUREBOOT_SCRATCH'])
-TOOLS = Path(os.environ['WL_AUDITQUOTE_UKIFY_TOOLS'])
+UKIS = SCRATCH / 'ukis'
 KERNEL = Path(os.environ['WL_KERNEL_OUT'])
 sys.path.insert(0, str(ROOT / 'image/secureboot'))
 from disk import copy_in, copy_out  # noqa: E402
@@ -44,29 +44,20 @@ command('mkfs.ext4', '-q', '-F', '-L', 'way-audit-replay', state, '64M')
 vars_file = run / 'vars.fd'
 shutil.copyfile(SCRATCH / 'firmware/enrolled.fd', vars_file)
 shim = run / 'shim.efi'
-signed_shim = run / 'shim.signed.efi'
 medium = Path(os.environ.get('WL_SECUREBOOT_OUT', ROOT / 'local/build/way-secureboot')) / 'way-test.qcow2'
 command(sys.executable, ROOT / 'image/reproducible.py', 'convert-raw', medium, raw)
 copy_out(raw, '/EFI/BOOT/BOOTX64.EFI', shim)
-command('sbsign', '--key', SCRATCH / 'keys/project.key', '--cert', SCRATCH / 'keys/project.crt',
-        '--output', signed_shim, shim)
+# The loader and every UKI were signed in the builder guest by secureboot.sh (owner decision 10);
+# this image must carry the very loader that was signed there.
+if shim.read_bytes() != (UKIS / 'shim.efi').read_bytes():
+    raise SystemExit(f'way-auditquote Secure Boot replay: FAIL; the loader of {medium} is not the one '
+                     f'signed in the builder guest ({UKIS}/shim.efi): run secureboot.sh again')
+signed_shim = UKIS / 'shim.signed.efi'
 disks = {'source': source_disk, 'middle': middle_disk, 'return': source_disk}
 for mode, disk in [('source', source_disk)] + ([] if CONTROL else [('middle', middle_disk)]):
-    cmdline = 'console=ttyS0,115200 panic=-1 way.audit-replay=' + ('control' if CONTROL else mode)
-    if mode == 'middle':
-        cmdline += ' lsm=capability,landlock,yama,ipe,apparmor,bpf,ima'
-    unsigned = run / (mode + '.unsigned.efi')
-    signed = run / (mode + '.signed.efi')
-    command('python3', TOOLS / 'usr/lib/systemd/ukify', 'build',
-            '--stub=' + str(TOOLS / 'usr/lib/systemd/boot/efi/linuxx64.efi.stub'),
-            '--linux=' + str(KERNEL / 'arch/x86/boot/bzImage'),
-            '--initrd=' + str(ROOT / 'local/build' /
-                              ('initramfs-' + os.environ['WL_AUDITQUOTE_SECUREBOOT_NAME'] + '.cpio.gz')),
-            '--cmdline=' + cmdline,
-            '--uname=' + (KERNEL / 'include/config/kernel.release').read_text().strip(),
-            '--os-release=ID=way-auditquote-test', '--output=' + str(unsigned))
-    command('sbsign', '--key', SCRATCH / 'keys/project.key',
-            '--cert', SCRATCH / 'keys/project.crt', '--output', signed, unsigned)
+    # The command line of each is in its UKI: way.audit-replay=<control|source|middle>, and the
+    # middle boot's permissive LSM list (secureboot.sh, ukis.tsv).
+    signed = UKIS / ('replay-' + ('control' if CONTROL else mode) + '.efi')
     command(sys.executable, ROOT / 'tools/product-kernel.py', '--uki', signed,
             KERNEL / 'arch/x86/boot/bzImage', 'Secure Boot audit replay UKI ' + mode)
     copy_in(raw, signed_shim, '/EFI/BOOT/BOOTX64.EFI')

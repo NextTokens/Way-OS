@@ -36,17 +36,23 @@ cc -static -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations \
     "$WL_AUDITQUOTE_OUT/libauditlog.a" \
     -L "$tools_root/usr/lib/x86_64-linux-gnu" -lcrypto -lz -lzstd $jitter_lib
 WL_GUEST_PAYLOAD=$test_payload WL_GUEST_MODULES=none sh tools/mk-initramfs.sh way-releasekeys-quote
-if [ -d "$tools_root/usr/lib/python3/dist-packages" ]; then
-    export PYTHONPATH="$tools_root/usr/lib/python3/dist-packages${PYTHONPATH:+:$PYTHONPATH}"
-fi
-python3 "$tools_root/usr/lib/systemd/ukify" build \
-    --stub="$tools_root/usr/lib/systemd/boot/efi/linuxx64.efi.stub" \
-    --linux="$WL_KERNEL_OUT/arch/x86/boot/bzImage" \
-    --initrd="$WL/local/build/initramfs-way-releasekeys-quote.cpio.gz" \
-    --cmdline='console=ttyS0,115200 panic=-1' \
-    --uname="$(cat "$WL_KERNEL_OUT/include/config/kernel.release")" \
-    --os-release='ID=way-release-test' \
-    --output="$TMPDIR/quote.unsigned.efi"
+# Owner decision 10: the test UKIs of this step (the quote boot's, and permissive.py's source and
+# middle boots') are assembled in a Debian builder guest (tests/way-auditquote/guest-ukis.sh) with
+# Debian's ukify and stub from the pinned snapshot, unsigned; this machine checks what comes back
+# and copies it. The release roles sign them below through the gate.
+stage=$(mktemp -d "$TMPDIR/ukis-stage.XXXXXXXX")
+cp "$WL/local/build/initramfs-way-releasekeys-quote.cpio.gz" "$stage/initramfs.cpio.gz"
+cp "$WL_KERNEL_OUT/arch/x86/boot/bzImage" "$stage/bzImage"
+cp "$WL_KERNEL_OUT/include/config/kernel.release" "$stage/kernel.release"
+base='console=ttyS0,115200 panic=-1'
+{
+    printf 'quote\tinitramfs.cpio.gz\tway-release-test\tunsigned\t%s\n' "$base"
+    printf 'permissive-source\tinitramfs.cpio.gz\tway-release-test\tunsigned\t%s way.release-permissive=source\n' "$base"
+    printf 'permissive-middle\tinitramfs.cpio.gz\tway-release-test\tunsigned\t%s way.release-permissive=middle lsm=capability,landlock,yama,ipe,apparmor,bpf,ima\n' "$base"
+} > "$stage/ukis.tsv"
+sh tests/way-auditquote/guest-ukis-run.sh "$stage" "$TMPDIR/ukis"
+rm -rf -- "$stage"
+cp "$TMPDIR/ukis/quote.efi" "$TMPDIR/quote.unsigned.efi"
 # As in the image, the UKI carries a kernel the gate signed, which is larger than
 # the one the UKI was built around: this boot covers a kernel section that grew.
 rm -f "$TMPDIR"/quote.manifest* "$TMPDIR"/quote-kernel.*

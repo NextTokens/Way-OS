@@ -17,7 +17,9 @@ no record of priority 0 to 4 (this suite has no entry in `tools/kernel-log.allow
 | broken profile with the same table | Under the same injection, a profile of 30000 entries that ends in the middle of its table: the kernel allocates the table from the fallback, finds the profile broken and frees the table on its error path (the changed `kvfree`, on vmalloc memory), and refuses it as broken: errno 71 and the record `"failed to unpack - perms" error=-71`; it is not listed. A kernel without the fallback refuses it with errno 12 before it reads an entry |
 | the loader's other tables (`xtable`, `xtable-used`, `secmark`, `xattrs`) | Under the same injection, each with 30000 entries (`aa_perms with <table>`): the file rules' transition table that no permission names (480 KB in the kernel, order 7 if contiguous; the kernel frees it once it has checked the permissions), the same table with entry 15000 named by the first permission (the kernel cuts it down to a second table of 15001 entries, 240 KB, order 6, and frees the first; the replacement frees the loaded profile's table, the removal the replacement's), the secmark rules (480 KB) and the attachment's extended-attribute names (240 KB). For each: a control loads without injection; then the profile loads, is replaced by one with an entry more and is removed, the records being a load, a replacement and a removal with no `error=`; the same profile cut in the middle of the table (`aa_perms cut`, not for `xtable-used`) is refused as broken, errno 71 and the record `"failed to unpack profile transition table"`, `"… secmark rules"` or `"… xattrs"` with `error=-71`, its error path freeing the table. Every injected write must have met the injection and the kernel must have printed neither `FAULT_INJECTION: forcing a failure` nor `page allocation failure` during it (`<table>_<step>_said_nothing_of_memory`): the injection prints its line and stack for a request that may warn, which a contiguous request without a fallback is; the fallback's contiguous first try may not warn (`__GFP_NOWARN`) and its pages are of order 0. (An injected failure returns before the allocator's own warning, so under the injection only the first line appears; `page allocation failure` is what memory that is really fragmented prints.) The `xattrs` cases run last, because a kernel that counts the names before their array exists dereferences the missing array when its allocation fails, and the dev variant panics on that oops |
 | a rejected transition-table entry | Under the same injection, the whole 30000-entry transition table with its entry 15000 one that the kernel's check of an entry refuses after copying it (it starts with a space; `aa_perms reject xtable`): refused as broken, errno 71 and `"failed to unpack profile transition table" error=-71`, not listed. The error path frees the entries copied so far and the table from the fallback; with patch 0055 (upstream's fix of this path, taken as it is) it frees the refused entry's copy too. A wrong free there would show as a splat; a copy left unfreed would not, since the variant has no leak detector (`CONFIG_DEBUG_KMEMLEAK` is off), so this case does not tell a kernel with 0055 from one without it |
-| the tags | A profile whose file rules carry tags: a string table and a header table of 30000 entries each (480 KB each) and one tag set. Under the injection the kernel must give the answer it gives without it, the control, whatever that is (`tags_load_answers_as_without_injection`, both answers printed); the same profile cut in the middle of its header table is refused as broken, errno 71 and `"failed to unpack profile tag.headers" error=-71`, freeing the header table on its error path and the string table with the tags |
+| the tags | A profile whose file rules carry tags: a string table and a header table of 30000 entries each (480 KB each) and one tag set. Under the injection the kernel must give the answer it gives without it, the control, whatever that is (`tags_load_answers_as_without_injection`, both answers printed); the same profile cut in the middle of its header table is refused as broken, errno 71 and `"failed to unpack profile tag.headers" error=-71`, freeing the header table on its error path and the string table with the tags. No case reaches the tag-set table: on this kernel the loader does not get to it |
+| one long string of each kind the loader copies (`long_<kind>`) | Under the same injection, one string of 65000 bytes with its NUL (an order-4 request if it must be contiguous; `aa_perms long <kind>`): the second of two transition-table entries, the second of two extended-attribute names, the label of the second of two secmark rules, the path given to disconnected paths, a data key. For each: a control loads without injection; the profile loads under the injection and is removed; the same profile ended right after the long string (`aa_perms longcut`, not for the disconnected path) is refused as broken, errno 71 and the record `"failed to unpack profile transition table"`, `"… xattrs"`, `"… secmark rules"` or `"failed to unpack end of key, value data table"` with `error=-71`, its error path or the profile's teardown freeing the copy. Every injected write must say nothing of memory, as above |
+| a long profile name (`name_…`) | What is still one contiguous copy: the profile's name. A profile named with 65000 bytes (`aa_perms name`; `+` is left out of its directory name, so only the name is long) under an injection limited to the first three requests of order 4 or more of the write (the blob's contiguous first try and its fallback's first try for one 64 KB chunk, after which vmalloc takes smaller pieces, and the name's copy; the record of the refusal, whose buffer for so long a name is a request of the same order, is then written) is refused cleanly: `injected=3`, errno 12, the record `"out of memory" error=-12`, no profile listed and the count of profiles unchanged, no splat. Without the injection the same profile loads, is listed and is removed. For that one write the injection prints its line without the stack (`verbose` 1). The kernel log keeps about a kilobyte of one message, so the record loses its closing newline and stays open, unseen by readers, until the next message: the case then asks to remove a profile that does not exist, whose record closes it |
 
 Why it is deterministic: the injection fails every request at or above the order for that task,
 whatever memory holds, so the load meets "no free contiguous block" on every run; what memory
@@ -28,6 +30,17 @@ which the judge fails. The cases of the other tables write one profile a second:
 leaves one audit record, which the kernel prints through the rate limit it shares with every
 caller of `printk_ratelimit()` (ten in five seconds), so none is dropped and no
 `kauditd_printk_skb: N callbacks suppressed` line (priority 4) is printed.
+
+What the loader's fallback covers, as these cases show it: every table whose size is a count taken
+from the profile (the permission, transition, tag string, tag header and tag set tables, the
+extended-attribute names and the secmark rules), and the strings the loader copies with its string
+helper (table entries, extended-attribute names, secmark labels, the disconnected path, data
+keys), are allocated with a fallback to non-contiguous memory. Still one contiguous copy: the
+profile's name, which the format bounds at 64 KiB; above 32 KiB a load of such a profile can be
+refused when memory is fragmented, and is then refused cleanly (`name_…`); the longest profile
+name among the profiles both bases ship is 44 bytes (Debian; 41 on Ubuntu), against the 32 KiB where a refusal becomes possible. Namespace and directory names are
+at most 255 bytes in any profile that can load, since the policy file system refuses longer
+names.
 
 What the cases show on each kernel:
 - Before patch 0054, both permission-table loads fail with `errno=12` and the record
@@ -43,13 +56,19 @@ What the cases show on each kernel:
   tag.strs"` where the control has another answer; every injected write of these tables prints
   the injection's line and stack. The first injected `xattrs` write oopses (a NULL pointer dereference in
   `aa_free_profile()`, where `free_attachment()` is inlined, under `aa_unpack()`) and the guest
-  panics.
+  panics. Before it, the long strings are refused as on 0058 (below) and the long name as on
+  every kernel.
 - With 0055 (upstream's fix for a refused string-table entry, taken as it is), 0056 (string
   tables) and 0057 (the xattr count set after its array), the transition-table cases pass; the
   `xattrs` loads are refused with `errno=71` and `"failed to unpack profile xattrs"` instead of
   the oops.
-- With 0058 (xattrs, secmark rules, tag headers and tag sets) every case passes and the log is
-  clean.
+- With 0058 (xattrs, secmark rules, tag headers and tag sets) every table case passes; each
+  long string under the injection is refused with `errno=71` (`"failed to unpack profile
+  transition table"`, `"… xattrs"`, `"… secmark rules"`, `"profile missing flags"` for the
+  disconnected path, `"failed to unpack end of key, value data table"` for the data key) and
+  prints the injection's line and stack.
+- With 0059 (the strings the loader copies) every case passes and the log is clean. The long
+  name passes on every kernel: it is the residual, refused cleanly.
 
 The fragment never reaches a product kernel: no product variant merges it, and
 `kernel/configs/way-product.config` names `CONFIG_FAULT_INJECTION` off, so `tools/build-kernel.sh`
@@ -130,7 +149,7 @@ older copy of the guard as `guard`, it shows which cases that copy did not hold.
 | `run.sh` | Host: payload, initramfs, small guest |
 | `build.sh` | Host: builds `guest/aa_perms.c` as a static program and gathers the payload |
 | `test.sh` | Guest: the case above |
-| `guest/aa_perms.c` | Writes a profile in the kernel's binary policy format with a permission table of a chosen size (`load`), the same cut short in its table (`broken`), a profile with one of the loader's other tables of a chosen size (`with`) or cut short in it (`cut`), either under the injection (`inject`), removes one (`remove`), or prints one (`dump`, `dumpwith`) |
+| `guest/aa_perms.c` | Writes a profile in the kernel's binary policy format with a permission table of a chosen size (`load`), the same cut short in its table (`broken`), a profile with one of the loader's other tables of a chosen size (`with`) or cut short in it (`cut`), one long string of a kind the loader copies (`long`, `longcut`), a profile with a long name (`name`), either under the injection (`inject`), removes one (`remove`), or prints one (`dump`, `dumpwith`) |
 | `kernel.config` | The test-only fragment of the `apparmor-test` variant |
 | `guard.sh`, `guard/` | The layer guard's control, an instance payload for both bases |
 | `guard_test.sh` | The layer guard's host cases |

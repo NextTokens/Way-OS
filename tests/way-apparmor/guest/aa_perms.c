@@ -36,12 +36,31 @@
  *       entry starts with a space, which the kernel's check of an entry
  *       refuses after it has copied the entry: the profile is refused
  *       (-EPROTO) and the copy and the table are freed on the error path.
+ *   aa_perms long <kind> <bytes> <name> [inject]
+ *       a profile with a two-entry permission table and one string of <bytes>
+ *       bytes (with its NUL) of a kind the loader copies with its string
+ *       helper: "xtable" (the second of two transition-table entries),
+ *       "xattrs" (the second of two extended-attribute names), "secmark"
+ *       (the label of the second of two secmark rules), "disconnected" (the
+ *       path given to disconnected paths) or "data" (a data key, its value
+ *       one byte).
+ *   aa_perms longcut <kind> <bytes> <name> [inject]
+ *       the same, ended right after the long string (for xtable, xattrs and
+ *       secmark a third entry is announced and missing; for data, the key's
+ *       value is missing): the kernel copies the string, refuses the profile
+ *       and frees the copy on its error path.
+ *   aa_perms name <bytes> <prefix> load|remove [inject]
+ *       a profile whose name is <prefix> filled with '+' to <bytes> bytes; the
+ *       kernel leaves '+' out of the profile's directory name, so only the name
+ *       is long. "remove" removes it.
  *   aa_perms remove <name>
  *       removes the profile (.remove).
  *   aa_perms dump <entries> <name>
  *       prints the profile "load" would write, for a look on the host.
  *   aa_perms dumpwith <table> <entries> <name>
  *       prints the profile "with" would write.
+ *   aa_perms dumplong <kind> <bytes> <name>
+ *       prints the profile "long" would write.
  *
  * The profile: no attachment, enforce mode, no capabilities, no policydb, and
  * file rules made of a "perms" table of <entries> zeroed entries and the
@@ -218,7 +237,30 @@ struct extra {
 	int xref;		/* entry of the transition table permission 0 names, or -1 */
 	const char *cut;	/* "perms", "xattrs", "secmark", "tags", "xtable" or NULL */
 	int reject;		/* the middle transition-table entry starts with a space */
+	const char *lk;		/* the kind of one long string: "xtable", "xattrs", */
+				/* "secmark", "disconnected" or "data", or NULL */
+	const char *ls;		/* that string */
+	int lcut;		/* the profile ends right after the long string */
 };
+
+/* A string of <bytes> bytes with its NUL: <head>, then <fill> up to the length. */
+static char *filled(const char *head, char fill, unsigned long bytes)
+{
+	char *s = malloc(bytes);
+	size_t n = strlen(head);
+
+	if (!s || bytes < n + 1)
+		die("filled");
+	memcpy(s, head, n);
+	memset(s + n, fill, bytes - n - 1);
+	s[bytes - 1] = 0;
+	return s;
+}
+
+static int is_long(const struct extra *x, const char *kind)
+{
+	return x->lk && !strcmp(x->lk, kind);
+}
 
 static int cut(const struct extra *x, const char *table, unsigned i, unsigned n)
 {
@@ -233,6 +275,9 @@ static struct buf profile(unsigned entries, const char *pname, const struct extr
 	u32_ent(&b, "version", 9);
 	struct_ent(&b, "profile");
 	str_ent(&b, NULL, pname);
+	/* the path a disconnected path is given (optional, before the flags) */
+	if (is_long(x, "disconnected"))
+		str_ent(&b, "disconnected", x->ls);
 	struct_ent(&b, "flags");
 	u32_ent(&b, NULL, 0);	/* not a hat */
 	u32_ent(&b, NULL, 0);	/* PACKED_MODE_ENFORCE */
@@ -242,6 +287,17 @@ static struct buf profile(unsigned entries, const char *pname, const struct extr
 		u32_ent(&b, NULL, 0);
 
 	/* the attachment's extended-attribute names (unpack_xattrs) */
+	if (is_long(x, "xattrs")) {
+		struct_ent(&b, "xattrs");
+		put8(&b, AA_ARRAY);
+		le16(&b, x->lcut ? 3 : 2);
+		str_ent(&b, NULL, "user.x");
+		str_ent(&b, NULL, x->ls);
+		if (x->lcut)
+			return b;
+		put8(&b, AA_ARRAYEND);
+		put8(&b, AA_STRUCTEND);
+	}
 	if (x->xattrs) {
 		struct_ent(&b, "xattrs");
 		put8(&b, AA_ARRAY);
@@ -256,6 +312,22 @@ static struct buf profile(unsigned entries, const char *pname, const struct extr
 	}
 
 	/* secmark rules: audit, deny, label (unpack_secmark) */
+	if (is_long(x, "secmark")) {
+		struct_ent(&b, "secmark");
+		put8(&b, AA_ARRAY);
+		le16(&b, x->lcut ? 3 : 2);
+		for (i = 0; i < 2; i++) {
+			put8(&b, AA_U8);
+			put8(&b, 0);
+			put8(&b, AA_U8);
+			put8(&b, 0);
+			str_ent(&b, NULL, i ? x->ls : "*");
+		}
+		if (x->lcut)
+			return b;
+		put8(&b, AA_ARRAYEND);
+		put8(&b, AA_STRUCTEND);
+	}
 	if (x->secmark) {
 		struct_ent(&b, "secmark");
 		put8(&b, AA_ARRAY);
@@ -330,6 +402,17 @@ static struct buf profile(unsigned entries, const char *pname, const struct extr
 	put8(&b, AA_ARRAYEND);
 	put8(&b, AA_STRUCTEND);
 	dfa(&b);
+	if (is_long(x, "xtable")) {
+		struct_ent(&b, "xtable");
+		put8(&b, AA_ARRAY);
+		le16(&b, x->lcut ? 3 : 2);
+		str_ent(&b, NULL, "/x");
+		str_ent(&b, NULL, x->ls);
+		if (x->lcut)
+			return b;
+		put8(&b, AA_ARRAYEND);
+		put8(&b, AA_STRUCTEND);
+	}
 	if (x->xtable) {
 		struct_ent(&b, "xtable");
 		put8(&b, AA_ARRAY);
@@ -341,6 +424,17 @@ static struct buf profile(unsigned entries, const char *pname, const struct extr
 			str_ent(&b, NULL, x->reject && i == x->xtable / 2 ? " x" : "/x");
 		}
 		put8(&b, AA_ARRAYEND);
+		put8(&b, AA_STRUCTEND);
+	}
+	/* the profile's data: one key and its value (a one-byte blob) */
+	if (is_long(x, "data")) {
+		struct_ent(&b, "data");
+		str_ent(&b, NULL, x->ls);
+		if (x->lcut)
+			return b;
+		put8(&b, AA_BLOB);
+		le32(&b, 1);
+		put8(&b, 'v');
 		put8(&b, AA_STRUCTEND);
 	}
 	put8(&b, AA_STRUCTEND);
@@ -466,6 +560,50 @@ int main(int argc, char **argv)
 		free(b.p);
 		return rc;
 	}
+	if (argc >= 5 && (!strcmp(argv[1], "long") || !strcmp(argv[1], "longcut") ||
+			  !strcmp(argv[1], "dumplong"))) {
+		unsigned long n = strtoul(argv[3], NULL, 10);
+		const char *k = argv[2];
+		const char *head = !strcmp(k, "xtable") || !strcmp(k, "disconnected") ? "/" :
+				   !strcmp(k, "xattrs") ? "user." : "k";
+
+		if (n < 16 || n > 65535 || (strcmp(k, "xtable") && strcmp(k, "xattrs") &&
+		    strcmp(k, "secmark") && strcmp(k, "disconnected") && strcmp(k, "data")))
+			return fprintf(stderr, "aa_perms: a kind xtable, xattrs, secmark, disconnected or data, a length of 16 to 65535 bytes\n"), 2;
+		x.lk = k;
+		x.ls = filled(head, 'a', n);
+		x.lcut = !strcmp(argv[1], "longcut");
+		b = profile(2, argv[4], &x);
+		if (!strcmp(argv[1], "dumplong"))
+			rc = fwrite(b.p, 1, b.len, stdout) == b.len ? 0 : 2;
+		else
+			rc = send(AA_DIR "/.replace", b.p, b.len,
+				  argc >= 6 && !strcmp(argv[5], "inject"));
+		free(b.p);
+		return rc;
+	}
+	/*
+	 * A profile whose name is <prefix> filled with '+' to <bytes> bytes: '+' is
+	 * dropped from the profile's directory name, so only the name is long.
+	 */
+	if (argc >= 5 && !strcmp(argv[1], "name")) {
+		unsigned long n = strtoul(argv[2], NULL, 10);
+		char *pn;
+
+		if (n < strlen(argv[3]) + 1 || n > 65535)
+			return fprintf(stderr, "aa_perms: a name of up to 65535 bytes\n"), 2;
+		pn = filled(argv[3], '+', n);
+		if (!strcmp(argv[4], "remove")) {
+			rc = send(AA_DIR "/.remove", pn, strlen(pn) + 1, 0);
+		} else {
+			b = profile(2, pn, &x);
+			rc = send(AA_DIR "/.replace", b.p, b.len,
+				  argc >= 6 && !strcmp(argv[5], "inject"));
+			free(b.p);
+		}
+		free(pn);
+		return rc;
+	}
 	if (argc == 4 && !strcmp(argv[1], "dump")) {
 		b = profile(strtoul(argv[2], NULL, 10), argv[3], &x);
 		rc = fwrite(b.p, 1, b.len, stdout) == b.len ? 0 : 2;
@@ -482,6 +620,6 @@ int main(int argc, char **argv)
 	}
 	if (argc == 3 && !strcmp(argv[1], "remove"))
 		return send(AA_DIR "/.remove", argv[2], strlen(argv[2]) + 1, 0);
-	fprintf(stderr, "usage: aa_perms load <entries> <name> [inject] | broken <entries> <name> [inject] | with|cut|reject <table> <entries> <name> [inject] | remove <name> | dump <entries> <name> | dumpwith <table> <entries> <name>\n");
+	fprintf(stderr, "usage: aa_perms load <entries> <name> [inject] | broken <entries> <name> [inject] | with|cut|reject <table> <entries> <name> [inject] | long|longcut <kind> <bytes> <name> [inject] | name <bytes> <prefix> load|remove [inject] | remove <name> | dump <entries> <name> | dumpwith <table> <entries> <name>\n");
 	return 2;
 }

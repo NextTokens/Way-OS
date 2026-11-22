@@ -249,9 +249,12 @@ Done 2026-11-14: the rest of the old project's agent side (`services/agentic`, `
   the permission table of a profile is allocated with a fallback to vmalloc, so a large permission
   table loads when no run of contiguous pages is free. (The loader's other tables of that kind
   still needed one contiguous block, and the same evince profile set was refused again a day later
-  for its transition table; patches 55 to 58, on a unit branch, give every one of them the
+  for its transition table. On a unit branch, patches 55 to 59 give every table whose size is a
+  count taken from the profile, and the strings the loader copies with its string helper, the
   fallback, set the xattr count only after its array exists, and carry upstream's fix of a leak on
-  a refused string-table entry.) `tests/way-apparmor` loads such a
+  a refused string-table entry. The profile's name is still one contiguous copy, bounded at 64 KiB
+  by the format; above 32 KiB such a load can be refused when memory is fragmented, and is then
+  refused cleanly; the longest profile name the two bases ship is 44 bytes (Debian; 41 on Ubuntu), against the 32 KiB where a refusal becomes possible.) `tests/way-apparmor` loads such a
   table with the page allocator made to fail, on a test-only kernel variant, and a broken table
   under the same condition; the product kernel configuration names the two injection options it
   uses as off (`tests/way-image/product_kernel_test.py`). The desktop payload of the test instance

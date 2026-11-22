@@ -1,0 +1,208 @@
+From 9df7e2e13d9f5756bc04a9d323c884112b0a9ffe Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 21:16:29 +0000
+Subject: [PATCH 59/59] apparmor: fall back to vmalloc for the strings the
+ policy loader copies
+
+aa_unpack_strdup() copies a string of the policy with kmemdup(). Its
+length comes from the policy, up to 65535 bytes, so a long string
+asks the page allocator for a physically contiguous block of up to
+64 KiB; above 32 KiB that is a costly order, which fails when memory
+is free but fragmented, and the whole policy blob is then refused.
+The helper copies each transition-table and tag-table entry, each
+extended-attribute name of an attachment, each secmark label, the
+path given to disconnected paths and each data key.
+
+Copy with kvmemdup() and free each copy with kvfree_sensitive(): in
+aa_resize_str_table() and aa_destroy_str_table() with the entry's
+stored size; in free_attachment(), free_ruleset() and the secmark
+error path, in aa_free_profile() for the disconnected path, and in
+aa_free_data() and the data error paths with the string's length.
+Nothing else frees these copies; every reader reads them as strings.
+The KUnit cases free what they unpacked with kvfree().
+
+The wipe now covers each string up to its first NUL. A string the
+policy gives with an embedded NUL (the table entries excepted, which
+keep their size) leaves the bytes after it unwiped; nothing reads
+them. Error codes, audit records and the parse are unchanged.
+
+The profile's name and the namespace names are copied elsewhere, into
+counted strings that the subsystem shares, and are not changed here.
+
+A test that makes every allocation of order 4 or more of the loading
+task fail (fail_page_alloc with task-filter) refuses profiles with
+one 65000-byte transition-table entry, extended-attribute name,
+secmark label, disconnected path or data key before this change and
+loads them after; profiles that end right after such a string are
+refused as broken after it (outer repository, tests/way-apparmor).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ security/apparmor/lib.c                |  4 ++--
+ security/apparmor/policy.c             | 19 +++++++++++++------
+ security/apparmor/policy_unpack.c      | 15 +++++++++------
+ security/apparmor/policy_unpack_test.c |  6 +++---
+ 4 files changed, 27 insertions(+), 17 deletions(-)
+
+diff --git a/security/apparmor/lib.c b/security/apparmor/lib.c
+index 1267120e8..343c0d424 100644
+--- a/security/apparmor/lib.c
++++ b/security/apparmor/lib.c
+@@ -132,7 +132,7 @@ bool aa_resize_str_table(struct aa_str_table *t, int newsize, gfp_t gfp)
+ 	for (i = 0; i < min(t->size, newsize); i++)
+ 		n[i] = t->table[i];
+ 	for (; i < t->size; i++)
+-		kfree_sensitive(t->table[i].strs);
++		kvfree_sensitive(t->table[i].strs, t->table[i].size);
+ 	if (newsize > t->size)
+ 		memset(&n[t->size], 0, (newsize-t->size)*sizeof(*n));
+ 	kvfree_sensitive(t->table, t->size * sizeof(*t->table));
+@@ -155,7 +155,7 @@ void aa_destroy_str_table(struct aa_str_table *t)
+ 			return;
+ 
+ 		for (i = 0; i < t->size; i++)
+-			kfree_sensitive(t->table[i].strs);
++			kvfree_sensitive(t->table[i].strs, t->table[i].size);
+ 		kvfree_sensitive(t->table, t->size * sizeof(*t->table));
+ 		t->table = NULL;
+ 		t->size = 0;
+diff --git a/security/apparmor/policy.c b/security/apparmor/policy.c
+index 7e900e001..89465651c 100644
+--- a/security/apparmor/policy.c
++++ b/security/apparmor/policy.c
+@@ -270,7 +270,7 @@ static void aa_free_data(void *ptr, void *arg)
+ 		return;
+ 
+ 	kvfree_sensitive(data->data, data->size);
+-	kfree_sensitive(data->key);
++	kvfree_sensitive(data->key, strlen(data->key) + 1);
+ 	kfree_sensitive(data);
+ }
+ 
+@@ -281,8 +281,11 @@ static void free_attachment(struct aa_attachment *attach)
+ 	if (!attach)
+ 		return;
+ 
+-	for (i = 0; i < attach->xattr_count; i++)
+-		kfree_sensitive(attach->xattrs[i]);
++	for (i = 0; i < attach->xattr_count; i++) {
++		char *name = attach->xattrs[i];
++
++		kvfree_sensitive(name, name ? strlen(name) + 1 : 0);
++	}
+ 	kvfree_sensitive(attach->xattrs,
+ 			 attach->xattr_count * sizeof(*attach->xattrs));
+ 	aa_put_pdb(attach->xmatch);
+@@ -300,8 +303,11 @@ static void free_ruleset(struct aa_ruleset *rules)
+ 	aa_free_cap_rules(&rules->caps);
+ 	aa_free_rlimit_rules(&rules->rlimits);
+ 
+-	for (i = 0; i < rules->secmark_count; i++)
+-		kfree_sensitive(rules->secmark[i].label);
++	for (i = 0; i < rules->secmark_count; i++) {
++		char *label = rules->secmark[i].label;
++
++		kvfree_sensitive(label, label ? strlen(label) + 1 : 0);
++	}
+ 	kvfree_sensitive(rules->secmark,
+ 			 rules->secmark_count * sizeof(*rules->secmark));
+ 	kfree_sensitive(rules);
+@@ -341,7 +347,8 @@ void aa_free_profile(struct aa_profile *profile)
+ 
+ 	aa_put_ns(profile->ns);
+ 	kfree_sensitive(profile->rename);
+-	kfree_sensitive(profile->disconnected);
++	kvfree_sensitive(profile->disconnected,
++			 profile->disconnected ? strlen(profile->disconnected) + 1 : 0);
+ 
+ 	free_attachment(&profile->attach);
+ 
+diff --git a/security/apparmor/policy_unpack.c b/security/apparmor/policy_unpack.c
+index df5daf5a0..e358cf202 100644
+--- a/security/apparmor/policy_unpack.c
++++ b/security/apparmor/policy_unpack.c
+@@ -421,7 +421,7 @@ VISIBLE_IF_KUNIT int aa_unpack_strdup(struct aa_ext *e, char **string, const cha
+ 	if (!res)
+ 		return 0;
+ 
+-	*string = kmemdup(tmp, res, GFP_KERNEL);
++	*string = kvmemdup(tmp, res, GFP_KERNEL);
+ 	if (!*string) {
+ 		e->pos = pos;
+ 		return 0;
+@@ -653,8 +653,11 @@ static bool unpack_secmark(struct aa_ext *e, struct aa_ruleset *rules)
+ 
+ fail:
+ 	if (rules->secmark) {
+-		for (i = 0; i < size; i++)
+-			kfree_sensitive(rules->secmark[i].label);
++		for (i = 0; i < size; i++) {
++			char *label = rules->secmark[i].label;
++
++			kvfree_sensitive(label, label ? strlen(label) + 1 : 0);
++		}
+ 		kvfree_sensitive(rules->secmark, size * sizeof(*rules->secmark));
+ 		rules->secmark_count = 0;
+ 		rules->secmark = NULL;
+@@ -1368,7 +1371,7 @@ static struct aa_profile *unpack_profile(struct aa_ext *e, char **ns_name)
+ 		while (aa_unpack_strdup(e, &key, NULL)) {
+ 			data = kzalloc_obj(*data);
+ 			if (!data) {
+-				kfree_sensitive(key);
++				kvfree_sensitive(key, strlen(key) + 1);
+ 				error = -ENOMEM;
+ 				goto fail;
+ 			}
+@@ -1377,7 +1380,7 @@ static struct aa_profile *unpack_profile(struct aa_ext *e, char **ns_name)
+ 			data->size = aa_unpack_blob(e, &data->data, NULL);
+ 			data->data = kvmemdup(data->data, data->size, GFP_KERNEL);
+ 			if (data->size && !data->data) {
+-				kfree_sensitive(data->key);
++				kvfree_sensitive(data->key, strlen(data->key) + 1);
+ 				kfree_sensitive(data);
+ 				error = -ENOMEM;
+ 				goto fail;
+@@ -1386,7 +1389,7 @@ static struct aa_profile *unpack_profile(struct aa_ext *e, char **ns_name)
+ 			if (rhashtable_insert_fast(profile->data, &data->head,
+ 						   profile->data->p)) {
+ 				kvfree_sensitive(data->data, data->size);
+-				kfree_sensitive(data->key);
++				kvfree_sensitive(data->key, strlen(data->key) + 1);
+ 				kfree_sensitive(data);
+ 				info = "failed to insert data to table";
+ 				goto fail;
+diff --git a/security/apparmor/policy_unpack_test.c b/security/apparmor/policy_unpack_test.c
+index cf18744da..97e66e860 100644
+--- a/security/apparmor/policy_unpack_test.c
++++ b/security/apparmor/policy_unpack_test.c
+@@ -284,7 +284,7 @@ static void policy_unpack_test_unpack_strdup_with_null_name(struct kunit *test)
+ 			   && ((uintptr_t)string <= (uintptr_t)puf->e->end));
+ 	KUNIT_EXPECT_STREQ(test, string, TEST_STRING_DATA);
+ 
+-	kfree(string);
++	kvfree(string);
+ }
+ 
+ static void policy_unpack_test_unpack_strdup_with_name(struct kunit *test)
+@@ -301,7 +301,7 @@ static void policy_unpack_test_unpack_strdup_with_name(struct kunit *test)
+ 			   && ((uintptr_t)string <= (uintptr_t)puf->e->end));
+ 	KUNIT_EXPECT_STREQ(test, string, TEST_STRING_DATA);
+ 
+-	kfree(string);
++	kvfree(string);
+ }
+ 
+ static void policy_unpack_test_unpack_strdup_out_of_bounds(struct kunit *test)
+@@ -320,7 +320,7 @@ static void policy_unpack_test_unpack_strdup_out_of_bounds(struct kunit *test)
+ 	KUNIT_EXPECT_NULL(test, string);
+ 	KUNIT_EXPECT_PTR_EQ(test, puf->e->pos, start);
+ 
+-	kfree(string);
++	kvfree(string);
+ }
+ 
+ static void policy_unpack_test_unpack_nameX_with_null_name(struct kunit *test)
+-- 
+2.53.0
+

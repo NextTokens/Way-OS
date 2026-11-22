@@ -1,7 +1,7 @@
 From 555b6a0cf00e0fbe590918bb2bd1336f836e9ba0 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 21 Nov 2026 16:58:59 +0000
-Subject: [PATCH 56/58] apparmor: fall back to vmalloc for the policy string
+Subject: [PATCH 56/59] apparmor: fall back to vmalloc for the policy string
  tables
 
 unpack_strs_table() allocates a string table of a policy DFA (the

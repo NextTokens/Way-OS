@@ -1,7 +1,7 @@
 From c6e93173bcb3b90ed11cb7e336970c4f55bb8cd6 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 21 Nov 2026 16:59:27 +0000
-Subject: [PATCH 57/58] apparmor: set the xattr count only once the xattr array
+Subject: [PATCH 57/59] apparmor: set the xattr count only once the xattr array
  is allocated
 
 unpack_xattrs() stores the number of extended-attribute names of a

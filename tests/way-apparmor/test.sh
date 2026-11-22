@@ -301,6 +301,103 @@ rec=$(answer way-aatags-cut)
 	ok "tags_cut_record_says_protocol_error: $rec" || bad "tags_cut_record_says_protocol_error: $rec"
 listed way-aatags-cut && bad "tags_cut_is_not_listed" || ok "tags_cut_is_not_listed"
 
+# One string of 65000 bytes (with its NUL) of each kind the loader copies with its string
+# helper: a copy of more than 32 KB is an order-4 request when it must be contiguous. For each
+# kind: a control loads without injection; under the injection the profile loads and is removed;
+# the same profile ended right after the long string is refused as broken (errno 71 and the
+# record "$2" error=-71), its error path freeing the copy. With $2 empty there is no cut case.
+LONG=65000
+long_cases() {
+	k=$1 info=$2 p=way-aalong-$1
+	if out=$(aa long "$k" "$LONG" "$p-control"); then
+		ok "long_${k}_control_loads_without_injection: $(echo $out)"
+	else
+		bad "long_${k}_control_loads_without_injection: $(echo $out)"
+	fi
+	listed "$p-control" && ok "long_${k}_control_is_listed" || bad "long_${k}_control_is_listed"
+	aa remove "$p-control" > /dev/null || bad "long_${k}_control_removed"
+	if inject_write "long_${k}_load" long "$k" "$LONG" "$p"; then
+		ok "long_${k}_loads_without_a_contiguous_block: $(echo $out)"
+	else
+		bad "long_${k}_loads_without_a_contiguous_block: $(echo $out)"
+		rec=$(answer "$p") && bad "long_${k}_refused_with_the_record: $rec"
+	fi
+	listed "$p" && ok "long_${k}_is_listed" || bad "long_${k}_is_listed"
+	if [ -n "$info" ]; then
+		if inject_write "long_${k}_cut" longcut "$k" "$LONG" "$p-cut"; then
+			bad "long_${k}_cut_is_refused: accepted: $(echo $out)"
+		else
+			case "$out" in
+			*"errno=71 "*) ok "long_${k}_cut_is_refused_as_broken: $(echo $out)" ;;
+			*) bad "long_${k}_cut_is_refused_as_broken: $(echo $out)" ;;
+			esac
+		fi
+		rec=$(answer "$p-cut")
+		[ "$rec" = "info=\"$info\" error=-71" ] &&
+			ok "long_${k}_cut_record_says_protocol_error: $rec" ||
+			bad "long_${k}_cut_record_says_protocol_error: $rec"
+		listed "$p-cut" && bad "long_${k}_cut_is_not_listed" || ok "long_${k}_cut_is_not_listed"
+	fi
+	if listed "$p"; then
+		out=$(aa remove "$p") && ok "long_${k}_removed: $out" || bad "long_${k}_removed: $out"
+		listed "$p" && bad "long_${k}_removed_is_gone" || ok "long_${k}_removed_is_gone"
+	fi
+}
+long_cases xtable "failed to unpack profile transition table"
+long_cases secmark "failed to unpack profile secmark rules"
+long_cases disconnected ""
+long_cases data "failed to unpack end of key, value data table"
+long_cases xattrs "failed to unpack profile xattrs"
+
+# What is still one contiguous copy: the profile's name (a counted string the subsystem shares).
+# A profile named with 65000 bytes ('+' leaves its directory name short) is refused cleanly
+# when that copy cannot be had: errno 12 and the record "out of memory" error=-12, no profile
+# left, and loads without the injection. Here the injection fails only the first three requests
+# of the write: the blob's contiguous first try and its fallback's first try for one 64 KB chunk
+# (vmalloc then takes smaller pieces), and the name's copy; so the record, whose buffer for so
+# long a name is a request of the same order, is written. It prints its line without the stack
+# (verbose 1) for that one write.
+echo 3 > "$F/times"
+echo 1 > "$F/verbose"
+n0=$(wc -l < "$A/profiles")
+out=$(aa name "$LONG" way-aaname- load inject)
+echo 1000000 > "$F/times"
+echo 2 > "$F/verbose"
+case "$out" in
+*"injected=3"*) ok "name_met_the_injection_three_times" ;;
+*) bad "name_met_the_injection_three_times: $(echo $out)" ;;
+esac
+case "$out" in
+*"errno=12 "*) ok "name_refused_for_memory: $(echo $out)" ;;
+*) bad "name_refused_for_memory: $(echo $out)" ;;
+esac
+# The kernel log keeps about a kilobyte of one message, so this record loses its closing newline
+# and stays open for a continuation, unseen by readers, until the next message closes it: a
+# removal of a profile that does not exist prints one.
+aa remove way-aaname-none > /dev/null
+rec=
+for i in 1 2 3 4 5 6 7 8 9 10; do
+	rec=$(dmesg | grep -F 'way-aaname-+' | grep -F 'info="out of memory" error=-12')
+	[ -n "$rec" ] && break
+	sleep 1
+done
+if [ -n "$rec" ]; then
+	ok "name_record_says_out_of_memory"
+else
+	bad "name_record_says_out_of_memory: $(dmesg | grep -c -F 'way-aaname-+') records name the profile"
+fi
+grep -q '^way-aaname-' "$A/profiles" && bad "name_left_no_profile" || ok "name_left_no_profile"
+[ "$(wc -l < "$A/profiles")" = "$n0" ] && ok "name_left_the_profile_count" ||
+	bad "name_left_the_profile_count: $n0 before, $(wc -l < "$A/profiles") after"
+if out=$(aa name "$LONG" way-aaname- load); then
+	ok "name_loads_without_injection: $(echo $out)"
+else
+	bad "name_loads_without_injection: $(echo $out)"
+fi
+grep -q '^way-aaname-+' "$A/profiles" && ok "name_is_listed" || bad "name_is_listed"
+out=$(aa name "$LONG" way-aaname- remove) && ok "name_removed: $out" || bad "name_removed: $out"
+grep -q '^way-aaname-' "$A/profiles" && bad "name_removed_is_gone" || ok "name_removed_is_gone"
+
 # The attachment's extended-attribute names, last: a kernel that counts the names before it has
 # their array dereferences the missing array when that allocation fails, and the dev kernel
 # panics on the oops.

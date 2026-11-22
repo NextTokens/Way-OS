@@ -36,15 +36,12 @@ SCRATCH=${WL_TOOLS_TEST_SCRATCH:-$WL/local/tmp/way-tools-test}/hostile-instance
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 fail() { echo "hostile-instance: FAIL $*" >&2; exit 1; }
 if [ "${1:-}" = --build ]; then
+    # The kernel and the test module of late-warn/, built in the same run (tools/build-kernel.sh
+    # builds the module into the output's extmod/; in the builder guest for a guest build).
     WL_KERNEL_OUT=$OUT WL_KERNEL_FRAGMENTS="$(sh tools/kernel-variant.sh --fragments instance) $WL/tests/way-tools/warn-instance.config $WL/tests/way-tools/warn.config" \
-        sh tools/build-kernel.sh dev
-    # The test module of late-warn/, for that kernel (pahole is in the project's tool root).
+        WL_KERNEL_MODULES="$WL/tests/way-tools/late-warn" sh tools/build-kernel.sh dev
     mkdir -p "$SCRATCH/module"
-    cp tests/way-tools/late-warn/late_warn.c tests/way-tools/late-warn/Kbuild "$SCRATCH/module/"
-    TOOLROOT=${WL_TOOLROOT:-$WL/local/toolroot}
-    case "$TOOLROOT" in /*) ;; *) TOOLROOT=$WL/$TOOLROOT ;; esac
-    PATH="$TOOLROOT/usr/bin:$PATH" LD_LIBRARY_PATH="$TOOLROOT/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-        make -s -C "${WL_KERNEL_SRC:-$WL/linux}" O="$OUT" M="$SCRATCH/module" modules
+    cp "$OUT/extmod/tests/way-tools/late-warn/late_warn.ko" "$SCRATCH/module/"
     exit
 fi
 grep -q '^CONFIG_LKDTM=y' "$OUT/.config" 2>/dev/null && [ -f "$OUT/arch/x86/boot/bzImage" ] && [ -f "$SCRATCH/module/late_warn.ko" ] ||

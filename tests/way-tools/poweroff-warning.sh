@@ -28,13 +28,12 @@ export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/ru
 fail() { echo "poweroff-warning: FAIL $*" >&2; exit 1; }
 [ -f "$OUT/arch/x86/boot/bzImage" ] || fail "no kernel build at $OUT (WL_KERNEL_OUT names one; without it tools/kernel-variant.sh dev builds it)"
 mkdir -p "$SCRATCH/module" "$SCRATCH/quiet" "$SCRATCH/warning"
-cp tests/way-tools/late-warn/late_warn.c tests/way-tools/late-warn/Kbuild "$SCRATCH/module/"
-# (pahole, which the module's type information needs, is in the project's tool root.)
-TOOLROOT=${WL_TOOLROOT:-$WL/local/toolroot}
-case "$TOOLROOT" in /*) ;; *) TOOLROOT=$WL/$TOOLROOT ;; esac
-PATH="$TOOLROOT/usr/bin:$PATH" LD_LIBRARY_PATH="$TOOLROOT/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-    make -s -C "$SRC" O="$OUT" M="$SCRATCH/module" modules > "$SCRATCH/module.log" 2>&1 ||
-    fail "the test module did not build: $(tail -n 3 "$SCRATCH/module.log")"
+# The test module of late-warn/ is built with the dev kernel, in the same run (kernel/variants.conf
+# names its folder; tools/build-kernel.sh builds it into the output's extmod/): nothing is
+# compiled against the output here.
+[ -f "$OUT/extmod/tests/way-tools/late-warn/late_warn.ko" ] ||
+    fail "no test module in $OUT/extmod/tests/way-tools/late-warn (the dev variant builds it with its kernel)"
+cp "$OUT/extmod/tests/way-tools/late-warn/late_warn.ko" "$SCRATCH/module/"
 cp "$SCRATCH/module/late_warn.ko" "$SCRATCH/warning/"
 echo 'echo "WAY-POWEROFF ok nothing was loaded"' > "$SCRATCH/quiet/test.sh"
 cat > "$SCRATCH/warning/test.sh" <<'TEST'

@@ -122,6 +122,15 @@ def run(kernel, label):
     return result.returncode, result.stdout
 
 
+def guest_variant_config(variant):
+    """With WL_KERNEL_BUILDER=guest: the variant's configuration as its guest build gave it back, the
+    .config its manifest lists, from the output tools/kernel-variant.sh returns after the shared
+    check (it builds the variant in the builder guest when it is not current)."""
+    out = subprocess.run(['sh', str(ROOT / 'tools/kernel-variant.sh'), variant],
+                         check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+    return Path(out) / '.config'
+
+
 def resolve_variant(scratch, variant):
     """A product variant's configuration, resolved by the real build script (no compile)."""
     out = scratch / f'kernel-{variant}-config'
@@ -295,7 +304,15 @@ def main(argv):
         failures += not good
 
     try:
-        if not configs:
+        if not configs and os.environ.get('WL_KERNEL_BUILDER') == 'guest':
+            # The configurations come from the guest builds' outputs; the build-guard cases resolve
+            # forced configurations with the build script on this machine (a configuration-only make,
+            # whose compiler probes are this machine's), which a guest build does not do: not run,
+            # and said so, never run here instead.
+            configs = [guest_variant_config(variant) for variant in ('image', 'secureboot', 'release')]
+            print('product-kernel test: NOT RUN build guard cases and three checkers (configuration-only '
+                  'builds on this machine; WL_KERNEL_BUILDER=guest)')
+        elif not configs:
             configs = [resolve_variant(scratch, variant) for variant in ('image', 'secureboot', 'release')]
             guard_failures, refused = build_guard_cases(scratch)
             failures += guard_failures + checker_agreement(scratch, refused)

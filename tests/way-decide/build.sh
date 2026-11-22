@@ -11,18 +11,19 @@ kernel_out engine
 OUT=$WL_KERNEL_OUT
 PAYLOAD="$TMPDIR/payload"
 HEADERS="$TMPDIR/include"
-MODULE="$TMPDIR/probe"
-mkdir -p "$PAYLOAD" "$HEADERS/linux" "$MODULE"
+
+mkdir -p "$PAYLOAD" "$HEADERS/linux"
 for h in way.h way_decide.h way_engine.h lsm.h; do cp "$SRC/include/uapi/linux/$h" "$HEADERS/linux/"; done
 gcc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Werror -pthread \
     -I "$HEADERS" -I "$WL/tests/way-lsm/guest" -I "$WL/tests/way-audit/verify" \
     -o "$PAYLOAD/decide_guest" "$WL/tests/way-decide/guest/decide.c" \
     "$WL/tests/way-audit/verify/wa_chain.c" "$WL/tests/way-audit/verify/sha256.c"
-cp "$WL/tests/way-decide/guest/decide_probe.c" "$MODULE/"
-echo 'obj-m := decide_probe.o' > "$MODULE/Makefile"
-# The probe is built against the kernel with the configuration it already has.
-WL_KERNEL_SRC="$SRC" sh "$WL/tools/kernel-variant.sh" --make "$OUT" M="$MODULE" modules
-cp "$MODULE/decide_probe.ko" "$PAYLOAD/"
+# The probe is built with the engine kernel, in the same run (kernel/variants.conf names its folder;
+# tools/build-kernel.sh builds it into the output's extmod/): nothing is compiled against the
+# output here.
+[ -f "$OUT/extmod/tests/way-decide/guest/decide_probe.ko" ] ||
+    { echo "way-decide: no probe module in $OUT/extmod/tests/way-decide/guest (the engine variant builds it with its kernel)" >&2; exit 1; }
+cp "$OUT/extmod/tests/way-decide/guest/decide_probe.ko" "$PAYLOAD/"
 cp "$OUT/drivers/way/engine/way_engine.ko" "$OUT/drivers/way/decide/way_decide.ko" "$PAYLOAD/"
 for scorer in oom sched placement compositor sectel; do
     case "$scorer" in sectel) file=sectel.waym ;; *) file=$scorer-trained.waym ;; esac

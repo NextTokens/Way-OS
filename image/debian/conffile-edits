@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The configuration files of Debian packages that the Debian image's builder changes on purpose
+# (image/debian/root.sh), each with its reason. image/packages/check.py --base debian (rule N2)
+# fails on any other package file or configuration file that differs from what its package
+# installed. One line each: the path, then the reason.
+/etc/gdm3/daemon.conf  the login manager: no automatic login, the plain GNOME session, Wayland only

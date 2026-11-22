@@ -89,6 +89,7 @@ sys.path[:0] = [str(ROOT / 'tools/release'), str(ROOT / 'image')]
 import ext4  # noqa: E402  pylint: disable=wrong-import-position
 import product_ai_check  # noqa: E402  pylint: disable=wrong-import-position
 import reproducible  # noqa: E402  pylint: disable=wrong-import-position
+import disklayout  # noqa: E402  pylint: disable=wrong-import-position
 
 PACKAGES = ROOT / 'image/packages/debian'
 KINDS = ('standard', 'uefi')
@@ -122,6 +123,47 @@ VENDOR = {'ubuntu': 'Ubuntu', 'debian': 'Debian'}
 AGENTIC = 'agentic'
 AGENTIC_RECORD = 'etc/way/agentic-manifest'
 SYSCTL_DIRS = ('etc/sysctl.d/', 'run/sysctl.d/', 'usr/local/lib/sysctl.d/', 'usr/lib/sysctl.d/')
+# The Debian base's fresh root (unit B3b): its disk is the tracked layout's (--layout, for the
+# self-test's small one), and nothing of its builder or its bootstrap tool may be in it.
+LAYOUT = ROOT / 'image/debian/layout'
+RESOLVER_LINK = '../run/systemd/resolve/stub-resolv.conf'
+BUILDER_LEFTOVERS = ('etc/.resolv.conf.systemd-resolved.bak', 'etc/apt/apt.conf.d/99mmdebstrap',
+                     'etc/dpkg/dpkg.cfg.d/99mmdebstrap', 'etc/apt/sources.list.d/0000way-snapshot.sources',
+                     'etc/apt/sources.list.d/way-snapshot.sources', 'etc/apt/apt.conf.d/50way-snapshot',
+                     'etc/apt/keyrings/way-archive.pgp', 'etc/apt/keyrings/way-security.pgp',
+                     'var/lib/cloud', 'etc/cloud')
+
+
+def lookup(system, path):
+    """(inode, kind) of a path in an ext4 file system, or None; links are not followed."""
+    number, kind = 2, stat.S_IFDIR
+    for name in path.strip('/').split('/'):
+        if kind != stat.S_IFDIR:
+            return None
+        for child, child_kind, entry in system.entries(system.inode(number)):
+            if entry == name:
+                number, kind = child, child_kind
+                break
+        else:
+            return None
+    return system.inode(number), kind
+
+
+def link_target(system, inode):
+    """A symbolic link's target: in the inode itself when short, else in its data."""
+    if inode.size < 60 and not inode.flags & 0x80000:
+        return inode.block[:inode.size].decode('utf-8', 'surrogateescape')
+    return system.read(inode, 4096).decode('utf-8', 'surrogateescape')
+
+
+def manifest_commits(manifests):
+    found = {}
+    for manifest in manifests:
+        for line in Path(manifest).read_text().splitlines():
+            match = re.fullmatch(r'(outer_commit|kernel_commit)=([0-9a-f]{40})', line)
+            if match:
+                found[match[1]] = match[2]
+    return found.get('outer_commit'), found.get('kernel_commit')
 
 
 def load_policy():
@@ -525,6 +567,127 @@ class Judge:
         if extra:
             self.fail(f'the seal records indexes that no pin names: {extra[:3]}')
 
+    def table(self, reader, image, scratch, size, manifests):
+        """N4 (the Debian base): the disk is the tracked layout's, byte for byte: its size, the
+        protective MBR record and both GPT copies as image/disklayout.py writes them from the
+        layout and the manifest's commits; and nothing but zeros between and around the
+        partitions (the loader's MBR code, bytes 0 to 439, and the partitions themselves aside)."""
+        if BASE == 'ubuntu':
+            return
+        outer, kernel = manifest_commits(manifests)
+        if not outer or not kernel:
+            self.fail('the manifest names no outer and kernel commit: the layout\'s identifiers cannot be checked')
+            return
+        layout = disklayout.load(LAYOUT)
+        if size != layout['disk']:
+            self.fail(f'the disk is {size} bytes, the layout {layout["disk"]}')
+            return
+        record, primary, backup = disklayout.table(layout, outer, kernel)
+        if reader.nbd_bytes(image, scratch, 440, 72) != b'\0' * 6 + record or \
+                reader.nbd_bytes(image, scratch, 512, len(primary)) != primary or \
+                reader.nbd_bytes(image, scratch, size - len(backup), len(backup)) != backup:
+            self.fail('the partition table is not the one image/disklayout.py writes from the layout and the commits')
+            return
+        spans = sorted((part['first'] * 512, (part['last'] + 1) * 512) for part in layout['partitions'])
+        cursor = 512 + len(primary)
+        for start, end in spans + [(size - len(backup), size)]:
+            if start > cursor and reader.nbd_bytes(image, scratch, cursor, start - cursor).count(0) != start - cursor:
+                self.fail(f'data outside the partitions, between bytes {cursor} and {start}')
+                return
+            cursor = max(cursor, end)
+
+    def builder_identity(self, tree, base_env):
+        """N5 (the Debian base): nothing of the builder or of the bootstrap tool is in the root:
+        its own host name and resolver link, an empty machine-id, no SSH host key, no cloud account,
+        no file of the builder's or the tool's, no /etc file naming the builder's root partition."""
+        if BASE == 'ubuntu':
+            return
+        system = tree.system
+        brand = (ROOT / 'brand/brand.conf').read_text()
+        host = re.findall(r'^DEFAULT_HOSTNAME="?([a-z0-9-]+)"?$', brand, re.M)
+        if tree.text('etc/hostname') != f'{host[0] if host else ""}\n':
+            self.fail(f'the host name is {tree.text("etc/hostname").strip()!r}, not the brand\'s')
+        if 'way-instance' in tree.text('etc/hosts') or 'way-instance' in tree.text('etc/hostname'):
+            self.fail('the builder\'s host name is in etc/hosts or etc/hostname')
+        found = lookup(system, 'etc/resolv.conf')
+        if not found or found[1] != stat.S_IFLNK or link_target(system, found[0]) != RESOLVER_LINK:
+            self.fail(f'etc/resolv.conf is not the link to {RESOLVER_LINK} (the builder\'s resolver?)')
+        if 'etc/machine-id' not in tree.files or tree.files['etc/machine-id'].size:
+            self.fail('etc/machine-id is not there and empty')
+        keys = sorted(path for path in tree.files if path.startswith('etc/ssh/ssh_host_'))
+        if keys:
+            self.fail(f'SSH host keys in the image: {keys[:3]}')
+        account = re.findall(r'^WL_INSTANCE_USER="([a-z0-9-]+)"$', base_env, re.M)
+        for path in ('etc/passwd', 'etc/group', 'etc/shadow', 'etc/gshadow'):
+            if account and re.search(rf'^{account[0]}:', tree.text(path), re.M):
+                self.fail(f'the cloud image\'s account {account[0]} is in {path}')
+        left = [path for path in BUILDER_LEFTOVERS if lookup(system, path)]
+        if left:
+            self.fail(f'files of the builder or of the bootstrap tool are in the root: {left}')
+        partuuid = re.findall(r'^WL_INSTANCE_ROOT_PARTUUID="([0-9a-f-]{36})"$', base_env, re.M)
+        if partuuid:
+            named = [path for path, inode in tree.files.items() if path.startswith('etc/') and inode.size <= 1024 * 1024
+                     and partuuid[0].encode() in tree.read(path)]
+            if named:
+                self.fail(f'files of /etc name the builder\'s root partition: {named[:3]}')
+
+    def package_database(self, tree):
+        """N6 (the Debian base): the package database is the bootstrap's: every package in it is
+        installed (the rule above) and has its file list, and no file list belongs to no package."""
+        if BASE == 'ubuntu':
+            return
+        status = dpkg_status(tree.text('var/lib/dpkg/status'))
+        lists = {path[len('var/lib/dpkg/info/'):-len('.list')].split(':')[0] for path in tree.files
+                 if path.startswith('var/lib/dpkg/info/') and path.endswith('.list')}
+        missing = sorted(set(status) - lists)
+        if missing:
+            self.fail(f'packages without their file list: {missing[:5]}')
+        stray = sorted(lists - set(status))
+        if stray:
+            self.fail(f'file lists of no installed package (a purge left them): {stray[:5]}')
+
+    def package_files(self, tree):
+        """N2 (the Debian base): every file a package installed is there and is that package's
+        file: its MD5 as dpkg recorded it (.md5sums), a diverted one at the place it was diverted
+        to; every configuration file of a package as dpkg recorded it (Conffiles), unless
+        image/debian/conffile-edits names it, with its reason, as an edit of this project's."""
+        if BASE == 'ubuntu':
+            return
+        edits = {row[0] for row in entries(ROOT / 'image/debian/conffile-edits')}
+        diverted = {}
+        lines = tree.text('var/lib/dpkg/diversions').splitlines()
+        for index in range(0, len(lines) - 2, 3):
+            diverted[canonical(lines[index])] = canonical(lines[index + 1])
+        wrong, missing, checked = [], [], 0
+        for path in sorted(tree.files):
+            if not (path.startswith('var/lib/dpkg/info/') and path.endswith('.md5sums')):
+                continue
+            for line in tree.text(path).splitlines():
+                digest, _, name = line.partition('  ')
+                name = diverted.get(canonical(name), canonical(name))
+                if name not in tree.files:
+                    missing.append(name)
+                    continue
+                checked += 1
+                if hashlib.md5(tree.read(name)).hexdigest() != digest:
+                    wrong.append(name)
+        for block in tree.text('var/lib/dpkg/status').split('\n\n'):
+            conffiles = re.search(r'^Conffiles:\n((?: .*\n?)*)', block, re.M)
+            for line in (conffiles[1].splitlines() if conffiles else []):
+                fields = line.split()
+                if len(fields) < 2 or fields[-1] == 'obsolete' or fields[0] in edits:
+                    continue
+                name = canonical(fields[0])
+                if name in tree.files:
+                    checked += 1
+                    if hashlib.md5(tree.read(name)).hexdigest() != fields[1]:
+                        wrong.append(name)
+        if missing:
+            self.fail(f'files packages installed are missing: {missing[:5]}')
+        if wrong:
+            self.fail(f'files that differ from what their package installed: {wrong[:5]}')
+        self.notes.append(f'package files checked against dpkg\'s record: {checked}')
+
     def cloud_leftovers(self, tree):
         """The Debian base: no file of /etc whose path names the cloud image (its release note, a
         loader fragment: files no package owns, which the rule on program files does not see)."""
@@ -740,6 +903,7 @@ class Judge:
 def main():
     global BASE, PACKAGES  # pylint: disable=global-statement
     argv = sys.argv[1:]
+    global LAYOUT  # pylint: disable=global-statement
     if argv == ['--agentic-members']:
         try:
             print('\n'.join(sorted(agentic_members())))
@@ -766,8 +930,10 @@ def main():
     if argv[:2] == ['--base', 'debian']:
         BASE, argv = 'debian', argv[2:]
         PACKAGES = BASES[BASE]['packages']
+        if argv[:1] == ['--layout'] and len(argv) > 1:
+            LAYOUT, argv = Path(argv[1]), argv[2:]
     if len(argv) < 3 or argv[1] not in KINDS:
-        raise SystemExit('usage: check.py [--base debian] IMAGE.qcow2 standard|uefi MANIFEST [MANIFEST ...]')
+        raise SystemExit('usage: check.py [--base debian [--layout LAYOUT]] IMAGE.qcow2 standard|uefi MANIFEST [MANIFEST ...]')
     image, kind, manifests = Path(argv[0]).resolve(), argv[1], argv[2:]
     reader = load_reader()
     scratch = reader.scratch_dir()
@@ -793,7 +959,11 @@ def main():
         if [tree for tree in trees if 'var/lib/dpkg/status' in tree.files] != trees[:1]:
             raise SystemExit('check.py: no root file system first in the image')
         judge.layout(partitions, disk_guid, labels)
+        judge.table(reader, image, scratch, info['virtual-size'], manifests)
         status = judge.packages(trees[0])
+        judge.builder_identity(trees[0], (ROOT / 'tools/instance/debian/image.env').read_text())
+        judge.package_database(trees[0])
+        judge.package_files(trees[0])
         judge.sources(trees[0])
         judge.exposure(trees[0])
         judge.cloud_leftovers(trees[0])

@@ -229,9 +229,11 @@ def disk(work, name, root_files, boot_files, names=None, root_label='waylinux-ro
 
 
 def run_check(image, kind, manifest_path, base=None):
+    options = ['--base', base] if base else []
+    if base == 'debian':
+        options += ['--layout', str(DEBIAN_LAYOUT)]
     done = subprocess.run([sys.executable, '-B', str(ROOT / 'image/packages/check.py'),
-                           *(['--base', base] if base else []), str(image),
-                           kind, str(manifest_path)], capture_output=True, text=True)
+                           *options, str(image), kind, str(manifest_path)], capture_output=True, text=True)
     return done.returncode, done.stdout + done.stderr
 
 
@@ -247,6 +249,49 @@ def sealed_pins(values):
             path = url[archive_name].removeprefix('https://') + f'/{values["WL_ARCHIVE_SNAPSHOT"]}/dists/{suite}/InRelease'
             rows.append((path.replace('/', '_'), digest))
     return rows
+# The Debian fixtures' disk: image/debian/layout's form, small; its table written by the project's
+# own writer from the commits the fixture manifest names (check.py --base debian, rule N4).
+DEBIAN_LAYOUT_TEXT = '''layout version=1 disk=192MiB align=1MiB guid=disk-guid
+partition entry=3 type=bios start=1MiB size=1MiB fs=none name=waylinux-bios label=none uuid=none seed=none
+partition entry=4 type=esp start=2MiB size=40MiB fs=fat32 name=waylinux-efi label=WAYLINUXEFI uuid=efi-volume seed=none
+partition entry=2 type=boot start=42MiB size=16MiB fs=ext4 name=waylinux-boot label=waylinux-boot uuid=boot-uuid seed=boot-hash
+partition entry=1 type=root start=58MiB size=rest fs=ext4 name=waylinux-root label=waylinux-root uuid=root-uuid seed=root-hash
+'''
+DEBIAN_LAYOUT = Path(tempfile.gettempdir()) / 'way-packages-debian-layout'
+COMMITS = ('a' * 40, 'b' * 40)
+
+
+def layout_disk(work, name, root_files, boot_files, gap=None):
+    """A Debian fresh-root disk as qcow2: the writer's table from DEBIAN_LAYOUT and COMMITS, the
+    root and boot file systems at their partitions; gap: bytes written between the table and the
+    first partition."""
+    import disklayout  # pylint: disable=import-outside-toplevel
+    layout = disklayout.load(DEBIAN_LAYOUT)
+    places = disklayout.extents(layout)
+    folder = work / f'{name}-tree'
+    shutil.rmtree(folder, ignore_errors=True)
+    raw = work / f'{name}.raw'
+    raw.unlink(missing_ok=True)
+    with raw.open('wb') as stream:
+        stream.truncate(layout['disk'])
+    disklayout.write(raw, layout, *COMMITS)
+    for kind, files, label in (('root', root_files, 'waylinux-root'), ('boot', boot_files, 'waylinux-boot')):
+        part = work / f'{name}.{kind}'
+        ext4_image(files, folder / kind, label, part, places[kind][1] // (1024 * 1024))
+        with raw.open('r+b') as target, part.open('rb') as source:
+            target.seek(places[kind][0])
+            shutil.copyfileobj(source, target)
+        part.unlink()
+    if gap:
+        with raw.open('r+b') as target:
+            target.seek(places['bios'][0] - 4096)
+            target.write(gap)
+    image = work / f'{name}.qcow2'
+    image.unlink(missing_ok=True)
+    subprocess.run(['qemu-img', 'convert', '-O', 'qcow2', str(raw), str(image)], check=True)
+    raw.unlink()
+    shutil.rmtree(folder)
+    return image
 
 
 def debian_tree(kind='standard'):
@@ -266,9 +311,20 @@ def debian_tree(kind='standard'):
     finally:
         image_check.BASE, image_check.PACKAGES = saved
     url = values['WL_ARCHIVE_URL'].rstrip('/') + '/' + values['WL_ARCHIVE_SNAPSHOT'] + '/'
+    # Rule N2: a package's plain file with its sum, a configuration file as dpkg recorded it, and
+    # one this project edits on purpose (image/debian/conffile-edits).
+    files['usr/share/doc/libc6/copyright'] = b'fixture copyright\n'
+    files['var/lib/dpkg/info/libc6.md5sums'] += (
+        f'{hashlib.md5(files["usr/share/doc/libc6/copyright"]).hexdigest()}  usr/share/doc/libc6/copyright\n').encode()
+    files['etc/ld.so.conf.d/x86_64-linux-gnu.conf'] = b'/usr/lib/x86_64-linux-gnu\n'
+    files['etc/gdm3/daemon.conf'] = b'[daemon]\nWaylandEnable=true\n'
+    conffiles = {'libc6': f' /etc/ld.so.conf.d/x86_64-linux-gnu.conf '
+                          f'{hashlib.md5(files["etc/ld.so.conf.d/x86_64-linux-gnu.conf"]).hexdigest()}\n',
+                 'gdm3': f' /etc/gdm3/daemon.conf {"0" * 32}\n'}
     files['var/lib/dpkg/status'] = ''.join(
         f'Package: {name}\nStatus: install ok installed\nVersion: 1.0-{index}\n'
-        f'Description: fixture\n line\n\n' for index, name in enumerate(names)).encode()
+        + (f'Conffiles:\n{conffiles[name]}' if name in conffiles else '')
+        + 'Description: fixture\n line\n\n' for index, name in enumerate(names)).encode()
     files['etc/way/distribution-packages'] = ''.join(
         f'{name}\t1.0-{index}\n' for index, name in enumerate(names)).encode()
     files['etc/way/image-manifest'] = (
@@ -295,13 +351,19 @@ def debian_tree(kind='standard'):
     files['usr/lib/python3/dist-packages/way_fixture/r.py'] = ('symlink', '../../../../../etc/python3/link/r.py')
     files['etc/python3/link'] = ('symlink', 'real')
     files['etc/python3/real/r.py'] = b'# source\n'
-    # GRUB's BIOS modules are in the root's /boot (no boot partition).
-    files['boot/grub/i386-pc/normal.mod'] = files['usr/lib/grub/i386-pc/normal.mod']
+    # What a fresh root holds of its own (rule N5): the brand's host name, the resolver link, an
+    # empty machine-id; and a file list for every package (rule N6).
+    files['etc/hostname'] = b'waylinux\n'
+    files['etc/hosts'] = b'127.0.0.1\tlocalhost\n127.0.1.1\twaylinux\n'
+    files['etc/resolv.conf'] = ('symlink', '../run/systemd/resolve/stub-resolv.conf')
+    files['etc/machine-id'] = b''
+    for name in names:
+        files.setdefault(f'var/lib/dpkg/info/{name}.list', b'/.\n')
+    manifest += f'outer_commit={COMMITS[0]}\nkernel_commit={COMMITS[1]}\n'
     return files, manifest
 
 
 KERNEL_SRC = Path(os.environ.get('WL_KERNEL_SRC', ROOT / 'linux'))
-DEBIAN_ROOT_MB = 96
 
 
 def build_rows(out, link='dynamic'):
@@ -390,6 +452,7 @@ def debian_guest_tree(work, kind='standard'):
 def guest_build_cases(work):
     """The Debian base's rule on programs of ours (check.py --base debian, docs/interfaces/
     way-linkpolicy.md): each is admitted only as built in the guest and holding its policy row."""
+    DEBIAN_LAYOUT.write_text(DEBIAN_LAYOUT_TEXT)
     files, manifest, programs, out, gcc, rustc = debian_guest_tree(work)
     manifest_path = work / 'manifest-guest'
     manifest_path.write_text(manifest)
@@ -399,7 +462,7 @@ def guest_build_cases(work):
         if manifest_text is not None:
             path = work / 'manifest-guest-case'
             path.write_text(manifest_text)
-        image = disk(work, name, root, None, root_megabytes=DEBIAN_ROOT_MB)
+        image = layout_disk(work, name, root, debian_boot(root))
         code, text = run_check(image, 'standard', path, 'debian')
         image.unlink()
         return code, text
@@ -576,15 +639,20 @@ def payload_cases(work):
              'src/services/b.c: not a regular file')):
         code, text = staged('case', change)
         result(f'staging: {name} is refused', code == 1 and expected in text, text)
+def debian_boot(files):
+    """The boot partition of a Debian fresh root: GRUB's BIOS modules."""
+    return {'grub/i386-pc/normal.mod': files['usr/lib/grub/i386-pc/normal.mod']}
 
 
 def debian_cases(work):
     """The Debian base's judge (check.py --base debian): a good image passes; each wrong one fails
     for its own reason, and an image of the default base is not taken for one."""
+    DEBIAN_LAYOUT.write_text(DEBIAN_LAYOUT_TEXT)
     files, manifest, _, _, _, _ = debian_guest_tree(work)
+    boot = debian_boot(files)
     manifest_path = work / 'manifest-debian'
     manifest_path.write_text(manifest)
-    good = disk(work, 'debian-good', files, None, root_megabytes=DEBIAN_ROOT_MB)
+    good = layout_disk(work, 'debian-good', files, boot)
     code, text = run_check(good, 'standard', manifest_path, 'debian')
     result('Debian: good image passes', code == 0 and 'base=debian' in text and 'built=' in text, text[-400:])
     code, text = run_check(good, 'standard', manifest_path)
@@ -615,11 +683,34 @@ def debian_cases(work):
          sealed.replace(first[0] + '\n', ''), 'records no digest of the pinned index'),
         ('Debian: the seal records an index that no pin names', seal,
          sealed + f'{first[1]}  {first[2].replace("_dists_", "_dists_x")}\n', 'that no pin names'),
+        # N5: nothing of the builder or of the bootstrap tool.
+        ('Debian N5: the builder\'s host name', 'etc/hostname', 'way-instance\n', 'not the brand'),
+        ('Debian N5: the builder\'s host name in etc/hosts', 'etc/hosts', '127.0.1.1 way-instance\n',
+         'host name is in etc/hosts'),
+        ('Debian N5: a resolver file, not the link', 'etc/resolv.conf', 'nameserver 10.0.2.3\n', 'etc/resolv.conf is not the link'),
+        ('Debian N5: a machine-id', 'etc/machine-id', '0123456789abcdef0123456789abcdef\n', 'machine-id is not there and empty'),
+        ('Debian N5: an SSH host key', 'etc/ssh/ssh_host_ed25519_key', 'key\n', 'SSH host keys'),
+        ('Debian N5: the cloud account', 'etc/passwd', 'root:x:0:0::/root:/bin/sh\ndebian:x:1000:1000::/home/debian:/bin/sh\n',
+         'account debian'),
+        ('Debian N5: the bootstrap tool\'s settings', 'etc/apt/apt.conf.d/99mmdebstrap', 'Apt::Install-Recommends "0";\n',
+         'files of the builder or of the bootstrap tool'),
+        ('Debian N5: the builder\'s resolver backup', 'etc/.resolv.conf.systemd-resolved.bak', 'nameserver 10.0.2.3\n',
+         'files of the builder or of the bootstrap tool'),
+        ('Debian N5: an /etc file naming the builder\'s root partition', 'etc/default/grub.d/10_cloud.cfg',
+         'GRUB_FORCE_PARTUUID=c22cbf12-3ed0-418c-bdd9-35c3c3173b96\n', 'name the builder\'s root partition'),
+        # N2: every package file as its package installed it.
+        ('Debian N2: a package\'s plain file changed', 'usr/share/doc/libc6/copyright', 'fixture copyright, changed\n',
+         'differ from what their package installed'),
+        ('Debian N2: a configuration file changed, not one of this project\'s edits',
+         'etc/ld.so.conf.d/x86_64-linux-gnu.conf', '/opt/elsewhere\n', 'differ from what their package installed'),
+        # N6: the package database is the bootstrap's.
+        ('Debian N6: a file list of no installed package', 'var/lib/dpkg/info/purged-thing.list', '/.\n',
+         'file lists of no installed package'),
     ]
     for name, path, text_new, expected in cases:
         root = dict(files)
         root[path] = text_new.encode()
-        image = disk(work, 'debian-case', root, None, root_megabytes=DEBIAN_ROOT_MB)
+        image = layout_disk(work, 'debian-case', root, boot)
         code, text = run_check(image, 'standard', manifest_path, 'debian')
         result(name, code == 1 and expected in text, text[-400:])
         image.unlink()
@@ -639,15 +730,21 @@ def debian_cases(work):
                 del root[path]
             else:
                 root[path] = data
-        image = disk(work, 'debian-case', root, None, root_megabytes=DEBIAN_ROOT_MB)
+        image = layout_disk(work, 'debian-case', root, boot)
         code, text = run_check(image, 'standard', manifest_path, 'debian')
         result(f'Debian: a compiled Python file whose source is {name}',
                code == 1 and 'compiled Python files without their source' in text, text[-400:])
         image.unlink()
-    image = disk(work, 'debian-with-boot', files, {'grub/grub.cfg': b'# fixture\n'},
-                 root_megabytes=DEBIAN_ROOT_MB)
+    root = dict(files)
+    del root[sorted(path for path in files if path.startswith('var/lib/dpkg/info/') and path.endswith('.list'))[0]]
+    image = layout_disk(work, 'debian-case', root, boot)
     code, text = run_check(image, 'standard', manifest_path, 'debian')
-    result('Debian: a disk with a boot partition is not this base\'s layout',
+    result('Debian N6: a package without its file list', code == 1 and 'packages without their file list' in text, text[-400:])
+    image.unlink()
+    # N4: the disk is the tracked layout's, byte for byte.
+    image = disk(work, 'debian-old-layout', files, None)
+    code, text = run_check(image, 'standard', manifest_path, 'debian')
+    result('Debian N4: a disk without a boot partition is not this base\'s layout',
            code == 1 and "not this base's layout" in text, text[-400:])
     image.unlink()
     old_files, old_boot, _ = good_tree()
@@ -655,6 +752,18 @@ def debian_cases(work):
     code, text = run_check(old_image, 'standard', manifest_path, 'debian')
     result('Debian: an image of the earlier base fails the Debian judge', code == 1, text[-400:])
     old_image.unlink()
+    image = layout_disk(work, 'debian-gap', files, boot, gap=b'gap' * 100)
+    code, text = run_check(image, 'standard', manifest_path, 'debian')
+    result('Debian N4: data between the table and the partitions', code == 1 and 'data outside the partitions' in text,
+           text[-400:])
+    image.unlink()
+    other = manifest_path.with_name('manifest-debian-other')
+    other.write_text(manifest.replace(f'kernel_commit={COMMITS[1]}', 'kernel_commit=' + 'c' * 40))
+    image = layout_disk(work, 'debian-good', files, boot)
+    code, text = run_check(image, 'standard', other, 'debian')
+    result('Debian N4: a table written for other commits (after the guest, by another writer)',
+           code == 1 and 'partition table is not the one' in text, text[-400:])
+    image.unlink()
 
 
 def check_cases(work):

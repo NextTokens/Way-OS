@@ -2829,6 +2829,62 @@ def archive_preflight_test(reproducible, work):
     return count
 
 
+def guest_disk_test(disklayout, reproducible, work):
+    """The finished disk must be byte for byte the one the builder guest left (its record): a disk
+    whose partition table was written again afterwards (here: for other commits), whose file
+    system identifier or any other byte was changed after the guest, of another size, or with a
+    malformed record, is refused."""
+    import hashlib  # pylint: disable=import-outside-toplevel
+    layout = disklayout.parse(SMALL_LAYOUT)
+    raw = raw_disk(work / 'guest-disk.raw', layout['disk'])
+    disklayout.write(raw, layout, OUTER, KERNEL)
+    record = work / 'guest-disk.sha256'
+
+    def note():
+        record.write_text(f'sha256 {hashlib.sha256(raw.read_bytes()).hexdigest()} size {raw.stat().st_size}\n')
+    note()
+    reproducible.guest_disk(raw, record)
+    refusals = 0
+    places = disklayout.extents(layout)
+    for name, change in (('a table written again after the guest', lambda: disklayout.write(raw, layout, OUTER, 'c' * 40)),
+                         ('a file system identifier changed after the guest',
+                          lambda: _poke(raw, places['root'][0] + 1024 + 0x68)),
+                         ('one byte anywhere', lambda: _poke(raw, layout['disk'] // 2))):
+        note()
+        change()
+        try:
+            reproducible.guest_disk(raw, record)
+        except ValueError as error:
+            assert 'not the one the guest left' in str(error), str(error)
+            refusals += 1
+        else:
+            raise AssertionError(f'{name}: taken')
+    note()
+    with raw.open('r+b') as stream:
+        stream.truncate(layout['disk'] + 512)
+    for words, text in (('bytes, the guest left', None), ('is not one line', 'sha256 xyz size 1\n')):
+        if text:
+            record.write_text(text)
+        try:
+            reproducible.guest_disk(raw, record)
+        except ValueError as error:
+            assert words in str(error), str(error)
+            refusals += 1
+        else:
+            raise AssertionError(f'{words}: taken')
+    raw.unlink()
+    record.unlink()
+    print(f'way-reprobuild: guest-disk self-test PASS ({refusals} refusals: the disk is the one the guest left)')
+
+
+def _poke(path, offset):
+    with path.open('r+b') as stream:
+        stream.seek(offset)
+        byte = stream.read(1)
+        stream.seek(offset)
+        stream.write(bytes(((byte[0] if byte else 0) ^ 1,)))
+
+
 def main():
     if not SCRATCH.is_relative_to((ROOT / 'local/tmp').resolve()):
         raise RuntimeError('TMPDIR must stay under local/tmp')
@@ -2863,6 +2919,7 @@ def main():
         one_line_test(reproducible, work)
         archive_preflight_test(reproducible, work)
         transaction_test(disklayout, reproducible, work)
+        guest_disk_test(disklayout, reproducible, work)
         compressed_test(check, work)
         crafted_fat_test(check, work)
         ext4_limits_test(check, work, work / 'initrd.img-fixture')

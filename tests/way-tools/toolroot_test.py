@@ -1157,6 +1157,73 @@ class ToolrootCcTest(unittest.TestCase):
                 conf.unlink()
                 conf.write_text('# stand-in\n', encoding='ascii')
 
+    def test_ar_follows_the_selected_tool_root(self):
+        program = self.debian / 'usr/bin/x86_64-linux-gnu-ar'
+        program.write_text('#!/bin/sh\nprintf "%s\\n" "$*" "$LD_LIBRARY_PATH" > "$(dirname "$0")/../../ar-call"\n',
+                           encoding='ascii')
+        program.chmod(0o755)
+        (self.debian / 'usr/lib/x86_64-linux-gnu').mkdir(parents=True, exist_ok=True)
+        manifest = self.debian / 'MANIFEST'
+        text = manifest.read_text() if manifest.exists() else ''
+        # Without the binutils package in the MANIFEST: refused.
+        manifest.write_text(''.join(l + '\n' for l in text.splitlines() if not l.startswith('binutils-x86-64-linux-gnu ')))
+        result = self.run_cc('ar', ['rcs', 'x.a'], {'WL_TOOLROOT': 'local/toolroot-debian'})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('lists no binutils-x86-64-linux-gnu package', result.stderr)
+        manifest.write_text(manifest.read_text() + 'binutils-x86-64-linux-gnu 0 amd64 0\n')
+        # With no selection, and with any spelling of the Debian root, use its program.
+        for selected in (None, '', 'local/toolroot-debian', 'local/debian-alias', str(self.debian)):
+            extra = {} if selected is None else {'WL_TOOLROOT': selected}
+            result = self.run_cc('ar', ['--way-resolve'], extra)
+            self.assertEqual(result.stdout.strip(), os.path.realpath(program), result.stderr)
+        # Explicitly selecting the earlier root cannot fall back to the machine's program.
+        for selected in ('local/toolroot', 'local/default-link'):
+            result = self.run_cc('ar', ['--way-resolve'], {'WL_TOOLROOT': selected})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('lists no binutils-x86-64-linux-gnu package', result.stderr)
+            self.assertEqual(result.stdout, '')
+        result = self.run_cc('ar', ['rcs', 'x.a', 'y.o'], {'WL_TOOLROOT': 'local/toolroot-debian'})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args, ldlib = (self.debian / 'ar-call').read_text().splitlines()
+        self.assertEqual(args, 'rcs x.a y.o')
+        self.assertEqual(ldlib, os.path.realpath(self.debian / 'usr/lib/x86_64-linux-gnu'))
+        # A program that links out of the root: refused, nothing runs.
+        outside = Path(self.tmp.name) / 'outside-ar'
+        outside.write_text('#!/bin/sh\necho ran > "$0.ran"\n', encoding='ascii')
+        outside.chmod(0o755)
+        program.rename(program.with_name('ar.saved'))
+        program.symlink_to(outside)
+        try:
+            result = self.run_cc('ar', ['rcs', 'x.a'], {'WL_TOOLROOT': 'local/toolroot-debian'})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('outside the selected tool root', result.stderr)
+            self.assertFalse(Path(str(outside) + '.ran').exists())
+        finally:
+            program.unlink()
+            program.with_name('ar.saved').rename(program)
+        # A root without the program: refused with the fetcher line.
+        result = self.run_cc('ar', ['--way-resolve'], {'WL_TOOLROOT': 'local/empty-root'})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('run sh tools/fetch-toolroot.sh', result.stderr)
+
+    @unittest.skipUnless((ROOT / 'local/toolroot-debian/usr/bin/x86_64-linux-gnu-ar').is_file(),
+                         'the Debian tool root has no binutils')
+    def test_real_ar_packs_an_archive(self):
+        env = dict(os.environ, WL_TOOLROOT='local/toolroot-debian',
+                   PATH=f"{ROOT / 'tools/toolroot-bin'}:{os.environ.get('PATH', os.defpath)}")
+        source = Path(self.tmp.name) / 'ar-unit.c'
+        source.write_text('int way_ar(void) { return 1; }\n', encoding='ascii')
+        obj = Path(self.tmp.name) / 'ar-unit.o'
+        subprocess.run(['cc', '-c', '-o', str(obj), str(source)], env=env, check=True, timeout=120)
+        archive = Path(self.tmp.name) / 'libar-unit.a'
+        subprocess.run(['ar', 'rcs', str(archive), str(obj)], env=env, check=True, timeout=60)
+        listed = subprocess.run(['ar', 't', str(archive)], env=env, text=True, stdout=subprocess.PIPE,
+                                check=True, timeout=60).stdout
+        self.assertEqual(listed, 'ar-unit.o\n')
+        version = subprocess.run(['ar', '--version'], env=env, text=True, stdout=subprocess.PIPE,
+                                 check=True, timeout=60).stdout
+        self.assertIn('GNU Binutils for Debian', version)
+
     @unittest.skipUnless((ROOT / 'local/toolroot-debian/usr/bin/openssl').is_file(),
                          'the Debian tool root has no openssl (run sh tools/fetch-toolroot.sh)')
     def test_real_openssl_makes_a_test_key(self):

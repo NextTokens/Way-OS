@@ -1,0 +1,45 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The name ar of the test path: what packs the archives of the services and desktop recipes
+# (services/Makefile, services/broker/Makefile, services/auditlog/Makefile,
+# services/agentic/build.sh, desktop/build.sh, desktop/prompt/build.sh, image/programs.sh all
+# run `ar` from PATH). Put this folder first in PATH, as for cc; the program follows the
+# selected tool root by the rule of tools/toolroot-select.sh, as the compiler does: the
+# selected tool root, including the default Debian root: its binutils' x86_64-linux-gnu-ar
+# (run on this machine, its libraries from the tool root's library folder); the program and
+# that folder must resolve PHYSICALLY inside the selected root, and the root's MANIFEST must
+# list binutils-x86-64-linux-gnu, else the run is refused with the fetcher line. There is no
+# route to the machine's ar.
+#   ar --way-resolve   prints the program file this would run, and nothing else.
+set -eu
+
+name=ar
+here=$(cd "$(dirname -- "$0")" && pwd -P)
+WL=$(cd "$here/../.." && pwd)
+fail() { echo "toolroot-bin/$name: $*" >&2; exit 1; }
+case ":${WL_TOOLROOT_BIN_ACTIVE:-}:" in
+    *":$name:"*)
+        fail "called again from its own run ($WL_TOOLROOT_BIN_ACTIVE): a PATH entry leads back to tools/toolroot-bin" ;;
+esac
+WL_TOOLROOT_BIN_ACTIVE=${WL_TOOLROOT_BIN_ACTIVE:+$WL_TOOLROOT_BIN_ACTIVE:}$name
+export WL_TOOLROOT_BIN_ACTIVE
+. "$WL/tools/toolroot-select.sh"
+toolroot_select || exit 1
+
+root=$WL_TOOLROOT_SELECTED
+root_physical=$(cd "$root" && pwd -P) || fail "the selected tool root $root cannot be entered"
+grep -q '^binutils-x86-64-linux-gnu ' "$root/MANIFEST" 2>/dev/null ||
+    fail "the selected tool root $root lists no binutils-x86-64-linux-gnu package in its MANIFEST: run sh tools/fetch-toolroot.sh"
+inside() { # <path> <what>
+    resolved=$(realpath -e -- "$1" 2>/dev/null) ||
+        fail "the selected tool root $root has no $2 ($1): run sh tools/fetch-toolroot.sh"
+    case "$resolved" in
+        "$root_physical"/*) printf '%s\n' "$resolved" ;;
+        *) fail "the $2 $1 resolves to $resolved, outside the selected tool root $root_physical: refused" ;;
+    esac
+}
+program=$(inside "$root/usr/bin/x86_64-linux-gnu-ar" "ar program") || exit 1
+if [ "${1:-}" = --way-resolve ]; then printf '%s\n' "$program"; exit 0; fi
+LD_LIBRARY_PATH=$(inside "$root/usr/lib/x86_64-linux-gnu" "library folder") || exit 1
+export LD_LIBRARY_PATH
+exec "$program" "$@"

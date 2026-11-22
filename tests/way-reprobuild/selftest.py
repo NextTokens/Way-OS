@@ -1108,10 +1108,11 @@ def rust_toolchain():
 
 def stub_env(binary, rustup, **values):
     """The environment of a stub build: the stubs first on PATH, the stub rustup home, no
-    compiler flags or cargo home of the caller's."""
+    compiler flags, cargo home or kernel builder of the caller's (a stub build is a host build:
+    a caller's WL_KERNEL_BUILDER=guest would refuse it)."""
     env = dict(os.environ, LC_ALL='C', SOURCE_DATE_EPOCH='1', WL_KERNEL_FRAGMENTS='',
                PATH=str(binary) + os.pathsep + os.environ['PATH'], RUSTUP_HOME=str(rustup))
-    for var in ('KCFLAGS', 'KCPPFLAGS', 'KRUSTFLAGS', 'CARGO_HOME'):
+    for var in ('KCFLAGS', 'KCPPFLAGS', 'KRUSTFLAGS', 'CARGO_HOME', 'WL_KERNEL_BUILDER'):
         env.pop(var, None)
     env.update(values)
     return env

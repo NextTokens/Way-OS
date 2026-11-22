@@ -73,7 +73,7 @@ tests/way-redteam/guest/redteam.c	AF_INET6	2	mention	B10	fixture
 tests/way-redteam5/automation.sh	apt-get	1	guest-pin	way-debinstance	Debian guest installs dbus-user-session after the snapshot step; the networked run checks returned indexes against archive pins.
 tests/way-redteam5/desktop.sh	apt-get	1	guest-pin	way-debinstance	Debian guest installs cron after the snapshot step; the networked run checks returned indexes against archive pins.
 tests/way-reprobuild/selftest.py	cargo	7	mention	B10	fixture
-tests/way-reprobuild/selftest.py	rustup	23	mention	B10	fixture
+tests/way-reprobuild/selftest.py	rustup	24	mention	B10	fixture
 tests/way-secureboot/build-probes.sh	apt-get	1	host-config	H	Host package download uses the build machine APT configuration.
 tests/way-store/regressions.sh	cargo	1	mention	B10	fixture
 tests/way-store/regressions.sh	cargo	2	host-config	H	Cargo toolchain override can resolve through the build-machine toolchain configuration.
@@ -121,8 +121,9 @@ tests/way-tools/source_guard_test.py	uvt-simplestreams-libvirt	1	mention	B10	fix
 tests/way-tools/source_guard_test.py	vendor-name	10	mention	B10	fixture
 tests/way-variants/selftest.sh	rustup	3	mention	B10	comment
 tests/way-variants/selftest.sh	rustup	4	mention	B10	fixture
-tools/build-kernel.sh	rustup	10	mention	B10	diagnostic
-tools/build-kernel.sh	rustup	9	mention	B10	comment
+tools/build-kernel.sh	rustup	11	mention	B10	diagnostic
+tools/build-kernel.sh	rustup	12	mention	B10	comment
+tools/build-kernel.sh	rustup	5	mention	kguest	local-data
 tools/check-base-sources.py	AF_INET	1	mention	B10	guard-text
 tools/check-base-sources.py	AF_INET6	1	mention	B10	guard-text
 tools/check-base-sources.py	PF_INET	1	mention	B10	guard-text
@@ -146,6 +147,7 @@ tools/egress-relay.py	helper:resolve	2	pinned-source	egress	The egress relay's o
 tools/fetch-debian-sources.py	build_opener	1	pinned-source	sources	Opener disables proxies and redirects only to the pinned Debian snapshot host.
 tools/fetch-debian-sources.py	helper:fetch	2	pinned-source	sources	Fetcher validates the snapshot host and response digest against the signed pinned source indexes.
 tools/fetch-kernel.sh	curl	2	computed	B10	Kernel URL combines a pinned release and site; resolve each call against kernel/base.env.
+tools/guest/kernel-tools.sh	apt-get	1	guest-pin	kguest	Debian-only payload that makes the kernel builder disk installs the pinned tool versions after the snapshot step; the networked run checks returned indexes against archive pins.
 tools/instance/debian/apt-snapshot.sh	HTTPSConnection	1	computed	B2/B10	Direct HTTPS probe assembles snapshot paths; resolve against signed index and archive pins.
 tools/instance/debian/apt-snapshot.sh	apt	1	mention	B10	comment
 tools/instance/debian/apt-snapshot.sh	apt-get	1	guest-pin	B2/B3b	Debian-only guest operation uses the checked snapshot sources.

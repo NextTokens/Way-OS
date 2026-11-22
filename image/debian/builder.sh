@@ -173,7 +173,11 @@ bootstrap_root() {
 # bootstrap_root, which installs them with the list in its one transaction. Its call:
 #   sh ./debian-brand.sh build "$TARGET" "$BRAND_DEBS"
 brand_build() {
-    echo 'WAY-IMAGE no own packages to build yet (unit way-debbrand1)'
+    if [ -f ./debian-brand.sh ]; then
+        sh ./debian-brand.sh build "$TARGET" /var/tmp/way-brand
+    else
+        echo 'WAY-IMAGE no own packages to build yet (unit way-debbrand1)'
+    fi
 }
 
 # PLACE guest-build (unit way-guestbld). The general guest build of this project's programs, with
@@ -208,7 +212,11 @@ root_packages() {
 # PLACE brand (unit way-debbrand1). One call of the brand's own script: its packages built here and
 # installed into "$TARGET", after the package steps (root_packages) and before root_configure.
 brand() {
-    echo 'WAY-IMAGE no brand on the Debian base yet (unit way-debbrand1)'
+    if [ -f ./debian-brand.sh ]; then
+        sh ./debian-brand.sh check "$TARGET"
+    else
+        echo 'WAY-IMAGE no brand on the Debian base yet (unit way-debbrand1)'
+    fi
 }
 
 root_configure() {

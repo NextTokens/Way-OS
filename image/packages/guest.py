@@ -26,6 +26,9 @@ import sys
 
 PAYLOAD = Path('/way/payload')
 HERE = PAYLOAD / 'packages'
+# Where this project's own packages (own.list) are, as <name>.deb: staged on the payload by
+# image/brand-stage.sh on the default base; a base's own step may set another folder.
+OWN_DEBS = PAYLOAD / 'brand'
 RESULTS = Path(os.environ.get('WAY_RESULTS', '/way/results'))
 LISTS = Path('/var/lib/apt/lists')
 SOURCES = Path('/etc/apt/sources.list.d/ubuntu.sources')
@@ -125,7 +128,7 @@ def own():
     (image/brand-stage.sh). They are installed with the list, from those files."""
     versions = {}
     for row in entries(HERE / 'own.list'):
-        name, deb = row[0], PAYLOAD / 'brand' / f'{row[0]}.deb'
+        name, deb = row[0], OWN_DEBS / f'{row[0]}.deb'
         if len(row) != 1 or not NAME.fullmatch(name) or not deb.is_file():
             fail(f'own package {" ".join(row)!r} is not staged as brand/{row[0]}.deb')
         fields = dict(line.split(': ', 1) for line in
@@ -329,7 +332,7 @@ def sync(extra):
     targets = sorted((want | set(extra)) - set(held))
     # One solver run for the list and this project's own packages (from their staged files):
     # waylinux-brand provides and replaces the distributor's artwork, which enforce then purges.
-    debs = [str(PAYLOAD / 'brand' / f'{name}.deb') for name in sorted(own())]
+    debs = [str(OWN_DEBS / f'{name}.deb') for name in sorted(own())]
     run(APT + ['install', '--no-install-recommends'] + targets + debs, 'packages-sync.log')
     # Packages of the base that the list also names are brought to the snapshot's version
     # by the install above; the rest of the base is purged by enforce, or held.

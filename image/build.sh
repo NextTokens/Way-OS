@@ -215,11 +215,15 @@ mkdir -p "$PAYLOAD/normalise"
 cp image/reproducible.py image/compare_ext4.py image/disklayout.py tools/bounded.py "$PAYLOAD/normalise/"
 python3 -c 'import sys; sys.path.insert(0, "image"); import reproducible; print(reproducible.FEATURES)' > "$PAYLOAD/mke2fs.features"
 printf 'outer_commit=%s\nkernel_commit=%s\n' "$outer_commit" "$kernel_commit" > "$PAYLOAD/kernel/commits"
-# Not the brand: the WayLinux packages and the brand check are re-aimed at Debian by the next
-# unit (B6 way-debbrand). The builder takes only the host name from the brand's configuration.
-echo 'way-image: the Debian image carries no WayLinux brand yet (unit B6 way-debbrand): it shows Debian'"'"'s own marks; the brand check does not run on it'
-mkdir "$PAYLOAD/brand"
+# The brand: its tracked sources, built into the two packages in the builder guest
+# (image/debian/brand.sh, before the package step), at the source date, with this commit as
+# their build id; the builder takes the host name from brand/brand.conf.
+mkdir "$PAYLOAD/brand" "$PAYLOAD/brand-src"
 cp brand/brand.conf "$PAYLOAD/brand/"
+git ls-files -z brand | (cd "$WL" && xargs -0 cp --parents -t "$PAYLOAD/brand-src")
+(cd "$PAYLOAD/brand-src" && mv brand/* . && rmdir brand)
+printf '%s\n' "$outer_commit" > "$PAYLOAD/brand-src/build-id"
+cp image/debian/brand.sh "$PAYLOAD/debian-brand.sh"
 printf 'debian\n' > "$PAYLOAD/bases"
 # The desktop layer's Wayland-only check (and the account file it reads), run on the image.
 cp tools/instance/payloads/desktop/wayland-only.sh tools/instance/payloads/desktop/account.sh "$PAYLOAD/"
@@ -237,6 +241,7 @@ printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$PAYLOAD/ru
     # shellcheck disable=SC2086  # two names
     (cd "$PAYLOAD" && find packages $build_files -type f | LC_ALL=C sort | xargs sha256sum)
     [ "$DIST" = ubuntu ] || (cd "$PAYLOAD" && sha256sum wayland-only.sh account.sh root.sh layout disklayout.py mke2fs.conf mke2fs.features kernel/commits normalise/*)
+    [ "$DIST" = ubuntu ] || (cd "$PAYLOAD" && find brand-src debian-brand.sh -type f | LC_ALL=C sort | xargs sha256sum)
 } > "$PAYLOAD/manifest"
 python3 image/product_ai_check.py "$PAYLOAD"
 # The staging check on Debian (image/packages/check.py --payload): no staged file begins as an ELF
@@ -310,12 +315,11 @@ old_root_uuid=$(prlimit --core=1:1 -- sed -n 's/^root_uuid=\([0-9a-f-]\{36\}\)$/
 [ -n "$old_root_uuid" ] || { echo 'way-image: the builder did not record its identifiers' >&2; exit 1; }
 old_boot_uuid=-
 fi
-# The strict brand check: a pass on the default base; on the Debian image its verdict is "not
-# run" (exit 3, said with the reason), never a pass, until unit B6 re-aims it.
+# The strict brand check, with the base's rules: only a pass is accepted.
 brand_status=0
-python3 image/brand-check.py --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw" || brand_status=$?
+python3 image/brand-check.py --base "$DIST" --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw" || brand_status=$?
 case "$DIST:$brand_status" in
-ubuntu:0|debian:3) ;;
+ubuntu:0|debian:0) ;;
 *) echo "way-image: the brand check exited $brand_status on the $DIST image" >&2; exit 1 ;;
 esac
 qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$OUT/way-test.new.qcow2"
@@ -341,5 +345,5 @@ cp "$PAYLOAD/manifest" "$OUT/manifest"
 if [ "$DIST" = ubuntu ]; then
     echo "way-image: built $OUT/way-test.qcow2"
 else
-    echo "way-image: built $OUT/way-test.qcow2 (base debian; brand: NOT RUN, unit B6)"
+    echo "way-image: built $OUT/way-test.qcow2 (base debian; brand check passed)"
 fi

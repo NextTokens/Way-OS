@@ -73,3 +73,7 @@ xserver-xorg                    x-session           refused
 xserver-xorg-core               x-session           refused
 xorg                            x-session           refused
 xvfb                            x-session           refused
+
+# Debian's artwork, replaced by waylinux-brand (own.list), which provides desktop-base (=
+# 13.0.4): gnome-control-center depends on it by name. A pin refuses the real package.
+desktop-base                    artwork             refused

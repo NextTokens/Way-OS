@@ -65,7 +65,6 @@ dconf-service
 debconf
 debian-archive-keyring
 debianutils
-desktop-base
 desktop-file-utils
 dhcpcd-base
 dictionaries-common
@@ -89,7 +88,6 @@ fontconfig-config
 fonts-cantarell
 fonts-dejavu-core
 fonts-dejavu-mono
-fonts-quicksand
 fuse3
 gcc-14-base
 gcr

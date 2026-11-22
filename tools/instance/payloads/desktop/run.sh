@@ -7,13 +7,13 @@
 #   WL_INSTANCE_NET=1 WL_INSTANCE_COMMIT=desktop WL_VM_SECONDS=1800 \
 #       sh tools/instance/run-instance.sh tools/instance/payloads/desktop
 #
-# (with WL_INSTANCE_DIST=debian for the Debian base). The set is the
+# The set is the
 # distribution's minimal desktop without its recommended extras (no browser, no
 # office or printing tools, no snap packages), plus the network service the
 # desktop expects in place of the server image's: packages.<base> in this
 # folder. The layer is Wayland-only and its build fails otherwise
 # (wayland-only.sh, after the install). A profile the kernel refused to load
-# during the install fails the layer (apparmor-loads.sh), on both bases.
+# during the install fails the layer (apparmor-loads.sh).
 DEBIAN_FRONTEND=noninteractive
 export DEBIAN_FRONTEND
 . /way/payload/account.sh
@@ -55,7 +55,7 @@ apt-get clean
 systemctl disable systemd-networkd.service systemd-networkd.socket \
     systemd-networkd-wait-online.service > /dev/null 2>&1
 # Debian's cloud image boots to the console target; GDM is started by the graphical one.
-[ "$WAY_DIST" = ubuntu ] || systemctl set-default graphical.target > /dev/null 2>&1
+systemctl set-default graphical.target > /dev/null 2>&1
 
 # The default user has no password; the display manager logs it in. Each base's GDM reads its
 # own file (account.sh). XorgEnable=false: GDM 48 starts an Xorg greeter or session when an X

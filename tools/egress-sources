@@ -10,4 +10,3 @@
 # address names none). A pair is one host and one port: never a pattern, never a suffix.
 # The lists are named after the bases of tools/instance/base.sh.
 debian tools/instance/debian/image.env WL_ARCHIVE_URL WL_ARCHIVE_SECURITY_URL
-ubuntu tools/instance/image.env WL_ARCHIVE_URL

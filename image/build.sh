@@ -7,7 +7,7 @@ WL=$(cd "$(dirname "$0")/.." && pwd)
 # default, or debian ("The Debian base" in docs/interfaces/way-image.md). Each base has its own
 # builder disk, package lists, builder steps, scratch and output; on the default base every
 # file this script stages is what it was before the Debian base was added.
-DIST=${WL_INSTANCE_DIST:-ubuntu}
+DIST=${WL_INSTANCE_DIST:-debian}
 case "$DIST" in
 ubuntu) scratch_default=$WL/local/tmp/way-image out_default=$WL/local/build/way-image ;;
 debian) scratch_default=$WL/local/tmp/way-image-debian out_default=$WL/local/build/way-image-debian ;;

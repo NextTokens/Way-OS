@@ -90,7 +90,7 @@ import ext4  # noqa: E402  pylint: disable=wrong-import-position
 import product_ai_check  # noqa: E402  pylint: disable=wrong-import-position
 import reproducible  # noqa: E402  pylint: disable=wrong-import-position
 
-PACKAGES = ROOT / 'image/packages'
+PACKAGES = ROOT / 'image/packages/debian'
 KINDS = ('standard', 'uefi')
 SOURCES = 'etc/apt/sources.list.d/ubuntu.sources'
 # What differs on the Debian base (--base debian; main() sets these before anything is read).
@@ -100,7 +100,7 @@ BASES = {
     'debian': dict(packages=ROOT / 'image/packages/debian', sources='etc/apt/sources.list.d/debian.sources',
                    pin=ROOT / 'image/debian/way-boot.pref', boot=False),
 }
-BASE = 'ubuntu'
+BASE = 'debian'
 ROOT_LABEL = 'waylinux-root'
 PREFERENCES = 'etc/apt/preferences.d/waylinux-refused.pref'
 # The kernel unit's pin (image/guest/way-boot.pref, installed by image/guest/boot-purge.sh):

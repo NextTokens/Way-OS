@@ -67,7 +67,7 @@ egress_fail() { echo "egress: $*" >&2; return 1; }
 # egress_list <base>: the base's list, by its name; refuses a word that names no base.
 egress_list() {
     case $1 in
-    debian|ubuntu) printf '%s\n' "$1" ;;
+    debian) printf '%s\n' "$1" ;;
     *) egress_fail "$1 is not the name of a base (tools/instance/base.sh)"; return 1 ;;
     esac
 }

@@ -2,19 +2,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Fetch the distribution cloud image the instance is made from.
 #
-# For the Ubuntu base (the default) the image is a dated release build,
-# checked three ways: the signature on the published SHA-256 list (when the
-# distribution's keyring is on this machine), the image against that list, and
-# the image against the hash pinned in tools/instance/image.env. For the Debian
-# base (WL_INSTANCE_DIST=debian) Debian publishes a SHA-512 list and no
+# Debian publishes a SHA-512 list and no
 # signature: the image is checked against that list and against both hashes
 # pinned in tools/instance/debian/image.env (debian_fetch below). It is kept
 # read-only under local/downloads and is never booted itself: every instance
 # disk is a copy-on-write overlay of it.
 # Run: sh tools/instance/fetch-image.sh
 #   WL_INSTANCE_DIST     the base (tools/instance/base.sh)
-#   WL_INSTANCE_KEYRING  keyring holding the signing key (default: the copy
-#                        the distribution installs under /usr/share/keyrings)
 set -eu
 
 WL=$(cd "$(dirname "$0")/../.." && pwd)
@@ -90,41 +84,4 @@ root_partition() {
     echo "verified root partition $partuuid"
 }
 
-if [ "$INSTANCE_DIST" = debian ]; then
-    debian_fetch
-    exit 0
-fi
-
-SITE="https://cloud-images.ubuntu.com/releases/$WL_INSTANCE_RELEASE/release-$WL_INSTANCE_SERIAL"
-KEYRING="${WL_INSTANCE_KEYRING:-/usr/share/keyrings/ubuntu-cloudimage-keyring.gpg}"
-curl -fsSL --retry 3 -o SHA256SUMS "$SITE/SHA256SUMS"
-curl -fsSL --retry 3 -o SHA256SUMS.gpg "$SITE/SHA256SUMS.gpg"
-
-# The signature covers the list; the list covers the image.
-if [ -f "$KEYRING" ] && command -v gpgv >/dev/null 2>&1; then
-    mkdir -p -m 700 gnupg
-    signer=$(gpgv --homedir "$DOWNLOADS/gnupg" --keyring "$KEYRING" --status-fd 1 \
-        SHA256SUMS.gpg SHA256SUMS 2>/dev/null | awk '$2 == "VALIDSIG" { print $3 }')
-    [ -n "$signer" ] || fail "the signature on SHA256SUMS does not verify against $KEYRING"
-    [ "$signer" = "$WL_INSTANCE_SIGNER" ] || fail "SHA256SUMS is signed by $signer, not the pinned key"
-    echo "verified SHA256SUMS signature by $signer"
-else
-    echo "note: no keyring at $KEYRING; the signature on SHA256SUMS was not checked" >&2
-fi
-
-published=$(awk -v name="*$WL_INSTANCE_IMAGE" '$2 == name { print $1 }' SHA256SUMS)
-[ -n "$published" ] || fail "$WL_INSTANCE_IMAGE is not listed in $SITE/SHA256SUMS"
-
-download "$SITE/$WL_INSTANCE_IMAGE"
-have=$(sha256sum "$candidate" | cut -d' ' -f1)
-[ "$have" = "$published" ] || refuse "hash mismatch: have $have, the site lists $published"
-if [ -n "$WL_INSTANCE_SHA256" ]; then
-    instance_image_verified "$candidate" || refuse "hash mismatch against $INSTANCE_ENV"
-else
-    # A new image: the signed list is all it matched (prepare.sh refuses it until it is pinned).
-    echo "note: $INSTANCE_ENV has no pinned hash yet; pin WL_INSTANCE_SHA256=\"$have\""
-fi
-promote
-echo "verified $WL_INSTANCE_IMAGE sha256 $have"
-
-root_partition 'name="cloudimg-rootfs"'
+debian_fetch

@@ -10,7 +10,7 @@ WL=$(cd "$(dirname "$0")/../.." && pwd)
 # compile way-agentic and console-drain beside the standard image's programs and record them in
 # /etc/way/guest-built; on the earlier base (until it leaves the tree) they are built here and
 # staged.
-DIST=${WL_INSTANCE_DIST:-ubuntu}
+DIST=${WL_INSTANCE_DIST:-debian}
 case "$DIST" in
 ubuntu|debian) ;;
 *) echo "services/agentic/image.sh: WL_INSTANCE_DIST is ubuntu or debian, not $DIST" >&2; exit 2 ;;

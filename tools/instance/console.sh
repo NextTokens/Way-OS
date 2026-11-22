@@ -8,7 +8,7 @@
 # `poweroff` inside, or Ctrl-a x to stop the virtual machine at once.
 #
 # Usage: sh tools/instance/console.sh
-#   WL_INSTANCE_DIST   the base (tools/instance/base.sh; default ubuntu)
+#   WL_INSTANCE_DIST   the base (tools/instance/base.sh; default debian)
 #   WL_INSTANCE_BASE   prepared disk to start from, in the base's folder (default base)
 #   WL_VM_SECONDS      time limit for the session (default 3600)
 #   and what tools/instance/boot.sh reads

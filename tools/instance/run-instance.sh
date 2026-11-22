@@ -14,9 +14,8 @@
 #
 # Usage: sh tools/instance/run-instance.sh <payload directory>
 #   WL_INSTANCE_DIST      the base, the distribution the instance is made from
-#                         (tools/instance/base.sh; default ubuntu). A payload
-#                         runs on the default base only, unless a file named
-#                         "bases" in it lists the bases it is written for (one
+#                         (tools/instance/base.sh; default debian). A file named
+#                         "bases" in the payload lists the bases it is written for (one
 #                         name a line); the prepared disk must be made from the
 #                         chosen base's pinned image. Either mismatch fails the
 #                         run before the instance starts. The run's report and
@@ -25,12 +24,11 @@
 #                         Every payload disk carries the base's package-source
 #                         step (.way-apt-snapshot.sh, its record .way-archive,
 #                         on Debian .way-apt-keyring.py); a payload disk of
-#                         another base than the default also .way-base
+#                         and .way-base
 #                         (WL_INSTANCE_DIST, WL_INSTANCE_USER: the account
 #                         cloud-init made)
 #   WL_INSTANCE_BASE      prepared disk to start from, a name in the base's
-#                         folder of prepared disks, local/build/instance for
-#                         the default base (default base)
+#                         folder of prepared disks, local/build/instance-debian
 #   WL_INSTANCE_COMMIT    keep the disk of a passing run as a prepared disk of
 #                         this name (how a layer with more packages is made)
 #   WL_INSTANCE_RESULTS_SIZE  size of the results disk (default 64M)
@@ -80,12 +78,9 @@ PAYLOAD=$(cd "$1" 2>/dev/null && pwd) || fail "payload directory $1 does not exi
 [ "${WL_INSTANCE_COMMIT:-}" != "${WL_INSTANCE_BASE:-base}" ] || fail "a disk cannot be kept under the name of the disk it is made from"
 # A payload is not run on a base it was not written for, nor a disk under another base's
 # root partition and scopes: both are refused here, before anything is built or booted.
-if [ -f "$PAYLOAD/bases" ]; then
-    grep -qx "$INSTANCE_DIST" "$PAYLOAD/bases" ||
-        fail "$PAYLOAD is written for the bases $(tr '\n' ' ' < "$PAYLOAD/bases")and not for $INSTANCE_DIST (its file bases)"
-elif [ "$INSTANCE_DIST" != ubuntu ]; then
-    fail "$PAYLOAD is written for the default base only (it has no file bases), not for $INSTANCE_DIST"
-fi
+[ -f "$PAYLOAD/bases" ] || fail "$PAYLOAD has no file bases"
+grep -qx "$INSTANCE_DIST" "$PAYLOAD/bases" ||
+    fail "$PAYLOAD is written for the bases $(tr '\n' ' ' < "$PAYLOAD/bases")and not for $INSTANCE_DIST (its file bases)"
 instance_disk_base "$BASE" || fail "the prepared disk $BASE does not belong to the base $INSTANCE_DIST"
 # Without WL_KERNEL_OUT, the instance variant of kernel/variants.conf, built when absent.
 . "$WL/tools/kernel-out.sh"
@@ -145,17 +140,15 @@ done
 # payload disk carries the base's step for it as .way-apt-snapshot.sh and the values it reads
 # as .way-archive (tools/instance/base.sh: one contract, each base's own script). The record
 # holds the named values and no others, each double-quoted whole (a value of several lines reads
-# back as it was); for the default base it is, byte for byte, what it was before bases existed.
+# back as it was).
 for name in $INSTANCE_ARCHIVE_VARIABLES; do
     eval "value=\${$name:-}"
     printf '%s="%s"\n' "$name" "$(printf '%s' "$value" | sed 's/[\\"$`]/\\&/g')"
 done > "$DISKS/payload/.way-archive"
 cp "$INSTANCE_ARCHIVE_STEP" "$DISKS/payload/.way-apt-snapshot.sh"
 [ -z "$INSTANCE_ARCHIVE_TOOL" ] || cp "$INSTANCE_ARCHIVE_TOOL" "$DISKS/payload/.way-apt-keyring.py"
-# Another base than the default names itself and its account (absent: the default base, whose
-# account is ubuntu), so a payload written for several bases knows where it is.
-[ "$INSTANCE_DIST" = ubuntu ] ||
-    printf 'WL_INSTANCE_DIST=%s\nWL_INSTANCE_USER=%s\n' "$INSTANCE_DIST" "$WL_INSTANCE_USER" > "$DISKS/payload/.way-base"
+# Name the base and its account for every payload.
+printf 'WL_INSTANCE_DIST=%s\nWL_INSTANCE_USER=%s\n' "$INSTANCE_DIST" "$WL_INSTANCE_USER" > "$DISKS/payload/.way-base"
 cc -static -O2 -Wall -Wextra -Werror -o "$DISKS/payload/run.sh" "$WL/tools/guest/handover.c" ||
     fail "tools/guest/handover.c did not build as a static program"
 chmod 755 "$DISKS/payload/run.sh" "$DISKS/payload/.way-run.sh"

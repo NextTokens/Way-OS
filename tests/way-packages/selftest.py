@@ -949,14 +949,14 @@ def apparmor_case(work):
 
 
 def build_console_case(work):
-    """A missing required package-step line refuses either base's image build."""
+    """A missing required package-step line refuses each image build mode."""
     spec = importlib.util.spec_from_file_location('build_console', ROOT / 'image/build-console.py')
     checker = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(checker)
-    for base in ('ubuntu', 'debian'):
+    for base in ('ubuntu', 'debian', 'debian-fresh'):
         console, record = work / f'{base}-console', work / f'{base}-rechecks'
-        lines = [prefix + ' checked' for owner, prefix, _ in checker.REQUIRED_LINES
-                 if owner in ('both', base)]
+        lines = [prefix + ' checked' for modes, prefix, _ in checker.REQUIRED_LINES
+                 if base in modes]
         checks = [line for line in lines if line.startswith('WAY-ARCHIVE recheck ')]
         console.write_text('\n'.join(lines) + '\n')
         record.write_text('\n'.join(checks) + '\n')
@@ -968,17 +968,30 @@ def build_console_case(work):
         done = run()
         result(f'{base}: required package-step lines pass', done.returncode == 0,
                done.stdout + done.stderr)
-        console.write_text('\n'.join(line for line in lines if 'apparmor sync:' not in line) + '\n')
-        done = run()
-        result(f'{base}: a missing AppArmor sync line stops the image build',
-               done.returncode != 0 and 'WAY-PACKAGES apparmor sync:' in done.stderr,
-               done.stdout + done.stderr)
+        if base != 'debian-fresh':
+            console.write_text('\n'.join(line for line in lines if 'apparmor sync:' not in line) + '\n')
+            done = run()
+            result(f'{base}: a missing AppArmor sync line stops the image build',
+                   done.returncode != 0 and 'WAY-PACKAGES apparmor sync:' in done.stderr,
+                   done.stdout + done.stderr)
         if base == 'debian':
             console.write_text('\n'.join(line for line in lines if 'recheck seal:' not in line) + '\n')
             done = run()
             result('Debian: a recheck record line missing from the console stops the image build',
                    done.returncode != 0 and 'WAY-ARCHIVE recheck seal:' in done.stderr,
                    done.stdout + done.stderr)
+        if base == 'debian-fresh':
+            for prefix in ('WAY-ARCHIVE recheck builder-tools:', 'WAY-ARCHIVE recheck bootstrap:',
+                           'WAY-ARCHIVE recheck enforce:', 'WAY-ARCHIVE recheck seal:',
+                           'WAY-PACKAGES apparmor enforce:'):
+                kept = [line for line in lines if not line.startswith(prefix)]
+                console.write_text('\n'.join(kept) + '\n')
+                record.write_text('\n'.join(line for line in kept
+                                            if line.startswith('WAY-ARCHIVE recheck ')) + '\n')
+                done = run()
+                result(f'Debian fresh root: missing {prefix} stops the image build',
+                       done.returncode != 0 and prefix in done.stderr,
+                       done.stdout + done.stderr)
 
 
 REFRESH = re.compile(r'apt-get\s+(-\S+\s+)*update|\bapt\s+(-\S+\s+)*update|apt-helper\s+(-\S+\s+)*download|apt\.systemd\.daily')

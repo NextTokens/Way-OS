@@ -7,21 +7,24 @@ import re
 import sys
 
 
-# One list of the lines an honest build must print. The recheck record adds every call made by
-# the guest, including repeated calls and conditional boot-purge calls.
+# One list of the lines an honest build must print for each mode. The recheck record adds every
+# call made by the guest, including repeated calls and conditional boot-purge calls.
 REQUIRED_LINES = (
-    ('both', 'WAY-PACKAGES apparmor sync:', 1),
-    ('both', 'WAY-PACKAGES apparmor enforce:', 1),
-    ('both', 'WAY-PACKAGES apparmor seal-enforce:', 1),
-    ('both', 'WAY-PACKAGES apparmor seal:', 1),
-    ('debian', 'WAY-ARCHIVE recheck boot-purge:', 1),
-    ('debian', 'WAY-ARCHIVE recheck boot-purge-policy:', 1),
-    ('debian', 'WAY-ARCHIVE recheck boot-purge-install-plan:', 1),
-    ('debian', 'WAY-ARCHIVE recheck boot-purge-upgrade-plan:', 1),
-    ('debian', 'WAY-ARCHIVE recheck apt-get:', 1),
-    ('debian', 'WAY-ARCHIVE recheck apt-get-check:', 1),
-    ('debian', 'WAY-ARCHIVE recheck versions:', 1),
-    ('debian', 'WAY-ARCHIVE recheck seal:', 1),
+    (('ubuntu', 'debian'), 'WAY-PACKAGES apparmor sync:', 1),
+    (('ubuntu', 'debian', 'debian-fresh'), 'WAY-PACKAGES apparmor enforce:', 1),
+    (('ubuntu', 'debian', 'debian-fresh'), 'WAY-PACKAGES apparmor seal-enforce:', 1),
+    (('ubuntu', 'debian', 'debian-fresh'), 'WAY-PACKAGES apparmor seal:', 1),
+    (('debian',), 'WAY-ARCHIVE recheck boot-purge:', 1),
+    (('debian',), 'WAY-ARCHIVE recheck boot-purge-policy:', 1),
+    (('debian',), 'WAY-ARCHIVE recheck boot-purge-install-plan:', 1),
+    (('debian',), 'WAY-ARCHIVE recheck boot-purge-upgrade-plan:', 1),
+    (('debian-fresh',), 'WAY-ARCHIVE recheck builder-tools:', 1),
+    (('debian-fresh',), 'WAY-ARCHIVE recheck bootstrap:', 1),
+    (('debian-fresh',), 'WAY-ARCHIVE recheck enforce:', 1),
+    (('debian', 'debian-fresh'), 'WAY-ARCHIVE recheck apt-get:', 1),
+    (('debian', 'debian-fresh'), 'WAY-ARCHIVE recheck apt-get-check:', 1),
+    (('debian', 'debian-fresh'), 'WAY-ARCHIVE recheck versions:', 1),
+    (('debian', 'debian-fresh'), 'WAY-ARCHIVE recheck seal:', 1),
 )
 
 
@@ -30,14 +33,14 @@ def fail(message):
 
 
 def check(base, console, record):
-    if base not in ('ubuntu', 'debian'):
+    if base not in ('ubuntu', 'debian', 'debian-fresh'):
         fail('unknown base')
     lines = console.read_text(errors='replace').splitlines()
-    for owner, prefix, minimum in REQUIRED_LINES:
-        if owner in ('both', base) and sum(line.startswith(prefix) for line in lines) < minimum:
+    for modes, prefix, minimum in REQUIRED_LINES:
+        if base in modes and sum(line.startswith(prefix) for line in lines) < minimum:
             fail(prefix)
     count = 0
-    if base == 'debian':
+    if base in ('debian', 'debian-fresh'):
         if not record.is_file() or record.is_symlink():
             fail('the Debian recheck record')
         recorded = record.read_text().splitlines()

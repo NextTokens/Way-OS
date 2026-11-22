@@ -1,0 +1,382 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Fetch and unpack the Debian host tool root from pinned snapshot indexes.
+
+Every InRelease file, Packages.xz index and .deb archive is fetched and verified
+through tools/fetch-debian-sources.py and tools/check-sources.py (one verifier).
+Nothing is installed on the host and local/toolroot is never written.
+"""
+import argparse
+from functools import cmp_to_key
+import hashlib
+import importlib.util
+import lzma
+import os
+from pathlib import Path
+import re
+import resource
+import shutil
+import stat
+import subprocess
+import sys
+import time
+import zlib
+from urllib import error, parse
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent
+MULTIARCH = 'x86_64-linux-gnu'
+PKG_NAME = re.compile(r'^[a-z0-9][a-z0-9+.-]+$')
+DEBS_LIMIT = 2 * 1024 ** 3
+INRELEASE_LIMIT = 300000
+TRANSIENT_HTTP = {429, 500, 502, 503, 504}
+
+
+def load(name, filename):
+    spec = importlib.util.spec_from_file_location(name, HERE / filename)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+fetcher = load('fetch_debian_sources', 'fetch-debian-sources.py')
+check = fetcher.check
+
+
+def _char_order(ch):
+    if ch == '~':
+        return -1
+    if ch.isalpha():
+        return ord(ch)
+    return ord(ch) + 256
+
+
+def _compare_part(left, right):
+    i = j = 0
+    nl, nr = len(left), len(right)
+    while i < nl or j < nr:
+        while i < nl or j < nr:
+            lc = left[i] if i < nl and not left[i].isdigit() else None
+            rc = right[j] if j < nr and not right[j].isdigit() else None
+            if lc is None and rc is None:
+                break
+            if lc is None:
+                return 1 if rc == '~' else -1
+            if rc is None:
+                return -1 if lc == '~' else 1
+            if lc != rc:
+                return -1 if _char_order(lc) < _char_order(rc) else 1
+            i += 1
+            j += 1
+        li = i
+        while i < nl and left[i].isdigit():
+            i += 1
+        rj = j
+        while j < nr and right[j].isdigit():
+            j += 1
+        ln = int(left[li:i]) if i > li else 0
+        rn = int(right[rj:j]) if j > rj else 0
+        if ln != rn:
+            return -1 if ln < rn else 1
+    return 0
+
+
+def compare_versions(left, right):
+    """Compare two Debian version strings per Debian Policy 5.6.12."""
+    def split(ver):
+        if ':' in ver:
+            ep, rest = ver.split(':', 1)
+            epoch = int(ep)
+        else:
+            epoch, rest = 0, ver
+        if '-' in rest:
+            upstream, revision = rest.rsplit('-', 1)
+        else:
+            upstream, revision = rest, ''
+        return epoch, upstream, revision
+
+    le, lu, lr = split(left)
+    re_, ru, rr = split(right)
+    if le != re_:
+        return -1 if le < re_ else 1
+    cmp_u = _compare_part(lu, ru)
+    if cmp_u:
+        return cmp_u
+    return _compare_part(lr, rr)
+
+
+def read_package_list(path):
+    """Read tracked package names (no versions, no duplicates)."""
+    raw = check.small(path, 65536).decode('utf-8')
+    names, seen = [], set()
+    for line in raw.splitlines():
+        text = line.split('#', 1)[0].strip()
+        if not text:
+            continue
+        check.require(PKG_NAME.fullmatch(text) is not None, f'invalid package name: {text}')
+        check.require(text not in seen, f'duplicate package name: {text}')
+        seen.add(text)
+        names.append(text)
+    check.require(bool(names), 'empty package list')
+    return names
+
+
+def fetch_verified(url, target, proof, cache, limit=None):
+    """Call the single verified snapshot fetcher, retrying only transient HTTP errors."""
+    for attempt in range(4):
+        try:
+            return fetcher.fetch(url, target, proof, cache, limit=limit)
+        except error.HTTPError as exc:
+            if exc.code not in TRANSIENT_HTTP or attempt == 3:
+                raise
+            time.sleep((2, 5, 10)[attempt])
+    raise AssertionError('unreachable')
+
+
+def load_indexes(cache, pin_file, offline=False):
+    """Fetch/verify pinned InRelease and main Packages.xz indexes and collect binaries."""
+    snapshot, pins = check.pins(pin_file)
+    binaries = {}
+    fetched_files, fetched_bytes = 0, 0
+    for key, (import_time, inrelease_sha) in sorted(pins.items()):
+        archive, suite = key.split('/', 1)
+        label = key.replace('/', '_')
+        inr_target = cache / 'indexes' / f'{label}-{inrelease_sha[:16]}-InRelease'
+        inr_url = f'https://{fetcher.HOST}/archive/{archive}/{import_time}/dists/{suite}/InRelease'
+        if offline:
+            check.require(inr_target.is_file() and not inr_target.is_symlink(),
+                          'offline InRelease index')
+            check.require(check.digest(inr_target, INRELEASE_LIMIT)[1] == inrelease_sha,
+                          'offline InRelease digest')
+        elif fetch_verified(inr_url, inr_target, (None, inrelease_sha), cache, limit=INRELEASE_LIMIT):
+            fetched_files += 1
+            fetched_bytes += inr_target.lstat().st_size
+        signed = check.small(inr_target, INRELEASE_LIMIT)
+        check.require(hashlib.sha256(signed).hexdigest() == inrelease_sha, 'pinned InRelease')
+        checks = check.inrelease(signed)
+        for index_path in ('main/binary-amd64/Packages.xz', 'main/binary-all/Packages.xz'):
+            check.require(index_path in checks, f'pinned {index_path}')
+            proof = checks[index_path]
+            idx_target = cache / 'indexes' / (label + '-' + proof[1][:16] + '-' + index_path.replace('/', '-'))
+            idx_url = f'https://{fetcher.HOST}/archive/{archive}/{import_time}/dists/{suite}/{index_path}'
+            if offline:
+                check.require(idx_target.is_file() and not idx_target.is_symlink(),
+                              'offline Packages index')
+                check.require(check.digest(idx_target, proof[0]) == proof,
+                              'offline Packages digest')
+            elif fetch_verified(idx_url, idx_target, proof, cache):
+                fetched_files += 1
+                fetched_bytes += proof[0]
+            for item in check.stanzas(check.xz(idx_target), check.MAX_ENTRIES):
+                pkg = item.get('Package')
+                ver = item.get('Version')
+                arch = item.get('Architecture')
+                filename = item.get('Filename', '')
+                size_text = item.get('Size', '')
+                sha = item.get('SHA256', '')
+                check.require(all((pkg, ver, arch)) and check.ATOM.fullmatch(pkg) and
+                              check.ATOM.fullmatch(ver), 'binary index key')
+                if arch not in ('amd64', 'all'):
+                    continue
+                check.name(filename)
+                check.require(filename.startswith(('pool/main/', 'pool/updates/main/')),
+                              'binary package component')
+                check.require(size_text.isdigit() and check.HEX.fullmatch(sha),
+                              'binary package digest')
+                size = int(size_text)
+                record = (archive, import_time, filename, size, sha)
+                triple = (pkg, ver, arch)
+                if triple in binaries:
+                    old = binaries[triple]
+                    check.require((old[2].rsplit('/', 1)[-1], old[3], old[4]) ==
+                                  (filename.rsplit('/', 1)[-1], size, sha),
+                                  'duplicate binary package')
+                else:
+                    binaries[triple] = record
+    return snapshot, binaries, fetched_files, fetched_bytes
+
+
+def resolve_packages(names, binaries):
+    """Select the highest pinned version for each requested package name."""
+    by_name = {}
+    for (pkg, ver, arch), record in binaries.items():
+        by_name.setdefault(pkg, []).append((ver, arch, record))
+
+    def _order(left, right):
+        cmp_v = compare_versions(left[0], right[0])
+        if cmp_v:
+            return cmp_v
+        # Prefer amd64 over all if both carry the exact same version.
+        if left[1] != right[1]:
+            return 1 if left[1] == 'amd64' else -1
+        return 0
+
+    resolved = []
+    total_size = 0
+    for pkg in names:
+        candidates = by_name.get(pkg)
+        check.require(bool(candidates), f'package absent from pinned indexes: {pkg}')
+        ver, arch, (archive, import_time, filename, size, sha) = max(
+            candidates, key=cmp_to_key(_order))
+        total_size += size
+        check.require(total_size <= DEBS_LIMIT, 'toolroot download size exceeds limit')
+        resolved.append({
+            'package': pkg,
+            'version': ver,
+            'arch': arch,
+            'archive': archive,
+            'import_time': import_time,
+            'filename': filename,
+            'size': size,
+            'sha256': sha,
+        })
+    return resolved, total_size
+
+
+def verify_destination(dest, repo):
+    """Refuse to write into any symlink or into the shared local/toolroot."""
+    check.require(not dest.is_symlink(), 'destination is a symlink')
+    forbidden = (repo / 'local/toolroot').resolve()
+    dest_resolved = dest.parent.resolve() / dest.name
+    check.require(dest_resolved != forbidden and dest != repo / 'local/toolroot',
+                  'refused: will not write into shared local/toolroot')
+    if dest.exists():
+        check.require(stat.S_ISDIR(dest.lstat().st_mode), 'destination is not a directory')
+    return dest_resolved
+
+
+def unpack_root(resolved, cache, dest, repo):
+    """Verify every cached .deb and unpack into a fresh directory atomically."""
+    dest = verify_destination(dest, repo)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    staging = dest.parent / f'.{dest.name}.staging-{os.getpid()}'
+    if staging.exists() or staging.is_symlink():
+        shutil.rmtree(staging)
+    staging.mkdir(mode=0o755)
+
+    def _limits():
+        resource.setrlimit(resource.RLIMIT_CORE, (1, 1))
+
+    unpacked_bytes = 0
+    try:
+        manifest_lines = []
+        for item in sorted(resolved, key=lambda x: x['package']):
+            deb = cache / item['filename']
+            proof = (item['size'], item['sha256'])
+            check.require(check.digest(deb, item['size']) == proof,
+                          f'cached deb digest: {item["package"]}')
+            result = subprocess.run(['dpkg-deb', '-x', str(deb), str(staging)],
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    timeout=120, check=False, preexec_fn=_limits)
+            check.require(result.returncode == 0,
+                          f'dpkg-deb failed for {item["package"]}: '
+                          f'{result.stderr.decode(errors="replace").strip()[:200]}')
+            manifest_lines.append(
+                f"{item['package']} {item['version']} {item['arch']} {item['sha256']}\n")
+
+        # pkg-config is the name Kbuild asks for.
+        pkgconfig = staging / 'usr/bin/pkg-config'
+        if not pkgconfig.exists() and not pkgconfig.is_symlink() and (staging / 'usr/bin/pkgconf').exists():
+            os.symlink('pkgconf', pkgconfig)
+
+        # Report any unresolved .so development links without rewriting them to host paths.
+        lib_dir = staging / 'usr/lib' / MULTIARCH
+        dangling = []
+        if lib_dir.is_dir():
+            for link in sorted(lib_dir.glob('*.so')):
+                if link.is_symlink() and not link.exists():
+                    dangling.append(f'{link.name} -> {os.readlink(link)}')
+
+        (staging / 'MANIFEST').write_text(''.join(manifest_lines), encoding='ascii')
+
+        for root, _dirs, files in os.walk(staging):
+            for fname in files:
+                st = os.lstat(os.path.join(root, fname))
+                if stat.S_ISREG(st.st_mode):
+                    unpacked_bytes += st.st_size
+
+        backup = None
+        if dest.exists():
+            backup = dest.parent / f'.{dest.name}.old-{os.getpid()}'
+            if backup.exists():
+                shutil.rmtree(backup)
+            os.rename(dest, backup)
+        try:
+            os.rename(staging, dest)
+        except OSError:
+            if backup is not None and backup.exists() and not dest.exists():
+                os.rename(backup, dest)
+            raise
+        if backup is not None and backup.exists():
+            shutil.rmtree(backup)
+        return unpacked_bytes, dangling
+    except BaseException:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+
+def run(packages_file, pin_file, cache, dest, repo, offline=False, plan_only=False):
+    names = read_package_list(packages_file)
+    cache.mkdir(parents=True, exist_ok=True)
+    snapshot, binaries, fetched_files, fetched_bytes = load_indexes(cache, pin_file, offline=offline)
+    resolved, debs_bytes = resolve_packages(names, binaries)
+    for item in resolved:
+        target = cache / item['filename']
+        proof = (item['size'], item['sha256'])
+        if offline:
+            check.require(target.is_file() and not target.is_symlink(),
+                          f'offline deb absent: {item["package"]}')
+            check.require(check.digest(target, item['size']) == proof,
+                          f'offline deb digest: {item["package"]}')
+        elif not plan_only:
+            url = (f'https://{fetcher.HOST}/archive/{item["archive"]}/{item["import_time"]}/' +
+                   parse.quote(item['filename'], safe='/'))
+            if fetch_verified(url, target, proof, cache):
+                fetched_files += 1
+                fetched_bytes += item['size']
+    unpacked_bytes, dangling = 0, []
+    if not plan_only:
+        unpacked_bytes, dangling = unpack_root(resolved, cache, dest, repo)
+    return {
+        'snapshot': snapshot,
+        'resolved': resolved,
+        'debs_bytes': debs_bytes,
+        'unpacked_bytes': unpacked_bytes,
+        'fetched_files': fetched_files,
+        'fetched_bytes': fetched_bytes,
+        'dangling': dangling,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--packages', type=Path, default=REPO / 'tools/toolroot-packages.list')
+    parser.add_argument('--pins', type=Path, default=REPO / 'tools/instance/debian/archive-pins')
+    parser.add_argument('--cache', type=Path, default=REPO / 'local/downloads/debian-toolroot')
+    parser.add_argument('--root', type=Path, default=REPO / 'local/toolroot-debian')
+    parser.add_argument('--offline', action='store_true')
+    parser.add_argument('--plan-only', action='store_true')
+    args = parser.parse_args()
+    try:
+        result = run(args.packages, args.pins, args.cache, args.root, REPO,
+                     offline=args.offline, plan_only=args.plan_only)
+    except (check.Refusal, OSError, UnicodeError, ValueError, error.URLError,
+            MemoryError, RecursionError, lzma.LZMAError, zlib.error,
+            subprocess.TimeoutExpired, TimeoutError, EOFError, KeyError, TypeError) as failure:
+        print(f'fetch-toolroot: refused: {failure}', file=sys.stderr)
+        return 1
+    for link in result['dangling']:
+        print(f'fetch-toolroot: warning: dangling library link {link}', file=sys.stderr)
+    print('fetch-toolroot: snapshot={snapshot} packages={count} debs_bytes={debs} '
+          'unpacked_bytes={unpacked} fetched_files={fetched} fetched_bytes={fetched_bytes} '
+          'root={root}'.format(
+              snapshot=result['snapshot'], count=len(result['resolved']),
+              debs=result['debs_bytes'], unpacked=result['unpacked_bytes'],
+              fetched=result['fetched_files'], fetched_bytes=result['fetched_bytes'],
+              root=args.root))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

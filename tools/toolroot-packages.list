@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Debian binary packages for the host tool root (local/toolroot-debian).
+# Names only: exact versions and SHA-256 digests are resolved from the signed
+# indexes pinned in tools/instance/debian/archive-pins (main, amd64/all).
+
+# Kernel build: lexer, parser, BTF generator, pkg-config, host-tool headers
+# and libraries, Rust binding generator.
+m4
+flex
+bison
+pahole
+libbpf1
+libdw1t64
+libelf1t64
+libelf-dev
+zlib1g
+zlib1g-dev
+libzstd1
+libzstd-dev
+libssl3t64
+libssl-dev
+curl
+libcurl4t64
+libnghttp3-9
+libcurl4-openssl-dev
+pkgconf
+pkgconf-bin
+libpkgconf3
+bindgen
+
+# BPF programs and bindgen runtime: Debian trixie LLVM/Clang 19 toolchain and
+# its shared libraries.
+clang-19
+libclang-common-19-dev
+libclang1-19
+libclang-cpp19
+llvm-19
+llvm-19-runtime
+llvm-19-linker-tools
+libllvm19
+libxml2
+libz3-4
+libpfm4
+
+# UKI, boot measurement, journal inspection and image/filesystem tools.
+systemd
+libsystemd-shared
+systemd-boot-tools
+systemd-ukify
+systemd-boot-efi
+systemd-journal-remote
+libmicrohttpd12t64
+python3-pefile
+
+# Host PAM headers/library and compression, ext4, FAT and fs-verity tools.
+libpam0g
+libpam0g-dev
+gzip
+xz-utils
+liblzma5
+zstd
+lz4
+liblz4-1
+libxxhash0
+e2fsprogs
+libext2fs2t64
+libcom-err2
+libss2
+mtools
+dosfstools
+fsverity
+libfsverity0

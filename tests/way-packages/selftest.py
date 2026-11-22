@@ -1142,9 +1142,9 @@ def payload_pin_case():
         if not use:
             return True
         before = text[:use.start()]
-        direct = re.search(r'(?m)^[ \t]*WAY_DIST=ubuntu[ \t]*$', before)
+        direct = re.search(r'(?m)^[ \t]*WAY_DIST=debian[ \t]*$', before)
         sourced = re.search(r'(?m)^[ \t]*\. /way/payload/account\.sh[ \t]*$', before)
-        return bool(direct or (sourced and re.search(r'(?m)^WAY_DIST=ubuntu$', account)))
+        return bool(direct or (sourced and re.search(r'(?m)^WAY_DIST=debian$', account)))
 
     def checked(text):
         lines = text.splitlines()
@@ -1186,7 +1186,7 @@ def payload_pin_case():
                 if not control:
                     faults.append(f'{name}: removal control did not fail')
                 if name in ('way-ask/run.sh', 'way-prompt-prepare/test.sh'):
-                    without_binding = text.replace('WAY_DIST=ubuntu\n', '', 1)
+                    without_binding = text.replace('WAY_DIST=debian\n', '', 1)
                     if dist_bound(without_binding):
                         faults.append(f'{name}: unbound WAY_DIST control did not fail')
     expected = ['desktop/run.sh', 'way-ask/run.sh', 'way-prompt-prepare/test.sh']

@@ -931,7 +931,9 @@ def preflight_archive(archive, limit, deadline, inodes):
     hard links again); all of it within the archive's byte bound and the deadline. Returns what
     it saw: the counts by kind, the deepest and the longest path."""
     step('preflight_archive')
-    seen, files = {}, set()
+    # The CURRENT kind of every path the archive has made so far: a later member of the same name
+    # replaces it (tar's own order), and a member may only lie under paths that are folders now.
+    seen, current = {}, {'': 'folder'}
     count, links, deepest, longest = 0, 0, 0, 0
     for kind, name, link, _, major, minor in archive_members(archive, limit, deadline):
         what = MEMBER_KINDS.get(kind)
@@ -941,9 +943,14 @@ def preflight_archive(archive, limit, deadline, inodes):
         path, reason = _member_path(name)
         if reason:
             raise ValueError(f'archive member {printable}: {reason}')
+        parts = path.split(b'/') if path else []
+        for depth in range(1, len(parts)):
+            above = current.get(b'/'.join(parts[:depth]))
+            if above not in (None, 'folder'):
+                raise ValueError(f'archive member {printable}: it lies below a {above}, not a folder')
         if what == 'hardlink':
             target, reason = _member_path(link)
-            if reason or target not in files:
+            if reason or current.get(target) != 'file':
                 raise ValueError(f'archive member {printable}: a hard link to no regular file before it')
             links += 1
         else:
@@ -954,8 +961,7 @@ def preflight_archive(archive, limit, deadline, inodes):
                              f'{NAME_BYTES} bytes, or with a control character')
         if what == 'symlink' and not link.startswith(b'/') and _climbs_above(path, link):
             raise ValueError(f'archive member {printable}: a symbolic link whose target climbs above the root')
-        if what == 'file':
-            files.add(path)
+        current[path] = 'file' if what == 'hardlink' else what
         if what == 'device' and DEVICE_NODES.get(path) != (major, minor):
             raise ValueError(f'archive member {printable}: a device ({major}:{minor}) that is not one of the nodes '
                              'a root holds under dev/')

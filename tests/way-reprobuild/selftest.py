@@ -2791,6 +2791,12 @@ def archive_preflight_test(reproducible, work):
              ("a kind (type b'L') an image root does not hold", tar_member(b'./long', b'L', data=b'x')),
              ("a kind (type b'g') an image root does not hold", tar_member(b'./global', b'g', data=b'0 \n')),
              ('a hard link to no regular file before it', tar_member(b'./etc/hard', b'1', b'./etc/later')),
+             # A member below a link, below a regular file, and a hard link to a path that was a
+             # regular file and is a link now (the review of round 3).
+             ('it lies below a symlink, not a folder', tar_member(b'./a', b'2', b'/tmp') + tar_member(b'./a/child', data=b'x')),
+             ('it lies below a file, not a folder', tar_member(b'./b', data=b'x') + tar_member(b'./b/child', data=b'x')),
+             ('a hard link to no regular file before it', tar_member(b'./c', data=b'x') + tar_member(b'./c', b'2', b'/etc') +
+              tar_member(b'./d', b'1', b'./c')),
              ('a symbolic link target that is empty', tar_member(b'./etc/empty', b'2', b'')),
              (f'with a component longer than {reproducible.NAME_COMPONENT}',
               tar_member(b'./' + b'n' * 300, pax=[(b'path', b'./' + b'n' * 300)])),

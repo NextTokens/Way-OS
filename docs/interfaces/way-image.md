@@ -441,8 +441,8 @@ GRUB has no password, and recovery entries are off (`GRUB_DISABLE_RECOVERY=true`
 **Decision 9 on the Debian base.** The preview's images boot this project's kernels only. No
 distribution kernel, no shim, no MOK manager and no loader that the distribution signed for
 Secure Boot is in an image or can be installed by APT. The set is derived from the pinned
-archive itself, not from a list kept by hand: `tools/instance/payloads/boot-packages` (run on the
-Debian base with `WL_INSTANCE_NET=1`). Its rule is that nothing is skipped in silence: an input it
+archive itself, not from a list kept by hand: `tools/instance/payloads/boot-packages`, staged and
+run on the Debian base by `tools/boot-packages.sh` (under the heavy lane). Its rule is that nothing is skipped in silence: an input it
 needs that is missing or does not parse fails the run, and a package version that may carry boot
 code is examined to its end or denied. It reads every package index of the pinned snapshot that
 the suites declare (names, sources, what each package provides and was built using) and the
@@ -453,21 +453,26 @@ source's output, and every package version that no file list covers (the securit
 the updates suite's amd64 file lists are empty at this snapshot, so each of their versions is
 examined itself, unless the same file has a list in another suite). A kernel is a kernel by its
 content where the format is known (the x86 boot header) and by its path otherwise (a kernel
-image's name in an installer, netboot or boot folder); a PE file is judged by its signatures and
-by an embedded shim certificate, each signing certificate checked against the one Debian's shim
-embeds. Kernel packages by name are denied by that name without a download. A package that
-cannot be downloaded or unpacked, or that holds a PE file, a signature or a certificate that
-cannot be read, is put in the answer as `unexamined` and denied as a boot package is. The
-answer is recorded in `image/debian/boot-packages.txt`: its header names the indexes, suites,
+image's name in an installer, netboot or boot folder). A PE file (an MZ header pointing to a PE
+signature) is parsed whole by the release tools' reader, `tools/release/signatures.py`, the same
+code the check below uses (staged beside the derivation, byte for byte; the answer records its
+SHA-256): its headers, data directories, section table, sections and certificate table; a file
+without a certificate directory is unsigned only once it parsed whole. It is then judged by its
+signatures and by an embedded shim certificate, each signing certificate checked against the one
+Debian's shim embeds. Kernel packages by name are denied by that name without a download. A package that
+cannot be downloaded or unpacked, or that holds a PE file the reader cannot parse whole, or a
+signature or a certificate that cannot be read, is put in the answer as `unexamined` and denied as a boot package is. The
+answer is recorded in `image/debian/boot-packages.txt`: its header names the reader, the indexes, suites,
 component and architectures read and how many versions were examined and denied; its closing
 line gives its number of rows and the SHA-256 of all before it. At snapshot `20261118T000000Z`
-it holds 1719 examined versions, 1718 to their end, and names Debian's kernel packages
+it holds 1719 examined versions, 1717 to their end, and names Debian's kernel packages
 (`linux-image-*`, `linux-headers-*`, `linux-kbuild-*`), `shim-signed`, `shim-signed-common`,
 `shim-unsigned`, `shim-helpers-amd64-signed` (the MOK manager and the fallback loader),
 `grub-efi-amd64-signed`, `fwupd-amd64-signed`, `systemd-boot-efi-amd64-signed`, the installer's
 netboot images of all five architectures (each a Debian kernel; amd64's and arm64's also Debian's
-signed shim and GRUB), and `golang-1.24-src`, unexamined (a PE file named as a kernel in its test
-data does not parse). Every row, whatever its class, is purged when present
+signed shim and GRUB), and two packages unexamined: `golang-1.24-src` (a PE file named as a
+kernel in its test data does not parse) and `ipxe` (its riscv64 EFI program repeats a section
+name). Every row, whatever its class, is purged when present
 (`image/debian/boot-purge.sh`), pinned to priority -1 (`image/debian/way-boot.pref`), and refused
 in the dpkg database by the check below; the build proves the pin on the archive's indexes for a
 kernel, the shim, the signed GRUB, the signed systemd-boot and a netboot image.
@@ -500,8 +505,9 @@ other than this project's boot chain is present: a Linux kernel by content anywh
 than the two slots (both required for `uki`, none allowed for `grub`), any other file on the EFI
 partition (for `uki`: only the signed systemd-boot, which must carry no vendor certificate, the
 two UKIs and a `loader.conf` naming one of them, which must be there; for `grub`: nothing that
-runs), a shim anywhere, a PE file it cannot read as a signed program (its layout or a signature
-does not parse) anywhere on the disk, an EFI program a distribution signed anywhere on the disk (by a
+runs), a shim anywhere, a PE file the release tools' reader cannot parse whole (its headers,
+data directories, section table, sections or certificate table, or a signature on it) anywhere
+on the disk, while a well-formed program without a certificate directory reads as unsigned, an EFI program a distribution signed anywhere on the disk (by a
 certificate of `tools/distributor-signers.txt` in its signature, its own key identifier or its
 issuer's, whatever its name, and a program by the names of the signed loader packages' files,
 `*.efi.signed` and `*.efi.stub.signed`; this project's own signed files pass, and so does dpkg's

@@ -32,6 +32,44 @@ unset CDPATH
 WL=$(cd -P -- "$(dirname -- "$0")/.." && pwd -P)
 fail() { echo "build-kernel-guest: $*" >&2; exit 1; }
 
+# The external module folders, held to the rule of the kernel tree below (its commit, nothing
+# beside it): module_check <folder> refuses a folder whose working tree differs from the commit in
+# any way (git status: modified, type-changed, deleted or untracked; ignored files are not staged),
+# and one whose commit holds a link; it sets $module_tree (the folder's tree id at HEAD) and
+# $module_files (its files at HEAD, top level). Staged with `git show HEAD:<file>`: the commit's
+# bytes, never a link's target. module_identity <folder> names it for the stamp of any build, host
+# or guest: its tree id at HEAD and a digest of how its working tree differs (empty for a clean one).
+module_check() {
+    case "$1" in ''|/*|*..*|-*) fail "the external module folder '$1': not a folder of the checkout" ;; esac
+    module_tree=$(git -C "$WL" rev-parse --verify -q "HEAD:$1") &&
+        [ "$(git -C "$WL" cat-file -t "$module_tree")" = tree ] ||
+        fail "the external module folder $1 is not a folder of the checkout's commit"
+    state=$(git -C "$WL" status --porcelain=v1 --untracked-files=all -- "$1") ||
+        fail "cannot read the state of the external module folder $1"
+    [ -z "$state" ] ||
+        fail "the external module folder $1 differs from the commit ($(printf '%s\n' "$state" | head -n 1)): the guest builds committed sources only"
+    links=$(git -C "$WL" ls-tree "$module_tree" | awk '$1 == "120000"' | cut -f 2)
+    [ -z "$links" ] || fail "the external module folder $1 holds a link in its commit ($links): refused"
+    module_files=$(git -C "$WL" ls-tree "$module_tree" | awk -F '\t' '{ split($1, a, " "); if (a[2] == "blob") print $2 }')
+    [ -n "$module_files" ] || fail "the external module folder $1 holds no file in its commit"
+}
+module_identity() {
+    tree=$(git -C "$WL" rev-parse --verify -q "HEAD:$1") || tree=none
+    printf 'tree=%s state=%s\n' "$tree" "$( { git -C "$WL" status --porcelain=v1 --untracked-files=all -- "$1"
+        git -C "$WL" diff HEAD --binary -- "$1"; } 2>&1 | sha256sum | cut -c1-64)"
+}
+case "${1:-}" in
+--check-module)
+    [ $# -eq 2 ] || fail 'usage: build-kernel-guest.sh --check-module <folder>'
+    module_check "$2"
+    printf 'tree=%s files=%s\n' "$module_tree" "$(printf '%s\n' "$module_files" | tr '\n' ' ')"
+    exit 0 ;;
+--module-identity)
+    [ $# -eq 2 ] || fail 'usage: build-kernel-guest.sh --module-identity <folder>'
+    module_identity "$2"
+    exit 0 ;;
+esac
+
 # The builder's prepared disk: an overlay of the Debian base with the pinned tools installed once
 # by tools/guest/kernel-tools.sh from the pinned snapshot, kept as kbuild-<digest>.qcow2 among the
 # base's prepared disks. The name's digest covers the tool list, that script and the archive
@@ -314,23 +352,22 @@ cp "$WL/tools/guest/kernel-tools.list" "$payload/kernel-tools.list"
 cp "$WL/tools/guest/kernel-export.list" "$payload/export.list"
 printf '%s\n' "${WL_KERNEL_GUEST_MIN_FREE_MB:-16000}" > "$payload/min-free-mb"
 # The external module folders (WL_KERNEL_EXT_MODULES, checked by tools/build-kernel.sh: folders
-# of the checkout with a Kbuild file): their tracked files, at their places; a folder holding an
-# untracked file is refused. Built in the guest after the kernel, their modules come back in the
-# manifest under extmod/<folder>/, each folder named in the record by the digest of its files.
+# of the checkout with a Kbuild file): each held to its commit (module_check), its files staged
+# from the commit at their places. Built in the guest after the kernel, their modules come back in
+# the manifest under extmod/<folder>/, each folder named in the record by its tree id at HEAD.
 : > "$payload/modules"
 : > "$scratch/module-digests"
 set -f
 for rel in ${WL_KERNEL_EXT_MODULES:-}; do
     set +f
-    [ -z "$(git -C "$WL" ls-files --others --exclude-standard -- "$rel")" ] ||
-        fail "the external module folder $rel holds untracked files: it is not a tracked input"
-    tracked=$(git -C "$WL" ls-files -- "$rel" | awk -v d="$rel/" 'index($0, d) == 1 && substr($0, length(d) + 1) !~ /\//')
-    [ -n "$tracked" ] || fail "the external module folder $rel holds no tracked file"
+    module_check "$rel"
     mkdir -p "$payload/waylinux/$rel"
-    for file in $tracked; do cp "$WL/$file" "$payload/waylinux/$file"; done
+    for name in $module_files; do
+        git -C "$WL" show "HEAD:$rel/$name" > "$payload/waylinux/$rel/$name" ||
+            fail "cannot take $rel/$name from the commit"
+    done
     printf '%s\n' "$rel" >> "$payload/modules"
-    printf 'module %s  %s\n' "$(cd "$WL" && printf '%s\n' $tracked | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -d ' ' -f 1)" "$rel" \
-        >> "$scratch/module-digests"
+    printf 'module tree=%s  %s\n' "$module_tree" "$rel" >> "$scratch/module-digests"
     set -f
 done
 set +f
@@ -358,7 +395,14 @@ fi
 log=$scratch/instance.log
 echo "build-kernel-guest: building $NAME in the Debian builder guest ($JOBS CPUs)" >&2
 status=0
-boot_env WL_INSTANCE_DIST=debian WL_INSTANCE_BASE="$layer" WL_INSTANCE_SCRATCH_SIZE="$disk_size" WL_VM_CPUS="$JOBS" \
+# The guest's memory scope: its 12288 MiB, and 3072 MiB above that (WL_VM_MEMORY_HEADROOM) for
+# QEMU itself (a few hundred MiB) and the page cache of its disks here: the scratch disk, where
+# the build writes, bypasses that cache (cache=none, tools/instance/run-instance.sh); what is left
+# is the overlay of the builder disk and the results disk, which holds about 0.7 GiB of results
+# (vmlinux and the modules). A guest that touched all its memory (a build's final link reached
+# 12.7 GB) then still has more than 1.5 GiB beside it, where 1024 MiB with the scratch disk
+# cached was exhausted once.
+boot_env WL_VM_MEMORY_HEADROOM=3072 WL_INSTANCE_DIST=debian WL_INSTANCE_BASE="$layer" WL_INSTANCE_SCRATCH_SIZE="$disk_size" WL_VM_CPUS="$JOBS" \
     WL_VM_MEMORY=12288 WL_VM_SECONDS="${WL_KERNEL_GUEST_SECONDS:-7200}" WL_INSTANCE_RESULTS_SIZE=4096M \
     nice -n 10 sh "$WL/tools/instance/run-instance.sh" "$payload" > "$log" 2>&1 || status=$?
 sed 's/^/build-kernel-guest: /' "$log" | grep -E 'WAY-|run-instance:' >&2 || :

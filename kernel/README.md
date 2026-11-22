@@ -68,9 +68,11 @@
   sets them to its prefix maps (docs/interfaces/way-reprobuild.md, with the paths it refuses).
 - **External modules** (`+<folder>` in `kernel/variants.conf`, `WL_KERNEL_MODULES`): a folder of
   the checkout with a Kbuild file is built after the kernel, in the same run, into
-  `<output>/extmod/<folder>/` (with the default targets only); a guest build builds it in the
-  builder guest and gives its modules back in the manifest, the record naming each folder by the
-  digest of its files. The suites copy their module from there and compile nothing against an
+  `<output>/extmod/<folder>/` (with the default targets only; its tracked top-level files, a link
+  refused); a guest build takes the folder from the commit, as it takes the kernel tree (a folder
+  whose working tree differs from HEAD in any way, or whose commit holds a link, is refused), builds
+  it in the builder guest and gives its modules back in the manifest; the record and the stamp
+  name each folder by its git tree id at HEAD (the stamp also by how its working tree differs). The suites copy their module from there and compile nothing against an
   output; a variant without a module folder is built exactly as before (same manifest).
 - **The guest build** (`WL_KERNEL_BUILDER=guest`, `tools/build-kernel-guest.sh`): the same
   configuration is built in the Debian builder guest (`tools/guest/build-kernel.sh`) with

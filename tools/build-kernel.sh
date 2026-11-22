@@ -838,8 +838,20 @@ if [ -n "$build_ext" ] && [ -n "$ext_modules" ]; then
         case "$dest" in "$OUT"/extmod/?*) ;; *) fail "external module folder $rel: no place in the output" ;; esac
         rm -rf -- "$dest" || fail "cannot clear $dest"
         mkdir -p -- "$dest" || fail "cannot make $dest"
-        (cd "$dir" && find . -maxdepth 1 -type f -exec cp -p -- {} "$dest/" \;) ||
-            fail "cannot copy the external module folder $rel"
+        # Its files as the guest path selects them: the tracked files at its top level (in the
+        # builder guest, whose staged checkout is no git checkout, the files staged there, which
+        # are exactly those); a link or any other non-regular file is refused, never followed.
+        if git -C "$WL" rev-parse --is-inside-work-tree > /dev/null 2>&1; then
+            names=$(git -C "$WL" ls-files -- "$rel" | awk -v d="$rel/" 'index($0, d) == 1 { r = substr($0, length(d) + 1); if (r !~ /\//) print r }')
+        else
+            names=$(cd "$dir" && find . -mindepth 1 -maxdepth 1 ! -type d | sed 's@^\./@@')
+        fi
+        [ -n "$names" ] || fail "external module folder $rel: no file to build"
+        for name in $names; do
+            [ ! -L "$dir/$name" ] && [ -f "$dir/$name" ] ||
+                fail "external module folder $rel: $name is not a regular file: refused"
+            cp -p -- "$dir/$name" "$dest/" || fail "cannot copy $rel/$name"
+        done
         kmake -j"$JOBS" M="$dest" modules || fail "the external module $rel did not build"
         echo "build-kernel: built the external module $rel into $dest" >&2
     done

@@ -115,9 +115,10 @@ stamp_inputs() {
     for fragment in "$WL/kernel/configs/way-dev.config" $fragments; do
         echo "fragment=$fragment $(sha256sum < "$fragment" | cut -c1-64)"
     done
-    # The external module folders: every file in them, by content.
+    # The external module folders, by git: the folder's tree id at HEAD and how its working tree
+    # differs from it (tools/build-kernel-guest.sh --module-identity), not a walk of its files.
     for module in $modules; do
-        echo "module=$module $(cd "$module" && find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-64)"
+        echo "module=$module $(sh "$WL/tools/build-kernel-guest.sh" --module-identity "${module#"$WL"/}")"
     done
     # tools/build-kernel.sh and what it sources: env.sh, and kernel/base.env through it.
     for input in tools/build-kernel.sh env.sh kernel/base.env; do

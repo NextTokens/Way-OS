@@ -1821,6 +1821,73 @@ def layer_record_test(work):
           'at-creation and after-the-fact)')
 
 
+def module_folder_test(work):
+    """An external module folder is held to its commit, as the kernel tree is
+    (tools/build-kernel-guest.sh --check-module), and named by git for the stamp
+    (--module-identity): a modified source, a source replaced by a link out of the checkout, an
+    untracked file and a committed link are refused; a changed committed source changes the tree id."""
+    repo = work / 'module-repo'
+    (repo / 'tools').mkdir(parents=True)
+    (repo / 'mod').mkdir()
+    shutil.copy(ROOT / 'tools/build-kernel-guest.sh', repo / 'tools/')
+    (repo / 'mod/Kbuild').write_text('obj-m := a.o\n')
+    (repo / 'mod/a.c').write_text('int a;\n')
+    outside = work / 'outside.c'
+    outside.write_text('int elsewhere;\n')
+    env = dict(os.environ, GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@example.invalid',
+               GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@example.invalid')
+
+    def git(*args):
+        subprocess.run(['git', '-C', str(repo), '-c', 'commit.gpgsign=false', *args], env=env, check=True,
+                       capture_output=True)
+
+    def tool(mode):
+        return subprocess.run(['sh', str(repo / 'tools/build-kernel-guest.sh'), mode, 'mod'],
+                              capture_output=True, text=True)
+
+    git('init', '-q')
+    git('add', '-A')
+    git('commit', '-q', '-m', 'module')
+    result = tool('--check-module')
+    assert result.returncode == 0 and result.stdout.startswith('tree=') and 'Kbuild a.c' in result.stdout, \
+        f'a clean committed module folder is refused: {result.stdout!r} {result.stderr!r}'
+    first = tool('--module-identity').stdout
+    failures = []
+
+    def refused(case, why):
+        result = tool('--check-module')
+        if not (result.returncode == 1 and why in result.stderr):
+            failures.append(f'{case}: not refused for {why!r} ({result.returncode} {result.stderr!r})')
+
+    (repo / 'mod/a.c').write_text('int a = 1;\n')
+    refused('a modified tracked source', 'differs from the commit')
+    if tool('--module-identity').stdout == first:
+        failures.append('a modified tracked source leaves the identity the stamp takes unchanged')
+    (repo / 'mod/a.c').unlink()
+    (repo / 'mod/a.c').symlink_to(outside)
+    refused('a tracked source replaced by a link out of the checkout', 'differs from the commit')
+    (repo / 'mod/a.c').unlink()
+    (repo / 'mod/a.c').write_text('int a;\n')
+    (repo / 'mod/b.c').write_text('int b;\n')
+    refused('an untracked file in the folder', 'differs from the commit')
+    (repo / 'mod/b.c').unlink()
+    if tool('--check-module').returncode != 0:
+        failures.append('the folder restored to its commit is refused')
+    (repo / 'mod/a.c').write_text('int a = 2;\n')
+    git('commit', '-q', '-am', 'changed source')
+    second = tool('--module-identity').stdout
+    if second.split()[0] == first.split()[0]:
+        failures.append('a changed committed source leaves the tree id the stamp takes unchanged')
+    (repo / 'mod/l.c').symlink_to(outside)
+    git('add', 'mod/l.c')
+    git('commit', '-q', '-m', 'a link')
+    refused('a link committed in the folder', 'holds a link in its commit')
+    assert not failures, f'{len(failures)} module folder cases fail:\n' + '\n'.join(failures)
+    print('way-reprobuild: module folder self-test PASS (4 refusals: a modified source, a source replaced by a link '
+          'out of the checkout, an untracked file, a committed link; a modified and a changed committed source '
+          'change the identity the stamp takes)')
+
+
 def socket_path_test(check, work):
     """The disk reader's socket must not depend on how long the scratch path is."""
     raw = work / 'socket-path.raw'
@@ -1976,6 +2043,7 @@ def main():
         guest_verify_test(work)
         layer_record_test(work)
         boot_refusal_test(work)
+        module_folder_test(work)
 
 
 if __name__ == '__main__':

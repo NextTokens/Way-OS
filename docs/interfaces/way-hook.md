@@ -126,8 +126,10 @@ slows the operation, so trace runs are diagnostic rather than a performance
 comparison. Run `python3 tests/way-hook/compare-off.py` after a kernel build,
 with `WL_KERNEL_SRC`, `WL_KERNEL_OUT` and `TMPDIR` set. It needs a HOST build's output: it
 compiles in the output's configured build tree, which a build in the Debian builder guest
-(`WL_KERNEL_BUILDER=guest`) does not give back, so it refuses a guest output (the shared check,
-`tools/kernel-guest-verify.sh`) and is listed as unfinished for the Debian migration. It takes the fork's
+(`WL_KERNEL_BUILDER=guest`) does not give back. On a guest output it first runs the shared check
+(`tools/kernel-guest-verify.sh`), which a whole guest output passes, and then stops because the
+output holds no `mm/.oom_kill.o.cmd`, the compiler command it reads: it is listed as unfinished
+for the Debian migration. It takes the fork's
 `mm/oom_kill.o` compiler command, compiles both the fork's and `base-v7.3.4`'s
 `oom_kill.c` against the **fork's** generated configuration and headers, and
 injects `off.h` to undefine `CONFIG_WAY_HOOK` and `CONFIG_WAY_HOOK_MODULE`.

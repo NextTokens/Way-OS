@@ -3660,6 +3660,12 @@ status=0
 WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -B "$HERE/tests/way-tools/readback_test.py" > "$SCRATCH/readback-test.out" 2>&1 || status=$?
 grep -v '^readback-test: ok ' "$SCRATCH/readback-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "the read-back of guest-written disks: names, kinds, bounds, refusals (readback_test.py, exit status)"
+# A display instance's sockets from a run folder of any depth (display_sockets_test.py: boot.sh with
+# a stand-in QEMU that binds them, from a run folder of 200 bytes).
+status=0
+WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -B "$HERE/tests/way-tools/display_sockets_test.py" > "$SCRATCH/display-sockets.out" 2>&1 || status=$?
+grep -v '^display-sockets-test: PASS' "$SCRATCH/display-sockets.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "a display instance's sockets work from a run folder of 200 bytes (display_sockets_test.py, exit status)"
 
 # --- 13. the guard of a layer's package install -----------------------------------------------
 status=0

@@ -133,8 +133,19 @@ if [ "${WL_INSTANCE_NET:-0}" = 1 ]; then
 fi
 if [ "${WL_INSTANCE_DISPLAY:-0}" = 1 ]; then
     SOCKETS=$(dirname "$LOG")
+    # The sockets are made in the run folder through a descriptor of it that QEMU inherits
+    # (/proc/self/fd/7/...): a Unix socket's address holds at most 107 bytes, and the run
+    # folder's own path depends on the checkout's depth; this one does not. The clients reach
+    # them the same way (tests/way-desktop/drive.py QMP) or from inside the folder
+    # (tools/instance/screenshot.sh).
+    [ -d "$SOCKETS" ] || fail "no run folder at $SOCKETS for the display's sockets"
+    exec 7< "$SOCKETS"
+    for socket in vnc.sock qmp.sock; do
+        [ "$(printf '%s' "/proc/self/fd/7/$socket" | wc -c)" -le 107 ] ||
+            fail "the display socket's address /proc/self/fd/7/$socket is longer than a Unix socket holds"
+    done
     set -- "$@" -device virtio-vga -device virtio-keyboard-pci -device virtio-tablet-pci \
-        -vnc "unix:$SOCKETS/vnc.sock" -qmp "unix:$SOCKETS/qmp.sock,server=on,wait=off"
+        -vnc "unix:/proc/self/fd/7/vnc.sock" -qmp "unix:/proc/self/fd/7/qmp.sock,server=on,wait=off"
 fi
 
 LIMIT="timeout --kill-after=10s ${SECONDS_LIMIT}s"

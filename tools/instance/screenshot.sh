@@ -16,10 +16,11 @@ case "$FILE" in /*) ;; *) FILE="$PWD/$FILE" ;; esac
 case "$FILE" in *[\"\\]*) fail "the file name must not contain quotes or backslashes" ;; esac
 [ -S "$SOCKET" ] || fail "no control socket at $SOCKET (start the instance with WL_INSTANCE_DISPLAY=1)"
 
-# socat waits two seconds after the last command for QEMU's answers.
+# socat waits two seconds after the last command for QEMU's answers; it connects from inside the
+# run folder, whose own path may be longer than a Unix socket's address holds (107 bytes).
 answers=$(printf '%s\n' '{"execute":"qmp_capabilities"}' \
     "{\"execute\":\"screendump\",\"arguments\":{\"filename\":\"$FILE\",\"format\":\"png\"}}" |
-    socat -t 2 - "UNIX-CONNECT:$SOCKET")
+    (cd "$1" && socat -t 2 - UNIX-CONNECT:qmp.sock))
 case "$answers" in *'"error"'*) fail "QEMU refused: $answers" ;; esac
 [ -s "$FILE" ] || fail "QEMU wrote no picture to $FILE"
 echo "screenshot: $FILE"

@@ -232,8 +232,8 @@ class Boot:
         self.run = run
         self.disk = disk
         run.mkdir()
-        if len(os.fsencode(run / 'qmp.sock')) >= 108:
-            raise ValueError(f'QMP socket path exceeds UNIX limit: {run}')
+        # No bound on the run folder's path: boot.sh makes the sockets through a descriptor of
+        # the folder, and desktop.QMP connects the same way.
         self.log = run / 'serial.log'
         self.output = (run / 'boot.log').open('wb')
         env = dict(os.environ, WL_INSTANCE_DISK_BOOT='1', WL_INSTANCE_CONSOLE='1',

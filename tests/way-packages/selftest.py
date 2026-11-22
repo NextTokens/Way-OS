@@ -848,6 +848,10 @@ def debian_cases(work):
         # N6: the package database is the bootstrap's.
         ('Debian N6: a file list of no installed package', 'var/lib/dpkg/info/purged-thing.list', '/.\n',
          'file lists of no installed package'),
+        # Where AppArmor loads its policy at boot: a profile no package ships and
+        # image/debian/root-files does not name (the image-flush control's test profile).
+        ('Debian: a profile of no package in /etc/apparmor.d', 'etc/apparmor.d/way-test-who',
+         'profile who /usr/bin/who {}\n', 'files of /etc/apparmor.d that no package owns'),
     ]
     for name, path, text_new, expected in cases:
         root = dict(files)
@@ -856,6 +860,13 @@ def debian_cases(work):
         code, text = run_check(image, 'standard', manifest_path, 'debian')
         result(name, code == 1 and expected in text, text[-400:])
         image.unlink()
+    # A file of /etc/apparmor.d that image/debian/root-files names (apparmor's local overrides).
+    root = dict(files)
+    root['etc/apparmor.d/local/usr.bin.example'] = b''
+    image = layout_disk(work, 'debian-case', root, boot)
+    code, text = run_check(image, 'standard', manifest_path, 'debian')
+    result('Debian: a local override root-files names in /etc/apparmor.d passes', code == 0, text[-400:])
+    image.unlink()
     # A compiled file's source counts only as a regular file of the image, or a link that resolves
     # inside it to one.
     fixture = 'usr/lib/python3/dist-packages/way_fixture/'

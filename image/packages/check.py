@@ -25,7 +25,8 @@ image fails when
     refusing APT preference is missing, package indexes are shipped, or the image's
     records of the snapshot disagree;
   - on the Debian base, a file of /etc whose path names the cloud image is left, or a compiled
-    Python file whose source is absent, or the signed indexes the seal recorded as in use at
+    Python file whose source is absent, or a regular file of /etc/apparmor.d that is neither a
+    package's file nor one image/debian/root-files names, or the signed indexes the seal recorded as in use at
     its end (/etc/way/archive-snapshot) are not every pinned one, each at its pinned SHA-256
     (tools/instance/debian/archive-pins), and no other;
   - the kernel exposure settings of image/guest/99-way-kernel-exposure.conf are not
@@ -855,6 +856,24 @@ class Judge:
         if orphans:
             self.fail(f'compiled Python files without their source: {sorted(orphans)[:5]}')
 
+    def apparmor_files(self, tree):
+        """The Debian base: every regular file of /etc/apparmor.d, where the image's AppArmor
+        loads its policy at boot, is a package's file (dpkg's file lists) or one that
+        image/debian/root-files names; this project stages no profile of its own there."""
+        if BASE == 'ubuntu':
+            return
+        owned = set()
+        for path in tree.files:
+            if path.startswith('var/lib/dpkg/info/') and path.endswith('.list'):
+                owned.update(canonical(line) for line in tree.text(path).splitlines() if line)
+        globs = [line.split()[0] for line in (ROOT / 'image/debian/root-files').read_text().splitlines()
+                 if line.strip() and not line.startswith('#')]
+        unknown = sorted(path for path in tree.files if path.startswith('etc/apparmor.d/') and
+                         canonical(path) not in owned and
+                         not any(fnmatch.fnmatchcase(path, glob) for glob in globs))
+        if unknown:
+            self.fail(f'files of /etc/apparmor.d that no package owns and image/debian/root-files does not name: {unknown[:5]}')
+
     def exposure(self, tree):
         ours = (ROOT / 'image/guest' / Path(EXPOSURE).name).read_bytes()
         if EXPOSURE not in tree.files or tree.read(EXPOSURE) != ours:
@@ -1109,6 +1128,7 @@ def main():
         judge.exposure(trees[0])
         judge.cloud_leftovers(trees[0])
         judge.orphan_bytecode(trees[0])
+        judge.apparmor_files(trees[0])
         judge.work = work
         counts = judge.programs(trees)
         agentic_files = judge.agentic_text(trees[0])

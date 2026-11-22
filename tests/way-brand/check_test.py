@@ -812,6 +812,18 @@ OUTPUT_CASES = (
 )
 
 
+def block_sizes(out):
+    """How many lines follow each group's header (its findings, its count line, its kept lines)."""
+    sizes, current = [], None
+    for line in lines_of(out):
+        if line.startswith('brand-check ') and line.endswith('finding(s)'):
+            current = 0
+            sizes.append(0)
+        elif line.startswith('  ') and sizes:
+            sizes[-1] += 1
+    return sizes
+
+
 def lines_of(out):
     return out.split('\n')[:-1] if out.endswith('\n') else out.split('\n')
 
@@ -949,7 +961,7 @@ def ending_cases(work):
         count = len(lines_of(out))
         wanted = {'debian-output-odd-id': 3}.get(name, 1)
         ok = code == wanted and fixed_forms(out) and not err and not left and count <= 5 * 502 + 1 and \
-            (name != 'debian-output-hostile-disk' or '  ... and ' in out) and \
+            (name != 'debian-output-hostile-disk' or '  ... and ' in out and max(block_sizes(out)) <= 500 + 1) and \
             (name not in ('debian-output-bad-option', 'debian-output-bad-base', 'debian-output-bad-groups') or
              out == f'brand-check: FAIL (refused: {"bad groups" if "groups" in name else "bad arguments"})\n') and \
             (name != 'debian-output-odd-disk-name' or

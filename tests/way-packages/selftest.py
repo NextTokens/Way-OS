@@ -186,6 +186,14 @@ SFDISK_TYPES = {'root': reproducible.ROOT_TYPE, 'boot': reproducible.BOOT_TYPE,
                 'bios': reproducible.BIOS_TYPE, 'esp': reproducible.ESP_TYPE}
 
 
+# The root partition for a tree with the standard image's programs built through their recipes
+# (debian_guest_tree): 41.8 MB of files with the common C flags' -g3 (the macro table the
+# fortify rule reads) need a 52 MB ext4 root (journal and metadata included); 96 MB leaves room
+# for the programs to grow. The small fixture trees (good_tree, debian_tree: well under 1 MB) keep
+# the default of 48.
+GUEST_TREE_ROOT_MEGABYTES = 96
+
+
 def disk(work, name, root_files, boot_files, names=None, root_label='waylinux-root', root_megabytes=48):
     """A raw GPT disk laid out like the image (root 1, boot 13, BIOS 14, ESP 15) as qcow2; with
     boot_files None, like the Debian image (root 1, BIOS 14, ESP 15, no boot partition)."""
@@ -869,7 +877,7 @@ def debian_cases(work):
             result(f'Debian N2: {name} (image/debian/conffile-edits) is accepted', code == 0, text[-400:])
         image.unlink()
     # N4: the disk is the tracked layout's, byte for byte.
-    image = disk(work, 'debian-old-layout', files, None)
+    image = disk(work, 'debian-old-layout', files, None, root_megabytes=GUEST_TREE_ROOT_MEGABYTES)
     code, text = run_check(image, 'standard', manifest_path, 'debian')
     result('Debian N4: a disk without a boot partition is not this base\'s layout',
            code == 1 and "not this base's layout" in text, text[-400:])
@@ -1016,7 +1024,8 @@ def check_cases(work):
             ('cloud image root label', {}, 'cloudimg-rootfs', 'cloud image')):
         wanted = {kind: reproducible.PARTITION_NAMES[guid] for kind, guid in SFDISK_TYPES.items()}
         wanted.update(names_change)
-        image = disk(work, 'layout', files, boot, names=wanted, root_label=label, root_megabytes=96)
+        image = disk(work, 'layout', files, boot, names=wanted, root_label=label,
+                     root_megabytes=GUEST_TREE_ROOT_MEGABYTES)
         code, text = run_check(image, 'standard', manifest_path)
         result(name, code == 1 and expected in text, text[-400:])
         image.unlink()

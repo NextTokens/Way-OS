@@ -21,6 +21,8 @@ IMAGE="$WL/local/build/instance/modules-$NAME.img"
 fail() { echo "mk-modules: $*" >&2; exit 1; }
 PATH="$PATH:/usr/sbin:/sbin"
 [ -f "$OUT/modules.order" ] || fail "no built modules in $OUT (run tools/build-kernel.sh)"
+# A guest build's output is read only when it passes the shared check (a host build's passes).
+sh "$WL/tools/kernel-guest-verify.sh" "$OUT" || fail "the kernel output $OUT does not pass the shared check of a guest build"
 RELEASE=$(cat "$OUT/include/config/kernel.release")
 TREE="$STAGE/lib/modules/$RELEASE"
 

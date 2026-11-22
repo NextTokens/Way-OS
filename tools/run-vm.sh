@@ -41,6 +41,8 @@ LOG="$RUN/serial.log"
 
 fail() { echo "run-vm: $*" >&2; exit 2; }
 [ -f "$KERNEL" ] || fail "no kernel image at $KERNEL (run tools/build-kernel.sh)"
+# A guest build's output boots only when it passes the shared check (a host build's passes).
+sh "$WL/tools/kernel-guest-verify.sh" "$OUT" || fail "the kernel output $OUT does not pass the shared check of a guest build"
 [ -f "$INITRD" ] || fail "no initramfs at $INITRD (run tools/mk-initramfs.sh)"
 [ -w /dev/kvm ] || fail "/dev/kvm is not usable by this user"
 

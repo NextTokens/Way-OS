@@ -12,9 +12,16 @@
 #     line "boot-kernel host-built-bootstrap ..." is refused).
 # A module signed in place on this machine afterwards (image/secureboot/build-kernel.sh,
 # tools/release/build-kernel.sh) no longer matches the manifest: the check refuses it.
-# An output that is not a guest build's passes, unless it is expected to be one: --guest, a
-# folder name ending in -guest, or a manifest without a record (a removed marker never turns a
-# guest output into an acceptable host one). Exit 0, or 1 with one line saying what is wrong.
+# The folder is judged by its RESOLVED path (links followed first) and by what it holds, never by
+# the spelling a caller used: it is a guest output when it holds a guest record or a manifest, or
+# when its resolved name ends in -guest; a link to one is one. A host build's output that is none
+# of these passes as before, unless --guest asks for a guest one. A removed record never turns a
+# guest output into an acceptable host one. Exit 0, or 1 with one line saying what is wrong.
+# What this detects, and what it does not: a change made to the output after its record was
+# written (a file changed, added or removed, a manifest or fragment list swapped). It does not
+# authenticate the record: whoever can write both an output and its record can make them agree,
+# as with any record kept on the same machine. The anchor is the caller that made the build: it
+# records the manifest digest at that moment (the integration driver does) and compares it later.
 #
 #   sh tools/kernel-guest-verify.sh [--guest] <kernel output>
 set -eu
@@ -24,8 +31,11 @@ if [ "${1:-}" = --guest ]; then expect=guest; shift; fi
 out=$1
 fail() { echo "kernel-guest-verify: $out: $*" >&2; exit 1; }
 [ -d "$out" ] || fail 'no such folder'
-case "${out%/}" in *-guest) expect=guest ;; esac
-[ ! -e "$out/.way-guest-manifest" ] || expect=guest
+given=$out
+out=$(cd -P -- "$given" && pwd -P) || fail 'cannot resolve it'
+case "$out" in *-guest) expect=guest ;; esac
+[ ! -e "$out/.way-guest-manifest" ] && [ ! -L "$out/.way-guest-manifest" ] || expect=guest
+[ ! -e "$out/.way-guest-built" ] && [ ! -L "$out/.way-guest-built" ] || expect=guest
 if [ ! -f "$out/.way-guest-built" ]; then
     [ -z "$expect" ] || fail 'a guest build'"'"'s output without its record (.way-guest-built): refused'
     exit 0

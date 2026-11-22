@@ -46,6 +46,8 @@ SECONDS_LIMIT="${WL_VM_SECONDS:-600}"
 fail() { echo "boot: $*" >&2; exit 2; }
 if [ "${WL_INSTANCE_DISK_BOOT:-0}" != 1 ]; then
     [ -f "$KERNEL" ] || fail "no kernel image at $KERNEL (see docs/interfaces/way-instance.md)"
+    # A guest build's output boots only when it passes the shared check (a host build's passes).
+    sh "$WL/tools/kernel-guest-verify.sh" "$OUT" || fail "the kernel output $OUT does not pass the shared check of a guest build"
 fi
 [ -f "$DISK" ] || fail "no instance disk at $DISK"
 [ -w /dev/kvm ] || fail "/dev/kvm is not usable by this user"

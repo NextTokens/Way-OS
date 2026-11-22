@@ -12,7 +12,7 @@ export WL_KERNEL_OUT
 stage=$TMPDIR/regressions-$$
 mkdir -p "$stage/tests" "$stage/tools/guest" "$stage/local/build"
 cp -R "$WL/tests/way-lsm" "$WL/tests/way-audit" "$WL/tests/way-consent" "$stage/tests/"
-cp "$WL/tools/run-vm.sh" "$WL/tools/copy-stream.py" "$WL/tools/run-session.py" "$WL/tools/run-session.sh" "$WL/tools/run-reasons.sh" "$WL/tools/judge-boot.sh" "$WL/tools/judge-log.sh" "$WL/tools/kernel-log.allow" \
+cp "$WL/tools/run-vm.sh" "$WL/tools/kernel-guest-verify.sh" "$WL/tools/copy-stream.py" "$WL/tools/run-session.py" "$WL/tools/run-session.sh" "$WL/tools/run-reasons.sh" "$WL/tools/judge-boot.sh" "$WL/tools/judge-log.sh" "$WL/tools/kernel-log.allow" \
     "$WL/tools/mk-initramfs.sh" "$WL/tools/kernel-out.sh" "$stage/tools/"
 cp "$WL/tools/guest/init" "$WL/tools/guest/handover.c" "$stage/tools/guest/"
 cd "$stage"

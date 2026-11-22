@@ -35,18 +35,32 @@ fail() { echo "build-kernel-guest: $*" >&2; exit 1; }
 # The builder's prepared disk: an overlay of the Debian base with the pinned tools installed once
 # by tools/guest/kernel-tools.sh from the pinned snapshot, kept as kbuild-<digest>.qcow2 among the
 # base's prepared disks. The name's digest covers the tool list, that script and the archive
-# pins, so a change makes a new disk. The disk is used only when its BYTES are the ones recorded
-# when it was made: <disk>.record holds its SHA-256, the SHA-256 of the base disk it stands on and
-# the Debian image pin they come from (tools/instance/debian/image.env); both disks are checked
-# against it before every boot, and a mismatch or a missing record refuses (it is never made again
-# over it). Every build starts from it read-only, through an overlay of its own, without a network.
+# pins, so a change makes a new disk. Records beside the disks DETECT a change made after they
+# were written (they do not authenticate a disk: whoever can write a disk and its record can
+# make them agree; the anchor is the caller that made the build, which records the digests the
+# output's record names at that moment): base.qcow2.record, written by tools/instance/prepare.sh
+# when the base was made, and <disk>.record, written here when the builder disk was made, with
+# its SHA-256, the base's and the Debian image pin (tools/instance/debian/image.env). Both disks
+# are checked against them before every boot; a mismatch or a missing record refuses (a disk is
+# never made again over it). Every build starts from the builder disk read-only, through an
+# overlay of its own, without a network.
 # Made under local/locks/kguest-disk.lock, so two builds never make it twice.
 instance_out=$(WL="$WL" WL_INSTANCE_DIST=debian sh -c '. "$WL/tools/instance/base.sh" && printf %s "$INSTANCE_OUT"')
 image_pin=$(WL="$WL" WL_INSTANCE_DIST=debian sh -c '. "$WL/tools/instance/base.sh" && printf %s "$WL_INSTANCE_SHA256"')
 layer=kbuild-$( { cat "$WL/tools/guest/kernel-tools.list" "$WL/tools/guest/kernel-tools.sh" \
     "$WL/tools/instance/debian/archive-pins"; } | sha256sum | cut -c1-12)
-# check_layer <layer disk> <base disk>: the record beside the layer, and both disks' bytes.
+# check_base <base disk>: its record from tools/instance/prepare.sh, and its bytes.
+check_base() {
+    [ -f "$1.record" ] || fail "the base disk $1 has no record of its bytes ($1.record, written by tools/instance/prepare.sh): refused; sh tools/instance/prepare.sh --record records an existing one once"
+    base_recorded=$(sed -n 's/^base \([0-9a-f]\{64\}\)$/\1/p' "$1.record")
+    [ -n "$base_recorded" ] && [ "$(sed -n 's/^image //p' "$1.record")" = "$image_pin" ] ||
+        fail "the base disk's record $1.record names no digest or another image than the pinned one: refused"
+    [ "$(sha256sum < "$1" | cut -d ' ' -f 1)" = "$base_recorded" ] ||
+        fail "the base disk $1 differs from its record (changed after it was made): refused"
+}
+# check_layer <layer disk> <base disk>: the base, the record beside the layer, and the layer's bytes.
 check_layer() {
+    check_base "$2"
     [ -f "$1.record" ] || fail "the builder's prepared disk $1 has no record of its bytes ($1.record): refused; remove the disk to make it again"
     want_layer=$(sed -n 's/^layer \([0-9a-f]\{64\}\)$/\1/p' "$1.record")
     want_base=$(sed -n 's/^base \([0-9a-f]\{64\}\)$/\1/p' "$1.record")
@@ -54,10 +68,10 @@ check_layer() {
     [ -n "$want_layer" ] && [ -n "$want_base" ] && [ -n "$want_image" ] ||
         fail "the record $1.record is not one this script wrote: refused"
     [ "$want_image" = "$image_pin" ] || fail "the builder's prepared disk $1 stands on another Debian image than the pinned one: refused"
-    [ "$(sha256sum < "$2" | cut -d ' ' -f 1)" = "$want_base" ] ||
-        fail "the base disk $2 is not the one the builder's prepared disk was made on (its bytes changed): refused"
+    [ "$base_recorded" = "$want_base" ] ||
+        fail "the builder's prepared disk $1 was made on another base disk than $2: refused"
     [ "$(sha256sum < "$1" | cut -d ' ' -f 1)" = "$want_layer" ] ||
-        fail "the builder's prepared disk $1 is not the one that was made (its bytes changed): refused"
+        fail "the builder's prepared disk $1 differs from its record (changed after it was made): refused"
     builder_disk="builder-disk layer=$want_layer base=$want_base image=$want_image"
 }
 # boot_identity: the kernel the builder guest boots, named by WL_KERNEL_GUEST_BOOT, existing and
@@ -73,7 +87,10 @@ boot_identity() {
     if [ -f "$WL_KERNEL_GUEST_BOOT/.way-guest-built" ]; then
         sh "$WL/tools/kernel-guest-verify.sh" --guest "$WL_KERNEL_GUEST_BOOT" ||
             fail "the boot kernel $WL_KERNEL_GUEST_BOOT does not pass the shared check"
-        boot_kernel="boot-kernel guest manifest=$(sha256sum < "$WL_KERNEL_GUEST_BOOT/.way-guest-manifest" | cut -d ' ' -f 1)"
+        # Its own boot line goes along (via=), so the chain of builders is visible.
+        boot_via=$(sed -n 's/^boot-kernel //p' "$WL_KERNEL_GUEST_BOOT/.way-guest-built" | head -n 1)
+        [ -n "$boot_via" ] || fail "the boot kernel $WL_KERNEL_GUEST_BOOT has a record without a boot-kernel line"
+        boot_kernel="boot-kernel guest manifest=$(sha256sum < "$WL_KERNEL_GUEST_BOOT/.way-guest-manifest" | cut -d ' ' -f 1) via=($boot_via)"
     else
         boot_kernel="boot-kernel host-built-bootstrap bzImage=$(sha256sum < "$WL_KERNEL_GUEST_BOOT/arch/x86/boot/bzImage" | cut -d ' ' -f 1)"
     fi
@@ -92,7 +109,8 @@ ensure_layer() {
     if [ ! -f "$instance_out/$layer.qcow2" ]; then
         [ ! -e "$instance_out/$layer.qcow2.record" ] || fail "$instance_out/$layer.qcow2.record exists without its disk: refused"
         echo "build-kernel-guest: making the builder's prepared disk $layer with the pinned tools" >&2
-        base_before=$(sha256sum < "$instance_out/base.qcow2" | cut -d ' ' -f 1)
+        check_base "$instance_out/base.qcow2"
+        base_before=$base_recorded
         prep=$1/prepare
         mkdir -p "$prep"
         cp "$WL/tools/guest/kernel-tools.sh" "$prep/run.sh"

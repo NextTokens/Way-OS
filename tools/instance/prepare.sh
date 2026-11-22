@@ -9,7 +9,14 @@
 # and install the payload runner. The instance powers itself off; the disk is
 # kept only if it reported WAY-PREPARED. Every later run starts from a
 # throwaway overlay of this disk, so no run changes it either.
+# The disk's SHA-256 is written beside it, with the image pin it was made on (base.qcow2.record),
+# when it is made: tools/build-kernel-guest.sh refuses a builder disk on a base without that
+# record or whose bytes differ from it. The record DETECTS a later change of the disk; it does
+# not authenticate it (whoever can write both can make them agree).
 # Usage: sh tools/instance/prepare.sh
+#        sh tools/instance/prepare.sh --record   record an existing base.qcow2 once, after the
+#            fact (its image checked against the pins and its chain against the image); the
+#            record says so ("made before-record")
 #   WL_INSTANCE_DISK_SIZE   size of the instance's disk (default 12G; the
 #                           overlay only takes the space that is written)
 #   WL_INSTANCE_DIST        the base (tools/instance/base.sh)
@@ -30,6 +37,24 @@ fail() { echo "prepare: $*" >&2; exit 1; }
 # The image is checked against its pins on every prepare, not only when it was fetched: a disk
 # is never made on a file that only has the image's name.
 instance_image_verified "$IMAGE" || fail "$IMAGE is not the image $INSTANCE_ENV pins"
+# base_record <how>: the record of base.qcow2 as it is now.
+base_record() {
+    printf 'base %s\nimage %s\nmade %s\n' "$(sha256sum < "$BASE" | cut -d ' ' -f 1)" "$WL_INSTANCE_SHA256" "$1" \
+        > "$BASE.record.new"
+    mv "$BASE.record.new" "$BASE.record"
+}
+if [ "${1:-}" = --record ]; then
+    [ -f "$BASE" ] || fail "no $BASE to record"
+    [ ! -e "$BASE.record" ] || fail "$BASE.record exists: a record is written once, when the disk is made"
+    instance_disk_base "$BASE" || fail "$BASE is not made from the pinned image"
+    base_record before-record
+    echo "prepare: recorded $BASE after the fact: $(head -n 1 "$BASE.record")"
+    exit 0
+fi
+# The kernel it boots (tools/instance/boot.sh, WL_KERNEL_OUT): a guest build's output only when
+# it passes the shared check (a host build's passes), before its modules disk is made from it.
+sh "$WL/tools/kernel-guest-verify.sh" "${WL_KERNEL_OUT:-$WL/local/build/kernel-instance}" ||
+    fail "the kernel output ${WL_KERNEL_OUT:-$WL/local/build/kernel-instance} does not pass the shared check of a guest build"
 mkdir -p "$OUT" "$RUN"
 
 sh "$HERE/mk-seed.sh"
@@ -55,6 +80,7 @@ if [ "$status" -eq 0 ] && grep -q '^WAY-PREPARED' "$RUN/serial.txt" &&
     ! grep -q 'Kernel panic' "$RUN/serial.txt" &&
     TMPDIR="$RUN" sh "$WL/tools/judge-log.sh" --console "$RUN/serial.txt" >&2; then
     mv "$BASE.new" "$BASE"
+    base_record prepare
     # A disk made on top of the previous base does not fit the new one.
     for layer in "$OUT"/*.qcow2; do
         [ "$layer" = "$BASE" ] || echo "prepare: note: $(basename "$layer") was made from the previous base; make it again" >&2

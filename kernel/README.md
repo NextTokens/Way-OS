@@ -91,7 +91,23 @@
   tree: a host build into it, and an external module build (`M=`) on it, are refused. `tools/kernel-variant.sh` gives it its own output (ending in `-guest`) and stamp.
   The guest takes one of the two build slots, not the guest lane, with at most 8 virtual CPUs.
   The kernel the builder guest itself boots is named by `WL_KERNEL_GUEST_BOOT` (an existing
-  output, used as it is; never built from the guest path, which would wait for itself).
+  output, used as it is; never built from the guest path, which would wait for itself); the
+  output's record names it: `boot-kernel host-built-bootstrap bzImage=<sha256>`, or `boot-kernel
+  guest manifest=<sha256> via=(<its own boot line>)` once it has passed the shared check.
+  The import empties the output, copies the files and runs the shared check,
+  `tools/kernel-guest-verify.sh`: the record names the manifest's digest, every file is as the
+  manifest lists it, no other file is there, the fragment list is the record's. The same check
+  runs before any use of a guest build's output: `tools/kernel-out.sh` (after it has resolved and
+  held the output), `tools/kernel-variant.sh`, `tools/instance/boot.sh`, `tools/run-vm.sh`,
+  `tools/instance/prepare.sh` and `tools/instance/mk-modules.sh`; an output is judged by its
+  resolved path and what it holds (a record, a manifest, a name ending in `-guest`), and a host
+  build's output passes as before. The builder disk and the base disk it stands on are checked
+  the same way against records written when each was made (`<disk>.record`,
+  `base.qcow2.record` by `tools/instance/prepare.sh`). What these records do: they DETECT a
+  change made after they were written. They do not authenticate: whoever can write both a file
+  and its record can make them agree, as with any record kept on the same machine. The anchor
+  is the caller that made the build, which records the digests of the output's record at that
+  moment (the integration driver does) and compares them later.
   What the dependant check does not prove: it compares final configurations, so a future
   default of the hardening that a later fragment explicitly turns off has the same final value
   with and without the fragment and stays unseen.

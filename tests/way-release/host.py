@@ -27,6 +27,10 @@ os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
 SCRATCH = Path(os.environ.get('WL_SECUREBOOT_SCRATCH', ROOT / 'local/tmp/way-releasekeys/build'))
 OUT = Path(os.environ.get('WL_SECUREBOOT_OUT', ROOT / 'local/build/way-releasekeys'))
 KERNEL = Path(os.environ.get('WL_KERNEL_OUT', ROOT / 'local/build/kernel-release'))
+# A guest build's output is read only when it passes the shared check (tools/kernel-guest-verify.sh;
+# a host build's passes): this script reads the output directly, not through tools/kernel-out.sh.
+if KERNEL.is_dir() and subprocess.run(['sh', str(ROOT / 'tools/kernel-guest-verify.sh'), str(KERNEL)]).returncode != 0:
+    sys.exit(f'way-release: {KERNEL} does not pass the shared check of a guest build')
 TOOLS = SCRATCH / 'tools/usr/lib/python3/dist-packages'
 TOOL = ROOT / 'tools/release/release.py'
 AUDIT = ROOT / 'tools/release/audit.py'

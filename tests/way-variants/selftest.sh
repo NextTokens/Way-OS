@@ -25,7 +25,7 @@ export TMPDIR=$SCRATCH
 fail() { echo "way-variants: FAIL $*" >&2; exit 1; }
 pass() { echo "way-variants: ok $*"; }
 
-cp "$WL/tools/kernel-variant.sh" "$WL/tools/kernel-out.sh" "$T/tools/"
+cp "$WL/tools/kernel-variant.sh" "$WL/tools/kernel-out.sh" "$WL/tools/kernel-guest-verify.sh" "$T/tools/"
 cp "$WL/image/secureboot/keys.sh" "$WL/image/secureboot/build-kernel.sh" \
     "$WL/image/secureboot/boot-entries.sh" "$T/image/secureboot/"
 cp "$WL/env.sh" "$T/"
@@ -456,7 +456,7 @@ pass "release key retirement waits for the keys lock, then retires (${waited}s)"
 T2=$SCRATCH/real
 rm -rf "$T2"
 mkdir -p "$T2/tools" "$T2/kernel/configs" "$T2/local/build" "$T2/bin" "$T2/src/scripts/kconfig"
-cp "$REPO/tools/kernel-variant.sh" "$REPO/tools/build-kernel.sh" "$T2/tools/"
+cp "$REPO/tools/kernel-variant.sh" "$REPO/tools/build-kernel.sh" "$REPO/tools/kernel-guest-verify.sh" "$T2/tools/"
 cp "$REPO/env.sh" "$T2/"
 cp "$REPO/kernel/base.env" "$T2/kernel/"
 printf 'CONFIG_LOCALVERSION="-way"\n' > "$T2/kernel/configs/way-dev.config"

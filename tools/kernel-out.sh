@@ -88,11 +88,15 @@ kernel_out() {
         echo "kernel_out: no kernel build at $WL_KERNEL_OUT; unset WL_KERNEL_OUT for the" \
              "$1 variant, or set WL_KERNEL_BUILD=1 to build it there" >&2
         return 1
-    elif ! sh "${WL:?}/tools/kernel-guest-verify.sh" "$WL_KERNEL_OUT"; then
-        # A guest build's output is used only when it passes the shared check.
+    fi
+    export WL_KERNEL_OUT
+    # Resolved and held first, then checked: the shared check of a guest build's output
+    # (tools/kernel-guest-verify.sh, a host build's passes) and every use after it happen under
+    # the same hold, so no build changes the output between them.
+    kernel_hold "$WL_KERNEL_OUT" || return 1
+    _kernel_checked=$(CDPATH= cd -P -- "$WL_KERNEL_OUT" && pwd -P) || return 1
+    if ! sh "${WL:?}/tools/kernel-guest-verify.sh" "$_kernel_checked"; then
         echo "kernel_out: $WL_KERNEL_OUT does not pass the shared check of a guest build" >&2
         return 1
     fi
-    export WL_KERNEL_OUT
-    kernel_hold "$WL_KERNEL_OUT"
 }

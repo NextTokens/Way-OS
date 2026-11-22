@@ -189,7 +189,8 @@ ioctl errors (when `CONFIG_WAY_STORE` is enabled, access refusals attempt a
 [way-audit.md](way-audit.md#the-limit-per-principal)).
 
 Runs through one file take turns. Unloading does not wait for a run: the run finishes on the
-model it started with, which is freed afterwards.
+model it started with, and that model is freed only after the last run or snapshot reference is
+released.
 
 ## The in-kernel interface
 

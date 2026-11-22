@@ -67,9 +67,27 @@ unit() { # unit NAME [ENV=VALUE...]
     fi
 }
 
+saved_library_path=${LD_LIBRARY_PATH-}
 for variant in $builds; do
     san=
     [ "$variant" = san ] && san=1
+    if [ -n "$saved_library_path" ]; then LD_LIBRARY_PATH=$saved_library_path; export LD_LIBRARY_PATH
+    else unset LD_LIBRARY_PATH; fi
+    # When the selected tool root (the default Debian root included) carries the sanitizer
+    # runtimes (libasan8, libubsan1), the sanitizer build is linked by its compiler
+    # (tools/toolroot-bin/cc) and its programs load those runtimes from its library folder,
+    # not the machine's.
+    if [ -n "$san" ]; then
+        WL=$root
+        . "$root/tools/toolroot-select.sh"
+        toolroot_select || exit 2
+        library=$(realpath -e -- "$WL_TOOLROOT_SELECTED/usr/lib/x86_64-linux-gnu" 2>/dev/null) || library=
+        if [ -n "$library" ] && [ -e "$library/libasan.so.8" ] &&
+            [ -e "$library/libubsan.so.1" ]; then
+            LD_LIBRARY_PATH="$library${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            export LD_LIBRARY_PATH
+        fi
+    fi
     out="$root/local/build/way-services/$variant"
     mkdir -p "$work/$variant/ipc"
     echo "== $variant build"

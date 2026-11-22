@@ -16,9 +16,9 @@
 # no host program loads that C library); the wrapper adds -rpath-link <root>/guest's
 # library folder for the needed libraries' own needs. The output then names Debian's
 # loader and libraries and reads debian in tools/helper-origin.sh.
-# A HOST TOOL LINK: a dynamic link that names a sanitizer (-fsanitize=...: the sanitizer
-# runtimes are the machine's test tools, no guest runs them, the guest runtime has none), or
-# any dynamic link while the caller sets WL_HOST_LINK=1 (a program only the development
+# A HOST TOOL LINK: a dynamic link that names a sanitizer whose runtime the tool root does not
+# carry (it carries address and undefined: libasan8, libubsan1), or any dynamic link while the
+# caller sets WL_HOST_LINK=1 (a program only the development
 # machine runs and that must load the machine's own libraries) is run by the machine's
 # compiler, LOUDLY, one line on stderr:
 #   toolroot-cc: dynamic link by the machine's compiler: <output file>
@@ -81,8 +81,32 @@ link_kind "$@"
 dynamic=0
 if [ "$link_step" = 1 ] && [ "$link_static" = 0 ]; then
     host_link=${WL_HOST_LINK:-}
+    # A sanitizer link is the tool root's when the tool root carries the runtime of every
+    # sanitizer it names (address: libasan.so.8, undefined: libubsan.so.1, in its library
+    # folder, physically inside the root); any other sanitizer, or a missing runtime, keeps it a
+    # host tool link (the machine's compiler, said on stderr).
+    root_physical=$(cd "$root" && pwd -P)
     for arg do
-        case "$arg" in -fsanitize=*) host_link=1 ;; esac
+        case "$arg" in
+            -fsanitize=*)
+                saved_ifs=$IFS
+                IFS=,
+                for sanitizer in ${arg#-fsanitize=}; do
+                    case "$sanitizer" in
+                        address) runtime=libasan.so.8 ;;
+                        undefined) runtime=libubsan.so.1 ;;
+                        *) runtime= ;;
+                    esac
+                    resolved=
+                    [ -z "$runtime" ] ||
+                        resolved=$(realpath -e -- "$root/usr/lib/x86_64-linux-gnu/$runtime" 2>/dev/null) || resolved=
+                    case "$resolved" in
+                        "$root_physical"/*) ;;
+                        *) host_link=1 ;;
+                    esac
+                done
+                IFS=$saved_ifs ;;
+        esac
     done
     if [ "$host_link" = 1 ]; then
         machine=$(toolroot_machine_program "$name" "$here") || exit 1

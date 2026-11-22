@@ -77,6 +77,14 @@ libfsverity0
 # this machine, its libraries from the tool root's library folder.
 openssl
 
+# The sanitizer runtimes of Debian's GCC 14 (address and undefined), for the host tests built
+# with -fsanitize=address,undefined (tests/way-services run.sh san): linked by the tool root's
+# compiler (its libasan.so and libubsan.so links point into this library folder) and loaded
+# from it when those tests run on this machine. Their libstdc++6 is in the guest section: needed
+# only to check the link, it would shadow the machine's newer one through env.sh here.
+libasan8
+libubsan1
+
 # The small test guests' whole userland (tools/mk-initramfs.sh): a static BusyBox.
 busybox-static
 
@@ -117,6 +125,8 @@ libstd-rust-1.85
 # loads and the C library's shared files and loader. tools/toolroot-closure.sh copies a
 # program with its libraries from here into a guest payload.
 [guest]
+# libstdc++6: what the sanitizer runtimes (host section) need, for the link check only.
+libstdc++6
 swtpm
 swtpm-libs
 libtpms0

@@ -791,6 +791,28 @@ class ToolrootCcTest(unittest.TestCase):
                 self.assertTrue(marker.exists())
             finally:
                 root_cc.unlink()
+            # With the sanitizer runtimes in the tool root, an address/undefined sanitizer link is
+            # the tool root's; a sanitizer whose runtime it lacks stays the machine's, said.
+            lib = self.debian / 'usr/lib/x86_64-linux-gnu'
+            lib.mkdir(parents=True, exist_ok=True)
+            for runtime in ('libasan.so.8', 'libubsan.so.1'):
+                (lib / runtime).write_bytes(b'')
+            try:
+                argv_file = self.debian / 'argv'
+                if argv_file.exists():
+                    argv_file.unlink()
+                result = self.run_cc('cc', ['-fsanitize=address,undefined', '-o', 'san-a', str(source)],
+                                     {'WL_TOOLROOT': 'local/toolroot-debian'})
+                self.assertEqual(result.stderr, '')
+                self.assertTrue(argv_file.exists())
+                argv_file.unlink()
+                result = self.run_cc('cc', ['-fsanitize=thread', '-o', 'san-t', str(source)],
+                                     {'WL_TOOLROOT': 'local/toolroot-debian'})
+                self.assertEqual(result.stderr, "toolroot-cc: dynamic link by the machine's compiler: san-t\n")
+                self.assertFalse(argv_file.exists())
+            finally:
+                for runtime in ('libasan.so.8', 'libubsan.so.1'):
+                    (lib / runtime).unlink()
             # A machine library path is refused for a dynamic link too.
             self.refused(['-o', 'dyn-c', str(source), '-L/usr/lib/x86_64-linux-gnu', '-lcurl'], '-L /usr/lib')
         finally:

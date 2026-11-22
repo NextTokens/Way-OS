@@ -329,16 +329,40 @@ for fragment in "$@"; do
     printf '%s  %s\n' "$(sha256sum < "$fragment" | cut -d ' ' -f 1)" "$fragment" >> "$scratch/fragment-digests"
 done
 # Files the configuration names that the build reads from its output folder: a string option of
-# a fragment whose value is a relative path to a file that is in the output before the build
-# (CONFIG_MODULE_SIG_KEY="way-module-signing.pem", copied there by image/secureboot/build-kernel.sh
-# and tools/release/build-kernel.sh). They go into the guest's output at the same place. An
-# absolute path a fragment names cannot be the same in the guest: refused.
+# a fragment whose value is a relative path to a file that is in the output before the build. They
+# go into the guest's output at the same place. An absolute path a fragment names cannot be the
+# same in the guest: refused.
+# The module signing certificate (CONFIG_MODULE_SIG_KEY="way-module-signing.pem") is the caller's
+# WL_KERNEL_GUEST_MODULE_CERT, staged as that file: nothing is copied into this output before the
+# build. With WL_KERNEL_GUEST_MODULE_KEY the guest signs every module itself after the build
+# (tools/guest/build-kernel.sh, sign/): the key travels on the run's read-only payload disk, which
+# the runner deletes when the run ends, and on a tmpfs of the guest; it never enters an output.
+# A private key in a file the build reads from its output is refused.
+sign_key=${WL_KERNEL_GUEST_MODULE_KEY:-} sign_cert=${WL_KERNEL_GUEST_MODULE_CERT:-}
+[ -z "$sign_key" ] || [ -n "$sign_cert" ] || fail 'WL_KERNEL_GUEST_MODULE_KEY without WL_KERNEL_GUEST_MODULE_CERT'
+if [ -n "$sign_cert" ]; then
+    [ -f "$sign_cert" ] || fail "no certificate $sign_cert"
+    ! grep -q 'PRIVATE KEY' "$sign_cert" || fail "the certificate $sign_cert holds a private key"
+fi
+if [ -n "$sign_key" ]; then
+    [ -f "$sign_key" ] && grep -q 'PRIVATE KEY' "$sign_key" || fail "no private key in $sign_key"
+    mkdir -m 700 "$payload/sign"
+    install -m 600 "$sign_key" "$payload/sign/key.pem"
+    install -m 644 "$sign_cert" "$payload/sign/cert.pem"
+    echo "build-kernel-guest: the modules are signed in the guest (certificate $(sha256sum < "$sign_cert" | cut -c1-16)...)" >&2
+fi
 for fragment in "$@"; do
     for value in $(sed -n 's/^CONFIG_[A-Z0-9_]*="\([^"]*\)"$/\1/p' "$fragment"); do
         case "$value" in
         ''|pkcs11:*) continue ;;
         /*) [ ! -e "$value" ] || fail "the fragment $fragment names the file $value by an absolute path, which the guest build cannot have" ;;
-        *) if [ -f "$OUT/$value" ]; then
+        *) if [ -n "$sign_cert" ] && [ "${value##*/}" = way-module-signing.pem ]; then
+               mkdir -p "$payload/out-inputs/$(dirname -- "$value")"
+               install -m 644 "$sign_cert" "$payload/out-inputs/$value"
+               echo "build-kernel-guest: the module signing certificate goes to the guest's output as $value (the configuration names it)" >&2
+           elif [ -f "$OUT/$value" ]; then
+               ! grep -q 'PRIVATE KEY' "$OUT/$value" ||
+                   fail "the output's $value holds a private key: a guest build takes none from its output"
                case "$value" in *..*) fail "the fragment $fragment names $value, outside the output" ;; esac
                mkdir -p "$payload/out-inputs/$(dirname -- "$value")"
                cp "$OUT/$value" "$payload/out-inputs/$value"
@@ -420,6 +444,19 @@ found=$(cd "$res" && find . -type f ! -name MANIFEST ! -name BUILD | sed 's@^\./
 for file in $(sed -e '/^#/d' -e '/^[[:space:]]*$/d' "$WL/tools/guest/kernel-export.list" | awk '!/ if-built/ { print $1 }'); do
     [ -f "$res/$file" ] || fail "the guest brought back no $file"
 done
+# The modules signed in the guest: its record of the pass, for the certificate this build staged;
+# every module carries the signature marker; no private byte of the key is in what came back.
+if [ -n "$sign_key" ]; then
+    signing=$(prlimit --core=1:1 -- sed -n 's/^\(module-signing guest modules=[0-9]* cert=[0-9a-f]\{64\} sign-file=[0-9a-f]\{64\}\)$/\1/p' "$results/module-signing" 2>/dev/null)
+    [ -n "$signing" ] || fail 'the guest brought back no record of its module signing pass'
+    case "$signing" in *" cert=$(sha256sum < "$sign_cert" | cut -d ' ' -f 1) "*) ;; *) fail "the guest signed with another certificate: $signing" ;; esac
+    unsigned=$(cd "$res" && awk '{ print $2 }' MANIFEST | grep '\.ko$' | while IFS= read -r ko; do
+        [ "$(tail -c 28 "$ko" | tr -d '\n')" = '~Module signature appended~' ] || printf '%s\n' "$ko"; done | head -n 3)
+    [ -z "$unsigned" ] || fail "modules came back unsigned: $unsigned"
+    prlimit --core=1:1 -- python3 "$WL/tools/key-absent.py" "$sign_key" "$results" ||
+        fail 'the private key is in what the guest brought back'
+    printf '%s\n' "$signing" >> "$res/BUILD"
+fi
 # The record: the guest's, then the fragments the build read by digest, the builder disk and the
 # boot kernel, and the manifest's own digest, which the shared check holds the manifest to.
 sed "s/^/fragment /" "$scratch/fragment-digests" >> "$res/BUILD"
@@ -445,5 +482,7 @@ cp "$res/MANIFEST" "$OUT/.way-guest-manifest"
 printf '%s' "$fragment_list" > "$OUT/.way-fragments"
 cp "$res/BUILD" "$OUT/.way-guest-built"
 sh "$WL/tools/kernel-guest-verify.sh" --guest "$OUT" || fail "the imported output does not pass the shared check"
+[ -z "$sign_key" ] || prlimit --core=1:1 -- python3 "$WL/tools/key-absent.py" "$sign_key" "$OUT" ||
+    fail 'the private key is in the output'
 echo "build-kernel-guest: tree $want, $(wc -l < "$res/MANIFEST") files, release $(cat "$OUT/include/config/kernel.release"); $(grep -c '^tool ' "$res/BUILD") tools; $boot_kernel" >&2
 echo "build-kernel: done: $OUT"

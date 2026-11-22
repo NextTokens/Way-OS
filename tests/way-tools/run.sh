@@ -3390,6 +3390,12 @@ status=0
 PYTHONDONTWRITEBYTECODE=1 prlimit --core=1:1 python3 "$HERE/tests/way-image/pe_reader_test.py" > "$SCRATCH/pe-reader-test.out" 2>&1 || status=$?
 tail -n 1 "$SCRATCH/pe-reader-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "one reader of signed programs, failing closed in both users (pe_reader_test.py, exit status)"
+# The module signing in the kernel's guest build: the key absent from every output, staged on the
+# payload only (tests/way-tools/ksign_test.py).
+status=0
+PYTHONDONTWRITEBYTECODE=1 prlimit --core=1:1 python3 "$HERE/tests/way-tools/ksign_test.py" > "$SCRATCH/ksign-test.out" 2>&1 || status=$?
+tail -n 1 "$SCRATCH/ksign-test.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "modules signed in the kernel's guest build, the key in no output (ksign_test.py, exit status)"
 # The suite's own verdict: a case run in a subshell, a pipeline or a command substitution, or a
 # verdict line lost, fails the suite (tests/way-tools/verdict-test.sh).
 status=0

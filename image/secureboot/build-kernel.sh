@@ -41,11 +41,29 @@ export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 : "${WL_KERNEL_OUT:?}"
 export WL_JOBS=${WL_JOBS:-8}
 mkdir -p "$WL_KERNEL_OUT"
-cp "$TMPDIR/keys/module.pem" "$WL_KERNEL_OUT/way-module-signing.pem"
-chmod 600 "$WL_KERNEL_OUT/way-module-signing.pem"
 # The variant's fragments are named in kernel/variants.conf; the signing key is this scratch's.
 WL_KERNEL_FRAGMENTS="$(sh tools/kernel-variant.sh --fragments secureboot) $TMPDIR/signing.config"
 export WL_KERNEL_FRAGMENTS
+if [ "${WL_KERNEL_BUILDER:-host}" = guest ]; then
+    # The guest build signs every module itself (tools/build-kernel-guest.sh, sign/): the key goes
+    # to it on the run's payload disk, never into this output; nothing is signed here afterwards.
+    export WL_KERNEL_GUEST_MODULE_KEY=$TMPDIR/keys/project.key WL_KERNEL_GUEST_MODULE_CERT=$TMPDIR/keys/project.crt
+    sh tools/build-kernel.sh dev
+    sh tools/kernel-guest-verify.sh --guest "$WL_KERNEL_OUT"
+    cert=$(sha256sum < "$TMPDIR/keys/project.crt" | cut -d ' ' -f 1)
+    grep -q "^module-signing guest modules=[0-9]* cert=$cert sign-file=[0-9a-f]\{64\}$" "$WL_KERNEL_OUT/.way-guest-built" || {
+        echo 'way-secureboot: the guest-built kernel does not record its modules signed in the guest with this certificate' >&2; exit 1; }
+    while read -r obj; do
+        [ "$(prlimit --core=1:1 -- modinfo -F signer "$WL_KERNEL_OUT/${obj%.o}.ko")" = 'Way ephemeral project' ] || {
+            echo "way-secureboot: ${obj%.o}.ko is not signed by the project key" >&2; exit 1; }
+    done < "$WL_KERNEL_OUT/modules.order"
+    prlimit --core=1:1 -- python3 tools/key-absent.py "$TMPDIR/keys/project.key" "$WL_KERNEL_OUT"
+    rm -f "$WL/local/build/instance/modules-$(basename "$WL_KERNEL_OUT").img"
+    echo "way-secureboot: kernel built and every module signed in the guest ($(grep '^module-signing ' "$WL_KERNEL_OUT/.way-guest-built"))"
+    exit 0
+fi
+cp "$TMPDIR/keys/module.pem" "$WL_KERNEL_OUT/way-module-signing.pem"
+chmod 600 "$WL_KERNEL_OUT/way-module-signing.pem"
 sh tools/build-kernel.sh dev
 # The instance packer copies build outputs, rather than modules_install output.
 # Sign every module in that source set, including those omitted from the image.

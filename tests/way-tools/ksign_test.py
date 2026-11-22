@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Host test of the module signing in the kernel's guest build.
+
+tools/key-absent.py: a folder without the key passes; a file that holds the key's private
+exponent, or a line of its PEM text, anywhere below the folder fails, naming the file. The
+staging (tools/build-kernel-guest.sh): with WL_KERNEL_GUEST_MODULE_KEY the key goes to the
+payload's sign/ and the certificate, not a key, to the build's input; a private key in a file
+the build would read from its output is refused. image/secureboot/build-kernel.sh on a guest
+build copies no key into the output and signs nothing on this machine. The guest's signing pass
+itself (tools/guest/build-kernel.sh) is shown by a guest build, not here.
+"""
+from pathlib import Path
+import secrets
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tests/way-release'))
+import fixtures  # noqa: E402
+from cryptography.hazmat.primitives import serialization  # noqa: E402
+
+
+def absent(key, folder):
+    done = subprocess.run([sys.executable, '-B', str(ROOT / 'tools/key-absent.py'), str(key), str(folder)],
+                          capture_output=True, text=True, timeout=120)
+    return done.returncode, done.stdout + done.stderr
+
+
+def main():
+    work = ROOT / 'local/tmp' / ('ksign-test-' + secrets.token_hex(4))
+    work.mkdir(parents=True)
+    failures = 0
+
+    def check(label, good, detail=''):
+        nonlocal failures
+        failures += not good
+        print(f"ksign test: {'ok' if good else 'FAIL'} {label}" + ('' if good else f': {detail}'))
+
+    try:
+        key, cert = fixtures.identity(work / 'module', 'Way ksign fixture')
+        folder = work / 'output'
+        (folder / 'drivers').mkdir(parents=True)
+        (folder / 'drivers/a.ko').write_bytes(b'module' + b'~Module signature appended~\n')
+        shutil.copy(cert, folder / 'cert.pem')
+        code, text = absent(key, folder)
+        check('a folder without the key passes', code == 0 and 'PASS' in text, text)
+        numbers = serialization.load_pem_private_key(key.read_bytes(), None).private_numbers()
+        (folder / 'drivers/b.ko').write_bytes(b'x' * 100 + numbers.d.to_bytes((numbers.d.bit_length() + 7) // 8, 'big'))
+        code, text = absent(key, folder)
+        check('the private exponent in a module is found', code == 1 and 'drivers/b.ko' in text and 'exponent' in text, text)
+        (folder / 'drivers/b.ko').unlink()
+        body = [line for line in key.read_text().splitlines() if line and not line.startswith('-----')]
+        (folder / 'notes.txt').write_text('before\n' + body[len(body) // 2] + '\nafter\n')
+        code, text = absent(key, folder)
+        check('a line of the PEM text is found', code == 1 and 'notes.txt' in text, text)
+        guest = (ROOT / 'tools/build-kernel-guest.sh').read_text()
+        check('the guest build stages the key on the payload only and the certificate as the input',
+              'install -m 600 "$sign_key" "$payload/sign/key.pem"' in guest and
+              'install -m 644 "$sign_cert" "$payload/out-inputs/$value"' in guest and
+              "holds a private key: a guest build takes none from its output" in guest)
+        script = (ROOT / 'image/secureboot/build-kernel.sh').read_text()
+        branch = script[script.index('if [ "${WL_KERNEL_BUILDER:-host}" = guest ]; then'):script.index('\nfi\n', script.index('if [ "${WL_KERNEL_BUILDER:-host}" = guest ]; then'))]
+        check('the Secure Boot kernel script copies no key into a guest output and signs nothing there',
+              'module.pem' not in branch and 'scripts/sign-file' not in branch and 'exit 0' in branch, branch[:200])
+        signer = (ROOT / 'tools/guest/build-kernel.sh').read_text()
+        check('the guest removes the key from its tmpfs before the export',
+              signer.index('rm -rf -- "$keys"\n    [ ! -e "$keys" ]') < signer.index('# The results: the files of export.list'))
+    finally:
+        shutil.rmtree(work)
+    print('ksign test: ' + ('PASS' if not failures else f'FAIL ({failures})'))
+    return 1 if failures else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

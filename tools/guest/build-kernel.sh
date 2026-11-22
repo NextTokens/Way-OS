@@ -20,7 +20,12 @@
 #                     (tools/build-kernel-guest.sh derives it) and the fragments; a fragment from
 #                     outside the checkout is under waylinux/.fragments/
 #   out-inputs/       files the configuration names that the build reads from its output folder
-#                     (a module signing key), put into the output before the build
+#                     (the module signing certificate, never a private key), put into the output
+#                     before the build
+#   sign/             present for a variant whose modules are signed: the private key (key.pem)
+#                     and its certificate (cert.pem), on this read-only payload disk only; the key
+#                     is copied to a tmpfs of this guest for the signing pass after the build and
+#                     removed there before the export; it never enters the output
 #   kernel-tools.list the pinned tools; the prepared disk (tools/guest/kernel-tools.sh) holds
 #                     exactly these, checked here
 #   export.list       what the build tree gives back besides the image and the modules
@@ -138,6 +143,34 @@ df -h "$w" > "$WAY_RESULTS/disk-after.txt"
 # configuration, the product gate (tools/product-kernel.py).
 grep -E '^(product-kernel|build-kernel): ' "$WAY_RESULTS/build.log" | sed 's/^/WAY-KBUILD gate: /'
 echo "WAY-KBUILD built in $(( $(date +%s) - started ))s"
+
+# The module signing pass, in this guest (sign/ staged by tools/build-kernel-guest.sh): every
+# module of modules.order and of the external module folders, with this tree's own
+# scripts/sign-file and the staged key; the signed modules are what the export lists. The key is on
+# a tmpfs of this guest only and is removed before anything is exported.
+if [ -d "$here/sign" ]; then
+    [ -f "$here/sign/key.pem" ] && [ -f "$here/sign/cert.pem" ] || fail 'sign/ without key.pem and cert.pem'
+    [ -x "$w/out/scripts/sign-file" ] || fail 'the build made no scripts/sign-file to sign its modules with'
+    keys=$(mktemp -d /run/way-ksign.XXXXXXXX)
+    install -m 600 "$here/sign/key.pem" "$keys/key.pem"
+    signed=0
+    for ko in $(sed 's/\.o$/.ko/' "$w/out/modules.order") \
+              $(for rel in $(cat "$here/modules"); do (cd "$w/out" && find "extmod/$rel" -maxdepth 1 -type f -name '*.ko'); done); do
+        [ -f "$w/out/$ko" ] || { rm -rf -- "$keys"; fail "no module $ko to sign"; }
+        "$w/out/scripts/sign-file" sha256 "$keys/key.pem" "$here/sign/cert.pem" "$w/out/$ko" ||
+            { rm -rf -- "$keys"; fail "sign-file refused $ko"; }
+        [ "$(tail -c 28 "$w/out/$ko")" = '~Module signature appended~' ] ||
+            { rm -rf -- "$keys"; fail "$ko carries no signature after sign-file"; }
+        signed=$((signed + 1))
+    done
+    rm -rf -- "$keys"
+    [ ! -e "$keys" ] || fail 'the signing key was not removed from the tmpfs'
+    cert_digest=$(sha256sum < "$here/sign/cert.pem" | cut -d ' ' -f 1)
+    tool_digest=$(sha256sum < "$w/out/scripts/sign-file" | cut -d ' ' -f 1)
+    printf 'module-signing guest modules=%s cert=%s sign-file=%s\n' "$signed" "$cert_digest" "$tool_digest" \
+        > "$WAY_RESULTS/module-signing"
+    echo "WAY-KBUILD modules signed in the guest: $signed, certificate sha256 $cert_digest, this tree's scripts/sign-file"
+fi
 
 # The results: the files of export.list (the kernel image and vmlinux with its type
 # information, the map, the configuration and release, the module lists, the signing program)

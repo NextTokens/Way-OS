@@ -37,7 +37,7 @@ set -eu
 # marking), source fortification at level 3 (one compiler predefines the macro, so it is
 # undefined first; redefining it would be a warning, and warnings are errors), format checks,
 # optimisation (fortification needs it) and debug information (the record the check reads).
-c_common='-O2 -g -fstack-protector-strong -fstack-clash-protection -fcf-protection=full -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -Wformat -Wformat-security'
+c_common='-O2 -g3 -fstack-protector-strong -fstack-clash-protection -fcf-protection=full -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -Wformat -Wformat-security'
 # Link: full read-only relocations with immediate binding, no executable stack, a build id, and
 # only the libraries a file uses (one distribution's linker does that by default, one does not).
 ld_common='-Wl,-z,relro,-z,now -Wl,-z,noexecstack -Wl,--build-id=sha1 -Wl,--as-needed'

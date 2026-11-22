@@ -66,11 +66,19 @@ names=$(cat "$record")
 for name in $names; do
     case "$name" in */*|.*) fail "an invalid list name: $name";; esac
     [ -f "/var/lib/apt/lists/$name" ] || fail "the list $name is not on the builder"
-    cp -p "/var/lib/apt/lists/$name" "$lists/$name"
+    # A name already in the root (a link too) is replaced, never written through.
+    cp -p --remove-destination "/var/lib/apt/lists/$name" "$lists/$name"
 done
-wanted=$(printf '%s\n' $names | sort)
-present=$(find "$lists" -maxdepth 1 -type f ! -name lock -printf '%f\n' | sort)
-[ "$wanted" = "$present" ] || fail "the root's package lists are not exactly the proven set: $(printf '%s\n' "$present" | grep -vxF "$wanted" | head -3 | tr '\n' ' ')"
+# Every direct entry of the root's list folder, whatever its kind: APT's own housekeeping only
+# (lock, a regular file; partial and auxfiles, folders), and otherwise exactly the record's
+# names, each a regular file and not a link. Checked here, before the bootstrap tool reads them.
+wanted=$(printf '%s\n' $names | LC_ALL=C sort)
+others=$(find "$lists" -mindepth 1 -maxdepth 1 ! \( -name lock -type f \) ! \( -name partial -type d \) \
+    ! \( -name auxfiles -type d \) -printf '%f\n' | LC_ALL=C sort)
+[ "$wanted" = "$others" ] || fail "the root's package list folder is not exactly the proven set: $(printf '%s\n' "$others" | grep -vxF "$wanted" | head -3 | tr '\n' ' ')"
+for name in $names; do
+    [ -f "$lists/$name" ] && [ ! -L "$lists/$name" ] || fail "the list $name in the root is not a regular file"
+done
 echo "WAY-IMAGE package lists into $1: $(printf '%s\n' $names | grep -c .) files, exactly the proven set"
 COPY
 copy_lists() { sh /run/way-copy-lists "$1"; }

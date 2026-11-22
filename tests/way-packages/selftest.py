@@ -571,6 +571,59 @@ def guest_build_cases(work):
            code == 1 and 'a program of the agentic image in an image that is not it' in text, text[-600:])
 
 
+def list_folder_cases(work):
+    """The fresh-root builder's copy of the package lists into a root (image/debian/builder.sh,
+    the script it writes to /run/way-copy-lists, run by the bootstrap's setup hook before the
+    bootstrap tool reads the lists): the root's list folder must be exactly the record's names,
+    each a regular file and not a link, beside APT's own lock, partial and auxfiles; an extra
+    link, an extra file, or a listed name that is a link is refused."""
+    text = (ROOT / 'image/debian/builder.sh').read_text()
+    script = text[text.index("cat > /run/way-copy-lists <<'COPY'\n") + len("cat > /run/way-copy-lists <<'COPY'\n"):]
+    script = script[:script.index('\nCOPY\n') + 1]
+    assert script.count('"/var/lib/apt/lists/') == 2, 'the copy script reads the builder\'s lists in two places'
+    source = work / 'builder-lists'
+    shutil.rmtree(source, ignore_errors=True)
+    source.mkdir()
+    names = ('a_InRelease', 'a_main_binary-amd64_Packages.xz')
+    for name in names:
+        (source / name).write_text(name + '\n')
+    results = work / 'list-results'
+    results.mkdir(exist_ok=True)
+    (results / 'archive-list-files').write_text(''.join(name + '\n' for name in names))
+    copy = work / 'copy-lists.sh'
+    copy.write_text(script.replace('"/var/lib/apt/lists/', f'"{source}/'))
+
+    def run(name, change):
+        root = work / f'list-root-{name}'
+        shutil.rmtree(root, ignore_errors=True)
+        (root / 'var/lib/apt/lists/partial').mkdir(parents=True)
+        (root / 'var/lib/apt/lists/auxfiles').mkdir()
+        (root / 'var/lib/apt/lists/lock').write_text('')
+        change(root / 'var/lib/apt/lists')
+        done = subprocess.run(['sh', str(copy), str(root)], capture_output=True, text=True,
+                              env=dict(os.environ, WAY_RESULTS=str(results)), timeout=60)
+        shutil.rmtree(root)
+        return done.returncode, done.stdout + done.stderr
+    code, out = run('good', lambda lists: None)
+    result('lists: the record\'s lists beside APT\'s lock, partial and auxfiles pass',
+           code == 0 and 'exactly the proven set' in out, out)
+    code, out = run('link', lambda lists: (lists / 'extra_Packages').symlink_to('/etc/hostname'))
+    result('lists: an extra link in the root\'s list folder is refused',
+           code == 1 and 'not exactly the proven set' in out and 'extra_Packages' in out, out)
+    code, out = run('file', lambda lists: (lists / 'extra_Packages').write_text('x\n'))
+    result('lists: an extra file in the root\'s list folder is refused',
+           code == 1 and 'not exactly the proven set' in out, out)
+    code, out = run('folder', lambda lists: (lists / 'extra').mkdir())
+    result('lists: an extra folder in the root\'s list folder is refused',
+           code == 1 and 'not exactly the proven set' in out, out)
+
+    outside = work / 'list-outside'
+    outside.write_text('outside\n')
+    code, out = run('listed-link', lambda lists: (lists / names[0]).symlink_to(outside))
+    result('lists: a link at a listed name is replaced by the list, its target left as it was',
+           code == 0 and outside.read_text() == 'outside\n', out)
+
+
 def payload_cases(work):
     """The staging check (check.py --payload, run by image/build.sh on Debian): a payload of
     sources and of the extension's tracked files passes; a file that begins as an ELF object or
@@ -758,6 +811,19 @@ def debian_cases(work):
     code, text = run_check(image, 'standard', manifest_path, 'debian')
     result('Debian N6: a package without its file list', code == 1 and 'packages without their file list' in text, text[-400:])
     image.unlink()
+    # N2: a configuration file of a package absent: refused, unless image/debian/conffile-edits
+    # names its exact path (the fixture's gdm3 daemon.conf).
+    for name, path, refused in (('a configuration file absent', 'etc/ld.so.conf.d/x86_64-linux-gnu.conf', True),
+                                ('a listed configuration file absent', 'etc/gdm3/daemon.conf', False)):
+        root = {key: value for key, value in files.items() if key != path}
+        image = layout_disk(work, 'debian-case', root, boot)
+        code, text = run_check(image, 'standard', manifest_path, 'debian')
+        if refused:
+            result(f'Debian N2: {name} is refused', code == 1 and 'files packages installed are missing' in text
+                   and path in text, text[-400:])
+        else:
+            result(f'Debian N2: {name} (image/debian/conffile-edits) is accepted', code == 0, text[-400:])
+        image.unlink()
     # N4: the disk is the tracked layout's, byte for byte.
     image = disk(work, 'debian-old-layout', files, None)
     code, text = run_check(image, 'standard', manifest_path, 'debian')
@@ -1558,6 +1624,7 @@ def main():
         build_console_case(work)
         guest_build_cases(work)
         payload_cases(work)
+        list_folder_cases(work)
         naming_case(work)
         compare_case(work, good, uefi)
     print('way-packages selftest: ' + ('PASS' if not FAILED else f'FAIL ({len(FAILED)}: {", ".join(FAILED)})'))

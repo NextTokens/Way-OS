@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # GUEST ONLY (tests/way-linkpolicy/drain.sh): the agentic image's first-boot console drain, as
-# its recipe builds it (a static position-independent executable), run as its first-boot
+# its recipe builds it for the image (a dynamic position-independent executable), run as its first-boot
 # drop-in runs it: as root, its output on a terminal, starting /usr/lib/way-image/way-firstboot.
 # A stand-in takes that program's place; it prints where its parent is loaded and ends with
 # status 7, which the drain must pass on once its terminal is drained.

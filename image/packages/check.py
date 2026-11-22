@@ -4,6 +4,7 @@
 
     python3 image/packages/check.py [--base debian] IMAGE.qcow2 standard|uefi MANIFEST [MANIFEST ...]
     python3 image/packages/check.py --payload FOLDER
+    python3 image/packages/check.py --agentic-members
 
 --base debian judges an image of the Debian base (image/build.sh with WL_INSTANCE_DIST=debian)
 against that base's own files: the lists of image/packages/debian/, the APT pin of
@@ -60,8 +61,10 @@ for the builder guest. It refuses a regular file that begins as an ELF object or
 archive (the kernel image is neither), any entry that is not a regular file or a folder (a link,
 a special file), and in extension/ (the desktop extension) any member that is not one of the
 tracked files of desktop/extension (git ls-files, read here), whatever its bytes, and a tracked
-one that is missing (an absent folder is missing all of them). When the tracked files cannot be
-listed, or none is listed, the check fails. It reads the first bytes of each file only: it does not look inside a tar,
+one that is missing (an absent folder is missing all of them). Where the agentic image's folder
+agentic/ is staged, it holds exactly the runtime files of services/agentic that --agentic-members
+names (services/agentic/image.sh stages that list), by the same rule. When the tracked files
+cannot be listed, or none is listed, the check fails. It reads the first bytes of each file only: it does not look inside a tar,
 a compressed file or a script.
 
 The comparison of a program's compiler records shows which toolchain made the file, not where it
@@ -134,18 +137,42 @@ class Unlisted(Exception):
     """The tracked files a staged folder must hold cannot be listed: the check fails closed."""
 
 
-def tracked_extension():
-    """The tracked files of desktop/extension, relative to it (what image/build.sh stages); never
-    empty. Raises Unlisted when git cannot list them or lists none."""
+def tracked(folder):
+    """The tracked files of a folder of this repository, relative to it; never empty. Raises
+    Unlisted when git cannot list them or lists none."""
     try:
-        listing = subprocess.run(['git', '-C', str(ROOT / 'desktop'), 'ls-files', '-z', 'extension'],
+        listing = subprocess.run(['git', '-C', str(ROOT / folder), 'ls-files', '-z', '.'],
                                  capture_output=True, check=True).stdout.decode()
     except (OSError, subprocess.CalledProcessError, UnicodeDecodeError) as error:
-        raise Unlisted(f'the tracked files of desktop/extension cannot be listed: {error}') from None
-    names = {name[len('extension/'):] for name in listing.split('\0') if name}
+        raise Unlisted(f'the tracked files of {folder} cannot be listed: {error}') from None
+    names = {name for name in listing.split('\0') if name}
     if not names:
-        raise Unlisted('git lists no tracked file of desktop/extension')
+        raise Unlisted(f'git lists no tracked file of {folder}')
     return names
+
+
+def tracked_extension():
+    """The tracked files of desktop/extension, relative to it (what image/build.sh stages)."""
+    return tracked('desktop/extension')
+
+
+# The agentic image's runtime files (services/agentic/image.sh stages exactly these, from
+# services/agentic, into the payload's agentic/): the tracked files of these names and patterns.
+AGENTIC_FILES = ('way-action', 'user-start', 'user-runtime-clean', 'user-failed',
+                 '50-way-agentic.rules', 'install-guest.sh')
+
+
+def agentic_members():
+    """The tracked runtime files of services/agentic the agentic image stages: the named files,
+    the unit files at the top, and every tracked file of examples/."""
+    names = tracked('services/agentic')
+    members = {name for name in names
+               if name in AGENTIC_FILES or ('/' not in name and name.endswith('.service'))
+               or name.startswith('examples/')}
+    missing = [name for name in AGENTIC_FILES if name not in members]
+    if missing:
+        raise Unlisted(f'services/agentic does not track {missing}')
+    return members
 
 
 def staged_members(root, folder, wanted, source):
@@ -170,6 +197,10 @@ def staged_compiled(folder):
     tracked one that is missing there."""
     root = Path(folder)
     found = staged_members(root, 'extension', tracked_extension(), 'desktop/extension')
+    # The agentic image's folder, where it is staged (services/agentic/image.sh): its runtime files
+    # exactly, and no program (on the Debian base the guest builds them).
+    if (root / 'agentic').exists() or (root / 'agentic').is_symlink():
+        found += staged_members(root, 'agentic', agentic_members(), 'services/agentic')
     for path in sorted(root.rglob('*')):
         mode = path.lstat().st_mode
         name = str(path.relative_to(root))
@@ -709,6 +740,12 @@ class Judge:
 def main():
     global BASE, PACKAGES  # pylint: disable=global-statement
     argv = sys.argv[1:]
+    if argv == ['--agentic-members']:
+        try:
+            print('\n'.join(sorted(agentic_members())))
+        except Unlisted as error:
+            raise SystemExit(f'way-packages: FAIL {error}') from None
+        return
     if argv[:1] == ['--payload']:
         if len(argv) != 2 or not Path(argv[1]).is_dir():
             raise SystemExit('usage: check.py --payload FOLDER')

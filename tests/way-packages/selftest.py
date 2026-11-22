@@ -527,6 +527,21 @@ def payload_cases(work):
     result('staging: a payload without the extension folder is refused',
            code == 1 and all(f'extension/{member}: a tracked file of desktop/extension that is not staged' in text
                              for member in tracked), text)
+    members = image_check.agentic_members()
+
+    def agentic(folder):
+        for member in members:
+            (folder / 'agentic' / member).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / 'services/agentic' / member, folder / 'agentic' / member)
+    code, text = staged('case', agentic)
+    result('staging: the agentic image\'s payload with its tracked runtime files passes', code == 0, text)
+    code, text = staged('case', lambda folder: (agentic(folder),
+                                                (folder / 'agentic/examples/host.wasm').write_bytes(b'\0asm\x01\0\0\0')))
+    result('staging: a WebAssembly file among the agentic examples is refused',
+           code == 1 and 'agentic/examples/host.wasm: not a tracked file of services/agentic' in text, text)
+    code, text = staged('case', lambda folder: (agentic(folder), (folder / 'agentic/way-action').unlink()))
+    result('staging: a runtime file of the agentic image missing is refused',
+           code == 1 and 'agentic/way-action: a tracked file of services/agentic that is not staged' in text, text)
     code, text = staged('case', lambda folder: None, env=dict(os.environ, PATH='/nonexistent'))
     result('staging: with no git to list the extension\'s tracked files the check fails closed',
            code == 1 and 'the tracked files of desktop/extension cannot be listed' in text, text)

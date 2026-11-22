@@ -77,12 +77,13 @@ RUN="$INSTANCE_SCRATCH/$ID"
 LOG="$RUN/serial.log"
 
 fail() { echo "run-instance: $*" >&2; exit 2; }
-# What is this user's alone gets explicit modes, whatever the caller's umask: the run folder
-# (0700, below), and, once the payload disk is made, everything else the run makes (umask 077
-# there): its logs, QEMU's error output (0600), the display's sockets (boot.sh, in that folder).
-# What goes INTO a guest keeps its own modes (the payload is copied with them, under the
-# caller's umask): a guest's unprivileged services read it, and an image builder copies it into
-# the image.
+# What this run makes on the host is this user's alone, whatever the caller's umask: its disks
+# folder and run folder (0700), the payload's copy and disk, its logs, QEMU's error output, the
+# display's sockets (boot.sh). What goes INTO a guest keeps the modes it has to have, given
+# explicitly: the payload is copied with its own modes, and the files written into it here get
+# theirs (a guest's unprivileged services read them, and an image builder copies them into the
+# image).
+umask 077
 PATH="$PATH:/usr/sbin:/sbin"
 [ $# -eq 1 ] || fail "usage: run-instance.sh <payload directory>"
 PAYLOAD=$(cd "$1" 2>/dev/null && pwd) || fail "payload directory $1 does not exist"
@@ -129,7 +130,7 @@ fi
 # here (mkdir fails on any entry of that name, a link too), before anything is put in it and
 # before the removal of it at the exit is armed.
 if [ -n "$TARGET" ]; then
-    { [ ! -e "$DISKS" ] && [ ! -L "$DISKS" ] && mkdir "$DISKS" 2>/dev/null &&
+    { [ ! -e "$DISKS" ] && [ ! -L "$DISKS" ] && mkdir -m 700 "$DISKS" 2>/dev/null &&
       [ -d "$DISKS" ] && [ ! -L "$DISKS" ]; } || fail "the run folder $DISKS exists already: a run with a target drive makes its own"
 fi
 # This run's own folder of logs and sockets: made here first, new and private (mkdir fails on any
@@ -139,7 +140,8 @@ mkdir -p "$INSTANCE_SCRATCH"
     [ -z "$TARGET" ] || rmdir "$DISKS"
     fail "the run folder $RUN exists already: a run makes its own"
 }
-mkdir -p "$DISKS"
+[ -n "$TARGET" ] || mkdir -m 700 -p "$DISKS"
+chmod 700 "$DISKS"
 mkdir "$RUN/results"
 if [ -n "${WL_PEAK_OVERLAY_MARKER:-}" ]; then
     printf '%s\n' "$DISKS" > "$WL_PEAK_OVERLAY_MARKER"
@@ -196,10 +198,12 @@ for name in $INSTANCE_ARCHIVE_VARIABLES; do
     eval "value=\${$name:-}"
     printf '%s="%s"\n' "$name" "$(printf '%s' "$value" | sed 's/[\\"$`]/\\&/g')"
 done > "$DISKS/payload/.way-archive"
-cp "$INSTANCE_ARCHIVE_STEP" "$DISKS/payload/.way-apt-snapshot.sh"
-[ -z "$INSTANCE_ARCHIVE_TOOL" ] || cp "$INSTANCE_ARCHIVE_TOOL" "$DISKS/payload/.way-apt-keyring.py"
+chmod 644 "$DISKS/payload/.way-archive"
+cp --preserve=mode "$INSTANCE_ARCHIVE_STEP" "$DISKS/payload/.way-apt-snapshot.sh"
+[ -z "$INSTANCE_ARCHIVE_TOOL" ] || cp --preserve=mode "$INSTANCE_ARCHIVE_TOOL" "$DISKS/payload/.way-apt-keyring.py"
 # Name the base and its account for every payload.
 printf 'WL_INSTANCE_DIST=%s\nWL_INSTANCE_USER=%s\n' "$INSTANCE_DIST" "$WL_INSTANCE_USER" > "$DISKS/payload/.way-base"
+chmod 644 "$DISKS/payload/.way-base"
 # The hand-over program's C compiler, chosen here by the rule of tools/toolroot-select.sh,
 # not by PATH: the machine's cc under the default tool root, the selected tool root's GCC
 # (tools/toolroot-bin/cc) under any other, or a failure; the file and its digest are printed
@@ -215,10 +219,6 @@ chmod 755 "$DISKS/payload/run.sh" "$DISKS/payload/.way-run.sh"
 size=$(( $(du -sm "$DISKS/payload" | cut -f1) * 5 / 4 + 8 ))
 tar --owner=0 --group=0 --numeric-owner -cf - -C "$DISKS/payload" . |
     mkfs.ext4 -q -F -d - -L way-payload -O ^has_journal "$DISKS/payload.img" "${size}M"
-# Everything that goes into the guest is staged above, under the caller's umask and with the
-# payload's own modes; what the run makes from here on (its disks, its logs, QEMU's status and
-# error output, the read-back results) is this user's alone, whatever the caller's umask.
-umask 077
 # Its inode tables are zeroed here, not by the instance's kernel in the background while the
 # payload runs (docs/interfaces/way-instance.md, "Nothing in flight at the power-off").
 mkfs.ext4 -q -F -E lazy_itable_init=0 -L way-results "$DISKS/results.img" "${WL_INSTANCE_RESULTS_SIZE:-64M}"

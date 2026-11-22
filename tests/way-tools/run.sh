@@ -176,6 +176,8 @@ fi
 if [ -n "$payload" ]; then
     debugfs -R 'ls /' "$payload" 2>/dev/null | tr -s ' ' '\n' > "$WL_TOOLS_CASE/payload-files"
     debugfs -R 'ls -l /' "$payload" > "$WL_TOOLS_CASE/payload-modes" 2>/dev/null || true
+    # The host's modes of the payload disk and of the run's disks folder, while the run lives.
+    stat -c %a "$payload" "$(dirname "$payload")" > "$WL_TOOLS_CASE/disk-modes" 2>/dev/null || true
     debugfs -R 'cat /.way-base' "$payload" > "$WL_TOOLS_CASE/payload-way-base" 2>/dev/null || true
     debugfs -R 'cat /.way-archive' "$payload" > "$WL_TOOLS_CASE/payload-way-archive" 2>/dev/null || true
     debugfs -R 'cat /.way-apt-snapshot.sh' "$payload" > "$WL_TOOLS_CASE/payload-way-step" 2>/dev/null || true
@@ -3373,11 +3375,17 @@ for mask in 077 000; do
         tool=$(awk '$NF == "way-tool.sh" { print $2 }' "$SCRATCH/case/payload-modes")
         [ "$data" = 100644 ] || got="way-data.txt is ${data:-missing} on the payload disk"
         [ "$tool" = 100755 ] || got="$got, way-tool.sh is ${tool:-missing} on the payload disk"
+        for name in .way-base .way-archive; do
+            mode=$(awk -v n="$name" '$NF == n { print $2 }' "$SCRATCH/case/payload-modes")
+            [ "$mode" = 100644 ] || got="$got, $name is ${mode:-missing} on the payload disk"
+        done
+        [ "$(sed -n 1p "$SCRATCH/case/disk-modes")" = 600 ] || got="$got, payload.img is $(sed -n 1p "$SCRATCH/case/disk-modes") on the host"
+        [ "$(sed -n 2p "$SCRATCH/case/disk-modes")" = 700 ] || got="$got, the disks folder is $(sed -n 2p "$SCRATCH/case/disk-modes") on the host"
         run=$(dirname "$log")
         [ "$(stat -c %a "$run")" = 700 ] || got="$got, the run folder is $(stat -c %a "$run")"
         rm -rf "${run:?}"
     fi
-    expect kept "$got" "run-instance under an inherited umask of $mask: the payload keeps its modes (0644, 0755), the run folder 0700"
+    expect kept "$got" "run-instance under an inherited umask of $mask: the guest sees the payload's modes (0644, 0755; .way-base and .way-archive 0644), the host's disks folder 0700, payload.img 0600, the run folder 0700"
 done
 rm -rf "$SCRATCH/payload-modes"
 rm -f "$SCRATCH/run-folder"

@@ -152,9 +152,11 @@ def run():
                         '--output', str(rogue), str(scratch/'uki.unsigned.efi')], check=True)
         # </earlier-base>
     cases += [('wrong-key', rogue), ('unsigned', scratch/'uki.unsigned.efi')]
-    for name, uki in cases:
+    for number, (name, uki) in enumerate(cases):
         disk = disk_with(uki, name, previous=True)
-        boot = Boot(disk, run / name)
+        # A short folder per case: the TPM emulator's socket is given to QEMU by its absolute
+        # path, which a Unix socket address bounds at 107 bytes (tests/way-secureboot/walk.py).
+        boot = Boot(disk, run / f'c{number}')
         try:
             # The firmware's own refusal of a boot entry, or systemd-boot's of a UKI it was
             # asked to load: both come from the firmware's signature check (LoadImage).

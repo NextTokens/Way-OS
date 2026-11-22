@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Judge a built image's root against image/packages, reading the image itself.
 
-    python3 image/packages/check.py [--base debian] IMAGE.qcow2 standard|uefi MANIFEST [MANIFEST ...]
+    python3 image/packages/check.py [--base debian] [--agentic] IMAGE.qcow2 standard|uefi MANIFEST [MANIFEST ...]
     python3 image/packages/check.py --payload FOLDER
     python3 image/packages/check.py --agentic-members
 
@@ -47,8 +47,11 @@ admits no program file there. The image fails when
   - a program file of ours is not recorded as built in the guest, or its hash differs from
     the record (a staged program linked on the build machine is refused by name);
   - a recorded program has no row of the policy at its path, or a row of the image's programs is
-    not recorded: every recipe's but the agentic image's, and on the agentic image (the one that
-    carries /etc/way/agentic-manifest) that recipe's too, which no other image may carry;
+    not recorded: every recipe's but the agentic image's, and on the agentic image (the caller's
+    word: --agentic, its manifest the last given) that recipe's too, which no other image may
+    carry; the agentic image must carry /etc/way/agentic-manifest and no other image may;
+  - on the agentic image (rule A1), a file the agentic package installs differs from the bytes of
+    the commit the manifest names, or a folder of the package holds a file it does not install;
   - a recorded program does not hold its row (tools/linkpolicy.py, run on the file as the image
     carries it: status 0, or 4 where the compiler writes nothing to judge a rule by, which is
     counted and said, never taken as held);
@@ -119,7 +122,7 @@ LINKPOLICY = ROOT / 'tools/linkpolicy.py'
 # own name in their version line and records).
 VENDOR = {'ubuntu': 'Ubuntu', 'debian': 'Debian'}
 # The recipe whose programs only the agentic image carries (services/agentic/image.sh), and the
-# record that image installs (its manifest), by which an image is the agentic one.
+# record that image installs (its manifest), which only the agentic image (--agentic) may carry.
 AGENTIC = 'agentic'
 AGENTIC_RECORD = 'etc/way/agentic-manifest'
 SYSCTL_DIRS = ('etc/sysctl.d/', 'run/sysctl.d/', 'usr/local/lib/sysctl.d/', 'usr/lib/sysctl.d/')
@@ -491,8 +494,10 @@ def guest_record(text):
 
 
 class Judge:
-    def __init__(self, kind, manifests):
+    def __init__(self, kind, manifests, agentic=False):
         self.kind = kind
+        # The agentic image, by the caller's word (--agentic), never by what the disk holds.
+        self.agentic = agentic
         self.failures, self.notes = [], []
         self.ours, self.release = our_hashes(manifests)
         self.outer = manifest_commits(manifests)[0]
@@ -924,7 +929,13 @@ class Judge:
             if path not in root.files:
                 self.fail(f'{path}: recorded as built in the guest but missing')
         if policy is not None:
-            agentic = AGENTIC_RECORD in root.files
+            # The caller says which image this is (--agentic): the agentic one must carry its
+            # manifest, both its programs and their rows; any other must carry none of them.
+            agentic = self.agentic
+            if agentic and AGENTIC_RECORD not in root.files:
+                self.fail(f'/{AGENTIC_RECORD}: the agentic image does not carry its package\'s manifest')
+            elif not agentic and AGENTIC_RECORD in root.files:
+                self.fail(f'/{AGENTIC_RECORD}: the agentic package\'s manifest in an image that is not the agentic one')
             for path, row in sorted(policy.items()):
                 if (row['recipe'] != AGENTIC or agentic) and path not in built:
                     self.fail(f'{row["name"]} (/{path}): a program of the policy not recorded as built in the guest')
@@ -936,7 +947,7 @@ class Judge:
         """The Debian agentic image (the one with /etc/way/agentic-manifest): its installed text
         at every path the package installs is the bytes of the commit the manifest names (rule
         A1), its manifest is the committed list, and its own folders hold no other file."""
-        if BASE != 'debian' or AGENTIC_RECORD not in tree.files:
+        if BASE != 'debian' or not self.agentic:
             return 0
         if not self.outer:
             self.fail(f'/{AGENTIC_RECORD}: no outer commit in the manifests to judge the agentic text by')
@@ -1057,8 +1068,13 @@ def main():
     # (the self-test's small one); the Debian base is the default.
     if BASE == 'debian' and argv[:1] == ['--layout'] and len(argv) > 1:
         LAYOUT, argv = Path(argv[1]), argv[2:]
-    if len(argv) < 3 or argv[1] not in KINDS:
-        raise SystemExit('usage: check.py [--base debian] [--layout LAYOUT] IMAGE.qcow2 standard|uefi MANIFEST [MANIFEST ...]')
+    # --agentic: the agentic image (services/agentic/image.sh), its manifest the last one given.
+    agentic = argv[:1] == ['--agentic']
+    if agentic:
+        argv = argv[1:]
+    if len(argv) < 3 + agentic or argv[1] not in KINDS:
+        raise SystemExit('usage: check.py [--base debian] [--layout LAYOUT] [--agentic] IMAGE.qcow2 standard|uefi '
+                         'MANIFEST [MANIFEST ...] (with --agentic, the agentic manifest last)')
     image, kind, manifests = Path(argv[0]).resolve(), argv[1], argv[2:]
     reader = load_reader()
     scratch = reader.scratch_dir()
@@ -1066,7 +1082,7 @@ def main():
     info = json.loads(subprocess.check_output(['qemu-img', 'info', '--output=json', str(image)]))
     if info.get('format') != 'qcow2' or info.get('backing-filename'):
         raise SystemExit('check.py: the image must be a standalone qcow2')
-    judge = Judge(kind, manifests)
+    judge = Judge(kind, manifests, agentic)
     partitions, disk_guid = gpt(reader, image, scratch, info['virtual-size'])
     trees, labels = [], {}
     with tempfile.TemporaryDirectory(prefix='packages-', dir=scratch) as temporary:

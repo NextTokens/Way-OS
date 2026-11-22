@@ -236,13 +236,18 @@ def disk(work, name, root_files, boot_files, names=None, root_label='waylinux-ro
     return image
 
 
-def run_check(image, kind, manifest_path, base=None):
+def run_check(image, kind, manifest_path, base=None, agentic=None):
+    """check.py on the image; agentic: the agentic manifest, given with --agentic."""
     options = ['--base', base] if base else []
     if base in (None, 'debian'):
         # The Debian base (the default): its table is judged against the self-test's small layout.
         options += ['--layout', str(DEBIAN_LAYOUT)]
+    manifests = [str(manifest_path)]
+    if agentic is not None:
+        options.append('--agentic')
+        manifests.append(str(agentic))
     done = subprocess.run([sys.executable, '-B', str(ROOT / 'image/packages/check.py'),
-                           *options, str(image), kind, str(manifest_path)], capture_output=True, text=True)
+                           *options, str(image), kind, *manifests], capture_output=True, text=True)
     return done.returncode, done.stdout + done.stderr
 
 
@@ -565,25 +570,58 @@ def guest_build_cases(work):
     code, text = judged(root, 'guest-compiler-version')
     result('Debian: a recorded C compiler of another version than the image\'s libgcc-s1 is refused',
            code == 1 and 'is not the version of the image\'s libgcc-s1' in text, text[-600:])
-    # The agentic image (services/agentic/image.sh): its record /etc/way/agentic-manifest makes
-    # its two programs required, and no other image may carry them.
+    # The agentic image (services/agentic/image.sh, which checks it with --agentic): the caller's
+    # word makes its manifest, its two programs and their rows required, and its package's text
+    # the bytes of the commit the manifest names (rule A1: here the checkout's HEAD, so the disk's
+    # table is made from that commit); without the word none of it may be on the disk.
+    head = subprocess.run(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], capture_output=True, text=True,
+                          check=True).stdout.strip()
     rows = image_check.load_policy()
     agentic = {path: as_debian((out / row['recipe'] / row['built']).read_bytes())
                for path, row in rows.items() if row['recipe'] == image_check.AGENTIC}
+    text_files = image_check.agentic_expected(head)
+    agentic_manifest = work / 'agentic.manifest'
+    agentic_manifest.write_bytes(text_files[image_check.AGENTIC_RECORD])
+
+    def judged_agentic(root, name, word=True):
+        saved = COMMITS
+        globals()['COMMITS'] = (head, saved[1])
+        try:
+            path = work / 'manifest-agentic-case'
+            path.write_text(manifest.replace(f'outer_commit={saved[0]}', f'outer_commit={head}'))
+            image = layout_disk(work, name, root, debian_boot(root))
+        finally:
+            globals()['COMMITS'] = saved
+        code, text = run_check(image, 'standard', path, 'debian', agentic_manifest if word else None)
+        image.unlink()
+        return code, text
+
     root = dict(files)
     root.update(agentic)
-    root[image_check.AGENTIC_RECORD] = b'# fixture\n'
+    root.update(text_files)
     root['etc/way/guest-built'] = guest_record(programs | agentic, gcc, rustc)
-    code, text = judged(root, 'agentic-good')
+    code, text = judged_agentic(root, 'agentic-good')
     result('Debian agentic: the image with its two programs built in the guest passes',
-           code == 0 and f'built={len(programs) + len(agentic)}' in text, text[-600:])
+           code == 0 and f'built={len(programs) + len(agentic)}' in text
+           and f'agentic package: {len(text_files)} installed files are the commit' in text, text[-600:])
     drain = 'usr/lib/way-agentic/console-drain'
     lacking = {path: data for path, data in root.items() if path != drain}
     lacking['etc/way/guest-built'] = guest_record(programs | {p: d for p, d in agentic.items() if p != drain}, gcc, rustc)
-    code, text = judged(lacking, 'agentic-lacking')
+    code, text = judged_agentic(lacking, 'agentic-lacking')
     result('Debian agentic: the image without its console drain is refused',
            code == 1 and 'console-drain (/usr/lib/way-agentic/console-drain): a program of the policy not recorded' in text,
            text[-600:])
+    # The reviewer's stripped disk: the marker, both programs and their rows gone, the rest the
+    # standard image's; checked as the agentic image it is refused.
+    code, text = judged_agentic(dict(files), 'agentic-stripped')
+    result('Debian agentic: a disk stripped of the agentic manifest, programs and rows is refused as the agentic image',
+           code == 1 and 'the agentic image does not carry its package\'s manifest' in text
+           and 'way-agentic (/usr/lib/way-agentic/way-agentic): a program of the policy not recorded' in text,
+           text[-600:])
+    code, text = judged_agentic(root, 'agentic-as-standard', word=False)
+    result('Debian: the agentic image checked as a standard image is refused',
+           code == 1 and 'the agentic package\'s manifest in an image that is not the agentic one' in text
+           and 'a program of the agentic image in an image that is not it' in text, text[-600:])
     standard = {path: data for path, data in root.items() if path != image_check.AGENTIC_RECORD}
     code, text = judged(standard, 'agentic-in-standard')
     result('Debian: the agentic programs in an image that is not the agentic one are refused',
@@ -1879,7 +1917,7 @@ def agentic_commit_cases(work):
             return self.files[path]
 
     def judged(files):
-        judge = image_check.Judge('standard', [manifest])
+        judge = image_check.Judge('standard', [manifest], agentic=True)
         count = judge.agentic_text(Root(files))
         return count, judge.failures
 
@@ -1901,9 +1939,9 @@ def agentic_commit_cases(work):
     result('an agentic manifest in the image other than the committed list is refused',
            any(f'/{image_check.AGENTIC_RECORD}: differs from the commit' in failure for failure in failures),
            repr(failures[:3]))
-    count, failures = judged({'etc/hostname': b'x\n'})
-    result('the image check judges no agentic text on an image without the agentic manifest',
-           count == 0 and not failures, repr(failures[:3]))
+    judge = image_check.Judge('standard', [manifest])
+    result('the image check judges no agentic text on an image it is not told is the agentic one',
+           judge.agentic_text(Root({**expected, **programs})) == 0 and not judge.failures, repr(judge.failures[:3]))
 
 
 REFRESH = re.compile(r'apt-get\s+(-\S+\s+)*update|\bapt\s+(-\S+\s+)*update|apt-helper\s+(-\S+\s+)*download|apt\.systemd\.daily')

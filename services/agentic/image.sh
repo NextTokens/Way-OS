@@ -178,7 +178,7 @@ qemu-img check "$WL_IMAGE_OUT/way-agentic.new.qcow2"
 if [ "$DIST" = ubuntu ]; then
 python3 image/packages/check.py "$WL_IMAGE_OUT/way-agentic.new.qcow2" standard "$payload/manifest" "$payload/agentic.manifest"
 else
-python3 image/packages/check.py --base debian "$WL_IMAGE_OUT/way-agentic.new.qcow2" standard "$payload/manifest" "$payload/agentic.manifest"
+python3 image/packages/check.py --base debian --agentic "$WL_IMAGE_OUT/way-agentic.new.qcow2" standard "$payload/manifest" "$payload/agentic.manifest"
 fi
 python3 image/reproducible.py scan-expanded "$WL_IMAGE_OUT/way-agentic.new.qcow2" "$old_root_uuid" "$old_boot_uuid"
 # Owner decision 9, judged on the built disk: only our kernel can boot (tools/preview-kernels.py).

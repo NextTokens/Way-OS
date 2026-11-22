@@ -216,6 +216,9 @@ WL_INSTANCE_NO_SCHEDULER=1 WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT="$name" W
     sh tools/instance/run-instance.sh "$PAYLOAD" | tee "$TMPDIR/build-instance.log"
 # run-instance is the authority; a pipeline alone must not hide its failure.
 grep -q '^run-instance: PASS ' "$TMPDIR/build-instance.log"
+results_dir=$(sed -n 's@^run-instance: PASS .*results in \(.*\))$@\1@p' "$TMPDIR/build-instance.log" | tail -1)
+case "$results_dir" in "$WL"/local/tmp/*) ;; *) echo 'way-image: invalid builder results folder' >&2; exit 1 ;; esac
+python3 image/build-console.py "$DIST" "$TMPDIR/build-instance.log" "$results_dir/archive-rechecks.txt"
 python3 image/reproducible.py convert-raw "$builder_dir/$name.qcow2" "$TMPDIR/image.raw"
 if [ "$DIST" = ubuntu ]; then
     rm "${WL:?}/local/build/instance/${name:?}.qcow2"
@@ -230,7 +233,6 @@ else
     set -- $(python3 image/reproducible.py uuids "$TMPDIR/image.raw" --no-boot)
 fi
 old_root_uuid=$1 old_boot_uuid=$2
-results_dir=$(sed -n 's@^run-instance: PASS .*results in \(.*\))$@\1@p' "$TMPDIR/build-instance.log" | tail -1)
 boot_archive=$results_dir/boot.tar.gz
 [ "$DIST" = ubuntu ] || boot_archive=-
 [ -f "$results_dir/root.tar.gz" ] && { [ "$boot_archive" = - ] || [ -f "$boot_archive" ]; } || {

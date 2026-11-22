@@ -251,12 +251,13 @@ Which step proves what:
   - every installed version, except the held boot chain, stands in the snapshot's
     signed indexes;
   - installing the list again would change nothing;
-  - after package sync, each enforce step and the final seal, every enabled AppArmor profile
-    shipped in `/etc/apparmor.d` is loaded in the kernel. The base's `apparmor_parser -N`
+  - after package sync, each enforce step and the final seal, the name of every enabled
+    AppArmor profile shipped in `/etc/apparmor.d` occurs in the kernel's loaded list. The base's `apparmor_parser -N`
     lists the directory's profile names without loading policy; the builder compares those
     names with `/sys/kernel/security/apparmor/profiles`, using the kernel's namespace spelling
-    for namespaced profiles. A missing name fails the build, and
-    the shipped and loaded lists are saved with the package results for each check.
+    for namespaced profiles. A newly shipped name that the kernel refused is missing and fails
+    the build. The shipped and loaded lists are saved with the package results for each check;
+    the seal's enforce pass has its own result files.
 - **On the host**, `image/packages/check.py` reads the built image. The indexes are not
   shipped, so it cannot compare versions with the snapshot. It checks names, install
   states and refusals, and that the image's version record

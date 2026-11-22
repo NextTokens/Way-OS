@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Require the package-step console proof before accepting a builder disk."""
+from collections import Counter
+from pathlib import Path
+import re
+import sys
+
+
+# One list of the lines an honest build must print. The recheck record adds every call made by
+# the guest, including repeated calls and conditional boot-purge calls.
+REQUIRED_LINES = (
+    ('both', 'WAY-PACKAGES apparmor sync:', 1),
+    ('both', 'WAY-PACKAGES apparmor enforce:', 1),
+    ('both', 'WAY-PACKAGES apparmor seal-enforce:', 1),
+    ('both', 'WAY-PACKAGES apparmor seal:', 1),
+    ('debian', 'WAY-ARCHIVE recheck boot-purge:', 1),
+    ('debian', 'WAY-ARCHIVE recheck boot-purge-policy:', 1),
+    ('debian', 'WAY-ARCHIVE recheck boot-purge-install-plan:', 1),
+    ('debian', 'WAY-ARCHIVE recheck boot-purge-upgrade-plan:', 1),
+    ('debian', 'WAY-ARCHIVE recheck apt-get:', 1),
+    ('debian', 'WAY-ARCHIVE recheck apt-get-check:', 1),
+    ('debian', 'WAY-ARCHIVE recheck versions:', 1),
+    ('debian', 'WAY-ARCHIVE recheck seal:', 1),
+)
+
+
+def fail(message):
+    raise SystemExit('way-image: required console line missing or invalid: ' + message)
+
+
+def check(base, console, record):
+    if base not in ('ubuntu', 'debian'):
+        fail('unknown base')
+    lines = console.read_text(errors='replace').splitlines()
+    for owner, prefix, minimum in REQUIRED_LINES:
+        if owner in ('both', base) and sum(line.startswith(prefix) for line in lines) < minimum:
+            fail(prefix)
+    count = 0
+    if base == 'debian':
+        if not record.is_file() or record.is_symlink():
+            fail('the Debian recheck record')
+        recorded = record.read_text().splitlines()
+        if not recorded:
+            fail('the Debian recheck record is empty')
+        for line, needed in Counter(recorded).items():
+            if not re.fullmatch(r'WAY-ARCHIVE recheck [a-z0-9-]+: .+', line):
+                fail('an invalid Debian recheck record line')
+            if lines.count(line) < needed:
+                fail(line)
+            count += needed
+    print(f'way-image: required console lines PASS (base={base}, rechecks={count})')
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 4:
+        fail('usage: build-console.py BASE CONSOLE RECHECK-RECORD')
+    check(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]))

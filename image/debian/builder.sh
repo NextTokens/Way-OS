@@ -35,7 +35,7 @@ case "$SOURCE_DATE_EPOCH" in ''|*[!0-9]*) fail 'invalid source date epoch';; esa
 sh /way/payload/.way-apt-snapshot.sh || fail 'the archive snapshot could not be used'
 # The indexes are proved once, above, and fetched never again. Immediately before each package
 # transaction they are checked against the pins again (.way-apt-snapshot.sh --recheck): here for
-# the boot purge (in guest/boot-purge.sh nothing before its purge touches them), and in the
+# the boot purge, then inside it before each transaction, and in the
 # package step before each of its own (packages/debian.py). The seal records them as they were
 # at the end, and the build machine compares that record with the pins (image/packages/check.py).
 sh /way/payload/.way-apt-snapshot.sh --recheck boot-purge ||

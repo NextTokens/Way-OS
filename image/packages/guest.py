@@ -162,7 +162,7 @@ def index_check(step):
 def transaction(command):
     """Every apt-get, apt-mark or dpkg command of the step (a simulation too: its answer decides
     what moves) runs only after the indexes have been checked; apt-get clean reads none."""
-    if command[0] in ('apt-get', 'apt-mark', 'dpkg') and 'clean' not in command:
+    if command[0] in ('apt-get', 'apt-mark', 'dpkg') and command[:2] != ['apt-get', 'clean']:
         index_check('-'.join(word for word in command[:2] if NAME.fullmatch(word)) or command[0])
 
 
@@ -303,6 +303,8 @@ def apparmor_check(step):
     if missing:
         fail(f'{len(missing)} AppArmor profiles shipped and not loaded after {step}: '
              + ', '.join(missing))
+    # The guest console may have an unfinished control sequence before this check.
+    print(flush=True)
     say(f'apparmor {step}: {len(shipped)} profiles shipped, every one loaded ({len(loaded)} in the kernel)')
 
 
@@ -347,7 +349,7 @@ def report(want, have):
     return missing, extra
 
 
-def enforce():
+def enforce(step='enforce'):
     values = archive()
     image_kind = kind()
     ours = own()
@@ -414,7 +416,7 @@ def enforce():
         if leftover.exists() or leftover.is_symlink():
             leftover.unlink()
     verify(values, image_kind, want, ours)
-    apparmor_check('enforce')
+    apparmor_check(step)
 
 
 def verify(values, image_kind, want, ours):
@@ -475,7 +477,7 @@ def sources_text(values):
 def seal():
     values = archive()
     image_kind = kind()
-    enforce()
+    enforce('seal-enforce')
     held = sorted(name for name, (status, _) in installed().items() if status == 'hi')
     if held:
         # The image keeps plain selections (unit way-previewkernel decides what refuses

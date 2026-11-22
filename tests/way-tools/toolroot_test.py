@@ -578,17 +578,50 @@ class ToolrootCcTest(unittest.TestCase):
         out = Path(self.tmp.name) / 'probe'
         source = Path(self.tmp.name) / 'probe.c'
         source.write_text('int main(void) { return 0; }\n', encoding='ascii')
-        result = self.run_cc('gcc', ['-o', str(out), str(source)],
+        result = self.run_cc('gcc', ['-static', '-o', str(out), str(source)],
                              {'WL_TOOLROOT': 'local/toolroot-debian',
                               'C_INCLUDE_PATH': f'/usr/include:{self.debian}/usr/include',
                               'LIBRARY_PATH': '/usr/lib/x86_64-linux-gnu'})
         self.assertEqual(result.returncode, 0, result.stderr)
         argv = (self.debian / 'argv').read_text().splitlines()
         self.assertEqual(argv[:2], [f'--sysroot={self.debian}', f'-B{self.debian}/usr/bin/'])
+        self.assertNotIn('dynamic link', result.stderr)
         ldlib, cinc, lib = (self.debian / 'env').read_text().splitlines()
         self.assertTrue(ldlib.startswith(f'{self.debian}/usr/lib/x86_64-linux-gnu'))
         self.assertEqual(cinc, f'{self.debian}/usr/include')
         self.assertEqual(lib, '')
+
+    def test_dynamic_link_is_the_machines_and_says_so(self):
+        source = Path(self.tmp.name) / 'dyn.c'
+        source.write_text('int main(void) { return 0; }\n', encoding='ascii')
+        for args, output in ((['-o', 'dyn-a'], 'dyn-a'), (['-odyn-b'], 'dyn-b'),
+                             (['-shared', '-fPIC', '-o', 'dyn.so'], 'dyn.so'), ([], 'a.out')):
+            argv_file = self.debian / 'argv'
+            if argv_file.exists():
+                argv_file.unlink()
+            result = self.run_cc('cc', args + [str(source)], {'WL_TOOLROOT': 'local/toolroot-debian'})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr,
+                             f"toolroot-cc: dynamic link by the machine's compiler: {output}\n")
+            self.assertFalse(argv_file.exists(), args)
+        # Not links, or static: the tool root's compiler, nothing on stderr.
+        for args in (['-c', '-o', 'dyn.o', str(source)], ['-static', '-o', 'st', str(source)],
+                     ['-r', '-o', 'part.o', 'dyn.o'], ['-E', str(source)], ['--version'],
+                     ['-x', 'c', '-o', 'x', '-c', str(source)]):
+            argv_file = self.debian / 'argv'
+            if argv_file.exists():
+                argv_file.unlink()
+            result = self.run_cc('cc', args, {'WL_TOOLROOT': 'local/toolroot-debian'})
+            self.assertNotIn('dynamic link', result.stderr, args)
+            self.assertTrue(argv_file.exists(), args)
+
+    def test_wrappers_are_executable_in_the_index(self):
+        listing = subprocess.check_output(['git', '-C', str(ROOT), 'ls-files', '-s', '--',
+                                           'tools/toolroot-bin'], text=True).splitlines()
+        self.assertTrue(listing)
+        for line in listing:
+            mode, _obj, _stage, path = line.split(None, 3)
+            self.assertEqual(mode, '100755', f'{path} is not executable in the index: PATH would skip it')
 
     def test_other_root_without_compiler_fails(self):
         for selected in ('local/empty-root', 'local/no-such-root'):
@@ -629,6 +662,29 @@ class ToolrootCcTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, f'{mixed}: machine | GCC: (Debian 14.2.0-19) 14.2.0'
                                         ' | rustc version 1.0.0 (made up)\n')
+        linked = Path(self.tmp.name) / 'origin-linker'
+        shutil.copy2(bare, linked)
+        note.write_bytes(b'GCC: (Debian 14.2.0-19) 14.2.0\0Linker: LLD 1.0\0')
+        subprocess.run(['objcopy', '--add-section', f'.comment={note}', str(linked)], check=True)
+        all_patterns = Path(self.tmp.name) / 'all-patterns'
+        all_patterns.write_text('*\n', encoding='ascii')
+        result = subprocess.run(['sh', str(script), str(linked)], text=True,
+                                env=dict(os.environ, WL_HELPER_ORIGIN_PATTERNS=str(all_patterns)),
+                                stdout=subprocess.PIPE, check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(result.stdout.startswith(f'{linked}: machine | '), result.stdout)
+        # The tracked pattern file takes the pinned Debian rustc's string, and no other rustc.
+        tracked = ROOT / 'tools/helper-origin.debian'
+        for text, verdict in ((b'rustc version 1.85.1 (4eb161250 2025-03-15) (built from a source tarball)', 'debian'),
+                              (b'rustc version 1.99.1 (58cf8f9c3 2026-10-13)', 'machine')):
+            probe = Path(self.tmp.name) / f'origin-rust-{verdict}'
+            shutil.copy2(bare, probe)
+            note.write_bytes(b'GCC: (Debian 14.2.0-19) 14.2.0\0' + text + b'\0')
+            subprocess.run(['objcopy', '--add-section', f'.comment={note}', str(probe)], check=True)
+            result = subprocess.run(['sh', str(script), str(probe)], text=True,
+                                    env=dict(os.environ, WL_HELPER_ORIGIN_PATTERNS=str(tracked)),
+                                    stdout=subprocess.PIPE, check=False)
+            self.assertTrue(result.stdout.startswith(f'{probe}: {verdict} | '), result.stdout)
         patterns.write_text('GCC: (Debian *\nrustc version 1.0.0 (made up)\n', encoding='ascii')
         result = subprocess.run(['sh', str(script), str(mixed)], text=True, env=env,
                                 stdout=subprocess.PIPE, check=False)
@@ -654,6 +710,16 @@ class ToolrootCcTest(unittest.TestCase):
                                 stdout=subprocess.PIPE, check=False)
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn(f'{out}: debian | GCC: (Debian ', result.stdout)
+        # A dynamic link under the Debian root: the machine's compiler, said once, read machine.
+        dyn = Path(self.tmp.name) / 'handover-dynamic'
+        linked = subprocess.run(['prlimit', '--core=1:1', '--', 'cc', '-O2', '-o', str(dyn),
+                                 str(ROOT / 'tools/guest/handover.c')], env=env, text=True,
+                                stderr=subprocess.PIPE, timeout=120, check=True)
+        self.assertEqual(linked.stderr, f"toolroot-cc: dynamic link by the machine's compiler: {dyn}\n")
+        result = subprocess.run(['sh', str(ROOT / 'tools/helper-origin.sh'), str(dyn)], text=True,
+                                stdout=subprocess.PIPE, check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f'{dyn}: machine | ', result.stdout)
         self.assertIn('statically linked', subprocess.check_output(['file', str(out)], text=True))
         # Every search path is inside the tool root, with env.sh's variables set.
         shenv = subprocess.check_output(

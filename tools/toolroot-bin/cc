@@ -12,8 +12,17 @@
 #     A tool root without that compiler fails; the machine's compiler is never taken for it.
 # A tool root carries the C library's static and development files but not its shared
 # library or libgcc_s (Debian's libc.so.6 in the tool root's library folder would be loaded
-# by the machine's programs through env.sh's LD_LIBRARY_PATH), so a dynamic or -shared link
-# under a non-default tool root fails in the linker; compiling (-c) and static links work.
+# by the machine's programs through env.sh's LD_LIBRARY_PATH). So a DYNAMIC LINK under a
+# non-default tool root is run by the machine's compiler, LOUDLY: one line on stderr,
+#   toolroot-cc: dynamic link by the machine's compiler: <output file>
+# and tools/helper-origin.sh then reads that file as machine. A command is such a link when
+#   - it is a link step: none of -c, -S, -E, -M, -MM, -fsyntax-only, and at least one input
+#     operand (an argument not beginning with '-', or '-' itself, that is not the value of
+#     an option taking a separate value: -o -x -I -L -l -D -U -include -imacros -isystem
+#     -idirafter -iquote -isysroot -MF -MT -MQ -Xlinker -Xassembler -Xpreprocessor -T -u
+#     -e -wrapper); and
+#   - it is not static: none of -static, -static-pie, -r (a relocatable partial link).
+# -shared is a dynamic link. Everything else (compiling, static links, queries) is Debian's.
 #
 #   cc --way-resolve   prints the compiler file this would run, and nothing else.
 set -eu
@@ -34,6 +43,36 @@ fi
 root=$WL_TOOLROOT_SELECTED
 driver=$(toolroot_program usr/bin/x86_64-linux-gnu-gcc-14 "C compiler") || exit 1
 if [ "${1:-}" = --way-resolve ]; then readlink -f -- "$driver"; exit 0; fi
+
+# Is this a dynamic link (see above)? Prints the output file when it is.
+dynamic_link() {
+    stops=0 static=0 operands=0 output=a.out skip=
+    for arg do
+        if [ -n "$skip" ]; then
+            [ "$skip" != o ] || output=$arg
+            skip=
+            continue
+        fi
+        case "$arg" in
+            -c|-S|-E|-M|-MM|-fsyntax-only) stops=1 ;;
+            -static|-static-pie|-r) static=1 ;;
+            -o) skip=o ;;
+            -o?*) output=${arg#-o} ;;
+            -x|-I|-L|-l|-D|-U|-include|-imacros|-isystem|-idirafter|-iquote|-isysroot|\
+            -MF|-MT|-MQ|-Xlinker|-Xassembler|-Xpreprocessor|-T|-u|-e|-wrapper) skip=v ;;
+            -) operands=$((operands + 1)) ;;
+            -*) ;;
+            *) operands=$((operands + 1)) ;;
+        esac
+    done
+    [ "$stops" = 0 ] && [ "$static" = 0 ] && [ "$operands" -gt 0 ] || return 1
+    printf '%s\n' "$output"
+}
+if output=$(dynamic_link "$@"); then
+    machine=$(toolroot_machine_program "$name" "$here") || exit 1
+    echo "toolroot-cc: dynamic link by the machine's compiler: $output" >&2
+    exec "$machine" "$@"
+fi
 
 inside() {
     kept=

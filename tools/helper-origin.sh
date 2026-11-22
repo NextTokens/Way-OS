@@ -6,7 +6,9 @@
 # made with). One line per file, every distinct string after the verdict:
 #   <file>: debian | <string> | ...    every string matches tools/helper-origin.debian
 #   <file>: machine | <string> | ...   a string matches none (the development machine's or
-#                                      another toolchain), or the file is not ELF
+#                                      another toolchain), any string begins 'Linker:' (a
+#                                      linker that names itself there, as the machine's
+#                                      Rust toolchain's does), or the file is not ELF
 #   <file>: unknown                    no .comment string at all (stripped of it, or not made
 #                                      by a compiler that writes one): never counted Debian's
 # Exit status 0 only when every file is debian.
@@ -47,6 +49,7 @@ for file in "$@"; do
     while IFS= read -r string; do
         [ -n "$string" ] || continue
         line="$line | $string"
+        case "$string" in Linker:*) verdict=machine; continue ;; esac
         if debian_string "$string"; then
             [ "$verdict" = machine ] || verdict=debian
         else

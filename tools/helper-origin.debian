@@ -7,3 +7,7 @@
 # Debian's GCC (the tool root's gcc-14, and the compiler Debian built libc.a, libgcc.a and
 # the static libraries of the tool root with).
 GCC: (Debian *
+
+# The pinned Debian rustc (trixie's rustc 1.85.1, built by Debian from the source tarball),
+# exactly as it writes itself.
+rustc version 1.85.1 (4eb161250 2025-03-15) (built from a source tarball)

@@ -911,6 +911,8 @@ pub(crate) fn run_with(file: &File, source: Option<&dyn LiveSource>, pins: Optio
     let mut live_ok = false;
     let mut live_matches = false;
     let mut live_key: Option<[u8; 256]> = None;
+    let mut live_key_reason = None;
+    let mut live_key_error = None;
     let mut secure_boot = false;
     let mut lag = None;
     if let Some(dev) = source {
@@ -926,13 +928,12 @@ pub(crate) fn run_with(file: &File, source: Option<&dyn LiveSource>, pins: Optio
             let mut current = [0u8; 256];
             let key_rc = dev.ak_public(&mut current);
             if key_rc < 0 || current != saved {
-                if last.quoted == last.checkpoints {
-                    if key_rc < 0 {
-                        return Err(live_error(&format!("live attestation key read failed: {}",
-                            std::io::Error::from_raw_os_error(-key_rc)), last, before, *rc, value));
-                    }
-                    return Err(live_error("attestation key changed from live TPM", last, before, *rc, value));
-                }
+                let reason = if key_rc < 0 { "live attestation key read failed" }
+                    else { "attestation key changed from live TPM" };
+                live_key_reason = Some(reason);
+                live_key_error = Some(if key_rc < 0 {
+                    format!("{reason}: {}", std::io::Error::from_raw_os_error(-key_rc))
+                } else { reason.to_string() });
             } else { live_key = Some(current); }
         }
         if let LiveDecision::Ready { matches, ok } = decision {
@@ -942,23 +943,27 @@ pub(crate) fn run_with(file: &File, source: Option<&dyn LiveSource>, pins: Optio
     }
     // Lag explains only what a caught-up collector would have recorded. Everything that would
     // weaken or refuse the journal without lag is judged first.
-    let mut degraded = live && !live_ok && lag.is_none();
+    let mut evidence_degraded = false;
     let mut degraded_reasons = Vec::new();
+    if let Some(reason) = live_key_reason {
+        evidence_degraded = true;
+        note_reason(&mut degraded_reasons, reason);
+    }
     if let Some((anchored, failing, breaks, drops)) = lag {
         if !anchored {
-            degraded = true;
+            evidence_degraded = true;
             note_reason(&mut degraded_reasons, "current boot has no anchored checkpoint");
         }
         if failing {
-            degraded = true;
+            evidence_degraded = true;
             note_reason(&mut degraded_reasons, "the kernel's last TPM extension failed");
         }
         if breaks {
-            degraded = true;
+            evidence_degraded = true;
             note_reason(&mut degraded_reasons, "the kernel counts anchor breaks the journal has not reached");
         }
         if drops {
-            degraded = true;
+            evidence_degraded = true;
             note_reason(&mut degraded_reasons, "the kernel dropped events the journal has not reached");
         }
     } else if live && !live_ok {
@@ -972,6 +977,7 @@ pub(crate) fn run_with(file: &File, source: Option<&dyn LiveSource>, pins: Optio
     }
     let mut quote_required_missing = false;
     let mut enrolled_required_missing = false;
+    let mut quote_coverage_missing = false;
     for (i, b) in h.boots.iter().enumerate() {
         let active = live && i + 1 == h.boots.len();
         let (key_trusted, pin_reason) = key_trust(b.ak, live_key, pins);
@@ -983,18 +989,19 @@ pub(crate) fn run_with(file: &File, source: Option<&dyn LiveSource>, pins: Optio
         } else { true };
         // With no enrolment, live verification retains its kernel/TPM verdict
         // across boots. Offline archives and explicitly wrong files remain weak.
-        if b.quoted > 0 && !boot_pcr_trusted && (!live || enrolment.is_some()) {
-            degraded = true;
-            if b.boot_pcr_reset {
-                note_reason(&mut degraded_reasons, "quoted boot-chain PCRs show a boot that was not measured");
-            } else if b.boot_pcr_digest.is_some() {
+        if b.boot_pcr_reset {
+            evidence_degraded = true;
+            note_reason(&mut degraded_reasons, "quoted boot-chain PCRs show a boot that was not measured");
+        } else if b.quoted > 0 && !boot_pcr_trusted && (!live || enrolment.is_some()) {
+            evidence_degraded = true;
+            if b.boot_pcr_digest.is_some() {
                 note_reason(&mut degraded_reasons, "boot PCR digest is absent from supplied enrolment");
             } else {
                 note_reason(&mut degraded_reasons, "quoted boot has no boot PCR digest");
             }
         }
         if let Some(reason) = pin_reason {
-            degraded = true;
+            evidence_degraded = true;
             note_reason(&mut degraded_reasons, reason);
         }
         let quoted_prefix = key_trusted && boot_pcr_trusted && b.complete() && b.quoted > 0 &&
@@ -1019,6 +1026,7 @@ pub(crate) fn run_with(file: &File, source: Option<&dyn LiveSource>, pins: Optio
         // unknown; a missing quote for an already recorded checkpoint is not excused.
         let quoted = anchored == "quoted" || (lag.is_some() && active && quoted_prefix);
         if !quoted { quote_required_missing = true; }
+        if !fully_quoted { quote_coverage_missing = true; }
         if !quoted || b.boot_pcr_digest.is_none() || !boot_pcr_trusted {
             enrolled_required_missing = true;
         }
@@ -1039,10 +1047,6 @@ pub(crate) fn run_with(file: &File, source: Option<&dyn LiveSource>, pins: Optio
             println!("drop_subject id={id} uid={uid} flags={flags} dropped={count} pool={}",
                 id == 0 && flags & 1 != 0);
         }
-        if !live && !fully_quoted {
-            degraded = true;
-            note_reason(&mut degraded_reasons, "trusted quoted coverage is missing");
-        }
         if b.missing > 0
             || b.kernel_dropped > 0
             || b.dropped > 0
@@ -1053,7 +1057,7 @@ pub(crate) fn run_with(file: &File, source: Option<&dyn LiveSource>, pins: Optio
             || b.boot_pcr_moved
             || !b.complete()
         {
-            degraded = true;
+            evidence_degraded = true;
             if b.missing > 0 { note_reason(&mut degraded_reasons, "journal has missing records"); }
             if b.kernel_dropped > 0 || b.dropped > 0 || b.unstated > 0 {
                 note_reason(&mut degraded_reasons, "journal has dropped or unstated records");
@@ -1069,6 +1073,18 @@ pub(crate) fn run_with(file: &File, source: Option<&dyn LiveSource>, pins: Optio
             if b.power_loss_tail { note_reason(&mut degraded_reasons, "power-loss tail recovered"); }
             if b.torn_tail { note_reason(&mut degraded_reasons, "torn WAL tail recovered"); }
             if !b.complete() { note_reason(&mut degraded_reasons, "journal chain or boot link is incomplete"); }
+        }
+    }
+    // Evidence is gathered above. Mode and requirements map that evidence to one exit
+    // policy here, so a live anchor cannot erase a contradictory quote or key.
+    let degraded = evidence_degraded || (live && !live_ok && lag.is_none()) ||
+        (!live && quote_coverage_missing);
+    if !live && quote_coverage_missing {
+        note_reason(&mut degraded_reasons, "trusted quoted coverage is missing");
+    }
+    if last.quoted == last.checkpoints {
+        if let Some(reason) = live_key_error {
+            return Err(verdict_error(&reason, sample.as_ref(), last));
         }
     }
     println!(
@@ -1518,6 +1534,68 @@ mod live_tests {
         (base, file, lag, expected, public, pin)
     }
     fn cleanup(base: std::path::PathBuf) { fs::remove_dir_all(base).unwrap(); }
+
+    #[test]
+    fn live_quote_showing_reset_boot_pcr_is_incomplete_without_enrolment() {
+        let mut boot_pcrs = [7; 256];
+        boot_pcrs[..32].fill(0);
+        let (base, file, status, expected, key, _) =
+            quoted_pending_with_pcrs("reset-boot-pcr-live", false, false, Some(boot_pcrs));
+        // Remove the fixture's in-flight record so live status is fully caught up.
+        fs::OpenOptions::new().write(true).open(base.join("journal.wal")).unwrap()
+            .set_len(file.metadata().unwrap().len() - SIZE as u64).unwrap();
+        let (history, _, _, _) = load(&file, false).unwrap();
+        let boot = history.last().unwrap();
+        assert!(boot.boot_pcr_reset);
+        let mut live = FakeLive::new(caught_up(status, boot.seq, &boot.head), expected);
+        live.ak = Some(key);
+        assert_eq!(run_with(&file, Some(&live), None, None, false, false).unwrap(), 2);
+        live.ak = Some([9; 256]);
+        assert!(run_with(&file, Some(&live), None, None, false, false)
+            .unwrap_err().to_string().contains("attestation key changed from live TPM"));
+        cleanup(base);
+    }
+
+    #[test]
+    fn changed_live_key_is_incomplete_with_a_later_unquoted_checkpoint() {
+        let (base, file, _, expected, saved, _) =
+            quoted_pending("changed-key-partial-quote", false, false);
+        let (history, frames, tip, _) = load(&file, false).unwrap();
+        let boot = history.last().unwrap();
+        let mut writer = Journal::open(base.join("journal.wal").to_str().unwrap()).unwrap();
+        writer.frames = frames;
+        writer.tip = tip;
+        let target = boot.seq;
+        let covered = boot.head;
+        let next_expected = hash(&expected, &covered);
+        let mut anchor = [0; 88];
+        anchor[0..8].copy_from_slice(&target.to_le_bytes());
+        anchor[8..12].copy_from_slice(&2u32.to_le_bytes());
+        anchor[12..16].copy_from_slice(&13u32.to_le_bytes());
+        anchor[24..56].copy_from_slice(&expected);
+        anchor[56..88].copy_from_slice(&next_expected);
+        let (record, head) = record(target + 1, 2, &anchor, &covered);
+        writer.append(RECORD, &record).unwrap();
+        let mut status = caught_up(kernel(2, &next_expected), target + 1, &head);
+        status.0[56..64].copy_from_slice(&target.to_le_bytes());
+        let mut checkpoint = status.0.to_vec();
+        checkpoint.extend_from_slice(&next_expected);
+        checkpoint.extend_from_slice(&0u32.to_le_bytes());
+        checkpoint.extend_from_slice(&0u32.to_le_bytes());
+        writer.append(CHECKPOINT, &checkpoint).unwrap();
+        writer.sync().unwrap();
+        drop(writer);
+        let (history, _, _, _) = load(&file, false).unwrap();
+        let boot = history.last().unwrap();
+        assert_eq!((boot.quoted, boot.checkpoints), (1, 2));
+        assert_eq!(boot.ak, Some(saved));
+        let mut live = FakeLive::new(status.clone(), next_expected);
+        live.ak = Some([9; 256]);
+        assert_eq!(run_with(&file, Some(&live), None, None, false, false).unwrap(), 2);
+        let unreadable = FakeLive::new(status, next_expected);
+        assert_eq!(run_with(&file, Some(&unreadable), None, None, false, false).unwrap(), 2);
+        cleanup(base);
+    }
 
     #[test]
     fn lag_alone_is_inconclusive() {

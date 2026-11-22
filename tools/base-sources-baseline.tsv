@@ -168,8 +168,8 @@ tools/instance/payloads/boot-packages/derive.py	apt-helper	1	guest-pin	B7	Debian
 tools/instance/payloads/boot-packages/derive.py	apt-helper	1	mention	B7	local-operand
 tools/instance/payloads/desktop/apparmor-loads.sh	apt	1	mention	B10	comment
 tools/instance/payloads/desktop/run.sh	apt	1	mention	B10	local-data
-tools/instance/payloads/desktop/run.sh	apt-get	1	vendor	B1/B2	Payload runs on both bases; the earlier-base run uses its retained archive.
-tools/instance/payloads/way-prompt-prepare/test.sh	apt-get	1	vendor	B1/B2	Payload runs on both bases; the earlier-base run uses its retained archive.
+tools/instance/payloads/desktop/run.sh	apt-get	1	guest-pin	B10	Debian-only payload runs the pinned snapshot step before install; the host checks fetched indexes.
+tools/instance/payloads/way-prompt-prepare/test.sh	apt-get	1	guest-pin	B10	Debian-only payload runs the pinned snapshot step before install; the host checks fetched indexes.
 tools/sanitize-dryrun.py	git-remote	1	computed	B10	CLI source may name a remote repository; require a local-path check before cloning.
 tools/sanitize-dryrun.py	git-remote	1	mention	B10	local-data
 tools/sanitize-dryrun.py	git-remote	3	mention	B10	local-operand

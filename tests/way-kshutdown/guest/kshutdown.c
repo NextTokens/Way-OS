@@ -261,7 +261,7 @@ static void sender(struct sends *st)
  * command of the driver's rx mode work) and its link (down, up) without a pause, by
  * SIOCSIFFLAGS from this process: no program is started, so the loop costs no memory.
  */
-static void toggler(int cpu)
+static void toggler(int cpu, atomic_ulong *done)
 {
 	static const short flip[] = { IFF_PROMISC, IFF_ALLMULTI, IFF_UP };
 	struct ifreq ifr;
@@ -278,7 +278,9 @@ static void toggler(int cpu)
 		if (ioctl(fd, SIOCGIFFLAGS, &ifr))
 			continue;
 		ifr.ifr_flags ^= flip[i % 3];
-		ioctl(fd, SIOCSIFFLAGS, &ifr);	/* fails once the device is detached */
+		/* fails once the device is detached; each change that took is counted */
+		if (!ioctl(fd, SIOCSIFFLAGS, &ifr))
+			atomic_fetch_add(done, 1);
 	}
 }
 
@@ -321,19 +323,41 @@ static int net_case(const char *what, const char *mode)
 	if (failed)
 		return 1;
 	if (!strcmp(what, "net-toggle")) {
-		int cpu;
+		atomic_ulong *done;
+		pid_t child[2];
+		int k;
 
-		for (cpu = 2; cpu <= 3; cpu++) {
-			pid = fork();
-			if (pid == 0)
-				toggler(cpu);
-			if (pid < 0) {
+		done = mmap(NULL, 2 * sizeof(*done), PROT_READ | PROT_WRITE,
+			    MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+		if (done == MAP_FAILED) {
+			bad("mmap: %s", strerror(errno));
+			return 1;
+		}
+		atomic_store(&done[0], 0);
+		atomic_store(&done[1], 0);
+		for (k = 0; k < 2; k++) {
+			child[k] = fork();
+			if (child[k] == 0)
+				toggler(2 + k, &done[k]);
+			if (child[k] < 0) {
 				bad("fork: %s", strerror(errno));
 				return 1;
 			}
 		}
 		pause_us(300000);
-		say("WAY-KSHUTDOWN ok togglers running");
+		for (k = 0; k < 2; k++) {
+			unsigned long n = atomic_load(&done[k]);
+
+			if (waitpid(child[k], NULL, WNOHANG) != 0)
+				bad("toggler %d on CPU%d has ended", k, 2 + k);
+			else if (!n)
+				bad("toggler %d on CPU%d changed no flag in 300 ms", k, 2 + k);
+			else
+				say("WAY-KSHUTDOWN ok toggler %d on CPU%d: %lu flag changes in 300 ms",
+				    k, 2 + k, n);
+		}
+		if (failed)
+			return 1;
 	}
 	going_down(what, mode);
 	open_console();

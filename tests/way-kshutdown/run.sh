@@ -19,8 +19,8 @@
 # no other port would not do: the hub then takes no frame, and the transmit ring never
 # completes. tools/run-vm.sh has no option for a device or for its emulator's status.
 # A boot passes when the emulator ended with status 0 within its time limit, the guest said
-# going-down (and opened the console), the kernel's last line came, within the case's bound after
-# going-down, tools/judge-log.sh finds nothing in the console's failure markers or in the
+# going-down once, for the case and mode asked for, then console-open, and the kernel's last
+# line of that mode came (and no other), within the case's bound after going-down, tools/judge-log.sh finds nothing in the console's failure markers or in the
 # kernel lines from going-down on (and the early records), and:
 #   net, net-toggle, anchor, anchor-flood   no kernel line came at all;
 #   anchor-stop     the Way module said nothing (the TPM driver's own lines about a TPM that
@@ -117,7 +117,7 @@ while [ "$i" -lt "$BOOTS" ]; do
     else
         set --
     fi
-    prlimit --core=1:1 -- python3 -B -I "$HERE/judge.py" "$b.console" "$b.kernel" "$@" > "$b.verdict"
+    prlimit --core=1:1 -- python3 -B -I "$HERE/judge.py" "$b.console" "$b.kernel" "$CASE" "$MODE" "$@" > "$b.verdict"
     # shellcheck disable=SC2086  # the scopes are single words
     if prlimit --core=1:1 -- sh "$WL/tools/judge-log.sh" --console "$b.console" --kernel "$b.kernel" $scopes > "$b.judge" 2>&1; then
         judged=pass
@@ -139,7 +139,7 @@ while [ "$i" -lt "$BOOTS" ]; do
         slowest=$(awk -v s="$seconds" -v m="$slowest" 'BEGIN { print (s > m ? s : m) }')
     fi
     ok=no
-    if [ "$qemu" = 0 ] && [ "$(v start)" = yes ] && [ "$(v down)" = yes ] &&
+    if [ "$qemu" = 0 ] && [ "$(v valid)" = yes ] && [ "$(v start)" = yes ] && [ "$(v down)" = yes ] &&
        [ "$in_bound" = yes ] && [ "$(v failed)" = 0 ] && [ "$(v early)" = 0 ] && [ "$judged" = pass ]; then
         case "$CASE" in
         anchor-kill) [ "$(v control)" = yes ] && [ "$(v anchor)" -ge 1 ] && [ "$(v txq)$(v other)" = 00 ] && ok=yes ;;

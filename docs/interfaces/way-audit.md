@@ -345,10 +345,12 @@ sets a mark: from then on the work is not queued again, and the worker, which lo
 between extensions, ends the one it has under way, makes the boot's last extension of the newest
 record (if a record asked for one and the TPM did not fail in the last ten seconds), and stops.
 The notifier waits for that last extension one second at most, so however many tasks append
-records, the way down waits for the module no longer than that. What is anchored at the end is
-the chain up to the newest record when the worker made its last extension. Records appended
-later (by tasks that still run, or by the kernel on its way down) are not, and neither is
-anything after the last extension that a TPM which does not answer within that second made; a
+records, the notifier itself waits no longer than that. What is anchored at the end is the
+chain up to the newest record in the snapshot the worker takes, under the chain's lock, before
+the last extension's TPM read. Records appended after that snapshot are not anchored: those
+appended while that read and the extension are under way, and those appended later (by tasks
+that still run, or by the kernel on its way down). Neither is anything after the last extension
+that a TPM which does not answer within that second made; a
 TPM command still under way is then bounded by the TPM driver's own timeouts, which the TPM's
 shutdown waits for in any case. That changes nothing for the next boot: the register is reset
 with the power, the kernel's records go with its memory, and what the next boot verifies is the

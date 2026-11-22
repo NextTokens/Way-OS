@@ -408,9 +408,8 @@ the login manager): their compromise is outside the threat model, by design.
   measurements, and a boot whose registers were filled in by hand rather than measured
   remain outside that proof — the last is a limit of measured boot itself. Verifying with an
   independently enrolled boot digest refuses the rewritten history and is the policy the
-  project states for releases; the audit-only gap itself remains open. On the in-guest TPM
-  emulator a normal reboot does not advance the reset counter, so only boots after a
-  power-loss reset are quoted.
+  project states for releases; the audit-only gap itself remains open. A boot that follows
+  TPM2_Shutdown(STATE) (a TPM Restart, within one reset) is not quoted.
   *Why:* a quote proves what signed it, not what booted or what extended the register.
   *Lift:* the enrolment policy for releases, and measured boot on real TPMs.
   *Roadmap:* goal 2. *Traced to:* `docs/interfaces/way-auditlog.md` ("Limits that remain",

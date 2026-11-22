@@ -103,7 +103,14 @@ if [ "$mode" = race ]; then
     exit 0
 fi
 if [ "$mode" != clean ]; then
-    case "$mode" in normal-reset|powerloss-reset) ;; *) fail 'invalid test mode' ;; esac
+    # TPM 2.0 Library, Part 1, the start-up sequences: TPM2_Startup(CLEAR) with no TPM2_Shutdown
+    # before it, or after TPM2_Shutdown(CLEAR), is a TPM Reset: resetCount increments. After
+    # TPM2_Shutdown(STATE) it is a TPM Restart: resetCount stays and restartCount increments.
+    # normal-reset (the emulator stopped in order) and powerloss-reset (killed) send no
+    # TPM2_Shutdown: the next boot is a TPM Reset and its quotes are accepted. restart-reset, the
+    # negative control, sends TPM2_Shutdown(STATE): the next boot is a TPM Restart, within the same
+    # reset, and the collector must refuse to quote it (two boots claiming quotes in one reset).
+    case "$mode" in normal-reset|powerloss-reset|restart-reset) ;; *) fail 'invalid test mode' ;; esac
     if [ ! -f /var/lib/way-auditquote/first-boot-done ]; then
         "$probe" emit "$mode-first"
         sleep 2
@@ -114,20 +121,30 @@ if [ "$mode" != clean ]; then
         "$fault" read-clock > /var/lib/way-auditquote/first-clock
         cp /var/lib/way-auditquote/first-clock "$WAY_RESULTS/first-clock.log"
         touch /var/lib/way-auditquote/first-boot-done
+        if [ "$mode" = restart-reset ]; then
+            "$fault" shutdown-state || fail 'restart test TPM2_Shutdown(STATE)'
+        fi
         if [ "$mode" = powerloss-reset ]; then
             kill -KILL "$tpm_pid"
             wait "$tpm_pid" 2>/dev/null || :
             tpm_pid=
         fi
-        echo "WAY-AUDITQUOTE PASS $mode first boot without TPM2_Shutdown"
+        if [ "$mode" = restart-reset ]; then
+            echo "WAY-AUDITQUOTE PASS $mode first boot ended with TPM2_Shutdown(STATE)"
+        else
+            echo "WAY-AUDITQUOTE PASS $mode first boot without TPM2_Shutdown"
+        fi
     else
         "$fault" read-clock > "$WAY_RESULTS/second-clock.log"
         first_reset=$(sed -n 's/reset_count=\([0-9]*\).*/\1/p' /var/lib/way-auditquote/first-clock)
         second_reset=$(sed -n 's/reset_count=\([0-9]*\).*/\1/p' "$WAY_RESULTS/second-clock.log")
-        if [ "$mode" = normal-reset ]; then
-            [ "$second_reset" -eq "$first_reset" ] || fail 'normal stop changed resetCount'
+        first_restart=$(sed -n 's/.*restart_count=\([0-9]*\).*/\1/p' /var/lib/way-auditquote/first-clock)
+        second_restart=$(sed -n 's/.*restart_count=\([0-9]*\).*/\1/p' "$WAY_RESULTS/second-clock.log")
+        if [ "$mode" = restart-reset ]; then
+            [ "$second_reset" -eq "$first_reset" ] || fail 'a TPM Restart changed resetCount'
+            [ "$second_restart" -gt "$first_restart" ] || fail 'TPM2_Shutdown(STATE) did not make the next boot a TPM Restart (restartCount)'
         else
-            [ "$second_reset" -gt "$first_reset" ] || fail 'abrupt emulator stop did not advance resetCount'
+            [ "$second_reset" -gt "$first_reset" ] || fail "a start-up without TPM2_Shutdown did not advance resetCount ($mode)"
         fi
         "$probe" emit "$mode-second"
         sleep 2

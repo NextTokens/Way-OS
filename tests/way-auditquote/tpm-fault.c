@@ -41,11 +41,14 @@ static int command(uint32_t code, uint32_t arg, int state) {
     }
     return 0;
 }
-static int shutdown_tpm(void) {
+/* TPM2_Shutdown(CLEAR), or with state TPM2_Shutdown(STATE): the next TPM2_Startup(CLEAR) is then
+ * a TPM Restart, which keeps resetCount and increments restartCount (TPM 2.0 Library, Part 1). */
+static int shutdown_tpm(int state) {
     uint8_t cmd[12] = {0}, rsp[64];
     put16(cmd, 0x8001);
     put32(cmd + 2, sizeof cmd);
-    put32(cmd + 6, 0x145); /* TPM2_Shutdown(CLEAR) */
+    put32(cmd + 6, 0x145);
+    put16(cmd + 10, state ? 0x0001 : 0x0000); /* TPM_SU_STATE or TPM_SU_CLEAR */
     int fd = open("/dev/tpmrm0", O_RDWR | O_CLOEXEC);
     if (fd < 0) { perror("open TPM"); return 1; }
     int ok = write(fd, cmd, sizeof cmd) == sizeof cmd;
@@ -123,6 +126,7 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "disable-endorsement")) return command(0x121, 0x4000000b, 0);
     if (!strcmp(argv[1], "enable-endorsement")) return command(0x121, 0x4000000b, 1);
     if (!strcmp(argv[1], "read-clock")) return read_clock();
-    if (!strcmp(argv[1], "shutdown")) return shutdown_tpm();
+    if (!strcmp(argv[1], "shutdown")) return shutdown_tpm(0);
+    if (!strcmp(argv[1], "shutdown-state")) return shutdown_tpm(1);
     return 2;
 }

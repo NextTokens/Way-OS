@@ -18,7 +18,7 @@ WL_INSTANCE_COMMIT=$name sh "$WL/tools/instance/run-instance.sh" "$payload"
 WL_INSTANCE_BASE=$name sh "$WL/tools/instance/run-instance.sh" "$payload"
 printf 'way-auditquote: PASS two boots (private disk %s)\n' "$name"
 rm "$INSTANCE_OUT/$name.qcow2"
-for mode in normal-reset powerloss-reset; do
+for mode in normal-reset powerloss-reset restart-reset; do
     printf '%s\n' "$mode" > "$payload/mode"
     name=way-auditquote-$mode-$$
     WL_INSTANCE_COMMIT=$name sh "$WL/tools/instance/run-instance.sh" "$payload"

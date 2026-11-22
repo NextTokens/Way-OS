@@ -62,15 +62,18 @@ TPM endorsement seed, disables endorsement CreatePrimary, and extends PCR 13 out
 each leaves unquoted checkpoints and a shutdown record. The test issues TPM2_Shutdown(CLEAR)
 before preserving the first disk so the emulated TPM reset count advances on the next boot.
 In this in-guest swtpm setup, the harness stops swtpm with SIGTERM before the
-guest kernel can send TPM2_Shutdown(CLEAR). A normal guest poweroff without an
-explicit TPM2_Shutdown(CLEAR) left `resetCount` at 1 on the next boot; the collector saved
-unquoted checkpoints and the strict quoted policy refused that boot. Killing the
-emulator process abruptly before guest poweroff advanced it from 1 to 2 on the
-next boot. These behaviors depend on emulator startup and shutdown wiring; a
-deployment must check its TPM reset behavior. The test's clean two-boot quote
-walk relies on explicit TPM2_Shutdown(CLEAR). A harness stop hook could send
-that command before stopping swtpm for ordinary quoted reboots; the reset-mode
-walk deliberately omits it to exercise unchanged-reset refusal.
+guest kernel can send TPM2_Shutdown(CLEAR). The TPM 2.0 Library specification (Part 1, the
+start-up sequences) makes TPM2_Startup(CLEAR) without a preceding TPM2_Shutdown, or after
+TPM2_Shutdown(CLEAR), a TPM Reset, which increments `resetCount`, and makes it after
+TPM2_Shutdown(STATE) a TPM Restart, which keeps `resetCount` and increments `restartCount`.
+Debian's swtpm follows it: a boot after the emulator was stopped in order (normal-reset) or
+killed (powerloss-reset) without TPM2_Shutdown advances `resetCount` and is quoted. The
+negative control, restart-reset, ends the first boot with TPM2_Shutdown(STATE):
+the next boot is a TPM Restart within the same reset, and the collector must save unquoted
+checkpoints and the strict quoted policy must refuse it; the walk also checks that
+`restartCount` advanced, so the control cannot pass by accident. A deployment must still
+check its TPM's reset behavior. The test's clean two-boot quote walk relies on explicit
+TPM2_Shutdown(CLEAR).
 `tests/way-auditquote/secureboot.sh` signs a test-only UKI, boots it with private
 Secure Boot firmware and TPM state, checks correct, missing and wrong boot PCR
 pins, extends PCR 11 between checkpoints, and confirms a weak but reloadable

@@ -23,8 +23,9 @@
 # The guest is CPU work, not a timing-sensitive test: it does not take the guest lane. It takes
 # one of the two kernel build slots (local/locks/build.0, build.1) as a host build does, with at
 # most 8 virtual CPUs (WL_JOBS, default 8), under nice -n 10.
-#   WL_KERNEL_GUEST_BOOT     the kernel build the builder guest itself boots (default: the
-#                            instance variant, tools/kernel-out.sh)
+#   WL_KERNEL_GUEST_BOOT     the kernel output the builder guest itself boots, used as it is
+#                            (required: asking tools/kernel-out.sh for one could start a build,
+#                            and with WL_KERNEL_BUILDER=guest a guest build waiting for itself)
 #   WL_KERNEL_GUEST_SECONDS  time limit of the guest (default 7200)
 set -eu
 unset CDPATH
@@ -194,14 +195,15 @@ case "$disk_size" in [0-9]*G) ;; *) fail "WL_KERNEL_GUEST_DISK $disk_size: a siz
 instance_out=$(WL="$WL" WL_INSTANCE_DIST=debian sh -c '. "$WL/tools/instance/base.sh" && printf %s "$INSTANCE_OUT"')
 layer=kbuild-$( { cat "$WL/tools/guest/kernel-tools.list" "$WL/tools/guest/kernel-tools.sh" \
     "$WL/tools/instance/debian/archive-pins"; } | sha256sum | cut -c1-12)
-# Runs "$@" (assignments, then the command) with the kernel the builder guest boots, and with no
-# network unless an assignment asks for one: env's own options come first.
+# The kernel the builder guest boots: named, existing, used as it is (never built from here).
+[ -n "${WL_KERNEL_GUEST_BOOT:-}" ] ||
+    fail "WL_KERNEL_GUEST_BOOT is not set: name the kernel output the builder guest boots (an instance kernel, such as local/build/kernel-instance)"
+[ -f "$WL_KERNEL_GUEST_BOOT/arch/x86/boot/bzImage" ] ||
+    fail "WL_KERNEL_GUEST_BOOT $WL_KERNEL_GUEST_BOOT holds no kernel image"
+# Runs "$@" (assignments, then the command) with that kernel, without WL_KERNEL_BUILDER and with
+# no network unless an assignment asks for one: env's own options come first.
 boot_env() {
-    if [ -n "${WL_KERNEL_GUEST_BOOT:-}" ]; then
-        env -u WL_INSTANCE_NET WL_KERNEL_OUT="$WL_KERNEL_GUEST_BOOT" "$@"
-    else
-        env -u WL_INSTANCE_NET -u WL_KERNEL_OUT "$@"
-    fi
+    env -u WL_INSTANCE_NET -u WL_KERNEL_BUILDER WL_KERNEL_OUT="$WL_KERNEL_GUEST_BOOT" "$@"
 }
 mkdir -p "$WL/local/locks"
 exec 8>"$WL/local/locks/kguest-disk.lock"

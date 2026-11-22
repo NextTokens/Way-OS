@@ -90,6 +90,8 @@
   fragments' digests and the scratch disk's free space. Such an output holds no configured build
   tree: a host build into it, and an external module build (`M=`) on it, are refused. `tools/kernel-variant.sh` gives it its own output (ending in `-guest`) and stamp.
   The guest takes one of the two build slots, not the guest lane, with at most 8 virtual CPUs.
+  The kernel the builder guest itself boots is named by `WL_KERNEL_GUEST_BOOT` (an existing
+  output, used as it is; never built from the guest path, which would wait for itself).
   What the dependant check does not prove: it compares final configurations, so a future
   default of the hardening that a later fragment explicitly turns off has the same final value
   with and without the fragment and stays unseen.

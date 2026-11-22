@@ -107,12 +107,17 @@ idle-delay=uint32 0
 [org/gnome/desktop/notifications]
 show-banners=false
 DCONF
-    # No wallpaper picture until the brand: the background's own colour (the walk keys on it).
-    cat > /etc/dconf/db/local.d/02-way-background <<'DCONF'
+    # The brand's packages (own.list, unit way-debbrand1) own the background default and the
+    # system's identity (os-release): only while none is declared does this step write the
+    # background's own colour (the walk keys on it) and require Debian's os-release.
+    own=$(grep -v '^[[:space:]]*#' packages/own.list | grep -c . || :)
+    if [ "$own" = 0 ]; then
+        cat > /etc/dconf/db/local.d/02-way-background <<'DCONF'
 [org/gnome/desktop/background]
 picture-options='none'
 color-shading-type='solid'
 DCONF
+    fi
     # Ctrl+Alt+T for GNOME Terminal (the walk's row D3): upstream GNOME 48 has no such shortcut.
     cat > /etc/dconf/db/local.d/03-way-terminal-key <<'DCONF'
 [org/gnome/settings-daemon/plugins/media-keys]
@@ -129,7 +134,7 @@ DCONF
     printf '%s\n' "$DEFAULT_HOSTNAME" > /etc/hostname
     printf '127.0.0.1\tlocalhost\n127.0.1.1\t%s\n::1\t\tlocalhost ip6-localhost ip6-loopback\nff02::1\t\tip6-allnodes\nff02::2\t\tip6-allrouters\n' \
         "$DEFAULT_HOSTNAME" > /etc/hosts
-    grep -q '^ID=debian$' /etc/os-release || fail 'os-release is not Debian'"'"'s'
+    [ "$own" != 0 ] || grep -q '^ID=debian$' /etc/os-release || fail 'os-release is not Debian'"'"'s'
     [ -f /usr/share/wayland-sessions/gnome.desktop ] || fail 'plain GNOME session missing'
     for unit in way-w1-plane way-w1-gate wayllm-broker way-ask; do
         mkdir -p "/etc/systemd/system/$unit.service.d"

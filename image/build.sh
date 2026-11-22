@@ -298,6 +298,12 @@ rm -f "${TMPDIR:?}/active-builder-disk"
 python3 image/reproducible.py convert-raw "$builder_dir/$name.target.qcow2" "$TMPDIR/canonical.raw"
 rm "${WL:?}/local/build/instance-debian/${name:?}.target.qcow2"
 results_dir=$(sed -n 's@^run-instance: PASS .*results in \(.*\))$@\1@p' "$TMPDIR/build-instance.log" | tail -1)
+case "$results_dir" in "$WL"/local/tmp/*) ;; *) echo 'way-image: invalid builder results folder' >&2; exit 1 ;; esac
+# The package step's console proof (unit way-closefix's image/build-console.py, when it is there):
+# the fresh root's own set of required lines (its key debian-fresh: the rechecks of builder-tools,
+# bootstrap, enforce and seal; no sync and no boot purge, which the fresh root does not run).
+[ ! -f image/build-console.py ] ||
+    python3 image/build-console.py debian-fresh "$TMPDIR/build-instance.log" "$results_dir/archive-rechecks.txt"
 # Nothing of the disk is written here: it is the one the guest left (its record, checked), and
 # only its container changes (qcow2 to raw for the readers, raw to qcow2 for the image).
 python3 image/reproducible.py guest-disk "$TMPDIR/canonical.raw" "$results_dir/target-disk.sha256"

@@ -14,6 +14,8 @@
 #                     tools); never installed into the root
 #   target_disk       the layout's table (image/disklayout.py), the file systems made with their
 #                     final labels and identities (kernel/repro-ids), the root mounted at $TARGET
+#   PLACE brand-build (unit way-debbrand1): this project's own packages built here into
+#                     $BRAND_DEBS, before the bootstrap, which takes them as one more local source
 #   bootstrap_root    mmdebstrap of the list into $TARGET, from the lists the snapshot step
 #                     verified; the boot partition mounted at $TARGET/boot
 #   PLACE guest-build (unit way-guestbld): the general guest build, its destination root $TARGET
@@ -51,6 +53,20 @@ case "$SOURCE_DATE_EPOCH" in ''|*[!0-9]*) fail 'invalid source date epoch';; esa
 . kernel/commits
 DISK=$(readlink -f "$TARGET_DRIVE")
 part() { printf '%s-part%s\n' "$TARGET_DRIVE" "$1"; }
+# This project's own packages (own.list), built in this guest before the bootstrap (brand_build).
+BRAND_DEBS=/var/tmp/way-brand
+
+# The pinned indexes, proved again immediately before each package transaction (the package-source
+# step's --recheck, unit way-closefix): the builder's tools, the bootstrap, the enforce and the
+# seal. A step that has no --recheck yet says so on the console.
+recheck() {
+    if grep -q -- '--recheck' /way/payload/.way-apt-snapshot.sh; then
+        sh /way/payload/.way-apt-snapshot.sh --recheck "$1" ||
+            fail "the package indexes in use are not the pinned ones (before $1)"
+    else
+        echo "WAY-IMAGE recheck $1: the package-source step has no --recheck yet (unit way-closefix)"
+    fi
+}
 
 # The commands of root.sh, inside the target root, with the payload and the results bound in.
 in_root() {
@@ -77,6 +93,7 @@ umount_in_root() {
 builder_tools() {
     # The builder's own tools, from the pinned snapshot only (the step above made it the one
     # source and verified its indexes): never installed into the root.
+    recheck builder-tools
     apt-get install -y --no-install-recommends mmdebstrap make gcc libc6-dev libcurl4-openssl-dev \
         > "$WAY_RESULTS/builder-tools.log" 2>&1 || { tail -20 "$WAY_RESULTS/builder-tools.log"; fail 'the builder tools'; }
     # The builder's own identity, for the host's check that none of it is in the image.
@@ -121,9 +138,21 @@ bootstrap_root() {
         fail 'a listed package has no candidate at the snapshot'
     . ./brand/brand.conf
     case "$DEFAULT_HOSTNAME" in ''|*[!a-z0-9-]*) fail 'invalid host name';; esac
+    # This project's own packages, when brand_build made any: each its own --include of the one
+    # transaction (the list may need what they provide).
+    set --
+    for deb in "$BRAND_DEBS"/*.deb; do
+        [ -f "$deb" ] || continue
+        set -- "$@" "--include=$deb"
+    done
+    echo "WAY-IMAGE bootstrap: $# own packages from $BRAND_DEBS"
+    # The pin is proved for the bootstrap as for every package step: the recheck of the builder's
+    # lists right here, which the setup hook then copies into the root unchanged; --skip=update
+    # fetches no index, so the bootstrap's solver sees those proven lists and no other.
+    recheck bootstrap
     # The tool copies the builder's host name and resolver file into a root that has none: the
     # root's own are written first (its resolver file the final link).
-    mmdebstrap --mode=root --format=directory --variant=custom --include="$(paste -sd, /run/way-include)" \
+    mmdebstrap --mode=root --format=directory --variant=custom --include="$(paste -sd, /run/way-include)" "$@" \
         --aptopt='APT::Install-Recommends "false"' --aptopt='APT::Install-Suggests "false"' \
         --dpkgopt=force-unsafe-io --skip=update \
         --setup-hook='mkdir -p "$1/var/lib/apt/lists" && cp /var/lib/apt/lists/*_InRelease /var/lib/apt/lists/*_Packages* "$1/var/lib/apt/lists/"' \
@@ -137,6 +166,14 @@ bootstrap_root() {
     mount "$(part 2)" "$TARGET/boot"
     mount_in_root
     echo "WAY-IMAGE bootstrap: $(wc -l < /run/way-include) packages in $(grep -o 'success in [0-9.]* seconds' "$WAY_RESULTS/bootstrap.log")"
+}
+
+# PLACE brand-build (unit way-debbrand1). This project's own packages, built here (on the builder,
+# from the brand's staged sources) into "$BRAND_DEBS", after target_disk and before
+# bootstrap_root, which installs them with the list in its one transaction. Its call:
+#   sh ./debian-brand.sh build "$TARGET" "$BRAND_DEBS"
+brand_build() {
+    echo 'WAY-IMAGE no own packages to build yet (unit way-debbrand1)'
 }
 
 # PLACE guest-build (unit way-guestbld). The general guest build of this project's programs, with
@@ -164,6 +201,7 @@ root_packages() {
     cp /var/lib/apt/lists/*_InRelease /var/lib/apt/lists/*_Packages* "$TARGET/var/lib/apt/lists/"
     printf '# The package sources of this instance are in /etc/apt/sources.list.d/.\n' > "$TARGET/etc/apt/sources.list"
     install -m 644 guest/way-boot.pref "$TARGET/etc/apt/preferences.d/way-boot.pref"
+    recheck enforce
     in_root python3 -I packages/debian.py enforce
 }
 
@@ -226,6 +264,7 @@ root_finish() {
 archive_target() {
     # The last package change is behind: the seal (the archive entries disabled, the refusals,
     # the step's sources, keyrings and lists withdrawn) runs in the root.
+    recheck seal
     in_root python3 -I packages/debian.py seal
     rm -f "$TARGET/etc/apt/keyrings/way-archive.pgp" "$TARGET/etc/apt/keyrings/way-security.pgp"
     rmdir "$TARGET/etc/apt/keyrings" 2>/dev/null || :
@@ -295,6 +334,7 @@ sh guest/scheduler.sh stop "$WAY_RESULTS"
 sh /way/payload/.way-apt-snapshot.sh || fail 'the archive snapshot could not be used'
 builder_tools
 target_disk
+brand_build
 bootstrap_root
 guest_build
 root_packages

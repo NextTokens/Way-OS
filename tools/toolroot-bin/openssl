@@ -4,9 +4,8 @@
 # tests/way-redteam3, tests/way-ask, tests/way-release, tests/way-store, ...). Put this folder
 # first in PATH; the program follows the selected tool root by the rule of
 # tools/toolroot-select.sh:
-#   - the DEFAULT tool root: the machine's openssl from PATH (this folder skipped), run with
-#     the caller's arguments and environment exactly as without this folder;
-#   - ANY OTHER tool root: its Debian openssl (usr/bin/openssl, run on this machine like the
+#   - the selected tool root, including the default Debian root: its openssl
+#     (usr/bin/openssl, run on this machine like the
 #     tool root's other host programs: its libraries from the tool root's library folder),
 #     with the tool root's configuration (etc/ssl/openssl.cnf) and provider and engine
 #     folders, never the machine's; a tool root without it fails with the fetcher line.
@@ -26,14 +25,6 @@ WL_TOOLROOT_BIN_ACTIVE=${WL_TOOLROOT_BIN_ACTIVE:+$WL_TOOLROOT_BIN_ACTIVE:}$name
 export WL_TOOLROOT_BIN_ACTIVE
 . "$WL/tools/toolroot-select.sh"
 toolroot_select || exit 1
-
-# The default tool root's flag, read so that its absence means "the selected tool root" (the
-# Debian tool root is becoming the default and the flag is going away).
-if [ "${WL_TOOLROOT_DEFAULT:-0}" = 1 ]; then
-    found=$(toolroot_machine_program "$name" "$here") || exit 1
-    if [ "${1:-}" = --way-resolve ]; then readlink -f -- "$found"; exit 0; fi
-    exec "$found" "$@"
-fi
 
 root=$WL_TOOLROOT_SELECTED
 root_physical=$(cd "$root" && pwd -P) || fail "the selected tool root $root cannot be entered"

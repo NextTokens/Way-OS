@@ -1045,22 +1045,23 @@ class ToolrootCcTest(unittest.TestCase):
         return program
 
     def test_openssl_follows_the_selected_tool_root(self):
-        machine = shutil.which('openssl', path=os.defpath + ':/usr/bin:/bin')
-        # The default root: the machine's program, run as without the wrapper.
-        for selected in (None, 'local/toolroot', 'local/default-link'):
+        program = self.stand_in_openssl(self.debian)
+        # With no selection, and with any spelling of the Debian root, use its program.
+        for selected in (None, '', 'local/toolroot-debian', 'local/debian-alias', str(self.debian)):
             extra = {} if selected is None else {'WL_TOOLROOT': selected}
             result = self.run_cc('openssl', ['--way-resolve'], extra)
             self.assertEqual(result.returncode, 0, result.stderr)
-            if machine:
-                self.assertEqual(result.stdout.strip(), os.path.realpath(machine))
-                ran = self.run_cc('openssl', ['version'], extra)
-                direct = subprocess.run([machine, 'version'], text=True, stdout=subprocess.PIPE)
-                self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, direct.stdout, ''))
-        # Another root: its program, with its configuration and libraries, said once.
-        program = self.stand_in_openssl(self.debian)
-        for selected in ('local/toolroot-debian', 'local/debian-alias', str(self.debian)):
-            result = self.run_cc('openssl', ['--way-resolve'], {'WL_TOOLROOT': selected})
             self.assertEqual(result.stdout.strip(), os.path.realpath(program), result.stderr)
+        ran = self.run_cc('openssl', ['version'], {})
+        self.assertEqual((ran.returncode, ran.stdout, ran.stderr),
+                         (0, 'OpenSSL stand-in\n', f'toolroot-openssl: {program} (OpenSSL stand-in)\n'))
+        # Explicitly selecting the earlier root cannot fall back to the machine's program.
+        for selected in ('local/toolroot', 'local/default-link'):
+            for args in (['--way-resolve'], ['version']):
+                result = self.run_cc('openssl', args, {'WL_TOOLROOT': selected})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('lists no openssl package', result.stderr)
+                self.assertEqual(result.stdout, '')
         result = self.run_cc('openssl', ['req', '-x509', '-noout'], {'WL_TOOLROOT': 'local/toolroot-debian',
                                                                     'OPENSSL_CONF': '/etc/ssl/openssl.cnf'})
         self.assertEqual(result.returncode, 0, result.stderr)

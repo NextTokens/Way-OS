@@ -737,7 +737,7 @@ def install_lines_outside_fixtures(text):
                 state = 'single'
             elif char == '"':
                 state = 'double'
-            elif char in '\n;':
+            elif char in '\n;&|(){}':
                 start = True
         elif state == 'single':
             if char == "'":
@@ -797,6 +797,9 @@ def guest_scripts_case():
            install_lines_outside_fixtures(added) == [added.count('\n')], str(install_lines_outside_fixtures(added)))
     result('the guard test\'s exemption: an install line in a fixture argument does not',
            install_lines_outside_fixtures(quoted) == [], str(install_lines_outside_fixtures(quoted)))
+    joined = 'payload_case 1 "fixture" "/^x$/a\\\napt-get install -y okay" && sh -c "apt-get install -y sneaky"\n'
+    result('the guard test\'s exemption ends at a shell separator on the fixture line',
+           install_lines_outside_fixtures(joined) == [2], str(install_lines_outside_fixtures(joined)))
     for command in ('dpkg -i /tmp/extra.deb', 'dpkg --root /target -i /tmp/extra.deb',
                     'dpkg --unpack /tmp/extra.deb', 'dpkg --configure -a'):
         outside = guard + command + '\n'
@@ -808,6 +811,54 @@ def guest_scripts_case():
     helper = (ROOT / 'tools/instance/run-instance.sh').read_text()
     result('the instance runner hands every guest the snapshot',
            '.way-apt-snapshot.sh' in helper and '.way-archive' in helper)
+
+
+def payload_pin_case():
+    """Find each package transaction of a Debian capable instance payload."""
+    root = ROOT / 'tools/instance/payloads'
+    command = re.compile(r'^\s*(?:DEBIAN_FRONTEND=\S+\s+)?apt-get\b.*\b'
+                         r'(?:install|purge|upgrade|dist-upgrade)\b')
+
+    def checked(text):
+        lines = text.splitlines()
+        transactions, faults = [], []
+        for index, line in enumerate(lines):
+            if not command.search(line):
+                continue
+            transactions.append(index + 1)
+            prior = [n for n in range(index) if '--recheck ' in lines[n]
+                     and not lines[n].lstrip().startswith('#')]
+            if not prior:
+                faults.append(index + 1)
+                continue
+            step = prior[-1]
+            if (index - step > 10 or
+                    not any('if [ "$WAY_DIST" = debian ]' in lines[n]
+                            for n in range(max(0, step - 2), step)) or
+                    any(re.search(r'\b(?:apt-get|apt-mark|dpkg)\b', lines[n])
+                        for n in range(step + 1, index) if not lines[n].lstrip().startswith('#'))):
+                faults.append(index + 1)
+        return transactions, faults
+
+    found, faults = [], []
+    for base_file in sorted(root.glob('*/bases')):
+        if 'debian' not in base_file.read_text().split():
+            continue
+        for script in sorted(base_file.parent.glob('*.sh')):
+            text = script.read_text()
+            transactions, wrong = checked(text)
+            if transactions:
+                name = str(script.relative_to(root))
+                found.append(name)
+                faults.extend(f'{name}:{line}' for line in wrong)
+                removed = '\n'.join(line for line in text.splitlines()
+                                    if '--recheck ' not in line or line.lstrip().startswith('#'))
+                _, control = checked(removed)
+                if not control:
+                    faults.append(f'{name}: removal control did not fail')
+    expected = ['desktop/run.sh', 'way-ask/run.sh', 'way-prompt-prepare/test.sh']
+    result('every Debian capable payload package transaction has a preceding pin recheck',
+           found == expected and not faults, f'payloads={found}; faults={faults}')
 
 
 def apparmor_case(work):
@@ -880,11 +931,54 @@ def apparmor_case(work):
         image_guest.APPARMOR, image_guest.APPARMOR_LOADED, image_guest.APPARMOR_PARSER, image_guest.RESULTS = saved
     text = (ROOT / 'image/packages/guest.py').read_text()
     sync_body = text[text.index('def sync(extra):'):text.index('\ndef report(')]
-    enforce_body = text[text.index('def enforce():'):text.index('\ndef verify(')]
+    enforce_body = text[text.index("def enforce(step='enforce'):"):text.index('\ndef verify(')]
     seal_body = text[text.index('def seal():'):text.index('\ndef main():')]
     result('AppArmor rule: the package step runs it after its transactions',
-           "apparmor_check('sync')" in sync_body and "apparmor_check('enforce')" in enforce_body
-           and "apparmor_check('seal')" in seal_body)
+           "apparmor_check('sync')" in sync_body and 'apparmor_check(step)' in enforce_body
+           and "enforce('seal-enforce')" in seal_body and "apparmor_check('seal')" in seal_body)
+    checked = []
+    saved_check = image_guest.index_check
+    image_guest.index_check = checked.append
+    try:
+        image_guest.transaction(['apt-get', 'install', 'clean'])
+        image_guest.transaction(['apt-get', 'clean'])
+    finally:
+        image_guest.index_check = saved_check
+    result('only the apt-get clean command bypasses the index recheck',
+           checked == ['apt-get-install'], repr(checked))
+
+
+def build_console_case(work):
+    """A missing required package-step line refuses either base's image build."""
+    spec = importlib.util.spec_from_file_location('build_console', ROOT / 'image/build-console.py')
+    checker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(checker)
+    for base in ('ubuntu', 'debian'):
+        console, record = work / f'{base}-console', work / f'{base}-rechecks'
+        lines = [prefix + ' checked' for owner, prefix, _ in checker.REQUIRED_LINES
+                 if owner in ('both', base)]
+        checks = [line for line in lines if line.startswith('WAY-ARCHIVE recheck ')]
+        console.write_text('\n'.join(lines) + '\n')
+        record.write_text('\n'.join(checks) + '\n')
+
+        def run():
+            return subprocess.run([sys.executable, str(ROOT / 'image/build-console.py'), base,
+                                   str(console), str(record)], capture_output=True, text=True)
+
+        done = run()
+        result(f'{base}: required package-step lines pass', done.returncode == 0,
+               done.stdout + done.stderr)
+        console.write_text('\n'.join(line for line in lines if 'apparmor sync:' not in line) + '\n')
+        done = run()
+        result(f'{base}: a missing AppArmor sync line stops the image build',
+               done.returncode != 0 and 'WAY-PACKAGES apparmor sync:' in done.stderr,
+               done.stdout + done.stderr)
+        if base == 'debian':
+            console.write_text('\n'.join(line for line in lines if 'recheck seal:' not in line) + '\n')
+            done = run()
+            result('Debian: a recheck record line missing from the console stops the image build',
+                   done.returncode != 0 and 'WAY-ARCHIVE recheck seal:' in done.stderr,
+                   done.stdout + done.stderr)
 
 
 REFRESH = re.compile(r'apt-get\s+(-\S+\s+)*update|\bapt\s+(-\S+\s+)*update|apt-helper\s+(-\S+\s+)*download|apt\.systemd\.daily')
@@ -924,6 +1018,7 @@ def main():
     list_case()
     exposure_case()
     guest_scripts_case()
+    payload_pin_case()
     debian_refresh_case()
     image_builders_case()
     agreement_case()
@@ -933,6 +1028,7 @@ def main():
         good, uefi = check_cases(work)
         debian_cases(work, good)
         apparmor_case(work)
+        build_console_case(work)
         naming_case(work)
         compare_case(work, good, uefi)
     print('way-packages selftest: ' + ('PASS' if not FAILED else f'FAIL ({len(FAILED)}: {", ".join(FAILED)})'))

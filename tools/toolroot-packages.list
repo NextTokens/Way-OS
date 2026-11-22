@@ -71,6 +71,12 @@ dosfstools
 fsverity
 libfsverity0
 
+# The test path's openssl program (tools/toolroot-bin/openssl): the test keys and test CAs
+# (image/secureboot/prepare.sh, tests/way-redteam3, tests/way-ask, tests/way-release, ...),
+# made by Debian's program against the tool root's libssl3t64. A host program: it runs on
+# this machine, its libraries from the tool root's library folder.
+openssl
+
 # The small test guests' whole userland (tools/mk-initramfs.sh): a static BusyBox.
 busybox-static
 

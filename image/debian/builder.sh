@@ -75,6 +75,36 @@ echo "WAY-IMAGE package lists into $1: $(printf '%s\n' $names | grep -c .) files
 COPY
 copy_lists() { sh /run/way-copy-lists "$1"; }
 
+# A file system of the target is released: unmounted in every mount namespace, so that the kernel
+# has written it clean (no needs_recovery, no orphan_present; the normaliser compares its
+# superblock). A process the root's installation started in a mount namespace of its own keeps
+# it mounted after the umount here: such processes are named on the console and ended (they are
+# this guest's, of the root being built); if it is still not released, the build fails.
+released() {
+    dev=$(readlink -f "$1") name=${dev##*/}
+    majmin=$(lsblk -dno MAJ:MIN "$dev" | tr -d ' ')
+    case "$majmin" in *[!0-9:]*|'') fail "no device numbers for $dev";; esac
+    for round in 1 2 3; do
+        for wait in 1 2 3 4 5; do
+            [ -e "/sys/fs/ext4/$name" ] || { echo "WAY-IMAGE $name released (round $round)"; return 0; }
+            sleep 1
+        done
+        holders=$(grep -l " $majmin " /proc/[0-9]*/mountinfo 2>/dev/null | cut -d/ -f3 | sort -un | tr '\n' ' ')
+        echo "WAY-IMAGE $name still mounted, by the mount namespaces of: ${holders:-none found}"
+        for pid in $holders; do
+            [ "$pid" != 1 ] && [ "$pid" != "$$" ] || fail "$name is still mounted in the builder's own namespace"
+            echo "WAY-IMAGE   $pid $(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | cut -c1-160)"
+        done
+        [ "$round" = 3 ] && break
+        # shellcheck disable=SC2086
+        [ -z "$holders" ] || kill -TERM $holders 2>/dev/null || :
+        sleep 3
+        # shellcheck disable=SC2086
+        [ -z "$holders" ] || kill -KILL $holders 2>/dev/null || :
+    done
+    fail "$name is not released: its file system is still mounted somewhere"
+}
+
 # This project's own packages (own.list), built in this guest before the bootstrap (brand_build).
 BRAND_DEBS=/var/tmp/way-brand
 
@@ -329,6 +359,8 @@ archive_target() {
     umount "$TARGET/boot"
     umount "$TARGET"
     sync
+    released "$(part 2)"
+    released "$(part 1)"
     echo "WAY-IMAGE root features after the root: $(dumpe2fs -h "$(part 1)" 2>/dev/null | sed -n 's/^Filesystem features: *//p')"
     echo "WAY-IMAGE boot features after the root: $(dumpe2fs -h "$(part 2)" 2>/dev/null | sed -n 's/^Filesystem features: *//p')"
     echo 'WAY-IMAGE deterministic archives complete'

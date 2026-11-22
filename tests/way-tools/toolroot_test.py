@@ -1266,6 +1266,53 @@ class ToolrootCcTest(unittest.TestCase):
                                  timeout=60, check=True)
         self.assertEqual(subject.stdout, 'subject=CN=way-test\n')
 
+    def test_buildflags_map_the_selected_tool_root(self):
+        flags = ROOT / 'services/compat/buildflags.sh'
+        outside = Path(self.tmp.name) / 'shared-root'
+        (outside / 'usr/include').mkdir(parents=True, exist_ok=True)
+        link = Path(self.tmp.name) / 'root-link'
+        if not link.is_symlink():
+            link.symlink_to(outside)
+        def run_flags(kind, env_root):
+            env = dict(os.environ)
+            env.pop('WL_TOOLROOT', None)
+            if env_root is not None:
+                env['WL_TOOLROOT'] = env_root
+            return subprocess.run(['sh', str(flags), kind, str(ROOT), str(ROOT / 'local/tmp/o'), '/build/o'],
+                                  env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+        # A selected tool root reached through a link outside the checkout: its physical path is
+        # mapped, for C and for Rust.
+        for kind, option in (('c-exe', '-ffile-prefix-map'), ('rust', '--remap-path-prefix')):
+            result = run_flags(kind, str(link))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f'{option}={os.path.realpath(outside)}=/toolroot', result.stdout.split())
+        # No tool root at all (the builder guest's case): no map, nothing said.
+        result = run_flags('c-exe', str(Path(self.tmp.name) / 'no-such-root'))
+        self.assertEqual((result.returncode, result.stderr), (0, ''))
+        self.assertNotIn('/toolroot', result.stdout)
+
+    @unittest.skipUnless((ROOT / 'local/toolroot-debian/usr/bin/x86_64-linux-gnu-gcc-14').is_file(),
+                         'the Debian tool root has no compiler')
+    def test_a_program_built_through_a_linked_tool_root_names_no_machine_path(self):
+        real = (ROOT / 'local/toolroot-debian').resolve()
+        link = Path(self.tmp.name) / 'linked-debian-root'
+        if not link.is_symlink():
+            link.symlink_to(real)
+        env = {k: v for k, v in os.environ.items() if k not in ('C_INCLUDE_PATH', 'LIBRARY_PATH')}
+        env.update({'WL_TOOLROOT': str(link),
+                    'PATH': f"{ROOT / 'tools/toolroot-bin'}:{env.get('PATH', os.defpath)}"})
+        cflags = subprocess.check_output(['sh', str(ROOT / 'services/compat/buildflags.sh'), 'c-exe',
+                                          str(ROOT), self.tmp.name, '/build/t'], env=env, text=True).split()
+        out = Path(self.tmp.name) / 'mapped-handover'
+        subprocess.run(['prlimit', '--core=1:1', '--', 'cc', '-std=gnu11', *cflags, '-static', '-o', str(out),
+                        str(ROOT / 'tools/guest/handover.c')], env=env, check=True, timeout=120)
+        data = out.read_bytes()
+        # The physical path is gone; the headers are named by a mapped path: /toolroot (a tool
+        # root outside the checkout) or the checkout's own /waylinux (one inside it).
+        self.assertFalse(str(real).encode() in data, f'{real} in the program')
+        self.assertTrue(b'/toolroot/usr/include' in data or b'/waylinux/local/toolroot-debian/usr/include' in data,
+                        'no mapped tool-root header path in the program')
+
     def test_wrappers_are_executable_in_the_index(self):
         listing = subprocess.check_output(['git', '-C', str(ROOT), 'ls-files', '-s', '--',
                                            'tools/toolroot-bin'], text=True).splitlines()

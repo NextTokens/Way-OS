@@ -18,9 +18,7 @@ cp "$WL/tools/instance/payloads/way-auditlog/bases" "$PAYLOAD/"
 mkdir -p "$PAYLOAD/image"
 cp "$WL/image/guest/way-audit-check" "$WL/image/guest/audit-check" \
     "$WL/image/guest/way-image-audit.service" "$PAYLOAD/image/"
-SWTPM=${WL_SWTPM:-/usr/bin/swtpm}
-cp "$SWTPM" "$PAYLOAD/swtpm/swtpm"
-ldd "$SWTPM" | awk '$2 == "=>" && $3 ~ /^\// { print $3 } $1 ~ /^\/.*ld-linux/ { print $1 }' |
-while read -r library; do cp -L "$library" "$PAYLOAD/swtpm/lib/"; done
+SWTPM=${WL_SWTPM:-$(sh "$WL/tools/toolroot-closure.sh" --which swtpm)}
+sh "$WL/tools/toolroot-closure.sh" "$SWTPM" --into "$PAYLOAD/swtpm" >&2
 chmod 755 "$PAYLOAD/bin/"* "$PAYLOAD/"*.sh
 printf '%s\n' "$PAYLOAD"

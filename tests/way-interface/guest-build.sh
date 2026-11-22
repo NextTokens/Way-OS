@@ -34,11 +34,8 @@ for c in $CLIENTS; do
     cp "$S/ship/$c" "$PAYLOAD/ship/"
     cp "$S/old/$c" "$PAYLOAD/old/"
 done
-SWTPM=${WL_SWTPM:-/usr/bin/swtpm}
-cp "$SWTPM" "$PAYLOAD/swtpm/swtpm"
-ldd "$SWTPM" | awk '$2 == "=>" && $3 ~ /^\// { print $3 }
-                    $1 ~ /^\/.*ld-linux/ { print $1 }' |
-while read -r library; do cp -L "$library" "$PAYLOAD/swtpm/lib/"; done
+SWTPM=${WL_SWTPM:-$(sh "$WL/tools/toolroot-closure.sh" --which swtpm)}
+sh "$WL/tools/toolroot-closure.sh" "$SWTPM" --into "$PAYLOAD/swtpm" >&2
 cp "$WL"/tests/way-interface/guest/*.sh "$PAYLOAD/"
 cp "$WL/tests/way-interface/guest/bases" "$PAYLOAD/"
 chmod 755 "$PAYLOAD"/bin/* "$PAYLOAD"/ship/* "$PAYLOAD"/old/* "$PAYLOAD"/*.sh

@@ -53,15 +53,10 @@ gcc $CFLAGS -pthread -I "$WL/tests/way-lsm/guest" -o "$PAYLOAD/way_audit_guest" 
 # test.sh and runs only inside the guest, behind the kernel's virtual TPM
 # proxy; nothing of it runs on the host.
 if [ "$MODE" != notpm ]; then
-    SWTPM="${WL_SWTPM:-/usr/bin/swtpm}"
+    SWTPM="${WL_SWTPM:-$(sh "$WL/tools/toolroot-closure.sh" --which swtpm)}"
     [ -x "$SWTPM" ] || fail "no TPM emulator at $SWTPM (set WL_SWTPM)"
-    mkdir -p "$PAYLOAD/swtpm/lib"
-    cp "$SWTPM" "$PAYLOAD/swtpm/swtpm"
-    ldd "$SWTPM" | awk '$2 == "=>" && $3 ~ /^\// { print $3 }
-                        $1 ~ /^\/.*ld-linux/ { print $1 }' |
-    while read -r library; do
-        cp -L "$library" "$PAYLOAD/swtpm/lib/"
-    done
+    sh "$WL/tools/toolroot-closure.sh" "$SWTPM" --into "$PAYLOAD/swtpm" >&2 ||
+        fail "could not copy $SWTPM with its libraries from the selected tool root"
     [ -f "$PAYLOAD/swtpm/lib/ld-linux-x86-64.so.2" ] ||
         fail "could not find the dynamic loader $SWTPM needs"
     chmod -R a+rX "$PAYLOAD/swtpm"

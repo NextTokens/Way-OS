@@ -27,13 +27,9 @@ cp "$HERE/test.sh" "$PAYLOAD/"
 echo "$CASE" > "$PAYLOAD/case"
 echo "$MODE" > "$PAYLOAD/mode"
 case "$CASE" in net*) ;; *)
-    SWTPM=${WL_SWTPM:-/usr/bin/swtpm}
+    SWTPM=${WL_SWTPM:-$(sh "$WL/tools/toolroot-closure.sh" --which swtpm)}
     [ -x "$SWTPM" ] || { echo "build: no TPM emulator at $SWTPM (set WL_SWTPM)" >&2; exit 1; }
-    mkdir -p "$PAYLOAD/swtpm/lib"
-    cp "$SWTPM" "$PAYLOAD/swtpm/swtpm"
-    ldd "$SWTPM" | awk '$2 == "=>" && $3 ~ /^\// { print $3 }
-                        $1 ~ /^\/.*ld-linux/ { print $1 }' |
-    while read -r library; do cp -L "$library" "$PAYLOAD/swtpm/lib/"; done
+    sh "$WL/tools/toolroot-closure.sh" "$SWTPM" --into "$PAYLOAD/swtpm" >&2
     [ -f "$PAYLOAD/swtpm/lib/ld-linux-x86-64.so.2" ] || { echo "build: no dynamic loader for $SWTPM" >&2; exit 1; }
     ;;
 esac

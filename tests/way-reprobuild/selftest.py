@@ -1584,6 +1584,47 @@ def refusal_test(work):
           'asking could write or download)')
 
 
+def builder_test(work):
+    """The guest path (WL_KERNEL_BUILDER, WL_KERNEL_TOOLCHAIN): each refusal is one line, before
+    make runs; a host build into an output the builder guest made is refused; a guest build
+    goes to tools/build-kernel-guest.sh, which refuses a tree that is not the series' tree."""
+    source, output, binary = fake_kernel_build(work, 'builder')
+    env = stub_env(binary, work / 'builder-rustup', WL_KERNEL_SRC=str(source), WL_KERNEL_OUT=str(output),
+                   HOME='/')
+
+    def refused(values, why, args=('dev',)):
+        case = dict(env, **values)
+        result = stub_build(case, ROOT, ROOT / 'tools/build-kernel.sh', args)
+        lines = result.stderr.strip().splitlines()
+        assert result.returncode != 0 and lines and why in lines[-1], \
+            f'{values} {args}: not refused for {why!r} ({result.returncode} {result.stderr!r})'
+        assert not (output / 'calls').exists(), f'{values} {args}: make ran'
+
+    refused({'WL_KERNEL_BUILDER': 'guest'}, 'make arguments (bzImage) need a host build', ('dev', 'bzImage'))
+    refused({'WL_KERNEL_BUILDER': 'elsewhere'}, 'WL_KERNEL_BUILDER is host or guest, not elsewhere')
+    refused({'WL_KERNEL_BUILDER': 'guest', 'WL_KERNEL_TOOLCHAIN': 'debian'},
+            'WL_KERNEL_TOOLCHAIN is set by the builder guest itself')
+    refused({'WL_KERNEL_TOOLCHAIN': 'other'}, 'WL_KERNEL_TOOLCHAIN is rustup or debian, not other')
+    os_id = subprocess.run(['sh', '-c', '. /etc/os-release && printf %s "$ID"'], capture_output=True,
+                           text=True).stdout
+    if os_id != 'debian':
+        refused({'WL_KERNEL_TOOLCHAIN': 'debian'}, 'WL_KERNEL_TOOLCHAIN=debian: refused: this system is not Debian')
+    # The guest path itself: tools/build-kernel-guest.sh builds the series' tree only, and the stub
+    # tree, committed in a repository of its own, is another tree.
+    git = dict(env, GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@example.invalid', GIT_COMMITTER_NAME='t',
+               GIT_COMMITTER_EMAIL='t@example.invalid')
+    for command in (['init', '-q'], ['add', '-A'], ['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'stub']):
+        subprocess.run(['git', '-C', str(source), *command], env=git, check=True)
+    refused({'WL_KERNEL_BUILDER': 'guest'}, "not the one kernel/series.tree names")
+    (output / '.way-guest-built').write_text('')
+    refused({}, 'was built in the builder guest (WL_KERNEL_BUILDER=guest): a host build into it is refused')
+    (output / '.way-guest-built').unlink()
+    result = stub_build(env, ROOT, ROOT / 'tools/build-kernel.sh')
+    assert result.returncode == 0, f'the host build after the guest cases: {result.stderr}'
+    print('way-reprobuild: builder self-test PASS (guest path and toolchain refusals, guest output kept '
+          'from host builds, host build unchanged)')
+
+
 def socket_path_test(check, work):
     """The disk reader's socket must not depend on how long the scratch path is."""
     raw = work / 'socket-path.raw'
@@ -1735,6 +1776,7 @@ def main():
         refusal_test(work)
         two_builds_test(work)
         guest_stage_test(check, work)
+        builder_test(work)
 
 
 if __name__ == '__main__':

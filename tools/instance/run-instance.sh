@@ -173,7 +173,9 @@ if [ -n "${WL_INSTANCE_SCRATCH_SIZE:-}" ]; then
     # Its inode tables zeroed here, as the results disk's are.
     mkfs.ext4 -q -F -i 65536 -E lazy_itable_init=0 -O ^has_journal -L way-scratch "$DISKS/scratch.img" \
         "$WL_INSTANCE_SCRATCH_SIZE" || fail "WL_INSTANCE_SCRATCH_SIZE $WL_INSTANCE_SCRATCH_SIZE: no scratch disk of that size"
-    set -- -drive "file=$DISKS/scratch.img,if=virtio,format=raw,cache=unsafe,discard=unmap"
+    # Written past this machine's page cache (cache=none): a build writes gigabytes there, and the
+    # cache those writes would fill counts in the guest's memory scope (tools/instance/boot.sh).
+    set -- -drive "file=$DISKS/scratch.img,if=virtio,format=raw,cache=none,aio=threads,discard=unmap"
 fi
 
 inner=""

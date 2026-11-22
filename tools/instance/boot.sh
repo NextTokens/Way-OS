@@ -13,6 +13,8 @@
 #   WL_INSTANCE_DIST     the base the disk was made from (tools/instance/base.sh)
 #   WL_KERNEL_OUT        kernel build directory (default local/build/kernel-instance)
 #   WL_VM_MEMORY         guest memory in MiB (default 2048)
+#   WL_VM_MEMORY_HEADROOM  MiB the guest's memory scope allows above that, for QEMU itself and
+#                        the page cache of its disks on this machine (default 1024)
 #   WL_VM_CPUS           guest CPUs (default 4)
 #   WL_VM_SECONDS        time limit for the whole run (default 600)
 #   WL_VM_APPEND         extra kernel command line
@@ -40,6 +42,8 @@ OUT="${WL_KERNEL_OUT:-$WL/local/build/kernel-instance}"
 KERNEL="$OUT/arch/x86/boot/bzImage"
 MODULES="$WL/local/build/instance/modules-$(basename "$OUT").img"
 MEMORY="${WL_VM_MEMORY:-2048}"
+HEADROOM="${WL_VM_MEMORY_HEADROOM:-1024}"
+case "$HEADROOM" in ''|*[!0-9]*) echo "boot: WL_VM_MEMORY_HEADROOM $HEADROOM is not a number of MiB" >&2; exit 2 ;; esac
 CPUS="${WL_VM_CPUS:-4}"
 SECONDS_LIMIT="${WL_VM_SECONDS:-600}"
 
@@ -118,7 +122,7 @@ set -- qemu-system-x86_64 -name "waylinux-instance-$NAME" -machine q35,accel=kvm
 
 # shellcheck disable=SC2086
 if command -v systemd-run >/dev/null 2>&1 && systemd-run --user --scope --quiet true 2>/dev/null; then
-    set -- systemd-run --user --scope --quiet -p MemoryMax="$((MEMORY + 1024))M" \
+    set -- systemd-run --user --scope --quiet -p MemoryMax="$((MEMORY + HEADROOM))M" \
         -p CPUQuota="$((CPUS * 100))%" $LIMIT "$@"
 else
     set -- $LIMIT "$@"

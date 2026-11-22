@@ -71,7 +71,7 @@ RUN_TOOLS=$WL/tools
 . "$RUN_TOOLS/run-session.sh"
 . "$RUN_TOOLS/run-reasons.sh"
 CLEANUP=10
-verdict="" RUN_MADE=0 SESSION=""
+DELIVERED="" DECIDED="" RUN_MADE=0 SESSION=""
 START=$(date +%s)
 DEADLINE=$((START + SECONDS_LIMIT + 10 + CLEANUP + 1))
 LINES_BY=$((DEADLINE + CLEANUP + 2 + CLEANUP))
@@ -110,19 +110,28 @@ end_run() {
     stop_run
     # After a delivered line nothing here may write: its errors go nowhere.
     rm -f "$RUN/console" "$RUN/statuses" "$RUN/judge.reasons" 2> /dev/null
-    if [ -z "$verdict" ]; then
+    # The verdict line is the one thing this handler checks: when none was DELIVERED (the run
+    # stopped before its verdict, or the line could not be written), the run fails and its FAIL
+    # line is given here, whatever else failed (the record, the file of lines).
+    if [ -z "$DELIVERED" ]; then
         [ "$code" -ne 0 ] || code=1
-        if [ -n "$RUN_CAUGHT" ]; then
-            reasons_add signal "$RUN_CAUGHT"
-        else
-            reasons_add stopped "$code"
+        if [ -z "$DECIDED" ]; then
+            if [ -n "$RUN_CAUGHT" ]; then
+                reasons_add signal "$RUN_CAUGHT"
+            else
+                reasons_add stopped "$code"
+            fi
+            { echo "run-vm: the run stopped before its verdict (status $code)" >> "$RUN/lines"; } 2> /dev/null
         fi
-        reasons_write "$RUN/reasons"
-        echo "run-vm: the run stopped before its verdict (status $code)" >> "$RUN/lines"
+        record_write 2> /dev/null
         say 2 "run-vm: FAIL, see $LOG" "$RUN/lines"
-        rm -f "$RUN/lines"
+        rm -f "$RUN/lines" 2> /dev/null
     fi
     exit "$code"
+}
+# record_write: the record of reasons, whole, where callers read it.
+record_write() {
+    reasons_write "$RUN/reasons"
 }
 trap end_run EXIT
 run_signals_trap
@@ -226,24 +235,27 @@ elif [ "$judged" -ne 0 ]; then
     reasons_add judge "status $judged"
 fi
 rm -f "$RUN/judge.reasons"
-# Signals are held from here. The record is written whole before the verdict line; the PASS is
-# given only when there is no reason and its line was written: a line that cannot be written
-# leaves the run failed, and says so on standard error. Nothing that can fail runs after the
-# PASS line: the file of lines is removed before it (and a removal that fails is harmless).
+# Signals are held from here. Every step that can fail is done, or made explicitly harmless,
+# BEFORE the one verdict line: the record written whole, the judge's and the runner's lines
+# shown, the file of lines removed; after the line comes only `exit` (and the EXIT handler,
+# which then changes neither the status nor the output). PASS is given only when there is no
+# reason and its line was delivered; a line that could not be delivered leaves the run failed,
+# and its FAIL is delivered here or, failing that, by the EXIT handler.
 run_signals_hold
-if [ -z "$RUN_REASONS" ] && reasons_write "$RUN/reasons"; then
+DECIDED=1
+if [ -z "$RUN_REASONS" ] && record_write; then
     { [ ! -s "$RUN/lines" ] || say 2 "" "$RUN/lines"; } || :
     rm -f "$RUN/lines" 2> /dev/null || :
     if say 1 "run-vm: PASS ($LOG)"; then
-        verdict=pass
+        DELIVERED=pass
         exit 0
     fi
-    : > "$RUN/lines"
     reasons_add unwritten "the PASS line could not be written"
-    echo "run-vm: the PASS line could not be written, so the run counts as failed" >> "$RUN/lines"
+    { echo "run-vm: the PASS line could not be written, so the run counts as failed" >> "$RUN/lines"; } 2> /dev/null || :
 fi
-verdict=fail
-reasons_write "$RUN/reasons" || echo "run-vm: the record of reasons could not be written" >> "$RUN/lines"
-say 2 "run-vm: FAIL, see $LOG" "$RUN/lines" || :
-rm -f "$RUN/lines"
+record_write || { echo "run-vm: the record of reasons could not be written" >> "$RUN/lines"; } 2> /dev/null || :
+if say 2 "run-vm: FAIL, see $LOG" "$RUN/lines"; then
+    DELIVERED=fail
+fi
+rm -f "$RUN/lines" 2> /dev/null || :
 exit 1

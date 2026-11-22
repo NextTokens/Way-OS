@@ -1159,14 +1159,25 @@ vm_end fail "a copy of the console that failed late, the whole console copied" c
 VM_END_WAIT=mkdir
 vm_end fail "a runner stopped by TERM while it makes the run's folder" signal TERM "$SCRATCH/slowmkdir"
 VM_END_WAIT=""
-# Nothing that can fail runs after the verdict line. A removal of the runner's file of lines that
-# fails (rm, a stand-in) must neither turn a PASS into status 1 nor leave a PASS line beside a
-# failing status.
-mkdir -p "$SCRATCH/badrm"
+# Nothing that can fail runs after the verdict line, and the exit handler delivers FAIL when no
+# line was delivered. A removal of the runner's file of lines that fails (rm, a stand-in) must
+# neither turn a PASS into status 1 nor leave a PASS line beside a failing status; a record of
+# reasons that cannot be written (mv, a stand-in) together with a file of lines that cannot be
+# written must still end with the FAIL line and status 1.
+mkdir -p "$SCRATCH/badrm" "$SCRATCH/badrecord"
 printf '%s\n' '#!/bin/sh' 'for argument; do case $argument in */lines) exit 1 ;; esac; done' \
     "exec $(command -v rm) \"\$@\"" > "$SCRATCH/badrm/rm"
-chmod 755 "$SCRATCH/badrm/rm"
+printf '%s\n' '#!/bin/sh' 'for argument; do case $argument in */reasons) chmod 400 "${argument%/*}/lines"; exit 1 ;; esac; done' \
+    "exec $(command -v mv) \"\$@\"" > "$SCRATCH/badrecord/mv"
+chmod 755 "$SCRATCH/badrm/rm" "$SCRATCH/badrecord/mv"
 vm_end pass "a removal of the file of lines that fails, the judge passing: PASS and status 0" - - "$SCRATCH/badrm"
+vm_serial "$SCRATCH/none" "$SCRATCH/warned"
+vm_end_got any "" - - "$SCRATCH/badrecord"
+case $got in fail*) got="status $status" ;; esac
+log=$(run_vm_log "$SCRATCH/run.out" "$status") || got="$got, without FAIL as the last line"
+expect "status 1" "${got%%, a process*}" "run-vm a record and a file of lines that cannot be written: FAIL and status 1"
+[ -z "$log" ] || { chmod 600 "${log%/*}/lines" 2>/dev/null || :; rm -f "$log" "${log%/*}/reasons" "${log%/*}/reasons.new" "${log%/*}/lines"; [ ! -d "${log%/*}/tpm" ] || rmdir "${log%/*}/tpm"; rmdir "${log%/*}" 2>/dev/null || :; }
+vm_serial "$SCRATCH/none" "$SCRATCH/none"
 
 # --- rule A: every signal by number ---
 # Which numbers end a shell that does not catch them, and which this shell can catch, measured

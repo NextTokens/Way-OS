@@ -1,12 +1,8 @@
 .claude/hooks/guard.py	rsync	1	mention	B10	guard-text
 .claude/hooks/test_guard.py	apt-get	2	mention	B10	fixture
 brand/brand.py	vendor-name	3	mention	B10	local-data
-hosttests/way-consent/run.sh	cargo	1	host-config	H	Cargo toolchain override can resolve through the build-machine toolchain configuration.
 hosttests/way-consent/run.sh	helper:cargo_	2	host-config	H	Cargo toolchain override can resolve through the build-machine toolchain configuration.
-hosttests/way-decide/run.sh	cargo	2	host-config	H	Cargo toolchain override can resolve through the build-machine toolchain configuration.
-hosttests/way-engine/run.sh	cargo	1	host-config	H	Cargo toolchain override can resolve through the build-machine toolchain configuration.
 hosttests/way-engine/run.sh	helper:cargo_	4	host-config	H	Cargo toolchain override can resolve through the build-machine toolchain configuration.
-hosttests/way-store/run.sh	cargo	2	host-config	H	Cargo toolchain override can resolve through the build-machine toolchain configuration.
 image/ask-build.sh	curl	1	mention	B10	comment
 image/brand-check.py	vendor-name	1	mention	B10	local-data
 image/build-console.py	apt-get	1	mention	B10	guard-text
@@ -36,7 +32,6 @@ services/broker/provider_http_json.c	curl	2	mention	B10	comment
 services/broker/provider_http_json.c	curl_easy_perform	1	mention	B10	runtime-client
 services/broker/targets.mk	curl	1	mention	B10	comment
 tests/way-agentic/build.sh	curl	1	mention	B10	comment
-tests/way-agentic/host-regressions.sh	cargo	2	host-config	H	Cargo toolchain override can resolve through the build-machine toolchain configuration.
 tests/way-apparmor/guard/run.sh	apt	1	mention	B10	comment
 tests/way-apparmor/guard_test.sh	apt	2	mention	B10	comment
 tests/way-apparmor/guard_test.sh	apt	5	mention	B10	fixture
@@ -45,7 +40,6 @@ tests/way-apparmor/guard_test.sh	apt-get	9	mention	B10	fixture
 tests/way-apparmor/guard_test.sh	aptitude	1	mention	B10	comment
 tests/way-apparmor/guard_test.sh	aptitude	1	mention	B10	fixture
 tests/way-ask/guest_modes.py	AF_INET	1	mention	B10	fixture
-tests/way-auditlog/host-regressions.sh	cargo	2	host-config	H	Cargo toolchain override can resolve through the build-machine toolchain configuration.
 tests/way-auditquote/secureboot.sh	apt-get	1	host-config	H	Host package download uses the build machine APT configuration.
 tests/way-brand/check_test.py	vendor-name	6	mention	B10	fixture
 tests/way-debpin/payloads/control/run.sh	apt-get	1	mention	B10	comment
@@ -76,8 +70,6 @@ tests/way-redteam5/desktop.sh	apt-get	1	guest-pin	way-debinstance	Debian guest i
 tests/way-reprobuild/selftest.py	cargo	7	mention	B10	fixture
 tests/way-reprobuild/selftest.py	rustup	24	mention	B10	fixture
 tests/way-secureboot/build-probes.sh	apt-get	1	host-config	H	Host package download uses the build machine APT configuration.
-tests/way-store/regressions.sh	cargo	1	mention	B10	fixture
-tests/way-store/regressions.sh	cargo	2	host-config	H	Cargo toolchain override can resolve through the build-machine toolchain configuration.
 tests/way-store/regressions.sh	rustup	1	mention	B10	comment
 tests/way-tools/boot-names.py	cargo	1	mention	B10	fixture
 tests/way-tools/boot-names.py	rustup	1	mention	B10	comment
@@ -120,9 +112,11 @@ tests/way-tools/source_guard_test.py	socket.socket()	1	mention	B10	fixture
 tests/way-tools/source_guard_test.py	urlopen	7	mention	B10	fixture
 tests/way-tools/source_guard_test.py	uvt-simplestreams-libvirt	1	mention	B10	fixture
 tests/way-tools/source_guard_test.py	vendor-name	10	mention	B10	fixture
+tests/way-tools/toolroot_test.py	cargo	4	mention	way-debrust	comment
+tests/way-tools/toolroot_test.py	cargo	6	mention	way-debrust	fixture
 tests/way-tools/toolroot_test.py	rsync	1	mention	way-debcc	guard-text
-tests/way-tools/toolroot_test.py	rustup	1	mention	way-debrust	comment
-tests/way-tools/toolroot_test.py	rustup	1	mention	way-debrust	fixture
+tests/way-tools/toolroot_test.py	rustup	2	mention	way-debrust	comment
+tests/way-tools/toolroot_test.py	rustup	2	mention	way-debrust	fixture
 tests/way-variants/selftest.sh	rustup	3	mention	B10	comment
 tests/way-variants/selftest.sh	rustup	4	mention	B10	fixture
 tools/build-kernel.sh	rustup	11	mention	B10	diagnostic
@@ -177,5 +171,12 @@ tools/instance/payloads/way-prompt-prepare/test.sh	apt-get	1	guest-pin	B10	Debia
 tools/sanitize-dryrun.py	git-remote	1	computed	B10	CLI source may name a remote repository; require a local-path check before cloning.
 tools/sanitize-dryrun.py	git-remote	1	mention	B10	local-data
 tools/sanitize-dryrun.py	git-remote	3	mention	B10	local-operand
+tools/toolroot-bin/cargo-kernel	cargo	1	host-config	H	Cargo toolchain override can resolve through the build-machine toolchain configuration.
+tools/toolroot-bin/cargo-kernel	cargo	1	mention	way-debrust	no-network
+tools/toolroot-bin/cargo-kernel	cargo	2	mention	way-debrust	diagnostic
+tools/toolroot-bin/cargo-kernel	cargo	4	mention	way-debrust	local-operand
+tools/toolroot-bin/cargo-kernel	cargo	7	mention	way-debrust	comment
+tools/toolroot-bin/cargo-kernel	rustup	1	mention	way-debrust	comment
+tools/toolroot-bin/cargo-kernel	rustup	1	mention	way-debrust	diagnostic
 tools/toolroot-bin/rustc	rustup	1	mention	way-debrust	diagnostic
 tools/toolroot-bin/rustc	rustup	5	mention	way-debrust	comment

@@ -75,10 +75,10 @@ RUN="$INSTANCE_SCRATCH/$ID"
 LOG="$RUN/serial.log"
 
 fail() { echo "run-instance: $*" >&2; exit 2; }
-# Everything this run makes is this user's alone, whatever the caller's umask: the run folder, its
-# logs, QEMU's error output and the display's control sockets (whoever can open qmp.sock drives
-# the instance), the disks. No reader of them is another user.
-umask 077
+# What is this user's alone gets explicit modes, whatever the caller's umask: the run folder
+# (0700, below), QEMU's error output (0600), the display's sockets (boot.sh, in that folder). What
+# goes INTO a guest keeps its own modes (the payload is copied with them): a guest's unprivileged
+# services read it, and an image builder copies it into the image. No global umask here.
 PATH="$PATH:/usr/sbin:/sbin"
 [ $# -eq 1 ] || fail "usage: run-instance.sh <payload directory>"
 PAYLOAD=$(cd "$1" 2>/dev/null && pwd) || fail "payload directory $1 does not exist"
@@ -140,7 +140,9 @@ trap 'rm -rf "$DISKS"; if [ -n "${WL_PEAK_OVERLAY_MARKER:-}" ]; then rm -f "$WL_
 # The payload as a read-only ext4 image, its files owned by root. It is made
 # from a copy in which run.sh is executable: a checkout that does not keep
 # file modes must not turn a test into one that silently does not run.
-cp -R "$PAYLOAD" "$DISKS/payload"
+# The payload with its own modes (not the caller's umask's): a staged 0644 file stays 0644 in the
+# guest and in what a builder guest copies into an image.
+cp -R --preserve=mode "$PAYLOAD" "$DISKS/payload"
 # The kernel log is part of the verdict, and nothing the payload can change may
 # take part in handing it over. So the payload disk, which the instance gets
 # read-only, has a run.sh of this script's: the static program
@@ -241,13 +243,16 @@ show() {
         case "$VERBOSE$line" in 1*|0WAY-*) printf '%s\n' "$line" ;; esac
     done
 }
+# QEMU's error output: made here, this user's alone, before QEMU writes to it.
+( umask 077; : > "$RUN/qemu.stderr" )
+chmod 600 "$RUN/qemu.stderr"
 started=$(date +%s)
 {
     status=0
     WL_VM_SECONDS="$SECONDS_LIMIT" WL_VM_APPEND="way.payload$inner log_buf_len=16M$ENDS ${WL_VM_APPEND:-}" \
         WL_INSTANCE_TARGET_DISK="$TARGET_DISK" sh "$HERE/boot.sh" "$ID" "$DISKS/disk.qcow2" "$LOG" \
         -drive "file=$DISKS/payload.img,if=virtio,format=raw,readonly=on" \
-        -drive "file=$DISKS/results.img,if=virtio,format=raw" "$@" 2> "$RUN/qemu.stderr" || status=$?
+        -drive "file=$DISKS/results.img,if=virtio,format=raw" "$@" 2>> "$RUN/qemu.stderr" || status=$?
     echo "$status" > "$RUN/qemu.status"
 } | show
 read -r status < "$RUN/qemu.status"

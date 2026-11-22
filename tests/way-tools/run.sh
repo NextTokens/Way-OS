@@ -175,6 +175,7 @@ fi
 # What the runner put on the payload disk, by name.
 if [ -n "$payload" ]; then
     debugfs -R 'ls /' "$payload" 2>/dev/null | tr -s ' ' '\n' > "$WL_TOOLS_CASE/payload-files"
+    debugfs -R 'ls -l /' "$payload" > "$WL_TOOLS_CASE/payload-modes" 2>/dev/null || true
     debugfs -R 'cat /.way-base' "$payload" > "$WL_TOOLS_CASE/payload-way-base" 2>/dev/null || true
     debugfs -R 'cat /.way-archive' "$payload" > "$WL_TOOLS_CASE/payload-way-archive" 2>/dev/null || true
     debugfs -R 'cat /.way-apt-snapshot.sh' "$payload" > "$WL_TOOLS_CASE/payload-way-step" 2>/dev/null || true
@@ -3329,6 +3330,39 @@ else
     rm -rf "${run:?}"
 fi
 expect private "$got" "run-instance under an inherited umask of 000: its run folder (0700) and logs are this user's alone"
+# What goes into a guest keeps its own modes whatever the caller's umask (a builder guest copies
+# its payload into the image, and the image's unprivileged services read it): a staged 0644 file
+# and a 0755 script stay so on the payload disk under an inherited umask of 077 and of 000, while
+# the run folder stays 0700.
+rm -rf "$SCRATCH/payload-modes"
+cp -R "$SCRATCH/payload" "$SCRATCH/payload-modes"
+printf 'data\n' > "$SCRATCH/payload-modes/way-data.txt"
+printf '#!/bin/sh\n' > "$SCRATCH/payload-modes/way-tool.sh"
+chmod 644 "$SCRATCH/payload-modes/way-data.txt"
+chmod 755 "$SCRATCH/payload-modes/way-tool.sh"
+for mask in 077 000; do
+    instance_case "$SCRATCH/none" "$SCRATCH/none"
+    rm -f "$SCRATCH/case/payload-modes"
+    status=0
+    (umask $mask; env PATH="$SCRATCH/bin:$PATH" WL_TOOLS_CASE="$SCRATCH/case" WL_KERNEL_OUT="$KERNEL" WL_VM_SECONDS=20 \
+        WL_INSTANCE_BASE=$NAME-base WL_INSTANCE_RESULTS_SIZE=8M \
+        sh "$WL/tools/instance/run-instance.sh" "$SCRATCH/payload-modes") > "$SCRATCH/run.out" 2>&1 || status=$?
+    log=$(sed -n 's/^run-instance: PASS in [0-9]*s (\(.*\), results in .*)$/\1/p' "$SCRATCH/run.out")
+    got=kept
+    if [ "$status" -ne 0 ] || [ -z "$log" ]; then
+        got="the run did not pass: $(tail -n 1 "$SCRATCH/run.out")"
+    else
+        data=$(awk '$NF == "way-data.txt" { print $2 }' "$SCRATCH/case/payload-modes")
+        tool=$(awk '$NF == "way-tool.sh" { print $2 }' "$SCRATCH/case/payload-modes")
+        [ "$data" = 100644 ] || got="way-data.txt is ${data:-missing} on the payload disk"
+        [ "$tool" = 100755 ] || got="$got, way-tool.sh is ${tool:-missing} on the payload disk"
+        run=$(dirname "$log")
+        [ "$(stat -c %a "$run")" = 700 ] || got="$got, the run folder is $(stat -c %a "$run")"
+        rm -rf "${run:?}"
+    fi
+    expect kept "$got" "run-instance under an inherited umask of $mask: the payload keeps its modes (0644, 0755), the run folder 0700"
+done
+rm -rf "$SCRATCH/payload-modes"
 rm -f "$SCRATCH/run-folder"
 
 # --- 4. tools/judge-boot.sh -----------------------------------------------------------------

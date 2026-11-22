@@ -689,6 +689,12 @@ FORMS = {
     0x1F01: 'uleb', 0x1F02: 'uleb', 0x1F20: 'off', 0x1F21: 'off',
 }
 DW_AT_PRODUCER, DW_AT_LANGUAGE = 0x25, 0x13
+DW_AT_MACROS, DW_AT_GNU_MACROS = 0x79, 0x2119
+# .debug_macro operations (DWARF 5 and the GNU extension it came from, version 4).
+MACRO_DEFINE, MACRO_UNDEF, MACRO_START_FILE, MACRO_END_FILE = 0x01, 0x02, 0x03, 0x04
+MACRO_DEFINE_STRP, MACRO_UNDEF_STRP, MACRO_IMPORT = 0x05, 0x06, 0x07
+MACRO_DEFINE_STRX, MACRO_UNDEF_STRX = 0x0B, 0x0C
+MAX_MACRO_OPS = 2_000_000
 DW_FORM_STRING, DW_FORM_STRP, DW_FORM_LINE_STRP, DW_FORM_IMPLICIT = 0x08, 0x0E, 0x1F, 0x21
 DW_UT_COMPILE, DW_UT_PARTIAL = 1, 3
 C_LANGUAGES = {0x01, 0x02, 0x0C, 0x1D, 0x2C, 0x3E}
@@ -859,7 +865,7 @@ class Dwarf:
         if code not in entries:
             raise Refused('a compile unit names an abbreviation that is not there')
         _tag, attributes = entries[code]
-        producer = language = None
+        producer = language = macros = None
         for attribute, form, constant in attributes:
             value, position = self.value(form, position, end, address_size, offset_size)
             if form == DW_FORM_IMPLICIT:
@@ -870,7 +876,83 @@ class Dwarf:
                     producer = b''                          # present, but not readable here
             elif attribute == DW_AT_LANGUAGE and isinstance(value, int):
                 language = value
-        return Unit(producer, language)
+            elif attribute in (DW_AT_MACROS, DW_AT_GNU_MACROS) and isinstance(value, int):
+                macros = value
+        unit = Unit(producer, language)
+        if macros is not None:
+            unit.command_line = self.command_line(macros)
+        return unit
+
+    def command_line(self, offset, depth=0):
+        """The command line's macro operations of one unit's .debug_macro table: the
+        definitions and removals at line 0 before the unit's first source file opens, in
+        order, as ('D'|'U', name, value). GCC 14 records the -D and -U options there (with
+        -g3) and not in its producer record."""
+        section = self.elf.section('.debug_macro')
+        if section is None:
+            raise Refused('a compile unit names a macro table, and there is no .debug_macro')
+        base, end = section[4], section[4] + section[5]
+        position = base + offset
+        if offset < 0 or position + 3 > end:
+            raise Refused('a macro table lies beyond its section')
+        version, flags = self.elf.u('<HB', position, end)
+        position += 3
+        if version not in (4, 5):
+            raise Refused('a macro table of a version this reader does not know')
+        offset_size = 8 if flags & 1 else 4
+        if flags & 2:
+            position += offset_size                         # the line table's offset
+        if flags & 4:
+            raise Refused('a macro table with its own operand forms')
+        found, ops = [], 0
+        while True:
+            if position >= end:
+                raise Refused('a macro table without its end')
+            ops += 1
+            if ops > MAX_MACRO_OPS:
+                raise Refused('a macro table with too many operations')
+            op = self.elf.data[position]
+            position += 1
+            if op == 0:
+                return found
+            if op == MACRO_END_FILE:
+                continue
+            if op == MACRO_IMPORT:
+                # GCC puts the predefined and command-line macros into an imported table that
+                # the unit imports before its first source file: follow it (bounded).
+                if position + offset_size > end:
+                    raise Refused('a macro import lies beyond its section')
+                target = int.from_bytes(self.elf.data[position:position + offset_size], 'little')
+                position += offset_size
+                if depth >= 4:
+                    raise Refused('macro imports nested too deeply')
+                found.extend(self.command_line(target, depth + 1))
+                continue
+            line, position = self.leb(position, end)
+            if op == MACRO_START_FILE:
+                return found                                # the command line is over
+            if op in (MACRO_DEFINE, MACRO_UNDEF):
+                stop = self.elf.data.find(b'\0', position, min(end, position + MAX_STRING + 1))
+                if stop < 0:
+                    raise Refused('a macro of the debug information without its end')
+                text, position = self.elf.data[position:stop], stop + 1
+            elif op in (MACRO_DEFINE_STRP, MACRO_UNDEF_STRP):
+                if position + offset_size > end:
+                    raise Refused('a macro operand lies beyond its section')
+                at = int.from_bytes(self.elf.data[position:position + offset_size], 'little')
+                position += offset_size
+                text = self.string(DW_FORM_STRP, at)
+                if text is None:
+                    raise Refused('a macro names a string that cannot be read')
+            elif op in (MACRO_DEFINE_STRX, MACRO_UNDEF_STRX):
+                _index, position = self.leb(position, end)
+                raise Refused('a macro names an indexed string: not read')
+            else:
+                raise Refused('a macro operation this reader does not know')
+            if line == 0:
+                kind = 'D' if op in (MACRO_DEFINE, MACRO_DEFINE_STRP) else 'U'
+                name, _, rest = text.decode('ascii', 'replace').partition(' ')
+                found.append((kind, name, rest))
 
 
 class Unit:
@@ -880,6 +962,19 @@ class Unit:
     def __init__(self, producer, language):
         self.producer = producer
         self.language = language
+        self.command_line = None                            # its macro table's command line
+
+    def fortify_level(self):
+        """From the macro table's command line: 'U' when _FORTIFY_SOURCE was last removed,
+        its value when last defined, '' when the command line never names it, None when the
+        unit carries no macro table."""
+        if self.command_line is None:
+            return None
+        last = ''
+        for kind, name, value in self.command_line:
+            if name == '_FORTIFY_SOURCE':
+                last = 'U' if kind == 'U' else (value or '1')
+        return last
 
     def gcc_c(self):
         """Whether the unit is C compiled by GCC (its record names GNU C, not C++)."""
@@ -1091,10 +1186,16 @@ class Judge:
             return 'yes' if last is not None and not last else 'no'
 
         def fortify(unit):
+            # GCC 15 writes -D and -U into the producer record; GCC 14 does not, and its
+            # evidence is the unit's macro table (-g3): the command line's last word on
+            # _FORTIFY_SOURCE. A GCC 14 unit without a macro table carries no evidence: 'no'.
             last = unit.last(r' -(D|U) ?_FORTIFY_SOURCE(?:=(\d+))?(?= |$)')
             if last is None:
                 major = unit.gcc_major()
-                return 'no' if major is None or major >= 15 else 'open'
+                if major is None or major >= 15:
+                    return 'no'
+                level = unit.fortify_level()
+                return 'yes' if level == '3' else 'no'
             if last[0] == 'U':
                 return 'no'
             return 'yes' if (last[1] or '1') == '3' else 'no'

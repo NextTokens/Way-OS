@@ -650,7 +650,8 @@ class Judge:
         """N2 (the Debian base): every file a package installed is there and is that package's
         file: its MD5 as dpkg recorded it (.md5sums), a diverted one at the place it was diverted
         to; every configuration file of a package as dpkg recorded it (Conffiles), unless
-        image/debian/conffile-edits names it, with its reason, as an edit of this project's."""
+        image/debian/conffile-edits names it, with its reason, as an edit of this project's: there,
+        and only there, a configuration file may differ or be absent (one entry, one exact path)."""
         if BASE == 'ubuntu':
             return
         edits = {row[0] for row in entries(ROOT / 'image/debian/conffile-edits')}
@@ -685,10 +686,12 @@ class Judge:
                 if len(fields) < 2 or fields[-1] == 'obsolete' or fields[0] in edits:
                     continue
                 name = canonical(fields[0])
-                if name in tree.files:
-                    checked += 1
-                    if hashlib.md5(tree.read(name)).hexdigest() != fields[1]:
-                        wrong.append(name)
+                if name not in tree.files:
+                    missing.append(name)
+                    continue
+                checked += 1
+                if hashlib.md5(tree.read(name)).hexdigest() != fields[1]:
+                    wrong.append(name)
         if missing:
             self.fail(f'files packages installed are missing: {missing[:5]}')
         if wrong:

@@ -176,6 +176,7 @@ tools/instance/payloads/desktop/apparmor-loads.sh	apt	1	mention	B10	comment
 tools/instance/payloads/desktop/run.sh	apt	1	mention	B10	local-data
 tools/instance/payloads/desktop/run.sh	apt-get	1	guest-pin	B10	Debian-only payload runs the pinned snapshot step before install; the host checks fetched indexes.
 tools/instance/payloads/way-prompt-prepare/test.sh	apt-get	1	guest-pin	B10	Debian-only payload runs the pinned snapshot step before install; the host checks fetched indexes.
+tools/release/guest-release.sh	apt-get	1	guest-pin	B7	Debian-only release step installs its signing tools in a builder guest after the snapshot step; the run has the network, so the host checks its indexes against the archive pins.
 tools/sanitize-dryrun.py	git-remote	1	computed	B10	CLI source may name a remote repository; require a local-path check before cloning.
 tools/sanitize-dryrun.py	git-remote	1	mention	B10	local-data
 tools/sanitize-dryrun.py	git-remote	3	mention	B10	local-operand

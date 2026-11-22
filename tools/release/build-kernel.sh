@@ -51,18 +51,11 @@ if [ "${WL_KERNEL_BUILDER:-host}" = guest ]; then
     grep -q "^module-signing guest modules=[0-9]* cert=$cert sign-file=[0-9a-f]\{64\}$" "$WL_KERNEL_OUT/.way-guest-built" || {
         echo 'way-release: the guest-built kernel does not record its modules signed in the guest with the release module certificate' >&2; exit 1; }
     prlimit --core=1:1 -- python3 tools/key-absent.py "$release/module.key" "$WL_KERNEL_OUT"
-    # The gate's manifest and signing record for the modules the guest signed (release.py
-    # record-guest-modules: one valid signature by the module role on each, the approval role's
-    # manifest of their bodies, each recorded as signed in the guest), which the release audit reads.
+    # The gate's manifest and record of these modules are made in the release guest step
+    # (tools/release/guest-release-run.sh, release.py record-guest-modules), not on this machine.
     rm -f "$gate"/*.manifest "$gate"/*.manifest.sig "$gate"/*.manifest.signed "$gate"/*.efi
-    modules=
-    while read -r obj; do
-        modules="$modules $WL_KERNEL_OUT/${obj%.o}.ko"
-    done < "$WL_KERNEL_OUT/modules.order"
-    # shellcheck disable=SC2086
-    prlimit --core=1:1 -- $tool record-guest-modules "$release" "$gate/modules.manifest" $modules
     rm -f "$WL/local/build/instance/modules-$(basename "$WL_KERNEL_OUT").img"
-    echo "way-release: kernel built and every module signed in the guest ($(grep '^module-signing ' "$WL_KERNEL_OUT/.way-guest-built")); the gate's manifest and record made for them"
+    echo "way-release: kernel built and every module signed in the guest ($(grep '^module-signing ' "$WL_KERNEL_OUT/.way-guest-built")); the gate's manifest and record are made in the release guest"
     exit 0
 fi
 # The file is replaced only when it differs, so an unchanged certificate does not

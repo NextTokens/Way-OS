@@ -50,23 +50,31 @@ export WL_KERNEL_OUT
 $tool check-project-key "$release" "$WL_SECUREBOOT_SCRATCH/keys/project.key"
 release_space
 sh image/secureboot/build.sh
-python3 "$WL_SECUREBOOT_SCRATCH/tools/usr/bin/virt-fw-vars" \
-    -i "$WL_SECUREBOOT_SCRATCH/firmware/blank.fd" \
-    --set-pk 9ee20b23-c64d-4cdb-a0b1-6db8c8510aad "$WL_SECUREBOOT_SCRATCH/keys/pk.crt" \
-    --add-kek 9ee20b23-c64d-4cdb-a0b1-6db8c8510aad "$WL_SECUREBOOT_SCRATCH/keys/kek.crt" \
-    --add-db 9ee20b23-c64d-4cdb-a0b1-6db8c8510aad "$release/boot.crt" \
-    --add-db 9ee20b23-c64d-4cdb-a0b1-6db8c8510aad "$release/kernel.crt" \
-    --add-db 9ee20b23-c64d-4cdb-a0b1-6db8c8510aad "$release/kernel-next.crt" \
-    $(sh image/secureboot/boot-entries.sh) \
-    --sb -o "$WL_SECUREBOOT_SCRATCH/firmware/enrolled.fd.new"
-# Moved into place: the keys of this scratch are held shared, and a reader sees one or the other.
-mv "$WL_SECUREBOOT_SCRATCH/firmware/enrolled.fd.new" "$WL_SECUREBOOT_SCRATCH/firmware/enrolled.fd"
 SOURCE_DATE_EPOCH=$(cat "$WL_SECUREBOOT_SCRATCH/builder/kernel/source-date-epoch")
 export SOURCE_DATE_EPOCH
 release_space
 rm -f "$WL_SECUREBOOT_OUT/way-release.qcow2"
-python3 tools/release/resign-image.py "$WL_SECUREBOOT_OUT/way-test.qcow2" \
-    "$release" "$WL_SECUREBOOT_OUT/way-release.qcow2"
+if [ "$DIST" = debian ]; then
+    # Owner decision 10: no signing or finalising step on this machine. The gate's approval of the
+    # guest-signed modules, the release image re-signed through the gate and the release firmware
+    # variables are made in a builder guest (tools/release/guest-release-run.sh); this machine
+    # stages, checks and copies.
+    sh tools/release/guest-release-run.sh
+else
+    python3 "$WL_SECUREBOOT_SCRATCH/tools/usr/bin/virt-fw-vars" \
+        -i "$WL_SECUREBOOT_SCRATCH/firmware/blank.fd" \
+        --set-pk 9ee20b23-c64d-4cdb-a0b1-6db8c8510aad "$WL_SECUREBOOT_SCRATCH/keys/pk.crt" \
+        --add-kek 9ee20b23-c64d-4cdb-a0b1-6db8c8510aad "$WL_SECUREBOOT_SCRATCH/keys/kek.crt" \
+        --add-db 9ee20b23-c64d-4cdb-a0b1-6db8c8510aad "$release/boot.crt" \
+        --add-db 9ee20b23-c64d-4cdb-a0b1-6db8c8510aad "$release/kernel.crt" \
+        --add-db 9ee20b23-c64d-4cdb-a0b1-6db8c8510aad "$release/kernel-next.crt" \
+        $(sh image/secureboot/boot-entries.sh) \
+        --sb -o "$WL_SECUREBOOT_SCRATCH/firmware/enrolled.fd.new"
+    # Moved into place: the keys of this scratch are held shared, and a reader sees one or the other.
+    mv "$WL_SECUREBOOT_SCRATCH/firmware/enrolled.fd.new" "$WL_SECUREBOOT_SCRATCH/firmware/enrolled.fd"
+    python3 tools/release/resign-image.py "$WL_SECUREBOOT_OUT/way-test.qcow2" \
+        "$release" "$WL_SECUREBOOT_OUT/way-release.qcow2"
+fi
 # The preview profile: no vendor anchor, no variable file that enrols a vendor is read.
 sh tools/release/audit.sh
 # Owner decision 9 on the release disk: only the release kernel, in the gate-signed form, can boot.

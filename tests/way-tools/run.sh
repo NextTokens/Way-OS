@@ -3644,6 +3644,12 @@ status=0
 PYTHONDONTWRITEBYTECODE=1 prlimit --core=1:1 python3 "$HERE/tests/way-image/check_callers_test.py" > "$SCRATCH/check-callers-test.out" 2>&1 || status=$?
 tail -n 1 "$SCRATCH/check-callers-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "every caller of the brand and kernel checks names its base (check_callers_test.py, exit status)"
+# On Debian the release steps that sign or finalise run in the builder guest, none on this machine
+# (tests/way-release/guest_release_test.py).
+status=0
+PYTHONDONTWRITEBYTECODE=1 prlimit --core=1:1 python3 "$HERE/tests/way-release/guest_release_test.py" > "$SCRATCH/guest-release-test.out" 2>&1 || status=$?
+tail -n 1 "$SCRATCH/guest-release-test.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "the release signing and finalising steps run in the builder guest on Debian (guest_release_test.py, exit status)"
 # The module signing in the kernel's guest build: the key absent from every output, staged on the
 # payload only (tests/way-tools/ksign_test.py).
 status=0

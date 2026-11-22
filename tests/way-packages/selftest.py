@@ -1653,6 +1653,102 @@ def build_console_case(work):
         result(f'Debian Secure Boot image: missing {prefix} stops the image build',
                done.returncode != 0 and prefix in done.stderr, done.stdout + done.stderr)
 
+def agentic_fresh_cases(work):
+    """The agentic image on the Debian fresh-root builder: its console mode requires the fresh
+    root's lines and its own; the builder's agentic step does nothing without the payload's
+    agentic/ folder (the standard image), refuses a record without the two programs, and otherwise
+    runs the package's own script inside the target root; the Debian path stages for that step
+    and never patches the builder's test.sh."""
+    spec = importlib.util.spec_from_file_location('build_console', ROOT / 'image/build-console.py')
+    checker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(checker)
+    console, record = work / 'agentic-console', work / 'agentic-rechecks'
+    fresh = [prefix + ' checked' for prefix, minimum in checker.required('debian-fresh') for _ in range(minimum)]
+    lines = [prefix + ' checked' for prefix, minimum in checker.required('debian-agentic') for _ in range(minimum)]
+
+    def run(kept, base='debian-agentic'):
+        console.write_text('\n'.join(kept) + '\n')
+        record.write_text('\n'.join(line for line in kept if line.startswith('WAY-ARCHIVE recheck ')) + '\n')
+        return subprocess.run([sys.executable, str(ROOT / 'image/build-console.py'), base,
+                               str(console), str(record)], capture_output=True, text=True)
+
+    done = run(lines)
+    result('debian-agentic: the fresh root\'s lines and the agentic package\'s pass',
+           done.returncode == 0 and set(fresh) < set(lines), done.stdout + done.stderr)
+    for prefix in ('WAY-AGENTIC programs built in the guest:', 'WAY-AGENTIC image package installed',
+                   'WAY-ARCHIVE recheck bootstrap:', 'WAY-PACKAGES apparmor seal:'):
+        done = run([line for line in lines if not line.startswith(prefix)])
+        result(f'debian-agentic: missing {prefix} stops the agentic image build',
+               done.returncode != 0 and prefix in done.stderr, done.stdout + done.stderr)
+    done = run(fresh)
+    result('debian-agentic: a standard fresh-root console is not an agentic image\'s',
+           done.returncode != 0 and 'WAY-AGENTIC' in done.stderr, done.stdout + done.stderr)
+    # The builder's agentic step, as image/debian/builder.sh defines it, with its helpers stubbed.
+    builder = (ROOT / 'image/debian/builder.sh').read_text()
+    step = re.search(r'^agentic\(\) \{\n.*?^\}\n', builder, re.M | re.S)
+    sequence = [line for line in builder.splitlines() if re.fullmatch(r'[a-z_]+', line)]
+    result('the builder runs its agentic step after the root\'s configuration, before its kernel and finish',
+           step is not None and sequence.count('agentic') == 1 and
+           sequence.index('root_configure') < sequence.index('agentic') < sequence.index('root_kernel')
+           < sequence.index('root_finish'), repr(sequence))
+    if step is None:
+        return
+    drain = '/usr/lib/way-agentic/console-drain'
+    agent = '/usr/lib/way-agentic/way-agentic'
+
+    def hook(name, staged, recorded):
+        folder = work / f'agentic-hook-{name}'
+        (folder / 'payload').mkdir(parents=True)
+        (folder / 'target/etc/way').mkdir(parents=True)
+        if staged:
+            (folder / 'payload/agentic').mkdir()
+        (folder / 'target/etc/way/guest-built').write_text(
+            ''.join(f'{"0" * 64}  {path}\n' for path in recorded))
+        script = ('set -eu\nfail() { echo "WAY-IMAGE FAILED $*"; exit 1; }\n'
+                  'in_root() { echo "in_root $*"; }\n' f'TARGET={folder}/target\n'
+                  + step.group(0) + 'agentic\necho step-done\n')
+        return subprocess.run(['sh', '-c', script], cwd=folder / 'payload', capture_output=True, text=True)
+
+    done = hook('standard', False, [])
+    result('the builder\'s agentic step is inert for the standard image (no agentic/ staged)',
+           done.returncode == 0 and done.stdout == 'step-done\n', done.stdout + done.stderr)
+    done = hook('lacking', True, [agent])
+    result('the builder\'s agentic step refuses a guest build without the console drain',
+           done.returncode == 1 and f'the agentic program {drain} is not in the guest build' in done.stdout
+           and 'in_root' not in done.stdout, done.stdout + done.stderr)
+    done = hook('agentic', True, [agent, drain])
+    result('the builder\'s agentic step installs the package inside the target root',
+           done.returncode == 0 and done.stdout.splitlines() == [
+               'WAY-AGENTIC programs built in the guest: way-agentic console-drain',
+               'in_root sh ./agentic/install-guest.sh --image', 'step-done'], done.stdout + done.stderr)
+    install = (ROOT / 'services/agentic/install-guest.sh').read_text()
+    image_steps = install.split('[ "${1:-}" = --image ] || exit 0\n', 1)
+    result('the package\'s --image steps install the agentic manifest and say so',
+           len(image_steps) == 2 and 'install -m 644 /way/payload/agentic.manifest /etc/way/agentic-manifest' in image_steps[1]
+           and "echo 'WAY-AGENTIC image package installed'" in image_steps[1], install[-400:])
+    # services/agentic/image.sh: every line that writes the builder's test.sh is on the earlier base's
+    # side; the Debian side runs the fresh root and its console mode.
+    source = (ROOT / 'services/agentic/image.sh').read_text().splitlines()
+    side, outside, debian = None, [], []
+    for line in source:
+        if line == 'if [ "$DIST" = ubuntu ]; then':
+            side = 'ubuntu'
+        elif line == 'else' and side == 'ubuntu':
+            side = 'debian'
+        elif line == 'fi' and side:
+            side = None
+        elif side == 'debian':
+            debian.append(line)
+        elif side is None and '$payload/test.sh' in line:
+            outside.append(line)
+        if side == 'debian' and '$payload/test.sh' in line:
+            outside.append(line)
+    debian_text = '\n'.join(debian)
+    result('the agentic image\'s Debian path leaves the builder\'s test.sh as the standard image staged it',
+           not outside and 'WL_INSTANCE_TARGET="$name"' in debian_text
+           and 'build-console.py debian-agentic' in debian_text and 'guest-disk' in debian_text, repr(outside))
+
+
 REFRESH = re.compile(r'apt-get\s+(-\S+\s+)*update|\bapt\s+(-\S+\s+)*update|apt-helper\s+(-\S+\s+)*download|apt\.systemd\.daily')
 
 
@@ -1706,6 +1802,7 @@ def main():
         debian_cases(work)
         apparmor_case(work)
         build_console_case(work)
+        agentic_fresh_cases(work)
         guest_build_cases(work)
         payload_cases(work)
         list_folder_cases(work)

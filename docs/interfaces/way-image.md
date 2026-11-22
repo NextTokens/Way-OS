@@ -328,7 +328,7 @@ and any member of the staged extension that is not one of its tracked files; it 
 first bytes only and does not look inside a tar, a compressed file or a script. On the built disk
 a program of ours is admitted only as recorded in `/etc/way/guest-built` and holding its policy
 row, compiled by the recorded Debian compilers (`docs/interfaces/way-linkpolicy.md`); a staged
-file's hash admits no program there. The comparison of compiler records shows which toolchain
+file's hash admits no program there. The agentic image on the Debian base is the standard image's fresh root with one step more: the payload's `agentic/` folder makes the guest build compile its two programs, and the builder's `agentic` step (`image/debian/builder.sh`) checks them in the guest build's record and installs the package into the target root (`services/agentic/install-guest.sh --image`) before the guest makes the disk final; without that folder the step does nothing. The comparison of compiler records shows which toolchain
 made a file, not where it was made: the place is shown by the record the guest step writes. The kernel, its modules and its boot files are not
 programs of the policy: they come from the kernel build and are checked as `kernel/README.md` and
 `tools/preview-kernels.py` say. On the earlier base, until it leaves the tree, only the Ask

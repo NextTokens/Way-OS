@@ -6,10 +6,12 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 # Either base (tools/instance/base.sh, "Bases" in docs/interfaces/way-instance.md), as
 # image/build.sh, whose staged payload this extends. On the Debian base nothing is compiled
-# here: the payload's agentic/ folder makes the builder guest's build (image/guest-build.sh)
-# compile way-agentic and console-drain beside the standard image's programs and record them in
-# /etc/way/guest-built; on the earlier base (until it leaves the tree) they are built here and
-# staged.
+# here and the builder's steps are not changed: the payload's agentic/ folder makes the fresh-root
+# builder's guest build (image/guest-build.sh) compile way-agentic and console-drain beside the
+# standard image's programs and record them in /etc/way/guest-built, and its agentic step
+# (image/debian/builder.sh) install this package into the target root, which the guest then makes
+# into the final disk; on the earlier base (until it leaves the tree) the programs are built here
+# and staged, and the package step is appended to that base's builder.
 DIST=${WL_INSTANCE_DIST:-debian}
 case "$DIST" in
 ubuntu|debian) ;;
@@ -51,6 +53,7 @@ fi
 # (image/packages/check.py --agentic-members), never the folders as they lie.
 members=$(python3 -I image/packages/check.py --agentic-members)
 (cd services/agentic && printf '%s\n' "$members" | xargs -d '\n' cp --parents -t "$payload/agentic")
+if [ "$DIST" = ubuntu ]; then
 # The base builder captures its deterministic archives at the end. Move that
 # capture after this package's installation in the private staged payload.
 grep -qx 'bash ./archive.sh' "$payload/test.sh" || {
@@ -69,46 +72,69 @@ sync
 echo 'WAY-AGENTIC image package installed'
 bash ./archive.sh
 GUEST
+fi
 # shellcheck disable=SC2086  # the two staged programs of the earlier base, or none
 (cd "$payload" && sha256sum agentic/*service $built_here agentic/way-action agentic/user-start agentic/user-runtime-clean agentic/user-failed agentic/examples/*) >"$payload/agentic.manifest"
 # On Debian the staging check runs again with agentic/ staged (image/packages/check.py --payload):
 # agentic/ must hold exactly the listed runtime files.
 [ "$DIST" = ubuntu ] || python3 -I image/packages/check.py --payload "$payload"
+if [ "$DIST" = ubuntu ]; then
 # Include the modified builder in the original image's exact binary manifest.
 sed -i '/  test.sh$/d' "$payload/manifest"
 (cd "$payload" && sha256sum test.sh agentic.manifest) >>"$payload/manifest"
+else
+# The builder is the standard image's, unchanged; the package's own record joins the manifest.
+(cd "$payload" && sha256sum agentic.manifest agentic/install-guest.sh) >>"$payload/manifest"
+fi
 name=way-agentic-image-$(date +%Y%m%d-%H%M%S)-$$
 builder_dir=$WL/local/build/instance
 [ "$DIST" = ubuntu ] || builder_dir=$WL/local/build/instance-debian
 printf '%s\n' "$builder_dir/$name.qcow2" > "$TMPDIR/active-builder-disk"
 # No timer or daily job runs in the builder guest (image/guest/scheduler.sh, which image/builder.sh
 # runs, requires it).
+if [ "$DIST" = ubuntu ]; then
 WL_INSTANCE_NO_SCHEDULER=1 WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT="$name" WL_INSTANCE_RESULTS_SIZE=4096M WL_INSTANCE_NET=1 WL_VM_MEMORY=3072 WL_VM_SECONDS=900 \
  sh tools/instance/run-instance.sh "$payload" >"$TMPDIR/build-instance.log" 2>&1 || { cat "$TMPDIR/build-instance.log"; exit 1; }
 grep '^WAY-\|^run-instance:' "$TMPDIR/build-instance.log"
 results_dir=$(sed -n 's@^run-instance: PASS .*results in \(.*\))$@\1@p' "$TMPDIR/build-instance.log" | tail -1)
 boot_archive=$results_dir/boot.tar.gz
-[ "$DIST" = ubuntu ] || boot_archive=-
-[ -f "$results_dir/root.tar.gz" ] && { [ "$boot_archive" = - ] || [ -f "$boot_archive" ]; } || {
+[ -f "$results_dir/root.tar.gz" ] && [ -f "$boot_archive" ] || {
     echo 'way-agentic: deterministic archives missing' >&2; exit 1;
 }
 outer_commit=$(sed -n 's/^outer_commit=//p' "$payload/manifest")
 kernel_commit=$(sed -n 's/^kernel_commit=//p' "$payload/manifest")
 python3 image/reproducible.py convert-raw "$builder_dir/$name.qcow2" "$TMPDIR/image.raw"
-if [ "$DIST" = ubuntu ]; then
-    rm "${WL:?}/local/build/instance/${name:?}.qcow2"
-    set -- $(python3 image/reproducible.py uuids "$TMPDIR/image.raw")
-else
-    rm "${WL:?}/local/build/instance-debian/${name:?}.qcow2"
-    # The Debian base's disk has no boot partition: /boot is in its root file system.
-    set -- $(python3 image/reproducible.py uuids "$TMPDIR/image.raw" --no-boot)
-fi
+rm "${WL:?}/local/build/instance/${name:?}.qcow2"
+set -- $(python3 image/reproducible.py uuids "$TMPDIR/image.raw")
 rm -f "$TMPDIR/active-builder-disk"
 old_root_uuid=$1 old_boot_uuid=$2
 python3 image/reproducible.py normalize "$TMPDIR/image.raw" \
     "$results_dir/root.tar.gz" "$boot_archive" \
     "$TMPDIR/canonical.raw" "$(cat "$payload/kernel/source-date-epoch")" "$outer_commit" "$kernel_commit" \
     "$payload/archive-excludes"
+else
+# The Debian base: the fresh root (image/build.sh's run, image/debian/builder.sh). The builder
+# installs the root onto an empty target drive, builds the policy's programs and this package's
+# two in the guest, installs the package (its agentic step), makes the disk final and is thrown
+# away; from here this machine only copies the disk the guest left (its record, checked) and
+# reads it. The time limit is the Secure Boot image's: the agentic recipe adds a Rust program.
+WL_INSTANCE_NO_SCHEDULER=1 WL_INSTANCE_BASE=base WL_INSTANCE_TARGET="$name" WL_INSTANCE_TARGET_SIZE=12G \
+    WL_INSTANCE_RESULTS_SIZE=16384M WL_INSTANCE_NET=1 WL_VM_MEMORY=3072 WL_VM_SECONDS=2400 \
+    sh tools/instance/run-instance.sh "$payload" >"$TMPDIR/build-instance.log" 2>&1 || { cat "$TMPDIR/build-instance.log"; exit 1; }
+grep '^WAY-\|^run-instance:' "$TMPDIR/build-instance.log"
+grep -q '^run-instance: PASS ' "$TMPDIR/build-instance.log"
+results_dir=$(sed -n 's@^run-instance: PASS .*results in \(.*\))$@\1@p' "$TMPDIR/build-instance.log" | tail -1)
+case "$results_dir" in "$WL"/local/tmp/*) ;; *) echo 'way-agentic: invalid builder results folder' >&2; exit 1 ;; esac
+# The fresh root's required console lines and this package's (image/build-console.py debian-agentic).
+python3 image/build-console.py debian-agentic "$TMPDIR/build-instance.log" "$results_dir/archive-rechecks.txt"
+python3 image/reproducible.py convert-raw "$builder_dir/$name.target.qcow2" "$TMPDIR/canonical.raw"
+rm "${WL:?}/local/build/instance-debian/${name:?}.target.qcow2"
+rm -f "$TMPDIR/active-builder-disk"
+python3 image/reproducible.py guest-disk "$TMPDIR/canonical.raw" "$results_dir/target-disk.sha256"
+old_root_uuid=$(prlimit --core=1:1 -- sed -n 's/^root_uuid=\([0-9a-f-]\{36\}\)$/\1/p' "$results_dir/builder-ids")
+[ -n "$old_root_uuid" ] || { echo 'way-agentic: the builder did not record its identifiers' >&2; exit 1; }
+old_boot_uuid=-
+fi
 rm -f "$TMPDIR/image.raw"
 # The strict brand check, as on the standard image this one extends, with the base's rules: only
 # a pass is accepted.

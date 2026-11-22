@@ -22,6 +22,8 @@
 #   root_packages     the package step's verify, run in the target root
 #   PLACE brand       (unit way-debbrand1): one call of its own script, after the package steps
 #   root_configure    this project's files, accounts, units, desktop, in the target root
+#   PLACE agentic     (unit way-agfresh): the agentic image's package into the target root; inert
+#                     unless the payload carries agentic/ (services/agentic/image.sh stages it)
 #   root_kernel       our kernel, its modules and the initrd, in the target root
 #   PLACE loader      (unit way-bootnames): the loader onto the target's boot and EFI partitions;
 #                     one replaceable step (today Debian's unsigned BIOS GRUB)
@@ -306,6 +308,22 @@ root_configure() {
     in_root sh ./root.sh configure
 }
 
+# PLACE agentic (unit way-agfresh). The agentic image (services/agentic/image.sh stages the payload's
+# agentic/ folder; every other image has none, and this step does nothing): its two programs are
+# the guest build's (guest_build compiles the policy's agentic rows when agentic/ is staged, and
+# records them), checked here in the root's record; its runtime files, units, examples and its
+# manifest (/etc/way/agentic-manifest, by which the image check knows the agentic image) are
+# installed into the target root by its own script, after root_configure, before root_finish.
+agentic() {
+    [ -d agentic ] || return 0
+    for path in /usr/lib/way-agentic/way-agentic /usr/lib/way-agentic/console-drain; do
+        grep -q "^[0-9a-f]\{64\}  $path\$" "$TARGET/etc/way/guest-built" ||
+            fail "the agentic program $path is not in the guest build's record"
+    done
+    echo 'WAY-AGENTIC programs built in the guest: way-agentic console-drain'
+    in_root sh ./agentic/install-guest.sh --image || fail 'the agentic image package'
+}
+
 root_kernel() {
     # Our kernel's modules, from the read-only modules drive mounted on the builder's own
     # /lib/modules/<release>, copied into the root; samples and test modules stay out.
@@ -445,6 +463,7 @@ guest_build
 root_packages
 brand
 root_configure
+agentic
 root_kernel
 loader
 root_finish

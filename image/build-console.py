@@ -40,7 +40,21 @@ REQUIRED_LINES = (
     (('debian-secureboot',), 'WAY-SECUREBOOT UKI assembled in the guest:', 1),
     (('debian-secureboot',), 'WAY-SECUREBOOT firmware made in the guest:', 1),
     (('debian-secureboot',), 'WAY-SECUREBOOT boot chain made and signed in the guest', 1),
+    # The agentic image on the fresh root (services/agentic/image.sh; image/debian/builder.sh
+    # agentic): its two programs in the guest build's record, its package installed in the root.
+    (('debian-agentic',), 'WAY-AGENTIC programs built in the guest:', 1),
+    (('debian-agentic',), 'WAY-AGENTIC image package installed', 1),
 )
+# A mode that requires every line of another mode as well as its own: the agentic image is the
+# fresh root's standard image with one package more.
+INHERITS = {'debian-agentic': 'debian-fresh'}
+MODES = ('ubuntu', 'debian', 'debian-fresh', 'debian-secureboot', 'debian-agentic')
+
+
+def required(base):
+    """The (prefix, minimum) pairs a console of this mode must hold."""
+    return [(prefix, minimum) for modes, prefix, minimum in REQUIRED_LINES
+            if base in modes or INHERITS.get(base) in modes]
 
 
 def fail(message):
@@ -53,14 +67,14 @@ def newline_lines(path, *, errors=None):
 
 
 def check(base, console, record):
-    if base not in ('ubuntu', 'debian', 'debian-fresh', 'debian-secureboot'):
+    if base not in MODES:
         fail('unknown base')
     lines = newline_lines(console, errors='replace')
-    for modes, prefix, minimum in REQUIRED_LINES:
-        if base in modes and sum(line.startswith(prefix) for line in lines) < minimum:
+    for prefix, minimum in required(base):
+        if sum(line.startswith(prefix) for line in lines) < minimum:
             fail(prefix)
     count = 0
-    if base in ('debian', 'debian-fresh', 'debian-secureboot'):
+    if base != 'ubuntu':
         if not record.is_file() or record.is_symlink():
             fail('the Debian recheck record')
         recorded = newline_lines(record)

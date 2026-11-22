@@ -55,7 +55,7 @@ tests/way-egress/host_test.py	AF_INET	5	mention	B10	fixture
 tests/way-egress/host_test.py	AF_INET6	1	mention	B10	fixture
 tests/way-egress/host_test.py	create_connection	1	mention	B10	fixture
 tests/way-egress/host_test.py	getaddrinfo	1	mention	B10	fixture
-tests/way-egress/host_test.py	vendor-name	2	mention	B10	fixture
+tests/way-egress/host_test.py	vendor-name	1	mention	B10	fixture
 tests/way-image/purge_plan_test.py	apt	2	mention	B10	fixture
 tests/way-image/purge_plan_test.py	apt-get	1	mention	B10	fixture
 tests/way-kshutdown/guest/kshutdown.c	AF_INET	4	mention	B10	fixture
@@ -88,7 +88,7 @@ tests/way-tools/run.sh	apt-get	3	mention	B10	fixture
 tests/way-tools/run.sh	apt-helper	1	mention	B10	comment
 tests/way-tools/run.sh	apt-helper	3	mention	B10	fixture
 tests/way-tools/run.sh	curl	1	mention	B10	comment
-tests/way-tools/run.sh	curl	19	mention	B10	fixture
+tests/way-tools/run.sh	curl	14	mention	B10	fixture
 tests/way-tools/sanitize_export_test.py	apt	2	mention	pubrules	fixture
 tests/way-tools/sanitize_export_test.py	git-remote	2	mention	B10	fixture
 tests/way-tools/source_guard_test.py	AF_INET	1	mention	B10	fixture
@@ -158,13 +158,9 @@ tools/instance/debian/apt-snapshot.sh	helper:probe	1	mention	B10	comment
 tools/instance/debian/apt-snapshot.sh	helper:probe	2	computed	B2/B10	Direct HTTPS probe assembles snapshot paths; resolve against signed index and archive pins.
 tools/instance/debian/apt-snapshot.sh	helper:probe	2	mention	B10	diagnostic
 tools/instance/debian/pin-update/versions.sh	apt-get	1	mention	B10	comment
-tools/instance/fetch-image.sh	curl	4	computed	B1/B10	Downloader serves both Debian and earlier-base branches; resolve each call after retirement.
-tools/instance/fetch-image.sh	helper:download	1	computed	B1/B10	Downloader helper serves the Debian branch; resolve the selected image source.
+tools/instance/fetch-image.sh	curl	2	pinned-source	B10	Debian cloud image and its SHA512SUMS are checked against both tracked image hashes.
 tools/instance/fetch-image.sh	helper:download	1	mention	B10	comment
-tools/instance/fetch-image.sh	helper:download	1	vendor	B1/B2	Downloader helper serves the retained earlier-base cloud image.
-tools/instance/fetch-image.sh	vendor-name	1	vendor	B1/B2	Earlier-base image branch names the vendor cloud image service.
-tools/instance/guest/apt-snapshot.sh	apt	1	mention	B10	comment
-tools/instance/guest/apt-snapshot.sh	apt-get	1	vendor	B1/B2	Earlier-base guest updates package indexes from its retained vendor archive.
+tools/instance/fetch-image.sh	helper:download	1	pinned-source	B10	Downloader receives the Debian image URL and checks both tracked hashes.
 tools/instance/payloads/boot-packages/derive.py	apt-get	1	guest-pin	B7	Debian-only payload downloads candidate packages with apt-get download after the snapshot step; the run has the network, so the host checks its indexes against the archive pins.
 tools/instance/payloads/boot-packages/derive.py	apt-get	1	mention	B7	comment
 tools/instance/payloads/boot-packages/derive.py	apt-get	1	mention	B7	diagnostic

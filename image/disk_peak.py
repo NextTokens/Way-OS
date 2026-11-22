@@ -103,7 +103,7 @@ def validated_paths(report):
 
 def marker_target(marker, path):
     target = Path(path.read_text().strip())
-    instance = private_directory(ROOT / 'local/build/instance', 'build',
+    instance = private_directory(ROOT / 'local/build/instance-debian', 'build',
                                  'instance disk directory')
     if not target.is_absolute() or target.is_symlink():
         raise ValueError(f'{marker} must name a private instance disk')

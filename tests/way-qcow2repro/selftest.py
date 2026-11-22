@@ -348,7 +348,7 @@ def main():
         monitor_work.mkdir(exist_ok=True)
         monitor_log = monitor_work / 'disk-peak-test.log'
         shell_pid = monitor_work / 'shell.pid'
-        instance_root = ROOT / 'local/build/instance'
+        instance_root = ROOT / 'local/build/instance-debian'
         instance_root.mkdir(parents=True, exist_ok=True)
         stamp = f'{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
         overlay = instance_root / f'run-{stamp}'
@@ -426,6 +426,13 @@ def main():
                                   'run-YYYYmmdd-HHMMSS-PID folder')
         else:
             raise AssertionError('invented overlay folder name accepted')
+        marker.write_text(str(ROOT / 'local/build/instance' / f'run-{stamp}'))
+        try:
+            disk_peak.marker_target('active-instance-disks', marker)
+        except ValueError as error:
+            assert str(error) == 'active-instance-disks must resolve inside the instance disk directory'
+        else:
+            raise AssertionError('an earlier instance folder was accepted for cleanup')
         alias = ROOT / f'local/build/way-qcow2repro-instance-alias-{os.getpid()}'
         alias.symlink_to(instance_root, target_is_directory=True)
         try:

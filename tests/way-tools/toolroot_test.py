@@ -5,6 +5,7 @@ BusyBox and C compiler that tools/mk-initramfs.sh takes from the selected tool r
 tools/toolroot-bin (the names cc and gcc), tools/toolroot-select.sh and tools/helper-origin.sh."""
 import ast
 import hashlib
+import json
 import importlib.util
 import io
 import lzma
@@ -324,13 +325,14 @@ class ToolrootTests(unittest.TestCase):
     @unittest.skipUnless((ROOT / 'local/toolroot-debian/kernel-rust/MANIFEST').is_file(),
                          'the Debian tool root has no kernel Rust compiler (run sh tools/fetch-toolroot.sh)')
     def test_kernel_rust_versions_are_the_builder_guests(self):
-        # The string the kernel's compiler writes is the one line of helper-origin.debian for it.
+        # Compiler equality (not provenance): the tool root's rustc-web is kernel-tools.list's version.
         kroot = ROOT / 'local/toolroot-debian'
         version = subprocess.check_output(
             [str(kroot / 'kernel-rust/usr/bin/rustc'), '--version'], text=True,
             env=dict(os.environ, LD_LIBRARY_PATH=f"{kroot}/kernel-rust/usr/lib/x86_64-linux-gnu:{kroot}/usr/lib/x86_64-linux-gnu")).strip()
-        lines = (ROOT / 'tools/helper-origin.debian').read_text().splitlines()
-        self.assertIn(version.replace('rustc ', 'rustc version ', 1), lines)
+        pinned_rustc = [line.split()[1] for line in (ROOT / 'tools/guest/kernel-tools.list').read_text().splitlines()
+                        if line.startswith('rustc-web ')][0]
+        self.assertTrue(version.startswith(f"rustc {pinned_rustc.split('+')[0]} "), (version, pinned_rustc))
         unpacked = {line.split()[0]: line.split()[1] for line in
                     (ROOT / 'local/toolroot-debian/kernel-rust/MANIFEST').read_text().splitlines()}
         pinned = {line.split()[0]: line.split()[1] for line in
@@ -473,6 +475,9 @@ def stand_in_kernel_rust(root):
         tool.write_text(
             '#!/bin/sh\n'
             '[ "${1:-}" != --version ] || { echo "' + name + ' 9.9.9 (stand-in)"; exit 0; }\n'
+            # cargo metadata: the fixture graph beside the root, or one package of no source.
+            '[ "${1:-}" != metadata ] || { cat "$(dirname "$0")/../../metadata.json" 2>/dev/null || '
+            'echo \'{"packages": [{"name": "local", "source": null, "dependencies": []}]}\'; exit 0; }\n'
             f'printf "%s\\n" "$@" > "$(dirname "$0")/../../{name}-argv"\n'
             f'printf "%s\\n" "${{RUSTC:-}}" "${{CARGO_INCREMENTAL:-}}" "${{CARGO_HOME:-}}" "${{RUSTUP_TOOLCHAIN:-}}" > "$(dirname "$0")/../../{name}-env"\n',
             encoding='ascii')
@@ -680,10 +685,10 @@ class ToolrootCcTest(unittest.TestCase):
     def run_cc(self, name, args, extra_env):
         env = {k: v for k, v in os.environ.items()
                if k not in ('WL_TOOLROOT', 'C_INCLUDE_PATH', 'LIBRARY_PATH', 'LD_LIBRARY_PATH',
-                            'RUSTUP_TOOLCHAIN')}
+                            'RUSTUP_TOOLCHAIN', 'CARGO_HOME')}
         env['PATH'] = f"{self.wrapper_dir}:{env.get('PATH', os.defpath)}"
-        env.update(extra_env)
-        return subprocess.run([name] + args, env=env, text=True, cwd=self.tmp.name,
+        env.update({k: v for k, v in extra_env.items() if k != '_cwd'})
+        return subprocess.run([name] + args, env=env, text=True, cwd=extra_env.get('_cwd', self.tmp.name),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               timeout=120, check=False)
 
@@ -1155,13 +1160,82 @@ class ToolrootCcTest(unittest.TestCase):
         rustc, incremental, home, toolchain = (self.debian / 'kernel-rust/cargo-env').read_text().splitlines()
         self.assertEqual(rustc, f'{self.wrapper_dir.resolve()}/kernel/rustc')
         self.assertEqual((incremental, toolchain), ('0', ''))
-        self.assertEqual(home, f'{self.repo}/local/tmp/cargo-kernel-home')
+        self.assertTrue(home.startswith(f'{self.repo}/local/tmp/cargo-kernel/home.'), home)
+        self.assertEqual(os.listdir(home), [])
+        # A fresh home for each run.
+        self.run_cc('cargo-kernel', ['test', '--offline'], root)
+        self.assertNotEqual((self.debian / 'kernel-rust/cargo-env').read_text().splitlines()[2], home)
         for args, extra, line in ((['test'], {}, '--offline is required'),
                                   (['test', '--offline'], {'RUSTFLAGS': '-L/usr/lib'}, 'RUSTFLAGS is set'),
-                                  (['+1.0.0', 'test', '--offline'], {}, 'a rustup toolchain (+1.0.0)')):
+                                  (['+1.0.0', 'test', '--offline'], {}, 'a rustup toolchain (+1.0.0)'),
+                                  (['test', '--offline', '--config', 'build.rustc-wrapper="/usr/bin/env"'], {},
+                                   "a caller's --config is refused"),
+                                  (['test', '--offline', '--config=build.rustc-wrapper="/usr/bin/env"'], {},
+                                   "a caller's --config=build.rustc-wrapper"),
+                                  (['test', '--offline'], {'CARGO_BUILD_RUSTC_WRAPPER': '/usr/bin/env'},
+                                   'CARGO_BUILD_RUSTC_WRAPPER is set'),
+                                  (['test', '--offline'], {'CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER': '/usr/bin/env'},
+                                   'CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER is set')):
             result = self.run_cc('cargo-kernel', args, dict(root, **extra))
             self.assertNotEqual(result.returncode, 0, args)
             self.assertIn(line, result.stderr, args)
+        argv_file = self.debian / 'kernel-rust/cargo-argv'
+        # The three places a cargo configuration can name a compiler wrapper: a caller's --config
+        # (above), CARGO_HOME, a .cargo/config(.toml) of the crate's folder or a parent. None
+        # reaches cargo.
+        home = Path(self.tmp.name) / 'caller-home'
+        home.mkdir(exist_ok=True)
+        (home / 'config.toml').write_text('[build]\nrustc-wrapper = "/usr/bin/env"\n', encoding='ascii')
+        result = self.run_cc('cargo-kernel', ['test', '--offline'], dict(root, CARGO_HOME=str(home)))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"the caller's CARGO_HOME ({home}) is not used", result.stderr)
+        self.assertNotEqual((self.debian / 'kernel-rust/cargo-env').read_text().splitlines()[2], str(home))
+        crate = Path(self.tmp.name) / 'outer/crate'
+        (crate / 'src').mkdir(parents=True, exist_ok=True)
+        (crate / 'Cargo.toml').write_text('[package]\nname = "c"\nversion = "0.1.0"\n', encoding='ascii')
+        for config_dir, name in ((crate, 'config.toml'), (crate.parent, 'config'), (crate.parent, 'config.toml')):
+            (config_dir / '.cargo').mkdir(exist_ok=True)
+            config = config_dir / '.cargo' / name
+            config.write_text('[build]\nrustc-wrapper = "/usr/bin/env"\n', encoding='ascii')
+            try:
+                for args, extra in ((['test', '--offline', '--manifest-path', str(crate / 'Cargo.toml')], {}),
+                                    ([f'--manifest-path={crate}/Cargo.toml', 'test', '--offline'], {}),
+                                    (['test', '--offline'], {'_cwd': str(crate)})):
+                    if argv_file.exists():
+                        argv_file.unlink()
+                    result = self.run_cc('cargo-kernel', args, dict(root, **extra))
+                    self.assertNotEqual(result.returncode, 0, (config, args))
+                    self.assertIn(f'a cargo configuration on the search path is refused: {config}', result.stderr)
+                    self.assertFalse(argv_file.exists(), (config, args))
+            finally:
+                config.unlink()
+        # A registry or git package, read by cargo metadata offline before compiling: refused by name.
+        metadata = self.debian / 'kernel-rust/metadata.json'
+        for source in ('registry+https://github.com/rust-lang/crates.io-index', 'git+https://example.invalid/x'):
+            metadata.write_text(json.dumps({'packages': [{'name': 'local', 'source': None, 'dependencies': [
+                {'name': 'farcrate', 'source': source}]}]}), encoding='ascii')
+            if argv_file.exists():
+                argv_file.unlink()
+            try:
+                result = self.run_cc('cargo-kernel', ['test', '--offline'], root)
+            finally:
+                metadata.unlink()
+            self.assertNotEqual(result.returncode, 0, source)
+            self.assertIn(f'a package from a registry or git: farcrate ({source}), a dependency of local', result.stderr)
+            self.assertFalse(argv_file.exists())
+        # clippy needs the tool root's own cargo-clippy and clippy-driver: never one on PATH.
+        result = self.run_cc('cargo-kernel', ['clippy', '--offline'], root)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('has no kernel Rust cargo-clippy', result.stderr)
+        for tool in ('cargo-clippy', 'clippy-driver'):
+            (kbin / tool).write_text('#!/bin/sh\n', encoding='ascii')
+            (kbin / tool).chmod(0o755)
+        try:
+            result = self.run_cc('cargo-kernel', ['clippy', '--offline'], root)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        finally:
+            for tool in ('cargo-clippy', 'clippy-driver'):
+                (kbin / tool).unlink()
         # kernel/rustc is rustc-kernel under the file name clippy's driver knows.
         result = subprocess.run([str(self.wrapper_dir / 'kernel/rustc'), '--way-resolve'], text=True,
                                 env=dict(os.environ, WL_TOOLROOT=str(self.debian), PATH=os.environ['PATH']),
@@ -1172,6 +1246,43 @@ class ToolrootCcTest(unittest.TestCase):
             result = self.run_cc(name, ['--version'], {'WL_TOOLROOT': 'local/empty-root'})
             self.assertNotEqual(result.returncode, 0, name)
             self.assertIn('run sh tools/fetch-toolroot.sh', result.stderr)
+
+    @unittest.skipUnless((ROOT / 'local/toolroot-debian/kernel-rust/usr/bin/cargo').is_file(),
+                         'the Debian tool root has no kernel Rust cargo (run sh tools/fetch-toolroot.sh)')
+    def test_real_cargo_kernel_refuses_a_registry_dependency(self):
+        crate = Path(self.tmp.name) / 'registry-crate'
+        (crate / 'src').mkdir(parents=True, exist_ok=True)
+        (crate / 'src/lib.rs').write_text('', encoding='ascii')
+        (crate / 'Cargo.toml').write_text('[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2021"\n'
+                                          '[dependencies]\nfarcrate = "1"\n', encoding='ascii')
+        env = {k: v for k, v in os.environ.items() if k not in ('CARGO_HOME', 'WL_TOOLROOT_BIN_ACTIVE')}
+        env.update({'WL_TOOLROOT': str((ROOT / 'local/toolroot-debian').resolve()),
+                    'CARGO_TARGET_DIR': str(Path(self.tmp.name) / 'registry-target')})
+        result = subprocess.run(['prlimit', '--core=1:1', '--', 'sh', str(ROOT / 'tools/toolroot-bin/cargo-kernel'),
+                                 'build', '--offline', '--manifest-path', str(crate / 'Cargo.toml')],
+                                env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                timeout=120, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('a package from a registry or git: farcrate (registry+', result.stderr)
+        self.assertNotIn('cargo-kernel: ', result.stderr.replace('toolroot-bin/cargo-kernel: ', ''))
+        self.assertFalse((Path(self.tmp.name) / 'registry-target').exists())
+
+    def test_fixed_toolchain_callers_keep_their_selection(self):
+        # hosttests/way-decide and way-store always selected cargo +1.93.1; an inherited
+        # WL_RUST_TOOLCHAIN does not change that under the default tool root.
+        machine = Path(self.tmp.name) / 'machine-cargo'
+        machine.mkdir(exist_ok=True)
+        (machine / 'cargo').write_text('#!/bin/sh\necho "machine cargo $1"\n', encoding='ascii')
+        (machine / 'cargo').chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT', 'WL_TOOLROOT_BIN_ACTIVE')}
+        env.update({'PATH': f'{self.wrapper_dir}:{machine}:/usr/bin:/bin', 'WL_RUST_TOOLCHAIN': '9.9.9'})
+        for unit in ('way-decide', 'way-store'):
+            (self.repo / 'hosttests' / unit).mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / 'hosttests' / unit / 'run.sh', self.repo / 'hosttests' / unit / 'run.sh')
+            result = subprocess.run(['sh', str(self.repo / 'hosttests' / unit / 'run.sh')], env=env, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, 'machine cargo +1.93.1\nmachine cargo +1.93.1\n', unit)
 
     def test_kernel_rust_names_under_the_default_root(self):
         # The machine's rustc and cargo with the toolchain kernel/base.env names, as before.
@@ -1259,7 +1370,9 @@ class ToolrootCcTest(unittest.TestCase):
                 (b'rustc version 1.85.1 (4eb161250 2025-03-15) (built from a source tarball)', 'debian'),
                 (b'rustc version 1.99.1 (58cf8f9c3 2026-10-13)', 'machine'),
                 # The kernel's compiler (rustc-web), and 1.96.0 strings that are not its own.
-                (b'rustc version 1.96.0 (ac68faa20 2026-05-25) (built from a source tarball)', 'debian'),
+                # It names no distribution, so it is not on the Debian list (a kernel module of a
+                # guest build is counted by the verified kernel output's manifest instead).
+                (b'rustc version 1.96.0 (ac68faa20 2026-05-25) (built from a source tarball)', 'machine'),
                 (b'rustc version 1.96.0 (ac68faa20 2026-05-25)', 'machine'),
                 (b'rustc version 1.96.0 (ac68faa20 2026-05-25) (built from a source tarball) ', 'machine'),
                 (b'rustc version 1.96.0 (0000000aa 2026-05-25) (built from a source tarball)', 'machine'))):

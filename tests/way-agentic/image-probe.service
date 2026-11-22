@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Test fixture, added only to the private installed disk used by image-action.py.
+[Unit]
+Description=Way agentic image walk worker and device-access probe
+After=systemd-user-sessions.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/lib/way-agentic/image-probe-test.py
+
+[Install]
+WantedBy=multi-user.target

@@ -346,12 +346,13 @@ the SHA-256 of the `InRelease` file. `base.sh` reads the file: its snapshot line
   (`archive-indexes.txt`) and a copy of each index (`archive-indexes/`) in the results.
 - **In the guest, before each later package transaction** (`sh /way/payload/.way-apt-snapshot.sh
   --recheck <step>`, after a pinned run): nothing is fetched (no step fetches the indexes again
-  after the proof, and a pinned index that is gone is a fault); the list folder holds what the
-  proof allows, every pinned index is there at its pinned SHA-256, and every other list is the
+  after the proof, and a pinned index that is gone is a fault); the list folder has exactly the
+  file names recorded at the proof, every pinned index is there at its pinned SHA-256, and every other list is the
   file its pinned index names (its SHA-256 in the signed text, of the file or, when APT keeps it
   compressed, of its text); APT's caches are dropped, to be made again from those lists. It
   prints `WAY-ARCHIVE recheck <step>: <n> indexes as pinned, <m> lists as they name them:
-  <archive>/<suite>=<sha256> ...`; a fault is a `WAY-ARCHIVE FAILED index ...` line and
+  <archive>/<suite>=<sha256> ...`; a fault is a `WAY-ARCHIVE FAILED index ...`,
+  `WAY-ARCHIVE FAILED list ...`, or `WAY-ARCHIVE FAILED the package lists in use ...` line and
   withdraws everything, as above. The Debian image's builder runs it before each package
   transaction ([way-image.md](way-image.md), "The Debian base"), the desktop layer before its one
   install.

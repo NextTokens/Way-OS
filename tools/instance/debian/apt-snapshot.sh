@@ -64,7 +64,7 @@
 #   On the host: steps 1 and 6 alone, on a pin file and a record (archive-indexes.txt); it
 #   changes nothing.
 set -eu
-here=$(cd "$(dirname "$0")" && pwd)
+here=$(cd "$(dirname "$0")" && pwd) || exit 1
 faults=0
 completed=""
 reported=""
@@ -159,8 +159,9 @@ list_shape() {
     find /var/lib/apt/lists/partial -mindepth 1 >> "$work/lists" 2>/dev/null || true
     while IFS= read -r list; do
         name=${list##*/}
-        if [ -d "$list" ] && [ ! -L "$list" ] && [ "$name" = auxfiles ] && [ -z "$(find "$list" -mindepth 1 | head -n 1)" ]; then
-            continue
+        if [ -d "$list" ] && [ ! -L "$list" ] && [ "$name" = auxfiles ]; then
+            first=$(find "$list" -mindepth 1 -print -quit) || failed "list $name: cannot read its entries"
+            [ -n "$first" ] || continue
         fi
         case "$list" in
         */partial/*) fault "list $name: a partial download was left by APT"; continue ;;
@@ -277,7 +278,7 @@ compare_pins() {
 if [ "${1:-}" = --check-pins ]; then
     [ $# -eq 4 ] || { echo "usage: apt-snapshot.sh --check-pins <pin file> <record> <scratch>" >&2; exit 2; }
     WL_ARCHIVE_INDEX_PINS=$(sed -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' "$2" 2>/dev/null) || WL_ARCHIVE_INDEX_PINS=""
-    WL_ARCHIVE_SNAPSHOT=$(printf '%s\n' "$WL_ARCHIVE_INDEX_PINS" | sed -n 's/^snapshot //p' | head -n 1)
+    WL_ARCHIVE_SNAPSHOT=$(printf '%s\n' "$WL_ARCHIVE_INDEX_PINS" | awk '/^snapshot / {print substr($0, 10); exit}') || failed "the snapshot pin cannot be read"
     parse_pins "$4"
     [ -f "$3" ] || fault "no record of the indexes ($3)"
     settle "the pins or the record cannot be compared"
@@ -285,7 +286,8 @@ if [ "${1:-}" = --check-pins ]; then
     echo "WAY-ARCHIVE pins match"
     exit 0
 fi
-[ "$(id -u)" = 0 ] && grep -q 'way.payload' /proc/cmdline || {
+uid=$(id -u) || failed "the guest identity cannot be read"
+[ "$uid" = 0 ] && grep -q 'way.payload' /proc/cmdline || {
     echo 'WAY-ARCHIVE FAILED refusing to change package sources outside an instance'; exit 2;
 }
 # From here on every exit withdraws (finish), a usage fault too.
@@ -309,7 +311,7 @@ fi
 . "$here/.way-archive"
 [ -z "$unpinned" ] || WL_ARCHIVE_SNAPSHOT=$unpinned
 is_time "$WL_ARCHIVE_SNAPSHOT" || failed 'no valid snapshot identifier'
-when=$(printf '%s' "$WL_ARCHIVE_SNAPSHOT" | sed 's/^\(....\)\(..\)\(..\)T\(..\)\(..\)\(..\)Z$/\1-\2-\3 \4:\5:\6 UTC/')
+when=$(printf '%s' "$WL_ARCHIVE_SNAPSHOT" | sed 's/^\(....\)\(..\)\(..\)T\(..\)\(..\)\(..\)Z$/\1-\2-\3 \4:\5:\6 UTC/') || failed "the snapshot time cannot be read"
 snapshot_seconds=$(date -u -d "$when" +%s 2>/dev/null) || failed "the snapshot time $WL_ARCHIVE_SNAPSHOT is no date"
 for url in "$WL_ARCHIVE_URL" "$WL_ARCHIVE_SECURITY_URL"; do
     case "$url" in
@@ -339,13 +341,16 @@ settle "the index pins cannot be used"
 # <key> <the file APT keeps it in>.
 : > "$work/wanted"
 for suite in $WL_ARCHIVE_SUITES; do
+    file=$(printf '%s' "${WL_ARCHIVE_URL#https://}/$WL_ARCHIVE_SNAPSHOT/dists/$suite/InRelease" | tr / _) ||
+        failed "index $suite: its list name cannot be formed"
     printf '%s/%s %s %s /etc/apt/keyrings/way-archive.pgp %s %s\n' "${WL_ARCHIVE_URL##*/}" "$suite" "$WL_ARCHIVE_URL" "$suite" \
-        "$WL_ARCHIVE_KEY" "$(printf '%s' "${WL_ARCHIVE_URL#https://}/$WL_ARCHIVE_SNAPSHOT/dists/$suite/InRelease" | tr / _)"
+        "$WL_ARCHIVE_KEY" "$file"
 done >> "$work/wanted"
 for suite in $WL_ARCHIVE_SECURITY_SUITES; do
+    file=$(printf '%s' "${WL_ARCHIVE_SECURITY_URL#https://}/$WL_ARCHIVE_SNAPSHOT/dists/$suite/InRelease" | tr / _) ||
+        failed "index $suite: its list name cannot be formed"
     printf '%s/%s %s %s /etc/apt/keyrings/way-security.pgp %s %s\n' "${WL_ARCHIVE_SECURITY_URL##*/}" "$suite" \
-        "$WL_ARCHIVE_SECURITY_URL" "$suite" "$WL_ARCHIVE_SECURITY_KEY" \
-        "$(printf '%s' "${WL_ARCHIVE_SECURITY_URL#https://}/$WL_ARCHIVE_SNAPSHOT/dists/$suite/InRelease" | tr / _)"
+        "$WL_ARCHIVE_SECURITY_URL" "$suite" "$WL_ARCHIVE_SECURITY_KEY" "$file"
 done >> "$work/wanted"
 [ -s "$work/wanted" ] || failed "no suite to fetch"
 
@@ -365,10 +370,11 @@ if [ -n "$recheck" ]; then
             fault "index $index: its list $file is gone (the indexes are proved once and never fetched again)"
             continue
         fi
-        sum=$(sha256sum < "$list" | cut -d' ' -f1)
-        pin=$(way_i=$index awk '$1 == ENVIRON["way_i"] { print $3 }' "$work/way-pins")
+        sum=$(sha256sum < "$list") || failed "index $index: its list $file cannot be read"
+        sum=${sum%% *}
+        pin=$(way_i=$index awk '$1 == ENVIRON["way_i"] { print $3 }' "$work/way-pins") || failed "index $index: its pin cannot be read"
         if [ "$sum" != "$pin" ]; then
-            owner=$(way_s=$sum awk '$3 == ENVIRON["way_s"] { print $1 }' "$work/way-pins")
+            owner=$(way_s=$sum awk '$3 == ENVIRON["way_s"] { print $1 }' "$work/way-pins") || failed "index $index: the digest owner cannot be read"
             fault "index $index: the list in use has sha256 $sum${owner:+, the pin of $owner,} not its pin ${pin:-(none)}"
             continue
         fi
@@ -382,8 +388,21 @@ if [ -n "$recheck" ]; then
 import hashlib, subprocess, sys, urllib.parse
 from pathlib import Path
 LISTS = Path("/var/lib/apt/lists")
+PROOF = Path("/etc/way/archive-list-files")
 SUFFIXES = (".gz", ".xz", ".lz4", ".zst", ".bz2", ".lzma")
 faults, count, owners = [], 0, []
+if not PROOF.is_file() or PROOF.is_symlink():
+    faults.append(f"list record {PROOF}: missing since the proof")
+else:
+    recorded = PROOF.read_text().splitlines()
+    actual = sorted(path.name for path in LISTS.iterdir()
+                    if path.is_file() and path.name != "lock")
+    if recorded != sorted(set(recorded)):
+        faults.append(f"list record {PROOF}: names are not a sorted unique set")
+    for name in sorted(set(recorded) - set(actual)):
+        faults.append(f"list {name}: missing since the proof")
+    for name in sorted(set(actual) - set(recorded)):
+        faults.append(f"list {name}: appeared since the proof")
 for line in Path(sys.argv[1]).read_text().splitlines():
     index, name = line.split(" ")
     text = (LISTS / name).read_text(errors="replace")
@@ -414,9 +433,13 @@ for path in sorted(LISTS.iterdir()):
     for suffix in SUFFIXES:
         if wanted.endswith(suffix):
             plain = wanted[:-len(suffix)]
+            break
     if plain != wanted and plain in entries:
-        text = subprocess.run(["/usr/lib/apt/apt-helper", "cat-file", str(path)], capture_output=True).stdout
-        if entries[plain] == hashlib.sha256(text).hexdigest():
+        done = subprocess.run(["/usr/lib/apt/apt-helper", "cat-file", str(path)], capture_output=True)
+        if done.returncode:
+            faults.append(f"list {name}: apt-helper could not read it (exit {done.returncode})")
+            continue
+        if entries[plain] == hashlib.sha256(done.stdout).hexdigest():
             count += 1
             continue
     faults.append(f"list {name}: not the file {wanted} that the pinned index {index} names")
@@ -429,7 +452,10 @@ print(count)
     fi
     # APT's caches are made again from the lists just checked.
     rm -f /var/cache/apt/pkgcache.bin /var/cache/apt/srcpkgcache.bin
-    echo "WAY-ARCHIVE recheck $recheck: $(wc -l < "$work/rechecked") indexes as pinned, $lists lists as they name them:$pairs"
+    checked_count=$(wc -l < "$work/rechecked") || failed "the recheck count could not be read"
+    line="WAY-ARCHIVE recheck $recheck: $checked_count indexes as pinned, $lists lists as they name them:$pairs"
+    printf '%s\n' "$line" >> "$out/archive-rechecks.txt" || failed "the recheck record could not be written"
+    printf '\n%s\n' "$line"
     completed=pinned
     exit 0
 fi
@@ -462,9 +488,9 @@ loose=$(awk '
         key = $1; value = $0; sub(/^[^ ]* */, "", value); sub(/;$/, "", value); gsub(/^"|"$/, "", value)
         last = key; sub(/::$/, "", last); sub(/.*::/, "", last)
         if (tolower(last) in switch_name && !(tolower(value) in plainly_false)) print key " " value
-    }' "$work/apt-config")
+    }' "$work/apt-config") || failed "APT's security settings cannot be read"
 [ -z "$loose" ] ||
-    failed "an APT setting accepts unsigned or weakly signed archives (only a plainly false value passes): $(printf '%s\n' "$loose" | head -n 3 | tr '\n' ' ')"
+    failed "an APT setting accepts unsigned or weakly signed archives (only a plainly false value passes): $loose"
 # Every other source goes: nothing the base disk configured may add versions.
 find /etc/apt/sources.list.d -mindepth 1 -maxdepth 1 -exec rm -rf {} +
 printf '# The package sources of this instance are in /etc/apt/sources.list.d/.\n' > /etc/apt/sources.list
@@ -486,18 +512,21 @@ clear_lists
 rm -f /var/cache/apt/*.bin
 n=0
 until ip route | grep -q '^default' || [ $n -ge 30 ]; do sleep 1; n=$((n + 1)); done
-started=$(date +%s)
+started=$(date +%s) || failed "the snapshot start time cannot be read"
 
 # 3. The indexes, through APT. An index APT refused is named with APT's own line about it.
 if ! apt-get update > "$log" 2>&1 || grep -Eq '^(W|E): ' "$log"; then
     while read -r index address suite keyring key file; do
-        said=$(grep -E '^(W|E|Err)' "$log" | grep -F "$address/$WL_ARCHIVE_SNAPSHOT $suite " | head -n 1 | cut -c1-300)
+        said=$(awk -v source="$address/$WL_ARCHIVE_SNAPSHOT $suite " '
+            /^(W|E|Err)/ && index($0, source) { print substr($0, 1, 300); exit }' "$log") ||
+            failed "index $index: APT's error line cannot be read"
         [ -z "$said" ] || fault "index $index (under the key $key): APT refused it: $said"
     done < "$work/wanted"
     tail -15 "$log"
     failed "the snapshot $WL_ARCHIVE_SNAPSHOT could not be used (see $log)"
 fi
-echo "WAY-ARCHIVE update seconds=$(( $(date +%s) - started ))"
+finished=$(date +%s) || failed "the snapshot end time cannot be read"
+echo "WAY-ARCHIVE update seconds=$(( finished - started ))"
 
 # 4. Every index asked for, no other, each signed by its own archive's key; every list APT keeps
 # is a regular file (no folder but an empty auxfiles/, no link) of an index asked for and of a
@@ -522,7 +551,8 @@ while read -r index address suite keyring key file; do
         continue
     fi
     # The Date field of the text the signature covers (sqv's output), not of the file as fetched.
-    date=$(sed -n 's/^Date: //p' "$work/text" | head -n 1 | tr ' ' '_')
+    date=$(awk '/^Date: / {value = substr($0, 7); gsub(/ /, "_", value); print value; exit}' "$work/text") ||
+        failed "index $index: its signed date cannot be read"
     printf '%s %s %s %s %s %s\n' "$index" "$address" "$suite" "${date:-none}" "$key" "$file" >> "$work/accepted"
 done < "$work/wanted"
 settle "the snapshot $WL_ARCHIVE_SNAPSHOT is not served as its sources ask"
@@ -566,9 +596,10 @@ rm -rf "${out:?}/archive-indexes"
 mkdir -p "$out/archive-indexes"
 while read -r index address suite date key file; do
     archive=${index%%/*}
-    import=$(sed -n "s|^$archive ||p" "$work/imports")
+    import=$(awk -v name="$archive" '$1 == name {print $2; exit}' "$work/imports") ||
+        failed "index $index: its import record cannot be read"
     if [ -z "$import" ]; then
-        reply=$(probe "$address/$WL_ARCHIVE_SNAPSHOT/dists/")
+        reply=$(probe "$address/$WL_ARCHIVE_SNAPSHOT/dists/") || failed "index $index: the import probe failed"
         code=${reply%% *} where=${reply#* }
         case "$code:$where" in
         30[1278]:/archive/"$archive"/*/dists/) import=${where#/archive/"$archive"/}; import=${import%/dists/} ;;
@@ -576,18 +607,20 @@ while read -r index address suite date key file; do
         *) import="" ;;
         esac
         if ! is_time "$import"; then
-            fault "index $index: the service did not say which import $WL_ARCHIVE_SNAPSHOT is (it answered $(printf '%s' "$reply" | cut -c1-200))"
+            fault "index $index: the service did not say which import $WL_ARCHIVE_SNAPSHOT is (it answered $reply)"
             continue
         fi
         printf '%s %s\n' "$archive" "$import" >> "$work/imports"
     fi
-    sha1=$(sha1sum "/var/lib/apt/lists/$file" | cut -d' ' -f1)
-    sum=$(sha256sum "/var/lib/apt/lists/$file" | cut -d' ' -f1)
-    reply=$(probe "$address/$import/dists/$suite/InRelease")
+    sha1=$(sha1sum "/var/lib/apt/lists/$file") || failed "index $index: its SHA-1 cannot be read"
+    sha1=${sha1%% *}
+    sum=$(sha256sum "/var/lib/apt/lists/$file") || failed "index $index: its SHA-256 cannot be read"
+    sum=${sum%% *}
+    reply=$(probe "$address/$import/dists/$suite/InRelease") || failed "index $index: the index probe failed"
     code=${reply%% *} where=${reply#* }
     case "$code:$where" in
     30[1278]:/file/"$sha1"/*|200:sha256:"$sum") ;;
-    *) fault "index $index: the import $import serves another index ($(printf '%s' "$reply" | cut -c1-200)) than the one APT accepted (sha1 $sha1)"; continue ;;
+    *) fault "index $index: the import $import serves another index ($reply) than the one APT accepted (sha1 $sha1)"; continue ;;
     esac
     echo "WAY-ARCHIVE index $index import=$import sha256=$sum date=$date signer=$key"
     printf '%s %s %s %s %s %s\n' "$index" "$import" "$sum" "$date" "$key" "$file" >> "$out/archive-indexes.txt"
@@ -610,7 +643,18 @@ if [ -n "$unpinned" ]; then
 fi
 # 6. Against the pins.
 compare_pins "$out/archive-indexes.txt" "$work" || failed "the indexes of the snapshot $WL_ARCHIVE_SNAPSHOT are not the pinned ones"
+# The set APT fetched at this proof is fixed until another proof. Package transactions do not
+# add or remove list files; a later recheck requires these names as well as their signed bytes.
+mkdir -p /etc/way || failed "the list record directory could not be made"
+python3 -I -c '
+from pathlib import Path
+folder = Path("/var/lib/apt/lists")
+print("\n".join(sorted(path.name for path in folder.iterdir()
+                       if path.is_file() and path.name != "lock")))
+' > "$work/list-files" || failed "the list names could not be recorded"
+install -m 644 "$work/list-files" /etc/way/archive-list-files || failed "the list record could not be installed"
 # The expiry check is off for a snapshot (Check-Valid-Until: no): the age of the pin is shown.
-echo "WAY-ARCHIVE pin snapshot=$WL_ARCHIVE_SNAPSHOT age-days=$(( ($(date -u +%s) - snapshot_seconds) / 86400 ))"
+now=$(date -u +%s) || failed "the current time cannot be read"
+echo "WAY-ARCHIVE pin snapshot=$WL_ARCHIVE_SNAPSHOT age-days=$(( (now - snapshot_seconds) / 86400 ))"
 echo "WAY-ARCHIVE snapshot=$WL_ARCHIVE_SNAPSHOT"
 completed=pinned

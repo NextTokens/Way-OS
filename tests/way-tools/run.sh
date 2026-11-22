@@ -2204,7 +2204,7 @@ if [ "$2" != -c ]; then
     printf '%s\n' "$3" > "$4"
     exit 0
 fi
-if [ -f "${4:-}" ]; then
+if [ "$#" -eq 3 ] || [ -f "${4:-}" ]; then
     exec /usr/bin/python3 "$@"
 fi
 path=${4#https://snapshot.debian.org}
@@ -2226,7 +2226,7 @@ chmod 755 "$SB/id" "$SB/ip" "$SB/apt-config" "$SB/apt-get" "$SB/sqv" "$SB/python
 # step_copy <step>: the step with the instance's paths under $SR, written out whole (so that
 # a path in a quoted string moves too).
 step_copy() {
-    sed -e "s#/etc/apt#$SR/etc/apt#g" -e "s#/var/lib/apt#$SR/var/lib/apt#g" -e "s#/var/cache/apt#$SR/var/cache/apt#g" \
+    sed -e "s#/etc/apt#$SR/etc/apt#g" -e "s#/etc/way#$SR/etc/way#g" -e "s#/var/lib/apt#$SR/var/lib/apt#g" -e "s#/var/cache/apt#$SR/var/cache/apt#g" \
         -e "s#/usr/share/keyrings#$SR/usr/share/keyrings#g" -e "s#/usr/lib/apt#$SR/usr/lib/apt#g" -e "s#/proc/cmdline#$SR/proc/cmdline#g" \
         -e "s#/dev/kmsg#$SR/dev/kmsg#g" -e "s#/way/results#$SR/way/results#g" -e "s#/run/way-archive#$SR/run/way-archive#g" \
         -e "s#:-/run}#:-$SR/run}#g" "$1"
@@ -2240,7 +2240,7 @@ expect "no path outside" "$got" "the step played on the host: every instance pat
 # cache and a downloaded package; the payload disk with the step's copy and its record.
 step_root() {
     rm -rf "${SR:?}"
-    mkdir -p "$SR/etc/apt/sources.list.d" "$SR/etc/apt/apt.conf.d" "$SR/etc/apt/trusted.gpg.d" \
+    mkdir -p "$SR/etc/apt/sources.list.d" "$SR/etc/apt/apt.conf.d" "$SR/etc/apt/trusted.gpg.d" "$SR/etc/way" \
         "$SR/var/lib/apt/lists/partial" "$SR/var/lib/apt/lists/auxfiles" "$SR/var/cache/apt/archives/partial" \
         "$SR/usr/share/keyrings" "$SR/proc" "$SR/dev" "$SR/way/results" "$SR/run" "$SR/payload" "$SR/results"
     printf 'Types: deb\nURIs: https://deb.debian.org/debian\nSuites: trixie\nComponents: main\n' > "$SR/etc/apt/sources.list.d/debian.sources"
@@ -2327,7 +2327,11 @@ recheck_root() {
     pin=""
     for name in snapshot.debian.org_archive_debian_${T0}_dists_trixie_ snapshot.debian.org_archive_debian_${T0}_dists_trixie-updates_ \
         snapshot.debian.org_archive_debian-security_${T0}_dists_trixie-security_; do
-        printf 'packages of %s\n' "$name" > "$SR/var/lib/apt/lists/${name}main_binary-amd64_Packages"
+        if [ "${1:-}" = empty ] && [ "$name" = "$RT" ]; then
+            : > "$SR/var/lib/apt/lists/${name}main_binary-amd64_Packages"
+        else
+            printf 'packages of %s\n' "$name" > "$SR/var/lib/apt/lists/${name}main_binary-amd64_Packages"
+        fi
         listed=$(sha256sum < "$SR/var/lib/apt/lists/${name}main_binary-amd64_Packages" | cut -d' ' -f1)
         printf -- '-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\nOrigin: Debian\nSHA256:\n %s 99 main/binary-amd64/Packages\n %s 99 main/binary-amd64/Packages.gz\n-----BEGIN PGP SIGNATURE-----\nsignature\n' \
             "$listed" "$(printf '%064d' 0)" > "$SR/var/lib/apt/lists/${name}InRelease"
@@ -2349,6 +2353,8 @@ recheck_root() {
         printf 'WL_ARCHIVE_INDEX_PINS="snapshot %s\n%s"\n' "$T0" "${pin%
 }"
     } > "$SR/payload/.way-archive"
+    find "$SR/var/lib/apt/lists" -mindepth 1 -maxdepth 1 -type f ! -name lock -printf '%f\n' |
+        LC_ALL=C sort > "$SR/etc/way/archive-list-files"
 }
 RT=snapshot.debian.org_archive_debian_${T0}_dists_trixie_
 RU=snapshot.debian.org_archive_debian_${T0}_dists_trixie-updates_
@@ -2363,9 +2369,24 @@ expect "status 0" "$got" "the step's recheck: the proven lists pass, each index 
 recheck_root
 gzip -n < "$SR/var/lib/apt/lists/${RT}main_binary-amd64_Packages" > "$SR/var/lib/apt/lists/${RT}main_binary-amd64_Packages.gz"
 rm "$SR/var/lib/apt/lists/${RT}main_binary-amd64_Packages"
+find "$SR/var/lib/apt/lists" -mindepth 1 -maxdepth 1 -type f ! -name lock -printf '%f\n' |
+    LC_ALL=C sort > "$SR/etc/way/archive-list-files"
 stepped -- --recheck sync
 expect "status 0" "status $status$(grep -m 1 'FAILED' "$SCRATCH/step.out" | sed 's/^/, /')" \
     "the step's recheck: a list kept compressed passes by its text's digest"
+recheck_root empty
+printf 'not a compressed package list\n' > "$SR/var/lib/apt/lists/${RT}main_binary-amd64_Packages.gz"
+rm "$SR/var/lib/apt/lists/${RT}main_binary-amd64_Packages"
+find "$SR/var/lib/apt/lists" -mindepth 1 -maxdepth 1 -type f ! -name lock -printf '%f\n' |
+    LC_ALL=C sort > "$SR/etc/way/archive-list-files"
+stepped -- --recheck sync
+withdrawn_step "a failed list helper cannot pass even for an empty pinned list, and names the file" 1 \
+    "list ${RT}main_binary-amd64_Packages.gz: apt-helper could not read it"
+recheck_root
+rm "$SR/var/lib/apt/lists/${RT}main_binary-amd64_Packages"
+stepped -- --recheck sync
+withdrawn_step "a list removed since the proof fails and names the file" 1 \
+    "list ${RT}main_binary-amd64_Packages: missing since the proof"
 recheck_root
 cp "$SR/var/lib/apt/lists/${RU}InRelease" "$SR/var/lib/apt/lists/${RT}InRelease"
 stepped -- --recheck boot-purge
@@ -2977,6 +2998,11 @@ status=0
 WL_TOOLS_TEST_SCRATCH="$SCRATCH" sh "$HERE/tests/way-apparmor/guard_test.sh" > "$SCRATCH/apparmor-guard-test.out" 2>&1 || status=$?
 grep -v '^guard-test: ok ' "$SCRATCH/apparmor-guard-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "the AppArmor guard of the desktop layer's install: refusals, dropped records, the loader's lines (tests/way-apparmor/guard_test.sh, exit status)"
+
+status=0
+WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -B "$HERE/tests/way-image/scheduler_host_test.py" > "$SCRATCH/scheduler-host-test.out" 2>&1 || status=$?
+grep -v '^scheduler-host: ok ' "$SCRATCH/scheduler-host-test.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "the masked timer's file jobs and manager errors (scheduler_host_test.py, exit status)"
 
 # --- 14. the source bundle's offline checks --------------------------------------------------
 status=0

@@ -859,6 +859,10 @@ class ToolrootCcTest(unittest.TestCase):
             else:
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.strip(), os.path.realpath(found), selected)
+                # It runs as the machine's rustc (a rustup proxy keeps its name).
+                result = self.run_cc('rustc', ['--version'], extra)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(result.stdout.startswith('rustc '), result.stdout)
         self.assertFalse((self.debian / 'rust-argv').exists())
 
     def test_rustc_other_root_takes_its_compiler(self):

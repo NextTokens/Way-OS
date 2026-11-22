@@ -26,8 +26,22 @@ fail() { echo "toolroot-bin/rustc: $*" >&2; exit 1; }
 toolroot_select || exit 1
 
 if [ "$WL_TOOLROOT_DEFAULT" = 1 ]; then
-    found=$(toolroot_machine_program rustc "$here") || exit 1
-    if [ "${1:-}" = --way-resolve ]; then printf '%s\n' "$found"; exit 0; fi
+    # The machine's rustc as PATH names it, not the file a link resolves to: a rustup proxy
+    # is a link to rustup, which acts as the tool its own name says.
+    found=
+    saved_ifs=$IFS
+    IFS=:
+    for dir in $PATH; do
+        [ -n "$dir" ] || continue
+        [ "$(cd "$dir" 2>/dev/null && pwd -P)" != "$here" ] || continue
+        if [ -f "$dir/rustc" ] && [ -x "$dir/rustc" ]; then
+            found=$dir/rustc
+            break
+        fi
+    done
+    IFS=$saved_ifs
+    [ -n "$found" ] || fail "no rustc in PATH"
+    if [ "${1:-}" = --way-resolve ]; then readlink -f -- "$found"; exit 0; fi
     exec "$found" "$@"
 fi
 

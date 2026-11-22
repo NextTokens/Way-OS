@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # GUEST ONLY, in the Debian instance: the payload's run.sh that makes the kernel builder's
 # prepared disk, once (tools/build-kernel-guest.sh keeps the disk with WL_INSTANCE_COMMIT). It
-# grows the root file system to the disk the host made (20G or more), installs exactly the tools
-# of kernel-tools.list (each at its pinned version, from the pinned archive snapshot, the only
+# installs exactly the tools of kernel-tools.list (each at its pinned version, from the pinned archive snapshot, the only
 # package source), checks every one, and records them in /etc/way/kernel-tools. Builds then
-# start from this disk without a network and install nothing.
+# start from this disk without a network and install nothing; they build on a scratch disk of
+# their own, so this disk keeps the base's size.
 set -eu
 [ "$(id -u)" = 0 ] && [ "$PWD" = /way/payload ] && grep -q 'way.payload' /proc/cmdline &&
     [ "$(findmnt -n -o SOURCE /)" = /dev/vda1 ] || {
@@ -15,17 +15,6 @@ fail() { echo "WAY-KTOOLS FAILED $*"; exit 1; }
 here=/way/payload
 DEBIAN_FRONTEND=noninteractive
 export DEBIAN_FRONTEND
-# The root partition is the disk's last: it grows to the disk's end, then its file system.
-if command -v growpart > /dev/null; then
-    growpart /dev/vda 1 > "$WAY_RESULTS/grow.log" 2>&1 || grep -q NOCHANGE "$WAY_RESULTS/grow.log" ||
-        { cat "$WAY_RESULTS/grow.log"; fail 'the root partition could not be grown'; }
-else
-    { sfdisk --relocate gpt-bak-std /dev/vda && echo ', +' | sfdisk --no-reread --force -N 1 /dev/vda &&
-        partx -u /dev/vda; } > "$WAY_RESULTS/grow.log" 2>&1 ||
-        { cat "$WAY_RESULTS/grow.log"; fail 'the root partition could not be grown'; }
-fi
-resize2fs /dev/vda1 >> "$WAY_RESULTS/grow.log" 2>&1 || { cat "$WAY_RESULTS/grow.log"; fail 'the root file system could not be grown'; }
-echo "WAY-KTOOLS root $(df -h --output=size,avail / | tail -n 1 | tr -s ' ')"
 n=0
 until ip route | grep -q '^default' || [ $n -ge 30 ]; do sleep 1; n=$((n + 1)); done
 ip route | grep -q '^default' || fail 'no network for the archive snapshot (WL_INSTANCE_NET=1)'

@@ -68,8 +68,12 @@
   sets them to its prefix maps (docs/interfaces/way-reprobuild.md, with the paths it refuses).
 - **The guest build** (`WL_KERNEL_BUILDER=guest`, `tools/build-kernel-guest.sh`): the same
   configuration is built in the Debian builder guest (`tools/guest/build-kernel.sh`) with
-  Debian's tools from the pinned archive snapshot (`tools/instance/debian/archive-pins`),
-  installed into that throwaway instance only. The Rust compiler there is Debian's `rustc-web`
+  Debian's tools from the pinned archive snapshot (`tools/instance/debian/archive-pins`), each at
+  the exact version `tools/guest/kernel-tools.list` names, installed once into the builder's
+  prepared disk (`tools/guest/kernel-tools.sh`, kept as `kbuild-<digest>.qcow2`); every build
+  starts from that disk without a network, checks the tools, and builds on a sparse scratch disk
+  of its own (`WL_KERNEL_GUEST_DISK`, default 40G), failing at once with less free space than
+  `WL_KERNEL_GUEST_MIN_FREE_MB` (default 16000). The Rust compiler there is Debian's `rustc-web`
   (1.96 at the pin), not the default `rustc` (1.85.1): the Rust code of `drivers/way` calls
   `as_chunks`, which is stable from 1.88. The tree is rebuilt in the guest from the tracked inputs
   (the pinned tarball and `kernel/series`, checked against `kernel/series.tree` as
@@ -78,12 +82,13 @@
   guest `tools/build-kernel.sh` runs with `WL_KERNEL_TOOLCHAIN=debian` (refused on any other
   system): every tool is the system's own, nothing of the tool root, and Kbuild is given
   `RUSTC`, `HOSTRUSTC` and `RUST_LIB_SRC` (the library sources, mapped to `/rust/library` in
-  `KRUSTFLAGS`). The results come back as files with a manifest of SHA-256 digests (the kernel
-  image, the modules, the map, the configuration and release, the module lists, the type
-  information as `vmlinux.btf`), checked before they enter the output; `.way-guest-built` there
-  records the tools, the compilers and the digest of `vmlinux`, which stays in the guest. Such an
-  output holds no build tree: a host build into it, and an external module build (`M=`) on it,
-  are refused. `tools/kernel-variant.sh` gives it its own output (ending in `-guest`) and stamp.
+  `KRUSTFLAGS`). Fragments from outside the checkout (a scratch's `signing.config`) are staged by
+  content, and a file a fragment names relative to the output (`CONFIG_MODULE_SIG_KEY`) is put
+  into the guest's output first. The results come back as files with a manifest of SHA-256
+  digests (the files of `tools/guest/kernel-export.list` and every module), checked before they
+  enter the output; `.way-guest-built` there records the pinned tools, the compilers, the
+  fragments' digests and the scratch disk's free space. Such an output holds no configured build
+  tree: a host build into it, and an external module build (`M=`) on it, are refused. `tools/kernel-variant.sh` gives it its own output (ending in `-guest`) and stamp.
   The guest takes one of the two build slots, not the guest lane, with at most 8 virtual CPUs.
   What the dependant check does not prove: it compares final configurations, so a future
   default of the hardening that a later fragment explicitly turns off has the same final value

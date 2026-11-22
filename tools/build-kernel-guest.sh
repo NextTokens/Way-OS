@@ -13,10 +13,12 @@
 #   - the configuration: the same fragments, through the same tools/build-kernel.sh (with
 #     Debian's toolchain, WL_KERNEL_TOOLCHAIN=debian), with the same fixed values for
 #     reproducibility: the build identity, the time stamp, the path maps.
-# The results come back as files with a manifest of their SHA-256 digests (the kernel image,
-# the modules, the map, the configuration, the type information), checked here before anything
-# is put into the output; the output gets .way-guest-built (the guest's record of tools,
-# compilers and the digest of vmlinux, which stays in the guest) and is never a host build tree.
+# The results come back as files with a manifest of their SHA-256 digests (the files of
+# tools/guest/kernel-export.list: the kernel image, vmlinux with its type information, the map,
+# the configuration, the module lists, the signing program; and every module), checked here
+# before anything is put into the output; the output gets .way-guest-built (the guest's record of
+# the pinned tools, the compilers, the fragments' digests and the scratch disk's free space) and
+# is never a host build tree.
 #
 # The guest is CPU work, not a timing-sensitive test: it does not take the guest lane. It takes
 # one of the two kernel build slots (local/locks/build.0, build.1) as a host build does, with at
@@ -178,18 +180,20 @@ cp "$WL/tools/guest/kernel-tools.list" "$payload/kernel-tools.list"
 cp "$WL/tools/guest/kernel-export.list" "$payload/export.list"
 printf '%s\n' "${WL_KERNEL_GUEST_MIN_FREE_MB:-16000}" > "$payload/min-free-mb"
 
-# The builder's prepared disk: an overlay of the Debian base, grown to WL_KERNEL_GUEST_DISK
-# (default 40G; a sparse file), with the pinned tools installed once by tools/guest/kernel-tools.sh
-# from the pinned snapshot, kept as kbuild-<digest>.qcow2 among the base's prepared disks. The
-# digest covers the tool list, that script, the archive pins and the size, so a change makes a
-# new disk. Every build starts from it read-only, through an overlay of its own, without a
-# network. Made under local/locks/kguest-disk.lock, so two builds never make it twice.
+# The builder's prepared disk: an overlay of the Debian base with the pinned tools installed once
+# by tools/guest/kernel-tools.sh from the pinned snapshot, kept as kbuild-<digest>.qcow2 among the
+# base's prepared disks. The digest covers the tool list, that script and the archive pins, so a
+# change makes a new disk. Every build starts from it read-only, through an overlay of its own,
+# without a network, and builds on a scratch disk of its own of WL_KERNEL_GUEST_DISK (default
+# 40G, at least 20G; a sparse file, thrown away with the run). The scratch disk, not a larger
+# root: a disk larger than its partition table makes the kernel warn at boot, which fails the run.
+# Made under local/locks/kguest-disk.lock, so two builds never make it twice.
 disk_size=${WL_KERNEL_GUEST_DISK:-40G}
 case "$disk_size" in [0-9]*G) ;; *) fail "WL_KERNEL_GUEST_DISK $disk_size: a size in G" ;; esac
-[ "${disk_size%G}" -ge 20 ] || fail "WL_KERNEL_GUEST_DISK $disk_size: the builder's disk is 20G or more"
+[ "${disk_size%G}" -ge 20 ] || fail "WL_KERNEL_GUEST_DISK $disk_size: the build's scratch disk is 20G or more"
 instance_out=$(WL="$WL" WL_INSTANCE_DIST=debian sh -c '. "$WL/tools/instance/base.sh" && printf %s "$INSTANCE_OUT"')
 layer=kbuild-$( { cat "$WL/tools/guest/kernel-tools.list" "$WL/tools/guest/kernel-tools.sh" \
-    "$WL/tools/instance/debian/archive-pins"; echo "$disk_size"; } | sha256sum | cut -c1-12)
+    "$WL/tools/instance/debian/archive-pins"; } | sha256sum | cut -c1-12)
 # Runs "$@" (assignments, then the command) with the kernel the builder guest boots, and with no
 # network unless an assignment asks for one: env's own options come first.
 boot_env() {
@@ -203,17 +207,15 @@ mkdir -p "$WL/local/locks"
 exec 8>"$WL/local/locks/kguest-disk.lock"
 flock 8
 if [ ! -f "$instance_out/$layer.qcow2" ]; then
-    echo "build-kernel-guest: making the builder's prepared disk $layer ($disk_size) with the pinned tools" >&2
+    echo "build-kernel-guest: making the builder's prepared disk $layer with the pinned tools" >&2
     [ -f "$instance_out/base.qcow2" ] || fail "no Debian base disk $instance_out/base.qcow2 (WL_INSTANCE_DIST=debian sh tools/instance/prepare.sh)"
-    rm -f "$instance_out/$layer-root.qcow2"
-    (cd "$instance_out" && qemu-img create -q -f qcow2 -F qcow2 -b base.qcow2 "$layer-root.qcow2" "$disk_size")
     prep=$scratch/prepare
     mkdir -p "$prep"
     cp "$WL/tools/guest/kernel-tools.sh" "$prep/run.sh"
     cp "$WL/tools/guest/kernel-tools.list" "$prep/kernel-tools.list"
     printf 'debian\n' > "$prep/bases"
     status=0
-    boot_env WL_INSTANCE_DIST=debian WL_INSTANCE_BASE="$layer-root" WL_INSTANCE_COMMIT="$layer" \
+    boot_env WL_INSTANCE_DIST=debian WL_INSTANCE_BASE=base WL_INSTANCE_COMMIT="$layer" \
         WL_INSTANCE_NET=1 WL_VM_CPUS=4 WL_VM_MEMORY=4096 WL_VM_SECONDS=1200 \
         nice -n 10 sh "$WL/tools/instance/run-instance.sh" "$prep" > "$scratch/prepare.log" 2>&1 || status=$?
     sed 's/^/build-kernel-guest: /' "$scratch/prepare.log" | grep -E 'WAY-KTOOLS|run-instance:' >&2 || :
@@ -237,8 +239,8 @@ fi
 log=$scratch/instance.log
 echo "build-kernel-guest: building $NAME in the Debian builder guest ($JOBS CPUs)" >&2
 status=0
-boot_env WL_INSTANCE_DIST=debian WL_INSTANCE_BASE="$layer" WL_VM_CPUS="$JOBS" \
-    WL_VM_MEMORY=12288 WL_VM_SECONDS="${WL_KERNEL_GUEST_SECONDS:-7200}" WL_INSTANCE_RESULTS_SIZE=2048M \
+boot_env WL_INSTANCE_DIST=debian WL_INSTANCE_BASE="$layer" WL_INSTANCE_SCRATCH_SIZE="$disk_size" WL_VM_CPUS="$JOBS" \
+    WL_VM_MEMORY=12288 WL_VM_SECONDS="${WL_KERNEL_GUEST_SECONDS:-7200}" WL_INSTANCE_RESULTS_SIZE=4096M \
     nice -n 10 sh "$WL/tools/instance/run-instance.sh" "$payload" > "$log" 2>&1 || status=$?
 sed 's/^/build-kernel-guest: /' "$log" | grep -E 'WAY-|run-instance:' >&2 || :
 [ "$status" -eq 0 ] && grep -q '^run-instance: PASS ' "$log" || fail "the builder guest failed (status $status)"
@@ -252,7 +254,7 @@ found=$(cd "$res" && find . -type f ! -name MANIFEST ! -name BUILD | sed 's@^\./
 [ "$listed" = "$found" ] || fail "the files the guest brought back are not the ones its manifest names"
 (cd "$res" && prlimit --core=1:1 -- sha256sum --quiet --strict -c MANIFEST) ||
     fail "a file the guest brought back does not match its manifest"
-for file in $(sed -e '/^#/d' -e '/^[[:space:]]*$/d' "$WL/tools/guest/kernel-export.list" | awk '{ print $1 }') vmlinux.btf; do
+for file in $(sed -e '/^#/d' -e '/^[[:space:]]*$/d' "$WL/tools/guest/kernel-export.list" | awk '{ print $1 }'); do
     [ -f "$res/$file" ] || fail "the guest brought back no $file"
 done
 # The fragments the build read, by digest, beside the guest's record.

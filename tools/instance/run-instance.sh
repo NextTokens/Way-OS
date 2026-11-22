@@ -34,6 +34,9 @@
 #   WL_INSTANCE_COMMIT    keep the disk of a passing run as a prepared disk of
 #                         this name (how a layer with more packages is made)
 #   WL_INSTANCE_RESULTS_SIZE  size of the results disk (default 64M)
+#   WL_INSTANCE_SCRATCH_SIZE  also give the instance an empty scratch disk of this size (a
+#                         sparse file, thrown away with the run), serial way-scratch
+#                         (/dev/disk/by-id/virtio-way-scratch); the payload formats it
 #   WL_VM_SECONDS         time limit for the whole run (default 300); run.sh
 #                         itself is stopped 60 seconds earlier, so that a
 #                         payload that hangs still reports and powers off
@@ -163,6 +166,12 @@ tar --owner=0 --group=0 --numeric-owner -cf - -C "$DISKS/payload" . |
 # payload runs (docs/interfaces/way-instance.md, "Nothing in flight at the power-off").
 mkfs.ext4 -q -F -E lazy_itable_init=0 -L way-results "$DISKS/results.img" "${WL_INSTANCE_RESULTS_SIZE:-64M}"
 qemu-img create -q -f qcow2 -F qcow2 -b "$BASE" "$DISKS/disk.qcow2"
+set --
+if [ -n "${WL_INSTANCE_SCRATCH_SIZE:-}" ]; then
+    qemu-img create -q -f qcow2 "$DISKS/scratch.qcow2" "$WL_INSTANCE_SCRATCH_SIZE" ||
+        fail "WL_INSTANCE_SCRATCH_SIZE $WL_INSTANCE_SCRATCH_SIZE: no scratch disk of that size"
+    set -- -drive "file=$DISKS/scratch.qcow2,if=virtio,format=qcow2,cache=unsafe,discard=unmap,serial=way-scratch"
+fi
 
 inner=""
 [ "$SECONDS_LIMIT" -gt 120 ] && inner="=$((SECONDS_LIMIT - 60))"
@@ -188,7 +197,7 @@ started=$(date +%s)
     WL_VM_SECONDS="$SECONDS_LIMIT" WL_VM_APPEND="way.payload$inner log_buf_len=16M$ENDS ${WL_VM_APPEND:-}" \
         sh "$HERE/boot.sh" "$ID" "$DISKS/disk.qcow2" "$LOG" \
         -drive "file=$DISKS/payload.img,if=virtio,format=raw,readonly=on" \
-        -drive "file=$DISKS/results.img,if=virtio,format=raw" 2>&1 || status=$?
+        -drive "file=$DISKS/results.img,if=virtio,format=raw" "$@" 2>&1 || status=$?
     echo "$status" > "$RUN/qemu.status"
 } | show
 read -r status < "$RUN/qemu.status"

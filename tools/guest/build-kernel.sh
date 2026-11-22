@@ -49,12 +49,7 @@ tools=$(printf '%s\n' "$wanted" | awk '{ print $1 }')
 # shellcheck disable=SC2086
 have=$(dpkg-query -W -f='${Package} ${Version}\n' $tools | LC_ALL=C sort)
 [ "$have" = "$wanted" ] || fail "the installed tools are not the pinned ones: $(printf '%s\n' "$have" | tr '\n' ' ')"
-# The free space the largest build needs, or nothing starts.
-need=$(cat "$here/min-free-mb")
-free=$(df -m --output=avail / | tail -n 1 | tr -d ' ')
-[ "$free" -ge "$need" ] ||
-    fail "the builder's disk has ${free} MiB free at the start; a build needs ${need} MiB (WL_KERNEL_GUEST_MIN_FREE_MB): make the prepared disk larger"
-echo "WAY-KBUILD tools: $(printf '%s\n' "$have" | wc -l) pinned, checked; ${free} MiB free"
+echo "WAY-KBUILD tools: $(printf '%s\n' "$have" | wc -l) pinned, checked"
 
 # Debian's rustc-web: the compiler its package installs, its library sources, and libclang.
 rustc=
@@ -69,9 +64,21 @@ rust_lib_src=${core%/core/src/lib.rs}
 libclang=$(dpkg -L libclang1-19 | grep '/llvm-19/lib/libclang[-.0-9]*\.so[.0-9]*$' | head -n 1)
 [ -n "$libclang" ] || fail 'libclang1-19 holds no libclang under llvm-19/lib'
 
+# The build folder is the run's scratch disk (WL_INSTANCE_SCRATCH_SIZE), made empty here.
 w=/var/tmp/way-kbuild
-rm -rf "$w"
+scratch_disk=/dev/disk/by-id/virtio-way-scratch
+[ -b "$scratch_disk" ] || fail 'no scratch disk (virtio serial way-scratch)'
+mkdir -p "$w"
+mkfs.ext4 -q -F -i 65536 -E lazy_itable_init=0,lazy_journal_init=0 -O ^has_journal "$scratch_disk" ||
+    fail 'the scratch disk could not be formatted'
+mount -o noatime "$scratch_disk" "$w" || fail 'the scratch disk could not be mounted'
 mkdir -p "$w/tmp"
+# The free space the largest build needs, or nothing starts.
+need=$(cat "$here/min-free-mb")
+free=$(df -m --output=avail "$w" | tail -n 1 | tr -d ' ')
+[ "$free" -ge "$need" ] ||
+    fail "the build's scratch disk has ${free} MiB free at the start; a build needs ${need} MiB (WL_KERNEL_GUEST_MIN_FREE_MB): give it a larger one (WL_KERNEL_GUEST_DISK)"
+echo "WAY-KBUILD scratch: ${free} MiB free"
 cp -a "$here/waylinux" "$w/waylinux"
 . "$w/waylinux/kernel/base.env"
 have=$(sha256sum < "$here/linux.tar.xz" | cut -d ' ' -f 1)
@@ -109,23 +116,23 @@ for fragment in $(cat "$here/fragments"); do
 done
 mkdir -p "$w/out"
 [ ! -d "$here/out-inputs" ] || cp -a "$here/out-inputs/." "$w/out/"
-df -h / > "$WAY_RESULTS/disk-before.txt"
+df -h "$w" > "$WAY_RESULTS/disk-before.txt"
 status=0
 (cd "$w" && env -u LOCALVERSION HOME=/root TMPDIR="$w/tmp" WL_KERNEL_TOOLCHAIN=debian \
     WL_KERNEL_RUSTC="$rustc" WL_KERNEL_RUST_LIB_SRC="$rust_lib_src" \
     WL_KERNEL_LIBCLANG_PATH="$(dirname "$libclang")" WL_KERNEL_SRC="$w/linux" WL_KERNEL_OUT="$w/out" \
     WL_KERNEL_FRAGMENTS="$fragments" WL_JOBS="$(cat "$here/jobs")" \
     sh "$w/waylinux/tools/build-kernel.sh" "$name") > "$WAY_RESULTS/build.log" 2>&1 || status=$?
-df -h / > "$WAY_RESULTS/disk-after.txt"
+df -h "$w" > "$WAY_RESULTS/disk-after.txt"
 [ "$status" -eq 0 ] || { grep -E 'error|Error|build-kernel:' "$WAY_RESULTS/build.log" | tail -n 30; fail "tools/build-kernel.sh exited $status"; }
 # The build's own verdicts, as it printed them here: the fragment validation and, for a product
 # configuration, the product gate (tools/product-kernel.py).
 grep -E '^(product-kernel|build-kernel): ' "$WAY_RESULTS/build.log" | sed 's/^/WAY-KBUILD gate: /'
 echo "WAY-KBUILD built in $(( $(date +%s) - started ))s"
 
-# The results: the kernel image, the map, the configuration and release, the module lists and
-# every module, and the type information (the .BTF section of vmlinux); vmlinux itself stays
-# here, its digest in the record.
+# The results: the files of export.list (the kernel image and vmlinux with its type
+# information, the map, the configuration and release, the module lists, the signing program)
+# and every module.
 out=$w/out
 res=$WAY_RESULTS/kernel
 mkdir -p "$res"
@@ -138,8 +145,9 @@ for file in $files; do
     if [ -x "$out/$file" ]; then mode=755; else mode=644; fi
     install -D -m "$mode" "$out/$file" "$res/$file"
 done
-objcopy -O binary --only-section=.BTF "$out/vmlinux" "$res/vmlinux.btf"
-[ -s "$res/vmlinux.btf" ] || fail 'vmlinux has no type information (.BTF)'
+objcopy -O binary --only-section=.BTF "$out/vmlinux" "$WAY_RESULTS/btf" && [ -s "$WAY_RESULTS/btf" ] ||
+    fail 'vmlinux has no type information (.BTF)'
+rm -f "$WAY_RESULTS/btf"
 (cd "$res" && find . -type f ! -name MANIFEST | sed 's@^\./@@' | LC_ALL=C sort | xargs sha256sum) > "$WAY_RESULTS/MANIFEST"
 mv "$WAY_RESULTS/MANIFEST" "$res/MANIFEST"
 {
@@ -154,7 +162,10 @@ mv "$WAY_RESULTS/MANIFEST" "$res/MANIFEST"
     printf 'tree %s\n' "$tree"
     printf 'vmlinux %s\n' "$(sha256sum < "$out/vmlinux" | cut -d ' ' -f 1)"
     printf 'disk free-at-start-mib=%s free-after-mib=%s used-by-build-mib=%s\n' "$free" \
-        "$(df -m --output=avail / | tail -n 1 | tr -d ' ')" "$(du -sm "$w" | cut -f 1)"
+        "$(df -m --output=avail "$w" | tail -n 1 | tr -d ' ')" "$(du -sm "$w" | cut -f 1)"
 } > "$WAY_RESULTS/BUILD"
 mv "$WAY_RESULTS/BUILD" "$res/BUILD"
 echo "WAY-KBUILD results: $(wc -l < "$res/MANIFEST") files, release $(cat "$res/include/config/kernel.release"), $(( $(date +%s) - started ))s"
+# Nothing in flight on the scratch disk when the run ends.
+cd /
+umount "$w" || fail 'the scratch disk could not be unmounted'

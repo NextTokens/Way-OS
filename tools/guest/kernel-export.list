@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # What a guest kernel build (tools/build-kernel-guest.sh) gives back from its build tree, beside
-# every module of modules.order and the type information (vmlinux.btf, the .BTF section of
-# vmlinux): each file that tools/, image/ and tests/ read from a kernel output folder.
+# every module of modules.order: each file that tools/, image/ and tests/ read from a kernel
+# output folder (vmlinux, with its type information: tools/build-bpf.sh and
+# tests/way-reprobuild/check.py read it). An external module build (M=) needs the whole
+# configured tree, which no guest build gives back: tools/build-kernel.sh refuses one on a guest
+# build's output.
 # Format: <path in the output> [exec]; exec marks a program the host runs.
 arch/x86/boot/bzImage
 System.map
@@ -11,4 +14,5 @@ Module.symvers
 modules.order
 modules.builtin
 modules.builtin.modinfo
+vmlinux
 scripts/sign-file exec

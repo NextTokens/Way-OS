@@ -6,11 +6,10 @@
 #   WL_INSTANCE_BASE=desktop WL_INSTANCE_DISPLAY=1 WL_VM_MEMORY=4096 \
 #       sh tools/instance/run-instance.sh tools/instance/payloads/desktop-check
 #
-# (WL_INSTANCE_DIST=debian for the Debian base's desktop disk.) The picture of the screen is
-# taken from outside, by the judge. The account is the one the base's login manager logs in
-# (tools/instance/payloads/desktop/run.sh wrote it there): Debian's GDM reads daemon.conf,
-# Ubuntu's custom.conf.
-user=$(sed -n 's/^AutomaticLogin=//p' /etc/gdm3/daemon.conf /etc/gdm3/custom.conf 2>/dev/null | head -n 1)
+# The picture of the screen is taken from outside, by the judge. The account is the one the
+# base's login manager logs in (tools/instance/payloads/desktop/run.sh wrote it there):
+# Debian's GDM reads daemon.conf.
+user=$(sed -n 's/^AutomaticLogin=//p' /etc/gdm3/daemon.conf 2>/dev/null | head -n 1)
 uid=$(id -u "$user") || { echo "WAY-DESKTOP FAILED no automatic login account in GDM's file"; exit 1; }
 n=0
 until pgrep -u "$user" -x gnome-shell > /dev/null || [ $n -ge 90 ]; do sleep 1; n=$((n + 1)); done

@@ -8,10 +8,12 @@
 #   WAY_UID       its uid, WAY_RUNTIME its runtime directory, WAY_BUS its session bus address
 #   WAY_GDM_CONF  the file Debian's GDM reads
 [ -f /way/payload/.way-base ] || { echo "WAY-ACCOUNT FAILED no base record" >&2; exit 1; }
+unset WL_INSTANCE_DIST WL_INSTANCE_USER
 . /way/payload/.way-base
 [ "${WL_INSTANCE_DIST:-}" = debian ] || { echo "WAY-ACCOUNT FAILED unsupported base" >&2; exit 1; }
 WAY_DIST=debian
 WAY_USER=${WL_INSTANCE_USER:-}
+[ -n "$WAY_USER" ] || { echo "WAY-ACCOUNT FAILED no desktop account for the base $WAY_DIST" >&2; exit 1; }
 WAY_UID=$(id -u "$WAY_USER")
 [ -n "$WAY_USER" ] && [ "$WAY_UID" -ge 1000 ] && [ "$WAY_UID" -le 60000 ] || {
     echo "WAY-ACCOUNT FAILED no desktop account for the base $WAY_DIST" >&2

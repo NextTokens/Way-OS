@@ -2364,7 +2364,7 @@ fetched() {
     mv "$image" "$image.keep"
     status=0
     env PATH="$SCRATCH/curl-bin:$PATH" WL_TOOLS_CURL="$SCRATCH/curl" WL_INSTANCE_DIST=$1 \
-        WL_INSTANCE_KEYRING="$SCRATCH/no-keyring" sh "$WL/tools/instance/fetch-image.sh" > "$SCRATCH/run.out" 2>&1 || status=$?
+        sh "$WL/tools/instance/fetch-image.sh" > "$SCRATCH/run.out" 2>&1 || status=$?
     if [ "$3" = refused ]; then
         got=refused
         [ "$status" -eq 1 ] || got="exit status $status"
@@ -3987,7 +3987,7 @@ spdx_case 1 .github/workflows/host.yml "a YAML file without a line fails" 'on: p
 spdx_case 0 .github/workflows/host.yml "a YAML file with its line passes" '# SPDX-License-Identifier: GPL-3.0-or-later\non: push\n'
 spdx_case 1 services/Makefile "a Makefile without a line fails" 'all:\n\ttrue\n'
 spdx_case 0 notes/README "an extension-less text file is not source" 'Plain notes.\n'
-spdx_case 1 tools/instance/seed/user-data "a cloud-init seed file without a line fails" '#cloud-config\nusers: []\n'
+spdx_case 1 tools/instance/debian/seed/user-data "a cloud-init seed file without a line fails" '#cloud-config\nusers: []\n'
 # The TEXTS and FORBIDDEN rules (spdx_check_test.py): their failing and passing cases.
 status=0
 WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -B "$HERE/tests/way-tools/spdx_check_test.py" > "$SCRATCH/spdx-test.out" 2>&1 || status=$?

@@ -302,12 +302,13 @@ pass 'an external module builds while the output is held'
 # 6: the Secure Boot scratch keys.
 . "$T/image/secureboot/keys.sh"
 sb=$T/local/tmp/way-secureboot-debian
-# No tool root selected: the Debian base's key preparation is refused (the rule, not a fault).
-( unset WL_TOOLROOT; WL_SECUREBOOT_SCRATCH=$T/local/tmp/no-root-scratch secureboot_keys ) 2>"$SCRATCH/no-root.err" &&
-    fail 'keys were prepared on the Debian base with no tool root selected'
-grep -q 'set WL_TOOLROOT' "$SCRATCH/no-root.err" || fail "the refusal without a tool root says what to set: $(tail -n 1 "$SCRATCH/no-root.err")"
-[ ! -e "$T/local/tmp/no-root-scratch/keys/project.key" ] || fail 'a key was written with no tool root selected'
-pass 'the Debian base refuses key preparation with no tool root selected'
+# A selected folder without a tool-root manifest is refused before any key is written.
+mkdir -p "$T/local/empty-root"
+( WL_TOOLROOT=$T/local/empty-root WL_SECUREBOOT_SCRATCH=$T/local/tmp/no-root-scratch secureboot_keys ) 2>"$SCRATCH/no-root.err" &&
+    fail 'keys were prepared from a folder without a tool-root manifest'
+grep -q 'has no MANIFEST' "$SCRATCH/no-root.err" || fail "the refusal names the missing manifest: $(tail -n 1 "$SCRATCH/no-root.err")"
+[ ! -e "$T/local/tmp/no-root-scratch/keys/project.key" ] || fail 'a key was written from a folder without a tool-root manifest'
+pass 'the Debian base refuses key preparation from a folder without a tool-root manifest'
 export WL_TOOLROOT=$T/local/toolroot-debian
 ( secureboot_keys ) || fail 'first keys'
 [ "$(wc -l < "$sb/prepare-runs")" = 1 ] || fail 'prepare did not run for an empty scratch'

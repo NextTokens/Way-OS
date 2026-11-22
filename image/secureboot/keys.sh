@@ -15,7 +15,7 @@
 # silently releasing the first. WL_SECUREBOOT_KEYS_HELD names the scratch this run holds.
 # Lock order: a kernel output's lock (tools/kernel-out.sh) before this one, never after.
 
-# The Debian base's TPM emulator (prepare.sh): the swtpm of a non-default tool root that has its
+# The Debian base's TPM emulator (prepare.sh): the swtpm of a selected tool root that has its
 # MANIFEST, copied with its libraries and loader (tools/toolroot-closure.sh) into a closure folder
 # of the scratch, started by tools/swtpm, and recorded in tools/swtpm.record: the tool root's
 # physical path, the digests of its MANIFEST and guest/MANIFEST, the closure folder and the digest
@@ -24,8 +24,8 @@
 secureboot_swtpm_root() {
     . "${WL:?}/tools/toolroot-select.sh"
     toolroot_select || return 1
-    if [ "$WL_TOOLROOT_DEFAULT" = 1 ] || [ ! -f "$WL_TOOLROOT_SELECTED/MANIFEST" ]; then
-        echo "secureboot: the Debian base's TPM emulator is a Debian tool root's: set WL_TOOLROOT to a tool root with its MANIFEST (local/toolroot-debian, made by tools/fetch-toolroot.sh); the machine's emulator is not used" >&2
+    if [ ! -f "$WL_TOOLROOT_SELECTED/MANIFEST" ]; then
+        echo "secureboot: the selected tool root $WL_TOOLROOT_SELECTED has no MANIFEST: use local/toolroot-debian (made by tools/fetch-toolroot.sh); the machine's emulator is not used" >&2
         return 1
     fi
     _sb_root=$WL_TOOLROOT_SELECTED

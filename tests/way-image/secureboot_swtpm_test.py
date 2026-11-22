@@ -3,9 +3,9 @@
 """Host test of the Debian base's TPM emulator in the Secure Boot scratch (image/secureboot/prepare.sh,
 keys.sh secureboot_swtpm_root and secureboot_swtpm_current).
 
-prepare.sh on Debian refuses, before it writes a key: no tool root selected, the default tool
-root, an emulator override outside the selected root, and an override that is a link out of it.
-With the Debian tool root (local/toolroot-debian, which this test needs) it makes the scratch, whose
+prepare.sh on Debian refuses, before it writes a key: an explicitly selected root without the
+emulator, an emulator override outside the selected root, and an override that is a link out of it.
+With the default Debian tool root (local/toolroot-debian, which this test needs) it makes the scratch, whose
 completeness check then passes; a wrapper that is a link, a wrapper with the loader's name but other
 content, a closure file changed by one byte and a record naming another tool root each make the
 scratch incomplete, and prepare.sh makes it complete again without changing a key.
@@ -35,10 +35,10 @@ def prepare(scratch, **extra):
     return done.returncode, done.stdout + done.stderr
 
 
-def complete(scratch):
+def complete(scratch, **extra):
     physical = Path(scratch).resolve()
     done = subprocess.run(['sh', '-c', '. image/secureboot/keys.sh; secureboot_keys_complete "$1"', 'complete', str(physical)],
-                          cwd=ROOT, env=dict(env(scratch, WL_TOOLROOT=TOOLROOT), WL=str(ROOT)),
+                          cwd=ROOT, env=dict(env(scratch, **extra), WL=str(ROOT)),
                           capture_output=True, text=True, timeout=120)
     return done.returncode == 0
 
@@ -66,17 +66,20 @@ def main():
         link = work / 'swtpm-link'
         link.symlink_to(machine)
         for label, extra, words in (
-                ('no tool root selected', {}, 'set WL_TOOLROOT'),
-                ('the default tool root', {'WL_TOOLROOT': ROOT / 'local/toolroot'}, 'set WL_TOOLROOT'),
+                ('the earlier tool root', {'WL_TOOLROOT': ROOT / 'local/toolroot'}, 'has no swtpm'),
                 ('an emulator outside the tool root', {'WL_TOOLROOT': TOOLROOT, 'WL_SWTPM': machine}, 'is not inside the tool root'),
                 ('an emulator link out of the tool root', {'WL_TOOLROOT': TOOLROOT, 'WL_SWTPM': link}, 'is not inside the tool root')):
             scratch = work / ('refused-' + secrets.token_hex(2))
             code, text = prepare(scratch, **extra)
             check(f'refused: {label}', code != 0 and words in text and not keys(scratch), text)
 
+        default_scratch = work / 'default-scratch'
+        code, text = prepare(default_scratch)
+        check('prepared from the default Debian tool root, complete', code == 0 and complete(default_scratch), text)
+
         scratch = work / 'scratch'
         code, text = prepare(scratch, WL_TOOLROOT=TOOLROOT)
-        check('prepared from the Debian tool root, complete', code == 0 and complete(scratch), text)
+        check('prepared from the explicitly selected Debian tool root, complete', code == 0 and complete(scratch, WL_TOOLROOT=TOOLROOT), text)
         before = keys(scratch)
         wrapper = scratch / 'tools/swtpm'
         record = scratch / 'tools/swtpm.record'

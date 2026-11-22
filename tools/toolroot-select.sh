@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Which tool root is selected, and whether it is the DEFAULT one: the one rule for
+# Which tool root is selected: the one rule for
 # scripts that need its programs (BusyBox, cc, gcc, and tools/toolroot-bin/).
 # Sourced once WL is the repository root; not run.
 #
@@ -8,9 +8,6 @@
 #   and sets
 #     WL_TOOLROOT_SELECTED  the selected tool root by physical path (links and '.' followed);
 #                           fails when the selected root does not exist
-#     WL_TOOLROOT_DEFAULT   1 when WL_TOOLROOT is unset or empty, or names the same folder as
-#                           local/toolroot-debian by physical path; 0 for ANY other tool root,
-#                           whatever its name
 #   A selected tool root that is not a folder: a line on stderr, status 1.
 #   Every selected root supplies its own programs or the caller fails (toolroot_program).
 # toolroot_program <path inside the tool root> <what>
@@ -28,16 +25,10 @@ toolroot_select() {
         /*) ;;
         *) toolroot_path="$WL/$toolroot_path" ;;
     esac
-    toolroot_default_physical=$(cd "$toolroot_default_path" 2>/dev/null && pwd -P) ||
-        toolroot_default_physical=
     WL_TOOLROOT_SELECTED=$(cd "$toolroot_path" 2>/dev/null && pwd -P) || {
         echo "the selected tool root $toolroot_path is not a folder: run sh tools/fetch-toolroot.sh" >&2
         return 1
     }
-    WL_TOOLROOT_DEFAULT=0
-    if [ -n "$toolroot_default_physical" ] && [ "$WL_TOOLROOT_SELECTED" = "$toolroot_default_physical" ]; then
-        WL_TOOLROOT_DEFAULT=1
-    fi
     return 0
 }
 

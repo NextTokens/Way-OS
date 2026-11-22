@@ -435,10 +435,13 @@ if out=$(aa attach /way/aa-attach-string way-aaattach); then
 else
 	bad "attach_loads: $(echo $out)"
 fi
+# The exact bytes the kernel's reader gives: the string and a newline, nothing else.
 f=$(ls -d "$A"/policy/profiles/way-aaattach.*/attach 2>/dev/null | head -n 1)
-got=$(head -c 200 "$f" 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9/._-')
-[ "$got" = /way/aa-attach-string ] && ok "attach_reads_back" ||
-	bad "attach_reads_back: read $(echo "$got" | head -c 60)"
+if [ -n "$f" ] && printf '/way/aa-attach-string\n' | cmp -s - "$f"; then
+	ok "attach_reads_back"
+else
+	bad "attach_reads_back: read $(head -c 48 "$f" 2>/dev/null | od -An -tx1 | tr -s ' \n' ' ')"
+fi
 aa remove way-aaattach > /dev/null || bad "attach_removed"
 listed way-aaattach && bad "attach_removed_is_gone" || ok "attach_removed_is_gone"
 if out=$(aa load 2 way-aarename-old); then ok "rename_old_loads"; else bad "rename_old_loads: $(echo $out)"; fi

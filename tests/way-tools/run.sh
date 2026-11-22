@@ -3501,6 +3501,12 @@ status=0
 PYTHONDONTWRITEBYTECODE=1 prlimit --core=1:1 python3 "$HERE/tests/way-image/pe_reader_test.py" > "$SCRATCH/pe-reader-test.out" 2>&1 || status=$?
 tail -n 1 "$SCRATCH/pe-reader-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "one reader of signed programs, failing closed in both users (pe_reader_test.py, exit status)"
+# The Debian Secure Boot build's check that its signed boot files are the guest's and that no
+# private byte of the test key is on the disk (tests/way-image/guest_signed_test.py).
+status=0
+PYTHONDONTWRITEBYTECODE=1 prlimit --core=1:1 python3 "$HERE/tests/way-image/guest_signed_test.py" > "$SCRATCH/guest-signed-test.out" 2>&1 || status=$?
+tail -n 1 "$SCRATCH/guest-signed-test.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "the signed boot files are the guest's (guest_signed_test.py, exit status)"
 # The module signing in the kernel's guest build: the key absent from every output, staged on the
 # payload only (tests/way-tools/ksign_test.py).
 status=0

@@ -4,7 +4,10 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
-export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot}
+case "${WL_INSTANCE_DIST:-debian}" in
+ubuntu) export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot} ;;
+*) export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot-debian} ;;
+esac
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 [ $# -ge 3 ] || exit 2
 name=$1 disk=$2 log=$3

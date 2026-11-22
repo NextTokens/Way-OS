@@ -11,8 +11,8 @@
 # dpkg native amd64 foreign none
 # read indexes=3 stanzas=71301 packages=68939 file-lists=5 empty-file-lists=2 absent-file-lists=0
 # examined versions=1719 to-the-end=1717 denied-unexamined=2 (no file list: 1665)
-debian-installer-13-netboot-amd64	kernel,signed-efi	debian-installer-netboot-images
-debian-installer-13-netboot-arm64	kernel,signed-efi	debian-installer-netboot-images
+debian-installer-13-netboot-amd64	kernel,shim,signed-efi	debian-installer-netboot-images
+debian-installer-13-netboot-arm64	kernel,shim,signed-efi	debian-installer-netboot-images
 debian-installer-13-netboot-armhf	kernel	debian-installer-netboot-images
 debian-installer-13-netboot-ppc64el	kernel	debian-installer-netboot-images
 debian-installer-13-netboot-riscv64	kernel	debian-installer-netboot-images
@@ -176,4 +176,4 @@ shim-signed	shim,signed-efi,signed-source	shim-signed
 shim-signed-common	shim,signed-source	shim-signed
 shim-unsigned	mok-manager,shim	shim
 systemd-boot-efi-amd64-signed	signed-efi,signed-source	systemd-boot-efi-amd64-signed
-# end rows=165 sha256=dd4d0c028609e3095585bf74cc39b893cc262cc620440d8abcd334b7c4b708f5
+# end rows=165 sha256=cfaec50336413ab85118bd164cae50d6c6c649a5074ee4fcfda68564dc1e5439

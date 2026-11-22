@@ -16,22 +16,36 @@
 # Lock order: a kernel output's lock (tools/kernel-out.sh) before this one, never after.
 
 secureboot_scratch() {
-    _sb_scratch=${WL_SECUREBOOT_SCRATCH:-${WL:?}/local/tmp/way-secureboot}
+    # The Debian base's Secure Boot image has a scratch of its own (its firmware files are made in
+    # its builder guest, unit B7.2).
+    case "${WL_INSTANCE_DIST:-debian}" in
+    ubuntu) _sb_scratch=${WL_SECUREBOOT_SCRATCH:-${WL:?}/local/tmp/way-secureboot} ;;
+    *) _sb_scratch=${WL_SECUREBOOT_SCRATCH:-${WL:?}/local/tmp/way-secureboot-debian} ;;
+    esac
     mkdir -p -- "$_sb_scratch"
     # Physical, as tools/kernel-variant.sh names outputs: a scratch through a link is its target.
     (CDPATH= cd -P -- "$_sb_scratch" && pwd -P)
 }
 
-# Every file prepare.sh makes, and module.pem made of this project key.
+# Every file prepare.sh makes, and module.pem made of this project key. On the Debian base the
+# firmware files are not prepare.sh's: the Secure Boot build makes them in its builder guest from
+# Debian's OVMF and writes them into the scratch (unit B7.2).
 secureboot_keys_complete() {
     for _sb_file in keys/pk.key keys/pk.crt keys/kek.key keys/kek.crt keys/project.key \
                     keys/project.crt keys/rogue.key keys/rogue.crt keys/model.key keys/model.crt \
-                    keys/module.pem signing.config firmware/code.fd firmware/blank.fd \
-                    firmware/enrolled.fd firmware/enrolled.json firmware/boot-entries tools/swtpm \
-                    tools/usr/bin/virt-fw-vars; do
+                    keys/module.pem signing.config tools/swtpm; do
         [ -s "$1/$_sb_file" ] || return 1
     done
-    sh "${WL:?}/image/secureboot/boot-entries.sh" --stamp | cmp -s - "$1/firmware/boot-entries" || return 1
+    if [ "${WL_INSTANCE_DIST:-debian}" = ubuntu ]; then
+        for _sb_file in firmware/code.fd firmware/blank.fd firmware/enrolled.fd firmware/enrolled.json \
+                        firmware/boot-entries tools/usr/bin/virt-fw-vars; do
+            [ -s "$1/$_sb_file" ] || return 1
+        done
+        sh "${WL:?}/image/secureboot/boot-entries.sh" --stamp | cmp -s - "$1/firmware/boot-entries" || return 1
+    else
+        # The emulator is the tool root's (prepare.sh): a scratch with the machine's copy is made again.
+        grep -q 'ld-linux-x86-64.so.2' "$1/tools/swtpm" 2>/dev/null || return 1
+    fi
     cat "$1/keys/project.key" "$1/keys/project.crt" | cmp -s - "$1/keys/module.pem"
 }
 

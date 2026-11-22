@@ -241,8 +241,12 @@ def walk_grub(medium, run, password, token):
         # The image's initramfs (dracut) finds no such init in the root and stops in its emergency
         # mode, behind the locked root account; a kernel without an initramfs would panic instead
         # (the stack's Part 2 walk, tip 8d41f1c: badcmd/serial.log shows the emergency mode).
+        # On the Debian base the initramfs is initramfs-tools': it says the root has no such init
+        # and, with panic= on the command line, reboots at once.
         boot.wait(r'Requested init ' + re.escape(MISSING_INIT) + r' failed|Kernel panic|'
-                  r'Entering emergency mode\. Exit the shell to continue\.', timeout=120)
+                  r'Entering emergency mode\. Exit the shell to continue\.|'
+                  r"Target filesystem doesn't have requested " + re.escape(MISSING_INIT) + r'|'
+                  r'Rebooting automatically due to panic= boot argument', timeout=120)
         time.sleep(2)
         assert 'login:' not in boot.text()
         stopped = [line for line in boot.text().splitlines()

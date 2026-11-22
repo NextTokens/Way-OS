@@ -14,12 +14,12 @@ export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/ru
 export PYTHONDONTWRITEBYTECODE=1
 case "${1:-}" in
 uki)
-    export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot}
+    export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot$suffix}
     mkdir -p "$TMPDIR"
     . "$WL/image/secureboot/keys.sh"
     secureboot_keys
     export WAY_SECUREBOOT_MODE=secure WL_RECOVERY_SCRATCH=$TMPDIR
-    medium=${2:-${WL_SECUREBOOT_OUT:-$WL/local/build/way-secureboot}/way-test.qcow2} ;;
+    medium=${2:-${WL_SECUREBOOT_OUT:-$WL/local/build/way-secureboot$suffix}/way-test.qcow2} ;;
 grub)
     export TMPDIR=${WL_IMAGE_SCRATCH:-$WL/local/tmp/way-image$suffix}
     mkdir -p "$TMPDIR"

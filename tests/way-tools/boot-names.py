@@ -66,6 +66,7 @@ KNOWN = {
     'tests/way-tools/run.sh': ('host', "the judges' host test; names other suites' scripts only in the harnesses it plants in scratch copies"),
     'tests/way-tools/publish_check_test.py': ('host', "the publish check's host test; its \"build.sh\" is a file it plants in a scratch repository; boots nothing"),
     'tests/way-reprobuild/image_kernel.py': ('host', "the bootstrap kernel's host test; runs tools/instance/prepare.sh and run-instance.sh from a scratch copy of tools/ whose boot.sh, mk-seed.sh and mk-modules.sh are stand-ins, and boot.sh with QEMU replaced by a recorder; boots nothing"),
+    'tests/way-tools/compiler_select_test.py': ('host', "the compiler selection's host test; reads other suites' scripts as text and dry-runs the services Makefiles (make -n); boots nothing"),
     'tests/way-tools/toolroot_test.py': ('host', "the tool root's host test; runs copies of hosttests/way-decide/run.sh and hosttests/way-store/run.sh in a scratch repository with a stand-in cargo that prints its toolchain argument and compiles nothing; boots nothing"),
     'tools/sanitize-dryrun.py': ('host', "the export's gated dry run; runs tests/way-tools/run.sh (the host row above) in a checkout of the published tip"),
     'tests/way-agentic/regressions.sh': ('same-names', 'runs unchanged copies of way-lsm, way-audit and way-consent from a stage'),
@@ -345,7 +346,10 @@ def payload_words(at, text, place, env):
     if len(upto) != 1:
         raise Underived(f'{place}: not one PAYLOAD= line')
     runner = place.parent / ('.boot-names-payload-' + place.name)
-    runner.write_text('\n'.join(lines[:upto[0] + 1]) + '\nprintf "%s\\n" "$PAYLOAD"\n')
+    # The tool root's selection (. "$WL/env.sh") names compilers, not the payload; a staged copy's
+    # root need not hold env.sh, so the selection is left out of the prefix run.
+    kept = [line for line in lines[:upto[0] + 1] if not re.fullmatch(r'\s*\.\s+"\$WL/env\.sh"\s*', line)]
+    runner.write_text('\n'.join(kept) + '\nprintf "%s\\n" "$PAYLOAD"\n')
     done = subprocess.run(['sh', str(runner)], env=env, cwd=at, capture_output=True, text=True, timeout=60)
     if done.returncode != 0 or not done.stdout.strip():
         raise Underived(f'{place}: its payload folder could not be computed: {done.stderr.strip()[-200:]}')

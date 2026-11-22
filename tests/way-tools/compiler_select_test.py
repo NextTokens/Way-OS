@@ -153,9 +153,9 @@ def static_cases():
           not wrong and table['compile directly'] >= 60, '; '.join(wrong) or f'only {table["compile directly"]}')
     print('compiler-select test: table: ' + ', '.join(f'{k} {v}' for k, v in table.items()))
     # Controls: an entry point without the selection, and one that selects after compiling.
-    bare = judge('x.sh', 'WL=$(cd "$(dirname "$0")/.." && pwd)\ncc -O2 -o x x.c\n')
-    late = judge('x.sh', 'WL=$(cd "$(dirname "$0")/.." && pwd)\ncc -O2 -o x x.c\n. "$WL/env.sh"\n')
-    good = judge('x.sh', 'WL=$(cd "$(dirname "$0")/.." && pwd)\n. "$WL/env.sh"\ngcc $CFLAGS -o x x.c\n')
+    bare = judge('x.sh', 'WL=/repo\ncc -O2 -o x x.c\n')
+    late = judge('x.sh', 'WL=/repo\ncc -O2 -o x x.c\n. "$WL/env.sh"\n')
+    good = judge('x.sh', 'WL=/repo\n. "$WL/env.sh"\ngcc $CFLAGS -o x x.c\n')
     check('a shell entry point that compiles without env.sh is found', bare == (True, False, []))
     check('env.sh sourced only after the first compiler call is found', late == (True, False, []))
     check('env.sh before the first compiler call is accepted', good == (True, True, []))
@@ -190,7 +190,11 @@ def dynamic_cases():
               ('tests/way-services', ['-C', 'tests/way-services', f'OUT_ROOT={scratch}/tests']))
     wrapper = re.compile(r'(^|\s)' + re.escape(str(ROOT / 'tools/toolroot-bin')) + r'/(cc|rustc|ar)\s')
     machine = re.compile(r'^(cc|gcc|rustc|ar)\s', re.M)
+    have_kernel = (Path(kernel) / 'include/uapi/linux/way.h').is_file()
     for label, argv in builds:
+        if 'BACKEND=kernel' in argv and not have_kernel:
+            print(f'compiler-select test: skipped {label}: no kernel tree at {kernel} (WL_KERNEL_SRC)')
+            continue
         # -k: a test Makefile's later rules need the services built; the first command is enough.
         done = subprocess.run(['make', '-n', '-B', '-k', *argv], cwd=ROOT, capture_output=True, text=True,
                               env=machine_env(TMPDIR=str(scratch)), timeout=120)

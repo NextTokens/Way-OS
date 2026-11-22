@@ -46,7 +46,8 @@ STAMP = '[   {}.000000] way-instance kernel: '
 TAIL = 'WAY-JOURNAL-TAIL status=0 missed=0'
 FLUSH_TOKEN = '0f1e2d3c4b5a6978'
 FLUSHED = ('audit: type=1400 audit(1795021850.100:200): apparmor="DENIED" operation="open" class="file" '
-           'profile="who" name="/tmp/way-flush-' + FLUSH_TOKEN + '" pid=4242 comm="who" requested_mask="r" denied_mask="r" fsuid=1000 ouid=1000')
+           'profile="tcpdump" name="/' + 'home/wayuser/.way-flush-' + FLUSH_TOKEN +
+           '" pid=4242 comm="tcpdump" requested_mask="r" denied_mask="r" fsuid=1000 ouid=1000')
 FETCH = ("printf 'WAY-JOURNAL-%s\\n' BEGIN; "
          'journalctl -b -q --no-pager -o json --output-fields=PRIORITY,MESSAGE,_SOURCE_MONOTONIC_TIMESTAMP '
          '_TRANSPORT=kernel SYSLOG_FACILITY=0; s=$?; '
@@ -88,7 +89,7 @@ def journal(*messages, first=True, end=TAIL, flush=True):
     if first:
         lines.append(record(5, 0, FIRST))
     lines.append(record(6, 1, 'Run /sbin/init as init process'))
-    if flush:   # the walk's flush of the rate limiter: a denial of who, by the pid it said
+    if flush:   # the walk's flush of the rate limiter: a denial with its token
         lines.append(record(5, 30, FLUSHED))
     for message in messages:
         priority, words = message if isinstance(message, tuple) else (6, message)

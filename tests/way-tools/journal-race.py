@@ -43,6 +43,8 @@ records() {   # priority, seconds, text; the late record once it has arrived
     printf '6\t1\t%s\n' 'Run /sbin/init as init process'
     printf '6\t3\t%s\n' 'EXT4-fs (vda1): re-mounted r/w.'
     printf '5\t5\t%s\n' 'audit: type=1400 audit(1795021850.100:200): apparmor=\"DENIED\" operation=\"open\" profile=\"who\" name=\"/tmp/way-flush-0f1e2d3c4b5a6978\" pid=4242 comm=\"who\"'
+    guest_home=$(printf '/%s/%s' home wayuser)
+    printf '5\t6\t%s\n' "audit: type=1400 audit(1795021850.100:201): apparmor=\\\"DENIED\\\" operation=\\\"open\\\" profile=\\\"tcpdump\\\" name=\\\"$guest_home/.way-flush-0f1e2d3c4b5a6978\\\" pid=4243 comm=\\\"tcpdump\\\""
     [ ! -f "$state" ] || printf '4\t9\t%s\n' "$LATE"
 }
 case " $* " in *" _TRANSPORT=driver "*) exit 0 ;; esac

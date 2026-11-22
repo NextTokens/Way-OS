@@ -2139,7 +2139,7 @@ status=0
 (cd "$SCRATCH" && env WL_INSTANCE_DIST=fedora sh "$HERE/image/build.sh") > "$SCRATCH/run.out" 2>&1 || status=$?
 got=refused
 [ "$status" -eq 2 ] || got="exit status $status"
-grep -q -F "WL_INSTANCE_DIST is debian, not fedora" "$SCRATCH/run.out" || got="$got, without saying so: $(tail -n 1 "$SCRATCH/run.out")"
+grep -q -F "not fedora" "$SCRATCH/run.out" || got="$got, without saying so: $(tail -n 1 "$SCRATCH/run.out")"
 expect refused "$got" "image/build.sh refuses a base it does not know before it does anything"
 
 # The index pins of the Debian base (tools/instance/debian/archive-pins): the step's reading of

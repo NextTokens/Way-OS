@@ -151,6 +151,7 @@ echo "WAY-KBUILD built in $(( $(date +%s) - started ))s"
 if [ -d "$here/sign" ]; then
     [ -f "$here/sign/key.pem" ] && [ -f "$here/sign/cert.pem" ] || fail 'sign/ without key.pem and cert.pem'
     [ -x "$w/out/scripts/sign-file" ] || fail 'the build made no scripts/sign-file to sign its modules with'
+    [ "$(findmnt -n -o FSTYPE /run)" = tmpfs ] || fail '/run is not a tmpfs: the signing key goes on no disk'
     keys=$(mktemp -d /run/way-ksign.XXXXXXXX)
     install -m 600 "$here/sign/key.pem" "$keys/key.pem"
     signed=0

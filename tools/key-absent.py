@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""No private byte of a signing key is in any file below a folder.
+"""No private byte of a signing key is in any file below a folder; a file that is certificates only.
 
     key-absent.py KEY FOLDER...
+    key-absent.py --certificate-only FILE
 
 KEY is a PEM private key (the module signing key a guest kernel build was given). Every regular
 file below each FOLDER (links are not followed) is read and searched for the key's private
 exponent, as big-endian bytes, and for the middle line of its PEM text. Exit 0 with one line when
 neither is anywhere; 1 with the file and what was found otherwise. The files are a guest's: run
-this under a core limit of one byte (prlimit --core=1:1).
+this under a core limit of one byte (prlimit --core=1:1). The search finds the key as it was
+given and in DER; a key re-encoded otherwise (another PEM form, compressed) is not looked for.
+
+--certificate-only: exit 0 when FILE is PEM text of one or more CERTIFICATE blocks, each an
+X.509 certificate, and nothing else but blank space; 1 otherwise (a private key in PEM or DER,
+any other block, any other byte). A file a kernel build reads as its signing certificate is
+checked so before it is staged.
 """
+import re
 from pathlib import Path
 import sys
 
@@ -41,7 +49,27 @@ def found_in(path, found):
     return None
 
 
+CERT_BLOCK = re.compile(rb'-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----')
+
+
+def certificate_only(path):
+    from cryptography import x509
+    data = Path(path).read_bytes()
+    blocks = CERT_BLOCK.findall(data)
+    if not blocks or CERT_BLOCK.sub(b'', data).strip():
+        raise SystemExit(f'key-absent: FAIL {path} is not certificates only')
+    for block in blocks:
+        try:
+            x509.load_pem_x509_certificate(block)
+        except ValueError:
+            raise SystemExit(f'key-absent: FAIL {path} holds a block that is not an X.509 certificate')
+    print(f'key-absent: PASS {path} is {len(blocks)} certificate(s) only')
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == '--certificate-only':
+        certificate_only(sys.argv[2])
+        return
     if len(sys.argv) < 3:
         raise SystemExit('usage: key-absent.py KEY FOLDER...')
     found, files = needles(sys.argv[1]), 0

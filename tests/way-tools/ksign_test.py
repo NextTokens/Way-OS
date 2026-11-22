@@ -56,11 +56,24 @@ def main():
         (folder / 'notes.txt').write_text('before\n' + body[len(body) // 2] + '\nafter\n')
         code, text = absent(key, folder)
         check('a line of the PEM text is found', code == 1 and 'notes.txt' in text, text)
+        def cert_only(path):
+            done = subprocess.run([sys.executable, '-B', str(ROOT / 'tools/key-absent.py'), '--certificate-only', str(path)],
+                                  capture_output=True, text=True, timeout=60)
+            return done.returncode
+        check('a certificate file passes the certificate-only check', cert_only(cert) == 0)
+        check('a PEM private key fails it', cert_only(key) == 1)
+        der = work / 'key.der'
+        der.write_bytes(serialization.load_pem_private_key(key.read_bytes(), None).private_bytes(
+            serialization.Encoding.DER, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+        check('a DER private key fails it', cert_only(der) == 1)
+        mixed = work / 'mixed.pem'
+        mixed.write_bytes(cert.read_bytes() + key.read_bytes())
+        check('a certificate followed by a key fails it', cert_only(mixed) == 1)
         guest = (ROOT / 'tools/build-kernel-guest.sh').read_text()
         check('the guest build stages the key on the payload only and the certificate as the input',
               'install -m 600 "$sign_key" "$payload/sign/key.pem"' in guest and
               'install -m 644 "$sign_cert" "$payload/out-inputs/$value"' in guest and
-              "holds a private key: a guest build takes none from its output" in guest)
+              '--certificate-only "$OUT/$value"' in guest and '--certificate-only "$sign_cert"' in guest)
         script = (ROOT / 'image/secureboot/build-kernel.sh').read_text()
         opening = 'if [ "${WL_KERNEL_BUILDER:-host}" = guest ]; then\n    # The guest build signs'
         branch = script[script.index(opening):script.index('\nfi\n', script.index(opening))]

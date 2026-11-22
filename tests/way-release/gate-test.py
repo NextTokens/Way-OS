@@ -297,6 +297,21 @@ def modules():
     judge(body, 'unsigned module')
     judge(body, 'vendor-unsigned', 'vendor')
     judge(body, 'unsigned', 'none')
+    # Modules a guest kernel build signed itself (release.py record-guest-modules): one valid
+    # signature by the module role each; the approval role's manifest of their bodies; each
+    # recorded as signed in the guest, which the audit then accepts as the gate's.
+    guest_body = fixtures.module(b'way_guest')
+    guest_signed = signed_module(release_module, guest_body, 'guest.ko')
+    tool('record-guest-modules', keys, gate / 'guest.manifest', work / 'guest.ko')
+    assert json.loads((gate / 'guest.manifest.signed').read_text())['signed-in'] == 'guest'
+    judge(guest_signed, 'gated-release')
+    signed_module(staging, guest_body, 'guest-staged.ko')
+    tool('record-guest-modules', keys, gate / 'guest-staged.manifest', work / 'guest-staged.ko',
+         refused='must carry exactly one signature, by the module role')
+    (work / 'guest-plain.ko').write_bytes(guest_body)
+    tool('record-guest-modules', keys, gate / 'guest-plain.manifest', work / 'guest-plain.ko',
+         refused='must carry exactly one signature, by the module role')
+    assert not (gate / 'guest-staged.manifest').exists() and not (gate / 'guest-plain.manifest').exists()
     tool('module-unsign', module)
     assert module.read_bytes() == body
     state.update(gated=gated, staged=staged, body=body)

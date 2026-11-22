@@ -297,6 +297,49 @@ def sign_module(args):
     record_signing(args.manifest, source.name, 'module', unsigned, source)
 
 
+def record_guest_modules(args):
+    """The gate's manifest and signing record for modules a guest kernel build signed itself.
+
+    Each module must carry exactly one signature, valid over its body and made by the module role;
+    the approval role then signs a manifest of the bodies (the bytes the guest signed), and each
+    module is recorded as the gate records its own signatures, marked as signed in the guest. The
+    gate approves after the signing here, not before it: the record says so."""
+    _, cert = require_role(args.keys, 'module')
+    signatures = strict()
+    expected, = signatures.load_certificates(cert)
+    manifest = private(args.manifest)
+    with tempfile.TemporaryDirectory(dir=manifest.parent) as folder:
+        bodies = []
+        for module in args.modules:
+            source = Path(module).absolute()
+            if source.is_symlink() or not source.is_file():
+                raise ValueError('module must be a regular file')
+            body, blocks = signatures.module_parts(source.read_bytes())
+            try:
+                good = len(blocks) == 1 and signatures.der(
+                    signatures.module_signer(body, blocks[0], [expected])) == signatures.der(expected)
+            except (LookupError, ValueError):
+                good = False
+            if not good:
+                raise ValueError(f'{source.name} must carry exactly one signature, by the module role')
+            copy = Path(folder) / source.name
+            if copy.exists():
+                raise ValueError(f'two modules named {source.name}')
+            copy.write_bytes(body)
+            bodies.append((source, copy))
+        make_manifest(argparse.Namespace(keys=args.keys, manifest=str(manifest),
+                                         artifacts=[str(copy) for _, copy in bodies]))
+        files = approved_manifest(args.keys, manifest)
+        with open(str(manifest) + '.signed', 'a') as record:
+            for source, copy in bodies:
+                unsigned = file_hash(copy)
+                if files.get(source.name) != unsigned:
+                    raise ValueError('manifest disagrees with the module bodies')
+                record.write(json.dumps({'artifact': source.name, 'signer': 'module', 'unsigned': unsigned,
+                                         'signed': file_hash(source), 'signed-in': 'guest'},
+                                        sort_keys=True) + '\n')
+
+
 def unsign_module(args):
     """Drop signatures a reused build folder still carries, so the gate signs once."""
     path = Path(args.module).absolute()
@@ -588,6 +631,7 @@ def main():
     check = sub.add_parser('manifest-check'); check.add_argument('keys'); check.add_argument('manifest'); check.add_argument('artifact'); check.add_argument('--name'); check.set_defaults(func=lambda a: check_manifest(a.keys, a.manifest, a.artifact, a.name))
     efi = sub.add_parser('sign-efi'); efi.add_argument('keys'); efi.add_argument('role', choices=('kernel', 'boot')); efi.add_argument('input'); efi.add_argument('output'); efi.add_argument('--manifest', required=True); efi.add_argument('--name'); efi.set_defaults(func=sign_efi)
     module = sub.add_parser('sign-module'); module.add_argument('keys'); module.add_argument('sign_file'); module.add_argument('module'); module.add_argument('--manifest', required=True); module.set_defaults(func=sign_module)
+    guest = sub.add_parser('record-guest-modules'); guest.add_argument('keys'); guest.add_argument('manifest'); guest.add_argument('modules', nargs='+'); guest.set_defaults(func=record_guest_modules)
     unsign = sub.add_parser('module-unsign'); unsign.add_argument('module'); unsign.set_defaults(func=unsign_module)
     model = sub.add_parser('sign-model'); model.add_argument('keys'); model.add_argument('model'); model.add_argument('output'); model.add_argument('--work', required=True); model.add_argument('--manifest', required=True); model.set_defaults(func=sign_model)
     boot = sub.add_parser('enrol'); boot.add_argument('keys'); boot.add_argument('uki'); boot.add_argument('trusted_pcrs'); boot.add_argument('output'); boot.add_argument('report'); boot.add_argument('--work', required=True); boot.add_argument('--event-log'); boot.add_argument('--test-only-unverified', action='store_true'); boot.add_argument('--measure-tool', default=os.path.join(os.environ.get('WL_TOOLROOT') or 'local/toolroot', 'usr/lib/systemd/systemd-measure')); boot.add_argument('--name'); boot.set_defaults(func=enrol)

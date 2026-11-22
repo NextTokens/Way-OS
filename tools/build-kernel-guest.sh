@@ -337,12 +337,15 @@ done
 # build. With WL_KERNEL_GUEST_MODULE_KEY the guest signs every module itself after the build
 # (tools/guest/build-kernel.sh, sign/): the key travels on the run's read-only payload disk, which
 # the runner deletes when the run ends, and on a tmpfs of the guest; it never enters an output.
-# A private key in a file the build reads from its output is refused.
+# Every file the build reads from its output, and the certificate, must be certificates only
+# (tools/key-absent.py --certificate-only: PEM certificate blocks and nothing else; a private key
+# in PEM or DER, or any other byte, is refused before anything is staged).
 sign_key=${WL_KERNEL_GUEST_MODULE_KEY:-} sign_cert=${WL_KERNEL_GUEST_MODULE_CERT:-}
 [ -z "$sign_key" ] || [ -n "$sign_cert" ] || fail 'WL_KERNEL_GUEST_MODULE_KEY without WL_KERNEL_GUEST_MODULE_CERT'
 if [ -n "$sign_cert" ]; then
     [ -f "$sign_cert" ] || fail "no certificate $sign_cert"
-    ! grep -q 'PRIVATE KEY' "$sign_cert" || fail "the certificate $sign_cert holds a private key"
+    prlimit --core=1:1 -- python3 "$WL/tools/key-absent.py" --certificate-only "$sign_cert" >&2 ||
+        fail "the certificate $sign_cert is not certificates only"
 fi
 if [ -n "$sign_key" ]; then
     [ -f "$sign_key" ] && grep -q 'PRIVATE KEY' "$sign_key" || fail "no private key in $sign_key"
@@ -361,8 +364,8 @@ for fragment in "$@"; do
                install -m 644 "$sign_cert" "$payload/out-inputs/$value"
                echo "build-kernel-guest: the module signing certificate goes to the guest's output as $value (the configuration names it)" >&2
            elif [ -f "$OUT/$value" ]; then
-               ! grep -q 'PRIVATE KEY' "$OUT/$value" ||
-                   fail "the output's $value holds a private key: a guest build takes none from its output"
+               prlimit --core=1:1 -- python3 "$WL/tools/key-absent.py" --certificate-only "$OUT/$value" >&2 ||
+                   fail "the output's $value is not certificates only: a guest build takes no other file from its output"
                case "$value" in *..*) fail "the fragment $fragment names $value, outside the output" ;; esac
                mkdir -p "$payload/out-inputs/$(dirname -- "$value")"
                cp "$OUT/$value" "$payload/out-inputs/$value"

@@ -29,8 +29,13 @@ cc -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-cpp -I "$kernel_src/include/uapi" \
 	-c "$WL/services/compat/way_audit_kernel.c" -o "$TMPDIR/ai_setup_audit.o"
 cc -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-cpp -I "$kernel_src/include/uapi" \
 	-c "$WL/image/ai_setup_peer.c" -o "$TMPDIR/ai_setup_peer.o"
+# The C objects as an archive, as image/programs.sh links them: rustc places a native library
+# before the C library, which a static link with GNU ld needs (an object given as a link
+# argument comes after it).
+rm -f "$TMPDIR/libaisetup.a"
+ar rcs "$TMPDIR/libaisetup.a" "$TMPDIR/ai_setup_audit.o" "$TMPDIR/ai_setup_peer.o"
 rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static \
-	-C link-arg="$TMPDIR/ai_setup_audit.o" -C link-arg="$TMPDIR/ai_setup_peer.o" "$WL/image/ai_setup.rs" \
+	-L "$TMPDIR" -l static=aisetup "$WL/image/ai_setup.rs" \
 	-o "$TMPDIR/payload/bin/way-ai-setup"
 cc -static -std=gnu11 -O2 -Wall -Wextra -Werror "$WL/image/ai_setup_client.c" \
 	-o "$TMPDIR/payload/bin/way-ai-setup-client"

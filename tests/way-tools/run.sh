@@ -2170,15 +2170,15 @@ if "BASE = 'debian'" not in checker or "PACKAGES = ROOT / 'image/packages/debian
 if "os.environ.get('WL_INSTANCE_DIST', 'debian')" not in (root / 'tests/way-image/walk.py').read_text():
     raise SystemExit('tests/way-image/walk.py: no Debian default')
 disk_consumers = {
-    'tests/way-seats/run.sh': ('dist=${WL_INSTANCE_DIST:-debian}', 'way-image$suffix}/way-test.qcow2'),
-    'tests/way-phrase/run.sh': ('dist=${WL_INSTANCE_DIST:-debian}', 'way-image$suffix/way-test.qcow2'),
-    'tests/way-recovery/run.sh': ('dist=${WL_INSTANCE_DIST:-debian}', 'local/tmp/way-image$suffix',
-                                  'local/build/way-image$suffix'),
-    'tests/way-redteam5/run.sh': ('dist=${WL_INSTANCE_DIST:-debian}', 'way-image$suffix/way-test.qcow2'),
+    'tests/way-seats/run.sh': ('dist=${WL_INSTANCE_DIST:-debian}', 'way-image-debian}/way-test.qcow2'),
+    'tests/way-phrase/run.sh': ('dist=${WL_INSTANCE_DIST:-debian}', 'way-image-debian/way-test.qcow2'),
+    'tests/way-recovery/run.sh': ('dist=${WL_INSTANCE_DIST:-debian}', 'local/tmp/way-image-debian',
+                                  'local/build/way-image-debian'),
+    'tests/way-redteam5/run.sh': ('dist=${WL_INSTANCE_DIST:-debian}', 'way-image-debian/way-test.qcow2'),
     'tests/way-tools/image-flush.py': ("BASE = os.environ.get('WL_INSTANCE_DIST', 'debian')",
-                                       "f'local/build/way-image{SUFFIX}'"),
+                                       "ROOT / 'local/build/way-image-debian'"),
     'tests/way-tools/image-shutdown.py': ("base = os.environ.get('WL_INSTANCE_DIST', 'debian')",
-                                          "f'local/build/way-image{suffix}/way-test.qcow2'"),
+                                          "ROOT / 'local/build/way-image-debian/way-test.qcow2'"),
 }
 for name, required in disk_consumers.items():
     source = (root / name).read_text()

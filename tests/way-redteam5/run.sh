@@ -12,8 +12,7 @@ echo "WAY-RT5 SOURCE outer=$(git rev-parse HEAD) outer-status=$(if [ -z "$(git s
 echo "WAY-RT5 SOURCE kernel=$(git -C "$WL_KERNEL_SRC" rev-parse HEAD) kernel-status=$(if [ -z "$(git -C "$WL_KERNEL_SRC" status --porcelain)" ]; then echo clean; else echo dirty; fi)"
 mode=${1:-desktop}
 dist=${WL_INSTANCE_DIST:-debian}
-suffix=
-[ "$dist" = ubuntu ] || suffix=-$dist
+[ "$dist" = debian ] || { echo "way-redteam5: no image for WL_INSTANCE_DIST=$dist" >&2; exit 2; }
 case "$mode" in desktop|automation|image|regressions) ;; *) echo 'usage: run.sh desktop|automation|image|regressions' >&2; exit 2 ;; esac
 df -h "$WL"
 printf 'kernel_commit=%s outer_commit=%s\n' \
@@ -37,7 +36,7 @@ if [ "$mode" = image ]; then
     git rev-parse HEAD > "$run/source-commit"
     git status --porcelain -- tests/way-redteam5 > "$run/source-status"
     git ls-files -z -- tests/way-redteam5 | xargs -0 sha256sum > "$run/source-hashes"
-    exec flock "$WL/local/locks/lane-heavy.lock" python3 tests/way-redteam5/image.py "$run" "${2:-$WL/local/build/way-image$suffix/way-test.qcow2}"
+    exec flock "$WL/local/locks/lane-heavy.lock" python3 tests/way-redteam5/image.py "$run" "${2:-$WL/local/build/way-image-debian/way-test.qcow2}"
 fi
 . "$WL/tools/kernel-out.sh"
 if [ "$mode" = regressions ]; then

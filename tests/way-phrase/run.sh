@@ -8,9 +8,8 @@ export WL_PHRASE_SCRATCH=${WL_PHRASE_SCRATCH:-$WL/local/tmp/way-phrase}
 export TMPDIR=$WL_PHRASE_SCRATCH PYTHONDONTWRITEBYTECODE=1
 mkdir -p "$TMPDIR"
 dist=${WL_INSTANCE_DIST:-debian}
-suffix=
-[ "$dist" = ubuntu ] || suffix=-$dist
-image=${1:-$WL/local/build/way-image$suffix/way-test.qcow2}
+[ "$dist" = debian ] || { echo "way-phrase: no image for WL_INSTANCE_DIST=$dist" >&2; exit 2; }
+image=${1:-$WL/local/build/way-image-debian/way-test.qcow2}
 [ -f "$image" ] || {
     echo "way-phrase: no installed image at $image: image/build.sh makes it (in the heavy lane), or name one as the first argument" >&2
     exit 2

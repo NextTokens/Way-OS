@@ -63,9 +63,9 @@ root=$WL_TOOLROOT_SELECTED
 driver=$(toolroot_program usr/bin/x86_64-linux-gnu-gcc-14 "C compiler") || exit 1
 if [ "${1:-}" = --way-resolve ]; then readlink -f -- "$driver"; exit 0; fi
 
-# Is this a dynamic link (see above)? Prints the output file when it is.
-dynamic_link() {
-    stops=0 static=0 operands=0 output=a.out skip=
+# Is this a link step, and is it static (see above)? Sets link_step, link_static, output.
+link_kind() {
+    stops=0 link_static=0 operands=0 output=a.out skip=
     for arg do
         if [ -n "$skip" ]; then
             [ "$skip" != o ] || output=$arg
@@ -74,7 +74,7 @@ dynamic_link() {
         fi
         case "$arg" in
             -c|-S|-E|-M|-MM|-fsyntax-only) stops=1 ;;
-            -static|-static-pie|-r) static=1 ;;
+            -static|-static-pie|-r) link_static=1 ;;
             -o) skip=o ;;
             -o?*) output=${arg#-o} ;;
             -x|-I|-L|-l|-D|-U|-include|-imacros|-isystem|-idirafter|-iquote|-isysroot|\
@@ -84,11 +84,12 @@ dynamic_link() {
             *) operands=$((operands + 1)) ;;
         esac
     done
-    [ "$stops" = 0 ] && [ "$static" = 0 ] && [ "$operands" -gt 0 ] || return 1
-    printf '%s\n' "$output"
+    link_step=0
+    [ "$stops" = 1 ] || [ "$operands" = 0 ] || link_step=1
 }
+link_kind "$@"
 dynamic=0
-if output=$(dynamic_link "$@"); then
+if [ "$link_step" = 1 ] && [ "$link_static" = 0 ]; then
     host_link=${WL_HOST_LINK:-}
     for arg do
         case "$arg" in -fsanitize=*) host_link=1 ;; esac
@@ -103,22 +104,60 @@ if output=$(dynamic_link "$@"); then
         fail "the selected tool root $root has no guest runtime for a dynamic link ($root/lib, $root/lib64 into guest/): run sh tools/fetch-toolroot.sh"
 fi
 
-# The tool root's own assembler and linker, or a failure (never a search further on).
-for tool in as ld; do
+# The tool root's own assembler, linker and reader, or a failure (never a search further on).
+for tool in as ld readelf; do
     toolroot_program "usr/bin/x86_64-linux-gnu-$tool" "$tool" > /dev/null || exit 1
 done
 # The argument rule (tools/toolroot-bin/toolroot-args.py): no path of the machine's system
-# folders among the arguments, @files included; the search variables filtered by physical
-# path, a dropped entry named once on stderr.
+# folders among the arguments, @files included; a run path (-rpath, -R) only $ORIGIN-relative
+# or a guest library folder; the search variables filtered by physical path, a dropped entry
+# named once on stderr.
 assignments=$(python3 -B -I "$here/toolroot-args.py" "$root" "$@") || exit 1
 eval "$assignments"
 unset GCC_EXEC_PREFIX COMPILER_PATH
-# LD_LIBRARY_PATH keeps the caller's entries after the tool root's: it decides which shared
-# libraries the compiler PROGRAMS load while they run, not what they write into the output.
-LD_LIBRARY_PATH="$root/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-export LD_LIBRARY_PATH
-if [ "$dynamic" = 1 ]; then
-    exec "$driver" --sysroot="$root" -B"$root/usr/bin/" "$@" \
-        -Wl,-rpath-link,"$root/guest/usr/lib/x86_64-linux-gnu"
+# The environment the linker reads that could put a path into the output or change which
+# library it takes:
+# - LD_RUN_PATH: GNU ld writes it into the output's run path when no -rpath is given (a path
+#   of this machine in a guest program): unset, said once on stderr when it was set.
+# - LDEMULATION, GNUTARGET: they change the linker's output format and default search: unset.
+# - LD_LIBRARY_PATH: ld searches it for the needed libraries' own needs (after -rpath-link and
+#   -rpath); it writes nothing from it into the output, but a machine folder there could
+#   satisfy a dependency the guest runtime lacks. The compiler programs themselves need the
+#   tool root's library folder. So it is the tool root's library folders only (env.sh's two
+#   entries kept when they are the tool root's); the caller's other entries are left out.
+if [ -n "${LD_RUN_PATH:-}" ]; then
+    echo "toolroot-cc: LD_RUN_PATH ignored for a tool-root link: $LD_RUN_PATH" >&2
 fi
-exec "$driver" --sysroot="$root" -B"$root/usr/bin/" "$@"
+unset LD_RUN_PATH LDEMULATION GNUTARGET
+LD_LIBRARY_PATH="$root/usr/lib/x86_64-linux-gnu:$root/usr/lib/x86_64-linux-gnu/systemd"
+export LD_LIBRARY_PATH
+
+set -- --sysroot="$root" -B"$root/usr/bin/" "$@"
+[ "$dynamic" = 0 ] || set -- "$@" -Wl,-rpath-link,"$root/guest/usr/lib/x86_64-linux-gnu"
+[ "$link_step" = 1 ] || exec "$driver" "$@"
+
+# A link: after it, the output's DT_RPATH/DT_RUNPATH may hold only $ORIGIN-relative entries
+# or guest library folders (/usr/lib..., /lib...), never a folder of this machine (the tool
+# root, the checkout, a scratch folder); an output that does is removed and the link fails.
+"$driver" "$@" || exit $?
+[ -f "$output" ] || exit 0
+runpath=$("$root/usr/bin/x86_64-linux-gnu-readelf" -d -- "$output" 2>/dev/null |
+    sed -n 's/.*(\(RPATH\|RUNPATH\)).*\[\(.*\)\]$/\2/p' | tr '\n' ':')
+bad=
+saved_ifs=$IFS
+IFS=:
+for entry in $runpath; do
+    case "$entry" in
+        ''|'$ORIGIN'|'$ORIGIN/'*|'${ORIGIN}'|'${ORIGIN}/'*) ;;
+        /usr/lib|/usr/lib/*|/lib|/lib/*|/usr/lib64|/usr/lib64/*|/lib64|/lib64/*)
+            case "$entry" in *..*) bad=$entry ;; esac ;;
+        *) bad=$entry ;;
+    esac
+    if [ -n "${bad:-}" ]; then
+        IFS=$saved_ifs
+        rm -f -- "$output"
+        fail "the output $output names the run path '$bad', not \$ORIGIN-relative and not a guest library folder: removed"
+    fi
+done
+IFS=$saved_ifs
+exit 0

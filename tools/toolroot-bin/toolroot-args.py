@@ -15,7 +15,8 @@ and not into the selected tool root. The machine's system folders are /usr, /lib
 else (the project tree, scratch folders) are allowed.
 
 Checked: -I -isystem -idirafter -iquote -L -B (joined or separate), -include -imacros,
--specs= / -specs, -T, -Wl,... (-L, -rpath-link, -T, --sysroot, -dynamic-linker inside it),
+-specs= / -specs, -T, -Wl,... (-L, -rpath-link, -T, --sysroot, -dynamic-linker inside it; a
+run path -rpath / --rpath / -R only $ORIGIN-relative or a guest library folder),
 -Xlinker pairs (the same), and every input operand (sources, objects, archives, libraries
 by path). A caller's --sysroot or -isysroot is refused (the wrapper sets the only one). An
 @file is expanded here (shell-like quoting, as GCC reads it) and its content checked by the
@@ -73,12 +74,39 @@ def check_path(root, value, what):
                       'a folder of the development machine, not of the selected tool root')
 
 
+def check_runpath(value, what):
+    """A run path the caller gives (-rpath, -R): each entry $ORIGIN-relative or a guest
+    library folder (/usr/lib..., /lib..., /usr/lib64..., /lib64...), without '..'; never a
+    folder of this machine (the tool root, the checkout, a scratch folder) that would be
+    written into a guest program."""
+    for entry in value.split(':'):
+        if entry in ('$ORIGIN', '${ORIGIN}') or entry.startswith(('$ORIGIN/', '${ORIGIN}/')):
+            continue
+        if '..' not in entry.split('/') and any(
+                entry == top or entry.startswith(top + '/') for top in ('/usr/lib', '/lib', '/usr/lib64', '/lib64')):
+            continue
+        raise Refused(f'{what} {entry}: a run path must be $ORIGIN-relative or a guest library folder')
+
+
 def check_linker(root, items, what):
     """Check linker arguments (from -Wl, or -Xlinker), as a list."""
     i = 0
     while i < len(items):
         item = items[i]
         nxt = items[i + 1] if i + 1 < len(items) else None
+        if item in ('-rpath', '--rpath', '-R'):
+            if nxt is not None:
+                check_runpath(nxt, f'{what} {item}')
+            i += 2
+            continue
+        if item.startswith(('-rpath=', '--rpath=')):
+            check_runpath(item.split('=', 1)[1], f'{what} {item.split("=", 1)[0]}')
+            i += 1
+            continue
+        if item.startswith('-R') and len(item) > 2 and not item.startswith('-Rpath'):
+            check_runpath(item[2:], f'{what} -R')
+            i += 1
+            continue
         for prefix in ('--sysroot',):
             if item == prefix or item.startswith(prefix + '='):
                 raise Refused(f'{what} {item}: the wrapper sets the only sysroot')
@@ -144,7 +172,8 @@ def check_args(root, args, depth=0):
         elif arg == '-Xlinker':
             if nxt is not None:
                 pair = [nxt]
-                if nxt in ('-L', '-rpath-link', '--rpath-link', '-T', '--script', '-dynamic-linker') \
+                if nxt in ('-L', '-rpath-link', '--rpath-link', '-T', '--script', '-dynamic-linker',
+                           '-rpath', '--rpath', '-R') \
                         and i + 3 < len(args) and args[i + 2] == '-Xlinker':
                     pair.append(args[i + 3])
                     i += 2

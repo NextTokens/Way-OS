@@ -388,7 +388,7 @@ def stand_in_compiler(root):
         'for a do shift; case $a in --sysroot=*|-B*) ;; *) set -- "$@" "$a" ;; esac; done\n'
         'PATH=/usr/bin:/bin exec cc "$@"\n', encoding='ascii')
     driver.chmod(0o755)
-    for tool in ('as', 'ld'):
+    for tool in ('as', 'ld', 'readelf'):
         stand_in = root / f'usr/bin/x86_64-linux-gnu-{tool}'
         stand_in.write_text('#!/bin/sh\nexit 0\n', encoding='ascii')
         stand_in.chmod(0o755)
@@ -879,6 +879,54 @@ class ToolrootCcTest(unittest.TestCase):
                     self.assertIn('toolroot-bin', logical, name)
                     break
         self.assertGreaterEqual(len(staged), 8, staged)
+
+    @unittest.skipUnless((ROOT / 'local/toolroot-debian/lib64/ld-linux-x86-64.so.2').exists(),
+                         'the Debian tool root has no guest runtime (run sh tools/fetch-toolroot.sh)')
+    def test_real_run_path_rules(self):
+        root = (ROOT / 'local/toolroot-debian').resolve()
+        guest_lib = f'{root}/guest/usr/lib/x86_64-linux-gnu'
+        env = {k: v for k, v in os.environ.items() if k not in ('C_INCLUDE_PATH', 'LIBRARY_PATH', 'LD_RUN_PATH')}
+        env.update({'WL_TOOLROOT': 'local/toolroot-debian',
+                    'PATH': f"{ROOT / 'tools/toolroot-bin'}:{env.get('PATH', os.defpath)}"})
+        source = Path(self.tmp.name) / 'rp.c'
+        source.write_text('int main(void) { return 0; }\n', encoding='ascii')
+
+        def link(name, args, extra=None):
+            out = Path(self.tmp.name) / name
+            result = subprocess.run(['prlimit', '--core=1:1', '--', 'cc', '-o', str(out), str(source)] + args,
+                                    env=dict(env, **(extra or {})), text=True, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, timeout=120, check=False)
+            dynamic = subprocess.run(['readelf', '-d', str(out)], text=True, stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, check=False).stdout if out.exists() else None
+            return result, out, dynamic
+
+        # LD_RUN_PATH set to the guest library folder: said once, and no run path in the output.
+        result, out, dynamic = link('rp-env', [], {'LD_RUN_PATH': guest_lib})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, f'toolroot-cc: LD_RUN_PATH ignored for a tool-root link: {guest_lib}\n')
+        self.assertNotIn('RPATH', dynamic)
+        self.assertNotIn('RUNPATH', dynamic)
+        # An explicit run path into the tool root (and into the checkout) is refused, in each form.
+        for args in ([f'-Wl,-rpath,{guest_lib}'], [f'-Wl,--rpath={guest_lib}'], [f'-Wl,-R{guest_lib}'],
+                     ['-Xlinker', '-rpath', '-Xlinker', str(ROOT / 'local/build')],
+                     [f'-Wl,-rpath,{self.tmp.name}'], ['-Wl,-rpath,lib'], ['-Wl,-rpath,/usr/lib/../../data']):
+            result, out, _dynamic = link('rp-refused', args)
+            self.assertNotEqual(result.returncode, 0, args)
+            self.assertIn('a run path must be $ORIGIN-relative or a guest library folder', result.stderr, args)
+        # $ORIGIN/../lib and a guest library folder pass and are written as given.
+        result, out, dynamic = link('rp-origin', ['-Wl,-rpath,$ORIGIN/../lib'])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Library runpath: [$ORIGIN/../lib]', dynamic)
+        result, out, dynamic = link('rp-guest', ['-Wl,-rpath,/usr/lib/x86_64-linux-gnu/way'])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # A run path the argument rule does not read (a linker @file) is caught after the link:
+        # the output is removed and the link fails.
+        rsp = Path(self.tmp.name) / 'linker.rsp'
+        rsp.write_text(f'-rpath\n{guest_lib}\n', encoding='ascii')
+        result, out, _dynamic = link('rp-after', [f'-Wl,@{rsp}'])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"names the run path '{guest_lib}'", result.stderr)
+        self.assertFalse(out.exists())
 
     def test_wrappers_are_executable_in_the_index(self):
         listing = subprocess.check_output(['git', '-C', str(ROOT), 'ls-files', '-s', '--',

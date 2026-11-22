@@ -1,0 +1,72 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The name cargo-kernel: cargo for the host tests of the KERNEL'S Rust sources (hosttests/),
+# by the rule of tools/toolroot-select.sh (toolroot_select):
+#   - the DEFAULT tool root: the machine's cargo with the toolchain kernel/base.env names
+#     (cargo +$WL_RUST_TOOLCHAIN), as those callers ran it before;
+#   - ANY OTHER tool root: its Debian cargo-web under <the tool root>/kernel-rust, the cargo of
+#     the rustc-web the kernel is built with in the builder guest (tools/guest/kernel-tools.list),
+#     compiling through this folder's rustc-kernel (the argument rule, the tool root's standard
+#     library, this folder's cc as linker) and its clippy beside it. No rustup takes part and no
+#     cargo home of the machine's is read: CARGO_HOME, when the caller sets none, is an empty
+#     folder of the checkout (local/tmp/cargo-kernel-home); the variables that would pass compiler
+#     flags or another compiler around the argument rule are refused; incremental builds are off
+#     (rustc-kernel refuses -C incremental). Also --offline is required: no registry.
+#
+#   cargo-kernel --way-resolve   prints the cargo file this would run, and nothing else.
+set -eu
+
+here=$(cd "$(dirname -- "$0")" && pwd -P)
+WL=$(cd "$here/../.." && pwd)
+fail() { echo "toolroot-bin/cargo-kernel: $*" >&2; exit 1; }
+case ":${WL_TOOLROOT_BIN_ACTIVE:-}:" in
+    *":cargo-kernel:"*)
+        fail "called again from its own run ($WL_TOOLROOT_BIN_ACTIVE): a PATH entry leads back to tools/toolroot-bin" ;;
+esac
+WL_TOOLROOT_BIN_ACTIVE=${WL_TOOLROOT_BIN_ACTIVE:+$WL_TOOLROOT_BIN_ACTIVE:}cargo-kernel
+export WL_TOOLROOT_BIN_ACTIVE
+. "$WL/tools/toolroot-select.sh"
+toolroot_select || exit 1
+
+if [ "$WL_TOOLROOT_DEFAULT" = 1 ]; then
+    found=$(toolroot_machine_program cargo "$here") || exit 1
+    if [ "${1:-}" = --way-resolve ]; then readlink -f -- "$found"; exit 0; fi
+    [ -n "${WL_RUST_TOOLCHAIN:-}" ] || . "$WL/kernel/base.env"
+    exec "$found" "+$WL_RUST_TOOLCHAIN" "$@"
+fi
+
+root=$WL_TOOLROOT_SELECTED
+cargo=$(toolroot_program kernel-rust/usr/bin/cargo "kernel Rust cargo") || exit 1
+[ -f "$here/kernel/rustc" ] || fail "no kernel/rustc beside this file ($here/kernel/rustc)"
+if [ "${1:-}" = --way-resolve ]; then readlink -f -- "$cargo"; exit 0; fi
+case "${1:-}" in
+    +*) fail "a rustup toolchain ($1) is the machine's, not the tool root's: drop it" ;;
+esac
+offline=0
+for arg do
+    case "$arg" in --offline|--frozen) offline=1 ;; --) break ;; esac
+done
+[ "$offline" = 1 ] || fail "--offline is required under a non-default tool root (no registry)"
+for var in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS RUSTDOCFLAGS \
+        CARGO_ENCODED_RUSTDOCFLAGS CARGO_BUILD_RUSTC CARGO_BUILD_RUSTC_WRAPPER \
+        CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER \
+        CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS CARGO_BUILD_TARGET_DIR_RUSTC; do
+    eval "value=\${$var:-}"
+    [ -z "$value" ] || fail "$var is set: it would pass compiler flags or a compiler around the argument rule"
+done
+unset RUSTUP_TOOLCHAIN RUSTUP_HOME RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER RUSTC_BOOTSTRAP
+if [ -z "${CARGO_HOME:-}" ]; then
+    CARGO_HOME=$WL/local/tmp/cargo-kernel-home
+    mkdir -p "$CARGO_HOME"
+fi
+kbin=$root/kernel-rust/usr/bin
+RUSTC=$here/kernel/rustc
+RUSTDOC=$kbin/rustdoc
+CARGO_INCREMENTAL=0
+WL_TOOLROOT=$root
+# cargo finds its clippy (cargo-clippy, clippy-driver) on PATH: the tool root's first.
+PATH=$kbin:$PATH
+LD_LIBRARY_PATH="$root/kernel-rust/usr/lib/x86_64-linux-gnu:$root/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export CARGO_HOME RUSTC RUSTDOC CARGO_INCREMENTAL WL_TOOLROOT PATH LD_LIBRARY_PATH
+echo "cargo-kernel: $cargo ($(LD_LIBRARY_PATH=$LD_LIBRARY_PATH "$cargo" --version)), rustc $(readlink -f -- "$kbin/rustc") ($(LD_LIBRARY_PATH=$LD_LIBRARY_PATH "$kbin/rustc" --version))" >&2
+exec "$cargo" "$@"

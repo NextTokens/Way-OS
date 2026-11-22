@@ -32,6 +32,8 @@ INRELEASE_LIMIT = 300000
 TRANSIENT_HTTP = {429, 500, 502, 503, 504}
 GUEST_SECTION = '[guest]'
 GUEST_DIR = 'guest'
+KERNEL_RUST_SECTION = '[kernel-rust]'
+KERNEL_RUST_DIR = 'kernel-rust'
 
 
 def load(name, filename):
@@ -107,30 +109,44 @@ def compare_versions(left, right):
     return _compare_part(lr, rr)
 
 
-def read_package_sections(path):
+def read_package_parts(path):
     """Read tracked package names (no versions, no duplicates within a section).
 
-    Names before the line '[guest]' are the host tool root's; names after it are the
-    guest runtime's: shared libraries and programs that only test guests run, unpacked
-    under <root>/guest so that no host program finds them through env.sh.
+    Names before any section line are the host tool root's. Names after the line '[guest]'
+    are the guest runtime's: shared libraries and programs that only test guests run,
+    unpacked under <root>/guest so that no host program finds them through env.sh. Names
+    after the line '[kernel-rust]' are the compiler of the kernel's Rust sources on this
+    machine (Debian's rustc-web and cargo-web, whose files have the same paths as the default
+    rustc's), unpacked under <root>/kernel-rust, also off env.sh's paths. Each section at
+    most once, none empty. Returns {'host': [...], 'guest': [...], 'kernel-rust': [...]}.
     """
     raw = check.small(path, 65536).decode('utf-8')
-    names, guest, seen = [], None, set()
+    sections = {GUEST_SECTION: 'guest', KERNEL_RUST_SECTION: 'kernel-rust'}
+    parts, current, seen = {'host': []}, 'host', set()
     for line in raw.splitlines():
         text = line.split('#', 1)[0].strip()
         if not text:
             continue
-        if text == GUEST_SECTION:
-            check.require(guest is None, f'second {GUEST_SECTION} section')
-            guest, seen = [], set()
+        if text in sections:
+            current = sections[text]
+            check.require(current not in parts, f'second {text} section')
+            parts[current], seen = [], set()
             continue
         check.require(PKG_NAME.fullmatch(text) is not None, f'invalid package name: {text}')
         check.require(text not in seen, f'duplicate package name: {text}')
         seen.add(text)
-        (names if guest is None else guest).append(text)
-    check.require(bool(names), 'empty package list')
-    check.require(guest is None or bool(guest), f'empty {GUEST_SECTION} section')
-    return names, guest or []
+        parts[current].append(text)
+    check.require(bool(parts['host']), 'empty package list')
+    for marker, name in sections.items():
+        check.require(name not in parts or bool(parts[name]), f'empty {marker} section')
+        parts.setdefault(name, [])
+    return parts
+
+
+def read_package_sections(path):
+    """The host tool root's and the guest runtime's package names (read_package_parts)."""
+    parts = read_package_parts(path)
+    return parts['host'], parts['guest']
 
 
 def read_package_list(path):
@@ -261,11 +277,11 @@ def verify_destination(dest, repo):
     return dest_resolved
 
 
-def unpack_root(resolved, cache, dest, repo, guest_resolved=()):
+def unpack_root(resolved, cache, dest, repo, guest_resolved=(), kernel_rust_resolved=()):
     """Verify every cached .deb and unpack into a fresh directory atomically.
 
-    The guest runtime's packages are unpacked under <root>/guest, with their own
-    MANIFEST there."""
+    The guest runtime's packages are unpacked under <root>/guest, the kernel Rust compiler's
+    under <root>/kernel-rust, each with its own MANIFEST there."""
     dest = verify_destination(dest, repo)
     dest.parent.mkdir(parents=True, exist_ok=True)
     staging = dest.parent / f'.{dest.name}.staging-{os.getpid()}'
@@ -314,6 +330,14 @@ def unpack_root(resolved, cache, dest, repo, guest_resolved=()):
                               f'a host package already made {name}/')
                 os.symlink(target, link)
 
+        if kernel_rust_resolved:
+            rust_dir = staging / KERNEL_RUST_DIR
+            check.require(not rust_dir.exists() and not rust_dir.is_symlink(),
+                          f'a host package already made {KERNEL_RUST_DIR}/')
+            rust_dir.mkdir(mode=0o755)
+            rust_lines = _unpack(kernel_rust_resolved, rust_dir)
+            (rust_dir / 'MANIFEST').write_text(''.join(rust_lines), encoding='ascii')
+
         # pkg-config is the name Kbuild asks for.
         pkgconfig = staging / 'usr/bin/pkg-config'
         if not pkgconfig.exists() and not pkgconfig.is_symlink() and (staging / 'usr/bin/pkgconf').exists():
@@ -357,13 +381,18 @@ def unpack_root(resolved, cache, dest, repo, guest_resolved=()):
 
 
 def run(packages_file, pin_file, cache, dest, repo, offline=False, plan_only=False):
-    names, guest_names = read_package_sections(packages_file)
+    parts = read_package_parts(packages_file)
+    names, guest_names = parts['host'], parts['guest']
     cache.mkdir(parents=True, exist_ok=True)
     snapshot, binaries, fetched_files, fetched_bytes = load_indexes(cache, pin_file, offline=offline)
     resolved, debs_bytes = resolve_packages(names, binaries)
     guest_resolved, debs_bytes = resolve_packages(guest_names, binaries, debs_bytes)
+    kernel_rust_resolved, debs_bytes = resolve_packages(parts['kernel-rust'], binaries, debs_bytes)
     host_files = {item['filename'] for item in resolved}
-    for item in resolved + [g for g in guest_resolved if g['filename'] not in host_files]:
+    guest_files = {item['filename'] for item in guest_resolved}
+    for item in (resolved + [g for g in guest_resolved if g['filename'] not in host_files] +
+                 [k for k in kernel_rust_resolved
+                  if k['filename'] not in host_files and k['filename'] not in guest_files]):
         target = cache / item['filename']
         proof = (item['size'], item['sha256'])
         if offline:
@@ -379,11 +408,13 @@ def run(packages_file, pin_file, cache, dest, repo, offline=False, plan_only=Fal
                 fetched_bytes += item['size']
     unpacked_bytes, dangling = 0, []
     if not plan_only:
-        unpacked_bytes, dangling = unpack_root(resolved, cache, dest, repo, guest_resolved)
+        unpacked_bytes, dangling = unpack_root(resolved, cache, dest, repo, guest_resolved,
+                                               kernel_rust_resolved)
     return {
         'snapshot': snapshot,
         'resolved': resolved,
         'guest_resolved': guest_resolved,
+        'kernel_rust_resolved': kernel_rust_resolved,
         'debs_bytes': debs_bytes,
         'unpacked_bytes': unpacked_bytes,
         'fetched_files': fetched_files,
@@ -412,11 +443,12 @@ def main():
     for link in result['dangling']:
         print(f'fetch-toolroot: warning: dangling library link {link}', file=sys.stderr)
     print('fetch-toolroot: snapshot={snapshot} packages={count} guest_packages={guest} '
-          'debs_bytes={debs} '
+          'kernel_rust_packages={kernel_rust} debs_bytes={debs} '
           'unpacked_bytes={unpacked} fetched_files={fetched} fetched_bytes={fetched_bytes} '
           'root={root}'.format(
               snapshot=result['snapshot'], count=len(result['resolved']),
               guest=len(result['guest_resolved']),
+              kernel_rust=len(result['kernel_rust_resolved']),
               debs=result['debs_bytes'], unpacked=result['unpacked_bytes'],
               fetched=result['fetched_files'], fetched_bytes=result['fetched_bytes'],
               root=args.root))

@@ -158,3 +158,23 @@ libaudit1
 libaudit-common
 libcap-ng0
 libelf1t64
+
+# The compiler of the KERNEL'S Rust sources on this machine (the host tests of kernel Rust
+# code: tools/toolroot-bin/cargo-kernel and rustc-kernel), unpacked under <root>/kernel-rust:
+# Debian's rustc-web with its standard library, cargo-web and clippy, at the versions
+# tools/guest/kernel-tools.list names for the kernel build in the builder guest (one compiler
+# for kernel Rust everywhere). Their files have the default rustc's paths, hence a folder of
+# their own, off env.sh's search paths. Then the libraries they load that the host part of
+# this list lacks (LLVM 22; cargo's libgit2 and its TLS library).
+[kernel-rust]
+rustc-web
+libstd-rust-web-dev
+libstd-rust-web-1.96
+libllvm22
+cargo-web
+rust-web-clippy
+libgit2-1.9
+libmbedtls21
+libmbedx509-7
+libmbedcrypto16
+libhttp-parser2.9

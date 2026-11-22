@@ -1,0 +1,5 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The name rustc-kernel: the compiler of the kernel's Rust sources on this machine, by the
+# selected tool root (tools/toolroot-bin/rustc under this name: see that file).
+WL_TOOLROOT_RUST_KERNEL=1 exec sh "$(dirname -- "$0")/rustc" "$@"

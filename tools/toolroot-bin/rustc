@@ -16,19 +16,30 @@
 # What a program it builds carries in .comment: the pinned Debian rustc's string, kept in
 # tools/helper-origin.debian (one line; the host test checks it against the tool root).
 #
+# Under the name rustc-kernel (tools/toolroot-bin/rustc-kernel runs this file so) it is the
+# compiler of the KERNEL'S Rust sources on this machine (the host tests of kernel Rust code):
+#   - the DEFAULT tool root: the machine's rustc with the toolchain kernel/base.env names
+#     (rustc +$WL_RUST_TOOLCHAIN), as those callers ran it before;
+#   - ANY OTHER tool root: its Debian rustc-web under <the tool root>/kernel-rust (the
+#     compiler tools/guest/kernel-tools.list builds the kernel with in the builder guest), with
+#     that folder's standard library and the same rules as above.
+#
 #   rustc --way-resolve   prints the compiler file this would run, and nothing else.
 set -eu
 
 here=$(cd "$(dirname -- "$0")" && pwd -P)
 WL=$(cd "$here/../.." && pwd)
-fail() { echo "toolroot-bin/rustc: $*" >&2; exit 1; }
+name=rustc
+[ "${WL_TOOLROOT_RUST_KERNEL:-}" != 1 ] || name=rustc-kernel
+unset WL_TOOLROOT_RUST_KERNEL
+fail() { echo "toolroot-bin/$name: $*" >&2; exit 1; }
 # A second entry of this name from its own run stops with one line instead of looping (the
 # guard of tools/toolroot-bin/cc: the names running in the chain, ':'-separated).
 case ":${WL_TOOLROOT_BIN_ACTIVE:-}:" in
-    *":rustc:"*)
+    *":$name:"*)
         fail "called again from its own run ($WL_TOOLROOT_BIN_ACTIVE): a PATH entry leads back to tools/toolroot-bin" ;;
 esac
-WL_TOOLROOT_BIN_ACTIVE=${WL_TOOLROOT_BIN_ACTIVE:+$WL_TOOLROOT_BIN_ACTIVE:}rustc
+WL_TOOLROOT_BIN_ACTIVE=${WL_TOOLROOT_BIN_ACTIVE:+$WL_TOOLROOT_BIN_ACTIVE:}$name
 export WL_TOOLROOT_BIN_ACTIVE
 . "$WL/tools/toolroot-select.sh"
 toolroot_select || exit 1
@@ -38,15 +49,21 @@ if [ "$WL_TOOLROOT_DEFAULT" = 1 ]; then
     # physical path, links to it from elsewhere included.
     found=$(toolroot_machine_program rustc "$here") || exit 1
     if [ "${1:-}" = --way-resolve ]; then readlink -f -- "$found"; exit 0; fi
+    if [ "$name" = rustc-kernel ]; then
+        [ -n "${WL_RUST_TOOLCHAIN:-}" ] || . "$WL/kernel/base.env"
+        exec "$found" "+$WL_RUST_TOOLCHAIN" "$@"
+    fi
     exec "$found" "$@"
 fi
 
 root=$WL_TOOLROOT_SELECTED
-driver=$(toolroot_program usr/bin/rustc "Rust compiler") || exit 1
-sysroot=$root/usr
+prefix=
+[ "$name" = rustc ] || prefix=kernel-rust/
+driver=$(toolroot_program "${prefix}usr/bin/rustc" "${prefix:+kernel }Rust compiler") || exit 1
+sysroot=$root/${prefix}usr
 for lib in "$sysroot"/lib/rustlib/x86_64-unknown-linux-gnu/lib/libstd-*.rlib; do
     [ -f "$lib" ] ||
-        fail "the selected tool root $root has no Rust standard library (usr/lib/rustlib): run sh tools/fetch-toolroot.sh"
+        fail "the selected tool root $root has no Rust standard library (${prefix}usr/lib/rustlib): run sh tools/fetch-toolroot.sh"
     break
 done
 [ -f "$here/cc" ] && [ -x "$here/cc" ] || fail "no C compiler wrapper beside this file ($here/cc)"
@@ -69,5 +86,6 @@ unset RUSTC_BOOTSTRAP
 WL_TOOLROOT=$root
 export WL_TOOLROOT
 LD_LIBRARY_PATH="$root/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+[ -z "$prefix" ] || LD_LIBRARY_PATH="$root/${prefix}usr/lib/x86_64-linux-gnu:$LD_LIBRARY_PATH"
 export LD_LIBRARY_PATH
 exec "$driver" --sysroot="$sysroot" "$@" -C linker="$here/cc"

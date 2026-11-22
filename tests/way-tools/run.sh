@@ -3359,6 +3359,8 @@ printf 'data\n' > "$SCRATCH/payload-modes/way-data.txt"
 printf '#!/bin/sh\n' > "$SCRATCH/payload-modes/way-tool.sh"
 chmod 644 "$SCRATCH/payload-modes/way-data.txt"
 chmod 755 "$SCRATCH/payload-modes/way-tool.sh"
+printf 'key\n' > "$SCRATCH/payload-modes/way-secret.key"
+chmod 600 "$SCRATCH/payload-modes/way-secret.key"
 for mask in 022 077 000; do
     instance_case "$SCRATCH/none" "$SCRATCH/none"
     rm -f "$SCRATCH/case/payload-modes"
@@ -3375,6 +3377,8 @@ for mask in 022 077 000; do
         tool=$(awk '$NF == "way-tool.sh" { print $2 }' "$SCRATCH/case/payload-modes")
         [ "$data" = 100644 ] || got="way-data.txt is ${data:-missing} on the payload disk"
         [ "$tool" = 100755 ] || got="$got, way-tool.sh is ${tool:-missing} on the payload disk"
+        secret=$(awk '$NF == "way-secret.key" { print $2 }' "$SCRATCH/case/payload-modes")
+        [ "$secret" = 100600 ] || got="$got, the staged secret way-secret.key is ${secret:-missing} on the payload disk"
         for name in .way-base .way-archive; do
             mode=$(awk -v n="$name" '$NF == n { print $2 }' "$SCRATCH/case/payload-modes")
             [ "$mode" = 100644 ] || got="$got, $name is ${mode:-missing} on the payload disk"
@@ -3387,7 +3391,7 @@ for mask in 022 077 000; do
         [ "$(stat -c %a "$run")" = 700 ] || got="$got, the run folder is $(stat -c %a "$run")"
         rm -rf "${run:?}"
     fi
-    expect kept "$got" "run-instance under an inherited umask of $mask: the guest sees the payload's modes (0644, 0755; .way-base and .way-archive 0644), the host's disks folder 0700, payload.img 0600, the run folder 0700"
+    expect kept "$got" "run-instance under an inherited umask of $mask: the guest sees the payload's modes (0644, 0755, a staged secret 0600; .way-base and .way-archive 0644), the host's disks folder 0700, payload.img 0600, the run folder 0700"
 done
 rm -rf "$SCRATCH/payload-modes"
 rm -f "$SCRATCH/run-folder"

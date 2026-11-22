@@ -60,7 +60,7 @@ client.close()
 '''
 
 
-def boot(run, disk, standin, umask=None, extra=()):
+def boot(run, disk, standin, umask=None, extra=(), cwd=None):
     """boot.sh with the stand-in, its run folder run; (status, output, greeting read through
     desktop.QMP's way of connecting)."""
     sys.path.insert(0, str(ROOT / 'tests/way-desktop'))
@@ -72,7 +72,7 @@ def boot(run, disk, standin, umask=None, extra=()):
     with out_path.open('wb') as output:
         process = subprocess.Popen(['sh', str(ROOT / 'tools/instance/boot.sh'), 'display-sockets', str(disk),
                                     str(run / 'serial.log'), *extra], env=env, stdin=subprocess.DEVNULL,
-                                   stdout=output, stderr=subprocess.STDOUT,
+                                   stdout=output, stderr=subprocess.STDOUT, cwd=cwd,
                                    preexec_fn=(lambda: os.umask(umask)) if umask is not None else None)
         deadline = time.monotonic() + 20
         while not (run / 'qmp.sock').exists() and process.poll() is None and time.monotonic() < deadline:
@@ -205,14 +205,38 @@ def main():
         ('a relative romfile as -global driver.romfile=', ['-global', 'virtio-net-pci.romfile=efi.rom'],
          'a relative path in a QEMU argument: virtio-net-pci.romfile=efi.rom'),
     ]
+    # The escapes of the Antigravity review (round 1), from a caller's folder that holds an entry
+    # named 'existing' and a folder 'sub': in any order of keys, on any allowed option.
+    caller = SCRATCH / 'caller'
+    (caller / 'sub').mkdir(parents=True)
+    (caller / 'existing').write_text('x\n')
+    escapes = [
+        ('-global with value= before property= (an existing name)', ['-global', 'driver=virtio-net-pci,value=existing,property=romfile'],
+         'a relative name of an existing entry in a QEMU argument of the caller: -global value=existing'),
+        ('-global with value= before property= (a relative path)', ['-global', 'driver=virtio-net-pci,value=sub/efi.rom,property=romfile'],
+         'a relative path in a QEMU argument of the caller: -global value=sub/efi.rom'),
+        ('-device in its JSON form', ['-device', '{"driver":"virtio-net-pci","romfile":"existing"}'], 'in its JSON form'),
+        ('-machine with an unchecked key', ['-machine', 'dumpdtb=sub/machine.dtb'],
+         'a relative path in a QEMU argument of the caller: -machine dumpdtb=sub/machine.dtb'),
+        ('-chardev with an unchecked key', ['-chardev', 'socket,id=c,tls-creds=existing'],
+         'a relative name of an existing entry in a QEMU argument of the caller: -chardev tls-creds=existing'),
+        ('-tpmdev with an unchecked key', ['-tpmdev', 'emulator,id=t,chardev=existing'],
+         'a relative name of an existing entry in a QEMU argument of the caller: -tpmdev chardev=existing'),
+        ('-device with an unchecked key', ['-device', 'loader,file=existing'],
+         'a relative name of an existing entry in a QEMU argument of the caller: -device file=existing'),
+        ('-drive with an unchecked key', ['-drive', 'driver=raw,file.filename=existing,if=none,id=d'],
+         'a relative name of an existing entry in a QEMU argument of the caller: -drive file.filename=existing'),
+        ('an escaped comma', ['-device', 'virtio-rng-pci,romfile=x,,y'], 'escaped comma in a QEMU option'),
+    ]
     accepted = [('the tracked callers\' options (the Secure Boot set)', tracked, None),
+                ('the tracked callers\' options from a folder with entries of other names', tracked, None, caller),
                 ('an absolute romfile= in an allowed -device', ['-device', f'virtio-rng-pci,romfile={absolute}/r.rom'], None)]
-    for name, extra, words in accepted + refused:
+    for name, extra, words, *where in accepted + refused + [escape + (caller,) for escape in escapes]:
         shutil.rmtree(private, ignore_errors=True)
         private.mkdir(mode=0o700)
         os.chmod(private, 0o700)
         addresses.unlink(missing_ok=True)
-        status, out, greeting = boot(private, disk, standin, extra=extra)
+        status, out, greeting = boot(private, disk, standin, extra=extra, cwd=where[0] if where else None)
         if words is None:
             if status != 0 or greeting != GREETING:
                 failures.append(f'{name}: not started: {status} {out[-200:]!r}')
@@ -228,8 +252,9 @@ def main():
           'names from inside it, private under an umask of 000, the control socket answering a client that '
           'connects as desktop.QMP does; a socket folder open to others, or a link, refused before QEMU; the '
           'tracked callers\' options and an absolute romfile= accepted, 6 other options, 6 relative paths in '
-          'allowed ones (file=, filename=, path=, romfile= in three forms) and an option without its value '
-          'refused before QEMU)')
+          'allowed ones (file=, filename=, path=, romfile= in three forms), an option without its value and the '
+          f'{len(escapes)} escapes of review round 1 (any key order, the JSON form, unchecked keys of every allowed '
+          'option, an escaped comma) refused before QEMU)')
 
 
 if __name__ == '__main__':

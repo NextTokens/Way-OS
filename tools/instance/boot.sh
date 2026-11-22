@@ -47,16 +47,40 @@ fail() { echo "boot: $*" >&2; exit 2; }
 # the Secure Boot boot's firmware, TPM and machine settings: -drive, -chardev, -tpmdev, -device,
 # -machine, -global), each with its one value; any other option is refused by its name.
 if [ "${WL_INSTANCE_DISPLAY:-0}" = 1 ]; then
-    expect=option
+    # Each value, in the caller's own working folder (before any change of folder): not in QEMU's
+    # JSON form, without an escaped comma (,,: it would hide a value from this reading), and no
+    # key=value of it, in any order of keys, with a value that is not absolute and either holds
+    # a '/' or names an entry that exists here: exactly the values whose meaning would change
+    # when QEMU is started from inside the run folder.
+    expect=option option=
     for argument in "$@"; do
         if [ "$expect" = option ]; then
             case "$argument" in
-            -drive|-chardev|-tpmdev|-device|-machine|-global) expect=value ;;
+            -drive|-chardev|-tpmdev|-device|-machine|-global) expect=value option=$argument ;;
             *) fail "a display instance takes no QEMU option $argument from its caller (only -drive, -chardev, -tpmdev, -device, -machine, -global)" ;;
             esac
-        else
-            expect=option
+            continue
         fi
+        expect=option
+        case "$argument" in
+        '{'*) fail "a display instance takes no QEMU option in its JSON form from its caller ($option $argument)" ;;
+        *,,*) fail "a display instance takes no escaped comma in a QEMU option from its caller ($option $argument)" ;;
+        esac
+        rest=$argument
+        while [ -n "$rest" ]; do
+            part=${rest%%,*}
+            case "$part" in *=*)
+                value=${part#*=}
+                case "$value" in
+                /*) ;;
+                */*) fail "a relative path in a QEMU argument of the caller: $option $part" ;;
+                *) if [ -n "$value" ] && { [ -e "$value" ] || [ -L "$value" ]; }; then
+                       fail "a relative name of an existing entry in a QEMU argument of the caller: $option $part"
+                   fi ;;
+                esac ;;
+            esac
+            case "$rest" in *,*) rest=${rest#*,} ;; *) rest= ;; esac
+        done
     done
     [ "$expect" = option ] || fail "a QEMU option without its value at the end of the caller's arguments"
 fi

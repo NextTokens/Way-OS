@@ -21,16 +21,18 @@ fail() { echo "build-rt2: $*" >&2; exit 1; }
 
 mkdir -p "$PAYLOAD" "$HEADERS/linux"
 rm -f "$PAYLOAD/rt2"
+# A header the kernel tree lacks comes from the selected tool root's (tools/toolroot-closure.sh).
+SYSINC=$(sh "$WL/tools/toolroot-closure.sh" --include)
 for h in way.h way_consent.h lsm.h io_uring.h bpf.h fanotify.h kexec.h \
 	 audit.h syslog.h; do
 	if [ -f "$SRC/include/uapi/linux/$h" ]; then
 		cp "$SRC/include/uapi/linux/$h" "$HEADERS/linux/"
-	elif [ -f "/usr/include/linux/$h" ]; then
-		cp "/usr/include/linux/$h" "$HEADERS/linux/"
+	elif [ -f "$SYSINC/linux/$h" ]; then
+		cp "$SYSINC/linux/$h" "$HEADERS/linux/"
 	fi
 done
-# io_uring.h pulls in its subheader and linux/fs.h; the host's linux/fs.h
-# and linux/types.h serve the rest.
+# io_uring.h pulls in its subheader and linux/fs.h; the compiler's own
+# linux/fs.h and linux/types.h (the selected tool root's) serve the rest.
 if [ -d "$SRC/include/uapi/linux/io_uring" ]; then
 	mkdir -p "$HEADERS/linux/io_uring"
 	cp "$SRC"/include/uapi/linux/io_uring/*.h "$HEADERS/linux/io_uring/"

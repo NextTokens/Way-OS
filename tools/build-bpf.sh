@@ -45,8 +45,10 @@ gcc -static -o "$OUT/build/bin/scx_simple" \
     "$OUT/build/obj/sched_ext/scx_simple.o" "$OUT/build/obj/libbpf/libbpf.a" \
     -lelf -lz -lzstd -lpthread
 if [ -f "$WL/kernel/bpf/sched/Makefile" ]; then
+    # The BPF objects' C library headers: the selected tool root's (tools/toolroot-closure.sh).
+    sysinc=$(sh "$WL/tools/toolroot-closure.sh" --include)
     make -s -j"$JOBS" -C "$WL" -f kernel/bpf/sched/Makefile \
-        SRC="$SRC" OUT="$OUT" BPFTOOL="$BPFTOOL" \
+        SRC="$SRC" OUT="$OUT" BPFTOOL="$BPFTOOL" MULTIARCH_INCLUDE="$sysinc/$WL_MULTIARCH" \
         CLANG="$WL_TOOLROOT/usr/bin/clang-$WL_LLVM" TEST="${WL_BPF_TEST:-0}"
 fi
 file "$OUT/build/bin/"*

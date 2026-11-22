@@ -21,12 +21,14 @@ fail() { echo "build-rt: $*" >&2; exit 1; }
 
 mkdir -p "$PAYLOAD" "$HEADERS/linux"
 rm -f "$PAYLOAD/rt"
+# A header the kernel tree lacks comes from the selected tool root's (tools/toolroot-closure.sh).
+SYSINC=$(sh "$WL/tools/toolroot-closure.sh" --include)
 for h in way.h lsm.h pidfd.h fcntl.h way_consent.h way_engine.h \
 	 way_decide.h way_store.h; do
 	if [ -f "$SRC/include/uapi/linux/$h" ]; then
 		cp "$SRC/include/uapi/linux/$h" "$HEADERS/linux/"
-	elif [ -f "/usr/include/linux/$h" ]; then
-		cp "/usr/include/linux/$h" "$HEADERS/linux/"
+	elif [ -f "$SYSINC/linux/$h" ]; then
+		cp "$SYSINC/linux/$h" "$HEADERS/linux/"
 	fi
 done
 [ -f "$HEADERS/linux/way.h" ] || fail "no way.h anywhere"

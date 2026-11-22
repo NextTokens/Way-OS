@@ -210,6 +210,21 @@ class ToolrootClosureTest(unittest.TestCase):
             which = self.run_helper(['--which', 'swtpm'], toolroot=toolroot)
             self.assertEqual(which.stdout, '/usr/bin/swtpm\n', toolroot)
 
+    def test_include_folder_follows_the_tool_root(self):
+        for toolroot in (None, '', 'local/toolroot'):
+            result = self.run_helper(['--include'], toolroot=toolroot)
+            self.assertEqual((result.returncode, result.stdout), (0, '/usr/include\n'), toolroot)
+        result = self.run_helper(['--include'])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('has no kernel headers', result.stderr)
+        (self.debian / 'usr/include/linux').mkdir(parents=True)
+        try:
+            result = self.run_helper(['--include'])
+        finally:
+            (self.debian / 'usr/include/linux').rmdir()
+        self.assertEqual((result.returncode, result.stdout),
+                         (0, f'{self.debian.resolve()}/usr/include\n'))
+
     def test_selected_root_without_the_program_fails(self):
         result = self.run_helper(['--which', 'swtpm'])
         self.assertEqual(result.returncode, 1)

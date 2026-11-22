@@ -7,10 +7,12 @@ OBJ := $(OUT)/build/obj/sched_ext
 BIN := $(OUT)/build/bin
 SCX := $(SRC)/tools/sched_ext
 HEADERS := $(wildcard $(SCX)/include/scx/*.h)
+# The C library's multiarch headers: tools/build-bpf.sh passes the selected tool root's.
+MULTIARCH_INCLUDE ?= /usr/include/x86_64-linux-gnu
 BPF_FLAGS := -g -O2 -target bpf -mcpu=v3 -D__TARGET_ARCH_x86 \
 	-I$(INC) -I$(SCX)/include -I$(SCX)/include/bpf-compat \
 	-I$(SRC)/tools/include/uapi -I$(SRC)/include \
-	-idirafter /usr/include/x86_64-linux-gnu -fms-extensions \
+	-idirafter $(MULTIARCH_INCLUDE) -fms-extensions \
 	-Wall -Werror -Wno-microsoft-anon-tag -Wno-compare-distinct-pointer-types \
 	-fdebug-prefix-map=$(CURDIR)=.
 USER_FLAGS := -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter \

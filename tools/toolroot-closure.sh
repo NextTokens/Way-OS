@@ -9,6 +9,10 @@
 #   sh tools/toolroot-closure.sh --which <name>
 #       prints the program of that name to close: the selected tool root's (its guest
 #       runtime first), or /usr/bin/<name> under the default tool root.
+#   sh tools/toolroot-closure.sh --include
+#       prints the C header folder of the selected tool root (<root>/usr/include, which
+#       must exist), or /usr/include under the default tool root: where a build takes
+#       the kernel headers its kernel tree does not export.
 #
 # The DEFAULT tool root (WL_TOOLROOT unset or empty, or the same folder as local/toolroot
 # by physical path) copies what the machine's ldd names, as the suites did before this
@@ -32,6 +36,15 @@ if [ -n "$root" ]; then
     selected=$(cd "$root" 2>/dev/null && pwd -P) ||
         fail "the selected tool root $root is not a folder: run sh tools/fetch-toolroot.sh"
     [ -n "$default_root" ] && [ "$selected" = "$default_root" ] && root= || root=$selected
+fi
+
+if [ "${1:-}" = --include ]; then
+    [ $# -eq 1 ] || fail "usage: toolroot-closure.sh --include"
+    if [ -z "$root" ]; then echo /usr/include; exit 0; fi
+    [ -d "$root/usr/include/linux" ] ||
+        fail "the selected tool root $root has no kernel headers (usr/include/linux): run sh tools/fetch-toolroot.sh"
+    echo "$root/usr/include"
+    exit 0
 fi
 
 if [ "${1:-}" = --which ]; then

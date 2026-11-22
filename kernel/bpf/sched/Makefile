@@ -7,8 +7,21 @@ OBJ := $(OUT)/build/obj/sched_ext
 BIN := $(OUT)/build/bin
 SCX := $(SRC)/tools/sched_ext
 HEADERS := $(wildcard $(SCX)/include/scx/*.h)
-# The C library's multiarch headers: tools/build-bpf.sh passes the selected tool root's.
-MULTIARCH_INCLUDE ?= /usr/include/x86_64-linux-gnu
+# The C library's multiarch headers follow the selected tool root (WL_TOOLROOT, by the rule
+# of tools/toolroot-select.sh): /usr/include/x86_64-linux-gnu under the default one, the tool
+# root's own folder under any other. A caller's MULTIARCH_INCLUDE outside a non-default tool
+# root's headers is refused.
+WL_REPO := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/../../..)
+SELECTED_INCLUDE := $(shell sh $(WL_REPO)/tools/toolroot-closure.sh --include)
+ifeq ($(SELECTED_INCLUDE),)
+$(error no C header folder for the selected tool root (sh tools/toolroot-closure.sh --include))
+endif
+MULTIARCH_INCLUDE ?= $(SELECTED_INCLUDE)/x86_64-linux-gnu
+ifneq ($(SELECTED_INCLUDE),/usr/include)
+ifeq ($(filter $(SELECTED_INCLUDE)/%,$(abspath $(MULTIARCH_INCLUDE))),)
+$(error MULTIARCH_INCLUDE $(MULTIARCH_INCLUDE) lies outside the selected tool root's headers $(SELECTED_INCLUDE))
+endif
+endif
 BPF_FLAGS := -g -O2 -target bpf -mcpu=v3 -D__TARGET_ARCH_x86 \
 	-I$(INC) -I$(SCX)/include -I$(SCX)/include/bpf-compat \
 	-I$(SRC)/tools/include/uapi -I$(SRC)/include \

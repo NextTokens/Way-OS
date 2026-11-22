@@ -328,8 +328,11 @@ def debian_tree(kind='standard'):
     files['var/lib/dpkg/diversions'] = DIVERSIONS.encode()
     files['etc/ld.so.conf.d/x86_64-linux-gnu.conf'] = b'/usr/lib/x86_64-linux-gnu\n'
     files['etc/gdm3/daemon.conf'] = b'[daemon]\nWaylandEnable=true\n'
+    # And one dpkg records as remove-on-upgrade (procps's /etc/sysctl.conf on Debian 13): never
+    # installed, absent from a fresh root.
     conffiles = {'libc6': f' /etc/ld.so.conf.d/x86_64-linux-gnu.conf '
-                          f'{hashlib.md5(files["etc/ld.so.conf.d/x86_64-linux-gnu.conf"]).hexdigest()}\n',
+                          f'{hashlib.md5(files["etc/ld.so.conf.d/x86_64-linux-gnu.conf"]).hexdigest()}\n'
+                          ' /etc/sysctl.conf newconffile remove-on-upgrade\n',
                  'gdm3': f' /etc/gdm3/daemon.conf {"0" * 32}\n'}
     files['var/lib/dpkg/status'] = ''.join(
         f'Package: {name}\nStatus: install ok installed\nVersion: 1.0-{index}\n'
@@ -810,6 +813,14 @@ def debian_cases(work):
     image = layout_disk(work, 'debian-case', root, boot)
     code, text = run_check(image, 'standard', manifest_path, 'debian')
     result('Debian N6: a package without its file list', code == 1 and 'packages without their file list' in text, text[-400:])
+    image.unlink()
+    # N2: a configuration file its package removes (remove-on-upgrade) that is there: refused.
+    root = dict(files)
+    root['etc/sysctl.conf'] = b'# left over\n'
+    image = layout_disk(work, 'debian-case', root, boot)
+    code, text = run_check(image, 'standard', manifest_path, 'debian')
+    result('Debian N2: a configuration file its package removes, there, is refused',
+           code == 1 and 'etc/sysctl.conf (its package removes it)' in text, text[-400:])
     image.unlink()
     # N2: a configuration file of a package absent: refused, unless image/debian/conffile-edits
     # names its exact path (the fixture's gdm3 daemon.conf).

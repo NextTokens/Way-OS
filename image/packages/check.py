@@ -683,9 +683,17 @@ class Judge:
             conffiles = re.search(r'^Conffiles:\n((?: .*\n?)*)', block, re.M)
             for line in (conffiles[1].splitlines() if conffiles else []):
                 fields = line.split()
-                if len(fields) < 2 or fields[-1] == 'obsolete' or fields[0] in edits:
+                # dpkg's flags after the path and digest: obsolete (no longer shipped, kept if it is
+                # there) and remove-on-upgrade (the package declares the file must not exist:
+                # dpkg never installs it, and removes it on upgrade): in a fresh root that one is
+                # absent, a file there is a leftover.
+                if len(fields) < 2 or 'obsolete' in fields[2:] or fields[0] in edits:
                     continue
                 name = canonical(fields[0])
+                if 'remove-on-upgrade' in fields[2:]:
+                    if name in tree.files:
+                        wrong.append(f'{name} (its package removes it)')
+                    continue
                 if name not in tree.files:
                     missing.append(name)
                     continue

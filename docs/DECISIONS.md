@@ -122,6 +122,19 @@ files say. It shares its origin with a broker the owner publishes separately und
 shared origin and the notices that apply are recorded in `docs/PROVENANCE.md` and `NOTICE`. Nothing
 here changes the terms of that other repository.
 
+## 2026-11-21: what compiles the system
+
+**17. The compilers, and how programs are linked.** The programs of the published system are
+compiled inside a builder guest made from the pinned Debian image, by Debian's own C and Rust
+compilers at the versions of the pinned package index. A program compiled on a development machine
+is not part of a published image. Programs link the image's shared libraries by default, so that
+they receive the distribution's fixes; a program is linked statically only where its row in
+`image/programs.policy` says so (`docs/interfaces/way-linkpolicy.md`). The kernel is built in the
+same builder guest; where its Rust code needs a newer compiler than the distribution's default one,
+it uses the second Rust compiler package of the same pinned index. The builder guest for the
+project's own builds is the pinned Debian cloud image; where the builder of a public release comes
+from is not settled by this decision.
+
 ## 2026-11-21: fixes stay in the tree, and the project does not approach outside parties
 
 **21. No approach to outside parties about the project's technical work.** A fix to code the project
@@ -131,7 +144,7 @@ project is not part of the plan, is not prepared, and is not a condition of publ
 of a release. Licensing and policy matters are the only possible exceptions: they are settled by a
 route that needs no contact wherever one exists, and where contact appears unavoidable the owner
 decides first, on the specific requirement and its alternatives. What reaches the project through
-its published security contact is answered as `SECURITY.md` says. (The numbers 17 to 20 are reserved
+its published security contact is answered as `SECURITY.md` says. (The numbers 18 to 20 are reserved
 for matters that are still open, that concern how the work is run, or that will be recorded here
 with the work they govern.)
 

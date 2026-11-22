@@ -28,6 +28,7 @@ for h in way.h way_consent.h lsm.h io_uring.h bpf.h fanotify.h kexec.h \
 	if [ -f "$SRC/include/uapi/linux/$h" ]; then
 		cp "$SRC/include/uapi/linux/$h" "$HEADERS/linux/"
 	elif [ -f "$SYSINC/linux/$h" ]; then
+		sh "$WL/tools/toolroot-closure.sh" --inside "$SYSINC/linux/$h" || exit 1
 		cp "$SYSINC/linux/$h" "$HEADERS/linux/"
 	fi
 done

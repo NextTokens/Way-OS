@@ -9,11 +9,26 @@ ELF dynamic sections (DT_NEEDED, DT_RUNPATH/DT_RPATH, PT_INTERP): nothing is run
 search of the machine's folders is made. A needed library the tool root lacks fails by
 name; a file whose real path lies outside the tool root fails.
 
-Search order for a needed name, inside the tool root only: the needing object's own
-RUNPATH or RPATH (absolute entries re-rooted under the object's sysroot, $ORIGIN as its
-folder), then <root>/guest/usr/lib/<multiarch>, <root>/guest/usr/lib,
-<root>/usr/lib/<multiarch>, <root>/usr/lib. The guest runtime (<root>/guest) comes first:
-it holds the C library and its loader, which the host part never carries.
+Search order for a needed name, inside the tool root only, as the guest's loader will
+search at run time. The suites start a closed program with the copied loader and
+--library-path <payload lib folder>, and that folder holds exactly what this helper chose
+from the tool root's library folders; glibc's loader searches --library-path BEFORE a
+DT_RUNPATH. So the order is the loader's for `--library-path <L> --list`, where <L> is:
+  1. <root>/guest/usr/lib/<multiarch>, <root>/guest/usr/lib, <root>/usr/lib/<multiarch>,
+     <root>/usr/lib (the guest runtime first: it holds the C library and its loader, which
+     the host part never carries);
+  2. then the needing object's DT_RUNPATH, or its DT_RPATH when it has no RUNPATH
+     (absolute entries re-rooted under the object's sysroot, $ORIGIN as its folder).
+A DT_RPATH comes after the library path here although glibc searches it first: in the
+guest an RPATH names a folder of the guest, not of the payload, so the copy follows the
+library path; tests/way-tools/toolroot_closure_test.py compares this order with the tool
+root's own loader for two candidates of one name.
+
+Containment is physical: a path counts as inside the tool root only when its real path
+(links and '..' followed) lies under the tool root's real path, by the function
+tools/toolroot-bin/toolroot-args.py uses for the compiler's arguments (one rule).
+Under a non-default tool root the tool root's MANIFEST (and guest/MANIFEST when the guest
+runtime exists) must be there: provenance without them is refused.
 
 Output: one line per copied file on stdout, and <into>/.way-closure, one line a file:
   <kind> <path relative to the --into folder> <sha256> <source>
@@ -22,6 +37,7 @@ where kind is 'toolroot' (source: the real path relative to the tool root) or 'p
 the sha256 of the tool root's MANIFEST files.
 """
 import hashlib
+import importlib.util
 import os
 from pathlib import Path
 import shutil
@@ -37,6 +53,23 @@ EM_X86_64 = 62
 
 class Refusal(Exception):
     pass
+
+
+def _load_args_rule():
+    path = Path(__file__).resolve().parent / 'toolroot-bin/toolroot-args.py'
+    spec = importlib.util.spec_from_file_location('toolroot_args', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+ARGS_RULE = _load_args_rule()
+
+
+def physically_inside(path, root):
+    """The real path of path when it lies inside root (a real path), else None."""
+    real = os.path.realpath(path)
+    return Path(real) if ARGS_RULE.inside(real, str(root)) else None
 
 
 def require(condition, message):
@@ -123,8 +156,7 @@ class Closure:
             self.defaults += [sysroot / 'usr/lib' / MULTIARCH, sysroot / 'usr/lib']
 
     def inside(self, path):
-        real = Path(os.path.realpath(path))
-        return real if real == self.root or self.root in real.parents else None
+        return physically_inside(path, self.root)
 
     def sysroot_of(self, real):
         return self.guest if (self.guest in real.parents) else self.root
@@ -149,10 +181,10 @@ class Closure:
         if '/' in name:
             candidates = self.rerooted(name, obj_real, sysroots) if name.startswith('/') else []
         else:
-            dirs = []
+            # The library path first, then the object's run path (see the header).
+            dirs = list(self.defaults)
             for entry in (obj.runpath or obj.rpath):
                 dirs += self.rerooted(entry, obj_real, sysroots)
-            dirs += self.defaults
             candidates = [d / name for d in dirs]
         for candidate in candidates:
             if not (os.path.lexists(candidate) and os.path.exists(candidate)):
@@ -225,8 +257,20 @@ def sha256(path):
     return digest.hexdigest()
 
 
+def check_inside(root, paths):
+    """--check-inside: every path must exist and lie physically inside the tool root."""
+    real_root = os.path.realpath(root)
+    for path in paths:
+        require(os.path.exists(path), f'no {path}')
+        require(physically_inside(path, real_root) is not None,
+                f'{path} resolves outside the tool root ({os.path.realpath(path)})')
+    return 0
+
+
 def main(argv):
     args = list(argv)
+    if len(args) >= 4 and args[0] == '--root' and args[2] == '--check-inside':
+        return check_inside(args[1], args[3:])
     root = into = lib_dir = None
     programs, tools = [], []
     while args:
@@ -251,13 +295,19 @@ def main(argv):
     into = Path(into)
     lib_dir = Path(lib_dir) if lib_dir else into / 'lib'
     closure = Closure(root)
+    lines = []
+    for manifest in ('MANIFEST', 'guest/MANIFEST'):
+        if manifest == 'guest/MANIFEST' and not closure.guest.is_dir():
+            lines.append(f'# {manifest} -\n')
+            continue
+        path = closure.root / manifest
+        require(path.is_file() and not path.is_symlink() and closure.inside(path) is not None,
+                f'the tool root {closure.root} has no {manifest}: its provenance is incomplete '
+                '(run sh tools/fetch-toolroot.sh)')
+        lines.append(f'# {manifest} {sha256(path)}\n')
     files = closure.close(programs, tools)
     into.mkdir(parents=True, exist_ok=True)
     lib_dir.mkdir(parents=True, exist_ok=True)
-    lines = []
-    for manifest in ('MANIFEST', 'guest/MANIFEST'):
-        path = closure.root / manifest
-        lines.append(f'# {manifest} {sha256(path) if path.is_file() else "-"}\n')
     for kind, source, dest, where in files:
         target = (into if where == 'program' else lib_dir) / dest
         if os.path.lexists(target):

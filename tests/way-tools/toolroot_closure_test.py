@@ -68,6 +68,9 @@ class ToolrootClosureTest(unittest.TestCase):
         (cls.repo / 'tools').mkdir(parents=True)
         for name in ('toolroot-closure.sh', 'toolroot-closure.py', 'toolroot-select.sh'):
             shutil.copy2(ROOT / 'tools' / name, cls.repo / 'tools' / name)
+        (cls.repo / 'tools/toolroot-bin').mkdir(parents=True)
+        shutil.copy2(ROOT / 'tools/toolroot-bin/toolroot-args.py',
+                     cls.repo / 'tools/toolroot-bin/toolroot-args.py')
         (cls.repo / 'kernel/bpf/sched').mkdir(parents=True)
         shutil.copy2(ROOT / 'kernel/bpf/sched/Makefile', cls.repo / 'kernel/bpf/sched/Makefile')
         (cls.repo / 'local/toolroot').mkdir(parents=True)
@@ -227,6 +230,123 @@ class ToolrootClosureTest(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout),
                          (0, f'{self.debian.resolve()}/usr/include\n'))
 
+    def test_header_links_to_the_machine_fail(self):
+        include = self.debian / 'usr/include'
+        include.mkdir(parents=True)
+        try:
+            # usr/include/linux inside the tool root, a link to the machine's folder.
+            os.symlink('/usr/include/linux', include / 'linux')
+            result = self.run_helper(['--include'])
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn('linux resolves outside the tool root (/usr/include/linux)', result.stderr)
+            os.unlink(include / 'linux')
+            (include / 'linux').mkdir()
+            # The multiarch folder as such a link: --include fails, so the Makefile stops.
+            os.symlink(f'/usr/include/{MULTIARCH}', include / MULTIARCH)
+            result = self.run_helper(['--include'])
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(f'{MULTIARCH} resolves outside the tool root', result.stderr)
+            made = self.bpf_flags('local/toolroot-debian')
+            self.assertNotEqual(made.returncode, 0)
+            self.assertIn('no C header folder for the selected tool root', made.stderr)
+            os.unlink(include / MULTIARCH)
+            # A caller's MULTIARCH_INCLUDE under the headers that is a link to the machine's.
+            os.symlink(f'/usr/include/{MULTIARCH}', include / 'machine-link')
+            made = self.bpf_flags('local/toolroot-debian', f'MULTIARCH_INCLUDE={include}/machine-link')
+            self.assertNotEqual(made.returncode, 0)
+            self.assertIn('is missing or resolves outside the selected tool root (links followed)', made.stderr)
+            made = self.bpf_flags('local/toolroot-debian', f'MULTIARCH_INCLUDE={include}/linux')
+            self.assertEqual(made.returncode, 0, made.stderr)
+            # One header file that is a link (the red-team fallbacks check each with --inside).
+            os.symlink('/usr/include/linux/types.h', include / 'linux/types.h')
+            result = self.run_helper(['--inside', str(include / 'linux/types.h')])
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('resolves outside the tool root', result.stderr)
+            (include / 'linux/real.h').write_text('/* fixture */\n', encoding='ascii')
+            self.assertEqual(self.run_helper(['--inside', str(include / 'linux/real.h')]).returncode, 0)
+            self.assertEqual(self.run_helper(['--inside', '/usr/include/linux/types.h'],
+                                             toolroot=None).returncode, 0)
+        finally:
+            shutil.rmtree(include)
+
+    def test_missing_manifest_fails(self):
+        prog = str(self.debian / 'guest/usr/bin/prog')
+        for manifest in ('MANIFEST', 'guest/MANIFEST'):
+            path = self.debian / manifest
+            saved = path.read_bytes()
+            path.unlink()
+            try:
+                result = self.run_helper([prog, '--into', str(self.fresh('nomanifest'))])
+            finally:
+                path.write_bytes(saved)
+            self.assertEqual(result.returncode, 1, manifest)
+            self.assertIn(f'has no {manifest}: its provenance is incomplete', result.stderr)
+            self.assertFalse((self.base / 'out/nomanifest/.way-closure').exists())
+
+    def test_search_order_is_the_tool_roots_loader(self):
+        """Two candidates of one name (the library path's and the run path's): the helper
+        chooses what the tool root's own loader chooses for the same search."""
+        loader = ROOT / 'local/toolroot-debian/guest/usr/lib' / MULTIARCH / 'ld-linux-x86-64.so.2'
+        cc = shutil.which('cc', path='/usr/bin:/bin')
+        if not loader.is_file() or not cc:
+            self.skipTest('the Debian tool root with its loader, or a C compiler, is missing')
+        work = self.base / 'order'
+        root = work / 'root'
+        lib = root / 'guest/usr/lib' / MULTIARCH
+        lib.mkdir(parents=True)
+        (root / 'usr/lib' / MULTIARCH).mkdir(parents=True)
+        (root / 'MANIFEST').write_text('x\n', encoding='ascii')
+        (root / 'guest/MANIFEST').write_text('x\n', encoding='ascii')
+        shutil.copy2(loader, lib / 'ld-linux-x86-64.so.2')
+        src = work / 'src'
+        src.mkdir()
+        (src / 'dup.c').write_text('int way_dup(void) { return 1; }\n', encoding='ascii')
+        (src / 'only.c').write_text('int way_only(void) { return 2; }\n', encoding='ascii')
+        (src / 'prog.c').write_text('int way_dup(void); int way_only(void);\n'
+                                    'void _start(void) { way_dup(); way_only(); for (;;) ; }\n',
+                                    encoding='ascii')
+        env = dict(os.environ, PATH='/usr/bin:/bin')
+        run_dir = root / 'guest/usr/lib/way-run'
+        run_dir.mkdir(parents=True)
+        for name, folder in (('dup', lib), ('dup', run_dir), ('only', run_dir)):
+            subprocess.run([cc, '-shared', '-fPIC', '-nostdlib', f'-Wl,-soname,lib{name}.so.1',
+                            '-o', str(folder / f'lib{name}.so.1'), str(src / f'{name}.c')],
+                           env=env, check=True, timeout=60)
+        # The two copies of libdup.so.1 differ, so the choice is visible.
+        with open(run_dir / 'libdup.so.1', 'ab') as handle:
+            handle.write(b'run-path copy')
+        prog = root / 'guest/usr/bin/prog'
+        prog.parent.mkdir(parents=True)
+        subprocess.run([cc, '-nostdlib', '-o', str(prog), str(src / 'prog.c'),
+                        '-L', str(run_dir), '-l:libdup.so.1', '-l:libonly.so.1', '-Wl,--enable-new-dtags',
+                        "-Wl,-rpath,$ORIGIN/../lib/way-run"], env=env, check=True, timeout=60)
+        search = ':'.join(str(d) for d in (lib, root / 'guest/usr/lib', root / 'usr/lib' / MULTIARCH,
+                                           root / 'usr/lib'))
+        listed = subprocess.run(['prlimit', '--core=1:1', '--', 'env', '-i', str(lib / 'ld-linux-x86-64.so.2'),
+                                 '--library-path', search, '--list', str(prog)],
+                                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                check=False, timeout=60).stdout
+        chosen = {}
+        for line in listed.splitlines():
+            parts = line.split()
+            if len(parts) >= 3 and parts[1] == '=>' and '/' not in parts[0]:
+                chosen[parts[0]] = os.path.realpath(parts[2])
+        self.assertEqual(chosen.get('libdup.so.1'), str((lib / 'libdup.so.1').resolve()), listed)
+        self.assertEqual(chosen.get('libonly.so.1'), str((run_dir / 'libonly.so.1').resolve()), listed)
+        into = self.fresh('order')
+        result = subprocess.run(['prlimit', '--core=1:1', '--', 'python3', '-B',
+                                 str(self.repo / 'tools/toolroot-closure.py'), '--root', str(root),
+                                 str(prog), '--into', str(into)],
+                                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                check=False, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows = {line.split()[1]: line.split()[3] for line in
+                (into / '.way-closure').read_text().splitlines()[2:]}
+        real_root = root.resolve()
+        for name, path in chosen.items():
+            self.assertEqual(str(real_root / rows[f'lib/{name}']), path, name)
+            self.assertEqual(sha(into / 'lib' / name), sha(path), name)
+
     def test_tool_override_outside_the_tool_root_fails(self):
         # A machine TPM emulator named by WL_SWTPM is refused under a non-default tool root
         # (the suites pass it with --tool), and taken as before under the default one.
@@ -265,14 +385,14 @@ class ToolrootClosureTest(unittest.TestCase):
         self.assertIn('no C header folder for the selected tool root', result.stderr)
         include = self.debian / 'usr/include'
         (include / 'linux').mkdir(parents=True)
+        (include / MULTIARCH).mkdir()
         try:
             result = self.bpf_flags('local/toolroot-debian')
             refused = self.bpf_flags('local/toolroot-debian', f'MULTIARCH_INCLUDE=/usr/include/{MULTIARCH}')
             escaped = self.bpf_flags('local/toolroot-debian',
                                      f'MULTIARCH_INCLUDE={include.resolve()}/../../../../../../../../../../usr/include')
         finally:
-            (include / 'linux').rmdir()
-            include.rmdir()
+            shutil.rmtree(include)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f'-idirafter {include.resolve()}/{MULTIARCH} ', result.stdout + ' ')
         for bad in (refused, escaped):

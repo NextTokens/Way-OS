@@ -14,8 +14,13 @@
 #       runtime first), or /usr/bin/<name> under the default tool root.
 #   sh tools/toolroot-closure.sh --include
 #       prints the C header folder of the selected tool root (<root>/usr/include, which
-#       must exist), or /usr/include under the default tool root: where a build takes
+#       must exist, with its linux/ and multiarch folders lying PHYSICALLY inside the
+#       tool root), or /usr/include under the default tool root: where a build takes
 #       the kernel headers its kernel tree does not export.
+#   sh tools/toolroot-closure.sh --inside <path>...
+#       under a non-default tool root, fails unless every path exists and resolves
+#       physically (links and '..' followed) inside it; under the default one, only
+#       that the paths exist.
 #
 # The DEFAULT tool root (tools/toolroot-select.sh: WL_TOOLROOT unset or empty, or the same
 # folder as local/toolroot by physical path) copies what the machine's ldd names, as the suites did before this
@@ -38,11 +43,31 @@ toolroot_select 2>/dev/null || {
 root=
 [ "$WL_TOOLROOT_DEFAULT" = 1 ] || root=$WL_TOOLROOT_SELECTED
 
+# Physical containment (links and '..' followed), by the rule of toolroot-args.py.
+inside() {
+    prlimit --core=1:1 -- python3 -B "$here/toolroot-closure.py" --root "$root" --check-inside "$@" ||
+        exit 1
+}
+
+if [ "${1:-}" = --inside ]; then
+    [ $# -ge 2 ] || fail "usage: toolroot-closure.sh --inside <path>..."
+    shift
+    if [ -z "$root" ]; then
+        for path in "$@"; do [ -e "$path" ] || fail "no $path"; done
+        exit 0
+    fi
+    inside "$@"
+    exit 0
+fi
+
 if [ "${1:-}" = --include ]; then
     [ $# -eq 1 ] || fail "usage: toolroot-closure.sh --include"
     if [ -z "$root" ]; then echo /usr/include; exit 0; fi
     [ -d "$root/usr/include/linux" ] ||
         fail "the selected tool root $root has no kernel headers (usr/include/linux): run sh tools/fetch-toolroot.sh"
+    set -- "$root/usr/include" "$root/usr/include/linux"
+    [ ! -e "$root/usr/include/x86_64-linux-gnu" ] || set -- "$@" "$root/usr/include/x86_64-linux-gnu"
+    inside "$@"
     echo "$root/usr/include"
     exit 0
 fi

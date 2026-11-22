@@ -21,6 +21,10 @@ ifneq ($(SELECTED_INCLUDE),/usr/include)
 ifeq ($(filter $(SELECTED_INCLUDE)/%,$(abspath $(MULTIARCH_INCLUDE))),)
 $(error MULTIARCH_INCLUDE $(MULTIARCH_INCLUDE) lies outside the selected tool root's headers $(SELECTED_INCLUDE))
 endif
+# Physically (links and '..' followed), by the helper's --inside rule.
+ifneq ($(shell sh $(WL_REPO)/tools/toolroot-closure.sh --inside '$(MULTIARCH_INCLUDE)' >/dev/null 2>&1 && echo inside),inside)
+$(error MULTIARCH_INCLUDE $(MULTIARCH_INCLUDE) is missing or resolves outside the selected tool root (links followed))
+endif
 endif
 BPF_FLAGS := -g -O2 -target bpf -mcpu=v3 -D__TARGET_ARCH_x86 \
 	-I$(INC) -I$(SCX)/include -I$(SCX)/include/bpf-compat \

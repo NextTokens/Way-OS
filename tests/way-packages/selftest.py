@@ -760,7 +760,7 @@ def debian_cases(work):
         ('Debian N5: a resolver file, not the link', 'etc/resolv.conf', 'nameserver 10.0.2.3\n', 'etc/resolv.conf is not the link'),
         ('Debian N5: a machine-id', 'etc/machine-id', '0123456789abcdef0123456789abcdef\n', 'machine-id is not there and empty'),
         ('Debian N5: an SSH host key', 'etc/ssh/ssh_host_ed25519_key', 'key\n', 'SSH host keys'),
-        ('Debian N5: the cloud account', 'etc/passwd', 'root:x:0:0::/root:/bin/sh\ndebian:x:1000:1000::/home/debian:/bin/sh\n',
+        ('Debian N5: the cloud account', 'etc/passwd', 'root:x:0:0::/root:/bin/sh\ndebian:x:1000:1000::/nonexistent:/bin/sh\n',
          'account debian'),
         ('Debian N5: the bootstrap tool\'s settings', 'etc/apt/apt.conf.d/99mmdebstrap', 'Apt::Install-Recommends "0";\n',
          'files of the builder or of the bootstrap tool'),

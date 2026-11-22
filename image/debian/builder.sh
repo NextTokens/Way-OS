@@ -37,7 +37,7 @@ set -euo pipefail
 fail() { echo "WAY-IMAGE FAILED $*"; exit 1; }
 # The target drive is the runner's, by its serial; the builder's own disk stays /dev/vda.
 TARGET_DRIVE=/dev/disk/by-id/virtio-way-target
-TARGET=/mnt/way-target
+TARGET=/var/tmp/way-target
 [ "$(id -u)" = 0 ] && [ "$PWD" = /way/payload ] &&
     [ -c /dev/way-consent ] && grep -q 'way.payload' /proc/cmdline &&
     [ "$(findmnt -n -o SOURCE /)" = /dev/vda1 ] && [ -b "$TARGET_DRIVE" ] &&

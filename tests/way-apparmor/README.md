@@ -10,7 +10,7 @@ AppArmor's own KUnit suite, which runs at boot) in the small guest of `tools/run
 slab allocator's checks on the cache the suite's small policy blobs come from
 (`slub_debug=FP,kmalloc-2k`: a freed object is poisoned, a free of a pointer that is not an
 allocation is reported; `hash_pointers=always` keeps pointers hashed, which `slub_debug` alone
-turns off with a notice at priority 4). Takes `WL_KERNEL_SRC`, or `WL_KERNEL_OUT` for a build that exists. Passes
+turns off with a notice at priority 4). Only AppArmor's KUnit suite runs: `kunit.filter_glob=apparmor_policy_unpack` leaves out the other KUnit suites this variant's kernel builds, the kernel's Rust suites `rust_kernel_fmt`, `rust_netlink` and `rust_spinlock_irq_condvar`: this suite is no whole-kernel KUnit pass; those suites still run at boot in the lsm-test variant (`sh tests/way-lsm/run.sh kunit`), whose judge reads the same kernel log. Takes `WL_KERNEL_SRC`, or `WL_KERNEL_OUT` for a build that exists. Passes
 when the runner prints `run-vm: PASS`: every check passed, and the kernel log holds no splat and
 no record of priority 0 to 4 (this suite has no entry in `tools/kernel-log.allow`). One line
 `WAY-APPARMOR ok|FAILED <check>` per check.

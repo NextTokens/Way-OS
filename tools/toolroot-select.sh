@@ -59,24 +59,27 @@ toolroot_program() {
 toolroot_machine_program() {
     toolroot_skip=
     [ -z "${2:-}" ] || toolroot_skip=$(cd "$2" 2>/dev/null && pwd -P) || toolroot_skip=
-    toolroot_ifs=$IFS
-    IFS=:
-    for toolroot_dir in $PATH; do
-        [ -n "$toolroot_dir" ] || continue
+    # Every PATH component in order, as the shell searches them: an empty one (leading,
+    # trailing or doubled colon) is the current folder. Split by hand: field splitting on ':'
+    # drops a trailing empty field.
+    toolroot_rest=$PATH:
+    while [ -n "$toolroot_rest" ]; do
+        toolroot_dir=${toolroot_rest%%:*}
+        toolroot_rest=${toolroot_rest#*:}
+        [ -n "$toolroot_dir" ] || toolroot_dir=.
         [ -f "$toolroot_dir/$1" ] && [ -x "$toolroot_dir/$1" ] || continue
         # Each candidate by physical path: one that is, or leads to, a file of the skipped
-        # folder (a link to a wrapper from another folder) is skipped too.
+        # folder (the wrapper's own folder, also as the current folder or through a link from
+        # another folder) is skipped.
         toolroot_real=$(readlink -f -- "$toolroot_dir/$1") || continue
         if [ -n "$toolroot_skip" ]; then
             case "$toolroot_real" in "$toolroot_skip"/*) continue ;; esac
         fi
-        IFS=$toolroot_ifs
         # The PATH entry as found, not its target: a multi-call program picks its behaviour
         # from the name it is run by.
         printf '%s\n' "$toolroot_dir/$1"
         return 0
     done
-    IFS=$toolroot_ifs
     echo "no $1 in PATH" >&2
     return 1
 }

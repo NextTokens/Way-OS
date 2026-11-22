@@ -730,6 +730,30 @@ class ToolrootCcTest(unittest.TestCase):
         result = subprocess.run(['cc', '--anything'], env=dict(env, PATH=f"{self.wrapper_dir}:{aliases}:{multi}:/usr/bin:/bin"),
                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False)
         self.assertEqual(result.stdout, 'called as cc\n', result.stderr)
+        # An empty PATH component (leading, trailing, doubled colon) is the current folder,
+        # as the shell searches it: a local cc there is found; the wrapper's own folder as the
+        # current folder is skipped.
+        local = Path(self.tmp.name) / 'local-cc'
+        local.mkdir(exist_ok=True)
+        (local / 'cc').write_text('#!/bin/sh\necho local-cc\n', encoding='ascii')
+        (local / 'cc').chmod(0o755)
+        # The wrapper's own tools for the trailing case, with no compiler among them.
+        utils = Path(self.tmp.name) / 'utils'
+        utils.mkdir(exist_ok=True)
+        for tool in ('dirname', 'readlink'):
+            if not (utils / tool).is_symlink():
+                (utils / tool).symlink_to(shutil.which(tool))
+        for path in (f':{self.wrapper_dir}:/usr/bin:/bin', f'{self.wrapper_dir}::/usr/bin:/bin',
+                     f'{self.wrapper_dir}:{utils}:'):
+            result = subprocess.run(['/bin/sh', str(self.wrapper_dir / 'cc')], env=dict(env, PATH=path),
+                                    cwd=local, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    timeout=60, check=False)
+            self.assertEqual(result.stdout, 'local-cc\n', (path, result.stderr))
+        result = subprocess.run(['/bin/sh', str(self.wrapper_dir / 'cc'), '--way-resolve'],
+                                env=dict(env, PATH='::/usr/bin:/bin'), cwd=self.wrapper_dir, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(os.path.realpath(result.stdout.strip()), machine_cc())
         # A second entry (the guard set, as by an outer run) stops with one line.
         result = subprocess.run(['cc', '--version'], env=dict(env, WL_TOOLROOT_BIN_ACTIVE='cc'),
                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,

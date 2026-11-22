@@ -1657,7 +1657,7 @@ def guest_stage_test(check, work):
     script = subprocess.run(['git', '-C', str(ROOT), 'show', f'{commit}:image/guest-build.sh'],
                             capture_output=True, check=True).stdout
 
-    def stage(name, dist=True, base='debian', body=script, listed=True, earlier=False):
+    def stage(name, dist=True, base='debian', body=script, listed=True, earlier=False, extra=()):
         folder = work / f'stage-{name}'
         shutil.rmtree(folder, ignore_errors=True)
         (folder / 'src').mkdir(parents=True)
@@ -1669,6 +1669,7 @@ def guest_stage_test(check, work):
         lines = ['format=1', f'outer_commit={commit}'] + (['dist=debian'] if dist else [])
         if listed:
             lines.append(f'{hashlib.sha256(body).hexdigest()}  guest-build.sh')
+        lines += list(extra)
         (folder / 'manifest').write_text('\n'.join(lines) + '\n')
         return folder
 
@@ -1685,8 +1686,14 @@ def guest_stage_test(check, work):
     refused(stage('mixed-ask', earlier=True), "the earlier base's guest build")
     refused(stage('mixed-base', base='ubuntu'), 'base file does not say debian')
     refused(stage('unlisted', listed=False), 'does not list its guest-build.sh')
+    refused(stage('contradictory', extra=['dist=ubuntu']), 'does not declare dist=debian as its one distribution')
+    refused(stage('dist-twice', extra=['dist=debian']), 'does not declare dist=debian as its one distribution')
+    refused(stage('commit-twice', extra=[f'outer_commit={commit}']), 'names no one commit')
+    refused(stage('digest-twice', extra=[f'{hashlib.sha256(script).hexdigest()}  guest-build.sh']),
+            'does not list its guest-build.sh once')
+    refused(stage('digest-other', extra=[f'{"0" * 64}  guest-build.sh']), 'does not list its guest-build.sh once')
     print('way-reprobuild: guest-build stage self-test PASS (a Debian stage without staged '
-          'programs accepted; an earlier-base stage and four mixed stages with a guest-build.sh refused)')
+          'programs accepted; an earlier-base stage, four mixed stages and five manifests with a field not exactly once refused)')
 
 
 def main():

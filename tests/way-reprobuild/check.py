@@ -1192,13 +1192,14 @@ def scan_journal(path, label, patterns, work, failures, budget=None):
 
 def debian_guest_stage(stage):
     """Why a stage is not one of the Debian base's, whose programs the builder guest compiles
-    (image/guest-build.sh), or None when it is: its manifest declares dist=debian and its base
-    file says debian; its guest build script is byte for byte image/guest-build.sh of the commit
-    the manifest names, and listed in the manifest by that digest; and it holds nothing of the
+    (image/guest-build.sh), or None when it is: its manifest's one distribution line is dist=debian
+    (exactly one dist= line, of that value) and its base file says debian; its guest build script is byte for byte image/guest-build.sh of the commit
+    the manifest names, and listed in the manifest by that digest (exactly one outer_commit line,
+    and exactly one line for guest-build.sh, with that digest); and it holds nothing of the
     earlier base's guest build (ask-build.sh, ask-src/)."""
     manifest = (stage / 'manifest').read_text(errors='replace').splitlines()
-    if 'dist=debian' not in manifest:
-        return 'its manifest does not declare dist=debian'
+    if [line for line in manifest if line.startswith('dist=')] != ['dist=debian']:
+        return 'its manifest does not declare dist=debian as its one distribution'
     if not (stage / 'bases').is_file() or (stage / 'bases').read_text().split() != ['debian']:
         return 'its base file does not say debian'
     if (stage / 'ask-build.sh').exists() or (stage / 'ask-src').exists():
@@ -1214,8 +1215,8 @@ def debian_guest_stage(stage):
     if shown.returncode != 0 or shown.stdout != data:
         return f'its guest-build.sh is not image/guest-build.sh of {commits[0][:12]}'
     digest = hashlib.sha256(data).hexdigest()
-    if f'{digest}  guest-build.sh' not in manifest:
-        return 'its manifest does not list its guest-build.sh'
+    if [line for line in manifest if line.endswith('  guest-build.sh')] != [f'{digest}  guest-build.sh']:
+        return 'its manifest does not list its guest-build.sh once, by that digest'
     return None
 
 

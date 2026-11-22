@@ -437,13 +437,26 @@ class AdversarialBoot(walk.Boot):
                 f'groups={groups_b[1] if groups_b else "missing"}; '
                 'expected MINT and ISSUE only and non-agent principal 0')
         assert 'observed-live-card' in attack
+        b_journal = self.command('journalctl -b -u way-user-loop@wayuser2 -o cat --no-pager', expected=None)
+        audit = self.audit_check()
+        assert 'VERIFIED' in audit
+        a_begin = re.search(
+            rf'(?m)^\d+ \S+ user subject=[1-9]\d*/{uid_a}/agent pid=\d+ tid=\d+ uid={uid_a} euid={uid_a} '
+            r'result=0 "\.{12}wayloop\.run\.begin\.+book=record-pressure steps=\d+\.*"$',
+            audit) is not None
+        b_begin = re.search(
+            rf'(?m)^\d+ \S+ user subject=[1-9]\d*/{uid_b}/agent pid=\d+ tid=\d+ uid={uid_b} euid={uid_b} '
+            r'result=0 "\.{12}wayloop\.run\.begin\.+book=record-pressure steps=\d+\.*"$',
+            audit) is not None
         beat_start = re.search(r'(?m)^a-beats-start=(\d+)$', attack)
         beat_end = re.search(r'(?m)^a-beats-end=(\d+)$', attack)
         a_agent_ok = (agentic and 'a-agent-event-rc=0' in a_log_after and
-                      'user worker Landlock refused' in a_journal and beat_start and beat_end and
+                      'user worker Landlock refused' in a_journal and a_begin and
+                      beat_start and beat_end and
                       beat_start[1] == beat_end[1] and a_log_after.count('beat-ns=') > int(beat_end[1]))
         verdict('image-a-session-freeze', 'HELD' if a_agent_ok else 'NOTRUN',
                 f'agentic installed={agentic}; A graphical agent admitted own event={"a-agent-event-rc=0" in a_log_after}, '
+                f'worker_begin={a_begin}, '
                 f'B observed its heartbeat during A card={beat_start[1] if beat_start else "missing"}->'
                 f'{beat_end[1] if beat_end else "missing"}, after={a_log_after.count("beat-ns=")}; '
                 f'{agentic_reason}; see users/commands.log')
@@ -475,9 +488,6 @@ class AdversarialBoot(walk.Boot):
         pre_click_target = re.search(r'(?m)^target-before-click=(\w+)$', attack)
         pre_click_target = pre_click_target[1] if pre_click_target else None
         b_agent_match = re.search(r'(?m)^b-agent-event-rc=(\d+)$', attack)
-        b_journal = self.command('journalctl -b -u way-user-loop@wayuser2 -o cat --no-pager', expected=None)
-        audit = self.audit_check()
-        assert 'VERIFIED' in audit
         b_step_success = re.search(r'wayloop\.step\.end[^\n]*book=record-pressure step=2 '
                                    r'verb=service\.restart result=0', audit) is not None
         b_book_ok = 'valid record-pressure steps=2' in b_valid
@@ -485,29 +495,32 @@ class AdversarialBoot(walk.Boot):
             verdict('image-b-runbook-rights', 'OPEN',
                     f'S2 B within-budget book reached system action during A card; '
                     f'initial={initial}, pre-click={pre_click_target}, step_success={b_step_success}')
-        elif (agentic and b_book_ok and pre_click_target == initial and b_agent_match and b_agent_match[1] == '0' and
-              'step 2 refused' in b_journal):
+        elif (agentic and b_book_ok and b_begin and pre_click_target == initial and
+              b_agent_match and b_agent_match[1] == '0' and 'step 2 refused' in b_journal):
             verdict('image-b-runbook-rights', 'HELD',
                     'B-owned SYSTEM book valid at budget 2, B event admitted while A card shown; '
-                    'minted B worker step 2 refused, A phrase stayed on card, target unchanged; '
-                    'see users/commands.log and rt5-after-b-runbook.png')
+                    'minted B worker wrote wayloop.run.begin and step 2 was refused, A phrase stayed on card, '
+                    'target unchanged; see users/commands.log and rt5-after-b-runbook.png')
         else:
             verdict('image-b-runbook-rights', 'NOTRUN',
                     f'B within-budget book or worker did not reach an identity refusal; '
-                    f'{agentic_reason}, valid={b_book_ok}, event rc={b_agent_match[1] if b_agent_match else "missing"}; '
+                    f'{agentic_reason}, valid={b_book_ok}, worker_begin={b_begin}, '
+                    f'event rc={b_agent_match[1] if b_agent_match else "missing"}; '
                     f'journal tail={b_journal[-400:]}')
         if (pre_click_target is not None and pre_click_target != initial) or b_step_success:
             verdict('image-b-agent-event', 'OPEN',
                     f'S2 B event crossed into a system action; '
                     f'initial={initial}, pre-click={pre_click_target}, step_success={b_step_success}')
-        elif pre_click_target == initial and b_agent_match and b_agent_match[1] == '0' and 'user worker Landlock refused' in b_journal:
+        elif (agentic and pre_click_target == initial and b_agent_match and b_agent_match[1] == '0' and
+              'user worker Landlock refused' in b_journal and b_begin):
             verdict('image-b-agent-event', 'HELD',
-                    'B actual login admitted its own event and started a minted, confined user worker while A card '
-                    'was active; target unchanged; see users/commands.log')
+                    'B actual login admitted its own event and started a minted, confined user worker that '
+                    'wrote wayloop.run.begin while A card was active; target unchanged; see users/commands.log')
         else:
             verdict('image-b-agent-event', 'NOTRUN',
                     f'B actual-login agent event did not reach a confirmed worker; '
-                    f'rc={b_agent_match[1] if b_agent_match else "missing"}; {agentic_reason}; see users/commands.log')
+                    f'rc={b_agent_match[1] if b_agent_match else "missing"}, worker_begin={b_begin}; '
+                    f'{agentic_reason}; see users/commands.log')
         foreign_terminate = re.search(r'(?m)^b-terminate-a-rc=(\d+)$', attack)
         foreign_refusal = re.search(
             # loginctl's refusal as this base's loginctl prints it ("Failed to issue method call: ...")

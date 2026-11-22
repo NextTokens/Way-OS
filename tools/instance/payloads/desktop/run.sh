@@ -27,15 +27,15 @@ packages=$(grep -v '^#' "/way/payload/packages.$WAY_DIST") ||
 start=$(date +%s)
 # The archive snapshot of the base's environment file is the only source (and fetched).
 sh /way/payload/.way-apt-snapshot.sh || { echo "WAY-DESKTOP FAILED archive snapshot"; exit 1; }
-# A profile the kernel refuses during the install fails the layer (apparmor-loads.sh).
-mark=$(mktemp)
-sh /way/payload/apparmor-loads.sh mark "$mark" || { echo "WAY-DESKTOP FAILED apparmor guard: no journal mark"; exit 1; }
 # On the base whose indexes are pinned, immediately before the one transaction: the indexes in
 # use are still the proven ones (nothing is fetched after the proof).
 if [ "$WAY_DIST" = debian ]; then
     sh /way/payload/.way-apt-snapshot.sh --recheck desktop-install ||
         { echo "WAY-DESKTOP FAILED the package indexes in use are not the pinned ones"; exit 1; }
 fi
+# A profile the kernel refuses during the install fails the layer (apparmor-loads.sh).
+mark=$(mktemp)
+sh /way/payload/apparmor-loads.sh mark "$mark" || { echo "WAY-DESKTOP FAILED apparmor guard: no journal mark"; exit 1; }
 # One package name a word.
 apt-get install -y --no-install-recommends $packages > "$WAY_RESULTS/apt-install.log" 2>&1
 status=$?

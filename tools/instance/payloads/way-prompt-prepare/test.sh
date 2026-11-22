@@ -6,6 +6,9 @@ set -eu
 export DEBIAN_FRONTEND=noninteractive
 # The archive snapshot of the base's environment file is the only source (and fetched).
 sh /way/payload/.way-apt-snapshot.sh
+if [ "$WAY_DIST" = debian ]; then
+    sh /way/payload/.way-apt-snapshot.sh --recheck prompt-prepare-install
+fi
 # fonts-dejavu-core: the face the trusted screens name (desktop/prompt/card.js, no-card.js).
 apt-get install -y --no-install-recommends cage wayland-utils fonts-dejavu-core
 cage -v

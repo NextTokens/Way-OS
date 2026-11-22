@@ -7,11 +7,13 @@
 #   - ANY OTHER tool root: its Debian cargo-web under <the tool root>/kernel-rust, the cargo of
 #     the rustc-web the kernel is built with in the builder guest (tools/guest/kernel-tools.list),
 #     compiling through this folder's rustc-kernel (the argument rule, the tool root's standard
-#     library, this folder's cc as linker) and its clippy beside it. No rustup takes part and no
-#     cargo home of the machine's is read: CARGO_HOME, when the caller sets none, is an empty
-#     folder of the checkout (local/tmp/cargo-kernel-home); the variables that would pass compiler
-#     flags or another compiler around the argument rule are refused; incremental builds are off
-#     (rustc-kernel refuses -C incremental). Also --offline is required: no registry.
+#     library, this folder's cc as linker) and its clippy beside it. No rustup takes part. Every
+#     run takes a fresh empty cargo home under local/tmp/cargo-kernel (a caller's CARGO_HOME is
+#     not used, said on stderr); a caller's --config, a .cargo/config(.toml) anywhere on cargo's search path and
+#     the variables that would pass flags, a compiler, a wrapper or a linker are refused;
+#     --offline is required, and a crate with a registry or git dependency is refused (cargo
+#     metadata, read offline, before compiling); incremental builds are off (rustc-kernel
+#     refuses -C incremental).
 #
 #   cargo-kernel --way-resolve   prints the cargo file this would run, and nothing else.
 set -eu
@@ -42,31 +44,90 @@ if [ "${1:-}" = --way-resolve ]; then readlink -f -- "$cargo"; exit 0; fi
 case "${1:-}" in
     +*) fail "a rustup toolchain ($1) is the machine's, not the tool root's: drop it" ;;
 esac
-offline=0
+# The caller's arguments: --offline required; no --config (a configuration can name another
+# compiler, a wrapper of it or flags); --manifest-path noted for the checks below.
+offline=0 manifest= clippy=0 take=
 for arg do
-    case "$arg" in --offline|--frozen) offline=1 ;; --) break ;; esac
+    if [ -n "$take" ]; then manifest=$arg; take=; continue; fi
+    case "$arg" in
+        --) break ;;
+        --offline|--frozen) offline=1 ;;
+        --config|--config=*) fail "a caller's $arg is refused: a cargo configuration can replace the compiler" ;;
+        --manifest-path) take=1 ;;
+        --manifest-path=*) manifest=${arg#--manifest-path=} ;;
+        clippy) clippy=1 ;;
+    esac
 done
 [ "$offline" = 1 ] || fail "--offline is required under a non-default tool root (no registry)"
-for var in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS RUSTDOCFLAGS \
-        CARGO_ENCODED_RUSTDOCFLAGS CARGO_BUILD_RUSTC CARGO_BUILD_RUSTC_WRAPPER \
-        CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER \
-        CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS CARGO_BUILD_TARGET_DIR_RUSTC; do
+# The variables that would pass compiler flags, a compiler, a wrapper, a linker or a runner
+# around the argument rule (every cargo configuration key has one: CARGO_<SECTION>_<KEY>).
+for var in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTDOCFLAGS CARGO_ENCODED_RUSTDOCFLAGS; do
     eval "value=\${$var:-}"
     [ -z "$value" ] || fail "$var is set: it would pass compiler flags or a compiler around the argument rule"
 done
-unset RUSTUP_TOOLCHAIN RUSTUP_HOME RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER RUSTC_BOOTSTRAP
-if [ -z "${CARGO_HOME:-}" ]; then
-    CARGO_HOME=$WL/local/tmp/cargo-kernel-home
-    mkdir -p "$CARGO_HOME"
+for var in $(env | sed -n 's/^\(CARGO_\(BUILD\|TARGET\|HOST\|UNSTABLE\|ENV\|PROFILE\)_[A-Za-z0-9_]*\)=.*/\1/p'); do
+    case "$var" in CARGO_TARGET_DIR|CARGO_BUILD_JOBS) continue ;; esac
+    fail "$var is set: it would pass compiler flags or a compiler around the argument rule"
+done
+# A caller's CARGO_HOME is not honoured (five callers set one for the default root's machine
+# cargo): each run here takes a fresh empty one; the caller's is never read.
+if [ -n "${CARGO_HOME:-}" ]; then
+    echo "cargo-kernel: the caller's CARGO_HOME ($CARGO_HOME) is not used: a fresh empty one is" >&2
 fi
+# Cargo reads .cargo/config(.toml) from the current folder, the crate's folder and every parent
+# up to /: any one of them could name another compiler. Their names are tested, nothing read.
+manifest_dir=
+if [ -n "$manifest" ]; then
+    manifest_dir=$(cd "$(dirname -- "$manifest")" 2>/dev/null && pwd -P) ||
+        fail "the manifest's folder of $manifest does not exist"
+fi
+for start in "$(pwd -P)" $manifest_dir; do
+    dir=$start
+    while :; do
+        for name in config config.toml; do
+            if [ -e "$dir/.cargo/$name" ] || [ -L "$dir/.cargo/$name" ]; then
+                fail "a cargo configuration on the search path is refused: ${dir%/}/.cargo/$name"
+            fi
+        done
+        [ "$dir" != / ] || break
+        dir=$(dirname -- "$dir")
+    done
+done
 kbin=$root/kernel-rust/usr/bin
+if [ "$clippy" = 1 ]; then
+    for tool in cargo-clippy clippy-driver; do
+        toolroot_program "kernel-rust/usr/bin/$tool" "kernel Rust $tool" > /dev/null || exit 1
+    done
+fi
+unset RUSTUP_TOOLCHAIN RUSTUP_HOME RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER RUSTC_BOOTSTRAP
+mkdir -p "$WL/local/tmp/cargo-kernel"
+CARGO_HOME=$(mktemp -d "$WL/local/tmp/cargo-kernel/home.XXXXXX")
 RUSTC=$here/kernel/rustc
 RUSTDOC=$kbin/rustdoc
 CARGO_INCREMENTAL=0
 WL_TOOLROOT=$root
-# cargo finds its clippy (cargo-clippy, clippy-driver) on PATH: the tool root's first.
+# cargo finds its clippy (cargo-clippy, clippy-driver) on PATH: the tool root's first (both
+# required above for a clippy call).
 PATH=$kbin:$PATH
 LD_LIBRARY_PATH="$root/kernel-rust/usr/lib/x86_64-linux-gnu:$root/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export CARGO_HOME RUSTC RUSTDOC CARGO_INCREMENTAL WL_TOOLROOT PATH LD_LIBRARY_PATH
-echo "cargo-kernel: $cargo ($(LD_LIBRARY_PATH=$LD_LIBRARY_PATH "$cargo" --version)), rustc $(readlink -f -- "$kbin/rustc") ($(LD_LIBRARY_PATH=$LD_LIBRARY_PATH "$kbin/rustc" --version))" >&2
+# No package from a registry or git: the crates' declared dependencies, read offline by the
+# same cargo (offline does not mean no registry: a cached registry or git crate builds offline).
+metadata=$("$cargo" metadata --offline --no-deps --format-version 1 ${manifest:+--manifest-path "$manifest"}) ||
+    fail "cargo metadata failed: the dependency graph could not be read offline"
+printf '%s' "$metadata" | python3 -B -I -c '
+import json, sys
+data = json.load(sys.stdin)
+bad = []
+for package in data.get("packages", []):
+    if package.get("source") is not None:
+        bad.append("%s (%s)" % (package.get("name"), package["source"]))
+    for dep in package.get("dependencies", []):
+        if dep.get("source") is not None:
+            bad.append("%s (%s), a dependency of %s" % (dep.get("name"), dep["source"], package.get("name")))
+if bad:
+    print("toolroot-bin/cargo-kernel: refused: a package from a registry or git: " + "; ".join(bad), file=sys.stderr)
+    sys.exit(1)
+' || exit 1
+echo "cargo-kernel: $cargo ($("$cargo" --version)), rustc $(readlink -f -- "$kbin/rustc") ($("$kbin/rustc" --version))" >&2
 exec "$cargo" "$@"

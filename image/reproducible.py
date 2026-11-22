@@ -20,7 +20,7 @@ import zlib
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'tools'))
 import bounded  # noqa: E402  pylint: disable=wrong-import-position
 from bounded import Refused  # noqa: E402  pylint: disable=wrong-import-position
-from compare_ext4 import compare as compare_ext4, entries as ext4_entries, load_excludes
+from compare_ext4 import E2FSPROGS_DIR, compare as compare_ext4, entries as ext4_entries, load_excludes
 # The partition types, names and derived identifiers are the layout module's (image/disklayout.py),
 # which also writes the target disk's table from image/debian/layout.
 from disklayout import (BIOS_TYPE, BOOT_TYPE, ESP_TYPE, PARTITION_NAMES, ROOT_TYPE,  # noqa: F401
@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parent.parent
 FEATURES = ('has_journal,ext_attr,resize_inode,dir_index,orphan_file,filetype,'
             'extent,64bit,flex_bg,metadata_csum_seed,sparse_super,large_file,'
             'huge_file,dir_nlink,extra_isize,metadata_csum')
-E2FSPROGS = ROOT / 'local/toolroot/usr/sbin'
+E2FSPROGS = E2FSPROGS_DIR
 E2FSPROGS_CONFIG = ROOT / 'image/mke2fs.conf'
 E2FSPROGS_VERSION = '1.47.2'
 # Every program this module runs reads or writes bytes a builder guest wrote, and runs through

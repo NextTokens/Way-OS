@@ -332,15 +332,14 @@ archive_target() {
 
 finalise_target() {
     # A working tree of the normaliser on the results disk (the builder's own disk is too small for
-    # its scratch): its code as staged, Debian's e2fsprogs as its tools, its scratch in local/.
+    # its scratch): its code as staged, its scratch in local/; its tools Debian's e2fsprogs in
+    # /usr/sbin (image/compare_ext4.py E2FSPROGS_DIR in the guest: no link on the results disk,
+    # whose read-back refuses links).
     work=/way/results/way-normalise
     rm -rf /way/results/way-normalise
-    mkdir -p "$work/image" "$work/tools" "$work/local/toolroot/usr/sbin"
+    mkdir -p "$work/image" "$work/tools" "$work/local"
     cp normalise/reproducible.py normalise/compare_ext4.py normalise/disklayout.py mke2fs.conf "$work/image/"
     cp normalise/bounded.py "$work/tools/"
-    for tool in mke2fs debugfs e2fsck tune2fs; do
-        ln -s "/usr/sbin/$tool" "$work/local/toolroot/usr/sbin/$tool"
-    done
     mv "$WAY_RESULTS/root.tar.gz" "$WAY_RESULTS/boot.tar.gz" "$work/local/"
     cp layout archive-excludes "$work/local/"
     echo "WAY-IMAGE finalise tools: $(dpkg-query -W -f='${Package} ${Version}, ' e2fsprogs dosfstools python3 util-linux coreutils)"

@@ -3,6 +3,7 @@
 """Compare the builder and rebuilt ext4 trees without mounting either disk."""
 import fnmatch
 import hashlib
+import os
 from pathlib import Path
 import re
 import stat
@@ -14,7 +15,22 @@ ROOT = Path(__file__).resolve().parent.parent
 # The one helper that starts programs on a guest's bytes (tools/bounded.py).
 sys.path.insert(0, str(ROOT / 'tools'))
 import bounded  # noqa: E402  pylint: disable=wrong-import-position
-DEBUGFS = ROOT / 'local/toolroot/usr/sbin/debugfs'
+
+
+def _in_guest():
+    """In the Debian builder guest (image/debian/builder.sh finalise_target, which sets
+    WL_NORMALISE_IN_GUEST=1 and is booted with way.payload): there the guest's own e2fsprogs."""
+    try:
+        return (os.environ.get('WL_NORMALISE_IN_GUEST') == '1' and
+                'way.payload' in Path('/proc/cmdline').read_text())
+    except OSError:
+        return False
+
+
+# The e2fsprogs programs: the tool root's on the build machine (local/toolroot), the guest's own
+# in the builder guest (no link to them is made: the results disk holds no link).
+E2FSPROGS_DIR = Path('/usr/sbin') if _in_guest() else ROOT / 'local/toolroot/usr/sbin'
+DEBUGFS = E2FSPROGS_DIR / 'debugfs'
 # One debugfs batch over a whole file system: a deadline and a bound on what it prints (its
 # listings of every folder, inode and attribute); measured in unit B3b's two-build runs.
 DEBUGFS_SECONDS = 1800

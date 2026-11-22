@@ -54,19 +54,15 @@ case "$SOURCE_DATE_EPOCH" in ''|*[!0-9]*) fail 'invalid source date epoch';; esa
 DISK=$(readlink -f "$TARGET_DRIVE")
 part() { printf '%s-part%s\n' "$TARGET_DRIVE" "$1"; }
 # The package lists into a root, EXACTLY the set the package-source step proved: the names of its
-# record ($WAY_RESULTS/archive-list-files, unit way-closefix) when it makes one, else the release
-# files and package indexes; the root's list folder then holds those and no other file (checked).
-# A script, so that the bootstrap's setup hook runs the same copy.
+# record ($WAY_RESULTS/archive-list-files, required); the root's list folder then holds those and
+# no other file (checked). A script, so that the bootstrap's setup hook runs the same copy.
 cat > /run/way-copy-lists <<'COPY'
 set -eu
 fail() { echo "WAY-IMAGE FAILED $*"; exit 1; }
 lists=$1/var/lib/apt/lists record=${WAY_RESULTS:-/way/results}/archive-list-files
 mkdir -p "$lists"
-if [ -f "$record" ] && [ ! -L "$record" ]; then
-    names=$(cat "$record")
-else
-    names=$(cd /var/lib/apt/lists && ls -1 -- *_InRelease *_Packages*)
-fi
+[ -f "$record" ] && [ ! -L "$record" ] && [ -s "$record" ] || fail "no list record $record"
+names=$(cat "$record")
 for name in $names; do
     case "$name" in */*|.*) fail "an invalid list name: $name";; esac
     [ -f "/var/lib/apt/lists/$name" ] || fail "the list $name is not on the builder"
@@ -83,15 +79,11 @@ copy_lists() { sh /run/way-copy-lists "$1"; }
 BRAND_DEBS=/var/tmp/way-brand
 
 # The pinned indexes, proved again immediately before each package transaction (the package-source
-# step's --recheck, unit way-closefix): the builder's tools, the bootstrap, the enforce and the
-# seal. A step that has no --recheck yet says so on the console.
+# step's --recheck): the builder's tools, the bootstrap, the enforce and the seal; inside the
+# root the package step rechecks before each of its own transactions (packages/guest.py).
 recheck() {
-    if grep -q -- '--recheck' /way/payload/.way-apt-snapshot.sh; then
-        sh /way/payload/.way-apt-snapshot.sh --recheck "$1" ||
-            fail "the package indexes in use are not the pinned ones (before $1)"
-    else
-        echo "WAY-IMAGE recheck $1: the package-source step has no --recheck yet (unit way-closefix)"
-    fi
+    sh /way/payload/.way-apt-snapshot.sh --recheck "$1" ||
+        fail "the package indexes in use are not the pinned ones (before $1)"
 }
 
 # The commands of root.sh, inside the target root, with the payload and the results bound in.

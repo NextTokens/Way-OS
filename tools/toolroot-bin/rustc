@@ -22,25 +22,21 @@ set -eu
 here=$(cd "$(dirname -- "$0")" && pwd -P)
 WL=$(cd "$here/../.." && pwd)
 fail() { echo "toolroot-bin/rustc: $*" >&2; exit 1; }
+# A second entry of this name from its own run stops with one line instead of looping (the
+# guard of tools/toolroot-bin/cc: the names running in the chain, ':'-separated).
+case ":${WL_TOOLROOT_BIN_ACTIVE:-}:" in
+    *":rustc:"*)
+        fail "called again from its own run ($WL_TOOLROOT_BIN_ACTIVE): a PATH entry leads back to tools/toolroot-bin" ;;
+esac
+WL_TOOLROOT_BIN_ACTIVE=${WL_TOOLROOT_BIN_ACTIVE:+$WL_TOOLROOT_BIN_ACTIVE:}rustc
+export WL_TOOLROOT_BIN_ACTIVE
 . "$WL/tools/toolroot-select.sh"
 toolroot_select || exit 1
 
 if [ "$WL_TOOLROOT_DEFAULT" = 1 ]; then
-    # The machine's rustc as PATH names it, not the file a link resolves to: a rustup proxy
-    # is a link to rustup, which acts as the tool its own name says.
-    found=
-    saved_ifs=$IFS
-    IFS=:
-    for dir in $PATH; do
-        [ -n "$dir" ] || continue
-        [ "$(cd "$dir" 2>/dev/null && pwd -P)" != "$here" ] || continue
-        if [ -f "$dir/rustc" ] && [ -x "$dir/rustc" ]; then
-            found=$dir/rustc
-            break
-        fi
-    done
-    IFS=$saved_ifs
-    [ -n "$found" ] || fail "no rustc in PATH"
+    # The PATH entry as found (a rustup proxy keeps its name); this folder skipped by
+    # physical path, links to it from elsewhere included.
+    found=$(toolroot_machine_program rustc "$here") || exit 1
     if [ "${1:-}" = --way-resolve ]; then readlink -f -- "$found"; exit 0; fi
     exec "$found" "$@"
 fi
@@ -59,6 +55,11 @@ if [ "${1:-}" = --way-resolve ]; then readlink -f -- "$driver"; exit 0; fi
 case "${1:-}" in
     +*) fail "a rustup toolchain ($1) is the machine's, not the tool root's: drop it" ;;
 esac
+
+# The argument rule (tools/toolroot-bin/toolroot-args.py, rustc mode): no path of the
+# machine's system folders among rustc's own path arguments (-L, --extern, inputs,
+# -C link-arg/link-args, --target files, @files); no caller's --sysroot or -C linker=.
+python3 -B -I "$here/toolroot-args.py" --rustc "$root" "$@" || exit 1
 
 unset RUSTUP_TOOLCHAIN RUSTUP_HOME RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
 WL_TOOLROOT=$root

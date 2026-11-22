@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The argument rule of tools/toolroot-bin/cc under a NON-DEFAULT tool root.
+"""The argument rule of tools/toolroot-bin/cc and tools/toolroot-bin/rustc under a
+NON-DEFAULT tool root.
 
-Usage: toolroot-args.py <root> [compiler arguments...]
+Usage: toolroot-args.py <root> [compiler arguments...]            (cc, gcc)
+       toolroot-args.py --rustc <root> [rustc arguments...]       (rustc)
 
 Refuses (status 1, one line naming the argument) any path the caller gives the compiler
 that resolves PHYSICALLY (links and '..' followed) into the machine's own system folders
@@ -18,6 +20,15 @@ Checked: -I -isystem -idirafter -iquote -L -B (joined or separate), -include -im
 by path). A caller's --sysroot or -isysroot is refused (the wrapper sets the only one). An
 @file is expanded here (shell-like quoting, as GCC reads it) and its content checked by the
 same rule, recursively; it is passed on unchanged.
+
+In rustc mode the same rule holds for rustc's own path arguments, which rustc reads (crates,
+native libraries) before its linker runs: -L in every form (-L path, -Lpath, -L kind=path),
+--extern name=path, --target given as a file, every input operand, and -C/--codegen
+link-arg= and link-args= (their values checked as the C compiler's arguments, by the rule
+above). A caller's --sysroot and -C linker= are refused (the wrapper sets the only ones).
+Outputs (-o, --out-dir, --emit) are not checked. An @file (one argument a line, as rustc
+reads it; @shell:file with shell quoting) is expanded and checked; it is passed on
+unchanged. rustc mode prints nothing on success.
 
 The four search variables (C_INCLUDE_PATH, CPATH, CPLUS_INCLUDE_PATH, LIBRARY_PATH) are
 filtered by physical path: an entry resolving into the machine's folders is dropped and the
@@ -145,15 +156,108 @@ def check_args(root, args, depth=0):
         i += 1
 
 
+RUST_LIB_KINDS = ('dependency', 'crate', 'native', 'framework', 'all')
+# rustc options whose separate value is not a path (skipped, so the value is not an operand),
+# and the outputs, which are not checked.
+RUST_VALUE_OPTIONS = {'--edition', '--crate-type', '--crate-name', '--cfg', '--check-cfg',
+                      '-l', '-A', '-W', '-D', '-F', '--allow', '--warn', '--deny', '--forbid',
+                      '--cap-lints', '--force-warn', '--print', '--explain', '--error-format',
+                      '--json', '--color', '--remap-path-prefix', '--diagnostic-width',
+                      '-o', '--out-dir', '--emit', '-Z'}
+
+
+def rust_search_path(root, value, what):
+    """-L's value: [kind=]path."""
+    kind, sep, rest = value.partition('=')
+    check_path(root, rest if sep and kind in RUST_LIB_KINDS else value, what)
+
+
+def check_codegen(root, value):
+    key, sep, rest = value.partition('=')
+    if key == 'linker':
+        raise Refused(f'-C {value}: the wrapper sets the only linker')
+    if key == 'link-arg' and sep:
+        check_args(root, [rest])
+    elif key == 'link-args' and sep:
+        check_args(root, rest.split())
+
+
+def check_rustc(root, args, depth=0):
+    if depth > 8:
+        raise Refused('@file nested too deeply')
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        nxt = args[i + 1] if i + 1 < len(args) else None
+        if arg.startswith('@') and len(arg) > 1:
+            shell = arg.startswith('@shell:')
+            name = arg[len('@shell:'):] if shell else arg[1:]
+            check_path(root, name, '@file')
+            if os.path.isfile(name):
+                with open(name, encoding='utf-8', errors='replace') as handle:
+                    text = handle.read()
+                check_rustc(root, shlex.split(text) if shell else text.splitlines(), depth + 1)
+            i += 1
+            continue
+        if arg == '--sysroot' or arg.startswith('--sysroot='):
+            raise Refused(f'{arg}: the wrapper sets the only sysroot')
+        if arg == '-L':
+            if nxt is not None:
+                rust_search_path(root, nxt, '-L')
+            i += 2
+            continue
+        if arg.startswith('-L'):
+            rust_search_path(root, arg[2:], '-L')
+        elif arg == '--extern':
+            if nxt is not None and '=' in nxt:
+                check_path(root, nxt.split('=', 1)[1], '--extern')
+            i += 2
+            continue
+        elif arg.startswith('--extern='):
+            value = arg[len('--extern='):]
+            if '=' in value:
+                check_path(root, value.split('=', 1)[1], '--extern')
+        elif arg in ('-C', '--codegen'):
+            if nxt is not None:
+                check_codegen(root, nxt)
+            i += 2
+            continue
+        elif arg.startswith('--codegen='):
+            check_codegen(root, arg[len('--codegen='):])
+        elif arg.startswith('-C'):
+            check_codegen(root, arg[2:])
+        elif arg == '--target':
+            if nxt is not None and ('/' in nxt or nxt.endswith('.json')):
+                check_path(root, nxt, '--target')
+            i += 2
+            continue
+        elif arg.startswith('--target='):
+            value = arg[len('--target='):]
+            if '/' in value or value.endswith('.json'):
+                check_path(root, value, '--target')
+        elif arg in RUST_VALUE_OPTIONS:
+            i += 2
+            continue
+        elif arg == '-' or not arg.startswith('-'):
+            check_path(root, arg, 'input')
+        i += 1
+
+
 def main(argv):
+    rust = len(argv) > 1 and argv[1] == '--rustc'
+    if rust:
+        argv = argv[:1] + argv[2:]
     if len(argv) < 2:
-        print('usage: toolroot-args.py <root> [arguments...]', file=sys.stderr)
+        print('usage: toolroot-args.py [--rustc] <root> [arguments...]', file=sys.stderr)
         return 2
     root = os.path.realpath(argv[1])
     try:
+        if rust:
+            check_rustc(root, argv[2:])
+            return 0
         check_args(root, argv[2:])
     except Refused as refusal:
-        print(f'toolroot-cc: refused: {refusal}', file=sys.stderr)
+        print(f'toolroot-{"bin/rustc" if rust else "cc"}: refused: {refusal}', file=sys.stderr)
         return 1
     dropped = []
     for name in VARIABLES:

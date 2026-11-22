@@ -887,6 +887,80 @@ class ToolrootCcTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('a rustup toolchain (+1.0.0)', result.stderr)
 
+    def test_rustc_refuses_paths_of_the_machine(self):
+        root = {'WL_TOOLROOT': 'local/toolroot-debian'}
+        argv_file = self.debian / 'rust-argv'
+        machine = '/usr/lib/x86_64-linux-gnu'
+        listing = Path(self.tmp.name) / 'rust-args.txt'
+        listing.write_text(f'-L\nnative={machine}\n', encoding='ascii')
+        for args, line in ((['-L', f'dependency={machine}'], f'refused: -L {machine} resolves'),
+                           ([f'-Ldependency={machine}'], f'refused: -L {machine} resolves'),
+                           (['--extern', f'foo={machine}/libfoo.rlib'], f'refused: --extern {machine}/libfoo.rlib'),
+                           (['-L', f'native={machine}'], f'refused: -L {machine} resolves'),
+                           (['-L', machine], f'refused: -L {machine} resolves'),
+                           (['-C', f'link-arg={machine}/libc.a'], f'refused: input {machine}/libc.a'),
+                           ([f'-Clink-arg={machine}/libc.a'], f'refused: input {machine}/libc.a'),
+                           (['-C', f'link-args=-L{machine} -lfoo'], f'refused: -L {machine} resolves'),
+                           ([f'{machine}/main.rs'], f'refused: input {machine}/main.rs'),
+                           ([f'@{listing}'], f'refused: -L {machine} resolves'),
+                           (['--sysroot', '/usr'], 'refused: --sysroot: the wrapper sets the only sysroot'),
+                           (['--sysroot=/usr'], 'the wrapper sets the only sysroot'),
+                           (['-C', 'linker=/usr/bin/cc'], 'the wrapper sets the only linker')):
+            if argv_file.exists():
+                argv_file.unlink()
+            result = self.run_cc('rustc', args + ['main.rs', '-o', 'main'], root)
+            self.assertNotEqual(result.returncode, 0, args)
+            self.assertIn(f'toolroot-bin/rustc: {line}' if line.startswith('refused') else line,
+                          result.stderr, args)
+            self.assertFalse(argv_file.exists(), args)
+        # Paths of the project tree pass, outputs are not checked.
+        project = Path(self.tmp.name) / 'crates'
+        project.mkdir(exist_ok=True)
+        args = ['-L', f'dependency={project}', f'-Lnative={project}', '--extern', f'l={project}/libl.rlib',
+                '-C', f'link-arg={project}/x.o', '--emit=link', 'main.rs', '-o', '/usr/main']
+        result = self.run_cc('rustc', args, root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(argv_file.read_text().splitlines()[1:-2], args)
+
+    def test_rustc_empty_path_entry_is_the_current_folder(self):
+        here = Path(self.tmp.name) / 'current-rustc'
+        here.mkdir(exist_ok=True)
+        (here / 'rustc').write_text('#!/bin/sh\necho "current rustc"\n', encoding='ascii')
+        (here / 'rustc').chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT', 'WL_TOOLROOT_BIN_ACTIVE')}
+        for path in (f'{self.wrapper_dir}::/usr/bin:/bin', f':{self.wrapper_dir}:/usr/bin:/bin'):
+            result = subprocess.run([str(self.wrapper_dir / 'rustc'), '--version'], env=dict(env, PATH=path),
+                                    cwd=here, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    timeout=60, check=False)
+            self.assertEqual(result.stdout, 'current rustc\n', (path, result.stderr))
+
+    def test_rustc_alias_of_the_wrapper_and_the_chain_guard(self):
+        aliases = Path(self.tmp.name) / 'rust-aliases'
+        aliases.mkdir(exist_ok=True)
+        if not (aliases / 'rustc').is_symlink():
+            (aliases / 'rustc').symlink_to(self.wrapper_dir / 'rustc')
+        env = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT', 'WL_TOOLROOT_BIN_ACTIVE')}
+        path = f"{self.wrapper_dir}:{aliases}:{env.get('PATH', os.defpath)}"
+        found = shutil.which('rustc', path=env.get('PATH', os.defpath))
+        result = subprocess.run(['rustc', '--version'], env=dict(env, PATH=path), text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False)
+        if found is None:
+            self.assertIn('no rustc in PATH', result.stderr)
+        else:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(result.stdout.startswith('rustc '), result.stdout)
+        # A name already running stops; another name is a call (rustc runs cc as its linker).
+        for name, active, refused in (('rustc', 'rustc', True), ('rustc', 'cc', False),
+                                      ('cc', 'rustc', False), ('cc', 'rustc:cc', True)):
+            result = subprocess.run([name, '--way-resolve'], text=True, timeout=60, check=False,
+                                    env=dict(env, PATH=path, WL_TOOLROOT_BIN_ACTIVE=active),
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            if refused:
+                self.assertNotEqual(result.returncode, 0, (name, active))
+                self.assertIn('called again from its own run', result.stderr)
+            elif name == 'cc' or found is not None:
+                self.assertEqual(result.returncode, 0, (name, active, result.stderr))
+
     def test_rustc_other_root_without_compiler_fails(self):
         for selected, line in (('local/empty-root', 'has no Rust compiler'),
                                ('local/no-such-root', 'is not a folder'),

@@ -261,6 +261,7 @@ def main():
         'tests/way-debpin/payloads/install/run.sh',
         'tests/way-redteam5/automation.sh', 'tests/way-redteam5/desktop.sh',
         'tools/instance/debian/apt-snapshot.sh', 'tests/way-linkpolicy/guest/run.sh',
+        'tools/guest/kernel-tools.sh',
         'tools/instance/payloads/boot-packages/derive.py',
         'tools/instance/payloads/desktop/run.sh',
         'tools/instance/payloads/way-prompt-prepare/test.sh'})

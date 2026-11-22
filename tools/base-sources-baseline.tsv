@@ -12,6 +12,7 @@ image/build-console.py	apt-get	1	mention	B10	guard-text
 image/build-console.py	apt-get	1	mention	way-closefix	guard-text
 image/debian/boot-purge.sh	apt	1	mention	B10	diagnostic
 image/debian/boot-purge.sh	apt	2	mention	B10	comment
+image/debian/brand.sh	apt-get	1	guest-pin	B6	Debian builder guest installs python3-pil, its build tool, after the snapshot step; the package step purges it from the image.
 image/debian/builder.sh	apt-get	1	guest-pin	B3b	The fresh-root builder installs its own tools after the snapshot step and the pin recheck before it (builder-tools); the networked run checks returned indexes against archive pins.
 image/debian/builder.sh	helper:bootstrap_root	4	guest-pin	B3b	The fresh-root bootstrap runs mmdebstrap in the builder guest after the snapshot step and the pin recheck (bootstrap), with no index update and only the proven lists in the root; its definition, its call and two comments.
 image/debian/builder.sh	mmdebstrap	6	guest-pin	B3b	The bootstrap tool: installed from the pinned snapshot, run once with no index update on the proven lists after the pin recheck; the other occurrences are comments, its version query and its own settings files removed from the root.

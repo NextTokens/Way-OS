@@ -43,6 +43,50 @@ def flags(name, *paths):
     return run(['sh', str(FLAGS), name, *paths], check=True).stdout.split()
 
 
+def start_files_marked():
+    """Whether the selected compiler's C-library start files carry the IBT and shadow-stack
+    note. The linker keeps the marking only when every input carries it, so a program linked
+    with start files without it (Debian's glibc) cannot carry it, whatever its own objects
+    say: rows of such programs require cet only where the start files carry it."""
+    for name in ('Scrt1.o', 'crti.o', 'crtn.o'):
+        path = run(['cc', f'-print-file-name={name}'], check=True).stdout.strip()
+        notes = run(['readelf', '-n', path]).stdout
+        if 'x86 feature: IBT, SHSTK' not in notes:
+            return False
+    return True
+
+
+START_FILES_MARKED = start_files_marked()
+
+
+def cet_rows(text):
+    """The rows' cet requirement for files linked with the C library's start files."""
+    if START_FILES_MARKED:
+        return text
+    return text.replace('require = cet stack', 'require = stack').replace(
+        'require = cet\n', 'require = none\n')
+
+
+def compiler_major():
+    return int(run(['cc', '-dumpversion'], check=True).stdout.strip().split('.')[0])
+
+
+# A file made of our own objects alone (no C library, no start files): it carries the
+# marking under every toolchain, so the cet rule is exercised under every tool root.
+OWN_SOURCE = 'int way_own(int x) { return x * 3 + 1; }\n'
+OWN_ROW = """
+[own-objects]
+recipe = image
+built = x
+path = /usr/lib/test/own-objects.so
+lang = c
+kind = shared
+reason = a case: one function of our own, no library at all
+needed = none
+require = cet stack-protector stack-clash
+"""
+
+
 ROWS = '''
 [good-pie]
 recipe = image
@@ -155,25 +199,35 @@ def rule_cases(scratch, policy, build):
     result = judge(policy, 'good-static', static, *forbid)
     expect('a static PIE built with the flag set holds its row', result.returncode == 0,
            result.stdout[-600:])
+    own = build.dir / 'own.c'
+    own.write_text(OWN_SOURCE)
+    own_link = dict(link='ld-shared', link_extra=['-nostdlib'], source=own)
+    result = judge(policy, 'own-objects', build.build('own-objects', compile_extra=['-fPIC'],
+                                                      **own_link), *forbid)
+    expect('a file of our own objects built with the flag set holds its row (cet)',
+           result.returncode == 0, result.stdout[-600:])
     # name, the build's changes, the rule that must be the one to fail, the row
     cases = [
         ('lazy binding', dict(link_extra=['-Wl,-z,lazy']), 'bind-now', 'good-pie'),
         ('no read-only relocations', dict(link_extra=['-Wl,-z,norelro']), 'relro', 'good-pie'),
         ('an executable stack', dict(link_extra=['-Wl,-z,execstack']), 'stack', 'good-pie'),
-        ('a run path', dict(link_extra=['-Wl,-rpath,/opt/lib']), 'runpath', 'good-pie'),
+        ('a run path', dict(link_extra=['-Wl,-rpath,/usr/lib/test']), 'runpath', 'good-pie'),
         ('an extra library', dict(link_extra=['-Wl,--no-as-needed', '-lm']), 'needed',
          'good-pie'),
-        ('another loader', dict(link_extra=['-Wl,--dynamic-linker=/lib/ld-other.so.1']),
+        ('another loader', dict(link_extra=['-Wl,--dynamic-linker=/way/ld-other.so.1']),
          'loader', 'good-pie'),
         ('no build id', dict(link_extra=['-Wl,--build-id=none']), 'build-id', 'good-pie'),
-        ('no control-flow marking', dict(compile_extra=['-fcf-protection=none']), 'cet',
-         'good-pie'),
+        ('no control-flow marking', dict(compile_extra=['-fPIC', '-fcf-protection=none'], **own_link),
+         'cet', 'own-objects'),
         ('no stack protector', dict(compile_extra=['-fno-stack-protector']), 'stack-protector',
          'good-pie'),
         ('fortification at level 2', dict(compile_extra=['-U_FORTIFY_SOURCE',
                                                          '-D_FORTIFY_SOURCE=2']),
          'fortify', 'good-pie'),
         ('no fortification', dict(compile_extra=['-U_FORTIFY_SOURCE']), 'fortify', 'good-pie'),
+        ('fortification at level 0', dict(compile_extra=['-U_FORTIFY_SOURCE',
+                                                         '-D_FORTIFY_SOURCE=0']),
+         'fortify', 'good-pie'),
         ('the build path embedded', dict(remap=False), 'build-path', 'good-pie'),
         ('compressed debug information', dict(compile_extra=['-gz']),
          ('build-path', 'stack-protector', 'fortify'), 'good-pie'),
@@ -247,6 +301,13 @@ def rule_cases(scratch, policy, build):
         while at >= 0:
             data[at:at + len(token)] = b' ' * len(token)
             at = data.find(token, at + 1)
+    if compiler_major() < 15:
+        # A GCC 14 build is made to look like GCC 15's: GCC 15 writes the level into the
+        # record itself, so a GCC 15 record without one fails whatever the macro table says.
+        at = data.find(b'GNU C11 14.')
+        while at >= 0:
+            data[at:at + 11] = b'GNU C11 15.'
+            at = data.find(b'GNU C11 14.', at + 1)
     unstated = scratch / 'fortify-unstated'
     unstated.write_bytes(bytes(data))
     result = judge(policy, 'good-pie', unstated, *forbid)
@@ -622,7 +683,7 @@ def asm_source(build, name, body):
 
 def round2_cases(scratch, build):
     policy = scratch / 'policy2'
-    policy.write_text(ROWS2)
+    policy.write_text(cet_rows(ROWS2))
     forbid = ['--forbid', str(ROOT)]
     good = build.build('r2-good')
     case(scratch, policy, 'r2: the file built with the flag set holds its row', good,
@@ -692,7 +753,14 @@ def round2_cases(scratch, build):
     case(scratch, policy, 'r2 F3: a property note in a note segment only (the property segment '
          'made PT_NULL) is refused', image.save(scratch / 'r2-property-note-only'), 'plain-pie', 3,
          refused('a program header of kind PT_NULL is not on the shape list'))
-    image = Image(good)
+    # A file that carries the x86 feature property and the ISA property: under start files
+    # without the former (Debian's glibc), a file of our own objects with its ISA level stated.
+    if START_FILES_MARKED:
+        image = Image(good)
+    else:
+        own = build.dir / 'own.c'
+        image = Image(build.build('r2-own-isa', compile_extra=['-fPIC'], link='ld-shared',
+                                  link_extra=['-nostdlib', '-Wl,-z,x86-64-baseline'], source=own))
     image.replace(struct.pack('<III', 0xC0008002, 4, 1), struct.pack('<III', 0xC0000002, 4, 0),
                   every=False)
     case(scratch, policy, 'r2 F3: the x86 feature property given twice is refused',
@@ -744,22 +812,46 @@ def round2_cases(scratch, build):
          build.build('r2-mixed', link_extra=[str(helper_o)]), 'plain-pie', 1,
          failed_only('fortify'), forbid)
     span = b'-U _FORTIFY_SOURCE -D _FORTIFY_SOURCE=3'
-    for label, new in (('bare -D (level 1)', b'-D _FORTIFY_SOURCE'),
-                       ('level 31', b'-D _FORTIFY_SOURCE=31'),
-                       ('level 2', b'-D _FORTIFY_SOURCE=2')):
+    # GCC 15 states the level in its record; GCC 14 in the unit's macro table (-g3).
+    if compiler_major() >= 15:
+        variants = (('bare -D (level 1)', span, b'-D _FORTIFY_SOURCE'.ljust(len(span))),
+                    ('level 31', span, b'-D _FORTIFY_SOURCE=31'.ljust(len(span))),
+                    ('level 2', span, b'-D _FORTIFY_SOURCE=2'.ljust(len(span))))
+    else:
+        macro = b'_FORTIFY_SOURCE 3\0'
+        variants = (('bare -D (level 1)', macro, b'_FORTIFY_SOURCE\0\0\0'),
+                    ('level 0', macro, b'_FORTIFY_SOURCE 0\0'),
+                    ('level 2', macro, b'_FORTIFY_SOURCE 2\0'))
+    for label, old_bytes, new in variants:
         image = Image(good)
-        image.replace(span, new.ljust(len(span)))
+        image.replace(old_bytes, new)
         case(scratch, policy, f'r2 F5: a record of {label} fails fortify',
              image.save(scratch / f'r2-fortify-{label.split()[-1].strip(")")}'), 'plain-pie', 1,
              failed_only('fortify'), forbid)
-    image = Image(good)
-    image.replace(span, b' ' * len(span))
-    image.replace(b'GNU C11 15.2.0', b'GNU C11 14.2.0')
-    case(scratch, policy, 'r2 F5: GCC 14 records (no level written) say NOT JUDGED, exit 4',
-         image.save(scratch / 'r2-gcc14'), 'plain-pie', 4,
-         lambda r: 'fortify NOT JUDGED on this compiler' in r.stdout and
-         r.stdout.rstrip().split('\n')[-1].startswith('linkpolicy: NOT JUDGED plain-pie')
-         and forged_free(r), forbid)
+    # GCC 14 writes no -D into its producer record: its fortify evidence is the unit's macro
+    # table (-g3). Under GCC 15 a file is made to look like GCC 14's (its record's -D span
+    # blanked, its version rewritten); under GCC 14 it is used as built.
+    def as_gcc14(path, name):
+        image = Image(path)
+        if compiler_major() >= 15:
+            image.replace(span, b' ' * len(span))
+            image.replace(b'GNU C11 15.2.0', b'GNU C11 14.2.0')
+        return image.save(scratch / name)
+    case(scratch, policy, 'r2 F5: a GCC 14 record with its macro table at level 3 passes fortify',
+         as_gcc14(good, 'r2-gcc14'), 'plain-pie', 0, forged_free, forbid)
+    no_table = build.build('r2-no-table', compile_extra=['-g2'])
+    case(scratch, policy, 'r2 F5: a GCC 14 unit without a macro table fails fortify',
+         as_gcc14(no_table, 'r2-gcc14-no-table'), 'plain-pie', 1, failed_only('fortify'), forbid)
+    helper_g = build.dir / 'r2-helper-g.c'
+    helper_g.write_text('#include <string.h>\nvoid way_copy(char *d, const char *s) '
+                        '{ strcpy(d, s); }\n')
+    helper_g_o = build.dir / 'r2-helper-g.o'
+    run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', *cflags, '-g2', '-c', str(helper_g),
+         '-o', str(helper_g_o)], check=True)
+    mixed = build.build('r2-mixed-table', link_extra=[str(helper_g_o)])
+    case(scratch, policy, 'r2 F5: one unit without a macro table among units with it fails and '
+         'is named', as_gcc14(mixed, 'r2-gcc14-mixed'), 'plain-pie', 1,
+         lambda r: failed_only('fortify')(r) and 'r2-helper-g.c' in r.stdout, forbid)
     image = Image(good)
     image.replace(b'libc.so.6\0', b'libx.so.6\0')
     image.replace(b'GLIBC_2.', b'GLIBC_P.')
@@ -985,7 +1077,7 @@ def round3_cases(scratch, build):
     # Old-style dynamic tags (--disable-new-dtags: DT_RPATH, DT_BIND_NOW) are not what the
     # named toolchains emit for our recipes: refused by name.
     case(scratch, policy, 'r3: old-style dynamic tags are refused by name',
-         build.build('r3-old-dtags', link_extra=['-Wl,--disable-new-dtags,-rpath,/opt/lib']),
+         build.build('r3-old-dtags', link_extra=['-Wl,--disable-new-dtags,-rpath,/usr/lib/test']),
          'plain-pie', 3, refused('the dynamic tag DT_BIND_NOW is not on the shape list'))
 
     # High 1: two loaded mappings at one address (the later one is what the loader leaves).
@@ -1016,8 +1108,10 @@ def round3_cases(scratch, build):
              image.save(scratch / f'r3-tag-{name}'), 'plain-pie', 3,
              refused(f'the dynamic tag {name} is not on the shape list'))
 
-    # High 3: notes and properties counted only as the format writes them.
-    image = Image(good)
+    # High 3: notes and properties counted only as the format writes them. A note of two
+    # properties (ISA and feature): under start files without the feature note (Debian's
+    # glibc), the file of our own objects with its ISA level stated (built in round 2).
+    image = Image(good if START_FILES_MARKED else build.dir / 'r2-own-isa')
     image.replace(struct.pack('<III', 4, 0x20, 5) + b'GNU\0', struct.pack('<III', 3, 0x20, 5)
                   + b'GNU\0')
     case(scratch, policy, 'r3 H3: a property note named GNU without its terminator is refused',
@@ -1089,12 +1183,13 @@ def shape_cases(scratch):
 def measured_cases(scratch):
     """Medium 5: the measurement's judgement says "held" only when every target row held."""
     one = scratch / 'policy-one'
-    one.write_text(ROWS2.split('[clash-row]')[0])
+    one.write_text(cet_rows(ROWS2).split('[clash-row]')[0])
     good = scratch / 'built' / 'r2-good'
     for label, source, want, words in (
             ('every row held', good, 0, 'every target row held'),
-            ('a row not judged on this compiler', scratch / 'r2-gcc14', 4,
-             'no row fails its target; 1 row(s) not judged on this compiler'),
+            ('a GCC 14 row with its macro table', scratch / 'r2-gcc14', 0, 'every target row held'),
+            ('a GCC 14 row without its macro table', scratch / 'r2-gcc14-no-table', 1,
+             '1 row(s) fail their target'),
             ('a row that fails', scratch / 'r2-no-pie-flag', 1, '1 row(s) fail their target'),
             ('a row not built', None, 1, 'fail their target')):
         results = scratch / f'measured-{want}-{label.split()[-1]}'
@@ -1142,7 +1237,9 @@ def main():
     scratch = Path(args[0]).resolve()
     scratch.mkdir(parents=True, exist_ok=True)
     policy = scratch / 'policy'
-    policy.write_text(ROWS)
+    policy.write_text(cet_rows(ROWS) + OWN_ROW)
+    print(f'note: the C library start files carry the IBT and shadow-stack note: '
+          f'{"yes" if START_FILES_MARKED else "no (rows linked with them require no cet)"}')
     build = Builder(scratch)
     rule_cases(scratch, policy, build)
     crafted_cases(scratch, policy, build.dir / 'good')

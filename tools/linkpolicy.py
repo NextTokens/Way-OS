@@ -689,7 +689,7 @@ FORMS = {
     0x1F01: 'uleb', 0x1F02: 'uleb', 0x1F20: 'off', 0x1F21: 'off',
 }
 DW_AT_PRODUCER, DW_AT_LANGUAGE = 0x25, 0x13
-DW_AT_MACROS, DW_AT_GNU_MACROS = 0x79, 0x2119
+DW_AT_MACROS, DW_AT_GNU_MACROS, DW_AT_NAME = 0x79, 0x2119, 0x03
 # .debug_macro operations (DWARF 5 and the GNU extension it came from, version 4).
 MACRO_DEFINE, MACRO_UNDEF, MACRO_START_FILE, MACRO_END_FILE = 0x01, 0x02, 0x03, 0x04
 MACRO_DEFINE_STRP, MACRO_UNDEF_STRP, MACRO_IMPORT = 0x05, 0x06, 0x07
@@ -865,7 +865,7 @@ class Dwarf:
         if code not in entries:
             raise Refused('a compile unit names an abbreviation that is not there')
         _tag, attributes = entries[code]
-        producer = language = macros = None
+        producer = language = macros = name = None
         for attribute, form, constant in attributes:
             value, position = self.value(form, position, end, address_size, offset_size)
             if form == DW_FORM_IMPLICIT:
@@ -878,7 +878,10 @@ class Dwarf:
                 language = value
             elif attribute in (DW_AT_MACROS, DW_AT_GNU_MACROS) and isinstance(value, int):
                 macros = value
+            elif attribute == DW_AT_NAME and value is not None:
+                name = self.string(form, value)
         unit = Unit(producer, language)
+        unit.name = name
         if macros is not None:
             unit.command_line = self.command_line(macros)
         return unit
@@ -963,6 +966,7 @@ class Unit:
         self.producer = producer
         self.language = language
         self.command_line = None                            # its macro table's command line
+        self.name = None                                    # its DW_AT_name (the source)
 
     def fortify_level(self):
         """From the macro table's command line: 'U' when _FORTIFY_SOURCE was last removed,
@@ -1166,6 +1170,10 @@ class Judge:
             bad = [u for u in gcc if outcome(u) == 'no']
             open_ = [u for u in gcc if outcome(u) == 'open']
             detail = f'{base}; {len(bad)} without it'
+            if bad:
+                names = sorted({(u.name or b'?').decode('utf-8', 'replace').rsplit('/', 1)[-1]
+                                for u in bad})
+                detail += ' (' + ', '.join(names[:8]) + (', ...' if len(names) > 8 else '') + ')'
             if name == 'fortify':
                 detail += f', {len(open_)} that record no level'
             if name not in required:

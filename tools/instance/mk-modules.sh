@@ -66,6 +66,9 @@ depmod -b "$STAGE" "$RELEASE"
 
 size=$(( $(du -sm "$TREE" | cut -f1) * 5 / 4 + 8 ))
 rm -f "$IMAGE"
-tar --owner=0 --group=0 --numeric-owner -cf - -C "$TREE" . |
+# Packed with normalised modes, whatever umask staged the tree (the runner's is 077): folders and
+# executables 0755, other files 0644, owned by root, as the guest's /lib/modules/<release> is read
+# by its module loader and its unprivileged tools.
+tar --owner=0 --group=0 --numeric-owner --mode='u+rwX,go+rX,go-w' -cf - -C "$TREE" . |
     mkfs.ext4 -q -F -d - -L way-modules -O ^has_journal "$IMAGE" "${size}M"
 echo "mk-modules: $IMAGE ($count modules for $RELEASE)"

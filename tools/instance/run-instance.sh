@@ -217,7 +217,10 @@ sh "$WL/tools/toolroot-bin/cc" -static -O2 -Wall -Wextra -Werror -o "$DISKS/payl
     fail "tools/guest/handover.c did not build as a static program"
 chmod 755 "$DISKS/payload/run.sh" "$DISKS/payload/.way-run.sh"
 size=$(( $(du -sm "$DISKS/payload" | cut -f1) * 5 / 4 + 8 ))
-tar --owner=0 --group=0 --numeric-owner -cf - -C "$DISKS/payload" . |
+# Packed with normalised modes as well, whatever the umask or the source tree's modes: folders
+# and executables 0755, other files 0644, owned by root (the guest's unprivileged services read
+# them, and an image builder copies them into the image).
+tar --owner=0 --group=0 --numeric-owner --mode='u+rwX,go+rX,go-w' -cf - -C "$DISKS/payload" . |
     mkfs.ext4 -q -F -d - -L way-payload -O ^has_journal "$DISKS/payload.img" "${size}M"
 # Its inode tables are zeroed here, not by the instance's kernel in the background while the
 # payload runs (docs/interfaces/way-instance.md, "Nothing in flight at the power-off").

@@ -3359,7 +3359,7 @@ printf 'data\n' > "$SCRATCH/payload-modes/way-data.txt"
 printf '#!/bin/sh\n' > "$SCRATCH/payload-modes/way-tool.sh"
 chmod 644 "$SCRATCH/payload-modes/way-data.txt"
 chmod 755 "$SCRATCH/payload-modes/way-tool.sh"
-for mask in 077 000; do
+for mask in 022 077 000; do
     instance_case "$SCRATCH/none" "$SCRATCH/none"
     rm -f "$SCRATCH/case/payload-modes"
     status=0
@@ -3379,6 +3379,8 @@ for mask in 077 000; do
             mode=$(awk -v n="$name" '$NF == n { print $2 }' "$SCRATCH/case/payload-modes")
             [ "$mode" = 100644 ] || got="$got, $name is ${mode:-missing} on the payload disk"
         done
+        top=$(awk '$NF == "." { print $2 }' "$SCRATCH/case/payload-modes")
+        [ "$top" = 40755 ] || got="$got, the payload disk's top folder is ${top:-missing}"
         [ "$(sed -n 1p "$SCRATCH/case/disk-modes")" = 600 ] || got="$got, payload.img is $(sed -n 1p "$SCRATCH/case/disk-modes") on the host"
         [ "$(sed -n 2p "$SCRATCH/case/disk-modes")" = 700 ] || got="$got, the disks folder is $(sed -n 2p "$SCRATCH/case/disk-modes") on the host"
         run=$(dirname "$log")
@@ -3793,6 +3795,12 @@ status=0
 WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -B "$HERE/tests/way-tools/display_sockets_test.py" > "$SCRATCH/display-sockets.out" 2>&1 || status=$?
 grep -v '^display-sockets-test: PASS' "$SCRATCH/display-sockets.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "a display instance's sockets work from a run folder of 200 bytes (display_sockets_test.py, exit status)"
+# The guest's modules image, built fresh under umasks 022, 077 and 000: normalised modes
+# (guest_modes_test.py: tools/instance/mk-modules.sh on a made-up kernel output).
+status=0
+WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -B "$HERE/tests/way-tools/guest_modes_test.py" > "$SCRATCH/guest-modes.out" 2>&1 || status=$?
+grep -v '^guest-modes-test: PASS' "$SCRATCH/guest-modes.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "the guest's modules image carries 0755 folders and 0644 files whatever umask built it (guest_modes_test.py, exit status)"
 
 # --- 13. the guard of a layer's package install -----------------------------------------------
 status=0

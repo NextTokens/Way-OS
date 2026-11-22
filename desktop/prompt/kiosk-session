@@ -412,8 +412,34 @@ EOF
     printf 'kiosk-session: PASS class=%s, %s %s and %s, lingering off, no desktop account in %s\n' \
         "$chosen" "$manager" "$state" "$active" "$DEVICE_GROUPS"
     ;;
+offline-check)
+    # For a root that is not running (the image's fresh root while it is built, unit B3b): what
+    # check proves from the service manager, read from the unit files and links instead. It
+    # refuses at least what check refuses about the mask; check itself still runs before every
+    # kiosk unit starts (the drop-ins' ExecStartPre), on the running system.
+    [ ! -d /run/systemd/system ] || fail "the service manager runs: use check"
+    chosen=$(class)
+    uid=$(account_uid)
+    [ ! -e "/var/lib/systemd/linger/$ACCOUNT" ] || fail "lingering is on for $ACCOUNT"
+    for unit in $UNITS; do
+        [ -f "/etc/systemd/system/$unit.service" ] || fail "no /etc/systemd/system/$unit.service"
+        if [ "$chosen" = user ]; then
+            drop=/etc/systemd/system/$unit.service.d/session-class.conf
+            grep -qx 'Environment=XDG_SESSION_CLASS=user' "$drop" && grep -qx "ExecStartPre=+$SELF check" "$drop" ||
+                fail "$unit.service does not run the check first with class user"
+        fi
+    done
+    manager="user@$uid.service"
+    if [ "$chosen" = user ]; then
+        link=$(readlink "/etc/systemd/system/$manager") || fail "/etc/systemd/system/$manager is not a mask"
+        [ "$link" = /dev/null ] || fail "/etc/systemd/system/$manager is not a mask"
+    fi
+    device_groups
+    printf 'kiosk-session: PASS offline class=%s, %s masked, lingering off, no desktop account in %s\n' \
+        "$chosen" "$manager" "$DEVICE_GROUPS"
+    ;;
 *)
-    printf '%s\n' 'usage: kiosk-session class | install <unit directory> | origin | check' >&2
+    printf '%s\n' 'usage: kiosk-session class | install <unit directory> | origin | check | offline-check' >&2
     exit 2
     ;;
 esac

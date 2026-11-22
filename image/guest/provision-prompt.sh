@@ -32,7 +32,13 @@ printf '[Service]\nSupplementaryGroups=way-requesters\n' > /etc/systemd/system/w
 # The kiosk sessions' class as this base's logind supports it; without user-light the kiosk
 # account's user service manager is masked. The image's build fails if the account could get one.
 /usr/lib/way-prompt/kiosk-session install /etc/systemd/system
-/usr/lib/way-prompt/kiosk-session check
+# In a root that is not running (the Debian base's fresh root, built in its builder guest) the
+# check reads the unit files instead of the service manager (kiosk-session offline-check).
+if [ -d /run/systemd/system ]; then
+    /usr/lib/way-prompt/kiosk-session check
+else
+    /usr/lib/way-prompt/kiosk-session offline-check
+fi
 printf 'd /run/way-prompt 0710 root way-prompt -\n' > /etc/tmpfiles.d/way-prompt.conf
 printf 'd /run/faillock 0700 root root -\n' > /etc/tmpfiles.d/way-phrase.conf
 cat > /etc/pam.d/way-prompt <<'PAM'

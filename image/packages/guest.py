@@ -67,9 +67,15 @@ def say(message):
 
 def guard():
     root = subprocess.run(['findmnt', '-n', '-o', 'SOURCE', '/'], capture_output=True, text=True)
+    # The builder's own root, or (the Debian base's fresh root, unit B3b) the root partition of the
+    # runner's target drive, in which the builder runs this step through chroot.
+    roots = {'/dev/vda1'}
+    target = Path('/dev/disk/by-id/virtio-way-target-part1')
+    if target.exists():
+        roots.add(os.path.realpath(target))
     if (os.getuid() != 0 or Path.cwd() != PAYLOAD or
             'way.payload' not in Path('/proc/cmdline').read_text() or
-            root.stdout.strip() != '/dev/vda1'):
+            root.stdout.strip() not in roots):
         print('WAY-PACKAGES FAILED refusing to change packages outside the builder guest')
         sys.exit(2)
 

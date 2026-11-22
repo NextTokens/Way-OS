@@ -458,19 +458,22 @@ NOT_AIMED = {'debian': 'the image is built on the Debian base; the brand package
 
 
 def image_base(raw):
-    """The os-release ID of a disk in the Debian base's layout (no boot partition), or None for
-    any other disk (which check() reads as before)."""
+    """The os-release ID of a Debian disk, in either of its layouts (the fresh root's, with a boot
+    partition, or the earlier one without), or None for any other disk (which check() reads as
+    before)."""
     try:
         partitions(Path(raw))
-        return None
+        boot = True
     except ValueError:
-        pass
-    image = Image(raw, boot=False)
+        boot = False
+    image = Image(raw, boot=boot)
     try:
         text = image.text('root', '/etc/os-release') or ''
     finally:
         image.close()
     found = re.findall(r'^ID=["\']?([^"\'\n]*)', text, re.M)
+    if boot:
+        return 'debian' if found and found[0] == 'debian' else None
     return found[0] if found else ''
 
 

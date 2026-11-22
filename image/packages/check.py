@@ -10,7 +10,7 @@
 against that base's own files: the lists of image/packages/debian/, the APT pin of
 image/debian/way-boot.pref, Debian's two archives at the snapshot of
 tools/instance/debian/archive-pins (one disabled entry each, in debian.sources), and the
-partitions of that base's layout (no boot partition: /boot is in the root file system).
+partitions of that base's layout (image/debian/layout: the fresh root's disk, with a boot partition).
 
 Nothing is mounted and nothing the builder guest reported is trusted: the GPT, the file
 systems and the package database are read from the image with the project's readers
@@ -98,7 +98,7 @@ BASES = {
     'ubuntu': dict(packages=ROOT / 'image/packages', sources=SOURCES,
                    pin=ROOT / 'image/guest/way-boot.pref', boot=True),
     'debian': dict(packages=ROOT / 'image/packages/debian', sources='etc/apt/sources.list.d/debian.sources',
-                   pin=ROOT / 'image/debian/way-boot.pref', boot=False),
+                   pin=ROOT / 'image/debian/way-boot.pref', boot=True),
 }
 BASE = 'debian'
 ROOT_LABEL = 'waylinux-root'

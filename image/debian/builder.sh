@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # GUEST ONLY, on the Debian base (image/build.sh with WL_INSTANCE_DIST=debian): the fresh-root
 # builder (unit B3b, slice F3; local/tmp/lead/EXPLORE-freshroot.md). The image's root is NOT this
@@ -17,15 +17,17 @@
 #   bootstrap_root    mmdebstrap of the list into $TARGET, from the lists the snapshot step
 #                     verified; the boot partition mounted at $TARGET/boot
 #   PLACE guest-build (unit way-guestbld): the general guest build, its destination root $TARGET
-#   root_packages     the package step's verify and seal, run in the target root
+#   root_packages     the package step's verify, run in the target root
 #   PLACE brand       (unit way-debbrand1): one call of its own script, after the package steps
 #   root_configure    this project's files, accounts, units, desktop, in the target root
 #   root_kernel       our kernel, its modules and the initrd, in the target root
 #   PLACE loader      (unit way-bootnames): the loader onto the target's boot and EFI partitions;
 #                     one replaceable step (today Debian's unsigned BIOS GRUB)
 #   root_finish       identity, accounts, the shipped state; nothing of the builder left
-#   archive_target    the root's and the boot partition's archives to the results disk
-set -eu
+#   archive_target    the package seal, then the root's and the boot partition's archives to the
+#                     results disk
+# The steps that run inside the target root are image/debian/root.sh's, through in_root.
+set -euo pipefail
 fail() { echo "WAY-IMAGE FAILED $*"; exit 1; }
 # The target drive is the runner's, by its serial; the builder's own disk stays /dev/vda.
 TARGET_DRIVE=/dev/disk/by-id/virtio-way-target
@@ -38,18 +40,100 @@ TARGET=/mnt/way-target
 }
 started=$(date +%s)
 release=$(cat kernel/kernel.release)
+[ "$(uname -r)" = "$release" ] || fail 'builder kernel differs from package'
 export SOURCE_DATE_EPOCH=$(cat kernel/source-date-epoch)
 case "$SOURCE_DATE_EPOCH" in ''|*[!0-9]*) fail 'invalid source date epoch';; esac
-not_yet() { fail "step $1 is not written yet (unit B3b, slice F3)"; }
+. kernel/repro-ids
+. kernel/commits
+DISK=$(readlink -f "$TARGET_DRIVE")
+part() { printf '%s-part%s\n' "$TARGET_DRIVE" "$1"; }
 
-builder_tools() { not_yet builder_tools; }
-target_disk() { not_yet target_disk; }
-bootstrap_root() { not_yet bootstrap_root; }
-root_packages() { not_yet root_packages; }
-root_configure() { not_yet root_configure; }
-root_kernel() { not_yet root_kernel; }
-root_finish() { not_yet root_finish; }
-archive_target() { not_yet archive_target; }
+# The commands of root.sh, inside the target root, with the payload and the results bound in.
+in_root() {
+    chroot "$TARGET" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LC_ALL=C.UTF-8 \
+        SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" DEBIAN_FRONTEND=noninteractive WAY_RESULTS=/way/results \
+        /bin/sh -c 'cd /way/payload && exec "$@"' in-root "$@"
+}
+mount_in_root() {
+    mkdir -p "$TARGET/way/payload" "$TARGET/way/results"
+    mount --bind /way/payload "$TARGET/way/payload"
+    mount --bind "$WAY_RESULTS" "$TARGET/way/results"
+    mount --bind /dev "$TARGET/dev"
+    mount -t proc proc "$TARGET/proc"
+    mount -t sysfs sysfs "$TARGET/sys"
+    mount -t tmpfs -o mode=755 tmpfs "$TARGET/run"
+}
+umount_in_root() {
+    for place in run sys proc dev way/results way/payload; do
+        ! mountpoint -q "$TARGET/$place" || umount "$TARGET/$place"
+    done
+    rmdir "$TARGET/way/payload" "$TARGET/way/results" "$TARGET/way"
+}
+
+builder_tools() {
+    # The builder's own tools, from the pinned snapshot only (the step above made it the one
+    # source and verified its indexes): never installed into the root.
+    apt-get install -y --no-install-recommends mmdebstrap make gcc libc6-dev libcurl4-openssl-dev \
+        > "$WAY_RESULTS/builder-tools.log" 2>&1 || { tail -20 "$WAY_RESULTS/builder-tools.log"; fail 'the builder tools'; }
+    # The builder's own identity, for the host's check that none of it is in the image.
+    printf 'root_uuid=%s\nroot_partuuid=%s\n' "$(blkid -s UUID -o value /dev/vda1)" \
+        "$(blkid -s PARTUUID -o value /dev/vda1)" > "$WAY_RESULTS/builder-ids"
+    echo "WAY-IMAGE builder tools: mmdebstrap $(dpkg-query -W -f='${Version}' mmdebstrap)"
+}
+
+target_disk() {
+    # The table of the layout, its identifiers from the two commits (the writer is the host's own).
+    [ "$(blockdev --getsize64 "$DISK")" = "$(python3 -I disklayout.py check layout >/dev/null && \
+        python3 -I -c 'import sys; sys.path.insert(0, "."); import disklayout; print(disklayout.load("layout")["disk"])')" ] ||
+        fail 'the target drive is not the size of the layout'
+    python3 -I disklayout.py write "$DISK" layout "$outer_commit" "$kernel_commit"
+    python3 -I disklayout.py verify "$DISK" layout "$outer_commit" "$kernel_commit"
+    blockdev --rereadpt "$DISK"
+    udevadm settle
+    for number in 1 2 3 4; do
+        [ -b "$(part "$number")" ] || fail "no partition $number on the target drive"
+    done
+    # The file systems with their final labels and identities, made as the host rebuilds them
+    # (this project's mke2fs.conf and features; image/reproducible.py), so nothing is renamed later.
+    export MKE2FS_CONFIG=/way/payload/mke2fs.conf
+    features=$(cat mke2fs.features)
+    mkfs.ext4 -q -F -t ext4 -b 4096 -I 256 -L waylinux-root -U "$root_uuid" -O "$features" \
+        -E lazy_itable_init=0,lazy_journal_init=0,root_owner=0:0 "$(part 1)"
+    mkfs.ext4 -q -F -t ext4 -b 4096 -I 256 -L waylinux-boot -U "$boot_uuid" -O "$features" \
+        -E lazy_itable_init=0,lazy_journal_init=0,root_owner=0:0 "$(part 2)"
+    mkfs.vfat -F 32 -n WAYLINUXEFI "$(part 4)" > "$WAY_RESULTS/esp-mkfs.log" 2>&1 || fail 'EFI partition not made'
+    unset MKE2FS_CONFIG
+    mkdir -p "$TARGET"
+    mount "$(part 1)" "$TARGET"
+    echo "WAY-IMAGE target disk: $(python3 -I disklayout.py check layout | tr '\n' ';')"
+}
+
+bootstrap_root() {
+    # The list's standard kind, each at the snapshot's candidate (the pinned indexes make it one).
+    awk '!/^#/ && NF && (NF == 1 || $2 == "standard") { print $1 }' packages/preview.list > /run/way-names
+    apt-cache policy $(cat /run/way-names) > /run/way-policy 2>&1
+    awk '/^[^ ].*:$/ { name = substr($0, 1, length($0) - 1) } /^  Candidate: / { print name "=" $2 }' /run/way-policy > /run/way-include
+    ! grep -q '=(none)' /run/way-include && [ "$(wc -l < /run/way-names)" -eq "$(wc -l < /run/way-include)" ] ||
+        fail 'a listed package has no candidate at the snapshot'
+    . ./brand/brand.conf
+    case "$DEFAULT_HOSTNAME" in ''|*[!a-z0-9-]*) fail 'invalid host name';; esac
+    # The tool copies the builder's host name and resolver file into a root that has none: the
+    # root's own are written first (its resolver file the final link).
+    mmdebstrap --mode=root --format=directory --variant=custom --include="$(paste -sd, /run/way-include)" \
+        --aptopt='APT::Install-Recommends "false"' --aptopt='APT::Install-Suggests "false"' \
+        --dpkgopt=force-unsafe-io --skip=update \
+        --setup-hook='mkdir -p "$1/var/lib/apt/lists" && cp /var/lib/apt/lists/*_InRelease /var/lib/apt/lists/*_Packages* "$1/var/lib/apt/lists/"' \
+        --setup-hook="mkdir -p \"\$1/etc\" && printf '%s\\n' $DEFAULT_HOSTNAME > \"\$1/etc/hostname\" && ln -s ../run/systemd/resolve/stub-resolv.conf \"\$1/etc/resolv.conf\"" \
+        trixie "$TARGET" /etc/apt/sources.list.d/way-snapshot.sources > "$WAY_RESULTS/bootstrap.log" 2>&1 ||
+        { tail -30 "$WAY_RESULTS/bootstrap.log"; fail 'the bootstrap of the list'; }
+    # The tool's own settings, the build's source and the builder's resolver backup do not ship.
+    rm -f "$TARGET/etc/apt/apt.conf.d/99mmdebstrap" "$TARGET/etc/dpkg/dpkg.cfg.d/99mmdebstrap" \
+        "$TARGET/etc/apt/sources.list.d/0000way-snapshot.sources" "$TARGET/etc/.resolv.conf.systemd-resolved.bak"
+    [ -z "$(find "$TARGET/boot" -mindepth 1 -print -quit)" ] || fail 'the bootstrap wrote into /boot'
+    mount "$(part 2)" "$TARGET/boot"
+    mount_in_root
+    echo "WAY-IMAGE bootstrap: $(wc -l < /run/way-include) packages in $(grep -o 'success in [0-9.]* seconds' "$WAY_RESULTS/bootstrap.log")"
+}
 
 # PLACE guest-build (unit way-guestbld). The general guest build of this project's programs, with
 # its destination root: compiled here, on the builder, with the builder's tools (builder_tools),
@@ -58,6 +142,25 @@ archive_target() { not_yet archive_target; }
 # before root_packages; nothing else of this script compiles.
 guest_build() {
     sh ./ask-build.sh
+    # Until the general guest build installs into its destination root itself: its programs and
+    # their record, from the builder into the root.
+    install -d "$TARGET/opt/way-ask/bin" "$TARGET/etc/way"
+    cp -p /opt/way-ask/bin/wayllm-broker /opt/way-ask/bin/way-askd /opt/way-ask/bin/ai "$TARGET/opt/way-ask/bin/"
+    cp -p /etc/way/guest-built "$TARGET/etc/way/guest-built"
+}
+
+root_packages() {
+    # The package step's verify in the root (packages/debian.py enforce: nothing unlisted to
+    # purge in a fresh root; every package installed, of the list, at the snapshot's version),
+    # with the step's verified sources, keyrings and lists, which the seal then withdraws.
+    install -d "$TARGET/etc/apt/keyrings"
+    cp /etc/apt/sources.list.d/way-snapshot.sources "$TARGET/etc/apt/sources.list.d/"
+    cp /etc/apt/keyrings/way-archive.pgp /etc/apt/keyrings/way-security.pgp "$TARGET/etc/apt/keyrings/"
+    cp /etc/apt/apt.conf.d/50way-snapshot "$TARGET/etc/apt/apt.conf.d/"
+    cp /var/lib/apt/lists/*_InRelease /var/lib/apt/lists/*_Packages* "$TARGET/var/lib/apt/lists/"
+    printf '# The package sources of this instance are in /etc/apt/sources.list.d/.\n' > "$TARGET/etc/apt/sources.list"
+    install -m 644 guest/way-boot.pref "$TARGET/etc/apt/preferences.d/way-boot.pref"
+    in_root python3 -I packages/debian.py enforce
 }
 
 # PLACE brand (unit way-debbrand1). One call of the brand's own script: its packages built here and
@@ -66,10 +169,88 @@ brand() {
     echo 'WAY-IMAGE no brand on the Debian base yet (unit way-debbrand1)'
 }
 
+root_configure() {
+    in_root sh ./root.sh configure
+}
+
+root_kernel() {
+    # Our kernel's modules, from the read-only modules drive mounted on the builder's own
+    # /lib/modules/<release>, copied into the root; samples and test modules stay out.
+    [ ! -e "$TARGET/usr/lib/modules/$release" ] || fail 'the root already has modules of our release'
+    mkdir -p "$TARGET/usr/lib/modules"
+    cp -R "/lib/modules/$release" "$TARGET/usr/lib/modules/$release"
+    rm -rf "${TARGET:?}/usr/lib/modules/${release:?}/kernel/samples"
+    sed -i '/^kernel\/samples\//d' "$TARGET/usr/lib/modules/$release/modules.order"
+    in_root sh ./root.sh kernel
+}
+
 # PLACE loader (unit way-bootnames). The loader, onto the target's boot partition ($TARGET/boot,
 # XBOOTLDR) and EFI system partition (for two unified kernel images and the boot manager), and
 # the BIOS boot partition. One replaceable step; the Secure Boot image builds on this layout.
-loader() { not_yet loader; }
+loader() {
+    # Today: Debian's unsigned BIOS GRUB (the named exception of decision 9 on this base), its
+    # core in the BIOS boot partition, its files on the boot partition; the EFI partition empty.
+    mkdir -p "$TARGET/etc/default/grub.d"
+    cat > "$TARGET/etc/default/grub.d/99-way-image.cfg" <<'GRUB'
+GRUB_DEFAULT=0
+GRUB_TIMEOUT=1
+GRUB_TIMEOUT_STYLE=menu
+GRUB_TERMINAL='console serial'
+GRUB_SERIAL_COMMAND='serial --unit=0 --speed=115200'
+GRUB_CMDLINE_LINUX='console=tty0 console=ttyS0,115200 security=apparmor panic=-1 sysctl.kernel.printk_ratelimit=1 sysctl.kernel.printk_ratelimit_burst=400'
+GRUB_CMDLINE_LINUX_DEFAULT='quiet splash plymouth.ignore-serial-consoles'
+GRUB_DISABLE_OS_PROBER=true
+GRUB_DISABLE_RECOVERY=true
+GRUB
+    [ -z "$(find "$TARGET/etc/default/grub.d" -mindepth 1 ! -name 99-way-image.cfg -print -quit)" ] ||
+        fail "GRUB settings of no owner: $(ls "$TARGET/etc/default/grub.d")"
+    in_root grub-install --target=i386-pc --core-compress=none --boot-directory=/boot "$DISK" \
+        > "$WAY_RESULTS/grub-install.log" 2>&1 || { cat "$WAY_RESULTS/grub-install.log"; fail 'grub-install'; }
+    in_root update-grub > "$WAY_RESULTS/update-grub.log" 2>&1 || { cat "$WAY_RESULTS/update-grub.log"; fail 'update-grub'; }
+    cfg=$TARGET/boot/grub/grub.cfg
+    [ "$(in_root grub-probe --target=fs_uuid /boot/grub)" = "$boot_uuid" ] || fail 'GRUB is not on the boot partition'
+    grep -q "vmlinuz-$release root=UUID=$root_uuid " "$cfg" && ! grep -q 'PARTUUID' "$cfg" ||
+        fail 'the boot entry does not name the root file system by its final UUID'
+    first_kernel=$(sed -n 's/^[[:space:]]*linux[[:space:]].*\/vmlinuz-\([^[:space:]]*\).*/\1/p' "$cfg" | head -1)
+    [ "$first_kernel" = "$release" ] || fail "default kernel is $first_kernel"
+}
+
+root_finish() {
+    in_root sh ./root.sh finish
+}
+
+archive_target() {
+    # The last package change is behind: the seal (the archive entries disabled, the refusals,
+    # the step's sources, keyrings and lists withdrawn) runs in the root.
+    in_root python3 -I packages/debian.py seal
+    rm -f "$TARGET/etc/apt/keyrings/way-archive.pgp" "$TARGET/etc/apt/keyrings/way-security.pgp"
+    rmdir "$TARGET/etc/apt/keyrings" 2>/dev/null || :
+    in_root apt-get clean
+    umount_in_root
+    mkdir -p "$TARGET/var/log/journal"
+    [ ! -d "$TARGET/var/lib/logrotate" ] || touch -m -d "@$SOURCE_DATE_EPOCH" "$TARGET/var/lib/logrotate"
+    sh guest/scheduler.sh masks "$WAY_RESULTS"
+    # The archives as image/debian/archive.sh made them (the same tar settings, the same
+    # excludes); the root's is of its own file system alone (the boot partition is the other).
+    find "$TARGET/var/log" -mindepth 1 -maxdepth 1 -type d -printf 'var/log/%P\0' | LC_ALL=C sort -z > /run/way-log-dirs
+    tar --one-file-system --sort=name --numeric-owner --format=posix \
+        --pax-option=delete=atime,delete=ctime \
+        --mtime="@$SOURCE_DATE_EPOCH" --clamp-mtime --xattrs --acls \
+        --exclude-from=archive-excludes \
+        -C "$TARGET" -cf - . --no-recursion --null -T /run/way-log-dirs |
+        gzip -n -1 > "$WAY_RESULTS/root.tar.gz"
+    tar --one-file-system --sort=name --numeric-owner --format=posix \
+        --pax-option=delete=atime,delete=ctime \
+        --mtime="@$SOURCE_DATE_EPOCH" --clamp-mtime --xattrs --acls \
+        -C "$TARGET/boot" -cf - . | gzip -n -1 > "$WAY_RESULTS/boot.tar.gz"
+    fstrim "$TARGET/boot" || :
+    fstrim "$TARGET" || :
+    df -BM --output=size,used,avail "$TARGET" | tail -1 | sed 's/^/WAY-IMAGE root MiB: /'
+    umount "$TARGET/boot"
+    umount "$TARGET"
+    sync
+    echo 'WAY-IMAGE deterministic archives complete'
+}
 
 sh guest/scheduler.sh stop "$WAY_RESULTS"
 sh /way/payload/.way-apt-snapshot.sh || fail 'the archive snapshot could not be used'

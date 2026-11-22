@@ -1315,6 +1315,25 @@ class ToolrootCcTest(unittest.TestCase):
         (outside / 'home').mkdir(exist_ok=True)
         unmapped(str(link), home=str(outside / 'home'))
         unmapped(str(link), home=str(outside))
+        # A marked folder that holds the checkout the script belongs to, while the caller's TREE
+        # points outside it: never mapped (a copy of the scripts in a checkout of its own).
+        outer = Path(self.tmp.name) / 'marked-outer'
+        checkout = outer / 'checkout'
+        (checkout / 'services/compat').mkdir(parents=True, exist_ok=True)
+        (checkout / 'tools').mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / 'services/compat/buildflags.sh', checkout / 'services/compat/buildflags.sh')
+        shutil.copy2(ROOT / 'tools/toolroot-select.sh', checkout / 'tools/toolroot-select.sh')
+        (outer / 'MANIFEST').write_text(self.MARKER, encoding='ascii')
+        elsewhere = Path(self.tmp.name) / 'elsewhere'
+        elsewhere.mkdir(exist_ok=True)
+        for env_root in ('..', str(outer)):
+            for kind in ('c-exe', 'rust'):
+                env = dict(os.environ, WL_TOOLROOT=env_root)
+                result = subprocess.run(['sh', str(checkout / 'services/compat/buildflags.sh'), kind,
+                                         str(elsewhere), str(elsewhere / 'o'), '/build/o'], env=env,
+                                        text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+                self.assertEqual((result.returncode, result.stderr), (0, ''), (env_root, kind))
+                self.assertNotIn('=/toolroot/', result.stdout, (env_root, kind))
 
     @unittest.skipUnless((ROOT / 'local/toolroot-debian/usr/bin/x86_64-linux-gnu-gcc-14').is_file(),
                          'the Debian tool root has no compiler')

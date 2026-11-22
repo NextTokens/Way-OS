@@ -76,11 +76,13 @@ remap() {
     # gives the compilers that path as their sysroot, and a checkout's tool root is often a link
     # to a shared one outside the checkout, which the checkout's own map does not cover. Mapped
     # ONLY when it is a tool root: it carries the marker tools/fetch-toolroot.py writes at its top
-    # (MANIFEST, first line "<package> <version> <arch> <sha256>"), and it is neither /, the
-    # checkout or a folder that holds it, nor the home folder or a folder that holds it. The map
+    # (MANIFEST, first line "<package> <version> <arch> <sha256>"), and it is neither /, nor the
+    # checkout this script belongs to, the caller's TREE or the home folder, nor a folder that
+    # holds any of them. The map
     # names the folder with its separator on both sides (<root>/=/toolroot/), so a sibling whose
     # name only begins with the root's is not rewritten. With no tool root (the image's builder
     # guest, whose compilers are the system's), nothing is added.
+    checkout_physical=$(cd "$(dirname -- "$0")/../.." && pwd -P) || checkout_physical=
     root=$(WL=$(cd "$(dirname -- "$0")/../.." && pwd) && [ -f "$WL/tools/toolroot-select.sh" ] &&
         . "$WL/tools/toolroot-select.sh" &&
         toolroot_select 2>/dev/null && printf '%s' "$WL_TOOLROOT_SELECTED") || root=
@@ -92,6 +94,9 @@ remap() {
         [ -z "${HOME:-}" ] || home_physical=$(cd "$HOME" 2>/dev/null && pwd -P) || home_physical=
         broad=0
         case "$tree_physical/" in "$root"/*) broad=1 ;; esac
+        if [ -n "$checkout_physical" ]; then
+            case "$checkout_physical/" in "$root"/*) broad=1 ;; esac
+        fi
         if [ -n "$home_physical" ]; then
             case "$home_physical/" in "$root"/*) broad=1 ;; esac
         fi

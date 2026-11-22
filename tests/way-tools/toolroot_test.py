@@ -324,6 +324,13 @@ class ToolrootTests(unittest.TestCase):
     @unittest.skipUnless((ROOT / 'local/toolroot-debian/kernel-rust/MANIFEST').is_file(),
                          'the Debian tool root has no kernel Rust compiler (run sh tools/fetch-toolroot.sh)')
     def test_kernel_rust_versions_are_the_builder_guests(self):
+        # The string the kernel's compiler writes is the one line of helper-origin.debian for it.
+        kroot = ROOT / 'local/toolroot-debian'
+        version = subprocess.check_output(
+            [str(kroot / 'kernel-rust/usr/bin/rustc'), '--version'], text=True,
+            env=dict(os.environ, LD_LIBRARY_PATH=f"{kroot}/kernel-rust/usr/lib/x86_64-linux-gnu:{kroot}/usr/lib/x86_64-linux-gnu")).strip()
+        lines = (ROOT / 'tools/helper-origin.debian').read_text().splitlines()
+        self.assertIn(version.replace('rustc ', 'rustc version ', 1), lines)
         unpacked = {line.split()[0]: line.split()[1] for line in
                     (ROOT / 'local/toolroot-debian/kernel-rust/MANIFEST').read_text().splitlines()}
         pinned = {line.split()[0]: line.split()[1] for line in
@@ -1248,9 +1255,15 @@ class ToolrootCcTest(unittest.TestCase):
         self.assertTrue(result.stdout.startswith(f'{linked}: machine | '), result.stdout)
         # The tracked pattern file takes the pinned Debian rustc's string, and no other rustc.
         tracked = ROOT / 'tools/helper-origin.debian'
-        for text, verdict in ((b'rustc version 1.85.1 (4eb161250 2025-03-15) (built from a source tarball)', 'debian'),
-                              (b'rustc version 1.99.1 (58cf8f9c3 2026-10-13)', 'machine')):
-            probe = Path(self.tmp.name) / f'origin-rust-{verdict}'
+        for number, (text, verdict) in enumerate((
+                (b'rustc version 1.85.1 (4eb161250 2025-03-15) (built from a source tarball)', 'debian'),
+                (b'rustc version 1.99.1 (58cf8f9c3 2026-10-13)', 'machine'),
+                # The kernel's compiler (rustc-web), and 1.96.0 strings that are not its own.
+                (b'rustc version 1.96.0 (ac68faa20 2026-05-25) (built from a source tarball)', 'debian'),
+                (b'rustc version 1.96.0 (ac68faa20 2026-05-25)', 'machine'),
+                (b'rustc version 1.96.0 (ac68faa20 2026-05-25) (built from a source tarball) ', 'machine'),
+                (b'rustc version 1.96.0 (0000000aa 2026-05-25) (built from a source tarball)', 'machine'))):
+            probe = Path(self.tmp.name) / f'origin-rust-{number}'
             shutil.copy2(bare, probe)
             note.write_bytes(b'GCC: (Debian 14.2.0-19) 14.2.0\0' + text + b'\0')
             subprocess.run(['objcopy', '--add-section', f'.comment={note}', str(probe)], check=True)
@@ -1344,14 +1357,18 @@ class ToolrootCcTest(unittest.TestCase):
         # Its standard library is the tool root's.
         sysroot = subprocess.check_output(['rustc', '--print', 'sysroot'], env=env, text=True)
         self.assertEqual(sysroot.strip(), str(root / 'usr'))
-        # The rustc string it carries is the one line of tools/helper-origin.debian that names
-        # rustc, exactly: a new pinned rustc fails here, at that one line.
+        # The rustc string it carries is the default compiler's line of tools/helper-origin.debian,
+        # exactly: a new pinned rustc fails here, at that line.
         comment = subprocess.check_output(['readelf', '-p', '.comment', str(out)], text=True)
         strings = [line.split('] ', 1)[1].strip() for line in comment.splitlines() if '] ' in line]
         rust = [text for text in strings if text.startswith('rustc version ')]
         tracked = [line for line in (ROOT / 'tools/helper-origin.debian').read_text().splitlines()
                    if line.startswith('rustc ')]
-        self.assertEqual(rust, tracked)
+        self.assertEqual(len(rust), 1, rust)
+        self.assertIn(rust[0], tracked)
+        default = subprocess.check_output([str(root / 'usr/bin/rustc'), '--version'], text=True,
+                                          env=dict(env, LD_LIBRARY_PATH=str(root / 'usr/lib/x86_64-linux-gnu')))
+        self.assertEqual(rust[0], default.strip().replace('rustc ', 'rustc version ', 1))
         self.assertFalse([text for text in strings if text.startswith('Linker:')], strings)
         result = subprocess.run(['sh', str(ROOT / 'tools/helper-origin.sh'), str(out)], text=True,
                                 stdout=subprocess.PIPE, check=False)

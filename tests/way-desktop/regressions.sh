@@ -22,7 +22,8 @@ stage=$TMPDIR/regressions-$$
 mkdir -p "$stage/tests" "$stage/tools/guest" "$stage/local/build"
 cp -R "$WL/tests/way-lsm" "$WL/tests/way-audit" "$WL/tests/way-consent" "$stage/tests/"
 cp "$WL/tools/run-vm.sh" "$WL/tools/kernel-guest-verify.sh" "$WL/tools/copy-stream.py" "$WL/tools/run-session.py" "$WL/tools/run-session.sh" "$WL/tools/run-reasons.sh" "$WL/tools/judge-boot.sh" "$WL/tools/judge-log.sh" "$WL/tools/kernel-log.allow" \
-    "$WL/tools/mk-initramfs.sh" "$WL/tools/kernel-out.sh" "$stage/tools/"
+    "$WL/tools/mk-initramfs.sh" "$WL/tools/kernel-out.sh" "$WL/tools/toolroot-select.sh" "$stage/tools/"
+cp -R "$WL/tools/toolroot-bin" "$stage/tools/"
 cp "$WL/tools/guest/init" "$WL/tools/guest/handover.c" "$stage/tools/guest/"
 cd "$stage"
 sh tests/way-lsm/run.sh normal > "$stage/lsm.log" 2>&1 || { cat "$stage/lsm.log"; exit 1; }

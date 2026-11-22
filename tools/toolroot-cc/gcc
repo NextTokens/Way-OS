@@ -1,4 +1,0 @@
-#!/bin/sh
-# SPDX-License-Identifier: GPL-3.0-or-later
-# The name gcc for the test path: tools/toolroot-cc/cc under this name (see that file).
-WL_TOOLROOT_CC_NAME=gcc exec sh "$(dirname -- "$0")/cc" "$@"

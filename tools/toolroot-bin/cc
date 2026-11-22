@@ -1,0 +1,58 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The names cc and gcc of the test path (tools/toolroot-bin/gcc runs this under that name).
+# Put this folder first in PATH, or call the file by its path; the C compiler follows the
+# selected tool root by the rule of tools/toolroot-select.sh (toolroot_select):
+#   - the DEFAULT tool root: the machine's cc or gcc from PATH (this folder skipped);
+#   - ANY OTHER tool root: its Debian GCC (usr/bin/x86_64-linux-gnu-gcc-14) with
+#     --sysroot=<the tool root> and -B<the tool root>/usr/bin/, so headers, start files,
+#     libc.a, libgcc.a, assembler and linker are the tool root's, and the compiler's own
+#     shared libraries from the tool root's library folder; the caller's C_INCLUDE_PATH,
+#     CPATH, CPLUS_INCLUDE_PATH and LIBRARY_PATH keep only their entries inside the root.
+#     A tool root without that compiler fails; the machine's compiler is never taken for it.
+# A tool root carries the C library's static and development files but not its shared
+# library or libgcc_s (Debian's libc.so.6 in the tool root's library folder would be loaded
+# by the machine's programs through env.sh's LD_LIBRARY_PATH), so a dynamic or -shared link
+# under a non-default tool root fails in the linker; compiling (-c) and static links work.
+#
+#   cc --way-resolve   prints the compiler file this would run, and nothing else.
+set -eu
+
+name=${WL_TOOLROOT_BIN_NAME:-cc}
+here=$(cd "$(dirname -- "$0")" && pwd -P)
+WL=$(cd "$here/../.." && pwd)
+fail() { echo "toolroot-bin/$name: $*" >&2; exit 1; }
+. "$WL/tools/toolroot-select.sh"
+toolroot_select || exit 1
+
+if [ "$WL_TOOLROOT_DEFAULT" = 1 ]; then
+    found=$(toolroot_machine_program "$name" "$here") || exit 1
+    if [ "${1:-}" = --way-resolve ]; then printf '%s\n' "$found"; exit 0; fi
+    exec "$found" "$@"
+fi
+
+root=$WL_TOOLROOT_SELECTED
+driver=$(toolroot_program usr/bin/x86_64-linux-gnu-gcc-14 "C compiler") || exit 1
+if [ "${1:-}" = --way-resolve ]; then readlink -f -- "$driver"; exit 0; fi
+
+inside() {
+    kept=
+    saved_ifs=$IFS
+    IFS=:
+    for entry in $1; do
+        case "$entry" in "$root"|"$root"/*) kept=${kept:+$kept:}$entry ;; esac
+    done
+    IFS=$saved_ifs
+    printf '%s' "$kept"
+}
+for var in C_INCLUDE_PATH CPATH CPLUS_INCLUDE_PATH LIBRARY_PATH; do
+    eval "value=\${$var:-}"
+    if [ -n "$value" ]; then
+        value=$(inside "$value")
+        if [ -n "$value" ]; then eval "$var=\$value; export $var"; else unset "$var"; fi
+    fi
+done
+unset GCC_EXEC_PREFIX COMPILER_PATH
+LD_LIBRARY_PATH="$root/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LD_LIBRARY_PATH
+exec "$driver" --sysroot="$root" -B"$root/usr/bin/" "$@"

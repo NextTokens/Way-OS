@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Host tests for tools/fetch-toolroot.py, tools/toolroot-packages.list, env.sh, the
 BusyBox and C compiler that tools/mk-initramfs.sh takes from the selected tool root,
-tools/toolroot-cc (the names cc and gcc) and tools/helper-origin.sh."""
+tools/toolroot-bin (the names cc and gcc), tools/toolroot-select.sh and tools/helper-origin.sh."""
 import ast
 import hashlib
 import importlib.util
@@ -337,11 +337,13 @@ class ToolrootTests(unittest.TestCase):
 
 
 def install_toolroot_cc(repo):
-    """Copy tools/toolroot-cc and tools/helper-origin.sh into a made-up repository."""
-    (repo / 'tools/toolroot-cc').mkdir(parents=True, exist_ok=True)
+    """Copy tools/toolroot-bin, tools/toolroot-select.sh and tools/helper-origin.* into a
+    made-up repository."""
+    (repo / 'tools/toolroot-bin').mkdir(parents=True, exist_ok=True)
     for name in ('cc', 'gcc'):
-        shutil.copy2(ROOT / 'tools/toolroot-cc' / name, repo / 'tools/toolroot-cc' / name)
-    shutil.copy2(ROOT / 'tools/helper-origin.sh', repo / 'tools/helper-origin.sh')
+        shutil.copy2(ROOT / 'tools/toolroot-bin' / name, repo / 'tools/toolroot-bin' / name)
+    for name in ('toolroot-select.sh', 'helper-origin.sh', 'helper-origin.debian'):
+        shutil.copy2(ROOT / 'tools' / name, repo / 'tools' / name)
 
 
 def stand_in_compiler(root):
@@ -486,6 +488,26 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
     def test_busybox_line_names_the_fetcher(self):
         self.assert_fails_closed('local/toolroot-debian', 'has no BusyBox: run sh tools/fetch-toolroot.sh')
 
+    def test_staged_copy_without_selection_file(self):
+        stage = Path(self.tmp.name) / 'stage'
+        (stage / 'tools/guest').mkdir(parents=True, exist_ok=True)
+        for name in ('tools/mk-initramfs.sh', 'tools/guest/init', 'tools/guest/handover.c'):
+            shutil.copy2(ROOT / name, stage / name)
+        env = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT', 'WL_BUSYBOX')}
+        env.update({'WL_GUEST_MODULES': 'none', 'WL_KERNEL_OUT': str(stage / 'none')})
+        def pack(extra):
+            return subprocess.run(['sh', str(stage / 'tools/mk-initramfs.sh'), 'staged'],
+                                  env=dict(env, **extra), text=True, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, timeout=120, check=False)
+        result = pack({'WL_TOOLROOT': str(self.debian)})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('tools/toolroot-select.sh is missing', result.stderr)
+        if self.MACHINE.is_file():
+            result = pack({})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f'mk-initramfs: busybox {self.MACHINE} sha256 ', result.stdout)
+            self.assertIn(f'mk-initramfs: cc {machine_cc()} sha256 ', result.stdout)
+
     def test_missing_root_fails(self):
         self.assert_fails_closed('local/no-such-root', 'is not a folder: run sh tools/fetch-toolroot.sh')
 
@@ -506,7 +528,7 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
 
 
 class ToolrootCcTest(unittest.TestCase):
-    """tools/toolroot-cc: cc and gcc follow the selected tool root, fail closed under any
+    """tools/toolroot-bin: cc and gcc follow the selected tool root, fail closed under any
     other than the default one; tools/helper-origin.sh tells the two compilers apart."""
 
     @classmethod
@@ -521,7 +543,7 @@ class ToolrootCcTest(unittest.TestCase):
         (cls.repo / 'local/empty-root/usr/bin').mkdir(parents=True)
         (cls.repo / 'local/debian-alias').symlink_to('toolroot-debian')
         (cls.repo / 'local/default-link').symlink_to('toolroot')
-        cls.wrapper_dir = cls.repo / 'tools/toolroot-cc'
+        cls.wrapper_dir = cls.repo / 'tools/toolroot-bin'
 
     @classmethod
     def tearDownClass(cls):
@@ -586,11 +608,36 @@ class ToolrootCcTest(unittest.TestCase):
         result = subprocess.run(['sh', str(script), str(machine)], text=True,
                                 stdout=subprocess.PIPE, check=False)
         self.assertEqual(result.returncode, 1)
-        self.assertIn(f'{machine}: machine GCC: ', result.stdout)
+        self.assertIn(f'{machine}: machine | GCC: ', result.stdout)
+        bare = Path(self.tmp.name) / 'origin-bare'
+        subprocess.run(['objcopy', '--remove-section', '.comment', str(machine), str(bare)], check=True)
+        result = subprocess.run(['sh', str(script), str(bare)], text=True,
+                                stdout=subprocess.PIPE, check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, f'{bare}: unknown\n')
+        # A string of the pattern file is Debian's; one string outside it makes the file machine.
+        patterns = Path(self.tmp.name) / 'patterns'
+        patterns.write_text('# test\nGCC: (Debian *\n', encoding='ascii')
+        mixed = Path(self.tmp.name) / 'origin-mixed'
+        shutil.copy2(bare, mixed)
+        note = Path(self.tmp.name) / 'note'
+        note.write_bytes(b'GCC: (Debian 14.2.0-19) 14.2.0\0rustc version 1.0.0 (made up)\0')
+        subprocess.run(['objcopy', '--add-section', f'.comment={note}', str(mixed)], check=True)
+        env = dict(os.environ, WL_HELPER_ORIGIN_PATTERNS=str(patterns))
+        result = subprocess.run(['sh', str(script), str(mixed)], text=True, env=env,
+                                stdout=subprocess.PIPE, check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, f'{mixed}: machine | GCC: (Debian 14.2.0-19) 14.2.0'
+                                        ' | rustc version 1.0.0 (made up)\n')
+        patterns.write_text('GCC: (Debian *\nrustc version 1.0.0 (made up)\n', encoding='ascii')
+        result = subprocess.run(['sh', str(script), str(mixed)], text=True, env=env,
+                                stdout=subprocess.PIPE, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertTrue(result.stdout.startswith(f'{mixed}: debian | '))
         result = subprocess.run(['sh', str(script), str(ROOT / 'README.md')], text=True,
                                 stdout=subprocess.PIPE, check=False)
         self.assertEqual(result.returncode, 1)
-        self.assertIn('machine (not an ELF file)', result.stdout)
+        self.assertIn('machine | not an ELF file', result.stdout)
 
     @unittest.skipUnless((ROOT / 'local/toolroot-debian/usr/bin/x86_64-linux-gnu-gcc-14').is_file(),
                          'the Debian tool root has no compiler (run sh tools/fetch-toolroot.sh)')
@@ -598,7 +645,7 @@ class ToolrootCcTest(unittest.TestCase):
         root = (ROOT / 'local/toolroot-debian').resolve()
         env = {k: v for k, v in os.environ.items() if k not in ('C_INCLUDE_PATH', 'LIBRARY_PATH')}
         env.update({'WL_TOOLROOT': 'local/toolroot-debian',
-                    'PATH': f"{ROOT / 'tools/toolroot-cc'}:{env.get('PATH', os.defpath)}"})
+                    'PATH': f"{ROOT / 'tools/toolroot-bin'}:{env.get('PATH', os.defpath)}"})
         out = Path(self.tmp.name) / 'handover-debian'
         subprocess.run(['prlimit', '--core=1:1', '--', 'cc', '-static', '-O2', '-Wall', '-Wextra',
                         '-Werror', '-o', str(out), str(ROOT / 'tools/guest/handover.c')],
@@ -606,7 +653,7 @@ class ToolrootCcTest(unittest.TestCase):
         result = subprocess.run(['sh', str(ROOT / 'tools/helper-origin.sh'), str(out)], text=True,
                                 stdout=subprocess.PIPE, check=False)
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn(f'{out}: debian GCC: (Debian ', result.stdout)
+        self.assertIn(f'{out}: debian | GCC: (Debian ', result.stdout)
         self.assertIn('statically linked', subprocess.check_output(['file', str(out)], text=True))
         # Every search path is inside the tool root, with env.sh's variables set.
         shenv = subprocess.check_output(

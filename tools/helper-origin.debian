@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The .comment strings tools/helper-origin.sh counts as the pinned Debian toolchain's: one
+# shell pattern a line (case syntax), matched against each whole string. A string that
+# matches no line counts as the machine's. A unit adds the strings of its own Debian tool
+# here (the Rust unit: rustc's, as the pinned Debian rustc writes it), each with a comment.
+
+# Debian's GCC (the tool root's gcc-14, and the compiler Debian built libc.a, libgcc.a and
+# the static libraries of the tool root with).
+GCC: (Debian *

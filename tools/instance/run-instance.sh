@@ -149,13 +149,16 @@ cp "$INSTANCE_ARCHIVE_STEP" "$DISKS/payload/.way-apt-snapshot.sh"
 [ -z "$INSTANCE_ARCHIVE_TOOL" ] || cp "$INSTANCE_ARCHIVE_TOOL" "$DISKS/payload/.way-apt-keyring.py"
 # Name the base and its account for every payload.
 printf 'WL_INSTANCE_DIST=%s\nWL_INSTANCE_USER=%s\n' "$INSTANCE_DIST" "$WL_INSTANCE_USER" > "$DISKS/payload/.way-base"
-# The hand-over program's C compiler: tools/toolroot-cc/cc, which follows the selected tool
-# root (WL_TOOLROOT): the machine's cc under the default one, the tool root's GCC under any
-# other, or a failure; the file and its digest are printed for the run's record.
-handover_cc_file=$(sh "$WL/tools/toolroot-cc/cc" --way-resolve) ||
-    fail "no C compiler for the selected tool root (tools/toolroot-cc/cc)"
+# The hand-over program's C compiler, chosen here by the rule of tools/toolroot-select.sh,
+# not by PATH: the machine's cc under the default tool root, the selected tool root's GCC
+# (tools/toolroot-bin/cc) under any other, or a failure; the file and its digest are printed
+# for the run's record.
+. "$WL/tools/toolroot-select.sh"
+toolroot_select || fail "no tool root"
+handover_cc_file=$(sh "$WL/tools/toolroot-bin/cc" --way-resolve) ||
+    fail "no C compiler for the selected tool root (tools/toolroot-bin/cc)"
 echo "run-instance: cc $handover_cc_file sha256 $(sha256sum < "$handover_cc_file" | cut -d' ' -f1)"
-sh "$WL/tools/toolroot-cc/cc" -static -O2 -Wall -Wextra -Werror -o "$DISKS/payload/run.sh" "$WL/tools/guest/handover.c" ||
+sh "$WL/tools/toolroot-bin/cc" -static -O2 -Wall -Wextra -Werror -o "$DISKS/payload/run.sh" "$WL/tools/guest/handover.c" ||
     fail "tools/guest/handover.c did not build as a static program"
 chmod 755 "$DISKS/payload/run.sh" "$DISKS/payload/.way-run.sh"
 size=$(( $(du -sm "$DISKS/payload" | cut -f1) * 5 / 4 + 8 ))

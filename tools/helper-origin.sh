@@ -1,43 +1,65 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Says, for each ELF file, which compiler made it: one line per file,
-#   <file>: debian <compiler strings>    every GCC string of .comment is Debian's
-#   <file>: machine <compiler strings>   any other (the development machine's, or none)
-# and exits non-zero when any file is not Debian's.
+# Says, for each ELF file, which toolchain made it, from its .comment section (every object a
+# GCC or rustc compiles carries its compiler's string there and the linker merges them, so a
+# static program names its own compiler AND the ones its C library and static libraries were
+# made with). One line per file, every distinct string after the verdict:
+#   <file>: debian | <string> | ...    every string matches tools/helper-origin.debian
+#   <file>: machine | <string> | ...   a string matches none (the development machine's or
+#                                      another toolchain), or the file is not ELF
+#   <file>: unknown                    no .comment string at all (stripped of it, or not made
+#                                      by a compiler that writes one): never counted Debian's
+# Exit status 0 only when every file is debian.
 #
-# What it checks: the .comment section, which every object a GCC compiles carries and the
-# linker merges, so a static program names its own compiler AND the one the C library's
-# objects were made with (libc.a, start files). It reads no signature: a file whose
-# .comment was rewritten can lie. For a static file it also refuses one whose strings name
-# a machine compiler's library folder (/usr/lib/gcc/x86_64-linux-gnu/<n>/, outside a tool
-# root), which a debug or assertion string can carry.
+# What it can honestly check: the strings, nothing signed (a rewritten .comment can lie). A
+# debian verdict also needs the file's strings to name no machine compiler's own folder
+# (/usr/lib/gcc/x86_64-linux-gnu/<n>/ outside a tool root), which a debug or assertion
+# string can carry.
 #
 # Usage: sh tools/helper-origin.sh <elf>...
 set -u
 [ $# -ge 1 ] || { echo "usage: helper-origin.sh <elf>..." >&2; exit 2; }
+HERE=$(cd "$(dirname -- "$0")" && pwd)
+PATTERNS=${WL_HELPER_ORIGIN_PATTERNS:-$HERE/helper-origin.debian}
+[ -f "$PATTERNS" ] || { echo "helper-origin: $PATTERNS is missing" >&2; exit 2; }
+
+debian_string() {
+    while IFS= read -r pattern; do
+        case "$pattern" in ''|'#'*) continue ;; esac
+        # shellcheck disable=SC2254
+        case "$1" in $pattern) return 0 ;; esac
+    done < "$PATTERNS"
+    return 1
+}
+
 status=0
 for file in "$@"; do
     if ! head -c 4 -- "$file" 2>/dev/null | od -An -c | tr -d ' \n' | grep -q '^177ELF$'; then
-        echo "$file: machine (not an ELF file)"
+        echo "$file: machine | not an ELF file"
         status=1
         continue
     fi
-    comment=$(prlimit --core=1:1 -- readelf -p .comment -- "$file" 2>/dev/null |
-        sed -n 's/^ *\[ *[0-9a-f]*\] *//p' | grep '^GCC: ' | LC_ALL=C sort -u | tr '\n' ';')
-    comment=${comment%;}
-    verdict=debian
-    [ -n "$comment" ] || { verdict=machine; comment="no GCC string in .comment"; }
-    old_ifs=$IFS
-    IFS=';'
-    for line in $comment; do
-        case "$line" in "GCC: (Debian "*) ;; *) verdict=machine ;; esac
-    done
-    IFS=$old_ifs
-    if [ "$verdict" = debian ] && LC_ALL=C grep -aqE '(^|[^-a-z0-9_./])/usr/lib/gcc/x86_64-linux-gnu/[0-9]+/' -- "$file"; then
+    strings_file=$(mktemp) || exit 2
+    prlimit --core=1:1 -- readelf -p .comment -- "$file" 2>/dev/null |
+        sed -n 's/^ *\[ *[0-9a-f]*\] *//p' | LC_ALL=C sort -u > "$strings_file"
+    verdict=unknown
+    line=
+    while IFS= read -r string; do
+        [ -n "$string" ] || continue
+        line="$line | $string"
+        if debian_string "$string"; then
+            [ "$verdict" = machine ] || verdict=debian
+        else
+            verdict=machine
+        fi
+    done < "$strings_file"
+    rm -f -- "$strings_file"
+    if [ "$verdict" = debian ] &&
+        LC_ALL=C grep -aqE '(^|[^-a-z0-9_./])/usr/lib/gcc/x86_64-linux-gnu/[0-9]+/' -- "$file"; then
         verdict=machine
-        comment="$comment; names a machine compiler folder in its strings"
+        line="$line | (its strings name a machine compiler folder)"
     fi
-    echo "$file: $verdict $comment"
+    echo "$file: $verdict$line"
     [ "$verdict" = debian ] || status=1
 done
 exit "$status"

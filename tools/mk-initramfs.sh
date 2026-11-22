@@ -24,54 +24,47 @@ if [ -d "$OUT" ]; then
     sh "$WL/tools/kernel-guest-verify.sh" "$OUT" || fail "the kernel output $OUT does not pass the shared check of a guest build"
 fi
 
-# The selected tool root (WL_TOOLROOT resolved as env.sh resolves it) is the DEFAULT one
-# when WL_TOOLROOT is unset or empty, or names the same folder as local/toolroot by
-# physical path (links and '.' components followed). Only the default tool root may fall
-# back to the machine's BusyBox and C compiler; any other supplies its own or the script
-# fails, whatever the folder is called. A selected tool root that is not a folder fails.
-DEFAULT_TOOLROOT="$WL/local/toolroot"
-TOOLROOT="${WL_TOOLROOT:-$DEFAULT_TOOLROOT}"
-case "$TOOLROOT" in
-    /*) ;;
-    *) TOOLROOT="$WL/$TOOLROOT" ;;
-esac
-default_physical=$(cd "$DEFAULT_TOOLROOT" 2>/dev/null && pwd -P) || default_physical=
-if [ -z "${WL_TOOLROOT:-}" ]; then
-    selected_physical=$(cd "$TOOLROOT" 2>/dev/null && pwd -P) || selected_physical=
-    toolroot_default=1
+# The selected tool root and whether it is the default one: tools/toolroot-select.sh
+# (toolroot_select). Only the default tool root may fall back to the machine's BusyBox and
+# C compiler; any other supplies its own or the script fails, whatever it is called. A
+# staged copy of this script without that file may only run with WL_TOOLROOT unset or empty.
+if [ -f "$WL/tools/toolroot-select.sh" ]; then
+    . "$WL/tools/toolroot-select.sh"
+    toolroot_select || fail "no tool root"
 else
-    selected_physical=$(cd "$TOOLROOT" 2>/dev/null && pwd -P) ||
-        fail "the selected tool root $TOOLROOT is not a folder: run sh tools/fetch-toolroot.sh"
-    toolroot_default=0
-    [ -z "$default_physical" ] || [ "$selected_physical" != "$default_physical" ] || toolroot_default=1
+    [ -z "${WL_TOOLROOT:-}" ] ||
+        fail "tools/toolroot-select.sh is missing: the selected tool root $WL_TOOLROOT needs it"
+    WL_TOOLROOT_SELECTED=$(cd "$WL/local/toolroot" 2>/dev/null && pwd -P) || WL_TOOLROOT_SELECTED=
+    WL_TOOLROOT_DEFAULT=1
 fi
 
 # The BusyBox, in this order: WL_BUSYBOX when set; else the selected tool root's;
 # else, under the default tool root only, the machine's.
 if [ -n "${WL_BUSYBOX:-}" ]; then
     BUSYBOX=$WL_BUSYBOX
-elif [ -n "$selected_physical" ] && [ -f "$selected_physical/usr/bin/busybox" ]; then
-    BUSYBOX=$selected_physical/usr/bin/busybox
-elif [ "$toolroot_default" = 1 ]; then
+elif [ -n "$WL_TOOLROOT_SELECTED" ] && [ -f "$WL_TOOLROOT_SELECTED/usr/bin/busybox" ]; then
+    BUSYBOX=$WL_TOOLROOT_SELECTED/usr/bin/busybox
+elif [ "$WL_TOOLROOT_DEFAULT" = 1 ]; then
     BUSYBOX=/usr/bin/busybox
 else
-    fail "the selected tool root $TOOLROOT has no BusyBox: run sh tools/fetch-toolroot.sh"
+    fail "the selected tool root $WL_TOOLROOT_SELECTED has no BusyBox: run sh tools/fetch-toolroot.sh"
 fi
 file -L "$BUSYBOX" | grep -q "statically linked" || fail "$BUSYBOX is not a static binary"
 echo "mk-initramfs: busybox $BUSYBOX sha256 $(sha256sum < "$BUSYBOX" | cut -d' ' -f1)"
 
-# The C compiler of the first process: tools/toolroot-cc/cc, which follows the selected
-# tool root (the machine's cc under the default one, the tool root's GCC under any other).
-# A staged copy of this script without that folder may only use the default tool root.
-CC_WRAPPER="$WL/tools/toolroot-cc/cc"
+# The C compiler of the first process, chosen here by the same rule, not by PATH: under
+# the default tool root the machine's cc (tools/toolroot-bin/cc finds it, or PATH in a
+# staged copy without that folder); under any other the tool root's GCC through
+# tools/toolroot-bin/cc, or a failure.
+CC_WRAPPER="$WL/tools/toolroot-bin/cc"
 if [ -f "$CC_WRAPPER" ]; then
-    CC_FILE=$(sh "$CC_WRAPPER" --way-resolve) || fail "no C compiler for the selected tool root $TOOLROOT"
+    CC_FILE=$(sh "$CC_WRAPPER" --way-resolve) || fail "no C compiler for the selected tool root"
     set -- sh "$CC_WRAPPER"
-elif [ "$toolroot_default" = 1 ]; then
+elif [ "$WL_TOOLROOT_DEFAULT" = 1 ]; then
     CC_FILE=$(readlink -f -- "$(command -v cc)") || fail "no cc in PATH"
     set -- cc
 else
-    fail "tools/toolroot-cc/cc is missing: the selected tool root $TOOLROOT needs it"
+    fail "tools/toolroot-bin/cc is missing: the selected tool root $WL_TOOLROOT_SELECTED needs it"
 fi
 echo "mk-initramfs: cc $CC_FILE sha256 $(sha256sum < "$CC_FILE" | cut -d' ' -f1)"
 

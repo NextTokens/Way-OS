@@ -1004,6 +1004,72 @@ class ToolrootCcTest(unittest.TestCase):
         self.assertIn(f"names the run path '{guest_lib}'", result.stderr)
         self.assertFalse(out.exists())
 
+    def stand_in_openssl(self, root):
+        program = root / 'usr/bin/openssl'
+        program.parent.mkdir(parents=True, exist_ok=True)
+        program.write_text('#!/bin/sh\n'
+                           'if [ "$1" = version ]; then echo "OpenSSL stand-in"; exit 0; fi\n'
+                           'printf "%s\\n" "$*" "$OPENSSL_CONF" "$OPENSSL_MODULES" "$LD_LIBRARY_PATH" '
+                           '> "$(dirname "$0")/../../openssl-call"\n', encoding='ascii')
+        program.chmod(0o755)
+        (root / 'etc/ssl').mkdir(parents=True, exist_ok=True)
+        (root / 'etc/ssl/openssl.cnf').write_text('# stand-in\n', encoding='ascii')
+        return program
+
+    def test_openssl_follows_the_selected_tool_root(self):
+        machine = shutil.which('openssl', path=os.defpath + ':/usr/bin:/bin')
+        # The default root: the machine's program, run as without the wrapper.
+        for selected in (None, 'local/toolroot', 'local/default-link'):
+            extra = {} if selected is None else {'WL_TOOLROOT': selected}
+            result = self.run_cc('openssl', ['--way-resolve'], extra)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            if machine:
+                self.assertEqual(result.stdout.strip(), os.path.realpath(machine))
+                ran = self.run_cc('openssl', ['version'], extra)
+                direct = subprocess.run([machine, 'version'], text=True, stdout=subprocess.PIPE)
+                self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, direct.stdout, ''))
+        # Another root: its program, with its configuration and libraries, said once.
+        program = self.stand_in_openssl(self.debian)
+        for selected in ('local/toolroot-debian', 'local/debian-alias', str(self.debian)):
+            result = self.run_cc('openssl', ['--way-resolve'], {'WL_TOOLROOT': selected})
+            self.assertEqual(result.stdout.strip(), str(program), result.stderr)
+        result = self.run_cc('openssl', ['req', '-x509', '-noout'], {'WL_TOOLROOT': 'local/toolroot-debian',
+                                                                    'OPENSSL_CONF': '/etc/ssl/openssl.cnf'})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, f'toolroot-openssl: {program} (OpenSSL stand-in)\n')
+        args, conf, modules, ldlib = (self.debian / 'openssl-call').read_text().splitlines()
+        self.assertEqual(args, 'req -x509 -noout')
+        self.assertEqual(conf, f'{self.debian}/etc/ssl/openssl.cnf')
+        self.assertEqual(modules, f'{self.debian}/usr/lib/x86_64-linux-gnu/ossl-modules')
+        self.assertEqual(ldlib, f'{self.debian}/usr/lib/x86_64-linux-gnu')
+        # A root without the program is refused, naming the fetcher; nothing runs.
+        for selected in ('local/empty-root', 'local/no-such-root'):
+            for args in (['--way-resolve'], ['version']):
+                result = self.run_cc('openssl', args, {'WL_TOOLROOT': selected})
+                self.assertNotEqual(result.returncode, 0, (selected, args))
+                self.assertIn('run sh tools/fetch-toolroot.sh', result.stderr)
+                self.assertEqual(result.stdout, '')
+
+    @unittest.skipUnless((ROOT / 'local/toolroot-debian/usr/bin/openssl').is_file(),
+                         'the Debian tool root has no openssl (run sh tools/fetch-toolroot.sh)')
+    def test_real_openssl_makes_a_test_key(self):
+        root = (ROOT / 'local/toolroot-debian').resolve()
+        env = dict(os.environ, WL_TOOLROOT='local/toolroot-debian',
+                   PATH=f"{ROOT / 'tools/toolroot-bin'}:{os.environ.get('PATH', os.defpath)}")
+        folder = Path(self.tmp.name) / 'keys'
+        folder.mkdir(mode=0o700, exist_ok=True)
+        made = subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+                               '-subj', '/CN=way-test', '-keyout', str(folder / 'k.pem'),
+                               '-out', str(folder / 'c.pem')], env=env, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120, check=False)
+        self.assertEqual(made.returncode, 0, made.stderr)
+        self.assertIn(f'toolroot-openssl: {root}/usr/bin/openssl (OpenSSL ', made.stderr)
+        self.assertNotIn('PRIVATE KEY', made.stderr + made.stdout)
+        subject = subprocess.run(['openssl', 'x509', '-in', str(folder / 'c.pem'), '-noout', '-subject'],
+                                 env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 timeout=60, check=True)
+        self.assertEqual(subject.stdout, 'subject=CN=way-test\n')
+
     def test_wrappers_are_executable_in_the_index(self):
         listing = subprocess.check_output(['git', '-C', str(ROOT), 'ls-files', '-s', '--',
                                            'tools/toolroot-bin'], text=True).splitlines()

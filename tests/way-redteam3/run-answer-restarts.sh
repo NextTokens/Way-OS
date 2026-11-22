@@ -22,7 +22,7 @@ cp "$WL/image/49-way-ai-setup.rules" "$WL/image/org.waylinux.ai-setup.policy" \
 make -C "$WL/services" BACKEND=kernel OUT="$TMPDIR/w1" KERNEL_SRC="$kernel_src" > "$TMPDIR/w1-build.log" 2>&1 ||
 	{ cat "$TMPDIR/w1-build.log"; exit 1; }
 cp "$TMPDIR/w1/bin/way-launch" "$TMPDIR/payload/bin/"
-openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=way-ai-test-ca \
+"$WL/tools/toolroot-bin/openssl" req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=way-ai-test-ca \
 	-keyout "$TMPDIR/payload/ca.key" -out "$TMPDIR/payload/ca.pem" > "$TMPDIR/certificate.log" 2>&1
 rm -f "$TMPDIR/payload/ca.key"
 cc -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-cpp -I "$kernel_src/include/uapi" \

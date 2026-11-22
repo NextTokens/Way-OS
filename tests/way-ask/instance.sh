@@ -24,12 +24,12 @@ make -C "$root/services" BACKEND=kernel OUT="$work/w1" KERNEL_SRC="$kernel_src" 
 cp "$work/w1/bin/way-launch" "$work/payload/bin/"
 cc -static -O2 -Wall -Wextra -Werror "$root/tests/way-ask/trace_execs.c" \
     -o "$work/payload/bin/trace-execs"
-openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=way-ai-test-ca \
+"$root/tools/toolroot-bin/openssl" req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=way-ai-test-ca \
     -keyout "$work/payload/ca.key" -out "$work/payload/ca.pem" > "$work/certificate.log" 2>&1
-openssl req -newkey rsa:2048 -nodes -subj /CN=localhost \
+"$root/tools/toolroot-bin/openssl" req -newkey rsa:2048 -nodes -subj /CN=localhost \
     -keyout "$work/payload/server.key" -out "$work/payload/server.csr" >> "$work/certificate.log" 2>&1
 printf 'subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n' > "$work/payload/extensions"
-openssl x509 -req -in "$work/payload/server.csr" -CA "$work/payload/ca.pem" \
+"$root/tools/toolroot-bin/openssl" x509 -req -in "$work/payload/server.csr" -CA "$work/payload/ca.pem" \
     -CAkey "$work/payload/ca.key" -CAcreateserial -days 1 -extfile "$work/payload/extensions" \
     -out "$work/payload/server.pem" >> "$work/certificate.log" 2>&1
 # The setup service, its client and the audit verifier as their recipe builds them

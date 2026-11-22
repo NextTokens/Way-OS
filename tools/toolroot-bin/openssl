@@ -1,0 +1,48 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The name openssl of the test path (the test keys and test CAs: image/secureboot/prepare.sh,
+# tests/way-redteam3, tests/way-ask, tests/way-release, tests/way-store, ...). Put this folder
+# first in PATH; the program follows the selected tool root by the rule of
+# tools/toolroot-select.sh:
+#   - the DEFAULT tool root: the machine's openssl from PATH (this folder skipped), run with
+#     the caller's arguments and environment exactly as without this folder;
+#   - ANY OTHER tool root: its Debian openssl (usr/bin/openssl, run on this machine like the
+#     tool root's other host programs: its libraries from the tool root's library folder),
+#     with the tool root's configuration (etc/ssl/openssl.cnf) and provider and engine
+#     folders, never the machine's; a tool root without it fails with the fetcher line.
+#     One line on stderr names the program and its version; nothing of a key is printed.
+#   openssl --way-resolve   prints the program file this would run, and nothing else.
+set -eu
+
+name=openssl
+here=$(cd "$(dirname -- "$0")" && pwd -P)
+WL=$(cd "$here/../.." && pwd)
+fail() { echo "toolroot-bin/$name: $*" >&2; exit 1; }
+case ":${WL_TOOLROOT_BIN_ACTIVE:-}:" in
+    *":$name:"*)
+        fail "called again from its own run ($WL_TOOLROOT_BIN_ACTIVE): a PATH entry leads back to tools/toolroot-bin" ;;
+esac
+WL_TOOLROOT_BIN_ACTIVE=${WL_TOOLROOT_BIN_ACTIVE:+$WL_TOOLROOT_BIN_ACTIVE:}$name
+export WL_TOOLROOT_BIN_ACTIVE
+. "$WL/tools/toolroot-select.sh"
+toolroot_select || exit 1
+
+if [ "$WL_TOOLROOT_DEFAULT" = 1 ]; then
+    found=$(toolroot_machine_program "$name" "$here") || exit 1
+    if [ "${1:-}" = --way-resolve ]; then readlink -f -- "$found"; exit 0; fi
+    exec "$found" "$@"
+fi
+
+root=$WL_TOOLROOT_SELECTED
+program=$(toolroot_program usr/bin/openssl "openssl program") || exit 1
+if [ "${1:-}" = --way-resolve ]; then readlink -f -- "$program"; exit 0; fi
+[ -f "$root/etc/ssl/openssl.cnf" ] ||
+    fail "the selected tool root $root has no etc/ssl/openssl.cnf: run sh tools/fetch-toolroot.sh"
+LD_LIBRARY_PATH="$root/usr/lib/x86_64-linux-gnu"
+OPENSSL_CONF="$root/etc/ssl/openssl.cnf"
+OPENSSL_MODULES="$root/usr/lib/x86_64-linux-gnu/ossl-modules"
+OPENSSL_ENGINES="$root/usr/lib/x86_64-linux-gnu/engines-3"
+export LD_LIBRARY_PATH OPENSSL_CONF OPENSSL_MODULES OPENSSL_ENGINES
+version=$("$program" version 2>/dev/null) || fail "$program does not run"
+echo "toolroot-openssl: $program ($version)" >&2
+exec "$program" "$@"

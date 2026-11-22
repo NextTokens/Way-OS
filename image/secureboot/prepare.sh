@@ -51,7 +51,7 @@ export PYTHONPATH=$TOOLS/usr/lib/python3/dist-packages
 umask 077
 for name in pk kek project rogue model; do
     [ -s "$TMPDIR/keys/$name.key" ] && [ -s "$TMPDIR/keys/$name.crt" ] && continue
-    openssl req -newkey rsa:3072 -nodes -x509 -sha256 -days 7 \
+    "$WL/tools/toolroot-bin/openssl" req -newkey rsa:3072 -nodes -x509 -sha256 -days 7 \
         -subj "/CN=Way ephemeral $name/" \
         -keyout "$TMPDIR/keys/$name.key.new" -out "$TMPDIR/keys/$name.crt.new" 2>/dev/null
     mv "$TMPDIR/keys/$name.crt.new" "$TMPDIR/keys/$name.crt"

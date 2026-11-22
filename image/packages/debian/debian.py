@@ -57,9 +57,11 @@ CLOUD_LEFTOVERS = (Path('/etc/network/interfaces.d/50-cloud-init'),
 REFUSED_LEFTOVERS = (Path('/usr/share/netplan'), Path('/etc/netplan'))
 
 guest.SOURCES = STEP_SOURCES
-# This project's own packages are built in this guest (image/debian/brand.sh), not staged on the
-# payload: the package step reads them where that build put them.
-guest.OWN_DEBS = Path('/var/tmp/way-brand')
+# This project's own packages are built in the builder guest (image/debian/brand.sh, called by
+# image/debian/builder.sh brand_build), not staged on the payload: the package step reads them
+# where that build put them, the results disk's way-brand folder, which the target root has bound
+# at the same path (/way/results).
+guest.OWN_DEBS = guest.RESULTS / 'way-brand'
 # No account or group of a purged Debian package is known to be left behind.
 guest.LEFTOVER_USERS = ()
 guest.LEFTOVER_GROUPS = ()

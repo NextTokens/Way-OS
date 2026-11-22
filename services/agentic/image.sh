@@ -110,12 +110,12 @@ python3 image/reproducible.py normalize "$TMPDIR/image.raw" \
     "$TMPDIR/canonical.raw" "$(cat "$payload/kernel/source-date-epoch")" "$outer_commit" "$kernel_commit" \
     "$payload/archive-excludes"
 rm -f "$TMPDIR/image.raw"
-# The strict brand check, as on the standard image this one extends: a pass on the earlier base;
-# on the Debian image its verdict is "not run" (exit 3), never a pass, until unit B6 re-aims it.
+# The strict brand check, as on the standard image this one extends, with the base's rules: only
+# a pass is accepted.
 brand_status=0
-python3 image/brand-check.py --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw" || brand_status=$?
+python3 image/brand-check.py --base "$DIST" --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw" || brand_status=$?
 case "$DIST:$brand_status" in
-ubuntu:0|debian:3) ;;
+ubuntu:0|debian:0) ;;
 *) echo "way-agentic: the brand check exited $brand_status on the $DIST image" >&2; exit 1 ;;
 esac
 qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$WL_IMAGE_OUT/way-agentic.new.qcow2"

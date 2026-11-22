@@ -19,6 +19,7 @@ REQUIRED_LINES = (
     (('debian',), 'WAY-ARCHIVE recheck boot-purge-install-plan:', 1),
     (('debian',), 'WAY-ARCHIVE recheck boot-purge-upgrade-plan:', 1),
     (('debian-fresh', 'debian-secureboot'), 'WAY-ARCHIVE recheck builder-tools:', 1),
+    (('debian-fresh', 'debian-secureboot'), 'WAY-ARCHIVE recheck brand-build:', 1),
     (('debian-fresh', 'debian-secureboot'), 'WAY-ARCHIVE recheck bootstrap:', 1),
     (('debian-fresh', 'debian-secureboot'), 'WAY-ARCHIVE recheck enforce:', 1),
     (('debian',), 'WAY-ARCHIVE recheck apt-get:', 4),

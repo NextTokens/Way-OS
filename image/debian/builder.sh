@@ -102,7 +102,10 @@ released() {
 }
 
 # This project's own packages (own.list), built in this guest before the bootstrap (brand_build).
-BRAND_DEBS=/var/tmp/way-brand
+# On the results disk, which the target root has bound at the same path (mount_in_root): the
+# package step's enforce and seal, run in the root, read their versions from these files
+# (packages/debian.py OWN_DEBS), and the host keeps them with the run's results.
+BRAND_DEBS=/way/results/way-brand
 
 # The pinned indexes, proved again immediately before each package transaction (the package-source
 # step's --recheck): the builder's tools, the bootstrap, the enforce and the seal; inside the
@@ -227,14 +230,12 @@ bootstrap_root() {
 
 # PLACE brand-build (unit way-debbrand1). This project's own packages, built here (on the builder,
 # from the brand's staged sources) into "$BRAND_DEBS", after target_disk and before
-# bootstrap_root, which installs them with the list in its one transaction. Its call:
-#   sh ./debian-brand.sh build "$TARGET" "$BRAND_DEBS"
+# bootstrap_root, which installs them with the list in its one transaction. Required: the image
+# has no build without them (own.list declares both; the host's strict brand check passes only
+# with them).
 brand_build() {
-    if [ -f ./debian-brand.sh ]; then
-        sh ./debian-brand.sh build "$TARGET" /var/tmp/way-brand
-    else
-        echo 'WAY-IMAGE no own packages to build yet (unit way-debbrand1)'
-    fi
+    [ -f ./debian-brand.sh ] || fail 'the brand step (debian-brand.sh) is not staged'
+    sh ./debian-brand.sh build "$TARGET" "$BRAND_DEBS"
 }
 
 # PLACE guest-build (unit way-guestbld). The general guest build of this project's programs, with
@@ -266,14 +267,12 @@ root_packages() {
     in_root python3 -I packages/debian.py enforce
 }
 
-# PLACE brand (unit way-debbrand1). One call of the brand's own script: its packages built here and
-# installed into "$TARGET", after the package steps (root_packages) and before root_configure.
+# PLACE brand (unit way-debbrand1). One call of the brand's own script, after the package steps
+# (root_packages) and before root_configure: both packages installed in "$TARGET", desktop-base
+# not, the root's os-release the brand's. Required, as brand_build.
 brand() {
-    if [ -f ./debian-brand.sh ]; then
-        sh ./debian-brand.sh check "$TARGET"
-    else
-        echo 'WAY-IMAGE no brand on the Debian base yet (unit way-debbrand1)'
-    fi
+    [ -f ./debian-brand.sh ] || fail 'the brand step (debian-brand.sh) is not staged'
+    sh ./debian-brand.sh check "$TARGET"
 }
 
 root_configure() {

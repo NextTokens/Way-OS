@@ -649,7 +649,8 @@ class Judge:
     def package_files(self, tree):
         """N2 (the Debian base): every file a package installed is there and is that package's
         file: its MD5 as dpkg recorded it (.md5sums), a diverted one at the place it was diverted
-        to; every configuration file of a package as dpkg recorded it (Conffiles), unless
+        to; every configuration file of a package as dpkg recorded it (Conffiles; a diverted one
+        likewise at its diverted place), unless
         image/debian/conffile-edits names it, with its reason, as an edit of this project's: there,
         and only there, a configuration file may differ or be absent (one entry, one exact path)."""
         if BASE == 'ubuntu':
@@ -710,7 +711,13 @@ class Judge:
                     continue
                 if fields[0] in edits:
                     continue
-                name = canonical(fields[0])
+                # A diverted configuration file is where dpkg put it, as for the files above: at
+                # the diverted place unless the package holds the diversion itself (this project's
+                # waylinux-base-files diverts base-files' /etc/issue and /etc/issue.net).
+                name = fields[0].lstrip('/')
+                if name in diverted and diverted[name][1] != package:
+                    name = diverted[name][0]
+                name = canonical(name)
                 if name not in tree.files:
                     missing.append(name)
                     continue

@@ -130,11 +130,11 @@ def own():
     for row in entries(HERE / 'own.list'):
         name, deb = row[0], OWN_DEBS / f'{row[0]}.deb'
         if len(row) != 1 or not NAME.fullmatch(name) or not deb.is_file():
-            fail(f'own package {" ".join(row)!r} is not staged as brand/{row[0]}.deb')
+            fail(f'own package {" ".join(row)!r} is not staged as {OWN_DEBS}/{row[0]}.deb')
         fields = dict(line.split(': ', 1) for line in
                       output(['dpkg-deb', '-f', str(deb), 'Package', 'Version']).splitlines())
         if fields.get('Package') != name or not fields.get('Version'):
-            fail(f'brand/{name}.deb is not the package {name}')
+            fail(f'{deb} is not the package {name}')
         versions[name] = fields['Version']
     return versions
 

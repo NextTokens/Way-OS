@@ -335,6 +335,10 @@ def debian_tree(kind='standard'):
         f'{hashlib.md5(files[name]).hexdigest()}  {name}\n'
         for name in ('usr/lib/x86_64-linux-gnu/libfixture.so.1', 'usr/share/doc/libc6/help.txt')).encode()
     files['var/lib/dpkg/diversions'] = DIVERSIONS.encode()
+    # A configuration file of base-files that waylinux-base-files diverts (the brand's /etc/issue):
+    # base-files' own at the diverted place, unchanged; the brand's at the path.
+    files['etc/issue'] = b'WayLinux \\n \\l\n'
+    files['etc/issue.distrib'] = b'Debian GNU/Linux 13 \\n \\l\n'
     files['etc/ld.so.conf.d/x86_64-linux-gnu.conf'] = b'/usr/lib/x86_64-linux-gnu\n'
     files['etc/gdm3/daemon.conf'] = b'[daemon]\nWaylandEnable=true\n'
     # And the three dpkg records as remove-on-upgrade on Debian 13, as image/debian/conffile-removals
@@ -344,7 +348,8 @@ def debian_tree(kind='standard'):
                  'procps': ' /etc/sysctl.conf newconffile remove-on-upgrade\n',
                  'packagekit': ' /etc/dbus-1/system.d/org.freedesktop.PackageKit.conf newconffile remove-on-upgrade\n',
                  'desktop-file-utils': ' /etc/gnome/defaults.list newconffile remove-on-upgrade\n',
-                 'gdm3': f' /etc/gdm3/daemon.conf {"0" * 32}\n'}
+                 'gdm3': f' /etc/gdm3/daemon.conf {"0" * 32}\n',
+                 'base-files': f' /etc/issue {hashlib.md5(files["etc/issue.distrib"]).hexdigest()}\n'}
     files['var/lib/dpkg/status'] = ''.join(
         f'Package: {name}\nStatus: install ok installed\nVersion: 1.0-{index}\n'
         + (f'Conffiles:\n{conffiles[name]}' if name in conffiles else '')
@@ -717,7 +722,8 @@ def payload_cases(work):
         code, text = staged('case', change)
         result(f'staging: {name} is refused', code == 1 and expected in text, text)
 DIVERSIONS = ('/lib/x86_64-linux-gnu/libfixture.so.1\n/lib/x86_64-linux-gnu/libfixture.so.1.usr-is-merged\n'
-              'usr-is-merged\n/usr/share/doc/libc6/help.txt\n/usr/share/doc/libc6/help.txt.libc6-tiny\nlibc6\n')
+              'usr-is-merged\n/usr/share/doc/libc6/help.txt\n/usr/share/doc/libc6/help.txt.libc6-tiny\nlibc6\n'
+              '/etc/issue\n/etc/issue.distrib\nwaylinux-base-files\n')
 
 
 def debian_disk(work, name, root_files, boot_files=None):
@@ -794,6 +800,13 @@ def debian_cases(work):
          'files packages installed are missing'),
         ('Debian N2: a configuration file changed, not one of this project\'s edits',
          'etc/ld.so.conf.d/x86_64-linux-gnu.conf', '/opt/elsewhere\n', 'differ from what their package installed'),
+        # A diverted configuration file is judged at the diverted place (base-files' /etc/issue,
+        # which waylinux-base-files diverts): changed there, or the diversion gone, is refused.
+        ('Debian N2: a diverted configuration file changed at its diverted place', 'etc/issue.distrib',
+         'Debian GNU/Linux 13 (edited)\n', 'differ from what their package installed'),
+        ('Debian N2: a configuration file whose diversion is not recorded', 'var/lib/dpkg/diversions',
+         DIVERSIONS.replace('/etc/issue\n/etc/issue.distrib\nwaylinux-base-files\n', ''),
+         'differ from what their package installed'),
         # N6: the package database is the bootstrap's.
         ('Debian N6: a file list of no installed package', 'var/lib/dpkg/info/purged-thing.list', '/.\n',
          'file lists of no installed package'),
@@ -1608,7 +1621,8 @@ def build_console_case(work):
             result('Debian fresh root: a missing package-transaction pin line stops the image build',
                    done.returncode != 0 and transaction_pin in done.stderr,
                    done.stdout + done.stderr)
-            for prefix in ('WAY-ARCHIVE recheck builder-tools:', 'WAY-ARCHIVE recheck bootstrap:',
+            for prefix in ('WAY-ARCHIVE recheck builder-tools:', 'WAY-ARCHIVE recheck brand-build:',
+                           'WAY-ARCHIVE recheck bootstrap:',
                            'WAY-ARCHIVE recheck enforce:', 'WAY-ARCHIVE recheck seal:',
                            'WAY-PACKAGES apparmor enforce:'):
                 kept = [line for line in lines if not line.startswith(prefix)]

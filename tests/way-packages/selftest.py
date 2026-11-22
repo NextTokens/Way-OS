@@ -1686,28 +1686,45 @@ def agentic_fresh_cases(work):
     # The builder's agentic step, as image/debian/builder.sh defines it, with its helpers stubbed.
     builder = (ROOT / 'image/debian/builder.sh').read_text()
     step = re.search(r'^agentic\(\) \{\n.*?^\}\n', builder, re.M | re.S)
+    verify = re.search(r'^agentic_verify\(\) \{\n.*?^\}\n', builder, re.M | re.S)
     sequence = [line for line in builder.splitlines() if re.fullmatch(r'[a-z_]+', line)]
     result('the builder runs its agentic step after the root\'s configuration, before its kernel and finish',
-           step is not None and sequence.count('agentic') == 1 and
+           step is not None and verify is not None and sequence.count('agentic') == 1 and
            sequence.index('root_configure') < sequence.index('agentic') < sequence.index('root_kernel')
            < sequence.index('root_finish'), repr(sequence))
-    if step is None:
+    if step is None or verify is None:
         return
     drain = '/usr/lib/way-agentic/console-drain'
     agent = '/usr/lib/way-agentic/way-agentic'
+    members = sorted(image_check.agentic_members())
 
-    def hook(name, staged, recorded):
+    def digest(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def hook(name, staged, recorded, change=None):
+        """The step in a payload as services/agentic/image.sh stages it on Debian (every member,
+        agentic.manifest of every staged file, both in the manifest); change() alters it after."""
         folder = work / f'agentic-hook-{name}'
-        (folder / 'payload').mkdir(parents=True)
+        payload = folder / 'payload'
+        payload.mkdir(parents=True)
         (folder / 'target/etc/way').mkdir(parents=True)
         if staged:
-            (folder / 'payload/agentic').mkdir()
+            for member in members:
+                (payload / 'agentic' / member).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / 'services/agentic' / member, payload / 'agentic' / member)
+            (payload / 'agentic.manifest').write_text(''.join(
+                f'{digest(payload / "agentic" / member)}  agentic/{member}\n' for member in members))
+            (payload / 'manifest').write_text(
+                f'format=1\n{digest(payload / "agentic.manifest")}  agentic.manifest\n'
+                f'{digest(payload / "agentic/install-guest.sh")}  agentic/install-guest.sh\n')
+            if change:
+                change(payload)
         (folder / 'target/etc/way/guest-built').write_text(
             ''.join(f'{"0" * 64}  {path}\n' for path in recorded))
         script = ('set -eu\nfail() { echo "WAY-IMAGE FAILED $*"; exit 1; }\n'
                   'in_root() { echo "in_root $*"; }\n' f'TARGET={folder}/target\n'
-                  + step.group(0) + 'agentic\necho step-done\n')
-        return subprocess.run(['sh', '-c', script], cwd=folder / 'payload', capture_output=True, text=True)
+                  + verify.group(0) + step.group(0) + 'agentic\necho step-done\n')
+        return subprocess.run(['sh', '-c', script], cwd=payload, capture_output=True, text=True)
 
     done = hook('standard', False, [])
     result('the builder\'s agentic step is inert for the standard image (no agentic/ staged)',
@@ -1717,11 +1734,58 @@ def agentic_fresh_cases(work):
            done.returncode == 1 and f'the agentic program {drain} is not in the guest build' in done.stdout
            and 'in_root' not in done.stdout, done.stdout + done.stderr)
     done = hook('agentic', True, [agent, drain])
-    result('the builder\'s agentic step installs the package inside the target root',
-           done.returncode == 0 and done.stdout.splitlines() == [
-               'WAY-AGENTIC programs built in the guest: way-agentic console-drain',
-               'in_root sh ./agentic/install-guest.sh --image', 'step-done'], done.stdout + done.stderr)
+    lines = done.stdout.splitlines()
+    result('the builder\'s agentic step verifies the payload, then installs the package inside the target root',
+           done.returncode == 0 and len(lines) == 4 and
+           lines[0] == f'WAY-AGENTIC payload verified: {len(members)} files of agentic/ by agentic.manifest; it and the installer by the manifest'
+           and lines[1:] == ['WAY-AGENTIC programs built in the guest: way-agentic console-drain',
+                             'in_root sh ./agentic/install-guest.sh --image', 'step-done'],
+           done.stdout + done.stderr)
+    refusals = (
+        ('installer', lambda payload: (payload / 'agentic/install-guest.sh').open('a').write('cp /way/payload/x /usr/bin/x\n'),
+         'agentic/install-guest.sh differs from its digest in the payload\'s manifest'),
+        ('rules', lambda payload: (payload / 'agentic/50-way-agentic.rules').write_text('// changed\n'),
+         'agentic/50-way-agentic.rules differs from its digest in agentic.manifest'),
+        ('unlisted', lambda payload: (payload / 'agentic/examples/new.run').write_text('#!/bin/sh\n'),
+         'agentic/examples/new.run has no entry in agentic.manifest'),
+        ('twice', lambda payload: (payload / 'manifest').write_text(
+            (payload / 'manifest').read_text() + (payload / 'manifest').read_text().splitlines()[1] + '\n'),
+         'agentic.manifest is not in the payload\'s manifest exactly once'),
+        ('entry-twice', lambda payload: (payload / 'agentic.manifest').open('a').write(
+            (payload / 'agentic.manifest').read_text().splitlines()[0] + '\n'),
+         'agentic.manifest differs from its digest in the payload\'s manifest'),
+        ('program', lambda payload: (payload / 'agentic/way-agentic').write_bytes(b'#!/bin/sh\n'),
+         'agentic/way-agentic has no entry in agentic.manifest'),
+    )
+    for name, change, message in refusals:
+        done = hook(name, True, [agent, drain], change)
+        result(f'the builder\'s agentic step refuses a changed payload before the installer runs ({name})',
+               done.returncode == 1 and message in done.stdout and 'in_root' not in done.stdout,
+               done.stdout + done.stderr)
+
+    def relisted(payload):
+        """A second entry for one file inside agentic.manifest, with the manifest's digest of it
+        made again, so that only the duplicate is wrong."""
+        listing = payload / 'agentic.manifest'
+        listing.write_text(listing.read_text() + listing.read_text().splitlines()[0] + '\n')
+        manifest = payload / 'manifest'
+        manifest.write_text(re.sub(r'^[0-9a-f]{64}  agentic\.manifest$', f'{digest(listing)}  agentic.manifest',
+                                   manifest.read_text(), flags=re.M))
+    done = hook('relisted', True, [agent, drain], relisted)
+    result('the builder\'s agentic step refuses a file listed twice in agentic.manifest',
+           done.returncode == 1 and f'agentic/{members[0]} is in agentic.manifest more than once' in done.stdout
+           and 'in_root' not in done.stdout, done.stdout + done.stderr)
+    # The installer installs from the staged folder only (so every input is a file agentic_verify
+    # judged): each source of its install commands is "$base/...".
     install = (ROOT / 'services/agentic/install-guest.sh').read_text()
+    sources = [word for line in install.splitlines() if re.match(r'\s*(\[.*\] \|\| )?install ', line)
+               and ' -d ' not in line for word in line.split('install ', 1)[1].split()[:-1]
+               if not word.startswith('-') and word not in ('644', '755', '700')]
+    result('the agentic installer installs files from its staged folder only (or the verified manifest)',
+           sources and all(word.startswith('"$base/') or word == '/way/payload/agentic.manifest'
+                           or (word == '"$unit"' and 'for unit in "$base"/*.service; do' in install)
+                           for word in sources),
+           repr(sources))
     image_steps = install.split('[ "${1:-}" = --image ] || exit 0\n', 1)
     result('the package\'s --image steps install the agentic manifest and say so',
            len(image_steps) == 2 and 'install -m 644 /way/payload/agentic.manifest /etc/way/agentic-manifest' in image_steps[1]

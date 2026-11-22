@@ -314,8 +314,46 @@ root_configure() {
 # records them), checked here in the root's record; its runtime files, units, examples and its
 # manifest (/etc/way/agentic-manifest, by which the image check knows the agentic image) are
 # installed into the target root by its own script, after root_configure, before root_finish.
+# That script runs as root in the new root, and what it installs is not judged by the image check
+# unless it is a program; so first, here (agentic_verify): the script and agentic.manifest each
+# exactly once in the payload's manifest with their own digests, and every file of the staged
+# agentic/ folder (the script's inputs: it installs from there only) exactly once in
+# agentic.manifest with its own digest, each entry with its file. A file added to the folder
+# without an entry, a changed file and a duplicate entry are refused before the script runs.
+agentic_verify() {
+    for file in agentic.manifest agentic/install-guest.sh; do
+        entries=$(awk -v name="$file" '$2 == name { print $1 }' manifest)
+        [ "$(printf '%s\n' "$entries" | grep -c .)" = 1 ] ||
+            fail "agentic: $file is not in the payload's manifest exactly once"
+        [ "$entries" = "$(sha256sum < "$file" | cut -d ' ' -f 1)" ] ||
+            fail "agentic: $file differs from its digest in the payload's manifest"
+    done
+    [ -s agentic.manifest ] || fail 'agentic: agentic.manifest is empty'
+    bad=$(grep -Evx '[0-9a-f]{64}  agentic/[A-Za-z0-9@._/-]+' agentic.manifest | head -n 1) || :
+    [ -z "$bad" ] && ! grep -q '/\.\.\?/' agentic.manifest || fail "agentic: an invalid line of agentic.manifest: $bad"
+    odd=$(find agentic ! -type f ! -type d | head -n 1)
+    [ -z "$odd" ] || fail "agentic: $odd is neither a file nor a folder"
+    listed=$(cut -c 67- agentic.manifest | LC_ALL=C sort)
+    twice=$(printf '%s\n' "$listed" | uniq -d | head -n 1)
+    [ -z "$twice" ] || fail "agentic: $twice is in agentic.manifest more than once"
+    files=$(find agentic -type f | LC_ALL=C sort)
+    extra=$(printf '%s\n' "$files" | grep -vxF "$listed" | head -n 1) || :
+    [ -z "$extra" ] || fail "agentic: $extra has no entry in agentic.manifest"
+    missing=$(printf '%s\n' "$listed" | grep -vxF "$files" | head -n 1) || :
+    [ -z "$missing" ] || fail "agentic: $missing is in agentic.manifest but not staged"
+    while read -r digest path; do
+        [ "$(sha256sum < "$path" | cut -d ' ' -f 1)" = "$digest" ] ||
+            fail "agentic: $path differs from its digest in agentic.manifest"
+    done < agentic.manifest
+    # The two programs are the guest build's alone: a staged one would replace it.
+    [ ! -e agentic/way-agentic ] && [ ! -e agentic/console-drain ] ||
+        fail 'agentic: a program is staged in agentic/ (on this base they are built in the guest)'
+    echo "WAY-AGENTIC payload verified: $(grep -c . agentic.manifest) files of agentic/ by agentic.manifest; it and the installer by the manifest"
+}
+
 agentic() {
     [ -d agentic ] || return 0
+    agentic_verify
     for path in /usr/lib/way-agentic/way-agentic /usr/lib/way-agentic/console-drain; do
         grep -q "^[0-9a-f]\{64\}  $path\$" "$TARGET/etc/way/guest-built" ||
             fail "the agentic program $path is not in the guest build's record"

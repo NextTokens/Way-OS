@@ -73,8 +73,14 @@ echo 'WAY-AGENTIC image package installed'
 bash ./archive.sh
 GUEST
 fi
-# shellcheck disable=SC2086  # the two staged programs of the earlier base, or none
+if [ "$DIST" = ubuntu ]; then
+# shellcheck disable=SC2086  # the two staged programs of the earlier base
 (cd "$payload" && sha256sum agentic/*service $built_here agentic/way-action agentic/user-start agentic/user-runtime-clean agentic/user-failed agentic/examples/*) >"$payload/agentic.manifest"
+else
+# Every staged file of agentic/, the installer and the polkit rule included: the builder's agentic
+# step checks each against this record before the installer runs (image/debian/builder.sh).
+(cd "$payload" && find agentic -type f | LC_ALL=C sort | xargs -d '\n' sha256sum) >"$payload/agentic.manifest"
+fi
 # On Debian the staging check runs again with agentic/ staged (image/packages/check.py --payload):
 # agentic/ must hold exactly the listed runtime files.
 [ "$DIST" = ubuntu ] || python3 -I image/packages/check.py --payload "$payload"

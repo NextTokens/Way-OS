@@ -42,6 +42,7 @@ REQUIRED_LINES = (
     (('debian-secureboot',), 'WAY-SECUREBOOT boot chain made and signed in the guest', 1),
     # The agentic image on the fresh root (services/agentic/image.sh; image/debian/builder.sh
     # agentic): its two programs in the guest build's record, its package installed in the root.
+    (('debian-agentic',), 'WAY-AGENTIC payload verified:', 1),
     (('debian-agentic',), 'WAY-AGENTIC programs built in the guest:', 1),
     (('debian-agentic',), 'WAY-AGENTIC image package installed', 1),
 )

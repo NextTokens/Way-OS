@@ -110,7 +110,7 @@ stage_checkout() {
             cp "$WL/$rel" "$payload/waylinux/$rel"
             dir=$(dirname -- "$rel")
             names=$( {
-                grep -oE '\$\{?WL\}?/[A-Za-z0-9._/-]*\$?' "$WL/$rel" | sed -E 's@^\$\{?WL\}?/@@'
+                grep -oE '\$\{?WL\}?/[A-Za-z0-9._/-]*(\$\{?[A-Za-z_][A-Za-z0-9_]*)?' "$WL/$rel" | sed -E 's@^\$\{?WL\}?/@@'
                 grep -oE "ROOT / '[A-Za-z0-9._/-]+'" "$WL/$rel" | sed -E "s@^ROOT / '(.*)'\$@\\1@"
                 grep -oE "with_name\('[A-Za-z0-9._-]+'\)" "$WL/$rel" | sed -E "s@^with_name\('(.*)'\)\$@$dir/\\1@"
             } | LC_ALL=C sort -u) || :
@@ -119,8 +119,11 @@ stage_checkout() {
                 local/*|'') ;;
                 # This script: the guest path's host side, never run in the guest.
                 tools/build-kernel-guest.sh) ;;
-                kernel/configs/*'$') ;;
-                *'$') fail "$rel names a file of the checkout through a variable (${named%\$}...): the guest build cannot tell what to stage" ;;
+                kernel/configs/*'$'*) ;;
+                # The tool root (env.sh): a folder, never a staged file; WL_KERNEL_TOOLCHAIN=debian
+                # drops it in the guest.
+                '$WL_TOOLROOT'|'${WL_TOOLROOT') ;;
+                *'$'*) fail "$rel names a file of the checkout through a variable (${named}): the guest build cannot tell what to stage" ;;
                 *) [ ! -f "$WL/$named" ] || stage_queue="$stage_queue $named" ;;
                 esac
             done

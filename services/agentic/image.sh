@@ -52,7 +52,26 @@ fi
 # The runtime files and examples: the tracked ones only, as the staging check names them
 # (image/packages/check.py --agentic-members), never the folders as they lie.
 members=$(python3 -I image/packages/check.py --agentic-members)
+if [ "$DIST" = ubuntu ]; then
 (cd services/agentic && printf '%s\n' "$members" | xargs -d '\n' cp --parents -t "$payload/agentic")
+else
+# On Debian each file's bytes are the commit's the manifest names (outer_commit), never the working
+# tree's: `git show <commit>:<path>`, as the kernel's external module folders are staged
+# (tools/build-kernel-guest.sh); a name the commit does not hold as a file is refused. The image
+# check compares the installed text with the same commit's bytes (image/packages/check.py).
+staged_commit=$(sed -n 's/^outer_commit=\([0-9a-f]\{40\}\)$/\1/p' "$payload/manifest")
+[ "$(printf '%s\n' "$staged_commit" | grep -c .)" = 1 ] || {
+    echo 'way-agentic: the staged manifest names no one outer commit' >&2; exit 1; }
+printf '%s\n' "$members" | while IFS= read -r member; do
+    case "$(git ls-tree "$staged_commit" -- "services/agentic/$member" | cut -d ' ' -f 1,2)" in
+    '100644 blob'|'100755 blob') ;;
+    *) echo "way-agentic: services/agentic/$member is not a file of the commit $staged_commit: refused" >&2; exit 1 ;;
+    esac
+    mkdir -p "$(dirname "$payload/agentic/$member")"
+    git show "$staged_commit:services/agentic/$member" > "$payload/agentic/$member" || {
+        echo "way-agentic: the commit's bytes of services/agentic/$member cannot be read: refused" >&2; exit 1; }
+done
+fi
 if [ "$DIST" = ubuntu ]; then
 # The base builder captures its deterministic archives at the end. Move that
 # capture after this package's installation in the private staged payload.

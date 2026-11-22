@@ -204,10 +204,11 @@ AGENTIC_FILES = ('way-action', 'user-start', 'user-runtime-clean', 'user-failed'
                  '50-way-agentic.rules', 'install-guest.sh')
 
 
-def agentic_members():
+def agentic_members(names=None):
     """The tracked runtime files of services/agentic the agentic image stages: the named files,
-    the unit files at the top, and every tracked file of examples/."""
-    names = tracked('services/agentic')
+    the unit files at the top, and every tracked file of examples/ (of the given names, by default
+    the tracked ones)."""
+    names = tracked('services/agentic') if names is None else names
     members = {name for name in names
                if name in AGENTIC_FILES or ('/' not in name and name.endswith('.service'))
                or name.startswith('examples/')}
@@ -215,6 +216,55 @@ def agentic_members():
     if missing:
         raise Unlisted(f'services/agentic does not track {missing}')
     return members
+
+
+# The two drop-ins services/agentic/install-guest.sh writes (its printf lines), by installed path.
+AGENTIC_DROPINS = {
+    'etc/systemd/system/way-w1-harmless.service.d/agentic.conf':
+        b'[Unit]\nOnFailure=way-agentic-failed@way-w1-harmless.service\n',
+    'etc/systemd/system/way-firstboot.service.d/agentic-console.conf':
+        b'[Service]\nExecStart=\nExecStart=/usr/lib/way-agentic/console-drain\n',
+}
+# The folders only the agentic package writes: no file there but the expected ones (and the two
+# programs, judged by the guest build's record).
+AGENTIC_FOLDERS = ('usr/lib/way-agentic/', 'etc/way-agentic/')
+
+
+def committed(commit, path):
+    """The bytes of a file of the commit (git show <commit>:<path>), refused unless the commit
+    holds it as a regular file."""
+    entry = subprocess.run(['git', '-C', str(ROOT), 'ls-tree', commit, '--', path],
+                           capture_output=True, text=True, check=True).stdout.split()
+    if entry[:2] not in (['100644', 'blob'], ['100755', 'blob']):
+        raise Unlisted(f'{path} is not a file of the commit {commit}')
+    return subprocess.run(['git', '-C', str(ROOT), 'show', f'{commit}:{path}'],
+                          capture_output=True, check=True).stdout
+
+
+def agentic_expected(commit):
+    """The agentic image's installed text by path, from the commit's bytes of services/agentic
+    as install-guest.sh --image installs them, with its manifest (/etc/way/agentic-manifest: the
+    digest of every staged file, as services/agentic/image.sh lists them on Debian)."""
+    listed = subprocess.run(['git', '-C', str(ROOT), 'ls-tree', '-r', '--name-only', commit, '--',
+                             'services/agentic'], capture_output=True, text=True, check=True).stdout
+    members = sorted(agentic_members([name[len('services/agentic/'):] for name in listed.splitlines()]))
+    expected, manifest = dict(AGENTIC_DROPINS), []
+    for member in members:
+        data = committed(commit, f'services/agentic/{member}')
+        manifest.append(f'{hashlib.sha256(data).hexdigest()}  agentic/{member}\n')
+        if member.startswith('examples/'):
+            expected[f'usr/lib/way-agentic/{member}'] = data
+            expected[f'etc/way-agentic/{member[len("examples/"):]}'] = data
+        elif member == 'way-user-failed@.service':
+            expected[f'etc/systemd/user/{member}'] = data
+        elif member.endswith('.service'):
+            expected[f'etc/systemd/system/{member}'] = data
+        elif member == '50-way-agentic.rules':
+            expected[f'etc/polkit-1/rules.d/{member}'] = data
+        elif member != 'install-guest.sh':
+            expected[f'usr/lib/way-agentic/{member}'] = data
+    expected[AGENTIC_RECORD] = ''.join(manifest).encode()
+    return expected
 
 
 def staged_members(root, folder, wanted, source):
@@ -445,6 +495,7 @@ class Judge:
         self.kind = kind
         self.failures, self.notes = [], []
         self.ours, self.release = our_hashes(manifests)
+        self.outer = manifest_commits(manifests)[0]
         self.archive = archive()
         self.work = None
         self.versions = {}
@@ -881,6 +932,32 @@ class Judge:
                     self.fail(f'{row["name"]} (/{path}): a program of the agentic image in an image that is not it')
         return counts
 
+    def agentic_text(self, tree):
+        """The Debian agentic image (the one with /etc/way/agentic-manifest): its installed text
+        at every path the package installs is the bytes of the commit the manifest names (rule
+        A1), its manifest is the committed list, and its own folders hold no other file."""
+        if BASE != 'debian' or AGENTIC_RECORD not in tree.files:
+            return 0
+        if not self.outer:
+            self.fail(f'/{AGENTIC_RECORD}: no outer commit in the manifests to judge the agentic text by')
+            return 0
+        try:
+            expected = agentic_expected(self.outer)
+        except (Unlisted, subprocess.CalledProcessError, OSError) as error:
+            self.fail(f'/{AGENTIC_RECORD}: the commit {self.outer}\'s agentic files cannot be read: {error}')
+            return 0
+        for path, data in sorted(expected.items()):
+            if path not in tree.files:
+                self.fail(f'/{path}: an installed file of the agentic package is missing')
+            elif tree.read(path) != data:
+                self.fail(f'/{path}: differs from the commit {self.outer[:12]}\'s bytes (agentic package)')
+        programs = {row_path for row_path, row in (load_policy() if POLICY.is_file() else {}).items()
+                    if row['recipe'] == AGENTIC}
+        for path in sorted(tree.files):
+            if path.startswith(AGENTIC_FOLDERS) and path not in expected and path not in programs:
+                self.fail(f'/{path}: a file in a folder of the agentic package that it does not install')
+        return len(expected)
+
     def compilers(self, tools, compilers):
         """The compiler records a program built in the guest may carry, from the record, after
         checking that its C compiler is the distribution's own at the image's libgcc-s1 version."""
@@ -1018,6 +1095,9 @@ def main():
         judge.orphan_bytecode(trees[0])
         judge.work = work
         counts = judge.programs(trees)
+        agentic_files = judge.agentic_text(trees[0])
+        if agentic_files:
+            judge.notes.append(f'agentic package: {agentic_files} installed files are the commit\'s bytes')
         for tree in trees:
             tree.system.close()
     for note in judge.notes:

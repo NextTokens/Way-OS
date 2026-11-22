@@ -322,10 +322,14 @@ root_configure() {
 # without an entry, a changed file and a duplicate entry are refused before the script runs.
 agentic_verify() {
     for file in agentic.manifest agentic/install-guest.sh; do
-        entries=$(awk -v name="$file" '$2 == name { print $1 }' manifest)
-        [ "$(printf '%s\n' "$entries" | grep -c .)" = 1 ] ||
-            fail "agentic: $file is not in the payload's manifest exactly once"
-        [ "$entries" = "$(sha256sum < "$file" | cut -d ' ' -f 1)" ] ||
+        # Every line naming the file (its name, then a space or the end) must be the whole entry:
+        # 64 hexadecimal digits, two spaces, the name, nothing after; exactly one such line.
+        pattern=$(printf '%s' "$file" | sed 's/[.]/[.]/g')
+        mentions=$(grep -E "  $pattern( |\$)" manifest) || :
+        [ "$(printf '%s\n' "$mentions" | grep -c .)" = 1 ] &&
+            printf '%s\n' "$mentions" | grep -Eqx "[0-9a-f]{64}  $pattern" ||
+            fail "agentic: $file is not in the payload's manifest exactly once as a whole entry"
+        [ "${mentions%%  *}" = "$(sha256sum < "$file" | cut -d ' ' -f 1)" ] ||
             fail "agentic: $file differs from its digest in the payload's manifest"
     done
     [ -s agentic.manifest ] || fail 'agentic: agentic.manifest is empty'

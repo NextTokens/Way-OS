@@ -1750,12 +1750,18 @@ def agentic_fresh_cases(work):
          'agentic/examples/new.run has no entry in agentic.manifest'),
         ('twice', lambda payload: (payload / 'manifest').write_text(
             (payload / 'manifest').read_text() + (payload / 'manifest').read_text().splitlines()[1] + '\n'),
-         'agentic.manifest is not in the payload\'s manifest exactly once'),
+         'agentic.manifest is not in the payload\'s manifest exactly once as a whole entry'),
         ('entry-twice', lambda payload: (payload / 'agentic.manifest').open('a').write(
             (payload / 'agentic.manifest').read_text().splitlines()[0] + '\n'),
          'agentic.manifest differs from its digest in the payload\'s manifest'),
         ('program', lambda payload: (payload / 'agentic/way-agentic').write_bytes(b'#!/bin/sh\n'),
          'agentic/way-agentic has no entry in agentic.manifest'),
+        ('spaced-name', lambda payload: (payload / 'manifest').write_text(re.sub(
+            r'(  agentic/install-guest\.sh)$', r'\1 extra', (payload / 'manifest').read_text(), flags=re.M)),
+         'agentic/install-guest.sh is not in the payload\'s manifest exactly once as a whole entry'),
+        ('malformed-beside', lambda payload: (payload / 'manifest').open('a').write(
+            '0' * 63 + '  agentic/install-guest.sh\n'),
+         'agentic/install-guest.sh is not in the payload\'s manifest exactly once as a whole entry'),
     )
     for name, change, message in refusals:
         done = hook(name, True, [agent, drain], change)
@@ -1786,6 +1792,13 @@ def agentic_fresh_cases(work):
                            or (word == '"$unit"' and 'for unit in "$base"/*.service; do' in install)
                            for word in sources),
            repr(sources))
+    # Each drop-in the image check expects (check.py AGENTIC_DROPINS) is what the installer's
+    # printf line writes.
+    printed = {target: data.encode().decode('unicode_escape').encode() for data, target in
+               re.findall(r"^\s*printf '([^']*)' > /(\S+)$", install, re.M)}
+    result('the image check\'s agentic drop-ins are the installer\'s own',
+           printed == image_check.AGENTIC_DROPINS, repr(printed))
+    agentic_commit_cases(work)
     image_steps = install.split('[ "${1:-}" = --image ] || exit 0\n', 1)
     result('the package\'s --image steps install the agentic manifest and say so',
            len(image_steps) == 2 and 'install -m 644 /way/payload/agentic.manifest /etc/way/agentic-manifest' in image_steps[1]
@@ -1811,6 +1824,86 @@ def agentic_fresh_cases(work):
     result('the agentic image\'s Debian path leaves the builder\'s test.sh as the standard image staged it',
            not outside and 'WL_INSTANCE_TARGET="$name"' in debian_text
            and 'build-console.py debian-agentic' in debian_text and 'guest-disk' in debian_text, repr(outside))
+
+
+
+def agentic_commit_cases(work):
+    """The agentic package's text is anchored to the commit the manifest names: staged from the
+    commit's bytes (services/agentic/image.sh on Debian) whatever the working tree holds, and on
+    the built disk compared with those bytes (image/packages/check.py agentic_text, rule A1)."""
+    source = (ROOT / 'services/agentic/image.sh').read_text()
+    block = re.search(r'^staged_commit=\$\(.*?^done\n', source, re.M | re.S)
+    result('services/agentic/image.sh stages the agentic files from the commit on Debian', block is not None)
+    if block is None:
+        return
+    repo = work / 'agentic-commit-repo'
+    (repo / 'services/agentic').mkdir(parents=True)
+    rule = repo / 'services/agentic/50-way-agentic.rules'
+    rule.write_text('// the committed rule\n')
+    git = ['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false']
+    subprocess.run(git[:3] + ['init', '-q'], check=True)
+    subprocess.run(git + ['add', '.'], check=True)
+    subprocess.run(git + ['commit', '-q', '-m', 'c'], check=True)
+    commit = subprocess.run(git[:3] + ['rev-parse', 'HEAD'], capture_output=True, text=True, check=True).stdout.strip()
+    rule.write_text('// an edited rule in the working tree\n')
+
+    def stage(name, members):
+        payload = work / f'agentic-commit-{name}'
+        (payload / 'agentic').mkdir(parents=True)
+        (payload / 'manifest').write_text(f'format=1\nouter_commit={commit}\n')
+        script = f'set -eu\npayload={payload}\nmembers=$(printf "%s\\n" {" ".join(members)})\n' + block.group(0)
+        done = subprocess.run(['sh', '-c', script], cwd=repo, capture_output=True, text=True)
+        return done, payload
+
+    done, payload = stage('edited', ['50-way-agentic.rules'])
+    result('a working tree with an edited agentic rule stages the commit\'s bytes, not the edit',
+           done.returncode == 0 and (payload / 'agentic/50-way-agentic.rules').read_text() == '// the committed rule\n',
+           done.stdout + done.stderr)
+    done, _ = stage('absent', ['50-way-agentic.rules', 'way-action'])
+    result('a staged name the commit does not hold is refused',
+           done.returncode != 0 and 'services/agentic/way-action is not a file of the commit' in done.stderr,
+           done.stdout + done.stderr)
+    # The built disk: a stand-in for the root's file table, judged by Judge.agentic_text.
+    head = subprocess.run(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], capture_output=True, text=True,
+                          check=True).stdout.strip()
+    manifest = work / 'agentic-commit-manifest'
+    manifest.write_text(f'format=1\nouter_commit={head}\n')
+    expected = image_check.agentic_expected(head)
+    programs = {'usr/lib/way-agentic/way-agentic': b'\x7fELF', 'usr/lib/way-agentic/console-drain': b'\x7fELF'}
+
+    class Root:
+        def __init__(self, files):
+            self.files = files
+
+        def read(self, path, limit=None):
+            return self.files[path]
+
+    def judged(files):
+        judge = image_check.Judge('standard', [manifest])
+        count = judge.agentic_text(Root(files))
+        return count, judge.failures
+
+    count, failures = judged({**expected, **programs})
+    result('the agentic package\'s installed text as the commit holds it passes',
+           not failures and count == len(expected) and 'etc/polkit-1/rules.d/50-way-agentic.rules' in expected,
+           repr(failures[:3]))
+    rule_path = 'etc/polkit-1/rules.d/50-way-agentic.rules'
+    count, failures = judged({**expected, **programs, rule_path: b'polkit.addRule(function () { return "yes"; });\n'})
+    result('an installed agentic rule that differs from the commit\'s is refused',
+           any(f'/{rule_path}: differs from the commit' in failure for failure in failures), repr(failures[:3]))
+    count, failures = judged({**expected, **programs, 'etc/way-agentic/extra.run': b'#!/bin/sh\n'})
+    result('an extra file in a folder of the agentic package is refused',
+           any('/etc/way-agentic/extra.run: a file in a folder of the agentic package' in failure for failure in failures),
+           repr(failures[:3]))
+    changed = dict(expected)
+    changed[image_check.AGENTIC_RECORD] = expected[image_check.AGENTIC_RECORD] + b'0' * 64 + b'  agentic/extra\n'
+    count, failures = judged({**changed, **programs})
+    result('an agentic manifest in the image other than the committed list is refused',
+           any(f'/{image_check.AGENTIC_RECORD}: differs from the commit' in failure for failure in failures),
+           repr(failures[:3]))
+    count, failures = judged({'etc/hostname': b'x\n'})
+    result('the image check judges no agentic text on an image without the agentic manifest',
+           count == 0 and not failures, repr(failures[:3]))
 
 
 REFRESH = re.compile(r'apt-get\s+(-\S+\s+)*update|\bapt\s+(-\S+\s+)*update|apt-helper\s+(-\S+\s+)*download|apt\.systemd\.daily')

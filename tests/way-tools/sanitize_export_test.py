@@ -497,6 +497,8 @@ def main():
     # Words of a run-name shape that are no runs: each rule acts in its own scope only.
     shapes = SCRATCH / "shapes"
     shapes.mkdir()
+    (shapes / 'tools/instance').mkdir(parents=True)
+    shutil.copyfile(ROOT / 'tools/instance/image.env', shapes / 'tools/instance/image.env')
     git(shapes, "init", "-q", "-b", "main")
     snap = "2026" + "1118T000000Z"
     run_dated = "run-" + "2026" + "0102-030405"
@@ -512,6 +514,8 @@ def main():
                       f"run-name-ok | path:case.md | {novel_hex} | - | a made-up case name of one file\n")
     status, out, shapes_pub, shapes_map = export(shapes, other, private, "shapes", "--strict", rules=scoped)
     left = [l for l in out.splitlines() if l.startswith("  run-name ")]
+    expect('the retained image pin has its scoped public archive-time rule',
+           not any('tools/instance/image.env' in line for line in left))
     expect(f"run-name rules explain words in their scope only (exit {status}: {left})",
            status == 1 and len(left) == 3 and any("copy (blob " in l and snap[:15] in l for l in left)
            and any("other.md (blob " in l for l in left) and any("time.txt (blob " in l for l in left)
@@ -536,6 +540,9 @@ def main():
     status, out, err = tool(VERIFY, "--source", shapes, "--export", shapes_pub2, "--map", shapes_map2, "--rules", scoped,
                             "--private", private, "--other-repo", other)
     expect(f"and so does the verifier (exit {status}: {out[-300:]})", status == 0)
+    status, out, err = tool(DRYRUN, '--source', shapes, '--work', SCRATCH / 'dry-image-env', '--kernel', other,
+                            '--private', private, '--rules', scoped, '--no-host-suite')
+    expect('the dry run accepts the retained image pin', status == 0 and 'sanitize-dryrun: PASS' in out)
     broken = SCRATCH / "broken-shape.txt"
     broken.write_text(RULES.read_text() + "run-shape-ok | all | 20[0-9 | - | an unclosed set of a test\n")
     status, out, *_ = export(shapes, other, private, "broken-shape", rules=broken)

@@ -55,6 +55,7 @@ foreign-id | all | a581659e | - | the commit of the earlier project tree that po
 # form the host cases name is APT's list file of a snapshot, its address with _ for /.
 run-shape-ok | path:tools/instance/debian/archive-pins | (?<![0-9A-Za-z_-])20[0-9]{6}T[0-9]{6}Z(?![0-9A-Za-z_-]) | - | the snapshot archive times the Debian image build pins and accepts, a public archive state
 run-shape-ok | path:tools/instance/debian/image.env | (?<![0-9A-Za-z_-])20[0-9]{6}T000000Z(?![0-9A-Za-z_-]) | - | the snapshot archive time the Debian image build pins, a public archive state
+run-shape-ok | path:tools/instance/image.env | (?<![0-9A-Za-z_-])20[0-9]{6}T000000Z(?![0-9A-Za-z_-]) | - | the snapshot archive time the image build pins, a public archive state
 run-shape-ok | path:docs/interfaces/way-instance.md | (?<![0-9A-Za-z_-])20[0-9]{6}T[0-9]{6}Z(?![0-9A-Za-z_-]) | - | the snapshot archive times the instance document records as pinned, accepted or served, public archive states
 run-shape-ok | path:docs/interfaces/way-desktop.md | (?<![0-9A-Za-z_-])20[0-9]{6}T000000Z(?![0-9A-Za-z_-]) | - | the snapshot archive time the Debian desktop was built from, a public archive state
 run-shape-ok | path:docs/review/baseline-earlier-base.md | (?<![0-9A-Za-z_-])20[0-9]{6}T000000Z(?![0-9A-Za-z_-]) | - | the snapshot archive time the baseline record names, a public archive state

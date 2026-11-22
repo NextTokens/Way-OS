@@ -113,21 +113,12 @@ the files the tests use.
 ## The device
 
 `/dev/way-engine`, a misc device, mode 0600 root by default. A model belongs to the open file it
-was loaded through: other open files do not see it, and it is freed when the file is closed or
-the model is unloaded (for `WAY_ENGINE_LOAD_STORE`, the file drops its reference to the store's
-immutable backing object). Buffer allocations (`Loaded` and scratch buffers, plus the copied
-model bytes for `WAY_ENGINE_LOAD`) use `GFP_KERNEL_ACCOUNT`, charged to the memory group of the
-task that loaded the model.
-
-When `CONFIG_WAY_STORE` is disabled, `way_engine_access()` does not check Way rights and access
-relies on device permissions. When `CONFIG_WAY_STORE` is enabled, `way_engine_access()` gates
-`WAY_ENGINE_LOAD`, `WAY_ENGINE_LOAD_STORE`, `WAY_ENGINE_RUN`, and `WAY_ENGINE_QUERY`: raw
-`WAY_ENGINE_LOAD` is refused with `EPERM` unless `CONFIG_WAY_ENGINE_TEST` is also enabled,
-module parameter `allow_unverified=1` is set, and the caller holds `WAY_RIGHT_MODEL_ADMIN`;
-`WAY_ENGINE_LOAD_STORE` requires `WAY_RIGHT_MODEL_ADMIN` and `WAY_RIGHT_MODEL_USE`;
-`WAY_ENGINE_RUN` and `WAY_ENGINE_QUERY` require `WAY_RIGHT_MODEL_USE`. Refusals from
-`way_engine_access()` return `EPERM` and append a `WAY_AUDIT_STORE_REFUSE` record to the Way
-audit chain.
+was loaded through: other open files do not see it, and closing the file or unloading the model
+drops the file's reference; the model stays alive until outstanding runs and in-kernel
+snapshots release their references (for `WAY_ENGINE_LOAD_STORE`, dropping the model releases
+its reference to the store's immutable backing object). Buffer allocations (`Loaded` and
+scratch buffers, plus the copied model bytes for `WAY_ENGINE_LOAD`) use `GFP_KERNEL_ACCOUNT`,
+charged to the memory group of the task that loaded the model.
 
 Ioctl magic `0xBE`.
 
@@ -136,7 +127,7 @@ Ioctl magic `0xBE`.
 | `WAY_ENGINE_LOAD` (`_IOW`, 1) | `struct way_engine_load` | Copies `len` bytes from `data`, validates the copy, makes it this file's model (refused under `CONFIG_WAY_STORE` without `allow_unverified=1`) |
 | `WAY_ENGINE_RUN` (`_IOWR`, 2) | `struct way_engine_run` | Runs the model on `rows` input rows |
 | `WAY_ENGINE_QUERY` (`_IOR`, 3) | `struct way_engine_info` | Describes the loaded model |
-| `WAY_ENGINE_UNLOAD` (`_IO`, 4) | (no argument) | Frees the model |
+| `WAY_ENGINE_UNLOAD` (`_IO`, 4) | none | Frees the model |
 | `WAY_ENGINE_LOAD_STORE` (`_IOW`, 5) | `struct way_engine_load_store` | Pins an immutable verified `/dev/way-store` model descriptor, validates its bytes, makes it this file's model |
 
 ```c
@@ -193,8 +184,9 @@ With `output` 0 a run returns only the winner.
 A refused load preserves an already loaded model; a failed first load leaves the file empty.
 A run that fails may already have written the outputs of earlier rows; the winner fields are
 written back at the end of a successful run. The engine does not write to the kernel log on
-ioctl errors (when `CONFIG_WAY_STORE` is enabled, access refusals emit a `WAY_AUDIT_STORE_REFUSE`
-record on the Way audit chain).
+ioctl errors (when `CONFIG_WAY_STORE` is enabled, access refusals attempt a
+`WAY_AUDIT_STORE_REFUSE` record on the Way audit chain, subject to audit admission; see
+[way-audit.md](way-audit.md#the-limit-per-principal)).
 
 Runs through one file take turns. Unloading does not wait for a run: the run finishes on the
 model it started with, which is freed afterwards.

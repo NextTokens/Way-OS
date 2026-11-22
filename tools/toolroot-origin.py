@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Say, for each file, whether its bytes are a pinned Debian package's.
+
+Usage: python3 tools/toolroot-origin.py <file>...
+One line per file:
+  <file>: debian <package> <version> <arch> deb-sha256=<digest>
+      the file (by physical path) lies in the selected tool root (WL_TOOLROOT as env.sh resolves
+      it; default local/toolroot-debian), in the part a MANIFEST describes (the host part, or
+      guest/, kernel-rust/, host-run/), and its bytes equal that member of the .deb whose
+      SHA-256 the MANIFEST records (the archive file in the verified download cache,
+      local/downloads/debian-toolroot, digest checked again here). A link member is followed
+      to the regular member it names.
+  <file>: machine | <reason>
+      anything else (outside the tool root, no package carries it, or the bytes differ).
+Exit status 0 only when every file is debian.
+
+What it checks is what tools/fetch-toolroot.py verified: the .deb's digest comes from the
+pinned snapshot's signed indexes. Debian strips the .comment section that
+tools/helper-origin.sh reads, so this is the origin check for the tool root's own programs.
+"""
+import hashlib
+import io
+import lzma
+import os
+import sys
+import tarfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent
+PARTS = ('host-run', 'kernel-rust', 'guest', '')
+
+
+def selected_root():
+    value = os.environ.get('WL_TOOLROOT') or str(REPO / 'local/toolroot-debian')
+    path = Path(value)
+    if not path.is_absolute():
+        path = REPO / path
+    return path.resolve()
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as handle:
+        for block in iter(lambda: handle.read(1 << 20), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def ar_members(data):
+    if data[:8] != b'!<arch>\n':
+        raise ValueError('not a Debian archive')
+    offset, members = 8, {}
+    while offset + 60 <= len(data):
+        header = data[offset:offset + 60]
+        name = header[:16].decode('ascii').strip().rstrip('/')
+        size = int(header[48:58].decode('ascii').strip())
+        members[name] = data[offset + 60:offset + 60 + size]
+        offset += 60 + size + (size & 1)
+    return members
+
+
+def data_tar(deb):
+    members = ar_members(deb.read_bytes())
+    for name, body in members.items():
+        if name.startswith('data.tar'):
+            if name.endswith('.xz'):
+                body = lzma.decompress(body)
+            elif name.endswith('.zst'):
+                from compression import zstd  # Python 3.14; Debian's debs here are xz
+                body = zstd.decompress(body)
+            elif name.endswith('.gz'):
+                import gzip
+                body = gzip.decompress(body)
+            elif name != 'data.tar':
+                raise ValueError(f'unknown data member {name}')
+            return tarfile.open(fileobj=io.BytesIO(body), mode='r:')
+    raise ValueError('no data member')
+
+
+def find_deb(cache, package, version, arch, digest):
+    plain = version.split(':', 1)[-1]
+    for deb in cache.glob(f'pool/**/{package}_{plain}_{arch}.deb'):
+        if deb.is_file() and not deb.is_symlink() and sha256(deb) == digest:
+            return deb
+    return None
+
+
+def origin(file, root, cache, tars):
+    try:
+        physical = Path(file).resolve(strict=True)
+    except OSError as error:
+        return False, f'machine | cannot resolve: {error.strerror}'
+    if not physical.is_file():
+        return False, 'machine | not a regular file'
+    try:
+        rel = physical.relative_to(root)
+    except ValueError:
+        return False, f'machine | outside the selected tool root {root}'
+    for part in PARTS:
+        if part and not str(rel).startswith(part + '/'):
+            continue
+        base = root / part if part else root
+        inner = physical.relative_to(base)
+        manifest = base / 'MANIFEST'
+        if not manifest.is_file():
+            continue
+        want = sha256(physical)
+        for line in manifest.read_text(encoding='ascii').splitlines():
+            package, version, arch, digest = line.split()
+            key = (package, version, arch, digest)
+            if key not in tars:
+                deb = find_deb(cache, package, version, arch, digest)
+                tars[key] = data_tar(deb) if deb else None
+            tar = tars[key]
+            if tar is None:
+                continue
+            names = (f'./{inner}', str(inner))
+            for name in names:
+                try:
+                    member = tar.getmember(name)
+                except KeyError:
+                    continue
+                while member.issym() or member.islnk():
+                    target = member.linkname
+                    if member.issym():
+                        target = os.path.normpath(os.path.join(os.path.dirname(member.name), target))
+                    try:
+                        member = tar.getmember(target if target.startswith('./') else './' + target.lstrip('/'))
+                    except KeyError:
+                        member = None
+                        break
+                if member is None or not member.isfile():
+                    continue
+                if hashlib.sha256(tar.extractfile(member).read()).hexdigest() == want:
+                    return True, f'debian {package} {version} {arch} deb-sha256={digest}'
+        if part:
+            break
+    return False, 'machine | no pinned package of the tool root carries these bytes'
+
+
+def main(argv):
+    if not argv:
+        print('usage: toolroot-origin.py <file>...', file=sys.stderr)
+        return 2
+    root = selected_root()
+    cache = REPO / 'local/downloads/debian-toolroot'
+    status, tars = 0, {}
+    for file in argv:
+        ok, line = origin(file, root, cache, tars)
+        print(f'{file}: {line}')
+        status |= 0 if ok else 1
+    return status
+
+
+if __name__ == '__main__':
+    raise SystemExit(main(sys.argv[1:]))

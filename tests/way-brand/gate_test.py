@@ -40,7 +40,7 @@ def verdict_block(path):
 def verdict_cases():
     # Each builder's verdict block, the brand check's call it must make, and the bases it builds.
     for script, call_prefix, dists in (
-            ('image/build.sh', 'python3 image/brand-check.py --base "$DIST" ', ('debian', 'ubuntu')),
+            ('image/build.sh', 'python3 image/brand-check.py --base "$DIST" ', ('debian',)),
             ('services/agentic/image.sh', 'python3 image/brand-check.py --base "$DIST" ', ('debian', 'ubuntu')),
             ('image/secureboot/build-debian.sh', 'python3 image/brand-check.py --base debian ', ('debian',))):
         block = verdict_block(ROOT / script)

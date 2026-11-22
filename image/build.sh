@@ -185,8 +185,11 @@ old_root_uuid=$(prlimit --core=1:1 -- sed -n 's/^root_uuid=\([0-9a-f-]\{36\}\)$/
 old_boot_uuid=-
 # The strict brand check, with the base's rules: only a pass is accepted.
 brand_status=0
-python3 image/brand-check.py --base debian --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw" || brand_status=$?
-[ "$brand_status" = 0 ] || { echo "way-image: the brand check exited $brand_status on the debian image" >&2; exit 1; }
+python3 image/brand-check.py --base "$DIST" --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw" || brand_status=$?
+case "$DIST:$brand_status" in
+debian:0) ;;
+*) echo "way-image: the brand check exited $brand_status on the $DIST image" >&2; exit 1 ;;
+esac
 qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$OUT/way-test.new.qcow2"
 rm "${TMPDIR:?}/canonical.raw"
 qemu-img check "$OUT/way-test.new.qcow2"

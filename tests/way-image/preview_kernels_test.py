@@ -31,7 +31,7 @@ TOOL = ROOT / 'tools/preview-kernels.py'
 RELEASE = '7.3.4-way+'
 VENDOR = '7.0.0-38-generic'
 EPOCH = 1700000000
-PIN = (ROOT / 'image/guest/way-boot.pref').read_bytes()
+PIN = (ROOT / 'image/debian/way-boot.pref').read_bytes()
 
 
 def bz(version, filler=b''):

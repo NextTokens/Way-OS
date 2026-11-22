@@ -39,7 +39,7 @@ It refuses, on every partition of the disk:
   - an installed or remembered distribution kernel or distributor Secure Boot loader package
     in the dpkg database, by its name or by its source package (a -signed source: the build
     of a distribution's code-signing service);
-  - a missing or altered APT pin (image/guest/way-boot.pref) that keeps them out of the
+  - a missing or altered APT pin (image/debian/way-boot.pref) that keeps them out of the
     guest's installs and upgrades.
 A boot area is /boot of a filesystem that has /etc and /usr, or the whole of any other
 ext4 filesystem (the separate boot partition). Exit 0 PASS, 1 FAIL, 2 error.
@@ -70,12 +70,10 @@ except ImportError:
 import signatures  # noqa: E402
 from cryptography import x509  # noqa: E402
 
-PIN = ROOT / 'image/guest/way-boot.pref'
-# The pins this check accepts with --pin: the default base's and the Debian base's.
-PINS = (PIN, ROOT / 'image/debian/way-boot.pref')
+PIN = ROOT / 'image/debian/way-boot.pref'
 PIN_PATH = ('etc', 'apt', 'preferences.d', 'way-boot.pref')
 # Distribution kernel packages, their modules, headers (they make a module tree of their own)
-# and meta packages, and the distributor's Secure Boot loaders: guest/boot-purge.sh's set.
+# and meta packages, and the distributor's Secure Boot loaders: debian/boot-purge.sh's set.
 KERNEL_PACKAGE = re.compile(
     r'linux-(image|modules|main-modules|signed|unsigned|objects|buildinfo|headers)-.+|'
     r'linux-(generic|virtual|kvm|lowlatency|oem|hwe)([-.].*)?|'
@@ -638,11 +636,10 @@ def main():
     parser.add_argument('--list', action='store_true', help='print every row, not only refusals')
     parser.add_argument('--report', type=Path)
     parser.add_argument('--pin', type=Path, default=PIN,
-                        help="the APT pin the image must carry: image/guest/way-boot.pref (default) or "
-                             "the Debian base's image/debian/way-boot.pref")
+                        help="the APT pin the image must carry: image/debian/way-boot.pref")
     args = parser.parse_args()
-    if args.pin.resolve() not in [pin.resolve() for pin in PINS]:
-        print('preview-kernels: ERROR --pin names neither base\'s pin', file=sys.stderr)
+    if args.pin.resolve() != PIN.resolve():
+        print('preview-kernels: ERROR --pin must name the Debian pin', file=sys.stderr)
         return 2
     if not re.fullmatch(r'[0-9][0-9A-Za-z.+~_-]*', args.release):
         print('preview-kernels: ERROR invalid release name', file=sys.stderr)

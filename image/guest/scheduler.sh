@@ -50,51 +50,73 @@ timers=$({
 # before it masks anything and kept for the later steps of this boot in /run (a masked timer is
 # not loaded, and systemd names no unit it would trigger). A timer masked already when the stop
 # reads it (the instance's command line masks the package tool's) cannot start in this boot; its
-# job is read from its files: the last Unit= of its unit file and its drop-ins, in systemd's order.
+# jobs are read as a conservative union of every file that could name one, plus its default.
 dirs='/etc/systemd/system /run/systemd/system /usr/local/lib/systemd/system /usr/lib/systemd/system /lib/systemd/system'
 resolved=/run/way-scheduler-jobs
+file_fail() { echo "WAY-IMAGE FAILED scheduler: $*" >&2; return 1; }
 files_job() {
-    main='' dropins=''
-    for dir in $dirs; do
-        if [ -z "$main" ] && [ -f "$dir/$1" ]; then
-            main=$dir/$1
-        fi
-        for conf in "$dir/$1.d"/*.conf; do
-            [ -f "$conf" ] || continue
-            # A drop-in of a higher place hides one of the same name below it.
-            printf '%s\n' "$dropins" | grep -qx -F "${conf##*/}" || dropins=$(printf '%s\n%s' "$dropins" "${conf##*/}")
-        done
-    done
-    {
-        [ -z "$main" ] || cat "$main"
-        for name in $(printf '%s\n' "$dropins" | grep . | LC_ALL=C sort); do
-            for dir in $dirs; do
-                if [ -f "$dir/$1.d/$name" ]; then
-                    cat "$dir/$1.d/$name"
-                    break
+    timer=$1
+    instance=''
+    case "$timer" in
+    *@*.timer)
+        template=${timer%@*}@.timer
+        instance=${timer#*@}
+        instance=${instance%.timer}
+        case "$instance" in ''|*[!A-Za-z0-9_.-]*) file_fail "$timer: its template instance cannot be expanded"; return 1 ;; esac
+        names="$timer $template" ;;
+    *) names=$timer ;;
+    esac
+    printf '%s\n' "${timer%.timer}.service"
+    for name in $names; do
+        for dir in $dirs; do
+            for file in "$dir/$name" "$dir/$name.d"/*.conf; do
+                [ -e "$file" ] || [ -L "$file" ] || continue
+                if [ -L "$file" ]; then
+                    target=$(readlink "$file") || { file_fail "$file: its link cannot be read"; return 1; }
+                    [ "$target" = /dev/null ] && continue
+                    file_fail "$file: a link other than /dev/null cannot be read exactly"; return 1
                 fi
+                [ -f "$file" ] || { file_fail "$file: not a regular file"; return 1; }
+                values=$(awk -v instance="$instance" '
+                    /^[[:space:]]*#/ { next }
+                    /^[[:space:]]*Unit[[:space:]]*=/ {
+                        value = $0
+                        sub(/^[[:space:]]*Unit[[:space:]]*=[[:space:]]*/, "", value)
+                        sub(/[[:space:]]*$/, "", value)
+                        if (value ~ /%i/ && instance == "") exit 2
+                        gsub(/%i/, instance, value)
+                        if (value ~ /%/ || value !~ /^[A-Za-z0-9_.@:+-]+\.[A-Za-z0-9_-]+$/) exit 2
+                        print value
+                    }
+                ' "$file") || { file_fail "$file: a Unit job cannot be read exactly"; return 1; }
+                [ -z "$values" ] || printf '%s\n' "$values"
             done
         done
-    } | sed -n 's/^[[:space:]]*Unit[[:space:]]*=[[:space:]]*\([^[:space:]]*\).*/\1/p' | tail -n 1
+    done
 }
 job_of() {
     job=''
     if [ -f "$resolved" ]; then
-        job=$(awk -v t="$1" '$1 == t { print $2 }' "$resolved") || return 1
+        job=$(awk -v t="$1" '$1 == t { for (i = 2; i <= NF; i++) print $i }' "$resolved") || return 1
     fi
     [ -z "$job" ] || { printf '%s\n' "$job"; return 0; }
-    case "$(systemctl show -P LoadState "$1")" in
+    load=$(systemctl show -P LoadState "$1") || return 1
+    case "$load" in
     loaded)
-        job=$(systemctl show -P Triggers "$1")
+        job=$(systemctl show -P Triggers "$1") || return 1
         case "$job" in ""|*" "*) return 1 ;; esac ;;
     masked)
-        job=$(files_job "$1")
-        job=${job:-${1%.timer}.service} ;;
+        job=$(files_job "$1") || return 1 ;;
     *) return 1 ;;
     esac
-    # Its real name: the journal records a unit under its own name, never under an alias.
-    id=$(systemctl show -P Id "$job" 2>/dev/null || :)
-    printf '%s\n' "${id:-$job}"
+    # The manager's real names are the journal's names; an error cannot fall back to an alias.
+    canonical=''
+    for candidate in $job; do
+        id=$(systemctl show -P Id "$candidate" 2>/dev/null) || return 1
+        [ -n "$id" ] || return 1
+        canonical="$canonical $id"
+    done
+    printf '%s\n' $canonical | LC_ALL=C sort -u
 }
 [ "${1:-}" != stop ] || rm -f /run/way-scheduler-jobs
 [ "${1:-}" = stop ] || [ -s "$resolved" ] || fail "no record of the timers' jobs from the first step ($resolved)"
@@ -102,8 +124,10 @@ jobs=''
 pairs=''
 for timer in $timers; do
     job=$(job_of "$timer") || fail "the job of $timer cannot be resolved (load state $(systemctl show -P LoadState "$timer"), triggers '$(systemctl show -P Triggers "$timer")')"
-    jobs="$jobs $job"
-    pairs=$(printf '%s\n%s %s' "$pairs" "$timer" "$job")
+    for one in $job; do
+        jobs="$jobs $one"
+        pairs=$(printf '%s\n%s %s' "$pairs" "$timer" "$one")
+    done
 done
 [ "${1:-}" != stop ] || printf '%s\n' "$pairs" | grep . > "$resolved" || [ -z "$timers" ]
 units=$(printf '%s\n' $timers $jobs $daemons | grep . | LC_ALL=C sort -u)

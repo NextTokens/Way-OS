@@ -208,7 +208,23 @@ root_packages() {
     cp /etc/apt/sources.list.d/way-snapshot.sources "$TARGET/etc/apt/sources.list.d/"
     cp /etc/apt/keyrings/way-archive.pgp /etc/apt/keyrings/way-security.pgp "$TARGET/etc/apt/keyrings/"
     cp /etc/apt/apt.conf.d/50way-snapshot "$TARGET/etc/apt/apt.conf.d/"
-    cp /var/lib/apt/lists/*_InRelease /var/lib/apt/lists/*_Packages* "$TARGET/var/lib/apt/lists/"
+    if grep -q -- '--recheck' /way/payload/.way-apt-snapshot.sh; then
+        # The package-source step's record of the lists the pinned archive was set up with: the
+        # recheck in the root (enforce, seal) reads it and requires exactly those lists there.
+        # The record and every list it names, from the builder, same modes; none may be missing.
+        record=/etc/way/archive-list-files
+        [ -f "$record" ] && [ ! -L "$record" ] || fail "the builder has no list record $record"
+        install -d "$TARGET/etc/way"
+        cp -p "$record" "$TARGET$record"
+        while IFS= read -r name; do
+            case "$name" in ''|*/*|.*) fail "the list record names an invalid list: $name";; esac
+            [ -f "/var/lib/apt/lists/$name" ] || fail "the list record names $name, which the builder does not have"
+            cp -p "/var/lib/apt/lists/$name" "$TARGET/var/lib/apt/lists/$name"
+        done < "$record"
+        echo "WAY-IMAGE root lists: $(grep -c . "$record") lists as the list record names them"
+    else
+        cp /var/lib/apt/lists/*_InRelease /var/lib/apt/lists/*_Packages* "$TARGET/var/lib/apt/lists/"
+    fi
     printf '# The package sources of this instance are in /etc/apt/sources.list.d/.\n' > "$TARGET/etc/apt/sources.list"
     install -m 644 guest/way-boot.pref "$TARGET/etc/apt/preferences.d/way-boot.pref"
     recheck enforce

@@ -24,7 +24,7 @@ mkdir -p "$test_payload"
 cp "$payload/bin/way-auditlog" "$payload/bin/probe" "$payload/bin/tpm-fault" "$test_payload/"
 cp tests/way-release/quote-test.sh "$test_payload/test.sh"
 cp tests/way-release/permissive-test.sh tests/way-auditquote/measured.sh "$test_payload/"
-tools_root=${WL_TOOLROOT:-$WL/local/toolroot}
+tools_root=${WL_TOOLROOT:-$WL/local/toolroot-debian}
 case "$tools_root" in /*) ;; *) tools_root=$WL/$tools_root ;; esac
 jitter_lib=
 [ -f "$tools_root/usr/lib/x86_64-linux-gnu/libjitterentropy.a" ] && jitter_lib=-ljitterentropy

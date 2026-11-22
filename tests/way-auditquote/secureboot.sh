@@ -16,7 +16,7 @@ secureboot_keys
 export WL_KERNEL_OUT
 export WL_AUDITQUOTE_OUT=${WL_AUDITQUOTE_OUT:-$WL/local/build/way-auditquote}
 mkdir -p "$WL_SECUREBOOT_SCRATCH/test"
-TOOLS=${WL_TOOLROOT:-$WL/local/toolroot}
+TOOLS=${WL_TOOLROOT:-$WL/local/toolroot-debian}
 case "$TOOLS" in /*) ;; *) TOOLS=$WL/$TOOLS ;; esac
 TOOLROOT=$TOOLS
 if [ ! -f "$TOOLS/usr/lib/systemd/ukify" ]; then

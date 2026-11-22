@@ -188,7 +188,7 @@ def model():
     tool('sign-model', keys, sample, signature, '--work', work, '--manifest', manifest)
     assert signature.stat().st_size > 100
     raw_tr = os.environ.get('WL_TOOLROOT')
-    tr_root = Path(raw_tr) if raw_tr and Path(raw_tr).is_absolute() else ROOT / (raw_tr or 'local/toolroot')
+    tr_root = Path(raw_tr) if raw_tr and Path(raw_tr).is_absolute() else ROOT / (raw_tr or 'local/toolroot-debian')
     fsverity = tr_root / 'usr/bin/fsverity'
     if not fsverity.exists():
         command('sh', ROOT / 'tools/fetch-toolroot.sh')

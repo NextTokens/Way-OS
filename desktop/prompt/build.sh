@@ -21,7 +21,7 @@ WL=$(cd "$(dirname "$0")/../.." && pwd)
 TMPDIR=${WL_PROMPT_SCRATCH:-$WL/local/tmp/way-prompt}
 OUT=${WL_PROMPT_OUT:-$WL/local/build/way-prompt}
 SRC=${WL_KERNEL_SRC:-$WL/linux}
-TOOLROOT=${WL_TOOLROOT:-$WL/local/toolroot}
+TOOLROOT=${WL_TOOLROOT:-$WL/local/toolroot-debian}
 case "$TOOLROOT" in /*) ;; *) TOOLROOT=$WL/$TOOLROOT ;; esac
 PAM_INCLUDE=$TOOLROOT/usr/include
 PAM_LIB=$TOOLROOT/usr/lib/x86_64-linux-gnu
@@ -68,7 +68,7 @@ $RUSTC --edition=2024 $rustflags $rust_static "$WL/desktop/prompt/attention.rs" 
 $CC $cflags $ld_static -I "$OUT/include" "$WL/desktop/prompt/failure.c" "$WL/services/compat/way_audit_kernel.c" -o "$OUT/bin/way-prompt-failure"
 # No C library at all: it is preloaded into the kiosk compositor and defines one function.
 $CC $picflags -nostdlib $ld_shared "$WL/desktop/prompt/no_xwayland.c" -o "$OUT/bin/no-xwayland.so"
-$CC $picflags -I "$PAM_INCLUDE" -I "$OUT/include" "$WL/desktop/prompt/pam_way_rights.c" \
+$CC $picflags -I "$OUT/include" -I "$PAM_INCLUDE" "$WL/desktop/prompt/pam_way_rights.c" \
     $ld_shared -L "$PAM_LIB" -lpam -o "$OUT/pam/pam_way_rights.so"
 $CC $cflags -I "$PAM_INCLUDE" "$WL/desktop/prompt/phrase.c" $ld_pie -L "$PAM_LIB" -lpam -o "$OUT/pam/way-phrase"
 echo 'prompt build: PASS'

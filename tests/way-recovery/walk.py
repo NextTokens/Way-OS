@@ -39,7 +39,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import readback  # noqa: E402
 
 _raw_tr = os.environ.get('WL_TOOLROOT')
-_tr_root = Path(_raw_tr) if _raw_tr and Path(_raw_tr).is_absolute() else ROOT / (_raw_tr or 'local/toolroot')
+_tr_root = Path(_raw_tr) if _raw_tr and Path(_raw_tr).is_absolute() else ROOT / (_raw_tr or 'local/toolroot-debian')
 DEBUGFS = _tr_root / 'usr/sbin/debugfs'
 RECOVER = ROOT / 'tools/preview-recover.py'
 MISSING_INIT = '/way-recovery-missing-init'

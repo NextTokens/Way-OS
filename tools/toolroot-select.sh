@@ -1,29 +1,28 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Which tool root is selected, and whether it is the DEFAULT one: the one rule for every
-# script that may fall back to a program of the development machine (BusyBox, cc, gcc,
-# and what tools/toolroot-bin/ adds). Sourced once WL is the repository root; not run.
+# Which tool root is selected, and whether it is the DEFAULT one: the one rule for
+# scripts that need its programs (BusyBox, cc, gcc, and tools/toolroot-bin/).
+# Sourced once WL is the repository root; not run.
 #
 # toolroot_select
-#   Resolves WL_TOOLROOT as env.sh does (unset or empty: local/toolroot; relative: under WL)
+#   Resolves WL_TOOLROOT as env.sh does (unset or empty: local/toolroot-debian; relative: under WL)
 #   and sets
 #     WL_TOOLROOT_SELECTED  the selected tool root by physical path (links and '.' followed);
-#                           empty when the default is selected and does not exist
+#                           fails when the selected root does not exist
 #     WL_TOOLROOT_DEFAULT   1 when WL_TOOLROOT is unset or empty, or names the same folder as
-#                           local/toolroot by physical path; 0 for ANY other tool root,
+#                           local/toolroot-debian by physical path; 0 for ANY other tool root,
 #                           whatever its name
-#   A selected tool root (WL_TOOLROOT set) that is not a folder: a line on stderr, status 1.
-#   Only a default tool root may fall back to the machine's programs; any other supplies its
-#   own or the caller fails (toolroot_program).
+#   A selected tool root that is not a folder: a line on stderr, status 1.
+#   Every selected root supplies its own programs or the caller fails (toolroot_program).
 # toolroot_program <path inside the tool root> <what>
 #   Prints the selected tool root's file; fails (stderr line naming the fetcher, status 1)
-#   when it is not there. For a non-default tool root only.
+#   when it is not there.
 # toolroot_machine_program <name> [folder to skip]
 #   Prints the machine's <name> from PATH, as the PATH entry (not its link target), skipping
 #   every candidate whose PHYSICAL path is in the given folder (a wrapper's own, also
-#   through a link from elsewhere).
+#   through a link from elsewhere) or the selected tool root.
 
 toolroot_select() {
-    toolroot_default_path="$WL/local/toolroot"
+    toolroot_default_path="$WL/local/toolroot-debian"
     toolroot_path="${WL_TOOLROOT:-$toolroot_default_path}"
     case "$toolroot_path" in
         /*) ;;
@@ -31,11 +30,6 @@ toolroot_select() {
     esac
     toolroot_default_physical=$(cd "$toolroot_default_path" 2>/dev/null && pwd -P) ||
         toolroot_default_physical=
-    if [ -z "${WL_TOOLROOT:-}" ]; then
-        WL_TOOLROOT_SELECTED=$(cd "$toolroot_path" 2>/dev/null && pwd -P) || WL_TOOLROOT_SELECTED=
-        WL_TOOLROOT_DEFAULT=1
-        return 0
-    fi
     WL_TOOLROOT_SELECTED=$(cd "$toolroot_path" 2>/dev/null && pwd -P) || {
         echo "the selected tool root $toolroot_path is not a folder: run sh tools/fetch-toolroot.sh" >&2
         return 1
@@ -72,6 +66,7 @@ toolroot_machine_program() {
         # folder (the wrapper's own folder, also as the current folder or through a link from
         # another folder) is skipped.
         toolroot_real=$(readlink -f -- "$toolroot_dir/$1") || continue
+        case "$toolroot_real" in "$WL_TOOLROOT_SELECTED"/*) continue ;; esac
         if [ -n "$toolroot_skip" ]; then
             case "$toolroot_real" in "$toolroot_skip"/*) continue ;; esac
         fi

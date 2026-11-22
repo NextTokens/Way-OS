@@ -401,17 +401,17 @@ class ToolrootTests(unittest.TestCase):
             return out
 
         tr, llvm, libclang, path, ldlib = probe({})
-        self.assertEqual(tr, str(repo / 'local/toolroot'))
-        self.assertEqual(llvm, '21')
-        self.assertTrue(path.startswith(f'{repo}/local/toolroot/usr/sbin:{repo}/local/toolroot/usr/bin:'))
+        self.assertEqual(tr, str(repo / 'local/toolroot-debian'))
+        self.assertEqual(llvm, '19')
+        self.assertTrue(path.startswith(f'{repo}/tools/toolroot-bin:{repo}/local/toolroot-debian/usr/sbin:'))
 
-        tr2, llvm2, libclang2, path2, ldlib2 = probe({'WL_TOOLROOT': 'local/toolroot-debian'})
-        self.assertEqual(tr2, str(repo / 'local/toolroot-debian'))
-        self.assertEqual(llvm2, '19')
-        self.assertEqual(libclang2, str(repo / 'local/toolroot-debian/usr/lib/llvm-19/lib'))
+        tr2, llvm2, libclang2, path2, ldlib2 = probe({'WL_TOOLROOT': 'local/toolroot'})
+        self.assertEqual(tr2, str(repo / 'local/toolroot'))
+        self.assertEqual(llvm2, '21')
+        self.assertEqual(libclang2, '/usr/lib/llvm-21/lib')
         self.assertTrue(path2.startswith(
-            f'{repo}/local/toolroot-debian/usr/sbin:{repo}/local/toolroot-debian/usr/bin:'))
-        self.assertIn(f'{repo}/local/toolroot-debian/usr/lib/x86_64-linux-gnu/systemd', ldlib2)
+            f'{repo}/tools/toolroot-bin:{repo}/local/toolroot/usr/sbin:'))
+        self.assertIn(f'{repo}/local/toolroot/usr/lib/x86_64-linux-gnu/systemd', ldlib2)
 
 
 def install_toolroot_cc(repo):
@@ -629,36 +629,32 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
         result = pack({'WL_TOOLROOT': str(self.debian)})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('tools/toolroot-select.sh is missing', result.stderr)
-        if self.MACHINE.is_file():
-            result = pack({})
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn(f'mk-initramfs: busybox {self.MACHINE} sha256 ', result.stdout)
-            line = [l for l in result.stdout.splitlines() if l.startswith('mk-initramfs: cc ')][0]
-            self.assertTrue(os.path.realpath(line.split()[2]) == machine_cc(), line)
+        result = pack({})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('tools/toolroot-select.sh is missing', result.stderr)
 
     def test_missing_root_fails(self):
         self.assert_fails_closed('local/no-such-root', 'is not a folder: run sh tools/fetch-toolroot.sh')
 
-    @unittest.skipUnless(MACHINE.is_file(), 'the machine carries no /usr/bin/busybox')
-    def test_default_root_falls_to_machine(self):
+    def test_default_root_takes_debian_busybox(self):
+        shutil.copy2(self.static, self.debian / 'usr/bin/busybox')
         result = self.pack({})
-        self.assertEqual(self.used(result), self.MACHINE)
+        self.assertEqual(self.used(result), self.debian / 'usr/bin/busybox')
         result = self.pack({'WL_TOOLROOT': ''})
-        self.assertEqual(self.used(result), self.MACHINE)
-        # The default named another way (a link to it, a '/.' suffix) is still the default.
+        self.assertEqual(self.used(result), self.debian / 'usr/bin/busybox')
+        # An explicit earlier root cannot take BusyBox from the machine.
         link = self.repo / 'local/default-link'
         if not link.is_symlink():
             link.symlink_to('toolroot')
         for selected in ('local/toolroot', 'local/toolroot/.', 'local/default-link'):
             result = self.pack({'WL_TOOLROOT': selected})
-            self.assertEqual(self.used(result), self.MACHINE, selected)
-            line = [l for l in result.stdout.splitlines() if l.startswith('mk-initramfs: cc ')][0]
-            self.assertEqual(os.path.realpath(line.split()[2]), machine_cc(), selected)
+            self.assertNotEqual(result.returncode, 0, selected)
+            self.assertIn('has no BusyBox', result.stderr, selected)
 
 
 class ToolrootCcTest(unittest.TestCase):
-    """tools/toolroot-bin: cc and gcc follow the selected tool root, fail closed under any
-    other than the default one; tools/helper-origin.sh tells the two compilers apart."""
+    """tools/toolroot-bin: cc and gcc follow the selected tool root, including the
+    default; tools/helper-origin.sh tells the two compilers apart."""
 
     @classmethod
     def setUpClass(cls):
@@ -692,15 +688,19 @@ class ToolrootCcTest(unittest.TestCase):
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               timeout=120, check=False)
 
-    def test_default_root_is_the_machines(self):
-        for selected in (None, '', 'local/toolroot', 'local/toolroot/.', 'local/default-link'):
+    def test_default_root_is_debians(self):
+        for selected in (None, '', 'local/toolroot-debian', 'local/toolroot-debian/.', 'local/debian-alias'):
             extra = {} if selected is None else {'WL_TOOLROOT': selected}
             for name in ('cc', 'gcc'):
                 result = self.run_cc(name, ['--way-resolve'], extra)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(os.path.realpath(result.stdout.strip()), machine_cc(name), (selected, name))
+                self.assertEqual(os.path.realpath(result.stdout.strip()), str(self.driver), (selected, name))
             result = self.run_cc('cc', ['--version'], extra)
             self.assertEqual(result.returncode, 0, result.stderr)
+        for selected in ('local/toolroot', 'local/toolroot/.', 'local/default-link'):
+            result = self.run_cc('cc', ['--way-resolve'], {'WL_TOOLROOT': selected})
+            self.assertNotEqual(result.returncode, 0, selected)
+            self.assertIn('has no C compiler', result.stderr)
 
     def test_other_root_takes_its_compiler(self):
         for selected in ('local/toolroot-debian', 'local/toolroot-debian/.',
@@ -754,18 +754,43 @@ class ToolrootCcTest(unittest.TestCase):
                 argv = argv_file.read_text().splitlines()
                 self.assertEqual(argv[:2], [f'--sysroot={self.debian}', f'-B{self.debian}/usr/bin/'])
                 self.assertEqual(argv[-1], f'-Wl,-rpath-link,{self.debian}/guest/usr/lib/x86_64-linux-gnu')
+            # The same link with no selection is still made by the tool-root compiler.
+            result = self.run_cc('cc', ['-o', 'dyn-default', str(source)], {})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, '')
+            self.assertEqual((self.debian / 'argv').read_text().splitlines()[:2],
+                             [f'--sysroot={self.debian}', f'-B{self.debian}/usr/bin/'])
             # A host tool link: WL_HOST_LINK=1, or a sanitizer: the machine's, said once.
             for args, extra, output in ((['-o', 'host-a'], {'WL_HOST_LINK': '1'}, 'host-a'),
                                         (['-fsanitize=address', '-o', 'host-b'], {}, 'host-b')):
                 argv_file = self.debian / 'argv'
                 if argv_file.exists():
                     argv_file.unlink()
-                env = {'WL_TOOLROOT': 'local/toolroot-debian'}
+                env = {}
                 env.update(extra)
                 result = self.run_cc('cc', args + [str(source)], env)
                 self.assertEqual(result.stderr,
                                  f"toolroot-cc: dynamic link by the machine's compiler: {output}\n")
                 self.assertFalse(argv_file.exists(), args)
+            root_cc = self.debian / 'usr/bin/cc'
+            root_cc.write_text('#!/bin/sh\nexit 42\n', encoding='ascii')
+            root_cc.chmod(0o755)
+            fake_machine = Path(self.tmp.name) / 'machine-bin'
+            fake_machine.mkdir(exist_ok=True)
+            marker = Path(self.tmp.name) / 'machine-cc-used'
+            machine_stub = fake_machine / 'cc'
+            machine_stub.write_text(f'#!/bin/sh\n: > {marker}\n', encoding='ascii')
+            machine_stub.chmod(0o755)
+            try:
+                path = f'{self.wrapper_dir}:{self.debian}/usr/bin:{fake_machine}:{os.defpath}'
+                result = self.run_cc('cc', ['-o', 'host-root-skip', str(source)],
+                                     {'PATH': path, 'WL_HOST_LINK': '1'})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr,
+                                 "toolroot-cc: dynamic link by the machine's compiler: host-root-skip\n")
+                self.assertTrue(marker.exists())
+            finally:
+                root_cc.unlink()
             # A machine library path is refused for a dynamic link too.
             self.refused(['-o', 'dyn-c', str(source), '-L/usr/lib/x86_64-linux-gnu', '-lcurl'], '-L /usr/lib')
         finally:
@@ -884,20 +909,18 @@ class ToolrootCcTest(unittest.TestCase):
             result = subprocess.run([name, '--way-resolve'], env=env, text=True, stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE, timeout=60, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(os.path.realpath(result.stdout.strip()), machine_cc(name))
-        # A program that picks its behaviour from its own name is run by the name found on PATH.
+            self.assertEqual(os.path.realpath(result.stdout.strip()), str(self.driver))
+        # A different program found on PATH cannot displace the selected compiler.
         multi = Path(self.tmp.name) / 'multi'
         multi.mkdir(exist_ok=True)
         (multi / 'multicall').write_text('#!/bin/sh\necho "called as ${0##*/}"\n', encoding='ascii')
         (multi / 'multicall').chmod(0o755)
         if not (multi / 'cc').is_symlink():
             (multi / 'cc').symlink_to('multicall')
-        result = subprocess.run(['cc', '--anything'], env=dict(env, PATH=f"{self.wrapper_dir}:{aliases}:{multi}:/usr/bin:/bin"),
+        result = subprocess.run(['cc', '--way-resolve'], env=dict(env, PATH=f"{self.wrapper_dir}:{aliases}:{multi}:/usr/bin:/bin"),
                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False)
-        self.assertEqual(result.stdout, 'called as cc\n', result.stderr)
-        # An empty PATH component (leading, trailing, doubled colon) is the current folder,
-        # as the shell searches it: a local cc there is found; the wrapper's own folder as the
-        # current folder is skipped.
+        self.assertEqual(result.stdout.strip(), str(self.driver), result.stderr)
+        # An empty PATH component must not let a compiler in the current folder take over.
         local = Path(self.tmp.name) / 'local-cc'
         local.mkdir(exist_ok=True)
         (local / 'cc').write_text('#!/bin/sh\necho local-cc\n', encoding='ascii')
@@ -910,15 +933,15 @@ class ToolrootCcTest(unittest.TestCase):
                 (utils / tool).symlink_to(shutil.which(tool))
         for path in (f':{self.wrapper_dir}:/usr/bin:/bin', f'{self.wrapper_dir}::/usr/bin:/bin',
                      f'{self.wrapper_dir}:{utils}:'):
-            result = subprocess.run(['/bin/sh', str(self.wrapper_dir / 'cc')], env=dict(env, PATH=path),
+            result = subprocess.run(['/bin/sh', str(self.wrapper_dir / 'cc'), '--way-resolve'], env=dict(env, PATH=path),
                                     cwd=local, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     timeout=60, check=False)
-            self.assertEqual(result.stdout, 'local-cc\n', (path, result.stderr))
+            self.assertEqual(result.stdout.strip(), str(self.driver), (path, result.stderr))
         result = subprocess.run(['/bin/sh', str(self.wrapper_dir / 'cc'), '--way-resolve'],
                                 env=dict(env, PATH='::/usr/bin:/bin'), cwd=self.wrapper_dir, text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(os.path.realpath(result.stdout.strip()), machine_cc())
+        self.assertEqual(os.path.realpath(result.stdout.strip()), str(self.driver))
         # A second entry (the guard set, as by an outer run) stops with one line.
         result = subprocess.run(['cc', '--version'], env=dict(env, WL_TOOLROOT_BIN_ACTIVE='cc'),
                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -1161,22 +1184,16 @@ class ToolrootCcTest(unittest.TestCase):
             mode, _obj, _stage, path = line.split(None, 3)
             self.assertEqual(mode, '100755', f'{path} is not executable in the index: PATH would skip it')
 
-    def test_rustc_default_root_is_the_machines(self):
-        found = shutil.which('rustc', path=os.environ.get('PATH', os.defpath))
-        for selected in (None, '', 'local/toolroot', 'local/toolroot/.', 'local/default-link'):
+    def test_rustc_default_root_is_debians(self):
+        for selected in (None, '', 'local/toolroot-debian', 'local/toolroot-debian/.', 'local/debian-alias'):
             extra = {} if selected is None else {'WL_TOOLROOT': selected}
             result = self.run_cc('rustc', ['--way-resolve'], extra)
-            if found is None:
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn('no rustc in PATH', result.stderr)
-            else:
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout.strip(), os.path.realpath(found), selected)
-                # It runs as the machine's rustc (a rustup proxy keeps its name).
-                result = self.run_cc('rustc', ['--version'], extra)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertTrue(result.stdout.startswith('rustc '), result.stdout)
-        self.assertFalse((self.debian / 'rust-argv').exists())
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), str(self.rustc), selected)
+        for selected in ('local/toolroot', 'local/toolroot/.', 'local/default-link'):
+            result = self.run_cc('rustc', ['--way-resolve'], {'WL_TOOLROOT': selected})
+            self.assertNotEqual(result.returncode, 0, selected)
+            self.assertIn('has no Rust compiler', result.stderr)
 
     def test_rustc_other_root_takes_its_compiler(self):
         for selected in ('local/toolroot-debian', 'local/toolroot-debian/.',
@@ -1244,17 +1261,22 @@ class ToolrootCcTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(argv_file.read_text().splitlines()[1:-2], args)
 
-    def test_rustc_empty_path_entry_is_the_current_folder(self):
+    def test_rustc_empty_path_entry_cannot_take_compiler_from_current_folder(self):
         here = Path(self.tmp.name) / 'current-rustc'
         here.mkdir(exist_ok=True)
         (here / 'rustc').write_text('#!/bin/sh\necho "current rustc"\n', encoding='ascii')
         (here / 'rustc').chmod(0o755)
         env = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT', 'WL_TOOLROOT_BIN_ACTIVE')}
         for path in (f'{self.wrapper_dir}::/usr/bin:/bin', f':{self.wrapper_dir}:/usr/bin:/bin'):
+            argv_file = self.debian / 'rust-argv'
+            if argv_file.exists():
+                argv_file.unlink()
             result = subprocess.run([str(self.wrapper_dir / 'rustc'), '--version'], env=dict(env, PATH=path),
                                     cwd=here, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     timeout=60, check=False)
-            self.assertEqual(result.stdout, 'current rustc\n', (path, result.stderr))
+            self.assertNotEqual(result.stdout, 'current rustc\n', (path, result.stderr))
+            self.assertEqual(result.returncode, 0, (path, result.stderr))
+            self.assertEqual(argv_file.read_text().splitlines()[0], f'--sysroot={self.debian}/usr')
 
     def test_rustc_alias_of_the_wrapper_and_the_chain_guard(self):
         aliases = Path(self.tmp.name) / 'rust-aliases'
@@ -1263,14 +1285,10 @@ class ToolrootCcTest(unittest.TestCase):
             (aliases / 'rustc').symlink_to(self.wrapper_dir / 'rustc')
         env = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT', 'WL_TOOLROOT_BIN_ACTIVE')}
         path = f"{self.wrapper_dir}:{aliases}:{env.get('PATH', os.defpath)}"
-        found = shutil.which('rustc', path=env.get('PATH', os.defpath))
-        result = subprocess.run(['rustc', '--version'], env=dict(env, PATH=path), text=True,
+        result = subprocess.run(['rustc', '--way-resolve'], env=dict(env, PATH=path), text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False)
-        if found is None:
-            self.assertIn('no rustc in PATH', result.stderr)
-        else:
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertTrue(result.stdout.startswith('rustc '), result.stdout)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), str(self.rustc))
         # A name already running stops; another name is a call (rustc runs cc as its linker).
         for name, active, refused in (('rustc', 'rustc', True), ('rustc', 'cc', False),
                                       ('cc', 'rustc', False), ('cc', 'rustc:cc', True)):
@@ -1280,7 +1298,7 @@ class ToolrootCcTest(unittest.TestCase):
             if refused:
                 self.assertNotEqual(result.returncode, 0, (name, active))
                 self.assertIn('called again from its own run', result.stderr)
-            elif name == 'cc' or found is not None:
+            else:
                 self.assertEqual(result.returncode, 0, (name, active, result.stderr))
 
     def test_kernel_rust_names(self):

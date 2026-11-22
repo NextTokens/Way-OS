@@ -41,7 +41,7 @@ DEFAULT_SCRATCH = ROOT / 'local/tmp/way-reprobuild'
 def toolroot_dir():
     value = os.environ.get('WL_TOOLROOT')
     if not value:
-        return ROOT / 'local/toolroot'
+        return ROOT / 'local/toolroot-debian'
     path = Path(value)
     return path if path.is_absolute() else ROOT / path
 

@@ -13,7 +13,7 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export TMPDIR=${WL_BRAND_SCRATCH:-$WL/local/tmp/way-brand-test}
-TOOLROOT=${WL_TOOLROOT:-$WL/local/toolroot}
+TOOLROOT=${WL_TOOLROOT:-$WL/local/toolroot-debian}
 case "$TOOLROOT" in /*) ;; *) TOOLROOT=$WL/$TOOLROOT ;; esac
 export PATH="$TOOLROOT/usr/sbin:$TOOLROOT/usr/bin:$PATH" PYTHONDONTWRITEBYTECODE=1
 export LD_LIBRARY_PATH="$TOOLROOT/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"

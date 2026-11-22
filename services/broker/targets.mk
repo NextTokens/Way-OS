@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Included by services/broker/Makefile. The distribution development package is unpacked,
 # never installed on the host; the distribution supplies runtime libraries.
-ASK_ROOT := $(if $(WL_TOOLROOT),$(if $(filter /%,$(WL_TOOLROOT)),$(WL_TOOLROOT),$(abspath ../$(WL_TOOLROOT))),$(abspath ../local/toolroot))
+ASK_ROOT := $(if $(WL_TOOLROOT),$(if $(filter /%,$(WL_TOOLROOT)),$(WL_TOOLROOT),$(abspath ../$(WL_TOOLROOT))),$(abspath ../local/toolroot-debian))
 ASK_OBJS := broker/protocol.o broker/server.o broker/provider_config.o \
             broker/provider_http_json.o broker/json_simple.o \
             broker/broker.o ask/ask.o ask/ai.o

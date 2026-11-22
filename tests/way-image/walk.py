@@ -132,7 +132,7 @@ def install_kiosk_probe(disk, run):
     raw = run / 'kiosk-probe.raw'
     staged = run / 'kiosk-probe.qcow2'
     raw_tr = os.environ.get('WL_TOOLROOT')
-    tr_root = Path(raw_tr) if raw_tr and Path(raw_tr).is_absolute() else ROOT / (raw_tr or 'local/toolroot')
+    tr_root = Path(raw_tr) if raw_tr and Path(raw_tr).is_absolute() else ROOT / (raw_tr or 'local/toolroot-debian')
     debugfs = tr_root / 'usr/sbin/debugfs'
     try:
         subprocess.run(['qemu-img', 'convert', '-O', 'raw', '-S', '4k', str(disk), str(raw)], check=True)
@@ -1120,7 +1120,7 @@ def install_flush_at_stop(disk):
     work.mkdir()
     raw = work / 'disk.raw'
     raw_tr = os.environ.get('WL_TOOLROOT')
-    tr_root = Path(raw_tr) if raw_tr and Path(raw_tr).is_absolute() else ROOT / (raw_tr or 'local/toolroot')
+    tr_root = Path(raw_tr) if raw_tr and Path(raw_tr).is_absolute() else ROOT / (raw_tr or 'local/toolroot-debian')
     debugfs = tr_root / 'usr/sbin/debugfs'
     try:
         (work / 'flush-token').write_text(token + '\n')

@@ -60,17 +60,16 @@ and security reports go through the private channel in `SECURITY.md`.
 - **x86-64 Linux with KVM**, with `/dev/kvm` writable by your ordinary user. Nothing here
   needs root and nothing is installed: the forked kernel runs only in QEMU guests. Do not boot
   it on the machine you build on.
-- **The development distribution.** The scripts are written for an Ubuntu 26.04 LTS host.
-  `tools/fetch-toolroot.sh` fetches named packages of that release with `apt-get download`
-  (checked against the signed package index) and only unpacks them under `local/toolroot`:
-  clang and LLVM 21, bindgen, pahole, flex and bison, the headers the kernel's host tools
-  need, systemd-ukify, e2fsprogs, mtools and others (35 packages, about 40 MB, 160 MB
-  unpacked). On another distribution or release those names may not exist.
+- **The build tool root.** `tools/fetch-toolroot.sh` fetches named Debian packages from
+  pinned, signed snapshot indexes and unpacks them under `local/toolroot-debian`; nothing
+  is installed on the development machine. This is the default selected by `env.sh`.
+  Build steps put `tools/toolroot-bin` first in PATH, so C and Rust compilers come from
+  that root. A dynamic host tool link may use the machine's C compiler only with
+  `WL_HOST_LINK=1` or a sanitizer flag; the wrapper announces that choice.
 - **Programs the scripts call but do not fetch:** `git`, `curl`, `tar` and `xz`, `make`,
-  `gcc`, `python3` with the `cryptography` module (release tests), `qemu-system-x86_64` and
-  `qemu-img`, `swtpm`, a static BusyBox at `/usr/bin/busybox` (only when the selected tool
-  root has none; `local/toolroot-debian` carries Debian's), `sbsign` (release tests), and
-  `rustup` with the toolchain named in `kernel/base.env`, its `rust-src` component and clippy.
+  `python3` with the `cryptography` module (release tests), `qemu-system-x86_64` and
+  `qemu-img`, `swtpm` and `sbsign` (release tests). The selected tool root supplies
+  the static BusyBox and build compilers.
 - **A git identity** (`user.name`, `user.email`): applying the kernel series makes commits.
 - **Disk and time.** About 1 GB of downloads (the kernel release, 162 MB; the packages; the
   distribution's cloud image for the instance suites, about 800 MB), 2.1 GB for the kernel

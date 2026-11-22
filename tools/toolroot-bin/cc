@@ -3,14 +3,13 @@
 # The names cc and gcc of the test path (tools/toolroot-bin/gcc runs this under that name).
 # Put this folder first in PATH, or call the file by its path; the C compiler follows the
 # selected tool root by the rule of tools/toolroot-select.sh (toolroot_select):
-#   - the DEFAULT tool root: the machine's cc or gcc from PATH (this folder skipped);
-#   - ANY OTHER tool root: its Debian GCC (usr/bin/x86_64-linux-gnu-gcc-14) with
+#   - the selected tool root: its Debian GCC (usr/bin/x86_64-linux-gnu-gcc-14) with
 #     --sysroot=<the tool root> and -B<the tool root>/usr/bin/, so headers, start files,
 #     libc.a, libgcc.a, assembler and linker are the tool root's, and the compiler's own
 #     shared libraries from the tool root's library folder; no argument, @file or search
 #     variable may bring in a path of the machine's system folders (toolroot-args.py).
 #     A tool root without that compiler fails; the machine's compiler is never taken for it.
-# A DYNAMIC LINK under a non-default tool root is the tool root's too: the C library's
+# A DYNAMIC LINK under the selected tool root is the tool root's too: the C library's
 # linker script names /lib/<multiarch>/libc.so.6 and /lib64/ld-linux-x86-64.so.2, which the
 # linker reads inside the sysroot, and <root>/lib and <root>/lib64 lead into the guest
 # runtime <root>/guest (tools/fetch-toolroot.py makes them; env.sh names no path there, so
@@ -52,16 +51,7 @@ export WL_TOOLROOT_BIN_ACTIVE
 . "$WL/tools/toolroot-select.sh"
 toolroot_select || exit 1
 
-if [ "$WL_TOOLROOT_DEFAULT" = 1 ]; then
-    found=$(toolroot_machine_program "$name" "$here") || exit 1
-    # The record names the resolved file; the run uses the PATH entry as found (its name).
-    if [ "${1:-}" = --way-resolve ]; then readlink -f -- "$found"; exit 0; fi
-    exec "$found" "$@"
-fi
-
 root=$WL_TOOLROOT_SELECTED
-driver=$(toolroot_program usr/bin/x86_64-linux-gnu-gcc-14 "C compiler") || exit 1
-if [ "${1:-}" = --way-resolve ]; then readlink -f -- "$driver"; exit 0; fi
 
 # Is this a link step, and is it static (see above)? Sets link_step, link_static, output.
 link_kind() {
@@ -103,6 +93,8 @@ if [ "$link_step" = 1 ] && [ "$link_static" = 0 ]; then
     [ -e "$root/lib/x86_64-linux-gnu/libc.so.6" ] && [ -e "$root/lib64/ld-linux-x86-64.so.2" ] ||
         fail "the selected tool root $root has no guest runtime for a dynamic link ($root/lib, $root/lib64 into guest/): run sh tools/fetch-toolroot.sh"
 fi
+driver=$(toolroot_program usr/bin/x86_64-linux-gnu-gcc-14 "C compiler") || exit 1
+if [ "${1:-}" = --way-resolve ]; then readlink -f -- "$driver"; exit 0; fi
 
 # The tool root's own assembler, linker and reader, or a failure (never a search further on).
 for tool in as ld readelf; do

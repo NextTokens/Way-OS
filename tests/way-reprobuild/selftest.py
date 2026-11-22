@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRATCH = Path(os.environ.get('TMPDIR', ROOT / 'local/tmp/way-reprobuild')).resolve()
 _raw_toolroot = os.environ.get('WL_TOOLROOT')
 TOOLROOT = (Path(_raw_toolroot) if _raw_toolroot and Path(_raw_toolroot).is_absolute()
-            else ROOT / (_raw_toolroot or 'local/toolroot'))
+            else ROOT / (_raw_toolroot or 'local/toolroot-debian'))
 DEBUGFS = TOOLROOT / 'usr/sbin/debugfs'
 
 
@@ -1118,10 +1118,11 @@ def stub_env(binary, rustup, **values):
 
 
 def assert_stub_rustc(env):
-    """Refuses to run a build unless the rustc it would run is the stub (never the real rustup
-    proxy with a home of the test's: it would create the home and download a toolchain)."""
+    """Refuses to run a build unless the caller's first rustc is the stub. The host kernel
+    builder retains this proxy before env.sh puts the tool-root wrappers first; a real rustup
+    proxy with this test home would create the home and download a toolchain."""
     stub = env['PATH'].split(os.pathsep)[0] + '/rustc'
-    found = subprocess.run(['sh', '-c', 'WL=$1; . "$WL/env.sh"; command -v rustc', 'sh', str(ROOT)],
+    found = subprocess.run(['sh', '-c', 'command -v rustc'],
                            env=env, capture_output=True, text=True).stdout.strip()
     if found != stub:
         raise RuntimeError(f'the build would run {found or "no rustc"}, not the stub {stub}')

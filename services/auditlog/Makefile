@@ -11,7 +11,7 @@ CFLAGS ?=
 # LINK=static, the default, links the static libraries, for the test guests that carry a build
 # of this machine; the test target is built with LINK=static only.
 LINK := static
-TOOLROOT := $(if $(WL_TOOLROOT),$(if $(filter /%,$(WL_TOOLROOT)),$(WL_TOOLROOT),$(abspath $(ROOT)/$(WL_TOOLROOT))),$(ROOT)/local/toolroot)
+TOOLROOT := $(if $(WL_TOOLROOT),$(if $(filter /%,$(WL_TOOLROOT)),$(WL_TOOLROOT),$(abspath $(ROOT)/$(WL_TOOLROOT))),$(ROOT)/local/toolroot-debian)
 OPENSSL_ROOT := $(TOOLROOT)/usr
 ifeq ($(LINK),static)
 CRYPTO := $(TOOLROOT)/usr/lib/x86_64-linux-gnu/libcrypto.a

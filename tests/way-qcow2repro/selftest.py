@@ -17,7 +17,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 _raw_toolroot = os.environ.get('WL_TOOLROOT')
 TOOLROOT = (Path(_raw_toolroot) if _raw_toolroot and Path(_raw_toolroot).is_absolute()
-            else ROOT / (_raw_toolroot or 'local/toolroot'))
+            else ROOT / (_raw_toolroot or 'local/toolroot-debian'))
 _tr_lib = TOOLROOT / 'usr/lib/x86_64-linux-gnu'
 if _tr_lib.is_dir():
     _existing = os.environ.get('LD_LIBRARY_PATH')

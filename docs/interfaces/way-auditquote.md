@@ -154,7 +154,7 @@ No archive-local check can identify the extender of PCR 13 from a valid quote
 alone, so this remains a documented trust limit.
 
 The service builds without source downloads. It links the distribution's static OpenSSL,
-zlib, zstd and jitterentropy libraries unpacked in `local/toolroot`; the fetch script includes
+zlib, zstd and jitterentropy libraries unpacked in `local/toolroot-debian`; the fetch script includes
 `libjitterentropy3-dev`. RSA-2048 CreatePrimary on each collector start has hardware TPM
 latency cost. Run the test with `WL_KERNEL_SRC` set to `linux/` and
 `WL_KERNEL_OUT` set to its guest kernel build.

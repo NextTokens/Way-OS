@@ -96,8 +96,9 @@ compilers' temporary folder, so that they build from a source folder they cannot
 | `way-prompt`, `way-sak-listener`, `way-prompt-failure`, `no-xwayland.so`, `pam_way_rights.so`, `way-phrase` | `desktop/prompt/build.sh` | `OUT=`, `KERNEL_SRC=`, `PAM_INCLUDE=`, `PAM_LIB=`, `SCRATCH=` |
 | `way-firstboot`, `way-ai-setup`, `way-ai-setup-client`, `way-audit-verify` | `image/programs.sh` | `OUT=`, `KERNEL_SRC=` |
 
-The defaults are the build machine's compilers and the tool root's PAM, OpenSSL and curl
-folders; nothing of the build machine's own include or library folders is named.
+With `env.sh` sourced, the default compilers come from `local/toolroot-debian`; the
+PAM, OpenSSL and curl folders default there too. The builder guest uses its own Debian
+compilers. Nothing of the build machine's own include or library folders is named.
 
 ## The policy
 

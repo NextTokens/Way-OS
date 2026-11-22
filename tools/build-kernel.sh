@@ -66,6 +66,7 @@ check_path "this script's path" "$0"
 resolve "the checkout" "$(dirname -- "$0")/.."
 WL=$resolved
 not_root "the checkout" "$WL"
+kernel_caller_path=$PATH
 . "$WL/env.sh"
 
 NAME="${1:-dev}"
@@ -250,8 +251,34 @@ if [ -n "${HOME:-}" ]; then
     [ "$HOME" = / ] || home_map=$HOME
 fi
 if [ "$rust_from" = rustup ]; then
-    # The kernel's Rust toolchain is rustup's (kernel/base.env names it; rustc on PATH is rustup's
-    # proxy, here and in Kbuild). The proxy takes its home from RUSTUP_HOME, else HOME/.rustup (with
+    # env.sh puts the selected tool root first for C builds. This host kernel
+    # mode has its own checked rustup toolchain: retain the caller's proxy,
+    # skipping the tool-root wrapper and the selected root's packaged rustc.
+    selected_root_physical=$(cd "$WL_TOOLROOT" && pwd -P) ||
+        fail "the selected tool root $WL_TOOLROOT is not a folder"
+    rustup_proxy=
+    old_ifs=$IFS
+    IFS=:
+    for path_dir in $kernel_caller_path; do
+        case "$path_dir" in
+        /*) ;;
+        *) continue ;;
+        esac
+        if [ -x "$path_dir/rustc" ]; then
+            candidate_real=$(readlink -f -- "$path_dir/rustc") || continue
+            case "$candidate_real" in
+            "$WL/tools/toolroot-bin"/*|"$selected_root_physical"/*) continue ;;
+            esac
+            rustup_proxy=$path_dir/rustc
+            break
+        fi
+    done
+    IFS=$old_ifs
+    [ -n "$rustup_proxy" ] || fail "rustup's rustc: refused: no proxy outside the selected tool root on PATH"
+    check_path "rustup's rustc" "$rustup_proxy"
+    rust_make="RUSTC=$rustup_proxy HOSTRUSTC=$rustup_proxy"
+    # The kernel's Rust toolchain is rustup's (kernel/base.env names it; rustup_proxy
+    # is passed to Kbuild explicitly). The proxy takes its home from RUSTUP_HOME, else HOME/.rustup (with
     # HOME unset or empty, from the password database); it creates that home if it is missing, and
     # when the toolchain it is asked for (RUSTUP_TOOLCHAIN, which overrides every other choice) is
     # not installed there it downloads and installs it. So nothing runs rustc until it is certain the
@@ -375,7 +402,7 @@ env_words() {
 # from the environment make will have.
 if [ "$rust_from" = rustup ]; then
     env_words PATH HOME LD_LIBRARY_PATH RUSTUP_TOOLCHAIN RUSTUP_HOME CARGO_HOME
-    rust_sysroot=$(eval "exec env -i $words rustc --print sysroot") || fail "rustc --print sysroot failed"
+    rust_sysroot=$(eval "exec env -i $words '$rustup_proxy' --print sysroot") || fail "rustc --print sysroot failed"
     resolve "the Rust sysroot" "$rust_sysroot"
     [ "$resolved" = "$rust_sysroot" ] ||
         fail "the Rust sysroot $rust_sysroot: refused: reported through a link or with '.' or '..' (it is $resolved), which no map names"

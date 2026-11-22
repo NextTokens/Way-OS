@@ -26,9 +26,8 @@ if [ "${1:-}" != --bounded ]; then
     exec nice -n 10 sh "$0" --bounded
 fi
 # Who compiles and links what follows the selected tool root (tools/toolroot-select.sh).
-# Under the default tool root: as always (the machine's gcc and binutils; the loaders
-# relinked statically). Under any other: every cc and gcc of the two kernel-tree makes and of
-# this script is tools/toolroot-bin's (the tool root's GCC), ld and ar are the tool root's
+# Every cc and gcc of the two kernel-tree makes and of this script is
+# tools/toolroot-bin's (the tool root's GCC), ld and ar are the tool root's
 # binutils (the kernel tools' Makefiles take LD, AR, HOSTLD, HOSTAR from PATH otherwise:
 # libbpf's objects are combined with ld -r), and the loaders are linked DYNAMICALLY against the
 # guest runtime (Debian's static libelf leaves eu_search_tree_init/fini undefined), to be
@@ -37,37 +36,32 @@ fi
 # it is the tool root's dynamic link too and finds its libraries through env.sh.
 . "$WL/tools/toolroot-select.sh"
 toolroot_select || exit 1
-LINK_STATIC=-static
-if [ "$WL_TOOLROOT_DEFAULT" != 1 ]; then
-    PATH="$WL/tools/toolroot-bin:$PATH"
-    LD="$WL_TOOLROOT_SELECTED/usr/bin/x86_64-linux-gnu-ld"
-    AR="$WL_TOOLROOT_SELECTED/usr/bin/x86_64-linux-gnu-ar"
-    for tool in "$LD" "$AR"; do
-        [ -x "$tool" ] || { echo "build-bpf: the selected tool root has no $tool: run sh tools/fetch-toolroot.sh" >&2; exit 1; }
-    done
-    HOSTLD=$LD HOSTAR=$AR
-    export PATH LD AR HOSTLD HOSTAR
-    LINK_STATIC=
-fi
-# The BPF objects' compiler: the tool root's Clang. Under a non-default tool root it gets the
+LINK_STATIC=
+PATH="$WL/tools/toolroot-bin:$PATH"
+LD="$WL_TOOLROOT_SELECTED/usr/bin/x86_64-linux-gnu-ld"
+AR="$WL_TOOLROOT_SELECTED/usr/bin/x86_64-linux-gnu-ar"
+for tool in "$LD" "$AR"; do
+    [ -x "$tool" ] || { echo "build-bpf: the selected tool root has no $tool: run sh tools/fetch-toolroot.sh" >&2; exit 1; }
+done
+HOSTLD=$LD HOSTAR=$AR
+export PATH LD AR HOSTLD HOSTAR
+# The BPF objects' compiler: the tool root's Clang. It gets the
 # tool root as its sysroot (carried in CLANG, so both kernel-tree makes and the Makefile's own
 # include probe, `$(CLANG) -v -E -` turned into -idirafter flags, see it), and the include list
 # it reports must lie inside the tool root or the kernel trees, or the build stops.
 CLANG="$WL_TOOLROOT/usr/bin/clang-$WL_LLVM"
-if [ "$WL_TOOLROOT_DEFAULT" != 1 ]; then
-    CLANG="$CLANG --sysroot=$WL_TOOLROOT_SELECTED"
-    allowed="$WL_TOOLROOT_SELECTED $(cd "$SRC" && pwd -P) $(cd "$KOUT" && pwd -P) $(mkdir -p "$OUT" && cd "$OUT" && pwd -P)"
-    $CLANG -v -E - < /dev/null 2>&1 | sed -n '/search starts here:/,/End of search list./{ s|^ \(/.*\)|\1|p }' > "$TMPDIR/clang-includes"
-    [ -s "$TMPDIR/clang-includes" ] || { echo "build-bpf: $CLANG reported no include folder" >&2; exit 1; }
-    while IFS= read -r dir; do
-        real=$(readlink -m -- "$dir")
-        ok=0
-        for top in $allowed; do
-            case "$real" in "$top"|"$top"/*) ok=1 ;; esac
-        done
-        [ "$ok" = 1 ] || { echo "build-bpf: refused: Clang's include folder $dir ($real) lies outside the selected tool root and the kernel trees" >&2; exit 1; }
-    done < "$TMPDIR/clang-includes"
-fi
+CLANG="$CLANG --sysroot=$WL_TOOLROOT_SELECTED"
+allowed="$WL_TOOLROOT_SELECTED $(cd "$SRC" && pwd -P) $(cd "$KOUT" && pwd -P) $(mkdir -p "$OUT" && cd "$OUT" && pwd -P)"
+$CLANG -v -E - < /dev/null 2>&1 | sed -n '/search starts here:/,/End of search list./{ s|^ \(/.*\)|\1|p }' > "$TMPDIR/clang-includes"
+[ -s "$TMPDIR/clang-includes" ] || { echo "build-bpf: $CLANG reported no include folder" >&2; exit 1; }
+while IFS= read -r dir; do
+    real=$(readlink -m -- "$dir")
+    ok=0
+    for top in $allowed; do
+        case "$real" in "$top"|"$top"/*) ok=1 ;; esac
+    done
+    [ "$ok" = 1 ] || { echo "build-bpf: refused: Clang's include folder $dir ($real) lies outside the selected tool root and the kernel trees" >&2; exit 1; }
+done < "$TMPDIR/clang-includes"
 mkdir -p "$OUT/host"
 # The bootstrap supports offline BTF dumping and skeleton generation. No probe
 # or load command is run here. Its dependencies are all from the kernel tree.

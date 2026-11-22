@@ -18,7 +18,7 @@ cp "$WL/tests/way-auditquote/guest-run.sh" "$PAYLOAD/run.sh"
 cp "$WL/tests/way-auditquote/bases" "$PAYLOAD/"
 cp "$WL/tests/way-auditquote/tamper.py" "$PAYLOAD/"
 cp "$WL/tests/way-auditquote/replay.py" "$WL/tests/way-auditquote/replay-forge.sh" "$PAYLOAD/"
-TOOLROOT=${WL_TOOLROOT:-$WL/local/toolroot}
+TOOLROOT=${WL_TOOLROOT:-$WL/local/toolroot-debian}
 case "$TOOLROOT" in /*) ;; *) TOOLROOT=$WL/$TOOLROOT ;; esac
 jitter_lib=
 [ -f "$TOOLROOT/usr/lib/x86_64-linux-gnu/libjitterentropy.a" ] && jitter_lib=-ljitterentropy

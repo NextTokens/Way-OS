@@ -66,7 +66,7 @@ if variant == "baseline":
                     "-o", str(baseline / "way-prompt")], env=env, check=True)
     library = Path(env["WL_AUDITLOG_OUT"])
     raw_tr = os.environ.get("WL_TOOLROOT")
-    tr_root = Path(raw_tr) if raw_tr and Path(raw_tr).is_absolute() else root / (raw_tr or "local/toolroot")
+    tr_root = Path(raw_tr) if raw_tr and Path(raw_tr).is_absolute() else root / (raw_tr or "local/toolroot-debian")
     tr_lib = tr_root / "usr/lib/x86_64-linux-gnu"
     jitter = ["-l", "static=jitterentropy"] if (tr_lib / "libjitterentropy.a").is_file() else []
     subprocess.run(["rustc", "--edition=2021", "-D", "warnings", "-O",

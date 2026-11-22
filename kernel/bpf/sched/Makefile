@@ -8,23 +8,20 @@ BIN := $(OUT)/build/bin
 SCX := $(SRC)/tools/sched_ext
 HEADERS := $(wildcard $(SCX)/include/scx/*.h)
 # The C library's multiarch headers follow the selected tool root (WL_TOOLROOT, by the rule
-# of tools/toolroot-select.sh): /usr/include/x86_64-linux-gnu under the default one, the tool
-# root's own folder under any other. A caller's MULTIARCH_INCLUDE outside a non-default tool
-# root's headers is refused.
+# of tools/toolroot-select.sh): the selected root's own folder. A caller's
+# MULTIARCH_INCLUDE outside that root's headers is refused.
 WL_REPO := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/../../..)
 SELECTED_INCLUDE := $(shell sh $(WL_REPO)/tools/toolroot-closure.sh --include)
 ifeq ($(SELECTED_INCLUDE),)
 $(error no C header folder for the selected tool root (sh tools/toolroot-closure.sh --include))
 endif
 MULTIARCH_INCLUDE ?= $(SELECTED_INCLUDE)/x86_64-linux-gnu
-ifneq ($(SELECTED_INCLUDE),/usr/include)
 ifeq ($(filter $(SELECTED_INCLUDE)/%,$(abspath $(MULTIARCH_INCLUDE))),)
 $(error MULTIARCH_INCLUDE $(MULTIARCH_INCLUDE) lies outside the selected tool root's headers $(SELECTED_INCLUDE))
 endif
 # Physically (links and '..' followed), by the helper's --inside rule.
 ifneq ($(shell sh $(WL_REPO)/tools/toolroot-closure.sh --inside '$(MULTIARCH_INCLUDE)' >/dev/null 2>&1 && echo inside),inside)
 $(error MULTIARCH_INCLUDE $(MULTIARCH_INCLUDE) is missing or resolves outside the selected tool root (links followed))
-endif
 endif
 BPF_FLAGS := -g -O2 -target bpf -mcpu=v3 -D__TARGET_ARCH_x86 \
 	-I$(INC) -I$(SCX)/include -I$(SCX)/include/bpf-compat \
@@ -36,9 +33,8 @@ USER_FLAGS := -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter \
 	-I$(INC) -I$(SCX)/include -I$(SRC)/tools/include -I$(SRC)/tools/include/uapi \
 	-fdebug-prefix-map=$(CURDIR)=.
 LIBS := $(OUT)/build/obj/libbpf/libbpf.a -lelf -lz -lzstd -lpthread
-# The loaders' link: static by default; tools/build-bpf.sh passes STATIC= under a
-# non-default tool root (a dynamic link against its guest runtime).
-STATIC ?= -static
+# The loaders link against the selected tool root's guest runtime.
+STATIC ?=
 all: $(BIN)/scx_way
 ifeq ($(TEST),1)
 all: $(OUT)/build/test-bin/scx_broken

@@ -39,13 +39,13 @@ The development kernel already enables sched_ext, BPF, and BTF. Without a
 `local/build/kernel-dev`, built by `tools/kernel-variant.sh` when absent.
 `WL_BPF_OUT` defaults to `local/build/bpf-way-sched`. The build script:
 
-- Builds the kernel tree's bootstrap bpftool and libbpf, using distribution
-  tools already unpacked in `local/toolroot`. No new packages were needed.
+- Builds the kernel tree's bootstrap bpftool and libbpf, using Debian
+  tools already unpacked in `local/toolroot-debian`.
 - Explicitly supplies the selected build's `vmlinux` to the in-tree sched_ext
   Makefile. Generates `build/include/vmlinux.h` from that file, including when
   switching to an older build, via `VMLINUX_BTF="$KOUT/vmlinux"` rather than host kernel BTF.
 - Uses the in-tree Makefile and headers for `scx_simple`, then compiles
-  `scx_way`. Both loaders are static ELF binaries in `build/bin/`; their BPF
+  `scx_way`. Both loaders are Debian linked ELF binaries in `build/bin/`; their BPF
   programs are embedded in their generated skeletons.
 - Uses a user scope capped at 8 GiB and eight CPUs by default. The fallback
   bounds address space and make parallelism. The kernel build uses the

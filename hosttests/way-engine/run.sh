@@ -12,8 +12,9 @@ set -eu
 
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 . "$WL/kernel/base.env"
-CARGO_TARGET_DIR="$WL/local/build/hosttests-way-engine"
-export CARGO_TARGET_DIR
+CARGO_TARGET_DIR="${WL_HOSTTESTS_ENGINE_TARGET:-$WL/local/build/hosttests-way-engine}"
+CARGO_INCREMENTAL=0
+export CARGO_TARGET_DIR CARGO_INCREMENTAL
 cd "$WL/hosttests/way-engine"
 
 cargo_() { cargo "+$WL_RUST_TOOLCHAIN" "$@"; }

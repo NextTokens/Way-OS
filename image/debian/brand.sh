@@ -47,7 +47,14 @@ build() {
     case "${SOURCE_DATE_EPOCH:-}" in ''|*[!0-9]*) fail 'the brand build has no source date';; esac
     build=$(cat brand-src/build-id)
     case "$build" in *[!0-9a-f]*|'') fail 'the brand build has no commit id';; esac
-    # The build tool from the snapshot (the only package source here).
+    # The build tool from the snapshot (the only package source here). Immediately before this,
+    # the brand's one package transaction, the indexes in use are checked against the pins again
+    # (the image pin unit's --recheck, step brand-build; its build-console.py list requires the
+    # line). Where the staged snapshot script has no --recheck yet, there is none to make.
+    if grep -q -- '--recheck <step>' /way/payload/.way-apt-snapshot.sh; then
+        sh /way/payload/.way-apt-snapshot.sh --recheck brand-build ||
+            fail 'the package indexes in use are not the pinned ones (before the brand build)'
+    fi
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-pil \
         > "$WAY_RESULTS/brand-build-tools.log" 2>&1 || {
         tail -5 "$WAY_RESULTS/brand-build-tools.log"; fail 'python3-pil could not be installed for the brand build';

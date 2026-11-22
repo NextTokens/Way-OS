@@ -83,6 +83,34 @@ DESKTOP_BRAND = []
 DEBIAN_WALLPAPER = f"'file:///usr/share/backgrounds/waylinux/waylinux-{screens.brand.conf()['DESKTOP_WALLPAPER']}.png'"
 
 
+# The serial console of the Debian image speaks the brand (unit B6): the issue line before each
+# login prompt is the brand's PRETTY_NAME, the message of the day is the brand's attribution
+# (its not-affiliated sentence; neither of Debian's own motd sentences), and a systemd
+# "Welcome to" banner, if one is shown, names no base. The kernel's own log is not this check's.
+DEBIAN_MOTD = ('The programs included with the Debian GNU/Linux system', 'Debian GNU/Linux comes with ABSOLUTELY NO WARRANTY')
+
+
+def serial_brand_faults(text):
+    """What in the console text up to the first shell prompt is not the brand's (empty: none)."""
+    values = screens.brand.conf(base='debian')
+    pretty = values['PRETTY_NAME']
+    text = Boot.clean(text.replace('\r', ''))
+    faults = []
+    issues = [line for line in text.splitlines() if re.search(r' ttyS\d+\s*$', line)]
+    if not issues:
+        faults.append('no issue line before the login prompt')
+    faults += [f'issue line {line.strip()!r} is not the brand\'s' for line in issues
+               if not line.startswith(pretty + ' ') or re.search(r'\b(Debian|Ubuntu)\b', line)]
+    faults += [f'Debian\'s message of the day: {sentence!r}' for sentence in DEBIAN_MOTD if sentence in text]
+    attribution = ' '.join(screens.brand.legal(values, 'debian').split())
+    flat = ' '.join(text.split())
+    not_affiliated = attribution.split('. ')[-2] if attribution.count('. ') >= 2 else attribution
+    if not_affiliated not in flat:
+        faults.append(f'the brand\'s attribution is not on the console ({not_affiliated[:60]!r})')
+    faults += [f'banner {line.strip()!r}' for line in text.splitlines()
+               if 'Welcome to' in line and re.search(r'\b(Debian|Ubuntu)\b', line)]
+    return faults
+
 def trusted_notice(image):
     try:
         assert image.getpixel((20, 20)) == (21, 38, 56)
@@ -324,6 +352,10 @@ class Boot:
         self.send('stty -echo')
         time.sleep(.1)
         self.logged_in = True
+        if BASE == 'debian':
+            faults = serial_brand_faults(self.text())
+            assert not faults, f'the serial console is not the brand\'s: {faults}; see {self.run}'
+            print('walk: the serial console speaks the brand (issue, message of the day)', flush=True)
         self.command('id -u')
         if hasattr(self, 'setup_choices'):
             ai, agents = ('enabled' if value == 'yes' else 'disabled'

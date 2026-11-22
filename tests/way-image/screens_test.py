@@ -129,6 +129,28 @@ def main():
         print(f"screens test: {'ok' if got == good else 'FAIL'} the walk's desktop settings: {name} (taken={got})")
         if got != good:
             FAILED.append(f'desktop settings: {name}')
+    # The serial console (walk.py, serial_brand_faults): the brand's issue line and attribution
+    # pass; Debian's issue line, Debian's message of the day, a base in a systemd banner, or no
+    # attribution fail.
+    values = screens.brand.conf(base='debian')
+    ours_issue = f"{values['PRETTY_NAME']} waylinux ttyS0\n\nwaylinux login: wayuser\nPassword:\n"
+    motd = '\n' + screens.brand.legal(values, 'debian') + '\n'
+    prompt = 'wayuser@waylinux:~$ '
+    debian_motd = ('\nThe programs included with the Debian GNU/Linux system are free software;\n'
+                   'Debian GNU/Linux comes with ABSOLUTELY NO WARRANTY, to the extent\n')
+    for name, text, good in (
+            ("the brand's console", ours_issue + motd + prompt, True),
+            ("the brand's console with escapes and returns", '\x1b[0m' + ours_issue.replace('\n', '\r\n') + motd + prompt, True),
+            ("Debian's issue line", 'Debian GNU/Linux 13 waylinux ttyS0\n\nwaylinux login: wayuser\n' + motd + prompt, False),
+            ("Debian's message of the day", ours_issue + debian_motd + prompt, False),
+            ("Debian's message of the day beside ours", ours_issue + motd + debian_motd + prompt, False),
+            ('a systemd banner naming the base', 'Welcome to Debian GNU/Linux 13 (trixie)!\n' + ours_issue + motd + prompt, False),
+            ('no attribution', ours_issue + '\n' + prompt, False),
+            ('no issue line', motd + prompt, False)):
+        got = not walk.serial_brand_faults(text)
+        print(f"screens test: {'ok' if got == good else 'FAIL'} the serial console: {name} (taken={got})")
+        if got != good:
+            FAILED.append(f'serial console: {name}')
     print('screens test: ' + ('PASS' if not FAILED else f'FAIL ({", ".join(FAILED)})'))
     sys.exit(1 if FAILED else 0)
 

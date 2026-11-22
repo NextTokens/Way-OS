@@ -1183,6 +1183,13 @@ screen:
   name another logo, so only the screen shows which one won. Controls: no logo, another logo of
   text, the wordmark 40 pixels off and the desktop fail (`screens_test.py`); on the kept
   screenshots, Debian 13's and the earlier base's greeters fail and ours pass.
+- **The serial console speaks the brand** (`walk.serial_brand_faults`, at each serial login): the
+  issue line before the login prompt is the brand's `PRETTY_NAME` and names no base; the message
+  of the day carries the brand's not-affiliated sentence and neither of Debian's own motd
+  sentences; a systemd "Welcome to" banner names no base. The kernel's own log is not this
+  check's. Controls (`screens_test.py`): Debian's issue line, Debian's message of the day (alone
+  or beside ours), a banner naming the base, no attribution and no issue line fail; today's
+  Debian image's kept consoles fail on all four counts.
 - **The session starts in the Overview** on Shell 48: right after a login (the image walk's and the
   seats walk's logins, `wait_desktop(from_login=True)`), a screen the Overview detector recognises
   (the colour over the centre, a darkened side) is left with Esc, as a person would, and noted in

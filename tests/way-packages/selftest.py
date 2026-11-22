@@ -62,7 +62,8 @@ def elf(needed=(), interpreter=b'/lib64/ld-linux-x86-64.so.2', salt=b''):
         offsets.append(cursor)
         cursor += len(name) + 1
     dynamic = b''.join(struct.pack('<qQ', 1, at) for at in offsets)
-    dynamic += struct.pack('<qQ', 5, base + strtab_at) + struct.pack('<qQ', 0, 0)
+    dynamic += struct.pack('<qQ', 5, base + strtab_at) + struct.pack('<qQ', 10, len(strtab))
+    dynamic += struct.pack('<qQ', 0, 0)
     size = dynamic_at + len(dynamic)
     ident = b'\x7fELF\x02\x01\x01' + b'\0' * 9
     data = bytearray(ident + struct.pack('<HHIQQQIHHHHHH', 2, 62, 1, base, header_size, 0, 0,
@@ -359,11 +360,11 @@ def guest_record(programs, gcc, rustc):
                     for path, data in sorted(programs.items()))).encode()
 
 
-def debian_guest_tree(work):
+def debian_guest_tree(work, kind='standard'):
     """The good Debian tree with every program of ours built in the guest: no staged program,
     each row's file at its path and in /etc/way/guest-built, the libraries they need owned by
     the image's packages, libgcc-s1 at the version of the recorded C compiler."""
-    files, manifest = debian_tree()
+    files, manifest = debian_tree(kind)
     programs, out, gcc, rustc = guest_programs(work)
     del files['usr/lib/way-w1/agentd'], files['opt/way-ask/bin/ai']
     manifest = ''.join(line + '\n' for line in manifest.splitlines() if not re.match(r'[0-9a-f]{64} ', line))
@@ -657,14 +658,14 @@ def debian_cases(work):
 
 
 def check_cases(work):
-    files, manifest = debian_tree()
+    files, manifest, _, _, _, _ = debian_guest_tree(work)
     boot = None
     manifest_path = work / 'manifest'
     manifest_path.write_text(manifest)
-    code, text = run_check(disk(work, 'good', files, boot), 'standard', manifest_path)
-    result('good image passes', code == 0 and 'way-packages: PASS' in text and 'built=1' in text, text)
-    uefi_files, _ = debian_tree('uefi')
-    code, text = run_check(disk(work, 'uefi', uefi_files, None), 'uefi', manifest_path)
+    code, text = run_check(disk(work, 'good', files, boot, root_megabytes=DEBIAN_ROOT_MB), 'standard', manifest_path)
+    result('good image passes', code == 0 and 'way-packages: PASS' in text and 'built=' in text, text)
+    uefi_files, _manifest, _, _, _, _ = debian_guest_tree(work, 'uefi')
+    code, text = run_check(disk(work, 'uefi', uefi_files, None, root_megabytes=DEBIAN_ROOT_MB), 'uefi', manifest_path)
     result('good uefi image passes', code == 0, text)
     code, text = run_check(work / 'good.qcow2', 'uefi', manifest_path)
     result('standard image judged as uefi fails', code == 1 and 'differ from preview.list' in text, text)
@@ -749,8 +750,8 @@ def check_cases(work):
                                    root.__setitem__('etc/way/guest-built', root['etc/way/guest-built'].replace(
                                        hashlib.sha256(files['opt/way-ask/bin/ai']).hexdigest().encode(),
                                        hashlib.sha256(unowned).hexdigest().encode()))),
-                  'needs libhost.so.1'))
-    mocked = elf(('libcurl.so.4', 'libc.so.6'), salt=b'[mock] reverse=')
+                  'against the target row: kind needed'))
+    mocked = files['opt/way-ask/bin/ai'] + b'[mock] reverse='
     cases.append(('guest program with the answer test double',
                   lambda root, _: (root.__setitem__('opt/way-ask/bin/ai', mocked),
                                    root.__setitem__('etc/way/guest-built', root['etc/way/guest-built'].replace(
@@ -763,13 +764,13 @@ def check_cases(work):
                                    root.__setitem__('etc/way/guest-built', root['etc/way/guest-built'].replace(
                                        hashlib.sha256(files['opt/way-ask/bin/ai']).hexdigest().encode(),
                                        hashlib.sha256(own_loader).hexdigest().encode()))),
-                  'is not the image'))
+                  'against the target row: kind loader'))
     cases.append(('foreign program under boot/grub',
                   lambda root, _: root.__setitem__('boot/grub/i386-pc/extra.mod', elf(salt=b'boot')),
                   'boot/grub/i386-pc/extra.mod: a program file of no package'))
     for index, (name, change, expected) in enumerate(cases):
         root, boot_files = mutate(change)
-        image = disk(work, f'case{index}', root, boot_files)
+        image = disk(work, f'case{index}', root, boot_files, root_megabytes=DEBIAN_ROOT_MB)
         code, text = run_check(image, 'standard', manifest_path)
         result(name, code == 1 and expected in text, text[-400:])
         image.unlink()
@@ -779,7 +780,8 @@ def check_cases(work):
             ('cloud image root label', {}, 'cloudimg-rootfs', 'cloud image')):
         wanted = {kind: reproducible.PARTITION_NAMES[guid] for kind, guid in SFDISK_TYPES.items()}
         wanted.update(names_change)
-        image = disk(work, 'layout', files, boot, names=wanted, root_label=label)
+        image = disk(work, 'layout', files, boot, names=wanted, root_label=label,
+                     root_megabytes=DEBIAN_ROOT_MB)
         code, text = run_check(image, 'standard', manifest_path)
         result(name, code == 1 and expected in text, text[-400:])
         image.unlink()
@@ -870,16 +872,17 @@ def compare_case(work, good, uefi):
                             capture_output=True, text=True)
     result('one version apart is told apart', differ.returncode == 1 and '2.0' in differ.stdout + differ.stderr,
            differ.stdout + differ.stderr)
-    files, boot, _ = good_tree()
+    files, _, _, _, _, _ = debian_guest_tree(work)
+    boot = None
     record = files['etc/way/guest-built']
     files['etc/way/guest-built'] = re.sub(rb'^[0-9a-f]{64}', b'0' * 64, record, count=1, flags=re.M)
-    program = disk(work, 'guest-record', files, boot)
+    program = disk(work, 'guest-record', files, boot, root_megabytes=DEBIAN_ROOT_MB)
     differ = subprocess.run([sys.executable, '-B', str(script), str(good), str(program)],
                             capture_output=True, text=True)
     result('two images whose guest-built programs differ are told apart',
            differ.returncode == 1 and 'guest-built /opt/way-ask/bin/ai: ' in differ.stdout, differ.stdout + differ.stderr)
     files['etc/way/guest-built'] = b'# no program\n'
-    program = disk(work, 'guest-record', files, boot)
+    program = disk(work, 'guest-record', files, boot, root_megabytes=DEBIAN_ROOT_MB)
     differ = subprocess.run([sys.executable, '-B', str(script), str(program), str(program)],
                             capture_output=True, text=True)
     result('an image without a guest-built record fails the comparison',

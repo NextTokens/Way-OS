@@ -464,7 +464,7 @@ def payload_cases(work):
     files is refused."""
     tracked = image_check.tracked_extension()
 
-    def staged(name, change):
+    def staged(name, change, env=None):
         folder = work / f'payload-{name}'
         shutil.rmtree(folder, ignore_errors=True)
         (folder / 'src/services').mkdir(parents=True)
@@ -476,7 +476,7 @@ def payload_cases(work):
             shutil.copyfile(ROOT / 'desktop/extension' / member, folder / 'extension' / member)
         change(folder)
         done = subprocess.run([sys.executable, '-B', str(ROOT / 'image/packages/check.py'), '--payload', str(folder)],
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, env=env)
         shutil.rmtree(folder)
         return done.returncode, done.stdout + done.stderr
     code, text = staged('good', lambda folder: None)
@@ -498,6 +498,13 @@ def payload_cases(work):
     code, text = staged('case', lambda folder: (folder / 'extension' / sorted(tracked)[0]).unlink())
     result('staging: a tracked file of the extension missing is refused',
            code == 1 and 'a tracked file of desktop/extension that is not staged' in text, text)
+    code, text = staged('case', lambda folder: shutil.rmtree(folder / 'extension'))
+    result('staging: a payload without the extension folder is refused',
+           code == 1 and all(f'extension/{member}: a tracked file of desktop/extension that is not staged' in text
+                             for member in tracked), text)
+    code, text = staged('case', lambda folder: None, env=dict(os.environ, PATH='/nonexistent'))
+    result('staging: with no git to list the extension\'s tracked files the check fails closed',
+           code == 1 and 'the tracked files of desktop/extension cannot be listed' in text, text)
     for name, change, expected in (
             ('a program of the build machine in bin/',
              lambda folder: ((folder / 'bin').mkdir(), (folder / 'bin/agentd').write_bytes(elf(salt=b'host'))),
@@ -801,6 +808,21 @@ def compare_case(work, good, uefi):
     differ = subprocess.run([sys.executable, '-B', str(script), str(good), str(version)],
                             capture_output=True, text=True)
     result('one version apart is told apart', differ.returncode == 1 and '2.0' in differ.stdout + differ.stderr,
+           differ.stdout + differ.stderr)
+    files, boot, _ = good_tree()
+    record = files['etc/way/guest-built']
+    files['etc/way/guest-built'] = re.sub(rb'^[0-9a-f]{64}', b'0' * 64, record, count=1, flags=re.M)
+    program = disk(work, 'guest-record', files, boot)
+    differ = subprocess.run([sys.executable, '-B', str(script), str(good), str(program)],
+                            capture_output=True, text=True)
+    result('two images whose guest-built programs differ are told apart',
+           differ.returncode == 1 and 'guest-built /opt/way-ask/bin/ai: ' in differ.stdout, differ.stdout + differ.stderr)
+    files['etc/way/guest-built'] = b'# no program\n'
+    program = disk(work, 'guest-record', files, boot)
+    differ = subprocess.run([sys.executable, '-B', str(script), str(program), str(program)],
+                            capture_output=True, text=True)
+    result('an image without a guest-built record fails the comparison',
+           differ.returncode == 1 and 'no program recorded in etc/way/guest-built of both images' in differ.stdout,
            differ.stdout + differ.stderr)
 
 

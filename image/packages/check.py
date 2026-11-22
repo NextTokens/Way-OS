@@ -59,7 +59,8 @@ for the builder guest. It refuses a regular file that begins as an ELF object or
 archive (the kernel image is neither), any entry that is not a regular file or a folder (a link,
 a special file), and in extension/ (the desktop extension) any member that is not one of the
 tracked files of desktop/extension (git ls-files, read here), whatever its bytes, and a tracked
-one that is missing. It reads the first bytes of each file only: it does not look inside a tar,
+one that is missing (an absent folder is missing all of them). When the tracked files cannot be
+listed, or none is listed, the check fails. It reads the first bytes of each file only: it does not look inside a tar,
 a compressed file or a script.
 
 The comparison of a program's compiler records shows which toolchain made the file, not where it
@@ -126,11 +127,37 @@ def load_policy():
     return {row['path'].lstrip('/'): row for row in rows.values()}
 
 
+class Unlisted(Exception):
+    """The tracked files a staged folder must hold cannot be listed: the check fails closed."""
+
+
 def tracked_extension():
-    """The tracked files of desktop/extension, relative to it (what image/build.sh stages)."""
-    listing = subprocess.run(['git', '-C', str(ROOT / 'desktop'), 'ls-files', '-z', 'extension'],
-                             capture_output=True, check=True).stdout.decode()
-    return {name[len('extension/'):] for name in listing.split('\0') if name}
+    """The tracked files of desktop/extension, relative to it (what image/build.sh stages); never
+    empty. Raises Unlisted when git cannot list them or lists none."""
+    try:
+        listing = subprocess.run(['git', '-C', str(ROOT / 'desktop'), 'ls-files', '-z', 'extension'],
+                                 capture_output=True, check=True).stdout.decode()
+    except (OSError, subprocess.CalledProcessError, UnicodeDecodeError) as error:
+        raise Unlisted(f'the tracked files of desktop/extension cannot be listed: {error}') from None
+    names = {name[len('extension/'):] for name in listing.split('\0') if name}
+    if not names:
+        raise Unlisted('git lists no tracked file of desktop/extension')
+    return names
+
+
+def staged_members(root, folder, wanted, source):
+    """A staged folder against the exact set of files that may be staged there: every other
+    member is refused whatever its bytes, and every missing one; an absent folder holds none."""
+    staged = root / folder
+    present = set()
+    if staged.is_symlink() or (staged.exists() and not staged.is_dir()):
+        return [(folder, 'not a folder')]
+    if staged.is_dir():
+        present = {str(path.relative_to(staged)) for path in staged.rglob('*')
+                   if not path.is_dir() or path.is_symlink()}
+    return ([(f'{folder}/{name}', f'not a tracked file of {source}') for name in sorted(present - wanted)] +
+            [(f'{folder}/{name}', f'a tracked file of {source} that is not staged')
+             for name in sorted(wanted - present)])
 
 
 def staged_compiled(folder):
@@ -138,17 +165,8 @@ def staged_compiled(folder):
     a file that begins as an ELF object or an object archive, an entry that is not a regular file
     or a folder, a member of extension/ that is not a tracked file of desktop/extension, and a
     tracked one that is missing there."""
-    found = []
     root = Path(folder)
-    extension = root / 'extension'
-    if extension.is_dir():
-        wanted = tracked_extension()
-        present = {str(path.relative_to(extension)) for path in extension.rglob('*')
-                   if not path.is_dir() or path.is_symlink()}
-        found += [(f'extension/{name}', 'not a tracked file of desktop/extension')
-                  for name in sorted(present - wanted)]
-        found += [(f'extension/{name}', 'a tracked file of desktop/extension that is not staged')
-                  for name in sorted(wanted - present)]
+    found = staged_members(root, 'extension', tracked_extension(), 'desktop/extension')
     for path in sorted(root.rglob('*')):
         mode = path.lstat().st_mode
         name = str(path.relative_to(root))
@@ -688,7 +706,11 @@ def main():
     if argv[:1] == ['--payload']:
         if len(argv) != 2 or not Path(argv[1]).is_dir():
             raise SystemExit('usage: check.py --payload FOLDER')
-        found = staged_compiled(argv[1])
+        try:
+            found = staged_compiled(argv[1])
+        except Unlisted as error:
+            print(f'way-packages: FAIL {error}', file=sys.stderr)
+            sys.exit(1)
         for name, what in found[:20]:
             print(f'way-packages: FAIL staged {name}: {what}', file=sys.stderr)
         if found:

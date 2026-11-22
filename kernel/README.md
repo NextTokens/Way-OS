@@ -66,6 +66,12 @@
   project's own `WL_*` variables are read by the script and not passed on.
   `KCFLAGS`, `KCPPFLAGS` and `KRUSTFLAGS` set by a caller are refused, not merged: the script
   sets them to its prefix maps (docs/interfaces/way-reprobuild.md, with the paths it refuses).
+- **External modules** (`+<folder>` in `kernel/variants.conf`, `WL_KERNEL_MODULES`): a folder of
+  the checkout with a Kbuild file is built after the kernel, in the same run, into
+  `<output>/extmod/<folder>/` (with the default targets only); a guest build builds it in the
+  builder guest and gives its modules back in the manifest, the record naming each folder by the
+  digest of its files. The suites copy their module from there and compile nothing against an
+  output; a variant without a module folder is built exactly as before (same manifest).
 - **The guest build** (`WL_KERNEL_BUILDER=guest`, `tools/build-kernel-guest.sh`): the same
   configuration is built in the Debian builder guest (`tools/guest/build-kernel.sh`) with
   Debian's tools from the pinned archive snapshot (`tools/instance/debian/archive-pins`), each at

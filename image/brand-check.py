@@ -1416,6 +1416,10 @@ def main(argv=None):
             Path(state['json']).write_text(json.dumps(report, indent=2) + '\n')
         except BaseException:  # noqa: B036
             status, lines = 1, [refusal('the report file could not be written')]
+    # A signal recorded while the guard was off (during the clean-up or the report) ends the
+    # check as a signal does: never a PASS of an interrupted run.
+    if GUARD['pending']:
+        status, lines = 1, [refusal(f'interrupted by signal {signal_name(GUARD["pending"])}')]
     return deliver(lines, status)
 
 

@@ -795,7 +795,7 @@ def taken_signals():
 def ending_count():
     """How many ending cases ending_cases() runs (the mutation harness counts them so)."""
     return len(taken_signals()) + len(SHAPES) * len(ENDINGS) + len(OUTPUT_CASES) + \
-        len(STREAMS) * len(VERDICT_DISKS) + 1
+        len(STREAMS) * len(VERDICT_DISKS) + 2
 
 
 # Rule C's cases: (name, the check's arguments after the check itself, disk); disk is a key of
@@ -992,6 +992,18 @@ def ending_cases(work):
     code, out, err, _left = finish(proc, scratch)
     say('debian-cleanup-fails', code == 1 and out == 'brand-check: FAIL (refused: the scratch folder could not be '
         'removed)\n' and not err, f'exit={code}', out + err)
+    # Rule D: a signal during the clean-up (here sent by a stand-in for it, on a passing disk) is
+    # the signal refusal, never the PASS computed before it.
+    code = ('import importlib.util, os, signal, sys; spec = importlib.util.spec_from_file_location("bc", sys.argv[1]);'
+            'bc = importlib.util.module_from_spec(spec); spec.loader.exec_module(bc); bc.take_signals();'
+            'remove = bc.remove_scratch;'
+            'bc.remove_scratch = lambda state: (remove(state), os.kill(os.getpid(), signal.SIGTERM));'
+            'sys.exit(bc.main(sys.argv[2:]))')
+    proc, scratch = start('signal-in-cleanup', [sys.executable, '-B', '-c', code, str(ROOT / 'image/brand-check.py'),
+                                                '--base', 'debian', str(disks['passing'])], tool_path(work))
+    code, out, err, left = finish(proc, scratch)
+    say('debian-signal-in-cleanup', code == 1 and out == 'brand-check: FAIL (refused: interrupted by signal SIGTERM)\n'
+        and not err and not left, f'exit={code}, {out.strip()[:80]}', out + err)
     for name in ('endings-clean', 'endings-failing', 'endings-hostile', 'endings-odd-id'):
         shutil.rmtree(work / name, ignore_errors=True)
     return results.count(False), len(results)

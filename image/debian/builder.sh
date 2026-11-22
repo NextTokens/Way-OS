@@ -53,6 +53,32 @@ case "$SOURCE_DATE_EPOCH" in ''|*[!0-9]*) fail 'invalid source date epoch';; esa
 . kernel/commits
 DISK=$(readlink -f "$TARGET_DRIVE")
 part() { printf '%s-part%s\n' "$TARGET_DRIVE" "$1"; }
+# The package lists into a root, EXACTLY the set the package-source step proved: the names of its
+# record ($WAY_RESULTS/archive-list-files, unit way-closefix) when it makes one, else the release
+# files and package indexes; the root's list folder then holds those and no other file (checked).
+# A script, so that the bootstrap's setup hook runs the same copy.
+cat > /run/way-copy-lists <<'COPY'
+set -eu
+fail() { echo "WAY-IMAGE FAILED $*"; exit 1; }
+lists=$1/var/lib/apt/lists record=${WAY_RESULTS:-/way/results}/archive-list-files
+mkdir -p "$lists"
+if [ -f "$record" ] && [ ! -L "$record" ]; then
+    names=$(cat "$record")
+else
+    names=$(cd /var/lib/apt/lists && ls -1 -- *_InRelease *_Packages*)
+fi
+for name in $names; do
+    case "$name" in */*|.*) fail "an invalid list name: $name";; esac
+    [ -f "/var/lib/apt/lists/$name" ] || fail "the list $name is not on the builder"
+    cp -p "/var/lib/apt/lists/$name" "$lists/$name"
+done
+wanted=$(printf '%s\n' $names | sort)
+present=$(find "$lists" -maxdepth 1 -type f ! -name lock -printf '%f\n' | sort)
+[ "$wanted" = "$present" ] || fail "the root's package lists are not exactly the proven set: $(printf '%s\n' "$present" | grep -vxF "$wanted" | head -3 | tr '\n' ' ')"
+echo "WAY-IMAGE package lists into $1: $(printf '%s\n' $names | grep -c .) files, exactly the proven set"
+COPY
+copy_lists() { sh /run/way-copy-lists "$1"; }
+
 # This project's own packages (own.list), built in this guest before the bootstrap (brand_build).
 BRAND_DEBS=/var/tmp/way-brand
 
@@ -81,10 +107,12 @@ mount_in_root() {
     mount --bind /dev "$TARGET/dev"
     mount -t proc proc "$TARGET/proc"
     mount -t sysfs sysfs "$TARGET/sys"
+    # The package step's AppArmor check reads it (image/packages/guest.py apparmor_check).
+    mount -t securityfs securityfs "$TARGET/sys/kernel/security"
     mount -t tmpfs -o mode=755 tmpfs "$TARGET/run"
 }
 umount_in_root() {
-    for place in run sys proc dev way/results way/payload; do
+    for place in run sys/kernel/security sys proc dev way/results way/payload; do
         ! mountpoint -q "$TARGET/$place" || umount "$TARGET/$place"
     done
     rmdir "$TARGET/way/payload" "$TARGET/way/results" "$TARGET/way"
@@ -157,7 +185,7 @@ bootstrap_root() {
     mmdebstrap --mode=root --format=directory --variant=custom --include="$(paste -sd, /run/way-include)" "$@" \
         --aptopt='APT::Install-Recommends "false"' --aptopt='APT::Install-Suggests "false"' \
         --dpkgopt=force-unsafe-io --skip=update \
-        --setup-hook='mkdir -p "$1/var/lib/apt/lists" && cp /var/lib/apt/lists/*_InRelease /var/lib/apt/lists/*_Packages* "$1/var/lib/apt/lists/"' \
+        --setup-hook='sh /run/way-copy-lists "$1"' \
         --setup-hook="mkdir -p \"\$1/etc\" && printf '%s\\n' $DEFAULT_HOSTNAME > \"\$1/etc/hostname\" && ln -s ../run/systemd/resolve/stub-resolv.conf \"\$1/etc/resolv.conf\"" \
         trixie "$TARGET" /etc/apt/sources.list.d/way-snapshot.sources > "$WAY_RESULTS/bootstrap.log" 2>&1 ||
         { tail -30 "$WAY_RESULTS/bootstrap.log"; fail 'the bootstrap of the list'; }
@@ -208,23 +236,7 @@ root_packages() {
     cp /etc/apt/sources.list.d/way-snapshot.sources "$TARGET/etc/apt/sources.list.d/"
     cp /etc/apt/keyrings/way-archive.pgp /etc/apt/keyrings/way-security.pgp "$TARGET/etc/apt/keyrings/"
     cp /etc/apt/apt.conf.d/50way-snapshot "$TARGET/etc/apt/apt.conf.d/"
-    if grep -q -- '--recheck' /way/payload/.way-apt-snapshot.sh; then
-        # The package-source step's record of the lists the pinned archive was set up with: the
-        # recheck in the root (enforce, seal) reads it and requires exactly those lists there.
-        # The record and every list it names, from the builder, same modes; none may be missing.
-        record=/etc/way/archive-list-files
-        [ -f "$record" ] && [ ! -L "$record" ] || fail "the builder has no list record $record"
-        install -d "$TARGET/etc/way"
-        cp -p "$record" "$TARGET$record"
-        while IFS= read -r name; do
-            case "$name" in ''|*/*|.*) fail "the list record names an invalid list: $name";; esac
-            [ -f "/var/lib/apt/lists/$name" ] || fail "the list record names $name, which the builder does not have"
-            cp -p "/var/lib/apt/lists/$name" "$TARGET/var/lib/apt/lists/$name"
-        done < "$record"
-        echo "WAY-IMAGE root lists: $(grep -c . "$record") lists as the list record names them"
-    else
-        cp /var/lib/apt/lists/*_InRelease /var/lib/apt/lists/*_Packages* "$TARGET/var/lib/apt/lists/"
-    fi
+    copy_lists "$TARGET"
     printf '# The package sources of this instance are in /etc/apt/sources.list.d/.\n' > "$TARGET/etc/apt/sources.list"
     install -m 644 guest/way-boot.pref "$TARGET/etc/apt/preferences.d/way-boot.pref"
     recheck enforce

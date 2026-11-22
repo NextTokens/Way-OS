@@ -1882,6 +1882,8 @@ instance_case "$SCRATCH/none" "$SCRATCH/none"
 status=0
 python3 -B - "$HERE" <<'PY' || status=$?
 from pathlib import Path
+import re
+import subprocess
 import sys
 root = Path(sys.argv[1])
 shell = (
@@ -1895,12 +1897,66 @@ for name in shell:
     if '${WL_INSTANCE_DIST:-debian}' not in source:
         print(f'{name}: no Debian fallback')
         raise SystemExit(1)
-if "BASE = 'debian'" not in (root / 'image/packages/check.py').read_text():
-    raise SystemExit('image/packages/check.py: no Debian default')
+old = 'ubu' + 'ntu'
+fallbacks = (
+    re.compile(r'\$\{WL_INSTANCE_DIST:-\s*' + old + r'\}'),
+    re.compile(r'\bget\(\s*["\x27]WL_INSTANCE_DIST["\x27]\s*,\s*["\x27]' + old + r'["\x27]\s*\)'),
+    re.compile(r'\bget\(\s*["\x27]WL_INSTANCE_DIST["\x27]\s*\)\s+or\s+["\x27]' + old + r'["\x27]'),
+)
+tracked = subprocess.check_output(['git', '-C', str(root), 'ls-files', '-z']).split(b'\0')
+for raw in tracked:
+    if not raw:
+        continue
+    name = raw.decode()
+    source = (root / name).read_bytes().decode(errors='replace')
+    if any(pattern.search(source) for pattern in fallbacks):
+        raise SystemExit(f'{name}: earlier-base selector fallback remains')
+checker = (root / 'image/packages/check.py').read_text()
+if "BASE = 'debian'" not in checker or "PACKAGES = ROOT / 'image/packages/debian'" not in checker:
+    raise SystemExit('image/packages/check.py: no Debian default or package folder')
 if "os.environ.get('WL_INSTANCE_DIST', 'debian')" not in (root / 'tests/way-image/walk.py').read_text():
     raise SystemExit('tests/way-image/walk.py: no Debian default')
+disk_consumers = {
+    'tests/way-seats/run.sh': ('dist=${WL_INSTANCE_DIST:-debian}', 'way-image$suffix}/way-test.qcow2'),
+    'tests/way-phrase/run.sh': ('dist=${WL_INSTANCE_DIST:-debian}', 'way-image$suffix/way-test.qcow2'),
+    'tests/way-recovery/run.sh': ('dist=${WL_INSTANCE_DIST:-debian}', 'local/tmp/way-image$suffix',
+                                  'local/build/way-image$suffix'),
+    'tests/way-redteam5/run.sh': ('dist=${WL_INSTANCE_DIST:-debian}', 'way-image$suffix/way-test.qcow2'),
+    'tests/way-tools/image-flush.py': ("BASE = os.environ.get('WL_INSTANCE_DIST', 'debian')",
+                                       "f'local/build/way-image{SUFFIX}'"),
+    'tests/way-tools/image-shutdown.py': ("base = os.environ.get('WL_INSTANCE_DIST', 'debian')",
+                                          "f'local/build/way-image{suffix}/way-test.qcow2'"),
+}
+for name, required in disk_consumers.items():
+    source = (root / name).read_text()
+    if any(part not in source for part in required):
+        raise SystemExit(f'{name}: image disk does not follow the selected base')
+drive = (root / 'tests/way-redteam5/drive.py').read_text()
+if "dist = env.get('WL_INSTANCE_DIST') or 'debian'" not in drive or drive.count("if dist == 'debian':") != 2:
+    raise SystemExit('tests/way-redteam5/drive.py: no Debian default for network and desktop')
+if '[ "${WL_INSTANCE_DIST:-debian}" = debian ]' not in (root / 'tests/way-image/kiosk-control.sh').read_text():
+    raise SystemExit('tests/way-image/kiosk-control.sh: no Debian default')
 PY
 expect 0 "$status" "every independent base consumer defaults to Debian"
+mkdir -p "$SCRATCH/account"
+sed "s|/way/payload/.way-base|$SCRATCH/account/.way-base|g" \
+    "$HERE/tools/instance/payloads/desktop/account.sh" > "$SCRATCH/account.sh"
+rm -f "$SCRATCH/account/.way-base"
+status=0
+env -u WL_INSTANCE_DIST -u WL_INSTANCE_USER sh -c '. "$1"' sh "$SCRATCH/account.sh" \
+    > "$SCRATCH/account.out" 2>&1 || status=$?
+got=refused
+[ "$status" -eq 1 ] && grep -q 'WAY-ACCOUNT FAILED no base record' "$SCRATCH/account.out" ||
+    got="exit status $status: $(tail -n 1 "$SCRATCH/account.out")"
+expect refused "$got" "desktop account refuses a missing base record"
+printf 'WL_INSTANCE_DIST=ubuntu\nWL_INSTANCE_USER=ubuntu\n' > "$SCRATCH/account/.way-base"
+status=0
+env -u WL_INSTANCE_DIST -u WL_INSTANCE_USER sh -c '. "$1"' sh "$SCRATCH/account.sh" \
+    > "$SCRATCH/account.out" 2>&1 || status=$?
+got=refused
+[ "$status" -eq 1 ] && grep -q 'WAY-ACCOUNT FAILED unsupported base' "$SCRATCH/account.out" ||
+    got="exit status $status: $(tail -n 1 "$SCRATCH/account.out")"
+expect refused "$got" "desktop account refuses an earlier-base record"
 refused "$SCRATCH/payload-no-bases" "a payload with no file bases" "has no file bases"
 refused "$SCRATCH/payload-other" "a payload for another base" "and not for debian"
 refused "$SCRATCH/payload-debian" "a disk backed by an unrelated image" \
@@ -2127,13 +2183,20 @@ itables failed "a group still not zeroed at the bound" "WAY-PREPARE FAILED the i
 # the preview stack's builders came in; way-debimage). The standard image builds on both bases
 # (image/build.sh) and refuses any other before it does anything.
 for builder in image/secureboot/build.sh services/agentic/image.sh; do
-    status=0
-    (cd "$SCRATCH" && env WL_INSTANCE_DIST=debian sh "$HERE/$builder") > "$SCRATCH/run.out" 2>&1 || status=$?
-    got=refused
-    [ "$status" -eq 2 ] || got="exit status $status"
-    grep -q -F "builds on the default base only" "$SCRATCH/run.out" || got="$got, without saying so: $(tail -n 1 "$SCRATCH/run.out")"
-    grep -q -F "a later unit's" "$SCRATCH/run.out" || got="$got, without naming the later unit: $(tail -n 1 "$SCRATCH/run.out")"
-    expect refused "$got" "$builder refuses the Debian base before it does anything"
+    for selector in explicit unset; do
+        status=0
+        if [ "$selector" = unset ]; then
+            (cd "$SCRATCH" && env -u WL_INSTANCE_DIST sh "$HERE/$builder") > "$SCRATCH/run.out" 2>&1 || status=$?
+        else
+            (cd "$SCRATCH" && env WL_INSTANCE_DIST=debian sh "$HERE/$builder") > "$SCRATCH/run.out" 2>&1 || status=$?
+        fi
+        got=refused
+        [ "$status" -eq 2 ] || got="exit status $status"
+        grep -q -F "builds on the default base only" "$SCRATCH/run.out" || got="$got, without saying so: $(tail -n 1 "$SCRATCH/run.out")"
+        grep -q -F "a later unit's" "$SCRATCH/run.out" || got="$got, without naming the later unit: $(tail -n 1 "$SCRATCH/run.out")"
+        grep -q -F "WL_INSTANCE_DIST=debian" "$SCRATCH/run.out" || got="$got, without the selected base: $(tail -n 1 "$SCRATCH/run.out")"
+        expect refused "$got" "$builder refuses the $selector Debian base before it does anything"
+    done
 done
 status=0
 (cd "$SCRATCH" && env WL_INSTANCE_DIST=fedora sh "$HERE/image/build.sh") > "$SCRATCH/run.out" 2>&1 || status=$?

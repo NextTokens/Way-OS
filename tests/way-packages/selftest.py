@@ -1634,6 +1634,24 @@ def build_console_case(work):
                        done.returncode != 0 and prefix in done.stderr,
                        done.stdout + done.stderr)
 
+    # The Secure Boot image on the fresh root is a branded image too: its mode requires the brand
+    # step's two rechecks as debian-fresh does (and passes with its whole list).
+    base = 'debian-secureboot'
+    console, record = work / f'{base}-console', work / f'{base}-rechecks'
+    lines = [prefix + ' checked' for modes, prefix, minimum in checker.REQUIRED_LINES
+             if base in modes for _ in range(minimum)]
+
+    def secureboot(kept):
+        console.write_text('\n'.join(kept) + '\n')
+        record.write_text('\n'.join(line for line in kept if line.startswith('WAY-ARCHIVE recheck ')) + '\n')
+        return subprocess.run([sys.executable, str(ROOT / 'image/build-console.py'), base,
+                               str(console), str(record)], capture_output=True, text=True)
+    done = secureboot(lines)
+    result(f'{base}: required package-step lines pass', done.returncode == 0, done.stdout + done.stderr)
+    for prefix in ('WAY-ARCHIVE recheck brand-build:', 'WAY-ARCHIVE recheck brand-install:'):
+        done = secureboot([line for line in lines if not line.startswith(prefix)])
+        result(f'Debian Secure Boot image: missing {prefix} stops the image build',
+               done.returncode != 0 and prefix in done.stderr, done.stdout + done.stderr)
 
 REFRESH = re.compile(r'apt-get\s+(-\S+\s+)*update|\bapt\s+(-\S+\s+)*update|apt-helper\s+(-\S+\s+)*download|apt\.systemd\.daily')
 

@@ -7,7 +7,7 @@ WL=$(cd "$(dirname "$0")/../.." && pwd)
 # The standard image builds on Debian too (image/build.sh); the Secure Boot image's boot chain on
 # Debian (its signed loaders, UKI and variable store) is a later unit's (B7 way-debboot).
 [ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || {
-    echo "image/secureboot/build.sh: builds on the default base only, not WL_INSTANCE_DIST=$WL_INSTANCE_DIST: the boot chain on Debian is a later unit's (B7 way-debboot); image/build.sh builds the standard image on Debian" >&2
+    echo "image/secureboot/build.sh: builds on the default base only, not WL_INSTANCE_DIST=${WL_INSTANCE_DIST:-debian}: the boot chain on Debian is a later unit's (B7 way-debboot); image/build.sh builds the standard image on Debian" >&2
     exit 2
 }
 cd "$WL"

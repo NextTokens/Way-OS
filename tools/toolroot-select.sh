@@ -18,7 +18,9 @@
 #   Prints the selected tool root's file; fails (stderr line naming the fetcher, status 1)
 #   when it is not there. For a non-default tool root only.
 # toolroot_machine_program <name> [folder to skip]
-#   Prints the machine's <name> from PATH, skipping the given folder (a wrapper's own).
+#   Prints the machine's <name> from PATH, as the PATH entry (not its link target), skipping
+#   every candidate whose PHYSICAL path is in the given folder (a wrapper's own, also
+#   through a link from elsewhere).
 
 toolroot_select() {
     toolroot_default_path="$WL/local/toolroot"
@@ -61,14 +63,18 @@ toolroot_machine_program() {
     IFS=:
     for toolroot_dir in $PATH; do
         [ -n "$toolroot_dir" ] || continue
-        if [ -n "$toolroot_skip" ] && [ "$(cd "$toolroot_dir" 2>/dev/null && pwd -P)" = "$toolroot_skip" ]; then
-            continue
+        [ -f "$toolroot_dir/$1" ] && [ -x "$toolroot_dir/$1" ] || continue
+        # Each candidate by physical path: one that is, or leads to, a file of the skipped
+        # folder (a link to a wrapper from another folder) is skipped too.
+        toolroot_real=$(readlink -f -- "$toolroot_dir/$1") || continue
+        if [ -n "$toolroot_skip" ]; then
+            case "$toolroot_real" in "$toolroot_skip"/*) continue ;; esac
         fi
-        if [ -f "$toolroot_dir/$1" ] && [ -x "$toolroot_dir/$1" ]; then
-            IFS=$toolroot_ifs
-            readlink -f -- "$toolroot_dir/$1"
-            return 0
-        fi
+        IFS=$toolroot_ifs
+        # The PATH entry as found, not its target: a multi-call program picks its behaviour
+        # from the name it is run by.
+        printf '%s\n' "$toolroot_dir/$1"
+        return 0
     done
     IFS=$toolroot_ifs
     echo "no $1 in PATH" >&2

@@ -340,8 +340,8 @@ def install_toolroot_cc(repo):
     """Copy tools/toolroot-bin, tools/toolroot-select.sh and tools/helper-origin.* into a
     made-up repository."""
     (repo / 'tools/toolroot-bin').mkdir(parents=True, exist_ok=True)
-    for name in ('cc', 'gcc'):
-        shutil.copy2(ROOT / 'tools/toolroot-bin' / name, repo / 'tools/toolroot-bin' / name)
+    for path in (ROOT / 'tools/toolroot-bin').iterdir():
+        shutil.copy2(path, repo / 'tools/toolroot-bin' / path.name)
     for name in ('toolroot-select.sh', 'helper-origin.sh', 'helper-origin.debian'):
         shutil.copy2(ROOT / 'tools' / name, repo / 'tools' / name)
 
@@ -358,6 +358,10 @@ def stand_in_compiler(root):
         'for a do shift; case $a in --sysroot=*|-B*) ;; *) set -- "$@" "$a" ;; esac; done\n'
         'PATH=/usr/bin:/bin exec cc "$@"\n', encoding='ascii')
     driver.chmod(0o755)
+    for tool in ('as', 'ld'):
+        stand_in = root / f'usr/bin/x86_64-linux-gnu-{tool}'
+        stand_in.write_text('#!/bin/sh\nexit 0\n', encoding='ascii')
+        stand_in.chmod(0o755)
     return driver
 
 
@@ -506,7 +510,8 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
             result = pack({})
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(f'mk-initramfs: busybox {self.MACHINE} sha256 ', result.stdout)
-            self.assertIn(f'mk-initramfs: cc {machine_cc()} sha256 ', result.stdout)
+            line = [l for l in result.stdout.splitlines() if l.startswith('mk-initramfs: cc ')][0]
+            self.assertTrue(os.path.realpath(line.split()[2]) == machine_cc(), line)
 
     def test_missing_root_fails(self):
         self.assert_fails_closed('local/no-such-root', 'is not a folder: run sh tools/fetch-toolroot.sh')
@@ -524,7 +529,8 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
         for selected in ('local/toolroot', 'local/toolroot/.', 'local/default-link'):
             result = self.pack({'WL_TOOLROOT': selected})
             self.assertEqual(self.used(result), self.MACHINE, selected)
-            self.assertIn(f'mk-initramfs: cc {machine_cc()} sha256 ', result.stdout, selected)
+            line = [l for l in result.stdout.splitlines() if l.startswith('mk-initramfs: cc ')][0]
+            self.assertEqual(os.path.realpath(line.split()[2]), machine_cc(), selected)
 
 
 class ToolrootCcTest(unittest.TestCase):
@@ -564,7 +570,7 @@ class ToolrootCcTest(unittest.TestCase):
             for name in ('cc', 'gcc'):
                 result = self.run_cc(name, ['--way-resolve'], extra)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout.strip(), machine_cc(name), (selected, name))
+                self.assertEqual(os.path.realpath(result.stdout.strip()), machine_cc(name), (selected, name))
             result = self.run_cc('cc', ['--version'], extra)
             self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -614,6 +620,152 @@ class ToolrootCcTest(unittest.TestCase):
             result = self.run_cc('cc', args, {'WL_TOOLROOT': 'local/toolroot-debian'})
             self.assertNotIn('dynamic link', result.stderr, args)
             self.assertTrue(argv_file.exists(), args)
+
+    def refused(self, args, name, extra=None):
+        env = {'WL_TOOLROOT': 'local/toolroot-debian'}
+        env.update(extra or {})
+        argv_file = self.debian / 'argv'
+        if argv_file.exists():
+            argv_file.unlink()
+        result = self.run_cc('cc', args, env)
+        self.assertNotEqual(result.returncode, 0, args)
+        self.assertIn('toolroot-cc: refused: ', result.stderr, args)
+        self.assertIn(name, result.stderr, args)
+        self.assertFalse(argv_file.exists(), args)
+
+    def test_machine_paths_in_arguments_are_refused(self):
+        source = Path(self.tmp.name) / 'arg.c'
+        source.write_text('int main(void) { return 0; }\n', encoding='ascii')
+        atfile = Path(self.tmp.name) / 'args.rsp'
+        atfile.write_text("-O2 '-I/usr/include'\n", encoding='ascii')
+        # The reviewer's five probes, each refused by name.
+        self.refused(['-I/usr/include', '-c', str(source)], '-I /usr/include')
+        self.refused(['-L/usr/lib/x86_64-linux-gnu', '-static', '-o', 'x', str(source)],
+                     '-L /usr/lib/x86_64-linux-gnu')
+        self.refused(['-static', '-o', 'x', str(source), '/usr/lib/x86_64-linux-gnu/libc.a'],
+                     'input /usr/lib/x86_64-linux-gnu/libc.a')
+        self.refused([f'@{atfile}', '-c', str(source)], '-I /usr/include')
+        self.refused(['-specs=/usr/lib/gcc/specs', '-c', str(source)], '-specs /usr/lib/gcc/specs')
+        # More forms of the same rule.
+        for args, name in ((['-isystem', '/usr/include', '-c', str(source)], '-isystem /usr/include'),
+                           (['-idirafter/usr/local/include', '-c', str(source)], '-idirafter'),
+                           (['-include', '/usr/include/stdio.h', '-c', str(source)], '-include'),
+                           (['-B/usr/bin/', '-c', str(source)], '-B /usr/bin/'),
+                           (['--sysroot=/', '-c', str(source)], 'the wrapper sets the only sysroot'),
+                           (['-isysroot', '/', '-c', str(source)], 'the wrapper sets the only sysroot'),
+                           (['-static', '-Wl,-L,/usr/lib', '-o', 'x', str(source)], '-Wl -L'),
+                           (['-static', '-Wl,-rpath-link=/lib/x86_64-linux-gnu', '-o', 'x', str(source)], '-Wl -rpath-link='),
+                           (['-static', '-Xlinker', '-rpath-link', '-Xlinker', '/usr/lib', '-o', 'x', str(source)],
+                            '-Xlinker -rpath-link'),
+                           (['-static', '-T', '/usr/lib/x86_64-linux-gnu/ldscripts/x.ld', '-o', 'x', str(source)], '-T'),
+                           (['-c', '/etc/../usr/include/../../etc/x.c'], 'input /etc/')):
+            self.refused(args, name)
+        # A link into the machine's folders from the project tree is refused by its target.
+        alias = Path(self.tmp.name) / 'include-alias'
+        if not alias.is_symlink():
+            alias.symlink_to('/usr/include')
+        self.refused([f'-I{alias}', '-c', str(source)], 'resolves to /usr/include')
+        # Project-tree and scratch paths pass.
+        (Path(self.tmp.name) / 'inc').mkdir(exist_ok=True)
+        result = self.run_cc('cc', ['-I', str(ROOT / 'tools/guest'), f'-I{self.tmp.name}/inc', '-static',
+                                    '-o', 'ok', str(ROOT / 'tools/guest/handover.c')],
+                             {'WL_TOOLROOT': 'local/toolroot-debian'})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, '')
+
+    def test_search_variables_are_filtered_by_physical_path(self):
+        link = self.debian / 'usr/include-machine'
+        if not link.is_symlink():
+            link.symlink_to('/usr/include')
+        (self.debian / 'usr/include').mkdir(parents=True, exist_ok=True)
+        source = Path(self.tmp.name) / 'var.c'
+        source.write_text('int main(void) { return 0; }\n', encoding='ascii')
+        result = self.run_cc('cc', ['-static', '-o', 'v', str(source)],
+                             {'WL_TOOLROOT': 'local/toolroot-debian',
+                              'C_INCLUDE_PATH': f'{link}:{self.debian}/usr/include',
+                              'LIBRARY_PATH': '/usr/lib/x86_64-linux-gnu'})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr.count('\n'), 1, result.stderr)
+        self.assertIn('dropped search entries of the development machine', result.stderr)
+        self.assertIn(f'C_INCLUDE_PATH={link}', result.stderr)
+        self.assertIn('LIBRARY_PATH=/usr/lib/x86_64-linux-gnu', result.stderr)
+        _ldlib, cinc, lib = (self.debian / 'env').read_text().splitlines()
+        self.assertEqual(cinc, f'{self.debian}/usr/include')
+        self.assertEqual(lib, '')
+
+    def test_root_without_assembler_fails(self):
+        assembler = self.debian / 'usr/bin/x86_64-linux-gnu-as'
+        assembler.rename(assembler.with_name('moved-as'))
+        try:
+            source = Path(self.tmp.name) / 'as.c'
+            source.write_text('int main(void) { return 0; }\n', encoding='ascii')
+            result = self.run_cc('cc', ['-c', str(source)], {'WL_TOOLROOT': 'local/toolroot-debian'})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('has no as', result.stderr)
+            self.assertIn('run sh tools/fetch-toolroot.sh', result.stderr)
+        finally:
+            assembler.with_name('moved-as').rename(assembler)
+
+    def test_alias_of_the_wrapper_on_path_is_not_the_machines(self):
+        aliases = Path(self.tmp.name) / 'aliases'
+        aliases.mkdir(exist_ok=True)
+        for name in ('cc', 'gcc'):
+            link = aliases / name
+            if not link.is_symlink():
+                link.symlink_to(self.wrapper_dir / name)
+        env = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT', 'WL_TOOLROOT_BIN_ACTIVE')}
+        env['PATH'] = f"{self.wrapper_dir}:{aliases}:{env.get('PATH', os.defpath)}"
+        for name in ('cc', 'gcc'):
+            result = subprocess.run([name, '--way-resolve'], env=env, text=True, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, timeout=60, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(os.path.realpath(result.stdout.strip()), machine_cc(name))
+        # A program that picks its behaviour from its own name is run by the name found on PATH.
+        multi = Path(self.tmp.name) / 'multi'
+        multi.mkdir(exist_ok=True)
+        (multi / 'multicall').write_text('#!/bin/sh\necho "called as ${0##*/}"\n', encoding='ascii')
+        (multi / 'multicall').chmod(0o755)
+        if not (multi / 'cc').is_symlink():
+            (multi / 'cc').symlink_to('multicall')
+        result = subprocess.run(['cc', '--anything'], env=dict(env, PATH=f"{self.wrapper_dir}:{aliases}:{multi}:/usr/bin:/bin"),
+                                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False)
+        self.assertEqual(result.stdout, 'called as cc\n', result.stderr)
+        # A second entry (the guard set, as by an outer run) stops with one line.
+        result = subprocess.run(['cc', '--version'], env=dict(env, WL_TOOLROOT_BIN_ACTIVE='cc'),
+                                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                timeout=60, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stderr.count('\n'), 1, result.stderr)
+        self.assertIn('called again from its own run', result.stderr)
+
+    def test_every_staged_copy_carries_the_selection(self):
+        # A script that copies tools/mk-initramfs.sh or tools/instance/run-instance.sh into a
+        # stage of its own must copy tools/toolroot-select.sh and tools/toolroot-bin with it.
+        tracked = subprocess.check_output(['git', '-C', str(ROOT), 'ls-files', '--', 'tests', 'tools',
+                                           'image', 'desktop', 'services'], text=True).splitlines()
+        staged = []
+        for name in tracked:
+            if name == 'tests/way-tools/toolroot_test.py':
+                continue
+            try:
+                text = (ROOT / name).read_text(encoding='utf-8')
+            except (UnicodeDecodeError, IsADirectoryError):
+                continue
+            logical = text.replace('\\\n', ' ')
+            lines = logical.splitlines()
+            for index, line in enumerate(lines):
+                words = line.strip()
+                # A for-list copies only when a cp follows it in the loop's first lines.
+                loop_copies = words.startswith('for ') and any(
+                    later.strip().startswith('cp ') or ' cp ' in later for later in lines[index:index + 4])
+                copies = (words.startswith('cp ') or loop_copies or 'shutil.copy' in words
+                          or words.startswith('rsync ') or words.startswith('install '))
+                if copies and ('mk-initramfs.sh' in words or 'run-instance.sh' in words):
+                    staged.append(name)
+                    self.assertIn('toolroot-select.sh', logical, name)
+                    self.assertIn('toolroot-bin', logical, name)
+                    break
+        self.assertGreaterEqual(len(staged), 8, staged)
 
     def test_wrappers_are_executable_in_the_index(self):
         listing = subprocess.check_output(['git', '-C', str(ROOT), 'ls-files', '-s', '--',

@@ -7,8 +7,8 @@
 #   - ANY OTHER tool root: its Debian GCC (usr/bin/x86_64-linux-gnu-gcc-14) with
 #     --sysroot=<the tool root> and -B<the tool root>/usr/bin/, so headers, start files,
 #     libc.a, libgcc.a, assembler and linker are the tool root's, and the compiler's own
-#     shared libraries from the tool root's library folder; the caller's C_INCLUDE_PATH,
-#     CPATH, CPLUS_INCLUDE_PATH and LIBRARY_PATH keep only their entries inside the root.
+#     shared libraries from the tool root's library folder; no argument, @file or search
+#     variable may bring in a path of the machine's system folders (toolroot-args.py).
 #     A tool root without that compiler fails; the machine's compiler is never taken for it.
 # A tool root carries the C library's static and development files but not its shared
 # library or libgcc_s (Debian's libc.so.6 in the tool root's library folder would be loaded
@@ -31,12 +31,20 @@ name=${WL_TOOLROOT_BIN_NAME:-cc}
 here=$(cd "$(dirname -- "$0")" && pwd -P)
 WL=$(cd "$here/../.." && pwd)
 fail() { echo "toolroot-bin/$name: $*" >&2; exit 1; }
+# A second entry from this wrapper's own fallback (a PATH entry or link that leads back
+# here) stops with one line instead of looping.
+if [ -n "${WL_TOOLROOT_BIN_ACTIVE:-}" ]; then
+    fail "called again from its own run ($WL_TOOLROOT_BIN_ACTIVE): a PATH entry leads back to tools/toolroot-bin"
+fi
+WL_TOOLROOT_BIN_ACTIVE=$name
+export WL_TOOLROOT_BIN_ACTIVE
 . "$WL/tools/toolroot-select.sh"
 toolroot_select || exit 1
 
 if [ "$WL_TOOLROOT_DEFAULT" = 1 ]; then
     found=$(toolroot_machine_program "$name" "$here") || exit 1
-    if [ "${1:-}" = --way-resolve ]; then printf '%s\n' "$found"; exit 0; fi
+    # The record names the resolved file; the run uses the PATH entry as found (its name).
+    if [ "${1:-}" = --way-resolve ]; then readlink -f -- "$found"; exit 0; fi
     exec "$found" "$@"
 fi
 
@@ -74,24 +82,18 @@ if output=$(dynamic_link "$@"); then
     exec "$machine" "$@"
 fi
 
-inside() {
-    kept=
-    saved_ifs=$IFS
-    IFS=:
-    for entry in $1; do
-        case "$entry" in "$root"|"$root"/*) kept=${kept:+$kept:}$entry ;; esac
-    done
-    IFS=$saved_ifs
-    printf '%s' "$kept"
-}
-for var in C_INCLUDE_PATH CPATH CPLUS_INCLUDE_PATH LIBRARY_PATH; do
-    eval "value=\${$var:-}"
-    if [ -n "$value" ]; then
-        value=$(inside "$value")
-        if [ -n "$value" ]; then eval "$var=\$value; export $var"; else unset "$var"; fi
-    fi
+# The tool root's own assembler and linker, or a failure (never a search further on).
+for tool in as ld; do
+    toolroot_program "usr/bin/x86_64-linux-gnu-$tool" "$tool" > /dev/null || exit 1
 done
+# The argument rule (tools/toolroot-bin/toolroot-args.py): no path of the machine's system
+# folders among the arguments, @files included; the search variables filtered by physical
+# path, a dropped entry named once on stderr.
+assignments=$(python3 -B -I "$here/toolroot-args.py" "$root" "$@") || exit 1
+eval "$assignments"
 unset GCC_EXEC_PREFIX COMPILER_PATH
+# LD_LIBRARY_PATH keeps the caller's entries after the tool root's: it decides which shared
+# libraries the compiler PROGRAMS load while they run, not what they write into the output.
 LD_LIBRARY_PATH="$root/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export LD_LIBRARY_PATH
 exec "$driver" --sysroot="$root" -B"$root/usr/bin/" "$@"

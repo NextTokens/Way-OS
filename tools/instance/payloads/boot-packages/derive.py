@@ -372,7 +372,8 @@ def kernel_by_path(path):
 
 def judge_file(work, name, version, path, head, read, files, vendor, seen):
     """Judge one regular file of a package by its first bytes `head` (read() gives them all):
-    the findings 'kernel' and 'unexamined: <path>: <why>'; its row goes to `files`."""
+    the findings 'kernel' (by content, path, or a .linux section), 'shim' (a .vendor_cert section)
+    and 'unexamined: <path>: <why>'; its row goes to `files`."""
     found = set()
     # A kernel by content (the x86 boot header) or, for another format, by its path; a kernel
     # that is also a PE file is judged by its signatures as well, below.
@@ -392,7 +393,15 @@ def judge_file(work, name, version, path, head, read, files, vendor, seen):
         if parts is None:
             return found
         blobs, sections = parts
+        # A unified kernel image carries its kernel in .linux: the package carries a kernel,
+        # signed or not (every decision on a program's sections reads them through pe_parts, the
+        # shared reader's unsigned mode).
+        if sections.get('.linux'):
+            found.add('kernel')
+            files.append((name, version, path, 'a kernel in a .linux section (a unified kernel image)', ''))
         if '.vendor_cert' in sections:
+            # A shim: a program that embeds a vendor certificate for its second stage.
+            found.add('shim')
             table = sections['.vendor_cert']
             if len(table) < 16:
                 raise ValueError('a shim vendor table that does not parse')
@@ -519,6 +528,8 @@ def main():
             examined += 1
         if 'kernel' in found:
             packages[name]['rules'].add('ships-kernel')
+        if 'shim' in found:
+            packages[name]['rules'].add('ships-shim')
         if number % 200 == 0:
             say(f'examined {number} of {len(todo)}')
     # A certificate issued by the one a Debian shim embeds is of Debian's signing service.
@@ -584,7 +595,7 @@ def main():
               f'# examined versions={len(todo)} to-the-end={examined} denied-unexamined={len(todo) - examined} '
               f'(no file list: {uncovered})']
     # The answer: what must be purged if present and pinned out.
-    must = {'name-kernel': 'kernel', 'ships-kernel': 'kernel', 'name-shim': 'shim',
+    must = {'name-kernel': 'kernel', 'ships-kernel': 'kernel', 'name-shim': 'shim', 'ships-shim': 'shim',
             'ships-mok-manager': 'mok-manager', 'source-signed': 'signed-source',
             'ships-signed-efi': 'signed-efi', 'unexamined': 'unexamined'}
     answer, info = [], []

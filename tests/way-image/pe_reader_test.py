@@ -91,6 +91,20 @@ def cases(work):
     return signed, found
 
 
+def section_cases(work):
+    """Two valid programs without a certificate directory whose sections decide what they are:
+    {name: (bytes, what the image check refuses, what the derivation finds)}."""
+    uki = fixtures.pe_image({'.text': b'stub', '.linux': fixtures.kernel(), '.uname': b'9.9.9-other'})
+    key, cert = fixtures.identity(work / 'vendor-fixture', 'Way reader vendor fixture')
+    shim = fixtures.shim(fixtures.der(cert))
+    found = {}
+    for name, data, refused, finding in (('an unsigned unified kernel image', uki, 'FOREIGN uki', 'kernel'),
+                                         ('an unsigned shim-shaped program', shim, 'FOREIGN shim', 'shim')):
+        _, _, directories, _ = offsets(data)
+        found[name] = (patched(data, directories - 4, '<I', 4), refused, finding)
+    return found
+
+
 def main():
     work = ROOT / 'local/tmp' / ('pe-reader-test-' + secrets.token_hex(4))
     work.mkdir(parents=True)
@@ -136,6 +150,18 @@ def main():
                 result(f'{name}: unexamined by the derivation', not examined and rows and
                        rows[-1][3].startswith('unreadable'), (judged, rows))
             result(f'{name}: the release audit\'s form refuses it', audit.startswith('refused'), audit)
+        # Every decision on a program's sections reads them through the one unsigned-mode layout: a
+        # kernel in .linux and a vendor certificate in .vendor_cert of an unsigned program are seen
+        # by both users.
+        for name, (data, refused, finding) in section_cases(work).items():
+            assert signatures.Layout(data, require_directory=False).directory is False, name
+            check = kernels.Check('7.3.4-way+', 'grub', None)
+            check.program('p3:/opt/unknown.efi', data, False, False)
+            rows = [f'{verdict} {kind}' for verdict, kind, _, _ in check.rows]
+            result(f'{name}: refused by the image check ({refused})', refused in rows, rows)
+            judged = derive.judge_file(work, 'fixture', '1', 'usr/lib/fixture/loader.efi', data[:65536],
+                                       lambda data=data: data, [], [], {})
+            result(f'{name}: the derivation finds a {finding}', finding in judged, judged)
         # A well-formed signed program still reads, through both users.
         who, unreadable = kernels.distributor_signer(signed, signers)
         rows = []

@@ -1174,7 +1174,14 @@ printf '%s\n' '#!/bin/sh' 'for argument; do case $argument in */lines) exit 1 ;;
 printf '%s\n' '#!/bin/sh' 'for argument; do case $argument in */reasons) chmod 400 "${argument%/*}/lines"; exit 1 ;; esac; done' \
     "exec $(command -v mv) \"\$@\"" > "$SCRATCH/badrecord/mv"
 chmod 755 "$SCRATCH/badrm/rm" "$SCRATCH/badrecord/mv"
-vm_end pass "a removal of the file of lines that fails, the judge passing: PASS and status 0" - - "$SCRATCH/badrm"
+vm_end_got pass "" - - "$SCRATCH/badrm"
+# The stand-in keeps the runner from removing its file of lines: that file, and only it, stays.
+if [ "$got" = "pass, and files left in the run folder" ] && [ "$(ls -A "${log%/*}")" = lines ]; then
+    rm -f "${log%/*}/lines"
+    rmdir "${log%/*}"
+    got=pass
+fi
+expect pass "$got" "run-vm a removal of the file of lines that fails, the judge passing: PASS and status 0"
 vm_serial "$SCRATCH/none" "$SCRATCH/warned"
 vm_end_got any "" - - "$SCRATCH/badrecord"
 case $got in fail*) got="status $status" ;; esac

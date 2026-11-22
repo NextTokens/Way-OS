@@ -17,6 +17,9 @@ release_key_lifetime
 # is owned (held exclusively) for the whole run, because its modules are signed in it below.
 . tools/kernel-out.sh
 kernel_own
+# A guest build boots the builder guest with WL_KERNEL_GUEST_BOOT, a kernel output the runner
+# holds; kernel outputs are held before the keys.
+[ "${WL_KERNEL_BUILDER:-host}" != guest ] || kernel_hold "${WL_KERNEL_GUEST_BOOT:?WL_KERNEL_GUEST_BOOT names the kernel the builder guest boots}"
 . image/secureboot/keys.sh
 secureboot_keys
 # Made under keys.lock held exclusively, keys-complete last: no step enters a half-made hierarchy.

@@ -36,6 +36,25 @@ if [ -L "$release/module.crt" ] || grep -q 'PRIVATE KEY' "$release/module.crt"; 
 fi
 echo 'way-release: before the kernel build: module.crt is a regular file holding no private key'
 mkdir -p "$WL_KERNEL_OUT" "$gate"
+if [ "${WL_KERNEL_BUILDER:-host}" = guest ]; then
+    # The guest build signs every module itself with the release module key (tools/build-kernel-guest.sh,
+    # sign/): the key travels on the run's payload disk only, the certificate is the build's input;
+    # nothing is copied into this output before the build and nothing is signed here afterwards.
+    printf 'CONFIG_MODULE_SIG_KEY="way-module-signing.pem"\n' > "$WL_SECUREBOOT_SCRATCH/signing.config.new"
+    mv "$WL_SECUREBOOT_SCRATCH/signing.config.new" "$WL_SECUREBOOT_SCRATCH/signing.config"
+    WL_KERNEL_FRAGMENTS="$(sh tools/kernel-variant.sh --fragments release) $WL_SECUREBOOT_SCRATCH/signing.config"
+    export WL_KERNEL_FRAGMENTS WL_KERNEL_GUEST_MODULE_KEY=$release/module.key WL_KERNEL_GUEST_MODULE_CERT=$release/module.crt
+    release_space
+    sh tools/build-kernel.sh dev
+    sh tools/kernel-guest-verify.sh --guest "$WL_KERNEL_OUT"
+    cert=$(sha256sum < "$release/module.crt" | cut -d ' ' -f 1)
+    grep -q "^module-signing guest modules=[0-9]* cert=$cert sign-file=[0-9a-f]\{64\}$" "$WL_KERNEL_OUT/.way-guest-built" || {
+        echo 'way-release: the guest-built kernel does not record its modules signed in the guest with the release module certificate' >&2; exit 1; }
+    prlimit --core=1:1 -- python3 tools/key-absent.py "$release/module.key" "$WL_KERNEL_OUT"
+    rm -f "$WL/local/build/instance/modules-$(basename "$WL_KERNEL_OUT").img"
+    echo "way-release: kernel built and every module signed in the guest ($(grep '^module-signing ' "$WL_KERNEL_OUT/.way-guest-built")); the gate's module manifest is not made for a guest build"
+    exit 0
+fi
 # The file is replaced only when it differs, so an unchanged certificate does not
 # relink the kernel.
 rm -f "$WL_KERNEL_OUT/certs/signing_key.pem"

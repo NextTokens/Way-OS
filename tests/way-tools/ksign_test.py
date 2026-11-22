@@ -7,7 +7,8 @@ exponent, or a line of its PEM text, anywhere below the folder fails, naming the
 staging (tools/build-kernel-guest.sh): with WL_KERNEL_GUEST_MODULE_KEY the key goes to the
 payload's sign/ and the certificate, not a key, to the build's input; a private key in a file
 the build would read from its output is refused. image/secureboot/build-kernel.sh on a guest
-build copies no key into the output and signs nothing on this machine. The guest's signing pass
+build copies no key into the output and signs nothing on this machine, nor does
+tools/release/build-kernel.sh; both hold the builder's boot kernel before the keys. The guest's signing pass
 itself (tools/guest/build-kernel.sh) is shown by a guest build, not here.
 """
 from pathlib import Path
@@ -61,9 +62,20 @@ def main():
               'install -m 644 "$sign_cert" "$payload/out-inputs/$value"' in guest and
               "holds a private key: a guest build takes none from its output" in guest)
         script = (ROOT / 'image/secureboot/build-kernel.sh').read_text()
-        branch = script[script.index('if [ "${WL_KERNEL_BUILDER:-host}" = guest ]; then'):script.index('\nfi\n', script.index('if [ "${WL_KERNEL_BUILDER:-host}" = guest ]; then'))]
+        opening = 'if [ "${WL_KERNEL_BUILDER:-host}" = guest ]; then\n    # The guest build signs'
+        branch = script[script.index(opening):script.index('\nfi\n', script.index(opening))]
         check('the Secure Boot kernel script copies no key into a guest output and signs nothing there',
               'module.pem' not in branch and 'scripts/sign-file' not in branch and 'exit 0' in branch, branch[:200])
+        release = (ROOT / 'tools/release/build-kernel.sh').read_text()
+        start = release.index('if [ "${WL_KERNEL_BUILDER:-host}" = guest ]; then')
+        branch = release[start:release.index('\nfi\n', start)]
+        check('the release kernel script copies no file into a guest output and has the gate sign nothing there',
+              'cp ' not in branch and 'sign-module' not in branch and 'exit 0' in branch and
+              start < release.index('cp "$release/module.crt" "$WL_KERNEL_OUT/way-module-signing.pem"'), branch[:200])
+        check('a guest build holds the boot kernel before the Secure Boot keys (both scripts)',
+              script.index('kernel_hold "${WL_KERNEL_GUEST_BOOT') < script.index('\nsecureboot_keys\n') and
+              (ROOT / 'tools/release/build-test-image.sh').read_text().index('kernel_hold "${WL_KERNEL_GUEST_BOOT') <
+              (ROOT / 'tools/release/build-test-image.sh').read_text().index('\nsecureboot_keys\n'))
         signer = (ROOT / 'tools/guest/build-kernel.sh').read_text()
         check('the guest removes the key from its tmpfs before the export',
               signer.index('rm -rf -- "$keys"\n    [ ! -e "$keys" ]') < signer.index('# The results: the files of export.list'))

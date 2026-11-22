@@ -170,7 +170,8 @@ set --
 if [ -n "${WL_INSTANCE_SCRATCH_SIZE:-}" ]; then
     qemu-img create -q -f qcow2 "$DISKS/scratch.qcow2" "$WL_INSTANCE_SCRATCH_SIZE" ||
         fail "WL_INSTANCE_SCRATCH_SIZE $WL_INSTANCE_SCRATCH_SIZE: no scratch disk of that size"
-    set -- -drive "file=$DISKS/scratch.qcow2,if=virtio,format=qcow2,cache=unsafe,discard=unmap,serial=way-scratch"
+    set -- -drive "file=$DISKS/scratch.qcow2,if=none,id=way-scratch,format=qcow2,cache=unsafe,discard=unmap" \
+        -device virtio-blk-pci,drive=way-scratch,serial=way-scratch
 fi
 
 inner=""

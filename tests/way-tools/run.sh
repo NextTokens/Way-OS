@@ -2309,6 +2309,7 @@ left() {
 # (any but 0 for "fail") and left nothing to install from.
 withdrawn_step() {
     got="status $status, left $(left)"
+    [ ! -e "$SR/results/archive-list-files" ] || got="$got, list record kept"
     case "$2" in fail) [ "$status" -ne 0 ] && want="status $status, left nothing" || want="a failure, left nothing" ;; *) want="status $2, left nothing" ;; esac
     if [ -n "${3:-}" ] && ! grep -q -F -e "$3" "$SCRATCH/step.out"; then
         got="$got, without '$3': $(grep -m 1 'WAY-ARCHIVE FAILED' "$SCRATCH/step.out" || tail -n 1 "$SCRATCH/step.out")"
@@ -2354,7 +2355,7 @@ recheck_root() {
 }"
     } > "$SR/payload/.way-archive"
     find "$SR/var/lib/apt/lists" -mindepth 1 -maxdepth 1 -type f ! -name lock -printf '%f\n' |
-        LC_ALL=C sort > "$SR/etc/way/archive-list-files"
+        LC_ALL=C sort > "$SR/results/archive-list-files"
 }
 RT=snapshot.debian.org_archive_debian_${T0}_dists_trixie_
 RU=snapshot.debian.org_archive_debian_${T0}_dists_trixie-updates_
@@ -2370,7 +2371,7 @@ recheck_root
 gzip -n < "$SR/var/lib/apt/lists/${RT}main_binary-amd64_Packages" > "$SR/var/lib/apt/lists/${RT}main_binary-amd64_Packages.gz"
 rm "$SR/var/lib/apt/lists/${RT}main_binary-amd64_Packages"
 find "$SR/var/lib/apt/lists" -mindepth 1 -maxdepth 1 -type f ! -name lock -printf '%f\n' |
-    LC_ALL=C sort > "$SR/etc/way/archive-list-files"
+    LC_ALL=C sort > "$SR/results/archive-list-files"
 stepped -- --recheck sync
 expect "status 0" "status $status$(grep -m 1 'FAILED' "$SCRATCH/step.out" | sed 's/^/, /')" \
     "the step's recheck: a list kept compressed passes by its text's digest"
@@ -2378,7 +2379,7 @@ recheck_root empty
 printf 'not a compressed package list\n' > "$SR/var/lib/apt/lists/${RT}main_binary-amd64_Packages.gz"
 rm "$SR/var/lib/apt/lists/${RT}main_binary-amd64_Packages"
 find "$SR/var/lib/apt/lists" -mindepth 1 -maxdepth 1 -type f ! -name lock -printf '%f\n' |
-    LC_ALL=C sort > "$SR/etc/way/archive-list-files"
+    LC_ALL=C sort > "$SR/results/archive-list-files"
 stepped -- --recheck sync
 withdrawn_step "a failed list helper cannot pass even for an empty pinned list, and names the file" 1 \
     "list ${RT}main_binary-amd64_Packages.gz: apt-helper could not read it"

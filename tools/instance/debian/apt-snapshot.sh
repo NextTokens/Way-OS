@@ -90,6 +90,7 @@ apt_dirs() {
 # usual places whole, and in any other place APT is configured to use, what APT would read
 # there (sources *.list and *.sources, lists *_*, caches *.bin, packages *.deb).
 withdraw() {
+    rm -f "$out/archive-list-files" 2>/dev/null || true
     find /etc/apt/sources.list.d -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
     printf '# No package source: the package-source step withdrew every one.\n' > /etc/apt/sources.list 2>/dev/null || true
     clear_lists
@@ -296,6 +297,7 @@ uid=$(id -u) || failed "the guest identity cannot be read"
 [ "$uid" = 0 ] && grep -q 'way.payload' /proc/cmdline || {
     echo 'WAY-ARCHIVE FAILED refusing to change package sources outside an instance'; exit 2;
 }
+out=${WAY_RESULTS:-/run}
 # From here on every exit withdraws (finish), a usage fault too.
 trap finish EXIT
 trap 'exit 129' HUP
@@ -335,7 +337,6 @@ done
 for suite in $WL_ARCHIVE_SUITES $WL_ARCHIVE_SECURITY_SUITES; do
     is_name "$suite" || failed "invalid suite name $suite"
 done
-out=${WAY_RESULTS:-/run}
 log=$out/apt-snapshot.log
 work=/run/way-archive
 rm -rf /run/way-archive
@@ -394,7 +395,7 @@ if [ -n "$recheck" ]; then
 import hashlib, subprocess, sys, urllib.parse
 from pathlib import Path
 LISTS = Path("/var/lib/apt/lists")
-PROOF = Path("/etc/way/archive-list-files")
+PROOF = Path(sys.argv[2])
 SUFFIXES = (".gz", ".xz", ".lz4", ".zst", ".bz2", ".lzma")
 faults, count, owners = [], 0, []
 if not PROOF.is_file() or PROOF.is_symlink():
@@ -453,7 +454,7 @@ if faults:
     print("; ".join(faults[:5]) + (f" (and {len(faults) - 5} more)" if len(faults) > 5 else ""))
     sys.exit(1)
 print(count)
-' "$work/rechecked"); then
+' "$work/rechecked" "$out/archive-list-files"); then
         failed "the package lists in use before $recheck are not those of the pinned indexes: ${lists:-the check did not run}"
     fi
     # APT's caches are made again from the lists just checked.
@@ -651,14 +652,13 @@ fi
 compare_pins "$out/archive-indexes.txt" "$work" || failed "the indexes of the snapshot $WL_ARCHIVE_SNAPSHOT are not the pinned ones"
 # The set APT fetched at this proof is fixed until another proof. Package transactions do not
 # add or remove list files; a later recheck requires these names as well as their signed bytes.
-mkdir -p /etc/way || failed "the list record directory could not be made"
 python3 -I -c '
 from pathlib import Path
 folder = Path("/var/lib/apt/lists")
 print("\n".join(sorted(path.name for path in folder.iterdir()
                        if path.is_file() and path.name != "lock")))
 ' > "$work/list-files" || failed "the list names could not be recorded"
-install -m 644 "$work/list-files" /etc/way/archive-list-files || failed "the list record could not be installed"
+install -m 644 "$work/list-files" "$out/archive-list-files" || failed "the list record could not be installed"
 # The expiry check is off for a snapshot (Check-Valid-Until: no): the age of the pin is shown.
 now=$(date -u +%s) || failed "the current time cannot be read"
 echo "WAY-ARCHIVE pin snapshot=$WL_ARCHIVE_SNAPSHOT age-days=$(( (now - snapshot_seconds) / 86400 ))"

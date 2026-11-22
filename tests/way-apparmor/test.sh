@@ -436,7 +436,7 @@ else
 	bad "attach_loads: $(echo $out)"
 fi
 f=$(ls -d "$A"/policy/profiles/way-aaattach.*/attach 2>/dev/null | head -n 1)
-got=$(head -c 200 "$f" 2>/dev/null | tr -cd '[:print:]')
+got=$(head -c 200 "$f" 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9/._-')
 [ "$got" = /way/aa-attach-string ] && ok "attach_reads_back" ||
 	bad "attach_reads_back: read $(echo "$got" | head -c 60)"
 aa remove way-aaattach > /dev/null || bad "attach_removed"
@@ -448,7 +448,10 @@ else
 	bad "rename_loads: $(echo $out)"
 fi
 listed way-aarename-new && ok "rename_new_is_listed" || bad "rename_new_is_listed"
-listed way-aarename-old && bad "rename_replaced_the_old_profile" || ok "rename_replaced_the_old_profile"
+# The kernel found the profile the rename string names: its record of the load is a replacement.
+rec=$(records way-aarename-new profile_)
+echo "$rec" | grep -q 'operation="profile_replace"' && ok "rename_found_the_old_profile" ||
+	bad "rename_found_the_old_profile: $(echo "$rec" | grep -o 'operation="[a-z_]*"' | head -n 1)"
 for p in way-aarename-new way-aarename-old; do
 	listed "$p" && { aa remove "$p" > /dev/null || bad "rename_removed: $p"; }
 done

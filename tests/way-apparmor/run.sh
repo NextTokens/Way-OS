@@ -19,7 +19,10 @@ payload=$(sh "$WL/tests/way-apparmor/build.sh")
 WL_GUEST_PAYLOAD="$payload" WL_GUEST_MODULES=none sh "$WL/tools/mk-initramfs.sh" way-apparmor
 # The slab allocator's checks on the cache the suite's small policy blobs come from: a freed
 # blob is poisoned and a free of a pointer that is not an allocation is reported (test.sh, the
-# strings the loader keeps).
-WL_VM_APPEND="slub_debug=FP,kmalloc-2k ${WL_VM_APPEND:-}"
+# strings the loader keeps). Pointers stay hashed (hash_pointers=always): slub_debug alone turns
+# their hashing off and says so at priority 4.
+# Of the KUnit suites this variant builds, only AppArmor's runs (kunit.filter_glob): KUnit also
+# builds the kernel's Rust tests, one of whose work items is reported for hogging a CPU.
+WL_VM_APPEND="slub_debug=FP,kmalloc-2k hash_pointers=always kunit.filter_glob=apparmor_policy_unpack ${WL_VM_APPEND:-}"
 export WL_VM_APPEND
 sh "$WL/tools/run-vm.sh" way-apparmor

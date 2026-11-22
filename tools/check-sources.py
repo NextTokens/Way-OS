@@ -823,7 +823,9 @@ def project_archive(path, epoch, release=False, scratch_dir=None):
             data = (root / key).read_bytes()
             require(len(data) <= publish.SCAN_LIMIT, 'R5 publish scan size')
             count = 0
-            for cls, _line, found in publish.blob_findings(data, machine):
+            # What the publish check admits (its SIGN-OFF rule for kernel/series/), from the
+            # publish module itself.
+            for cls, _line, found in publish.path_findings(key, data, machine):
                 count += 1
                 require(count <= publish.OBJECT_FINDINGS, 'R5 publish finding count')
                 require(cls not in publish.NEVER_ALLOWED and allow.covers(cls, key, found),

@@ -755,6 +755,15 @@ def series_signoff_addresses(data):
     return spans
 
 
+def path_findings(path, data, machine, counted=None):
+    """The findings of a file's content at a path, as blob_findings gives them: at a path under
+    kernel/series/ the sign-off addresses of the closing trailer blocks of its patch mails are
+    admitted (SIGN-OFF in the kernel patch series); at any other path nothing is. The one place
+    of that rule, for this check and for the source bundle's verifier (tools/check-sources.py)."""
+    admitted = series_signoff_addresses(data) if path.startswith(SERIES) else None
+    return blob_findings(data, machine, admitted, [0] if counted is None else counted)
+
+
 FREEZE_FILE = "tools/publish-freeze.txt"
 PICTURE_NAME = re.compile(r"\.(?:png|jpe?g|gif|webp|bmp|tiff?|ico|svg|avif|heic)$", re.I)
 PICTURE_MAGIC = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a", b"II*\0", b"MM\0*")
@@ -1486,11 +1495,11 @@ def main(argv=None):
             # SIGN-OFF in the kernel patch series: at a path under kernel/series/ only.
             series = [place for place in places[oid] if place[0].startswith(SERIES)]
             if series:
-                judge(report, blob_findings(data, machine, series_signoff_addresses(data), signed), series,
+                judge(report, path_findings(series[0][0], data, machine, signed), series,
                       args.object_findings)
             rest = [place for place in places[oid] if not place[0].startswith(SERIES)]
             if rest:
-                judge(report, blob_findings(data, machine), rest, args.object_findings)
+                judge(report, path_findings(rest[0][0], data, machine), rest, args.object_findings)
             continue
         judge(report, found, places[oid], args.object_findings)
     pairs = sum(len(v) for v in places.values())

@@ -491,6 +491,45 @@ class SourceCases(unittest.TestCase):
                           b'# SPDX-License-Identifier: LicenseRef-waylinux-brand-proposed\n'})
         self.refuses('R5 release licence', lambda: check.project_archive(project, 100, True))
 
+    def test_r5_admits_what_the_publish_check_admits(self):
+        """R5 judges an export's files with the publish module's own path_findings: the address
+        of a closing Signed-off-by trailer of a patch mail under kernel/series/ is admitted, as
+        the publish check admits it; the same address in the message body, on the author's From:
+        line, on a reviewer's trailer, or in a patch at another path is an R5 finding."""
+        address = 'r5-fixture' + '@' + 'fixture-mail.org'  # built here: no address in this file
+
+        def mail(author=b'Way Fixture <nobody' + b'@' + b'example.invalid>', body=b'',
+                 trailers=b''):
+            sign = b'Signed-off-by: A Fixture <' + address.encode() + b'>'
+            return (b'From ' + b'0' * 40 + b' Mon Sep 17 00:00:00 2001\n'
+                    b'From: ' + author + b'\n'
+                    b'Date: Thu, 1 Jan 2026 00:00:00 +0000\n'
+                    b'Subject: [PATCH] fixture\n\n'
+                    b'A change.' + body + b'\n\n' + trailers + sign + b'\n'
+                    b'---\n f | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n\n'
+                    b'diff --git a/f b/f\nindex 1111111..2222222 100644\n--- a/f\n+++ b/f\n'
+                    b'@@ -1 +1 @@\n-a\n+b\n-- \n2.53.0\n\n')
+
+        def export(files):
+            project = self.root / 'project.tar'
+            members = {'project/COPYING': b'terms',
+                       'project/LICENSES/preferred/GPL-3.0':
+                           (ROOT / 'LICENSES/preferred/GPL-3.0').read_bytes(),
+                       'project/tools/publish-check.sh':
+                           b'#!/bin/sh\n# SPDX-License-Identifier: GPL-3.0-or-later\n'}
+            members.update({'project/' + key: data for key, data in files.items()})
+            tar(project, members)
+            return project
+
+        series = 'kernel/series/0001-fixture.patch'
+        check.project_archive(export({series: mail()}), 100)
+        named = b'A Fixture <' + address.encode() + b'>'
+        for files in ({series: mail(author=named)},
+                      {series: mail(trailers=b'Reviewed-by: ' + named + b'\n')},
+                      {series: mail(body=b' Mail ' + address.encode() + b' about it.')},
+                      {'tools/fixture.patch': mail()}):
+            self.refuses('R5 publish finding', lambda: check.project_archive(export(files), 100))
+
     def test_r5_incompatible_project_include(self):
         repo = self.root / 'repo'
         (repo / 'tools').mkdir(parents=True)

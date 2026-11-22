@@ -68,7 +68,8 @@ and security reports go through the private channel in `SECURITY.md`.
   unpacked). On another distribution or release those names may not exist.
 - **Programs the scripts call but do not fetch:** `git`, `curl`, `tar` and `xz`, `make`,
   `gcc`, `python3` with the `cryptography` module (release tests), `qemu-system-x86_64` and
-  `qemu-img`, `swtpm`, a static BusyBox at `/usr/bin/busybox`, `sbsign` (release tests), and
+  `qemu-img`, `swtpm`, a static BusyBox at `/usr/bin/busybox` (only when the selected tool
+  root has none; `local/toolroot-debian` carries Debian's), `sbsign` (release tests), and
   `rustup` with the toolchain named in `kernel/base.env`, its `rust-src` component and clippy.
 - **A git identity** (`user.name`, `user.email`): applying the kernel series makes commits.
 - **Disk and time.** About 1 GB of downloads (the kernel release, 162 MB; the packages; the

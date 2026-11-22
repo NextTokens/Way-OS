@@ -124,16 +124,16 @@ here changes the terms of that other repository.
 
 ## 2026-11-21: fixes stay in the tree, and the project does not approach outside parties
 
-**21. No approach to outside parties about the project's technical work.** A fix to code the
-project shares with others (the kernel, a package of the base distribution) is carried in this
-tree, in the patch series, with its test. Sending a report, a patch or a test to another project
-is not part of the plan, is not prepared, and is not a condition of publishing the source or of a
-release. Licensing and policy matters are the only possible exceptions: they are settled by a
+**21. No approach to outside parties about the project's technical work.** A fix to code the project
+shares with others (the kernel, a package of the base distribution) is carried in this tree (in
+`kernel/series/` for the kernel), with its test. Sending a report, a patch or a test to another
+project is not part of the plan, is not prepared, and is not a condition of publishing the source or
+of a release. Licensing and policy matters are the only possible exceptions: they are settled by a
 route that needs no contact wherever one exists, and where contact appears unavoidable the owner
 decides first, on the specific requirement and its alternatives. What reaches the project through
-its published security contact is answered as `SECURITY.md` says. (The numbers 17 to 20 belong to
-matters that are still open, that concern how the work is run, or that are recorded here with the
-work they govern.)
+its published security contact is answered as `SECURITY.md` says. (The numbers 17 to 20 are reserved
+for matters that are still open, that concern how the work is run, or that will be recorded here
+with the work they govern.)
 
 ## Facts the owner has given (2026-11-19)
 

@@ -633,12 +633,15 @@ the login manager): their compromise is outside the threat model, by design.
   *Roadmap:* goal 9. *Traced to:* `docs/review/redteam.md` ("The debug kernel"),
   `tests/way-redteam/README.md`.
 
-- **No review from outside the project has happened yet.** Every change is reviewed
-  independently of its author and five red-team batteries run routinely, but all inside the
-  project; the outside security review is a release-candidate item.
-  *Why:* the project's assurance so far is internal by construction. *Lift:* goal 9's
-  outside review on the release candidate.
-  *Roadmap:* goal 9. *Traced to:* `docs/ROADMAP.md` (goal 9, "Where it stands").
+- **No review from outside the project has happened.** Every change is reviewed
+  independently of its author and five red-team batteries run routinely, all inside the
+  project; the project does not approach outside parties for a review (`docs/DECISIONS.md`,
+  decision 21).
+  *Why:* the project's assurance is internal, by construction and by decision 21. *Lift:*
+  goal 9's independent security review of the whole release candidate by reviewers who wrote
+  none of it; that review is internal too, and an outside review is not planned.
+  *Roadmap:* goal 9. *Traced to:* `docs/ROADMAP.md` (goal 9, "Where it stands"),
+  `docs/DECISIONS.md` (decision 21).
 
 The public record of the security reviews, and what it omits, is indexed in
 `docs/review/README.md`. To report a weakness, see `SECURITY.md`.

@@ -221,7 +221,7 @@ following. Each item is a stated limit, with its source.
   minted, and the look-alike after the trusted screen closes
   (`docs/review/baseline-earlier-base.md`, `docs/review/baseline-earlier-base.tsv`).
 - **The project records no outside security review** (`docs/LIMITATIONS.md`, "No review from
-  outside the project has happened yet").
+  outside the project has happened").
 
 ## Where to go next
 

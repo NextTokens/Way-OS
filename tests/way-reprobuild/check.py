@@ -1210,7 +1210,9 @@ def main():
             with path.open('rb') as stream:
                 if stream.read(4) == b'\x7fELF':
                     services.append(path)
-    if not services:
+    # A payload of the Debian base stages no program at all: the builder guest compiles them
+    # (image/guest-build.sh), and the scan of the image below reads them as installed.
+    if not services and not (stage / 'guest-build.sh').is_file():
         raise RuntimeError('no staged service binaries found')
     files += [(f'staged {path.relative_to(stage)}', path) for path in services]
     failures = []

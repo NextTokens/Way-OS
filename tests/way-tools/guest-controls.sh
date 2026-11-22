@@ -71,6 +71,10 @@ printf '%s\n' 'echo "[    1.000000] data that a test wrote into the kernel log" 
 # guest <name>: boot it; the runner's verdict in $verdict, the console in $log.
 guest() {
     WL_KERNEL_OUT=$OUT WL_GUEST_PAYLOAD=$SCRATCH/$1 WL_GUEST_MODULES=none sh tools/mk-initramfs.sh "$NAME" > /dev/null
+    # This guest's record of reasons, named here and removed before its run.
+    WL_VM_RECORD=$SCRATCH/$1.record
+    export WL_VM_RECORD
+    rm -f "$WL_VM_RECORD"
     status=0
     WL_KERNEL_OUT=$OUT sh tools/run-vm.sh "$NAME" > "$SCRATCH/$1.out" 2>&1 || status=$?
     verdict=pass

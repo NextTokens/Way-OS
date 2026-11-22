@@ -20,6 +20,9 @@ fail() { echo "judge-test: FAIL $*" >&2; exit 1; }
 # (tools/run-reasons.sh, tools/run-vm-verdict.sh).
 . "$WL/tools/run-reasons.sh"
 . "$WL/tools/run-vm-verdict.sh"
+# Each run's record of reasons, named here and removed before the run.
+WL_VM_RECORD=$SCRATCH/record
+export WL_VM_RECORD
 JT_PATH=""
 [ -w /dev/kvm ] || fail "run-vm.sh refuses to start without /dev/kvm, also for a stand-in"
 
@@ -62,6 +65,7 @@ judge() {
         }
         { print }' | sed 's/$/\r/' > "$serial"
     out=$SCRATCH/$name.out
+    rm -f "$WL_VM_RECORD"
     status=0
     PATH=${JT_PATH:+$JT_PATH:}$SCRATCH/bin:$PATH WL_RT_JUDGE_SERIAL=$serial WL_KERNEL_OUT=$SCRATCH/kernel \
         WL_VM_SECONDS=20 sh "$WL/tools/run-vm.sh" "$NAME" > "$out" 2>&1 || status=$?
@@ -75,7 +79,7 @@ judge() {
         got="fail, $run_vm_why"
     fi
     cmp -s "$log" "$serial" || got="$got, on a log that is not the prepared one"
-    jt_codes=$(reasons_codes "${log%/*}/reasons" | tr '\n' ' ') || jt_codes="(unreadable)"
+    jt_codes=$(reasons_codes "$WL_VM_RECORD" | tr '\n' ' ') || jt_codes="(unreadable)"
     rm -f "$log" "${log%/*}/reasons"
     rmdir "${log%/*}"
     [ -n "${JT_PATH:-}" ] && return 0

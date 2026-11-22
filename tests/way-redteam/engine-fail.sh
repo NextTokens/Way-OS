@@ -11,6 +11,10 @@ SCRATCH=${WL_RT_ENGINE_FAIL_SCRATCH:-$WL/local/tmp/way-redteam-engine-fail}
 mkdir -p "$SCRATCH"
 group=${WL_RT_ENGINE_FAIL:-engine/run-edges}
 log=$SCRATCH/run.log
+# The run's record of reasons, named here; run-rt.sh passes it on to run-vm.sh.
+WL_VM_RECORD=$SCRATCH/record
+export WL_VM_RECORD
+rm -f "$WL_VM_RECORD"
 status=0
 WL_RT_ENGINE_FAIL=$group WL_RT_NAME=way-redteam-engine-fail \
     WL_RT_SCRATCH=$SCRATCH/first WL_RT_RT_SCRATCH=$SCRATCH/rt \

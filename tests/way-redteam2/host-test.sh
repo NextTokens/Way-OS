@@ -324,6 +324,9 @@ trap cleanup EXIT
 . "$WL/tools/run-vm-verdict.sh"
 run_vm_failing_copies "$SCRATCH/copies"
 RT2_HOST_PATH=""
+# Each run's record of reasons, named here (it reaches run-vm.sh through run.sh's environment).
+WL_VM_RECORD=$SCRATCH/record
+export WL_VM_RECORD
 # runner_got <pass|fail> <started|unstarted> <what> <expected> [VAR=value...]: the run's result in
 # $got and $started. <expected>: the line run.sh gives its verdict with, or why it refused (its
 # own text: the lines it printed after run-vm.sh's verdict line, where nothing of the guest's
@@ -335,7 +338,7 @@ runner_got() {
     want=$1 want_started=$2 what=$3 expected=$4
     shift 4
     own=$SCRATCH/$NAME.log
-    rm -f "$SCRATCH/started" "$own"
+    rm -f "$SCRATCH/started" "$own" "$WL_VM_RECORD"
     got=pass
     status=0
     env PATH="${RT2_HOST_PATH:+$RT2_HOST_PATH:}$SCRATCH/bin:$PATH" RT2_HOST_SCRATCH="$SCRATCH" WL_KERNEL_OUT="$SCRATCH/kernel" \
@@ -357,7 +360,7 @@ runner_got() {
         if ! log=$(run_vm_log "$own" 0); then
             got="$got, without run-vm.sh's PASS as its last line"
             log=$(run_vm_log "$own" 1) || log=""
-        elif [ ! -f "${log%/*}/reasons" ] || [ -s "${log%/*}/reasons" ]; then
+        elif [ ! -f "$WL_VM_RECORD" ] || [ -s "$WL_VM_RECORD" ]; then
             got="$got, without run-vm.sh's empty record"
         fi
         said=$(awk -v verdict="$(sed -n '$p' "$own")" '
@@ -368,7 +371,7 @@ runner_got() {
     esac
     # The folder run-vm.sh made for the run holds the serial log and its record, nothing else.
     if [ -n "$log" ]; then
-        rt2_codes=$(reasons_codes "${log%/*}/reasons" | tr '\n' ' ') || rt2_codes="(unreadable)"
+        rt2_codes=$(reasons_codes "$WL_VM_RECORD" | tr '\n' ' ') || rt2_codes="(unreadable)"
         rm -f "$log" "${log%/*}/reasons"
         rmdir "${log%/*}"
     fi

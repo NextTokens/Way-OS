@@ -479,6 +479,9 @@ chmod 755 "$SCRATCH/bin/qemu-system-x86_64"
 . "$WL/tools/run-vm-verdict.sh"
 run_vm_failing_copies "$SCRATCH/copies"
 RT_HOST_PATH=""
+# Each run's record of reasons, named here (it reaches run-vm.sh through run.sh's environment).
+WL_VM_RECORD=$SCRATCH/record
+export WL_VM_RECORD
 # judged_after <run-vm.sh's output> <run.sh's output>: judge.sh's own lines, those run.sh printed
 # after run-vm.sh's verdict line (judge.sh runs after it, and nothing the guest printed stands
 # there), never a line of the guest's.
@@ -496,7 +499,7 @@ judged_after() {
 # expected.
 runner_got() {
     case $4 in run.sh) own=$SCRATCH/first/way-redteam-host.log ;; *) own=$SCRATCH/rt/way-redteam-host.log ;; esac
-    rm -f "$own"
+    rm -f "$own" "$WL_VM_RECORD"
     status=0
     env PATH="${RT_HOST_PATH:+$RT_HOST_PATH:}$SCRATCH/bin:$PATH" RT_HOST_SERIAL="$3" WL_KERNEL_OUT="$SCRATCH/kernel" \
         WL_RT_NAME=way-redteam-host WL_RT_SCRATCH="$SCRATCH/first" WL_RT_RT_SCRATCH="$SCRATCH/rt" \
@@ -506,7 +509,7 @@ runner_got() {
     if ! log=$(run_vm_log "$own" 0); then
         got="$got, without run-vm.sh's PASS as its last line"
         log=$(run_vm_log "$own" 1) || log=""
-    elif [ ! -f "${log%/*}/reasons" ] || [ -s "${log%/*}/reasons" ]; then
+    elif [ ! -f "$WL_VM_RECORD" ] || [ -s "$WL_VM_RECORD" ]; then
         got="$got, without run-vm.sh's empty record"
     fi
     judged=$(judged_after "$own" "$SCRATCH/run.out")
@@ -524,7 +527,7 @@ runner_got() {
     # The folder run-vm.sh made for the run holds the serial log and its record, nothing else.
     rt_codes=""
     if [ -n "$log" ]; then
-        rt_codes=$(reasons_codes "${log%/*}/reasons" | tr '\n' ' ') || rt_codes="(unreadable)"
+        rt_codes=$(reasons_codes "$WL_VM_RECORD" | tr '\n' ' ') || rt_codes="(unreadable)"
         rm -f "$log" "${log%/*}/reasons"
         rmdir "${log%/*}"
     fi

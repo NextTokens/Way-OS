@@ -844,6 +844,9 @@ change() {
 # from its record of reasons (tools/run-reasons.sh, tools/run-vm-verdict.sh), never from text.
 . "$HERE/tools/run-reasons.sh"
 . "$HERE/tools/run-vm-verdict.sh"
+# The record of each run's reasons, named here (WL_VM_RECORD) and removed before every run.
+WL_VM_RECORD=$SCRATCH/record
+export WL_VM_RECORD
 # vm_got <pass|fail> [code...]: run tools/run-vm.sh on the prepared console (with $VM_PATH first
 # on PATH); its result in $got. The verdict is the runner's status; the log is the one its last
 # line names. A run expected to fail must fail for exactly the reasons named (run_vm_failed_for):
@@ -852,6 +855,7 @@ VM_PATH=""
 vm_got() {
     want=$1
     shift
+    rm -f "$WL_VM_RECORD"
     status=0
     PATH=${VM_PATH:+$VM_PATH:}$SCRATCH/bin:$PATH WL_TOOLS_CASE=$SCRATCH/case WL_KERNEL_OUT=$KERNEL WL_VM_SECONDS=20 \
         sh "$WL/tools/run-vm.sh" "$NAME" > "$SCRATCH/run.out" 2>&1 || status=$?
@@ -865,11 +869,11 @@ vm_got() {
         if [ "$want" = fail ] && [ "$got" = fail ] && ! run_vm_failed_for "$SCRATCH/run.out" "$status" "$@"; then
             got="fail, $run_vm_why"
         fi
-        if [ "$status" -eq 0 ] && { [ ! -f "${log%/*}/reasons" ] || [ -s "${log%/*}/reasons" ]; }; then
+        if [ "$status" -eq 0 ] && { [ ! -f "$WL_VM_RECORD" ] || [ -s "$WL_VM_RECORD" ]; }; then
             got="$got, without an empty record of reasons"
         fi
         # The record is kept for a case's further questions ($SCRATCH/last.reasons).
-        cp "${log%/*}/reasons" "$SCRATCH/last.reasons" 2>/dev/null || : > "$SCRATCH/last.reasons"
+        cp "$WL_VM_RECORD" "$SCRATCH/last.reasons" 2>/dev/null || : > "$SCRATCH/last.reasons"
         rm -f "$log" "${log%/*}/reasons"
         rmdir "${log%/*}" 2>/dev/null || got="$got, and files left in the run folder"
     fi
@@ -1097,7 +1101,7 @@ RUN_TOOLS=$HERE/tools
 # running; the run's folder empty but for the log and the record. vm_end_got leaves it in $got.
 VM_END_WAIT="" VM_END_SECOND="" VM_END_HOLD="" VM_END_SECONDS=20 VM_END_STATUS="" VM_END_DETAIL=""
 vm_end_got() {
-    rm -f "$SCRATCH/case/pids" "$SCRATCH/case/mkdir"
+    rm -f "$SCRATCH/case/pids" "$SCRATCH/case/mkdir" "$WL_VM_RECORD"
     PATH=${5:+$5:}$SCRATCH/hold:$SCRATCH/bin:$PATH WL_TOOLS_CASE=$SCRATCH/case WL_TOOLS_NAME=$NAME \
         WL_KERNEL_OUT=$KERNEL WL_VM_SECONDS=$VM_END_SECONDS WL_VM_TPM=1 \
         WL_TOOLS_HOLD=${VM_END_HOLD:-$(case $4 in -) ;; *) echo 1 ;; esac)} \
@@ -1126,7 +1130,7 @@ vm_end_got() {
     elif [ "$1" = fail ] && [ "$got" = fail ]; then
         # shellcheck disable=SC2086  # the codes are words
         run_vm_failed_for "$SCRATCH/run.out" "$status" $3 || got="fail, $run_vm_why"
-    elif [ "$got" = pass ] && [ -s "${log%/*}/reasons" ]; then
+    elif [ "$got" = pass ] && [ -s "$WL_VM_RECORD" ]; then
         got="$got, with reasons in its record"
     fi
     [ -z "$VM_END_STATUS" ] || [ "$status" = "$VM_END_STATUS" ] || got="$got, status $status"
@@ -1244,7 +1248,7 @@ for behaviour in 1 ignore fork forkhold grandchild; do
 done
 VM_END_HOLD="" VM_END_SECONDS=20
 # The sibling tries to join the process group of a running guest.
-rm -f "$SCRATCH/case/pids"
+rm -f "$SCRATCH/case/pids" "$WL_VM_RECORD"
 PATH=$SCRATCH/hold:$SCRATCH/bin:$PATH WL_TOOLS_CASE=$SCRATCH/case WL_KERNEL_OUT=$KERNEL WL_VM_SECONDS=20 WL_TOOLS_HOLD=1 \
     python3 -I "$SCRATCH/signals-default.py" sh "$WL/tools/run-vm.sh" "$NAME" > "$SCRATCH/run.out" 2>&1 &
 runner=$!
@@ -1307,23 +1311,66 @@ for subset in $(seq 0 63); do for printed in 0 1; do
     { [ "$printed" = 0 ] || printf '%s\n' "judge.log.marker 1 WAY-ZZ FAILED" "run-vm: FAIL, see $SCRATCH/rule-c/run/serial.log" \
           "judge-boot: $NAME:   marker: WAY-ZZ FAILED the expected reason" "run-vm: QEMU ended with status 7"
       echo "run-vm: FAIL, see $SCRATCH/rule-c/run/serial.log"; } > "$SCRATCH/rule-c/out"
-    ! run_vm_failed_for "$SCRATCH/rule-c/out" 1 judge.log.marker || vm_accepted="$vm_accepted $subset/$printed"
+    ! WL_VM_RECORD=$SCRATCH/rule-c/run/reasons run_vm_failed_for "$SCRATCH/rule-c/out" 1 judge.log.marker ||
+        vm_accepted="$vm_accepted $subset/$printed"
 done; done
 rm -rf "${SCRATCH:?}/rule-c/run"
 expect " 1/0 1/1" "$vm_accepted" "run-vm rule C: of 128 records and outputs, the expected rule alone is accepted"
 # The helper refuses what it cannot read or that names no reason.
 printf 'run-vm: FAIL, see %s\n' "$SCRATCH/rule-c/gone/serial.log" > "$SCRATCH/rule-c/out"
 got=""
+WL_VM_RECORD=$SCRATCH/rule-c/gone/reasons
 run_vm_failed_for "$SCRATCH/rule-c/out" 1 judge.log.marker || got="refused($run_vm_why)"
 mkdir -p "$SCRATCH/rule-c/bad"
 printf 'Not A Record\n' > "$SCRATCH/rule-c/bad/reasons"
+WL_VM_RECORD=$SCRATCH/rule-c/bad/reasons
 printf 'run-vm: FAIL, see %s\n' "$SCRATCH/rule-c/bad/serial.log" > "$SCRATCH/rule-c/out"
 run_vm_failed_for "$SCRATCH/rule-c/out" 1 judge.log.marker || got="$got refused($run_vm_why)"
 printf 'judge.log.marker 1 x\n' > "$SCRATCH/rule-c/bad/reasons"
 run_vm_failed_for "$SCRATCH/rule-c/out" 1 || got="$got refused($run_vm_why)"
 run_vm_failed_for "$SCRATCH/rule-c/out" 0 judge.log.marker || got="$got refused($run_vm_why)"
+WL_VM_RECORD=$SCRATCH/record
 expect "refused(its record of reasons cannot be read) refused(its record of reasons cannot be read) refused(no expected reason was named) refused(the run passed)" \
     "$got" "run-vm rule C: an unreadable or malformed record, no expected reason, a passed run: each refused"
+# A guest's line of the runner's shape is never taken for the runner's, even when the runner's own
+# line could not be written: an earlier run fails for a marker (its folder and record kept); this
+# run fails for QEMU's status 7, its FAIL line is refused (a python3 stand-in fails the runner's
+# lines on standard error), and the guest's console ends with a FAIL line naming the earlier run.
+# The helper reads this run's record (WL_VM_RECORD) and fails closed on that last line.
+mkdir -p "$SCRATCH/hidefail"
+printf '%s\n' '#!/bin/sh' 'case " $* " in *" --say --to 2 "*) exit 1 ;; esac' "exec $(command -v python3) \"\$@\"" \
+    > "$SCRATCH/hidefail/python3"
+chmod 755 "$SCRATCH/hidefail/python3"
+printf '%s\n' "WAY-ZZ FAILED the earlier run's reason" > "$SCRATCH/lines"
+vm_serial "$SCRATCH/lines" "$SCRATCH/none"
+rm -f "$WL_VM_RECORD"
+status=0
+PATH=$SCRATCH/bin:$PATH WL_TOOLS_CASE=$SCRATCH/case WL_KERNEL_OUT=$KERNEL WL_VM_SECONDS=20 \
+    sh "$WL/tools/run-vm.sh" "$NAME" > "$SCRATCH/run.out" 2>&1 || status=$?
+earlier=$(run_vm_log "$SCRATCH/run.out" "$status") || earlier=""
+got="the earlier run: $(reasons_codes "${earlier%/*}/reasons" 2>/dev/null | tr '\n' ' ')"
+vm_serial "$SCRATCH/none" "$SCRATCH/none"
+printf 'run-vm: FAIL, see %s\n' "$earlier" >> "$SCRATCH/case/serial"
+echo 7 > "$SCRATCH/case/status"
+rm -f "$WL_VM_RECORD"
+status=0
+PATH=$SCRATCH/hidefail:$SCRATCH/bin:$PATH WL_TOOLS_CASE=$SCRATCH/case WL_KERNEL_OUT=$KERNEL WL_VM_SECONDS=20 \
+    sh "$WL/tools/run-vm.sh" "$NAME" > "$SCRATCH/run.out" 2>&1 || status=$?
+rm -f "$SCRATCH/case/status"
+[ "$(sed -n '$p' "$SCRATCH/run.out")" = "run-vm: FAIL, see $earlier" ] || got="$got, the guest's line is not the last"
+this=$(reasons_codes "$WL_VM_RECORD" 2>/dev/null | tr '\n' ' ')
+case " $this" in *" emulator "*) got="$got; this run: status $status, its record with emulator" ;; *) got="$got; this run: status $status, record $this" ;; esac
+run_vm_failed_for "$SCRATCH/run.out" "$status" judge.log.marker && got="$got, accepted for the earlier run's reason" ||
+    got="$got, refused ($run_vm_why)"
+# shellcheck disable=SC2086  # the codes are words
+run_vm_failed_for "$SCRATCH/run.out" "$status" $this && got="$got, accepted for its own" || got="$got, refused for its own too"
+expect "the earlier run: judge.log.marker ; this run: status 1, its record with emulator, refused (its last line is not the runner's FAIL for this run: run-vm: FAIL, see $earlier), refused for its own too" \
+    "$got" "run-vm rule C: a guest's FAIL line naming an earlier run, the runner's own line unwritten: refused"
+[ -z "$earlier" ] || { rm -f "$earlier" "${earlier%/*}/reasons"; rmdir "${earlier%/*}" 2>/dev/null || :; }
+for left in "$WL"/local/tmp/vm-"$NAME"-*/serial.log; do
+    [ -f "$left" ] || continue
+    [ -s "$left" ] && grep -q -a 'run-vm: FAIL, see ' "$left" && rm -f "$left" "${left%/*}/reasons" "${left%/*}/lines" && rmdir "${left%/*}" 2>/dev/null || :
+done
 
 # --- rule D: one deadline ---
 # The runner's output {read; closed at once; open and never read; read slowly (4 MiB a second)}
@@ -1337,7 +1384,7 @@ vm_fill() { # <bytes>: a passing console of about that size
 for size in 2000 300000 20000000; do
     vm_fill "$size"
     for reader in read closed never slowly; do
-        rm -f "$SCRATCH/case/pids" "$SCRATCH/out.read" "$SCRATCH/out.status"
+        rm -f "$SCRATCH/case/pids" "$SCRATCH/out.read" "$SCRATCH/out.status" "$WL_VM_RECORD"
         start=$(date +%s)
         { status=0
           PATH=$SCRATCH/bin:$PATH WL_TOOLS_CASE=$SCRATCH/case WL_KERNEL_OUT=$KERNEL WL_VM_SECONDS=20 \
@@ -1399,6 +1446,7 @@ rm -f "$SCRATCH/out.fifo"
 mkfifo "$SCRATCH/out.fifo"
 head -c "$(wc -c < "$SCRATCH/case/serial")" < "$SCRATCH/out.fifo" > /dev/null &
 reader=$!
+rm -f "$WL_VM_RECORD"
 status=0
 PATH=$SCRATCH/bin:$PATH WL_TOOLS_CASE=$SCRATCH/case WL_KERNEL_OUT=$KERNEL WL_VM_SECONDS=20 \
     sh "$WL/tools/run-vm.sh" "$NAME" > "$SCRATCH/out.fifo" 2> "$SCRATCH/run.out" || status=$?

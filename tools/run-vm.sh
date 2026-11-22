@@ -10,6 +10,8 @@
 #   WL_VM_SECONDS   time limit for the whole run (default 180)
 #   WL_VM_APPEND    extra kernel command line (for example way.shell)
 #   WL_VM_TPM=1     attach a software TPM (state under local/tmp)
+#   WL_VM_RECORD    a file the caller names: the run's record of reasons is written there too,
+#                   whole, before the verdict line (tools/run-vm-verdict.sh reads it)
 #   WL_VM_CPU_QUOTA host CPU time the whole guest may use, in percent of one
 #                   CPU (default 100 per guest CPU). A guest that keeps every
 #                   CPU busy can reach the default, and the host then pauses
@@ -129,9 +131,11 @@ end_run() {
     fi
     exit "$code"
 }
-# record_write: the record of reasons, whole, where callers read it.
+# record_write: the record of reasons, whole, in the run's folder and, when the caller named one
+# (WL_VM_RECORD), in that file: the record of THIS invocation, which a caller reads instead of
+# finding a record through a line of the output (tools/run-vm-verdict.sh).
 record_write() {
-    reasons_write "$RUN/reasons"
+    reasons_write "$RUN/reasons" && { [ -z "${WL_VM_RECORD:-}" ] || reasons_write "$WL_VM_RECORD"; }
 }
 trap end_run EXIT
 run_signals_trap

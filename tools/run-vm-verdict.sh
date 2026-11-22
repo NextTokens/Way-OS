@@ -2,21 +2,25 @@
 # How a caller reads tools/run-vm.sh, sourced after tools/run-reasons.sh. The runner's exit status
 # is its verdict of record (0 is PASS). Its own verdict line is the LAST line it writes, standard
 # output and error taken together in the order written ("> file 2>&1"). Why a run failed is in
-# the run's record of reasons (<run>/reasons, tools/run-reasons.sh), which the runner alone
-# writes: nothing the guest prints is read for it, here or by a caller (rule C). A line of the
-# verdict's shape anywhere but last may be the guest's.
+# the record of reasons of THIS invocation: the caller names a file in WL_VM_RECORD (removed
+# before the run, exported to it), the runner writes its record there whole before its verdict
+# line, and these functions read that file alone, never a record found through a line of the
+# output, where the guest may have printed a line of the verdict's shape (rule C).
 #
 #   run_vm_log <output> <status>
 #       The log the runner's verdict names: printed, and status 0, when the output's last line
 #       is the verdict the status gives (PASS for 0, FAIL for any other); else nothing, and 1.
 #   run_vm_failed_for <output> <status> <code>...
-#       This run failed for exactly these reasons: the status is not 0, the last line is the
-#       runner's FAIL, the record was read without error, and its set of codes EQUALS the set
-#       given (at least one; tools/run-reasons.sh lists the codes). Status 0 when it holds;
-#       else 1, with why in $run_vm_why. Every failure to read or parse is a refusal.
+#       This run failed for exactly these reasons: the status is not 0; the record named by
+#       WL_VM_RECORD was read without error; the output's last line is the runner's FAIL for
+#       this run (the folder it names holds that very record, byte for byte: a line of the
+#       guest's naming another run, when the runner's own line could not be written, fails
+#       closed); and the record's set of codes EQUALS the set given (at least one;
+#       tools/run-reasons.sh lists the codes). Status 0 when it holds; else 1, with why in
+#       $run_vm_why. Every failure to read or parse is a refusal.
 #   run_vm_reason <output> <status> <code>
-#       The detail of the record's first reason of that code (the run's status not 0, its last
-#       line its FAIL); status 1, and nothing, when there is none or it cannot be read.
+#       The detail of the first reason of that code in the same record, under the same
+#       conditions; status 1, and nothing, when there is none or they do not hold.
 
 run_vm_log() {
     run_vm_last=$(sed -n '$p' "$1" 2> /dev/null) || return 1
@@ -28,25 +32,28 @@ run_vm_log() {
     printf '%s\n' "$run_vm_path"
 }
 
-# run_vm_record <output> <status>: the record of a failed run, by its FAIL line.
+# run_vm_record <output> <status>: the record of this failed invocation (WL_VM_RECORD) in
+# $run_vm_reasons, when the output's last line is the runner's FAIL for it; else status 1, why in
+# $run_vm_why.
 run_vm_record() {
-    case $2 in ""|*[!0-9]*|0) return 1 ;; esac
-    run_vm_console=$(run_vm_log "$1" "$2") || return 1
-    printf '%s\n' "${run_vm_console%/*}/reasons"
+    case $2 in
+    ""|*[!0-9]*) run_vm_why="no status"; return 1 ;;
+    0) run_vm_why="the run passed"; return 1 ;;
+    esac
+    [ -n "${WL_VM_RECORD:-}" ] && [ -f "$WL_VM_RECORD" ] && [ -r "$WL_VM_RECORD" ] ||
+        { run_vm_why="its record of reasons cannot be read"; return 1; }
+    if ! run_vm_console=$(run_vm_log "$1" "$2") || ! cmp -s "$WL_VM_RECORD" "${run_vm_console%/*}/reasons"; then
+        run_vm_why="its last line is not the runner's FAIL for this run: $(sed -n '$p' "$1" 2> /dev/null | cut -c1-200)"
+        return 1
+    fi
+    run_vm_reasons=$WL_VM_RECORD
 }
 
 run_vm_failed_for() {
     run_vm_why=""
     [ "$#" -ge 3 ] || { run_vm_why="no expected reason was named"; return 1; }
     command -v reasons_codes > /dev/null 2>&1 || { run_vm_why="tools/run-reasons.sh is not sourced"; return 1; }
-    case $2 in
-    ""|*[!0-9]*) run_vm_why="no status"; return 1 ;;
-    0) run_vm_why="the run passed"; return 1 ;;
-    esac
-    if ! run_vm_reasons=$(run_vm_record "$1" "$2"); then
-        run_vm_why="its last line is not the runner's FAIL: $(sed -n '$p' "$1" 2> /dev/null | cut -c1-200)"
-        return 1
-    fi
+    run_vm_record "$1" "$2" || return 1
     if ! run_vm_got=$(reasons_codes "$run_vm_reasons"); then
         run_vm_why="its record of reasons cannot be read"
         return 1
@@ -58,7 +65,7 @@ run_vm_failed_for() {
 }
 
 run_vm_reason() {
-    run_vm_reasons=$(run_vm_record "$1" "$2") || return 1
+    run_vm_record "$1" "$2" || return 1
     [ -r "$run_vm_reasons" ] || return 1
     awk -v code="$3" '$1 == code { sub(/^[^ ]* /, ""); print; found = 1; exit } END { exit !found }' "$run_vm_reasons"
 }

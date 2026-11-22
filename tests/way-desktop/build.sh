@@ -14,11 +14,8 @@ cp "$OUT/w1/bin/"* "$PAYLOAD/bin/"
 cp "$OUT/bin/way-desktop-presenter" "$WL/services/tools/way-agent-run" "$PAYLOAD/bin/"
 cc -static -std=gnu11 -O2 -Wall -Wextra -Werror -o "$PAYLOAD/bin/desktop-probe" "$WL/tests/way-desktop/probe.c"
 cp "$WL/services/systemd/way-w1-plane.service" "$WL/services/systemd/way-w1-gate.service" "$PAYLOAD/systemd/"
-for name in wayllm-broker way-askd ai; do
-    cp "$OUT/ask/plain/bin/$name" "$PAYLOAD/ask-bin/"
-    ldd "$OUT/ask/plain/bin/$name" | awk '$2 == "=>" && $3 ~ /^\// {print $3}
-        $1 ~ /^\/.*ld-linux/ {print $1}' | while read -r lib; do cp -L "$lib" "$PAYLOAD/lib/"; done
-done
+sh "$WL/tools/toolroot-closure.sh" "$OUT/ask/plain/bin/wayllm-broker" "$OUT/ask/plain/bin/way-askd" \
+    "$OUT/ask/plain/bin/ai" --into "$PAYLOAD/ask-bin" --lib "$PAYLOAD/lib" >&2
 cp -R "$WL/desktop/extension" "$PAYLOAD/"
 cp "$WL/tests/way-desktop/cover.js" "$WL/tests/way-desktop/x_probe.py" "$PAYLOAD/"
 cp "$WL/tools/instance/payloads/way-desktop/"*.sh "$PAYLOAD/"

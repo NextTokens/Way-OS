@@ -38,13 +38,10 @@ sh "$root/image/programs.sh" OUT="$work/image" KERNEL_SRC="$kernel_src" > "$work
     { cat "$work/image-build.log"; exit 1; }
 cp "$work/image/bin/way-ai-setup" "$work/image/bin/way-ai-setup-client" "$work/image/bin/way-audit-verify" \
     "$work/payload/bin/"
-for name in wayllm-broker way-askd ai; do
-    binary="$root/local/build/way-ask/product/bin/$name"
-    cp "$binary" "$work/payload/bin/"
-    ldd "$binary" | awk '$2 == "=>" && $3 ~ /^\// {print $3}
-                         $1 ~ /^\/.*ld-linux/ {print $1}' |
-    while IFS= read -r library; do cp -L "$library" "$work/payload/lib/"; done
-done
+# Their shared libraries and loader from the selected tool root (tools/toolroot-closure.sh).
+product="$root/local/build/way-ask/product/bin"
+sh "$root/tools/toolroot-closure.sh" "$product/wayllm-broker" "$product/way-askd" "$product/ai" \
+    --into "$work/payload/bin" --lib "$work/payload/lib" >&2
 WL=$root
 . "$WL/tools/kernel-out.sh"
 kernel_out instance

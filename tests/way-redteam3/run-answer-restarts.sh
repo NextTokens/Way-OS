@@ -34,13 +34,9 @@ rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static \
 	-o "$TMPDIR/payload/bin/way-ai-setup"
 cc -static -std=gnu11 -O2 -Wall -Wextra -Werror "$WL/image/ai_setup_client.c" \
 	-o "$TMPDIR/payload/bin/way-ai-setup-client"
-for name in wayllm-broker way-askd ai; do
-	binary="$WL/local/build/way-redteam3-ask/plain/bin/$name"
-	cp "$binary" "$TMPDIR/payload/bin/"
-	ldd "$binary" | awk '$2 == "=>" && $3 ~ /^\// { print $3 }
-		$1 ~ /^\/.*ld-linux/ { print $1 }' |
-	while IFS= read -r library; do cp -L "$library" "$TMPDIR/payload/lib/"; done
-done
+ask_bin="$WL/local/build/way-redteam3-ask/plain/bin"
+sh "$WL/tools/toolroot-closure.sh" "$ask_bin/wayllm-broker" "$ask_bin/way-askd" "$ask_bin/ai" \
+	--into "$TMPDIR/payload/bin" --lib "$TMPDIR/payload/lib" >&2
 . "$WL/tools/kernel-out.sh"
 kernel_out instance
 export WL_KERNEL_OUT

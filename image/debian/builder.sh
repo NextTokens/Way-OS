@@ -205,6 +205,15 @@ bootstrap_root() {
         set -- "$@" "--include=$deb"
     done
     echo "WAY-IMAGE bootstrap: $# own packages from $BRAND_DEBS"
+    if [ "$#" -gt 0 ]; then
+        # The tool's apt runs dpkg chrooted: each --include file must be at its own path inside the
+        # new root too ("not accessible from chroot directory" otherwise). A copy there for the one
+        # transaction (a setup hook), removed after it with the folders made for it (a customize
+        # hook), so none of it ships; enforce and seal read the builder's own files through the
+        # results bind (mount_in_root).
+        set -- "$@" --setup-hook="mkdir -p \"\$1$BRAND_DEBS\" && cp $BRAND_DEBS/*.deb \"\$1$BRAND_DEBS/\"" \
+            --customize-hook="rm \"\$1$BRAND_DEBS\"/*.deb && rmdir \"\$1$BRAND_DEBS\" \"\$1/way/results\" \"\$1/way\""
+    fi
     # The pin is proved for the bootstrap as for every package step: the recheck of the builder's
     # lists right here, which the setup hook then copies into the root unchanged; --skip=update
     # fetches no index, so the bootstrap's solver sees those proven lists and no other.

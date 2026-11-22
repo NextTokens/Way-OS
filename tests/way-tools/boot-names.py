@@ -64,6 +64,7 @@ KNOWN = {
     'tests/way-secureboot/firmware.py': ('host', 'the firmware wording the Secure Boot tests match; names tests/way-release/run.py, which imports it; boots nothing'),
     'tests/way-tools/run.sh': ('host', "the judges' host test; names other suites' scripts only in the harnesses it plants in scratch copies"),
     'tests/way-tools/publish_check_test.py': ('host', "the publish check's host test; its \"build.sh\" is a file it plants in a scratch repository; boots nothing"),
+    'tests/way-tools/toolroot_test.py': ('host', "the tool root's host test; runs copies of hosttests/way-decide/run.sh and hosttests/way-store/run.sh in a scratch repository with a stand-in cargo that prints its toolchain argument and compiles nothing; boots nothing"),
     'tools/sanitize-dryrun.py': ('host', "the export's gated dry run; runs tests/way-tools/run.sh (the host row above) in a checkout of the published tip"),
     'tests/way-agentic/regressions.sh': ('same-names', 'runs unchanged copies of way-lsm, way-audit and way-consent from a stage'),
     'tests/way-auditlog/regressions.sh': ('same-names', 'runs unchanged copies of way-lsm, way-audit and way-consent from a stage'),

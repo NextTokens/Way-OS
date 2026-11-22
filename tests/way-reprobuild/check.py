@@ -1194,8 +1194,9 @@ def debian_guest_stage(stage):
     if not script.is_file() or script.is_symlink() or len(commits) != 1 or \
             not re.fullmatch(r'[0-9a-f]{40}', commits[0]):
         return 'it has no guest build script, or its manifest names no one commit'
-    shown = subprocess.run(['git', '-C', str(ROOT), 'show', f'{commits[0]}:image/guest-build.sh'],
-                           capture_output=True, check=False)
+    # The tracked script at that commit: git, started within bounds as every program here is.
+    shown = bounded.run(['git', '-C', str(ROOT), 'show', f'{commits[0]}:image/guest-build.sh'],
+                        seconds=60, file_size=0, output=4 * 1024 * 1024, check=False)
     data = script.read_bytes()
     if shown.returncode != 0 or shown.stdout != data:
         return f'its guest-build.sh is not image/guest-build.sh of {commits[0][:12]}'

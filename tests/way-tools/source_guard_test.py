@@ -248,16 +248,22 @@ def main():
         for row in (line.split('\t') for line in
                     (ROOT / guard.BASELINE_NAME).read_text().splitlines())))
     rows = [line.split('\t') for line in (ROOT / guard.BASELINE_NAME).read_text().splitlines()]
-    for name in ('image/packages/guest.py', 'tools/instance/payloads/desktop/run.sh',
-                 'tools/instance/payloads/way-prompt-prepare/test.sh'):
+    for name in ('image/packages/guest.py',):
         expect('earlier-base package path is strict: ' + name,
                any(row[0] == name and row[1] == 'apt-get' and row[3] == 'vendor'
+                   for row in rows))
+    for name in ('tools/instance/payloads/desktop/run.sh',
+                 'tools/instance/payloads/way-prompt-prepare/test.sh'):
+        expect('Debian payload package path uses the pinned snapshot: ' + name,
+               any(row[0] == name and row[1] == 'apt-get' and row[3] == 'guest-pin'
                    for row in rows))
     expect('pinned-guest rows are Debian-only', {row[0] for row in rows if row[3] == 'guest-pin'} == {
         'tests/way-debpin/payloads/install/run.sh',
         'tests/way-redteam5/automation.sh', 'tests/way-redteam5/desktop.sh',
         'tools/instance/debian/apt-snapshot.sh', 'tests/way-linkpolicy/guest/run.sh',
-        'tools/instance/payloads/boot-packages/derive.py'})
+        'tools/instance/payloads/boot-packages/derive.py',
+        'tools/instance/payloads/desktop/run.sh',
+        'tools/instance/payloads/way-prompt-prepare/test.sh'})
     expect('host source bundle rows count calls and stay outside strict classes',
            {(row[1], row[2], row[3]) for row in rows if row[0] == 'tools/fetch-debian-sources.py'} ==
            {('build_opener', '1', 'pinned-source'), ('helper:fetch', '2', 'pinned-source')})

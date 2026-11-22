@@ -8,8 +8,12 @@
 #   - every file the manifest lists has its digest, and the folder holds NO other file but the
 #     record files: .way-guest-built, .way-guest-manifest, .way-fragments, .way-stamp;
 #   - .way-fragments lists the fragments the record names, in its order;
-#   - with WL_KERNEL_REQUIRE_GUEST_BOOT=1, its builder guest booted a guest-built kernel (a record
-#     line "boot-kernel host-built-bootstrap ..." is refused).
+#   - with WL_KERNEL_REQUIRE_GUEST_BOOT=1, its builder guest booted no kernel built on this machine
+#     (a record line "boot-kernel host-built-bootstrap ..." is refused; "boot-kernel guest ..." and
+#     "boot-kernel debian-image ...", the pinned image's own kernel, pass).
+# An output holding .way-image-kernel is the pinned Debian image's own kernel
+# (tools/instance/debian/image-kernel.sh), no guest build: that script's --verify judges it
+# (its record, the pinned image, exactly its files with their digests); --guest refuses it.
 # A module signed in place on this machine afterwards (image/secureboot/build-kernel.sh,
 # tools/release/build-kernel.sh) no longer matches the manifest: the check refuses it.
 # The folder is judged by its RESOLVED path (links followed first) and by what it holds, never by
@@ -45,6 +49,10 @@ out=$(cd -P -- "$given" && pwd -P) || fail 'cannot resolve it'
 case "$out" in *-guest) expect=guest ;; esac
 [ ! -e "$out/.way-guest-manifest" ] && [ ! -L "$out/.way-guest-manifest" ] || expect=guest
 [ ! -e "$out/.way-guest-built" ] && [ ! -L "$out/.way-guest-built" ] || expect=guest
+if [ -e "$out/.way-image-kernel" ] || [ -L "$out/.way-image-kernel" ]; then
+    [ -z "$expect" ] || fail 'the pinned image'"'"'s own kernel (.way-image-kernel), not a guest build'"'"'s output: refused'
+    exec sh "$(cd -P -- "$(dirname -- "$0")/.." && pwd -P)/tools/instance/debian/image-kernel.sh" --verify "$out"
+fi
 if [ ! -f "$out/.way-guest-built" ]; then
     [ -z "$expect" ] || fail 'a guest build'"'"'s output without its record (.way-guest-built): refused'
     exit 0

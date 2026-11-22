@@ -20,6 +20,9 @@
 #               walk:<boot>          the walk's name for the boot (tests/way-image/walk.py)
 #               config:<fragment>    each configuration fragment the kernel was built from,
 #                                    without ".config" (config:way-lsm-test)
+#               kernel:debian-image  the boot kernel is the pinned Debian image's own
+#                                    (tools/instance/debian/image-kernel.sh, run-instance.sh):
+#                                    the first builder guest of the guest build chain
 #             Give the tightest scope the message has.
 #   priority: the record's priority, 0 to 4. A record of another priority does not fit. (A
 #             kernel line of the console's tail, whose priority is known only to be 0 to 4,
@@ -64,6 +67,23 @@ priority: 0
 pattern: reboot: Power down
 reason: The kernel's own last word before it powers the machine off, printed as an emergency
   so that it is always seen. Every boot the judge passes must end with it.
+
+entry: debian-image-amd-pstate-cppc
+scope: kernel:debian-image
+priority: 4
+pattern: amd_pstate: The CPPC feature is supported but currently disabled by the BIOS\.\\x0aPlease enable it if your BIOS has the CPPC option\.
+reason: Debian's own kernel (the pinned image's, which boots only the first builder guest)
+  builds the amd_pstate driver in; on an AMD host the guest's CPU says it supports CPPC and
+  QEMU's firmware gives no CPPC table, so the driver says once a boot that it stays off. The
+  guest keeps its default frequency driver; nothing is wrong. The project's kernels do not
+  build that driver, so the entry is for that kernel alone.
+
+entry: debian-image-amd-pstate-cpc
+scope: kernel:debian-image
+priority: 4
+pattern: amd_pstate: the _CPC object is not present in SBIOS or ACPI disabled
+reason: The second line of the same probe of Debian's kernel (debian-image-amd-pstate-cppc):
+  QEMU's ACPI tables have no _CPC object, so amd_pstate does not load.
 
 entry: kunit-rust-workqueue
 scope: config:way-lsm-test

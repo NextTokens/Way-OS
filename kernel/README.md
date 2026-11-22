@@ -101,7 +101,14 @@
   The kernel the builder guest itself boots is named by `WL_KERNEL_GUEST_BOOT` (an existing
   output, used as it is; never built from the guest path, which would wait for itself); the
   output's record names it: `boot-kernel host-built-bootstrap bzImage=<sha256>`, or `boot-kernel
-  guest manifest=<sha256> via=(<its own boot line>)` once it has passed the shared check.
+  guest manifest=<sha256> via=(<its own boot line>)` once it has passed the shared check, or
+  `boot-kernel debian-image image=<sha256> release=<release> bzImage=<sha256> initrd=<sha256>`
+  for the chain's first builder with no kernel built on this machine: the pinned Debian image's
+  own signed kernel and its initramfs, taken out of the image by
+  `tools/instance/debian/image-kernel.sh` (`WL_KERNEL_GUEST_BOOT=$(sh
+  tools/instance/debian/image-kernel.sh)`), checked by that script's `--verify` wherever the
+  shared check runs, booted with `-initrd` and without a modules disk, and judged with the scope
+  `kernel:debian-image`. A builder disk made under it says so in its record (`made-under`).
   The import empties the output, copies the files and runs the shared check,
   `tools/kernel-guest-verify.sh`: the record names the manifest's digest, every file is as the
   manifest lists it, no other file is there, the fragment list is the record's. The same check

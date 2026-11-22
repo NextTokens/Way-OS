@@ -113,7 +113,11 @@ kernel_out instance
 export WL_KERNEL_OUT
 KERNEL_OUT=$WL_KERNEL_OUT
 MODULES="$WL/local/build/instance/modules-$(basename "$KERNEL_OUT").img"
-if [ ! -f "$MODULES" ] || [ "$KERNEL_OUT/arch/x86/boot/bzImage" -nt "$MODULES" ]; then
+# The pinned image's own kernel (tools/instance/debian/image-kernel.sh) has its modules on the
+# instance's root disk: no modules disk (tools/instance/boot.sh gives it its initramfs instead).
+if [ -e "$KERNEL_OUT/.way-image-kernel" ]; then
+    :
+elif [ ! -f "$MODULES" ] || [ "$KERNEL_OUT/arch/x86/boot/bzImage" -nt "$MODULES" ]; then
     sh "$HERE/mk-modules.sh"
 fi
 
@@ -322,6 +326,8 @@ scopes="--scope guest:instance --scope base:$INSTANCE_DIST --scope payload:$(wor
 for extra in ${WL_INSTANCE_SCOPE:-}; do
     scopes="$scopes --scope $(word "$extra")"
 done
+# The pinned Debian image's own kernel (tools/instance/debian/image-kernel.sh): its own scope.
+[ ! -e "$KERNEL_OUT/.way-image-kernel" ] || scopes="$scopes --scope kernel:debian-image"
 if [ -f "$KERNEL_OUT/.way-fragments" ]; then
     while IFS= read -r fragment; do
         scopes="$scopes --scope config:$(basename "$fragment" .config | tr -c 'A-Za-z0-9._+\n-' '_')"

@@ -25,7 +25,9 @@
 # most 8 virtual CPUs (WL_JOBS, default 8), under nice -n 10.
 #   WL_KERNEL_GUEST_BOOT     the kernel output the builder guest itself boots, used as it is
 #                            (required: asking tools/kernel-out.sh for one could start a build,
-#                            and with WL_KERNEL_BUILDER=guest a guest build waiting for itself)
+#                            and with WL_KERNEL_BUILDER=guest a guest build waiting for itself).
+#                            The chain's first builder boots the pinned Debian image's own kernel:
+#                            WL_KERNEL_GUEST_BOOT=$(sh tools/instance/debian/image-kernel.sh)
 #   WL_KERNEL_GUEST_SECONDS  time limit of the guest (default 7200)
 set -eu
 unset CDPATH
@@ -123,8 +125,11 @@ check_layer() {
 # boot_identity: the kernel the builder guest boots, named by WL_KERNEL_GUEST_BOOT, existing and
 # used as it is (asking tools/kernel-out.sh for one could start a build, with
 # WL_KERNEL_BUILDER=guest one that waits for itself). A guest build's output is named by its
-# manifest's digest after the shared check (tools/kernel-guest-verify.sh); any other is the
-# host-built bootstrap, named by its kernel image's digest.
+# manifest's digest after the shared check (tools/kernel-guest-verify.sh); the pinned Debian
+# image's own kernel (tools/instance/debian/image-kernel.sh, .way-image-kernel) by the image pin,
+# its release and the digests of the kernel and its initramfs, after that script's check: the
+# bootstrap with no kernel built on this machine; any other is the host-built bootstrap, named by
+# its kernel image's digest.
 boot_identity() {
     [ -n "${WL_KERNEL_GUEST_BOOT:-}" ] ||
         fail "WL_KERNEL_GUEST_BOOT is not set: name the kernel output the builder guest boots (an instance kernel)"
@@ -137,6 +142,10 @@ boot_identity() {
         boot_via=$(sed -n 's/^boot-kernel //p' "$WL_KERNEL_GUEST_BOOT/.way-guest-built" | head -n 1)
         [ -n "$boot_via" ] || fail "the boot kernel $WL_KERNEL_GUEST_BOOT has a record without a boot-kernel line"
         boot_kernel="boot-kernel guest manifest=$(sha256sum < "$WL_KERNEL_GUEST_BOOT/.way-guest-manifest" | cut -d ' ' -f 1) via=($boot_via)"
+    elif [ -e "$WL_KERNEL_GUEST_BOOT/.way-image-kernel" ]; then
+        image_kernel=$(sh "$WL/tools/instance/debian/image-kernel.sh" --identity "$WL_KERNEL_GUEST_BOOT") ||
+            fail "the boot kernel $WL_KERNEL_GUEST_BOOT does not pass the image kernel's check"
+        boot_kernel="boot-kernel $image_kernel"
     else
         boot_kernel="boot-kernel host-built-bootstrap bzImage=$(sha256sum < "$WL_KERNEL_GUEST_BOOT/arch/x86/boot/bzImage" | cut -d ' ' -f 1)"
     fi
@@ -171,8 +180,10 @@ ensure_layer() {
             fail "the builder's prepared disk could not be made (status $status; see the run's serial log)"
         [ "$(sha256sum < "$instance_out/base.qcow2" | cut -d ' ' -f 1)" = "$base_before" ] ||
             fail "the base disk changed while the builder's prepared disk was made: refused"
-        printf 'layer %s\nbase %s\nimage %s\n' "$(sha256sum < "$instance_out/$layer.qcow2" | cut -d ' ' -f 1)" \
-            "$base_before" "$image_pin" > "$instance_out/$layer.qcow2.record.new"
+        # Its last line names the kernel the guest that made it booted (boot_identity), for the
+        # reader: check_layer does not judge it, and a record without it (an older one) passes.
+        printf 'layer %s\nbase %s\nimage %s\nmade-under %s\n' "$(sha256sum < "$instance_out/$layer.qcow2" | cut -d ' ' -f 1)" \
+            "$base_before" "$image_pin" "$boot_kernel" > "$instance_out/$layer.qcow2.record.new"
         mv "$instance_out/$layer.qcow2.record.new" "$instance_out/$layer.qcow2.record"
         echo "build-kernel-guest: prepared disk $layer: $(du -h "$instance_out/$layer.qcow2" | cut -f 1) on disk, its bytes recorded" >&2
     fi
@@ -191,6 +202,12 @@ case "${1:-}" in
     trap 'rm -rf "${ident_scratch:?}"' EXIT
     ensure_layer "$ident_scratch"
     printf '%s\n%s\n' "$builder_disk" "$boot_kernel"
+    exit 0 ;;
+--boot-identity)
+    # The boot kernel's line alone, without the builder disk (the host cases of the selection).
+    [ $# -eq 1 ] || fail 'usage: build-kernel-guest.sh --boot-identity'
+    boot_identity
+    printf '%s\n' "$boot_kernel"
     exit 0 ;;
 --check-layer)
     # A prepared disk against its record (the host cases): build-kernel-guest.sh --check-layer <disk> <base>.

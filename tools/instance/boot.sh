@@ -8,6 +8,9 @@
 # to QEMU directly, so the image's own kernel and boot loader are not used and
 # not changed, and there is no initramfs: the root file system is found by the
 # partition identifier pinned in the base's environment file (tools/instance/base.sh).
+# The one exception is the pinned image's own kernel (tools/instance/debian/image-kernel.sh, an
+# output holding .way-image-kernel), the bootstrap of the guest build chain: it is given its
+# initramfs from that output (-initrd), and no modules disk, as its modules are the image's own.
 #
 # Usage: sh tools/instance/boot.sh <name> <disk.qcow2> <serial.log> [qemu arguments...]
 #   WL_INSTANCE_DIST     the base the disk was made from (tools/instance/base.sh)
@@ -48,6 +51,11 @@ OUT="${WL_KERNEL_OUT:-$WL/local/build/kernel-instance}"
 OUT=$(absolute "$OUT")
 KERNEL="$OUT/arch/x86/boot/bzImage"
 MODULES="$WL/local/build/instance/modules-$(basename "$OUT").img"
+INITRD=
+if [ -e "$OUT/.way-image-kernel" ]; then
+    INITRD="$OUT/initrd.img"
+    MODULES=
+fi
 MEMORY="${WL_VM_MEMORY:-2048}"
 HEADROOM="${WL_VM_MEMORY_HEADROOM:-1024}"
 case "$HEADROOM" in ''|*[!0-9]*) echo "boot: WL_VM_MEMORY_HEADROOM $HEADROOM is not a number of MiB" >&2; exit 2 ;; esac
@@ -121,7 +129,7 @@ CACHE=unsafe
 # Installed images and their persistent audit journals need guest flushes honored.
 [ "${WL_INSTANCE_DISK_BOOT:-0}" != 1 ] || CACHE=writeback
 set -- -drive "file=$DISK,if=virtio,format=qcow2,cache=$CACHE,discard=unmap" "$@"
-if [ "${WL_INSTANCE_DISK_BOOT:-0}" != 1 ] && [ -f "$MODULES" ]; then
+if [ "${WL_INSTANCE_DISK_BOOT:-0}" != 1 ] && [ -n "$MODULES" ] && [ -f "$MODULES" ]; then
     set -- "$@" -drive "file=$MODULES,if=virtio,format=raw,readonly=on"
     APPEND="$APPEND way.modules"
 fi
@@ -166,6 +174,7 @@ fi
 
 if [ "${WL_INSTANCE_DISK_BOOT:-0}" != 1 ]; then
     set -- -kernel "$KERNEL" -append "$APPEND ${WL_VM_APPEND:-}" "$@"
+    [ -z "$INITRD" ] || set -- -initrd "$INITRD" "$@"
 fi
 if [ "${WL_INSTANCE_DISPLAY:-0}" = 1 ]; then
     # Started from inside the run folder: no path the callers gave QEMU may be relative (file=,

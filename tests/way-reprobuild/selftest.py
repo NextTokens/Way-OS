@@ -3040,6 +3040,11 @@ def main():
         layer_record_test(work)
         boot_refusal_test(work)
         module_folder_test(work)
+        # The bootstrap kernel: the pinned Debian image's own (tests/way-reprobuild/image_kernel.py).
+        spec = importlib.util.spec_from_file_location('way_image_kernel', ROOT / 'tests/way-reprobuild/image_kernel.py')
+        image_kernel = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(image_kernel)
+        image_kernel.main(work)
 
 
 if __name__ == '__main__':

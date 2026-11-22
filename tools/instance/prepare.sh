@@ -83,7 +83,8 @@ sh "$WL/tools/kernel-guest-verify.sh" "${WL_KERNEL_OUT:-$WL/local/build/kernel-i
 mkdir -p "$OUT" "$RUN"
 
 sh "$HERE/mk-seed.sh"
-sh "$HERE/mk-modules.sh"
+# The pinned image's own kernel (tools/instance/debian/image-kernel.sh) needs no modules disk.
+[ -e "${WL_KERNEL_OUT:-$WL/local/build/kernel-instance}/.way-image-kernel" ] || sh "$HERE/mk-modules.sh"
 
 # The backing file is named relative to the overlay, so the folder can move.
 rm -f "$BASE.new"

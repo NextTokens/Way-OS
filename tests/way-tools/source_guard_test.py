@@ -264,7 +264,7 @@ def main():
         'tools/guest/kernel-tools.sh', 'image/debian/builder.sh',
         'tools/instance/payloads/boot-packages/derive.py',
         'tools/instance/payloads/desktop/run.sh',
-        'tools/instance/payloads/way-prompt-prepare/test.sh'})
+        'tools/instance/payloads/way-prompt-prepare/test.sh', 'image/secureboot/debian-loader.sh'})
     expect('host source bundle rows count calls and stay outside strict classes',
            {(row[1], row[2], row[3]) for row in rows if row[0] == 'tools/fetch-debian-sources.py'} ==
            {('build_opener', '1', 'pinned-source'), ('helper:fetch', '2', 'pinned-source')})

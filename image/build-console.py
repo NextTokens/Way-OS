@@ -11,24 +11,33 @@ import sys
 # call made by the guest, including repeated calls and conditional boot-purge calls.
 REQUIRED_LINES = (
     (('ubuntu', 'debian'), 'WAY-PACKAGES apparmor sync:', 1),
-    (('ubuntu', 'debian', 'debian-fresh'), 'WAY-PACKAGES apparmor enforce:', 1),
-    (('ubuntu', 'debian', 'debian-fresh'), 'WAY-PACKAGES apparmor seal-enforce:', 1),
-    (('ubuntu', 'debian', 'debian-fresh'), 'WAY-PACKAGES apparmor seal:', 1),
+    (('ubuntu', 'debian', 'debian-fresh', 'debian-secureboot'), 'WAY-PACKAGES apparmor enforce:', 1),
+    (('ubuntu', 'debian', 'debian-fresh', 'debian-secureboot'), 'WAY-PACKAGES apparmor seal-enforce:', 1),
+    (('ubuntu', 'debian', 'debian-fresh', 'debian-secureboot'), 'WAY-PACKAGES apparmor seal:', 1),
     (('debian',), 'WAY-ARCHIVE recheck boot-purge:', 1),
     (('debian',), 'WAY-ARCHIVE recheck boot-purge-policy:', 1),
     (('debian',), 'WAY-ARCHIVE recheck boot-purge-install-plan:', 1),
     (('debian',), 'WAY-ARCHIVE recheck boot-purge-upgrade-plan:', 1),
-    (('debian-fresh',), 'WAY-ARCHIVE recheck builder-tools:', 1),
-    (('debian-fresh',), 'WAY-ARCHIVE recheck bootstrap:', 1),
-    (('debian-fresh',), 'WAY-ARCHIVE recheck enforce:', 1),
+    (('debian-fresh', 'debian-secureboot'), 'WAY-ARCHIVE recheck builder-tools:', 1),
+    (('debian-fresh', 'debian-secureboot'), 'WAY-ARCHIVE recheck bootstrap:', 1),
+    (('debian-fresh', 'debian-secureboot'), 'WAY-ARCHIVE recheck enforce:', 1),
     (('debian',), 'WAY-ARCHIVE recheck apt-get:', 4),
-    (('debian-fresh',), 'WAY-ARCHIVE recheck apt-get:', 2),
+    (('debian-fresh', 'debian-secureboot'), 'WAY-ARCHIVE recheck apt-get:', 2),
     (('debian',), 'WAY-ARCHIVE recheck apt-get-check:', 2),
-    (('debian-fresh',), 'WAY-ARCHIVE recheck apt-get-check:', 2),
+    (('debian-fresh', 'debian-secureboot'), 'WAY-ARCHIVE recheck apt-get-check:', 2),
     (('debian',), 'WAY-ARCHIVE recheck versions:', 2),
-    (('debian-fresh',), 'WAY-ARCHIVE recheck versions:', 2),
+    (('debian-fresh', 'debian-secureboot'), 'WAY-ARCHIVE recheck versions:', 2),
     (('debian',), 'WAY-ARCHIVE recheck seal:', 1),
-    (('debian-fresh',), 'WAY-ARCHIVE recheck seal:', 2),
+    (('debian-fresh', 'debian-secureboot'), 'WAY-ARCHIVE recheck seal:', 2),
+    # The Secure Boot image on the fresh root (image/secureboot/debian-loader.sh): the recheck before
+    # its one package transaction, and its boot chain made and signed in the guest: the tools and
+    # their versions, three signatures (the kernel, systemd-boot, the UKI), the UKI, the firmware.
+    (('debian-secureboot',), 'WAY-ARCHIVE recheck secureboot-tools:', 1),
+    (('debian-secureboot',), 'WAY-SECUREBOOT tools in the guest:', 1),
+    (('debian-secureboot',), 'WAY-SECUREBOOT signed in the guest:', 3),
+    (('debian-secureboot',), 'WAY-SECUREBOOT UKI assembled in the guest:', 1),
+    (('debian-secureboot',), 'WAY-SECUREBOOT firmware made in the guest:', 1),
+    (('debian-secureboot',), 'WAY-SECUREBOOT boot chain made and signed in the guest', 1),
 )
 
 
@@ -42,14 +51,14 @@ def newline_lines(path, *, errors=None):
 
 
 def check(base, console, record):
-    if base not in ('ubuntu', 'debian', 'debian-fresh'):
+    if base not in ('ubuntu', 'debian', 'debian-fresh', 'debian-secureboot'):
         fail('unknown base')
     lines = newline_lines(console, errors='replace')
     for modes, prefix, minimum in REQUIRED_LINES:
         if base in modes and sum(line.startswith(prefix) for line in lines) < minimum:
             fail(prefix)
     count = 0
-    if base in ('debian', 'debian-fresh'):
+    if base in ('debian', 'debian-fresh', 'debian-secureboot'):
         if not record.is_file() or record.is_symlink():
             fail('the Debian recheck record')
         recorded = newline_lines(record)

@@ -2202,24 +2202,10 @@ itables failed "no group descriptors before the zeroing" "WAY-PREPARE FAILED no 
 planted_groups ITABLE_ZEROED INODE_UNINIT > "$IT/answer.last"
 itables failed "a group still not zeroed at the bound" "WAY-PREPARE FAILED the inode tables of / are not all zeroed after 3 s"
 
-# The Secure Boot image still awaits the Debian boot chain. An unset selector chooses Debian
-# and refuses cleanly before starting a build. The agentic image now builds on Debian.
-for builder in image/secureboot/build.sh; do
-    for selector in explicit unset; do
-        status=0
-        if [ "$selector" = unset ]; then
-            (cd "$SCRATCH" && env -u WL_INSTANCE_DIST sh "$HERE/$builder") > "$SCRATCH/run.out" 2>&1 || status=$?
-        else
-            (cd "$SCRATCH" && env WL_INSTANCE_DIST=debian sh "$HERE/$builder") > "$SCRATCH/run.out" 2>&1 || status=$?
-        fi
-        got=refused
-        [ "$status" -eq 2 ] || got="exit status $status"
-        grep -q -F "builds on the default base only" "$SCRATCH/run.out" || got="$got, without saying so: $(tail -n 1 "$SCRATCH/run.out")"
-        grep -q -F "a later unit's" "$SCRATCH/run.out" || got="$got, without naming the later unit: $(tail -n 1 "$SCRATCH/run.out")"
-        grep -q -F "WL_INSTANCE_DIST=debian" "$SCRATCH/run.out" || got="$got, without the selected base: $(tail -n 1 "$SCRATCH/run.out")"
-        expect refused "$got" "$builder refuses the $selector Debian base before it does anything"
-    done
-done
+# The Secure Boot image builds on Debian, the default, on the fresh-root builder (unit B7.2): its
+# builder hands an unset or Debian selector to image/secureboot/build-debian.sh before anything else.
+got=$(sed -n '1,12p' "$HERE/image/secureboot/build.sh" | grep -c -F '[ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || exec sh "$WL/image/secureboot/build-debian.sh" "$@"')
+expect 1 "$got" "image/secureboot/build.sh hands the Debian base (also when unset) to build-debian.sh first"
 status=0
 (cd "$SCRATCH" && env WL_INSTANCE_DIST=fedora sh "$HERE/services/agentic/image.sh") > "$SCRATCH/run.out" 2>&1 || status=$?
 got=refused

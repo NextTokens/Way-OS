@@ -2,14 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
-# The default base only (tools/instance/base.sh, "Bases" in docs/interfaces/way-instance.md):
-# its builder disk, package lists (image/packages/), sources file and keyring are that base's.
-# The standard image builds on Debian too (image/build.sh); the Secure Boot image's boot chain on
-# Debian (its signed loaders, UKI and variable store) is a later unit's (B7 way-debboot).
-[ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || {
-    echo "image/secureboot/build.sh: builds on the default base only, not WL_INSTANCE_DIST=${WL_INSTANCE_DIST:-debian}: the boot chain on Debian is a later unit's (B7 way-debboot); image/build.sh builds the standard image on Debian" >&2
-    exit 2
-}
+# The Debian base, the default, builds on the fresh-root builder, its boot chain made and signed in
+# the guest (image/secureboot/build-debian.sh, unit B7.2); what follows is the earlier base's.
+[ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || exec sh "$WL/image/secureboot/build-debian.sh" "$@"
 cd "$WL"
 export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot} PYTHONDONTWRITEBYTECODE=1
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus

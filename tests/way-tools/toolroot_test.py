@@ -234,6 +234,8 @@ class ToolrootTests(unittest.TestCase):
         self.assertEqual(host, names)
         for name in ('swtpm', 'swtpm-libs', 'libtpms0', 'libc6'):
             self.assertIn(name, guest)
+        for name in ('rustc', 'libstd-rust-dev', 'libstd-rust-1.85'):
+            self.assertIn(name, names)
 
         for bad_text in ('m4=1.4.19-8\n', 'm4 1.4.19-8\n', 'm4\nm4\n', '# only comment\n',
                          '[guest]\nm4\n', 'm4\n[guest]\n', 'm4\n[guest]\nx\n[guest]\ny\n',
@@ -387,6 +389,23 @@ def stand_in_compiler(root):
         stand_in = root / f'usr/bin/x86_64-linux-gnu-{tool}'
         stand_in.write_text('#!/bin/sh\nexit 0\n', encoding='ascii')
         stand_in.chmod(0o755)
+    return driver
+
+
+def stand_in_rustc(root):
+    """A stand-in for the tool root's rustc and its standard library: records its arguments
+    and the variables it was given, and compiles nothing."""
+    driver = root / 'usr/bin/rustc'
+    driver.parent.mkdir(parents=True, exist_ok=True)
+    driver.write_text(
+        '#!/bin/sh\n'
+        'printf "%s\\n" "$@" > "$(dirname "$0")/../../rust-argv"\n'
+        'printf "%s\\n" "${RUSTUP_TOOLCHAIN:-}" "${WL_TOOLROOT:-}" "${LD_LIBRARY_PATH:-}" > "$(dirname "$0")/../../rust-env"\n',
+        encoding='ascii')
+    driver.chmod(0o755)
+    std = root / 'usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libstd-0000.rlib'
+    std.parent.mkdir(parents=True, exist_ok=True)
+    std.write_bytes(b'')
     return driver
 
 
@@ -571,7 +590,11 @@ class ToolrootCcTest(unittest.TestCase):
         (cls.repo / 'local/toolroot/usr/bin').mkdir(parents=True)
         cls.debian = cls.repo / 'local/toolroot-debian'
         cls.driver = stand_in_compiler(cls.debian)
+        cls.rustc = stand_in_rustc(cls.debian)
         (cls.repo / 'local/empty-root/usr/bin').mkdir(parents=True)
+        cls.no_std = cls.repo / 'local/no-std-root'
+        stand_in_rustc(cls.no_std)
+        shutil.rmtree(cls.no_std / 'usr/lib/rustlib')
         (cls.repo / 'local/debian-alias').symlink_to('toolroot-debian')
         (cls.repo / 'local/default-link').symlink_to('toolroot')
         cls.wrapper_dir = cls.repo / 'tools/toolroot-bin'
@@ -582,7 +605,8 @@ class ToolrootCcTest(unittest.TestCase):
 
     def run_cc(self, name, args, extra_env):
         env = {k: v for k, v in os.environ.items()
-               if k not in ('WL_TOOLROOT', 'C_INCLUDE_PATH', 'LIBRARY_PATH', 'LD_LIBRARY_PATH')}
+               if k not in ('WL_TOOLROOT', 'C_INCLUDE_PATH', 'LIBRARY_PATH', 'LD_LIBRARY_PATH',
+                            'RUSTUP_TOOLCHAIN')}
         env['PATH'] = f"{self.wrapper_dir}:{env.get('PATH', os.defpath)}"
         env.update(extra_env)
         return subprocess.run([name] + args, env=env, text=True, cwd=self.tmp.name,
@@ -824,6 +848,53 @@ class ToolrootCcTest(unittest.TestCase):
             mode, _obj, _stage, path = line.split(None, 3)
             self.assertEqual(mode, '100755', f'{path} is not executable in the index: PATH would skip it')
 
+    def test_rustc_default_root_is_the_machines(self):
+        found = shutil.which('rustc', path=os.environ.get('PATH', os.defpath))
+        for selected in (None, '', 'local/toolroot', 'local/toolroot/.', 'local/default-link'):
+            extra = {} if selected is None else {'WL_TOOLROOT': selected}
+            result = self.run_cc('rustc', ['--way-resolve'], extra)
+            if found is None:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('no rustc in PATH', result.stderr)
+            else:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), os.path.realpath(found), selected)
+        self.assertFalse((self.debian / 'rust-argv').exists())
+
+    def test_rustc_other_root_takes_its_compiler(self):
+        for selected in ('local/toolroot-debian', 'local/toolroot-debian/.',
+                         'local/debian-alias', str(self.debian)):
+            result = self.run_cc('rustc', ['--way-resolve'], {'WL_TOOLROOT': selected})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), str(self.rustc), selected)
+        # The machine's toolchain selection does not reach it.
+        result = self.run_cc('rustc', ['--edition=2021', 'main.rs', '-o', 'main'],
+                             {'WL_TOOLROOT': 'local/debian-alias', 'RUSTUP_TOOLCHAIN': '1.0.0',
+                              'WL_RUST_TOOLCHAIN': '1.0.0'})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        argv = (self.debian / 'rust-argv').read_text().splitlines()
+        self.assertEqual(argv, [f'--sysroot={self.debian}/usr', '--edition=2021', 'main.rs', '-o',
+                                'main', '-C', f'linker={self.wrapper_dir.resolve()}/cc'])
+        toolchain, root, ldlib = (self.debian / 'rust-env').read_text().splitlines()
+        self.assertEqual(toolchain, '')
+        self.assertEqual(root, str(self.debian))
+        self.assertTrue(ldlib.startswith(f'{self.debian}/usr/lib/x86_64-linux-gnu'))
+        result = self.run_cc('rustc', ['+1.0.0', '--version'], {'WL_TOOLROOT': 'local/toolroot-debian'})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('a rustup toolchain (+1.0.0)', result.stderr)
+
+    def test_rustc_other_root_without_compiler_fails(self):
+        for selected, line in (('local/empty-root', 'has no Rust compiler'),
+                               ('local/no-such-root', 'is not a folder'),
+                               ('local/no-std-root', 'has no Rust standard library')):
+            for args in (['--way-resolve'], ['--version']):
+                result = self.run_cc('rustc', args, {'WL_TOOLROOT': selected})
+                self.assertNotEqual(result.returncode, 0, (selected, args))
+                self.assertIn(line, result.stderr, (selected, args))
+                self.assertIn('run sh tools/fetch-toolroot.sh', result.stderr)
+                self.assertEqual(result.stdout, '')
+        self.assertFalse((self.no_std / 'rust-argv').exists())
+
     def test_other_root_without_compiler_fails(self):
         for selected in ('local/empty-root', 'local/no-such-root'):
             for name in ('cc', 'gcc'):
@@ -940,6 +1011,39 @@ class ToolrootCcTest(unittest.TestCase):
         for d in dirs:
             self.assertTrue(os.path.realpath(d).startswith(str(root) + '/') or
                             os.path.realpath(d) == str(root), d)
+
+    @unittest.skipUnless((ROOT / 'local/toolroot-debian/usr/bin/rustc').is_file(),
+                         'the Debian tool root has no Rust compiler (run sh tools/fetch-toolroot.sh)')
+    def test_real_debian_rustc_builds_a_static_program(self):
+        root = (ROOT / 'local/toolroot-debian').resolve()
+        env = {k: v for k, v in os.environ.items() if k not in ('C_INCLUDE_PATH', 'LIBRARY_PATH')}
+        env.update({'WL_TOOLROOT': str(root), 'RUSTUP_TOOLCHAIN': 'stable',
+                    'PATH': f"{ROOT / 'tools/toolroot-bin'}:{env.get('PATH', os.defpath)}"})
+        source = Path(self.tmp.name) / 'hello.rs'
+        source.write_text('fn main() { println!("hello"); }\n', encoding='ascii')
+        out = Path(self.tmp.name) / 'hello-debian'
+        subprocess.run(['prlimit', '--core=1:1', '--', 'rustc', '--edition=2021', '-D', 'warnings',
+                        '-C', 'target-feature=+crt-static', str(source), '-o', str(out)],
+                       env=env, check=True, timeout=300)
+        self.assertEqual(subprocess.check_output(['prlimit', '--core=1:1', '--', str(out)],
+                                                 text=True), 'hello\n')
+        self.assertIn('static-pie linked', subprocess.check_output(['file', str(out)], text=True))
+        # Its standard library is the tool root's.
+        sysroot = subprocess.check_output(['rustc', '--print', 'sysroot'], env=env, text=True)
+        self.assertEqual(sysroot.strip(), str(root / 'usr'))
+        # The rustc string it carries is the one line of tools/helper-origin.debian that names
+        # rustc, exactly: a new pinned rustc fails here, at that one line.
+        comment = subprocess.check_output(['readelf', '-p', '.comment', str(out)], text=True)
+        strings = [line.split('] ', 1)[1].strip() for line in comment.splitlines() if '] ' in line]
+        rust = [text for text in strings if text.startswith('rustc version ')]
+        tracked = [line for line in (ROOT / 'tools/helper-origin.debian').read_text().splitlines()
+                   if line.startswith('rustc ')]
+        self.assertEqual(rust, tracked)
+        self.assertFalse([text for text in strings if text.startswith('Linker:')], strings)
+        result = subprocess.run(['sh', str(ROOT / 'tools/helper-origin.sh'), str(out)], text=True,
+                                stdout=subprocess.PIPE, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertTrue(result.stdout.startswith(f'{out}: debian | '), result.stdout)
 
 
 if __name__ == '__main__':

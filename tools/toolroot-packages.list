@@ -99,7 +99,7 @@ libmpc3
 libmpfr6
 libgmp10
 
-# The test path's Rust compiler (tools/toolroot-cc/rustc): Debian's rustc and its
+# The test path's Rust compiler (tools/toolroot-bin/rustc): Debian's rustc and its
 # standard library, used with --sysroot=<the tool root>/usr and the tool root's C
 # compiler as linker, for the Rust programs the test guests run.
 rustc

@@ -1,0 +1,54 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The name rustc of the test path, beside cc and gcc (see tools/toolroot-bin/cc). Put this
+# folder first in PATH, or call the file by its path; the Rust compiler follows the selected
+# tool root by the rule of tools/toolroot-select.sh (toolroot_select):
+#   - the DEFAULT tool root: the machine's rustc from PATH (this folder skipped);
+#   - ANY OTHER tool root: its Debian rustc (usr/bin/rustc) with --sysroot=<the tool root>/usr,
+#     so the Rust standard library is the tool root's, and with this folder's cc as linker,
+#     so start files, C library and linker are the tool root's too (a dynamic link is the
+#     machine's compiler's, said on stderr: see tools/toolroot-bin/cc). A tool root without
+#     that compiler or its standard library fails; the machine's rustc is never taken for it.
+# Under a non-default tool root no rustup toolchain takes part: the compiler is named by its
+# path, not through a rustup proxy, so RUSTUP_TOOLCHAIN (env.sh sets it from
+# WL_RUST_TOOLCHAIN for the kernel's Rust) cannot redirect it; the variables are removed
+# anyway, and a rustup toolchain argument (+name) is refused.
+# What a program it builds carries in .comment: the pinned Debian rustc's string, kept in
+# tools/helper-origin.debian (one line; the host test checks it against the tool root).
+#
+#   rustc --way-resolve   prints the compiler file this would run, and nothing else.
+set -eu
+
+here=$(cd "$(dirname -- "$0")" && pwd -P)
+WL=$(cd "$here/../.." && pwd)
+fail() { echo "toolroot-bin/rustc: $*" >&2; exit 1; }
+. "$WL/tools/toolroot-select.sh"
+toolroot_select || exit 1
+
+if [ "$WL_TOOLROOT_DEFAULT" = 1 ]; then
+    found=$(toolroot_machine_program rustc "$here") || exit 1
+    if [ "${1:-}" = --way-resolve ]; then printf '%s\n' "$found"; exit 0; fi
+    exec "$found" "$@"
+fi
+
+root=$WL_TOOLROOT_SELECTED
+driver=$(toolroot_program usr/bin/rustc "Rust compiler") || exit 1
+sysroot=$root/usr
+for lib in "$sysroot"/lib/rustlib/x86_64-unknown-linux-gnu/lib/libstd-*.rlib; do
+    [ -f "$lib" ] ||
+        fail "the selected tool root $root has no Rust standard library (usr/lib/rustlib): run sh tools/fetch-toolroot.sh"
+    break
+done
+[ -f "$here/cc" ] && [ -x "$here/cc" ] || fail "no C compiler wrapper beside this file ($here/cc)"
+if [ "${1:-}" = --way-resolve ]; then readlink -f -- "$driver"; exit 0; fi
+# rustup reads a toolchain name (+name) from the first argument only.
+case "${1:-}" in
+    +*) fail "a rustup toolchain ($1) is the machine's, not the tool root's: drop it" ;;
+esac
+
+unset RUSTUP_TOOLCHAIN RUSTUP_HOME RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
+WL_TOOLROOT=$root
+export WL_TOOLROOT
+LD_LIBRARY_PATH="$root/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LD_LIBRARY_PATH
+exec "$driver" --sysroot="$sysroot" "$@" -C linker="$here/cc"

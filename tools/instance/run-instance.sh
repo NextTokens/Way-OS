@@ -199,8 +199,8 @@ for name in $INSTANCE_ARCHIVE_VARIABLES; do
     printf '%s="%s"\n' "$name" "$(printf '%s' "$value" | sed 's/[\\"$`]/\\&/g')"
 done > "$DISKS/payload/.way-archive"
 chmod 644 "$DISKS/payload/.way-archive"
-cp --preserve=mode "$INSTANCE_ARCHIVE_STEP" "$DISKS/payload/.way-apt-snapshot.sh"
-[ -z "$INSTANCE_ARCHIVE_TOOL" ] || cp --preserve=mode "$INSTANCE_ARCHIVE_TOOL" "$DISKS/payload/.way-apt-keyring.py"
+install -m 644 "$INSTANCE_ARCHIVE_STEP" "$DISKS/payload/.way-apt-snapshot.sh"
+[ -z "$INSTANCE_ARCHIVE_TOOL" ] || install -m 644 "$INSTANCE_ARCHIVE_TOOL" "$DISKS/payload/.way-apt-keyring.py"
 # Name the base and its account for every payload.
 printf 'WL_INSTANCE_DIST=%s\nWL_INSTANCE_USER=%s\n' "$INSTANCE_DIST" "$WL_INSTANCE_USER" > "$DISKS/payload/.way-base"
 chmod 644 "$DISKS/payload/.way-base"
@@ -216,6 +216,10 @@ echo "run-instance: cc $handover_cc_file sha256 $(sha256sum < "$handover_cc_file
 sh "$WL/tools/toolroot-bin/cc" -static -O2 -Wall -Wextra -Werror -o "$DISKS/payload/run.sh" "$WL/tools/guest/handover.c" ||
     fail "tools/guest/handover.c did not build as a static program"
 chmod 755 "$DISKS/payload/run.sh" "$DISKS/payload/.way-run.sh"
+# The payload as staged (the source's modes, the explicit ones above), never writable by others;
+# its top folder, which the guest walks, 0755. A secret staged 0600 stays 0600.
+chmod -R go-w "$DISKS/payload"
+chmod 755 "$DISKS/payload"
 size=$(( $(du -sm "$DISKS/payload" | cut -f1) * 5 / 4 + 8 ))
 # Packed with the modes it was staged with (the source's, copied with them, and the explicit ones
 # above), owned by root, whatever the umask: a 0644 file stays readable by the guest's

@@ -3377,8 +3377,8 @@ for mask in 022 077 000; do
         tool=$(awk '$NF == "way-tool.sh" { print $2 }' "$SCRATCH/case/payload-modes")
         [ "$data" = 100644 ] || got="way-data.txt is ${data:-missing} on the payload disk"
         [ "$tool" = 100755 ] || got="$got, way-tool.sh is ${tool:-missing} on the payload disk"
-        secret=$(awk '$NF == "way-secret.key" { print $2 }' "$SCRATCH/case/payload-modes")
-        [ "$secret" = 100600 ] || got="$got, the staged secret way-secret.key is ${secret:-missing} on the payload disk"
+        secret=$(awk '$NF == "way-secret.key" { print $2, $4 }' "$SCRATCH/case/payload-modes")
+        [ "$secret" = '100600 0' ] || got="$got, the staged secret way-secret.key is ${secret:-missing} (mode, owner) on the payload disk"
         for name in .way-base .way-archive; do
             mode=$(awk -v n="$name" '$NF == n { print $2 }' "$SCRATCH/case/payload-modes")
             [ "$mode" = 100644 ] || got="$got, $name is ${mode:-missing} on the payload disk"
@@ -3805,6 +3805,12 @@ status=0
 WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -B "$HERE/tests/way-tools/guest_modes_test.py" > "$SCRATCH/guest-modes.out" 2>&1 || status=$?
 grep -v '^guest-modes-test: PASS' "$SCRATCH/guest-modes.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "the guest's modules image carries 0755 folders and 0644 files whatever umask built it (guest_modes_test.py, exit status)"
+# The development guest's initramfs, built under umasks 022, 077 and 000: fixed modes, the payload's
+# own (a 0600 key kept), the host image private (initramfs_modes_test.py: tools/mk-initramfs.sh).
+status=0
+WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -B "$HERE/tests/way-tools/initramfs_modes_test.py" > "$SCRATCH/initramfs-modes.out" 2>&1 || status=$?
+grep -v '^initramfs-modes-test: PASS' "$SCRATCH/initramfs-modes.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "the initramfs carries fixed modes and the payload's own whatever umask built it (initramfs_modes_test.py, exit status)"
 
 # --- 13. the guard of a layer's package install -----------------------------------------------
 status=0

@@ -80,8 +80,12 @@ else
 fi
 echo "mk-initramfs: cc $CC_FILE sha256 $(sha256sum < "$CC_FILE" | cut -d' ' -f1)"
 
+# The staging tree and the image are this user's alone on the host, whatever the caller's umask;
+# every entry the guest reads gets its mode explicitly below (the cpio carries them as staged).
+umask 077
 rm -rf "$STAGE"
 mkdir -p "$STAGE/bin" "$STAGE/lib/modules" "$STAGE/way" "$STAGE/etc"
+chmod 755 "$STAGE" "$STAGE/bin" "$STAGE/lib" "$STAGE/lib/modules" "$STAGE/way" "$STAGE/etc"
 cp "$BUSYBOX" "$STAGE/bin/busybox"
 "$@" -static -O2 -Wall -Wextra -Werror -o "$STAGE/init" "$WL/tools/guest/handover.c" ||
     fail "tools/guest/handover.c did not build as a static program"
@@ -91,13 +95,17 @@ chmod 755 "$STAGE/init" "$STAGE/way-init.sh" "$STAGE/bin/busybox"
 DEFAULT_GUEST_MODULES='samples/rust/rust_minimal.ko samples/rust/rust_misc_device.ko'
 for pattern in ${WL_GUEST_MODULES:-$DEFAULT_GUEST_MODULES}; do
     for module in "$OUT"/$pattern; do
-        [ -f "$module" ] && cp "$module" "$STAGE/lib/modules/"
+        [ -f "$module" ] && install -m 644 "$module" "$STAGE/lib/modules/"
     done
 done
 
 if [ -n "${WL_GUEST_PAYLOAD:-}" ]; then
     [ -d "$WL_GUEST_PAYLOAD" ] || fail "payload directory $WL_GUEST_PAYLOAD does not exist"
-    cp -R "$WL_GUEST_PAYLOAD"/. "$STAGE/way/"
+    # The payload with its own modes (a secret staged 0600 stays the guest root's alone), never
+    # writable by others; the folder the guest walks into is 0755.
+    cp -R --preserve=mode "$WL_GUEST_PAYLOAD"/. "$STAGE/way/"
+    chmod -R go-w "$STAGE/way"
+    chmod 755 "$STAGE/way"
 fi
 
 mkdir -p "$(dirname "$IMAGE")"

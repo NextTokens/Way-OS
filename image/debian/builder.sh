@@ -77,30 +77,18 @@ copy_lists() { sh /run/way-copy-lists "$1"; }
 
 # A file system of the target is released: unmounted in every mount namespace, so that the kernel
 # has written it clean (no needs_recovery, no orphan_present; the normaliser compares its
-# superblock). A process the root's installation started in a mount namespace of its own keeps
-# it mounted after the umount here: such processes are named on the console and ended (they are
-# this guest's, of the root being built); if it is still not released, the build fails.
+# superblock). If it is not, the processes whose mount tables still hold it are named and the
+# build fails (nothing of the builder is ended).
 released() {
     dev=$(readlink -f "$1") name=${dev##*/}
     majmin=$(lsblk -dno MAJ:MIN "$dev" | tr -d ' ')
     case "$majmin" in *[!0-9:]*|'') fail "no device numbers for $dev";; esac
-    for round in 1 2 3; do
-        for wait in 1 2 3 4 5; do
-            [ -e "/sys/fs/ext4/$name" ] || { echo "WAY-IMAGE $name released (round $round)"; return 0; }
-            sleep 1
-        done
-        holders=$(grep -l " $majmin " /proc/[0-9]*/mountinfo 2>/dev/null | cut -d/ -f3 | sort -un | tr '\n' ' ')
-        echo "WAY-IMAGE $name still mounted, by the mount namespaces of: ${holders:-none found}"
-        for pid in $holders; do
-            [ "$pid" != 1 ] && [ "$pid" != "$$" ] || fail "$name is still mounted in the builder's own namespace"
-            echo "WAY-IMAGE   $pid $(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | cut -c1-160)"
-        done
-        [ "$round" = 3 ] && break
-        # shellcheck disable=SC2086
-        [ -z "$holders" ] || kill -TERM $holders 2>/dev/null || :
-        sleep 3
-        # shellcheck disable=SC2086
-        [ -z "$holders" ] || kill -KILL $holders 2>/dev/null || :
+    for wait in 1 2 3 4 5 6 7 8 9 10; do
+        [ -e "/sys/fs/ext4/$name" ] || { echo "WAY-IMAGE $name released"; return 0; }
+        sleep 1
+    done
+    for pid in $(grep -l " $majmin " /proc/[0-9]*/mountinfo 2>/dev/null | cut -d/ -f3 | sort -un); do
+        echo "WAY-IMAGE $name still mounted for $pid $(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | cut -c1-160)"
     done
     fail "$name is not released: its file system is still mounted somewhere"
 }
@@ -179,6 +167,12 @@ target_disk() {
     echo "WAY-IMAGE root features after mkfs: $(dumpe2fs -h "$(part 1)" 2>/dev/null | sed -n 's/^Filesystem features: *//p')"
     unset MKE2FS_CONFIG
     mkdir -p "$TARGET"
+    # The target's mounts must not propagate: the builder's sandboxed services (udevd, resolved,
+    # networkd, logind: mount namespaces of their own, slaves of this one) received the root's
+    # mount and kept it after its umount, so its file system was never written clean (the
+    # normaliser refused its superblock). The mount point is a private mount of its own first.
+    mount --bind "$TARGET" "$TARGET"
+    mount --make-private "$TARGET"
     mount "$(part 1)" "$TARGET"
     echo "WAY-IMAGE target disk: $(python3 -I disklayout.py check layout | tr '\n' ';')"
 }
@@ -342,6 +336,15 @@ archive_target() {
     sh guest/scheduler.sh masks "$WAY_RESULTS"
     # The archives as image/debian/archive.sh made them (the same tar settings, the same
     # excludes); the root's is of its own file system alone (the boot partition is the other).
+    tar --one-file-system --sort=name --numeric-owner --format=posix \
+        --pax-option=delete=atime,delete=ctime \
+        --mtime="@$SOURCE_DATE_EPOCH" --clamp-mtime --xattrs --acls \
+        -C "$TARGET/boot" -cf - . | gzip -n -1 > "$WAY_RESULTS/boot.tar.gz"
+    fstrim "$TARGET/boot" || :
+    umount "$TARGET/boot"
+    # The root's archive with the boot partition unmounted: its /boot is the root's own folder
+    # (the mount point, as the normaliser finds it in the root's file system), not the top of the
+    # boot partition.
     find "$TARGET/var/log" -mindepth 1 -maxdepth 1 -type d -printf 'var/log/%P\0' | LC_ALL=C sort -z > /run/way-log-dirs
     tar --one-file-system --sort=name --numeric-owner --format=posix \
         --pax-option=delete=atime,delete=ctime \
@@ -349,15 +352,10 @@ archive_target() {
         --exclude-from=archive-excludes \
         -C "$TARGET" -cf - . --no-recursion --null -T /run/way-log-dirs |
         gzip -n -1 > "$WAY_RESULTS/root.tar.gz"
-    tar --one-file-system --sort=name --numeric-owner --format=posix \
-        --pax-option=delete=atime,delete=ctime \
-        --mtime="@$SOURCE_DATE_EPOCH" --clamp-mtime --xattrs --acls \
-        -C "$TARGET/boot" -cf - . | gzip -n -1 > "$WAY_RESULTS/boot.tar.gz"
-    fstrim "$TARGET/boot" || :
     fstrim "$TARGET" || :
     df -BM --output=size,used,avail "$TARGET" | tail -1 | sed 's/^/WAY-IMAGE root MiB: /'
-    umount "$TARGET/boot"
     umount "$TARGET"
+    umount "$TARGET"  # the private mount point itself
     sync
     released "$(part 2)"
     released "$(part 1)"

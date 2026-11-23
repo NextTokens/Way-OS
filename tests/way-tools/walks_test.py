@@ -599,6 +599,12 @@ def main():
         tool.parent.mkdir(parents=True)
         tool.write_text('#!/bin/sh\necho "debugfs 1.47.2 (1-Jan-2025)" >&2\n' + script)
         tool.chmod(0o755)
+        # The check also runs qemu-img by name: tools/toolroot-bin/qemu-img, which follows the
+        # selected tool root, so this one carries the real own-loader section too (hard links: the
+        # wrapper takes only files that lie inside the selected root).
+        host_run = ROOT / 'local/toolroot-debian/host-run'
+        if host_run.is_dir():
+            subprocess.run(['cp', '-al', str(host_run.resolve()), str(work / name / 'host-run')], check=True)
         return work / name
 
     def profile_verdict(image, toolroot=None):

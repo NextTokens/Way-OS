@@ -29,6 +29,8 @@
 #                         cloud-init made)
 #   WL_INSTANCE_BASE      prepared disk to start from, a name in the base's
 #                         folder of prepared disks, local/build/instance-debian
+#                         (default and "base": the base disk the environment file
+#                         names, tools/instance/base.sh INSTANCE_BASE_DISK)
 #   WL_INSTANCE_COMMIT    keep the disk of a passing run as a prepared disk of
 #                         this name (how a layer with more packages is made)
 #   WL_INSTANCE_TARGET    attach an empty target drive (/dev/disk/by-id/virtio-way-target
@@ -67,7 +69,7 @@ WL=$(cd "$(dirname "$0")/../.." && pwd)
 HERE="$WL/tools/instance"
 . "$HERE/base.sh"
 OUT="$INSTANCE_OUT"
-BASE="$OUT/${WL_INSTANCE_BASE:-base}.qcow2"
+BASE="$OUT/$(instance_prepared "${WL_INSTANCE_BASE:-base}")"
 SECONDS_LIMIT="${WL_VM_SECONDS:-300}"
 ID="run-$(date +%Y%m%d-%H%M%S)-$$"
 DISKS="$OUT/$ID"
@@ -86,7 +88,9 @@ PATH="$PATH:/usr/sbin:/sbin"
 PAYLOAD=$(cd "$1" 2>/dev/null && pwd) || fail "payload directory $1 does not exist"
 [ -f "$PAYLOAD/run.sh" ] || fail "$PAYLOAD has no run.sh"
 [ -f "$BASE" ] || fail "no prepared disk at $BASE. tools/instance/prepare.sh makes the base disk; a layer over it is made by running the payload that installs it with WL_INSTANCE_COMMIT=<its name> (desktop: tools/instance/payloads/desktop/run.sh says how; way-prompt: docs/interfaces/way-prompt.md)"
-[ "${WL_INSTANCE_COMMIT:-}" != "${WL_INSTANCE_BASE:-base}" ] || fail "a disk cannot be kept under the name of the disk it is made from"
+[ -z "${WL_INSTANCE_COMMIT:-}" ] || [ "$(instance_prepared "$WL_INSTANCE_COMMIT")" != "$(basename "$BASE")" ] ||
+    fail "a disk cannot be kept under the name of the disk it is made from"
+case "${WL_INSTANCE_COMMIT:-}" in base|"$INSTANCE_BASE_DISK") fail "a run never keeps its disk as the base disk (tools/instance/prepare.sh makes it)" ;; esac
 # A target drive: guest bytes the run keeps only when it passes, under a name no disk has yet.
 TARGET=${WL_INSTANCE_TARGET:-}
 if [ -n "$TARGET" ]; then

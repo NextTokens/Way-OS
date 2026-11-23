@@ -31,6 +31,13 @@
 #   INSTANCE_ARCHIVE_CHECK      the host's check of a run's record of the indexes against those
 #                               pins (run-instance.sh calls it for every run whose console or
 #                               results show the step)
+#   INSTANCE_BASE_DISK the name of its prepared base disk in INSTANCE_OUT (the environment
+#                      file's WL_INSTANCE_BASE_DISK; "base" when it names none)
+# instance_prepared <name>
+#   Prints the file name, in INSTANCE_OUT, of the prepared disk a runner is asked for by name
+#   (WL_INSTANCE_BASE): the name "base" is the base disk, INSTANCE_BASE_DISK; any other name is
+#   itself. So every caller of the base follows the environment file, and a disk of another name
+#   is never reached through "base".
 # Disks of kernel modules (tools/instance/mk-modules.sh) belong to a kernel build, not to a
 # base: they live in local/build/instance.
 # instance_image_verified <file>
@@ -75,7 +82,7 @@ esac
 # download folder, account, masked units or package sources).
 unset WL_INSTANCE_RELEASE WL_INSTANCE_SERIAL WL_INSTANCE_IMAGE WL_INSTANCE_FOLDER WL_INSTANCE_SITE \
     WL_INSTANCE_SHA512 WL_INSTANCE_SHA256 WL_INSTANCE_SIGNER WL_INSTANCE_ROOT_TYPE \
-    WL_INSTANCE_ROOT_PARTUUID WL_INSTANCE_USER WL_INSTANCE_MASKED $INSTANCE_ARCHIVE_ALL
+    WL_INSTANCE_ROOT_PARTUUID WL_INSTANCE_USER WL_INSTANCE_MASKED WL_INSTANCE_BASE_DISK $INSTANCE_ARCHIVE_ALL
 . "$INSTANCE_ENV"
 # The snapshot time and the index pins come from the pin file alone (a missing file leaves both
 # empty, and the step and the host's check then refuse the run).
@@ -84,6 +91,13 @@ if [ -n "$INSTANCE_ARCHIVE_PINS" ]; then
         WL_ARCHIVE_INDEX_PINS=""
     WL_ARCHIVE_SNAPSHOT=$(printf '%s\n' "$WL_ARCHIVE_INDEX_PINS" | sed -n 's/^snapshot //p' | head -n 1)
 fi
+INSTANCE_BASE_DISK=${WL_INSTANCE_BASE_DISK:-base}
+case "$INSTANCE_BASE_DISK" in
+.*|*[!A-Za-z0-9._-]*) echo "base: $INSTANCE_ENV names the base disk $INSTANCE_BASE_DISK, not a plain name" >&2; exit 2 ;;
+esac
+instance_prepared() {
+    case "$1" in base) printf '%s.qcow2\n' "$INSTANCE_BASE_DISK" ;; *) printf '%s.qcow2\n' "$1" ;; esac
+}
 INSTANCE_IMAGE_DIR="$WL_INSTANCE_FOLDER"
 INSTANCE_IMAGE="$WL/local/downloads/$INSTANCE_IMAGE_DIR/$WL_INSTANCE_IMAGE"
 INSTANCE_IMAGE_REL="../../downloads/$INSTANCE_IMAGE_DIR/$WL_INSTANCE_IMAGE"

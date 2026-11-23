@@ -30,7 +30,7 @@ sh tools/instance/console.sh            # look around by hand on the serial cons
 | `fetch-image.sh` | Downloads the image and checks, on the default base, the signature on the published hash list; on both, the download against the list and the pins, before it is moved into place, and the root partition id |
 | `mk-seed.sh` | Builds the cloud-init seed disk (FAT, label `CIDATA`) from `seed/` and `guest/` with `mkfs.vfat` and `mcopy` |
 | `mk-modules.sh` | Packs the built kernel's modules into an ext4 image |
-| `prepare.sh` | Checks the image against its pins, boots it once with the seed and keeps the result as the base's `base.qcow2` |
+| `prepare.sh` | Checks the image against its pins, boots it once with the seed and keeps the result as the base's base disk, `<WL_INSTANCE_BASE_DISK>.qcow2` (`tools/instance/debian/image.env`) |
 | `run-instance.sh` | **The judge.** Boots a throwaway copy of a prepared disk with a payload, enforces the time limit, prints `PASS` or `FAIL` |
 | `console.sh` | Boots a throwaway copy with the serial console on the terminal |
 | `boot.sh` | The one place that starts QEMU; used by the three above |
@@ -508,14 +508,23 @@ any second) against the limiter's 400.
 
 ```
 local/downloads/instance-<serial>/<image>     pinned, read-only, never booted
-  └─ local/build/instance/base.qcow2          prepare.sh: first boot done (21 MiB; Debian's 24 MiB)
+  └─ local/build/instance-debian/<base disk>.qcow2  prepare.sh: first boot done (about 28 MiB)
        ├─ run-<id>/disk.qcow2                 one run; deleted afterwards
        └─ desktop.qcow2                       a kept layer (WL_INSTANCE_COMMIT=desktop)
             └─ run-<id>/disk.qcow2
 ```
 
-Backing files are named relative to the overlay, so the folder can move. `prepare.sh` makes
-a new `base.qcow2`; every layer made from the old one must then be made again (it says so).
+Backing files are named relative to the overlay, so the folder can move. The base disk's name
+is `WL_INSTANCE_BASE_DISK` in the base's environment file, and every runner reads the
+prepared-disk name `base` (`WL_INSTANCE_BASE=base`, the default) as that disk
+(`tools/instance/base.sh`, `instance_prepared`). `prepare.sh` makes it once and never replaces
+it: a new base disk takes a new name, beside the old one, which a run still holding it keeps;
+every layer made from the old one must then be made again (it says so). Its record
+(`<base disk>.record`) names the kernel the first boot ran under (`made-under boot-kernel ...`).
+The base disk `base-debian-image-<12 hex>` is made under the pinned image's own kernel
+(`tools/instance/debian/image-kernel.sh`), whose SHA-256 begins with those digits, and prepare.sh
+refuses any other kernel for it:
+`WL_KERNEL_OUT=$(sh tools/instance/debian/image-kernel.sh) sh tools/instance/prepare.sh`.
 
 What the first boot does, from the seed: cloud-init sets the host name, makes the default
 user (`WL_INSTANCE_USER`: `ubuntu` or `debian`, no password), grows the root partition to the

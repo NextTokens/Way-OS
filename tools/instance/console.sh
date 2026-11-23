@@ -9,7 +9,8 @@
 #
 # Usage: sh tools/instance/console.sh
 #   WL_INSTANCE_DIST   the base (tools/instance/base.sh; default debian)
-#   WL_INSTANCE_BASE   prepared disk to start from, in the base's folder (default base)
+#   WL_INSTANCE_BASE   prepared disk to start from, in the base's folder (default base: the disk
+#                      tools/instance/base.sh names, INSTANCE_BASE_DISK)
 #   WL_VM_SECONDS      time limit for the session (default 3600)
 #   and what tools/instance/boot.sh reads
 set -eu
@@ -17,7 +18,7 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 . "$WL/tools/instance/base.sh"
 OUT="$INSTANCE_OUT"
-BASE="$OUT/${WL_INSTANCE_BASE:-base}.qcow2"
+BASE="$OUT/$(instance_prepared "${WL_INSTANCE_BASE:-base}")"
 ID="console-$(date +%Y%m%d-%H%M%S)-$$"
 RUN="$INSTANCE_SCRATCH/$ID"
 

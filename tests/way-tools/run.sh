@@ -2141,7 +2141,7 @@ for dist in debian; do
     [ "$status" -eq 1 ] || got="exit status $status"
     grep -q -F "is not the image" "$SCRATCH/run.out" || got="$got, without saying so: $(tail -n 1 "$SCRATCH/run.out")"
     [ ! -f "$SCRATCH/case/arguments" ] || got="$got, after a guest was started"
-    ls "$WL"/local/build/instance*/base.qcow2.new > /dev/null 2>&1 && got="$got, with a disk made"
+    ls "$WL"/local/build/instance*/*.qcow2.new > /dev/null 2>&1 && got="$got, with a disk made"
     expect refused "$got" "prepare.sh refuses, before it makes a disk, an image of the $dist base that has its name and not its pinned hashes"
 done
 mkdir -p "$SCRATCH/curl" "$SCRATCH/curl-bin"

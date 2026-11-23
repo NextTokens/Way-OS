@@ -198,9 +198,89 @@ def main(work=None):
                 failures.append(f'boot.sh starts QEMU on an altered image kernel ({result.stderr!r})')
             refusals += 1
         assert not failures, f'{len(failures)} image kernel cases fail:\n' + '\n'.join(failures)
+    base_disk_test(real, work or scratch_parent)
     print(f'way-reprobuild: image kernel self-test PASS ({refusals} refusals; the pinned image\'s kernel '
           f'{record.split("release ")[1].split()[0]} passes, is selected as debian-image and boots with its initramfs; '
           'a guest output names it via=; a host output stays host-built-bootstrap)')
+
+
+def base_disk_test(image_kernel, parent):
+    """The base disk by its name (tools/instance/base.sh, prepare.sh): "base" is the disk the
+    environment file names and nothing in the caller's environment changes that; prepare.sh makes
+    the base-debian-image-<12> disk only under the image kernel those digits begin, never over an
+    existing disk, and writes the making kernel into its record. prepare.sh runs in a copy of the
+    checkout's tools/ whose boot.sh, mk-seed.sh and mk-modules.sh are stand-ins: nothing boots."""
+    env_file = (ROOT / 'tools/instance/debian/image.env').read_text()
+    name = next(l.split('=', 1)[1].strip('"') for l in env_file.splitlines() if l.startswith('WL_INSTANCE_BASE_DISK='))
+    kernel = hashlib.sha256((image_kernel / 'arch/x86/boot/bzImage').read_bytes()).hexdigest()
+    assert name == f'base-debian-image-{kernel[:12]}', f'the tracked base disk {name} is not named for the image kernel {kernel[:12]}'
+    failures = []
+    probe = ('WL=$1; . "$WL/tools/instance/base.sh"; printf "%s %s %s" '
+             '"$(instance_prepared base)" "$(instance_prepared desktop)" "$INSTANCE_BASE_DISK"')
+    got = run(['sh', '-c', probe, 'sh', str(ROOT)], WL_INSTANCE_DIST='debian', WL_INSTANCE_BASE_DISK='elsewhere').stdout
+    if got != f'{name}.qcow2 desktop.qcow2 {name}':
+        failures.append(f'the name "base" is not the tracked base disk, or the caller redirects it: {got!r}')
+    with tempfile.TemporaryDirectory(prefix='base-disk-', dir=parent) as scratch:
+        root = Path(scratch) / 'root'
+        for rel in subprocess.run(['git', '-C', str(ROOT), 'ls-files', 'tools'], capture_output=True, text=True,
+                                  check=True).stdout.split():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / rel, root / rel)
+        (root / 'local/build').mkdir(parents=True)
+        (root / 'local/downloads').symlink_to((ROOT / 'local/downloads').resolve())
+        (root / 'local/tmp').mkdir()
+        stub = root / 'tools/instance'
+        (stub / 'boot.sh').write_text('#!/bin/sh\necho booted >> "$WAY_BOOTS"\nprintf "WAY-PREPARED\\n" > "$3"\n')
+        (stub / 'mk-seed.sh').write_text('#!/bin/sh\n')
+        (stub / 'mk-modules.sh').write_text('#!/bin/sh\n')
+        shutil.copytree(image_kernel, root / 'local/build' / image_kernel.name)
+        host = Path(scratch) / 'host-kernel'
+        (host / 'arch/x86/boot').mkdir(parents=True)
+        (host / 'arch/x86/boot/bzImage').write_bytes(b'host kernel')
+        boots = Path(scratch) / 'boots'
+        out = root / 'local/build/instance-debian'
+
+        def prepare(kernel_out):
+            return run(['sh', str(root / 'tools/instance/prepare.sh')], WL_INSTANCE_DIST='debian',
+                       WL_KERNEL_OUT=str(kernel_out), WAY_BOOTS=str(boots), TMPDIR=str(root / 'local/tmp'))
+
+        result = prepare(host)
+        if not (result.returncode == 1 and "made under the pinned image's own kernel" in result.stderr
+                and not boots.exists() and not out.exists()):
+            failures.append(f'prepare.sh makes the image-kernel base under a host kernel ({result.returncode} {result.stderr!r})')
+        result = prepare(root / 'local/build' / image_kernel.name)
+        record = out / f'{name}.qcow2.record'
+        ident = run(['sh', str(SCRIPT), '--identity', str(image_kernel)]).stdout.strip()
+        if not (result.returncode == 0 and boots.read_text() == 'booted\n' and (out / f'{name}.qcow2').is_file()
+                and record.read_text().endswith(f'made prepare\nmade-under boot-kernel {ident}\n')
+                and not (out / 'base.qcow2').exists()):
+            failures.append(f'prepare.sh under the image kernel does not make the named base with its record '
+                            f'({result.returncode} {result.stderr[-300:]!r})')
+        before = (out / f'{name}.qcow2').read_bytes()
+        result = prepare(root / 'local/build' / image_kernel.name)
+        if not (result.returncode == 1 and 'is made once under its name' in result.stderr
+                and boots.read_text() == 'booted\n' and (out / f'{name}.qcow2').read_bytes() == before):
+            failures.append(f'prepare.sh makes an existing base disk again ({result.returncode} {result.stderr!r})')
+        # A run never keeps its disk as the base disk, by either name.
+        payload = Path(scratch) / 'payload'
+        payload.mkdir()
+        (payload / 'run.sh').write_text('#!/bin/sh\n')
+        (payload / 'bases').write_text('debian\n')
+        (out / 'other.qcow2').write_bytes(b'')
+        for start, commit, why in (('base', 'base', 'made from'), ('base', name, 'made from'),
+                                   ('other', 'base', 'as the base disk'), ('other', name, 'as the base disk')):
+            result = run(['sh', str(root / 'tools/instance/run-instance.sh'), str(payload)], WL_INSTANCE_DIST='debian',
+                         WL_INSTANCE_BASE=start, WL_INSTANCE_COMMIT=commit, WL_KERNEL_OUT=str(image_kernel))
+            if not (result.returncode == 2 and why in result.stderr and not boots.read_text().count('\n') > 1):
+                failures.append(f'run-instance keeps a disk as the base disk ({start} -> {commit}: {result.returncode} {result.stderr!r})')
+        # The builder disk's name covers the base disk's.
+        layer = run(['sh', '-c', 'grep -c "base-disk %s" "$1"', 'sh', str(ROOT / 'tools/build-kernel-guest.sh')])
+        if layer.stdout.strip() != '1':
+            failures.append('the builder disk\'s name does not cover the base disk')
+    assert not failures, f'{len(failures)} base disk cases fail:\n' + '\n'.join(failures)
+    print(f'way-reprobuild: base disk self-test PASS ("base" is {name}, not redirected by the caller; prepare.sh '
+          'refuses a host kernel for it and an existing disk, makes it under the image kernel with its made-under '
+          'line, leaves base.qcow2 alone; run-instance keeps no disk as the base)')
 
 
 if __name__ == '__main__':

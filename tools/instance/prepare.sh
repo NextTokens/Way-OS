@@ -2,15 +2,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Make the prepared instance disk: the first boot of the distribution image.
 #
-# Creates base.qcow2 in the base's folder of prepared disks (tools/instance/base.sh:
-# local/build/instance for the default base) as a copy-on-write overlay of the
+# Creates the base disk, <WL_INSTANCE_BASE_DISK>.qcow2 (tools/instance/debian/image.env), in the
+# base's folder of prepared disks (tools/instance/base.sh) as a copy-on-write overlay of the
 # pinned cloud image (which is never written), boots it once with the seed
 # disk under this project's kernel, and lets cloud-init do its first-boot work
 # and install the payload runner. The instance powers itself off; the disk is
 # kept only if it reported WAY-PREPARED. Every later run starts from a
 # throwaway overlay of this disk, so no run changes it either.
 # The disk's SHA-256 is written beside it, with the image pin it was made on (base.qcow2.record),
-# when it is made: tools/build-kernel-guest.sh refuses a builder disk on a base without that
+# when it is made, and the kernel the first boot ran under (a line "made-under boot-kernel ...",
+# named as tools/build-kernel-guest.sh --boot-identity names a builder's boot kernel). A base
+# disk named base-debian-image-<12 hex> is made only under the pinned image's own kernel whose
+# SHA-256 begins so (tools/instance/debian/image-kernel.sh); an existing disk of that name is
+# never made again (a new name is a new disk). tools/build-kernel-guest.sh refuses a builder disk on a base without that
 # record or whose bytes differ from it. The record DETECTS a later change of the disk; it does
 # not authenticate it (whoever can write both can make them agree).
 # Usage: sh tools/instance/prepare.sh
@@ -28,7 +32,7 @@ HERE="$WL/tools/instance"
 . "$HERE/base.sh"
 IMAGE="$INSTANCE_IMAGE"
 OUT="$INSTANCE_OUT"
-BASE="$OUT/base.qcow2"
+BASE="$OUT/$INSTANCE_BASE_DISK.qcow2"
 RUN="$INSTANCE_SCRATCH/prepare-$(date +%Y%m%d-%H%M%S)-$$"
 LOG="$RUN/serial.log"
 
@@ -39,8 +43,8 @@ fail() { echo "prepare: $*" >&2; exit 1; }
 instance_image_verified "$IMAGE" || fail "$IMAGE is not the image $INSTANCE_ENV pins"
 # base_record <how>: the record of base.qcow2 as it is now.
 base_record() {
-    printf 'base %s\nimage %s\nmade %s\n' "$(sha256sum < "$BASE" | cut -d ' ' -f 1)" "$WL_INSTANCE_SHA256" "$1" \
-        > "$BASE.record.new"
+    { printf 'base %s\nimage %s\nmade %s\n' "$(sha256sum < "$BASE" | cut -d ' ' -f 1)" "$WL_INSTANCE_SHA256" "$1"
+      [ -z "${made_under:-}" ] || printf 'made-under %s\n' "$made_under"; } > "$BASE.record.new"
     mv "$BASE.record.new" "$BASE.record"
 }
 if [ "${1:-}" = --record ]; then
@@ -80,6 +84,20 @@ kernel_tmpdir
 # it passes the shared check (a host build's passes), before its modules disk is made from it.
 sh "$WL/tools/kernel-guest-verify.sh" "${WL_KERNEL_OUT:-$WL/local/build/kernel-instance}" ||
     fail "the kernel output ${WL_KERNEL_OUT:-$WL/local/build/kernel-instance} does not pass the shared check of a guest build"
+# The kernel this first boot runs under, named as a builder's boot kernel is; a base named for
+# the image's own kernel is made under that kernel alone; an existing base disk is never replaced.
+KOUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-instance}
+made_under=$(WL_KERNEL_GUEST_BOOT="$KOUT" sh "$WL/tools/build-kernel-guest.sh" --boot-identity) ||
+    fail "cannot name the kernel $KOUT"
+case "$INSTANCE_BASE_DISK" in
+base-debian-image-*)
+    case "$made_under" in
+    "boot-kernel debian-image image=$WL_INSTANCE_SHA256 "*" bzImage=${INSTANCE_BASE_DISK#base-debian-image-}"*) ;;
+    *) fail "the base disk $INSTANCE_BASE_DISK is made under the pinned image's own kernel whose SHA-256 begins ${INSTANCE_BASE_DISK#base-debian-image-} (WL_KERNEL_OUT=\$(sh tools/instance/debian/image-kernel.sh)), not under $KOUT ($made_under)" ;;
+    esac ;;
+esac
+[ ! -e "$BASE" ] && [ ! -L "$BASE" ] ||
+    fail "$BASE exists: a base disk is made once under its name (a new one takes a new name in $INSTANCE_ENV)"
 mkdir -p "$OUT" "$RUN"
 
 sh "$HERE/mk-seed.sh"

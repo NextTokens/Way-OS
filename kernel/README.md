@@ -118,7 +118,9 @@
   resolved path and what it holds (a record, a manifest, a name ending in `-guest`), and a host
   build's output passes as before. The builder disk and the base disk it stands on are checked
   the same way against their records: `<disk>.record`, written when the builder disk is made, and
-  `base.qcow2.record`, written by `tools/instance/prepare.sh` when it makes the base or once later
+  `<base disk>.record` (the base disk is `WL_INSTANCE_BASE_DISK` of
+  `tools/instance/debian/image.env`; its record also names the kernel its first boot ran under,
+  `made-under`), written by `tools/instance/prepare.sh` when it makes the base or once later
   by `prepare.sh --record` for a base made before that record existed; the output's
   `builder-disk` line says which (`base-record=at-creation` or `base-record=after-the-fact`), and
   `sh tools/kernel-guest-verify.sh --show <output>` prints it. What these records do: they DETECT a

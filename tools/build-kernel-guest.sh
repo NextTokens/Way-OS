@@ -78,7 +78,7 @@ esac
 # pins, so a change makes a new disk. Records beside the disks DETECT a change made after they
 # were written (they do not authenticate a disk: whoever can write a disk and its record can
 # make them agree; the anchor is the caller that made the build, which records the digests the
-# output's record names at that moment): base.qcow2.record, written by tools/instance/prepare.sh
+# output's record names at that moment): <base disk>.record, written by tools/instance/prepare.sh
 # when it made the base ("made prepare") or once later by `prepare.sh --record` for a base made
 # before that record existed ("made before-record"), and <disk>.record, written here when the
 # builder disk was made, with its SHA-256, the base's and the Debian image pin
@@ -90,8 +90,11 @@ esac
 # Made under local/locks/kguest-disk.lock, so two builds never make it twice.
 instance_out=$(WL="$WL" WL_INSTANCE_DIST=debian sh -c '. "$WL/tools/instance/base.sh" && printf %s "$INSTANCE_OUT"')
 image_pin=$(WL="$WL" WL_INSTANCE_DIST=debian sh -c '. "$WL/tools/instance/base.sh" && printf %s "$WL_INSTANCE_SHA256"')
+# The base disk (tools/instance/base.sh: the environment file's WL_INSTANCE_BASE_DISK); the
+# layer's name covers it, so a builder disk made on another base never takes the same name.
+base_disk=$(WL="$WL" WL_INSTANCE_DIST=debian sh -c '. "$WL/tools/instance/base.sh" && instance_prepared base')
 layer=kbuild-$( { cat "$WL/tools/guest/kernel-tools.list" "$WL/tools/guest/kernel-tools.sh" \
-    "$WL/tools/instance/debian/archive-pins"; } | sha256sum | cut -c1-12)
+    "$WL/tools/instance/debian/archive-pins"; printf 'base-disk %s\n' "$base_disk"; } | sha256sum | cut -c1-12)
 # check_base <base disk>: its record from tools/instance/prepare.sh, and its bytes.
 check_base() {
     [ -f "$1.record" ] || fail "the base disk $1 has no record of its bytes ($1.record, written by tools/instance/prepare.sh): refused; sh tools/instance/prepare.sh --record records an existing one once"
@@ -160,11 +163,11 @@ ensure_layer() {
     mkdir -p "$WL/local/locks"
     exec 8>"$WL/local/locks/kguest-disk.lock"
     flock 8
-    [ -f "$instance_out/base.qcow2" ] || fail "no Debian base disk $instance_out/base.qcow2 (WL_INSTANCE_DIST=debian sh tools/instance/prepare.sh)"
+    [ -f "$instance_out/$base_disk" ] || fail "no Debian base disk $instance_out/$base_disk (WL_INSTANCE_DIST=debian WL_KERNEL_OUT=\$(sh tools/instance/debian/image-kernel.sh) sh tools/instance/prepare.sh)"
     if [ ! -f "$instance_out/$layer.qcow2" ]; then
         [ ! -e "$instance_out/$layer.qcow2.record" ] || fail "$instance_out/$layer.qcow2.record exists without its disk: refused"
         echo "build-kernel-guest: making the builder's prepared disk $layer with the pinned tools" >&2
-        check_base "$instance_out/base.qcow2"
+        check_base "$instance_out/$base_disk"
         base_before=$base_recorded
         prep=$1/prepare
         mkdir -p "$prep"
@@ -178,7 +181,7 @@ ensure_layer() {
         sed 's/^/build-kernel-guest: /' "$1/prepare.log" | grep -E 'WAY-KTOOLS|run-instance:' >&2 || :
         [ "$status" -eq 0 ] && [ -f "$instance_out/$layer.qcow2" ] ||
             fail "the builder's prepared disk could not be made (status $status; see the run's serial log)"
-        [ "$(sha256sum < "$instance_out/base.qcow2" | cut -d ' ' -f 1)" = "$base_before" ] ||
+        [ "$(sha256sum < "$instance_out/$base_disk" | cut -d ' ' -f 1)" = "$base_before" ] ||
             fail "the base disk changed while the builder's prepared disk was made: refused"
         # Its last line names the kernel the guest that made it booted (boot_identity), for the
         # reader: check_layer does not judge it, and a record without it (an older one) passes.
@@ -187,7 +190,7 @@ ensure_layer() {
         mv "$instance_out/$layer.qcow2.record.new" "$instance_out/$layer.qcow2.record"
         echo "build-kernel-guest: prepared disk $layer: $(du -h "$instance_out/$layer.qcow2" | cut -f 1) on disk, its bytes recorded" >&2
     fi
-    check_layer "$instance_out/$layer.qcow2" "$instance_out/base.qcow2"
+    check_layer "$instance_out/$layer.qcow2" "$instance_out/$base_disk"
     exec 8>&-
 }
 

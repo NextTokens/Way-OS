@@ -283,6 +283,18 @@ def main():
                   not builder_guest.inside(proc=fake / 'proc', payload=fake / 'payload', uid=0))
         finally:
             builder_guest.fs_magic, builder_guest.same_device, builder_guest.read_only = saved
+        # The tool root's selection by name stands aside in a builder guest only (its programs there
+        # are Debian's own), by the same test; here it selects.
+        check('builder-guest test: tools/toolroot_path.py selects here (not a builder guest)',
+              not toolroot_path.in_builder_guest() and toolroot_path.BIN in os.environ['PATH'].split(os.pathsep))
+        selection = (ROOT / 'tools/toolroot-path.sh').read_text()
+        check('builder-guest test: tools/toolroot-path.sh stands aside only when the full builder-guest test passes',
+              '. "$WL/tools/builder-guest.sh"\n        ! builder_guest_inside || toolroot_path_guest=1 ;;' in selection and
+              'if [ -z "$toolroot_path_guest" ]; then' in selection)
+        done = subprocess.run(['sh', '-c', 'WL=$1; . "$WL/tools/toolroot-path.sh"; printf "%s" "$PATH"', 'x', str(ROOT)],
+                              capture_output=True, text=True, env=dict(os.environ, PATH='/usr/bin:/bin'))
+        check('builder-guest test: tools/toolroot-path.sh selects here', done.stdout.split(':')[0] == str(ROOT / 'tools/toolroot-bin'),
+              done.stdout + done.stderr)
         shell = (ROOT / 'tools/builder-guest.sh').read_text()
         body = shell[shell.index('builder_guest_inside() {\n') + len('builder_guest_inside() {\n'):].split('\n}\n')[0]
         qemu = (ROOT / 'tools/guest-qemu-img.sh').read_text()

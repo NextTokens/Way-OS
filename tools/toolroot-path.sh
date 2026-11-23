@@ -11,8 +11,21 @@
 #   purpose stays missing.
 # - Nothing changes when tools/toolroot-bin is already before those folders. Empty entries
 #   (the current folder) are kept where they are.
+# - In a Debian builder guest (tools/builder-guest.sh) PATH is left as it is: the programs there are
+#   Debian's own, of the pinned snapshot, and the tool root is the build machine's, not in the
+#   guest's tree. Off a guest that is decided by shell builtins (the payload's token is not on the
+#   kernel command line); only with the token present does the guest's full test run.
 # Sourced once WL is the repository root (env.sh puts the folder first for the scripts that
-# source it); Python scripts use tools/toolroot_path.py. Not run. Shell builtins only.
+# source it); Python scripts use tools/toolroot_path.py. Not run. Shell builtins only, off a guest.
+toolroot_path_guest=
+if read -r toolroot_path_cmdline < /proc/cmdline 2>/dev/null; then
+    case " $toolroot_path_cmdline " in
+    *" way.payload "* | *" way.payload="*)
+        . "$WL/tools/builder-guest.sh"
+        ! builder_guest_inside || toolroot_path_guest=1 ;;
+    esac
+fi
+if [ -z "$toolroot_path_guest" ]; then
 toolroot_path_bin=$WL/tools/toolroot-bin
 toolroot_path_binp=$(CDPATH= cd -P -- "$toolroot_path_bin" 2>/dev/null && pwd -P) || toolroot_path_binp=$toolroot_path_bin
 toolroot_path_machine=:
@@ -55,5 +68,6 @@ while [ -n "$toolroot_path_rest" ]; do
 done
 PATH=$toolroot_path_new
 export PATH
+fi
 unset toolroot_path_bin toolroot_path_binp toolroot_path_machine toolroot_path_rest toolroot_path_new \
-    toolroot_path_first toolroot_path_done toolroot_path_dir toolroot_path_p
+    toolroot_path_first toolroot_path_done toolroot_path_dir toolroot_path_p toolroot_path_guest toolroot_path_cmdline

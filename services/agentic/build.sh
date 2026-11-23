@@ -44,7 +44,10 @@ case $mode in
  backend='services/compat/way_rights_stub.c services/compat/way_audit_file.c services/compat/way_ticket_stub.c'
  if [ "$mode" = san ]; then
    flags="$flags -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined"
-   rustflags="$rustflags -l dylib=asan -l dylib=ubsan"
+   # The sanitizer link as the C compiler makes it: with its default libraries (rustc passes
+   # -nodefaultlibs otherwise) and -fsanitize, the driver puts each runtime first and keeps it
+   # under --as-needed. Named as -l before the archive, --as-needed dropped them.
+   rustflags="$rustflags -C default-linker-libraries=yes -C link-arg=-fsanitize=address,undefined"
  fi ;;
  kernel)
  src=${WL_KERNEL_SRC:-$WL/linux}

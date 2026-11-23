@@ -296,8 +296,8 @@ def uki(gate):
     variables = SCRATCH / 'firmware/enrolled.fd'
     assert variables.is_file(), 'build the release image first'
     if os.environ.get('WL_IN_BUILDER_GUEST') == '1':
-        # In the builder guest (on Debian this script runs there whole): Debian's variable store tool.
-        virt_fw_vars, env = shutil.which('virt-fw-vars'), None
+        # In the builder guest (on Debian this script runs there whole): Debian's virt-firmware library.
+        virt_fw_vars, env = 'library', None
     else:
         # <earlier-base> the earlier base only (unit B10 removes it): the scratch's copy.
         virt_fw_vars, env = SCRATCH / 'tools/usr/bin/virt-fw-vars', {**os.environ, 'PYTHONPATH': str(TOOLS)}

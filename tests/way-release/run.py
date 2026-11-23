@@ -38,7 +38,7 @@ sbattach --remove "$OUT/next.unsigned.efi"
 $T sbat-set "$OUT/next.unsigned.efi" "$OUT/next.unsigned.efi" --generation 2
 $T manifest-create "$KEYS" "$WORK/gate/next.manifest" "$OUT/next.unsigned.efi"
 $T sign-efi "$KEYS" kernel "$OUT/next.unsigned.efi" "$OUT/next.signed.efi" --name kernel-next --manifest "$WORK/gate/next.manifest"
-$T revoke "$KEYS" "$IN/enrolled.fd" "$OUT/revoked.fd" "$OUT/next.sbat" "$(command -v virt-fw-vars)" --uki "$IN/old.efi" --generation 2
+$T revoke "$KEYS" "$IN/enrolled.fd" "$OUT/revoked.fd" "$OUT/next.sbat" library --uki "$IN/old.efi" --generation 2
 cp "$WORK"/gate/next.manifest* "$OUT/gate/"
 '''
 

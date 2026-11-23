@@ -640,8 +640,20 @@ def revoke(args):
     # applies it only to a copy of the variable store, never to host firmware.
     out = private(args.output)
     out.parent.mkdir(parents=True, exist_ok=True)
-    run(args.virt_fw_vars, '-i', args.vars, '--add-dbx-cert', args.owner_guid,
-        cert, '-o', out)
+    if str(args.virt_fw_vars) != 'library':
+        run(args.virt_fw_vars, '-i', args.vars, '--add-dbx-cert', args.owner_guid,
+            cert, '-o', out)
+    else:
+        # 'library' in place of the tool: Debian 13's virt-fw-vars (24.11) has no --add-dbx-cert,
+        # so the same edit through the library it ships (python3-virt-firmware), the certificate
+        # added to dbx of a copy of the variable store.
+        from virt.firmware.varstore import autodetect
+        store = autodetect.open_varstore(str(args.vars))
+        if store is None:
+            raise ValueError('the variable store is not one virt-firmware reads')
+        variables = store.get_varlist()
+        variables.add_cert('dbx', args.owner_guid, str(cert))
+        store.write_varstore(str(out), variables)
     Path(args.sbat).write_text('sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim\n'
                                 f'way,{args.generation},Way test release,way,{args.generation},https://example.invalid/way\n')
     print('private dbx revocation and next SBAT generation prepared')

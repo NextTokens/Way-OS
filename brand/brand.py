@@ -3,13 +3,14 @@
 """The WayLinux brand: its one configuration, the files it puts in an image, and their packages.
 
     brand.py [--base B] value KEY            one value of brand/brand.conf (after WL_HOME_URL)
-    brand.py [--base B] identity DIR BUILD   the identity files (os-release ...) under DIR
-    brand.py [--base B] stage DIR BUILD      both package trees and their .deb files under DIR
+    brand.py --base B identity DIR BUILD     the identity files (os-release ...) under DIR
+    brand.py --base B stage DIR BUILD        both package trees and their .deb files under DIR
     brand.py svg NAME [VARIANT]              a filled SVG source on standard output
     brand.py overlay DIR                     the test instances' brand overlay (wallpaper, settings)
 
-B is the base the packages are made for, by the tree's base selector: ubuntu (the default, the
-earlier base) or debian. BUILD is the outer commit (12 hex digits are used as BUILD_ID). Packages
+B is the base the packages are made for, by the tree's base selector: ubuntu (the earlier base)
+or debian. There is no default: identity and stage need it, and value needs it for a value of the
+base's own (BASE_KEYS). BUILD is the outer commit (12 hex digits are used as BUILD_ID). Packages
 are built with the build machine's dpkg-deb, owned by root, with every time set to
 SOURCE_DATE_EPOCH, so two stagings of one commit give the same bytes.
 """
@@ -99,8 +100,10 @@ BASES = {
 }
 
 
-def conf(path=HERE / 'brand.conf', base='ubuntu'):
-    if base not in BASES:
+def conf(path=HERE / 'brand.conf', base=None):
+    """The values of brand.conf for the base B; with no base, only the values every base shares
+    (the base's own BASE_KEYS are left out, so none is read as the earlier base's by omission)."""
+    if base is not None and base not in BASES:
         raise ValueError(f'no base {base!r}: one of {", ".join(BASES)}')
     values = {}
     for number, line in enumerate(path.read_text().splitlines(), 1):
@@ -110,7 +113,10 @@ def conf(path=HERE / 'brand.conf', base='ubuntu'):
         if not match:
             raise ValueError(f'{path}:{number}: not KEY="value"')
         values[match[1]] = match[2]
-    if base != 'ubuntu':
+    if base is None:
+        for key in BASE_KEYS:
+            values.pop(key, None)
+    elif base != 'ubuntu':
         for key in BASE_KEYS:
             values[key] = values.get(f'{base.upper()}_{key}', '')
     home = os.environ.get('WL_HOME_URL')
@@ -154,7 +160,7 @@ def source(name, values, variant=None):
     return fill(template, extra)
 
 
-def os_release(values, build, base='ubuntu'):
+def os_release(values, build, base):
     build_id = build[:12]
     if not re.fullmatch(r'[0-9a-f]{12}', build_id):
         raise ValueError('BUILD must be a commit id')
@@ -182,7 +188,7 @@ def os_release(values, build, base='ubuntu'):
     return '\n'.join(out) + '\n'
 
 
-def legal(values, base='ubuntu'):
+def legal(values, base):
     """The factual attribution (/etc/legal, on Debian /etc/motd), wrapped for an 80-column console."""
     import textwrap
     # True of the interim root (the distributor's cloud image plus packages) and of the root built
@@ -204,7 +210,7 @@ def origins(values):
             f"Bugs: {values['BUG_REPORT_URL']}\nParent: Debian\n")
 
 
-def identity(values, build, base='ubuntu'):
+def identity(values, build, base):
     """{absolute path: (mode, text)} of the identity files of the base (BASES diverted); a mode of
     None is a symbolic link to the text."""
     pretty = values['PRETTY_NAME']
@@ -226,7 +232,7 @@ def identity(values, build, base='ubuntu'):
     return {path: files[path] for path in BASES[base]['diverted']}
 
 
-def gschema_override(values, base='ubuntu'):
+def gschema_override(values, base):
     bg = '/usr/share/backgrounds/waylinux'
     start = values['DESKTOP_WALLPAPER']
     if start not in ('dark', 'light'):
@@ -330,7 +336,7 @@ def render_png(text, size, fit='stretch', ground=None):
     return out.getvalue()
 
 
-def brand_tree(root, values, base='ubuntu'):
+def brand_tree(root, values, base):
     logo = source('logo', values)
     dark_mark, light_mark = source('wordmark', values, 'dark'), source('wordmark', values, 'light')
     name = values['LOGO']
@@ -387,7 +393,7 @@ def splash_tree(root, values, logo):
     write(root, '/usr/share/plymouth/themes/waylinux/progress.png', pixel.getvalue())
 
 
-def copyright_text(values, kind, base='ubuntu'):
+def copyright_text(values, kind, base):
     head = ('Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n'
             f"Upstream-Name: {values['NAME']}\nSource: {values['HOME_URL']}\n\n")
     if kind == 'brand':
@@ -411,7 +417,7 @@ def copyright_text(values, kind, base='ubuntu'):
 PRIVATE = '/usr/share/waylinux-base-files/live'
 
 
-def base_tree(root, values, build, base='ubuntu'):
+def base_tree(root, values, build, base):
     prefix = PRIVATE if BASES[base]['divert'] == 'copy' else ''
     for path, (mode, text) in identity(values, build, base).items():
         write(root, prefix + path, text, mode)
@@ -428,7 +434,7 @@ def control(values, package, description, extra=''):
             f"Homepage: {values['HOME_URL']}\n{extra}Description: {description}\n")
 
 
-def divert_scripts(base='ubuntu'):
+def divert_scripts(base):
     """The maintainer scripts of waylinux-base-files: {name: text}."""
     if BASES[base]['divert'] == 'copy':
         return divert_copy(base)
@@ -626,7 +632,7 @@ fi
     return {'preinst': preinst, 'postinst': postinst, 'prerm': prerm, 'postrm': postrm}
 
 
-def brand_scripts(base='ubuntu'):
+def brand_scripts(base):
     """postinst and prerm of waylinux-brand: each alternative of the base registered on
     configure, removed on remove."""
     install = ''.join(f'    update-alternatives --install {link} {name} \\\n        {path} {priority}\n'
@@ -659,7 +665,7 @@ def build_deb(tree, out, epoch):
                    check=True, env=env, stdout=subprocess.DEVNULL)
 
 
-def stage(out, build, base='ubuntu'):
+def stage(out, build, base):
     epoch = int(os.environ['SOURCE_DATE_EPOCH'])
     values = conf(base=base)
     spec = BASES[base]
@@ -727,13 +733,17 @@ start-in-overview=false
 
 
 def main(argv):
-    base = 'ubuntu'
+    base = None
     if len(argv) >= 2 and argv[0] == '--base':
         base, argv = argv[1], argv[2:]
         if base not in BASES:
             raise SystemExit(f'brand.py: no base {base!r}: one of {", ".join(BASES)}')
-    if len(argv) >= 2 and argv[0] == 'value':
+    if len(argv) >= 2 and argv[0] == 'value' and argv[1] in BASE_KEYS and base is None:
+        raise SystemExit(f'brand.py: {argv[1]} is a value of the base: give --base')
+    elif len(argv) >= 2 and argv[0] == 'value':
         print(conf(base=base)[argv[1]])
+    elif len(argv) == 3 and argv[0] in ('identity', 'stage') and base is None:
+        raise SystemExit(f'brand.py: {argv[0]} needs --base: the base its files are made for')
     elif len(argv) == 3 and argv[0] == 'identity':
         values = conf(base=base)
         for path, (mode, text) in identity(values, argv[2], base).items():

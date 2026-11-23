@@ -165,9 +165,9 @@ def alternatives(tree, scratch, kind):
 
 
 def staged(work, kind, env):
-    """Two stagings of the base's packages (the default base without --base, as
-    image/brand-stage.sh calls it); both must give the same bytes."""
-    option = [] if kind == 'ubuntu' else ['--base', kind]
+    """Two stagings of the base's packages (named with --base, as image/brand-stage.sh and
+    image/debian/brand.sh call it); both must give the same bytes."""
+    option = ['--base', kind]
     results = [subprocess.run([sys.executable, str(ROOT / 'brand/brand.py'), *option, 'stage',
                                str(work / f'{kind}-{n}'), BUILD], env=env, capture_output=True, text=True)
                for n in ('a', 'b')]
@@ -179,7 +179,7 @@ def staged(work, kind, env):
 
 
 def main():
-    values = brand.conf()
+    values = brand.conf(base='ubuntu')
     one_place(values)
     work = Path(os.environ['TMPDIR']) / 'brand-test'
     if work.exists():
@@ -232,7 +232,7 @@ def earlier(staging, values, env, work):
     legal = (base / 'etc/legal').read_text()
     check('legal-attribution', 'not affiliated with or endorsed by' in legal and values['HOME_URL'] in legal)
     moved = subprocess.run([sys.executable, '-c', 'import sys; sys.path.insert(0, sys.argv[1]); import brand; '
-                            'print(brand.os_release(brand.conf(), sys.argv[2]))', str(ROOT / 'brand'), BUILD],
+                            'print(brand.os_release(brand.conf(base="ubuntu"), sys.argv[2], "ubuntu"))', str(ROOT / 'brand'), BUILD],
                            env=dict(env, WL_HOME_URL='https://example.org/waylinux'), capture_output=True, text=True)
     urls = re.findall(r'^\w+_URL="?([^"\n]*)', moved.stdout, re.M)
     check('home-url-one-variable', urls and all(u.startswith('https://example.org/waylinux') for u in urls), str(urls))

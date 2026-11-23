@@ -40,13 +40,13 @@ def dpkg_status(names):
 
 
 def clean_root():
-    values = brand.conf()
-    files = {path.lstrip('/'): text for path, (_mode, text) in brand.identity(values, BUILD).items()}
+    values = brand.conf(base='ubuntu')
+    files = {path.lstrip('/'): text for path, (_mode, text) in brand.identity(values, BUILD, 'ubuntu').items()}
     files.update({
         'var/lib/dpkg/status': dpkg_status(['base-files', 'gnome-shell', 'waylinux-brand',
                                             'waylinux-base-files', 'gnome-session']),
         'usr/share/icons/hicolor/scalable/apps/waylinux-logo.svg': brand.source('logo', values),
-        'usr/share/glib-2.0/schemas/90_waylinux-brand.gschema.override': brand.gschema_override(values),
+        'usr/share/glib-2.0/schemas/90_waylinux-brand.gschema.override': brand.gschema_override(values, 'ubuntu'),
         'usr/share/applications/org.gnome.Terminal.desktop':
             '[Desktop Entry]\nName=Terminal\nExec=gnome-terminal\n',
         'usr/share/wayland-sessions/gnome.desktop': '[Desktop Entry]\nName=GNOME\nExec=gnome-session\n',
@@ -69,7 +69,7 @@ def clean_boot():
 
 
 def clean_esp():
-    osrel = brand.os_release(brand.conf(), BUILD).encode()
+    osrel = brand.os_release(brand.conf(base='ubuntu'), BUILD, 'ubuntu').encode()
     return {'EFI/BOOT/BOOTX64.EFI': fixtures.pe_image({'.text': b'stub'}),
             'EFI/Linux/way.efi': fixtures.pe_image({'.osrel': osrel, '.cmdline': b'quiet'})}
 
@@ -185,7 +185,7 @@ def main():
                                                 '#!/bin/sh\nprintf " * Support: https://ubuntu.com/pro\\n"\n'})
     case('identity-motd', 'identity', root={'etc/update-motd.d/10-help-text':
                                              '#!/bin/sh\nprintf " * Support: https://ubuntu.com/pro\\n"\n'})
-    case('identity-legal', 'identity', root={'etc/legal': brand.legal(brand.conf()) +
+    case('identity-legal', 'identity', root={'etc/legal': brand.legal(brand.conf(base='ubuntu'), 'ubuntu') +
                                               'The programs included with the Ubuntu system are free software;\n'})
     case('identity-grub', 'identity', boot={'grub/grub.cfg': "menuentry 'Ubuntu, with Linux 7.0.0-38-generic' {\n}\n"})
     case('identity-uki-osrel', 'identity', esp={'EFI/Linux/way.efi': fixtures.pe_image(

@@ -20,4 +20,17 @@ export WL_KERNEL_OUT
 PAYLOAD=$(sh "$WL/tests/way-consent/build.sh" "$MODE")
 WL_GUEST_PAYLOAD="$PAYLOAD" WL_GUEST_MODULES=none \
     sh "$WL/tools/mk-initramfs.sh" "way-consent-$MODE"
-sh "$WL/tools/run-vm.sh" "way-consent-$MODE"
+# The guest's own lines (tests/way-consent/test.sh, guest/consent.c): with the device, the real
+# chain's check and the summary of its tests with none failed; with the module off, its absence.
+case "$MODE" in
+off) want='WAY-CONSENT ok absent_when_lsm_disabled' ;;
+audit) want='WAY-CONSENT ok real_chain_throttling_blocks_transition
+WAY-CONSENT ok real_chain_hashes \([0-9]+ records\)
+WAY-CONSENT [1-9][0-9]* tests, 0 failed' ;;
+*) want='WAY-CONSENT ok real_chain_hashes \([0-9]+ records\)
+WAY-CONSENT [1-9][0-9]* tests, 0 failed' ;;
+esac
+. "$WL/tools/instance/guest-lines.sh"
+INSTANCE_SUITE=way-consent INSTANCE_FAILED='WAY-CONSENT FAILED'
+vm_boot "way-consent-$MODE" "way-consent-$MODE" "$want"
+printf 'way-consent: PASS %s (%s)\n' "$MODE" "$vm_console"

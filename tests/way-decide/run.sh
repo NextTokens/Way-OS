@@ -11,4 +11,10 @@ kernel_out engine
 export WL_KERNEL_OUT
 PAYLOAD=$(sh "$WL/tests/way-decide/build.sh")
 WL_GUEST_PAYLOAD="$PAYLOAD" WL_GUEST_MODULES=none sh "$WL/tools/mk-initramfs.sh" way-decide
-sh "$WL/tools/run-vm.sh" way-decide
+. "$WL/tools/instance/guest-lines.sh"
+INSTANCE_SUITE=way-decide INSTANCE_FAILED='WAY-DECIDE FAILED'
+# tests/way-decide/guest/decide.c: its first and last cases, and its summary.
+vm_boot way-decide way-decide 'WAY-DECIDE ok default_shadow_no_model
+WAY-DECIDE ok audit_backpressure
+WAY-DECIDE PASS [1-9][0-9]* cases'
+printf 'way-decide: PASS (%s)\n' "$vm_console"

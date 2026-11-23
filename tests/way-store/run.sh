@@ -11,7 +11,10 @@ export WL_KERNEL_OUT
 mkdir -p "$TMPDIR"
 PAYLOAD=$(sh "$WL/tests/way-store/build.sh")
 WL_GUEST_PAYLOAD="$PAYLOAD" WL_GUEST_MODULES=none sh "$WL/tools/mk-initramfs.sh" way-store
-status=0
-WL_VM_SECONDS=240 sh "$WL/tools/run-vm.sh" way-store > "$TMPDIR/guest.log" 2>&1 || status=$?
-grep -E 'WAY-STORE|WAY-TEST|run-vm:|BUG:|WARNING:|panic' "$TMPDIR/guest.log" || true
-exit "$status"
+. "$WL/tools/instance/guest-lines.sh"
+INSTANCE_SUITE=way-store INSTANCE_FAILED='WAY-STORE FAILED'
+# tests/way-store/guest/store.c: its first case and its line after every case.
+GUEST_LINES_OUT=$TMPDIR/guest.log
+vm_boot way-store way-store 'WAY-STORE PASS sealed trust set rejects root additions and altered signature
+WAY-STORE PASS all cases' WL_VM_SECONDS=240
+printf 'way-store: PASS (%s)\n' "$vm_console"

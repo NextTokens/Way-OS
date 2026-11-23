@@ -57,6 +57,22 @@ export WL_VM_SECONDS
 
 LOG="$WL/local/tmp/way-engine/$MODE-latest.log"
 mkdir -p "$(dirname "$LOG")"
+if [ "$MODE" = test ]; then
+    # test.sh runs the functional checks three times (slice 4096, 0 and 1): each must print
+    # engine_test's own "passed" line and a kernel log with nothing from the engine.
+    . "$WL/tools/instance/guest-lines.sh"
+    INSTANCE_SUITE=way-engine INSTANCE_FAILED='WAY-ENGINE FAILED' GUEST_LINES_OUT=$LOG
+    passed='WAY-ENGINE passed checks=[0-9]+'
+    quiet='WAY-ENGINE kernel-log new_lines=[0-9]+ warnings_or_engine_lines=0'
+    vm_boot "$NAME" "$NAME" "$passed
+$passed
+$passed
+$quiet
+$quiet
+$quiet"
+    printf 'way-engine: PASS test (%s)\n' "$vm_console"
+    exit 0
+fi
 status=0
 sh "$WL/tools/run-vm.sh" "$NAME" > "$LOG" 2>&1 || status=$?
 grep -E '^(WAY-|FAIL|run-vm|judge-boot:)' "$LOG" || true

@@ -34,13 +34,18 @@ boot() {
     payload=$(sh "$WL/tests/way-lsmorder/build.sh" "$1" "${append#lsm=}")
     WL_GUEST_PAYLOAD="$payload" WL_GUEST_MODULES=none \
         sh "$WL/tools/mk-initramfs.sh" "way-lsmorder-$1"
-    WL_VM_APPEND="$append ${WL_VM_APPEND:-}" sh "$WL/tools/run-vm.sh" "way-lsmorder-$1"
+    # test.sh's own lines: the mode it saw and its count of failed checks, none.
+    vm_boot "way-lsmorder-$1" "way-lsmorder-$1" "WAY-LSMORDER mode $1
+WAY-LSMORDER 0 failed" WL_VM_APPEND="$append ${WL_VM_APPEND:-}"
+    printf 'way-lsmorder: PASS %s (%s)\n' "$1" "$vm_console"
 }
+. "$WL/tools/instance/guest-lines.sh"
+INSTANCE_SUITE=way-lsmorder INSTANCE_FAILED='WAY-LSMORDER FAILED'
 
 if [ "$MODE" = all ]; then
     status=0
     for mode in product default bpffirst; do
-        boot "$mode" || status=1
+        ( boot "$mode" ) || status=1
     done
     exit "$status"
 fi

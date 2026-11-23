@@ -339,6 +339,64 @@ def boot_class_cases(label, cls, module):
     expect(f'{label}: a kernel log that does not pass fails poweroff()', reached == 'failed', reached)
 
 
+COPY_IMPORT = r'''
+import importlib.util, json, os, sys
+spec = importlib.util.spec_from_file_location('image_walk_copy', sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+print(json.dumps({'root': str(module.ROOT), 'toolroot_path': module.toolroot_path.__file__,
+                  'path': os.environ.get('PATH', '')}))
+'''
+
+
+def agentic_copy_cases(harness):
+    """tests/way-agentic/image.sh runs a copy of the image walk from its scratch, with the ROOT
+    line swapped for the checkout. Its copy step runs here as written, into this test's scratch,
+    and the copy is imported by a fresh interpreter, from that scratch, with no guest: every path
+    the copy takes into the checkout (tools/ for toolroot_path, the desktop driver, the
+    assertions) must resolve there, as the walk itself does."""
+    step = re.search(r'''^python3 - "\$WL" "\$TMPDIR" <<'PY'\n(.*?)^PY$''', harness, re.M | re.S)
+    expect('agentic image walk: its copy step is found', bool(step))
+    if not step:
+        return
+    work = SCRATCH / 'agentic'
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    made = subprocess.run([sys.executable, '-I', '-', str(ROOT), str(work)], input=step[1],
+                          capture_output=True, text=True, timeout=60)
+    copy = work / 'image-walk.py'
+    expect('agentic image walk: its copy step passes on today\'s walk and writes the copy',
+           made.returncode == 0 and copy.is_file(), made.stderr[-400:])
+    if copy.is_file():
+        got = subprocess.run([sys.executable, '-I', '-c', COPY_IMPORT, str(copy)], cwd=work,
+                             capture_output=True, text=True, timeout=120)
+        seen = json.loads(got.stdout.strip().splitlines()[-1]) if got.returncode == 0 and got.stdout.strip() else {}
+        expect('agentic image walk: the copy imports from scratch, without a guest',
+               got.returncode == 0 and bool(seen), got.stderr[-600:])
+        expect('agentic image walk: the copy\'s ROOT is the checkout',
+               seen.get('root') == str(ROOT), str(seen.get('root')))
+        expect('agentic image walk: the copy takes toolroot_path from the checkout\'s tools/',
+               Path(seen.get('toolroot_path', '/')).resolve() == ROOT / 'tools/toolroot_path.py',
+               str(seen.get('toolroot_path')))
+    # A control: a walk that takes a path from its own place again is refused by the copy step,
+    # by name, before any copy is written (a root of this test's own, with that walk).
+    fake = SCRATCH / 'agentic-own-place'
+    shutil.rmtree(fake, ignore_errors=True)
+    (fake / 'tests/way-image').mkdir(parents=True)
+    (fake / 'out').mkdir()
+    walk = (ROOT / 'tests/way-image/walk.py').read_text()
+    line = "sys.path.append(str(ROOT / 'tools'))"
+    expect('agentic image walk (control): the walk takes tools/ from ROOT, once', walk.count(line) == 1)
+    (fake / 'tests/way-image/walk.py').write_text(
+        walk.replace(line, "sys.path.append(str(Path(__file__).resolve().parents[2] / 'tools'))"))
+    refused = subprocess.run([sys.executable, '-I', '-', str(fake), str(fake / 'out')], input=step[1],
+                             capture_output=True, text=True, timeout=60)
+    expect('agentic image walk (control): a walk that still takes a path from its own place is refused by the copy step',
+           refused.returncode != 0 and '__file__' in refused.stderr and not (fake / 'out/image-walk.py').exists(),
+           refused.stderr[-400:])
+    shutil.rmtree(fake, ignore_errors=True)
+
+
 def before(source, call, verdict):
     """Is `call` in the source, ahead of the line that prints `verdict`?"""
     at = source.find(verdict)
@@ -407,6 +465,7 @@ def main():
            before(text('tests/way-agentic/image-action.py'), 'b.poweroff()', "print('PASS installed Ask Bar"))
     expect('agentic image walk: its other boots are the image walk\'s own flows',
            "(r/'tests/way-image/walk.py').read_text()" in text('tests/way-agentic/image.sh'))
+    agentic_copy_cases(text('tests/way-agentic/image.sh'))
     source = text('tests/way-secureboot/walk.py')
     expect('Secure Boot walk: its three boots are the image walk\'s flows',
            all(flow in source for flow in ('walk.on_walk(boot', 'walk.returning_walk(boot', 'walk.off_walk(boot')))

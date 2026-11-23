@@ -109,6 +109,21 @@ kernel_hold() { :; }
 kernel_own() { :; }
 '''
 STUB_EXIT = '#!/bin/sh\nexit 0\n'
+# tools/instance/guest-lines.sh, whose boots a run.sh starts: each runs the stub runner with the
+# boot's environment, and no console is judged (the dry run asks for the name alone).
+STUB_GUEST_LINES = '''instance_boot() {
+    instance_payload=$2
+    shift 3
+    env "$@" sh "$WL/tools/instance/run-instance.sh" "$instance_payload"
+    instance_console= instance_results=
+}
+vm_boot() {
+    vm_name=$2
+    shift 3
+    env "$@" sh "$WL/tools/run-vm.sh" "$vm_name"
+    vm_console=
+}
+'''
 # A build.sh: prints a payload folder with a test.sh in it (in $WL_TEST_OUT when that is set,
 # as tests/way-redteam5/regressions.py asks), and has the WL= line the harnesses rewrite.
 STUB_BUILD = '''#!/bin/sh
@@ -185,6 +200,7 @@ def sandbox(repo, at):
     (tools / 'instance').mkdir(parents=True)
     (tools / 'run-vm.sh').write_text(STUB_RUN_VM)
     (tools / 'kernel-out.sh').write_text(STUB_KERNEL_OUT)
+    (tools / 'instance' / 'guest-lines.sh').write_text(STUB_GUEST_LINES)
     # The harnesses' rewrites go through tools/rewrite.py. Every build.sh here is a stub, so a
     # rewrite of a copied build.sh cannot match: the stub rewrites and checks nothing. Whether a
     # rewrite matches the real scripts is tests/way-tools/rewrites_test.py's question.

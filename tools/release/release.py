@@ -48,6 +48,13 @@ def private(path):
 
 def strict():
     """The strict signature reader; it needs python3-cryptography."""
+    # tools/release/signatures.py reads zstd with compression.zstd (Python 3.14); on Debian 13's
+    # Python 3.13 the shared stand-in (tools/py313) is put on the path, only then.
+    try:
+        import compression.zstd  # noqa: F401
+    except ImportError:
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools/py313'))
     try:
         import signatures
     except ImportError as error:

@@ -61,6 +61,12 @@ import toolroot_path  # noqa: E402,F401  tools/toolroot-bin first in PATH: the t
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/release'))
 import ext4  # noqa: E402
+# tools/release/signatures.py reads zstd with compression.zstd (Python 3.14); on Debian 13's Python
+# 3.13 the shared stand-in (tools/py313) is put on the path, only then.
+try:
+    import compression.zstd  # noqa: F401
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools/py313'))
 import signatures  # noqa: E402
 from cryptography import x509  # noqa: E402
 

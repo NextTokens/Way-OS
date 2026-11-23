@@ -25,6 +25,12 @@ sys.path[:0] = [str(ROOT / 'tools/release'), str(ROOT / 'tests/way-release')]
 import audit  # noqa: E402
 import fixtures  # noqa: E402
 import host  # noqa: E402
+# tools/release/signatures.py reads zstd with compression.zstd (Python 3.14); on Debian 13's Python
+# 3.13 the shared stand-in (tools/py313) is put on the path, only then.
+try:
+    import compression.zstd  # noqa: F401
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools/py313'))
 import signatures  # noqa: E402
 from release import sections, way_generation  # noqa: E402
 

@@ -2370,6 +2370,9 @@ def helper_root(where, tools):
     for source, name in ((tools.relay, 'tools/egress-relay.py'), (tools.judge, 'tools/check-egress.py'),
                          (tools.connect, 'tools/egress-connect.c'), (tools.helper, 'tools/instance/egress.sh')):
         shutil.copy(source, root / name)
+    # The helper builds its connector with the checkout's wrapper cc, which finds its checkout by
+    # its physical path: the copy links that folder.
+    (root / 'tools/toolroot-bin').symlink_to(ROOT / 'tools/toolroot-bin')
     return root
 
 

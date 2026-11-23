@@ -122,7 +122,12 @@ def origin(file, root, cache, tars):
                     member = tar.getmember(name)
                 except KeyError:
                     continue
+                hops = 0
                 while member.issym() or member.islnk():
+                    hops += 1
+                    if hops > 40:
+                        member = None
+                        break
                     target = member.linkname
                     if member.issym():
                         target = os.path.normpath(os.path.join(os.path.dirname(member.name), target))

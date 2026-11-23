@@ -36,6 +36,18 @@ KERNEL_RUST_SECTION = '[kernel-rust]'
 KERNEL_RUST_DIR = 'kernel-rust'
 HOST_RUN_SECTION = '[host-run]'
 HOST_RUN_DIR = 'host-run'
+# QEMU's built-in folders (its firmware path, data folder and module folder), as Debian builds
+# it. QEMU moves them all under <the folder of its executable>/qemu-bundle when that folder
+# exists; run through the section's loader, that executable is the loader, in
+# usr/lib/<multiarch>. make_qemu_bundle() makes the folder there, so QEMU searches the
+# section's folders and never the machine's.
+QEMU_BUILTIN_FOLDERS = ('usr/share/qemu', 'usr/share/seabios', 'usr/lib/ipxe/qemu',
+                        f'usr/lib/{MULTIARCH}/qemu')
+QEMU_BUNDLE_NOTE = (
+    'Made by tools/fetch-toolroot.py, not by a Debian package. QEMU, run through this\n'
+    'section\'s loader, finds this folder beside its executable and moves every built-in folder\n'
+    'of its own under it: each entry links into this section, or is an empty folder when the\n'
+    'section has none, so QEMU never searches the machine\'s folders.\n')
 
 
 def load(name, filename):
@@ -284,6 +296,24 @@ def verify_destination(dest, repo):
     return dest_resolved
 
 
+def make_qemu_bundle(run_dir):
+    """Make <run_dir>/usr/lib/<multiarch>/qemu-bundle when the section carries a QEMU program."""
+    if not any((run_dir / 'usr/bin' / name).is_file() for name in ('qemu-img', 'qemu-system-x86_64')):
+        return None
+    bundle = run_dir / 'usr/lib' / MULTIARCH / 'qemu-bundle'
+    check.require(not bundle.exists() and not bundle.is_symlink(), 'a package already made qemu-bundle')
+    bundle.mkdir(mode=0o755, parents=True)
+    for rel in QEMU_BUILTIN_FOLDERS:
+        target, entry = run_dir / rel, bundle / rel
+        entry.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        if target.is_dir() and not target.is_symlink():
+            os.symlink(os.path.relpath(target, entry.parent), entry)
+        else:
+            entry.mkdir(mode=0o755)
+    (bundle / 'WAY-TOOLROOT').write_text(QEMU_BUNDLE_NOTE, encoding='ascii')
+    return bundle
+
+
 def unpack_root(resolved, cache, dest, repo, guest_resolved=(), kernel_rust_resolved=(),
                 host_run_resolved=()):
     """Verify every cached .deb and unpack into a fresh directory atomically.
@@ -354,6 +384,7 @@ def unpack_root(resolved, cache, dest, repo, guest_resolved=(), kernel_rust_reso
             run_dir.mkdir(mode=0o755)
             run_lines = _unpack(host_run_resolved, run_dir)
             (run_dir / 'MANIFEST').write_text(''.join(run_lines), encoding='ascii')
+            make_qemu_bundle(run_dir)
 
         # pkg-config is the name Kbuild asks for.
         pkgconfig = staging / 'usr/bin/pkg-config'

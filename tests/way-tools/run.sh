@@ -68,6 +68,10 @@
 #   WL_TOOLS_TEST_SCRATCH  scratch folder (default local/tmp/way-tools-test)
 set -eu
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
+# This shell's own qemu-img and qemu-io are the tool root's too (tools/toolroot-path.sh), before
+# WL becomes the runners' copy below.
+WL=$HERE
+. "$HERE/tools/toolroot-path.sh"
 SCRATCH=${WL_TOOLS_TEST_SCRATCH:-$HERE/local/tmp/way-tools-test}
 # The root the runners see: the copy of tools/, and local/ folders of its own.
 WL=$SCRATCH/root

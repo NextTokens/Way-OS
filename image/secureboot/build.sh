@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
-. "$WL/tools/toolroot-path.sh"  # the tool root's qemu-img (and the rest of tools/toolroot-bin) by name
+[ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || . "$WL/tools/toolroot-path.sh"  # the tool root's qemu-img (and the rest of tools/toolroot-bin) by name, on the Debian base
 # The base (WL_INSTANCE_DIST; unset selects Debian, the default): Debian builds on the fresh-root
 # builder, its boot chain made and signed in the guest (image/secureboot/build-debian.sh, unit
 # B7.2); the earlier base is what follows; any other base is refused before anything is done.

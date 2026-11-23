@@ -1,5 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The name qemu-io: tools/toolroot-bin/qemu-img under this name (see that file).
-self=$(realpath -e -- "$0") || exit 1
-WL_TOOLROOT_BIN_NAME=qemu-io exec sh "${self%/*}/qemu-img" "$@"
+self=$0
+while [ -L "$self" ]; do
+    target=$(/usr/bin/readlink -- "$self") || exit 1
+    case "$target" in /*) self=$target ;; *) self=${self%/*}/$target ;; esac
+done
+WL_TOOLROOT_BIN_NAME=qemu-io exec /bin/sh "${self%/*}/qemu-img" "$@"

@@ -1,21 +1,36 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The name qemu-system-x86_64: Debian's qemu-system-x86 of the selected tool root's [host-run]
-# section, run through that section's own Debian loader and C library (tools/toolroot-run.sh).
-# Its data files (BIOS, option ROMs, keymaps) are the section's: -L with the section's three
-# firmware folders comes before the caller's arguments, so QEMU finds every file it loads by name there first,
-# and the program refuses to start when a file it is known to load is missing there (it would
-# then search its built-in folder, the machine's /usr/share/qemu). Its loadable modules are the
-# section's too (QEMU_MODULE_DIR). The machine's qemu-system-x86_64 is never taken for this name:
-# a tool root without the package fails with the fetcher line. Put this folder first in PATH
-# (env.sh, tools/toolroot-path.sh).
+# section, run through that section's own Debian loader and C library (tools/toolroot-run.sh),
+# failing closed. The machine's qemu-system-x86_64 is never taken for this name: a tool root
+# without the packages fails with the fetcher line. Put this folder first in PATH (env.sh,
+# tools/toolroot-path.sh).
+# QEMU's built-in folders, its firmware path (/usr/share/qemu, /usr/share/seabios,
+# /usr/lib/ipxe/qemu), its data folder and its module folder (/usr/lib/x86_64-linux-gnu/qemu),
+# are moved by QEMU itself under <the folder of its executable>/qemu-bundle when that folder
+# exists. Run through the loader, its executable is the section's
+# usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2; tools/fetch-toolroot.py makes
+# usr/lib/x86_64-linux-gnu/qemu-bundle there, linking into the section only. QEMU's search list
+# (-L help) is then the section's folders and nothing else: a file or module the section lacks
+# is not found, never taken from the machine. Required here: that folder, the packages of the
+# firmware (qemu-system-data, seabios, ipxe-qemu) and the files a q35 or pc boot loads by name.
+# A caller's -L (a folder searched before those) is refused, but -L help; a caller's
+# QEMU_MODULE_DIR (searched before the module folder) is removed.
 #   qemu-system-x86_64 --way-resolve   prints the program file this would run, and nothing else.
 #   qemu-system-x86_64 --way-list      prints the libraries the Debian loader would load for it.
 set -eu
 
 name=qemu-system-x86_64
-self=$(realpath -e -- "$0") || { echo "toolroot-bin/$name: cannot resolve $0" >&2; exit 1; }
-WL=$(cd "${self%/*}/../.." && pwd)
+self=$0
+case "$self" in */*) ;; *) echo "toolroot-bin/$name: run by a path, not $self" >&2; exit 1 ;; esac
+hops=0
+while [ -L "$self" ]; do
+    hops=$((hops + 1)); [ "$hops" -le 40 ] || { echo "toolroot-bin/$name: link loop at $0" >&2; exit 1; }
+    target=$(/usr/bin/readlink -- "$self") || exit 1
+    case "$target" in /*) self=$target ;; *) self=${self%/*}/$target ;; esac
+done
+here=$(CDPATH= cd -P -- "${self%/*}" && pwd -P) || { echo "toolroot-bin/$name: cannot resolve $0" >&2; exit 1; }
+WL=$(CDPATH= cd -- "$here/../.." && pwd)
 . "$WL/tools/toolroot-select.sh"
 toolroot_select || exit 1
 . "$WL/tools/toolroot-run.sh"
@@ -23,25 +38,36 @@ case "${1:-}" in
     --way-resolve) toolroot_run_resolve qemu-system-x86 "usr/bin/$name"; exit 0 ;;
     --way-list) toolroot_run_list qemu-system-x86 "usr/bin/$name" ;;
 esac
-# Debian builds QEMU with the firmware path /usr/share/qemu:/usr/share/seabios:/usr/lib/ipxe/qemu;
-# the same three folders of the section, by -L, in that order.
+toolroot_run_require qemu-system-x86 qemu-system-common qemu-system-data seabios ipxe-qemu
 run_root=$WL_TOOLROOT_SELECTED/host-run
-set -- -L "$run_root/usr/share/qemu" -L "$run_root/usr/share/seabios" -L "$run_root/usr/lib/ipxe/qemu" "$@"
+bundle=$run_root/usr/lib/x86_64-linux-gnu/qemu-bundle
+toolroot_run_inside "$bundle/WAY-TOOLROOT" "QEMU bundle (tools/fetch-toolroot.py)" -f > /dev/null
+toolroot_run_inside "$bundle/usr/lib/x86_64-linux-gnu/qemu" "QEMU module folder" -d > /dev/null
+for dir in usr/share/qemu usr/share/seabios; do
+    toolroot_run_inside "$bundle/$dir" "QEMU firmware folder" -d > /dev/null
+done
 # The files a q35 or pc machine loads by name with the project's options (SeaBIOS, the VGA and
-# virtio option ROMs, the default keymap), each found inside the tool root.
+# virtio option ROMs, the default keymap), each a regular file of the section's search list.
 for file in bios-256k.bin vgabios-stdvga.bin vgabios-virtio.bin efi-virtio.rom kvmvapic.bin \
     linuxboot_dma.bin keymaps/en-us; do
     found=
     for dir in usr/share/qemu usr/share/seabios usr/lib/ipxe/qemu; do
-        if [ -e "$run_root/$dir/$file" ]; then
-            toolroot_run_inside "$run_root/$dir/$file" "QEMU data file" -e > /dev/null || exit 1
+        if [ -e "$bundle/$dir/$file" ]; then
+            toolroot_run_inside "$bundle/$dir/$file" "QEMU data file" -f > /dev/null
             found=1
             break
         fi
     done
-    [ -n "$found" ] || toolroot_run_fail "the selected tool root $WL_TOOLROOT_SELECTED has no QEMU data file $file in host-run: run sh tools/fetch-toolroot.sh"
+    [ -n "$found" ] || toolroot_run_fail "the selected tool root $WL_TOOLROOT_SELECTED has no QEMU data file $file in its QEMU bundle: run sh tools/fetch-toolroot.sh"
 done
-QEMU_MODULE_DIR=$WL_TOOLROOT_SELECTED/host-run/usr/lib/x86_64-linux-gnu/qemu
-GNUTLS_SYSTEM_PRIORITY_FILE=$WL_TOOLROOT_SELECTED/host-run/etc/gnutls/config
-export QEMU_MODULE_DIR GNUTLS_SYSTEM_PRIORITY_FILE
+previous=
+for arg do
+    if [ "$previous" = -L ] && [ "$arg" != help ]; then
+        toolroot_run_fail "-L $arg: a data folder before the tool root's is refused (QEMU's search list is the section's only)"
+    fi
+    previous=$arg
+done
+unset QEMU_MODULE_DIR
+GNUTLS_SYSTEM_PRIORITY_FILE=$run_root/etc/gnutls/config
+export GNUTLS_SYSTEM_PRIORITY_FILE
 toolroot_run qemu-system-x86 "usr/bin/$name" "$name" "$@"

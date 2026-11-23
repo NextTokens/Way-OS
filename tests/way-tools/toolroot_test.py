@@ -10,6 +10,7 @@ import importlib.util
 import io
 import lzma
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -365,11 +366,12 @@ class ToolrootTests(unittest.TestCase):
             version = subprocess.run(['sh', wrapper, '--version'], env=env, text=True,
                                      stdout=subprocess.PIPE, check=True).stdout
             self.assertIn('Debian', version.splitlines()[0])
-        # QEMU's firmware folders are the section's, before its built-in ones.
+        # QEMU's firmware folders are the section's qemu-bundle's, and only those.
         folders = subprocess.run(['sh', str(ROOT / 'tools/toolroot-bin/qemu-system-x86_64'), '-L', 'help'],
                                  env=env, text=True, stdout=subprocess.PIPE, check=True).stdout.split()
-        self.assertEqual(folders[:3], [f'{root}/host-run/usr/share/qemu', f'{root}/host-run/usr/share/seabios',
-                                       f'{root}/host-run/usr/lib/ipxe/qemu'])
+        bundle = f'{root}/host-run/usr/lib/x86_64-linux-gnu/qemu-bundle'
+        self.assertEqual(folders, [f'{bundle}/usr/share/qemu', f'{bundle}/usr/share/seabios',
+                                   f'{bundle}/usr/lib/ipxe/qemu'])
         # Selection by name: with tools/toolroot-path.sh's PATH, each name is the wrapper; a folder
         # a caller put before the machine's (a test's stand-ins) still comes first.
         for path, first in (('/usr/bin:/bin', str(ROOT / 'tools/toolroot-bin')),
@@ -1973,6 +1975,235 @@ class ToolrootCcTest(unittest.TestCase):
                                 stdout=subprocess.PIPE, check=False)
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertTrue(result.stdout.startswith(f'{out}: debian | '), result.stdout)
+
+
+HOST_RUN = ROOT / 'local/toolroot-debian/host-run'
+QEMU_NAMES = ('qemu-img', 'qemu-io', 'qemu-nbd', 'qemu-system-x86_64')
+
+
+def clean_env(**extra):
+    env = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT', 'LD_PRELOAD', 'LD_AUDIT', 'QEMU_MODULE_DIR')}
+    env.update(extra)
+    return env
+
+
+@unittest.skipUnless((HOST_RUN / 'MANIFEST').is_file(),
+                     'the Debian tool root has no host-run section (run sh tools/fetch-toolroot.sh)')
+class HostRunFailClosedTest(unittest.TestCase):
+    """The own-loader programs fail closed: nothing of the machine is taken for them (review r1)."""
+
+    def setUp(self):
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        self.tmp = tempfile.TemporaryDirectory(dir=SCRATCH)
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def linked_root(self):
+        """A tool root of hard links to the real host-run section (same file system), to break."""
+        root = self.dir / 'tr'
+        root.mkdir()
+        subprocess.run(['cp', '-al', str(HOST_RUN), str(root / 'host-run')], check=True)
+        return root
+
+    def run_wrapper(self, name, *args, root=None, path=None):
+        env = clean_env()
+        if root is not None:
+            env['WL_TOOLROOT'] = str(root)
+        if path is not None:
+            env['PATH'] = path
+        return subprocess.run(['/bin/sh', str(ROOT / 'tools/toolroot-bin' / name), *args], env=env, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+
+    # (1) Every host script that runs a QEMU name selects the tool root BEFORE its first run.
+    def test_every_qemu_caller_selects_before_its_first_run(self):
+        names = '|'.join(map(re.escape, QEMU_NAMES))
+        shell_run = re.compile(r'(?:^|[;&|(`]|\$\(|\b(?:then|do|else|exec|if|while|!)\s|command -v\s)\s*'
+                               r'(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:prlimit\s+(?:--\S+\s+)*--\s+|timeout\s+\S+\s+)?'
+                               r'(?:' + names + r')(?=\s|$|;|\))')
+        python_run = re.compile(r"""[\[(,]\s*['"](?:""" + names + r""")['"]""")
+        shell_select = re.compile(r'^\s*(?:\[[^]]*\]\s*\|\|\s*)?\.\s+"\$\{?[A-Za-z_]+\}?/'
+                                  r'(?:tools/toolroot-path\.sh|env\.sh|tools/instance/base\.sh)"')
+        python_select = re.compile(r'^\s*import toolroot_path\b')
+        # Name lists, not runs: the boot-name table and the fetcher's bundle check.
+        lists_only = {'tests/way-tools/boot-names.py', 'tools/fetch-toolroot.py'}
+        tracked = subprocess.check_output(['git', '-C', str(ROOT), 'ls-files', '--', 'tools', 'image', 'tests',
+                                           'services', 'hosttests'], text=True).split()
+        late, checked = [], 0
+        for rel in tracked:
+            if ('/guest' in rel or rel in lists_only or rel == 'tests/way-tools/toolroot_test.py' or
+                    rel.startswith(('tools/toolroot-bin/', 'image/debian/', 'tools/instance/debian/')) or
+                    rel.endswith(('.md', '.list', '.c', '.rs', '.h', '.service', '.tsv', '.txt', '.conf', '.json'))):
+                continue
+            try:
+                text = (ROOT / rel).read_text(encoding='utf-8')
+            except (UnicodeDecodeError, IsADirectoryError):
+                continue
+            python = rel.endswith('.py') or text.startswith('#!/usr/bin/env python3')
+            run, select = (python_run, python_select) if python else (shell_run, shell_select)
+            selected = False
+            for number, line in enumerate(text.splitlines(), 1):
+                if line.strip().startswith('#'):
+                    continue
+                if select.search(line):
+                    selected = True
+                elif run.search(line):
+                    checked += 1
+                    if not selected:
+                        late.append(f'{rel}:{number}: {line.strip()[:90]}')
+                    break
+        self.assertGreaterEqual(checked, 40)
+        self.assertEqual(late, [], 'runs a QEMU name before selecting the tool root')
+
+    # (1) A stage that copies run-vm.sh, mk-initramfs.sh or run-instance.sh takes the selection
+    # and the tool root with it.
+    def test_regression_stages_carry_the_tool_root(self):
+        for name in ('agentic', 'auditlog', 'desktop', 'image', 'prompt', 'secureboot', 'w1'):
+            text = (ROOT / f'tests/way-{name}/regressions.sh').read_text(encoding='utf-8')
+            for needed in ('tools/toolroot-path.sh', 'tools/toolroot-run.sh', 'tools/toolroot-bin',
+                           '"$stage/local/toolroot-debian"'):
+                self.assertIn(needed, text, name)
+
+    # (2) A library missing from the section is refused, never loaded from the machine.
+    def test_a_missing_library_is_refused(self):
+        root = self.linked_root()
+        for lib in (root / 'host-run/usr/lib/x86_64-linux-gnu').glob('libzstd.so*'):
+            lib.unlink()
+        result = self.run_wrapper('qemu-img', '--version', root=root)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('would load libzstd.so.1 from', result.stderr)
+        self.assertIn('refused', result.stderr)
+        self.assertNotIn('qemu-img version', result.stdout)
+
+    # (2)(3) QEMU's search list, firmware and modules alike, is the section's and nothing else.
+    def test_qemu_searches_only_the_section(self):
+        bundle = (HOST_RUN / 'usr/lib/x86_64-linux-gnu/qemu-bundle').resolve()
+        folders = self.run_wrapper('qemu-system-x86_64', '-L', 'help').stdout.split()
+        self.assertTrue(folders, 'QEMU printed no search list')
+        for folder in folders:
+            self.assertTrue(folder.startswith(f'{bundle}/'), folder)
+        machine_modules = '/usr/lib/x86_64-linux-gnu/qemu'
+        devices = self.run_wrapper('qemu-system-x86_64', '-device', 'help')
+        self.assertEqual(devices.returncode, 0, devices.stderr)
+        self.assertNotIn(machine_modules, devices.stderr)
+        disk = self.dir / 'x.dmg'
+        disk.write_bytes(b'\0' * 65536)
+        dmg = self.run_wrapper('qemu-img', 'info', '-f', 'dmg', str(disk))
+        self.assertNotIn(machine_modules, dmg.stderr)
+        # A caller's module folder (searched first) is not passed on.
+        env = clean_env(QEMU_MODULE_DIR=machine_modules)
+        listed = subprocess.run(['/bin/sh', str(ROOT / 'tools/toolroot-bin/qemu-system-x86_64'), '-device', 'help'],
+                                env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        self.assertNotIn(machine_modules, listed.stderr)
+
+    # (2)(3) Without the bundle, or with a caller's -L, QEMU does not start.
+    def test_qemu_without_its_bundle_or_with_a_caller_folder_is_refused(self):
+        root = self.linked_root()
+        bundle = root / 'host-run/usr/lib/x86_64-linux-gnu/qemu-bundle'
+        shutil.rmtree(bundle)
+        for name in ('qemu-system-x86_64', 'qemu-img'):
+            result = self.run_wrapper(name, '--version', root=root)
+            self.assertEqual(result.returncode, 1, (name, result.stdout))
+            self.assertIn('QEMU bundle', result.stderr, name)
+        refused = self.run_wrapper('qemu-system-x86_64', '-L', '/usr/share/qemu', '-version')
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn('-L /usr/share/qemu', refused.stderr)
+
+    # (3) A firmware file the section lacks is not found, never taken from the machine: the seven
+    # files a q35/pc boot loads are checked before QEMU starts, and any other one (bios.bin here,
+    # which the machine's /usr/share/seabios has) is searched for in the section's folders only.
+    def test_missing_firmware_is_not_taken_from_the_machine(self):
+        root = self.linked_root()
+        (root / 'host-run/usr/share/seabios/bios-256k.bin').unlink()
+        result = self.run_wrapper('qemu-system-x86_64', '-version', root=root)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('bios-256k.bin', result.stderr)
+        root2 = self.dir / 'tr2'
+        root2.mkdir()
+        subprocess.run(['cp', '-al', str(HOST_RUN), str(root2 / 'host-run')], check=True)
+        (root2 / 'host-run/usr/share/seabios/bios.bin').unlink()
+        # A paused TCG machine (-S): no guest code runs; QEMU loads the firmware before pausing.
+        env = clean_env(WL_TOOLROOT=str(root2))
+        try:
+            paused = subprocess.run(['/bin/sh', str(ROOT / 'tools/toolroot-bin/qemu-system-x86_64'), '-machine',
+                                     'pc,accel=tcg', '-bios', 'bios.bin', '-S', '-nodefaults', '-display', 'none',
+                                     '-m', '32', '-monitor', 'none', '-serial', 'none'],
+                                    env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+        except subprocess.TimeoutExpired:
+            self.fail('QEMU started with a bios.bin the section does not carry (the machine\'s copy)')
+        self.assertNotEqual(paused.returncode, 0)
+        self.assertIn('bios.bin', paused.stderr)
+
+    # (2) The wrappers run with a caller's closed PATH (shell builtins, and links to them).
+    def test_wrappers_run_through_links_in_a_closed_path(self):
+        folder = self.dir / 'closed'
+        folder.mkdir()
+        for name in QEMU_NAMES:
+            (folder / name).symlink_to(ROOT / 'tools/toolroot-bin' / name)
+            result = subprocess.run(['/bin/sh', '-c', f'{name} --version'], env=clean_env(PATH=str(folder)), text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+            self.assertEqual(result.returncode, 0, (name, result.stderr))
+            self.assertIn('Debian', result.stdout.splitlines()[0], name)
+
+    # (4) The PATH rule: machine folders by physical path; closed PATHs and empty entries kept.
+    def test_path_rule_by_physical_folder(self):
+        sys.path.insert(0, str(ROOT / 'tools'))
+        try:
+            import toolroot_path
+        finally:
+            sys.path.pop(0)
+        own = str(ROOT / 'tools/toolroot-bin')
+        stand = self.dir / 'stand'
+        stand.mkdir()
+        (stand / 'qemu-img').write_text('#!/bin/sh\nexit 0\n')
+        (stand / 'qemu-img').chmod(0o755)
+        closed = self.dir / 'closed'
+        closed.mkdir()
+        for path, first in (('/usr/bin//:/bin', own), ('/usr//bin:/bin', own), ('/usr/bin/.:/bin', own),
+                            ('/usr/bin/../bin:/bin', own), ('/usr/bin:/bin', own),
+                            (f'{stand}:/usr/bin', str(stand))):
+            shell = subprocess.run(['/bin/sh', '-c', f'WL={ROOT}; . "$WL/tools/toolroot-path.sh"; command -v qemu-img'],
+                                   env=clean_env(PATH=path), text=True, stdout=subprocess.PIPE).stdout.strip()
+            self.assertEqual(shell, f'{first}/qemu-img', path)
+            selected = toolroot_path.selected(path)
+            found = shutil.which('qemu-img', path=selected)
+            self.assertEqual(found, f'{first}/qemu-img', (path, selected))
+        for path in (str(closed), f':{closed}'):
+            shell = subprocess.run(['/bin/sh', '-c', f'WL={ROOT}; . "$WL/tools/toolroot-path.sh"; printf %s "$PATH"'],
+                                   env=clean_env(PATH=path), text=True, stdout=subprocess.PIPE).stdout
+            self.assertEqual(shell, path)
+            self.assertEqual(toolroot_path.selected(path), path)
+        shell = subprocess.run(['/bin/sh', '-c', f'WL={ROOT}; . "$WL/tools/toolroot-path.sh"; printf %s "$PATH"'],
+                               env=clean_env(PATH=':/usr/bin:/bin'), text=True, stdout=subprocess.PIPE).stdout
+        self.assertEqual(shell, f':{own}:/usr/bin:/bin')
+        self.assertEqual(toolroot_path.selected(':/usr/bin:/bin'), f':{own}:/usr/bin:/bin')
+
+    # (6) The earlier base's builders keep their own programs.
+    def test_earlier_base_builders_do_not_select(self):
+        for rel in ('image/build.sh', 'image/secureboot/build.sh', 'services/agentic/image.sh'):
+            lines = [line for line in (ROOT / rel).read_text(encoding='utf-8').splitlines()
+                     if 'toolroot-path.sh' in line and not line.lstrip().startswith('#')]
+            self.assertEqual(len(lines), 1, rel)
+            self.assertTrue(lines[0].startswith('[ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || . '), rel)
+
+    # The fetcher makes the bundle: every built-in folder a link into the section or empty.
+    def test_fetcher_makes_the_qemu_bundle(self):
+        run = self.dir / 'host-run'
+        (run / 'usr/bin').mkdir(parents=True)
+        (run / 'usr/bin/qemu-img').write_bytes(b'\x7fELF')
+        (run / 'usr/share/qemu').mkdir(parents=True)
+        (run / 'usr/lib/x86_64-linux-gnu/qemu').mkdir(parents=True)
+        bundle = toolroot.make_qemu_bundle(run)
+        self.assertEqual(bundle, run / 'usr/lib/x86_64-linux-gnu/qemu-bundle')
+        self.assertEqual((bundle / 'usr/share/qemu').resolve(), (run / 'usr/share/qemu').resolve())
+        self.assertEqual((bundle / 'usr/lib/x86_64-linux-gnu/qemu').resolve(),
+                         (run / 'usr/lib/x86_64-linux-gnu/qemu').resolve())
+        for empty in ('usr/share/seabios', 'usr/lib/ipxe/qemu'):
+            self.assertTrue((bundle / empty).is_dir() and not (bundle / empty).is_symlink(), empty)
+            self.assertEqual(list((bundle / empty).iterdir()), [])
+        self.assertTrue((bundle / 'WAY-TOOLROOT').is_file())
+        self.assertIsNone(toolroot.make_qemu_bundle(self.dir / 'empty'))
 
 
 if __name__ == '__main__':

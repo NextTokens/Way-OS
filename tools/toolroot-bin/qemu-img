@@ -2,9 +2,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The names qemu-img, qemu-io and qemu-nbd (tools/toolroot-bin/qemu-io and qemu-nbd run this
 # under their name): Debian's qemu-utils of the selected tool root's [host-run] section, run
-# through that section's own Debian loader and C library (tools/toolroot-run.sh). The
-# machine's qemu-img is never taken for these names: a tool root without qemu-utils fails
-# with the fetcher line. Put this folder first in PATH (env.sh, tools/toolroot-path.sh).
+# through that section's own Debian loader and C library (tools/toolroot-run.sh), failing
+# closed. The machine's qemu-img is never taken for these names: a tool root without
+# qemu-utils fails with the fetcher line. Put this folder first in PATH (env.sh,
+# tools/toolroot-path.sh).
+# QEMU's built-in folders (its block modules, /usr/lib/x86_64-linux-gnu/qemu, and its data
+# folders) are moved by QEMU itself under <the folder of its executable>/qemu-bundle when that
+# folder exists. Run through the loader, its executable is the section's
+# usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2, and tools/fetch-toolroot.py makes
+# usr/lib/x86_64-linux-gnu/qemu-bundle there, linking into the section only: QEMU then never
+# searches the machine's folders, and a module the section lacks is not found instead of being
+# loaded from the machine. That folder is required here; a caller's QEMU_MODULE_DIR (searched
+# before it) is removed.
 #   qemu-img --way-resolve   prints the program file this would run, and nothing else.
 #   qemu-img --way-list      prints the libraries the Debian loader would load for it.
 set -eu
@@ -14,17 +23,30 @@ case "$name" in
     qemu-img|qemu-io|qemu-nbd) ;;
     *) echo "toolroot-bin/qemu-img: unknown name $name" >&2; exit 1 ;;
 esac
-# This file by physical path (also when a test's PATH folder links to it), its checkout from it.
-self=$(realpath -e -- "$0") || { echo "toolroot-bin/$name: cannot resolve $0" >&2; exit 1; }
-WL=$(cd "${self%/*}/../.." && pwd)
+# This file by physical path (also when a test's PATH folder links to it), its checkout from it;
+# shell builtins and the machine's /usr/bin/readlink only.
+self=$0
+case "$self" in */*) ;; *) echo "toolroot-bin/$name: run by a path, not $self" >&2; exit 1 ;; esac
+hops=0
+while [ -L "$self" ]; do
+    hops=$((hops + 1)); [ "$hops" -le 40 ] || { echo "toolroot-bin/$name: link loop at $0" >&2; exit 1; }
+    target=$(/usr/bin/readlink -- "$self") || exit 1
+    case "$target" in /*) self=$target ;; *) self=${self%/*}/$target ;; esac
+done
+here=$(CDPATH= cd -P -- "${self%/*}" && pwd -P) || { echo "toolroot-bin/$name: cannot resolve $0" >&2; exit 1; }
+WL=$(CDPATH= cd -- "$here/../.." && pwd)
 . "$WL/tools/toolroot-select.sh"
 toolroot_select || exit 1
 . "$WL/tools/toolroot-run.sh"
-# gnutls (qemu-img's LUKS and TLS code) reads a system priority file; the machine's is never read.
-GNUTLS_SYSTEM_PRIORITY_FILE=$WL_TOOLROOT_SELECTED/host-run/etc/gnutls/config
-export GNUTLS_SYSTEM_PRIORITY_FILE
 case "${1:-}" in
     --way-resolve) toolroot_run_resolve qemu-utils "usr/bin/$name"; exit 0 ;;
     --way-list) toolroot_run_list qemu-utils "usr/bin/$name" ;;
 esac
+toolroot_run_root=$WL_TOOLROOT_SELECTED/host-run
+toolroot_run_inside "$toolroot_run_root/usr/lib/x86_64-linux-gnu/qemu-bundle/WAY-TOOLROOT" "QEMU bundle (tools/fetch-toolroot.py)" -f > /dev/null
+toolroot_run_inside "$toolroot_run_root/usr/lib/x86_64-linux-gnu/qemu-bundle/usr/lib/x86_64-linux-gnu/qemu" "QEMU module folder" -d > /dev/null
+unset QEMU_MODULE_DIR
+# gnutls (qemu-img's LUKS and TLS code) reads a system priority file; the machine's is never read.
+GNUTLS_SYSTEM_PRIORITY_FILE=$toolroot_run_root/etc/gnutls/config
+export GNUTLS_SYSTEM_PRIORITY_FILE
 toolroot_run qemu-utils "usr/bin/$name" "$name" "$@"

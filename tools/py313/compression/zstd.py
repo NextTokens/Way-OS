@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""compression.zstd of Python 3.14, the part the release readers use, over python3-zstandard.
+"""compression.zstd of Python 3.14, the part this tree's readers use, over python3-zstandard.
 
 compress(data) makes one frame with its content size. ZstdDecompressor().decompress(data,
 max_length) returns at most max_length bytes and keeps the rest for the next call, with eof,

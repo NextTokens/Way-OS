@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Host test of tools/release/py313/compression/zstd.py, the stand-in for Python 3.14's
+"""Host test of tools/py313/compression/zstd.py, the stand-in for Python 3.14's
 compression.zstd that a Debian 13 builder guest (Python 3.13) uses over python3-zstandard.
 
 python3-zstandard is built for Debian's Python and not loaded here: a double of the part of its
@@ -58,7 +58,7 @@ def drive(make, data, step):
 
 def main():
     sys.modules['zstandard'] = double()
-    spec = importlib.util.spec_from_file_location('standin', ROOT / 'tools/release/py313/compression/zstd.py')
+    spec = importlib.util.spec_from_file_location('standin', ROOT / 'tools/py313/compression/zstd.py')
     standin = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(standin)
     from compression import zstd as real

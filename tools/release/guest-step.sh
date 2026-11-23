@@ -58,9 +58,9 @@ if [ -d "$here/keys" ]; then
 fi
 export IN=$here/in KEYS=$step/keys WORK=$step/work OUT=$step/out PYTHONDONTWRITEBYTECODE=1
 # Debian 13's Python 3.13 has no compression.zstd, which the release readers use: the tree's
-# stand-in over python3-zstandard (tools/release/py313), on the path only then.
+# stand-in over python3-zstandard (tools/py313), on the path only then.
 if ! python3 -c 'import compression.zstd' 2>/dev/null; then
-    PYTHONPATH=$w/tree/tools/release/py313${PYTHONPATH:+:$PYTHONPATH}
+    PYTHONPATH=$w/tree/tools/py313${PYTHONPATH:+:$PYTHONPATH}
     export PYTHONPATH
 fi
 cd "$w/tree"

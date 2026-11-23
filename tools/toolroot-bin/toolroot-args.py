@@ -14,6 +14,17 @@ and not into the selected tool root. The machine's system folders are /usr, /lib
 /usr/include, /usr/lib/<multiarch>, /lib/<multiarch>, ...) lies under them. Paths anywhere
 else (the project tree, scratch folders) are allowed.
 
+Which programs run is the wrapper's alone: the driver finds its assembler, linker and compiler
+proper through -B<root>/usr/bin/ (which the wrapper puts first) and, for a program not there,
+through PATH. So a caller's -fuse-ld= is refused unless it is bfd (the tool root carries
+usr/bin/ld and ld.bfd only: lld, gold or mold would be taken from PATH), and so are --ld-path=,
+-wrapper (a program run around every step), a -B, --prefix, -specs (a spec can name another
+linker), -fplugin= or -iplugindir= not inside the tool root, and a linker plugin (-Wl,-plugin,
+-Xlinker -plugin) not inside the tool root. GCC_EXEC_PREFIX and COMPILER_PATH, the variables that
+add program folders, are unset by the wrapper. A -dynamic-linker only writes the program
+interpreter's name into the output (nothing runs it during the link); a machine folder there is
+refused by the path rule below.
+
 Checked: -I -isystem -idirafter -iquote -L -B (joined or separate), -include -imacros,
 -specs= / -specs, -T, -Wl,... (-L, -rpath-link, -T, --sysroot, -dynamic-linker inside it; a
 run path -rpath / --rpath / -R only $ORIGIN-relative or a guest library folder),
@@ -28,7 +39,9 @@ native libraries) before its linker runs: -L in every form (-L path, -Lpath, -L 
 link-arg= and link-args= (their values checked as the C compiler's arguments, by the rule
 above), -C profile-use= (a profile is an input that shapes the code). A caller's --sysroot
 and -C linker= are refused (the wrapper sets the only ones; -C linker= naming exactly the cc beside
-this file, the one it sets itself, is accepted), and -C incremental= (a cache
+this file, the one it sets itself, is accepted), -C linker-flavor= and -C link-self-contained= (the
+link goes through that cc, as the C compiler's rule above holds it), -C linker-plugin-lto= naming
+a plugin not inside the tool root, and -C incremental= (a cache
 read as well as written). -Z options are not read here: the pinned compiler is a stable one,
 which refuses them itself, and the wrapper unsets RUSTC_BOOTSTRAP, which would allow them.
 Outputs (-o, --out-dir, --emit) are not checked. An @file (one argument a line, as rustc
@@ -49,7 +62,7 @@ VARIABLES = ('C_INCLUDE_PATH', 'CPATH', 'CPLUS_INCLUDE_PATH', 'LIBRARY_PATH')
 PATH_OPTIONS = ('-I', '-isystem', '-idirafter', '-iquote', '-L', '-B', '-include', '-imacros', '-T')
 # Options whose separate value is not a path (skipped, so the value is not an operand).
 VALUE_OPTIONS = {'-o', '-x', '-D', '-U', '-l', '-MF', '-MT', '-MQ', '-Xassembler',
-                 '-Xpreprocessor', '-u', '-e', '-wrapper', '-aux-info', '--param', '-dumpdir',
+                 '-Xpreprocessor', '-u', '-e', '-aux-info', '--param', '-dumpdir',
                  '-dumpbase', '-dumpbase-ext'}
 
 
@@ -73,6 +86,17 @@ def check_path(root, value, what):
     if value and machine_path(root, value):
         raise Refused(f'{what} {value} resolves to {os.path.realpath(value)}, '
                       'a folder of the development machine, not of the selected tool root')
+
+
+def check_inside(root, value, what, why):
+    """A path that names a program, plugin or spec the compiler takes: inside the tool root only."""
+    check_path(root, value, what)
+    if not inside(os.path.realpath(value), root):
+        raise Refused(f'{what} {value}: {why}, which must lie inside the selected tool root {root}')
+
+
+def check_plugin(root, value, what):
+    check_inside(root, value, what, 'a linker plugin is a program the linker loads')
 
 
 def check_runpath(value, what):
@@ -99,6 +123,16 @@ def check_linker(root, items, what):
             if nxt is not None:
                 check_runpath(nxt, f'{what} {item}')
             i += 2
+            continue
+        if item in ('-plugin', '--plugin'):
+            if nxt is None:
+                raise Refused(f'{what} {item}: a linker plugin is named with its path')
+            check_plugin(root, nxt, f'{what} {item}')
+            i += 2
+            continue
+        if item.startswith(('-plugin=', '--plugin=')):
+            check_plugin(root, item.split('=', 1)[1], f'{what} {item.split("=", 1)[0]}')
+            i += 1
             continue
         if item.startswith(('-rpath=', '--rpath=')):
             check_runpath(item.split('=', 1)[1], f'{what} {item.split("=", 1)[0]}')
@@ -146,6 +180,30 @@ def check_args(root, args, depth=0):
         if arg in ('--sysroot', '-isysroot') or arg.startswith('--sysroot=') or \
                 (arg.startswith('-isysroot') and arg != '-isysroot'):
             raise Refused(f'{arg}: the wrapper sets the only sysroot')
+        if arg.startswith(('-fuse-ld', '--fuse-ld')):
+            if arg != '-fuse-ld=bfd':
+                raise Refused(f"{arg}: the wrapper sets the only linker (the tool root's ld.bfd; "
+                              '-fuse-ld=bfd alone is accepted)')
+            i += 1
+            continue
+        if arg.startswith(('--ld-path', '-ld-path')):
+            raise Refused(f'{arg}: the wrapper sets the only linker')
+        if arg == '-wrapper' or arg.startswith('-wrapper='):
+            raise Refused(f'{arg}: the wrapper alone chooses the programs the compiler runs')
+        if arg in ('-B', '--prefix'):
+            if nxt is not None:
+                check_inside(root, nxt, arg, 'a program prefix')
+            i += 2
+            continue
+        if (arg.startswith('-B') and len(arg) > 2) or arg.startswith('--prefix='):
+            value = arg[2:] if arg.startswith('-B') else arg.split('=', 1)[1]
+            check_inside(root, value, '-B' if arg.startswith('-B') else '--prefix', 'a program prefix')
+            i += 1
+            continue
+        if arg.startswith(('-fplugin=', '-iplugindir=')):
+            check_inside(root, arg.split('=', 1)[1], arg.split('=', 1)[0], 'a compiler plugin is a program the compiler loads')
+            i += 1
+            continue
         if arg in PATH_OPTIONS:
             if nxt is not None:
                 check_path(root, nxt, arg)
@@ -162,10 +220,10 @@ def check_args(root, args, depth=0):
             i += 1
             continue
         if arg.startswith('-specs=') or arg.startswith('--specs='):
-            check_path(root, arg.split('=', 1)[1], '-specs')
+            check_inside(root, arg.split('=', 1)[1], '-specs', 'a spec file can name another linker')
         elif arg in ('-specs', '--specs'):
             if nxt is not None:
-                check_path(root, nxt, arg)
+                check_inside(root, nxt, arg, 'a spec file can name another linker')
             i += 2
             continue
         elif arg.startswith('-Wl,'):
@@ -174,7 +232,7 @@ def check_args(root, args, depth=0):
             if nxt is not None:
                 pair = [nxt]
                 if nxt in ('-L', '-rpath-link', '--rpath-link', '-T', '--script', '-dynamic-linker',
-                           '-rpath', '--rpath', '-R') \
+                           '--dynamic-linker', '-rpath', '--rpath', '-R', '-plugin', '--plugin') \
                         and i + 3 < len(args) and args[i + 2] == '-Xlinker':
                     pair.append(args[i + 3])
                     i += 2
@@ -215,6 +273,10 @@ def check_codegen(root, value):
         given = value.partition('=')[2]
         if not given or os.path.realpath(given) != own:
             raise Refused(f'-C {value}: the wrapper sets the only linker')
+    if key in ('linker-flavor', 'link-self-contained'):
+        raise Refused(f'-C {value}: the wrapper links through its cc, which sets the only linker')
+    if key == 'linker-plugin-lto' and sep and rest not in ('yes', 'y', 'on', 'true', 'no', 'n', 'off', 'false'):
+        check_plugin(root, rest, '-C linker-plugin-lto')
     if key == 'incremental':
         raise Refused(f'-C {value}: a compiler cache is read as well as written, and one another '
                       'compiler made is an input nobody checked')

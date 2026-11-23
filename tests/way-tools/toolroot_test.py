@@ -493,6 +493,14 @@ def install_toolroot_cc(repo):
         shutil.copy2(ROOT / 'tools' / name, repo / 'tools' / name)
 
 
+def root_objcopy(*args):
+    """The Debian tool root's objcopy (with its library folder, as tools/toolroot-bin/cc runs the
+    tool root's programs), never the machine's: the test fixtures edit sections with it."""
+    tool = ROOT / 'local/toolroot-debian/usr/bin/x86_64-linux-gnu-objcopy'
+    lib = ROOT / 'local/toolroot-debian/usr/lib/x86_64-linux-gnu'
+    subprocess.run([str(tool), *args], check=True, env=dict(os.environ, LD_LIBRARY_PATH=str(lib)))
+
+
 def stand_in_compiler(root):
     """A stand-in for the tool root's GCC: records its arguments and LD_LIBRARY_PATH, then
     compiles with the machine's cc without the tool-root options."""
@@ -981,6 +989,51 @@ class ToolrootCcTest(unittest.TestCase):
                              {'WL_TOOLROOT': 'local/toolroot-debian'})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, '')
+
+    def test_only_the_wrappers_linker_and_programs(self):
+        """No argument chooses another linker, program prefix, wrapper, plugin or spec: GCC's
+        collect2 takes a linker the tool root does not carry (ld.lld, ld.gold, ld.mold) from PATH."""
+        source = Path(self.tmp.name) / 'linker.c'
+        source.write_text('int main(void) { return 0; }\n', encoding='ascii')
+        outside = Path(self.tmp.name) / 'outside'
+        outside.mkdir(exist_ok=True)
+        atfile = Path(self.tmp.name) / 'fuse.rsp'
+        atfile.write_text('-O2 -fuse-ld=gold\n', encoding='ascii')
+        link = ['-static', '-o', 'x', str(source)]
+        for args, name in ((['-fuse-ld=lld'] + link, '-fuse-ld=lld: the wrapper sets the only linker'),
+                           (['-fuse-ld=gold'] + link, '-fuse-ld=gold: the wrapper sets the only linker'),
+                           (['-fuse-ld=mold'] + link, '-fuse-ld=mold: the wrapper sets the only linker'),
+                           (['-fuse-ld=/usr/bin/ld'] + link, '-fuse-ld=/usr/bin/ld: the wrapper sets'),
+                           (['--fuse-ld=lld'] + link, '--fuse-ld=lld: the wrapper sets the only linker'),
+                           ([f'@{atfile}'] + link, '-fuse-ld=gold: the wrapper sets the only linker'),
+                           (['--ld-path=/usr/bin/ld.lld'] + link, '--ld-path=/usr/bin/ld.lld: the wrapper sets'),
+                           ([f'--ld-path={outside}/ld'] + link, 'the wrapper sets the only linker'),
+                           ([f'-B{outside}/'] + link, f'-B {outside}/: a program prefix'),
+                           (['-B', str(outside)] + link, f'-B {outside}: a program prefix'),
+                           ([f'--prefix={outside}'] + link, f'--prefix {outside}: a program prefix'),
+                           (['-wrapper', 'env'] + link, '-wrapper: the wrapper alone chooses'),
+                           ([f'-fplugin={outside}/p.so', '-c', str(source)], f'-fplugin {outside}/p.so: a compiler plugin'),
+                           ([f'-iplugindir={outside}', '-c', str(source)], f'-iplugindir {outside}: a compiler plugin'),
+                           ([f'-specs={outside}/s'] + link, f'-specs {outside}/s: a spec file can name another linker'),
+                           ([f'-Wl,-plugin,{outside}/p.so'] + link, f'-Wl -plugin {outside}/p.so: a linker plugin'),
+                           ([f'-Wl,--plugin={outside}/p.so'] + link, f'-Wl --plugin {outside}/p.so: a linker plugin'),
+                           (['-Xlinker', '-plugin', '-Xlinker', f'{outside}/p.so'] + link,
+                            f'-Xlinker -plugin {outside}/p.so: a linker plugin')):
+            self.refused(args, name)
+        # -fuse-ld=bfd is the tool root's own ld.bfd; -B into the tool root passes.
+        for args in (['-fuse-ld=bfd'] + link, [f'-B{self.debian}/usr/bin/'] + link):
+            result = self.run_cc('cc', args, {'WL_TOOLROOT': 'local/toolroot-debian'})
+            self.assertEqual(result.returncode, 0, (args, result.stderr))
+            self.assertIn(args[0], (self.debian / 'argv').read_text().splitlines(), args)
+        # By the rule alone (the stand-in compiler links with the machine's cc): a linker plugin
+        # inside the tool root passes, and a program interpreter outside the machine's folders
+        # (written into the output, run by nothing during the link).
+        for args in ([f'-Wl,-plugin,{self.debian}/usr/lib/p.so'], [f'-Wl,--dynamic-linker={outside}/ld.so'],
+                     ['-Xlinker', '-plugin', '-Xlinker', f'{self.debian}/usr/lib/p.so']):
+            rule = subprocess.run([sys.executable, '-B', '-I', str(ROOT / 'tools/toolroot-bin/toolroot-args.py'),
+                                   str(self.debian.resolve())] + args + ['x.o'], text=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+            self.assertEqual(rule.returncode, 0, (args, rule.stderr))
 
     def test_search_variables_are_filtered_by_physical_path(self):
         link = self.debian / 'usr/include-machine'
@@ -1561,6 +1614,19 @@ class ToolrootCcTest(unittest.TestCase):
                            ([f'-Cprofile-use={machine}/x.profdata'], f'refused: -C profile-use {machine}/x.profdata'),
                            ([f'--codegen=profile-use={machine}/x.profdata'], f'refused: -C profile-use {machine}/x.profdata'),
                            (['--codegen', f'profile-use={machine}/x.profdata'], f'refused: -C profile-use {machine}/x.profdata'),
+                           (['-C', 'link-arg=-fuse-ld=lld'], 'refused: -fuse-ld=lld: the wrapper sets the only linker'),
+                           (['-C', 'link-arg=-fuse-ld=gold'], 'refused: -fuse-ld=gold: the wrapper sets the only linker'),
+                           (['-Clink-arg=-fuse-ld=mold'], 'refused: -fuse-ld=mold: the wrapper sets the only linker'),
+                           (['-C', 'link-args=-fuse-ld=lld'], 'refused: -fuse-ld=lld: the wrapper sets the only linker'),
+                           (['-C', 'link-args=-O1 -Wl,--as-needed -fuse-ld=mold'],
+                            'refused: -fuse-ld=mold: the wrapper sets the only linker'),
+                           (['--codegen=link-arg=--ld-path=/usr/bin/ld.lld'], 'refused: --ld-path=/usr/bin/ld.lld'),
+                           (['-C', f'link-arg=-B{self.tmp.name}/'], f'refused: -B {self.tmp.name}/: a program prefix'),
+                           (['-C', f'link-args=-Wl,-plugin,{self.tmp.name}/p.so'], 'refused: -Wl -plugin'),
+                           (['-C', 'linker-flavor=ld.lld'], 'refused: -C linker-flavor=ld.lld: the wrapper links through its cc'),
+                           (['-C', 'link-self-contained=yes'], 'refused: -C link-self-contained=yes'),
+                           (['-C', f'linker-plugin-lto={self.tmp.name}/p.so'],
+                            f'refused: -C linker-plugin-lto {self.tmp.name}/p.so: a linker plugin'),
                            (['-C', f'incremental={self.tmp.name}/cache'], 'refused: -C incremental='),
                            ([f'-Cincremental={self.tmp.name}/cache'], 'refused: -C incremental=')):
             if argv_file.exists():
@@ -1579,6 +1645,9 @@ class ToolrootCcTest(unittest.TestCase):
         result = self.run_cc('rustc', args, root)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(argv_file.read_text().splitlines()[1:-2], args)
+        # -fuse-ld=bfd, the tool root's own ld.bfd, passes.
+        result = self.run_cc('rustc', ['-C', 'link-arg=-fuse-ld=bfd', 'main.rs', '-o', 'main'], root)
+        self.assertEqual(result.returncode, 0, result.stderr)
         # The one -C linker= accepted is the wrapper's own cc (cargo-kernel names it as cargo's
         # target linker for clippy's driver); a cc named so elsewhere, or an empty one, is not.
         own = self.wrapper_dir / 'cc'
@@ -1856,7 +1925,7 @@ class ToolrootCcTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn(f'{machine}: machine | GCC: ', result.stdout)
         bare = Path(self.tmp.name) / 'origin-bare'
-        subprocess.run(['objcopy', '--remove-section', '.comment', str(machine), str(bare)], check=True)
+        root_objcopy('--remove-section', '.comment', str(machine), str(bare))
         result = subprocess.run(['sh', str(script), str(bare)], text=True,
                                 stdout=subprocess.PIPE, check=False)
         self.assertEqual(result.returncode, 1)
@@ -1868,7 +1937,7 @@ class ToolrootCcTest(unittest.TestCase):
         shutil.copy2(bare, mixed)
         note = Path(self.tmp.name) / 'note'
         note.write_bytes(b'GCC: (Debian 14.2.0-19) 14.2.0\0rustc version 1.0.0 (made up)\0')
-        subprocess.run(['objcopy', '--add-section', f'.comment={note}', str(mixed)], check=True)
+        root_objcopy('--add-section', f'.comment={note}', str(mixed))
         env = dict(os.environ, WL_HELPER_ORIGIN_PATTERNS=str(patterns))
         result = subprocess.run(['sh', str(script), str(mixed)], text=True, env=env,
                                 stdout=subprocess.PIPE, check=False)
@@ -1878,7 +1947,7 @@ class ToolrootCcTest(unittest.TestCase):
         linked = Path(self.tmp.name) / 'origin-linker'
         shutil.copy2(bare, linked)
         note.write_bytes(b'GCC: (Debian 14.2.0-19) 14.2.0\0Linker: LLD 1.0\0')
-        subprocess.run(['objcopy', '--add-section', f'.comment={note}', str(linked)], check=True)
+        root_objcopy('--add-section', f'.comment={note}', str(linked))
         all_patterns = Path(self.tmp.name) / 'all-patterns'
         all_patterns.write_text('*\n', encoding='ascii')
         result = subprocess.run(['sh', str(script), str(linked)], text=True,
@@ -1901,7 +1970,7 @@ class ToolrootCcTest(unittest.TestCase):
             probe = Path(self.tmp.name) / f'origin-rust-{number}'
             shutil.copy2(bare, probe)
             note.write_bytes(b'GCC: (Debian 14.2.0-19) 14.2.0\0' + text + b'\0')
-            subprocess.run(['objcopy', '--add-section', f'.comment={note}', str(probe)], check=True)
+            root_objcopy('--add-section', f'.comment={note}', str(probe))
             result = subprocess.run(['sh', str(script), str(probe)], text=True,
                                     env=dict(os.environ, WL_HELPER_ORIGIN_PATTERNS=str(tracked)),
                                     stdout=subprocess.PIPE, check=False)
@@ -2067,6 +2136,59 @@ class CargoKernelClippyTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr[-1200:])
             self.assertTrue(list((work / 'target').glob('debug/build/clippy-buildrs-*/build-script-build')),
                             'no build script was linked')
+
+
+class LinkerChoiceLiveTest(unittest.TestCase):
+    """For real, on the Debian tool root, with nothing set and PATH's first folder holding stand-in
+    ld.lld, ld.gold and ld.mold (and a stand-in ld and collect2 in folders named by COMPILER_PATH
+    and GCC_EXEC_PREFIX): cc -fuse-ld=lld|gold|mold, rustc -C link-arg= and -C link-args= with them
+    are refused and none of the stand-ins runs; -fuse-ld=bfd links with the tool root's ld.bfd."""
+
+    DRIVER = ROOT / 'local/toolroot-debian/usr/bin/x86_64-linux-gnu-gcc-14'
+
+    @unittest.skipUnless(DRIVER.is_file() and (ROOT / 'local/toolroot-debian/usr/bin/rustc').is_file(),
+                         'the Debian tool root has no C or Rust compiler (run sh tools/fetch-toolroot.sh)')
+    def test_no_linker_from_path(self):
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as name:
+            work = Path(name)
+            trap, prefix = work / 'machine', work / 'prefix'
+            trap.mkdir()
+            prefix.mkdir()
+            marker = work / 'machine-used'
+            for folder, tools in ((trap, ('ld.lld', 'ld.gold', 'ld.mold', 'ld', 'ld.bfd', 'collect2')),
+                                  (prefix, ('ld', 'ld.bfd', 'collect2', 'ld.lld', 'as'))):
+                for tool in tools:
+                    (folder / tool).write_text(f'#!/bin/sh\necho "{folder.name}/{tool} $*" >> {marker}\nexit 1\n',
+                                               encoding='ascii')
+                    (folder / tool).chmod(0o755)
+            tmp = work / 'tmp'
+            tmp.mkdir()
+            env = {'HOME': os.environ.get('HOME', '/'), 'LC_ALL': 'C', 'TMPDIR': str(tmp),
+                   'PATH': f'{trap}:/usr/bin:/bin', 'COMPILER_PATH': str(prefix), 'GCC_EXEC_PREFIX': f'{prefix}/'}
+            (work / 'main.c').write_text('int main(void) { return 0; }\n', encoding='ascii')
+            (work / 'main.rs').write_text('fn main() {}\n', encoding='ascii')
+            cc, rustc = str(ROOT / 'tools/toolroot-bin/cc'), str(ROOT / 'tools/toolroot-bin/rustc')
+
+            def run(argv):
+                return subprocess.run(['sh'] + argv, env=env, cwd=work, text=True, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, timeout=300, check=False)
+
+            for linker in ('lld', 'gold', 'mold'):
+                for argv in ([cc, f'-fuse-ld={linker}', '-o', 'c-' + linker, 'main.c'],
+                             [rustc, '-C', f'link-arg=-fuse-ld={linker}', '-o', 'r-' + linker, 'main.rs'],
+                             [rustc, '-C', f'link-args=-Wl,-O1 -fuse-ld={linker}', '-o', 'r-' + linker, 'main.rs']):
+                    result = run(argv)
+                    self.assertNotEqual(result.returncode, 0, argv)
+                    self.assertIn(f'-fuse-ld={linker}: the wrapper sets the only linker', result.stderr, argv)
+                    self.assertFalse((work / argv[-3]).exists(), argv)
+            for argv, out in (([cc, '-fuse-ld=bfd', '-o', 'c-bfd', 'main.c'], 'c-bfd'),
+                              ([rustc, '-C', 'link-arg=-fuse-ld=bfd', '-o', 'r-bfd', 'main.rs'], 'r-bfd')):
+                result = run(argv)
+                self.assertEqual(result.returncode, 0, (argv, result.stderr[-800:]))
+                self.assertTrue((work / out).is_file(), argv)
+            used = marker.read_text() if marker.exists() else ''
+            self.assertEqual(used, '', 'a linker or program outside the tool root ran: ' + used)
 
 
 def clean_env(**extra):

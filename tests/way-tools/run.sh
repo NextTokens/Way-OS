@@ -4011,6 +4011,13 @@ status=0
 WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -B "$HERE/tests/way-tools/display_sockets_test.py" > "$SCRATCH/display-sockets.out" 2>&1 || status=$?
 grep -v '^display-sockets-test: PASS' "$SCRATCH/display-sockets.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "a display instance's sockets work from a run folder of 200 bytes (display_sockets_test.py, exit status)"
+# The host tests' own AF_UNIX sockets from a scratch root of 160 bytes (socket_paths_test.py:
+# tests/way-ask/serve_test.py and the egress cases that bind or reach a socket, by its name inside its
+# verified folder), and the guard: no tracked bind or connect on an absolute path built from a folder.
+status=0
+WL_TOOLS_TEST_SCRATCH="$SCRATCH" prlimit --core=1:1 timeout 2400 python3 -B "$HERE/tests/way-tools/socket_paths_test.py" > "$SCRATCH/socket-paths.out" 2>&1 || status=$?
+grep -v '^socket-paths-test: ok ' "$SCRATCH/socket-paths.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "the host tests' AF_UNIX sockets from a scratch root of 160 bytes, and none on an absolute path built from a folder (socket_paths_test.py, exit status)"
 # The guest's modules image, built fresh under umasks 022, 077 and 000: normalised modes
 # (guest_modes_test.py: tools/instance/mk-modules.sh on a made-up kernel output).
 status=0

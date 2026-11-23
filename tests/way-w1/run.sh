@@ -8,5 +8,11 @@ export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 . "$WL/tools/kernel-out.sh"
 kernel_out instance
 export WL_KERNEL_OUT
+. "$WL/tools/instance/base.sh"
+. "$WL/tools/instance/guest-lines.sh"
+INSTANCE_SUITE=way-w1 INSTANCE_FAILED='WAY-W1 FAILED'
 payload=$(sh "$WL/tests/way-w1/build.sh")
-sh "$WL/tools/instance/run-instance.sh" "$payload"
+# tools/instance/payloads/way-w1/test.sh: its two PASS lines, the last after the instance gate.
+instance_boot way-w1 "$payload" 'WAY-W1 PASS real card, approval, redemption, systemd restart and repeated poll
+WAY-W1 PASS full instance gate; TPM VERIFIED'
+printf 'way-w1: PASS (%s)\n' "$instance_console"

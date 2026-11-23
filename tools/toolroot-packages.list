@@ -277,3 +277,9 @@ libnspr4
 libnss3
 libpcsclite1
 libsqlite3-0
+# sfdisk (tools/toolroot-bin/sfdisk): partition tables of disk image files (the Debian image's
+# own kernel, tools/instance/debian/image-kernel.sh; tools/instance/fetch-image.sh; test fixtures).
+fdisk
+libfdisk1
+libreadline8t64
+libsmartcols1

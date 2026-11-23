@@ -345,7 +345,8 @@ class ToolrootTests(unittest.TestCase):
         # The [host-run] programs run through their own Debian loader: libc6 is in that section,
         # and every program family the wrappers name is there with it.
         host_run = toolroot.read_package_parts(ROOT / 'tools/toolroot-packages.list')['host-run']
-        for name in ('libc6', 'qemu-utils', 'qemu-system-x86', 'qemu-system-data', 'seabios', 'ipxe-qemu'):
+        for name in ('libc6', 'qemu-utils', 'qemu-system-x86', 'qemu-system-data', 'seabios', 'ipxe-qemu',
+                     'fdisk'):
             self.assertIn(name, host_run)
 
     @unittest.skipUnless((ROOT / 'local/toolroot-debian/host-run/MANIFEST').is_file(),
@@ -353,19 +354,20 @@ class ToolrootTests(unittest.TestCase):
     def test_host_run_programs_load_only_the_tool_roots_files(self):
         root = (ROOT / 'local/toolroot-debian').resolve()
         env = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT', 'LD_PRELOAD', 'LD_AUDIT')}
-        for name in ('qemu-img', 'qemu-io', 'qemu-nbd', 'qemu-system-x86_64'):
+        for name in ('qemu-img', 'qemu-io', 'qemu-nbd', 'qemu-system-x86_64', 'sfdisk'):
             wrapper = str(ROOT / 'tools/toolroot-bin' / name)
             program = subprocess.run(['sh', wrapper, '--way-resolve'], env=env, text=True,
                                      stdout=subprocess.PIPE, check=True).stdout.strip()
-            self.assertTrue(program.startswith(f'{root}/host-run/usr/bin/'), program)
+            self.assertTrue(program.startswith((f'{root}/host-run/usr/bin/', f'{root}/host-run/usr/sbin/')), program)
             listing = subprocess.run(['sh', wrapper, '--way-list'], env=env, text=True,
                                      stdout=subprocess.PIPE, check=True).stdout
             for line in listing.splitlines():
                 if '=>' in line:
                     self.assertIn(f'=> {root}/host-run/', line, (name, line))
-            version = subprocess.run(['sh', wrapper, '--version'], env=env, text=True,
-                                     stdout=subprocess.PIPE, check=True).stdout
-            self.assertIn('Debian', version.splitlines()[0])
+            version = subprocess.run(['sh', wrapper, '-V' if name == 'debugfs' else '--version'], env=env, text=True,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True).stdout
+            if name.startswith('qemu'):
+                self.assertIn('Debian', version.splitlines()[0])
         # QEMU's firmware folders are the section's qemu-bundle's, and only those.
         folders = subprocess.run(['sh', str(ROOT / 'tools/toolroot-bin/qemu-system-x86_64'), '-L', 'help'],
                                  env=env, text=True, stdout=subprocess.PIPE, check=True).stdout.split()
@@ -1979,6 +1981,8 @@ class ToolrootCcTest(unittest.TestCase):
 
 HOST_RUN = ROOT / 'local/toolroot-debian/host-run'
 QEMU_NAMES = ('qemu-img', 'qemu-io', 'qemu-nbd', 'qemu-system-x86_64')
+# Every name of tools/toolroot-bin that runs a [host-run] program.
+HOST_RUN_NAMES = QEMU_NAMES + ('sfdisk',)
 
 
 def clean_env(**extra):
@@ -2018,11 +2022,13 @@ class HostRunFailClosedTest(unittest.TestCase):
 
     # (1) Every host script that runs a QEMU name selects the tool root BEFORE its first run.
     def test_every_qemu_caller_selects_before_its_first_run(self):
-        names = '|'.join(map(re.escape, QEMU_NAMES))
+        names = '|'.join(map(re.escape, HOST_RUN_NAMES))
         shell_run = re.compile(r'(?:^|[;&|(`]|\$\(|\b(?:then|do|else|exec|if|while|!)\s|command -v\s)\s*'
                                r'(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:prlimit\s+(?:--\S+\s+)*--\s+|timeout\s+\S+\s+)?'
                                r'(?:' + names + r')(?=\s|$|;|\))')
-        python_run = re.compile(r"""[\[(,]\s*['"](?:""" + names + r""")['"]""")
+        # argv[0] of a list (not a subscript), or the first argument of a runner (command('qemu-img', ...)).
+        python_run = re.compile(r"""(?:(?<![\w\])])\[|\b(?:run|check_output|check_call|Popen|call|command|start|run_tool|program)\()"""
+                                r"""\s*['"](?:""" + names + r""")['"]""")
         shell_select = re.compile(r'^\s*(?:\[[^]]*\]\s*\|\|\s*)?\.\s+"\$\{?[A-Za-z_]+\}?/'
                                   r'(?:tools/toolroot-path\.sh|env\.sh|tools/instance/base\.sh)"')
         python_select = re.compile(r'^\s*import toolroot_path\b')

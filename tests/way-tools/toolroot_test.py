@@ -493,17 +493,31 @@ def install_toolroot_cc(repo):
         shutil.copy2(ROOT / 'tools' / name, repo / 'tools' / name)
 
 
+REAL_ROOT = ROOT / 'local/toolroot-debian'
+
+
+def root_binutil(name, *args, check=True):
+    """The Debian tool root's binutils program <name> (with its library folder, as
+    tools/toolroot-bin/cc runs the tool root's programs), never the machine's (a clean Debian
+    machine may have no binutils): the test fixtures read and edit ELF files with them. Returns
+    its standard output."""
+    tool = REAL_ROOT / f'usr/bin/x86_64-linux-gnu-{name}'
+    lib = REAL_ROOT / 'usr/lib/x86_64-linux-gnu'
+    return subprocess.run([str(tool), *args], check=check, text=True, stdout=subprocess.PIPE,
+                          env=dict(os.environ, LD_LIBRARY_PATH=str(lib))).stdout
+
+
 def root_objcopy(*args):
-    """The Debian tool root's objcopy (with its library folder, as tools/toolroot-bin/cc runs the
-    tool root's programs), never the machine's: the test fixtures edit sections with it."""
-    tool = ROOT / 'local/toolroot-debian/usr/bin/x86_64-linux-gnu-objcopy'
-    lib = ROOT / 'local/toolroot-debian/usr/lib/x86_64-linux-gnu'
-    subprocess.run([str(tool), *args], check=True, env=dict(os.environ, LD_LIBRARY_PATH=str(lib)))
+    root_binutil('objcopy', *args)
 
 
 def stand_in_compiler(root):
-    """A stand-in for the tool root's GCC: records its arguments and LD_LIBRARY_PATH, then
-    compiles with the machine's cc without the tool-root options."""
+    """A stand-in for the tool root's GCC in a made-up tool root: records the PATH it was started
+    with, its arguments and LD_LIBRARY_PATH, then compiles with the REAL Debian tool root's GCC
+    by absolute path (its sysroot, -B and library folder in place of the made-up root's, as
+    tools/toolroot-bin/cc runs it), never a compiler of the machine's: a clean Debian machine
+    may have none."""
+    real = REAL_ROOT.resolve()
     driver = root / 'usr/bin/x86_64-linux-gnu-gcc-14'
     driver.parent.mkdir(parents=True, exist_ok=True)
     driver.write_text(
@@ -514,7 +528,11 @@ def stand_in_compiler(root):
         'printf "%s\\n" "$@" > "$(dirname "$0")/../../argv"\n'
         'printf "%s\\n" "${LD_LIBRARY_PATH:-}" "${C_INCLUDE_PATH:-}" "${LIBRARY_PATH:-}" > "$(dirname "$0")/../../env"\n'
         'for a do shift; case $a in --sysroot=*|-B*) ;; *) set -- "$@" "$a" ;; esac; done\n'
-        'PATH=/usr/bin:/bin exec cc "$@"\n', encoding='ascii')
+        f'real={real}\n'
+        '[ -x "$real/usr/bin/x86_64-linux-gnu-gcc-14" ] || '
+        '{ echo "stand-in: no Debian tool root at $real (run sh tools/fetch-toolroot.sh)" >&2; exit 1; }\n'
+        'PATH=$real/usr/bin LD_LIBRARY_PATH=$real/usr/lib/x86_64-linux-gnu '
+        'exec "$real/usr/bin/x86_64-linux-gnu-gcc-14" --sysroot="$real" -B"$real/usr/bin/" "$@"\n', encoding='ascii')
     driver.chmod(0o755)
     for tool in ('as', 'ld', 'readelf'):
         stand_in = root / f'usr/bin/x86_64-linux-gnu-{tool}'
@@ -1032,7 +1050,7 @@ class ToolrootCcTest(unittest.TestCase):
             seen = Path(str(self.driver) + '.path').read_text().strip()
             self.assertEqual(os.path.realpath(seen), os.path.realpath(self.debian / 'usr/bin'), args)
             self.assertNotIn(':', seen, args)
-        # By the rule alone (the stand-in compiler links with the machine's cc): a linker plugin
+        # By the rule alone (the stand-in compiler drops the made-up root's options): a linker plugin
         # inside the tool root passes, and a program interpreter outside the machine's folders
         # (written into the output, run by nothing during the link).
         for args in ([f'-Wl,-plugin,{self.debian}/usr/lib/p.so'], [f'-Wl,--dynamic-linker={outside}/ld.so'],
@@ -1179,8 +1197,7 @@ class ToolrootCcTest(unittest.TestCase):
             result = subprocess.run(['prlimit', '--core=1:1', '--', 'cc', '-o', str(out), str(source)] + args,
                                     env=dict(env, **(extra or {})), text=True, stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE, timeout=120, check=False)
-            dynamic = subprocess.run(['readelf', '-d', str(out)], text=True, stdout=subprocess.PIPE,
-                                     stderr=subprocess.DEVNULL, check=False).stdout if out.exists() else None
+            dynamic = root_binutil('readelf', '-d', str(out), check=False) if out.exists() else None
             return result, out, dynamic
 
         # LD_RUN_PATH set to the guest library folder: said once, and no run path in the output.
@@ -2019,7 +2036,7 @@ class ToolrootCcTest(unittest.TestCase):
                                     stdout=subprocess.PIPE, check=False)
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertIn('Requesting program interpreter: /lib64/ld-linux-x86-64.so.2',
-                          subprocess.check_output(['readelf', '-l', str(dyn)], text=True))
+                          root_binutil('readelf', '-l', str(dyn)))
         # A host tool link (WL_HOST_LINK=1) goes to the next cc on PATH, said once. That cc is a
         # stand-in here, writing a program of another toolchain (the Debian-built one, its compiler
         # record rewritten in place): the build machine's compiler never runs.
@@ -2080,7 +2097,7 @@ class ToolrootCcTest(unittest.TestCase):
         self.assertEqual(sysroot.strip(), str(root / 'usr'))
         # The rustc string it carries is the default compiler's line of tools/helper-origin.debian,
         # exactly: a new pinned rustc fails here, at that line.
-        comment = subprocess.check_output(['readelf', '-p', '.comment', str(out)], text=True)
+        comment = root_binutil('readelf', '-p', '.comment', str(out))
         strings = [line.split('] ', 1)[1].strip() for line in comment.splitlines() if '] ' in line]
         rust = [text for text in strings if text.startswith('rustc version ')]
         tracked = [line for line in (ROOT / 'tools/helper-origin.debian').read_text().splitlines()

@@ -18,12 +18,20 @@
 # (/usr/lib/gcc/x86_64-linux-gnu/<n>/ outside a tool root), which a debug or assertion
 # string can carry.
 #
+# The .comment section is read with the selected tool root's readelf (tools/toolroot-select.sh,
+# as the wrappers choose their programs), never the machine's: a clean machine may have none.
+#
 # Usage: sh tools/helper-origin.sh <elf>...
 set -u
 [ $# -ge 1 ] || { echo "usage: helper-origin.sh <elf>..." >&2; exit 2; }
 HERE=$(cd "$(dirname -- "$0")" && pwd)
 PATTERNS=${WL_HELPER_ORIGIN_PATTERNS:-$HERE/helper-origin.debian}
 [ -f "$PATTERNS" ] || { echo "helper-origin: $PATTERNS is missing" >&2; exit 2; }
+WL=$(cd "$HERE/.." && pwd)
+. "$HERE/toolroot-select.sh"
+toolroot_select || exit 2
+readelf=$(toolroot_program usr/bin/x86_64-linux-gnu-readelf readelf) || exit 2
+readelf_libs=$WL_TOOLROOT_SELECTED/usr/lib/x86_64-linux-gnu
 
 debian_string() {
     while IFS= read -r pattern; do
@@ -42,7 +50,7 @@ for file in "$@"; do
         continue
     fi
     strings_file=$(mktemp) || exit 2
-    prlimit --core=1:1 -- readelf -p .comment -- "$file" 2>/dev/null |
+    LD_LIBRARY_PATH=$readelf_libs prlimit --core=1:1 -- "$readelf" -p .comment -- "$file" 2>/dev/null |
         sed -n 's/^ *\[ *[0-9a-f]*\] *//p' | LC_ALL=C sort -u > "$strings_file"
     verdict=unknown
     line=

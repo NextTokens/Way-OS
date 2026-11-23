@@ -106,6 +106,40 @@ HELPER = ROOT / 'tools/instance/egress.sh'
 SCRATCH = Path(os.environ.get('WL_TOOLS_TEST_SCRATCH', ROOT / 'local/tmp/way-tools-test')) / 'way-egress'
 LIMITED = ['prlimit', '--core=1:1', 'timeout', '-k', '5']
 
+CWD_LOCK = threading.Lock()   # by_name's working folder, one call at a time
+
+
+def by_name(sock, op, path):
+    """sock.bind or sock.connect (op) to the AF_UNIX socket at `path` by its name RELATIVE to its
+    folder, from inside that folder, as the relay itself binds (tools/egress-relay.py listen): a
+    case's folder in a deep scratch is longer than the 107 bytes a socket address holds. The folder
+    is held as a descriptor that follows no link, must be the folder that was checked (device and
+    inode, this user's, mode 0700), and is entered with fchdir for this one call; the working folder
+    is restored right after, whatever the call did. The working folder is the process's, and the
+    orders run in threads (run_orders): one call at a time holds it, under CWD_LOCK; what the other
+    threads do meanwhile names no path relative to it."""
+    folder, name = os.path.split(os.fspath(path))
+    st = os.lstat(folder)
+    held = os.open(folder, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        now = os.fstat(held)
+        if (now.st_dev, now.st_ino) != (st.st_dev, st.st_ino) or not stat.S_ISDIR(now.st_mode) \
+                or now.st_uid != os.geteuid() or now.st_mode & 0o077:
+            raise RuntimeError(f'the socket folder {folder} is not the private folder that was checked')
+        with CWD_LOCK:
+            back = os.open('.', os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+            try:
+                os.fchdir(held)
+                try:
+                    return getattr(sock, op)(name)
+                finally:
+                    os.fchdir(back)
+            finally:
+                os.close(back)
+    finally:
+        os.close(held)
+
+
 LAUNCHER = r'''
 import importlib.util, ipaddress, json, socket, sys
 relay_path, config_path = sys.argv[1], sys.argv[2]
@@ -409,7 +443,7 @@ class Env:
     def client(self):
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.settimeout(5)
-        s.connect(str(self.sock))
+        by_name(s, 'connect', self.sock)
         return s
 
     def judge(self, tools, *args):
@@ -1152,13 +1186,13 @@ def connector_bounds(tools):
         check(status == 1 and took < 1.5, f'against a relay that is gone: {status} in {took:.1f}s')
         # A relay that does not accept, its queue full: within the connect bound.
         full = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        full.bind(str(folder / 'full'))
+        by_name(full, 'bind', folder / 'full')
         full.listen(0)
         for _ in range(4):
             c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             c.setblocking(False)
             try:
-                c.connect(str(folder / 'full'))
+                by_name(c, 'connect', folder / 'full')
             except OSError:
                 pass
             held.append(c)
@@ -1166,14 +1200,14 @@ def connector_bounds(tools):
         check(status == 1 and took < 3, f'against a relay that does not accept: {status} in {took:.1f}s')
         # A relay that takes the connection and never answers: within the reply bound.
         mute = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        mute.bind(str(folder / 'mute'))
+        by_name(mute, 'bind', folder / 'mute')
         mute.listen(8)
         held += [full, mute]
         status, took = timed([prog, folder / 'mute'])
         check(status == 3 and took < 4, f'against a relay that never answers: {status} in {took:.1f}s')
         # At most SLOTS alive at once: the next ends at once (4), a slot freed is taken again.
         talk = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        talk.bind(str(folder / 'talk'))
+        by_name(talk, 'bind', folder / 'talk')
         talk.listen(8)
         held.append(talk)
         alive_ones = [subprocess.Popen(LIMITED + ['20', str(prog), str(folder / 'talk')], stdin=subprocess.PIPE,
@@ -1567,7 +1601,7 @@ def connector_guest_never_reads(tools):
         folder = where / 's'
         folder.mkdir(mode=0o700)
         talk = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        talk.bind(str(folder / 'talk'))
+        by_name(talk, 'bind', folder / 'talk')
         talk.listen(4)
         held.append(talk)
         guest, mine = guest_pair()
@@ -2005,7 +2039,7 @@ def run_order(prog, where, order, schedule):
     folder = where / 'f'
     folder.mkdir(mode=0o700)
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    listener.bind(str(folder / 'sock'))
+    by_name(listener, 'bind', folder / 'sock')
     listener.listen(1)
     guest_sock, mine = socket.socketpair()
     started = time.monotonic()

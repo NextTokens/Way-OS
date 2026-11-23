@@ -22,6 +22,11 @@ Everything else runs for real: the peer binding (SO_PEERPIDFD, SCM_CREDENTIALS, 
 
     serve_test.py --raw MODE SOCKET RESULT     a hand-made client (malformed and handed-off
                                                requests); internal
+
+The socket is bound and reached by its name RELATIVE to WORK, from inside WORK: a WORK deep in a
+checkout or a nested scratch is longer than the 107 bytes a socket address holds. The listener
+binds it through the held, verified WORK (in_work), and every client (the real one and the hand-
+made one) starts in that same folder, entered by its descriptor.
 """
 import array
 import errno
@@ -163,7 +168,16 @@ WORK.mkdir(mode=0o700, parents=True)
 os.chmod(WORK, 0o700)
 os.chdir(WORK)
 UID = os.getuid()
-SOCKET = WORK / 'sock'
+# WORK held as a descriptor that follows no link, and checked: the folder made above, this user's,
+# mode 0700. Sockets are bound and clients started from inside it, by fchdir to this descriptor.
+_made = os.lstat(WORK)
+WORK_FD = os.open(WORK, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+_held = os.fstat(WORK_FD)
+if (_held.st_dev, _held.st_ino) != (_made.st_dev, _made.st_ino) or not stat.S_ISDIR(_held.st_mode) \
+        or _held.st_uid != UID or _held.st_mode & 0o077:
+    sys.exit(f'serve-test: {WORK} is not the private folder that was made')
+SOCKET_NAME = 'sock'          # the address every bind and connect uses, relative to WORK
+SOCKET = WORK / SOCKET_NAME   # the same file by its whole path, for its mode and its removal
 PKCHECK = WORK / 'pkcheck'
 PKCHECK_LOG = WORK / 'pkcheck.log'
 PKCHECK_MODE = WORK / 'pkcheck.mode'
@@ -270,8 +284,22 @@ def exact_record(line, name, host, result):
         and parts[3] == f'result={result}'
 
 
+def in_work(call, *args):
+    """call(*args) from inside WORK, entered by its held descriptor; the working folder is
+    restored right after, whatever the call did."""
+    back = os.open('.', os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        os.fchdir(WORK_FD)
+        try:
+            return call(*args)
+        finally:
+            os.fchdir(back)
+    finally:
+        os.close(back)
+
+
 listener = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-listener.bind(str(SOCKET))
+in_work(listener.bind, SOCKET_NAME)
 os.chmod(SOCKET, 0o600)
 listener.listen(16)
 
@@ -306,6 +334,7 @@ class Terminal:
         self.pid, self.master = pty.fork()
         if self.pid == 0:
             try:
+                os.fchdir(WORK_FD)  # the clients reach the socket by its name in WORK
                 os.execve(argv[0], argv, env)
             finally:
                 os._exit(127)
@@ -359,7 +388,7 @@ class Terminal:
 
 
 def client(operation, **env):
-    base = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'WAY_AI_SETUP_TEST_SOCKET': str(SOCKET),
+    base = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'WAY_AI_SETUP_TEST_SOCKET': SOCKET_NAME,
             'TERM': 'dumb'}
     base.update(env)
     return Terminal([str(CLIENT), operation], base)
@@ -368,7 +397,7 @@ def client(operation, **env):
 def raw(mode, name):
     result = WORK / f'raw-{name}.reply'
     result.unlink(missing_ok=True)
-    term = Terminal([sys.executable, '-I', str(Path(__file__).resolve()), '--raw', mode, str(SOCKET),
+    term = Terminal([sys.executable, '-I', str(Path(__file__).resolve()), '--raw', mode, SOCKET_NAME,
                      str(result)], {'PATH': os.environ.get('PATH', '/usr/bin:/bin')})
     return term, result
 
@@ -604,7 +633,7 @@ try:
     argv = [strace, '-f', '-qq', '-e', 'trace=openat,fcntl,read,readv,pread64,preadv,preadv2',
             '-o', str(witness), str(CLIENT), 'set'] if strace else [str(CLIENT), 'set']
     term = Terminal(argv, {'PATH': os.environ.get('PATH', '/usr/bin:/bin'),
-                           'WAY_AI_SETUP_TEST_SOCKET': str(SOCKET), 'TERM': 'dumb',
+                           'WAY_AI_SETUP_TEST_SOCKET': SOCKET_NAME, 'TERM': 'dumb',
                            'WAY_AI_KEY': keys[1]})  # a key in the client's environment reaches nothing
     service = start_service(root, 'secret-path')
     term.wait_for(b'HTTPS provider endpoint: ')

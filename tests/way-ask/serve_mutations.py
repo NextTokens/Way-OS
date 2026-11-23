@@ -108,7 +108,8 @@ def serve(folder):
 
 
 def prepare(name):
-    # Short folder names: the test's socket path must stay under the 108-byte AF_UNIX limit.
+    # Short folder names, for the logs (serve_test.py reaches its socket by its name inside its
+    # folder, so the folder's depth does not reach the 107 bytes a socket address holds).
     folder = WORK / ('m00' if name == 'unmutated' else
                      f'm{1 + [entry[0] for entry in MUTATIONS].index(name):02d}')
     shutil.rmtree(folder, ignore_errors=True)

@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Host test: every tracked shell caller of the two image checks names the base it judges.
 
-image/brand-check.py's default base is the earlier one, and tools/preview-kernels.py's default pin
-is the earlier base's (image/guest/way-boot.pref): a caller that omits them judges a Debian disk
-with the other base's rules. Every tracked shell file's call of image/brand-check.py must pass
+image/brand-check.py has no default base (a call without --base is refused), and
+tools/preview-kernels.py's default pin is the earlier base's (image/guest/way-boot.pref): a caller
+that omits the pin judges a Debian disk with the other base's rules. Every tracked shell file's call of image/brand-check.py must pass
 --base, and every call of tools/preview-kernels.py with --kind must pass --pin (a call is its line
 with the lines its trailing backslashes continue). A text check over the tracked callers; the test
 also shows that it finds a call without either.

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Build-time brand check of a BUILT image: the distributor's marks must not be shown.
 
-    brand-check.py [--base ubuntu|debian] [--builder | --enforce G,.. --report G,..] [--json OUT] DISK
+    brand-check.py --base ubuntu|debian [--builder | --enforce G,.. --report G,..] [--json OUT] DISK
 
 DISK is the raw canonical disk the builders make, or a qcow2 (converted to a private raw copy
 under local/ first). It is read through the project's unprivileged readers only: the root and
@@ -348,7 +348,7 @@ PROFILES = {
 }
 
 
-def legal_allowed(base='ubuntu'):
+def legal_allowed(base):
     """The attribution lines (/etc/legal, on Debian /etc/motd), from the brand's one configuration."""
     values = brand_conf.conf(base=base)
     return {line.strip() for line in brand_conf.legal(values, base).splitlines() if line.strip()}
@@ -581,7 +581,7 @@ def enabled_sources(path, text):
     return found
 
 
-def shown_findings(image, group, path, text, kind='root', os_release=False, base='ubuntu'):
+def shown_findings(image, group, path, text, kind='root', os_release=False, *, base):
     findings = []
     profile = PROFILES[base]
     legal = legal_allowed(base) if path == profile['attribution'] and kind == 'root' else set()
@@ -608,7 +608,7 @@ def shown_findings(image, group, path, text, kind='root', os_release=False, base
     return findings
 
 
-def boot_findings(image, packages, base='ubuntu'):
+def boot_findings(image, packages, base):
     """The boot group: way-previewkernel's seam (kernels, boot entries, EFI signatures)."""
     findings = []
     for group, pattern in BOOT_RULES:
@@ -1037,7 +1037,7 @@ def open_image(raw, base, scratch=None):
         return Image(raw, boot=False, scratch=scratch)
 
 
-def check(raw, base='ubuntu', scratch=None):
+def check(raw, base, scratch=None):
     image = open_image(raw, base, scratch)
     profile = PROFILES[base]
     try:
@@ -1089,7 +1089,7 @@ def check(raw, base='ubuntu', scratch=None):
             osrel = pe_section(data, b'.osrel')
             if osrel is not None:
                 text = osrel.decode('utf-8', 'replace')
-                findings += shown_findings(image, 'identity', path, text, kind, True, base)
+                findings += shown_findings(image, 'identity', path, text, kind, True, base=base)
                 if profile['positive']:
                     findings += [('identity', 'compound-name', f'{kind}:{path}:{number}', line.strip()[:160])
                                  for number, line in enumerate(text.splitlines(), 1) if COMPOUND.search(line)]
@@ -1432,7 +1432,9 @@ def judge(argv, state):
     import tempfile
     parser = QuietParser(description=__doc__.splitlines()[0], add_help=False, allow_abbrev=False)
     parser.add_argument('disk')
-    parser.add_argument('--base', choices=sorted(PROFILES), default='ubuntu')
+    # No default: a caller names the base whose rules judge the disk (the earlier base's, or
+    # Debian's), so none judges a disk with the other base's rules by leaving it out.
+    parser.add_argument('--base', choices=sorted(PROFILES), required=True)
     parser.add_argument('--enforce', default=','.join(GROUPS))
     parser.add_argument('--report', default='')
     parser.add_argument('--json')

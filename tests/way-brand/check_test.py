@@ -222,8 +222,8 @@ def main():
     failures = 0
     for name, group, root, boot, esp, case_links in cases:
         disk = make_disk(work, name, root, boot, esp, case_links)
-        strict, out = run_check(disk)
-        builder, out_builder = run_check(disk, '--builder')
+        strict, out = run_check(disk, '--base', 'ubuntu')
+        builder, out_builder = run_check(disk, '--base', 'ubuntu', '--builder')
         if group is None:
             ok = strict == 0 and builder == 0
         else:
@@ -601,8 +601,11 @@ def debian_cases(work):
                 all(f'brand-check {g} (enforced): 0 finding' in out for g in groups if g != group)
         if name == 'debian-clean':
             # The earlier base's rules do not judge a disk of this layout, and say how it is judged.
-            default, said = run_check(disk)
-            ok = ok and default == 3 and '--base debian' in said
+            earlier, said = run_check(disk, '--base', 'ubuntu')
+            ok = ok and earlier == 3 and '--base debian' in said
+            # Nor is there a default base: a call that names none is refused, judging nothing.
+            bare, refused = run_check(disk)
+            ok = ok and bare == 1 and 'brand-check: FAIL (refused: bad arguments)' in refused
         print(f'brand-check case {name}: {"PASS" if ok else "FAIL"} (exit={code}, rules={sorted(rules)})')
         if not ok:
             failures += 1
@@ -810,7 +813,7 @@ OUTPUT_CASES = (
     ('debian-output-bad-base', ['--base', 'debian\x1b]0;x\x07\n'], 'clean'),
     ('debian-output-bad-groups', ['--base', 'debian', '--enforce', 'brand,\x1b[2Jx'], 'clean'),
     ('debian-output-hostile-disk', ['--base', 'debian'], 'hostile'),
-    ('debian-output-odd-id', [], 'odd-id'),
+    ('debian-output-odd-id', ['--base', 'ubuntu'], 'odd-id'),
 )
 
 

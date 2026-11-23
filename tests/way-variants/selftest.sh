@@ -21,12 +21,16 @@ case "$T" in "$WL"/local/tmp/*) ;; *) exit 2 ;; esac
 rm -rf "$T"
 mkdir -p "$T/tools/release" "$T/kernel/configs" "$T/image/secureboot" "$T/local/build" "$T/local/tmp"
 export TMPDIR=$SCRATCH
+# The cases are builds on this machine by stand-ins (no kernel): the development mode, by name
+# (tools/kernel-builder.sh); the default builder, the Debian builder guest, has cases of its own
+# (tests/way-reprobuild/kernel_builder_test.py).
+export WL_KERNEL_BUILDER=host-development
 
 fail() { echo "way-variants: FAIL $*" >&2; exit 1; }
 pass() { echo "way-variants: ok $*"; }
 
 cp "$WL/tools/kernel-variant.sh" "$WL/tools/kernel-out.sh" "$WL/tools/kernel-guest-verify.sh" \
-    "$WL/tools/toolroot-select.sh" "$T/tools/"
+    "$WL/tools/toolroot-select.sh" "$WL/tools/kernel-builder.sh" "$T/tools/"
 # The Debian base's Secure Boot scratch takes its TPM emulator from a Debian tool root with its
 # MANIFEST (keys.sh, secureboot_swtpm_root): the checkout gets the repository's, by the same link
 # the unit worktrees have (local/toolroot-debian), selected for the key steps below.
@@ -497,7 +501,8 @@ T2=$SCRATCH/real
 rm -rf "$T2"
 mkdir -p "$T2/tools" "$T2/kernel/configs" "$T2/local/build" "$T2/bin" "$T2/src/scripts/kconfig"
 ln -s "$toolroot" "$T2/local/toolroot-debian"
-cp "$REPO/tools/kernel-variant.sh" "$REPO/tools/build-kernel.sh" "$REPO/tools/kernel-guest-verify.sh" "$T2/tools/"
+cp "$REPO/tools/kernel-variant.sh" "$REPO/tools/build-kernel.sh" "$REPO/tools/kernel-guest-verify.sh" \
+    "$REPO/tools/kernel-builder.sh" "$T2/tools/"
 cp "$REPO/env.sh" "$T2/"
 cp "$REPO/kernel/base.env" "$T2/kernel/"
 printf 'CONFIG_LOCALVERSION="-way"\n' > "$T2/kernel/configs/way-dev.config"
@@ -559,7 +564,7 @@ case "$T3" in "$REPO"/local/tmp/*) ;; *) fail 'the fail-closed fixture must be u
 rm -rf "$T3"
 mkdir -p "$T3/tools" "$T3/kernel/configs" "$T3/local" "$T3/bin" "$T3/src/scripts/kconfig"
 ln -s "$toolroot" "$T3/local/toolroot-debian"
-cp "$REPO/tools/build-kernel.sh" "$T3/tools/"
+cp "$REPO/tools/build-kernel.sh" "$REPO/tools/kernel-builder.sh" "$T3/tools/"
 cp "$REPO/env.sh" "$T3/"
 cp "$REPO/kernel/base.env" "$T3/kernel/"
 printf 'CONFIG_LOCALVERSION="-way"\n' > "$T3/kernel/configs/way-dev.config"

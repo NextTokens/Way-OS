@@ -1127,12 +1127,14 @@ def rust_toolchain():
 
 def stub_env(binary, rustup, **values):
     """The environment of a stub build: the stubs first on PATH, the stub rustup home, no
-    compiler flags, cargo home or kernel builder of the caller's (a stub build is a host build:
-    a caller's WL_KERNEL_BUILDER=guest would refuse it)."""
+    compiler flags, cargo home or kernel builder of the caller's: a stub build is a build on this
+    machine, the development mode by name (WL_KERNEL_BUILDER=host-development,
+    tools/kernel-builder.sh); the default builder, the guest, would not run it here."""
     env = dict(os.environ, LC_ALL='C', SOURCE_DATE_EPOCH='1', WL_KERNEL_FRAGMENTS='',
                PATH=str(binary) + os.pathsep + os.environ['PATH'], RUSTUP_HOME=str(rustup))
     for var in ('KCFLAGS', 'KCPPFLAGS', 'KRUSTFLAGS', 'CARGO_HOME', 'WL_KERNEL_BUILDER'):
         env.pop(var, None)
+    env['WL_KERNEL_BUILDER'] = 'host-development'
     env.update(values)
     return env
 
@@ -1625,14 +1627,16 @@ def builder_test(work):
         assert not (output / 'calls').exists(), f'{values} {args}: make ran'
 
     refused({'WL_KERNEL_BUILDER': 'guest'}, 'make arguments (bzImage) need a host build', ('dev', 'bzImage'))
-    refused({'WL_KERNEL_BUILDER': 'elsewhere'}, 'WL_KERNEL_BUILDER is host or guest, not elsewhere')
+    refused({'WL_KERNEL_BUILDER': 'elsewhere'}, 'WL_KERNEL_BUILDER is guest (the default) or host-development, not elsewhere')
+    refused({'WL_KERNEL_BUILDER': 'host'}, 'WL_KERNEL_BUILDER=host: refused: a kernel built on this machine')
     refused({'WL_KERNEL_BUILDER': 'guest', 'WL_KERNEL_TOOLCHAIN': 'debian'},
             'WL_KERNEL_TOOLCHAIN is set by the builder guest itself')
     refused({'WL_KERNEL_TOOLCHAIN': 'other'}, 'WL_KERNEL_TOOLCHAIN is rustup or debian, not other')
     os_id = subprocess.run(['sh', '-c', '. /etc/os-release && printf %s "$ID"'], capture_output=True,
                            text=True).stdout
     if os_id != 'debian':
-        refused({'WL_KERNEL_TOOLCHAIN': 'debian'}, 'WL_KERNEL_TOOLCHAIN=debian: refused: this system is not Debian')
+        refused({'WL_KERNEL_TOOLCHAIN': 'debian', 'WL_KERNEL_BUILDER': ''},
+                'WL_KERNEL_TOOLCHAIN=debian: refused: this system is not Debian')
     # The guest path itself: tools/build-kernel-guest.sh builds the series' tree only, and the stub
     # tree, committed in a repository of its own, is another tree.
     git = dict(env, GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@example.invalid', GIT_COMMITTER_NAME='t',
@@ -1640,13 +1644,15 @@ def builder_test(work):
     for command in (['init', '-q'], ['add', '-A'], ['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'stub']):
         subprocess.run(['git', '-C', str(source), *command], env=git, check=True)
     refused({'WL_KERNEL_BUILDER': 'guest'}, "not the one kernel/series.tree names")
+    # Unset is the guest: the same refusal of the guest path, never a build here.
+    refused({'WL_KERNEL_BUILDER': ''}, "not the one kernel/series.tree names")
     (output / '.way-guest-built').write_text('')
-    refused({}, 'was built in the builder guest (WL_KERNEL_BUILDER=guest): a host build into it is refused')
+    refused({}, 'was built in the builder guest (WL_KERNEL_BUILDER=guest): a build on this machine into it is refused')
     (output / '.way-guest-built').unlink()
     result = stub_build(env, ROOT, ROOT / 'tools/build-kernel.sh')
     assert result.returncode == 0, f'the host build after the guest cases: {result.stderr}'
-    print('way-reprobuild: builder self-test PASS (guest path and toolchain refusals, guest output kept '
-          'from host builds, host build unchanged)')
+    print('way-reprobuild: builder self-test PASS (guest path and toolchain refusals, unset is the guest, '
+          'host refused, guest output kept from builds here, the development build unchanged)')
 
 
 def guest_output_fixture(base, name):
@@ -3049,6 +3055,11 @@ def main():
         image_kernel = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(image_kernel)
         image_kernel.main(work)
+        # The kernel builder's default (tests/way-reprobuild/kernel_builder_test.py).
+        spec = importlib.util.spec_from_file_location('way_kernel_builder', ROOT / 'tests/way-reprobuild/kernel_builder_test.py')
+        kernel_builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(kernel_builder)
+        kernel_builder.main(work)
 
 
 if __name__ == '__main__':

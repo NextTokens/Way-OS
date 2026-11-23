@@ -25,7 +25,10 @@ debian)
     esac
     # The release test hierarchy is issued in a builder guest too (tools/release/guest-issue.sh).
     issuer="sh tools/release/guest-issue.sh" ;;
-ubuntu) pin=image/guest/way-boot.pref; issuer=$tool ;;
+# The earlier base keeps its explicit path: its kernel is built on this machine, by name.
+ubuntu) pin=image/guest/way-boot.pref; issuer=$tool
+    WL_KERNEL_BUILDER=${WL_KERNEL_BUILDER:-host-development}
+    export WL_KERNEL_BUILDER ;;
 *) echo "way-release: no release test image for the base WL_INSTANCE_DIST=$DIST (ubuntu or debian)" >&2; exit 2 ;;
 esac
 release_space
@@ -38,11 +41,11 @@ kernel_own
 # A guest build boots the builder guest with WL_KERNEL_GUEST_BOOT, a kernel output the runner
 # holds; kernel outputs are held before the keys. Unset, it is the pinned Debian image's own
 # kernel (tools/instance/debian/image-kernel.sh), as tools/build-kernel-guest.sh takes it.
-if [ "${WL_KERNEL_BUILDER:-host}" = guest ] && [ -z "${WL_KERNEL_GUEST_BOOT:-}" ]; then
+if [ "${WL_KERNEL_BUILDER:-guest}" = guest ] && [ -z "${WL_KERNEL_GUEST_BOOT:-}" ]; then
     WL_KERNEL_GUEST_BOOT=$(sh tools/instance/debian/image-kernel.sh)
     export WL_KERNEL_GUEST_BOOT
 fi
-[ "${WL_KERNEL_BUILDER:-host}" != guest ] || kernel_hold "${WL_KERNEL_GUEST_BOOT:?WL_KERNEL_GUEST_BOOT names the kernel the builder guest boots}"
+[ "${WL_KERNEL_BUILDER:-guest}" != guest ] || kernel_hold "${WL_KERNEL_GUEST_BOOT:?WL_KERNEL_GUEST_BOOT names the kernel the builder guest boots}"
 . image/secureboot/keys.sh
 secureboot_keys
 # Made under keys.lock held exclusively, keys-complete last: no step enters a half-made hierarchy.

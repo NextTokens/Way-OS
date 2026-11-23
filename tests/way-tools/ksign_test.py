@@ -140,12 +140,12 @@ def main():
               '--stage --below "$OUT" "$OUT/$value" "$payload/out-inputs/$value"' in guest and
               '--stage "$sign_cert" "$staged_cert"' in guest and 'cp "$OUT/$value"' not in guest)
         script = (ROOT / 'image/secureboot/build-kernel.sh').read_text()
-        opening = 'if [ "${WL_KERNEL_BUILDER:-host}" = guest ]; then\n    # The guest build signs'
+        opening = 'if [ "$WL_KERNEL_BUILDER" = guest ]; then\n    # The guest build signs'
         branch = script[script.index(opening):script.index('\nfi\n', script.index(opening))]
         check('the Secure Boot kernel script copies no key into a guest output and signs nothing there',
               'module.pem' not in branch and 'scripts/sign-file' not in branch and 'exit 0' in branch, branch[:200])
         release = (ROOT / 'tools/release/build-kernel.sh').read_text()
-        start = release.index('if [ "${WL_KERNEL_BUILDER:-host}" = guest ]; then')
+        start = release.index('if [ "$WL_KERNEL_BUILDER" = guest ]; then')
         branch = release[start:release.index('\nfi\n', start)]
         check('the release kernel script copies no file into a guest output and has the gate sign nothing there',
               'cp ' not in branch and 'sign-module' not in branch and 'exit 0' in branch and

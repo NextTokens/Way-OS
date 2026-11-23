@@ -45,7 +45,7 @@ def debian_branch(text):
 
 
 def guest_branch(text):
-    start = text.index('if [ "${WL_KERNEL_BUILDER:-host}" = guest ]; then')
+    start = text.index('if [ "$WL_KERNEL_BUILDER" = guest ]; then')
     return text[start:text.index('\nfi\n', start)]
 
 

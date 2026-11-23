@@ -34,6 +34,11 @@ if ! python3 tools/product-kernel.py --check-config "$WL_KERNEL_OUT/.config" 'im
 fi
 rm -rf "${PAYLOAD:?}"
 mkdir -p "$PAYLOAD/bin" "$PAYLOAD/packages" "$PAYLOAD/kernel"
+# The kernel, after its configuration checks above and before anything of it is staged: built in
+# the builder guest (tools/kernel-builder.sh: the default), and taken only as a guest build whose
+# boot kernel chain passes the allowlist (decision 10: no kernel built on this machine in an image).
+WL_KERNEL_REQUIRE_GUEST_BOOT=1 sh "$WL/tools/kernel-guest-verify.sh" --guest "$WL_KERNEL_OUT" || {
+    echo "image/build.sh: the kernel $WL_KERNEL_OUT is not a guest build whose boot kernel chain passes the allowlist: an image takes no other (decision 10)" >&2; exit 1; }
 cp "$WL_KERNEL_OUT/arch/x86/boot/bzImage" "$PAYLOAD/kernel/"
 cp "$WL_KERNEL_OUT/.config" "$PAYLOAD/kernel/config"
 cp "$WL_KERNEL_OUT/System.map" "$PAYLOAD/kernel/"

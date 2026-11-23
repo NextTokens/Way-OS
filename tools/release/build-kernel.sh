@@ -13,6 +13,9 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
+# The builder (tools/kernel-builder.sh): the Debian builder guest unless host-development is asked.
+. "$WL/tools/kernel-builder.sh"
+kernel_builder || exit 2
 case "${1:-}" in
 --scope) exit 0 ;;
 --stamp) echo always-build; exit 0 ;;
@@ -43,7 +46,7 @@ if [ -L "$release/module.crt" ] || grep -q 'PRIVATE KEY' "$release/module.crt"; 
 fi
 echo 'way-release: before the kernel build: module.crt is a regular file holding no private key'
 mkdir -p "$WL_KERNEL_OUT" "$gate"
-if [ "${WL_KERNEL_BUILDER:-host}" = guest ]; then
+if [ "$WL_KERNEL_BUILDER" = guest ]; then
     # The guest build signs every module itself with the release module key (tools/build-kernel-guest.sh,
     # sign/): the key travels on the run's payload disk only, the certificate is the build's input;
     # nothing is copied into this output before the build and nothing is signed here afterwards.

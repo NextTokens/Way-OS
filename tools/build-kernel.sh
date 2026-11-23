@@ -16,8 +16,12 @@
 #   WL_KERNEL_MODULES    folders of the checkout, space separated, each an external module (a
 #                        Kbuild file and its sources; kernel/variants.conf names them with +):
 #                        built against this kernel in the same run, into <output>/extmod/<folder>
-#   WL_KERNEL_BUILDER    host (default) or guest: build in the Debian builder guest with Debian's
-#                        compilers from the pinned snapshot (tools/build-kernel-guest.sh)
+#   WL_KERNEL_BUILDER    guest (the default, also when unset): build in the Debian builder guest
+#                        with Debian's compilers from the pinned snapshot (tools/build-kernel-guest.sh);
+#                        host-development: build on this machine, a development mode only; host is
+#                        refused (tools/kernel-builder.sh says what each means). Inside the builder
+#                        guest (WL_KERNEL_TOOLCHAIN=debian, tools/guest/build-kernel.sh) the build is
+#                        that guest's own, there, and WL_KERNEL_BUILDER is not set
 set -eu
 unset CDPATH
 
@@ -182,16 +186,26 @@ else
     resolve "the output's nearest existing directory" "$parent"
     out_create=yes
 fi
-# The builder (WL_KERNEL_BUILDER): host, the default, builds here with the toolchain env.sh and
-# kernel/base.env name; guest builds the same configuration in the Debian builder guest with
-# Debian's compilers from the pinned archive snapshot, from tracked inputs only, and brings the
-# results back into the output with a manifest of their digests (tools/build-kernel-guest.sh).
-# An output a guest build made holds those results only, never a build tree: a host build into
-# it is refused.
-case "${WL_KERNEL_BUILDER:-host}" in
-host)
+# The builder (WL_KERNEL_BUILDER, tools/kernel-builder.sh): guest, the default, builds the
+# configuration in the Debian builder guest with Debian's compilers from the pinned archive
+# snapshot, from tracked inputs only, and brings the results back into the output with a manifest
+# of their digests (tools/build-kernel-guest.sh); host-development builds here with the toolchain
+# env.sh and kernel/base.env name, for development only. The builder guest's own build
+# (WL_KERNEL_TOOLCHAIN=debian, below) is built here, in that guest. An output a guest build made
+# holds those results only, never a build tree: a build here into it is refused.
+if [ "${WL_KERNEL_TOOLCHAIN:-}" = debian ]; then
+    [ -z "${WL_KERNEL_BUILDER:-}" ] ||
+        fail "WL_KERNEL_TOOLCHAIN is set by the builder guest itself, not by a caller of the guest build (WL_KERNEL_BUILDER=$WL_KERNEL_BUILDER): inside the guest the build is its own"
+    builder=here
+else
+    . "$WL/tools/kernel-builder.sh"
+    kernel_builder || exit 1
+    builder=$WL_KERNEL_BUILDER
+fi
+case "$builder" in
+here|host-development)
     [ ! -e "$out_path/.way-guest-built" ] ||
-        fail "the output $OUT was built in the builder guest (WL_KERNEL_BUILDER=guest): a host build into it is refused" ;;
+        fail "the output $OUT was built in the builder guest (WL_KERNEL_BUILDER=guest): a build on this machine into it is refused" ;;
 guest)
     [ $# -eq 0 ] || fail "WL_KERNEL_BUILDER=guest builds bzImage and the modules only: make arguments ($*) need a host build"
     [ -z "${WL_KERNEL_TOOLCHAIN:-}" ] || fail "WL_KERNEL_TOOLCHAIN is set by the builder guest itself, not by a caller of the guest build"
@@ -201,7 +215,6 @@ guest)
     WL_KERNEL_EXT_MODULES=$ext_modules
     export WL_KERNEL_EXT_MODULES
     exec sh "$WL/tools/build-kernel-guest.sh" "$NAME" "$SRC" "$out_path" $FRAGMENTS ;;
-*) fail "WL_KERNEL_BUILDER is host or guest, not ${WL_KERNEL_BUILDER:-}" ;;
 esac
 # The toolchain (WL_KERNEL_TOOLCHAIN): rustup, the default, is the one env.sh and kernel/base.env
 # name, the Rust compiler rustup's (checked below). debian is the builder guest's own

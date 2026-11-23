@@ -144,8 +144,10 @@ def resolve_variant(scratch, variant):
         signing = scratch / f'{variant}-signing.config'
         signing.write_text('CONFIG_MODULE_SIG_KEY="way-module-signing.pem"\n')
         fragments.append(str(signing))
+    # A configuration-only make on this machine (no kernel is built): the development mode, by name
+    # (tools/kernel-builder.sh); the default builder, the guest, takes no make target.
     env = dict(os.environ, WL_KERNEL_OUT=str(out), WL_KERNEL_FRAGMENTS=' '.join(fragments),
-               WL_JOBS=os.environ.get('WL_JOBS', '6'))
+               WL_JOBS=os.environ.get('WL_JOBS', '6'), WL_KERNEL_BUILDER='host-development')
     log = scratch / f'resolve-{variant}.log'
     with log.open('w') as stream:
         status = subprocess.run(['sh', str(ROOT / 'tools/build-kernel.sh'), 'dev', 'kernelrelease'],
@@ -214,7 +216,7 @@ def build_guard_cases(scratch):
         env = dict(os.environ, WL_KERNEL_OUT=str(out),
                    WL_KERNEL_VARIANT='sak',  # a variant name cannot waive the product gate
                    WL_KERNEL_FRAGMENTS=' '.join(chosen + [str(forced)]),
-                   WL_JOBS=os.environ.get('WL_JOBS', '6'))
+                   WL_JOBS=os.environ.get('WL_JOBS', '6'), WL_KERNEL_BUILDER='host-development')
         log = scratch / f'build-guard-{name}.log'
         with log.open('w') as stream:
             code = subprocess.run(['sh', str(ROOT / 'tools/build-kernel.sh'), 'dev', 'kernelrelease'],

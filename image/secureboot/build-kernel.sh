@@ -10,6 +10,9 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
+# The builder (tools/kernel-builder.sh): the Debian builder guest unless host-development is asked.
+. "$WL/tools/kernel-builder.sh"
+kernel_builder || exit 2
 . "$WL/image/secureboot/keys.sh"
 case "${1:-}" in
 --scope)
@@ -56,7 +59,7 @@ if [ "${WL_KERNEL_VARIANT_BUILD:-0}" != 1 ]; then
 fi
 # A guest build boots the builder guest with WL_KERNEL_GUEST_BOOT, a kernel output the runner holds:
 # kernel outputs are held before the keys (tools/kernel-out.sh), so it is held here first.
-if [ "${WL_KERNEL_BUILDER:-host}" = guest ]; then
+if [ "$WL_KERNEL_BUILDER" = guest ]; then
     . "$WL/tools/kernel-out.sh"
     # Unset: the pinned Debian image's own kernel, as tools/build-kernel-guest.sh takes it.
     if [ -z "${WL_KERNEL_GUEST_BOOT:-}" ]; then
@@ -75,7 +78,7 @@ mkdir -p "$WL_KERNEL_OUT"
 # The variant's fragments are named in kernel/variants.conf; the signing key is this scratch's.
 WL_KERNEL_FRAGMENTS="$(sh tools/kernel-variant.sh --fragments secureboot) $TMPDIR/signing.config"
 export WL_KERNEL_FRAGMENTS
-if [ "${WL_KERNEL_BUILDER:-host}" = guest ]; then
+if [ "$WL_KERNEL_BUILDER" = guest ]; then
     # The guest build signs every module itself (tools/build-kernel-guest.sh, sign/): the key goes
     # to it on the run's payload disk, never into this output; nothing is signed here afterwards.
     export WL_KERNEL_GUEST_MODULE_KEY=$TMPDIR/keys/project.key WL_KERNEL_GUEST_MODULE_CERT=$TMPDIR/keys/project.crt

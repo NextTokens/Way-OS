@@ -74,8 +74,12 @@
   it in the builder guest and gives its modules back in the manifest; the record and the stamp
   name each folder by its git tree id at HEAD (the stamp also by how its working tree differs). The suites copy their module from there and compile nothing against an
   output; a variant without a module folder is built exactly as before (same manifest).
-- **The guest build** (`WL_KERNEL_BUILDER=guest`, `tools/build-kernel-guest.sh`): the same
-  configuration is built in the Debian builder guest (`tools/guest/build-kernel.sh`) with
+- **The guest build** (`WL_KERNEL_BUILDER=guest`, `tools/build-kernel-guest.sh`), the DEFAULT for
+  every variant (`WL_KERNEL_BUILDER` unset is guest, `tools/kernel-builder.sh`); a build on this
+  machine is the development mode only, asked for by name (`WL_KERNEL_BUILDER=host-development`:
+  quick rebuilds, make targets, `--make`), whose output no image builder takes; `host` is refused.
+  The image builders take only a guest build whose boot kernel chain passes the allowlist. The
+  same configuration is built in the Debian builder guest (`tools/guest/build-kernel.sh`) with
   Debian's tools from the pinned archive snapshot (`tools/instance/debian/archive-pins`), each at
   the exact version `tools/guest/kernel-tools.list` names, installed once into the builder's
   prepared disk (`tools/guest/kernel-tools.sh`, kept as `kbuild-<digest>.qcow2`); every build

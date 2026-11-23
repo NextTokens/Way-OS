@@ -10,8 +10,10 @@
 #       local/build/kernel-<variant>-<tree directory name>, so a unit's branch never replaces
 #       the build of main. A variant built by a script (`@script` in variants.conf) may add a
 #       scope of its own to the name (the Secure Boot scratch whose keys it carries).
-#       With WL_KERNEL_BUILDER=guest the variant is built in the Debian builder guest
-#       (tools/build-kernel-guest.sh) into an output of its own, ending in -guest.
+#       By default (WL_KERNEL_BUILDER unset or guest, tools/kernel-builder.sh) the variant is built
+#       in the Debian builder guest (tools/build-kernel-guest.sh) into an output of its own, ending
+#       in -guest; WL_KERNEL_BUILDER=host-development builds it on this machine (development only),
+#       and host is refused.
 #   sh tools/kernel-variant.sh --into <output> <variant>
 #       The same, into a given output directory (an explicit request to build there).
 #   sh tools/kernel-variant.sh --stamp <variant>
@@ -21,7 +23,8 @@
 #       base) and without a generated fragment its build script adds.
 #   sh tools/kernel-variant.sh --make <output> [make arguments]
 #       Runs tools/build-kernel.sh on an existing output with the fragments it was configured
-#       with, so building an external module (M=<dir> modules) never reconfigures it.
+#       with, so building an external module (M=<dir> modules) never reconfigures it. A build tree
+#       is a build on this machine: only with WL_KERNEL_BUILDER=host-development.
 #
 # The stamp is a hash of the tree's commit, `git diff HEAD`, the untracked files under the tree,
 # the contents of every fragment, tools/build-kernel.sh with what it sources (env.sh,
@@ -51,6 +54,10 @@ DBUS_SESSION_BUS_ADDRESS=${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/
 export XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
 
 fail() { echo "kernel-variant: $*" >&2; exit 2; }
+# The builder, decided once for the output's name, its stamp and the build (tools/kernel-builder.sh):
+# guest unless WL_KERNEL_BUILDER=host-development; host is refused.
+. "$WL/tools/kernel-builder.sh"
+kernel_builder || exit 2
 
 # kernel_tmpdir: a suite's TMPDIR that does not exist yet (a clean checkout's local/tmp/<suite>) is
 # made before the shared check (tools/kernel-guest-verify.sh) makes its scratch in it, when the
@@ -154,7 +161,7 @@ stamp_inputs() {
     # snapshot its tools come from, the Debian image pin, and what build-kernel-guest.sh --identity
     # names: the prepared builder disk by its recorded bytes and the kernel its guest boots. A
     # host build's stamp has no such line.
-    if [ "${WL_KERNEL_BUILDER:-host}" = guest ]; then
+    if [ "$WL_KERNEL_BUILDER" = guest ]; then
         echo "builder=guest"
         for input in tools/build-kernel-guest.sh tools/guest/build-kernel.sh tools/guest/kernel-tools.sh \
                 tools/guest/kernel-tools.list tools/guest/kernel-export.list tools/kernel-guest-verify.sh \
@@ -185,7 +192,7 @@ default_output() {
     linux=$(cd -P -- "$WL/linux" 2>/dev/null && pwd -P) || linux=
     [ "$src" = "$linux" ] || out=$out-$(basename -- "$src")
     # A guest build has an output of its own, beside the host build of the same variant.
-    [ "${WL_KERNEL_BUILDER:-host}" != guest ] || out=$out-guest
+    [ "$WL_KERNEL_BUILDER" != guest ] || out=$out-guest
 }
 
 # A fragment newer than .config (same contents, touched) would make tools/build-kernel.sh
@@ -206,7 +213,7 @@ current() {
 }
 # The shared check of a guest output (expected to be one with WL_KERNEL_BUILDER=guest).
 guest_checked() {
-    if [ "${WL_KERNEL_BUILDER:-host}" = guest ]; then
+    if [ "$WL_KERNEL_BUILDER" = guest ]; then
         sh "$WL/tools/kernel-guest-verify.sh" --guest "$1"
     else
         sh "$WL/tools/kernel-guest-verify.sh" "$1"
@@ -269,6 +276,8 @@ ensure() {
 }
 
 make_in() {
+    [ "$WL_KERNEL_BUILDER" = host-development ] ||
+        fail "--make runs make in a build tree on this machine: only in the development mode (WL_KERNEL_BUILDER=host-development, tools/kernel-builder.sh)"
     out=$(cd -P -- "$1" 2>/dev/null && pwd -P) || fail "no kernel build at $1"
     shift
     [ -f "$out/.way-fragments" ] || fail "no configured kernel build at $out"

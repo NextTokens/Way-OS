@@ -42,8 +42,8 @@ mkdir -p "$TMPDIR"
 . "$WL/tools/kernel-out.sh"
 kernel_out secureboot
 if [ -f "$WL_KERNEL_OUT/.way-guest-built" ]; then
-    sh "$WL/tools/kernel-guest-verify.sh" --guest "$WL_KERNEL_OUT" || {
-        echo "way-secureboot: the kernel output $WL_KERNEL_OUT does not pass the shared check" >&2; exit 1; }
+    WL_KERNEL_REQUIRE_GUEST_BOOT=1 sh "$WL/tools/kernel-guest-verify.sh" --guest "$WL_KERNEL_OUT" || {
+        echo "way-secureboot: the kernel output $WL_KERNEL_OUT does not pass the shared check (its boot kernel chain held to the allowlist)" >&2; exit 1; }
     signing=$(sed -n 's/^\(module-signing guest modules=[0-9]* cert=[0-9a-f]\{64\} sign-file=[0-9a-f]\{64\}\)$/\1/p' "$WL_KERNEL_OUT/.way-guest-built")
     [ -n "$signing" ] || {
         echo "way-secureboot: the guest-built kernel $WL_KERNEL_OUT has no record of its modules signed in the guest" >&2; exit 1; }

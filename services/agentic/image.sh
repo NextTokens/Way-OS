@@ -25,9 +25,18 @@ export WL_IMAGE_SCRATCH=$TMPDIR WL_IMAGE_OUT=${WL_AGENTIC_IMAGE_OUT:-$WL/local/b
 export WL_AGENTIC_SCRATCH=${WL_AGENTIC_SCRATCH:-$TMPDIR/agentic-build}
 export WL_AGENTIC_OUT=${WL_AGENTIC_OUT:-$WL/local/build/way-agentic/kernel}
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
+[ "$DIST" = debian ] || { WL_KERNEL_BUILDER=${WL_KERNEL_BUILDER:-host-development}; export WL_KERNEL_BUILDER; }
 . "$WL/tools/kernel-out.sh"
 kernel_out image
 export WL_KERNEL_OUT
+# The kernel: on Debian built in the builder guest (tools/kernel-builder.sh: the default), and
+# taken only as a guest build whose boot kernel chain passes the allowlist (decision 10: no kernel
+# built on this machine in an image; a WL_KERNEL_BUILDER=host-development output is refused here).
+# The earlier base keeps its explicit path: its kernel is built on this machine, by name.
+if [ "$DIST" = debian ]; then
+    WL_KERNEL_REQUIRE_GUEST_BOOT=1 sh "$WL/tools/kernel-guest-verify.sh" --guest "$WL_KERNEL_OUT" || {
+        echo "services/agentic/image.sh: the kernel $WL_KERNEL_OUT is not a guest build whose boot kernel chain passes the allowlist: an image takes no other (decision 10)" >&2; exit 1; }
+fi
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 mkdir -p "$TMPDIR"
 export WL_PEAK_OVERLAY_MARKER=$TMPDIR/active-instance-disks

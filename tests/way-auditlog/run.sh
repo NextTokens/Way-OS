@@ -20,6 +20,7 @@ payload=$(sh "$WL/tests/way-auditlog/build.sh")
 name=way-auditlog-$$
 instance_boot first "$payload" 'WAY-AUDITLOG PASS collector holds exactly AUDIT_READ
 WAY-AUDITLOG PASS live verifier waits for collector and times out when stopped
+WAY-AUDITLOG PASS way-audit-check returns the verifier status \(3 lag, 1 refusal, 1 failed dump\) and shows its reasons
 WAY-AUDITLOG PASS ordinary user and agent cannot write or unlink log
 WAY-AUDITLOG PASS root alter detected
 WAY-AUDITLOG PASS root rehash detected

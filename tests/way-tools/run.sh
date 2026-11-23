@@ -55,6 +55,10 @@
 #  15. The egress relay of networked guests, its connector, its judge and the runner's helper
 #      (tests/way-egress/host_test.py): every refusal, bound, the seal and the end of the run,
 #      against stand-ins on loopback, and each requirement switched off in a copy.
+#  17. The guest suites judged on their guests' lines (tools/instance/guest-lines.sh): each
+#      listed suite's run.sh, in a root of stand-ins, fails on a runner that exits 0 and boots
+#      nothing, on a console without its guest's lines or with its failure line, and passes on one
+#      that holds them.
 #
 # Every case runs; the last line says how many did not give the expected verdict. The verdict is
 # read from the verdict lines themselves (tests/way-tools/verdict.sh): a case that ran outside
@@ -4088,5 +4092,103 @@ status=0
 WL_TOOLS_TEST_SCRATCH="$SCRATCH" prlimit --core=1:1 -- python3 -B "$HERE/tests/way-tools/toolroot_closure_test.py" > "$SCRATCH/toolroot-closure-test.out" 2>&1 || status=$?
 grep '^test_' "$SCRATCH/toolroot-closure-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "a program and its libraries copied from the selected tool root only (tests/way-tools/toolroot_closure_test.py, exit status)"
+
+# --- 17. guest suites judged on their guests' lines -------------------------------------------
+# Each suite listed here passes on its guest's own lines, never on the runner's exit status alone
+# (tools/instance/guest-lines.sh). Its run.sh runs in a root of stand-ins. Its payload build and
+# its kernel and base selection do nothing. tools/instance/run-instance.sh is a stand-in runner
+# that exits 0 unless the case says otherwise. Every listed suite must fail when the stand-in:
+#   - prints nothing;
+#   - prints only its PASS line, with the console it names empty;
+#   - names a console that holds a boot but none of the guest's lines;
+#   - names a console that holds every guest line and one failure line of the suite;
+#   - writes a line after its PASS line.
+# It must give the runner's own status when that is not 0. It passes when the console holds the
+# lines its boots look for.
+GUEST_LINES_SUITES='auditlog auditquote'
+# The guest's lines of all of a suite's boots, for the console of the passing case.
+guest_lines_of() {
+    case $1 in
+    auditlog) printf '%s\n' \
+        'WAY-AUDITLOG PASS collector holds exactly AUDIT_READ' \
+        'WAY-AUDITLOG PASS live verifier waits for collector and times out when stopped' \
+        'WAY-AUDITLOG PASS ordinary user and agent cannot write or unlink log' \
+        'WAY-AUDITLOG PASS root alter detected' 'WAY-AUDITLOG PASS root rehash detected' \
+        'WAY-AUDITLOG PASS root forge detected' 'WAY-AUDITLOG PASS root truncate detected' \
+        'WAY-AUDITLOG PASS way-audit-check returns 2 with the reasons of an incomplete journal' \
+        'WAY-AUDITLOG PASS wrap, restart, tamper, permissions and torn append; ready for second boot' \
+        'WAY-AUDITLOG PASS prior records survived power cycle and new boot linked them' \
+        'WAY-AUDITLOG PASS exact kernel drops=9900 and explicit overwritten records=1772' \
+        'WAY-AUDITLOG PASS instance audit journal gate' ;;
+    auditquote) printf '%s\n' \
+        'WAY-AUDITQUOTE PASS forge refused' 'WAY-AUDITQUOTE PASS other-key refused' \
+        'WAY-AUDITQUOTE PASS replay refused' 'WAY-AUDITQUOTE PASS wrong-nonce refused' \
+        'WAY-AUDITQUOTE PASS first boot quotes and tamper refusals' \
+        'WAY-AUDITQUOTE PASS persistent TPM key and two quoted boots' \
+        'WAY-AUDITQUOTE PASS key change, CreatePrimary refusal, PCR13 mismatch and shutdown records' \
+        'WAY-AUDITQUOTE PASS normal-reset first boot without TPM2_Shutdown' \
+        'WAY-AUDITQUOTE PASS normal-reset resetCount 1 -> 2 verdict=0' \
+        'WAY-AUDITQUOTE PASS powerloss-reset first boot without TPM2_Shutdown' \
+        'WAY-AUDITQUOTE PASS powerloss-reset resetCount 1 -> 2 verdict=0' \
+        'WAY-AUDITQUOTE PASS restart-reset first boot ended with TPM2_Shutdown(STATE)' \
+        'WAY-AUDITQUOTE PASS restart-reset resetCount 1 -> 1 verdict=2' \
+        'WAY-AUDITQUOTE PASS orphan PCRS reload, further checkpoints and shutdown' ;;
+    esac
+}
+# guest_lines_root <suite> <case>: a root of stand-ins around the suite's run.sh; its path.
+guest_lines_root() {
+    r=$SCRATCH/guest-lines/$1-$2
+    mkdir -p "$r/tools/instance" "$r/tests/way-$1" "$r/local/disks" "$r/tmp"
+    cp "$HERE/tests/way-$1/run.sh" "$r/tests/way-$1/run.sh"
+    cp "$HERE/tools/instance/guest-lines.sh" "$r/tools/instance/guest-lines.sh"
+    cp "$HERE/tools/copy-stream.sh" "$HERE/tools/copy-stream.py" "$r/tools/"
+    printf '%s\n' 'kernel_out() { WL_KERNEL_OUT=$WL/local/kernel; }' > "$r/tools/kernel-out.sh"
+    printf '%s\n' 'INSTANCE_OUT=$WL/local/disks' > "$r/tools/instance/base.sh"
+    printf '%s\n' '#!/bin/sh' 'mkdir -p "$TMPDIR/payload"' 'printf "%s\n" "$TMPDIR/payload"' > "$r/tests/way-$1/build.sh"
+    printf '%s\n' "$2" > "$r/standin"
+    guest_lines_of "$1" > "$r/guest-lines"
+    printf 'WAY-%s FAILED a stand-in failure\n' "$(printf '%s' "$1" | tr a-z A-Z)" > "$r/failed-line"
+    cat > "$r/tools/instance/run-instance.sh" <<'STANDIN'
+#!/bin/sh
+# The stand-in runner: the case in ../../standin says what it shows and how it ends.
+r=$(cd "$(dirname "$0")/../.." && pwd)
+case $(cat "$r/standin") in
+silent) exit 0 ;;
+status) exit 3 ;;
+empty) : > "$r/console" ;;
+boot) printf '%s\n' 'WAY-BOOT kernel=stand-in' 'WAY-TEST exit=0' 'WAY-DONE' > "$r/console" ;;
+failed) cat "$r/guest-lines" "$r/failed-line" > "$r/console" ;;
+after|pass) cp "$r/guest-lines" "$r/console" ;;
+esac
+grep '^WAY-' "$r/console" || :
+[ -z "${WL_INSTANCE_COMMIT:-}" ] || : > "$r/local/disks/$WL_INSTANCE_COMMIT.qcow2"
+echo "run-instance: PASS in 0s ($r/console, results in $r/results)"
+[ "$(cat "$r/standin")" != after ] || echo 'run-instance: a line after the PASS line'
+exit 0
+STANDIN
+    printf '%s\n' "$r"
+}
+rm -rf "${SCRATCH:?}/guest-lines"
+for suite in $GUEST_LINES_SUITES; do
+    for standin in silent empty boot failed after status pass; do
+        root=$(guest_lines_root "$suite" "$standin")
+        status=0
+        (cd "$root" && TMPDIR=$root/tmp prlimit --core=1:1 -- sh "tests/way-$suite/run.sh") \
+            > "$root/suite.out" 2> "$root/suite.err" < /dev/null || status=$?
+        got="status $status, $(grep -c "^way-$suite: PASS " "$root/suite.out" || :) PASS, $(grep -c "^way-$suite: FAIL " "$root/suite.err" || :) FAIL"
+        case $standin in
+        pass) case $suite in auditquote) want='status 0, 5 PASS, 0 FAIL' ;; *) want='status 0, 1 PASS, 0 FAIL' ;; esac
+              what="passes when the console holds its guest's lines" ;;
+        status) want='status 3, 0 PASS, 0 FAIL'; what="gives the runner's own status 3" ;;
+        silent) want='status 1, 0 PASS, 1 FAIL'; what='fails on a runner that exits 0 and prints nothing' ;;
+        empty) want='status 1, 0 PASS, 1 FAIL'; what='fails on a PASS line that names an empty console' ;;
+        boot) want='status 1, 0 PASS, 1 FAIL'; what="fails on a console that holds a boot but none of its guest's lines" ;;
+        failed) want='status 1, 0 PASS, 1 FAIL'; what="fails on its guest's failure line among its lines" ;;
+        after) want='status 1, 0 PASS, 1 FAIL'; what='fails when its runner wrote a line after its PASS line' ;;
+        esac
+        [ "$got" = "$want" ] || sed 's/^/way-tools:   /' "$root/suite.err" | head -n 5
+        expect "$want" "$got" "tests/way-$suite/run.sh $what (stand-in runner: $standin)"
+    done
+done
 
 verdict_end || exit 1

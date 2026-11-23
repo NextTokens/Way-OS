@@ -589,14 +589,14 @@ rm -rf "$scratch" "$other"
 # The build itself. On Debian (the default) its keys are issued in a builder guest
 # (tools/release/guest-issue.sh, tools/release/guest-step-run.sh), which this host test does not
 # start: the build is given a complete hierarchy as that issuance leaves it in the scratch, is asked
-# to keep it, and fails before its kernel (no builder kernel named): it must retire every key, and
+# to keep it, and fails before its kernel (its builder kernel is not there): it must retire every key, and
 # none may be anywhere the Debian path puts a copy (the runner's run folders, the issuance's own).
 mkdir -p "$scratch"
 plant
-if env -u WL_KERNEL_GUEST_BOOT -u WL_KERNEL_BUILDER WL_INSTANCE_DIST=debian WL_SECUREBOOT_SCRATCH=$scratch \
+if env -u WL_KERNEL_BUILDER WL_KERNEL_GUEST_BOOT=$base/no-kernel WL_INSTANCE_DIST=debian WL_SECUREBOOT_SCRATCH=$scratch \
     WL_SECUREBOOT_OUT=$base/image WL_KERNEL_OUT=$base/kernel WL_KERNEL_SRC=$base/no-kernel-tree \
     WL_RELEASE_KEEP_TEST_KEYS=1 sh tools/release/build-test-image.sh > "$base/build.log" 2>&1; then
-    fail 'the Debian build succeeded without a builder kernel'
+    fail 'the Debian build succeeded without its builder kernel'
 fi
 grep -q 'private test keys retired' "$base/build.log" || fail 'the failed Debian build did not say it retired its keys'
 ! grep -q 'created test release hierarchy' "$base/build.log" || fail 'the Debian build issued keys on this machine'

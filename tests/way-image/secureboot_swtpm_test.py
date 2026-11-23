@@ -98,8 +98,8 @@ def main():
             check(f'refused: {label}', code != 0 and words in text and not keys(scratch), text)
 
         unseeded = work / 'unseeded'
-        code, text = prepare(unseeded, WL_TOOLROOT=TOOLROOT)
-        check('missing test keys with no builder kernel named: refused, no key issued here',
+        code, text = prepare(unseeded, WL_TOOLROOT=TOOLROOT, WL_GUEST_STEP_KERNEL=work / 'no-kernel')
+        check('missing test keys with a builder kernel that is not there: refused, no key issued here',
               code != 0 and 'runs in a builder guest' in text and not list((unseeded / 'keys').glob('*.key')), text)
         default_scratch = work / 'default-scratch'
         seed(default_scratch)

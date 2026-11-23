@@ -17,9 +17,10 @@
 # step's result is shredded and removed: the payload's copy, the runner's payload image and its
 # copy of the results (local/build/instance-debian/run-*-<pid>, local/tmp/way-instance-debian/
 # run-*-<pid>), and, unless the step ended well, the keys it returned (<folder>/out).
-# The guest boots one of WL_GUEST_STEP_KERNEL, WL_KERNEL_GUEST_BOOT and WL_KERNEL_OUT: a
-# guest-built output (tools/kernel-guest-verify.sh --guest) the caller holds (tools/kernel-out.sh:
-# kernel outputs are held before the Secure Boot keys).
+# The guest boots one of WL_GUEST_STEP_KERNEL, WL_KERNEL_GUEST_BOOT and WL_KERNEL_OUT, or, when none
+# is named, the pinned Debian image's own kernel: a guest-built output (tools/kernel-guest-verify.sh
+# --guest) or the image's kernel (tools/instance/debian/image-kernel.sh --verify), one the caller
+# holds when it can (tools/kernel-out.sh: kernel outputs are held before the Secure Boot keys).
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
@@ -72,9 +73,18 @@ if [ -z "$kernel" ]; then
         [ -n "$candidate" ] && [ -f "$candidate/arch/x86/boot/bzImage" ] && { kernel=$candidate; break; }
     done
 fi
+# None named: the pinned Debian image's own kernel (tools/instance/debian/image-kernel.sh), as every
+# guest build takes it. One named but none there: refused (a caller that names one means it).
+if [ -z "$kernel" ] && [ -z "${WL_GUEST_STEP_KERNEL:-}${WL_KERNEL_GUEST_BOOT:-}${WL_KERNEL_OUT:-}" ]; then
+    kernel=$(sh tools/instance/debian/image-kernel.sh) || fail "the pinned image's own kernel could not be taken out of the image"
+fi
 [ -n "$kernel" ] && [ -f "$kernel/arch/x86/boot/bzImage" ] ||
-    fail "the step $name runs in a builder guest: name the guest-built kernel it boots (WL_KERNEL_GUEST_BOOT or WL_KERNEL_OUT)"
-sh tools/kernel-guest-verify.sh --guest "$kernel" || fail "the kernel $kernel is not a guest build"
+    fail "the step $name runs in a builder guest: the kernel it boots (WL_GUEST_STEP_KERNEL, WL_KERNEL_GUEST_BOOT or WL_KERNEL_OUT) is not there"
+if [ -e "$kernel/.way-image-kernel" ] || [ -L "$kernel/.way-image-kernel" ]; then
+    sh tools/instance/debian/image-kernel.sh --verify "$kernel" || fail "the kernel $kernel does not pass the image kernel's check"
+else
+    sh tools/kernel-guest-verify.sh --guest "$kernel" || fail "the kernel $kernel is not a guest build"
+fi
 payload=$folder/payload
 mkdir -m 700 "$payload"
 cp tools/release/guest-step.sh "$payload/run.sh"

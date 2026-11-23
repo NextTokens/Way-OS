@@ -165,9 +165,14 @@ results_dir=$(sed -n 's@^run-instance: PASS .*results in \(.*\))$@\1@p' "$TMPDIR
 case "$results_dir" in "$WL"/local/tmp/*) ;; *) echo 'way-agentic: invalid builder results folder' >&2; exit 1 ;; esac
 # The fresh root's required console lines and this package's (image/build-console.py debian-agentic).
 python3 image/build-console.py debian-agentic "$TMPDIR/build-instance.log" "$results_dir/archive-rechecks.txt"
-python3 image/reproducible.py convert-raw "$builder_dir/$name.target.qcow2" "$TMPDIR/canonical.raw"
 rm "${WL:?}/local/build/instance-debian/${name:?}.target.qcow2"
 rm -f "$TMPDIR/active-builder-disk"
+# The shipped qcow2 is the guest's (tools/guest-qemu-img.sh; its record checked, moved into place);
+# the raw copy the readers take is read from it and is the disk the guest left.
+rm -f "$WL_IMAGE_OUT/way-agentic.new.qcow2"
+python3 image/reproducible.py guest-qcow2 "$results_dir/way-image.qcow2" "$results_dir/way-image.qcow2.sha256" \
+    "$payload/qemu-utils.version" "$WL_IMAGE_OUT/way-agentic.new.qcow2"
+python3 image/reproducible.py convert-raw "$WL_IMAGE_OUT/way-agentic.new.qcow2" "$TMPDIR/canonical.raw"
 python3 image/reproducible.py guest-disk "$TMPDIR/canonical.raw" "$results_dir/target-disk.sha256"
 old_root_uuid=$(prlimit --core=1:1 -- sed -n 's/^root_uuid=\([0-9a-f-]\{36\}\)$/\1/p' "$results_dir/builder-ids")
 [ -n "$old_root_uuid" ] || { echo 'way-agentic: the builder did not record its identifiers' >&2; exit 1; }
@@ -182,7 +187,8 @@ case "$DIST:$brand_status" in
 ubuntu:0|debian:0) ;;
 *) echo "way-agentic: the brand check exited $brand_status on the $DIST image" >&2; exit 1 ;;
 esac
-qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$WL_IMAGE_OUT/way-agentic.new.qcow2"
+# The earlier base's image is converted here (unit B10 removes that base); the Debian one is the guest's.
+[ "$DIST" != ubuntu ] || qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$WL_IMAGE_OUT/way-agentic.new.qcow2"
 rm "$TMPDIR/canonical.raw"
 qemu-img check "$WL_IMAGE_OUT/way-agentic.new.qcow2"
 # The root's package and file rules of image/packages/check.py, on this image too: its own

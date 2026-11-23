@@ -1338,6 +1338,44 @@ def guest_disk(raw, record):
     print(f'way-image: the disk is the one the builder guest left (sha256 {match[1][:16]}...)')
 
 
+def file_digest(path):
+    digest = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        while block := stream.read(4 * 1024 * 1024):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def guest_qcow2(qcow2, record, pinned, target):
+    """The shipped qcow2 is the builder guest's own (tools/guest-qemu-img.sh ship): its record
+    ('sha256 <64 hex> size <bytes> qemu-utils <version>') names its bytes and the pinned qemu-utils
+    (the staged version file) that wrote it. It is moved to TARGET (a new path under local/) and
+    checked again there; nothing of it is written on the build machine."""
+    qcow2 = private(qcow2)
+    target = Path(target).absolute()
+    if (target != target.parent.resolve(strict=True) / target.name or
+            not target.is_relative_to(ROOT / 'local') or target.exists() or target.is_symlink()):
+        raise ValueError('the shipped qcow2 must go to a new path under local/')
+    text = Path(record).read_bytes()[:300].decode('ascii', 'replace')
+    match = re.fullmatch(r'sha256 ([0-9a-f]{64}) size ([0-9]{1,15}) qemu-utils ([0-9A-Za-z.+:~-]{1,80})\n', text)
+    if not match:
+        raise ValueError('the guest\'s record of its qcow2 is not one line "sha256 <hex> size <bytes> qemu-utils <version>"')
+    want = Path(pinned).read_text().strip()
+    if match[3] != want:
+        raise ValueError(f'the guest wrote the qcow2 with qemu-utils {match[3]}, not the pinned {want}')
+    for path in (qcow2, target):
+        if path == target:
+            try:
+                os.rename(qcow2, target)
+            except OSError:
+                raise ValueError('the guest\'s qcow2 could not be moved into place (another file system?)')
+        if path.stat().st_size != int(match[2]):
+            raise ValueError(f'the qcow2 is {path.stat().st_size} bytes, the guest wrote {match[2]}')
+        if file_digest(path) != match[1]:
+            raise ValueError('the qcow2 is not the one the guest wrote: its bytes changed after the guest')
+    print(f'way-image: the shipped qcow2 is the one the builder guest wrote (sha256 {match[1][:16]}..., qemu-utils {want})')
+
+
 class Usage(Exception):
     """A command line this tool does not take."""
 
@@ -1374,6 +1412,8 @@ def main(argv):
     elif len(argv) == 11 and argv[1] == 'normalize-target':
         normalize_target(argv[2], argv[3], argv[4], argv[5], argv[6], int(argv[7]),
                          argv[8], argv[9], argv[10])
+    elif len(argv) == 6 and argv[1] == 'guest-qcow2':
+        guest_qcow2(argv[2], argv[3], argv[4], argv[5])
     elif len(argv) == 4 and argv[1] == 'guest-disk':
         guest_disk(argv[2], argv[3])
     elif len(argv) >= 7 and argv[1] == 'scan-target':
@@ -1404,7 +1444,7 @@ def main(argv):
         # '-' for the boot file system's: the Debian base's layout has none.
         scan_expanded_uuids(argv[2], tuple(value for value in argv[3:5] if value != '-'))
     else:
-        raise Usage('usage: reproducible.py identities OUTER KERNEL | convert-raw QCOW2 RAW | normalize RAW ROOT_TAR BOOT_TAR|- OUTPUT EPOCH OUTER KERNEL STAGED_EXCLUDES | normalize-target RAW LAYOUT ROOT_TAR BOOT_TAR OUTPUT EPOCH OUTER KERNEL STAGED_EXCLUDES | fat RAW EPOCH OUTER KERNEL | uuids RAW [--no-boot] | scan RAW OLD_ROOT OLD_BOOT OUTER KERNEL | scan-target RAW LAYOUT OUTER KERNEL OLD_ID... | scan-expanded QCOW2 OLD_ROOT OLD_BOOT|-')
+        raise Usage('usage: reproducible.py identities OUTER KERNEL | convert-raw QCOW2 RAW | guest-qcow2 QCOW2 RECORD PINNED TARGET | normalize RAW ROOT_TAR BOOT_TAR|- OUTPUT EPOCH OUTER KERNEL STAGED_EXCLUDES | normalize-target RAW LAYOUT ROOT_TAR BOOT_TAR OUTPUT EPOCH OUTER KERNEL STAGED_EXCLUDES | fat RAW EPOCH OUTER KERNEL | uuids RAW [--no-boot] | scan RAW OLD_ROOT OLD_BOOT OUTER KERNEL | scan-target RAW LAYOUT OUTER KERNEL OLD_ID... | scan-expanded QCOW2 OLD_ROOT OLD_BOOT|-')
     if usage_file:
         with usage_file.open('a') as record:
             record.write(json.dumps({'command': argv[1], 'programs': bounded.usage()}, sort_keys=True) + '\n')

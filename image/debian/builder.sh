@@ -33,7 +33,8 @@
 #                     host's normaliser (image/reproducible.py normalize-target, staged) rebuilds
 #                     both file systems from their archives, writes the table, canonicalises the
 #                     EFI partition; its result is copied onto the target drive, checked, and its
-#                     digest recorded (the host then only converts the container and checks it)
+#                     digest recorded; from it, the shipped qcow2 and its record (the host then
+#                     only checks it and reads it)
 # The steps that run inside the target root are image/debian/root.sh's, through in_root.
 set -euo pipefail
 fail() { echo "WAY-IMAGE FAILED $*"; exit 1; }
@@ -147,9 +148,12 @@ builder_tools() {
     recheck builder-tools
     # The guest build's tools (unit way-guestbld): the builder's, never part of the new root.
     # libarchive: mke2fs -d loads it to read the root's archive when the normaliser runs here.
+    # qemu-utils: exactly the staged version (the tool root's [host-run] one), for the shipped
+    # qcow2 this guest writes at the end (finalise_target; tools/guest-qemu-img.sh).
     apt-get install -y --no-install-recommends mmdebstrap make gcc libc6-dev libcurl4-openssl-dev \
-        rustc libpam0g-dev libssl-dev libarchive13t64 \
+        rustc libpam0g-dev libssl-dev libarchive13t64 "qemu-utils=$(cat qemu-utils.version)" \
         > "$WAY_RESULTS/builder-tools.log" 2>&1 || { tail -20 "$WAY_RESULTS/builder-tools.log"; fail 'the builder tools'; }
+    sh guest-qemu-img.sh check qemu-utils.version
     # The builder's own identity, for the host's check that none of it is in the image.
     printf 'root_uuid=%s\nroot_partuuid=%s\n' "$(blkid -s UUID -o value /dev/vda1)" \
         "$(blkid -s PARTUUID -o value /dev/vda1)" > "$WAY_RESULTS/builder-ids"
@@ -491,6 +495,12 @@ finalise_target() {
     written=$(head -c "$(blockdev --getsize64 "$DISK")" "$DISK" | sha256sum | cut -d' ' -f1)
     [ "$final" = "$written" ] || fail 'the target drive does not hold the final disk'
     printf 'sha256 %s size %s\n' "$final" "$(blockdev --getsize64 "$DISK")" > "$WAY_RESULTS/target-disk.sha256"
+    # The shipped qcow2, written here from the final disk with the pinned qemu-utils, and its
+    # record; the host only checks it, reads it and moves it into place. The archives are not
+    # needed any more: removed first, so that the results disk holds the final disk and the qcow2.
+    rm -f "$work/local/root.tar.gz" "$work/local/boot.tar.gz"
+    sh guest-qemu-img.sh ship "$WAY_RESULTS/way-image.qcow2.sha256" qemu-utils.version \
+        -O qcow2 -S 4k "$work/local/final.raw" "$WAY_RESULTS/way-image.qcow2"
     rm -rf /way/results/way-normalise
     echo "WAY-IMAGE final disk made in the guest: sha256 $final seconds=$(( $(date +%s) - started_final ))"
 }

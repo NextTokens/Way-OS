@@ -99,8 +99,13 @@ case "$results_dir" in "$WL"/local/tmp/*) ;; *) echo 'way-secureboot: invalid bu
 # the recheck before the boot chain's package transaction and the guest's boot chain lines.
 python3 image/build-console.py debian-secureboot "$TMPDIR/build-instance.log" "$results_dir/archive-rechecks.txt"
 # --- From here the build machine only copies bytes and reads them. ---
-python3 image/reproducible.py convert-raw "$builder_dir/$name.target.qcow2" "$TMPDIR/canonical.raw"
 rm "${WL:?}/local/build/instance-debian/${name:?}.target.qcow2"
+# The shipped qcow2 is the guest's (tools/guest-qemu-img.sh; its record checked, moved into place);
+# the raw copy the readers take is read from it and is the disk the guest left.
+rm -f "$OUT/way-test.new.qcow2"
+python3 image/reproducible.py guest-qcow2 "$results_dir/way-image.qcow2" "$results_dir/way-image.qcow2.sha256" \
+    "$payload/qemu-utils.version" "$OUT/way-test.new.qcow2"
+python3 image/reproducible.py convert-raw "$OUT/way-test.new.qcow2" "$TMPDIR/canonical.raw"
 python3 image/reproducible.py guest-disk "$TMPDIR/canonical.raw" "$results_dir/target-disk.sha256"
 results=$results_dir/secureboot
 # The firmware files the guest made (B7.1), into the scratch the walks boot with.
@@ -124,7 +129,6 @@ case "$brand_status" in
 0) ;;
 *) echo "way-secureboot: the brand check exited $brand_status on the Debian image" >&2; exit 1 ;;
 esac
-qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$OUT/way-test.new.qcow2"
 rm "${TMPDIR:?}/canonical.raw"
 qemu-img check "$OUT/way-test.new.qcow2"
 python3 image/reproducible.py scan-expanded "$OUT/way-test.new.qcow2" "$old_root_uuid" -

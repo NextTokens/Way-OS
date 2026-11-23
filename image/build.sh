@@ -141,6 +141,10 @@ cp image/debian/brand.sh "$PAYLOAD/debian-brand.sh"
 printf 'debian\n' > "$PAYLOAD/bases"
 # The desktop layer's Wayland-only check (and the account file it reads), run on the image.
 cp tools/instance/payloads/desktop/wayland-only.sh tools/instance/payloads/desktop/account.sh "$PAYLOAD/"
+# The shipped qcow2 is written in the guest (tools/guest-qemu-img.sh), with exactly the tool root's
+# [host-run] qemu-utils (tools/guest-qemu-utils.sh).
+cp tools/guest-qemu-img.sh "$PAYLOAD/guest-qemu-img.sh"
+sh tools/guest-qemu-utils.sh > "$PAYLOAD/qemu-utils.version"
 printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$PAYLOAD/run.sh"
 {
     printf 'format=1\n'
@@ -153,7 +157,7 @@ printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$PAYLOAD/ru
     (cd "$PAYLOAD" && sha256sum kernel/bzImage kernel/config kernel/source-date-epoch kernel/repro-ids bin/* guest/* prompt/* brand/* archive.sh archive-excludes test.sh)
     # shellcheck disable=SC2086  # two names
     (cd "$PAYLOAD" && find packages $build_files -type f | LC_ALL=C sort | xargs sha256sum)
-    (cd "$PAYLOAD" && sha256sum wayland-only.sh account.sh root.sh layout disklayout.py mke2fs.conf mke2fs.features kernel/commits normalise/*)
+    (cd "$PAYLOAD" && sha256sum wayland-only.sh account.sh root.sh layout disklayout.py mke2fs.conf mke2fs.features kernel/commits normalise/* guest-qemu-img.sh qemu-utils.version)
     (cd "$PAYLOAD" && find brand-src debian-brand.sh -type f | LC_ALL=C sort | xargs sha256sum)
 } > "$PAYLOAD/manifest"
 python3 image/product_ai_check.py "$PAYLOAD"
@@ -185,10 +189,14 @@ case "$results_dir" in "$WL"/local/tmp/*) ;; *) echo 'way-image: invalid builder
 # rechecks of the builder's tools, the bootstrap, and the package step's; no sync, no boot purge,
 # which the fresh root does not run).
 python3 image/build-console.py debian-fresh "$TMPDIR/build-instance.log" "$results_dir/archive-rechecks.txt"
-python3 image/reproducible.py convert-raw "$builder_dir/$name.target.qcow2" "$TMPDIR/canonical.raw"
 rm "${WL:?}/local/build/instance-debian/${name:?}.target.qcow2"
-# Nothing of the disk is written here: it is the one the guest left (its record, checked), and
-# only its container changes (qcow2 to raw for the readers, raw to qcow2 for the image).
+# Nothing of the image is written here: the shipped qcow2 is the one the guest wrote (its record,
+# checked, and moved into place), and the raw copy the readers below take is read from it and is,
+# byte for byte, the disk the guest left (its record, checked).
+rm -f "$OUT/way-test.new.qcow2"
+python3 image/reproducible.py guest-qcow2 "$results_dir/way-image.qcow2" "$results_dir/way-image.qcow2.sha256" \
+    "$PAYLOAD/qemu-utils.version" "$OUT/way-test.new.qcow2"
+python3 image/reproducible.py convert-raw "$OUT/way-test.new.qcow2" "$TMPDIR/canonical.raw"
 python3 image/reproducible.py guest-disk "$TMPDIR/canonical.raw" "$results_dir/target-disk.sha256"
 old_root_uuid=$(prlimit --core=1:1 -- sed -n 's/^root_uuid=\([0-9a-f-]\{36\}\)$/\1/p' "$results_dir/builder-ids")
 [ -n "$old_root_uuid" ] || { echo 'way-image: the builder did not record its identifiers' >&2; exit 1; }
@@ -200,7 +208,6 @@ case "$DIST:$brand_status" in
 debian:0) ;;
 *) echo "way-image: the brand check exited $brand_status on the $DIST image" >&2; exit 1 ;;
 esac
-qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$OUT/way-test.new.qcow2"
 rm "${TMPDIR:?}/canonical.raw"
 qemu-img check "$OUT/way-test.new.qcow2"
 python3 image/packages/check.py --base debian "$OUT/way-test.new.qcow2" standard "$PAYLOAD/manifest"

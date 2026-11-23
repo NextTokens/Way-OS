@@ -31,6 +31,9 @@ REQUIRED_LINES = (
     (('debian-fresh', 'debian-secureboot'), 'WAY-ARCHIVE recheck versions:', 2),
     (('debian',), 'WAY-ARCHIVE recheck seal:', 1),
     (('debian-fresh', 'debian-secureboot'), 'WAY-ARCHIVE recheck seal:', 2),
+    # The shipped qcow2, written in the guest with the pinned qemu-utils (tools/guest-qemu-img.sh).
+    (('debian-fresh', 'debian-secureboot'), 'WAY-QCOW2 qemu-utils in the guest:', 1),
+    (('debian-fresh', 'debian-secureboot'), 'WAY-QCOW2 shipped qcow2 made in the guest: way-image.qcow2 ', 1),
     # The Secure Boot image on the fresh root (image/secureboot/debian-loader.sh): the recheck before
     # its one package transaction, and its boot chain made and signed in the guest: the tools and
     # their versions, three signatures (the kernel, systemd-boot, the UKI), the UKI, the firmware.

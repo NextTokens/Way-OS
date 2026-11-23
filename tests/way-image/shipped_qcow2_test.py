@@ -251,22 +251,30 @@ def main():
                   builder_guest.payload_token(cmdline) == want)
         check('builder-guest test: a regular file and a character device are not block devices',
               not builder_guest.block(base / 'trap.log') and not builder_guest.block('/dev/null'))
-        # Each other condition on its own, with the procfs and block-device answers stood in.
-        real_magic, real_block = builder_guest.fs_magic, builder_guest.block
+        check('builder-guest test: the root file system here is not on a /dev/vda1 block device of its own',
+              not builder_guest.same_device('/dev/null', '/') and not builder_guest.same_device(base / 'trap.log', '/'))
+        # Each other condition on its own, with the procfs, device and read-only answers stood in.
+        saved = builder_guest.fs_magic, builder_guest.same_device, builder_guest.read_only
+        state = {'ro': True, 'devices': {('/dev/vda1', '/'), ('/dev/vdb', str(fake / 'payload'))}}
         builder_guest.fs_magic = lambda path: builder_guest.PROC_SUPER_MAGIC
-        builder_guest.block = lambda path: str(path).startswith('/dev/vd')
+        builder_guest.same_device = lambda device, mounted: (str(device), str(mounted)) in state['devices']
+        builder_guest.read_only = lambda path: state['ro']
         try:
-            def judged(uid=0, **changes):
+            def judged(uid=0, root_device='/dev/vda1', ro=True, **changes):
                 tree(**changes)
-                return builder_guest.inside(proc=fake / 'proc', payload=fake / 'payload', uid=uid)
+                state['ro'] = ro
+                return builder_guest.inside(proc=fake / 'proc', root_device=root_device, payload=fake / 'payload', uid=uid)
             check('builder-guest test: (stood in) every condition right passes', judged())
             for label, result in (('not root', judged(uid=1000)),
                                   ('no exact token', judged(cmdline='way.payloadx')),
-                                  ('another root device', judged(root='/dev/sda1')),
-                                  ('a payload mounted read-write', judged(way='/dev/vdb rw,relatime')),
-                                  ('a payload from no block device', judged(way='tmpfs ro'))):
+                                  ('another root device', judged(root_device='/dev/sda1')),
+                                  ('a payload mounted read-write', judged(ro=False)),
+                                  ('a payload from another device', judged(way='/dev/vdc ro')),
+                                  ('no payload mount',
+                                   builder_guest.inside(proc=fake / 'proc', payload=fake / 'elsewhere', uid=0))):
                 check(f'builder-guest test: (stood in) {label} is refused', not result)
             tree()
+            state['ro'] = True
             (fake / 'payload/.way-base').unlink()
             check('builder-guest test: (stood in) a payload without its .way-base is refused',
                   not builder_guest.inside(proc=fake / 'proc', payload=fake / 'payload', uid=0))
@@ -274,7 +282,7 @@ def main():
             check('builder-guest test: (stood in) a .way-base that is a link is refused',
                   not builder_guest.inside(proc=fake / 'proc', payload=fake / 'payload', uid=0))
         finally:
-            builder_guest.fs_magic, builder_guest.block = real_magic, real_block
+            builder_guest.fs_magic, builder_guest.same_device, builder_guest.read_only = saved
         shell = (ROOT / 'tools/builder-guest.sh').read_text()
         body = shell[shell.index('builder_guest_inside() {\n') + len('builder_guest_inside() {\n'):].split('\n}\n')[0]
         qemu = (ROOT / 'tools/guest-qemu-img.sh').read_text()

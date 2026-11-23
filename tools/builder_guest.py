@@ -50,7 +50,24 @@ def block(path):
         return False
 
 
-def inside(proc='/proc', root_device='/dev/vda1', payload='/way/payload', uid=None):
+def same_device(device, mounted):
+    """device is a real block device and the file system at mounted is on it (by device number: the
+    kernel names the root's source /dev/root in its mount table)."""
+    try:
+        info = os.stat(device)
+        return stat.S_ISBLK(info.st_mode) and info.st_rdev == os.stat(mounted).st_dev
+    except OSError:
+        return False
+
+
+def read_only(path):
+    try:
+        return bool(os.statvfs(path).f_flag & os.ST_RDONLY)
+    except OSError:
+        return False
+
+
+def inside(proc='/proc', root_device='/dev/vda1', root='/', payload='/way/payload', uid=None):
     if (os.getuid() if uid is None else uid) != 0 or fs_magic(proc) != PROC_SUPER_MAGIC:
         return False
     try:
@@ -58,11 +75,10 @@ def inside(proc='/proc', root_device='/dev/vda1', payload='/way/payload', uid=No
         mounts = [line.split() for line in Path(proc, 'self/mounts').read_text().splitlines()]
     except OSError:
         return False
-    by_point = {fields[1]: fields for fields in mounts if len(fields) >= 4}
-    root, way = by_point.get('/'), by_point.get(str(payload))
+    sources = [fields[0] for fields in mounts if len(fields) >= 4 and fields[1] == str(payload)]
     record = Path(payload, '.way-base')
-    return (payload_token(cmdline) and root is not None and root[0] == root_device and block(root_device) and
-            way is not None and block(way[0]) and 'ro' in way[3].split(',') and
+    return (payload_token(cmdline) and same_device(root_device, root) and sources != [] and
+            same_device(sources[-1], payload) and read_only(payload) and
             record.is_file() and not record.is_symlink())
 
 

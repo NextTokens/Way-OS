@@ -86,12 +86,7 @@ def kind_names(kind):
 
 
 def snapshot():
-    saved = image_check.BASE
-    image_check.BASE = 'debian'
-    try:
-        return image_check.archive()
-    finally:
-        image_check.BASE = saved
+    return image_check.archive()
 
 
 def old_image_tree(kind='standard'):
@@ -157,13 +152,13 @@ def old_image_tree(kind='standard'):
 
 
 def good_tree(kind='standard'):
-    """An earlier image fixture for naming and Debian rejection checks."""
-    saved = image_check.BASE, image_check.PACKAGES
-    image_check.BASE, image_check.PACKAGES = 'ubuntu', ROOT / 'image/packages'
+    """An earlier image fixture for naming and Debian rejection checks (its lists, until they leave)."""
+    saved = image_check.PACKAGES
+    image_check.PACKAGES = ROOT / 'image/packages'
     try:
         return old_image_tree(kind)
     finally:
-        image_check.BASE, image_check.PACKAGES = saved
+        image_check.PACKAGES = saved
 
 
 def write_tree(files, folder):
@@ -318,14 +313,14 @@ def debian_tree(kind='standard'):
     debian = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(debian)
     debian.keyring = lambda: Path('/usr/share/keyrings/debian-archive-keyring.pgp')
-    saved = image_check.BASE, image_check.PACKAGES
-    image_check.BASE, image_check.PACKAGES = 'debian', ROOT / 'image/packages/debian'
+    saved = image_check.PACKAGES
+    image_check.PACKAGES = ROOT / 'image/packages/debian'
     try:
         values = image_check.archive()
         names = sorted(image_check.listed(kind) | image_check.own())
         refused_names = image_check.refused('refused')
     finally:
-        image_check.BASE, image_check.PACKAGES = saved
+        image_check.PACKAGES = saved
     url = values['WL_ARCHIVE_URL'].rstrip('/') + '/' + values['WL_ARCHIVE_SNAPSHOT'] + '/'
     # Rule N2: a package's plain file with its sum, a configuration file as dpkg recorded it, and
     # one this project edits on purpose (image/debian/conffile-edits).
@@ -808,6 +803,9 @@ def debian_cases(work):
     result('Debian: good image passes', code == 0 and 'base=debian' in text and 'built=' in text, text[-400:])
     code, text = run_check(good, 'standard', manifest_path)
     result('Debian: no base selector checks the Debian image', code == 0 and 'base=debian' in text, text[-400:])
+    code, text = run_check(good, 'standard', manifest_path, 'ubuntu')
+    result('the earlier base, named, is refused and the removal said',
+           code != 0 and 'refused' in text and 'have left the tree' in text and 'PASS' not in text, text[-400:])
     sources = 'etc/apt/sources.list.d/debian.sources'
     seal = 'etc/way/archive-snapshot'
     sealed = files[seal].decode()
@@ -2018,8 +2016,8 @@ def main():
     os.environ['TMPDIR'] = str(SCRATCH)
     result('package checker defaults to Debian',
            image_check.BASE == 'debian' and image_check.PACKAGES == ROOT / 'image/packages/debian')
-    # The still-retained image/package and brand path is replaced by U2.
-    image_check.BASE, image_check.PACKAGES = 'ubuntu', ROOT / 'image/packages'
+    # The still-retained earlier lists (image/packages/*.list) until they leave the tree.
+    image_check.PACKAGES = ROOT / 'image/packages'
     list_case()
     exposure_case()
     guest_scripts_case()
@@ -2028,7 +2026,7 @@ def main():
     image_builders_case()
     agreement_case()
     staging_case()
-    image_check.BASE, image_check.PACKAGES = 'debian', ROOT / 'image/packages/debian'
+    image_check.PACKAGES = ROOT / 'image/packages/debian'
     with tempfile.TemporaryDirectory(prefix='selftest-', dir=SCRATCH) as name:
         work = Path(name)
         good, uefi = check_cases(work)

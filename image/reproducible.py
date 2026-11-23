@@ -774,8 +774,8 @@ def canonicalize_fat(raw, extent, epoch, outer, kernel, key='efi-volume'):
 
 
 def archive_chunks(archive, limit, deadline):
-    """The decompressed bytes of a guest's gzip archive, as image/debian/archive.sh and
-    image/archive.sh write it (one member): never more than limit bytes, never past the deadline
+    """The decompressed bytes of a guest's gzip archive, as image/debian/archive.sh writes it
+    (one member): never more than limit bytes, never past the deadline
     (time.monotonic()), nothing after the member's end."""
     expander = zlib.decompressobj(16 + zlib.MAX_WBITS)
     total = 0

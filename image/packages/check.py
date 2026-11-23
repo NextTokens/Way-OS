@@ -6,8 +6,8 @@
     python3 image/packages/check.py --payload FOLDER
     python3 image/packages/check.py --agentic-members
 
---base debian judges an image of the Debian base (image/build.sh with WL_INSTANCE_DIST=debian)
-against that base's own files: the lists of image/packages/debian/, the APT pin of
+The image is the Debian base's (image/build.sh; --base debian names it, and any other base is
+refused: the earlier base has left the tree), judged against that base's own files: the lists of image/packages/debian/, the APT pin of
 image/debian/way-boot.pref, Debian's two archives at the snapshot of
 tools/instance/debian/archive-pins (one disabled entry each, in debian.sources), and the
 partitions of that base's layout (image/debian/layout: the fresh root's disk, with a boot partition).
@@ -21,7 +21,7 @@ image fails when
     or a name or label of the distribution's cloud image is left;
   - the installed packages (dpkg's status in the image) differ from preview.list for the
     kind, a package is in another state than installed, or a refused package is there;
-  - the archive entry is not the snapshot of tools/instance/image.env, disabled, the
+  - the archive entry is not the snapshot of tools/instance/debian/archive-pins, disabled, the
     refusing APT preference is missing, package indexes are shipped, or the image's
     records of the snapshot disagree;
   - on the Debian base, a file of /etc whose path names the cloud image is left, or a compiled
@@ -99,18 +99,16 @@ import disklayout  # noqa: E402  pylint: disable=wrong-import-position
 
 PACKAGES = ROOT / 'image/packages/debian'
 KINDS = ('standard', 'uefi')
-SOURCES = 'etc/apt/sources.list.d/ubuntu.sources'
-# What differs on the Debian base (--base debian; main() sets these before anything is read).
+SOURCES = 'etc/apt/sources.list.d/debian.sources'
+# The one base's files (the earlier base and its image/packages lists have left the tree).
 BASES = {
-    'ubuntu': dict(packages=ROOT / 'image/packages', sources=SOURCES,
-                   pin=ROOT / 'image/guest/way-boot.pref', boot=True),
-    'debian': dict(packages=ROOT / 'image/packages/debian', sources='etc/apt/sources.list.d/debian.sources',
+    'debian': dict(packages=ROOT / 'image/packages/debian', sources=SOURCES,
                    pin=ROOT / 'image/debian/way-boot.pref', boot=True),
 }
 BASE = 'debian'
 ROOT_LABEL = 'waylinux-root'
 PREFERENCES = 'etc/apt/preferences.d/waylinux-refused.pref'
-# The kernel unit's pin (image/guest/way-boot.pref, installed by image/guest/boot-purge.sh):
+# The kernel unit's pin (image/debian/way-boot.pref, installed by image/debian/boot-purge.sh):
 # no distribution kernel or distributor loader. tools/preview-kernels.py requires it too.
 BOOT_PIN = 'etc/apt/preferences.d/way-boot.pref'
 # Where the image builder once copied the build machine's libraries and TPM emulator.
@@ -123,7 +121,7 @@ POLICY = ROOT / 'image/programs.policy'
 LINKPOLICY = ROOT / 'tools/linkpolicy.py'
 # The distribution that compiles our programs in the builder guest, by base (its compilers'
 # own name in their version line and records).
-VENDOR = {'ubuntu': 'Ubuntu', 'debian': 'Debian'}
+VENDOR = {'debian': 'Debian'}
 # The recipe whose programs only the agentic image carries (services/agentic/image.sh), and the
 # record that image installs (its manifest), which only the agentic image (--agentic) may carry.
 AGENTIC = 'agentic'
@@ -348,15 +346,13 @@ def own():
 
 def archive():
     values = {}
-    env = 'tools/instance/image.env' if BASE == 'ubuntu' else 'tools/instance/debian/image.env'
-    for line in (ROOT / env).read_text().splitlines():
+    for line in (ROOT / 'tools/instance/debian/image.env').read_text().splitlines():
         match = re.fullmatch(r'(WL_ARCHIVE_[A-Z_]+)="([^"]*)"', line.strip())
         if match:
             values[match[1]] = match[2]
-    if BASE != 'ubuntu':
-        # The snapshot time is the pin file's (tools/instance/base.sh reads it so).
-        pins = (ROOT / 'tools/instance/debian/archive-pins').read_text()
-        values['WL_ARCHIVE_SNAPSHOT'] = re.findall(r'^snapshot (\S+)$', pins, re.M)[0]
+    # The snapshot time is the pin file's (tools/instance/base.sh reads it so).
+    pins = (ROOT / 'tools/instance/debian/archive-pins').read_text()
+    values['WL_ARCHIVE_SNAPSHOT'] = re.findall(r'^snapshot (\S+)$', pins, re.M)[0]
     return values
 
 
@@ -379,10 +375,8 @@ def pinned_indexes(values):
 def archive_urls(values):
     """The address of each archive the image's entry names, at the snapshot."""
     snapshot = values['WL_ARCHIVE_SNAPSHOT']
-    urls = [values['WL_ARCHIVE_URL'].rstrip('/') + '/' + snapshot + '/']
-    if BASE != 'ubuntu':
-        urls.append(values['WL_ARCHIVE_SECURITY_URL'].rstrip('/') + '/' + snapshot + '/')
-    return urls
+    return [values['WL_ARCHIVE_URL'].rstrip('/') + '/' + snapshot + '/',
+            values['WL_ARCHIVE_SECURITY_URL'].rstrip('/') + '/' + snapshot + '/']
 
 
 def canonical(path):
@@ -601,8 +595,7 @@ class Judge:
             self.fail(f'the image records snapshot {manifest} / {record}, not {snapshot}')
         if f'kind={self.kind}' not in tree.text('etc/way/archive-snapshot').splitlines():
             self.fail('the image records another kind')
-        if BASE != 'ubuntu':
-            self.sealed_indexes(tree.text('etc/way/archive-snapshot'))
+        self.sealed_indexes(tree.text('etc/way/archive-snapshot'))
 
     def sealed_indexes(self, record):
         """The Debian base: the signed indexes in use at the seal (their SHA-256, as the seal
@@ -631,8 +624,6 @@ class Judge:
         protective MBR record and both GPT copies as image/disklayout.py writes them from the
         layout and the manifest's commits; and nothing but zeros between and around the
         partitions (the loader's MBR code, bytes 0 to 439, and the partitions themselves aside)."""
-        if BASE == 'ubuntu':
-            return
         outer, kernel = manifest_commits(manifests)
         if not outer or not kernel:
             self.fail('the manifest names no outer and kernel commit: the layout\'s identifiers cannot be checked')
@@ -659,8 +650,6 @@ class Judge:
         """N5 (the Debian base): nothing of the builder or of the bootstrap tool is in the root:
         its own host name and resolver link, an empty machine-id, no SSH host key, no cloud account,
         no file of the builder's or the tool's, no /etc file naming the builder's root partition."""
-        if BASE == 'ubuntu':
-            return
         system = tree.system
         brand = (ROOT / 'brand/brand.conf').read_text()
         host = re.findall(r'^DEFAULT_HOSTNAME="?([a-z0-9-]+)"?$', brand, re.M)
@@ -693,8 +682,6 @@ class Judge:
     def package_database(self, tree):
         """N6 (the Debian base): the package database is the bootstrap's: every package in it is
         installed (the rule above) and has its file list, and no file list belongs to no package."""
-        if BASE == 'ubuntu':
-            return
         status = dpkg_status(tree.text('var/lib/dpkg/status'))
         lists = {path[len('var/lib/dpkg/info/'):-len('.list')].split(':')[0] for path in tree.files
                  if path.startswith('var/lib/dpkg/info/') and path.endswith('.list')}
@@ -712,8 +699,6 @@ class Judge:
         likewise at its diverted place), unless
         image/debian/conffile-edits names it, with its reason, as an edit of this project's: there,
         and only there, a configuration file may differ or be absent (one entry, one exact path)."""
-        if BASE == 'ubuntu':
-            return
         edits = {row[0] for row in entries(ROOT / 'image/debian/conffile-edits')}
         # dpkg's diversions (records of three lines: the path, where it is diverted to, the package
         # that holds the diversion). As dpkg matches them: by the literal path (a diversion of a
@@ -796,8 +781,6 @@ class Judge:
     def cloud_leftovers(self, tree):
         """The Debian base: no file of /etc whose path names the cloud image (its release note, a
         loader fragment: files no package owns, which the rule on program files does not see)."""
-        if BASE == 'ubuntu':
-            return
         left = sorted(path for path in tree.files if path.startswith('etc/') and 'cloud' in path.lower())
         if left:
             self.fail(f'files of the cloud image remain in /etc: {left[:5]}')
@@ -807,8 +790,6 @@ class Judge:
         <name>.py beside its folder is not a regular file, or a link that resolves inside the image
         to a regular file: the remains of a purged package (no Debian package
         ships compiled files; they are made at installation from the sources it ships)."""
-        if BASE == 'ubuntu':
-            return
         orphans, listed = [], {}
 
         def listing(number):
@@ -862,8 +843,6 @@ class Judge:
         """The Debian base: every regular file of /etc/apparmor.d, where the image's AppArmor
         loads its policy at boot, is a package's file (dpkg's file lists) or one that
         image/debian/root-files names; this project stages no profile of its own there."""
-        if BASE == 'ubuntu':
-            return
         owned = set()
         for path in tree.files:
             if path.startswith('var/lib/dpkg/info/') and path.endswith('.list'):
@@ -902,7 +881,7 @@ class Judge:
                     recorded[canonical(name)] = digest
         copies = set(recorded.values())
         built, tools, compilers = guest_record(root.text('etc/way/guest-built'))
-        policy = load_policy() if BASE != 'ubuntu' else None
+        policy = load_policy()
         expected = self.compilers(tools, compilers) if policy is not None else None
         modules = f'usr/lib/modules/{self.release}/' if self.release else None
         counts = dict(package=0, ours=0, built=0, module=0, copy=0)
@@ -924,8 +903,6 @@ class Judge:
                     if name in recorded and recorded[name] != md5:
                         self.fail(f'{path}: differs from the file its package installed')
                     counts['package'] += 1
-                elif sha in self.ours and policy is None:
-                    counts['ours'] += 1
                 elif sha in self.ours:
                     self.fail(f'{path}: a program staged from the build machine (its hash is in a '
                               'staged manifest): on this base only programs built in the guest are admitted')
@@ -968,7 +945,7 @@ class Judge:
         """The Debian agentic image (the one with /etc/way/agentic-manifest): its installed text
         at every path the package installs is the bytes of the commit the manifest names (rule
         A1), its manifest is the committed list, and its own folders hold no other file."""
-        if BASE != 'debian' or not self.agentic:
+        if not self.agentic:
             return 0
         if not self.outer:
             self.fail(f'/{AGENTIC_RECORD}: no outer commit in the manifests to judge the agentic text by')
@@ -1047,7 +1024,7 @@ class Judge:
     def linked(self, root, owned, path, data):
         interpreter, needed = elf_links(data)
         # A static program or shared object has no loader (its row, judged above, says which).
-        if (interpreter is not None or BASE == 'ubuntu') and (
+        if interpreter is not None and (
                 interpreter != LOADER or canonical(interpreter) not in owned):
             self.fail(f'{path}: loader {interpreter!r} is not the image\'s')
         for library in needed:
@@ -1056,7 +1033,6 @@ class Judge:
 
 
 def main():
-    global BASE, PACKAGES  # pylint: disable=global-statement
     argv = sys.argv[1:]
     global LAYOUT  # pylint: disable=global-statement
     if argv == ['--agentic-members']:
@@ -1082,12 +1058,14 @@ def main():
         print('way-packages: PASS the staged payload: no file begins as an ELF object or an object '
               'archive, no link or special file, the extension holds its tracked files only')
         return
-    if argv[:2] == ['--base', 'debian']:
-        BASE, argv = 'debian', argv[2:]
-        PACKAGES = BASES[BASE]['packages']
+    if argv[:1] == ['--base']:
+        if argv[1:2] != ['debian']:
+            raise SystemExit(f'way-packages: refused: no base {(argv[1:2] or [""])[0]!r}: the earlier base and its '
+                             'image/packages lists have left the tree (slice C); only --base debian is judged')
+        argv = argv[2:]
     # The disk layout the table is judged against (rule N4), image/debian/layout unless given
     # (the self-test's small one); the Debian base is the default.
-    if BASE == 'debian' and argv[:1] == ['--layout'] and len(argv) > 1:
+    if argv[:1] == ['--layout'] and len(argv) > 1:
         LAYOUT, argv = Path(argv[1]), argv[2:]
     # --agentic: the agentic image (services/agentic/image.sh), its manifest the last one given.
     agentic = argv[:1] == ['--agentic']
@@ -1145,11 +1123,10 @@ def main():
             print(f'way-packages: FAIL {failure}', file=sys.stderr)
         print(f'way-packages: FAIL {len(judge.failures)} findings in {image.name}', file=sys.stderr)
         sys.exit(1)
-    print(f'way-packages: PASS {image.name} {"" if BASE == "ubuntu" else "base=" + BASE + " "}kind={kind} packages={len(status)} '
+    print(f'way-packages: PASS {image.name} base={BASE} kind={kind} packages={len(status)} '
           f'snapshot={judge.archive["WL_ARCHIVE_SNAPSHOT"]} elf: ' +
           ' '.join(f'{key}={value}' for key, value in counts.items()) +
-          ('' if BASE == 'ubuntu' else
-           f' policy: {counts["built"]} held, {judge.unjudged} with a rule not judged on this compiler'))
+          f' policy: {counts["built"]} held, {judge.unjudged} with a rule not judged on this compiler')
 
 
 if __name__ == '__main__':

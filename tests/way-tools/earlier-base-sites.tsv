@@ -29,15 +29,6 @@ image/build-console.py	1	comparison	if base != 'ubuntu':
 image/builder.sh	1	comparison	if id ubuntu >/dev/null 2>&1; then userdel -r ubuntu; fi
 image/builder.sh	1	comparison	loginctl terminate-user ubuntu || :
 image/guest/boot-purge.sh	1	comparison	rm -rf /boot/efi/EFI/ubuntu /boot/efi/EFI/BOOT
-image/packages/check.py	1	comparison	'ubuntu': dict(packages=ROOT / 'image/packages', sources=SOURCES,
-image/packages/check.py	1	comparison	('' if BASE == 'ubuntu' else
-image/packages/check.py	2	comparison	VENDOR = {'ubuntu': 'Ubuntu', 'debian': 'Debian'}
-image/packages/check.py	1	comparison	env = 'tools/instance/image.env' if BASE == 'ubuntu' else 'tools/instance/debian/image.env'
-image/packages/check.py	1	comparison	if (interpreter is not None or BASE == 'ubuntu') and (
-image/packages/check.py	3	comparison	if BASE != 'ubuntu':
-image/packages/check.py	7	comparison	if BASE == 'ubuntu':
-image/packages/check.py	1	comparison	policy = load_policy() if BASE != 'ubuntu' else None
-image/packages/check.py	1	comparison	print(f'way-packages: PASS {image.name} {"" if BASE == "ubuntu" else "base=" + BASE + " "}kind={kind} packages={len(status)} '
 image/secureboot/boot.sh	1	comparison	ubuntu) export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot} ;;
 image/secureboot/build-kernel.sh	1	comparison	ubuntu) default=$WL/local/tmp/way-secureboot ;;
 image/secureboot/build.sh	1	refusal	*) echo "image/secureboot/build.sh: no Secure Boot image for the base WL_INSTANCE_DIST=$WL_INSTANCE_DIST (ubuntu or debian)" >&2
@@ -89,10 +80,10 @@ tests/way-image/walk.py	1	comparison	fourth = (640, 500) if BASE == 'ubuntu' els
 tests/way-image/walk.py	1	refusal	if BASE not in ('ubuntu', 'debian'):
 tests/way-image/walk.py	1	comparison	script = (self.FLUSH_SCRIPT if BASE == 'ubuntu' else self.FLUSH_SCRIPT_DEBIAN).format(token=self.flush_token)
 tests/way-image/walk.py	1	comparison	suffix = '' if BASE == 'ubuntu' else '-' + BASE
+tests/way-packages/selftest.py	1	refusal	code, text = run_check(good, 'standard', manifest_path, 'ubuntu')
 tests/way-packages/selftest.py	1	comparison	elif line == 'else' and side == 'ubuntu':
 tests/way-packages/selftest.py	1	comparison	for base in ('ubuntu', 'debian', 'debian-fresh'):
 tests/way-packages/selftest.py	1	comparison	if base != 'ubuntu':
-tests/way-packages/selftest.py	2	selection	image_check.BASE, image_check.PACKAGES = 'ubuntu', ROOT / 'image/packages'
 tests/way-packages/selftest.py	1	comparison	side = 'ubuntu'
 tests/way-release/guest_release_test.py	1	selection	check('on the earlier base its scratch libraries are', 'tools/usr/lib/python3/dist-packages' in python_path('ubuntu'))
 tests/way-release/host.py	1	comparison	if os.environ.get('WL_INSTANCE_DIST', 'debian') == 'ubuntu':

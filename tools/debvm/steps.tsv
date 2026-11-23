@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The steps of run B (tools/debvm/guest-demonstrate.sh), in order: <name><TAB><command>. Each
+# command is run by sh in the checkout of main inside the clean Debian 13 VM, as its ordinary user,
+# with NOTHING of this project set: the default build, tests and walks of every supported variant
+# (the standard, Secure Boot and agentic images and the release test image), as the interface
+# documents give them. The only assignments a command may make are the ones its document names as
+# part of the command: WL_KERNEL_OFFLINE=1 (the kernel release is an input, approved), the Secure
+# Boot walk modes (WAY_SECUREBOOT_MODE) and the host suite's short scratch (WL_TOOLS_TEST_SCRATCH);
+# tests/way-debvm/host-test.sh refuses any other, WL_KERNEL_BUILDER above all. Inside the VM nothing
+# is wrapped in the lane: the VM is the lane (the host holds it for the whole run), its steps run
+# one at a time, and the scripts that take the lane themselves take the VM's own.
+# The first boot of the image and the scripts' first fetches.
+py313	python3 -I -B /way/payload/py313-check.py .
+toolroot	sh tools/fetch-toolroot.sh
+kernel-source	WL_KERNEL_OFFLINE=1 sh tools/fetch-kernel.sh && git -C linux am -q "$PWD"/kernel/series/*.patch && sh tools/check-series.sh
+instance-base	sh tools/instance/prepare.sh
+# The standard image (docs/interfaces/way-image.md) and its walk.
+image-build	sh image/build.sh
+image-walk	sh tests/way-image/run.sh
+# The Secure Boot image (docs/interfaces/way-secureboot.md) and its walks.
+secureboot-build	sh image/secureboot/build.sh
+secureboot-walk	sh tests/way-secureboot/run.sh
+secureboot-walk-uefi	WAY_SECUREBOOT_MODE=uefi sh tests/way-secureboot/run.sh
+secureboot-walk-bios	WAY_SECUREBOOT_MODE=bios sh tests/way-secureboot/run.sh
+secureboot-refusals	sh tests/way-secureboot/refusals.sh
+# The agentic image (docs/interfaces/way-agentic.md) and its walk.
+agentic-build	sh services/agentic/image.sh
+agentic-walk	sh tests/way-agentic/image.sh
+# The release test image and its suite (docs/interfaces/way-release.md), as far as it goes.
+release	sh tests/way-release/all.sh
+# The host tools suite.
+host-tools	WL_TOOLS_TEST_SCRATCH=$PWD/local/tmp/t sh tests/way-tools/run.sh

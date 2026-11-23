@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The Debian packages of the clean Debian 13 VM (tools/debvm/provision.sh installs them from the
+# pinned snapshot with --no-install-recommends; versions come from the snapshot's pinned indexes).
+# Derived from what the default path calls OUTSIDE the tool root (tools/toolroot-packages.list
+# supplies the compilers, Rust, bindgen and clang, the boot and image tools, python3-pefile,
+# debugfs, mtools, dosfstools, the compressors, openssl, busybox and swtpm).
+# A line: <package> <the program, module or word it gives> <a file of this tree that calls it>...
+# (tests/way-debvm/host-test.sh checks that each file exists and names that word; a package may
+# have several lines).
+# Not here, on purpose: ovmf (the Debian base makes its firmware files in the builder guest,
+# image/secureboot/debian-loader.sh), swtpm and python3-pefile (the tool root's), gcc, rustc and
+# cargo (the tool root's; product programs and kernels are compiled in the builder guest), curl
+# (tools/fetch-kernel.sh runs offline, tools/instance/fetch-image.sh is not run), socat
+# (screenshots of the desktop walks only).
+qemu-system-x86 qemu-system-x86_64 tools/run-vm.sh tools/instance/boot.sh
+qemu-utils qemu-img tools/instance/run-instance.sh tests/way-reprobuild/check.py
+python3 python3 tools/fetch-toolroot.sh image/build.sh
+python3-cryptography cryptography tools/release/signatures.py tools/key-absent.py tools/preview-kernels.py
+sbsigntool sbverify tools/release/release.py tests/way-release/host.py
+sbsigntool sbattach tools/release/audit.py
+git git tools/fetch-kernel.sh tools/check-series.sh
+make make tools/build-kernel.sh
+fdisk sfdisk tools/instance/debian/image-kernel.sh tests/way-tools/image-shutdown.py
+gdisk sgdisk tests/way-release/fixtures.py
+cpio cpio tests/way-tools/long-record.sh tests/way-tools/poweroff-warning.sh
+dbus-user-session systemd-run tools/run-vm.sh tools/instance/boot.sh
+util-linux flock tools/kernel-variant.sh tools/build-kernel.sh
+procps ps tools/kernel-variant.sh
+xz-utils xz tools/fetch-kernel.sh
+ca-certificates https tools/fetch-toolroot.py
+e2fsprogs mkfs.ext4 tools/instance/run-instance.sh

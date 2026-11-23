@@ -1,0 +1,112 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# GUEST ONLY: run B of the clean Debian 13 VM, as the payload's run.sh (tools/debvm/demonstrate.sh
+# stages it). Root only mounts the scratch disk, places the three inputs, starts the account's
+# user manager and trims the disk between steps; every step runs as the base's ordinary account
+# (in group kvm since run A), with Debian's default PATH for a user and nothing of this project
+# set: HOME, USER, LOGNAME, PATH, LANG, the account's runtime folder and bus, and a TMPDIR of its
+# own under the checkout's local/tmp (the root disk is small; the scratch disk holds the work).
+# The steps are tools/debvm/steps.tsv (a name, a tab, a command run by sh in the checkout), in
+# order; a failing step is recorded and the next one still runs. Evidence: $WAY_RESULTS/demo/.
+say() { echo "WAY-DEBVM $*"; }
+die() { echo "WAY-DEBVM FAILED $*"; exit 1; }
+P=/way/payload
+[ -f $P/.way-base ] || die "no base record"
+. $P/.way-base
+[ "${WL_INSTANCE_DIST:-}" = debian ] || die "not the Debian base"
+user=${WL_INSTANCE_USER:-}
+uid=$(id -u "$user" 2>/dev/null) || die "no account $user"
+home=$(getent passwd "$user" | cut -d : -f 6)
+runtime=/run/user/$uid
+out=$WAY_RESULTS/demo
+mkdir -p "$out"
+commit=$(cat $P/commit)
+folder=$(sed -n 's/^folder=\([^ ]*\) .*/\1/p' $P/image)
+image=$(sed -n 's/.* image=\([^ ]*\)$/\1/p' $P/image)
+W=/srv/wl
+C=$W/waylinux
+
+# The record of the environment first: what run A installed is still all there is.
+dpkg-query -W -f '${Package}\t${Version}\t${Architecture}\t${db:Status-Abbrev}\n' | LC_ALL=C sort > "$out/packages.tsv"
+cp /etc/way-debvm/packages.tsv "$out/packages-run-a.tsv" 2>/dev/null || die "no record of run A in the layer"
+cp /etc/way-debvm/policy.txt /etc/way-debvm/system.txt "$out/" 2>/dev/null
+cmp -s "$out/packages.tsv" "$out/packages-run-a.tsv" || die "the installed packages differ from run A's record"
+{
+    echo "commit $commit"
+    echo "debian_version $(cat /etc/debian_version)"
+    echo "kernel $(uname -r)"
+    echo "python3 $(python3 --version 2>&1)"
+    echo "cpus $(nproc) memory_kib $(awk '/^MemTotal/ { print $2 }' /proc/meminfo)"
+    echo "kvm $(cat /etc/modules-load.d/way-debvm.conf) nested=$(cat /sys/module/kvm_*/parameters/nested 2>/dev/null | head -n 1)"
+} > "$out/environment.txt"
+sed 's/^/WAY-DEBVM environment /' "$out/environment.txt"
+[ -c /dev/kvm ] || die "no /dev/kvm in the VM"
+
+# The inputs, checked again here.
+(cd $P/inputs && sha256sum -c --quiet ../inputs.sha256) || die "an input differs from its staged digest"
+cp $P/inputs.sha256 "$out/"
+mkdir -p $W
+mount /dev/disk/by-label/way-scratch $W || die "no scratch disk"
+chown "$user:" $W
+systemctl start "user@$uid.service" || die "the user manager of $user"
+n=0
+until [ -S "$runtime/bus" ] || [ $n -ge 30 ]; do sleep 1; n=$((n + 1)); done
+[ -S "$runtime/bus" ] || die "no session bus for $user"
+
+# as_user <log> <command>: the command, by sh, in the checkout (or $W before it exists), as the
+# account, with the environment above only.
+as_user() {
+    _log=$1 _cmd=$2 _tmp=$C/local/tmp/debvm-$3
+    _dir=$C
+    [ -d "$C" ] || _dir=$W
+    [ ! -d "$C" ] || runuser -u "$user" -- mkdir -p "$_tmp"
+    [ -d "$C" ] || _tmp=$W
+    runuser -u "$user" -- env -i HOME="$home" USER="$user" LOGNAME="$user" \
+        PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 XDG_RUNTIME_DIR="$runtime" \
+        DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" TMPDIR="$_tmp" \
+        sh -c 'cd "$1" && exec prlimit --core=1:1 -- sh -c "$2"' as-user "$_dir" "$_cmd" > "$_log" 2>&1
+}
+
+# The checkout: main from the bundle, no network; the inputs where the scripts look for them.
+as_user "$out/clone.log" "git clone -q --branch main $P/inputs/main.bundle $C && git -C $C rev-parse HEAD" setup ||
+    die "the clone of the bundle"
+[ "$(tail -n 1 "$out/clone.log")" = "$commit" ] || die "the checkout is not main at $commit"
+as_user "$out/setup.log" "git config --global user.name 'WayLinux VM' && git config --global user.email vm@example.invalid &&
+    mkdir -p local/downloads/$folder && cp $P/inputs/$image local/downloads/$folder/ && chmod a-w local/downloads/$folder/$image &&
+    cp $P/inputs/linux-*.tar.xz $P/inputs/sha256sums.asc local/downloads/" setup || die "placing the inputs"
+say "checkout main $commit"
+
+# The steps.
+: > "$out/steps.txt"
+failed=0
+tab=$(printf '\t')
+grep -v -e '^#' -e '^[[:space:]]*$' $P/steps.tsv > /run/way-debvm-steps
+while IFS=$tab read -r name command; do
+    [ -n "$name" ] && [ -n "$command" ] || continue
+    used=$(df -P $W | awk 'NR == 2 { sub(/%$/, "", $5); print $5 }')
+    if [ "$used" -gt 85 ]; then
+        echo "STEP $name status=not-run reason=scratch-disk-${used}%" >> "$out/steps.txt"
+        say "STEP $name not run: the scratch disk is ${used}% full"
+        failed=$((failed + 1))
+        continue
+    fi
+    mkdir -p "$out/$name"
+    printf '%s\n' "$command" > "$out/$name/command"
+    say "STEP $name start: $command"
+    start=$(date +%s)
+    status=0
+    as_user "$out/$name/log" "$command" "$name" < /dev/null || status=$?
+    seconds=$(( $(date +%s) - start ))
+    tail -n 200 "$out/$name/log" > "$out/$name/tail"
+    grep -a -E 'PASS|FAIL|refused|WAY-[A-Z]|^[a-z][a-z0-9/._-]*: ' "$out/$name/log" | tail -n 400 > "$out/$name/verdicts"
+    # The whole log stays on the scratch disk only when it is large; the results disk is bounded.
+    [ "$(stat -c %s "$out/$name/log")" -le 33554432 ] || { mv "$out/$name/log" "$W/$name.log"; echo moved > "$out/$name/log-moved"; }
+    echo "STEP $name status=$status seconds=$seconds" >> "$out/steps.txt"
+    say "STEP $name status=$status seconds=$seconds"
+    tail -n 3 "$out/$name/verdicts" | sed "s/^/WAY-DEBVM $name: /"
+    [ "$status" -eq 0 ] || failed=$((failed + 1))
+    fstrim $W > /dev/null 2>&1 || :
+    df -BM --output=size,used,avail $W | awk -v s="$name" 'NR == 2 { print "WAY-DEBVM disk after " s ": size=" $1 " used=" $2 " available=" $3 }'
+done < /run/way-debvm-steps
+say "DONE steps=$(wc -l < "$out/steps.txt") failed=$failed"
+[ "$failed" -eq 0 ]

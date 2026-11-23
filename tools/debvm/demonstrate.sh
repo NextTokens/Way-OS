@@ -1,0 +1,138 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Run B of the clean Debian 13 VM (tools/debvm/README.md): the layer run A kept
+# (tools/debvm/make-vm.sh) booted once, long, with nested virtualisation; inside it, as its
+# ordinary user and with nothing set, the default build, tests and walks of every variant
+# (tools/debvm/steps.tsv, run by tools/debvm/guest-demonstrate.sh). From this machine it takes
+# three inputs and nothing else: a bundle of main, the pinned cloud image and the pinned kernel
+# release with kernel.org's list, each checked here (tools/debvm/common.sh) and again in the VM.
+# The evidence (every step's command, status, time, verdict lines and log tail; the package record;
+# the commit; the inputs' digests) comes back on the results disk and is copied to
+# local/tmp/debvm/evidence/<layer>/demonstrate-<time>/ with SUMMARY.txt.
+#
+# Usage, under the heavy lane (it also holds one of the two kernel build slots for its whole run,
+# as it builds kernels inside):
+#   flock -x local/locks/lane-heavy.lock prlimit --core=1:1 -- sh tools/debvm/demonstrate.sh
+#   sh tools/debvm/demonstrate.sh --stage-only <new folder>   stage the payload only
+# The run is ended (TERM to its runner) when the drive passes 85%; it starts only at 75% or below.
+set -eu
+unset CDPATH
+WL=$(cd -P -- "$(dirname -- "$0")/../.." && pwd -P)
+cd "$WL"
+. "$WL/tools/debvm/common.sh"
+usage() { echo "usage: demonstrate.sh [--stage-only <new folder>]" >&2; exit 2; }
+stage=
+case "${1:-}" in
+--stage-only) [ $# -eq 2 ] || usage; stage=$2 ;;
+'') [ $# -eq 0 ] || usage ;;
+*) usage ;;
+esac
+WL_INSTANCE_DIST=debian
+export WL_INSTANCE_DIST
+. "$WL/tools/instance/base.sh"
+. "$WL/kernel/base.env"
+layer=$(debvm_layer)
+TARBALL=$WL/local/downloads/linux-$WL_KERNEL_VERSION.tar.xz
+SUMS=$WL/local/downloads/sha256sums.asc
+
+# stage_payload <new folder>: run.sh, bases, steps.tsv, py313-check.py, commit, layer, and
+# inputs/ with the three inputs and their digests. Nothing else.
+stage_payload() {
+    [ ! -e "$1" ] && [ ! -L "$1" ] || debvm_fail "the payload folder $1 exists already"
+    commit=$(git -C "$WL" rev-parse --verify -q 'refs/heads/main^{commit}') || debvm_fail "no branch main"
+    mkdir -p -- "$1/inputs"
+    git -C "$WL" bundle create -q "$1/inputs/main.bundle" refs/heads/main 2> /dev/null ||
+        debvm_fail "the bundle of main could not be made"
+    debvm_check_bundle "$1/inputs/main.bundle" "$commit" || debvm_fail "the bundle is not main at $commit"
+    debvm_check_image "$INSTANCE_IMAGE" || debvm_fail "refused: the image"
+    debvm_check_kernel "$TARBALL" "$SUMS" || debvm_fail "refused: the kernel release"
+    cp "$INSTANCE_IMAGE" "$1/inputs/$WL_INSTANCE_IMAGE"
+    cp "$TARBALL" "$SUMS" "$1/inputs/"
+    # The copies, checked as staged (a copy is what goes in).
+    debvm_check_image "$1/inputs/$WL_INSTANCE_IMAGE" || debvm_fail "refused: the staged image"
+    debvm_check_kernel "$1/inputs/${TARBALL##*/}" "$1/inputs/sha256sums.asc" || debvm_fail "refused: the staged kernel release"
+    (cd "$1/inputs" && sha256sum -- * > ../inputs.sha256)
+    install -m 755 "$WL/tools/debvm/guest-demonstrate.sh" "$1/run.sh"
+    install -m 644 "$WL/tools/debvm/steps.tsv" "$WL/tools/debvm/py313-check.py" "$1/"
+    printf 'debian\n' > "$1/bases"
+    printf '%s\n' "$commit" > "$1/commit"
+    printf '%s\n' "$layer" > "$1/layer"
+    printf 'folder=%s image=%s\n' "$WL_INSTANCE_FOLDER" "$WL_INSTANCE_IMAGE" > "$1/image"
+    chmod 755 "$1/inputs"
+    chmod 644 "$1/bases" "$1/commit" "$1/layer" "$1/image" "$1/inputs.sha256" "$1/inputs/"*
+}
+
+if [ -n "$stage" ]; then
+    stage_payload "$stage"
+    echo "debvm: staged run B of main $(cat "$stage/commit") on the layer $layer in $stage"
+    exit 0
+fi
+
+nested=$(debvm_nested) || debvm_fail "this machine offers no nested virtualisation"
+[ -w /dev/kvm ] || debvm_fail "/dev/kvm is not usable by this user"
+debvm_disk_start
+debvm_under_lane || debvm_fail "the VM is a heavy guest: run it under flock -x $WL/local/locks/lane-heavy.lock"
+[ -f "$INSTANCE_OUT/$layer.qcow2" ] || debvm_fail "no layer $layer: run A first (tools/debvm/make-vm.sh)"
+kernel=$(sh "$WL/tools/instance/debian/image-kernel.sh") || debvm_fail "the pinned image's own kernel could not be taken out of the image"
+
+# One of the two kernel build slots, held until this script exits (tools/build-kernel.sh's rule:
+# no more than two kernel builds at once on this machine; the VM builds kernels inside).
+mkdir -p "$WL/local/locks"
+exec 9>"$WL/local/locks/build.0"
+if ! flock -n 9; then
+    exec 9>"$WL/local/locks/build.1"
+    if ! flock -n 9; then
+        echo "debvm: two kernel builds are running; waiting for a slot" >&2
+        flock 9
+    fi
+fi
+
+when=$(date -u +%Y%m%dT%H%M%SZ)
+run=$DEBVM_DIR/$layer/demonstrate-$when
+mkdir -p "$DEBVM_DIR/$layer"
+mkdir -m 700 "$run"
+stage_payload "$run/payload"
+echo "debvm: run B of main $(cat "$run/payload/commit") on $layer ($nested)"
+WL_KERNEL_OUT=$kernel WL_INSTANCE_BASE=$layer WL_INSTANCE_NET=1 WL_VM_CPUS=12 WL_VM_MEMORY=24576 \
+    WL_VM_MEMORY_HEADROOM=3072 WL_INSTANCE_SCRATCH_SIZE=160G WL_INSTANCE_RESULTS_SIZE=4096M \
+    WL_VM_SECONDS=43200 sh "$WL/tools/instance/run-instance.sh" "$run/payload" > "$run/runner.log" 2>&1 &
+runner=$!
+# The drive's watch: above 85% the runner is ended (its own TERM trap removes its disks).
+(
+    while kill -0 "$runner" 2> /dev/null; do
+        p=$(debvm_disk_percent)
+        if [ -n "$p" ] && [ "$p" -gt "$DEBVM_STOP_PERCENT" ]; then
+            echo "debvm: the drive is $p% full, above $DEBVM_STOP_PERCENT%: run B ended" >> "$run/watch.log"
+            kill -TERM "$runner" 2> /dev/null
+            break
+        fi
+        sleep 60
+    done
+) &
+watch=$!
+status=0
+wait "$runner" || status=$?
+kill "$watch" 2> /dev/null || :
+wait "$watch" 2> /dev/null || :
+
+# The evidence: the results disk as it came back, the runner's log and serial log, the summary.
+evidence=$DEBVM_DIR/evidence/$layer/demonstrate-$when
+mkdir -p "$evidence"
+cp "$run/runner.log" "$run/payload/commit" "$run/payload/inputs.sha256" "$evidence/"
+[ ! -f "$run/watch.log" ] || cp "$run/watch.log" "$evidence/"
+if results=$(debvm_results "$run/runner.log") && [ -d "$results" ]; then
+    cp -R "$results/." "$evidence/"
+    [ ! -f "$(dirname "$results")/serial.log" ] || cp "$(dirname "$results")/serial.log" "$evidence/"
+fi
+{
+    echo "main $(cat "$run/payload/commit")"
+    echo "layer $layer"
+    echo "run-instance status=$status"
+    grep -h '^run-instance: ' "$run/runner.log" | tail -n 3
+    [ ! -f "$evidence/demo/steps.txt" ] || cat "$evidence/demo/steps.txt"
+} > "$evidence/SUMMARY.txt"
+# The payload's copies of the inputs are this run's alone: removed by their literal folder.
+rm -rf -- "${run:?}/payload/inputs"
+cat "$evidence/SUMMARY.txt"
+echo "debvm: evidence in $evidence"
+[ "$status" -eq 0 ]

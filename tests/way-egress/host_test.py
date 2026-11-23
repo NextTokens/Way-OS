@@ -1036,7 +1036,11 @@ def no_network_listener(tools):
         with open('/proc/net/unix') as f:
             unix = {line.split()[6]: line.split()[-1] for line in list(f)[1:] if len(line.split()) >= 8}
         check(inodes and not inodes & net, f'the relay holds a network socket: {inodes & net}')
-        check(any(unix.get(i) == str(env.sock) for i in inodes), 'the relay does not listen on its socket')
+        # The relay binds its socket by its name relative to its folder, from inside it
+        # (tools/egress-relay.py, listen): the kernel names it by that relative name, and the socket
+        # file is at its path.
+        check(any(unix.get(i) == env.sock.name for i in inodes) and stat.S_ISSOCK(os.lstat(env.sock).st_mode),
+              f'the relay does not listen on its socket: {sorted(unix[i] for i in inodes if i in unix)}')
         check(stat.S_IMODE(os.stat(env.folder).st_mode) == 0o700, 'the folder is not 0700')
     with_env(tools, body=body)
 
@@ -2318,6 +2322,55 @@ def helper_root(where, tools):
 def sh(root, script, *args, timeout=60):
     return subprocess.run(LIMITED + [str(timeout), 'sh', '-c', f'WL={root}; . "$WL/tools/instance/egress.sh"; ' + script, 'sh', *args],
                           capture_output=True, text=True)
+
+
+@case
+def deep_checkout(tools):
+    """A run folder deep in a checkout, its socket's path far longer than the 107 bytes a socket
+    address holds: the helper starts the relay there, the connector reaches it (a tunnel refused
+    and recorded, its slot file in the deep folder), the seal, the stop and the judge work as in a
+    short one, and a connector that cannot reach the relay leaves its mark in the deep folder."""
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    where = Path(tempfile.mkdtemp(prefix='d', dir=SCRATCH))
+    try:
+        deep = where / ('deep-' + 'd' * 70) / ('checkout-' + 'c' * 70)
+        deep.mkdir(parents=True)
+        root = helper_root(deep, tools)
+        run = deep / 'run'
+        run.mkdir()
+        check(len(os.fsencode(str(run / 'egress/sock'))) > 200, 'the case\'s socket path is not deep enough')
+        script = r'''
+egress_start "$1" debian 30 || exit 10
+[ -S "$(egress_socket)" ] || exit 11
+printf 'CONNECT deb.debian.org:443 HTTP/1.1\r\n\r\n' | "$EGRESS_CONNECT" "$EGRESS_SOCK" | head -c 12; echo
+[ -f "$1/egress/slot-0" ] || exit 17
+egress_seal || exit 16
+egress_stop || exit 12
+[ ! -e "$1/egress/sock" ] || exit 15
+egress_judge case debian
+echo "judge=$?"
+'''
+        p = sh(root, script, str(run))
+        out = p.stdout.splitlines()
+        check(p.returncode == 0 and len(out) >= 3, f'the helper did not run from a deep folder: {p.returncode} {p.stdout} {p.stderr}')
+        check(out[:1] == ['HTTP/1.1 403'], f'the connector did not reach the relay from a deep folder: {out[:1]} {p.stderr}')
+        check(len(out) >= 3 and out[1].startswith('WAY-VERDICT egress/case FAIL') and 'sealed=yes' in out[1]
+              and out[2] == 'judge=1' and 'not-listed' in p.stderr, f'the judge of a deep run: {out[1:]} {p.stderr}')
+        # A connector whose relay is not there: its mark in the deep folder, its word "unreached".
+        lone = deep / ('lone-' + 'l' * 40)
+        lone.mkdir(mode=0o700)
+        connector = run / 'egress/connect'
+        q = subprocess.run(LIMITED + ['20', str(connector), str(lone / 'sock')], input=b'', capture_output=True)
+        check(q.returncode == 1 and (lone / 'overflow').read_text() == 'unreached' and (lone / 'slot-0').exists(),
+              f'the connector without a relay in a deep folder: {q.returncode} {sorted(x.name for x in lone.iterdir())}')
+        # The relay itself, on a deep path: a name too long even through its folder is still refused.
+        long_name = lone / ('x' * 120)
+        p = subprocess.run(LIMITED + ['20', 'python3', '-I', str(root / 'tools/egress-relay.py'), '--socket', str(long_name),
+                                      '--record', str(deep / 'r.log'), '--list', 'debian'], capture_output=True, text=True)
+        check(p.returncode == 3 and 'path is' in p.stderr and not os.path.lexists(long_name),
+              f'a socket name too long for an address was taken: {p.returncode} {p.stderr}')
+    finally:
+        shutil.rmtree(where, ignore_errors=True)
 
 
 @case

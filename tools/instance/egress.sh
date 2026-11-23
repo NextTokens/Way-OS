@@ -21,8 +21,10 @@
 #   The relay watches a pipe whose writing end this shell holds open on descriptor 8 (and
 #   every program it starts after, the emulator among them): when the last of them ends, so
 #   does the relay. Returns once the relay listens; fails, with the reason on stderr, when the
-#   run folder's path holds a character the emulator's option cannot carry, when the socket's
-#   path is too long, when the connector does not build or the relay does not start.
+#   run folder's path holds a character the emulator's option cannot carry, when the connector
+#   does not build or the relay does not start. The run folder may lie at any depth: the relay
+#   and the connector enter the socket's verified folder (fchdir to its descriptor) and bind or
+#   connect by the relative name sock, so its path is not held to the 107 bytes of an address.
 #   Sets EGRESS_SOCK, EGRESS_CONNECT, EGRESS_RECORD, EGRESS_PID (the time limit's process, this
 #   shell's child) and EGRESS_RELAY_PID (the relay's own, from its record).
 # egress_socket
@@ -85,8 +87,6 @@ egress_start() {
     EGRESS_CONNECT=$EGRESS_DIR/connect
     EGRESS_RECORD=$1/egress.log
     EGRESS_STATUS=""
-    [ "$(printf '%s' "$EGRESS_SOCK" | wc -c)" -le 107 ] ||
-        { egress_fail "the socket path $EGRESS_SOCK is longer than the 107 bytes a socket address holds"; return 1; }
     mkdir -m 700 "$EGRESS_DIR" || { egress_fail "cannot make $EGRESS_DIR (it must not exist)"; return 1; }
     prlimit --core=1:1 timeout 120 cc -O2 -Wall -Wextra -Werror -o "$EGRESS_CONNECT" "$EGRESS_TOOLS/egress-connect.c" ||
         { egress_fail "tools/egress-connect.c did not build"; return 1; }

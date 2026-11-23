@@ -41,6 +41,15 @@
  * guest. The constants can be set when it is built (-D), which the host test does to keep its
  * waits short.
  *
+ * The socket's path may be longer than the 107 bytes a socket address holds (a run folder deep in
+ * a checkout): the socket's folder is opened once, as a descriptor that does not follow a link
+ * (O_PATH | O_DIRECTORY | O_NOFOLLOW), and everything in it is reached through that descriptor:
+ * the slot files and the mark by openat, the socket by its RELATIVE name after fchdir to it. Only
+ * the socket's own name must fit a socket address. The working folder is not restored: after the
+ * fchdir the program resolves no path at all (it moves bytes between descriptors, and the mark of
+ * a relay it could not reach is made with openat on the folder's descriptor), and it is a process
+ * of its own, started for this one connection.
+ *
  * Exit status: 0 when both directions are done (each passed its end on, or its destination
  * closed: the relay's full close with a guest still sending ends so); 1 when the socket could not
  * be reached, or a read or write failed otherwise than by a closed peer; 2 when called wrongly; 3
@@ -58,6 +67,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <time.h>
+#include <limits.h>
 #include <unistd.h>
 
 #ifndef IDLE_SECONDS
@@ -80,18 +90,17 @@
 #endif
 #define BUFFER 65536
 
+/* The socket's folder, opened once in main(): what the program makes there goes through it. */
+static int folder_fd = -1;
+
 /* The one overflow mark in the socket's folder, made once: later ones find it there and add nothing. */
 static void mark(const char *path, size_t len, const char *word)
 {
-	char name[sizeof(((struct sockaddr_un *)0)->sun_path) + 16];
-	size_t folder = len;
 	int fd;
 
-	while (folder > 0 && path[folder - 1] != '/')
-		folder--;
-	if (folder <= 1 || snprintf(name, sizeof(name), "%.*soverflow", (int)folder, path) >= (int)sizeof(name))
+	if (folder_fd < 0 || len == 0 || path[0] != '/')
 		return;
-	fd = open(name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+	fd = openat(folder_fd, "overflow", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
 	if (fd < 0)
 		return;
 	if (write(fd, word, strlen(word)) < 0) {
@@ -125,19 +134,16 @@ static long long now_ms(void)
 /* One of the SLOTS lock files in the socket's folder, held until the program ends; -1 if none is free. */
 static int take_slot(const char *path, size_t len)
 {
-	char name[sizeof(((struct sockaddr_un *)0)->sun_path) + 16];
-	size_t folder = len;
+	char name[32];
 
-	while (folder > 0 && path[folder - 1] != '/')
-		folder--;
-	if (folder <= 1)
+	if (folder_fd < 0 || len == 0 || path[0] != '/')
 		return -2;
 	for (int i = 0; i < SLOTS; i++) {
 		int fd;
 
-		if (snprintf(name, sizeof(name), "%.*sslot-%d", (int)folder, path, i) >= (int)sizeof(name))
+		if (snprintf(name, sizeof(name), "slot-%d", i) >= (int)sizeof(name))
 			return -2;
-		fd = open(name, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+		fd = openat(folder_fd, name, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
 		if (fd < 0)
 			return -2;
 		if (flock(fd, LOCK_EX | LOCK_NB) == 0)
@@ -322,6 +328,8 @@ int main(int argc, char **argv)
 {
 	struct rlimit core = { 1, 1 };
 	struct sockaddr_un addr;
+	char folder[PATH_MAX];
+	const char *base;
 	int s, devnull, slot;
 	size_t len;
 
@@ -334,8 +342,21 @@ int main(int argc, char **argv)
 	if (argc != 2 || argv[1][0] != '/')
 		return 2;
 	len = strlen(argv[1]);
-	if (len >= sizeof(addr.sun_path))
+	/* The socket's folder (the path up to its last slash, "/" for one at the root) and its name. */
+	base = strrchr(argv[1], '/') + 1;
+	if (len >= sizeof(folder) || *base == '\0')
 		return 2;
+	memcpy(folder, argv[1], (size_t)(base - argv[1]));
+	folder[base - argv[1] > 1 ? base - argv[1] - 1 : 1] = '\0';
+	folder_fd = open(folder, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (folder_fd < 0)
+		return 1;
+	/* The socket by its name relative to its folder: a name too long for an address is a wrong call. */
+	memset(&addr, 0, sizeof(addr));
+	addr.sun_family = AF_UNIX;
+	if (strlen(base) >= sizeof(addr.sun_path))
+		return 2;
+	memcpy(addr.sun_path, base, strlen(base));
 	signal(SIGPIPE, SIG_IGN);
 	alarm(LIFE_SECONDS + 10);
 	slot = take_slot(argv[1], len);
@@ -346,11 +367,8 @@ int main(int argc, char **argv)
 	if (slot < 0)
 		return 1;
 
-	memset(&addr, 0, sizeof(addr));
-	addr.sun_family = AF_UNIX;
-	memcpy(addr.sun_path, argv[1], len);
 	s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-	if (s < 0 || reach(s, &addr) != 0) {
+	if (s < 0 || fchdir(folder_fd) != 0 || reach(s, &addr) != 0) {
 		mark(argv[1], len, "unreached");
 		return 1;
 	}

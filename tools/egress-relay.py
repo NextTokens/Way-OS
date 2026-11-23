@@ -740,10 +740,16 @@ def options(argv):
 
 
 def listen(path):
+    """Listen on the socket <path>: its folder only this user may enter, the name new there.
+
+    The path may be longer than a socket address holds (a run folder deep in a checkout): the
+    socket is bound by its RELATIVE name from inside its folder. The folder is opened as a
+    descriptor that does not follow a link, must be the very folder that was checked (its device
+    and inode), and is entered with fchdir for the bind alone: the working folder is restored right
+    after, so nothing later resolves a path against it. Only the socket's own name must fit a
+    socket address."""
     if not os.path.isabs(path) or '\0' in path:
         raise Unstartable(f'the socket {path!r} is not an absolute path')
-    if len(os.fsencode(path)) > SUN_PATH:
-        raise Unstartable(f'the socket path is {len(os.fsencode(path))} bytes; a socket address holds {SUN_PATH}')
     folder = os.path.dirname(path)
     try:
         st = os.lstat(folder)
@@ -753,8 +759,33 @@ def listen(path):
         raise Unstartable(f'the socket folder {folder} must be a folder of this user that only this user may enter (mode 0700)')
     if os.path.lexists(path):
         raise Unstartable(f'the socket {path} exists already')
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM | socket.SOCK_CLOEXEC)
-    s.bind(path)
+    name = os.path.basename(path)
+    if len(os.fsencode(name)) > SUN_PATH:
+        raise Unstartable(f'the socket path is {len(os.fsencode(name))} bytes as a name in its folder ({name[:16]!r}...); '
+                          f'a socket address holds {SUN_PATH}')
+    try:
+        folder_fd = os.open(folder, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError as error:
+        raise Unstartable(f'the socket folder {folder} cannot be opened: {error}') from None
+    try:
+        held = os.fstat(folder_fd)
+        if (held.st_dev, held.st_ino) != (st.st_dev, st.st_ino):
+            raise Unstartable(f'the socket folder {folder} changed while it was checked')
+        try:
+            back = os.open('.', os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+        except OSError as error:
+            raise Unstartable(f'the working folder cannot be held to come back to: {error}') from None
+        try:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM | socket.SOCK_CLOEXEC)
+            os.fchdir(folder_fd)
+            try:
+                s.bind(name)
+            finally:
+                os.fchdir(back)
+        finally:
+            os.close(back)
+    finally:
+        os.close(folder_fd)
     s.listen(64)
     s.setblocking(False)
     return s, os.lstat(path)

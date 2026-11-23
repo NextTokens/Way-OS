@@ -1579,6 +1579,22 @@ class ToolrootCcTest(unittest.TestCase):
         result = self.run_cc('rustc', args, root)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(argv_file.read_text().splitlines()[1:-2], args)
+        # The one -C linker= accepted is the wrapper's own cc (cargo-kernel names it as cargo's
+        # target linker for clippy's driver); a cc named so elsewhere, or an empty one, is not.
+        own = self.wrapper_dir / 'cc'
+        result = self.run_cc('rustc', ['-C', f'linker={own}', 'main.rs', '-o', 'main'], root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(argv_file.read_text().splitlines()[-1], f'linker={own}')
+        alias = Path(self.tmp.name) / 'linker-alias'
+        alias.mkdir(exist_ok=True)
+        other = alias / 'other-cc'
+        other.write_text('#!/bin/sh\nexit 1\n', encoding='ascii')
+        if not (alias / 'cc').is_symlink():
+            (alias / 'cc').symlink_to(other)
+        for value in (f'linker={alias / "cc"}', 'linker=', 'linker=cc'):
+            result = self.run_cc('rustc', ['-C', value, 'main.rs', '-o', 'main'], root)
+            self.assertNotEqual(result.returncode, 0, value)
+            self.assertIn('the wrapper sets the only linker', result.stderr, value)
 
     def test_rustc_empty_path_entry_cannot_take_compiler_from_current_folder(self):
         here = Path(self.tmp.name) / 'current-rustc'
@@ -2009,6 +2025,48 @@ HOST_RUN = ROOT / 'local/toolroot-debian/host-run'
 QEMU_NAMES = ('qemu-img', 'qemu-io', 'qemu-nbd', 'qemu-system-x86_64')
 # Every name of tools/toolroot-bin that runs a [host-run] program.
 HOST_RUN_NAMES = QEMU_NAMES + ('sfdisk', 'debugfs')
+
+
+class CargoKernelClippyTest(unittest.TestCase):
+    """cargo-kernel clippy, for real, on a crate with a build.rs, with nothing set and a PATH whose
+    first folder holds failing stand-ins for the machine's compilers and linkers: clippy's driver
+    links the build script in-process (never through kernel/rustc), and must link it with the
+    tool root's wrapper cc, never a cc or ld it finds on PATH."""
+
+    KBIN = ROOT / 'local/toolroot-debian/kernel-rust/usr/bin'
+
+    @unittest.skipUnless((KBIN / 'cargo-clippy').is_file() and (KBIN / 'clippy-driver').is_file(),
+                         'the Debian tool root has no kernel Rust clippy (run sh tools/fetch-toolroot.sh)')
+    def test_clippy_links_build_scripts_with_the_tool_roots_cc(self):
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as name:
+            work = Path(name)
+            crate = work / 'crate'
+            (crate / 'src').mkdir(parents=True)
+            (crate / 'Cargo.toml').write_text('[package]\nname = "clippy-buildrs"\nversion = "0.1.0"\n'
+                                              'edition = "2021"\nbuild = "build.rs"\n\n[workspace]\n',
+                                              encoding='ascii')
+            (crate / 'build.rs').write_text('fn main() { println!("cargo:rerun-if-changed=build.rs"); }\n',
+                                            encoding='ascii')
+            (crate / 'src/lib.rs').write_text('pub fn one() -> u32 { 1 }\n', encoding='ascii')
+            trap = work / 'machine'
+            trap.mkdir()
+            marker = work / 'machine-used'
+            for tool in ('cc', 'gcc', 'ld', 'ld.bfd', 'x86_64-linux-gnu-gcc', 'x86_64-linux-gnu-ld', 'c++', 'g++'):
+                (trap / tool).write_text(f'#!/bin/sh\necho "{tool} $*" >> {marker}\nexit 1\n', encoding='ascii')
+                (trap / tool).chmod(0o755)
+            tmp = work / 'tmp'
+            tmp.mkdir()
+            env = {'HOME': os.environ.get('HOME', '/'), 'LC_ALL': 'C', 'TMPDIR': str(tmp),
+                   'PATH': f'{trap}:/usr/bin:/bin', 'CARGO_TARGET_DIR': str(work / 'target')}
+            result = subprocess.run(['sh', str(ROOT / 'tools/toolroot-bin/cargo-kernel'), 'clippy', '--offline',
+                                     '--manifest-path', str(crate / 'Cargo.toml')], env=env, cwd=crate, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600, check=False)
+            used = marker.read_text() if marker.exists() else ''
+            self.assertEqual(used, '', 'clippy reached a compiler or linker on PATH: ' + used + result.stderr[-600:])
+            self.assertEqual(result.returncode, 0, result.stderr[-1200:])
+            self.assertTrue(list((work / 'target').glob('debug/build/clippy-buildrs-*/build-script-build')),
+                            'no build script was linked')
 
 
 def clean_env(**extra):

@@ -27,7 +27,8 @@ native libraries) before its linker runs: -L in every form (-L path, -Lpath, -L 
 --extern name=path, --target given as a file, every input operand, and -C/--codegen
 link-arg= and link-args= (their values checked as the C compiler's arguments, by the rule
 above), -C profile-use= (a profile is an input that shapes the code). A caller's --sysroot
-and -C linker= are refused (the wrapper sets the only ones), and -C incremental= (a cache
+and -C linker= are refused (the wrapper sets the only ones; -C linker= naming exactly the cc beside
+this file, the one it sets itself, is accepted), and -C incremental= (a cache
 read as well as written). -Z options are not read here: the pinned compiler is a stable one,
 which refuses them itself, and the wrapper unsets RUSTC_BOOTSTRAP, which would allow them.
 Outputs (-o, --out-dir, --emit) are not checked. An @file (one argument a line, as rustc
@@ -207,7 +208,13 @@ def rust_search_path(root, value, what):
 def check_codegen(root, value):
     key, sep, rest = value.partition('=')
     if key == 'linker':
-        raise Refused(f'-C {value}: the wrapper sets the only linker')
+        # The one linker that is accepted is the wrapper's own cc (beside this file), which the
+        # wrapper sets last in any case; cargo-kernel names it as cargo's target linker so that
+        # clippy's driver, which links build scripts in-process, takes it too.
+        own = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cc'))
+        given = value.partition('=')[2]
+        if not given or os.path.realpath(given) != own:
+            raise Refused(f'-C {value}: the wrapper sets the only linker')
     if key == 'incremental':
         raise Refused(f'-C {value}: a compiler cache is read as well as written, and one another '
                       'compiler made is an input nobody checked')

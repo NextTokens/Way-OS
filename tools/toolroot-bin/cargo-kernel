@@ -98,10 +98,14 @@ RUSTDOC=$kbin/rustdoc
 CARGO_INCREMENTAL=0
 WL_TOOLROOT=$root
 # cargo finds its clippy (cargo-clippy, clippy-driver) on PATH: the tool root's first (both
-# required above for a clippy call).
-PATH=$kbin:$PATH
+# required above for a clippy call). clippy-driver compiles and links in-process, never through
+# kernel/rustc, so it is given the wrapper's cc as cargo's target linker (-C linker on every
+# compile, which the argument rule accepts for that cc alone); and the wrappers come next on PATH,
+# so no bare cc or ld lookup reaches the machine's.
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=$here/cc
+PATH=$kbin:$here:$PATH
 LD_LIBRARY_PATH="$root/kernel-rust/usr/lib/x86_64-linux-gnu:$root/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-export CARGO_HOME RUSTC RUSTDOC CARGO_INCREMENTAL WL_TOOLROOT PATH LD_LIBRARY_PATH
+export CARGO_HOME RUSTC RUSTDOC CARGO_INCREMENTAL WL_TOOLROOT PATH LD_LIBRARY_PATH CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER
 # No package from a registry or git: the crates' declared dependencies, read offline by the
 # same cargo (offline does not mean no registry: a cached registry or git crate builds offline).
 metadata=$("$cargo" metadata --offline --no-deps --format-version 1 ${manifest:+--manifest-path "$manifest"}) ||

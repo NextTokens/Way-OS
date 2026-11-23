@@ -2211,13 +2211,16 @@ class HostRunFailClosedTest(unittest.TestCase):
         self.assertEqual(shell, f':{own}:/usr/bin:/bin')
         self.assertEqual(toolroot_path.selected(':/usr/bin:/bin'), f':{own}:/usr/bin:/bin')
 
-    # (6) The earlier base's builders keep their own programs.
+    # (6) The earlier base's builders keep their own programs; the standard image's builder has no
+    # earlier base left (slice B) and selects always.
     def test_earlier_base_builders_do_not_select(self):
-        for rel in ('image/build.sh', 'image/secureboot/build.sh', 'services/agentic/image.sh'):
+        for rel, form in (('image/build.sh', '. "$WL/tools/toolroot-path.sh"'),
+                          ('image/secureboot/build.sh', '[ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || . '),
+                          ('services/agentic/image.sh', '[ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || . ')):
             lines = [line for line in (ROOT / rel).read_text(encoding='utf-8').splitlines()
                      if 'toolroot-path.sh' in line and not line.lstrip().startswith('#')]
             self.assertEqual(len(lines), 1, rel)
-            self.assertTrue(lines[0].startswith('[ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || . '), rel)
+            self.assertTrue(lines[0].startswith(form), rel)
 
     # The test interpreter (tests/way-tools/py313.sh): Debian's Python 3.13 through its own loader,
     # with -I too, and a child started through sys.executable runs it again.

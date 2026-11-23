@@ -124,8 +124,8 @@ tests/way-tools/source_guard_test.py	socket.socket()	1	mention	B10	fixture
 tests/way-tools/source_guard_test.py	urlopen	7	mention	B10	fixture
 tests/way-tools/source_guard_test.py	uvt-simplestreams-libvirt	1	mention	B10	fixture
 tests/way-tools/source_guard_test.py	vendor-name	10	mention	B10	fixture
-tests/way-tools/toolroot_test.py	cargo	13	mention	way-debrust	fixture
-tests/way-tools/toolroot_test.py	cargo	9	mention	way-debrust	comment
+tests/way-tools/toolroot_test.py	cargo	10	mention	way-debrust	comment
+tests/way-tools/toolroot_test.py	cargo	14	mention	way-debrust	fixture
 tests/way-tools/toolroot_test.py	rsync	1	mention	way-debcc	guard-text
 tests/way-tools/toolroot_test.py	rustup	1	mention	way-debrust	comment
 tests/way-tools/toolroot_test.py	rustup	2	mention	way-debrust	fixture
@@ -185,7 +185,7 @@ tools/release/guest-step.sh	apt-get	1	guest-pin	B7	Debian-only release and test-
 tools/sanitize-dryrun.py	git-remote	1	computed	B10	CLI source may name a remote repository; require a local-path check before cloning.
 tools/sanitize-dryrun.py	git-remote	1	mention	B10	local-data
 tools/sanitize-dryrun.py	git-remote	3	mention	B10	local-operand
-tools/toolroot-bin/cargo-kernel	cargo	11	mention	way-debrust	comment
+tools/toolroot-bin/cargo-kernel	cargo	12	mention	way-debrust	comment
 tools/toolroot-bin/cargo-kernel	cargo	2	mention	way-debrust	no-network
 tools/toolroot-bin/cargo-kernel	cargo	6	mention	way-debrust	diagnostic
 tools/toolroot-bin/cargo-kernel	cargo	6	mention	way-debrust	local-operand
@@ -193,3 +193,4 @@ tools/toolroot-bin/cargo-kernel	rustup	1	mention	way-debrust	comment
 tools/toolroot-bin/cargo-kernel	rustup	1	mention	way-debrust	diagnostic
 tools/toolroot-bin/rustc	rustup	1	mention	way-debrust	diagnostic
 tools/toolroot-bin/rustc	rustup	4	mention	way-debrust	comment
+tools/toolroot-bin/toolroot-args.py	cargo	1	mention	slice-B	comment

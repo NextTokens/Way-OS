@@ -10,90 +10,90 @@ brand/brand.py	1	comparison	'ubuntu': dict(
 brand/brand.py	1	comparison	elif base != 'ubuntu':
 brand/brand.py	1	comparison	summary = 'os-release, issue, legal, motd' if base == 'ubuntu' else 'os-release, issue, motd, dpkg vendor'
 image/brand-check.py	1	comparison	'ubuntu': dict(shown=SHOWN, packages=PACKAGES, paths=PATHS, boot_paths=BOOT_PATHS,
-image/brand-check.py	1	comparison	if base != 'ubuntu' and path.startswith('/usr/share/gnome-background-properties/'):
-image/brand-check.py	1	comparison	script = path.startswith('/etc/update-motd.d/') or base != 'ubuntu' and kind == 'root' and \
-image/brand-check.py	1	comparison	if base == 'ubuntu':
-image/brand-check.py	1	comparison	if args.base == 'ubuntu' and other_layout(raw) is not None:
 image/brand-check.py	1	comparison	f'{"" if args.base == "ubuntu" else ", base " + args.base})')
+image/brand-check.py	1	comparison	if args.base == 'ubuntu' and other_layout(raw) is not None:
+image/brand-check.py	1	comparison	if base != 'ubuntu' and path.startswith('/usr/share/gnome-background-properties/'):
+image/brand-check.py	1	comparison	if base == 'ubuntu':
+image/brand-check.py	1	comparison	script = path.startswith('/etc/update-motd.d/') or base != 'ubuntu' and kind == 'root' and \
 image/brand-stage.sh	1	selection	python3 "$WL/brand/brand.py" --base ubuntu stage "$work" "$(git -C "$WL" rev-parse HEAD)" >/dev/null
-image/brand.sh	1	comparison	grep -E '^(ubuntu-session|gnome-shell-ubuntu-extensions|yaru-.*|ubuntu-settings|ubuntu-wallpapers.*|plymouth-theme-ubuntu.*|ubuntu-desktop-minimal)$' || :)
-image/brand.sh	1	comparison	rm -f /usr/share/pixmaps/ubuntu-logo* /usr/share/applications/gnome-ubuntu-panel.desktop \
 image/brand.sh	1	comparison	/usr/share/gnome-shell/modes/ubuntu.json
 image/brand.sh	1	comparison	[ ! -e /usr/share/wayland-sessions/ubuntu.desktop ] || fail 'distributor session left'
+image/brand.sh	1	comparison	grep -E '^(ubuntu-session|gnome-shell-ubuntu-extensions|yaru-.*|ubuntu-settings|ubuntu-wallpapers.*|plymouth-theme-ubuntu.*|ubuntu-desktop-minimal)$' || :)
+image/brand.sh	1	comparison	rm -f /usr/share/pixmaps/ubuntu-logo* /usr/share/applications/gnome-ubuntu-panel.desktop \
 image/build-console.py	1	comparison	(('ubuntu', 'debian'), 'WAY-PACKAGES apparmor sync:', 1),
 image/build-console.py	1	comparison	(('ubuntu', 'debian', 'debian-fresh', 'debian-secureboot'), 'WAY-PACKAGES apparmor enforce:', 1),
 image/build-console.py	1	comparison	(('ubuntu', 'debian', 'debian-fresh', 'debian-secureboot'), 'WAY-PACKAGES apparmor seal-enforce:', 1),
 image/build-console.py	1	comparison	(('ubuntu', 'debian', 'debian-fresh', 'debian-secureboot'), 'WAY-PACKAGES apparmor seal:', 1),
 image/build-console.py	1	comparison	MODES = ('ubuntu', 'debian', 'debian-fresh', 'debian-secureboot', 'debian-agentic')
 image/build-console.py	1	comparison	if base != 'ubuntu':
-image/builder.sh	1	comparison	loginctl terminate-user ubuntu || :
 image/builder.sh	1	comparison	if id ubuntu >/dev/null 2>&1; then userdel -r ubuntu; fi
+image/builder.sh	1	comparison	loginctl terminate-user ubuntu || :
 image/guest/boot-purge.sh	1	comparison	rm -rf /boot/efi/EFI/ubuntu /boot/efi/EFI/BOOT
 image/packages/check.py	1	comparison	'ubuntu': dict(packages=ROOT / 'image/packages', sources=SOURCES,
+image/packages/check.py	1	comparison	('' if BASE == 'ubuntu' else
 image/packages/check.py	2	comparison	VENDOR = {'ubuntu': 'Ubuntu', 'debian': 'Debian'}
 image/packages/check.py	1	comparison	env = 'tools/instance/image.env' if BASE == 'ubuntu' else 'tools/instance/debian/image.env'
+image/packages/check.py	1	comparison	if (interpreter is not None or BASE == 'ubuntu') and (
 image/packages/check.py	3	comparison	if BASE != 'ubuntu':
 image/packages/check.py	7	comparison	if BASE == 'ubuntu':
 image/packages/check.py	1	comparison	policy = load_policy() if BASE != 'ubuntu' else None
-image/packages/check.py	1	comparison	if (interpreter is not None or BASE == 'ubuntu') and (
 image/packages/check.py	1	comparison	print(f'way-packages: PASS {image.name} {"" if BASE == "ubuntu" else "base=" + BASE + " "}kind={kind} packages={len(status)} '
-image/packages/check.py	1	comparison	('' if BASE == 'ubuntu' else
 image/secureboot/boot.sh	1	comparison	ubuntu) export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot} ;;
 image/secureboot/build-kernel.sh	1	comparison	ubuntu) default=$WL/local/tmp/way-secureboot ;;
-image/secureboot/build.sh	1	comparison	[ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || . "$WL/tools/toolroot-path.sh"  # the tool root's qemu-img (and the rest of tools/toolroot-bin) by name, on the Debian base
-image/secureboot/build.sh	1	refusal	ubuntu) ;;
 image/secureboot/build.sh	1	refusal	*) echo "image/secureboot/build.sh: no Secure Boot image for the base WL_INSTANCE_DIST=$WL_INSTANCE_DIST (ubuntu or debian)" >&2
+image/secureboot/build.sh	1	comparison	[ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || . "$WL/tools/toolroot-path.sh"  # the tool root's qemu-img (and the rest of tools/toolroot-bin) by name, on the Debian base
 image/secureboot/build.sh	1	selection	python3 image/brand-check.py --base ubuntu --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw"
+image/secureboot/build.sh	1	refusal	ubuntu) ;;
 image/secureboot/builder.sh	1	comparison	[ ! -e /boot/efi/EFI/ubuntu ] && [ ! -e /boot/efi/EFI/BOOT ] || {
-image/secureboot/keys.sh	1	comparison	ubuntu) _sb_scratch=${WL_SECUREBOOT_SCRATCH:-${WL:?}/local/tmp/way-secureboot} ;;
 image/secureboot/keys.sh	1	comparison	if [ "${WL_INSTANCE_DIST:-debian}" = ubuntu ]; then
-image/secureboot/prepare.sh	1	comparison	ubuntu) export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot} ;;
+image/secureboot/keys.sh	1	comparison	ubuntu) _sb_scratch=${WL_SECUREBOOT_SCRATCH:-${WL:?}/local/tmp/way-secureboot} ;;
 image/secureboot/prepare.sh	1	comparison	[ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || debian=1
-services/agentic/image.sh	1	comparison	[ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || . "$WL/tools/toolroot-path.sh"  # the tool root's qemu-img (and the rest of tools/toolroot-bin) by name, on the Debian base
-services/agentic/image.sh	1	refusal	ubuntu|debian) ;;
+image/secureboot/prepare.sh	1	comparison	ubuntu) export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot} ;;
 services/agentic/image.sh	1	refusal	*) echo "services/agentic/image.sh: WL_INSTANCE_DIST is ubuntu or debian, not $DIST" >&2; exit 2 ;;
-services/agentic/image.sh	8	comparison	if [ "$DIST" = ubuntu ]; then
-services/agentic/image.sh	1	comparison	[ "$DIST" = ubuntu ] || python3 -I image/packages/check.py --payload "$payload"
-services/agentic/image.sh	1	comparison	[ "$DIST" = ubuntu ] || builder_dir=$WL/local/build/instance-debian
-services/agentic/image.sh	1	comparison	ubuntu:0|debian:0) ;;
 services/agentic/image.sh	1	comparison	[ "$DIST" != ubuntu ] || qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$WL_IMAGE_OUT/way-agentic.new.qcow2"
-tests/way-apparmor/guard_test.sh	1	comparison	[ "$WAY_DIST" = ubuntu ] || {
+services/agentic/image.sh	1	comparison	[ "$DIST" = ubuntu ] || builder_dir=$WL/local/build/instance-debian
+services/agentic/image.sh	1	comparison	[ "$DIST" = ubuntu ] || python3 -I image/packages/check.py --payload "$payload"
+services/agentic/image.sh	1	comparison	[ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || . "$WL/tools/toolroot-path.sh"  # the tool root's qemu-img (and the rest of tools/toolroot-bin) by name, on the Debian base
+services/agentic/image.sh	8	comparison	if [ "$DIST" = ubuntu ]; then
+services/agentic/image.sh	1	comparison	ubuntu:0|debian:0) ;;
+services/agentic/image.sh	1	refusal	ubuntu|debian) ;;
 tests/way-apparmor/guard_test.sh	1	comparison	[ "$WAY_DIST" = ubuntu ] || \\'
-tests/way-brand/brand_test.py	1	selection	values = brand.conf(base='ubuntu')
-tests/way-brand/brand_test.py	1	selection	earlier(staged(work, 'ubuntu', env), values, env, work)
-tests/way-brand/brand_test.py	1	selection	diversions(base, work / 'ubuntu-divert', 'ubuntu')
+tests/way-apparmor/guard_test.sh	1	comparison	[ "$WAY_DIST" = ubuntu ] || {
 tests/way-brand/brand_test.py	1	selection	alternatives(tree, work / 'ubuntu-alternatives', 'ubuntu')
+tests/way-brand/brand_test.py	1	selection	diversions(base, work / 'ubuntu-divert', 'ubuntu')
+tests/way-brand/brand_test.py	1	selection	earlier(staged(work, 'ubuntu', env), values, env, work)
 tests/way-brand/brand_test.py	1	selection	packaged(staging, 'ubuntu')
-tests/way-brand/check_test.py	1	selection	values = brand.conf(base='ubuntu')
-tests/way-brand/check_test.py	1	selection	files = {path.lstrip('/'): text for path, (_mode, text) in brand.identity(values, BUILD, 'ubuntu').items()}
+tests/way-brand/brand_test.py	1	selection	values = brand.conf(base='ubuntu')
 tests/way-brand/check_test.py	1	selection	'usr/share/glib-2.0/schemas/90_waylinux-brand.gschema.override': brand.gschema_override(values, 'ubuntu'),
-tests/way-brand/check_test.py	2	selection	osrel = brand.os_release(brand.conf(base='ubuntu'), BUILD, 'ubuntu').encode()
-tests/way-brand/check_test.py	2	selection	case('identity-legal', 'identity', root={'etc/legal': brand.legal(brand.conf(base='ubuntu'), 'ubuntu') +
-tests/way-brand/check_test.py	1	selection	strict, out = run_check(disk, '--base', 'ubuntu')
-tests/way-brand/check_test.py	1	selection	builder, out_builder = run_check(disk, '--base', 'ubuntu', '--builder')
-tests/way-brand/check_test.py	1	vendor-word	ok = ok and not any(f'shown-name esp:/EFI/{folder}:' in out for folder in ('BOOT', 'Linux', 'ubuntu'))
-tests/way-brand/check_test.py	1	selection	earlier, said = run_check(disk, '--base', 'ubuntu')
 tests/way-brand/check_test.py	1	selection	('debian-output-odd-id', ['--base', 'ubuntu'], 'odd-id'),
-tests/way-brand/gate_test.py	1	comparison	('services/agentic/image.sh', 'python3 image/brand-check.py --base "$DIST" ', ('debian', 'ubuntu')),
+tests/way-brand/check_test.py	1	selection	builder, out_builder = run_check(disk, '--base', 'ubuntu', '--builder')
+tests/way-brand/check_test.py	2	selection	case('identity-legal', 'identity', root={'etc/legal': brand.legal(brand.conf(base='ubuntu'), 'ubuntu') +
+tests/way-brand/check_test.py	1	selection	earlier, said = run_check(disk, '--base', 'ubuntu')
+tests/way-brand/check_test.py	1	selection	files = {path.lstrip('/'): text for path, (_mode, text) in brand.identity(values, BUILD, 'ubuntu').items()}
+tests/way-brand/check_test.py	1	vendor-word	ok = ok and not any(f'shown-name esp:/EFI/{folder}:' in out for folder in ('BOOT', 'Linux', 'ubuntu'))
+tests/way-brand/check_test.py	2	selection	osrel = brand.os_release(brand.conf(base='ubuntu'), BUILD, 'ubuntu').encode()
+tests/way-brand/check_test.py	1	selection	strict, out = run_check(disk, '--base', 'ubuntu')
+tests/way-brand/check_test.py	1	selection	values = brand.conf(base='ubuntu')
 tests/way-brand/gate_test.py	2	comparison	('debian', 2, False), ('ubuntu', 0, True), ('ubuntu', 3, False)):
+tests/way-brand/gate_test.py	1	comparison	('services/agentic/image.sh', 'python3 image/brand-check.py --base "$DIST" ', ('debian', 'ubuntu')),
 tests/way-egress/host_test.py	1	selection	p = subprocess.run(LIMITED + ['20', sys.executable, '-I', str(tools.relay), '--print-list', 'ubuntu'],
-tests/way-image/apparmor-control.sh	1	comparison	ubuntu) step='python3 -I packages/guest.py sync make gcc libc6-dev libcurl4-openssl-dev' ;;
 tests/way-image/apparmor-control.sh	1	refusal	*) echo "apparmor control: WL_INSTANCE_DIST is debian or ubuntu, not $WL_INSTANCE_DIST" >&2; exit 2 ;;
-tests/way-image/run.sh	1	comparison	ubuntu) scratch=$WL/local/tmp/way-image ;;
+tests/way-image/apparmor-control.sh	1	comparison	ubuntu) step='python3 -I packages/guest.py sync make gcc libc6-dev libcurl4-openssl-dev' ;;
 tests/way-image/run.sh	1	refusal	*) echo "way-image: WL_INSTANCE_DIST is ubuntu or debian, not $WL_INSTANCE_DIST" >&2; exit 2 ;;
+tests/way-image/run.sh	1	comparison	ubuntu) scratch=$WL/local/tmp/way-image ;;
 tests/way-image/timer_set_test.py	1	comparison	for base in ('debian', 'ubuntu'):
-tests/way-image/walk.py	1	refusal	if BASE not in ('ubuntu', 'debian'):
+tests/way-image/walk.py	1	comparison	'ubuntu': ({'dpkg-db-backup.timer', 'e2scrub_all.timer', 'fstrim.timer', 'man-db.timer',
 tests/way-image/walk.py	1	comparison	*(['--scope', 'base:' + BASE] if BASE != 'ubuntu' else []),
-tests/way-image/walk.py	1	comparison	script = (self.FLUSH_SCRIPT if BASE == 'ubuntu' else self.FLUSH_SCRIPT_DEBIAN).format(token=self.flush_token)
 tests/way-image/walk.py	1	comparison	elif BASE == 'ubuntu':
 tests/way-image/walk.py	1	comparison	fourth = (640, 500) if BASE == 'ubuntu' else (640, 481)
-tests/way-image/walk.py	1	comparison	'ubuntu': ({'dpkg-db-backup.timer', 'e2scrub_all.timer', 'fstrim.timer', 'man-db.timer',
+tests/way-image/walk.py	1	refusal	if BASE not in ('ubuntu', 'debian'):
+tests/way-image/walk.py	1	comparison	script = (self.FLUSH_SCRIPT if BASE == 'ubuntu' else self.FLUSH_SCRIPT_DEBIAN).format(token=self.flush_token)
 tests/way-image/walk.py	1	comparison	suffix = '' if BASE == 'ubuntu' else '-' + BASE
-tests/way-packages/selftest.py	2	selection	image_check.BASE, image_check.PACKAGES = 'ubuntu', ROOT / 'image/packages'
+tests/way-packages/selftest.py	1	comparison	elif line == 'else' and side == 'ubuntu':
 tests/way-packages/selftest.py	1	comparison	for base in ('ubuntu', 'debian', 'debian-fresh'):
 tests/way-packages/selftest.py	1	comparison	if base != 'ubuntu':
+tests/way-packages/selftest.py	2	selection	image_check.BASE, image_check.PACKAGES = 'ubuntu', ROOT / 'image/packages'
 tests/way-packages/selftest.py	1	comparison	side = 'ubuntu'
-tests/way-packages/selftest.py	1	comparison	elif line == 'else' and side == 'ubuntu':
 tests/way-release/guest_release_test.py	1	selection	check('on the earlier base its scratch libraries are', 'tools/usr/lib/python3/dist-packages' in python_path('ubuntu'))
 tests/way-release/host.py	1	comparison	if os.environ.get('WL_INSTANCE_DIST', 'debian') == 'ubuntu':
 tests/way-release/retire-test.sh	1	selection	env WL_INSTANCE_DIST=ubuntu python3 tests/way-release/host.py > "$base/host.log" 2>&1 &
@@ -105,23 +105,23 @@ tests/way-seats/walk.py	1	comparison	elif walk.BASE == 'ubuntu':
 tests/way-secureboot/refusals.sh	1	comparison	ubuntu) export WL_SECUREBOOT_SCRATCH=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot}
 tests/way-secureboot/run.sh	1	refusal	ubuntu) ;;
 tests/way-tools/base_sites.py	1	refusal	OLD = 'ubu' + 'ntu'
-tests/way-tools/run.sh	1	comparison	entry == "w1-quota-kill" && /^scope: / { print "scope: base:ubuntu&suite:way-w1"; next } { print }' "$HERE/tools/kernel-log.allow" > "$SCRATCH/w1-joined.allow"
-tests/way-tools/run.sh	1	comparison	print(' '.join(str(names.fits(w, 'payload:desktop')) for w in ('payload:desktop&', '&payload:desktop', 'payload:desktop&&base:ubuntu', 'payload:desktop&base:ubuntu')))
-tests/way-tools/run.sh	1	refusal	if re.search(r'"\$DIST" = ubuntu|WL_INSTANCE_DIST:-ubuntu', (root / 'image/build.sh').read_text()):
-tests/way-tools/run.sh	1	refusal	printf 'WL_INSTANCE_DIST=ubuntu\nWL_INSTANCE_USER=ubuntu\n' > "$SCRATCH/account/.way-base"
-tests/way-tools/run.sh	1	refusal	refused "$SCRATCH/payload-debian" "the retired base" "WL_INSTANCE_DIST is debian, not ubuntu" WL_INSTANCE_DIST=ubuntu
-tests/way-tools/run.sh	1	comparison	for selector in debian unset ubuntu fedora; do
-tests/way-tools/run.sh	1	comparison	ubuntu) want="0 dispatch: the earlier base's builder" ;;
 tests/way-tools/run.sh	1	refusal	*) want="2 image/secureboot/build.sh: no Secure Boot image for the base WL_INSTANCE_DIST=fedora (ubuntu or debian)" ;;
+tests/way-tools/run.sh	1	comparison	entry == "w1-quota-kill" && /^scope: / { print "scope: base:ubuntu&suite:way-w1"; next } { print }' "$HERE/tools/kernel-log.allow" > "$SCRATCH/w1-joined.allow"
+tests/way-tools/run.sh	1	comparison	for selector in debian unset ubuntu fedora; do
 tests/way-tools/run.sh	1	refusal	grep -q -F "WL_INSTANCE_DIST is ubuntu or debian, not fedora" "$SCRATCH/run.out" || got="$got, without the selected base: $(tail -n 1 "$SCRATCH/run.out")"
-tests/way-tools/run.sh	1	vendor-word	printf 'Ubuntu 26.04.1 LTS way-instance ttyS0\r\n\r\nway-instance login: '
+tests/way-tools/run.sh	1	refusal	if re.search(r'"\$DIST" = ubuntu|WL_INSTANCE_DIST:-ubuntu', (root / 'image/build.sh').read_text()):
+tests/way-tools/run.sh	1	comparison	print(' '.join(str(names.fits(w, 'payload:desktop')) for w in ('payload:desktop&', '&payload:desktop', 'payload:desktop&&base:ubuntu', 'payload:desktop&base:ubuntu')))
 tests/way-tools/run.sh	1	vendor-word	printf '%s\n' "efi: EFI v2.7 by Ubuntu distribution of EDK II" "efi: SMBIOS=0x7b9d0000 TPMFinalLog=0x7bbd7000 ACPI=0x7bb7e000 MEMATTR=0x79eba018" > "$SCRATCH/lines"
 tests/way-tools/run.sh	1	vendor-word	printf '%s\n' "efi: EFI v2.7 by Ubuntu distribution of EDK II" "efi: SMBIOS=0x7b9d0000 TPMFinalLog=0x7bbd7000 TPMEventLog=0x79eb1018 ACPI=0x7bb7e000" > "$SCRATCH/lines"
+tests/way-tools/run.sh	1	vendor-word	printf 'Ubuntu 26.04.1 LTS way-instance ttyS0\r\n\r\nway-instance login: '
+tests/way-tools/run.sh	1	refusal	printf 'WL_INSTANCE_DIST=ubuntu\nWL_INSTANCE_USER=ubuntu\n' > "$SCRATCH/account/.way-base"
+tests/way-tools/run.sh	1	refusal	refused "$SCRATCH/payload-debian" "the retired base" "WL_INSTANCE_DIST is debian, not ubuntu" WL_INSTANCE_DIST=ubuntu
+tests/way-tools/run.sh	1	comparison	ubuntu) want="0 dispatch: the earlier base's builder" ;;
 tests/way-variants/selftest.sh	1	comparison	[ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || debian=1
 tools/preview/package	1	comparison	if ! builder_guest_inside "$WL/tools" && [ "${WL_INSTANCE_DIST:-debian}" != ubuntu ]; then
 tools/publish-check.py	1	vendor-word	if len(host) >= 5 and host.lower() not in ("localhost", "ubuntu", "debian", "runner"):
-tools/release/build-test-image.sh	1	comparison	ubuntu) pin=image/guest/way-boot.pref; issuer=$tool ;;
 tools/release/build-test-image.sh	1	refusal	*) echo "way-release: no release test image for the base WL_INSTANCE_DIST=$DIST (ubuntu or debian)" >&2; exit 2 ;;
+tools/release/build-test-image.sh	1	comparison	ubuntu) pin=image/guest/way-boot.pref; issuer=$tool ;;
 tools/release/common.sh	1	comparison	ubuntu) export PYTHONPATH="$WL_SECUREBOOT_SCRATCH/tools/usr/lib/python3/dist-packages" ;;
 tools/release/resign-image.py	1	refusal	if os.environ.get('WL_INSTANCE_DIST') != 'ubuntu' and not builder_guest.inside():
 tools/release/resign-image.py	1	comparison	if os.environ.get('WL_INSTANCE_DIST') == 'ubuntu':

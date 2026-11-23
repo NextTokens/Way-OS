@@ -56,6 +56,7 @@ services/agentic/image.sh	8	comparison	if [ "$DIST" = ubuntu ]; then
 services/agentic/image.sh	1	comparison	[ "$DIST" = ubuntu ] || python3 -I image/packages/check.py --payload "$payload"
 services/agentic/image.sh	1	comparison	[ "$DIST" = ubuntu ] || builder_dir=$WL/local/build/instance-debian
 services/agentic/image.sh	1	comparison	ubuntu:0|debian:0) ;;
+services/agentic/image.sh	1	comparison	[ "$DIST" != ubuntu ] || qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$WL_IMAGE_OUT/way-agentic.new.qcow2"
 tests/way-apparmor/guard_test.sh	1	comparison	[ "$WAY_DIST" = ubuntu ] || {
 tests/way-apparmor/guard_test.sh	1	comparison	[ "$WAY_DIST" = ubuntu ] || \\'
 tests/way-brand/brand_test.py	1	selection	values = brand.conf(base='ubuntu')
@@ -117,9 +118,14 @@ tests/way-tools/run.sh	1	vendor-word	printf 'Ubuntu 26.04.1 LTS way-instance tty
 tests/way-tools/run.sh	1	vendor-word	printf '%s\n' "efi: EFI v2.7 by Ubuntu distribution of EDK II" "efi: SMBIOS=0x7b9d0000 TPMFinalLog=0x7bbd7000 ACPI=0x7bb7e000 MEMATTR=0x79eba018" > "$SCRATCH/lines"
 tests/way-tools/run.sh	1	vendor-word	printf '%s\n' "efi: EFI v2.7 by Ubuntu distribution of EDK II" "efi: SMBIOS=0x7b9d0000 TPMFinalLog=0x7bbd7000 TPMEventLog=0x79eb1018 ACPI=0x7bb7e000" > "$SCRATCH/lines"
 tests/way-variants/selftest.sh	1	comparison	[ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || debian=1
+tools/preview/package	1	comparison	if ! builder_guest_inside && [ "${WL_INSTANCE_DIST:-debian}" != ubuntu ]; then
 tools/publish-check.py	1	vendor-word	if len(host) >= 5 and host.lower() not in ("localhost", "ubuntu", "debian", "runner"):
 tools/release/build-test-image.sh	1	comparison	ubuntu) pin=image/guest/way-boot.pref; issuer=$tool ;;
 tools/release/build-test-image.sh	1	refusal	*) echo "way-release: no release test image for the base WL_INSTANCE_DIST=$DIST (ubuntu or debian)" >&2; exit 2 ;;
 tools/release/common.sh	1	comparison	ubuntu) export PYTHONPATH="$WL_SECUREBOOT_SCRATCH/tools/usr/lib/python3/dist-packages" ;;
+tools/release/resign-image.py	1	refusal	if os.environ.get('WL_INSTANCE_DIST') != 'ubuntu' and not builder_guest.inside():
+tools/release/resign-image.py	1	comparison	if os.environ.get('WL_INSTANCE_DIST') == 'ubuntu':
+tools/release/ship-enrolment.py	1	comparison	if os.environ.get('WL_INSTANCE_DIST') != 'ubuntu' and not builder_guest.inside():
+tools/release/ship-enrolment.py	1	comparison	if os.environ.get('WL_INSTANCE_DIST') == 'ubuntu':
 tools/sanitize-dryrun.py	1	vendor-word	if len(w) >= 4 and w.lower() not in ("localhost", "ubuntu", "runner", "root", "user")]
 tools/sanitize-verify.py	1	vendor-word	if len(word) >= 4 and word.lower() not in ("localhost", "ubuntu", "runner", "root", "user"):

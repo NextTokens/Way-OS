@@ -82,7 +82,7 @@ SH_MAKE = re.compile(r'(^|[\s;|&(`])make\s+-', re.M)
 MK_CC = re.compile(r'\$\((CC|AR|RUSTC|CLANG)\)')
 SELECT = re.compile(r'^\s*\.\s+"\$WL/env\.sh"\s*$', re.M)
 # PATH given with the wrappers first: their folder (or a test's copy of it) is its first element.
-FIRST = re.compile(r"""PATH['"]?\]?\s*[=:]\s*(?:os\.pathsep\.join\(\[\s*)?(?:(?!\}:)[^,+\n])*?(?:toolroot-bin|wrapper_dir)""")
+FIRST = re.compile(r"""PATH['"]?\]?\s*[=:]\s*(?:os\.pathsep\.join\(\[\s*)?[^,+:\n]*?(?:toolroot-bin|wrapper_dir)""")
 FAILED = []
 
 
@@ -144,8 +144,17 @@ def py_judge(text):
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and \
                 re.fullmatch(r'/usr/(local/)?bin/' + COMPILER, node.value):
             machine.append(f'line {node.lineno}: {node.value}')
-    module_first = any(FIRST.search(source(node)) and 'os.environ' in source(node)
-                       for node in tree.body if isinstance(node, (ast.Assign, ast.Expr)))
+    # The module's own environment, changed (os.environ[...] = ..., os.environ.update(...),
+    # os.environ.setdefault(...), os.putenv(...)) with the wrappers first: a copy of it
+    # (env = dict(os.environ, ...)) changes nothing that a call without env= inherits.
+    def mutates_environ(node):
+        if isinstance(node, ast.Assign):
+            return any(isinstance(t, ast.Subscript) and source(t.value) == 'os.environ' for t in node.targets)
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+            func = source(node.value.func)
+            return func in ('os.environ.update', 'os.environ.setdefault', 'os.putenv')
+        return False
+    module_first = any(mutates_environ(node) and FIRST.search(source(node)) for node in tree.body)
 
     def enclosing(node):
         while node in parents and not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -412,6 +421,15 @@ def static_cases(table_out=None):
         ('a host tool link without its own PATH is found (it runs the machine\'s compiler)',
          "import os, subprocess\nenv = dict(os.environ, PATH=f\"{ROOT / 'tools/toolroot-bin'}:x\")\n"
          "subprocess.run(['cc', 'x.c'], env=dict(env, WL_HOST_LINK='1'))\n", (True, False)),
+        ('a module-level copy of the environment with the wrappers first does not select a call without env=',
+         "import os, subprocess\nenv = dict(os.environ, PATH=os.pathsep.join([str(ROOT / 'tools/toolroot-bin'), 'x']))\n"
+         "subprocess.run(['cc', 'x.c'], check=True)\n", (True, False)),
+        ('the machine\'s folder before the wrappers (a colon before them) is not a selection',
+         "import os, subprocess\nenv = dict(os.environ, PATH='/usr/bin:/r/tools/toolroot-bin')\n"
+         "subprocess.run(['cc', 'x.c'], env=env)\n", (True, False)),
+        ('the machine\'s folder before the wrappers in an f-string is not a selection',
+         "import os, subprocess\nenv = dict(os.environ, PATH=f\"/usr/bin:{ROOT / 'tools/toolroot-bin'}\")\n"
+         "subprocess.run(['cc', 'x.c'], env=env)\n", (True, False)),
         ('the module\'s own PATH with the wrappers first is a selection',
          "import os, subprocess\nos.environ['PATH'] = os.pathsep.join([str(ROOT / 'tools/toolroot-bin'), 'x'])\n"
          "subprocess.run(['cc', 'x.c'])\n", (True, True)),

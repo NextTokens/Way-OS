@@ -45,7 +45,7 @@ shutil.copytree(source, payload)
 shutil.copy2(Path(env["WL_AUDITLOG_OUT"]) / "way-auditlog", payload / "audit-bin")
 subprocess.run(["cc", "-static", "-O2", "-Wall", "-Wextra", "-Werror",
                 "-I", str(Path(env["WL_AUDITLOG_OUT"]) / "include"),
-                str(root / "tests/way-auditlog/probe.c"), "-o", str(payload / "audit-bin/probe")], check=True)
+                str(root / "tests/way-auditlog/probe.c"), "-o", str(payload / "audit-bin/probe")], check=True, env=env)
 shutil.copy2(root / "services/auditlog/way-auditlog.sysusers", payload)
 shutil.copy2(root / "services/auditlog/way-auditlog.service", payload / "systemd")
 shutil.copy2(root / "tests/way-auditload/test.sh", payload / "test.sh")

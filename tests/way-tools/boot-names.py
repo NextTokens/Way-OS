@@ -60,6 +60,7 @@ KNOWN = {
     'tests/way-auditlog/host-regressions.sh': ('host', 'runs the way-services and way-ask host suites with rewritten paths; boots nothing'),
     'tests/way-release/paths.sh': ('host', 'runs tests/way-reprobuild/run.sh, which builds and compares images; boots nothing'),
     'tests/way-tools/walks_test.py': ('host', "the walks' host test; loads tests/way-release/run.py as a module"),
+    'tests/way-tools/initramfs_modes_test.py': ('host', "the initramfs modes' host test; runs tools/mk-initramfs.sh on a made-up kernel output and payload and reads the cpio back; boots nothing"),
     'tests/way-tools/rewrites_test.py': ('host', "the rewrites' host test; runs each harness's rewrite step with its writes discarded; boots nothing"),
     'tests/way-secureboot/firmware.py': ('host', 'the firmware wording the Secure Boot tests match; names tests/way-release/run.py, which imports it; boots nothing'),
     'tests/way-tools/run.sh': ('host', "the judges' host test; names other suites' scripts only in the harnesses it plants in scratch copies"),

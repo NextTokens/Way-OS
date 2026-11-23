@@ -1959,12 +1959,119 @@ for name in shell:
         print(f'{name}: no Debian fallback')
         raise SystemExit(1)
 old = 'ubu' + 'ntu'
-fallbacks = (
-    re.compile(r'\$\{WL_INSTANCE_DIST:-\s*' + old + r'\}'),
-    re.compile(r'\bget\(\s*["\x27]WL_INSTANCE_DIST["\x27]\s*,\s*["\x27]' + old + r'["\x27]\s*\)'),
-    re.compile(r'\bget\(\s*["\x27]WL_INSTANCE_DIST["\x27]\s*\)\s+or\s+["\x27]' + old + r'["\x27]'),
-    re.compile(r'(?m)^[ \t]*(?:WL_INSTANCE_DIST|WAY_DIST|DIST|BASE)\s*=\s*["\x27]?' + old + r'\b'),
+# A fallback is a default or an assignment that leaves the earlier base selected; an explicit
+# selection for one command (env VAR=<base> cmd, VAR=<base> cmd) is not. Shell lines are read as
+# statements (split at ;, &&, ||, a leading then/do/else/{/( dropped, comments skipped).
+BASE_NAMES = ('WL_INSTANCE_DIST', 'WAY_DIST', 'DIST', 'BASE')
+names = '(?:' + '|'.join(BASE_NAMES) + ')'
+quote = r'["\x27]?'
+ASSIGN = re.compile(r'([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|\x27[^\x27]*\x27|[^\s;&|]*)')
+DEFAULT = re.compile(r'\$\{[^}]*?:?[-=]\s*' + quote + old + r'\b')
+expressions = (
+    # Every POSIX default or assigning expansion of a base variable: - :- = :=
+    ('a default expansion of a base variable', re.compile(r'\$\{' + names + r':?[-=]\s*' + quote + old + r'\b')),
+    # Any default expansion in the selector's value, whatever its variable.
+    ('a default inside the selector', re.compile(r'\bWL_INSTANCE_DIST=' + quote + r'\$\{[^}]*?:?[-=]\s*' + quote + old + r'\b')),
+    ('a Python default', re.compile(r'\bget\(\s*["\x27]WL_INSTANCE_DIST["\x27]\s*,\s*["\x27]' + old + r'["\x27]\s*\)')),
+    ('a Python default', re.compile(r'\bget\(\s*["\x27]WL_INSTANCE_DIST["\x27]\s*\)\s+or\s+["\x27]' + old + r'["\x27]')),
+    ('a Python default', re.compile(r'\bsetdefault\(\s*["\x27]WL_INSTANCE_DIST["\x27]\s*,\s*["\x27]' + old + r'["\x27]\s*\)')),
+    ('a Python assignment', re.compile(r'(?m)^[ \t]*' + names + r'[ \t]+=[ \t]*["\x27]' + old + r'["\x27]')),
 )
+
+
+def unquote(value):
+    return value[1:-1] if len(value) >= 2 and value[0] == value[-1] and value[0] in '"\x27' else value
+
+
+def fallback_hits(text):
+    found, tainted = [], set()
+    statements = []
+    for line in text.splitlines():
+        if line.lstrip().startswith('#'):
+            continue
+        for part in re.split(r';|&&|\|\|', line):
+            part = re.sub(r'^\s*(?:(?:then|do|else|\{|\()\s+)*', '', part)
+            statements.append(part.strip())
+    for statement in statements:
+        keyword = re.match(r'(?:export|local|readonly|declare|typeset)(?:\s+-\w+)*\s+', statement)
+        rest = statement[keyword.end():] if keyword else statement
+        assigns, position = [], 0
+        while True:
+            match = ASSIGN.match(rest, position)
+            if not match:
+                break
+            assigns.append((match[1], match[2]))
+            position = match.end()
+            spaces = re.match(r'\s*', rest[position:])
+            position += spaces.end()
+            if not spaces.group():
+                break
+        if not assigns:
+            continue
+        after = rest[position:].strip()
+        alone = bool(keyword) or not after or after.startswith('#')
+        for name, value in assigns:
+            plain = unquote(value)
+            if alone and (plain == old or DEFAULT.search(value)):
+                tainted.add(name)
+                if name in BASE_NAMES:
+                    found.append(f'sets {name} to the earlier base: {statement[:80]}')
+    for name in tainted:
+        through = re.compile(r'\b' + names + r'=' + quote + r'\$\{?' + re.escape(name) + r'\b')
+        if through.search(text):
+            found.append(f'passes {name}, a default of the earlier base, to a base selector')
+    for label, pattern in expressions:
+        match = pattern.search(text)
+        if match:
+            found.append(f'{label}: {match.group()[:80]}')
+    return found
+
+
+B = old
+# (form, text, is it a fallback): a positive and a negative case of each form.
+controls = (
+    ('keyword assignment', f'export WL_INSTANCE_DIST={B}\n', True),
+    ('keyword assignment', f'local DIST={B}\n', True),
+    ('keyword assignment', f'readonly DIST={B}\n', True),
+    ('keyword assignment', f'export DIST="{B}"\n', True),
+    ('keyword assignment', 'export WL_INSTANCE_DIST=debian\n', False),
+    ('keyword assignment', 'local DIST="$1"\n', False),
+    ('keyword assignment', 'readonly BASE=debian\n', False),
+    ('plain assignment', f'DIST={B}\n', True),
+    ('plain assignment', f'DIST={B}; run\n', True),
+    ('plain assignment', f'[ -n "$a" ] || BASE={B}\n', True),
+    ('plain assignment', f'if x; then WAY_DIST={B}; fi\n', True),
+    ('plain assignment', 'DIST=debian\n', False),
+    ('default expansion', f'echo "${{WL_INSTANCE_DIST-{B}}}"\n', True),
+    ('default expansion', f'echo "${{WL_INSTANCE_DIST={B}}}"\n', True),
+    ('default expansion', f': "${{WL_INSTANCE_DIST:={B}}}"\n', True),
+    ('default expansion', f'echo "${{WL_INSTANCE_DIST:-{B}}}"\n', True),
+    ('default expansion', f'echo "${{DIST:-{B}}}"\n', True),
+    ('default expansion', 'echo "${WL_INSTANCE_DIST:-debian}"\n', False),
+    ('default expansion', 'echo "${WL_INSTANCE_DIST-debian}" "${DIST:=debian}"\n', False),
+    ('default inside the selector', f'env WL_INSTANCE_DIST=${{OTHER:-{B}}} cmd\n', True),
+    ('default inside the selector', f'WL_INSTANCE_DIST="${{1-{B}}}" cmd\n', True),
+    ('default inside the selector', 'env WL_INSTANCE_DIST=${OTHER:-debian} cmd\n', False),
+    ('default passed through a variable', f'dist=${{1:-{B}}}\nenv WL_INSTANCE_DIST="$dist" cmd\n', True),
+    ('default passed through a variable', f'd={B}\nWL_INSTANCE_DIST=$d cmd\n', True),
+    ('default passed through a variable', f'dist="${{2:={B}}}"\nexport WL_INSTANCE_DIST="${{dist}}"\n', True),
+    ('default passed through a variable', 'dist=${1:-debian}\nenv WL_INSTANCE_DIST="$dist" cmd\n', False),
+    ('default passed through a variable', f'dist=${{1:-{B}}}\necho "$dist"\n', False),
+    ('Python default', f"base = os.environ.get('WL_INSTANCE_DIST', '{B}')\n", True),
+    ('Python default', f"os.environ.setdefault('WL_INSTANCE_DIST', '{B}')\n", True),
+    ('Python default', f"DIST = '{B}'\n", True),
+    ('Python default', "base = os.environ.get('WL_INSTANCE_DIST', 'debian')\n", False),
+    ('one-command selection', f'env WL_INSTANCE_DIST={B} python3 t.py\n', False),
+    ('one-command selection', f'WL_INSTANCE_DIST={B} sh run.sh\n', False),
+    ('one-command selection', f'env -u A WL_INSTANCE_DIST={B} B=1 cmd > log 2>&1 &\n', False),
+    ('one-command selection', f'if WL_INSTANCE_DIST={B} sh x; then :; fi\n', False),
+    ('other uses', f'case "$DIST" in {B}) pin=x ;; esac\n', False),
+    ('other uses', f'# DIST={B}\n', False),
+    ('other uses', f'printf "%s" {B} > name\n', False),
+)
+for form, text, expected in controls:
+    if bool(fallback_hits(text)) != expected:
+        raise SystemExit(f'control case wrong ({form}): {text!r} expected {"a fallback" if expected else "none"}, got {fallback_hits(text)}')
 empty_default_guard = re.compile(r'\[\s*"\$\{WL_INSTANCE_DIST:-\}"\s*=\s*debian\s*\]')
 tracked = subprocess.check_output(['git', '-C', str(root), 'ls-files', '-z']).split(b'\0')
 for raw in tracked:
@@ -1972,8 +2079,9 @@ for raw in tracked:
         continue
     name = raw.decode()
     source = (root / name).read_bytes().decode(errors='replace')
-    if any(pattern.search(source) for pattern in fallbacks):
-        raise SystemExit(f'{name}: earlier-base selector fallback remains')
+    hits = fallback_hits(source)
+    if hits:
+        raise SystemExit(f'{name}: earlier-base selector fallback remains: {hits[0]}')
     # Image controls inherit the default; desktop/account.sh instead validates an explicit
     # base record and must refuse when it is absent.
     if name.startswith('tests/way-image/') and empty_default_guard.search(source):

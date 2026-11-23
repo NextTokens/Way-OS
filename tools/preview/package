@@ -29,10 +29,20 @@
 #
 # Needs qemu-img (built with qcow2 zstd compression), zstd and GNU split: this runs on
 # the project's build machine (Linux), not on a tester's.
+#
+# The assets ship, so on the Debian base they are written in a builder guest (owner decision):
+# run here, this script checks its arguments and inputs, then runs itself whole in a guest step
+# (tools/release/guest-step-run.sh: the image and the variable file its inputs), with the pinned
+# qemu-utils (tools/guest-qemu-img.sh ship writes the qcow2 asset and its record), and takes the
+# assets back: each one the guest's digest list names, each one the MANIFEST names with its size
+# and digest, the qcow2 asset also by its record and the pinned qemu-utils version. Nothing of an
+# asset is written here then. The earlier base (WL_INSTANCE_DIST=ubuntu, unit B10 removes it)
+# packages here.
 set -eu
 # The tool root's qemu-img (and the rest of tools/toolroot-bin) by name.
 WL=$(cd "$(dirname -- "$0")/../.." && pwd)
 . "$WL/tools/toolroot-path.sh"
+. "$WL/tools/builder-guest.sh"
 set -f
 LC_ALL=C
 export LC_ALL
@@ -55,6 +65,7 @@ say() {
 finished=
 stage="reading the arguments"
 manifest_tmp=
+guest_step=
 die() {
     finished=fail
     say "package: FAIL $*" >&2
@@ -63,6 +74,7 @@ die() {
 on_exit() {
     status=$?
     if [ -n "$manifest_tmp" ]; then rm -f -- "${manifest_tmp:?}"; fi
+    if [ -n "$guest_step" ]; then rm -rf -- "${guest_step:?}"; fi
     if [ "$status" -ne 0 ] && [ -z "$finished" ]; then
         say "package: FAIL stopped unexpectedly while $stage (exit status $status)" >&2
     fi
@@ -138,17 +150,71 @@ case "$ext" in '' | *[!abcdefghijklmnopqrstuvwxyz0123456789]*) ext=img ;; esac
 finalname=$stem.$ext
 varsasset=$stem-vars.fd
 
+if ! builder_guest_inside && [ "${WL_INSTANCE_DIST:-debian}" != ubuntu ]; then
+    # The Debian base: the whole packaging in a builder guest; here only checks and moves.
+    stage="packaging in the builder guest"
+    pinned=$(sh "$WL/tools/guest-qemu-utils.sh") || die "no pinned qemu-utils version (tools/guest-qemu-utils.sh)"
+    mkdir -p -- "$WL/local/tmp"
+    guest_step=$(mktemp -d "$WL/local/tmp/preview-package.XXXXXXXX") || die "no folder for the guest step"
+    mkdir -- "$guest_step/in"
+    cp -- "$IMAGE" "$guest_step/in/image.$ext" && cp -- "$VARS" "$guest_step/in/vars" ||
+        die "the inputs could not be staged for the guest"
+    # The values are checked above: VERSION is letters, digits, dots, dashes and underscores,
+    # GATE digits, ext letters and digits.
+    {
+        printf 'set -eu\nmkdir -p local/tmp/package\n'
+        printf 'cp "$IN/image.%s" "$IN/vars" local/tmp/package/\n' "$ext"
+        printf 'sh tools/preview/package local/tmp/package/image.%s local/tmp/package/vars "$OUT/assets" %s %s\n' \
+            "$ext" "$VERSION" "$GATE"
+    } > "$guest_step/steps.sh"
+    mebibytes=$(( $(size_of "$IMAGE") / 1048576 + 1 ))
+    WL_GUEST_STEP_SCRATCH_SIZE=$(( mebibytes * 4 + 2048 ))M WL_GUEST_STEP_RESULTS_SIZE=$(( mebibytes * 2 + 512 ))M \
+        sh "$WL/tools/release/guest-step-run.sh" preview-package "$guest_step" > "$guest_step/run.log" 2>&1 ||
+        die "the builder guest did not package the image: $(tail -n 1 "$guest_step/run.log")"
+    got=$guest_step/out/assets
+    [ -f "$got/MANIFEST" ] && [ ! -L "$got/MANIFEST" ] || die "the builder guest returned no MANIFEST"
+    # Every file the guest returned is the MANIFEST or an asset it names, with its size and digest.
+    listed=$(sed -n 's/^asset \([^ ]*\) .*/\1/p' "$got/MANIFEST" | LC_ALL=C sort)
+    found=$(cd "$got" && ls -A | grep -vx MANIFEST | LC_ALL=C sort)
+    [ -n "$listed" ] && [ "$listed" = "$found" ] || die "the builder guest returned other files than its MANIFEST names"
+    while read -r word name bytes digest; do
+        [ "$word" = asset ] || continue
+        [ -f "$got/$name" ] && [ ! -L "$got/$name" ] && [ "$(size_of "$got/$name")" = "$bytes" ] &&
+            [ "$(sha "$got/$name")" = "$digest" ] || die "the asset $name is not the one the guest's MANIFEST names"
+    done < "$got/MANIFEST"
+    if [ -f "$got/$imageasset" ]; then
+        # The qcow2 asset: written by the pinned qemu-utils in the guest (its record).
+        record=$(cat -- "$guest_step/out/assets.qcow2.sha256" 2>/dev/null) || die "the qcow2 asset has no record"
+        [ "$record" = "sha256 $(sha "$got/$imageasset") size $(size_of "$got/$imageasset") qemu-utils $pinned" ] ||
+            die "the qcow2 asset is not the one the guest wrote with qemu-utils $pinned"
+    fi
+    for asset in $(sed -n 's/^asset \([^ ]*\) .*/\1/p' "$got/MANIFEST") MANIFEST; do
+        mv -- "$got/$asset" "$OUTDIR/$asset" || die "could not move $asset into '$OUTDIR'"
+        say "package: asset $asset $(size_of "$OUTDIR/$asset") bytes"
+    done
+    finished=pass
+    say "package: PASS $(sed -n 's/^package: PASS //p' "$guest_step/steps.log" | tail -n 1 | sed "s@'[^']*'\$@'$OUTDIR'@") (written in the builder guest)"
+    exit 0
+fi
+
 # The default form: one qcow2 asset with compressed clusters. qcow2 has no timestamps,
 # each cluster is compressed on its own, the writes stay in order (no -W), and the
 # options that decide the layout are pinned rather than left to qemu-img's defaults;
 # the release manifest pins the bytes with SHA-256 either way.
 stage="converting the image"
-qemu-img convert -c -O qcow2 \
-    -o compression_type=zstd,compat=1.1,cluster_size=65536,refcount_bits=16,lazy_refcounts=off \
-    "$IMAGE" "$OUTDIR/$imageasset" ||
-    die "qemu-img could not convert '$IMAGE' to a compressed qcow2"
-qemu-img check -q "$OUTDIR/$imageasset" ||
-    die "the converted image does not pass qemu-img check"
+qcow2_options=compression_type=zstd,compat=1.1,cluster_size=65536,refcount_bits=16,lazy_refcounts=off
+if builder_guest_inside; then
+    # In the builder guest: the pinned qemu-utils writes the asset and its record (beside OUTDIR).
+    sh "$WL/tools/guest-qemu-img.sh" ship "$OUTDIR.qcow2.sha256" "${WL_GUEST_QEMU_UTILS:?}" \
+        -c -O qcow2 -o "$qcow2_options" "$IMAGE" "$OUTDIR/$imageasset" ||
+        die "qemu-img could not convert '$IMAGE' to a compressed qcow2 in the builder guest"
+else
+    # The earlier base (unit B10 removes it), on the build machine.
+    qemu-img convert -c -O qcow2 -o "$qcow2_options" "$IMAGE" "$OUTDIR/$imageasset" ||
+        die "qemu-img could not convert '$IMAGE' to a compressed qcow2"
+    qemu-img check -q "$OUTDIR/$imageasset" ||
+        die "the converted image does not pass qemu-img check"
+fi
 
 size=$(size_of "$OUTDIR/$imageasset")
 if [ "$size" -lt "$GATE" ]; then
@@ -166,6 +232,7 @@ else
     stage="compressing and splitting the image"
     form=split
     rm -f -- "${OUTDIR:?}/${imageasset:?}"
+    rm -f -- "${OUTDIR:?}.qcow2.sha256"
     zstd -q -19 -T1 -c -- "$IMAGE" |
         split -b "$GATE" --numeric-suffixes=1 -a 3 - "$OUTDIR/$finalname.zst.part" ||
         die "the image could not be compressed and split"

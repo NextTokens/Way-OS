@@ -253,10 +253,61 @@ qemu-img convert -O qcow2 "$RAW" "$IMG"
 VARS=$SCRATCH/vars.fd
 head -c 540672 /dev/urandom > "$VARS"
 P=$WL/tools/preview
+# On the Debian base the package runs itself in a builder guest (its assets ship). Here it runs from
+# a throwaway checkout whose guest runner (tools/release/guest-step-run.sh), guest test
+# (tools/builder-guest.sh) and guest writer (tools/guest-qemu-img.sh) are stand-ins: the stand-in
+# guest is this machine, its writer the tool root's qemu-img by its path. First in PATH for every
+# run of the package, a qemu-img that refuses to convert or create and logs it (the trap): no
+# asset may be written here by a qemu-img the package runs.
+G=$SCRATCH/checkout
+mkdir -p "$G/tools/preview" "$G/tools/release" "$G/local" "$SCRATCH/trap-bin"
+cp "$P/package" "$G/tools/preview/package"
+cp "$WL/tools/toolroot-path.sh" "$WL/tools/toolroot-select.sh" "$WL/tools/guest-qemu-utils.sh" "$G/tools/"
+ln -s "$WL/tools/toolroot-bin" "$G/tools/toolroot-bin"
+ln -s "$WL/local/toolroot-debian" "$G/local/toolroot-debian"
+REALQEMU=$WL/tools/toolroot-bin/qemu-img
+TRAPLOG=$SCRATCH/trap.log
+: > "$TRAPLOG"
+printf '%s\n' 'builder_guest_inside() { [ "${PREVIEW_TEST_GUEST:-0}" = 1 ]; }' > "$G/tools/builder-guest.sh"
+cat > "$G/tools/guest-qemu-img.sh" <<EOF
+set -eu
+[ "\$1" = ship ] && [ "\${PREVIEW_TEST_GUEST:-0}" = 1 ] || exit 2
+record=\$2 version=\$3
+shift 3
+for out do :; done
+"$REALQEMU" convert "\$@"
+printf 'sha256 %s size %s qemu-utils %s\n' "\$(sha256sum "\$out" | cut -d' ' -f1)" "\$(wc -c < "\$out" | tr -d ' ')" "\$(cat "\$version")" > "\$record"
+printf '%s\n' "\${out##*/}" >> "$SCRATCH/guest-writes"
+EOF
+cat > "$G/tools/release/guest-step-run.sh" <<'EOF'
+set -eu
+G=$(cd "$(dirname "$0")/../.." && pwd)
+folder=$2
+[ -f "$folder/steps.sh" ] && [ ! -e "$folder/out" ] || exit 1
+mkdir "$folder/out" "$folder/work"
+sh "$G/tools/guest-qemu-utils.sh" > "$folder/qemu-utils.version"
+(cd "$G" && env IN="$folder/in" OUT="$folder/out" WORK="$folder/work" PREVIEW_TEST_GUEST=1 \
+    WL_GUEST_QEMU_UTILS="$folder/qemu-utils.version" sh "$folder/steps.sh") > "$folder/steps.log" 2>&1 ||
+    { echo "way-guest-step: the step $1 failed in the stand-in guest" >&2; exit 1; }
+case "${PREVIEW_TEST_TAMPER:-}" in
+asset) for f in "$folder"/out/assets/*.qcow2; do printf x >> "$f"; done ;;
+record) sed -i 's/qemu-utils .*/qemu-utils 1:0.0/' "$folder/out/assets.qcow2.sha256" ;;
+extra) printf x > "$folder/out/assets/extra" ;;
+esac
+echo "way-guest-step: $1 done in the builder guest (stand-in)" >&2
+EOF
+cat > "$SCRATCH/trap-bin/qemu-img" <<EOF
+#!/bin/sh
+case "\$1" in convert|create) printf '%s\n' "\$*" >> "$TRAPLOG"; echo 'qemu-img trap: a write on this machine' >&2; exit 99 ;; esac
+exec "$REALQEMU" "\$@"
+EOF
+chmod 755 "$SCRATCH/trap-bin/qemu-img"
+PKG=$G/tools/preview/package
+TRAPPATH=$SCRATCH/trap-bin:$PATH
 
 # --- the default form -----------------------------------------------------------------------
 run_ok "package: the default form on a small image" \
-    sh "$P/package" "$IMG" "$VARS" "$SCRATCH/out1" alpha1
+    env PATH="$TRAPPATH" sh "$PKG" "$IMG" "$VARS" "$SCRATCH/out1" alpha1
 expect "MANIFEST
 way-preview-alpha1-vars.fd
 way-preview-alpha1.qcow2" "$(ls -A "$SCRATCH/out1")" \
@@ -277,7 +328,7 @@ if [ "$(wc -c < "$SCRATCH/out1/way-preview-alpha1.qcow2")" -lt "$(wc -c < "$IMG"
 expect yes "$smaller" "package: the compressed qcow2 asset is smaller than the built image"
 
 run_ok "package: determinism, a second run" \
-    sh "$P/package" "$IMG" "$VARS" "$SCRATCH/out2" alpha1
+    env PATH="$TRAPPATH" sh "$PKG" "$IMG" "$VARS" "$SCRATCH/out2" alpha1
 same=yes
 for f in $(ls -A "$SCRATCH/out1"); do
     cmp -s "$SCRATCH/out1/$f" "$SCRATCH/out2/$f" || same="no ($f differs)"
@@ -548,7 +599,7 @@ run_fail "verify: an image record that matches no asset" "no asset matches the m
 
 # --- the split fallback, forced with a lowered gate -----------------------------------------
 run_ok "package: the split fallback under a lowered gate" \
-    sh "$P/package" "$IMG" "$VARS" "$SCRATCH/sout1" alpha2 1048576
+    env PATH="$TRAPPATH" sh "$PKG" "$IMG" "$VARS" "$SCRATCH/sout1" alpha2 1048576
 expect "split" "$(sed -n 's/^form //p' "$SCRATCH/sout1/MANIFEST")" \
     "package: the manifest says the split form"
 nparts=$(ls -A "$SCRATCH/sout1" | grep -c '^way-preview-alpha2\.qcow2\.zst\.part[0-9][0-9][0-9]$')
@@ -560,7 +611,7 @@ expect "image way-preview-alpha2.qcow2 $(wc -c < "$IMG") $(sha256sum "$IMG" | cu
     "$(sed -n '/^image /p' "$SCRATCH/sout1/MANIFEST")" \
     "package: the image record is the image the tester must end up with"
 run_ok "package: determinism, a second run of the split form" \
-    sh "$P/package" "$IMG" "$VARS" "$SCRATCH/sout2" alpha2 1048576
+    env PATH="$TRAPPATH" sh "$PKG" "$IMG" "$VARS" "$SCRATCH/sout2" alpha2 1048576
 same=yes
 for f in $(ls -A "$SCRATCH/sout1"); do
     cmp -s "$SCRATCH/sout1/$f" "$SCRATCH/sout2/$f" || same="no ($f differs)"
@@ -850,25 +901,41 @@ rm -rf "${F:?}" "${SCRATCH:?}/plain"
 
 # --- package's own refusals -----------------------------------------------------------------
 run_fail "package: an output directory that is not empty" "not empty" \
-    sh "$P/package" "$IMG" "$VARS" "$SCRATCH/out1" alpha3
+    env PATH="$TRAPPATH" sh "$PKG" "$IMG" "$VARS" "$SCRATCH/out1" alpha3
 run_fail "package: a version that is not a plain word" "version" \
-    sh "$P/package" "$IMG" "$VARS" "$SCRATCH/out3" "alpha 3"
+    env PATH="$TRAPPATH" sh "$PKG" "$IMG" "$VARS" "$SCRATCH/out3" "alpha 3"
 run_fail "package: a version with a line end in it" "version" \
-    sh "$P/package" "$IMG" "$VARS" "$SCRATCH/out3" "alpha3
+    env PATH="$TRAPPATH" sh "$PKG" "$IMG" "$VARS" "$SCRATCH/out3" "alpha3
 evil"
 run_fail "package: a version that begins with a dash" "version" \
-    sh "$P/package" "$IMG" "$VARS" "$SCRATCH/out3" "-alpha3"
+    env PATH="$TRAPPATH" sh "$PKG" "$IMG" "$VARS" "$SCRATCH/out3" "-alpha3"
 run_fail "package: a gate with a line end in it" "gate" \
-    sh "$P/package" "$IMG" "$VARS" "$SCRATCH/out3" alpha3 "1048576
+    env PATH="$TRAPPATH" sh "$PKG" "$IMG" "$VARS" "$SCRATCH/out3" alpha3 "1048576
 1"
 run_fail "package: a gate with a leading zero" "gate" \
-    sh "$P/package" "$IMG" "$VARS" "$SCRATCH/out3" alpha3 01048576
+    env PATH="$TRAPPATH" sh "$PKG" "$IMG" "$VARS" "$SCRATCH/out3" alpha3 01048576
 qemu-img create -q -f qcow2 -b "$IMG" -F qcow2 "$SCRATCH/overlay.qcow2"
 run_fail "package: an image with a backing file" "backing" \
-    sh "$P/package" "$SCRATCH/overlay.qcow2" "$VARS" "$SCRATCH/out4" alpha4
+    env PATH="$TRAPPATH" sh "$PKG" "$SCRATCH/overlay.qcow2" "$VARS" "$SCRATCH/out4" alpha4
 run_ok "package: an output path that begins with a dash" \
-    sh -c 'cd "$1" && exec sh "$2" "$3" "$4" -out alpha5' _ "$SCRATCH/dash" "$P/package" "$IMG" "$VARS"
+    env PATH="$TRAPPATH" sh -c 'cd "$1" && exec sh "$2" "$3" "$4" -out alpha5' _ "$SCRATCH/dash" "$PKG" "$IMG" "$VARS"
 expect "" "$(ls -A "$SCRATCH/dash/-out" | grep unfinished || true)" "package: no unfinished manifest is left"
+
+# --- the assets are the guest's ---------------------------------------------------------------
+expect "" "$(cat "$TRAPLOG")" "package: no qemu-img convert or create ran on this machine (the trap)"
+status=0
+env PATH="$TRAPPATH" qemu-img create -q -f qcow2 "$SCRATCH/trap-control.qcow2" 1M 2>/dev/null || status=$?
+expect "99 no" "$status $([ -e "$SCRATCH/trap-control.qcow2" ] && echo yes || echo no)" \
+    "package: the trap refuses a qemu-img create on this machine (its control)"
+: > "$TRAPLOG"
+expect yes "$(grep -qx 'way-preview-alpha1.qcow2' "$SCRATCH/guest-writes" && echo yes || echo no)" \
+    "package: the qcow2 asset was written by the (stand-in) guest's writer"
+for tamper in asset record extra; do
+    run_fail "package: an asset the guest did not write as recorded is refused ($tamper)" "guest" \
+        env PREVIEW_TEST_TAMPER=$tamper PATH="$TRAPPATH" sh "$PKG" "$IMG" "$VARS" "$SCRATCH/guest-tamper-$tamper" alpha6
+    expect "" "$(ls -A "$SCRATCH/guest-tamper-$tamper")" "package: nothing is left in the output when the guest's assets are refused ($tamper)"
+done
+expect "" "$(ls -d "$G"/local/tmp/preview-package.* 2>/dev/null)" "package: no guest step folder is left"
 
 # --- no key stays behind ----------------------------------------------------------------------
 rm -rf "${KEYS:?}"

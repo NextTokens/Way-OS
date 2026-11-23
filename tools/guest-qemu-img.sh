@@ -13,8 +13,18 @@
 #       checks it against <record> (image/reproducible.py guest-qcow2) and never writes it.
 set -eu
 fail() { echo "WAY-QCOW2 FAILED $*"; exit 1; }
-[ "$(id -u)" = 0 ] && grep -q 'way.payload' /proc/cmdline && [ "$(findmnt -n -o SOURCE /)" = /dev/vda1 ] ||
-    { echo 'WAY-QCOW2 FAILED refusing to write a shipped qcow2 outside the builder guest'; exit 2; }
+# The builder guest's own test (tools/builder-guest.sh, which this copy repeats: the image builder
+# stages this file alone): root, a real procfs, the payload's exact token, /dev/vda1 a block device
+# and the root, the payload read-only from a block device with its .way-base record.
+inside() {
+    [ "$(id -u)" = 0 ] && [ "$(stat -f -c %t /proc 2>/dev/null)" = 9fa0 ] &&
+        tr ' ' '\n' < /proc/cmdline 2>/dev/null | grep -Eqx 'way\.payload(=[0-9]+)?' &&
+        [ -b /dev/vda1 ] && [ "$(findmnt -n -o SOURCE / 2>/dev/null)" = /dev/vda1 ] &&
+        [ -b "$(findmnt -n -o SOURCE /way/payload 2>/dev/null)" ] &&
+        findmnt -n -o OPTIONS /way/payload 2>/dev/null | tr , '\n' | grep -qx ro &&
+        [ -f /way/payload/.way-base ] && [ ! -L /way/payload/.way-base ]
+}
+inside || { echo 'WAY-QCOW2 FAILED refusing to write a shipped qcow2 outside the builder guest'; exit 2; }
 pinned() {
     [ -f "$1" ] && [ ! -L "$1" ] || fail "no qemu-utils version file $1"
     want=$(cat "$1")

@@ -20,11 +20,14 @@ import subprocess
 import sys
 import time
 from PIL import ImageOps
-sys.path.append(str(Path(__file__).resolve().parents[2] / 'tools'))
+# The checkout is ROOT, and every path into it is taken from ROOT, never from this file's place:
+# a harness that runs a copy of this walk from its scratch swaps this one line
+# (tests/way-agentic/image.sh), so the copy finds the same tools/ and tests/.
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.append(str(ROOT / 'tools'))
 import toolroot_path  # noqa: E402,F401  tools/toolroot-bin first in PATH: the tool root's qemu-img
 
 sys.dont_write_bytecode = True
-ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('desktop_driver', ROOT / 'tests/way-desktop/drive.py')
 desktop = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(desktop)

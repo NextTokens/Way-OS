@@ -19,6 +19,10 @@ def replace_one(source, old, new):
     return source.replace(old,new,1)
 s=(r/'tests/way-image/walk.py').read_text()
 s=replace_one(s,'ROOT = Path(__file__).resolve().parents[2]',f'ROOT = Path({str(r)!r})')
+# The copy runs from scratch: a path it still took from its own place would point there, not
+# into the checkout (tools/, for toolroot_path, once did), so after the swap none may be left.
+if '__file__' in s:
+    raise SystemExit('image walker changed: its copy still takes a path from its own place (__file__)')
 if s.count("boot.wait_noun_armed('06-armed')") != 1 or \
    s.count('self.noun_visible(im, noun) and') != 1 or \
    s.count('g > r + 20 and g > b + 15') != 1:

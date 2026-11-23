@@ -378,23 +378,38 @@ def agentic_copy_cases(harness):
         expect('agentic image walk: the copy takes toolroot_path from the checkout\'s tools/',
                Path(seen.get('toolroot_path', '/')).resolve() == ROOT / 'tools/toolroot_path.py',
                str(seen.get('toolroot_path')))
-    # A control: a walk that takes a path from its own place again is refused by the copy step,
-    # by name, before any copy is written (a root of this test's own, with that walk).
-    fake = SCRATCH / 'agentic-own-place'
-    shutil.rmtree(fake, ignore_errors=True)
-    (fake / 'tests/way-image').mkdir(parents=True)
-    (fake / 'out').mkdir()
+    # Controls: the copy step reads the walk's code, not its text. Each is today's walk with one
+    # change, in a root of this test's own; the step must refuse (by name, before any copy is
+    # written) or accept it as said.
     walk = (ROOT / 'tests/way-image/walk.py').read_text()
     line = "sys.path.append(str(ROOT / 'tools'))"
     expect('agentic image walk (control): the walk takes tools/ from ROOT, once', walk.count(line) == 1)
-    (fake / 'tests/way-image/walk.py').write_text(
-        walk.replace(line, "sys.path.append(str(Path(__file__).resolve().parents[2] / 'tools'))"))
-    refused = subprocess.run([sys.executable, '-I', '-', str(fake), str(fake / 'out')], input=step[1],
+    own_place = "sys.path.append(str(Path(__file__).resolve().parents[2] / 'tools'))"
+    planted = [
+        ('a walk that still takes a path from its own place', walk.replace(line, own_place), '__file__'),
+        ('a walk that uses __file__ in an f-string field',
+         walk.replace(line, "sys.path.append(f'{__file__}/../../tools')"), '__file__'),
+        ('a walk that does not parse', walk.replace(line, line + '\ndef (:'), 'does not parse'),
+        ('a walk with a comment that names __file__', walk.replace(line, line + '  # never __file__ here'), None),
+        ('a walk with a string that names __file__',
+         walk.replace(line, line + "\n_NOTE = 'paths come from ROOT, never __file__'"), None),
+    ]
+    for number, (what, text, refusal) in enumerate(planted):
+        fake = SCRATCH / f'agentic-control-{number}'
+        shutil.rmtree(fake, ignore_errors=True)
+        (fake / 'tests/way-image').mkdir(parents=True)
+        (fake / 'out').mkdir()
+        (fake / 'tests/way-image/walk.py').write_text(text)
+        got = subprocess.run([sys.executable, '-I', '-', str(fake), str(fake / 'out')], input=step[1],
                              capture_output=True, text=True, timeout=60)
-    expect('agentic image walk (control): a walk that still takes a path from its own place is refused by the copy step',
-           refused.returncode != 0 and '__file__' in refused.stderr and not (fake / 'out/image-walk.py').exists(),
-           refused.stderr[-400:])
-    shutil.rmtree(fake, ignore_errors=True)
+        written = (fake / 'out/image-walk.py').exists()
+        if refusal:
+            expect(f'agentic image walk (control): {what} is refused by the copy step',
+                   got.returncode != 0 and refusal in got.stderr and not written, got.stderr[-400:])
+        else:
+            expect(f'agentic image walk (control): {what} is accepted by the copy step',
+                   got.returncode == 0 and written, got.stderr[-400:])
+        shutil.rmtree(fake, ignore_errors=True)
 
 
 def before(source, call, verdict):

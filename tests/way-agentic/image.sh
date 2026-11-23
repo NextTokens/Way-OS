@@ -20,8 +20,15 @@ def replace_one(source, old, new):
 s=(r/'tests/way-image/walk.py').read_text()
 s=replace_one(s,'ROOT = Path(__file__).resolve().parents[2]',f'ROOT = Path({str(r)!r})')
 # The copy runs from scratch: a path it still took from its own place would point there, not
-# into the checkout (tools/, for toolroot_path, once did), so after the swap none may be left.
-if '__file__' in s:
+# into the checkout (tools/, for toolroot_path, once did), so after the swap no code may use
+# __file__. Read from the parsed copy: a comment or a string that names it is no use (an
+# f-string's field is code, and counts); a copy that does not parse is refused.
+import ast
+try:
+    tree=ast.parse(s)
+except SyntaxError as error:
+    raise SystemExit(f'image walker changed: its copy does not parse ({error.msg}, line {error.lineno})')
+if any(isinstance(node,ast.Name) and node.id=='__file__' for node in ast.walk(tree)):
     raise SystemExit('image walker changed: its copy still takes a path from its own place (__file__)')
 if s.count("boot.wait_noun_armed('06-armed')") != 1 or \
    s.count('self.noun_visible(im, noun) and') != 1 or \

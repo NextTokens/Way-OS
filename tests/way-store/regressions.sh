@@ -41,7 +41,11 @@ for unit in ['way-lsm','way-audit','way-consent','way-decide','way-engine']:
                 text=rw.sub(text,'export WL_KERNEL_OUT','NAME="way-store-$NAME"\nexport WL_KERNEL_OUT',key=f'{unit}/run.sh: boot name',count=1)
             if unit=='way-engine': text=rw.sub(text,'NAME="way-engine-$MODE"','NAME="way-store-engine-$MODE"',key=f'{unit}/run.sh: boot name',count=1)
             if unit=='way-consent': text=rw.sub(text,'"way-consent-$MODE"','"way-store-consent-$MODE"',key=f'{unit}/run.sh: boot name')
-            if unit=='way-decide': text=rw.sub(text,'" way-decide\n','" way-store-decide\n',key=f'{unit}/run.sh: boot name')
+            if unit=='way-decide':
+                # Its initramfs is packed under the name, and its boot (vm_boot, label and name) uses it.
+                text=rw.sub(text,'" way-decide\n','" way-store-decide\n',key=f'{unit}/run.sh: boot name',count=1)
+                text=rw.sub(text,'vm_boot way-decide way-decide ','vm_boot way-store-decide way-store-decide ',
+                            key=f'{unit}/run.sh: vm_boot name',count=1)
         if name=='build.sh' and unit in ['way-engine','way-decide']:
             # The guest test and compiled test sources remain unchanged, except
             # for opting its module load into unsigned fixtures in a test build.

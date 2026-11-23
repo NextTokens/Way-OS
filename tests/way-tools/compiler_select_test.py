@@ -462,6 +462,22 @@ def dynamic_cases():
         check(f'{label}: with nothing set, the first compiler command is the tool root\'s wrapper',
               bool(commands) and wrapper.search(commands[0]) is not None,
               (commands[:1] or [done.stderr[-300:]])[0][:300])
+    # The static Rust link of services/auditlog, built for real with nothing set: the tool root's
+    # libm.a is an ld script naming /usr/lib/x86_64-linux-gnu/libm-2.41.a and libmvec.a, which
+    # only the root as the link's sysroot (the wrapper cc that toolroot-bin's rustc links with)
+    # finds inside the root; a link of the machine's would read this machine's /usr/lib.
+    if have_kernel:
+        built = scratch / 'auditlog-built'
+        done = subprocess.run(['make', '-s', '-C', 'services/auditlog', f'OUT={built}', f'KERNEL_SRC={kernel}',
+                               f'RUSTFLAGS=-C link-arg=-Wl,-Map={built}.map'], cwd=ROOT, capture_output=True,
+                              text=True, env=machine_env(TMPDIR=str(scratch)), timeout=600)
+        linked = Path(f'{built}.map').read_text(errors='replace') if Path(f'{built}.map').exists() else ''
+        found = sorted(set(re.findall(r'[^\s(]*/lib(?:m-2\.41|mvec)\.a', linked)))
+        check('a bare make of services/auditlog links the tool root\'s libm-2.41.a and libmvec.a',
+              done.returncode == 0 and len(found) >= 2 and all(Path(f).resolve().is_relative_to(root) for f in found),
+              f'{found} {done.stderr[-300:]}')
+    else:
+        print(f'compiler-select test: skipped the auditlog link: no kernel tree at {kernel} (WL_KERNEL_SRC)')
     subprocess.run(['rm', '-rf', '--', str(scratch)], check=False)
 
 

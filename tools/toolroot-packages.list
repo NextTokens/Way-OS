@@ -283,3 +283,10 @@ fdisk
 libfdisk1
 libreadline8t64
 libsmartcols1
+# debugfs (tools/toolroot-bin/debugfs): read-only and scripted reads and writes of ext4 images
+# (image-kernel.sh, the tools suite, the release and image checks), Debian's e2fsprogs.
+e2fsprogs
+libcom-err2
+libext2fs2t64
+libss2
+logsave

@@ -346,7 +346,7 @@ class ToolrootTests(unittest.TestCase):
         # and every program family the wrappers name is there with it.
         host_run = toolroot.read_package_parts(ROOT / 'tools/toolroot-packages.list')['host-run']
         for name in ('libc6', 'qemu-utils', 'qemu-system-x86', 'qemu-system-data', 'seabios', 'ipxe-qemu',
-                     'fdisk'):
+                     'fdisk', 'e2fsprogs'):
             self.assertIn(name, host_run)
 
     @unittest.skipUnless((ROOT / 'local/toolroot-debian/host-run/MANIFEST').is_file(),
@@ -354,7 +354,7 @@ class ToolrootTests(unittest.TestCase):
     def test_host_run_programs_load_only_the_tool_roots_files(self):
         root = (ROOT / 'local/toolroot-debian').resolve()
         env = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT', 'LD_PRELOAD', 'LD_AUDIT')}
-        for name in ('qemu-img', 'qemu-io', 'qemu-nbd', 'qemu-system-x86_64', 'sfdisk'):
+        for name in ('qemu-img', 'qemu-io', 'qemu-nbd', 'qemu-system-x86_64', 'sfdisk', 'debugfs'):
             wrapper = str(ROOT / 'tools/toolroot-bin' / name)
             program = subprocess.run(['sh', wrapper, '--way-resolve'], env=env, text=True,
                                      stdout=subprocess.PIPE, check=True).stdout.strip()
@@ -1982,7 +1982,7 @@ class ToolrootCcTest(unittest.TestCase):
 HOST_RUN = ROOT / 'local/toolroot-debian/host-run'
 QEMU_NAMES = ('qemu-img', 'qemu-io', 'qemu-nbd', 'qemu-system-x86_64')
 # Every name of tools/toolroot-bin that runs a [host-run] program.
-HOST_RUN_NAMES = QEMU_NAMES + ('sfdisk',)
+HOST_RUN_NAMES = QEMU_NAMES + ('sfdisk', 'debugfs')
 
 
 def clean_env(**extra):

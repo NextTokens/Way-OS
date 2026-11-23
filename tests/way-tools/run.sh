@@ -3918,6 +3918,12 @@ status=0
 PYTHONDONTWRITEBYTECODE=1 prlimit --core=1:1 python3 "$HERE/tests/way-release/zstd_standin_test.py" > "$SCRATCH/zstd-standin-test.out" 2>&1 || status=$?
 tail -n 1 "$SCRATCH/zstd-standin-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "the guest's compression.zstd stand-in reads as Python 3.14's does (zstd_standin_test.py, exit status)"
+# No shipped qcow2 is written on the build machine on the Debian base: every qemu-img writer
+# classified, the guest's qcow2 taken by its record, the traps (tests/way-image/shipped_qcow2_test.py).
+status=0
+PYTHONDONTWRITEBYTECODE=1 prlimit --core=1:1 python3 "$HERE/tests/way-image/shipped_qcow2_test.py" > "$SCRATCH/shipped-qcow2-test.out" 2>&1 || status=$?
+tail -n 1 "$SCRATCH/shipped-qcow2-test.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "no shipped qcow2 is written on the build machine on the Debian base (shipped_qcow2_test.py, exit status)"
 # The module signing in the kernel's guest build: the key absent from every output, staged on the
 # payload only (tests/way-tools/ksign_test.py).
 status=0

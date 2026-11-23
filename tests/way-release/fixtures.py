@@ -227,13 +227,16 @@ def set_root_owned(partition, guest, epoch):
 
 
 def fat_image(path, files, size=40 * MIB):
-    """A FAT32 filesystem holding {path: bytes}, made by the selected tool root's mkfs.vfat
-    (tools/toolroot_select.py), by path: a clean Debian machine has no dosfstools."""
+    """A FAT32 filesystem holding {path: bytes}, made by the selected tool root's mkfs.vfat, mmd
+    and mcopy (tools/toolroot_select.py), by path: a clean Debian machine has no dosfstools and
+    no mtools."""
     with open(path, 'wb') as target:
         target.truncate(size)
     import toolroot_select  # pylint: disable=import-outside-toplevel
     run(toolroot_select.program('usr/sbin/mkfs.vfat', 'mkfs.vfat (dosfstools)'),
         '-F', '32', '-s', '1', '-S', '512', '-i', '57415931', path)
+    mmd = toolroot_select.program('usr/bin/mmd', 'mmd (mtools)')
+    mcopy = toolroot_select.program('usr/bin/mcopy', 'mcopy (mtools)')
     made = set()
     holder = Path(str(path) + '.member')
     for name, data in files.items():
@@ -241,10 +244,10 @@ def fat_image(path, files, size=40 * MIB):
         for depth in range(1, len(parts)):
             folder = '/'.join(parts[:depth])
             if folder not in made:
-                run('mmd', '-i', path, '::/' + folder)
+                run(mmd, '-i', path, '::/' + folder)
                 made.add(folder)
         holder.write_bytes(data)
-        run('mcopy', '-o', '-i', path, holder, '::/' + '/'.join(parts))
+        run(mcopy, '-o', '-i', path, holder, '::/' + '/'.join(parts))
     holder.unlink(missing_ok=True)
     return Path(path)
 

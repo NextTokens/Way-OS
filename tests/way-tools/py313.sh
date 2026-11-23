@@ -1,0 +1,64 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Run a command with Debian 13's Python 3.13 as its python3: the TEST interpreter that proves the
+# host scripts run on the Python of a Debian 13 machine (the development machine's is newer).
+#
+# Usage: sh tests/way-tools/py313.sh <command> [args...]
+#   e.g. sh tests/way-tools/py313.sh sh tests/way-tools/run.sh
+#
+# The interpreter is python3.13 of the selected tool root's [host-run] section (tools/toolroot-
+# packages.list), run through that section's own Debian loader and C library, never the
+# machine's (tools/toolroot-run.sh: --inhibit-cache, --library-path, the loader's library list
+# checked first). It is no name of tools/toolroot-bin: nothing selects it but this script.
+# A folder of the run's own (WL_PY313_DIR, default local/tmp/py313) is laid out as a virtual
+# environment over it:
+#   bin/python3, bin/python3.13, bin/python   a shell script that execs the loader on the program
+#                                             with --argv0 <that script>
+#   pyvenv.cfg                                home = <root>/host-run/usr/bin, the system site
+#                                             packages included
+# so Python finds its standard library and Debian's dist-packages under <root>/host-run/usr
+# (sys.base_prefix) with -I and -E too, and sys.executable is bin/python3: a child a script
+# starts through sys.executable runs this interpreter, through the same loader, again.
+# PATH gets bin/ first for the command, so `python3` and `#!/usr/bin/env python3` reach it.
+# Refused: a tool root without the packages, LD_PRELOAD or LD_AUDIT, and a machine that has
+# /etc/python3.13/sitecustomize.py (Debian's usr/lib/python3.13/sitecustomize.py links there,
+# so the machine's file would run in every start).
+set -eu
+
+[ $# -ge 1 ] || { echo "usage: sh tests/way-tools/py313.sh <command> [args...]" >&2; exit 2; }
+WL=$(CDPATH= cd -P -- "$(dirname -- "$0")/../.." && pwd -P)
+. "$WL/tools/toolroot-select.sh"
+toolroot_select || exit 1
+. "$WL/tools/toolroot-run.sh"
+toolroot_run_require python3.13 python3.13-minimal libpython3.13-stdlib python3-cryptography \
+    python3-zstandard python3-pil python3-pefile python3-virt-firmware
+toolroot_run_prepare python3.13 usr/bin/python3.13
+toolroot_run_closed
+[ ! -e /etc/python3.13/sitecustomize.py ] ||
+    toolroot_run_fail "/etc/python3.13/sitecustomize.py exists: Debian's sitecustomize link would run the machine's file; refused"
+home=$(toolroot_run_inside "$toolroot_run_root/usr/bin" "Python program folder" -d) || exit 1
+
+dir=${WL_PY313_DIR:-$WL/local/tmp/py313}
+mkdir -p "$dir/bin"
+dir=$(CDPATH= cd -P -- "$dir" && pwd -P)
+umask 022
+{
+    echo '#!/bin/sh'
+    echo '# Made by tests/way-tools/py313.sh: Debian'\''s Python 3.13 through its own loader.'
+    echo '[ -z "${LD_PRELOAD:-}" ] && [ -z "${LD_AUDIT:-}" ] || { echo "py313: LD_PRELOAD or LD_AUDIT set: refused" >&2; exit 1; }'
+    echo 'unset PYTHONHOME'
+    printf 'exec %s --inhibit-cache --library-path %s --argv0 %s %s "$@"\n' \
+        "'$toolroot_run_loader'" "'$toolroot_run_libs'" "'$dir/bin/python3'" "'$toolroot_run_program'"
+} > "$dir/bin/python3.new"
+chmod 755 "$dir/bin/python3.new"
+mv "$dir/bin/python3.new" "$dir/bin/python3"
+for alias in python3.13 python; do
+    ln -sf python3 "$dir/bin/$alias"
+done
+printf 'home = %s\ninclude-system-site-packages = true\nversion = 3.13\n' "$home" > "$dir/pyvenv.cfg"
+version=$("$dir/bin/python3" -I -c 'import sys; print(sys.version.split()[0], sys.base_prefix)') ||
+    toolroot_run_fail "the test interpreter does not start"
+echo "py313: python3 is $toolroot_run_program ($version), through $toolroot_run_loader" >&2
+PATH="$dir/bin:$PATH"
+export PATH
+exec "$@"

@@ -290,3 +290,48 @@ libcom-err2
 libext2fs2t64
 libss2
 logsave
+# The TEST interpreter of Debian 13 (tests/way-tools/py313.sh): Debian's Python 3.13 with the
+# modules the host scripts import (cryptography; zstandard under tools/py313's compression.zstd
+# stand-in; PIL, pefile, virt-firmware) and the libraries they load. Never a name of
+# tools/toolroot-bin: the host scripts run the interpreter they are given; this one proves they
+# run on the Python 3.13 of a Debian 13 machine.
+python3
+python3-cryptography
+python3-zstandard
+python3-pil
+python3-pefile
+python3-virt-firmware
+python3.13
+libpython3-stdlib
+python3-bcrypt
+libfreetype6
+libimagequant0
+liblcms2-2
+libopenjp2-7
+libraqm0
+libtiff6
+libwebp7
+libwebpdemux2
+libwebpmux3
+libxcb1
+python3-importlib-resources
+python3.13-minimal
+libpython3.13-stdlib
+python3-cffi-backend
+libbrotli1
+libbz2-1.0
+libgomp1
+libfribidi0
+libharfbuzz0b
+libdeflate0
+libjbig0
+liblerc4
+liblzma5
+libsharpyuv0
+libxau6
+libxdmcp6
+python3-zipp
+libpython3.13-minimal
+libexpat1
+libgraphite2-3
+libstdc++6

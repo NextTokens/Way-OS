@@ -2193,6 +2193,28 @@ class HostRunFailClosedTest(unittest.TestCase):
             self.assertEqual(len(lines), 1, rel)
             self.assertTrue(lines[0].startswith('[ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || . '), rel)
 
+    # The test interpreter (tests/way-tools/py313.sh): Debian's Python 3.13 through its own loader,
+    # with -I too, and a child started through sys.executable runs it again.
+    @unittest.skipUnless(any(line.startswith('python3.13 ') for line in
+                             (HOST_RUN / 'MANIFEST').read_text().splitlines()) if (HOST_RUN / 'MANIFEST').is_file() else False,
+                         'the Debian tool root has no Python 3.13 test interpreter (run sh tools/fetch-toolroot.sh)')
+    def test_py313_test_interpreter(self):
+        code = ('import os, subprocess, sys; import cryptography, zstandard; '
+                'child = subprocess.run([sys.executable, "-I", "-c", '
+                '"import os, sys; print(sys.version_info[:2], os.readlink(\'/proc/self/exe\'))"], '
+                'capture_output=True, text=True).stdout.strip(); '
+                'print(sys.version_info[:2], sys.base_prefix, child)')
+        result = subprocess.run(['/bin/sh', str(ROOT / 'tests/way-tools/py313.sh'), 'python3', '-I', '-c', code],
+                                env=clean_env(WL_PY313_DIR=str(self.dir / 'py313')), text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        loader = str((HOST_RUN / 'usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2').resolve())
+        self.assertEqual(result.stdout.split(), ['(3,', '13)', str((HOST_RUN / 'usr').resolve()), '(3,', '13)', loader])
+        refused = subprocess.run(['/bin/sh', str(ROOT / 'tests/way-tools/py313.sh'), 'true'],
+                                 env=clean_env(WL_PY313_DIR=str(self.dir / 'py313'), LD_PRELOAD='/lib/x86_64-linux-gnu/libc.so.6'),
+                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        self.assertEqual(refused.returncode, 1)
+
     # The fetcher makes the bundle: every built-in folder a link into the section or empty.
     def test_fetcher_makes_the_qemu_bundle(self):
         run = self.dir / 'host-run'

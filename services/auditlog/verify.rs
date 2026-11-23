@@ -689,6 +689,21 @@ pub const LIVE_LAG_REASON: &str = "inconclusive: collector lag: the collector di
 const LIVE_MISMATCH_SAMPLES: u32 = 10;
 const WAY_AUDIT_ANCHORED: u32 = 2;
 const WAY_AUDIT_ANCHOR_FAILING: u32 = 3;
+/// What the kernel's status shows that the journal has not reached, caught up or not: its last
+/// TPM extension failed, it counts more anchor breaks or dropped events than the journal, or
+/// it has dropped events that no GAP record states yet (dropped_unstated: the kernel counts a
+/// rate-limited event without appending a record, so the head does not move and a caught-up
+/// journal cannot hold them either).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct Unreached { failing: bool, breaks: bool, drops: bool }
+fn kernel_unreached(last: &Boot, st: &Status) -> Unreached {
+    let journal_dropped = last.kernel_dropped.max(last.dropped + last.unstated);
+    Unreached {
+        failing: u32at(&st.0, 12) == WAY_AUDIT_ANCHOR_FAILING,
+        breaks: u64at(&st.0, 72) > u64::from(last.breaks),
+        drops: u64at(&st.0, 80) > journal_dropped || u64at(&st.0, 88) > 0,
+    }
+}
 /// A lagging journal is a prefix of the kernel's history, so its own head and PCR cannot be
 /// compared. The kernel's anchor count and expected register value still must agree with it.
 fn lag_decision(last: &Boot, st: &Status, pcr_rc: i32, value: &[u8; 32]) -> LiveDecision {
@@ -701,22 +716,15 @@ fn lag_decision(last: &Boot, st: &Status, pcr_rc: i32, value: &[u8; 32]) -> Live
         return LiveDecision::Fail("journal anchor disagrees with the kernel's expected PCR: rewritten history");
     }
     // Both counters only grow within a boot. A journal ahead of the kernel was rewritten.
-    let kernel_breaks = u64at(&st.0, 72);
-    let kernel_dropped = u64at(&st.0, 80);
-    let journal_dropped = last.kernel_dropped.max(last.dropped + last.unstated);
-    if kernel_breaks < u64::from(last.breaks) {
+    if u64at(&st.0, 72) < u64::from(last.breaks) {
         return LiveDecision::Fail("live anchor break count is below the journal's: rewritten history");
     }
     if state == WAY_AUDIT_ANCHORED {
         if pcr_rc < 0 { return LiveDecision::Fail("live TPM read failed"); }
         if value[..] != st.0[160..192] { return LiveDecision::LagMismatch; }
     }
-    LiveDecision::Lag {
-        anchored: kernel_anchors > 0,
-        failing: state == WAY_AUDIT_ANCHOR_FAILING,
-        breaks: kernel_breaks > u64::from(last.breaks),
-        drops: kernel_dropped > journal_dropped,
-    }
+    let Unreached { failing, breaks, drops } = kernel_unreached(last, st);
+    LiveDecision::Lag { anchored: kernel_anchors > 0, failing, breaks, drops }
 }
 type LiveProgress = ([u8; 16], u64, u64);
 struct LiveWait {
@@ -915,6 +923,7 @@ pub(crate) fn run_with(file: &File, source: Option<&dyn LiveSource>, pins: Optio
     let mut live_key_error = None;
     let mut secure_boot = false;
     let mut lag = None;
+    let mut unreached = Unreached::default();
     if let Some(dev) = source {
         secure_boot = dev.secure_boot()?;
         let (before, rc, value, decision) = sample.as_ref().ok_or("missing live sample")?;
@@ -922,7 +931,8 @@ pub(crate) fn run_with(file: &File, source: Option<&dyn LiveSource>, pins: Optio
             return Err(live_error(reason, last, before, *rc, value));
         }
         if let LiveDecision::Lag { anchored, failing, breaks, drops } = decision {
-            lag = Some((*anchored, *failing, *breaks, *drops));
+            lag = Some(*anchored);
+            unreached = Unreached { failing: *failing, breaks: *breaks, drops: *drops };
         }
         if let Some(saved) = last.ak {
             let mut current = [0u8; 256];
@@ -939,6 +949,7 @@ pub(crate) fn run_with(file: &File, source: Option<&dyn LiveSource>, pins: Optio
         if let LiveDecision::Ready { matches, ok } = decision {
             live_matches = *matches;
             live_ok = *ok;
+            unreached = kernel_unreached(last, before);
         }
     }
     // Lag explains only what a caught-up collector would have recorded. Everything that would
@@ -949,22 +960,23 @@ pub(crate) fn run_with(file: &File, source: Option<&dyn LiveSource>, pins: Optio
         evidence_degraded = true;
         note_reason(&mut degraded_reasons, reason);
     }
-    if let Some((anchored, failing, breaks, drops)) = lag {
+    // What the kernel shows beyond the journal weakens a lagging and a caught-up journal alike.
+    if unreached.failing {
+        evidence_degraded = true;
+        note_reason(&mut degraded_reasons, "the kernel's last TPM extension failed");
+    }
+    if unreached.breaks {
+        evidence_degraded = true;
+        note_reason(&mut degraded_reasons, "the kernel counts anchor breaks the journal has not reached");
+    }
+    if unreached.drops {
+        evidence_degraded = true;
+        note_reason(&mut degraded_reasons, "the kernel dropped events the journal has not reached");
+    }
+    if let Some(anchored) = lag {
         if !anchored {
             evidence_degraded = true;
             note_reason(&mut degraded_reasons, "current boot has no anchored checkpoint");
-        }
-        if failing {
-            evidence_degraded = true;
-            note_reason(&mut degraded_reasons, "the kernel's last TPM extension failed");
-        }
-        if breaks {
-            evidence_degraded = true;
-            note_reason(&mut degraded_reasons, "the kernel counts anchor breaks the journal has not reached");
-        }
-        if drops {
-            evidence_degraded = true;
-            note_reason(&mut degraded_reasons, "the kernel dropped events the journal has not reached");
         }
     } else if live && !live_ok {
         if last.anchors == 0 { note_reason(&mut degraded_reasons, "current boot has no anchored checkpoint"); }
@@ -989,10 +1001,15 @@ pub(crate) fn run_with(file: &File, source: Option<&dyn LiveSource>, pins: Optio
         } else { true };
         // With no enrolment, live verification retains its kernel/TPM verdict
         // across boots. Offline archives and explicitly wrong files remain weak.
+        // The collector quotes the boot-chain PCRs on every Secure Boot boot
+        // (collect.rs), so an active boot under live Secure Boot whose quote lacks
+        // them contradicts what was read, with or without an enrolment.
+        let secure_quote_lacks_boot_pcrs = active && secure_boot && b.boot_pcr_digest.is_none();
         if b.boot_pcr_reset {
             evidence_degraded = true;
             note_reason(&mut degraded_reasons, "quoted boot-chain PCRs show a boot that was not measured");
-        } else if b.quoted > 0 && !boot_pcr_trusted && (!live || enrolment.is_some()) {
+        } else if b.quoted > 0 && !boot_pcr_trusted &&
+            (!live || enrolment.is_some() || secure_quote_lacks_boot_pcrs) {
             evidence_degraded = true;
             if b.boot_pcr_digest.is_some() {
                 note_reason(&mut degraded_reasons, "boot PCR digest is absent from supplied enrolment");
@@ -1311,12 +1328,14 @@ mod live_tests {
         reads: std::cell::Cell<u32>,
         expire_on_sleep: bool,
         running: i32,
+        secure: bool,
     }
     impl FakeLive {
         fn new(status: Status, value: [u8; 32]) -> Self {
             Self { status: std::cell::RefCell::new(status), value: std::cell::Cell::new(value), ak: None,
                    clock: std::cell::Cell::new(Instant::now()), settle_after: None,
-                   reads: std::cell::Cell::new(0), expire_on_sleep: false, running: 1 }
+                   reads: std::cell::Cell::new(0), expire_on_sleep: false, running: 1,
+                   secure: false }
         }
     }
     impl LiveSource for FakeLive {
@@ -1332,7 +1351,7 @@ mod live_tests {
         fn ak_public(&self, out: &mut [u8; 256]) -> i32 {
             if let Some(key) = self.ak { *out = key; 0 } else { -2 }
         }
-        fn secure_boot(&self) -> Result<bool> { Ok(false) }
+        fn secure_boot(&self) -> Result<bool> { Ok(self.secure) }
         fn now(&self) -> Instant { self.clock.get() }
         fn sleep(&self, d: Duration) {
             self.clock.set(self.clock.get() + if self.expire_on_sleep { LIVE_MAX } else { d });
@@ -1594,6 +1613,114 @@ mod live_tests {
         assert_eq!(run_with(&file, Some(&live), None, None, false, false).unwrap(), 2);
         let unreadable = FakeLive::new(status, next_expected);
         assert_eq!(run_with(&file, Some(&unreadable), None, None, false, false).unwrap(), 2);
+        cleanup(base);
+    }
+
+    /// A signed quote (boot-chain PCRs when given) with the live status caught up with the
+    /// journal's head, the live register and key matching: the clean case verifies.
+    fn caught_up_quote(name: &str, boot_pcrs: Option<[u8; 256]>)
+        -> (std::path::PathBuf, File, Status, [u8; 32], [u8; 256], [u8; 32], Option<[u8; 32]>) {
+        let (base, file, status, expected, key, pin) =
+            quoted_pending_with_pcrs(name, false, false, boot_pcrs);
+        // Remove the fixture's in-flight record so live status is fully caught up.
+        fs::OpenOptions::new().write(true).open(base.join("journal.wal")).unwrap()
+            .set_len(file.metadata().unwrap().len() - SIZE as u64).unwrap();
+        let (history, _, _, _) = load(&file, false).unwrap();
+        let boot = history.last().unwrap();
+        assert_eq!((boot.quoted, boot.checkpoints), (1, 1));
+        let status = caught_up(status, boot.seq, &boot.head);
+        (base, file, status, expected, key, pin, boot.boot_pcr_digest)
+    }
+    fn live_with(status: &Status, expected: [u8; 32], key: [u8; 256]) -> FakeLive {
+        let mut live = FakeLive::new(status.clone(), expected);
+        live.ak = Some(key);
+        live
+    }
+
+    #[test]
+    fn caught_up_kernel_drops_the_journal_lacks_are_incomplete_in_every_mode() {
+        let (base, file, status, expected, key, pin, digest) =
+            caught_up_quote("caught-up-unstated", Some([7; 256]));
+        let enrolment = vec![digest.unwrap()];
+        let pins = [pin];
+        let strict = |st: &Status| run_with(&file, Some(&live_with(st, expected, key)),
+            Some(&pins), Some(&enrolment), true, true);
+        assert_eq!(run_with(&file, Some(&live_with(&status, expected, key)), None, None, false, false)
+            .unwrap(), 0);
+        assert_eq!(strict(&status).unwrap(), 0);
+        // Rate-limited events counted and not yet stated by a GAP record: the head did not move.
+        let mut unstated = status.clone();
+        unstated.0[80..88].copy_from_slice(&5u64.to_le_bytes());
+        unstated.0[88..96].copy_from_slice(&5u64.to_le_bytes());
+        // A kernel drop count above what the journal states, with nothing left unstated.
+        let mut beyond = status.clone();
+        beyond.0[80..88].copy_from_slice(&5u64.to_le_bytes());
+        // Unstated drops alone.
+        let mut only_unstated = status.clone();
+        only_unstated.0[88..96].copy_from_slice(&1u64.to_le_bytes());
+        let (history, _, _, _) = load(&file, false).unwrap();
+        let last = history.last().unwrap();
+        for st in [&unstated, &beyond, &only_unstated] {
+            // Caught up: live_decision passes it as Ready; the drops are read beside it.
+            assert_eq!(live_decision(last, st, st, 0, &expected, false, false),
+                LiveDecision::Ready { matches: true, ok: true });
+            assert!(kernel_unreached(last, st).drops);
+            assert_eq!(run_with(&file, Some(&live_with(st, expected, key)), None, None, false, false)
+                .unwrap(), 2);
+            assert_eq!(run_with(&file, Some(&live_with(st, expected, key)), Some(&pins), None,
+                false, false).unwrap(), 2);
+            assert_eq!(strict(st).unwrap(), 2);
+        }
+        cleanup(base);
+    }
+
+    #[test]
+    fn caught_up_kernel_anchor_failure_or_break_the_journal_lacks_is_incomplete() {
+        let (base, file, status, expected, key, _, _) = caught_up_quote("caught-up-anchor", None);
+        let mut failing = status.clone();
+        failing.0[12..16].copy_from_slice(&WAY_AUDIT_ANCHOR_FAILING.to_le_bytes());
+        let mut broken = status.clone();
+        broken.0[72..80].copy_from_slice(&1u64.to_le_bytes());
+        for st in [&failing, &broken] {
+            assert_eq!(run_with(&file, Some(&live_with(st, expected, key)), None, None, false, false)
+                .unwrap(), 2);
+        }
+        cleanup(base);
+    }
+
+    #[test]
+    fn lagging_kernel_unstated_drops_count_as_drops() {
+        let (boot, mut status) = fixture();
+        status.0[40..48].copy_from_slice(&(boot.seq + 1).to_le_bytes());
+        status.0[64..72].copy_from_slice(&1u64.to_le_bytes());
+        status.0[160..192].copy_from_slice(&boot.expected);
+        assert_eq!(lag_decision(&boot, &status, 0, &boot.expected),
+            LiveDecision::Lag { anchored: true, failing: false, breaks: false, drops: false });
+        status.0[88..96].copy_from_slice(&1u64.to_le_bytes());
+        assert_eq!(lag_decision(&boot, &status, 0, &boot.expected),
+            LiveDecision::Lag { anchored: true, failing: false, breaks: false, drops: true });
+    }
+
+    #[test]
+    fn live_secure_boot_quote_without_boot_pcrs_is_incomplete_without_enrolment() {
+        let (base, file, status, expected, key, pin, digest) =
+            caught_up_quote("secure-audit-only", None);
+        assert!(digest.is_none());
+        let pins = [pin];
+        let mut live = live_with(&status, expected, key);
+        assert_eq!(run_with(&file, Some(&live), None, None, false, false).unwrap(), 0);
+        live.secure = true;
+        assert_eq!(run_with(&file, Some(&live), None, None, false, false).unwrap(), 2);
+        assert_eq!(run_with(&file, Some(&live), Some(&pins), None, false, false).unwrap(), 2);
+        cleanup(base);
+        // A Secure Boot quote that carries the boot-chain PCRs, without an enrolment, has
+        // nothing to contradict: it stays anchored=live and verifies.
+        let (base, file, status, expected, key, _, digest) =
+            caught_up_quote("secure-boot-pcrs", Some([7; 256]));
+        assert!(digest.is_some());
+        let mut live = live_with(&status, expected, key);
+        live.secure = true;
+        assert_eq!(run_with(&file, Some(&live), None, None, false, false).unwrap(), 0);
         cleanup(base);
     }
 

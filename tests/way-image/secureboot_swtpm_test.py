@@ -86,7 +86,11 @@ def main():
         print(f"secureboot-swtpm test: {'ok' if good else 'FAIL'} {label}" + ('' if good else f': {detail[-600:]}'))
 
     try:
-        machine = Path('/usr/bin/swtpm')
+        # An emulator outside the tool root, made here: a clean Debian machine has no swtpm of its own.
+        machine = work / 'machine-bin/swtpm'
+        machine.parent.mkdir()
+        machine.write_text('#!/bin/sh\nexit 0\n')
+        machine.chmod(0o755)
         link = work / 'swtpm-link'
         link.symlink_to(machine)
         # A selected tool root without the emulator (its MANIFEST and nothing else): the earlier

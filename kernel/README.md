@@ -109,6 +109,17 @@
   tools/instance/debian/image-kernel.sh)`), checked by that script's `--verify` wherever the
   shared check runs, booted with `-initrd` and without a modules disk, and judged with the scope
   `kernel:debian-image`. A builder disk made under it says so in its record (`made-under`).
+  It is the DEFAULT: with `WL_KERNEL_GUEST_BOOT` unset, `tools/build-kernel-guest.sh` (and the
+  callers that hold the boot kernel first, `image/secureboot/build-kernel.sh` and
+  `tools/release/build-test-image.sh`) and `tools/instance/prepare.sh` take it. Its release and
+  the SHA-256 of the kernel and its initramfs are pinned in `tools/instance/debian/image.env`
+  beside the image's own hashes. `WL_KERNEL_REQUIRE_GUEST_BOOT` defaults to 1 in the guest build
+  and in `prepare.sh` (0 is asked for explicitly): the boot kernel's chain must then pass an
+  ALLOWLIST over the whole chain (`tools/kernel-guest-verify.sh --chain`), before any guest
+  starts and again on the output's record: exactly one `boot-kernel` line, made of `guest
+  manifest=<sha256> via=(...)` links only, ending in the pinned `debian-image` link; a
+  `host-built-bootstrap` link at any depth, a missing, unknown or malformed link, or a
+  `debian-image` link with any other value is refused, the link named.
   The import empties the output, copies the files and runs the shared check,
   `tools/kernel-guest-verify.sh`: the record names the manifest's digest, every file is as the
   manifest lists it, no other file is there, the fragment list is the record's. The same check

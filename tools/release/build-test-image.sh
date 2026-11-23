@@ -34,7 +34,12 @@ release_key_lifetime
 . tools/kernel-out.sh
 kernel_own
 # A guest build boots the builder guest with WL_KERNEL_GUEST_BOOT, a kernel output the runner
-# holds; kernel outputs are held before the keys.
+# holds; kernel outputs are held before the keys. Unset, it is the pinned Debian image's own
+# kernel (tools/instance/debian/image-kernel.sh), as tools/build-kernel-guest.sh takes it.
+if [ "${WL_KERNEL_BUILDER:-host}" = guest ] && [ -z "${WL_KERNEL_GUEST_BOOT:-}" ]; then
+    WL_KERNEL_GUEST_BOOT=$(sh tools/instance/debian/image-kernel.sh)
+    export WL_KERNEL_GUEST_BOOT
+fi
 [ "${WL_KERNEL_BUILDER:-host}" != guest ] || kernel_hold "${WL_KERNEL_GUEST_BOOT:?WL_KERNEL_GUEST_BOOT names the kernel the builder guest boots}"
 . image/secureboot/keys.sh
 secureboot_keys

@@ -8,9 +8,14 @@
 #   - every file the manifest lists has its digest, and the folder holds NO other file but the
 #     record files: .way-guest-built, .way-guest-manifest, .way-fragments, .way-stamp;
 #   - .way-fragments lists the fragments the record names, in its order;
-#   - with WL_KERNEL_REQUIRE_GUEST_BOOT=1, its builder guest booted no kernel built on this machine
-#     (a record line "boot-kernel host-built-bootstrap ..." is refused; "boot-kernel guest ..." and
-#     "boot-kernel debian-image ...", the pinned image's own kernel, pass).
+#   - with WL_KERNEL_REQUIRE_GUEST_BOOT=1, the chain of kernels its builder guests booted holds
+#     no kernel built on this machine, by an allowlist over the WHOLE chain (--chain below): its
+#     record has exactly one boot-kernel line, and that line, followed through every via=(...)
+#     to its root, is made of "guest manifest=<sha256> via=(...)" links only, ending in the
+#     pinned image's own kernel, "debian-image image=<the image's pinned SHA-256>
+#     release=<pinned> bzImage=<pinned SHA-256> initrd=<pinned SHA-256>" (tools/instance/debian/
+#     image.env). A host-built-bootstrap link anywhere, a missing line, an unknown or malformed
+#     link, a debian-image link with another value: refused, the link named.
 # An output holding .way-image-kernel is the pinned Debian image's own kernel
 # (tools/instance/debian/image-kernel.sh), no guest build: that script's --verify judges it
 # (its record, the pinned image, exactly its files with their digests); --guest refuses it.
@@ -28,9 +33,47 @@
 # records the manifest digest at that moment (the integration driver does) and compares it later.
 #
 #   sh tools/kernel-guest-verify.sh [--guest] [--show] <kernel output>
+#   sh tools/kernel-guest-verify.sh --chain '<boot-kernel line>'
+#       the allowlist alone, on one record line ("boot-kernel ..."), exit 0 or 1 with one line
+#       (tools/build-kernel-guest.sh runs it on its own boot kernel before any guest starts)
 # --show prints, when the output passes, its record's builder-disk and boot-kernel lines (the
 # builder disk's base record: at creation or after the fact).
 set -eu
+WL=$(cd -P -- "$(dirname -- "$0")/.." && pwd -P)
+# chain <boot-kernel line>: the allowlist over the whole chain; exit 1 naming the first link refused.
+chain() {
+    _pins=$(WL="$WL" WL_INSTANCE_DIST=debian sh -c '. "$WL/tools/instance/base.sh" &&
+        printf "%s %s %s %s" "$WL_INSTANCE_SHA256" "$WL_INSTANCE_KERNEL_RELEASE" "$WL_INSTANCE_KERNEL_SHA256" "$WL_INSTANCE_INITRD_SHA256"') ||
+        { echo 'kernel-guest-verify: cannot read the image pins (tools/instance/debian/image.env)' >&2; exit 1; }
+    set -- $_pins "$1"
+    [ $# -eq 5 ] || { echo 'kernel-guest-verify: the image pins of the boot kernel chain are not all set' >&2; exit 1; }
+    _root="debian-image image=$1 release=$2 bzImage=$3 initrd=$4"
+    case "$5" in 'boot-kernel '*) _link=${5#boot-kernel } ;;
+    *) echo "kernel-guest-verify: not a boot-kernel line: $5" >&2; exit 1 ;; esac
+    _depth=0
+    while :; do
+        _depth=$((_depth + 1))
+        [ "$_depth" -le 64 ] || { echo 'kernel-guest-verify: a boot kernel chain of more than 64 links: refused' >&2; exit 1; }
+        case "$_link" in
+        "$_root") return 0 ;;
+        'host-built-bootstrap '*)
+            echo "kernel-guest-verify: its builder guest booted a host-built kernel (WL_KERNEL_REQUIRE_GUEST_BOOT=1): link $_depth of its chain is '$_link'" >&2; exit 1 ;;
+        'debian-image '*)
+            echo "kernel-guest-verify: link $_depth of its boot kernel chain is not the pinned image's own kernel ($_root): '$_link'" >&2; exit 1 ;;
+        'guest manifest='*)
+            _inner=$(printf '%s\n' "$_link" | sed -n 's/^guest manifest=[0-9a-f]\{64\} via=(\(.*\))$/\1/p')
+            [ -n "$_inner" ] && [ "$(printf '%s\n' "$_link" | wc -l)" -eq 1 ] ||
+                { echo "kernel-guest-verify: link $_depth of its boot kernel chain is a malformed guest link: '$_link'" >&2; exit 1; }
+            _link=$_inner ;;
+        *) echo "kernel-guest-verify: link $_depth of its boot kernel chain is of no known kind: '$_link'" >&2; exit 1 ;;
+        esac
+    done
+}
+if [ "${1:-}" = --chain ]; then
+    [ $# -eq 2 ] || { echo "usage: kernel-guest-verify.sh --chain '<boot-kernel line>'" >&2; exit 2; }
+    chain "$2"
+    exit 0
+fi
 expect=
 show=
 while :; do
@@ -51,7 +94,7 @@ case "$out" in *-guest) expect=guest ;; esac
 [ ! -e "$out/.way-guest-built" ] && [ ! -L "$out/.way-guest-built" ] || expect=guest
 if [ -e "$out/.way-image-kernel" ] || [ -L "$out/.way-image-kernel" ]; then
     [ -z "$expect" ] || fail 'the pinned image'"'"'s own kernel (.way-image-kernel), not a guest build'"'"'s output: refused'
-    exec sh "$(cd -P -- "$(dirname -- "$0")/.." && pwd -P)/tools/instance/debian/image-kernel.sh" --verify "$out"
+    exec sh "$WL/tools/instance/debian/image-kernel.sh" --verify "$out"
 fi
 if [ ! -f "$out/.way-guest-built" ]; then
     [ -z "$expect" ] || fail 'a guest build'"'"'s output without its record (.way-guest-built): refused'
@@ -76,8 +119,11 @@ extra=$(LC_ALL=C comm -23 "$work/found" "$work/listed")
 [ -f .way-fragments ] || fail 'no fragment list (.way-fragments)'
 [ "$(cat .way-fragments)" = "$(sed -n 's/^fragment [0-9a-f]\{64\}  //p' .way-guest-built)" ] ||
     fail 'its fragment list is not the one its record names'
-if [ "${WL_KERNEL_REQUIRE_GUEST_BOOT:-0}" = 1 ] && grep -q '^boot-kernel host-built-bootstrap' .way-guest-built; then
-    fail 'its builder guest booted a host-built kernel (WL_KERNEL_REQUIRE_GUEST_BOOT=1)'
+if [ "${WL_KERNEL_REQUIRE_GUEST_BOOT:-0}" = 1 ]; then
+    [ "$(grep -c '^boot-kernel' .way-guest-built)" = 1 ] ||
+        fail 'its record has not exactly one boot-kernel line (WL_KERNEL_REQUIRE_GUEST_BOOT=1)'
+    line=$(grep '^boot-kernel' .way-guest-built)
+    reason=$( (chain "$line") 2>&1 ) || fail "${reason#kernel-guest-verify: }"
 fi
 if [ -n "$show" ]; then
     disk=$(grep '^builder-disk ' .way-guest-built || :)

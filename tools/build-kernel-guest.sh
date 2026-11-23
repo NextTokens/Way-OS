@@ -26,13 +26,21 @@
 #   WL_KERNEL_GUEST_BOOT     the kernel output the builder guest itself boots, used as it is
 #                            (required: asking tools/kernel-out.sh for one could start a build,
 #                            and with WL_KERNEL_BUILDER=guest a guest build waiting for itself).
-#                            The chain's first builder boots the pinned Debian image's own kernel:
-#                            WL_KERNEL_GUEST_BOOT=$(sh tools/instance/debian/image-kernel.sh)
+#                            Unset: the pinned Debian image's own kernel
+#                            (sh tools/instance/debian/image-kernel.sh), the root of the chain.
+#   WL_KERNEL_REQUIRE_GUEST_BOOT  1 (the default here): the boot kernel's chain must pass the
+#                            allowlist (tools/kernel-guest-verify.sh --chain: only guest-built
+#                            links ending in the pinned image's own kernel) BEFORE any guest
+#                            starts, and the output is checked against it on import; 0 allows a
+#                            kernel built on this machine, recorded as host-built-bootstrap
 #   WL_KERNEL_GUEST_SECONDS  time limit of the guest (default 7200)
 set -eu
 unset CDPATH
 WL=$(cd -P -- "$(dirname -- "$0")/.." && pwd -P)
 fail() { echo "build-kernel-guest: $*" >&2; exit 1; }
+WL_KERNEL_REQUIRE_GUEST_BOOT=${WL_KERNEL_REQUIRE_GUEST_BOOT:-1}
+case "$WL_KERNEL_REQUIRE_GUEST_BOOT" in 0|1) ;; *) fail "WL_KERNEL_REQUIRE_GUEST_BOOT is 0 or 1, not $WL_KERNEL_REQUIRE_GUEST_BOOT" ;; esac
+export WL_KERNEL_REQUIRE_GUEST_BOOT
 
 # The external module folders, held to the rule of the kernel tree below (its commit, nothing
 # beside it): module_check <folder> refuses a folder whose working tree differs from the commit in
@@ -134,8 +142,11 @@ check_layer() {
 # bootstrap with no kernel built on this machine; any other is the host-built bootstrap, named by
 # its kernel image's digest.
 boot_identity() {
-    [ -n "${WL_KERNEL_GUEST_BOOT:-}" ] ||
-        fail "WL_KERNEL_GUEST_BOOT is not set: name the kernel output the builder guest boots (an instance kernel)"
+    if [ -z "${WL_KERNEL_GUEST_BOOT:-}" ]; then
+        WL_KERNEL_GUEST_BOOT=$(sh "$WL/tools/instance/debian/image-kernel.sh") ||
+            fail "WL_KERNEL_GUEST_BOOT is not set and the pinned image's own kernel could not be taken out of the image"
+        export WL_KERNEL_GUEST_BOOT
+    fi
     [ -f "$WL_KERNEL_GUEST_BOOT/arch/x86/boot/bzImage" ] ||
         fail "WL_KERNEL_GUEST_BOOT $WL_KERNEL_GUEST_BOOT holds no kernel image"
     if [ -f "$WL_KERNEL_GUEST_BOOT/.way-guest-built" ]; then
@@ -145,12 +156,17 @@ boot_identity() {
         boot_via=$(sed -n 's/^boot-kernel //p' "$WL_KERNEL_GUEST_BOOT/.way-guest-built" | head -n 1)
         [ -n "$boot_via" ] || fail "the boot kernel $WL_KERNEL_GUEST_BOOT has a record without a boot-kernel line"
         boot_kernel="boot-kernel guest manifest=$(sha256sum < "$WL_KERNEL_GUEST_BOOT/.way-guest-manifest" | cut -d ' ' -f 1) via=($boot_via)"
-    elif [ -e "$WL_KERNEL_GUEST_BOOT/.way-image-kernel" ]; then
+    elif [ -e "$WL_KERNEL_GUEST_BOOT/.way-image-kernel" ] || [ -L "$WL_KERNEL_GUEST_BOOT/.way-image-kernel" ]; then
         image_kernel=$(sh "$WL/tools/instance/debian/image-kernel.sh" --identity "$WL_KERNEL_GUEST_BOOT") ||
             fail "the boot kernel $WL_KERNEL_GUEST_BOOT does not pass the image kernel's check"
         boot_kernel="boot-kernel $image_kernel"
     else
         boot_kernel="boot-kernel host-built-bootstrap bzImage=$(sha256sum < "$WL_KERNEL_GUEST_BOOT/arch/x86/boot/bzImage" | cut -d ' ' -f 1)"
+    fi
+    # The allowlist over the whole chain, before any guest boots this kernel.
+    if [ "$WL_KERNEL_REQUIRE_GUEST_BOOT" = 1 ]; then
+        reason=$( (sh "$WL/tools/kernel-guest-verify.sh" --chain "$boot_kernel") 2>&1 ) ||
+            fail "the boot kernel $WL_KERNEL_GUEST_BOOT is refused (WL_KERNEL_REQUIRE_GUEST_BOOT=1; =0 allows a kernel built on this machine): ${reason#kernel-guest-verify: }"
     fi
 }
 # Runs "$@" (assignments, then the command) with the boot kernel, without WL_KERNEL_BUILDER and

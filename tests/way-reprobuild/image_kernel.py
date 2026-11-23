@@ -19,6 +19,7 @@ not there: about 3 s, the pinned image under local/downloads is needed). Also ru
 """
 import hashlib
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -33,9 +34,10 @@ def run(argv, **env):
     return subprocess.run(argv, env=dict(os.environ, **env), capture_output=True, text=True)
 
 
-def guest_fixture(base):
-    """A guest build's output as tools/build-kernel-guest.sh imports it (as selftest.py's)."""
-    out = base / 'guest-out-guest'
+def guest_fixture(base, boot_line, name='guest-out-guest'):
+    """A guest build's output as tools/build-kernel-guest.sh imports it (as selftest.py's), its
+    record holding the boot-kernel line given (None: no such line)."""
+    out = base / name
     (out / 'arch/x86/boot').mkdir(parents=True)
     files = {'arch/x86/boot/bzImage': b'kernel image', '.config': b'CONFIG_WAY=y\n'}
     for rel, data in files.items():
@@ -47,7 +49,7 @@ def guest_fixture(base):
     (out / '.way-guest-built').write_text(
         f'fragment {hashlib.sha256(fragment.read_bytes()).hexdigest()}  {fragment}\n'
         f'builder-disk layer={"1" * 64} base={"2" * 64} image={"3" * 64}\n'
-        f'boot-kernel debian-image image={"5" * 64} release=r bzImage={"6" * 64} initrd={"7" * 64}\n'
+        + (f'{boot_line}\n' if boot_line is not None else '') +
         f'manifest {hashlib.sha256(manifest.encode()).hexdigest()}\n')
     (out / '.way-fragments').write_text(f'{fragment}\n')
     return out, hashlib.sha256(manifest.encode()).hexdigest()
@@ -84,6 +86,12 @@ def main(work=None):
             data[len(data) // 2] ^= 1
             path.write_bytes(bytes(data))
 
+        def forge(out):
+            # Another kernel, and a record made to agree with it: only the pin refuses it.
+            (out / 'arch/x86/boot/bzImage').write_bytes(b'another kernel')
+            digest = hashlib.sha256(b'another kernel').hexdigest()
+            (out / '.way-image-kernel').write_text(record.replace(kernel, digest))
+
         def relink(out, rel):
             target = base / f'{out.name}-{Path(rel).name}'
             shutil.move(out / rel, target)
@@ -104,7 +112,17 @@ def main(work=None):
                 'not one this script wrote'),
             'a record naming a third file': (
                 lambda o: (o / '.way-image-kernel').write_text(record + f'file modules.order sha256={"8" * 64} from=x\n'),
-                'other files than the kernel'),
+                'each of its lines once'),
+            'a record whose image SHA-512 is not the pinned one': (
+                lambda o: (o / '.way-image-kernel').write_text(re.sub(r'sha512=[0-9a-f]{128}', 'sha512=' + '0' * 128, record)),
+                'SHA-512 that is not the one'),
+            'a second release line': (
+                lambda o: (o / '.way-image-kernel').write_text(record.replace('\npackage ', '\nrelease 7.0.0-43-generic\npackage ')),
+                'each of its lines once'),
+            'a second image line': (
+                lambda o: (o / '.way-image-kernel').write_text(record + record.splitlines()[1] + '\n'),
+                'each of its lines once'),
+            'another kernel with a record that names it': (lambda o: forge(o), 'not the one'),
         }
         failures = []
         for case, (change, why) in cases.items():
@@ -142,23 +160,104 @@ def main(work=None):
         if not (result.returncode == 1 and 'does not pass the image kernel' in result.stderr and not result.stdout):
             failures.append(f'an altered image kernel is selected ({result.stdout!r} {result.stderr!r})')
         refusals += 1
-        guest, digest = guest_fixture(base)
+        root_line = f'boot-kernel {ident.stdout.strip()}'
+        root_link = ident.stdout.strip()
+        guest, digest = guest_fixture(base, root_line)
         result = run(select, WL_KERNEL_GUEST_BOOT=str(guest), **env)
-        if not (result.returncode == 0 and result.stdout.strip() ==
-                f'boot-kernel guest manifest={digest} via=(debian-image image={"5" * 64} release=r '
-                f'bzImage={"6" * 64} initrd={"7" * 64})'):
+        if not (result.returncode == 0 and result.stdout.strip() == f'boot-kernel guest manifest={digest} via=({root_link})'):
             failures.append(f'a guest output booted from the image kernel is not named so ({result.stdout!r} {result.stderr!r})')
+        # The default: unset, the pinned image's own kernel (checked as any).
+        result = run(select, **{**env, 'WL_KERNEL_GUEST_BOOT': ''})
+        if not (result.returncode == 0 and result.stdout.strip() == root_line):
+            failures.append(f'an unset WL_KERNEL_GUEST_BOOT does not take the image kernel ({result.stdout!r} {result.stderr!r})')
         host = base / 'host-out'
         (host / 'arch/x86/boot').mkdir(parents=True)
         (host / 'arch/x86/boot/bzImage').write_bytes(b'host kernel')
-        result = run(select, WL_KERNEL_GUEST_BOOT=str(host), **env)
+        # A host-built boot kernel: refused by default (the allowlist before any guest), named
+        # host-built-bootstrap only when WL_KERNEL_REQUIRE_GUEST_BOOT=0 is asked.
+        for require in ({}, {'WL_KERNEL_REQUIRE_GUEST_BOOT': '1'}):
+            result = run(select, WL_KERNEL_GUEST_BOOT=str(host), **{**env, **require})
+            if not (result.returncode == 1 and 'booted a host-built kernel' in result.stderr and not result.stdout):
+                failures.append(f'a host-built boot kernel is selected ({require}: {result.stdout!r} {result.stderr!r})')
+            refusals += 1
+        result = run(select, WL_KERNEL_GUEST_BOOT=str(host), WL_KERNEL_REQUIRE_GUEST_BOOT='0', **env)
         if not (result.returncode == 0 and result.stdout.strip() ==
                 f'boot-kernel host-built-bootstrap bzImage={hashlib.sha256(b"host kernel").hexdigest()}'):
-            failures.append(f'a host output is not named host-built-bootstrap ({result.stdout!r} {result.stderr!r})')
-        result = run(select, **{**env, 'WL_KERNEL_GUEST_BOOT': ''})
-        if not (result.returncode == 1 and 'WL_KERNEL_GUEST_BOOT is not set' in result.stderr):
-            failures.append(f'no boot kernel is not refused ({result.stderr!r})')
+            failures.append(f'a host output is not named host-built-bootstrap under =0 ({result.stdout!r} {result.stderr!r})')
+        # A guest output whose own chain began with a host-built kernel: refused before any guest.
+        tainted, _ = guest_fixture(base, f'boot-kernel guest manifest={"9" * 64} via=(host-built-bootstrap bzImage={"4" * 64})',
+                                   'tainted-guest')
+        result = run(select, WL_KERNEL_GUEST_BOOT=str(tainted), **env)
+        if not (result.returncode == 1 and 'host-built' in result.stderr and 'link 2' in result.stderr and not result.stdout):
+            failures.append(f'a guest boot kernel with a host-built link deeper in its chain is selected ({result.stdout!r} {result.stderr!r})')
         refusals += 1
+        # A broken link where the record should be: closed, never named host-built-bootstrap.
+        broken = base / 'broken-record'
+        (broken / 'arch/x86/boot').mkdir(parents=True)
+        (broken / 'arch/x86/boot/bzImage').write_bytes(b'x')
+        (broken / '.way-image-kernel').symlink_to(base / 'nowhere')
+        for require in ('0', '1'):
+            result = run(select, WL_KERNEL_GUEST_BOOT=str(broken), WL_KERNEL_REQUIRE_GUEST_BOOT=require, **env)
+            if not (result.returncode == 1 and 'does not pass the image kernel' in result.stderr and not result.stdout):
+                failures.append(f'a broken .way-image-kernel link is not refused (={require}: {result.stdout!r} {result.stderr!r})')
+            refusals += 1
+
+        # The allowlist over the whole chain (tools/kernel-guest-verify.sh --chain, and on a
+        # record under WL_KERNEL_REQUIRE_GUEST_BOOT=1): what passes, and every link refused.
+        m = 'a' * 64
+        passing = {
+            'the image kernel': root_line,
+            'a guest kernel built under it': f'boot-kernel guest manifest={m} via=({root_link})',
+            'two guest links down to it': f'boot-kernel guest manifest={m} via=(guest manifest={"b" * 64} via=({root_link}))',
+        }
+        refused = {
+            'a host-built kernel': (f'boot-kernel host-built-bootstrap bzImage={"4" * 64}', 'link 1'),
+            'a host-built kernel one link down': (f'boot-kernel guest manifest={m} via=(host-built-bootstrap bzImage={"4" * 64})', 'link 2'),
+            'a host-built kernel two links down': (
+                f'boot-kernel guest manifest={m} via=(guest manifest={m} via=(host-built-bootstrap bzImage={"4" * 64}))', 'link 3'),
+            'another image': (root_line.replace(root_link.split('image=')[1][:64], '0' * 64), 'not the pinned image'),
+            'another kernel of the image': (root_line.replace(kernel, '0' * 64), 'not the pinned image'),
+            'another initramfs': (root_line.replace(initrd, '0' * 64), 'not the pinned image'),
+            'another release': (root_line.replace('release=', 'release=7.0.0-43-generic.'), 'not the pinned image'),
+            'a debian-image link with a field more': (root_line + ' extra=1', 'not the pinned image'),
+            'an unknown kind': ('boot-kernel something-else foo=bar', 'no known kind'),
+            'a guest link without its chain': (f'boot-kernel guest manifest={m}', 'malformed'),
+            'a guest link with a short digest': (f'boot-kernel guest manifest={"a" * 63} via=({root_link})', 'malformed'),
+            'a guest link that is not closed': (f'boot-kernel guest manifest={m} via=({root_link}', 'malformed'),
+            'a guest link whose chain is empty': (f'boot-kernel guest manifest={m} via=()', 'malformed'),
+            'not a boot-kernel line': (root_link, 'not a boot-kernel line'),
+        }
+        chain_check = ['sh', str(verify), '--chain']
+        for case, line in passing.items():
+            result = run(chain_check + [line], **env)
+            if result.returncode != 0:
+                failures.append(f'the chain allowlist refuses {case} ({result.stderr!r})')
+        for case, (line, why) in refused.items():
+            result = run(chain_check + [line], **env)
+            lines = result.stderr.strip().splitlines()
+            if not (result.returncode == 1 and len(lines) == 1 and why in lines[0]):
+                failures.append(f'the chain allowlist: {case} not refused for {why!r} ({result.returncode} {result.stderr!r})')
+            refusals += 1
+        # The same on records (the shared check under WL_KERNEL_REQUIRE_GUEST_BOOT=1).
+        records = {'no boot-kernel line': (None, 'not exactly one boot-kernel line'),
+                   'a host-built kernel one link down': (refused['a host-built kernel one link down'][0], 'host-built'),
+                   'an unknown kind': (refused['an unknown kind'][0], 'no known kind'),
+                   'another image': (refused['another image'][0], 'not the pinned image')}
+        for n, (case, (line, why)) in enumerate(records.items()):
+            out, _ = guest_fixture(base, line, f'record-{n}-guest')
+            result = run(['sh', str(verify), str(out)], WL_KERNEL_REQUIRE_GUEST_BOOT='1', **env)
+            if not (result.returncode == 1 and why in result.stderr):
+                failures.append(f'a record with {case} passes under WL_KERNEL_REQUIRE_GUEST_BOOT=1 ({result.stderr!r})')
+            refusals += 1
+        doubled, _ = guest_fixture(base, f'{root_line}\n{root_line}', 'record-doubled-guest')
+        result = run(['sh', str(verify), str(doubled)], WL_KERNEL_REQUIRE_GUEST_BOOT='1', **env)
+        if not (result.returncode == 1 and 'not exactly one boot-kernel line' in result.stderr):
+            failures.append(f'a record with two boot-kernel lines passes ({result.stderr!r})')
+        refusals += 1
+        for case, line in passing.items():
+            out, _ = guest_fixture(base, line, f'record-pass-{len(case)}-{case.count(" ")}-guest')
+            if run(['sh', str(verify), str(out)], WL_KERNEL_REQUIRE_GUEST_BOOT='1', **env).returncode != 0:
+                failures.append(f'a record with {case} is refused under WL_KERNEL_REQUIRE_GUEST_BOOT=1')
 
         # boot.sh with QEMU replaced by a recorder: what it would start, nothing booted.
         bin_dir = base / 'bin'
@@ -240,15 +339,20 @@ def base_disk_test(image_kernel, parent):
         boots = Path(scratch) / 'boots'
         out = root / 'local/build/instance-debian'
 
-        def prepare(kernel_out):
+        def prepare(kernel_out, **extra):
             return run(['sh', str(root / 'tools/instance/prepare.sh')], WL_INSTANCE_DIST='debian',
-                       WL_KERNEL_OUT=str(kernel_out), WAY_BOOTS=str(boots), TMPDIR=str(root / 'local/tmp'))
+                       WL_KERNEL_OUT=str(kernel_out or ''), WAY_BOOTS=str(boots), TMPDIR=str(root / 'local/tmp'), **extra)
 
-        result = prepare(host)
-        if not (result.returncode == 1 and "made under the pinned image's own kernel" in result.stderr
-                and not boots.exists() and not out.exists()):
-            failures.append(f'prepare.sh makes the image-kernel base under a host kernel ({result.returncode} {result.stderr!r})')
-        result = prepare(root / 'local/build' / image_kernel.name)
+        # A host-built kernel: refused by the allowlist by default, and for this base's name even
+        # when WL_KERNEL_REQUIRE_GUEST_BOOT=0 allows it otherwise; nothing booted, no disk.
+        for require, why in (({}, 'booted a host-built kernel'),
+                             ({'WL_KERNEL_REQUIRE_GUEST_BOOT': '0'}, "made under the pinned image's own kernel")):
+            result = prepare(host, **require)
+            disk_made = out.exists() and bool(list(out.glob('*.qcow2*')))
+            if not (result.returncode == 1 and why in result.stderr and not boots.exists() and not disk_made):
+                failures.append(f'prepare.sh makes the image-kernel base under a host kernel ({require}: {result.returncode} {result.stderr!r})')
+        # WL_KERNEL_OUT unset: the image's own kernel, the default.
+        result = prepare(None)
         record = out / f'{name}.qcow2.record'
         ident = run(['sh', str(SCRIPT), '--identity', str(image_kernel)]).stdout.strip()
         if not (result.returncode == 0 and boots.read_text() == 'booted\n' and (out / f'{name}.qcow2').is_file()

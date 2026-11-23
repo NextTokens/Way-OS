@@ -34,8 +34,10 @@
 #   sh tools/instance/debian/image-kernel.sh             make the output if it is not there, check
 #                                                        it, print its path
 #   sh tools/instance/debian/image-kernel.sh --verify <output>
-#       exit 0, or 1 with one line: the record is this script's, names the pinned image, and the
-#       folder holds exactly the files it names with their digests
+#       exit 0, or 1 with one line: the record is this script's, each of its lines once, names the
+#       pinned image (both hashes), the pinned release and the pinned digests of the kernel and
+#       its initramfs (WL_INSTANCE_KERNEL_* and WL_INSTANCE_INITRD_SHA256 of image.env), and the
+#       folder holds exactly those two files with those digests
 #   sh tools/instance/debian/image-kernel.sh --identity <output>
 #       after --verify, the words the guest build's record gives its boot kernel:
 #       debian-image image=<sha256> release=<release> bzImage=<sha256> initrd=<sha256>
@@ -58,16 +60,27 @@ verify() {
     _out=$(cd -P -- "$_out" && pwd -P) || vfail 'cannot resolve it'
     [ -f "$_out/$RECORD" ] && [ ! -L "$_out/$RECORD" ] || vfail "no record ($RECORD), or one that is a link"
     [ "$(sed -n 1p "$_out/$RECORD")" = 'image-kernel 1' ] || vfail 'its record is not one this script wrote'
+    # Its lines: the seven this script writes, each once, in its order, and no other.
+    _keys=$(awk '{ k = $1; if (k == "file") k = k " " $2; print k }' "$_out/$RECORD" | tr '\n' '|')
+    [ "$_keys" = 'image-kernel|image|partition|release|package|file arch/x86/boot/bzImage|file initrd.img|' ] ||
+        vfail "its record does not hold each of its lines once, and no other ($_keys)"
     v_image=$(sed -n 's/^image sha256=\([0-9a-f]\{64\}\) sha512=[0-9a-f]\{128\} name=.*$/\1/p' "$_out/$RECORD")
+    _sha512=$(sed -n 's/^image sha256=[0-9a-f]\{64\} sha512=\([0-9a-f]\{128\}\) name=.*$/\1/p' "$_out/$RECORD")
     [ -n "$v_image" ] || vfail 'its record names no image'
     [ "$v_image" = "$WL_INSTANCE_SHA256" ] ||
         vfail "its record names the image $v_image, not the one $INSTANCE_ENV pins ($WL_INSTANCE_SHA256)"
+    [ "$_sha512" = "$WL_INSTANCE_SHA512" ] || vfail "its record names an image SHA-512 that is not the one $INSTANCE_ENV pins"
     v_release=$(sed -n 's/^release \([A-Za-z0-9.+_-]\{1,\}\)$/\1/p' "$_out/$RECORD")
     [ -n "$v_release" ] || vfail 'its record names no release'
+    [ "$v_release" = "$WL_INSTANCE_KERNEL_RELEASE" ] ||
+        vfail "its record names the release $v_release, not the one $INSTANCE_ENV pins ($WL_INSTANCE_KERNEL_RELEASE)"
     v_kernel=$(sed -n 's@^file arch/x86/boot/bzImage sha256=\([0-9a-f]\{64\}\) .*$@\1@p' "$_out/$RECORD")
     v_initrd=$(sed -n 's@^file initrd.img sha256=\([0-9a-f]\{64\}\) .*$@\1@p' "$_out/$RECORD")
     [ -n "$v_kernel" ] && [ -n "$v_initrd" ] || vfail 'its record does not name both files'
-    [ "$(grep -c '^file ' "$_out/$RECORD")" = 2 ] || vfail 'its record names other files than the kernel and its initramfs'
+    [ "$v_kernel" = "$WL_INSTANCE_KERNEL_SHA256" ] ||
+        vfail "its record names the kernel $v_kernel, not the one $INSTANCE_ENV pins ($WL_INSTANCE_KERNEL_SHA256)"
+    [ "$v_initrd" = "$WL_INSTANCE_INITRD_SHA256" ] ||
+        vfail "its record names the initramfs $v_initrd, not the one $INSTANCE_ENV pins ($WL_INSTANCE_INITRD_SHA256)"
     _found=$(cd "$_out" && find . ! -type d | sed 's@^\./@@' | LC_ALL=C sort | tr '\n' ' ')
     [ "$_found" = ".way-image-kernel arch/x86/boot/bzImage initrd.img " ] ||
         vfail "it holds other files than the record names: $_found"
@@ -95,6 +108,8 @@ case "${1:-}" in
 esac
 
 [ -n "${WL_INSTANCE_SHA256:-}" ] && [ -n "${WL_INSTANCE_SHA512:-}" ] || fail "$INSTANCE_ENV does not pin both hashes of its image"
+[ -n "${WL_INSTANCE_KERNEL_RELEASE:-}" ] && [ -n "${WL_INSTANCE_KERNEL_SHA256:-}" ] && [ -n "${WL_INSTANCE_INITRD_SHA256:-}" ] ||
+    fail "$INSTANCE_ENV does not pin the image's own kernel (WL_INSTANCE_KERNEL_RELEASE, _KERNEL_SHA256, _INITRD_SHA256)"
 OUT=$WL/local/build/kernel-debian-image-$(printf %s "$WL_INSTANCE_SHA256" | cut -c1-16)
 mkdir -p "$WL/local/locks" "$WL/local/build"
 exec 8>"$WL/local/locks/image-kernel.lock"
@@ -137,6 +152,8 @@ listing=$(dfs 'ls -p /boot') || fail "the image's root file system could not be 
 # ls -p: /inode/mode/uid/gid/name/size/ per entry.
 names=$(printf '%s\n' "$listing" | awk -F / 'NF >= 7 { print $6 }')
 releases=$(printf '%s\n' "$names" | sed -n 's/^vmlinuz-\(.*\)$/\1/p')
+[ "$releases" = "$WL_INSTANCE_KERNEL_RELEASE" ] ||
+    fail "/boot of the image holds the kernel $releases, not the release $INSTANCE_ENV pins ($WL_INSTANCE_KERNEL_RELEASE)"
 [ "$(printf '%s\n' "$releases" | grep -c .)" = 1 ] ||
     fail "/boot of the image holds not exactly one vmlinuz-<release>: $(printf '%s\n' "$releases" | tr '\n' ' ')"
 release=$releases

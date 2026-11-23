@@ -24,6 +24,11 @@
 #   WL_INSTANCE_DISK_SIZE   size of the instance's disk (default 12G; the
 #                           overlay only takes the space that is written)
 #   WL_INSTANCE_DIST        the base (tools/instance/base.sh)
+#   WL_KERNEL_OUT           the kernel of the first boot; unset, the pinned image's own kernel
+#                           (tools/instance/debian/image-kernel.sh)
+#   WL_KERNEL_REQUIRE_GUEST_BOOT  1 (the default here): that kernel must pass the allowlist of
+#                           tools/kernel-guest-verify.sh --chain (the image's own kernel, or a
+#                           guest build whose chain ends in it); 0 allows another
 #   and what tools/instance/boot.sh reads
 set -eu
 
@@ -80,6 +85,12 @@ kernel_tmpdir() {
     case "$_kt_real" in "$_kt_base"/?*) mkdir -p -- "$_kt_real" 2> /dev/null || : ;; esac
 }
 kernel_tmpdir
+if [ -z "${WL_KERNEL_OUT:-}" ] && [ "${1:-}" != --record ]; then
+    WL_KERNEL_OUT=$(sh "$WL/tools/instance/debian/image-kernel.sh") || fail "the pinned image's own kernel could not be taken out of the image"
+fi
+export WL_KERNEL_OUT
+WL_KERNEL_REQUIRE_GUEST_BOOT=${WL_KERNEL_REQUIRE_GUEST_BOOT:-1}
+export WL_KERNEL_REQUIRE_GUEST_BOOT
 # The kernel it boots (tools/instance/boot.sh, WL_KERNEL_OUT): a guest build's output only when
 # it passes the shared check (a host build's passes), before its modules disk is made from it.
 sh "$WL/tools/kernel-guest-verify.sh" "${WL_KERNEL_OUT:-$WL/local/build/kernel-instance}" ||

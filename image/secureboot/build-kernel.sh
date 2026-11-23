@@ -43,6 +43,11 @@ fi
 # kernel outputs are held before the keys (tools/kernel-out.sh), so it is held here first.
 if [ "${WL_KERNEL_BUILDER:-host}" = guest ]; then
     . "$WL/tools/kernel-out.sh"
+    # Unset: the pinned Debian image's own kernel, as tools/build-kernel-guest.sh takes it.
+    if [ -z "${WL_KERNEL_GUEST_BOOT:-}" ]; then
+        WL_KERNEL_GUEST_BOOT=$(sh "$WL/tools/instance/debian/image-kernel.sh")
+        export WL_KERNEL_GUEST_BOOT
+    fi
     kernel_hold "${WL_KERNEL_GUEST_BOOT:?WL_KERNEL_GUEST_BOOT names the kernel the builder guest boots}"
 fi
 secureboot_keys

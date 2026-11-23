@@ -283,9 +283,10 @@ class ToolrootClosureTest(unittest.TestCase):
         """Two candidates of one name (the library path's and the run path's): the helper
         chooses what the tool root's own loader chooses for the same search."""
         loader = ROOT / 'local/toolroot-debian/guest/usr/lib' / MULTIARCH / 'ld-linux-x86-64.so.2'
-        cc = shutil.which('cc', path='/usr/bin:/bin')
-        if not loader.is_file() or not cc:
-            self.skipTest('the Debian tool root with its loader, or a C compiler, is missing')
+        # The checkout's wrapper: the selected tool root's compiler, never the machine's.
+        cc = ROOT / 'tools/toolroot-bin/cc'
+        if not loader.is_file():
+            self.skipTest('the Debian tool root with its loader is missing')
         work = self.base / 'order'
         root = work / 'root'
         lib = root / 'guest/usr/lib' / MULTIARCH
@@ -301,11 +302,11 @@ class ToolrootClosureTest(unittest.TestCase):
         (src / 'prog.c').write_text('int way_dup(void); int way_only(void);\n'
                                     'void _start(void) { way_dup(); way_only(); for (;;) ; }\n',
                                     encoding='ascii')
-        env = dict(os.environ, PATH='/usr/bin:/bin')
+        env = dict(os.environ)
         run_dir = root / 'guest/usr/lib/way-run'
         run_dir.mkdir(parents=True)
         for name, folder in (('dup', lib), ('dup', run_dir), ('only', run_dir)):
-            subprocess.run([cc, '-shared', '-fPIC', '-nostdlib', f'-Wl,-soname,lib{name}.so.1',
+            subprocess.run([str(cc), '-shared', '-fPIC', '-nostdlib', f'-Wl,-soname,lib{name}.so.1',
                             '-o', str(folder / f'lib{name}.so.1'), str(src / f'{name}.c')],
                            env=env, check=True, timeout=60)
         # The two copies of libdup.so.1 differ, so the choice is visible.
@@ -313,7 +314,7 @@ class ToolrootClosureTest(unittest.TestCase):
             handle.write(b'run-path copy')
         prog = root / 'guest/usr/bin/prog'
         prog.parent.mkdir(parents=True)
-        subprocess.run([cc, '-nostdlib', '-o', str(prog), str(src / 'prog.c'),
+        subprocess.run([str(cc), '-nostdlib', '-o', str(prog), str(src / 'prog.c'),
                         '-L', str(run_dir), '-l:libdup.so.1', '-l:libonly.so.1', '-Wl,--enable-new-dtags',
                         "-Wl,-rpath,$ORIGIN/../lib/way-run"], env=env, check=True, timeout=60)
         search = ':'.join(str(d) for d in (lib, root / 'guest/usr/lib', root / 'usr/lib' / MULTIARCH,

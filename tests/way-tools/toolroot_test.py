@@ -552,11 +552,6 @@ def stand_in_kernel_rust(root):
     return base / 'bin'
 
 
-def machine_cc(name='cc'):
-    found = shutil.which(name, path=os.defpath + ':/usr/local/bin:/usr/bin:/bin')
-    return os.path.realpath(found) if found else None
-
-
 class MkInitramfsBusyBoxTest(unittest.TestCase):
     """Where tools/mk-initramfs.sh takes the small guests' BusyBox from."""
 
@@ -578,7 +573,9 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
         source = Path(cls.tmp.name) / 'stand-in.c'
         source.write_text('int main(void) { return 0; }\n', encoding='ascii')
         cls.static = Path(cls.tmp.name) / 'stand-in'
-        subprocess.run(['cc', '-static', '-o', str(cls.static), str(source)], check=True)
+        # Built with the checkout's own wrapper (the selected tool root's compiler), never the machine's.
+        subprocess.run([str(ROOT / 'tools/toolroot-bin/cc'), '-static', '-o', str(cls.static), str(source)],
+                       check=True)
         cls.debian = cls.repo / 'local/toolroot-debian'
         (cls.debian / 'usr/bin').mkdir(parents=True)
         stand_in_compiler(cls.debian)
@@ -849,27 +846,33 @@ class ToolrootCcTest(unittest.TestCase):
             self.assertEqual(result.stderr, '')
             self.assertEqual((self.debian / 'argv').read_text().splitlines()[:2],
                              [f'--sysroot={self.debian}', f'-B{self.debian}/usr/bin/'])
-            # A host tool link: WL_HOST_LINK=1, or a sanitizer: the machine's, said once.
-            for args, extra, output in ((['-o', 'host-a'], {'WL_HOST_LINK': '1'}, 'host-a'),
-                                        (['-fsanitize=address', '-o', 'host-b'], {}, 'host-b')):
-                argv_file = self.debian / 'argv'
-                if argv_file.exists():
-                    argv_file.unlink()
-                env = {}
-                env.update(extra)
-                result = self.run_cc('cc', args + [str(source)], env)
-                self.assertEqual(result.stderr,
-                                 f"toolroot-cc: dynamic link by the machine's compiler: {output}\n")
-                self.assertFalse(argv_file.exists(), args)
-            root_cc = self.debian / 'usr/bin/cc'
-            root_cc.write_text('#!/bin/sh\nexit 42\n', encoding='ascii')
-            root_cc.chmod(0o755)
+            # A host tool link: WL_HOST_LINK=1, or a sanitizer: the machine's, said once. The
+            # "machine's" compiler here is a stand-in first on PATH after the wrappers (it marks
+            # its use), so the test never runs the build machine's own compiler.
             fake_machine = Path(self.tmp.name) / 'machine-bin'
             fake_machine.mkdir(exist_ok=True)
             marker = Path(self.tmp.name) / 'machine-cc-used'
             machine_stub = fake_machine / 'cc'
             machine_stub.write_text(f'#!/bin/sh\n: > {marker}\n', encoding='ascii')
             machine_stub.chmod(0o755)
+            for args, extra, output in ((['-o', 'host-a'], {'WL_HOST_LINK': '1'}, 'host-a'),
+                                        (['-fsanitize=address', '-o', 'host-b'], {}, 'host-b')):
+                argv_file = self.debian / 'argv'
+                if argv_file.exists():
+                    argv_file.unlink()
+                if marker.exists():
+                    marker.unlink()
+                env = {'PATH': f'{self.wrapper_dir}:{fake_machine}:{os.defpath}'}
+                env.update(extra)
+                result = self.run_cc('cc', args + [str(source)], env)
+                self.assertEqual(result.stderr,
+                                 f"toolroot-cc: dynamic link by the machine's compiler: {output}\n")
+                self.assertFalse(argv_file.exists(), args)
+                self.assertTrue(marker.exists(), args)
+            marker.unlink()
+            root_cc = self.debian / 'usr/bin/cc'
+            root_cc.write_text('#!/bin/sh\nexit 42\n', encoding='ascii')
+            root_cc.chmod(0o755)
             try:
                 path = f'{self.wrapper_dir}:{self.debian}/usr/bin:{fake_machine}:{os.defpath}'
                 result = self.run_cc('cc', ['-o', 'host-root-skip', str(source)],
@@ -895,10 +898,15 @@ class ToolrootCcTest(unittest.TestCase):
                 self.assertEqual(result.stderr, '')
                 self.assertTrue(argv_file.exists())
                 argv_file.unlink()
+                # The next cc on PATH takes it: the stand-in, never the build machine's compiler.
+                if marker.exists():
+                    marker.unlink()
                 result = self.run_cc('cc', ['-fsanitize=thread', '-o', 'san-t', str(source)],
-                                     {'WL_TOOLROOT': 'local/toolroot-debian'})
+                                     {'WL_TOOLROOT': 'local/toolroot-debian',
+                                      'PATH': f'{self.wrapper_dir}:{fake_machine}:{os.defpath}'})
                 self.assertEqual(result.stderr, "toolroot-cc: dynamic link by the machine's compiler: san-t\n")
                 self.assertFalse(argv_file.exists())
+                self.assertTrue(marker.exists())
             finally:
                 for runtime in ('libasan.so.8', 'libubsan.so.1'):
                     (lib / runtime).unlink()
@@ -1818,7 +1826,15 @@ class ToolrootCcTest(unittest.TestCase):
         source = Path(self.tmp.name) / 'origin.c'
         source.write_text('int main(void) { return 0; }\n', encoding='ascii')
         machine = Path(self.tmp.name) / 'origin-machine'
-        subprocess.run([machine_cc(), '-static', '-o', str(machine), str(source)], check=True)
+        # The stand-in for a program of another toolchain: one built with the checkout's wrapper,
+        # its compiler record rewritten in place (same length) to another vendor's; the build
+        # machine's compiler never runs.
+        built = Path(self.tmp.name) / 'origin-built'
+        subprocess.run([str(ROOT / 'tools/toolroot-bin/cc'), '-static', '-o', str(built), str(source)], check=True)
+        data = built.read_bytes()
+        self.assertIn(b'GCC: (Debian ', data)
+        machine.write_bytes(data.replace(b'GCC: (Debian ', b'GCC: (Native '))
+        machine.chmod(0o755)
         result = subprocess.run(['sh', str(script), str(machine)], text=True,
                                 stdout=subprocess.PIPE, check=False)
         self.assertEqual(result.returncode, 1)
@@ -1912,9 +1928,19 @@ class ToolrootCcTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertIn('Requesting program interpreter: /lib64/ld-linux-x86-64.so.2',
                           subprocess.check_output(['readelf', '-l', str(dyn)], text=True))
+        # A host tool link (WL_HOST_LINK=1) goes to the next cc on PATH, said once. That cc is a
+        # stand-in here, writing a program of another toolchain (the Debian-built one, its compiler
+        # record rewritten in place): the build machine's compiler never runs.
         dyn = Path(self.tmp.name) / 'handover-dynamic'
+        sample = Path(self.tmp.name) / 'handover-other-toolchain'
+        sample.write_bytes(out.read_bytes().replace(b'GCC: (Debian ', b'GCC: (Native '))
+        stand_in = Path(self.tmp.name) / 'host-link-bin'
+        stand_in.mkdir(exist_ok=True)
+        (stand_in / 'cc').write_text(f'#!/bin/sh\ncp {sample} {dyn}\n', encoding='ascii')
+        (stand_in / 'cc').chmod(0o755)
+        host_env = dict(env, WL_HOST_LINK='1', PATH=f"{ROOT / 'tools/toolroot-bin'}:{stand_in}:{os.defpath}")
         linked = subprocess.run(['prlimit', '--core=1:1', '--', 'cc', '-O2', '-o', str(dyn),
-                                 str(ROOT / 'tools/guest/handover.c')], env=dict(env, WL_HOST_LINK='1'),
+                                 str(ROOT / 'tools/guest/handover.c')], env=host_env,
                                 text=True, stderr=subprocess.PIPE, timeout=120, check=True)
         self.assertEqual(linked.stderr, f"toolroot-cc: dynamic link by the machine's compiler: {dyn}\n")
         result = subprocess.run(['sh', str(ROOT / 'tools/helper-origin.sh'), str(dyn)], text=True,

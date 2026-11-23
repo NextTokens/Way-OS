@@ -139,7 +139,6 @@ reason = "CONFIG_EXAMPLE is not set in the variant of profile a"
 # contract broken is the verdict, whatever its timing; only an attempt that neither reached
 # its question nor saw a violation is tried again. The rule of fa49633 retried on the timing
 # alone (`retry = not reached and not last`), which this table refuses.
-import shutil
 import subprocess
 with tempfile.TemporaryDirectory() as tmp:
     pathlib.Path(tmp, 't.c').write_text('''#include "retry.h"
@@ -150,7 +149,9 @@ int main(void) {
     return 0;
 }
 ''')
-    cc = shutil.which('gcc') or shutil.which('cc')
+    # The checkout's wrapper: the selected tool root's compiler (local/toolroot-debian when
+    # WL_TOOLROOT is unset), never the build machine's.
+    cc = str(HERE.parents[1] / 'tools/toolroot-bin/cc')
     subprocess.run([cc, '-Wall', '-Wextra', '-Werror', '-I', str(HERE), '-o', f'{tmp}/t', f'{tmp}/t.c'],
                    check=True)
     decisions = [tuple(int(x) for x in line.split())

@@ -104,7 +104,7 @@ rm "${WL:?}/local/build/instance-debian/${name:?}.target.qcow2"
 # the raw copy the readers take is read from it and is the disk the guest left.
 rm -f "$OUT/way-test.new.qcow2"
 python3 image/reproducible.py guest-qcow2 "$results_dir/way-image.qcow2" "$results_dir/way-image.qcow2.sha256" \
-    "$payload/qemu-utils.version" "$OUT/way-test.new.qcow2"
+    "$payload/qemu-utils.version" "$OUT/way-test.new.qcow2" "$TMPDIR/build-instance.log"
 python3 image/reproducible.py convert-raw "$OUT/way-test.new.qcow2" "$TMPDIR/canonical.raw"
 python3 image/reproducible.py guest-disk "$TMPDIR/canonical.raw" "$results_dir/target-disk.sha256"
 results=$results_dir/secureboot

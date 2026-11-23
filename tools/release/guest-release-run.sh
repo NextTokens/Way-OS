@@ -73,5 +73,5 @@ mv "$WL_SECUREBOOT_SCRATCH/firmware/enrolled.fd.new" "$WL_SECUREBOOT_SCRATCH/fir
 # The release qcow2 the guest wrote (tools/guest-qemu-img.sh), its record checked, moved into place.
 rm -f "$WL_SECUREBOOT_OUT/way-release.qcow2"
 python3 image/reproducible.py guest-qcow2 "$out/way-release.qcow2" "$out/way-release.qcow2.sha256" \
-    "$payload/qemu-utils.version" "$WL_SECUREBOOT_OUT/way-release.qcow2"
+    "$payload/qemu-utils.version" "$WL_SECUREBOOT_OUT/way-release.qcow2" "$log"
 echo "way-release: release image signed and its variables enrolled in the builder guest ($(awk -F '\t' '{ printf "%s=%s ", $1, $2 }' "$results/tools.tsv"))"

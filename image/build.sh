@@ -195,7 +195,7 @@ rm "${WL:?}/local/build/instance-debian/${name:?}.target.qcow2"
 # byte for byte, the disk the guest left (its record, checked).
 rm -f "$OUT/way-test.new.qcow2"
 python3 image/reproducible.py guest-qcow2 "$results_dir/way-image.qcow2" "$results_dir/way-image.qcow2.sha256" \
-    "$PAYLOAD/qemu-utils.version" "$OUT/way-test.new.qcow2"
+    "$PAYLOAD/qemu-utils.version" "$OUT/way-test.new.qcow2" "$TMPDIR/build-instance.log"
 python3 image/reproducible.py convert-raw "$OUT/way-test.new.qcow2" "$TMPDIR/canonical.raw"
 python3 image/reproducible.py guest-disk "$TMPDIR/canonical.raw" "$results_dir/target-disk.sha256"
 old_root_uuid=$(prlimit --core=1:1 -- sed -n 's/^root_uuid=\([0-9a-f-]\{36\}\)$/\1/p' "$results_dir/builder-ids")

@@ -1338,41 +1338,96 @@ def guest_disk(raw, record):
     print(f'way-image: the disk is the one the builder guest left (sha256 {match[1][:16]}...)')
 
 
-def file_digest(path):
-    digest = hashlib.sha256()
-    with Path(path).open('rb') as stream:
-        while block := stream.read(4 * 1024 * 1024):
-            digest.update(block)
-    return digest.hexdigest()
+def read_small(path, limit):
+    """A small regular file's bytes, read on one descriptor that follows no link, at most limit."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f'{path} is not a regular file')
+        data = os.read(fd, limit + 1)
+    finally:
+        os.close(fd)
+    if len(data) > limit:
+        raise ValueError(f'{path} is larger than {limit} bytes')
+    return data
 
 
-def guest_qcow2(qcow2, record, pinned, target):
+def console_qcow2(console, name):
+    """The guest console's one line for the shipped qcow2 NAME (tools/guest-qemu-img.sh ship), as
+    (sha256, qemu-utils version): the console reaches this machine apart from the results disk."""
+    data = read_small(console, 256 * 1024 * 1024).decode('utf-8', 'replace').replace('\r', '')
+    lines = [line for line in data.split('\n')
+             if line.startswith(f'WAY-QCOW2 shipped qcow2 made in the guest: {name} ')]
+    if len(lines) != 1:
+        raise ValueError(f'the guest console has {len(lines)} lines for the shipped qcow2 {name}, not one')
+    match = re.fullmatch(r'WAY-QCOW2 shipped qcow2 made in the guest: \S+ sha256 ([0-9a-f]{64}) '
+                         r'qemu-utils ([0-9A-Za-z.+:~-]{1,80}) seconds=[0-9]{1,9}', lines[0])
+    if not match:
+        raise ValueError(f'the guest console\'s line for the shipped qcow2 {name} is malformed')
+    return match[1], match[2]
+
+
+def guest_qcow2(qcow2, record, pinned, target, console):
     """The shipped qcow2 is the builder guest's own (tools/guest-qemu-img.sh ship): its record
     ('sha256 <64 hex> size <bytes> qemu-utils <version>') names its bytes and the pinned qemu-utils
-    (the staged version file) that wrote it. It is moved to TARGET (a new path under local/) and
-    checked again there; nothing of it is written on the build machine."""
+    (the staged version file) that wrote it, and the guest console (CONSOLE) said the same in its
+    one line for it, so that a record and a qcow2 written here alone do not pass. It is put at TARGET (a new path under local/) without
+    replacing anything there, and judged on one descriptor of its inode; nothing of it is written on
+    the build machine. Refused, nothing is left at TARGET and the guest's file stays where it was."""
     qcow2 = private(qcow2)
     target = Path(target).absolute()
     if (target != target.parent.resolve(strict=True) / target.name or
-            not target.is_relative_to(ROOT / 'local') or target.exists() or target.is_symlink()):
+            not target.is_relative_to(ROOT / 'local')):
         raise ValueError('the shipped qcow2 must go to a new path under local/')
-    text = Path(record).read_bytes()[:300].decode('ascii', 'replace')
+    text = read_small(record, 300).decode('ascii', 'replace')
     match = re.fullmatch(r'sha256 ([0-9a-f]{64}) size ([0-9]{1,15}) qemu-utils ([0-9A-Za-z.+:~-]{1,80})\n', text)
     if not match:
         raise ValueError('the guest\'s record of its qcow2 is not one line "sha256 <hex> size <bytes> qemu-utils <version>"')
-    want = Path(pinned).read_text().strip()
+    want = read_small(pinned, 100).decode('ascii', 'replace').strip()
+    if not re.fullmatch(r'[0-9A-Za-z.+:~-]{1,80}', want):
+        raise ValueError('the pinned qemu-utils version is not a version')
     if match[3] != want:
         raise ValueError(f'the guest wrote the qcow2 with qemu-utils {match[3]}, not the pinned {want}')
-    for path in (qcow2, target):
-        if path == target:
-            try:
-                os.rename(qcow2, target)
-            except OSError:
-                raise ValueError('the guest\'s qcow2 could not be moved into place (another file system?)')
-        if path.stat().st_size != int(match[2]):
-            raise ValueError(f'the qcow2 is {path.stat().st_size} bytes, the guest wrote {match[2]}')
-        if file_digest(path) != match[1]:
+    if console_qcow2(console, Path(qcow2).name) != (match[1], match[3]):
+        raise ValueError('the guest console\'s line for the qcow2 does not name the record\'s digest and version')
+    fd = os.open(qcow2, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    linked = False
+    try:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1:
+            raise ValueError('the guest\'s qcow2 is not a private regular file')
+        same = lambda info: (info.st_dev, info.st_ino) == (opened.st_dev, opened.st_ino)  # noqa: E731
+        try:
+            os.link(qcow2, target, follow_symlinks=False)  # never replaces: an existing name is refused
+        except FileExistsError:
+            raise ValueError(f'{target} exists already')
+        except OSError as error:
+            raise ValueError(f'the guest\'s qcow2 could not be linked into place: {error.strerror}')
+        linked = True
+        if not same(os.lstat(target)) or not same(os.lstat(qcow2)):
+            raise ValueError('the guest\'s qcow2 was replaced while it was moved')
+        if opened.st_size != int(match[2]):
+            raise ValueError(f'the qcow2 is {opened.st_size} bytes, the guest wrote {match[2]}')
+        digest = hashlib.sha256()
+        os.lseek(fd, 0, os.SEEK_SET)
+        while block := os.read(fd, 4 * 1024 * 1024):
+            digest.update(block)
+        if digest.hexdigest() != match[1]:
             raise ValueError('the qcow2 is not the one the guest wrote: its bytes changed after the guest')
+        os.unlink(qcow2)
+        after = os.fstat(fd)
+        if after.st_nlink != 1 or after.st_size != opened.st_size or not same(os.lstat(target)):
+            raise ValueError('the shipped qcow2 has another name or another size after the move')
+        linked = False
+    finally:
+        if linked:
+            # Refused: the target goes if it is still this inode; the guest's file stays.
+            try:
+                if (lambda info: (info.st_dev, info.st_ino) == (opened.st_dev, opened.st_ino))(os.lstat(target)):
+                    os.unlink(target)
+            except OSError:
+                pass
+        os.close(fd)
     print(f'way-image: the shipped qcow2 is the one the builder guest wrote (sha256 {match[1][:16]}..., qemu-utils {want})')
 
 
@@ -1412,8 +1467,8 @@ def main(argv):
     elif len(argv) == 11 and argv[1] == 'normalize-target':
         normalize_target(argv[2], argv[3], argv[4], argv[5], argv[6], int(argv[7]),
                          argv[8], argv[9], argv[10])
-    elif len(argv) == 6 and argv[1] == 'guest-qcow2':
-        guest_qcow2(argv[2], argv[3], argv[4], argv[5])
+    elif len(argv) == 7 and argv[1] == 'guest-qcow2':
+        guest_qcow2(argv[2], argv[3], argv[4], argv[5], argv[6])
     elif len(argv) == 4 and argv[1] == 'guest-disk':
         guest_disk(argv[2], argv[3])
     elif len(argv) >= 7 and argv[1] == 'scan-target':
@@ -1444,7 +1499,7 @@ def main(argv):
         # '-' for the boot file system's: the Debian base's layout has none.
         scan_expanded_uuids(argv[2], tuple(value for value in argv[3:5] if value != '-'))
     else:
-        raise Usage('usage: reproducible.py identities OUTER KERNEL | convert-raw QCOW2 RAW | guest-qcow2 QCOW2 RECORD PINNED TARGET | normalize RAW ROOT_TAR BOOT_TAR|- OUTPUT EPOCH OUTER KERNEL STAGED_EXCLUDES | normalize-target RAW LAYOUT ROOT_TAR BOOT_TAR OUTPUT EPOCH OUTER KERNEL STAGED_EXCLUDES | fat RAW EPOCH OUTER KERNEL | uuids RAW [--no-boot] | scan RAW OLD_ROOT OLD_BOOT OUTER KERNEL | scan-target RAW LAYOUT OUTER KERNEL OLD_ID... | scan-expanded QCOW2 OLD_ROOT OLD_BOOT|-')
+        raise Usage('usage: reproducible.py identities OUTER KERNEL | convert-raw QCOW2 RAW | guest-qcow2 QCOW2 RECORD PINNED TARGET CONSOLE | normalize RAW ROOT_TAR BOOT_TAR|- OUTPUT EPOCH OUTER KERNEL STAGED_EXCLUDES | normalize-target RAW LAYOUT ROOT_TAR BOOT_TAR OUTPUT EPOCH OUTER KERNEL STAGED_EXCLUDES | fat RAW EPOCH OUTER KERNEL | uuids RAW [--no-boot] | scan RAW OLD_ROOT OLD_BOOT OUTER KERNEL | scan-target RAW LAYOUT OUTER KERNEL OLD_ID... | scan-expanded QCOW2 OLD_ROOT OLD_BOOT|-')
     if usage_file:
         with usage_file.open('a') as record:
             record.write(json.dumps({'command': argv[1], 'programs': bounded.usage()}, sort_keys=True) + '\n')

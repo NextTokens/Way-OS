@@ -168,7 +168,7 @@ if ! builder_guest_inside && [ "${WL_INSTANCE_DIST:-debian}" != ubuntu ]; then
             "$ext" "$VERSION" "$GATE"
     } > "$guest_step/steps.sh"
     mebibytes=$(( $(size_of "$IMAGE") / 1048576 + 1 ))
-    WL_GUEST_STEP_SCRATCH_SIZE=$(( mebibytes * 4 + 2048 ))M WL_GUEST_STEP_RESULTS_SIZE=$(( mebibytes * 2 + 512 ))M \
+    WL_GUEST_STEP_OUT_DISK=1 WL_GUEST_STEP_SCRATCH_SIZE=$(( mebibytes * 4 + 2048 ))M WL_GUEST_STEP_RESULTS_SIZE=$(( mebibytes * 2 + 512 ))M \
         sh "$WL/tools/release/guest-step-run.sh" preview-package "$guest_step" > "$guest_step/run.log" 2>&1 ||
         die "the builder guest did not package the image: $(tail -n 1 "$guest_step/run.log")"
     got=$guest_step/out/assets
@@ -182,12 +182,34 @@ if ! builder_guest_inside && [ "${WL_INSTANCE_DIST:-debian}" != ubuntu ]; then
         [ -f "$got/$name" ] && [ ! -L "$got/$name" ] && [ "$(size_of "$got/$name")" = "$bytes" ] &&
             [ "$(sha "$got/$name")" = "$digest" ] || die "the asset $name is not the one the guest's MANIFEST names"
     done < "$got/MANIFEST"
-    if [ -f "$got/$imageasset" ]; then
-        # The qcow2 asset: written by the pinned qemu-utils in the guest (its record).
-        record=$(cat -- "$guest_step/out/assets.qcow2.sha256" 2>/dev/null) || die "the qcow2 asset has no record"
-        [ "$record" = "sha256 $(sha "$got/$imageasset") size $(size_of "$got/$imageasset") qemu-utils $pinned" ] ||
+    form_got=$(sed -n 's/^form \(.*\)$/\1/p' "$got/MANIFEST")
+    case "$form_got" in
+    qcow2)
+        # The qcow2 form: its asset, written by the pinned qemu-utils in the guest (its record), and
+        # the guest console's one line for it saying the same.
+        [ -f "$got/$imageasset" ] && [ ! -L "$got/$imageasset" ] || die "the guest's MANIFEST says the qcow2 form without its qcow2 asset"
+        record=$(cat -- "$guest_step/out/assets.qcow2.sha256" 2>/dev/null) || die "the qcow2 asset has no record from the guest"
+        digest=$(sha "$got/$imageasset")
+        [ "$record" = "sha256 $digest size $(size_of "$got/$imageasset") qemu-utils $pinned" ] ||
             die "the qcow2 asset is not the one the guest wrote with qemu-utils $pinned"
-    fi
+        # Exact text, no pattern: the lines that begin with the asset's prefix, exactly one, and it
+        # names the digest and the version, then only the seconds.
+        prefix="WAY-QCOW2 shipped qcow2 made in the guest: $imageasset "
+        said=$(tr -d '\r' < "$guest_step/guest.log" | awk -v p="$prefix" 'index($0, p) == 1')
+        [ -n "$said" ] && [ "$(printf '%s\n' "$said" | wc -l)" -eq 1 ] || die "the guest console has not exactly one line for the qcow2 asset"
+        case "${said#"${prefix}sha256 $digest qemu-utils $pinned seconds="}" in
+        "$said" | '' | *[!0123456789]*) die "the guest console's line for the qcow2 asset does not name its digest and qemu-utils $pinned" ;;
+        esac
+        ;;
+    split)
+        # The split form ships no qcow2.
+        for asset in $(sed -n 's/^asset \([^ ]*\) .*/\1/p' "$got/MANIFEST"); do
+            case "$asset" in *.qcow2) die "the guest's MANIFEST says the split form and names a qcow2 asset ($asset)" ;; esac
+        done
+        [ ! -e "$guest_step/out/assets.qcow2.sha256" ] || die "the guest returned a qcow2 record with the split form"
+        ;;
+    *) die "the guest's MANIFEST names no form this tool makes" ;;
+    esac
     for asset in $(sed -n 's/^asset \([^ ]*\) .*/\1/p' "$got/MANIFEST") MANIFEST; do
         mv -- "$got/$asset" "$OUTDIR/$asset" || die "could not move $asset into '$OUTDIR'"
         say "package: asset $asset $(size_of "$OUTDIR/$asset") bytes"

@@ -278,6 +278,7 @@ for out do :; done
 "$REALQEMU" convert "\$@"
 printf 'sha256 %s size %s qemu-utils %s\n' "\$(sha256sum "\$out" | cut -d' ' -f1)" "\$(wc -c < "\$out" | tr -d ' ')" "\$(cat "\$version")" > "\$record"
 printf '%s\n' "\${out##*/}" >> "$SCRATCH/guest-writes"
+echo "WAY-QCOW2 shipped qcow2 made in the guest: \${out##*/} sha256 \$(sha256sum "\$out" | cut -d' ' -f1) qemu-utils \$(cat "\$version") seconds=1"
 EOF
 cat > "$G/tools/release/guest-step-run.sh" <<'EOF'
 set -eu
@@ -289,10 +290,17 @@ sh "$G/tools/guest-qemu-utils.sh" > "$folder/qemu-utils.version"
 (cd "$G" && env IN="$folder/in" OUT="$folder/out" WORK="$folder/work" PREVIEW_TEST_GUEST=1 \
     WL_GUEST_QEMU_UTILS="$folder/qemu-utils.version" sh "$folder/steps.sh") > "$folder/steps.log" 2>&1 ||
     { echo "way-guest-step: the step $1 failed in the stand-in guest" >&2; exit 1; }
+# The console: the step's WAY-QCOW2 lines, as the guest prints them.
+grep -E '^WAY-QCOW2 ' "$folder/steps.log" > "$folder/guest.log" || :
 case "${PREVIEW_TEST_TAMPER:-}" in
 asset) for f in "$folder"/out/assets/*.qcow2; do printf x >> "$f"; done ;;
 record) sed -i 's/qemu-utils .*/qemu-utils 1:0.0/' "$folder/out/assets.qcow2.sha256" ;;
 extra) printf x > "$folder/out/assets/extra" ;;
+console) sed -i 's/ sha256 [0-9a-f]* / sha256 0000 /' "$folder/guest.log" ;;
+noconsole) : > "$folder/guest.log" ;;
+twice) cat "$folder/guest.log" "$folder/guest.log" > "$folder/guest.log.2"; mv "$folder/guest.log.2" "$folder/guest.log" ;;
+form) sed -i 's/^form qcow2$/form split/' "$folder/out/assets/MANIFEST" ;;
+norecord) rm -f "$folder/out/assets.qcow2.sha256" ;;
 esac
 echo "way-guest-step: $1 done in the builder guest (stand-in)" >&2
 EOF
@@ -930,7 +938,7 @@ expect "99 no" "$status $([ -e "$SCRATCH/trap-control.qcow2" ] && echo yes || ec
 : > "$TRAPLOG"
 expect yes "$(grep -qx 'way-preview-alpha1.qcow2' "$SCRATCH/guest-writes" && echo yes || echo no)" \
     "package: the qcow2 asset was written by the (stand-in) guest's writer"
-for tamper in asset record extra; do
+for tamper in asset record extra console noconsole twice form norecord; do
     run_fail "package: an asset the guest did not write as recorded is refused ($tamper)" "guest" \
         env PREVIEW_TEST_TAMPER=$tamper PATH="$TRAPPATH" sh "$PKG" "$IMG" "$VARS" "$SCRATCH/guest-tamper-$tamper" alpha6
     expect "" "$(ls -A "$SCRATCH/guest-tamper-$tamper")" "package: nothing is left in the output when the guest's assets are refused ($tamper)"

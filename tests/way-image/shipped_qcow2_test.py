@@ -229,6 +229,60 @@ def main():
         check('tools/guest-qemu-img.sh refuses here (exit 2) and writes nothing',
               done.returncode == 2 and not (base / 'guest.qcow2').exists() and not (base / 'r').exists(), done.stdout)
         check('tools/builder_guest.py: not inside a builder guest here', not builder_guest.inside())
+        # The builder-guest test against fake trees (no privilege needed): a fake /proc is not a procfs.
+        fake = base / 'fake'
+        (fake / 'proc/self').mkdir(parents=True)
+        (fake / 'payload').mkdir()
+        (fake / 'payload/.way-base').write_text('WL_INSTANCE_DIST=debian\n')
+
+        def tree(cmdline='console=ttyS0 way.payload=1740 quiet', root='/dev/vda1', way='/dev/vdb ro,relatime'):
+            (fake / 'proc/cmdline').write_text(cmdline + '\n')
+            source, options = way.split()
+            (fake / 'proc/self/mounts').write_text(f'{root} / ext4 rw 0 0\n{source} {fake / "payload"} ext4 {options} 0 0\n')
+        tree()
+        check('builder-guest test: a fake /proc tree with every file right is refused (not a procfs)',
+              not builder_guest.inside(proc=fake / 'proc', payload=fake / 'payload', uid=0))
+        check('builder-guest test: the real /proc as root without the payload\'s token is refused',
+              'way.payload' in Path('/proc/cmdline').read_text() or not builder_guest.inside(uid=0))
+        for cmdline, want in (('way.payload', True), ('a way.payload=1740 b', True), ('way-payload', False),
+                              ('wayXpayload', False), ('xway.payload', False), ('way.payload=abc', False),
+                              ('way.payloads', False), ('way.payload.x', False)):
+            check(f'builder-guest test: the token in {cmdline!r} ' + ('counts' if want else 'does not count'),
+                  builder_guest.payload_token(cmdline) == want)
+        check('builder-guest test: a regular file and a character device are not block devices',
+              not builder_guest.block(base / 'trap.log') and not builder_guest.block('/dev/null'))
+        # Each other condition on its own, with the procfs and block-device answers stood in.
+        real_magic, real_block = builder_guest.fs_magic, builder_guest.block
+        builder_guest.fs_magic = lambda path: builder_guest.PROC_SUPER_MAGIC
+        builder_guest.block = lambda path: str(path).startswith('/dev/vd')
+        try:
+            def judged(uid=0, **changes):
+                tree(**changes)
+                return builder_guest.inside(proc=fake / 'proc', payload=fake / 'payload', uid=uid)
+            check('builder-guest test: (stood in) every condition right passes', judged())
+            for label, result in (('not root', judged(uid=1000)),
+                                  ('no exact token', judged(cmdline='way.payloadx')),
+                                  ('another root device', judged(root='/dev/sda1')),
+                                  ('a payload mounted read-write', judged(way='/dev/vdb rw,relatime')),
+                                  ('a payload from no block device', judged(way='tmpfs ro'))):
+                check(f'builder-guest test: (stood in) {label} is refused', not result)
+            tree()
+            (fake / 'payload/.way-base').unlink()
+            check('builder-guest test: (stood in) a payload without its .way-base is refused',
+                  not builder_guest.inside(proc=fake / 'proc', payload=fake / 'payload', uid=0))
+            os.symlink(fake / 'proc/cmdline', fake / 'payload/.way-base')
+            check('builder-guest test: (stood in) a .way-base that is a link is refused',
+                  not builder_guest.inside(proc=fake / 'proc', payload=fake / 'payload', uid=0))
+        finally:
+            builder_guest.fs_magic, builder_guest.block = real_magic, real_block
+        shell = (ROOT / 'tools/builder-guest.sh').read_text()
+        body = shell[shell.index('builder_guest_inside() {\n') + len('builder_guest_inside() {\n'):].split('\n}\n')[0]
+        qemu = (ROOT / 'tools/guest-qemu-img.sh').read_text()
+        check('builder-guest test: tools/guest-qemu-img.sh repeats tools/builder-guest.sh\'s test exactly',
+              'inside() {\n' + body + '\n}\n' in qemu and 'stat -f -c %t /proc' in body and "grep -Eqx 'way\\.payload(=[0-9]+)?'" in body)
+        done = subprocess.run(['sh', '-c', '. "$1"; builder_guest_inside', 'x', str(ROOT / 'tools/builder-guest.sh')],
+                              capture_output=True)
+        check('builder-guest test: tools/builder-guest.sh is not inside a builder guest here', done.returncode != 0)
         done = subprocess.run([sys.executable, '-c', 'import sys; sys.path.insert(0, sys.argv[1]); import builder_guest; '
                                'builder_guest.ship(sys.argv[2], sys.argv[3], "-O", "qcow2")',
                                str(ROOT / 'tools'), str(source), str(base / 'ship.qcow2')], env=env, capture_output=True, text=True)
@@ -240,7 +294,7 @@ def main():
         pinned = base / 'qemu-utils.version'
         pinned.write_text('1:10.0.13+ds-0+deb13u1\n')
 
-        def case(label, change, refused):
+        def case(label, change, refused, pin=None):
             work = base / ('g-' + secrets.token_hex(3))
             work.mkdir()
             qcow2 = work / 'way-image.qcow2'
@@ -249,11 +303,16 @@ def main():
             record = work / 'way-image.qcow2.sha256'
             record.write_text(f'sha256 {digest} size {qcow2.stat().st_size} qemu-utils 1:10.0.13+ds-0+deb13u1\n')
             target = work / 'out.qcow2'
-            change(qcow2, record, target)
+            console = work / 'console.log'
+            console.write_text('WAY-STEP tools\r\nWAY-QCOW2 shipped qcow2 made in the guest: way-image.qcow2 sha256 '
+                               f'{digest} qemu-utils 1:10.0.13+ds-0+deb13u1 seconds=3\r\nrun-instance: PASS\n')
+            change(qcow2, record, target) if change.__code__.co_argcount == 3 else change(qcow2, record, target, console)
             done = subprocess.run([sys.executable, str(ROOT / 'image/reproducible.py'), 'guest-qcow2', str(qcow2),
-                                   str(record), str(pinned), str(target)], capture_output=True, text=True)
+                                   str(record), str(pin or pinned), str(target), str(console)], capture_output=True, text=True)
             if refused:
-                good = done.returncode != 0 and qcow2.exists() and (not target.exists() or target.read_bytes() == b'x')
+                kept = (target.is_symlink() and os.readlink(target) == str(work / 'elsewhere')) if label.startswith(
+                    'a target that is a link') else (not target.exists() or target.read_bytes() == b'x')
+                good = done.returncode != 0 and qcow2.exists() and kept and not (work / 'elsewhere').exists()
             else:
                 good = done.returncode == 0 and target.exists() and not qcow2.exists()
             check(f'guest-qcow2: {label}', good, (done.stdout + done.stderr)[-300:])
@@ -265,6 +324,26 @@ def main():
              lambda q, r, t: r.write_text(r.read_text().replace('1:10.0.13+ds-0+deb13u1', '1:9.2.0')), True)
         case('a malformed record is refused', lambda q, r, t: r.write_text(r.read_text().rstrip('\n')), True)
         case('an existing target is refused', lambda q, r, t: t.write_bytes(b'x'), True)
+        case('a target that is a link (dangling) is refused, the link left as it was',
+             lambda q, r, t: os.symlink(t.parent / 'elsewhere', t), True)
+
+        def linked_record(q, r, t):
+            real = r.with_name('real.sha256')
+            r.rename(real)
+            os.symlink(real, r)
+        case('a record that is a link is refused', linked_record, True)
+        case('a record larger than one line is refused', lambda q, r, t: r.write_text(r.read_text() + 'x' * 5000), True)
+
+        os.symlink(pinned, base / 'pin-link')
+        case('a pinned version file that is a link is refused', lambda q, r, t: None, True, pin=base / 'pin-link')
+        case('a guest\'s qcow2 with a second name is refused', lambda q, r, t: os.link(q, q.with_name('second')), True)
+        case('a record the guest console does not show is refused (no console line)',
+             lambda q, r, t, c: c.write_text('run-instance: PASS\n'), True)
+        case('a console line with another digest is refused',
+             lambda q, r, t, c: c.write_text(re.sub(r'sha256 [0-9a-f]{64}', 'sha256 ' + '0' * 64, c.read_text())), True)
+        case('a console line with another qemu-utils version is refused',
+             lambda q, r, t, c: c.write_text(c.read_text().replace('qemu-utils 1:10.0.13+ds-0+deb13u1', 'qemu-utils 1:9.2.0')), True)
+        case('two console lines for the qcow2 are refused', lambda q, r, t, c: c.write_text(c.read_text() * 2), True)
     finally:
         shutil.rmtree(base)
     print('shipped-qcow2 test: ' + ('PASS' if not failures else f'FAIL ({failures})'))

@@ -171,7 +171,10 @@ def ext4_image(files, folder, label, path, megabytes):
     write_tree(files, folder)
     with path.open('wb') as stream:
         stream.truncate(megabytes * 1024 * 1024)
-    subprocess.run(['mkfs.ext4', '-q', '-F', '-b', '4096', '-L', label, '-d', str(folder), str(path)],
+    # The selected tool root's mkfs.ext4, in the environment env.sh gives (its usr/sbin first in
+    # PATH): on Debian mkfs.ext4 is in /usr/sbin, which an ordinary user's PATH does not hold.
+    subprocess.run(['sh', '-c', 'WL=$1; shift; . "$WL/env.sh"; exec "$@"', 'env.sh', str(ROOT),
+                    'mkfs.ext4', '-q', '-F', '-b', '4096', '-L', label, '-d', str(folder), str(path)],
                    check=True)
 
 

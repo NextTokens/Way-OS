@@ -121,8 +121,13 @@ kernel_out() {
     # the same hold, so no build changes the output between them.
     kernel_hold "$WL_KERNEL_OUT" || return 1
     _kernel_checked=$(CDPATH= cd -P -- "$WL_KERNEL_OUT" && pwd -P) || return 1
-    if ! sh "${WL:?}/tools/kernel-guest-verify.sh" "$_kernel_checked"; then
-        echo "kernel_out: $WL_KERNEL_OUT does not pass the shared check of a guest build" >&2
+    # The boot check, for an output the caller named as for one kernel-variant.sh chose: the pinned
+    # image's own kernel, a guest build whose whole chain passes the allowlist, or (the development
+    # mode alone, not evidence) one built here; WL_KERNEL_BUILDER is decided as every build script
+    # decides it (tools/kernel-builder.sh). WL_KERNEL_KIND says which, for the runner to mark.
+    if ! WL_KERNEL_KIND=$(sh "${WL:?}/tools/kernel-guest-verify.sh" --boot "$_kernel_checked"); then
+        echo "kernel_out: $WL_KERNEL_OUT is refused: it does not pass tools/kernel-guest-verify.sh --boot (the line above names the check)" >&2
         return 1
     fi
+    export WL_KERNEL_KIND
 }

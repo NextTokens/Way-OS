@@ -30,7 +30,8 @@ set -eu
 WL=$(cd "$(dirname "$0")/.." && pwd)
 . "$WL/tools/toolroot-path.sh"  # the tool root's qemu-system-x86_64 (and the rest of tools/toolroot-bin) by name
 NAME="${1:-dev}"
-OUT="${WL_KERNEL_OUT:-$WL/local/build/kernel-$NAME}"
+. "$WL/tools/kernel-builder.sh"
+OUT=${WL_KERNEL_OUT:-$(kernel_default_out "$NAME")} || exit 2
 KERNEL="$OUT/arch/x86/boot/bzImage"
 INITRD="$WL/local/build/initramfs-$NAME.cpio.gz"
 MEMORY="${WL_VM_MEMORY:-2048}"
@@ -68,7 +69,10 @@ kernel_tmpdir() {
 }
 kernel_tmpdir
 # A guest build's output boots only when it passes the shared check (a host build's passes).
-sh "$WL/tools/kernel-guest-verify.sh" "$OUT" || fail "the kernel output $OUT does not pass the shared check of a guest build"
+# Booted only as the boot check accepts it (tools/kernel-guest-verify.sh --boot); a kernel of the
+# development mode is marked: the run is not evidence (its line below and the file not-evidence).
+kernel_kind=$(sh "$WL/tools/kernel-guest-verify.sh" --boot "$OUT") ||
+    fail "the kernel output $OUT is not booted: it does not pass tools/kernel-guest-verify.sh --boot"
 [ -f "$INITRD" ] || fail "no initramfs at $INITRD (run tools/mk-initramfs.sh)"
 [ -w /dev/kvm ] || fail "/dev/kvm is not usable by this user"
 
@@ -169,6 +173,12 @@ trap end_run EXIT
 run_signals_trap
 mkdir -p "${RUN%/*}"
 mkdir "$RUN"
+# A kernel of the development mode (tools/kernel-guest-verify.sh --boot said "development"): the run
+# is marked, in its folder and on its output, as no evidence of anything, whatever its verdict.
+if [ "$kernel_kind" = development ]; then
+    echo "a kernel built on this machine, booted in the development mode (WL_KERNEL_BUILDER=host-development): $OUT" > "$RUN/not-evidence"
+    echo "run-vm: NOT EVIDENCE: the kernel $OUT is a development build (WL_KERNEL_BUILDER=host-development); this run counts for nothing" >&2
+fi
 RUN_MADE=1
 : > "$RUN/lines"
 

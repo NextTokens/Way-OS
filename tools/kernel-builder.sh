@@ -38,3 +38,15 @@ kernel_builder() {
         return 1 ;;
     esac
 }
+# kernel_default_out <name>
+#   The output a script that boots or packs a kernel takes when WL_KERNEL_OUT is unset (WL set):
+#   local/build/kernel-<name>, ending in -guest under the guest builder, as tools/kernel-variant.sh
+#   names a guest build's output of linux/. A build on this machine at the bare name is never taken
+#   by default; whatever is taken is held to tools/kernel-guest-verify.sh --boot.
+kernel_default_out() {
+    kernel_builder || return 1
+    case "$WL_KERNEL_BUILDER" in
+    guest) printf '%s\n' "$WL/local/build/kernel-$1-guest" ;;
+    *) printf '%s\n' "$WL/local/build/kernel-$1" ;;
+    esac
+}

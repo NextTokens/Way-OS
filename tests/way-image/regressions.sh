@@ -14,6 +14,12 @@ mkdir -p "$stage/tests" "$stage/tools/guest" "$stage/local/build"
 cp -R "$WL/tests/way-lsm" "$WL/tests/way-audit" "$WL/tests/way-consent" "$stage/tests/"
 cp "$WL/tools/run-vm.sh" "$WL/tools/kernel-guest-verify.sh" "$WL/tools/copy-stream.py" "$WL/tools/run-session.py" "$WL/tools/run-session.sh" "$WL/tools/run-reasons.sh" "$WL/tools/judge-boot.sh" "$WL/tools/judge-log.sh" "$WL/tools/kernel-log.allow" \
     "$WL/tools/mk-initramfs.sh" "$WL/tools/kernel-out.sh" "$WL/tools/toolroot-select.sh" "$WL/tools/toolroot-path.sh" "$WL/tools/toolroot-run.sh" "$stage/tools/"
+# The boot check's own inputs (tools/kernel-guest-verify.sh --boot, which the staged runners call):
+# the builder's rule and the image pins of the boot kernel chain.
+mkdir -p "$stage/tools/instance/debian"
+cp "$WL/tools/kernel-builder.sh" "$stage/tools/"
+cp "$WL/tools/instance/base.sh" "$stage/tools/instance/"
+cp "$WL/tools/instance/debian/image.env" "$WL/tools/instance/debian/image-kernel.sh" "$stage/tools/instance/debian/"
 cp -R "$WL/tools/toolroot-bin" "$stage/tools/"
 # The staged wrappers select the same Debian tool root as this checkout.
 [ ! -d "$WL/local/toolroot-debian" ] || ln -s "$(cd "$WL/local/toolroot-debian" && pwd -P)" "$stage/local/toolroot-debian"

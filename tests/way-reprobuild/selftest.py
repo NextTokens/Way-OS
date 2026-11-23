@@ -1655,9 +1655,20 @@ def builder_test(work):
           'host refused, guest output kept from builds here, the development build unchanged)')
 
 
-def guest_output_fixture(base, name):
+def pinned_boot_line():
+    """The boot-kernel line of a guest build booted from the pinned image's own kernel (its pins
+    from tools/instance/debian/image.env), as tools/build-kernel-guest.sh writes it."""
+    pins = dict(line.split('=', 1) for line in (ROOT / 'tools/instance/debian/image.env').read_text().splitlines()
+                if line.startswith('WL_INSTANCE_'))
+    get = lambda key: pins[key].strip('"')
+    return (f"boot-kernel debian-image image={get('WL_INSTANCE_SHA256')} release={get('WL_INSTANCE_KERNEL_RELEASE')} "
+            f"bzImage={get('WL_INSTANCE_KERNEL_SHA256')} initrd={get('WL_INSTANCE_INITRD_SHA256')}")
+
+
+def guest_output_fixture(base, name, boot_line=None):
     """A guest build's output as tools/build-kernel-guest.sh imports it: files, manifest, record
-    (fragments, builder disk, boot kernel, the manifest's digest), fragment list."""
+    (fragments, builder disk, boot kernel, the manifest's digest), fragment list. Its boot kernel is
+    a host-built bootstrap unless boot_line is given (pinned_boot_line(): the image's own kernel)."""
     out = base / name
     (out / 'arch/x86/boot').mkdir(parents=True)
     (out / 'drivers/way').mkdir(parents=True)
@@ -1671,7 +1682,7 @@ def guest_output_fixture(base, name):
     fragment.write_text('CONFIG_WAY=y\n')
     record = (f'fragment {hashlib.sha256(fragment.read_bytes()).hexdigest()}  {fragment}\n'
               f'builder-disk layer={"1" * 64} base={"2" * 64} image={"3" * 64}\n'
-              f'boot-kernel host-built-bootstrap bzImage={"4" * 64}\n'
+              f'{boot_line or "boot-kernel host-built-bootstrap bzImage=" + "4" * 64}\n'
               f'manifest {hashlib.sha256(manifest.encode()).hexdigest()}\n')
     (out / '.way-guest-built').write_text(record)
     (out / '.way-fragments').write_text(f'{fragment}\n')
@@ -1795,8 +1806,9 @@ def suite_tmpdir_test(work):
                                'sh', str(ROOT), str(out)], env=dict(env, TMPDIR=str(tmpdir)),
                               capture_output=True, text=True)
     failures = []
-    good = guest_output_fixture(base, 'good')
-    extra = guest_output_fixture(base, 'extra')
+    # kernel_out holds what it takes to the boot check: guest builds booted from the image's own kernel.
+    good = guest_output_fixture(base, 'good', pinned_boot_line())
+    extra = guest_output_fixture(base, 'extra', pinned_boot_line())
     (extra / 'drivers/way/old.ko').write_bytes(b'old')
     suite = base / 'local-tmp' / 'way-suite'
     result = kernel_out(good, suite)
@@ -1849,7 +1861,7 @@ def boot_refusal_test(work):
     result = subprocess.run(['sh', str(ROOT / 'tools/instance/boot.sh'), 'refusal', str(base / 'no-disk.qcow2'),
                              str(base / 'serial.log')], env=env, capture_output=True, text=True)
     assert result.returncode != 0 and 'does not match its manifest' in result.stderr \
-        and 'does not pass the shared check' in result.stderr, \
+        and 'does not pass tools/kernel-guest-verify.sh --boot' in result.stderr, \
         f'boot.sh boots an altered guest output ({result.returncode} {result.stderr!r})'
     assert not (base / 'serial.log').exists(), 'boot.sh started a guest'
     print('way-reprobuild: boot refusal self-test PASS (boot.sh refuses an altered guest output before QEMU)')
@@ -3060,6 +3072,11 @@ def main():
         kernel_builder = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(kernel_builder)
         kernel_builder.main(work)
+        # The boot check where a kernel is booted or packed (tests/way-reprobuild/kernel_boot_test.py).
+        spec = importlib.util.spec_from_file_location('way_kernel_boot', ROOT / 'tests/way-reprobuild/kernel_boot_test.py')
+        kernel_boot = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(kernel_boot)
+        kernel_boot.main(work)
 
 
 if __name__ == '__main__':

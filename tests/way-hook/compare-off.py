@@ -13,8 +13,8 @@ SOURCE = Path(os.environ.get("WL_KERNEL_SRC", ROOT / "linux")).resolve()
 OUT = Path(os.environ["WL_KERNEL_OUT"]).resolve()
 # A guest build's output is read only when it passes the shared check (tools/kernel-guest-verify.sh;
 # a host build's passes). A guest output has no build tree to compile in: this tool needs a host build.
-if subprocess.run(["sh", str(ROOT / "tools/kernel-guest-verify.sh"), str(OUT)]).returncode != 0:
-    raise SystemExit(f"compare-off: {OUT} does not pass the shared check of a guest build")
+if subprocess.run(["sh", str(ROOT / "tools/kernel-guest-verify.sh"), "--boot", str(OUT)], stdout=subprocess.DEVNULL).returncode != 0:
+    raise SystemExit(f"compare-off: {OUT} does not pass the boot check (tools/kernel-guest-verify.sh --boot)")
 FUNCTIONS = ("oom_evaluate_task", "out_of_memory")
 
 

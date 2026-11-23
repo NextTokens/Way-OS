@@ -34,8 +34,8 @@ OUT = Path(os.environ.get('WL_SECUREBOOT_OUT', ROOT / 'local/build/way-releaseke
 KERNEL = Path(os.environ.get('WL_KERNEL_OUT', ROOT / 'local/build/kernel-release'))
 # A guest build's output is read only when it passes the shared check (tools/kernel-guest-verify.sh;
 # a host build's passes): this script reads the output directly, not through tools/kernel-out.sh.
-if KERNEL.is_dir() and subprocess.run(['sh', str(ROOT / 'tools/kernel-guest-verify.sh'), str(KERNEL)]).returncode != 0:
-    sys.exit(f'way-release: {KERNEL} does not pass the shared check of a guest build')
+if KERNEL.is_dir() and subprocess.run(['sh', str(ROOT / 'tools/kernel-guest-verify.sh'), '--boot', str(KERNEL)], stdout=subprocess.DEVNULL).returncode != 0:
+    sys.exit(f'way-release: {KERNEL} does not pass the boot check (tools/kernel-guest-verify.sh --boot)')
 TOOLS = SCRATCH / 'tools/usr/lib/python3/dist-packages'
 TOOL = ROOT / 'tools/release/release.py'
 AUDIT = ROOT / 'tools/release/audit.py'

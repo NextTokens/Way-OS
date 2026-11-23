@@ -19,6 +19,9 @@ export WL_KERNEL_OUT="$WL/local/build/kernel-way-redteam3"
 export WL_KERNEL_FRAGMENTS="$WL/kernel/configs/way-lsm.config $WL/kernel/configs/way-consent.config $WL/kernel/configs/way-store.config $WL/kernel/configs/way-sak.config $WL/tests/way-redteam/kernel.config $WL/tests/way-redteam3/kernel.config"
 export WL_JOBS="${WL_JOBS:-8}"
 sh "$WL/tools/build-kernel.sh" dev
+# The output this suite reads and boots, held to the boot check before any use
+# (tools/kernel-guest-verify.sh --boot): a build on this machine only in the development mode.
+sh "$WL/tools/kernel-guest-verify.sh" --boot "$WL_KERNEL_OUT" > /dev/null || { echo "run-alg: the kernel $WL_KERNEL_OUT is refused by tools/kernel-guest-verify.sh --boot (the line above names the check)" >&2; exit 2; }
 WL_GUEST_MODULES=none WL_GUEST_PAYLOAD="$TMPDIR/alg-payload" \
 	sh "$WL/tools/mk-initramfs.sh" way-redteam3-alg
 WL_VM_SECONDS=90 sh "$WL/tools/run-vm.sh" way-redteam3-alg \

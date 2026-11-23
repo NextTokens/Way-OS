@@ -25,6 +25,11 @@ export WL_IMAGE_SCRATCH=$TMPDIR WL_IMAGE_OUT=${WL_AGENTIC_IMAGE_OUT:-$WL/local/b
 export WL_AGENTIC_SCRATCH=${WL_AGENTIC_SCRATCH:-$TMPDIR/agentic-build}
 export WL_AGENTIC_OUT=${WL_AGENTIC_OUT:-$WL/local/build/way-agentic/kernel}
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
+# An image on Debian takes only a guest-built kernel: a builder other than the guest is refused
+# here, before any kernel is built or chosen (decision 10; tools/kernel-builder.sh).
+if [ "$DIST" = debian ] && [ "${WL_KERNEL_BUILDER:-guest}" != guest ]; then
+    echo "services/agentic/image.sh: WL_KERNEL_BUILDER=$WL_KERNEL_BUILDER is refused: an image on Debian takes only a kernel built in the Debian builder guest" >&2; exit 2
+fi
 [ "$DIST" = debian ] || { WL_KERNEL_BUILDER=${WL_KERNEL_BUILDER:-host-development}; export WL_KERNEL_BUILDER; }
 . "$WL/tools/kernel-out.sh"
 kernel_out image

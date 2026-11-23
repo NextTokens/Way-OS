@@ -107,7 +107,7 @@ mkdir -p "$WL/tools/instance/debian"
 mkdir -p "$WL/tools/release"
 mkdir -p "$WL/tools/toolroot-bin"
 # The shared guest files remain in tools/instance/guest; the archive step is Debian's.
-for file in run-vm.sh kernel-guest-verify.sh judge-log.sh judge-boot.sh kernel-log.allow kernel-out.sh copy-stream.sh copy-stream.py run-session.py run-session.sh run-reasons.sh instance/run-instance.sh instance/boot.sh \
+for file in run-vm.sh kernel-guest-verify.sh kernel-builder.sh instance/debian/image-kernel.sh judge-log.sh judge-boot.sh kernel-log.allow kernel-out.sh copy-stream.sh copy-stream.py run-session.py run-session.sh run-reasons.sh instance/run-instance.sh instance/boot.sh \
     instance/base.sh instance/debian/image.env instance/debian/apt-snapshot.sh \
     instance/debian/keyring.py instance/debian/archive-pins instance/debian/check-run.sh instance/debian/pin-update.sh \
     instance/screenshot.sh instance/prepare.sh instance/fetch-image.sh guest/handover.c readback.py release/ext4.py \
@@ -118,6 +118,18 @@ for file in run-vm.sh kernel-guest-verify.sh judge-log.sh judge-boot.sh kernel-l
 done
 [ ! -d "$HERE/tools/instance/debian/pin-update" ] || cp -R "$HERE/tools/instance/debian/pin-update" "$WL/tools/instance/debian/"
 : > "$KERNEL/arch/x86/boot/bzImage"
+# The stand-in kernel is shaped as a guest build booted from the pinned image's own kernel (its
+# manifest, its record with that boot-kernel line, its fragment list), so the runners take it as
+# they take any such build (tools/kernel-guest-verify.sh --boot) and judge only what this suite tests.
+(
+    . "$WL/tools/instance/debian/image.env"
+    cd "$KERNEL"
+    printf '%s  %s\n' "$(sha256sum < arch/x86/boot/bzImage | cut -d ' ' -f 1)" arch/x86/boot/bzImage > .way-guest-manifest
+    : > .way-fragments
+    printf 'boot-kernel debian-image image=%s release=%s bzImage=%s initrd=%s\nmanifest %s\n' \
+        "$WL_INSTANCE_SHA256" "$WL_INSTANCE_KERNEL_RELEASE" "$WL_INSTANCE_KERNEL_SHA256" "$WL_INSTANCE_INITRD_SHA256" \
+        "$(sha256sum < .way-guest-manifest | cut -d ' ' -f 1)" > .way-guest-built
+)
 : > "$INITRD"
 # A pinned Debian image, a prepared disk, and disks with an unrelated or no backing image.
 pinned() { (WL=$WL WL_INSTANCE_DIST=$1; . "$WL/tools/instance/base.sh"; printf '%s\n' "$INSTANCE_IMAGE"); }

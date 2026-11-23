@@ -31,6 +31,9 @@ export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/ru
 if [ ! -f "$OUT/arch/x86/boot/bzImage" ]; then
     WL_KERNEL_OUT=$OUT WL_KERNEL_FRAGMENTS="${WL_TOOLS_WARN_FRAGMENTS:-} $WL/tests/way-tools/warn.config" sh tools/build-kernel.sh dev
 fi
+# The output this suite reads and boots, held to the boot check before any use
+# (tools/kernel-guest-verify.sh --boot): a build on this machine only in the development mode.
+sh "$WL/tools/kernel-guest-verify.sh" --boot "$OUT" > /dev/null || { echo "real-warning: the kernel $OUT is refused by tools/kernel-guest-verify.sh --boot (the line above names the check)" >&2; exit 2; }
 grep -q '^CONFIG_LKDTM=y' "$OUT/.config" || { echo "real-warning: $OUT is not built with tests/way-tools/warn.config" >&2; exit 2; }
 mkdir -p "$SCRATCH/control" "$SCRATCH/warning"
 cat > "$SCRATCH/control/test.sh" <<'TEST'

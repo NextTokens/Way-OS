@@ -83,7 +83,7 @@ if [ "$WL_KERNEL_BUILDER" = guest ]; then
     # to it on the run's payload disk, never into this output; nothing is signed here afterwards.
     export WL_KERNEL_GUEST_MODULE_KEY=$TMPDIR/keys/project.key WL_KERNEL_GUEST_MODULE_CERT=$TMPDIR/keys/project.crt
     sh tools/build-kernel.sh dev
-    sh tools/kernel-guest-verify.sh --guest "$WL_KERNEL_OUT"
+    WL_KERNEL_REQUIRE_GUEST_BOOT=1 sh tools/kernel-guest-verify.sh --guest "$WL_KERNEL_OUT"
     cert=$(sha256sum < "$TMPDIR/keys/project.crt" | cut -d ' ' -f 1)
     grep -q "^module-signing guest modules=[0-9]* cert=$cert sign-file=[0-9a-f]\{64\}$" "$WL_KERNEL_OUT/.way-guest-built" || {
         echo 'way-secureboot: the guest-built kernel does not record its modules signed in the guest with this certificate' >&2; exit 1; }

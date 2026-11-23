@@ -94,8 +94,8 @@ WL_KERNEL_REQUIRE_GUEST_BOOT=${WL_KERNEL_REQUIRE_GUEST_BOOT:-1}
 export WL_KERNEL_REQUIRE_GUEST_BOOT
 # The kernel it boots (tools/instance/boot.sh, WL_KERNEL_OUT): a guest build's output only when
 # it passes the shared check (a host build's passes), before its modules disk is made from it.
-sh "$WL/tools/kernel-guest-verify.sh" "${WL_KERNEL_OUT:-$WL/local/build/kernel-instance}" ||
-    fail "the kernel output ${WL_KERNEL_OUT:-$WL/local/build/kernel-instance} does not pass the shared check of a guest build"
+sh "$WL/tools/kernel-guest-verify.sh" --boot "$WL_KERNEL_OUT" > /dev/null ||
+    fail "the kernel output $WL_KERNEL_OUT is not booted: it does not pass tools/kernel-guest-verify.sh --boot"
 # The kernel this first boot runs under, named as a builder's boot kernel is; a base named for
 # the image's own kernel is made under that kernel alone; an existing base disk is never replaced.
 KOUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-instance}

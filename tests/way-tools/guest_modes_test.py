@@ -54,7 +54,10 @@ def main():
     for mask in (0o022, 0o077, 0o000):
         IMAGE.unlink(missing_ok=True)
         shutil.rmtree(STAGE, ignore_errors=True)
-        env = dict(os.environ, WL_KERNEL_OUT=str(out), TMPDIR=str(SCRATCH / 'tmp'), PATH=f'{os.environ["PATH"]}:/usr/sbin:/sbin')
+        # A stand-in kernel output made here: packed only in the development mode, by name
+        # (tools/kernel-guest-verify.sh --boot); the modes of the packing are what is tested.
+        env = dict(os.environ, WL_KERNEL_OUT=str(out), TMPDIR=str(SCRATCH / 'tmp'), PATH=f'{os.environ["PATH"]}:/usr/sbin:/sbin',
+                   WL_KERNEL_BUILDER='host-development')
         done = subprocess.run(['sh', str(ROOT / 'tools/instance/mk-modules.sh')], env=env, capture_output=True,
                               text=True, preexec_fn=lambda mask=mask: os.umask(mask))
         if done.returncode or not IMAGE.is_file():

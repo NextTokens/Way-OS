@@ -597,6 +597,7 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
         shutil.copy2(ROOT / 'tools/guest/handover.c', cls.repo / 'tools/guest/handover.c')
         shutil.copy2(ROOT / 'env.sh', cls.repo / 'env.sh')
         shutil.copy2(ROOT / 'tools/kernel-guest-verify.sh', cls.repo / 'tools/kernel-guest-verify.sh')
+        shutil.copy2(ROOT / 'tools/kernel-builder.sh', cls.repo / 'tools/kernel-builder.sh')
         install_toolroot_cc(cls.repo)
         # A static program stands in for a BusyBox: the script checks only that.
         source = Path(cls.tmp.name) / 'stand-in.c'
@@ -647,8 +648,9 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
         chosen = Path(self.tmp.name) / 'modules-busybox'
         shutil.copy2(self.static, chosen)
         env = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT', 'WL_GUEST_MODULES')}
+        # A stand-in kernel output made here: packed only in the development mode, by name.
         env.update({'WL_BUSYBOX': str(chosen), 'WL_KERNEL_OUT': str(out),
-                    'WL_TOOLROOT': 'local/toolroot-debian'})
+                    'WL_TOOLROOT': 'local/toolroot-debian', 'WL_KERNEL_BUILDER': 'host-development'})
         shutil.copy2(self.static, self.debian / 'usr/bin/busybox')
         def packed(extra):
             result = subprocess.run(['sh', str(self.repo / 'tools/mk-initramfs.sh'), 'modules-case'],
@@ -733,7 +735,7 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
     def test_staged_copy_without_selection_file(self):
         stage = Path(self.tmp.name) / 'stage'
         (stage / 'tools/guest').mkdir(parents=True, exist_ok=True)
-        for name in ('tools/mk-initramfs.sh', 'tools/guest/init', 'tools/guest/handover.c'):
+        for name in ('tools/mk-initramfs.sh', 'tools/kernel-builder.sh', 'tools/guest/init', 'tools/guest/handover.c'):
             shutil.copy2(ROOT / name, stage / name)
         env = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT', 'WL_BUSYBOX')}
         env.update({'WL_GUEST_MODULES': 'none', 'WL_KERNEL_OUT': str(stage / 'none')})

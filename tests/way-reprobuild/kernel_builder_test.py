@@ -25,6 +25,21 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 
+# The Secure Boot test keys, as image/secureboot/keys.sh leaves them in its scratch: issuing them is a
+# guest step of its own (tools/release/guest-step-run.sh), which a host case does not run. The
+# stand-in leaves placeholder files where the kernel step reads them; nothing else of keys.sh is
+# used before the kernel step.
+KEYS_STAND_IN = r'''# Stand-in of image/secureboot/keys.sh for tests/way-reprobuild/kernel_builder_test.py.
+secureboot_scratch() { printf '%s\n' "${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot-debian}"; }
+secureboot_keys() {
+    _d=$(secureboot_scratch)
+    mkdir -p "$_d/keys"
+    for _f in keys/project.crt keys/project.key keys/module.pem signing.config; do
+        [ -f "$_d/$_f" ] || echo "stand-in $_f" > "$_d/$_f"
+    done
+}
+'''
+
 STAND_IN = r'''#!/bin/sh
 # Stand-in of tools/build-kernel-guest.sh for tests/way-reprobuild/kernel_builder_test.py.
 printf '%s\n' "$*" >> "$WAY_KB_CALLS"
@@ -54,6 +69,7 @@ def copy_checkout(root):
         if (ROOT / 'local' / name).exists():
             (root / 'local' / name).symlink_to((ROOT / 'local' / name).resolve())
     (root / 'tools/build-kernel-guest.sh').write_text(STAND_IN)
+    (root / 'image/secureboot/keys.sh').write_text(KEYS_STAND_IN)
 
 
 def main(work=None):
@@ -103,8 +119,11 @@ def main(work=None):
                 failures.append(f'{name}, nothing set: its kernel step did not go to the builder guest '
                                 f'(calls {lines!r}; {result.stderr.strip()[-400:]!r})')
             result, lines = run(argv, WL_KERNEL_BUILDER='host')
-            refusals = [l for l in result.stderr.splitlines() if 'WL_KERNEL_BUILDER=host: refused' in l]
-            if not (result.returncode != 0 and refusals and 'host-development' in refusals[0] and not build_calls(lines)):
+            # Refused by the builder's rule (which names the development mode), or by an image
+            # builder before any kernel step (an image takes neither).
+            refusals = [l for l in result.stderr.splitlines() if 'WL_KERNEL_BUILDER=host: refused' in l and 'host-development' in l
+                        or 'WL_KERNEL_BUILDER=host is refused' in l]
+            if not (result.returncode != 0 and refusals and not build_calls(lines)):
                 failures.append(f'{name}, WL_KERNEL_BUILDER=host: not refused before any build '
                                 f'(exit {result.returncode}, calls {lines!r}; {result.stderr.strip()[-300:]!r})')
         # The development mode, by name: built here (it fails on the stand-in tree), never sent to a guest.

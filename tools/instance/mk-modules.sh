@@ -9,11 +9,12 @@
 # this machine: the tree is staged under local/tmp and depmod is pointed at
 # that directory.
 # Usage: sh tools/instance/mk-modules.sh
-#   WL_KERNEL_OUT   kernel build directory (default local/build/kernel-instance)
+#   WL_KERNEL_OUT   kernel output (default: the instance variant's for the builder, tools/kernel-builder.sh)
 set -eu
 
 WL=$(cd "$(dirname "$0")/../.." && pwd)
-OUT="${WL_KERNEL_OUT:-$WL/local/build/kernel-instance}"
+. "$WL/tools/kernel-builder.sh"
+OUT=${WL_KERNEL_OUT:-$(kernel_default_out instance)} || exit 1
 NAME=$(basename "$OUT")
 STAGE="$WL/local/tmp/way-instance/modules-$NAME"
 IMAGE="$WL/local/build/instance/modules-$NAME.img"
@@ -47,7 +48,7 @@ kernel_tmpdir() {
 }
 kernel_tmpdir
 # A guest build's output is read only when it passes the shared check (a host build's passes).
-sh "$WL/tools/kernel-guest-verify.sh" "$OUT" || fail "the kernel output $OUT does not pass the shared check of a guest build"
+sh "$WL/tools/kernel-guest-verify.sh" --boot "$OUT" > /dev/null || fail "the kernel output $OUT is not packed for a boot: it does not pass tools/kernel-guest-verify.sh --boot"
 RELEASE=$(cat "$OUT/include/config/kernel.release")
 TREE="$STAGE/lib/modules/$RELEASE"
 

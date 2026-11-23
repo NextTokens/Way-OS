@@ -45,6 +45,9 @@ if [ "${1:-}" = --build ]; then
     cp "$OUT/extmod/tests/way-tools/late-warn/late_warn.ko" "$SCRATCH/module/"
     exit
 fi
+# The output this suite reads and boots, held to the boot check before any use
+# (tools/kernel-guest-verify.sh --boot): a build on this machine only in the development mode.
+sh "$WL/tools/kernel-guest-verify.sh" --boot "$OUT" > /dev/null || { echo "hostile-instance: the kernel $OUT is refused by tools/kernel-guest-verify.sh --boot (the line above names the check)" >&2; exit 2; }
 grep -q '^CONFIG_LKDTM=y' "$OUT/.config" 2>/dev/null && [ -f "$OUT/arch/x86/boot/bzImage" ] && [ -f "$SCRATCH/module/late_warn.ko" ] ||
     fail "no instance kernel with the crash-test module at $OUT, or no test module for it: build both first, outside the heavy lane: sh tests/way-tools/hostile-instance.sh --build"
 TRIGGER='mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug

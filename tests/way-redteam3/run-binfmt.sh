@@ -12,6 +12,9 @@ export WL_KERNEL_FRAGMENTS="$WL/kernel/configs/way-lsm.config $WL/kernel/configs
 export WL_JOBS="${WL_JOBS:-8}"
 mkdir -p "$TMPDIR/binfmt-payload" "$TMPDIR/include/linux"
 sh "$WL/tools/build-kernel.sh" dev
+# The output this suite reads and boots, held to the boot check before any use
+# (tools/kernel-guest-verify.sh --boot): a build on this machine only in the development mode.
+sh "$WL/tools/kernel-guest-verify.sh" --boot "$WL_KERNEL_OUT" > /dev/null || { echo "run-binfmt: the kernel $WL_KERNEL_OUT is refused by tools/kernel-guest-verify.sh --boot (the line above names the check)" >&2; exit 2; }
 grep -q '^CONFIG_BINFMT_MISC=m$' "$WL_KERNEL_OUT/.config"
 cp "$WL_KERNEL_SRC/include/uapi/linux/way.h" "$WL_KERNEL_SRC/include/uapi/linux/lsm.h" "$TMPDIR/include/linux/"
 gcc -static -O2 -Wall -Wextra -Werror -I "$TMPDIR/include" \

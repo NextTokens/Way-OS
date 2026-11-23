@@ -13,6 +13,11 @@ cd "$WL"
 export TMPDIR=${WL_IMAGE_SCRATCH:-$scratch_default}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
+# An image takes only a guest-built kernel: a builder other than the guest is refused here,
+# before any kernel is built or chosen (decision 10; tools/kernel-builder.sh).
+if [ "${WL_KERNEL_BUILDER:-guest}" != guest ]; then
+    echo "image/build.sh: WL_KERNEL_BUILDER=$WL_KERNEL_BUILDER is refused: an image on Debian takes only a kernel built in the Debian builder guest" >&2; exit 2
+fi
 . "$WL/tools/kernel-out.sh"
 kernel_out image
 export WL_KERNEL_OUT

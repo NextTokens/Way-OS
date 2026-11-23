@@ -16,7 +16,8 @@ set -eu
 
 WL=$(cd "$(dirname "$0")/.." && pwd)
 NAME="${1:-dev}"
-OUT="${WL_KERNEL_OUT:-$WL/local/build/kernel-$NAME}"
+. "$WL/tools/kernel-builder.sh"
+OUT=${WL_KERNEL_OUT:-$(kernel_default_out "$NAME")} || exit 1
 STAGE="$WL/local/tmp/initramfs-$NAME"
 IMAGE="$WL/local/build/initramfs-$NAME.cpio.gz"
 
@@ -46,10 +47,11 @@ kernel_tmpdir() {
     case "$_kt_real" in "$_kt_base"/?*) mkdir -p -- "$_kt_real" 2> /dev/null || : ;; esac
 }
 kernel_tmpdir
-# A guest build's output is read only when it passes the shared check (a host build's passes),
-# before anything of it is copied into the initramfs.
+# The kernel output is read only when it passes the boot check (tools/kernel-guest-verify.sh
+# --boot: a guest build whose chain passes the allowlist, or a build here in the development mode
+# alone), before anything of it is copied into the initramfs.
 if [ -d "$OUT" ]; then
-    sh "$WL/tools/kernel-guest-verify.sh" "$OUT" || fail "the kernel output $OUT does not pass the shared check of a guest build"
+    sh "$WL/tools/kernel-guest-verify.sh" --boot "$OUT" > /dev/null || fail "the kernel output $OUT is not packed for a boot: it does not pass tools/kernel-guest-verify.sh --boot"
 fi
 
 # The selected tool root supplies BusyBox and the C compiler even when WL_TOOLROOT is unset.

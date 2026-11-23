@@ -27,6 +27,9 @@ export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/ru
 . "$WL/tools/run-vm-verdict.sh"
 fail() { echo "poweroff-warning: FAIL $*" >&2; exit 1; }
 [ -f "$OUT/arch/x86/boot/bzImage" ] || fail "no kernel build at $OUT (WL_KERNEL_OUT names one; without it tools/kernel-variant.sh dev builds it)"
+# The output this suite reads and boots, held to the boot check before any use
+# (tools/kernel-guest-verify.sh --boot): a build on this machine only in the development mode.
+sh "$WL/tools/kernel-guest-verify.sh" --boot "$OUT" > /dev/null || { echo "poweroff-warning: the kernel $OUT is refused by tools/kernel-guest-verify.sh --boot (the line above names the check)" >&2; exit 2; }
 mkdir -p "$SCRATCH/module" "$SCRATCH/quiet" "$SCRATCH/warning"
 # The test module of late-warn/ is built with the dev kernel, in the same run (kernel/variants.conf
 # names its folder; tools/build-kernel.sh builds it into the output's extmod/): nothing is

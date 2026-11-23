@@ -14,7 +14,9 @@
 #
 # Usage: sh tools/instance/boot.sh <name> <disk.qcow2> <serial.log> [qemu arguments...]
 #   WL_INSTANCE_DIST     the base the disk was made from (tools/instance/base.sh)
-#   WL_KERNEL_OUT        kernel build directory (default local/build/kernel-instance)
+#   WL_KERNEL_OUT        kernel output (default: the instance variant's for the builder,
+#                        local/build/kernel-instance-guest, tools/kernel-builder.sh); it boots only
+#                        what tools/kernel-guest-verify.sh --boot accepts
 #   WL_VM_MEMORY         guest memory in MiB (default 2048)
 #   WL_VM_MEMORY_HEADROOM  MiB the guest's memory scope allows above that, for QEMU itself and
 #                        the page cache of its disks on this machine (default 1024)
@@ -136,7 +138,8 @@ umask 077
 # absolute first, so that none changes meaning there.
 absolute() { case "$1" in /*) printf '%s\n' "$1" ;; *) printf '%s/%s\n' "$PWD" "$1" ;; esac; }
 DISK=$(absolute "$DISK") LOG=$(absolute "$LOG")
-OUT="${WL_KERNEL_OUT:-$WL/local/build/kernel-instance}"
+. "$WL/tools/kernel-builder.sh"
+OUT=${WL_KERNEL_OUT:-$(kernel_default_out instance)} || exit 2
 OUT=$(absolute "$OUT")
 KERNEL="$OUT/arch/x86/boot/bzImage"
 MODULES="$WL/local/build/instance/modules-$(basename "$OUT").img"
@@ -179,7 +182,9 @@ if [ "${WL_INSTANCE_DISK_BOOT:-0}" != 1 ]; then
     [ -f "$KERNEL" ] || fail "no kernel image at $KERNEL (see docs/interfaces/way-instance.md)"
     kernel_tmpdir
     # A guest build's output boots only when it passes the shared check (a host build's passes).
-    sh "$WL/tools/kernel-guest-verify.sh" "$OUT" || fail "the kernel output $OUT does not pass the shared check of a guest build"
+    # Booted only as the boot check accepts it: the pinned image's own kernel, a guest build whose
+    # whole chain passes the allowlist, or (the development mode alone, not evidence) one built here.
+    sh "$WL/tools/kernel-guest-verify.sh" --boot "$OUT" > /dev/null || fail "the kernel output $OUT is not booted: it does not pass tools/kernel-guest-verify.sh --boot"
 fi
 [ -f "$DISK" ] || fail "no instance disk at $DISK"
 [ -w /dev/kvm ] || fail "/dev/kvm is not usable by this user"

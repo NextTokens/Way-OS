@@ -38,6 +38,10 @@ export PATH="$WL/tools/toolroot-bin:$PATH"
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 mkdir -p "$TMPDIR"
+# A Secure Boot image on Debian takes only a guest-built kernel: another builder is refused here,
+# before any kernel is built or chosen (decision 10; tools/kernel-builder.sh).
+[ "${WL_KERNEL_BUILDER:-guest}" = guest ] || {
+    echo "way-secureboot: WL_KERNEL_BUILDER=$WL_KERNEL_BUILDER is refused: the Debian Secure Boot image takes only a kernel built in the Debian builder guest" >&2; exit 2; }
 # The kernel, then the scratch's keys (made when incomplete): that order everywhere.
 . "$WL/tools/kernel-out.sh"
 kernel_out secureboot

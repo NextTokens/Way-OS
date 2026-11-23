@@ -78,7 +78,12 @@
   every variant (`WL_KERNEL_BUILDER` unset is guest, `tools/kernel-builder.sh`); a build on this
   machine is the development mode only, asked for by name (`WL_KERNEL_BUILDER=host-development`:
   quick rebuilds, make targets, `--make`), whose output no image builder takes; `host` is refused.
-  The image builders take only a guest build whose boot kernel chain passes the allowlist. The
+  The image builders take only a guest build whose boot kernel chain passes the allowlist. Every
+  place that boots or packs a kernel (boot.sh, run-instance.sh through `kernel_out`, mk-modules.sh,
+  run-vm.sh, mk-initramfs.sh, the suites that read an output they boot) holds it to
+  `tools/kernel-guest-verify.sh --boot`: the pinned image's own kernel, a guest build whose whole
+  chain passes the allowlist, or (the development mode alone) a build here, its run marked NOT
+  EVIDENCE (a line, and the file not-evidence in the runner's folder). The
   same configuration is built in the Debian builder guest (`tools/guest/build-kernel.sh`) with
   Debian's tools from the pinned archive snapshot (`tools/instance/debian/archive-pins`), each at
   the exact version `tools/guest/kernel-tools.list` names, installed once into the builder's

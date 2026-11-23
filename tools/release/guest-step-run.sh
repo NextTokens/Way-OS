@@ -83,7 +83,7 @@ fi
 if [ -e "$kernel/.way-image-kernel" ] || [ -L "$kernel/.way-image-kernel" ]; then
     sh tools/instance/debian/image-kernel.sh --verify "$kernel" || fail "the kernel $kernel does not pass the image kernel's check"
 else
-    sh tools/kernel-guest-verify.sh --guest "$kernel" || fail "the kernel $kernel is not a guest build"
+    WL_KERNEL_REQUIRE_GUEST_BOOT=1 sh tools/kernel-guest-verify.sh --guest "$kernel" || fail "the kernel $kernel is not a guest build whose boot kernel chain passes the allowlist"
 fi
 payload=$folder/payload
 mkdir -m 700 "$payload"

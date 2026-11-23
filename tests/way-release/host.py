@@ -458,7 +458,11 @@ def cpio(members):
 
 def initrd():
     """Modules are found in every archive of an initrd, compressed or not."""
-    from compression import zstd
+    try:
+        from compression import zstd  # Python 3.14 and later
+    except ImportError:  # Debian 13's Python 3.13: the shared stand-in, on the path only now
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools/py313'))
+        from compression import zstd
     early = cpio([('kernel/early.ko', b'A' * 10, 0o100644)])
     early += bytes(-len(early) % 512)
     middle = zstd.compress(cpio([('usr/lib/modules/r/main.ko.zst', b'B' * 7, 0o100644),

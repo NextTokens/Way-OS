@@ -45,7 +45,11 @@ import audit  # noqa: E402
 import fixtures  # noqa: E402
 import host  # noqa: E402
 import signatures  # noqa: E402
-from compression import zstd  # noqa: E402
+try:
+    from compression import zstd  # Python 3.14 and later
+except ImportError:  # Debian 13's Python 3.13: the shared stand-in, on the path only now
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools/py313'))
+    from compression import zstd  # noqa: E402
 
 work = ROOT / 'local/tmp/way-releasekeys' / ('audit-test-' + secrets.token_hex(4))
 keys, gate, public = work / 'keys', work / 'gate', work / 'public'

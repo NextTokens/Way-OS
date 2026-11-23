@@ -9,7 +9,9 @@ here verify the signature bytes and walk each chain to an explicit anchor.
 import hashlib
 import lzma
 import re
+from pathlib import Path
 import struct
+import sys
 import zlib
 
 from cryptography import x509
@@ -486,7 +488,11 @@ def packed(data):
 def decompressor(data):
     if data[:4] == b'\x28\xb5\x2f\xfd':
         # Python 3.14 and later.
-        from compression import zstd
+        try:
+            from compression import zstd  # Python 3.14 and later
+        except ImportError:  # Debian 13's Python 3.13: the shared stand-in, on the path only now
+            sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools/py313'))
+            from compression import zstd
         return zstd.ZstdDecompressor()
     if data[:2] == b'\x1f\x8b':
         return zlib.decompressobj(31)

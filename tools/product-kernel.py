@@ -230,7 +230,11 @@ def payload(data):
     if packed[:3] == b'\x1f\x8b\x08':
         return bounded(zlib.decompressobj(wbits=31), packed, what, sized=False)
     if packed[:4] == b'\x28\xb5\x2f\xfd':
-        from compression import zstd
+        try:
+            from compression import zstd  # Python 3.14 and later
+        except ImportError:  # Debian 13's Python 3.13: the shared stand-in, on the path only now
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools/py313'))
+            from compression import zstd
         return bounded(zstd.ZstdDecompressor(), packed, what, sized=True)
     if packed[:6] == b'\xfd7zXZ\x00':
         return bounded(lzma.LZMADecompressor(lzma.FORMAT_XZ), packed, what, sized=True)

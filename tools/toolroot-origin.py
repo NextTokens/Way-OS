@@ -68,7 +68,11 @@ def data_tar(deb):
             if name.endswith('.xz'):
                 body = lzma.decompress(body)
             elif name.endswith('.zst'):
-                from compression import zstd  # Python 3.14; Debian's debs here are xz
+                try:
+                    from compression import zstd  # Python 3.14 and later
+                except ImportError:  # Debian 13's Python 3.13: the shared stand-in, on the path only now
+                    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools/py313'))
+                    from compression import zstd
                 body = zstd.decompress(body)
             elif name.endswith('.gz'):
                 import gzip

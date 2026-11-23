@@ -46,7 +46,11 @@ def bzimage(vmlinux, compress='gzip'):
 
 
 def zstd_stream(data):
-    from compression import zstd
+    try:
+        from compression import zstd  # Python 3.14 and later
+    except ImportError:  # Debian 13's Python 3.13: the shared stand-in, on the path only now
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools/py313'))
+        from compression import zstd
     return zstd.compress(data)
 
 

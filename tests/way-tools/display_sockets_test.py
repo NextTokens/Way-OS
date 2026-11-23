@@ -180,57 +180,57 @@ def main():
                '-drive', f'if=pflash,format=raw,unit=1,file={absolute}/vars.fd',
                '-chardev', f'socket,id=waytpm,path={absolute}/tpm.sock',
                '-tpmdev', 'emulator,id=waytpm,chardev=waytpm', '-device', 'tpm-tis,tpmdev=waytpm']
-    refused = [
-        ('-object with a relative mem-path', ['-object', 'memory-backend-file,id=m,size=64M,mem-path=memory'],
-         'takes no QEMU option -object'),
-        ('-object with an absolute mem-path', ['-object', f'memory-backend-file,id=m,size=64M,mem-path={absolute}/m'],
-         'takes no QEMU option -object'),
-        ('-blockdev with a relative filename', ['-blockdev', 'driver=file,node-name=d,filename=disk.raw'],
-         'takes no QEMU option -blockdev'),
-        ('-blockdev with an absolute filename', ['-blockdev', f'driver=file,node-name=d,filename={absolute}/d'],
-         'takes no QEMU option -blockdev'),
-        ('-incoming file: relative', ['-incoming', 'file:state'], 'takes no QEMU option -incoming'),
-        ('-incoming file: absolute', ['-incoming', f'file:{absolute}/state'], 'takes no QEMU option -incoming'),
-        ('a relative filename= in an allowed -drive', ['-drive', 'driver=file,filename=disk.raw,if=virtio'],
-         'a relative path in a QEMU argument: filename=disk.raw'),
-        ('a relative file= in an allowed -drive', ['-drive', 'file=disk.raw,if=virtio'],
-         'a relative path in a QEMU argument: file=disk.raw'),
-        ('a relative path= in an allowed -chardev', ['-chardev', 'socket,id=t,path=tpm.sock'],
-         'a relative path in a QEMU argument: path=tpm.sock'),
-        ('an option without its value', ['-device'], 'without its value'),
-        ('a relative romfile= in an allowed -device', ['-device', 'virtio-net-pci,romfile=efi.rom'],
-         'a relative path in a QEMU argument: romfile=efi.rom'),
-        ('a relative romfile as -global property=romfile,value=', ['-global', 'driver=virtio-net-pci,property=romfile,value=efi.rom'],
-         'a relative path in a QEMU argument: value=efi.rom'),
-        ('a relative romfile as -global driver.romfile=', ['-global', 'virtio-net-pci.romfile=efi.rom'],
-         'a relative path in a QEMU argument: virtio-net-pci.romfile=efi.rom'),
-    ]
-    # The escapes of the Antigravity review (round 1), from a caller's folder that holds an entry
-    # named 'existing' and a folder 'sub': in any order of keys, on any allowed option.
+    # The runner's own drives, as tools/instance/run-instance.sh passes them, and a state drive as
+    # the Secure Boot tests pass it.
+    runner = ['-drive', f'file={absolute}/payload.img,if=virtio,format=raw,readonly=on',
+              '-drive', f'file={absolute}/results.img,if=virtio,format=raw',
+              '-drive', f'file={absolute}/scratch.img,if=virtio,format=raw,cache=none,aio=threads,discard=unmap',
+              '-drive', f'file={absolute}/state.raw,if=virtio,format=raw,cache=writeback']
+    # From a caller's folder that holds an entry named 'existing' and a folder 'sub'.
     caller = SCRATCH / 'caller'
     (caller / 'sub').mkdir(parents=True)
     (caller / 'existing').write_text('x\n')
-    escapes = [
-        ('-global with value= before property= (an existing name)', ['-global', 'driver=virtio-net-pci,value=existing,property=romfile'],
-         'a relative name of an existing entry in a QEMU argument of the caller: -global value=existing'),
-        ('-global with value= before property= (a relative path)', ['-global', 'driver=virtio-net-pci,value=sub/efi.rom,property=romfile'],
-         'a relative path in a QEMU argument of the caller: -global value=sub/efi.rom'),
+    no_option = 'takes no QEMU option'
+    refused = [
+        # Options no tracked caller passes, relative or absolute.
+        ('-object with a mem-path', ['-object', 'memory-backend-file,id=m,size=64M,mem-path=memory'], no_option),
+        ('-blockdev with a filename', ['-blockdev', f'driver=file,node-name=d,filename={absolute}/d'], no_option),
+        ('-incoming file:', ['-incoming', 'file:state'], no_option),
+        ('an option without its value', ['-device'], 'without its value'),
+        # Review round 1 of the closed rule (Antigravity, runfix2 264beff0):
+        # (a) the -global shorthand, which QEMU does not split on commas.
+        ('(a) -global shorthand', ['-global', 'virtio-net-pci.romfile=efi.rom'], 'takes -global only as a tracked caller gives it'),
+        ('(a) -global shorthand with a comma', ['-global', 'cfi.pflash01.secure=on,romfile=x'], 'takes -global only as'),
+        ('(a) -global with value= before property=', ['-global', 'driver=cfi.pflash01,value=on,property=secure'], 'takes -global only as'),
+        ('(a) -global with another property', ['-global', 'driver=virtio-net-pci,property=romfile,value=/x/efi.rom'], 'takes -global only as'),
+        # (b) output paths that do not exist yet, on keys no tracked caller uses.
+        ('(b) -machine dumpdtb=', ['-machine', 'dumpdtb=machine.dtb'], 'takes no key dumpdtb in -machine'),
+        ('(b) -device pcap=', ['-device', 'tpm-tis,tpmdev=t,pcap=out.pcap'], 'takes no key pcap in -device'),
+        ('(b) -drive jsonfile=', ['-drive', f'file={absolute}/d,jsonfile=out.json'], 'takes no key jsonfile in -drive'),
+        # (c) bare relative names absent from the caller's folder that resolve in the run folder.
+        ('(c) file=vars.fd', ['-drive', 'if=pflash,format=raw,unit=1,file=vars.fd'], 'takes -drive file= only as path'),
+        ('(c) file=serial.log', ['-drive', 'file=serial.log,if=virtio,format=raw'], 'takes -drive file= only as path'),
+        ('(c) path=tpm', ['-chardev', 'socket,id=t,path=tpm'], 'takes -chardev path= only as path'),
+        ('(c) file=qemu.stderr', ['-drive', 'file=qemu.stderr,if=virtio,format=raw'], 'takes -drive file= only as path'),
+        # The escapes of the round before, and other values not of their key's type.
         ('-device in its JSON form', ['-device', '{"driver":"virtio-net-pci","romfile":"existing"}'], 'in its JSON form'),
-        ('-machine with an unchecked key', ['-machine', 'dumpdtb=sub/machine.dtb'],
-         'a relative path in a QEMU argument of the caller: -machine dumpdtb=sub/machine.dtb'),
-        ('-chardev with an unchecked key', ['-chardev', 'socket,id=c,tls-creds=existing'],
-         'a relative name of an existing entry in a QEMU argument of the caller: -chardev tls-creds=existing'),
-        ('-tpmdev with an unchecked key', ['-tpmdev', 'emulator,id=t,chardev=existing'],
-         'a relative name of an existing entry in a QEMU argument of the caller: -tpmdev chardev=existing'),
-        ('-device with an unchecked key', ['-device', 'loader,file=existing'],
-         'a relative name of an existing entry in a QEMU argument of the caller: -device file=existing'),
-        ('-drive with an unchecked key', ['-drive', 'driver=raw,file.filename=existing,if=none,id=d'],
-         'a relative name of an existing entry in a QEMU argument of the caller: -drive file.filename=existing'),
-        ('an escaped comma', ['-device', 'virtio-rng-pci,romfile=x,,y'], 'escaped comma in a QEMU option'),
+        ('an escaped comma', ['-device', 'tpm-tis,tpmdev=x,,y'], 'escaped comma'),
+        ('-device romfile=', ['-device', f'virtio-rng-pci,romfile={absolute}/r.rom'], 'takes no -device virtio-rng-pci'),
+        ('-device loader,file=', ['-device', 'loader,file=existing'], 'takes no -device loader'),
+        ('-chardev tls-creds=', ['-chardev', 'socket,id=c,tls-creds=existing'], 'takes no key tls-creds in -chardev'),
+        ('-tpmdev chardev= not an id', ['-tpmdev', 'emulator,id=t,chardev=sub/x'], 'takes -tpmdev chardev= only as id'),
+        ('-drive file.filename=', ['-drive', 'driver=raw,file.filename=existing,if=none,id=d'], 'takes no key driver in -drive'),
+        ('-drive if= not of its enum', ['-drive', f'file={absolute}/d,if=ide'], 'takes -drive if= only as virtio|pflash'),
+        ('-drive if= with the enum itself', ['-drive', f'file={absolute}/d,if=virtio|pflash'], 'takes -drive if= only as'),
+        ('-drive file= with a .. component', ['-drive', f'file={absolute}/../d,if=virtio'], 'takes -drive file= only as path'),
+        ('-drive unit= not a number', ['-drive', f'file={absolute}/d,unit=1a'], 'takes -drive unit= only as number'),
+        ('-chardev of another backend', ['-chardev', f'file,id=c,path={absolute}/log'], 'takes no -chardev file'),
+        ('a bare word after the first', ['-device', 'tpm-tis,extra'], 'takes no -device extra'),
     ]
-    accepted = [('the tracked callers\' options (the Secure Boot set)', tracked, None),
-                ('the tracked callers\' options from a folder with entries of other names', tracked, None, caller),
-                ('an absolute romfile= in an allowed -device', ['-device', f'virtio-rng-pci,romfile={absolute}/r.rom'], None)]
+    accepted = [('the Secure Boot callers\' options', tracked, None),
+                ('the Secure Boot callers\' options from a folder with entries of other names', tracked, None, caller),
+                ('the runner\'s and the Secure Boot tests\' drives', runner, None)]
+    escapes = []
     for name, extra, words, *where in accepted + refused + [escape + (caller,) for escape in escapes]:
         shutil.rmtree(private, ignore_errors=True)
         private.mkdir(mode=0o700)
@@ -251,10 +251,9 @@ def main():
           'a private folder; a run folder of 200 bytes: vnc.sock and qmp.sock bound by their relative '
           'names from inside it, private under an umask of 000, the control socket answering a client that '
           'connects as desktop.QMP does; a socket folder open to others, or a link, refused before QEMU; the '
-          'tracked callers\' options and an absolute romfile= accepted, 6 other options, 6 relative paths in '
-          'allowed ones (file=, filename=, path=, romfile= in three forms), an option without its value and the '
-          f'{len(escapes)} escapes of review round 1 (any key order, the JSON form, unchecked keys of every allowed '
-          'option, an escaped comma) refused before QEMU)')
+          f'tracked callers\' exact options accepted; {len(refused)} others refused before QEMU, among them the '
+          'review\'s -global shorthand, output paths on unlisted keys and bare names that would resolve in the run '
+          'folder)')
 
 
 if __name__ == '__main__':

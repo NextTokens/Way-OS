@@ -47,11 +47,46 @@ fail() { echo "boot: $*" >&2; exit 2; }
 # the Secure Boot boot's firmware, TPM and machine settings: -drive, -chardev, -tpmdev, -device,
 # -machine, -global), each with its one value; any other option is refused by its name.
 if [ "${WL_INSTANCE_DISPLAY:-0}" = 1 ]; then
-    # Each value, in the caller's own working folder (before any change of folder): not in QEMU's
-    # JSON form, without an escaped comma (,,: it would hide a value from this reading), and no
-    # key=value of it, in any order of keys, with a value that is not absolute and either holds
-    # a '/' or names an entry that exists here: exactly the values whose meaning would change
-    # when QEMU is started from inside the run folder.
+    # Each value is closed by its keys: for each allowed option, the keys the tracked callers use,
+    # each with the type of its value; any other key, a bare word other than the option's own
+    # backend or driver, a value not of its key's type, QEMU's JSON form and an escaped comma (,,)
+    # are refused. -global only as the exact driver=,property=,value= triple a caller uses (not
+    # its driver.property=value shorthand).
+    #   -drive    file=<absolute path> if=virtio|pflash format=raw readonly=on unit=<number>
+    #             cache=none|writeback aio=threads discard=unmap
+    #             (tools/instance/run-instance.sh: payload, results, scratch drives;
+    #             image/secureboot/boot.sh, tests/way-auditquote/secureboot-replay.py,
+    #             tests/way-release/permissive.py: the firmware code and variables, a state drive)
+    #   -machine  smm=on                                       (the Secure Boot callers)
+    #   -global   driver=cfi.pflash01,property=secure,value=on (the Secure Boot callers)
+    #   -chardev  socket  id=<id> path=<absolute path>         (the Secure Boot callers: the TPM)
+    #   -tpmdev   emulator  id=<id> chardev=<id>               (the Secure Boot callers)
+    #   -device   tpm-tis  tpmdev=<id>                         (the Secure Boot callers)
+    # <id> is [A-Za-z0-9_.-]+, a number [0-9]+, an absolute path begins with / and has no ..
+    # component.
+    typed() {
+        case "$1" in
+        path) case "$2" in /*) case "$2/" in */../*) return 1 ;; esac ;; *) return 1 ;; esac ;;
+        id) case "$2" in ''|*[!A-Za-z0-9_.-]*) return 1 ;; esac ;;
+        number) case "$2" in ''|*[!0-9]*) return 1 ;; esac ;;
+        *) case "$2" in ''|*'|'*) return 1 ;; esac
+           case "|$1|" in *"|$2|"*) ;; *) return 1 ;; esac ;;
+        esac
+    }
+    type_of() {
+        case "$1 $2" in
+        '-drive file'|'-chardev path') echo path ;;
+        '-drive if') echo 'virtio|pflash' ;;
+        '-drive format') echo raw ;;
+        '-drive readonly'|'-machine smm') echo on ;;
+        '-drive unit') echo number ;;
+        '-drive cache') echo 'none|writeback' ;;
+        '-drive aio') echo threads ;;
+        '-drive discard') echo unmap ;;
+        '-chardev id'|'-tpmdev id'|'-tpmdev chardev'|'-device tpmdev') echo id ;;
+        *) return 1 ;;
+        esac
+    }
     expect=option option=
     for argument in "$@"; do
         if [ "$expect" = option ]; then
@@ -66,19 +101,30 @@ if [ "${WL_INSTANCE_DISPLAY:-0}" = 1 ]; then
         '{'*) fail "a display instance takes no QEMU option in its JSON form from its caller ($option $argument)" ;;
         *,,*) fail "a display instance takes no escaped comma in a QEMU option from its caller ($option $argument)" ;;
         esac
-        rest=$argument
+        if [ "$option" = -global ]; then
+            [ "$argument" = driver=cfi.pflash01,property=secure,value=on ] ||
+                fail "a display instance takes -global only as a tracked caller gives it (driver=cfi.pflash01,property=secure,value=on), not $argument"
+            continue
+        fi
+        rest=$argument first=1
         while [ -n "$rest" ]; do
             part=${rest%%,*}
-            case "$part" in *=*)
-                value=${part#*=}
-                case "$value" in
-                /*) ;;
-                */*) fail "a relative path in a QEMU argument of the caller: $option $part" ;;
-                *) if [ -n "$value" ] && { [ -e "$value" ] || [ -L "$value" ]; }; then
-                       fail "a relative name of an existing entry in a QEMU argument of the caller: $option $part"
-                   fi ;;
-                esac ;;
+            case "$part" in
+            *=*)
+                key=${part%%=*} value=${part#*=}
+                kind=$(type_of "$option" "$key") ||
+                    fail "a display instance takes no key $key in $option from its caller"
+                typed "$kind" "$value" ||
+                    fail "a display instance takes $option $key= only as $kind, not $value"
+                ;;
+            *)
+                case "$first $option $part" in
+                '1 -chardev socket'|'1 -tpmdev emulator'|'1 -device tpm-tis') ;;
+                *) fail "a display instance takes no $option $part from its caller (its backend or driver is socket, emulator or tpm-tis, first)" ;;
+                esac
+                ;;
             esac
+            first=0
             case "$rest" in *,*) rest=${rest#*,} ;; *) rest= ;; esac
         done
     done

@@ -16,6 +16,7 @@ import sys
 import uuid
 sys.path.append(str(Path(__file__).resolve().parents[2] / 'tools'))
 import toolroot_path  # noqa: E402,F401  tools/toolroot-bin first in PATH: the tool root's qemu-img
+import builder_guest  # noqa: E402  the shipped qcow2 is written in the builder guest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'image/secureboot'))
@@ -205,8 +206,13 @@ def sign_image(source, keys, target):
         copy_in(raw, finished, '/EFI/Linux/way-previous.efi')
         # Fixed timestamps again, and no trace of the replaced files in free clusters.
         command('python3', ROOT / 'image/reproducible.py', 'fat', raw, epoch, outer, kernel)
-        command('qemu-img', 'convert', '-O', 'qcow2', raw, target)
-        command('qemu-img', 'check', target)
+        if os.environ.get('WL_INSTANCE_DIST') == 'ubuntu':
+            # The earlier base (unit B10 removes it) re-signs on the build machine.
+            command('qemu-img', 'convert', '-O', 'qcow2', raw, target)
+            command('qemu-img', 'check', target)
+        else:
+            # The release qcow2, written in the builder guest (tools/release/guest-release.sh).
+            builder_guest.ship(raw, target, '-O', 'qcow2')
     finally:
         raw.unlink(missing_ok=True)
         partition.unlink(missing_ok=True)
@@ -217,6 +223,9 @@ def main():
     if len(sys.argv) != 4:
         raise SystemExit('usage: resign-image.py STAGING_IMAGE KEYS OUTPUT')
     source, keys, target = map(Path, sys.argv[1:])
+    if os.environ.get('WL_INSTANCE_DIST') != 'ubuntu' and not builder_guest.inside():
+        raise SystemExit('resign-image: on the Debian base the release image is re-signed and written in the '
+                         'builder guest (tools/release/guest-release-run.sh), not here')
     try:
         sign_image(source, keys, target)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:

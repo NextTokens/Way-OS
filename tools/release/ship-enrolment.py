@@ -1,6 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Put an approved enrolment in a private qcow2 image, without host mounts."""
+"""Put an approved enrolment in a private qcow2 image, without host mounts.
+
+    python3 tools/release/ship-enrolment.py SOURCE ENROLMENT TARGET SCRATCH
+
+The qcow2 it writes ships. On the Debian base it is written in a builder guest (owner decision):
+run here, the script runs itself there (tools/release/guest_step.py, with SOURCE and ENROLMENT as
+its inputs) and takes back the qcow2 the guest wrote, by its record (image/reproducible.py
+guest-qcow2). On the earlier base (WL_INSTANCE_DIST=ubuntu, unit B10 removes it) it runs here.
+"""
+import os
+import secrets
 from pathlib import Path
 import re
 import shutil
@@ -10,6 +20,7 @@ import sys
 import uuid
 sys.path.append(str(Path(__file__).resolve().parents[2] / 'tools'))
 import toolroot_path  # noqa: E402,F401  tools/toolroot-bin first in PATH: the tool root's qemu-img
+import builder_guest  # noqa: E402  the shipped qcow2 is written in the builder guest
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE, ENROLMENT, TARGET, SCRATCH = map(lambda s: Path(s).resolve(), sys.argv[1:])
@@ -30,10 +41,39 @@ if (not lines or lines[0] != 'WAYBOOT01' or not 1 <= len(lines[1:]) <= 64 or
     raise SystemExit('invalid approved boot enrolment')
 raw, root = SCRATCH / 'shipping.raw', SCRATCH / 'shipping-root.ext4'
 readback = SCRATCH / 'shipping-readback.enrolment'
+# The step in the guest, from the tree's root: its inputs into the tree (whose local/ the paths
+# must be under), this script there, and the qcow2 with its record into OUT.
+IN_GUEST = r'''set -eu
+mkdir -p local/tmp/ship/work
+cp "$IN/source.qcow2" local/tmp/ship/source.qcow2
+cp "$IN/enrolment" local/tmp/ship/enrolment
+python3 tools/release/ship-enrolment.py local/tmp/ship/source.qcow2 local/tmp/ship/enrolment \
+    local/tmp/ship/shipped.qcow2 local/tmp/ship/work
+mv local/tmp/ship/shipped.qcow2 local/tmp/ship/shipped.qcow2.sha256 "$OUT/"
+'''
 
 
 def command(*args, **kwargs):
     subprocess.run([str(arg) for arg in args], check=True, **kwargs)
+
+
+if os.environ.get('WL_INSTANCE_DIST') != 'ubuntu' and not builder_guest.inside():
+    sys.path.insert(0, str(ROOT / 'tools/release'))
+    import guest_step  # noqa: E402
+    folder = SCRATCH / ('ship-enrolment-' + secrets.token_hex(4))
+    try:
+        out = guest_step.run('release-ship-enrolment', folder, IN_GUEST,
+                             {'source.qcow2': SOURCE, 'enrolment': ENROLMENT}, scratch='24G', results='16G')
+        pinned = folder / 'qemu-utils.version'
+        pinned.write_text(subprocess.check_output(['sh', str(ROOT / 'tools/guest-qemu-utils.sh')], text=True))
+        command('python3', ROOT / 'image/reproducible.py', 'guest-qcow2', out / 'shipped.qcow2',
+                out / 'shipped.qcow2.sha256', pinned, TARGET)
+    except (AssertionError, subprocess.CalledProcessError) as error:
+        raise SystemExit(f'ship-enrolment: {error}')
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    print('approved boot enrolment shipped in private image (written in the builder guest)', TARGET)
+    sys.exit(0)
 
 
 try:
@@ -88,8 +128,11 @@ try:
             if not chunk:
                 break
             image_dst.write(chunk)
-    command('qemu-img', 'convert', '-O', 'qcow2', raw, TARGET)
-    command('qemu-img', 'check', TARGET)
+    if os.environ.get('WL_INSTANCE_DIST') == 'ubuntu':
+        command('qemu-img', 'convert', '-O', 'qcow2', raw, TARGET)
+        command('qemu-img', 'check', TARGET)
+    else:
+        builder_guest.ship(raw, TARGET, '-O', 'qcow2')
     print('approved boot enrolment shipped in private image', TARGET)
 finally:
     raw.unlink(missing_ok=True)

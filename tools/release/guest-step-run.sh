@@ -91,6 +91,8 @@ cp tools/release/guest-step.sh "$payload/run.sh"
 printf 'debian\n' > "$payload/bases"
 printf '%s\n' "$name" > "$payload/name"
 git archive --format=tar HEAD > "$payload/tree.tar"
+# The qemu-utils a step writes a shipped qcow2 with: the tool root's [host-run] version.
+sh tools/guest-qemu-utils.sh > "$payload/qemu-utils.version"
 cp "$folder/steps.sh" "$payload/steps.sh"
 [ ! -d "$folder/in" ] || cp -a "$folder/in" "$payload/in"
 staged_keys=

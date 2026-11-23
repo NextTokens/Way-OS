@@ -6,14 +6,16 @@
 # by the caller on the host), its inputs (in/) and the private keys it uses (keys/, optional).
 # Debian's tools come from the pinned snapshot (openssl, python3-cryptography, python3-pefile,
 # python3-virt-firmware, sbsigntool, systemd-boot-tools, qemu-utils, e2fsprogs, mtools,
-# dosfstools, fsverity, python3-zstandard), installed here by name and recorded with their versions. With a scratch disk
+# dosfstools, fsverity, python3-zstandard, zstd), installed here by name and recorded with their versions. With a scratch disk
 # (label way-scratch) the tree and the step's own files are on it.
 # The step runs from the tree's root with
 #   IN    the inputs (read-only)
 #   KEYS  a copy of keys/ on a tmpfs mounted for it, below the tree's local/tmp/way-releasekeys
 #         (where tools/release/release.py takes its material)
 #   WORK  an empty folder on that tmpfs
-#   OUT   the folder whose files come back, on that tmpfs
+#   OUT   the folder whose files come back: on that tmpfs when keys are staged, else on the disk
+#         (a step without keys may return a whole image)
+#   WL_GUEST_QEMU_UTILS  the staged qemu-utils version (installed exactly), for a shipped qcow2
 # Then OUT is written to the results (out/, with out.sha256, the digests of its files) and the
 # tmpfs is emptied and unmounted. A step whose results are keys (the issuance) writes them to OUT;
 # any other step returns none, which tools/release/guest-step-run.sh checks.
@@ -30,9 +32,12 @@ n=0
 until ip route | grep -q '^default' || [ $n -ge 30 ]; do sleep 1; n=$((n + 1)); done
 ip route | grep -q '^default' || fail 'no network for the archive snapshot (WL_INSTANCE_NET=1)'
 sh "$here/.way-apt-snapshot.sh" || fail 'the archive snapshot could not be used'
-tools='openssl python3-cryptography python3-pefile python3-virt-firmware python3-zstandard sbsigntool systemd-boot-tools qemu-utils e2fsprogs mtools dosfstools fsverity'
+tools='openssl python3-cryptography python3-pefile python3-virt-firmware python3-zstandard sbsigntool systemd-boot-tools qemu-utils e2fsprogs mtools dosfstools fsverity zstd'
+# qemu-utils exactly the staged version (the tool root's [host-run] one): a step that writes a
+# shipped qcow2 writes it with that (tools/guest-qemu-img.sh, WL_GUEST_QEMU_UTILS).
 # shellcheck disable=SC2086  # one package name a word
-apt-get install -y --no-install-recommends $tools > "$WAY_RESULTS/apt-install.log" 2>&1 ||
+apt-get install -y --no-install-recommends $(echo "$tools" | sed "s/qemu-utils/qemu-utils=$(cat "$here/qemu-utils.version")/") \
+    > "$WAY_RESULTS/apt-install.log" 2>&1 ||
     { tail -n 25 "$WAY_RESULTS/apt-install.log"; fail 'the step tools could not be installed'; }
 apt-get clean
 # shellcheck disable=SC2086
@@ -51,12 +56,18 @@ mkdir -p "$step"
 mount -t tmpfs -o size=256m,mode=0700 way-step "$step" || fail 'no tmpfs for the step'
 [ "$(findmnt -n -o FSTYPE "$step")" = tmpfs ] || fail 'the step folder is not a tmpfs'
 trap 'rm -rf -- "${step:?}"/* 2>/dev/null; umount "$step" 2>/dev/null' EXIT
-mkdir -m 700 "$step/keys" "$step/work" "$step/out"
+mkdir -m 700 "$step/keys" "$step/work"
+# OUT on the tmpfs when the step has keys (nothing private reaches a disk); a step without keys may
+# return a whole image, too large for it: its OUT is on the disk (the scratch disk when given).
+if [ -d "$here/keys" ]; then out=$step/out; else out=/var/tmp/way-step/out; rm -rf /var/tmp/way-step/out; fi
+mkdir -m 700 "$out"
 if [ -d "$here/keys" ]; then
     cp -a "$here/keys/." "$step/keys/"
     find "$step/keys" -name '*.key' -exec chmod 600 {} +
 fi
-export IN=$here/in KEYS=$step/keys WORK=$step/work OUT=$step/out PYTHONDONTWRITEBYTECODE=1
+sh "$w/tree/tools/guest-qemu-img.sh" check "$here/qemu-utils.version" || fail 'the pinned qemu-utils'
+export IN=$here/in KEYS=$step/keys WORK=$step/work OUT=$out PYTHONDONTWRITEBYTECODE=1
+export WL_GUEST_QEMU_UTILS=$here/qemu-utils.version
 # Debian 13's Python 3.13 has no compression.zstd, which the release readers use: the tree's
 # stand-in over python3-zstandard (tools/py313), on the path only then.
 if ! python3 -c 'import compression.zstd' 2>/dev/null; then
@@ -69,7 +80,8 @@ sh "$here/steps.sh" > "$WAY_RESULTS/steps.log" 2>&1 || status=$?
 cd /
 [ "$status" = 0 ] || { tail -n 30 "$WAY_RESULTS/steps.log"; fail "the step $name exited $status"; }
 mkdir -p "$WAY_RESULTS/out"
-cp -a "$step/out/." "$WAY_RESULTS/out/"
+cp -a "$out/." "$WAY_RESULTS/out/"
+[ "$out" = "$step/out" ] || rm -rf /var/tmp/way-step/out
 (cd "$WAY_RESULTS/out" && find . -type f | sed 's@^\./@@' | LC_ALL=C sort | xargs -r sha256sum) > "$WAY_RESULTS/out.sha256"
 rm -rf -- "${step:?}"/*
 umount "$step" || fail 'the step tmpfs could not be unmounted'

@@ -30,8 +30,10 @@ until ip route | grep -q '^default' || [ $n -ge 30 ]; do sleep 1; n=$((n + 1)); 
 ip route | grep -q '^default' || fail 'no network for the archive snapshot (WL_INSTANCE_NET=1)'
 sh "$here/.way-apt-snapshot.sh" || fail 'the archive snapshot could not be used'
 tools='sbsigntool python3-virt-firmware python3-cryptography python3-pefile mtools dosfstools qemu-utils openssl e2fsprogs'
+# qemu-utils exactly the staged version (the tool root's [host-run] one): it writes the release qcow2.
 # shellcheck disable=SC2086  # one package name a word
-apt-get install -y --no-install-recommends $tools > "$WAY_RESULTS/apt-install.log" 2>&1 ||
+apt-get install -y --no-install-recommends $(echo "$tools" | sed "s/qemu-utils/qemu-utils=$(cat "$here/qemu-utils.version")/") \
+    > "$WAY_RESULTS/apt-install.log" 2>&1 ||
     { tail -n 25 "$WAY_RESULTS/apt-install.log"; fail 'the release tools could not be installed'; }
 apt-get clean
 # shellcheck disable=SC2086
@@ -56,7 +58,8 @@ trap 'rm -rf -- "${keys:?}"/* 2>/dev/null; umount "$keys" 2>/dev/null' EXIT
 cp -a "$here/release/." "$keys/"
 chmod 600 "$keys"/*.key
 cd "$w/tree"
-export TMPDIR=$rk/build PYTHONDONTWRITEBYTECODE=1
+sh tools/guest-qemu-img.sh check "$here/qemu-utils.version" || fail 'the pinned qemu-utils'
+export TMPDIR=$rk/build PYTHONDONTWRITEBYTECODE=1 WL_GUEST_QEMU_UTILS=$here/qemu-utils.version
 gate=$TMPDIR/gate
 mkdir -m 700 "$gate"
 # The release kernel's modules, signed in its own guest build: the gate's manifest and record.
@@ -82,7 +85,7 @@ trap - EXIT
 
 out=$WAY_RESULTS/release
 mkdir -p "$out/gate"
-cp "$rk/out/way-release.qcow2" "$rk/out/enrolled.fd" "$out/"
+cp "$rk/out/way-release.qcow2" "$rk/out/way-release.qcow2.sha256" "$rk/out/enrolled.fd" "$out/"
 for file in "$gate"/*; do
     case "$file" in *.key) fail "a key in the gate folder: $file" ;; esac
     cp "$file" "$out/gate/"

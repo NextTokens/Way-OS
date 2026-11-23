@@ -25,6 +25,8 @@ cp tools/release/guest-release.sh "$payload/run.sh"
 printf 'debian\n' > "$payload/bases"
 # The tracked tree at this commit: the release scripts the guest runs, nothing untracked.
 git archive --format=tar HEAD > "$payload/tree.tar"
+# The qemu-utils the guest writes the release qcow2 with: the tool root's [host-run] version.
+sh tools/guest-qemu-utils.sh > "$payload/qemu-utils.version"
 cp "$WL_SECUREBOOT_OUT/way-test.qcow2" "$WL_SECUREBOOT_OUT/manifest" "$payload/staging/"
 # The release hierarchy's certificates, and the keys of the roles the guest signs with.
 cp "$release"/*.crt "$payload/release/"
@@ -68,5 +70,8 @@ mkdir -p "$gate"
 for file in "$out"/gate/*; do cp "$file" "$gate/"; done
 cp "$out/enrolled.fd" "$WL_SECUREBOOT_SCRATCH/firmware/enrolled.fd.new"
 mv "$WL_SECUREBOOT_SCRATCH/firmware/enrolled.fd.new" "$WL_SECUREBOOT_SCRATCH/firmware/enrolled.fd"
-cp "$out/way-release.qcow2" "$WL_SECUREBOOT_OUT/way-release.qcow2"
+# The release qcow2 the guest wrote (tools/guest-qemu-img.sh), its record checked, moved into place.
+rm -f "$WL_SECUREBOOT_OUT/way-release.qcow2"
+python3 image/reproducible.py guest-qcow2 "$out/way-release.qcow2" "$out/way-release.qcow2.sha256" \
+    "$payload/qemu-utils.version" "$WL_SECUREBOOT_OUT/way-release.qcow2"
 echo "way-release: release image signed and its variables enrolled in the builder guest ($(awk -F '\t' '{ printf "%s=%s ", $1, $2 }' "$results/tools.tsv"))"

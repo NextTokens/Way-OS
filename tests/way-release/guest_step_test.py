@@ -58,13 +58,17 @@ esac
 
 
 def checkout(work):
-    for name in ('tools/release/guest-step-run.sh', 'tools/release/guest-step.sh', 'tools/key-absent.py'):
+    for name in ('tools/release/guest-step-run.sh', 'tools/release/guest-step.sh', 'tools/key-absent.py',
+                 'tools/guest-qemu-utils.sh', 'tools/toolroot-select.sh'):
         (work / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, work / name)
     (work / 'tools/instance').mkdir(parents=True)
     (work / 'tools/instance/run-instance.sh').write_text(STAND_IN)
     (work / 'tools/kernel-guest-verify.sh').write_text('exit 0\n')
     (work / 'local/tmp').mkdir(parents=True)
+    (work / 'local/toolroot-debian/host-run').mkdir(parents=True)
+    (work / 'local/toolroot-debian/host-run/MANIFEST').write_text(
+        'qemu-utils 1:10.0.13+ds-0+deb13u1 amd64 ' + '0' * 64 + '\n')
     (work / 'kernel/arch/x86/boot').mkdir(parents=True)
     (work / 'kernel/arch/x86/boot/bzImage').write_bytes(b'kernel')
     git = ['git', '-C', str(work), '-c', 'user.name=test', '-c', 'user.email=test@invalid']

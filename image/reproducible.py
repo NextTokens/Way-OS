@@ -17,7 +17,13 @@ import time
 import uuid
 import zlib
 sys.path.append(str(Path(__file__).resolve().parents[1] / 'tools'))
-import toolroot_path  # noqa: E402,F401  tools/toolroot-bin first in PATH: the tool root's qemu-img
+try:
+    import toolroot_path  # noqa: E402,F401  tools/toolroot-bin first in PATH: the tool root's qemu-img
+except ModuleNotFoundError:
+    # The builder guest runs a copy of this file with no tools/ beside it (image/build.sh's
+    # normalise/, image/debian/builder.sh): its programs there are the guest's own packages.
+    if (Path(__file__).resolve().parents[1] / 'tools/toolroot-bin').is_dir():
+        raise
 # The one helper that starts programs on a guest's bytes is shared with the path scanner.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'tools'))
 import bounded  # noqa: E402  pylint: disable=wrong-import-position

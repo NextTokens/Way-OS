@@ -1058,8 +1058,9 @@ class ToolrootCcTest(unittest.TestCase):
         self.assertIn('called again from its own run', result.stderr)
 
     def test_every_staged_copy_carries_the_selection(self):
-        # A script that copies tools/mk-initramfs.sh or tools/instance/run-instance.sh into a
-        # stage of its own must copy tools/toolroot-select.sh and tools/toolroot-bin with it.
+        # A script that copies tools/mk-initramfs.sh, tools/run-vm.sh or tools/instance/run-instance.sh
+        # into a stage of its own must copy tools/toolroot-select.sh, toolroot-path.sh,
+        # toolroot-run.sh and tools/toolroot-bin with it.
         tracked = subprocess.check_output(['git', '-C', str(ROOT), 'ls-files', '--', 'tests', 'tools',
                                            'image', 'desktop', 'services'], text=True).splitlines()
         staged = []
@@ -1079,10 +1080,14 @@ class ToolrootCcTest(unittest.TestCase):
                     later.strip().startswith('cp ') or ' cp ' in later for later in lines[index:index + 4])
                 copies = (words.startswith('cp ') or loop_copies or 'shutil.copy' in words
                           or words.startswith('rsync ') or words.startswith('install '))
-                if copies and ('mk-initramfs.sh' in words or 'run-instance.sh' in words):
+                if copies and ('mk-initramfs.sh' in words or 'run-instance.sh' in words or 'run-vm.sh' in words):
                     staged.append(name)
                     self.assertIn('toolroot-select.sh', logical, name)
                     self.assertIn('toolroot-bin', logical, name)
+                    # run-vm.sh and the instance scripts select tools/toolroot-bin by name
+                    # (toolroot-path.sh), and its own-loader wrappers run through toolroot-run.sh.
+                    self.assertIn('toolroot-path.sh', logical, name)
+                    self.assertIn('toolroot-run.sh', logical, name)
                     break
         self.assertGreaterEqual(len(staged), 8, staged)
 

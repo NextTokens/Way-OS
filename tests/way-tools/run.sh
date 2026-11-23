@@ -59,6 +59,9 @@
 #      listed suite's run.sh, in a root of stand-ins, fails on a runner that exits 0 and boots
 #      nothing, on a console without its guest's lines or with its failure line, and passes on one
 #      that holds them.
+#  18. The staging harnesses (tests/*/regressions.sh that run suites from a private stage): their
+#      staging step alone, then every tracked file the staged suites source or run, derived from
+#      the staged scripts, must be in the stage.
 #
 # Every case runs; the last line says how many did not give the expected verdict. The verdict is
 # read from the verdict lines themselves (tests/way-tools/verdict.sh): a case that ran outside
@@ -4417,5 +4420,149 @@ TWICE
 guest_lines_run twice - "$root"
 [ "$got" = 'status 1, 0 PASS, 1 FAIL' ] || sed 's/^/way-tools:   /' "$root/suite.err" | head -n 5
 expect 'status 1, 0 PASS, 1 FAIL' "$got" "tools/instance/guest-lines.sh needs two console lines for a guest line given twice"
+
+# --- 18. what a staging harness gives the suites it runs from its stage ----------------------
+# Every tracked tests/*/regressions.sh that copies suites into a private stage and runs them
+# from there: its staging step alone (no boot), then each tracked file the staged suites source
+# or run, derived from the staged scripts themselves, must be in the stage.
+rm -rf "${SCRATCH:?}/staging"
+mkdir -p "$SCRATCH/staging"
+status=0
+prlimit --core=1:1 -- python3 -I - "$HERE" "$SCRATCH/staging" > "$SCRATCH/staging.out" 2>&1 <<'STAGING' || status=$?
+# The staging step of every harness that runs other suites from a private stage: each tracked
+# tests/*/regressions.sh that builds "$stage" and then runs from it (cd "$stage"). Its lines from
+# "stage=" up to that cd run alone, with this checkout as WL; nothing boots. Then every tracked
+# file that the staged suites' run.sh files source or run, and the files those source or run in
+# turn, must be in the stage. The list is derived from the staged scripts: a reference is
+# ". FILE", "sh FILE", "exec FILE" or "python3 [options] FILE", where FILE is "$WL/...",
+# "$HERE/..." or "$(dirname "$0")/..." (HERE as the script's own folder, or "$WL/..."), or a
+# variable the same file set to "$WL/<folder>". In a sourced file, the references inside a
+# function count when the sourcing script calls that function (or a counted function of the
+# same file does); the rest of a file counts whole. A reference that is no tracked file of this
+# checkout (a scratch or build path) is not a file the stage could hold.
+import os, re, subprocess, sys
+from pathlib import Path
+
+root, scratch = Path(sys.argv[1]), Path(sys.argv[2])
+tracked = set(subprocess.check_output(['git', '-C', str(root), 'ls-files', '-z']).decode().split('\0'))
+REF = re.compile(r'(?:^|[\s;&|(`])(\.|sh|exec|python3)(?:\s+-[A-Za-z]+)*\s+'
+                 r'"?(\$WL|\$HERE|\$\(dirname "\$0"\)|\$[A-Z_]+)/([A-Za-z0-9_./-]+)"?')
+FUNCTION = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)\(\)\s*\{\s*$(.*?)^\}\s*$', re.M | re.S)
+SETVAR = re.compile(r'^\s*([A-Z_]+)="?\$WL/([A-Za-z0-9_./-]*)"?\s*$', re.M)
+HERE_DIR = re.compile(r'^\s*HERE="?\$\(cd "\$\(dirname "\$0"\)"(?: && pwd)?\)"?', re.M)
+HERE_WL = re.compile(r'^\s*HERE="?\$WL/([A-Za-z0-9_./-]+)"?\s*$', re.M)
+
+
+def shell(rel):
+    """A shell script: a .sh file (sourced ones have no #! line), or one whose #! line is sh."""
+    if rel.endswith('.sh'):
+        return True
+    first = (root / rel).read_text(errors='replace').split('\n', 1)[0]
+    return first.startswith('#!/bin/sh') or first.startswith('#!/bin/bash')
+
+
+def code(text):
+    """The text without its comment lines."""
+    return re.sub(r'(?m)^[ \t]*#.*$', '', text)
+
+
+def refs(rel, text):
+    """(command, path) of each reference in text, a part of the tracked shell script rel."""
+    whole = (root / rel).read_text(errors='replace')
+    folder = str(Path(rel).parent)
+    variables = {name: path.rstrip('/') for name, path in SETVAR.findall(whole)}
+    here = folder if HERE_DIR.search(whole) else None
+    m = HERE_WL.search(whole)
+    if m:
+        here = m.group(1).rstrip('/')
+    found = set()
+    for command, base, path in REF.findall(text):
+        if base == '$WL':
+            at = path
+        elif base == '$HERE':
+            if here is None:
+                continue
+            at = f'{here}/{path}'
+        elif base.startswith('$(dirname'):
+            at = f'{folder}/{path}'
+        elif base[1:] in variables:
+            at = f'{variables[base[1:]]}/{path}'.lstrip('/')
+        else:
+            continue
+        at = os.path.normpath(at)
+        if at in tracked:
+            found.add((command, at))
+    return found
+
+
+def needs(rel, callers):
+    """(command, path) the script rel sources or runs. callers: the texts of the scripts that
+    source it, or None when it is run (then all of it counts)."""
+    text = code((root / rel).read_text(errors='replace'))
+    functions = {m.group(1): m.group(2) for m in FUNCTION.finditer(text)}
+    if callers is None or not functions:
+        return refs(rel, text)
+    top = FUNCTION.sub('', text)
+    used = set()
+    pending = [code(t) for t in callers] + [top]
+    while pending:
+        part = pending.pop()
+        for name, body in functions.items():
+            if name not in used and re.search(r'(?<![A-Za-z0-9_])' + name + r'(?![A-Za-z0-9_(])', part):
+                used.add(name)
+                pending.append(body)
+    return refs(rel, top + ''.join(functions[name] for name in used))
+
+
+harnesses = sorted(p for p in tracked if re.fullmatch(r'tests/[^/]+/regressions\.sh', p)
+                   and re.search(r'^cd "\$stage"$', (root / p).read_text(), re.M))
+if not harnesses:
+    raise SystemExit('staging: no harness that runs suites from a stage')
+faults = []
+for harness in harnesses:
+    lines = (root / harness).read_text().splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith('stage='))
+    end = next(i for i, line in enumerate(lines) if line == 'cd "$stage"')
+    tmp = scratch / harness.split('/')[1]
+    tmp.mkdir(parents=True, exist_ok=True)
+    step = '\n'.join(['set -eu', 'WL=' + str(root)] + lines[start:end] + ['printf "%s\\n" "$stage"']) + '\n'
+    done = subprocess.run(['sh', '-c', step], env=dict(os.environ, TMPDIR=str(tmp)),
+                          capture_output=True, text=True, timeout=300)
+    if done.returncode != 0:
+        faults.append(f'{harness}: its staging step exited {done.returncode}: {done.stderr.strip()[-300:]}')
+        continue
+    stage = Path(done.stdout.strip().splitlines()[-1])
+    suites = sorted(str(p.relative_to(stage)) for p in stage.glob('tests/*/run.sh'))
+    if not suites:
+        faults.append(f'{harness}: its stage holds no suite run.sh')
+        continue
+    # Each file with the texts that source it (None: run, so all of it counts).
+    reached, todo = {}, [(rel, None) for rel in suites]
+    while todo:
+        rel, caller = todo.pop()
+        if rel in reached and (reached[rel] is None or caller is not None and caller in reached[rel]):
+            continue
+        if caller is None:
+            reached[rel] = None
+        elif reached.get(rel, ()) is not None:
+            reached[rel] = reached.get(rel, ()) + (caller,)
+        if shell(rel):
+            text = (root / rel).read_text(errors='replace')
+            for command, at in needs(rel, reached[rel]):
+                todo.append((at, text if command == '.' else None))
+    seen = set(reached)
+    missing = sorted(rel for rel in seen if not (stage / rel).is_file())
+    if missing:
+        faults.append(f'{harness}: the staged suites source or run, but the stage lacks: {", ".join(sorted(missing))}')
+    print(f'staging: {harness}: {len(suites)} staged suites, {len(seen)} files sourced or run, '
+          f'{len(missing)} missing')
+for fault in faults:
+    print(f'staging: FAIL {fault}')
+if faults:
+    raise SystemExit(1)
+print(f'staging: PASS ({len(harnesses)} harnesses)')
+STAGING
+sed 's/^/way-tools:   /' "$SCRATCH/staging.out"
+expect 0 "$status" "every staging harness gives its staged suites each file they source or run (exit status)"
 
 verdict_end || exit 1

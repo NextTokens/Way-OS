@@ -12,6 +12,14 @@ export TMPDIR=$WL/local/tmp/way-w1
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 stage=$TMPDIR/regressions-$$
 mkdir -p "$stage/tests" "$stage/tools/guest" "$stage/local/build"
+# The staged suites boot through tools/instance/guest-lines.sh, which keeps the runner's output
+# with tools/copy-stream.sh. Every file they source or run is in the stage, also those of the
+# paths these runs do not take: the pinned image's own kernel (tools/kernel-guest-verify.sh) and
+# the TPM emulator's copy (tests/way-audit/build.sh). tests/way-tools/run.sh checks the list.
+mkdir -p "$stage/tools/instance/debian"
+cp "$WL/tools/instance/guest-lines.sh" "$WL/tools/instance/base.sh" "$stage/tools/instance/"
+cp "$WL/tools/instance/debian/image-kernel.sh" "$stage/tools/instance/debian/"
+cp "$WL/tools/copy-stream.sh" "$WL/tools/toolroot-closure.sh" "$stage/tools/"
 cp -R "$WL/tests/way-lsm" "$WL/tests/way-audit" "$WL/tests/way-consent" "$stage/tests/"
 cp "$WL/tools/run-vm.sh" "$WL/tools/kernel-guest-verify.sh" "$WL/tools/copy-stream.py" "$WL/tools/run-session.py" "$WL/tools/run-session.sh" "$WL/tools/run-reasons.sh" "$WL/tools/judge-boot.sh" "$WL/tools/judge-log.sh" "$WL/tools/kernel-log.allow" \
     "$WL/tools/mk-initramfs.sh" "$WL/tools/kernel-out.sh" "$WL/tools/toolroot-select.sh" "$WL/tools/toolroot-path.sh" "$WL/tools/toolroot-run.sh" "$stage/tools/"

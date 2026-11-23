@@ -60,6 +60,10 @@ folder=$(cd -P -- "$2" && pwd -P) || fail "no folder $2"
 case "$folder" in "$(cd -P -- "$WL/local/tmp" && pwd -P)"/*) ;; *) fail "the folder $folder is not below local/tmp" ;; esac
 [ -f "$folder/steps.sh" ] || fail "no steps.sh in $folder"
 [ ! -e "$folder/out" ] || fail "$folder/out exists already"
+if [ "${WL_GUEST_STEP_OUT_DISK:-0}" = 1 ]; then
+    [ ! -e "$folder/keys" ] && [ "${WL_GUEST_STEP_KEYS_BACK:-0}" != 1 ] ||
+        fail "the step $name has keys or returns keys: its OUT stays on the guest's tmpfs (WL_GUEST_STEP_OUT_DISK refused)"
+fi
 # The first of them the caller already holds (WL_KERNEL_HELD, by physical path): a caller that holds
 # the keys can take no other kernel output (tools/kernel-out.sh); else the first that is there.
 kernel=
@@ -102,6 +106,11 @@ if [ -d "$folder/keys" ]; then
     find "$payload/keys" -type f -exec chmod 600 {} +
     staged_keys=$(find "$folder/keys" -name '*.key' | LC_ALL=C sort)
 fi
+# Where the guest's OUT is (tools/release/guest-step.sh): a step that returns keys says so to the
+# guest (keys-back), whose OUT then stays on its tmpfs; a step that returns a whole image asks for
+# OUT on the disk (WL_GUEST_STEP_OUT_DISK=1, refused above for a step with keys or keys back).
+[ "${WL_GUEST_STEP_KEYS_BACK:-0}" != 1 ] || : > "$payload/keys-back"
+[ "${WL_GUEST_STEP_OUT_DISK:-0}" != 1 ] || : > "$payload/out-on-disk"
 log=$folder/guest.log
 [ "$(umask)" = 0077 ] || fail 'the umask is not 077: the payload image would be readable by others'
 # In the background, so that an interrupt reaches the trap above while the guest runs.

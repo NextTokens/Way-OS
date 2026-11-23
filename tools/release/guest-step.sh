@@ -13,8 +13,9 @@
 #   KEYS  a copy of keys/ on a tmpfs mounted for it, below the tree's local/tmp/way-releasekeys
 #         (where tools/release/release.py takes its material)
 #   WORK  an empty folder on that tmpfs
-#   OUT   the folder whose files come back: on that tmpfs when keys are staged, else on the disk
-#         (a step without keys may return a whole image)
+#   OUT   the folder whose files come back: on that tmpfs, always for a step with keys or one
+#         that returns keys; on the disk only when the host asked for it (out-on-disk, for a
+#         step that returns a whole image), which it never does for those (guest-step-run.sh)
 #   WL_GUEST_QEMU_UTILS  the staged qemu-utils version (installed exactly), for a shipped qcow2
 # Then OUT is written to the results (out/, with out.sha256, the digests of its files) and the
 # tmpfs is emptied and unmounted. A step whose results are keys (the issuance) writes them to OUT;
@@ -57,9 +58,14 @@ mount -t tmpfs -o size=256m,mode=0700 way-step "$step" || fail 'no tmpfs for the
 [ "$(findmnt -n -o FSTYPE "$step")" = tmpfs ] || fail 'the step folder is not a tmpfs'
 trap 'rm -rf -- "${step:?}"/* 2>/dev/null; umount "$step" 2>/dev/null' EXIT
 mkdir -m 700 "$step/keys" "$step/work"
-# OUT on the tmpfs when the step has keys (nothing private reaches a disk); a step without keys may
-# return a whole image, too large for it: its OUT is on the disk (the scratch disk when given).
-if [ -d "$here/keys" ]; then out=$step/out; else out=/var/tmp/way-step/out; rm -rf /var/tmp/way-step/out; fi
+# OUT on the tmpfs by default (nothing private reaches a disk). On the disk (the scratch disk when
+# given) only when the host staged out-on-disk, for a step that returns a whole image, and never
+# for a step with keys or one that returns keys (keys-back), whatever was staged.
+if [ -f "$here/out-on-disk" ] && [ ! -d "$here/keys" ] && [ ! -e "$here/keys-back" ]; then
+    out=/var/tmp/way-step/out; rm -rf /var/tmp/way-step/out
+else
+    out=$step/out
+fi
 mkdir -m 700 "$out"
 if [ -d "$here/keys" ]; then
     cp -a "$here/keys/." "$step/keys/"
@@ -79,6 +85,8 @@ status=0
 sh "$here/steps.sh" > "$WAY_RESULTS/steps.log" 2>&1 || status=$?
 cd /
 [ "$status" = 0 ] || { tail -n 30 "$WAY_RESULTS/steps.log"; fail "the step $name exited $status"; }
+# A shipped qcow2's line, on the console too: the host binds the qcow2's record to it.
+grep -E '^WAY-QCOW2 ' "$WAY_RESULTS/steps.log" || :
 mkdir -p "$WAY_RESULTS/out"
 cp -a "$out/." "$WAY_RESULTS/out/"
 [ "$out" = "$step/out" ] || rm -rf /var/tmp/way-step/out

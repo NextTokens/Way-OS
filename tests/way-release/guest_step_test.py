@@ -36,6 +36,7 @@ mkdir -p "$disks" "$run/results/out"
 tar -cf - -C "$payload" . > "$disks/payload.img"
 stat -c %a "$disks/payload.img" > "$WL/payload-mode"
 echo "$$" > "$WL/runner-pid"
+(cd "$payload" && for m in keys keys-back out-on-disk; do [ ! -e "$m" ] || printf '%s ' "$m"; done) > "$WL/payload-markers"
 name=$(cat "$payload/name")
 if [ -d "$payload/keys" ]; then cp "$payload"/keys/*.key "$run/results/out/"; fi
 case "$STAND_IN_MODE" in
@@ -59,12 +60,15 @@ esac
 
 def checkout(work):
     for name in ('tools/release/guest-step-run.sh', 'tools/release/guest-step.sh', 'tools/key-absent.py',
-                 'tools/guest-qemu-utils.sh', 'tools/toolroot-select.sh'):
+                 'tools/guest-qemu-utils.sh', 'tools/toolroot-select.sh', 'tools/release/guest-issue.sh',
+                 'image/secureboot/prepare.sh'):
         (work / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, work / name)
     (work / 'tools/instance').mkdir(parents=True)
     (work / 'tools/instance/run-instance.sh').write_text(STAND_IN)
     (work / 'tools/kernel-guest-verify.sh').write_text('exit 0\n')
+    # prepare.sh's TPM emulator check, stood in: its issuing block is what is tested.
+    (work / 'image/secureboot/keys.sh').write_text('secureboot_swtpm_root() { _sb_root=/usr; }\n')
     (work / 'local/tmp').mkdir(parents=True)
     (work / 'local/toolroot-debian/host-run').mkdir(parents=True)
     (work / 'local/toolroot-debian/host-run/MANIFEST').write_text(
@@ -142,6 +146,54 @@ def main():
                 check(f'{label}: its keys are kept in its result only', left == ['local/tmp/step/out/role.key'], str(left))
             else:
                 check(f'{label}: no private key is left (payload, runner image, results, result)', left == [], str(left))
+        # Where the guest's OUT is: on its tmpfs unless the host asked for the disk, which a step
+        # with keys or one that returns keys never may.
+        guest = (ROOT / 'tools/release/guest-step.sh').read_text()
+        check('the guest puts OUT on its disk only when out-on-disk is staged and the step neither has nor returns keys',
+              'if [ -f "$here/out-on-disk" ] && [ ! -d "$here/keys" ] && [ ! -e "$here/keys-back" ]; then\n'
+              '    out=/var/tmp/way-step/out;' in guest and guest.count('out=/var/tmp/way-step/out') == 1)
+        for label, keys, extra, refused, want in (
+                ('a step with keys asking for OUT on the disk', True, {'WL_GUEST_STEP_OUT_DISK': '1'}, True, None),
+                ('a step returning keys asking for OUT on the disk', False,
+                 {'WL_GUEST_STEP_OUT_DISK': '1', 'WL_GUEST_STEP_KEYS_BACK': '1'}, True, None),
+                ('a step without keys asking for OUT on the disk', False, {'WL_GUEST_STEP_OUT_DISK': '1'}, False, 'out-on-disk'),
+                ('a step without keys, by default', False, {}, False, ''),
+                ('a step returning keys, by default', False, {'WL_GUEST_STEP_KEYS_BACK': '1'}, False, 'keys-back')):
+            work = base / ('m-' + secrets.token_hex(3))
+            work.mkdir()
+            checkout(work)
+            folder = step(work, 'step', keys=keys)
+            env = dict(os.environ, STAND_IN_MODE='fail', WL_GUEST_STEP_KERNEL=str(work / 'kernel'), **extra)
+            env.pop('WL_KERNEL_HELD', None)
+            done = subprocess.run(['sh', 'tools/release/guest-step-run.sh', 'step', str(folder)], cwd=work, env=env,
+                                  capture_output=True, text=True)
+            markers = (work / 'payload-markers').read_text().split() if (work / 'payload-markers').exists() else None
+            if refused:
+                check(f'{label}: refused before any guest runs', done.returncode == 1 and markers is None and
+                      'stays on the guest' in done.stderr, done.stderr[-200:])
+            else:
+                got = ' '.join(m for m in (markers or []) if m != 'keys')
+                check(f'{label}: the payload says {want or "nothing"} (OUT on the guest\'s ' +
+                      ('disk)' if want == 'out-on-disk' else 'tmpfs)'), got == want, str(markers))
+        # The two callers that issue keys in the guest: their steps return keys, OUT on the tmpfs.
+        for label, command, extra in (
+                ('tools/release/guest-issue.sh init (the release hierarchy)', ['sh', 'tools/release/guest-issue.sh', 'init',
+                                                                                'local/tmp/issued'], {}),
+                ('image/secureboot/prepare.sh (the test keys)', ['sh', 'image/secureboot/prepare.sh'],
+                 {'WL_SECUREBOOT_SCRATCH': 'SCRATCH', 'WL_SWTPM': '/bin/sh', 'WL_SECUREBOOT_KEYS_LOCKED': '1'})):
+            work = base / ('c-' + secrets.token_hex(3))
+            work.mkdir()
+            checkout(work)
+            extra = {k: (str(work / 'local/tmp/sb') if v == 'SCRATCH' else v) for k, v in extra.items()}
+            env = dict(os.environ, STAND_IN_MODE='fail', WL_GUEST_STEP_KERNEL=str(work / 'kernel'), **extra)
+            env.pop('WL_KERNEL_HELD', None)
+            env.pop('WL_INSTANCE_DIST', None)
+            done = subprocess.run(command, cwd=work, env=env, capture_output=True, text=True)
+            markers = (work / 'payload-markers').read_text().split() if (work / 'payload-markers').exists() else None
+            check(f'{label}: its step returns keys and its OUT stays on the guest\'s tmpfs',
+                  markers == ['keys-back'], f'{markers} {done.stderr[-300:]}')
+            check(f'{label}: no private key is left after its failed guest step', private_keys(work) == [],
+                  str(private_keys(work)))
     finally:
         shutil.rmtree(base)
     print('guest-step test: ' + ('PASS' if not failures else f'FAIL ({failures})'))

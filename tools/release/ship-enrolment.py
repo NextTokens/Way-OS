@@ -63,11 +63,11 @@ if os.environ.get('WL_INSTANCE_DIST') != 'ubuntu' and not builder_guest.inside()
     folder = SCRATCH / ('ship-enrolment-' + secrets.token_hex(4))
     try:
         out = guest_step.run('release-ship-enrolment', folder, IN_GUEST,
-                             {'source.qcow2': SOURCE, 'enrolment': ENROLMENT}, scratch='24G', results='16G')
+                             {'source.qcow2': SOURCE, 'enrolment': ENROLMENT}, scratch='24G', results='16G', out_disk=True)
         pinned = folder / 'qemu-utils.version'
         pinned.write_text(subprocess.check_output(['sh', str(ROOT / 'tools/guest-qemu-utils.sh')], text=True))
         command('python3', ROOT / 'image/reproducible.py', 'guest-qcow2', out / 'shipped.qcow2',
-                out / 'shipped.qcow2.sha256', pinned, TARGET)
+                out / 'shipped.qcow2.sha256', pinned, TARGET, folder / 'guest.log')
     except (AssertionError, subprocess.CalledProcessError) as error:
         raise SystemExit(f'ship-enrolment: {error}')
     finally:

@@ -29,17 +29,6 @@ image/build-console.py	1	comparison	if base != 'ubuntu':
 image/builder.sh	1	comparison	if id ubuntu >/dev/null 2>&1; then userdel -r ubuntu; fi
 image/builder.sh	1	comparison	loginctl terminate-user ubuntu || :
 image/guest/boot-purge.sh	1	comparison	rm -rf /boot/efi/EFI/ubuntu /boot/efi/EFI/BOOT
-image/secureboot/boot.sh	1	comparison	ubuntu) export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot} ;;
-image/secureboot/build-kernel.sh	1	comparison	ubuntu) default=$WL/local/tmp/way-secureboot ;;
-image/secureboot/build.sh	1	refusal	*) echo "image/secureboot/build.sh: no Secure Boot image for the base WL_INSTANCE_DIST=$WL_INSTANCE_DIST (ubuntu or debian)" >&2
-image/secureboot/build.sh	1	comparison	[ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || . "$WL/tools/toolroot-path.sh"  # the tool root's qemu-img (and the rest of tools/toolroot-bin) by name, on the Debian base
-image/secureboot/build.sh	1	selection	python3 image/brand-check.py --base ubuntu --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw"
-image/secureboot/build.sh	1	refusal	ubuntu) ;;
-image/secureboot/builder.sh	1	comparison	[ ! -e /boot/efi/EFI/ubuntu ] && [ ! -e /boot/efi/EFI/BOOT ] || {
-image/secureboot/keys.sh	1	comparison	if [ "${WL_INSTANCE_DIST:-debian}" = ubuntu ]; then
-image/secureboot/keys.sh	1	comparison	ubuntu) _sb_scratch=${WL_SECUREBOOT_SCRATCH:-${WL:?}/local/tmp/way-secureboot} ;;
-image/secureboot/prepare.sh	1	comparison	[ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || debian=1
-image/secureboot/prepare.sh	1	comparison	ubuntu) export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot} ;;
 services/agentic/image.sh	1	refusal	*) echo "services/agentic/image.sh: WL_INSTANCE_DIST is ubuntu or debian, not $DIST" >&2; exit 2 ;;
 services/agentic/image.sh	1	comparison	[ "$DIST" != ubuntu ] || qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$WL_IMAGE_OUT/way-agentic.new.qcow2"
 services/agentic/image.sh	1	comparison	[ "$DIST" = ubuntu ] || builder_dir=$WL/local/build/instance-debian
@@ -93,10 +82,7 @@ tests/way-reprobuild/selftest.py	1	refusal	refused(stage('earlier', dist=False, 
 tests/way-reprobuild/selftest.py	1	refusal	refused(stage('mixed-base', base='ubuntu'), 'base file does not say debian')
 tests/way-reprobuild/two-builds.sh	1	refusal	case "$base" in ubuntu|debian) ;; *) echo "two-builds: WL_INSTANCE_DIST is ubuntu or debian, not $base" >&2; exit 2 ;; esac
 tests/way-seats/walk.py	1	comparison	elif walk.BASE == 'ubuntu':
-tests/way-secureboot/refusals.sh	1	comparison	ubuntu) export WL_SECUREBOOT_SCRATCH=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot}
-tests/way-secureboot/run.sh	1	refusal	ubuntu) ;;
 tests/way-tools/base_sites.py	1	refusal	OLD = 'ubu' + 'ntu'
-tests/way-tools/run.sh	1	refusal	*) want="2 image/secureboot/build.sh: no Secure Boot image for the base WL_INSTANCE_DIST=fedora (ubuntu or debian)" ;;
 tests/way-tools/run.sh	1	comparison	entry == "w1-quota-kill" && /^scope: / { print "scope: base:ubuntu&suite:way-w1"; next } { print }' "$HERE/tools/kernel-log.allow" > "$SCRATCH/w1-joined.allow"
 tests/way-tools/run.sh	1	comparison	for selector in debian unset ubuntu fedora; do
 tests/way-tools/run.sh	1	refusal	grep -q -F "WL_INSTANCE_DIST is ubuntu or debian, not fedora" "$SCRATCH/run.out" || got="$got, without the selected base: $(tail -n 1 "$SCRATCH/run.out")"
@@ -107,7 +93,6 @@ tests/way-tools/run.sh	1	vendor-word	printf '%s\n' "efi: EFI v2.7 by Ubuntu dist
 tests/way-tools/run.sh	1	vendor-word	printf 'Ubuntu 26.04.1 LTS way-instance ttyS0\r\n\r\nway-instance login: '
 tests/way-tools/run.sh	1	refusal	printf 'WL_INSTANCE_DIST=ubuntu\nWL_INSTANCE_USER=ubuntu\n' > "$SCRATCH/account/.way-base"
 tests/way-tools/run.sh	1	refusal	refused "$SCRATCH/payload-debian" "the retired base" "WL_INSTANCE_DIST is debian, not ubuntu" WL_INSTANCE_DIST=ubuntu
-tests/way-tools/run.sh	1	comparison	ubuntu) want="0 dispatch: the earlier base's builder" ;;
 tests/way-variants/selftest.sh	1	comparison	[ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || debian=1
 tools/preview/package	1	comparison	if ! builder_guest_inside "$WL/tools" && [ "${WL_INSTANCE_DIST:-debian}" != ubuntu ]; then
 tools/publish-check.py	1	vendor-word	if len(host) >= 5 and host.lower() not in ("localhost", "ubuntu", "debian", "runner"):

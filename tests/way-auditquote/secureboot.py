@@ -19,7 +19,7 @@ run = SCRATCH / ('run-' + secrets.token_hex(4))
 run.mkdir()
 raw = run / 'disk.raw'
 disk = run / 'disk.qcow2'
-medium = Path(os.environ.get('WL_SECUREBOOT_OUT', ROOT / 'local/build/way-secureboot')) / 'way-test.qcow2'
+medium = Path(os.environ.get('WL_SECUREBOOT_OUT', ROOT / 'local/build/way-secureboot-debian')) / 'way-test.qcow2'
 subprocess.run([sys.executable, str(ROOT / 'image/reproducible.py'),
                 'convert-raw', str(medium), str(raw)], check=True)
 shim = run / 'shim.efi'

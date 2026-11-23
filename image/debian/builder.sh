@@ -410,7 +410,7 @@ GRUB
         fail 'the boot entry does not name the root file system by its final UUID'
     first_kernel=$(sed -n 's/^[[:space:]]*linux[[:space:]].*\/vmlinuz-\([^[:space:]]*\).*/\1/p' "$cfg" | head -1)
     [ "$first_kernel" = "$release" ] || fail "default kernel is $first_kernel"
-    # The Secure Boot image (image/secureboot/build.sh stages secureboot/): its boot chain made and
+    # The Secure Boot image (image/secureboot/build-debian.sh stages secureboot/): its boot chain made and
     # signed here, in the guest, with Debian's tools: the kernel, systemd-boot and the UKI on the
     # EFI partition, and the firmware files (image/secureboot/debian-loader.sh).
     [ -d secureboot ] || return 0

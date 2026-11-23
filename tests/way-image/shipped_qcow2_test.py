@@ -68,8 +68,6 @@ EARLIER_BASE = {
     'tools/release/resign-image.py': (2, "if os.environ.get('WL_INSTANCE_DIST') == 'ubuntu':"),
     'tools/release/ship-enrolment.py': (1, "if os.environ.get('WL_INSTANCE_DIST') == 'ubuntu':"),
     'tools/preview/package': (2, 'else\n    # The earlier base (unit B10 removes it), on the build machine.'),
-    # The whole file is the earlier base's: Debian is handed to build-debian.sh before anything.
-    'image/secureboot/build.sh': (None, 'debian) exec sh "$WL/image/secureboot/build-debian.sh" "$@" ;;'),
     'image/secureboot/build-debian.sh': (None, None),
 }
 

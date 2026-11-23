@@ -120,8 +120,8 @@ class Boot(walk.Boot):
 
 
 def main():
-    medium = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(os.environ.get('WL_SECUREBOOT_OUT', ROOT / 'local/build/way-secureboot')) / 'way-test.qcow2'
-    run = Path(os.environ.get('WL_SECUREBOOT_SCRATCH', ROOT / 'local/tmp/way-secureboot')) / ('w-' + secrets.token_hex(4))
+    medium = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(os.environ.get('WL_SECUREBOOT_OUT', ROOT / 'local/build/way-secureboot-debian')) / 'way-test.qcow2'
+    run = Path(os.environ.get('WL_SECUREBOOT_SCRATCH', ROOT / 'local/tmp/way-secureboot-debian')) / ('w-' + secrets.token_hex(4))
     run.mkdir()
     print(f'way-secureboot walk evidence: {run}', flush=True)
     password = 'walk' + secrets.token_hex(8)

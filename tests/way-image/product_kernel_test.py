@@ -478,7 +478,7 @@ def main(argv):
                 kernel = scratch / 'kernel'
                 kernel.write_bytes(data)
                 expect(f'{tag}: {name}', kernel, status, *words)
-            # The finished-UKI mode (image/secureboot/guest-signed.py, sign-disk.py, the release and its tests):
+            # The finished-UKI mode (image/secureboot/guest-signed.py, the release and its tests):
             # .linux must be byte for byte the checked kernel, and that kernel must pass.
             checked = bzimage(vmlinux(config))
             weak = bzimage(vmlinux(edit(config, 'CONFIG_HARDENED_USERCOPY', None)))

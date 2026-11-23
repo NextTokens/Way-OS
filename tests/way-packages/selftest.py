@@ -1264,7 +1264,7 @@ def image_builders_case():
     # its one check runs with the Debian base's rules.
     builders = {
         'image/build.sh': ('standard', '"$OUT/way-test.new.qcow2"', '--base debian '),
-        'image/secureboot/build.sh': ('uefi', '"$WL_IMAGE_OUT/way-test.new.qcow2"', ''),
+        'image/secureboot/build-debian.sh': ('standard', '"$OUT/way-test.new.qcow2"', '--base debian '),
         'services/agentic/image.sh': ('standard', '"$WL_IMAGE_OUT/way-agentic.new.qcow2"', ''),
     }
     for path, (kind, image, base) in builders.items():
@@ -1326,7 +1326,7 @@ def agreement_case():
     enabled = image_guest.sources_text(values).replace('Enabled: no\n', '')
     result('the same entry enabled fails that rule',
            bool(brand_check.enabled_sources('/etc/apt/sources.list.d/ubuntu.sources', enabled)))
-    builds = ('image/build.sh', 'image/secureboot/build.sh', 'tools/release/build-test-image.sh',
+    builds = ('image/build.sh', 'image/secureboot/build-debian.sh', 'tools/release/build-test-image.sh',
               'services/agentic/image.sh')
     strict = {path: [line for line in (ROOT / path).read_text().splitlines()
                      if 'image/brand-check.py' in line and not line.lstrip().startswith('#')]
@@ -1422,10 +1422,6 @@ def guest_scripts_case():
         if not re.search(r'apt-get\s+(-\S+\s+)*(install|update|upgrade|dist-upgrade)', text):
             continue
         if '.way-apt-snapshot.sh' in text:
-            continue
-        # Runs only after image/builder.sh in the same builder guest (image/secureboot/build.sh
-        # composes the two), whose snapshot stays the only source until the seal.
-        if path == 'image/secureboot/builder.sh':
             continue
         # Runs from the builder after the snapshot helper, in the same builder guest: a purge and
         # simulations (the default base's also an apt-get update when the snapshot's indexes are

@@ -243,10 +243,6 @@ def main():
         expect('whole-line C sort: ' + str(name), result.returncode == 0)
     expect('seals need no tool digest edits', not any(hasattr(guard, name) for name in
            ('CEILING_SHA256', 'VOCAB_SHA256', 'HELPERS_SHA256', 'CONFIG_CLASS_SHA256')))
-    expect('vendor-only Secure Boot builder is strict', any(
-        row[0] == 'image/secureboot/builder.sh' and row[3] == 'vendor'
-        for row in (line.split('\t') for line in
-                    (ROOT / guard.BASELINE_NAME).read_text().splitlines())))
     rows = [line.split('\t') for line in (ROOT / guard.BASELINE_NAME).read_text().splitlines()]
     for name in ('image/packages/guest.py',):
         expect('earlier-base package path is strict: ' + name,

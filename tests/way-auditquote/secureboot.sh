@@ -42,7 +42,7 @@ WL_GUEST_PAYLOAD=$WL_SECUREBOOT_SCRATCH/test WL_GUEST_MODULES=none sh tools/mk-i
 # Debian's ukify, stub and sbsigntool from the pinned snapshot; this machine stages, checks what
 # comes back (digests, signer, no private key byte) and copies it. secureboot.py and
 # secureboot-replay.py boot these files and sign nothing.
-medium=${WL_SECUREBOOT_OUT:-$WL/local/build/way-secureboot}/way-test.qcow2
+medium=${WL_SECUREBOOT_OUT:-$WL/local/build/way-secureboot-debian}/way-test.qcow2
 ukis=$WL_SECUREBOOT_SCRATCH/ukis
 stage=$(mktemp -d "$WL_SECUREBOOT_SCRATCH/ukis-stage.XXXXXXXX")
 mkdir "$stage/sign"

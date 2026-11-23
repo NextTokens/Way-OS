@@ -367,15 +367,17 @@ def crafted_fat_test(check, work):
     marker_output.mkdir()
     marker_image = marker_output / 'image.qcow2'
     assert check.expected_image_kernel(marker_stage, marker_image) == 'installed'
+    # The earlier base's stage marker (secureboot-builder.sh) has left the tree with that base:
+    # it makes no Secure Boot stage, and an image marker beside it disagrees.
     (marker_stage / 'secureboot-builder.sh').write_bytes(b'')
+    assert check.expected_image_kernel(marker_stage, marker_image) == 'installed'
+    (marker_output / 'public-key-fingerprints').write_bytes(b'')
     try:
         check.expected_image_kernel(marker_stage, marker_image)
     except RuntimeError as error:
         assert 'markers disagree' in str(error), str(error)
     else:
         raise AssertionError('mismatched Secure Boot markers were accepted')
-    (marker_output / 'public-key-fingerprints').write_bytes(b'')
-    assert check.expected_image_kernel(marker_stage, marker_image) == 'uki'
     # A Debian Secure Boot stage (secureboot/loader.sh, image/secureboot/build-debian.sh): the
     # same agreement with the image's marker, and the same UKI requirement.
     debian_stage = work / 'marker-stage-debian'

@@ -46,7 +46,7 @@ command('mkfs.ext4', '-q', '-F', '-L', 'way-audit-replay', state, '64M')
 vars_file = run / 'vars.fd'
 shutil.copyfile(SCRATCH / 'firmware/enrolled.fd', vars_file)
 shim = run / 'shim.efi'
-medium = Path(os.environ.get('WL_SECUREBOOT_OUT', ROOT / 'local/build/way-secureboot')) / 'way-test.qcow2'
+medium = Path(os.environ.get('WL_SECUREBOOT_OUT', ROOT / 'local/build/way-secureboot-debian')) / 'way-test.qcow2'
 command(sys.executable, ROOT / 'image/reproducible.py', 'convert-raw', medium, raw)
 copy_out(raw, '/EFI/BOOT/BOOTX64.EFI', shim)
 # The loader and every UKI were signed in the builder guest by secureboot.sh (owner decision 10);

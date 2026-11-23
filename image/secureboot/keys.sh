@@ -3,7 +3,7 @@
 #     . "$WL/image/secureboot/keys.sh"
 #     secureboot_keys
 #
-# The scratch WL_SECUREBOOT_SCRATCH (default local/tmp/way-secureboot) holds a test key set,
+# The scratch WL_SECUREBOOT_SCRATCH (default local/tmp/way-secureboot-debian) holds a test key set,
 # the firmware variable template enrolled with it and the tools that made them. prepare.sh
 # writes them holding <scratch>/keys.lock exclusively. secureboot_keys holds it shared on
 # descriptor 3 for the rest of the calling shell and its children, so nothing rewrites the
@@ -76,8 +76,9 @@ secureboot_scratch() {
     # The Debian base's Secure Boot image has a scratch of its own (its firmware files are made in
     # its builder guest, unit B7.2).
     case "${WL_INSTANCE_DIST:-debian}" in
-    ubuntu) _sb_scratch=${WL_SECUREBOOT_SCRATCH:-${WL:?}/local/tmp/way-secureboot} ;;
-    *) _sb_scratch=${WL_SECUREBOOT_SCRATCH:-${WL:?}/local/tmp/way-secureboot-debian} ;;
+    debian) _sb_scratch=${WL_SECUREBOOT_SCRATCH:-${WL:?}/local/tmp/way-secureboot-debian} ;;
+    *) echo "secureboot: WL_INSTANCE_DIST is debian, not $WL_INSTANCE_DIST: the earlier base's Secure Boot path has left the tree" >&2
+       return 2 ;;
     esac
     mkdir -p -- "$_sb_scratch"
     # Physical, as tools/kernel-variant.sh names outputs: a scratch through a link is its target.
@@ -93,16 +94,8 @@ secureboot_keys_complete() {
                     keys/module.pem signing.config tools/swtpm; do
         [ -s "$1/$_sb_file" ] || return 1
     done
-    if [ "${WL_INSTANCE_DIST:-debian}" = ubuntu ]; then
-        for _sb_file in firmware/code.fd firmware/blank.fd firmware/enrolled.fd firmware/enrolled.json \
-                        firmware/boot-entries tools/usr/bin/virt-fw-vars; do
-            [ -s "$1/$_sb_file" ] || return 1
-        done
-        sh "${WL:?}/image/secureboot/boot-entries.sh" --stamp | cmp -s - "$1/firmware/boot-entries" || return 1
-    else
-        # The emulator is the selected tool root's, as recorded (prepare.sh): any difference remakes it.
-        secureboot_swtpm_current "$1" || return 1
-    fi
+    # The emulator is the selected tool root's, as recorded (prepare.sh): any difference remakes it.
+    secureboot_swtpm_current "$1" || return 1
     cat "$1/keys/project.key" "$1/keys/project.crt" | cmp -s - "$1/keys/module.pem"
 }
 

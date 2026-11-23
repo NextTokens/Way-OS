@@ -3,7 +3,7 @@
 # GUEST ONLY, on the Debian base: the Secure Boot image's boot chain, made and signed in the
 # fresh-root builder guest with Debian's own tools from the pinned snapshot (owner decision 10: no
 # boot file is made or signed on the build machine). Called by image/debian/builder.sh's loader()
-# when the payload carries secureboot/ (image/secureboot/build.sh stages it), after the BIOS GRUB
+# when the payload carries secureboot/ (image/secureboot/build-debian.sh stages it), after the BIOS GRUB
 # of that step, with the target's root mounted at $1 and its boot partition at $1/boot:
 #     sh secureboot/loader.sh <target root> <EFI partition device> <kernel release> <root UUID>
 # It:

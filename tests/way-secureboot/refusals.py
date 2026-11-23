@@ -79,8 +79,8 @@ def replay(text):
 
 
 def run():
-    scratch = Path(os.environ.get('WL_SECUREBOOT_SCRATCH', ROOT / 'local/tmp/way-secureboot'))
-    medium = Path(os.environ.get('WL_SECUREBOOT_OUT', ROOT / 'local/build/way-secureboot')) / 'way-test.qcow2'
+    scratch = Path(os.environ.get('WL_SECUREBOOT_SCRATCH', ROOT / 'local/tmp/way-secureboot-debian'))
+    medium = Path(os.environ.get('WL_SECUREBOOT_OUT', ROOT / 'local/build/way-secureboot-debian')) / 'way-test.qcow2'
     run = scratch / ('r-' + secrets.token_hex(4))
     run.mkdir()
     print(f'way-secureboot refusal evidence: {run}', flush=True)
@@ -145,14 +145,8 @@ def run():
         target.write_bytes(changed)
         cases.append((name, target))
     rogue = run / 'wrong-key.efi'
-    if os.environ.get('WL_INSTANCE_DIST', 'debian') == 'debian':
-        # Signed with the rogue test key in the probe guest (tests/way-secureboot/guest-probes.sh).
-        shutil.copyfile(scratch / 'probes/wrong-key.efi', rogue)
-    else:
-        # <earlier-base> the earlier base only (unit B10 removes it): signed here.
-        subprocess.run(['sbsign', '--key', str(scratch/'keys/rogue.key'), '--cert', str(scratch/'keys/rogue.crt'),
-                        '--output', str(rogue), str(scratch/'uki.unsigned.efi')], check=True)
-        # </earlier-base>
+    # Signed with the rogue test key in the probe guest (tests/way-secureboot/guest-probes.sh).
+    shutil.copyfile(scratch / 'probes/wrong-key.efi', rogue)
     cases += [('wrong-key', rogue), ('unsigned', scratch/'uki.unsigned.efi')]
     for number, (name, uki) in enumerate(cases):
         disk = disk_with(uki, name, previous=True)

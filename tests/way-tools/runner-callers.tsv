@@ -13,7 +13,6 @@
 .claude/hooks/test_guard.py	1	mention	names the path in a command it matches as text; runs nothing
 image/build.sh	1	own-evidence	image build: the guest's build lines in this run's output (build-console.py) and the fresh target disk; results of the run its PASS line names
 image/secureboot/build-debian.sh	1	own-evidence	image build: the guest's build lines in this run's output (build-console.py) and the fresh target disk; results of the run its PASS line names
-image/secureboot/build.sh	1	own-evidence	image build: the fresh committed disk and the archives of the run its PASS line names; no console line
 services/agentic/image.sh	2	own-evidence	image build: its Debian path reads the guest's build lines (build-console.py); its Ubuntu path the disk and archives alone
 tests/way-agentic/regressions.sh	2	mention	checks that the stage holds tools/run-vm.sh (git ls-files, test -f); its suites boot through vm_boot
 tests/way-auditload/run.py	1	own-evidence	needs the guest's PASS line in this run's output; finds its run folder by a token of its own

@@ -2,9 +2,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+case "${WL_INSTANCE_DIST:-debian}" in
+debian) ;;
+*) echo "way-secureboot: WL_INSTANCE_DIST is debian, not $WL_INSTANCE_DIST: the earlier base's probes have left the tree" >&2
+   exit 2 ;;
+esac
 . "$WL/env.sh"
 cd "$WL"
-export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot} PYTHONDONTWRITEBYTECODE=1
+export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot-debian} PYTHONDONTWRITEBYTECODE=1
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 # The kernel, then the scratch's keys (made when incomplete): that order everywhere. Both stay
 # as they are while this run uses them.
@@ -115,24 +120,3 @@ PY
     echo "way-secureboot: signed test-only UKI ready (signed in the builder guest: $(awk -F '\t' '{ printf "%s=%s ", $1, $2 }' "$results/probes/tools.tsv"))"
     exit 0
 fi
-# <earlier-base> the earlier base only (unit B10 removes it): its probes assembled and signed here.
-"$WL_KERNEL_OUT/scripts/sign-file" sha256 "$TMPDIR/keys/rogue.key" "$TMPDIR/keys/rogue.crt" "$payload/rogue.ko"
-WL_GUEST_PAYLOAD=$payload WL_GUEST_MODULES=none sh tools/mk-initramfs.sh "$probe_name"
-TOOLS=$TMPDIR/tools
-if [ ! -f "$TOOLS/usr/lib/systemd/ukify" ]; then
-    (cd "$TOOLS/debs" && apt-get download systemd-ukify systemd-boot-efi)
-    for deb in "$TOOLS"/debs/*.deb; do dpkg-deb -x "$deb" "$TOOLS"; done
-fi
-export PYTHONPATH=$TOOLS/usr/lib/python3/dist-packages
-python3 "$TOOLS/usr/lib/systemd/ukify" build \
-    --stub="$TOOLS/usr/lib/systemd/boot/efi/linuxx64.efi.stub" \
-    --linux="$WL_KERNEL_OUT/arch/x86/boot/bzImage" \
-    --initrd="$WL/local/build/initramfs-$probe_name.cpio.gz" \
-    --cmdline='console=ttyS0,115200 panic=-1' --uname="$(cat "$WL_KERNEL_OUT/include/config/kernel.release")" \
-    --os-release='ID=way-probe' --output="$TMPDIR/probes/unsigned.efi"
-sbsign --key "$TMPDIR/keys/project.key" --cert "$TMPDIR/keys/project.crt" \
-    --output "$TMPDIR/probes/signed.efi" "$TMPDIR/probes/unsigned.efi"
-python3 tools/product-kernel.py --uki "$TMPDIR/probes/signed.efi" "$WL_KERNEL_OUT/arch/x86/boot/bzImage" \
-    'Secure Boot probe UKI' >&2
-echo 'way-secureboot: signed test-only UKI ready'
-# </earlier-base>

@@ -30,9 +30,7 @@ image/packages/guest.py	apt-get	1	vendor	B1/B3b	The earlier-base image package s
 image/packages/guest.py	apt-get	2	mention	B10	comment
 image/packages/guest.py	helper:APT	3	vendor	B1/B3b	The earlier-base image package step uses its retained archive; this file runs on that base.
 image/packages/guest.py	vendor-name	1	mention	B10	local-data
-image/secureboot/builder.sh	apt-get	2	vendor	B1/B7	Secure Boot builder runs only on the earlier base and uses its archive.
 image/secureboot/debian-loader.sh	apt-get	1	guest-pin	B7	Debian-only Secure Boot step installs the boot chain tools into the fresh-root builder after its snapshot step; the run has the network, so the host checks its indexes against the archive pins.
-image/secureboot/prepare.sh	apt-get	1	host-config	H	Host package download uses the build machine APT configuration.
 services/broker/broker.c	curl	2	mention	B10	comment
 services/broker/provider_http_json.c	curl	2	mention	B10	comment
 services/broker/provider_http_json.c	curl_easy_perform	1	mention	B10	runtime-client
@@ -77,7 +75,6 @@ tests/way-redteam5/desktop.sh	apt-get	1	guest-pin	way-debinstance	Debian guest i
 tests/way-reprobuild/kernel_builder_test.py	rustup	9	mention	way-kbtestrust	fixture
 tests/way-reprobuild/selftest.py	cargo	7	mention	B10	fixture
 tests/way-reprobuild/selftest.py	rustup	24	mention	B10	fixture
-tests/way-secureboot/build-probes.sh	apt-get	1	host-config	H	Host package download uses the build machine APT configuration.
 tests/way-secureboot/guest-probes.sh	apt-get	1	guest-pin	B7	Debian-only Secure Boot probe step installs ukify, the stub and sbsigntool in a builder guest after the snapshot step; the run has the network, so the host checks its indexes against the archive pins.
 tests/way-secureboot/host_steps_test.py	apt	1	mention	B7	fixture
 tests/way-secureboot/host_steps_test.py	apt-get	3	mention	B7	fixture

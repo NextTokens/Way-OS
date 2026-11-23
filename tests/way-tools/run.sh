@@ -2475,16 +2475,15 @@ itables failed "no group descriptors before the zeroing" "WAY-PREPARE FAILED no 
 planted_groups ITABLE_ZEROED INODE_UNINIT > "$IT/answer.last"
 itables failed "a group still not zeroed at the bound" "WAY-PREPARE FAILED the inode tables of / are not all zeroed after 3 s"
 
-# The Secure Boot image's base dispatch (image/secureboot/build.sh), on a copy with stand-ins for
-# both builders, so no build starts: debian and an unset selector reach the Debian builder
-# (image/secureboot/build-debian.sh, unit B7.2), ubuntu the earlier base's steps, any other base is
-# refused (exit 2) with a line naming it.
+# The Secure Boot image's base dispatch (image/secureboot/build.sh), on a copy with a stand-in for
+# the builder, so no build starts: debian and an unset selector reach the Debian builder
+# (image/secureboot/build-debian.sh, unit B7.2); ubuntu, whose Secure Boot path has left the tree,
+# and any other base are refused (exit 2) with a line naming the base and the removal.
 SBD=$SCRATCH/sb-dispatch
 mkdir -p "$SBD/image/secureboot" "$SBD/tools"
 cp "$HERE/image/secureboot/build.sh" "$SBD/image/secureboot/build.sh"
 cp "$HERE/tools/toolroot-path.sh" "$SBD/tools/toolroot-path.sh"
 printf '#!/bin/sh\necho "dispatch: the Debian builder"\n' > "$SBD/image/secureboot/build-debian.sh"
-printf 'kernel_out() { echo "dispatch: the earlier base'"'"'s builder"; exit 0; }\n' > "$SBD/tools/kernel-out.sh"
 for selector in debian unset ubuntu fedora; do
     status=0
     if [ "$selector" = unset ]; then
@@ -2494,8 +2493,7 @@ for selector in debian unset ubuntu fedora; do
     fi
     case "$selector" in
     debian|unset) want="0 dispatch: the Debian builder" ;;
-    ubuntu) want="0 dispatch: the earlier base's builder" ;;
-    *) want="2 image/secureboot/build.sh: no Secure Boot image for the base WL_INSTANCE_DIST=fedora (ubuntu or debian)" ;;
+    *) want="2 image/secureboot/build.sh: WL_INSTANCE_DIST is debian, not $selector: the earlier base's Secure Boot image has left the tree" ;;
     esac
     expect "$want" "$status $(tail -n 1 "$SCRATCH/sb-dispatch.out")" "image/secureboot/build.sh with the base $selector"
 done

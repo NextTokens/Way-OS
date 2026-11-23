@@ -7,8 +7,8 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
 case "${WL_INSTANCE_DIST:-debian}" in
-ubuntu) export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot} ;;
-*) export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot-debian} ;;
+debian) export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot-debian} ;;
+*) echo "boot: WL_INSTANCE_DIST is debian, not $WL_INSTANCE_DIST: the earlier base's Secure Boot path has left the tree" >&2; exit 2 ;;
 esac
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 [ $# -ge 3 ] || exit 2

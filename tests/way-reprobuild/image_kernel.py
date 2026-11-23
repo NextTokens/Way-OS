@@ -351,8 +351,26 @@ def base_disk_test(image_kernel, parent):
             disk_made = out.exists() and bool(list(out.glob('*.qcow2*')))
             if not (result.returncode == 1 and why in result.stderr and not boots.exists() and not disk_made):
                 failures.append(f'prepare.sh makes the image-kernel base under a host kernel ({require}: {result.returncode} {result.stderr!r})')
+        # An earlier base disk and a layer on it, beside the new base: each named by what it
+        # stands on, neither changed.
+        out.mkdir(parents=True, exist_ok=True)
+        image = run(['sh', '-c', 'WL=$1; . "$WL/tools/instance/base.sh"; printf %s "$INSTANCE_IMAGE_REL"', 'sh', str(root)],
+                    WL_INSTANCE_DIST='debian').stdout
+        for disk, backing in (('base.qcow2', image), ('desktop.qcow2', 'base.qcow2')):
+            subprocess.run(['qemu-img', 'create', '-q', '-f', 'qcow2', '-F', 'qcow2', '-b', backing, disk, '12G'],
+                           cwd=out, check=True)
+        earlier = {d: (out / d).read_bytes() for d in ('base.qcow2', 'desktop.qcow2')}
         # WL_KERNEL_OUT unset: the image's own kernel, the default.
         result = prepare(None)
+        notes = [l for l in result.stderr.splitlines() if l.startswith('prepare: note: ')]
+        if notes != [f'prepare: note: base.qcow2 is an earlier base disk; it is kept for any run that holds it, '
+                     f'and the name base is now {name}.qcow2',
+                     f'prepare: note: desktop.qcow2 stands on the base disk base.qcow2, not on {name}.qcow2; '
+                     'make it again to have it on the new base'] \
+                or any((out / d).read_bytes() != b for d, b in earlier.items()):
+            failures.append(f'prepare.sh does not name what the other disks stand on, or changes them ({notes!r})')
+        for d in earlier:
+            (out / d).unlink()
         record = out / f'{name}.qcow2.record'
         ident = run(['sh', str(SCRIPT), '--identity', str(image_kernel)]).stdout.strip()
         if not (result.returncode == 0 and boots.read_text() == 'booted\n' and (out / f'{name}.qcow2').is_file()

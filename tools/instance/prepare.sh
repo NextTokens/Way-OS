@@ -136,9 +136,21 @@ if [ "$status" -eq 0 ] && grep -q '^WAY-PREPARED' "$RUN/serial.txt" &&
     TMPDIR="$RUN" sh "$WL/tools/judge-log.sh" --console "$RUN/serial.txt" >&2; then
     mv "$BASE.new" "$BASE"
     base_record prepare
-    # A disk made on top of the previous base does not fit the new one.
-    for layer in "$OUT"/*.qcow2; do
-        [ "$layer" = "$BASE" ] || echo "prepare: note: $(basename "$layer") was made from the previous base; make it again" >&2
+    # The other disks of the folder, by what each stands on (its chain of backing files): an
+    # earlier base disk stays for any run that holds it and is never reached by the name "base"
+    # again; a layer keeps its own base, so a runner that wants the new base needs it made again.
+    for disk in "$OUT"/*.qcow2; do
+        [ "$disk" != "$BASE" ] || continue
+        chain=$(qemu-img info -U --backing-chain "$disk" 2>/dev/null | sed -n 's/^image: //p')
+        count=$(printf '%s\n' "$chain" | grep -c .)
+        if [ "$count" -lt 2 ]; then
+            echo "prepare: note: $(basename "$disk") cannot be read as a disk of this base" >&2
+        elif [ "$count" -eq 2 ]; then
+            echo "prepare: note: $(basename "$disk") is an earlier base disk; it is kept for any run that holds it, and the name base is now $(basename "$BASE")" >&2
+        else
+            stands=$(printf '%s\n' "$chain" | sed -n "$((count - 1))p")
+            echo "prepare: note: $(basename "$disk") stands on the base disk $(basename "$stands"), not on $(basename "$BASE"); make it again to have it on the new base" >&2
+        fi
     done
     echo "prepare: PASS, $BASE ($LOG), base $INSTANCE_DIST $WL_INSTANCE_RELEASE $WL_INSTANCE_SERIAL"
     exit 0

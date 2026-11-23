@@ -582,9 +582,9 @@ agents=enabled
 
 The record is validated on later boots and the questions are skipped. A failed
 or interrupted setup leaves no completion record; startup of the Way services
-and display login depends on successful setup. The default instance's `ubuntu`
-account, sudoers entry, root autologin, GDM autologin, SSH host keys, cloud-init
-state and machine ID are removed. Root is locked and SSH is disabled. Each
+and display login depends on successful setup. The image is a fresh root, not an
+instance's disk: it has no instance account, and the package check refuses SSH host
+keys, cloud-init and a machine ID on it. Root is locked and SSH is disabled. Each
 installed clone gets a new machine ID. The local user can log in with its
 chosen password on serial or GDM; it is not a passwordless administrator.
 

@@ -607,7 +607,7 @@ the full 10 GiB each time, so sparse targets did not reduce its allocation.
 ## Two builds, one image
 
 `tests/way-reprobuild/two-builds.sh` builds the standard image twice from one commit, on the base
-`WL_INSTANCE_DIST` names (`ubuntu`, the default, or `debian`), each build in its own scratch and
+Debian (`WL_INSTANCE_DIST` unset or `debian`; any other value is refused), each build in its own scratch and
 output folder (`local/tmp/way-repro-<base>-a|b`, `local/build/way-repro-<base>-a|b`), and compares
 the two with nothing excluded: their SHA-256, `cmp` of the bytes, `qemu-img compare` of the
 contents, the packages and versions (`packages.py`) and the path scan of the first (`run.sh`). It

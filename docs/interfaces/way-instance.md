@@ -5,8 +5,7 @@ what the next units use to run services, the desktop and acceptance tests on our
 Where it and the scripts differ, the scripts are right.
 
 The instance is a distribution's user space, unmodified, booted in a virtual machine with the
-kernel built from `linux/`: Ubuntu 26.04 LTS by default, or Debian 13 with
-`WL_INSTANCE_DIST=debian` (see "Bases" below). The hosting machine is not touched: every step is an ordinary
+kernel built from `linux/`: Debian 13, the one base (see "Bases" below). The hosting machine is not touched: every step is an ordinary
 user process, nothing is mounted or installed, and guests are QEMU/KVM processes bounded in
 memory, CPU and time, named `waylinux-instance-*`.
 
@@ -206,28 +205,27 @@ build's root archive, on its 4 GiB results disk), two folders deep.
 
 ## Bases
 
-Two distributions' cloud images can serve as the instance's base side by side. One variable
-chooses, `WL_INSTANCE_DIST` (`tools/instance/base.sh`), read by `fetch-image.sh`,
-`prepare.sh`, `mk-seed.sh`, `boot.sh`, `console.sh` and `run-instance.sh`:
+The instance's base is Debian 13's cloud image. `tools/instance/base.sh` names it for
+`fetch-image.sh`, `prepare.sh`, `mk-seed.sh`, `boot.sh`, `console.sh` and `run-instance.sh`;
+`WL_INSTANCE_DIST` unset means `debian`, and any other value is refused (exit 2). The earlier
+base has left the tree.
 
-| | `ubuntu` (the default) | `debian` |
-|---|---|---|
-| Environment file | `tools/instance/image.env` | `tools/instance/debian/image.env` |
-| Image | Ubuntu 26.04 server cloud image 20261016 | Debian 13 genericcloud amd64 20261116-2664 |
-| Seed | `tools/instance/seed/` | `tools/instance/debian/seed/` |
-| Prepared disks | `local/build/instance/` | `local/build/instance-debian/` |
-| Scratch, run folders | `local/tmp/way-instance/` | `local/tmp/way-instance-debian/` |
-| Root partition | named `cloudimg-rootfs` | partition 1, type Linux root (x86-64), no name |
-| Account (`WL_INSTANCE_USER`) | `ubuntu` | `debian` |
-| Package sources for payloads | as the image has them | Debian's archive and security archive on the snapshot service, each under its own key, each index pinned (`debian/archive-pins`) |
-
-With the variable unset every path, file and command line is what it was before bases
-existed. Disks of kernel modules belong to a kernel build and are shared
+| | `debian` |
+|---|---|
+| Environment file | `tools/instance/debian/image.env` |
+| Image | Debian 13 genericcloud amd64 20261116-2664 |
+| Seed | `tools/instance/debian/seed/` |
+| Prepared disks | `local/build/instance-debian/` |
+| Scratch, run folders | `local/tmp/way-instance-debian/` |
+| Root partition | partition 1, type Linux root (x86-64), no name |
+| Account (`WL_INSTANCE_USER`) | `debian` |
+| Package sources for payloads | Debian's archive and security archive on the snapshot service, each under its own key, each index pinned (`debian/archive-pins`) |
+ Disks of kernel modules belong to a kernel build and are shared
 (`local/build/instance/modules-*.img`). The guest folder (`guest/`) is the same for both.
 
 A run cannot use the wrong base silently. `run-instance.sh` refuses, before anything is built
-or booted, a payload that does not list the chosen base in a file named `bases` (one name a
-line; a payload without that file runs on the default base only), and a prepared disk whose
+or booted, a payload without a file named `bases` (one name a line) that lists the chosen
+base, and a prepared disk whose
 chain of backing files does not end at the chosen base's pinned image (so a disk of the other
 base, or of none, is never booted under this base's root partition and allow-list scopes).
 `console.sh` checks the disk the same way. A run's report names its base (`run-instance: base
@@ -241,20 +239,13 @@ may set before it reads the file, so a value it does not set is empty, never one
 caller's environment (host case: a hostile environment changes neither base's pin, folders,
 account, masked units nor package sources).
 
-**Which suites run on both bases.** The gate payload, the desktop layer and the desktop suites
-run on both. The standard image builds on both (`image/build.sh`: on Debian with that base's
-builder disk, package lists, sources and steps, [way-image.md](way-image.md), "The Debian base"),
-and its walk runs on both; the Secure Boot and agentic image builders
-(`image/secureboot/build.sh`, `services/agentic/image.sh`) refuse `WL_INSTANCE_DIST=debian`
-before they do anything and say which later unit moves them. Every other suite reads the default
-base's disks and files and gives its payloads no `bases` file, so the runner refuses it there:
-they are default-base-only until a unit moves them.
+**Which suites run on the base.** Every tracked payload's `bases` file names `debian` alone, and
+the builders that stage payloads write the same. The standard image (`image/build.sh`) and the
+Secure Boot image (`image/secureboot/build-debian.sh`) are built on Debian's fresh root
+([way-image.md](way-image.md), "The Debian base").
 
-A payload disk of another base than the default also carries `.way-base` (`WL_INSTANCE_DIST`,
-`WL_INSTANCE_USER`), so a payload written for several bases reads where it is and the account
-name there; no `.way-base` means the default base (account `ubuntu`). The default base's payload
-disk is, file for file and byte for byte, what it was before bases existed (host cases). Each
-base's package-source step (above): `INSTANCE_ARCHIVE_STEP`, `INSTANCE_ARCHIVE_TOOL` and
+Every payload disk carries `.way-base` (`WL_INSTANCE_DIST`, `WL_INSTANCE_USER`), so a payload
+reads where it is and the account name there. Each base's package-source step (above): `INSTANCE_ARCHIVE_STEP`, `INSTANCE_ARCHIVE_TOOL` and
 `INSTANCE_ARCHIVE_VARIABLES` in `tools/instance/base.sh`; the record holds those values and
 no others, each double-quoted whole.
 

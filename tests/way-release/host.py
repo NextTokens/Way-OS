@@ -533,7 +533,16 @@ def image(staging, foreign, chain):
     ours = [row for row in rows if row[:2] == ['gated-release', 'module']]
     in_root = [row for row in ours if ' : ' not in row[2]]
     in_uki = [row for row in ours if '/efi/linux/way.efi .initrd : ' in row[2].casefold()]
-    assert len(in_root) >= 10 and len(in_uki) >= 2, (len(in_root), len(in_uki))
+    # The UKI's initrd is read in both slots. The earlier base's (dracut) carries modules of the
+    # release kernel; Debian's (initramfs-tools, the product kernel's early drivers built in)
+    # carries none: then every module the audit found is in the root, gated.
+    uki_initrds = [row for row in rows if row[:2] == ['read', 'initrd'] and
+                   row[2].casefold().endswith(('/efi/linux/way.efi .initrd', '/efi/linux/way-previous.efi .initrd'))]
+    assert len(uki_initrds) == 2, uki_initrds
+    if os.environ.get('WL_INSTANCE_DIST', 'debian') == 'ubuntu':
+        assert len(in_root) >= 10 and len(in_uki) >= 2, (len(in_root), len(in_uki))
+    else:
+        assert len(in_root) >= 10 and len(ours) == len(in_root) + len(in_uki), (len(in_root), len(in_uki), len(ours))
     assert all(f'/usr/lib/modules/{release}/' in row[2] for row in in_root)
     # No distribution kernel, so no module of one (the preview profile refuses them).
     assert count('vendor-only', 'module') == 0 and count('vendor-unsigned', 'module') == 0

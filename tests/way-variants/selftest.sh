@@ -549,12 +549,27 @@ git -C "$T2/src" init -q -b main
 git -C "$T2/src" -c user.name=test -c user.email=test@invalid add -A
 git -C "$T2/src" -c user.name=test -c user.email=test@invalid commit -q -m tree
 mkdir -p "$T2/module"
-rout=$(PATH="$T2/bin:$PATH" WL_KERNEL_SRC=$T2/src sh "$T2/tools/kernel-variant.sh" alpha) ||
+# rustc for the real build script, as for the fail-closed cases below: a stub of rustup's proxy
+# over a stub rustup home made here. A clean machine has neither (no rustc on PATH, no
+# ~/.rustup), and the real proxy must never run with a home of its own choosing.
+. "$T2/kernel/base.env"
+T2_TOOLCHAIN=$T2/rustup/toolchains/$WL_RUST_TOOLCHAIN-x86_64-unknown-linux-gnu
+mkdir -p "$T2_TOOLCHAIN/bin" "$T2_TOOLCHAIN/lib/rustlib"
+for t2_record in rust-installer-version multirust-channel-manifest.toml multirust-config.toml \
+        manifest-rustc-x86_64-unknown-linux-gnu; do
+    echo 3 > "$T2_TOOLCHAIN/lib/rustlib/$t2_record"
+done
+printf 'rustc-x86_64-unknown-linux-gnu\nrust-src\n' > "$T2_TOOLCHAIN/lib/rustlib/components"
+printf 'version = "12"\n' > "$T2/rustup/settings.toml"
+printf '#!/bin/sh\n[ "$*" = "--print sysroot" ] || exit 1\ncd -P "$(dirname "$0")/.." && pwd -P\n' > "$T2_TOOLCHAIN/bin/rustc"
+printf '#!/bin/sh\n[ -n "${RUSTUP_HOME:-}" ] || exit 1\nexec "$RUSTUP_HOME/toolchains/$RUSTUP_TOOLCHAIN-x86_64-unknown-linux-gnu/bin/rustc" "$@"\n' > "$T2/bin/rustc"
+chmod 755 "$T2_TOOLCHAIN/bin/rustc" "$T2/bin/rustc"
+rout=$(PATH="$T2/bin:$PATH" RUSTUP_HOME=$T2/rustup WL_KERNEL_SRC=$T2/src sh "$T2/tools/kernel-variant.sh" alpha) ||
     fail 'the real build-kernel.sh with a fake make'
 record=$(stat -c '%i %Y' "$rout/.way-fragments")
 sleep 1
 for n in 1 2 3 4; do
-    PATH="$T2/bin:$PATH" sh "$T2/tools/kernel-variant.sh" --make "$rout" M="$T2/module" modules \
+    PATH="$T2/bin:$PATH" RUSTUP_HOME=$T2/rustup sh "$T2/tools/kernel-variant.sh" --make "$rout" M="$T2/module" modules \
         > "$SCRATCH/make-$n.log" 2>&1 &
 done
 status=0

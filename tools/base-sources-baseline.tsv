@@ -123,7 +123,9 @@ tests/way-tools/toolroot_test.py	rsync	1	mention	way-debcc	guard-text
 tests/way-tools/toolroot_test.py	rustup	1	mention	way-debrust	comment
 tests/way-tools/toolroot_test.py	rustup	2	mention	way-debrust	fixture
 tests/way-variants/selftest.sh	rustup	3	mention	B10	comment
+tests/way-variants/selftest.sh	rustup	3	mention	way-cleanck	comment
 tests/way-variants/selftest.sh	rustup	4	mention	B10	fixture
+tests/way-variants/selftest.sh	rustup	4	mention	way-cleanck	fixture
 tools/build-kernel.sh	rustup	11	mention	B10	diagnostic
 tools/build-kernel.sh	rustup	14	mention	B10	comment
 tools/build-kernel.sh	rustup	5	mention	kguest	local-data

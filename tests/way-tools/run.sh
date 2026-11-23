@@ -3693,6 +3693,12 @@ status=0
 PYTHONDONTWRITEBYTECODE=1 prlimit --core=1:1 python3 "$HERE/tests/way-release/guest_step_test.py" > "$SCRATCH/guest-step-test.out" 2>&1 || status=$?
 tail -n 1 "$SCRATCH/guest-step-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "the guest step's payload image is 0600 and no key outlives a step (guest_step_test.py, exit status)"
+# The release readers' compression.zstd for Debian 13's Python 3.13 in a builder guest
+# (tests/way-release/zstd_standin_test.py).
+status=0
+PYTHONDONTWRITEBYTECODE=1 prlimit --core=1:1 python3 "$HERE/tests/way-release/zstd_standin_test.py" > "$SCRATCH/zstd-standin-test.out" 2>&1 || status=$?
+tail -n 1 "$SCRATCH/zstd-standin-test.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "the guest's compression.zstd stand-in reads as Python 3.14's does (zstd_standin_test.py, exit status)"
 # The module signing in the kernel's guest build: the key absent from every output, staged on the
 # payload only (tests/way-tools/ksign_test.py).
 status=0

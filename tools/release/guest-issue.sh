@@ -44,10 +44,11 @@ STEPS
         esac
     done
     mv -T "$dest.new" "$dest"
+    openssl_version=$(cat "$issue/out/openssl.version")
     find "$issue" -type f -name '*.key' -exec shred -u -- {} +
     rm -rf -- "$issue"
     trap - EXIT TERM INT HUP
-    echo "way-release: test release hierarchy issued in the builder guest ($(cat "$issue/out/openssl.version"))"
+    echo "way-release: test release hierarchy issued in the builder guest ($openssl_version)"
     ;;
 issue)
     [ $# -eq 3 ] || fail 'usage: guest-issue.sh issue <folder> <name>'

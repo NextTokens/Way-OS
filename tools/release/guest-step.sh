@@ -6,7 +6,7 @@
 # by the caller on the host), its inputs (in/) and the private keys it uses (keys/, optional).
 # Debian's tools come from the pinned snapshot (openssl, python3-cryptography, python3-pefile,
 # python3-virt-firmware, sbsigntool, systemd-boot-tools, qemu-utils, e2fsprogs, mtools,
-# dosfstools, fsverity), installed here by name and recorded with their versions. With a scratch disk
+# dosfstools, fsverity, python3-zstandard), installed here by name and recorded with their versions. With a scratch disk
 # (label way-scratch) the tree and the step's own files are on it.
 # The step runs from the tree's root with
 #   IN    the inputs (read-only)
@@ -30,7 +30,7 @@ n=0
 until ip route | grep -q '^default' || [ $n -ge 30 ]; do sleep 1; n=$((n + 1)); done
 ip route | grep -q '^default' || fail 'no network for the archive snapshot (WL_INSTANCE_NET=1)'
 sh "$here/.way-apt-snapshot.sh" || fail 'the archive snapshot could not be used'
-tools='openssl python3-cryptography python3-pefile python3-virt-firmware sbsigntool systemd-boot-tools qemu-utils e2fsprogs mtools dosfstools fsverity'
+tools='openssl python3-cryptography python3-pefile python3-virt-firmware python3-zstandard sbsigntool systemd-boot-tools qemu-utils e2fsprogs mtools dosfstools fsverity'
 # shellcheck disable=SC2086  # one package name a word
 apt-get install -y --no-install-recommends $tools > "$WAY_RESULTS/apt-install.log" 2>&1 ||
     { tail -n 25 "$WAY_RESULTS/apt-install.log"; fail 'the step tools could not be installed'; }
@@ -57,6 +57,12 @@ if [ -d "$here/keys" ]; then
     find "$step/keys" -name '*.key' -exec chmod 600 {} +
 fi
 export IN=$here/in KEYS=$step/keys WORK=$step/work OUT=$step/out PYTHONDONTWRITEBYTECODE=1
+# Debian 13's Python 3.13 has no compression.zstd, which the release readers use: the tree's
+# stand-in over python3-zstandard (tools/release/py313), on the path only then.
+if ! python3 -c 'import compression.zstd' 2>/dev/null; then
+    PYTHONPATH=$w/tree/tools/release/py313${PYTHONPATH:+:$PYTHONPATH}
+    export PYTHONPATH
+fi
 cd "$w/tree"
 status=0
 sh "$here/steps.sh" > "$WAY_RESULTS/steps.log" 2>&1 || status=$?

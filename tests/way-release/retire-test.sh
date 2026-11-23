@@ -622,9 +622,10 @@ env -u WL_KERNEL_GUEST_BOOT -u WL_GUEST_STEP_KERNEL WL_INSTANCE_DIST=debian WL_K
 [ "$status" -ne 0 ] || fail 'the Debian host test passed without a builder kernel'
 staged=$(ls -d "$WL"/local/tmp/way-releasekeys/host-guest-* 2>/dev/null | sort | comm -13 "$base/before-guest" -)
 [ -z "$staged" ] || fail "the Debian host test left its staged folder: $staged"
-# The earlier base (unit B10 removes it) makes its throwaway hierarchy here: interrupted while it exists.
+# The earlier base (unit B10 removes it) makes its throwaway hierarchy here: interrupted while it
+# exists. Selected for this one command, as the Debian case above is; no default of this test.
 ls -d "$WL"/local/tmp/way-releasekeys/host-* 2>/dev/null | sort > "$base/before" || :
-WL_INSTANCE_DIST=ubuntu python3 tests/way-release/host.py > "$base/host.log" 2>&1 &
+env WL_INSTANCE_DIST=ubuntu python3 tests/way-release/host.py > "$base/host.log" 2>&1 &
 host=$!
 n=0
 while [ "$n" -lt 600 ]; do

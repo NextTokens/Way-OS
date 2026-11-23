@@ -9,6 +9,9 @@ decompress, eof and unused_data) is made over this interpreter's own compression
 stand-in, as tools/release/signatures.py and tools/product-kernel.py drive it, gives what
 compression.zstd gives: the same bytes through max_length-bounded calls, eof, needs_input and the
 input left after the frame.
+On an interpreter without compression.zstd (Debian 13's Python 3.13, tests/way-tools/py313.sh) there
+is no 3.14 module to compare with: the stand-in then runs over the real python3-zstandard, as in a
+builder guest, and gives the frame's bytes, eof and the input left after it.
 """
 import importlib.util
 from pathlib import Path
@@ -57,11 +60,15 @@ def drive(make, data, step):
 
 
 def main():
-    sys.modules['zstandard'] = double()
+    try:
+        from compression import zstd as real  # Python 3.14: the reference
+    except ImportError:
+        real = None  # Debian 13's Python 3.13: the real python3-zstandard under the stand-in
+    if real is not None:
+        sys.modules['zstandard'] = double()
     spec = importlib.util.spec_from_file_location('standin', ROOT / 'tools/py313/compression/zstd.py')
     standin = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(standin)
-    from compression import zstd as real
     failures = 0
 
     def check(label, good, detail=''):
@@ -70,12 +77,18 @@ def main():
         print(f"zstd-standin test: {'ok' if good else 'FAIL'} {label}" + ('' if good else f': {detail}'))
 
     payload = bytes(range(256)) * 4000 + b'tail'
-    frame = real.compress(payload)
-    check('compress makes a frame the real module reads back', real.decompress(standin.compress(payload)) == payload)
+    if real is not None:
+        frame = real.compress(payload)
+        read_back = real.decompress
+    else:
+        import zstandard
+        frame = zstandard.ZstdCompressor().compress(payload)
+        read_back = zstandard.ZstdDecompressor().decompress
+    check('compress makes a frame the real module reads back', read_back(standin.compress(payload)) == payload)
     check('decompress reads a whole frame', standin.decompress(frame) == payload)
     for step in (1, 7, 4096, 10 ** 9):
         got = drive(standin.ZstdDecompressor, frame + b'after', step)
-        want = drive(real.ZstdDecompressor, frame + b'after', step)
+        want = drive(real.ZstdDecompressor, frame + b'after', step) if real is not None else (payload, True, b'after')
         check(f'bounded reads of {step} bytes give what compression.zstd gives', got == want and got[0] == payload,
               f'{len(got[0])} {got[1]} {got[2][:8]!r} / {len(want[0])} {want[1]} {want[2][:8]!r}')
     engine = standin.ZstdDecompressor()

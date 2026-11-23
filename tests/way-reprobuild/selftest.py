@@ -26,6 +26,10 @@ _raw_toolroot = os.environ.get('WL_TOOLROOT')
 TOOLROOT = (Path(_raw_toolroot) if _raw_toolroot and Path(_raw_toolroot).is_absolute()
             else ROOT / (_raw_toolroot or 'local/toolroot-debian'))
 DEBUGFS = TOOLROOT / 'usr/sbin/debugfs'
+# The tool root's, as its debugfs: on Debian mkfs.ext4 and mkfs.vfat are in /usr/sbin, which an
+# ordinary user's PATH does not hold.
+MKFS_EXT4 = TOOLROOT / 'usr/sbin/mkfs.ext4'
+MKFS_VFAT = TOOLROOT / 'usr/sbin/mkfs.vfat'
 
 
 def toolroot_env():
@@ -174,8 +178,8 @@ def crafted_image_test(check, work, initramfs):
         partition = work / f'attack-{label}.ext4'
         with partition.open('wb') as stream:
             stream.truncate(64 * 1024 * 1024)
-        subprocess.run(['mkfs.ext4', '-q', '-F', '-O', '^metadata_csum',
-                        '-d', str(stage), str(partition)], check=True)
+        subprocess.run([str(MKFS_EXT4), '-q', '-F', '-O', '^metadata_csum',
+                        '-d', str(stage), str(partition)], env=toolroot_env(), check=True)
         subprocess.run([str(DEBUGFS), '-w', '-R',
                         f'write {initramfs} /boot/{old}', str(partition)],
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -193,8 +197,8 @@ def crafted_image_test(check, work, initramfs):
     partition = work / 'reused-slot.ext4'
     with partition.open('wb') as stream:
         stream.truncate(64 * 1024 * 1024)
-    subprocess.run(['mkfs.ext4', '-q', '-F', '-O', '^metadata_csum',
-                    '-d', str(stage), str(partition)], check=True)
+    subprocess.run([str(MKFS_EXT4), '-q', '-F', '-O', '^metadata_csum',
+                    '-d', str(stage), str(partition)], env=toolroot_env(), check=True)
     subprocess.run([str(DEBUGFS), '-w', '-R',
                     f'write {initramfs} /boot/initrd.img-good', str(partition)],
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -210,8 +214,8 @@ def crafted_image_test(check, work, initramfs):
     partition = work / 'attack-newline.ext4'
     with partition.open('wb') as stream:
         stream.truncate(64 * 1024 * 1024)
-    subprocess.run(['mkfs.ext4', '-q', '-F', '-O', '^metadata_csum',
-                    '-d', str(stage), str(partition)], check=True)
+    subprocess.run([str(MKFS_EXT4), '-q', '-F', '-O', '^metadata_csum',
+                    '-d', str(stage), str(partition)], env=toolroot_env(), check=True)
     subprocess.run([str(DEBUGFS), '-w', '-R',
                     f'write {initramfs} /boot/oversized', str(partition)],
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -261,7 +265,7 @@ def crafted_image_test(check, work, initramfs):
     partition = work / 'attack-huge-name.ext4'
     with partition.open('wb') as stream:
         stream.truncate(64 * 1024 * 1024)
-    subprocess.run(['mkfs.ext4', '-q', '-F', '-d', str(stage), str(partition)], check=True)
+    subprocess.run([str(MKFS_EXT4), '-q', '-F', '-d', str(stage), str(partition)], env=toolroot_env(), check=True)
     subprocess.run([str(DEBUGFS), '-w', '-R',
                     f'write {initramfs} /boot/initrd.img-huge', str(partition)],
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -281,7 +285,7 @@ def crafted_image_test(check, work, initramfs):
     partition = work / 'attack-newline-only.ext4'
     with partition.open('wb') as stream:
         stream.truncate(64 * 1024 * 1024)
-    subprocess.run(['mkfs.ext4', '-q', '-F', '-d', str(stage), str(partition)], check=True)
+    subprocess.run([str(MKFS_EXT4), '-q', '-F', '-d', str(stage), str(partition)], env=toolroot_env(), check=True)
     subprocess.run([str(DEBUGFS), '-w', '-R',
                     f'write {initramfs} /boot/x', str(partition)],
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -714,7 +718,7 @@ def ext4_limits_test(check, work, initramfs):
     shutil.copy2(initramfs, stage / 'boot/initrd.img-small')
     with partition.open('wb') as stream:
         stream.truncate(64 * 1024 * 1024)
-    subprocess.run(['mkfs.ext4', '-q', '-F', '-d', str(stage), str(partition)], check=True)
+    subprocess.run([str(MKFS_EXT4), '-q', '-F', '-d', str(stage), str(partition)], env=toolroot_env(), check=True)
     budget = check.ExpansionBudget(work)
     reader = check.Ext4Reader(partition, budget)
     boot = check.directory_inode(reader, ['boot'])
@@ -756,8 +760,8 @@ def ext4_limits_test(check, work, initramfs):
     loop_partition = work / 'ext4-loop.ext4'
     with loop_partition.open('wb') as stream:
         stream.truncate(64 * 1024 * 1024)
-    subprocess.run(['mkfs.ext4', '-q', '-F', '-d', str(stage), str(loop_partition)],
-                   check=True)
+    subprocess.run([str(MKFS_EXT4), '-q', '-F', '-d', str(stage), str(loop_partition)],
+                   env=toolroot_env(), check=True)
     block = int(subprocess.check_output(
         [str(DEBUGFS), '-R', 'bmap /boot 0', str(loop_partition)],
         stderr=subprocess.DEVNULL, text=True).strip())
@@ -877,8 +881,8 @@ def compressed_test(check, work):
     partition = work / 'partition.ext4'
     with partition.open('wb') as stream:
         stream.truncate(64 * 1024 * 1024)
-    subprocess.run(['mkfs.ext4', '-q', '-F', '-b', '1024', '-d', str(stage),
-                    str(partition)], check=True)
+    subprocess.run([str(MKFS_EXT4), '-q', '-F', '-b', '1024', '-d', str(stage),
+                    str(partition)], env=toolroot_env(), check=True)
     reader = check.Ext4Reader(partition, check.ExpansionBudget(work))
     boot = check.directory_inode(reader, ['boot'])
     inodes = [number for number, _, name, _ in check.directory_entries(reader, boot)
@@ -952,8 +956,8 @@ def compressed_test(check, work):
     no_kernel_partition = work / 'no-kernel.ext4'
     with no_kernel_partition.open('wb') as stream:
         stream.truncate(64 * 1024 * 1024)
-    subprocess.run(['mkfs.ext4', '-q', '-F', '-d', str(no_kernel_stage),
-                    str(no_kernel_partition)], check=True)
+    subprocess.run([str(MKFS_EXT4), '-q', '-F', '-d', str(no_kernel_stage),
+                    str(no_kernel_partition)], env=toolroot_env(), check=True)
     try:
         list(check.compressed_image_files(
             fixture_disk(no_kernel_partition, work, 'no-kernel'), work,
@@ -2292,8 +2296,8 @@ def target_disk(disklayout, reproducible, work, layout, root_uuid=None, esp_labe
         reproducible.copy_sparse(part, raw, 0, places[name][1], places[name][0])
         part.unlink()
     esp = raw_disk(work / 'target-esp.part', places['esp'][1])
-    subprocess.run(['mkfs.vfat', '-F', '32', '-s', '1', '-n', esp_label, '-i', '12345678', str(esp)],
-                   check=True, capture_output=True)
+    subprocess.run([str(MKFS_VFAT), '-F', '32', '-s', '1', '-n', esp_label, '-i', '12345678', str(esp)],
+                   env=toolroot_env(), check=True, capture_output=True)
     reproducible.copy_sparse(esp, raw, 0, places['esp'][1], places['esp'][0])
     esp.unlink()
     with raw.open('r+b') as stream:

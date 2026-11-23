@@ -344,6 +344,18 @@ def static_cases(table_out=None):
     verdicts = {name: judge(name, (ROOT / name).read_text(errors='replace')) for name in names}
     rows, wrong = classify(names, verdicts)
     direct = sum(1 for r in rows if r[2] == 'yes')
+    # A harness that runs suite scripts from a stage of copies (tests/*/regressions.sh): the stage
+    # carries the selection too (env.sh, and the selected root by its absolute path), or its
+    # builders, whose root is the stage, would find no env.sh.
+    staged = []
+    for name in names:
+        if not name.endswith('.sh'):
+            continue
+        text = code_of((ROOT / name).read_text(errors='replace'))
+        if re.search(r'cp -R "\$WL/tools/toolroot-bin" "\$stage/tools/"', text) and not (
+                'cp "$WL/env.sh" "$stage/"' in text and 'export WL_TOOLROOT="$WL_TOOLROOT_SELECTED"' in text):
+            staged.append(name)
+    check('every stage of copied suite scripts carries env.sh and the selected root', not staged, ', '.join(staged))
     check(f'every compiling entry point selects the tool root ({direct} compile directly)',
           not wrong and direct >= 60, '; '.join(wrong) or f'only {direct}')
     counts = {}

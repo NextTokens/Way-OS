@@ -17,6 +17,12 @@ cp "$WL/tools/run-vm.sh" "$WL/tools/kernel-guest-verify.sh" "$WL/tools/copy-stre
 cp -R "$WL/tools/toolroot-bin" "$stage/tools/"
 # The staged wrappers select the same Debian tool root as this checkout.
 [ ! -d "$WL/local/toolroot-debian" ] || ln -s "$(cd "$WL/local/toolroot-debian" && pwd -P)" "$stage/local/toolroot-debian"
+# The stage's builders source env.sh and take the selected tool root's compilers, as the
+# checkout's do: its copy, with the selected root named by its absolute path.
+cp "$WL/env.sh" "$stage/"
+. "$WL/tools/toolroot-select.sh"
+toolroot_select || exit 1
+export WL_TOOLROOT="$WL_TOOLROOT_SELECTED"
 cp "$WL/tools/guest/init" "$WL/tools/guest/handover.c" "$stage/tools/guest/"
 cd "$stage"
 for pair in 'way-lsm normal' 'way-audit notpm' 'way-consent normal'; do

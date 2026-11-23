@@ -60,8 +60,8 @@
 #      nothing, on a console without its guest's lines or with its failure line, and passes on one
 #      that holds them.
 #  18. The staging harnesses (tests/*/regressions.sh that run suites from a private stage): their
-#      staging step alone, then every tracked file the staged suites source or run, derived from
-#      the staged scripts, must be in the stage.
+#      staging step alone; the stage must hold every tracked tools/ file byte for byte, and the
+#      tests/ folders of the suites it runs and of those they name; three controls must fail.
 #
 # Every case runs; the last line says how many did not give the expected verdict. The verdict is
 # read from the verdict lines themselves (tests/way-tools/verdict.sh): a case that ran outside
@@ -4423,106 +4423,94 @@ expect 'status 1, 0 PASS, 1 FAIL' "$got" "tools/instance/guest-lines.sh needs tw
 
 # --- 18. what a staging harness gives the suites it runs from its stage ----------------------
 # Every tracked tests/*/regressions.sh that copies suites into a private stage and runs them
-# from there: its staging step alone (no boot), then each tracked file the staged suites source
-# or run, derived from the staged scripts themselves, must be in the stage.
+# from there: its staging step alone (no boot). The stage must hold every tracked tools/ file as
+# this checkout has it, and the tests/ folders of the suites it runs and those they name; three
+# controls (a file removed from a copy of a stage) must fail.
 rm -rf "${SCRATCH:?}/staging"
 mkdir -p "$SCRATCH/staging"
 status=0
 prlimit --core=1:1 -- python3 -I - "$HERE" "$SCRATCH/staging" > "$SCRATCH/staging.out" 2>&1 <<'STAGING' || status=$?
 # The staging step of every harness that runs other suites from a private stage: each tracked
-# tests/*/regressions.sh that builds "$stage" and then runs from it (cd "$stage"). Its lines from
-# "stage=" up to that cd run alone, with this checkout as WL; nothing boots. Then every tracked
-# file that the staged suites' run.sh files source or run, and the files those source or run in
-# turn, must be in the stage. The list is derived from the staged scripts: a reference is
-# ". FILE", "sh FILE", "exec FILE" or "python3 [options] FILE", where FILE is "$WL/...",
-# "$HERE/..." or "$(dirname "$0")/..." (HERE as the script's own folder, or "$WL/..."), or a
-# variable the same file set to "$WL/<folder>". In a sourced file, the references inside a
-# function count when the sourcing script calls that function (or a counted function of the
-# same file does); the rest of a file counts whole. A reference that is no tracked file of this
-# checkout (a scratch or build path) is not a file the stage could hold.
-import os, re, subprocess, sys
+# tests/*/regressions.sh that builds "$stage" and runs from it (cd "$stage"). Its lines from
+# "stage=" up to that cd run alone, with this checkout as WL; nothing boots. Then:
+#   - every tracked file of tools/ is in the stage, as a regular file with its bytes and its
+#     executable bit (no harness changes one; one that did would name it here);
+#   - each suite it runs from the stage has its tests/ folder there, every tracked file alike;
+#   - so has each tests/ folder those folders' files name ("tests/way-<x>" or "../way-<x>/",
+#     comment lines of shell and Python files aside), and each that those name, and so on.
+# Controls: the check on copies of the first stage must fail with one tools/ file removed, with a
+# tests/ helper removed (a file of one staged folder that another's code names by its path), and
+# with the folder of a suite it runs removed.
+import os, re, shutil, stat, subprocess, sys
 from pathlib import Path
 
 root, scratch = Path(sys.argv[1]), Path(sys.argv[2])
-tracked = set(subprocess.check_output(['git', '-C', str(root), 'ls-files', '-z']).decode().split('\0'))
-REF = re.compile(r'(?:^|[\s;&|(`])(\.|sh|exec|python3)(?:\s+-[A-Za-z]+)*\s+'
-                 r'"?(\$WL|\$HERE|\$\(dirname "\$0"\)|\$[A-Z_]+)/([A-Za-z0-9_./-]+)"?')
-FUNCTION = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)\(\)\s*\{\s*$(.*?)^\}\s*$', re.M | re.S)
-SETVAR = re.compile(r'^\s*([A-Z_]+)="?\$WL/([A-Za-z0-9_./-]*)"?\s*$', re.M)
-HERE_DIR = re.compile(r'^\s*HERE="?\$\(cd "\$\(dirname "\$0"\)"(?: && pwd)?\)"?', re.M)
-HERE_WL = re.compile(r'^\s*HERE="?\$WL/([A-Za-z0-9_./-]+)"?\s*$', re.M)
+modes = {}
+for entry in subprocess.check_output(['git', '-C', str(root), 'ls-files', '-s', '-z']).decode().split('\0'):
+    if entry:
+        info, path = entry.split('\t', 1)
+        modes[path] = info.split()[0]
+TOOLS = sorted(p for p in modes if p.startswith('tools/'))
+FOLDER = re.compile(r'tests/(way-[a-z0-9-]+)|\.\./(way-[a-z0-9-]+)/')
+SUITE_RUN = re.compile(r'tests/(way-[a-z0-9-]+)/run\.sh|\'(way-[a-z0-9-]+) [a-z]+\'')
 
 
-def shell(rel):
-    """A shell script: a .sh file (sourced ones have no #! line), or one whose #! line is sh."""
-    if rel.endswith('.sh'):
-        return True
-    first = (root / rel).read_text(errors='replace').split('\n', 1)[0]
-    return first.startswith('#!/bin/sh') or first.startswith('#!/bin/bash')
+def folder_files(name):
+    return sorted(p for p in modes if p.startswith(f'tests/{name}/'))
 
 
-def code(text):
-    """The text without its comment lines."""
-    return re.sub(r'(?m)^[ \t]*#.*$', '', text)
-
-
-def refs(rel, text):
-    """(command, path) of each reference in text, a part of the tracked shell script rel."""
-    whole = (root / rel).read_text(errors='replace')
-    folder = str(Path(rel).parent)
-    variables = {name: path.rstrip('/') for name, path in SETVAR.findall(whole)}
-    here = folder if HERE_DIR.search(whole) else None
-    m = HERE_WL.search(whole)
-    if m:
-        here = m.group(1).rstrip('/')
+def named_folders(name):
+    """The tests/ folders the tracked files of tests/<name> name in their code."""
     found = set()
-    for command, base, path in REF.findall(text):
-        if base == '$WL':
-            at = path
-        elif base == '$HERE':
-            if here is None:
-                continue
-            at = f'{here}/{path}'
-        elif base.startswith('$(dirname'):
-            at = f'{folder}/{path}'
-        elif base[1:] in variables:
-            at = f'{variables[base[1:]]}/{path}'.lstrip('/')
-        else:
-            continue
-        at = os.path.normpath(at)
-        if at in tracked:
-            found.add((command, at))
+    for rel in folder_files(name):
+        text = (root / rel).read_text(errors='replace')
+        if rel.endswith(('.sh', '.py')):
+            text = re.sub(r'(?m)^[ \t]*#.*$', '', text)
+        for a, b in FOLDER.findall(text):
+            other = a or b
+            if folder_files(other):
+                found.add(other)
     return found
 
 
-def needs(rel, callers):
-    """(command, path) the script rel sources or runs. callers: the texts of the scripts that
-    source it, or None when it is run (then all of it counts)."""
-    text = code((root / rel).read_text(errors='replace'))
-    functions = {m.group(1): m.group(2) for m in FUNCTION.finditer(text)}
-    if callers is None or not functions:
-        return refs(rel, text)
-    top = FUNCTION.sub('', text)
-    used = set()
-    pending = [code(t) for t in callers] + [top]
-    while pending:
-        part = pending.pop()
-        for name, body in functions.items():
-            if name not in used and re.search(r'(?<![A-Za-z0-9_])' + name + r'(?![A-Za-z0-9_(])', part):
-                used.add(name)
-                pending.append(body)
-    return refs(rel, top + ''.join(functions[name] for name in used))
+def same(stage, rel):
+    """Why the stage's copy of the tracked file rel is not the checkout's, or None."""
+    copy = stage / rel
+    if copy.is_symlink() or not copy.is_file():
+        return 'missing'
+    if copy.read_bytes() != (root / rel).read_bytes():
+        return 'other bytes'
+    if bool(copy.stat().st_mode & stat.S_IXUSR) != (modes[rel] == '100755'):
+        return 'another mode'
+    return None
 
 
-harnesses = sorted(p for p in tracked if re.fullmatch(r'tests/[^/]+/regressions\.sh', p)
+def check(stage, suites):
+    faults = [f'{rel}: {why}' for rel in TOOLS for why in [same(stage, rel)] if why]
+    needed, todo = set(), list(suites)
+    while todo:
+        name = todo.pop()
+        if name not in needed:
+            needed.add(name)
+            todo.extend(named_folders(name) - needed)
+    for name in sorted(needed):
+        faults += [f'{rel}: {why}' for rel in folder_files(name) for why in [same(stage, rel)] if why]
+    return faults, needed
+
+
+harnesses = sorted(p for p in modes if re.fullmatch(r'tests/[^/]+/regressions\.sh', p)
                    and re.search(r'^cd "\$stage"$', (root / p).read_text(), re.M))
 if not harnesses:
     raise SystemExit('staging: no harness that runs suites from a stage')
-faults = []
+faults, first = [], None
 for harness in harnesses:
     lines = (root / harness).read_text().splitlines()
     start = next(i for i, line in enumerate(lines) if line.startswith('stage='))
     end = next(i for i, line in enumerate(lines) if line == 'cd "$stage"')
+    suites = sorted({a or b for a, b in SUITE_RUN.findall('\n'.join(lines[end:]))})
+    if not suites:
+        faults.append(f'{harness}: no suite it runs from the stage')
+        continue
     tmp = scratch / harness.split('/')[1]
     tmp.mkdir(parents=True, exist_ok=True)
     step = '\n'.join(['set -eu', 'WL=' + str(root)] + lines[start:end] + ['printf "%s\\n" "$stage"']) + '\n'
@@ -4532,37 +4520,56 @@ for harness in harnesses:
         faults.append(f'{harness}: its staging step exited {done.returncode}: {done.stderr.strip()[-300:]}')
         continue
     stage = Path(done.stdout.strip().splitlines()[-1])
-    suites = sorted(str(p.relative_to(stage)) for p in stage.glob('tests/*/run.sh'))
-    if not suites:
-        faults.append(f'{harness}: its stage holds no suite run.sh')
-        continue
-    # Each file with the texts that source it (None: run, so all of it counts).
-    reached, todo = {}, [(rel, None) for rel in suites]
-    while todo:
-        rel, caller = todo.pop()
-        if rel in reached and (reached[rel] is None or caller is not None and caller in reached[rel]):
-            continue
-        if caller is None:
-            reached[rel] = None
-        elif reached.get(rel, ()) is not None:
-            reached[rel] = reached.get(rel, ()) + (caller,)
-        if shell(rel):
+    wrong, needed = check(stage, suites)
+    print(f'staging: {harness}: runs {", ".join(suites)}; {len(TOOLS)} tools/ files and the tests/ '
+          f'folders {", ".join(sorted(needed))}: {len(wrong)} wrong')
+    if wrong:
+        faults.append(f'{harness}: the stage is not this checkout\'s: {"; ".join(wrong[:8])}'
+                      + (f' and {len(wrong) - 8} more' if len(wrong) > 8 else ''))
+    first = first or (stage, suites, needed)
+# The controls, on copies of the first stage.
+if first:
+    stage, suites, needed = first
+    # A helper: a tracked file of one staged folder that another staged folder's code names by
+    # its path (or by its folder's path), e.g. a header of tests/way-lsm/guest built into audit.
+    helpers = set()
+    for name in needed:
+        for rel in folder_files(name):
             text = (root / rel).read_text(errors='replace')
-            for command, at in needs(rel, reached[rel]):
-                todo.append((at, text if command == '.' else None))
-    seen = set(reached)
-    missing = sorted(rel for rel in seen if not (stage / rel).is_file())
-    if missing:
-        faults.append(f'{harness}: the staged suites source or run, but the stage lacks: {", ".join(sorted(missing))}')
-    print(f'staging: {harness}: {len(suites)} staged suites, {len(seen)} files sourced or run, '
-          f'{len(missing)} missing')
+            if rel.endswith(('.sh', '.py')):
+                text = re.sub(r'(?m)^[ \t]*#.*$', '', text)
+            for other, path in re.findall(r'tests/(way-[a-z0-9-]+)/([A-Za-z0-9_./-]*[A-Za-z0-9_])', text):
+                if other != name and other in needed:
+                    at = f'tests/{other}/{path}'
+                    helpers.update(p for p in modes if p == at or p.startswith(at + '/'))
+    helper = sorted(helpers)[0] if helpers else None
+    controls = [('a tools/ file removed', 'tools/kernel-variant.sh'),
+                ('a tests/ helper another staged suite names removed', helper),
+                ('the folder of a suite it runs removed', f'tests/{suites[-1]}')]
+    for what, rel in controls:
+        if rel is None:
+            faults.append(f'control "{what}": no such folder in the first stage')
+            continue
+        copy = scratch / 'control'
+        if copy.exists():
+            shutil.rmtree(copy)
+        shutil.copytree(stage, copy, symlinks=True)
+        target = copy / rel
+        if target.is_dir() and not target.is_symlink():
+            shutil.rmtree(target)
+        elif target.exists() or target.is_symlink():
+            target.unlink()
+        wrong, _ = check(copy, suites)
+        print(f'staging: control, {what} ({rel}): {len(wrong)} wrong')
+        if not any(w.startswith(rel) for w in wrong):
+            faults.append(f'control "{what}" ({rel}) passed')
 for fault in faults:
     print(f'staging: FAIL {fault}')
 if faults:
     raise SystemExit(1)
-print(f'staging: PASS ({len(harnesses)} harnesses)')
+print(f'staging: PASS ({len(harnesses)} harnesses, 3 controls)')
 STAGING
 sed 's/^/way-tools:   /' "$SCRATCH/staging.out"
-expect 0 "$status" "every staging harness gives its staged suites each file they source or run (exit status)"
+expect 0 "$status" "every staging harness stages all of tools/ and the tests/ folders its suites need, and its controls fail (exit status)"
 
 verdict_end || exit 1

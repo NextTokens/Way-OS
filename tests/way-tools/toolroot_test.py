@@ -1173,6 +1173,11 @@ class ToolrootCcTest(unittest.TestCase):
             lines = logical.splitlines()
             for index, line in enumerate(lines):
                 words = line.strip()
+                # A stage of the whole tracked tools/ tree carries all of the names below
+                # (tests/way-tools/run.sh, section 18, checks each staged file).
+                if 'ls-files -z tools' in words:
+                    staged.append(name)
+                    break
                 # A for-list copies only when a cp follows it in the loop's first lines.
                 loop_copies = words.startswith('for ') and any(
                     later.strip().startswith('cp ') or ' cp ' in later for later in lines[index:index + 4])
@@ -2366,9 +2371,13 @@ class HostRunFailClosedTest(unittest.TestCase):
     def test_regression_stages_carry_the_tool_root(self):
         for name in ('agentic', 'auditlog', 'desktop', 'image', 'prompt', 'secureboot', 'w1'):
             text = (ROOT / f'tests/way-{name}/regressions.sh').read_text(encoding='utf-8')
+            # A stage of the whole tracked tools/ tree holds the first three (section 18 of
+            # tests/way-tools/run.sh checks the stage); the tool root's link is the harness's own.
+            whole = 'ls-files -z tools' in text
             for needed in ('tools/toolroot-path.sh', 'tools/toolroot-run.sh', 'tools/toolroot-bin',
                            '"$stage/local/toolroot-debian"'):
-                self.assertIn(needed, text, name)
+                if not (whole and needed.startswith('tools/')):
+                    self.assertIn(needed, text, name)
 
     # (2) A library missing from the section is refused, never loaded from the machine.
     def test_a_missing_library_is_refused(self):

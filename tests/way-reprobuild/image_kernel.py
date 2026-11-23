@@ -351,26 +351,62 @@ def base_disk_test(image_kernel, parent):
             disk_made = out.exists() and bool(list(out.glob('*.qcow2*')))
             if not (result.returncode == 1 and why in result.stderr and not boots.exists() and not disk_made):
                 failures.append(f'prepare.sh makes the image-kernel base under a host kernel ({require}: {result.returncode} {result.stderr!r})')
-        # An earlier base disk and a layer on it, beside the new base: each named by what it
-        # stands on, neither changed.
+        # Beside the new base: an earlier base disk and a layer on it (each named by what it stands
+        # on), and what the advisory notes must survive without reading outside the folder or
+        # changing the result: a link to a disk elsewhere, a broken link, a corrupt disk, an
+        # unreadable one, and a regular disk whose backing file lies elsewhere.
         out.mkdir(parents=True, exist_ok=True)
         image = run(['sh', '-c', 'WL=$1; . "$WL/tools/instance/base.sh"; printf %s "$INSTANCE_IMAGE_REL"', 'sh', str(root)],
                     WL_INSTANCE_DIST='debian').stdout
-        for disk, backing in (('base.qcow2', image), ('desktop.qcow2', 'base.qcow2')):
-            subprocess.run(['qemu-img', 'create', '-q', '-f', 'qcow2', '-F', 'qcow2', '-b', backing, disk, '12G'],
-                           cwd=out, check=True)
-        earlier = {d: (out / d).read_bytes() for d in ('base.qcow2', 'desktop.qcow2')}
+        outside = Path(scratch) / 'outside'
+        outside.mkdir()
+        image_abs = str((out / image).resolve())
+
+        def qcow2(path, backing):
+            subprocess.run(['qemu-img', 'create', '-q', '-f', 'qcow2', '-F', 'qcow2', '-b', backing, str(path), '12G'],
+                           cwd=path.parent, check=True)
+        qcow2(out / 'base.qcow2', image)
+        qcow2(out / 'desktop.qcow2', 'base.qcow2')
+        qcow2(outside / 'ext-base.qcow2', image_abs)
+        qcow2(outside / 'ext-layer.qcow2', 'ext-base.qcow2')
+        (out / 'linked.qcow2').symlink_to(outside / 'ext-layer.qcow2')
+        (out / 'broken.qcow2').symlink_to(Path(scratch) / 'nowhere.qcow2')
+        qcow2(out / 'corrupt.qcow2', 'base.qcow2')
+        with open(out / 'corrupt.qcow2', 'r+b') as stream:
+            stream.truncate(72)
+        qcow2(out / 'unreadable.qcow2', 'base.qcow2')
+        (out / 'unreadable.qcow2').chmod(0)
+        qcow2(out / 'escaping.qcow2', str(outside / 'ext-base.qcow2'))
+        earlier = {d.name: d.read_bytes() for d in out.iterdir() if d.is_file() and not d.is_symlink()
+                   and d.name != 'unreadable.qcow2'}
+        # Every file qemu-img is asked about, through a wrapper ahead of it on PATH.
+        wrap = Path(scratch) / 'wrap'
+        wrap.mkdir()
+        calls = Path(scratch) / 'qemu-img.calls'
+        real_qemu_img = shutil.which('qemu-img')
+        (wrap / 'qemu-img').write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{calls}"\nexec "{real_qemu_img}" "$@"\n')
+        (wrap / 'qemu-img').chmod(0o755)
         # WL_KERNEL_OUT unset: the image's own kernel, the default.
-        result = prepare(None)
-        notes = [l for l in result.stderr.splitlines() if l.startswith('prepare: note: ')]
-        if notes != [f'prepare: note: base.qcow2 is an earlier base disk; it is kept for any run that holds it, '
-                     f'and the name base is now {name}.qcow2',
-                     f'prepare: note: desktop.qcow2 stands on the base disk base.qcow2, not on {name}.qcow2; '
-                     'make it again to have it on the new base'] \
-                or any((out / d).read_bytes() != b for d, b in earlier.items()):
-            failures.append(f'prepare.sh does not name what the other disks stand on, or changes them ({notes!r})')
-        for d in earlier:
-            (out / d).unlink()
+        result = prepare(None, PATH=f'{wrap}:{os.environ["PATH"]}')
+        (out / 'unreadable.qcow2').chmod(0o644)
+        notes = {l.split(': ', 2)[2] for l in result.stderr.splitlines() if l.startswith('prepare: note: ')}
+        want = {f'base.qcow2 is an earlier base disk; it is kept for any run that holds it, and the name base is now {name}.qcow2',
+                f'desktop.qcow2 stands on the base disk base.qcow2, not on {name}.qcow2; make it again to have it on the new base',
+                'linked.qcow2 is a link: not read', 'broken.qcow2 is a link: not read',
+                f'escaping.qcow2: its chain leaves this folder at {outside / "ext-base.qcow2"} (a link, a missing file or a file elsewhere): not followed'}
+        unread = {n for n in notes if n.startswith(('cannot read corrupt.qcow2: ', 'cannot read unreadable.qcow2: '))}
+        read_outside = [c for c in (calls.read_text().splitlines() if calls.exists() else []) if str(outside) in c]
+        if not (result.returncode == 0 and 'prepare: PASS' in result.stderr + result.stdout
+                and (out / f'{name}.qcow2.record').is_file()
+                and (out / f'{name}.qcow2.record').read_text().endswith(
+                    'made-under boot-kernel ' + run(['sh', str(SCRIPT), '--identity', str(image_kernel)]).stdout)
+                and want <= notes and len(unread) == 2 and notes == want | unread and not read_outside
+                and all((out / d).read_bytes() == b for d, b in earlier.items())):
+            failures.append(f'prepare.sh beside links, a corrupt, an unreadable and an escaping disk: exit {result.returncode}, '
+                            f'notes {sorted(notes)!r}, read outside {read_outside!r}, stderr {result.stderr[-400:]!r}')
+        for d in list(out.iterdir()):
+            if d.name not in (f'{name}.qcow2', f'{name}.qcow2.record', 'seed.img'):
+                d.unlink()
         record = out / f'{name}.qcow2.record'
         ident = run(['sh', str(SCRIPT), '--identity', str(image_kernel)]).stdout.strip()
         if not (result.returncode == 0 and boots.read_text() == 'booted\n' and (out / f'{name}.qcow2').is_file()

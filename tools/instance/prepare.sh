@@ -121,6 +121,53 @@ rm -f "$BASE.new"
     -b "$INSTANCE_IMAGE_REL" \
     "$(basename "$BASE").new" "${WL_INSTANCE_DISK_SIZE:-12G}")
 
+# disk_notes: what each other disk of the folder stands on, for the reader (it never changes a
+# disk or the result). An earlier base disk stays for any run that holds it and is no longer the
+# name "base"; a layer keeps its own base, so a runner that wants the new base needs it made
+# again. Read safely: a link is not read; a regular file of the folder is read one header at a
+# time (qemu-img info -U, which opens no backing file), and its chain is followed only while each
+# backing file is a regular file of this folder, not a link, up to the pinned image, where it
+# ends; a chain that leaves the folder is not followed further. Any error is a note, never a stop.
+disk_notes() {
+    set +e
+    _out_p=$(cd -P -- "$OUT" && pwd -P) || return 0
+    _image_p=$(readlink -f -- "$INSTANCE_IMAGE")
+    for _disk in "$OUT"/*.qcow2; do
+        _name=${_disk##*/}
+        [ "$_disk" != "$BASE" ] || continue
+        if [ -L "$_disk" ]; then echo "prepare: note: $_name is a link: not read" >&2; continue; fi
+        [ -e "$_disk" ] || continue
+        [ -f "$_disk" ] || { echo "prepare: note: $_name is not a regular file: not read" >&2; continue; }
+        _cur=$_disk _hops=0 _say=
+        while [ -z "$_say" ]; do
+            _hops=$((_hops + 1))
+            [ "$_hops" -le 16 ] || { _say="$_name: a chain of more than 16 disks: not followed further"; break; }
+            _info=$(qemu-img info -U -- "$_cur" 2>&1) ||
+                { _say="cannot read ${_cur##*/}: $(printf '%s\n' "$_info" | tail -n 1)"; break; }
+            _back=$(printf '%s\n' "$_info" | sed -n 's/^backing file: //p' | sed 's/ (actual path: .*)$//' | head -n 1)
+            if [ -z "$_back" ]; then
+                _say="$_name ends at ${_cur##*/}, not at the pinned image: not a disk of this base"; break
+            fi
+            case "$_back" in /*) _next=$_back ;; *) _next=${_cur%/*}/$_back ;; esac
+            if [ -e "$_next" ] && [ "$(readlink -f -- "$_next")" = "$_image_p" ]; then
+                if [ "$_hops" -eq 1 ]; then
+                    _say="$_name is an earlier base disk; it is kept for any run that holds it, and the name base is now ${BASE##*/}"
+                else
+                    _say="$_name stands on the base disk ${_cur##*/}, not on ${BASE##*/}; make it again to have it on the new base"
+                fi
+                break
+            fi
+            _dir_p=$(cd -P -- "${_next%/*}" 2> /dev/null && pwd -P)
+            if [ "$_dir_p" != "$_out_p" ] || [ -L "$_next" ] || [ ! -f "$_next" ]; then
+                _say="$_name: its chain leaves this folder at $_back (a link, a missing file or a file elsewhere): not followed"; break
+            fi
+            _cur=$_next
+        done
+        echo "prepare: note: $_say" >&2
+    done
+    return 0
+}
+
 status=0
 sh "$HERE/boot.sh" prepare "$BASE.new" "$LOG" \
     -drive "file=$OUT/seed.img,if=virtio,format=raw,readonly=on" > "$RUN/qemu.log" 2>&1 || status=$?
@@ -136,22 +183,9 @@ if [ "$status" -eq 0 ] && grep -q '^WAY-PREPARED' "$RUN/serial.txt" &&
     TMPDIR="$RUN" sh "$WL/tools/judge-log.sh" --console "$RUN/serial.txt" >&2; then
     mv "$BASE.new" "$BASE"
     base_record prepare
-    # The other disks of the folder, by what each stands on (its chain of backing files): an
-    # earlier base disk stays for any run that holds it and is never reached by the name "base"
-    # again; a layer keeps its own base, so a runner that wants the new base needs it made again.
-    for disk in "$OUT"/*.qcow2; do
-        [ "$disk" != "$BASE" ] || continue
-        chain=$(qemu-img info -U --backing-chain "$disk" 2>/dev/null | sed -n 's/^image: //p')
-        count=$(printf '%s\n' "$chain" | grep -c .)
-        if [ "$count" -lt 2 ]; then
-            echo "prepare: note: $(basename "$disk") cannot be read as a disk of this base" >&2
-        elif [ "$count" -eq 2 ]; then
-            echo "prepare: note: $(basename "$disk") is an earlier base disk; it is kept for any run that holds it, and the name base is now $(basename "$BASE")" >&2
-        else
-            stands=$(printf '%s\n' "$chain" | sed -n "$((count - 1))p")
-            echo "prepare: note: $(basename "$disk") stands on the base disk $(basename "$stands"), not on $(basename "$BASE"); make it again to have it on the new base" >&2
-        fi
-    done
+    # Advisory notes on the other disks of the folder (disk_notes, above): only now, with the base
+    # in place and recorded, and in a subshell whose failure never changes this exit status.
+    ( disk_notes ) || echo "prepare: note: the notes on the other disks stopped early (status $?)" >&2
     echo "prepare: PASS, $BASE ($LOG), base $INSTANCE_DIST $WL_INSTANCE_RELEASE $WL_INSTANCE_SERIAL"
     exit 0
 fi

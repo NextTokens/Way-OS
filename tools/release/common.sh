@@ -23,10 +23,12 @@ export WL_KERNEL_OUT="${WL_KERNEL_OUT:-$WL/local/build/kernel-release}"
 export WL_KERNEL_BUILD_IN_LANE=release
 export TMPDIR="$WL_SECUREBOOT_SCRATCH"
 export PYTHONDONTWRITEBYTECODE=1
-# On the earlier base, the firmware and PE libraries image/secureboot/prepare.sh unpacks into the
-# scratch; on Debian none (the release steps that use them run in the builder guest, with Debian's).
+# No firmware or PE library of this machine's is put on PYTHONPATH: the release steps that use
+# them run in the builder guest, with Debian's. The release scripts are the Debian base's alone.
 case "${WL_INSTANCE_DIST:-debian}" in
-ubuntu) export PYTHONPATH="$WL_SECUREBOOT_SCRATCH/tools/usr/lib/python3/dist-packages" ;;
+debian) ;;
+*) echo "way-release: WL_INSTANCE_DIST is debian, not $WL_INSTANCE_DIST: the earlier base's release path has left the tree" >&2
+   exit 2 ;;
 esac
 # Every scratch, and every folder the release scripts remove recursively, lies strictly under
 # local/tmp/way-releasekeys. release_contained <path> checks one: an absolute path with no ., .. or

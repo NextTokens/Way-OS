@@ -2501,8 +2501,20 @@ status=0
 (cd "$SCRATCH" && env WL_INSTANCE_DIST=fedora sh "$HERE/services/agentic/image.sh") > "$SCRATCH/run.out" 2>&1 || status=$?
 got=refused
 [ "$status" -eq 2 ] || got="exit status $status"
-grep -q -F "WL_INSTANCE_DIST is ubuntu or debian, not fedora" "$SCRATCH/run.out" || got="$got, without the selected base: $(tail -n 1 "$SCRATCH/run.out")"
+grep -q -F "WL_INSTANCE_DIST is debian, not fedora: the earlier base's agentic image has left the tree" "$SCRATCH/run.out" || got="$got, without the selected base: $(tail -n 1 "$SCRATCH/run.out")"
 expect refused "$got" "agentic image refuses an unsupported base before it does anything"
+# The release scripts run directly: the earlier base is refused by name before the script reads
+# its scratch from the environment or imports what that base's path needed.
+for script in run.py permissive.py host.py; do
+    status=0
+    (cd "$SCRATCH" && env -u WL_SECUREBOOT_SCRATCH -u WL_SECUREBOOT_OUT -u WL_KERNEL_OUT WL_INSTANCE_DIST=ubuntu \
+        python3 -B "$HERE/tests/way-release/$script") > "$SCRATCH/run.out" 2>&1 || status=$?
+    got=refused
+    [ "$status" -eq 1 ] || got="exit status $status"
+    grep -q -F "WL_INSTANCE_DIST is debian, not ubuntu: the earlier base's release path has left the tree" "$SCRATCH/run.out" ||
+        got="$got, without the refusal: $(tail -n 1 "$SCRATCH/run.out")"
+    expect refused "$got" "tests/way-release/$script run directly refuses WL_INSTANCE_DIST=ubuntu by name before it reads anything"
+done
 status=0
 (cd "$SCRATCH" && env WL_INSTANCE_DIST=fedora sh "$HERE/image/build.sh") > "$SCRATCH/run.out" 2>&1 || status=$?
 got=refused

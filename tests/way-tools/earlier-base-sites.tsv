@@ -29,14 +29,6 @@ image/build-console.py	1	comparison	if base != 'ubuntu':
 image/builder.sh	1	comparison	if id ubuntu >/dev/null 2>&1; then userdel -r ubuntu; fi
 image/builder.sh	1	comparison	loginctl terminate-user ubuntu || :
 image/guest/boot-purge.sh	1	comparison	rm -rf /boot/efi/EFI/ubuntu /boot/efi/EFI/BOOT
-services/agentic/image.sh	1	refusal	*) echo "services/agentic/image.sh: WL_INSTANCE_DIST is ubuntu or debian, not $DIST" >&2; exit 2 ;;
-services/agentic/image.sh	1	comparison	[ "$DIST" != ubuntu ] || qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$WL_IMAGE_OUT/way-agentic.new.qcow2"
-services/agentic/image.sh	1	comparison	[ "$DIST" = ubuntu ] || builder_dir=$WL/local/build/instance-debian
-services/agentic/image.sh	1	comparison	[ "$DIST" = ubuntu ] || python3 -I image/packages/check.py --payload "$payload"
-services/agentic/image.sh	1	comparison	[ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || . "$WL/tools/toolroot-path.sh"  # the tool root's qemu-img (and the rest of tools/toolroot-bin) by name, on the Debian base
-services/agentic/image.sh	8	comparison	if [ "$DIST" = ubuntu ]; then
-services/agentic/image.sh	1	comparison	ubuntu:0|debian:0) ;;
-services/agentic/image.sh	1	refusal	ubuntu|debian) ;;
 tests/way-apparmor/guard_test.sh	1	comparison	[ "$WAY_DIST" = ubuntu ] || \\'
 tests/way-apparmor/guard_test.sh	1	comparison	[ "$WAY_DIST" = ubuntu ] || {
 tests/way-brand/brand_test.py	1	selection	alternatives(tree, work / 'ubuntu-alternatives', 'ubuntu')
@@ -55,7 +47,6 @@ tests/way-brand/check_test.py	2	selection	osrel = brand.os_release(brand.conf(ba
 tests/way-brand/check_test.py	1	selection	strict, out = run_check(disk, '--base', 'ubuntu')
 tests/way-brand/check_test.py	1	selection	values = brand.conf(base='ubuntu')
 tests/way-brand/gate_test.py	2	comparison	('debian', 2, False), ('ubuntu', 0, True), ('ubuntu', 3, False)):
-tests/way-brand/gate_test.py	1	comparison	('services/agentic/image.sh', 'python3 image/brand-check.py --base "$DIST" ', ('debian', 'ubuntu')),
 tests/way-egress/host_test.py	1	selection	p = subprocess.run(LIMITED + ['20', sys.executable, '-I', str(tools.relay), '--print-list', 'ubuntu'],
 tests/way-image/apparmor-control.sh	1	refusal	*) echo "apparmor control: WL_INSTANCE_DIST is debian or ubuntu, not $WL_INSTANCE_DIST" >&2; exit 2 ;;
 tests/way-image/apparmor-control.sh	1	comparison	ubuntu) step='python3 -I packages/guest.py sync make gcc libc6-dev libcurl4-openssl-dev' ;;
@@ -70,22 +61,22 @@ tests/way-image/walk.py	1	refusal	if BASE not in ('ubuntu', 'debian'):
 tests/way-image/walk.py	1	comparison	script = (self.FLUSH_SCRIPT if BASE == 'ubuntu' else self.FLUSH_SCRIPT_DEBIAN).format(token=self.flush_token)
 tests/way-image/walk.py	1	comparison	suffix = '' if BASE == 'ubuntu' else '-' + BASE
 tests/way-packages/selftest.py	1	refusal	code, text = run_check(good, 'standard', manifest_path, 'ubuntu')
-tests/way-packages/selftest.py	1	comparison	elif line == 'else' and side == 'ubuntu':
 tests/way-packages/selftest.py	1	comparison	for base in ('ubuntu', 'debian', 'debian-fresh'):
 tests/way-packages/selftest.py	1	comparison	if base != 'ubuntu':
-tests/way-packages/selftest.py	1	comparison	side = 'ubuntu'
-tests/way-release/guest_release_test.py	1	selection	check('on the earlier base its scratch libraries are', 'tools/usr/lib/python3/dist-packages' in python_path('ubuntu'))
-tests/way-release/host.py	1	comparison	if os.environ.get('WL_INSTANCE_DIST', 'debian') == 'ubuntu':
-tests/way-release/retire-test.sh	1	selection	env WL_INSTANCE_DIST=ubuntu python3 tests/way-release/host.py > "$base/host.log" 2>&1 &
+tests/way-release/guest_release_test.py	1	refusal	for base in ('debian', 'ubuntu'):
+tests/way-release/retire-test.sh	1	refusal	[ "$status" -ne 0 ] || fail 'the host test ran with WL_INSTANCE_DIST=ubuntu'
+tests/way-release/retire-test.sh	1	refusal	env WL_INSTANCE_DIST=ubuntu python3 tests/way-release/host.py > "$base/host.log" 2>&1 || status=$?
 tests/way-reprobuild/kernel_boot_test.py	1	refusal	result, booted, built = run(['sh', name, '--stage-only'], WL_INSTANCE_DIST='ubuntu')
 tests/way-reprobuild/selftest.py	1	refusal	refused(stage('earlier', dist=False, base='ubuntu', body=b''), 'does not declare dist=debian')
 tests/way-reprobuild/selftest.py	1	refusal	refused(stage('mixed-base', base='ubuntu'), 'base file does not say debian')
 tests/way-reprobuild/two-builds.sh	1	refusal	case "$base" in ubuntu|debian) ;; *) echo "two-builds: WL_INSTANCE_DIST is ubuntu or debian, not $base" >&2; exit 2 ;; esac
 tests/way-seats/walk.py	1	comparison	elif walk.BASE == 'ubuntu':
 tests/way-tools/base_sites.py	1	refusal	OLD = 'ubu' + 'ntu'
+tests/way-tools/run.sh	1	refusal	(cd "$SCRATCH" && env -u WL_SECUREBOOT_SCRATCH -u WL_SECUREBOOT_OUT -u WL_KERNEL_OUT WL_INSTANCE_DIST=ubuntu \
 tests/way-tools/run.sh	1	comparison	entry == "w1-quota-kill" && /^scope: / { print "scope: base:ubuntu&suite:way-w1"; next } { print }' "$HERE/tools/kernel-log.allow" > "$SCRATCH/w1-joined.allow"
+tests/way-tools/run.sh	1	refusal	expect refused "$got" "tests/way-release/$script run directly refuses WL_INSTANCE_DIST=ubuntu by name before it reads anything"
 tests/way-tools/run.sh	1	comparison	for selector in debian unset ubuntu fedora; do
-tests/way-tools/run.sh	1	refusal	grep -q -F "WL_INSTANCE_DIST is ubuntu or debian, not fedora" "$SCRATCH/run.out" || got="$got, without the selected base: $(tail -n 1 "$SCRATCH/run.out")"
+tests/way-tools/run.sh	1	refusal	grep -q -F "WL_INSTANCE_DIST is debian, not ubuntu: the earlier base's release path has left the tree" "$SCRATCH/run.out" ||
 tests/way-tools/run.sh	1	refusal	if re.search(r'"\$DIST" = ubuntu|WL_INSTANCE_DIST:-ubuntu', (root / 'image/build.sh').read_text()):
 tests/way-tools/run.sh	1	comparison	print(' '.join(str(names.fits(w, 'payload:desktop')) for w in ('payload:desktop&', '&payload:desktop', 'payload:desktop&&base:ubuntu', 'payload:desktop&base:ubuntu')))
 tests/way-tools/run.sh	1	vendor-word	printf '%s\n' "efi: EFI v2.7 by Ubuntu distribution of EDK II" "efi: SMBIOS=0x7b9d0000 TPMFinalLog=0x7bbd7000 ACPI=0x7bb7e000 MEMATTR=0x79eba018" > "$SCRATCH/lines"
@@ -96,9 +87,6 @@ tests/way-tools/run.sh	1	refusal	refused "$SCRATCH/payload-debian" "the retired 
 tests/way-variants/selftest.sh	1	comparison	[ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || debian=1
 tools/preview/package	1	comparison	if ! builder_guest_inside "$WL/tools" && [ "${WL_INSTANCE_DIST:-debian}" != ubuntu ]; then
 tools/publish-check.py	1	vendor-word	if len(host) >= 5 and host.lower() not in ("localhost", "ubuntu", "debian", "runner"):
-tools/release/build-test-image.sh	1	refusal	*) echo "way-release: no release test image for the base WL_INSTANCE_DIST=$DIST (ubuntu or debian)" >&2; exit 2 ;;
-tools/release/build-test-image.sh	1	comparison	ubuntu) pin=image/guest/way-boot.pref; issuer=$tool ;;
-tools/release/common.sh	1	comparison	ubuntu) export PYTHONPATH="$WL_SECUREBOOT_SCRATCH/tools/usr/lib/python3/dist-packages" ;;
 tools/release/resign-image.py	1	refusal	if os.environ.get('WL_INSTANCE_DIST') != 'ubuntu' and not builder_guest.inside():
 tools/release/resign-image.py	1	comparison	if os.environ.get('WL_INSTANCE_DIST') == 'ubuntu':
 tools/release/ship-enrolment.py	1	comparison	if os.environ.get('WL_INSTANCE_DIST') != 'ubuntu' and not builder_guest.inside():

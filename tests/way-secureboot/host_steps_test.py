@@ -8,10 +8,9 @@ fixtures.py) and the scripts that run only inside a guest (their first lines say
 "Runs only as root inside"). A line that calls the package downloader (apt-get or apt, download or source;
 an install runs only in a guest, which is refused one elsewhere), the signer (sbsign), the UKI
 assembler (ukify, called or named by its path) or the variable store tool (virt-fw-vars) fails the
-test, unless it lies in a region marked `<earlier-base>` ... `</earlier-base>` (the earlier base's
-own steps, removed with it by unit B10), or `<in-guest>` ... `</in-guest>` (the text of a step the
-script hands to a builder guest, tools/release/guest-step-run.sh)
-or the script is in OUTSTANDING below, each named with its reason; a listed script with no such
+test, unless it lies in the text of a step the script hands to a builder guest
+(tools/release/guest-step-run.sh), or the script is in OUTSTANDING below (the earlier base's marked
+regions have left the tree with it: a region marked `<earlier-base>` is no exemption any more), each named with its reason; a listed script with no such
 line any more fails too, so the list only shrinks. Comment lines are skipped. And: the refusal
 walk (tests/way-secureboot/refusals.sh) fails loudly, with the probe build's own error and a
 verdict line, when that build fails; the audit-quote and release-quote walks take their UKIs from
@@ -135,15 +134,10 @@ def whole_python(text):
 
 
 def hits(text, exempt=frozenset()):
-    found, earlier = [], False
+    found = []
     for number, line in enumerate(text.splitlines(), 1):
         stripped = line.strip()
-        if '<earlier-base>' in stripped:
-            earlier = True
-        if '</earlier-base>' in stripped:
-            earlier = False
-            continue
-        if earlier or number in exempt or stripped.startswith('#'):
+        if number in exempt or stripped.startswith('#'):
             continue
         for kind, pattern in (('package download', DOWNLOAD), ('host signing', SIGN), ('host UKI assembly', UKIFY),
                               ('variable store', VARS), ('release signing', RELEASE), ('module signing', SIGN_FILE)):
@@ -194,7 +188,8 @@ def main():
                  'python3 "$TOOLS/usr/lib/systemd/ukify" build \\', "command('python3', tr_root / 'usr/lib/systemd/ukify', 'build',",
                  'ukify build --linux=k', "subprocess.run(['ukify', 'build'])"):
         check(f'a script with "{line[:30]}" is found', hits(line + '\n') != [])
-    check('a marked earlier-base region is not', hits('# <earlier-base>\nsbsign --key k\n# </earlier-base>\n') == [])
+    check('a region marked as the earlier base\'s is found (no exemption is left)',
+          hits('# <earlier-base>\nsbsign --key k\n# </earlier-base>\n') != [])
     check('a host module signature with sign-file is found',
           hits('"$WL_KERNEL_OUT/scripts/sign-file" sha256 k c m.ko\n') != [] and
           hits("command(KERNEL / 'scripts/sign-file', 'sha256', key, cert, ko)\n") != [])

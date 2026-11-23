@@ -11,6 +11,11 @@ import secrets
 import shutil
 import subprocess
 import sys
+# The release path is Debian's alone: a direct run on another base is refused by name here,
+# before anything below reads the environment or imports a module the base would need.
+if __name__ == '__main__' and os.environ.get('WL_INSTANCE_DIST', 'debian') != 'debian':
+    sys.exit(f"way-release run: WL_INSTANCE_DIST is debian, not {os.environ['WL_INSTANCE_DIST']}: "
+             "the earlier base's release path has left the tree")
 sys.path.append(str(Path(__file__).resolve().parents[2] / 'tools'))
 import toolroot_path  # noqa: E402,F401  tools/toolroot-bin first in PATH: the tool root's qemu-img
 
@@ -111,55 +116,33 @@ def main():
         next_signed = run / 'next.signed.efi'
         next_manifest = run / 'next.manifest'
         revoked = run / 'revoked.fd'
-        if os.environ.get('WL_INSTANCE_DIST', 'debian') == 'debian':
-            # Owner decision 10: the next release UKI (its SBAT generation raised and signed with
-            # the kernel-next subkey through the gate) and the revocation of the old one in the
-            # variable store are made in a builder guest (tools/release/guest-step-run.sh).
-            # Only what the step uses: the hierarchy's certificates, the approval and kernel-next keys.
-            step_keys = run / 'rotation-keys'
-            step_keys.mkdir(mode=0o700)
-            for cert in KEYS.glob('*.crt'):
-                shutil.copyfile(cert, step_keys / cert.name)
-            for role in ('approval', 'kernel-next'):
-                shutil.copyfile(KEYS / (role + '.key'), step_keys / (role + '.key'))
-                (step_keys / (role + '.key')).chmod(0o600)
-            try:
-                out = guest_step.run('release-rotation', run / 'rotation', ROTATION,
-                                     {'old.efi': old_uki, 'enrolled.fd': vars_file}, keys=step_keys)
-            finally:
-                shutil.rmtree(step_keys)
-            for name, target in (('next.unsigned.efi', next_unsigned), ('next.signed.efi', next_signed),
-                                 ('revoked.fd', revoked), ('next.sbat', run / 'next.sbat')):
-                shutil.copyfile(out / name, target)
-            for record in (out / 'gate').iterdir():
-                shutil.copyfile(record, run / record.name)
-            assert way_generation(sections(next_unsigned)['.sbat']) == 2, \
-                'rotated UKI did not carry the new SBAT component generation'
-            command('python3', ROOT / 'tools/product-kernel.py', '--uki', next_signed, old_kernel,
-                    'rotated release UKI')
-            copy_in(raw, next_signed, '/EFI/Linux/way.efi')
-            command('qemu-img', 'convert', '-O', 'qcow2', raw, next_disk)
-        else:
-            # <earlier-base> the earlier base only (unit B10 removes it): made here.
-            shutil.copyfile(old_uki, next_unsigned)
-            command('sbattach', '--remove', next_unsigned)
-            command('python3', ROOT / 'tools/release/release.py', 'sbat-set',
-                    next_unsigned, next_unsigned, '--generation', '2')
-            assert way_generation(sections(next_unsigned)['.sbat']) == 2, \
-                'rotated UKI did not carry the new SBAT component generation'
-            command('python3', ROOT / 'tools/release/release.py', 'manifest-create', KEYS,
-                    next_manifest, next_unsigned)
-            command('python3', ROOT / 'tools/release/release.py', 'sign-efi', KEYS,
-                    'kernel', next_unsigned, next_signed, '--name', 'kernel-next',
-                    '--manifest', next_manifest)
-            command('python3', ROOT / 'tools/product-kernel.py', '--uki', next_signed, old_kernel,
-                    'rotated release UKI')
-            copy_in(raw, next_signed, '/EFI/Linux/way.efi')
-            command('qemu-img', 'convert', '-O', 'qcow2', raw, next_disk)
-            command('python3', ROOT / 'tools/release/release.py', 'revoke', KEYS,
-                    vars_file, revoked, run / 'next.sbat',
-                    SCRATCH / 'tools/usr/bin/virt-fw-vars', '--uki', old_uki, '--generation', '2')
-            # </earlier-base>
+        # Owner decision 10: the next release UKI (its SBAT generation raised and signed with
+        # the kernel-next subkey through the gate) and the revocation of the old one in the
+        # variable store are made in a builder guest (tools/release/guest-step-run.sh).
+        # Only what the step uses: the hierarchy's certificates, the approval and kernel-next keys.
+        step_keys = run / 'rotation-keys'
+        step_keys.mkdir(mode=0o700)
+        for cert in KEYS.glob('*.crt'):
+            shutil.copyfile(cert, step_keys / cert.name)
+        for role in ('approval', 'kernel-next'):
+            shutil.copyfile(KEYS / (role + '.key'), step_keys / (role + '.key'))
+            (step_keys / (role + '.key')).chmod(0o600)
+        try:
+            out = guest_step.run('release-rotation', run / 'rotation', ROTATION,
+                                 {'old.efi': old_uki, 'enrolled.fd': vars_file}, keys=step_keys)
+        finally:
+            shutil.rmtree(step_keys)
+        for name, target in (('next.unsigned.efi', next_unsigned), ('next.signed.efi', next_signed),
+                             ('revoked.fd', revoked), ('next.sbat', run / 'next.sbat')):
+            shutil.copyfile(out / name, target)
+        for record in (out / 'gate').iterdir():
+            shutil.copyfile(record, run / record.name)
+        assert way_generation(sections(next_unsigned)['.sbat']) == 2, \
+            'rotated UKI did not carry the new SBAT component generation'
+        command('python3', ROOT / 'tools/product-kernel.py', '--uki', next_signed, old_kernel,
+                'rotated release UKI')
+        copy_in(raw, next_signed, '/EFI/Linux/way.efi')
+        command('qemu-img', 'convert', '-O', 'qcow2', raw, next_disk)
         assert way_generation((run / 'next.sbat').read_text()) == 2, \
             'SBAT component_generation did not advance'
         shutil.copyfile(revoked, vars_file)

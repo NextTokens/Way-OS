@@ -622,26 +622,15 @@ env -u WL_KERNEL_GUEST_BOOT -u WL_GUEST_STEP_KERNEL WL_INSTANCE_DIST=debian WL_K
 [ "$status" -ne 0 ] || fail 'the Debian host test passed without a builder kernel'
 staged=$(ls -d "$WL"/local/tmp/way-releasekeys/host-guest-* 2>/dev/null | sort | comm -13 "$base/before-guest" -)
 [ -z "$staged" ] || fail "the Debian host test left its staged folder: $staged"
-# The earlier base (unit B10 removes it) makes its throwaway hierarchy here: interrupted while it
-# exists. Selected for this one command, as the Debian case above is; no default of this test.
+# The earlier base's host test, which made a throwaway hierarchy here, has left the tree: an explicit
+# selection of it is refused before any key is made, naming the removal.
 ls -d "$WL"/local/tmp/way-releasekeys/host-* 2>/dev/null | sort > "$base/before" || :
-env WL_INSTANCE_DIST=ubuntu python3 tests/way-release/host.py > "$base/host.log" 2>&1 &
-host=$!
-n=0
-while [ "$n" -lt 600 ]; do
-    work=$(ls -d "$WL"/local/tmp/way-releasekeys/host-* 2>/dev/null | sort | comm -13 "$base/before" - | head -1)
-    [ -z "$work" ] || [ ! -f "$work/keys/kernel-next.key" ] || break
-    kill -0 "$host" 2>/dev/null || fail 'the host test ended before it could be interrupted'
-    n=$((n + 1))
-    sleep .1
-done
-[ "$n" -lt 600 ] || { kill "$host" 2>/dev/null || :; fail 'the host test made no keys in 60 s'; }
-kill -TERM "$host"
 status=0
-wait "$host" || status=$?
-[ "$status" -eq 143 ] || fail "the interrupted host test exited $status, not 143"
-left=$(grep -rl 'PRIVATE KEY-----' "$work" 2>/dev/null || :)
-[ -z "$left" ] || fail "keys outlived the interrupted host test: $left"
-case "$work" in "$WL"/local/tmp/way-releasekeys/host-*) rm -rf "$work" ;; esac
+env WL_INSTANCE_DIST=ubuntu python3 tests/way-release/host.py > "$base/host.log" 2>&1 || status=$?
+[ "$status" -ne 0 ] || fail 'the host test ran with WL_INSTANCE_DIST=ubuntu'
+grep -q "the earlier base's release path has left the tree" "$base/host.log" ||
+    fail 'the host test did not name the removal of the earlier base'
+made=$(ls -d "$WL"/local/tmp/way-releasekeys/host-* 2>/dev/null | sort | comm -13 "$base/before" -)
+[ -z "$made" ] || fail "the refused host test made a folder: $made"
 case "$base" in "$WL"/local/tmp/way-releasekeys/retire-*) rm -rf "$base" ;; esac
-echo 'way-release retire: PASS (ok, failure, TERM, INT and HUP endings; retirement waits for or fails under a user of the keys or a child it started and the next step retires them; failed removals, stray keys and unreadable parts of the scratch are no retirement; paths with spaces; no step enters keys being made or an interrupted creation, which the next creation replaces; scratches with .., a link or outside local/tmp/way-releasekeys refused with nothing removed; no reset under a creation in progress; two creators past a barrier make one hierarchy; retirement through a linked release folder or key file, also several folders down, refused with nothing at the target removed; a caller ignoring INT and HUP; a failed Debian build retiring its keys, none issued here; steps without keys; the Debian host test staging nothing private; an interrupted earlier-base host test)'
+echo 'way-release retire: PASS (ok, failure, TERM, INT and HUP endings; retirement waits for or fails under a user of the keys or a child it started and the next step retires them; failed removals, stray keys and unreadable parts of the scratch are no retirement; paths with spaces; no step enters keys being made or an interrupted creation, which the next creation replaces; scratches with .., a link or outside local/tmp/way-releasekeys refused with nothing removed; no reset under a creation in progress; two creators past a barrier make one hierarchy; retirement through a linked release folder or key file, also several folders down, refused with nothing at the target removed; a caller ignoring INT and HUP; a failed Debian build retiring its keys, none issued here; steps without keys; the Debian host test staging nothing private; the earlier base refused)'

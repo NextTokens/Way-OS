@@ -4,7 +4,7 @@
 
 Owner decision 10: no signing or finalising step on the development machine. A text check over the
 tracked release scripts:
-  - tools/release/build-test-image.sh's Debian branch runs tools/release/guest-release-run.sh and
+  - tools/release/build-test-image.sh (the Debian base's alone) runs tools/release/guest-release-run.sh and
     names no host signer, variable store tool, re-signing step or the earlier scratch's tools;
   - tools/release/guest-release-run.sh (the host side) runs none of them either: it stages,
     checks and copies;
@@ -40,8 +40,11 @@ def code(text):
 
 
 def debian_branch(text):
-    start = text.index('if [ "$DIST" = debian ]; then')
-    return text[start:text.index('\nelse\n', start)]
+    """The release image's steps: the whole builder, Debian's alone (the earlier base's branch has
+    left the tree)."""
+    if re.search(r'^if \[ "\$DIST" = ', text, re.M):
+        raise SystemExit('guest-release test: build-test-image.sh branches on the base again')
+    return text
 
 
 def guest_branch(text):
@@ -53,7 +56,7 @@ def faults(image, runner, kernel, guest):
     found = []
     branch = code(debian_branch(image))
     if 'tools/release/guest-release-run.sh' not in branch:
-        found.append('build-test-image.sh: the Debian branch does not run the release guest step')
+        found.append('build-test-image.sh does not run the release guest step')
     for name, text in (('build-test-image.sh (Debian branch)', branch), ('guest-release-run.sh', code(runner)),
                        ('build-kernel.sh (guest branch)', code(guest_branch(kernel)))):
         hit = HOST_SIGNING.search(text)
@@ -86,9 +89,9 @@ def main():
     found = faults(*texts)
     check('no signing or finalising step on this machine on Debian; the guest keeps its keys on a tmpfs', not found, '; '.join(found))
     image, runner, kernel, guest = texts
-    put_back = image.replace('    sh tools/release/guest-release-run.sh\n',
-                             '    sh tools/release/guest-release-run.sh\n    python3 tools/release/resign-image.py "$A" "$B" "$C"\n')
-    check('a host re-signing put back into the Debian branch is found', faults(put_back, runner, kernel, guest) != [])
+    put_back = image.replace('\nsh tools/release/guest-release-run.sh\n',
+                             '\nsh tools/release/guest-release-run.sh\npython3 tools/release/resign-image.py "$A" "$B" "$C"\n')
+    check('a host re-signing put back into the builder is found', put_back != image and faults(put_back, runner, kernel, guest) != [])
     check('the earlier scratch\'s variable store tool in the host step is found',
           faults(image, runner + '\npython3 "$WL_SECUREBOOT_SCRATCH/tools/usr/bin/virt-fw-vars" -i x\n', kernel, guest) != [])
     check('a key copied before its tmpfs is mounted is found',
@@ -100,7 +103,7 @@ def main():
     def kernel_faults(text):
         found = []
         case = text[text.index('case "$DIST" in'):text.index('\nesac\n', text.index('case "$DIST" in'))]
-        debian = case[case.index('debian)'):case.index('\nubuntu)')]
+        debian = case[case.index('debian)'):case.index('\n*)')]
         if 'guest) export WL_KERNEL_BUILDER=guest ;;' not in debian or 'case "${WL_KERNEL_BUILDER:-guest}" in' not in debian \
                 or 'exit 2' not in debian:
             found.append('the Debian base does not default to the guest kernel build and refuse a host one')
@@ -112,7 +115,7 @@ def main():
     check('a Debian branch without that default is found',
           kernel_faults(image.replace('guest) export WL_KERNEL_BUILDER=guest ;;', 'guest) ;;')) != [])
 
-    # The earlier scratch's libraries on PYTHONPATH: on the earlier base only.
+    # The earlier scratch's libraries on PYTHONPATH: never (the earlier base has left the tree).
     def python_path(base, text=None):
         common = ROOT / 'tools/release/common.sh'
         script = text if text is not None else common.read_text()
@@ -121,11 +124,14 @@ def main():
         done = subprocess.run(['sh', '-c', script.split('\n# Every scratch, and every folder')[0] + '\nprintf "%s" "${PYTHONPATH:-}"'],
                               cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
         return done.stdout
-    check('on Debian no earlier scratch is on PYTHONPATH', 'tools/usr/lib' not in python_path('debian'), python_path('debian'))
-    check('on the earlier base its scratch libraries are', 'tools/usr/lib/python3/dist-packages' in python_path('ubuntu'))
+    for base in ('debian', 'ubuntu'):
+        check(f'with WL_INSTANCE_DIST={base} no earlier scratch is on PYTHONPATH', 'tools/usr/lib' not in python_path(base),
+              python_path(base))
     common_text = (ROOT / 'tools/release/common.sh').read_text()
-    unconditional = common_text.replace('case "${WL_INSTANCE_DIST:-debian}" in\nubuntu) export PYTHONPATH=', 'export PYTHONPATH=', 1)
-    check('an unconditional earlier PYTHONPATH is found', 'tools/usr/lib' in python_path('debian', unconditional.replace(' ;;\nesac\n', '\n', 1)))
+    marker = '\n# Every scratch, and every folder'
+    put_back = common_text.replace(marker, '\nexport PYTHONPATH="$WL_SECUREBOOT_SCRATCH/tools/usr/lib/python3/dist-packages"' + marker, 1)
+    check('an earlier scratch put back on PYTHONPATH is found', put_back != common_text and
+          'tools/usr/lib' in python_path('debian', put_back))
     # The gate's canonical unsigned bytes: the PE checksum zero (release.py zero_checksum), and the
     # audit zeroes it in what sbattach --remove gives back, whichever build of sbsigntool ran.
     sys.path[:0] = [str(ROOT / 'tools/release'), str(ROOT / 'tests/way-release')]

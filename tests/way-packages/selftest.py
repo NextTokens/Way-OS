@@ -1265,7 +1265,7 @@ def image_builders_case():
     builders = {
         'image/build.sh': ('standard', '"$OUT/way-test.new.qcow2"', '--base debian '),
         'image/secureboot/build-debian.sh': ('standard', '"$OUT/way-test.new.qcow2"', '--base debian '),
-        'services/agentic/image.sh': ('standard', '"$WL_IMAGE_OUT/way-agentic.new.qcow2"', ''),
+        'services/agentic/image.sh': ('standard', '"$WL_IMAGE_OUT/way-agentic.new.qcow2"', '--base debian --agentic '),
     }
     for path, (kind, image, base) in builders.items():
         # A guarded variable (${OUT:?}) names the same file.
@@ -1873,24 +1873,11 @@ def agentic_fresh_cases(work):
     result('the package\'s --image steps install the agentic manifest and say so',
            len(image_steps) == 2 and 'install -m 644 /way/payload/agentic.manifest /etc/way/agentic-manifest' in image_steps[1]
            and "echo 'WAY-AGENTIC image package installed'" in image_steps[1], install[-400:])
-    # services/agentic/image.sh: every line that writes the builder's test.sh is on the earlier base's
-    # side; the Debian side runs the fresh root and its console mode.
-    source = (ROOT / 'services/agentic/image.sh').read_text().splitlines()
-    side, outside, debian = None, [], []
-    for line in source:
-        if line == 'if [ "$DIST" = ubuntu ]; then':
-            side = 'ubuntu'
-        elif line == 'else' and side == 'ubuntu':
-            side = 'debian'
-        elif line == 'fi' and side:
-            side = None
-        elif side == 'debian':
-            debian.append(line)
-        elif side is None and '$payload/test.sh' in line:
-            outside.append(line)
-        if side == 'debian' and '$payload/test.sh' in line:
-            outside.append(line)
-    debian_text = '\n'.join(debian)
+    # services/agentic/image.sh (the Debian base's alone): no line writes the builder's test.sh; it
+    # runs the fresh root and its console mode.
+    debian_text = (ROOT / 'services/agentic/image.sh').read_text()
+    outside = [line for line in debian_text.splitlines() if '$payload/test.sh' in line or
+               re.match(r'if \[ "\$DIST" = ', line)]
     result('the agentic image\'s Debian path leaves the builder\'s test.sh as the standard image staged it',
            not outside and 'WL_INSTANCE_TARGET="$name"' in debian_text
            and 'build-console.py debian-agentic' in debian_text and 'guest-disk' in debian_text, repr(outside))

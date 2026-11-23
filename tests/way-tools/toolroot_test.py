@@ -2493,12 +2493,11 @@ class HostRunFailClosedTest(unittest.TestCase):
         self.assertEqual(shell, f':{own}:/usr/bin:/bin')
         self.assertEqual(toolroot_path.selected(':/usr/bin:/bin'), f':{own}:/usr/bin:/bin')
 
-    # (6) The earlier base's agentic builder keeps its own programs; the standard and Secure Boot
-    # image builders have no earlier base left (slices B and C) and select always.
+    # (6) The image builders have no earlier base left (slices B and C): each selects always.
     def test_earlier_base_builders_do_not_select(self):
         for rel, form in (('image/build.sh', '. "$WL/tools/toolroot-path.sh"'),
                           ('image/secureboot/build.sh', '. "$WL/tools/toolroot-path.sh"'),
-                          ('services/agentic/image.sh', '[ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || . ')):
+                          ('services/agentic/image.sh', '. "$WL/tools/toolroot-path.sh"')):
             lines = [line for line in (ROOT / rel).read_text(encoding='utf-8').splitlines()
                      if 'toolroot-path.sh' in line and not line.lstrip().startswith('#')]
             self.assertEqual(len(lines), 1, rel)

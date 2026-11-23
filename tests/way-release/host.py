@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Checks of the release tooling. They need no private key of the build.
 
-RUNS IN A BUILDER GUEST ON DEBIAN: there this script re-runs itself whole in a builder guest
-(in_builder_guest, owner decision 10); the earlier base runs it here.
+RUNS IN A BUILDER GUEST ON DEBIAN: this script re-runs itself whole in a builder guest
+(in_builder_guest, owner decision 10); any base other than Debian is refused (the earlier base,
+which ran it here, has left the tree).
 
 A throwaway hierarchy made here exercises the gate and makes each refusal
 happen on purpose. The built image is then audited from certificates alone,
@@ -303,14 +304,8 @@ def uki(gate):
     # Revocation raises the generation above the image it revokes.
     variables = SCRATCH / 'firmware/enrolled.fd'
     assert variables.is_file(), 'build the release image first'
-    if os.environ.get('WL_IN_BUILDER_GUEST') == '1':
-        # In the builder guest (on Debian this script runs there whole): Debian's virt-firmware library.
-        virt_fw_vars, env = 'library', None
-    else:
-        # <earlier-base> the earlier base only (unit B10 removes it): the scratch's copy.
-        virt_fw_vars, env = SCRATCH / 'tools/usr/bin/virt-fw-vars', {**os.environ, 'PYTHONPATH': str(TOOLS)}
-        # </earlier-base>
-
+    # In the builder guest (on Debian this script runs there whole): Debian's virt-firmware library.
+    virt_fw_vars, env = 'library', None
     def revoke(image, generation, *more, refused=None):
         return tool('revoke', keys, variables, work / 'revoked.fd', work / 'next.sbat',
                     virt_fw_vars, '--uki', image,
@@ -551,10 +546,7 @@ def image(staging, foreign, chain):
     uki_initrds = [row for row in rows if row[:2] == ['read', 'initrd'] and
                    row[2].casefold().endswith(('/efi/linux/way.efi .initrd', '/efi/linux/way-previous.efi .initrd'))]
     assert len(uki_initrds) == 2, uki_initrds
-    if os.environ.get('WL_INSTANCE_DIST', 'debian') == 'ubuntu':
-        assert len(in_root) >= 10 and len(in_uki) >= 2, (len(in_root), len(in_uki))
-    else:
-        assert len(in_root) >= 10 and len(ours) == len(in_root) + len(in_uki), (len(in_root), len(in_uki), len(ours))
+    assert len(in_root) >= 10 and len(ours) == len(in_root) + len(in_uki), (len(in_root), len(in_uki), len(ours))
     assert all(f'/usr/lib/modules/{release}/' in row[2] for row in in_root)
     # No distribution kernel, so no module of one (the preview profile refuses them).
     assert count('vendor-only', 'module') == 0 and count('vendor-unsigned', 'module') == 0
@@ -689,4 +681,7 @@ def in_builder_guest():
 if __name__ == '__main__':
     if os.environ.get('WL_INSTANCE_DIST', 'debian') == 'debian' and os.environ.get('WL_IN_BUILDER_GUEST') != '1':
         sys.exit(in_builder_guest())
+    if os.environ.get('WL_INSTANCE_DIST', 'debian') != 'debian':
+        sys.exit(f"way-release host: WL_INSTANCE_DIST is debian, not {os.environ['WL_INSTANCE_DIST']}: "
+                 "the earlier base's release path has left the tree")
     main()

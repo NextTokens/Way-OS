@@ -10,7 +10,12 @@ import subprocess
 import sys
 import time
 
-from quote import replay
+# The release path is Debian's alone: a direct run on another base is refused by name here,
+# before anything below reads the environment or imports a module the base would need.
+if __name__ == '__main__' and os.environ.get('WL_INSTANCE_DIST', 'debian') != 'debian':
+    sys.exit(f"way-release permissive: WL_INSTANCE_DIST is debian, not {os.environ['WL_INSTANCE_DIST']}: "
+             "the earlier base's release path has left the tree")
+from quote import replay  # noqa: E402
 sys.path.append(str(Path(__file__).resolve().parents[2] / 'tools'))
 import toolroot_path  # noqa: E402,F401  tools/toolroot-bin first in PATH: the tool root's qemu-img
 
@@ -79,22 +84,21 @@ def main():
     medium = OUT / 'way-release.qcow2'
     uki = {}
     guest_signed = None
-    if os.environ.get('WL_INSTANCE_DIST', 'debian') == 'debian':
-        # Both modes' UKIs: SBAT level, the gate's approval and the kernel role's signature, in one
-        # builder guest session (tools/release/guest-step-run.sh).
-        keys = run / 'sign-keys'
-        keys.mkdir(mode=0o700)
-        for cert in (SCRATCH / 'release').glob('*.crt'):
-            shutil.copyfile(cert, keys / cert.name)
-        for role in ('approval', 'kernel'):
-            shutil.copyfile(SCRATCH / 'release' / (role + '.key'), keys / (role + '.key'))
-            (keys / (role + '.key')).chmod(0o600)
-        try:
-            guest_signed = guest_step.run('release-permissive-ukis', run / 'sign', PERMISSIVE,
-                                          {mode + '.efi': SCRATCH / 'ukis' / ('permissive-' + mode + '.efi')
-                                           for mode in disks}, keys=keys)
-        finally:
-            shutil.rmtree(keys)
+    # Both modes' UKIs: SBAT level, the gate's approval and the kernel role's signature, in one
+    # builder guest session (tools/release/guest-step-run.sh).
+    keys = run / 'sign-keys'
+    keys.mkdir(mode=0o700)
+    for cert in (SCRATCH / 'release').glob('*.crt'):
+        shutil.copyfile(cert, keys / cert.name)
+    for role in ('approval', 'kernel'):
+        shutil.copyfile(SCRATCH / 'release' / (role + '.key'), keys / (role + '.key'))
+        (keys / (role + '.key')).chmod(0o600)
+    try:
+        guest_signed = guest_step.run('release-permissive-ukis', run / 'sign', PERMISSIVE,
+                                      {mode + '.efi': SCRATCH / 'ukis' / ('permissive-' + mode + '.efi')
+                                       for mode in disks}, keys=keys)
+    finally:
+        shutil.rmtree(keys)
     for mode in disks:
         unsigned = run / (mode + '.unsigned.efi')
         signed = run / (mode + '.signed.efi')
@@ -102,22 +106,11 @@ def main():
         # Assembled in the builder guest by quote.sh (owner decision 10), with the command line
         # 'console=ttyS0,115200 panic=-1 way.release-permissive=<mode>' and, for the middle boot,
         # the permissive LSM list; it is signed here by the gate below.
-        if os.environ.get('WL_INSTANCE_DIST', 'debian') == 'debian':
-            # Owner decision 10: made in a builder guest with the release keys (guest_signed below).
-            for suffix, target in (('.unsigned.efi', unsigned), ('.signed.efi', signed)):
-                shutil.copyfile(guest_signed / (mode + suffix), target)
-            for record in guest_signed.glob(mode + '.manifest*'):
-                shutil.copyfile(record, run / record.name)
-        else:
-            # <earlier-base> the earlier base only (unit B10 removes it): signed here.
-            shutil.copyfile(SCRATCH / 'ukis' / ('permissive-' + mode + '.efi'), unsigned)
-            command('python3', ROOT / 'tools/release/release.py', 'sbat-set',
-                    unsigned, unsigned, '--generation', '1')
-            command('python3', ROOT / 'tools/release/release.py', 'manifest-create',
-                    SCRATCH / 'release', manifest, unsigned)
-            command('python3', ROOT / 'tools/release/release.py', 'sign-efi',
-                    SCRATCH / 'release', 'kernel', unsigned, signed, '--manifest', manifest)
-            # </earlier-base>
+        # Owner decision 10: made in a builder guest with the release keys (guest_signed below).
+        for suffix, target in (('.unsigned.efi', unsigned), ('.signed.efi', signed)):
+            shutil.copyfile(guest_signed / (mode + suffix), target)
+        for record in guest_signed.glob(mode + '.manifest*'):
+            shutil.copyfile(record, run / record.name)
         command('python3', ROOT / 'tools/product-kernel.py', '--uki', signed,
                 KERNEL / 'arch/x86/boot/bzImage', 'release test UKI ' + mode)
         command('python3', ROOT / 'image/reproducible.py', 'convert-raw', medium, raw)

@@ -2209,6 +2209,13 @@ for raw in tracked:
         raise SystemExit(f'{name}: build path names the retired tool root')
 PY
 expect 0 "$status" "every independent base consumer defaults to Debian"
+# The second layer, which does not depend on how a default is spelled: every place code names
+# the earlier base stands in tests/way-tools/earlier-base-sites.tsv with its role; an unlisted
+# site fails by file:line (tests/way-tools/base_sites.py, its controls first).
+status=0
+prlimit --core=1:1 python3 -B "$HERE/tests/way-tools/base_sites.py" --repo "$HERE" > "$SCRATCH/base-sites.out" 2>&1 || status=$?
+grep -v '^base-sites: ok ' "$SCRATCH/base-sites.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "every place code names the earlier base is listed with its role (base_sites.py, exit status)"
 mkdir -p "$SCRATCH/account"
 sed "s|/way/payload/.way-base|$SCRATCH/account/.way-base|g" \
     "$HERE/tools/instance/payloads/desktop/account.sh" > "$SCRATCH/account.sh"

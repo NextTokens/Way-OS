@@ -77,7 +77,7 @@ checks = 0
 root = pathlib.Path(__file__).resolve().parents[2]
 # Every installed image entry point that could run at boot or by user request.
 automatic_paths = [root / name for name in (
-    'image/firstboot.rs', 'image/builder.sh',
+    'image/firstboot.rs', 'image/debian/root.sh',
     'services/auditlog/way-auditlog.service',
 )] + sorted((root / 'image/guest').iterdir())
 for path in automatic_paths:

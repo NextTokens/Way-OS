@@ -8,7 +8,7 @@
 #  1. The build: only client/ and copies of the interface headers are read (the compiler's own
 #     dependency list), and no symbol of the project's libraries is in the programs.
 #  2. The broker, as shipped (services/broker/Makefile with TEST_MOCK=0, the build the image's
-#     image/ask-build.sh uses; it needs no kernel): with no provider set up it answers the
+#     image/guest-build.sh uses; it needs no kernel): with no provider set up it answers the
 #     client with its typed "AI not configured" error. Its test build (TEST_MOCK=1, the only
 #     one with the mock provider) answers it through the mock: a whole answer, no network.
 #  3. The consent plane and the gate, as the host stand-ins: the shipping plane and gate need

@@ -244,10 +244,13 @@ def main():
     expect('seals need no tool digest edits', not any(hasattr(guard, name) for name in
            ('CEILING_SHA256', 'VOCAB_SHA256', 'HELPERS_SHA256', 'CONFIG_CLASS_SHA256')))
     rows = [line.split('\t') for line in (ROOT / guard.BASELINE_NAME).read_text().splitlines()]
-    for name in ('image/packages/guest.py',):
-        expect('earlier-base package path is strict: ' + name,
-               any(row[0] == name and row[1] == 'apt-get' and row[3] == 'vendor'
-                   for row in rows))
+    # The earlier base's vendor rows have left the tree with it; the common package step runs
+    # only behind the Debian step's pinned, checked sources.
+    expect('no vendor row is left (the earlier image side has left the tree)',
+           not [row for row in rows if row[3] == 'vendor'])
+    expect('the common package step is a pinned-guest row: image/packages/guest.py',
+           any(row[0] == 'image/packages/guest.py' and row[1] == 'apt-get' and row[3] == 'guest-pin'
+               for row in rows))
     for name in ('tools/instance/payloads/desktop/run.sh',
                  'tools/instance/payloads/way-prompt-prepare/test.sh', 'image/debian/brand.sh'):
         expect('Debian payload package path uses the pinned snapshot: ' + name,
@@ -262,7 +265,7 @@ def main():
         'tools/instance/payloads/desktop/run.sh',
         'tools/instance/payloads/way-prompt-prepare/test.sh', 'image/secureboot/debian-loader.sh', 'tools/release/guest-release.sh',
         'tests/way-secureboot/guest-probes.sh', 'tests/way-auditquote/guest-ukis.sh',
-        'tools/release/guest-step.sh'})
+        'tools/release/guest-step.sh', 'image/packages/guest.py'})
     expect('host source bundle rows count calls and stay outside strict classes',
            {(row[1], row[2], row[3]) for row in rows if row[0] == 'tools/fetch-debian-sources.py'} ==
            {('build_opener', '1', 'pinned-source'), ('helper:fetch', '2', 'pinned-source')})

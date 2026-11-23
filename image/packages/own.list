@@ -1,8 +1,0 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
-# This project's own packages in the image, not the distributor's: built from brand/ by
-# image/brand-stage.sh at the payload's source date and staged as brand/<name>.deb.
-# image/packages/guest.py installs them with the list in one solver run; their versions
-# are the staged files', not the snapshot's. image/packages/check.py requires both
-# installed, and no APT refusal names them.
-waylinux-brand
-waylinux-base-files

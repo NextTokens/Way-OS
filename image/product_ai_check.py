@@ -3,15 +3,14 @@
 """Refuse an image payload that contains an answer test double or test credential.
 
     product_ai_check.py PAYLOAD          the staged payload (image/build.sh, every image build)
-    product_ai_check.py --binaries DIR   the Ask programs as built (image/ask-build.sh or
-                                         image/guest-build.sh, in the builder guest, before
-                                         they are installed)
+    product_ai_check.py --binaries DIR   the Ask programs as built (image/guest-build.sh, in
+                                         the builder guest, before they are installed)
 
-The preview stack builds the Ask programs in the builder guest from staged sources (ask-src/,
-image/ask-build.sh) instead of staging host-built ones in ask/bin. The sources carry the test
+The preview stack builds the Ask programs in the builder guest from staged sources (src/,
+image/guest-build.sh) instead of staging host-built ones in ask/bin. The sources carry the test
 double's code (behind TEST_MOCK) and the broker's --ca-file option, and they never enter the
 image: the payload disk is not part of it. So in that form the payload check requires that the
-guest build is the product one (TEST_MOCK=0) and leaves ask-src/ out of its scan, and the built
+guest build is the product one (TEST_MOCK=0) and leaves src/ out of its scan, and the built
 programs get the binary rule: here in the guest, and on the built image through
 image/packages/check.py, which applies check_binary to every program recorded as built there.
 """
@@ -28,9 +27,9 @@ CREDENTIAL = (
 )
 ASK = ('wayllm-broker', 'way-askd', 'ai')
 # The sources the builder guest compiles (image/build.sh stages them) and the script that
-# compiles them: the Ask programs' (ask-src/, image/ask-build.sh) on the earlier base, every
-# program's (src/, image/guest-build.sh) on Debian.
-SOURCES = {'ask-src': 'ask-build.sh', 'src': 'guest-build.sh'}
+# compiles them: every program's (src/, image/guest-build.sh). The earlier base's Ask-only guest
+# build (ask-src/, ask-build.sh) has left the tree.
+SOURCES = {'src': 'guest-build.sh'}
 # Configuration files of the stack's other units that the payload carries and that configure no
 # AI provider: the brand's one configuration (brand/README.md) and the kernel exposure
 # settings (docs/interfaces/way-image.md). Exact paths; any other .conf is refused.
@@ -66,7 +65,7 @@ def check(root: Path) -> None:
                   if (root / folder).is_dir() and (root / build).is_file()]
         if len(builds) != 1 or 'TEST_MOCK=0' not in builds[0].read_text():
             raise ValueError('the Ask programs are neither staged nor built in the guest as the '
-                             'product (ask-build.sh or guest-build.sh with TEST_MOCK=0)')
+                             'product (guest-build.sh with TEST_MOCK=0)')
     paths = [path for path in root.rglob('*')
              if not set(SOURCES) & set(path.relative_to(root).parts[:1])]
     if any(path.name == 'keys' or path.suffix in ('.key', '.pem') for path in paths):

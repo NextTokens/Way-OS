@@ -3,7 +3,7 @@
 # GUEST ONLY, test instances. The instance desktop is the distributor's desktop base of the builder
 # guests (internal use). Suites whose screenshots are kept as evidence put the WayLinux look on it
 # first: our wallpaper and accent, Adwaita, and the distributor's dock, desktop icons, indicators
-# and tiling extensions disabled. The product image gets the real packages instead (image/brand.sh).
+# and tiling extensions disabled. The product image gets the real packages instead (image/debian/brand.sh).
 # The payload carries brand/ from `python3 brand/brand.py overlay <payload>/brand`.
 set -eu
 [ "$PWD" = /way/payload ] && [ -f brand/90-waylinux-brand ] || exit 2

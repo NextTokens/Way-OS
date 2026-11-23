@@ -1,18 +1,19 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Negative control of the package step's AppArmor rule: a shipped enabled profile must appear
-# in the kernel's loaded list after the transactions. Stage a builder for either base and add a
-# profile whose policy load the test guest refuses. The package step must stop and name it.
-# An ordinary image build is the positive control. One builder guest, under the shared lane.
-#     WL_INSTANCE_DIST=debian|ubuntu sh tests/way-image/apparmor-control.sh
+# in the kernel's loaded list after the transactions. Stage the Debian builder and add a profile
+# whose policy load the test guest refuses. The package step must stop and name it. An ordinary
+# image build is the positive control. One builder guest, under the shared lane. The earlier
+# base's builder left the tree: WL_INSTANCE_DIST=ubuntu is refused by name, before anything is staged.
+#     sh tests/way-image/apparmor-control.sh
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
 export WL_INSTANCE_DIST=${WL_INSTANCE_DIST:-debian}
 case "$WL_INSTANCE_DIST" in
 debian) step='python3 -I packages/debian.py sync make gcc libc6-dev libcurl4-openssl-dev' ;;
-ubuntu) step='python3 -I packages/guest.py sync make gcc libc6-dev libcurl4-openssl-dev' ;;
-*) echo "apparmor control: WL_INSTANCE_DIST is debian or ubuntu, not $WL_INSTANCE_DIST" >&2; exit 2 ;;
+ubuntu) echo "apparmor control: WL_INSTANCE_DIST=ubuntu is the retired earlier base; the control stages the debian builder only" >&2; exit 2 ;;
+*) echo "apparmor control: WL_INSTANCE_DIST is debian, not $WL_INSTANCE_DIST" >&2; exit 2 ;;
 esac
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 scratch=${WL_IMAGE_SCRATCH:-$WL/local/tmp/way-image-apparmor-control-$WL_INSTANCE_DIST}

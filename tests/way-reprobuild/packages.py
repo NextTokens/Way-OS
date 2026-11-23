@@ -6,7 +6,7 @@ the images themselves.
     python3 tests/way-reprobuild/packages.py FIRST.qcow2 SECOND.qcow2
 
 Two builds on different days take every package from the one archive snapshot of
-tools/instance/image.env, so they must install the same packages at the same versions
+tools/instance/debian/archive-pins, so they must install the same packages at the same versions
 and record the same snapshot. The package database (var/lib/dpkg/status) and the
 snapshot record (etc/way/archive-snapshot) are read from each image's root file system
 with the project's unprivileged readers (image/packages/check.py); nothing is mounted.

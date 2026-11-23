@@ -57,12 +57,12 @@ with tempfile.TemporaryDirectory(dir=scratch) as directory:
     fixture.unlink()
     # The preview stack's form: the payload carries the Ask sources and the guest builds them.
     stack = work / 'stack'
-    (stack / 'ask-src/services/broker').mkdir(parents=True)
+    (stack / 'src/services/broker').mkdir(parents=True)
     (stack / 'guest').mkdir()
     (stack / 'brand').mkdir()
-    (stack / 'ask-src/services/broker/provider_mock.c').write_bytes(b'"[mock] reverse=" --ca-file')
-    (stack / 'ask-src/product_ai_check.py').write_bytes((root / 'image/product_ai_check.py').read_bytes())
-    build_script = stack / 'ask-build.sh'
+    (stack / 'src/services/broker/provider_mock.c').write_bytes(b'"[mock] reverse=" --ca-file')
+    (stack / 'src/product_ai_check.py').write_bytes((root / 'image/product_ai_check.py').read_bytes())
+    build_script = stack / 'guest-build.sh'
     build_script.write_text('make -f broker/Makefile TEST_MOCK=0\n')
     (stack / 'brand/brand.conf').write_text('NAME="WayLinux"\n')
     (stack / 'guest/99-way-kernel-exposure.conf').write_text('kernel.kptr_restrict = 2\n')
@@ -87,7 +87,19 @@ with tempfile.TemporaryDirectory(dir=scratch) as directory:
         for p, data in saved.items():
             p.write_bytes(data)
     checker.check(stack)
-    # The binary rule, used in the guest (ask-build.sh) and on the built image (check.py).
+    # The earlier base's Ask-only guest build (ask-src/, ask-build.sh) is not a guest build any more.
+    earlier = work / 'earlier-stack'
+    shutil.copytree(stack / 'guest', earlier / 'guest')
+    shutil.copytree(stack / 'brand', earlier / 'brand')
+    shutil.copytree(stack / 'src', earlier / 'ask-src')
+    (earlier / 'ask-build.sh').write_text('make -f broker/Makefile TEST_MOCK=0\n')
+    try:
+        checker.check(earlier)
+    except ValueError as error:
+        assert 'neither staged nor built' in str(error), error
+    else:
+        raise AssertionError('the earlier base\'s Ask-only guest build passed')
+    # The binary rule, used in the guest (guest-build.sh) and on the built image (check.py).
     checker.check_binaries(product)
     try:
         checker.check_binaries(mock)

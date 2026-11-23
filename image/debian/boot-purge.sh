@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# GUEST ONLY, on the Debian base: image/guest/boot-purge.sh with Debian's names (its kernel
+# GUEST ONLY, on the Debian base: the boot purge with Debian's names (its kernel
 # packages linux-image-*-cloud-amd64 and the meta package linux-image-cloud-amd64, Debian's
 # shim, signed GRUB, signed systemd-boot and their helpers, the installer's netboot images, a
 # package the derivation could not examine to its end (two at this pin), the /EFI/debian folder; the set is derived from the pinned archive by

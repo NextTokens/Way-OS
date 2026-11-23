@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """GUEST ONLY. The image builder's package step: the root's exact package list from the
-archive snapshot, then the image's sealed package configuration.
+archive snapshot, then the image's sealed package configuration. It runs through the base's own
+step, packages/debian.py, which sets its sources, their check and the shipped entry before any
+package moves; run by itself it is refused (the earlier base's step has left the tree).
 
     python3 -I packages/guest.py sync [package ...]   install the list (and the named build
                                                       tools) from the snapshot, every installed
@@ -26,12 +28,12 @@ import sys
 
 PAYLOAD = Path('/way/payload')
 HERE = PAYLOAD / 'packages'
-# Where this project's own packages (own.list) are, as <name>.deb: staged on the payload by
-# image/brand-stage.sh on the default base; a base's own step may set another folder.
+# Where this project's own packages (own.list) are, as <name>.deb: the base's step sets the
+# folder (packages/debian.py: the brand built in the builder guest).
 OWN_DEBS = PAYLOAD / 'brand'
 RESULTS = Path(os.environ.get('WAY_RESULTS', '/way/results'))
 LISTS = Path('/var/lib/apt/lists')
-SOURCES = Path('/etc/apt/sources.list.d/ubuntu.sources')
+SOURCES = None  # the base's step sets its sources file (packages/debian.py)
 PREFERENCES = Path('/etc/apt/preferences.d/waylinux-refused.pref')
 BUILDER_CONF = Path('/etc/apt/apt.conf.d/50way-snapshot')
 CNF_METADATA = Path('/var/lib/command-not-found/commands.db.metadata')
@@ -40,10 +42,10 @@ KINDS = ('standard', 'uefi')
 APT = ['apt-get', '-y', '-o', 'Dpkg::Options::=--force-confdef',
        '-o', 'Dpkg::Options::=--force-confold']
 # Accounts and groups that only the purged packages used (their maintainer scripts leave
-# them behind); and what cloud provisioning leaves outside its packages.
-LEFTOVER_USERS = ('landscape', 'snap_daemon', 'snapd-range-524288-root')
-LEFTOVER_GROUPS = ('landscape', 'lxd', 'snap_daemon', 'snapd-range-524288-root')
-NETPLAN_CLOUD = Path('/etc/netplan/50-cloud-init.yaml')
+# them behind), and the cloud network file to replace: none on the base's step unless it says.
+LEFTOVER_USERS = ()
+LEFTOVER_GROUPS = ()
+NETPLAN_CLOUD = Path('/nonexistent/way-no-cloud-network-file')
 NETPLAN_OWN = Path('/etc/netplan/50-way-network.yaml')
 # The builder instance's own network (tools/instance/seed/network-config), kept as it was.
 NETPLAN = '''# The wired network of this image: an address by DHCP on any ethernet card,
@@ -124,8 +126,8 @@ def held_globs():
 
 
 def own():
-    """This project's packages (own.list) -> the version of the staged brand/<name>.deb
-    (image/brand-stage.sh). They are installed with the list, from those files."""
+    """This project's packages (own.list) -> the version of the staged brand/<name>.deb (built in
+    the builder guest, image/debian/brand.sh). They are installed with the list, from those files."""
     versions = {}
     for row in entries(HERE / 'own.list'):
         name, deb = row[0], OWN_DEBS / f'{row[0]}.deb'
@@ -163,9 +165,13 @@ def environment():
                 LC_ALL='C.UTF-8', APT_LISTCHANGES_FRONTEND='none')
 
 
+def base_step(name):
+    fail(f'{name}: set by the base\'s step (packages/debian.py); the earlier base\'s has left the tree')
+
+
 def index_check(step):
-    """The package indexes in use are the proven ones; a base whose indexes are pinned checks so
-    (packages/debian.py). The default base's snapshot has no pins of its indexes."""
+    """The package indexes in use are the proven ones, by their pins (packages/debian.py)."""
+    base_step('index_check')
 
 
 def transaction(command):
@@ -210,17 +216,8 @@ def present(packages):
 
 
 def snapshot_lists(values):
-    """The index files apt fetched, all of which must come from the snapshot."""
-    url = values['WL_ARCHIVE_URL'].rstrip('/') + '/' + values['WL_ARCHIVE_SNAPSHOT']
-    prefix = re.sub(r'^https?://', '', url).replace('/', '_') + '_'
-    files = sorted(path for path in LISTS.iterdir() if path.is_file() and
-                   path.name not in ('lock',) and not path.name.startswith('auxfiles'))
-    strangers = [path.name for path in files if not path.name.startswith(prefix)]
-    if strangers:
-        fail(f'package indexes from another source than the snapshot: {strangers[:3]}')
-    if not any(path.name.endswith('InRelease') for path in files):
-        fail('no signed snapshot index (InRelease) was fetched')
-    return files
+    """The index files apt fetched, all of which must come from the snapshot (packages/debian.py)."""
+    base_step('snapshot_lists')
 
 
 def snapshot_versions(values):
@@ -242,31 +239,16 @@ def snapshot_versions(values):
 
 
 def sources_check(values):
-    """The guest's only source is the snapshot (tools/instance/guest/apt-snapshot.sh)."""
-    legacy = Path('/etc/apt/sources.list')
-    active = [line for line in (legacy.read_text() if legacy.exists() else '').splitlines()
-              if line.strip() and not line.lstrip().startswith('#')]
-    others = sorted(path.name for path in SOURCES.parent.iterdir() if path != SOURCES)
-    text = SOURCES.read_text() if SOURCES.exists() else ''
-    url = values['WL_ARCHIVE_URL'].rstrip('/') + '/' + values['WL_ARCHIVE_SNAPSHOT'] + '/'
-    if active or others or f'URIs: {url}' not in text or 'Enabled: no' in text:
-        fail('the archive snapshot is not the only package source (run apt-snapshot.sh first)')
+    """The guest's only sources are the snapshot's (packages/debian.py)."""
+    base_step('sources_check')
 
 
 SUID_DUMPABLE = Path('/proc/sys/fs/suid_dumpable')
 
 
 def quiet_coredump():
-    """The base's apport.service runs with fs.suid_dumpable=2 and a pipe as core_pattern. When
-    an upgrade below makes dpkg's procps trigger restart systemd-sysctl, that writes
-    core_pattern=core under suid_dumpable=2 and the kernel warns at priority 4 (the boot of the
-    desktop layer showed it: tools/kernel-log.allow, desktop-layer-sysctl-restart). apport is
-    purged by enforce anyway; set suid_dumpable to 0 first, so neither its stop nor a restart
-    of systemd-sysctl makes an unsafe pair."""
-    SUID_DUMPABLE.write_text('0\n')
-    run(['systemctl', 'stop', 'apport.service'], 'packages-sync.log', check=False)
-    # apport's stop may restore a value of its own; 0 again before any package moves.
-    SUID_DUMPABLE.write_text('0\n')
+    """fs.suid_dumpable to 0 before packages move (packages/debian.py)."""
+    base_step('quiet_coredump')
 
 
 APPARMOR = Path('/etc/apparmor.d')
@@ -466,21 +448,8 @@ LEGACY_SOURCES_TEXT = '# The package sources of this image are in /etc/apt/sourc
 
 
 def sources_text(values):
-    """The archive entry the image ships: the snapshot, disabled (image/brand-check.py's
-    archive-source rule reads it so; tests/way-packages/selftest.py checks that it does)."""
-    url = values['WL_ARCHIVE_URL'].rstrip('/') + '/' + values['WL_ARCHIVE_SNAPSHOT'] + '/'
-    return ('# The packages of this image are Ubuntu packages, unmodified, installed from the\n'
-            f'# distributor\'s archive snapshot {values["WL_ARCHIVE_SNAPSHOT"]} (snapshot.ubuntu.com).\n'
-            '# This entry is disabled: WayLinux has no package updates yet, and packages from\n'
-            '# the distributor\'s archive would replace WayLinux files and bring back what the\n'
-            '# image leaves out (see /etc/apt/preferences.d/waylinux-refused.pref).\n'
-            'Types: deb\n'
-            f'URIs: {url}\n'
-            f'Suites: {values["WL_ARCHIVE_SUITES"]}\n'
-            f'Components: {values["WL_ARCHIVE_COMPONENTS"]}\n'
-            'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n'
-            'Check-Valid-Until: no\n'
-            'Enabled: no\n')
+    """The archive entry the image ships: the snapshot, disabled (packages/debian.py)."""
+    base_step('sources_text')
 
 
 def seal():
@@ -507,7 +476,7 @@ def seal():
         '# container tooling, cloud provisioning, the distributor\'s metapackages, artwork\n'
         '# and trade dress (replaced by waylinux-brand), and, for a hardened preview, the\n'
         '# remote-login daemon, tracing and BPF tools and the binary tools\n'
-        '# (image/packages/refused.list in the WayLinux repository). Distribution kernels\n'
+        '# (image/packages/debian/refused.list in the WayLinux repository). Distribution kernels\n'
         '# and the distributor\'s boot loaders are refused by way-boot.pref.\n'
         '# Refused from every source, so that no installation brings one back.\n'
         f'Package: {" ".join(names)}\n'
@@ -540,15 +509,8 @@ def seal():
 
 
 def main():
-    guard()
-    if len(sys.argv) >= 2 and sys.argv[1] == 'sync':
-        sync(sys.argv[2:])
-    elif sys.argv[1:] == ['enforce']:
-        enforce()
-    elif sys.argv[1:] == ['seal']:
-        seal()
-    else:
-        fail('usage: guest.py sync [package ...] | enforce | seal')
+    fail('guest.py runs through the base\'s step (packages/debian.py sync|enforce|seal); the earlier '
+         'base\'s step, which ran it directly, has left the tree')
 
 
 if __name__ == '__main__':

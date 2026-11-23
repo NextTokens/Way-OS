@@ -90,7 +90,7 @@ def snapshot():
 
 
 def old_image_tree(kind='standard'):
-    """The retained earlier image path's package and four-partition fixture."""
+    """The four-partition fixture's package tree (Debian's lists and pin)."""
     values = snapshot()
     url = values['WL_ARCHIVE_URL'].rstrip('/') + '/' + values['WL_ARCHIVE_SNAPSHOT'] + '/'
     names = kind_names(kind)
@@ -137,12 +137,12 @@ def old_image_tree(kind='standard'):
         f'snapshot={values["WL_ARCHIVE_SNAPSHOT"]}\nurl={url}\nkind={kind}\n').encode()
     files['etc/apt/sources.list'] = b'# elsewhere\n'
     # The entry the seal writes, as it writes it.
-    files[image_check.SOURCES] = image_guest.sources_text(values).encode()
+    files[image_check.SOURCES] = debian_packages().sources_text(values).encode()
     files[image_check.PREFERENCES] = (
         f'Package: {" ".join(image_check.refused("refused"))}\nPin: version *\n'
         'Pin-Priority: -1\n').encode()
     files['var/lib/apt/lists/lock'] = b''
-    files[image_check.BOOT_PIN] = (ROOT / 'image/guest/way-boot.pref').read_bytes()
+    files[image_check.BOOT_PIN] = (ROOT / 'image/debian/way-boot.pref').read_bytes()
     files[image_check.EXPOSURE] = (ROOT / 'image/guest/99-way-kernel-exposure.conf').read_bytes()
     files['usr/lib/sysctl.d/55-kernel-hardening.conf'] = b'kernel.kptr_restrict = 1\n'
     boot = {'grub/i386-pc/normal.mod': grub, 'grub/grub.cfg': b'# fixture\n'}
@@ -152,13 +152,9 @@ def old_image_tree(kind='standard'):
 
 
 def good_tree(kind='standard'):
-    """An earlier image fixture for naming and Debian rejection checks (its lists, until they leave)."""
-    saved = image_check.PACKAGES
-    image_check.PACKAGES = ROOT / 'image/packages'
-    try:
-        return old_image_tree(kind)
-    finally:
-        image_check.PACKAGES = saved
+    """A four-partition image fixture (the earlier layout, a boot partition beside the ESP and
+    BIOS ones) with Debian's lists and pin: for the naming case and the Debian layout's rejection."""
+    return old_image_tree(kind)
 
 
 def write_tree(files, folder):
@@ -305,14 +301,20 @@ def layout_disk(work, name, root_files, boot_files, gap=None):
     return image
 
 
-def debian_tree(kind='standard'):
-    """The good tree of a Debian image (image/packages/check.py --base debian): its lists, its
-    two archives' entry as packages/debian.py seals it, its pin."""
-    files, _, manifest = good_tree(kind)
+def debian_packages():
+    """image/packages/debian/debian.py as a module, its keyring the archive's usual path."""
     spec = importlib.util.spec_from_file_location('debian_packages', ROOT / 'image/packages/debian/debian.py')
     debian = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(debian)
     debian.keyring = lambda: Path('/usr/share/keyrings/debian-archive-keyring.pgp')
+    return debian
+
+
+def debian_tree(kind='standard'):
+    """The good tree of a Debian image (image/packages/check.py --base debian): its lists, its
+    two archives' entry as packages/debian.py seals it, its pin."""
+    files, _, manifest = good_tree(kind)
+    debian = debian_packages()
     saved = image_check.PACKAGES
     image_check.PACKAGES = ROOT / 'image/packages/debian'
     try:
@@ -817,8 +819,8 @@ def debian_cases(work):
         ('Debian: the security archive\'s entry missing', sources, text_of.replace(security, '\n'),
          'does not name the snapshot'),
         ('Debian: an archive entry enabled', sources, text_of.replace('Enabled: no\n', '', 1), 'entry is enabled'),
-        ('Debian: the default base\'s kernel pin', image_check.BOOT_PIN,
-         (ROOT / 'image/guest/way-boot.pref').read_text(), 'image/debian/way-boot.pref'),
+        ('Debian: a kernel pin other than the tracked one', image_check.BOOT_PIN,
+         (ROOT / 'image/debian/way-boot.pref').read_text() + '# changed\n', 'image/debian/way-boot.pref'),
         ('Debian: a file of the cloud image left in /etc', 'etc/cloud-release', 'ID=genericcloud\n',
          'files of the cloud image remain in /etc'),
         ('Debian: a compiled Python file without its source', 'usr/share/netplan/netplan_cli/__pycache__/cli.cpython-313.pyc',
@@ -1281,9 +1283,9 @@ def image_builders_case():
 
 
 def agreement_case():
-    """The three preview units agree on what the image holds (preview stack): the list, the
-    kernel unit's pin, the brand check's deny rules, the own packages and the archive entry."""
-    pin = (ROOT / 'image/guest/way-boot.pref').read_text()
+    """The three preview units agree on what the Debian image holds (preview stack): the list, the
+    kernel unit's pin, the brand check's Debian deny rules, the own packages and the archive entry."""
+    pin = (ROOT / 'image/debian/way-boot.pref').read_text()
     pinned = [glob for line in pin.splitlines() if line.startswith('Package: ')
               for glob in line.split()[1:]]
     names = image_check.listed('standard') | image_check.listed('uefi')
@@ -1300,32 +1302,33 @@ def agreement_case():
     result('no held glob covers a pinned package',
            not [g for g in held if any(fnmatch.fnmatchcase(p.rstrip('*'), g) or fnmatch.fnmatchcase(g, p)
                                        for p in pinned)], str(held))
-    rules = brand_check.PACKAGES + brand_check.BOOT_RULES
+    rules = brand_check.PROFILES['debian']['packages'] + brand_check.BOOT_RULES
+    kept = brand_check.PROFILES['debian']['kept']
     denied = {name: pattern for name in names for _g, pattern in rules if fnmatch.fnmatchcase(name, pattern)}
-    unexcused = sorted(name for name in denied if name not in brand_check.KEPT)
+    unexcused = sorted(name for name in denied if name not in kept)
     result('every listed package a brand rule denies is an exact exception', not unexcused, str(unexcused))
-    lonely = sorted(name for name in denied if name in brand_check.KEPT
-                    and not set(brand_check.KEPT[name][0]) & names)
+    lonely = sorted(name for name in denied if name in kept
+                    and not set(kept[name][0]) & names)
     result('each exception\'s dependent is listed', not lonely, str(lonely))
-    stale = sorted(name for name in brand_check.KEPT if name not in names)
+    stale = sorted(name for name in kept if name not in names)
     result('no exception outlives its package in the list', not stale, str(stale))
     result('every exception says why it shows nothing',
-           all(len(reason) > 20 and users for users, reason in brand_check.KEPT.values()))
+           all(len(reason) > 20 and users for users, reason in kept.values()))
     result('the brand check enforces every group', set(brand_check.LANDED) == set(brand_check.GROUPS))
-    stage = (ROOT / 'image/brand-stage.sh').read_text()
-    result('the own packages are the staged brand packages, not listed, not refused',
+    stage = (ROOT / 'image/debian/brand.sh').read_text()
+    result('the own packages are the brand step\'s packages, not listed, not refused',
            ours and all(f'{name}.deb' in stage for name in ours) and not ours & names and
            not [n for n in ours for g in image_check.refused('refused') if fnmatch.fnmatchcase(n, g)],
            str(sorted(ours)))
     values = snapshot()
-    entry = brand_check.enabled_sources('/etc/apt/sources.list.d/ubuntu.sources',
-                                        image_guest.sources_text(values))
+    shipped = debian_packages().sources_text(values)
+    entry = brand_check.enabled_sources('/etc/apt/sources.list.d/debian.sources', shipped)
     legacy = brand_check.enabled_sources('/etc/apt/sources.list', image_guest.LEGACY_SOURCES_TEXT)
     result('the archive entry the seal writes passes the brand check\'s archive-source rule',
            not entry and not legacy, f'{entry} {legacy}')
-    enabled = image_guest.sources_text(values).replace('Enabled: no\n', '')
+    enabled = shipped.replace('Enabled: no\n', '')
     result('the same entry enabled fails that rule',
-           bool(brand_check.enabled_sources('/etc/apt/sources.list.d/ubuntu.sources', enabled)))
+           bool(brand_check.enabled_sources('/etc/apt/sources.list.d/debian.sources', enabled)))
     builds = ('image/build.sh', 'image/secureboot/build-debian.sh', 'tools/release/build-test-image.sh',
               'services/agentic/image.sh')
     strict = {path: [line for line in (ROOT / path).read_text().splitlines()
@@ -1426,7 +1429,7 @@ def guest_scripts_case():
         # Runs from the builder after the snapshot helper, in the same builder guest: a purge and
         # simulations (the default base's also an apt-get update when the snapshot's indexes are
         # not there yet; on the Debian base nothing fetches them again: debian_refresh_case).
-        if path in ('image/guest/boot-purge.sh', 'image/debian/boot-purge.sh'):
+        if path == 'image/debian/boot-purge.sh':
             continue
         # A host test (no guest): its package lines are fixture text it feeds the desktop payload's
         # guard (tools/instance/payloads/desktop/apparmor-loads.sh), which must refuse them. Only
@@ -1617,7 +1620,11 @@ def build_console_case(work):
     checker = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(checker)
     transaction_pin = 'WAY-ARCHIVE recheck apt-get:'
-    for base in ('ubuntu', 'debian', 'debian-fresh'):
+    done = subprocess.run([sys.executable, str(ROOT / 'image/build-console.py'), 'ubuntu', str(work / 'none'),
+                           str(work / 'none')], capture_output=True, text=True)
+    result('the earlier base\'s console mode is refused (it left the tree)',
+           done.returncode != 0 and 'unknown base' in done.stderr, done.stdout + done.stderr)
+    for base in ('debian', 'debian-fresh'):
         console, record = work / f'{base}-console', work / f'{base}-rechecks'
         lines = [prefix + ' checked' for modes, prefix, minimum in checker.REQUIRED_LINES
                  if base in modes for _ in range(minimum)]
@@ -1653,15 +1660,14 @@ def build_console_case(work):
             result(f'{base}: {separator!r} cannot start a console proof line',
                    done.returncode != 0 and lines[0].split(' checked')[0] in done.stderr,
                    done.stdout + done.stderr)
-            if base != 'ubuntu':
-                malformed_record = checks.copy()
-                malformed_record[0] = 'PREFIX' + separator + malformed_record[0]
-                console.write_text('\n'.join(lines) + '\n')
-                record.write_text('\n'.join(malformed_record) + '\n')
-                done = run()
-                result(f'{base}: {separator!r} cannot start a recheck record line',
-                       done.returncode != 0 and 'invalid Debian recheck record line' in done.stderr,
-                       done.stdout + done.stderr)
+            malformed_record = checks.copy()
+            malformed_record[0] = 'PREFIX' + separator + malformed_record[0]
+            console.write_text('\n'.join(lines) + '\n')
+            record.write_text('\n'.join(malformed_record) + '\n')
+            done = run()
+            result(f'{base}: {separator!r} cannot start a recheck record line',
+                   done.returncode != 0 and 'invalid Debian recheck record line' in done.stderr,
+                   done.stdout + done.stderr)
         if base != 'debian-fresh':
             console.write_text('\n'.join(line for line in lines if 'apparmor sync:' not in line) + '\n')
             done = run()
@@ -1971,8 +1977,8 @@ def debian_refresh_case():
     the package-source step has proved them (a step that finds them missing fails): the files
     image/build.sh stages for that base (its boot purge over the default base's)."""
     staged = sorted(path for folder in ('image/debian', 'image/guest') for path in (ROOT / folder).iterdir()
-                    if path.is_file() and not (folder == 'image/guest' and path.name == 'boot-purge.sh'))
-    staged += [ROOT / 'image/packages/guest.py', ROOT / 'image/packages/debian/debian.py', ROOT / 'image/ask-build.sh']
+                    if path.is_file())
+    staged += [ROOT / 'image/packages/guest.py', ROOT / 'image/packages/debian/debian.py']
     found = [f'{path.relative_to(ROOT)}: {match[0]}' for path in staged
              for match in REFRESH.finditer(path.read_text(errors='replace'))]
     result('the Debian build fetches no index after the proof', not found, str(found[:3]))
@@ -1999,8 +2005,6 @@ def main():
     os.environ['TMPDIR'] = str(SCRATCH)
     result('package checker defaults to Debian',
            image_check.BASE == 'debian' and image_check.PACKAGES == ROOT / 'image/packages/debian')
-    # The still-retained earlier lists (image/packages/*.list) until they leave the tree.
-    image_check.PACKAGES = ROOT / 'image/packages'
     list_case()
     exposure_case()
     guest_scripts_case()

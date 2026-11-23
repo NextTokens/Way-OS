@@ -10,10 +10,10 @@ import sys
 # One list of the lines an honest build must print for each mode. The recheck record adds every
 # call made by the guest, including repeated calls and conditional boot-purge calls.
 REQUIRED_LINES = (
-    (('ubuntu', 'debian'), 'WAY-PACKAGES apparmor sync:', 1),
-    (('ubuntu', 'debian', 'debian-fresh', 'debian-secureboot'), 'WAY-PACKAGES apparmor enforce:', 1),
-    (('ubuntu', 'debian', 'debian-fresh', 'debian-secureboot'), 'WAY-PACKAGES apparmor seal-enforce:', 1),
-    (('ubuntu', 'debian', 'debian-fresh', 'debian-secureboot'), 'WAY-PACKAGES apparmor seal:', 1),
+    (('debian',), 'WAY-PACKAGES apparmor sync:', 1),
+    (('debian', 'debian-fresh', 'debian-secureboot'), 'WAY-PACKAGES apparmor enforce:', 1),
+    (('debian', 'debian-fresh', 'debian-secureboot'), 'WAY-PACKAGES apparmor seal-enforce:', 1),
+    (('debian', 'debian-fresh', 'debian-secureboot'), 'WAY-PACKAGES apparmor seal:', 1),
     (('debian',), 'WAY-ARCHIVE recheck boot-purge:', 1),
     (('debian',), 'WAY-ARCHIVE recheck boot-purge-policy:', 1),
     (('debian',), 'WAY-ARCHIVE recheck boot-purge-install-plan:', 1),
@@ -52,7 +52,8 @@ REQUIRED_LINES = (
 # A mode that requires every line of another mode as well as its own: the agentic image is the
 # fresh root's standard image with one package more.
 INHERITS = {'debian-agentic': 'debian-fresh'}
-MODES = ('ubuntu', 'debian', 'debian-fresh', 'debian-secureboot', 'debian-agentic')
+# The earlier base's mode left the tree with it (slice C); an unknown mode is refused.
+MODES = ('debian', 'debian-fresh', 'debian-secureboot', 'debian-agentic')
 
 
 def required(base):
@@ -78,20 +79,19 @@ def check(base, console, record):
         if sum(line.startswith(prefix) for line in lines) < minimum:
             fail(prefix)
     count = 0
-    if base != 'ubuntu':
-        if not record.is_file() or record.is_symlink():
-            fail('the Debian recheck record')
-        recorded = newline_lines(record)
-        if recorded[-1] == '':
-            recorded.pop()
-        if not recorded:
-            fail('the Debian recheck record is empty')
-        for line, needed in Counter(recorded).items():
-            if not re.fullmatch(r'WAY-ARCHIVE recheck [a-z0-9-]+: .+', line):
-                fail('an invalid Debian recheck record line')
-            if lines.count(line) < needed:
-                fail(line)
-            count += needed
+    if not record.is_file() or record.is_symlink():
+        fail('the Debian recheck record')
+    recorded = newline_lines(record)
+    if recorded[-1] == '':
+        recorded.pop()
+    if not recorded:
+        fail('the Debian recheck record is empty')
+    for line, needed in Counter(recorded).items():
+        if not re.fullmatch(r'WAY-ARCHIVE recheck [a-z0-9-]+: .+', line):
+            fail('an invalid Debian recheck record line')
+        if lines.count(line) < needed:
+            fail(line)
+        count += needed
     print(f'way-image: required console lines PASS (base={base}, rechecks={count})')
 
 

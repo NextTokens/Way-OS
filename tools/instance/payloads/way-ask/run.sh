@@ -29,7 +29,7 @@ if dpkg-query -W -f='${Status}' pkexec 2>/dev/null | grep -q 'install ok install
         { cat /way/results/pkexec-purge.log; exit 1; }
     echo "WAY-ASK pkexec of the instance base purged with: $(sed -n 's/^Purg \([^ ]*\).*/\1/p; s/^Removing \([^ ]*\) .*/\1/p' /way/results/pkexec-purge.log | sort -u | tr '\n' ' ')"
 fi
-# The setup service as image/builder.sh installs it: helper, client, launcher, units, polkit
+# The setup service as image/debian/root.sh installs it: helper, client, launcher, units, polkit
 # action and rule, the broker's key folder and the root-only lock folder. The owner account
 # with its own group, as first boot makes it.
 install -m 755 /way/payload/bin/way-ai-setup /usr/lib/way-image/way-ai-setup

@@ -1063,7 +1063,7 @@ try:
             ('world-writable socket', 'image/guest/way-ai-setup.socket', 'SocketMode=0660', 'SocketMode=0666'),
             ('one connection only', 'image/guest/way-ai-setup.socket', 'MaxConnections=8', 'MaxConnections=1'),
             ('trigger limit back', 'image/guest/way-ai-setup.socket', 'TriggerLimitIntervalSec=0\n', ''),
-            ('socket not enabled', 'image/builder.sh', '    way-ai-setup.socket\n', '\n'),
+            ('socket not enabled', 'image/debian/root.sh', '        way-ai-setup.socket\n', '\n'),
             ('the validator not the broker\'s launcher', 'image/ai_setup.rs',
              'const BROKER: &str = "/usr/local/bin/wayllm-broker";',
              'const BROKER: &str = "/opt/way-ask/lib/ld-linux-x86-64.so.2";')):

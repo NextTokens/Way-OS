@@ -15,20 +15,6 @@ image/brand-check.py	1	comparison	if args.base == 'ubuntu' and other_layout(raw)
 image/brand-check.py	1	comparison	if base != 'ubuntu' and path.startswith('/usr/share/gnome-background-properties/'):
 image/brand-check.py	1	comparison	if base == 'ubuntu':
 image/brand-check.py	1	comparison	script = path.startswith('/etc/update-motd.d/') or base != 'ubuntu' and kind == 'root' and \
-image/brand-stage.sh	1	selection	python3 "$WL/brand/brand.py" --base ubuntu stage "$work" "$(git -C "$WL" rev-parse HEAD)" >/dev/null
-image/brand.sh	1	comparison	/usr/share/gnome-shell/modes/ubuntu.json
-image/brand.sh	1	comparison	[ ! -e /usr/share/wayland-sessions/ubuntu.desktop ] || fail 'distributor session left'
-image/brand.sh	1	comparison	grep -E '^(ubuntu-session|gnome-shell-ubuntu-extensions|yaru-.*|ubuntu-settings|ubuntu-wallpapers.*|plymouth-theme-ubuntu.*|ubuntu-desktop-minimal)$' || :)
-image/brand.sh	1	comparison	rm -f /usr/share/pixmaps/ubuntu-logo* /usr/share/applications/gnome-ubuntu-panel.desktop \
-image/build-console.py	1	comparison	(('ubuntu', 'debian'), 'WAY-PACKAGES apparmor sync:', 1),
-image/build-console.py	1	comparison	(('ubuntu', 'debian', 'debian-fresh', 'debian-secureboot'), 'WAY-PACKAGES apparmor enforce:', 1),
-image/build-console.py	1	comparison	(('ubuntu', 'debian', 'debian-fresh', 'debian-secureboot'), 'WAY-PACKAGES apparmor seal-enforce:', 1),
-image/build-console.py	1	comparison	(('ubuntu', 'debian', 'debian-fresh', 'debian-secureboot'), 'WAY-PACKAGES apparmor seal:', 1),
-image/build-console.py	1	comparison	MODES = ('ubuntu', 'debian', 'debian-fresh', 'debian-secureboot', 'debian-agentic')
-image/build-console.py	1	comparison	if base != 'ubuntu':
-image/builder.sh	1	comparison	if id ubuntu >/dev/null 2>&1; then userdel -r ubuntu; fi
-image/builder.sh	1	comparison	loginctl terminate-user ubuntu || :
-image/guest/boot-purge.sh	1	comparison	rm -rf /boot/efi/EFI/ubuntu /boot/efi/EFI/BOOT
 tests/way-apparmor/guard_test.sh	1	comparison	[ "$WAY_DIST" = ubuntu ] || \\'
 tests/way-apparmor/guard_test.sh	1	comparison	[ "$WAY_DIST" = ubuntu ] || {
 tests/way-brand/brand_test.py	1	selection	alternatives(tree, work / 'ubuntu-alternatives', 'ubuntu')
@@ -48,8 +34,7 @@ tests/way-brand/check_test.py	1	selection	strict, out = run_check(disk, '--base'
 tests/way-brand/check_test.py	1	selection	values = brand.conf(base='ubuntu')
 tests/way-brand/gate_test.py	2	comparison	('debian', 2, False), ('ubuntu', 0, True), ('ubuntu', 3, False)):
 tests/way-egress/host_test.py	1	selection	p = subprocess.run(LIMITED + ['20', sys.executable, '-I', str(tools.relay), '--print-list', 'ubuntu'],
-tests/way-image/apparmor-control.sh	1	refusal	*) echo "apparmor control: WL_INSTANCE_DIST is debian or ubuntu, not $WL_INSTANCE_DIST" >&2; exit 2 ;;
-tests/way-image/apparmor-control.sh	1	comparison	ubuntu) step='python3 -I packages/guest.py sync make gcc libc6-dev libcurl4-openssl-dev' ;;
+tests/way-image/apparmor-control.sh	1	refusal	ubuntu) echo "apparmor control: WL_INSTANCE_DIST=ubuntu is the retired earlier base; the control stages the debian builder only" >&2; exit 2 ;;
 tests/way-image/run.sh	1	refusal	*) echo "way-image: WL_INSTANCE_DIST is ubuntu or debian, not $WL_INSTANCE_DIST" >&2; exit 2 ;;
 tests/way-image/run.sh	1	comparison	ubuntu) scratch=$WL/local/tmp/way-image ;;
 tests/way-image/timer_set_test.py	1	comparison	for base in ('debian', 'ubuntu'):
@@ -61,8 +46,7 @@ tests/way-image/walk.py	1	refusal	if BASE not in ('ubuntu', 'debian'):
 tests/way-image/walk.py	1	comparison	script = (self.FLUSH_SCRIPT if BASE == 'ubuntu' else self.FLUSH_SCRIPT_DEBIAN).format(token=self.flush_token)
 tests/way-image/walk.py	1	comparison	suffix = '' if BASE == 'ubuntu' else '-' + BASE
 tests/way-packages/selftest.py	1	refusal	code, text = run_check(good, 'standard', manifest_path, 'ubuntu')
-tests/way-packages/selftest.py	1	comparison	for base in ('ubuntu', 'debian', 'debian-fresh'):
-tests/way-packages/selftest.py	1	comparison	if base != 'ubuntu':
+tests/way-packages/selftest.py	1	refusal	done = subprocess.run([sys.executable, str(ROOT / 'image/build-console.py'), 'ubuntu', str(work / 'none'),
 tests/way-release/guest_release_test.py	1	refusal	for base in ('debian', 'ubuntu'):
 tests/way-release/retire-test.sh	1	refusal	[ "$status" -ne 0 ] || fail 'the host test ran with WL_INSTANCE_DIST=ubuntu'
 tests/way-release/retire-test.sh	1	refusal	env WL_INSTANCE_DIST=ubuntu python3 tests/way-release/host.py > "$base/host.log" 2>&1 || status=$?

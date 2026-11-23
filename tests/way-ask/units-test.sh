@@ -164,7 +164,7 @@ if helper.exists():
     broker_unit = root / 'tools/instance/payloads/way-ask/wayllm-broker.service'
     if broker_unit.exists():
         starts += [v.split()[0] for v in parse(broker_unit).get(('Service', 'ExecStart'), []) if v]
-    for script in ('image/builder.sh', 'tools/instance/payloads/way-ask/run.sh'):
+    for script in ('image/debian/root.sh', 'tools/instance/payloads/way-ask/run.sh'):
         text = (root / script).read_text() if (root / script).exists() else ''
         starts += re.findall(r'^ExecStart=(/\S+)', text, re.M)
         if not re.search(r'for name in wayllm-broker [^;]*; do\n\s+cat > "/usr/local/bin/\$name"', text):
@@ -172,20 +172,22 @@ if helper.exists():
     broker_starts = [start for start in starts if start.endswith('wayllm-broker')]
     if not launcher or not broker_starts or any(start != launcher for start in broker_starts):
         failures.append(f'image/ai_setup.rs: the validator runs {launcher}, the broker unit runs {sorted(set(broker_starts))}')
-builder = root / 'image/builder.sh'
-if builder.exists():
+# The image's root step (the Debian base's fresh root, image/debian/root.sh).
+builder = root / 'image/debian/root.sh'
+if not builder.exists():
+    failures.append('image/debian/root.sh: missing')
+else:
     text = builder.read_text()
-    enable = re.search(r'^systemctl enable (.*?)(?<!\\)$', text.replace('\\\n', ' '), re.M)
-    if not enable or 'way-ai-setup.socket' not in enable.group(1).split():
-        failures.append('image/builder.sh: the AI setup socket is not enabled')
-    if not re.search(r"^! command -v pkexec >/dev/null \|\| fail", text, re.M):
-        failures.append('image/builder.sh: the build does not refuse an installed pkexec')
+    enables = re.findall(r'^\s*systemctl enable (.*?)(?<!\\)$', text.replace('\\\n', ' '), re.M)
+    if not any('way-ai-setup.socket' in enable.split() for enable in enables):
+        failures.append('image/debian/root.sh: the AI setup socket is not enabled')
+    if not re.search(r"^\s*! command -v pkexec >/dev/null \|\| fail", text, re.M):
+        failures.append('image/debian/root.sh: the build does not refuse an installed pkexec')
     if 'd /run/way-ai-setup 0700 root root -' not in text:
-        failures.append('image/builder.sh: no root-only lock folder for the setup service')
-if builder.exists():
-    for block in re.findall(r'image\.conf" <<\'UNIT\'\n(.*?)\nUNIT', builder.read_text(), re.S):
+        failures.append('image/debian/root.sh: no root-only lock folder for the setup service')
+    for block in re.findall(r'image\.conf" <<\'UNIT\'\n(.*?)\nUNIT', text, re.S):
         if re.search(r'^Type=', block, re.M):
-            failures.append('image/builder.sh: an image drop-in sets Type= on a service')
+            failures.append('image/debian/root.sh: an image drop-in sets Type= on a service')
 
 for failure in failures:
     print(f'units-test: FAIL {failure}')

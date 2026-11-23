@@ -80,7 +80,7 @@ const AUTH_SECONDS: u64 = 120;
 const PROMPT_SECONDS: u64 = 120;
 const LOCK_SECONDS: u64 = 300;
 /// The broker's own launcher, the program its unit runs, wherever the broker is installed: the
-/// image's (image/builder.sh: way-launch ordinary over the broker linked in the image) and the
+/// image's (image/debian/root.sh: way-launch ordinary over the broker linked in the image) and the
 /// instance payload's (its private loader). tests/way-ask/units-test.sh holds the three together.
 #[cfg(not(way_ai_setup_test))]
 const BROKER: &str = "/usr/local/bin/wayllm-broker";

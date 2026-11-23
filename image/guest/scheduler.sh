@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# GUEST ONLY, in an image builder guest (image/builder.sh and image/debian/builder.sh first, and
+# GUEST ONLY, in an image builder guest (image/debian/builder.sh first, and
 # their archive steps last). No scheduled job may write into the root while it is built: on the
 # default base, anacron's daily job ran in one of two builder guests and not in the other, and
 # its stamp (/var/spool/anacron/cron.daily) was the one difference between two builds of the same

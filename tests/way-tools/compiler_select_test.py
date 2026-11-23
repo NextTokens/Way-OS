@@ -37,8 +37,6 @@ PATTERNS = ('tests/*/run.sh', 'tests/*/host.sh', 'tests/**/*.sh', 'tests/**/*.py
             'desktop/*/build.sh', 'services/*.sh', 'services/*/*.sh', 'services/Makefile', 'services/*.mk',
             'services/*/Makefile', 'services/*/*.mk', 'tests/*/Makefile', 'kernel/**/Makefile')
 GUEST = {
-    'image/ask-build.sh': 'runs in the builder guest with its own compilers',
-    'image/builder.sh': 'runs in the earlier base\'s builder guest',
     'image/debian/builder.sh': 'runs in the Debian builder guest',
     'image/guest-build.sh': 'runs in the Debian builder guest and names gcc and rustc itself',
     'image/secureboot/debian-loader.sh': 'GUEST ONLY: the Secure Boot loader step of the builder guest',

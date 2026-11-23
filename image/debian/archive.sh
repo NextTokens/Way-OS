@@ -1,8 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# GUEST ONLY, on the Debian base. Capture the installed files before the builder powers off:
-# image/archive.sh for a disk without a boot partition (/boot is a folder of the root file
-# system, so the root's archive holds it; there is no boot archive).
+# GUEST ONLY, on the Debian base. Capture the installed files before the builder powers off,
+# for a disk without a boot partition (/boot is a folder of the root file system, so the root's
+# archive holds it; there is no boot archive).
 set -euo pipefail
 [ "$(id -u)" = 0 ] && [ "$PWD" = /way/payload ] &&
     grep -q 'way.payload' /proc/cmdline &&

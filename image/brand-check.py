@@ -342,10 +342,12 @@ FILE_DBS = {'/var/lib/gdm3/greeter-dconf-defaults': '/usr/share/gdm/dconf'}
 ALTERNATIVES = {'vendor-logos': ('/usr/share/images/vendor-logos', brand_conf.VENDOR_LOGOS)}
 PROFILES = {
     'ubuntu': dict(shown=SHOWN, packages=PACKAGES, paths=PATHS, boot_paths=BOOT_PATHS,
-                   shown_files=SHOWN_FILES, attribution='/etc/legal', positive=False),
+                   shown_files=SHOWN_FILES, attribution='/etc/legal', positive=False, kept=KEPT),
+    # The exact exceptions are the earlier base's packages: the Debian image lists none of them,
+    # so on Debian each is a finding like any other.
     'debian': dict(shown=DEBIAN_SHOWN, packages=DEBIAN_PACKAGES, paths=DEBIAN_PATHS,
                    boot_paths=DEBIAN_BOOT_PATHS, shown_files=DEBIAN_SHOWN_FILES, attribution='/etc/motd',
-                   positive=True),
+                   positive=True, kept={}),
 }
 
 
@@ -1050,7 +1052,7 @@ def check(raw, base, scratch=None):
             for name in packages:
                 if not fnmatch.fnmatchcase(name, pattern):
                     continue
-                users = [user for user in KEPT.get(name, ((), ''))[0] if user in packages]
+                users = [user for user in profile['kept'].get(name, ((), ''))[0] if user in packages]
                 if users:
                     kept.append((group, name, pattern, users))
                 else:
@@ -1479,7 +1481,7 @@ def judge(argv, state):
             lines.append(f'  ... and {len(mine) - FINDINGS_SHOWN} more')
         for _g, name, pattern, users in (k for k in kept if k[0] == group):
             lines.append(f'  kept {shown(name, 80)} ({shown(pattern, 80)}): needed by '
-                         f'{shown(", ".join(users))}; {KEPT[name][1]}')
+                         f'{shown(", ".join(users))}; {PROFILES[args.base]["kept"][name][1]}')
         failed += len(mine) if mode == 'enforced' else 0
     verdict = 'FAIL' if failed else 'PASS'
     lines.append(f'brand-check: {verdict} ({failed} enforced finding(s), {count} packages read'

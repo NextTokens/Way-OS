@@ -6,7 +6,6 @@ hosttests/way-consent/run.sh	helper:cargo_	2	pinned-source	H	Runs tools/toolroot
 hosttests/way-decide/run.sh	cargo	1	mention	way-debrust	comment
 hosttests/way-engine/run.sh	helper:cargo_	4	pinned-source	H	Runs tools/toolroot-bin/cargo-kernel: the selected Debian root's kernel-rust cargo from the pinned snapshot, --offline required; a rustup +toolchain or a --config is refused.
 hosttests/way-store/run.sh	cargo	1	mention	way-debrust	comment
-image/ask-build.sh	curl	1	mention	B10	comment
 image/brand-check.py	vendor-name	1	mention	B10	local-data
 image/build-console.py	apt-get	1	mention	B10	guard-text
 image/build-console.py	apt-get	1	mention	way-closefix	guard-text
@@ -18,18 +17,14 @@ image/debian/builder.sh	apt-get	1	guest-pin	B3b	The fresh-root builder installs 
 image/debian/builder.sh	helper:bootstrap_root	4	guest-pin	B3b	The fresh-root bootstrap runs mmdebstrap in the builder guest after the snapshot step and the pin recheck (bootstrap), with no index update and only the proven lists in the root; its definition, its call and two comments.
 image/debian/builder.sh	mmdebstrap	6	guest-pin	B3b	The bootstrap tool: installed from the pinned snapshot, run once with no index update on the proven lists after the pin recheck; the other occurrences are comments, its version query and its own settings files removed from the root.
 image/guest-build.sh	curl	1	mention	B4	comment
-image/guest/boot-purge.sh	apt	1	mention	B10	diagnostic
-image/guest/boot-purge.sh	apt	2	mention	B10	comment
-image/guest/boot-purge.sh	apt-get	1	vendor	B1/B2	Earlier-base guest updates package indexes from its retained vendor archive.
 image/guest/purge-plan.sh	apt	1	mention	B10	comment
 image/guest/purge-plan.sh	apt-get	1	mention	B10	comment
 image/packages/debian/debian.py	apt	1	mention	B10	local-data
 image/packages/guest.py	apt	1	mention	B10	local-data
+image/packages/guest.py	apt-get	1	guest-pin	B1/B3b	The common package step runs only through image/packages/debian/debian.py, which makes the pinned snapshot's two archives the only sources and checks every index pin before any package moves; run by itself it is refused.
 image/packages/guest.py	apt-get	1	mention	B10	guard-text
-image/packages/guest.py	apt-get	1	vendor	B1/B3b	The earlier-base image package step uses its retained archive; this file runs on that base.
 image/packages/guest.py	apt-get	2	mention	B10	comment
-image/packages/guest.py	helper:APT	3	vendor	B1/B3b	The earlier-base image package step uses its retained archive; this file runs on that base.
-image/packages/guest.py	vendor-name	1	mention	B10	local-data
+image/packages/guest.py	helper:APT	3	guest-pin	B1/B3b	The common package step runs only through image/packages/debian/debian.py, which makes the pinned snapshot's two archives the only sources and checks every index pin before any package moves; run by itself it is refused.
 image/secureboot/debian-loader.sh	apt-get	1	guest-pin	B7	Debian-only Secure Boot step installs the boot chain tools into the fresh-root builder after its snapshot step; the run has the network, so the host checks its indexes against the archive pins.
 services/broker/broker.c	curl	2	mention	B10	comment
 services/broker/provider_http_json.c	curl	2	mention	B10	comment

@@ -2204,6 +2204,25 @@ def connector(tools):
                            ([str(env.folder / 'absent')], 1)):
             q = subprocess.run(LIMITED + ['10', str(prog), *argv], stdin=subprocess.DEVNULL, capture_output=True)
             check(q.returncode == want and q.stdout == b'' and q.stderr == b'', f'{argv}: {q.returncode} {q.stderr!r}')
+        # The socket's folder named through a link or an odd component: never followed to the relay.
+        # A trailing slash would make the open follow a link as the last component (link//sock), so a
+        # path with an empty, "." or ".." component is a wrong call; a link named plainly is refused
+        # by the open; a folder others may enter, by the check of what was opened.
+        link = env.dir / 'link'
+        link.symlink_to(env.folder, target_is_directory=True)
+        loose = env.dir / 'loose'
+        loose.mkdir(mode=0o755)
+        os.chmod(loose, 0o755)
+        slots = sorted(x.name for x in env.folder.iterdir())
+        name = env.sock.name
+        for path, want in ((f'{link}/{name}', 1), (f'{link}//{name}', 2), (f'{link}///{name}', 2),
+                           (f'{env.folder}/./{name}', 2), (f'{env.folder}/../{env.folder.name}/{name}', 2),
+                           (f'{env.folder}/{name}/', 2), (f'{env.folder}/.', 2), (f'{env.folder}/..', 2),
+                           (f'{loose}/{name}', 1), ('/' + name, 1)):
+            q = subprocess.run(LIMITED + ['10', str(prog), path], stdin=subprocess.DEVNULL, capture_output=True)
+            check(q.returncode == want and q.stdout == b'' and q.stderr == b'', f'{path}: {q.returncode} (expected {want})')
+        check(sorted(x.name for x in env.folder.iterdir()) == slots, 'a refused path made a file in the relay\'s folder')
+        check(not list(loose.iterdir()), 'a connector made a file in a folder others may enter')
     with_env(tools, body=body, env_kw={'reply': reply})
 
 

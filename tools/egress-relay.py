@@ -769,7 +769,8 @@ def listen(path):
         raise Unstartable(f'the socket folder {folder} cannot be opened: {error}') from None
     try:
         held = os.fstat(folder_fd)
-        if (held.st_dev, held.st_ino) != (st.st_dev, st.st_ino):
+        if (held.st_dev, held.st_ino) != (st.st_dev, st.st_ino) or not stat.S_ISDIR(held.st_mode) \
+                or held.st_uid != os.geteuid() or held.st_mode & 0o077:
             raise Unstartable(f'the socket folder {folder} changed while it was checked')
         try:
             back = os.open('.', os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)

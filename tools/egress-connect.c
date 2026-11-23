@@ -65,6 +65,7 @@
 #include <sys/file.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <time.h>
 #include <limits.h>
@@ -328,6 +329,7 @@ int main(int argc, char **argv)
 {
 	struct rlimit core = { 1, 1 };
 	struct sockaddr_un addr;
+	struct stat held;
 	char folder[PATH_MAX];
 	const char *base;
 	int s, devnull, slot;
@@ -342,20 +344,29 @@ int main(int argc, char **argv)
 	if (argc != 2 || argv[1][0] != '/')
 		return 2;
 	len = strlen(argv[1]);
-	/* The socket's folder (the path up to its last slash, "/" for one at the root) and its name. */
+	/*
+	 * One plain path, or it is a wrong call: no empty, "." or ".." component anywhere ("//",
+	 * "/./", "/../", or one at its end), so the folder is the path up to its one last slash and a
+	 * link as its last component is never followed (a trailing slash would make open() follow it).
+	 */
+	if (len >= sizeof(folder) || strstr(argv[1], "//") || strstr(argv[1], "/./") || strstr(argv[1], "/../"))
+		return 2;
 	base = strrchr(argv[1], '/') + 1;
-	if (len >= sizeof(folder) || *base == '\0')
+	if (*base == '\0' || strcmp(base, ".") == 0 || strcmp(base, "..") == 0)
+		return 2;
+	/* The socket by its name relative to its folder: a name too long for an address is a wrong call. */
+	if (strlen(base) >= sizeof(addr.sun_path))
 		return 2;
 	memcpy(folder, argv[1], (size_t)(base - argv[1]));
 	folder[base - argv[1] > 1 ? base - argv[1] - 1 : 1] = '\0';
 	folder_fd = open(folder, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 	if (folder_fd < 0)
 		return 1;
-	/* The socket by its name relative to its folder: a name too long for an address is a wrong call. */
+	/* The folder as the relay holds it: a folder of this user that only this user may enter. */
+	if (fstat(folder_fd, &held) != 0 || !S_ISDIR(held.st_mode) || held.st_uid != geteuid() || (held.st_mode & 077) != 0)
+		return 1;
 	memset(&addr, 0, sizeof(addr));
 	addr.sun_family = AF_UNIX;
-	if (strlen(base) >= sizeof(addr.sun_path))
-		return 2;
 	memcpy(addr.sun_path, base, strlen(base));
 	signal(SIGPIPE, SIG_IGN);
 	alarm(LIFE_SECONDS + 10);

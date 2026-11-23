@@ -11,7 +11,7 @@
 # (WL_GUEST_STEP_KEYS_BACK=1, the issuance), no private byte of any staged key in what came back.
 # The staged keys are removed from the payload when the run ends, and the run's own copy of the
 # results is emptied of private keys once copied (the runner deletes the payload disk itself).
-# The guest boots WL_GUEST_STEP_KERNEL, else WL_KERNEL_GUEST_BOOT, else WL_KERNEL_OUT: a
+# The guest boots one of WL_GUEST_STEP_KERNEL, WL_KERNEL_GUEST_BOOT and WL_KERNEL_OUT: a
 # guest-built output (tools/kernel-guest-verify.sh --guest) the caller holds (tools/kernel-out.sh:
 # kernel outputs are held before the Secure Boot keys).
 set -eu
@@ -24,7 +24,19 @@ folder=$(cd -P -- "$2" && pwd -P) || fail "no folder $2"
 case "$folder" in "$(cd -P -- "$WL/local/tmp" && pwd -P)"/*) ;; *) fail "the folder $folder is not below local/tmp" ;; esac
 [ -f "$folder/steps.sh" ] || fail "no steps.sh in $folder"
 [ ! -e "$folder/out" ] || fail "$folder/out exists already"
-kernel=${WL_GUEST_STEP_KERNEL:-${WL_KERNEL_GUEST_BOOT:-${WL_KERNEL_OUT:-}}}
+# The first of them the caller already holds (WL_KERNEL_HELD, by physical path): a caller that holds
+# the keys can take no other kernel output (tools/kernel-out.sh); else the first that is there.
+kernel=
+for candidate in "${WL_GUEST_STEP_KERNEL:-}" "${WL_KERNEL_GUEST_BOOT:-}" "${WL_KERNEL_OUT:-}"; do
+    [ -n "$candidate" ] && [ -f "$candidate/arch/x86/boot/bzImage" ] || continue
+    physical=$(cd -P -- "$candidate" && pwd -P)
+    case ":${WL_KERNEL_HELD:-}:" in *":$physical:"*) kernel=$candidate; break ;; esac
+done
+if [ -z "$kernel" ]; then
+    for candidate in "${WL_GUEST_STEP_KERNEL:-}" "${WL_KERNEL_GUEST_BOOT:-}" "${WL_KERNEL_OUT:-}"; do
+        [ -n "$candidate" ] && [ -f "$candidate/arch/x86/boot/bzImage" ] && { kernel=$candidate; break; }
+    done
+fi
 [ -n "$kernel" ] && [ -f "$kernel/arch/x86/boot/bzImage" ] ||
     fail "the step $name runs in a builder guest: name the guest-built kernel it boots (WL_KERNEL_GUEST_BOOT or WL_KERNEL_OUT)"
 sh tools/kernel-guest-verify.sh --guest "$kernel" || fail "the kernel $kernel is not a guest build"

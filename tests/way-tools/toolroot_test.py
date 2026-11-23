@@ -777,7 +777,7 @@ class ToolrootCcTest(unittest.TestCase):
     def test_default_root_is_debians(self):
         for selected in (None, '', 'local/toolroot-debian', 'local/toolroot-debian/.', 'local/debian-alias'):
             extra = {} if selected is None else {'WL_TOOLROOT': selected}
-            for name in ('cc', 'gcc'):
+            for name in ('cc', 'gcc', 'x86_64-linux-gnu-gcc'):
                 result = self.run_cc(name, ['--way-resolve'], extra)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(os.path.realpath(result.stdout.strip()), str(self.driver), (selected, name))

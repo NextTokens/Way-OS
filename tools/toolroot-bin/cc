@@ -9,6 +9,9 @@
 #     shared libraries from the tool root's library folder; no argument, @file or search
 #     variable may bring in a path of the machine's system folders (toolroot-args.py).
 #     A tool root without that compiler fails; the machine's compiler is never taken for it.
+#     The compiler runs with PATH set to the tool root's usr/bin alone, it and every program it
+#     and collect2 start (cc1, as, collect2, ld, lto-wrapper): no linker or helper of the
+#     caller's PATH can be found, whatever option names one (ld.lld, ld.gold, ld.mold).
 # A DYNAMIC LINK under the selected tool root is the tool root's too: the C library's
 # linker script names /lib/<multiarch>/libc.so.6 and /lib64/ld-linux-x86-64.so.2, which the
 # linker reads inside the sysroot, and <root>/lib and <root>/lib64 lead into the guest
@@ -150,12 +153,17 @@ export LD_LIBRARY_PATH
 
 set -- --sysroot="$root" -B"$root/usr/bin/" "$@"
 [ "$dynamic" = 0 ] || set -- "$@" -Wl,-rpath-link,"$root/guest/usr/lib/x86_64-linux-gnu"
-[ "$link_step" = 1 ] || exec "$driver" "$@"
+# The driver and every program it and collect2 start (cc1, as, collect2, ld, lto-wrapper) search
+# the tool root's usr/bin alone: no linker or helper of the caller's PATH can be found, whatever
+# option names it (GCC_EXEC_PREFIX and COMPILER_PATH are unset above; the driver finds its
+# libexec programs and the LTO plugin beside itself).
+confined=$root/usr/bin
+[ "$link_step" = 1 ] || PATH=$confined exec "$driver" "$@"
 
 # A link: after it, the output's DT_RPATH/DT_RUNPATH may hold only $ORIGIN-relative entries
 # or guest library folders (/usr/lib..., /lib...), never a folder of this machine (the tool
 # root, the checkout, a scratch folder); an output that does is removed and the link fails.
-"$driver" "$@" || exit $?
+PATH=$confined "$driver" "$@" || exit $?
 [ -f "$output" ] || exit 0
 runpath=$("$root/usr/bin/x86_64-linux-gnu-readelf" -d -- "$output" 2>/dev/null |
     sed -n 's/.*(\(RPATH\|RUNPATH\)).*\[\(.*\)\]$/\2/p' | tr '\n' ':')

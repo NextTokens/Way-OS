@@ -508,6 +508,9 @@ def stand_in_compiler(root):
     driver.parent.mkdir(parents=True, exist_ok=True)
     driver.write_text(
         '#!/bin/sh\n'
+        '# The wrapper runs the compiler with PATH set to the tool root\'s usr/bin alone.\n'
+        'printf "%s\\n" "$PATH" > "$0.path"\n'
+        'PATH=/usr/bin:/bin\n'
         'printf "%s\\n" "$@" > "$(dirname "$0")/../../argv"\n'
         'printf "%s\\n" "${LD_LIBRARY_PATH:-}" "${C_INCLUDE_PATH:-}" "${LIBRARY_PATH:-}" > "$(dirname "$0")/../../env"\n'
         'for a do shift; case $a in --sysroot=*|-B*) ;; *) set -- "$@" "$a" ;; esac; done\n'
@@ -1025,6 +1028,10 @@ class ToolrootCcTest(unittest.TestCase):
             result = self.run_cc('cc', args, {'WL_TOOLROOT': 'local/toolroot-debian'})
             self.assertEqual(result.returncode, 0, (args, result.stderr))
             self.assertIn(args[0], (self.debian / 'argv').read_text().splitlines(), args)
+            # The compiler ran with PATH set to the tool root's usr/bin alone.
+            seen = Path(str(self.driver) + '.path').read_text().strip()
+            self.assertEqual(os.path.realpath(seen), os.path.realpath(self.debian / 'usr/bin'), args)
+            self.assertNotIn(':', seen, args)
         # By the rule alone (the stand-in compiler links with the machine's cc): a linker plugin
         # inside the tool root passes, and a program interpreter outside the machine's folders
         # (written into the output, run by nothing during the link).
@@ -2139,56 +2146,114 @@ class CargoKernelClippyTest(unittest.TestCase):
 
 
 class LinkerChoiceLiveTest(unittest.TestCase):
-    """For real, on the Debian tool root, with nothing set and PATH's first folder holding stand-in
-    ld.lld, ld.gold and ld.mold (and a stand-in ld and collect2 in folders named by COMPILER_PATH
-    and GCC_EXEC_PREFIX): cc -fuse-ld=lld|gold|mold, rustc -C link-arg= and -C link-args= with them
-    are refused and none of the stand-ins runs; -fuse-ld=bfd links with the tool root's ld.bfd."""
+    """For real, on the Debian tool root, with nothing set and the caller's PATH starting with a
+    folder of stand-in ld.lld, ld.gold and ld.mold (and stand-in ld, collect2 and as in folders
+    named by COMPILER_PATH and GCC_EXEC_PREFIX). Every spelling of another linker the two reviews
+    used, through cc and rustc, is refused by the argument rule or fails to find the linker, and no
+    stand-in runs: the rule refuses it, and the wrapper runs GCC with PATH set to the tool root's
+    usr/bin alone, so even with the rule replaced by one that accepts everything the linker is not
+    found. A normal build links and runs, C and Rust, and -fuse-ld=bfd too."""
 
-    DRIVER = ROOT / 'local/toolroot-debian/usr/bin/x86_64-linux-gnu-gcc-14'
+    REAL = ROOT / 'local/toolroot-debian'
+    DRIVER = REAL / 'usr/bin/x86_64-linux-gnu-gcc-14'
 
-    @unittest.skipUnless(DRIVER.is_file() and (ROOT / 'local/toolroot-debian/usr/bin/rustc').is_file(),
-                         'the Debian tool root has no C or Rust compiler (run sh tools/fetch-toolroot.sh)')
-    def test_no_linker_from_path(self):
+    def setUp(self):
         SCRATCH.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=SCRATCH) as name:
-            work = Path(name)
-            trap, prefix = work / 'machine', work / 'prefix'
-            trap.mkdir()
-            prefix.mkdir()
-            marker = work / 'machine-used'
-            for folder, tools in ((trap, ('ld.lld', 'ld.gold', 'ld.mold', 'ld', 'ld.bfd', 'collect2')),
-                                  (prefix, ('ld', 'ld.bfd', 'collect2', 'ld.lld', 'as'))):
-                for tool in tools:
-                    (folder / tool).write_text(f'#!/bin/sh\necho "{folder.name}/{tool} $*" >> {marker}\nexit 1\n',
-                                               encoding='ascii')
-                    (folder / tool).chmod(0o755)
-            tmp = work / 'tmp'
-            tmp.mkdir()
-            env = {'HOME': os.environ.get('HOME', '/'), 'LC_ALL': 'C', 'TMPDIR': str(tmp),
-                   'PATH': f'{trap}:/usr/bin:/bin', 'COMPILER_PATH': str(prefix), 'GCC_EXEC_PREFIX': f'{prefix}/'}
-            (work / 'main.c').write_text('int main(void) { return 0; }\n', encoding='ascii')
-            (work / 'main.rs').write_text('fn main() {}\n', encoding='ascii')
-            cc, rustc = str(ROOT / 'tools/toolroot-bin/cc'), str(ROOT / 'tools/toolroot-bin/rustc')
+        self.tmp = tempfile.TemporaryDirectory(dir=SCRATCH)
+        self.work = work = Path(self.tmp.name)
+        trap, prefix = work / 'machine', work / 'prefix'
+        trap.mkdir()
+        prefix.mkdir()
+        self.marker = work / 'machine-used'
+        for folder, tools in ((trap, ('ld.lld', 'ld.gold', 'ld.mold', 'ld', 'ld.bfd', 'collect2', 'as',
+                                      'x86_64-linux-gnu-ld', 'x86_64-linux-gnu-as', 'lld', 'mold')),
+                              (prefix, ('ld', 'ld.bfd', 'collect2', 'ld.lld', 'ld.gold', 'ld.mold', 'as'))):
+            for tool in tools:
+                (folder / tool).write_text(f'#!/bin/sh\necho "{folder.name}/{tool} $*" >> {self.marker}\nexit 99\n',
+                                           encoding='ascii')
+                (folder / tool).chmod(0o755)
+        (work / 'tmp').mkdir()
+        self.env = {'HOME': os.environ.get('HOME', '/'), 'LC_ALL': 'C', 'TMPDIR': str(work / 'tmp'),
+                    'PATH': f'{trap}:/usr/bin:/bin', 'COMPILER_PATH': str(prefix), 'GCC_EXEC_PREFIX': f'{prefix}/'}
+        (work / 'main.c').write_text('int main(void) { return 7; }\n', encoding='ascii')
+        (work / 'main.rs').write_text('fn main() { std::process::exit(7) }\n', encoding='ascii')
+        (work / 'wl.rsp').write_text('-O2 -Wl,-fuse-ld=gold\n', encoding='ascii')
 
-            def run(argv):
-                return subprocess.run(['sh'] + argv, env=env, cwd=work, text=True, stdout=subprocess.PIPE,
-                                      stderr=subprocess.PIPE, timeout=300, check=False)
+    def tearDown(self):
+        self.tmp.cleanup()
 
-            for linker in ('lld', 'gold', 'mold'):
-                for argv in ([cc, f'-fuse-ld={linker}', '-o', 'c-' + linker, 'main.c'],
-                             [rustc, '-C', f'link-arg=-fuse-ld={linker}', '-o', 'r-' + linker, 'main.rs'],
-                             [rustc, '-C', f'link-args=-Wl,-O1 -fuse-ld={linker}', '-o', 'r-' + linker, 'main.rs']):
-                    result = run(argv)
-                    self.assertNotEqual(result.returncode, 0, argv)
-                    self.assertIn(f'-fuse-ld={linker}: the wrapper sets the only linker', result.stderr, argv)
-                    self.assertFalse((work / argv[-3]).exists(), argv)
-            for argv, out in (([cc, '-fuse-ld=bfd', '-o', 'c-bfd', 'main.c'], 'c-bfd'),
-                              ([rustc, '-C', 'link-arg=-fuse-ld=bfd', '-o', 'r-bfd', 'main.rs'], 'r-bfd')):
-                result = run(argv)
-                self.assertEqual(result.returncode, 0, (argv, result.stderr[-800:]))
-                self.assertTrue((work / out).is_file(), argv)
-            used = marker.read_text() if marker.exists() else ''
-            self.assertEqual(used, '', 'a linker or program outside the tool root ran: ' + used)
+    def run_tool(self, argv):
+        return subprocess.run(['sh'] + argv, env=self.env, cwd=self.work, text=True, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=300, check=False)
+
+    def spellings(self, bin_dir):
+        cc, rustc = str(bin_dir / 'cc'), str(bin_dir / 'rustc')
+        for linker in ('lld', 'gold', 'mold'):
+            for name, args in (('cc', [f'-fuse-ld={linker}']), ('cc', [f'--fuse-ld={linker}']),
+                               ('cc', ['-fuse-ld', linker]), ('cc', [f'-Wl,-fuse-ld={linker}']),
+                               ('cc', [f'-Wl,--fuse-ld={linker}']), ('cc', ['-Xlinker', f'-fuse-ld={linker}']),
+                               ('cc', [f'-Wl,-O1,-fuse-ld={linker}']),
+                               ('rustc', ['-C', f'link-arg=-fuse-ld={linker}']),
+                               ('rustc', ['-C', f'link-args=-Wl,-O1 -fuse-ld={linker}']),
+                               ('rustc', ['-C', f'link-arg=-Wl,-fuse-ld={linker}']),
+                               ('rustc', ['-C', f'link-args=-Wl,-fuse-ld={linker}']),
+                               ('rustc', ['-C', f'link-args=-Xlinker -fuse-ld={linker}']),
+                               ('rustc', [f'-Clink_arg=-fuse-ld={linker}']),
+                               ('rustc', ['-C', f'link_args=-Wl,-fuse-ld={linker}']),
+                               ('rustc', [f'--codegen=link-arg=-Wl,-fuse-ld={linker}'])):
+                out = f'{name}-{linker}-' + hashlib.sha256(repr(args).encode()).hexdigest()[:8]
+                yield [cc if name == 'cc' else rustc] + args + ['-o', out, 'main.c' if name == 'cc' else 'main.rs'], out
+        yield [cc, '@wl.rsp', '-o', 'cc-rsp', 'main.c'], 'cc-rsp'
+
+    def used(self):
+        return self.marker.read_text() if self.marker.exists() else ''
+
+    @unittest.skipUnless(DRIVER.is_file() and (REAL / 'usr/bin/rustc').is_file(),
+                         'the Debian tool root has no C or Rust compiler (run sh tools/fetch-toolroot.sh)')
+    def test_every_spelling_refused_and_no_linker_from_path(self):
+        for argv, out in self.spellings(ROOT / 'tools/toolroot-bin'):
+            result = self.run_tool(argv)
+            self.assertNotEqual(result.returncode, 0, argv)
+            self.assertTrue('the wrapper sets the only linker' in result.stderr or "cannot find 'ld'" in result.stderr,
+                            (argv, result.stderr[-400:]))
+            self.assertFalse((self.work / out).exists(), argv)
+            self.assertEqual(self.used(), '', (argv, 'a stand-in ran'))
+        self.normal_builds(ROOT / 'tools/toolroot-bin')
+
+    @unittest.skipUnless(DRIVER.is_file() and (REAL / 'usr/bin/rustc').is_file(),
+                         'the Debian tool root has no C or Rust compiler (run sh tools/fetch-toolroot.sh)')
+    def test_confined_path_holds_without_the_rule(self):
+        # The same wrappers with an argument rule that accepts everything: each spelling reaches
+        # GCC and collect2, which find no ld.lld, ld.gold or ld.mold in the tool root's usr/bin.
+        repo = self.work / 'repo'
+        install_toolroot_cc(repo)
+        (repo / 'local').mkdir()
+        (repo / 'local/toolroot-debian').symlink_to(self.REAL.resolve())
+        (repo / 'tools/toolroot-bin/toolroot-args.py').write_text('import sys\nsys.exit(0)\n', encoding='ascii')
+        # A -fuse-ld= that GCC or collect2 reads fails to find the linker; --fuse-ld= inside -Wl,
+        # is not collect2's and reaches the tool root's ld.bfd. No stand-in runs in any case.
+        for argv, out in self.spellings(repo / 'tools/toolroot-bin'):
+            result = self.run_tool(argv)
+            self.assertEqual(self.used(), '', (argv, 'a stand-in ran: ' + result.stderr[-400:]))
+            if any(re.search(r'(^|[,= ])-fuse-ld=(lld|gold|mold)', arg) for arg in argv) or '@wl.rsp' in argv:
+                self.assertNotEqual(result.returncode, 0, argv)
+                self.assertIn("cannot find 'ld'", result.stderr, argv)
+                self.assertFalse((self.work / out).exists(), argv)
+        self.normal_builds(repo / 'tools/toolroot-bin')
+
+    def normal_builds(self, bin_dir):
+        for argv, out in (([str(bin_dir / 'cc'), '-o', 'c-plain', 'main.c'], 'c-plain'),
+                          ([str(bin_dir / 'cc'), '-fuse-ld=bfd', '-o', 'c-bfd', 'main.c'], 'c-bfd'),
+                          ([str(bin_dir / 'cc'), '-static', '-o', 'c-static', 'main.c'], 'c-static'),
+                          ([str(bin_dir / 'rustc'), '-o', 'r-plain', 'main.rs'], 'r-plain'),
+                          ([str(bin_dir / 'rustc'), '-C', 'link-arg=-fuse-ld=bfd', '-o', 'r-bfd', 'main.rs'], 'r-bfd')):
+            result = self.run_tool(argv)
+            self.assertEqual(result.returncode, 0, (argv, result.stderr[-800:]))
+            if out == 'c-plain' or out == 'c-bfd':
+                continue  # dynamically linked against the guest runtime: not run on this machine
+            ran = subprocess.run([str(self.work / out)], env=self.env, check=False, timeout=60)
+            self.assertEqual(ran.returncode, 7, argv)
+        self.assertEqual(self.used(), '', 'a stand-in ran in a normal build')
 
 
 def clean_env(**extra):

@@ -14,10 +14,12 @@ and not into the selected tool root. The machine's system folders are /usr, /lib
 /usr/include, /usr/lib/<multiarch>, /lib/<multiarch>, ...) lies under them. Paths anywhere
 else (the project tree, scratch folders) are allowed.
 
-Which programs run is the wrapper's alone: the driver finds its assembler, linker and compiler
-proper through -B<root>/usr/bin/ (which the wrapper puts first) and, for a program not there,
-through PATH. So a caller's -fuse-ld= is refused unless it is bfd (the tool root carries
-usr/bin/ld and ld.bfd only: lld, gold or mold would be taken from PATH), and so are --ld-path=,
+Which programs run is the wrapper's alone. The wrapper runs the driver with PATH set to the tool
+root's usr/bin alone, so the driver and collect2 find cc1, as, collect2, ld, lto-wrapper and the
+LTO plugin inside the root and nothing from the caller's PATH, whatever option names a program.
+This rule refuses the options that would choose one besides: a -fuse-ld= other than bfd (the
+root carries usr/bin/ld and ld.bfd only), also inside -Wl, and -Xlinker, where collect2 reads it
+too; --ld-path=,
 -wrapper (a program run around every step), a -B, --prefix, -specs (a spec can name another
 linker), -fplugin= or -iplugindir= not inside the tool root, and a linker plugin (-Wl,-plugin,
 -Xlinker -plugin) not inside the tool root. GCC_EXEC_PREFIX and COMPILER_PATH, the variables that
@@ -124,6 +126,9 @@ def check_linker(root, items, what):
                 check_runpath(nxt, f'{what} {item}')
             i += 2
             continue
+        if item.startswith(('-fuse-ld', '--fuse-ld')) and item != '-fuse-ld=bfd':
+            raise Refused(f"{what} {item}: the wrapper sets the only linker (the tool root's ld.bfd; "
+                          '-fuse-ld=bfd alone is accepted)')
         if item in ('-plugin', '--plugin'):
             if nxt is None:
                 raise Refused(f'{what} {item}: a linker plugin is named with its path')
@@ -265,6 +270,8 @@ def rust_search_path(root, value, what):
 
 def check_codegen(root, value):
     key, sep, rest = value.partition('=')
+    # rustc reads '_' and '-' in a -C key alike (link_args is link-args).
+    key = key.replace('_', '-')
     if key == 'linker':
         # The one linker that is accepted is the wrapper's own cc (beside this file), which the
         # wrapper sets last in any case; cargo-kernel names it as cargo's target linker so that

@@ -16,7 +16,8 @@
 # toolroot_machine_program <name> [folder to skip]
 #   Prints the machine's <name> from PATH, as the PATH entry (not its link target), skipping
 #   every candidate whose PHYSICAL path is in the given folder (a wrapper's own, also
-#   through a link from elsewhere) or the selected tool root.
+#   through a link from elsewhere), in the selected tool root, or in any checkout's
+#   tools/toolroot-bin.
 
 toolroot_select() {
     toolroot_default_path="$WL/local/toolroot-debian"
@@ -58,6 +59,9 @@ toolroot_machine_program() {
         # another folder) is skipped.
         toolroot_real=$(readlink -f -- "$toolroot_dir/$1") || continue
         case "$toolroot_real" in "$WL_TOOLROOT_SELECTED"/*) continue ;; esac
+        # No checkout's tools/toolroot-bin is the machine's (another checkout's wrapper, reached
+        # through a PATH that selects the tool root, would lead back into a wrapper).
+        case "$toolroot_real" in */tools/toolroot-bin/*) continue ;; esac
         if [ -n "$toolroot_skip" ]; then
             case "$toolroot_real" in "$toolroot_skip"/*) continue ;; esac
         fi

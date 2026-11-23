@@ -298,6 +298,7 @@ def main(work=None):
             refusals += 1
         assert not failures, f'{len(failures)} image kernel cases fail:\n' + '\n'.join(failures)
     base_disk_test(real, work or scratch_parent)
+    clocksource_entry_test(work or scratch_parent)
     print(f'way-reprobuild: image kernel self-test PASS ({refusals} refusals; the pinned image\'s kernel '
           f'{record.split("release ")[1].split()[0]} passes, is selected as debian-image and boots with its initramfs; '
           'a guest output names it via=; a host output stays host-built-bootstrap)')
@@ -439,6 +440,44 @@ def base_disk_test(image_kernel, parent):
     print(f'way-reprobuild: base disk self-test PASS ("base" is {name}, not redirected by the caller; prepare.sh '
           'refuses a host kernel for it and an existing disk, makes it under the image kernel with its made-under '
           'line, leaves base.qcow2 alone; run-instance keeps no disk as the base)')
+
+
+def clocksource_entry_test(parent):
+    """The allow entry debian-image-clocksource-long-readout (tools/kernel-log.allow): the line as
+    Debian's kernel printed it in a builder guest passes under the scope kernel:debian-image, and
+    fails without it, for a project kernel's scopes, at another priority, with a sign or another
+    word where a number stands, or with more text; the clocksource's real verdict stays judged."""
+    seen = 'clocksource: Long readout interval, skipping watchdog check: cs_nsec: 1479010454 wd_nsec: 1479010915'
+    image_scopes = ['guest:instance', 'base:debian', 'kernel:debian-image']
+    project_scopes = ['guest:instance', 'base:debian', 'config:way-hardening', 'config:way-product', 'config:instance']
+    cases = [
+        ('the seen line under the image kernel', f'<4>[   14.373635] {seen}', image_scopes, 0),
+        ('a second one, other numbers', '<4>[   36.197796] ' + seen.replace('1479010454', '1418001575')
+         .replace('1479010915', '1418002112'), image_scopes, 0),
+        ('without the scope', f'<4>[   14.373635] {seen}', ['guest:instance', 'base:debian'], 1),
+        ("a project kernel's scopes", f'<4>[   14.373635] {seen}', project_scopes, 1),
+        ('priority 3', f'<3>[   14.373635] {seen}', image_scopes, 1),
+        ('a negative number', '<4>' + seen.replace('cs_nsec: 1479010454', 'cs_nsec: -1479010454'), image_scopes, 1),
+        ('a word for a number', '<4>' + seen.replace('wd_nsec: 1479010915', 'wd_nsec: many'), image_scopes, 1),
+        ('more text after it', f'<4>{seen} and more', image_scopes, 1),
+        ('the verdict that stays judged', "<4>clocksource: timekeeping watchdog on CPU1: Marking clocksource 'tsc' as "
+         'unstable because the skew is too large:', image_scopes, 1),
+    ]
+    failures = []
+    with tempfile.TemporaryDirectory(prefix='clocksource-', dir=parent) as scratch:
+        for n, (case, line, scopes, want) in enumerate(cases):
+            log = Path(scratch) / f'kernel-{n}.log'
+            log.write_text(line + '\n')
+            argv = ['sh', str(ROOT / 'tools/judge-log.sh'), '--kernel', str(log)]
+            for scope in scopes:
+                argv += ['--scope', scope]
+            result = run(argv, TMPDIR=scratch)
+            if result.returncode != want:
+                failures.append(f'{case}: exit {result.returncode}, expected {want} ({result.stderr.strip()[-300:]!r})')
+    assert not failures, f'{len(failures)} clocksource entry cases fail:\n' + '\n'.join(failures)
+    print(f'way-reprobuild: clocksource entry self-test PASS ({len(cases)} cases: the seen lines pass only under '
+          'kernel:debian-image; no scope, a project kernel, priority 3, a sign, a word, more text and the '
+          'unstable verdict are judged)')
 
 
 if __name__ == '__main__':

@@ -85,6 +85,18 @@ pattern: amd_pstate: the _CPC object is not present in SBIOS or ACPI disabled
 reason: The second line of the same probe of Debian's kernel (debian-image-amd-pstate-cppc):
   QEMU's ACPI tables have no _CPC object, so amd_pstate does not load.
 
+entry: debian-image-clocksource-long-readout
+scope: kernel:debian-image
+priority: 4
+pattern: clocksource: Long readout interval, skipping watchdog check: cs_nsec: [0-9]+ wd_nsec: [0-9]+
+reason: A timing warning of Debian's own kernel (the pinned image's, which boots the builder
+  guests) under host load, not a fault of the project's code: when the host does not run the
+  guest's vCPU for longer than the clocksource watchdog's interval, the watchdog's two reads lie
+  too far apart to compare, so it skips that check and says so (again only when the interval
+  more than doubles). Seen at about 14 s and 36 s into builder boots on 2026-11-22 while the host
+  was busy. The project's kernels do not print it in this form, so the entry is for that kernel
+  alone; the clocksource's actual verdict, "Marking clocksource ... as unstable", stays judged.
+
 entry: kunit-rust-workqueue
 scope: config:way-lsm-test
 priority: 4

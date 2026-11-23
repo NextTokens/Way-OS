@@ -13,6 +13,7 @@ image/packages/debian/own.list	config-local
 image/packages/debian/preview.list	guest-pin
 image/packages/debian/refused.list	config-local
 kernel/base.env	config-local
+tools/debvm/packages.list	guest-pin
 tools/guest/kernel-export.list	config-local
 tools/guest/kernel-tools.list	guest-pin
 tools/instance/debian/image.env	config-local

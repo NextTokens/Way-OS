@@ -1961,10 +1961,17 @@ for name in shell:
 old = 'ubu' + 'ntu'
 # A fallback is a default or an assignment that leaves the earlier base selected; an explicit
 # selection for one command (env VAR=<base> cmd, VAR=<base> cmd) is not. Shell lines are read as
-# statements (split at ;, &&, ||, a leading then/do/else/{/( dropped, comments skipped).
+# statements (split at ;, &&, ||, a leading then/do/else/{/( or a one-line function's head
+# dropped, comments skipped). This first layer reads the forms a default takes; the second, the
+# inventory of every place code names the earlier base (tests/way-tools/base_sites.py), does not
+# depend on spelling.
 BASE_NAMES = ('WL_INSTANCE_DIST', 'WAY_DIST', 'DIST', 'BASE')
 names = '(?:' + '|'.join(BASE_NAMES) + ')'
 quote = r'["\x27]?'
+quoted = r'["\x27]' + old + r'["\x27]'
+# The environment keys a Python consumer reads the selector by.
+key = r'["\x27](?:WL_INSTANCE_DIST|WAY_DIST)["\x27]'
+GET = r'\b(?:get|getenv)\(\s*' + key
 ASSIGN = re.compile(r'([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|\x27[^\x27]*\x27|[^\s;&|]*)')
 DEFAULT = re.compile(r'\$\{[^}]*?:?[-=]\s*' + quote + old + r'\b')
 expressions = (
@@ -1972,11 +1979,25 @@ expressions = (
     ('a default expansion of a base variable', re.compile(r'\$\{' + names + r':?[-=]\s*' + quote + old + r'\b')),
     # Any default expansion in the selector's value, whatever its variable.
     ('a default inside the selector', re.compile(r'\bWL_INSTANCE_DIST=' + quote + r'\$\{[^}]*?:?[-=]\s*' + quote + old + r'\b')),
-    ('a Python default', re.compile(r'\bget\(\s*["\x27]WL_INSTANCE_DIST["\x27]\s*,\s*["\x27]' + old + r'["\x27]\s*\)')),
-    ('a Python default', re.compile(r'\bget\(\s*["\x27]WL_INSTANCE_DIST["\x27]\s*\)\s+or\s+["\x27]' + old + r'["\x27]')),
-    ('a Python default', re.compile(r'\bsetdefault\(\s*["\x27]WL_INSTANCE_DIST["\x27]\s*,\s*["\x27]' + old + r'["\x27]\s*\)')),
-    ('a Python assignment', re.compile(r'(?m)^[ \t]*' + names + r'[ \t]+=[ \t]*["\x27]' + old + r'["\x27]')),
+    # os.environ.get / os.getenv / env.get with the earlier base as the default, or after `or`
+    # (also when the default given is an empty string or another value).
+    ('a Python default', re.compile(GET + r'\s*,\s*' + quoted + r'\s*,?\s*\)')),
+    ('a Python default', re.compile(GET + r'\s*(?:,[^()]*)?\)\s*or\s+' + quoted)),
+    ('a Python default', re.compile(r'\bsetdefault\(\s*' + key + r'\s*,\s*' + quoted + r'\s*,?\s*\)')),
+    # os.environ[KEY] = <base>, env[KEY] = <base>: the selector set for everything started after.
+    ('a Python assignment of the selector', re.compile(r'\[\s*' + key + r'\s*\]\s*=(?!=)\s*' + quoted)),
+    # Python, make and spaced assignments of a base variable: DIST = 'x', DIST = x, DIST := x,
+    # DIST ?= x, DIST= 'x', DIST: str = 'x'. (The unspaced shell form DIST=x is read per statement.)
+    ('a spaced assignment', re.compile(r'(?m)^[ \t]*(?:export[ \t]+|override[ \t]+)?' + names +
+                                       r'(?:[ \t]*:[ \t]*[A-Za-z_][\w\[\]., ]*?)?'
+                                       r'(?:[ \t]+[:?+!]?=|[:?+!]=|=[ \t]+)(?!=)[ \t]*' + quote + old + r'\b')),
 )
+# A Python name given the earlier base (DEFAULT = 'x', default_base: str = 'x').
+PY_TAINT = re.compile(r'(?m)^[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*(?::[^=\n]*)?=(?!=)[ \t]*' + quoted + r'[ \t]*(?:#.*)?$')
+# A Python name that holds the selector's value (base = os.environ.get(KEY ...)).
+PY_HOLDS = re.compile(r'(?m)^[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*(?::[^=\n]*)?=(?!=)[^\n]*' + GET)
+# A shell name given the earlier base by an assigning expansion anywhere: : ${d:=x}.
+SH_ASSIGNING = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*):?=\s*' + quote + old + r'\b')
 
 
 def unquote(value):
@@ -1990,10 +2011,10 @@ def fallback_hits(text):
         if line.lstrip().startswith('#'):
             continue
         for part in re.split(r';|&&|\|\|', line):
-            part = re.sub(r'^\s*(?:(?:then|do|else|\{|\()\s+)*', '', part)
+            part = re.sub(r'^\s*(?:[A-Za-z_][A-Za-z0-9_]*\s*\(\)\s*\{\s*)?(?:(?:then|do|else)\s+|[({]\s*)*', '', part)
             statements.append(part.strip())
     for statement in statements:
-        keyword = re.match(r'(?:export|local|readonly|declare|typeset)(?:\s+-\w+)*\s+', statement)
+        keyword = re.match(r'(?:export|local|readonly|declare|typeset)(?:\s+--?\w*)*\s+', statement)
         rest = statement[keyword.end():] if keyword else statement
         assigns, position = [], 0
         while True:
@@ -2012,14 +2033,32 @@ def fallback_hits(text):
         alone = bool(keyword) or not after or after.startswith('#')
         for name, value in assigns:
             plain = unquote(value)
-            if alone and (plain == old or DEFAULT.search(value)):
+            if alone and (re.match(old + r'(?![A-Za-z0-9_])', plain) or DEFAULT.search(value)):
                 tainted.add(name)
                 if name in BASE_NAMES:
                     found.append(f'sets {name} to the earlier base: {statement[:80]}')
-    for name in tainted:
-        through = re.compile(r'\b' + names + r'=' + quote + r'\$\{?' + re.escape(name) + r'\b')
-        if through.search(text):
+    tainted.update(SH_ASSIGNING.findall(text))
+    for name in sorted(tainted):
+        ref = r'\$\{?' + re.escape(name) + r'\b'
+        through = (re.compile(r'\b' + names + r'=' + quote + r'(?:\$\{[^}]*?:?[-=]\s*' + quote + r')?' + ref),
+                   re.compile(r'\$\{' + names + r':?[-=]\s*' + quote + ref))
+        if any(pattern.search(text) for pattern in through):
             found.append(f'passes {name}, a default of the earlier base, to a base selector')
+    holds = set(PY_HOLDS.findall(text))
+    for name in sorted(set(PY_TAINT.findall(text))):
+        word = r'\b' + re.escape(name) + r'\b'
+        through = (re.compile(GET + r'\s*,\s*' + word + r'\s*,?\s*\)'),
+                   re.compile(GET + r'\s*(?:,[^()]*)?\)\s*or\s+' + word),
+                   re.compile(r'\bsetdefault\(\s*' + key + r'\s*,\s*' + word),
+                   re.compile(r'\[\s*' + key + r'\s*\]\s*=(?!=)\s*' + word))
+        if any(pattern.search(text) for pattern in through):
+            found.append(f'gives {name}, the earlier base, to the selector as its default')
+        if name in holds:
+            found.append(f'sets {name}, which holds the selector, to the earlier base')
+    for name in sorted(holds):
+        other = '|'.join(re.escape(t) for t in sorted(set(PY_TAINT.findall(text)))) or '(?!)'
+        if re.search(r'\b' + re.escape(name) + r'\s+or\s+(?:' + quoted + r'|\b(?:' + other + r')\b)', text):
+            found.append(f'falls back from {name}, which holds the selector, to the earlier base')
     for label, pattern in expressions:
         match = pattern.search(text)
         if match:
@@ -2068,6 +2107,45 @@ controls = (
     ('other uses', f'case "$DIST" in {B}) pin=x ;; esac\n', False),
     ('other uses', f'# DIST={B}\n', False),
     ('other uses', f'printf "%s" {B} > name\n', False),
+    # The blocking dodges of the first review of this check, each a fallback.
+    ('review: os.getenv default', f"base = os.getenv('WL_INSTANCE_DIST', '{B}')\n", True),
+    ('review: os.getenv or', f"base = os.getenv('WL_INSTANCE_DIST') or '{B}'\n", True),
+    ('review: get with an empty default, or', f"base = os.environ.get('WL_INSTANCE_DIST', '') or '{B}'\n", True),
+    ('review: two-line or', f"base = os.environ.get('WL_INSTANCE_DIST')\nbase = base or '{B}'\n", True),
+    ('review: two-line assignment', f"base = os.environ.get('WL_INSTANCE_DIST')\nif not base:\n    base = '{B}'\n", True),
+    ('review: variable default in get', f"DEFAULT = '{B}'\nbase = os.environ.get('WL_INSTANCE_DIST', DEFAULT)\n", True),
+    ('review: variable default after or', f"default_base = '{B}'\nbase = os.environ.get('WL_INSTANCE_DIST') or default_base\n", True),
+    ('review: environ assignment', f"os.environ['WL_INSTANCE_DIST'] = '{B}'\n", True),
+    ('review: env assignment', f"env['WL_INSTANCE_DIST'] = '{B}'\n", True),
+    ('review: tainted shell default', f'd={B}\nWL_INSTANCE_DIST=${{WL_INSTANCE_DIST:-$d}}\n', True),
+    ('review: tainted shell default in a selector', f'd={B}\nenv WL_INSTANCE_DIST="${{WL_INSTANCE_DIST:-$d}}" cmd\n', True),
+    ('review: unquoted spaced assignment', f'DIST = {B}\n', True),
+    ('review: unquoted spaced assignment', f'BASE = {B}\n', True),
+    ('review: unquoted spaced assignment', f'WL_INSTANCE_DIST = {B}\n', True),
+    ('review: make assignments', f'DIST := {B}\nall:\n', True),
+    ('review: make assignments', f'DIST ?= {B}\n', True),
+    ('review: mixed-space assignment', f"DIST= '{B}'\n", True),
+    ('review: annotated assignment', f"DIST: str = '{B}'\n", True),
+    ('review: value with a comment', f'DIST={B}#x\n', True),
+    ('review: value with a suffix', f'DIST={B}-24.04\n', True),
+    # Lesser forms the review named that this layer reads too.
+    ('review: export --', f'export -- DIST={B}\n', True),
+    ('review: one-line function', f'run_base() {{ local d="${{1:-{B}}}"; env WL_INSTANCE_DIST="$d" cmd; }}\n', True),
+    ('review: unspaced group', f'(DIST={B}; cmd)\n', True),
+    ('review: assigning expansion, then the selector', f': ${{d:={B}}}\nenv WL_INSTANCE_DIST="$d" cmd\n', True),
+    ('review: multiline get with a trailing comma', f"os.environ.get(\n    'WL_INSTANCE_DIST',\n    '{B}',\n)\n", True),
+    # Negatives of the same forms: Debian, a comparison, an unrelated name, a one-command selection.
+    ('review: os.getenv default', "base = os.getenv('WL_INSTANCE_DIST', 'debian')\n", False),
+    ('review: get with an empty default, or', "base = os.environ.get('WL_INSTANCE_DIST', '') or 'debian'\n", False),
+    ('review: two-line or', "base = os.environ.get('WL_INSTANCE_DIST')\nbase = base or 'debian'\n", False),
+    ('review: comparison', f"base = os.environ.get('WL_INSTANCE_DIST', 'debian')\nif base == '{B}':\n    pass\n", False),
+    ('review: variable default in get', f"OLD = '{B}'\nbase = os.environ.get('WL_INSTANCE_DIST', 'debian')\nif base == OLD:\n    pass\n", False),
+    ('review: environ assignment', "os.environ['WL_INSTANCE_DIST'] = 'debian'\n", False),
+    ('review: env assignment', f"env['OTHER'] = '{B}'\n", False),
+    ('review: tainted shell default', 'd=debian\nWL_INSTANCE_DIST=${WL_INSTANCE_DIST:-$d}\n', False),
+    ('review: unquoted spaced assignment', 'DIST = debian\n', False),
+    ('review: one-command selection', f'env WL_INSTANCE_DIST={B} sh tests/way-image/run.sh\n', False),
+    ('review: one-command selection', f"subprocess.run(cmd, env=dict(os.environ, WL_INSTANCE_DIST='{B}'))\n", False),
 )
 for form, text, expected in controls:
     if bool(fallback_hits(text)) != expected:

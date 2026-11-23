@@ -66,7 +66,6 @@ if [ "${WL_INSTANCE_DIST:-debian}" = debian ]; then
     cp "$WL_KERNEL_OUT/arch/x86/boot/bzImage" "$step/in/bzImage"
     cp "$TMPDIR/release"/*.crt "$step/keys/"
     for role in approval kernel; do install -m 600 "$TMPDIR/release/$role.key" "$step/keys/$role.key"; done
-    # <in-guest> the step's text, run in a builder guest
     cat > "$step/steps.sh" <<'STEPS'
 set -eu
 T="python3 tools/release/release.py"
@@ -80,7 +79,6 @@ $T manifest-create "$KEYS" "$WORK/quote.manifest" "$WORK/quote.unsigned.efi"
 $T sign-efi "$KEYS" kernel "$WORK/quote.unsigned.efi" "$OUT/quote.signed.efi" --manifest "$WORK/quote.manifest"
 cp "$WORK/quote.unsigned.efi" "$WORK/quote-kernel.unsigned.efi" "$WORK"/quote-kernel.manifest* "$WORK"/quote.manifest* "$OUT/"
 STEPS
-    # </in-guest>
     sh tools/release/guest-step-run.sh release-quote-ukis "$step"
     rm -rf -- "$step/keys"
     for file in "$step"/out/*; do cp "$file" "$TMPDIR/${file##*/}"; done

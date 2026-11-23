@@ -586,17 +586,25 @@ done
 [ "$(private_keys "$other" | wc -l)" -eq 7 ] || fail "another scratch's keys did not survive the link cases"
 rm -rf "$scratch" "$other"
 
-# The build itself: it makes real keys, then fails for want of a kernel tree.
-if WL_SECUREBOOT_SCRATCH=$scratch WL_SECUREBOOT_OUT=$base/image WL_KERNEL_OUT=$base/kernel \
-    WL_KERNEL_SRC=$base/no-kernel-tree WL_RELEASE_KEEP_TEST_KEYS=1 \
-    sh tools/release/build-test-image.sh > "$base/build.log" 2>&1; then
-    fail 'the build succeeded without a kernel tree'
+# The build itself. On Debian (the default) its keys are issued in a builder guest
+# (tools/release/guest-issue.sh, tools/release/guest-step-run.sh), which this host test does not
+# start: the build is given a complete hierarchy as that issuance leaves it in the scratch, is asked
+# to keep it, and fails before its kernel (no builder kernel named): it must retire every key, and
+# none may be anywhere the Debian path puts a copy (the runner's run folders, the issuance's own).
+mkdir -p "$scratch"
+plant
+if env -u WL_KERNEL_GUEST_BOOT -u WL_KERNEL_BUILDER WL_INSTANCE_DIST=debian WL_SECUREBOOT_SCRATCH=$scratch \
+    WL_SECUREBOOT_OUT=$base/image WL_KERNEL_OUT=$base/kernel WL_KERNEL_SRC=$base/no-kernel-tree \
+    WL_RELEASE_KEEP_TEST_KEYS=1 sh tools/release/build-test-image.sh > "$base/build.log" 2>&1; then
+    fail 'the Debian build succeeded without a builder kernel'
 fi
-grep -q 'created test release hierarchy' "$base/build.log" || fail 'the build made no keys to retire'
-grep -q 'private test keys retired' "$base/build.log" || fail 'the failed build did not say it retired its keys'
-[ -f "$scratch/release/kernel.crt" ] || fail 'the failed build left no certificate either'
+grep -q 'private test keys retired' "$base/build.log" || fail 'the failed Debian build did not say it retired its keys'
+! grep -q 'created test release hierarchy' "$base/build.log" || fail 'the Debian build issued keys on this machine'
 left=$(private_keys "$scratch")
-[ -z "$left" ] || fail "keys outlived a failed build that was asked to keep them: $left"
+[ -z "$left" ] || fail "keys outlived a failed Debian build that was asked to keep them: $left"
+left=$(find "$scratch" -name '*.key' -type f 2>/dev/null)
+[ -z "$left" ] || fail "keys outlived a failed Debian build: $left"
+[ ! -e "$scratch/keys-complete" ] || fail 'the failed Debian build left its keys marked complete'
 # The later steps refuse a scratch without keys instead of running half-way.
 for step in quote.sh run.sh; do
     if WL_SECUREBOOT_SCRATCH=$scratch sh "tests/way-release/$step" > "$base/$step.log" 2>&1; then
@@ -605,9 +613,18 @@ for step in quote.sh run.sh; do
     grep -q 'keys of this scratch are retired' "$base/$step.log" || fail "$step did not name the retired keys"
 done
 
-# The host test: interrupted while its own throwaway hierarchy exists.
+# The host test on Debian runs whole in a builder guest, given public material only: without a
+# builder kernel it fails, and nothing private was ever staged for it here.
+ls -d "$WL"/local/tmp/way-releasekeys/host-guest-* 2>/dev/null | sort > "$base/before-guest" || :
+status=0
+env -u WL_KERNEL_GUEST_BOOT -u WL_GUEST_STEP_KERNEL WL_INSTANCE_DIST=debian WL_KERNEL_OUT=$base/no-kernel \
+    python3 tests/way-release/host.py > "$base/host-guest.log" 2>&1 || status=$?
+[ "$status" -ne 0 ] || fail 'the Debian host test passed without a builder kernel'
+staged=$(ls -d "$WL"/local/tmp/way-releasekeys/host-guest-* 2>/dev/null | sort | comm -13 "$base/before-guest" -)
+[ -z "$staged" ] || fail "the Debian host test left its staged folder: $staged"
+# The earlier base (unit B10 removes it) makes its throwaway hierarchy here: interrupted while it exists.
 ls -d "$WL"/local/tmp/way-releasekeys/host-* 2>/dev/null | sort > "$base/before" || :
-python3 tests/way-release/host.py > "$base/host.log" 2>&1 &
+WL_INSTANCE_DIST=ubuntu python3 tests/way-release/host.py > "$base/host.log" 2>&1 &
 host=$!
 n=0
 while [ "$n" -lt 600 ]; do
@@ -626,4 +643,4 @@ left=$(grep -rl 'PRIVATE KEY-----' "$work" 2>/dev/null || :)
 [ -z "$left" ] || fail "keys outlived the interrupted host test: $left"
 case "$work" in "$WL"/local/tmp/way-releasekeys/host-*) rm -rf "$work" ;; esac
 case "$base" in "$WL"/local/tmp/way-releasekeys/retire-*) rm -rf "$base" ;; esac
-echo 'way-release retire: PASS (ok, failure, TERM, INT and HUP endings; retirement waits for or fails under a user of the keys or a child it started and the next step retires them; failed removals, stray keys and unreadable parts of the scratch are no retirement; paths with spaces; no step enters keys being made or an interrupted creation, which the next creation replaces; scratches with .., a link or outside local/tmp/way-releasekeys refused with nothing removed; no reset under a creation in progress; two creators past a barrier make one hierarchy; retirement through a linked release folder or key file, also several folders down, refused with nothing at the target removed; a caller ignoring INT and HUP; a failed build; steps without keys; an interrupted host test)'
+echo 'way-release retire: PASS (ok, failure, TERM, INT and HUP endings; retirement waits for or fails under a user of the keys or a child it started and the next step retires them; failed removals, stray keys and unreadable parts of the scratch are no retirement; paths with spaces; no step enters keys being made or an interrupted creation, which the next creation replaces; scratches with .., a link or outside local/tmp/way-releasekeys refused with nothing removed; no reset under a creation in progress; two creators past a barrier make one hierarchy; retirement through a linked release folder or key file, also several folders down, refused with nothing at the target removed; a caller ignoring INT and HUP; a failed Debian build retiring its keys, none issued here; steps without keys; the Debian host test staging nothing private; an interrupted earlier-base host test)'

@@ -24,7 +24,6 @@ sys.path.append(str(ROOT / 'tools/release'))  # guest_step.py: appended, shadows
 import guest_step  # noqa: E402
 
 
-# <in-guest> the step's text, run in a builder guest (tools/release/guest-step.sh)
 PERMISSIVE = r'''set -eu
 T="python3 tools/release/release.py"
 for mode in source middle; do
@@ -35,7 +34,6 @@ for mode in source middle; do
     cp "$WORK/$mode.unsigned.efi" "$WORK"/$mode.manifest* "$OUT/"
 done
 '''
-# </in-guest>
 
 def command(*args, **kwargs):
     subprocess.run([str(arg) for arg in args], check=True, **kwargs)

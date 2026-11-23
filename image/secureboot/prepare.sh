@@ -59,6 +59,11 @@ if [ -n "$missing" ] && [ "$debian" = 1 ]; then
     # (tools/release/guest-step-run.sh), with Debian's openssl from the pinned snapshot; only the
     # keys and their certificates come back, into the scratch's keys folder (mode 600).
     issue=$(mktemp -d "$TMPDIR/keys-issue.XXXXXXXX")
+    # The issued keys' copies in this folder are shredded on any ending, the keys folder's own kept.
+    trap 'find "$issue" -type f \( -name "*.key" -o -name "*.new" \) -exec shred -u -- {} + 2>/dev/null; rm -rf -- "$issue"; find "$TMPDIR/keys" -name "*.new" -type f -exec shred -u -- {} + 2>/dev/null' EXIT
+    trap 'exit 143' TERM
+    trap 'exit 130' INT
+    trap 'exit 129' HUP
     {
         echo 'set -eu'
         for name in $missing; do
@@ -78,7 +83,9 @@ if [ -n "$missing" ] && [ "$debian" = 1 ]; then
         mv "$TMPDIR/keys/$name.crt.new" "$TMPDIR/keys/$name.crt"
         mv "$TMPDIR/keys/$name.key.new" "$TMPDIR/keys/$name.key"
     done
-    rm -f -- "$issue"/out/*.key
+    find "$issue" -type f -name '*.key' -exec shred -u -- {} +
+    rm -rf -- "$issue"
+    trap - EXIT TERM INT HUP
     echo "prepare: test keys issued in the builder guest:$missing" >&2
 else
     for name in $missing; do

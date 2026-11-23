@@ -623,7 +623,6 @@ def main():
           'from certificates alone)')
 
 
-# <in-guest> the step's text: this script, run whole in a builder guest (tools/release/guest-step.sh)
 IN_GUEST = r'''set -eu
 mkdir -p local/tmp/way-releasekeys local/build/way-releasekeys local/build/kernel-release
 cp -a "$IN/scratch" local/tmp/way-releasekeys/build
@@ -635,7 +634,6 @@ WL_IN_BUILDER_GUEST=1 WL_TOOLROOT=/ WL_SECUREBOOT_SCRATCH="$PWD/local/tmp/way-re
     python3 tests/way-release/host.py > "$OUT/host.log" 2>&1 || status=$?
 echo "$status" > "$OUT/host.status"
 '''
-# </in-guest>
 
 
 def in_builder_guest():
@@ -644,26 +642,27 @@ def in_builder_guest():
     release kernel output and the scratch's public material only (its certificates, the gate's
     records and files, the variable store, the source date); no private key of the build."""
     staged = ROOT / 'local/tmp/way-releasekeys' / ('host-guest-' + secrets.token_hex(4))
-    public = staged / 'scratch'
-    (public / 'builder/kernel').mkdir(parents=True)
-    shutil.copyfile(SCRATCH / 'builder/kernel/source-date-epoch', public / 'builder/kernel/source-date-epoch')
-    (public / 'firmware').mkdir()
-    shutil.copyfile(SCRATCH / 'firmware/enrolled.fd', public / 'firmware/enrolled.fd')
-    shutil.copytree(SCRATCH / 'gate', public / 'gate')
-    for folder in ('keys', 'release'):
-        (public / folder).mkdir()
-        for cert in (SCRATCH / folder).glob('*.crt'):
-            shutil.copyfile(cert, public / folder / cert.name)
-    assert not [path for path in public.rglob('*') if path.suffix == '.key' or
-                (path.is_file() and b'PRIVATE KEY' in path.read_bytes()[:65536])], 'a private key among the public material'
     try:
+        public = staged / 'scratch'
+        (public / 'builder/kernel').mkdir(parents=True)
+        shutil.copyfile(SCRATCH / 'builder/kernel/source-date-epoch', public / 'builder/kernel/source-date-epoch')
+        (public / 'firmware').mkdir()
+        shutil.copyfile(SCRATCH / 'firmware/enrolled.fd', public / 'firmware/enrolled.fd')
+        shutil.copytree(SCRATCH / 'gate', public / 'gate')
+        for folder in ('keys', 'release'):
+            (public / folder).mkdir()
+            for cert in (SCRATCH / folder).glob('*.crt'):
+                shutil.copyfile(cert, public / folder / cert.name)
+        assert not [path for path in public.rglob('*') if path.suffix == '.key' or
+                    (path.is_file() and b'PRIVATE KEY' in path.read_bytes()[:65536])], 'a private key among the public material'
         out = guest_step.run('release-host-checks', staged / 'step', IN_GUEST,
                              {'scratch': public, 'way-release.qcow2': OUT / 'way-release.qcow2', 'kernel': KERNEL},
                              scratch='24G')
         sys.stdout.write((out / 'host.log').read_text())
         return int((out / 'host.status').read_text())
     finally:
-        shutil.rmtree(staged)
+        if staged.exists():
+            shutil.rmtree(staged)
 
 
 if __name__ == '__main__':

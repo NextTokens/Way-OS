@@ -20,6 +20,7 @@ tmpfs and removes it before it writes its digests, and whose host side checks di
 key absence and fails loudly, naming the tool, when this machine lacks one it needs.
 """
 from pathlib import Path
+import ast
 import re
 import subprocess
 import sys
@@ -31,6 +32,8 @@ SIGN = re.compile(r"(^|[\s;&|(`$])sbsign(\s|$)|['\"]sbsign['\"]")
 UKIFY = re.compile(r"systemd/ukify\b|(^|[\s;&|(`$])ukify\s+build\b|['\"]ukify['\"]")
 # The variable store tool, which finalises firmware variables (an enrolment, a revocation).
 VARS = re.compile(r"\bvirt-fw-vars\b")
+# The kernel tree's module signer, run with a key.
+SIGN_FILE = re.compile(r"""sign-file['"]?\s*,?\s*['"]?sha(256|384|512)\b""")
 # tools/release/release.py's subcommands that sign or finalise: called by name from a test script.
 RELEASE = re.compile(r"(['\"]|\s)(sign-efi|sign-module|sign-model|manifest-create|record-guest-modules|revoke|"
                      r"embed-kernel|sbat-set)(['\"]|\s|$)")
@@ -48,19 +51,102 @@ def tracked():
     return [name for name in out.decode().split('\0') if name.endswith(('.sh', '.py'))]
 
 
-def hits(text):
+def guest_step_call(node):
+    """A call guest_step.run(...)."""
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'run'
+            and isinstance(node.func.value, ast.Name) and node.func.value.id == 'guest_step')
+
+
+def guest_lines_python(text):
+    """The lines of the string literals the file hands, as the step's text, to a guest_step.run(...)
+    call (its third argument, or steps=): a literal there, or a module-level name bound to one."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return set()
+    names, lines = set(), set()
+    for node in ast.walk(tree):
+        if not guest_step_call(node):
+            continue
+        steps = node.args[2] if len(node.args) >= 3 else next((k.value for k in node.keywords if k.arg == 'steps'), None)
+        if isinstance(steps, ast.Name):
+            names.add(steps.id)
+        elif isinstance(steps, ast.Constant) and isinstance(steps.value, str):
+            lines |= set(range(steps.lineno, steps.end_lineno + 1))
+    for node in tree.body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id in names and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)):
+            lines |= set(range(node.value.lineno, node.value.end_lineno + 1))
+    return lines
+
+
+HEREDOC = re.compile(r"""^\s*cat\s+>\s*"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/steps\.sh"\s*<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2\s*$""")
+HANDOFF = re.compile(r"""^\s*(env\s+(\S+=\S+\s+)*)?([A-Z_][A-Z0-9_]*=\S+\s+)*sh\s+("?\$WL"?/)?tools/release/guest-step-run\.sh\s+\S+\s+"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?"\s*$""")
+
+
+def guest_lines_shell(text):
+    """The body lines of the heredocs the file writes to "$<folder>/steps.sh" where a command line of
+    the same file (not a comment, not inside a heredoc) hands that folder to
+    tools/release/guest-step-run.sh."""
+    lines = text.splitlines()
+    bodies, code, i = [], [], 0
+    while i < len(lines):
+        match = HEREDOC.match(lines[i])
+        other = re.search(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1\s*$", lines[i])
+        if match or other:
+            tag = match[3] if match else other[2]
+            j = i + 1
+            while j < len(lines) and lines[j].strip() != tag:
+                j += 1
+            if match:
+                bodies.append((match[1], set(range(i + 2, j + 1))))
+            code.append(lines[i])
+            i = j + 1
+            continue
+        if not lines[i].strip().startswith('#'):
+            code.append(lines[i])
+        i += 1
+    handed = {m[5] for m in (HANDOFF.match(line) for line in code) if m}
+    return set().union(*[body for folder, body in bodies if folder in handed])
+
+
+def whole_python(text):
+    """The script's entry hands it whole to a builder guest on Debian: the first statement of its
+    __main__ guard is `if <a test of WL_INSTANCE_DIST>: sys.exit(in_builder_guest())`, and
+    in_builder_guest calls guest_step.run. Comments are no part of a syntax tree."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return False
+    function = next((node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'in_builder_guest'), None)
+    if function is None or not any(guest_step_call(node) for node in ast.walk(function)):
+        return False
+    for node in tree.body:
+        if (isinstance(node, ast.If) and isinstance(node.test, ast.Compare) and isinstance(node.test.left, ast.Name)
+                and node.test.left.id == '__name__' and node.body):
+            first = node.body[0]
+            if not (isinstance(first, ast.If) and 'WL_INSTANCE_DIST' in ast.unparse(first.test) and len(first.body) == 1):
+                return False
+            call = first.body[0].value if isinstance(first.body[0], ast.Expr) else None
+            return (isinstance(call, ast.Call) and ast.unparse(call.func) == 'sys.exit' and len(call.args) == 1
+                    and isinstance(call.args[0], ast.Call) and ast.unparse(call.args[0].func) == 'in_builder_guest')
+    return False
+
+
+def hits(text, exempt=frozenset()):
     found, earlier = [], False
     for number, line in enumerate(text.splitlines(), 1):
         stripped = line.strip()
-        if '<earlier-base>' in stripped or '<in-guest>' in stripped:
+        if '<earlier-base>' in stripped:
             earlier = True
-        if '</earlier-base>' in stripped or '</in-guest>' in stripped:
+        if '</earlier-base>' in stripped:
             earlier = False
             continue
-        if earlier or stripped.startswith('#'):
+        if earlier or number in exempt or stripped.startswith('#'):
             continue
         for kind, pattern in (('package download', DOWNLOAD), ('host signing', SIGN), ('host UKI assembly', UKIFY),
-                              ('variable store', VARS), ('release signing', RELEASE)):
+                              ('variable store', VARS), ('release signing', RELEASE), ('module signing', SIGN_FILE)):
             if pattern.search(line):
                 found.append(f'{number}: {kind}: {stripped[:100]}')
     return found
@@ -75,12 +161,12 @@ def scan(files=None):
         if HOST_TEST.search(rel) or 'GUEST ONLY' in text[:400] or 'Runs only as root inside' in text[:400]:
             continue
         if WHOLE in text[:600]:
-            entry = text[text.find("if __name__ == '__main__':"):] if "if __name__ == '__main__':" in text else ''
-            if 'guest_step.run(' in text and 'in_builder_guest()' in entry:
+            if rel.endswith('.py') and whole_python(text):
                 continue
-            faults.append(f'{rel}: says it runs in a builder guest on Debian but hands nothing to the guest step')
+            faults.append(f'{rel}: says it runs in a builder guest on Debian but its entry does not hand it to the guest step')
             continue
-        found = hits(text)
+        exempt = guest_lines_python(text) if rel.endswith('.py') else guest_lines_shell(text)
+        found = hits(text, exempt)
         if not found:
             continue
         if rel in OUTSTANDING:
@@ -109,10 +195,47 @@ def main():
                  'ukify build --linux=k', "subprocess.run(['ukify', 'build'])"):
         check(f'a script with "{line[:30]}" is found', hits(line + '\n') != [])
     check('a marked earlier-base region is not', hits('# <earlier-base>\nsbsign --key k\n# </earlier-base>\n') == [])
+    check('a host module signature with sign-file is found',
+          hits('"$WL_KERNEL_OUT/scripts/sign-file" sha256 k c m.ko\n') != [] and
+          hits("command(KERNEL / 'scripts/sign-file', 'sha256', key, cert, ko)\n") != [])
     check('a release.py signing subcommand called here is found',
           hits("command('python3', ROOT / 'tools/release/release.py', 'sign-efi', keys)\n") != [] and
           hits('python3 tools/release/release.py manifest-create "$K" m f\n') != [])
-    check('a marked guest step is not', hits('# <in-guest>\nX = "virt-fw-vars -i v"\n# </in-guest>\n') == [])
+    import tempfile
+    cases = {
+        'spoof: a commented <in-guest> region around live Python calls': ('spoof.py',
+            '# <in-guest>\nsubprocess.run(["sbsign", "--key", "k"])\n'
+            'command("python3", "tools/release/release.py", "sign-efi", keys)\n# </in-guest>\n', True),
+        'spoof: a commented <in-guest> region around live shell calls': ('spoof.sh',
+            '# <in-guest>\nsbsign --key k --cert c --output o i\nvirt-fw-vars -i v\n# </in-guest>\n', True),
+        'spoof: the whole-script marker with a commented-out handoff': ('whole.py',
+            '"""RUNS IN A BUILDER GUEST ON DEBIAN"""\n# guest_step.run(x)\n# in_builder_guest()\n'
+            'subprocess.run(["sbsign", "--key", "k"])\n', True),
+        'spoof: a whole-script entry that works on the host before the handoff': ('late.py',
+            '"""RUNS IN A BUILDER GUEST ON DEBIAN"""\ndef in_builder_guest():\n    return guest_step.run("n", f, S, {})\n'
+            "if __name__ == '__main__':\n    main()\n    if os.environ.get('WL_INSTANCE_DIST') == 'debian':\n"
+            '        sys.exit(in_builder_guest())\n', True),
+        'a string the file hands to guest_step.run is exempt': ('real.py',
+            "S = r\'\'\'set -eu\nsbsign --key k\nvirt-fw-vars -i v\n\'\'\'\nout = guest_step.run('n', f, S, {})\n", False),
+        'a string the file does not hand to guest_step.run is not': ('unhanded.py',
+            "S = r\'\'\'set -eu\nsbsign --key k\n\'\'\'\nT = 1\nout = guest_step.run('n', f, T, {})\n", True),
+        'a heredoc the file hands to guest-step-run.sh is exempt': ('real.sh',
+            'cat > "$step/steps.sh" <<\'STEPS\'\nsbsign --key k\nvirt-fw-vars -i v\nSTEPS\n'
+            'sh tools/release/guest-step-run.sh name "$step"\n', False),
+        'a heredoc whose folder is handed only in a comment is not': ('commented.sh',
+            'cat > "$step/steps.sh" <<\'STEPS\'\nsbsign --key k\nSTEPS\n# sh tools/release/guest-step-run.sh name "$step"\n', True),
+        'a heredoc whose folder is handed only inside another heredoc is not': ('nested.sh',
+            'cat > "$step/steps.sh" <<\'STEPS\'\nsbsign --key k\nSTEPS\ncat > x <<EOF\n'
+            'sh tools/release/guest-step-run.sh name "$step"\nEOF\n', True),
+        'a heredoc handed under another folder is not': ('other.sh',
+            'cat > "$step/steps.sh" <<\'STEPS\'\nsbsign --key k\nSTEPS\nsh tools/release/guest-step-run.sh name "$other"\n', True),
+    }
+    with tempfile.TemporaryDirectory(dir=ROOT / 'local/tmp') as folder:
+        for label, (name, text, fails) in cases.items():
+            path = Path(folder) / name
+            path.write_text(text)
+            faults, _ = scan([str(path)])
+            check(label, bool(faults) == fails, '; '.join(faults) or 'no fault')
     check('a host call of the variable store tool is found', hits('python3 "$S/tools/usr/bin/virt-fw-vars" -i v\n') != [])
     check('a comment is not', hits('# sbsign --key k\n') == [])
     check('a name that only mentions the package is not', hits("tools='systemd-ukify systemd-boot-efi'\n") == [])

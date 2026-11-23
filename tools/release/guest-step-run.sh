@@ -11,13 +11,48 @@
 # (WL_GUEST_STEP_KEYS_BACK=1, the issuance), no private byte of any staged key in what came back.
 # The staged keys are removed from the payload when the run ends, and the run's own copy of the
 # results is emptied of private keys once copied (the runner deletes the payload disk itself).
+# Private keys: every file this script and the runner make is this user's only (umask 077, so the
+# runner's payload image, which holds the staged keys, is 0600); the staged keys are 0600 in a 0700
+# folder; and on any exit (a failure, an interrupt, the end) every private key that is not the
+# step's result is shredded and removed: the payload's copy, the runner's payload image and its
+# copy of the results (local/build/instance-debian/run-*-<pid>, local/tmp/way-instance-debian/
+# run-*-<pid>), and, unless the step ended well, the keys it returned (<folder>/out).
 # The guest boots one of WL_GUEST_STEP_KERNEL, WL_KERNEL_GUEST_BOOT and WL_KERNEL_OUT: a
 # guest-built output (tools/kernel-guest-verify.sh --guest) the caller holds (tools/kernel-out.sh:
 # kernel outputs are held before the Secure Boot keys).
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
+umask 077
 fail() { echo "way-guest-step: $*" >&2; exit 1; }
+# retire <path>...: every file below each path that is a key or holds one, shredded, then removed.
+retire() {
+    for retire_path in "$@"; do
+        [ -e "$retire_path" ] || continue
+        find "$retire_path" -type f \( -name '*.key' -o -name '*.pem' -o -name 'payload.img' \) -exec shred -u -- {} + 2>/dev/null || :
+        find "$retire_path" -type f -exec grep -l -Z -e 'PRIVATE KEY-----' -- {} + 2>/dev/null |
+            xargs -0 -r shred -u -- 2>/dev/null || :
+    done
+}
+child= done_well=0
+cleanup() {
+    status=$?
+    trap - EXIT INT TERM HUP
+    if [ -n "$child" ]; then
+        kill -TERM "$child" 2>/dev/null || :
+        wait "$child" 2>/dev/null || :
+        for run_folder in "$WL"/local/tmp/way-instance-debian/run-*-"$child" "$WL"/local/build/instance-debian/run-*-"$child"; do
+            [ -d "$run_folder" ] && retire "$run_folder"
+        done
+    fi
+    retire "${payload:-/nonexistent}/keys" "${payload:-/nonexistent}/payload.img"
+    [ "$done_well" = 1 ] || retire "$folder/out"
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+trap 'exit 129' HUP
 [ $# -eq 2 ] || fail 'usage: guest-step-run.sh <name> <folder>'
 name=$1
 folder=$(cd -P -- "$2" && pwd -P) || fail "no folder $2"
@@ -42,7 +77,6 @@ fi
 sh tools/kernel-guest-verify.sh --guest "$kernel" || fail "the kernel $kernel is not a guest build"
 payload=$folder/payload
 mkdir -m 700 "$payload"
-trap 'rm -rf -- "${payload:?}/keys"' EXIT
 cp tools/release/guest-step.sh "$payload/run.sh"
 printf 'debian\n' > "$payload/bases"
 printf '%s\n' "$name" > "$payload/name"
@@ -53,15 +87,22 @@ staged_keys=
 if [ -d "$folder/keys" ]; then
     mkdir -m 700 "$payload/keys"
     cp -a "$folder/keys/." "$payload/keys/"
+    find "$payload/keys" -type f -exec chmod 600 {} +
     staged_keys=$(find "$folder/keys" -name '*.key' | LC_ALL=C sort)
 fi
 log=$folder/guest.log
+[ "$(umask)" = 0077 ] || fail 'the umask is not 077: the payload image would be readable by others'
+# In the background, so that an interrupt reaches the trap above while the guest runs.
 env WL_KERNEL_OUT="$kernel" WL_INSTANCE_DIST=debian WL_INSTANCE_BASE=base WL_INSTANCE_NET=1 \
     ${WL_GUEST_STEP_SCRATCH_SIZE:+WL_INSTANCE_SCRATCH_SIZE=$WL_GUEST_STEP_SCRATCH_SIZE} \
     WL_INSTANCE_RESULTS_SIZE=${WL_GUEST_STEP_RESULTS_SIZE:-1024M} WL_VM_MEMORY=${WL_GUEST_STEP_MEMORY:-4096} \
-    WL_VM_SECONDS=1800 sh tools/instance/run-instance.sh "$payload" > "$log" 2>&1 || {
+    WL_VM_SECONDS=1800 sh tools/instance/run-instance.sh "$payload" > "$log" 2>&1 &
+child=$!
+run_status=0
+wait "$child" || run_status=$?
+retire "$payload/keys"
+[ "$run_status" = 0 ] || {
     grep -E 'WAY-|run-instance:' "$log" | tail -n 20 >&2; fail "the step $name failed in the guest"; }
-rm -rf -- "${payload:?}/keys"
 grep -E '^WAY-STEP ' "$log" >&2
 [ "$(grep -c "^WAY-STEP done in the guest: $name\$" "$log")" = 1 ] || fail "the guest did not finish the step $name"
 results=$(sed -n 's@^run-instance: PASS .*results in \(.*\))$@\1@p' "$log" | tail -n 1)
@@ -80,5 +121,6 @@ fi
 cp -a "$results/out" "$folder/out"
 cp "$results/tools.tsv" "$folder/tools.tsv"
 [ ! -f "$results/steps.log" ] || cp "$results/steps.log" "$folder/steps.log"
-find "$results" -name '*.key' -type f -delete
+retire "$results"
+done_well=1
 echo "way-guest-step: $name done in the builder guest ($(awk -F '\t' '{ printf "%s=%s ", $1, $2 }' "$folder/tools.tsv"))" >&2

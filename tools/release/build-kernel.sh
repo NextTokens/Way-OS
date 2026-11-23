@@ -25,6 +25,13 @@ esac
 }
 . tools/release/common.sh
 : "${WL_KERNEL_OUT:?}"
+# Owner decision 10: on Debian the release kernel is built in the builder guest and its modules
+# signed there; a host build (the gate signing the modules here) is refused, also when this script
+# is reached without tools/release/build-test-image.sh.
+if [ "${WL_INSTANCE_DIST:-debian}" = debian ] && [ "${WL_KERNEL_BUILDER:-}" != guest ]; then
+    echo "way-release: on Debian the release kernel is built and its modules signed in the builder guest: run with WL_KERNEL_BUILDER=guest (WL_KERNEL_BUILDER=${WL_KERNEL_BUILDER:-unset} is refused)" >&2
+    exit 2
+fi
 release=$WL_SECUREBOOT_SCRATCH/release
 gate=$WL_SECUREBOOT_SCRATCH/gate
 tool="python3 tools/release/release.py"

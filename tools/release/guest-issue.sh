@@ -10,6 +10,7 @@
 # snapshot (tools/release/guest-step-run.sh); the keys and certificates come back into <folder>
 # (mode 700, keys 600), nothing else.
 set -eu
+umask 077
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
 fail() { echo "way-release: $*" >&2; exit 1; }
@@ -20,8 +21,14 @@ init)
     [ ! -e "$dest" ] && [ ! -L "$dest" ] || fail "$dest exists already"
     parent=$(dirname -- "$dest")
     issue=$(mktemp -d "$parent/release-issue.XXXXXXXX")
+    # The issued keys' copies here and a half-made hierarchy are shredded on any ending.
+    trap 'find "$issue" "$dest.new" -type f -name "*.key" -exec shred -u -- {} + 2>/dev/null; rm -rf -- "$issue" "$dest.new"' EXIT
+    trap 'exit 143' TERM
+    trap 'exit 130' INT
+    trap 'exit 129' HUP
     cat > "$issue/steps.sh" <<'STEPS'
 set -eu
+umask 077
 python3 tools/release/release.py init "$WORK/release"
 python3 tools/release/release.py issue "$WORK/release" kernel-next
 cp -a "$WORK/release" "$OUT/release"
@@ -37,7 +44,9 @@ STEPS
         esac
     done
     mv -T "$dest.new" "$dest"
-    rm -f -- "$issue"/out/release/*.key
+    find "$issue" -type f -name '*.key' -exec shred -u -- {} +
+    rm -rf -- "$issue"
+    trap - EXIT TERM INT HUP
     echo "way-release: test release hierarchy issued in the builder guest ($(cat "$issue/out/openssl.version"))"
     ;;
 issue)

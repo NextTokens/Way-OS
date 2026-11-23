@@ -30,7 +30,6 @@ firmware = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(firmware)  # the firmware's wording: expected, not yet seen in a guest
 
 
-# <in-guest> the step's text, run in a builder guest (tools/release/guest-step.sh)
 ROTATION = r'''set -eu
 T="python3 tools/release/release.py"
 mkdir -p "$WORK/gate" "$OUT/gate"
@@ -42,7 +41,6 @@ $T sign-efi "$KEYS" kernel "$OUT/next.unsigned.efi" "$OUT/next.signed.efi" --nam
 $T revoke "$KEYS" "$IN/enrolled.fd" "$OUT/revoked.fd" "$OUT/next.sbat" "$(command -v virt-fw-vars)" --uki "$IN/old.efi" --generation 2
 cp "$WORK"/gate/next.manifest* "$OUT/gate/"
 '''
-# </in-guest>
 
 
 def command(*args, **kwargs):
@@ -115,8 +113,19 @@ def main():
             # Owner decision 10: the next release UKI (its SBAT generation raised and signed with
             # the kernel-next subkey through the gate) and the revocation of the old one in the
             # variable store are made in a builder guest (tools/release/guest-step-run.sh).
-            out = guest_step.run('release-rotation', run / 'rotation', ROTATION,
-                                 {'old.efi': old_uki, 'enrolled.fd': vars_file}, keys=KEYS)
+            # Only what the step uses: the hierarchy's certificates, the approval and kernel-next keys.
+            step_keys = run / 'rotation-keys'
+            step_keys.mkdir(mode=0o700)
+            for cert in KEYS.glob('*.crt'):
+                shutil.copyfile(cert, step_keys / cert.name)
+            for role in ('approval', 'kernel-next'):
+                shutil.copyfile(KEYS / (role + '.key'), step_keys / (role + '.key'))
+                (step_keys / (role + '.key')).chmod(0o600)
+            try:
+                out = guest_step.run('release-rotation', run / 'rotation', ROTATION,
+                                     {'old.efi': old_uki, 'enrolled.fd': vars_file}, keys=step_keys)
+            finally:
+                shutil.rmtree(step_keys)
             for name, target in (('next.unsigned.efi', next_unsigned), ('next.signed.efi', next_signed),
                                  ('revoked.fd', revoked), ('next.sbat', run / 'next.sbat')):
                 shutil.copyfile(out / name, target)

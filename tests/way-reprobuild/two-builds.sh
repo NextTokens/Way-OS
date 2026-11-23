@@ -1,8 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Two builds of the standard image from one commit, and their comparison (docs/interfaces/
-# way-reprobuild.md, "Two builds, one image"). For either base:
-#     WL_INSTANCE_DIST=ubuntu|debian sh tests/way-reprobuild/two-builds.sh
+# way-reprobuild.md, "Two builds, one image"). On the Debian base (WL_INSTANCE_DIST unset or debian;
+# the earlier base has left the tree and is refused):
+#     sh tests/way-reprobuild/two-builds.sh
 #         builds the image twice, each in its own scratch and output folder
 #         (local/tmp/way-repro-<base>-a|b, local/build/way-repro-<base>-a|b), then compares them
 #     sh tests/way-reprobuild/two-builds.sh --compare FIRST.qcow2 SECOND.qcow2 STAGE
@@ -49,7 +50,7 @@ if [ "${1:-}" = --compare ]; then
 fi
 [ $# -eq 0 ] || { echo 'usage: two-builds.sh | two-builds.sh --compare FIRST SECOND STAGE' >&2; exit 2; }
 base=${WL_INSTANCE_DIST:-debian}
-case "$base" in ubuntu|debian) ;; *) echo "two-builds: WL_INSTANCE_DIST is ubuntu or debian, not $base" >&2; exit 2 ;; esac
+case "$base" in debian) ;; *) echo "two-builds: WL_INSTANCE_DIST is debian, not $base: the earlier base's image has left the tree" >&2; exit 2 ;; esac
 for side in a b; do
     scratch=$WL/local/tmp/way-repro-$base-$side
     out=$WL/local/build/way-repro-$base-$side

@@ -62,7 +62,6 @@ GUEST_ONLY = {
 # Files that write a shipped qcow2: the one form a write on the build machine may take (the earlier
 # base only), as (lines before the write that must hold it, the text).
 EARLIER_BASE = {
-    'image/build.sh': (0, '[ "$DIST" != ubuntu ] || qemu-img convert'),
     'services/agentic/image.sh': (0, '[ "$DIST" != ubuntu ] || qemu-img convert'),
     'tools/release/resign-image.py': (2, "if os.environ.get('WL_INSTANCE_DIST') == 'ubuntu':"),
     'tools/release/ship-enrolment.py': (1, "if os.environ.get('WL_INSTANCE_DIST') == 'ubuntu':"),
@@ -148,11 +147,19 @@ def main():
     stale = sorted(name for name in set(NOT_SHIPPED) | set(EARLIER_BASE) | set(GUEST_ONLY)
                    if name not in writers and name != 'image/secureboot/build-debian.sh')
     check('every classified writer still writes (no stale entry)', not stale, ', '.join(stale))
+    # image/build.sh has no earlier base any more: it may write no qcow2 here at all.
     build = (ROOT / 'image/build.sh').read_text()
+    agentic = (ROOT / 'services/agentic/image.sh').read_text()
     controls = (
-        ('an unguarded write', 'image/build.sh', build.replace('[ "$DIST" != ubuntu ] || qemu-img convert', 'qemu-img convert'), True),
-        ('a guard on another line', 'image/build.sh',
-         build.replace('[ "$DIST" != ubuntu ] || qemu-img convert', '[ "$DIST" != ubuntu ] || true\nqemu-img convert'), True),
+        ('a write added to the image build', 'image/build.sh',
+         build + 'qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$OUT/way-test.new.qcow2"\n', True),
+        ('an earlier-base guarded write added to the image build', 'image/build.sh',
+         build + '[ "$DIST" != ubuntu ] || qemu-img convert -O qcow2 a.raw b.qcow2\n', True),
+        ('an unguarded write', 'services/agentic/image.sh',
+         agentic.replace('[ "$DIST" != ubuntu ] || qemu-img convert', 'qemu-img convert'), True),
+        ('a guard on another line', 'services/agentic/image.sh',
+         agentic.replace('[ "$DIST" != ubuntu ] || qemu-img convert', '[ "$DIST" != ubuntu ] || true\nqemu-img convert'), True),
+        ('the tree\'s agentic image build', 'services/agentic/image.sh', agentic, False),
         ('a guard of another form', 'services/agentic/image.sh',
          'x\n[ "$DIST" = debian ] || qemu-img convert -O qcow2 a.raw b.qcow2\n', True),
         ('a write in the Debian Secure Boot build', 'image/secureboot/build-debian.sh',

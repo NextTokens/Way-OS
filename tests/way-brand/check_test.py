@@ -341,6 +341,27 @@ FIXTURE_SCHEMAS = """<schemalist>
 """
 
 
+# GLib's own programs, which make the fixtures' compiled settings: the selected tool root's
+# (tools/toolroot-select.sh), from its [host-run] section through that section's own Debian loader
+# and C library (tools/toolroot-run.sh), failing closed; never the machine's: a clean Debian
+# machine has neither. glib-compile-schemas is the copy libglib2.0-0t64 carries for its package
+# triggers (what libglib2.0-bin's name leads to); dconf is dconf-cli's.
+GLIB_TOOLS = {'glib-compile-schemas': ('libglib2.0-0t64', 'usr/lib/x86_64-linux-gnu/glib-2.0/glib-compile-schemas'),
+              'dconf': ('dconf-cli', 'usr/bin/dconf')}
+HOST_RUN = ('sh', '-c', 'WL=$1; shift; . "$WL/tools/toolroot-select.sh"; toolroot_select || exit 1; '
+            '. "$WL/tools/toolroot-run.sh"; toolroot_run "$@"', 'toolroot-run', str(ROOT))
+
+
+def glib_tool(name, *args):
+    """Run GLib's <name> of the selected tool root (see above); a failure, a missing package of
+    the root among them, raises with that program's own lines."""
+    package, program = GLIB_TOOLS[name]
+    done = subprocess.run([*HOST_RUN, package, program, name, *map(str, args)], capture_output=True, text=True)
+    if done.returncode:
+        raise RuntimeError(f'{name} of the selected tool root failed (status {done.returncode}): '
+                           f'{(done.stdout + done.stderr).strip()[-600:]}')
+
+
 def compile_settings(work, files, links):
     """The compiled settings of a fixture root, made by GLib's own tools from its sources as a
     package trigger and gdm3 make them: gschemas.compiled from the schema folder, each system
@@ -359,7 +380,7 @@ def compile_settings(work, files, links):
     for key, text in resolved.items():
         if key.startswith('usr/share/glib-2.0/schemas/') and key.endswith('.gschema.override'):
             (schemas / key.rsplit('/', 1)[1]).write_text(text)
-    subprocess.run(['glib-compile-schemas', str(schemas)], check=True, capture_output=True)
+    glib_tool('glib-compile-schemas', schemas)
     out['usr/share/glib-2.0/schemas/gschemas.compiled'] = (schemas / 'gschemas.compiled').read_bytes()
     folders = {f'etc/dconf/db/{k.split("/")[3][:-2]}': f'{k.rsplit("/", 1)[0]}/'
                for k in resolved if k.startswith('etc/dconf/db/') and k.split('/')[3].endswith('.d')}
@@ -369,7 +390,7 @@ def compile_settings(work, files, links):
         for key, text in resolved.items():
             if key.startswith(folder) and '/' not in key[len(folder):]:
                 (source / key[len(folder):]).write_text(text)
-        subprocess.run(['dconf', 'compile', str(work / 'db'), str(source)], check=True, capture_output=True)
+        glib_tool('dconf', 'compile', work / 'db', source)
         out[target] = (work / 'db').read_bytes()
     shutil.rmtree(work)
     return out
@@ -380,7 +401,7 @@ def dconf_db(text, work):
     folder = work / 'dconf-one'
     folder.mkdir(parents=True, exist_ok=True)
     (folder / 'keys').write_text(text)
-    subprocess.run(['dconf', 'compile', str(work / 'dconf-one.db'), str(folder)], check=True, capture_output=True)
+    glib_tool('dconf', 'compile', work / 'dconf-one.db', folder)
     data = (work / 'dconf-one.db').read_bytes()
     shutil.rmtree(folder)
     (work / 'dconf-one.db').unlink()

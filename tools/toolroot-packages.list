@@ -335,3 +335,9 @@ libpython3.13-minimal
 libexpat1
 libgraphite2-3
 libstdc++6
+# dconf (dconf-cli, with its libdconf1; GLib is the section's libglib2.0-0t64 above): the brand
+# suite compiles the dconf databases of its stand-in disks with dconf itself
+# (tests/way-brand/check_test.py, through tools/toolroot-run.sh). Its glib-compile-schemas is the
+# copy libglib2.0-0t64 already carries here, so libglib2.0-bin is not needed.
+dconf-cli
+libdconf1

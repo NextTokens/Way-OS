@@ -112,7 +112,7 @@ def main():
     # results before their manifest, and an input of the guest build's stamp.
     host_side = (ROOT / 'tools/build-kernel-guest.sh').read_text()
     case('the guest payload carries tests/way-hook/compare-off.py',
-         'cp "$WL/tests/way-hook/compare-off.py" "$payload/compare-off.py"' in host_side, 'no staging line')
+         'install -m 644 "$WL/tests/way-hook/compare-off.py" "$payload/compare-off.py"' in host_side, 'no staging line')
     guest = (ROOT / 'tools/guest/build-kernel.sh').read_text()
     run_at = guest.find('python3 -I "$here/compare-off.py" --tree')
     gate_at = guest.find("grep -Eq '^CONFIG_WAY_HOOK=[ym]$' \"$w/out/.config\"")

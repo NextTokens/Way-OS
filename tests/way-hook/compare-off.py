@@ -20,14 +20,15 @@ manifest.
       development build tree here, WL_KERNEL_BUILDER=host-development, which is no evidence).
 """
 import functools
-import importlib.util
 import os
 from pathlib import Path
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import tempfile
+import types
 
 
 # The checkout (this file is its tests/way-hook/compare-off.py); None for a copy too shallow to be in
@@ -38,16 +39,95 @@ FUNCTIONS = ("oom_evaluate_task", "out_of_memory")
 REPORT = "compare-off.txt"
 
 
-def builder_guest():
-    """The shared builder-guest test, tools/builder_guest.py, as tools/build-kernel-guest.sh stages it
-    beside this copy; None when it is not there."""
-    path = Path(__file__).resolve().parent / "builder_guest.py"
-    if not path.is_file():
-        return None
-    spec = importlib.util.spec_from_file_location("builder_guest", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+# The lone copy (no tools/ beside it: the builder guest's payload, tools/build-kernel-guest.sh) takes
+# the guest's own binutils only once it trusts what lies beside it. What it trusts is bound to what a
+# caller who is not root cannot forge: this process runs as root; this file and the shared test
+# beside it, tools/builder_guest.py, are regular files (no link), with one link each, owned by root
+# and writable by nobody else; the folder holding them is a real folder of the same owner and modes
+# (the payload disk is packed so: owner 0, go-w, its top folder 0755). Only then is builder_guest.py
+# read, from a descriptor opened without following a link and checked by fstat, and its inside()
+# must say this is a builder guest. The threat is accidental evidence: a lone copy run on the build
+# machine, or with something else beside it, must never pass for the guest's comparison. A
+# deliberate root on the build machine is out of scope (it can be anything this check reads).
+GUEST_TEST = "builder_guest.py"
+
+
+def _held_by_root(info, what, owner):
+    if info.st_uid != owner:
+        return f"{what} is owned by uid {info.st_uid}, not {owner}"
+    if info.st_mode & 0o022:
+        return f"{what} is writable by its group or others (mode {stat.S_IMODE(info.st_mode):o})"
+    return None
+
+
+def lone_refusal(folder, euid=None, owner=0):
+    """Why a lone copy in `folder` may not run the guest's comparison, or None. euid and owner are
+    this process's and root's; a host test gives its own to reach each rule."""
+    if (os.geteuid() if euid is None else euid) != 0:
+        return "this process is not root"
+    try:
+        held = os.lstat(folder)
+    except OSError as error:
+        return f"its folder {folder} cannot be read ({error.strerror})"
+    if not stat.S_ISDIR(held.st_mode) or os.path.realpath(folder) != str(folder):
+        return f"its folder {folder} is not a real folder (a link, or reached through one)"
+    reason = _held_by_root(held, f"its folder {folder}", owner)
+    if reason:
+        return reason
+    for name in ("compare-off.py", GUEST_TEST):
+        path = os.path.join(folder, name)
+        try:
+            info = os.lstat(path)
+        except OSError:
+            return f"{path} is not there"
+        if not stat.S_ISREG(info.st_mode):
+            return f"{path} is not a regular file (a link or another kind)"
+        if info.st_nlink != 1:
+            return f"{path} has {info.st_nlink} links, not one"
+        reason = _held_by_root(info, path, owner)
+        if reason:
+            return reason
+    return None
+
+
+def builder_guest(folder, owner=0):
+    """tools/builder_guest.py as staged beside this copy, read from a descriptor opened without
+    following a link and checked by fstat as lone_refusal checks it, and run as a module."""
+    path = os.path.join(folder, GUEST_TEST)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        info = os.fstat(fd)
+        reason = (f"{path} is not a regular file" if not stat.S_ISREG(info.st_mode) else
+                  f"{path} has {info.st_nlink} links, not one" if info.st_nlink != 1 else
+                  _held_by_root(info, path, owner))
+        if reason:
+            raise SystemExit(f"compare-off: refused: {reason}")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            source = stream.read(1024 * 1024 + 1)
+    finally:
+        os.close(fd)
+    if len(source) > 1024 * 1024:
+        raise SystemExit(f"compare-off: refused: {path} is larger than 1 MiB")
+    module = types.ModuleType("builder_guest")
+    module.__file__ = path
+    exec(compile(source, path, "exec"), module.__dict__)  # pylint: disable=exec-used
     return module
+
+
+def lone_copy():
+    """True for a copy with no tools/toolroot_select.py beside it; such a copy is let on only in a
+    builder guest, by the rules above, or the run stops with the line that says why."""
+    if ROOT is not None and (ROOT / "tools/toolroot_select.py").is_file():
+        return False
+    folder = os.path.dirname(os.path.abspath(__file__))
+    reason = lone_refusal(folder)
+    if reason:
+        raise SystemExit(f"compare-off: a copy with no tools/ beside it runs only as the builder guest's own, "
+                         f"and {reason}: refused (run the checkout's tests/way-hook/compare-off.py)")
+    if not builder_guest(folder).inside():
+        raise SystemExit("compare-off: no tools/toolroot_select.py beside this copy, and this is no builder "
+                         "guest (tools/builder_guest.py): refused (run the checkout's tests/way-hook/compare-off.py)")
+    return True
 
 
 @functools.lru_cache(maxsize=None)
@@ -60,19 +140,10 @@ def binutil(name):
     stops here with that line.
 
     The builder guest runs a copy of this file staged alone (tools/build-kernel-guest.sh puts it in
-    the payload with tools/builder_guest.py beside it, no tools/): there, and only where that shared
-    test says this is a builder guest, the programs are the guest's own Debian binutils, the ones
-    its kernel build used, by path. A lone copy without the shared test beside it, or where it says
-    no, is refused."""
-    if ROOT is None or not (ROOT / "tools/toolroot_select.py").is_file():
-        guest = builder_guest()
-        if guest is None:
-            raise SystemExit("compare-off: no tools/toolroot_select.py beside this copy, and no tools/builder_guest.py "
-                             "staged beside it to say this is a builder guest: refused (run the checkout's "
-                             "tests/way-hook/compare-off.py)")
-        if not guest.inside():
-            raise SystemExit("compare-off: no tools/toolroot_select.py beside this copy, and this is no builder "
-                             "guest (tools/builder_guest.py): refused (run the checkout's tests/way-hook/compare-off.py)")
+    the payload with tools/builder_guest.py beside it, no tools/): there, and only once lone_copy()
+    lets it on, the programs are the guest's own Debian binutils, the ones its kernel build used,
+    by path. Any other lone copy is refused."""
+    if lone_copy():
         program = f"/usr/bin/x86_64-linux-gnu-{name}"
         real = os.path.realpath(program)
         if not (os.path.isfile(real) and os.access(real, os.X_OK)):
@@ -184,7 +255,14 @@ def main():
         return
     if sys.argv[1:] != ["--tree"]:
         raise SystemExit("usage: compare-off.py [--tree]")
-    compare(Path(os.environ.get("WL_KERNEL_SRC", ROOT / "linux")).resolve(), Path(os.environ["WL_KERNEL_OUT"]).resolve())
+    # A lone copy is let on (or refused) before anything else is read.
+    lone_copy()
+    source = os.environ.get("WL_KERNEL_SRC")
+    if not source:
+        if ROOT is None:
+            raise SystemExit("compare-off: --tree outside a checkout needs WL_KERNEL_SRC (the kernel tree)")
+        source = ROOT / "linux"
+    compare(Path(source).resolve(), Path(os.environ["WL_KERNEL_OUT"]).resolve())
 
 
 def compare(SOURCE, OUT):

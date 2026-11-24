@@ -280,15 +280,24 @@ trap 'rm -rf "${scratch:?}"' EXIT
 payload=$scratch/payload
 mkdir -p "$payload/waylinux/tools" "$payload/waylinux/kernel"
 cp "$WL/tools/guest/build-kernel.sh" "$payload/run.sh"
-cp "$WL/tests/way-hook/compare-off.py" "$payload/compare-off.py"
-# The shared builder-guest test, beside compare-off.py: its staged copy (no tools/ beside it) takes
-# the guest's own binutils only when tools/builder_guest.py says this is a builder guest, and
-# refuses without it. Byte for byte this tree's file (a stamp input, tools/kernel-variant.sh).
-if [ -f "$WL/tools/builder_guest.py" ]; then
-    cp "$WL/tools/builder_guest.py" "$payload/builder_guest.py"
-    cmp -s "$WL/tools/builder_guest.py" "$payload/builder_guest.py" ||
-        fail "the staged tools/builder_guest.py is not this tree's file"
+# The hook's comparison and, beside it, the shared builder-guest test: the staged copy (no tools/
+# beside it) takes the guest's own binutils only when both are regular files of one link, owned by
+# root and writable by nobody else, in such a folder, and tools/builder_guest.py says this is a
+# builder guest (tests/way-hook/compare-off.py). Staged 0644 here (tools/instance/run-instance.sh
+# packs the payload owned by root, go-w, its top folder 0755); without tools/builder_guest.py the
+# guest's comparison refuses. Each byte for byte this tree's file (stamp inputs,
+# tools/kernel-variant.sh).
+install -m 644 "$WL/tests/way-hook/compare-off.py" "$payload/compare-off.py"
+staged="compare-off.py"
+if [ -f "$WL/tools/builder_guest.py" ] && [ ! -L "$WL/tools/builder_guest.py" ]; then
+    install -m 644 "$WL/tools/builder_guest.py" "$payload/builder_guest.py"
+    staged="$staged builder_guest.py"
 fi
+for file in $staged; do
+    case "$file" in compare-off.py) source=$WL/tests/way-hook/$file ;; *) source=$WL/tools/$file ;; esac
+    cmp -s "$source" "$payload/$file" || fail "the staged $file is not this tree's file"
+    [ "$(stat -c '%a %h' "$payload/$file")" = "644 1" ] || fail "the staged $file is not mode 0644 with one link"
+done
 printf 'debian\n' > "$payload/bases"
 cp "$tarball" "$payload/linux.tar.xz"
 cp -R "$WL/kernel/series" "$payload/series"

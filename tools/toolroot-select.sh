@@ -17,8 +17,10 @@
 #   Prints the selected tool root's file (the path as asked, so a multi-call program sees its
 #   name), once it resolves PHYSICALLY (every link followed, by the machine's /usr/bin/readlink:
 #   a caller's PATH may be a test's short list) inside the selected root and is an executable
-#   regular file there; fails (one stderr line, status 1) otherwise: the fetcher's line when
-#   it is not there, a refusal naming both paths when it resolves outside the root.
+#   regular file there, and, outside host-run/ (whose programs run only through host-run's own
+#   loader by path, toolroot_python), runs on the root's own loader (toolroot_own_loader); fails
+#   (one stderr line, status 1) otherwise: the fetcher's line when it is not there, a refusal
+#   naming both paths when it resolves outside the root.
 # toolroot_library <folder inside the tool root> <what>
 #   Prints the PHYSICAL path of a folder of the selected tool root (a library folder a program
 #   is run with), once it lies inside the root; fails as toolroot_program does.
@@ -33,6 +35,17 @@
 #   refuses, so odd formatting can only refuse. Fails (one stderr line, status 1)
 #   when the root has no readelf, when readelf cannot read the file or complains about it, and
 #   when the file is not static.
+# toolroot_own_loader <file> <what>
+#   A program of the selected tool root runs on the root's own loader: when <file> is a dynamic
+#   ELF program, the loader it names (PT_INTERP, which the kernel loads for it) must exist
+#   physically inside the selected root (tools/fetch-toolroot.py rewrites the host section's
+#   programs to <root>/host-loader's: tools/toolroot-loader.py). A program that names the
+#   machine's loader (a root fetched before that rewrite) or a loader that is not there fails
+#   (stderr line naming the fetcher, status 1). A root of / (the builder guest's own system)
+#   holds every loader. A file that names no loader (a script, a static program) passes.
+# toolroot_loader_of <file>
+#   Prints the loader <file> names (its PT_INTERP), nothing for a file that names none; status
+#   1 when an ELF file's headers cannot be read. Reads the file with od, runs nothing of it.
 # There is no helper that finds the machine's own program: no wrapper hands work to the
 #   machine's compiler, linker or toolchain (docs/DECISIONS.md, decision 22).
 
@@ -166,6 +179,10 @@ toolroot_program() {
         echo "the $2 ${WL_TOOLROOT_SELECTED%/}/$1 is not an executable regular file ($toolroot_real): refused" >&2
         return 1
     fi
+    case "$1" in
+        host-run/*) ;;
+        *) toolroot_own_loader "${WL_TOOLROOT_SELECTED%/}/$1" "$2" || return 1 ;;
+    esac
     printf '%s\n' "${WL_TOOLROOT_SELECTED%/}/$1"
 }
 
@@ -221,6 +238,50 @@ EOF
         echo "$1: not a statically linked executable (by $toolroot_readelf: type EXEC, no PT_INTERP, no DT_NEEDED)" >&2
         return 1
     }
+}
+
+toolroot_loader_of() {
+    # The ELF header: magic, 64-bit little-endian, the program header table's place and size.
+    set -- "$1" $(od -An -v -t u1 -N 64 -- "$1" 2>/dev/null)
+    [ $# -eq 65 ] && [ "$2 $3 $4 $5" = "127 69 76 70" ] || return 0
+    [ "$6 $7" = "2 1" ] || return 1
+    [ "${38}${39}${40}${41}" = 0000 ] && [ "${56} ${57}" = "56 0" ] || return 1
+    toolroot_file=$1
+    toolroot_phoff=$(( ${34} + ${35} * 256 + ${36} * 65536 + ${37} * 16777216 ))
+    toolroot_phnum=$(( ${58} + ${59} * 256 ))
+    # Each program header as 14 four-byte words: type, flags, offset (low, high), ...,
+    # file size (low, high) as words 9 and 10.
+    set -- $(od -An -v -t u4 -j "$toolroot_phoff" -N $((toolroot_phnum * 56)) -- "$toolroot_file" 2>/dev/null)
+    [ $# -eq $((toolroot_phnum * 14)) ] || return 1
+    while [ $# -ge 14 ]; do
+        if [ "$1" = 3 ]; then
+            [ "$4" = 0 ] && [ "${10}" = 0 ] && [ "$9" -ge 2 ] && [ "$9" -le 4096 ] || return 1
+            tail -c +$(( $3 + 1 )) -- "$toolroot_file" | head -c $(( $9 - 1 ))
+            return 0
+        fi
+        shift 14
+    done
+    return 0
+}
+
+toolroot_own_loader() {
+    [ "$WL_TOOLROOT_SELECTED" != / ] || return 0
+    toolroot_loader=$(toolroot_loader_of "$1") || {
+        echo "the selected tool root $WL_TOOLROOT_SELECTED has a $2 ($1) whose ELF headers cannot be read: run sh tools/fetch-toolroot.sh" >&2
+        return 1
+    }
+    [ -n "$toolroot_loader" ] || return 0
+    toolroot_loader_real=$(readlink -e -- "$toolroot_loader") || toolroot_loader_real=
+    case "$toolroot_loader_real" in
+        "$WL_TOOLROOT_SELECTED"/*)
+            [ -f "$toolroot_loader_real" ] && return 0 ;;
+    esac
+    if [ -z "$toolroot_loader_real" ]; then
+        echo "the selected tool root $WL_TOOLROOT_SELECTED has a $2 ($1) whose loader $toolroot_loader is not there: run sh tools/fetch-toolroot.sh" >&2
+    else
+        echo "the selected tool root $WL_TOOLROOT_SELECTED has a $2 ($1) that runs on the loader $toolroot_loader ($toolroot_loader_real), not the root's own: run sh tools/fetch-toolroot.sh" >&2
+    fi
+    return 1
 }
 
 # toolroot_python_prepare

@@ -341,6 +341,31 @@ class ToolrootTests(unittest.TestCase):
         self.assertEqual((dest / 'MANIFEST').read_text(encoding='ascii').splitlines(),
                          [f'pkgconf 1.8.1-4+deb13u1 amd64 {sha(deb_new)}'])
 
+    def test_host_loader_section_without_its_loader_is_refused(self):
+        # A [host-loader] section is the host programs' loader: without libc6's loader in it the
+        # root is refused and nothing is installed (no host program would run on it).
+        pins_path, pkg_list, responses, _deb_new, _deb_all = self._fixture()
+        pkg_list.write_text('pkgconf\n[host-loader]\nsample-data\n', encoding='utf-8')
+        dest = self.root / 'local/toolroot-debian'
+        with mock.patch.object(fetcher, 'OPENER', FakeOpener(responses)):
+            with self.assertRaisesRegex(check.Refusal, 'lacks libc6'):
+                toolroot.run(pkg_list, pins_path, self.root / 'cache', dest, self.root)
+        self.assertFalse(dest.exists())
+        self.assertEqual([p.name for p in dest.parent.iterdir() if 'staging' in p.name], [])
+
+    def test_host_loader_list_serves_the_host_section(self):
+        parts = toolroot.read_package_parts(ROOT / 'tools/toolroot-packages.list')
+        for name in ('libc6', 'libgcc-s1', 'libstdc++6', 'libffi8', 'libedit2', 'libtinfo6', 'libbsd0', 'libmd0'):
+            self.assertIn(name, parts['host-loader'])
+        self.assertNotIn('libc6', parts['host'])
+        for bad_text in ('m4\n[host-loader]\n', 'm4\n[host-loader]\nm4\n',
+                         'm4\n[kernel-rust]\nx\n[host-loader]\nx\n',
+                         'm4\n[host-loader]\nx\n[host-loader]\ny\n'):
+            path = self.root / 'bad.list'
+            path.write_text(bad_text, encoding='utf-8')
+            with self.assertRaises(check.Refusal, msg=bad_text):
+                toolroot.read_package_parts(path)
+
     def test_host_run_list_carries_its_own_c_library(self):
         # The [host-run] programs run through their own Debian loader: libc6 is in that section,
         # and every program family the wrappers name is there with it.

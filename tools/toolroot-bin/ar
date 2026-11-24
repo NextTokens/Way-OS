@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The name ar of the test path: what packs the archives of the services and desktop recipes.
 # Follows the selected tool root by the rule of tools/toolroot-select.sh: its binutils'
-# x86_64-linux-gnu-ar, physically inside the selected root, with binutils-x86-64-linux-gnu in
-# MANIFEST. Refuses --plugin, @file response files and unlisted operations/modifiers
-# (toolroot-args.py --ar), and runs through toolroot-jail.py (cleared environment allowlist,
-# PATH=<root>/usr/bin, Landlock EXECUTE confinement). There is no route to the machine's ar.
+# x86_64-linux-gnu-ar, physically inside the selected root and running on the root's own loader
+# (toolroot_program's toolroot_own_loader), with binutils-x86-64-linux-gnu in MANIFEST. Refuses
+# --plugin, @file response files and unlisted operations/modifiers (toolroot-args.py --ar), and
+# runs through toolroot-jail.py (cleared environment allowlist, PATH=<root>/usr/bin, Landlock
+# EXECUTE confinement). There is no route to the machine's ar.
 #   ar --way-resolve   prints the program file this would run, and nothing else.
 set -eu
 

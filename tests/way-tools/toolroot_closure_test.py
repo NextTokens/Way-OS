@@ -3,8 +3,13 @@
 """Host tests for tools/toolroot-closure.sh and tools/toolroot-closure.py: a program closed
 inside a fixture tool root, a missing library failing by name, a library resolving outside
  the tool root failing, the default tool root closing Debian libraries, and the
-real Debian tool root's TPM emulator (when that tool root is present)."""
+real Debian tool root's TPM emulator (when that tool root is present). And for
+tools/toolroot-loader.py: the host section's programs rewritten to the root's own loader and
+libraries, the loader that searches nothing of the machine, and the wrappers that refuse a
+program on any other loader (HostLoaderTest)."""
 import hashlib
+import importlib.util
+import re
 import os
 from pathlib import Path
 import shutil
@@ -432,6 +437,255 @@ class ToolrootClosureTest(unittest.TestCase):
             self.assertTrue(path.startswith(str(into / 'lib') + '/') or path.endswith('ld-linux-x86-64.so.2'),
                             listed)
         self.assertNotIn('not found', listed)
+
+
+def load_loader():
+    spec = importlib.util.spec_from_file_location('toolroot_loader', ROOT / 'tools/toolroot-loader.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+loader = load_loader()
+REAL = (ROOT / 'local/toolroot-debian').resolve()
+REAL_GCC = REAL / 'usr/bin/x86_64-linux-gnu-gcc-14'
+
+
+def elf_of(path):
+    return loader.Elf(Path(path).read_bytes(), str(path))
+
+
+class HostLoaderTest(unittest.TestCase):
+    """The host section on the tool root's own loader (tools/toolroot-loader.py)."""
+
+    @classmethod
+    def setUpClass(cls):
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        cls.tmp = tempfile.TemporaryDirectory(prefix='hostloader-', dir=SCRATCH)
+        cls.base = Path(cls.tmp.name)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def build_c(self, name, source, *flags):
+        """A program built by the real root's GCC (its sysroot, its binutils), naming the
+        loader every Debian program names: /lib64/ld-linux-x86-64.so.2."""
+        src = self.base / f'{name}.c'
+        src.write_text(source, encoding='ascii')
+        out = self.base / name
+        subprocess.run([str(REAL_GCC), f'--sysroot={REAL}', f'-B{REAL}/usr/bin/', '-O1', '-o', str(out),
+                        str(src), *flags], check=True, env={'PATH': f'{REAL}/usr/bin'},
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(elf_of(out).interp, '/lib64/ld-linux-x86-64.so.2')
+        return out
+
+    def relinked(self, program, rpath):
+        data = loader.relink_program(program.read_bytes(), program.name, f'{REAL}/{loader.LOADER}', rpath)
+        out = program.with_name(program.name + '.relinked')
+        out.write_bytes(data)
+        out.chmod(0o755)
+        return out
+
+    # --- The rewrite itself, on fixtures -----------------------------------------------------
+
+    def test_library_run_path_becomes_rpath_only_when_origin_relative(self):
+        lib = make_elf(self.base / 'libok.so', needed=('libc.so.6',), runpath='$ORIGIN/../lib')
+        data = loader.runpath_as_rpath(lib.read_bytes(), 'libok.so')
+        elf = loader.Elf(data, 'libok.so')
+        self.assertEqual(elf.path_list(loader.DT_RPATH), ['$ORIGIN/../lib'])
+        self.assertEqual(elf.path_list(loader.DT_RUNPATH), [])
+        self.assertEqual(len(data), lib.stat().st_size)
+        bad = make_elf(self.base / 'libbad.so', needed=('libc.so.6',), runpath='/usr/lib/x86_64-linux-gnu/x')
+        with self.assertRaisesRegex(loader.Refusal, 'not \\$ORIGIN-relative'):
+            loader.runpath_as_rpath(bad.read_bytes(), 'libbad.so')
+        plain = make_elf(self.base / 'libplain.so', needed=('libc.so.6',))
+        self.assertIsNone(loader.runpath_as_rpath(plain.read_bytes(), 'libplain.so'))
+
+    def test_program_without_program_header_entry_is_refused(self):
+        prog = make_elf(self.base / 'noph', needed=('libc.so.6',), interp='/lib64/ld-linux-x86-64.so.2')
+        with self.assertRaisesRegex(loader.Refusal, 'PT_PHDR'):
+            loader.relink_program(prog.read_bytes(), 'noph', '/x/ld.so', '/x')
+
+    def test_loader_patch_needs_the_known_loader(self):
+        for text in (b'', b'/etc/ld.so.cache\0', b'/etc/ld.so.cache\0/etc/ld.so.cache\0'):
+            with self.assertRaisesRegex(loader.Refusal, 'not the loader this rewrite knows'):
+                loader.patch_loader(text)
+        for pattern, _count in loader.LOADER_PATCHES:
+            blank = loader._blank(pattern)
+            self.assertEqual(len(blank), len(pattern))
+            for piece in blank.split(b'\0'):
+                self.assertTrue(piece == b'' or piece.startswith(b'/dev/'), piece)
+
+    def test_location_must_be_a_plain_absolute_path(self):
+        for bad in ('relative/root', '/a/../b', '/a:b', '/$ORIGIN', '/a/'):
+            with self.assertRaises(loader.Refusal, msg=bad):
+                loader.check_location(bad)
+        loader.check_location('/data/root')
+
+    # --- The rewrite on real programs of the root's GCC ---------------------------------------
+
+    @unittest.skipUnless(REAL_GCC.is_file() and (REAL / loader.LOADER).is_file(),
+                         'no Debian tool root with a [host-loader] section (run sh tools/fetch-toolroot.sh)')
+    def test_rewritten_program_runs_on_the_roots_loader_only(self):
+        prog = self.build_c('hello', '#include <stdio.h>\n#include <math.h>\n'
+                            'int main(int c, char **v) { printf("hello %.1f\\n", sqrt(c + 3.0)); return 0; }\n', '-lm')
+        out = self.relinked(prog, f'{REAL}/{loader.LOADER_LIBS}')
+        elf = elf_of(out)
+        self.assertEqual(elf.interp, f'{REAL}/{loader.LOADER}')
+        self.assertEqual(elf.path_list(loader.DT_RPATH), [f'{REAL}/{loader.LOADER_LIBS}'])
+        self.assertEqual(elf.path_list(loader.DT_RUNPATH), [])
+        self.assertEqual(elf.needed, elf_of(prog).needed)
+        log = self.base / 'ld-debug'
+        run = subprocess.run([str(out), 'x'], env={'LD_DEBUG': 'libs', 'LD_DEBUG_OUTPUT': str(log)},
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual((run.returncode, run.stdout), (0, 'hello 2.2\n'), run.stderr)
+        text = ''.join(p.read_text(errors='replace') for p in self.base.glob('ld-debug.*'))
+        self.assertNotIn('search cache', text)
+        tried = re.findall(r'trying file=(\S+)', text)
+        inits = re.findall(r'calling init: (\S+)', text)
+        self.assertTrue(tried and inits)
+        for path in tried + inits:
+            self.assertTrue(path.startswith(f'{REAL}/'), path)
+        self.assertIn(f'{REAL}/{loader.LOADER}', inits)
+        # The root's own reader sees the moved headers whole.
+        readelf = subprocess.run([str(REAL / 'usr/bin/x86_64-linux-gnu-readelf'), '-lW', '-SW', str(out)],
+                                 env={}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(readelf.returncode, 0, readelf.stderr)
+        self.assertNotIn('Warning', readelf.stdout + readelf.stderr)
+        self.assertIn(f'[Requesting program interpreter: {REAL}/{loader.LOADER}]', readelf.stdout)
+
+    @unittest.skipUnless(REAL_GCC.is_file() and (REAL / loader.LOADER).is_file(),
+                         'no Debian tool root with a [host-loader] section (run sh tools/fetch-toolroot.sh)')
+    def test_roots_loader_takes_nothing_from_the_machine(self):
+        # A library the run path does not hold is missing, even where the machine has it: the
+        # loader reads no /etc/ld.so.cache and searches no default folder.
+        prog = self.build_c('needz', '#include <zlib.h>\nint main(void) { return zlibVersion()[0] == 0; }\n',
+                            '-lz')
+        out = self.relinked(prog, f'{REAL}/{loader.LOADER_LIBS}')
+        run = subprocess.run([str(out)], env={}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(run.returncode, 127)
+        self.assertIn('libz.so.1: cannot open shared object file', run.stderr)
+        listed = subprocess.run([str(REAL / loader.LOADER), '--list', str(out)], env={},
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertNotEqual(listed.returncode, 0)
+        self.assertIn('libz.so.1: cannot open shared object file', listed.stderr)
+        self.assertNotIn('/usr/lib/', listed.stdout + listed.stderr)
+        data = (REAL / loader.LOADER).read_bytes()
+        for pattern, _count in loader.LOADER_PATCHES:
+            self.assertNotIn(pattern, data)
+        # With the root's library folder on the run path it is the root's zlib.
+        both = self.relinked(prog, f'{REAL}/usr/lib/{MULTIARCH}:{REAL}/{loader.LOADER_LIBS}')
+        self.assertEqual(subprocess.run([str(both)], env={}).returncode, 0)
+
+    # --- The real root: every program sealed, every library found inside ----------------------
+
+    @unittest.skipUnless(REAL_GCC.is_file(), 'no Debian tool root (run sh tools/fetch-toolroot.sh)')
+    def test_real_root_programs_run_on_its_own_loader(self):
+        self.assertTrue((REAL / loader.SEALED).is_file(),
+                        f'the Debian tool root {REAL} is not rewritten to its own loader: run sh tools/fetch-toolroot.sh')
+        location, files = loader.read_sealed(REAL)
+        self.assertEqual(location, str(REAL))
+        self.assertIn(loader.LOADER, files)
+        self.assertGreater(loader.check_closure(REAL, location), 300)
+        programs = ['usr/bin/x86_64-linux-gnu-gcc-14', 'usr/libexec/gcc/x86_64-linux-gnu/14/cc1',
+                    'usr/libexec/gcc/x86_64-linux-gnu/14/collect2', 'usr/bin/x86_64-linux-gnu-as',
+                    'usr/bin/x86_64-linux-gnu-ld.bfd', 'usr/bin/rustc', 'usr/bin/pahole', 'usr/bin/bindgen',
+                    'kernel-rust/usr/bin/rustc', 'kernel-rust/usr/bin/cargo',
+                    'kernel-rust/usr/bin/clippy-driver']
+        for rel in programs:
+            path = REAL / rel
+            self.assertIn(rel, files)
+            self.assertEqual(elf_of(path).interp, f'{location}/{loader.LOADER}', rel)
+            listed = subprocess.run([str(REAL / loader.LOADER), '--list', str(path)], env={},
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.assertEqual(listed.returncode, 0, (rel, listed.stderr))
+            self.assertNotIn('not found', listed.stdout, rel)
+            for found in re.findall(r'=> (\S+)', listed.stdout):
+                self.assertTrue(found.startswith(f'{REAL}/'), (rel, found))
+        version = subprocess.run([str(REAL / 'kernel-rust/usr/bin/cargo'), '--version'], env={},
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(version.returncode, 0, version.stderr)
+        self.assertTrue(version.stdout.startswith('cargo '))
+
+    # --- The wrappers refuse a program on any other loader ------------------------------------
+
+    def fake_root(self, name, interp):
+        root = self.base / name
+        driver = make_elf(root / 'usr/bin/x86_64-linux-gnu-gcc-14', needed=('libc.so.6',), interp=interp)
+        for tool in ('as', 'ld', 'readelf', 'ar'):
+            shutil.copy2(driver, root / f'usr/bin/x86_64-linux-gnu-{tool}')
+        (root / 'usr/lib' / MULTIARCH).mkdir(parents=True, exist_ok=True)
+        (root / 'MANIFEST').write_text('binutils-x86-64-linux-gnu 2.44-3 amd64 0\n', encoding='ascii')
+        return root
+
+    def resolve(self, wrapper, root):
+        env = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT_BIN_ACTIVE',)}
+        env['WL_TOOLROOT'] = str(root)
+        return subprocess.run(['sh', str(ROOT / 'tools/toolroot-bin' / wrapper), '--way-resolve'], env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def test_wrappers_refuse_a_program_on_the_machines_loader(self):
+        root = self.fake_root('machine-loader', '/lib64/ld-linux-x86-64.so.2')
+        for wrapper in ('cc', 'gcc', 'ar'):
+            result = self.resolve(wrapper, root)
+            self.assertEqual(result.returncode, 1, (wrapper, result.stdout))
+            self.assertEqual(result.stdout, '')
+            self.assertIn("runs on the loader /lib64/ld-linux-x86-64.so.2", result.stderr, wrapper)
+            self.assertIn('not the root\'s own: run sh tools/fetch-toolroot.sh', result.stderr, wrapper)
+
+    def test_wrappers_refuse_a_loader_that_is_not_there(self):
+        root = self.base / 'missing-loader'
+        self.fake_root('missing-loader', f'{root.resolve()}/{loader.LOADER}')
+        result = self.resolve('cc', root)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f'whose loader {root.resolve()}/{loader.LOADER} is not there', result.stderr)
+
+    def test_wrappers_take_a_program_on_the_roots_own_loader(self):
+        root = (self.base / 'own-loader')
+        root.mkdir(parents=True, exist_ok=True)
+        root = root.resolve()
+        self.fake_root('own-loader', f'{root}/{loader.LOADER}')
+        (root / loader.LOADER).parent.mkdir(parents=True, exist_ok=True)
+        (root / loader.LOADER).write_bytes(b'stand-in loader\n')
+        for wrapper, rel in (('cc', 'usr/bin/x86_64-linux-gnu-gcc-14'), ('ar', 'usr/bin/x86_64-linux-gnu-ar')):
+            result = self.resolve(wrapper, root)
+            self.assertEqual((result.returncode, result.stdout.strip()), (0, str(root / rel)), result.stderr)
+        # A link to a loader outside the root is outside, whatever its name.
+        outside = self.base / 'outside-ld.so'
+        outside.write_bytes(b'x')
+        (root / loader.LOADER).unlink()
+        (root / loader.LOADER).symlink_to(outside)
+        result = self.resolve('cc', root)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('not the root\'s own', result.stderr)
+
+    def test_builder_guest_root_is_not_checked(self):
+        # The builder guest selects / : every loader is inside it; the rule passes there.
+        script = (f'WL={ROOT}; . "$WL/tools/toolroot-select.sh"; WL_TOOLROOT=/; toolroot_select && '
+                  f'toolroot_own_loader /bin/sh shell && echo passed')
+        result = subprocess.run(['sh', '-c', script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual((result.returncode, result.stdout), (0, 'passed\n'), result.stderr)
+
+    def test_loader_reader_matches_the_python_reader(self):
+        cases = [make_elf(self.base / 'r-interp', needed=('libc.so.6',), interp='/some/where/ld.so'),
+                 make_elf(self.base / 'r-static', needed=())]
+        script_file = self.base / 'r-script'
+        script_file.write_text('#!/bin/sh\nexit 0\n', encoding='ascii')
+        cases.append(script_file)
+        if REAL_GCC.is_file():
+            cases.append(REAL_GCC)
+        for path in cases:
+            result = subprocess.run(['sh', '-c', f'WL={ROOT}; . "$WL/tools/toolroot-select.sh"; toolroot_loader_of "$1"',
+                                     'sh', str(path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.assertEqual(result.returncode, 0, (path, result.stderr))
+            want = elf_of(path).interp if path.read_bytes()[:4] == b'\x7fELF' else None
+            self.assertEqual(result.stdout, want or '', path)
+        broken = self.base / 'r-broken'
+        broken.write_bytes(b'\x7fELF' + bytes([1, 1]) + bytes(58))
+        result = subprocess.run(['sh', '-c', f'WL={ROOT}; . "$WL/tools/toolroot-select.sh"; toolroot_loader_of "$1"',
+                                 'sh', str(broken)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(result.returncode, 1)
 
 
 if __name__ == '__main__':

@@ -1,21 +1,34 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Compare compiled-off OOM code with base source, both using fork headers."""
+"""Compare compiled-off OOM code with base source, both using fork headers.
+
+The comparison compiles in a configured build tree, with the compiler that built it: the fork's
+mm/oom_kill.o command (mm/.oom_kill.o.cmd), its generated configuration and headers. A guest
+build's output holds no build tree, so the comparison runs where the tree is, in the builder guest
+(tools/guest/build-kernel.sh runs this tool there with --tree, for every configuration with
+CONFIG_WAY_HOOK), and its report comes back in the output, as compare-off.txt, in the output's
+manifest.
+
+  python3 tests/way-hook/compare-off.py            (WL_KERNEL_OUT: a guest build's output)
+      Judges the guest's report of a GUEST-built tree: the output must pass the shared check
+      (tools/kernel-guest-verify.sh --guest: every file with its manifest digest, so the report
+      is the guest's), and the report must hold a PASS for each compared function (a cold body:
+      PASS, or none split in either object) and the guest's exit status 0.
+  python3 tests/way-hook/compare-off.py --tree     (WL_KERNEL_SRC, WL_KERNEL_OUT, TMPDIR)
+      Compares in the configured build tree WL_KERNEL_OUT (the builder guest's own run; also a
+      development build tree here, WL_KERNEL_BUILDER=host-development, which is no evidence).
+"""
 import os
 from pathlib import Path
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = Path(os.environ.get("WL_KERNEL_SRC", ROOT / "linux")).resolve()
-OUT = Path(os.environ["WL_KERNEL_OUT"]).resolve()
-# A guest build's output is read only when it passes the shared check (tools/kernel-guest-verify.sh;
-# a host build's passes). A guest output has no build tree to compile in: this tool needs a host build.
-if subprocess.run(["sh", str(ROOT / "tools/kernel-guest-verify.sh"), "--boot", str(OUT)], stdout=subprocess.DEVNULL).returncode != 0:
-    raise SystemExit(f"compare-off: {OUT} does not pass the boot check (tools/kernel-guest-verify.sh --boot)")
 FUNCTIONS = ("oom_evaluate_task", "out_of_memory")
+REPORT = "compare-off.txt"
 
 
 def output(*args):
@@ -73,7 +86,44 @@ def relocations(obj, text_section, start, size, temp):
     return rows
 
 
+def judge(out):
+    """The guest's report of the comparison in a guest build's output: exit 0 or the reason."""
+    verify = subprocess.run(["sh", str(ROOT / "tools/kernel-guest-verify.sh"), "--guest", str(out)],
+                            capture_output=True, text=True)
+    if verify.returncode != 0:
+        raise SystemExit(f"compare-off: {out} is not a guest build's output that passes the shared check "
+                         f"(tools/kernel-guest-verify.sh --guest): {verify.stderr.strip()}")
+    report = out / REPORT
+    if not report.is_file():
+        raise SystemExit(f"compare-off: {out} holds no {REPORT}: the guest build ran no comparison "
+                         "(its configuration has no CONFIG_WAY_HOOK; build the hook variant)")
+    lines = report.read_text().splitlines()
+    for line in lines:
+        print(line)
+    if not lines or lines[-1] != "compare-off: exit 0":
+        raise SystemExit(f"compare-off: FAIL: the guest's comparison did not end with exit 0 ({out / REPORT})")
+    missing = []
+    for function in FUNCTIONS:
+        if not any(line.startswith(f"{function}: PASS (") for line in lines):
+            missing.append(function)
+        cold = f"{function}.cold"
+        if not any(line.startswith((f"{cold}: PASS (", f"{cold}: no split cold body")) for line in lines):
+            missing.append(cold)
+    if missing or any(": FAIL" in line for line in lines):
+        raise SystemExit(f"compare-off: FAIL: the guest's report holds no PASS for {', '.join(missing) or 'every function'}")
+    print(f"compare-off: PASS (the builder guest's comparison of {out}, a guest build)")
+
+
 def main():
+    if sys.argv[1:] == []:
+        judge(Path(os.environ["WL_KERNEL_OUT"]).resolve())
+        return
+    if sys.argv[1:] != ["--tree"]:
+        raise SystemExit("usage: compare-off.py [--tree]")
+    compare(Path(os.environ.get("WL_KERNEL_SRC", ROOT / "linux")).resolve(), Path(os.environ["WL_KERNEL_OUT"]).resolve())
+
+
+def compare(SOURCE, OUT):
     command = (OUT / "mm/.oom_kill.o.cmd").read_text().splitlines()[0].split(" := ", 1)[1]
     with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as temporary:
         temp = Path(temporary)

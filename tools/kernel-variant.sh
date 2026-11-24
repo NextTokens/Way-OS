@@ -165,6 +165,7 @@ stamp_inputs() {
         echo "builder=guest"
         for input in tools/build-kernel-guest.sh tools/guest/build-kernel.sh tools/guest/kernel-tools.sh \
                 tools/guest/kernel-tools.list tools/guest/kernel-export.list tools/kernel-guest-verify.sh \
+                tests/way-hook/compare-off.py \
                 tools/instance/debian/archive-pins tools/instance/debian/image.env kernel/series.tree; do
             echo "input=$input $(sha256sum < "$WL/$input" | cut -c1-64)"
         done

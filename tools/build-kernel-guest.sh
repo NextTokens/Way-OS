@@ -280,6 +280,7 @@ trap 'rm -rf "${scratch:?}"' EXIT
 payload=$scratch/payload
 mkdir -p "$payload/waylinux/tools" "$payload/waylinux/kernel"
 cp "$WL/tools/guest/build-kernel.sh" "$payload/run.sh"
+cp "$WL/tests/way-hook/compare-off.py" "$payload/compare-off.py"
 printf 'debian\n' > "$payload/bases"
 cp "$tarball" "$payload/linux.tar.xz"
 cp -R "$WL/kernel/series" "$payload/series"

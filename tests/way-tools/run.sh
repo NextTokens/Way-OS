@@ -4040,6 +4040,12 @@ status=0
 WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -B "$HERE/tests/way-tools/initramfs_modes_test.py" > "$SCRATCH/initramfs-modes.out" 2>&1 || status=$?
 grep -v '^initramfs-modes-test: PASS' "$SCRATCH/initramfs-modes.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "the initramfs carries fixed modes and the payload's own whatever umask built it (initramfs_modes_test.py, exit status)"
+# The hook's compiled-off comparison judges a GUEST-built tree: the builder guest's report, in the
+# output's manifest (compare_off_test.py: tests/way-hook/compare-off.py on stand-in guest outputs).
+status=0
+python3 -B "$HERE/tests/way-hook/compare_off_test.py" > "$SCRATCH/compare-off.out" 2>&1 || status=$?
+[ "$status" -eq 0 ] || cat "$SCRATCH/compare-off.out"
+expect 0 "$status" "compare-off judges the builder guest's report of a guest-built tree and refuses any other (compare_off_test.py, exit status)"
 
 # --- 13. the guard of a layer's package install -----------------------------------------------
 status=0

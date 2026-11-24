@@ -123,13 +123,16 @@ faults, the OOM path, victim exit and scheduling; it is not the duration of
 function-graph traces of `out_of_memory()`, `oom_kill_process()` and
 `way_hook_oom_work()`, with `/proc/pressure/memory` samples. Tracing itself
 slows the operation, so trace runs are diagnostic rather than a performance
-comparison. Run `python3 tests/way-hook/compare-off.py` after a kernel build,
-with `WL_KERNEL_SRC`, `WL_KERNEL_OUT` and `TMPDIR` set. It needs a HOST build's output: it
-compiles in the output's configured build tree, which a build in the Debian builder guest
-(`WL_KERNEL_BUILDER=guest`) does not give back. On a guest output it first runs the shared check
-(`tools/kernel-guest-verify.sh`), which a whole guest output passes, and then stops because the
-output holds no `mm/.oom_kill.o.cmd`, the compiler command it reads: it is listed as unfinished
-for the Debian migration. It takes the fork's
+comparison. It compiles in a configured build tree with the compiler that built it, so it
+runs where the tree is: in the Debian builder guest, which runs
+`tests/way-hook/compare-off.py --tree` after every build whose configuration has
+`CONFIG_WAY_HOOK` (the `hook` variant) and gives its report back as `compare-off.txt`, in the
+output's manifest. Run `WL_KERNEL_OUT=<the hook variant's guest output> python3
+tests/way-hook/compare-off.py` to judge it: the output must pass the shared check
+(`tools/kernel-guest-verify.sh --guest`), and the report must hold a PASS for each compared
+function and the guest's exit status 0. (`--tree`, with `WL_KERNEL_SRC`, `WL_KERNEL_OUT` and
+`TMPDIR`, compares in a build tree directly: a development build here is no evidence.) It takes
+the fork's
 `mm/oom_kill.o` compiler command, compiles both the fork's and `base-v7.3.4`'s
 `oom_kill.c` against the **fork's** generated configuration and headers, and
 injects `off.h` to undefine `CONFIG_WAY_HOOK` and `CONFIG_WAY_HOOK_MODULE`.

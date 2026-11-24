@@ -30,6 +30,9 @@
 #                     exactly these, checked here
 #   export.list       what the build tree gives back besides the image and the modules
 #                     (tools/guest/kernel-export.list)
+#   compare-off.py    the hook's compiled-off comparison (tests/way-hook/compare-off.py), run here
+#                     in the build tree for a configuration with CONFIG_WAY_HOOK; its report comes
+#                     back as compare-off.txt, in the manifest
 #   min-free-mb       the free space the build needs at its start, in MiB; less fails at once
 #   modules           the external module folders to build after the kernel (paths in the
 #                     staged checkout, one a line; empty for most variants)
@@ -173,9 +176,23 @@ if [ -d "$here/sign" ]; then
     echo "WAY-KBUILD modules signed in the guest: $signed, certificate sha256 $cert_digest, this tree's scripts/sign-file"
 fi
 
+# The hook's compiled-off comparison (tests/way-hook/compare-off.py --tree), for a configuration
+# with the hook: it compiles in this build tree (the fork's mm/oom_kill.o command, the generated
+# configuration and headers) with this guest's compiler, against base-v$WL_KERNEL_VERSION's source
+# in this tree's repository, which no output gives back; its report and exit status come back in
+# the results (compare-off.txt), which the host judges (compare-off.py with no argument). A
+# comparison that fails does not fail the build: it is the report's verdict.
+if grep -Eq '^CONFIG_WAY_HOOK=[ym]$' "$w/out/.config"; then
+    compare_status=0
+    (cd "$w" && env HOME=/root TMPDIR="$w/tmp" WL_KERNEL_SRC="$w/linux" WL_KERNEL_OUT="$w/out" \
+        python3 -I "$here/compare-off.py" --tree) > "$w/compare-off.txt" 2>&1 || compare_status=$?
+    echo "compare-off: exit $compare_status" >> "$w/compare-off.txt"
+    echo "WAY-KBUILD compare-off: exit $compare_status ($(grep -c ': PASS (' "$w/compare-off.txt") PASS lines)"
+fi
+
 # The results: the files of export.list (the kernel image and vmlinux with its type
-# information, the map, the configuration and release, the module lists, the signing program)
-# and every module.
+# information, the map, the configuration and release, the module lists, the signing program),
+# every module, and the comparison's report when it ran.
 out=$w/out
 res=$WAY_RESULTS/kernel
 mkdir -p "$res"
@@ -198,6 +215,7 @@ for file in $files; do
     if [ -x "$out/$file" ]; then mode=755; else mode=644; fi
     install -D -m "$mode" "$out/$file" "$res/$file"
 done
+[ ! -f "$w/compare-off.txt" ] || install -m 644 "$w/compare-off.txt" "$res/compare-off.txt"
 objcopy -O binary --only-section=.BTF "$out/vmlinux" "$WAY_RESULTS/btf" && [ -s "$WAY_RESULTS/btf" ] ||
     fail 'vmlinux has no type information (.BTF)'
 rm -f "$WAY_RESULTS/btf"

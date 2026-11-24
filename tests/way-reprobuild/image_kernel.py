@@ -289,17 +289,14 @@ def main(work=None):
                     and ' audit_backlog_limit=8192' in append
                     and not any('way-modules' in a or 'modules-' in a for a in argv)):
                 failures.append(f'boot.sh does not boot the image kernel with its initramfs alone ({result.stderr!r} {argv!r})')
-            # A host output boots only in the development mode (tools/kernel-guest-verify.sh --boot);
-            # with nothing set it is refused before QEMU.
-            result, argv = boot(host)
-            if not (result.returncode != 0 and not argv and 'is not booted' in result.stderr):
-                failures.append(f'boot.sh boots a host output with nothing set ({result.stderr!r})')
-            refusals += 1
-            result, argv = boot(host, WL_KERNEL_BUILDER='host-development')
-            host_append = argv[argv.index('-append') + 1] if '-append' in argv else ''
-            if not (result.returncode == 0 and '-kernel' in argv and '-initrd' not in argv
-                    and 'audit_backlog_limit' not in host_append):
-                failures.append(f'boot.sh gives a host output an initramfs ({result.stderr!r} {argv!r})')
+            # A host output boots in no mode (tools/kernel-guest-verify.sh --boot): refused before
+            # QEMU with nothing set, and in the development mode too.
+            for extra in ({}, {'WL_KERNEL_BUILDER': 'host-development'}):
+                result, argv = boot(host, **extra)
+                if not (result.returncode != 0 and not argv and 'is not booted' in result.stderr
+                        and 'booted and packed by no runner' in result.stderr):
+                    failures.append(f'boot.sh boots a host output ({extra}: {result.stderr!r})')
+                refusals += 1
             result, argv = boot(altered)
             if not (result.returncode != 0 and not argv and 'initramfs is not the one' in result.stderr):
                 failures.append(f'boot.sh starts QEMU on an altered image kernel ({result.stderr!r})')
@@ -354,11 +351,11 @@ def base_disk_test(image_kernel, parent):
 
         # A host-built kernel: refused by the allowlist by default, and for this base's name even
         # when WL_KERNEL_REQUIRE_GUEST_BOOT=0 allows it otherwise; nothing booted, no disk.
-        # Nothing set: the boot check refuses a kernel built here before anything else; in the
-        # development mode (a boot check that lets it through), the base's name still refuses it.
+        # The boot check refuses a kernel built here before anything else, with nothing set and in
+        # the development mode.
         for require, why in (({}, 'is not booted'),
                              ({'WL_KERNEL_REQUIRE_GUEST_BOOT': '0', 'WL_KERNEL_BUILDER': 'host-development'},
-                              "made under the pinned image's own kernel")):
+                              'booted and packed by no runner')):
             result = prepare(host, **require)
             disk_made = out.exists() and bool(list(out.glob('*.qcow2*')))
             if not (result.returncode == 1 and why in result.stderr and not boots.exists() and not disk_made):

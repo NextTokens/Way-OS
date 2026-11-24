@@ -41,11 +41,11 @@
 #         image-kernel  the pinned Debian image's own kernel (tools/instance/debian/image-kernel.sh)
 #         guest         a guest build's output, its whole boot kernel chain held to the allowlist
 #                       (as WL_KERNEL_REQUIRE_GUEST_BOOT=1, whatever that variable says)
-#         development   any other output, ONLY in the development mode WL_KERNEL_BUILDER=
-#                       host-development (tools/kernel-builder.sh), with a line on standard error
-#                       saying it is NOT EVIDENCE; the runners mark their run so as well
-#       Anything else is refused with one line naming the check that failed; WL_KERNEL_BUILDER=host
-#       and other values are refused as tools/kernel-builder.sh refuses them.
+#       Anything else is refused with one line naming the check that failed: a kernel built on this
+#       machine (no guest record) in EVERY mode, the development mode WL_KERNEL_BUILDER=
+#       host-development too, so no runner, image builder or suite ever boots or packs one and no
+#       run of one exists to be taken for evidence; WL_KERNEL_BUILDER=host and other values are
+#       refused as tools/kernel-builder.sh refuses them.
 #   sh tools/kernel-guest-verify.sh --chain '<boot-kernel line>'
 #       the allowlist alone, on one record line ("boot-kernel ..."), exit 0 or 1 with one line
 #       (tools/build-kernel-guest.sh runs it on its own boot kernel before any guest starts)
@@ -127,12 +127,10 @@ if [ -e "$out/.way-image-kernel" ] || [ -L "$out/.way-image-kernel" ]; then
 fi
 if [ ! -f "$out/.way-guest-built" ]; then
     [ -z "$expect" ] || fail 'a guest build'"'"'s output without its record (.way-guest-built): refused'
-    if [ -n "$boot" ]; then
-        [ "$WL_KERNEL_BUILDER" = host-development ] ||
-            fail 'a kernel built on this machine, not in the builder guest (no .way-guest-built), is not booted (decision 10); only in the development mode WL_KERNEL_BUILDER=host-development, whose runs are not evidence'
-        echo "kernel-guest-verify: $out: NOT EVIDENCE: a kernel built on this machine, booted in the development mode (WL_KERNEL_BUILDER=host-development)" >&2
-        echo development
-    fi
+    # Booted or packed nowhere, in any mode: the development mode builds and checks a kernel on
+    # this machine and boots none (there is no development boot; a change is booted as a guest build).
+    [ -z "$boot" ] ||
+        fail "a kernel built on this machine, not in the builder guest (no .way-guest-built), is booted and packed by no runner, image builder or suite (decision 10), in the development mode WL_KERNEL_BUILDER=$WL_KERNEL_BUILDER too: refused; to boot a change, build it in the builder guest (unset WL_KERNEL_BUILDER)"
     exit 0
 fi
 cd "$out" || fail 'cannot enter it'

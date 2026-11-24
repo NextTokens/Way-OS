@@ -19,7 +19,9 @@
 #                     module with --make). Its output is no guest build: no image builder takes it
 #                     (image/build.sh, services/agentic/image.sh, image/secureboot/build-debian.sh
 #                     and the release build refuse a kernel that is not a guest build whose chain
-#                     passes the allowlist), and no result from it is evidence of anything.
+#                     passes the allowlist), and nothing boots or packs it: the boot check
+#                     (tools/kernel-guest-verify.sh --boot) refuses a kernel built here in every
+#                     mode, this one too, so no run of it exists to be taken for evidence.
 #   host              refused: the word that once meant the default is not taken for a build on
 #                     this machine; the refusal names the development mode.
 # kernel_builder

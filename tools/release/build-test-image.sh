@@ -25,10 +25,7 @@ debian)
     esac
     # The release test hierarchy is issued in a builder guest too (tools/release/guest-issue.sh).
     issuer="sh tools/release/guest-issue.sh" ;;
-# The earlier base keeps its explicit path: its kernel is built on this machine, by name.
-ubuntu) pin=image/guest/way-boot.pref; issuer=$tool
-    WL_KERNEL_BUILDER=${WL_KERNEL_BUILDER:-host-development}
-    export WL_KERNEL_BUILDER ;;
+ubuntu) pin=image/guest/way-boot.pref; issuer=$tool ;;
 *) echo "way-release: no release test image for the base WL_INSTANCE_DIST=$DIST (ubuntu or debian)" >&2; exit 2 ;;
 esac
 release_space

@@ -216,7 +216,8 @@ guest_checked() {
     if [ "$WL_KERNEL_BUILDER" = guest ]; then
         sh "$WL/tools/kernel-guest-verify.sh" --guest "$1" && sh "$WL/tools/kernel-guest-verify.sh" --boot "$1" > /dev/null
     else
-        sh "$WL/tools/kernel-guest-verify.sh" --boot "$1" > /dev/null
+        # The development mode: an output built here is checked, never booted (--boot refuses it).
+        sh "$WL/tools/kernel-guest-verify.sh" "$1"
     fi
 }
 

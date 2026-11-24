@@ -141,13 +141,6 @@ mkdir -p "$INSTANCE_SCRATCH"
     [ -z "$TARGET" ] || rmdir "$DISKS"
     fail "the run folder $RUN exists already: a run makes its own"
 }
-# A kernel of the development mode (kernel_out: WL_KERNEL_KIND=development, from
-# tools/kernel-guest-verify.sh --boot): the run is marked, in its folder and on its output, as no
-# evidence of anything, whatever its verdict.
-if [ "${WL_KERNEL_KIND:-}" = development ]; then
-    echo "a kernel built on this machine, booted in the development mode (WL_KERNEL_BUILDER=host-development): $KERNEL_OUT" > "$RUN/not-evidence"
-    echo "run-instance: NOT EVIDENCE: the kernel $KERNEL_OUT is a development build (WL_KERNEL_BUILDER=host-development); this run counts for nothing" >&2
-fi
 [ -n "$TARGET" ] || mkdir -m 700 -p "$DISKS"
 chmod 700 "$DISKS"
 mkdir "$RUN/results"

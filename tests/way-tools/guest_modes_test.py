@@ -33,6 +33,9 @@ def fake_kernel(out):
     (out / 'modules.builtin').write_text('')
     (out / 'modules.builtin.modinfo').write_text('')
     (out / 'arch/x86/boot/bzImage').write_bytes(b'')
+    # Shaped as a guest build booted from the pinned image's own kernel (tests/way-tools/
+    # standin-kernel.sh): the boot check takes it as any such build, and refuses one built here.
+    subprocess.run(['sh', str(ROOT / 'tests/way-tools/standin-kernel.sh'), str(out)], env=dict(os.environ, WL=str(ROOT)), check=True)
 
 
 def modes(image, folder):
@@ -54,10 +57,9 @@ def main():
     for mask in (0o022, 0o077, 0o000):
         IMAGE.unlink(missing_ok=True)
         shutil.rmtree(STAGE, ignore_errors=True)
-        # A stand-in kernel output made here: packed only in the development mode, by name
-        # (tools/kernel-guest-verify.sh --boot); the modes of the packing are what is tested.
-        env = dict(os.environ, WL_KERNEL_OUT=str(out), TMPDIR=str(SCRATCH / 'tmp'), PATH=f'{os.environ["PATH"]}:/usr/sbin:/sbin',
-                   WL_KERNEL_BUILDER='host-development')
+        # The guest-shaped stand-in kernel output (fake_kernel); the modes of the packing are what is tested.
+        env = {k: v for k, v in os.environ.items() if k != 'WL_KERNEL_BUILDER'}
+        env.update(WL_KERNEL_OUT=str(out), TMPDIR=str(SCRATCH / 'tmp'), PATH=f'{os.environ["PATH"]}:/usr/sbin:/sbin')
         done = subprocess.run(['sh', str(ROOT / 'tools/instance/mk-modules.sh')], env=env, capture_output=True,
                               text=True, preexec_fn=lambda mask=mask: os.umask(mask))
         if done.returncode or not IMAGE.is_file():

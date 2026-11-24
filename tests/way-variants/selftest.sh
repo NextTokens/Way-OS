@@ -23,14 +23,20 @@ mkdir -p "$T/tools/release" "$T/kernel/configs" "$T/image/secureboot" "$T/local/
 export TMPDIR=$SCRATCH
 # The cases are builds on this machine by stand-ins (no kernel): the development mode, by name
 # (tools/kernel-builder.sh); the default builder, the Debian builder guest, has cases of its own
-# (tests/way-reprobuild/kernel_builder_test.py).
+# (tests/way-reprobuild/kernel_builder_test.py). A kernel built here is booted and packed nowhere
+# (tools/kernel-guest-verify.sh --boot), so the stand-in build shapes its output as a guest build
+# booted from the pinned image's own kernel (its record, below), which kernel_out takes as any.
 export WL_KERNEL_BUILDER=host-development
 
 fail() { echo "way-variants: FAIL $*" >&2; exit 1; }
 pass() { echo "way-variants: ok $*"; }
 
 cp "$WL/tools/kernel-variant.sh" "$WL/tools/kernel-out.sh" "$WL/tools/kernel-guest-verify.sh" \
-    "$WL/tools/toolroot-select.sh" "$WL/tools/kernel-builder.sh" "$T/tools/"
+    "$WL/tools/toolroot-select.sh" "$WL/tools/kernel-builder.sh" "$WL/tools/toolroot-path.sh" "$T/tools/"
+# What the boot check reads for a guest build's chain: the image pins, through base.sh.
+mkdir -p "$T/tools/instance/debian"
+cp "$WL/tools/instance/base.sh" "$T/tools/instance/"
+cp "$WL/tools/instance/debian/image.env" "$T/tools/instance/debian/"
 # The Debian base's Secure Boot scratch takes its TPM emulator from a Debian tool root with its
 # MANIFEST (keys.sh, secureboot_swtpm_root): the checkout gets the repository's, by the same link
 # the unit worktrees have (local/toolroot-debian), selected for the key steps below.
@@ -69,6 +75,21 @@ shift
 if [ $# -eq 0 ] || [ ! -f "$out/.config" ]; then : > "$out/.config"; fi
 : > "$out/arch/x86/boot/bzImage"
 echo "build $*" >> "$out/builds.log"
+# The output's guest record (as tests/way-tools/standin-kernel.sh writes it, keeping the fragment
+# list this build wrote): a manifest of every file, the pinned image's kernel as its boot kernel.
+. "$WL/tools/instance/debian/image.env"
+cd "$out"
+find . -type f ! -name '.way-*' | sed 's@^\./@@' | LC_ALL=C sort | while IFS= read -r file; do
+    printf '%s  %s\n' "$(sha256sum < "$file" | cut -d ' ' -f 1)" "$file"
+done > .way-guest-manifest
+{
+    printf 'boot-kernel debian-image image=%s release=%s bzImage=%s initrd=%s\nmanifest %s\n' \
+        "$WL_INSTANCE_SHA256" "$WL_INSTANCE_KERNEL_RELEASE" "$WL_INSTANCE_KERNEL_SHA256" "$WL_INSTANCE_INITRD_SHA256" \
+        "$(sha256sum < .way-guest-manifest | cut -d ' ' -f 1)"
+    while IFS= read -r fragment; do
+        printf 'fragment %s  %s\n' "$(sha256sum < "$fragment" | cut -d ' ' -f 1)" "$fragment"
+    done < .way-fragments
+} > .way-guest-built
 EOF
 cat > "$T/tools/fake-builder.sh" <<'EOF'
 #!/bin/sh

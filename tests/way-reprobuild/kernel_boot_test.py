@@ -22,9 +22,20 @@ kernel. Each case is named in the report; with nothing set:
                        output at their default or given output before booting it;
   images               image/build.sh, services/agentic/image.sh and image/secureboot/build-debian.sh
                        refuse WL_KERNEL_BUILDER=host-development before any kernel is built or chosen;
-and in the development mode (WL_KERNEL_BUILDER=host-development) boot.sh, run-vm.sh and
-run-instance.sh boot the host output with a NOT EVIDENCE line, and the two runners leave the file
-not-evidence in their run folder.
+and in the development mode (WL_KERNEL_BUILDER=host-development), which builds and checks a kernel
+here and boots none:
+  the boot check       refuses the host output in every mode (unset, guest, host-development);
+  kernel_out, boot.sh, refuse the host output, given as WL_KERNEL_OUT or at the development mode's
+  run-vm.sh,           default (local/build/kernel-<name>), before QEMU and before any run folder
+  run-instance.sh,     or disk is made;
+  console.sh
+  mk-modules.sh,       refuse to pack it;
+  mk-initramfs.sh
+  the suites           the producers of the review's reproductions (tests/way-redteam3/run.sh,
+                       run-decide.sh, run-audit-lag-cap.sh, tests/way-sak/run.sh,
+                       tests/way-kshutdown/run.sh, tests/way-redteam/run-rt.sh,
+                       tests/way-redteam2/run.sh) stop at the boot check: nothing booted, no
+                       verdict, no console to judge.
 Run: python3 -I tests/way-reprobuild/kernel_boot_test.py (also run by selftest.py).
 """
 import hashlib
@@ -131,7 +142,25 @@ def main(work=None):
             case(name, result.returncode != 0 and not booted and not built and why in result.stderr,
                  f'exit {result.returncode}, qemu {booted!r}, build {built!r}; {result.stderr.strip()[-300:]!r}')
 
-        kernel_out = ['sh', '-c', 'WL=$PWD; . tools/kernel-out.sh; kernel_out instance && echo "kind=$WL_KERNEL_KIND"']
+        kernel_out = ['sh', '-c', 'WL=$PWD; . tools/kernel-out.sh; kernel_out instance && echo "taken=$WL_KERNEL_OUT"']
+        DEV = {'WL_KERNEL_BUILDER': 'host-development'}
+        REFUSAL = 'booted and packed by no runner'
+
+        def made():
+            # Every folder and disk under the checkout's local/ (links not followed).
+            found = set()
+            for top, dirs, files in os.walk(root / 'local'):
+                found.update(os.path.join(top, d) for d in dirs)
+                found.update(os.path.join(top, f) for f in files if f.endswith(('.qcow2', '.img', '.raw', 'serial.log')))
+            return found
+
+        def refused_early(name, argv, **extra):
+            before = made()
+            result, booted, built = run(argv, **extra)
+            new = sorted(made() - before)
+            out = result.stdout + result.stderr
+            case(name, result.returncode != 0 and not booted and not built and REFUSAL in out and not new,
+                 f'exit {result.returncode}, qemu {booted!r}, build {built!r}, made {new[:4]!r}; {out.strip()[-300:]!r}')
         # kernel_out, a stale or named output.
         for builder_value in ('', 'guest', 'host'):
             label = builder_value or 'unset'
@@ -140,40 +169,39 @@ def main(work=None):
         refused('kernel_out refuses a guest build whose chain began host-built', kernel_out, 'host-built', WL_KERNEL_OUT=str(tainted))
         result, booted, built = run(kernel_out, WL_KERNEL_OUT=str(good))
         case('kernel_out takes a guest build whose chain ends in the image kernel',
-             result.returncode == 0 and 'kind=guest' in result.stdout, result.stderr.strip()[-300:])
-        result, booted, built = run(kernel_out, WL_KERNEL_OUT=str(host), WL_KERNEL_BUILDER='host-development')
-        case('kernel_out takes a host output only in the development mode, marked not evidence',
-             result.returncode == 0 and 'kind=development' in result.stdout and 'NOT EVIDENCE' in result.stderr,
-             result.stderr.strip()[-300:])
+             result.returncode == 0 and f'taken={good}' in result.stdout, result.stderr.strip()[-300:])
+        for builder_value in ('', 'guest', 'host-development'):
+            label = builder_value or 'unset'
+            result, booted, built = run(['sh', 'tools/kernel-guest-verify.sh', '--boot', str(host)],
+                                        **({'WL_KERNEL_BUILDER': builder_value} if builder_value else {}))
+            case(f'the boot check refuses a host output (builder {label}): there is no development boot',
+                 result.returncode != 0 and not result.stdout.strip() and REFUSAL in result.stderr,
+                 f'exit {result.returncode}, {result.stdout.strip()!r}; {result.stderr.strip()[-200:]!r}')
+        refused('kernel_out refuses a host output in the development mode', kernel_out, REFUSAL, WL_KERNEL_OUT=str(host), **DEV)
         # The runners.
         disk = scratch / 'disk.qcow2'
         subprocess.run(['qemu-img', 'create', '-q', '-f', 'qcow2', str(disk), '1G'], check=True)
         boot = ['sh', 'tools/instance/boot.sh', 'case', str(disk), str(scratch / 'serial.log')]
         refused('boot.sh refuses a host output', boot, 'is not booted', WL_KERNEL_OUT=str(host))
         refused('boot.sh refuses a guest build whose chain began host-built', boot, 'host-built', WL_KERNEL_OUT=str(tainted))
-        result, booted, built = run(boot, WL_KERNEL_OUT=str(host), WL_KERNEL_BUILDER='host-development')
-        case('boot.sh boots a host output in the development mode, marked not evidence',
-             bool(booted) and f'{host}/arch/x86/boot/bzImage' in booted[0] and 'NOT EVIDENCE' in result.stderr,
-             f'qemu {booted!r}; {result.stderr.strip()[-300:]!r}')
+        refused('boot.sh refuses a host output in the development mode', boot, REFUSAL, WL_KERNEL_OUT=str(host), **DEV)
         (root / 'local/build/initramfs-case.cpio.gz').write_bytes(b'')
         runvm = ['sh', 'tools/run-vm.sh', 'case']
         refused('run-vm.sh refuses a host output', runvm, 'is not booted', WL_KERNEL_OUT=str(host))
         refused('run-vm.sh refuses a guest build whose chain began host-built', runvm, 'host-built', WL_KERNEL_OUT=str(tainted))
-        result, booted, built = run(runvm, WL_KERNEL_OUT=str(host), WL_KERNEL_BUILDER='host-development')
-        marks = list((root / 'local/tmp').glob('vm-case-*/not-evidence'))
-        case('run-vm.sh boots a host output in the development mode, its run marked not evidence',
-             bool(booted) and 'NOT EVIDENCE' in result.stderr and len(marks) == 1,
-             f'qemu {booted!r}, marks {marks!r}; {result.stderr.strip()[-300:]!r}')
+        refused_early('run-vm.sh refuses a host output in the development mode, before any folder or disk', runvm,
+                      WL_KERNEL_OUT=str(host), **DEV)
         instance = ['sh', 'tools/instance/run-instance.sh', str(payload)]
         refused('run-instance.sh refuses a host output', instance, 'refused', WL_KERNEL_OUT=str(host))
         refused('run-instance.sh refuses a guest build whose chain began host-built', instance, 'host-built', WL_KERNEL_OUT=str(tainted))
-        result, booted, built = run(instance, WL_KERNEL_OUT=str(host), WL_KERNEL_BUILDER='host-development')
-        marks = list((root / 'local/tmp/way-instance-debian').glob('run-*/not-evidence'))
-        case('run-instance.sh boots a host output in the development mode, its run marked not evidence',
-             bool(booted) and 'run-instance: NOT EVIDENCE' in result.stderr + result.stdout and len(marks) == 1,
-             f'qemu {booted!r}, marks {marks!r}; {(result.stdout + result.stderr).strip()[-400:]!r}')
+        refused_early('run-instance.sh refuses a host output in the development mode, before any folder or disk', instance,
+                      WL_KERNEL_OUT=str(host), **DEV)
+        refused_early('console.sh refuses a host output in the development mode, before any folder or disk',
+                      ['sh', 'tools/instance/console.sh'], WL_KERNEL_OUT=str(host), **DEV)
         refused('mk-modules.sh refuses to pack a host output', ['sh', 'tools/instance/mk-modules.sh'], 'not packed', WL_KERNEL_OUT=str(host))
         refused('mk-initramfs.sh refuses to pack a host output', ['sh', 'tools/mk-initramfs.sh', 'case'], 'not packed', WL_KERNEL_OUT=str(host))
+        for name, argv in (('mk-modules.sh', ['sh', 'tools/instance/mk-modules.sh']), ('mk-initramfs.sh', ['sh', 'tools/mk-initramfs.sh', 'case'])):
+            refused(f'{name} refuses to pack a host output in the development mode', argv, REFUSAL, WL_KERNEL_OUT=str(host), **DEV)
         # The fixed default paths: a build at the old default name is never taken.
         for name in ('instance', 'dev', 'case'):
             shutil.copytree(host, root / f'local/build/kernel-{name}')
@@ -189,6 +217,12 @@ def main(work=None):
         refused('mk-modules.sh by default does not pack local/build/kernel-instance', ['sh', 'tools/instance/mk-modules.sh'],
                 'kernel-instance-guest')
         refused('run-vm.sh by default does not boot local/build/kernel-case', runvm, 'kernel-case-guest')
+        # The development mode's default output is the bare name, a build here: refused by each runner.
+        refused_early('run-vm.sh refuses its development-mode default local/build/kernel-case, before any folder or disk',
+                      runvm, **DEV)
+        refused_early('console.sh refuses its development-mode default local/build/kernel-instance, before any folder or disk',
+                      ['sh', 'tools/instance/console.sh'], **DEV)
+        refused('boot.sh refuses its development-mode default local/build/kernel-instance', boot, REFUSAL, **DEV)
         result, booted, built = run(['sh', 'tools/mk-initramfs.sh', 'case'])
         case('mk-initramfs.sh by default does not pack local/build/kernel-case',
              '(1 modules)' not in result.stdout + result.stderr and '/kernel-case/' not in result.stdout + result.stderr,
@@ -210,6 +244,33 @@ def main(work=None):
             case(f'{name} refuses the development mode before any kernel step',
                  result.returncode != 0 and not built and 'WL_KERNEL_BUILDER=host-development is refused' in result.stderr
                  and 'kernel-variant: building' not in result.stderr, f'build {built!r}; {result.stderr.strip()[-300:]!r}')
+        # The producers of the review's six reproductions (a development run's console fed to
+        # tests/way-redteam3/judge.sh, judge-decide.sh, lag-verdict.sh, tests/way-sak/units.sh,
+        # tests/way-kshutdown/judge.py), and of the two other copying judges (tests/way-redteam/
+        # judge.sh, way-redteam2/judge.sh): in the development mode each stops at the boot check, so
+        # no such console is made. The output holds the modules they copy.
+        kos = ('drivers/way/engine/way_engine.ko', 'drivers/way/decide/way_decide.ko')
+        for ko in kos:
+            (host / ko).parent.mkdir(parents=True, exist_ok=True)
+            (host / ko).write_bytes(b'a stand-in module')
+        headers = scratch / 'headers'
+        (headers / 'include/uapi/linux').mkdir(parents=True)
+        uapi = ROOT / 'linux/include/uapi/linux'
+        for header in [uapi / 'lsm.h', uapi / 'landlock.h'] + sorted(uapi.glob('way*.h')):
+            shutil.copyfile(header, headers / 'include/uapi/linux' / header.name)
+        for name, argv in (('tests/way-redteam3/run.sh (judge.sh connector)', ['sh', 'tests/way-redteam3/run.sh']),
+                           ('tests/way-redteam3/run-decide.sh (judge-decide.sh)', ['sh', 'tests/way-redteam3/run-decide.sh']),
+                           ('tests/way-redteam3/run-audit-lag-cap.sh (lag-verdict.sh)', ['sh', 'tests/way-redteam3/run-audit-lag-cap.sh']),
+                           ('tests/way-sak/run.sh (units.sh)', ['sh', 'tests/way-sak/run.sh']),
+                           ('tests/way-kshutdown/run.sh (judge.py)', ['sh', 'tests/way-kshutdown/run.sh', 'net', '1', 'poweroff']),
+                           ('tests/way-redteam/run-rt.sh (judge.sh)', ['sh', 'tests/way-redteam/run-rt.sh', 'normal']),
+                           ('tests/way-redteam2/run.sh (judge.sh)', ['sh', 'tests/way-redteam2/run.sh'])):
+            result, booted, built = run(argv, WL_KERNEL_OUT=str(host), WL_KERNEL_SRC=str(headers), **DEV)
+            out = result.stdout + result.stderr
+            verdicts = [l for l in out.splitlines() if ' PASS' in l or l.startswith(('WAY-VERDICT', 'WAY-RT3-JUDGE'))]
+            case(f'{name} in the development mode stops at the boot check: nothing booted, no verdict',
+                 result.returncode != 0 and not booted and not built and REFUSAL in out and not verdicts,
+                 f'exit {result.returncode}, qemu {booted!r}, verdicts {verdicts[:2]!r}; {out.strip()[-300:]!r}')
     for line in passed:
         print(f'kernel-boot test: ok {line}')
     for line in failures:

@@ -24,6 +24,14 @@ RUN="$INSTANCE_SCRATCH/$ID"
 
 [ -f "$BASE" ] || { echo "console: no prepared disk at $BASE (run tools/instance/prepare.sh)" >&2; exit 2; }
 instance_disk_base "$BASE" || exit 2
+# The kernel boot.sh will boot, held to the boot check before any folder or disk is made: a kernel
+# built on this machine is refused in every mode, the development mode too.
+if [ "${WL_INSTANCE_DISK_BOOT:-0}" != 1 ]; then
+    . "$WL/tools/kernel-builder.sh"
+    console_kernel=${WL_KERNEL_OUT:-$(kernel_default_out instance)} || exit 2
+    TMPDIR=${TMPDIR:-$WL/local/tmp} sh "$WL/tools/kernel-guest-verify.sh" --boot "$console_kernel" > /dev/null || {
+        echo "console: the kernel output $console_kernel is not booted: it does not pass tools/kernel-guest-verify.sh --boot" >&2; exit 2; }
+fi
 mkdir -p "$OUT/$ID" "$RUN"
 trap 'rm -rf "$OUT/$ID"' EXIT
 qemu-img create -q -f qcow2 -F qcow2 -b "$BASE" "$OUT/$ID/disk.qcow2"

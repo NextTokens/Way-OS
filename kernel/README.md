@@ -82,8 +82,9 @@
   place that boots or packs a kernel (boot.sh, run-instance.sh through `kernel_out`, mk-modules.sh,
   run-vm.sh, mk-initramfs.sh, the suites that read an output they boot) holds it to
   `tools/kernel-guest-verify.sh --boot`: the pinned image's own kernel, a guest build whose whole
-  chain passes the allowlist, or (the development mode alone) a build here, its run marked NOT
-  EVIDENCE (a line, and the file not-evidence in the runner's folder). The
+  chain passes the allowlist; a build here is refused in every mode, the development mode too,
+  before any folder or disk, so no run of a kernel built here exists. The development mode builds
+  and checks a kernel here and boots none; a change is booted as a guest build. The
   same configuration is built in the Debian builder guest (`tools/guest/build-kernel.sh`) with
   Debian's tools from the pinned archive snapshot (`tools/instance/debian/archive-pins`), each at
   the exact version `tools/guest/kernel-tools.list` names, installed once into the builder's

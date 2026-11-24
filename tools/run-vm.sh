@@ -69,9 +69,9 @@ kernel_tmpdir() {
 }
 kernel_tmpdir
 # A guest build's output boots only when it passes the shared check (a host build's passes).
-# Booted only as the boot check accepts it (tools/kernel-guest-verify.sh --boot); a kernel of the
-# development mode is marked: the run is not evidence (its line below and the file not-evidence).
-kernel_kind=$(sh "$WL/tools/kernel-guest-verify.sh" --boot "$OUT") ||
+# Booted only as the boot check accepts it (tools/kernel-guest-verify.sh --boot), before any folder
+# or disk: a kernel built on this machine is refused in every mode, the development mode too.
+sh "$WL/tools/kernel-guest-verify.sh" --boot "$OUT" > /dev/null ||
     fail "the kernel output $OUT is not booted: it does not pass tools/kernel-guest-verify.sh --boot"
 [ -f "$INITRD" ] || fail "no initramfs at $INITRD (run tools/mk-initramfs.sh)"
 [ -w /dev/kvm ] || fail "/dev/kvm is not usable by this user"
@@ -173,12 +173,6 @@ trap end_run EXIT
 run_signals_trap
 mkdir -p "${RUN%/*}"
 mkdir "$RUN"
-# A kernel of the development mode (tools/kernel-guest-verify.sh --boot said "development"): the run
-# is marked, in its folder and on its output, as no evidence of anything, whatever its verdict.
-if [ "$kernel_kind" = development ]; then
-    echo "a kernel built on this machine, booted in the development mode (WL_KERNEL_BUILDER=host-development): $OUT" > "$RUN/not-evidence"
-    echo "run-vm: NOT EVIDENCE: the kernel $OUT is a development build (WL_KERNEL_BUILDER=host-development); this run counts for nothing" >&2
-fi
 RUN_MADE=1
 : > "$RUN/lines"
 

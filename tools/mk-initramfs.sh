@@ -48,8 +48,8 @@ kernel_tmpdir() {
 }
 kernel_tmpdir
 # The kernel output is read only when it passes the boot check (tools/kernel-guest-verify.sh
-# --boot: a guest build whose chain passes the allowlist, or a build here in the development mode
-# alone), before anything of it is copied into the initramfs.
+# --boot: the pinned image's own kernel or a guest build whose chain passes the allowlist; a build
+# here is refused in every mode), before anything of it is copied into the initramfs.
 if [ -d "$OUT" ]; then
     sh "$WL/tools/kernel-guest-verify.sh" --boot "$OUT" > /dev/null || fail "the kernel output $OUT is not packed for a boot: it does not pass tools/kernel-guest-verify.sh --boot"
 fi

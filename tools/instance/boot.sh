@@ -181,9 +181,8 @@ kernel_tmpdir() {
 if [ "${WL_INSTANCE_DISK_BOOT:-0}" != 1 ]; then
     [ -f "$KERNEL" ] || fail "no kernel image at $KERNEL (see docs/interfaces/way-instance.md)"
     kernel_tmpdir
-    # A guest build's output boots only when it passes the shared check (a host build's passes).
-    # Booted only as the boot check accepts it: the pinned image's own kernel, a guest build whose
-    # whole chain passes the allowlist, or (the development mode alone, not evidence) one built here.
+    # Booted only as the boot check accepts it: the pinned image's own kernel, or a guest build
+    # whose whole chain passes the allowlist; a kernel built here is refused in every mode.
     sh "$WL/tools/kernel-guest-verify.sh" --boot "$OUT" > /dev/null || fail "the kernel output $OUT is not booted: it does not pass tools/kernel-guest-verify.sh --boot"
 fi
 [ -f "$DISK" ] || fail "no instance disk at $DISK"

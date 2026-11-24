@@ -59,6 +59,9 @@ def main():
     (out / 'arch/x86/boot').mkdir(parents=True)
     (out / 'samples/rust/rust_minimal.ko').write_bytes(b'a stand-in module\n')
     (out / 'arch/x86/boot/bzImage').write_bytes(b'')
+    # Shaped as a guest build booted from the pinned image's own kernel (tests/way-tools/
+    # standin-kernel.sh): the boot check takes it as any such build, and refuses one built here.
+    subprocess.run(['sh', str(ROOT / 'tests/way-tools/standin-kernel.sh'), str(out)], env=dict(os.environ, WL=str(ROOT)), check=True)
     payload = SCRATCH / 'payload'
     (payload / 'sub').mkdir(parents=True)
     (payload / 'keys').mkdir()
@@ -73,10 +76,9 @@ def main():
     for mask in (0o022, 0o077, 0o000):
         IMAGE.unlink(missing_ok=True)
         shutil.rmtree(STAGE, ignore_errors=True)
-        # A stand-in kernel output made here: packed only in the development mode, by name
-        # (tools/kernel-guest-verify.sh --boot); the modes of the packing are what is tested.
-        env = dict(os.environ, WL_KERNEL_OUT=str(out), WL_GUEST_PAYLOAD=str(payload), TMPDIR=str(SCRATCH / 'tmp'),
-                   WL_KERNEL_BUILDER='host-development')
+        # The guest-shaped stand-in kernel output (above); the modes of the packing are what is tested.
+        env = {k: v for k, v in os.environ.items() if k != 'WL_KERNEL_BUILDER'}
+        env.update(WL_KERNEL_OUT=str(out), WL_GUEST_PAYLOAD=str(payload), TMPDIR=str(SCRATCH / 'tmp'))
         done = subprocess.run(['sh', str(ROOT / 'tools/mk-initramfs.sh'), NAME], env=env, capture_output=True, text=True,
                               preexec_fn=lambda mask=mask: os.umask(mask))
         if done.returncode or not IMAGE.is_file():

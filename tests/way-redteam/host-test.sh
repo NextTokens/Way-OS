@@ -466,6 +466,9 @@ ok "a timing case's retry never replaces an attempt that saw a verdict or a fail
 # 5. The runners end to end, with a stand-in for qemu that prints a prepared log.
 [ -w /dev/kvm ] || fail "run-vm.sh refuses to start without /dev/kvm, also for a stand-in"
 : > "$SCRATCH/kernel/arch/x86/boot/bzImage"
+# The stand-in kernel, shaped as a guest build booted from the pinned image's own kernel, so the
+# runners take it (tools/kernel-guest-verify.sh --boot) and this test judges only the judges.
+WL="$WL" sh "$WL/tests/way-tools/standin-kernel.sh" "$SCRATCH/kernel"
 cat > "$SCRATCH/bin/qemu-system-x86_64" <<'STANDIN'
 #!/bin/sh
 # Stand-in for host-test.sh: no guest. Prints the prepared serial log.

@@ -24,7 +24,7 @@ export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/ru
 fail() { echo "long-record: FAIL $*" >&2; exit 1; }
 [ -f "$OUT/arch/x86/boot/bzImage" ] || fail "no kernel build at $OUT (WL_KERNEL_OUT names one; without it tools/kernel-variant.sh dev builds it)"
 # The output this suite reads and boots, held to the boot check before any use
-# (tools/kernel-guest-verify.sh --boot): a build on this machine only in the development mode.
+# (tools/kernel-guest-verify.sh --boot): a build on this machine is refused in every mode.
 sh "$WL/tools/kernel-guest-verify.sh" --boot "$OUT" > /dev/null || { echo "long-record: the kernel $OUT is refused by tools/kernel-guest-verify.sh --boot (the line above names the check)" >&2; exit 2; }
 mkdir -p "$SCRATCH/long"
 printf '%s\n' \

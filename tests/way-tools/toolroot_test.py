@@ -598,6 +598,10 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
         shutil.copy2(ROOT / 'env.sh', cls.repo / 'env.sh')
         shutil.copy2(ROOT / 'tools/kernel-guest-verify.sh', cls.repo / 'tools/kernel-guest-verify.sh')
         shutil.copy2(ROOT / 'tools/kernel-builder.sh', cls.repo / 'tools/kernel-builder.sh')
+        # What the boot check reads for a guest build's chain: the image pins, through base.sh.
+        for name in ('tools/instance/base.sh', 'tools/instance/debian/image.env', 'tools/toolroot-path.sh'):
+            (cls.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, cls.repo / name)
         install_toolroot_cc(cls.repo)
         # A static program stands in for a BusyBox: the script checks only that.
         source = Path(cls.tmp.name) / 'stand-in.c'
@@ -645,12 +649,14 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
         (out / 'samples/rust').mkdir(parents=True, exist_ok=True)
         for name in ('rust_minimal.ko', 'rust_misc_device.ko', 'rust_print.ko'):
             (out / 'samples/rust' / name).write_bytes(b'module')
+        # Shaped as a guest build booted from the pinned image's own kernel (tests/way-tools/
+        # standin-kernel.sh): the boot check takes it as any such build, and refuses one built here.
+        subprocess.run(['sh', str(ROOT / 'tests/way-tools/standin-kernel.sh'), str(out)],
+                       env=dict(os.environ, WL=str(ROOT)), check=True)
         chosen = Path(self.tmp.name) / 'modules-busybox'
         shutil.copy2(self.static, chosen)
-        env = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT', 'WL_GUEST_MODULES')}
-        # A stand-in kernel output made here: packed only in the development mode, by name.
-        env.update({'WL_BUSYBOX': str(chosen), 'WL_KERNEL_OUT': str(out),
-                    'WL_TOOLROOT': 'local/toolroot-debian', 'WL_KERNEL_BUILDER': 'host-development'})
+        env = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT', 'WL_GUEST_MODULES', 'WL_KERNEL_BUILDER')}
+        env.update({'WL_BUSYBOX': str(chosen), 'WL_KERNEL_OUT': str(out), 'WL_TOOLROOT': 'local/toolroot-debian'})
         shutil.copy2(self.static, self.debian / 'usr/bin/busybox')
         def packed(extra):
             result = subprocess.run(['sh', str(self.repo / 'tools/mk-initramfs.sh'), 'modules-case'],
@@ -1857,7 +1863,10 @@ class ToolrootCcTest(unittest.TestCase):
                     'CARGO_TARGET_DIR': str(Path(self.tmp.name) / 'registry-target')})
         result = subprocess.run(['prlimit', '--core=1:1', '--', 'sh', str(ROOT / 'tools/toolroot-bin/cargo-kernel'),
                                  'build', '--offline', '--manifest-path', str(crate / 'Cargo.toml')],
-                                env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                # From the crate's own folder: the build tool reads a configuration from
+                                # the working folder and its parents, which the wrapper refuses first, so a
+                                # caller's working folder holding one would test that refusal instead.
+                                cwd=crate, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 timeout=120, check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('a package from a registry or git: farcrate (registry+', result.stderr)

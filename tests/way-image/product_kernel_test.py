@@ -135,6 +135,63 @@ def guest_variant_config(variant):
     return Path(out) / '.config'
 
 
+def kconfig_rust_env(scratch):
+    """Environment for configuration-only tools/build-kernel.sh calls (no compile): uses the
+    selected tool root's kernel Rust compiler (tools/toolroot-bin/rustc-kernel), failing closed
+    if the root lacks it, so no call reaches ~/.rustup or a machine rustc."""
+    wrapper = ROOT / 'tools/toolroot-bin/rustc-kernel'
+    resolved = subprocess.run(['sh', str(wrapper), '--way-resolve'],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if resolved.returncode != 0:
+        detail = (resolved.stderr or resolved.stdout).strip()
+        raise SystemExit(f'product-kernel test: selected tool root lacks kernel Rust compiler: {detail}')
+    base_env = (ROOT / 'kernel/base.env').read_text()
+    match = re.search(r'^WL_RUST_TOOLCHAIN=(\S+)', base_env, re.M)
+    if not match:
+        raise SystemExit('product-kernel test: kernel/base.env sets no WL_RUST_TOOLCHAIN')
+    toolchain_name = match.group(1).strip('"\'')
+    shim = scratch / 'kconfig-rust'
+    proxy_bin = shim / 'bin'
+    home = shim / 'home'
+    toolchain = home / 'toolchains' / f'{toolchain_name}-x86_64-unknown-linux-gnu'
+    if not (proxy_bin / 'rustc').exists():
+        (toolchain / 'bin').mkdir(parents=True, exist_ok=True)
+        (toolchain / 'lib/rustlib/src/rust/library/core/src').mkdir(parents=True, exist_ok=True)
+        proxy_bin.mkdir(parents=True, exist_ok=True)
+        for record in ('rust-installer-version', 'multirust-channel-manifest.toml',
+                       'multirust-config.toml', 'manifest-rustc-x86_64-unknown-linux-gnu'):
+            (toolchain / 'lib/rustlib' / record).write_text('3\n')
+        (toolchain / 'lib/rustlib/components').write_text('rustc-x86_64-unknown-linux-gnu\nrust-src\n')
+        (toolchain / 'lib/rustlib/src/rust/library/core/src/lib.rs').write_text('')
+        (home / 'settings.toml').write_text('version = "12"\n')
+        tc_rustc = toolchain / 'bin/rustc'
+        tc_rustc.write_text(
+            '#!/bin/sh\n'
+            'set -eu\n'
+            'prev=\n'
+            'for arg do\n'
+            '    if [ "$prev" = --print ] && [ "$arg" = sysroot ]; then\n'
+            '        cd -P "$(dirname -- "$0")/.." && pwd -P\n'
+            '        exit 0\n'
+            '    fi\n'
+            '    prev=$arg\n'
+            'done\n'
+            f'exec sh "{wrapper}" "$@"\n'
+        )
+        tc_rustc.chmod(0o755)
+        proxy = proxy_bin / 'rustc'
+        proxy.write_text(
+            '#!/bin/sh\n'
+            '[ -n "${RUSTUP_HOME:-}" ] || exit 1\n'
+            'exec "$RUSTUP_HOME/toolchains/$RUSTUP_TOOLCHAIN-x86_64-unknown-linux-gnu/bin/rustc" "$@"\n'
+        )
+        proxy.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if k not in ('CARGO_HOME', 'WL_KERNEL_TOOLCHAIN')}
+    env['PATH'] = str(proxy_bin) + (os.pathsep + env['PATH'] if env.get('PATH') else '')
+    env['RUSTUP_HOME'] = str(home)
+    return env
+
+
 def resolve_variant(scratch, variant):
     """A product variant's configuration, resolved by the real build script (no compile)."""
     out = scratch / f'kernel-{variant}-config'
@@ -146,7 +203,7 @@ def resolve_variant(scratch, variant):
         fragments.append(str(signing))
     # A configuration-only make on this machine (no kernel is built): the development mode, by name
     # (tools/kernel-builder.sh); the default builder, the guest, takes no make target.
-    env = dict(os.environ, WL_KERNEL_OUT=str(out), WL_KERNEL_FRAGMENTS=' '.join(fragments),
+    env = dict(kconfig_rust_env(scratch), WL_KERNEL_OUT=str(out), WL_KERNEL_FRAGMENTS=' '.join(fragments),
                WL_JOBS=os.environ.get('WL_JOBS', '6'), WL_KERNEL_BUILDER='host-development')
     log = scratch / f'resolve-{variant}.log'
     with log.open('w') as stream:
@@ -213,7 +270,7 @@ def build_guard_cases(scratch):
         forced.write_text(contents)
         out = scratch / f'kernel-forced-{name}'
         chosen = alias_fragments if name == 'alias' else fragments
-        env = dict(os.environ, WL_KERNEL_OUT=str(out),
+        env = dict(kconfig_rust_env(scratch), WL_KERNEL_OUT=str(out),
                    WL_KERNEL_VARIANT='sak',  # a variant name cannot waive the product gate
                    WL_KERNEL_FRAGMENTS=' '.join(chosen + [str(forced)]),
                    WL_JOBS=os.environ.get('WL_JOBS', '6'), WL_KERNEL_BUILDER='host-development')

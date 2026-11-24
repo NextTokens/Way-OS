@@ -34,6 +34,15 @@ FUNCTIONS = ("oom_evaluate_task", "out_of_memory")
 REPORT = "compare-off.txt"
 
 
+def in_builder_guest():
+    """The payload's token on the kernel command line (way.payload or way.payload=<seconds>), as root."""
+    try:
+        words = Path("/proc/cmdline").read_text().split()
+    except OSError:
+        return False
+    return os.geteuid() == 0 and any(re.fullmatch(r"way\.payload(=[0-9]+)?", word) for word in words)
+
+
 @functools.lru_cache(maxsize=None)
 def binutil(name):
     """The selected tool root's binutils program <name> by path, and the environment that runs it
@@ -41,7 +50,21 @@ def binutil(name):
     local/toolroot-debian; the program and the folder each resolving physically inside the root),
     as tools/toolroot-bin/ar runs the tool root's binutils; never the machine's: a clean Debian
     machine has no binutils. A root without it, or one whose program or folder leads outside it,
-    stops here with that line."""
+    stops here with that line.
+
+    The builder guest runs a copy of this file staged alone (tools/build-kernel-guest.sh puts it in
+    the payload, no tools/ beside it): there, and only there (the payload's token on the kernel
+    command line, as root), the programs are the guest's own Debian binutils, the ones its kernel
+    build used, by path. A copy with no tools/ beside it anywhere else is refused."""
+    if not (ROOT / "tools/toolroot_select.py").is_file():
+        if not in_builder_guest():
+            raise SystemExit("compare-off: no tools/toolroot_select.py beside this copy, and this is no builder "
+                             "guest: run the checkout's tests/way-hook/compare-off.py")
+        program = f"/usr/bin/x86_64-linux-gnu-{name}"
+        real = os.path.realpath(program)
+        if not (os.path.isfile(real) and os.access(real, os.X_OK)):
+            raise SystemExit(f"compare-off: the builder guest has no {name} ({program})")
+        return program, dict(os.environ)
     sys.path.insert(0, str(ROOT / "tools"))
     import toolroot_select  # pylint: disable=import-outside-toplevel
     try:

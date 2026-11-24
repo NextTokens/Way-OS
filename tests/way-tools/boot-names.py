@@ -60,6 +60,7 @@ KNOWN = {
     'tests/way-auditlog/host-regressions.sh': ('host', 'runs the way-services and way-ask host suites with rewritten paths; boots nothing'),
     'tests/way-release/paths.sh': ('host', 'runs tests/way-reprobuild/run.sh, which builds and compares images; boots nothing'),
     'tests/way-tools/walks_test.py': ('host', "the walks' host test; loads tests/way-release/run.py as a module"),
+    'tests/way-tools/clean_machine_test.py': ('host', "the clean-machine host test; runs run-vm.sh's swtpm line alone, and tests/way-engine/run.sh in a staged copy whose payload builder is a stub that stops it; boots nothing"),
     'tests/way-tools/initramfs_modes_test.py': ('host', "the initramfs modes' host test; runs tools/mk-initramfs.sh on a made-up kernel output and payload and reads the cpio back; boots nothing"),
     'tests/way-tools/rewrites_test.py': ('host', "the rewrites' host test; runs each harness's rewrite step with its writes discarded; boots nothing"),
     'tests/way-secureboot/firmware.py': ('host', 'the firmware wording the Secure Boot tests match; names tests/way-release/run.py, which imports it; boots nothing'),
@@ -124,6 +125,13 @@ vm_boot() {
     vm_console=
 }
 '''
+# The tool root's selection (tools/toolroot-select.sh), for a script that runs a tool root's
+# program by path before its boot (tests/way-engine/run.sh's disassembler): a stub root whose
+# objdump lists one empty section.
+STUB_TOOLROOT_SELECT = '''toolroot_select() { WL_TOOLROOT_SELECTED=$WL_BOOT_NAMES_ROOT/local/toolroot-stub; }
+toolroot_program() { printf '%s\\n' "$WL_TOOLROOT_SELECTED/$1"; }
+'''
+STUB_OBJDUMP = '#!/bin/sh\nprintf "Disassembly of section .text:\\n"\n'
 # A build.sh: prints a payload folder with a test.sh in it (in $WL_TEST_OUT when that is set,
 # as tests/way-redteam5/regressions.py asks), and has the WL= line the harnesses rewrite.
 STUB_BUILD = '''#!/bin/sh
@@ -201,6 +209,11 @@ def sandbox(repo, at):
     (tools / 'run-vm.sh').write_text(STUB_RUN_VM)
     (tools / 'kernel-out.sh').write_text(STUB_KERNEL_OUT)
     (tools / 'instance' / 'guest-lines.sh').write_text(STUB_GUEST_LINES)
+    (tools / 'toolroot-select.sh').write_text(STUB_TOOLROOT_SELECT)
+    objdump = at / 'local/toolroot-stub/usr/bin/x86_64-linux-gnu-objdump'
+    objdump.parent.mkdir(parents=True)
+    objdump.write_text(STUB_OBJDUMP)
+    objdump.chmod(0o755)
     # The harnesses' rewrites go through tools/rewrite.py. Every build.sh here is a stub, so a
     # rewrite of a copied build.sh cannot match: the stub rewrites and checks nothing. Whether a
     # rewrite matches the real scripts is tests/way-tools/rewrites_test.py's question.

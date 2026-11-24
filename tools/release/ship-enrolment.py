@@ -61,9 +61,11 @@ if os.environ.get('WL_INSTANCE_DIST') != 'ubuntu' and not builder_guest.inside()
     sys.path.insert(0, str(ROOT / 'tools/release'))
     import guest_step  # noqa: E402
     folder = SCRATCH / ('ship-enrolment-' + secrets.token_hex(4))
+    # The guest's scratch holds the disk's raw copy (12G, every block written), its root
+    # partition's copy, the source and the shipped qcow2: about 26G; 40G, sparse on this machine.
     try:
         out = guest_step.run('release-ship-enrolment', folder, IN_GUEST,
-                             {'source.qcow2': SOURCE, 'enrolment': ENROLMENT}, scratch='24G', results='16G', out_disk=True)
+                             {'source.qcow2': SOURCE, 'enrolment': ENROLMENT}, scratch='40G', results='16G', out_disk=True)
         pinned = folder / 'qemu-utils.version'
         pinned.write_text(subprocess.check_output(['sh', str(ROOT / 'tools/guest-qemu-utils.sh')], text=True))
         command('python3', ROOT / 'image/reproducible.py', 'guest-qcow2', out / 'shipped.qcow2',

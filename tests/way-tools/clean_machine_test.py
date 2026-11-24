@@ -10,7 +10,8 @@ tools/toolroot-bin/swtpm), dconf and GLib's schema compiler (the brand suite's f
 tests/way-brand/check_test.py) and binutils (tests/way-linkpolicy/cases.py,
 tests/way-interface/common.sh, tests/way-hook/compare-off.py, tests/way-engine/run.sh's register
 check, which must also stop when the disassembly fails), and dosfstools' fsck.fat (image/reproducible.py's
-check of a rewritten EFI partition).
+check of a rewritten EFI partition), and strace (tests/way-ask/serve_test.py's client system call
+witness).
 
 Containment: a made-up tool root whose program, or whose library folder, is a link out of it must be
 refused by both selection helpers (tools/toolroot-select.sh's toolroot_program and toolroot_library,
@@ -38,7 +39,7 @@ import sys
 import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
-TRAPPED = ('mcopy', 'mmd', 'mdir', 'mtype', 'mformat', 'mtools', 'mkfs.vfat', 'mkfs.fat', 'fsck.fat', 'swtpm', 'dconf',
+TRAPPED = ('mcopy', 'mmd', 'mdir', 'mtype', 'mformat', 'mtools', 'mkfs.vfat', 'mkfs.fat', 'fsck.fat', 'swtpm', 'strace', 'dconf',
            'glib-compile-schemas',
            'readelf', 'nm', 'objcopy', 'objdump')
 TRAP = r'''#!/bin/sh
@@ -487,6 +488,52 @@ def main():
                                {'WL_INSTANCE_DIST': 'debian', 'WL_TOOLROOT': str(seed_out)})
         check('mk-seed.sh refuses a mkfs.vfat that links out of the tool root (the shared helper)',
               code not in (0, 'timeout') and 'outside the selected tool root' in text and not hits and not ran.exists(),
+              f'status {code}, trapped {hits}: {text}')
+
+        # 7. The AI setup client's system call witness (tests/way-ask/serve_test.py, whole): its test
+        # builds made as tests/way-tools/socket_paths_test.py makes them (the tool root's compilers,
+        # tools/toolroot-bin first), then the test itself, the trap still first on PATH.
+        build = work / 'ask'
+        build.mkdir()
+        steps = [
+            ['cc', '-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror', '-DWAY_AI_SETUP_TEST', '-c',
+             ROOT / 'image/ai_setup_peer.c', '-o', build / 'peer.o'],
+            ['rustc', '--edition=2024', '-D', 'warnings', '--cfg', 'way_ai_setup_test',
+             '-C', f'link-arg={build / "peer.o"}', ROOT / 'image/ai_setup.rs', '-o', build / 'setup'],
+            ['cc', '-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror', '-DWAY_AI_SETUP_TEST',
+             ROOT / 'image/ai_setup_client.c', '-o', build / 'client'],
+            ['make', '-s', '-C', ROOT / 'services', '-f', 'broker/Makefile', 'way-ask', f'OUT_ROOT={build / "out"}',
+             'TEST_MOCK=0', 'SAN=0', 'EXTRA_CFLAGS=-Werror'],
+        ]
+        compilers = {'PATH': f'{trap}:{ROOT}/tools/toolroot-bin:{machine_path}'}
+        built = ''
+        for step in steps:
+            code, text, hits = run(step, compilers, timeout=900)
+            if code != 0:
+                built = f'{step[0]} failed ({code}): {text[-400:]}'
+                break
+        code, text, hits = run([sys.executable, '-B', ROOT / 'tests/way-ask/serve_test.py', build / 'out/product/bin',
+                                build / 'setup', build / 'client', work / 'serve'], compilers, timeout=900)
+        last = (text.strip().splitlines() or [''])[-1]
+        if listed(root / 'host-run/MANIFEST', 'strace'):
+            check("the AI setup client's system call witness is the tool root's strace, none from PATH",
+                  not built and code == 0 and not hits and last.startswith('PASS way-ai-setup service host contract'),
+                  f'{built}; {text[-600:]}; status {code}, trapped {hits}')
+        else:
+            # The selected root predates strace in its [host-run] section: the witness must fail with
+            # the fetcher's line and take no strace of the machine.
+            check('the system call witness fails on a tool root without strace (no machine strace taken)',
+                  not built and code not in (0, 'timeout') and not hits and
+                  "needs the tool root's strace: the selected tool root" in text and 'fetch-toolroot' in text,
+                  f'{built}; {text[-600:]}; status {code}, trapped {hits}')
+            print(f'clean-machine test: note: {root} lists no strace (run sh tools/fetch-toolroot.sh); '
+                  'the system call witness case ran as a refusal', flush=True)
+        script = ('import sys; sys.path.insert(0, sys.argv[1]); import toolroot_select\n'
+                  'try:\n    toolroot_select.host_run("strace", "usr/bin/strace", "strace")\n'
+                  'except toolroot_select.Missing as error:\n    print("refused", error)\n')
+        code, text, hits = run([sys.executable, '-B', '-c', script, ROOT / 'tools'], {'WL_TOOLROOT': str(bare)})
+        check("the witness's strace is refused on a tool root without it",
+              code == 0 and not hits and text.startswith('refused the selected tool root') and 'has no strace' in text,
               f'status {code}, trapped {hits}: {text}')
     finally:
         shutil.rmtree(work, ignore_errors=True)

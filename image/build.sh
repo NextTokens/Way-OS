@@ -144,7 +144,7 @@ cp tools/instance/payloads/desktop/wayland-only.sh tools/instance/payloads/deskt
 # The shipped qcow2 is written in the guest (tools/guest-qemu-img.sh), with exactly the tool root's
 # [host-run] qemu-utils (tools/guest-qemu-utils.sh).
 cp tools/guest-qemu-img.sh "$PAYLOAD/guest-qemu-img.sh"
-cp tools/builder-guest.sh "$PAYLOAD/builder-guest.sh"
+cp tools/builder-guest.sh tools/builder_guest.py "$PAYLOAD/"
 sh tools/guest-qemu-utils.sh > "$PAYLOAD/qemu-utils.version"
 printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$PAYLOAD/run.sh"
 {
@@ -158,7 +158,7 @@ printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$PAYLOAD/ru
     (cd "$PAYLOAD" && sha256sum kernel/bzImage kernel/config kernel/source-date-epoch kernel/repro-ids bin/* guest/* prompt/* brand/* archive.sh archive-excludes test.sh)
     # shellcheck disable=SC2086  # two names
     (cd "$PAYLOAD" && find packages $build_files -type f | LC_ALL=C sort | xargs sha256sum)
-    (cd "$PAYLOAD" && sha256sum wayland-only.sh account.sh root.sh layout disklayout.py mke2fs.conf mke2fs.features kernel/commits normalise/* guest-qemu-img.sh builder-guest.sh qemu-utils.version)
+    (cd "$PAYLOAD" && sha256sum wayland-only.sh account.sh root.sh layout disklayout.py mke2fs.conf mke2fs.features kernel/commits normalise/* guest-qemu-img.sh builder-guest.sh builder_guest.py qemu-utils.version)
     (cd "$PAYLOAD" && find brand-src debian-brand.sh -type f | LC_ALL=C sort | xargs sha256sum)
 } > "$PAYLOAD/manifest"
 python3 image/product_ai_check.py "$PAYLOAD"

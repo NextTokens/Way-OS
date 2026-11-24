@@ -118,7 +118,7 @@ tests/way-tools/run.sh	1	vendor-word	printf 'Ubuntu 26.04.1 LTS way-instance tty
 tests/way-tools/run.sh	1	vendor-word	printf '%s\n' "efi: EFI v2.7 by Ubuntu distribution of EDK II" "efi: SMBIOS=0x7b9d0000 TPMFinalLog=0x7bbd7000 ACPI=0x7bb7e000 MEMATTR=0x79eba018" > "$SCRATCH/lines"
 tests/way-tools/run.sh	1	vendor-word	printf '%s\n' "efi: EFI v2.7 by Ubuntu distribution of EDK II" "efi: SMBIOS=0x7b9d0000 TPMFinalLog=0x7bbd7000 TPMEventLog=0x79eb1018 ACPI=0x7bb7e000" > "$SCRATCH/lines"
 tests/way-variants/selftest.sh	1	comparison	[ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || debian=1
-tools/preview/package	1	comparison	if ! builder_guest_inside && [ "${WL_INSTANCE_DIST:-debian}" != ubuntu ]; then
+tools/preview/package	1	comparison	if ! builder_guest_inside "$WL/tools" && [ "${WL_INSTANCE_DIST:-debian}" != ubuntu ]; then
 tools/publish-check.py	1	vendor-word	if len(host) >= 5 and host.lower() not in ("localhost", "ubuntu", "debian", "runner"):
 tools/release/build-test-image.sh	1	comparison	ubuntu) pin=image/guest/way-boot.pref; issuer=$tool ;;
 tools/release/build-test-image.sh	1	refusal	*) echo "way-release: no release test image for the base WL_INSTANCE_DIST=$DIST (ubuntu or debian)" >&2; exit 2 ;;

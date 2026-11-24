@@ -94,7 +94,9 @@ mkdir -m 700 "$payload"
 cp tools/release/guest-step.sh "$payload/run.sh"
 printf 'debian\n' > "$payload/bases"
 printf '%s\n' "$name" > "$payload/name"
-git archive --format=tar HEAD > "$payload/tree.tar"
+# Files 0644 and folders 0755 (not git archive's default 0664 and 0775): the builder guest test
+# runs only files owned by root and writable by no one else (tools/builder-guest.sh).
+git -c tar.umask=0022 archive --format=tar HEAD > "$payload/tree.tar"
 # The qemu-utils a step writes a shipped qcow2 with: the tool root's [host-run] version.
 sh tools/guest-qemu-utils.sh > "$payload/qemu-utils.version"
 cp "$folder/steps.sh" "$payload/steps.sh"

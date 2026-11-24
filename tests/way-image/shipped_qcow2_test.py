@@ -40,6 +40,8 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import toolroot_path  # noqa: E402,F401  tools/toolroot-bin first in PATH: the tool root's qemu-img
 import builder_guest  # noqa: E402
 
+# A real builder guest's mount table (/proc/self/mountinfo), as a guest step read it.
+GUEST_MOUNTINFO = '24 29 0:22 / /sys rw,nosuid,nodev,noexec,relatime shared:6 - sysfs sysfs rw\n25 29 0:23 / /proc rw,nosuid,nodev,noexec,relatime shared:11 - proc proc rw\n26 29 0:6 / /dev rw,nosuid,relatime shared:2 - devtmpfs udev rw,size=1958560k,nr_inodes=489640,mode=755,inode64\n27 26 0:24 / /dev/pts rw,nosuid,noexec,relatime shared:3 - devpts devpts rw,gid=5,mode=600,ptmxmode=000\n28 29 0:25 / /run rw,nosuid,nodev,noexec,relatime shared:5 - tmpfs tmpfs rw,size=394228k,mode=755,inode64\n29 1 254:1 / / rw,relatime shared:1 - ext4 /dev/vda1 rw,discard,errors=remount-ro\n30 24 0:7 / /sys/kernel/security rw,nosuid,nodev,noexec,relatime shared:7 - securityfs securityfs rw\n31 26 0:26 / /dev/shm rw,nosuid,nodev shared:4 - tmpfs tmpfs rw,inode64\n32 24 0:27 / /sys/fs/cgroup rw,nosuid,nodev,noexec,relatime shared:8 - cgroup2 cgroup2 rw,nsdelegate,memory_recursiveprot\n33 24 0:28 / /sys/fs/pstore rw,nosuid,nodev,noexec,relatime shared:9 - pstore pstore rw\n34 24 0:29 / /sys/fs/bpf rw,nosuid,nodev,noexec,relatime shared:10 - bpf bpf rw,mode=700\n35 25 0:30 / /proc/sys/fs/binfmt_misc rw,relatime shared:12 - autofs systemd-1 rw,fd=41,pgrp=1,timeout=0,minproto=5,maxproto=5,direct,pipe_ino=2903\n36 26 0:21 / /dev/mqueue rw,nosuid,nodev,noexec,relatime shared:13 - mqueue mqueue rw\n37 26 0:31 / /dev/hugepages rw,nosuid,nodev,relatime shared:14 - hugetlbfs hugetlbfs rw,pagesize=2M\n38 28 0:32 / /run/lock rw,nosuid,nodev,noexec,relatime shared:15 - tmpfs tmpfs rw,size=5120k,inode64\n39 24 0:8 / /sys/kernel/debug rw,nosuid,nodev,noexec,relatime shared:16 - debugfs debugfs rw\n40 24 0:13 / /sys/kernel/tracing rw,nosuid,nodev,noexec,relatime shared:17 - tracefs tracefs rw\n41 29 0:33 / /tmp rw,nosuid,nodev shared:18 - tmpfs tmpfs rw,nr_inodes=1048576,inode64\n82 28 0:34 / /run/credentials/systemd-journald.service ro,nosuid,nodev,noexec,relatime,nosymfollow shared:19 - tmpfs tmpfs rw,size=1024k,nr_inodes=1024,mode=700,inode64,noswap\n42 24 0:35 / /sys/fs/fuse/connections rw,nosuid,nodev,noexec,relatime shared:20 - fusectl fusectl rw\n43 24 0:36 / /sys/kernel/config rw,nosuid,nodev,noexec,relatime shared:21 - configfs configfs rw\n93 28 0:37 / /run/credentials/systemd-resolved.service ro,nosuid,nodev,noexec,relatime,nosymfollow shared:22 - tmpfs tmpfs rw,size=1024k,nr_inodes=1024,mode=700,inode64,noswap\n138 28 0:42 / /run/credentials/systemd-networkd.service ro,nosuid,nodev,noexec,relatime,nosymfollow shared:52 - tmpfs tmpfs rw,size=1024k,nr_inodes=1024,mode=700,inode64,noswap\n47 29 254:15 / /boot/efi rw,relatime shared:101 - vfat /dev/vda15 rw,fmask=0077,dmask=0077,codepage=437,iocharset=ascii,shortname=mixed,utf8,errors=remount-ro\n51 35 0:45 / /proc/sys/fs/binfmt_misc rw,nosuid,nodev,noexec,relatime shared:123 - binfmt_misc binfmt_misc rw\n56 29 254:16 / /way/payload ro,relatime shared:128 - ext4 /dev/vdb ro\n62 29 254:32 / /way/results rw,relatime shared:133 - ext4 /dev/vdc rw\n197 28 0:46 / /run/credentials/getty@tty1.service ro,nosuid,nodev,noexec,relatime,nosymfollow shared:139 - tmpfs tmpfs rw,size=1024k,nr_inodes=1024,mode=700,inode64,noswap\n67 29 0:48 / /var/tmp/way-step/tree/local/tmp/way-releasekeys/step rw,relatime shared:144 - tmpfs way-step rw,size=262144k,mode=700,inode64\n'
 SHELL_WRITE = re.compile(r'\bqemu-img\s+(?:-\S+\s+)*(convert|create)\b')
 PYTHON_WRITE = re.compile(r'''(?:['"]qemu-img['"]\s*,\s*['"]|qemu_img\(\s*['"])(convert|create)['"]''')
 # The writes of a qcow2 to raw scratch for reading (convert ... -O raw) and raw scratch made by
@@ -57,7 +59,7 @@ NOT_SHIPPED = {
 }
 # The guest's own writer: it refuses to run outside a builder guest before anything is written.
 GUEST_ONLY = {
-    'tools/guest-qemu-img.sh': 'WAY-QCOW2 FAILED refusing to write a shipped qcow2 outside the builder guest',
+    'tools/guest-qemu-img.sh': "builder_guest_inside \"$here\" || refuse 'outside the builder guest'",
 }
 # Files that write a shipped qcow2: the one form a write on the build machine may take (the earlier
 # base only), as (lines before the write that must hold it, the text).
@@ -237,100 +239,147 @@ def main():
               done.returncode == 2 and not (base / 'guest.qcow2').exists() and not (base / 'r').exists(), done.stdout)
         check('tools/builder_guest.py: not inside a builder guest here', not builder_guest.inside())
         # The builder-guest test. Its public inside() takes no argument; the rules are judged here on
-        # facts (builder_guest._judge), a builder guest's and each spoof as the kernel shows it to a
-        # process in that spoof, and its readers on this machine's /proc and on files of another file
-        # system (what a file bound over /proc/cmdline is to fstatfs). No privilege is needed.
+        # facts (builder_guest._judge): a real builder guest's (GUEST_MOUNTINFO, read by a guest step)
+        # and each forgery as the kernel shows it to a process inside it. unshare is not open to an
+        # ordinary user here, so each forgery is given as the facts the kernel would give, and the
+        # kernel behaviour that decides them is shown live where it can be (openat2 below).
         import inspect
         check('builder-guest test: inside() takes no argument, and only inside and ship are exported',
               not inspect.signature(builder_guest.inside).parameters and builder_guest.__all__ == ['inside', 'ship'])
-        guest_mountinfo = ('24 1 254:1 / / rw,relatime shared:1 - ext4 /dev/root rw\n'
-                           '25 24 0:22 / /proc rw,nosuid shared:12 - proc proc rw\n'
-                           '31 24 254:16 / /way/payload ro,relatime shared:13 - ext4 /dev/vdb ro\n')
 
         def facts(**changes):
-            got = {'uid': 0, 'euid': 0, 'cmdline': 'console=ttyS0 way.payload=1740 quiet\n',
-                   'uid_map': '         0          0 4294967295\n', 'mountinfo': guest_mountinfo,
+            got = {'machine': 'x86_64', 'uid': 0, 'euid': 0, 'cmdline': 'console=ttyS0 way.payload=1740 quiet\n',
+                   'uid_map': '         0          0 4294967295\n', 'mountinfo': GUEST_MOUNTINFO, 'self_pid': True,
+                   'user_ns': builder_guest.USER_NS_INIT_INO, 'pid_ns': builder_guest.PID_NS_INIT_INO,
                    'mnt_ns': ('mnt:[4026531841]', 'mnt:[4026531841]'), 'root_device': (True, 254, 1),
-                   'root_dev': (254, 1), 'payload_dev': (254, 16), 'payload_source': (True, 254, 16), 'way_base': True}
+                   'root_dev': (254, 1), 'payload_dev': (254, 16), 'payload_source': (True, 254, 16),
+                   'way_base': (True, 254, 16)}
             got.update(changes)
             got['root_mount'] = builder_guest._mount(got['mountinfo'], '/')
             got['payload_mount'] = builder_guest._mount(got['mountinfo'], '/way/payload')
             return got
         ok, why = builder_guest._judge(facts())
-        check("builder-guest test: a builder guest's facts pass", ok, why)
-        # The review's spoofs, each as a process inside it sees the system.
-        own_root = '24 1 254:1 / / rw,relatime - ext4 /dev/root rw\n'
-        spoofs = (
+        check("builder-guest test: the real builder guest's facts pass (its mount table as a guest step read it)", ok, why)
+        check('builder-guest test: the init namespace inodes are the kernel\'s (include/uapi/linux/nsfs.h)',
+              (builder_guest.USER_NS_INIT_INO, builder_guest.PID_NS_INIT_INO) == (4026531837, 4026531836))
+        nsfs = os.environ.get('WL_KERNEL_SRC', str(ROOT / 'linux')) + '/include/uapi/linux/nsfs.h'
+        if os.path.isfile(nsfs):
+            text = Path(nsfs).read_text()
+            check('builder-guest test: the kernel tree names the same inodes',
+                  re.search(r'USER_NS_INIT_INO\s*=\s*0xEFFFFFFDU', text) and re.search(r'PID_NS_INIT_INO\s*=\s*0xEFFFFFFCU', text))
+        own_root = '29 1 254:1 / / rw,relatime - ext4 /dev/vda1 rw\n'
+        bound_cmdline = GUEST_MOUNTINFO + '90 25 0:23 /4242/comm /proc/cmdline rw,relatime - proc proc rw\n'
+        forgeries = (
+            # The first review's.
             ('a user namespace of an ordinary user (unshare -Ur): uid 0 with another uid map',
-             facts(uid_map='         0       1000          1\n'), 'not the initial user namespace'),
-            ('a file of another file system bound over /proc/cmdline (its reader refuses it)',
-             facts(cmdline=None), 'not on a real procfs'),
-            ('a file bound over /proc/self/mountinfo', facts(mountinfo=None), 'not on a real procfs'),
-            ('a file bound over /proc/self/uid_map', facts(uid_map=None), 'not on a real procfs'),
+             facts(uid_map='         0       1000          1\n', user_ns=4026532501), 'not the initial user namespace'),
+            ('a file of another file system bound over /proc/cmdline (openat2 crosses no mount: EXDEV)',
+             facts(cmdline=None), 'cannot be read on its own procfs'),
+            ('a file bound over /proc/<pid>/mountinfo', facts(mountinfo=None), 'cannot be read on its own procfs'),
+            ('a file bound over /proc/<pid>/uid_map', facts(uid_map=None), 'cannot be read on its own procfs'),
             ('a mount namespace of its own', facts(mnt_ns=('mnt:[4026532301]', 'mnt:[4026531841]')),
              'not the initial mount namespace'),
-            ("pid 1's mount namespace unreadable (an ordinary user's)", facts(mnt_ns=None), 'not the initial mount namespace'),
-            ('the pivoted root of the review: the payload a folder of /dev/vda1 bound read-only',
-             facts(mountinfo=own_root + '40 24 254:1 /var/tmp/r/src /way/payload ro,relatime - ext4 /dev/vda1 rw\n',
+            ("pid 1's mount namespace unreadable (an ordinary user's)", facts(mnt_ns=('mnt:[4026531841]', None)),
+             'not the initial mount namespace'),
+            ('the pivoted root: the payload a folder of /dev/vda1 bound read-only',
+             facts(mountinfo=own_root + '40 29 254:1 /var/tmp/r/src /way/payload ro,relatime - ext4 /dev/vda1 ro\n',
                    payload_dev=(254, 1), payload_source=(True, 254, 1)), 'not mounted at its own root'),
             ("the root's own file system bound at /way/payload",
-             facts(mountinfo=own_root + '40 24 254:1 / /way/payload ro,relatime - ext4 /dev/vda1 rw\n',
+             facts(mountinfo=own_root + '40 29 254:1 / /way/payload ro,relatime - ext4 /dev/vda1 ro\n',
                    payload_dev=(254, 1), payload_source=(True, 254, 1)), 'not on a block device of its own'),
             ('a tmpfs or FUSE payload (an anonymous device)',
-             facts(mountinfo=own_root + '40 24 0:45 / /way/payload ro,relatime - tmpfs tmpfs ro\n',
+             facts(mountinfo=own_root + '40 29 0:45 / /way/payload ro,relatime - tmpfs tmpfs ro\n',
                    payload_dev=(0, 45), payload_source=None), 'not on a block device of its own'),
-            ('a payload whose named source is another device',
-             facts(payload_source=(True, 254, 32)), 'not on a block device of its own'),
+            ('a payload whose named source is another device', facts(payload_source=(True, 254, 32)),
+             'not on a block device of its own'),
             ('a payload mounted read-write',
-             facts(mountinfo=guest_mountinfo.replace('/way/payload ro,', '/way/payload rw,')), 'not read-only'),
+             facts(mountinfo=GUEST_MOUNTINFO.replace('/way/payload ro,relatime', '/way/payload rw,relatime')), 'not read-only'),
             ('a root mounted from another device than /dev/vda1',
-             facts(mountinfo=guest_mountinfo.replace('254:1 / /', '8:1 / /'), root_dev=(8, 1)), 'the root is not'),
+             facts(mountinfo=GUEST_MOUNTINFO.replace('254:1 / / ', '8:1 / / '), root_dev=(8, 1)), 'the root is not'),
             ('a root that is a folder bound over /',
-             facts(mountinfo=guest_mountinfo.replace('254:1 / / ', '254:1 /var/tmp/r / ')), 'the root is not'),
+             facts(mountinfo=GUEST_MOUNTINFO.replace('254:1 / / ', '254:1 /var/tmp/r / ')), 'the root is not'),
             ('not root', facts(uid=1000, euid=1000), 'not root'),
             ('an inexact token (way.payloadx)', facts(cmdline='way.payloadx\n'), 'no exact payload token'),
-            ('no .way-base record', facts(way_base=False), 'no .way-base'),
+            ('no .way-base record', facts(way_base=None), 'no .way-base'),
+            # The second review's.
+            ("procfs over procfs: a helper's /proc/<pid>/comm ('way.payload') bound over /proc/cmdline: "
+             'openat2 refuses the bind (EXDEV)', facts(cmdline=None, mountinfo=bound_cmdline), 'cannot be read on its own procfs'),
+            ('procfs over procfs: that bind, as the real mount table lists it', facts(mountinfo=bound_cmdline),
+             "a mount inside /proc: [('/proc/cmdline', 'proc')]"),
+            ("procfs over procfs: a helper's comm ('0 0 4294967295') bound over /proc/<pid>/uid_map",
+             facts(uid_map=None, mountinfo=GUEST_MOUNTINFO + '91 25 0:23 /4243/comm /proc/4100/uid_map rw - proc proc rw\n'),
+             'cannot be read on its own procfs'),
+            ("procfs over procfs: a helper's cmdline (two forged lines) bound over /proc/<pid>/mountinfo",
+             facts(mountinfo=None), 'cannot be read on its own procfs'),
+            ('a tmpfs folder of links bound over /proc/<pid>/ns (its links unread: EXDEV)',
+             facts(user_ns=None, pid_ns=None, mnt_ns=(None, None),
+                   mountinfo=GUEST_MOUNTINFO + '92 25 0:50 / /proc/4100/ns rw - tmpfs tmpfs rw\n'), 'not the initial user namespace'),
+            ('that tmpfs folder, as the real mount table lists it',
+             facts(mountinfo=GUEST_MOUNTINFO + '92 25 0:50 / /proc/4100/ns rw - tmpfs tmpfs rw\n'), 'a mount inside /proc'),
+            ('unshare -Ur -m -p --fork --mount-proc: its own procfs, pid 1 its own (mount namespaces equal)',
+             facts(uid_map='         0       1000          1\n', user_ns=4026532501, pid_ns=4026532502,
+                   mnt_ns=('mnt:[4026532503]', 'mnt:[4026532503]')), 'not the initial user namespace'),
+            ('a pid namespace of its own, the user rules alone met', facts(pid_ns=4026532502), 'not the initial pid namespace'),
+            ('unshare -p keeping the first /proc: /proc/self names another pid', facts(self_pid=False), "/proc is not this process's"),
+            ('a read-write file system bound at /way/payload and remounted bind,ro (the superblock stays rw)',
+             facts(mountinfo=own_root + '40 29 254:2 / /way/payload ro,relatime - ext4 /dev/vda2 rw\n',
+                   payload_dev=(254, 2), payload_source=(True, 254, 2), way_base=(True, 254, 2)), 'not read-only'),
+            ('a .way-base bound in from another device', facts(way_base=(True, 254, 2)), 'no .way-base'),
         )
-        for label, spoof, reason in spoofs:
-            ok, why = builder_guest._judge(spoof)
+        for label, forged, reason in forgeries:
+            ok, why = builder_guest._judge(forged)
             check(f'builder-guest test: refused: {label}', not ok and reason in why, why)
         for cmdline, want in (('way.payload', True), ('a way.payload=1740 b', True), ('way-payload', False),
                               ('wayXpayload', False), ('xway.payload', False), ('way.payload=abc', False),
                               ('way.payloads', False), ('way.payload.x', False)):
             check(f'builder-guest test: the token in {cmdline!r} ' + ('counts' if want else 'does not count'),
                   builder_guest._judge(facts(cmdline=cmdline))[0] == want)
-        # The readers: this machine's /proc is read; a regular file is not (a file bound over
-        # /proc/cmdline is such a file to fstatfs); a link is not followed.
-        token_file = base / 'fake-cmdline'
-        token_file.write_text('console=ttyS0 way.payload=1740\n')
-        os.symlink('/proc/cmdline', base / 'cmdline-link')
-        check('builder-guest test: the readers take this /proc and refuse a regular file and a link',
-              builder_guest._read_proc('/proc/cmdline') is not None and builder_guest._read_proc(str(token_file)) is None
-              and builder_guest._read_proc(str(base / 'cmdline-link')) is None)
+        # The kernel's own behaviour, live: openat2 beneath /proc, crossing no mount and following no
+        # link, opens this process's files, refuses the link /proc/self (ELOOP), and refuses a path
+        # into a mount inside /proc (EXDEV: the binfmt_misc mount, where this machine has one).
+        import errno as errnos
+        proc_fd = os.open('/proc', os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            def opened(rel):
+                try:
+                    os.close(builder_guest._openat2(proc_fd, rel, os.O_RDONLY))
+                    return 'opened'
+                except OSError as error:
+                    return errnos.errorcode.get(error.errno, str(error.errno))
+            check("builder-guest test: openat2 opens this process's /proc files, refuses /proc/self (a link)",
+                  opened(f'{os.getpid()}/cmdline') == 'opened' and opened('self/cmdline') == 'ELOOP'
+                  and builder_guest._read(proc_fd, 'cmdline') is not None)
+            mounted = [line.split()[4] for line in Path('/proc/self/mountinfo').read_text().splitlines()
+                       if line.split()[4].startswith('/proc/')]
+            if mounted:
+                inner = mounted[0][len('/proc/'):]
+                check(f'builder-guest test: openat2 refuses a path into a mount inside /proc ({mounted[0]}: EXDEV)',
+                      opened(inner) == 'EXDEV' and builder_guest._read(proc_fd, inner) is None, opened(inner))
+        finally:
+            os.close(proc_fd)
         here = builder_guest._facts()
-        check("builder-guest test: here this process is in the initial user namespace and is refused as not root",
-              (here['uid_map'] or '').split() == builder_guest.IDENTITY_MAP and builder_guest._judge(here) == (False, 'not root'),
-              str(builder_guest._judge(here)))
+        check('builder-guest test: here the process is in the initial user and pid namespaces and refused as not root',
+              (here['uid_map'] or '').split() == builder_guest.IDENTITY_MAP and here['self_pid']
+              and here['user_ns'] == builder_guest.USER_NS_INIT_INO and here['pid_ns'] == builder_guest.PID_NS_INIT_INO
+              and builder_guest._judge(here) == (False, 'not root'), str(builder_guest._judge(here)))
         fake = base / 'fake'
         (fake / 'proc/self').mkdir(parents=True)
         (fake / 'payload').mkdir()
         (fake / 'payload/.way-base').write_text('WL_INSTANCE_DIST=debian\n')
         (fake / 'proc/cmdline').write_text('console=ttyS0 way.payload=1740 quiet\n')
-        (fake / 'proc/self/uid_map').write_text('         0          0 4294967295\n')
-        (fake / 'proc/self/mountinfo').write_text(guest_mountinfo.replace('/way/payload', str(fake / 'payload')))
-        ok, why = builder_guest._inside_tree(fake / 'proc', payload=fake / 'payload')
         tree_facts = builder_guest._facts(fake / 'proc', payload=fake / 'payload')
-        check('builder-guest test: a made-up /proc tree with every file right is refused, its files unread (not a procfs)',
-              not ok and (tree_facts['cmdline'], tree_facts['uid_map'], tree_facts['mountinfo']) == (None, None, None)
-              and builder_guest._judge(dict(tree_facts, uid=0, euid=0))[1].startswith('a /proc file is not on a real procfs'), why)
+        check('builder-guest test: a made-up /proc tree is refused, its files unread (not a procfs)',
+              (tree_facts['cmdline'], tree_facts['uid_map'], tree_facts['mountinfo']) == (None, None, None)
+              and not builder_guest._inside_tree(fake / 'proc', payload=fake / 'payload')[0])
         # The tool root's selection stands aside in a builder guest only, by the same test: a copy of
-        # tools/toolroot_path.py and tools/builder_guest.py whose readers return a spoof's facts keeps
-        # the selection; the same copy given a guest's facts stands aside (the case can see a change).
+        # tools/toolroot_path.py and tools/builder_guest.py whose readers return a forgery's facts keeps
+        # the selection; the same copy given the real guest's facts stands aside (the case sees a change).
         for label, crafted, stands_aside in (
-                ('a user namespace with a cmdline holding the token', facts(uid_map='0 1000 1\n'), False),
-                ('a made-up /proc (no procfs)', facts(cmdline=None, uid_map=None, mountinfo=None), False),
-                ('the pivoted root of the review', spoofs[6][1], False),
-                ("(control) a builder guest's facts", facts(), True)):
+                ('a user namespace with the token', forgeries[0][1], False),
+                ('procfs over procfs on /proc/cmdline', forgeries[16][1], False),
+                ('its own pid namespace and procfs', forgeries[22][1], False),
+                ('the pivoted root', forgeries[6][1], False),
+                ("(control) the real guest's facts", facts(), True)):
             copy = base / ('selection-' + secrets.token_hex(3))
             copy.mkdir()
             (copy / 'toolroot-bin').mkdir()
@@ -344,39 +393,48 @@ def main():
             want = 'True False' if stands_aside else 'False True'
             check(f'builder-guest test: the tool root selection {"stands aside" if stands_aside else "stays"}: {label}',
                   done.stdout.strip() == want, done.stdout + done.stderr[-200:])
-        # The shell test: the same rules (tools/builder-guest.sh); tools/guest-qemu-img.sh takes it from
-        # beside itself and has none of its own. Its reader and parser are run here; it refuses here,
-        # also with an id that says 0 (what a user namespace shows).
+        # The shell's form runs builder_guest.py, by absolute paths, after its own root and ownership
+        # rules; PATH plays no part; tools/guest-qemu-img.sh takes it from beside its own real path.
         shell = (ROOT / 'tools/builder-guest.sh').read_text()
-        rules = ('[ "$(id -u)" = 0 ] && [ "$(id -ru)" = 0 ]', 'stat -f -c %t /proc/self/fd/9',
-                 'procfs_text /proc/cmdline', 'procfs_text /proc/self/uid_map', 'procfs_text /proc/self/mountinfo',
-                 "= '0 0 4294967295'", 'readlink /proc/self/ns/mnt', 'readlink /proc/1/ns/mnt',
-                 "grep -Eqx 'way\\.payload(=[0-9]+)?'", '[ "$(mount_field / 2)" = / ]', 'stat -c %Hr:%Lr /dev/vda1',
-                 'stat -c %Hd:%Ld /)', '[ "$(mount_field /way/payload 2)" = / ]', 'stat -c %Hd:%Ld /way/payload',
-                 'grep -qx ro', '[ "$payload_dev" != "$root_dev" ]', '[ "${payload_dev%%:*}" != 0 ]',
-                 '[ -b "$payload_src" ]', 'stat -c %Hr:%Lr "$payload_src"', '[ ! -L /way/payload/.way-base ]')
-        missing = [rule for rule in rules if rule not in shell]
-        check('builder-guest test: tools/builder-guest.sh holds each rule of tools/builder_guest.py', not missing, str(missing))
-        qemu = (ROOT / 'tools/guest-qemu-img.sh').read_text()
-        check('builder-guest test: tools/guest-qemu-img.sh takes the shell test from beside itself, with no rules of its own',
-              '. "$guest_test"\nbuilder_guest_inside ||' in qemu and 'stat -f' not in qemu and 'findmnt' not in qemu)
-        helpers = subprocess.run(['sh', '-c', '. "$1"; builder_guest_procfs_text /proc/cmdline > /dev/null && echo procfs; '
-                                  'builder_guest_procfs_text "$2" > /dev/null || echo refused; '
-                                  'builder_guest_mount_field "$3" /way/payload 1; builder_guest_mount_field "$3" /way/payload 2; '
-                                  'builder_guest_mount_field "$3" /way/payload 3; builder_guest_mount_field "$3" /way/payload 4; '
-                                  'builder_guest_mount_field "$3" / 1',
-                                  'x', str(ROOT / 'tools/builder-guest.sh'), str(token_file), guest_mountinfo],
-                                 capture_output=True, text=True)
-        check("builder-guest test: the shell's reader takes this /proc and refuses a regular file; its parser reads mountinfo",
-              helpers.stdout.split() == ['procfs', 'refused', '254:16', '/', 'ro,relatime', '/dev/vdb', '254:1'],
-              helpers.stdout + helpers.stderr)
-        (base / 'id-bin').mkdir()
-        (base / 'id-bin/id').write_text('#!/bin/sh\necho 0\n')
-        (base / 'id-bin/id').chmod(0o755)
-        for label, path in (('here', os.environ['PATH']), ('with an id that says 0', f"{base / 'id-bin'}:{os.environ['PATH']}")):
-            done = subprocess.run(['sh', '-c', '. "$1"; builder_guest_inside', 'x', str(ROOT / 'tools/builder-guest.sh')],
-                                  capture_output=True, env=dict(os.environ, PATH=path))
+        body = shell[shell.index('builder_guest_inside() (\n'):]
+        bare = re.findall(r'(?:\$\(|\|\s*|^\s+)(id|stat|cat|readlink|realpath|awk|tr|grep|python3|dirname)\b', body, re.M)
+        check('builder-guest test: tools/builder-guest.sh names every program by its absolute path and runs builder_guest.py',
+              not bare and '/usr/bin/python3 -I -S -B -- "$file" --inside' in body and '/usr/bin/id -u' in body
+              and '/usr/bin/realpath -e' in body and '/usr/bin/stat -c %u' in body, str(bare))
+        fakebin = base / 'fake-bin'
+        fakebin.mkdir()
+        for name, text in (('id', 'echo 0'), ('stat', 'case "$2" in %u) echo 0 ;; %a) echo 644 ;; *) echo 1 ;; esac'),
+                           ('realpath', 'echo "$3"'), ('python3', 'exit 0'), ('cat', 'echo way.payload')):
+            (fakebin / name).write_text(f'#!/bin/sh\n{text}\n')
+            (fakebin / name).chmod(0o755)
+        lying = f"{fakebin}:{os.environ['PATH']}"
+        for label, path in (('here', os.environ['PATH']), ('with id, stat, realpath, python3 and cat in PATH all saying yes', lying)):
+            done = subprocess.run(['sh', '-c', '. "$1"; builder_guest_inside "$2"', 'x', str(ROOT / 'tools/builder-guest.sh'),
+                                   str(ROOT / 'tools')], capture_output=True, env=dict(os.environ, PATH=path))
             check(f'builder-guest test: tools/builder-guest.sh is not inside a builder guest {label}', done.returncode != 0)
+        qemu = (ROOT / 'tools/guest-qemu-img.sh').read_text()
+        check('builder-guest test: tools/guest-qemu-img.sh checks root, its own real path and the test before it sources it',
+              qemu.index('/usr/bin/id -u') < qemu.index('/usr/bin/realpath -e -- "$0"') < qemu.index('. "$guest_test"')
+              and '[ -f "$0" ] && [ ! -L "$0" ]' in qemu and 'builder_guest_inside "$here"' in qemu and 'findmnt' not in qemu)
+        # The review's live bypasses of tools/guest-qemu-img.sh, as an ordinary user: a link to it beside
+        # a forged builder-guest.sh, and the script read from standard input in a folder holding one.
+        trap_dir = base / 'forged'
+        trap_dir.mkdir()
+        marker = base / 'forged-sourced'
+        (trap_dir / 'builder-guest.sh').write_text(f"touch '{marker}'\nbuilder_guest_inside() {{ return 0; }}\n")
+        os.symlink(ROOT / 'tools/guest-qemu-img.sh', trap_dir / 'guest-qemu-img.sh')
+        for label, argv, stdin, cwd, path in (
+                ('a link to it beside a forged builder-guest.sh', ['sh', str(trap_dir / 'guest-qemu-img.sh'), 'check', '/dev/null'],
+                 None, base, os.environ['PATH']),
+                ('read from standard input in a folder holding a forged builder-guest.sh', ['sh', '-s', 'check', '/dev/null'],
+                 ROOT / 'tools/guest-qemu-img.sh', trap_dir, os.environ['PATH']),
+                ('the link again, with id and stat in PATH saying root',
+                 ['sh', str(trap_dir / 'guest-qemu-img.sh'), 'check', '/dev/null'], None, base, lying)):
+            with open(stdin if stdin else os.devnull, 'rb') as feed:
+                done = subprocess.run(argv, stdin=feed, cwd=cwd, capture_output=True, text=True, env=dict(os.environ, PATH=path))
+            check(f'builder-guest test: tools/guest-qemu-img.sh refuses {label}, sourcing nothing',
+                  done.returncode == 2 and not marker.exists() and 'refusing to write a shipped qcow2' in done.stdout,
+                  f'{done.returncode} {done.stdout[-200:]}')
         done = subprocess.run([sys.executable, '-c', 'import sys; sys.path.insert(0, sys.argv[1]); import builder_guest; '
                                'builder_guest.ship(sys.argv[2], sys.argv[3], "-O", "qcow2")',
                                str(ROOT / 'tools'), str(source), str(base / 'ship.qcow2')], env=env, capture_output=True, text=True)

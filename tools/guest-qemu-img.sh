@@ -13,13 +13,29 @@
 #       checks it against <record> (image/reproducible.py guest-qcow2) and never writes it.
 set -eu
 fail() { echo "WAY-QCOW2 FAILED $*"; exit 1; }
-# The builder guest's own test, tools/builder-guest.sh: beside this file in the tree and in the image
-# builder's payload (image/build.sh stages both). Without it nothing is written.
-guest_test=$(dirname -- "$0")/builder-guest.sh
-[ -f "$guest_test" ] && [ ! -L "$guest_test" ] ||
-    { echo 'WAY-QCOW2 FAILED refusing to write a shipped qcow2: no builder guest test beside this file'; exit 2; }
+refuse() { echo "WAY-QCOW2 FAILED refusing to write a shipped qcow2 $*"; exit 2; }
+# The builder guest's own test, tools/builder-guest.sh (which runs builder_guest.py), taken from
+# beside this file's REAL path, in the tree and in the image builder's payload (image/build.sh stages
+# all three). Before anything beside it is read: the process is root, and this file is run by a
+# path to itself (not from standard input, not through a link). This file, the folder and the test
+# are owned by root and writable by no one else, the files regular with one name each; otherwise
+# nothing is sourced and nothing is written (on the build machine it refuses at the first rule).
+[ "$(/usr/bin/id -u)" = 0 ] && [ "$(/usr/bin/id -ru)" = 0 ] || refuse 'outside the builder guest (not root)'
+[ -f "$0" ] && [ ! -L "$0" ] || refuse "outside the builder guest: run by a path to this file itself, not $0"
+self=$(/usr/bin/realpath -e -- "$0") || refuse "outside the builder guest: no real path for $0"
+here=${self%/*}
+guest_test=$here/builder-guest.sh
+[ -f "$guest_test" ] && [ ! -L "$guest_test" ] || refuse 'outside the builder guest: no builder guest test beside this file'
+for held in "$here" "$self" "$guest_test"; do
+    [ "$(/usr/bin/stat -c %u -- "$held")" = 0 ] || refuse "outside the builder guest: $held is not root's"
+    mode=$(/usr/bin/stat -c %a -- "$held")
+    case "$mode" in '' | *[!0-7]*) refuse "outside the builder guest: no mode for $held" ;; esac
+    [ $(( 0$mode & 022 )) -eq 0 ] || refuse "outside the builder guest: $held is writable by others"
+done
+[ "$(/usr/bin/stat -c %h -- "$self")" = 1 ] && [ "$(/usr/bin/stat -c %h -- "$guest_test")" = 1 ] ||
+    refuse 'outside the builder guest: a file with more than one name'
 . "$guest_test"
-builder_guest_inside || { echo 'WAY-QCOW2 FAILED refusing to write a shipped qcow2 outside the builder guest'; exit 2; }
+builder_guest_inside "$here" || refuse 'outside the builder guest'
 pinned() {
     [ -f "$1" ] && [ ! -L "$1" ] || fail "no qemu-utils version file $1"
     want=$(cat "$1")

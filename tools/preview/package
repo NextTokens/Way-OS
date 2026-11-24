@@ -150,7 +150,7 @@ case "$ext" in '' | *[!abcdefghijklmnopqrstuvwxyz0123456789]*) ext=img ;; esac
 finalname=$stem.$ext
 varsasset=$stem-vars.fd
 
-if ! builder_guest_inside && [ "${WL_INSTANCE_DIST:-debian}" != ubuntu ]; then
+if ! builder_guest_inside "$WL/tools" && [ "${WL_INSTANCE_DIST:-debian}" != ubuntu ]; then
     # The Debian base: the whole packaging in a builder guest; here only checks and moves.
     stage="packaging in the builder guest"
     pinned=$(sh "$WL/tools/guest-qemu-utils.sh") || die "no pinned qemu-utils version (tools/guest-qemu-utils.sh)"
@@ -225,7 +225,7 @@ fi
 # the release manifest pins the bytes with SHA-256 either way.
 stage="converting the image"
 qcow2_options=compression_type=zstd,compat=1.1,cluster_size=65536,refcount_bits=16,lazy_refcounts=off
-if builder_guest_inside; then
+if builder_guest_inside "$WL/tools"; then
     # In the builder guest: the pinned qemu-utils writes the asset and its record (beside OUTDIR).
     sh "$WL/tools/guest-qemu-img.sh" ship "$OUTDIR.qcow2.sha256" "${WL_GUEST_QEMU_UTILS:?}" \
         -c -O qcow2 -o "$qcow2_options" "$IMAGE" "$OUTDIR/$imageasset" ||

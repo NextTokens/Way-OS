@@ -22,7 +22,7 @@ if read -r toolroot_path_cmdline < /proc/cmdline 2>/dev/null; then
     case " $toolroot_path_cmdline " in
     *" way.payload "* | *" way.payload="*)
         . "$WL/tools/builder-guest.sh"
-        ! builder_guest_inside || toolroot_path_guest=1 ;;
+        ! builder_guest_inside "$WL/tools" || toolroot_path_guest=1 ;;
     esac
 fi
 if [ -z "$toolroot_path_guest" ]; then

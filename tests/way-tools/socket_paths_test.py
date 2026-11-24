@@ -415,6 +415,9 @@ def deep(root):
     ]
     env = {key: value for key, value in os.environ.items() if key != 'OUT_ROOT'}
     env['TMPDIR'] = str(where)
+    # The selected tool root's compilers, tools/toolroot-bin first as env.sh puts them (tests/way-ask/
+    # run.sh sources it), never a compiler of the machine's.
+    env['PATH'] = os.pathsep.join([str(root / 'tools/toolroot-bin'), env.get('PATH', os.defpath)])
     for step in steps:
         p = subprocess.run(LIMITED + ['600'] + step, capture_output=True, text=True, env=env)
         if p.returncode != 0:

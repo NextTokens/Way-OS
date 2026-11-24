@@ -505,7 +505,10 @@ def main():
             ['make', '-s', '-C', ROOT / 'services', '-f', 'broker/Makefile', 'way-ask', f'OUT_ROOT={build / "out"}',
              'TEST_MOCK=0', 'SAN=0', 'EXTRA_CFLAGS=-Werror'],
         ]
-        compilers = {'PATH': f'{trap}:{ROOT}/tools/toolroot-bin:{machine_path}'}
+        # tools/toolroot-bin first, as a Python file that compiles must put it (the compiler selection's
+        # rule, tests/way-tools/compiler_select_test.py), the trap right after it, before every machine
+        # folder: toolroot-bin holds no strace, so the witness's strace still meets the trap first.
+        compilers = {'PATH': f'{ROOT}/tools/toolroot-bin:{trap}:{machine_path}'}
         built = ''
         for step in steps:
             code, text, hits = run(step, compilers, timeout=900)

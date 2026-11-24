@@ -130,6 +130,7 @@ vm_boot() {
 # objdump lists one empty section.
 STUB_TOOLROOT_SELECT = '''toolroot_select() { WL_TOOLROOT_SELECTED=$WL_BOOT_NAMES_ROOT/local/toolroot-stub; }
 toolroot_program() { printf '%s\\n' "$WL_TOOLROOT_SELECTED/$1"; }
+toolroot_library() { printf '%s\\n' "$WL_TOOLROOT_SELECTED/$1"; }
 '''
 STUB_OBJDUMP = '#!/bin/sh\nprintf "Disassembly of section .text:\\n"\n'
 # A build.sh: prints a payload folder with a test.sh in it (in $WL_TEST_OUT when that is set,

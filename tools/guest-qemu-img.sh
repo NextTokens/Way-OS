@@ -45,7 +45,10 @@ ship)
     for out do :; done
     [ ! -e "$out" ] && [ ! -L "$out" ] || fail "$out exists already"
     started=$(date +%s)
-    /usr/bin/qemu-img convert "$@" || fail "qemu-img convert to $out"
+    # The output written with direct I/O (-t none): a whole image through the page cache of a small
+    # guest leaves the kernel short of memory at writeback (an allocation failure its judge refuses);
+    # the bytes are the same either way.
+    /usr/bin/qemu-img convert -t none "$@" || fail "qemu-img convert to $out"
     /usr/bin/qemu-img check -q "$out" || fail "the converted $out does not pass qemu-img check"
     sync "$out"
     digest=$(sha256sum "$out" | cut -d' ' -f1)

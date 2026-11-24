@@ -20,6 +20,7 @@ manifest.
       development build tree here, WL_KERNEL_BUILDER=host-development, which is no evidence).
 """
 import functools
+import importlib.util
 import os
 from pathlib import Path
 import re
@@ -29,18 +30,24 @@ import sys
 import tempfile
 
 
-ROOT = Path(__file__).resolve().parents[2]
+# The checkout (this file is its tests/way-hook/compare-off.py); None for a copy too shallow to be in
+# one (a lone copy, whatever folder it lies in, is judged by binutil()).
+_PARENTS = Path(__file__).resolve().parents
+ROOT = _PARENTS[2] if len(_PARENTS) > 2 else None
 FUNCTIONS = ("oom_evaluate_task", "out_of_memory")
 REPORT = "compare-off.txt"
 
 
-def in_builder_guest():
-    """The payload's token on the kernel command line (way.payload or way.payload=<seconds>), as root."""
-    try:
-        words = Path("/proc/cmdline").read_text().split()
-    except OSError:
-        return False
-    return os.geteuid() == 0 and any(re.fullmatch(r"way\.payload(=[0-9]+)?", word) for word in words)
+def builder_guest():
+    """The shared builder-guest test, tools/builder_guest.py, as tools/build-kernel-guest.sh stages it
+    beside this copy; None when it is not there."""
+    path = Path(__file__).resolve().parent / "builder_guest.py"
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("builder_guest", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 @functools.lru_cache(maxsize=None)
@@ -53,13 +60,19 @@ def binutil(name):
     stops here with that line.
 
     The builder guest runs a copy of this file staged alone (tools/build-kernel-guest.sh puts it in
-    the payload, no tools/ beside it): there, and only there (the payload's token on the kernel
-    command line, as root), the programs are the guest's own Debian binutils, the ones its kernel
-    build used, by path. A copy with no tools/ beside it anywhere else is refused."""
-    if not (ROOT / "tools/toolroot_select.py").is_file():
-        if not in_builder_guest():
+    the payload with tools/builder_guest.py beside it, no tools/): there, and only where that shared
+    test says this is a builder guest, the programs are the guest's own Debian binutils, the ones
+    its kernel build used, by path. A lone copy without the shared test beside it, or where it says
+    no, is refused."""
+    if ROOT is None or not (ROOT / "tools/toolroot_select.py").is_file():
+        guest = builder_guest()
+        if guest is None:
+            raise SystemExit("compare-off: no tools/toolroot_select.py beside this copy, and no tools/builder_guest.py "
+                             "staged beside it to say this is a builder guest: refused (run the checkout's "
+                             "tests/way-hook/compare-off.py)")
+        if not guest.inside():
             raise SystemExit("compare-off: no tools/toolroot_select.py beside this copy, and this is no builder "
-                             "guest: run the checkout's tests/way-hook/compare-off.py")
+                             "guest (tools/builder_guest.py): refused (run the checkout's tests/way-hook/compare-off.py)")
         program = f"/usr/bin/x86_64-linux-gnu-{name}"
         real = os.path.realpath(program)
         if not (os.path.isfile(real) and os.access(real, os.X_OK)):
@@ -163,6 +176,9 @@ def judge(out):
 
 
 def main():
+    if sys.argv[1:] == [] and (ROOT is None or not (ROOT / "tools/kernel-guest-verify.sh").is_file()):
+        raise SystemExit("compare-off: the judge of a guest build's report runs from a checkout "
+                         "(its tests/way-hook/compare-off.py), not from this copy")
     if sys.argv[1:] == []:
         judge(Path(os.environ["WL_KERNEL_OUT"]).resolve())
         return

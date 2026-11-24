@@ -33,6 +33,8 @@
 #   compare-off.py    the hook's compiled-off comparison (tests/way-hook/compare-off.py), run here
 #                     in the build tree for a configuration with CONFIG_WAY_HOOK; its report comes
 #                     back as compare-off.txt, in the manifest
+#   builder_guest.py  the shared builder-guest test (tools/builder_guest.py) when the tree has it:
+#                     compare-off.py takes this guest's own binutils only when it says so
 #   min-free-mb       the free space the build needs at its start, in MiB; less fails at once
 #   modules           the external module folders to build after the kernel (paths in the
 #                     staged checkout, one a line; empty for most variants)

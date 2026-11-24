@@ -281,6 +281,14 @@ payload=$scratch/payload
 mkdir -p "$payload/waylinux/tools" "$payload/waylinux/kernel"
 cp "$WL/tools/guest/build-kernel.sh" "$payload/run.sh"
 cp "$WL/tests/way-hook/compare-off.py" "$payload/compare-off.py"
+# The shared builder-guest test, beside compare-off.py: its staged copy (no tools/ beside it) takes
+# the guest's own binutils only when tools/builder_guest.py says this is a builder guest, and
+# refuses without it. Byte for byte this tree's file (a stamp input, tools/kernel-variant.sh).
+if [ -f "$WL/tools/builder_guest.py" ]; then
+    cp "$WL/tools/builder_guest.py" "$payload/builder_guest.py"
+    cmp -s "$WL/tools/builder_guest.py" "$payload/builder_guest.py" ||
+        fail "the staged tools/builder_guest.py is not this tree's file"
+fi
 printf 'debian\n' > "$payload/bases"
 cp "$tarball" "$payload/linux.tar.xz"
 cp -R "$WL/kernel/series" "$payload/series"

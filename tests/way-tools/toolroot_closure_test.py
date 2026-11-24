@@ -449,6 +449,9 @@ def load_loader():
 loader = load_loader()
 REAL = (ROOT / 'local/toolroot-debian').resolve()
 REAL_GCC = REAL / 'usr/bin/x86_64-linux-gnu-gcc-14'
+CC_WRAPPER = ROOT / 'tools/toolroot-bin/cc'
+GCC_WRAPPER = ROOT / 'tools/toolroot-bin/gcc'
+AR_WRAPPER = ROOT / 'tools/toolroot-bin/ar'
 
 
 def elf_of(path):
@@ -620,14 +623,15 @@ class HostLoaderTest(unittest.TestCase):
         return root
 
     def resolve(self, wrapper, root):
+        """What the wrapper (tools/toolroot-bin/<name>, by its path) resolves under <root>."""
         env = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT_BIN_ACTIVE',)}
         env['WL_TOOLROOT'] = str(root)
-        return subprocess.run(['sh', str(ROOT / 'tools/toolroot-bin' / wrapper), '--way-resolve'], env=env,
+        return subprocess.run(['sh', str(wrapper), '--way-resolve'], env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
     def test_wrappers_refuse_a_program_on_the_machines_loader(self):
         root = self.fake_root('machine-loader', '/lib64/ld-linux-x86-64.so.2')
-        for wrapper in ('cc', 'gcc', 'ar'):
+        for wrapper in (CC_WRAPPER, GCC_WRAPPER, AR_WRAPPER):
             result = self.resolve(wrapper, root)
             self.assertEqual(result.returncode, 1, (wrapper, result.stdout))
             self.assertEqual(result.stdout, '')
@@ -637,7 +641,7 @@ class HostLoaderTest(unittest.TestCase):
     def test_wrappers_refuse_a_loader_that_is_not_there(self):
         root = self.base / 'missing-loader'
         self.fake_root('missing-loader', f'{root.resolve()}/{loader.LOADER}')
-        result = self.resolve('cc', root)
+        result = self.resolve(CC_WRAPPER, root)
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn(f'whose loader {root.resolve()}/{loader.LOADER} is not there', result.stderr)
 
@@ -648,7 +652,7 @@ class HostLoaderTest(unittest.TestCase):
         self.fake_root('own-loader', f'{root}/{loader.LOADER}')
         (root / loader.LOADER).parent.mkdir(parents=True, exist_ok=True)
         (root / loader.LOADER).write_bytes(b'stand-in loader\n')
-        for wrapper, rel in (('cc', 'usr/bin/x86_64-linux-gnu-gcc-14'), ('ar', 'usr/bin/x86_64-linux-gnu-ar')):
+        for wrapper, rel in ((CC_WRAPPER, 'usr/bin/x86_64-linux-gnu-gcc-14'), (AR_WRAPPER, 'usr/bin/x86_64-linux-gnu-ar')):
             result = self.resolve(wrapper, root)
             self.assertEqual((result.returncode, result.stdout.strip()), (0, str(root / rel)), result.stderr)
         # A link to a loader outside the root is outside, whatever its name.
@@ -656,7 +660,7 @@ class HostLoaderTest(unittest.TestCase):
         outside.write_bytes(b'x')
         (root / loader.LOADER).unlink()
         (root / loader.LOADER).symlink_to(outside)
-        result = self.resolve('cc', root)
+        result = self.resolve(CC_WRAPPER, root)
         self.assertEqual(result.returncode, 1)
         self.assertIn('not the root\'s own', result.stderr)
 

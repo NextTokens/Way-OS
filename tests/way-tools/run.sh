@@ -3888,6 +3888,14 @@ status=0
 PYTHONDONTWRITEBYTECODE=1 prlimit --core=1:1 python3 "$HERE/tests/way-image/secureboot_swtpm_test.py" > "$SCRATCH/secureboot-swtpm-test.out" 2>&1 || status=$?
 tail -n 1 "$SCRATCH/secureboot-swtpm-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "the Debian Secure Boot TPM emulator is the tool root's, as recorded (secureboot_swtpm_test.py, exit status)"
+# What a clean Debian machine does not have (mtools, the TPM emulator, dconf and GLib's schema
+# compiler, binutils) is the selected tool root's, failing closed, never a program of the
+# machine's PATH (tests/way-tools/clean_machine_test.py, with a trap folder first on PATH).
+status=0
+PYTHONDONTWRITEBYTECODE=1 prlimit --core=1:1 python3 "$HERE/tests/way-tools/clean_machine_test.py" > "$SCRATCH/clean-machine-test.out" 2>&1 || status=$?
+grep '^clean-machine test: note:' "$SCRATCH/clean-machine-test.out" | sed 's/^/way-tools:   /'
+tail -n 1 "$SCRATCH/clean-machine-test.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "the programs a clean Debian machine lacks are the tool root's, failing closed (clean_machine_test.py, exit status)"
 # Every tracked caller of the brand check names its base, and of the kernel check its pin
 # (tests/way-image/check_callers_test.py).
 status=0

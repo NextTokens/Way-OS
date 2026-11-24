@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Host cases: the programs a clean Debian 13 machine does not have are the selected tool root's,
+and a tool root without one fails closed with a line; none is taken from the machine's PATH.
+
+The programs: mtools (tools/instance/mk-seed.sh, image/secureboot/disk.py), the TPM emulator
+(tools/run-vm.sh, through tools/toolroot-bin/swtpm), dconf and GLib's schema compiler (the brand
+suite's fixtures, tests/way-brand/check_test.py) and binutils (tests/way-linkpolicy/cases.py,
+tests/way-interface/common.sh, tests/way-hook/compare-off.py).
+
+Every case runs with a trap folder first on PATH. It holds each of those names; a trap takes the
+same name from a later PATH entry that is not one of the machine's folders (tools/toolroot-bin,
+which tools/toolroot-path.sh puts before them), as a clean machine would leave it; else it records
+its name and exits 127, as the missing program would. A case passes only when its trap record is
+empty. A second case of each runs on a made-up tool root that lacks the program: it must stop
+with the fetcher's line, the trap record again empty.
+
+  python3 tests/way-tools/clean_machine_test.py
+Uses the selected tool root (WL_TOOLROOT, else local/toolroot-debian). Scratch below local/tmp,
+removed at the end. The last line is the verdict.
+"""
+import os
+from pathlib import Path
+import secrets
+import shutil
+import struct
+import subprocess
+import sys
+import uuid
+
+ROOT = Path(__file__).resolve().parents[2]
+TRAPPED = ('mcopy', 'mmd', 'mdir', 'mtype', 'mformat', 'mtools', 'swtpm', 'dconf', 'glib-compile-schemas',
+           'readelf', 'nm', 'objcopy', 'objdump')
+TRAP = r'''#!/bin/sh
+# A program this machine is taken not to have.
+name=${0##*/}
+here=$(CDPATH= cd -P -- "${0%/*}" && pwd -P)
+machine=:
+for d in /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin; do
+    p=$(CDPATH= cd -P -- "$d" 2>/dev/null && pwd -P) && machine=$machine$p:
+done
+rest=$PATH: past=
+while [ -n "$rest" ]; do
+    d=${rest%%:*}
+    rest=${rest#*:}
+    [ -n "$d" ] || continue
+    p=$(CDPATH= cd -P -- "$d" 2>/dev/null && pwd -P) || continue
+    if [ -z "$past" ]; then
+        [ "$p" != "$here" ] || past=1
+        continue
+    fi
+    case "$machine" in *":$p:"*) continue ;; esac
+    if [ -f "$d/$name" ] && [ -x "$d/$name" ]; then exec "$d/$name" "$@"; fi
+done
+printf '%s\n' "$name" >> @LOG@
+echo "trap: $name is not on this machine" >&2
+exit 127
+'''
+failures = []
+count = 0
+
+
+def check(label, good, detail=''):
+    global count
+    count += 1
+    if not good:
+        failures.append(label)
+    print(f"clean-machine test: {'ok' if good else 'FAIL'} {label}" + ('' if good else f': {str(detail)[-900:]}'),
+          flush=True)
+
+
+def selected_root():
+    out = subprocess.run(['sh', '-c', 'WL=$1; . "$WL/tools/toolroot-select.sh"; toolroot_select && '
+                          'printf "%s\\n" "$WL_TOOLROOT_SELECTED"', 'select', str(ROOT)],
+                         capture_output=True, text=True)
+    if out.returncode:
+        raise SystemExit(f'clean-machine test: FAIL no tool root: {out.stderr.strip()}')
+    return Path(out.stdout.strip())
+
+
+def listed(manifest, package):
+    try:
+        return any(line.split()[:1] == [package] for line in manifest.read_text().splitlines())
+    except OSError:
+        return False
+
+
+def main():
+    root = selected_root()
+    work = ROOT / 'local/tmp' / ('clean-machine-test-' + secrets.token_hex(4))
+    work.mkdir(parents=True)
+    trap = work / 'trap'
+    trap.mkdir()
+    log = work / 'trap.log'
+    for name in TRAPPED:
+        (trap / name).write_text(TRAP.replace('@LOG@', str(log)))
+        (trap / name).chmod(0o755)
+    # A tool root without any of the programs: its MANIFEST and nothing else.
+    bare = work / 'bare-root'
+    bare.mkdir()
+    (bare / 'MANIFEST').write_text('m4 1.4.19-8 amd64 ' + '0' * 64 + '\n')
+    machine_path = '/usr/local/bin:/usr/bin:/bin'
+    base = {k: v for k, v in os.environ.items()
+            if k not in ('WL_TOOLROOT', 'LD_LIBRARY_PATH', 'LD_PRELOAD', 'LD_AUDIT', 'WL_SWTPM')}
+    base.update(PATH=f'{trap}:{machine_path}', PYTHONDONTWRITEBYTECODE='1', TMPDIR=str(work))
+    if os.environ.get('WL_TOOLROOT'):
+        # The root this test was given, by its physical path (a relative one would mean another
+        # folder below the staged copy).
+        base['WL_TOOLROOT'] = str(root)
+    lib = f'{root}/usr/lib/x86_64-linux-gnu'
+
+    def run(argv, extra=None, cwd=None, timeout=300):
+        log.write_text('')
+        env = dict(base, **(extra or {}))
+        try:
+            done = subprocess.run([str(a) for a in argv], env=env, cwd=cwd, capture_output=True, text=True,
+                                  timeout=timeout)
+            code, text = done.returncode, done.stdout + done.stderr
+        except subprocess.TimeoutExpired as error:
+            code, text = 'timeout', f'{error.stdout or ""}{error.stderr or ""}'
+        return code, text, log.read_text().split()
+
+    def refused(code, text, hits, *words):
+        return code not in (0, 'timeout') and not hits and all(word in text for word in words)
+
+    def root_tool(path, *args):
+        return subprocess.run([str(root / path), *map(str, args)], env=dict(base, LD_LIBRARY_PATH=lib),
+                              capture_output=True, text=True)
+
+    try:
+        # 1a. The instance seed (tools/instance/mk-seed.sh) in a staged copy of the checkout's tools,
+        # its local/toolroot-debian the selected tool root.
+        stage = work / 'stage'
+        (stage / 'tools').mkdir(parents=True)
+        shutil.copytree(ROOT / 'tools/instance', stage / 'tools/instance', symlinks=True)
+        shutil.copytree(ROOT / 'tools/toolroot-bin', stage / 'tools/toolroot-bin', symlinks=True)
+        for name in ('toolroot-select.sh', 'toolroot-path.sh', 'toolroot-run.sh'):
+            shutil.copy2(ROOT / 'tools' / name, stage / 'tools' / name)
+        (stage / 'local').mkdir()
+        (stage / 'local/toolroot-debian').symlink_to(root)
+        seed = stage / 'local/build/instance-debian/seed.img'
+        code, text, hits = run(['sh', stage / 'tools/instance/mk-seed.sh'], {'WL_INSTANCE_DIST': 'debian'})
+        listing = root_tool('usr/bin/mdir', '-b', '-i', seed, '::way') if seed.is_file() else None
+        guest = sorted(p.name for p in (ROOT / 'tools/instance/guest').iterdir() if p.is_file())
+        check("mk-seed.sh makes the seed with the tool root's mtools, none from PATH",
+              code == 0 and not hits and listing is not None and listing.returncode == 0 and
+              all(f'::/way/{name}' in listing.stdout for name in guest),
+              f'status {code}, trapped {hits}: {text}')
+        seed.unlink(missing_ok=True)
+        code, text, hits = run(['sh', stage / 'tools/instance/mk-seed.sh'],
+                               {'WL_INSTANCE_DIST': 'debian', 'WL_TOOLROOT': str(bare)})
+        check('mk-seed.sh refuses a tool root without mtools, before the seed',
+              refused(code, text, hits, 'has no mcopy (mtools)', 'fetch-toolroot') and not seed.exists(),
+              f'status {code}, trapped {hits}: {text}')
+
+        # 1b. The ESP of a raw disk (image/secureboot/disk.py): a GPT whose one partition is a FAT
+        # file system made with the tool root's mkfs.fat.
+        fat = work / 'esp.fat'
+        made = root_tool('usr/sbin/mkfs.fat', '-C', fat, 8192)
+        raw = work / 'disk.raw'
+        first, sectors = 2048, 8192 * 2
+        header = bytearray(512)
+        header[:8] = b'EFI PART'
+        struct.pack_into('<QII', header, 72, 2, 128, 128)
+        entry = bytearray(128)
+        entry[:16] = uuid.UUID('c12a7328-f81f-11d2-ba4b-00a0c93ec93b').bytes_le
+        struct.pack_into('<QQ', entry, 32, first, first + sectors - 1)
+        with raw.open('wb') as file:
+            file.write(bytes(512) + header + entry + bytes(first * 512 - 1024 - 128))
+            file.write(fat.read_bytes())
+            file.write(bytes(34 * 512))
+        source = work / 'in.txt'
+        source.write_text('way\n')
+        back = work / 'out.txt'
+        script = ('import sys; sys.path.insert(0, sys.argv[1]); from disk import copy_in, copy_out\n'
+                  'copy_in(sys.argv[2], sys.argv[3], "/IN.TXT"); copy_out(sys.argv[2], "/IN.TXT", sys.argv[4])\n')
+        argv = [sys.executable, '-B', '-c', script, ROOT / 'image/secureboot', raw, source, back]
+        code, text, hits = run(argv)
+        check("disk.py writes and reads the ESP with the tool root's mcopy, none from PATH",
+              made.returncode == 0 and code == 0 and not hits and back.is_file() and back.read_text() == 'way\n',
+              f'mkfs.fat {made.returncode} {made.stderr}; status {code}, trapped {hits}: {text}')
+        code, text, hits = run(argv, {'WL_TOOLROOT': str(bare)})
+        check('disk.py refuses a tool root without mtools', refused(code, text, hits, 'has no mcopy (mtools)', 'fetch-toolroot'),
+              f'status {code}, trapped {hits}: {text}')
+
+        # 2. The TPM emulator of a WL_VM_TPM=1 run: run-vm.sh's own swtpm line, with its PATH
+        # selection (tools/toolroot-path.sh), started in scratch; the socket must come up from the
+        # tool root's emulator. Relative paths keep the socket's name short.
+        line = [text_line.strip() for text_line in (ROOT / 'tools/run-vm.sh').read_text().splitlines()
+                if text_line.strip().startswith('swtpm socket ') and text_line.strip().endswith('&')]
+        tpm_case = work / 'tpm'
+        tpm_case.mkdir()
+        script = ('WL=$1; . "$WL/tools/toolroot-path.sh"; run=r; mkdir -p "$run/tpm"\n' + (line[0] if line else 'false &') + '\n'
+                  'pid=$!; n=0\n'
+                  'until [ -S r/tpm/sock ] || [ $n -ge 100 ] || ! kill -0 $pid 2>/dev/null; do sleep 0.1; n=$((n + 1)); done\n'
+                  'if [ -S r/tpm/sock ]; then readlink /proc/$pid/exe; else echo "no TPM socket"; fi\n'
+                  'kill $pid 2>/dev/null; wait $pid 2>/dev/null; exit 0\n')
+        code, text, hits = run(['sh', '-c', script, 'run-vm-tpm', ROOT], cwd=tpm_case, timeout=60)
+        check("run-vm.sh's swtpm is the tool root's (its own Debian loader), none from PATH",
+              len(line) == 1 and code == 0 and not hits and
+              text.strip().splitlines()[:1] == [f'{root}/guest/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2'],
+              f'lines {line}, status {code}, trapped {hits}: {text}')
+        code, text, hits = run(['sh', '-c', 'WL=$1; . "$WL/tools/toolroot-path.sh"; exec swtpm --version', 'x', ROOT],
+                               {'WL_TOOLROOT': str(bare)})
+        check('the name swtpm refuses a tool root without the emulator',
+              refused(code, text, hits, 'lists no swtpm', 'guest/MANIFEST', 'fetch-toolroot'),
+              f'status {code}, trapped {hits}: {text}')
+
+        # 3. The brand suite's compiled settings (tests/way-brand/check_test.py's own functions).
+        script = ('import importlib.util, sys\n'
+                  'spec = importlib.util.spec_from_file_location("check_test", sys.argv[1])\n'
+                  'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n'
+                  'from pathlib import Path\n'
+                  'import tempfile\n'
+                  'here = Path(tempfile.mkdtemp(dir=sys.argv[2]))\n'
+                  'files, links = m.debian_root()\n'
+                  'out = m.compile_settings(here / "settings", files, links)\n'
+                  'one = m.dconf_db("[org/gnome/desktop/interface]\\nclock-format=\'24h\'\\n", here)\n'
+                  'blobs = [v for k, v in out.items() if k.endswith("gschemas.compiled") or k.startswith("etc/dconf/db/")]\n'
+                  'assert len(blobs) >= 2 and all(b[:8] == b"GVariant" for b in blobs + [one]), sorted(out)\n'
+                  'print("compiled", len(blobs) + 1)\n')
+        argv = [sys.executable, '-B', '-c', script, ROOT / 'tests/way-brand/check_test.py', work]
+        code, text, hits = run(argv)
+        if listed(root / 'host-run/MANIFEST', 'dconf-cli'):
+            check("the brand fixtures' settings are compiled by the tool root's dconf and glib-compile-schemas, none from PATH",
+                  code == 0 and not hits and 'compiled' in text, f'status {code}, trapped {hits}: {text}')
+        else:
+            # The selected root predates dconf-cli in its [host-run] section: the same run must stop
+            # at dconf with the fetcher's line, after the root's glib-compile-schemas ran.
+            check('the brand fixtures stop at dconf on a tool root without dconf-cli (no machine dconf taken)',
+                  refused(code, text, hits, 'lists no dconf-cli in host-run/MANIFEST', 'fetch-toolroot'),
+                  f'status {code}, trapped {hits}: {text}')
+            print(f'clean-machine test: note: {root} lists no dconf-cli (run sh tools/fetch-toolroot.sh); '
+                  'the compiled-settings case ran as a refusal', flush=True)
+        code, text, hits = run(argv, {'WL_TOOLROOT': str(bare)})
+        check("the brand fixtures refuse a tool root without GLib's tools",
+              refused(code, text, hits, 'lists no', 'host-run/MANIFEST', 'fetch-toolroot'),
+              f'status {code}, trapped {hits}: {text}')
+
+        # 4a. The link policy cases' start-file check (tests/way-linkpolicy/cases.py, at its import),
+        # with the tool root's cc (tools/toolroot-bin, as tools/toolroot-path.sh puts it).
+        script = ('import importlib.util, sys\n'
+                  'spec = importlib.util.spec_from_file_location("cases", sys.argv[1])\n'
+                  'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n'
+                  'print("marked", m.START_FILES_MARKED)\n')
+        argv = [sys.executable, '-B', '-c', script, ROOT / 'tests/way-linkpolicy/cases.py']
+        selected = {'PATH': f'{trap}:{ROOT}/tools/toolroot-bin:{machine_path}'}
+        code, text, hits = run(argv, selected)
+        notes = root_tool('usr/bin/x86_64-linux-gnu-readelf', '-n', f'{lib}/Scrt1.o')
+        expected = notes.returncode == 0 and 'x86 feature: IBT, SHSTK' in notes.stdout
+        check("the link policy cases read the start files with the tool root's readelf, none from PATH",
+              code == 0 and not hits and f'marked {expected}' in text, f'status {code}, trapped {hits}: {text}')
+        code, text, hits = run(argv, dict(selected, WL_TOOLROOT=str(bare)))
+        check('the link policy cases refuse a tool root without readelf',
+              refused(code, text, hits, 'has no readelf', 'fetch-toolroot'), f'status {code}, trapped {hits}: {text}')
+
+        # 4b. The interface suite's symbol check (tests/way-interface/common.sh): the C library's
+        # start object as a project object, its init object as each client.
+        out = work / 'iface'
+        out.mkdir()
+        for name in ('gate_client', 'broker_client', 'consent_client'):
+            shutil.copyfile(f'{lib}/crti.o', out / name)
+        script = 'WL=$1 S=$2; . "$WL/tests/way-interface/common.sh"; iface_no_project_symbols "$2" "$3"'
+        argv = ['sh', '-c', script, 'iface', ROOT, out, f'{lib}/crt1.o']
+        code, text, hits = run(argv)
+        syms = (out / 'project.syms').read_text().split() if (out / 'project.syms').is_file() else []
+        check("the interface suite reads symbols with the tool root's nm, none from PATH",
+              code == 0 and not hits and '_start' in syms, f'status {code}, symbols {syms}, trapped {hits}: {text}')
+        code, text, hits = run(argv, {'WL_TOOLROOT': str(bare)})
+        check('the interface suite refuses a tool root without nm',
+              refused(code, text, hits, 'no nm of the selected tool root', 'has no nm', 'fetch-toolroot'),
+              f'status {code}, trapped {hits}: {text}')
+
+        # 4c. The hook's compiled-off comparison (tests/way-hook/compare-off.py): its readers of a
+        # symbol, a section and the relocations, on the C library's start object.
+        kernel_out = work / 'kernel-out'
+        kernel_out.mkdir()
+        script = ('import importlib.util, sys\n'
+                  'from pathlib import Path\n'
+                  'spec = importlib.util.spec_from_file_location("compare_off", sys.argv[1])\n'
+                  'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n'
+                  'obj, temp = Path(sys.argv[2]), Path(sys.argv[3])\n'
+                  'section, start, size = m.symbol(obj, "_start")\n'
+                  'code = m.section(obj, section, temp)[start:start + size]\n'
+                  'rows = m.relocations(obj, section, start, size, temp)\n'
+                  'assert section == ".text" and len(code) == size > 0 and rows, (section, size, rows)\n'
+                  'print("read", size, len(rows))\n')
+        argv = [sys.executable, '-B', '-c', script, ROOT / 'tests/way-hook/compare-off.py', f'{lib}/crt1.o', work]
+        code, text, hits = run(argv, {'WL_KERNEL_OUT': str(kernel_out)})
+        check("the hook comparison reads objects with the tool root's objdump and objcopy, none from PATH",
+              code == 0 and not hits and 'read' in text, f'status {code}, trapped {hits}: {text}')
+        code, text, hits = run(argv, {'WL_KERNEL_OUT': str(kernel_out), 'WL_TOOLROOT': str(bare)})
+        check('the hook comparison refuses a tool root without objdump',
+              refused(code, text, hits, 'has no objdump', 'fetch-toolroot'), f'status {code}, trapped {hits}: {text}')
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    print(f'clean-machine test: {"PASS" if not failures else "FAIL"} ({count} cases'
+          + (f', failed: {"; ".join(failures)}' if failures else '') + ')')
+    return 1 if failures else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

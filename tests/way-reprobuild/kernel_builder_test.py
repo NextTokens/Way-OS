@@ -14,6 +14,15 @@ suite's own output); an explicit WL_KERNEL_BUILDER=host is refused by each with 
 development mode, before the stand-in is called; WL_KERNEL_BUILDER=host-development never reaches
 the stand-in; --make is refused outside the development mode; the builder guest's own build
 (WL_KERNEL_TOOLCHAIN=debian) is never sent to a guest again.
+
+The builder choice is judged for a caller OUTSIDE the heavy lane: under it tools/kernel-variant.sh
+builds nothing and refuses first (it finds the lane's flock among its process ancestors, or
+WL_HEAVY_LANE=held), which is right and is what the release suite's paths.sh runs this test under.
+So each case runs in a process tree of its own (DETACH: orphaned to the session's reaper, without
+WL_HEAVY_LANE), whatever the test's own caller is; and two control cases run kernel-variant under a
+lane: under a flock of a lock named lane-heavy.lock (in the scratch, not the real lane) and with
+WL_HEAVY_LANE=held, each refused with the lane's line before any build. A reaper that is itself
+under the lane would leave the lane among the ancestors: the cases then fail, never pass wrongly.
 Run: python3 -I tests/way-reprobuild/kernel_builder_test.py (also run by selftest.py).
 """
 import os
@@ -53,6 +62,37 @@ exit 7
 '''
 
 
+# Runs argv in a process tree of its own: a child in a new session forks the runner and ends, so the
+# runner is orphaned to the session's reaper (or init) and no ancestor of the command is the test's
+# caller. The runner waits until it is orphaned before it starts the command, and hands the
+# command's exit status back on a pipe; its output goes to the inherited stdout and stderr. (The
+# child's own pid is taken before the fork: the child may end before the runner first looks.)
+DETACH = r'''import os, subprocess, sys, time
+r, w = os.pipe()
+child = os.fork()
+if child == 0:
+    os.close(r)
+    os.setsid()
+    first = os.getpid()
+    if os.fork() == 0:
+        while os.getppid() == first:
+            time.sleep(0.01)
+        status = subprocess.call(sys.argv[1:])
+        os.write(w, str(status).encode())
+        os._exit(0)
+    os._exit(0)
+os.close(w)
+os.waitpid(child, 0)
+data = b''
+while True:
+    chunk = os.read(r, 64)
+    if not chunk:
+        break
+    data += chunk
+sys.exit(int(data) if data else 125)
+'''
+
+
 def copy_checkout(root):
     files = subprocess.run(['git', '-C', str(ROOT), 'ls-files', '-z'], capture_output=True, check=True).stdout
     for rel in files.decode().split('\0'):
@@ -84,17 +124,24 @@ def main(work=None):
         src.mkdir()
         (src / 'Makefile').write_text('all:\n\tfalse\n')
         calls = scratch / 'calls'
-        base = {k: v for k, v in os.environ.items() if not k.startswith(('WL_KERNEL_', 'WL_SECUREBOOT_', 'WL_IMAGE_'))}
+        base = {k: v for k, v in os.environ.items()
+                if not k.startswith(('WL_KERNEL_', 'WL_SECUREBOOT_', 'WL_IMAGE_')) and k != 'WL_HEAVY_LANE'}
         base.update(WAY_KB_CALLS=str(calls), WL_KERNEL_SRC=str(src), TMPDIR=str(root / 'local/tmp'),
                     WL_INSTANCE_DIST='debian', PYTHONDONTWRITEBYTECODE='1')
 
-        def run(argv, **extra):
+        def run(argv, lane=None, **extra):
+            """A case outside the lane, detached from the test's caller (lane=None), or under a lane
+            of the test's own (lane='flock': a flock of the scratch's lane-heavy.lock)."""
             calls.unlink(missing_ok=True)
             env = dict(base, **extra)
             for key in [k for k, v in env.items() if v is None]:
                 env.pop(key)
-            result = subprocess.run(['prlimit', '--core=1:1', 'timeout', '300'] + argv, cwd=root, env=env,
-                                    capture_output=True, text=True)
+            command = ['prlimit', '--core=1:1', 'timeout', '300'] + argv
+            if lane == 'flock':
+                command = ['flock', str(scratch / 'lane-heavy.lock')] + command
+            else:
+                command = [sys.executable, '-I', '-c', DETACH] + command
+            result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True)
             return result, (calls.read_text().splitlines() if calls.exists() else [])
 
         def build_calls(lines):
@@ -126,6 +173,14 @@ def main(work=None):
             if not (result.returncode != 0 and refusals and not build_calls(lines)):
                 failures.append(f'{name}, WL_KERNEL_BUILDER=host: not refused before any build '
                                 f'(exit {result.returncode}, calls {lines!r}; {result.stderr.strip()[-300:]!r})')
+        # Under a lane nothing builds: refused with the lane's line before the builder is reached.
+        lane_line = 'this is the heavy lane, where nothing is built'
+        for label, lane, extra in (('under a flock of a lane-heavy.lock', 'flock', {}),
+                                   ('with WL_HEAVY_LANE=held', None, {'WL_HEAVY_LANE': 'held'})):
+            result, lines = run(['sh', 'tools/kernel-variant.sh', 'instance'], lane=lane, **extra)
+            if not (result.returncode != 0 and lane_line in result.stderr and not build_calls(lines)):
+                failures.append(f'tools/kernel-variant.sh instance {label}: not refused before any build '
+                                f'(exit {result.returncode}, calls {lines!r}; {result.stderr.strip()[-300:]!r})')
         # The development mode, by name: built here (it fails on the stand-in tree), never sent to a guest.
         result, lines = run(['sh', 'tools/kernel-variant.sh', 'instance'], WL_KERNEL_BUILDER='host-development')
         if build_calls(lines) or '-guest' in result.stdout:
@@ -143,7 +198,8 @@ def main(work=None):
     assert not failures, f'{len(failures)} kernel builder cases fail:\n' + '\n'.join(failures)
     print(f'way-reprobuild: kernel builder self-test PASS ({len(callers)} callers: with nothing set each kernel step '
           'goes to the builder guest, WL_KERNEL_BUILDER=host refused by each before any build; the development '
-          "mode stays here; --make only in it; the builder guest's own build stays there)")
+          "mode stays here; --make only in it; the builder guest's own build stays there; under a lane "
+          'nothing builds)')
 
 
 if __name__ == '__main__':

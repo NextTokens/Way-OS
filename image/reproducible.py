@@ -613,6 +613,22 @@ def same_extent(part, raw, extent):
         raise RuntimeError(f'{part.name} differs from canonical disk extent')
 
 
+def fat_checker():
+    """fsck.fat of the root the e2fsprogs programs come from (E2FSPROGS: the selected tool root's
+    usr/sbin on the build machine, compare_ext4's rule; the guest's own /usr/sbin in the builder
+    guest), by path: a clean Debian machine has no dosfstools of its own. It must resolve physically
+    inside that root and be an executable regular file; otherwise the check stops with the line."""
+    tool = Path(E2FSPROGS) / 'fsck.fat'
+    root = os.path.realpath(Path(E2FSPROGS).parent.parent)
+    real = os.path.realpath(tool)
+    if not (os.path.isfile(real) and os.access(real, os.X_OK)):
+        raise RuntimeError(f'fsck.fat: the tool root {root} has no fsck.fat (dosfstools) at {tool}: '
+                           'run sh tools/fetch-toolroot.sh')
+    if os.path.commonpath([root, real]) != root:
+        raise RuntimeError(f'fsck.fat: {tool} resolves to {real}, outside the tool root {root}: refused')
+    return tool
+
+
 def check_rewritten_filesystems(parts, esp, raw, layout):
     step('check_rewritten_filesystems')
     for name, part in parts.items():
@@ -622,7 +638,7 @@ def check_rewritten_filesystems(parts, esp, raw, layout):
             raise RuntimeError(f'e2fsck: the {name} file system failed its check: {bounded.fold(checked.stderr)}')
         same_extent(part, raw, layout[name])
         print(f'way-image: {name} ext4 post-UUID e2fsck PASS')
-    checked = program(['fsck.fat', '-n', esp], seconds=WHOLE_SECONDS, file_size=esp.stat().st_size,
+    checked = program([fat_checker(), '-n', esp], seconds=WHOLE_SECONDS, file_size=esp.stat().st_size,
                           check=False)
     if checked.returncode:
         raise RuntimeError(f'fsck.fat: the EFI partition failed its check: {bounded.fold(checked.stdout + checked.stderr)}')

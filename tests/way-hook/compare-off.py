@@ -46,9 +46,17 @@ REPORT = "compare-off.txt"
 # and writable by nobody else; the folder holding them is a real folder of the same owner and modes
 # (the payload disk is packed so: owner 0, go-w, its top folder 0755). Only then is builder_guest.py
 # read, from a descriptor opened without following a link and checked by fstat, and its inside()
-# must say this is a builder guest. The threat is accidental evidence: a lone copy run on the build
-# machine, or with something else beside it, must never pass for the guest's comparison. A
-# deliberate root on the build machine is out of scope (it can be anything this check reads).
+# must say this is a builder guest. Root means the real one: the process is in the initial user
+# namespace (/proc/self/uid_map the identity map), since a user namespace of an ordinary user's
+# own (unshare -Ur, open to every user on Debian 13) shows that user as uid 0 and the user's own
+# files as root's. The file is taken by its real path, the folder by the real path's folder: a
+# path reached through a link (a ".." after one included, which a lexical join would drop) is
+# refused. The threat is accidental evidence: a lone copy run on the build machine, or with
+# something else beside it, must never pass for the guest's comparison. A deliberate root on the
+# build machine is out of scope (it can be anything this check reads), and so is a deliberate
+# namespace with crafted mounts over /proc (the shared test's own checks, procfs magic and real
+# block devices, are what stand against that).
+IDENTITY_MAP = ["0", "0", "4294967295"]
 GUEST_TEST = "builder_guest.py"
 
 
@@ -60,11 +68,20 @@ def _held_by_root(info, what, owner):
     return None
 
 
-def lone_refusal(folder, euid=None, owner=0):
-    """Why a lone copy in `folder` may not run the guest's comparison, or None. euid and owner are
-    this process's and root's; a host test gives its own to reach each rule."""
+def lone_refusal(folder, euid=None, owner=0, uid_map=None):
+    """Why a lone copy in `folder` may not run the guest's comparison, or None. euid, owner and
+    uid_map are this process's, root's and the initial namespace's; a host test gives its own to
+    reach each rule."""
     if (os.geteuid() if euid is None else euid) != 0:
         return "this process is not root"
+    if uid_map is None:
+        try:
+            with open("/proc/self/uid_map", encoding="ascii") as stream:
+                uid_map = stream.read()
+        except OSError:
+            uid_map = ""
+    if uid_map.split() != IDENTITY_MAP:
+        return "this process is not in the initial user namespace (its uid map is not the identity)"
     try:
         held = os.lstat(folder)
     except OSError as error:
@@ -114,13 +131,23 @@ def builder_guest(folder, owner=0):
     return module
 
 
+def copy_folder(path=None):
+    """(the folder of this copy by its real path, or None; why not, or None): a copy reached through
+    a link anywhere in its path (a ".." after a link included) is refused."""
+    path = __file__ if path is None else path
+    real, absolute = os.path.realpath(path), os.path.abspath(path)
+    if real != absolute:
+        return None, f"{path} is reached through a link (its real path is {real})"
+    return os.path.dirname(real), None
+
+
 def lone_copy():
     """True for a copy with no tools/toolroot_select.py beside it; such a copy is let on only in a
     builder guest, by the rules above, or the run stops with the line that says why."""
     if ROOT is not None and (ROOT / "tools/toolroot_select.py").is_file():
         return False
-    folder = os.path.dirname(os.path.abspath(__file__))
-    reason = lone_refusal(folder)
+    folder, reason = copy_folder()
+    reason = reason or lone_refusal(folder)
     if reason:
         raise SystemExit(f"compare-off: a copy with no tools/ beside it runs only as the builder guest's own, "
                          f"and {reason}: refused (run the checkout's tests/way-hook/compare-off.py)")
@@ -255,14 +282,17 @@ def main():
         return
     if sys.argv[1:] != ["--tree"]:
         raise SystemExit("usage: compare-off.py [--tree]")
-    # A lone copy is let on (or refused) before anything else is read.
-    lone_copy()
-    source = os.environ.get("WL_KERNEL_SRC")
-    if not source:
-        if ROOT is None:
-            raise SystemExit("compare-off: --tree outside a checkout needs WL_KERNEL_SRC (the kernel tree)")
-        source = ROOT / "linux"
-    compare(Path(source).resolve(), Path(os.environ["WL_KERNEL_OUT"]).resolve())
+    # A lone copy is let on (or refused) before anything else is read. Its trees are the ones its
+    # caller names (tools/guest/build-kernel.sh gives WL_KERNEL_SRC and WL_KERNEL_OUT), never one
+    # derived from where the copy lies; a checkout's copy defaults to the checkout's linux/.
+    lone = lone_copy()
+    source, out = os.environ.get("WL_KERNEL_SRC"), os.environ.get("WL_KERNEL_OUT")
+    if lone and not (source and out):
+        raise SystemExit("compare-off: a lone copy's --tree compares only the trees its caller names: "
+                         "set WL_KERNEL_SRC (the kernel tree) and WL_KERNEL_OUT (its build tree)")
+    if not out:
+        raise SystemExit("compare-off: --tree needs WL_KERNEL_OUT (the configured build tree)")
+    compare(Path(source or ROOT / "linux").resolve(), Path(out).resolve())
 
 
 def compare(SOURCE, OUT):

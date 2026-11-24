@@ -9,7 +9,12 @@ tests/way-release/fixtures.py), the TPM emulator (tools/run-vm.sh, through
 tools/toolroot-bin/swtpm), dconf and GLib's schema compiler (the brand suite's fixtures,
 tests/way-brand/check_test.py) and binutils (tests/way-linkpolicy/cases.py,
 tests/way-interface/common.sh, tests/way-hook/compare-off.py, tests/way-engine/run.sh's register
-check, which must also stop when the disassembly fails).
+check, which must also stop when the disassembly fails), and dosfstools' fsck.fat (image/reproducible.py's
+check of a rewritten EFI partition).
+
+Containment: a made-up tool root whose program, or whose library folder, is a link out of it must be
+refused by both selection helpers (tools/toolroot-select.sh's toolroot_program and toolroot_library,
+tools/toolroot_select.py's program and library) before anything outside runs.
 
 Every case runs with a trap folder first on PATH. It holds each of those names; a trap takes the
 same name from a later PATH entry that is not one of the machine's folders (tools/toolroot-bin,
@@ -33,7 +38,7 @@ import sys
 import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
-TRAPPED = ('mcopy', 'mmd', 'mdir', 'mtype', 'mformat', 'mtools', 'mkfs.vfat', 'mkfs.fat', 'swtpm', 'dconf',
+TRAPPED = ('mcopy', 'mmd', 'mdir', 'mtype', 'mformat', 'mtools', 'mkfs.vfat', 'mkfs.fat', 'fsck.fat', 'swtpm', 'dconf',
            'glib-compile-schemas',
            'readelf', 'nm', 'objcopy', 'objdump')
 TRAP = r'''#!/bin/sh
@@ -401,6 +406,88 @@ def main():
             reached = 'stub: the payload build was reached' in text
             check(label, ready and code == want and not hits and says in text and reached == (want == 3),
                   f'status {code}, trapped {hits}: {text}')
+
+        # 5. The EFI partition check of a rewritten disk (image/reproducible.py check_rewritten_filesystems,
+        # its fsck.fat), on the ESP of 1b.
+        esp_part = work / 'esp.part'
+        with raw.open('rb') as stream:
+            stream.seek(first * 512)
+            esp_part.write_bytes(stream.read(sectors * 512))
+        script = ('import importlib.util, sys\n'
+                  'from pathlib import Path\n'
+                  'sys.path.insert(0, sys.argv[2])\n'
+                  'spec = importlib.util.spec_from_file_location("reproducible", sys.argv[1])\n'
+                  'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n'
+                  'm.check_rewritten_filesystems({}, Path(sys.argv[3]), Path(sys.argv[4]), '
+                  '{"esp": (int(sys.argv[5]), int(sys.argv[6]))})\n')
+        argv = [sys.executable, '-B', '-c', script, ROOT / 'image/reproducible.py', ROOT / 'image', esp_part, raw,
+                first * 512, sectors * 512]
+        code, text, hits = run(argv)
+        check("the rewritten disk's EFI partition is checked with the tool root's fsck.fat, none from PATH",
+              code == 0 and not hits and 'EFI FAT post-UUID fsck PASS' in text, f'status {code}, trapped {hits}: {text}')
+        code, text, hits = run(argv, {'WL_TOOLROOT': str(bare)})
+        check('the rewritten-disk check refuses a tool root without fsck.fat',
+              refused(code, text, hits, 'has no fsck.fat (dosfstools)', 'fetch-toolroot'), f'status {code}, trapped {hits}: {text}')
+
+        # 6. Containment of both selection helpers: made-up roots whose program, or whose library
+        # folder, is a link out of the root. The program outside records that it ran.
+        ran = work / 'outside-ran'
+        outside = work / 'outside'
+        outside.mkdir()
+        (outside / 'tool').write_text(f'#!/bin/sh\necho "$0" >> {ran}\nexit 0\n')
+        (outside / 'tool').chmod(0o755)
+
+        def escaping(name, programs, library_out):
+            made = work / name
+            (made / 'usr/bin').mkdir(parents=True)
+            (made / 'MANIFEST').write_text((bare / 'MANIFEST').read_text())
+            for tool in programs:
+                target = made / 'usr/bin' / f'x86_64-linux-gnu-{tool}'
+                if library_out:
+                    shutil.copyfile(root / f'usr/bin/x86_64-linux-gnu-{tool}', target)
+                    target.chmod(0o755)
+                else:
+                    target.symlink_to(outside / 'tool')
+            if library_out:
+                (made / 'usr/lib').mkdir(parents=True)
+                (made / 'usr/lib/x86_64-linux-gnu').symlink_to(lib)
+            else:
+                (made / 'usr/lib/x86_64-linux-gnu').mkdir(parents=True)
+            return made
+
+        program_out = escaping('escape-program', ('nm', 'objdump', 'readelf', 'objcopy'), False)
+        library_out = escaping('escape-library', ('nm', 'objdump', 'readelf', 'objcopy'), True)
+        shell_argv = ['sh', '-c', 'WL=$1 S=$2; . "$WL/tests/way-interface/common.sh"; iface_nm -g "$3"',
+                      'iface', ROOT, work, f'{lib}/crt1.o']
+        python_argv = [sys.executable, '-B', '-c',
+                       'import importlib.util, sys\n'
+                       'spec = importlib.util.spec_from_file_location("compare_off", sys.argv[1])\n'
+                       'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n'
+                       'print(m.output("objdump", "-t", sys.argv[2]))\n',
+                       ROOT / 'tests/way-hook/compare-off.py', f'{lib}/crt1.o']
+        for label, argv, made, says in (
+                ("the shell helper (toolroot_program) refuses a program that links out of the tool root",
+                 shell_argv, program_out, 'outside the selected tool root'),
+                ("the shell helper (toolroot_library) refuses a library folder that links out of the tool root",
+                 shell_argv, library_out, 'outside the selected tool root'),
+                ("the Python helper (program) refuses a program that links out of the tool root",
+                 python_argv, program_out, 'outside the selected tool root'),
+                ("the Python helper (library) refuses a library folder that links out of the tool root",
+                 python_argv, library_out, 'outside the selected tool root')):
+            ran.unlink(missing_ok=True)
+            code, text, hits = run(argv, {'WL_KERNEL_OUT': str(kernel_out), 'WL_TOOLROOT': str(made)})
+            check(label, code not in (0, 'timeout') and says in text and not hits and not ran.exists(),
+                  f'status {code}, ran outside: {ran.exists()}, trapped {hits}: {text}')
+        # The seed, through the shared helper: its mkfs.vfat a link out of the root.
+        seed_out = work / 'escape-seed'
+        (seed_out / 'usr/sbin').mkdir(parents=True)
+        (seed_out / 'usr/sbin/mkfs.vfat').symlink_to(outside / 'tool')
+        ran.unlink(missing_ok=True)
+        code, text, hits = run(['sh', stage / 'tools/instance/mk-seed.sh'],
+                               {'WL_INSTANCE_DIST': 'debian', 'WL_TOOLROOT': str(seed_out)})
+        check('mk-seed.sh refuses a mkfs.vfat that links out of the tool root (the shared helper)',
+              code not in (0, 'timeout') and 'outside the selected tool root' in text and not hits and not ran.exists(),
+              f'status {code}, trapped {hits}: {text}')
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print(f'clean-machine test: {"PASS" if not failures else "FAIL"} ({count} cases'

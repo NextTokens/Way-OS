@@ -28,6 +28,7 @@ with the fetcher's line, the trap record again empty.
 Uses the selected tool root (WL_TOOLROOT, else local/toolroot-debian). Scratch below local/tmp,
 removed at the end. The last line is the verdict.
 """
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -384,10 +385,29 @@ def main():
         (engine_out / 'drivers/way/engine').mkdir(parents=True)
         module = engine_out / 'drivers/way/engine/way_engine.ko'
 
+        def guest_shaped():
+            """The made-up output shaped as a guest build booted from the pinned image's own kernel
+            (its manifest of every file, its fragment list, its record with that boot-kernel line),
+            as tests/way-tools/run.sh shapes its stand-in kernel: the runners take no other."""
+            files = sorted(str(path.relative_to(engine_out)) for path in engine_out.rglob('*')
+                           if path.is_file() and not path.name.startswith('.way-'))
+            manifest = ''.join(f'{hashlib.sha256((engine_out / name).read_bytes()).hexdigest()}  {name}\n'
+                               for name in files)
+            (engine_out / '.way-guest-manifest').write_text(manifest)
+            (engine_out / '.way-fragments').write_text('')
+            pins = subprocess.run(['sh', '-c', '. "$1"; printf "%s %s %s %s" "$WL_INSTANCE_SHA256" '
+                                   '"$WL_INSTANCE_KERNEL_RELEASE" "$WL_INSTANCE_KERNEL_SHA256" "$WL_INSTANCE_INITRD_SHA256"',
+                                   'pins', ROOT / 'tools/instance/debian/image.env'],
+                                  capture_output=True, text=True, check=True).stdout.split()
+            (engine_out / '.way-guest-built').write_text(
+                'boot-kernel debian-image image={} release={} bzImage={} initrd={}\n'.format(*pins) +
+                f'manifest {hashlib.sha256(manifest.encode()).hexdigest()}\n')
+            return len(pins) == 4
+
         def assembled(source):
             (work / 'module.s').write_text(source)
             done = root_tool('usr/bin/x86_64-linux-gnu-as', '-o', module, work / 'module.s')
-            return done.returncode == 0
+            return done.returncode == 0 and guest_shaped()
 
         argv = ['sh', engine / 'tests/way-engine/run.sh']
         cases = (
@@ -401,12 +421,23 @@ def main():
              '.text\n.globl f\nf:\n nop\n ret\n', str(bare), 2, 'has no objdump'),
         )
         for label, source, other_root, want, says in cases:
-            ready = assembled(source) if source else (module.write_bytes(b'not an object\n' * 64) or True)
+            ready = assembled(source) if source else (module.write_bytes(b'not an object\n' * 64), guest_shaped())[1]
             extra = {'WL_KERNEL_OUT': str(engine_out), **({'WL_TOOLROOT': other_root} if other_root else {})}
             code, text, hits = run(argv, extra)
             reached = 'stub: the payload build was reached' in text
             check(label, ready and code == want and not hits and says in text and reached == (want == 3),
                   f'status {code}, trapped {hits}: {text}')
+
+        # 4e. The hook comparison's copy staged alone (as the builder guest gets it, no tools/ beside
+        # it), here on the build machine: refused, never the machine's binutils.
+        lone = work / 'lone/payload'
+        lone.mkdir(parents=True)
+        shutil.copy2(ROOT / 'tests/way-hook/compare-off.py', lone / 'compare-off.py')
+        argv = [sys.executable, '-B', '-c', script, lone / 'compare-off.py', f'{lib}/crt1.o', work]
+        code, text, hits = run(argv, {'WL_KERNEL_OUT': str(kernel_out)})
+        check("the hook comparison's lone copy refuses outside a builder guest, none from PATH",
+              code not in (0, 'timeout') and not hits and 'this is no builder guest' in text,
+              f'status {code}, trapped {hits}: {text}')
 
         # 5. The EFI partition check of a rewritten disk (image/reproducible.py check_rewritten_filesystems,
         # its fsck.fat), on the ESP of 1b.

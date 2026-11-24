@@ -36,6 +36,10 @@ here and boots none:
                        tests/way-kshutdown/run.sh, tests/way-redteam/run-rt.sh,
                        tests/way-redteam2/run.sh) stop at the boot check: nothing booted, no
                        verdict, no console to judge.
+The kernel tree whose UAPI headers the suites' cases take is the project's: WL_KERNEL_SRC when set,
+otherwise the checkout's linux/ (a worktree has none); neither, and the test stops with one line
+naming both, before any case. Its own cases: a worktree without linux/ takes WL_KERNEL_SRC, a
+checkout with linux/ and nothing set takes it, and neither is refused.
 Run: python3 -I tests/way-reprobuild/kernel_boot_test.py (also run by selftest.py).
 """
 import hashlib
@@ -77,7 +81,20 @@ def host_output(path):
     return path
 
 
+def kernel_tree(environ, root):
+    """The kernel tree: WL_KERNEL_SRC when set, otherwise root's linux/; refused (SystemExit, one
+    line) when that tree has no UAPI headers, the files the suites' cases copy."""
+    raw = environ.get('WL_KERNEL_SRC')
+    tree = Path(raw) if raw else Path(root) / 'linux'
+    if not (tree / 'include/uapi/linux/lsm.h').is_file():
+        raise SystemExit(f'kernel-boot test: no kernel tree at {tree} (WL_KERNEL_SRC '
+                         + (f'is {raw}' if raw else f'is unset and {Path(root) / "linux"} has none')
+                         + '): set WL_KERNEL_SRC to the kernel tree, or give the checkout its linux/')
+    return tree
+
+
 def main(work=None):
+    kernel = kernel_tree(os.environ, ROOT)
     builder = load('kernel_builder_test')
     image_kernel = load('image_kernel')
     parent = Path(work) if work else ROOT / 'local/tmp/way-reprobuild'
@@ -136,6 +153,25 @@ def main(work=None):
 
         def case(name, ok, detail):
             (passed if ok else failures).append(name if ok else f'{name}: {detail}')
+
+        # Which kernel tree: a worktree without linux/ takes WL_KERNEL_SRC; a checkout with linux/
+        # and nothing set takes its own; neither is refused with one line.
+        trees = scratch / 'trees'
+        for tree in (trees / 'set', trees / 'checkout/linux'):
+            (tree / 'include/uapi/linux').mkdir(parents=True)
+            (tree / 'include/uapi/linux/lsm.h').write_text('/* fixture */\n')
+        (trees / 'worktree').mkdir()
+        got = kernel_tree({'WL_KERNEL_SRC': str(trees / 'set')}, trees / 'worktree')
+        case('a worktree without linux/ and WL_KERNEL_SRC set takes WL_KERNEL_SRC', got == trees / 'set', str(got))
+        got = kernel_tree({}, trees / 'checkout')
+        case("a checkout with linux/ and nothing set takes its linux/", got == trees / 'checkout/linux', str(got))
+        for label, environ in (('nothing set', {}), ('WL_KERNEL_SRC naming no tree', {'WL_KERNEL_SRC': str(trees / 'none')})):
+            try:
+                kernel_tree(environ, trees / 'worktree')
+                case(f'a worktree without linux/ and {label} is refused', False, 'taken')
+            except SystemExit as refusal:
+                case(f'a worktree without linux/ and {label} is refused', 'no kernel tree at' in str(refusal)
+                     and 'WL_KERNEL_SRC' in str(refusal), str(refusal))
 
         def refused(name, argv, why='', **extra):
             result, booted, built = run(argv, **extra)
@@ -266,7 +302,7 @@ def main(work=None):
             (host / ko).write_bytes(b'a stand-in module')
         headers = scratch / 'headers'
         (headers / 'include/uapi/linux').mkdir(parents=True)
-        uapi = ROOT / 'linux/include/uapi/linux'
+        uapi = kernel / 'include/uapi/linux'
         for header in [uapi / 'lsm.h', uapi / 'landlock.h'] + sorted(uapi.glob('way*.h')):
             shutil.copyfile(header, headers / 'include/uapi/linux' / header.name)
         for name, argv in (('tests/way-redteam3/run.sh (judge.sh connector)', ['sh', 'tests/way-redteam3/run.sh']),

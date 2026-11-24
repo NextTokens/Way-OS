@@ -3,10 +3,13 @@
 """Host cases: the programs a clean Debian 13 machine does not have are the selected tool root's,
 and a tool root without one fails closed with a line; none is taken from the machine's PATH.
 
-The programs: mtools (tools/instance/mk-seed.sh, image/secureboot/disk.py), the TPM emulator
-(tools/run-vm.sh, through tools/toolroot-bin/swtpm), dconf and GLib's schema compiler (the brand
-suite's fixtures, tests/way-brand/check_test.py) and binutils (tests/way-linkpolicy/cases.py,
-tests/way-interface/common.sh, tests/way-hook/compare-off.py).
+The programs: mtools (tools/instance/mk-seed.sh, image/secureboot/disk.py also as the release
+builder guest's step runs it, image/brand-check.py), dosfstools (mk-seed.sh,
+tests/way-release/fixtures.py), the TPM emulator (tools/run-vm.sh, through
+tools/toolroot-bin/swtpm), dconf and GLib's schema compiler (the brand suite's fixtures,
+tests/way-brand/check_test.py) and binutils (tests/way-linkpolicy/cases.py,
+tests/way-interface/common.sh, tests/way-hook/compare-off.py, tests/way-engine/run.sh's register
+check, which must also stop when the disassembly fails).
 
 Every case runs with a trap folder first on PATH. It holds each of those names; a trap takes the
 same name from a later PATH entry that is not one of the machine's folders (tools/toolroot-bin,
@@ -21,6 +24,7 @@ removed at the end. The last line is the verdict.
 """
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import struct
@@ -29,7 +33,8 @@ import sys
 import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
-TRAPPED = ('mcopy', 'mmd', 'mdir', 'mtype', 'mformat', 'mtools', 'swtpm', 'dconf', 'glib-compile-schemas',
+TRAPPED = ('mcopy', 'mmd', 'mdir', 'mtype', 'mformat', 'mtools', 'mkfs.vfat', 'mkfs.fat', 'swtpm', 'dconf',
+           'glib-compile-schemas',
            'readelf', 'nm', 'objcopy', 'objdump')
 TRAP = r'''#!/bin/sh
 # A program this machine is taken not to have.
@@ -149,6 +154,16 @@ def main():
         seed.unlink(missing_ok=True)
         code, text, hits = run(['sh', stage / 'tools/instance/mk-seed.sh'],
                                {'WL_INSTANCE_DIST': 'debian', 'WL_TOOLROOT': str(bare)})
+        check('mk-seed.sh refuses a tool root without dosfstools, before the seed',
+              refused(code, text, hits, 'has no mkfs.vfat (dosfstools)', 'fetch-toolroot') and not seed.exists(),
+              f'status {code}, trapped {hits}: {text}')
+        # A root with dosfstools and no mtools.
+        fat_only = work / 'fat-only-root'
+        (fat_only / 'usr/sbin').mkdir(parents=True)
+        shutil.copyfile(root / 'usr/sbin/mkfs.fat', fat_only / 'usr/sbin/mkfs.vfat')
+        (fat_only / 'usr/sbin/mkfs.vfat').chmod(0o755)
+        code, text, hits = run(['sh', stage / 'tools/instance/mk-seed.sh'],
+                               {'WL_INSTANCE_DIST': 'debian', 'WL_TOOLROOT': str(fat_only)})
         check('mk-seed.sh refuses a tool root without mtools, before the seed',
               refused(code, text, hits, 'has no mcopy (mtools)', 'fetch-toolroot') and not seed.exists(),
               f'status {code}, trapped {hits}: {text}')
@@ -181,6 +196,60 @@ def main():
               f'mkfs.fat {made.returncode} {made.stderr}; status {code}, trapped {hits}: {text}')
         code, text, hits = run(argv, {'WL_TOOLROOT': str(bare)})
         check('disk.py refuses a tool root without mtools', refused(code, text, hits, 'has no mcopy (mtools)', 'fetch-toolroot'),
+              f'status {code}, trapped {hits}: {text}')
+
+        # 1c. The release builder guest's re-signing (tools/release/guest-release.sh): resign-image.py
+        # with that step's own assignments, in a copy of the tree as the guest has it (tracked files
+        # only, no local/): its ESP copies take the guest's own system (/) as the tool root.
+        line = [text_line for text_line in (ROOT / 'tools/release/guest-release.sh').read_text().splitlines()
+                if 'python3 tools/release/resign-image.py' in text_line]
+        assigned = dict(re.findall(r'\b([A-Z][A-Z0-9_]*)=([^\s$][^\s]*)', line[0].split('python3', 1)[0])) if line else {}
+        tree = work / 'guest-tree'
+        (tree / 'image').mkdir(parents=True)
+        shutil.copytree(ROOT / 'tools', tree / 'tools', symlinks=True)
+        shutil.copytree(ROOT / 'image/secureboot', tree / 'image/secureboot', symlinks=True)
+        script = ('import sys; sys.path.insert(0, "image/secureboot"); import disk\n'
+                  'try:\n    print("program", disk.mcopy())\nexcept ValueError as error:\n    print("refused", error)\n')
+        code, text, hits = run([sys.executable, '-B', '-c', script], assigned, cwd=tree)
+        check("the release guest's re-signing takes the guest's own system as its tool root",
+              len(line) == 1 and assigned.get('WL_TOOLROOT') == '/' and code == 0 and not hits and
+              (text.startswith('program /usr/bin/mcopy') or text.startswith('refused the selected tool root / ')),
+              f'line {line}, assigned {assigned}, status {code}, trapped {hits}: {text}')
+
+        # 1d. The brand check's EFI partition reader (image/brand-check.py's run_tool, as esp_paths and
+        # esp_file call it), on the ESP of 1b.
+        offset = first * 512
+        script = ('import importlib.util, os, sys\n'
+                  'spec = importlib.util.spec_from_file_location("bc", sys.argv[1])\n'
+                  'bc = importlib.util.module_from_spec(spec); spec.loader.exec_module(bc)\n'
+                  'env = {**os.environ, "MTOOLS_SKIP_CHECK": "1"}\n'
+                  'try:\n'
+                  '    listing = bc.run_tool(["mdir", "-i", sys.argv[2], "-/", "-b", "::/"], writes=0, cwd=sys.argv[3], env=env)\n'
+                  '    data = bc.run_tool(["mtype", "-i", sys.argv[2], "::/IN.TXT"], writes=0, cwd=sys.argv[3], env=env)\n'
+                  '    print("read", listing.decode().split(), repr(data))\n'
+                  'except bc.Refused as error:\n'
+                  '    print("refused", error)\n')
+        argv = [sys.executable, '-B', '-c', script, ROOT / 'image/brand-check.py', f'{raw}@@{offset}', work]
+        code, text, hits = run(argv)
+        check("the brand check reads the EFI partition with the tool root's mdir and mtype, none from PATH",
+              code == 0 and not hits and "::/IN.TXT" in text and "'way\\n'" in text, f'status {code}, trapped {hits}: {text}')
+        code, text, hits = run(argv, {'WL_TOOLROOT': str(bare)})
+        check('the brand check refuses a tool root without mtools',
+              code == 0 and not hits and text.strip() == 'refused mdir is not in the selected tool root',
+              f'status {code}, trapped {hits}: {text}')
+
+        # 1e. The release fixtures' FAT file systems (tests/way-release/fixtures.py's fat_image, with no
+        # member: its mkfs.vfat alone).
+        script = ('import sys; sys.path.insert(0, sys.argv[1]); import fixtures\n'
+                  'made = fixtures.fat_image(sys.argv[2], {}, size=34 * 1024 * 1024)\n'
+                  'print("made", made.read_bytes()[82:90])\n')
+        argv = [sys.executable, '-B', '-c', script, ROOT / 'tests/way-release', work / 'fixture.fat']
+        code, text, hits = run(argv)
+        check("the release fixtures make FAT file systems with the tool root's mkfs.vfat, none from PATH",
+              code == 0 and not hits and "made b'FAT32   '" in text, f'status {code}, trapped {hits}: {text}')
+        code, text, hits = run(argv, {'WL_TOOLROOT': str(bare)})
+        check('the release fixtures refuse a tool root without dosfstools',
+              refused(code, text, hits, 'has no mkfs.vfat (dosfstools)', 'fetch-toolroot'),
               f'status {code}, trapped {hits}: {text}')
 
         # 2. The TPM emulator of a WL_VM_TPM=1 run: run-vm.sh's own swtpm line, with its PATH
@@ -292,6 +361,46 @@ def main():
         code, text, hits = run(argv, {'WL_KERNEL_OUT': str(kernel_out), 'WL_TOOLROOT': str(bare)})
         check('the hook comparison refuses a tool root without objdump',
               refused(code, text, hits, 'has no objdump', 'fetch-toolroot'), f'status {code}, trapped {hits}: {text}')
+
+        # 4d. The engine's register check (tests/way-engine/run.sh, before its payload is built): in a
+        # staged copy whose payload builder is a stub that says it was reached, on made-up modules
+        # assembled here with the tool root's assembler.
+        engine = work / 'engine'
+        (engine / 'tests').mkdir(parents=True)
+        shutil.copytree(ROOT / 'tools', engine / 'tools', symlinks=True)
+        shutil.copytree(ROOT / 'tests/way-engine', engine / 'tests/way-engine', symlinks=True)
+        (engine / 'tests/way-engine/build.sh').write_text('echo "stub: the payload build was reached" >&2\nexit 3\n')
+        (engine / 'local').mkdir()
+        (engine / 'local/toolroot-debian').symlink_to(root)
+        engine_out = work / 'engine-out'
+        (engine_out / 'arch/x86/boot').mkdir(parents=True)
+        (engine_out / 'arch/x86/boot/bzImage').write_bytes(b'')
+        (engine_out / 'drivers/way/engine').mkdir(parents=True)
+        module = engine_out / 'drivers/way/engine/way_engine.ko'
+
+        def assembled(source):
+            (work / 'module.s').write_text(source)
+            done = root_tool('usr/bin/x86_64-linux-gnu-as', '-o', module, work / 'module.s')
+            return done.returncode == 0
+
+        argv = ['sh', engine / 'tests/way-engine/run.sh']
+        cases = (
+            ("the engine check finds a vector register with the tool root's objdump, none from PATH",
+             '.text\n.globl f\nf:\n movaps %xmm0, %xmm1\n ret\n', None, 1, 'uses a floating-point or vector register'),
+            ("the engine check passes an integer-only module with the tool root's objdump",
+             '.text\n.globl f\nf:\n nop\n ret\n', None, 3, 'uses no floating-point or vector register'),
+            ('the engine check stops when the disassembly fails (not an object), not judging it',
+             None, None, 2, 'could not be disassembled'),
+            ('the engine check refuses a tool root without objdump',
+             '.text\n.globl f\nf:\n nop\n ret\n', str(bare), 2, 'has no objdump'),
+        )
+        for label, source, other_root, want, says in cases:
+            ready = assembled(source) if source else (module.write_bytes(b'not an object\n' * 64) or True)
+            extra = {'WL_KERNEL_OUT': str(engine_out), **({'WL_TOOLROOT': other_root} if other_root else {})}
+            code, text, hits = run(argv, extra)
+            reached = 'stub: the payload build was reached' in text
+            check(label, ready and code == want and not hits and says in text and reached == (want == 3),
+                  f'status {code}, trapped {hits}: {text}')
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print(f'clean-machine test: {"PASS" if not failures else "FAIL"} ({count} cases'

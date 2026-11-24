@@ -7,10 +7,14 @@ One line per file:
   <file>: debian <package> <version> <arch> deb-sha256=<digest>
       the file (by physical path) lies in the selected tool root (WL_TOOLROOT as env.sh resolves
       it; default local/toolroot-debian), in the part a MANIFEST describes (the host part, or
-      guest/, kernel-rust/, host-run/), and its bytes equal that member of the .deb whose
-      SHA-256 the MANIFEST records (the archive file in the verified download cache,
+      guest/, kernel-rust/, host-run/, host-loader/), and its bytes equal that member of the
+      .deb whose SHA-256 the MANIFEST records (the archive file in the verified download cache,
       local/downloads/debian-toolroot, digest checked again here). A link member is followed
       to the regular member it names.
+  <file>: debian <package> <version> <arch> deb-sha256=<digest> rewritten-for=<location>
+      the same, for a file tools/fetch-toolroot.py rewrote to the root's own loader
+      (host-loader/SEALED lists it): its bytes equal that member's with the same rewrite
+      applied again for the location SEALED records (tools/toolroot-loader.py).
   <file>: machine | <reason>
       anything else (outside the tool root, no package carries it, or the bytes differ).
 Exit status 0 only when every file is debian.
@@ -29,7 +33,18 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
-PARTS = ('host-run', 'kernel-rust', 'guest', '')
+PARTS = ('host-run', 'kernel-rust', 'guest', 'host-loader', '')
+
+
+def _load_loader():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('toolroot_loader', HERE / 'toolroot-loader.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+host_loader = _load_loader()
 
 
 def selected_root():
@@ -102,6 +117,12 @@ def origin(file, root, cache, tars):
         rel = physical.relative_to(root)
     except ValueError:
         return False, f'machine | outside the selected tool root {root}'
+    if 'sealed' not in tars:
+        try:
+            tars['sealed'] = host_loader.read_sealed(root)
+        except (OSError, ValueError, host_loader.Refusal):
+            tars['sealed'] = (None, {})
+    location, sealed = tars['sealed']
     for part in PARTS:
         if part and not str(rel).startswith(part + '/'):
             continue
@@ -142,8 +163,15 @@ def origin(file, root, cache, tars):
                         break
                 if member is None or not member.isfile():
                     continue
-                if hashlib.sha256(tar.extractfile(member).read()).hexdigest() == want:
+                data = tar.extractfile(member).read()
+                if hashlib.sha256(data).hexdigest() == want:
                     return True, f'debian {package} {version} {arch} deb-sha256={digest}'
+                record = sealed.get(str(rel))
+                if record and record == (want, hashlib.sha256(data).hexdigest()):
+                    rewritten = host_loader.expected(data, str(rel), location)
+                    if rewritten is not None and hashlib.sha256(rewritten).hexdigest() == want:
+                        return True, (f'debian {package} {version} {arch} deb-sha256={digest} '
+                                      f'rewritten-for={location}')
         if part:
             break
     return False, 'machine | no pinned package of the tool root carries these bytes'

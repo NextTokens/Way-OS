@@ -346,3 +346,64 @@ libdconf1
 # suite and tests/way-tools/socket_paths_test.py), started through tools/toolroot-run.sh.
 strace
 libunwind8
+
+# The host section's and the kernel-rust section's own loader, C library and every other library
+# their programs load that neither section carries (from each program's and library's DT_NEEDED
+# entries), unpacked under <root>/host-loader. Off env.sh's paths: in the host section's library
+# folder they would shadow the machine's own for the machine's programs there. tools/fetch-toolroot.py
+# rewrites every program of both sections to this loader and a run path of the section's folders
+# and this one (tools/toolroot-loader.py), and refuses the root when a needed library is in none.
+[host-loader]
+# The C library and its loader (libc.so.6, libm.so.6, ld-linux-x86-64.so.2): every program.
+libc6
+# The C++ runtime: GCC's cc1 and lto1, the LLVM tools and libraries, rustc's driver, gprofng.
+libgcc-s1
+libstdc++6
+# LLVM 19 (the host section) and LLVM 22 (kernel-rust): libffi, libedit (with its libbsd0,
+# libmd0, libtinfo6).
+libffi8
+libedit2
+libbsd0
+libmd0
+libtinfo6
+# gprofng of binutils.
+libgprofng0
+# libcurl (bindgen's and cargo's) and libgit2 (cargo's): TLS, Kerberos, LDAP, IDN, PSL, SSH,
+# HTTP/2, RTMP, brotli, PCRE2 and SQLite.
+libbrotli1
+libgnutls30t64
+libp11-kit0
+libtasn1-6
+libnettle8t64
+libhogweed6t64
+libunistring5
+libidn2-0
+libgssapi-krb5-2
+libkrb5-3
+libk5crypto3
+libkrb5support0
+libkeyutils1
+libldap2
+libsasl2-2
+libnghttp2-14
+libpsl5t64
+librtmp1
+libssh2-1t64
+libpcre2-8-0
+libsqlite3-0
+# libdw (pahole's) needs libbz2.
+libbz2-1.0
+# systemd's programs and libsystemd-shared, libpam (audit), e2fsprogs' and libmicrohttpd's
+# needs: ACL, AppArmor, audit (with libcap-ng0), blkid, capabilities, crypt, mount, seccomp,
+# SELinux, UUID.
+libacl1
+libapparmor1
+libaudit1
+libcap-ng0
+libblkid1
+libcap2
+libcrypt1
+libmount1
+libseccomp2
+libselinux1
+libuuid1

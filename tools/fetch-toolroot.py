@@ -36,6 +36,7 @@ KERNEL_RUST_SECTION = '[kernel-rust]'
 KERNEL_RUST_DIR = 'kernel-rust'
 HOST_RUN_SECTION = '[host-run]'
 HOST_RUN_DIR = 'host-run'
+HOST_LOADER_SECTION = '[host-loader]'
 # QEMU's built-in folders (its firmware path, data folder and module folder), as Debian builds
 # it. QEMU moves them all under <the folder of its executable>/qemu-bundle when that folder
 # exists; run through the section's loader, that executable is the loader, in
@@ -59,6 +60,8 @@ def load(name, filename):
 
 fetcher = load('fetch_debian_sources', 'fetch-debian-sources.py')
 check = fetcher.check
+host_loader = load('toolroot_loader', 'toolroot-loader.py')
+HOST_LOADER_DIR = host_loader.SECTION_DIR
 
 
 def _char_order(ch):
@@ -135,12 +138,18 @@ def read_package_parts(path):
     line '[host-run]' are host programs that run on this machine through their OWN Debian
     loader and C library (tools/toolroot-run.sh): the program, every library it loads and
     libc6, unpacked under <root>/host-run, off env.sh's paths, so neither the machine's
-    loader nor its libraries are ever used for them. Each section at most once, none empty.
-    Returns {'host': [...], 'guest': [...], 'kernel-rust': [...], 'host-run': [...]}.
+    loader nor its libraries are ever used for them. Names after the line '[host-loader]'
+    are the loader, the C library and every other library that the host section's and the
+    kernel-rust section's programs load and those sections do not carry, unpacked under
+    <root>/host-loader, off env.sh's paths (they would shadow the machine's own for the
+    machine's programs there); the programs of both sections are rewritten to that loader
+    and those folders (tools/toolroot-loader.py). Each section at most once, none empty.
+    Returns {'host': [...], 'guest': [...], 'kernel-rust': [...], 'host-run': [...],
+    'host-loader': [...]}.
     """
     raw = check.small(path, 65536).decode('utf-8')
     sections = {GUEST_SECTION: 'guest', KERNEL_RUST_SECTION: 'kernel-rust',
-                HOST_RUN_SECTION: 'host-run'}
+                HOST_RUN_SECTION: 'host-run', HOST_LOADER_SECTION: 'host-loader'}
     parts, current, seen = {'host': []}, 'host', set()
     for line in raw.splitlines():
         text = line.split('#', 1)[0].strip()
@@ -159,6 +168,11 @@ def read_package_parts(path):
     for marker, name in sections.items():
         check.require(name not in parts or bool(parts[name]), f'empty {marker} section')
         parts.setdefault(name, [])
+    # A [host-loader] package also in a section it serves would be two copies of one library
+    # on one run path.
+    for name in ('host', 'kernel-rust'):
+        both = sorted(set(parts['host-loader']) & set(parts[name]))
+        check.require(not both, f'in [host-loader] and in the {name} section: {" ".join(both)}')
     return parts
 
 
@@ -315,13 +329,17 @@ def make_qemu_bundle(run_dir):
 
 
 def unpack_root(resolved, cache, dest, repo, guest_resolved=(), kernel_rust_resolved=(),
-                host_run_resolved=()):
+                host_run_resolved=(), host_loader_resolved=(), location=None):
     """Verify every cached .deb and unpack into a fresh directory atomically.
 
     The guest runtime's packages are unpacked under <root>/guest, the kernel Rust compiler's
-    under <root>/kernel-rust, the own-loader host programs' under <root>/host-run, each with
-    its own MANIFEST there."""
+    under <root>/kernel-rust, the own-loader host programs' under <root>/host-run, the host
+    section's loader and libraries under <root>/host-loader, each with its own MANIFEST there.
+    With a [host-loader] section, the host and kernel-rust programs are rewritten to that loader
+    for a root at <location> (default: <dest>), and every library they need must be found in
+    their run paths (tools/toolroot-loader.py), else nothing is installed."""
     dest = verify_destination(dest, repo)
+    location = str(dest) if location is None else location
     dest.parent.mkdir(parents=True, exist_ok=True)
     staging = dest.parent / f'.{dest.name}.staging-{os.getpid()}'
     if staging.exists() or staging.is_symlink():
@@ -386,6 +404,15 @@ def unpack_root(resolved, cache, dest, repo, guest_resolved=(), kernel_rust_reso
             (run_dir / 'MANIFEST').write_text(''.join(run_lines), encoding='ascii')
             make_qemu_bundle(run_dir)
 
+        sealed = []
+        if host_loader_resolved:
+            loader_dir = staging / HOST_LOADER_DIR
+            check.require(not loader_dir.exists() and not loader_dir.is_symlink(),
+                          f'a host package already made {HOST_LOADER_DIR}/')
+            loader_dir.mkdir(mode=0o755)
+            loader_lines = _unpack(host_loader_resolved, loader_dir)
+            (loader_dir / 'MANIFEST').write_text(''.join(loader_lines), encoding='ascii')
+
         # pkg-config is the name Kbuild asks for.
         pkgconfig = staging / 'usr/bin/pkg-config'
         if not pkgconfig.exists() and not pkgconfig.is_symlink() and (staging / 'usr/bin/pkgconf').exists():
@@ -400,6 +427,13 @@ def unpack_root(resolved, cache, dest, repo, guest_resolved=(), kernel_rust_reso
                     dangling.append(f'{link.name} -> {os.readlink(link)}')
 
         (staging / 'MANIFEST').write_text(''.join(manifest_lines), encoding='ascii')
+
+        if host_loader_resolved:
+            try:
+                sealed = host_loader.seal_tree(staging, location)
+                host_loader.check_closure(staging, location)
+            except host_loader.Refusal as refusal:
+                raise check.Refusal(str(refusal)) from None
 
         for root, _dirs, files in os.walk(staging):
             for fname in files:
@@ -421,14 +455,14 @@ def unpack_root(resolved, cache, dest, repo, guest_resolved=(), kernel_rust_reso
             raise
         if backup is not None and backup.exists():
             shutil.rmtree(backup)
-        return unpacked_bytes, dangling
+        return unpacked_bytes, dangling, sealed
     except BaseException:
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
         raise
 
 
-def run(packages_file, pin_file, cache, dest, repo, offline=False, plan_only=False):
+def run(packages_file, pin_file, cache, dest, repo, offline=False, plan_only=False, location=None):
     parts = read_package_parts(packages_file)
     names, guest_names = parts['host'], parts['guest']
     cache.mkdir(parents=True, exist_ok=True)
@@ -437,9 +471,11 @@ def run(packages_file, pin_file, cache, dest, repo, offline=False, plan_only=Fal
     guest_resolved, debs_bytes = resolve_packages(guest_names, binaries, debs_bytes)
     kernel_rust_resolved, debs_bytes = resolve_packages(parts['kernel-rust'], binaries, debs_bytes)
     host_run_resolved, debs_bytes = resolve_packages(parts['host-run'], binaries, debs_bytes)
+    host_loader_resolved, debs_bytes = resolve_packages(parts['host-loader'], binaries, debs_bytes)
     # Each archive file is fetched once, whichever sections name it.
     to_fetch, seen_files = [], set()
-    for item in resolved + guest_resolved + kernel_rust_resolved + host_run_resolved:
+    for item in (resolved + guest_resolved + kernel_rust_resolved + host_run_resolved +
+                 host_loader_resolved):
         if item['filename'] not in seen_files:
             seen_files.add(item['filename'])
             to_fetch.append(item)
@@ -457,16 +493,19 @@ def run(packages_file, pin_file, cache, dest, repo, offline=False, plan_only=Fal
             if fetch_verified(url, target, proof, cache):
                 fetched_files += 1
                 fetched_bytes += item['size']
-    unpacked_bytes, dangling = 0, []
+    unpacked_bytes, dangling, sealed = 0, [], []
     if not plan_only:
-        unpacked_bytes, dangling = unpack_root(resolved, cache, dest, repo, guest_resolved,
-                                               kernel_rust_resolved, host_run_resolved)
+        unpacked_bytes, dangling, sealed = unpack_root(
+            resolved, cache, dest, repo, guest_resolved, kernel_rust_resolved, host_run_resolved,
+            host_loader_resolved, location)
     return {
         'snapshot': snapshot,
         'resolved': resolved,
         'guest_resolved': guest_resolved,
         'kernel_rust_resolved': kernel_rust_resolved,
         'host_run_resolved': host_run_resolved,
+        'host_loader_resolved': host_loader_resolved,
+        'sealed': sealed,
         'debs_bytes': debs_bytes,
         'unpacked_bytes': unpacked_bytes,
         'fetched_files': fetched_files,
@@ -481,12 +520,23 @@ def main():
     parser.add_argument('--pins', type=Path, default=REPO / 'tools/instance/debian/archive-pins')
     parser.add_argument('--cache', type=Path, default=REPO / 'local/downloads/debian-toolroot')
     parser.add_argument('--root', type=Path, default=REPO / 'local/toolroot-debian')
+    parser.add_argument('--final-root', type=Path, default=None,
+                        help='the absolute path the root will have when it is used, which its '
+                             'host programs name as their loader\'s (default: --root); for a root '
+                             'fetched beside the one it will replace')
     parser.add_argument('--offline', action='store_true')
     parser.add_argument('--plan-only', action='store_true')
     args = parser.parse_args()
     try:
+        location = None
+        if args.final_root is not None:
+            location = str(args.final_root)
+            host_loader.check_location(location)
         result = run(args.packages, args.pins, args.cache, args.root, REPO,
-                     offline=args.offline, plan_only=args.plan_only)
+                     offline=args.offline, plan_only=args.plan_only, location=location)
+    except host_loader.Refusal as failure:
+        print(f'fetch-toolroot: refused: {failure}', file=sys.stderr)
+        return 1
     except (check.Refusal, OSError, UnicodeError, ValueError, error.URLError,
             MemoryError, RecursionError, lzma.LZMAError, zlib.error,
             subprocess.TimeoutExpired, TimeoutError, EOFError, KeyError, TypeError) as failure:
@@ -495,13 +545,15 @@ def main():
     for link in result['dangling']:
         print(f'fetch-toolroot: warning: dangling library link {link}', file=sys.stderr)
     print('fetch-toolroot: snapshot={snapshot} packages={count} guest_packages={guest} '
-          'kernel_rust_packages={kernel_rust} host_run_packages={host_run} debs_bytes={debs} '
+          'kernel_rust_packages={kernel_rust} host_run_packages={host_run} '
+          'host_loader_packages={host_loader} sealed_files={sealed} debs_bytes={debs} '
           'unpacked_bytes={unpacked} fetched_files={fetched} fetched_bytes={fetched_bytes} '
           'root={root}'.format(
               snapshot=result['snapshot'], count=len(result['resolved']),
               guest=len(result['guest_resolved']),
               kernel_rust=len(result['kernel_rust_resolved']),
               host_run=len(result['host_run_resolved']),
+              host_loader=len(result['host_loader_resolved']), sealed=len(result['sealed']),
               debs=result['debs_bytes'], unpacked=result['unpacked_bytes'],
               fetched=result['fetched_files'], fetched_bytes=result['fetched_bytes'],
               root=args.root))

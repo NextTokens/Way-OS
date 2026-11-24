@@ -30,6 +30,8 @@ from compare_ext4 import compare, load_excludes  # noqa: E402
 from reproducible import (restore_fractional_mtimes, rewrite_uuid_references,
                           same_extent, sized_file, uuid_matches, fat_owners)  # noqa: E402
 import disk_peak  # noqa: E402
+sys.path.insert(0, str(ROOT / 'tools'))
+import toolroot_select  # noqa: E402
 
 DEBUGFS = TOOLROOT / 'usr/sbin/debugfs'
 MKE2FS = TOOLROOT / 'usr/sbin/mke2fs'
@@ -264,8 +266,9 @@ def main():
             shutil.copyfile(base, root_real)
             shutil.copyfile(base, boot_real)
             sized_file(fat_real, 64 * mib)
-            subprocess.run(['mkfs.fat', '-F', '32', '-s', '1', str(fat_real)],
-                           check=True, capture_output=True)
+            # The selected tool root's mkfs.fat, by path: a clean Debian machine has no dosfstools.
+            subprocess.run([toolroot_select.program('usr/sbin/mkfs.fat', 'mkfs.fat (dosfstools)'),
+                            '-F', '32', '-s', '1', str(fat_real)], check=True, capture_output=True)
             sized_file(raw_real, 133 * mib)
             with raw_real.open('r+b') as stream:
                 header = bytearray(512)

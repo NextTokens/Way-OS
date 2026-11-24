@@ -227,10 +227,13 @@ def set_root_owned(partition, guest, epoch):
 
 
 def fat_image(path, files, size=40 * MIB):
-    """A FAT32 filesystem holding {path: bytes}."""
+    """A FAT32 filesystem holding {path: bytes}, made by the selected tool root's mkfs.vfat
+    (tools/toolroot_select.py), by path: a clean Debian machine has no dosfstools."""
     with open(path, 'wb') as target:
         target.truncate(size)
-    run('mkfs.vfat', '-F', '32', '-s', '1', '-S', '512', '-i', '57415931', path)
+    import toolroot_select  # pylint: disable=import-outside-toplevel
+    run(toolroot_select.program('usr/sbin/mkfs.vfat', 'mkfs.vfat (dosfstools)'),
+        '-F', '32', '-s', '1', '-S', '512', '-i', '57415931', path)
     made = set()
     holder = Path(str(path) + '.member')
     for name, data in files.items():

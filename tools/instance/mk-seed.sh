@@ -9,9 +9,10 @@
 # tools/instance/base.sh) under way/, which the first boot installs. Built
 # with mkfs.vfat and mtools, so no root and no
 # mounting. Run: sh tools/instance/mk-seed.sh (WL_INSTANCE_DIST: the base)
-# mcopy and mmd are the selected tool root's mtools (tools/toolroot-select.sh), by path, never
-# the machine's: a clean Debian machine has no mtools (the tool root carries them). A tool root
-# without them stops the seed before anything is written, with the fetcher's line.
+# mkfs.vfat (dosfstools), mcopy and mmd (mtools) are the selected tool root's
+# (tools/toolroot-select.sh), by path, never the machine's: a clean Debian machine has neither
+# package (the tool root carries both). A tool root without one stops the seed before anything is
+# written, with the fetcher's line.
 set -eu
 
 WL=$(cd "$(dirname "$0")/../.." && pwd)
@@ -21,25 +22,24 @@ OUT="$INSTANCE_OUT"
 SEED="$OUT/seed.img"
 
 fail() { echo "mk-seed: $*" >&2; exit 1; }
-PATH="$PATH:/usr/sbin:/sbin"
-command -v mkfs.vfat >/dev/null 2>&1 || fail "mkfs.vfat is not on this machine"
 . "$WL/tools/toolroot-select.sh"
 toolroot_select || exit 1
-mtools_program() { # <name>: the selected tool root's <name>, by its physical path inside that root
-    _mt=$(toolroot_program "usr/bin/$1" "$1 (mtools)") || exit 1
-    _mt_real=$(readlink -f -- "$_mt") || fail "$_mt cannot be resolved"
-    case "$_mt_real" in
-    "$WL_TOOLROOT_SELECTED"/*) printf '%s\n' "$_mt" ;;
-    *) fail "$_mt resolves to $_mt_real, outside the selected tool root $WL_TOOLROOT_SELECTED: refused" ;;
+root_program() { # <path in the root> <what>: the selected tool root's file, resolving physically inside it
+    _rp=$(toolroot_program "$1" "$2") || exit 1
+    _rp_real=$(readlink -f -- "$_rp") || fail "$_rp cannot be resolved"
+    case "$_rp_real" in
+    "${WL_TOOLROOT_SELECTED%/}"/*) printf '%s\n' "$_rp" ;;
+    *) fail "$_rp resolves to $_rp_real, outside the selected tool root $WL_TOOLROOT_SELECTED: refused" ;;
     esac
 }
-MCOPY=$(mtools_program mcopy) || exit 1
-MMD=$(mtools_program mmd) || exit 1
+MKFS_VFAT=$(root_program usr/sbin/mkfs.vfat "mkfs.vfat (dosfstools)") || exit 1
+MCOPY=$(root_program usr/bin/mcopy "mcopy (mtools)") || exit 1
+MMD=$(root_program usr/bin/mmd "mmd (mtools)") || exit 1
 
 mkdir -p "$OUT"
 rm -f "$SEED"
 truncate -s 4M "$SEED"
-mkfs.vfat -n CIDATA "$SEED" >/dev/null
+"$MKFS_VFAT" -n CIDATA "$SEED" >/dev/null
 
 # A new instance id makes cloud-init treat the disk it meets as a first boot.
 STAGE="$INSTANCE_SCRATCH/seed"

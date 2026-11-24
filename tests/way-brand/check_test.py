@@ -22,6 +22,7 @@ import subprocess
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / 'tools'))
 import toolroot_path  # noqa: E402,F401  tools/toolroot-bin first in PATH: the tool root's qemu-img
+import toolroot_select  # noqa: E402  the tool root the check takes its mtools from
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
@@ -675,6 +676,35 @@ def tool_path(work, tool=None, how=None):
     return str(folder)
 
 
+def mtools_case(work, tool, how):
+    """(PATH, extra environment) of a case for mdir or mtype, which the check takes from the selected
+    tool root by path: a made-up tool root holding usr/bin/mdir and usr/bin/mtype, `tool` its
+    stand-in for `how` (absent when missing) and the other a copy of the selected root's mtools
+    program (it loads the C library alone); the PATH of the real tools, its qemu-img kept on the
+    real tool root."""
+    real = toolroot_select.selected()
+    root = work / f'root-{tool}-{how}'
+    if root.exists():
+        shutil.rmtree(root)
+    (root / 'usr/bin').mkdir(parents=True)
+    for name in ('mdir', 'mtype'):
+        program = root / 'usr/bin' / name
+        if name != tool:
+            shutil.copyfile(real / 'usr/bin/mtools', program)
+        elif how != 'missing':
+            program.write_text('#!/bin/sh\n' + STAND_INS[how])
+        else:
+            continue
+        program.chmod(0o755)
+    path = Path(tool_path(work, tool, how))
+    converter = path / 'qemu-img'
+    wrapper = os.path.realpath(converter)
+    converter.unlink()
+    converter.write_text(f'#!/bin/sh\nWL_TOOLROOT={real} exec {wrapper} "$@"\n')
+    converter.chmod(0o755)
+    return str(path), {'WL_TOOLROOT': str(root)}
+
+
 def verdict_of(out, reason):
     """Exactly one verdict line, of the fixed form, saying `reason`; no traceback, nothing of a
     stand-in's text."""
@@ -729,6 +759,12 @@ def tool_cases(work):
     check = [sys.executable, '-B', str(ROOT / 'image/brand-check.py'), '--base', 'debian']
 
     def tool_case(tool, how):
+        if tool in ('mdir', 'mtype'):
+            # The selected tool root's mtools, by path: the stand-in is in a made-up root.
+            path, extra = mtools_case(work, tool, how)
+            says = 'is not in the selected tool root' if how == 'missing' else HOW_SAYS[how]
+            run(f'debian-tool-{tool}-{how}', f'{tool} {says}', check + [str(disk)], path, extra=extra)
+            return
         run(f'debian-tool-{tool}-{how}', f'{tool} {HOW_SAYS[how]}', check + [str(disk)], tool_path(work, tool, how))
 
     tool_case('qemu-img', 'refuses')

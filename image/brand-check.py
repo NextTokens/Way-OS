@@ -103,6 +103,7 @@ import sys
 from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parents[1] / 'tools'))
 import toolroot_path  # noqa: E402,F401  tools/toolroot-bin first in PATH: the tool root's qemu-img
+import toolroot_select  # noqa: E402  the tool root's mtools, by path
 
 # Rule A: every signal whose default would end the check ends it through its verdict instead
 # (taken by the module's first lines, when the check runs as a program; until main() runs, one is
@@ -1144,6 +1145,11 @@ class ToolFailed(Refused):
 # nothing. A tool's own text never reaches the verdict. BRAND_CHECK_TOOL_SECONDS and
 # BRAND_CHECK_TOOL_PRINTS in the environment may only LOWER these (the tests' stand-ins).
 TOOLS = {'qemu-img': (1800, 64 * 1024), 'mdir': (120, 16 * 1024 * 1024), 'mtype': (120, ext4.MAX_FILE)}
+# mdir and mtype are the selected tool root's mtools, by path (tools/toolroot_select.py: WL_TOOLROOT;
+# unset, / in a Debian builder guest, else local/toolroot-debian), never the machine's: a clean
+# Debian machine has no mtools. A root without one is that tool's refusal ("is not in the selected
+# tool root"). qemu-img is the name tools/toolroot-bin gives the tool root's converter.
+ROOT_TOOLS = {'mdir': 'usr/bin/mdir', 'mtype': 'usr/bin/mtype'}
 TOOL_ERRORS = 64 * 1024
 # The largest disk image the converter is given: what its header states, at most this.
 IMAGE_MAX = 64 * 1024 ** 3
@@ -1227,6 +1233,11 @@ def run_tool(argv, writes, cwd, env=None):
         resource.setrlimit(resource.RLIMIT_FSIZE, (writes, writes))
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
+    if tool in ROOT_TOOLS:
+        try:
+            argv = [toolroot_select.program(ROOT_TOOLS[tool], f'{tool} (mtools)'), *argv[1:]]
+        except toolroot_select.Missing:
+            raise ToolFailed(tool, 'is not in the selected tool root') from None
     try:
         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, cwd=cwd, env=env, preexec_fn=limits,

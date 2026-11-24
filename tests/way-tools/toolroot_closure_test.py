@@ -521,7 +521,7 @@ class HostLoaderTest(unittest.TestCase):
         for bad in ('relative/root', '/a/../b', '/a:b', '/$ORIGIN', '/a/'):
             with self.assertRaises(loader.Refusal, msg=bad):
                 loader.check_location(bad)
-        loader.check_location('/data/root')
+        loader.check_location(str(self.base / 'root'))
 
     # --- The rewrite on real programs of the root's GCC ---------------------------------------
 

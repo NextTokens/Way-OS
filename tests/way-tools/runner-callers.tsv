@@ -1,0 +1,97 @@
+# Every tracked file with a line, not a comment, that names tools/instance/run-instance.sh or
+# tools/run-vm.sh (documents aside), and how many such lines it has: tests/way-tools/run.sh,
+# section 17, fails a file that is not here, an entry whose file or count is not so, and a kind
+# not named here. A suite's verdict boots through instance_boot or vm_boot of
+# tools/instance/guest-lines.sh, which names neither runner in its caller. The kinds:
+#   runner        the runner, or the helper that runs it
+#   mention       names a runner without running it
+#   fixture       a host case or control of a runner's own verdict
+#   control       a negative control: the run must fail, on a line it names
+#   own-evidence  a verdict on evidence of its own, not through the helper (to be converted;
+#                 a reason in capitals says where it is weaker than the helper)
+# path	lines	kind	reason
+.claude/hooks/test_guard.py	1	mention	names the path in a command it matches as text; runs nothing
+image/build.sh	1	own-evidence	image build: the guest's build lines in this run's output (build-console.py) and the fresh target disk; results of the run its PASS line names
+image/secureboot/build-debian.sh	1	own-evidence	image build: the guest's build lines in this run's output (build-console.py) and the fresh target disk; results of the run its PASS line names
+image/secureboot/build.sh	1	own-evidence	image build: the fresh committed disk and the archives of the run its PASS line names; no console line
+services/agentic/image.sh	2	own-evidence	image build: its Debian path reads the guest's build lines (build-console.py); its Ubuntu path the disk and archives alone
+tests/way-agentic/regressions.sh	2	mention	checks that the stage holds tools/run-vm.sh (git ls-files, test -f); its suites boot through vm_boot
+tests/way-auditload/run.py	1	own-evidence	needs the guest's PASS line in this run's output; finds its run folder by a token of its own
+tests/way-auditlog/regressions.sh	2	mention	checks that the stage holds tools/run-vm.sh (git ls-files, test -f); its suites boot through vm_boot
+tests/way-auditquote/guest-ukis-run.sh	1	own-evidence	one guest line in this run's output, and digests and signatures of the run its PASS line names
+tests/way-debpin/run.sh	1	control	its control mode must fail on the fault's own line; install, layer and gate boot through instance_boot
+tests/way-desktop/drive.py	1	own-evidence	a display walk: its run folder found by a token of its own, screenshots and results judged
+tests/way-desktop/layer-control.sh	1	control	a negative control: the run must fail, with the product's FAILED line on its console
+tests/way-desktop/regressions.sh	2	mention	checks that the stage holds tools/run-vm.sh (git ls-files, test -f); its suites boot through vm_boot
+tests/way-hook/run.sh	1	own-evidence	its judge (verify.py, summarize.py) on the guest's lines in this run's output
+tests/way-image/apparmor-control.sh	1	control	a negative control: the run must fail, with the product's FAILED line on its console
+tests/way-image/index-control.sh	1	control	a negative control: the run must fail, with the product's FAILED line on its console
+tests/way-image/kiosk-control.sh	1	control	a negative control: the run must fail, with the product's FAILED line on its console
+tests/way-image/regressions.sh	2	mention	checks that the stage holds tools/run-vm.sh (git ls-files, test -f); its suites boot through vm_boot
+tests/way-image/scheduler-control.sh	1	control	a negative control: the run must fail, with the product's FAILED line on its console
+tests/way-kshutdown/run.sh	1	own-evidence	the runner fails such a run by design; judge.py and judge-log.sh on this run's output
+tests/way-linkpolicy/debian.sh	1	own-evidence	NOT A GUEST LINE: measured.sh on the results of the run its PASS line names alone (a stale run folder passes it)
+tests/way-linkpolicy/drain.sh	1	own-evidence	the guest's PASS line in this run's output
+tests/way-packages/selftest.py	1	mention	reads the runner's text
+tests/way-phrase/unavailable.py	1	own-evidence	a display walk: its run folder found by a token of its own, screenshots and results judged
+tests/way-prompt/drive.py	1	own-evidence	a display walk: its run folder found by a token of its own, screenshots and results judged
+tests/way-prompt/provision-layer.sh	1	control	its control mode must fail on the check's line, keeping no disk; the layer boots through instance_boot
+tests/way-prompt/regressions.sh	2	mention	checks that the stage holds tools/run-vm.sh (git ls-files, test -f); its suites boot through vm_boot
+tests/way-ratelimit/run.sh	1	own-evidence	the guest's lines in this run's output; its verdict takes a PASS line from anywhere in that output
+tests/way-redteam/engine-fail.sh	1	mention	a negative control run through tests/way-redteam/run-rt.sh; names the runner in a message
+tests/way-redteam/host-test.sh	4	fixture	host case of the runner itself, with a stand-in QEMU: expects its refusals
+tests/way-redteam/judge-test.sh	3	fixture	host case of the runner itself, with a stand-in QEMU: expects its refusals
+tests/way-redteam/run-rt.sh	1	own-evidence	the red-team judge (judge.sh, judge.py) on the guest's lines in this run's output
+tests/way-redteam/run.sh	1	own-evidence	the red-team judge (judge.sh, judge.py) on the guest's lines in this run's output
+tests/way-redteam2/host-test.sh	5	fixture	host case of the runner itself, with a stand-in QEMU: expects its refusals
+tests/way-redteam2/run.sh	1	own-evidence	the red-team judge (judge.sh, judge.py) on the guest's lines in this run's output
+tests/way-redteam3/run-alg.sh	1	own-evidence	the red-team judge (judge.sh, judge.py) on the guest's lines in this run's output
+tests/way-redteam3/run-answer-restarts.sh	1	own-evidence	the red-team judge (judge.sh, judge.py) on the guest's lines in this run's output
+tests/way-redteam3/run-audit-lag-cap.sh	1	own-evidence	the red-team judge (judge.sh, judge.py) on the guest's lines in this run's output
+tests/way-redteam3/run-audit-lag-pending.sh	1	own-evidence	the red-team judge (judge.sh, judge.py) on the guest's lines in this run's output
+tests/way-redteam3/run-audit-live-race.sh	1	own-evidence	the red-team judge (judge.sh, judge.py) on the guest's lines in this run's output
+tests/way-redteam3/run-audit-many-uids.sh	1	own-evidence	the red-team judge (judge.sh, judge.py) on the guest's lines in this run's output
+tests/way-redteam3/run-binfmt.sh	1	own-evidence	the red-team judge (judge.sh, judge.py) on the guest's lines in this run's output
+tests/way-redteam3/run-consent-table.sh	1	own-evidence	the red-team judge (judge.sh, judge.py) on the guest's lines in this run's output
+tests/way-redteam3/run-decide-legacy.sh	1	own-evidence	the red-team judge (judge.sh, judge.py) on the guest's lines in this run's output
+tests/way-redteam3/run-decide.sh	1	own-evidence	the red-team judge (judge.sh, judge.py) on the guest's lines in this run's output
+tests/way-redteam3/run-ext4-edges.sh	1	own-evidence	the red-team judge (judge.sh, judge.py) on the guest's lines in this run's output
+tests/way-redteam3/run-ext4.sh	1	own-evidence	the red-team judge (judge.sh, judge.py) on the guest's lines in this run's output
+tests/way-redteam3/run-fanotify-passed.sh	1	own-evidence	the red-team judge (judge.sh, judge.py) on the guest's lines in this run's output
+tests/way-redteam3/run-peer-edges.sh	1	own-evidence	the red-team judge (judge.sh, judge.py) on the guest's lines in this run's output
+tests/way-redteam3/run-quote-rotation.sh	2	own-evidence	the red-team judge (judge.sh, judge.py) on the guest's lines in this run's output
+tests/way-redteam3/run-userns-overlay.sh	1	own-evidence	the red-team judge (judge.sh, judge.py) on the guest's lines in this run's output
+tests/way-redteam3/run.sh	1	own-evidence	the red-team judge (judge.sh, judge.py) on the guest's lines in this run's output
+tests/way-redteam4/run.sh	2	own-evidence	the red-team judge (judge.sh, judge.py) on the guest's lines in this run's output
+tests/way-redteam5/drive.py	1	own-evidence	a display walk: its run folder found by a token of its own, screenshots and results judged
+tests/way-release/guest_step_test.py	2	fixture	host case of the release step tools: a stand-in runner
+tests/way-reprobuild/image_kernel.py	1	fixture	host case: the runner must refuse a kernel built on this machine
+tests/way-reprobuild/kernel_boot_test.py	15	fixture	host case: the runner must refuse a kernel built on this machine
+tests/way-reprobuild/selftest.py	1	mention	reads the runner's text
+tests/way-sak/drive.py	1	own-evidence	a display walk: its run folder found by a token of its own, screenshots and results judged
+tests/way-sak/run.sh	1	own-evidence	a display walk (drive.py), then units.sh on the results of the run its PASS line names alone (a stale run folder passes it)
+tests/way-sched/run.sh	1	own-evidence	NOT THIS RUN'S: check-log.sh on the console its PASS line names (run_vm_log; a stale run folder passes it)
+tests/way-secureboot/build-probes.sh	1	own-evidence	one guest line in this run's output, and digests and signatures of the run its PASS line names
+tests/way-secureboot/regressions.sh	2	mention	checks that the stage holds tools/run-vm.sh (git ls-files, test -f); its suites boot through vm_boot
+tests/way-tools/audit-flood-instance.sh	1	fixture	a control of the runner's own verdict (tests/way-tools/run.sh): expects its refusal or reason
+tests/way-tools/boot-names.py	18	mention	the boot names' dry run: stand-in runners in a sandbox, no guest
+tests/way-tools/display_sockets_test.py	1	mention	names the runner in a table or text it checks; runs nothing
+tests/way-tools/guest-controls.sh	1	fixture	a control of the runner's own verdict (tests/way-tools/run.sh): expects its refusal or reason
+tests/way-tools/guest_modes_test.py	1	mention	names the runner in a table or text it checks; runs nothing
+tests/way-tools/hostile-instance.sh	1	fixture	a control of the runner's own verdict (tests/way-tools/run.sh): expects its refusal or reason
+tests/way-tools/hostile.sh	1	fixture	a control of the runner's own verdict (tests/way-tools/run.sh): expects its refusal or reason
+tests/way-tools/long-record.sh	1	fixture	a control of the runner's own verdict (tests/way-tools/run.sh): expects its refusal or reason
+tests/way-tools/poweroff-warning.sh	1	fixture	a control of the runner's own verdict (tests/way-tools/run.sh): expects its refusal or reason
+tests/way-tools/real-warning.sh	1	fixture	a control of the runner's own verdict (tests/way-tools/run.sh): expects its refusal or reason
+tests/way-tools/run.sh	19	fixture	the runners' host tests and the helper's, on stand-ins
+tests/way-tools/socket_paths_test.py	2	mention	names the runner in a table or text it checks; runs nothing
+tests/way-tools/survivor-instance.sh	1	fixture	a control of the runner's own verdict (tests/way-tools/run.sh): expects its refusal or reason
+tests/way-tools/toolroot_test.py	1	mention	names the runner in a table or text it checks; runs nothing
+tests/way-w1/regressions.sh	2	mention	checks that the stage holds tools/run-vm.sh (git ls-files, test -f); its suites boot through vm_boot
+tools/build-kernel-guest.sh	2	own-evidence	THE STATUS ALONE in its prepare step (the kept disk, no guest line); its build reads the results of the run its PASS line names
+tools/instance/debian/pin-update.sh	1	control	the pin update: the run fails by design; reads the indexes it brought back
+tools/instance/guest-lines.sh	2	runner	the helper that runs both runners and judges a boot on its guest's lines
+tools/instance/run-instance.sh	1	runner	the runner itself (its usage line)
+tools/kernel-log.allow	1	mention	names the runner in a table or text it checks; runs nothing
+tools/release/guest-release-run.sh	1	own-evidence	one guest line in this run's output, and digests and signatures of the run its PASS line names
+tools/release/guest-step-run.sh	1	own-evidence	one guest line in this run's output, and digests and signatures of the run its PASS line names

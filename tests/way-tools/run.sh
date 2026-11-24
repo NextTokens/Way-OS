@@ -59,7 +59,8 @@
 #      listed script, in a root of stand-ins, fails on a runner that exits 0 and boots nothing,
 #      on a console without its guest's lines, without the guest's hand-over or with its failure
 #      line, and passes on one that holds them; the helper alone, on a probe, fails a run folder
-#      this boot did not make and each other adversarial case.
+#      this boot did not make and each other adversarial case; and every tracked file that names
+#      a runner is listed with its kind (tests/way-tools/runner-callers.tsv).
 #  18. The staging harnesses (tests/*/regressions.sh that run suites from a private stage): their
 #      staging step alone; the stage must hold every tracked tools/ file byte for byte, and the
 #      tests/ folders of the suites it runs and of those they name; three controls must fail.
@@ -4955,6 +4956,98 @@ $(cd -P "$guest_run" && pwd -P)" ;;
     esac
     [ "$status" = "$want" ] || sed 's/^/way-tools:   /' "$u/unit.out" | head -n 5
     expect "status $want" "status $status" "tools/instance/guest-lines.sh guest_run_new $what"
+done
+
+# The callers of the runners: every tracked file (documents aside) with a line, not a comment,
+# that names tools/instance/run-instance.sh or tools/run-vm.sh is listed in
+# tests/way-tools/runner-callers.tsv with that number of lines, a kind and a reason. A suite's
+# verdict boots through instance_boot or vm_boot instead, and names no runner. An unlisted file,
+# an entry whose file or count is not so, and an unknown kind fail; four controls on a changed
+# copy of the list and the tree must each be found.
+status=0
+python3 -I - "$HERE" > "$SCRATCH/runner-callers.out" 2>&1 <<'PY' || status=$?
+import re, subprocess, sys
+repo = sys.argv[1]
+NAMES = re.compile(r'run-instance\.sh|run-vm\.sh')
+COMMENT = re.compile(r'^\s*(#|//|/\*|\*)')
+KINDS = {'runner', 'mention', 'fixture', 'control', 'own-evidence'}
+LIST = 'tests/way-tools/runner-callers.tsv'
+def found_in(repo):
+    files = subprocess.run(['git', '-C', repo, 'ls-files', '-z'], capture_output=True, check=True).stdout.decode().split('\0')
+    found = {}
+    for rel in files:
+        if not rel or rel.endswith('.md') or rel.startswith('docs/') or rel == LIST:
+            continue
+        try:
+            data = open(f'{repo}/{rel}', 'rb').read()
+        except (IsADirectoryError, FileNotFoundError):
+            continue
+        if b'\0' in data:
+            continue
+        n = sum(1 for line in data.decode('utf-8', 'replace').splitlines() if NAMES.search(line) and not COMMENT.match(line))
+        if n:
+            found[rel] = n
+    return found
+def table_of(text):
+    rows, bad = {}, []
+    for at, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.startswith('#'):
+            continue
+        fields = line.split('\t')
+        if len(fields) != 4 or not fields[1].isdigit() or not fields[3].strip():
+            bad.append(f'{LIST}:{at}: not "path<TAB>lines<TAB>kind<TAB>reason"')
+            continue
+        if fields[0] in rows:
+            bad.append(f'{LIST}:{at}: {fields[0]} is listed twice')
+        rows[fields[0]] = (int(fields[1]), fields[2])
+    return rows, bad
+def problems(found, rows, bad):
+    out = list(bad)
+    for rel, n in sorted(found.items()):
+        if rel not in rows:
+            out.append(f'{rel}: names a runner on {n} lines and is not listed: boot through instance_boot or vm_boot, or list it with its kind and reason')
+        elif rows[rel][0] != n:
+            out.append(f'{rel}: listed with {rows[rel][0]} lines, has {n}')
+    for rel, (n, kind) in sorted(rows.items()):
+        if rel not in found:
+            out.append(f'{rel}: listed, but names no runner now (or is gone): a stale entry')
+        if kind not in KINDS:
+            out.append(f'{rel}: the kind {kind} is not one of {sorted(KINDS)}')
+    return out
+found = found_in(repo)
+text = open(f'{repo}/{LIST}').read()
+rows, bad = table_of(text)
+real = problems(found, rows, bad)
+for line in real:
+    print('runner-callers: FAIL', line)
+kinds = {}
+for _, kind in rows.values():
+    kinds[kind] = kinds.get(kind, 0) + 1
+print(f'case real: {len(real)} ({len(found)} files; ' + ', '.join(f'{k} {v}' for k, v in sorted(kinds.items())) + ')')
+# The controls: each change must be found.
+some = sorted(rows)[0]
+controls = {
+    'unlisted': (dict(found, **{'tests/way-control/run.sh': 1}), text),
+    'stale': (found, text + 'tests/way-control/gone.sh\t1\tfixture\ta file that is not there\n'),
+    'count': (dict(found, **{some: found[some] + 1}), text),
+    'kind': (found, text.replace(f'{some}\t{rows[some][0]}\t{rows[some][1]}\t', f'{some}\t{rows[some][0]}\ttrusted\t', 1)),
+}
+for name, (f, t) in controls.items():
+    got = problems(f, *table_of(t))
+    print(f'case {name}: {len(got)} {got[:1]}')
+PY
+cat "$SCRATCH/runner-callers.out" | sed 's/^/way-tools:   /' | grep -v ': case ' | head -n 20
+got=$(sed -n 's/^case real: \([0-9]*\) .*/\1/p' "$SCRATCH/runner-callers.out")
+expect "status 0, 0 problems" "status $status, ${got:-no} problems" "tests/way-tools/runner-callers.tsv lists every tracked file that names a runner, with its count of lines, kind and reason ($(sed -n 's/^case real: [0-9]* (\(.*\))$/\1/p' "$SCRATCH/runner-callers.out"))"
+for control in unlisted stale count kind; do
+    got=$(sed -n "s/^case $control: \([0-9]*\) .*/\1/p" "$SCRATCH/runner-callers.out")
+    case $control in
+    unlisted) what='a file that names a runner and is not listed' ;;
+    stale) what='an entry whose file names no runner' ;;
+    count) what='an entry whose count of lines is not the file'"'"'s' ;;
+    kind) what='an entry of a kind not named' ;;
+    esac
+    expect found "$([ "${got:-0}" -ge 1 ] && echo found || echo "not found (${got:-no output})")" "the runners' callers' check finds $what (a control)"
 done
 
 # --- 18. what a staging harness gives the suites it runs from its stage ----------------------

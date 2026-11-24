@@ -199,6 +199,68 @@ def py_judge(text):
 
     wrapper_names = {t.id for node in ast.walk(tree) if isinstance(node, ast.Assign) and WRAPPED.search(source(node.value))
                      for t in node.targets if isinstance(t, ast.Name)}
+    # The argv a name in a launched argv can hold: a list or tuple literal (or one joined to more)
+    # assigned to it, another name assigned to it, or the element of such a list a loop takes it
+    # from (for step in steps: subprocess.run(LIMITED + step), steps a list of argv lists). Read
+    # in the scopes around the call only (the function, the functions around it, the module), as
+    # Python resolves the name; a path expression (folder / name) is no argv.
+    def own_nodes(scope):
+        todo, out = list(ast.iter_child_nodes(scope)), []
+        while todo:
+            node = todo.pop()
+            out.append(node)
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+                todo.extend(ast.iter_child_nodes(node))
+        return out
+
+    def scopes_of(node):
+        found, scope = [], enclosing(node)
+        while True:
+            found.append(scope)
+            if scope is tree:
+                return found
+            scope = enclosing(parents[scope]) if scope in parents else tree
+
+    def literal_words(value):
+        return [e for e in ast.walk(value) if isinstance(e, ast.Constant) and isinstance(e.value, str)]
+
+    def argv_like(expr):
+        return isinstance(expr, (ast.Name, ast.List, ast.Tuple, ast.Starred)) or \
+            (isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add) and argv_like(expr.left) and argv_like(expr.right))
+
+    def name_words(expr, at, depth=0):
+        if depth > 4 or not argv_like(expr):
+            return []
+        if isinstance(expr, ast.Name):
+            names = [expr]
+        elif isinstance(expr, ast.Starred):
+            names = [expr.value] if isinstance(expr.value, ast.Name) else []
+        elif isinstance(expr, ast.BinOp):
+            return name_words(expr.left, at, depth) + name_words(expr.right, at, depth)
+        else:
+            names = [e for e in expr.elts if isinstance(e, ast.Name)] + \
+                    [e.value for e in expr.elts if isinstance(e, ast.Starred) and isinstance(e.value, ast.Name)]
+        found = []
+        for name in names:
+            for scope in scopes_of(at):
+                for node in own_nodes(scope):
+                    if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name.id for t in node.targets):
+                        value = node.value
+                        if isinstance(value, ast.Name):
+                            found += name_words(value, node, depth + 1)
+                        elif argv_like(value) and not isinstance(value, ast.Name):
+                            found += literal_words(value)
+                    elif isinstance(node, (ast.For, ast.comprehension)) and isinstance(node.target, ast.Name) and \
+                            node.target.id == name.id:
+                        over = node.iter
+                        found += literal_words(over) if isinstance(over, (ast.List, ast.Tuple)) else \
+                            name_words(over, node, depth + 1) if isinstance(over, ast.Name) else []
+        return found
+
+    LAUNCHERS = ('run', 'Popen', 'call', 'check_call', 'check_output')
+    launches = lambda call: source(call.func).split('.')[-1] in LAUNCHERS or \
+        (source(call.func) in defs and 'subprocess.' in defs[source(call.func)])  # noqa: E731
+
     calls = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -210,6 +272,8 @@ def py_judge(text):
                                                  isinstance(a.right, (ast.List, ast.Tuple))))]
         words = [e for a in listed for e in ast.walk(a) if isinstance(e, ast.Constant) and isinstance(e.value, str)]
         first = node.args[0] if node.args else None
+        if first is not None and launches(node):
+            words += name_words(first, node)
         named = isinstance(first, ast.Constant) and isinstance(first.value, str) and NAMES.match(first.value)
         head = listed[0].elts[0] if listed and isinstance(listed[0], (ast.List, ast.Tuple)) and listed[0].elts else None
         if any(NAMES.match(w.value) for w in words) or named:
@@ -430,6 +494,24 @@ def static_cases(table_out=None):
         ('the machine\'s folder before the wrappers in an f-string is not a selection',
          "import os, subprocess\nenv = dict(os.environ, PATH=f\"/usr/bin:{ROOT / 'tools/toolroot-bin'}\")\n"
          "subprocess.run(['cc', 'x.c'], env=env)\n", (True, False)),
+        ('a compiler in a list of steps run through the loop variable is found',
+         "import os, subprocess\nsteps = [['cc', '-c', 'x.c'], ['rustc', 'x.rs']]\nenv = dict(os.environ)\n"
+         "for step in steps:\n    subprocess.run(['prlimit', '--'] + step, env=env)\n", (True, False)),
+        ('a list of steps with the wrappers first on the call\'s PATH is a selection',
+         "import os, subprocess\nsteps = [['cc', '-c', 'x.c'], ['rustc', 'x.rs']]\nenv = dict(os.environ)\n"
+         "env['PATH'] = os.pathsep.join([str(ROOT / 'tools/toolroot-bin'), env['PATH']])\n"
+         "for step in steps:\n    subprocess.run(['prlimit', '--'] + step, env=env)\n", (True, True)),
+        ('a compiler argv held in a name is found',
+         "import subprocess\ncmd = ['cc', '-o', 'x', 'x.c']\nsubprocess.run(cmd, check=True)\n", (True, False)),
+        ('a compiler argv held in a name, the wrappers first, is a selection',
+         "import os, subprocess\ncmd = ['cc', '-o', 'x', 'x.c']\n"
+         "subprocess.run(cmd, env=dict(os.environ, PATH=os.pathsep.join([str(ROOT / 'tools/toolroot-bin'), 'x'])))\n",
+         (True, True)),
+        ('a loop over a name holding the steps, inside a function, is found',
+         "import subprocess\ndef build(where):\n    steps = [['rustc', 'x.rs', '-o', where]]\n    todo = steps\n"
+         "    for step in todo:\n        subprocess.run(step)\n", (True, False)),
+        ('a name holding no compiler is no compile',
+         "import subprocess\nLIMITED = ['prlimit', '--core=1:1']\nsubprocess.run(LIMITED + ['true'])\n", (False, False)),
         ('the module\'s own PATH with the wrappers first is a selection',
          "import os, subprocess\nos.environ['PATH'] = os.pathsep.join([str(ROOT / 'tools/toolroot-bin'), 'x'])\n"
          "subprocess.run(['cc', 'x.c'])\n", (True, True)),

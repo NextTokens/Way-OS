@@ -36,19 +36,20 @@ REPORT = "compare-off.txt"
 
 @functools.lru_cache(maxsize=None)
 def binutil(name):
-    """The selected tool root's binutils program <name> (tools/toolroot-select.sh: WL_TOOLROOT,
-    else local/toolroot-debian), by path, and the environment that runs it with that root's
-    library folder, as tools/toolroot-bin/ar runs the tool root's binutils; never the machine's:
-    a clean Debian machine has no binutils. A root without it stops here, with the fetcher's
-    line."""
-    found = subprocess.run(
-        ["sh", "-c", 'WL=$1; . "$WL/tools/toolroot-select.sh"; toolroot_select && '
-         'toolroot_program "usr/bin/x86_64-linux-gnu-$2" "$2" && printf "%s\\n" "$WL_TOOLROOT_SELECTED"',
-         "toolroot", str(ROOT), name], capture_output=True, text=True)
-    if found.returncode:
-        raise SystemExit(f"compare-off: {found.stderr.strip()}")
-    program, root = found.stdout.splitlines()
-    return program, {**os.environ, "LD_LIBRARY_PATH": f"{root}/usr/lib/x86_64-linux-gnu"}
+    """The selected tool root's binutils program <name> by path, and the environment that runs it
+    with that root's library folder (tools/toolroot_select.py: WL_TOOLROOT, else
+    local/toolroot-debian; the program and the folder each resolving physically inside the root),
+    as tools/toolroot-bin/ar runs the tool root's binutils; never the machine's: a clean Debian
+    machine has no binutils. A root without it, or one whose program or folder leads outside it,
+    stops here with that line."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    import toolroot_select  # pylint: disable=import-outside-toplevel
+    try:
+        program = toolroot_select.program(f"usr/bin/x86_64-linux-gnu-{name}", name)
+        folder = toolroot_select.library("usr/lib/x86_64-linux-gnu", "library folder")
+    except toolroot_select.Missing as error:
+        raise SystemExit(f"compare-off: {error}") from None
+    return program, {**os.environ, "LD_LIBRARY_PATH": folder}
 
 
 def output(*args):

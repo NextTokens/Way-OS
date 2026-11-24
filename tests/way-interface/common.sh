@@ -48,15 +48,16 @@ iface_build() {
 }
 
 # iface_nm ARG...: the selected tool root's nm (tools/toolroot-select.sh), by path, with that
-# root's library folder, as tools/toolroot-bin/ar runs the tool root's binutils; never the
-# machine's: a clean Debian machine has no binutils. A root without it fails with the fetcher's
-# line.
+# root's library folder, each resolving physically inside the root, as tools/toolroot-bin/ar runs
+# the tool root's binutils; never the machine's: a clean Debian machine has no binutils. A root
+# without it, or whose nm or folder leads outside it, fails with that line.
 iface_nm() {
     (
         . "$WL/tools/toolroot-select.sh"
         toolroot_select || exit 1
         _nm=$(toolroot_program usr/bin/x86_64-linux-gnu-nm nm) || exit 1
-        LD_LIBRARY_PATH=$WL_TOOLROOT_SELECTED/usr/lib/x86_64-linux-gnu exec "$_nm" "$@"
+        _libs=$(toolroot_library usr/lib/x86_64-linux-gnu "library folder") || exit 1
+        LD_LIBRARY_PATH=$_libs exec "$_nm" "$@"
     )
 }
 

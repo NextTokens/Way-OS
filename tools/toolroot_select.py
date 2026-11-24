@@ -10,6 +10,10 @@ by name, through PATH).
   program(relative, what)   that root's <relative> file, a program resolving physically inside
                             the root (the path is kept, so a multi-call program sees its name);
                             Missing with the fetcher's line otherwise. Never the machine's PATH.
+  library(relative, what)   the physical path of a folder of that root (a library folder a
+                            program is run with), lying inside it; Missing otherwise.
+As tools/toolroot-select.sh's toolroot_program and toolroot_library: every link followed, the
+result under the resolved root, a program an executable regular file.
 """
 import importlib.util
 import os
@@ -51,3 +55,14 @@ def program(relative, what):
     if os.path.commonpath([str(root), real]) != str(root):
         raise Missing(f'the {what} {path} resolves to {real}, outside the selected tool root {root}: refused')
     return str(path)
+
+
+def library(relative, what):
+    root = selected()
+    path = root / relative
+    real = os.path.realpath(path)
+    if not os.path.isdir(real):
+        raise Missing(f'the selected tool root {root} has no {what} ({relative}): run sh tools/fetch-toolroot.sh')
+    if os.path.commonpath([str(root), real]) != str(root):
+        raise Missing(f'the {what} {path} resolves to {real}, outside the selected tool root {root}: refused')
+    return real

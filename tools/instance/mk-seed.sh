@@ -24,17 +24,10 @@ SEED="$OUT/seed.img"
 fail() { echo "mk-seed: $*" >&2; exit 1; }
 . "$WL/tools/toolroot-select.sh"
 toolroot_select || exit 1
-root_program() { # <path in the root> <what>: the selected tool root's file, resolving physically inside it
-    _rp=$(toolroot_program "$1" "$2") || exit 1
-    _rp_real=$(readlink -f -- "$_rp") || fail "$_rp cannot be resolved"
-    case "$_rp_real" in
-    "${WL_TOOLROOT_SELECTED%/}"/*) printf '%s\n' "$_rp" ;;
-    *) fail "$_rp resolves to $_rp_real, outside the selected tool root $WL_TOOLROOT_SELECTED: refused" ;;
-    esac
-}
-MKFS_VFAT=$(root_program usr/sbin/mkfs.vfat "mkfs.vfat (dosfstools)") || exit 1
-MCOPY=$(root_program usr/bin/mcopy "mcopy (mtools)") || exit 1
-MMD=$(root_program usr/bin/mmd "mmd (mtools)") || exit 1
+# Each resolving physically inside the root (toolroot_program).
+MKFS_VFAT=$(toolroot_program usr/sbin/mkfs.vfat "mkfs.vfat (dosfstools)") || exit 1
+MCOPY=$(toolroot_program usr/bin/mcopy "mcopy (mtools)") || exit 1
+MMD=$(toolroot_program usr/bin/mmd "mmd (mtools)") || exit 1
 
 mkdir -p "$OUT"
 rm -f "$SEED"

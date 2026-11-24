@@ -12,8 +12,14 @@
 #   A selected tool root that is not a folder: a line on stderr, status 1.
 #   Every selected root supplies its own programs or the caller fails (toolroot_program).
 # toolroot_program <path inside the tool root> <what>
-#   Prints the selected tool root's file; fails (stderr line naming the fetcher, status 1)
-#   when it is not there.
+#   Prints the selected tool root's file (the path as asked, so a multi-call program sees its
+#   name), once it resolves PHYSICALLY (every link followed, by the machine's /usr/bin/readlink:
+#   a caller's PATH may be a test's short list) inside the selected root and is an executable
+#   regular file there; fails (one stderr line, status 1) otherwise: the fetcher's line when
+#   it is not there, a refusal naming both paths when it resolves outside the root.
+# toolroot_library <folder inside the tool root> <what>
+#   Prints the PHYSICAL path of a folder of the selected tool root (a library folder a program
+#   is run with), once it lies inside the root; fails as toolroot_program does.
 # toolroot_machine_program <name> [folder to skip]
 #   Prints the machine's <name> from PATH, as the PATH entry (not its link target), skipping
 #   every candidate whose PHYSICAL path is in the given folder (a wrapper's own, also
@@ -48,13 +54,36 @@ toolroot_select() {
     return 0
 }
 
-toolroot_program() {
-    if [ -f "${WL_TOOLROOT_SELECTED%/}/$1" ] && [ -x "${WL_TOOLROOT_SELECTED%/}/$1" ]; then
-        printf '%s\n' "${WL_TOOLROOT_SELECTED%/}/$1"
-        return 0
-    fi
-    echo "the selected tool root $WL_TOOLROOT_SELECTED has no $2 ($1): run sh tools/fetch-toolroot.sh" >&2
+# toolroot_inside <path inside the tool root> <what>: sets toolroot_real to its physical path when
+# it exists and lies inside the selected root; fails with the line otherwise.
+toolroot_inside() {
+    toolroot_real=$(/usr/bin/readlink -e -- "${WL_TOOLROOT_SELECTED%/}/$1" 2>/dev/null) || {
+        echo "the selected tool root $WL_TOOLROOT_SELECTED has no $2 ($1): run sh tools/fetch-toolroot.sh" >&2
+        return 1
+    }
+    case "$toolroot_real" in
+        "${WL_TOOLROOT_SELECTED%/}"/*) return 0 ;;
+    esac
+    echo "the $2 ${WL_TOOLROOT_SELECTED%/}/$1 resolves to $toolroot_real, outside the selected tool root $WL_TOOLROOT_SELECTED: refused" >&2
     return 1
+}
+
+toolroot_program() {
+    toolroot_inside "$1" "$2" || return 1
+    if [ ! -f "$toolroot_real" ] || [ ! -x "$toolroot_real" ]; then
+        echo "the $2 ${WL_TOOLROOT_SELECTED%/}/$1 is not an executable regular file ($toolroot_real): refused" >&2
+        return 1
+    fi
+    printf '%s\n' "${WL_TOOLROOT_SELECTED%/}/$1"
+}
+
+toolroot_library() {
+    toolroot_inside "$1" "$2" || return 1
+    if [ ! -d "$toolroot_real" ]; then
+        echo "the $2 ${WL_TOOLROOT_SELECTED%/}/$1 is not a folder ($toolroot_real): refused" >&2
+        return 1
+    fi
+    printf '%s\n' "$toolroot_real"
 }
 
 toolroot_machine_program() {

@@ -36,15 +36,16 @@ export WL_KERNEL_OUT
 # floating-point or vector register. The kernel's compiler flags already
 # forbid it; this makes a change of flags or of toolchain show up here.
 # The disassembler is the selected tool root's objdump (tools/toolroot-select.sh), by path
-# with that root's library folder, never the machine's (a clean Debian machine has no
+# with that root's library folder, each resolving physically inside the root, never the machine's (a clean Debian machine has no
 # binutils); a root without it, or a disassembly that fails or lists no code, stops the run:
 # only a whole disassembly is read for registers.
 . "$WL/tools/toolroot-select.sh"
 toolroot_select || exit 2
 OBJDUMP=$(toolroot_program usr/bin/x86_64-linux-gnu-objdump objdump) || exit 2
+OBJDUMP_LIBS=$(toolroot_library usr/lib/x86_64-linux-gnu "library folder") || exit 2
 mkdir -p "$WL/local/tmp/way-engine"
 DISASSEMBLY=$(mktemp "$WL/local/tmp/way-engine/disassembly.XXXXXXXX")
-if ! LD_LIBRARY_PATH="${WL_TOOLROOT_SELECTED%/}/usr/lib/x86_64-linux-gnu" "$OBJDUMP" -d --no-show-raw-insn \
+if ! LD_LIBRARY_PATH=$OBJDUMP_LIBS "$OBJDUMP" -d --no-show-raw-insn \
         "$WL_KERNEL_OUT/drivers/way/engine/way_engine.ko" > "$DISASSEMBLY" ||
         ! grep -q '^Disassembly of section ' "$DISASSEMBLY"; then
     rm -f "$DISASSEMBLY"

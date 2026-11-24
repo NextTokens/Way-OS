@@ -11,8 +11,10 @@ manifest.
   python3 tests/way-hook/compare-off.py            (WL_KERNEL_OUT: a guest build's output)
       Judges the guest's report of a GUEST-built tree: the output must pass the shared check
       (tools/kernel-guest-verify.sh --guest: every file with its manifest digest, so the report
-      is the guest's), and the report must hold a PASS for each compared function (a cold body:
-      PASS, or none split in either object) and the guest's exit status 0.
+      is the guest's; with WL_KERNEL_REQUIRE_GUEST_BOOT=1, whatever the caller's environment says,
+      so the chain of kernels its builder guests booted passes the allowlist, as the image
+      builders and the boot check hold it), and the report must hold a PASS for each compared
+      function (a cold body: PASS, or none split in either object) and the guest's exit status 0.
   python3 tests/way-hook/compare-off.py --tree     (WL_KERNEL_SRC, WL_KERNEL_OUT, TMPDIR)
       Compares in the configured build tree WL_KERNEL_OUT (the builder guest's own run; also a
       development build tree here, WL_KERNEL_BUILDER=host-development, which is no evidence).
@@ -88,8 +90,10 @@ def relocations(obj, text_section, start, size, temp):
 
 def judge(out):
     """The guest's report of the comparison in a guest build's output: exit 0 or the reason."""
+    # The chain too (WL_KERNEL_REQUIRE_GUEST_BOOT=1, not the caller's value): a guest build whose
+    # builder guest booted a kernel built on this machine is no guest-built tree for this judge.
     verify = subprocess.run(["sh", str(ROOT / "tools/kernel-guest-verify.sh"), "--guest", str(out)],
-                            capture_output=True, text=True)
+                            env=dict(os.environ, WL_KERNEL_REQUIRE_GUEST_BOOT="1"), capture_output=True, text=True)
     if verify.returncode != 0:
         raise SystemExit(f"compare-off: {out} is not a guest build's output that passes the shared check "
                          f"(tools/kernel-guest-verify.sh --guest): {verify.stderr.strip()}")

@@ -129,7 +129,8 @@ runs where the tree is: in the Debian builder guest, which runs
 `CONFIG_WAY_HOOK` (the `hook` variant) and gives its report back as `compare-off.txt`, in the
 output's manifest. Run `WL_KERNEL_OUT=<the hook variant's guest output> python3
 tests/way-hook/compare-off.py` to judge it: the output must pass the shared check
-(`tools/kernel-guest-verify.sh --guest`), and the report must hold a PASS for each compared
+(`tools/kernel-guest-verify.sh --guest`, its boot kernel chain held to the allowlist:
+`WL_KERNEL_REQUIRE_GUEST_BOOT=1` whatever the caller set), and the report must hold a PASS for each compared
 function and the guest's exit status 0. (`--tree`, with `WL_KERNEL_SRC`, `WL_KERNEL_OUT` and
 `TMPDIR`, compares in a build tree directly: a development build here is no evidence.) It takes
 the fork's

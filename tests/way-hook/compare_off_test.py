@@ -8,7 +8,9 @@ The judge (compare-off.py with no argument) reads the builder guest's report, co
 a guest build's output. Stand-in outputs, shaped as guest builds (tests/way-tools/standin-kernel.sh):
 a whole report passes; one with a FAIL, one without a PASS for a compared function, one whose run
 did not end with exit 0, and an output without a report fail; a report changed after the manifest
-was written, and a build made on this machine (no guest record), are refused by the shared check.
+was written, a build made on this machine (no guest record), and a guest build whose builder guest
+booted a kernel built on this machine (a host-built link in its boot kernel chain; with
+WL_KERNEL_REQUIRE_GUEST_BOOT=0 asked by the caller too) are refused by the shared check.
 The guest side, read as text (it runs only in the guest): the payload carries the tool, the guest
 runs it with --tree for a configuration with CONFIG_WAY_HOOK and installs the report into the
 results before their manifest is written, and the tool is an input of a guest build's stamp.
@@ -80,6 +82,23 @@ def main():
         code, out = judge(tampered)
         case('a report changed after its manifest is refused by the shared check',
              code != 0 and 'that passes the shared check' in out and 'compare-off: PASS' not in out, f'{code} {out[-300:]!r}')
+        # A guest build whose builder guest booted a kernel built on this machine: its record's
+        # boot-kernel chain holds a host-built link (the manifest and its digest whole). The judge
+        # holds the chain to the allowlist whatever its caller's WL_KERNEL_REQUIRE_GUEST_BOOT says.
+        tainted = output(scratch / 'tainted-chain', WHOLE)
+        record = (tainted / '.way-guest-built').read_text().splitlines(keepends=True)
+        record = [f'boot-kernel guest manifest={"9" * 64} via=(host-built-bootstrap bzImage={"4" * 64})\n'
+                  if line.startswith('boot-kernel ') else line for line in record]
+        (tainted / '.way-guest-built').write_text(''.join(record))
+        for require in (None, '0'):
+            extra = {} if require is None else {'WL_KERNEL_REQUIRE_GUEST_BOOT': require}
+            result = subprocess.run([sys.executable, '-I', str(TOOL)], env=dict(env, WL_KERNEL_OUT=str(tainted), **extra),
+                                    capture_output=True, text=True)
+            out = result.stdout + result.stderr
+            case(f'a guest build whose builder booted a host-built kernel is refused '
+                 f'(WL_KERNEL_REQUIRE_GUEST_BOOT {"unset" if require is None else require})',
+                 result.returncode != 0 and 'host-built' in out and 'compare-off: PASS' not in out,
+                 f'{result.returncode} {out[-300:]!r}')
         host = scratch / 'host'
         (host / 'mm').mkdir(parents=True)
         (host / 'mm/.oom_kill.o.cmd').write_text('savedcmd_mm/oom_kill.o := gcc -c -o mm/oom_kill.o mm/oom_kill.c\n')

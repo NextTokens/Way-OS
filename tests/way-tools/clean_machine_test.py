@@ -492,6 +492,48 @@ def main():
         check("the lone copy's loader runs builder_guest.py from its descriptor and refuses a link to it",
               code == 0 and not hits and text.split('\n')[:2] == ['loaded True', 'refused Too many levels of symbolic links']
               and ran_guest.exists(), f'status {code}, trapped {hits}: {text}')
+        # The payload's shape, emulated in scratch: a lone copy two folders deep (way/payload/), no
+        # tools/ above it, so its ROOT is a folder and not None. Run whole with --tree and no tree
+        # given, it is refused (here by the gate) with its line; with the gate stood in (lone_copy
+        # taken as passed, what the guest's run reaches) and only WL_KERNEL_OUT given, it must refuse
+        # to derive the kernel tree from where it lies (ROOT/linux).
+        shaped = work / 'payload-shaped/way/payload'
+        shaped.mkdir(parents=True)
+        shutil.copyfile(ROOT / 'tests/way-hook/compare-off.py', shaped / 'compare-off.py')
+        (shaped / 'builder_guest.py').write_text(fake_guest)
+        ran_guest.unlink(missing_ok=True)
+        whole_tree = ('import runpy, sys\nsys.argv = [sys.argv[1], "--tree"]\n'
+                      'try:\n    runpy.run_path(sys.argv[0], run_name="__main__")\n'
+                      'except SystemExit as error:\n    print("refused", error)\n')
+        code, text, hits = run([sys.executable, '-B', '-c', whole_tree, shaped / 'compare-off.py'])
+        check("a payload-shaped lone copy (way/payload/, no tools/) run with --tree and no tree is refused with its line",
+              code == 0 and not hits and text.startswith('refused compare-off:') and 'Traceback' not in text
+              and not ran_guest.exists(), f'status {code}, trapped {hits}: {text}')
+        stood_in = ('import importlib.util, sys\n'
+                    'spec = importlib.util.spec_from_file_location("compare_off", sys.argv[1])\n'
+                    'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n'
+                    'm.lone_copy = lambda: True\nsys.argv = [sys.argv[1], "--tree"]\n'
+                    'try:\n    m.main()\nexcept SystemExit as error:\n    print("refused", error)\n')
+        code, text, hits = run([sys.executable, '-B', '-c', stood_in, shaped / 'compare-off.py'],
+                               {'WL_KERNEL_OUT': str(kernel_out)})
+        check("the payload-shaped lone copy, its gate stood in, takes no kernel tree from where it lies",
+              code == 0 and not hits and text.startswith('refused compare-off:') and 'WL_KERNEL_SRC' in text
+              and 'Traceback' not in text, f'status {code}, trapped {hits}: {text}')
+        # A path to a lone copy through a link and a ".." after it (which a lexical join drops), and a
+        # uid map of a user namespace: each refused by its own rule.
+        (work / 'dot-a/sub').mkdir(parents=True)
+        shutil.copyfile(ROOT / 'tests/way-hook/compare-off.py', work / 'dot-a/compare-off.py')
+        (work / 'dot-b').mkdir()
+        (work / 'dot-b/link').symlink_to(work / 'dot-a/sub')
+        dotted = ('import importlib.util, os, sys\n'
+                  'spec = importlib.util.spec_from_file_location("compare_off", sys.argv[1])\n'
+                  'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n'
+                  'print("folder", m.copy_folder(sys.argv[1]))\n'
+                  'print("map", m.lone_refusal(sys.argv[2], euid=0, owner=os.getuid(), uid_map="0 1000 1"))\n')
+        code, text, hits = run([sys.executable, '-B', '-c', dotted, f'{work}/dot-b/link/../compare-off.py', fake_only])
+        check("a lone copy reached through a link and a '..', and a user namespace's uid map, are refused",
+              code == 0 and not hits and 'is reached through a link' in text and 'not in the initial user namespace' in text,
+              f'status {code}, trapped {hits}: {text}')
         # The shared test itself, when this tree has it: pointed at a made-up proc tree whose cmdline
         # holds the payload's token, as this non-root user, it says no (the real /proc cannot be
         # replaced without a mount namespace; inside() takes the tree as its host tests give it).

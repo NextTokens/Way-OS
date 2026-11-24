@@ -18,6 +18,10 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 HERE="$WL/tests/way-engine"
 MODE="${1:-test}"
+case "$MODE" in
+test|measure) ;;
+*) echo "run: mode must be test or measure" >&2; exit 2 ;;
+esac
 NAME="way-engine-$MODE"
 . "$WL/tools/kernel-out.sh"
 kernel_out engine
@@ -59,25 +63,43 @@ LOG="$WL/local/tmp/way-engine/$MODE-latest.log"
 mkdir -p "$(dirname "$LOG")"
 if [ "$MODE" = test ]; then
     # test.sh runs the functional checks three times (slice 4096, 0 and 1): each must print
-    # engine_test's own "passed" line and a kernel log with nothing from the engine.
+    # engine_test's own "passed" line, then a kernel log with nothing from the engine.
     . "$WL/tools/instance/guest-lines.sh"
     INSTANCE_SUITE=way-engine INSTANCE_FAILED='WAY-ENGINE FAILED' GUEST_LINES_OUT=$LOG
     passed='WAY-ENGINE passed checks=[0-9]+'
     quiet='WAY-ENGINE kernel-log new_lines=[0-9]+ warnings_or_engine_lines=0'
     vm_boot "$NAME" "$NAME" "$passed
-$passed
+$quiet
 $passed
 $quiet
-$quiet
+$passed
 $quiet"
     printf 'way-engine: PASS test (%s)\n' "$vm_console"
     exit 0
 fi
-status=0
-sh "$WL/tools/run-vm.sh" "$NAME" > "$LOG" 2>&1 || status=$?
+# measure: test.sh's run_measurements prints its settings, then one line before each harm pass,
+# in a fixed order (every pass of slices 4096 and 0 under both policies, then the slice sweep);
+# the timing lines between them vary in number and are read by summarize.py.
+. "$WL/tools/instance/guest-lines.sh"
+INSTANCE_SUITE=way-engine GUEST_LINES_OUT=$LOG INSTANCE_FAILED='WAY-ENGINE FAILED
+WAY-HARM FAILED'
+passes=$(cat "$PAYLOAD/passes") seconds=$(cat "$PAYLOAD/seconds")
+want="WAY-MEASURE cpus=[0-9]+ passes=$passes seconds=$seconds preempt=.*"
+pass=1
+while [ "$pass" -le "$passes" ]; do
+    for slice in 4096 0; do
+        for policy in other fifo; do
+            want="$want
+WAY-HARM-PASS pass=$pass slice=$slice policy=$policy"
+        done
+    done
+    pass=$((pass + 1))
+done
+for slice in 256 1024 4096 16384 65536 262144 1048576 0; do
+    want="$want
+WAY-HARM-PASS pass=sweep slice=$slice policy=other"
+done
+vm_boot "$NAME" "$NAME" "$want" > /dev/null
 grep -E '^(WAY-|FAIL|run-vm|judge-boot:)' "$LOG" || true
-tail -n 1 "$LOG"
-if [ "$MODE" = measure ] && [ "$status" -eq 0 ]; then
-    python3 "$HERE/summarize.py" "$LOG"
-fi
-exit "$status"
+python3 "$HERE/summarize.py" "$LOG"
+printf 'way-engine: PASS measure (%s)\n' "$vm_console"

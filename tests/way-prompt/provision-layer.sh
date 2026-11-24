@@ -26,6 +26,21 @@ if [ "${1:-}" = control ]; then
     [ ! -e "$INSTANCE_OUT/$keep.qcow2" ] || { echo "provision-layer: $INSTANCE_OUT/$keep.qcow2 exists" >&2; exit 1; }
 fi
 log=$layer.log
+if [ "${1:-}" != control ]; then
+    # The layer passes on its test's own line (tools/instance/payloads/way-prompt/
+    # provision-layer-test.sh: the class, the mask and systemd's version), its disk kept by the
+    # runner after a judged shutdown (tools/instance/guest-lines.sh).
+    . "$WL/tools/instance/guest-lines.sh"
+    INSTANCE_SUITE=provision-layer INSTANCE_FAILED='WAY-KIOSK-LAYER FAILED' GUEST_LINES_OUT=$log
+    trap 'rm -rf "${layer:?}"' EXIT
+    instance_boot way-prompt-provision-layer "$layer" 'WAY-KIOSK-LAYER PASS class=[a-z-]+ mask=[^ ]+ systemd [0-9]+ .*' \
+        WL_INSTANCE_BASE="${WL_PROMPT_LAYER_FROM:-way-prompt-cage}" WL_INSTANCE_COMMIT="$keep" WL_INSTANCE_DISPLAY=1 \
+        WL_VM_MEMORY=2048 WL_VM_SECONDS=300
+    [ -f "$INSTANCE_OUT/$keep.qcow2" ] || { echo "provision-layer: FAIL (no kept disk $INSTANCE_OUT/$keep.qcow2)" >&2; exit 1; }
+    echo "provision-layer: PASS ($INSTANCE_OUT/$keep.qcow2, $instance_console)"
+    exit 0
+fi
+# The control must fail, on the check: its own reading of the runner's output and of the disks.
 status=0
 WL_INSTANCE_BASE=${WL_PROMPT_LAYER_FROM:-way-prompt-cage} WL_INSTANCE_COMMIT=$keep WL_INSTANCE_DISPLAY=1 \
     WL_VM_MEMORY=2048 WL_VM_SECONDS=300 sh "$WL/tools/instance/run-instance.sh" "$layer" > "$log" 2>&1 || status=$?
@@ -37,7 +52,4 @@ if [ "${1:-}" = control ]; then
         { echo "provision-layer control: FAIL (the build failed, but not on the check)"; exit 1; }
     [ ! -e "$INSTANCE_OUT/$keep.qcow2" ] || { echo "provision-layer control: FAIL (a disk was kept)"; exit 1; }
     echo "provision-layer control: PASS (with the mask removed the kiosk layer's build failed on the check; no disk kept)"
-else
-    [ "$status" -eq 0 ] || { echo "provision-layer: FAIL"; exit 1; }
-    echo "provision-layer: PASS ($INSTANCE_OUT/$keep.qcow2)"
 fi

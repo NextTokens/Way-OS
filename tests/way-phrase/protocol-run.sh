@@ -28,4 +28,14 @@ cp tests/way-phrase/bases "$payload/"
 cp desktop/prompt/way-phrase.service "$payload/"
 cp "$payload/protocol-test.sh" "$payload/test.sh"
 printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$payload/run.sh"
-WL_INSTANCE_BASE=desktop WL_VM_SECONDS=180 sh tools/instance/run-instance.sh "$payload"
+# tests/way-phrase/protocol.py: its one PASS line. The guest has no FAILED line: a check that
+# fails raises (a Python traceback) and ends the test with a status the hand-over gives
+# (tools/instance/guest-lines.sh).
+. "$WL/tools/instance/base.sh"
+. "$WL/tools/instance/guest-lines.sh"
+INSTANCE_SUITE=way-phrase-protocol
+INSTANCE_FAILED='WAY-PHRASE FAILED
+Traceback (most recent call last):'
+instance_boot way-phrase-protocol "$payload" 'WAY-PHRASE PASS hardened unit, inner spaces accepted, all spaces refused, direct empty-password refusal, peer uid, agent isolation, file mode, stale cleanup, PAM lockout' \
+    WL_INSTANCE_BASE=desktop WL_VM_SECONDS=180
+printf 'way-phrase-protocol: PASS (%s)\n' "$instance_console"

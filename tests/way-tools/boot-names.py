@@ -337,9 +337,11 @@ def kind_a(at, rel, text, env):
 
 
 def kind_b(at, rel, text, env):
-    """Renamed small-guest runs of a Python harness that boots with tools/run-vm.sh itself."""
-    if text.count('tools/run-vm.sh') != 1 or 'run-instance' in text:
-        raise Underived(f'{rel}: a Python harness must start tools/run-vm.sh in one place, and no instance')
+    """Renamed small-guest runs of a Python harness that boots with tools/run-vm.sh itself, or with
+    vm_boot of tools/instance/guest-lines.sh in a shell it starts."""
+    boots = text.count('tools/run-vm.sh') + len(re.findall(r'^vm_boot ', text, re.M))
+    if boots != 1 or 'run-instance' in text or 'instance_boot' in text:
+        raise Underived(f'{rel}: a Python harness must start tools/run-vm.sh (or vm_boot) in one place, and no instance')
     m = re.search(r"^for (\w+), (\w+) in \(((?:\('[a-z0-9-]+', '[a-z0-9-]+'\),? ?)+)\):", text, re.M)
     if not m or "f'tests/way-{" + m.group(1) + "}/build.sh'" not in text:
         raise Underived(f'{rel}: its pairs of suite and mode are not in the one form understood')
@@ -392,7 +394,7 @@ def boots_nothing(at, line):
         # Comments boot nothing: only the other lines are read.
         text = '\n'.join(line for line in script.read_text(errors='replace').splitlines()
                          if not line.lstrip().startswith('#'))
-        if re.search(r'run-vm\.sh|run-instance\.sh|walk\.py', text):
+        if re.search(r'run-vm\.sh|run-instance\.sh|walk\.py|\b(instance_boot|vm_boot)\b', text):
             return False
         for var, rel in re.findall(r'\$\{?(WL|root|here|HERE)\}?/([\w./-]+\.(?:sh|py))', text):
             todo.append((at if var in ('WL', 'root') else script.parent) / rel)
@@ -408,10 +410,11 @@ def kind_c(at, rel, text, env):
     suite = sources.pop()
     rest = [line for line in text[step.end():].splitlines() if line.strip() and not line.lstrip().startswith('#')]
     built = [m.group(1) for m in (re.match(r'^payload=\$\(sh "([^"]+)"\)$', line.strip()) for line in rest) if m]
-    boots = [line.strip() for line in rest if 'run-instance' in line]
-    if len(built) != 1 or len(boots) != 1 or not boots[0].startswith('sh "$WL/tools/instance/run-instance.sh" "$payload"'):
+    boots = [line.strip() for line in rest if 'run-instance' in line or re.match(r'\s*instance_boot ', line)]
+    if len(built) != 1 or len(boots) != 1 or not (boots[0].startswith('sh "$WL/tools/instance/run-instance.sh" "$payload"')
+                                                  or re.match(r'instance_boot [\w-]+ "\$payload" ', boots[0])):
         raise Underived(f'{rel}: it must build one payload with payload=$(sh "...") and boot it once with '
-                        f'sh "$WL/tools/instance/run-instance.sh" "$payload"')
+                        f'sh "$WL/tools/instance/run-instance.sh" "$payload" or instance_boot <label> "$payload"')
     for line in rest:
         if SCRIPT_RUN.search(line) and 'run-instance' not in line and not boots_nothing(at, line):
             raise Underived(f'{rel}: a line that runs a script in a form the check does not understand: {line.strip()}')
@@ -427,11 +430,11 @@ def kind_of(rel, text):
     if str(rel) in KNOWN:
         return 'table'
     step = STEP.search(text) if rel.suffix == '.sh' else None
-    if step and 'run-instance' in text and 'build.sh' in step.group(1) and "'run.sh'" not in step.group(1):
+    if step and ('run-instance' in text or 'instance_boot' in text) and 'build.sh' in step.group(1) and "'run.sh'" not in step.group(1):
         return 'C'
     if step and ('run.sh' in step.group(1)):
         return 'A'
-    if rel.suffix == '.py' and 'tools/run-vm.sh' in text:
+    if rel.suffix == '.py' and ('tools/run-vm.sh' in text or re.search(r'^vm_boot ', text, re.M)):
         return 'B'
     if step:
         return 'step'

@@ -26,6 +26,19 @@ done
 cp -- tools/release/signatures.py "$stage/boot-packages/signatures.py"
 cmp -s tools/release/signatures.py "$stage/boot-packages/signatures.py" ||
     { echo 'boot-packages: the staged reader is not the tracked one' >&2; exit 1; }
-WL_INSTANCE_DIST=debian WL_INSTANCE_NET=1 WL_VM_SECONDS=${WL_VM_SECONDS:-7200} \
-    WL_VM_MEMORY=${WL_VM_MEMORY:-4096} WL_INSTANCE_RESULTS_SIZE=${WL_INSTANCE_RESULTS_SIZE:-256M} \
-    sh tools/instance/run-instance.sh "$stage/boot-packages"
+# The run passes on derive.py's own lines (tools/instance/guest-lines.sh): its reader, the
+# architectures, the indexes, the versions it examines, the answer's counts and "done", in order.
+export WL_INSTANCE_DIST=debian
+. "$WL/tools/instance/base.sh"
+. "$WL/tools/instance/guest-lines.sh"
+INSTANCE_SUITE=boot-packages INSTANCE_FAILED='WAY-BOOTPACKAGES FAILED
+WAY-ARCHIVE FAILED'
+instance_boot boot-packages "$stage/boot-packages" 'WAY-BOOTPACKAGES reader signatures.py sha256=[0-9a-f]{64}
+WAY-BOOTPACKAGES architectures native=amd64 foreign=none
+WAY-BOOTPACKAGES indexes=[0-9]+ stanzas=[0-9]+ packages=[0-9]+
+WAY-BOOTPACKAGES examine versions=[0-9]+ \(no file list: [0-9]+\) bytes=[0-9]+
+WAY-BOOTPACKAGES answer=[0-9]+ kernel=[0-9]+ signed-efi=[0-9]+ unexamined=[0-9]+ info=[0-9]+
+WAY-BOOTPACKAGES done' \
+    WL_INSTANCE_NET=1 WL_VM_SECONDS="${WL_VM_SECONDS:-7200}" \
+    WL_VM_MEMORY="${WL_VM_MEMORY:-4096}" WL_INSTANCE_RESULTS_SIZE="${WL_INSTANCE_RESULTS_SIZE:-256M}"
+echo "boot-packages: PASS (the answer and the signers in $instance_results/boot-packages)"

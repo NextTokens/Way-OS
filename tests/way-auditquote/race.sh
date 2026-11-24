@@ -18,4 +18,9 @@ kernel_out auditquote-delay
 export WL_KERNEL_OUT
 payload=$(sh tests/way-auditquote/build.sh)
 printf 'race\n' > "$payload/mode"
-sh tools/instance/run-instance.sh "$payload"
+# tests/way-auditquote/test.sh, its race mode: its one PASS line (tools/instance/guest-lines.sh).
+. "$WL/tools/instance/base.sh"
+. "$WL/tools/instance/guest-lines.sh"
+INSTANCE_SUITE=way-auditquote-race INSTANCE_FAILED='WAY-AUDITQUOTE FAILED'
+instance_boot way-auditquote-race "$payload" 'WAY-AUDITQUOTE PASS delayed kernel anchor remained fully quoted'
+printf 'way-auditquote-race: PASS (%s)\n' "$instance_console"

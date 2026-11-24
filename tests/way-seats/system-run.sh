@@ -14,4 +14,10 @@ payload=$TMPDIR/system-payload
 rm -rf "$payload"
 cp -R "$source_payload" "$payload"
 cp tests/way-seats/system-test.sh "$payload/test.sh"
-WL_INSTANCE_BASE=base WL_VM_SECONDS=180 sh tools/instance/run-instance.sh "$payload"
+# tests/way-seats/system-test.sh: its PASS line (tools/instance/guest-lines.sh).
+. "$WL/tools/instance/base.sh"
+. "$WL/tools/instance/guest-lines.sh"
+INSTANCE_SUITE=way-seats-system INSTANCE_FAILED='WAY-SEATS FAILED'
+instance_boot way-seats-system "$payload" 'WAY-SEATS PASS B nominated; sandboxed loop; confined system trigger minted as 61112; no B card or restart; TPM chain' \
+    WL_INSTANCE_BASE=base WL_VM_SECONDS=180
+printf 'way-seats-system: PASS (%s)\n' "$instance_console"

@@ -22,6 +22,9 @@
 #                     fail a run the guest calls clean),
 #                     on the base disk or on a kept layer (debpin-<n>)
 # Each case prints "way-debpin: <case>: PASS|FAIL ..." and adds it to <scratch>/summary.txt.
+# install, layer and gate pass on their guest's own lines in a run folder of this boot
+# (tools/instance/guest-lines.sh: the gate's checks, and install's keyring and install lines);
+# a control must fail, on the line of the fault under test.
 #   WL_DEBPIN_SCRATCH  scratch (default local/tmp/way-debpin-test); its folder name is the
 #                      runs' suite word
 set -eu
@@ -34,9 +37,45 @@ case=$*
 verdict() {
     echo "way-debpin: $case: $*"
     printf '%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$case" "$*" >> "$S/summary.txt"
-    case "$1" in PASS) exit 0 ;; *) exit 1 ;; esac
+    case "$1" in PASS) exit 0 ;; *) exit "${verdict_exit:-1}" ;; esac
 }
-# instance <payload folder> <out file> [VAR=value...]: run it; sets status and run (its folder).
+# The gate payload's own lines (tools/instance/payloads/gate/run.sh): its first line, each check
+# and the profile count, in order.
+GATE_LINES='WAY-GATE os=.* kernel=.*-way\+
+WAY-GATE ok kernel release ends in -way\+
+WAY-GATE ok payload runs as root
+WAY-GATE ok multi-user.target is active
+WAY-GATE ok the default target is active
+WAY-GATE ok AppArmor is enabled
+WAY-GATE ok a module of this kernel loads by name
+WAY-GATE ok the module is in /proc/modules after the load
+WAY-GATE ok a built-in is known as such
+WAY-GATE ok the results disk is writable
+WAY-GATE profiles=[0-9]+'
+. "$WL/tools/instance/base.sh"
+. "$WL/tools/instance/guest-lines.sh"
+INSTANCE_SUITE="way-debpin: $case" INSTANCE_FAILED='WAY-GATE FAILED
+WAY-DEBPIN FAILED
+WAY-ARCHIVE FAILED'
+# booted <payload folder> <out file> <guest lines> [VAR=value...]: one boot that passes on its
+# guest's lines, the runner's output kept in the out file; sets run (its folder). A boot that does
+# not pass is the case's FAIL (the helper says why).
+booted() {
+    payload=$1 output=$2 lines=$3
+    shift 3
+    rm -f "$output.console"
+    status=0
+    ( GUEST_LINES_OUT=$output
+      instance_boot way-debpin "$payload" "$lines" "$@"
+      printf '%s\n' "$instance_console" > "$output.console" ) || status=$?
+    # The runner's own status when it failed, else the helper's refusal (1).
+    [ "$status" -eq 0 ] || { verdict_exit=$status; verdict FAIL "the boot did not pass on its guest's lines (see $output)"; }
+    run=$(sed -n '1s|/serial\.log$||p' "$output.console")
+    [ -n "$run" ] || verdict FAIL "no run folder (see $output)"
+    echo "way-debpin: run $run, passed on its guest's lines"
+}
+# instance <payload folder> <out file> [VAR=value...]: run it (a control, which must fail); sets
+# status and run (its folder).
 instance() {
     payload=$1 output=$2
     shift 2
@@ -69,8 +108,9 @@ install)
     cp "$HERE/payloads/install/run.sh" "$HERE/payloads/install/bases" "$HERE/payloads/install/packages" "$S/install/"
     cp "$WL/tools/instance/payloads/gate/run.sh" "$S/install/gate.sh"
     fresh "install-$n"
-    instance "$S/install" "$S/install-$n/run.out" WL_INSTANCE_DIST=debian WL_INSTANCE_NET=1 WL_INSTANCE_COMMIT="debpin-$n"
-    [ "$status" -eq 0 ] || verdict FAIL "the run failed (see $S/install-$n/run.out)"
+    booted "$S/install" "$S/install-$n/run.out" "$GATE_LINES
+WAY-DEBPIN image-keyring dpkg-verify=clean
+WAY-DEBPIN installed [0-9]+ packages" WL_INSTANCE_DIST=debian WL_INSTANCE_NET=1 WL_INSTANCE_COMMIT="debpin-$n"
     taken "$run" packages.txt archive-indexes.txt output.log
     for file in packages.txt archive-indexes.txt output.log; do
         cp "$run/results/$file" "$S/install-$n/"
@@ -96,15 +136,13 @@ compare)
 layer)
     n=${2:?layer <n>}
     fresh "layer-$n"
-    instance "$WL/tools/instance/payloads/gate" "$S/layer-$n/run.out" WL_INSTANCE_DIST=debian WL_INSTANCE_BASE="debpin-$n"
-    [ "$status" -eq 0 ] || verdict FAIL "the gate failed on the layer (see $S/layer-$n/run.out)"
+    booted "$WL/tools/instance/payloads/gate" "$S/layer-$n/run.out" "$GATE_LINES" WL_INSTANCE_DIST=debian WL_INSTANCE_BASE="debpin-$n"
     verdict PASS "the gate on the layer debpin-$n ($run)"
     ;;
 gate)
     fresh "gate-${WL_INSTANCE_DIST:-debian}"
-    instance "$WL/tools/instance/payloads/gate" "$S/gate-${WL_INSTANCE_DIST:-debian}/run.out"
-    [ "$status" -eq 0 ] || verdict FAIL "the gate failed (see $S/gate-${WL_INSTANCE_DIST:-debian}/run.out)"
-    verdict PASS "$(grep -h -e 'judge-log: records' -e '^run-instance: PASS' "$S/gate-${WL_INSTANCE_DIST:-debian}/run.out" | tr '\n' ' ')"
+    booted "$WL/tools/instance/payloads/gate" "$S/gate-${WL_INSTANCE_DIST:-debian}/run.out" "$GATE_LINES"
+    verdict PASS "the gate on ${WL_INSTANCE_DIST:-debian} ($(sed -n '$p' "$S/gate-${WL_INSTANCE_DIST:-debian}/run.out"))"
     ;;
 control)
     name=${2:?control <name> [<layer>]}

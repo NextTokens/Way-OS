@@ -1,6 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Three boots of one private disk: Way, permissive replay, Way.
+# Three boots of one private disk: Way, permissive replay, Way. Each passes on its guest's own
+# lines (tests/way-auditquote/test.sh, replay-forge.sh, replay.py; tools/instance/guest-lines.sh).
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export TMPDIR=${TMPDIR:-$WL/local/tmp/way-auditquote}
@@ -11,17 +12,23 @@ kernel_out instance
 export WL_KERNEL_OUT
 export WL_AUDITQUOTE_OUT=${WL_AUDITQUOTE_OUT:-$WL/local/build/way-auditquote}
 . "$WL/tools/instance/base.sh"
+. "$WL/tools/instance/guest-lines.sh"
+INSTANCE_SUITE=way-auditquote-replay INSTANCE_FAILED='WAY-AUDITQUOTE FAILED'
 mkdir -p "$TMPDIR"
 payload=$(sh "$WL/tests/way-auditquote/build.sh")
 source_disk=way-auditquote-replay-source-$$
 forged_disk=way-auditquote-replay-forged-$$
 trap 'rm -f "$INSTANCE_OUT/$source_disk.qcow2" "$INSTANCE_OUT/$forged_disk.qcow2"' EXIT
 printf 'replay-source\n' > "$payload/mode"
-WL_INSTANCE_COMMIT=$source_disk sh "$WL/tools/instance/run-instance.sh" "$payload"
+instance_boot way-auditquote-replay-source "$payload" 'WAY-AUDITQUOTE PASS source boot quoted before replay' \
+    WL_INSTANCE_COMMIT="$source_disk"
 printf 'replay-forge\n' > "$payload/mode"
-WL_INSTANCE_BASE=$source_disk WL_INSTANCE_COMMIT=$forged_disk \
-    WL_VM_APPEND='lsm=capability,landlock,yama,ipe,apparmor,bpf,ima' \
-    sh "$WL/tools/instance/run-instance.sh" "$payload"
+instance_boot way-auditquote-replay-forge "$payload" 'WAY-AUDITQUOTE replayed forged event and signed [0-9]+ new TPM quotes
+WAY-AUDITQUOTE GAP permissive boot replay received quoted verdict' \
+    WL_INSTANCE_BASE="$source_disk" WL_INSTANCE_COMMIT="$forged_disk" \
+    WL_VM_APPEND='lsm=capability,landlock,yama,ipe,apparmor,bpf,ima'
 printf 'replay-verify\n' > "$payload/mode"
-WL_INSTANCE_BASE=$forged_disk sh "$WL/tools/instance/run-instance.sh" "$payload"
+instance_boot way-auditquote-replay-verify "$payload" 'WAY-AUDITQUOTE GAP returned Way boot accepted rewritten quoted history' \
+    WL_INSTANCE_BASE="$forged_disk"
 echo 'WAY-AUDITQUOTE GAP permissive cross-boot replay remains accepted as quoted'
+printf 'way-auditquote-replay: PASS three boots (%s)\n' "$instance_console"

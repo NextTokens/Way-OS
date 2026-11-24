@@ -19,4 +19,12 @@ cp tests/way-seats/bases "$payload/"
 cp tests/way-seats/boundary-test.sh image/guest/session desktop/prompt/session-control "$payload/"
 mv "$payload/session" "$payload/session-supervisor"
 printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$payload/run.sh"
-WL_INSTANCE_BASE=desktop WL_VM_SECONDS=240 sh tools/instance/run-instance.sh "$payload"
+# tests/way-seats/admin-test.sh and boundary-test.sh: their PASS lines, in order
+# (tools/instance/guest-lines.sh).
+. "$WL/tools/instance/base.sh"
+. "$WL/tools/instance/guest-lines.sh"
+INSTANCE_SUITE=way-seats-admin INSTANCE_FAILED='WAY-SEATS FAILED'
+instance_boot way-seats-admin "$payload" 'WAY-SEATS PASS admin add-user, invalid name, rollback
+WAY-SEATS PASS nomination switch, SAK hold, kiosk races, timeout restore, greeter takeover, desktop binding, and distinct missing/unavailable/slow phrase states plus helper transitions' \
+    WL_INSTANCE_BASE=desktop WL_VM_SECONDS=240
+printf 'way-seats-admin: PASS (%s)\n' "$instance_console"

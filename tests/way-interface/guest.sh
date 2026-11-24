@@ -23,4 +23,16 @@ export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 kernel_out instance
 export WL_KERNEL_OUT
 payload=$(sh "$WL/tests/way-interface/guest-build.sh")
-sh "$WL/tools/instance/run-instance.sh" "$payload"
+# tests/way-interface/guest/test.sh: each of its checks and its PASS line, in order
+# (tools/instance/guest-lines.sh).
+. "$WL/tools/instance/base.sh"
+. "$WL/tools/instance/guest-lines.sh"
+INSTANCE_SUITE=way-interface-guest INSTANCE_FAILED='WAY-IFACE FAILED'
+instance_boot way-interface-guest "$payload" 'WAY-IFACE ok the shipping gate serves ping at version 2
+WAY-IFACE ok the shipping gate lists its verbs
+WAY-IFACE ok the shipping gate answers an observe verb \(status=-?[0-9]+\)
+WAY-IFACE ok the client built the old way is refused \(ping: version mismatch\)
+WAY-IFACE ok the client built the old way is refused \(list: version mismatch\)
+WAY-IFACE ok the client built the old way is refused \(observe: version mismatch\)
+WAY-IFACE PASS the independent client is served by the gate as shipped'
+printf 'way-interface-guest: PASS (%s)\n' "$instance_console"

@@ -49,5 +49,44 @@ WL=$root
 kernel_out instance
 export WL_KERNEL_OUT
 export WL_INSTANCE_BASE=${WL_INSTANCE_BASE:-desktop}
-flock "$root/local/locks/lane-heavy.lock" \
-    sh "$root/tools/instance/run-instance.sh" "$work/payload"
+# The guest's own lines (tools/instance/payloads/way-ask/test.sh, tests/way-ask/guest_modes.py):
+# each PASS line of its fixed checks, in order, the last its clean stop. The guest has no
+# FAILED line: its markers are test.sh's refusal and a Python traceback, and a check that fails
+# ends the test with a status the hand-over gives (tools/instance/guest-lines.sh).
+. "$WL/tools/instance/base.sh"
+. "$WL/tools/instance/guest-lines.sh"
+INSTANCE_SUITE=way-ask-instance INSTANCE_LOCK=$root/local/locks/lane-heavy.lock
+INSTANCE_FAILED='WAY-ASK unexpected answer
+Traceback (most recent call last):'
+instance_boot way-ask-instance "$work/payload" "WAY-ASK no-provider mode through systemd and ordinary-user bash: PASS
+WAY-ASK requester identity from kernel and mode label: PASS
+WAY-ASK setup socket root:wayuser 0660, active, no pkexec: PASS
+WAY-ASK second user and agent principals refused the direct helper: PASS
+WAY-ASK signal 2 restored terminal echo: PASS
+WAY-ASK signal 3 restored terminal echo: PASS
+WAY-ASK signal 10 restored terminal echo: PASS
+WAY-ASK core pipe fired for dumpable same-account control: PASS
+WAY-ASK core pipe did not fire for non-dumpable setup: PASS
+WAY-ASK signal 11 restored terminal echo: PASS
+WAY-ASK direct root setup and removal, exec-traced, actor uid 0: PASS
+WAY-ASK control: root holding only the session rights is refused its first record: PASS
+WAY-ASK a second user and a separate-uid agent cannot connect \\(socket mode\\): PASS
+WAY-ASK agents of the owner's uid refused \\(minted in place: by the service\\): PASS
+WAY-ASK root through the socket refused \\(the owner only\\): PASS
+WAY-ASK the owner without a local active session: polkit says no, no prompt, no record: PASS
+WAY-ASK every refusal named in the service journal, no input in it: PASS
+WAY-ASK the owner set a key through the service: records exact, .*: PASS
+WAY-ASK replace, then Ctrl\\+C at the key prompt: unchanged, echo back: PASS
+WAY-ASK client or service killed at the key prompt: echo back, no change, lock free: PASS
+WAY-ASK a held connection and 250 refused connections in a burst leave setup available: PASS
+WAY-ASK the service's children \\(pkcheck, the validator, systemctl\\): .*: PASS
+WAY-ASK without CAP_CHOWN the service changes nothing: PASS
+WAY-ASK without CAP_DAC_OVERRIDE the service changes nothing: PASS
+WAY-ASK without CAP_FOWNER the service changes nothing: PASS
+WAY-ASK without CAP_AUDIT_WRITE the service changes nothing: PASS
+WAY-ASK the owner removed the provider through the service: records exact, not configured: PASS
+WAY-ASK second-user readable-file scan: PASS files=[0-9]+
+WAY-ASK no key in the journal, the audit chain or a second user's readable files: PASS
+WAY-ASK guest setup service suite: PASS \\([0-9]+s\\)
+WAY-ASK clean stop: PASS"
+printf 'way-ask-instance: PASS (%s)\n' "$instance_console"

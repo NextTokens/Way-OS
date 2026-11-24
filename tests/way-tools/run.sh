@@ -56,9 +56,10 @@
 #      (tests/way-egress/host_test.py): every refusal, bound, the seal and the end of the run,
 #      against stand-ins on loopback, and each requirement switched off in a copy.
 #  17. The guest suites judged on their guests' lines (tools/instance/guest-lines.sh): each
-#      listed suite's run.sh, in a root of stand-ins, fails on a runner that exits 0 and boots
-#      nothing, on a console without its guest's lines or with its failure line, and passes on one
-#      that holds them.
+#      listed script, in a root of stand-ins, fails on a runner that exits 0 and boots nothing,
+#      on a console without its guest's lines, without the guest's hand-over or with its failure
+#      line, and passes on one that holds them; the helper alone, on a probe, fails a run folder
+#      this boot did not make and each other adversarial case.
 #  18. The staging harnesses (tests/*/regressions.sh that run suites from a private stage): their
 #      staging step alone; the stage must hold every tracked tools/ file byte for byte, and the
 #      tests/ folders of the suites it runs and of those they name; three controls must fail.
@@ -4097,16 +4098,20 @@ grep '^test_' "$SCRATCH/toolroot-closure-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "a program and its libraries copied from the selected tool root only (tests/way-tools/toolroot_closure_test.py, exit status)"
 
 # --- 17. guest suites judged on their guests' lines -------------------------------------------
-# Each suite listed here passes on its guest's own lines, never on its runner's exit status alone
-# (tools/instance/guest-lines.sh). Its run.sh runs in a root of stand-ins: its payload build, its
+# Each script listed here passes on its guest's own lines, never on its runner's exit status alone
+# (tools/instance/guest-lines.sh). It runs in a root of stand-ins: its payload build, its
 # initramfs and its kernel and base selection do nothing, the base gives the instance scratch
-# folder, and tools/instance/run-instance.sh and tools/run-vm.sh are stand-in runners that exit 0
-# unless the case says otherwise. In one mode of each suite (the first listed), the suite must
-# fail when its runner:
-#   - prints nothing;
+# folder, and tools/instance/run-instance.sh and tools/run-vm.sh are one stand-in runner that
+# exits 0 unless the case says otherwise. A console of the stand-in is laid out as the hand-over
+# leaves one (the kernel's first line, the commitment, the lines, WAY-KMSG-BEGIN, the end line
+# that opens the commitment, the power-off), in a new run folder named as the runner names its
+# own, unless the case says otherwise.
+#
+# In one mode of each script (set "full"), the script must fail when its runner:
+#   - prints nothing (silent);
 #   - prints only its PASS line, with the console it names empty;
-#   - names a console that holds a boot but none of the guest's lines;
-#   - names a console that holds every guest line and one failure line of the suite;
+#   - names a console that holds a boot but none of the guest's lines (boot), the guest's lines
+#     without a hand-over (forged), or every guest line and one failure line of the suite;
 #   - writes a line after its PASS line;
 #   - names a console that is a symbolic link to a console that holds every guest line;
 #   - names a console outside its run folder, or a run folder outside the runner's own folder
@@ -4115,37 +4120,77 @@ expect 0 "$status" "a program and its libraries copied from the selected tool ro
 #     its time as "PASS in s";
 #   - for run-vm.sh: leaves its run's record of reasons missing, a symbolic link, or holding a
 #     reason.
-# It must give the runner's own status when that is not 0. In every listed mode it passes when
-# the console holds the lines its boots look for. The helper alone fails a list of guest lines
-# that holds only blank lines, and a guest line given twice on a console that holds it once.
+# In set "core" it must fail on the silent runner and on the lying ones (boot, forged, the
+# failure line). It must give the runner's own status when that is not 0, and in every listed
+# mode it passes when the console holds the lines its boots look for.
 #
-# suite, mode (- for none), its runner, the PASS lines of a pass, the first mode's full set (1)
-GUEST_LINES_CASES='auditlog - instance 1 1
-auditquote - instance 5 1
-agentic - instance 1 1
-w1 - instance 1 1
-apparmor - vm 1 1
-audit normal vm 1 1
-audit tamper vm 1 0
-audit notpm vm 1 0
-consent normal vm 1 1
-consent audit vm 1 0
-consent off vm 1 0
-decide - vm 1 1
-lsm normal vm 1 1
-lsm kunit vm 1 0
-lsm off vm 1 0
-lsm routes vm 1 0
-lsmorder product vm 1 1
-lsmorder all vm 3 0
-store - vm 1 1
-engine test vm 1 1'
-# The start of each suite's failure line.
+# The helper itself, on a probe suite of its own (guest_lines_probe below), fails a run folder
+# that was there before the boot or that an earlier boot passed on, one that is a symbolic link,
+# is not named as the runner names its own or by another process's PID, "results in <run>/.",
+# a console with a second link, a guest line found more often than given, a failure marker in
+# the middle of a line, guest lines out of order, a console without the hand-over, with an end
+# line that does not open the commitment or gives the test's status as not 0, the guest's lines
+# only outside the test's output, a run of tools/run-vm.sh without this invocation's record of
+# reasons, and a boot without INSTANCE_SCRATCH; besides the refusals it already made.
+#
+# script, mode (- for none; its arguments parted by commas; @<name> a new folder <root>/<name>),
+# its runner, the name its verdict lines begin with (an extended regular expression, _ for a
+# space), the PASS lines of a pass, the set of stand-ins (full, core or pass)
+GUEST_LINES_CASES='tests/way-auditlog/run.sh - instance way-auditlog 1 full
+tests/way-auditquote/run.sh - instance way-auditquote 5 full
+tests/way-agentic/run.sh - instance way-agentic 1 full
+tests/way-w1/run.sh - instance way-w1 1 full
+tests/way-apparmor/run.sh - vm way-apparmor 1 full
+tests/way-audit/run.sh normal vm way-audit 1 full
+tests/way-audit/run.sh tamper vm way-audit 1 pass
+tests/way-audit/run.sh notpm vm way-audit 1 pass
+tests/way-consent/run.sh normal vm way-consent 1 full
+tests/way-consent/run.sh audit vm way-consent 1 pass
+tests/way-consent/run.sh off vm way-consent 1 pass
+tests/way-decide/run.sh - vm way-decide 1 full
+tests/way-lsm/run.sh normal vm way-lsm 1 full
+tests/way-lsm/run.sh kunit vm way-lsm 1 pass
+tests/way-lsm/run.sh off vm way-lsm 1 pass
+tests/way-lsm/run.sh routes vm way-lsm 1 pass
+tests/way-lsmorder/run.sh product vm way-lsmorder 1 full
+tests/way-lsmorder/run.sh all vm way-lsmorder 3 pass
+tests/way-store/run.sh - vm way-store 1 full
+tests/way-engine/run.sh test vm way-engine 1 full
+tests/way-engine/run.sh measure vm way-engine 1 core
+tests/way-agentic/w1.sh - instance way-agentic-w1 1 core
+tests/way-image/services.sh - instance way-image_services 1 core
+tests/way-apparmor/guard.sh - instance way-apparmor-guard 1 core
+tests/way-ask/instance.sh - instance way-ask-instance 1 core
+tests/way-auditquote/race.sh - instance way-auditquote-race 1 core
+tests/way-auditquote/replay.sh - instance way-auditquote-replay 1 core
+tests/way-debpin/run.sh layer,1 instance way-debpin:_layer_1 1 core
+tests/way-debpin/run.sh gate instance way-debpin:_gate 1 pass
+tests/way-debpin/run.sh install,1 instance way-debpin:_install_1 1 core
+tests/way-interface/guest.sh - instance way-interface-guest 1 core
+tests/way-lsmorder/instance.sh - instance way-lsmorder-instance 1 core
+tests/way-phrase/protocol-run.sh - instance way-phrase-protocol 1 core
+tests/way-prompt/kiosk-control.sh - instance kiosk_control 1 core
+tests/way-prompt/provision-layer.sh - instance provision-layer 1 core
+tests/way-seats/admin-run.sh - instance way-seats-admin 1 core
+tests/way-seats/system-run.sh - instance way-seats-system 1 core
+tests/way-redteam5/regressions.py @rt5 vm baseline_[a-z]+_[a-z]+ 3 core
+tools/boot-packages.sh - instance boot-packages 1 core'
+# The suite's failure marker, by its script.
 guest_lines_failed() {
     case $1 in
-    audit) echo 'WAY-AUDITTEST FAILED' ;;
-    lsm) echo 'WAY-LSMTEST FAILED' ;;
-    *) printf 'WAY-%s FAILED\n' "$(printf '%s' "$1" | tr a-z A-Z)" ;;
+    tests/way-audit/*) echo 'WAY-AUDITTEST FAILED' ;;
+    tests/way-lsm/*) echo 'WAY-LSMTEST FAILED' ;;
+    probe) echo 'WAY-PROBE FAILED' ;;
+    tests/way-agentic/w1.sh|tests/way-image/services.sh) echo 'WAY-W1 FAILED' ;;
+    tests/way-apparmor/guard.sh) echo 'WAY-AAGUARD FAILED' ;;
+    tests/way-ask/instance.sh) echo 'WAY-ASK unexpected answer' ;;
+    tests/way-debpin/run.sh) echo 'WAY-GATE FAILED' ;;
+    tests/way-interface/guest.sh) echo 'WAY-IFACE FAILED' ;;
+    tests/way-prompt/kiosk-control.sh) echo 'WAY-KIOSK-CONTROL FAILED' ;;
+    tests/way-prompt/provision-layer.sh) echo 'WAY-KIOSK-LAYER FAILED' ;;
+    tests/way-redteam5/regressions.py) echo 'WAY-LSMTEST FAILED' ;;
+    tools/boot-packages.sh) echo 'WAY-BOOTPACKAGES FAILED' ;;
+    *) s=${1#tests/way-}; s=${s%%/*}; printf 'WAY-%s FAILED\n' "$(printf '%s' "$s" | tr a-z A-Z)" ;;
     esac
 }
 # The tests of tests/way-audit/guest/main.c that run in a mode, read from its table.
@@ -4166,10 +4211,246 @@ guest_lines_audit() {
         }
         END { print "WAY-AUDITTEST " n " tests, 0 failed" }' "$HERE/tests/way-audit/guest/main.c"
 }
-# The guest's lines of all of a suite's boots in a mode, for the console of the passing case.
+# The consoles of the scripts converted last, as their guests print them (taken from real
+# passing consoles, but for kiosk-control.sh, tools/boot-packages.sh and the engine's measure,
+# which have none on record and follow their guests' code).
+GUEST_LINES_CONSOLES=$(cat <<'CONSOLES'
+== tests/way-agentic/w1.sh -
+WAY-W1 PASS real card, approval, redemption, systemd restart and repeated poll
+WAY-W1 PASS agent identity, forged rights, device authority and Landlock isolation
+WAY-W1 PASS TasksMax refuses fork at the cgroup boundary
+WAY-W1 PASS MemoryMax kills the allocation worker; supervisor survives
+WAY-W1 PASS Way refuses module, BPF, cross-principal signal/trace with root capabilities
+WAY-W1 PASS trusted negative controls succeed
+WAY-W1 PASS unapproved, foreign-requester and replay redemption refused; executor remains closed
+WAY-W1 PASS chain contains all transitions and refusal kinds; records=83
+WAY-W1 PASS full instance gate; TPM VERIFIED
+== tests/way-image/services.sh -
+WAY-W1 PASS real card, approval, redemption, systemd restart and repeated poll
+WAY-W1 PASS agent identity, forged rights, device authority and Landlock isolation
+WAY-W1 PASS TasksMax refuses fork at the cgroup boundary
+WAY-W1 PASS MemoryMax kills the allocation worker; supervisor survives
+WAY-W1 PASS Way refuses module, BPF, cross-principal signal/trace with root capabilities
+WAY-W1 PASS trusted negative controls succeed
+WAY-W1 PASS unapproved, foreign-requester and replay redemption refused; executor remains closed
+WAY-W1 PASS chain contains all transitions and refusal kinds; records=83
+WAY-W1 PASS full instance gate; TPM VERIFIED
+== tests/way-apparmor/guard.sh -
+WAY-AAGUARD ok a good profile loads: aa_perms accepted bytes=5761
+WAY-AAGUARD ok the guard passes an accepted load
+WAY-AAGUARD ok the guard counted the load
+WAY-AAGUARD ok the kernel refuses the broken profile: aa_perms refused errno=71 (Protocol error) bytes=2365
+WAY-AAGUARD ok the guard fails a refused load
+WAY-AAGUARD ok the guard names the refused profile
+WAY-AAGUARD ok the guard counted the refusal
+WAY-AAGUARD ok the loader rejects the broken source: AppArmor parser error for /tmp/tmp.JxaZZWtp3D.profile in profile /tmp/tmp.JxaZZWtp3D.profile at line 3: syntax error, unexpected TOK_ID, expecting TOK_MODE
+WAY-AAGUARD ok the guard fails on the loader's line
+WAY-AAGUARD ok the guard shows the loader's line
+WAY-AAGUARD ok the kernel refused nothing, the loader failed once
+WAY-AAGUARD ok the guard passes a clean install log
+WAY-AAGUARD ok the guard's probe records are in the kernel log
+WAY-AAGUARD ok journald's missed-messages record is catalogued here (systemd 257 (257.13-1~deb13u1))
+WAY-AAGUARD ok journald's binary writes the missed-messages record: "Missed %lu kernel messages"
+WAY-AAGUARD ok an honest missed-messages query that matches nothing writes nothing to its error stream (status 0)
+WAY-AAGUARD checks failed=0
+== tests/way-ask/instance.sh -
+WAY-ASK no-provider mode through systemd and ordinary-user bash: PASS
+WAY-ASK requester identity from kernel and mode label: PASS
+WAY-ASK setup socket root:wayuser 0660, active, no pkexec: PASS
+WAY-ASK second user and agent principals refused the direct helper: PASS
+WAY-ASK signal 2 restored terminal echo: PASS
+WAY-ASK signal 3 restored terminal echo: PASS
+WAY-ASK signal 10 restored terminal echo: PASS
+WAY-ASK core pipe fired for dumpable same-account control: PASS
+WAY-ASK core pipe did not fire for non-dumpable setup: PASS
+WAY-ASK signal 11 restored terminal echo: PASS
+WAY-ASK direct root setup and removal, exec-traced, actor uid 0: PASS
+WAY-ASK control: root holding only the session rights is refused its first record: PASS
+WAY-ASK a second user and a separate-uid agent cannot connect (socket mode): PASS
+WAY-ASK agents of the owner's uid refused (minted in place: by the service): PASS
+WAY-ASK root through the socket refused (the owner only): PASS
+WAY-ASK the owner without a local active session: polkit says no, no prompt, no record: PASS
+WAY-ASK every refusal named in the service journal, no input in it: PASS
+WAY-ASK the owner set a key through the service: records exact, service as subject, owner as actor, key private, broker answering: PASS
+WAY-ASK replace, then Ctrl+C at the key prompt: unchanged, echo back: PASS
+WAY-ASK client or service killed at the key prompt: echo back, no change, lock free: PASS
+WAY-ASK a held connection and 250 refused connections in a burst leave setup available: PASS
+WAY-ASK the service's children (pkcheck, the validator, systemctl): no capability, no Way right, emit, network and write refused, no key in their arguments or environment: PASS
+WAY-ASK without CAP_CHOWN the service changes nothing: PASS
+WAY-ASK without CAP_DAC_OVERRIDE the service changes nothing: PASS
+WAY-ASK without CAP_FOWNER the service changes nothing: PASS
+WAY-ASK without CAP_AUDIT_WRITE the service changes nothing: PASS
+WAY-ASK the owner removed the provider through the service: records exact, not configured: PASS
+WAY-ASK second-user readable-file scan: PASS files=7141
+WAY-ASK no key in the journal, the audit chain or a second user's readable files: PASS
+WAY-ASK guest setup service suite: PASS (26s)
+WAY-ASK clean stop: PASS
+== tests/way-auditquote/race.sh -
+WAY-AUDITQUOTE PASS delayed kernel anchor remained fully quoted
+== tests/way-auditquote/replay.sh -
+WAY-AUDITQUOTE PASS source boot quoted before replay
+--
+WAY-AUDITQUOTE replayed forged event and signed 4 new TPM quotes
+WAY-AUDITQUOTE GAP permissive boot replay received quoted verdict
+--
+WAY-AUDITQUOTE GAP returned Way boot accepted rewritten quoted history
+== tests/way-debpin/run.sh layer,1
+WAY-GATE os=Debian GNU/Linux 13 (trixie) kernel=7.3.4-way+
+WAY-GATE ok kernel release ends in -way+
+WAY-GATE ok payload runs as root
+WAY-GATE ok multi-user.target is active
+WAY-GATE ok the default target is active
+WAY-GATE ok AppArmor is enabled
+WAY-GATE ok a module of this kernel loads by name
+WAY-GATE ok the module is in /proc/modules after the load
+WAY-GATE ok a built-in is known as such
+WAY-GATE ok the results disk is writable
+WAY-GATE profiles=106
+== tests/way-debpin/run.sh gate
+WAY-GATE os=Debian GNU/Linux 13 (trixie) kernel=7.3.4-way+
+WAY-GATE ok kernel release ends in -way+
+WAY-GATE ok payload runs as root
+WAY-GATE ok multi-user.target is active
+WAY-GATE ok the default target is active
+WAY-GATE ok AppArmor is enabled
+WAY-GATE ok a module of this kernel loads by name
+WAY-GATE ok the module is in /proc/modules after the load
+WAY-GATE ok a built-in is known as such
+WAY-GATE ok the results disk is writable
+WAY-GATE profiles=106
+== tests/way-debpin/run.sh install,1
+WAY-GATE os=Debian GNU/Linux 13 (trixie) kernel=7.3.4-way+
+WAY-GATE ok kernel release ends in -way+
+WAY-GATE ok payload runs as root
+WAY-GATE ok multi-user.target is active
+WAY-GATE ok the default target is active
+WAY-GATE ok AppArmor is enabled
+WAY-GATE ok a module of this kernel loads by name
+WAY-GATE ok the module is in /proc/modules after the load
+WAY-GATE ok a built-in is known as such
+WAY-GATE ok the results disk is writable
+WAY-GATE profiles=106
+WAY-DEBPIN image-keyring dpkg-verify=clean
+WAY-DEBPIN installed 5 packages
+== tests/way-interface/guest.sh -
+WAY-IFACE ok the shipping gate serves ping at version 2
+WAY-IFACE ok the shipping gate lists its verbs
+WAY-IFACE ok the shipping gate answers an observe verb (status=-4)
+WAY-IFACE ok the client built the old way is refused (ping: version mismatch)
+WAY-IFACE ok the client built the old way is refused (list: version mismatch)
+WAY-IFACE ok the client built the old way is refused (observe: version mismatch)
+WAY-IFACE PASS the independent client is served by the gate as shipped
+== tests/way-lsmorder/instance.sh -
+WAY-LSMORDER ok lsm_order
+WAY-LSMORDER ok attr_current_is_the_profile
+WAY-LSMORDER ok user_avc_has_the_profile_as_subject
+WAY-LSMORDER ok signal_info_has_the_profile
+WAY-LSMORDER ok audit_config_changes_are_allowed
+WAY-LSMORDER ok obj_pid_has_the_profile
+WAY-LSMORDER ok no_audit_context_errors_in_the_boot
+WAY-LSMORDER 0 failed, 0 not probed
+== tests/way-phrase/protocol-run.sh -
+WAY-PHRASE PASS hardened unit, inner spaces accepted, all spaces refused, direct empty-password refusal, peer uid, agent isolation, file mode, stale cleanup, PAM lockout
+== tests/way-prompt/kiosk-control.sh -
+WAY-KIOSK-CONTROL PASS check refused lingering: kiosk-session: FAIL a stand-in reason
+WAY-KIOSK-CONTROL PASS check refused a drop-in name with a backslash: kiosk-session: FAIL a stand-in reason
+WAY-KIOSK-CONTROL PASS check refused a drop-in name with a space: kiosk-session: FAIL a stand-in reason
+WAY-KIOSK-CONTROL PASS check refused a malformed desktop record: kiosk-session: FAIL a stand-in reason
+WAY-KIOSK-CONTROL PASS check refused wayuser in video: kiosk-session: FAIL a stand-in reason
+WAY-KIOSK-CONTROL PASS session-control refused the card: a static device group
+WAY-KIOSK-CONTROL PASS wayland-only refused an installed X server package: X server or X session packages installed: xserver-xorg-core
+WAY-KIOSK-CONTROL PASS wayland-only refused a held X server package: X server or X session packages installed: xserver-xorg-core
+WAY-KIOSK-CONTROL PASS wayland-only refused a package providing xserver: packages providing an X server: way-control-x
+WAY-KIOSK-CONTROL PASS wayland-only refused an X server program: X server program /usr/bin/Xorg
+WAY-KIOSK-CONTROL PASS wayland-only refused a later line that turns Xorg on: sets XorgEnable to something but false
+WAY-KIOSK-CONTROL PASS wayland-only refused no login manager file: cannot be read
+WAY-KIOSK-CONTROL PASS the control-group reader refused '/'
+WAY-KIOSK-CONTROL PASS the control-group reader refused ''
+WAY-KIOSK-CONTROL PASS without the interposer the probe sees an X server and fails
+WAY-KIOSK-CONTROL PASS with the interposer: no X display, socket or process
+WAY-KIOSK-CONTROL PASS check refused a drop-in written while the kiosk runs: kiosk-session: FAIL a stand-in reason
+WAY-KIOSK-CONTROL PASS the probe refused an effective-uid process outside the kiosk: AssertionError: a stand-in
+WAY-KIOSK-CONTROL PASS the probe refused a second session running a program named cage: AssertionError: a stand-in
+WAY-KIOSK-CONTROL PASS the probe refused a program inside the kiosk scope that is neither cage nor the card: AssertionError: a stand-in
+WAY-KIOSK-CONTROL PASS with a user manager for the kiosk account the probe fails
+== tests/way-prompt/provision-layer.sh -
+WAY-KIOSK-LAYER PASS class=user mask=/dev/null systemd 257 (257.13-1~deb13u1)
+== tests/way-seats/admin-run.sh -
+WAY-SEATS PASS admin add-user, invalid name, rollback
+WAY-SEATS PASS nomination switch, SAK hold, kiosk races, timeout restore, greeter takeover, desktop binding, and distinct missing/unavailable/slow phrase states plus helper transitions
+== tests/way-seats/system-run.sh -
+WAY-SEATS PASS B nominated; sandboxed loop; confined system trigger minted as 61112; no B card or restart; TPM chain
+== tests/way-engine/run.sh measure
+WAY-MEASURE cpus=4 passes=1 seconds=1 preempt=full (lazy) 
+WAY-BENCH model=sched-trained params=5 rows=1 slice=4096 pauses=0 calls=2352800 min_ns=92 p50_ns=92 p99_ns=108 max_ns=159
+WAY-HARM-PASS pass=1 slice=4096 policy=other
+WAY-HARM model=sched-trained params=5 policy=other load=idle slice=4096 cpus=4 samples=4000 p50_ns=10765 p99_ns=39827 max_ns=1360684 overruns=1 load_calls_per_s=0
+WAY-HARM-PASS pass=1 slice=4096 policy=fifo
+WAY-HARM model=sched-trained params=5 policy=fifo load=idle slice=4096 cpus=4 samples=4000 p50_ns=10765 p99_ns=39827 max_ns=1360684 overruns=1 load_calls_per_s=0
+WAY-HARM-PASS pass=1 slice=0 policy=other
+WAY-HARM model=sched-trained params=5 policy=other load=idle slice=0 cpus=4 samples=4000 p50_ns=10765 p99_ns=39827 max_ns=1360684 overruns=1 load_calls_per_s=0
+WAY-HARM-PASS pass=1 slice=0 policy=fifo
+WAY-HARM model=sched-trained params=5 policy=fifo load=idle slice=0 cpus=4 samples=4000 p50_ns=10765 p99_ns=39827 max_ns=1360684 overruns=1 load_calls_per_s=0
+WAY-HARM-PASS pass=sweep slice=256 policy=other
+WAY-HARM model=mlp-4m params=4000000 policy=other load=engine slice=256 cpus=4 samples=4000 p50_ns=10765 p99_ns=39827 max_ns=1360684 overruns=1 load_calls_per_s=100
+WAY-HARM-PASS pass=sweep slice=1024 policy=other
+WAY-HARM model=mlp-4m params=4000000 policy=other load=engine slice=1024 cpus=4 samples=4000 p50_ns=10765 p99_ns=39827 max_ns=1360684 overruns=1 load_calls_per_s=100
+WAY-HARM-PASS pass=sweep slice=4096 policy=other
+WAY-HARM model=mlp-4m params=4000000 policy=other load=engine slice=4096 cpus=4 samples=4000 p50_ns=10765 p99_ns=39827 max_ns=1360684 overruns=1 load_calls_per_s=100
+WAY-HARM-PASS pass=sweep slice=16384 policy=other
+WAY-HARM model=mlp-4m params=4000000 policy=other load=engine slice=16384 cpus=4 samples=4000 p50_ns=10765 p99_ns=39827 max_ns=1360684 overruns=1 load_calls_per_s=100
+WAY-HARM-PASS pass=sweep slice=65536 policy=other
+WAY-HARM model=mlp-4m params=4000000 policy=other load=engine slice=65536 cpus=4 samples=4000 p50_ns=10765 p99_ns=39827 max_ns=1360684 overruns=1 load_calls_per_s=100
+WAY-HARM-PASS pass=sweep slice=262144 policy=other
+WAY-HARM model=mlp-4m params=4000000 policy=other load=engine slice=262144 cpus=4 samples=4000 p50_ns=10765 p99_ns=39827 max_ns=1360684 overruns=1 load_calls_per_s=100
+WAY-HARM-PASS pass=sweep slice=1048576 policy=other
+WAY-HARM model=mlp-4m params=4000000 policy=other load=engine slice=1048576 cpus=4 samples=4000 p50_ns=10765 p99_ns=39827 max_ns=1360684 overruns=1 load_calls_per_s=100
+WAY-HARM-PASS pass=sweep slice=0 policy=other
+WAY-HARM model=mlp-4m params=4000000 policy=other load=engine slice=0 cpus=4 samples=4000 p50_ns=10765 p99_ns=39827 max_ns=1360684 overruns=1 load_calls_per_s=100
+== tests/way-redteam5/regressions.py @rt5
+WAY-LSMTEST ok no_test_code_in_image
+WAY-LSMTEST 32 tests, 0 failed
+--
+WAY-AUDITTEST ok the_normal_image_has_no_way_to_tamper
+WAY-AUDITTEST ok chain_starts_with_a_start_record
+WAY-AUDITTEST ok mint_is_recorded
+WAY-AUDITTEST ok refused_mint_is_recorded
+WAY-AUDITTEST ok drop_is_recorded
+WAY-AUDITTEST ok each_refusal_is_recorded
+WAY-AUDITTEST ok delegated_refusal_names_the_agent
+WAY-AUDITTEST ok user_record_carries_the_kernels_view_of_its_writer
+WAY-AUDITTEST ok user_record_of_an_agent_names_the_agent
+WAY-AUDITTEST ok unprivileged_agent_emits_with_its_way_right
+WAY-AUDITTEST ok writing_needs_the_right
+WAY-AUDITTEST ok reading_needs_the_right
+WAY-AUDITTEST ok malformed_requests_are_refused
+WAY-AUDITTEST ok chain_verifies
+WAY-AUDITTEST ok without_a_tpm_the_chain_says_unanchored
+WAY-AUDITTEST ok flood_is_bounded_and_counted
+WAY-AUDITTEST ok a_writer_over_its_limit_is_told
+WAY-AUDITTEST ok one_users_agents_leave_other_users_alone
+WAY-AUDITTEST ok old_records_leave_the_ring_and_the_chain_goes_on
+WAY-AUDITTEST 19 tests, 0 failed
+--
+WAY-CONSENT ok real_chain_hashes (102 records)
+WAY-CONSENT 10 tests, 0 failed
+== tools/boot-packages.sh -
+WAY-BOOTPACKAGES reader signatures.py sha256=0000000000000000000000000000000000000000000000000000000000000000
+WAY-BOOTPACKAGES architectures native=amd64 foreign=none
+WAY-BOOTPACKAGES indexes=4 stanzas=1700 packages=1600
+WAY-BOOTPACKAGES examine versions=200 (no file list: 3) bytes=123456
+WAY-BOOTPACKAGES examined 200 of 200
+WAY-BOOTPACKAGES answer=40 kernel=2 signed-efi=3 unexamined=0 info=5
+WAY-BOOTPACKAGES done
+CONSOLES
+)
+# The guest's lines of all of a script's boots in a mode, in the order its guest prints them,
+# for the console of the passing case; a line "--" ends one boot's lines where boots print the
+# same line.
 guest_lines_of() {
     case $1 in
-    auditlog) printf '%s\n' \
+    probe) printf '%s\n' 'WAY-PROBE ok first' 'WAY-PROBE ok second' 'WAY-PROBE 2 checks, 0 failed' ;;
+    tests/way-auditlog/run.sh) printf '%s\n' \
         'WAY-AUDITLOG PASS collector holds exactly AUDIT_READ' \
         'WAY-AUDITLOG PASS live verifier waits for collector and times out when stopped' \
         'WAY-AUDITLOG PASS way-audit-check returns the verifier status (3 lag, 1 refusal, 1 failed dump) and shows its reasons' \
@@ -4181,7 +4462,7 @@ guest_lines_of() {
         'WAY-AUDITLOG PASS prior records survived power cycle and new boot linked them' \
         'WAY-AUDITLOG PASS exact kernel drops=9900 and explicit overwritten records=1772' \
         'WAY-AUDITLOG PASS instance audit journal gate' ;;
-    auditquote) printf '%s\n' \
+    tests/way-auditquote/run.sh) printf '%s\n' \
         'WAY-AUDITQUOTE PASS forge refused' 'WAY-AUDITQUOTE PASS other-key refused' \
         'WAY-AUDITQUOTE PASS replay refused' 'WAY-AUDITQUOTE PASS wrong-nonce refused' \
         'WAY-AUDITQUOTE PASS first boot quotes and tamper refusals' \
@@ -4194,7 +4475,7 @@ guest_lines_of() {
         'WAY-AUDITQUOTE PASS restart-reset first boot ended with TPM2_Shutdown(STATE)' \
         'WAY-AUDITQUOTE PASS restart-reset resetCount 1 -> 1 verdict=2' \
         'WAY-AUDITQUOTE PASS orphan PCRS reload, further checkpoints and shutdown' ;;
-    agentic) printf '%s\n' \
+    tests/way-agentic/run.sh) printf '%s\n' \
         'WAY-AGENTIC PASS questions and hostile input execute nothing' \
         'WAY-AGENTIC PASS ai exact action; real card; root requester; one systemd restart' \
         'WAY-AGENTIC PASS unprivileged system event stopped at rights check' \
@@ -4205,47 +4486,155 @@ guest_lines_of() {
         'WAY-AGENTIC PASS all steps and refusals on kernel chain; TPM VERIFIED' \
         'WAY-AGENTIC PASS reboot retained rate limit with new boot linkage' \
         'WAY-AGENTIC PASS two user rate states retain cooldown across reboot' ;;
-    w1) printf '%s\n' \
+    tests/way-w1/run.sh) printf '%s\n' \
         'WAY-W1 PASS real card, approval, redemption, systemd restart and repeated poll' \
         'WAY-W1 PASS full instance gate; TPM VERIFIED' ;;
-    apparmor) printf '%s\n' 'WAY-APPARMOR ok apparmor_is_on' 'WAY-APPARMOR ok kunit_suite_passed' \
+    tests/way-apparmor/run.sh) printf '%s\n' 'WAY-APPARMOR ok apparmor_is_on' 'WAY-APPARMOR ok kunit_suite_passed' \
         'WAY-APPARMOR ok rename_cut_is_not_listed' 'WAY-APPARMOR checks failed=0' ;;
-    audit) guest_lines_audit "$2" ;;
-    consent) case $2 in
+    tests/way-audit/run.sh) guest_lines_audit "$2" ;;
+    tests/way-consent/run.sh) case $2 in
         off) printf '%s\n' 'WAY-CONSENT ok absent_when_lsm_disabled' ;;
         audit) printf '%s\n' 'WAY-CONSENT ok real_chain_throttling_blocks_transition' \
             'WAY-CONSENT ok real_chain_hashes (129 records)' 'WAY-CONSENT 5 tests, 0 failed' ;;
         *) printf '%s\n' 'WAY-CONSENT ok real_chain_hashes (102 records)' 'WAY-CONSENT 10 tests, 0 failed' ;;
         esac ;;
-    decide) printf '%s\n' 'WAY-DECIDE ok default_shadow_no_model' 'WAY-DECIDE ok audit_backpressure' \
+    tests/way-decide/run.sh) printf '%s\n' 'WAY-DECIDE ok default_shadow_no_model' 'WAY-DECIDE ok audit_backpressure' \
         'WAY-DECIDE PASS 19 cases' ;;
-    lsm) case $2 in
+    tests/way-lsm/run.sh) case $2 in
         normal) printf '%s\n' 'WAY-LSMTEST ok no_test_code_in_image' 'WAY-LSMTEST 32 tests, 0 failed' ;;
         kunit) printf '%s\n' 'WAY-LSMTEST ok kunit_suite_way' 'WAY-LSMTEST ok kunit_suite_way_audit_limit' \
             'WAY-LSMTEST 32 tests, 0 failed' ;;
         off) printf '%s\n' 'WAY-LSMTEST ok module_off_is_absent' ;;
         routes) printf '%s\n' 'WAY-LSMTEST 13 tests, 0 failed' ;;
         esac ;;
-    lsmorder) printf '%s\n' 'WAY-LSMORDER mode product' 'WAY-LSMORDER mode default' 'WAY-LSMORDER mode bpffirst' \
-        'WAY-LSMORDER 0 failed' ;;
-    store) printf '%s\n' 'WAY-STORE PASS sealed trust set rejects root additions and altered signature' \
+    tests/way-lsmorder/run.sh) case $2 in
+        all) printf '%s\n' 'WAY-LSMORDER mode product' 'WAY-LSMORDER 0 failed' -- 'WAY-LSMORDER mode default' \
+            'WAY-LSMORDER 0 failed' -- 'WAY-LSMORDER mode bpffirst' 'WAY-LSMORDER 0 failed' ;;
+        *) printf '%s\n' "WAY-LSMORDER mode $2" 'WAY-LSMORDER 0 failed' ;;
+        esac ;;
+    tests/way-store/run.sh) printf '%s\n' 'WAY-STORE PASS sealed trust set rejects root additions and altered signature' \
         'WAY-STORE PASS all cases' ;;
-    engine) for slice in 4096 0 1; do
+    tests/way-engine/run.sh) [ "$2" = test ] || { guest_lines_kept "$1" "$2"; return; }
+        for slice in 4096 0 1; do
             printf '%s\n' "WAY-ENGINE slice=$slice" 'WAY-ENGINE passed checks=212' \
                 'WAY-ENGINE kernel-log new_lines=3 warnings_or_engine_lines=0'
         done ;;
+    *) guest_lines_kept "$1" "$2" ;;
     esac
 }
-# guest_lines_root <suite> <mode> <case>: a root of stand-ins around the suite's run.sh; its path.
+# guest_lines_kept <script> <mode>: its console above.
+guest_lines_kept() {
+    printf '%s\n' "$GUEST_LINES_CONSOLES" | awk -v k="$1 $2" '/^== / { on = (substr($0, 4) == k); next } on'
+}
+# guest_lines_stub <path> <lines...>: a stand-in script at <path>, made executable.
+guest_lines_stub() {
+    f=$1
+    shift
+    mkdir -p "$(dirname "$f")"
+    printf '%s\n' '#!/bin/sh' "$@" > "$f"
+    chmod +x "$f"
+}
+# guest_lines_extras <script> <root>: what the script builds, copies or runs before its boot,
+# in the root: stand-in commands (make, cc, gcc, openssl, the image's program build) that make the
+# files asked of them and nothing else, and empty files where it copies one.
+guest_lines_extras() {
+    r=$2
+    # A compiler or make: each file after -o, and OUT=<folder>/bin/way-launch, made empty.
+    made='o=; for a in "$@"; do [ "$o" != 1 ] || : > "$a"; o=; [ "$a" != -o ] || o=1
+case $a in OUT=*) mkdir -p "${a#OUT=}/bin"; : > "${a#OUT=}/bin/way-launch" ;; esac; done; exit 0'
+    for c in make cc gcc; do guest_lines_stub "$r/bin/$c" "$made"; done
+    : > "$r/env.sh"
+    files=
+    case $1 in
+    tests/way-agentic/w1.sh|tests/way-image/services.sh)
+        cp "$HERE/tools/rewrite.py" "$r/tools/"
+        # Every line the harness rewrites in a copy of tests/way-w1/build.sh, once.
+        guest_lines_stub "$r/tests/way-w1/build.sh" 'set -eu' 'WL=$(cd "$(dirname "$0")/../.." && pwd)' \
+            'p=$WL/local/tmp/way-w1/payload' \
+            ': BACKEND=kernel KERNEL_SRC= "$WL"/local/build/way-services/kernel/bin/* HEADERS=$WL/local/build/way-services/kernel/include' \
+            'mkdir -p "$p"' 'echo "$p"'
+        guest_lines_stub "$r/tests/way-ask/run.sh" 'echo "way-ask: PASS (a stand-in)"' ;;
+    tests/way-apparmor/guard.sh)
+        files='tests/way-apparmor/guest/aa_perms.c tests/way-apparmor/guard/run.sh tests/way-apparmor/guard/bases
+            tools/instance/payloads/desktop/apparmor-loads.sh' ;;
+    tests/way-ask/instance.sh)
+        files='tools/instance/payloads/way-ask/run.sh tests/way-ask/guest_modes.py tests/way-ask/scan_readable.py
+            tests/way-ask/trace_execs.c image/49-way-ai-setup.rules image/org.waylinux.ai-setup.policy
+            image/guest/way-ai-setup.socket image/guest/way-ai-setup@.service'
+        guest_lines_stub "$r/tools/toolroot-bin/openssl" 'o=; for a in "$@"; do [ "$o" != 1 ] || : > "$a"; o=
+case $a in -keyout|-out) o=1 ;; esac; done'
+        guest_lines_stub "$r/tools/toolroot-closure.sh" 'exit 0'
+        guest_lines_stub "$r/image/programs.sh" 'for a in "$@"; do case $a in OUT=*) mkdir -p "${a#OUT=}/bin"
+for p in way-ai-setup way-ai-setup-client way-audit-verify; do : > "${a#OUT=}/bin/$p"; done ;; esac; done' ;;
+    tests/way-debpin/run.sh)
+        files='tests/way-debpin/payloads/install/run.sh tests/way-debpin/payloads/install/bases
+            tests/way-debpin/payloads/install/packages tools/instance/payloads/gate/run.sh'
+        # What an install run leaves: its results and the pin its indexes were taken under.
+        mkdir -p "$r/run-template/results"
+        : > "$r/run-template/results/packages.txt"
+        : > "$r/run-template/results/archive-indexes.txt"
+        echo 'WAY-DEBPIN installed 5 packages' > "$r/run-template/results/output.log"
+        echo 'snapshot 20261101T000000Z' > "$r/run-template/archive-pin" ;;
+    tests/way-interface/guest.sh)
+        cp "$r/tests/way-interface/build.sh" "$r/tests/way-interface/guest-build.sh" ;;
+    tests/way-lsmorder/instance.sh)
+        files='tests/way-lsmorder/guest/audit_probe.c tests/way-lsmorder/instance-run.sh tests/way-lsmorder/bases
+            tests/way-lsmorder/lsm-order' ;;
+    tests/way-phrase/protocol-run.sh)
+        files='tests/way-phrase/agent-probe.c tests/way-phrase/protocol.py tests/way-phrase/protocol-test.sh
+            tests/way-phrase/bases desktop/prompt/way-phrase.service'
+        guest_lines_stub "$r/desktop/prompt/build.sh" 'for a in "$@"; do case $a in OUT=*) mkdir -p "${a#OUT=}/pam"; : > "${a#OUT=}/pam/way-phrase" ;; esac; done'
+        mkdir -p "$r/image/guest"
+        printf '%s\n' 'auth required pam_faillock.so preauth' 'PAM' > "$r/image/guest/provision-prompt.sh" ;;
+    tests/way-prompt/kiosk-control.sh)
+        files=tools/instance/payloads/way-prompt/kiosk-control-test.sh ;;
+    tests/way-prompt/provision-layer.sh)
+        files=tools/instance/payloads/way-prompt/provision-layer-test.sh ;;
+    tests/way-seats/admin-run.sh)
+        files='tests/way-seats/admin-test.sh tests/way-seats/bases tests/way-seats/boundary-test.sh image/guest/session
+            desktop/prompt/session-control'
+        guest_lines_stub "$r/image/programs.sh" 'for a in "$@"; do case $a in OUT=*) mkdir -p "${a#OUT=}/bin"; : > "${a#OUT=}/bin/way-firstboot" ;; esac; done' ;;
+    tests/way-seats/system-run.sh)
+        files=tests/way-seats/system-test.sh
+        cp "$r/tests/way-seats/build.sh" "$r/tests/way-agentic/build.sh" ;;
+    tests/way-engine/run.sh)
+        cp "$HERE/tests/way-engine/summarize.py" "$r/tests/way-engine/"
+        guest_lines_stub "$r/tests/way-engine/build.sh" 'mkdir -p "$TMPDIR/payload"' 'echo 1 > "$TMPDIR/payload/passes"' \
+            'echo 1 > "$TMPDIR/payload/seconds"' 'printf "%s\n" "$TMPDIR/payload"' ;;
+    tests/way-redteam5/regressions.py)
+        cp "$HERE/tools/rewrite.py" "$r/tools/"
+        cp "$HERE/tests/way-audit/run.sh" "$r/tests/way-redteam5/audit-run.sh"
+        mkdir -p "$r/tests/way-audit"
+        cp "$HERE/tests/way-audit/run.sh" "$r/tests/way-audit/run.sh"
+        for suite in lsm audit consent; do
+            # The two lines the harness rewrites in each copy, and a payload with its test.sh.
+            guest_lines_stub "$r/tests/way-$suite/build.sh" 'set -eu' 'WL=$(cd "$(dirname "$0")/../.." && pwd)' \
+                "p=\${WL_TEST_OUT:-\$WL/local/tmp/way-$suite/payload}" 'mkdir -p "$p"' ': > "$p/test.sh"' 'echo "$p"'
+        done ;;
+    tools/boot-packages.sh)
+        files='tools/instance/payloads/boot-packages/run.sh tools/instance/payloads/boot-packages/derive.py
+            tools/instance/payloads/boot-packages/bases tools/release/signatures.py' ;;
+    esac
+    for f in $files; do
+        mkdir -p "$r/$(dirname "$f")"
+        : > "$r/$f"
+    done
+}
+# guest_lines_root <script> <mode> <case>: a root of stand-ins around the script; its path.
 guest_lines_root() {
-    r=$SCRATCH/guest-lines/$1-$2-$3
-    mkdir -p "$r/tools/instance/payloads/way-agentic" "$r/tests/way-$1" "$r/tests/way-agentic" \
+    r=$SCRATCH/guest-lines/$(printf '%s' "$1" | tr / _)-$2-$3
+    mkdir -p "$r/tools/instance/payloads/way-agentic" "$r/tests/way-agentic" \
         "$r/local/disks" "$r/local/locks" "$r/local/tmp/way-instance-debian" \
         "$r/local/kernel/drivers/way/engine" "$r/tmp"
-    [ ! -f "$HERE/tests/way-$1/run.sh" ] || cp "$HERE/tests/way-$1/run.sh" "$r/tests/way-$1/run.sh"
+    case $1 in
+    probe) mkdir -p "$r/tests/way-probe" ;;
+    *) mkdir -p "$r/$(dirname "$1")"; cp "$HERE/$1" "$r/$1"
+       printf '%s\n' '#!/bin/sh' 'mkdir -p "$TMPDIR/payload"' 'printf "%s\n" "$TMPDIR/payload"' > "$r/$(dirname "$1")/build.sh"
+       guest_lines_extras "$1" "$r" ;;
+    esac
     cp "$HERE/tools/instance/guest-lines.sh" "$r/tools/instance/guest-lines.sh"
     cp "$HERE/tools/copy-stream.sh" "$HERE/tools/copy-stream.py" "$r/tools/"
-    # What run.sh files read besides the runner: the engine module's instructions, the reboot
+    # What the scripts read besides the runner: the engine module's instructions, the reboot
     # payload's files and the heavy lane's lock, all of this root.
     : > "$r/local/kernel/drivers/way/engine/way_engine.ko"
     : > "$r/local/locks/lane-heavy.lock"
@@ -4256,105 +4645,158 @@ guest_lines_root() {
     printf '%s\n' 'INSTANCE_OUT=$WL/local/disks' 'INSTANCE_SCRATCH=$WL/local/tmp/way-instance-debian' \
         > "$r/tools/instance/base.sh"
     printf '%s\n' '#!/bin/sh' 'exit 0' > "$r/tools/mk-initramfs.sh"
-    printf '%s\n' '#!/bin/sh' 'mkdir -p "$TMPDIR/payload"' 'printf "%s\n" "$TMPDIR/payload"' > "$r/tests/way-$1/build.sh"
     printf '%s\n' "$3" > "$r/standin"
     echo 0 > "$r/boots"
     guest_lines_of "$1" "$2" > "$r/guest-lines"
-    printf '%s a stand-in failure\n' "$(guest_lines_failed "$1")" > "$r/failed-line"
+    guest_lines_failed "$1" > "$r/failed-marker"
+    printf '%s a stand-in failure\n' "$(cat "$r/failed-marker")" > "$r/failed-line"
     cat > "$r/tools/instance/run-instance.sh" <<'STANDIN'
 #!/bin/sh
-# The stand-in runner: the case in ../../standin says what it shows and how it ends. Each boot
-# gets a run folder of its own in the scratch folder, as the runner makes it, unless the case
-# puts it elsewhere.
-r=$(cd "$(dirname "$0")/../.." && pwd)
+# The stand-in runner, as tools/instance/run-instance.sh <payload> and as tools/run-vm.sh <name>:
+# the case in <root>/standin says what it shows and how it ends. Each boot gets a new run folder
+# named as the runner names its own (run-<date>-<time>-<PID> in the instance scratch folder;
+# vm-<name>-<date>-<time>-<PID> in local/tmp, with its record of reasons and this invocation's in
+# WL_VM_RECORD), its console laid out as the hand-over leaves one, unless the case says otherwise.
+case $0 in
+*/tools/instance/run-instance.sh) kind=instance r=$(cd "$(dirname "$0")/../.." && pwd); scratch=$r/local/tmp/way-instance-debian; prefix=run- ;;
+*) kind=vm r=$(cd "$(dirname "$0")/.." && pwd); scratch=$r/local/tmp; prefix=vm-$1- ;;
+esac
 standin=$(cat "$r/standin")
 n=$(($(cat "$r/boots") + 1))
 echo "$n" > "$r/boots"
-run=$r/local/tmp/way-instance-debian/run-$n
-[ "$standin" != elsewhere ] || run=$r/elsewhere/run-$n
-mkdir -p "$run"
-console=$run/serial.log
+run=$scratch/$prefix$(date +%Y%m%d-%H%M%S)-$$
+# This boot's guest lines: the n-th part of the list, when "--" lines part it by boot.
+if grep -q -x -e -- "$r/guest-lines"; then
+    awk -v n="$n" '/^--$/ { k++; next } k + 1 == n' "$r/guest-lines" > "$r/this-boot"
+else
+    cp "$r/guest-lines" "$r/this-boot"
+fi
+# frame <lines file> [<status>] [<secret's word>]: a console as the hand-over leaves it.
+frame() {
+    secret=$(printf 'stand-in %s %s' "$$" "$n" | sha256sum | cut -c1-64)
+    told=$secret
+    [ -z "${3:-}" ] || told=$(printf %s "$3" | sha256sum | cut -c1-64)
+    printf '%s\n' '[    0.000000] Linux version stand-in'
+    printf 'WAY-INIT commit=%s\n' "$(printf %s "$secret" | sha256sum | cut -c1-64)"
+    cat "$1"
+    printf '%s\n' 'WAY-KMSG-BEGIN' '6,0,0,-;stand-in record'
+    printf 'WAY-KMSG-END %s last=0 status=%s tail=console\n' "$told" "${2:-0}"
+    printf '%s\n' '[    1.000000] reboot: Power down'
+}
 case $standin in
 silent) exit 0 ;;
 status) exit 3 ;;
-empty) : > "$console" ;;
-boot) printf '%s\n' 'WAY-BOOT kernel=stand-in' 'WAY-TEST exit=0' 'WAY-DONE' > "$console" ;;
-failed) cat "$r/guest-lines" "$r/failed-line" > "$console" ;;
-symlink) cp "$r/guest-lines" "$r/guest-full"; ln -sf "$r/guest-full" "$console" ;;
-outside) console=$r/console-$n; cp "$r/guest-lines" "$console" ;;
-*) cp "$r/guest-lines" "$console" ;;
+elsewhere) run=$r/elsewhere/${run##*/} ;;
+otherpid) sleep 0 & run=$scratch/$prefix$(date +%Y%m%d-%H%M%S)-$! ; wait ;;
+notrun) run=$scratch/not-a-run ;;
+stale) run=$(cat "$r/stale") ;;
+reuse) [ "$n" -eq 1 ] || run=$(cat "$r/first-run") ;;
 esac
-case $standin in
-noresults) ;;
-linkresults) mkdir -p "$r/results-elsewhere"; ln -sfn "$r/results-elsewhere" "$run/results" ;;
-*) mkdir -p "$run/results" ;;
-esac
-grep '^WAY-' "$console" || :
-[ -z "${WL_INSTANCE_COMMIT:-}" ] || : > "$r/local/disks/$WL_INSTANCE_COMMIT.qcow2"
-case $standin in
-noseconds) echo "run-instance: PASS in s ($console, results in $run/results)" ;;
-*) echo "run-instance: PASS in 0s ($console, results in $run/results)" ;;
-esac
-[ "$standin" != after ] || echo 'run-instance: a line after the PASS line'
-exit 0
-STANDIN
-    cat > "$r/tools/run-vm.sh" <<'STANDIN'
-#!/bin/sh
-# The stand-in of tools/run-vm.sh <name>: the case in ../standin says what it shows and how it
-# ends. Each boot gets a run folder vm-<name>-... of its own in local/tmp, as the runner makes it,
-# with its record of reasons, unless the case says otherwise.
-r=$(cd "$(dirname "$0")/.." && pwd)
-standin=$(cat "$r/standin")
-n=$(($(cat "$r/boots") + 1))
-echo "$n" > "$r/boots"
-run=$r/local/tmp/vm-$1-stand-in-$n
-[ "$standin" != elsewhere ] || run=$r/elsewhere/vm-$1-stand-in-$n
-mkdir -p "$run"
+[ "$n" -ne 1 ] || printf '%s\n' "$run" > "$r/first-run"
 console=$run/serial.log
+[ "$standin" != notserial ] || console=$run/not-serial.txt
+[ "$standin" != notrun ] || console=$run/foo.txt
 case $standin in
-silent) exit 0 ;;
-status) exit 3 ;;
-empty) : > "$console" ;;
-boot) printf '%s\n' 'WAY-BOOT kernel=stand-in' 'WAY-TEST exit=0' 'WAY-DONE' > "$console" ;;
-failed) cat "$r/guest-lines" "$r/failed-line" > "$console" ;;
-symlink) cp "$r/guest-lines" "$r/guest-full"; ln -sf "$r/guest-full" "$console" ;;
-outside) console=$r/console-$n; cp "$r/guest-lines" "$console" ;;
-*) cp "$r/guest-lines" "$console" ;;
+stale) ;;
+reuse) [ "$n" -ne 1 ] || { mkdir -p "$run"; frame "$r/this-boot" > "$console"; } ;;
+linkrun) mkdir -p "$scratch/${prefix}target-$n"; ln -s "$scratch/${prefix}target-$n" "$run"; frame "$r/this-boot" > "$console" ;;
+*) mkdir -p "$run" ;;
 esac
+# What a run of the script's payload leaves beside its console, when the root says.
+[ ! -d "$r/run-template" ] || [ "$standin" = stale ] || cp -R "$r/run-template/." "$run/"
 case $standin in
-noreasons) ;;
+stale|reuse|linkrun) ;;
+empty) : > "$console" ;;
+boot) printf '%s\n' 'WAY-BOOT kernel=stand-in' > "$r/boot-lines"; frame "$r/boot-lines" > "$console" ;;
+forged) cp "$r/this-boot" "$console" ;;
+failed) cat "$r/this-boot" "$r/failed-line" > "$r/lines"; frame "$r/lines" > "$console" ;;
+midfailed) { cat "$r/this-boot"; printf 'partial%s\n' "$(cat "$r/failed-line")"; } > "$r/lines"; frame "$r/lines" > "$console" ;;
+symlink) frame "$r/this-boot" > "$r/guest-full"; ln -sf "$r/guest-full" "$console" ;;
+outside) console=$r/console-$n; frame "$r/this-boot" > "$console" ;;
+hardlink) frame "$r/this-boot" > "$run/copy"; ln "$run/copy" "$console" ;;
+thrice) { sed -n 1p "$r/this-boot"; sed -n 1p "$r/this-boot"; cat "$r/this-boot"; } > "$r/lines"; frame "$r/lines" > "$console" ;;
+order) tac "$r/this-boot" > "$r/lines"; frame "$r/lines" > "$console" ;;
+truncated) sed '1s/.$//' "$r/this-boot" > "$r/lines"; frame "$r/lines" > "$console" ;;
+echoed) printf '%s\n' 'WAY-BOOT kernel=stand-in' > "$r/boot-lines"; frame "$r/boot-lines" > "$console"; cat "$r/this-boot" ;;
+badsecret) frame "$r/this-boot" 0 another > "$console" ;;
+badstatus) frame "$r/this-boot" 1 > "$console" ;;
+outregion) : > "$r/none"; frame "$r/none" | sed "/^WAY-KMSG-BEGIN\$/r $r/guest-lines" > "$console" ;;
+crlf) frame "$r/this-boot" | sed 's/$/\r/' > "$console" ;;
+*) frame "$r/this-boot" > "$console" ;;
+esac
+results=$run/results
+if [ "$kind" = instance ]; then
+    case $standin in
+    noresults|dot) ;;
+    linkresults) mkdir -p "$r/results-elsewhere"; ln -sfn "$r/results-elsewhere" "$run/results" ;;
+    otherresults) mkdir -p "$scratch/run-other/results"; results=$scratch/run-other/results ;;
+    notrun) results=$run/other; mkdir -p "$results" ;;
+    stale) ;;
+    reuse) [ "$n" -ne 1 ] || mkdir -p "$run/results" ;;
+    *) mkdir -p "$run/results" ;;
+    esac
+    [ "$standin" != dot ] || results=$run/.
+    grep -a '^WAY-' "$console" || :
+    [ -z "${WL_INSTANCE_COMMIT:-}" ] || : > "$r/local/disks/$WL_INSTANCE_COMMIT.qcow2"
+    case $standin in
+    noseconds) echo "run-instance: PASS in s ($console, results in $results)" ;;
+    *) echo "run-instance: PASS in 0s ($console, results in $results)" ;;
+    esac
+    [ "$standin" != after ] || echo 'run-instance: a line after the PASS line'
+    exit 0
+fi
+case $standin in
+noreasons|stale) ;;
+reuse) [ "$n" -ne 1 ] || : > "$run/reasons" ;;
 linkreasons) : > "$r/reasons-elsewhere"; ln -sf "$r/reasons-elsewhere" "$run/reasons" ;;
+hardreasons) : > "$run/reasons-copy"; ln "$run/reasons-copy" "$run/reasons" ;;
 reasoned) echo 'judge.marker a failure marker on the console' > "$run/reasons" ;;
 *) : > "$run/reasons" ;;
+esac
+case $standin in
+norecord|stale) ;;
+reasoned) cp "$run/reasons" "$WL_VM_RECORD" ;;
+*) : > "$WL_VM_RECORD" ;;
 esac
 cat "$console"
 echo "run-vm: PASS ($console)"
 [ "$standin" != after ] || echo 'run-vm: a line after the PASS line'
 exit 0
 STANDIN
+    cp "$r/tools/instance/run-instance.sh" "$r/tools/run-vm.sh"
     printf '%s\n' "$r"
 }
-# guest_lines_run <suite> <mode> <root>: run the suite's run.sh in the root; its verdict in $got.
+# guest_lines_run <script> <mode> <root> <name>: run the script in the root (Python by its
+# suffix), with the root's stand-in commands first on PATH; its verdict in $got.
 guest_lines_run() {
-    status=0 s=$1 r=$3
-    if [ "$2" = - ]; then set --; else set -- "$2"; fi
-    (cd "$r" && TMPDIR=$r/tmp prlimit --core=1:1 -- sh "tests/way-$s/run.sh" "$@") \
+    status=0 s=$1 r=$3 name=$(printf '%s' "$4" | tr _ ' ')
+    case $2 in
+    -) set -- ;;
+    @*) mkdir -p "$r/${2#@}"; set -- "$r/${2#@}" ;;
+    *) set -f; IFS=,; set -- $2; unset IFS; set +f ;;
+    esac
+    interpreter=sh
+    case $s in *.py) interpreter='python3 -B' ;; esac
+    (cd "$r" && PATH=$r/bin:$PATH TMPDIR=$r/tmp prlimit --core=1:1 -- $interpreter "$s" "$@") \
         > "$r/suite.out" 2> "$r/suite.err" < /dev/null || status=$?
-    got="status $status, $(grep -c "^way-$s: PASS " "$r/suite.out" || :) PASS, $(grep -c "^way-$s: FAIL " "$r/suite.err" || :) FAIL"
+    got="status $status, $(grep -c -E "^$name: PASS" "$r/suite.out" || :) PASS, $(grep -c -E "^$name: FAIL " "$r/suite.err" || :) FAIL"
 }
 rm -rf "${SCRATCH:?}/guest-lines"
+mkdir -p "$SCRATCH/guest-lines"
 # The cases are read on descriptor 3, in this shell: its counters count them.
-while read -r suite mode runner passes full <&3; do
-    standins=pass
-    if [ "$full" = 1 ]; then
+while read -r script mode runner name passes set <&3; do
+    case $set in
+    full)
         case $runner in
-        instance) standins='silent empty boot failed after symlink outside elsewhere noresults linkresults noseconds status pass' ;;
-        vm) standins='silent empty boot failed after symlink outside elsewhere noreasons linkreasons reasoned status pass' ;;
-        esac
-    fi
+        instance) standins='silent empty boot forged failed after symlink outside elsewhere noresults linkresults noseconds status pass' ;;
+        vm) standins='silent empty boot forged failed after symlink outside elsewhere noreasons linkreasons reasoned status pass' ;;
+        esac ;;
+    core) standins='silent boot forged failed status pass' ;;
+    *) standins=pass ;;
+    esac
     for standin in $standins; do
-        root=$(guest_lines_root "$suite" "$mode" "$standin")
-        guest_lines_run "$suite" "$mode" "$root"
+        root=$(guest_lines_root "$script" "$mode" "$standin")
+        guest_lines_run "$script" "$mode" "$root" "$name"
         want='status 1, 0 PASS, 1 FAIL'
         case $standin in
         pass) want="status 0, $passes PASS, 0 FAIL"; what="passes when the console holds its guest's lines" ;;
@@ -4362,6 +4804,7 @@ while read -r suite mode runner passes full <&3; do
         silent) what='fails on a runner that exits 0 and prints nothing' ;;
         empty) what='fails on a PASS line that names an empty console' ;;
         boot) what="fails on a console that holds a boot but none of its guest's lines" ;;
+        forged) what="fails on a console that holds its guest's lines without the guest's hand-over" ;;
         failed) what="fails on its guest's failure line among its lines" ;;
         after) what='fails when its runner wrote a line after its PASS line' ;;
         symlink) what="fails on a console that is a symbolic link to its guest's lines" ;;
@@ -4375,51 +4818,144 @@ while read -r suite mode runner passes full <&3; do
         reasoned) what='fails on a record of reasons that holds a reason' ;;
         esac
         [ "$got" = "$want" ] || sed 's/^/way-tools:   /' "$root/suite.err" | head -n 5
-        label="tests/way-$suite/run.sh"
+        label=$script
         [ "$mode" = - ] || label="$label $mode"
         expect "$want" "$got" "$label $what (stand-in runner: $standin)"
     done
 done 3<<GUEST_LINES_CASES
 $GUEST_LINES_CASES
 GUEST_LINES_CASES
-# The helper itself: a list of guest lines that holds only blank lines checks nothing, and fails.
-root=$(guest_lines_root blank - pass)
-printf '%s\n' 'WAY-BOOT kernel=stand-in' 'WAY-TEST exit=0' > "$root/guest-lines"
-cat > "$root/tests/way-blank/run.sh" <<'BLANK'
+
+# The helper on a probe suite of its own: one or two boots through instance_boot or vm_boot that
+# look for the probe's lines, each followed by "way-probe: PASS boot <n>".
+# guest_lines_probe <runner> <case> <boots> <guest lines> [<scratch unset: 1>]: the root; the
+# verdict in $got.
+guest_lines_probe() {
+    guest_lines_probes=$((guest_lines_probes + 1))
+    root=$(guest_lines_root probe - "$1-$2-$guest_lines_probes")
+    printf '%s\n' "$2" > "$root/standin"
+    [ "$2" != stale ] || guest_lines_root_stale "$1" "$root"
+    printf '%s\n' "$4" > "$root/want"
+    cat > "$root/tests/way-probe/run.sh" <<PROBE
 #!/bin/sh
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
-. "$WL/tools/instance/base.sh"
-. "$WL/tools/instance/guest-lines.sh"
-INSTANCE_SUITE=way-blank INSTANCE_FAILED='WAY-BLANK FAILED'
-mkdir -p "$TMPDIR/payload"
-instance_boot blank "$TMPDIR/payload" '
+WL=\$(cd "\$(dirname "\$0")/../.." && pwd)
+$( [ "${5:-0}" = 1 ] || echo '. "$WL/tools/instance/base.sh"' )
+. "\$WL/tools/instance/guest-lines.sh"
+INSTANCE_SUITE=way-probe INSTANCE_FAILED='WAY-PROBE FAILED'
+mkdir -p "\$TMPDIR/payload"
+want=\$(cat "\$WL/want")
+for boot in $(seq -s ' ' 1 "$3"); do
+    $( if [ "$1" = instance ]; then echo 'instance_boot probe "$TMPDIR/payload" "$want"'; else echo 'vm_boot probe way-probe "$want"'; fi )
+    echo "way-probe: PASS boot \$boot"
+done
+PROBE
+    guest_lines_run tests/way-probe/run.sh - "$root" way-probe
+}
+# A run folder that was there before the boot, whole: a passing console and what its runner
+# leaves beside it.
+guest_lines_root_stale() {
+    s=$2/local/tmp/way-instance-debian/run-20260101-000000-1
+    [ "$1" = instance ] || s=$2/local/tmp/vm-way-probe-20260101-000000-1
+    mkdir -p "$s/results"
+    secret=$(printf 'stale' | sha256sum | cut -c1-64)
+    { printf '%s\n' '[    0.000000] Linux version stand-in' "WAY-INIT commit=$(printf %s "$secret" | sha256sum | cut -c1-64)"
+      cat "$2/guest-lines"
+      printf '%s\n' 'WAY-KMSG-BEGIN' "WAY-KMSG-END $secret last=0 status=0 tail=console" '[    1.000000] reboot: Power down'; } > "$s/serial.log"
+    : > "$s/reasons"
+    printf '%s\n' "$s" > "$2/stale"
+}
+guest_lines_probes=0
+probe_lines='WAY-PROBE ok first
+WAY-PROBE ok second
+WAY-PROBE 2 checks, 0 failed'
+# runner, stand-in, boots, the verdict, what the helper does
+GUEST_LINES_PROBES='instance pass 1 0-1 passes a new run folder of this runner whose console holds the lines in order
+vm pass 1 0-1 passes a new run folder of this runner whose console holds the lines in order
+instance pass 2 0-2 passes two boots, each on a run folder of its own
+instance crlf 1 0-1 passes a console whose lines end in carriage returns
+instance stale 1 1-0 fails a run folder that was there before the boot (the runner wrote nothing)
+vm stale 1 1-0 fails a run folder that was there before the boot (the runner wrote nothing)
+instance reuse 2 1-1 fails a second boot whose runner names the first boot'"'"'s run folder
+instance otherpid 1 1-0 fails a new run folder named by another process'"'"'s PID
+vm otherpid 1 1-0 fails a new run folder named by another process'"'"'s PID
+instance linkrun 1 1-0 fails a run folder that is a symbolic link to a folder in the scratch folder
+vm linkrun 1 1-0 fails a run folder that is a symbolic link to a folder in local/tmp
+instance notrun 1 1-0 fails a console and results folder of a folder not named as a run folder
+vm notserial 1 1-0 fails a console not named serial.log
+instance dot 1 1-0 fails "results in <run>/." with no results folder
+instance otherresults 1 1-0 fails a results folder of another run
+instance hardlink 1 1-0 fails a console with a second link
+vm hardreasons 1 1-0 fails a record of reasons with a second link
+vm norecord 1 1-0 fails a run without the record of this invocation (WL_VM_RECORD)
+instance thrice 1 1-0 fails a guest line given once and found three times
+instance midfailed 1 1-0 fails a failure marker in the middle of a line
+instance order 1 1-0 fails the guest lines out of the order given
+instance forged 1 1-0 fails the guest lines on a console without the hand-over
+vm forged 1 1-0 fails the guest lines on a console without the hand-over
+instance badsecret 1 1-0 fails an end line whose secret does not open the commitment
+instance badstatus 1 1-0 fails an end line that gives the test'"'"'s status as 1
+instance outregion 1 1-0 fails guest lines only after WAY-KMSG-BEGIN, outside the test'"'"'s output
+instance truncated 1 1-0 fails a console whose first guest line lacks its last character
+instance echoed 1 1-0 fails guest lines the runner printed but the console does not hold
+instance symlink 1 1-0 fails a console that is a symbolic link
+instance linkresults 1 1-0 fails a results folder that is a symbolic link
+vm linkreasons 1 1-0 fails a record of reasons that is a symbolic link
+vm reasoned 1 1-0 fails a record of reasons that holds a reason
+instance outside 1 1-0 fails a console outside its run folder
+instance elsewhere 1 1-0 fails a run folder outside the scratch folder
+instance after 1 1-0 fails a line after the PASS line
+instance noseconds 1 1-0 fails "PASS in s"
+instance status 1 3-0 gives the runner'"'"'s status 3'
+while read -r runner standin boots verdict what <&3; do
+    guest_lines_probe "$runner" "$standin" "$boots" "$probe_lines"
+    want="status ${verdict%-*}, ${verdict#*-} PASS, $([ "${verdict%-*}" = 1 ] && echo 1 || echo 0) FAIL"
+    [ "$got" = "$want" ] || sed 's/^/way-tools:   /' "$root/suite.err" | head -n 5
+    expect "$want" "$got" "tools/instance/guest-lines.sh $runner: $what (stand-in runner: $standin)"
+done 3<<GUEST_LINES_PROBES
+$GUEST_LINES_PROBES
+GUEST_LINES_PROBES
+# Without INSTANCE_SCRATCH the helper does not boot.
+guest_lines_probe instance pass 1 "$probe_lines" 1
+[ "$got" = 'status 1, 0 PASS, 1 FAIL' ] || sed 's/^/way-tools:   /' "$root/suite.err" | head -n 5
+expect 'status 1, 0 PASS, 1 FAIL' "$got" "tools/instance/guest-lines.sh instance: fails a boot without INSTANCE_SCRATCH (stand-in runner: pass)"
+# A list of guest lines that holds only blank lines checks nothing, and fails.
+guest_lines_probe instance pass 1 '
 
 '
-echo 'way-blank: PASS a boot with no guest lines'
-BLANK
-guest_lines_run blank - "$root"
 [ "$got" = 'status 1, 0 PASS, 1 FAIL' ] || sed 's/^/way-tools:   /' "$root/suite.err" | head -n 5
-expect 'status 1, 0 PASS, 1 FAIL' "$got" "tools/instance/guest-lines.sh fails a list of guest lines that holds only blank lines"
+expect 'status 1, 0 PASS, 1 FAIL' "$got" "tools/instance/guest-lines.sh instance: fails a list of guest lines that holds only blank lines (stand-in runner: pass)"
+# A guest line given twice needs two lines of the test's output, and one given once one.
+guest_lines_probe instance pass 1 'WAY-PROBE ok first
+WAY-PROBE ok first'
+[ "$got" = 'status 1, 0 PASS, 1 FAIL' ] || sed 's/^/way-tools:   /' "$root/suite.err" | head -n 5
+expect 'status 1, 0 PASS, 1 FAIL' "$got" "tools/instance/guest-lines.sh instance: fails a guest line given twice on a console that holds it once (stand-in runner: pass)"
 
-# A guest line given twice needs two console lines that match it.
-root=$(guest_lines_root twice - pass)
-printf '%s\n' 'WAY-TWICE ok once' 'WAY-TEST exit=0' > "$root/guest-lines"
-cat > "$root/tests/way-twice/run.sh" <<'TWICE'
-#!/bin/sh
-set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
-. "$WL/tools/instance/base.sh"
-. "$WL/tools/instance/guest-lines.sh"
-INSTANCE_SUITE=way-twice INSTANCE_FAILED='WAY-TWICE FAILED'
-mkdir -p "$TMPDIR/payload"
-instance_boot twice "$TMPDIR/payload" 'WAY-TWICE ok once
-WAY-TWICE ok once'
-echo 'way-twice: PASS a line given twice on a console that holds it once'
-TWICE
-guest_lines_run twice - "$root"
-[ "$got" = 'status 1, 0 PASS, 1 FAIL' ] || sed 's/^/way-tools:   /' "$root/suite.err" | head -n 5
-expect 'status 1, 0 PASS, 1 FAIL' "$got" "tools/instance/guest-lines.sh needs two console lines for a guest line given twice"
+# The two rules of a new run folder that no stand-in runner can reach, on guest_run_new itself: a
+# folder named by the runner's own PID that was there before the boot (the PID given again), and
+# one that an earlier boot of the shell passed on. A folder that is neither passes.
+for unit in new before used; do
+    u=$SCRATCH/guest-lines/unit-$unit
+    mkdir -p "$u/scratch/run-20260101-000000-4242" "$u/tmp"
+    status=0
+    (   WL=$u INSTANCE_SUITE=way-unit TMPDIR=$u/tmp
+        . "$HERE/tools/instance/guest-lines.sh"
+        guest_label=unit guest_run=$u/scratch/run-20260101-000000-4242
+        : > "$u/boot.before"
+        case $unit in
+        before) echo run-20260101-000000-4242 > "$u/boot.before" ;;
+        used) GUEST_LINES_USED="
+$(cd -P "$guest_run" && pwd -P)" ;;
+        esac
+        guest_run_new "$u/boot" "$u/scratch" run- 4242 ) > "$u/unit.out" 2>&1 < /dev/null || status=$?
+    case $unit in
+    new) want=0 what='passes a new run folder named by the runner'"'"'s PID' ;;
+    before) want=1 what='fails a run folder named by the runner'"'"'s PID that was there before the boot' ;;
+    used) want=1 what='fails a run folder an earlier boot of the shell passed on' ;;
+    esac
+    [ "$status" = "$want" ] || sed 's/^/way-tools:   /' "$u/unit.out" | head -n 5
+    expect "status $want" "status $status" "tools/instance/guest-lines.sh guest_run_new $what"
+done
 
 # --- 18. what a staging harness gives the suites it runs from its stage ----------------------
 # Every tracked tests/*/regressions.sh that copies suites into a private stage and runs them

@@ -309,6 +309,20 @@ def base_env(prefix, root_phys):
     return env
 
 
+def host_loader_env(root_phys, env):
+    """The character set modules of a run whose every program is the root's (the C compiler and
+    what it starts, ar): GCONV_PATH names <root>/host-loader's gconv folder. Without it the root's
+    C library reads the machine's gconv-modules.cache and dlopen()s the machine's module by its
+    absolute path for a character set it does not build in (cc -finput-charset=ISO-8859-1). Not
+    for rustc or cargo-kernel: they start the machine's /bin/sh and cargo's build scripts, which
+    must not load Debian's modules into the machine's C library. A root of / is left alone."""
+    if root_phys == '/':
+        return
+    gconv = os.path.join(root_phys, 'host-loader/usr/lib/x86_64-linux-gnu/gconv')
+    if os.path.isdir(gconv) and not os.path.islink(gconv):
+        env['GCONV_PATH'] = gconv
+
+
 def run_confined(prefix, program, args, env, allow_exec_paths, capture_stdout=False):
     r_fd = w_fd = None
     if capture_stdout:
@@ -392,6 +406,7 @@ def exec_cc(params, args):
     env = base_env(prefix, root_phys)
     env['PATH'] = f'{root_phys}/usr/bin'
     env['LD_LIBRARY_PATH'] = f'{root_phys}/usr/lib/x86_64-linux-gnu:{root_phys}/usr/lib/x86_64-linux-gnu/systemd'
+    host_loader_env(root_phys, env)
     allow = [root_phys, host_ld_so()]
     if link_step != '1':
         apply_landlock(prefix, allow)
@@ -413,6 +428,7 @@ def exec_ar(params, args):
     env = base_env(prefix, root_phys)
     env['PATH'] = f'{root_phys}/usr/bin'
     env['LD_LIBRARY_PATH'] = lib_phys
+    host_loader_env(root_phys, env)
     apply_landlock(prefix, [root_phys, host_ld_so()])
     os.execve(prog_phys, [prog_phys, *args], env)
 

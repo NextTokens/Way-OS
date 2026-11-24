@@ -164,6 +164,9 @@ toolroot_run() {
     toolroot_run_argv0=$3
     shift 3
     toolroot_run_closed
+    # A Python of the section writes no __pycache__ into the tool root.
+    PYTHONDONTWRITEBYTECODE=1
+    export PYTHONDONTWRITEBYTECODE
     if [ "${TOOLROOT_RUN_KEEP_DATA_ENV:-}" != 1 ]; then
         GCONV_PATH=$toolroot_run_root/usr/lib/x86_64-linux-gnu/gconv
         LOCPATH=$toolroot_run_root/usr/lib/locale

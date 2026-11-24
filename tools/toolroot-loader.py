@@ -26,6 +26,17 @@ and the root's final location (expected()), so tools/toolroot-origin.py checks a
 against its pinned package by applying it again. <root>/host-loader/SEALED records the
 location and every rewritten file. check_closure() is the fetch-time proof that every library a
 rewritten file needs is found in its run path: nothing is left for the machine's folders.
+
+The location is absolute, so a rewritten root is not moved: it is fetched for the place it will
+have. To replace the shared root, fetch beside it for its path and exchange the two folders (GNU
+mv 9.7 exchanges two existing folders only with -T; without it, it treats the second as the
+folder to move into and fails):
+    python3 -B tools/fetch-toolroot.py --offline --root local/toolroot-debian.new \
+        --final-root "$PWD/local/toolroot-debian"
+    mv -T --exchange local/toolroot-debian.new local/toolroot-debian
+The same `mv -T --exchange` again rolls back. The wrappers refuse a root that is not rewritten
+(tools/toolroot-select.sh, toolroot_own_loader), so a rollback to such a root goes with the code
+that predates the rewrite.
 """
 import hashlib
 import os

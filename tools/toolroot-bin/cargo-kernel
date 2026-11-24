@@ -134,6 +134,8 @@ check_cargo_config "$cwd_phys"
 toolroot_library kernel-rust/usr/bin "kernel Rust bin folder" > /dev/null || exit 1
 krustc=$(toolroot_program kernel-rust/usr/bin/rustc "kernel Rust compiler" && echo .) || exit 1
 krustc=${krustc%?}; krustc=${krustc%?}
+# The documenter cargo starts by its path (RUSTDOC) runs on the root's own loader too.
+toolroot_program kernel-rust/usr/bin/rustdoc "kernel Rust rustdoc" > /dev/null || exit 1
 [ ! -e "$root/kernel-rust/usr/lib/x86_64-linux-gnu" ] && [ ! -L "$root/kernel-rust/usr/lib/x86_64-linux-gnu" ] ||
     toolroot_library kernel-rust/usr/lib/x86_64-linux-gnu "kernel Rust library folder" > /dev/null || exit 1
 [ ! -e "$root/usr/lib/x86_64-linux-gnu" ] && [ ! -L "$root/usr/lib/x86_64-linux-gnu" ] ||

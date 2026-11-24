@@ -449,6 +449,7 @@ def load_loader():
 loader = load_loader()
 REAL = (ROOT / 'local/toolroot-debian').resolve()
 REAL_GCC = REAL / 'usr/bin/x86_64-linux-gnu-gcc-14'
+REAL_BUSYBOX = REAL / 'usr/bin/busybox'
 CC_WRAPPER = ROOT / 'tools/toolroot-bin/cc'
 GCC_WRAPPER = ROOT / 'tools/toolroot-bin/gcc'
 AR_WRAPPER = ROOT / 'tools/toolroot-bin/ar'
@@ -611,16 +612,33 @@ class HostLoaderTest(unittest.TestCase):
         self.assertEqual(version.returncode, 0, version.stderr)
         self.assertTrue(version.stdout.startswith('cargo '))
 
-    # --- The wrappers refuse a program on any other loader ------------------------------------
+    # --- The wrappers refuse a program on any other loader, failing closed ----------------------
 
-    def fake_root(self, name, interp):
+    def fake_root(self, name, interp, busybox=True):
+        """A made-up root whose compiler and binutils are small ELF programs naming <interp>, with
+        a stand-in loader, the real root's static busybox and a SEALED that records them all."""
         root = self.base / name
+        root.mkdir(parents=True, exist_ok=True)
+        root = root.resolve()
         driver = make_elf(root / 'usr/bin/x86_64-linux-gnu-gcc-14', needed=('libc.so.6',), interp=interp)
+        programs = ['usr/bin/x86_64-linux-gnu-gcc-14']
         for tool in ('as', 'ld', 'readelf', 'ar'):
             shutil.copy2(driver, root / f'usr/bin/x86_64-linux-gnu-{tool}')
+            programs.append(f'usr/bin/x86_64-linux-gnu-{tool}')
         (root / 'usr/lib' / MULTIARCH).mkdir(parents=True, exist_ok=True)
         (root / 'MANIFEST').write_text('binutils-x86-64-linux-gnu 2.44-3 amd64 0\n', encoding='ascii')
+        if busybox:
+            shutil.copy2(REAL_BUSYBOX, root / 'usr/bin/busybox')
+        ld = root / loader.LOADER
+        ld.parent.mkdir(parents=True, exist_ok=True)
+        ld.write_bytes(b'stand-in loader\n')
+        self.seal(root, programs)
         return root
+
+    def seal(self, root, programs, location=None):
+        lines = [f'location {location or root}\n', f'{sha(root / loader.LOADER)} 0 {loader.LOADER}\n']
+        lines += [f'{sha(root / rel)} 0 {rel}\n' for rel in programs]
+        (root / loader.SEALED).write_text(''.join(lines), encoding='utf-8')
 
     def resolve(self, wrapper, root):
         """What the wrapper (tools/toolroot-bin/<name>, by its path) resolves under <root>."""
@@ -629,67 +647,169 @@ class HostLoaderTest(unittest.TestCase):
         return subprocess.run(['sh', str(wrapper), '--way-resolve'], env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
-    def test_wrappers_refuse_a_program_on_the_machines_loader(self):
-        root = self.fake_root('machine-loader', '/lib64/ld-linux-x86-64.so.2')
-        for wrapper in (CC_WRAPPER, GCC_WRAPPER, AR_WRAPPER):
+    def refused(self, root, reason, wrappers=(CC_WRAPPER,)):
+        for wrapper in wrappers:
             result = self.resolve(wrapper, root)
-            self.assertEqual(result.returncode, 1, (wrapper, result.stdout))
-            self.assertEqual(result.stdout, '')
-            self.assertIn("runs on the loader /lib64/ld-linux-x86-64.so.2", result.stderr, wrapper)
-            self.assertIn('not the root\'s own: run sh tools/fetch-toolroot.sh', result.stderr, wrapper)
+            self.assertEqual((result.returncode, result.stdout), (1, ''), (wrapper.name, result.stderr))
+            self.assertIn(reason, result.stderr, wrapper.name)
+            self.assertIn('run sh tools/fetch-toolroot.sh', result.stderr, wrapper.name)
 
-    def test_wrappers_refuse_a_loader_that_is_not_there(self):
-        root = self.base / 'missing-loader'
-        self.fake_root('missing-loader', f'{root.resolve()}/{loader.LOADER}')
-        result = self.resolve(CC_WRAPPER, root)
-        self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn(f'whose loader {root.resolve()}/{loader.LOADER} is not there', result.stderr)
-
-    def test_wrappers_take_a_program_on_the_roots_own_loader(self):
-        root = (self.base / 'own-loader')
+    def own(self, name):
+        root = (self.base / name)
         root.mkdir(parents=True, exist_ok=True)
-        root = root.resolve()
-        self.fake_root('own-loader', f'{root}/{loader.LOADER}')
-        (root / loader.LOADER).parent.mkdir(parents=True, exist_ok=True)
-        (root / loader.LOADER).write_bytes(b'stand-in loader\n')
+        return self.fake_root(name, f'{root.resolve()}/{loader.LOADER}')
+
+    @unittest.skipUnless(REAL_BUSYBOX.is_file(), 'no Debian tool root with busybox (run sh tools/fetch-toolroot.sh)')
+    def test_wrappers_take_a_program_on_the_roots_own_loader(self):
+        root = self.own('own-loader')
         for wrapper, rel in ((CC_WRAPPER, 'usr/bin/x86_64-linux-gnu-gcc-14'), (AR_WRAPPER, 'usr/bin/x86_64-linux-gnu-ar')):
             result = self.resolve(wrapper, root)
             self.assertEqual((result.returncode, result.stdout.strip()), (0, str(root / rel)), result.stderr)
-        # A link to a loader outside the root is outside, whatever its name.
-        outside = self.base / 'outside-ld.so'
-        outside.write_bytes(b'x')
-        (root / loader.LOADER).unlink()
-        (root / loader.LOADER).symlink_to(outside)
+
+    @unittest.skipUnless(REAL_BUSYBOX.is_file(), 'no Debian tool root with busybox (run sh tools/fetch-toolroot.sh)')
+    def test_wrappers_refuse_a_program_on_the_machines_loader(self):
+        root = self.fake_root('machine-loader', '/lib64/ld-linux-x86-64.so.2')
+        self.refused(root, 'that runs on the loader /lib64/ld-linux-x86-64.so.2, not the root\'s own',
+                     (CC_WRAPPER, GCC_WRAPPER, AR_WRAPPER))
+
+    @unittest.skipUnless(REAL_BUSYBOX.is_file(), 'no Debian tool root with busybox (run sh tools/fetch-toolroot.sh)')
+    def test_wrappers_refuse_a_missing_or_linked_loader(self):
+        root = self.own('linked-loader')
+        ld = root / loader.LOADER
+        ld.unlink()
+        self.refused(root, 'is not a regular file of the root (missing, or a link)', (CC_WRAPPER, AR_WRAPPER))
+        # A link to guest/'s loader, which reads /etc/ld.so.cache and searches the machine's folders.
+        guest_ld = root / 'guest/usr/lib' / MULTIARCH / 'ld-linux-x86-64.so.2'
+        guest_ld.parent.mkdir(parents=True, exist_ok=True)
+        guest_ld.write_bytes(b'stand-in loader\n')
+        ld.symlink_to(guest_ld)
+        self.refused(root, 'is not a regular file of the root (missing, or a link)', (CC_WRAPPER, AR_WRAPPER))
+        # A link on the loader's folder is a link too.
+        ld.unlink()
+        real_dir = root / 'elsewhere'
+        shutil.move(str(ld.parent), str(real_dir))
+        ld.parent.symlink_to(real_dir)
+        (real_dir / ld.name).write_bytes(b'stand-in loader\n')
+        self.refused(root, 'is not a regular file of the root (missing, or a link)')
+
+    @unittest.skipUnless(REAL_BUSYBOX.is_file(), 'no Debian tool root with busybox (run sh tools/fetch-toolroot.sh)')
+    def test_wrappers_refuse_without_the_roots_reader(self):
+        # No od of the root: nothing of the machine's PATH is taken instead.
+        root = self.fake_root('no-busybox', '/lib64/ld-linux-x86-64.so.2', busybox=False)
+        self.refused(root, 'the root has no static busybox (usr/bin/busybox) to read it with', (CC_WRAPPER, AR_WRAPPER))
+        (root / 'usr/bin/busybox').symlink_to(REAL_BUSYBOX)
+        self.refused(root, 'the root has no static busybox')
+
+    def test_wrappers_refuse_when_the_reader_fails(self):
+        root = self.fake_root('failing-od', '/lib64/ld-linux-x86-64.so.2', busybox=False) \
+            if not REAL_BUSYBOX.is_file() else self.fake_root('failing-od', '/lib64/ld-linux-x86-64.so.2')
+        bb = root / 'usr/bin/busybox'
+        if bb.exists():
+            bb.unlink()
+        bb.write_text('#!/bin/sh\nexit 1\n', encoding='ascii')
+        bb.chmod(0o755)
+        self.refused(root, "whose headers the root's busybox od cannot read")
+
+    @unittest.skipUnless(REAL_BUSYBOX.is_file(), 'no Debian tool root with busybox (run sh tools/fetch-toolroot.sh)')
+    def test_wrappers_refuse_an_execute_only_program(self):
+        root = self.fake_root('exec-only', '/lib64/ld-linux-x86-64.so.2')
+        (root / 'usr/bin/x86_64-linux-gnu-gcc-14').chmod(0o111)
+        try:
+            self.refused(root, 'that cannot be read, so its loader cannot be checked')
+        finally:
+            (root / 'usr/bin/x86_64-linux-gnu-gcc-14').chmod(0o755)
+
+    @unittest.skipUnless(REAL_BUSYBOX.is_file(), 'no Debian tool root with busybox (run sh tools/fetch-toolroot.sh)')
+    def test_wrappers_refuse_a_truncated_program(self):
+        root = self.fake_root('truncated', '/lib64/ld-linux-x86-64.so.2')
+        driver = root / 'usr/bin/x86_64-linux-gnu-gcc-14'
+        whole = driver.read_bytes()
+        for size, reason in ((4, 'is truncated or not an x86-64 ELF64 one'),
+                             (40, 'is truncated or not an x86-64 ELF64 one'),
+                             (64 + 30, 'whose program headers are truncated')):
+            driver.write_bytes(whole[:size])
+            self.refused(root, reason)
+        # The loader's name cut short: its entry points past the end of the file.
+        own = self.own('truncated-name')
+        driver = own / 'usr/bin/x86_64-linux-gnu-gcc-14'
+        data = driver.read_bytes()
+        elf = loader.Elf(data, 'driver')
+        start = next(p[2] for p in elf.phdrs if p[0] == loader.PT_INTERP)
+        driver.write_bytes(data[:start + 5])
+        self.refused(own, 'whose loader name is truncated')
+        driver.write_bytes(b'\x01\x02binary, neither ELF nor a script\n')
+        self.refused(own, 'that is neither a script nor an ELF program')
+
+    @unittest.skipUnless(REAL_BUSYBOX.is_file(), 'no Debian tool root with busybox (run sh tools/fetch-toolroot.sh)')
+    def test_wrappers_refuse_what_sealed_does_not_record(self):
+        root = self.own('unsealed')
+        programs = ['usr/bin/x86_64-linux-gnu-gcc-14', 'usr/bin/x86_64-linux-gnu-ar']
+        (root / loader.SEALED).unlink()
+        self.refused(root, 'that host-loader/SEALED does not record as rewritten for this root\'s location')
+        self.seal(root, programs, location='/somewhere/else')
+        self.refused(root, 'does not record as rewritten for this root\'s location')
+        self.seal(root, ['usr/bin/x86_64-linux-gnu-ar'])
+        self.refused(root, 'does not record as rewritten')
+        self.seal(root, programs)
+        (root / loader.LOADER).write_bytes(b'another loader\n')
+        self.refused(root, 'is not the one host-loader/SEALED records')
+
+    @unittest.skipUnless(REAL_BUSYBOX.is_file(), 'no Debian tool root with busybox (run sh tools/fetch-toolroot.sh)')
+    def test_scripts_and_static_programs_pass(self):
+        root = self.own('stand-ins')
+        driver = root / 'usr/bin/x86_64-linux-gnu-gcc-14'
+        make_elf(driver, needed=())
         result = self.resolve(CC_WRAPPER, root)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn('not the root\'s own', result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (root / 'usr/bin/busybox').unlink()
+        driver.write_text('#!/bin/sh\nexit 0\n', encoding='ascii')
+        result = self.resolve(CC_WRAPPER, root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(REAL_GCC.is_file() and REAL_BUSYBOX.is_file(), 'no Debian tool root (run sh tools/fetch-toolroot.sh)')
+    def test_check_holds_with_only_the_roots_programs_on_path(self):
+        # As inside an execution jail of the root: PATH is the root's usr/bin, nothing else.
+        own = self.own('jail-own')
+        machine = self.fake_root('jail-machine', '/lib64/ld-linux-x86-64.so.2')
+        for root, rel, status in ((REAL, 'usr/bin/x86_64-linux-gnu-gcc-14', 0), (REAL, 'usr/bin/x86_64-linux-gnu-ld', 0),
+                                  (REAL, 'kernel-rust/usr/bin/cargo', 0), (own, 'usr/bin/x86_64-linux-gnu-gcc-14', 0),
+                                  (machine, 'usr/bin/x86_64-linux-gnu-gcc-14', 1)):
+            script = (f'WL={ROOT}; . "$WL/tools/toolroot-select.sh"; WL_TOOLROOT={root}; toolroot_select && '
+                      f'toolroot_program {rel} program')
+            result = subprocess.run(['/bin/sh', '-c', script], env={'PATH': f'{REAL}/usr/bin'},
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.assertEqual(result.returncode, status, (root, rel, result.stderr))
+            self.assertNotIn('not found', result.stderr, (root, rel))
+            if status == 0:
+                self.assertEqual(result.stdout, f'{root}/{rel}\n')
+            else:
+                self.assertIn('not the root\'s own', result.stderr)
 
     def test_builder_guest_root_is_not_checked(self):
         # The builder guest selects / : every loader is inside it; the rule passes there.
         script = (f'WL={ROOT}; . "$WL/tools/toolroot-select.sh"; WL_TOOLROOT=/; toolroot_select && '
-                  f'toolroot_own_loader /bin/sh shell && echo passed')
-        result = subprocess.run(['sh', '-c', script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.assertEqual((result.returncode, result.stdout), (0, 'passed\n'), result.stderr)
+                  f'toolroot_own_loader /bin/sh shell && toolroot_host_env && echo "passed ${{GCONV_PATH:-unset}}"')
+        result = subprocess.run(['sh', '-c', script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                env={k: v for k, v in os.environ.items() if k != 'GCONV_PATH'})
+        self.assertEqual((result.returncode, result.stdout), (0, 'passed unset\n'), result.stderr)
 
-    def test_loader_reader_matches_the_python_reader(self):
-        cases = [make_elf(self.base / 'r-interp', needed=('libc.so.6',), interp='/some/where/ld.so'),
-                 make_elf(self.base / 'r-static', needed=())]
-        script_file = self.base / 'r-script'
-        script_file.write_text('#!/bin/sh\nexit 0\n', encoding='ascii')
-        cases.append(script_file)
-        if REAL_GCC.is_file():
-            cases.append(REAL_GCC)
-        for path in cases:
-            result = subprocess.run(['sh', '-c', f'WL={ROOT}; . "$WL/tools/toolroot-select.sh"; toolroot_loader_of "$1"',
-                                     'sh', str(path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            self.assertEqual(result.returncode, 0, (path, result.stderr))
-            want = elf_of(path).interp if path.read_bytes()[:4] == b'\x7fELF' else None
-            self.assertEqual(result.stdout, want or '', path)
-        broken = self.base / 'r-broken'
-        broken.write_bytes(b'\x7fELF' + bytes([1, 1]) + bytes(58))
-        result = subprocess.run(['sh', '-c', f'WL={ROOT}; . "$WL/tools/toolroot-select.sh"; toolroot_loader_of "$1"',
-                                 'sh', str(broken)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.assertEqual(result.returncode, 1)
+    @unittest.skipUnless(REAL_GCC.is_file() and (REAL / loader.LOADER_LIBS / 'gconv/ISO8859-1.so').is_file(),
+                         'no Debian tool root with a [host-loader] section (run sh tools/fetch-toolroot.sh)')
+    def test_c_compiler_takes_the_roots_charset_modules(self):
+        # A character set the C library does not build in: its module is the root's, not the one
+        # the machine's gconv-modules.cache names.
+        work = self.base / 'charset'
+        work.mkdir(exist_ok=True)
+        (work / 'latin1.c').write_bytes(b'const char *s = "caf\xe9";\nint main(void) { return 0; }\n')
+        env = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT_BIN_ACTIVE', 'GCONV_PATH')}
+        env.update(WL_TOOLROOT=str(REAL), LD_DEBUG='libs', LD_DEBUG_OUTPUT=str(work / 'ld'))
+        result = subprocess.run(['sh', str(CC_WRAPPER), '-finput-charset=ISO-8859-1', '-c', '-o', str(work / 'l.o'),
+                                 str(work / 'latin1.c')], env=env, cwd=work,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = ''.join(p.read_text(errors='replace') for p in work.glob('ld.*'))
+        modules = set(re.findall(r'calling init: (\S*/gconv/\S+)', text))
+        self.assertEqual(modules, {f'{REAL}/{loader.LOADER_LIBS}/gconv/ISO8859-1.so'})
 
 
 if __name__ == '__main__':

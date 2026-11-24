@@ -36,16 +36,30 @@
 #   when the root has no readelf, when readelf cannot read the file or complains about it, and
 #   when the file is not static.
 # toolroot_own_loader <file> <what>
-#   A program of the selected tool root runs on the root's own loader: when <file> is a dynamic
-#   ELF program, the loader it names (PT_INTERP, which the kernel loads for it) must exist
-#   physically inside the selected root (tools/fetch-toolroot.py rewrites the host section's
-#   programs to <root>/host-loader's: tools/toolroot-loader.py). A program that names the
-#   machine's loader (a root fetched before that rewrite) or a loader that is not there fails
-#   (stderr line naming the fetcher, status 1). A root of / (the builder guest's own system)
-#   holds every loader. A file that names no loader (a script, a static program) passes.
-# toolroot_loader_of <file>
-#   Prints the loader <file> names (its PT_INTERP), nothing for a file that names none; status
-#   1 when an ELF file's headers cannot be read. Reads the file with od, runs nothing of it.
+#   A program of the selected tool root runs on the root's own loader, or not at all. A script
+#   (its first line begins with #!) and a static ELF program name no loader and pass. Any other
+#   file must be an ELF64 x86-64 program whose loader (PT_INTERP, which the kernel loads for it)
+#   is exactly <root>/host-loader/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2, a regular file
+#   (no link on its path) whose SHA-256 host-loader/SEALED records, with SEALED's location the
+#   selected root and SEALED listing the program by its own path inside the root (a link
+#   followed: tools/fetch-toolroot.py and
+#   tools/toolroot-loader.py rewrite the host section so). Everything else fails CLOSED (stderr
+#   line naming the fetcher, status 1): the machine's loader (a root fetched before that
+#   rewrite), a moved root, a link to another loader of the root (guest/'s and host-run/'s
+#   search the machine's folders), a file it cannot read (execute-only, truncated), a reader
+#   that fails. The file is read with the root's own static busybox (usr/bin/busybox: od,
+#   sha256sum) by its absolute path and shell builtins, never a program of the machine or of
+#   PATH, so the check holds with PATH=<root>/usr/bin and inside an execution jail of the root;
+#   nothing of the program runs. A root of / (the builder guest's own system) holds every loader
+#   and is not checked.
+# toolroot_host_env
+#   The character set modules of the selected root's host programs are the root's own:
+#   GCONV_PATH names <root>/host-loader's gconv folder. Without it the root's C library reads the
+#   machine's gconv-modules.cache and dlopen()s the machine's module, by its absolute path, for a
+#   character set it does not build in (cc -finput-charset=ISO-8859-1). Only for a run whose
+#   every program is the root's (the C compiler and what it starts, ar, openssl): a program of
+#   the machine given it would load Debian's modules into the machine's C library. A root of /
+#   is left alone.
 # There is no helper that finds the machine's own program: no wrapper hands work to the
 #   machine's compiler, linker or toolchain (docs/DECISIONS.md, decision 22).
 
@@ -240,48 +254,151 @@ EOF
     }
 }
 
-toolroot_loader_of() {
-    # The ELF header: magic, 64-bit little-endian, the program header table's place and size.
-    set -- "$1" $(od -An -v -t u1 -N 64 -- "$1" 2>/dev/null)
-    [ $# -eq 65 ] && [ "$2 $3 $4 $5" = "127 69 76 70" ] || return 0
-    [ "$6 $7" = "2 1" ] || return 1
-    [ "${38}${39}${40}${41}" = 0000 ] && [ "${56} ${57}" = "56 0" ] || return 1
-    toolroot_file=$1
-    toolroot_phoff=$(( ${34} + ${35} * 256 + ${36} * 65536 + ${37} * 16777216 ))
-    toolroot_phnum=$(( ${58} + ${59} * 256 ))
-    # Each program header as 14 four-byte words: type, flags, offset (low, high), ...,
-    # file size (low, high) as words 9 and 10.
-    set -- $(od -An -v -t u4 -j "$toolroot_phoff" -N $((toolroot_phnum * 56)) -- "$toolroot_file" 2>/dev/null)
-    [ $# -eq $((toolroot_phnum * 14)) ] || return 1
-    while [ $# -ge 14 ]; do
-        if [ "$1" = 3 ]; then
-            [ "$4" = 0 ] && [ "${10}" = 0 ] && [ "$9" -ge 2 ] && [ "$9" -le 4096 ] || return 1
-            tail -c +$(( $3 + 1 )) -- "$toolroot_file" | head -c $(( $9 - 1 ))
-            return 0
+toolroot_own_loader_fail() { # <file> <what> <reason>
+    echo "the selected tool root $WL_TOOLROOT_SELECTED has a $2 ($1) $3: run sh tools/fetch-toolroot.sh" >&2
+    return 1
+}
+
+toolroot_own_loader_text() { # <decimal bytes...>: the printable ASCII they spell up to a NUL
+    toolroot_text=
+    for toolroot_byte do
+        [ "$toolroot_byte" != 0 ] || break
+        if [ "$toolroot_byte" -ge 32 ] && [ "$toolroot_byte" -le 126 ]; then
+            toolroot_text=$toolroot_text$(printf "\\$(printf '%03o' "$toolroot_byte")")
+        else
+            toolroot_text="$toolroot_text?"
         fi
-        shift 14
     done
-    return 0
+    printf '%s' "$toolroot_text"
 }
 
 toolroot_own_loader() {
     [ "$WL_TOOLROOT_SELECTED" != / ] || return 0
-    toolroot_loader=$(toolroot_loader_of "$1") || {
-        echo "the selected tool root $WL_TOOLROOT_SELECTED has a $2 ($1) whose ELF headers cannot be read: run sh tools/fetch-toolroot.sh" >&2
+    toolroot_root=$WL_TOOLROOT_SELECTED
+    if [ ! -f "$1" ] || [ ! -r "$1" ]; then
+        toolroot_own_loader_fail "$1" "$2" "that cannot be read, so its loader cannot be checked"
+        return 1
+    fi
+    toolroot_first=
+    IFS= read -r toolroot_first < "$1" || :
+    case "$toolroot_first" in '#!'*) return 0 ;; esac
+    # The root's own reader: a regular file in the root's usr/bin, no link on its path.
+    toolroot_bb=$toolroot_root/usr/bin/busybox
+    toolroot_bb_dir=$(CDPATH= cd -P -- "$toolroot_root/usr/bin" 2>/dev/null && pwd -P) || toolroot_bb_dir=
+    if [ "$toolroot_bb_dir" != "$toolroot_root/usr/bin" ] || [ ! -f "$toolroot_bb" ] || [ -L "$toolroot_bb" ] ||
+       [ ! -x "$toolroot_bb" ]; then
+        toolroot_own_loader_fail "$1" "$2" "that cannot be checked: the root has no static busybox (usr/bin/busybox) to read it with"
+        return 1
+    fi
+    # The ELF header: magic, ELF64, little-endian, x86-64, the program header table.
+    toolroot_hdr=$("$toolroot_bb" od -An -v -t u1 -N 64 -- "$1" 2>/dev/null) || {
+        toolroot_own_loader_fail "$1" "$2" "whose headers the root's busybox od cannot read"
         return 1
     }
-    [ -n "$toolroot_loader" ] || return 0
-    toolroot_loader_real=$(readlink -e -- "$toolroot_loader") || toolroot_loader_real=
-    case "$toolroot_loader_real" in
-        "$WL_TOOLROOT_SELECTED"/*)
-            [ -f "$toolroot_loader_real" ] && return 0 ;;
+    set -- "$1" "$2" $toolroot_hdr
+    [ $# -ge 6 ] && [ "$3 $4 $5 $6" = "127 69 76 70" ] || {
+        toolroot_own_loader_fail "$1" "$2" "that is neither a script nor an ELF program"
+        return 1
+    }
+    [ $# -eq 66 ] && [ "$7 $8" = "2 1" ] && [ "${21} ${22}" = "62 0" ] &&
+        [ "${39}${40}${41}${42}" = 0000 ] && [ "${57} ${58}" = "56 0" ] || {
+        toolroot_own_loader_fail "$1" "$2" "whose ELF header is truncated or not an x86-64 ELF64 one"
+        return 1
+    }
+    toolroot_file=$1 toolroot_what=$2
+    # The program's own path (a link followed), inside the root: the name SEALED lists.
+    # (busybox realpath takes no '--'; the path is absolute, so no option can be read from it)
+    toolroot_prog_real=
+    case "$toolroot_file" in
+        /*) toolroot_prog_real=$("$toolroot_bb" realpath "$toolroot_file" 2>/dev/null) || toolroot_prog_real= ;;
     esac
-    if [ -z "$toolroot_loader_real" ]; then
-        echo "the selected tool root $WL_TOOLROOT_SELECTED has a $2 ($1) whose loader $toolroot_loader is not there: run sh tools/fetch-toolroot.sh" >&2
-    else
-        echo "the selected tool root $WL_TOOLROOT_SELECTED has a $2 ($1) that runs on the loader $toolroot_loader ($toolroot_loader_real), not the root's own: run sh tools/fetch-toolroot.sh" >&2
+    case "$toolroot_prog_real" in
+        "$toolroot_root"/*) ;;
+        *) toolroot_own_loader_fail "$toolroot_file" "$toolroot_what" "that does not resolve inside the root ($toolroot_prog_real)"
+           return 1 ;;
+    esac
+    toolroot_phoff=$(( ${35} + ${36} * 256 + ${37} * 65536 + ${38} * 16777216 ))
+    toolroot_phnum=$(( ${59} + ${60} * 256 ))
+    toolroot_ph=$("$toolroot_bb" od -An -v -t u4 -j "$toolroot_phoff" -N $((toolroot_phnum * 56)) -- "$toolroot_file" 2>/dev/null) || {
+        toolroot_own_loader_fail "$toolroot_file" "$toolroot_what" "whose program headers the root's busybox od cannot read"
+        return 1
+    }
+    set -- $toolroot_ph
+    [ $# -eq $((toolroot_phnum * 14)) ] || {
+        toolroot_own_loader_fail "$toolroot_file" "$toolroot_what" "whose program headers are truncated"
+        return 1
+    }
+    toolroot_interps=0 toolroot_ioff= toolroot_isize=
+    while [ $# -ge 14 ]; do
+        if [ "$1" = 3 ]; then
+            toolroot_interps=$((toolroot_interps + 1))
+            [ "$4" = 0 ] && [ "${10}" = 0 ] && [ "$9" -ge 2 ] && [ "$9" -le 4096 ] || {
+                toolroot_own_loader_fail "$toolroot_file" "$toolroot_what" "whose loader entry is out of bounds"
+                return 1
+            }
+            toolroot_ioff=$3 toolroot_isize=$9
+        fi
+        shift 14
+    done
+    [ "$toolroot_interps" -le 1 ] || {
+        toolroot_own_loader_fail "$toolroot_file" "$toolroot_what" "that names more than one loader"
+        return 1
+    }
+    # A static program loads nothing.
+    [ "$toolroot_interps" = 1 ] || return 0
+    toolroot_loader=$toolroot_root/host-loader/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+    toolroot_named=$("$toolroot_bb" od -An -v -t u1 -j "$toolroot_ioff" -N "$toolroot_isize" -- "$toolroot_file" 2>/dev/null) || {
+        toolroot_own_loader_fail "$toolroot_file" "$toolroot_what" "whose loader name the root's busybox od cannot read"
+        return 1
+    }
+    toolroot_want=$(printf '%s' "$toolroot_loader" | "$toolroot_bb" od -An -v -t u1 2>/dev/null) || {
+        toolroot_own_loader_fail "$toolroot_file" "$toolroot_what" "that cannot be checked: the root's busybox od fails"
+        return 1
+    }
+    set -- $toolroot_named
+    [ $# -eq "$toolroot_isize" ] || {
+        toolroot_own_loader_fail "$toolroot_file" "$toolroot_what" "whose loader name is truncated"
+        return 1
+    }
+    # $(echo ...) joins both byte lists with single spaces; the name ends in one NUL.
+    if [ "$(echo $toolroot_named)" != "$(echo $toolroot_want) 0" ]; then
+        toolroot_shown=$(toolroot_own_loader_text $toolroot_named)
+        toolroot_own_loader_fail "$toolroot_file" "$toolroot_what" "that runs on the loader $toolroot_shown, not the root's own ($toolroot_loader)"
+        return 1
     fi
-    return 1
+    # The loader: a regular file, no link on its path, the one SEALED records.
+    toolroot_ldir=$(CDPATH= cd -P -- "${toolroot_loader%/*}" 2>/dev/null && pwd -P) || toolroot_ldir=
+    if [ "$toolroot_ldir" != "${toolroot_loader%/*}" ] || [ ! -f "$toolroot_loader" ] || [ -L "$toolroot_loader" ]; then
+        toolroot_own_loader_fail "$toolroot_file" "$toolroot_what" "whose loader $toolroot_loader is not a regular file of the root (missing, or a link)"
+        return 1
+    fi
+    toolroot_sealed=$toolroot_root/host-loader/SEALED
+    toolroot_rel=${toolroot_prog_real#"$toolroot_root"/}
+    toolroot_seal_loc= toolroot_seal_ld= toolroot_seal_prog=
+    if [ -f "$toolroot_sealed" ] && [ ! -L "$toolroot_sealed" ]; then
+        { IFS= read -r toolroot_seal_loc || :
+          while read -r toolroot_new toolroot_old toolroot_path; do
+              [ "$toolroot_path" != host-loader/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 ] || toolroot_seal_ld=$toolroot_new
+              [ "$toolroot_path" != "$toolroot_rel" ] || toolroot_seal_prog=1
+          done; } < "$toolroot_sealed"
+    fi
+    if [ "$toolroot_seal_loc" != "location $toolroot_root" ] || [ -z "$toolroot_seal_ld" ] || [ -z "$toolroot_seal_prog" ]; then
+        toolroot_own_loader_fail "$toolroot_file" "$toolroot_what" "that host-loader/SEALED does not record as rewritten for this root's location"
+        return 1
+    fi
+    toolroot_sum=$("$toolroot_bb" sha256sum -- "$toolroot_loader" 2>/dev/null) || toolroot_sum=
+    if [ -z "$toolroot_sum" ] || [ "${toolroot_sum%% *}" != "$toolroot_seal_ld" ]; then
+        toolroot_own_loader_fail "$toolroot_file" "$toolroot_what" "whose loader $toolroot_loader is not the one host-loader/SEALED records"
+        return 1
+    fi
+    return 0
+}
+
+toolroot_host_env() {
+    toolroot_gconv=$WL_TOOLROOT_SELECTED/host-loader/usr/lib/x86_64-linux-gnu/gconv
+    [ "$WL_TOOLROOT_SELECTED" != / ] && [ -d "$toolroot_gconv" ] && [ ! -L "$toolroot_gconv" ] || return 0
+    GCONV_PATH=$toolroot_gconv
+    export GCONV_PATH
 }
 
 # toolroot_python_prepare

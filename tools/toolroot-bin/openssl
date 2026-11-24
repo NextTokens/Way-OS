@@ -63,6 +63,7 @@ OPENSSL_CONF=$conf
 OPENSSL_MODULES=$modules
 OPENSSL_ENGINES=$engines
 export LD_LIBRARY_PATH OPENSSL_CONF OPENSSL_MODULES OPENSSL_ENGINES
+toolroot_host_env
 version=$("$program" version 2>/dev/null) || fail "$program does not run"
 echo "toolroot-openssl: $program ($version)" >&2
 exec "$program" "$@"

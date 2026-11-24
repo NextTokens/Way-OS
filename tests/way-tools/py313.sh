@@ -50,7 +50,8 @@ umask 022
     echo '# Made by tests/way-tools/py313.sh: Debian'\''s Python 3.13 through its own loader.'
     echo '[ -z "${LD_PRELOAD:-}" ] && [ -z "${LD_AUDIT:-}" ] || { echo "py313: LD_PRELOAD or LD_AUDIT set: refused" >&2; exit 1; }'
     echo 'unset PYTHONHOME'
-    printf 'exec %s --inhibit-cache --library-path %s --argv0 %s %s "$@"\n' \
+    # -B: the tool root is never written (no __pycache__ under host-run).
+    printf 'exec %s --inhibit-cache --library-path %s --argv0 %s %s -B "$@"\n' \
         "'$toolroot_run_loader'" "'$toolroot_run_libs'" "'$dir/bin/python3'" "'$toolroot_run_program'"
 } > "$dir/bin/python3.new"
 chmod 755 "$dir/bin/python3.new"

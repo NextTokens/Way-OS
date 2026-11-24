@@ -4,8 +4,9 @@
 # Sourced once WL is the repository root; not run.
 #
 # toolroot_select
-#   Resolves WL_TOOLROOT as env.sh does (unset or empty: local/toolroot-debian; relative: under WL)
-#   and sets
+#   Resolves WL_TOOLROOT as env.sh does (unset or empty: local/toolroot-debian, but the guest's own
+#   system, /, in a Debian builder guest by tools/builder-guest.sh's test when the tree has it;
+#   relative: under WL) and sets
 #     WL_TOOLROOT_SELECTED  the selected tool root by physical path (links and '.' followed);
 #                           fails when the selected root does not exist
 #   A selected tool root that is not a folder: a line on stderr, status 1.
@@ -19,8 +20,22 @@
 #   through a link from elsewhere), in the selected tool root, or in any checkout's
 #   tools/toolroot-bin.
 
+# toolroot_in_builder_guest: tools/builder-guest.sh's test, run only when the tree has it and the
+# payload's token is on the kernel command line (shell builtins up to there, as off a guest).
+toolroot_in_builder_guest() {
+    [ -f "$WL/tools/builder-guest.sh" ] || return 1
+    read -r toolroot_cmdline < /proc/cmdline 2>/dev/null || return 1
+    case " $toolroot_cmdline " in
+        *" way.payload "* | *" way.payload="*) ;;
+        *) return 1 ;;
+    esac
+    . "$WL/tools/builder-guest.sh"
+    builder_guest_inside
+}
+
 toolroot_select() {
     toolroot_default_path="$WL/local/toolroot-debian"
+    [ -n "${WL_TOOLROOT:-}" ] || ! toolroot_in_builder_guest || toolroot_default_path=/
     toolroot_path="${WL_TOOLROOT:-$toolroot_default_path}"
     case "$toolroot_path" in
         /*) ;;
@@ -34,8 +49,8 @@ toolroot_select() {
 }
 
 toolroot_program() {
-    if [ -f "$WL_TOOLROOT_SELECTED/$1" ] && [ -x "$WL_TOOLROOT_SELECTED/$1" ]; then
-        printf '%s\n' "$WL_TOOLROOT_SELECTED/$1"
+    if [ -f "${WL_TOOLROOT_SELECTED%/}/$1" ] && [ -x "${WL_TOOLROOT_SELECTED%/}/$1" ]; then
+        printf '%s\n' "${WL_TOOLROOT_SELECTED%/}/$1"
         return 0
     fi
     echo "the selected tool root $WL_TOOLROOT_SELECTED has no $2 ($1): run sh tools/fetch-toolroot.sh" >&2

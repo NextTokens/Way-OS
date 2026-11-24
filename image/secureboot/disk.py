@@ -3,36 +3,28 @@
 """Read GPT and operate on the ESP of a private raw regular file, without mounts.
 
 The ESP is read and written with the selected tool root's mcopy (mtools), by path, never the
-machine's: the root is WL_TOOLROOT (relative: under the checkout), else local/toolroot-debian,
-as tools/toolroot-select.sh selects it; a builder guest's step names its own system with
-WL_TOOLROOT=/ (tests/way-release/host.py). A root without mcopy, or whose mcopy resolves outside
-it, stops the copy before it runs, with the fetcher's line.
+machine's: the root as tools/toolroot_select.py selects it (WL_TOOLROOT; unset, the guest's own
+system / in a Debian builder guest, else local/toolroot-debian). The builder guest's release steps
+also name / with WL_TOOLROOT=/ (tests/way-release/host.py, tools/release/guest-release.sh). A root
+without mcopy, or whose mcopy resolves outside it, stops the copy before it runs (ValueError, with
+the fetcher's line).
 """
-import os
 from pathlib import Path
 import stat
 import struct
 import subprocess
+import sys
 import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT / 'tools') not in sys.path:
+    sys.path.append(str(ROOT / 'tools'))
+import toolroot_select  # noqa: E402
 
 
 def mcopy():
     """The selected tool root's mcopy (see above)."""
-    root = Path(os.environ.get('WL_TOOLROOT') or ROOT / 'local/toolroot-debian')
-    if not root.is_absolute():
-        root = ROOT / root
-    program = root / 'usr/bin/mcopy'
-    real_root = os.path.realpath(root)
-    real = os.path.realpath(program)
-    if not (os.path.isfile(real) and os.access(real, os.X_OK)):
-        raise ValueError(f'the selected tool root {root} has no mcopy (mtools) ({program}): '
-                         'run sh tools/fetch-toolroot.sh')
-    if os.path.commonpath([real_root, real]) != real_root:
-        raise ValueError(f'the mcopy {program} resolves to {real}, outside the selected tool root '
-                         f'{real_root}: refused')
-    return str(program)
+    return toolroot_select.program('usr/bin/mcopy', 'mcopy (mtools)')
 
 
 def private(path):

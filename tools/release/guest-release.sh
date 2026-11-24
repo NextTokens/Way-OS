@@ -66,8 +66,9 @@ mkdir -m 700 "$gate"
 python3 tools/release/release.py record-guest-modules "$keys" "$gate/modules.manifest" "$here"/modules/*.ko ||
     fail 'the gate record of the guest-signed modules'
 echo "WAY-RELEASE module manifest approved in the guest: $(ls "$here"/modules/*.ko | wc -l) modules"
-# The release image, re-signed through the gate.
-SOURCE_DATE_EPOCH=$(cat "$here/source-date-epoch") python3 tools/release/resign-image.py \
+# The release image, re-signed through the gate. Its tool root is this guest's own system (/), whose
+# mtools the step installed: the tree here has no local/toolroot-debian (image/secureboot/disk.py).
+SOURCE_DATE_EPOCH=$(cat "$here/source-date-epoch") WL_TOOLROOT=/ python3 tools/release/resign-image.py \
     "$rk/out/way-test.qcow2" "$keys" "$rk/out/way-release.qcow2" || fail 'the release image could not be signed'
 echo 'WAY-RELEASE image re-signed in the guest through the manifest gate'
 # The release firmware variables.

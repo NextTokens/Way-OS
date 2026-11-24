@@ -1,0 +1,38 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The name swtpm: Debian's TPM emulator of the selected tool root's guest runtime (<root>/guest,
+# the copy the TPM test guests run), started on this machine through that section's own Debian
+# loader and C library (tools/toolroot-run.sh with the guest section), failing closed: what it
+# would load from outside <root>/guest is refused before it runs. tools/run-vm.sh starts it by
+# name for WL_VM_TPM=1 runs. The machine's swtpm is never taken for this name: a tool root without
+# the package fails with the fetcher line. Put this folder first in PATH (env.sh,
+# tools/toolroot-path.sh); a folder a caller puts before it (a test's stand-in) still comes first.
+#   swtpm --way-resolve   prints the program file this would run, and nothing else.
+#   swtpm --way-list      prints the libraries the Debian loader would load for it.
+set -eu
+
+name=swtpm
+# This file by physical path (also when a test's PATH folder links to it), its checkout from it;
+# shell builtins and the machine's /usr/bin/readlink only.
+self=$0
+case "$self" in */*) ;; *) echo "toolroot-bin/$name: run by a path, not $self" >&2; exit 1 ;; esac
+hops=0
+while [ -L "$self" ]; do
+    hops=$((hops + 1)); [ "$hops" -le 40 ] || { echo "toolroot-bin/$name: link loop at $0" >&2; exit 1; }
+    target=$(/usr/bin/readlink -- "$self") || exit 1
+    case "$target" in /*) self=$target ;; *) self=${self%/*}/$target ;; esac
+done
+here=$(CDPATH= cd -P -- "${self%/*}" && pwd -P) || { echo "toolroot-bin/$name: cannot resolve $0" >&2; exit 1; }
+WL=$(CDPATH= cd -- "$here/../.." && pwd)
+. "$WL/tools/toolroot-select.sh"
+toolroot_select || exit 1
+. "$WL/tools/toolroot-run.sh"
+toolroot_run_section=guest
+# swtpm-libs keeps the emulator's own library in a folder of its own (the program's RUNPATH).
+TOOLROOT_RUN_LIBS=usr/lib/x86_64-linux-gnu/swtpm
+toolroot_run_require swtpm-libs libtpms0
+case "${1:-}" in
+    --way-resolve) toolroot_run_resolve swtpm usr/bin/swtpm; exit 0 ;;
+    --way-list) toolroot_run_list swtpm usr/bin/swtpm ;;
+esac
+toolroot_run swtpm usr/bin/swtpm "$name" "$@"

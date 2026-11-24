@@ -24,6 +24,11 @@
 #   environment for what the program starts.
 #   Extra library folders inside <root>/host-run: TOOLROOT_RUN_LIBS (':'-separated, relative
 #   to <root>/host-run), set by the wrapper.
+#   The section: toolroot_run_section, host-run when this file is sourced (never taken from the
+#   environment); a wrapper sets it after sourcing. The one other value is guest, the guest
+#   runtime (<root>/guest, with its own libc6 and loader), for a guest program a host script
+#   also starts on this machine (tools/toolroot-bin/swtpm): every rule above then holds for
+#   <root>/guest and its MANIFEST in place of <root>/host-run.
 # toolroot_run_resolve <package> <program inside <root>/host-run>
 #   Prints the program file (the checks above), and nothing else.
 # toolroot_run_list <package> <program inside <root>/host-run>
@@ -39,6 +44,8 @@
 # TOOLROOT_RUN_KEEP_DATA_ENV=1 (python3: what it starts must not inherit a Debian GCONV_PATH).
 # What the program loads at run time by dlopen (QEMU's modules) is the wrapper's to keep
 # inside the section (tools/toolroot-bin/qemu-img: the qemu-bundle folder).
+
+toolroot_run_section=host-run
 
 toolroot_run_fail() {
     echo "toolroot-run: $*" >&2
@@ -71,8 +78,8 @@ toolroot_run_inside() { # <path> <what> [-d|-f]
     toolroot_run_resolved=$(toolroot_run_physical "$1") ||
         toolroot_run_fail "the selected tool root $WL_TOOLROOT_SELECTED has no $2 ($1): run sh tools/fetch-toolroot.sh"
     case "$toolroot_run_resolved" in
-        "$WL_TOOLROOT_SELECTED"/host-run/*) ;;
-        *) toolroot_run_fail "the $2 $1 resolves to $toolroot_run_resolved, outside $WL_TOOLROOT_SELECTED/host-run: refused" ;;
+        "$WL_TOOLROOT_SELECTED/$toolroot_run_section"/*) ;;
+        *) toolroot_run_fail "the $2 $1 resolves to $toolroot_run_resolved, outside $WL_TOOLROOT_SELECTED/$toolroot_run_section: refused" ;;
     esac
     case "${3:-}" in
         -d) [ -d "$toolroot_run_resolved" ] || toolroot_run_fail "the $2 $toolroot_run_resolved is not a folder: refused" ;;
@@ -81,23 +88,27 @@ toolroot_run_inside() { # <path> <what> [-d|-f]
     printf '%s\n' "$toolroot_run_resolved"
 }
 
-toolroot_run_listed() { # <package>: is it a line of host-run/MANIFEST?
-    [ -f "$WL_TOOLROOT_SELECTED/host-run/MANIFEST" ] || return 1
+toolroot_run_listed() { # <package>: is it a line of the section's MANIFEST?
+    [ -f "$WL_TOOLROOT_SELECTED/$toolroot_run_section/MANIFEST" ] || return 1
     while read -r toolroot_run_name _rest; do
         [ "$toolroot_run_name" != "$1" ] || return 0
-    done < "$WL_TOOLROOT_SELECTED/host-run/MANIFEST"
+    done < "$WL_TOOLROOT_SELECTED/$toolroot_run_section/MANIFEST"
     return 1
 }
 
-toolroot_run_require() { # <package>...: each listed in host-run/MANIFEST, or fail
+toolroot_run_require() { # <package>...: each listed in the section's MANIFEST, or fail
     for toolroot_run_pkg do
         toolroot_run_listed "$toolroot_run_pkg" ||
-            toolroot_run_fail "the selected tool root $WL_TOOLROOT_SELECTED lists no $toolroot_run_pkg in host-run/MANIFEST: run sh tools/fetch-toolroot.sh"
+            toolroot_run_fail "the selected tool root $WL_TOOLROOT_SELECTED lists no $toolroot_run_pkg in $toolroot_run_section/MANIFEST: run sh tools/fetch-toolroot.sh"
     done
 }
 
 toolroot_run_prepare() { # <package> <program>
-    toolroot_run_root=$WL_TOOLROOT_SELECTED/host-run
+    case "$toolroot_run_section" in
+        host-run|guest) ;;
+        *) toolroot_run_fail "the section $toolroot_run_section is not host-run or guest: refused" ;;
+    esac
+    toolroot_run_root=$WL_TOOLROOT_SELECTED/$toolroot_run_section
     toolroot_run_require libc6 "$1"
     [ -z "${LD_PRELOAD:-}" ] || toolroot_run_fail "LD_PRELOAD is set ($LD_PRELOAD): it would load other files into the tool root's $2; refused"
     [ -z "${LD_AUDIT:-}" ] || toolroot_run_fail "LD_AUDIT is set: refused"

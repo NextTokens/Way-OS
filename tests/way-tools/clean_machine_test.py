@@ -429,45 +429,89 @@ def main():
                   f'status {code}, trapped {hits}: {text}')
 
         # 4e. The hook comparison's copy staged alone (as the builder guest gets it, no tools/ beside
-        # it), here on the build machine: refused, never the machine's binutils. Without the shared
-        # builder-guest test beside it the refusal names that test; with tools/builder_guest.py beside
-        # it (as tools/build-kernel-guest.sh stages it, when the tree has the file) the test says no.
-        lone = work / 'lone/payload'
-        lone.mkdir(parents=True)
-        shutil.copy2(ROOT / 'tests/way-hook/compare-off.py', lone / 'compare-off.py')
-        argv = [sys.executable, '-B', '-c', script, lone / 'compare-off.py', f'{lib}/crt1.o', work]
-        code, text, hits = run(argv, {'WL_KERNEL_OUT': str(kernel_out)})
-        check("the hook comparison's lone copy without the shared builder-guest test is refused, none from PATH",
-              code not in (0, 'timeout') and not hits and 'no tools/builder_guest.py staged beside it' in text,
-              f'status {code}, trapped {hits}: {text}')
+        # it), run here by this non-root user: refused before anything beside it is read, and never
+        # the machine's binutils. A fake tools/builder_guest.py beside it records that it ran and says
+        # yes; it must not run. Each rule of the lone copy's gate is also reached on its own, with
+        # this user standing in for root (lone_refusal's owner and euid, as its host tests give them).
+        ran_guest = work / 'fake-guest-ran'
+        fake_guest = (f'import pathlib\npathlib.Path({str(ran_guest)!r}).write_text("ran")\n'
+                      'def inside(*args, **kwargs):\n    return True\n')
+        targeted = ('import importlib.util, os, sys\n'
+                    'spec = importlib.util.spec_from_file_location("compare_off", sys.argv[1])\n'
+                    'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n'
+                    'print("reason", m.lone_refusal(os.path.dirname(sys.argv[1]), euid=0, owner=os.getuid()))\n')
+
+        def lone_folder(name, guest_link=None, hard_link=False, folder_mode=0o755):
+            folder = work / 'lone' / name
+            folder.mkdir(parents=True)
+            if hard_link:
+                os.link(ROOT / 'tests/way-hook/compare-off.py', folder / 'compare-off.py')
+            else:
+                shutil.copyfile(ROOT / 'tests/way-hook/compare-off.py', folder / 'compare-off.py')
+                (folder / 'compare-off.py').chmod(0o644)
+            if guest_link:
+                (folder / 'builder_guest.py').symlink_to(guest_link)
+            else:
+                (folder / 'builder_guest.py').write_text(fake_guest)
+                (folder / 'builder_guest.py').chmod(0o644)
+            folder.chmod(folder_mode)
+            return folder
+
+        fake_only = lone_folder('fake')
+        for label, folder, says in (
+                ('a fake tools/builder_guest.py beside it, as a non-root user', fake_only, None),
+                ('a symlinked tools/builder_guest.py', lone_folder('symlink', guest_link=fake_only / 'builder_guest.py'),
+                 'is not a regular file'),
+                ("a hard link to the checkout's compare-off.py", lone_folder('hardlink', hard_link=True), 'links, not one'),
+                ('a folder writable by its group', lone_folder('group-writable', folder_mode=0o775),
+                 'writable by its group or others')):
+            ran_guest.unlink(missing_ok=True)
+            argv = [sys.executable, '-B', '-c', script, folder / 'compare-off.py', f'{lib}/crt1.o', work]
+            code, text, hits = run(argv, {'WL_KERNEL_OUT': str(kernel_out)})
+            whole = (code not in (0, 'timeout') and not hits and not ran_guest.exists() and
+                     'runs only as the builder guest' in text and 'this process is not root' in text)
+            rule = ''
+            if says:
+                rcode, rule, rhits = run([sys.executable, '-B', '-c', targeted, folder / 'compare-off.py'])
+                whole = whole and rcode == 0 and not rhits and says in rule and not ran_guest.exists()
+            check(f"the hook comparison's lone copy is refused with {label}, its builder_guest.py never run",
+                  whole, f'status {code}, guest ran: {ran_guest.exists()}, trapped {hits}: {text}; rule: {rule}')
+        (work / 'lone/hardlink/compare-off.py').unlink()
+        # The loader of the gate (what the guest runs once the gate lets it on), with this user standing
+        # in for root: it reads builder_guest.py from its descriptor and runs it, and refuses a link
+        # (O_NOFOLLOW) before reading anything.
+        loader = ('import importlib.util, os, sys\n'
+                  'spec = importlib.util.spec_from_file_location("compare_off", sys.argv[1])\n'
+                  'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n'
+                  'for folder in sys.argv[2:]:\n'
+                  '    try:\n        print("loaded", m.builder_guest(folder, owner=os.getuid()).inside())\n'
+                  '    except OSError as error:\n        print("refused", error.strerror)\n')
+        ran_guest.unlink(missing_ok=True)
+        code, text, hits = run([sys.executable, '-B', '-c', loader, fake_only / 'compare-off.py', fake_only,
+                                work / 'lone/symlink'])
+        check("the lone copy's loader runs builder_guest.py from its descriptor and refuses a link to it",
+              code == 0 and not hits and text.split('\n')[:2] == ['loaded True', 'refused Too many levels of symbolic links']
+              and ran_guest.exists(), f'status {code}, trapped {hits}: {text}')
+        # The shared test itself, when this tree has it: pointed at a made-up proc tree whose cmdline
+        # holds the payload's token, as this non-root user, it says no (the real /proc cannot be
+        # replaced without a mount namespace; inside() takes the tree as its host tests give it).
         shared_guest = ROOT / 'tools/builder_guest.py'
         if shared_guest.is_file():
-            shutil.copy2(shared_guest, lone / 'builder_guest.py')
-            code, text, hits = run(argv, {'WL_KERNEL_OUT': str(kernel_out)})
-            check("the hook comparison's lone copy is refused where tools/builder_guest.py says no builder guest",
-                  code not in (0, 'timeout') and not hits and 'this is no builder guest (tools/builder_guest.py)' in text,
-                  f'status {code}, trapped {hits}: {text}')
-            # A made-up proc tree whose cmdline holds the payload's token, as this (non-root) user: the
-            # shared test, pointed at it as its host tests point it at fake trees, says no, and the lone
-            # copy is refused. (The real /proc cannot be replaced without a mount namespace.)
             fake_proc = work / 'fake-proc'
             (fake_proc / 'self').mkdir(parents=True)
             (fake_proc / 'cmdline').write_text('console=ttyS0 way.payload=7140\n')
             (fake_proc / 'self/mounts').write_text('/dev/vda1 / ext4 rw 0 0\n/dev/vdb /way/payload ext4 ro 0 0\n')
-            faked = ('import functools, importlib.util, sys\n'
-                     'spec = importlib.util.spec_from_file_location("compare_off", sys.argv[1])\n'
+            asked = ('import importlib.util, sys\n'
+                     'spec = importlib.util.spec_from_file_location("builder_guest", sys.argv[1])\n'
                      'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n'
-                     'real = m.builder_guest()\n'
-                     'real.inside = functools.partial(real.inside, proc=sys.argv[2])\n'
-                     'm.builder_guest = lambda: real\n'
-                     'try:\n    m.binutil("objdump")\nexcept SystemExit as error:\n    print("refused", error)\n')
-            code, text, hits = run([sys.executable, '-B', '-c', faked, lone / 'compare-off.py', fake_proc])
-            check("the lone copy is refused under a made-up /proc whose cmdline holds the token, as a non-root user",
-                  code == 0 and not hits and text.startswith('refused') and 'this is no builder guest' in text,
+                     'print("inside", m.inside(proc=sys.argv[2]))\n')
+            code, text, hits = run([sys.executable, '-B', '-c', asked, shared_guest, fake_proc])
+            check("the shared builder-guest test says no under a made-up /proc whose cmdline holds the token, "
+                  "as a non-root user", code == 0 and not hits and text.strip() == 'inside False',
                   f'status {code}, trapped {hits}: {text}')
         else:
             print('clean-machine test: note: this tree has no tools/builder_guest.py (the shared builder-guest test); '
-                  'the lone copy refuses for its absence, and the made-up /proc case needs the file', flush=True)
+                  'the made-up /proc case needs the file', flush=True)
         # A copy too shallow to lie in a checkout (its path one folder below /), read without writing there.
         shallow = ('import sys\n'
                    'g = {"__file__": "/compare-off.py", "__name__": "compare_off_shallow"}\n'
@@ -477,13 +521,28 @@ def main():
         check("a copy of the hook comparison directly below / is refused with its line, no IndexError",
               code == 0 and not hits and text.startswith('refused compare-off:') and 'Traceback' not in text,
               f'status {code}, trapped {hits}: {text}')
-        # The staging: tools/build-kernel-guest.sh puts tools/builder_guest.py beside compare-off.py,
-        # checked byte for byte against this tree's file, and the file is a guest build's stamp input.
+        # The same copy run with --tree (the guest's mode), WL_KERNEL_SRC given: refused with its line.
+        shallow_tree = ('import sys\n'
+                        'source = open(sys.argv[1]).read()\n'
+                        'sys.argv = ["compare-off.py", "--tree"]\n'
+                        'g = {"__file__": "/compare-off.py", "__name__": "__main__"}\n'
+                        'try:\n    exec(compile(source, "/compare-off.py", "exec"), g)\n'
+                        'except SystemExit as error:\n    print("refused", error)\n')
+        code, text, hits = run([sys.executable, '-B', '-c', shallow_tree, ROOT / 'tests/way-hook/compare-off.py'],
+                               {'WL_KERNEL_SRC': str(work), 'WL_KERNEL_OUT': str(work)})
+        check("a copy directly below / run with --tree is refused with its line, no TypeError",
+              code == 0 and not hits and text.startswith('refused compare-off:') and 'Traceback' not in text,
+              f'status {code}, trapped {hits}: {text}')
+        # The staging: tools/build-kernel-guest.sh installs compare-off.py and tools/builder_guest.py
+        # 0644 with one link (run-instance.sh then packs them owned by root, go-w), each checked byte for
+        # byte against this tree's file, and both are a guest build's stamp inputs.
         staging = (ROOT / 'tools/build-kernel-guest.sh').read_text()
         stamp = (ROOT / 'tools/kernel-variant.sh').read_text()
-        check('the builder guest gets tools/builder_guest.py beside compare-off.py, byte for byte, a stamp input',
-              'cp "$WL/tools/builder_guest.py" "$payload/builder_guest.py"' in staging and
-              'cmp -s "$WL/tools/builder_guest.py" "$payload/builder_guest.py"' in staging and
+        check('the builder guest gets compare-off.py and tools/builder_guest.py at 0644, one link, byte for byte, '
+              'stamp inputs',
+              'install -m 644 "$WL/tests/way-hook/compare-off.py" "$payload/compare-off.py"' in staging and
+              'install -m 644 "$WL/tools/builder_guest.py" "$payload/builder_guest.py"' in staging and
+              'cmp -s "$source" "$payload/$file"' in staging and '= "644 1" ] || fail' in staging and
               'tests/way-hook/compare-off.py tools/builder_guest.py' in stamp)
 
         # 5. The EFI partition check of a rewritten disk (image/reproducible.py check_rewritten_filesystems,

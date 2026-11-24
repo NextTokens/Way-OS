@@ -35,12 +35,32 @@ export WL_KERNEL_OUT
 # Integer only, down to the instructions: the module must not touch a
 # floating-point or vector register. The kernel's compiler flags already
 # forbid it; this makes a change of flags or of toolchain show up here.
-if objdump -d --no-show-raw-insn "$WL_KERNEL_OUT/drivers/way/engine/way_engine.ko" |
-    grep -E -q '%([xyz]mm[0-9]+|st(\([0-7]\))?)([,) ]|$)'; then
-    echo "run: way_engine.ko uses a floating-point or vector register" >&2
-    exit 1
+# The disassembler is the selected tool root's objdump (tools/toolroot-select.sh), by path
+# with that root's library folder, never the machine's (a clean Debian machine has no
+# binutils); a root without it, or a disassembly that fails or lists no code, stops the run:
+# only a whole disassembly is read for registers.
+. "$WL/tools/toolroot-select.sh"
+toolroot_select || exit 2
+OBJDUMP=$(toolroot_program usr/bin/x86_64-linux-gnu-objdump objdump) || exit 2
+mkdir -p "$WL/local/tmp/way-engine"
+DISASSEMBLY=$(mktemp "$WL/local/tmp/way-engine/disassembly.XXXXXXXX")
+if ! LD_LIBRARY_PATH="${WL_TOOLROOT_SELECTED%/}/usr/lib/x86_64-linux-gnu" "$OBJDUMP" -d --no-show-raw-insn \
+        "$WL_KERNEL_OUT/drivers/way/engine/way_engine.ko" > "$DISASSEMBLY" ||
+        ! grep -q '^Disassembly of section ' "$DISASSEMBLY"; then
+    rm -f "$DISASSEMBLY"
+    echo "run: way_engine.ko could not be disassembled ($OBJDUMP); its registers are not judged" >&2
+    exit 2
 fi
-echo "run: way_engine.ko uses no floating-point or vector register"
+registers=0
+grep -E -q '%([xyz]mm[0-9]+|st(\([0-7]\))?)([,) ]|$)' "$DISASSEMBLY" || registers=$?
+rm -f "$DISASSEMBLY"
+case "$registers" in
+0) echo "run: way_engine.ko uses a floating-point or vector register" >&2
+   exit 1 ;;
+1) echo "run: way_engine.ko uses no floating-point or vector register" ;;
+*) echo "run: the disassembly of way_engine.ko could not be read (grep status $registers)" >&2
+   exit 2 ;;
+esac
 
 PAYLOAD=$(sh "$HERE/build.sh" "$MODE")
 WL_GUEST_MODULES="drivers/way/engine/*.ko" WL_GUEST_PAYLOAD="$PAYLOAD" \

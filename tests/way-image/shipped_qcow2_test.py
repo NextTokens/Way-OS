@@ -236,80 +236,147 @@ def main():
         check('tools/guest-qemu-img.sh refuses here (exit 2) and writes nothing',
               done.returncode == 2 and not (base / 'guest.qcow2').exists() and not (base / 'r').exists(), done.stdout)
         check('tools/builder_guest.py: not inside a builder guest here', not builder_guest.inside())
-        # The builder-guest test against fake trees (no privilege needed): a fake /proc is not a procfs.
-        fake = base / 'fake'
-        (fake / 'proc/self').mkdir(parents=True)
-        (fake / 'payload').mkdir()
-        (fake / 'payload/.way-base').write_text('WL_INSTANCE_DIST=debian\n')
+        # The builder-guest test. Its public inside() takes no argument; the rules are judged here on
+        # facts (builder_guest._judge), a builder guest's and each spoof as the kernel shows it to a
+        # process in that spoof, and its readers on this machine's /proc and on files of another file
+        # system (what a file bound over /proc/cmdline is to fstatfs). No privilege is needed.
+        import inspect
+        check('builder-guest test: inside() takes no argument, and only inside and ship are exported',
+              not inspect.signature(builder_guest.inside).parameters and builder_guest.__all__ == ['inside', 'ship'])
+        guest_mountinfo = ('24 1 254:1 / / rw,relatime shared:1 - ext4 /dev/root rw\n'
+                           '25 24 0:22 / /proc rw,nosuid shared:12 - proc proc rw\n'
+                           '31 24 254:16 / /way/payload ro,relatime shared:13 - ext4 /dev/vdb ro\n')
 
-        def tree(cmdline='console=ttyS0 way.payload=1740 quiet', root='/dev/vda1', way='/dev/vdb ro,relatime'):
-            (fake / 'proc/cmdline').write_text(cmdline + '\n')
-            source, options = way.split()
-            (fake / 'proc/self/mounts').write_text(f'{root} / ext4 rw 0 0\n{source} {fake / "payload"} ext4 {options} 0 0\n')
-        tree()
-        check('builder-guest test: a fake /proc tree with every file right is refused (not a procfs)',
-              not builder_guest.inside(proc=fake / 'proc', payload=fake / 'payload', uid=0))
-        check('builder-guest test: the real /proc as root without the payload\'s token is refused',
-              'way.payload' in Path('/proc/cmdline').read_text() or not builder_guest.inside(uid=0))
+        def facts(**changes):
+            got = {'uid': 0, 'euid': 0, 'cmdline': 'console=ttyS0 way.payload=1740 quiet\n',
+                   'uid_map': '         0          0 4294967295\n', 'mountinfo': guest_mountinfo,
+                   'mnt_ns': ('mnt:[4026531841]', 'mnt:[4026531841]'), 'root_device': (True, 254, 1),
+                   'root_dev': (254, 1), 'payload_dev': (254, 16), 'payload_source': (True, 254, 16), 'way_base': True}
+            got.update(changes)
+            got['root_mount'] = builder_guest._mount(got['mountinfo'], '/')
+            got['payload_mount'] = builder_guest._mount(got['mountinfo'], '/way/payload')
+            return got
+        ok, why = builder_guest._judge(facts())
+        check("builder-guest test: a builder guest's facts pass", ok, why)
+        # The review's spoofs, each as a process inside it sees the system.
+        own_root = '24 1 254:1 / / rw,relatime - ext4 /dev/root rw\n'
+        spoofs = (
+            ('a user namespace of an ordinary user (unshare -Ur): uid 0 with another uid map',
+             facts(uid_map='         0       1000          1\n'), 'not the initial user namespace'),
+            ('a file of another file system bound over /proc/cmdline (its reader refuses it)',
+             facts(cmdline=None), 'not on a real procfs'),
+            ('a file bound over /proc/self/mountinfo', facts(mountinfo=None), 'not on a real procfs'),
+            ('a file bound over /proc/self/uid_map', facts(uid_map=None), 'not on a real procfs'),
+            ('a mount namespace of its own', facts(mnt_ns=('mnt:[4026532301]', 'mnt:[4026531841]')),
+             'not the initial mount namespace'),
+            ("pid 1's mount namespace unreadable (an ordinary user's)", facts(mnt_ns=None), 'not the initial mount namespace'),
+            ('the pivoted root of the review: the payload a folder of /dev/vda1 bound read-only',
+             facts(mountinfo=own_root + '40 24 254:1 /var/tmp/r/src /way/payload ro,relatime - ext4 /dev/vda1 rw\n',
+                   payload_dev=(254, 1), payload_source=(True, 254, 1)), 'not mounted at its own root'),
+            ("the root's own file system bound at /way/payload",
+             facts(mountinfo=own_root + '40 24 254:1 / /way/payload ro,relatime - ext4 /dev/vda1 rw\n',
+                   payload_dev=(254, 1), payload_source=(True, 254, 1)), 'not on a block device of its own'),
+            ('a tmpfs or FUSE payload (an anonymous device)',
+             facts(mountinfo=own_root + '40 24 0:45 / /way/payload ro,relatime - tmpfs tmpfs ro\n',
+                   payload_dev=(0, 45), payload_source=None), 'not on a block device of its own'),
+            ('a payload whose named source is another device',
+             facts(payload_source=(True, 254, 32)), 'not on a block device of its own'),
+            ('a payload mounted read-write',
+             facts(mountinfo=guest_mountinfo.replace('/way/payload ro,', '/way/payload rw,')), 'not read-only'),
+            ('a root mounted from another device than /dev/vda1',
+             facts(mountinfo=guest_mountinfo.replace('254:1 / /', '8:1 / /'), root_dev=(8, 1)), 'the root is not'),
+            ('a root that is a folder bound over /',
+             facts(mountinfo=guest_mountinfo.replace('254:1 / / ', '254:1 /var/tmp/r / ')), 'the root is not'),
+            ('not root', facts(uid=1000, euid=1000), 'not root'),
+            ('an inexact token (way.payloadx)', facts(cmdline='way.payloadx\n'), 'no exact payload token'),
+            ('no .way-base record', facts(way_base=False), 'no .way-base'),
+        )
+        for label, spoof, reason in spoofs:
+            ok, why = builder_guest._judge(spoof)
+            check(f'builder-guest test: refused: {label}', not ok and reason in why, why)
         for cmdline, want in (('way.payload', True), ('a way.payload=1740 b', True), ('way-payload', False),
                               ('wayXpayload', False), ('xway.payload', False), ('way.payload=abc', False),
                               ('way.payloads', False), ('way.payload.x', False)):
             check(f'builder-guest test: the token in {cmdline!r} ' + ('counts' if want else 'does not count'),
-                  builder_guest.payload_token(cmdline) == want)
-        check('builder-guest test: a regular file and a character device are not block devices',
-              not builder_guest.block(base / 'trap.log') and not builder_guest.block('/dev/null'))
-        check('builder-guest test: the root file system here is not on a /dev/vda1 block device of its own',
-              not builder_guest.same_device('/dev/null', '/') and not builder_guest.same_device(base / 'trap.log', '/'))
-        # Each other condition on its own, with the procfs, device and read-only answers stood in.
-        saved = builder_guest.fs_magic, builder_guest.same_device, builder_guest.read_only
-        state = {'ro': True, 'devices': {('/dev/vda1', '/'), ('/dev/vdb', str(fake / 'payload'))}}
-        builder_guest.fs_magic = lambda path: builder_guest.PROC_SUPER_MAGIC
-        builder_guest.same_device = lambda device, mounted: (str(device), str(mounted)) in state['devices']
-        builder_guest.read_only = lambda path: state['ro']
-        try:
-            def judged(uid=0, root_device='/dev/vda1', ro=True, **changes):
-                tree(**changes)
-                state['ro'] = ro
-                return builder_guest.inside(proc=fake / 'proc', root_device=root_device, payload=fake / 'payload', uid=uid)
-            check('builder-guest test: (stood in) every condition right passes', judged())
-            for label, result in (('not root', judged(uid=1000)),
-                                  ('no exact token', judged(cmdline='way.payloadx')),
-                                  ('another root device', judged(root_device='/dev/sda1')),
-                                  ('a payload mounted read-write', judged(ro=False)),
-                                  ('a payload from another device', judged(way='/dev/vdc ro')),
-                                  ('no payload mount',
-                                   builder_guest.inside(proc=fake / 'proc', payload=fake / 'elsewhere', uid=0))):
-                check(f'builder-guest test: (stood in) {label} is refused', not result)
-            tree()
-            state['ro'] = True
-            (fake / 'payload/.way-base').unlink()
-            check('builder-guest test: (stood in) a payload without its .way-base is refused',
-                  not builder_guest.inside(proc=fake / 'proc', payload=fake / 'payload', uid=0))
-            os.symlink(fake / 'proc/cmdline', fake / 'payload/.way-base')
-            check('builder-guest test: (stood in) a .way-base that is a link is refused',
-                  not builder_guest.inside(proc=fake / 'proc', payload=fake / 'payload', uid=0))
-        finally:
-            builder_guest.fs_magic, builder_guest.same_device, builder_guest.read_only = saved
-        # The tool root's selection by name stands aside in a builder guest only (its programs there
-        # are Debian's own), by the same test; here it selects.
-        check('builder-guest test: tools/toolroot_path.py selects here (not a builder guest)',
-              not toolroot_path.in_builder_guest() and toolroot_path.BIN in os.environ['PATH'].split(os.pathsep))
-        selection = (ROOT / 'tools/toolroot-path.sh').read_text()
-        check('builder-guest test: tools/toolroot-path.sh stands aside only when the full builder-guest test passes',
-              '. "$WL/tools/builder-guest.sh"\n        ! builder_guest_inside || toolroot_path_guest=1 ;;' in selection and
-              'if [ -z "$toolroot_path_guest" ]; then' in selection)
-        done = subprocess.run(['sh', '-c', 'WL=$1; . "$WL/tools/toolroot-path.sh"; printf "%s" "$PATH"', 'x', str(ROOT)],
-                              capture_output=True, text=True, env=dict(os.environ, PATH='/usr/bin:/bin'))
-        check('builder-guest test: tools/toolroot-path.sh selects here', done.stdout.split(':')[0] == str(ROOT / 'tools/toolroot-bin'),
-              done.stdout + done.stderr)
+                  builder_guest._judge(facts(cmdline=cmdline))[0] == want)
+        # The readers: this machine's /proc is read; a regular file is not (a file bound over
+        # /proc/cmdline is such a file to fstatfs); a link is not followed.
+        token_file = base / 'fake-cmdline'
+        token_file.write_text('console=ttyS0 way.payload=1740\n')
+        os.symlink('/proc/cmdline', base / 'cmdline-link')
+        check('builder-guest test: the readers take this /proc and refuse a regular file and a link',
+              builder_guest._read_proc('/proc/cmdline') is not None and builder_guest._read_proc(str(token_file)) is None
+              and builder_guest._read_proc(str(base / 'cmdline-link')) is None)
+        here = builder_guest._facts()
+        check("builder-guest test: here this process is in the initial user namespace and is refused as not root",
+              (here['uid_map'] or '').split() == builder_guest.IDENTITY_MAP and builder_guest._judge(here) == (False, 'not root'),
+              str(builder_guest._judge(here)))
+        fake = base / 'fake'
+        (fake / 'proc/self').mkdir(parents=True)
+        (fake / 'payload').mkdir()
+        (fake / 'payload/.way-base').write_text('WL_INSTANCE_DIST=debian\n')
+        (fake / 'proc/cmdline').write_text('console=ttyS0 way.payload=1740 quiet\n')
+        (fake / 'proc/self/uid_map').write_text('         0          0 4294967295\n')
+        (fake / 'proc/self/mountinfo').write_text(guest_mountinfo.replace('/way/payload', str(fake / 'payload')))
+        ok, why = builder_guest._inside_tree(fake / 'proc', payload=fake / 'payload')
+        tree_facts = builder_guest._facts(fake / 'proc', payload=fake / 'payload')
+        check('builder-guest test: a made-up /proc tree with every file right is refused, its files unread (not a procfs)',
+              not ok and (tree_facts['cmdline'], tree_facts['uid_map'], tree_facts['mountinfo']) == (None, None, None)
+              and builder_guest._judge(dict(tree_facts, uid=0, euid=0))[1].startswith('a /proc file is not on a real procfs'), why)
+        # The tool root's selection stands aside in a builder guest only, by the same test: a copy of
+        # tools/toolroot_path.py and tools/builder_guest.py whose readers return a spoof's facts keeps
+        # the selection; the same copy given a guest's facts stands aside (the case can see a change).
+        for label, crafted, stands_aside in (
+                ('a user namespace with a cmdline holding the token', facts(uid_map='0 1000 1\n'), False),
+                ('a made-up /proc (no procfs)', facts(cmdline=None, uid_map=None, mountinfo=None), False),
+                ('the pivoted root of the review', spoofs[6][1], False),
+                ("(control) a builder guest's facts", facts(), True)):
+            copy = base / ('selection-' + secrets.token_hex(3))
+            copy.mkdir()
+            (copy / 'toolroot-bin').mkdir()
+            shutil.copyfile(ROOT / 'tools/toolroot_path.py', copy / 'toolroot_path.py')
+            (copy / 'builder_guest.py').write_text((ROOT / 'tools/builder_guest.py').read_text()
+                                                   + f'\n\ndef _facts(*args, **kwargs):\n    return {crafted!r}\n')
+            done = subprocess.run([sys.executable, '-I', '-c', 'import os, sys; sys.path.insert(0, sys.argv[1]); '
+                                   'import toolroot_path; print(toolroot_path.in_builder_guest(), '
+                                   'toolroot_path.BIN in os.environ["PATH"].split(":"))', str(copy)],
+                                  capture_output=True, text=True, env=dict(os.environ, PATH='/usr/bin:/bin'))
+            want = 'True False' if stands_aside else 'False True'
+            check(f'builder-guest test: the tool root selection {"stands aside" if stands_aside else "stays"}: {label}',
+                  done.stdout.strip() == want, done.stdout + done.stderr[-200:])
+        # The shell test: the same rules (tools/builder-guest.sh); tools/guest-qemu-img.sh takes it from
+        # beside itself and has none of its own. Its reader and parser are run here; it refuses here,
+        # also with an id that says 0 (what a user namespace shows).
         shell = (ROOT / 'tools/builder-guest.sh').read_text()
-        body = shell[shell.index('builder_guest_inside() {\n') + len('builder_guest_inside() {\n'):].split('\n}\n')[0]
+        rules = ('[ "$(id -u)" = 0 ] && [ "$(id -ru)" = 0 ]', 'stat -f -c %t /proc/self/fd/9',
+                 'procfs_text /proc/cmdline', 'procfs_text /proc/self/uid_map', 'procfs_text /proc/self/mountinfo',
+                 "= '0 0 4294967295'", 'readlink /proc/self/ns/mnt', 'readlink /proc/1/ns/mnt',
+                 "grep -Eqx 'way\\.payload(=[0-9]+)?'", '[ "$(mount_field / 2)" = / ]', 'stat -c %Hr:%Lr /dev/vda1',
+                 'stat -c %Hd:%Ld /)', '[ "$(mount_field /way/payload 2)" = / ]', 'stat -c %Hd:%Ld /way/payload',
+                 'grep -qx ro', '[ "$payload_dev" != "$root_dev" ]', '[ "${payload_dev%%:*}" != 0 ]',
+                 '[ -b "$payload_src" ]', 'stat -c %Hr:%Lr "$payload_src"', '[ ! -L /way/payload/.way-base ]')
+        missing = [rule for rule in rules if rule not in shell]
+        check('builder-guest test: tools/builder-guest.sh holds each rule of tools/builder_guest.py', not missing, str(missing))
         qemu = (ROOT / 'tools/guest-qemu-img.sh').read_text()
-        check('builder-guest test: tools/guest-qemu-img.sh repeats tools/builder-guest.sh\'s test exactly',
-              'inside() {\n' + body + '\n}\n' in qemu and 'stat -f -c %t /proc' in body and "grep -Eqx 'way\\.payload(=[0-9]+)?'" in body)
-        done = subprocess.run(['sh', '-c', '. "$1"; builder_guest_inside', 'x', str(ROOT / 'tools/builder-guest.sh')],
-                              capture_output=True)
-        check('builder-guest test: tools/builder-guest.sh is not inside a builder guest here', done.returncode != 0)
+        check('builder-guest test: tools/guest-qemu-img.sh takes the shell test from beside itself, with no rules of its own',
+              '. "$guest_test"\nbuilder_guest_inside ||' in qemu and 'stat -f' not in qemu and 'findmnt' not in qemu)
+        helpers = subprocess.run(['sh', '-c', '. "$1"; builder_guest_procfs_text /proc/cmdline > /dev/null && echo procfs; '
+                                  'builder_guest_procfs_text "$2" > /dev/null || echo refused; '
+                                  'builder_guest_mount_field "$3" /way/payload 1; builder_guest_mount_field "$3" /way/payload 2; '
+                                  'builder_guest_mount_field "$3" /way/payload 3; builder_guest_mount_field "$3" /way/payload 4; '
+                                  'builder_guest_mount_field "$3" / 1',
+                                  'x', str(ROOT / 'tools/builder-guest.sh'), str(token_file), guest_mountinfo],
+                                 capture_output=True, text=True)
+        check("builder-guest test: the shell's reader takes this /proc and refuses a regular file; its parser reads mountinfo",
+              helpers.stdout.split() == ['procfs', 'refused', '254:16', '/', 'ro,relatime', '/dev/vdb', '254:1'],
+              helpers.stdout + helpers.stderr)
+        (base / 'id-bin').mkdir()
+        (base / 'id-bin/id').write_text('#!/bin/sh\necho 0\n')
+        (base / 'id-bin/id').chmod(0o755)
+        for label, path in (('here', os.environ['PATH']), ('with an id that says 0', f"{base / 'id-bin'}:{os.environ['PATH']}")):
+            done = subprocess.run(['sh', '-c', '. "$1"; builder_guest_inside', 'x', str(ROOT / 'tools/builder-guest.sh')],
+                                  capture_output=True, env=dict(os.environ, PATH=path))
+            check(f'builder-guest test: tools/builder-guest.sh is not inside a builder guest {label}', done.returncode != 0)
         done = subprocess.run([sys.executable, '-c', 'import sys; sys.path.insert(0, sys.argv[1]); import builder_guest; '
                                'builder_guest.ship(sys.argv[2], sys.argv[3], "-O", "qcow2")',
                                str(ROOT / 'tools'), str(source), str(base / 'ship.qcow2')], env=env, capture_output=True, text=True)

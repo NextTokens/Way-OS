@@ -292,10 +292,10 @@ def main():
                          "set WL_KERNEL_SRC (the kernel tree) and WL_KERNEL_OUT (its build tree)")
     if not out:
         raise SystemExit("compare-off: --tree needs WL_KERNEL_OUT (the configured build tree)")
-    compare(Path(source or ROOT / "linux").resolve(), Path(out).resolve())
+    compare(Path(source or ROOT / "linux").resolve(), Path(out).resolve(), lone=lone)
 
 
-def compare(SOURCE, OUT):
+def compare(SOURCE, OUT, lone=False):
     command = (OUT / "mm/.oom_kill.o.cmd").read_text().splitlines()[0].split(" := ", 1)[1]
     with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as temporary:
         temp = Path(temporary)
@@ -315,7 +315,15 @@ def compare(SOURCE, OUT):
             args[args.index("-o") + 1] = str(obj)
             args[-1] = str(source)
             args[args.index("-c"):args.index("-c")] = ["-include", str(off)]
-            subprocess.run(args, cwd=OUT, check=True)
+            compile_env = (
+                dict(os.environ)
+                if lone
+                else dict(
+                    os.environ,
+                    PATH=os.pathsep.join([str(ROOT / "tools/toolroot-bin"), os.environ.get("PATH", "")]),
+                )
+            )
+            subprocess.run(args, cwd=OUT, env=compile_env, check=True)
             objects[variant] = obj
         for function in FUNCTIONS:
             for name in (function, f"{function}.cold"):

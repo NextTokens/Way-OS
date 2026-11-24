@@ -79,6 +79,7 @@ tests/way-tools/boot-names.py	cargo	1	mention	way-debrust	diagnostic
 tests/way-tools/boot-names.py	rustup	1	mention	B10	comment
 tests/way-tools/boot-names.py	rustup	1	mention	B10	fixture
 tests/way-tools/compiler_select_test.py	cargo	2	mention	B10	diagnostic
+tests/way-tools/compiler_select_test.py	cargo	4	mention	way-tooljail	fixture
 tests/way-tools/publish_check_test.py	git-remote	1	mention	pubrules	local-operand
 tests/way-tools/run.sh	apt	10	mention	B10	fixture
 tests/way-tools/run.sh	apt-get	3	mention	B10	comment

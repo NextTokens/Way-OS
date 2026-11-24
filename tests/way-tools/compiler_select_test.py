@@ -1,31 +1,44 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Host test: every tracked entry point that compiles takes the selected tool root's compilers.
+"""Host test: every tracked entry point that compiles or runs binutils takes the selected tool
+root's tools.
 
 With nothing set (no WL_TOOLROOT, PATH holding only the machine's folders), an entry point that
 neither sources env.sh nor puts tools/toolroot-bin first would take the build machine's cc. The
 test reads every tracked entry point a person or the integration run starts on the host
 (tests/*/run.sh and host.sh, the test builders, the Python tests that compile, the services
-Makefiles, image/*.sh, tools/*.sh) and requires, for each that compiles:
+Makefiles, image/*.sh, tools/*.sh) and requires, for each that compiles or runs binutils:
 
-  - a shell file: `. "$WL/env.sh"` before its first compiler call (the guarded form for the
-    recipes the builder guest stages without env.sh);
-  - a Makefile: services/compat/compilers.mk included before its first compiler variable;
-  - a Python file: tools/toolroot-bin first on the PATH it compiles with;
-  - a file that only starts another builder: every builder it names selects itself.
+  - a shell file: `. "$WL/env.sh"` before its first compiler/binutils call (the guarded form
+    for the recipes the builder guest stages without env.sh), or `. "$WL/tools/toolroot-select.sh"`
+    with `toolroot_program usr/bin/x86_64-linux-gnu-<tool>` for binutils;
+  - a Makefile: services/compat/compilers.mk included before its first compiler/binutils use,
+    with no unconditional override of CC/AR/RUSTC/... after it;
+  - a Python file: tools/toolroot-bin first on the PATH it compiles with (for compilers/ar),
+    and the selected tool root's x86_64-linux-gnu-<tool> (via toolroot-select.sh) or env.sh's
+    tool-root usr/bin for binutils (readelf, objdump, objcopy, nm, strip: tools/toolroot-bin
+    carries no wrappers for them);
+  - a file that only starts another builder: every builder it names (including make -C DIR -f FILE
+    and `cd DIR && make`) selects itself.
 
-Files that run only in a guest, that are sourced by a selecting caller, or whose compiler words
-are data are listed below, each with its reason; a listed file that is gone fails the test.
-Then, with PATH=/usr/bin:/bin and nothing else set, it shows that env.sh's cc resolves into
-the tool root and that each services Makefile's first compiler command (make -n) is the
-wrapper's. It prints the table's counts, and shows that it finds an entry point without the
-selection.
+Static coverage vs limits:
+  - Covered statically: direct shell calls, here-docs (shell and embedded python3), `echo ... | sh`,
+    `make -C DIR -f FILE` and `cd DIR && make`, Makefile variables `$(...)`/`${...}`, bare recipe
+    commands, implicit-rule Makefiles, post-include overrides, Python subprocess/Popen/call/
+    check_call/check_output (positional or `args=`), `shell=True`, `sh -c`, `os.system`/`os.popen`,
+    `os.exec*`/`os.posix_spawn*`, same-file helper-returned argvs, local dict/list lookups, and
+    `.o.cmd` `shlex.split` replays.
+  - Not followable statically: commands loaded dynamically from external files at runtime,
+    cross-module helper builders, computed/concatenated program names, `eval`/`getattr`, or
+    dynamically generated Makefiles. The authoritative evidence is the trapped runtime run (a
+    logging trap folder first on PATH), exercised in dynamic_cases() below and across host suites.
 
     python3 -B tests/way-tools/compiler_select_test.py
 """
 import ast
 import os
 from pathlib import Path
+import posixpath
 import re
 import subprocess
 import sys
@@ -65,22 +78,65 @@ DATA = {
     'tests/way-tools/compiler_select_test.py': 'this test (its controls hold every form as text)',
 }
 GUARDED = ('desktop/build.sh', 'desktop/prompt/build.sh', 'image/programs.sh', 'services/agentic/build.sh')
-COMPILER = r'(?:cc|gcc|g\+\+|c\+\+|clang(?:-\d+)?|ld(?:\.bfd|\.gold)?|ar|as|rustc|cargo)'
-NAMES = re.compile(COMPILER + r'\Z')
-WRAPPED = re.compile(r"toolroot-bin/(?:cc|gcc|ar|rustc|rustc-kernel|cargo-kernel)\b|"
+
+COMPILER = r'(?:cc|gcc|g\+\+|c\+\+|x86_64-linux-gnu-gcc|clang(?:-\d+)?|ld(?:\.bfd|\.gold)?|ar|as|rustc|cargo)'
+BINUTIL = r'(?:readelf|objcopy|objdump|nm|strip)'
+TOOL = r'(?:' + COMPILER + '|' + BINUTIL + ')'
+NAMES = re.compile(TOOL + r'\Z')
+BINUTIL_NAMES = re.compile(BINUTIL + r'\Z')
+COMPILER_NAMES = re.compile(COMPILER + r'\Z')
+WRAPPED = re.compile(r"toolroot-bin/(?:cc|gcc|x86_64-linux-gnu-gcc|ar|rustc|rustc-kernel|cargo-kernel)\b|"
                      r"wrapper_dir / '(?:cc|gcc|ar|rustc)'")
-SH_CC = re.compile(r'(^|[\s;|&(`]|\$\()(cc|gcc|clang|rustc|cargo|"\$CC"|\$CC|\$\{CC\}|"\$RUSTC"|\$RUSTC)'
-                   r'\s+[-$"]|(^|[\s;|&(`])ar\s+-?rc|(^|[\s;|&(`])(command\s+-v|which)\s+' + COMPILER + r'\b', re.M)
-SH_MACHINE = re.compile(r'(^|[\s;|&(`"])/usr/(local/)?bin/' + COMPILER + r'(\s|"|$)', re.M)
+TOOLROOT_BINUTIL_SEL = re.compile(r'toolroot-select\.sh|toolroot_select\.program\s*\(|'
+                                  r'x86_64-linux-gnu-(?:readelf|objcopy|objdump|nm|strip)|'
+                                  r'root_binutil\(')
+
+# Command position in shell: start of line or after ; & | ( ` $(, optionally preceded by
+# simple shell keywords (if/!/then/do/else/elif/exec), `command`, `env [VAR=val...]`, or
+# VAR=val assignments. Strictly linear (no nested quantifiers).
+_SH_CMD = (r'(?:^|[;&|(`]|\$\()[ \t]*'
+           r'(?:(?:if|!|then|do|else|elif|exec)[ \t]+)?'
+           r'(?:(?:env|command)[ \t]+)?'
+           r'(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|]*[ \t]+)?')
+SH_COMPILER_CALL = re.compile(
+    _SH_CMD +
+    r'(?:(cc|gcc|g\+\+|c\+\+|x86_64-linux-gnu-gcc|clang(?:-\d+)?|rustc|cargo|ld(?:\.bfd|\.gold)?|'
+    r'"\$CC"|\$CC|\$\{CC\}|"\$RUSTC"|\$RUSTC|\$\{RUSTC\})[ \t]+(?:[-$"/\']|\S+\.(?:[cCsSoOa]|cc|cpp|rs)\b|'
+    r'(?:build|test|clippy|check|run)\b)|'
+    r'(as)[ \t]+(?:[-$"/]|\S+\.[sS]\b)|'
+    r'(ar)[ \t]+-?[rtcxpdmq]|'
+    r'(command[ \t]+-v|which)[ \t]+' + COMPILER + r'\b)',
+    re.M,
+)
+SH_BINUTIL_CALL = re.compile(
+    _SH_CMD +
+    r'(?:(readelf|objcopy|objdump|nm|strip)[ \t]+(?:[-$"/\']|\S+\.(?:o|ko|so|a)\b)|'
+    r'(command[ \t]+-v|which)[ \t]+' + BINUTIL + r'\b)',
+    re.M,
+)
+SH_MACHINE = re.compile(r'(^|[\s;|&(`"])/usr/(local/)?bin/' + TOOL + r'(\s|"|\'|$)', re.M)
 SH_WRAPPER_CALL = re.compile(r'(^|[\s;|&(`=])(sh\s+)?"?\$(WL|root|ROOT)\}?/tools/toolroot-bin/'
-                             r'(cc|gcc|ar|rustc|rustc-kernel|cargo-kernel)\b|"\$EGRESS_TOOLS/toolroot-bin/cc"', re.M)
-SH_BUILD = re.compile(r'(^|[\s;|&(`])make\s+(-\S+\s+)*-C\s+"?([^"\s]+)|'
-                      r'((?:desktop|image|services|tests)/[\w/-]*(?:build|programs)\.sh)')
-SH_MAKE = re.compile(r'(^|[\s;|&(`])make\s+-', re.M)
-MK_CC = re.compile(r'\$\((CC|AR|RUSTC|CLANG)\)')
+                             r'(cc|gcc|x86_64-linux-gnu-gcc|ar|rustc|rustc-kernel|cargo-kernel)\b|'
+                             r'"\$EGRESS_TOOLS/toolroot-bin/cc"', re.M)
+SH_BINUTIL_WRAPPER = re.compile(r'toolroot_program\s+["\']?usr/bin/x86_64-linux-gnu-(?:readelf|objcopy|objdump|nm|strip)\b|'
+                                r'WL_TOOLROOT_SELECTED[^;\n]*/usr/bin/x86_64-linux-gnu-(?:readelf|objcopy|objdump|nm|strip)\b')
+SH_SCRIPT_BUILD = re.compile(r'((?:desktop|image|services|tests)/[\w/-]*(?:build|programs)\.sh)')
+SH_CD_MAKE = re.compile(r'(?:^|[;&|(`])[ \t]*cd[ \t]+"?([^"\s;&|]+)"?[ \t]*&&[ \t]*make\b', re.M)
+SH_MAKE_LINE = re.compile(_SH_CMD + r'make(?:[ \t]+([^\n;&|]+)|[ \t]*(?=[;&|\n]|$))', re.M)
+MK_VAR_CC = re.compile(r'\$[\(\{](CC|CXX|AR|LD|AS|RUSTC|CLANG|HOSTCC|OBJCOPY|OBJDUMP|READELF|NM|STRIP)[\)\}]')
+MK_RECIPE_CC = re.compile(
+    r'^\t[@+-]?\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:env\s+(?:-\S+\s+)*|prlimit\s+(?:--\S+\s+)*--\s+)?'
+    r'(cc|gcc|g\+\+|c\+\+|x86_64-linux-gnu-gcc|clang(?:-\d+)?|rustc|cargo|ar|ld(?:\.bfd|\.gold)?|as|'
+    r'objcopy|objdump|readelf|nm|strip)\s', re.M,
+)
+MK_OVERRIDE_CC = re.compile(
+    r'^\s*(?:override\s+)?(CC|CXX|AR|LD|AS|RUSTC|CLANG|HOSTCC)\s*(?::|::)?=(?!=)', re.M,
+)
 SELECT = re.compile(r'^\s*\.\s+"\$WL/env\.sh"\s*$', re.M)
+SELECT_TOOLROOT = re.compile(r'^\s*\.\s+"\$WL/tools/toolroot-select\.sh"\s*$', re.M)
 # PATH given with the wrappers first: their folder (or a test's copy of it) is its first element.
 FIRST = re.compile(r"""PATH['"]?\]?\s*[=:]\s*(?:os\.pathsep\.join\(\[\s*)?[^,+:\n]*?(?:toolroot-bin|wrapper_dir)""")
+PY_HEREDOC = re.compile(r'''python3\b[^\n]*<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n(.*?)\n[ \t]*\2(?:\n|\Z)''', re.S)
 FAILED = []
 
 
@@ -91,28 +147,186 @@ def check(label, good, detail=''):
 
 
 def code_of(text):
-    """The text without comments and without the messages it prints (echo, printf, fail ...)."""
-    code = '\n'.join('' if line.lstrip().startswith('#') else line for line in text.splitlines())
-    return re.sub(r'\b(echo|printf|fail|warn|die|say)\s+"[^"\n]*"', r'\1 ""', code)
+    """The text without comments and without plain printed messages (echo, printf, fail ...).
+    Lines piping echo/printf into a shell expose the quoted payload as a command line."""
+    lines = []
+    for line in text.splitlines():
+        if line.lstrip().startswith('#'):
+            lines.append('')
+        elif re.search(r'\|\s*(?:/bin/)?(?:sh|bash|dash)\b', line):
+            unquoted = re.sub(r'\b(?:echo|printf)\s+["\']([^"\'\n]*)["\']', r'\1', line)
+            lines.append(unquoted)
+        else:
+            cleaned = re.sub(r'\b(echo|printf|fail|fault|warn|die|say)\s+"[^"\n]*"', r'\1 ""', line)
+            cleaned = re.sub(r"\b(echo|printf|fail|fault|warn|die|say)\s+'[^'\n]*'", r"\1 ''", cleaned)
+            lines.append(cleaned)
+    return '\n'.join(lines)
+
+
+def _clean_path(token):
+    return token.replace('$WL/', '').replace('${WL}/', '').replace('$root/', '').replace('"', '').replace("'", '').rstrip('/')
+
+
+def parse_make_callee(arg_text):
+    """Extract the target Makefile or folder from a shell `make` argument string, handling both
+    `-C DIR` and `-f FILE` in either order."""
+    tokens = re.findall(r'"[^"]*"|\'[^\']*\'|\S+', arg_text or '')
+    c_dir = f_file = None
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == '-C' and i + 1 < len(tokens):
+            c_dir = _clean_path(tokens[i + 1])
+            i += 2
+            continue
+        if tok.startswith('-C') and len(tok) > 2:
+            c_dir = _clean_path(tok[2:])
+            i += 1
+            continue
+        if tok == '-f' and i + 1 < len(tokens):
+            f_file = _clean_path(tokens[i + 1])
+            i += 2
+            continue
+        if tok.startswith('-f') and len(tok) > 2:
+            f_file = _clean_path(tok[2:])
+            i += 1
+            continue
+        i += 1
+    if c_dir and f_file:
+        if f_file.startswith('/'):
+            return f_file
+        if c_dir in ('.', '$WL', '${WL}'):
+            return posixpath.normpath(f_file)
+        return posixpath.normpath(f'{c_dir}/{f_file}')
+    if c_dir:
+        return c_dir
+    if f_file:
+        return f_file
+    return None
+
+
+def shell_string_compiles(snippet):
+    """Judge a shell command string (from shell=True, os.system, sh -c) -> (compiles, selects, kind)."""
+    code = code_of(snippet)
+    comp = SH_COMPILER_CALL.search(code)
+    binu = SH_BINUTIL_CALL.search(code)
+    wrap = SH_WRAPPER_CALL.search(code)
+    bwrap = SH_BINUTIL_WRAPPER.search(code)
+    mach = SH_MACHINE.search(code)
+    sel = SELECT.search(code)
+    bsel = SELECT_TOOLROOT.search(code)
+    if not (comp or binu or wrap or bwrap or mach):
+        return False, False, 'none'
+    kind = 'binutil' if (binu and not comp and not wrap) else 'compiler'
+    if mach:
+        return True, False, kind
+    comp_ok = comp is None or bool(sel and sel.start() < comp.start())
+    binu_ok = binu is None or bool((sel and sel.start() < binu.start()) or
+                                   (bsel and bsel.start() < binu.start()))
+    return True, comp_ok and binu_ok, kind
 
 
 def py_judge(text):
-    """(compiles, selects, machine findings) of a Python file, read call by call: a compiler name
-    anywhere in an argv list or as a helper's first argument is a compiler call; it is selected
-    only when it runs a wrapper by its path, or the environment it is given (or its helper's, or
-    the module's own os.environ) puts the wrappers first on PATH. shutil.which() of a compiler
-    and an absolute /usr/bin/<compiler> are the machine's compiler, whatever else the file does."""
+    """(compiles, selects, findings) of a Python file, read call by call.
+    Handles subprocess.* (positional or args=), shell=True, sh -c, os.system/popen, os.exec*,
+    os.posix_spawn*, helper-returned argvs, local dict/list lookups, and .o.cmd shlex.split
+    replays. Distinguishes compilers/ar (selected by tools/toolroot-bin) from binutils
+    (readelf/objdump/objcopy/nm/strip, which tools/toolroot-bin does not wrap)."""
     tree = ast.parse(text)
-    source = lambda node: ast.get_source_segment(text, node) or ''  # noqa: E731
+    src_lines = text.splitlines(True)
+
+    def source(node):
+        lineno = getattr(node, 'lineno', None)
+        end_lineno = getattr(node, 'end_lineno', None)
+        col = getattr(node, 'col_offset', None)
+        end_col = getattr(node, 'end_col_offset', None)
+        if lineno is None or end_lineno is None or col is None or end_col is None:
+            return ''
+        if lineno == end_lineno:
+            return src_lines[lineno - 1][col:end_col]
+        parts = [src_lines[lineno - 1][col:]]
+        parts.extend(src_lines[lineno:end_lineno - 1])
+        parts.append(src_lines[end_lineno - 1][:end_col])
+        return ''.join(parts)
+
+    def func_tail(call):
+        f = call.func
+        if isinstance(f, ast.Name):
+            return f.id
+        if isinstance(f, ast.Attribute):
+            return f.attr
+        return source(f).split('.')[-1]
+
+    def func_full(call):
+        f = call.func
+        if isinstance(f, ast.Name):
+            return f.id
+        if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name):
+            return f'{f.value.id}.{f.attr}'
+        return source(f)
     parents = {}
     for node in ast.walk(tree):
         for child in ast.iter_child_nodes(node):
             parents[child] = node
-    def values_of(expr, at):
-        """The strings an argument can be: a literal, or a name whose parameter default or loop
-        over literals (in the scopes around it) gives them."""
+
+    own_cache = {}
+    assign_index = {}
+    loop_index = {}
+
+    def own_nodes(scope):
+        sid = id(scope)
+        if sid not in own_cache:
+            todo, out = list(ast.iter_child_nodes(scope)), []
+            while todo:
+                node = todo.pop()
+                out.append(node)
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+                    todo.extend(ast.iter_child_nodes(node))
+            own_cache[sid] = out
+            amap, lmap = {}, {}
+            for node in out:
+                if isinstance(node, ast.Assign):
+                    for t in node.targets:
+                        if isinstance(t, ast.Name):
+                            amap.setdefault(t.id, []).append(node)
+                elif isinstance(node, (ast.For, ast.comprehension)) and isinstance(node.target, ast.Name):
+                    lmap.setdefault(node.target.id, []).append(node)
+            assign_index[sid] = amap
+            loop_index[sid] = lmap
+        return own_cache[sid]
+
+    def scope_assigns(scope, name):
+        own_nodes(scope)
+        return assign_index[id(scope)].get(name, ())
+
+    def scope_loops(scope, name):
+        own_nodes(scope)
+        return loop_index[id(scope)].get(name, ())
+
+    def enclosing(node):
+        while node in parents and not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            node = parents[node]
+        return node if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else tree
+
+    def scopes_of(node):
+        found, scope = [], enclosing(node)
+        while True:
+            found.append(scope)
+            if scope is tree:
+                return found
+            scope = enclosing(parents[scope]) if scope in parents else tree
+
+    def values_of(expr, at, depth=0):
+        """Strings an expression can hold: literal, parameter default, loop item, or local assign."""
+        if depth > 4:
+            return []
         if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
             return [expr.value]
+        if isinstance(expr, ast.JoinedStr):
+            return [''.join(v.value if isinstance(v, ast.Constant) and isinstance(v.value, str) else ' X '
+                            for v in expr.values)]
+        if isinstance(expr, ast.Subscript):
+            return [w.value for w in name_words(expr, at, depth + 1)]
         if not isinstance(expr, ast.Name):
             return []
         found, node = [], at
@@ -125,26 +339,32 @@ def py_judge(text):
             if isinstance(node, (ast.For, ast.comprehension)) and isinstance(node.target, ast.Name) and \
                     node.target.id == expr.id:
                 found += [e.value for e in ast.walk(node.iter) if isinstance(e, ast.Constant) and isinstance(e.value, str)]
+        for scope in scopes_of(at):
+            for n in scope_assigns(scope, expr.id):
+                if isinstance(n.value, ast.Constant) and isinstance(n.value.value, str):
+                    found.append(n.value.value)
+                elif isinstance(n.value, ast.JoinedStr):
+                    found += values_of(n.value, n, depth + 1)
         return found
 
     machine = []
     defs = {}
+    func_nodes = {}
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             defs[node.name] = source(node)
+            func_nodes[node.name] = node
         elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Lambda):
             for target in node.targets:
                 if isinstance(target, ast.Name):
                     defs[target.id] = source(node)
-        if isinstance(node, ast.Call) and source(node.func).endswith('which') and node.args and \
+        if isinstance(node, ast.Call) and func_tail(node) == 'which' and node.args and \
                 any(NAMES.match(v) for v in values_of(node.args[0], node)):
             machine.append(f'line {node.lineno}: {source(node)[:80]}')
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and \
-                re.fullmatch(r'/usr/(local/)?bin/' + COMPILER, node.value):
+                re.fullmatch(r'/usr/(local/)?bin/' + TOOL, node.value):
             machine.append(f'line {node.lineno}: {node.value}')
-    # The module's own environment, changed (os.environ[...] = ..., os.environ.update(...),
-    # os.environ.setdefault(...), os.putenv(...)) with the wrappers first: a copy of it
-    # (env = dict(os.environ, ...)) changes nothing that a call without env= inherits.
+
     def mutates_environ(node):
         if isinstance(node, ast.Assign):
             return any(isinstance(t, ast.Subscript) and source(t.value) == 'os.environ' for t in node.targets)
@@ -154,167 +374,315 @@ def py_judge(text):
         return False
     module_first = any(mutates_environ(node) and FIRST.search(source(node)) for node in tree.body)
 
-    def enclosing(node):
-        while node in parents and not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            node = parents[node]
-        return node if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else tree
-
-    def env_first(call):
-        keyword = next((k for k in call.keywords if k.arg == 'env'), None)
-        if keyword is None:
-            return module_first
-        value = source(keyword.value)
+    def env_expr_first(expr, call):
+        value = source(expr)
         if FIRST.search(value):
             return True
-        # env=build_env(): a function of the file that gives PATH with the wrappers first.
-        called = {source(n.func).split('.')[-1] for n in ast.walk(keyword.value) if isinstance(n, ast.Call)}
+        called = {source(n.func).split('.')[-1] for n in ast.walk(expr) if isinstance(n, ast.Call)}
         if any(name in defs and FIRST.search(defs[name]) for name in called):
             return True
-        names = {n.id for n in ast.walk(keyword.value) if isinstance(n, ast.Name)}
-        # PATH=path: a name bound to a value whose first element is the wrappers' folder.
+        names = {n.id for n in ast.walk(expr) if isinstance(n, ast.Name)}
         given = set(re.findall(r'PATH=(\w+)', value))
-        scopes, scope = [], enclosing(call)
-        while True:
-            scopes.append(scope)
-            if scope is tree:
-                break
-            scope = enclosing(parents[scope]) if scope in parents else tree
-        for node in (n for scope in scopes for n in ast.walk(scope)):
-            if isinstance(node, (ast.Assign, ast.AugAssign)):
-                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                bound = {t.id for t in targets if isinstance(t, ast.Name)} | \
-                        {t.value.id for t in targets if isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name)}
-                if bound & names and FIRST.search(source(node)):
+        for scope in scopes_of(call):
+            for node in ast.walk(scope):
+                if isinstance(node, (ast.Assign, ast.AugAssign)):
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    bound = {t.id for t in targets if isinstance(t, ast.Name)} | \
+                            {t.value.id for t in targets if isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name)}
+                    if bound & names and FIRST.search(source(node)):
+                        return True
+                    if bound & given and re.match(r"""\s*f?['"]\{?[^:,'"]*(?:toolroot-bin|wrapper_dir)""",
+                                                  source(node.value)):
+                        return True
+                elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Call) and \
+                        source(node.value.func).split('.')[-1] == 'update' and \
+                        source(node.value.func).split('.')[0] in names and FIRST.search(source(node)):
                     return True
-                if bound & given and re.match(r"""\s*f?['"]\{?[^:,'"]*(?:toolroot-bin|wrapper_dir)""",
-                                              source(node.value)):
-                    return True
-            elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Call) and \
-                    source(node.value.func).split('.')[-1] == 'update' and \
-                    source(node.value.func).split('.')[0] in names and FIRST.search(source(node)):
-                return True  # env.update({'PATH': wrappers first, ...})
         return False
+
+    def env_first(call, pos_env=None):
+        keyword = next((k for k in call.keywords if k.arg == 'env'), None)
+        if keyword is not None:
+            return env_expr_first(keyword.value, call)
+        if pos_env is not None:
+            return env_expr_first(pos_env, call)
+        return module_first
 
     wrapper_names = {t.id for node in ast.walk(tree) if isinstance(node, ast.Assign) and WRAPPED.search(source(node.value))
                      for t in node.targets if isinstance(t, ast.Name)}
-    # The argv a name in a launched argv can hold: a list or tuple literal (or one joined to more)
-    # assigned to it, another name assigned to it, or the element of such a list a loop takes it
-    # from (for step in steps: subprocess.run(LIMITED + step), steps a list of argv lists). Read
-    # in the scopes around the call only (the function, the functions around it, the module), as
-    # Python resolves the name; a path expression (folder / name) is no argv.
-    def own_nodes(scope):
-        todo, out = list(ast.iter_child_nodes(scope)), []
-        while todo:
-            node = todo.pop()
-            out.append(node)
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
-                todo.extend(ast.iter_child_nodes(node))
-        return out
+    wrapper_dirs = {t.id for node in ast.walk(tree) if isinstance(node, ast.Assign) and
+                    re.search(r"""['"][^'"]*tools/toolroot-bin['"]\s*$""", source(node.value))
+                    for t in node.targets if isinstance(t, ast.Name)}
 
-    def scopes_of(node):
-        found, scope = [], enclosing(node)
-        while True:
-            found.append(scope)
-            if scope is tree:
-                return found
-            scope = enclosing(parents[scope]) if scope in parents else tree
+    def is_wrapped_expr(expr):
+        if expr is None:
+            return False
+        if isinstance(expr, ast.Call) and source(expr.func) == 'str' and expr.args:
+            return is_wrapped_expr(expr.args[0])
+        if isinstance(expr, ast.Name) and expr.id in wrapper_names:
+            return True
+        if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Div) and \
+                isinstance(expr.left, ast.Name) and expr.left.id in wrapper_dirs and \
+                isinstance(expr.right, ast.Constant) and isinstance(expr.right.value, str) and \
+                WRAPPED.search('toolroot-bin/' + expr.right.value):
+            return True
+        return bool(WRAPPED.search(source(expr)))
 
     def literal_words(value):
         return [e for e in ast.walk(value) if isinstance(e, ast.Constant) and isinstance(e.value, str)]
 
     def argv_like(expr):
-        return isinstance(expr, (ast.Name, ast.List, ast.Tuple, ast.Starred)) or \
+        return isinstance(expr, (ast.Name, ast.List, ast.Tuple, ast.Starred, ast.Subscript, ast.Call)) or \
             (isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add) and argv_like(expr.left) and argv_like(expr.right))
 
     def name_words(expr, at, depth=0):
-        if depth > 4 or not argv_like(expr):
+        if depth > 4 or expr is None:
             return []
-        if isinstance(expr, ast.Name):
-            names = [expr]
-        elif isinstance(expr, ast.Starred):
-            names = [expr.value] if isinstance(expr.value, ast.Name) else []
-        elif isinstance(expr, ast.BinOp):
+        if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+            return [expr]
+        if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
             return name_words(expr.left, at, depth) + name_words(expr.right, at, depth)
-        else:
-            names = [e for e in expr.elts if isinstance(e, ast.Name)] + \
-                    [e.value for e in expr.elts if isinstance(e, ast.Starred) and isinstance(e.value, ast.Name)]
+        if isinstance(expr, ast.Starred):
+            return name_words(expr.value, at, depth)
+        if isinstance(expr, (ast.List, ast.Tuple)):
+            out = []
+            for e in expr.elts:
+                if isinstance(e, ast.Constant) and isinstance(e.value, str):
+                    out.append(e)
+                else:
+                    out += name_words(e, at, depth + 1)
+            return out
+        if isinstance(expr, ast.Call):
+            fname = source(expr.func).split('.')[-1]
+            if fname in func_nodes:
+                fn = func_nodes[fname]
+                out = []
+                for n in own_nodes(fn):
+                    if isinstance(n, ast.Return) and n.value is not None:
+                        out += name_words(n.value, n, depth + 1)
+                return out
+            return []
+        if isinstance(expr, ast.Subscript):
+            # CMDS['c'] or cmd[0]: walk values of the container assigned in enclosing scopes.
+            if isinstance(expr.value, ast.Name):
+                found = []
+                for scope in scopes_of(at):
+                    for node in scope_assigns(scope, expr.value.id):
+                        if isinstance(node.value, ast.Dict):
+                            for v in node.value.values:
+                                found += name_words(v, node, depth + 1)
+                        elif isinstance(node.value, (ast.List, ast.Tuple)):
+                            found += literal_words(node.value)
+                        else:
+                            found += name_words(node.value, node, depth + 1)
+                return found
+            return []
+        if not isinstance(expr, ast.Name):
+            return []
         found = []
-        for name in names:
-            for scope in scopes_of(at):
-                for node in own_nodes(scope):
-                    if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name.id for t in node.targets):
-                        value = node.value
-                        if isinstance(value, ast.Name):
-                            found += name_words(value, node, depth + 1)
-                        elif argv_like(value) and not isinstance(value, ast.Name):
-                            found += literal_words(value)
-                    elif isinstance(node, (ast.For, ast.comprehension)) and isinstance(node.target, ast.Name) and \
-                            node.target.id == name.id:
-                        over = node.iter
-                        found += literal_words(over) if isinstance(over, (ast.List, ast.Tuple)) else \
-                            name_words(over, node, depth + 1) if isinstance(over, ast.Name) else []
+        for scope in scopes_of(at):
+            for node in scope_assigns(scope, expr.id):
+                value = node.value
+                if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                    found.append(value)
+                elif isinstance(value, (ast.Name, ast.Call, ast.Subscript)):
+                    found += name_words(value, node, depth + 1)
+                elif argv_like(value):
+                    found += literal_words(value)
+            for node in scope_loops(scope, expr.id):
+                over = node.iter
+                found += literal_words(over) if isinstance(over, (ast.List, ast.Tuple)) else \
+                    name_words(over, node, depth + 1) if isinstance(over, (ast.Name, ast.Call, ast.Subscript)) else []
         return found
 
-    LAUNCHERS = ('run', 'Popen', 'call', 'check_call', 'check_output')
-    launches = lambda call: source(call.func).split('.')[-1] in LAUNCHERS or \
-        (source(call.func) in defs and 'subprocess.' in defs[source(call.func)])  # noqa: E731
+    def assigned_from_ocmd(expr, at):
+        """True when expr is a variable populated by shlex.split(...) on a .o.cmd file."""
+        if not isinstance(expr, ast.Name):
+            return False
+        scope_src = source(enclosing(at))
+        return '.o.cmd' in scope_src and 'shlex.split' in scope_src
 
+    SUBPROC_LAUNCHERS = ('run', 'Popen', 'call', 'check_call', 'check_output')
+    EXEC_V = ('execv', 'execve', 'execvp', 'execvpe')
+    EXEC_L = ('execl', 'execle', 'execlp', 'execlpe')
+    SPAWN = ('posix_spawn', 'posix_spawnp')
+    SHELL_LAUNCHERS = ('system', 'popen')
+    ALL_LAUNCHERS = SUBPROC_LAUNCHERS + EXEC_V + EXEC_L + SPAWN + SHELL_LAUNCHERS
+
+    def launches(call):
+        tail = func_tail(call)
+        return tail in ALL_LAUNCHERS or (func_full(call) in defs and 'subprocess.' in defs[func_full(call)])
+
+    def is_shell_true(call):
+        kw = next((k for k in call.keywords if k.arg == 'shell'), None)
+        return kw is not None and isinstance(kw.value, ast.Constant) and kw.value.value is True
+
+    # Each entry in `calls`: (call_node, kind, inline_selected, pos_env_expr)
+    # kind in ('compiler', 'binutil', 'wrapped')
     calls = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
-        # An argv: a list or tuple, or a list joined to more ([...] + args); a path expression
-        # (folder / 'rustc') is not one.
-        listed = [a for a in node.args[:1] if isinstance(a, (ast.List, ast.Tuple)) or
-                  (isinstance(a, ast.BinOp) and (isinstance(a.left, (ast.List, ast.Tuple)) or
-                                                 isinstance(a.right, (ast.List, ast.Tuple))))]
+        tail = func_tail(node)
+        first = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == 'args'), None)
+
+        # 1) os.system / os.popen / subprocess(..., shell=True)
+        if tail in SHELL_LAUNCHERS or (launches(node) and is_shell_true(node)):
+            if first is not None:
+                for val in values_of(first, node):
+                    comp, sel, kind = shell_string_compiles(val)
+                    if comp:
+                        calls.append((node, kind, sel, None))
+                        break
+            continue
+
+        # 2) os.exec* / os.posix_spawn*
+        if tail in EXEC_V or tail in EXEC_L or tail in SPAWN:
+            pos_env = None
+            if tail in ('execve', 'execvpe', 'posix_spawn', 'posix_spawnp') and len(node.args) >= 3:
+                pos_env = node.args[2]
+            elif tail in ('execle', 'execlpe') and len(node.args) >= 3:
+                pos_env = node.args[-1]
+            words = name_words(first, node)
+            if tail in EXEC_V + SPAWN and len(node.args) >= 2:
+                words += name_words(node.args[1], node)
+            elif tail in EXEC_L and len(node.args) >= 2:
+                for a in node.args[1:]:
+                    words += name_words(a, node)
+            matched_tools = [w.value for w in words if NAMES.match(w.value)]
+            if matched_tools:
+                kind = 'binutil' if all(BINUTIL_NAMES.match(t) for t in matched_tools) else 'compiler'
+                calls.append((node, kind, False, pos_env))
+            elif first is not None and WRAPPED.search(source(first)):
+                calls.append((node, 'wrapped', True, pos_env))
+            continue
+
+        # 3) ['sh'|'/bin/sh'|'bash', '-c', <script>, ...]
+        if launches(node) and isinstance(first, (ast.List, ast.Tuple)) and len(first.elts) >= 3:
+            e0 = first.elts[0]
+            e1 = first.elts[1]
+            if isinstance(e0, ast.Constant) and e0.value in ('sh', '/bin/sh', 'bash', '/bin/bash') and \
+                    isinstance(e1, ast.Constant) and e1.value == '-c':
+                for val in values_of(first.elts[2], node):
+                    comp, sel, kind = shell_string_compiles(val)
+                    if comp:
+                        calls.append((node, kind, sel, None))
+                        break
+                continue
+
+        # 4) Dynamic .o.cmd compiler replay (e.g. tests/way-hook/compare-off.py)
+        if tail in SUBPROC_LAUNCHERS and assigned_from_ocmd(first, node):
+            calls.append((node, 'compiler', False, None))
+            continue
+
+        # 5) Standard list/tuple argv or helper call (including args= kwarg, helper-returned argv, dict lookup)
+        listed = [first] if first is not None and (
+            isinstance(first, (ast.List, ast.Tuple)) or
+            (isinstance(first, ast.BinOp) and (isinstance(first.left, (ast.List, ast.Tuple)) or
+                                               isinstance(first.right, (ast.List, ast.Tuple))))
+        ) else []
         words = [e for a in listed for e in ast.walk(a) if isinstance(e, ast.Constant) and isinstance(e.value, str)]
-        first = node.args[0] if node.args else None
         if first is not None and launches(node):
             words += name_words(first, node)
         named = isinstance(first, ast.Constant) and isinstance(first.value, str) and NAMES.match(first.value)
         head = listed[0].elts[0] if listed and isinstance(listed[0], (ast.List, ast.Tuple)) and listed[0].elts else None
-        if any(NAMES.match(w.value) for w in words) or named:
-            calls.append(node)
-        elif listed and (WRAPPED.search(source(listed[0])) or
-                         (isinstance(head, ast.Name) and head.id in wrapper_names) or
-                         (isinstance(head, ast.Call) and source(head).startswith('str(') and head.args and
-                          isinstance(head.args[0], ast.Name) and head.args[0].id in wrapper_names)):
-            calls.append(node)
-    selected, unselected = 0, []
-    for call in calls:
-        args = source(call.args[0]) if call.args else ''
-        helper = source(call.func).split('.')[-1]
+        matched_tools = [w.value for w in words if NAMES.match(w.value)]
+        if named:
+            matched_tools.append(first.value)
+        if listed and is_wrapped_expr(head):
+            calls.append((node, 'wrapped', True, None))
+        elif matched_tools:
+            kind = 'binutil' if all(BINUTIL_NAMES.match(t) for t in matched_tools) else 'compiler'
+            calls.append((node, kind, False, None))
+        elif listed and WRAPPED.search(source(listed[0])):
+            calls.append((node, 'wrapped', True, None))
+
+    binutil_helpers = {name for name, body in defs.items() if TOOLROOT_BINUTIL_SEL.search(body)}
+    for _ in range(2):
+        binutil_helpers |= {
+            name for name, body in defs.items()
+            if any(re.search(r'\b' + re.escape(h) + r'\s*\(', body) for h in binutil_helpers)
+        }
+    binutil_vars = {
+        t.id for node in ast.walk(tree) if isinstance(node, ast.Assign) and
+        (TOOLROOT_BINUTIL_SEL.search(source(node.value)) or
+         any(re.search(r'\b' + re.escape(h) + r'\s*\(', source(node.value)) for h in binutil_helpers))
+        for target in node.targets
+        for t in (target.elts if isinstance(target, (ast.Tuple, ast.List)) else [target])
+        if isinstance(t, ast.Name)
+    }
+
+    selected, unselected_compiler, unselected_binutil = 0, [], []
+    for call, kind, inline_sel, pos_env in calls:
+        first = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == 'args'), None)
+        args_src = source(first) if first is not None else ''
+        helper = func_tail(call)
         whole = source(call)
         if 'WL_HOST_LINK' in whole and 'PATH' not in whole and not re.search(
                 r'(\w+)\s*=\s*dict\([^\n]*WL_HOST_LINK[^\n]*PATH', text):
-            # A host tool link runs the next cc on PATH: the call must name that PATH (a stand-in).
-            unselected.append(f'line {call.lineno}: a host tool link without its own PATH')
+            unselected_compiler.append(f'line {call.lineno}: a host tool link without its own PATH')
             continue
-        if WRAPPED.search(args) or env_first(call) or (helper in defs and FIRST.search(defs[helper])) or \
-                any(isinstance(n, ast.Name) and n.id in wrapper_names for n in ast.walk(call.args[0])):
+        if kind == 'wrapped' or inline_sel:
+            selected += 1
+            continue
+        if kind == 'binutil':
+            # tools/toolroot-bin does NOT wrap readelf/objdump/objcopy/nm/strip: only a tool-root
+            # binutil helper (toolroot-select.sh / x86_64-linux-gnu-<tool> / root_binutil) selects it.
+            if TOOLROOT_BINUTIL_SEL.search(whole) or helper in binutil_helpers or \
+                    (first is not None and any(isinstance(n, ast.Name) and n.id in binutil_vars
+                                               for n in ast.walk(first))):
+                selected += 1
+            else:
+                unselected_binutil.append(f'line {call.lineno} (binutil)')
+            continue
+        if WRAPPED.search(args_src) or env_first(call, pos_env) or (helper in defs and FIRST.search(defs[helper])) or \
+                (first is not None and any(isinstance(n, ast.Name) and n.id in wrapper_names for n in ast.walk(first))):
             selected += 1
         elif helper in defs and 'env=' in defs[helper]:
-            # A helper given its environment by name (run = lambda: subprocess.run(..., env=env)).
             lam = defs[helper]
             scope_text = source(enclosing(call))
             good = bool(FIRST.search(scope_text) and 'env=env' in lam)
             selected += good
             if not good:
-                unselected.append(f'line {call.lineno}')
+                unselected_compiler.append(f'line {call.lineno}')
         else:
-            unselected.append(f'line {call.lineno}')
+            unselected_compiler.append(f'line {call.lineno}')
+
     compiles = bool(calls) or bool(machine)
     callees = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and node.args and isinstance(node.args[0], (ast.List, ast.Tuple)):
-            items = node.args[0].elts
-            words = [e.value if isinstance(e, ast.Constant) else source(e) for e in items]
-            if 'make' in words and '-C' in words[words.index('make'):]:
-                folder = words[words.index('-C', words.index('make')) + 1]
-                found = re.search(r"/ '([\w/.-]+)'", folder)
-                callees.append('@' + (found[1] if found else '?'))
-    return compiles, compiles and not machine and selected == len(calls), machine + unselected + callees
+        if isinstance(node, ast.Call):
+            first = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == 'args'), None)
+            if isinstance(first, (ast.List, ast.Tuple)):
+                items = first.elts
+                words = [e.value if isinstance(e, ast.Constant) else source(e) for e in items]
+                if 'make' in words:
+                    rest = words[words.index('make') + 1:]
+                    c_dir = f_file = None
+                    j = 0
+                    while j < len(rest):
+                        tok = rest[j]
+                        if tok == '-C' and j + 1 < len(rest):
+                            raw = rest[j + 1]
+                            m = re.search(r"/\s*['\"]([\w/.-]+)['\"]", raw)
+                            c_dir = m[1] if m else (raw if re.fullmatch(r'[\w/.-]+', raw) else '?')
+                            j += 2
+                            continue
+                        if tok == '-f' and j + 1 < len(rest):
+                            raw = rest[j + 1]
+                            m = re.search(r"/\s*['\"]([\w/.-]+)['\"]", raw)
+                            f_file = m[1] if m else (raw if re.fullmatch(r'[\w/.-]+', raw) else '?')
+                            j += 2
+                            continue
+                        j += 1
+                    if c_dir and f_file and '?' not in (c_dir, f_file):
+                        callees.append('@' + posixpath.normpath(f'{c_dir}/{f_file}'))
+                    elif c_dir:
+                        callees.append('@' + c_dir)
+                    elif f_file:
+                        callees.append('@' + f_file)
+    findings = machine + unselected_compiler + ['~' + u for u in unselected_binutil] + callees
+    return compiles, compiles and not machine and selected == len(calls), findings
 
 
 def judge(name, text):
@@ -322,36 +690,92 @@ def judge(name, text):
     code = code_of(text)
     if name.endswith('.py'):
         compiles, selects, findings = py_judge(text)
-        return compiles, selects, [f if f.startswith('@') else '!' + f for f in findings]
+        return compiles, selects, [f if f.startswith(('@', '~')) else '!' + f for f in findings]
     if name.endswith(('Makefile', '.mk')):
-        first = MK_CC.search(code)
+        first_var = MK_VAR_CC.search(code)
+        first_rec = MK_RECIPE_CC.search(code)
+        first = first_var if (first_var and (not first_rec or first_var.start() < first_rec.start())) else first_rec
+        # Implicit-rule Makefile: sets CFLAGS/CXXFLAGS/LDFLAGS with a target rule and no recipes.
+        implicit = bool(not first and re.search(r'^\s*(?:CFLAGS|CXXFLAGS|LDFLAGS|CPPFLAGS)\s*[:+?]?=', code, re.M) and
+                        re.search(r'^[A-Za-z0-9_./-]+\s*:\s*\S+', code, re.M) and '\n\t' not in code)
         include = re.search(r'^include\s+\S*compat/compilers\.mk\s*$', code, re.M)
-        return bool(first), bool(first and include and include.start() < first.start()), []
-    first = SH_CC.search(code)
+        if not first and not implicit:
+            return False, False, []
+        if not include:
+            return True, False, []
+        if first and include.start() >= first.start():
+            return True, False, []
+        # An unconditional override of CC/AR/RUSTC/... after including compilers.mk defeats it.
+        if MK_OVERRIDE_CC.search(code, include.end()):
+            return True, False, ['!overrides compiler after compilers.mk']
+        if first_rec:
+            return True, False, ['!bare compiler command in Make recipe']
+        return True, True, []
+
+    first_comp = SH_COMPILER_CALL.search(code)
+    first_binu = SH_BINUTIL_CALL.search(code)
     wrapper = SH_WRAPPER_CALL.search(code)
+    bwrapper = SH_BINUTIL_WRAPPER.search(code)
     machine = SH_MACHINE.search(code)
     selected = SELECT.search(code)
-    selects = not machine and (first is None or bool(selected and selected.start() < first.start()))
-    compiles = bool(first or wrapper or machine)
+    selected_tr = SELECT_TOOLROOT.search(code)
+
+    # Embedded Python here-docs: judge their Python body too.
+    py_compiles = False
+    py_unselected = False
+    for m in PY_HEREDOC.finditer(text):
+        body = m.group(3)
+        try:
+            pc, ps, _pf = py_judge(body)
+        except SyntaxError:
+            continue
+        if pc:
+            py_compiles = True
+            if not ps and not (selected and selected.start() < m.start()):
+                py_unselected = True
+
+    comp_ok = first_comp is None or bool(selected and selected.start() < first_comp.start())
+    binu_ok = first_binu is None or bool(
+        (selected and selected.start() < first_binu.start()) or
+        (selected_tr and selected_tr.start() < first_binu.start() and bwrapper is not None)
+    )
+    selects = not machine and not py_unselected and comp_ok and binu_ok
+    compiles = bool(first_comp or first_binu or wrapper or bwrapper or machine or py_compiles)
+
+    extra = []
+    if not binu_ok and comp_ok and not machine and not py_unselected:
+        extra.append('~bare binutil call')
+
     callees = []
-    for match in SH_BUILD.finditer(code):
-        callee = match[3] or match[4]
+    for m in SH_MAKE_LINE.finditer(code):
+        line_start = code.rfind('\n', 0, m.start()) + 1
+        prefix = code[line_start:m.start()]
+        if prefix.count('"') % 2 == 1 or prefix.count("'") % 2 == 1:
+            continue
+        callee = parse_make_callee(m.group(1))
         if callee:
-            callees.append(callee.replace('$WL/', '').replace('"', '').rstrip('/'))
-    if not compiles and SH_MAKE.search(code) and not callees:
-        callees.append('?')  # make of a folder the text does not name: the file must select itself
-    return compiles, selects and (compiles or bool(selected) or not callees), callees
+            callees.append(callee)
+        elif not compiles:
+            # Bare `make` without -C/-f: check if preceded by `cd DIR &&` on the same line.
+            cdm = SH_CD_MAKE.search(code[line_start:m.end()])
+            if cdm:
+                callees.append(_clean_path(cdm.group(1)))
+            else:
+                callees.append('?')
+    for m in SH_SCRIPT_BUILD.finditer(code):
+        callees.append(_clean_path(m.group(1)))
+    return compiles, selects and (compiles or bool(selected) or not callees), extra + callees
 
 
 def callee_selects(callee, verdicts):
     """A builder another entry point starts: a recipe file, or a folder make runs (its Makefile)."""
     if callee in GUEST:
-        return None  # staged for a guest, which names its own compilers
+        return None
     for name in (callee, f'{callee}/Makefile'):
         if name in verdicts:
             compiles, selects, _ = verdicts[name]
-            return selects or not compiles  # one that starts others is judged as an entry point itself
-    return None  # not a tracked builder of ours (the kernel tree, a guest folder): not judged here
+            return selects or not compiles
+    return None
 
 
 def classify(names, verdicts):
@@ -361,7 +785,9 @@ def classify(names, verdicts):
     for name in names:
         compiles, selects, callees = verdicts[name]
         findings = [c[1:] for c in callees if c.startswith('!')]
-        callees = list(CALLEES.get(name, [c[1:] if c.startswith('@') else c for c in callees if not c.startswith('!')]))
+        binutil_findings = [c[1:] for c in callees if c.startswith('~')]
+        callees = list(CALLEES.get(name, [c[1:] if c.startswith('@') else c for c in callees
+                                          if not c.startswith(('!', '~'))]))
         if name in GUEST or name in DATA:
             if compiles or callees:
                 rows.append((name, False, 'in a guest' if name in GUEST else 'no (words as data)',
@@ -379,8 +805,9 @@ def classify(names, verdicts):
         if compiles:
             rows.append((name, selects, 'yes', ''))
             if not selects:
+                all_f = findings + binutil_findings
                 wrong.append(f'{name}: compiles without the selected tool root' +
-                             (f' ({", ".join(findings[:4])})' if findings else ''))
+                             (f' ({", ".join(all_f[:4])})' if all_f else ''))
             elif name in GUARDED and 'if [ -f "$WL/env.sh" ]' not in (ROOT / name).read_text():
                 wrong.append(f'{name}: a recipe the guest stages without its env.sh guard')
             continue
@@ -393,7 +820,6 @@ def classify(names, verdicts):
         outside = sorted({c for c, good in judged if good is None and c not in GUEST and '$' in c})
         judged = [(c, good) for c, good in judged if good is not None]
         if outside and not judged:
-            # make of a folder that is not one of our Makefiles (the kernel tree): the file selects.
             rows.append((name, selects, 'through a builder', 'runs make on ' + ', '.join(outside)))
             if not selects:
                 wrong.append(f'{name}: runs make on {", ".join(outside)} without selecting itself')
@@ -415,9 +841,6 @@ def static_cases(table_out=None):
     verdicts = {name: judge(name, (ROOT / name).read_text(errors='replace')) for name in names}
     rows, wrong = classify(names, verdicts)
     direct = sum(1 for r in rows if r[2] == 'yes')
-    # A harness that runs suite scripts from a stage of copies (tests/*/regressions.sh): the stage
-    # carries the selection too (env.sh, and the selected root by its absolute path), or its
-    # builders, whose root is the stage, would find no env.sh.
     staged = []
     for name in names:
         if not name.endswith('.sh'):
@@ -429,6 +852,17 @@ def static_cases(table_out=None):
     check('every stage of copied suite scripts carries env.sh and the selected root', not staged, ', '.join(staged))
     check(f'every compiling entry point selects the tool root ({direct} compile directly)',
           not wrong and direct >= 60, '; '.join(wrong) or f'only {direct}')
+    # Verify real tracked misses from BLOCK-7 are now in the table as normal selected entries.
+    by_name = {r[0]: r for r in rows}
+    for graduated in ('tests/way-hook/compare-off.py', 'tests/way-engine/run.sh', 'tests/way-linkpolicy/cases.py'):
+        row = by_name.get(graduated)
+        check(f'{graduated} is in the table as a normal selected entry',
+              row is not None and row[1] is True and row[2] == 'yes', str(row))
+    for broker_caller in ('tests/way-image/ai_product_check_test.py', 'tests/way-agentic/host.sh',
+                          'tests/way-linkpolicy/run.sh'):
+        note = by_name.get(broker_caller, ('', False, '', ''))[3]
+        check(f'{broker_caller} records services/broker/Makefile',
+              'services/broker/Makefile' in note, note)
     counts = {}
     for row in rows:
         counts[row[2]] = counts.get(row[2], 0) + 1
@@ -438,6 +872,7 @@ def static_cases(table_out=None):
     if table_out:
         Path(table_out).write_text('entry point\tsources the selection\tcompiles\tnote\n' + ''.join(
             f'{n}\t{"yes" if good else "no"}\t{kind}\t{note}\n' for n, good, kind, note in rows))
+
     # Controls: every form the text check must find, and the ones it must accept.
     shell = (
         ('a shell entry point that compiles without env.sh is found', 'WL=/repo\ncc -O2 -o x x.c\n', (True, False)),
@@ -451,9 +886,46 @@ def static_cases(table_out=None):
          (True, False)),
         ('a call of the wrapper by its path (cargo-kernel) is a selected compile',
          'WL=/repo\nsh "$WL/tools/toolroot-bin/cargo-kernel" build --offline\n', (True, True)),
+        ('bare cc/rustc/cargo/triplet/binutils without flags are found', 'WL=/repo\ncc hello.c\n', (True, False)),
+        ('bare rustc hello.rs without env.sh is found', 'WL=/repo\nrustc hello.rs\n', (True, False)),
+        ('bare cargo build --offline without env.sh is found', 'WL=/repo\ncargo build --offline\n', (True, False)),
+        ('bare x86_64-linux-gnu-gcc without env.sh is found', 'WL=/repo\nx86_64-linux-gnu-gcc -o x x.c\n', (True, False)),
+        ('bare g++/ld/as without env.sh is found', 'WL=/repo\ng++ -o x x.cpp\n', (True, False)),
+        ('bare objdump without env.sh or toolroot-select is found', 'WL=/repo\nobjdump -d mod.ko\n', (True, False)),
+        ('objdump via toolroot-select.sh + toolroot_program is accepted',
+         'WL=/repo\n. "$WL/tools/toolroot-select.sh"\nOBJDUMP=$(toolroot_program usr/bin/x86_64-linux-gnu-objdump objdump)\n',
+         (True, True)),
+        ('shell here-doc compiling without env.sh is found', "WL=/repo\nsh <<'EOF'\ncc hello.c\nEOF\n", (True, False)),
+        ('embedded python3 here-doc compiling without env.sh is found',
+         "WL=/repo\npython3 - <<'EOF'\nimport subprocess\nsubprocess.run(['cc', '-o', 'x', 'x.c'])\nEOF\n",
+         (True, False)),
+        ('echo piped to sh compiling without env.sh is found', 'WL=/repo\necho "cc -o x x.c" | sh\n', (True, False)),
+        ('env VAR=val cc without env.sh is found', 'WL=/repo\nenv CFLAGS=-O2 cc -o x x.c\n', (True, False)),
+        ('command cc without env.sh is found', 'WL=/repo\ncommand cc -o x x.c\n', (True, False)),
     )
     for label, text, want in shell:
         check(label, judge('x.sh', text)[:2] == want, str(judge('x.sh', text)))
+    toolroot_binutil_py = (
+        'import os, subprocess, toolroot_select\n'
+        'def binutil(name):\n'
+        '    p = toolroot_select.program(f"usr/bin/x86_64-linux-gnu-{name}", name)\n'
+        '    return p, os.environ\n'
+        'def output(*args):\n'
+        '    p, env = binutil(args[0])\n'
+        '    return subprocess.check_output([p, *args[1:]], env=env)\n'
+        'output("objdump", "-t", "x.o")\n'
+        'objcopy, env = binutil("objcopy")\n'
+        'subprocess.run([objcopy, "--dump-section", ".text=t", "x.o"], env=env)\n'
+    )
+    check('toolroot_select.program() + binutil()/output() is accepted as selected',
+          judge('x.py', toolroot_binutil_py)[:2] == (True, True), str(judge('x.py', toolroot_binutil_py)))
+    check('cd services && make all records services as callee',
+          'services' in judge('x.sh', 'cd services && make all\n')[2],
+          str(judge('x.sh', 'cd services && make all\n')))
+    check('make -C services -f broker/Makefile records services/broker/Makefile',
+          'services/broker/Makefile' in judge('x.sh', 'make -C services -f broker/Makefile way-ask\n')[2],
+          str(judge('x.sh', 'make -C services -f broker/Makefile way-ask\n')))
+
     python = (
         ('shutil.which() of a compiler, any argument position, is found',
          "import shutil, subprocess\ncc = shutil.which('gcc') or shutil.which('cc')\nsubprocess.run([cc, 'x.c'])\n",
@@ -513,12 +985,53 @@ def static_cases(table_out=None):
         ('the module\'s own PATH with the wrappers first is a selection',
          "import os, subprocess\nos.environ['PATH'] = os.pathsep.join([str(ROOT / 'tools/toolroot-bin'), 'x'])\n"
          "subprocess.run(['cc', 'x.c'])\n", (True, True)),
+        # BLOCK-7 launch classes:
+        ('shell=True string compiling without env is found',
+         "import subprocess\nsubprocess.run('cc -o x x.c', shell=True)\n", (True, False)),
+        ('Popen shell=True string compiling without env is found',
+         "import subprocess\nsubprocess.Popen('gcc -static x.c', shell=True)\n", (True, False)),
+        ('sh -c compiling without env.sh is found',
+         "import subprocess\nsubprocess.run(['sh', '-c', 'cc -o x x.c'])\n", (True, False)),
+        ('os.system compiling without env is found',
+         "import os\nos.system('cc -o x x.c')\n", (True, False)),
+        ('os.execvp with variable prog is found',
+         "import os\nprog = 'cc'\nos.execvp(prog, [prog, 'x.c'])\n", (True, False)),
+        ('os.execvp with subscript cmd[0] is found',
+         "import os\ncmd = ['cc', 'x.c']\nos.execvp(cmd[0], cmd)\n", (True, False)),
+        ('os.execvpe with os.environ is found',
+         "import os\ncmd = ['cc', 'x.c']\nos.execvpe(cmd[0], cmd, os.environ)\n", (True, False)),
+        ('helper-returned argv passed directly is found',
+         "import subprocess\ndef make_cmd(src):\n    return ['cc', '-O2', '-o', 'x', src]\n"
+         "subprocess.run(make_cmd('x.c'))\n", (True, False)),
+        ('helper-returned argv stored in variable is found',
+         "import subprocess\ndef make_cmd(src):\n    return ['cc', '-O2', '-o', 'x', src]\n"
+         "cmd = make_cmd('x.c')\nsubprocess.run(cmd)\n", (True, False)),
+        ('subprocess.run(args=...) kwarg is found',
+         "import subprocess\nsubprocess.run(args=['cc', 'x.c'])\n", (True, False)),
+        ('dict lookup argv is found',
+         "import subprocess\nCMDS = {'c': ['cc', '-o', 'x', 'x.c']}\nsubprocess.run(CMDS['c'])\n", (True, False)),
+        ('bare readelf with only toolroot-bin on PATH is NOT selected',
+         "import os, subprocess\nos.environ['PATH'] = os.pathsep.join(['/r/tools/toolroot-bin', '/usr/bin'])\n"
+         "subprocess.run(['readelf', '-n', 'x'])\n", (True, False)),
     )
     for label, text, want in python:
         got = py_judge(text)[:2]
         check(label, got == want, str(got))
-    mk = judge('Makefile', 'CC ?= cc\nall:\n\t$(CC) -o x x.c\n')
-    check('a Makefile without services/compat/compilers.mk is found', mk[:2] == (True, False), str(mk))
+
+    make_controls = (
+        ('a Makefile without services/compat/compilers.mk is found', 'CC ?= cc\nall:\n\t$(CC) -o x x.c\n', (True, False)),
+        ('a Makefile with bare cc in recipe is found', 'all:\n\tcc -o x x.c\n', (True, False)),
+        ('a Makefile with ${CC} curly-brace syntax without compilers.mk is found', 'all:\n\t${CC} -o x x.c\n', (True, False)),
+        ('a Makefile with $(OBJCOPY) without compilers.mk is found', 'all:\n\t$(OBJCOPY) -O binary a b\n', (True, False)),
+        ('a Makefile relying on implicit C rules without compilers.mk is found', 'CFLAGS = -O2\nall: hello\n', (True, False)),
+        ('a Makefile overriding CC = cc after include compilers.mk is found',
+         'include compat/compilers.mk\nCC = cc\nall:\n\t$(CC) -o x x.c\n', (True, False)),
+        ('a Makefile with include compilers.mk and CC ?= cc is accepted',
+         'include compat/compilers.mk\nCC ?= cc\nall:\n\t$(CC) -o x x.c\n', (True, True)),
+    )
+    for label, text, want in make_controls:
+        mk = judge('Makefile', text)
+        check(label, mk[:2] == want, str(mk))
 
 
 def machine_env(**extra):
@@ -528,10 +1041,25 @@ def machine_env(**extra):
 
 
 def dynamic_cases():
-    """With PATH=/usr/bin:/bin and nothing set: env.sh's cc is the wrapper and resolves into the
-    tool root; each services Makefile's first compiler command is the wrapper's."""
+    """Authoritative trapped runtime checks: with a logging trap folder for compilers, linkers
+    and binutils first on PATH and nothing else set, env.sh's cc resolves into the tool root,
+    each services Makefile's first compiler command is the wrapper's, and the live static Rust
+    build of services/auditlog links the tool root's libraries with 0 trap hits."""
+    scratch_base = Path(os.environ.get('TMPDIR') or (ROOT / 'local/tmp'))
+    scratch_base.mkdir(parents=True, exist_ok=True)
+    scratch = Path(tempfile.mkdtemp(prefix='compiler-select-', dir=scratch_base))
+    trap = scratch / 'trap'
+    trap.mkdir()
+    trap_log = scratch / 'trap.log'
+    for name in ('cc', 'gcc', 'g++', 'x86_64-linux-gnu-gcc', 'ld', 'ld.bfd', 'as', 'ar',
+                 'rustc', 'cargo', 'readelf', 'objcopy', 'objdump', 'nm', 'strip'):
+        t = trap / name
+        t.write_text(f'#!/bin/sh\necho "{name} $*" >> {trap_log}\nexit 127\n', encoding='ascii')
+        t.chmod(0o755)
+    trapped_path = f'{trap}:/usr/bin:/bin'
+
     shown = subprocess.run(['sh', '-c', 'WL=$1; . "$WL/env.sh"; command -v cc; cc --way-resolve', 'sh', str(ROOT)],
-                           capture_output=True, text=True, env=machine_env(), timeout=60)
+                           capture_output=True, text=True, env=machine_env(PATH=trapped_path), timeout=60)
     lines = shown.stdout.splitlines()
     root = (ROOT / 'local/toolroot-debian').resolve()
     check('with nothing set, env.sh puts the wrapper cc first',
@@ -539,7 +1067,6 @@ def dynamic_cases():
     check('the wrapper cc resolves into the Debian tool root',
           len(lines) > 1 and Path(lines[1]).resolve().is_relative_to(root), shown.stdout + shown.stderr)
     kernel = os.environ.get('WL_KERNEL_SRC', str(ROOT / 'linux'))
-    scratch = Path(tempfile.mkdtemp(prefix='compiler-select-', dir=os.environ.get('TMPDIR', ROOT / 'local/tmp')))
     builds = (('services/auditlog', ['-C', 'services/auditlog', f'OUT={scratch}/auditlog', f'KERNEL_SRC={kernel}']),
               ('services (kernel)', ['-C', 'services', 'BACKEND=kernel', f'OUT={scratch}/w1', f'KERNEL_SRC={kernel}']),
               ('services (stand-ins)', ['-C', 'services', f'OUT_ROOT={scratch}/plain']),
@@ -553,22 +1080,17 @@ def dynamic_cases():
         if 'BACKEND=kernel' in argv and not have_kernel:
             print(f'compiler-select test: skipped {label}: no kernel tree at {kernel} (WL_KERNEL_SRC)')
             continue
-        # -k: a test Makefile's later rules need the services built; the first command is enough.
         done = subprocess.run(['make', '-n', '-B', '-k', *argv], cwd=ROOT, capture_output=True, text=True,
-                              env=machine_env(TMPDIR=str(scratch)), timeout=120)
+                              env=machine_env(PATH=trapped_path, TMPDIR=str(scratch)), timeout=120)
         commands = [line for line in done.stdout.splitlines() if wrapper.search(line) or machine.match(line)]
         check(f'{label}: with nothing set, the first compiler command is the tool root\'s wrapper',
               bool(commands) and wrapper.search(commands[0]) is not None,
               (commands[:1] or [done.stderr[-300:]])[0][:300])
-    # The static Rust link of services/auditlog, built for real with nothing set: the tool root's
-    # libm.a is an ld script naming /usr/lib/x86_64-linux-gnu/libm-2.41.a and libmvec.a, which
-    # only the root as the link's sysroot (the wrapper cc that toolroot-bin's rustc links with)
-    # finds inside the root; a link of the machine's would read this machine's /usr/lib.
     if have_kernel:
         built = scratch / 'auditlog-built'
         done = subprocess.run(['make', '-s', '-C', 'services/auditlog', f'OUT={built}', f'KERNEL_SRC={kernel}',
                                f'RUSTFLAGS=-C link-arg=-Wl,-Map={built}.map'], cwd=ROOT, capture_output=True,
-                              text=True, env=machine_env(TMPDIR=str(scratch)), timeout=600)
+                              text=True, env=machine_env(PATH=trapped_path, TMPDIR=str(scratch)), timeout=600)
         linked = Path(f'{built}.map').read_text(errors='replace') if Path(f'{built}.map').exists() else ''
         found = sorted(set(re.findall(r'[^\s(]*/lib(?:m-2\.41|mvec)\.a', linked)))
         check('a bare make of services/auditlog links the tool root\'s libm-2.41.a and libmvec.a',
@@ -576,6 +1098,20 @@ def dynamic_cases():
               f'{found} {done.stderr[-300:]}')
     else:
         print(f'compiler-select test: skipped the auditlog link: no kernel tree at {kernel} (WL_KERNEL_SRC)')
+    agentic_out = scratch / 'agentic-san'
+    agentic_done = subprocess.run(
+        ['sh', 'services/agentic/build.sh', 'san'], cwd=ROOT, capture_output=True, text=True,
+        env=machine_env(PATH=trapped_path, TMPDIR=str(scratch),
+                        WL_AGENTIC_OUT=str(agentic_out), WL_AGENTIC_SCRATCH=str(scratch / 'agentic-tmp')),
+        timeout=300,
+    )
+    check('services/agentic/build.sh san builds through the tool root without widening to the machine compiler',
+          agentic_done.returncode == 0
+          and 'dynamic link by the machine' not in agentic_done.stderr
+          and (agentic_out / 'bin/way-agentic').is_file(),
+          (agentic_done.stdout + agentic_done.stderr)[-400:])
+    hits = trap_log.read_text().splitlines() if trap_log.exists() else []
+    check('trapped runtime runs record 0 host compiler/linker/binutils trap hits', not hits, '; '.join(hits[:5]))
     subprocess.run(['rm', '-rf', '--', str(scratch)], check=False)
 
 

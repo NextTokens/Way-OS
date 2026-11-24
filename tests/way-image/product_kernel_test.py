@@ -238,10 +238,21 @@ def checker_agreement(scratch, refused):
     for name, option in (('announced', 'CONFIG_INPUT_UINPUT'), ('samples', 'CONFIG_SAMPLES')):
         config_path, build_code, build_output = refused[name]
         config = config_path.read_text()
-        kernel = config_path.parent / 'arch/x86/boot/bzImage'
-        kernel.parent.mkdir(parents=True, exist_ok=True)
+        # The image builder takes only a guest build (tools/kernel-guest-verify.sh --boot refuses a
+        # build on this machine in every mode, before its configuration check). Its stand-in: the
+        # forced configuration and a kernel made from it, the files the builder reads before that
+        # check, in an output shaped as a guest build's (tests/way-tools/standin-kernel.sh); so it
+        # is the product check that refuses it, as it would a guest build's. The builder is the
+        # default one, the guest.
+        output = scratch / f'checker-{name}'
+        kernel = output / 'arch/x86/boot/bzImage'
+        kernel.parent.mkdir(parents=True)
+        (output / '.config').write_text(config)
         kernel.write_bytes(bzimage(vmlinux(config)))
-        image_env = dict(os.environ, WL_KERNEL_OUT=str(config_path.parent),
+        subprocess.run(['sh', str(ROOT / 'tests/way-tools/standin-kernel.sh'), str(output)],
+                       env=dict(os.environ, WL=str(ROOT)), check=True)
+        image_env = {k: v for k, v in os.environ.items() if k != 'WL_KERNEL_BUILDER'}
+        image_env.update(WL_KERNEL_OUT=str(output),
                          WL_IMAGE_SCRATCH=str(scratch / f'image-{name}'),
                          WL_IMAGE_OUT=str(scratch / f'image-out-{name}'))
         image = subprocess.run(['flock', str(ROOT / 'local/locks/lane-heavy.lock'),

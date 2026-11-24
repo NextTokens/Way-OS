@@ -536,7 +536,8 @@ def main():
               f'status {code}, trapped {hits}: {text}')
         # The shared test itself, when this tree has it: pointed at a made-up proc tree whose cmdline
         # holds the payload's token, as this non-root user, it says no (the real /proc cannot be
-        # replaced without a mount namespace; inside() takes the tree as its host tests give it).
+        # replaced without a mount namespace; its private _inside_tree() runs the same readers and rules
+        # over a tree, as its host tests give it, while the public inside() takes no argument).
         shared_guest = ROOT / 'tools/builder_guest.py'
         if shared_guest.is_file():
             fake_proc = work / 'fake-proc'
@@ -546,7 +547,7 @@ def main():
             asked = ('import importlib.util, sys\n'
                      'spec = importlib.util.spec_from_file_location("builder_guest", sys.argv[1])\n'
                      'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n'
-                     'print("inside", m.inside(proc=sys.argv[2]))\n')
+                     'print("inside", m._inside_tree(sys.argv[2])[0])\n')
             code, text, hits = run([sys.executable, '-B', '-c', asked, shared_guest, fake_proc])
             check("the shared builder-guest test says no under a made-up /proc whose cmdline holds the token, "
                   "as a non-root user", code == 0 and not hits and text.strip() == 'inside False',

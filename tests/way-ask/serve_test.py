@@ -159,6 +159,16 @@ def raw_client(mode, path, result):
     Path(result).write_bytes(reply)
 
 
+# The client system call witness: the selected tool root's strace, from its [host-run] section
+# through tools/toolroot-run.sh (tools/toolroot_select.py's host_run: contained, failing closed),
+# never the machine's: a clean Debian machine has no strace. Without it the witness fails.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
+import toolroot_select  # noqa: E402
+try:
+    STRACE, NO_STRACE = toolroot_select.host_run('strace', 'usr/bin/strace', 'strace'), None
+except toolroot_select.Missing as error:
+    STRACE, NO_STRACE = None, str(error)
+
 if len(sys.argv) > 1 and sys.argv[1] == '--raw':
     raw_client(sys.argv[2], sys.argv[3], sys.argv[4])
     sys.exit(0)
@@ -628,9 +638,9 @@ try:
                            ('background', 'the requester is not in the foreground of its terminal')):
         refused_before_anything(mode, expected, f'terminal-{mode}')
     root = fresh_root('secret-path')
-    strace = shutil.which('strace')
+    strace = STRACE
     witness = WORK / 'client.strace'
-    argv = [strace, '-f', '-qq', '-e', 'trace=openat,fcntl,read,readv,pread64,preadv,preadv2',
+    argv = [*strace, '-f', '-qq', '-e', 'trace=openat,fcntl,read,readv,pread64,preadv,preadv2',
             '-o', str(witness), str(CLIENT), 'set'] if strace else [str(CLIENT), 'set']
     term = Terminal(argv, {'PATH': os.environ.get('PATH', '/usr/bin:/bin'),
                            'WAY_AI_SETUP_TEST_SOCKET': SOCKET_NAME, 'TERM': 'dumb',
@@ -682,7 +692,7 @@ try:
         check(dup_seen and not reads, 'the client never reads its terminal (system call witness)', reads)
         # Control: the same witness sees a program that does read the terminal.
         probe = WORK / 'reader.strace'
-        reader = Terminal([strace, '-f', '-qq', '-e', 'trace=openat,read', '-o', str(probe),
+        reader = Terminal([*strace, '-f', '-qq', '-e', 'trace=openat,read', '-o', str(probe),
                            '/usr/bin/head', '-c', '1', '/dev/tty'], {'PATH': os.environ.get('PATH', '')})
         time.sleep(.5)
         reader.type(b'x\n')
@@ -693,7 +703,7 @@ try:
         check(any(f'read({fd},' in line for line in probe_trace.splitlines() for fd in fds),
               'control: the witness sees a reader of the terminal')
     else:
-        check(False, 'the client system call witness needs strace on this host')
+        check(False, f"the client system call witness needs the tool root's strace: {NO_STRACE}")
     children = Path(str(VALIDATOR_LOG) + '.environ').read_text() + json.dumps(pkcheck_calls())
     check('ARGV --check-config-file' in children and not any(key in children for key in keys),
           'no key in the arguments or environment of the service\'s children, after the key was typed')

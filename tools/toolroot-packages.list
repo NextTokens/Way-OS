@@ -341,3 +341,8 @@ libstdc++6
 # copy libglib2.0-0t64 already carries here, so libglib2.0-bin is not needed.
 dconf-cli
 libdconf1
+# strace (with its libunwind8; the C library, liblzma5 and libgcc-s1 are the section's): the
+# system call witness of the AI setup client in tests/way-ask/serve_test.py (run by the way-ask
+# suite and tests/way-tools/socket_paths_test.py), started through tools/toolroot-run.sh.
+strace
+libunwind8

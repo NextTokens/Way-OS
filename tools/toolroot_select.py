@@ -12,6 +12,14 @@ by name, through PATH).
                             Missing with the fetcher's line otherwise. Never the machine's PATH.
   library(relative, what)   the physical path of a folder of that root (a library folder a
                             program is run with), lying inside it; Missing otherwise.
+  host_run(package, relative, name)
+                            the argv that runs <root>/host-run/<relative>, a program of the
+                            [host-run] section's <package>, through tools/toolroot-run.sh (the
+                            section's own loader and C library, its MANIFEST and library list
+                            checked), after program() has checked it; it starts /bin/sh by path
+                            and names the selected root, so it runs the same in a caller's short
+                            environment, and leaves no Debian GCONV_PATH or LOCPATH to what the
+                            program starts.
 As tools/toolroot-select.sh's toolroot_program and toolroot_library: every link followed, the
 result under the resolved root, a program an executable regular file.
 """
@@ -66,3 +74,12 @@ def library(relative, what):
     if os.path.commonpath([str(root), real]) != str(root):
         raise Missing(f'the {what} {path} resolves to {real}, outside the selected tool root {root}: refused')
     return real
+
+
+HOST_RUN = ('WL=$1 WL_TOOLROOT=$2; shift 2; . "$WL/tools/toolroot-select.sh"; toolroot_select || exit 1; '
+            '. "$WL/tools/toolroot-run.sh"; TOOLROOT_RUN_KEEP_DATA_ENV=1; toolroot_run "$@"')
+
+
+def host_run(package, relative, name):
+    program(f'host-run/{relative}', name)
+    return ['/bin/sh', '-c', HOST_RUN, 'toolroot-run', str(REPO), str(selected()), package, relative, name]

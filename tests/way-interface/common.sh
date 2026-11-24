@@ -47,15 +47,29 @@ iface_build() {
     done
 }
 
+# iface_nm ARG...: the selected tool root's nm (tools/toolroot-select.sh), by path, with that
+# root's library folder, as tools/toolroot-bin/ar runs the tool root's binutils; never the
+# machine's: a clean Debian machine has no binutils. A root without it fails with the fetcher's
+# line.
+iface_nm() {
+    (
+        . "$WL/tools/toolroot-select.sh"
+        toolroot_select || exit 1
+        _nm=$(toolroot_program usr/bin/x86_64-linux-gnu-nm nm) || exit 1
+        LD_LIBRARY_PATH=$WL_TOOLROOT_SELECTED/usr/lib/x86_64-linux-gnu exec "$_nm" "$@"
+    )
+}
+
 # iface_no_project_symbols OUT OBJECT...: no global symbol the project's objects define is defined
 # in a client program (nothing of theirs was linked in).
 iface_no_project_symbols() {
     _out=$1
     shift
-    nm -g --defined-only "$@" 2>/dev/null | awk 'NF == 3 { print $3 }' | sort -u > "$_out/project.syms"
+    iface_nm --version > /dev/null || { echo "way-interface: FAIL no nm of the selected tool root"; return 1; }
+    iface_nm -g --defined-only "$@" 2>/dev/null | awk 'NF == 3 { print $3 }' | sort -u > "$_out/project.syms"
     [ -s "$_out/project.syms" ] || { echo "way-interface: FAIL no project symbols to compare"; return 1; }
     for c in $CLIENTS; do
-        nm --defined-only "$_out/$c" | awk 'NF == 3 { print $3 }' | sort -u > "$_out/$c.syms"
+        iface_nm --defined-only "$_out/$c" | awk 'NF == 3 { print $3 }' | sort -u > "$_out/$c.syms"
         if comm -12 "$_out/project.syms" "$_out/$c.syms" | grep . > "$_out/$c.shared"; then
             echo "way-interface: FAIL $c defines symbols of the project's objects:"
             cat "$_out/$c.shared"

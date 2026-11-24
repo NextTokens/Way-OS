@@ -46,14 +46,30 @@ def flags(name, *paths):
     return run(['sh', str(FLAGS), name, *paths], check=True).stdout.split()
 
 
+def toolroot_binutil(name):
+    """The selected tool root's binutils program <name> (tools/toolroot-select.sh: WL_TOOLROOT,
+    else local/toolroot-debian), by path, and the environment that runs it with that root's
+    library folder, as tools/toolroot-bin/ar runs the tool root's binutils; never the
+    machine's: a clean Debian machine has no binutils. A root without it stops the cases here,
+    with the fetcher's line."""
+    found = run(['sh', '-c', 'WL=$1; . "$WL/tools/toolroot-select.sh"; toolroot_select && '
+                 'toolroot_program "usr/bin/x86_64-linux-gnu-$2" "$2" && printf "%s\\n" "$WL_TOOLROOT_SELECTED"',
+                 'toolroot', str(ROOT), name])
+    if found.returncode:
+        raise SystemExit(f'way-linkpolicy cases: {found.stderr.strip()}')
+    program, root = found.stdout.splitlines()
+    return program, {**os.environ, 'LD_LIBRARY_PATH': f'{root}/usr/lib/x86_64-linux-gnu'}
+
+
 def start_files_marked():
     """Whether the selected compiler's C-library start files carry the IBT and shadow-stack
     note. The linker keeps the marking only when every input carries it, so a program linked
     with start files without it (Debian's glibc) cannot carry it, whatever its own objects
     say: rows of such programs require cet only where the start files carry it."""
+    readelf, env = toolroot_binutil('readelf')
     for name in ('Scrt1.o', 'crti.o', 'crtn.o'):
         path = run(['cc', f'-print-file-name={name}'], check=True).stdout.strip()
-        notes = run(['readelf', '-n', path]).stdout
+        notes = run([readelf, '-n', path], env=env, check=True).stdout
         if 'x86 feature: IBT, SHSTK' not in notes:
             return False
     return True

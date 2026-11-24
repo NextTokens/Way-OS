@@ -19,6 +19,7 @@ manifest.
       Compares in the configured build tree WL_KERNEL_OUT (the builder guest's own run; also a
       development build tree here, WL_KERNEL_BUILDER=host-development, which is no evidence).
 """
+import functools
 import os
 from pathlib import Path
 import re
@@ -33,8 +34,26 @@ FUNCTIONS = ("oom_evaluate_task", "out_of_memory")
 REPORT = "compare-off.txt"
 
 
+@functools.lru_cache(maxsize=None)
+def binutil(name):
+    """The selected tool root's binutils program <name> (tools/toolroot-select.sh: WL_TOOLROOT,
+    else local/toolroot-debian), by path, and the environment that runs it with that root's
+    library folder, as tools/toolroot-bin/ar runs the tool root's binutils; never the machine's:
+    a clean Debian machine has no binutils. A root without it stops here, with the fetcher's
+    line."""
+    found = subprocess.run(
+        ["sh", "-c", 'WL=$1; . "$WL/tools/toolroot-select.sh"; toolroot_select && '
+         'toolroot_program "usr/bin/x86_64-linux-gnu-$2" "$2" && printf "%s\\n" "$WL_TOOLROOT_SELECTED"',
+         "toolroot", str(ROOT), name], capture_output=True, text=True)
+    if found.returncode:
+        raise SystemExit(f"compare-off: {found.stderr.strip()}")
+    program, root = found.stdout.splitlines()
+    return program, {**os.environ, "LD_LIBRARY_PATH": f"{root}/usr/lib/x86_64-linux-gnu"}
+
+
 def output(*args):
-    return subprocess.check_output(args, text=True)
+    program, env = binutil(args[0])
+    return subprocess.check_output([program, *args[1:]], text=True, env=env)
 
 
 def symbol(obj, name):
@@ -54,7 +73,8 @@ def symbol(obj, name):
 
 def section(obj, name, temp):
     path = temp / (obj.stem + name.replace(".", "-") + ".bin")
-    subprocess.run(["objcopy", "--dump-section", f"{name}={path}", str(obj)], check=True)
+    objcopy, env = binutil("objcopy")
+    subprocess.run([objcopy, "--dump-section", f"{name}={path}", str(obj)], check=True, env=env)
     return path.read_bytes()
 
 

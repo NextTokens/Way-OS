@@ -103,5 +103,8 @@ python3 tools/release/release.py sign-efi "$TMPDIR/release" kernel \
 fi
 python3 tools/product-kernel.py --uki "$TMPDIR/quote.signed.efi" "$TMPDIR/quote-kernel.signed.efi" \
     'release test UKI' >&2
-python3 tests/way-release/quote.py
-python3 tests/way-release/permissive.py
+# The two walks read the boots' event logs with tools/release/eventlog.py, which takes Debian's
+# python3-virt-firmware: the tool root's [host-run] section carries it, for Debian 13's Python 3.13
+# (tests/way-tools/py313.sh); env.sh's PYTHONPATH (the tool root's own packages) does not.
+sh tests/way-tools/py313.sh python3 tests/way-release/quote.py
+sh tests/way-tools/py313.sh python3 tests/way-release/permissive.py

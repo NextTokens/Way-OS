@@ -24,8 +24,9 @@ Read `docs/PLAN.md` first: what is being built, the rules, the work packages.
 - Kernel work is committed in `linux/` (its own repository, branch `main`). A unit may use a
   temporary `tmp/<unit>` branch in `.worktrees/<unit>`; the lead merges it into `main`, removes
   its worktree and deletes the temporary branch. See `kernel/README.md`.
-- `sh tools/build-kernel.sh` builds; `sh tools/mk-initramfs.sh` packs the small guest;
-  `sh tools/run-vm.sh` boots it and judges the serial log by its `WAY-` lines.
+- `sh tools/kernel-variant.sh dev` builds (in the Debian builder guest, the default builder;
+  `kernel/README.md`); `sh tools/mk-initramfs.sh` packs the small guest; `sh tools/run-vm.sh`
+  boots it and judges the serial log by its `WAY-` lines.
 - A guest test is a directory with an executable `test.sh`, passed as `WL_GUEST_PAYLOAD`. It
   runs as root **inside the guest** and exits non-zero on failure.
 - Tests judge behaviour from outside the product. No test code ships in the kernel image:

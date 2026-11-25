@@ -1,16 +1,19 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Run with an existing private kernel; never builds a shared variant implicitly.
+# The fourth red-team battery. Its kernel is the `coverage` variant (kernel/variants.conf: the dev
+# base with tests/way-redteam4/kernel.config), asked through tools/kernel-out.sh as every suite
+# asks for its own: built by tools/kernel-variant.sh into an output of its own when absent, never
+# a shared variant. A given WL_KERNEL_OUT (tests/way-redteam4/build.sh's private build) is used as
+# it is. WL_KERNEL_SRC defaults to linux/, the kernel main, as for every suite.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 . "$WL/env.sh"
 cd "$WL"
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-: "${WL_KERNEL_SRC:?set WL_KERNEL_SRC to the read-only kernel tree}"
-export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-coverage}
+export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 . "$WL/tools/kernel-out.sh"
-kernel_out dev
+kernel_out coverage
 if [ "${1:-all}" = all ]; then
     failed=
     mkdir -p "$WL/local/tmp/way-coverage/runs"

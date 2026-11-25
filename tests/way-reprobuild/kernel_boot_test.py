@@ -19,7 +19,9 @@ kernel. Each case is named in the report; with nothing set:
                        guest build's name;
   direct runners       tests/way-tools/{real-warning,hostile,hostile-instance,poweroff-warning,
                        guest-controls,long-record}.sh and tests/way-redteam4/run.sh refuse a host
-                       output at their default or given output before booting it;
+                       output at their default or given output before booting it; redteam4's
+                       default is the coverage variant's own output (a host build there is refused
+                       with no build), never its earlier private local/build/kernel-way-coverage;
   images               image/build.sh, services/agentic/image.sh and image/secureboot/build-debian.sh
                        refuse WL_KERNEL_BUILDER=host-development before any kernel is built or chosen;
 and in the development mode (WL_KERNEL_BUILDER=host-development), which builds and checks a kernel
@@ -266,14 +268,41 @@ def main(work=None):
         # The direct runners, at their default or given output.
         for name, out in (('tests/way-tools/real-warning.sh', 'kernel-way-tools-warn'),
                           ('tests/way-tools/hostile.sh', 'kernel-way-tools-warn'),
-                          ('tests/way-tools/hostile-instance.sh', 'kernel-way-tools-warn-instance'),
-                          ('tests/way-redteam4/run.sh', 'kernel-way-coverage')):
+                          ('tests/way-tools/hostile-instance.sh', 'kernel-way-tools-warn-instance')):
             target = root / 'local/build' / out
             if not target.exists():
                 shutil.copytree(host, target)
             refused(f'{name} refuses a host output at its default {out}', ['sh', name], 'refused')
-        for name in ('tests/way-tools/poweroff-warning.sh', 'tests/way-tools/guest-controls.sh', 'tests/way-tools/long-record.sh'):
+        for name in ('tests/way-tools/poweroff-warning.sh', 'tests/way-tools/guest-controls.sh', 'tests/way-tools/long-record.sh',
+                     'tests/way-redteam4/run.sh'):
             refused(f'{name} refuses a host output given as WL_KERNEL_OUT', ['sh', name], 'refused', WL_KERNEL_OUT=str(host))
+        # tests/way-redteam4/run.sh asks for the coverage variant (kernel/variants.conf) through
+        # tools/kernel-out.sh, as every suite asks for its own. A host build at its earlier private
+        # default, local/build/kernel-way-coverage, is never taken; one at the variant's own output,
+        # current by its stamp, is refused by the shared check, with no build and no boot.
+        stale = root / 'local/build/kernel-way-coverage'
+        if not stale.exists():
+            shutil.copytree(host, stale)
+        result, booted, built = run(['sh', 'tests/way-redteam4/run.sh'])
+        case('tests/way-redteam4/run.sh by default does not take local/build/kernel-way-coverage',
+             not booted and '/kernel-way-coverage' not in result.stdout + result.stderr
+             and not any('/kernel-way-coverage' in line for line in built)
+             and bool(built) and all('/kernel-coverage-' in line and '-guest' in line for line in built),
+             f'exit {result.returncode}, qemu {booted!r}, build {built!r}; {result.stderr.strip()[-300:]!r}')
+        default = Path(run(['sh', '-c', 'WL=$PWD; . tools/kernel-builder.sh; kernel_default_out coverage'])[0].stdout.strip())
+        stamp = run(['sh', 'tools/kernel-variant.sh', '--stamp', 'coverage'])[0].stdout.strip()
+        fragments = run(['sh', 'tools/kernel-variant.sh', '--fragments', 'coverage'])[0].stdout.split()
+        target = default.parent / (default.name.removesuffix('-guest') + '-' + Path(base['WL_KERNEL_SRC']).name + '-guest')
+        case('the coverage variant has a default output, a stamp and its fragments',
+             default.name == 'kernel-coverage-guest' and len(stamp) >= 16 and fragments, f'{default} {stamp!r} {fragments!r}')
+        if target.exists():
+            shutil.rmtree(target)
+        shutil.copytree(host, target)
+        (target / '.way-stamp').write_text(stamp + '\n')
+        (target / '.way-fragments').write_text(''.join(f + '\n' for f in fragments))
+        os.utime(target / '.config')
+        refused('tests/way-redteam4/run.sh by default refuses a host output at the coverage variant\'s own output',
+                ['sh', 'tests/way-redteam4/run.sh'], 'does not pass the shared check')
         # The images: the development mode refused before any kernel is built or chosen.
         for name in ('image/build.sh', 'services/agentic/image.sh', 'image/secureboot/build-debian.sh'):
             result, booted, built = run(['sh', name], WL_KERNEL_BUILDER='host-development')

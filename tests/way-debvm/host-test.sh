@@ -232,14 +232,14 @@ if [ "$status" -eq 143 ] && qemu_gone "$d" && [ ! -e "$d/disks" ] &&
     grep -q '^debvm: run B stopped: no process of session ' "$d/watch.log"; then
     ok "the drive above 85% stops the whole session: QEMU gone, the runner's cleanup ran, the stop recorded"
 else
-    cat "$d/out" "$d/watch.log" 2> /dev/null; echo "status $status"; bad "the drive above 85% stops the whole session"
+    { cat "$d/out" "$d/watch.log" 2> /dev/null || :; }; echo "status $status"; bad "the drive above 85% stops the whole session"
 fi
 stop_case unreadable unreadable
 d=$S/unreadable
 if [ "$status" -eq 143 ] && qemu_gone "$d" && grep -q 'cannot be read' "$d/watch.log"; then
     ok "a drive use that cannot be read stops the run (fails closed)"
 else
-    cat "$d/out" "$d/watch.log" 2> /dev/null; bad "a drive use that cannot be read stops the run"
+    { cat "$d/out" "$d/watch.log" 2> /dev/null || :; }; bad "a drive use that cannot be read stops the run"
 fi
 d=$S/signal
 mkdir -p "$d"
@@ -254,7 +254,7 @@ wait "$h" || status=$?
 if [ "$status" -eq 143 ] && qemu_gone "$d" && [ ! -e "$d/disks" ] && grep -q 'stopping run B (run B got TERM)' "$d/watch.log"; then
     ok "TERM to the watching script stops the whole session: no QEMU left behind"
 else
-    cat "$d/out" "$d/watch.log" 2> /dev/null; echo "status $status"; bad "TERM to the watching script stops the whole session"
+    { cat "$d/out" "$d/watch.log" 2> /dev/null || :; }; echo "status $status"; bad "TERM to the watching script stops the whole session"
 fi
 d=$S/done
 mkdir -p "$d"
@@ -282,6 +282,32 @@ else
 fi
 [ ! -s "$d/qemu.pid" ] || kill -TERM "$(cat "$d/qemu.pid")" 2> /dev/null || :
 wait "$r" 2> /dev/null || :
+
+# 9. The step redteam4-routes (tests/way-redteam4/run.sh routes, as way-lsm.md gives it) runs with
+# nothing set: its kernel is the coverage variant, asked through tools/kernel-out.sh as every
+# suite asks for its own, from linux/ by default. A scratch copy of the suite and kernel-out.sh,
+# with a stand-in tools/kernel-variant.sh that records what it is asked for and stops there.
+R4=$T/redteam4
+mkdir -p "$R4/tests/way-redteam4" "$R4/tools"
+cp tests/way-redteam4/run.sh "$R4/tests/way-redteam4/"
+cp tools/kernel-out.sh "$R4/tools/"
+: > "$R4/env.sh"
+printf 'echo "$* WL_KERNEL_SRC=${WL_KERNEL_SRC:-}" >> "%s/asked"\nexit 3\n' "$R4" > "$R4/tools/kernel-variant.sh"
+env -u WL_KERNEL_SRC -u WL_KERNEL_OUT sh "$R4/tests/way-redteam4/run.sh" routes > "$R4/out" 2>&1 || :
+if [ "$(cat "$R4/asked" 2> /dev/null)" = "coverage WL_KERNEL_SRC=$R4/linux" ] && ! grep -q 'set WL_KERNEL_SRC' "$R4/out" &&
+    grep -qx 'coverage *kernel/configs/way-hardening.config tests/way-redteam4/kernel.config' kernel/variants.conf &&
+    sh tools/kernel-variant.sh --fragments coverage | tr " " "\n" | grep -qx "$WL/tests/way-redteam4/kernel.config"; then
+    ok "redteam4 with nothing set asks for its coverage variant from linux/, as every suite asks for its own"
+else
+    { cat "$R4/asked" "$R4/out" 2> /dev/null || :; }; bad "redteam4 with nothing set asks for its coverage variant"
+fi
+rm -f "$R4/asked"
+env -u WL_KERNEL_SRC WL_KERNEL_OUT="$R4/private" sh "$R4/tests/way-redteam4/run.sh" routes > "$R4/out2" 2>&1 || :
+if [ ! -e "$R4/asked" ] && grep -q "no kernel build at $R4/private" "$R4/out2"; then
+    ok "redteam4 given a private WL_KERNEL_OUT uses it as it is and builds nothing"
+else
+    cat "$R4/out2"; bad "redteam4 given a private WL_KERNEL_OUT builds nothing"
+fi
 
 [ "$fails" -eq 0 ] || { echo "way-debvm host: FAIL ($fails)"; exit 1; }
 echo "way-debvm host: PASS"

@@ -17,15 +17,16 @@ changes (`kernel/series/`, by subject):
 
 Every OPEN result described below was measured on kernel `a28e212b8`.
 
-Tests only; run inside the project's small QEMU guests. Use the read-only kernel
-source in `WL_KERNEL_SRC` and a private output in `WL_KERNEL_OUT`. Build the dev
-base plus `tests/way-redteam4/kernel.config` with `sh tests/way-redteam4/build.sh`
-(four jobs under `nice -n 10`),
-then run `sh tests/way-redteam4/run.sh all` (or one case below). Follow the project
-rules for runtime exports, detached jobs, disk checks, and serial guest execution.
-The runner exports the runtime variables and checks disk space before each boot.
-It never implicitly builds a kernel. All artifacts go under this checkout's
-`local/`; each invocation retains a separate run directory and serial log.
+Tests only; run inside the project's small QEMU guests. `sh tests/way-redteam4/run.sh all`
+(or one case below) boots the `coverage` variant of `kernel/variants.conf` (the dev base
+plus `tests/way-redteam4/kernel.config`), asked through `tools/kernel-out.sh` as every
+suite asks for its own: `tools/kernel-variant.sh` builds it into an output of its own
+when it is absent, from `WL_KERNEL_SRC` (default `linux/`). A private build in
+`WL_KERNEL_OUT` is used as it is: `sh tests/way-redteam4/build.sh` makes one (four jobs
+under `nice -n 10`). Follow the project rules for runtime exports, detached jobs, disk
+checks, and serial guest execution. The runner exports the runtime variables and checks
+disk space before each boot. All artifacts go under this checkout's `local/`; each
+invocation retains a separate run directory and serial log.
 
 | Case | Evidence required |
 |---|---|

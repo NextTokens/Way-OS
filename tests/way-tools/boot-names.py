@@ -94,6 +94,7 @@ KNOWN = {
     'tests/way-seats/system-run.sh': ('own-test', 'copies the way-agentic payload and puts its own test.sh in the copy'),
     'tests/way-sak/regressions.sh': ('instance-rename', 'runs the way-prompt suite with its scratch folder moved', 'way-prompt'),
     'tests/way-prompt/desktop-regression.sh': ('instance-rename', "runs the way-desktop suite from copies in way-prompt's scratch", 'way-desktop'),
+    'tests/way-debvm/host-test.sh': ('host', "the clean Debian 13 VM's host test; runs a copy of tests/way-redteam4/run.sh in a scratch folder with a stand-in tools/kernel-variant.sh that records what it is asked for; boots nothing"),
 }
 
 REF = re.compile(r"""tests/((?:[^/\s'"]|'\s*\+\s*\w+\s*\+\s*')+)/(run|build|test)\.(sh|py)|['"](run|build|test)\.sh['"]""")

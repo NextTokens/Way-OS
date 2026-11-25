@@ -8,12 +8,25 @@
 # own under the checkout's local/tmp (the root disk is small; the scratch disk holds the work).
 # The steps are tools/debvm/steps.tsv (a name, a tab, a command run by sh in the checkout), in
 # order; a failing step is recorded and the next one still runs. Evidence: $WAY_RESULTS/demo/.
+# Nothing a step prints reaches the console: its log, verdict lines and tail stay in the evidence
+# (the console carries only this script's WAY-DEBVM lines and the snapshot step's WAY-ARCHIVE
+# lines, which the host judges).
 say() { echo "WAY-DEBVM $*"; }
 die() { echo "WAY-DEBVM FAILED $*"; exit 1; }
 P=/way/payload
 [ -f $P/.way-base ] || die "no base record"
 . $P/.way-base
 [ "${WL_INSTANCE_DIST:-}" = debian ] || die "not the Debian base"
+# The package indexes first, as on every payload of the base that has the network: the payload's
+# snapshot step makes the pinned snapshot the only package source and proves its indexes; its
+# record (results/archive-indexes.txt, with a copy of each index, and the WAY-ARCHIVE lines) is
+# what the host checks again for every networked run (tools/instance/run-instance.sh,
+# tools/instance/debian/check-run.sh). Nothing is installed here; the step's recheck after the
+# last step shows that the indexes did not change during the run.
+n=0
+until ip route | grep -q '^default' || [ $n -ge 30 ]; do sleep 1; n=$((n + 1)); done
+ip route | grep -q '^default' || die "no network"
+sh $P/.way-apt-snapshot.sh || die "archive snapshot"
 user=${WL_INSTANCE_USER:-}
 uid=$(id -u "$user" 2>/dev/null) || die "no account $user"
 home=$(getent passwd "$user" | cut -d : -f 6)
@@ -103,10 +116,13 @@ while IFS=$tab read -r name command; do
     [ "$(stat -c %s "$out/$name/log")" -le 33554432 ] || { mv "$out/$name/log" "$W/$name.log"; echo moved > "$out/$name/log-moved"; }
     echo "STEP $name status=$status seconds=$seconds" >> "$out/steps.txt"
     say "STEP $name status=$status seconds=$seconds"
-    tail -n 3 "$out/$name/verdicts" | sed "s/^/WAY-DEBVM $name: /"
     [ "$status" -eq 0 ] || failed=$((failed + 1))
     fstrim $W > /dev/null 2>&1 || :
     df -BM --output=size,used,avail $W | awk -v s="$name" 'NR == 2 { print "WAY-DEBVM disk after " s ": size=" $1 " used=" $2 " available=" $3 }'
 done < /run/way-debvm-steps
+if ! sh $P/.way-apt-snapshot.sh --recheck debvm-demonstrate; then
+    say "the package indexes changed during the run"
+    failed=$((failed + 1))
+fi
 say "DONE steps=$(wc -l < "$out/steps.txt") failed=$failed"
 [ "$failed" -eq 0 ]

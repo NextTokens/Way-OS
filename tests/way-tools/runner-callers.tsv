@@ -19,6 +19,7 @@ tests/way-auditload/run.py	1	own-evidence	needs the guest's PASS line in this ru
 tests/way-auditlog/regressions.sh	2	mention	checks that the stage holds tools/run-vm.sh (git ls-files, test -f); its suites boot through vm_boot
 tests/way-auditquote/guest-ukis-run.sh	1	own-evidence	one guest line in this run's output, and digests and signatures of the run its PASS line names
 tests/way-debpin/run.sh	1	control	its control mode must fail on the fault's own line; install, layer and gate boot through instance_boot
+tests/way-debvm/host-test.sh	1	mention	reads tools/instance/run-instance.sh's text to prove that it puts the base's snapshot step on every payload disk; runs nothing
 tests/way-debvm/lists.py	1	mention	a fault case of the clean VM's package list names tools/run-vm.sh as a caller that does not name sgdisk; runs nothing
 tests/way-desktop/drive.py	1	own-evidence	a display walk: its run folder found by a token of its own, screenshots and results judged
 tests/way-desktop/layer-control.sh	1	control	a negative control: the run must fail, with the product's FAILED line on its console

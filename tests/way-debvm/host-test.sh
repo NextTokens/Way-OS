@@ -130,5 +130,62 @@ else
     done
 fi
 
+# 7. Run B's guest side satisfies the host's archive check (tools/instance/debian/check-run.sh,
+# which run-instance.sh runs for every networked run on the Debian base, and run B has the
+# network): run-instance.sh puts the base's snapshot step on every payload disk, and
+# guest-demonstrate.sh runs it first, before anything else, fails closed when it fails, and runs
+# its recheck after the last step. A copy of guest-demonstrate.sh runs here with the payload folder
+# in the scratch, a stand-in step that writes what the real one writes (results/archive-indexes.txt
+# with the copies, the WAY-ARCHIVE index lines), a stand-in `ip`, and an `id` that ends the run
+# right after (the account lookup is the next thing it does). Nothing of it needs root.
+guest_run() { # <case> <stand-in step status>
+    g=$T/guest-$1
+    mkdir -p "$g/payload" "$g/results" "$g/bin"
+    sed "s|^P=/way/payload\$|P=$g/payload|" tools/debvm/guest-demonstrate.sh > "$g/run.sh"
+    printf 'WL_INSTANCE_DIST=debian\nWL_INSTANCE_USER=debian\n' > "$g/payload/.way-base"
+    cat > "$g/payload/.way-apt-snapshot.sh" <<EOF
+echo "snapshot \$*" >> "$g/calls"
+mkdir -p "\$WAY_RESULTS/archive-indexes"
+echo 'debian/trixie 20261118T000000Z 0000 date key file' > "\$WAY_RESULTS/archive-indexes.txt"
+: > "\$WAY_RESULTS/archive-indexes/file"
+echo 'WAY-ARCHIVE index debian/trixie import=20261118T000000Z sha256=0000 date=x signer=y'
+echo 'WAY-ARCHIVE snapshot=20261118T000000Z'
+exit $2
+EOF
+    printf '#!/bin/sh\necho "default via 10.0.2.2 dev eth0"\n' > "$g/bin/ip"
+    printf '#!/bin/sh\necho "id $*" >> "%s/calls"\nexit 1\n' "$g" > "$g/bin/id"
+    chmod +x "$g/bin/ip" "$g/bin/id"
+    # It ends with status 1 in both cases (the stand-in account lookup fails, or the step does).
+    WAY_RESULTS=$g/results PATH="$g/bin:$PATH" sh "$g/run.sh" > "$g/out" 2>&1 || :
+}
+guest_run good 0
+g=$T/guest-good
+if [ "$(cat "$g/calls")" = "snapshot 
+id -u debian" ] && [ -s "$g/results/archive-indexes.txt" ] && [ -f "$g/results/archive-indexes/file" ] &&
+    grep -q '^WAY-ARCHIVE index ' "$g/out"; then
+    ok "run B's payload runs the snapshot step first: its record and WAY-ARCHIVE lines are there for check-run.sh"
+else
+    cat "$g/calls" "$g/out"; bad "run B's payload runs the snapshot step first"
+fi
+guest_run failing 1
+g=$T/guest-failing
+if [ "$(cat "$g/calls")" = "snapshot " ] && grep -q '^WAY-DEBVM FAILED archive snapshot$' "$g/out"; then
+    ok "run B's payload stops when the snapshot step fails, before anything else"
+else
+    cat "$g/calls" "$g/out"; bad "run B's payload stops when the snapshot step fails"
+fi
+# The rest, by the script's text: the staging puts the step on every payload disk of the base;
+# the recheck comes after the steps' loop; no line prints a step's own text to the console (only
+# WAY-DEBVM lines of the script and the step's WAY-ARCHIVE lines reach it, which the host judges).
+loop_end=$(grep -n '^done < /run/way-debvm-steps$' tools/debvm/guest-demonstrate.sh | cut -d : -f 1)
+recheck=$(grep -n 'way-apt-snapshot.sh --recheck debvm-demonstrate' tools/debvm/guest-demonstrate.sh | cut -d : -f 1)
+if grep -q '^install -m 644 "$INSTANCE_ARCHIVE_STEP" "$DISKS/payload/.way-apt-snapshot.sh"$' tools/instance/run-instance.sh &&
+    [ -n "$loop_end" ] && [ -n "$recheck" ] && [ "$recheck" -gt "$loop_end" ] &&
+    ! grep -nE '(tail|cat|head|sed)[^>|]*"\$out/\$name/(log|tail|verdicts)"[^>]*$' tools/debvm/guest-demonstrate.sh; then
+    ok "the step is on every payload disk, its recheck follows the last step, no step text reaches the console"
+else
+    bad "the snapshot step's staging, its recheck, or a step's text on the console"
+fi
+
 [ "$fails" -eq 0 ] || { echo "way-debvm host: FAIL ($fails)"; exit 1; }
 echo "way-debvm host: PASS"

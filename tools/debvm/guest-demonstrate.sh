@@ -36,6 +36,10 @@ mkdir -p "$out"
 commit=$(cat $P/commit)
 folder=$(sed -n 's/^folder=\([^ ]*\) .*/\1/p' $P/image)
 image=$(sed -n 's/.* image=\([^ ]*\)$/\1/p' $P/image)
+# Each step's wall-clock bound: a step that boots guests has its own limits (WL_VM_SECONDS), a host
+# step that hangs would otherwise take the rest of the run. Six hours: the longest steps (the
+# release suite, the two builds of the image) take two to three here. Status 124 is a timeout.
+STEP_SECONDS=21600
 W=/srv/wl
 C=$W/waylinux
 
@@ -77,7 +81,7 @@ as_user() {
     runuser -u "$user" -- env -i HOME="$home" USER="$user" LOGNAME="$user" \
         PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 XDG_RUNTIME_DIR="$runtime" \
         DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" TMPDIR="$_tmp" \
-        sh -c 'cd "$1" && exec prlimit --core=1:1 -- sh -c "$2"' as-user "$_dir" "$_cmd" > "$_log" 2>&1
+        sh -c 'cd "$1" && exec timeout -k 60 "$3" prlimit --core=1:1 -- sh -c "$2"' as-user "$_dir" "$_cmd" "$STEP_SECONDS" > "$_log" 2>&1
 }
 
 # The checkout: main from the bundle, no network; the inputs where the scripts look for them.
@@ -97,6 +101,12 @@ grep -v -e '^#' -e '^[[:space:]]*$' $P/steps.tsv > /run/way-debvm-steps
 while IFS=$tab read -r name command; do
     [ -n "$name" ] && [ -n "$command" ] || continue
     used=$(df -P $W | awk 'NR == 2 { sub(/%$/, "", $5); print $5 }')
+    case "$used" in ''|*[!0-9]*)
+        echo "STEP $name status=not-run reason=scratch-disk-unreadable" >> "$out/steps.txt"
+        say "STEP $name not run: the use of the scratch disk cannot be read; the run stops"
+        failed=$((failed + 1))
+        break ;;
+    esac
     if [ "$used" -gt 85 ]; then
         echo "STEP $name status=not-run reason=scratch-disk-${used}%" >> "$out/steps.txt"
         say "STEP $name not run: the scratch disk is ${used}% full"

@@ -22,7 +22,7 @@ sbsigntool sbattach tools/release/audit.py
 git git tools/fetch-kernel.sh tools/check-series.sh
 make make tools/build-kernel.sh tests/way-linkpolicy/cases.py tests/way-agentic/build.sh
 gdisk sgdisk tests/way-release/fixtures.py
-cpio cpio tests/way-tools/long-record.sh tests/way-tools/poweroff-warning.sh
+cpio cpio tools/mk-initramfs.sh
 dbus-user-session systemd-run tools/run-vm.sh tools/instance/boot.sh
 util-linux flock tools/kernel-variant.sh tools/build-kernel.sh
 procps ps tools/kernel-variant.sh

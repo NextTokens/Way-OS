@@ -22,7 +22,7 @@ die() { echo "WAY-DEBVM FAILED $*"; exit 1; }
 user=${WL_INSTANCE_USER:-}
 uid=$(id -u "$user" 2>/dev/null) || die "no account $user"
 [ "$uid" -ge 1000 ] || die "the account $user is not an ordinary user"
-out=$WAY_RESULTS/provision
+out=$WAY_RESULTS
 mkdir -p "$out"
 
 n=0
@@ -79,6 +79,10 @@ modprobe "$module" || die "modprobe $module"
 nested=$(cat "/sys/module/$module/parameters/nested" 2>/dev/null)
 case "$nested" in 1|Y|y) ;; *) die "$module offers no nested virtualisation (nested=$nested)" ;; esac
 say "kvm module=$module nested=$nested dev=$(stat -c '%G %a' /dev/kvm)"
+# The device is the group kvm's, readable and writable by it (Debian's udev rule, systemd's group:
+# no QEMU package of this machine is here to provide either).
+[ "$(stat -c %G /dev/kvm)" = kvm ] || die "/dev/kvm is not the group kvm's ($(stat -c %G /dev/kvm))"
+case "$(stat -c %A /dev/kvm)" in ????rw????) ;; *) die "/dev/kvm is not readable and writable by its group ($(stat -c %A /dev/kvm))" ;; esac
 id "$user" | grep -q '(kvm)' || die "$user is not in group kvm"
 say "account $user groups=$(id -nG "$user" | tr ' ' ,) linger=$(ls /var/lib/systemd/linger 2>/dev/null | tr '\n' ' ')"
 df -BM --output=size,used,avail / | awk 'NR == 2 { print "WAY-DEBVM root-disk size=" $1 " used=" $2 " available=" $3 }'

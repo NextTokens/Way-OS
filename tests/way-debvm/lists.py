@@ -4,18 +4,19 @@
 packages.list: each line is <package> <word> <file>...; the package name is a Debian name; each
 file exists in the tree and names the word as a word of its own; no package that the default path
 takes from the tool root or the builder guest (or that would hide a defect of it) is listed.
-steps.tsv: each line is <name><TAB><command>; names are unique; a command never sets
-WL_KERNEL_BUILDER, and makes no assignment but the three approved ones (WL_KERNEL_OFFLINE,
-WAY_SECUREBOOT_MODE, WL_TOOLS_TEST_SCRATCH) and those a document gives as part of a command, text
-for text (`<NAME>=<value>` in docs/interfaces/*.md, a tests/**/README.md or a test script's usage
-header); every `sh <path>` and
-`python3 <path>` it runs from the checkout, also after a `flock <lock>`, is a tracked file.
+steps.tsv: each line is <name><TAB><command>; names are unique; a command never names
+WL_KERNEL_BUILDER; its assignments (the leading ones and those after env or export) are the three
+approved ones (WL_KERNEL_OFFLINE, WAY_SECUREBOOT_MODE, WL_TOOLS_TEST_SCRATCH) or one a document
+gives as part of a command, whole and text for text (`<NAME>=<value>` in docs/interfaces/*.md, a
+tests/**/README.md or a test script's usage header); every `sh <path>` and `python3 <path>` it runs
+from the checkout, also after a `flock <lock>`, is a tracked file.
 
     python3 -I -B tests/way-debvm/lists.py <tree> [--mutate <case>]
 
 --mutate <case> checks a copy of the lists changed by one fault (the host test expects each to be
 refused): no-caller, missing-word, forbidden-package, builder-set, unknown-assignment,
-undocumented-value, missing-script, locked-missing-script, duplicate-step.
+undocumented-value, partial-value, env-assignment, missing-script, locked-missing-script,
+duplicate-step.
 """
 import os
 import re
@@ -30,6 +31,11 @@ FORBIDDEN = {'gcc', 'cc', 'clang', 'rustc', 'cargo', 'rustup', 'ovmf', 'swtpm', 
              'qemu-system-x86', 'qemu-utils', 'fdisk'}
 ALLOWED_ASSIGNMENTS = {'WL_KERNEL_OFFLINE', 'WAY_SECUREBOOT_MODE', 'WL_TOOLS_TEST_SCRATCH'}
 PACKAGE = re.compile(r'[a-z0-9][a-z0-9.+-]+')
+
+
+def WHOLE(assignment):
+    """The assignment as a whole token of a document's text, not the start of a longer value."""
+    return re.compile(r'(?<![A-Za-z0-9_$])' + re.escape(assignment) + r"(?=[\s`'\"\\;)|&]|$)")
 
 
 def packages(tree, text):
@@ -102,10 +108,18 @@ def steps(tree, text, tracked):
             except ValueError as error:
                 faults.append(f'steps.tsv:{number}: {error}')
                 continue
-            while words and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*=.*', words[0]):
+            # Assignments: leading ones, and those after `env` (its -u options aside) or `export`.
+            while words:
+                if words[0] in ('env', 'export'):
+                    words.pop(0)
+                    while len(words) > 1 and words[0] in ('-u', '--unset'):
+                        words = words[2:]
+                    continue
+                if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*=.*', words[0]):
+                    break
                 assignment = words.pop(0)
                 variable = assignment.split('=', 1)[0]
-                if variable not in ALLOWED_ASSIGNMENTS and assignment not in documents:
+                if variable not in ALLOWED_ASSIGNMENTS and not WHOLE(assignment).search(documents):
                     faults.append(f'steps.tsv:{number}: the assignment {assignment} is not one the documents name')
             # A command its document runs under a lock: `flock [-options] <lock> <command>`.
             if words and words[0] == 'flock':
@@ -139,6 +153,10 @@ def mutate(case, plist, stext):
         return plist, stext + 'image-again\tWL_VM_CPUS=1 sh image/build.sh\n'
     if case == 'undocumented-value':
         return plist, stext + 'image-again\tWL_IMAGE_OUT=$PWD/local/build/elsewhere sh image/build.sh\n'
+    if case == 'partial-value':
+        return plist, stext + 'image-again\tWL_VM_SECONDS=1 sh image/build.sh\n'
+    if case == 'env-assignment':
+        return plist, stext + 'image-again\tenv WL_VM_CPUS=1 sh image/build.sh\n'
     if case == 'missing-script':
         return plist, stext + 'image-again\tsh image/no-such-build.sh\n'
     if case == 'locked-missing-script':

@@ -35,7 +35,8 @@ WL_SCHED_PASSES=5 WL_SCHED_SECONDS=4 sh tests/way-sched/run.sh measure
 
 The development kernel already enables sched_ext, BPF, and BTF. Without a
 `WL_KERNEL_OUT` override, the BPF and test scripts use the dev variant,
-`local/build/kernel-dev`, built by `tools/kernel-variant.sh` when absent.
+`local/build/kernel-dev-guest`, built in the Debian builder guest by `tools/kernel-variant.sh`
+when absent.
 `WL_BPF_OUT` defaults to `local/build/bpf-way-sched`. The build script:
 
 - Builds the kernel tree's bootstrap bpftool and libbpf, using Debian

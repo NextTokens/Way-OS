@@ -148,6 +148,17 @@ its published security contact is answered as `SECURITY.md` says. (The numbers 1
 for matters that are still open, that concern how the work is run, or that will be recorded here
 with the work they govern.)
 
+## 2026-11-25: no fallback to the development machine's compiler
+
+**22. Supported builds use the pinned Debian compilers only.** Every supported build and test of
+this tree compiles and links with the pinned Debian compilers of the tool root
+(`tools/toolroot-packages.list`), on the development machine as in the builder guest; this extends
+decision 17 to the programs that only the development machine runs. The wrappers' route to the
+machine's own compiler (a dynamic link that names a sanitizer whose runtime the tool root does not
+carry, or any dynamic link while `WL_HOST_LINK=1` is set) is removed. A sanitizer that a supported
+build uses has its runtime taken from the same pinned package index into the tool root; a link the
+tool root cannot make is refused with a message and is not handed to the machine's compiler.
+
 ## Facts the owner has given (2026-11-19)
 
 - The owner's portions of carried-over material that now sit in kernel-side code are licensed

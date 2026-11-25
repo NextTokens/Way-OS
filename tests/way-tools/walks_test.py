@@ -429,6 +429,13 @@ def main():
         '{ echo "boot-journal: no journal on $1" >&2; exit 1; }\ncp "$here/journal" "$2"\n')
     image = load('image_walk_test', ROOT / 'tests/way-image/walk.py')
     boot_class_cases('image walk', image.Boot, image)
+    # The walk judges the Debian image only: the retired earlier base, or any other, is refused
+    # before anything boots.
+    for base, said in (('ubuntu', 'is the retired earlier base'), ('fedora', 'WL_INSTANCE_DIST is debian, not fedora')):
+        done = subprocess.run([sys.executable, '-B', str(ROOT / 'tests/way-image/walk.py')], capture_output=True,
+                              text=True, env=dict(os.environ, WL_INSTANCE_DIST=base))
+        expect(f'image walk: WL_INSTANCE_DIST={base} is refused', done.returncode == 1 and said in done.stderr,
+               done.stderr[-300:])
     secure = load('secure_walk_test', ROOT / 'tests/way-secureboot/walk.py')
     boot_class_cases('Secure Boot walk', secure.Boot, secure.walk)
     expect('Secure Boot walk: its boot class is the image walk\'s',

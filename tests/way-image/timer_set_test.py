@@ -37,7 +37,10 @@ def case(name, base, masked_output, timers_output, good):
 
 
 def main():
-    for base in ('debian', 'ubuntu'):
+    # The walk judges the Debian image only: its timer set is the one it knows.
+    if set(walk.SHIPPED_TIMERS) != {'debian'}:
+        FAILED.append(f'the walk knows the timer sets of {sorted(walk.SHIPPED_TIMERS)}, not of debian alone')
+    for base in ('debian',):
         required, intended = walk.SHIPPED_TIMERS[base]
         good_masked = masked(*sorted(intended), 'user@61200.service', 'x11-common.service')
         good_timers = timers(*sorted(required))

@@ -41,12 +41,14 @@ import readback
 spec = importlib.util.spec_from_file_location('screens', ROOT / 'tests/way-image/screens.py')
 screens = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(screens)
-# The base the walked image is built on (image/build.sh, WL_INSTANCE_DIST): ubuntu, the default,
-# or debian, whose kernel log is judged with that base's scope too. Both disks have a boot
-# partition (the Debian base's since its fresh root, unit B3b: image/debian/layout).
+# The base the walked image is built on (image/build.sh, WL_INSTANCE_DIST): debian, the one base,
+# whose kernel log is judged with that base's scope too. The disk has a boot partition (since the
+# fresh root, unit B3b: image/debian/layout). The earlier base is retired: naming it is refused.
 BASE = os.environ.get('WL_INSTANCE_DIST', 'debian')
-if BASE not in ('ubuntu', 'debian'):
-    raise SystemExit(f'walk: WL_INSTANCE_DIST is ubuntu or debian, not {BASE}')
+if BASE == 'ubuntu':
+    raise SystemExit('walk: WL_INSTANCE_DIST=' + BASE + ' is the retired earlier base; the walk judges the debian image only')
+if BASE != 'debian':
+    raise SystemExit(f'walk: WL_INSTANCE_DIST is debian, not {BASE}')
 HAS_BOOT = True
 
 
@@ -67,9 +69,8 @@ def ui_text_score(image, label, region, size, threshold):
 
 
 def greeter_score(image, label, region, size, threshold):
-    """The greeter's glyphs: on the Debian image in its interface font alone (ui_text_score); on the
-    default base as before."""
-    return (ui_text_score if BASE == 'debian' else text_score)(image, label, region, size, threshold)
+    """The greeter's glyphs, in the image's interface font alone (ui_text_score)."""
+    return ui_text_score(image, label, region, size, threshold)
 
 
 def disk_layout(raw):
@@ -359,10 +360,9 @@ class Boot:
         self.send('stty -echo')
         time.sleep(.1)
         self.logged_in = True
-        if BASE == 'debian':
-            faults = serial_brand_faults(self.text())
-            assert not faults, f'the serial console is not the brand\'s: {faults}; see {self.run}'
-            print('walk: the serial console speaks the brand (issue, message of the day)', flush=True)
+        faults = serial_brand_faults(self.text())
+        assert not faults, f'the serial console is not the brand\'s: {faults}; see {self.run}'
+        print('walk: the serial console speaks the brand (issue, message of the day)', flush=True)
         self.command('id -u')
         if hasattr(self, 'setup_choices'):
             ai, agents = ('enabled' if value == 'yes' else 'disabled'
@@ -491,18 +491,16 @@ class Boot:
         return True
 
     def desktop_visible(self, image):
-        # Our own wallpaper, unobscured over the centre, distinguishes the ready
-        # desktop from an open terminal, the Ask Bar or the overview (screens.py); on the Debian
-        # image over both side strips too, which Shell 48's Overview does not show.
-        if BASE == 'debian':
-            return self.desktop_brand() and screens.wallpaper_desktop_visible(image)
-        return screens.desktop_visible(image)
+        # Our own wallpaper, unobscured over the centre and both side strips (which Shell 48's
+        # Overview does not show), distinguishes the ready desktop from an open terminal, the Ask
+        # Bar or the overview (screens.py).
+        return self.desktop_brand() and screens.wallpaper_desktop_visible(image)
 
     def wait_desktop(self, name='desktop-ready', timeout=20, from_login=False):
-        """The desktop, ready. from_login: the session has just started, and Shell 48 (the Debian
-        image) starts it in the Overview: Esc leaves it, as a person would, once it shows (each
-        Esc is noted in commands.log). Anywhere else the Overview fails the wait."""
-        if BASE != 'debian' or not from_login:
+        """The desktop, ready. from_login: the session has just started, and Shell 48 starts it
+        in the Overview: Esc leaves it, as a person would, once it shows (each Esc is noted in
+        commands.log). Anywhere else the Overview fails the wait."""
+        if not from_login:
             return self.wait_screen(name, self.desktop_visible, timeout)
         self.desktop_brand()
         deadline = time.monotonic() + timeout
@@ -666,12 +664,11 @@ class Boot:
         # The first-boot account can appear in GDM after its greeter starts.
         login = self.wait_screen('01-login', lambda im: greeter_score(
             im, 'wayuser', (550, 337, 650, 365), 20, 160) > .9, timeout=40)
-        if BASE == 'debian':
-            # The brand's logo on the greeter (GDM's own defaults outrank the brand's override if
-            # they name another: only the screen shows which one won).
-            share = screens.greeter_logo_share(login)
-            assert share >= .75, f'the greeter does not show the brand\'s logo (wordmark match {share:.2f}); see {self.run}'
-            print(f'walk: the greeter shows the brand\'s logo (wordmark match {share:.2f})', flush=True)
+        # The brand's logo on the greeter (GDM's own defaults outrank the brand's override if
+        # they name another: only the screen shows which one won).
+        share = screens.greeter_logo_share(login)
+        assert share >= .75, f'the greeter does not show the brand\'s logo (wordmark match {share:.2f}); see {self.run}'
+        print(f'walk: the greeter shows the brand\'s logo (wordmark match {share:.2f})', flush=True)
         self.qmp.keys('ret')
         self.wait_screen('01-password-entry', lambda im: greeter_score(
             im, 'wayuser', (575, 414, 705, 448), 27, 160) > .9)
@@ -804,7 +801,7 @@ class Boot:
         before = self.log.stat().st_size if self.acted is None else self.acted
         judged = subprocess.run(['sh', str(ROOT / 'tools/judge-boot.sh'), '--name', self.run.name, '--measured',
                                  '--scope', 'guest:image', '--scope', 'walk:' + self.run.name,
-                                 *(['--scope', 'base:' + BASE] if BASE != 'ubuntu' else []),
+                                 '--scope', 'base:' + BASE,
                                  '--before-test', str(before),
                                  '--console', str(self.log), *kernel_log], capture_output=True, text=True)
         if judged.returncode:
@@ -852,20 +849,13 @@ class Boot:
               'journal\'s stop, no splat: PASS', flush=True)
 
     # The flush of printk's rate limiter, as a script of the image's user: wait out the guest's
-    # own window (kernel.printk_ratelimit, read there, not assumed) and a margin, then have the
-    # distribution's `who` open a file of this flush's own token, which its AppArmor profile
-    # denies (see flush_limiter).
+    # own window (kernel.printk_ratelimit, read there, not assumed) and a margin, then have a
+    # program open a file of this flush's own token, which its AppArmor profile denies (see
+    # flush_limiter). The image's AppArmor has no profile for `who`; Debian's tcpdump profile
+    # (enforced, tcpdump is in the image's list) denies, and audits, every file whose name begins
+    # with a dot in the user's home (`audit deny @{HOME}/.* mrwkl`): tcpdump is asked to read one
+    # named by the token, and the file goes again.
     FLUSH_SCRIPT = (
-        'w=$(cat /proc/sys/kernel/printk_ratelimit)\n'
-        'touch /tmp/way-flush-{token}\n'
-        'sleep "$w.3"\n'
-        'who /tmp/way-flush-{token} > /dev/null 2>&1\n'
-        'echo "WAY-FLUSH window=$w"\n')
-    # The Debian image's AppArmor has no profile for `who`; Debian's tcpdump profile (enforced,
-    # tcpdump is in the image's list) denies, and audits, every file whose name begins with a dot
-    # in the user's home (`audit deny @{HOME}/.* mrwkl`): tcpdump is asked to read one named by the
-    # token, and the file goes again.
-    FLUSH_SCRIPT_DEBIAN = (
         'w=$(cat /proc/sys/kernel/printk_ratelimit)\n'
         'touch "$HOME/.way-flush-{token}"\n'
         'sleep "$w.3"\n'
@@ -877,7 +867,7 @@ class Boot:
         """Write the flush script for this boot's ending into the guest, through the serial
         login, with a token of its own; flushed() looks for that token in the export."""
         self.flush_token = secrets.token_hex(8)
-        script = (self.FLUSH_SCRIPT if BASE == 'ubuntu' else self.FLUSH_SCRIPT_DEBIAN).format(token=self.flush_token)
+        script = self.FLUSH_SCRIPT.format(token=self.flush_token)
         encoded = base64.b64encode(script.encode()).decode()
         self.command(f'printf %s {encoded} | base64 -d > /tmp/way-flush.sh')
         return '/tmp/way-flush.sh'
@@ -890,7 +880,7 @@ class Boot:
         has turned over (lib/ratelimit.c): a walk whose last act dropped copies would leave that
         unsaid. The walk's user is not root, so the flush through the login is a
         record the user can make for certain: after waiting out the window, the
-        distribution's `who` is asked to read /tmp/way-flush-<token>, a file its AppArmor profile
+        distribution's `tcpdump` is asked to read ~/.way-flush-<token>, a file its AppArmor profile
         does not allow; the denial is a Linux-audit record that kauditd copies through the same
         printk_ratelimit() call (file denials are not cached by AppArmor, only capability ones
         are, security/apparmor/capability.c), and it names the token, which ties it to this
@@ -905,7 +895,7 @@ class Boot:
         assert re.search(r'(?m)^WAY-FLUSH window=\d+\s*$', data), f'the flush of the rate limiter did not run: {data!r}'
 
     def flushed(self, export):
-        """The judged flush's own audit record must stand in the export: the denial of `who`
+        """The judged flush's own audit record must stand in the export: the denial of `tcpdump`
         that names this ending's token (flush_limiter), or, for the desktop power-off, the
         refusal the shutdown unit makes with this disk's token (install_flush_at_stop)."""
         token = getattr(self, 'flush_token', None)
@@ -913,9 +903,6 @@ class Boot:
         if getattr(self, 'flush_at_stop', False):
             mark = re.compile(r'apparmor="STATUS" operation="profile_remove" .*name="way-walk-flush-' + token + '"')
             what = f'the shutdown unit, token {token}'
-        elif BASE == 'ubuntu':
-            mark = re.compile(r'apparmor="DENIED" .*profile="who" .*name="/tmp/way-flush-' + token + '"')
-            what = f'who, token {token}'
         else:
             mark = re.compile(r'apparmor="DENIED" .*profile="tcpdump" .*name="/home/[^"/]+/\.way-flush-' + token + '"')
             what = f'tcpdump, token {token}'
@@ -1031,10 +1018,10 @@ class Boot:
             return [y for y in range(380, 560) if flat(im.getpixel((730, y)), (74, 74, 77))]
 
         def power_dialog(im):
-            # Shell 48's dialog (the Debian image) is shorter and ends above y 500: its fourth point
-            # is under the buttons instead (the walk's screenshot 08-power-dialog.png on Debian; the
-            # same grey, so a terminal, the desktop or a light dialog still fails it).
-            fourth = (640, 500) if BASE == 'ubuntu' else (640, 481)
+            # Shell 48's dialog is short and ends above y 500: its fourth point is under the
+            # buttons (the walk's screenshot 08-power-dialog.png; the same grey, so a terminal, the
+            # desktop or a light dialog still fails it).
+            fourth = (640, 481)
             return all(flat(im.getpixel(point), (54, 54, 58))
                        for point in ((450, 315), (830, 485), (640, 320), fourth)) and \
                 len(power_button_rows(im)) >= 20
@@ -1273,15 +1260,11 @@ KERNEL_EXPOSURE = {
 # The shipped image's own timer set (the builder guest masks every timer and scheduler for the
 # build only, image/guest/scheduler.sh; none of that may reach the image). Active on the booted
 # image: the base's daily jobs that keep it in order (the trim timer, the cleaning of temporary
-# files, the backup of dpkg's status, the manual pages' index, the file systems' scrub; on the
-# default base also anacron and log rotation). Masked: exactly what the image itself masks on
-# purpose (automatic package updates: no archive is enabled; on the default base also the
-# distributor's news and firmware refresh), and no scheduler. Neither base turns automatic security
-# updates on (unattended-upgrades is refused on both).
+# files, the backup of dpkg's status, the manual pages' index, the file systems' scrub). Masked:
+# exactly what the image itself masks on purpose (automatic package updates: no archive is
+# enabled), and no scheduler. The image does not turn automatic security updates on
+# (unattended-upgrades is refused).
 SHIPPED_TIMERS = {
-    'ubuntu': ({'dpkg-db-backup.timer', 'e2scrub_all.timer', 'fstrim.timer', 'man-db.timer',
-                'systemd-tmpfiles-clean.timer', 'anacron.timer', 'logrotate.timer'},
-               {'apt-daily.timer', 'apt-daily-upgrade.timer', 'motd-news.timer', 'fwupd-refresh.timer'}),
     'debian': ({'dpkg-db-backup.timer', 'e2scrub_all.timer', 'fstrim.timer', 'man-db.timer',
                 'systemd-tmpfiles-clean.timer'},
                {'apt-daily.timer', 'apt-daily-upgrade.timer'}),
@@ -1805,7 +1788,7 @@ def returning_walk(boot, password):
     boot.poweroff()
 
 def main():
-    suffix = '' if BASE == 'ubuntu' else '-' + BASE
+    suffix = '-' + BASE
     medium = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(os.environ.get('WL_IMAGE_OUT', ROOT / f'local/build/way-image{suffix}')) / 'way-test.qcow2'
     run = Path(os.environ.get('WL_IMAGE_SCRATCH', ROOT / f'local/tmp/way-image{suffix}')) / ('walk-' + time.strftime('%Y%m%d-%H%M%S') + '-' + secrets.token_hex(3))
     run.mkdir()

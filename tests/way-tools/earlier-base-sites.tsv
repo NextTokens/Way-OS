@@ -35,16 +35,8 @@ tests/way-brand/check_test.py	1	selection	values = brand.conf(base='ubuntu')
 tests/way-brand/gate_test.py	2	comparison	('debian', 2, False), ('ubuntu', 0, True), ('ubuntu', 3, False)):
 tests/way-egress/host_test.py	1	selection	p = subprocess.run(LIMITED + ['20', sys.executable, '-I', str(tools.relay), '--print-list', 'ubuntu'],
 tests/way-image/apparmor-control.sh	1	refusal	ubuntu) echo "apparmor control: WL_INSTANCE_DIST=ubuntu is the retired earlier base; the control stages the debian builder only" >&2; exit 2 ;;
-tests/way-image/run.sh	1	refusal	*) echo "way-image: WL_INSTANCE_DIST is ubuntu or debian, not $WL_INSTANCE_DIST" >&2; exit 2 ;;
-tests/way-image/run.sh	1	comparison	ubuntu) scratch=$WL/local/tmp/way-image ;;
-tests/way-image/timer_set_test.py	1	comparison	for base in ('debian', 'ubuntu'):
-tests/way-image/walk.py	1	comparison	'ubuntu': ({'dpkg-db-backup.timer', 'e2scrub_all.timer', 'fstrim.timer', 'man-db.timer',
-tests/way-image/walk.py	1	comparison	*(['--scope', 'base:' + BASE] if BASE != 'ubuntu' else []),
-tests/way-image/walk.py	1	comparison	elif BASE == 'ubuntu':
-tests/way-image/walk.py	1	comparison	fourth = (640, 500) if BASE == 'ubuntu' else (640, 481)
-tests/way-image/walk.py	1	refusal	if BASE not in ('ubuntu', 'debian'):
-tests/way-image/walk.py	1	comparison	script = (self.FLUSH_SCRIPT if BASE == 'ubuntu' else self.FLUSH_SCRIPT_DEBIAN).format(token=self.flush_token)
-tests/way-image/walk.py	1	comparison	suffix = '' if BASE == 'ubuntu' else '-' + BASE
+tests/way-image/run.sh	1	refusal	ubuntu) echo "way-image: WL_INSTANCE_DIST=ubuntu is the retired earlier base; the walk judges the debian image only" >&2; exit 2 ;;
+tests/way-image/walk.py	1	refusal	if BASE == 'ubuntu':
 tests/way-packages/selftest.py	1	refusal	code, text = run_check(good, 'standard', manifest_path, 'ubuntu')
 tests/way-packages/selftest.py	1	refusal	done = subprocess.run([sys.executable, str(ROOT / 'image/build-console.py'), 'ubuntu', str(work / 'none'),
 tests/way-release/guest_release_test.py	1	refusal	for base in ('debian', 'ubuntu'):
@@ -67,6 +59,7 @@ tests/way-tools/run.sh	1	vendor-word	printf '%s\n' "efi: EFI v2.7 by Ubuntu dist
 tests/way-tools/run.sh	1	vendor-word	printf 'Ubuntu 26.04.1 LTS way-instance ttyS0\r\n\r\nway-instance login: '
 tests/way-tools/run.sh	1	refusal	printf 'WL_INSTANCE_DIST=ubuntu\nWL_INSTANCE_USER=ubuntu\n' > "$SCRATCH/account/.way-base"
 tests/way-tools/run.sh	1	refusal	refused "$SCRATCH/payload-debian" "the retired base" "WL_INSTANCE_DIST is debian, not ubuntu" WL_INSTANCE_DIST=ubuntu
+tests/way-tools/walks_test.py	1	refusal	for base, said in (('ubuntu', 'is the retired earlier base'), ('fedora', 'WL_INSTANCE_DIST is debian, not fedora')):
 tests/way-variants/selftest.sh	1	comparison	[ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || debian=1
 tools/preview/package	1	comparison	if ! builder_guest_inside "$WL/tools" && [ "${WL_INSTANCE_DIST:-debian}" != ubuntu ]; then
 tools/publish-check.py	1	vendor-word	if len(host) >= 5 and host.lower() not in ("localhost", "ubuntu", "debian", "runner"):

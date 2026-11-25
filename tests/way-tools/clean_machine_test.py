@@ -783,16 +783,19 @@ def main():
               and not image.exists(), f'status {code}, trapped {hits}: {text}')
         # The builder guest's form: its own system (/) is the root, and its readelf the judge.
         script = 'WL=$1; . "$WL/tools/toolroot-select.sh"; toolroot_select && toolroot_static_program "$2" && echo static'
-        code, text, hits = run(['sh', '-c', script, 'static', ROOT, root / 'usr/bin/busybox'], {'WL_TOOLROOT': '/'})
-        if Path('/usr/bin/x86_64-linux-gnu-readelf').is_file():
-            check("the static check takes the system's own readelf where the root is / (a builder guest)",
-                  code == 0 and not hits and text.strip() == 'static', f'status {code}, trapped {hits}: {text}')
-        else:
-            check('the static check on the root / without binutils fails closed (no other readelf taken)',
-                  refused(code, text, hits, 'has no readelf (binutils)', 'fetch-toolroot'),
-                  f'status {code}, trapped {hits}: {text}')
-            print('clean-machine test: note: this system has no binutils; the root / static case ran as a refusal',
-                  flush=True)
+        # Run by dash and by bash: both must take a program of the root / as inside it.
+        for shell in ('/bin/dash', '/bin/bash'):
+            name = shell.rsplit('/', 1)[1]
+            code, text, hits = run([shell, '-c', script, 'static', ROOT, root / 'usr/bin/busybox'], {'WL_TOOLROOT': '/'})
+            if Path('/usr/bin/x86_64-linux-gnu-readelf').is_file():
+                check(f"the static check ({name}) takes the system's own readelf where the root is / (a builder guest)",
+                      code == 0 and not hits and text.strip() == 'static', f'status {code}, trapped {hits}: {text}')
+            else:
+                check(f'the static check ({name}) on the root / without binutils fails closed (no other readelf taken)',
+                      refused(code, text, hits, 'has no readelf (binutils)', 'fetch-toolroot'),
+                      f'status {code}, trapped {hits}: {text}')
+                print(f'clean-machine test: note: this system has no binutils; the root / static case ({name}) ran as a refusal',
+                      flush=True)
         # The static check with a PATH of the tool root's usr/bin alone and a trap after it, as in the
         # tool-root jail: it starts no program by name that the root lacks (grep, sed, awk and the
         # rest are trapped), on a static program (the root's BusyBox), a dynamic one (the root's

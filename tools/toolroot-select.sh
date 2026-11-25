@@ -72,8 +72,11 @@ toolroot_inside() {
         echo "the selected tool root $WL_TOOLROOT_SELECTED has no $2 ($1): run sh tools/fetch-toolroot.sh" >&2
         return 1
     }
+    # The root's prefix with its one slash ("/" for the root /), in a variable: bash matches no
+    # path against "${WL_TOOLROOT_SELECTED%/}"/* when that expansion is empty.
+    toolroot_prefix=${WL_TOOLROOT_SELECTED%/}/
     case "$toolroot_real" in
-        "${WL_TOOLROOT_SELECTED%/}"/*) return 0 ;;
+        "$toolroot_prefix"*) return 0 ;;
     esac
     echo "the $2 ${WL_TOOLROOT_SELECTED%/}/$1 resolves to $toolroot_real, outside the selected tool root $WL_TOOLROOT_SELECTED: refused" >&2
     return 1

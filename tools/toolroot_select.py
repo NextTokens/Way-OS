@@ -20,6 +20,11 @@ by name, through PATH).
                             and names the selected root, so it runs the same in a caller's short
                             environment, and leaves no Debian GCONV_PATH or LOCPATH to what the
                             program starts.
+  host_env(env=None)        a copy of <env> (default: os.environ) for a run of the selected root's
+                            host programs alone (mtools, dosfstools), as tools/toolroot-select.sh's
+                            toolroot_host_env: GCONV_PATH names <root>/host-loader's gconv folder.
+                            The root's C library has no default module folder (tools/toolroot-loader.py),
+                            so without it mtools has no codepage 850; a root of / is left alone.
 As tools/toolroot-select.sh's toolroot_program and toolroot_library: every link followed, the
 result under the resolved root, a program an executable regular file.
 """
@@ -74,6 +79,15 @@ def library(relative, what):
     if os.path.commonpath([str(root), real]) != str(root):
         raise Missing(f'the {what} {path} resolves to {real}, outside the selected tool root {root}: refused')
     return real
+
+
+def host_env(env=None):
+    env = dict(os.environ if env is None else env)
+    root = selected()
+    gconv = root / 'host-loader/usr/lib/x86_64-linux-gnu/gconv'
+    if str(root) != '/' and gconv.is_dir() and not gconv.is_symlink():
+        env['GCONV_PATH'] = str(gconv)
+    return env
 
 
 HOST_RUN = ('WL=$1 WL_TOOLROOT=$2; shift 2; . "$WL/tools/toolroot-select.sh"; toolroot_select || exit 1; '

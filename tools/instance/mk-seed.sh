@@ -31,11 +31,14 @@ MCOPY=$(toolroot_program usr/bin/mcopy "mcopy (mtools)" && echo .) || exit 1
 MCOPY=${MCOPY%?}; MCOPY=${MCOPY%?}
 MMD=$(toolroot_program usr/bin/mmd "mmd (mtools)" && echo .) || exit 1
 MMD=${MMD%?}; MMD=${MMD%?}
+# The root's programs with the root's character set modules (codepage 850; toolroot_host_env),
+# in a subshell: the machine's programs of this script are not given them.
+root_run() { ( toolroot_host_env; exec "$@" ); }
 
 mkdir -p "$OUT"
 rm -f "$SEED"
 truncate -s 4M "$SEED"
-"$MKFS_VFAT" -n CIDATA "$SEED" >/dev/null
+root_run "$MKFS_VFAT" -n CIDATA "$SEED" >/dev/null
 
 # A new instance id makes cloud-init treat the disk it meets as a first boot.
 STAGE="$INSTANCE_SCRATCH/seed"
@@ -45,7 +48,7 @@ printf 'instance-id: way-instance-%s\nlocal-hostname: way-instance\n' "$(date +%
 
 MTOOLS_SKIP_CHECK=1
 export MTOOLS_SKIP_CHECK
-"$MCOPY" -i "$SEED" "$STAGE/meta-data" "$INSTANCE_SEED/user-data" "$INSTANCE_SEED/network-config" ::
-"$MMD" -i "$SEED" ::way
-"$MCOPY" -o -i "$SEED" "$INSTANCE_GUEST"/* ::way/
+root_run "$MCOPY" -i "$SEED" "$STAGE/meta-data" "$INSTANCE_SEED/user-data" "$INSTANCE_SEED/network-config" ::
+root_run "$MMD" -i "$SEED" ::way
+root_run "$MCOPY" -o -i "$SEED" "$INSTANCE_GUEST"/* ::way/
 echo "mk-seed: $SEED"

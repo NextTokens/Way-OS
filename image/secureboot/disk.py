@@ -58,9 +58,11 @@ def esp(raw):
 
 
 def copy_out(raw, source, target):
-    subprocess.run([mcopy(), '-o', '-i', esp(raw), '::' + source, str(target)], check=True)
+    subprocess.run([mcopy(), '-o', '-i', esp(raw), '::' + source, str(target)], check=True,
+                   env=toolroot_select.host_env())
 
 
 def copy_in(raw, source, target):
     private(source)
-    subprocess.run([mcopy(), '-o', '-i', esp(raw), str(source), '::' + target], check=True)
+    subprocess.run([mcopy(), '-o', '-i', esp(raw), str(source), '::' + target], check=True,
+                   env=toolroot_select.host_env())

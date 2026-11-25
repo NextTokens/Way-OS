@@ -629,6 +629,11 @@ def mtools_case(work, tool, how):
     if root.exists():
         shutil.rmtree(root)
     (root / 'usr/bin').mkdir(parents=True)
+    # The real root's character set modules, copied (its mtools needs codepage 850; the check
+    # names this root's folder as GCONV_PATH: tools/toolroot_select.py host_env).
+    gconv = 'host-loader/usr/lib/x86_64-linux-gnu/gconv'
+    if (real / gconv).is_dir():
+        shutil.copytree(real / gconv, root / gconv, symlinks=True)
     for name in ('mdir', 'mtype'):
         program = root / 'usr/bin' / name
         if name != tool:

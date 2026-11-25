@@ -1204,6 +1204,8 @@ def run_tool(argv, writes, cwd, env=None):
     if tool in ROOT_TOOLS:
         try:
             argv = [toolroot_select.program(ROOT_TOOLS[tool], f'{tool} (mtools)'), *argv[1:]]
+            # The root's character set modules (codepage 850): toolroot_select.host_env().
+            env = toolroot_select.host_env(env)
         except toolroot_select.Missing:
             raise ToolFailed(tool, 'is not in the selected tool root') from None
     try:

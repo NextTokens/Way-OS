@@ -239,8 +239,10 @@ def fat_image(path, files, size=40 * MIB):
     with open(path, 'wb') as target:
         target.truncate(size)
     import toolroot_select  # pylint: disable=import-outside-toplevel
+    # The root's character set modules (codepage 850) for its dosfstools and mtools.
+    host = toolroot_select.host_env()
     run(toolroot_select.program('usr/sbin/mkfs.vfat', 'mkfs.vfat (dosfstools)'),
-        '-F', '32', '-s', '1', '-S', '512', '-i', '57415931', path)
+        '-F', '32', '-s', '1', '-S', '512', '-i', '57415931', path, env=host)
     mmd = toolroot_select.program('usr/bin/mmd', 'mmd (mtools)')
     mcopy = toolroot_select.program('usr/bin/mcopy', 'mcopy (mtools)')
     made = set()
@@ -250,10 +252,10 @@ def fat_image(path, files, size=40 * MIB):
         for depth in range(1, len(parts)):
             folder = '/'.join(parts[:depth])
             if folder not in made:
-                run(mmd, '-i', path, '::/' + folder)
+                run(mmd, '-i', path, '::/' + folder, env=host)
                 made.add(folder)
         holder.write_bytes(data)
-        run(mcopy, '-o', '-i', path, holder, '::/' + '/'.join(parts))
+        run(mcopy, '-o', '-i', path, holder, '::/' + '/'.join(parts), env=host)
     holder.unlink(missing_ok=True)
     return Path(path)
 

@@ -41,6 +41,10 @@ def toolroot_env():
     if lib_dirs:
         existing = env.get('LD_LIBRARY_PATH')
         env['LD_LIBRARY_PATH'] = os.pathsep.join(lib_dirs + ([existing] if existing else []))
+    # The root's character set modules (codepage 850, for its dosfstools and mtools).
+    gconv = TOOLROOT / 'host-loader/usr/lib/x86_64-linux-gnu/gconv'
+    if gconv.is_dir():
+        env['GCONV_PATH'] = str(gconv)
     return env
 
 
@@ -336,9 +340,9 @@ def crafted_fat_test(check, work):
     uki.write_bytes(pe)
     partition = volume('uki')
     subprocess.run([str(mtools / 'mmd'), '-i', str(partition), '::/EFI', '::/EFI/Linux'],
-                   check=True, stdout=subprocess.DEVNULL)
+                   check=True, stdout=subprocess.DEVNULL, env=tr_env)
     subprocess.run([str(mtools / 'mcopy'), '-i', str(partition), str(uki),
-                    '::/EFI/Linux/WAY.EFI'], check=True, stdout=subprocess.DEVNULL)
+                    '::/EFI/Linux/WAY.EFI'], check=True, stdout=subprocess.DEVNULL, env=tr_env)
     image = fixture_disk(partition, work, 'fat-uki')
     seen = []
     patterns = [('hidden', b'UKI_SECTION_NEEDLE', 'utf-8'),
@@ -404,9 +408,9 @@ def crafted_fat_test(check, work):
     plain.write_bytes(b'ordinary file')
     partition = volume('no-uki')
     subprocess.run([str(mtools / 'mmd'), '-i', str(partition), '::/EFI', '::/EFI/Linux'],
-                   check=True, stdout=subprocess.DEVNULL)
+                   check=True, stdout=subprocess.DEVNULL, env=tr_env)
     subprocess.run([str(mtools / 'mcopy'), '-i', str(partition), str(plain),
-                    '::/EFI/Linux/PLAIN.TXT'], check=True, stdout=subprocess.DEVNULL)
+                    '::/EFI/Linux/PLAIN.TXT'], check=True, stdout=subprocess.DEVNULL, env=tr_env)
     try:
         list(check.compressed_image_files(fixture_disk(partition, work, 'no-uki'), work,
                                           require_kernel='installed'))
@@ -502,7 +506,7 @@ def crafted_fat_test(check, work):
 
     partition = volume('renamed-pe')
     subprocess.run([str(mtools / 'mcopy'), '-i', str(partition), str(uki),
-                    '::/BOOTDATA.BIN'], check=True, stdout=subprocess.DEVNULL)
+                    '::/BOOTDATA.BIN'], check=True, stdout=subprocess.DEVNULL, env=tr_env)
     kinds = [kind for _, kind, _, _ in
              check.compressed_image_files(fixture_disk(partition, work, 'renamed-pe'), work)]
     assert kinds.count('kernel') == 1 and kinds.count('initrd') == 1
@@ -534,7 +538,7 @@ def crafted_fat_test(check, work):
     bomb_uki.write_bytes(bomb_pe)
     partition = volume('normal-limit-bomb')
     subprocess.run([str(mtools / 'mcopy'), '-i', str(partition), str(bomb_uki),
-                    '::/BOMB.EFI'], check=True, stdout=subprocess.DEVNULL)
+                    '::/BOMB.EFI'], check=True, stdout=subprocess.DEVNULL, env=tr_env)
     found_bomb = False
     image = fixture_disk(partition, work, 'normal-limit-bomb')
     for path, kind, label, extracted_work in check.compressed_image_files(image, work):
@@ -553,7 +557,7 @@ def crafted_fat_test(check, work):
     source = work / 'small'
     source.write_bytes(b'x')
     subprocess.run([str(mtools / 'mcopy'), '-i', str(partition), str(source),
-                    '::/TRAVEL.TXT'], check=True, stdout=subprocess.DEVNULL)
+                    '::/TRAVEL.TXT'], check=True, stdout=subprocess.DEVNULL, env=tr_env)
     reader = check.VfatReader(partition, check.ExpansionBudget(work))
     root_offset = reader.data_start + (reader.root - 2) * reader.cluster_size
     with partition.open('r+b') as stream:
@@ -571,7 +575,7 @@ def crafted_fat_test(check, work):
 
     partition = volume('long-chain')
     subprocess.run([str(mtools / 'mcopy'), '-i', str(partition), str(source),
-                    '::/SMALL.TXT'], check=True, stdout=subprocess.DEVNULL)
+                    '::/SMALL.TXT'], check=True, stdout=subprocess.DEVNULL, env=tr_env)
     reader = check.VfatReader(partition, check.ExpansionBudget(work))
     first, size, _ = next(reader.files())
     free = next(number for number in range(2, reader.clusters + 2)
@@ -593,7 +597,7 @@ def crafted_fat_test(check, work):
     assert not target.exists()
     partition = volume('cyclic-chain')
     subprocess.run([str(mtools / 'mcopy'), '-i', str(partition), str(source),
-                    '::/SMALL.TXT'], check=True, stdout=subprocess.DEVNULL)
+                    '::/SMALL.TXT'], check=True, stdout=subprocess.DEVNULL, env=tr_env)
     reader = check.VfatReader(partition, check.ExpansionBudget(work))
     first, size, _ = next(reader.files())
     with partition.open('r+b') as stream:
@@ -612,7 +616,7 @@ def crafted_fat_test(check, work):
     partition = volume('cross-link')
     for name in ('FIRST.TXT', 'SECOND.TXT'):
         subprocess.run([str(mtools / 'mcopy'), '-i', str(partition), str(source),
-                        f'::/{name}'], check=True, stdout=subprocess.DEVNULL)
+                        f'::/{name}'], check=True, stdout=subprocess.DEVNULL, env=tr_env)
     reader = check.VfatReader(partition, check.ExpansionBudget(work))
     files = {names[-1]: first for first, _, names in reader.files()}
     root_offset = reader.data_start + (reader.root - 2) * reader.cluster_size
@@ -634,7 +638,7 @@ def crafted_fat_test(check, work):
 
     partition = volume('directory-cycle')
     subprocess.run([str(mtools / 'mmd'), '-i', str(partition), '::/DIR1'],
-                   check=True, stdout=subprocess.DEVNULL)
+                   check=True, stdout=subprocess.DEVNULL, env=tr_env)
     reader = check.VfatReader(partition, check.ExpansionBudget(work))
     root_offset = reader.data_start + (reader.root - 2) * reader.cluster_size
     with partition.open('r+b') as stream:
@@ -654,7 +658,7 @@ def crafted_fat_test(check, work):
 
     partition = volume('bad-long-name')
     subprocess.run([str(mtools / 'mcopy'), '-i', str(partition), str(source),
-                    '::/long-fixture-name.txt'], check=True, stdout=subprocess.DEVNULL)
+                    '::/long-fixture-name.txt'], check=True, stdout=subprocess.DEVNULL, env=tr_env)
     reader = check.VfatReader(partition, check.ExpansionBudget(work))
     root_offset = reader.data_start + (reader.root - 2) * reader.cluster_size
     with partition.open('r+b') as stream:
@@ -673,7 +677,7 @@ def crafted_fat_test(check, work):
 
     partition = volume('stray-dot')
     subprocess.run([str(mtools / 'mcopy'), '-i', str(partition), str(source),
-                    '::/SMALL.TXT'], check=True, stdout=subprocess.DEVNULL)
+                    '::/SMALL.TXT'], check=True, stdout=subprocess.DEVNULL, env=tr_env)
     reader = check.VfatReader(partition, check.ExpansionBudget(work))
     root_offset = reader.data_start + (reader.root - 2) * reader.cluster_size
     with partition.open('r+b') as stream:

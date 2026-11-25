@@ -144,13 +144,14 @@ guest_run() { # <case> <stand-in step status>
     mkdir -p "$g/payload" "$g/results" "$g/bin"
     sed "s|^P=/way/payload\$|P=$g/payload|" tools/debvm/guest-demonstrate.sh > "$g/run.sh"
     printf 'WL_INSTANCE_DIST=debian\nWL_INSTANCE_USER=debian\n' > "$g/payload/.way-base"
-    cat > "$g/payload/.way-apt-snapshot.sh" <<EOF
+    snap=$(printf '%04d%02d%02dT%06dZ' 2026 11 18 0)
+cat > "$g/payload/.way-apt-snapshot.sh" <<EOF
 echo "snapshot \$*" >> "$g/calls"
 mkdir -p "\$WAY_RESULTS/archive-indexes"
-echo 'debian/trixie 20261118T000000Z 0000 date key file' > "\$WAY_RESULTS/archive-indexes.txt"
+echo 'debian/trixie $snap 0000 date key file' > "\$WAY_RESULTS/archive-indexes.txt"
 : > "\$WAY_RESULTS/archive-indexes/file"
-echo 'WAY-ARCHIVE index debian/trixie import=20261118T000000Z sha256=0000 date=x signer=y'
-echo 'WAY-ARCHIVE snapshot=20261118T000000Z'
+echo 'WAY-ARCHIVE index debian/trixie import=$snap sha256=0000 date=x signer=y'
+echo 'WAY-ARCHIVE snapshot=$snap'
 exit $2
 EOF
     printf '#!/bin/sh\necho "default via 10.0.2.2 dev eth0"\n' > "$g/bin/ip"

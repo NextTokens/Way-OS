@@ -12,10 +12,13 @@
 # suites themselves. A suite named by several documents runs once. Inside the VM nothing is
 # wrapped in the lane: the VM is the lane (the host holds it for the whole run), its steps run one
 # at a time, and a command that takes the lane itself (its document says so) takes the VM's own.
-# The first boot of the image, the scripts' first fetches, the instance (way-instance.md).
+# The first boot of the image, the scripts' first fetches, the kernel variants' and this tool's own
+# host tests (kernel/README.md, tools/debvm/README.md), the instance (way-instance.md).
 py313	python3 -I -B /way/payload/py313-check.py .
 toolroot	sh tools/fetch-toolroot.sh
 kernel-source	WL_KERNEL_OFFLINE=1 sh tools/fetch-kernel.sh && git -C linux am -q "$PWD"/kernel/series/*.patch && WL_KERNEL_OFFLINE=1 sh tools/check-series.sh
+variants-selftest	sh tests/way-variants/selftest.sh
+debvm-host-test	sh tests/way-debvm/host-test.sh
 instance-kernel	sh tools/kernel-variant.sh instance
 instance-base	sh tools/instance/prepare.sh
 instance-gate	sh tools/instance/run-instance.sh tools/instance/payloads/gate
@@ -35,6 +38,7 @@ image-walk-checks	python3 tests/way-image/walk_checks_test.py
 image-preview-kernels	python3 tests/way-image/preview_kernels_test.py
 image-purge-plan	python3 tests/way-image/purge_plan_test.py
 image-audit-check	python3 tests/way-image/audit_check_test.py
+image-product-kernel	python3 tests/way-image/product_kernel_test.py
 packages-run	sh tests/way-packages/run.sh
 brand-run	sh tests/way-brand/run.sh
 phrase-run	sh tests/way-phrase/run.sh
@@ -90,7 +94,7 @@ lsm-routes	sh tests/way-lsm/run.sh routes
 lsm-kunit	sh tests/way-lsm/run.sh kunit
 lsm-off	sh tests/way-lsm/run.sh off
 redteam-rt	sh tests/way-redteam/run-rt.sh normal
-redteam4-routes	sh tests/way-redteam4/run.sh routes
+redteam4-all	sh tests/way-redteam4/run.sh all
 audit-normal	sh tests/way-audit/run.sh normal
 audit-tamper	sh tests/way-audit/run.sh tamper
 audit-notpm	sh tests/way-audit/run.sh notpm
@@ -107,6 +111,7 @@ decide-run	sh tests/way-decide/run.sh
 decide-regressions	sh tests/way-decide/regressions.sh
 hook-test	sh tests/way-hook/run.sh test
 hook-measure	sh tests/way-hook/run.sh measure
+hook-compare-off	WL_KERNEL_OUT="$(sh tools/kernel-variant.sh hook)" python3 tests/way-hook/compare-off.py
 store-host	sh hosttests/way-store/run.sh
 store-run	sh tests/way-store/run.sh
 store-regressions	sh tests/way-store/regressions.sh

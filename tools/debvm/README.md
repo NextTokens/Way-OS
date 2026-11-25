@@ -37,7 +37,7 @@ lane, or with the drive above 75%; run B is ended when the drive passes 85%.
 ```sh
 # Run A (10-20 min): the layer debvm-host-<digest>, the record of every package and version.
 flock -x local/locks/lane-heavy.lock prlimit --core=1:1 -- sh tools/debvm/make-vm.sh
-# Run B (25-45 h, bounded at 60 h): the demonstration of main, 201 steps.
+# Run B (26-47 h, bounded at 60 h): the demonstration of main, 205 steps.
 flock -x local/locks/lane-heavy.lock prlimit --core=1:1 -- sh tools/debvm/demonstrate.sh
 ```
 
@@ -92,6 +92,8 @@ Left out, each with its reason:
 | way-prompt.md | `WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT=way-prompt ... payloads/way-prompt-prepare` | the earlier base's one-step layer; on the Debian base the layer is made in two steps (`tests/way-prompt/provision-layer.sh`, its usage): the steps `prompt-layer` (into `way-prompt-cage`) and `prompt-provision-layer` |
 | tests/way-redteam/README.md | `sh tests/way-redteam/run.sh suites` | the existing LSM, audit and consent suites: the steps `lsm-normal`, `audit-notpm`, `consent-normal` |
 | tests/way-redteam2/README.md | `WL_RT2_GROUPS="wedge handoff" sh tests/way-redteam2/run.sh normal` | a subset of the step `redteam2-normal` |
+| way-lsm.md, tests/way-redteam4/README.md | `sh tests/way-redteam4/run.sh routes` (and `audit`, `audit-cross`, one case each) | cases of the step `redteam4-all`, `sh tests/way-redteam4/run.sh all`, the README's command: all twelve, on the coverage variant |
+| tests/way-redteam4/README.md | `sh tests/way-redteam4/build.sh` | the battery's earlier private build (`local/build/kernel-way-coverage`, the dev base and its fragment, made here by hand); the default path boots the `coverage` variant of `kernel/variants.conf`, the same fragments, built by `tools/kernel-variant.sh` (`tests/way-reprobuild/kernel_builder_test.py` runs build.sh only against a stand-in builder) |
 | way-ask.md | `sh tests/way-ask/units-test.sh` | run by `tests/way-ask/serve_test.py` (line 1056), which the steps `ask-run` and `host-tools` run |
 | way-secureboot.md, way-image.md | `sh tests/way-image/run.sh` once more, `sh image/build.sh` again | the steps `image-walk` and `image-build` |
 | way-reprobuild.md | `sh tools/fetch-toolroot.sh` | the step `toolroot` |

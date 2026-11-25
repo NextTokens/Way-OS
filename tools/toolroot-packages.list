@@ -66,6 +66,10 @@ e2fsprogs
 libext2fs2t64
 libcom-err2
 libss2
+# The library mke2fs -d - opens for a tar stream (dlopen of libarchive.so.13; its own needs are
+# this section's and [host-loader]'s): on the root's own loader it is found in the root or not
+# at all, never taken from the machine.
+libarchive13t64
 mtools
 dosfstools
 fsverity

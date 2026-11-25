@@ -337,6 +337,36 @@ if ( . tools/debvm/common.sh; debvm_remove_disks "$r/marker" "$r/instance" "$r/l
 else
     { tail -n 2 "$r/log" 2> /dev/null || :; }; ls -A "$r/instance"; bad "the removal removes a run's folder whole"
 fi
+# A marker that is a FIFO is refused at once (opened O_NONBLOCK), and a marker path that is not
+# UTF-8 is named in the log without the remover failing.
+mkfifo "$r/fifo"
+if ! timeout 30 env WL="$WL" sh -c '. "$WL/tools/debvm/common.sh"; debvm_remove_disks "$1" "$2" "$3"' x \
+        "$r/fifo" "$r/instance" "$r/log" > /dev/null && tail -n 1 "$r/log" | grep -q 'is not a regular file'; then
+    ok "the removal refuses a marker that is a FIFO, without waiting on it"
+else
+    { tail -n 1 "$r/log" 2> /dev/null || :; }; bad "the removal refuses a marker that is a FIFO"
+fi
+odd=$(printf '%s/odd-\377' "$r")
+mkdir -p "$odd"
+printf '%s\n' "$odd/instance/$run-6" > "$odd/marker"
+if ! ( . tools/debvm/common.sh; debvm_remove_disks "$odd/marker" "$r/instance" "$r/log" ) > /dev/null &&
+    tail -n 1 "$r/log" | grep -q '^debvm: the disks named in .* are left, refused: ' && [ -f "$odd/marker" ]; then
+    ok "the removal names a marker path that is not UTF-8 in the log, and refuses it"
+else
+    { tail -n 1 "$r/log" 2> /dev/null || :; }; bad "the removal names a marker path that is not UTF-8"
+fi
+# The review's races and collisions (tests/way-debvm/remove-race.py), on the remover itself as
+# debvm_remove_disks runs it: a parent of the instance folder swapped with a link to an outside
+# folder, and the run folder swapped with a link to an outside folder while an entry lies at the
+# earlier remover's quarantine name, 200 attempts each against a thread that swaps without pause;
+# and an empty folder, a file and a link at that name. Nothing outside the run folder is removed.
+for race in parent-swap leaf-swap collision; do
+    if line=$(python3 -I -B tests/way-debvm/remove-race.py "$WL" "$r/race" "$WL/tools/debvm/remove-disks.py" "$race" 200); then
+        ok "the removal under the $race case: ${line#remove-race: $race: }"
+    else
+        echo "$line"; bad "the removal under the $race case"
+    fi
+done
 stop_case unreadable unreadable
 d=$S/unreadable
 if [ "$status" -eq 143 ] && qemu_gone "$d" && cleaned "$d" && grep -q 'cannot be read' "$d/watch.log"; then

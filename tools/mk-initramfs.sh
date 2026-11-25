@@ -68,7 +68,9 @@ elif [ -n "$WL_TOOLROOT_SELECTED" ] && [ -f "$WL_TOOLROOT_SELECTED/usr/bin/busyb
 else
     fail "the selected tool root $WL_TOOLROOT_SELECTED has no BusyBox: run sh tools/fetch-toolroot.sh"
 fi
-file -L "$BUSYBOX" | grep -q "statically linked" || fail "$BUSYBOX is not a static binary"
+# Static by the selected tool root's own readelf (toolroot_static_program; the guest's own system in
+# a builder guest), never the machine's file: a clean Debian machine has no file.
+toolroot_static_program "$BUSYBOX" || fail "$BUSYBOX is not a static binary"
 echo "mk-initramfs: busybox $BUSYBOX sha256 $(sha256sum < "$BUSYBOX" | cut -d' ' -f1)"
 
 # The C compiler of the first process is the selected tool root's GCC through

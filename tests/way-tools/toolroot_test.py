@@ -541,6 +541,21 @@ def stand_in_compiler(root):
     return driver
 
 
+def stand_in_readelf(root):
+    """The made-up tool root's readelf: the REAL Debian tool root's, by absolute path with its
+    library folder, as tools/toolroot-select.sh's toolroot_static_program runs a root's readelf
+    (never the machine's: a clean Debian machine has no binutils)."""
+    real = REAL_ROOT.resolve()
+    tool = root / 'usr/bin/x86_64-linux-gnu-readelf'
+    tool.parent.mkdir(parents=True, exist_ok=True)
+    (root / 'usr/lib/x86_64-linux-gnu').mkdir(parents=True, exist_ok=True)
+    tool.write_text('#!/bin/sh\n'
+                    f'LD_LIBRARY_PATH={real}/usr/lib/x86_64-linux-gnu exec {real}/usr/bin/x86_64-linux-gnu-readelf "$@"\n',
+                    encoding='ascii')
+    tool.chmod(0o755)
+    return tool
+
+
 def stand_in_rustc(root):
     """A stand-in for the tool root's rustc and its standard library: records its arguments
     and the variables it was given, and compiles nothing."""
@@ -613,6 +628,8 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
         cls.debian = cls.repo / 'local/toolroot-debian'
         (cls.debian / 'usr/bin').mkdir(parents=True)
         stand_in_compiler(cls.debian)
+        # mk-initramfs.sh judges BusyBox static with the selected root's readelf.
+        stand_in_readelf(cls.debian)
         (cls.repo / 'local/toolroot/usr/bin').mkdir(parents=True)
 
     @classmethod
@@ -700,6 +717,40 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
             self.assertFalse(image.exists())
         finally:
             driver.with_name('moved-away').rename(driver)
+
+    def test_dynamic_busybox_is_refused(self):
+        # A dynamically linked program as BusyBox, judged by the selected root's readelf: refused
+        # before the compiler runs or an image is written.
+        shutil.copy2(self.static, self.debian / 'usr/bin/busybox')
+        dynamic = Path(self.tmp.name) / 'dynamic-busybox'
+        shutil.copy2(REAL_ROOT / 'usr/bin/mtools', dynamic)
+        image = self.repo / 'local/build/initramfs-busybox-case.cpio.gz'
+        if image.exists():
+            image.unlink()
+        result = self.pack({'WL_BUSYBOX': str(dynamic), 'WL_TOOLROOT': 'local/toolroot-debian'})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('not a statically linked executable', result.stderr)
+        self.assertIn(f'{dynamic} is not a static binary', result.stderr)
+        self.assertNotIn('mk-initramfs: busybox ', result.stdout)
+        self.assertFalse(image.exists())
+
+    def test_debian_root_without_readelf_fails(self):
+        # A root with BusyBox and no readelf: the static check fails closed with the fetcher's line.
+        shutil.copy2(self.static, self.debian / 'usr/bin/busybox')
+        readelf = self.debian / 'usr/bin/x86_64-linux-gnu-readelf'
+        readelf.rename(readelf.with_name('readelf-moved-away'))
+        image = self.repo / 'local/build/initramfs-busybox-case.cpio.gz'
+        if image.exists():
+            image.unlink()
+        try:
+            result = self.pack({'WL_TOOLROOT': 'local/toolroot-debian'})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('has no readelf (binutils)', result.stderr)
+            self.assertIn('run sh tools/fetch-toolroot.sh', result.stderr)
+            self.assertNotIn('mk-initramfs: busybox ', result.stdout)
+            self.assertFalse(image.exists())
+        finally:
+            readelf.with_name('readelf-moved-away').rename(readelf)
 
     def test_debian_root_without_busybox_fails(self):
         image = self.repo / 'local/build/initramfs-busybox-case.cpio.gz'

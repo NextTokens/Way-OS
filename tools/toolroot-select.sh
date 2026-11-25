@@ -20,6 +20,13 @@
 # toolroot_library <folder inside the tool root> <what>
 #   Prints the PHYSICAL path of a folder of the selected tool root (a library folder a program
 #   is run with), once it lies inside the root; fails as toolroot_program does.
+# toolroot_static_program <file>
+#   Status 0 when <file> is a statically linked ELF executable, as the selected tool root's own
+#   readelf (binutils, by toolroot_program, with that root's library folder; the guest's own in a
+#   builder guest, whose root is /) reads it: type EXEC, no program interpreter (PT_INTERP) and no
+#   needed library (DT_NEEDED). Never the machine's file or readelf: a clean Debian machine has
+#   neither. Fails (one stderr line, status 1) when the root has no readelf, when readelf cannot
+#   read the file or complains about it, and when the file is not static.
 # toolroot_machine_program <name> [folder to skip]
 #   Prints the machine's <name> from PATH, as the PATH entry (not its link target), skipping
 #   every candidate whose PHYSICAL path is in the given folder (a wrapper's own, also
@@ -84,6 +91,24 @@ toolroot_library() {
         return 1
     fi
     printf '%s\n' "$toolroot_real"
+}
+
+toolroot_static_program() {
+    toolroot_readelf=$(toolroot_program usr/bin/x86_64-linux-gnu-readelf 'readelf (binutils)') || return 1
+    toolroot_readelf_lib=$(toolroot_library usr/lib/x86_64-linux-gnu 'library folder') || return 1
+    toolroot_elf=$(LD_LIBRARY_PATH=$toolroot_readelf_lib "$toolroot_readelf" -W -h -l -d -- "$1" 2>&1) || {
+        echo "$1: not read as an ELF file by $toolroot_readelf: refused" >&2
+        return 1
+    }
+    case "$toolroot_elf" in
+        *"readelf: "*) echo "$1: $toolroot_readelf complains about it: refused" >&2; return 1 ;;
+    esac
+    printf '%s\n' "$toolroot_elf" | grep -Eq '^ +Type: +EXEC ' &&
+        ! printf '%s\n' "$toolroot_elf" | grep -Eq '^ +INTERP ' &&
+        ! printf '%s\n' "$toolroot_elf" | grep -q '(NEEDED)' || {
+        echo "$1: not a statically linked executable (by $toolroot_readelf: type EXEC, no PT_INTERP, no DT_NEEDED)" >&2
+        return 1
+    }
 }
 
 toolroot_machine_program() {

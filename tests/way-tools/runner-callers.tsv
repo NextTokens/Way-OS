@@ -29,6 +29,7 @@ tests/way-image/index-control.sh	1	control	a negative control: the run must fail
 tests/way-image/kiosk-control.sh	1	control	a negative control: the run must fail, with the product's FAILED line on its console
 tests/way-image/regressions.sh	2	mention	checks that the stage holds tools/run-vm.sh (git ls-files, test -f); its suites boot through vm_boot
 tests/way-image/scheduler-control.sh	1	control	a negative control: the run must fail, with the product's FAILED line on its console
+tests/way-image/shipped_qcow2_test.py	1	mention	classifies the runner among the qcow2 writers (its overlay is no shipped qcow2); runs nothing
 tests/way-kshutdown/run.sh	1	own-evidence	the runner fails such a run by design; judge.py and judge-log.sh on this run's output
 tests/way-linkpolicy/debian.sh	1	own-evidence	NOT A GUEST LINE: measured.sh on the results of the run its PASS line names alone (a stale run folder passes it)
 tests/way-linkpolicy/drain.sh	1	own-evidence	the guest's PASS line in this run's output
@@ -89,6 +90,7 @@ tests/way-tools/survivor-instance.sh	1	fixture	a control of the runner's own ver
 tests/way-tools/toolroot_test.py	1	mention	names the runner in a table or text it checks; runs nothing
 tests/way-w1/regressions.sh	2	mention	checks that the stage holds tools/run-vm.sh (git ls-files, test -f); its suites boot through vm_boot
 tools/build-kernel-guest.sh	2	own-evidence	THE STATUS ALONE in its prepare step (the kept disk, no guest line); its build reads the results of the run its PASS line names
+tools/builder_guest.py	2	mention	its docstring names the runner that stages the payload token and the .way-base record; runs nothing
 tools/instance/debian/pin-update.sh	1	control	the pin update: the run fails by design; reads the indexes it brought back
 tools/instance/guest-lines.sh	2	runner	the helper that runs both runners and judges a boot on its guest's lines
 tools/instance/run-instance.sh	1	runner	the runner itself (its usage line)

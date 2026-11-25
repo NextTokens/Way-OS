@@ -827,6 +827,56 @@ def main():
                 verdict = refused(code, text, hits, 'not a statically linked executable') and 'not found' not in text
             check(f"the static check with PATH the root's usr/bin alone {'takes' if good else 'refuses'} {label}, "
                   'nothing trapped', verdict, f'status {code}, trapped {hits}: {text}')
+        # The parser fails safe: readelf's lines as a made-up root's readelf prints them (its output
+        # from WAY_TEST_READELF_OUT), with tabs, carriage returns and mixed blanks. A sign of a
+        # linked program anywhere refuses; an indented "Type: EXEC" with any blanks is taken. Run
+        # by dash and by bash, PATH the made-up root's usr/bin and the trap alone.
+        crafted = work / 'crafted-readelf-root'
+        (crafted / 'usr/lib/x86_64-linux-gnu').mkdir(parents=True)
+        (crafted / 'usr/bin').mkdir(parents=True)
+        (crafted / 'usr/bin/x86_64-linux-gnu-readelf').write_text('#!/bin/sh\nprintf %s "$WAY_TEST_READELF_OUT"\n')
+        (crafted / 'usr/bin/x86_64-linux-gnu-readelf').chmod(0o755)
+        header = ('ELF Header:\n  Magic:   7f 45 4c 46 02 01 01 03 00 00 00 00 00 00 00 00\n'
+                  '  Class:                             ELF64\n{type}\n'
+                  '  Machine:                           Advanced Micro Devices X86-64\n\n'
+                  'Elf file type is EXEC (Executable file)\nProgram Headers:\n'
+                  '  Type           Offset   VirtAddr           PhysAddr           FileSiz  MemSiz   Flg Align\n'
+                  '  LOAD           0x000000 0x0000000000400000 0x0000000000400000 0x0006e0 0x0006e0 R   0x1000\n'
+                  '{extra}\n Section to Segment mapping:\n  Segment Sections...\n   00     {sections}\n\n{dynamic}\n')
+        exec_type = '  Type:                              EXEC (Executable file)'
+        static = dict(type=exec_type, extra='', sections='.note.gnu.property .init .text',
+                      dynamic='There is no dynamic section in this file.')
+        def output(**change):
+            return header.format(**dict(static, **change))
+        needed = ('Dynamic section at offset 0x2de0 contains 2 entries:\n  Tag        Type                         Name/Value\n'
+                  '{line}\n 0x0000000000000000 (NULL)                       0x0\n')
+        crafted_cases = (
+            ('an untouched static listing', output(), True),
+            ("a Type line with tabs", output(type='\tType:\tEXEC\t(Executable file)'), True),
+            ("a Type line with blanks mixed and a carriage return", output(type=' \t Type: \t EXEC (Executable file)\r'), True),
+            ("a Type line ending at EXEC", output(type='  Type:\tEXEC'), True),
+            ('a tab before INTERP', output(extra='\tINTERP         0x000318 0x0000000000400318'), False),
+            ('a space and a tab before INTERP', output(extra=' \tINTERP 0x000318 0x0000000000400318'), False),
+            ('a tab after INTERP', output(extra='  INTERP\t0x000318 0x0000000000400318'), False),
+            ('an INTERP line ending in a carriage return', output(extra='  INTERP\r'), False),
+            ('an unindented INTERP', output(extra='INTERP'), False),
+            ('tabs around (NEEDED)', output(dynamic=needed.format(line='\t0x0000000000000001\t(NEEDED)\tShared library: [libc.so.6]')), False),
+            ('a (NEEDED) line ending in a carriage return', output(dynamic=needed.format(line=' 0x0000000000000001 (NEEDED)\r')), False),
+            ('a section named INTERP in a static listing (refused: the safe way)', output(sections='.text INTERP'), False),
+            ('a Type line of DYN with tabs', output(type='\tType:\tDYN (Position-Independent Executable file)'), False),
+            ('a Type line not indented', output(type='Type: EXEC (Executable file)'), False),
+            ('an empty listing', '', False))
+        for shell in ('/bin/dash', '/bin/bash'):
+            for label, listing, good in crafted_cases:
+                code, text, hits = run([shell, '-c', script, 'static', ROOT, root / 'usr/bin/busybox'],
+                                       {'PATH': f'{crafted}/usr/bin:{jail}', 'WL_TOOLROOT': str(crafted),
+                                        'WAY_TEST_READELF_OUT': listing})
+                if good:
+                    verdict = code == 0 and not hits and text.strip() == 'static'
+                else:
+                    verdict = refused(code, text, hits, 'not a statically linked executable') and 'not found' not in text
+                check(f"the static check ({shell.rsplit('/', 1)[1]}) {'takes' if good else 'refuses'} {label}",
+                      verdict, f'status {code}, trapped {hits}: {text!r}')
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print(f'clean-machine test: {"PASS" if not failures else "FAIL"} ({count} cases'

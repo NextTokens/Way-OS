@@ -27,7 +27,8 @@
 #   needed library (DT_NEEDED). Never the machine's file or readelf: a clean Debian machine has
 #   neither. A static-pie program (type DYN) is not static here, as file did not call it
 #   "statically linked". readelf runs with LC_ALL=C and its output is read with shell builtins
-#   alone, so a PATH holding only the root's usr/bin is enough. Fails (one stderr line, status 1)
+#   alone, so a PATH holding only the root's usr/bin is enough; INTERP or (NEEDED) anywhere in it
+#   refuses, so odd formatting can only refuse. Fails (one stderr line, status 1)
 #   when the root has no readelf, when readelf cannot read the file or complains about it, and
 #   when the file is not static.
 # toolroot_machine_program <name> [folder to skip]
@@ -106,25 +107,34 @@ toolroot_static_program() {
     case "$toolroot_elf" in
         *"readelf: "*) echo "$1: $toolroot_readelf complains about it: refused" >&2; return 1 ;;
     esac
-    # Read line by line with the shell's own builtins (case, read, parameter expansion), no grep,
-    # sed or awk: a caller's PATH may hold the tool root's usr/bin alone, which has none. The rules:
-    # a line "<blanks>Type:<blanks>EXEC ..." (the ELF header's type), no line "<blanks>INTERP ..."
-    # (a PT_INTERP program header) and no "(NEEDED)" anywhere (a DT_NEEDED entry).
-    toolroot_exec= toolroot_linked=
+    # Read with the shell's own builtins (case, read, parameter expansion), no grep, sed or awk: a
+    # caller's PATH may hold the tool root's usr/bin alone, which has none. Fail safe: odd
+    # formatting can only refuse. The two signs of a linked program match ANYWHERE in the output,
+    # unanchored: "INTERP" (a PT_INTERP program header) and "(NEEDED)" (a DT_NEEDED entry), whatever
+    # blanks, tabs or carriage returns surround them. A static program can meet them only in a name
+    # (a section named INTERP in the segment mapping, a path), and then it is refused: the safe way.
+    case "$toolroot_elf" in
+        *INTERP* | *"(NEEDED)"*)
+            echo "$1: not a statically linked executable (by $toolroot_readelf: it has a program interpreter or a needed library)" >&2
+            return 1 ;;
+    esac
+    # The one sign of an executable: an indented line "Type:" then "EXEC" (the ELF header's type),
+    # any spaces, tabs or carriage return around the fields.
+    toolroot_exec=
     while IFS= read -r toolroot_line; do
-        case "$toolroot_line" in *"(NEEDED)"*) toolroot_linked=1 ;; esac
-        toolroot_rest=${toolroot_line#"${toolroot_line%%[! ]*}"}
+        toolroot_rest=${toolroot_line#"${toolroot_line%%[![:space:]]*}"}
         [ "$toolroot_rest" != "$toolroot_line" ] || continue
         case "$toolroot_rest" in
-            "INTERP "*) toolroot_linked=1 ;;
-            Type:" "*)
+            Type:[[:space:]]*)
                 toolroot_rest=${toolroot_rest#Type:}
-                case "${toolroot_rest#"${toolroot_rest%%[! ]*}"}" in "EXEC "*) toolroot_exec=1 ;; esac ;;
+                case "${toolroot_rest#"${toolroot_rest%%[![:space:]]*}"}" in
+                    EXEC | EXEC[[:space:]]*) toolroot_exec=1 ;;
+                esac ;;
         esac
     done <<EOF
 $toolroot_elf
 EOF
-    [ -n "$toolroot_exec" ] && [ -z "$toolroot_linked" ] || {
+    [ -n "$toolroot_exec" ] || {
         echo "$1: not a statically linked executable (by $toolroot_readelf: type EXEC, no PT_INTERP, no DT_NEEDED)" >&2
         return 1
     }

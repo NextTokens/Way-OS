@@ -10,18 +10,16 @@ release is `docs/ROADMAP.md`.
 hardware, there is no update mechanism, and the images are test builds: do not rely on it yet.
 `docs/ROADMAP.md` lists what stands between today and a first release.
 
-**The base distribution is changing.** This tree still refers to the old base, Ubuntu 26.04 LTS,
-in several places: the instance and image tooling (`tools/instance/`, `image/`) and the host tool
-root (`tools/fetch-toolroot.sh`), the image's package lists (`image/packages/`), the brand's
-packaging (`brand/`), the tests that boot those guests and the results they record, and the
-screenshots under `tests/*/evidence/`. The published system will be built from *Debian* 13.
+**The base distribution is *Debian* 13.** The test instance (`tools/instance/debian/`,
+`docs/interfaces/way-instance.md`, "Bases"), the kernel builder guest, the host tool root
+(`tools/fetch-toolroot.sh`), the standard, Secure Boot and agentic images and their package lists
+(`image/packages/debian/`, `docs/interfaces/way-image.md`, "The Debian base") and the brand's
+packaging (`brand/`) use *Debian* 13 alone; the old base, Ubuntu 26.04 LTS, has left the build.
 This project is not affiliated with *Debian*, and *Debian* does not endorse it; *Debian* is a
-registered trademark owned by Software in the Public Interest, Inc. The test instance can
-already boot *Debian* 13 beside the old base (`tools/instance/debian/`,
-`docs/interfaces/way-instance.md`, "Bases"), and the standard test image also builds on it
-(`docs/interfaces/way-image.md`, "The Debian base"); the Secure Boot and agentic images do not
-yet, and the old-base preview is kept as the baseline the build based on *Debian* is compared
-against. This is a state of transition, not the intended base. The decisions are in
+registered trademark owned by Software in the Public Interest, Inc. What still refers to the old
+base is its record: the screenshots under `tests/*/evidence/`, taken on it; the baseline record
+`docs/review/baseline-earlier-base.md`, the old-base preview the build based on *Debian* is
+compared against; and passages of the interface documents marked as that base's. The decisions are in
 `docs/DECISIONS.md` (decisions 10, 14 and 15): the screenshots taken on the old base leave the
 tip and its exported history before the source is published, and downloadable images wait for
 the verified build based on *Debian*. `waylinux`, and "WayLinux" in the brand, are a working name; the public name
@@ -106,9 +104,9 @@ kernel, no initramfs, no KVM, no folder) gives its reason and status 2. A caller
 exactly. `sh tools/check-series.sh` checks that
 the series gives exactly the tree the project tests. The other suites are the `run.sh` of each
 `tests/way-<area>/`; heavy ones (instance, image and desktop walks) are described in their
-interface documents. For a guest of your own: `sh tools/build-kernel.sh`, then
-`sh tools/mk-initramfs.sh` (a BusyBox guest; `WL_GUEST_PAYLOAD` adds a test) and
-`sh tools/run-vm.sh`.
+interface documents. For a guest of your own: `sh tools/kernel-variant.sh dev` (built in the
+Debian builder guest, `kernel/README.md`), then `sh tools/mk-initramfs.sh` (a BusyBox guest;
+`WL_GUEST_PAYLOAD` adds a test) and `sh tools/run-vm.sh`.
 
 ### Checks on every push
 

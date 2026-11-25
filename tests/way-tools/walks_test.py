@@ -683,10 +683,11 @@ def main():
         # The check also runs qemu-img by name: tools/toolroot-bin/qemu-img, which follows the
         # selected tool root, so this one carries a copy of the real own-loader section too (copied,
         # never hard-linked to the shared tool root: the wrapper takes only files that lie inside
-        # the selected root).
+        # the selected root; made writable for its owner, as the shared root may be read-only).
         host_run = ROOT / 'local/toolroot-debian/host-run'
         if host_run.is_dir():
             shutil.copytree(host_run.resolve(), work / name / 'host-run', symlinks=True)
+            subprocess.run(['chmod', '-R', 'u+w', '--', str(work / name / 'host-run')], check=True)
         return work / name
 
     def profile_verdict(image, toolroot=None):

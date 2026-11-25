@@ -33,11 +33,8 @@
 #   refuses, so odd formatting can only refuse. Fails (one stderr line, status 1)
 #   when the root has no readelf, when readelf cannot read the file or complains about it, and
 #   when the file is not static.
-# toolroot_machine_program <name> [folder to skip]
-#   Prints the machine's <name> from PATH, as the PATH entry (not its link target), skipping
-#   every candidate whose PHYSICAL path is in the given folder (a wrapper's own, also
-#   through a link from elsewhere), in the selected tool root, or in any checkout's
-#   tools/toolroot-bin.
+# There is no helper that finds the machine's own program: no wrapper hands work to the
+#   machine's compiler, linker or toolchain (docs/DECISIONS.md, decision 22).
 
 # Clear inherited shell functions (e.g. bash BASH_FUNC_cd%% / BASH_FUNC_pwd%% /
 # BASH_FUNC_readlink%%) that could override builtins or commands this helper relies on, and clear
@@ -54,7 +51,7 @@ unset toolroot_cmdline toolroot_default_path toolroot_path \
     toolroot_target toolroot_real toolroot_dir toolroot_base toolroot_rdir \
     toolroot_rc toolroot_inside_py toolroot_py_ok toolroot_prefix \
     toolroot_readelf toolroot_readelf_lib toolroot_elf toolroot_exec \
-    toolroot_line toolroot_rest toolroot_skip \
+    toolroot_line toolroot_rest \
     toolroot_py_ready toolroot_py_root toolroot_py_hphys toolroot_py_prefix \
     toolroot_py_has_libc toolroot_py_has_py toolroot_py_pkg \
     toolroot_py_bdir toolroot_py_libs toolroot_py_ddir toolroot_py_dir \
@@ -224,45 +221,6 @@ EOF
         echo "$1: not a statically linked executable (by $toolroot_readelf: type EXEC, no PT_INTERP, no DT_NEEDED)" >&2
         return 1
     }
-}
-
-toolroot_machine_program() {
-    toolroot_skip=
-    if [ -n "${2:-}" ] && toolroot_skip=$(CDPATH= cd -P -- "$2" 2>/dev/null && pwd -P && echo .); then
-        toolroot_skip=${toolroot_skip%?}
-        toolroot_skip=${toolroot_skip%?}
-    else
-        toolroot_skip=
-    fi
-    # Every PATH component in order, as the shell searches them: an empty one (leading,
-    # trailing or doubled colon) is the current folder. Split by hand: field splitting on ':'
-    # drops a trailing empty field.
-    toolroot_rest=$PATH:
-    while [ -n "$toolroot_rest" ]; do
-        toolroot_dir=${toolroot_rest%%:*}
-        toolroot_rest=${toolroot_rest#*:}
-        [ -n "$toolroot_dir" ] || toolroot_dir=.
-        [ -f "$toolroot_dir/$1" ] && [ -x "$toolroot_dir/$1" ] || continue
-        # Each candidate by physical path: one that is, or leads to, a file of the skipped
-        # folder (the wrapper's own folder, also as the current folder or through a link from
-        # another folder) is skipped.
-        toolroot_real=$(readlink -f -- "$toolroot_dir/$1" && echo .) || continue
-        toolroot_real=${toolroot_real%?}
-        toolroot_real=${toolroot_real%?}
-        case "$toolroot_real" in "$WL_TOOLROOT_SELECTED"/*) continue ;; esac
-        # No checkout's tools/toolroot-bin is the machine's (another checkout's wrapper, reached
-        # through a PATH that selects the tool root, would lead back into a wrapper).
-        case "$toolroot_real" in */tools/toolroot-bin/*) continue ;; esac
-        if [ -n "$toolroot_skip" ]; then
-            case "$toolroot_real" in "$toolroot_skip"/*) continue ;; esac
-        fi
-        # The PATH entry as found, not its target: a multi-call program picks its behaviour
-        # from the name it is run by.
-        printf '%s\n' "$toolroot_dir/$1"
-        return 0
-    done
-    echo "no $1 in PATH" >&2
-    return 1
 }
 
 # toolroot_python_prepare

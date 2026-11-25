@@ -1163,70 +1163,116 @@ class ToolrootCcTest(unittest.TestCase):
             self.assertEqual(result.stderr, '')
             self.assertEqual((self.debian / 'argv').read_text().splitlines()[:2],
                              [f'--sysroot={self.debian}', f'-B{self.debian}/usr/bin/'])
-            # A host tool link: WL_HOST_LINK=1, or a sanitizer: the machine's, said once. The
-            # "machine's" compiler here is a stand-in first on PATH after the wrappers (it marks
-            # its use), so the test never runs the build machine's own compiler.
+            # No host tool link (decision 22): WL_HOST_LINK set, or a sanitizer whose runtime the
+            # tool root lacks, is refused with one line and status 1; the "machine's" compiler
+            # here is a stand-in first on PATH after the wrappers (it marks any use of it), and
+            # it never runs; nor does the tool root's compiler.
             fake_machine = Path(self.tmp.name) / 'machine-bin'
             fake_machine.mkdir(exist_ok=True)
             marker = Path(self.tmp.name) / 'machine-cc-used'
-            machine_stub = fake_machine / 'cc'
-            machine_stub.write_text(f'#!/bin/sh\n: > {marker}\n', encoding='ascii')
-            machine_stub.chmod(0o755)
-            for args, extra, output in ((['-o', 'host-a'], {'WL_HOST_LINK': '1'}, 'host-a'),
-                                        (['-fsanitize=address', '-o', 'host-b'], {}, 'host-b')):
-                argv_file = self.debian / 'argv'
-                if argv_file.exists():
-                    argv_file.unlink()
-                if marker.exists():
-                    marker.unlink()
-                env = {'PATH': f'{self.wrapper_dir}:{fake_machine}:{os.defpath}'}
-                env.update(extra)
-                result = self.run_cc('cc', args + [str(source)], env)
-                self.assertEqual(result.stderr,
-                                 f"toolroot-cc: dynamic link by the machine's compiler: {output}\n")
-                self.assertFalse(argv_file.exists(), args)
-                self.assertTrue(marker.exists(), args)
-            marker.unlink()
-            root_cc = self.debian / 'usr/bin/cc'
-            root_cc.write_text('#!/bin/sh\nexit 42\n', encoding='ascii')
-            root_cc.chmod(0o755)
-            try:
-                path = f'{self.wrapper_dir}:{self.debian}/usr/bin:{fake_machine}:{os.defpath}'
-                result = self.run_cc('cc', ['-o', 'host-root-skip', str(source)],
-                                     {'PATH': path, 'WL_HOST_LINK': '1'})
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stderr,
-                                 "toolroot-cc: dynamic link by the machine's compiler: host-root-skip\n")
-                self.assertTrue(marker.exists())
-            finally:
-                root_cc.unlink()
-            # With the sanitizer runtimes in the tool root, an address/undefined sanitizer link is
-            # the tool root's; a sanitizer whose runtime it lacks stays the machine's, said.
+            for tool in ('cc', 'gcc', 'x86_64-linux-gnu-gcc', 'ld', 'as', 'collect2'):
+                (fake_machine / tool).write_text(f'#!/bin/sh\necho {tool} >> {marker}\n', encoding='ascii')
+                (fake_machine / tool).chmod(0o755)
+            host_link = ("toolroot-bin/{name}: refused: WL_HOST_LINK is set, and it is no longer honoured: "
+                         "no link goes to the machine's compiler (docs/DECISIONS.md, decision 22); unset it\n")
+            no_asan = ("toolroot-bin/{name}: refused: -fsanitize=address: the sanitizer address needs its runtime "
+                       "libasan.so.8 (libasan8), which the tool root {root} does not carry (run sh "
+                       "tools/fetch-toolroot.sh), and the machine's compiler is not used for it (decision 22)\n")
+            no_ubsan = ("toolroot-bin/{name}: refused: -fsanitize=bounds: the sanitizer bounds needs its runtime "
+                        "libubsan.so.1 (libubsan1), which the tool root {root} does not carry (run sh "
+                        "tools/fetch-toolroot.sh), and the machine's compiler is not used for it (decision 22)\n")
+            for name in ('cc', 'gcc', 'x86_64-linux-gnu-gcc'):
+                for args, extra, line in (
+                        (['-o', 'host-a'], {'WL_HOST_LINK': '1'}, host_link),
+                        (['-c', '-o', 'host-c.o'], {'WL_HOST_LINK': '1'}, host_link),
+                        (['-o', 'host-y'], {'WL_HOST_LINK': 'yes'}, host_link),
+                        (['-o', 'host-0'], {'WL_HOST_LINK': '0'}, host_link),
+                        (['--way-resolve'], {'WL_HOST_LINK': '1'}, host_link),
+                        (['-fsanitize=address', '-o', 'host-b'], {}, no_asan),
+                        (['-fsanitize=bounds', '-o', 'host-u'], {}, no_ubsan)):
+                    argv_file = self.debian / 'argv'
+                    if argv_file.exists():
+                        argv_file.unlink()
+                    if marker.exists():
+                        marker.unlink()
+                    env = {'PATH': f'{self.wrapper_dir}:{fake_machine}:{os.defpath}'}
+                    env.update(extra)
+                    result = self.run_cc(name, args + [str(source)], env)
+                    self.assertEqual(result.returncode, 1, (name, args, result.stderr))
+                    self.assertEqual(result.stderr, line.format(name=name, root=self.debian.resolve()),
+                                     (name, args))
+                    self.assertEqual(result.stdout, '', (name, args))
+                    self.assertFalse(argv_file.exists(), (name, args))
+                    self.assertFalse(marker.exists(), (name, args))
+            # An empty WL_HOST_LINK is unset: the link is the tool root's, as above.
+            result = self.run_cc('cc', ['-o', 'host-empty', str(source)],
+                                 {'WL_HOST_LINK': '', 'PATH': f'{self.wrapper_dir}:{fake_machine}:{os.defpath}'})
+            self.assertEqual((result.returncode, result.stderr), (0, ''))
+            self.assertTrue((self.debian / 'argv').exists())
+            self.assertFalse(marker.exists())
+            # With the sanitizer runtimes in the tool root, an address/undefined sanitizer link (and
+            # one of undefined's named checks) is the tool root's; a sanitizer whose runtime it
+            # lacks is refused, naming the sanitizer and its runtime, and nothing else runs.
             lib = self.debian / 'usr/lib/x86_64-linux-gnu'
             lib.mkdir(parents=True, exist_ok=True)
             for runtime in ('libasan.so.8', 'libubsan.so.1'):
                 (lib / runtime).write_bytes(b'')
             try:
-                argv_file = self.debian / 'argv'
-                if argv_file.exists():
+                for flags in (['-fsanitize=address,undefined'], ['-fsanitize=address', '-fsanitize=undefined'],
+                              ['-fsanitize=bounds,shift']):
+                    argv_file = self.debian / 'argv'
+                    if argv_file.exists():
+                        argv_file.unlink()
+                    result = self.run_cc('cc', flags + ['-o', 'san-a', str(source)],
+                                         {'WL_TOOLROOT': 'local/toolroot-debian'})
+                    self.assertEqual((result.returncode, result.stderr), (0, ''), flags)
+                    self.assertTrue(argv_file.exists(), flags)
                     argv_file.unlink()
-                result = self.run_cc('cc', ['-fsanitize=address,undefined', '-o', 'san-a', str(source)],
-                                     {'WL_TOOLROOT': 'local/toolroot-debian'})
-                self.assertEqual(result.stderr, '')
-                self.assertTrue(argv_file.exists())
-                argv_file.unlink()
-                # The next cc on PATH takes it: the stand-in, never the build machine's compiler.
-                if marker.exists():
-                    marker.unlink()
-                result = self.run_cc('cc', ['-fsanitize=thread', '-o', 'san-t', str(source)],
-                                     {'WL_TOOLROOT': 'local/toolroot-debian',
-                                      'PATH': f'{self.wrapper_dir}:{fake_machine}:{os.defpath}'})
-                self.assertEqual(result.stderr, "toolroot-cc: dynamic link by the machine's compiler: san-t\n")
-                self.assertFalse(argv_file.exists())
-                self.assertTrue(marker.exists())
+                refused = ("toolroot-bin/cc: refused: {flag}: the sanitizer {san} needs its runtime {rt} ({pkg}), "
+                           "which tools/toolroot-packages.list does not fetch into the tool root, and the "
+                           "machine's compiler is not used for it (decision 22)\n")
+                other = ("toolroot-bin/cc: refused: {flag}: the tool root {root} carries no runtime for the "
+                         "sanitizer {san}, and the machine's compiler is not used for it (decision 22)\n")
+                for flag, line in (
+                        ('-fsanitize=thread', refused.format(flag='-fsanitize=thread', san='thread',
+                                                             rt='libtsan.so.2', pkg='libtsan2')),
+                        ('-fsanitize=leak', refused.format(flag='-fsanitize=leak', san='leak',
+                                                           rt='liblsan.so.0', pkg='liblsan0')),
+                        ('-fsanitize=hwaddress', refused.format(flag='-fsanitize=hwaddress', san='hwaddress',
+                                                                rt='libhwasan.so.0', pkg='libhwasan0')),
+                        ('-fsanitize=address,thread', refused.format(flag='-fsanitize=address,thread', san='thread',
+                                                                     rt='libtsan.so.2', pkg='libtsan2')),
+                        ('-fsanitize=thread,address', refused.format(flag='-fsanitize=thread,address', san='thread',
+                                                                     rt='libtsan.so.2', pkg='libtsan2')),
+                        ('-fsanitize=memory', other.format(flag='-fsanitize=memory', san='memory',
+                                                           root=self.debian.resolve())),
+                        ('-fsanitize=kernel-address', other.format(flag='-fsanitize=kernel-address',
+                                                                   san='kernel-address', root=self.debian.resolve()))):
+                    if marker.exists():
+                        marker.unlink()
+                    result = self.run_cc('cc', [flag, '-o', 'san-t', str(source)],
+                                         {'WL_TOOLROOT': 'local/toolroot-debian',
+                                          'PATH': f'{self.wrapper_dir}:{fake_machine}:{os.defpath}'})
+                    self.assertEqual((result.returncode, result.stderr), (1, line), flag)
+                    self.assertFalse(argv_file.exists(), flag)
+                    self.assertFalse(marker.exists(), flag)
             finally:
                 for runtime in ('libasan.so.8', 'libubsan.so.1'):
                     (lib / runtime).unlink()
+            # A runtime entry inside the root that is not a regular file (a folder of that name)
+            # is refused, never sent to the machine's compiler.
+            (lib / 'libasan.so.8').mkdir()
+            try:
+                if marker.exists():
+                    marker.unlink()
+                result = self.run_cc('cc', ['-fsanitize=address', '-o', 'san-dir', str(source)],
+                                     {'PATH': f'{self.wrapper_dir}:{fake_machine}:{os.defpath}'})
+                self.assertEqual((result.returncode, result.stderr),
+                                 (1, "toolroot-bin/cc: the selected tool root's libasan.so.8 "
+                                     f"({(lib / 'libasan.so.8').resolve()}) is not a regular file: refused\n"))
+                self.assertFalse(marker.exists())
+            finally:
+                (lib / 'libasan.so.8').rmdir()
             # A machine library path is refused for a dynamic link too.
             self.refused(['-o', 'dyn-c', str(source), '-L/usr/lib/x86_64-linux-gnu', '-lcurl'], '-L /usr/lib')
         finally:
@@ -2346,7 +2392,7 @@ class ToolrootCcTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn(f'{out}: debian | GCC: (Debian ', result.stdout)
         # A dynamic link under the Debian root: the tool root's, against its guest runtime,
-        # with Debian's loader path; a host tool link (WL_HOST_LINK=1) the machine's, said once.
+        # with Debian's loader path.
         if (root / 'lib64/ld-linux-x86-64.so.2').exists():
             dyn = Path(self.tmp.name) / 'handover-dynamic-debian'
             linked = subprocess.run(['prlimit', '--core=1:1', '--', 'cc', '-O2', '-o', str(dyn),
@@ -2358,9 +2404,8 @@ class ToolrootCcTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertIn('Requesting program interpreter: /lib64/ld-linux-x86-64.so.2',
                           root_binutil('readelf', '-l', str(dyn)))
-        # A host tool link (WL_HOST_LINK=1) goes to the next cc on PATH, said once. That cc is a
-        # stand-in here, writing a program of another toolchain (the Debian-built one, its compiler
-        # record rewritten in place): the build machine's compiler never runs.
+        # No host tool link (decision 22): WL_HOST_LINK=1 is refused, one line, status 1, and the
+        # next cc on PATH (a stand-in that would write a program of another toolchain) never runs.
         dyn = Path(self.tmp.name) / 'handover-dynamic'
         sample = Path(self.tmp.name) / 'handover-other-toolchain'
         sample.write_bytes(out.read_bytes().replace(b'GCC: (Debian ', b'GCC: (Native '))
@@ -2371,12 +2416,17 @@ class ToolrootCcTest(unittest.TestCase):
         host_env = dict(env, WL_HOST_LINK='1', PATH=f"{ROOT / 'tools/toolroot-bin'}:{stand_in}:{os.defpath}")
         linked = subprocess.run(['prlimit', '--core=1:1', '--', 'cc', '-O2', '-o', str(dyn),
                                  str(ROOT / 'tools/guest/handover.c')], env=host_env,
-                                text=True, stderr=subprocess.PIPE, timeout=120, check=True)
-        self.assertEqual(linked.stderr, f"toolroot-cc: dynamic link by the machine's compiler: {dyn}\n")
-        result = subprocess.run(['sh', str(ROOT / 'tools/helper-origin.sh'), str(dyn)], text=True,
+                                text=True, stderr=subprocess.PIPE, timeout=120, check=False)
+        self.assertEqual(linked.returncode, 1, linked.stderr)
+        self.assertEqual(linked.stderr, "toolroot-bin/cc: refused: WL_HOST_LINK is set, and it is no longer "
+                         "honoured: no link goes to the machine's compiler (docs/DECISIONS.md, decision 22); "
+                         "unset it\n")
+        self.assertFalse(dyn.exists())
+        # tools/helper-origin.sh still tells a program of another toolchain apart.
+        result = subprocess.run(['sh', str(ROOT / 'tools/helper-origin.sh'), str(sample)], text=True,
                                 stdout=subprocess.PIPE, check=False)
         self.assertEqual(result.returncode, 1)
-        self.assertIn(f'{dyn}: machine | ', result.stdout)
+        self.assertIn(f'{sample}: machine | ', result.stdout)
         self.assertEqual(link_kind(out), 'static')
         # Every search path is inside the tool root, with env.sh's variables set.
         shenv = subprocess.check_output(
@@ -3458,9 +3508,9 @@ class ToolJailStructuralTest(unittest.TestCase):
                          'the Debian tool root is incomplete (run sh tools/fetch-toolroot.sh)')
     def test_hardened_kbuild_flags_and_sanitizer_route_not_widened(self):
         """Hardened kbuild flags (way-hardening.config / way-debug.config / way-product.config)
-        are allowlisted, and the -fsanitize= machine-compiler route stays strictly at main's
-        behaviour: -fsanitize= and -fsanitize=address, never invoke the machine compiler, and a
-        failing host-run check fails closed."""
+        are allowlisted, and no -fsanitize= form reaches the machine compiler (there is no such
+        route, decision 22): -fsanitize= and -fsanitize=address, never invoke it, and a failing
+        host-run check fails closed."""
         w = self.work
         bin_dir = ROOT / 'tools/toolroot-bin'
         r, hits = self.run_cmd([
@@ -3478,7 +3528,7 @@ class ToolJailStructuralTest(unittest.TestCase):
         # Trailing comma -fsanitize=address, compiles with the tool root (0 machine trap hits).
         r, hits = self.run_cmd([str(bin_dir / 'cc'), '-fsanitize=address,', '-o', str(w / 'sz2'), str(self.hello_c)])
         self.assertEqual((r.returncode, hits), (0, []), r.stderr[-400:])
-        # Failing host-run check under -fsanitize=address fails closed (never falls back to host_link=1).
+        # Failing host-run check under -fsanitize=address fails closed (never a machine compiler).
         tr_bad = minimal_jail_root(w / 'tr_bad_san')
         for lib in (tr_bad / 'host-run/usr/lib/x86_64-linux-gnu').glob('libffi.so.8*'):
             lib.unlink()
@@ -3497,7 +3547,7 @@ class ToolJailStructuralTest(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0, (flag, r.stderr))
             self.assertEqual(hits, [], (flag, 'non-regular sanitizer runtime hit machine compiler:', hits))
             self.assertIn('is not a regular file: refused', r.stderr, (flag, r.stderr))
-            self.assertNotIn('dynamic link by the machine', r.stderr, (flag, r.stderr))
+            self.assertNotIn("machine's compiler", r.stderr, (flag, r.stderr))
         # Glob characters in -fsanitize= never glob against files in cwd (e.g. a file named "address")
         # and stay in the tool root (refused by toolroot-args.py, never widened to machine compiler).
         for sub_name, make_file in (('glob_with_address', True), ('glob_empty', False)):
@@ -3518,14 +3568,14 @@ class ToolJailStructuralTest(unittest.TestCase):
                 '-o', str(w / 'rs_san'), str(self.hello_rs),
             ])
             self.assertEqual((r.returncode, hits), (0, []), r.stderr[-400:])
-            self.assertNotIn('dynamic link by the machine', r.stderr)
+            self.assertNotIn("machine's compiler", r.stderr)
             r, hits = self.run_cmd(
                 ['sh', str(ROOT / 'services/agentic/build.sh'), 'san'],
                 {'WL_AGENTIC_OUT': str(w / 'ag-san'), 'WL_AGENTIC_SCRATCH': str(w / 'ag-tmp')},
                 cwd=ROOT,
             )
             self.assertEqual((r.returncode, hits), (0, []), r.stderr[-400:])
-            self.assertNotIn('dynamic link by the machine', r.stderr)
+            self.assertNotIn("machine's compiler", r.stderr)
             self.assertTrue((w / 'ag-san/bin/way-agentic').is_file())
 
     @unittest.skipUnless(DRIVER.is_file() and (REAL / 'usr/bin/rustc').is_file() and KRUST.is_file()
@@ -4169,10 +4219,11 @@ class ToolJailStructuralTest(unittest.TestCase):
             'program': str(self.trap / 'ar'),
             'krustc': str(self.trap / 'rustc'),
         }
-        # cc ignores host_link=1 (only WL_HOST_LINK=1 routes to machine compiler) and poisoned toolroot_py_*.
+        # cc ignores host_link=1 (no state routes to the machine's compiler; WL_HOST_LINK is refused)
+        # and poisoned toolroot_py_*.
         r, hits = self.run_cmd([str(bin_dir / 'cc'), '-o', str(w / 'b2_cc'), str(self.hello_c)], wrapper_poison)
         self.assertEqual((r.returncode, hits), (0, []), (r.stderr, hits))
-        self.assertNotIn('dynamic link by the machine', r.stderr)
+        self.assertNotIn("machine's compiler", r.stderr)
         # ar ignores listed=1 on a root without MANIFEST.
         no_man = minimal_jail_root(w / 'no_manifest_ar')
         (no_man / 'MANIFEST').unlink()
@@ -4571,6 +4622,208 @@ class ToolJailStructuralTest(unittest.TestCase):
                 if misses:
                     bad.append(f'{rel}:{lineno}: missing trailing-newline sentinel: {stripped[:110]}')
         self.assertEqual(bad, [], 'path captures without trailing-newline sentinel:\n' + '\n'.join(bad))
+
+
+CC_NAMES = ('cc', 'gcc', 'x86_64-linux-gnu-gcc')
+NO_HOST_LINK = ("toolroot-bin/{name}: refused: WL_HOST_LINK is set, and it is no longer honoured: no link goes "
+                "to the machine's compiler (docs/DECISIONS.md, decision 22); unset it\n")
+
+
+class NoMachineRouteTest(unittest.TestCase):
+    """Decision 22: no wrapper of tools/toolroot-bin hands work to the machine's compiler, linker
+    or toolchain. A link the tool root cannot make (a sanitizer whose runtime it lacks) and
+    WL_HOST_LINK set are refused with one stderr line and status 1, and nothing outside the tool
+    root runs: a trap folder on PATH records every call of the machine's compiler, linker and
+    assembler names, and (where strace is on the machine) an execve trace records every program
+    started, by any path, /usr/bin's included. address and undefined still link from the tool
+    root's libasan8 and libubsan1."""
+
+    REAL = REAL_ROOT
+    DRIVER = REAL_ROOT / 'usr/bin/x86_64-linux-gnu-gcc-14'
+    TRAP_NAMES = (
+        'cc', 'gcc', 'x86_64-linux-gnu-gcc', 'c++', 'g++', 'cpp', 'gcc-14', 'gcc-15', 'cc1', 'collect2',
+        'lto-wrapper', 'ld', 'ld.bfd', 'ld.gold', 'ld.lld', 'x86_64-linux-gnu-ld', 'as',
+        'x86_64-linux-gnu-as', 'clang', 'rustc', 'cargo',
+    )
+    STRACE = shutil.which('strace', path='/usr/bin:/bin')
+
+    def setUp(self):
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        self.tmp = tempfile.TemporaryDirectory(prefix='noroute-', dir=SCRATCH)
+        self.work = w = Path(self.tmp.name)
+        self.trap = w / 'trap'
+        self.trap.mkdir()
+        self.log = w / 'trap.log'
+        for name in self.TRAP_NAMES:
+            trap = self.trap / name
+            trap.write_text(f'#!/bin/sh\necho "TRAP {name} $*" >> {self.log}\nexit 99\n', encoding='ascii')
+            trap.chmod(0o755)
+        (w / 'tmp').mkdir()
+        self.hello_c = w / 'hello.c'
+        self.hello_c.write_text('int main(void){volatile int a[4]; volatile int i = 2; a[i] = 1;'
+                                ' return 40 + a[2] + 1;}\n', encoding='ascii')
+        self.hello_rs = w / 'hello.rs'
+        self.hello_rs.write_text('fn main(){std::process::exit(42);}\n', encoding='ascii')
+        self.bin = ROOT / 'tools/toolroot-bin'
+        self.base_env = {'HOME': os.environ.get('HOME', '/'), 'LC_ALL': 'C', 'TMPDIR': str(w / 'tmp'),
+                         'PATH': f'{self.trap}:/usr/bin:/bin'}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def allowed_exec(self, path):
+        """A program a wrapper may start: a file of this checkout's tools/toolroot-bin, anything
+        inside the tool root, the machine's shell, prlimit and readlink (none a compiler, linker or
+        assembler)."""
+        real = Path(os.path.realpath(path))
+        if real.is_relative_to(self.bin.resolve()) or real.is_relative_to(self.REAL.resolve()):
+            return True
+        return str(real) in {os.path.realpath(p) for p in ('/bin/sh', '/usr/bin/prlimit', '/usr/bin/readlink')}
+
+    def run_cmd(self, argv, extra_env=None, path_first=False):
+        """argv under prlimit (and strace when present), PATH = [the wrappers:]trap:/usr/bin:/bin.
+        Returns the result, the trap's hits and the programs started outside allowed_exec."""
+        if self.log.exists():
+            self.log.unlink()
+        env = dict(self.base_env)
+        if path_first:
+            env['PATH'] = f'{self.bin}:{env["PATH"]}'
+        env.update(extra_env or {})
+        trace = self.work / 'execve.log'
+        if trace.exists():
+            trace.unlink()
+        lead = [self.STRACE, '-f', '-qq', '-e', 'trace=execve', '-o', str(trace)] if self.STRACE else []
+        res = subprocess.run([*lead, 'prlimit', '--core=1:1', '--', *argv], env=env, cwd=self.work, text=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             timeout=300, check=False)
+        hits = self.log.read_text().splitlines() if self.log.exists() else []
+        outside = []
+        if self.STRACE:
+            started = re.findall(r'execve\("([^"]+)", .*\) = 0$', trace.read_text(), re.M)
+            self.assertTrue(started, 'the execve trace recorded nothing')
+            outside = [p for p in started if not self.allowed_exec(p)]
+        return res, hits, outside
+
+    def test_ubsan_names_match_the_argument_rule(self):
+        """The cc wrapper's undefined-behaviour runtime names are toolroot-args.py's CC_SANITIZERS
+        less address: a check the argument rule allows always has its runtime looked for."""
+        text = (self.bin / 'cc').read_text()
+        names = re.search(r'\n\s*(undefined\|[^)]*)\) runtime=libubsan\.so\.1', text).group(1)
+        names = {n.strip(' \\\n') for n in names.split('|')}
+        tree = ast.parse((self.bin / 'toolroot-args.py').read_text())
+        allowed = next(ast.literal_eval(node.value) for node in ast.walk(tree)
+                       if isinstance(node, ast.Assign) and any(getattr(t, 'id', '') == 'CC_SANITIZERS'
+                                                                for t in node.targets))
+        self.assertEqual(names, set(allowed) - {'address'})
+
+    def test_no_machine_route_is_left(self):
+        """No wrapper and no helper finds or runs the machine's own program: toolroot_machine_program
+        is gone, and no wrapper names WL_HOST_LINK except to refuse it."""
+        for path in (ROOT / 'tools/toolroot-select.sh', *sorted(p for p in self.bin.rglob('*') if p.is_file()
+                                                                and '__pycache__' not in p.parts)):
+            text = path.read_text(errors='replace')
+            self.assertNotIn('toolroot_machine_program', text, path)
+            for line in text.splitlines():
+                code = line.strip()
+                if 'WL_HOST_LINK' in code and not code.startswith('#'):
+                    self.assertTrue(code == '[ -z "${WL_HOST_LINK:-}" ] ||' or
+                                    code.startswith('fail "refused: WL_HOST_LINK is set, and it is no longer honoured'),
+                                    (path, line))
+
+    @unittest.skipUnless(DRIVER.is_file() and (REAL_ROOT / 'host-run/usr/bin/python3.13').is_file(),
+                         'the Debian tool root is incomplete (run sh tools/fetch-toolroot.sh)')
+    def test_refused_links_run_nothing_outside_the_root(self):
+        refused = ("toolroot-bin/{name}: refused: {flag}: the sanitizer {san} needs its runtime {rt} ({pkg}), "
+                   "which tools/toolroot-packages.list does not fetch into the tool root, and the machine's "
+                   "compiler is not used for it (decision 22)\n")
+        other = ("toolroot-bin/{name}: refused: {flag}: the tool root {root} carries no runtime for the "
+                 "sanitizer {san}, and the machine's compiler is not used for it (decision 22)\n")
+        root = self.REAL.resolve()
+        cases = [
+            ('-fsanitize=thread', refused, dict(san='thread', rt='libtsan.so.2', pkg='libtsan2')),
+            ('-fsanitize=leak', refused, dict(san='leak', rt='liblsan.so.0', pkg='liblsan0')),
+            ('-fsanitize=hwaddress', refused, dict(san='hwaddress', rt='libhwasan.so.0', pkg='libhwasan0')),
+            ('-fsanitize=address,thread', refused, dict(san='thread', rt='libtsan.so.2', pkg='libtsan2')),
+            ('-fsanitize=undefined,leak', refused, dict(san='leak', rt='liblsan.so.0', pkg='liblsan0')),
+            ('-fsanitize=memory', other, dict(san='memory', root=root)),
+            ('-fsanitize=address,memory', other, dict(san='memory', root=root)),
+        ]
+        for name in CC_NAMES:
+            for flag, line, fields in cases:
+                for path_first in (False, True):
+                    out = self.work / 'refused'
+                    argv = [name if path_first else str(self.bin / name), flag, '-o', str(out), str(self.hello_c)]
+                    r, hits, outside = self.run_cmd(argv, path_first=path_first)
+                    what = (name, flag, path_first)
+                    self.assertEqual((r.returncode, r.stderr), (1, line.format(name=name, flag=flag, **fields)), what)
+                    self.assertEqual((hits, outside), ([], []), what)
+                    self.assertFalse(out.exists(), what)
+            for args, extra in ((['-o', str(self.work / 'h1'), str(self.hello_c)], {'WL_HOST_LINK': '1'}),
+                                (['-c', '-o', str(self.work / 'h1.o'), str(self.hello_c)], {'WL_HOST_LINK': '1'}),
+                                (['-fsanitize=address', '-o', str(self.work / 'h2'), str(self.hello_c)],
+                                 {'WL_HOST_LINK': 'true'}),
+                                (['--way-resolve'], {'WL_HOST_LINK': '0'})):
+                for path_first in (False, True):
+                    argv = [name if path_first else str(self.bin / name), *args]
+                    r, hits, outside = self.run_cmd(argv, extra, path_first=path_first)
+                    what = (name, args, extra, path_first)
+                    self.assertEqual((r.returncode, r.stderr, r.stdout), (1, NO_HOST_LINK.format(name=name), ''), what)
+                    self.assertEqual((hits, outside), ([], []), what)
+            self.assertFalse(any((self.work / n).exists() for n in ('h1', 'h1.o', 'h2')))
+
+    @unittest.skipUnless(DRIVER.is_file() and (REAL_ROOT / 'usr/bin/rustc').is_file()
+                         and (REAL_ROOT / 'kernel-rust/usr/bin/cargo').is_file()
+                         and (REAL_ROOT / 'host-run/usr/bin/python3.13').is_file(),
+                         'the Debian tool root is incomplete (run sh tools/fetch-toolroot.sh)')
+    def test_rust_wrappers_refuse_the_host_link(self):
+        """WL_HOST_LINK is refused by rustc, rustc-kernel and cargo-kernel too (their link goes
+        through cc, whose environment the jail rebuilds without it), and a Rust link argument
+        naming a sanitizer the root lacks is refused by the argument rule."""
+        bin_dir = ROOT / 'tools/toolroot-bin'
+        for name, args in (('rustc', ['-o', str(self.work / 'r1'), str(self.hello_rs)]),
+                           ('rustc-kernel', ['--version']),
+                           ('cargo-kernel', ['--version'])):
+            r, hits, outside = self.run_cmd([str(bin_dir / name), *args], {'WL_HOST_LINK': '1'})
+            self.assertEqual((r.returncode, r.stderr, r.stdout), (1, NO_HOST_LINK.format(name=name), ''), name)
+            self.assertEqual((hits, outside), ([], []), name)
+        for flag in ('thread', 'leak', 'address,thread'):
+            r, hits, outside = self.run_cmd([str(bin_dir / 'rustc'), '-C', 'default-linker-libraries=yes',
+                                             '-C', f'link-arg=-fsanitize={flag}', '-o', str(self.work / 'r2'),
+                                             str(self.hello_rs)])
+            self.assertEqual(r.returncode, 1, (flag, r.stderr))
+            self.assertIn('refused', r.stderr, flag)
+            self.assertEqual((hits, outside), ([], []), flag)
+            self.assertFalse((self.work / 'r2').exists(), flag)
+
+    @unittest.skipUnless(DRIVER.is_file() and (REAL_ROOT / 'host-run/usr/bin/python3.13').is_file()
+                         and (REAL_ROOT / 'usr/lib/x86_64-linux-gnu/libasan.so.8').is_file()
+                         and (REAL_ROOT / 'usr/lib/x86_64-linux-gnu/libubsan.so.1').is_file(),
+                         'the Debian tool root has no compiler or sanitizer runtimes (run sh tools/fetch-toolroot.sh)')
+    def test_address_and_undefined_link_from_the_root(self):
+        """address and undefined (and undefined's named checks) link with the tool root's
+        compiler against its libasan8 and libubsan1, and the programs run on those runtimes."""
+        runtimes = self.work / 'san-runtimes'
+        runtimes.mkdir()
+        for runtime in ('libasan.so.8', 'libubsan.so.1'):
+            (runtimes / runtime).symlink_to((self.REAL / 'usr/lib/x86_64-linux-gnu' / runtime).resolve())
+        for flags, needed in ((['-fsanitize=address'], {'libasan.so.8'}),
+                              (['-fsanitize=undefined'], {'libubsan.so.1'}),
+                              (['-fsanitize=address,undefined'], {'libasan.so.8', 'libubsan.so.1'}),
+                              (['-fsanitize=address', '-fsanitize=undefined'], {'libasan.so.8', 'libubsan.so.1'}),
+                              (['-fsanitize=bounds,shift'], {'libubsan.so.1'})):
+            for name in CC_NAMES:
+                out = self.work / f'san-{name}'
+                if out.exists():
+                    out.unlink()
+                r, hits, outside = self.run_cmd([str(self.bin / name), *flags, '-o', str(out), str(self.hello_c)])
+                what = (name, flags)
+                self.assertEqual((r.returncode, r.stderr), (0, ''), what)
+                self.assertEqual((hits, outside), ([], []), what)
+                listed = set(re.findall(r'\(NEEDED\).*\[(.*)\]', root_binutil('readelf', '-d', str(out))))
+                self.assertTrue(needed <= listed, (what, listed))
+                ran = subprocess.run([str(out)], env={'LD_LIBRARY_PATH': str(runtimes), 'PATH': '/usr/bin:/bin'},
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False)
+                self.assertEqual(ran.returncode, 42, (what, ran.stderr[-300:]))
 
 
 if __name__ == '__main__':

@@ -35,6 +35,10 @@ name=rustc is_kernel=0
 [ "${WL_TOOLROOT_RUST_KERNEL:-}" != 1 ] || { name=rustc-kernel; is_kernel=1; }
 unset WL_TOOLROOT_RUST_KERNEL
 fail() { echo "toolroot-bin/$name: $*" >&2; exit 1; }
+# WL_HOST_LINK (the removed route of tools/toolroot-bin/cc to the machine's compiler) is refused
+# here too, not silently ignored (docs/DECISIONS.md, decision 22).
+[ -z "${WL_HOST_LINK:-}" ] ||
+    fail "refused: WL_HOST_LINK is set, and it is no longer honoured: no link goes to the machine's compiler (docs/DECISIONS.md, decision 22); unset it"
 # A second entry of this name from its own run stops with one line instead of looping (the
 # guard of tools/toolroot-bin/cc: the names running in the chain, ':'-separated).
 case ":${WL_TOOLROOT_BIN_ACTIVE:-}:" in

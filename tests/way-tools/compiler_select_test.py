@@ -226,7 +226,12 @@ def shell_string_compiles(snippet):
     return True, comp_ok and binu_ok, kind
 
 
-def py_judge(text):
+# The wrappers' own test sets WL_HOST_LINK to prove every wrapper refuses it (decision 22): its
+# calls that name it are judged as any other call. Anywhere else such a call is a finding.
+HOST_LINK_REFUSAL_TESTS = frozenset({'tests/way-tools/toolroot_test.py'})
+
+
+def py_judge(text, host_link_refusal_test=False):
     """(compiles, selects, findings) of a Python file, read call by call.
     Handles subprocess.* (positional or args=), shell=True, sh -c, os.system/popen, os.exec*,
     os.posix_spawn*, helper-returned argvs, local dict/list lookups, and .o.cmd shlex.split
@@ -618,9 +623,11 @@ def py_judge(text):
         args_src = source(first) if first is not None else ''
         helper = func_tail(call)
         whole = source(call)
-        if 'WL_HOST_LINK' in whole and 'PATH' not in whole and not re.search(
-                r'(\w+)\s*=\s*dict\([^\n]*WL_HOST_LINK[^\n]*PATH', text):
-            unselected_compiler.append(f'line {call.lineno}: a host tool link without its own PATH')
+        # WL_HOST_LINK is refused by every wrapper (docs/DECISIONS.md, decision 22): a call that sets
+        # it is a compile that cannot succeed, and the route it once asked for is gone, whatever
+        # PATH the call has.
+        if 'WL_HOST_LINK' in whole and not host_link_refusal_test:
+            unselected_compiler.append(f'line {call.lineno}: WL_HOST_LINK, refused since decision 22')
             continue
         if kind == 'wrapped' or inline_sel:
             selected += 1
@@ -689,7 +696,7 @@ def judge(name, text):
     """(compiles, selects, callees) of one entry point's text."""
     code = code_of(text)
     if name.endswith('.py'):
-        compiles, selects, findings = py_judge(text)
+        compiles, selects, findings = py_judge(text, name in HOST_LINK_REFUSAL_TESTS)
         return compiles, selects, [f if f.startswith(('@', '~')) else '!' + f for f in findings]
     if name.endswith(('Makefile', '.mk')):
         first_var = MK_VAR_CC.search(code)
@@ -952,9 +959,13 @@ def static_cases(table_out=None):
          "import shutil\ndef machine_cc(name='cc'):\n    return shutil.which(name, path='/usr/bin')\n", (True, False)),
         ('a variable bound to the wrapper\'s path, run as argv[0], is a selected compile',
          "import subprocess\ncc = str(ROOT / 'tools/toolroot-bin/cc')\nsubprocess.run([cc, 'x.c'])\n", (True, True)),
-        ('a host tool link without its own PATH is found (it runs the machine\'s compiler)',
+        ('a call that sets WL_HOST_LINK is found (refused since decision 22)',
          "import os, subprocess\nenv = dict(os.environ, PATH=f\"{ROOT / 'tools/toolroot-bin'}:x\")\n"
          "subprocess.run(['cc', 'x.c'], env=dict(env, WL_HOST_LINK='1'))\n", (True, False)),
+        ('a call that sets WL_HOST_LINK with the wrappers first on its own PATH is found too',
+         "import os, subprocess\n"
+         "subprocess.run(['cc', 'x.c'], env=dict(os.environ, WL_HOST_LINK='1', "
+         "PATH=f\"{ROOT / 'tools/toolroot-bin'}:x\"))\n", (True, False)),
         ('a module-level copy of the environment with the wrappers first does not select a call without env=',
          "import os, subprocess\nenv = dict(os.environ, PATH=os.pathsep.join([str(ROOT / 'tools/toolroot-bin'), 'x']))\n"
          "subprocess.run(['cc', 'x.c'], check=True)\n", (True, False)),
@@ -1017,6 +1028,14 @@ def static_cases(table_out=None):
     for label, text, want in python:
         got = py_judge(text)[:2]
         check(label, got == want, str(got))
+    host_link_proof = ("import os, subprocess\n"
+                       "subprocess.run(['cc', 'x.c'], env=dict(os.environ, WL_HOST_LINK='1', "
+                       "PATH=f\"{ROOT / 'tools/toolroot-bin'}:x\"))\n")
+    got = py_judge(host_link_proof, host_link_refusal_test=True)[:2]
+    check('in the wrappers\' own refusal test a WL_HOST_LINK call with the wrappers first is a selection',
+          got == (True, True), str(got))
+    check('only the wrappers\' own test is a WL_HOST_LINK refusal test',
+          HOST_LINK_REFUSAL_TESTS == {'tests/way-tools/toolroot_test.py'}, str(HOST_LINK_REFUSAL_TESTS))
 
     make_controls = (
         ('a Makefile without services/compat/compilers.mk is found', 'CC ?= cc\nall:\n\t$(CC) -o x x.c\n', (True, False)),
@@ -1107,7 +1126,7 @@ def dynamic_cases():
     )
     check('services/agentic/build.sh san builds through the tool root without widening to the machine compiler',
           agentic_done.returncode == 0
-          and 'dynamic link by the machine' not in agentic_done.stderr
+          and "machine's compiler" not in agentic_done.stderr
           and (agentic_out / 'bin/way-agentic').is_file(),
           (agentic_done.stdout + agentic_done.stderr)[-400:])
     hits = trap_log.read_text().splitlines() if trap_log.exists() else []

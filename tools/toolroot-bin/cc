@@ -18,19 +18,22 @@
 # no host program loads that C library); the wrapper adds -rpath-link <root>/guest's
 # library folder for the needed libraries' own needs. The output then names Debian's
 # loader and libraries and reads debian in tools/helper-origin.sh.
-# A HOST TOOL LINK: a dynamic link that names a sanitizer whose runtime the tool root does not
-# carry (it carries address and undefined: libasan8, libubsan1), or any dynamic link while the
-# caller sets WL_HOST_LINK=1 (a program only the development
-# machine runs and that must load the machine's own libraries) is run by the machine's
-# compiler, LOUDLY, one line on stderr:
-#   toolroot-cc: dynamic link by the machine's compiler: <output file>
+# NO ROUTE TO THE MACHINE'S COMPILER (docs/DECISIONS.md, decision 22). A link the tool root
+# cannot make is refused, one line on stderr and status 1, and nothing outside the tool root runs:
+#   - a dynamic link that names a sanitizer whose runtime the tool root does not carry. It
+#     carries address (libasan.so.8, libasan8) and undefined (libubsan.so.1, libubsan1; also the
+#     undefined-behaviour checks toolroot-args.py allows by name, such as bounds or shift); thread,
+#     leak, hwaddress or any other sanitizer is refused, naming the sanitizer and the runtime;
+#   - WL_HOST_LINK set to anything non-empty, for any call: it is no longer honoured.
+# A sanitizer a supported build needs has its runtime fetched into the tool root from the same
+# pinned package index (tools/toolroot-packages.list), never taken from the machine.
 #
 #   cc --way-resolve   prints the compiler file this would run, and nothing else.
 set -eu
 
 unset LD_PRELOAD LD_AUDIT \
-    root stops link_static operands output skip link_step dynamic host_link \
-    saved_ifs glob_was_off sanitizer runtime machine driver tool readelf
+    root stops link_static operands output skip link_step dynamic \
+    saved_ifs glob_was_off sanitizer runtime package driver tool readelf
 name=${WL_TOOLROOT_BIN_NAME:-cc}
 here=${0%/*}; [ "$here" != "$0" ] || here=.
 here=$(CDPATH= cd -P -- "$here" && pwd -P && echo .)
@@ -38,6 +41,10 @@ here=${here%?}; here=${here%?}
 WL=$(CDPATH= cd -P -- "$here/../.." && pwd -P && echo .)
 WL=${WL%?}; WL=${WL%?}
 fail() { echo "toolroot-bin/$name: $*" >&2; exit 1; }
+# WL_HOST_LINK once sent a dynamic link to the machine's compiler; that route is removed
+# (decision 22), and a caller that still sets it is told so rather than silently ignored.
+[ -z "${WL_HOST_LINK:-}" ] ||
+    fail "refused: WL_HOST_LINK is set, and it is no longer honoured: no link goes to the machine's compiler (docs/DECISIONS.md, decision 22); unset it"
 # A second entry of this name from its own run (a PATH entry or link that leads back here)
 # stops with one line instead of looping. WL_TOOLROOT_BIN_ACTIVE lists the names of this
 # folder running in the chain, ':'-separated: another name is a call, not a loop (rustc
@@ -80,17 +87,21 @@ link_kind() {
 link_kind "$@"
 dynamic=0
 if [ "$link_step" = 1 ] && [ "$link_static" = 0 ]; then
-    host_link=${WL_HOST_LINK:-}
     # A sanitizer link is the tool root's when the tool root carries the runtime of every
-    # sanitizer it names (address: libasan.so.8, undefined: libubsan.so.1, in its library
-    # folder, physically inside the root); any other sanitizer, or a missing runtime, keeps it a
-    # host tool link (the machine's compiler, said on stderr). Globbing is disabled around the
-    # POSIX IFS=, split (and restored) so files in the cwd (such as a file named "address")
-    # cannot change routing, items containing glob characters stay in the tool root (where
-    # toolroot-args.py refuses them, never widening the machine route beyond main),
-    # toolroot_python_prepare fails closed (exit 1) before checking sanitizer runtimes, and a
-    # runtime resolving inside the root that is not a regular file is refused (exit 1) rather
-    # than sent to the machine compiler.
+    # sanitizer it names (address: libasan.so.8; undefined and its named checks: libubsan.so.1;
+    # in its library folder, physically inside the root); any other sanitizer, or a missing
+    # runtime, is refused here (decision 22: the machine's compiler is never used for it).
+    # Globbing is disabled around the POSIX IFS=, split (and restored) so files in the cwd (such
+    # as a file named "address") cannot change the outcome, items containing glob characters go
+    # on to toolroot-args.py (which refuses them), and any failure of the tool-root Python runtime
+    # check fails closed; a runtime resolving inside the root that is not a regular file is
+    # refused too.
+    # GCC's other sanitizers with a runtime of their own: none is in tools/toolroot-packages.list.
+    refuse_sanitizer() {
+        fail "refused: $1: the sanitizer $2 needs its runtime $3 ($4), which tools/toolroot-packages.list does not fetch into the tool root, and the machine's compiler is not used for it (decision 22)"
+    }
+    # This loop's own state, never taken from the caller's environment.
+    unset runtime package sanitizer
     for arg do
         case "$arg" in
             -fsanitize=*)
@@ -100,21 +111,28 @@ if [ "$link_step" = 1 ] && [ "$link_static" = 0 ]; then
                 set -f
                 for sanitizer in ${arg#-fsanitize=}; do
                     case "$sanitizer" in
-                        address) runtime=libasan.so.8 ;;
-                        undefined) runtime=libubsan.so.1 ;;
+                        address) runtime=libasan.so.8 package=libasan8 ;;
+                        # The undefined-behaviour checks of toolroot-args.py's CC_SANITIZERS (the
+                        # host test keeps the two lists equal): libubsan's runtime.
+                        undefined|bounds|bounds-strict|array-bounds|local-bounds|\
+                        shift|shift-base|shift-exponent|bool|enum|integer-divide-by-zero|\
+                        unreachable|alignment|object-size|signed-integer-overflow|\
+                        unsigned-integer-overflow|implicit-signed-integer-truncation|\
+                        implicit-unsigned-integer-truncation) runtime=libubsan.so.1 package=libubsan1 ;;
                         *[*?[]*) continue ;;
-                        *) host_link=1; continue ;;
+                        thread) refuse_sanitizer "$arg" thread libtsan.so.2 libtsan2 ;;
+                        leak) refuse_sanitizer "$arg" leak liblsan.so.0 liblsan0 ;;
+                        hwaddress) refuse_sanitizer "$arg" hwaddress libhwasan.so.0 libhwasan0 ;;
+                        *) fail "refused: $arg: the tool root $root carries no runtime for the sanitizer $sanitizer, and the machine's compiler is not used for it (decision 22)" ;;
                     esac
                     [ "$glob_was_off" = 1 ] || set +f
                     IFS=$saved_ifs
                     { [ "${toolroot_py_ready:-0}" = 1 ] && [ "${toolroot_py_root:-}" = "$WL_TOOLROOT_SELECTED" ]; } ||
                         toolroot_python_prepare || exit 1
-                    if toolroot_inside "usr/lib/x86_64-linux-gnu/$runtime" "$runtime" 2>/dev/null; then
-                        [ -f "$toolroot_real" ] ||
-                            fail "the selected tool root's $runtime ($toolroot_real) is not a regular file: refused"
-                    else
-                        host_link=1
-                    fi
+                    toolroot_inside "usr/lib/x86_64-linux-gnu/$runtime" "$runtime" 2>/dev/null ||
+                        fail "refused: $arg: the sanitizer $sanitizer needs its runtime $runtime ($package), which the tool root $root does not carry (run sh tools/fetch-toolroot.sh), and the machine's compiler is not used for it (decision 22)"
+                    [ -f "$toolroot_real" ] ||
+                        fail "the selected tool root's $runtime ($toolroot_real) is not a regular file: refused"
                     IFS=,
                     set -f
                 done
@@ -122,12 +140,6 @@ if [ "$link_step" = 1 ] && [ "$link_static" = 0 ]; then
                 IFS=$saved_ifs ;;
         esac
     done
-    if [ "$host_link" = 1 ]; then
-        machine=$(toolroot_machine_program "$name" "$here" && echo .) || exit 1
-        machine=${machine%?}; machine=${machine%?}
-        echo "toolroot-cc: dynamic link by the machine's compiler: $output" >&2
-        exec "$machine" "$@"
-    fi
     dynamic=1
     [ -e "$root/lib/x86_64-linux-gnu/libc.so.6" ] && [ -e "$root/lib64/ld-linux-x86-64.so.2" ] ||
         fail "the selected tool root $root has no guest runtime for a dynamic link ($root/lib, $root/lib64 into guest/): run sh tools/fetch-toolroot.sh"

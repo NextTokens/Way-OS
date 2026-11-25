@@ -28,6 +28,10 @@ here=${here%?}; here=${here%?}
 WL=$(CDPATH= cd -P -- "$here/../.." && pwd -P && echo .)
 WL=${WL%?}; WL=${WL%?}
 fail() { echo "toolroot-bin/cargo-kernel: $*" >&2; exit 1; }
+# WL_HOST_LINK (the removed route of tools/toolroot-bin/cc to the machine's compiler) is refused
+# here too, not silently ignored (docs/DECISIONS.md, decision 22).
+[ -z "${WL_HOST_LINK:-}" ] ||
+    fail "refused: WL_HOST_LINK is set, and it is no longer honoured: no link goes to the machine's compiler (docs/DECISIONS.md, decision 22); unset it"
 case ":${WL_TOOLROOT_BIN_ACTIVE:-}:" in
     *":cargo-kernel:"*)
         fail "called again from its own run ($WL_TOOLROOT_BIN_ACTIVE): a PATH entry leads back to tools/toolroot-bin" ;;

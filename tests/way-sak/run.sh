@@ -14,19 +14,22 @@ python3 "$WL/tests/way-sak/drive.py" "$payload"
 # Runtime expiry needs a fresh consent-plane rate window. Run its guest after
 # the outside QMP judge has completed and the first guest has stopped.
 runtime_payload=$(mktemp -d "$TMPDIR/runtime-payload-XXXXXX")
+# Removed however the boot ends (instance_boot exits the suite on a failed boot).
+trap 'rm -rf "$runtime_payload"' EXIT
 cp -R "$payload/." "$runtime_payload/"
 cp "$WL/tests/way-sak/runtime.sh" "$runtime_payload/test.sh"
-# Its output is kept to find the run's results, whose failed units are judged as above.
-runtime_log=$TMPDIR/runtime-instance.log
-{
-    status=0
-    WL_INSTANCE_BASE=way-prompt WL_INSTANCE_DISPLAY=1 WL_VM_MEMORY=2048 WL_VM_SECONDS=180 \
-        sh "$WL/tools/instance/run-instance.sh" "$runtime_payload" 2>&1 || status=$?
-    echo "$status" > "$runtime_log.status"
-} | sh "$WL/tools/copy-stream.sh" "$runtime_log"
-rm -rf "$runtime_payload"
-read -r status < "$runtime_log.status"
-[ "$status" -eq 0 ] || exit "$status"
-results=$(sed -n 's/^run-instance: PASS in .*, results in \(.*\))$/\1/p' "$runtime_log" | tail -n 1)
-[ -n "$results" ] || { echo "way-sak: no results directory in $runtime_log" >&2; exit 1; }
-sh "$WL/tests/way-sak/units.sh" "$results"
+# Its guest's own lines (tests/way-sak/runtime.sh), in order, through
+# tools/instance/guest-lines.sh: this boot's run folder and hand-over, never the runner's status
+# or the run its PASS line names alone. Then the failed units of that run's results.
+. "$WL/tools/instance/base.sh"
+. "$WL/tools/instance/guest-lines.sh"
+INSTANCE_SUITE=way-sak INSTANCE_FAILED='WAY-SAK FAILED' GUEST_LINES_OUT=$TMPDIR/runtime-instance.log
+instance_boot way-sak-runtime "$runtime_payload" 'WAY-SAK overview-at-start (true|false)
+WAY-SAK RUNTIME begin
+WAY-SAK RUNTIME shipped limits: card 3min, attention 1min
+WAY-SAK RUNTIME card denied and desktop restored
+WAY-SAK RUNTIME attention desktop restored
+WAY-SAK RUNTIME PASS both kiosk deadlines' \
+    WL_INSTANCE_BASE=way-prompt WL_INSTANCE_DISPLAY=1 WL_VM_MEMORY=2048 WL_VM_SECONDS=180
+sh "$WL/tests/way-sak/units.sh" "$instance_results"
+printf 'way-sak: PASS (%s)\n' "$instance_console"

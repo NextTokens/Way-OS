@@ -4182,7 +4182,10 @@ tests/way-prompt/provision-layer.sh - instance provision-layer 1 core
 tests/way-seats/admin-run.sh - instance way-seats-admin 1 core
 tests/way-seats/system-run.sh - instance way-seats-system 1 core
 tests/way-redteam5/regressions.py @rt5 vm baseline_[a-z]+_[a-z]+ 3 core
-tools/boot-packages.sh - instance boot-packages 1 core'
+tools/boot-packages.sh - instance boot-packages 1 core
+tests/way-sched/run.sh test vm way-sched 1 full
+tests/way-sched/run.sh measure vm way-sched 1 core
+tests/way-sak/run.sh - instance way-sak 1 core'
 # The suite's failure marker, by its script.
 guest_lines_failed() {
     case $1 in
@@ -4220,8 +4223,9 @@ guest_lines_audit() {
         END { print "WAY-AUDITTEST " n " tests, 0 failed" }' "$HERE/tests/way-audit/guest/main.c"
 }
 # The consoles of the scripts converted last, as their guests print them (taken from real
-# passing consoles, but for kiosk-control.sh, tools/boot-packages.sh and the engine's measure,
-# which have none on record and follow their guests' code).
+# passing consoles, but for kiosk-control.sh, tools/boot-packages.sh and the measures of the engine
+# and of way-sched, which have none on record in the hand-over's form and follow their guests'
+# code; way-sched's test without its WAY-SAMPLES and WAY-SCORE lines).
 GUEST_LINES_CONSOLES=$(cat <<'CONSOLES'
 == tests/way-agentic/w1.sh -
 WAY-W1 PASS real card, approval, redemption, systemd restart and repeated poll
@@ -4450,6 +4454,117 @@ WAY-BOOTPACKAGES examine versions=200 (no file list: 3) bytes=123456
 WAY-BOOTPACKAGES examined 200 of 200
 WAY-BOOTPACKAGES answer=40 kernel=2 signed-efi=3 unexamined=0 info=5
 WAY-BOOTPACKAGES done
+== tests/way-sched/run.sh test
+WAY-BOOT kernel=7.3.4-way+
+WAY-LSM capability,landlock,yama,ipe,way,apparmor,bpf,ima
+WAY-RUST 1
+WAY-TASK ext.enabled=1
+WAY-SWITCH ops=simple state=enabled
+WAY-MEASURE mode=simple pass=0 seconds=1 samples=200 p50_ns=10329633 p99_ns=20328917 max_ns=20331902 late=152 batch=26331 inference=472758
+WAY-TASK ext.enabled=0
+WAY-SWITCH state=disabled fair=restored
+WAY-WEIGHTS invalid inputs refused
+WAY-TASK ext.enabled=1
+WAY-SWITCH ops=way state=enabled
+WAY-MEASURE mode=shadow pass=0 seconds=2 samples=400 p50_ns=1786109 p99_ns=2790091 max_ns=2828283 late=0 batch=51892 inference=943144
+WAY-TASK ext.enabled=0
+WAY-SWITCH state=disabled fair=restored
+WAY-SCHED mode=shadow decisions=1 chosen=0 enqueues=0,0,2 boosted=0,0,0 choices=1,0,0
+WAY-SCHED mode=shadow decisions=10 chosen=1 enqueues=78,0,183 boosted=0,0,0 choices=7,3,0
+WAY-SCHED mode=shadow decisions=20 chosen=1 enqueues=244,188,375 boosted=0,0,0 choices=7,13,0
+WAY-SCHED mode=shadow decisions=30 chosen=1 enqueues=412,388,560 boosted=0,0,0 choices=7,23,0
+WAY-SCHED mode=shadow decisions=31 chosen=1 enqueues=422,400,596 boosted=0,0,0 choices=7,24,0
+WAY-SCHED-EXIT kind=64
+WAY-TASK ext.enabled=1
+WAY-SWITCH ops=way state=enabled
+WAY-MEASURE mode=active pass=0 seconds=2 samples=400 p50_ns=1687583 p99_ns=2691420 max_ns=2711684 late=0 batch=51750 inference=943859
+WAY-TASK ext.enabled=0
+WAY-SWITCH state=disabled fair=restored
+WAY-SCHED mode=active decisions=1 chosen=0 enqueues=0,0,2 boosted=0,0,0 choices=1,0,0
+WAY-SCHED mode=active decisions=10 chosen=1 enqueues=81,0,181 boosted=26,0,0 choices=6,4,0
+WAY-SCHED mode=active decisions=19 chosen=1 enqueues=248,183,367 boosted=26,183,0 choices=6,13,0
+WAY-SCHED mode=active decisions=29 chosen=1 enqueues=415,383,554 boosted=26,383,0 choices=6,23,0
+WAY-SCHED mode=active decisions=31 chosen=1 enqueues=430,400,591 boosted=26,400,0 choices=6,25,0
+WAY-SCHED-EXIT kind=64
+WAY-TASK ext.enabled=1
+WAY-SWITCH ops=way state=enabled
+WAY-MEASURE mode=rank pass=0 seconds=2 samples=400 p50_ns=1536906 p99_ns=2540829 max_ns=2572603 late=0 batch=52148 inference=944682
+WAY-TASK ext.enabled=0
+WAY-SWITCH state=disabled fair=restored
+WAY-SCHED mode=shadow decisions=1 chosen=0 enqueues=0,0,1 boosted=0,0,0 choices=1,0,0
+WAY-SCHED mode=shadow decisions=9 chosen=0 enqueues=77,0,181 boosted=0,0,0 choices=9,0,0
+WAY-SCHED mode=shadow decisions=19 chosen=0 enqueues=246,188,368 boosted=0,0,0 choices=19,0,0
+WAY-SCHED mode=shadow decisions=29 chosen=0 enqueues=413,388,554 boosted=0,0,0 choices=29,0,0
+WAY-SCHED mode=shadow decisions=30 chosen=0 enqueues=423,400,589 boosted=0,0,0 choices=30,0,0
+WAY-SCHED-EXIT kind=64
+WAY-TASK ext.enabled=1
+WAY-SWITCH ops=way state=enabled
+WAY-MEASURE mode=reverse pass=0 seconds=2 samples=400 p50_ns=1040851 p99_ns=2045971 max_ns=2069264 late=0 batch=51657 inference=941790
+WAY-TASK ext.enabled=0
+WAY-SWITCH state=disabled fair=restored
+WAY-SCHED mode=shadow decisions=1 chosen=2 enqueues=0,0,1 boosted=0,0,0 choices=0,0,1
+WAY-SCHED mode=shadow decisions=10 chosen=2 enqueues=76,1,183 boosted=0,0,0 choices=0,0,10
+WAY-SCHED mode=shadow decisions=20 chosen=2 enqueues=242,189,371 boosted=0,0,0 choices=0,0,20
+WAY-SCHED mode=shadow decisions=30 chosen=2 enqueues=410,389,556 boosted=0,0,0 choices=0,0,30
+WAY-SCHED mode=shadow decisions=31 chosen=2 enqueues=422,401,586 boosted=0,0,0 choices=0,0,31
+WAY-SCHED-EXIT kind=64
+WAY-TASK ext.enabled=1
+WAY-SWITCH ops=way state=enabled
+WAY-MEASURE mode=tied pass=0 seconds=2 samples=400 p50_ns=1435050 p99_ns=2436363 max_ns=2448535 late=0 batch=52179 inference=951622
+WAY-TASK ext.enabled=0
+WAY-SWITCH state=disabled fair=restored
+WAY-SCHED mode=shadow decisions=1 chosen=0 enqueues=0,0,1 boosted=0,0,0 choices=1,0,0
+WAY-SCHED mode=shadow decisions=10 chosen=0 enqueues=81,0,189 boosted=0,0,0 choices=10,0,0
+WAY-SCHED mode=shadow decisions=20 chosen=0 enqueues=249,191,374 boosted=0,0,0 choices=20,0,0
+WAY-SCHED mode=shadow decisions=30 chosen=0 enqueues=415,391,559 boosted=0,0,0 choices=30,0,0
+WAY-SCHED mode=shadow decisions=31 chosen=0 enqueues=423,400,592 boosted=0,0,0 choices=31,0,0
+WAY-SCHED-EXIT kind=64
+WAY-TASK ext.enabled=1
+WAY-SWITCH ops=way_broken state=enabled
+WAY-MEASURE mode=contain-error pass=0 seconds=5 samples=1000 p50_ns=56860 p99_ns=78229199 max_ns=83227236 late=174 batch=129188 inference=2361153
+WAY-CONTAIN mode=error kind=1024
+WAY-TASK ext.enabled=0
+WAY-SWITCH mode=error state=disabled fair=restored
+WAY-MEASURE mode=recovered-error pass=0 seconds=1 samples=200 p50_ns=56590 p99_ns=2102060 max_ns=4933319 late=0 batch=25873 inference=471895
+WAY-TASK ext.enabled=1
+WAY-SWITCH ops=way_broken state=enabled
+WAY-MEASURE mode=contain-stall pass=0 seconds=5 samples=1000 p50_ns=58623 p99_ns=904531761 max_ns=954526952 late=378 batch=104302 inference=1905660
+WAY-CONTAIN mode=stall kind=1026
+WAY-STALL caught=1.022s watchdog=1000ms
+WAY-TASK ext.enabled=0
+WAY-SWITCH mode=stall state=disabled fair=restored
+WAY-MEASURE mode=recovered-stall pass=0 seconds=1 samples=200 p50_ns=56891 p99_ns=2108242 max_ns=4832080 late=0 batch=25067 inference=457091
+WAY-SCHED all checks passed
+WAY-TEST exit=0
+== tests/way-sched/run.sh measure
+WAY-TASK ext.enabled=1
+WAY-SWITCH ops=simple state=enabled
+WAY-MEASURE mode=simple pass=0 seconds=1 samples=200 p50_ns=10377790 p99_ns=20378471 max_ns=20384009 late=153 batch=15357 inference=226119
+WAY-TASK ext.enabled=0
+WAY-SWITCH state=disabled fair=restored
+WAY-MEASURE mode=default pass=1 seconds=1 samples=200 p50_ns=60123 p99_ns=120456 max_ns=130789 late=0 batch=15000 inference=0
+WAY-TASK ext.enabled=1
+WAY-SWITCH ops=way state=enabled
+WAY-MEASURE mode=shadow pass=1 seconds=1 samples=200 p50_ns=1488188 p99_ns=2504823 max_ns=2637339 late=0 batch=30720 inference=465888
+WAY-TASK ext.enabled=0
+WAY-SWITCH state=disabled fair=restored
+WAY-SCHED mode=shadow decisions=9 chosen=1 enqueues=83,1,176 boosted=0,0,0 choices=6,3,0
+WAY-SCHED-EXIT kind=64
+WAY-TASK ext.enabled=1
+WAY-SWITCH ops=way state=enabled
+WAY-MEASURE mode=active pass=1 seconds=1 samples=200 p50_ns=1458079 p99_ns=2479830 max_ns=2582310 late=0 batch=43231 inference=648415
+WAY-TASK ext.enabled=0
+WAY-SWITCH state=disabled fair=restored
+WAY-SCHED mode=active decisions=9 chosen=1 enqueues=80,2,170 boosted=4,0,0 choices=6,3,0
+WAY-SCHED-EXIT kind=64
+WAY-SCHED all checks passed
+== tests/way-sak/run.sh -
+WAY-SAK overview-at-start true
+WAY-SAK RUNTIME begin
+WAY-SAK RUNTIME shipped limits: card 3min, attention 1min
+WAY-SAK RUNTIME card denied and desktop restored
+WAY-SAK RUNTIME attention desktop restored
+WAY-SAK RUNTIME PASS both kiosk deadlines
 CONSOLES
 )
 # The guest's lines of all of a script's boots in a mode, in the order its guest prints them,
@@ -4619,6 +4734,20 @@ for p in way-ai-setup way-ai-setup-client way-audit-verify; do : > "${a#OUT=}/bi
             guest_lines_stub "$r/tests/way-$suite/build.sh" 'set -eu' 'WL=$(cd "$(dirname "$0")/../.." && pwd)' \
                 "p=\${WL_TEST_OUT:-\$WL/local/tmp/way-$suite/payload}" 'mkdir -p "$p"' ': > "$p/test.sh"' 'echo "$p"'
         done ;;
+    tests/way-sched/run.sh)
+        # check-log.sh, and the reader of a console its runner names (the script's earlier way).
+        cp "$HERE/tests/way-sched/check-log.sh" "$r/tests/way-sched/"
+        cp "$HERE/tools/run-vm-verdict.sh" "$r/tools/"
+        guest_lines_stub "$r/tests/way-sched/build.sh" 'mkdir -p "$TMPDIR/payload"' 'echo 1 > "$TMPDIR/payload/passes"' \
+            'printf "%s\n" "$TMPDIR/payload"' ;;
+    tests/way-sak/run.sh)
+        # The display walk's boot is its own (tests/way-sak/drive.py): here it does nothing.
+        printf '%s\n' 'pass' > "$r/tests/way-sak/drive.py"
+        cp "$HERE/tests/way-sak/units.sh" "$r/tests/way-sak/"
+        files=tests/way-sak/runtime.sh
+        # What the runtime walk leaves in its results: the list of failed units, none failed.
+        mkdir -p "$r/run-template/results"
+        echo '0 loaded units listed.' > "$r/run-template/results/failed-units.log" ;;
     tools/boot-packages.sh)
         files='tools/instance/payloads/boot-packages/run.sh tools/instance/payloads/boot-packages/derive.py
             tools/instance/payloads/boot-packages/bases tools/release/signatures.py' ;;
@@ -4762,10 +4891,12 @@ hardreasons) : > "$run/reasons-copy"; ln "$run/reasons-copy" "$run/reasons" ;;
 reasoned) echo 'judge.marker a failure marker on the console' > "$run/reasons" ;;
 *) : > "$run/reasons" ;;
 esac
+# This invocation's record, where its caller names one (a caller that boots without
+# tools/instance/guest-lines.sh names none).
 case $standin in
 norecord|stale) ;;
-reasoned) cp "$run/reasons" "$WL_VM_RECORD" ;;
-*) : > "$WL_VM_RECORD" ;;
+reasoned) [ -z "${WL_VM_RECORD:-}" ] || cp "$run/reasons" "$WL_VM_RECORD" ;;
+*) [ -z "${WL_VM_RECORD:-}" ] || : > "$WL_VM_RECORD" ;;
 esac
 cat "$console"
 echo "run-vm: PASS ($console)"

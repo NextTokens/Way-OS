@@ -70,8 +70,6 @@ tests/way-reprobuild/image_kernel.py	1	fixture	host case: the runner must refuse
 tests/way-reprobuild/kernel_boot_test.py	15	fixture	host case: the runner must refuse a kernel built on this machine
 tests/way-reprobuild/selftest.py	1	mention	reads the runner's text
 tests/way-sak/drive.py	1	own-evidence	a display walk: its run folder found by a token of its own, screenshots and results judged
-tests/way-sak/run.sh	1	own-evidence	a display walk (drive.py), then units.sh on the results of the run its PASS line names alone (a stale run folder passes it)
-tests/way-sched/run.sh	1	own-evidence	NOT THIS RUN'S: check-log.sh on the console its PASS line names (run_vm_log; a stale run folder passes it)
 tests/way-secureboot/build-probes.sh	1	own-evidence	one guest line in this run's output, and digests and signatures of the run its PASS line names
 tests/way-secureboot/regressions.sh	2	mention	checks that the stage holds tools/run-vm.sh (git ls-files, test -f); its suites boot through vm_boot
 tests/way-tools/audit-flood-instance.sh	1	fixture	a control of the runner's own verdict (tests/way-tools/run.sh): expects its refusal or reason

@@ -37,7 +37,7 @@ lane, or with the drive above 75%; run B is ended when the drive passes 85%.
 ```sh
 # Run A (10-20 min): the layer debvm-host-<digest>, the record of every package and version.
 flock -x local/locks/lane-heavy.lock prlimit --core=1:1 -- sh tools/debvm/make-vm.sh
-# Run B (12-22 h, bounded at 30 h): the demonstration of main, 93 steps.
+# Run B (25-45 h, bounded at 60 h): the demonstration of main, 201 steps.
 flock -x local/locks/lane-heavy.lock prlimit --core=1:1 -- sh tools/debvm/demonstrate.sh
 ```
 
@@ -62,12 +62,20 @@ both payloads; it never boots a guest.
 ## Scope
 
 The completion test is the default build, tests and boot of every supported variant in a clean
-Debian 13 machine. So `steps.tsv` runs every suite and build that an interface document
-(`docs/interfaces/*.md`) gives for the default path, each as the document's command. The
-instance, its desktop layer and the prompt layer come first, because the other documents start
-from them. A suite named by several documents runs once. A document's `export
-WL_KERNEL_OUT=$(sh tools/kernel-variant.sh <variant>)` line is not repeated: each suite picks
-that variant itself when `WL_KERNEL_OUT` is unset (`tools/kernel-out.sh`, `kernel/variants.conf`).
+Debian 13 machine. So `steps.tsv` runs every suite, test and control that a document gives with a
+command, each as given: the interface documents (`docs/interfaces/*.md`), the tests' READMEs and
+a test script's own usage. The instance and its desktop layer come first, because the other
+documents start from them; each unit's layer or build comes before its suites. A suite named by
+several documents runs once. A document's `export WL_KERNEL_OUT=$(sh tools/kernel-variant.sh
+<variant>)` line is not repeated: each suite picks that variant itself when `WL_KERNEL_OUT` is
+unset (`tools/kernel-out.sh`, `kernel/variants.conf`). A negative control is a step: it passes
+when the guard it controls catches the fault it plants. A heavy command whose document runs it
+under the lane takes the VM's own lane; `tools/kernel-variant.sh` builds nothing under it, so
+such a step comes after a step that built its kernel.
+
+Every `tests/**` and `hosttests/**` script a document names is a step, is run by one (a suite
+another step runs; the guest side of a suite, a `test.sh`, a probe or a payload file its runner
+stages into the guest, runs with that suite), or is in the table below with its reason.
 
 Left out, each with its reason:
 
@@ -81,6 +89,10 @@ Left out, each with its reason:
 | way-consent.md | `WL_KERNEL_OUT=$PWD/local/build/kernel-way-consent[-test] WL_KERNEL_FRAGMENTS=... sh tools/build-kernel.sh dev` | superseded on main: `tests/way-consent/run.sh` builds and boots the `dev` and `consent-test` variants itself; its three runs are steps |
 | way-consent.md, way-sched.md | `WL_TEST_OUT=... sh tests/way-lsm/run.sh normal`, `... tests/way-audit/run.sh notpm`, `sh tests/way-consent/run.sh normal` | the same suites as the steps `lsm-normal`, `audit-notpm`, `consent-normal` |
 | way-sched.md | `python3 tests/way-sched/summarize.py tests/way-sched/results/<log>` | reads a measurement recorded earlier; not a test of this build |
+| way-prompt.md | `WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT=way-prompt ... payloads/way-prompt-prepare` | the earlier base's one-step layer; on the Debian base the layer is made in two steps (`tests/way-prompt/provision-layer.sh`, its usage): the steps `prompt-layer` (into `way-prompt-cage`) and `prompt-provision-layer` |
+| tests/way-redteam/README.md | `sh tests/way-redteam/run.sh suites` | the existing LSM, audit and consent suites: the steps `lsm-normal`, `audit-notpm`, `consent-normal` |
+| tests/way-redteam2/README.md | `WL_RT2_GROUPS="wedge handoff" sh tests/way-redteam2/run.sh normal` | a subset of the step `redteam2-normal` |
+| way-ask.md | `sh tests/way-ask/units-test.sh` | run by `tests/way-ask/serve_test.py` (line 1056), which the steps `ask-run` and `host-tools` run |
 | way-secureboot.md, way-image.md | `sh tests/way-image/run.sh` once more, `sh image/build.sh` again | the steps `image-walk` and `image-build` |
 | way-reprobuild.md | `sh tools/fetch-toolroot.sh` | the step `toolroot` |
 | way-egress.md | `python3 -B tests/way-egress/host_test.py` | its document says `tests/way-tools/run.sh` runs it (step `host-tools`) |

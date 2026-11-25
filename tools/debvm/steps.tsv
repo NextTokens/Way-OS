@@ -29,6 +29,15 @@ image-services	sh tests/way-image/services.sh
 seats-walk	sh tests/way-seats/run.sh
 seats-admin	sh tests/way-seats/admin-run.sh
 seats-system	sh tests/way-seats/system-run.sh
+# The standard image's further host tests and walks (way-image.md, way-reprobuild.md, way-packages, way-brand).
+image-session-loop	sh tests/way-image/session-loop.sh
+image-walk-checks	python3 tests/way-image/walk_checks_test.py
+image-preview-kernels	python3 tests/way-image/preview_kernels_test.py
+image-purge-plan	python3 tests/way-image/purge_plan_test.py
+image-audit-check	python3 tests/way-image/audit_check_test.py
+packages-run	sh tests/way-packages/run.sh
+brand-run	sh tests/way-brand/run.sh
+phrase-run	sh tests/way-phrase/run.sh
 # The reproducible build (way-reprobuild.md): a second image build and the comparison.
 reprobuild-image	WL_IMAGE_SCRATCH=$PWD/local/tmp/way-reprobuild/image WL_IMAGE_OUT=$PWD/local/build/way-reprobuild sh image/build.sh
 reprobuild	WL_IMAGE_SCRATCH=$PWD/local/tmp/way-reprobuild/image WL_IMAGE_OUT=$PWD/local/build/way-reprobuild sh tests/way-reprobuild/run.sh
@@ -40,6 +49,8 @@ secureboot-walk-uefi	WAY_SECUREBOOT_MODE=uefi sh tests/way-secureboot/run.sh
 secureboot-walk-bios	WAY_SECUREBOOT_MODE=bios sh tests/way-secureboot/run.sh
 secureboot-refusals	sh tests/way-secureboot/refusals.sh
 secureboot-regressions	sh tests/way-secureboot/regressions.sh
+# The Secure Boot image's recovery walk (way-secureboot.md; a heavy-lane command, its own lane).
+recovery-uki	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-recovery/run.sh uki
 # The agentic services and image (way-agentic.md).
 agentic-host	sh tests/way-agentic/host.sh
 agentic-run	sh tests/way-agentic/run.sh
@@ -102,18 +113,126 @@ store-regressions	sh tests/way-store/regressions.sh
 sched-bpf	sh tools/build-bpf.sh
 sched-test	sh tests/way-sched/run.sh test
 sched-measure	WL_SCHED_PASSES=5 WL_SCHED_SECONDS=4 sh tests/way-sched/run.sh measure
-# The desktop, the prompt and the secure attention key (way-desktop.md, way-prompt.md, way-sak.md).
+# The desktop, the prompt and the secure attention key (way-desktop.md, way-prompt.md, way-sak.md). On the
+# Debian base the kiosk layer is made in two steps (tests/way-prompt/provision-layer.sh, its usage):
+# the preparation into way-prompt-cage, then provision-layer.sh (way-prompt-cage -> way-prompt).
 desktop-build	sh desktop/build.sh
 desktop-run	sh tests/way-desktop/run.sh
 desktop-regressions	sh tests/way-desktop/regressions.sh
-prompt-layer	WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT=way-prompt WL_INSTANCE_NET=1 sh tools/instance/run-instance.sh tools/instance/payloads/way-prompt-prepare
+prompt-layer	WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT=way-prompt-cage WL_INSTANCE_NET=1 sh tools/instance/run-instance.sh tools/instance/payloads/way-prompt-prepare
+prompt-provision-layer	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-prompt/provision-layer.sh
+prompt-provision-layer-control	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-prompt/provision-layer.sh control
 prompt-build	sh desktop/prompt/build.sh
 prompt-run	sh tests/way-prompt/run.sh
 prompt-desktop-regression	sh tests/way-prompt/desktop-regression.sh
 prompt-regressions	sh tests/way-prompt/regressions.sh
 sak-run	sh tests/way-sak/run.sh
+sak-regressions	sh tests/way-sak/regressions.sh
+auditload-baseline	python3 tests/way-auditload/run.py baseline
+auditload-current	python3 tests/way-auditload/run.py current
 # The link policy's measurement on Debian 13 (way-linkpolicy.md; it takes the lane itself).
+linkpolicy-run	sh tests/way-linkpolicy/run.sh
 linkpolicy-debian	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-linkpolicy/debian.sh
+linkpolicy-drain	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-linkpolicy/drain.sh
+# The red-team batteries (tests/way-redteam*/README.md, way-lsm.md, way-consent.md, way-desktop.md).
+redteam-host	sh tests/way-redteam/host-test.sh
+redteam-judge	sh tests/way-redteam/judge-test.sh
+redteam-normal	sh tests/way-redteam/run.sh normal
+redteam-debug	sh tests/way-redteam/run.sh debug
+redteam-rt-debug	sh tests/way-redteam/run-rt.sh debug
+redteam-rt-engine	sh tests/way-redteam/run-rt.sh engine
+redteam-engine-fail	sh tests/way-redteam/engine-fail.sh
+redteam2-host	sh tests/way-redteam2/host-test.sh
+redteam2-normal	sh tests/way-redteam2/run.sh normal
+redteam2-debug	sh tests/way-redteam2/run.sh debug
+redteam3-judge	sh tests/way-redteam3/judge-test.sh
+redteam3-lag-fixture	sh tests/way-redteam3/lag-fixture-test.sh
+redteam3-connector	sh tests/way-redteam3/run.sh
+redteam3-alg	sh tests/way-redteam3/run-alg.sh
+redteam3-binfmt	sh tests/way-redteam3/run-binfmt.sh
+redteam3-consent-table	sh tests/way-redteam3/run-consent-table.sh
+redteam3-fanotify-passed	sh tests/way-redteam3/run-fanotify-passed.sh
+redteam3-peer-edges	sh tests/way-redteam3/run-peer-edges.sh
+redteam3-audit-many-uids	sh tests/way-redteam3/run-audit-many-uids.sh
+redteam3-decide	sh tests/way-redteam3/run-decide.sh
+redteam3-decide-legacy	sh tests/way-redteam3/run-decide-legacy.sh
+redteam3-userns-overlay	sh tests/way-redteam3/run-userns-overlay.sh
+redteam3-answer-restarts	sh tests/way-redteam3/run-answer-restarts.sh
+redteam3-audit-lag-cap	sh tests/way-redteam3/run-audit-lag-cap.sh
+redteam3-audit-lag-pending	sh tests/way-redteam3/run-audit-lag-pending.sh
+redteam3-audit-live-race	sh tests/way-redteam3/run-audit-live-race.sh
+redteam3-ext4	sh tests/way-redteam3/run-ext4.sh
+redteam3-ext4-edges	sh tests/way-redteam3/run-ext4-edges.sh
+redteam3-quote-rotation	sh tests/way-redteam3/run-quote-rotation.sh
+redteam4-judge	PYTHONDONTWRITEBYTECODE=1 python3 tests/way-redteam4/judge-test.py
+redteam5-judge	python3 tests/way-redteam5/test_judge.py
+redteam5-desktop	mkdir -p local/locks && sh tests/way-redteam5/run.sh desktop
+redteam5-automation	mkdir -p local/locks && sh tests/way-redteam5/run.sh automation
+redteam5-image	mkdir -p local/locks && sh tests/way-redteam5/run.sh image
+redteam5-regressions	mkdir -p local/locks && sh tests/way-redteam5/run.sh regressions
+# The order of the security modules, AppArmor, the log's rate limiter, the shutdown, the interface headers (tests/way-lsmorder, way-apparmor, way-ratelimit, way-kshutdown, way-interface; way-audit's host check).
+lsmorder-run	sh tests/way-lsmorder/run.sh
+lsmorder-instance	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-lsmorder/instance.sh
+apparmor-run	sh tests/way-apparmor/run.sh
+apparmor-guard	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-apparmor/guard.sh
+ratelimit-run	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-ratelimit/run.sh
+kshutdown-net	sh tests/way-kshutdown/run.sh net
+kshutdown-net-toggle	sh tests/way-kshutdown/run.sh net-toggle
+kshutdown-anchor	sh tests/way-kshutdown/run.sh anchor
+kshutdown-anchor-flood	sh tests/way-kshutdown/run.sh anchor-flood
+kshutdown-anchor-stop	sh tests/way-kshutdown/run.sh anchor-stop
+kshutdown-anchor-kill	sh tests/way-kshutdown/run.sh anchor-kill
+interface-run	sh tests/way-interface/run.sh
+interface-guest	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-interface/guest.sh
+audit-names	sh tests/way-audit/host/names.sh
+# The boot judge on real guests (tests/way-tools/README.md: the crash-test kernels and the heavy-lane controls).
+tools-real-warning	sh tests/way-tools/real-warning.sh
+tools-hostile	sh tests/way-tools/hostile.sh
+tools-hostile-instance-build	sh tests/way-tools/hostile-instance.sh --build
+tools-hostile-instance	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-tools/hostile-instance.sh
+tools-guest-controls	sh tests/way-tools/guest-controls.sh
+tools-poweroff-warning	sh tests/way-tools/poweroff-warning.sh
+tools-long-record	sh tests/way-tools/long-record.sh
+tools-survivor-instance	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-tools/survivor-instance.sh
+tools-audit-flood-instance	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-tools/audit-flood-instance.sh
+tools-image-shutdown	mkdir -p local/locks && flock local/locks/lane-heavy.lock python3 tests/way-tools/image-shutdown.py
+tools-image-flush	mkdir -p local/locks && flock local/locks/lane-heavy.lock python3 tests/way-tools/image-flush.py
+# The base's pinned indexes and the negative controls of the image, desktop and kiosk guards
+# (way-instance.md, way-image.md, way-desktop.md, way-prompt.md): each passes when its guard catches the
+# fault it plants; heavy commands, under the lane as their headers say.
+debpin-install-1	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-debpin/run.sh install 1
+debpin-install-2	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-debpin/run.sh install 2
+debpin-compare	sh tests/way-debpin/run.sh compare 1 2
+debpin-layer	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-debpin/run.sh layer 1
+debpin-gate	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-debpin/run.sh gate
+debpin-control-other-snapshot	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-debpin/run.sh control other-snapshot
+debpin-control-other-key	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-debpin/run.sh control other-key
+debpin-control-security-missing	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-debpin/run.sh control security-missing
+debpin-control-no-match	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-debpin/run.sh control no-match
+debpin-control-malformed	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-debpin/run.sh control malformed
+debpin-control-duplicate	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-debpin/run.sh control duplicate
+debpin-control-abort	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-debpin/run.sh control abort
+debpin-control-full-output	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-debpin/run.sh control full-output
+debpin-control-hangup	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-debpin/run.sh control hangup
+debpin-control-pipe	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-debpin/run.sh control pipe
+debpin-control-unpinned-exec	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-debpin/run.sh control unpinned-exec
+debpin-control-insecure-config	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-debpin/run.sh control insecure-config
+debpin-control-stray-release	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-debpin/run.sh control stray-release
+debpin-control-stray-component	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-debpin/run.sh control stray-component
+debpin-control-no-step	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-debpin/run.sh control no-step
+debpin-control-hidden-unpinned	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-debpin/run.sh control hidden-unpinned
+image-index-control	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-image/index-control.sh
+image-index-control-late	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-image/index-control.sh --late
+image-kiosk-control	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-image/kiosk-control.sh
+image-scheduler-control	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-image/scheduler-control.sh
+image-scheduler-control-blind	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-image/scheduler-control.sh --blind
+image-scheduler-control-dropin	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-image/scheduler-control.sh --dropin
+image-scheduler-control-noisy	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-image/scheduler-control.sh --noisy
+desktop-layer-control	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-desktop/layer-control.sh
+prompt-kiosk-control	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-prompt/kiosk-control.sh
+# The release keys' retirement and the second build of the image (way-release.md, way-reprobuild.md; two-builds.sh takes the lane itself, build by build).
+release-retire	sh tests/way-release/retire-test.sh
+reprobuild-two-builds	mkdir -p local/locks && sh tests/way-reprobuild/two-builds.sh
 # The release test image and its suite (way-release.md), as far as it goes.
 release	sh tests/way-release/all.sh
 # The host tools suite.

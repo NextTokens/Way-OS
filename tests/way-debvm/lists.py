@@ -6,8 +6,9 @@ file exists in the tree and names the word as a word of its own; no package that
 takes from the tool root or the builder guest (or that would hide a defect of it) is listed.
 steps.tsv: each line is <name><TAB><command>; names are unique; a command never sets
 WL_KERNEL_BUILDER, and makes no assignment but the three approved ones (WL_KERNEL_OFFLINE,
-WAY_SECUREBOOT_MODE, WL_TOOLS_TEST_SCRATCH) and those an interface document gives as part of a
-command, text for text (`<NAME>=<value>` in docs/interfaces/*.md); every `sh <path>` and
+WAY_SECUREBOOT_MODE, WL_TOOLS_TEST_SCRATCH) and those a document gives as part of a command, text
+for text (`<NAME>=<value>` in docs/interfaces/*.md, a tests/**/README.md or a test script's usage
+header); every `sh <path>` and
 `python3 <path>` it runs from the checkout, also after a `flock <lock>`, is a tracked file.
 
     python3 -I -B tests/way-debvm/lists.py <tree> [--mutate <case>]
@@ -57,10 +58,25 @@ def packages(tree, text):
 
 
 def documented(tree):
-    """The interface documents' text, where a step's assignments must be found."""
-    folder = os.path.join(tree, 'docs/interfaces')
-    return '\n'.join(open(os.path.join(folder, name), encoding='utf-8').read()
-                     for name in sorted(os.listdir(folder)) if name.endswith('.md'))
+    """The documents' text, where a step's assignments must be found: the interface documents, the
+    tests' READMEs (a suite's own document) and the usage of each test script (its leading comment
+    block)."""
+    names = [os.path.join('docs/interfaces', n) for n in sorted(os.listdir(os.path.join(tree, 'docs/interfaces')))
+             if n.endswith('.md')]
+    headers = []
+    for folder, _, files in sorted(os.walk(os.path.join(tree, 'tests'))):
+        if 'README.md' in files:
+            names.append(os.path.relpath(os.path.join(folder, 'README.md'), tree))
+        # A suite's usage, the leading comment block of its script.
+        for name in sorted(files):
+            if name.endswith(('.sh', '.py')):
+                head = []
+                for line in open(os.path.join(folder, name), encoding='utf-8', errors='replace'):
+                    if not line.startswith('#'):
+                        break
+                    head.append(line)
+                headers.append(''.join(head))
+    return '\n'.join([open(os.path.join(tree, n), encoding='utf-8').read() for n in names] + headers)
 
 
 def steps(tree, text, tracked):

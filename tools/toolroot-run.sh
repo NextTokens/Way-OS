@@ -58,7 +58,8 @@ toolroot_run_physical() {
     while [ -L "$toolroot_run_p" ]; do
         toolroot_run_hops=$((toolroot_run_hops + 1))
         [ "$toolroot_run_hops" -le 40 ] || return 1
-        toolroot_run_t=$(/usr/bin/readlink -- "$toolroot_run_p") || return 1
+        toolroot_run_t=$(/usr/bin/readlink -- "$toolroot_run_p" && echo .) || return 1
+        toolroot_run_t=${toolroot_run_t%?}; toolroot_run_t=${toolroot_run_t%?}
         case "$toolroot_run_t" in
             /*) toolroot_run_p=$toolroot_run_t ;;
             *) toolroot_run_p=${toolroot_run_p%/*}/$toolroot_run_t ;;
@@ -69,14 +70,16 @@ toolroot_run_physical() {
         (CDPATH= cd -P -- "$toolroot_run_p" && pwd -P)
     else
         case "$toolroot_run_p" in */*) ;; *) toolroot_run_p=./$toolroot_run_p ;; esac
-        toolroot_run_d=$(CDPATH= cd -P -- "${toolroot_run_p%/*}/" && pwd -P) || return 1
+        toolroot_run_d=$(CDPATH= cd -P -- "${toolroot_run_p%/*}/" && pwd -P && echo .) || return 1
+        toolroot_run_d=${toolroot_run_d%?}; toolroot_run_d=${toolroot_run_d%?}
         printf '%s/%s\n' "${toolroot_run_d%/}" "${toolroot_run_p##*/}"
     fi
 }
 
 toolroot_run_inside() { # <path> <what> [-d|-f]
-    toolroot_run_resolved=$(toolroot_run_physical "$1") ||
+    toolroot_run_resolved=$(toolroot_run_physical "$1" && echo .) ||
         toolroot_run_fail "the selected tool root $WL_TOOLROOT_SELECTED has no $2 ($1): run sh tools/fetch-toolroot.sh"
+    toolroot_run_resolved=${toolroot_run_resolved%?}; toolroot_run_resolved=${toolroot_run_resolved%?}
     case "$toolroot_run_resolved" in
         "$WL_TOOLROOT_SELECTED/$toolroot_run_section"/*) ;;
         *) toolroot_run_fail "the $2 $1 resolves to $toolroot_run_resolved, outside $WL_TOOLROOT_SELECTED/$toolroot_run_section: refused" ;;
@@ -112,16 +115,20 @@ toolroot_run_prepare() { # <package> <program>
     toolroot_run_require libc6 "$1"
     [ -z "${LD_PRELOAD:-}" ] || toolroot_run_fail "LD_PRELOAD is set ($LD_PRELOAD): it would load other files into the tool root's $2; refused"
     [ -z "${LD_AUDIT:-}" ] || toolroot_run_fail "LD_AUDIT is set: refused"
-    toolroot_run_program=$(toolroot_run_inside "$toolroot_run_root/$2" "$1 program" -f) || exit 1
+    toolroot_run_program=$(toolroot_run_inside "$toolroot_run_root/$2" "$1 program" -f && echo .) || exit 1
+    toolroot_run_program=${toolroot_run_program%?}; toolroot_run_program=${toolroot_run_program%?}
     [ -x "$toolroot_run_program" ] || toolroot_run_fail "$toolroot_run_program is not a program"
-    toolroot_run_loader=$(toolroot_run_inside "$toolroot_run_root/usr/lib64/ld-linux-x86-64.so.2" "Debian loader" -f) || exit 1
-    toolroot_run_libs=$(toolroot_run_inside "$toolroot_run_root/usr/lib/x86_64-linux-gnu" "library folder" -d) || exit 1
+    toolroot_run_loader=$(toolroot_run_inside "$toolroot_run_root/usr/lib64/ld-linux-x86-64.so.2" "Debian loader" -f && echo .) || exit 1
+    toolroot_run_loader=${toolroot_run_loader%?}; toolroot_run_loader=${toolroot_run_loader%?}
+    toolroot_run_libs=$(toolroot_run_inside "$toolroot_run_root/usr/lib/x86_64-linux-gnu" "library folder" -d && echo .) || exit 1
+    toolroot_run_libs=${toolroot_run_libs%?}; toolroot_run_libs=${toolroot_run_libs%?}
     toolroot_run_rest=${TOOLROOT_RUN_LIBS:-}
     while [ -n "$toolroot_run_rest" ]; do
         toolroot_run_one=${toolroot_run_rest%%:*}
         case "$toolroot_run_rest" in *:*) toolroot_run_rest=${toolroot_run_rest#*:} ;; *) toolroot_run_rest= ;; esac
         [ -n "$toolroot_run_one" ] || continue
-        toolroot_run_one=$(toolroot_run_inside "$toolroot_run_root/$toolroot_run_one" "library folder" -d) || exit 1
+        toolroot_run_one=$(toolroot_run_inside "$toolroot_run_root/$toolroot_run_one" "library folder" -d && echo .) || exit 1
+        toolroot_run_one=${toolroot_run_one%?}; toolroot_run_one=${toolroot_run_one%?}
         toolroot_run_libs=$toolroot_run_libs:$toolroot_run_one
     done
 }

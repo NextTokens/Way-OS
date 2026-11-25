@@ -7,8 +7,10 @@
 #   Resolves WL_TOOLROOT as env.sh does (unset or empty: local/toolroot-debian, but the guest's own
 #   system, /, in a Debian builder guest by tools/builder-guest.sh's test when the tree has it;
 #   relative: under WL) and sets
-#     WL_TOOLROOT_SELECTED  the selected tool root by physical path (links and '.' followed);
-#                           fails when the selected root does not exist
+#     WL_TOOLROOT_SELECTED  the selected tool root by physical path (CDPATH= cd -P --, following
+#                           every symlink and '..' physically like open() and toolroot_select.py's
+#                           os.path.realpath, preserving trailing newlines); fails when the
+#                           selected root does not exist
 #   A selected tool root that is not a folder: a line on stderr, status 1.
 #   Every selected root supplies its own programs or the caller fails (toolroot_program).
 # toolroot_program <path inside the tool root> <what>
@@ -37,6 +39,28 @@
 #   through a link from elsewhere), in the selected tool root, or in any checkout's
 #   tools/toolroot-bin.
 
+# Clear inherited shell functions (e.g. bash BASH_FUNC_cd%% / BASH_FUNC_pwd%% /
+# BASH_FUNC_readlink%%) that could override builtins or commands this helper relies on, and clear
+# every internal helper variable on source so inherited environment state cannot skip validation
+# or steer the tool-root Python fallback.
+case "${BASH_VERSION:-}" in
+    ?*)
+        builtin unset -f unset command cd pwd readlink realpath grep echo printf read return exec exit test '[' true builder_guest_inside 2>/dev/null || true
+        command unset -f builtin unset command cd pwd readlink realpath grep echo printf read return exec exit test '[' true builder_guest_inside 2>/dev/null || true ;;
+    *)
+        unset -f command cd pwd readlink realpath grep echo printf read return exec exit test '[' true builder_guest_inside 2>/dev/null || true ;;
+esac
+unset toolroot_cmdline toolroot_default_path toolroot_path \
+    toolroot_target toolroot_real toolroot_dir toolroot_base toolroot_rdir \
+    toolroot_rc toolroot_inside_py toolroot_py_ok toolroot_prefix \
+    toolroot_readelf toolroot_readelf_lib toolroot_elf toolroot_exec \
+    toolroot_line toolroot_rest toolroot_skip \
+    toolroot_py_ready toolroot_py_root toolroot_py_hphys toolroot_py_prefix \
+    toolroot_py_has_libc toolroot_py_has_py toolroot_py_pkg \
+    toolroot_py_bdir toolroot_py_libs toolroot_py_ddir toolroot_py_dir \
+    toolroot_py_bin toolroot_py_loader toolroot_py_obj toolroot_py_list \
+    toolroot_py_lib toolroot_py_arrow toolroot_py_path
+
 # toolroot_in_builder_guest: tools/builder-guest.sh's test, run only when the tree has it and the
 # payload's token is on the kernel command line (shell builtins up to there, as off a guest).
 toolroot_in_builder_guest() {
@@ -58,20 +82,77 @@ toolroot_select() {
         /*) ;;
         *) toolroot_path="$WL/$toolroot_path" ;;
     esac
-    WL_TOOLROOT_SELECTED=$(cd "$toolroot_path" 2>/dev/null && pwd -P) || {
+    WL_TOOLROOT_SELECTED=$(CDPATH= cd -P -- "$toolroot_path" 2>/dev/null && pwd -P && echo .) || {
         echo "the selected tool root $toolroot_path is not a folder: run sh tools/fetch-toolroot.sh" >&2
         return 1
     }
+    WL_TOOLROOT_SELECTED=${WL_TOOLROOT_SELECTED%?}
+    WL_TOOLROOT_SELECTED=${WL_TOOLROOT_SELECTED%?}
     return 0
 }
 
 # toolroot_inside <path inside the tool root> <what>: sets toolroot_real to its physical path when
 # it exists and lies inside the selected root; fails with the line otherwise.
+# Directories and non-symlink regular entries resolve via shell builtins (cd -P / pwd -P) so no
+# host program is spawned; symlinks use /usr/bin/readlink -e, or the tool root's own host-run
+# python3.13 when an enclosing Landlock jail blocks /usr/bin/readlink (status 126). Every command
+# substitution appends a sentinel line ('.') and strips the last two characters so trailing
+# newlines in directory or file names are never stripped.
 toolroot_inside() {
-    toolroot_real=$(/usr/bin/readlink -e -- "${WL_TOOLROOT_SELECTED%/}/$1" 2>/dev/null) || {
+    toolroot_target="${WL_TOOLROOT_SELECTED%/}/$1"
+    toolroot_real=
+    if [ -d "$toolroot_target" ]; then
+        if toolroot_real=$(CDPATH= cd -P -- "$toolroot_target" 2>/dev/null && pwd -P && echo .); then
+            toolroot_real=${toolroot_real%?}
+            toolroot_real=${toolroot_real%?}
+        else
+            toolroot_real=
+        fi
+    elif [ ! -L "$toolroot_target" ] && [ -e "$toolroot_target" ]; then
+        toolroot_dir=${toolroot_target%/*}
+        toolroot_base=${toolroot_target##*/}
+        if toolroot_rdir=$(CDPATH= cd -P -- "${toolroot_dir:-/}" 2>/dev/null && pwd -P && echo .); then
+            toolroot_rdir=${toolroot_rdir%?}
+            toolroot_rdir=${toolroot_rdir%?}
+            toolroot_real="${toolroot_rdir%/}/$toolroot_base"
+        fi
+    else
+        toolroot_rc=0
+        toolroot_real=$(/usr/bin/readlink -e -- "$toolroot_target" 2>/dev/null && echo .) || toolroot_rc=$?
+        if [ "$toolroot_rc" -eq 0 ]; then
+            toolroot_real=${toolroot_real%?}
+            toolroot_real=${toolroot_real%?}
+        else
+            toolroot_real=
+        fi
+        if [ "$toolroot_rc" -eq 126 ] && [ "${toolroot_inside_py:-0}" != 1 ]; then
+            toolroot_inside_py=1
+            toolroot_py_ok=0
+            if { [ "${toolroot_py_ready:-0}" = 1 ] && [ "${toolroot_py_root:-}" = "$WL_TOOLROOT_SELECTED" ]; } ||
+                toolroot_python_prepare 2>/dev/null; then
+                toolroot_py_ok=1
+            fi
+            toolroot_inside_py=0
+            if [ "$toolroot_py_ok" = 1 ]; then
+                if toolroot_real=$(toolroot_python -c '
+import os, sys
+try:
+    sys.stdout.write(os.path.realpath(sys.argv[1], strict=True) + "\n.\n")
+except OSError:
+    sys.exit(1)
+' "$toolroot_target" 2>/dev/null); then
+                    toolroot_real=${toolroot_real%?}
+                    toolroot_real=${toolroot_real%?}
+                else
+                    toolroot_real=
+                fi
+            fi
+        fi
+    fi
+    if [ -z "$toolroot_real" ]; then
         echo "the selected tool root $WL_TOOLROOT_SELECTED has no $2 ($1): run sh tools/fetch-toolroot.sh" >&2
         return 1
-    }
+    fi
     # The root's prefix with its one slash ("/" for the root /), in a variable: bash matches no
     # path against "${WL_TOOLROOT_SELECTED%/}"/* when that expansion is empty.
     toolroot_prefix=${WL_TOOLROOT_SELECTED%/}/
@@ -101,8 +182,10 @@ toolroot_library() {
 }
 
 toolroot_static_program() {
-    toolroot_readelf=$(toolroot_program usr/bin/x86_64-linux-gnu-readelf 'readelf (binutils)') || return 1
-    toolroot_readelf_lib=$(toolroot_library usr/lib/x86_64-linux-gnu 'library folder') || return 1
+    toolroot_readelf=$(toolroot_program usr/bin/x86_64-linux-gnu-readelf 'readelf (binutils)' && echo .) || return 1
+    toolroot_readelf=${toolroot_readelf%?}; toolroot_readelf=${toolroot_readelf%?}
+    toolroot_readelf_lib=$(toolroot_library usr/lib/x86_64-linux-gnu 'library folder' && echo .) || return 1
+    toolroot_readelf_lib=${toolroot_readelf_lib%?}; toolroot_readelf_lib=${toolroot_readelf_lib%?}
     toolroot_elf=$(LC_ALL=C LD_LIBRARY_PATH=$toolroot_readelf_lib "$toolroot_readelf" -W -h -l -d -- "$1" 2>&1) || {
         echo "$1: not read as an ELF file by $toolroot_readelf: refused" >&2
         return 1
@@ -145,7 +228,12 @@ EOF
 
 toolroot_machine_program() {
     toolroot_skip=
-    [ -z "${2:-}" ] || toolroot_skip=$(cd "$2" 2>/dev/null && pwd -P) || toolroot_skip=
+    if [ -n "${2:-}" ] && toolroot_skip=$(CDPATH= cd -P -- "$2" 2>/dev/null && pwd -P && echo .); then
+        toolroot_skip=${toolroot_skip%?}
+        toolroot_skip=${toolroot_skip%?}
+    else
+        toolroot_skip=
+    fi
     # Every PATH component in order, as the shell searches them: an empty one (leading,
     # trailing or doubled colon) is the current folder. Split by hand: field splitting on ':'
     # drops a trailing empty field.
@@ -158,7 +246,9 @@ toolroot_machine_program() {
         # Each candidate by physical path: one that is, or leads to, a file of the skipped
         # folder (the wrapper's own folder, also as the current folder or through a link from
         # another folder) is skipped.
-        toolroot_real=$(readlink -f -- "$toolroot_dir/$1") || continue
+        toolroot_real=$(readlink -f -- "$toolroot_dir/$1" && echo .) || continue
+        toolroot_real=${toolroot_real%?}
+        toolroot_real=${toolroot_real%?}
         case "$toolroot_real" in "$WL_TOOLROOT_SELECTED"/*) continue ;; esac
         # No checkout's tools/toolroot-bin is the machine's (another checkout's wrapper, reached
         # through a PATH that selects the tool root, would lead back into a wrapper).
@@ -173,4 +263,128 @@ toolroot_machine_program() {
     done
     echo "no $1 in PATH" >&2
     return 1
+}
+
+# toolroot_python_prepare
+#   Locates the selected tool root's own [host-run] Python 3.13 and its Debian ELF loader
+#   through the contained toolroot_library and toolroot_program helpers (zero PATH lookup; never
+#   /usr/bin/python3 or a caller's venv). Verifies host-run/MANIFEST lists libc6 and python3.13,
+#   that host-run/usr/bin, host-run/usr/lib/x86_64-linux-gnu, host-run/usr/lib/python3.13/lib-dynload,
+#   python3.13 and ld-linux-x86-64.so.2 resolve physically inside <root>/host-run as regular
+#   non-symlink executables, and that ld.so --list resolves every shared library inside
+#   <root>/host-run. Fails closed otherwise.
+toolroot_python_prepare() {
+    toolroot_py_ready=0
+    toolroot_py_root=
+    toolroot_py_bin=
+    toolroot_py_loader=
+    toolroot_py_libs=
+    toolroot_py_hphys=
+    toolroot_py_hphys=$(toolroot_library host-run "host-run folder" && echo .) || return 1
+    toolroot_py_hphys=${toolroot_py_hphys%?}
+    toolroot_py_hphys=${toolroot_py_hphys%?}
+    toolroot_py_prefix=${WL_TOOLROOT_SELECTED%/}/
+    case "$toolroot_py_hphys" in
+        "${toolroot_py_prefix}host-run") ;;
+        *) echo "host-run (${toolroot_py_prefix}host-run) resolves outside $WL_TOOLROOT_SELECTED: refused" >&2; return 1 ;;
+    esac
+    if [ ! -f "$toolroot_py_hphys/MANIFEST" ] || [ -L "$toolroot_py_hphys/MANIFEST" ]; then
+        echo "the selected tool root $WL_TOOLROOT_SELECTED has no host-run/MANIFEST (needed for python3.13): run sh tools/fetch-toolroot.sh" >&2
+        return 1
+    fi
+    toolroot_py_has_libc=0 toolroot_py_has_py=0
+    while read -r toolroot_py_pkg _rest; do
+        [ "$toolroot_py_pkg" != libc6 ] || toolroot_py_has_libc=1
+        [ "$toolroot_py_pkg" != python3.13 ] || toolroot_py_has_py=1
+    done < "$toolroot_py_hphys/MANIFEST"
+    if [ "$toolroot_py_has_libc" != 1 ] || [ "$toolroot_py_has_py" != 1 ]; then
+        echo "the selected tool root $WL_TOOLROOT_SELECTED lacks libc6 or python3.13 in host-run/MANIFEST: run sh tools/fetch-toolroot.sh" >&2
+        return 1
+    fi
+    toolroot_py_bdir=$(toolroot_library host-run/usr/bin "host-run/usr/bin" && echo .) || return 1
+    toolroot_py_bdir=${toolroot_py_bdir%?}; toolroot_py_bdir=${toolroot_py_bdir%?}
+    toolroot_py_libs=$(toolroot_library host-run/usr/lib/x86_64-linux-gnu "host-run library folder" && echo .) || return 1
+    toolroot_py_libs=${toolroot_py_libs%?}; toolroot_py_libs=${toolroot_py_libs%?}
+    toolroot_py_ddir=$(toolroot_library host-run/usr/lib/python3.13/lib-dynload "host-run python3.13 lib-dynload" && echo .) || return 1
+    toolroot_py_ddir=${toolroot_py_ddir%?}; toolroot_py_ddir=${toolroot_py_ddir%?}
+    for toolroot_py_dir in "$toolroot_py_bdir" "$toolroot_py_libs" "$toolroot_py_ddir"; do
+        case "$toolroot_py_dir" in
+            "$toolroot_py_hphys"/*) ;;
+            *) echo "host-run folder $toolroot_py_dir resolves outside $toolroot_py_hphys: refused" >&2; return 1 ;;
+        esac
+    done
+    toolroot_py_bin=$(toolroot_program host-run/usr/bin/python3.13 "host-run python3.13" && echo .) || return 1
+    toolroot_py_bin=${toolroot_py_bin%?}; toolroot_py_bin=${toolroot_py_bin%?}
+    toolroot_py_loader=$(toolroot_program host-run/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 "host-run Debian loader" && echo .) || return 1
+    toolroot_py_loader=${toolroot_py_loader%?}; toolroot_py_loader=${toolroot_py_loader%?}
+    if [ -L "$toolroot_py_bin" ]; then
+        echo "the host-run python3.13 $toolroot_py_bin is a symbolic link: refused" >&2
+        return 1
+    fi
+    if [ -L "$toolroot_py_loader" ]; then
+        echo "the host-run Debian loader $toolroot_py_loader is a symbolic link: refused" >&2
+        return 1
+    fi
+    # Verify ld.so --list closure for python3.13 AND every C extension module imported by
+    # toolroot-args.py, toolroot-jail.py and the wrappers (_ctypes -> libffi, _bz2 -> libbz2,
+    # _lzma -> liblzma) so the Debian loader cannot fall back to a host system shared library.
+    for toolroot_py_obj in \
+        "$toolroot_py_bin" \
+        "$toolroot_py_ddir/_ctypes.cpython-313-x86_64-linux-gnu.so" \
+        "$toolroot_py_ddir/_bz2.cpython-313-x86_64-linux-gnu.so" \
+        "$toolroot_py_ddir/_lzma.cpython-313-x86_64-linux-gnu.so"; do
+        if [ ! -f "$toolroot_py_obj" ] || [ -L "$toolroot_py_obj" ]; then
+            echo "the selected tool root $WL_TOOLROOT_SELECTED lacks host-run python3.13 file $toolroot_py_obj: run sh tools/fetch-toolroot.sh" >&2
+            return 1
+        fi
+        toolroot_py_list=$(PYTHONHOME= PYTHONPATH= "$toolroot_py_loader" --inhibit-cache \
+            --library-path "$toolroot_py_libs" --list "$toolroot_py_obj" 2>&1) || {
+            echo "the selected tool root's Debian loader cannot load $toolroot_py_obj: $toolroot_py_list" >&2
+            return 1
+        }
+        while read -r toolroot_py_lib toolroot_py_arrow toolroot_py_path _rest; do
+            [ -n "$toolroot_py_lib" ] || continue
+            case "$toolroot_py_lib $toolroot_py_arrow $toolroot_py_path $_rest" in
+                *"not found"*)
+                    echo "host-run python3.13 ($toolroot_py_obj) is missing $toolroot_py_lib: refused" >&2
+                    return 1 ;;
+            esac
+            if [ "$toolroot_py_arrow" = '=>' ]; then
+                case "$toolroot_py_path" in
+                    "$toolroot_py_hphys"/*) ;;
+                    *) echo "host-run python3.13 ($toolroot_py_obj) would load $toolroot_py_lib from $toolroot_py_path, outside $toolroot_py_hphys: refused" >&2; return 1 ;;
+                esac
+            else
+                case "$toolroot_py_lib" in
+                    /*)
+                        case "$toolroot_py_lib" in
+                            "$toolroot_py_hphys"/*) ;;
+                            *) echo "host-run python3.13 ($toolroot_py_obj) would load $toolroot_py_lib, outside $toolroot_py_hphys: refused" >&2; return 1 ;;
+                        esac ;;
+                esac
+            fi
+        done <<EOF
+$toolroot_py_list
+EOF
+    done
+    toolroot_py_root=$WL_TOOLROOT_SELECTED
+    toolroot_py_ready=1
+    return 0
+}
+
+toolroot_python() {
+    { [ "${toolroot_py_ready:-0}" = 1 ] && [ "${toolroot_py_root:-}" = "${WL_TOOLROOT_SELECTED:-}" ]; } ||
+        toolroot_python_prepare || return 1
+    PYTHONHOME= PYTHONPATH= "$toolroot_py_loader" --inhibit-cache \
+        --library-path "$toolroot_py_libs" --argv0 "$toolroot_py_bin" \
+        "$toolroot_py_bin" -B -I -S "$@"
+}
+
+toolroot_python_exec() {
+    { [ "${toolroot_py_ready:-0}" = 1 ] && [ "${toolroot_py_root:-}" = "${WL_TOOLROOT_SELECTED:-}" ]; } ||
+        toolroot_python_prepare || exit 1
+    unset PYTHONHOME PYTHONPATH
+    exec "$toolroot_py_loader" --inhibit-cache \
+        --library-path "$toolroot_py_libs" --argv0 "$toolroot_py_bin" \
+        "$toolroot_py_bin" -B -I -S "$@"
 }

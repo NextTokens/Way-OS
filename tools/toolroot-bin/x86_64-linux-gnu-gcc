@@ -3,4 +3,5 @@
 # The name x86_64-linux-gnu-gcc (the compiler Perl's and the kernel tools' feature probes name by its
 # triplet): tools/toolroot-bin/cc under this name (see that file), so no probe on the selected
 # tool root's PATH reaches the build machine's compiler.
-WL_TOOLROOT_BIN_NAME=x86_64-linux-gnu-gcc exec sh "$(dirname -- "$0")/cc" "$@"
+d=${0%/*}; [ "$d" != "$0" ] || d=.
+WL_TOOLROOT_BIN_NAME=x86_64-linux-gnu-gcc exec /bin/sh "$d/cc" "$@"

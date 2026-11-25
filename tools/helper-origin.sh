@@ -30,8 +30,10 @@ PATTERNS=${WL_HELPER_ORIGIN_PATTERNS:-$HERE/helper-origin.debian}
 WL=$(cd "$HERE/.." && pwd)
 . "$HERE/toolroot-select.sh"
 toolroot_select || exit 2
-readelf=$(toolroot_program usr/bin/x86_64-linux-gnu-readelf readelf) || exit 2
-readelf_libs=$(toolroot_library usr/lib/x86_64-linux-gnu "library folder") || exit 2
+readelf=$(toolroot_program usr/bin/x86_64-linux-gnu-readelf readelf && echo .) || exit 2
+readelf=${readelf%?}; readelf=${readelf%?}
+readelf_libs=$(toolroot_library usr/lib/x86_64-linux-gnu "library folder" && echo .) || exit 2
+readelf_libs=${readelf_libs%?}; readelf_libs=${readelf_libs%?}
 
 debian_string() {
     while IFS= read -r pattern; do

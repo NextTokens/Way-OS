@@ -27,7 +27,8 @@
 # <folder>/.way-closure lists every copied file with its sha256 and tool-root path.
 set -eu
 
-here=$(cd "$(dirname -- "$0")" && pwd -P)
+here=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd -P && echo .)
+here=${here%?}; here=${here%?}
 WL=$(cd "$here/.." && pwd)
 fail() { echo "toolroot-closure: $*" >&2; exit 1; }
 
@@ -68,7 +69,8 @@ if [ "${1:-}" = --which ]; then
     case "$2" in */*|'') fail "--which takes a program name" ;; esac
     for candidate in "$root/guest/usr/bin/$2" "$root/usr/bin/$2"; do
         if [ -f "$candidate" ]; then
-            real=$(readlink -f -- "$candidate")
+            real=$(readlink -f -- "$candidate" && echo .) || fail "$candidate cannot be resolved"
+            real=${real%?}; real=${real%?}
             case "$real" in "$root"/*) echo "$candidate"; exit 0 ;; esac
             fail "$candidate resolves outside the tool root ($real)"
         fi

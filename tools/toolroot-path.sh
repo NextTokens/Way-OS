@@ -27,11 +27,17 @@ if read -r toolroot_path_cmdline < /proc/cmdline 2>/dev/null; then
 fi
 if [ -z "$toolroot_path_guest" ]; then
 toolroot_path_bin=$WL/tools/toolroot-bin
-toolroot_path_binp=$(CDPATH= cd -P -- "$toolroot_path_bin" 2>/dev/null && pwd -P) || toolroot_path_binp=$toolroot_path_bin
+if toolroot_path_binp=$(CDPATH= cd -P -- "$toolroot_path_bin" 2>/dev/null && pwd -P && echo .); then
+    toolroot_path_binp=${toolroot_path_binp%?}; toolroot_path_binp=${toolroot_path_binp%?}
+else
+    toolroot_path_binp=$toolroot_path_bin
+fi
 toolroot_path_machine=:
 for toolroot_path_dir in /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin; do
-    toolroot_path_p=$(CDPATH= cd -P -- "$toolroot_path_dir" 2>/dev/null && pwd -P) &&
+    if toolroot_path_p=$(CDPATH= cd -P -- "$toolroot_path_dir" 2>/dev/null && pwd -P && echo .); then
+        toolroot_path_p=${toolroot_path_p%?}; toolroot_path_p=${toolroot_path_p%?}
         toolroot_path_machine=$toolroot_path_machine$toolroot_path_p:
+    fi
 done
 toolroot_path_rest=$PATH:
 toolroot_path_new=
@@ -41,7 +47,11 @@ while [ -n "$toolroot_path_rest" ]; do
     toolroot_path_dir=${toolroot_path_rest%%:*}
     toolroot_path_rest=${toolroot_path_rest#*:}
     if [ -z "$toolroot_path_done" ] && [ -n "$toolroot_path_dir" ]; then
-        toolroot_path_p=$(CDPATH= cd -P -- "$toolroot_path_dir" 2>/dev/null && pwd -P) || toolroot_path_p=
+        if toolroot_path_p=$(CDPATH= cd -P -- "$toolroot_path_dir" 2>/dev/null && pwd -P && echo .); then
+            toolroot_path_p=${toolroot_path_p%?}; toolroot_path_p=${toolroot_path_p%?}
+        else
+            toolroot_path_p=
+        fi
         if [ -n "$toolroot_path_p" ]; then
             if [ "$toolroot_path_p" = "$toolroot_path_binp" ]; then
                 toolroot_path_done=1

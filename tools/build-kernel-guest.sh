@@ -36,7 +36,8 @@
 #   WL_KERNEL_GUEST_SECONDS  time limit of the guest (default 7200)
 set -eu
 unset CDPATH
-WL=$(cd -P -- "$(dirname -- "$0")/.." && pwd -P)
+WL=$(CDPATH= cd -P -- "$(dirname -- "$0")/.." && pwd -P && echo .)
+WL=${WL%?}; WL=${WL%?}
 fail() { echo "build-kernel-guest: $*" >&2; exit 1; }
 WL_KERNEL_REQUIRE_GUEST_BOOT=${WL_KERNEL_REQUIRE_GUEST_BOOT:-1}
 case "$WL_KERNEL_REQUIRE_GUEST_BOOT" in 0|1) ;; *) fail "WL_KERNEL_REQUIRE_GUEST_BOOT is 0 or 1, not $WL_KERNEL_REQUIRE_GUEST_BOOT" ;; esac
@@ -263,7 +264,8 @@ tarball=$WL/local/downloads/linux-$WL_KERNEL_VERSION.tar.xz
 # The output: new, an earlier guest build's (whose files are replaced), or one holding only
 # what a builder script put there for the build (a signing key); never a host build tree.
 mkdir -p -- "$OUT"
-OUT=$(cd -P -- "$OUT" && pwd -P)
+OUT=$(CDPATH= cd -P -- "$OUT" && pwd -P && echo .)
+OUT=${OUT%?}; OUT=${OUT%?}
 [ "$OUT" != / ] || fail "the output cannot be the root directory"
 if [ ! -f "$OUT/.way-guest-built" ]; then
     for tree_file in .config Makefile vmlinux arch scripts; do

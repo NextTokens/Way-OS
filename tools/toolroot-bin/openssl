@@ -13,9 +13,13 @@
 #   openssl --way-resolve   prints the program file this would run, and nothing else.
 set -eu
 
+unset LD_PRELOAD LD_AUDIT root program conf modules engines resolved toolroot_prefix
 name=openssl
-here=$(cd "$(dirname -- "$0")" && pwd -P)
-WL=$(cd "$here/../.." && pwd)
+here=${0%/*}; [ "$here" != "$0" ] || here=.
+here=$(CDPATH= cd -P -- "$here" && pwd -P && echo .)
+here=${here%?}; here=${here%?}
+WL=$(CDPATH= cd -P -- "$here/../.." && pwd -P && echo .)
+WL=${WL%?}; WL=${WL%?}
 fail() { echo "toolroot-bin/$name: $*" >&2; exit 1; }
 case ":${WL_TOOLROOT_BIN_ACTIVE:-}:" in
     *":$name:"*)
@@ -27,28 +31,34 @@ export WL_TOOLROOT_BIN_ACTIVE
 toolroot_select || exit 1
 
 root=$WL_TOOLROOT_SELECTED
-root_physical=$(cd "$root" && pwd -P) || fail "the selected tool root $root cannot be entered"
 # A usable tool-root program: the root's MANIFEST lists the openssl package, and the program,
 # its configuration file, its library folder and its module and engine folders resolve PHYSICALLY (links and '..'
 # followed) inside the selected root, checked before anything is run. A link that leaves the
 # root is refused with both paths.
 grep -q '^openssl ' "$root/MANIFEST" 2>/dev/null ||
     fail "the selected tool root $root lists no openssl package in its MANIFEST: run sh tools/fetch-toolroot.sh"
-inside() { # <path> <what> <realpath mode: -e (must exist) or -m>
-    resolved=$(realpath "$3" -- "$1" 2>/dev/null) ||
+toolroot_prefix=${root%/}/
+inside_m() { # <path> <what>: realpath -m containment preserving trailing newlines; sets resolved
+    resolved=$(realpath -m -- "$1" 2>/dev/null && echo .) ||
         fail "the selected tool root $root has no $2 ($1): run sh tools/fetch-toolroot.sh"
+    resolved=${resolved%?}; resolved=${resolved%?}
     case "$resolved" in
-        "$root_physical"/*) printf '%s\n' "$resolved" ;;
-        *) fail "the $2 $1 resolves to $resolved, outside the selected tool root $root_physical: refused" ;;
+        "$toolroot_prefix"*) ;;
+        *) fail "the $2 $1 resolves to $resolved, outside the selected tool root $root: refused" ;;
     esac
 }
-program=$(toolroot_program usr/bin/openssl "openssl program") || exit 1
-program=$(inside "$program" "openssl program" -e) || exit 1
+toolroot_program usr/bin/openssl "openssl program" > /dev/null || exit 1
+toolroot_inside usr/bin/openssl "openssl program" || exit 1
+program=$toolroot_real
 if [ "${1:-}" = --way-resolve ]; then printf '%s\n' "$program"; exit 0; fi
-conf=$(inside "$root/etc/ssl/openssl.cnf" "openssl configuration" -e) || exit 1
-modules=$(inside "$root/usr/lib/x86_64-linux-gnu/ossl-modules" "openssl module folder" -m) || exit 1
-engines=$(inside "$root/usr/lib/x86_64-linux-gnu/engines-3" "openssl engine folder" -m) || exit 1
-LD_LIBRARY_PATH=$(inside "$root/usr/lib/x86_64-linux-gnu" "openssl library folder" -e) || exit 1
+toolroot_inside etc/ssl/openssl.cnf "openssl configuration" || exit 1
+conf=$toolroot_real
+inside_m "$root/usr/lib/x86_64-linux-gnu/ossl-modules" "openssl module folder"
+modules=$resolved
+inside_m "$root/usr/lib/x86_64-linux-gnu/engines-3" "openssl engine folder"
+engines=$resolved
+LD_LIBRARY_PATH=$(toolroot_library usr/lib/x86_64-linux-gnu "openssl library folder" && echo .) || exit 1
+LD_LIBRARY_PATH=${LD_LIBRARY_PATH%?}; LD_LIBRARY_PATH=${LD_LIBRARY_PATH%?}
 OPENSSL_CONF=$conf
 OPENSSL_MODULES=$modules
 OPENSSL_ENGINES=$engines

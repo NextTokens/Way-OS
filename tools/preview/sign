@@ -90,9 +90,11 @@ stage="reading the manifest"
 stage="deciding where the key lies"
 [ -f "$KEY" ] || die "the key file '$KEY' is not there"
 # realpath gets no "--" (BusyBox's takes none); no argument it gets begins with a dash.
-keyreal=$(realpath "$KEY")
+keyreal=$(realpath "$KEY" && echo .)
+keyreal=${keyreal%?}; keyreal=${keyreal%?}
 [ -f "$0" ] || die "run this tool by its path (sh tools/preview/sign ...)"
-self=$(realpath "$0")
+self=$(realpath "$0" && echo .)
+self=${self%?}; self=${self%?}
 toolroot=$(dirname -- "$(dirname -- "$(dirname -- "$self")")")
 places=$toolroot
 if command -v git > /dev/null && git -C "$toolroot" rev-parse --show-toplevel > /dev/null 2>&1; then
@@ -114,7 +116,12 @@ testdir=
 if [ -n "${WL_PREVIEW_TEST_KEYDIR-}" ]; then
     testdir=$WL_PREVIEW_TEST_KEYDIR
     case "$testdir" in -*) testdir=./$testdir ;; esac
-    testdir=$(realpath "$testdir") && [ -d "$testdir" ] ||
+    if testdir=$(realpath "$testdir" && echo .); then
+        testdir=${testdir%?}; testdir=${testdir%?}
+    else
+        testdir=
+    fi
+    [ -n "$testdir" ] && [ -d "$testdir" ] ||
         die "WL_PREVIEW_TEST_KEYDIR '$WL_PREVIEW_TEST_KEYDIR' is not a folder"
 fi
 under() { case "$1/" in "$2"/*) return 0 ;; esac; return 1; }

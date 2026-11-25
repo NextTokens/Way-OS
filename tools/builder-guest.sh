@@ -11,7 +11,9 @@
 builder_guest_inside() (
     [ -n "${1:-}" ] || exit 1
     [ "$(/usr/bin/id -u)" = 0 ] && [ "$(/usr/bin/id -ru)" = 0 ] || exit 1
-    folder=$(/usr/bin/realpath -e -- "$1") && [ -d "$folder" ] || exit 1
+    folder=$(/usr/bin/realpath -e -- "$1" && echo .) || exit 1
+    folder=${folder%?}; folder=${folder%?}
+    [ -d "$folder" ] || exit 1
     file=$folder/builder_guest.py
     [ -f "$file" ] && [ ! -L "$file" ] || exit 1
     for held in "$folder" "$file"; do

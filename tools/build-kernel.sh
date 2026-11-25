@@ -267,8 +267,9 @@ if [ "$rust_from" = rustup ]; then
     # env.sh puts the selected tool root first for C builds. This host kernel
     # mode has its own checked rustup toolchain: retain the caller's proxy,
     # skipping the tool-root wrapper and the selected root's packaged rustc.
-    selected_root_physical=$(cd "$WL_TOOLROOT" && pwd -P) ||
+    selected_root_physical=$(CDPATH= cd -P -- "$WL_TOOLROOT" && pwd -P && echo .) ||
         fail "the selected tool root $WL_TOOLROOT is not a folder"
+    selected_root_physical=${selected_root_physical%?}; selected_root_physical=${selected_root_physical%?}
     rustup_proxy=
     old_ifs=$IFS
     IFS=:
@@ -278,7 +279,8 @@ if [ "$rust_from" = rustup ]; then
         *) continue ;;
         esac
         if [ -x "$path_dir/rustc" ]; then
-            candidate_real=$(readlink -f -- "$path_dir/rustc") || continue
+            candidate_real=$(readlink -f -- "$path_dir/rustc" && echo .) || continue
+            candidate_real=${candidate_real%?}; candidate_real=${candidate_real%?}
             case "$candidate_real" in
             "$WL/tools/toolroot-bin"/*|"$selected_root_physical"/*) continue ;;
             esac

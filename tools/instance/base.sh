@@ -111,7 +111,11 @@ instance_disk_base() {
         echo "base: $1 cannot be read as a disk" >&2
         return 1
     fi
-    if [ "$(readlink -f "$_bottom")" != "$(readlink -f "$INSTANCE_IMAGE")" ]; then
+    _bottom_real=$(readlink -f -- "$_bottom" && echo .) || _bottom_real=
+    [ -z "$_bottom_real" ] || { _bottom_real=${_bottom_real%?}; _bottom_real=${_bottom_real%?}; }
+    _img_real=$(readlink -f -- "$INSTANCE_IMAGE" && echo .) || _img_real=
+    [ -z "$_img_real" ] || { _img_real=${_img_real%?}; _img_real=${_img_real%?}; }
+    if [ "$_bottom_real" != "$_img_real" ]; then
         echo "base: $1 is not made from the $INSTANCE_DIST base's image (its chain ends at $_bottom," \
             "not $INSTANCE_IMAGE); choose its base with WL_INSTANCE_DIST" >&2
         return 1

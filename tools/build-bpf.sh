@@ -51,13 +51,17 @@ export PATH LD AR HOSTLD HOSTAR
 # it reports must lie inside the tool root or the kernel trees, or the build stops.
 CLANG="$WL_TOOLROOT/usr/bin/clang-$WL_LLVM"
 CLANG="$CLANG --sysroot=$WL_TOOLROOT_SELECTED"
-allowed="$WL_TOOLROOT_SELECTED $(cd "$SRC" && pwd -P) $(cd "$KOUT" && pwd -P) $(mkdir -p "$OUT" && cd "$OUT" && pwd -P)"
+_src_p=$(CDPATH= cd -P -- "$SRC" && pwd -P && echo .); _src_p=${_src_p%?}; _src_p=${_src_p%?}
+_kout_p=$(CDPATH= cd -P -- "$KOUT" && pwd -P && echo .); _kout_p=${_kout_p%?}; _kout_p=${_kout_p%?}
+mkdir -p -- "$OUT"
+_out_p=$(CDPATH= cd -P -- "$OUT" && pwd -P && echo .); _out_p=${_out_p%?}; _out_p=${_out_p%?}
 $CLANG -v -E - < /dev/null 2>&1 | sed -n '/search starts here:/,/End of search list./{ s|^ \(/.*\)|\1|p }' > "$TMPDIR/clang-includes"
 [ -s "$TMPDIR/clang-includes" ] || { echo "build-bpf: $CLANG reported no include folder" >&2; exit 1; }
 while IFS= read -r dir; do
-    real=$(readlink -m -- "$dir")
+    real=$(readlink -m -- "$dir" && echo .) || { echo "build-bpf: refused: cannot resolve $dir" >&2; exit 1; }
+    real=${real%?}; real=${real%?}
     ok=0
-    for top in $allowed; do
+    for top in "$WL_TOOLROOT_SELECTED" "$_src_p" "$_kout_p" "$_out_p"; do
         case "$real" in "$top"|"$top"/*) ok=1 ;; esac
     done
     [ "$ok" = 1 ] || { echo "build-bpf: refused: Clang's include folder $dir ($real) lies outside the selected tool root and the kernel trees" >&2; exit 1; }

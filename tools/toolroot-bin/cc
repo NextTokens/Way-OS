@@ -6,12 +6,11 @@
 #   - the selected tool root: its Debian GCC (usr/bin/x86_64-linux-gnu-gcc-14) with
 #     --sysroot=<the tool root> and -B<the tool root>/usr/bin/, so headers, start files,
 #     libc.a, libgcc.a, assembler and linker are the tool root's, and the compiler's own
-#     shared libraries from the tool root's library folder; no argument, @file or search
-#     variable may bring in a path of the machine's system folders (toolroot-args.py).
+#     shared libraries from the tool root's library folder; arguments are checked by
+#     toolroot-args.py (no @file response files, pass-through allowlists, no machine paths),
+#     and execution goes through toolroot-jail.py (cleared environment allowlist, PATH set to
+#     <root>/usr/bin alone, Landlock EXECUTE confinement to <root> and the host loader).
 #     A tool root without that compiler fails; the machine's compiler is never taken for it.
-#     The compiler runs with PATH set to the tool root's usr/bin alone, it and every program it
-#     and collect2 start (cc1, as, collect2, ld, lto-wrapper): no linker or helper of the
-#     caller's PATH can be found, whatever option names one (ld.lld, ld.gold, ld.mold).
 # A DYNAMIC LINK under the selected tool root is the tool root's too: the C library's
 # linker script names /lib/<multiarch>/libc.so.6 and /lib64/ld-linux-x86-64.so.2, which the
 # linker reads inside the sysroot, and <root>/lib and <root>/lib64 lead into the guest
@@ -25,21 +24,19 @@
 # machine runs and that must load the machine's own libraries) is run by the machine's
 # compiler, LOUDLY, one line on stderr:
 #   toolroot-cc: dynamic link by the machine's compiler: <output file>
-# A command is a dynamic link when
-#   - it is a link step: none of -c, -S, -E, -M, -MM, -fsyntax-only, and at least one input
-#     operand (an argument not beginning with '-', or '-' itself, that is not the value of
-#     an option taking a separate value: -o -x -I -L -l -D -U -include -imacros -isystem
-#     -idirafter -iquote -isysroot -MF -MT -MQ -Xlinker -Xassembler -Xpreprocessor -T -u
-#     -e -wrapper); and
-#   - it is not static: none of -static, -static-pie, -r (a relocatable partial link).
-# -shared is a dynamic link.
 #
 #   cc --way-resolve   prints the compiler file this would run, and nothing else.
 set -eu
 
+unset LD_PRELOAD LD_AUDIT \
+    root stops link_static operands output skip link_step dynamic host_link \
+    saved_ifs glob_was_off sanitizer runtime machine driver tool readelf
 name=${WL_TOOLROOT_BIN_NAME:-cc}
-here=$(cd "$(dirname -- "$0")" && pwd -P)
-WL=$(cd "$here/../.." && pwd)
+here=${0%/*}; [ "$here" != "$0" ] || here=.
+here=$(CDPATH= cd -P -- "$here" && pwd -P && echo .)
+here=${here%?}; here=${here%?}
+WL=$(CDPATH= cd -P -- "$here/../.." && pwd -P && echo .)
+WL=${WL%?}; WL=${WL%?}
 fail() { echo "toolroot-bin/$name: $*" >&2; exit 1; }
 # A second entry of this name from its own run (a PATH entry or link that leads back here)
 # stops with one line instead of looping. WL_TOOLROOT_BIN_ACTIVE lists the names of this
@@ -56,7 +53,7 @@ toolroot_select || exit 1
 
 root=$WL_TOOLROOT_SELECTED
 
-# Is this a link step, and is it static (see above)? Sets link_step, link_static, output.
+# Is this a link step, and is it static? Sets link_step, link_static, output.
 link_kind() {
     stops=0 link_static=0 operands=0 output=a.out skip=
     for arg do
@@ -87,32 +84,47 @@ if [ "$link_step" = 1 ] && [ "$link_static" = 0 ]; then
     # A sanitizer link is the tool root's when the tool root carries the runtime of every
     # sanitizer it names (address: libasan.so.8, undefined: libubsan.so.1, in its library
     # folder, physically inside the root); any other sanitizer, or a missing runtime, keeps it a
-    # host tool link (the machine's compiler, said on stderr).
-    root_physical=$(cd "$root" && pwd -P)
+    # host tool link (the machine's compiler, said on stderr). Globbing is disabled around the
+    # POSIX IFS=, split (and restored) so files in the cwd (such as a file named "address")
+    # cannot change routing, items containing glob characters stay in the tool root (where
+    # toolroot-args.py refuses them, never widening the machine route beyond main),
+    # toolroot_python_prepare fails closed (exit 1) before checking sanitizer runtimes, and a
+    # runtime resolving inside the root that is not a regular file is refused (exit 1) rather
+    # than sent to the machine compiler.
     for arg do
         case "$arg" in
             -fsanitize=*)
                 saved_ifs=$IFS
+                case $- in *f*) glob_was_off=1 ;; *) glob_was_off=0 ;; esac
                 IFS=,
+                set -f
                 for sanitizer in ${arg#-fsanitize=}; do
                     case "$sanitizer" in
                         address) runtime=libasan.so.8 ;;
                         undefined) runtime=libubsan.so.1 ;;
-                        *) runtime= ;;
+                        *[*?[]*) continue ;;
+                        *) host_link=1; continue ;;
                     esac
-                    resolved=
-                    [ -z "$runtime" ] ||
-                        resolved=$(realpath -e -- "$root/usr/lib/x86_64-linux-gnu/$runtime" 2>/dev/null) || resolved=
-                    case "$resolved" in
-                        "$root_physical"/*) ;;
-                        *) host_link=1 ;;
-                    esac
+                    [ "$glob_was_off" = 1 ] || set +f
+                    IFS=$saved_ifs
+                    { [ "${toolroot_py_ready:-0}" = 1 ] && [ "${toolroot_py_root:-}" = "$WL_TOOLROOT_SELECTED" ]; } ||
+                        toolroot_python_prepare || exit 1
+                    if toolroot_inside "usr/lib/x86_64-linux-gnu/$runtime" "$runtime" 2>/dev/null; then
+                        [ -f "$toolroot_real" ] ||
+                            fail "the selected tool root's $runtime ($toolroot_real) is not a regular file: refused"
+                    else
+                        host_link=1
+                    fi
+                    IFS=,
+                    set -f
                 done
+                [ "$glob_was_off" = 1 ] || set +f
                 IFS=$saved_ifs ;;
         esac
     done
     if [ "$host_link" = 1 ]; then
-        machine=$(toolroot_machine_program "$name" "$here") || exit 1
+        machine=$(toolroot_machine_program "$name" "$here" && echo .) || exit 1
+        machine=${machine%?}; machine=${machine%?}
         echo "toolroot-cc: dynamic link by the machine's compiler: $output" >&2
         exec "$machine" "$@"
     fi
@@ -120,68 +132,34 @@ if [ "$link_step" = 1 ] && [ "$link_static" = 0 ]; then
     [ -e "$root/lib/x86_64-linux-gnu/libc.so.6" ] && [ -e "$root/lib64/ld-linux-x86-64.so.2" ] ||
         fail "the selected tool root $root has no guest runtime for a dynamic link ($root/lib, $root/lib64 into guest/): run sh tools/fetch-toolroot.sh"
 fi
-driver=$(toolroot_program usr/bin/x86_64-linux-gnu-gcc-14 "C compiler") || exit 1
-if [ "${1:-}" = --way-resolve ]; then readlink -f -- "$driver"; exit 0; fi
+driver=$(toolroot_program usr/bin/x86_64-linux-gnu-gcc-14 "C compiler" && echo .) || exit 1
+driver=${driver%?}; driver=${driver%?}
+{ [ "${toolroot_py_ready:-0}" = 1 ] && [ "${toolroot_py_root:-}" = "$WL_TOOLROOT_SELECTED" ]; } ||
+    toolroot_python_prepare || exit 1
+if [ "${1:-}" = --way-resolve ]; then
+    toolroot_python_exec -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$driver"
+fi
 
 # The tool root's own assembler, linker and reader, or a failure (never a search further on).
-for tool in as ld readelf; do
+for tool in as ld; do
     toolroot_program "usr/bin/x86_64-linux-gnu-$tool" "$tool" > /dev/null || exit 1
 done
-# The argument rule (tools/toolroot-bin/toolroot-args.py): no path of the machine's system
-# folders among the arguments, @files included; a run path (-rpath, -R) only $ORIGIN-relative
-# or a guest library folder; the search variables filtered by physical path, a dropped entry
-# named once on stderr.
-assignments=$(python3 -B -I "$here/toolroot-args.py" "$root" "$@") || exit 1
-eval "$assignments"
-unset GCC_EXEC_PREFIX COMPILER_PATH
-# The environment the linker reads that could put a path into the output or change which
-# library it takes:
-# - LD_RUN_PATH: GNU ld writes it into the output's run path when no -rpath is given (a path
-#   of this machine in a guest program): unset, said once on stderr when it was set.
-# - LDEMULATION, GNUTARGET: they change the linker's output format and default search: unset.
-# - LD_LIBRARY_PATH: ld searches it for the needed libraries' own needs (after -rpath-link and
-#   -rpath); it writes nothing from it into the output, but a machine folder there could
-#   satisfy a dependency the guest runtime lacks. The compiler programs themselves need the
-#   tool root's library folder. So it is the tool root's library folders only (env.sh's two
-#   entries kept when they are the tool root's); the caller's other entries are left out.
-if [ -n "${LD_RUN_PATH:-}" ]; then
-    echo "toolroot-cc: LD_RUN_PATH ignored for a tool-root link: $LD_RUN_PATH" >&2
+readelf=$(toolroot_program usr/bin/x86_64-linux-gnu-readelf readelf && echo .) || exit 1
+readelf=${readelf%?}; readelf=${readelf%?}
+[ ! -e "$root/usr/lib/x86_64-linux-gnu" ] && [ ! -L "$root/usr/lib/x86_64-linux-gnu" ] ||
+    toolroot_library usr/lib/x86_64-linux-gnu "library folder" > /dev/null || exit 1
+if [ "$dynamic" = 1 ]; then
+    [ ! -e "$root/guest/usr/lib/x86_64-linux-gnu" ] && [ ! -L "$root/guest/usr/lib/x86_64-linux-gnu" ] ||
+        toolroot_library guest/usr/lib/x86_64-linux-gnu "guest library folder" > /dev/null || exit 1
 fi
-unset LD_RUN_PATH LDEMULATION GNUTARGET
-LD_LIBRARY_PATH="$root/usr/lib/x86_64-linux-gnu:$root/usr/lib/x86_64-linux-gnu/systemd"
-export LD_LIBRARY_PATH
+
+# Structural true-allowlist argument check (response files refused everywhere, all options and
+# pass-throughs allowlisted, no machine paths): tools/toolroot-bin/toolroot-args.py.
+toolroot_python "$here/toolroot-args.py" "$root" "$@" || exit 1
 
 set -- --sysroot="$root" -B"$root/usr/bin/" "$@"
 [ "$dynamic" = 0 ] || set -- "$@" -Wl,-rpath-link,"$root/guest/usr/lib/x86_64-linux-gnu"
-# The driver and every program it and collect2 start (cc1, as, collect2, ld, lto-wrapper) search
-# the tool root's usr/bin alone: no linker or helper of the caller's PATH can be found, whatever
-# option names it (GCC_EXEC_PREFIX and COMPILER_PATH are unset above; the driver finds its
-# libexec programs and the LTO plugin beside itself).
-confined=$root/usr/bin
-[ "$link_step" = 1 ] || PATH=$confined exec "$driver" "$@"
 
-# A link: after it, the output's DT_RPATH/DT_RUNPATH may hold only $ORIGIN-relative entries
-# or guest library folders (/usr/lib..., /lib...), never a folder of this machine (the tool
-# root, the checkout, a scratch folder); an output that does is removed and the link fails.
-PATH=$confined "$driver" "$@" || exit $?
-[ -f "$output" ] || exit 0
-runpath=$("$root/usr/bin/x86_64-linux-gnu-readelf" -d -- "$output" 2>/dev/null |
-    sed -n 's/.*(\(RPATH\|RUNPATH\)).*\[\(.*\)\]$/\2/p' | tr '\n' ':')
-bad=
-saved_ifs=$IFS
-IFS=:
-for entry in $runpath; do
-    case "$entry" in
-        ''|'$ORIGIN'|'$ORIGIN/'*|'${ORIGIN}'|'${ORIGIN}/'*) ;;
-        /usr/lib|/usr/lib/*|/lib|/lib/*|/usr/lib64|/usr/lib64/*|/lib64|/lib64/*)
-            case "$entry" in *..*) bad=$entry ;; esac ;;
-        *) bad=$entry ;;
-    esac
-    if [ -n "${bad:-}" ]; then
-        IFS=$saved_ifs
-        rm -f -- "$output"
-        fail "the output $output names the run path '$bad', not \$ORIGIN-relative and not a guest library folder: removed"
-    fi
-done
-IFS=$saved_ifs
-exit 0
+# Cleared environment allowlist, PATH=$root/usr/bin, Landlock EXECUTE jail, and post-link
+# DT_RPATH/DT_RUNPATH check: tools/toolroot-bin/toolroot-jail.py.
+toolroot_python_exec "$here/toolroot-jail.py" --cc "$name" "$root" "$driver" "$link_step" "$output" "$readelf" -- "$@"

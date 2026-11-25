@@ -211,8 +211,9 @@ chmod 644 "$DISKS/payload/.way-base"
 # for the run's record.
 . "$WL/tools/toolroot-select.sh"
 toolroot_select || fail "no tool root"
-handover_cc_file=$(sh "$WL/tools/toolroot-bin/cc" --way-resolve) ||
+handover_cc_file=$(sh "$WL/tools/toolroot-bin/cc" --way-resolve && echo .) ||
     fail "no C compiler for the selected tool root (tools/toolroot-bin/cc)"
+handover_cc_file=${handover_cc_file%?}; handover_cc_file=${handover_cc_file%?}
 echo "run-instance: cc $handover_cc_file sha256 $(sha256sum < "$handover_cc_file" | cut -d' ' -f1)"
 sh "$WL/tools/toolroot-bin/cc" -static -O2 -Wall -Wextra -Werror -o "$DISKS/payload/run.sh" "$WL/tools/guest/handover.c" ||
     fail "tools/guest/handover.c did not build as a static program"

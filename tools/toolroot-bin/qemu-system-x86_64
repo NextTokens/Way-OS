@@ -26,10 +26,12 @@ case "$self" in */*) ;; *) echo "toolroot-bin/$name: run by a path, not $self" >
 hops=0
 while [ -L "$self" ]; do
     hops=$((hops + 1)); [ "$hops" -le 40 ] || { echo "toolroot-bin/$name: link loop at $0" >&2; exit 1; }
-    target=$(/usr/bin/readlink -- "$self") || exit 1
+    target=$(/usr/bin/readlink -- "$self" && echo .) || exit 1
+    target=${target%?}; target=${target%?}
     case "$target" in /*) self=$target ;; *) self=${self%/*}/$target ;; esac
 done
-here=$(CDPATH= cd -P -- "${self%/*}" && pwd -P) || { echo "toolroot-bin/$name: cannot resolve $0" >&2; exit 1; }
+here=$(CDPATH= cd -P -- "${self%/*}" && pwd -P && echo .) || { echo "toolroot-bin/$name: cannot resolve $0" >&2; exit 1; }
+here=${here%?}; here=${here%?}
 WL=$(CDPATH= cd -- "$here/../.." && pwd)
 . "$WL/tools/toolroot-select.sh"
 toolroot_select || exit 1

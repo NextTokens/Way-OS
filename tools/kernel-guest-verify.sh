@@ -52,7 +52,8 @@
 # --show prints, when the output passes, its record's builder-disk and boot-kernel lines (the
 # builder disk's base record: at creation or after the fact).
 set -eu
-WL=$(cd -P -- "$(dirname -- "$0")/.." && pwd -P)
+WL=$(CDPATH= cd -P -- "$(dirname -- "$0")/.." && pwd -P && echo .)
+WL=${WL%?}; WL=${WL%?}
 # chain <boot-kernel line>: the allowlist over the whole chain; exit 1 naming the first link refused.
 chain() {
     _pins=$(WL="$WL" WL_INSTANCE_DIST=debian sh -c '. "$WL/tools/instance/base.sh" &&
@@ -103,7 +104,8 @@ out=$1
 fail() { echo "kernel-guest-verify: $out: $*" >&2; exit 1; }
 [ -d "$out" ] || fail 'no such folder'
 given=$out
-out=$(cd -P -- "$given" && pwd -P) || fail 'cannot resolve it'
+out=$(CDPATH= cd -P -- "$given" && pwd -P && echo .) || fail 'cannot resolve it'
+out=${out%?}; out=${out%?}
 case "$out" in *-guest) expect=guest ;; esac
 [ ! -e "$out/.way-guest-manifest" ] && [ ! -L "$out/.way-guest-manifest" ] || expect=guest
 [ ! -e "$out/.way-guest-built" ] && [ ! -L "$out/.way-guest-built" ] || expect=guest

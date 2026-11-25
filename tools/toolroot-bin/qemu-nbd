@@ -3,7 +3,8 @@
 # The name qemu-nbd: tools/toolroot-bin/qemu-img under this name (see that file).
 self=$0
 while [ -L "$self" ]; do
-    target=$(/usr/bin/readlink -- "$self") || exit 1
+    target=$(/usr/bin/readlink -- "$self" && echo .) || exit 1
+    target=${target%?}; target=${target%?}
     case "$target" in /*) self=$target ;; *) self=${self%/*}/$target ;; esac
 done
 WL_TOOLROOT_BIN_NAME=qemu-nbd exec /bin/sh "${self%/*}/qemu-img" "$@"

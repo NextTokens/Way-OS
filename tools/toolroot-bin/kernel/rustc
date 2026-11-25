@@ -2,4 +2,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # tools/toolroot-bin/rustc-kernel under the file name rustc, for cargo-kernel's RUSTC: clippy's
 # driver knows the compiler it wraps by that file name only. Not a folder for PATH.
-WL_TOOLROOT_RUST_KERNEL=1 exec sh "$(dirname -- "$0")/../rustc" "$@"
+d=${0%/*}; [ "$d" != "$0" ] || d=.
+WL_TOOLROOT_RUST_KERNEL=1 exec /bin/sh "$d/../rustc" "$@"

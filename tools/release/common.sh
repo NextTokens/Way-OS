@@ -33,12 +33,15 @@ esac
 # Every scratch, and every folder the release scripts remove recursively, lies strictly under
 # local/tmp/way-releasekeys. release_contained <path> checks one: an absolute path with no ., .. or
 # empty component and no symbolic link below that folder, strictly under it once resolved.
-release_keys_root=$(realpath -m -s -- "$WL/local/tmp/way-releasekeys")
-release_keys_root_resolved=$(realpath -m -- "$WL/local/tmp/way-releasekeys")
+release_keys_root=$(realpath -m -s -- "$WL/local/tmp/way-releasekeys" && echo .)
+release_keys_root=${release_keys_root%?}; release_keys_root=${release_keys_root%?}
+release_keys_root_resolved=$(realpath -m -- "$WL/local/tmp/way-releasekeys" && echo .)
+release_keys_root_resolved=${release_keys_root_resolved%?}; release_keys_root_resolved=${release_keys_root_resolved%?}
 release_contained() {
     case "$1" in /*) ;; *) return 1 ;; esac
     case "$1/" in */./*|*/../*|*//*) return 1 ;; esac
-    release_resolved=$(realpath -m -- "$1") || return 1
+    release_resolved=$(realpath -m -- "$1" && echo .) || return 1
+    release_resolved=${release_resolved%?}; release_resolved=${release_resolved%?}
     case "$1" in "$release_keys_root"/?*) ;; *) return 1 ;; esac
     case "$release_resolved" in "$release_keys_root_resolved"/?*) ;; *) return 1 ;; esac
     # The same path below the folder as spelled and as resolved: no link redirects it.
@@ -121,7 +124,8 @@ release_private_keys() {
 release_remove_keys() {
     xargs -0r sh -c '
         spelled=$1
-        resolved=$(realpath -e -- "$1") || exit 1
+        resolved=$(realpath -e -- "$1" && echo .) || exit 1
+        resolved=${resolved%?}; resolved=${resolved%?}
         shift
         failed=0
         for key; do
@@ -132,7 +136,8 @@ release_remove_keys() {
                 failed=1
                 continue
             fi
-            where=$(realpath -e -- "$key") || { failed=1; continue; }
+            where=$(realpath -e -- "$key" && echo .) || { failed=1; continue; }
+            where=${where%?}; where=${where%?}
             case "$key" in "$spelled"/?*) ;; *) where= ;; esac
             case "$where" in "$resolved"/?*) ;; *)
                 echo "way-release: not removing $key: it is not inside $spelled" >&2

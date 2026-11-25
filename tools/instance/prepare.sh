@@ -70,11 +70,15 @@ kernel_tmpdir() {
     case "$_kt_dir" in /*) ;; *) return 0 ;; esac
     case "/$_kt_dir/" in */../*|*/./*) return 0 ;; esac
     [ ! -e "$_kt_dir" ] && [ ! -L "$_kt_dir" ] || return 0
-    _kt_wl=$(CDPATH= cd -P -- "${WL:?}" 2> /dev/null && pwd -P) || return 0
+    _kt_wl=$(CDPATH= cd -P -- "${WL:?}" 2> /dev/null && pwd -P && echo .) || return 0
+    _kt_wl=${_kt_wl%?}; _kt_wl=${_kt_wl%?}
     _kt_base=$_kt_wl/local/tmp
     # The checkout's own local/tmp only: one that is a link, or resolves anywhere but there, is not.
     [ ! -L "$WL/local/tmp" ] || return 0
-    if [ -d "$WL/local/tmp" ]; then _kt_base=$(CDPATH= cd -P -- "$WL/local/tmp" && pwd -P) || return 0; fi
+    if [ -d "$WL/local/tmp" ]; then
+        _kt_base=$(CDPATH= cd -P -- "$WL/local/tmp" && pwd -P && echo .) || return 0
+        _kt_base=${_kt_base%?}; _kt_base=${_kt_base%?}
+    fi
     [ "$_kt_base" = "$_kt_wl/local/tmp" ] || return 0
     _kt_up=${_kt_dir%/} _kt_rest=
     while [ ! -e "$_kt_up" ] && [ ! -L "$_kt_up" ]; do
@@ -82,7 +86,9 @@ kernel_tmpdir() {
         _kt_up=${_kt_up%/*}
         [ -n "$_kt_up" ] || return 0
     done
-    _kt_real=$(CDPATH= cd -P -- "$_kt_up" 2> /dev/null && pwd -P)$_kt_rest || return 0
+    _kt_real=$(CDPATH= cd -P -- "$_kt_up" 2> /dev/null && pwd -P && echo .) || return 0
+    _kt_real=${_kt_real%?}; _kt_real=${_kt_real%?}
+    _kt_real=$_kt_real$_kt_rest
     case "$_kt_real" in "$_kt_base"/?*) mkdir -p -- "$_kt_real" 2> /dev/null || : ;; esac
 }
 kernel_tmpdir
@@ -131,8 +137,10 @@ rm -f "$BASE.new"
 # ends; a chain that leaves the folder is not followed further. Any error is a note, never a stop.
 disk_notes() {
     set +e
-    _out_p=$(cd -P -- "$OUT" && pwd -P) || return 0
-    _image_p=$(readlink -f -- "$INSTANCE_IMAGE")
+    _out_p=$(CDPATH= cd -P -- "$OUT" && pwd -P && echo .) || return 0
+    _out_p=${_out_p%?}; _out_p=${_out_p%?}
+    _image_p=$(readlink -f -- "$INSTANCE_IMAGE" && echo .) || _image_p=
+    [ -z "$_image_p" ] || { _image_p=${_image_p%?}; _image_p=${_image_p%?}; }
     for _disk in "$OUT"/*.qcow2; do
         _name=${_disk##*/}
         [ "$_disk" != "$BASE" ] || continue
@@ -150,7 +158,13 @@ disk_notes() {
                 _say="$_name ends at ${_cur##*/}, not at the pinned image: not a disk of this base"; break
             fi
             case "$_back" in /*) _next=$_back ;; *) _next=${_cur%/*}/$_back ;; esac
-            if [ -e "$_next" ] && [ "$(readlink -f -- "$_next")" = "$_image_p" ]; then
+            _next_p=
+            if [ -e "$_next" ] && _next_p=$(readlink -f -- "$_next" && echo .); then
+                _next_p=${_next_p%?}; _next_p=${_next_p%?}
+            else
+                _next_p=
+            fi
+            if [ -e "$_next" ] && [ "$_next_p" = "$_image_p" ]; then
                 if [ "$_hops" -eq 1 ]; then
                     _say="$_name is an earlier base disk; it is kept for any run that holds it, and the name base is now ${BASE##*/}"
                 else
@@ -158,7 +172,11 @@ disk_notes() {
                 fi
                 break
             fi
-            _dir_p=$(cd -P -- "${_next%/*}" 2> /dev/null && pwd -P)
+            if _dir_p=$(CDPATH= cd -P -- "${_next%/*}" 2> /dev/null && pwd -P && echo .); then
+                _dir_p=${_dir_p%?}; _dir_p=${_dir_p%?}
+            else
+                _dir_p=
+            fi
             if [ "$_dir_p" != "$_out_p" ] || [ -L "$_next" ] || [ ! -f "$_next" ]; then
                 _say="$_name: its chain leaves this folder at $_back (a link, a missing file or a file elsewhere): not followed"; break
             fi

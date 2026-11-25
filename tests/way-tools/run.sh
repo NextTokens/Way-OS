@@ -120,7 +120,7 @@ for file in run-vm.sh kernel-guest-verify.sh kernel-builder.sh instance/debian/i
     instance/base.sh instance/debian/image.env instance/debian/apt-snapshot.sh \
     instance/debian/keyring.py instance/debian/archive-pins instance/debian/check-run.sh instance/debian/pin-update.sh \
     instance/screenshot.sh instance/prepare.sh instance/fetch-image.sh guest/handover.c readback.py release/ext4.py \
-    toolroot-select.sh toolroot-bin/cc toolroot-bin/gcc toolroot-bin/toolroot-args.py \
+    toolroot-select.sh toolroot-bin/cc toolroot-bin/gcc toolroot-bin/toolroot-args.py toolroot-bin/toolroot-jail.py \
     toolroot-path.sh toolroot_path.py toolroot-run.sh toolroot-bin/qemu-img toolroot-bin/qemu-io toolroot-bin/qemu-nbd \
     toolroot-bin/qemu-system-x86_64 toolroot-bin/sfdisk toolroot-bin/debugfs; do
     [ ! -f "$HERE/tools/$file" ] || cp "$HERE/tools/$file" "$WL/tools/$file"

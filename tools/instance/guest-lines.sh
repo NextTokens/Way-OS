@@ -165,14 +165,22 @@ GUEST_LINES
 # guest_run_new <out> <scratch> <prefix> <runner PID>: the run folder $guest_run of the PASS
 # line, judged a new one of this runner's; its physical path in $guest_phys.
 guest_run_new() {
-    guest_root=$(cd -P "$2" 2> /dev/null && pwd -P) || guest_root=
+    if guest_root=$(CDPATH= cd -P -- "$2" 2> /dev/null && pwd -P && echo .); then
+        guest_root=${guest_root%?}; guest_root=${guest_root%?}
+    else
+        guest_root=
+    fi
     [ -n "$guest_root" ] || instance_refuse "$guest_label: the runner's scratch folder $2 is not there"
     guest_base=${guest_run##*/}
     case $guest_base in
     "$3"[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]-"$4") ;;
     *) instance_refuse "$guest_label: the run folder $guest_run is not named $3<date>-<time>-$4, as this boot's runner names its own" ;;
     esac
-    guest_phys=$(cd -P "$guest_run" 2> /dev/null && pwd -P) || guest_phys=
+    if guest_phys=$(CDPATH= cd -P -- "$guest_run" 2> /dev/null && pwd -P && echo .); then
+        guest_phys=${guest_phys%?}; guest_phys=${guest_phys%?}
+    else
+        guest_phys=
+    fi
     [ ! -L "$guest_run" ] && [ -d "$guest_run" ] && [ -O "$guest_run" ] && [ "$guest_phys" = "$guest_root/$guest_base" ] ||
         instance_refuse "$guest_label: the run folder $guest_run is not a folder of its own directly in $2"
     ! grep -q -x -F -e "$guest_base" "$1.before" ||

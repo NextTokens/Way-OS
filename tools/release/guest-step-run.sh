@@ -56,8 +56,11 @@ trap 'exit 130' INT
 trap 'exit 129' HUP
 [ $# -eq 2 ] || fail 'usage: guest-step-run.sh <name> <folder>'
 name=$1
-folder=$(cd -P -- "$2" && pwd -P) || fail "no folder $2"
-case "$folder" in "$(cd -P -- "$WL/local/tmp" && pwd -P)"/*) ;; *) fail "the folder $folder is not below local/tmp" ;; esac
+folder=$(CDPATH= cd -P -- "$2" && pwd -P && echo .) || fail "no folder $2"
+folder=${folder%?}; folder=${folder%?}
+_tmp_root=$(CDPATH= cd -P -- "$WL/local/tmp" && pwd -P && echo .) || fail "no folder $WL/local/tmp"
+_tmp_root=${_tmp_root%?}; _tmp_root=${_tmp_root%?}
+case "$folder" in "$_tmp_root"/*) ;; *) fail "the folder $folder is not below local/tmp" ;; esac
 [ -f "$folder/steps.sh" ] || fail "no steps.sh in $folder"
 [ ! -e "$folder/out" ] || fail "$folder/out exists already"
 if [ "${WL_GUEST_STEP_OUT_DISK:-0}" = 1 ]; then
@@ -69,7 +72,8 @@ fi
 kernel=
 for candidate in "${WL_GUEST_STEP_KERNEL:-}" "${WL_KERNEL_GUEST_BOOT:-}" "${WL_KERNEL_OUT:-}"; do
     [ -n "$candidate" ] && [ -f "$candidate/arch/x86/boot/bzImage" ] || continue
-    physical=$(cd -P -- "$candidate" && pwd -P)
+    physical=$(CDPATH= cd -P -- "$candidate" && pwd -P && echo .)
+    physical=${physical%?}; physical=${physical%?}
     case ":${WL_KERNEL_HELD:-}:" in *":$physical:"*) kernel=$candidate; break ;; esac
 done
 if [ -z "$kernel" ]; then

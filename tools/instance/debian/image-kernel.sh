@@ -45,7 +45,8 @@
 # (whoever can write the folder can write its record too), as with every record of this kind here.
 set -eu
 unset CDPATH
-WL=$(cd -P -- "$(dirname -- "$0")/../../.." && pwd -P)
+WL=$(CDPATH= cd -P -- "$(dirname -- "$0")/../../.." && pwd -P && echo .)
+WL=${WL%?}; WL=${WL%?}
 WL_INSTANCE_DIST=debian
 . "$WL/tools/instance/base.sh"
 PATH="$PATH:/usr/sbin:/sbin"
@@ -57,7 +58,8 @@ verify() {
     _out=$1
     vfail() { echo "image-kernel: $_out: $*" >&2; exit 1; }
     [ -d "$_out" ] || vfail 'no such folder'
-    _out=$(cd -P -- "$_out" && pwd -P) || vfail 'cannot resolve it'
+    _out=$(CDPATH= cd -P -- "$_out" && pwd -P && echo .) || vfail 'cannot resolve it'
+    _out=${_out%?}; _out=${_out%?}
     [ -f "$_out/$RECORD" ] && [ ! -L "$_out/$RECORD" ] || vfail "no record ($RECORD), or one that is a link"
     [ "$(sed -n 1p "$_out/$RECORD")" = 'image-kernel 1' ] || vfail 'its record is not one this script wrote'
     # Its lines: the seven this script writes, each once, in its order, and no other.

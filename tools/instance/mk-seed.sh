@@ -25,9 +25,12 @@ fail() { echo "mk-seed: $*" >&2; exit 1; }
 . "$WL/tools/toolroot-select.sh"
 toolroot_select || exit 1
 # Each resolving physically inside the root (toolroot_program).
-MKFS_VFAT=$(toolroot_program usr/sbin/mkfs.vfat "mkfs.vfat (dosfstools)") || exit 1
-MCOPY=$(toolroot_program usr/bin/mcopy "mcopy (mtools)") || exit 1
-MMD=$(toolroot_program usr/bin/mmd "mmd (mtools)") || exit 1
+MKFS_VFAT=$(toolroot_program usr/sbin/mkfs.vfat "mkfs.vfat (dosfstools)" && echo .) || exit 1
+MKFS_VFAT=${MKFS_VFAT%?}; MKFS_VFAT=${MKFS_VFAT%?}
+MCOPY=$(toolroot_program usr/bin/mcopy "mcopy (mtools)" && echo .) || exit 1
+MCOPY=${MCOPY%?}; MCOPY=${MCOPY%?}
+MMD=$(toolroot_program usr/bin/mmd "mmd (mtools)" && echo .) || exit 1
+MMD=${MMD%?}; MMD=${MMD%?}
 
 mkdir -p "$OUT"
 rm -f "$SEED"

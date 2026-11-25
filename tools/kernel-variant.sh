@@ -46,7 +46,8 @@
 set -eu
 unset CDPATH
 
-WL=$(cd -P -- "$(dirname -- "$0")/.." && pwd -P)
+WL=$(CDPATH= cd -P -- "$(dirname -- "$0")/.." && pwd -P && echo .)
+WL=${WL%?}; WL=${WL%?}
 REGISTRY=$WL/kernel/variants.conf
 # tools/build-kernel.sh bounds the build in a user scope only when it can reach the bus.
 XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
@@ -68,11 +69,15 @@ kernel_tmpdir() {
     case "$_kt_dir" in /*) ;; *) return 0 ;; esac
     case "/$_kt_dir/" in */../*|*/./*) return 0 ;; esac
     [ ! -e "$_kt_dir" ] && [ ! -L "$_kt_dir" ] || return 0
-    _kt_wl=$(CDPATH= cd -P -- "${WL:?}" 2> /dev/null && pwd -P) || return 0
+    _kt_wl=$(CDPATH= cd -P -- "${WL:?}" 2> /dev/null && pwd -P && echo .) || return 0
+    _kt_wl=${_kt_wl%?}; _kt_wl=${_kt_wl%?}
     _kt_base=$_kt_wl/local/tmp
     # The checkout's own local/tmp only: one that is a link, or resolves anywhere but there, is not.
     [ ! -L "$WL/local/tmp" ] || return 0
-    if [ -d "$WL/local/tmp" ]; then _kt_base=$(CDPATH= cd -P -- "$WL/local/tmp" && pwd -P) || return 0; fi
+    if [ -d "$WL/local/tmp" ]; then
+        _kt_base=$(CDPATH= cd -P -- "$WL/local/tmp" && pwd -P && echo .) || return 0
+        _kt_base=${_kt_base%?}; _kt_base=${_kt_base%?}
+    fi
     [ "$_kt_base" = "$_kt_wl/local/tmp" ] || return 0
     _kt_up=${_kt_dir%/} _kt_rest=
     while [ ! -e "$_kt_up" ] && [ ! -L "$_kt_up" ]; do
@@ -80,7 +85,9 @@ kernel_tmpdir() {
         _kt_up=${_kt_up%/*}
         [ -n "$_kt_up" ] || return 0
     done
-    _kt_real=$(CDPATH= cd -P -- "$_kt_up" 2> /dev/null && pwd -P)$_kt_rest || return 0
+    _kt_real=$(CDPATH= cd -P -- "$_kt_up" 2> /dev/null && pwd -P && echo .) || return 0
+    _kt_real=${_kt_real%?}; _kt_real=${_kt_real%?}
+    _kt_real=$_kt_real$_kt_rest
     case "$_kt_real" in "$_kt_base"/?*) mkdir -p -- "$_kt_real" 2> /dev/null || : ;; esac
 }
 kernel_tmpdir
@@ -131,7 +138,8 @@ lock_output() {
 source_tree() {
     src=${WL_KERNEL_SRC:-$WL/linux}
     [ -f "$src/Makefile" ] || fail "no kernel tree at $src"
-    src=$(cd -P -- "$src" && pwd -P)
+    src=$(CDPATH= cd -P -- "$src" && pwd -P && echo .)
+    src=${src%?}; src=${src%?}
 }
 
 # Prints the stamp inputs of variant $variant from tree $src.
@@ -196,7 +204,11 @@ default_output() {
         scope=$(WL_KERNEL_SRC=$src sh "$builder" --scope)
         [ -z "$scope" ] || out=$out-$scope
     fi
-    linux=$(cd -P -- "$WL/linux" 2>/dev/null && pwd -P) || linux=
+    if linux=$(CDPATH= cd -P -- "$WL/linux" 2>/dev/null && pwd -P && echo .); then
+        linux=${linux%?}; linux=${linux%?}
+    else
+        linux=
+    fi
     [ "$src" = "$linux" ] || out=$out-$(basename -- "$src")
     # A guest build has an output of its own, beside the host build of the same variant.
     [ "$WL_KERNEL_BUILDER" != guest ] || out=$out-guest
@@ -249,7 +261,8 @@ under_lane() {
 
 ensure() {
     mkdir -p -- "$out"
-    out=$(cd -P -- "$out" && pwd -P)
+    out=$(CDPATH= cd -P -- "$out" && pwd -P && echo .)
+    out=${out%?}; out=${out%?}
     stamp=$(stamp_of)
     lock_output -s "$out"
     if ! current; then
@@ -286,7 +299,8 @@ ensure() {
 make_in() {
     [ "$WL_KERNEL_BUILDER" = host-development ] ||
         fail "--make runs make in a build tree on this machine: only in the development mode (WL_KERNEL_BUILDER=host-development, tools/kernel-builder.sh)"
-    out=$(cd -P -- "$1" 2>/dev/null && pwd -P) || fail "no kernel build at $1"
+    out=$(CDPATH= cd -P -- "$1" 2>/dev/null && pwd -P && echo .) || fail "no kernel build at $1"
+    out=${out%?}; out=${out%?}
     shift
     [ -f "$out/.way-fragments" ] || fail "no configured kernel build at $out"
     base=$(head -n 1 "$out/.way-fragments")

@@ -7,17 +7,26 @@
 #     compiling through this folder's rustc-kernel (the argument rule, the tool root's standard
 #     library, this folder's cc as linker) and its clippy beside it. No rustup takes part. Every
 #     run takes a fresh empty cargo home under local/tmp/cargo-kernel (a caller's CARGO_HOME is
-#     not used, said on stderr); a caller's --config, a .cargo/config(.toml) anywhere on cargo's search path and
-#     the variables that would pass flags, a compiler, a wrapper or a linker are refused;
-#     --offline is required, and a crate with a registry or git dependency is refused (cargo
-#     metadata, read offline, before compiling); incremental builds are off (rustc-kernel
-#     refuses -C incremental).
+#     not used, said on stderr); a caller's --config, a .cargo/config(.toml) anywhere on cargo's
+#     search path and the variables that would pass flags, a compiler, a wrapper or a linker are
+#     refused; --offline is required, and a crate with a registry or git dependency is refused
+#     (cargo metadata, read offline, before compiling); incremental builds are off; arguments
+#     before and after '--' follow strict allowlists (toolroot-args.py); execution uses a cleared
+#     environment allowlist and Landlock EXECUTE confinement (toolroot-jail.py).
 #
 #   cargo-kernel --way-resolve   prints the cargo file this would run, and nothing else.
 set -eu
 
-here=$(cd "$(dirname -- "$0")" && pwd -P)
-WL=$(cd "$here/../.." && pwd)
+unset LD_PRELOAD LD_AUDIT \
+    root cargo manifest target_arg clippy take var value bad_env \
+    manifest_dir m_parent cwd_phys dir parent name krustc tool \
+    cargo_home entry_manifest metadata meta_target target_dir \
+    cargo_ver rustc_ver rustc_real
+here=${0%/*}; [ "$here" != "$0" ] || here=.
+here=$(CDPATH= cd -P -- "$here" && pwd -P && echo .)
+here=${here%?}; here=${here%?}
+WL=$(CDPATH= cd -P -- "$here/../.." && pwd -P && echo .)
+WL=${WL%?}; WL=${WL%?}
 fail() { echo "toolroot-bin/cargo-kernel: $*" >&2; exit 1; }
 case ":${WL_TOOLROOT_BIN_ACTIVE:-}:" in
     *":cargo-kernel:"*)
@@ -29,51 +38,80 @@ export WL_TOOLROOT_BIN_ACTIVE
 toolroot_select || exit 1
 
 root=$WL_TOOLROOT_SELECTED
-cargo=$(toolroot_program kernel-rust/usr/bin/cargo "kernel Rust cargo") || exit 1
+
+cargo=$(toolroot_program kernel-rust/usr/bin/cargo "kernel Rust cargo" && echo .) || exit 1
+cargo=${cargo%?}; cargo=${cargo%?}
 [ -f "$here/kernel/rustc" ] || fail "no kernel/rustc beside this file ($here/kernel/rustc)"
-if [ "${1:-}" = --way-resolve ]; then readlink -f -- "$cargo"; exit 0; fi
-case "${1:-}" in
-    +*) fail "a rustup toolchain ($1) is the machine's, not the tool root's: drop it" ;;
-esac
-# The caller's arguments: --offline required; no --config (a configuration can name another
-# compiler, a wrapper of it or flags); --manifest-path noted for the checks below.
-offline=0 manifest= clippy=0 take=
+toolroot_python_prepare || exit 1
+if [ "${1:-}" = --way-resolve ]; then
+    toolroot_python_exec -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$cargo"
+fi
+
+# Structural argument check: subcommand allowlist, --offline required, no --config/-Z/--target/@file,
+# and per-subcommand allowlist for arguments after '--' (clippy lint flags only, no '--' on build).
+toolroot_python "$here/toolroot-args.py" --cargo "$root" "$@" || exit 1
+
+# Version queries run no build and need no metadata or cargo home.
+if [ $# -eq 1 ] && { [ "$1" = --version ] || [ "$1" = -V ]; }; then
+    toolroot_python_exec "$here/toolroot-jail.py" --cargo-meta "$root" "$cargo" "$WL/local/tmp/cargo-kernel" -- "$@"
+fi
+
+# Extract --manifest-path, --target-dir and clippy subcommand for config-search & clippy checks.
+manifest= target_arg= clippy=0 take=
 for arg do
-    if [ -n "$take" ]; then manifest=$arg; take=; continue; fi
+    if [ -n "$take" ]; then
+        [ "$take" != m ] || manifest=$arg
+        [ "$take" != t ] || target_arg=$arg
+        take=
+        continue
+    fi
     case "$arg" in
         --) break ;;
-        --offline|--frozen) offline=1 ;;
-        --config|--config=*) fail "a caller's $arg is refused: a cargo configuration can replace the compiler" ;;
-        --manifest-path) take=1 ;;
+        --manifest-path) take=m ;;
         --manifest-path=*) manifest=${arg#--manifest-path=} ;;
+        --target-dir) take=t ;;
+        --target-dir=*) target_arg=${arg#--target-dir=} ;;
         clippy) clippy=1 ;;
     esac
 done
-[ "$offline" = 1 ] || fail "--offline is required under the selected tool root (no registry)"
-# The variables that would pass compiler flags, a compiler, a wrapper, a linker or a runner
-# around the argument rule (every cargo configuration key has one: CARGO_<SECTION>_<KEY>).
+
+# Loud refusal for variables that would pass compiler flags, a compiler, a wrapper, a linker or
+# a runner around the argument rule (toolroot-jail.py also clears the environment to an allowlist).
 for var in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTDOCFLAGS CARGO_ENCODED_RUSTDOCFLAGS; do
     eval "value=\${$var:-}"
     [ -z "$value" ] || fail "$var is set: it would pass compiler flags or a compiler around the argument rule"
 done
-for var in $(env | sed -n 's/^\(CARGO_\(BUILD\|TARGET\|HOST\|UNSTABLE\|ENV\|PROFILE\)_[A-Za-z0-9_]*\)=.*/\1/p'); do
-    case "$var" in CARGO_TARGET_DIR|CARGO_BUILD_JOBS) continue ;; esac
-    fail "$var is set: it would pass compiler flags or a compiler around the argument rule"
-done
+bad_env=$(toolroot_python -c '
+import os, re
+for k in sorted(os.environ):
+    if k in ("CARGO_TARGET_DIR", "CARGO_BUILD_JOBS"):
+        continue
+    if re.match(r"^CARGO_(BUILD|TARGET|HOST|UNSTABLE|ENV|PROFILE)_[A-Za-z0-9_]*$", k):
+        print(k)
+        break
+')
+[ -z "$bad_env" ] || fail "$bad_env is set: it would pass compiler flags or a compiler around the argument rule"
+
 # A caller's CARGO_HOME is not honoured: each run here takes a fresh empty one;
 # the caller's is never read.
 if [ -n "${CARGO_HOME:-}" ]; then
     echo "cargo-kernel: the caller's CARGO_HOME ($CARGO_HOME) is not used: a fresh empty one is" >&2
 fi
+
 # Cargo reads .cargo/config(.toml) from the current folder, the crate's folder and every parent
 # up to /: any one of them could name another compiler. Their names are tested, nothing read.
 manifest_dir=
 if [ -n "$manifest" ]; then
-    manifest_dir=$(cd "$(dirname -- "$manifest")" 2>/dev/null && pwd -P) ||
+    m_parent=${manifest%/*}
+    [ "$m_parent" != "$manifest" ] || m_parent=.
+    manifest_dir=$(CDPATH= cd -P -- "$m_parent" 2>/dev/null && pwd -P && echo .) ||
         fail "the manifest's folder of $manifest does not exist"
+    manifest_dir=${manifest_dir%?}; manifest_dir=${manifest_dir%?}
 fi
-for start in "$(pwd -P)" $manifest_dir; do
-    dir=$start
+cwd_phys=$(pwd -P && echo .)
+cwd_phys=${cwd_phys%?}; cwd_phys=${cwd_phys%?}
+check_cargo_config() {
+    dir=$1
     while :; do
         for name in config config.toml; do
             if [ -e "$dir/.cargo/$name" ] || [ -L "$dir/.cargo/$name" ]; then
@@ -81,40 +119,124 @@ for start in "$(pwd -P)" $manifest_dir; do
             fi
         done
         [ "$dir" != / ] || break
-        dir=$(dirname -- "$dir")
+        parent=${dir%/*}
+        [ -n "$parent" ] || parent=/
+        dir=$parent
     done
-done
-kbin=$root/kernel-rust/usr/bin
+}
+check_cargo_config "$cwd_phys"
+[ -z "$manifest_dir" ] || check_cargo_config "$manifest_dir"
+
+toolroot_library kernel-rust/usr/bin "kernel Rust bin folder" > /dev/null || exit 1
+krustc=$(toolroot_program kernel-rust/usr/bin/rustc "kernel Rust compiler" && echo .) || exit 1
+krustc=${krustc%?}; krustc=${krustc%?}
+[ ! -e "$root/kernel-rust/usr/lib/x86_64-linux-gnu" ] && [ ! -L "$root/kernel-rust/usr/lib/x86_64-linux-gnu" ] ||
+    toolroot_library kernel-rust/usr/lib/x86_64-linux-gnu "kernel Rust library folder" > /dev/null || exit 1
+[ ! -e "$root/usr/lib/x86_64-linux-gnu" ] && [ ! -L "$root/usr/lib/x86_64-linux-gnu" ] ||
+    toolroot_library usr/lib/x86_64-linux-gnu "library folder" > /dev/null || exit 1
 if [ "$clippy" = 1 ]; then
     for tool in cargo-clippy clippy-driver; do
         toolroot_program "kernel-rust/usr/bin/$tool" "kernel Rust $tool" > /dev/null || exit 1
     done
 fi
-unset RUSTUP_TOOLCHAIN RUSTUP_HOME RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER RUSTC_BOOTSTRAP
-mkdir -p "$WL/local/tmp/cargo-kernel"
-CARGO_HOME=$(mktemp -d "$WL/local/tmp/cargo-kernel/home.XXXXXX")
-RUSTC=$here/kernel/rustc
-RUSTDOC=$kbin/rustdoc
-CARGO_INCREMENTAL=0
-WL_TOOLROOT=$root
-# cargo finds its clippy (cargo-clippy, clippy-driver) on PATH: the tool root's first (both
-# required above for a clippy call). clippy-driver compiles and links in-process, never through
-# kernel/rustc, so it is given the wrapper's cc as cargo's target linker (-C linker on every
-# compile, which the argument rule accepts for that cc alone); and the wrappers come next on PATH,
-# so no bare cc or ld lookup reaches the machine's.
-CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=$here/cc
-PATH=$kbin:$here:$PATH
-LD_LIBRARY_PATH="$root/kernel-rust/usr/lib/x86_64-linux-gnu:$root/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-export CARGO_HOME RUSTC RUSTDOC CARGO_INCREMENTAL WL_TOOLROOT PATH LD_LIBRARY_PATH CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER
+
+cargo_home=$(toolroot_python -c '
+import os, sys, tempfile
+base = os.path.join(sys.argv[1], "local/tmp/cargo-kernel")
+os.makedirs(base, exist_ok=True)
+sys.stdout.write(tempfile.mkdtemp(prefix="home.", dir=base) + "\n.\n")
+' "$WL")
+cargo_home=${cargo_home%?}; cargo_home=${cargo_home%?}
+cleanup_home() {
+    case "${cargo_home:-}" in
+        "$WL/local/tmp/cargo-kernel/home."?*) rm -rf -- "$cargo_home" ;;
+    esac
+}
+trap cleanup_home EXIT
+trap 'cleanup_home; exit 143' TERM
+trap 'cleanup_home; exit 130' INT
+trap 'cleanup_home; exit 129' HUP
+
+# Refuse unstable manifest flag directives (cargo-features and rustflags anywhere in Cargo.toml,
+# including quoted keys, dotted keys and inline tables) using Python 3.13's tomllib on the entry
+# manifest and any ancestor Cargo.toml before running cargo metadata, and also on every package
+# and workspace manifest reported by cargo metadata below.
+entry_manifest=$manifest
+[ -n "$entry_manifest" ] || entry_manifest="${cwd_phys%/}/Cargo.toml"
+toolroot_python -c '
+import os, sys, tomllib
+
+def check_manifest(mp):
+    try:
+        with open(mp, "rb") as f:
+            doc = tomllib.load(f)
+    except Exception as exc:
+        print("toolroot-bin/cargo-kernel: refused: cannot parse %s: %s" % (mp, exc), file=sys.stderr)
+        sys.exit(1)
+    if not isinstance(doc, dict):
+        print("toolroot-bin/cargo-kernel: refused: malformed manifest %s" % mp, file=sys.stderr)
+        sys.exit(1)
+    if "cargo-features" in doc:
+        print("toolroot-bin/cargo-kernel: refused: cargo-features is forbidden in %s" % mp, file=sys.stderr)
+        sys.exit(1)
+    def scan(obj, path):
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if k == "rustflags":
+                    where = (path + "." + k) if path else k
+                    print("toolroot-bin/cargo-kernel: refused: rustflags is forbidden in %s (%s)" % (mp, where), file=sys.stderr)
+                    sys.exit(1)
+                scan(v, (path + "." + k) if path else k)
+        elif isinstance(obj, list):
+            for idx, item in enumerate(obj):
+                scan(item, "%s[%d]" % (path, idx))
+    scan(doc, "")
+
+seen = set()
+entry = sys.argv[1]
+if os.path.isfile(entry):
+    real = os.path.realpath(entry)
+    seen.add(real)
+    check_manifest(real)
+    d = os.path.dirname(real)
+else:
+    d = os.path.realpath(os.path.dirname(entry) or ".")
+while True:
+    cand = os.path.join(d, "Cargo.toml")
+    if os.path.isfile(cand):
+        real = os.path.realpath(cand)
+        if real not in seen:
+            seen.add(real)
+            check_manifest(real)
+    parent = os.path.dirname(d)
+    if parent == d:
+        break
+    d = parent
+' "$entry_manifest" || exit 1
+
 # No package from a registry or git: the crates' declared dependencies, read offline by the
-# same cargo (offline does not mean no registry: a cached registry or git crate builds offline).
-metadata=$("$cargo" metadata --offline --no-deps --format-version 1 ${manifest:+--manifest-path "$manifest"}) ||
-    fail "cargo metadata failed: the dependency graph could not be read offline"
-printf '%s' "$metadata" | python3 -B -I -c '
-import json, sys
+# same cargo under Landlock and cleared env (offline does not mean no registry: a cached
+# registry or git crate builds offline). Also read target_directory for Landlock EXECUTE,
+# and refuse unstable manifest features (e.g. profile-rustflags) in Cargo.toml via tomllib.
+if [ -n "$manifest" ]; then
+    metadata=$(toolroot_python "$here/toolroot-jail.py" --cargo-meta "$root" "$cargo" "$cargo_home" -- \
+        metadata --offline --no-deps --format-version 1 --manifest-path "$manifest") ||
+        fail "cargo metadata failed: the dependency graph could not be read offline"
+else
+    metadata=$(toolroot_python "$here/toolroot-jail.py" --cargo-meta "$root" "$cargo" "$cargo_home" -- \
+        metadata --offline --no-deps --format-version 1) ||
+        fail "cargo metadata failed: the dependency graph could not be read offline"
+fi
+
+meta_target=$(printf '%s' "$metadata" | toolroot_python -c '
+import json, os, sys, tomllib
 data = json.load(sys.stdin)
 bad = []
+manifests = []
 for package in data.get("packages", []):
+    mp = package.get("manifest_path")
+    if isinstance(mp, str) and mp:
+        manifests.append(mp)
     if package.get("source") is not None:
         bad.append("%s (%s)" % (package.get("name"), package["source"]))
     for dep in package.get("dependencies", []):
@@ -123,6 +245,56 @@ for package in data.get("packages", []):
 if bad:
     print("toolroot-bin/cargo-kernel: refused: a package from a registry or git: " + "; ".join(bad), file=sys.stderr)
     sys.exit(1)
-' || exit 1
-echo "cargo-kernel: $cargo ($("$cargo" --version)), rustc $(readlink -f -- "$kbin/rustc") ($("$kbin/rustc" --version))" >&2
-exec "$cargo" "$@"
+ws_root = data.get("workspace_root")
+if isinstance(ws_root, str) and ws_root:
+    manifests.append(os.path.join(ws_root, "Cargo.toml"))
+seen = set()
+for mp in manifests:
+    if not os.path.isfile(mp):
+        continue
+    real = os.path.realpath(mp)
+    if real in seen:
+        continue
+    seen.add(real)
+    try:
+        with open(real, "rb") as f:
+            doc = tomllib.load(f)
+    except Exception as exc:
+        print("toolroot-bin/cargo-kernel: refused: cannot parse %s: %s" % (real, exc), file=sys.stderr)
+        sys.exit(1)
+    if not isinstance(doc, dict) or "cargo-features" in doc:
+        print("toolroot-bin/cargo-kernel: refused: cargo-features is forbidden in %s" % real, file=sys.stderr)
+        sys.exit(1)
+    def scan(obj, path):
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if k == "rustflags":
+                    where = (path + "." + k) if path else k
+                    print("toolroot-bin/cargo-kernel: refused: rustflags is forbidden in %s (%s)" % (real, where), file=sys.stderr)
+                    sys.exit(1)
+                scan(v, (path + "." + k) if path else k)
+        elif isinstance(obj, list):
+            for idx, item in enumerate(obj):
+                scan(item, "%s[%d]" % (path, idx))
+    scan(doc, "")
+td = data.get("target_directory")
+if isinstance(td, str) and td:
+    sys.stdout.write(td + "\n.\n")
+') || exit 1
+if [ -n "$meta_target" ]; then
+    meta_target=${meta_target%?}; meta_target=${meta_target%?}
+fi
+
+target_dir=$target_arg
+[ -n "$target_dir" ] || target_dir=${CARGO_TARGET_DIR:-}
+[ -n "$target_dir" ] || target_dir=$meta_target
+
+cargo_ver=$(toolroot_python "$here/toolroot-jail.py" --cargo-meta "$root" "$cargo" "$cargo_home" -- --version)
+rustc_ver=$(toolroot_python "$here/toolroot-jail.py" --cargo-meta "$root" "$krustc" "$cargo_home" -- --version)
+rustc_real=$(toolroot_python -c 'import os, sys; sys.stdout.write(os.path.realpath(sys.argv[1]) + "\n.\n")' "$krustc")
+rustc_real=${rustc_real%?}; rustc_real=${rustc_real%?}
+echo "cargo-kernel: $cargo ($cargo_ver), rustc $rustc_real ($rustc_ver)" >&2
+
+rc=0
+toolroot_python "$here/toolroot-jail.py" --cargo-kernel "$root" "$cargo" "$here" "$cargo_home" "$target_dir" -- "$@" || rc=$?
+exit "$rc"

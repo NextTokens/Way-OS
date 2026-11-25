@@ -31,7 +31,8 @@
 kernel_lock_fds=${kernel_lock_fds:-6 5 4}
 
 kernel_hold() {
-    _kernel_out=$(CDPATH= cd -P -- "$1" && pwd -P) || return 1
+    _kernel_out=$(CDPATH= cd -P -- "$1" && pwd -P && echo .) || return 1
+    _kernel_out=${_kernel_out%?}; _kernel_out=${_kernel_out%?}
     case ":${WL_KERNEL_HELD:-}:" in *":$_kernel_out:"*) return 0 ;; esac
     kernel_lock_order "$_kernel_out" || return 1
     kernel_lock_open || return 1
@@ -63,7 +64,8 @@ kernel_lock_open() {
 kernel_own() {
     : "${WL_KERNEL_OUT:?kernel_own needs WL_KERNEL_OUT}"
     mkdir -p -- "$WL_KERNEL_OUT"
-    _kernel_out=$(CDPATH= cd -P -- "$WL_KERNEL_OUT" && pwd -P) || return 1
+    _kernel_out=$(CDPATH= cd -P -- "$WL_KERNEL_OUT" && pwd -P && echo .) || return 1
+    _kernel_out=${_kernel_out%?}; _kernel_out=${_kernel_out%?}
     kernel_lock_order "$_kernel_out" || return 1
     case ":${WL_KERNEL_HELD:-}:" in
     *":$_kernel_out:"*) echo "kernel_own: $_kernel_out is already held by this run" >&2
@@ -86,11 +88,15 @@ kernel_tmpdir() {
     case "$_kt_dir" in /*) ;; *) return 0 ;; esac
     case "/$_kt_dir/" in */../*|*/./*) return 0 ;; esac
     [ ! -e "$_kt_dir" ] && [ ! -L "$_kt_dir" ] || return 0
-    _kt_wl=$(CDPATH= cd -P -- "${WL:?}" 2> /dev/null && pwd -P) || return 0
+    _kt_wl=$(CDPATH= cd -P -- "${WL:?}" 2> /dev/null && pwd -P && echo .) || return 0
+    _kt_wl=${_kt_wl%?}; _kt_wl=${_kt_wl%?}
     _kt_base=$_kt_wl/local/tmp
     # The checkout's own local/tmp only: one that is a link, or resolves anywhere but there, is not.
     [ ! -L "$WL/local/tmp" ] || return 0
-    if [ -d "$WL/local/tmp" ]; then _kt_base=$(CDPATH= cd -P -- "$WL/local/tmp" && pwd -P) || return 0; fi
+    if [ -d "$WL/local/tmp" ]; then
+        _kt_base=$(CDPATH= cd -P -- "$WL/local/tmp" && pwd -P && echo .) || return 0
+        _kt_base=${_kt_base%?}; _kt_base=${_kt_base%?}
+    fi
     [ "$_kt_base" = "$_kt_wl/local/tmp" ] || return 0
     _kt_up=${_kt_dir%/} _kt_rest=
     while [ ! -e "$_kt_up" ] && [ ! -L "$_kt_up" ]; do
@@ -98,7 +104,9 @@ kernel_tmpdir() {
         _kt_up=${_kt_up%/*}
         [ -n "$_kt_up" ] || return 0
     done
-    _kt_real=$(CDPATH= cd -P -- "$_kt_up" 2> /dev/null && pwd -P)$_kt_rest || return 0
+    _kt_real=$(CDPATH= cd -P -- "$_kt_up" 2> /dev/null && pwd -P && echo .) || return 0
+    _kt_real=${_kt_real%?}; _kt_real=${_kt_real%?}
+    _kt_real=$_kt_real$_kt_rest
     case "$_kt_real" in "$_kt_base"/?*) mkdir -p -- "$_kt_real" 2> /dev/null || : ;; esac
 }
 
@@ -120,7 +128,8 @@ kernel_out() {
     # (tools/kernel-guest-verify.sh, a host build's passes) and every use after it happen under
     # the same hold, so no build changes the output between them.
     kernel_hold "$WL_KERNEL_OUT" || return 1
-    _kernel_checked=$(CDPATH= cd -P -- "$WL_KERNEL_OUT" && pwd -P) || return 1
+    _kernel_checked=$(CDPATH= cd -P -- "$WL_KERNEL_OUT" && pwd -P && echo .) || return 1
+    _kernel_checked=${_kernel_checked%?}; _kernel_checked=${_kernel_checked%?}
     # The boot check, for an output the caller named as for one kernel-variant.sh chose: the pinned
     # image's own kernel, or a guest build whose whole chain passes the allowlist; a kernel built
     # here is refused in every mode (tools/kernel-guest-verify.sh --boot), before the caller makes

@@ -31,11 +31,15 @@ kernel_tmpdir() {
     case "$_kt_dir" in /*) ;; *) return 0 ;; esac
     case "/$_kt_dir/" in */../*|*/./*) return 0 ;; esac
     [ ! -e "$_kt_dir" ] && [ ! -L "$_kt_dir" ] || return 0
-    _kt_wl=$(CDPATH= cd -P -- "${WL:?}" 2> /dev/null && pwd -P) || return 0
+    _kt_wl=$(CDPATH= cd -P -- "${WL:?}" 2> /dev/null && pwd -P && echo .) || return 0
+    _kt_wl=${_kt_wl%?}; _kt_wl=${_kt_wl%?}
     _kt_base=$_kt_wl/local/tmp
     # The checkout's own local/tmp only: one that is a link, or resolves anywhere but there, is not.
     [ ! -L "$WL/local/tmp" ] || return 0
-    if [ -d "$WL/local/tmp" ]; then _kt_base=$(CDPATH= cd -P -- "$WL/local/tmp" && pwd -P) || return 0; fi
+    if [ -d "$WL/local/tmp" ]; then
+        _kt_base=$(CDPATH= cd -P -- "$WL/local/tmp" && pwd -P && echo .) || return 0
+        _kt_base=${_kt_base%?}; _kt_base=${_kt_base%?}
+    fi
     [ "$_kt_base" = "$_kt_wl/local/tmp" ] || return 0
     _kt_up=${_kt_dir%/} _kt_rest=
     while [ ! -e "$_kt_up" ] && [ ! -L "$_kt_up" ]; do
@@ -43,7 +47,9 @@ kernel_tmpdir() {
         _kt_up=${_kt_up%/*}
         [ -n "$_kt_up" ] || return 0
     done
-    _kt_real=$(CDPATH= cd -P -- "$_kt_up" 2> /dev/null && pwd -P)$_kt_rest || return 0
+    _kt_real=$(CDPATH= cd -P -- "$_kt_up" 2> /dev/null && pwd -P && echo .) || return 0
+    _kt_real=${_kt_real%?}; _kt_real=${_kt_real%?}
+    _kt_real=$_kt_real$_kt_rest
     case "$_kt_real" in "$_kt_base"/?*) mkdir -p -- "$_kt_real" 2> /dev/null || : ;; esac
 }
 kernel_tmpdir
@@ -77,7 +83,8 @@ echo "mk-initramfs: busybox $BUSYBOX sha256 $(sha256sum < "$BUSYBOX" | cut -d' '
 # tools/toolroot-bin/cc, or a failure.
 CC_WRAPPER="$WL/tools/toolroot-bin/cc"
 if [ -f "$CC_WRAPPER" ]; then
-    CC_FILE=$(sh "$CC_WRAPPER" --way-resolve) || fail "no C compiler for the selected tool root"
+    CC_FILE=$(sh "$CC_WRAPPER" --way-resolve && echo .) || fail "no C compiler for the selected tool root"
+    CC_FILE=${CC_FILE%?}; CC_FILE=${CC_FILE%?}
     set -- sh "$CC_WRAPPER"
 else
     fail "tools/toolroot-bin/cc is missing: the selected tool root $WL_TOOLROOT_SELECTED needs it"

@@ -22,7 +22,8 @@ refuse() { echo "WAY-QCOW2 FAILED refusing to write a shipped qcow2 $*"; exit 2;
 # nothing is sourced and nothing is written (on the build machine it refuses at the first rule).
 [ "$(/usr/bin/id -u)" = 0 ] && [ "$(/usr/bin/id -ru)" = 0 ] || refuse 'outside the builder guest (not root)'
 [ -f "$0" ] && [ ! -L "$0" ] || refuse "outside the builder guest: run by a path to this file itself, not $0"
-self=$(/usr/bin/realpath -e -- "$0") || refuse "outside the builder guest: no real path for $0"
+self=$(/usr/bin/realpath -e -- "$0" && echo .) || refuse "outside the builder guest: no real path for $0"
+self=${self%?}; self=${self%?}
 here=${self%/*}
 guest_test=$here/builder-guest.sh
 [ -f "$guest_test" ] && [ ! -L "$guest_test" ] || refuse 'outside the builder guest: no builder guest test beside this file'

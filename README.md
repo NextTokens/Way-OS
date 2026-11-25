@@ -86,7 +86,11 @@ sh tools/fetch-toolroot.sh          # build tools, unpacked under local/ (no roo
 sh tools/fetch-kernel.sh            # the pinned release, hash-checked, into linux/
 git -C linux am "$PWD"/kernel/series/*.patch   # this project's kernel (an absolute path:
                                     # git -C reads relative paths from inside linux/)
-sh tests/way-lsm/run.sh normal      # builds the dev kernel, boots a guest, judges it
+sh tools/instance/fetch-image.sh    # the pinned Debian 13 cloud image, verified
+sh tools/instance/prepare.sh        # its base disk, under the image's own kernel: the kernel
+                                    # builder guest starts from it
+sh tests/way-lsm/run.sh normal      # builds the dev kernel in the builder guest, boots a guest,
+                                    # judges it
 ```
 
 The last command passes when it prints `run-vm: PASS`. The exit status of `tools/run-vm.sh` is its verdict of

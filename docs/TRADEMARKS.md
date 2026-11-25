@@ -35,16 +35,24 @@ get covers the files, not the right to present something as WayLinux.
 
 ## Other marks
 
-The old-base test images combine this project's own kernel and programs with Ubuntu packages; the
-published system is to be built from *Debian* 13 instead (decision 10); a test image built on
-*Debian* 13 exists and, until the brand is re-aimed at *Debian*, shows *Debian*'s own marks. Ubuntu is a registered trademark of Canonical Ltd.; WayLinux is not affiliated with or
+The test images combine this project's own kernel and programs with *Debian* 13 packages
+(decision 10); the old-base test images combined them with Ubuntu packages, and the screenshots
+under `tests/*/evidence/` were taken on those. On the *Debian* images the brand's packages take
+the place of *Debian*'s artwork and identity ([../brand/README.md](../brand/README.md)):
+`waylinux-brand` replaces `desktop-base` (*Debian*'s wallpaper, lock and login backgrounds, the
+loader's background and vendor logos) and points the `vendor-logos` alternative at the WayLinux
+mark, and `waylinux-base-files` writes `os-release`, `issue`, `issue.net`, `motd` and dpkg's vendor
+record. The build-time brand check (`image/brand-check.py --base debian`) judges names, paths,
+package records and settings, not what a picture shows. Ubuntu is a registered trademark of Canonical Ltd.; WayLinux is not affiliated with or
 endorsed by Canonical. Linux® is the registered trademark of Linus Torvalds in the U.S. and other
 countries; by project policy, this project will not publish an identifier containing "Linux"
 without the mark holder's sublicence (decision 13). *Debian* is a registered trademark owned
 by Software in the Public Interest, Inc. (*Debian*'s trademark policy:
 https://www.debian.org/trademark). This project is not affiliated with *Debian*, and *Debian* does
-not endorse it. The old-base test images name *Debian* only as the family their packages belong
-to (`ID_LIKE` in os-release). GNOME and the GNOME logo are trademarks of the GNOME
+not endorse it. The *Debian* test images name *Debian* as the family their packages belong to
+(`ID_LIKE=debian` in os-release, `Parent: Debian` in dpkg's vendor record), with the
+not-affiliated sentence and the notice of *Debian*'s trademark in `/etc/motd`; the old-base test
+images named it only as that family (`ID_LIKE` in os-release). GNOME and the GNOME logo are trademarks of the GNOME
 Foundation; the image's desktop is GNOME, unmodified in name. Every other name of a program,
 project or company that appears in the image or in this repository is its owner's, and names what a
 component is; none of them is affiliated with or endorses WayLinux, and this policy grants nothing

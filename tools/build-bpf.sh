@@ -88,5 +88,6 @@ if [ -f "$WL/kernel/bpf/sched/Makefile" ]; then
         SRC="$SRC" OUT="$OUT" BPFTOOL="$BPFTOOL" MULTIARCH_INCLUDE="$sysinc/$WL_MULTIARCH" \
         CLANG="$CLANG" TEST="${WL_BPF_TEST:-0}" STATIC="$LINK_STATIC"
 fi
-file "$OUT/build/bin/"*
+# The programs built, listed (not the machine's file: a clean Debian machine has none).
+ls -l -- "$OUT/build/bin/"
 echo "build-bpf: ready: $OUT/build/bin"

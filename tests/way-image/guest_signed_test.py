@@ -5,13 +5,17 @@
 The Debian Secure Boot build's last check that its signed boot files are the guest's: a disk whose
 EFI partition holds the files the record names passes; a signed file changed after the guest (by
 one byte), the test key's private exponent planted anywhere on the disk, and a record that is not
-of the expected form each fail, with the line that says why. The kernel output (a small folder
+of the expected form each fail, with the line that says why. The finished UKI (way.efi, and its copy
+in the previous slot) must hold the checked kernel (tools/product-kernel.py --uki): a fixture UKI
+around the fixture kernel, whose embedded configuration holds every option the check wants, passes;
+a UKI the guest signed around another kernel, in either slot, fails. The kernel output (a small folder
 made here as a guest build's: manifest, record, fragment list): a host build's output, a guest
 output without the record of its modules signed in the guest, an output whose record names another
 manifest, and an output whose kernel is not the one the guest signed each fail. Nothing is mounted
 and nothing boots.
 """
 import hashlib
+import importlib.util
 from pathlib import Path
 import secrets
 import shutil
@@ -23,6 +27,8 @@ import toolroot_path  # noqa: E402,F401  tools/toolroot-bin first in PATH: the t
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests/way-release'))
 import fixtures  # noqa: E402
+sys.path.insert(0, str(ROOT / 'tests/way-image'))
+from product_kernel_test import bzimage, uki_image, vmlinux  # noqa: E402
 from cryptography.hazmat.primitives import serialization  # noqa: E402
 
 TOOL = ROOT / 'image/secureboot/guest-signed.py'
@@ -39,6 +45,24 @@ def raw_disk(work, name, esp_files, root_bytes=b''):
     for path in (esp, root, image):
         path.unlink()
     return raw
+
+
+def passing_config():
+    """A configuration holding exactly the options tools/product-kernel.py's check wants, under
+    Kconfig's header."""
+    spec = importlib.util.spec_from_file_location('product_kernel', ROOT / 'tools/product-kernel.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return '#\n# Automatically generated file; DO NOT EDIT.\n#\n' + ''.join(
+        f'# {option} is not set\n' if value is None else f'{option}={value}\n'
+        for option, value in sorted(module.wanted().items()))
+
+
+def signed_record(path, files, kernel):
+    path.write_text(''.join(f'esp {name} {hashlib.sha256(data).hexdigest()}\n' for name, data in files.items()) +
+                    f'boot vmlinuz-9.9.9 {hashlib.sha256(kernel.read_bytes()).hexdigest()}\n'
+                    f'unsigned vmlinuz-9.9.9 {hashlib.sha256(b"unsigned kernel").hexdigest()}\n')
+    return path
 
 
 SIGNING = 'module-signing guest modules=1 cert=' + 'a' * 64 + ' sign-file=' + 'b' * 64
@@ -76,13 +100,14 @@ def main():
         key, _ = fixtures.identity(work / 'project', 'Way guest-signed fixture')
         exponent = serialization.load_pem_private_key(key.read_bytes(), None).private_numbers().d
         secret = exponent.to_bytes((exponent.bit_length() + 7) // 8, 'big')
-        files = {name: b'signed program ' + name.encode() for name in FILES}
+        # The signed kernel the guest returned: a fixture bzImage whose embedded configuration
+        # passes the product check; each UKI the guest signed holds it as its .linux section.
+        config = passing_config()
         kernel = work / 'vmlinuz.signed'
-        kernel.write_bytes(b'signed kernel')
-        record = work / 'signed.sha256'
-        record.write_text(''.join(f'esp {name} {hashlib.sha256(data).hexdigest()}\n' for name, data in files.items()) +
-                          f'boot vmlinuz-9.9.9 {hashlib.sha256(kernel.read_bytes()).hexdigest()}\n'
-                          f'unsigned vmlinuz-9.9.9 {hashlib.sha256(b"unsigned kernel").hexdigest()}\n')
+        kernel.write_bytes(bzimage(vmlinux(config)))
+        files = {'EFI/BOOT/BOOTX64.EFI': b'signed program EFI/BOOT/BOOTX64.EFI'}
+        files.update({name: uki_image(kernel.read_bytes()) for name in FILES[1:]})
+        record = signed_record(work / 'signed.sha256', files, kernel)
         good_out = output(work, 'good', b'unsigned kernel')
 
         def case(name, raw, expected, record_path=record, out=good_out):
@@ -100,6 +125,15 @@ def main():
         changed = dict(files, **{'EFI/Linux/way.efi': files['EFI/Linux/way.efi'] + b'!'})
         case('a signed file written after the guest', raw_disk(work, 'changed', changed),
              'EFI/Linux/way.efi is not the file the guest signed')
+        # A UKI the guest signed (the record names it) whose .linux is another kernel, one that
+        # passes the check too: refused, in either slot.
+        other = bzimage(vmlinux(config + '# another kernel\n'))
+        for slot in FILES[1:]:
+            planted = dict(files, **{slot: uki_image(other)})
+            case(f'a finished UKI holding another kernel ({slot})', raw_disk(work, 'otheruki', planted),
+                 f'the finished UKI {slot} does not hold the checked kernel: product-kernel: finished Secure Boot '
+                 f'UKI {slot}: refused: its .linux section is not the checked kernel vmlinuz.signed',
+                 signed_record(work / 'otheruki.sha256', planted, kernel))
         case('the private exponent on the disk', raw_disk(work, 'key', files, b'\0' * 4096 + secret),
              "the test key's private bytes are on the disk")
         bad = work / 'bad.sha256'

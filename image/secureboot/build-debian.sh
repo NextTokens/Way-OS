@@ -10,8 +10,9 @@
 # python3-virt-firmware. The guest makes the disk final itself (finalise_target) and records its
 # digest; this script then only copies bytes and checks them (the steps after the run below, each
 # a reader or a container conversion), and the image check fails when the disk is not the one the
-# guest left, when a signed file on it is not the one the guest signed, or when the test key's
-# private bytes are on it (image/secureboot/guest-signed.py).
+# guest left, when a signed file on it is not the one the guest signed, when the finished UKI's
+# .linux section is not byte for byte the checked signed kernel (tools/product-kernel.py --uki), or
+# when the test key's private bytes are on it (image/secureboot/guest-signed.py).
 #
 # The test keys are this scratch's (image/secureboot/keys.sh, prepare.sh: made here as today, the
 # one thing the build machine still makes): the project key and certificate, the PK and KEK

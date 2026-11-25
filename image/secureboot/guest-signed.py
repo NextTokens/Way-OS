@@ -22,10 +22,19 @@ detect a change made after they were written; they do not authenticate their wri
 Nothing calls this reader before the Debian Secure Boot build is on the fresh-root builder
 (unit B7.2, image/secureboot/build-debian.sh).
 
+The finished UKI (EFI/Linux/way.efi, and its copy in the previous slot, way-previous.efi) must hold
+the checked kernel: tools/product-kernel.py --uki, its one .linux section byte for byte KERNEL (the
+signed kernel the guest returned, which the build checked with tools/product-kernel.py and this
+reader binds to the guest's record and so to the output's manifest), and that kernel passing the
+check. This is the host's read of the UKI the guest assembled and signed (ukify and sbsign ran only
+there, image/secureboot/debian-loader.sh): it is read from the finished disk, which guest-disk has
+shown to be the disk the guest left, so it is the UKI that ships.
+
 It fails when the record is not of the expected form, when a signed file on the EFI partition is
-not the one the guest signed, when the kernel copy is not the one it signed, or when the key's
-private bytes (its private exponent, or the base64 text of its PEM) are anywhere on the disk. With
-guest-disk, a signed boot file that was last written on the build machine fails the build.
+not the one the guest signed, when the kernel copy is not the one it signed, when a finished UKI
+holds another kernel, or when the key's private bytes (its private exponent, or the base64 text of
+its PEM) are anywhere on the disk. With guest-disk, a signed boot file that was last written on the
+build machine fails the build.
 """
 import hashlib
 from pathlib import Path
@@ -39,6 +48,8 @@ from disk import copy_out, private  # noqa: E402
 from cryptography.hazmat.primitives import serialization  # noqa: E402
 
 EXPECTED = {'esp': {'EFI/BOOT/BOOTX64.EFI', 'EFI/Linux/way.efi', 'EFI/Linux/way-previous.efi'}}
+UKIS = ('EFI/Linux/way.efi', 'EFI/Linux/way-previous.efi')
+ROOT = Path(__file__).resolve().parents[2]
 CHUNK = 16 * 1024 * 1024
 
 
@@ -65,7 +76,6 @@ SIGNING = re.compile(r'module-signing guest modules=[0-9]+ cert=[0-9a-f]{64} sig
 
 def kernel_output(output, rows):
     """The output is a guest build's, its modules signed there, and the image's kernel is its kernel."""
-    ROOT = Path(__file__).resolve().parents[2]
     done = subprocess.run(['sh', str(ROOT / 'tools/kernel-guest-verify.sh'), '--guest', str(output)],
                           capture_output=True, text=True, timeout=600)
     if done.returncode:
@@ -86,6 +96,16 @@ def kernel_output(output, rows):
     if name != f'vmlinuz-{release}':
         raise SystemExit(f'guest-signed: FAIL the guest signed {name}, the kernel output is release {release}')
     print(f'guest-signed: the kernel is the guest-built output\'s (bzImage {unsigned[:16]}..., {signing[0][:40]}...)')
+
+
+def finished_uki(uki, kernel, name):
+    """The finished UKI's one .linux section is byte for byte the checked kernel, which passes."""
+    done = subprocess.run([sys.executable, '-I', str(ROOT / 'tools/product-kernel.py'), '--uki', str(uki), str(kernel),
+                           f'finished Secure Boot UKI {name}'], capture_output=True, text=True, timeout=600)
+    if done.returncode:
+        raise SystemExit(f'guest-signed: FAIL the finished UKI {name} does not hold the checked kernel: '
+                         f'{(done.stdout + done.stderr).strip()[:400]}')
+    print(f'guest-signed: the finished UKI {name} holds the checked kernel {Path(kernel).name}, byte for byte')
 
 
 def needles(key_path):
@@ -122,17 +142,20 @@ def main():
         for (kind, name), digest in sorted(rows.items()):
             if kind == 'unsigned':
                 continue
+            copy = Path(work) / 'file'
             if kind == 'esp':
-                copy = Path(work) / 'file'
                 copy_out(raw, '/' + name, copy)
                 got = hashlib.sha256(copy.read_bytes()).hexdigest()
-                copy.unlink()
             else:
                 got = hashlib.sha256(kernel.read_bytes()).hexdigest()
             if got != digest:
                 raise SystemExit(f'guest-signed: FAIL {kind}:{name} is not the file the guest signed '
                                  f'(its sha256 {got[:16]}..., the guest\'s {digest[:16]}...): it was written after the guest')
             print(f'guest-signed: {kind}:{name} is the file the guest signed (sha256 {digest[:16]}...)')
+            # Rows are taken in order: the kernel copy ('boot') is checked before the UKIs ('esp').
+            if kind == 'esp' and name in UKIS:
+                finished_uki(copy, kernel, name)
+            copy.unlink(missing_ok=True)
     hits = scan(raw, needles(sys.argv[3]))
     if hits:
         raise SystemExit(f'guest-signed: FAIL the test key\'s private bytes are on the disk: {hits[:4]}')

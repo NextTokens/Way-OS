@@ -32,7 +32,7 @@ debvm_session_pids() {
 debvm_session_qemu() {
     for _dq in $(debvm_session_pids "$1"); do
         [ -r "/proc/$_dq/cmdline" ] || continue
-        tr '\0' '\n' < "/proc/$_dq/cmdline" 2> /dev/null | awk -v pid="$_dq" '
+        tr '\0' '\n' 2> /dev/null < "/proc/$_dq/cmdline" | awk -v pid="$_dq" '
             function base(word,   parts, n) { n = split(word, parts, "/"); return parts[n] }
             NR == 1 {
                 if (base($0) ~ /^qemu-system-/) { print pid; exit }
@@ -41,7 +41,7 @@ debvm_session_qemu() {
                 next
             }
             want != "" { if (want == "--argv0" && base($0) ~ /^qemu-system-/) { print pid; exit } want = ""; next }
-            /^--(library-path|argv0|preload|audit|inhibit-rpath)$/ { want = $0; next }
+            /^--(library-path|argv0|preload|audit|inhibit-rpath|glibc-hwcaps-prepend|glibc-hwcaps-mask)$/ { want = $0; next }
             /^--/ { next }
             { if (base($0) ~ /^qemu-system-/) print pid; exit }'
     done

@@ -507,6 +507,20 @@ def root_binutil(name, *args, check=True):
                           env=dict(os.environ, LD_LIBRARY_PATH=str(lib))).stdout
 
 
+def link_kind(path):
+    """'static', 'static-pie' or 'dynamic', as the Debian tool root's readelf reads <path> (never the
+    machine's file: a clean Debian machine has none): an ELF executable without a program
+    interpreter or a needed library is static (type EXEC) or static-pie (type DYN, DF_1_PIE)."""
+    out = root_binutil('readelf', '-W', '-h', '-l', '-d', str(path))
+    kind = re.search(r'^ +Type: +(\w+) ', out, re.M)
+    if re.search(r'^ +INTERP ', out, re.M) or '(NEEDED)' in out or not kind:
+        return 'dynamic'
+    if kind.group(1) == 'EXEC':
+        return 'static'
+    flags = re.search(r'\(FLAGS_1\) +Flags: (.*)$', out, re.M)
+    return 'static-pie' if kind.group(1) == 'DYN' and flags and 'PIE' in flags.group(1).split() else 'dynamic'
+
+
 def root_objcopy(*args):
     root_binutil('objcopy', *args)
 
@@ -2123,7 +2137,7 @@ class ToolrootCcTest(unittest.TestCase):
                                 stdout=subprocess.PIPE, check=False)
         self.assertEqual(result.returncode, 1)
         self.assertIn(f'{dyn}: machine | ', result.stdout)
-        self.assertIn('statically linked', subprocess.check_output(['file', str(out)], text=True))
+        self.assertEqual(link_kind(out), 'static')
         # Every search path is inside the tool root, with env.sh's variables set.
         shenv = subprocess.check_output(
             ['sh', '-c', 'WL=$1; . "$WL/env.sh"; printf "%s\\n%s\\n" "$C_INCLUDE_PATH" "$LIBRARY_PATH"',
@@ -2158,7 +2172,7 @@ class ToolrootCcTest(unittest.TestCase):
                        env=env, check=True, timeout=300)
         self.assertEqual(subprocess.check_output(['prlimit', '--core=1:1', '--', str(out)],
                                                  text=True), 'hello\n')
-        self.assertIn('static-pie linked', subprocess.check_output(['file', str(out)], text=True))
+        self.assertEqual(link_kind(out), 'static-pie')
         # Its standard library is the tool root's.
         sysroot = subprocess.check_output(['rustc', '--print', 'sysroot'], env=env, text=True)
         self.assertEqual(sysroot.strip(), str(root / 'usr'))

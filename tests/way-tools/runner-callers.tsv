@@ -92,7 +92,7 @@ tools/build-kernel-guest.sh	2	own-evidence	THE STATUS ALONE in its prepare step 
 tools/builder_guest.py	2	mention	its docstring names the runner that stages the payload token and the .way-base record; runs nothing
 tools/debvm/demonstrate.sh	1	own-evidence	run B of the clean Debian 13 VM: THE RUNNER'S STATUS ALONE (the payload ends with its count of failed steps); each step's verdict lines and status are brought back in the results and summarised, not judged through the helper
 tools/debvm/make-vm.sh	1	own-evidence	run A of the clean Debian 13 VM: THE STATUS ALONE and the kept layer (no guest line required); the payload's WAY-DEBVM lines and the package record are kept as evidence
-tools/debvm/packages.list	4	mention	the clean VM's package list names runners as the callers of the programs it installs; runs nothing
+tools/debvm/packages.list	2	mention	the clean VM's package list names runners as the callers of the programs it installs; runs nothing
 tools/instance/debian/pin-update.sh	1	control	the pin update: the run fails by design; reads the indexes it brought back
 tools/instance/guest-lines.sh	2	runner	the helper that runs both runners and judges a boot on its guest's lines
 tools/instance/run-instance.sh	1	runner	the runner itself (its usage line)

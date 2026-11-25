@@ -21,9 +21,11 @@ import shlex
 import sys
 
 # Not in the VM: the tool root or the builder guest supplies them, or installing them would hide a
-# default-path defect (a compiler from PATH is one: it is recorded, never installed).
+# default-path defect (a compiler from PATH is one: it is recorded, never installed; so is a QEMU or
+# sfdisk of the machine, which tools/toolroot-bin takes from the tool root's [host-run] section).
 FORBIDDEN = {'gcc', 'cc', 'clang', 'rustc', 'cargo', 'rustup', 'ovmf', 'swtpm', 'python3-pefile',
-             'build-essential', 'curl', 'wget', 'debootstrap', 'mmdebstrap', 'gcc-14'}
+             'build-essential', 'curl', 'wget', 'debootstrap', 'mmdebstrap', 'gcc-14',
+             'qemu-system-x86', 'qemu-utils', 'fdisk'}
 ALLOWED_ASSIGNMENTS = {'WL_KERNEL_OFFLINE', 'WAY_SECUREBOOT_MODE', 'WL_TOOLS_TEST_SCRATCH'}
 PACKAGE = re.compile(r'[a-z0-9][a-z0-9.+-]+')
 

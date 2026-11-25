@@ -3,26 +3,26 @@
 # pinned snapshot with --no-install-recommends; versions come from the snapshot's pinned indexes).
 # Derived from what the default path calls OUTSIDE the tool root (tools/toolroot-packages.list
 # supplies the compilers, Rust, bindgen and clang, the boot and image tools, python3-pefile,
-# debugfs, mtools, dosfstools, the compressors, openssl, busybox and swtpm).
+# debugfs, mtools, dosfstools, the compressors, openssl, busybox and swtpm; and, from its [host-run]
+# section through tools/toolroot-bin, QEMU (qemu-system-x86_64, qemu-img, qemu-nbd, qemu-io) and
+# sfdisk, which never fall back to the machine's).
 # A line: <package> <the program, module or word it gives> <a file of this tree that calls it>...
 # (tests/way-debvm/host-test.sh checks that each file exists and names that word; a package may
 # have several lines).
-# Not here, on purpose: ovmf (the Debian base makes its firmware files in the builder guest,
-# image/secureboot/debian-loader.sh), swtpm and python3-pefile (the tool root's), gcc, rustc and
-# cargo (the tool root's; product programs and kernels are compiled in the builder guest), curl
-# (tools/fetch-kernel.sh runs offline, tools/instance/fetch-image.sh is not run), socat
-# (tools/instance/screenshot.sh, which tools/instance/run-instance.sh runs only for a payload's
-# WAY-SCREENSHOT line; the one payload that prints it, tools/instance/payloads/desktop-check, is
-# run by hand, never by a step of steps.tsv).
-qemu-system-x86 qemu-system-x86_64 tools/run-vm.sh tools/instance/boot.sh
-qemu-utils qemu-img tools/instance/run-instance.sh tests/way-reprobuild/check.py
+# Not here, on purpose: qemu-system-x86, qemu-utils and fdisk (the tool root's [host-run] section;
+# installing them would hide a caller that bypasses tools/toolroot-bin), ovmf (the Debian base makes
+# its firmware files in the builder guest, image/secureboot/debian-loader.sh), swtpm and
+# python3-pefile (the tool root's), gcc, rustc and cargo (the tool root's; product programs and
+# kernels are compiled in the builder guest), curl (tools/fetch-kernel.sh runs offline,
+# tools/instance/fetch-image.sh is not run), socat (tools/instance/screenshot.sh, which
+# tools/instance/run-instance.sh runs only for a payload's WAY-SCREENSHOT line; the one payload that
+# prints it, tools/instance/payloads/desktop-check, is run by hand, never by a step of steps.tsv).
 python3 python3 tools/fetch-toolroot.sh image/build.sh
 python3-cryptography cryptography tools/release/signatures.py tools/key-absent.py tools/preview-kernels.py
 sbsigntool sbverify tools/release/release.py tests/way-release/host.py
 sbsigntool sbattach tools/release/audit.py
 git git tools/fetch-kernel.sh tools/check-series.sh
 make make tools/build-kernel.sh tests/way-linkpolicy/cases.py tests/way-agentic/build.sh
-fdisk sfdisk tools/instance/debian/image-kernel.sh tests/way-tools/image-shutdown.py
 gdisk sgdisk tests/way-release/fixtures.py
 cpio cpio tests/way-tools/long-record.sh tests/way-tools/poweroff-warning.sh
 dbus-user-session systemd-run tools/run-vm.sh tools/instance/boot.sh

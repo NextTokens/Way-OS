@@ -94,10 +94,6 @@ def wait_password_prompt(boot, name, label):
         # (503, 489), the distributor theme's border point, now falls on the placeholder text.
         ready = lambda im: any(walk.screens.accent_pixel(im.getpixel((640, y))) for y in range(462, 486)) and \
                            45 < im.getpixel((640, 489))[0] < 80
-    elif walk.BASE == 'ubuntu':
-        # The label is the entry's placeholder; under Adwaita it starts at x 478, after the
-        # cursor at 477, and the entry's reveal icon starts at 785 (06-password-change.png).
-        ready = lambda im: text_score(im, label, (480, 475, 760, 502), 15, 150) > .8
     else:
         # GDM 48 on the Debian image: the entry is narrower (x 503 to 776), the cursor at 513 and
         # the reveal icon from 748, the placeholder grey. Its glyphs are compared in the image's

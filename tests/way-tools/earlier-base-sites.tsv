@@ -45,7 +45,6 @@ tests/way-release/retire-test.sh	1	refusal	env WL_INSTANCE_DIST=ubuntu python3 t
 tests/way-reprobuild/kernel_boot_test.py	1	refusal	result, booted, built = run(['sh', name, '--stage-only'], WL_INSTANCE_DIST='ubuntu')
 tests/way-reprobuild/selftest.py	1	refusal	refused(stage('earlier', dist=False, base='ubuntu', body=b''), 'does not declare dist=debian')
 tests/way-reprobuild/selftest.py	1	refusal	refused(stage('mixed-base', base='ubuntu'), 'base file does not say debian')
-tests/way-seats/walk.py	1	comparison	elif walk.BASE == 'ubuntu':
 tests/way-tools/base_sites.py	1	refusal	OLD = 'ubu' + 'ntu'
 tests/way-tools/run.sh	1	refusal	(cd "$SCRATCH" && env -u WL_SECUREBOOT_SCRATCH -u WL_SECUREBOOT_OUT -u WL_KERNEL_OUT WL_INSTANCE_DIST=ubuntu \
 tests/way-tools/run.sh	1	comparison	entry == "w1-quota-kill" && /^scope: / { print "scope: base:ubuntu&suite:way-w1"; next } { print }' "$HERE/tools/kernel-log.allow" > "$SCRATCH/w1-joined.allow"

@@ -15,7 +15,7 @@
 # The first boot of the image, the scripts' first fetches, the instance (way-instance.md).
 py313	python3 -I -B /way/payload/py313-check.py .
 toolroot	sh tools/fetch-toolroot.sh
-kernel-source	WL_KERNEL_OFFLINE=1 sh tools/fetch-kernel.sh && git -C linux am -q "$PWD"/kernel/series/*.patch && sh tools/check-series.sh
+kernel-source	WL_KERNEL_OFFLINE=1 sh tools/fetch-kernel.sh && git -C linux am -q "$PWD"/kernel/series/*.patch && WL_KERNEL_OFFLINE=1 sh tools/check-series.sh
 instance-kernel	sh tools/kernel-variant.sh instance
 instance-base	sh tools/instance/prepare.sh
 instance-gate	sh tools/instance/run-instance.sh tools/instance/payloads/gate

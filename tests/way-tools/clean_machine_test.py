@@ -10,8 +10,9 @@ tools/toolroot-bin/swtpm), dconf and GLib's schema compiler (the brand suite's f
 tests/way-brand/check_test.py) and binutils (tests/way-linkpolicy/cases.py,
 tests/way-interface/common.sh, tests/way-hook/compare-off.py, tests/way-engine/run.sh's register
 check, which must also stop when the disassembly fails), and dosfstools' fsck.fat (image/reproducible.py's
-check of a rewritten EFI partition), and strace (tests/way-ask/serve_test.py's client system call
-witness).
+check of a rewritten EFI partition), strace (tests/way-ask/serve_test.py's client system call
+witness), and file, which tools/mk-initramfs.sh no longer asks whether BusyBox is static (the
+root's readelf decides, tools/toolroot-select.sh's toolroot_static_program).
 
 Containment: a made-up tool root whose program, or whose library folder, is a link out of it must be
 refused by both selection helpers (tools/toolroot-select.sh's toolroot_program and toolroot_library,
@@ -44,7 +45,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 TRAPPED = ('mcopy', 'mmd', 'mdir', 'mtype', 'mformat', 'mtools', 'mkfs.vfat', 'mkfs.fat', 'fsck.fat', 'swtpm', 'strace', 'dconf',
            'glib-compile-schemas',
-           'readelf', 'nm', 'objcopy', 'objdump')
+           'readelf', 'nm', 'objcopy', 'objdump', 'file')
 TRAP = r'''#!/bin/sh
 # A program this machine is taken not to have.
 name=${0##*/}
@@ -748,6 +749,50 @@ def main():
         check("the witness's strace is refused on a tool root without it",
               code == 0 and not hits and text.startswith('refused the selected tool root') and 'has no strace' in text,
               f'status {code}, trapped {hits}: {text}')
+
+        # 8. The small guests' initramfs (tools/mk-initramfs.sh) in a staged copy of the checkout's
+        # tools, its local/toolroot-debian the selected tool root, no kernel output: BusyBox is judged
+        # static by the root's readelf (tools/toolroot-select.sh's toolroot_static_program), never by
+        # the machine's file; the first process is built by the root's compiler.
+        istage = work / 'initramfs-stage'
+        shutil.copytree(ROOT / 'tools', istage / 'tools', symlinks=True)
+        shutil.copy2(ROOT / 'env.sh', istage / 'env.sh')
+        (istage / 'kernel').mkdir()
+        shutil.copy2(ROOT / 'kernel/base.env', istage / 'kernel/base.env')
+        (istage / 'local').mkdir()
+        (istage / 'local/toolroot-debian').symlink_to(root)
+        image = istage / 'local/build/initramfs-clean-machine.cpio.gz'
+        argv = ['sh', istage / 'tools/mk-initramfs.sh', 'clean-machine']
+        pack = {'WL_GUEST_MODULES': 'none', 'WL_KERNEL_OUT': str(work / 'no-kernel-output')}
+        code, text, hits = run(argv, pack)
+        check("mk-initramfs.sh judges BusyBox static with the tool root's readelf, no file from PATH",
+              code == 0 and not hits and image.is_file() and f'mk-initramfs: busybox {root}/usr/bin/busybox ' in text,
+              f'status {code}, trapped {hits}: {text}')
+        image.unlink(missing_ok=True)
+        code, text, hits = run(argv, dict(pack, WL_BUSYBOX=str(root / 'usr/bin/mtools')))
+        check('mk-initramfs.sh refuses a dynamically linked BusyBox, before the image',
+              refused(code, text, hits, 'not a statically linked executable', 'is not a static binary') and not image.exists(),
+              f'status {code}, trapped {hits}: {text}')
+        # A root with BusyBox and no binutils.
+        busybox_only = work / 'busybox-only-root'
+        (busybox_only / 'usr/bin').mkdir(parents=True)
+        shutil.copy2(root / 'usr/bin/busybox', busybox_only / 'usr/bin/busybox')
+        code, text, hits = run(argv, dict(pack, WL_TOOLROOT=str(busybox_only)))
+        check('mk-initramfs.sh refuses a tool root without readelf, before the image',
+              refused(code, text, hits, 'has no readelf (binutils)', 'fetch-toolroot', 'is not a static binary')
+              and not image.exists(), f'status {code}, trapped {hits}: {text}')
+        # The builder guest's form: its own system (/) is the root, and its readelf the judge.
+        script = 'WL=$1; . "$WL/tools/toolroot-select.sh"; toolroot_select && toolroot_static_program "$2" && echo static'
+        code, text, hits = run(['sh', '-c', script, 'static', ROOT, root / 'usr/bin/busybox'], {'WL_TOOLROOT': '/'})
+        if Path('/usr/bin/x86_64-linux-gnu-readelf').is_file():
+            check("the static check takes the system's own readelf where the root is / (a builder guest)",
+                  code == 0 and not hits and text.strip() == 'static', f'status {code}, trapped {hits}: {text}')
+        else:
+            check('the static check on the root / without binutils fails closed (no other readelf taken)',
+                  refused(code, text, hits, 'has no readelf (binutils)', 'fetch-toolroot'),
+                  f'status {code}, trapped {hits}: {text}')
+            print('clean-machine test: note: this system has no binutils; the root / static case ran as a refusal',
+                  flush=True)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print(f'clean-machine test: {"PASS" if not failures else "FAIL"} ({count} cases'

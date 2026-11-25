@@ -5,18 +5,19 @@ packages.list: each line is <package> <word> <file>...; the package name is a De
 file exists in the tree and names the word as a word of its own; no package that the default path
 takes from the tool root or the builder guest (or that would hide a defect of it) is listed.
 steps.tsv: each line is <name><TAB><command>; names are unique; a command never names
-WL_KERNEL_BUILDER; its assignments (the leading ones and those after env or export) are the three
-approved ones (WL_KERNEL_OFFLINE, WAY_SECUREBOOT_MODE, WL_TOOLS_TEST_SCRATCH) or one a document
-gives as part of a command, whole and text for text (`<NAME>=<value>` in docs/interfaces/*.md, a
-tests/**/README.md or a test script's usage header); every `sh <path>` and `python3 <path>` it runs
-from the checkout, also after a `flock <lock>`, is a tracked file.
+WL_KERNEL_BUILDER or WL_KERNEL_TOOLCHAIN; its assignments (wherever its prefixes put them: leading,
+after env and its options, export or flock) are the three approved ones (WL_KERNEL_OFFLINE,
+WAY_SECUREBOOT_MODE, WL_TOOLS_TEST_SCRATCH) or one a document gives as part of a command, whole and
+text for text (`<NAME>=<value>` in docs/interfaces/*.md, a tests/**/README.md or a test script's
+usage header); every `sh <path>` and `python3 <path>` it runs from the checkout, after those
+prefixes, is a tracked file.
 
     python3 -I -B tests/way-debvm/lists.py <tree> [--mutate <case>]
 
 --mutate <case> checks a copy of the lists changed by one fault (the host test expects each to be
 refused): no-caller, missing-word, forbidden-package, builder-set, unknown-assignment,
-undocumented-value, partial-value, env-assignment, missing-script, locked-missing-script,
-duplicate-step.
+undocumented-value, partial-value, env-assignment, env-ignore, env-double-dash, locked-env,
+toolchain-set, missing-script, locked-missing-script, duplicate-step.
 """
 import os
 import re
@@ -100,33 +101,40 @@ def steps(tree, text, tracked):
         if name in names:
             faults.append(f'steps.tsv:{number}: the step {name} is named twice')
         names.add(name)
-        if 'WL_KERNEL_BUILDER' in command:
-            faults.append(f'steps.tsv:{number}: WL_KERNEL_BUILDER: the demonstration sets no kernel builder')
+        for name in ('WL_KERNEL_BUILDER', 'WL_KERNEL_TOOLCHAIN'):
+            if name in command:
+                faults.append(f'steps.tsv:{number}: {name}: the demonstration sets no kernel builder or toolchain')
         for part in re.split(r'&&|\|\||;|\|', command):
             try:
                 words = shlex.split(part)
             except ValueError as error:
                 faults.append(f'steps.tsv:{number}: {error}')
                 continue
-            # Assignments: leading ones, and those after `env` (its -u options aside) or `export`.
+            # The command's prefixes, in any order and number: assignments; `env` with its options
+            # (-i, -, --, -0, -v, -u <name>, -C <folder>, -S <string> and their long forms) and its
+            # assignments; `export`; `flock [-options] <lock>`. Every assignment among them is
+            # checked; what follows is the command.
             while words:
-                if words[0] in ('env', 'export'):
+                head = words[0]
+                if head in ('env', 'export'):
                     words.pop(0)
-                    while len(words) > 1 and words[0] in ('-u', '--unset'):
-                        words = words[2:]
+                    while words and words[0].startswith('-'):
+                        option = words.pop(0)
+                        if option in ('-u', '--unset', '-C', '--chdir', '-S', '--split-string') and words:
+                            words.pop(0)
                     continue
-                if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*=.*', words[0]):
+                if head == 'flock':
+                    words.pop(0)
+                    while words and words[0].startswith('-'):
+                        words.pop(0)
+                    words = words[1:]
+                    continue
+                if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*=.*', head):
                     break
                 assignment = words.pop(0)
                 variable = assignment.split('=', 1)[0]
                 if variable not in ALLOWED_ASSIGNMENTS and not WHOLE(assignment).search(documents):
                     faults.append(f'steps.tsv:{number}: the assignment {assignment} is not one the documents name')
-            # A command its document runs under a lock: `flock [-options] <lock> <command>`.
-            if words and words[0] == 'flock':
-                words.pop(0)
-                while words and words[0].startswith('-'):
-                    words.pop(0)
-                words = words[1:]
             if len(words) >= 2 and words[0] in ('sh', 'python3'):
                 script = next((w for w in words[1:] if not w.startswith('-')), '')
                 if script.startswith('/way/payload/'):
@@ -157,6 +165,14 @@ def mutate(case, plist, stext):
         return plist, stext + 'image-again\tWL_VM_SECONDS=1 sh image/build.sh\n'
     if case == 'env-assignment':
         return plist, stext + 'image-again\tenv WL_VM_CPUS=1 sh image/build.sh\n'
+    if case == 'env-ignore':
+        return plist, stext + 'image-again\tenv -i WL_VM_CPUS=1 sh image/build.sh\n'
+    if case == 'env-double-dash':
+        return plist, stext + 'image-again\tenv -- WL_VM_CPUS=1 sh image/build.sh\n'
+    if case == 'locked-env':
+        return plist, stext + 'image-again\tflock local/locks/lane-heavy.lock env WL_VM_CPUS=1 sh image/build.sh\n'
+    if case == 'toolchain-set':
+        return plist, stext + 'image-again\tWL_KERNEL_TOOLCHAIN=debian sh image/build.sh\n'
     if case == 'missing-script':
         return plist, stext + 'image-again\tsh image/no-such-build.sh\n'
     if case == 'locked-missing-script':

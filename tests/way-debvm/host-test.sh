@@ -32,7 +32,8 @@ fi
 if python3 -I -B tests/way-debvm/lists.py "$WL"; then ok "packages.list and steps.tsv"; else bad "packages.list and steps.tsv"; fi
 # ... and the checker refuses what it must (each case alone, on a copy of the two lists).
 for case in no-caller missing-word forbidden-package builder-set unknown-assignment undocumented-value \
-    partial-value env-assignment missing-script locked-missing-script duplicate-step; do
+    partial-value env-assignment env-ignore env-double-dash locked-env toolchain-set missing-script \
+    locked-missing-script duplicate-step; do
     if python3 -I -B tests/way-debvm/lists.py "$WL" --mutate "$case" > "$T/lists-$case.out" 2>&1; then
         bad "lists.py accepts the case $case"
     else
@@ -344,7 +345,7 @@ fi
 [ ! -s "$d/qemu.pid" ] || kill -TERM "$(cat "$d/qemu.pid")" 2> /dev/null || :
 wait "$r" 2> /dev/null || :
 
-# 9. The step redteam4-routes (tests/way-redteam4/run.sh routes, as way-lsm.md gives it) runs with
+# 9. The step redteam4-all (tests/way-redteam4/run.sh all, as its README gives it; one case here) runs with
 # nothing set: its kernel is the coverage variant, asked through tools/kernel-out.sh as every
 # suite asks for its own, from linux/ by default. A scratch copy of the suite and kernel-out.sh,
 # with a stand-in tools/kernel-variant.sh that records what it is asked for and stops there.

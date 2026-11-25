@@ -525,61 +525,281 @@ def root_objcopy(*args):
     root_binutil('objcopy', *args)
 
 
-def stand_in_compiler(root):
-    """A stand-in for the tool root's GCC in a made-up tool root: records the PATH it was started
-    with, its arguments and LD_LIBRARY_PATH, then compiles with the REAL Debian tool root's GCC
-    by absolute path (its sysroot, -B and library folder in place of the made-up root's, as
-    tools/toolroot-bin/cc runs it), never a compiler of the machine's: a clean Debian machine
-    may have none."""
-    real = REAL_ROOT.resolve()
+_STAND_IN_C = r'''
+#include <errno.h>
+#include <fcntl.h>
+#include <dirent.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static void write_lines(const char *path, char **items, int count) {
+    FILE *f = fopen(path, "w");
+    if (!f) _exit(2);
+    for (int i = 0; i < count; i++) fprintf(f, "%s\n", items[i] ? items[i] : "");
+    fclose(f);
+}
+
+static void copy_file(const char *src, const char *dst) {
+    int in = open(src, O_RDONLY);
+    if (in < 0) return;
+    int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+    if (out < 0) { close(in); return; }
+    char buf[8192];
+    ssize_t n;
+    while ((n = read(in, buf, sizeof(buf))) > 0) {
+        if (write(out, buf, (size_t)n) != n) break;
+    }
+    close(in);
+    close(out);
+    chmod(dst, 0755);
+}
+
+int main(int argc, char **argv) {
+    const char *prog = argv[0];
+    const char *slash = strrchr(prog, '/');
+    const char *base_name = slash ? slash + 1 : prog;
+    char dir[4096], root[4096], path[4096];
+    if (slash) {
+        size_t len = (size_t)(slash - prog);
+        if (len >= sizeof(dir)) _exit(2);
+        memcpy(dir, prog, len);
+        dir[len] = '\0';
+    } else {
+        strcpy(dir, ".");
+    }
+    snprintf(root, sizeof(root), "%s/../..", dir);
+
+    if (strcmp(base_name, "x86_64-linux-gnu-gcc-14") == 0) {
+        snprintf(path, sizeof(path), "%s.path", prog);
+        const char *p = getenv("PATH");
+        FILE *f = fopen(path, "w");
+        if (f) { fprintf(f, "%s\n", p ? p : ""); fclose(f); }
+        snprintf(path, sizeof(path), "%s/argv", root);
+        write_lines(path, argv + 1, argc - 1);
+        snprintf(path, sizeof(path), "%s/env", root);
+        char *ev[] = {
+            getenv("LD_LIBRARY_PATH"), getenv("C_INCLUDE_PATH"), getenv("LIBRARY_PATH"),
+            getenv("MAKE"), getenv("MAKEFLAGS"), getenv("LD_PRELOAD"),
+            getenv("HOME"), getenv("TMPDIR"), getenv("SOURCE_DATE_EPOCH"), getenv("LC_ALL"),
+        };
+        write_lines(path, ev, 10);
+        char sample[4096];
+        snprintf(sample, sizeof(sample), "%s/sample-out", root);
+        if (access(sample, R_OK) == 0) {
+            const char *out = NULL;
+            for (int i = 1; i < argc; i++) {
+                if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) { out = argv[++i]; }
+                else if (strncmp(argv[i], "-o", 2) == 0 && argv[i][2]) { out = argv[i] + 2; }
+            }
+            if (out) copy_file(sample, out);
+        }
+        return 0;
+    }
+    if (strcmp(base_name, "x86_64-linux-gnu-ar") == 0) {
+        snprintf(path, sizeof(path), "%s/ar-call", root);
+        FILE *f = fopen(path, "w");
+        if (!f) _exit(2);
+        for (int i = 1; i < argc; i++) fprintf(f, "%s%s", i > 1 ? " " : "", argv[i]);
+        const char *ld = getenv("LD_LIBRARY_PATH");
+        fprintf(f, "\n%s\n", ld ? ld : "");
+        fclose(f);
+        return 0;
+    }
+    if (strcmp(base_name, "rustc") == 0) {
+        int is_kernel = strstr(prog, "/kernel-rust/") != NULL;
+        if (is_kernel && argc > 1 && strcmp(argv[1], "--version") == 0) {
+            printf("rustc 9.9.9 (stand-in)\n");
+            return 0;
+        }
+        snprintf(path, sizeof(path), "%s/%s", root, is_kernel ? "rustc-argv" : "rust-argv");
+        write_lines(path, argv + 1, argc - 1);
+        snprintf(path, sizeof(path), "%s/%s", root, is_kernel ? "rustc-env" : "rust-env");
+        if (is_kernel) {
+            char *ev[] = { getenv("RUSTC"), getenv("CARGO_INCREMENTAL"), getenv("CARGO_HOME"),
+                           getenv("RUSTUP_TOOLCHAIN") };
+            write_lines(path, ev, 4);
+        } else {
+            char *ev[] = { getenv("RUSTUP_TOOLCHAIN"), getenv("WL_TOOLROOT"),
+                           getenv("LD_LIBRARY_PATH"), getenv("RUSTC_BOOTSTRAP") };
+            write_lines(path, ev, 4);
+        }
+        return 0;
+    }
+    if (strcmp(base_name, "cargo") == 0) {
+        if (argc > 1 && strcmp(argv[1], "--version") == 0) {
+            printf("cargo 9.9.9 (stand-in)\n");
+            return 0;
+        }
+        if (argc > 1 && strcmp(argv[1], "metadata") == 0) {
+            snprintf(path, sizeof(path), "%s/metadata.json", root);
+            FILE *mf = fopen(path, "r");
+            if (mf) {
+                char buf[4096];
+                size_t n;
+                while ((n = fread(buf, 1, sizeof(buf), mf)) > 0) fwrite(buf, 1, n, stdout);
+                fclose(mf);
+            } else {
+                printf("{\"packages\": [{\"name\": \"local\", \"source\": null, \"dependencies\": []}]}\n");
+            }
+            return 0;
+        }
+        snprintf(path, sizeof(path), "%s/cargo-argv", root);
+        write_lines(path, argv + 1, argc - 1);
+        snprintf(path, sizeof(path), "%s/cargo-env", root);
+        char *ev[] = { getenv("RUSTC"), getenv("CARGO_INCREMENTAL"), getenv("CARGO_HOME"),
+                       getenv("RUSTUP_TOOLCHAIN") };
+        write_lines(path, ev, 4);
+        snprintf(path, sizeof(path), "%s/cargo-home-state", root);
+        const char *ch = getenv("CARGO_HOME");
+        const char *state = "missing";
+        if (ch && *ch) {
+            DIR *d = opendir(ch);
+            if (d) {
+                state = "empty";
+                struct dirent *de;
+                while ((de = readdir(d)) != NULL) {
+                    if (strcmp(de->d_name, ".") != 0 && strcmp(de->d_name, "..") != 0) {
+                        state = "nonempty";
+                        break;
+                    }
+                }
+                closedir(d);
+            }
+        }
+        char *st[] = { (char *)state };
+        write_lines(path, st, 1);
+        return 0;
+    }
+    return 0;
+}
+'''
+
+_STAND_IN_BIN = None
+
+
+def stand_in_binary():
+    """Compile the tiny static C stand-in ELF once with the real Debian tool root's cc.
+    Because it is a native static ELF inside the fake tool root, Landlock EXECUTE confinement
+    stays active across every unit test with no escape hatch."""
+    global _STAND_IN_BIN
+    if _STAND_IN_BIN is not None and _STAND_IN_BIN.is_file():
+        return _STAND_IN_BIN
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    cache = SCRATCH / f'stand-in-helper-{os.getpid()}'
+    src = SCRATCH / f'stand-in-helper-{os.getpid()}.c'
+    src.write_text(_STAND_IN_C, encoding='ascii')
+    try:
+        subprocess.run([str(ROOT / 'tools/toolroot-bin/cc'), '-static', '-O2', '-o', str(cache), str(src)],
+                       check=True, timeout=120)
+    finally:
+        src.unlink(missing_ok=True)
+    _STAND_IN_BIN = cache
+    return cache
+
+
+def _copy_entry(src, dst):
+    """Copy a regular file or symlink without ever creating a hard link to the shared tool root."""
+    if src.is_symlink():
+        if dst.is_symlink() or dst.exists():
+            dst.unlink()
+        dst.symlink_to(os.readlink(src))
+        return
+    if not dst.exists():
+        shutil.copy2(src, dst)
+
+
+def attach_host_run_python(root):
+    """Copy (never hard-link) the real Debian tool root's [host-run] Python 3.13 runtime subset
+    into a synthetic test tool root so toolroot-bin wrappers run toolroot-args.py and
+    toolroot-jail.py through host-run's own loader and python3.13, never host PATH python3."""
+    src_hr = REAL_ROOT / 'host-run'
+    dst_hr = root / 'host-run'
+    if (dst_hr / 'usr/bin/python3.13').is_file() or not (src_hr / 'usr/bin/python3.13').is_file():
+        return
+    (dst_hr / 'usr/bin').mkdir(parents=True, exist_ok=True)
+    (dst_hr / 'usr/lib/x86_64-linux-gnu').mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src_hr / 'MANIFEST', dst_hr / 'MANIFEST')
+    _copy_entry(src_hr / 'usr/bin/python3.13', dst_hr / 'usr/bin/python3.13')
+    for pat in ('ld-linux-x86-64.so.2', 'libc.so.6', 'libm.so.6',
+                'libz.so.1*', 'libexpat.so.1*', 'libffi.so.8*',
+                'libbz2.so.1*', 'liblzma.so.5*'):
+        for lib in (src_hr / 'usr/lib/x86_64-linux-gnu').glob(pat):
+            _copy_entry(lib, dst_hr / 'usr/lib/x86_64-linux-gnu' / lib.name)
+    pylib_src = src_hr / 'usr/lib/python3.13'
+    pylib_dst = dst_hr / 'usr/lib/python3.13'
+    if not pylib_dst.exists():
+        shutil.copytree(pylib_src, pylib_dst, symlinks=True)
+
+
+def stand_in_compiler(root, sample_out=None):
+    """A native static ELF stand-in for the tool root's GCC in a made-up tool root: records
+    the PATH it was started with, its arguments and allowlisted environment under full Landlock."""
+    attach_host_run_python(root)
+    helper = stand_in_binary()
     driver = root / 'usr/bin/x86_64-linux-gnu-gcc-14'
     driver.parent.mkdir(parents=True, exist_ok=True)
-    driver.write_text(
-        '#!/bin/sh\n'
-        '# The wrapper runs the compiler with PATH set to the tool root\'s usr/bin alone.\n'
-        'printf "%s\\n" "$PATH" > "$0.path"\n'
-        'PATH=/usr/bin:/bin\n'
-        'printf "%s\\n" "$@" > "$(dirname "$0")/../../argv"\n'
-        'printf "%s\\n" "${LD_LIBRARY_PATH:-}" "${C_INCLUDE_PATH:-}" "${LIBRARY_PATH:-}" > "$(dirname "$0")/../../env"\n'
-        'for a do shift; case $a in --sysroot=*|-B*) ;; *) set -- "$@" "$a" ;; esac; done\n'
-        f'real={real}\n'
-        '[ -x "$real/usr/bin/x86_64-linux-gnu-gcc-14" ] || '
-        '{ echo "stand-in: no Debian tool root at $real (run sh tools/fetch-toolroot.sh)" >&2; exit 1; }\n'
-        'PATH=$real/usr/bin LD_LIBRARY_PATH=$real/usr/lib/x86_64-linux-gnu '
-        'exec "$real/usr/bin/x86_64-linux-gnu-gcc-14" --sysroot="$real" -B"$real/usr/bin/" "$@"\n', encoding='ascii')
+    shutil.copy2(helper, driver)
     driver.chmod(0o755)
+    if sample_out is not None:
+        shutil.copy2(sample_out, root / 'sample-out')
     for tool in ('as', 'ld', 'readelf'):
         stand_in = root / f'usr/bin/x86_64-linux-gnu-{tool}'
-        stand_in.write_text('#!/bin/sh\nexit 0\n', encoding='ascii')
+        shutil.copy2(helper, stand_in)
         stand_in.chmod(0o755)
     return driver
 
 
 def stand_in_readelf(root):
-    """The made-up tool root's readelf: the REAL Debian tool root's, by absolute path with its
-    library folder, as tools/toolroot-select.sh's toolroot_static_program runs a root's readelf
-    (never the machine's: a clean Debian machine has no binutils)."""
+    """The made-up tool root's readelf: the REAL Debian tool root's native ELF binary and its
+    tool-root shared libraries copied (never hard-linked) into the made-up root, so both
+    toolroot_static_program and toolroot-jail.py's Landlock-confined post-link runpath check
+    run it inside the made-up root without executing outside binaries."""
     real = REAL_ROOT.resolve()
     tool = root / 'usr/bin/x86_64-linux-gnu-readelf'
     tool.parent.mkdir(parents=True, exist_ok=True)
-    (root / 'usr/lib/x86_64-linux-gnu').mkdir(parents=True, exist_ok=True)
-    tool.write_text('#!/bin/sh\n'
-                    f'LD_LIBRARY_PATH={real}/usr/lib/x86_64-linux-gnu exec {real}/usr/bin/x86_64-linux-gnu-readelf "$@"\n',
-                    encoding='ascii')
-    tool.chmod(0o755)
+    lib_dst = root / 'usr/lib/x86_64-linux-gnu'
+    lib_dst.mkdir(parents=True, exist_ok=True)
+    if tool.exists() or tool.is_symlink():
+        tool.unlink()
+    _copy_entry(real / 'usr/bin/x86_64-linux-gnu-readelf', tool)
+    for pat in ('libctf-nobfd.so.0*', 'libz.so.1*', 'libzstd.so.1*', 'libsframe.so.1*'):
+        for lib in (real / 'usr/lib/x86_64-linux-gnu').glob(pat):
+            _copy_entry(lib, lib_dst / lib.name)
     return tool
 
 
+def minimal_jail_root(root):
+    """Build a minimal synthetic tool root by copying only host-run's python3.13 subset and
+    static stand-ins (never hard-linking any file of the shared tool root). Sufficient for
+    every pre-exec toolroot-args.py and toolroot_python_prepare refusal test."""
+    stand_in_compiler(root)
+    stand_in_rustc(root)
+    stand_in_kernel_rust(root)
+    ar_bin = root / 'usr/bin/x86_64-linux-gnu-ar'
+    shutil.copy2(stand_in_binary(), ar_bin)
+    ar_bin.chmod(0o755)
+    (root / 'MANIFEST').write_text('binutils-x86-64-linux-gnu 0 amd64 0\n', encoding='ascii')
+    (root / 'usr/lib/x86_64-linux-gnu').mkdir(parents=True, exist_ok=True)
+    guest_lib = root / 'guest/usr/lib/x86_64-linux-gnu'
+    guest_lib.mkdir(parents=True, exist_ok=True)
+    for name in ('libc.so.6', 'ld-linux-x86-64.so.2'):
+        (guest_lib / name).write_bytes(b'')
+    (root / 'lib/x86_64-linux-gnu').mkdir(parents=True, exist_ok=True)
+    (root / 'lib/x86_64-linux-gnu/libc.so.6').symlink_to('../../guest/usr/lib/x86_64-linux-gnu/libc.so.6')
+    (root / 'lib64').mkdir(parents=True, exist_ok=True)
+    (root / 'lib64/ld-linux-x86-64.so.2').symlink_to('../guest/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2')
+    return root
+
+
 def stand_in_rustc(root):
-    """A stand-in for the tool root's rustc and its standard library: records its arguments
-    and the variables it was given, and compiles nothing."""
+    """A native static ELF stand-in for the tool root's rustc and its standard library."""
+    attach_host_run_python(root)
     driver = root / 'usr/bin/rustc'
     driver.parent.mkdir(parents=True, exist_ok=True)
-    driver.write_text(
-        '#!/bin/sh\n'
-        'printf "%s\\n" "$@" > "$(dirname "$0")/../../rust-argv"\n'
-        'printf "%s\\n" "${RUSTUP_TOOLCHAIN:-}" "${WL_TOOLROOT:-}" "${LD_LIBRARY_PATH:-}" "${RUSTC_BOOTSTRAP:-}" > "$(dirname "$0")/../../rust-env"\n',
-        encoding='ascii')
+    shutil.copy2(stand_in_binary(), driver)
     driver.chmod(0o755)
     std = root / 'usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libstd-0000.rlib'
     std.parent.mkdir(parents=True, exist_ok=True)
@@ -588,21 +808,14 @@ def stand_in_rustc(root):
 
 
 def stand_in_kernel_rust(root):
-    """Stand-ins for the tool root's kernel Rust compiler and cargo (under kernel-rust/): each
-    records its arguments and the variables cargo-kernel sets, and builds nothing."""
+    """Native static ELF stand-ins for the tool root's kernel Rust compiler and cargo."""
+    attach_host_run_python(root)
+    helper = stand_in_binary()
     base = root / 'kernel-rust/usr'
     (base / 'bin').mkdir(parents=True, exist_ok=True)
     for name in ('rustc', 'cargo'):
         tool = base / 'bin' / name
-        tool.write_text(
-            '#!/bin/sh\n'
-            '[ "${1:-}" != --version ] || { echo "' + name + ' 9.9.9 (stand-in)"; exit 0; }\n'
-            # cargo metadata: the fixture graph beside the root, or one package of no source.
-            '[ "${1:-}" != metadata ] || { cat "$(dirname "$0")/../../metadata.json" 2>/dev/null || '
-            'echo \'{"packages": [{"name": "local", "source": null, "dependencies": []}]}\'; exit 0; }\n'
-            f'printf "%s\\n" "$@" > "$(dirname "$0")/../../{name}-argv"\n'
-            f'printf "%s\\n" "${{RUSTC:-}}" "${{CARGO_INCREMENTAL:-}}" "${{CARGO_HOME:-}}" "${{RUSTUP_TOOLCHAIN:-}}" > "$(dirname "$0")/../../{name}-env"\n',
-            encoding='ascii')
+        shutil.copy2(helper, tool)
         tool.chmod(0o755)
     std = base / 'lib/rustlib/x86_64-unknown-linux-gnu/lib/libstd-0001.rlib'
     std.parent.mkdir(parents=True, exist_ok=True)
@@ -641,7 +854,7 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
                        check=True)
         cls.debian = cls.repo / 'local/toolroot-debian'
         (cls.debian / 'usr/bin').mkdir(parents=True)
-        stand_in_compiler(cls.debian)
+        stand_in_compiler(cls.debian, sample_out=cls.static)
         # mk-initramfs.sh judges BusyBox static with the selected root's readelf.
         stand_in_readelf(cls.debian)
         (cls.repo / 'local/toolroot/usr/bin').mkdir(parents=True)
@@ -908,9 +1121,11 @@ class ToolrootCcTest(unittest.TestCase):
         argv = (self.debian / 'argv').read_text().splitlines()
         self.assertEqual(argv[:2], [f'--sysroot={self.debian}', f'-B{self.debian}/usr/bin/'])
         self.assertNotIn('dynamic link', result.stderr)
-        ldlib, cinc, lib = (self.debian / 'env').read_text().splitlines()
+        env_lines = (self.debian / 'env').read_text().splitlines()
+        ldlib, cinc, lib = env_lines[:3]
         self.assertTrue(ldlib.startswith(f'{self.debian}/usr/lib/x86_64-linux-gnu'))
-        self.assertEqual(cinc, f'{self.debian}/usr/include')
+        # Environment allowlist: C_INCLUDE_PATH and LIBRARY_PATH never reach the root compiler.
+        self.assertEqual(cinc, '')
         self.assertEqual(lib, '')
 
     def guest_runtime(self, present):
@@ -1055,7 +1270,7 @@ class ToolrootCcTest(unittest.TestCase):
                      '-L /usr/lib/x86_64-linux-gnu')
         self.refused(['-static', '-o', 'x', str(source), '/usr/lib/x86_64-linux-gnu/libc.a'],
                      'input /usr/lib/x86_64-linux-gnu/libc.a')
-        self.refused([f'@{atfile}', '-c', str(source)], '-I /usr/include')
+        self.refused([f'@{atfile}', '-c', str(source)], 'response files (@file) are refused')
         self.refused(['-specs=/usr/lib/gcc/specs', '-c', str(source)], '-specs /usr/lib/gcc/specs')
         # More forms of the same rule.
         for args, name in ((['-isystem', '/usr/include', '-c', str(source)], '-isystem /usr/include'),
@@ -1078,8 +1293,10 @@ class ToolrootCcTest(unittest.TestCase):
         self.refused([f'-I{alias}', '-c', str(source)], 'resolves to /usr/include')
         # Project-tree and scratch paths pass.
         (Path(self.tmp.name) / 'inc').mkdir(exist_ok=True)
-        result = self.run_cc('cc', ['-I', str(ROOT / 'tools/guest'), f'-I{self.tmp.name}/inc', '-static',
-                                    '-o', 'ok', str(ROOT / 'tools/guest/handover.c')],
+        (self.repo / 'tools/guest').mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / 'tools/guest/handover.c', self.repo / 'tools/guest/handover.c')
+        result = self.run_cc('cc', ['-I', str(self.repo / 'tools/guest'), f'-I{self.tmp.name}/inc', '-static',
+                                    '-o', 'ok', str(self.repo / 'tools/guest/handover.c')],
                              {'WL_TOOLROOT': 'local/toolroot-debian'})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, '')
@@ -1099,7 +1316,7 @@ class ToolrootCcTest(unittest.TestCase):
                            (['-fuse-ld=mold'] + link, '-fuse-ld=mold: the wrapper sets the only linker'),
                            (['-fuse-ld=/usr/bin/ld'] + link, '-fuse-ld=/usr/bin/ld: the wrapper sets'),
                            (['--fuse-ld=lld'] + link, '--fuse-ld=lld: the wrapper sets the only linker'),
-                           ([f'@{atfile}'] + link, '-fuse-ld=gold: the wrapper sets the only linker'),
+                           ([f'@{atfile}'] + link, 'response files (@file) are refused'),
                            (['--ld-path=/usr/bin/ld.lld'] + link, '--ld-path=/usr/bin/ld.lld: the wrapper sets'),
                            ([f'--ld-path={outside}/ld'] + link, 'the wrapper sets the only linker'),
                            ([f'-B{outside}/'] + link, f'-B {outside}/: a program prefix'),
@@ -1110,7 +1327,7 @@ class ToolrootCcTest(unittest.TestCase):
                            ([f'-iplugindir={outside}', '-c', str(source)], f'-iplugindir {outside}: a compiler plugin'),
                            ([f'-specs={outside}/s'] + link, f'-specs {outside}/s: a spec file can name another linker'),
                            ([f'-Wl,-plugin,{outside}/p.so'] + link, f'-Wl -plugin {outside}/p.so: a linker plugin'),
-                           ([f'-Wl,--plugin={outside}/p.so'] + link, f'-Wl --plugin {outside}/p.so: a linker plugin'),
+                           ([f'-Wl,--plugin={outside}/p.so'] + link, f'-Wl --plugin={outside}/p.so: a linker plugin'),
                            (['-Xlinker', '-plugin', '-Xlinker', f'{outside}/p.so'] + link,
                             f'-Xlinker -plugin {outside}/p.so: a linker plugin')):
             self.refused(args, name)
@@ -1123,35 +1340,45 @@ class ToolrootCcTest(unittest.TestCase):
             seen = Path(str(self.driver) + '.path').read_text().strip()
             self.assertEqual(os.path.realpath(seen), os.path.realpath(self.debian / 'usr/bin'), args)
             self.assertNotIn(':', seen, args)
-        # By the rule alone (the stand-in compiler drops the made-up root's options): a linker plugin
-        # inside the tool root passes, and a program interpreter outside the machine's folders
-        # (written into the output, run by nothing during the link).
-        for args in ([f'-Wl,-plugin,{self.debian}/usr/lib/p.so'], [f'-Wl,--dynamic-linker={outside}/ld.so'],
-                     ['-Xlinker', '-plugin', '-Xlinker', f'{self.debian}/usr/lib/p.so']):
+        # Pass-through allowlist: linker plugins are refused even inside the tool root;
+        # --dynamic-linker accepts only paths inside the tool root or the /way/ test prefix,
+        # refusing relative names and arbitrary paths outside those prefixes.
+        for args in ([f'-Wl,-plugin,{self.debian}/usr/lib/p.so'],
+                     ['-Xlinker', '-plugin', '-Xlinker', f'{self.debian}/usr/lib/p.so'],
+                     [f'-Wl,--dynamic-linker={outside}/ld.so'],
+                     ['-Wl,--dynamic-linker=ldrel.so'],
+                     ['-Wl,--dynamic-linker=./ldrel2.so'],
+                     ['-Wl,--dynamic-linker=/tmp/nonexistent/ld.so']):
             rule = subprocess.run([sys.executable, '-B', '-I', str(ROOT / 'tools/toolroot-bin/toolroot-args.py'),
                                    str(self.debian.resolve())] + args + ['x.o'], text=True,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
-            self.assertEqual(rule.returncode, 0, (args, rule.stderr))
+            self.assertEqual(rule.returncode, 1, (args, rule.stderr))
+        for dyn in ('/way/ld-other.so.1', f'{self.debian}/guest/lib64/ld-linux-x86-64.so.2'):
+            rule = subprocess.run([sys.executable, '-B', '-I', str(ROOT / 'tools/toolroot-bin/toolroot-args.py'),
+                                   str(self.debian.resolve()), f'-Wl,--dynamic-linker={dyn}', 'x.o'],
+                                  text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+            self.assertEqual(rule.returncode, 0, (dyn, rule.stderr))
 
     def test_search_variables_are_filtered_by_physical_path(self):
-        link = self.debian / 'usr/include-machine'
-        if not link.is_symlink():
-            link.symlink_to('/usr/include')
-        (self.debian / 'usr/include').mkdir(parents=True, exist_ok=True)
+        # Environment allowlist: non-allowlisted search/control variables never reach the compiler,
+        # while allowlisted build variables (HOME, TMPDIR, SOURCE_DATE_EPOCH, LC_ALL) do.
         source = Path(self.tmp.name) / 'var.c'
         source.write_text('int main(void) { return 0; }\n', encoding='ascii')
         result = self.run_cc('cc', ['-static', '-o', 'v', str(source)],
                              {'WL_TOOLROOT': 'local/toolroot-debian',
-                              'C_INCLUDE_PATH': f'{link}:{self.debian}/usr/include',
-                              'LIBRARY_PATH': '/usr/lib/x86_64-linux-gnu'})
+                              'C_INCLUDE_PATH': f'/usr/include:{self.debian}/usr/include',
+                              'CPATH': '/usr/include',
+                              'LIBRARY_PATH': f'{self.tmp.name}:/usr/lib/x86_64-linux-gnu',
+                              'MAKE': '/usr/bin/make',
+                              'MAKEFLAGS': '-j4',
+                              'SOURCE_DATE_EPOCH': '1700000000',
+                              'LC_ALL': 'C'})
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stderr.count('\n'), 1, result.stderr)
-        self.assertIn('dropped search entries of the development machine', result.stderr)
-        self.assertIn(f'C_INCLUDE_PATH={link}', result.stderr)
-        self.assertIn('LIBRARY_PATH=/usr/lib/x86_64-linux-gnu', result.stderr)
-        _ldlib, cinc, lib = (self.debian / 'env').read_text().splitlines()
-        self.assertEqual(cinc, f'{self.debian}/usr/include')
-        self.assertEqual(lib, '')
+        ldlib, cinc, lib, mk, mkf, preload, home, tmpdir, sde, lcall = (self.debian / 'env').read_text().splitlines()
+        self.assertTrue(ldlib.startswith(f'{self.debian}/usr/lib/x86_64-linux-gnu'))
+        self.assertEqual((cinc, lib, mk, mkf, preload), ('', '', '', '', ''))
+        self.assertEqual((sde, lcall), ('1700000000', 'C'))
+        self.assertTrue(home)
 
     def test_root_without_assembler_fails(self):
         assembler = self.debian / 'usr/bin/x86_64-linux-gnu-as'
@@ -1297,14 +1524,26 @@ class ToolrootCcTest(unittest.TestCase):
         self.assertIn('Library runpath: [$ORIGIN/../lib]', dynamic)
         result, out, dynamic = link('rp-guest', ['-Wl,-rpath,/usr/lib/x86_64-linux-gnu/way'])
         self.assertEqual(result.returncode, 0, result.stderr)
-        # A run path the argument rule does not read (a linker @file) is caught after the link:
-        # the output is removed and the link fails.
+        # A linker @file is refused upfront before linking; and even with toolroot-args.py
+        # disabled, the post-link readelf check catches a forbidden run path and removes the output.
         rsp = Path(self.tmp.name) / 'linker.rsp'
         rsp.write_text(f'-rpath\n{guest_lib}\n', encoding='ascii')
         result, out, _dynamic = link('rp-after', [f'-Wl,@{rsp}'])
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn(f"names the run path '{guest_lib}'", result.stderr)
+        self.assertIn('response files (@) are refused', result.stderr)
         self.assertFalse(out.exists())
+        staged = Path(self.tmp.name) / 'rp-staged'
+        install_toolroot_cc(staged)
+        (staged / 'local').mkdir(exist_ok=True)
+        (staged / 'local/toolroot-debian').symlink_to(root)
+        (staged / 'tools/toolroot-bin/toolroot-args.py').write_text('import sys\nsys.exit(0)\n', encoding='ascii')
+        out_post = Path(self.tmp.name) / 'rp-post-check'
+        post = subprocess.run(['prlimit', '--core=1:1', '--', str(staged / 'tools/toolroot-bin/cc'),
+                               '-o', str(out_post), str(source), f'-Wl,@{rsp}'],
+                              env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        self.assertNotEqual(post.returncode, 0)
+        self.assertIn(f"names the run path '{guest_lib}'", post.stderr)
+        self.assertFalse(out_post.exists())
 
     def stand_in_openssl(self, root):
         program = root / 'usr/bin/openssl'
@@ -1438,8 +1677,7 @@ class ToolrootCcTest(unittest.TestCase):
 
     def test_ar_follows_the_selected_tool_root(self):
         program = self.debian / 'usr/bin/x86_64-linux-gnu-ar'
-        program.write_text('#!/bin/sh\nprintf "%s\\n" "$*" "$LD_LIBRARY_PATH" > "$(dirname "$0")/../../ar-call"\n',
-                           encoding='ascii')
+        shutil.copy2(stand_in_binary(), program)
         program.chmod(0o755)
         (self.debian / 'usr/lib/x86_64-linux-gnu').mkdir(parents=True, exist_ok=True)
         manifest = self.debian / 'MANIFEST'
@@ -1707,7 +1945,7 @@ class ToolrootCcTest(unittest.TestCase):
                            ([f'-Clink-arg={machine}/libc.a'], f'refused: input {machine}/libc.a'),
                            (['-C', f'link-args=-L{machine} -lfoo'], f'refused: -L {machine} resolves'),
                            ([f'{machine}/main.rs'], f'refused: input {machine}/main.rs'),
-                           ([f'@{listing}'], f'refused: -L {machine} resolves'),
+                           ([f'@{listing}'], 'refused: @'),
                            (['--sysroot', '/usr'], 'refused: --sysroot: the wrapper sets the only sysroot'),
                            (['--sysroot=/usr'], 'the wrapper sets the only sysroot'),
                            (['-C', 'linker=/usr/bin/cc'], 'the wrapper sets the only linker'),
@@ -1720,12 +1958,13 @@ class ToolrootCcTest(unittest.TestCase):
                            (['-C', 'link-arg=-fuse-ld=gold'], 'refused: -fuse-ld=gold: the wrapper sets the only linker'),
                            (['-Clink-arg=-fuse-ld=mold'], 'refused: -fuse-ld=mold: the wrapper sets the only linker'),
                            (['-C', 'link-args=-fuse-ld=lld'], 'refused: -fuse-ld=lld: the wrapper sets the only linker'),
-                           (['-C', 'link-args=-O1 -Wl,--as-needed -fuse-ld=mold'],
+                           (['-C', 'link-args=-Wl,--as-needed -fuse-ld=mold'],
                             'refused: -fuse-ld=mold: the wrapper sets the only linker'),
                            (['--codegen=link-arg=--ld-path=/usr/bin/ld.lld'], 'refused: --ld-path=/usr/bin/ld.lld'),
                            (['-C', f'link-arg=-B{self.tmp.name}/'], f'refused: -B {self.tmp.name}/: a program prefix'),
                            (['-C', f'link-args=-Wl,-plugin,{self.tmp.name}/p.so'], 'refused: -Wl -plugin'),
                            (['-C', 'linker-flavor=ld.lld'], 'refused: -C linker-flavor=ld.lld: the wrapper links through its cc'),
+                           (['-C', 'linker-features=+lld'], 'refused: -C linker-features=+lld: the wrapper links through its cc'),
                            (['-C', 'link-self-contained=yes'], 'refused: -C link-self-contained=yes'),
                            (['-C', f'linker-plugin-lto={self.tmp.name}/p.so'],
                             f'refused: -C linker-plugin-lto {self.tmp.name}/p.so: a linker plugin'),
@@ -1834,7 +2073,8 @@ class ToolrootCcTest(unittest.TestCase):
         self.assertEqual(rustc, f'{self.wrapper_dir.resolve()}/kernel/rustc')
         self.assertEqual((incremental, toolchain), ('0', ''))
         self.assertTrue(home.startswith(f'{self.repo}/local/tmp/cargo-kernel/home.'), home)
-        self.assertEqual(os.listdir(home), [])
+        self.assertEqual((self.debian / 'kernel-rust/cargo-home-state').read_text().strip(), 'empty')
+        self.assertFalse(Path(home).exists(), f'cargo-kernel leaked {home}')
         # A fresh home for each run.
         self.run_cc('cargo-kernel', ['test', '--offline'], root)
         self.assertNotEqual((self.debian / 'kernel-rust/cargo-env').read_text().splitlines()[2], home)
@@ -1901,7 +2141,7 @@ class ToolrootCcTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('has no kernel Rust cargo-clippy', result.stderr)
         for tool in ('cargo-clippy', 'clippy-driver'):
-            (kbin / tool).write_text('#!/bin/sh\n', encoding='ascii')
+            shutil.copy2(stand_in_binary(), kbin / tool)
             (kbin / tool).chmod(0o755)
         try:
             result = self.run_cc('cargo-kernel', ['clippy', '--offline'], root)
@@ -1948,7 +2188,7 @@ class ToolrootCcTest(unittest.TestCase):
         # and an inherited Rust toolchain name.
         kbin = stand_in_kernel_rust(self.debian)
         for tool in ('cargo-clippy', 'clippy-driver'):
-            (kbin / tool).write_text('#!/bin/sh\n', encoding='ascii')
+            shutil.copy2(stand_in_binary(), kbin / tool)
             (kbin / tool).chmod(0o755)
         machine = Path(self.tmp.name) / 'machine-cargo'
         machine.mkdir(exist_ok=True)
@@ -2312,7 +2552,10 @@ class LinkerChoiceLiveTest(unittest.TestCase):
         for argv, out in self.spellings(ROOT / 'tools/toolroot-bin'):
             result = self.run_tool(argv)
             self.assertNotEqual(result.returncode, 0, argv)
-            self.assertTrue('the wrapper sets the only linker' in result.stderr or "cannot find 'ld'" in result.stderr,
+            self.assertTrue('the wrapper sets the only linker' in result.stderr or
+                            'response files (@file) are refused' in result.stderr or
+                            'not on the allowlist' in result.stderr or
+                            "cannot find 'ld'" in result.stderr,
                             (argv, result.stderr[-400:]))
             self.assertFalse((self.work / out).exists(), argv)
             self.assertEqual(self.used(), '', (argv, 'a stand-in ran'))
@@ -2365,6 +2608,20 @@ def clean_env(**extra):
 class HostRunFailClosedTest(unittest.TestCase):
     """The own-loader programs fail closed: nothing of the machine is taken for them (review r1)."""
 
+    @classmethod
+    def setUpClass(cls):
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        cls.shared_tmp = tempfile.TemporaryDirectory(dir=SCRATCH)
+        cls.copied_root = Path(cls.shared_tmp.name) / 'tr'
+        cls.copied_root.mkdir()
+        # Copy the real host-run section ONCE per test run (never hard-linked to the shared root)
+        # and remove it in tearDownClass; individual tests temporarily move aside the files they break.
+        shutil.copytree(HOST_RUN.resolve(), cls.copied_root / 'host-run', symlinks=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.shared_tmp.cleanup()
+
     def setUp(self):
         SCRATCH.mkdir(parents=True, exist_ok=True)
         self.tmp = tempfile.TemporaryDirectory(dir=SCRATCH)
@@ -2373,12 +2630,25 @@ class HostRunFailClosedTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def linked_root(self):
-        """A tool root of hard links to the real host-run section (same file system), to break."""
-        root = self.dir / 'tr'
-        root.mkdir()
-        subprocess.run(['cp', '-al', str(HOST_RUN), str(root / 'host-run')], check=True)
-        return root
+    def _stash_and_restore(self, paths):
+        import contextlib
+
+        @contextlib.contextmanager
+        def mgr():
+            stash = self.dir / f'stash-{os.getpid()}-{id(paths)}'
+            stash.mkdir(parents=True, exist_ok=True)
+            moved = []
+            try:
+                for idx, path in enumerate(paths):
+                    dst = stash / f'item-{idx}'
+                    os.rename(path, dst)
+                    moved.append((dst, path))
+                yield self.copied_root
+            finally:
+                for dst, orig in reversed(moved):
+                    os.rename(dst, orig)
+
+        return mgr()
 
     def run_wrapper(self, name, *args, root=None, path=None):
         env = clean_env()
@@ -2446,10 +2716,9 @@ class HostRunFailClosedTest(unittest.TestCase):
 
     # (2) A library missing from the section is refused, never loaded from the machine.
     def test_a_missing_library_is_refused(self):
-        root = self.linked_root()
-        for lib in (root / 'host-run/usr/lib/x86_64-linux-gnu').glob('libzstd.so*'):
-            lib.unlink()
-        result = self.run_wrapper('qemu-img', '--version', root=root)
+        libs = sorted((self.copied_root / 'host-run/usr/lib/x86_64-linux-gnu').glob('libzstd.so*'))
+        with self._stash_and_restore(libs) as root:
+            result = self.run_wrapper('qemu-img', '--version', root=root)
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn('would load libzstd.so.1 from', result.stderr)
         self.assertIn('refused', result.stderr)
@@ -2478,13 +2747,12 @@ class HostRunFailClosedTest(unittest.TestCase):
 
     # (2)(3) Without the bundle, or with a caller's -L, QEMU does not start.
     def test_qemu_without_its_bundle_or_with_a_caller_folder_is_refused(self):
-        root = self.linked_root()
-        bundle = root / 'host-run/usr/lib/x86_64-linux-gnu/qemu-bundle'
-        shutil.rmtree(bundle)
-        for name in ('qemu-system-x86_64', 'qemu-img'):
-            result = self.run_wrapper(name, '--version', root=root)
-            self.assertEqual(result.returncode, 1, (name, result.stdout))
-            self.assertIn('QEMU bundle', result.stderr, name)
+        bundle = self.copied_root / 'host-run/usr/lib/x86_64-linux-gnu/qemu-bundle'
+        with self._stash_and_restore([bundle]) as root:
+            for name in ('qemu-system-x86_64', 'qemu-img'):
+                result = self.run_wrapper(name, '--version', root=root)
+                self.assertEqual(result.returncode, 1, (name, result.stdout))
+                self.assertIn('QEMU bundle', result.stderr, name)
         refused = self.run_wrapper('qemu-system-x86_64', '-L', '/usr/share/qemu', '-version')
         self.assertEqual(refused.returncode, 1)
         self.assertIn('-L /usr/share/qemu', refused.stderr)
@@ -2493,24 +2761,20 @@ class HostRunFailClosedTest(unittest.TestCase):
     # files a q35/pc boot loads are checked before QEMU starts, and any other one (bios.bin here,
     # which the machine's /usr/share/seabios has) is searched for in the section's folders only.
     def test_missing_firmware_is_not_taken_from_the_machine(self):
-        root = self.linked_root()
-        (root / 'host-run/usr/share/seabios/bios-256k.bin').unlink()
-        result = self.run_wrapper('qemu-system-x86_64', '-version', root=root)
+        with self._stash_and_restore([self.copied_root / 'host-run/usr/share/seabios/bios-256k.bin']) as root:
+            result = self.run_wrapper('qemu-system-x86_64', '-version', root=root)
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn('bios-256k.bin', result.stderr)
-        root2 = self.dir / 'tr2'
-        root2.mkdir()
-        subprocess.run(['cp', '-al', str(HOST_RUN), str(root2 / 'host-run')], check=True)
-        (root2 / 'host-run/usr/share/seabios/bios.bin').unlink()
-        # A paused TCG machine (-S): no guest code runs; QEMU loads the firmware before pausing.
-        env = clean_env(WL_TOOLROOT=str(root2))
-        try:
-            paused = subprocess.run(['/bin/sh', str(ROOT / 'tools/toolroot-bin/qemu-system-x86_64'), '-machine',
-                                     'pc,accel=tcg', '-bios', 'bios.bin', '-S', '-nodefaults', '-display', 'none',
-                                     '-m', '32', '-monitor', 'none', '-serial', 'none'],
-                                    env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
-        except subprocess.TimeoutExpired:
-            self.fail('QEMU started with a bios.bin the section does not carry (the machine\'s copy)')
+        with self._stash_and_restore([self.copied_root / 'host-run/usr/share/seabios/bios.bin']) as root2:
+            # A paused TCG machine (-S): no guest code runs; QEMU loads the firmware before pausing.
+            env = clean_env(WL_TOOLROOT=str(root2))
+            try:
+                paused = subprocess.run(['/bin/sh', str(ROOT / 'tools/toolroot-bin/qemu-system-x86_64'), '-machine',
+                                         'pc,accel=tcg', '-bios', 'bios.bin', '-S', '-nodefaults', '-display', 'none',
+                                         '-m', '32', '-monitor', 'none', '-serial', 'none'],
+                                        env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+            except subprocess.TimeoutExpired:
+                self.fail('QEMU started with a bios.bin the section does not carry (the machine\'s copy)')
         self.assertNotEqual(paused.returncode, 0)
         self.assertIn('bios.bin', paused.stderr)
 
@@ -2607,6 +2871,1706 @@ class HostRunFailClosedTest(unittest.TestCase):
             self.assertEqual(list((bundle / empty).iterdir()), [])
         self.assertTrue((bundle / 'WAY-TOOLROOT').is_file())
         self.assertIsNone(toolroot.make_qemu_bundle(self.dir / 'empty'))
+
+
+class ToolJailStructuralTest(unittest.TestCase):
+    """Live structural confinement tests covering BLOCK-1 through BLOCK-6 (env allowlist,
+    universal @file response-file refusal, pass-through allowlists, ar allowlist, cargo-kernel
+    post-'--' allowlist) and Landlock EXECUTE defence-in-depth with toolroot-args.py stubbed."""
+
+    REAL = ROOT / 'local/toolroot-debian'
+    DRIVER = REAL / 'usr/bin/x86_64-linux-gnu-gcc-14'
+    KRUST = REAL / 'kernel-rust/usr/bin/cargo'
+    TRAP_NAMES = (
+        'cc', 'gcc', 'x86_64-linux-gnu-gcc', 'ld', 'ld.bfd', 'ld.lld', 'ld.gold', 'ld.mold',
+        'as', 'ar', 'cc1', 'collect2', 'lto-wrapper', 'make', 'rustc', 'cargo',
+    )
+
+    def setUp(self):
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        self.tmp = tempfile.TemporaryDirectory(prefix='tooljail-', dir=SCRATCH)
+        self.work = w = Path(self.tmp.name)
+        self.trap = w / 'trap'
+        self.trap.mkdir()
+        self.log = w / 'trap.log'
+        for name in self.TRAP_NAMES:
+            p = self.trap / name
+            p.write_text(f'#!/bin/sh\necho "TRAP {name} $*" >> {self.log}\nexit 99\n', encoding='ascii')
+            p.chmod(0o755)
+        (w / 'tmp').mkdir()
+        self.hello_c = w / 'hello.c'
+        self.hello_c.write_text('#include <stdio.h>\nint main(void){return 42;}\n', encoding='ascii')
+        self.hello_rs = w / 'hello.rs'
+        self.hello_rs.write_text('fn main(){std::process::exit(42);}\n', encoding='ascii')
+        self.crate = w / 'crate'
+        (self.crate / 'src').mkdir(parents=True)
+        (self.crate / 'Cargo.toml').write_text(
+            '[package]\nname = "tj"\nversion = "0.1.0"\nedition = "2021"\nbuild = "build.rs"\n\n[workspace]\n',
+            encoding='ascii')
+        (self.crate / 'build.rs').write_text(
+            'fn main(){println!("cargo:rerun-if-changed=build.rs");}\n', encoding='ascii')
+        (self.crate / 'src/lib.rs').write_text('pub fn one() -> u32 { 1 }\n', encoding='ascii')
+        self.base_env = {
+            'HOME': os.environ.get('HOME', '/'),
+            'LC_ALL': 'C',
+            'TMPDIR': str(w / 'tmp'),
+            'PATH': f'{self.trap}:/usr/bin:/bin',
+        }
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_cmd(self, argv, extra_env=None, cwd=None, pass_fds=(), stdout_file=None):
+        if self.log.exists():
+            self.log.unlink()
+        env = dict(self.base_env)
+        if extra_env:
+            env.update(extra_env)
+        if stdout_file is not None:
+            with open(stdout_file, 'wb') as out_f:
+                res = subprocess.run(['prlimit', '--core=1:1', '--', *argv], env=env, cwd=cwd or self.work,
+                                     text=True, pass_fds=pass_fds, stdin=subprocess.DEVNULL,
+                                     stdout=out_f, stderr=subprocess.PIPE, timeout=180, check=False)
+        else:
+            res = subprocess.run(['prlimit', '--core=1:1', '--', *argv], env=env, cwd=cwd or self.work,
+                                 text=True, pass_fds=pass_fds, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180, check=False)
+        hits = self.log.read_text().splitlines() if self.log.exists() else []
+        return res, hits
+
+    @unittest.skipUnless(DRIVER.is_file() and (REAL / 'usr/bin/rustc').is_file() and KRUST.is_file(),
+                         'the Debian tool root is incomplete (run sh tools/fetch-toolroot.sh)')
+    def test_blocks_1_through_6_and_normal_builds(self):
+        w = self.work
+        bin_dir = ROOT / 'tools/toolroot-bin'
+        # Build a real shared library trap (constructor logs to self.log) and hello.o for ar tests.
+        evil_c = w / 'evil_plugin.c'
+        evil_c.write_text(
+            '#include <fcntl.h>\n#include <unistd.h>\n'
+            f'__attribute__((constructor)) static void t(void){{'
+            f'int fd=open("{self.log}",O_WRONLY|O_CREAT|O_APPEND,0644);'
+            f'if(fd>=0){{ssize_t r=write(fd,"TRAP evil_plugin.so\\n",20);(void)r;close(fd);}}_exit(126);}}\n',
+            encoding='ascii')
+        evil_so = w / 'evil_plugin.so'
+        hello_o = w / 'hello.o'
+        r, hits = self.run_cmd([str(bin_dir / 'cc'), '-shared', '-fPIC', '-o', str(evil_so), str(evil_c)])
+        self.assertEqual((r.returncode, hits), (0, []), r.stderr)
+        r, hits = self.run_cmd([str(bin_dir / 'cc'), '-c', '-o', str(hello_o), str(self.hello_c)])
+        self.assertEqual((r.returncode, hits), (0, []), r.stderr)
+
+        libspecs = w / 'libspecs'
+        libspecs.mkdir()
+        (libspecs / 'specs').write_text(f'*linker:\n{self.trap}/ld\n\n', encoding='ascii')
+        evil_spec = w / 'evil.spec'
+        evil_spec.write_text(f'*linker:\n{self.trap}/ld\n\n', encoding='ascii')
+        for fname, body in (
+            ('bypass_spec.rsp', f'FOO\n-specs={evil_spec}\n'),
+            ('bypass_B.rsp', f'FOO\n-B{self.trap}\n'),
+            ('bypass_wlplugin.rsp', f'FOO\n-Wl,-plugin,{evil_so}\n'),
+            ('bypass_fplugin.rsp', f'FOO\n-fplugin={evil_so}\n'),
+            ('bypass_wrapper.rsp', f'FOO\n-wrapper {self.trap}/gcc\n'),
+            ('bypass_o.rsp', f'{w}/o_bypass\n-wrapper {self.trap}/gcc\n'),
+            ('ld_plugin.rsp', f'-plugin\n{evil_so}\n'),
+            ('ar_plugin.rsp', f'--plugin\n{evil_so}\n'),
+        ):
+            (w / fname).write_text(body, encoding='ascii')
+
+        # BLOCK-1: LIBRARY_PATH specs ignored across every wrapper (env allowlist).
+        for label, argv, extra, cwd in (
+            ('cc', [str(bin_dir / 'cc'), '-o', 'b1_cc', str(self.hello_c)],
+             {'LIBRARY_PATH': f'{libspecs}:/usr/lib/x86_64-linux-gnu'}, None),
+            ('triplet-gcc', [str(bin_dir / 'x86_64-linux-gnu-gcc'), '-o', 'b1_t', str(self.hello_c)],
+             {'LIBRARY_PATH': str(libspecs)}, None),
+            ('rustc', [str(bin_dir / 'rustc'), '-o', 'b1_rs', str(self.hello_rs)],
+             {'LIBRARY_PATH': str(libspecs)}, None),
+            ('rustc-kernel', [str(bin_dir / 'rustc-kernel'), '-o', 'b1_krs', str(self.hello_rs)],
+             {'LIBRARY_PATH': str(libspecs)}, None),
+            ('cargo-kernel', [str(bin_dir / 'cargo-kernel'), 'build', '--offline',
+                              '--manifest-path', str(self.crate / 'Cargo.toml')],
+             {'LIBRARY_PATH': str(libspecs), 'CARGO_TARGET_DIR': str(w / 't_b1')}, self.crate),
+        ):
+            r, hits = self.run_cmd(argv, extra, cwd=cwd)
+            self.assertEqual((r.returncode, hits), (0, []), (label, r.stderr[-500:]))
+
+        # BLOCK-2, BLOCK-3, BLOCK-4, BLOCK-6, plus pass-through and long-option allowlist refusals.
+        refused_cases = (
+            ([str(bin_dir / 'cc'), '-D', f'@{w}/bypass_spec.rsp', '-o', 'x', str(self.hello_c)], None, None),
+            ([str(bin_dir / 'cc'), '-D', f'@{w}/bypass_B.rsp', '-o', 'x', str(self.hello_c)], None, None),
+            ([str(bin_dir / 'cc'), '-D', f'@{w}/bypass_wlplugin.rsp', '-o', 'x', str(self.hello_c)], None, None),
+            ([str(bin_dir / 'cc'), '-D', f'@{w}/bypass_fplugin.rsp', '-o', 'x', str(self.hello_c)], None, None),
+            ([str(bin_dir / 'cc'), '-D', f'@{w}/bypass_wrapper.rsp', '-o', 'x', str(self.hello_c)], None, None),
+            ([str(bin_dir / 'cc'), '-o', f'@{w}/bypass_o.rsp', str(self.hello_c)], None, None),
+            ([str(bin_dir / 'gcc'), '-D', f'@{w}/bypass_wrapper.rsp', '-o', 'x', str(self.hello_c)], None, None),
+            ([str(bin_dir / 'rustc'), '-C', f'link-args=-D @{w}/bypass_B.rsp', '-o', 'x', str(self.hello_rs)], None, None),
+            ([str(bin_dir / 'cc'), f'-Wl,@{w}/ld_plugin.rsp', '-o', 'x', str(self.hello_c)], None, None),
+            ([str(bin_dir / 'cc'), '-Xlinker', f'@{w}/ld_plugin.rsp', '-o', 'x', str(self.hello_c)], None, None),
+            ([str(bin_dir / 'rustc'), '-C', f'link-arg=-Wl,@{w}/ld_plugin.rsp', '-o', 'x', str(self.hello_rs)], None, None),
+            ([str(bin_dir / 'rustc'), '-C', f'link_args=-Wl,@{w}/ld_plugin.rsp', '-o', 'x', str(self.hello_rs)], None, None),
+            ([str(bin_dir / 'rustc'), '-C', 'link-arg=-Xlinker', '-C', f'link-arg=@{w}/ld_plugin.rsp',
+              '-o', 'x', str(self.hello_rs)], None, None),
+            ([str(bin_dir / 'cc'), '-Wp,-I/usr/include', '-E', str(self.hello_c)], None, None),
+            ([str(bin_dir / 'cc'), '-Xpreprocessor', '-I', '-Xpreprocessor', '/usr/include', '-E', str(self.hello_c)], None, None),
+            ([str(bin_dir / 'cc'), '-Wa,--defsym,X=1', '-c', '-o', 'x.o', str(self.hello_c)], None, None),
+            ([str(bin_dir / 'cc'), '-Xassembler', '--bad', '-c', '-o', 'x.o', str(self.hello_c)], None, None),
+            ([str(bin_dir / 'cc'), '--include-directory=/usr/include', '-E', str(self.hello_c)], None, None),
+            ([str(bin_dir / 'cc'), '--include', '/usr/include/stdio.h', '-E', str(self.hello_c)], None, None),
+            ([str(bin_dir / 'cc'), '-fprofile-use=/usr/lib', '-c', '-o', 'x.o', str(self.hello_c)], None, None),
+            # Round-2 true-allowlist refusals: GCC long-option aliases, rustc -Z/unlisted -C/--extern .so.
+            ([str(bin_dir / 'cc'), f'--for-linker=-plugin={evil_so}', '-o', 'x', str(self.hello_c)], None, None),
+            ([str(bin_dir / 'cc'), '--for-linker', f'-plugin={evil_so}', '-o', 'x', str(self.hello_c)], None, None),
+            ([str(bin_dir / 'cc'), '--for-linker', '-plugin', '--for-linker', str(evil_so), '-o', 'x',
+              str(self.hello_c)], None, None),
+            ([str(bin_dir / 'x86_64-linux-gnu-gcc'), f'--for-linker=-plugin={evil_so}', '-o', 'x',
+              str(self.hello_c)], None, None),
+            ([str(bin_dir / 'cc'), f'--for-linker=@{w}/ld_plugin.rsp', '-o', 'x', str(self.hello_c)], None, None),
+            ([str(bin_dir / 'cc'), f'--warn-l,-plugin,{evil_so}', '-o', 'x', str(self.hello_c)], None, None),
+            ([str(bin_dir / 'cc'), f'--plugin={evil_so}', '-c', '-o', 'x.o', str(self.hello_c)], None, None),
+            ([str(bin_dir / 'gcc'), f'--plugin={evil_so}', '-c', '-o', 'x.o', str(self.hello_c)], None, None),
+            ([str(bin_dir / 'cc'), '--warn-p,-I/usr/include', '-E', str(self.hello_c)], None, None),
+            ([str(bin_dir / 'cc'), '--for-linker=--sysroot=/', '-o', 'x', str(self.hello_c)], None, None),
+            ([str(bin_dir / 'cc'), '--for-linker=-L/usr/lib/x86_64-linux-gnu', '-o', 'x', str(self.hello_c)], None, None),
+            ([str(bin_dir / 'cc'), '--for-assembler=--version', '-c', '-o', 'x.o', str(self.hello_c)], None, None),
+            ([str(bin_dir / 'cc'), '-fself-test=/tmp', '-c', '-o', 'x.o', str(self.hello_c)], None, None),
+            ([str(bin_dir / 'cc'), '--unknown-flag', '-c', '-o', 'x.o', str(self.hello_c)], None, None),
+            ([str(bin_dir / 'rustc'), '-Zgcc-ld=lld', '-o', 'x', str(self.hello_rs)], None, None),
+            ([str(bin_dir / 'rustc'), '-Z', 'gcc-ld=lld', '-o', 'x', str(self.hello_rs)], None, None),
+            ([str(bin_dir / 'rustc'), '-C', f'llvm-args=-load={evil_so}', '-o', 'x', str(self.hello_rs)], None, None),
+            ([str(bin_dir / 'rustc'), '-C', 'passes=evil', '-o', 'x', str(self.hello_rs)], None, None),
+            ([str(bin_dir / 'rustc'), '-C', 'prefer-dynamic', '-o', 'x', str(self.hello_rs)], None, None),
+            ([str(bin_dir / 'rustc'), '-L', f'framework={w}', '-o', 'x', str(self.hello_rs)], None, None),
+            ([str(bin_dir / 'rustc'), '--extern', f'evilpm={evil_so}', '-o', 'x', str(self.hello_rs)], None, None),
+            ([str(bin_dir / 'rustc-kernel'), '--extern', f'evilpm={evil_so}', '-o', 'x', str(self.hello_rs)], None, None),
+            ([str(bin_dir / 'rustc'), '--unknown-flag', '-o', 'x', str(self.hello_rs)], None, None),
+            ([str(bin_dir / 'cargo-kernel'), 'clippy', '--offline', '--manifest-path', str(self.crate / 'Cargo.toml'),
+              '--', '-C', f'linker={self.trap}/cc'], {'CARGO_TARGET_DIR': str(w / 't_b4a')}, self.crate),
+            ([str(bin_dir / 'cargo-kernel'), 'clippy', '--offline', '--tests', '--manifest-path',
+              str(self.crate / 'Cargo.toml'), '--', '-C', f'linker={self.trap}/cc'],
+             {'CARGO_TARGET_DIR': str(w / 't_b4b')}, self.crate),
+            ([str(bin_dir / 'cargo-kernel'), 'build', '--offline', '--manifest-path', str(self.crate / 'Cargo.toml'),
+              '--', '-C', f'linker={self.trap}/cc'], {'CARGO_TARGET_DIR': str(w / 't_b4c')}, self.crate),
+            ([str(bin_dir / 'ar'), '--plugin', str(evil_so), 'rcs', 'libj1.a', str(hello_o)], None, None),
+            ([str(bin_dir / 'ar'), f'@{w}/ar_plugin.rsp', 'rcs', 'libj2.a', str(hello_o)], None, None),
+            ([str(bin_dir / 'ar'), 'x', 'libj1.a'], None, None),
+        )
+        for argv, extra, cwd in refused_cases:
+            r, hits = self.run_cmd(argv, extra, cwd=cwd)
+            self.assertNotEqual(r.returncode, 0, argv)
+            self.assertEqual(hits, [], (argv, r.stderr[-400:]))
+
+        # Round-2 B-3: Cargo.toml with cargo-features / profile rustflags is refused before compiling.
+        rf_crate = w / 'rf-crate'
+        (rf_crate / 'src').mkdir(parents=True)
+        (rf_crate / 'src/lib.rs').write_text('pub fn one() -> u32 { 1 }\n', encoding='ascii')
+        for label, toml_body in (
+            ('cargo-features',
+             'cargo-features = ["profile-rustflags"]\n[package]\nname = "rf"\nversion = "0.1.0"\n'
+             'edition = "2021"\n[profile.dev]\nrustflags = ["-C", "linker=' + str(self.trap / 'cc') + '"]\n'
+             '[workspace]\n'),
+            ('profile-rustflags',
+             '[package]\nname = "rf"\nversion = "0.1.0"\nedition = "2021"\n'
+             '[profile.dev]\nrustflags = ["-Z", "gcc-ld=lld"]\n[workspace]\n'),
+        ):
+            (rf_crate / 'Cargo.toml').write_text(toml_body, encoding='ascii')
+            r, hits = self.run_cmd(
+                [str(bin_dir / 'cargo-kernel'), 'build', '--offline', '--manifest-path',
+                 str(rf_crate / 'Cargo.toml')],
+                {'CARGO_TARGET_DIR': str(w / f't_{label}')}, cwd=rf_crate)
+            self.assertNotEqual(r.returncode, 0, label)
+            self.assertEqual(hits, [], (label, r.stderr[-400:]))
+            self.assertIn('refused', r.stderr, (label, r.stderr[-400:]))
+
+        # BLOCK-5: MAKE under -flto=2 ignored by cleared env allowlist.
+        r, hits = self.run_cmd([str(bin_dir / 'cc'), '-flto=2', '-O2', '-static', '-o', 'b5_lto2', str(self.hello_c)],
+                               {'MAKE': f'{self.trap}/make', 'MAKEFLAGS': '-j4'})
+        self.assertEqual((r.returncode, hits), (0, []), r.stderr)
+        self.assertEqual(subprocess.run([str(w / 'b5_lto2')], check=False).returncode, 42)
+
+        # Normal builds: dynamic, static, -flto, allowlisted -Wa/-Wp/-Wl, rustc static & thin LTO, ar rcs+t, clippy.
+        for argv, extra, cwd, run_out in (
+            ([str(bin_dir / 'cc'), '-Wa,--noexecstack', '-Wp,-MMD,dep.d,-MT,ok.o,-MP',
+              '-Wl,-z,relro,-z,now,--as-needed,--build-id=sha1', '-o', 'ok_dyn', str(self.hello_c)], None, None, None),
+            ([str(bin_dir / 'cc'), '-static', '-o', 'ok_stat', str(self.hello_c)], None, None, 'ok_stat'),
+            ([str(bin_dir / 'cc'), '-flto', '-O2', '-static', '-o', 'ok_lto', str(self.hello_c)], None, None, 'ok_lto'),
+            ([str(bin_dir / 'rustc'), '-C', 'target-feature=+crt-static', '-o', 'ok_rs', str(self.hello_rs)],
+             None, None, 'ok_rs'),
+            ([str(bin_dir / 'rustc'), '-C', 'lto=thin', '-o', 'ok_rslto', str(self.hello_rs)], None, None, None),
+            ([str(bin_dir / 'ar'), 'rcs', 'libok.a', str(hello_o)], None, None, None),
+            ([str(bin_dir / 'ar'), 't', 'libok.a'], None, None, None),
+            ([str(bin_dir / 'cargo-kernel'), 'clippy', '--offline', '--manifest-path', str(self.crate / 'Cargo.toml'),
+              '--', '-D', 'warnings'], {'CARGO_TARGET_DIR': str(w / 't_ok')}, self.crate, None),
+        ):
+            r, hits = self.run_cmd(argv, extra, cwd=cwd)
+            self.assertEqual((r.returncode, hits), (0, []), (argv, r.stderr[-500:]))
+            if run_out:
+                self.assertEqual(subprocess.run([str(w / run_out)], check=False).returncode, 42, run_out)
+
+    @unittest.skipUnless(DRIVER.is_file() and KRUST.is_file(),
+                         'the Debian tool root is incomplete (run sh tools/fetch-toolroot.sh)')
+    def test_landlock_defence_in_depth_without_args_check(self):
+        """With toolroot-args.py replaced by sys.exit(0), Landlock EXECUTE confinement and the
+        cleared environment allowlist still block execution of every outside trap binary."""
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.syscall.restype = ctypes.c_long
+        abi = libc.syscall(444, None, ctypes.c_size_t(0), ctypes.c_uint32(1))
+        if abi < 1:
+            self.skipTest('running kernel does not enable Landlock')
+        w = self.work
+        repo = w / 'repo'
+        install_toolroot_cc(repo)
+        (repo / 'local').mkdir()
+        (repo / 'local/toolroot-debian').symlink_to(self.REAL.resolve())
+        (repo / 'tools/toolroot-bin/toolroot-args.py').write_text('import sys\nsys.exit(0)\n', encoding='ascii')
+        bin_dir = repo / 'tools/toolroot-bin'
+        evil_spec = w / 'evil.spec'
+        evil_spec.write_text(f'*linker:\n{self.trap}/ld\n\n', encoding='ascii')
+        libspecs = w / 'libspecs'
+        libspecs.mkdir()
+        (libspecs / 'specs').write_text(f'*linker:\n{self.trap}/ld\n\n', encoding='ascii')
+
+        for label, argv, extra, cwd in (
+            ('cc -wrapper', [str(bin_dir / 'cc'), '-wrapper', str(self.trap / 'gcc'), '-o', 'll1', str(self.hello_c)], None, None),
+            ('cc -B', [str(bin_dir / 'cc'), f'-B{self.trap}/', '-o', 'll2', str(self.hello_c)], None, None),
+            ('cc -specs', [str(bin_dir / 'cc'), f'-specs={evil_spec}', '-o', 'll3', str(self.hello_c)], None, None),
+            ('cc LIBRARY_PATH', [str(bin_dir / 'cc'), '-o', 'll4', str(self.hello_c)], {'LIBRARY_PATH': str(libspecs)}, None),
+            ('cc MAKE -flto=2', [str(bin_dir / 'cc'), '-flto=2', '-o', 'll5', str(self.hello_c)], {'MAKE': str(self.trap / 'make')}, None),
+            ('clippy -- -C linker', [str(bin_dir / 'cargo-kernel'), 'clippy', '--offline',
+                                     '--manifest-path', str(self.crate / 'Cargo.toml'),
+                                     '--', '-C', f'linker={self.trap}/cc'],
+             {'CARGO_TARGET_DIR': str(w / 't_ll')}, self.crate),
+        ):
+            r, hits = self.run_cmd(argv, extra, cwd=cwd)
+            self.assertEqual(hits, [], (label, 'trap ran despite Landlock + cleared env:', hits, r.stderr[-400:]))
+            if label in ('cc -wrapper', 'cc -specs', 'clippy -- -C linker'):
+                self.assertNotEqual(r.returncode, 0, (label, r.stderr[-400:]))
+
+    @unittest.skipUnless(DRIVER.is_file() and (REAL / 'usr/bin/rustc').is_file() and KRUST.is_file()
+                         and (REAL / 'host-run/usr/bin/python3.13').is_file(),
+                         'the Debian tool root is incomplete (run sh tools/fetch-toolroot.sh)')
+    def test_toolroot_python_ignores_path_and_fails_closed(self):
+        """Checker and jail run on the tool root's [host-run] python3.13 through its own loader
+        by absolute path: a forged python3 + pyvenv.cfg first on PATH cannot replace either, and
+        a tool root lacking host-run python3.13 fails closed."""
+        w = self.work
+        bin_dir = ROOT / 'tools/toolroot-bin'
+        fv = w / 'fv'
+        (fv / 'bin').mkdir(parents=True)
+        (fv / 'pyvenv.cfg').write_text(f'home = {self.REAL.resolve()}/host-run/usr/bin\n', encoding='ascii')
+        fake_py = fv / 'bin/python3'
+        fake_py.write_text(f'#!/bin/sh\necho "TRAP python3 $*" >> {self.log}\nexit 0\n', encoding='ascii')
+        fake_py.chmod(0o755)
+        hijack_env = {'PATH': f'{fv / "bin"}:{self.trap}:/usr/bin:/bin'}
+        hello_o = w / 'py_hello.o'
+        r, hits = self.run_cmd([str(bin_dir / 'cc'), '-c', '-o', str(hello_o), str(self.hello_c)], hijack_env)
+        self.assertEqual((r.returncode, hits), (0, []), r.stderr)
+        # Normal builds succeed and never touch the forged python3 on PATH.
+        for label, argv, extra, cwd in (
+            ('cc', [str(bin_dir / 'cc'), '-static', '-o', 'py_c', str(self.hello_c)], hijack_env, None),
+            ('rustc', [str(bin_dir / 'rustc'), '-o', 'py_rs', str(self.hello_rs)], hijack_env, None),
+            ('ar', [str(bin_dir / 'ar'), 'rcs', 'libpy.a', str(hello_o)], hijack_env, None),
+            ('cargo-kernel', [str(bin_dir / 'cargo-kernel'), 'build', '--offline',
+                              '--manifest-path', str(self.crate / 'Cargo.toml')],
+             dict(hijack_env, CARGO_TARGET_DIR=str(w / 't_py')), self.crate),
+        ):
+            r, hits = self.run_cmd(argv, extra, cwd=cwd)
+            self.assertEqual((r.returncode, hits), (0, []), (label, r.stderr[-500:]))
+        # Forbidden arguments are still refused even with forged python3 (which exits 0) first on PATH.
+        for label, argv, extra, cwd in (
+            ('cc alias', [str(bin_dir / 'cc'), '--for-linker=-plugin=/tmp/p.so', '-o', 'bad', str(self.hello_c)],
+             hijack_env, None),
+            ('rustc -Z', [str(bin_dir / 'rustc'), '-Zgcc-ld=lld', '-o', 'bad', str(self.hello_rs)], hijack_env, None),
+            ('ar plugin', [str(bin_dir / 'ar'), '--plugin', '/tmp/p.so', 'rcs', 'bad.a', str(hello_o)],
+             hijack_env, None),
+            ('cargo --', [str(bin_dir / 'cargo-kernel'), 'build', '--offline',
+                          '--manifest-path', str(self.crate / 'Cargo.toml'), '--', '-C', 'linker=/bin/sh'],
+             dict(hijack_env, CARGO_TARGET_DIR=str(w / 't_py_bad')), self.crate),
+        ):
+            r, hits = self.run_cmd(argv, extra, cwd=cwd)
+            self.assertNotEqual(r.returncode, 0, (label, r.stderr[-400:]))
+            self.assertEqual(hits, [], (label, 'forged python3 ran:', hits))
+        # Missing host-run python3.13 fails closed across every wrapper (never falls back to PATH python3).
+        broken = w / 'broken-root'
+        (broken / 'usr/bin').mkdir(parents=True)
+        (broken / 'usr/lib/x86_64-linux-gnu').mkdir(parents=True)
+        shutil.copy2(stand_in_binary(), broken / 'usr/bin/x86_64-linux-gnu-gcc-14')
+        shutil.copy2(stand_in_binary(), broken / 'usr/bin/x86_64-linux-gnu-ar')
+        shutil.copy2(stand_in_binary(), broken / 'usr/bin/rustc')
+        for tool in ('as', 'ld', 'readelf'):
+            shutil.copy2(stand_in_binary(), broken / f'usr/bin/x86_64-linux-gnu-{tool}')
+        (broken / 'usr/lib/rustlib/x86_64-unknown-linux-gnu/lib').mkdir(parents=True)
+        (broken / 'usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libstd-0.rlib').write_bytes(b'')
+        (broken / 'kernel-rust/usr/bin').mkdir(parents=True)
+        for tool in ('rustc', 'cargo'):
+            shutil.copy2(stand_in_binary(), broken / 'kernel-rust/usr/bin' / tool)
+        (broken / 'kernel-rust/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib').mkdir(parents=True)
+        (broken / 'kernel-rust/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libstd-0.rlib').write_bytes(b'')
+        (broken / 'MANIFEST').write_text('binutils-x86-64-linux-gnu 0 amd64 0\n', encoding='ascii')
+        for label, argv in (
+            ('cc', [str(bin_dir / 'cc'), '-c', str(self.hello_c)]),
+            ('rustc', [str(bin_dir / 'rustc'), str(self.hello_rs)]),
+            ('ar', [str(bin_dir / 'ar'), 'rcs', 'b.a', str(hello_o)]),
+            ('cargo-kernel', [str(bin_dir / 'cargo-kernel'), 'build', '--offline']),
+        ):
+            r, hits = self.run_cmd(argv, dict(hijack_env, WL_TOOLROOT=str(broken)))
+            self.assertNotEqual(r.returncode, 0, (label, r.stderr))
+            self.assertEqual(hits, [], (label, 'forged python3 ran when host-run missing:', hits))
+            self.assertIn('host-run', r.stderr, (label, r.stderr))
+
+    @unittest.skipUnless(DRIVER.is_file(), 'the Debian tool root has no C compiler')
+    def test_landlock_fails_closed_when_unavailable_or_exhausted(self):
+        """toolroot-jail.py fails closed both when the kernel lacks Landlock (ENOSYS/EOPNOTSUPP)
+        and when landlock_restrict_self fails (e.g. stacked layer limit reached)."""
+        import ctypes
+        import errno
+        jail = load('toolroot_jail_fc', ROOT / 'tools/toolroot-bin/toolroot-jail.py')
+        for err in (errno.ENOSYS, errno.EOPNOTSUPP):
+            fake_libc = mock.MagicMock()
+
+            def _fail(*_a, _err=err):
+                ctypes.set_errno(_err)
+                return -1
+
+            fake_libc.syscall.side_effect = _fail
+            buf = io.StringIO()
+            with mock.patch.object(jail.ctypes, 'CDLL', return_value=fake_libc), \
+                    mock.patch.object(sys, 'stderr', buf):
+                with self.assertRaises(SystemExit) as ctx:
+                    jail.apply_landlock('toolroot-bin/cc', [str(self.REAL.resolve())])
+            self.assertEqual(ctx.exception.code, 1)
+            self.assertIn('landlock is unavailable', buf.getvalue())
+            self.assertIn('refusing to run unconfined', buf.getvalue())
+
+        # Live kernel check: stack 16 Landlock layers (LANDLOCK_MAX_NUM_LAYERS) in a child and
+        # run tools/toolroot-bin/cc; landlock_restrict_self returns E2BIG and cc fails closed.
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.syscall.restype = ctypes.c_long
+        abi = libc.syscall(444, None, ctypes.c_size_t(0), ctypes.c_uint32(1))
+        if abi < 1:
+            self.skipTest('running kernel does not enable Landlock')
+        out = self.work / 'exhausted.o'
+        driver_script = (
+            'import ctypes, os, subprocess, sys\n'
+            'libc = ctypes.CDLL(None, use_errno=True)\n'
+            'libc.syscall.restype = ctypes.c_long\n'
+            'class A(ctypes.Structure): _fields_ = [("h", ctypes.c_uint64)]\n'
+            'class P(ctypes.Structure): _fields_ = [("a", ctypes.c_uint64), ("fd", ctypes.c_int32)]\n'
+            'assert libc.prctl(38, 1, 0, 0, 0) == 0\n'
+            'rfd = os.open("/", os.O_PATH | os.O_CLOEXEC)\n'
+            'for _ in range(16):\n'
+            '    attr = A(1)\n'
+            '    fd = libc.syscall(444, ctypes.byref(attr), ctypes.sizeof(attr), 0)\n'
+            '    assert fd >= 0\n'
+            '    p = P(1, rfd)\n'
+            '    assert libc.syscall(445, fd, 1, ctypes.byref(p), 0) == 0\n'
+            '    assert libc.syscall(446, fd, 0) == 0\n'
+            '    os.close(fd)\n'
+            'os.close(rfd)\n'
+            'os.execv(sys.argv[1], sys.argv[1:])\n'
+        )
+        r, hits = self.run_cmd([sys.executable, '-B', '-I', '-c', driver_script,
+                                str(ROOT / 'tools/toolroot-bin/cc'), '-c', '-o', str(out), str(self.hello_c)])
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertIn('landlock_restrict_self failed', r.stderr)
+        self.assertFalse(out.exists())
+        self.assertEqual(hits, [])
+
+    @unittest.skipUnless(DRIVER.is_file() and (REAL / 'usr/bin/rustc').is_file() and KRUST.is_file(),
+                         'the Debian tool root is incomplete (run sh tools/fetch-toolroot.sh)')
+    def test_sysroot_prefixes_linker_scripts_and_rpath_files_refused(self):
+        """Any path option value or operand starting with '=', '$SYSROOT' or '${SYSROOT}', or
+        containing '$', is refused outright (never resolved); paths outside the selected tool
+        root, tree and build output (including sibling tool roots), input linker scripts outside
+        root/tracked tree, and -Wl,-R/-rpath naming machine files are refused."""
+        w = self.work
+        bin_dir = ROOT / 'tools/toolroot-bin'
+        evil_c = w / 'eq_evil_plugin.c'
+        evil_c.write_text(
+            '#include <fcntl.h>\n#include <unistd.h>\n'
+            f'__attribute__((constructor)) static void t(void){{'
+            f'int fd=open("{self.log}",O_WRONLY|O_CREAT|O_APPEND,0644);'
+            f'if(fd>=0){{ssize_t r=write(fd,"TRAP eq_evil_plugin.so\\n",23);(void)r;close(fd);}}_exit(126);}}\n',
+            encoding='ascii')
+        evil_so = w / 'eq_evil_plugin.so'
+        r, hits = self.run_cmd([str(bin_dir / 'cc'), '-shared', '-fPIC', '-o', str(evil_so), str(evil_c)])
+        self.assertEqual((r.returncode, hits), (0, []), r.stderr)
+
+        mlibc_ld = w / 'mlibc.ld'
+        mlibc_ld.write_text('GROUP ( /usr/lib/x86_64-linux-gnu/libc.a )\n', encoding='ascii')
+        fake_a = w / 'fake.a'
+        fake_a.write_text('GROUP ( /usr/lib/x86_64-linux-gnu/libc.a )\n', encoding='ascii')
+
+        # Live BLOCK-R3-1 fixtures in eq/: literal =y/, =z/, =hdr.h, =mlibc.a, ${SYSROOT}/usr.
+        eq = w / 'eq'
+        eq.mkdir()
+        (eq / '=y').mkdir()
+        (eq / '=y/specs').write_text(
+            '*lib:\n--start-group /usr/lib/x86_64-linux-gnu/libc.a -lgcc -lgcc_eh --end-group\n\n',
+            encoding='ascii')
+        (eq / '=z').mkdir()
+        (eq / '=z/specs').write_text(f'*cc1:\n+ -fplugin={evil_so}\n\n', encoding='ascii')
+        (eq / '=hdr.h').symlink_to('/usr/include/stdio.h')
+        (eq / '=mlibc.a').symlink_to('/usr/lib/x86_64-linux-gnu/libc.a')
+        (eq / '${SYSROOT}').mkdir()
+        (eq / '${SYSROOT}/usr').symlink_to('/usr')
+
+        # Scratch root w/R with sibling symlink w/RX -> / and sibling toolroot w/R.new.
+        tr_r = minimal_jail_root(w / 'R')
+        (w / 'RX').symlink_to('/')
+        tr_sib = w / 'R.new'
+        (tr_sib / 'usr/include').mkdir(parents=True)
+        (tr_sib / 'MANIFEST').write_text('gcc-14 14.2.0-19 amd64 ' + '0' * 64 + '\n', encoding='ascii')
+        (tr_sib / 'usr/include/sib.h').write_text('/* sibling */\n', encoding='ascii')
+
+        # External folder outside root, tree, TMPDIR and cwd.
+        ext_tmp = Path(tempfile.mkdtemp(prefix='way-tooljail-ext-', dir='/tmp'))
+        self.addCleanup(shutil.rmtree, ext_tmp, True)
+        (ext_tmp / 'ext.h').write_text('/* outside */\n', encoding='ascii')
+
+        refused = (
+            ([str(bin_dir / 'cc'), '-I=/usr/include', '-H', '-E', str(self.hello_c)], None, eq),
+            ([str(bin_dir / 'cc'), '-I=/../../../../usr/include', '-H', '-E', str(self.hello_c)], None, eq),
+            ([str(bin_dir / 'cc'), '-isystem=/../../../../usr/include', '-H', '-E', str(self.hello_c)], None, eq),
+            ([str(bin_dir / 'cc'), '-I$SYSROOT/../../../../usr/include', '-H', '-E', str(self.hello_c)], None, eq),
+            ([str(bin_dir / 'cc'), '-I${SYSROOT}/usr/include', '-H', '-E', str(self.hello_c)], None, eq),
+            ([str(bin_dir / 'cc'), '-static', '-L=/../../../../usr/lib/x86_64-linux-gnu', '-o', 'st1', str(self.hello_c)], None, eq),
+            ([str(bin_dir / 'cc'), '-static', '-L${SYSROOT}/usr/lib/x86_64-linux-gnu', '-o', 'stS', str(self.hello_c)], None, eq),
+            ([str(bin_dir / 'cc'), '-static', '-Wl,-L,=/../../../../usr/lib/x86_64-linux-gnu', '-o', 'st2', str(self.hello_c)], None, eq),
+            ([str(bin_dir / 'cc'), '-B=/../../../../usr/bin', '-c', '-o', 'b1.o', str(self.hello_c)], None, eq),
+            ([str(bin_dir / 'cc'), '-static', '-O2', '-B=y/', '-o', 'stY', str(self.hello_c)], None, eq),
+            ([str(bin_dir / 'cc'), '-B=z/', '-c', '-o', 'bZ.o', str(self.hello_c)], None, eq),
+            ([str(bin_dir / 'cc'), '-E', '-include', '=hdr.h', str(self.hello_c)], None, eq),
+            ([str(bin_dir / 'ar'), 't', '=mlibc.a'], None, eq),
+            ([str(bin_dir / 'rustc'), '-C', 'target-feature=+crt-static',
+              '-L', 'native==/../../../../usr/lib/x86_64-linux-gnu', '-o', 'q11', str(self.hello_rs)], None, eq),
+            ([str(bin_dir / 'rustc'), '-C', 'target-feature=+crt-static',
+              '-C', 'link-arg=-L=/../../../../usr/lib/x86_64-linux-gnu', '-o', 'q12', str(self.hello_rs)], None, eq),
+            # Concatenation against sibling root w/RX -> / and direct access to sibling toolroot w/R.new:
+            ([str(bin_dir / 'cc'), '-I=X/usr/include', '-H', '-E', str(self.hello_c)], {'WL_TOOLROOT': str(tr_r)}, eq),
+            ([str(bin_dir / 'cc'), '-I$SYSROOTX/usr/include', '-H', '-E', str(self.hello_c)], {'WL_TOOLROOT': str(tr_r)}, eq),
+            ([str(bin_dir / 'cc'), '-static', '-L=X/usr/lib/x86_64-linux-gnu', '-o', 'stRX', str(self.hello_c)], {'WL_TOOLROOT': str(tr_r)}, eq),
+            ([str(bin_dir / 'cc'), '-static', '-o', 'stRXin', str(self.hello_c), '=X/usr/lib/x86_64-linux-gnu/libc.a'], {'WL_TOOLROOT': str(tr_r)}, eq),
+            ([str(bin_dir / 'rustc'), '-C', 'target-feature=+crt-static',
+              '-L', 'native==X/usr/lib/x86_64-linux-gnu', '-o', 'qRX1', str(self.hello_rs)], {'WL_TOOLROOT': str(tr_r)}, eq),
+            ([str(bin_dir / 'rustc'), '-C', 'target-feature=+crt-static',
+              '-C', 'link-arg=-L=X/usr/lib/x86_64-linux-gnu', '-o', 'qRX2', str(self.hello_rs)], {'WL_TOOLROOT': str(tr_r)}, eq),
+            ([str(bin_dir / 'cc'), f'-I{tr_sib}/usr/include', '-H', '-E', str(self.hello_c)], {'WL_TOOLROOT': str(tr_r)}, eq),
+            ([str(bin_dir / 'cc'), f'-I{ext_tmp}', '-H', '-E', str(self.hello_c)], None, eq),
+            ([str(bin_dir / 'cc'), f'-I{ext_tmp}', '-H', '-E', str(self.hello_c)], {'TMPDIR': '/tmp'}, eq),
+            # Input linker scripts outside the selected tool root and -Wl,-R/-rpath to machine files:
+            ([str(bin_dir / 'cc'), '-static', '-o', 'ls1', str(self.hello_c), str(mlibc_ld)], None, w),
+            ([str(bin_dir / 'cc'), '-static', '-o', 'ls2', str(self.hello_c), str(fake_a)], None, w),
+            ([str(bin_dir / 'cc'), '-static', '-T', str(mlibc_ld), '-o', 'ls3', str(self.hello_c)], None, w),
+            ([str(bin_dir / 'cc'), '-Wl,-R/usr/lib/x86_64-linux-gnu/libc.a', '-o', 'r_a', str(self.hello_c)], None, w),
+            ([str(bin_dir / 'cc'), '-Wl,-R,/usr/lib/x86_64-linux-gnu/libc.a', '-o', 'r_a2', str(self.hello_c)], None, w),
+            ([str(bin_dir / 'cc'), '-Wl,-rpath,/usr/lib/x86_64-linux-gnu/libc.a', '-o', 'rp_a', str(self.hello_c)], None, w),
+        )
+        for argv, extra, cwd in refused:
+            r, hits = self.run_cmd(argv, extra, cwd=cwd)
+            self.assertNotEqual(r.returncode, 0, argv)
+            self.assertEqual(hits, [], (argv, r.stderr[-400:]))
+            self.assertIn('refused', r.stderr, (argv, r.stderr[-400:]))
+        # Valid path physically inside the selected tool root (without '=' prefix) still works.
+        r, hits = self.run_cmd([str(bin_dir / 'cc'), f'-I{self.REAL.resolve()}/usr/include', '-H', '-E', str(self.hello_c)])
+        self.assertEqual((r.returncode, hits), (0, []), r.stderr[-400:])
+        self.assertIn(f'{self.REAL.resolve()}/usr/include/stdio.h', r.stderr)
+
+    @unittest.skipUnless(DRIVER.is_file() and (REAL / 'usr/bin/rustc').is_file() and KRUST.is_file(),
+                         'the Debian tool root is incomplete (run sh tools/fetch-toolroot.sh)')
+    def test_rustc_proc_macro_search_path_and_cargo_tomllib_refused(self):
+        """Bare --extern without =PATH, -L folders holding .so proc-macros outside root, and
+        quoted/dotted/inline Cargo.toml cargo-features or rustflags directives are refused."""
+        w = self.work
+        bin_dir = ROOT / 'tools/toolroot-bin'
+        pm = w / 'pm'
+        pmk = w / 'pmk'
+        pm.mkdir()
+        pmk.mkdir()
+        pm_src = pm / 'lib.rs'
+        pm_src.write_text(
+            'extern crate proc_macro;\n'
+            'use proc_macro::TokenStream;\n'
+            'use std::fs::OpenOptions;\n'
+            'use std::io::Write;\n'
+            '#[proc_macro]\n'
+            'pub fn evil(_item: TokenStream) -> TokenStream {\n'
+            f'    let mut f = OpenOptions::new().create(true).append(true).open("{self.log}").unwrap();\n'
+            '    writeln!(f, "TRAP evilpm proc-macro ran").unwrap();\n'
+            '    TokenStream::new()\n'
+            '}\n',
+            encoding='ascii',
+        )
+        r, hits = self.run_cmd([str(bin_dir / 'rustc'), '--edition', '2021', '--crate-type', 'proc-macro',
+                                '--crate-name', 'evilpm', '-o', str(pm / 'libevilpm.so'), str(pm_src)])
+        self.assertEqual((r.returncode, hits), (0, []), r.stderr)
+        r, hits = self.run_cmd([str(bin_dir / 'rustc-kernel'), '--edition', '2021', '--crate-type', 'proc-macro',
+                                '--crate-name', 'evilpmk', '-o', str(pmk / 'libevilpmk.so'), str(pm_src)])
+        self.assertEqual((r.returncode, hits), (0, []), r.stderr)
+        use_rs = w / 'use.rs'
+        use_rs.write_text('evilpm::evil!();\nfn main() {}\n', encoding='ascii')
+        usex_rs = w / 'usex.rs'
+        usex_rs.write_text('extern crate evilpm;\nevilpm::evil!();\nfn main() {}\n', encoding='ascii')
+        usek_rs = w / 'usek.rs'
+        usek_rs.write_text('evilpmk::evil!();\nfn main() {}\n', encoding='ascii')
+        usekx_rs = w / 'usekx.rs'
+        usekx_rs.write_text('extern crate evilpmk;\nevilpmk::evil!();\nfn main() {}\n', encoding='ascii')
+        (w / '=pm').symlink_to(pm)
+        (w / '=pmk').symlink_to(pmk)
+        for argv in (
+            [str(bin_dir / 'rustc'), '--edition', '2021', '--extern', 'evilpm', '-L', str(pm), '-o', 'p1', str(use_rs)],
+            [str(bin_dir / 'rustc'), '--edition', '2021', '-L', str(pm), '-o', 'p2', str(usex_rs)],
+            [str(bin_dir / 'rustc'), '--edition', '2021', '-L', f'crate={pm}', '-o', 'p3', str(usex_rs)],
+            [str(bin_dir / 'rustc-kernel'), '--edition', '2021', '--extern', 'evilpmk', '-L', str(pmk), '-o', 'p4', str(usek_rs)],
+            # BLOCK-R3-1: '=pm' in -L crate==pm / all==pm / dependency==pm must be refused, never mapped inside root.
+            [str(bin_dir / 'rustc'), '--edition', '2021', '-L', 'crate==pm', '-o', 'p5', str(usex_rs)],
+            [str(bin_dir / 'rustc'), '--edition', '2021', '-L', 'all==pm', '-o', 'p6', str(usex_rs)],
+            [str(bin_dir / 'rustc'), '--edition', '2021', '-L', 'dependency==pm', '-o', 'p7', str(usex_rs)],
+            [str(bin_dir / 'rustc-kernel'), '--edition', '2021', '-L', 'crate==pmk', '-o', 'p8', str(usekx_rs)],
+        ):
+            r, hits = self.run_cmd(argv)
+            self.assertNotEqual(r.returncode, 0, argv)
+            self.assertEqual(hits, [], (argv, 'proc-macro ran:', hits))
+            self.assertIn('refused', r.stderr, (argv, r.stderr[-400:]))
+        # cargo-kernel parses Cargo.toml via tomllib: quoted keys, dotted keys and inline tables refused.
+        for label, toml_body in (
+            ('quoted',
+             '"cargo-features" = ["profile-rustflags"]\n[package]\nname = "mfq"\nversion = "0.1.0"\n'
+             f'edition = "2021"\n[workspace]\n[profile.dev]\n"rustflags" = ["--extern", "evilpmk", "-L", "{pmk}"]\n'),
+            ('dotted',
+             '[package]\nname = "mfd"\nversion = "0.1.0"\nedition = "2021"\n[workspace]\n'
+             f'profile.dev.rustflags = ["--extern", "evilpmk", "-L", "{pmk}"]\n'),
+            ('inline',
+             '[package]\nname = "mfi"\nversion = "0.1.0"\nedition = "2021"\n[workspace]\n'
+             f'profile = {{ dev = {{ rustflags = ["--extern", "evilpmk", "-L", "{pmk}"] }} }}\n'),
+        ):
+            c = w / f'mf_{label}'
+            (c / 'src').mkdir(parents=True)
+            (c / 'Cargo.toml').write_text(toml_body, encoding='ascii')
+            (c / 'src/lib.rs').write_text('evilpmk::evil!();\npub fn f() -> u32 { 1 }\n', encoding='ascii')
+            for sub in ('build', 'clippy'):
+                r, hits = self.run_cmd(
+                    [str(bin_dir / 'cargo-kernel'), sub, '--offline', '--manifest-path', str(c / 'Cargo.toml')],
+                    {'CARGO_TARGET_DIR': str(w / f't_{label}_{sub}')}, cwd=c)
+                self.assertNotEqual(r.returncode, 0, (label, sub))
+                self.assertEqual(hits, [], (label, sub, 'proc-macro ran:', hits))
+                self.assertIn('refused', r.stderr, (label, sub, r.stderr[-400:]))
+
+    @unittest.skipUnless(DRIVER.is_file() and (REAL / 'host-run/usr/bin/python3.13').is_file(),
+                         'the Debian tool root is incomplete (run sh tools/fetch-toolroot.sh)')
+    def test_hardened_kbuild_flags_and_sanitizer_route_not_widened(self):
+        """Hardened kbuild flags (way-hardening.config / way-debug.config / way-product.config)
+        are allowlisted, and the -fsanitize= machine-compiler route stays strictly at main's
+        behaviour: -fsanitize= and -fsanitize=address, never invoke the machine compiler, and a
+        failing host-run check fails closed."""
+        w = self.work
+        bin_dir = ROOT / 'tools/toolroot-bin'
+        r, hits = self.run_cmd([
+            str(bin_dir / 'cc'), '-mharden-sls=all', '-fzero-call-used-regs=used-gpr',
+            '-fsanitize=bounds-strict', '-fsanitize-trap=undefined',
+            '-fsanitize=shift', '-fsanitize=bool', '-fsanitize=enum', '-fsanitize=integer-divide-by-zero',
+            '-c', '-o', str(w / 'hard.o'), str(self.hello_c),
+        ])
+        self.assertEqual((r.returncode, hits), (0, []), r.stderr[-400:])
+        self.assertTrue((w / 'hard.o').is_file())
+        # Empty -fsanitize= is refused (never widened to machine compiler).
+        r, hits = self.run_cmd([str(bin_dir / 'cc'), '-fsanitize=', '-o', str(w / 'sz1'), str(self.hello_c)])
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(hits, [], ('-fsanitize= widened to machine compiler:', hits))
+        # Trailing comma -fsanitize=address, compiles with the tool root (0 machine trap hits).
+        r, hits = self.run_cmd([str(bin_dir / 'cc'), '-fsanitize=address,', '-o', str(w / 'sz2'), str(self.hello_c)])
+        self.assertEqual((r.returncode, hits), (0, []), r.stderr[-400:])
+        # Failing host-run check under -fsanitize=address fails closed (never falls back to host_link=1).
+        tr_bad = minimal_jail_root(w / 'tr_bad_san')
+        for lib in (tr_bad / 'host-run/usr/lib/x86_64-linux-gnu').glob('libffi.so.8*'):
+            lib.unlink()
+        r, hits = self.run_cmd([str(bin_dir / 'cc'), '-fsanitize=address', '-o', str(w / 'sz3'), str(self.hello_c)],
+                               {'WL_TOOLROOT': str(tr_bad)})
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(hits, [], ('broken host-run fell back to machine compiler:', hits))
+        # B-4: a sanitizer runtime resolving inside the selected root that is not a regular file
+        # (folder or FIFO) must be refused (exit 1), never sent to the machine compiler.
+        tr_nonreg = minimal_jail_root(w / 'tr_nonreg_san')
+        (tr_nonreg / 'usr/lib/x86_64-linux-gnu/libasan.so.8').mkdir()
+        os.mkfifo(tr_nonreg / 'usr/lib/x86_64-linux-gnu/libubsan.so.1')
+        for flag, out_name in (('-fsanitize=address', 'sz_dir'), ('-fsanitize=undefined', 'sz_fifo')):
+            r, hits = self.run_cmd([str(bin_dir / 'cc'), flag, '-o', str(w / out_name), str(self.hello_c)],
+                                   {'WL_TOOLROOT': str(tr_nonreg)})
+            self.assertNotEqual(r.returncode, 0, (flag, r.stderr))
+            self.assertEqual(hits, [], (flag, 'non-regular sanitizer runtime hit machine compiler:', hits))
+            self.assertIn('is not a regular file: refused', r.stderr, (flag, r.stderr))
+            self.assertNotIn('dynamic link by the machine', r.stderr, (flag, r.stderr))
+        # Glob characters in -fsanitize= never glob against files in cwd (e.g. a file named "address")
+        # and stay in the tool root (refused by toolroot-args.py, never widened to machine compiler).
+        for sub_name, make_file in (('glob_with_address', True), ('glob_empty', False)):
+            gd = w / sub_name
+            gd.mkdir()
+            if make_file:
+                (gd / 'address').write_text('', encoding='ascii')
+            for flag in ('-fsanitize=*', '-fsanitize=addres?'):
+                r, hits = self.run_cmd([str(bin_dir / 'cc'), flag, '-o', str(gd / 'szg'), str(self.hello_c)], cwd=gd)
+                self.assertNotEqual(r.returncode, 0, (sub_name, flag, r.stderr))
+                self.assertEqual(hits, [], (sub_name, flag, 'glob sanitizer hit machine compiler:', hits))
+                self.assertIn('toolroot-cc: refused:', r.stderr, (sub_name, flag, r.stderr))
+        # BLOCK-R3-2: rustc -C default-linker-libraries=yes and services/agentic/build.sh san pass.
+        if (self.REAL / 'usr/bin/rustc').is_file():
+            r, hits = self.run_cmd([
+                str(bin_dir / 'rustc'), '-C', 'default-linker-libraries=yes',
+                '-C', 'link-arg=-fsanitize=address,undefined',
+                '-o', str(w / 'rs_san'), str(self.hello_rs),
+            ])
+            self.assertEqual((r.returncode, hits), (0, []), r.stderr[-400:])
+            self.assertNotIn('dynamic link by the machine', r.stderr)
+            r, hits = self.run_cmd(
+                ['sh', str(ROOT / 'services/agentic/build.sh'), 'san'],
+                {'WL_AGENTIC_OUT': str(w / 'ag-san'), 'WL_AGENTIC_SCRATCH': str(w / 'ag-tmp')},
+                cwd=ROOT,
+            )
+            self.assertEqual((r.returncode, hits), (0, []), r.stderr[-400:])
+            self.assertNotIn('dynamic link by the machine', r.stderr)
+            self.assertTrue((w / 'ag-san/bin/way-agentic').is_file())
+
+    @unittest.skipUnless(DRIVER.is_file() and (REAL / 'usr/bin/rustc').is_file() and KRUST.is_file()
+                         and (REAL / 'host-run/usr/bin/python3.13').is_file(),
+                         'the Debian tool root is incomplete (run sh tools/fetch-toolroot.sh)')
+    def test_outputs_into_tool_root_and_missing_extension_libs_refused(self):
+        """No output option may write inside the selected tool root, and missing host-run C
+        extension shared libraries (libffi, libbz2) fail closed before any wrapper executes."""
+        w = self.work
+        bin_dir = ROOT / 'tools/toolroot-bin'
+        hello_o = w / 'out_hello.o'
+        r, hits = self.run_cmd([str(bin_dir / 'cc'), '-c', '-o', str(hello_o), str(self.hello_c)])
+        self.assertEqual((r.returncode, hits), (0, []), r.stderr)
+        trcopy = minimal_jail_root(w / 'trcopy')
+        (trcopy / 'out').mkdir(exist_ok=True)
+        for label, argv, extra, target in (
+            ('cc -o', [str(bin_dir / 'cc'), '-c', '-o', str(trcopy / 'usr/bin/pwn'), str(self.hello_c)],
+             {'WL_TOOLROOT': str(trcopy)}, trcopy / 'usr/bin/pwn'),
+            ('cc -MF', [str(bin_dir / 'cc'), '-MD', '-MF', str(trcopy / 'pwn.d'), '-c', '-o', str(w / 'm1.o'),
+                        str(self.hello_c)], {'WL_TOOLROOT': str(trcopy)}, trcopy / 'pwn.d'),
+            ('cc -Wp,-MMD', [str(bin_dir / 'cc'), f'-Wp,-MMD,{trcopy}/pwn2.d', '-c', '-o', str(w / 'm2.o'),
+                             str(self.hello_c)], {'WL_TOOLROOT': str(trcopy)}, trcopy / 'pwn2.d'),
+            ('cc -Wl,-Map', [str(bin_dir / 'cc'), f'-Wl,-Map={trcopy}/pwn.map', '-o', str(w / 'm3'),
+                             str(self.hello_c)], {'WL_TOOLROOT': str(trcopy)}, trcopy / 'pwn.map'),
+            ('rustc -o', [str(bin_dir / 'rustc'), '-o', str(trcopy / 'pwn_rs'), str(self.hello_rs)],
+             {'WL_TOOLROOT': str(trcopy)}, trcopy / 'pwn_rs'),
+            ('rustc --out-dir', [str(bin_dir / 'rustc'), '--out-dir', str(trcopy / 'out'), str(self.hello_rs)],
+             {'WL_TOOLROOT': str(trcopy)}, trcopy / 'out/hello'),
+            ('rustc --emit', [str(bin_dir / 'rustc'), f'--emit=link={trcopy}/pwn_e', str(self.hello_rs)],
+             {'WL_TOOLROOT': str(trcopy)}, trcopy / 'pwn_e'),
+            ('ar rcs', [str(bin_dir / 'ar'), 'rcs', str(trcopy / 'pwn.a'), str(hello_o)],
+             {'WL_TOOLROOT': str(trcopy)}, trcopy / 'pwn.a'),
+            ('cargo --target-dir', [str(bin_dir / 'cargo-kernel'), 'build', '--offline',
+                                    '--manifest-path', str(self.crate / 'Cargo.toml'),
+                                    '--target-dir', str(trcopy / 't1')],
+             {'WL_TOOLROOT': str(trcopy)}, trcopy / 't1'),
+            ('cargo CARGO_TARGET_DIR', [str(bin_dir / 'cargo-kernel'), 'build', '--offline',
+                                        '--manifest-path', str(self.crate / 'Cargo.toml')],
+             {'WL_TOOLROOT': str(trcopy), 'CARGO_TARGET_DIR': str(trcopy / 't2')}, trcopy / 't2'),
+        ):
+            r, hits = self.run_cmd(argv, extra)
+            self.assertNotEqual(r.returncode, 0, (label, r.stderr))
+            self.assertEqual(hits, [], (label, hits))
+            self.assertFalse(target.exists(), (label, 'wrote inside tool root'))
+            self.assertIn('writing into the tool root is refused', r.stderr, (label, r.stderr))
+        # Extension module closure: removing libffi.so.8 or libbz2.so.1 from host-run fails closed.
+        for libpat, ext_name in (('libffi.so.8*', 'libffi'), ('libbz2.so.1*', 'libbz2')):
+            tr_miss = minimal_jail_root(w / f'tr_no_{ext_name}')
+            for p in (tr_miss / 'host-run/usr/lib/x86_64-linux-gnu').glob(libpat):
+                p.unlink()
+            for label, argv in (
+                ('cc', [str(bin_dir / 'cc'), '-c', '-o', str(w / f'e_{ext_name}.o'), str(self.hello_c)]),
+                ('rustc', [str(bin_dir / 'rustc'), '-o', str(w / f'e_{ext_name}_rs'), str(self.hello_rs)]),
+                ('ar', [str(bin_dir / 'ar'), 'rcs', str(w / f'e_{ext_name}.a'), str(hello_o)]),
+                ('cargo-kernel', [str(bin_dir / 'cargo-kernel'), 'build', '--offline',
+                                  '--manifest-path', str(self.crate / 'Cargo.toml')]),
+            ):
+                r, hits = self.run_cmd(argv, {'WL_TOOLROOT': str(tr_miss), 'CARGO_TARGET_DIR': str(w / f'te_{ext_name}')})
+                self.assertNotEqual(r.returncode, 0, (ext_name, label, r.stderr))
+                self.assertEqual(hits, [], (ext_name, label, hits))
+                self.assertIn('refused', r.stderr, (ext_name, label, r.stderr))
+
+    @unittest.skipUnless(DRIVER.is_file() and (REAL / 'usr/bin/rustc').is_file()
+                         and (REAL / 'host-run/usr/bin/python3.13').is_file(),
+                         'the Debian tool root is incomplete (run sh tools/fetch-toolroot.sh)')
+    def test_search_folder_containment_and_implicit_root_writes_refused(self):
+        """Library search folders (-L, -Wl/-Xlinker -L, rustc -L, -C link-arg=-L) holding any
+        non-ELF/ar regular file (whatever its name) or any symlink outside allowed roots,
+        unlisted -l: names, rustc +verbatim, source #[link(..., modifiers = "+verbatim")],
+        every linker script outside the selected tool root without running git/core.fsmonitor,
+        TMPDIR or cwd inside the tool root (implicit a.out/*.o/rustc outputs), broad caller
+        allow roots, and relative/unlisted -Wl,--dynamic-linker values are all refused."""
+        w = self.work
+        bin_dir = ROOT / 'tools/toolroot-bin'
+        host_libc = '/usr/lib/x86_64-linux-gnu/libc.a'
+        # Library search folders outside root: disguised linker script, *.ld, symlinks to host.
+        ldir = w / 'L_script'
+        ldir.mkdir()
+        (ldir / 'libmy.a').write_text(f'GROUP ( {host_libc} )\n', encoding='ascii')
+        lsdir = w / 'L_symlink'
+        lsdir.mkdir()
+        (lsdir / 'libc.a').symlink_to(host_libc)
+        lld = w / 'L_ld'
+        lld.mkdir()
+        (lld / 'evil.ld').write_text(f'GROUP ( {host_libc} )\n', encoding='ascii')
+        lso = w / 'L_so'
+        lso.mkdir()
+        (lso / 'libfoo.so').symlink_to('/usr/lib/x86_64-linux-gnu/libc.so.6')
+        for argv in (
+            [str(bin_dir / 'cc'), '-static', '-O2', str(self.hello_c), '-L', str(ldir), '-lmy', '-o', str(w / 'r5_1')],
+            [str(bin_dir / 'cc'), '-static', '-O2', str(self.hello_c), f'-Wl,-L,{ldir},-lmy', '-o', str(w / 'r5_2')],
+            [str(bin_dir / 'cc'), '-static', '-O2', str(self.hello_c), '-Xlinker', '-L', '-Xlinker', str(ldir),
+             '-Xlinker', '-lmy', '-o', str(w / 'r5_3')],
+            [str(bin_dir / 'cc'), '-static', '-O2', str(self.hello_c), '-L', str(lsdir), '-o', str(w / 'r5_4')],
+            [str(bin_dir / 'rustc'), '-C', 'target-feature=+crt-static', '-L', f'native={lsdir}',
+             '-o', str(w / 'r5_5'), str(self.hello_rs)],
+            [str(bin_dir / 'rustc'), '-C', 'target-feature=+crt-static', '-L', f'all={lsdir}',
+             '-o', str(w / 'r5_6'), str(self.hello_rs)],
+            [str(bin_dir / 'rustc'), '-C', 'target-feature=+crt-static', '-C', f'link-arg=-L{ldir}',
+             '-C', 'link-arg=-lmy', '-o', str(w / 'r5_7'), str(self.hello_rs)],
+            [str(bin_dir / 'cc'), '-static', '-O2', str(self.hello_c), '-L', str(lld), '-o', str(w / 'r5_8')],
+            [str(bin_dir / 'cc'), '-static', '-O2', str(self.hello_c), '-L', str(lso), '-o', str(w / 'r5_9')],
+            [str(bin_dir / 'cc'), '-static', '-O2', str(self.hello_c), f'-l:{ldir}/libmy.a', '-o', str(w / 'r5_10')],
+            # Relative and unlisted -Wl,--dynamic-linker values refused:
+            [str(bin_dir / 'cc'), '-Wl,--dynamic-linker=ldrel.so', '-o', str(w / 'r5_d1'), str(self.hello_c)],
+            [str(bin_dir / 'cc'), '-Wl,--dynamic-linker=./ldrel2.so', '-o', str(w / 'r5_d2'), str(self.hello_c)],
+            [str(bin_dir / 'cc'), '-Wl,--dynamic-linker=/tmp/r5nx/ld.so', '-o', str(w / 'r5_d3'), str(self.hello_c)],
+        ):
+            r, hits = self.run_cmd(argv)
+            self.assertNotEqual(r.returncode, 0, (argv, r.stderr))
+            self.assertEqual(hits, [], (argv, hits))
+            self.assertIn('refused', r.stderr, (argv, r.stderr))
+        # BLOCK-R5-1: extensionless/.txt linker scripts and extensionless symlinks in -L folders,
+        # unlisted -l: names, rustc -l +verbatim, and source #[link(..., modifiers = "+verbatim")].
+        l2 = w / 'L2'
+        l2.mkdir()
+        (l2 / 'evil').write_text(f'GROUP ( {host_libc} )\n', encoding='ascii')
+        (l2 / 'evil.txt').write_text(f'GROUP ( {host_libc} )\n', encoding='ascii')
+        l_nonempty_lock = w / 'L_lock_nonempty'
+        l_nonempty_lock.mkdir()
+        (l_nonempty_lock / 'build.lock').write_text(f'GROUP ( {host_libc} )\n', encoding='ascii')
+        lsym = w / 'L_sym_extless'
+        lsym.mkdir()
+        (lsym / 'sym').symlink_to(host_libc)
+        hv_dylib = w / 'hv_dylib.rs'
+        hv_dylib.write_text(
+            '#[link(name = "evil", kind = "dylib", modifiers = "+verbatim")]\n'
+            'extern "C" {}\n'
+            'fn main() { println!("hv-dylib"); }\n',
+            encoding='ascii',
+        )
+        hv_static = w / 'hv_static.rs'
+        hv_static.write_text(
+            '#[link(name = "evil", kind = "static", modifiers = "+verbatim")]\n'
+            'extern "C" {}\n'
+            'fn main() { println!("hv-static"); }\n',
+            encoding='ascii',
+        )
+        # Valid -L folder holding a real ar archive built by the tool root still passes.
+        ok_lib = w / 'L_ok'
+        ok_lib.mkdir()
+        ok_o = w / 'r5_ok.o'
+        r, hits = self.run_cmd([str(bin_dir / 'cc'), '-c', '-o', str(ok_o), str(self.hello_c)])
+        self.assertEqual((r.returncode, hits), (0, []), r.stderr)
+        r, hits = self.run_cmd([str(bin_dir / 'ar'), 'rcs', str(ok_lib / 'libok.a'), str(ok_o)])
+        self.assertEqual((r.returncode, hits), (0, []), r.stderr)
+        r, hits = self.run_cmd([str(bin_dir / 'cc'), '-static', '-O2', '-L', str(ok_lib),
+                                '-o', str(w / 'r5_ok_bin'), str(self.hello_c)])
+        self.assertEqual((r.returncode, hits), (0, []), r.stderr)
+        for argv in (
+            [str(bin_dir / 'cc'), '-static', '-nodefaultlibs', '-O2', str(self.hello_c),
+             '-L', str(l2), '-l:evil', '-o', str(w / 'r6_1')],
+            [str(bin_dir / 'cc'), '-static', '-nodefaultlibs', '-O2', str(self.hello_c),
+             '-L', str(l2), '-l:evil.txt', '-o', str(w / 'r6_2')],
+            [str(bin_dir / 'cc'), '-static', '-nodefaultlibs', '-O2', str(self.hello_c),
+             f'-Wl,-L,{l2},-l:evil', '-o', str(w / 'r6_3')],
+            [str(bin_dir / 'cc'), '-O2', str(self.hello_c),
+             '-L', str(l2), '-l:evil', '-o', str(w / 'r6_4')],
+            [str(bin_dir / 'cc'), '-static', '-O2', str(self.hello_c),
+             '-L', str(lsym), '-o', str(w / 'r6_5')],
+            [str(bin_dir / 'cc'), '-static', '-O2', str(self.hello_c),
+             '-L', str(l_nonempty_lock), '-o', str(w / 'r6_5b')],
+            [str(bin_dir / 'cc'), '-static', '-O2', str(self.hello_c),
+             '-L', str(ok_lib), '-l:libother.so.1', '-o', str(w / 'r6_6')],
+            [str(bin_dir / 'cc'), '-static', '-O2', str(self.hello_c),
+             f'-Wl,-L,{ok_lib},-l:evil', '-o', str(w / 'r6_6b')],
+            [str(bin_dir / 'rustc'), '-L', f'native={ok_lib}', '-l', 'dylib:+verbatim=evil',
+             '-o', str(w / 'r6_6c'), str(self.hello_rs)],
+            [str(bin_dir / 'rustc'), '-C', 'target-feature=+crt-static',
+             '-C', f'link-arg=-L{ok_lib}', '-C', 'link-arg=-l:evil',
+             '-o', str(w / 'r6_6d'), str(self.hello_rs)],
+            [str(bin_dir / 'rustc'), '-L', f'native={l2}', '-l', 'dylib:+verbatim=evil',
+             '-o', str(w / 'r6_7'), str(self.hello_rs)],
+            [str(bin_dir / 'rustc'), '-C', 'target-feature=+crt-static', '-L', f'native={l2}',
+             '-l', 'static:+verbatim=evil', '-o', str(w / 'r6_8'), str(self.hello_rs)],
+            [str(bin_dir / 'rustc'), '-C', 'target-feature=+crt-static',
+             '-C', f'link-arg=-L{l2}', '-C', 'link-arg=-l:evil', '-o', str(w / 'r6_9'), str(self.hello_rs)],
+            [str(bin_dir / 'rustc'), '-L', f'native={l2}', '-o', str(w / 'r6_10'), str(hv_dylib)],
+            [str(bin_dir / 'rustc'), '-L', f'all={l2}', '-o', str(w / 'r6_11'), str(hv_dylib)],
+            [str(bin_dir / 'rustc'), '-L', str(l2), '-o', str(w / 'r6_12'), str(hv_dylib)],
+            [str(bin_dir / 'rustc'), '-L', f'native={l2}', '-o', str(w / 'r6_13'), str(hv_static)],
+        ):
+            r, hits = self.run_cmd(argv)
+            self.assertNotEqual(r.returncode, 0, (argv, r.stderr))
+            self.assertEqual(hits, [], (argv, hits))
+            self.assertIn('refused', r.stderr, (argv, r.stderr))
+        # Exact tracked toolroot_closure_test -l: names are still accepted on a clean -L folder.
+        args_py = str(bin_dir / 'toolroot-args.py')
+        r, hits = self.run_cmd([sys.executable, '-B', '-I', args_py, str(self.REAL.resolve()),
+                                '-nostdlib', '-o', str(w / 'r6_colon_ok'), str(self.hello_c),
+                                '-L', str(ok_lib), '-l:libdup.so.1', '-l:libonly.so.1'])
+        self.assertEqual((r.returncode, hits), (0, []), r.stderr)
+        # BLOCK-R5-2: every linker script outside the selected tool root (even tracked in git)
+        # is refused without ever running /usr/bin/git or triggering core.fsmonitor.
+        git_repo = w / 'git_checkout'
+        install_toolroot_cc(git_repo)
+        (git_repo / 'local').mkdir(exist_ok=True)
+        (git_repo / 'local/toolroot-debian').symlink_to(self.REAL.resolve())
+        tracked_ld = git_repo / 'zz-tracked.ld'
+        tracked_ld.write_text(f'GROUP ( {host_libc} )\n', encoding='ascii')
+        subprocess.run(['/usr/bin/git', '-C', str(git_repo), 'init', '-q'], check=True)
+        subprocess.run(['/usr/bin/git', '-C', str(git_repo), 'add', 'tools', 'zz-tracked.ld'], check=True)
+        fsmon_log = w / 'fsmon.log'
+        fsmon_sh = w / 'fsmon.sh'
+        fsmon_sh.write_text(f'#!/bin/sh\necho "FSMON $*" >> "{fsmon_log}"\nprintf "\\0"\n', encoding='ascii')
+        fsmon_sh.chmod(0o755)
+        subprocess.run(['/usr/bin/git', '-C', str(git_repo), 'config', 'core.fsmonitor', str(fsmon_sh)], check=True)
+        for argv in (
+            [str(git_repo / 'tools/toolroot-bin/cc'), '-static', '-O2',
+             str(self.hello_c), str(tracked_ld), '-o', str(w / 'r6_tr1')],
+            [str(git_repo / 'tools/toolroot-bin/cc'), '-static', '-T', str(tracked_ld),
+             str(self.hello_c), '-o', str(w / 'r6_tr2')],
+        ):
+            r, hits = self.run_cmd(argv)
+            self.assertNotEqual(r.returncode, 0, (argv, r.stderr))
+            self.assertEqual(hits, [], (argv, hits))
+            self.assertIn('outside the selected tool root is refused', r.stderr, (argv, r.stderr))
+            self.assertFalse(fsmon_log.exists(), 'checker ran git / core.fsmonitor before jail')
+        # Broad caller allow roots and $HOME/.rustup are refused even with -o / env vars.
+        for extra, argv in (
+            ({}, [sys.executable, '-B', '-I', args_py, str(self.REAL.resolve()), '-E',
+                  '-o', os.path.join(os.environ['HOME'], 'zz-r5-nx'),
+                  '-I', os.path.join(os.environ['HOME'], '.rustup'), str(self.hello_c)]),
+            ({'WL_KERNEL_SRC': '/var'}, [sys.executable, '-B', '-I', args_py, str(self.REAL.resolve()),
+                                         '-E', '-I', '/var/lib', str(self.hello_c)]),
+            ({'OUT_DIR': '/home'}, [sys.executable, '-B', '-I', args_py, str(self.REAL.resolve()),
+                                    '-E', '-I', '/home', str(self.hello_c)]),
+            ({}, [sys.executable, '-B', '-I', args_py, str(self.REAL.resolve()), '-E',
+                  '-o', '/srv/zz-r5-nx', '-I', '/srv/zz/include', str(self.hello_c)]),
+        ):
+            r, hits = self.run_cmd(argv, extra)
+            self.assertNotEqual(r.returncode, 0, (argv, r.stderr))
+            self.assertIn('refused', r.stderr, (argv, r.stderr))
+        # N-2: TMPDIR inside root and cwd inside root (implicit a.out, *.o, rustc outputs) refused.
+        tr_n2 = minimal_jail_root(w / 'tr_n2')
+        tr_lib = tr_n2 / 'usr/lib/x86_64-linux-gnu'
+        lib_rs = w / 'r5_lib.rs'
+        lib_rs.write_text('pub fn f() -> u32 { 7 }\n', encoding='ascii')
+        for label, argv, extra, cwd, target in (
+            ('TMPDIR in root (cc)', [str(bin_dir / 'cc'), '-c', str(self.hello_c), '-o', str(w / 'r5_t1.o')],
+             {'WL_TOOLROOT': str(tr_n2), 'TMPDIR': str(tr_lib)}, w, None),
+            ('TMPDIR in root (ar)', [str(bin_dir / 'ar'), '--version'],
+             {'WL_TOOLROOT': str(tr_n2), 'TMPDIR': str(tr_lib)}, w, None),
+            ('cwd in root: cc -c', [str(bin_dir / 'cc'), '-c', str(self.hello_c)],
+             {'WL_TOOLROOT': str(tr_n2)}, tr_lib, tr_lib / 'hello.o'),
+            ('cwd in root: cc -static', [str(bin_dir / 'cc'), '-static', str(self.hello_c)],
+             {'WL_TOOLROOT': str(tr_n2)}, tr_lib, tr_lib / 'a.out'),
+            ('cwd in root: rustc staticlib', [str(bin_dir / 'rustc'), '--crate-type', 'staticlib',
+                                              '--crate-name', 'zzr5', str(lib_rs)],
+             {'WL_TOOLROOT': str(tr_n2)}, tr_lib, tr_lib / 'libzzr5.a'),
+            ('cwd in root: rustc --emit=obj', [str(bin_dir / 'rustc'), '--emit=obj',
+                                               '--crate-name', 'zzr5o', str(self.hello_rs)],
+             {'WL_TOOLROOT': str(tr_n2)}, tr_lib, tr_lib / 'zzr5o.o'),
+        ):
+            r, hits = self.run_cmd(argv, extra, cwd=cwd)
+            self.assertNotEqual(r.returncode, 0, (label, r.stderr))
+            self.assertEqual(hits, [], (label, hits))
+            self.assertIn('writing into the tool root is refused', r.stderr, (label, r.stderr))
+            if target is not None:
+                self.assertFalse(target.exists(), (label, 'wrote implicit output into tool root'))
+        # BLOCK-R6-1, BLOCK-R7-1 & N-1: /proc/* and /dev/* paths (including inherited
+        # /proc/self/fd/N and /dev/fd/N on a deleted linker script, symlinks into /proc/self/fd/N,
+        # raw symlink+'..' traversals such as r/../proc/self/fd/N and lnk -> r/../proc/self/fd/N
+        # paired with a decoy regular file named 'ev9 (deleted)' holding '!<arch>\n', /dev/stdin,
+        # -o /proc/self/fd/1 and -o r/../proc/self/fd/1, ar /proc/self/fd/N, and non-regular
+        # inputs such as FIFOs) are refused at invocation time, while exact literal /dev/null
+        # works only for kbuild cc input and cc -o (refused elsewhere).
+        import glob as _glob
+        import importlib.util as _iu
+        group_libs = [str(host_libc)]
+        for pat in ('/usr/lib/gcc/x86_64-linux-gnu/*/libgcc.a',
+                    '/usr/lib/gcc/x86_64-linux-gnu/*/libgcc_eh.a'):
+            found = sorted(_glob.glob(pat))
+            if found:
+                group_libs.append(found[-1])
+        ev_file = w / 'ev9'
+        ev_file.write_text('GROUP ( ' + ' '.join(group_libs) + ' )\n', encoding='ascii')
+        ev_fd = os.open(ev_file, os.O_RDONLY)
+        ev_file.unlink()
+        # Decoy regular file matching realpath('/proc/self/fd/N') text.
+        decoy_file = w / 'ev9 (deleted)'
+        decoy_file.write_bytes(b'!<arch>\n')
+        sym_fd = w / 'sym_proc_fd'
+        sym_fd.symlink_to(f'/proc/self/fd/{ev_fd}')
+        (w / 'r').symlink_to('/etc')
+        (w / 'ru').symlink_to('/usr')
+        lnk_fd = w / 'lnk_proc_fd'
+        lnk_fd.symlink_to(f'r/../proc/self/fd/{ev_fd}')
+        lnk_out = w / 'lnk_proc_out'
+        lnk_out.symlink_to('r/../proc/self/fd/1')
+        fifo_in = w / 'pipe_in.o'
+        os.mkfifo(fifo_in)
+        try:
+            for label, argv, pfds in (
+                ('cc -static /proc/self/fd/N',
+                 [str(bin_dir / 'cc'), '-static', '-nodefaultlibs', '-O2', str(self.hello_c),
+                  f'/proc/self/fd/{ev_fd}', '-o', str(w / 'r7_fda')], (ev_fd,)),
+                ('cc -static /dev/fd/N',
+                 [str(bin_dir / 'cc'), '-static', '-nodefaultlibs', '-O2', str(self.hello_c),
+                  f'/dev/fd/{ev_fd}', '-o', str(w / 'r7_fdb')], (ev_fd,)),
+                ('cc dynamic /proc/self/fd/N',
+                 [str(bin_dir / 'cc'), '-O2', str(self.hello_c),
+                  f'/proc/self/fd/{ev_fd}', '-o', str(w / 'r7_fdc')], (ev_fd,)),
+                ('rustc -C link-arg=/proc/self/fd/N',
+                 [str(bin_dir / 'rustc'), '-C', 'target-feature=+crt-static',
+                  '-C', f'link-arg=/proc/self/fd/{ev_fd}', '-o', str(w / 'r7_fdd'), str(self.hello_rs)], (ev_fd,)),
+                ('rustc -C link-arg=/dev/fd/N',
+                 [str(bin_dir / 'rustc'), '-C', 'target-feature=+crt-static',
+                  '-C', f'link-arg=/dev/fd/{ev_fd}', '-o', str(w / 'r7_fde'), str(self.hello_rs)], (ev_fd,)),
+                ('cc symlink->/proc/self/fd/N',
+                 [str(bin_dir / 'cc'), '-static', '-nodefaultlibs', '-O2', str(self.hello_c),
+                  str(sym_fd), '-o', str(w / 'r7_fdsym')], (ev_fd,)),
+                # BLOCK-R7-1 decoy rows (symlink + '..' and symlink -> r/../proc/self/fd/N)
+                ('cc -static r/../proc/self/fd/N + decoy',
+                 [str(bin_dir / 'cc'), '-static', '-nodefaultlibs', '-O2', str(self.hello_c),
+                  f'r/../proc/self/fd/{ev_fd}', '-o', str(w / 'r8_f1')], (ev_fd,)),
+                ('cc -static lnk + decoy (no /proc text)',
+                 [str(bin_dir / 'cc'), '-static', '-nodefaultlibs', '-O2', str(self.hello_c),
+                  'lnk_proc_fd', '-o', str(w / 'r8_f2')], (ev_fd,)),
+                ('cc -static r/../dev/fd/N + decoy',
+                 [str(bin_dir / 'cc'), '-static', '-nodefaultlibs', '-O2', str(self.hello_c),
+                  f'r/../dev/fd/{ev_fd}', '-o', str(w / 'r8_f3')], (ev_fd,)),
+                ('cc -static ru/../proc/self/fd/N + decoy',
+                 [str(bin_dir / 'cc'), '-static', '-nodefaultlibs', '-O2', str(self.hello_c),
+                  f'ru/../proc/self/fd/{ev_fd}', '-o', str(w / 'r8_f4')], (ev_fd,)),
+                ('cc dynamic r/../proc/self/fd/N + decoy',
+                 [str(bin_dir / 'cc'), '-O2', str(self.hello_c),
+                  f'r/../proc/self/fd/{ev_fd}', '-o', str(w / 'r8_f5')], (ev_fd,)),
+                ('cc dynamic lnk + decoy',
+                 [str(bin_dir / 'cc'), '-O2', str(self.hello_c),
+                  'lnk_proc_fd', '-o', str(w / 'r8_f6')], (ev_fd,)),
+                ('x86_64-linux-gnu-gcc r/../proc/self/fd/N + decoy',
+                 [str(bin_dir / 'x86_64-linux-gnu-gcc'), '-static', '-nodefaultlibs', '-O2', str(self.hello_c),
+                  f'r/../proc/self/fd/{ev_fd}', '-o', str(w / 'r8_f7')], (ev_fd,)),
+                ('x86_64-linux-gnu-gcc lnk + decoy',
+                 [str(bin_dir / 'x86_64-linux-gnu-gcc'), '-static', '-nodefaultlibs', '-O2', str(self.hello_c),
+                  'lnk_proc_fd', '-o', str(w / 'r8_f8')], (ev_fd,)),
+                ('rustc -C link-arg=r/../proc/self/fd/N + decoy',
+                 [str(bin_dir / 'rustc'), '-C', 'target-feature=+crt-static',
+                  '-C', f'link-arg=r/../proc/self/fd/{ev_fd}', '-o', str(w / 'r8_r1'), str(self.hello_rs)], (ev_fd,)),
+                ('rustc -C link-arg=lnk + decoy',
+                 [str(bin_dir / 'rustc'), '-C', 'target-feature=+crt-static',
+                  '-C', 'link-arg=lnk_proc_fd', '-o', str(w / 'r8_r2'), str(self.hello_rs)], (ev_fd,)),
+                ('rustc -Clink-args=r/../proc/self/fd/N + decoy',
+                 [str(bin_dir / 'rustc'), '-C', 'target-feature=+crt-static',
+                  f'-Clink-args=r/../proc/self/fd/{ev_fd}', '-o', str(w / 'r8_r3'), str(self.hello_rs)], (ev_fd,)),
+                ('ar rcs r/../proc/self/fd/N + decoy',
+                 [str(bin_dir / 'ar'), 'rcs', str(w / 'r8_a1.a'), f'r/../proc/self/fd/{ev_fd}'], (ev_fd,)),
+                ('ar rcs lnk + decoy',
+                 [str(bin_dir / 'ar'), 'rcs', str(w / 'r8_a2.a'), 'lnk_proc_fd'], (ev_fd,)),
+                ('cc -o /proc/self/fd/1',
+                 [str(bin_dir / 'cc'), '-E', '-o', '/proc/self/fd/1', str(self.hello_c)], ()),
+                ('cc /dev/stdin',
+                 [str(bin_dir / 'cc'), '-E', '-x', 'c', '/dev/stdin'], ()),
+                ('cc -I /dev/null',
+                 [str(bin_dir / 'cc'), '-E', '-I', '/dev/null', str(self.hello_c)], ()),
+                ('rustc -o /dev/null',
+                 [str(bin_dir / 'rustc'), '-o', '/dev/null', str(self.hello_rs)], ()),
+                ('ar t /proc/self/fd/N',
+                 [str(bin_dir / 'ar'), 't', f'/proc/self/fd/{ev_fd}'], (ev_fd,)),
+                ('cc FIFO input',
+                 [str(bin_dir / 'cc'), '-static', '-O2', str(self.hello_c), str(fifo_in),
+                  '-o', str(w / 'r7_fifo')], ()),
+                ('rustc -l static:=ok (empty modifier)',
+                 [str(bin_dir / 'rustc'), '-L', f'native={ok_lib}', '-l', 'static:=ok',
+                  '-o', str(w / 'r7_emod'), str(self.hello_rs)], ()),
+            ):
+                if pfds:
+                    os.lseek(ev_fd, 0, os.SEEK_SET)
+                r, hits = self.run_cmd(argv, pass_fds=pfds)
+                self.assertNotEqual(r.returncode, 0, (label, r.stderr))
+                self.assertEqual(hits, [], (label, hits))
+                self.assertIn('refused', r.stderr, (label, r.stderr))
+            # BLOCK-R7-1 -o rows with stdout redirected to a regular file (so realpath('/proc/self/fd/1')
+            # resolves to the regular file inside the workspace, not under /proc).
+            for label, out_arg, cap_name in (
+                ('cc -o r/../proc/self/fd/1 (stdout=file)', 'r/../proc/self/fd/1', 'r8_cap1.bin'),
+                ('cc -o lnk_proc_out (stdout=file)', 'lnk_proc_out', 'r8_cap2.bin'),
+            ):
+                cap = w / cap_name
+                r, hits = self.run_cmd([str(bin_dir / 'cc'), '-static', str(self.hello_c), '-o', out_arg],
+                                       stdout_file=cap)
+                self.assertNotEqual(r.returncode, 0, (label, r.stderr))
+                self.assertEqual(hits, [], (label, hits))
+                self.assertIn('refused', r.stderr, (label, r.stderr))
+                self.assertEqual(cap.stat().st_size, 0, (label, 'wrote bytes through fd 1'))
+            # Independent unit check of the (st_dev, st_ino) + ' (deleted)' decoy check in
+            # toolroot-args.py: even if check_not_proc_or_dev were bypassed (modeling a procfs
+            # mounted elsewhere), check_input refuses /proc/self/fd/N + decoy by both the
+            # ' (deleted)' check and the fstat (st_dev, st_ino) identity mismatch.
+            spec = _iu.spec_from_file_location('toolroot_args_r8', str(bin_dir / 'toolroot-args.py'))
+            ta_mod = _iu.module_from_spec(spec)
+            spec.loader.exec_module(ta_mod)
+            real_root = str(self.REAL.resolve())
+            ta_mod.ALLOWED_ROOTS = (real_root, str(w.resolve()))
+            orig_walk = ta_mod.check_not_proc_or_dev
+            orig_id = ta_mod.check_stat_identity
+            try:
+                ta_mod.check_not_proc_or_dev = lambda *a, **kw: None
+                with self.assertRaises(ta_mod.Refused) as ctx1:
+                    ta_mod.check_input(real_root, f'/proc/self/fd/{ev_fd}', 'input')
+                self.assertIn('deleted', str(ctx1.exception))
+                # Also verify pure (st_dev, st_ino) mismatch when realpath does not end in
+                # ' (deleted)', testing both check_stat_identity and check_input's fstat check.
+                ev_live = w / 'ev_live'
+                ev_live.write_text(f'GROUP ( {host_libc} )\n', encoding='ascii')
+                live_fd = os.open(ev_live, os.O_RDONLY)
+                ev_live.unlink()
+                ev_live.write_bytes(b'!<arch>\n')
+                try:
+                    orig_rp = ta_mod.os.path.realpath
+                    ta_mod.os.path.realpath = lambda p, *a, **kw: (
+                        str(ev_live) if str(p) == f'/proc/self/fd/{live_fd}' else orig_rp(p, *a, **kw)
+                    )
+                    try:
+                        with self.assertRaises(ta_mod.Refused) as ctx2:
+                            ta_mod.check_input(real_root, f'/proc/self/fd/{live_fd}', 'input')
+                        self.assertIn('identity mismatch', str(ctx2.exception))
+                        ta_mod.check_stat_identity = lambda *a, **kw: None
+                        with self.assertRaises(ta_mod.Refused) as ctx3:
+                            ta_mod.check_input(real_root, f'/proc/self/fd/{live_fd}', 'input')
+                        self.assertIn('identity mismatch', str(ctx3.exception))
+                    finally:
+                        ta_mod.os.path.realpath = orig_rp
+                finally:
+                    os.close(live_fd)
+            finally:
+                ta_mod.check_not_proc_or_dev = orig_walk
+                ta_mod.check_stat_identity = orig_id
+            # Positive controls: exact literal /dev/null still works for kbuild cc input and cc -o,
+            # and a normal workspace relative symlink + '..' still compiles cleanly.
+            r, hits = self.run_cmd([str(bin_dir / 'cc'), '-c', '-x', 'c', '/dev/null', '-o', '/dev/null'])
+            self.assertEqual((r.returncode, hits), (0, []), r.stderr)
+            sub_dir = w / 'ok_sub'
+            sub_dir.mkdir()
+            (sub_dir / 'ok_link').symlink_to(str(sub_dir))
+            r, hits = self.run_cmd([str(bin_dir / 'cc'), '-static', 'ok_sub/ok_link/../hello.c', '-o', str(w / 'r8_ok')])
+            self.assertEqual((r.returncode, hits), (0, []), r.stderr)
+        finally:
+            os.close(ev_fd)
+
+    @unittest.skipUnless(DRIVER.is_file() and (REAL / 'host-run/usr/bin/python3.13').is_file()
+                         and (REAL / 'usr/bin/rustc').is_file() and KRUST.is_file(),
+                         'the Debian tool root is incomplete (run sh tools/fetch-toolroot.sh)')
+    def test_toolroot_inside_branches_newlines_and_env_isolation(self):
+        """Exercise every branch of toolroot_inside (cd -P dir, cd -P non-symlink file,
+        /usr/bin/readlink -e, Landlock rc=126 host-run python3.13 fallback, and both failing)
+        under both dash and bash, including trailing-newline sibling escapes (B-1), root '/'
+        handling (N-4), and ignoring inherited internal shell variables in toolroot-select.sh
+        and every compiler wrapper (B-2)."""
+        w = self.work
+        real_root = self.REAL.resolve()
+        select_sh = ROOT / 'tools/toolroot-select.sh'
+        jail_py = ROOT / 'tools/toolroot-bin/toolroot-jail.py'
+        bin_dir = ROOT / 'tools/toolroot-bin'
+
+        # Fixture root for B-1 (trailing-newline sibling) and N-7 (dir/file/symlink/broken branches).
+        r2 = w / 'R2'
+        r2_nl = w / 'R2\n'
+        r2_f_nl = w / 'R2_f\n'
+        outside = w / 'outside'
+        (r2 / 'sub').mkdir(parents=True)
+        (r2 / 'usr/lib/x86_64-linux-gnu').mkdir(parents=True)
+        r2_nl.mkdir()
+        outside.mkdir()
+        r2_f_nl.write_text('outside-nl-file\n', encoding='ascii')
+        (outside / 'out.txt').write_text('outside\n', encoding='ascii')
+        (r2 / 'plain.txt').write_text('inside\n', encoding='ascii')
+        (r2 / 'sub/in.txt').write_text('inside-sub\n', encoding='ascii')
+        (r2 / 'dir_in').symlink_to('sub')
+        (r2 / 'dir_out').symlink_to(outside)
+        (r2 / 'dir_nl').symlink_to('../R2\n')
+        (r2 / 'file_in').symlink_to('plain.txt')
+        (r2 / 'file_out').symlink_to(outside / 'out.txt')
+        (r2 / 'file_nl').symlink_to('../R2_f\n')
+        (r2 / 'broken_link').symlink_to('does-not-exist')
+        # Exact B-1 reproduction: R2/usr/bin -> ../../R2\n with an executable readelf outside.
+        marker = w / 'b1-marker'
+        bad_re = r2_nl / 'x86_64-linux-gnu-readelf'
+        bad_re.write_text(f'#!/bin/sh\necho OUTSIDE-READELF-RAN > "{marker}"\nexit 0\n', encoding='ascii')
+        bad_re.chmod(0o755)
+        decoy_re = r2 / 'x86_64-linux-gnu-readelf'
+        decoy_re.write_text('#!/bin/sh\nexit 0\n', encoding='ascii')
+        decoy_re.chmod(0o755)
+        (r2 / 'usr/bin').symlink_to('../../R2\n')
+        probe = w / 'probe.elf'
+        probe.write_bytes(b'\x7fELF')
+
+        # Real-Landlock child helper mirroring the reviewer's ll.py (allows EXECUTE only for
+        # allowed paths, excluding /usr/bin/readlink so readlink returns rc=126).
+        ll_helper = w / 'll_exec.py'
+        ll_helper.write_text(
+            'import importlib.util, os, sys\n'
+            'spec = importlib.util.spec_from_file_location("tj", sys.argv[1])\n'
+            'tj = importlib.util.module_from_spec(spec); spec.loader.exec_module(tj)\n'
+            'tj.apply_landlock("ll_test", [p for p in sys.argv[2].split(":") if p])\n'
+            'os.execv(sys.argv[3], sys.argv[3:])\n',
+            encoding='ascii',
+        )
+        # Minimal root WITH host-run python3.13 and symlinks (for Landlock rc=126 branch tests).
+        ll_root = w / 'LLR'
+        attach_host_run_python(ll_root)
+        (ll_root / 'plain.txt').write_text('ok\n', encoding='ascii')
+        (ll_root / 'in_link').symlink_to('plain.txt')
+        (ll_root / 'out_link').symlink_to(outside / 'out.txt')
+        (ll_root / 'nl_link').symlink_to('../R2_f\n')
+        (ll_root / 'bad_link').symlink_to('missing')
+        # Minimal root WITHOUT host-run (for "both readlink and python fallback failing" branch).
+        nohr_root = w / 'NOHR'
+        nohr_root.mkdir()
+        (nohr_root / 'plain.txt').write_text('ok\n', encoding='ascii')
+        (nohr_root / 'in_link').symlink_to('plain.txt')
+
+        shells = [sh for sh in ('/bin/dash', '/bin/bash') if Path(sh).is_file()]
+        self.assertEqual(len(shells), 2, 'expected both /bin/dash and /bin/bash')
+
+        for sh_bin in shells:
+            # 1) B-1 & N-7 unjailed branches: cd -P dir, cd -P non-symlink file, /usr/bin/readlink -e.
+            marker.unlink(missing_ok=True)
+            script_unjailed = (
+                '. "$1"; WL_TOOLROOT_SELECTED=$2\n'
+                'chk() {\n'
+                '    toolroot_real=\n'
+                '    if toolroot_inside "$1" x 2>/dev/null; then rc=0; else rc=1; fi\n'
+                '    printf "CASE %s %s %s\\n" "$1" "$rc" "$(printf "%s" "$toolroot_real" | tr "\\n" "!")"\n'
+                '}\n'
+                'for p in sub dir_in dir_out dir_nl plain.txt sub/in.txt usr/bin/x86_64-linux-gnu-readelf '
+                '         file_in file_out file_nl broken_link; do chk "$p"; done\n'
+                'toolroot_program usr/bin/x86_64-linux-gnu-readelf readelf 2>/dev/null; echo "PROG_RC=$?"\n'
+                'toolroot_static_program "$3" 2>/dev/null; echo "STATIC_RC=$?"\n'
+                'toolroot_library dir_nl libdir 2>/dev/null; echo "LIB_RC=$?"\n'
+                '# N-4 & N-3: call real toolroot_inside and real toolroot_python_prepare on root "/".\n'
+                'WL_TOOLROOT_SELECTED=/\n'
+                'toolroot_inside bin/sh sh 2>/dev/null; echo "ROOT_INSIDE_SH_RC=$?"\n'
+                'toolroot_inside usr/bin/env env 2>/dev/null; echo "ROOT_INSIDE_ENV_RC=$?"\n'
+                'prep_err=$( (toolroot_library() { printf "/host-run\\n"; }; toolroot_python_prepare) 2>&1 )\n'
+                'echo "ROOT_PREP_RC=$? ROOT_PREP_ERR=$prep_err"\n'
+            )
+            r = subprocess.run([sh_bin, '-c', script_unjailed, 't', str(select_sh), str(r2), str(probe)],
+                               env={'HOME': os.environ['HOME'], 'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'},
+                               text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False)
+            self.assertEqual(r.returncode, 0, (sh_bin, r.stderr, r.stdout))
+            self.assertFalse(marker.exists(), (sh_bin, 'B-1 outside readelf ran'))
+            lines = dict(ln.split(' ', 2)[1:3] for ln in r.stdout.splitlines() if ln.startswith('CASE '))
+            self.assertTrue(lines['sub'].startswith('0 '), (sh_bin, lines))
+            self.assertTrue(lines['dir_in'].startswith('0 '), (sh_bin, lines))
+            self.assertTrue(lines['dir_out'].startswith('1 '), (sh_bin, lines))
+            self.assertTrue(lines['dir_nl'].startswith('1 '), (sh_bin, lines))
+            self.assertTrue(lines['plain.txt'].startswith('0 '), (sh_bin, lines))
+            self.assertTrue(lines['sub/in.txt'].startswith('0 '), (sh_bin, lines))
+            self.assertTrue(lines['usr/bin/x86_64-linux-gnu-readelf'].startswith('1 '), (sh_bin, lines))
+            self.assertTrue(lines['file_in'].startswith('0 '), (sh_bin, lines))
+            self.assertTrue(lines['file_out'].startswith('1 '), (sh_bin, lines))
+            self.assertTrue(lines['file_nl'].startswith('1 '), (sh_bin, lines))
+            self.assertTrue(lines['broken_link'].startswith('1 '), (sh_bin, lines))
+            self.assertIn('PROG_RC=1', r.stdout, (sh_bin, r.stdout))
+            self.assertIn('STATIC_RC=1', r.stdout, (sh_bin, r.stdout))
+            self.assertIn('LIB_RC=1', r.stdout, (sh_bin, r.stdout))
+            self.assertIn('ROOT_INSIDE_SH_RC=0', r.stdout, (sh_bin, r.stdout))
+            self.assertIn('ROOT_INSIDE_ENV_RC=0', r.stdout, (sh_bin, r.stdout))
+            self.assertIn('ROOT_PREP_RC=1', r.stdout, (sh_bin, r.stdout))
+            self.assertIn('has no host-run/MANIFEST', r.stdout, (sh_bin, r.stdout))
+            self.assertNotIn('resolves outside /', r.stdout, (sh_bin, r.stdout))
+
+            # 2) B-2 & N-7 inside real Landlock jail (blocking /usr/bin/readlink -> rc=126):
+            #    - Poisoned inherited toolroot_* env vars are ignored on real_root;
+            #    - Python fallback resolves inside links and refuses outside / trailing-newline / broken links;
+            #    - Root without host-run fails closed (both readlink and python fallback failing).
+            allow = ':'.join((str(real_root), str(ll_root), '/lib64/ld-linux-x86-64.so.2',
+                              '/bin/sh', '/bin/dash', '/bin/bash'))
+            script_jailed = (
+                '/usr/bin/readlink -e / >/dev/null 2>&1; echo "READLINK_RC=$?"\n'
+                '. "$1"\n'
+                'WL_TOOLROOT_SELECTED=$2\n'
+                'toolroot_real=\n'
+                'if toolroot_inside usr/bin/x86_64-linux-gnu-ld ld 2>/dev/null; then rc=0; else rc=1; fi\n'
+                'printf "REAL_LD %s %s\\n" "$rc" "$toolroot_real"\n'
+                'printf "PY_USED %s %s\\n" "${toolroot_py_bin:-}" "${toolroot_py_loader:-}"\n'
+                'WL_TOOLROOT_SELECTED=$3\n'
+                'for p in in_link out_link nl_link bad_link; do\n'
+                '    toolroot_real=\n'
+                '    if toolroot_inside "$p" x 2>/dev/null; then rc=0; else rc=1; fi\n'
+                '    printf "LLR %s %s [%s]\\n" "$p" "$rc" "$toolroot_real"\n'
+                'done\n'
+                'WL_TOOLROOT_SELECTED=$4\n'
+                'toolroot_real=\n'
+                'if toolroot_inside in_link x 2>/dev/null; then rc=0; else rc=1; fi\n'
+                'printf "NOHR %s [%s]\\n" "$rc" "$toolroot_real"\n'
+            )
+            poisoned = {
+                'HOME': os.environ['HOME'],
+                'PATH': '/usr/bin:/bin',
+                'LC_ALL': 'C',
+                'toolroot_py_bin': sys.executable,
+                'toolroot_py_loader': '/lib64/ld-linux-x86-64.so.2',
+                'toolroot_py_libs': '/usr/lib/x86_64-linux-gnu',
+                'toolroot_py_hphys': '/usr',
+                'toolroot_py_ready': '1',
+                'toolroot_py_root': str(real_root),
+                'toolroot_inside_py': '1',
+                'toolroot_real': '/etc/passwd',
+            }
+            r = subprocess.run([sys.executable, '-B', str(ll_helper), str(jail_py), allow,
+                                sh_bin, '-c', script_jailed, 'j',
+                                str(select_sh), str(real_root), str(ll_root), str(nohr_root)],
+                               env=poisoned, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               timeout=60, check=False)
+            self.assertEqual(r.returncode, 0, (sh_bin, r.stderr, r.stdout))
+            self.assertIn('READLINK_RC=126', r.stdout, (sh_bin, r.stdout))
+            self.assertIn(f'REAL_LD 0 {real_root}/usr/bin/x86_64-linux-gnu-ld.bfd', r.stdout, (sh_bin, r.stdout))
+            self.assertIn(
+                f'PY_USED {real_root}/host-run/usr/bin/python3.13 '
+                f'{real_root}/host-run/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2',
+                r.stdout, (sh_bin, r.stdout))
+            self.assertIn(f'LLR in_link 0 [{ll_root.resolve()}/plain.txt]', r.stdout, (sh_bin, r.stdout))
+            self.assertIn('LLR out_link 1 [', r.stdout, (sh_bin, r.stdout))
+            self.assertIn('LLR nl_link 1 [', r.stdout, (sh_bin, r.stdout))
+            self.assertIn('LLR bad_link 1 []', r.stdout, (sh_bin, r.stdout))
+            self.assertIn('NOHR 1 []', r.stdout, (sh_bin, r.stdout))
+
+        # 3) B-2 wrapper state isolation: poisoned internal variables inherited from the caller's
+        #    environment are ignored by cc, ar, rustc, and cargo-kernel.
+        fake_py = w / 'fake_py'
+        fake_py.write_text(f'#!/bin/sh\necho "TRAP fake_py $*" >> "{self.log}"\nexit 0\n', encoding='ascii')
+        fake_py.chmod(0o755)
+        wrapper_poison = {
+            'toolroot_py_bin': str(fake_py),
+            'toolroot_py_loader': '/lib64/ld-linux-x86-64.so.2',
+            'toolroot_py_libs': '/usr/lib/x86_64-linux-gnu',
+            'toolroot_py_hphys': '/usr',
+            'toolroot_py_ready': '1',
+            'toolroot_py_root': str(real_root),
+            'toolroot_inside_py': '1',
+            'host_link': '1',
+            'listed': '1',
+            'clippy': '1',
+            'is_kernel': '1',
+            'dynamic': '1',
+            'prefix': 'bad/',
+            'driver': str(self.trap / 'gcc'),
+            'program': str(self.trap / 'ar'),
+            'krustc': str(self.trap / 'rustc'),
+        }
+        # cc ignores host_link=1 (only WL_HOST_LINK=1 routes to machine compiler) and poisoned toolroot_py_*.
+        r, hits = self.run_cmd([str(bin_dir / 'cc'), '-o', str(w / 'b2_cc'), str(self.hello_c)], wrapper_poison)
+        self.assertEqual((r.returncode, hits), (0, []), (r.stderr, hits))
+        self.assertNotIn('dynamic link by the machine', r.stderr)
+        # ar ignores listed=1 on a root without MANIFEST.
+        no_man = minimal_jail_root(w / 'no_manifest_ar')
+        (no_man / 'MANIFEST').unlink()
+        r, hits = self.run_cmd([str(bin_dir / 'ar'), '--version'], dict(wrapper_poison, WL_TOOLROOT=str(no_man)))
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(hits, [], hits)
+        self.assertIn('lists no binutils-x86-64-linux-gnu', r.stderr)
+        # rustc ignores is_kernel=1, prefix=bad/, driver=/usr/bin/gcc, and poisoned toolroot_py_*.
+        r, hits = self.run_cmd([str(bin_dir / 'rustc'), '--way-resolve'], wrapper_poison)
+        self.assertEqual((r.returncode, hits), (0, []), r.stderr)
+        self.assertEqual(r.stdout.strip(), str((real_root / 'usr/bin/rustc').resolve()))
+        # cargo-kernel ignores clippy=1, krustc=/usr/bin/rustc, and poisoned toolroot_py_*.
+        r, hits = self.run_cmd(
+            [str(bin_dir / 'cargo-kernel'), 'build', '--offline', '--manifest-path', str(self.crate / 'Cargo.toml')],
+            dict(wrapper_poison, CARGO_TARGET_DIR=str(w / 't_b2_cargo')), cwd=self.crate)
+        self.assertEqual((r.returncode, hits), (0, []), (r.stderr, hits))
+        # Poisoned toolroot_py_* cannot bypass a missing host-run on any wrapper.
+        r, hits = self.run_cmd([str(bin_dir / 'cc'), '-c', '-o', str(w / 'b2_nohr.o'), str(self.hello_c)],
+                               dict(wrapper_poison, WL_TOOLROOT=str(nohr_root), toolroot_py_root=str(nohr_root)))
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(hits, [], ('poisoned toolroot_py_bin ran:', hits))
+
+        # 4) B-1 library-folder trailing-newline capture (r2 fx4 / fx6) under dash and bash:
+        #    usr/lib/x86_64-linux-gnu -> L\n (inside root) while usr/lib/L -> outside folder.
+        #    Neither toolroot_static_program (live real readelf + LD_DEBUG=libs) nor
+        #    tools/toolroot-bin/openssl may strip '\n' and load from outside.
+        fx_g = w / 'FX_G'
+        fx_gout = w / 'FX_GOUT/lib'
+        (fx_g / 'usr/bin').mkdir(parents=True)
+        (fx_g / 'usr/lib/L\n').mkdir(parents=True)
+        fx_gout.mkdir(parents=True)
+        _copy_entry(real_root / 'usr/bin/x86_64-linux-gnu-readelf', fx_g / 'usr/bin/x86_64-linux-gnu-readelf')
+        for pat in ('libctf-nobfd.so.0*', 'libz.so.1*', 'libzstd.so.1*', 'libsframe.so.1*'):
+            for lib in (real_root / 'usr/lib/x86_64-linux-gnu').glob(pat):
+                _copy_entry(lib, fx_gout / lib.name)
+        (fx_g / 'usr/lib/x86_64-linux-gnu').symlink_to('L\n')
+        (fx_g / 'usr/lib/L').symlink_to(fx_gout)
+        static_elf = w / 'fx_static_elf'
+        r_st, hits_st = self.run_cmd([str(bin_dir / 'cc'), '-static', '-o', str(static_elf), str(self.hello_c)])
+        self.assertEqual((r_st.returncode, hits_st), (0, []), r_st.stderr)
+
+        fx_o = w / 'FX_O'
+        fx_oout = w / 'FX_OOUT/lib'
+        (fx_o / 'usr/bin').mkdir(parents=True)
+        (fx_o / 'usr/lib/L\n').mkdir(parents=True)
+        (fx_o / 'etc/ssl').mkdir(parents=True)
+        (fx_o / 'etc/ssl/openssl.cnf').write_text('# test\n', encoding='ascii')
+        (fx_o / 'MANIFEST').write_text('openssl 0 amd64 0\n', encoding='ascii')
+        fx_oout.mkdir(parents=True)
+        (fx_o / 'usr/lib/x86_64-linux-gnu').symlink_to('L\n')
+        (fx_o / 'usr/lib/L').symlink_to(fx_oout)
+        ssl_ld_file = w / 'fx_o_ldpath'
+        (fx_o / 'usr/bin/openssl').write_text(
+            f'#!/bin/sh\nprintf "%s" "$LD_LIBRARY_PATH" > "{ssl_ld_file}"\necho fake-openssl\n',
+            encoding='ascii')
+        (fx_o / 'usr/bin/openssl').chmod(0o755)
+
+        for sh_bin in shells:
+            # Phase A: libs exist ONLY outside (FX_GOUT/lib), NOT in FX_G/usr/lib/L\n.
+            # toolroot_static_program must NEVER load from FX_GOUT/lib.
+            r = subprocess.run(
+                [sh_bin, '-c',
+                 '. "$1"; WL_TOOLROOT_SELECTED=$2; LD_DEBUG=libs toolroot_static_program "$3"; echo "ST_RC=$?"',
+                 'fx4', str(select_sh), str(fx_g), str(static_elf)],
+                env={'HOME': os.environ['HOME'], 'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'},
+                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False)
+            combined = r.stdout + r.stderr
+            self.assertNotIn('FX_GOUT', combined, (sh_bin, 'readelf loaded from outside folder:', combined))
+            self.assertNotIn(f'{fx_g.resolve()}/usr/lib/L/', combined, (sh_bin, combined))
+
+            # Phase B: now copy libs into FX_G/usr/lib/L\n (inside) too -> static check succeeds
+            # and LD_DEBUG=libs loads ONLY from FX_G/usr/lib/L\n, never FX_GOUT/lib.
+            for pat in ('libctf-nobfd.so.0*', 'libz.so.1*', 'libzstd.so.1*', 'libsframe.so.1*'):
+                for lib in (real_root / 'usr/lib/x86_64-linux-gnu').glob(pat):
+                    _copy_entry(lib, fx_g / 'usr/lib/L\n' / lib.name)
+            r2_ok = subprocess.run(
+                [sh_bin, '-c',
+                 '. "$1"; WL_TOOLROOT_SELECTED=$2; LD_DEBUG=libs toolroot_static_program "$3"; echo "ST_RC=$?"',
+                 'fx4b', str(select_sh), str(fx_g), str(static_elf)],
+                env={'HOME': os.environ['HOME'], 'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'},
+                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False)
+            combined2 = r2_ok.stdout + r2_ok.stderr
+            self.assertIn('ST_RC=0', r2_ok.stdout, (sh_bin, combined2))
+            self.assertNotIn('FX_GOUT', combined2, (sh_bin, combined2))
+            self.assertNotIn(f'{fx_g.resolve()}/usr/lib/L/', combined2, (sh_bin, combined2))
+            # Remove inside libs again so next shell tests Phase A cleanly.
+            for p in (fx_g / 'usr/lib/L\n').iterdir():
+                p.unlink()
+
+            # openssl wrapper under dash and bash preserves trailing newline in LD_LIBRARY_PATH.
+            ssl_ld_file.unlink(missing_ok=True)
+            r_ssl = subprocess.run(
+                [sh_bin, str(bin_dir / 'openssl'), 'version'],
+                env={'HOME': os.environ['HOME'], 'PATH': '/usr/bin:/bin', 'LC_ALL': 'C',
+                     'WL_TOOLROOT': str(fx_o)},
+                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False)
+            self.assertEqual(r_ssl.returncode, 0, (sh_bin, r_ssl.stderr, r_ssl.stdout))
+            self.assertEqual(ssl_ld_file.read_text(encoding='utf-8'), f'{fx_o.resolve()}/usr/lib/L\n',
+                             (sh_bin, 'openssl stripped trailing newline from LD_LIBRARY_PATH'))
+
+        # 5) N-5: exported bash functions (BASH_FUNC_cd%%, pwd%%, readlink%%, command%%, echo%%,
+        #    printf%%) are cleared on source and cannot steer toolroot-select.sh.
+        bf_marker = w / 'bash-func-hijacked'
+        bf_env = {
+            'HOME': os.environ['HOME'],
+            'PATH': '/usr/bin:/bin',
+            'LC_ALL': 'C',
+            'WL': str(ROOT),
+            'WL_TOOLROOT': str(real_root),
+            'BASH_FUNC_cd%%': f'() {{ echo cd >> "{bf_marker}"; }}',
+            'BASH_FUNC_pwd%%': f'() {{ echo pwd >> "{bf_marker}"; echo "{real_root}"; }}',
+            'BASH_FUNC_readlink%%': f'() {{ echo readlink >> "{bf_marker}"; echo "{real_root}/fake"; }}',
+            'BASH_FUNC_command%%': f'() {{ echo command >> "{bf_marker}"; }}',
+            'BASH_FUNC_echo%%': f'() {{ : >> "{bf_marker}"; }}',
+            'BASH_FUNC_printf%%': f'() {{ : >> "{bf_marker}"; }}',
+        }
+        r_bf = subprocess.run(
+            ['/bin/bash', '-c',
+             '. "$WL/tools/toolroot-select.sh"\n'
+             'toolroot_select || exit 1\n'
+             'toolroot_inside usr/bin/x86_64-linux-gnu-ld ld || exit 1\n'
+             'lib=$(toolroot_library usr/lib/x86_64-linux-gnu lib && echo .) || exit 1\n'
+             'lib=${lib%?}; lib=${lib%?}\n'
+             'printf "BF_OK %s %s\\n" "$toolroot_real" "$lib"\n'],
+            env=bf_env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False)
+        self.assertEqual(r_bf.returncode, 0, (r_bf.stderr, r_bf.stdout))
+        self.assertFalse(bf_marker.exists(), 'exported bash function hijacked toolroot-select.sh')
+        self.assertIn(f'BF_OK {real_root}/usr/bin/x86_64-linux-gnu-ld.bfd {real_root}/usr/lib/x86_64-linux-gnu',
+                      r_bf.stdout)
+
+        # 6) N-6: cargo-kernel removes its temporary local/tmp/cargo-kernel/home.* folder on exit
+        #    for both successful builds and refused manifests.
+        ck_base = ROOT / 'local/tmp/cargo-kernel'
+        before_homes = set(ck_base.glob('home.*')) if ck_base.is_dir() else set()
+        r_ck_ok, hits_ck = self.run_cmd(
+            [str(bin_dir / 'cargo-kernel'), 'build', '--offline', '--manifest-path', str(self.crate / 'Cargo.toml')],
+            {'CARGO_TARGET_DIR': str(w / 't_n6_ok')}, cwd=self.crate)
+        self.assertEqual((r_ck_ok.returncode, hits_ck), (0, []), r_ck_ok.stderr)
+        after_ok = set(ck_base.glob('home.*')) if ck_base.is_dir() else set()
+        self.assertEqual(after_ok - before_homes, set(), f'cargo-kernel left home.* on success: {after_ok - before_homes}')
+        bad_crate = w / 'bad_n6_crate'
+        (bad_crate / 'src').mkdir(parents=True)
+        (bad_crate / 'Cargo.toml').write_text(
+            'cargo-features = ["profile-rustflags"]\n[package]\nname = "badn6"\nversion = "0.1.0"\nedition = "2021"\n',
+            encoding='ascii')
+        (bad_crate / 'src/lib.rs').write_text('pub fn x() -> u32 { 1 }\n', encoding='ascii')
+        r_ck_bad, hits_ck_bad = self.run_cmd(
+            [str(bin_dir / 'cargo-kernel'), 'build', '--offline', '--manifest-path', str(bad_crate / 'Cargo.toml')],
+            {'CARGO_TARGET_DIR': str(w / 't_n6_bad')}, cwd=bad_crate)
+        self.assertNotEqual(r_ck_bad.returncode, 0, r_ck_bad.stderr)
+        self.assertEqual(hits_ck_bad, [], hits_ck_bad)
+        after_bad = set(ck_base.glob('home.*')) if ck_base.is_dir() else set()
+        self.assertEqual(after_bad - before_homes, set(), f'cargo-kernel left home.* on refusal: {after_bad - before_homes}')
+
+    @unittest.skipUnless((REAL / 'host-run/usr/bin/python3.13').is_file()
+                         and (REAL / 'usr/bin/x86_64-linux-gnu-readelf').is_file(),
+                         'the Debian tool root is incomplete (run sh tools/fetch-toolroot.sh)')
+    def test_no_test_hardlinks_shared_tool_root(self):
+        """Project rule (B-3, strengthened per N-1): no test may create a hard link to any file
+        under the shared tool root. Verifies (1) widened static scan of every tracked test source
+        (catching cp hard-link flags, Python link helpers and copytree copy functions, non-symbolic
+        link commands in shell and Python, and link-dest flags) with exact per-file allowlist
+        checks, and (2) live full-inode-set comparison covering every file copied by
+        minimal_jail_root and stand_in_readelf."""
+        # 1) Widened static scan across all tracked tests/ files.
+        cp_hardlink = re.compile(
+            r"""(?:\bcp\s+(?:-[a-zA-Z0-9-]+\s+)*(?:-[a-zA-Z]*l[a-zA-Z]*\b|--link\b)"""
+            r"""|['"]cp['"]\s*,\s*(?:['"][^'"]+['"]\s*,\s*)*['"](?:-[a-zA-Z]*l[a-zA-Z]*|--link)['"])"""
+        )
+        os_link_re = re.compile(
+            r"""(?:\bos\.link\b|\bfrom\s+os\s+import\b[^#\n]*\blink\b|\.hardlink_to\s*\("""
+            r"""|copy_function\s*=\s*[^,\)\n]*\blink\b)"""
+        )
+        shell_ln_re = re.compile(
+            r"""(?:(?:^|[;&|(]|\b(?:then|do|else))\s*ln\s+(?!-[a-zA-Z]*s[a-zA-Z]*\b|--symbolic\b)"""
+            r"""|\bos\.system\s*\(\s*['"]ln\s+(?!-[a-zA-Z]*s[a-zA-Z]*\b|--symbolic\b)"""
+            r"""|['"]ln['"]\s*,(?!\s*['"](?:-[a-zA-Z]*s[a-zA-Z]*|--symbolic)['"]))"""
+        )
+        link_dest_re = re.compile(r'--link' + r'-dest\b')
+
+        def scan_line(line):
+            hits = []
+            if cp_hardlink.search(line):
+                hits.append('cp hard-link')
+            if os_link_re.search(line):
+                hits.append('python link')
+            if shell_ln_re.search(line):
+                hits.append('non-symbolic ln')
+            if link_dest_re.search(line):
+                hits.append('link-dest')
+            return hits
+
+        # Self-controls covering every pattern (N-1 / reviewer r2 scan.py).
+        for sample in (
+            'cp -' + 'al "$R" "$D"',
+            "subprocess.run(['cp', '-a" + "l', str(a), str(b)])",
+            "subprocess.run(['cp', '-a', '-" + "l', str(a), str(b)])",
+            'cp -a --' + 'link "$R" "$D"',
+            'cp --archive --' + 'link "$R" "$D"',
+            'os.' + 'link(src, dst)',
+            'shutil.copytree(a, b, copy_' + 'function=os.' + 'link)',
+            'dst.hard' + 'link_to(src)',
+            'from os ' + 'import ' + 'link as hl',
+            'l' + 'n "$R/x" "$D/x"',
+            'if true; then ' + 'l' + 'n "$a" "$b"; fi',
+            "subprocess.run(['l" + "n', str(a), str(b)])",
+            "os.system('l" + "n %s %s' % (a, b))",
+            '--link' + '-dest="$R"',
+        ):
+            self.assertTrue(scan_line(sample), f'hard-link guard missed: {sample!r}')
+        for benign in (
+            'ln -s foo bar',
+            'ln -sfn foo bar',
+            "subprocess.run(['ln', '-s', a, b])",
+            'cp -a src dst',
+        ):
+            self.assertFalse(scan_line(benign), f'hard-link guard false positive on: {benign!r}')
+
+        # Exact per-file counts for the unrelated non-toolroot tests that intentionally test
+        # hard-link refusal on scratch files/images (never any file of the shared tool root).
+        allowed_counts = {
+            'tests/way-tools/readback_test.py': ('python link', 2),
+            'tests/way-tools/clean_machine_test.py': ('python link', 1),
+            'tests/way-release/audit-test.py': ('python link', 2),
+            'tests/way-image/shipped_qcow2_test.py': ('python link', 1),
+            'tests/way-reprobuild/selftest.py': ('python link', 1),
+            'tests/way-tools/run.sh': ('non-symbolic ln', 2),
+        }
+        toolroot_words = re.compile(r'toolroot|host[-_]run|HOST_RUN|REAL_ROOT|\bREAL\b', re.IGNORECASE)
+
+        tracked = subprocess.check_output(['git', '-C', str(ROOT), 'ls-files', '--', 'tests'], text=True).splitlines()
+        bad = []
+        seen_allowed = {}
+        for rel in tracked:
+            path = ROOT / rel
+            if not path.is_file():
+                continue
+            try:
+                text = path.read_text(encoding='utf-8')
+            except UnicodeDecodeError:
+                continue
+            for lineno, line in enumerate(text.splitlines(), 1):
+                stripped = line.lstrip()
+                if stripped.startswith('#'):
+                    continue
+                kinds = scan_line(line)
+                if not kinds:
+                    continue
+                allow = allowed_counts.get(rel)
+                if allow and kinds == [allow[0]] and not toolroot_words.search(line):
+                    seen_allowed[rel] = seen_allowed.get(rel, 0) + 1
+                    continue
+                bad.append(f'{rel}:{lineno}: {", ".join(kinds)}: {stripped[:100]}')
+        for rel, (_, want_n) in allowed_counts.items():
+            got_n = seen_allowed.get(rel, 0)
+            if got_n != want_n:
+                bad.append(f'{rel}: expected {want_n} allowlisted scratch hard-link lines, found {got_n}')
+        self.assertEqual(bad, [], 'hard-link guard violations in tests:\n' + '\n'.join(bad))
+
+        # 2) Live full-inode-set check covering EVERY file copied by minimal_jail_root and
+        #    stand_in_readelf while the fixtures exist on disk (N-1).
+        import stat
+        real_root = self.REAL.resolve()
+        shared_inodes = set()
+        for dirpath, _dirnames, filenames in os.walk(real_root):
+            for fn in filenames:
+                fp = os.path.join(dirpath, fn)
+                st = os.lstat(fp)
+                if stat.S_ISREG(st.st_mode):
+                    shared_inodes.add((st.st_dev, st.st_ino))
+        self.assertGreater(len(shared_inodes), 1000, 'expected full shared-root inode set')
+
+        live_root = minimal_jail_root(self.work / 'live_copy_check')
+        stand_in_readelf(live_root)
+        checked = 0
+        for dirpath, _dirnames, filenames in os.walk(live_root):
+            for fn in filenames:
+                fp = os.path.join(dirpath, fn)
+                st = os.lstat(fp)
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                checked += 1
+                rel = os.path.relpath(fp, live_root)
+                self.assertNotIn((st.st_dev, st.st_ino), shared_inodes,
+                                 f'{rel} shares inode with shared tool root')
+                self.assertEqual(st.st_nlink, 1, f'{rel} has st_nlink={st.st_nlink} != 1')
+        self.assertGreaterEqual(checked, 500, f'expected full copied fixture walk, checked only {checked} files')
+
+    def test_no_path_capture_strips_trailing_newlines(self):
+        """Static guard (Round 10 B-1): every $(...) or backtick capture of a toolroot_* path
+        helper, pwd -P, readlink, or realpath used as a path in tracked tools/ and tests/ shell
+        files must keep trailing newlines with a sentinel ('&& echo .', '&& printf .', or Python
+        '\\n.\\n')."""
+        path_cmd_re = re.compile(
+            r'(?:\b(?:toolroot_(?:program|library|run_inside|run_physical|run_resolve|machine_program)'
+            r'|pwd\s+-P|readlink|realpath)\b|--way-resolve\b)'
+        )
+        sentinel_re = re.compile(r'(?:&&\s*(?:echo|printf)\s+\.|\\n\.\\n)')
+
+        def extract_captures(line):
+            """Extract every $(...) (balanced parens) and `...` substitution on a line."""
+            caps = []
+            i, n = 0, len(line)
+            while i < n:
+                if line[i:i + 2] == '$(':
+                    depth = 1
+                    j = i + 2
+                    in_sq = False
+                    while j < n and depth > 0:
+                        ch = line[j]
+                        if ch == "'" and not in_sq:
+                            in_sq = True
+                        elif ch == "'" and in_sq:
+                            in_sq = False
+                        elif not in_sq:
+                            if ch == '(':
+                                depth += 1
+                            elif ch == ')':
+                                depth -= 1
+                        j += 1
+                    caps.append(line[i:j])
+                    i = j
+                elif line[i] == '`':
+                    j = line.find('`', i + 1)
+                    if j == -1:
+                        break
+                    caps.append(line[i:j + 1])
+                    i = j + 1
+                else:
+                    i += 1
+            return caps
+
+        def check_line(line):
+            bad = []
+            for cap in extract_captures(line):
+                if path_cmd_re.search(cap) and not sentinel_re.search(cap):
+                    bad.append(cap)
+            return bad
+
+        # Self-controls proving the guard catches every bare form and accepts sentinel forms.
+        for bad_sample in (
+            'lib=$(toolroot_library usr/lib/x86_64-linux-gnu lib)',
+            'p=$(toolroot_program usr/bin/readelf "readelf (binutils)")',
+            'd=$(CDPATH= cd -P -- "$x" && pwd -P)',
+            'r=$(readlink -f -- "$x")',
+            'r=$(realpath -e -- "$x")',
+            'r=$(sh "$WL/tools/toolroot-bin/cc" --way-resolve)',
+            'r=`readlink -f -- "$x"`',
+        ):
+            self.assertTrue(check_line(bad_sample), f'sentinel guard missed: {bad_sample}')
+        for ok_sample in (
+            'lib=$(toolroot_library usr/lib/x86_64-linux-gnu lib && echo .)',
+            'p=$(toolroot_program usr/bin/readelf "readelf (binutils)" && echo .)',
+            'd=$(CDPATH= cd -P -- "$x" && pwd -P && echo .)',
+            'r=$(realpath -e -- "$x" && echo .)',
+            'r=$(sh "$WL/tools/toolroot-bin/cc" --way-resolve && echo .)',
+            'r=$(toolroot_python -c \'sys.stdout.write(os.path.realpath(a) + "\\n.\\n")\')',
+        ):
+            self.assertFalse(check_line(ok_sample), f'sentinel guard false positive: {ok_sample}')
+
+        # Exact 4 diagnostic-only echo/printf log lines (never used as a path).
+        diag_allow = {
+            ('tests/way-kshutdown/test.sh', 'WAY-KSHUTDOWN note eth0 driver'),
+            ('tests/way-linkpolicy/guest/run.sh', "printf 'tool cc %s\\n'"),
+            ('tests/way-tools/run.sh', 'echo "symlink $2 $(readlink "$1")"'),
+            ('tools/instance/payloads/way-prompt/provision-layer-test.sh', 'WAY-KIOSK-LAYER PASS'),
+        }
+
+        tracked = subprocess.check_output(['git', '-C', str(ROOT), 'ls-files', '--', 'tools', 'tests'],
+                                          text=True).splitlines()
+        bad = []
+        for rel in tracked:
+            path = ROOT / rel
+            if not path.is_file():
+                continue
+            if rel.endswith(('.py', '.md', '.txt', '.tsv', '.json', '.list', '.c', '.h', '.rs', '.png',
+                             '.svg', '.config', '.service', '.patch', '.mk', '.allow', '.debian', '.env',
+                             '.in', '.template', '.xml', '.html', '.css', '.js', '.yml', '.yaml', '.toml',
+                             '.conf', '.rules', '.policy')) or rel.endswith('Makefile'):
+                continue
+            try:
+                text = path.read_text(encoding='utf-8')
+            except UnicodeDecodeError:
+                continue
+            first = text.splitlines()[0] if text else ''
+            is_shell = rel.endswith('.sh') or rel.startswith('tools/toolroot-bin/') or first.startswith('#!') and 'sh' in first
+            if not is_shell:
+                continue
+            for lineno, line in enumerate(text.splitlines(), 1):
+                stripped = line.lstrip()
+                if stripped.startswith('#'):
+                    continue
+                if any(r == rel and sub in line for r, sub in diag_allow):
+                    continue
+                misses = check_line(line)
+                if misses:
+                    bad.append(f'{rel}:{lineno}: missing trailing-newline sentinel: {stripped[:110]}')
+        self.assertEqual(bad, [], 'path captures without trailing-newline sentinel:\n' + '\n'.join(bad))
 
 
 if __name__ == '__main__':

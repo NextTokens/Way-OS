@@ -17,9 +17,9 @@ san_runtimes=$TMPDIR/san-runtimes
 rm -rf "$san_runtimes"
 mkdir -p "$san_runtimes"
 for runtime in libasan.so.8 libubsan.so.1; do
-    real=$(realpath -e -- "$WL_TOOLROOT_SELECTED/usr/lib/x86_64-linux-gnu/$runtime") || {
+    toolroot_inside "usr/lib/x86_64-linux-gnu/$runtime" "$runtime" 2>/dev/null && [ -f "$toolroot_real" ] || {
         echo "way-agentic: the selected tool root has no $runtime (sh tools/fetch-toolroot.sh)" >&2; exit 2; }
-    ln -s "$real" "$san_runtimes/$runtime"
+    ln -s "$toolroot_real" "$san_runtimes/$runtime"
 done
 saved_library_path=${LD_LIBRARY_PATH-}
 for variant in plain san; do

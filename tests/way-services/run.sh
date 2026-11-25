@@ -81,7 +81,12 @@ for variant in $builds; do
         WL=$root
         . "$root/tools/toolroot-select.sh"
         toolroot_select || exit 2
-        library=$(realpath -e -- "$WL_TOOLROOT_SELECTED/usr/lib/x86_64-linux-gnu" 2>/dev/null) || library=
+        library=
+        if library=$(toolroot_library usr/lib/x86_64-linux-gnu "library folder" 2>/dev/null && echo .); then
+            library=${library%?}; library=${library%?}
+        else
+            library=
+        fi
         if [ -n "$library" ] && [ -e "$library/libasan.so.8" ] &&
             [ -e "$library/libubsan.so.1" ]; then
             LD_LIBRARY_PATH="$library${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"

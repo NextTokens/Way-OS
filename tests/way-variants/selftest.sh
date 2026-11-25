@@ -40,7 +40,8 @@ cp "$WL/tools/instance/debian/image.env" "$T/tools/instance/debian/"
 # The Debian base's Secure Boot scratch takes its TPM emulator from a Debian tool root with its
 # MANIFEST (keys.sh, secureboot_swtpm_root): the checkout gets the repository's, by the same link
 # the unit worktrees have (local/toolroot-debian), selected for the key steps below.
-toolroot=$(CDPATH= cd -P -- "$WL/local/toolroot-debian" 2>/dev/null && pwd -P) && [ -f "$toolroot/MANIFEST" ] || {
+toolroot=$(CDPATH= cd -P -- "$WL/local/toolroot-debian" 2>/dev/null && pwd -P && echo .) &&
+    { toolroot=${toolroot%?}; toolroot=${toolroot%?}; [ -f "$toolroot/MANIFEST" ]; } || {
     echo "way-variants: FAIL no Debian tool root with its MANIFEST at $WL/local/toolroot-debian (tools/fetch-toolroot.sh)" >&2; exit 1; }
 ln -s "$toolroot" "$T/local/toolroot-debian"
 cp "$WL/image/secureboot/keys.sh" "$WL/image/secureboot/build-kernel.sh" \
@@ -144,7 +145,8 @@ cat "$s/keys/project.key" "$s/keys/project.crt" > "$s/keys/module.pem"
 echo 'CONFIG_MODULE_SIG_KEY="way-module-signing.pem"' > "$s/signing.config"
 for f in firmware/code.fd firmware/blank.fd firmware/enrolled.fd firmware/enrolled.json \
          tools/swtpm tools/usr/bin/virt-fw-vars; do echo x > "$s/$f"; done
-p=$(cd -P "$s" && pwd -P)
+p=$(CDPATH= cd -P -- "$s" && pwd -P && echo .)
+p=${p%?}; p=${p%?}
 c=$p/tools/swtpm-closure.fake
 rm -rf "$c"
 mkdir -p "$c"

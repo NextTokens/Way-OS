@@ -49,7 +49,8 @@
 set -eu
 LC_ALL=C
 export LC_ALL
-WL=$(CDPATH= cd -P -- "$(dirname -- "$0")/../.." && pwd -P)
+WL=$(CDPATH= cd -P -- "$(dirname -- "$0")/../.." && pwd -P && echo .)
+WL=${WL%?}; WL=${WL%?}
 . "$WL/tools/toolroot-path.sh"  # the tool root's qemu-img (and the rest of tools/toolroot-bin) by name
 SCRATCH=${WL_TOOLS_TEST_SCRATCH:-$WL/local/tmp/way-tools-test}/preview
 KEYS=$SCRATCH/keys
@@ -68,7 +69,8 @@ unset SSH_AUTH_SOCK
 
 rm -rf "${SCRATCH:?}"
 mkdir -p "$SCRATCH" "$KEYS" "$SCRATCH/tmp" "$INREPO" "$TOP"
-SCRATCH=$(CDPATH= cd -P -- "$SCRATCH" && pwd -P)
+SCRATCH=$(CDPATH= cd -P -- "$SCRATCH" && pwd -P && echo .)
+SCRATCH=${SCRATCH%?}; SCRATCH=${SCRATCH%?}
 KEYS=$SCRATCH/keys
 export TMPDIR="$SCRATCH/tmp"
 

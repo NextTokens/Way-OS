@@ -102,12 +102,15 @@ mkdir -p "$SCRATCH/bin" "$SCRATCH/tmp" "$SCRATCH/case" "$SCRATCH/payload" \
     "$KERNEL/arch/x86/boot" "$WL/local/build/instance" "$WL/local/tmp"
 # The copied instance runner uses this checkout's default tool-root path. Give that
 # path the same Debian root as the repository under test, without selecting it by hand.
-debian_toolroot=$(cd "$HERE/local/toolroot-debian" && pwd -P) || die "no Debian tool root for the host suite"
+debian_toolroot=$(CDPATH= cd -P -- "$HERE/local/toolroot-debian" && pwd -P && echo .) || die "no Debian tool root for the host suite"
+debian_toolroot=${debian_toolroot%?}; debian_toolroot=${debian_toolroot%?}
 [ -f "$debian_toolroot/MANIFEST" ] || die "the Debian tool root has no MANIFEST"
 if [ ! -e "$WL/local/toolroot-debian" ] && [ ! -L "$WL/local/toolroot-debian" ]; then
     ln -s "$debian_toolroot" "$WL/local/toolroot-debian"
 fi
-[ "$(cd "$WL/local/toolroot-debian" && pwd -P)" = "$debian_toolroot" ] || die "the host suite's Debian tool root differs"
+_wl_toolroot=$(CDPATH= cd -P -- "$WL/local/toolroot-debian" && pwd -P && echo .) || die "the host suite's Debian tool root differs"
+_wl_toolroot=${_wl_toolroot%?}; _wl_toolroot=${_wl_toolroot%?}
+[ "$_wl_toolroot" = "$debian_toolroot" ] || die "the host suite's Debian tool root differs"
 export TMPDIR="$SCRATCH/tmp"
 rm -rf "$WL/tools"
 mkdir -p "$WL/tools/instance/guest"
@@ -5117,8 +5120,9 @@ for unit in new before used; do
         : > "$u/boot.before"
         case $unit in
         before) echo run-20260101-000000-4242 > "$u/boot.before" ;;
-        used) GUEST_LINES_USED="
-$(cd -P "$guest_run" && pwd -P)" ;;
+        used) _gr=$(CDPATH= cd -P -- "$guest_run" && pwd -P && echo .); _gr=${_gr%?}; _gr=${_gr%?}
+              GUEST_LINES_USED="
+$_gr" ;;
         esac
         guest_run_new "$u/boot" "$u/scratch" run- 4242 ) > "$u/unit.out" 2>&1 < /dev/null || status=$?
     case $unit in

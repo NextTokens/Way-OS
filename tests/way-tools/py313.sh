@@ -26,7 +26,8 @@
 set -eu
 
 [ $# -ge 1 ] || { echo "usage: sh tests/way-tools/py313.sh <command> [args...]" >&2; exit 2; }
-WL=$(CDPATH= cd -P -- "$(dirname -- "$0")/../.." && pwd -P)
+WL=$(CDPATH= cd -P -- "$(dirname -- "$0")/../.." && pwd -P && echo .)
+WL=${WL%?}; WL=${WL%?}
 . "$WL/tools/toolroot-select.sh"
 toolroot_select || exit 1
 . "$WL/tools/toolroot-run.sh"
@@ -36,11 +37,13 @@ toolroot_run_prepare python3.13 usr/bin/python3.13
 toolroot_run_closed
 [ ! -e /etc/python3.13/sitecustomize.py ] ||
     toolroot_run_fail "/etc/python3.13/sitecustomize.py exists: Debian's sitecustomize link would run the machine's file; refused"
-home=$(toolroot_run_inside "$toolroot_run_root/usr/bin" "Python program folder" -d) || exit 1
+home=$(toolroot_run_inside "$toolroot_run_root/usr/bin" "Python program folder" -d && echo .) || exit 1
+home=${home%?}; home=${home%?}
 
 dir=${WL_PY313_DIR:-$WL/local/tmp/py313}
 mkdir -p "$dir/bin"
-dir=$(CDPATH= cd -P -- "$dir" && pwd -P)
+dir=$(CDPATH= cd -P -- "$dir" && pwd -P && echo .)
+dir=${dir%?}; dir=${dir%?}
 umask 022
 {
     echo '#!/bin/sh'

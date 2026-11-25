@@ -41,8 +41,10 @@ export WL_KERNEL_OUT
 # only a whole disassembly is read for registers.
 . "$WL/tools/toolroot-select.sh"
 toolroot_select || exit 2
-OBJDUMP=$(toolroot_program usr/bin/x86_64-linux-gnu-objdump objdump) || exit 2
-OBJDUMP_LIBS=$(toolroot_library usr/lib/x86_64-linux-gnu "library folder") || exit 2
+OBJDUMP=$(toolroot_program usr/bin/x86_64-linux-gnu-objdump objdump && echo .) || exit 2
+OBJDUMP=${OBJDUMP%?}; OBJDUMP=${OBJDUMP%?}
+OBJDUMP_LIBS=$(toolroot_library usr/lib/x86_64-linux-gnu "library folder" && echo .) || exit 2
+OBJDUMP_LIBS=${OBJDUMP_LIBS%?}; OBJDUMP_LIBS=${OBJDUMP_LIBS%?}
 mkdir -p "$WL/local/tmp/way-engine"
 DISASSEMBLY=$(mktemp "$WL/local/tmp/way-engine/disassembly.XXXXXXXX")
 if ! LD_LIBRARY_PATH=$OBJDUMP_LIBS "$OBJDUMP" -d --no-show-raw-insn \

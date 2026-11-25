@@ -28,7 +28,11 @@ git -C "$WL" ls-files -z tools | tar -C "$WL" --null -T - -cf - | tar -C "$stage
 [ -f "$stage/tools/run-vm.sh" ]
 cp -R "$WL/tests/way-lsm" "$WL/tests/way-audit" "$WL/tests/way-consent" "$stage/tests/"
 # The staged wrappers select the same Debian tool root as this checkout.
-[ ! -d "$WL/local/toolroot-debian" ] || ln -s "$(cd "$WL/local/toolroot-debian" && pwd -P)" "$stage/local/toolroot-debian"
+if [ -d "$WL/local/toolroot-debian" ]; then
+    _tr=$(CDPATH= cd -P -- "$WL/local/toolroot-debian" && pwd -P && echo .)
+    _tr=${_tr%?}; _tr=${_tr%?}
+    ln -s "$_tr" "$stage/local/toolroot-debian"
+fi
 # The stage's builders source env.sh and take the selected tool root's compilers, as the
 # checkout's do: its copy, with the selected root named by its absolute path.
 cp "$WL/env.sh" "$stage/"

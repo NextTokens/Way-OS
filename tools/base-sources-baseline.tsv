@@ -120,6 +120,7 @@ tests/way-tools/source_guard_test.py	uvt-simplestreams-libvirt	1	mention	B10	fix
 tests/way-tools/source_guard_test.py	vendor-name	10	mention	B10	fixture
 tests/way-tools/toolroot_test.py	cargo	10	mention	way-debrust	comment
 tests/way-tools/toolroot_test.py	cargo	14	mention	way-debrust	fixture
+tests/way-tools/toolroot_test.py	cargo	8	mention	way-tooljail	fixture
 tests/way-tools/toolroot_test.py	rsync	1	mention	way-debcc	guard-text
 tests/way-tools/toolroot_test.py	rustup	1	mention	way-debrust	comment
 tests/way-tools/toolroot_test.py	rustup	2	mention	way-debrust	fixture

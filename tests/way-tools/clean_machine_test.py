@@ -701,6 +701,95 @@ def main():
               code not in (0, 'timeout') and 'outside the selected tool root' in text and not hits and not ran.exists(),
               f'status {code}, trapped {hits}: {text}')
 
+        # Trailing-newline sibling escape (B-1): a link inside <root> to a sibling folder named
+        # '<root>\n' must be refused under both dash and bash (command substitution must not strip
+        # trailing newlines from resolved directory or file paths), and toolroot_static_program
+        # must never run the outside readelf.
+        nl_root = work / 'R2'
+        nl_sib = work / 'R2\n'
+        (nl_root / 'usr/lib/x86_64-linux-gnu').mkdir(parents=True)
+        nl_sib.mkdir()
+        nl_marker = work / 'nl-outside-readelf-ran'
+        nl_readelf = nl_sib / 'x86_64-linux-gnu-readelf'
+        nl_readelf.write_text(f'#!/bin/sh\necho OUTSIDE-READELF-RAN > "{nl_marker}"\nexit 0\n', encoding='ascii')
+        nl_readelf.chmod(0o755)
+        # Decoy executable at <root>/x86_64-linux-gnu-readelf satisfies -f/-x if '\n' were stripped.
+        nl_decoy = nl_root / 'x86_64-linux-gnu-readelf'
+        nl_decoy.write_text('#!/bin/sh\nexit 0\n', encoding='ascii')
+        nl_decoy.chmod(0o755)
+        (nl_root / 'usr/bin').symlink_to('../../R2\n')
+        (nl_root / 'dir-nl').symlink_to('../R2\n')
+        nl_probe = work / 'nl-probe'
+        nl_probe.write_bytes(b'\x7fELF')
+        for sh_name, sh_bin in (('dash', '/bin/dash'), ('bash', '/bin/bash')):
+            nl_marker.unlink(missing_ok=True)
+            nl_script = (
+                '. "$1"; WL_TOOLROOT_SELECTED=$2\n'
+                'toolroot_program usr/bin/x86_64-linux-gnu-readelf readelf; rc1=$?\n'
+                'toolroot_static_program "$3"; rc2=$?\n'
+                'toolroot_library dir-nl libdir; rc3=$?\n'
+                'printf "RCS %s %s %s\\n" "$rc1" "$rc2" "$rc3"\n'
+            )
+            code, text, hits = run([sh_bin, '-c', nl_script, 'nl',
+                                    ROOT / 'tools/toolroot-select.sh', nl_root, nl_probe])
+            check(f'toolroot_program/library/static_program refuse a trailing-newline sibling link under {sh_name}',
+                  code == 0 and 'RCS 1 1 1' in text and 'outside the selected tool root' in text
+                  and not hits and not nl_marker.exists(),
+                  f'status {code}, marker {nl_marker.exists()}, trapped {hits}: {text}')
+        nl_py = (
+            'import sys; sys.path.insert(0, sys.argv[1]); import toolroot_select\n'
+            'ok = 0\n'
+            'for fn, arg in ((toolroot_select.program, "usr/bin/x86_64-linux-gnu-readelf"),\n'
+            '                (toolroot_select.library, "dir-nl")):\n'
+            '    try:\n'
+            '        fn(arg, "x")\n'
+            '    except toolroot_select.Missing as e:\n'
+            '        if "outside the selected tool root" in str(e):\n'
+            '            ok += 1\n'
+            'print("PY_NL_OK", ok)\n'
+        )
+        code, text, hits = run([sys.executable, '-B', '-c', nl_py, ROOT / 'tools'], {'WL_TOOLROOT': str(nl_root)})
+        check('toolroot_select.py (program and library) refuses a trailing-newline sibling link',
+              code == 0 and 'PY_NL_OK 2' in text and not hits and not nl_marker.exists(),
+              f'status {code}, marker {nl_marker.exists()}, trapped {hits}: {text}')
+
+        # Library-folder trailing-newline capture (r2 B-1): <root>/usr/lib/x86_64-linux-gnu -> L\n
+        # inside the root while <root>/usr/lib/L -> outside. Neither toolroot_static_program nor
+        # tools/toolroot-bin/openssl may strip the trailing newline and load from outside.
+        lib_root = work / 'NL_LIB'
+        lib_out = work / 'NL_LIB_OUT'
+        (lib_root / 'usr/bin').mkdir(parents=True)
+        (lib_root / 'usr/lib/L\n').mkdir(parents=True)
+        (lib_root / 'etc/ssl').mkdir(parents=True)
+        (lib_root / 'etc/ssl/openssl.cnf').write_text('# test\n', encoding='ascii')
+        (lib_root / 'MANIFEST').write_text('openssl 0 amd64 0\n', encoding='ascii')
+        lib_out.mkdir()
+        (lib_root / 'usr/lib/x86_64-linux-gnu').symlink_to('L\n')
+        (lib_root / 'usr/lib/L').symlink_to(lib_out)
+        lib_spy_out = work / 'nl-lib-spy.out'
+        spy_re = lib_root / 'usr/bin/x86_64-linux-gnu-readelf'
+        spy_re.write_text(f'#!/bin/sh\nprintf "%s" "$LD_LIBRARY_PATH" > "{lib_spy_out}"\necho "  Type: EXEC"\n',
+                          encoding='ascii')
+        spy_re.chmod(0o755)
+        ssl_spy_out = work / 'nl-ssl-spy.out'
+        spy_ssl = lib_root / 'usr/bin/openssl'
+        spy_ssl.write_text(f'#!/bin/sh\nprintf "%s" "$LD_LIBRARY_PATH" > "{ssl_spy_out}"\necho fake-openssl\n',
+                           encoding='ascii')
+        spy_ssl.chmod(0o755)
+        want_lib_dir = f'{lib_root.resolve()}/usr/lib/L\n'
+        for sh_name, sh_bin in (('dash', '/bin/dash'), ('bash', '/bin/bash')):
+            lib_spy_out.unlink(missing_ok=True)
+            ssl_spy_out.unlink(missing_ok=True)
+            c1, t1, h1 = run([sh_bin, '-c', '. "$1"; WL_TOOLROOT_SELECTED=$2; toolroot_static_program "$3"',
+                              'nl', ROOT / 'tools/toolroot-select.sh', lib_root, nl_probe])
+            got1 = lib_spy_out.read_text(encoding='utf-8') if lib_spy_out.is_file() else ''
+            c2, t2, h2 = run([sh_bin, ROOT / 'tools/toolroot-bin/openssl', 'version'],
+                             {'WL_TOOLROOT': str(lib_root)})
+            got2 = ssl_spy_out.read_text(encoding='utf-8') if ssl_spy_out.is_file() else ''
+            check(f'toolroot_static_program and openssl keep trailing-newline library folders under {sh_name}',
+                  c1 == 0 and got1 == want_lib_dir and c2 == 0 and got2 == want_lib_dir and not h1 and not h2,
+                  f'static rc={c1} got={got1!r}; openssl rc={c2} got={got2!r}; want={want_lib_dir!r}; {t1} {t2}')
+
         # 7. The AI setup client's system call witness (tests/way-ask/serve_test.py, whole): its test
         # builds made as tests/way-tools/socket_paths_test.py makes them (the tool root's compilers,
         # tools/toolroot-bin first), then the test itself, the trap still first on PATH.

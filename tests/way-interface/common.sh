@@ -33,8 +33,9 @@ iface_build() {
         # The target before the colon is dropped; every prerequisite counts, relative or not.
         sed 's/^[^:]*://' "$_out/$c.deps" | tr ' \\' '\n\n' | grep . | xargs realpath -e |
             sort -u > "$_out/$c.files"
-        _root=$(realpath -e "$WL") _inc=$(realpath -e "$S/include")
-        _own=$(realpath -e "$WL/tests/way-interface/client")
+        _root=$(realpath -e "$WL" && echo .); _root=${_root%?}; _root=${_root%?}
+        _inc=$(realpath -e "$S/include" && echo .); _inc=${_inc%?}; _inc=${_inc%?}
+        _own=$(realpath -e "$WL/tests/way-interface/client" && echo .); _own=${_own%?}; _own=${_own%?}
         if grep -v -e "^$_inc/" -e "^$_own/" "$_out/$c.files" |
                 grep -e "^$_root/" > "$_out/$c.foreign"; then
             echo "way-interface: FAIL $c read project files other than the interface headers:"
@@ -55,8 +56,10 @@ iface_nm() {
     (
         . "$WL/tools/toolroot-select.sh"
         toolroot_select || exit 1
-        _nm=$(toolroot_program usr/bin/x86_64-linux-gnu-nm nm) || exit 1
-        _libs=$(toolroot_library usr/lib/x86_64-linux-gnu "library folder") || exit 1
+        _nm=$(toolroot_program usr/bin/x86_64-linux-gnu-nm nm && echo .) || exit 1
+        _nm=${_nm%?}; _nm=${_nm%?}
+        _libs=$(toolroot_library usr/lib/x86_64-linux-gnu "library folder" && echo .) || exit 1
+        _libs=${_libs%?}; _libs=${_libs%?}
         LD_LIBRARY_PATH=$_libs exec "$_nm" "$@"
     )
 }

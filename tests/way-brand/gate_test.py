@@ -54,7 +54,7 @@ def verdict_cases():
         if stub == block:
             raise SystemExit(f'gate test: the brand check call of {script} has changed its form')
         for dist, status, good in (('debian', 0, True), ('debian', 3, False), ('debian', 1, False),
-                                   ('debian', 2, False), ('ubuntu', 0, True), ('ubuntu', 3, False)):
+                                   ('debian', 2, False)):
             if dist not in dists:
                 continue
             done = subprocess.run(['sh', '-c', 'set -eu\n' + stub + 'echo accepted\n'],

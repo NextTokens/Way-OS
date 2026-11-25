@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Host test of the brand package (brand/): one copy of each choice, the renders, the identity
-files and the two packages on each base (ubuntu, debian), their diversions and alternatives run
-in scratch roots. Needs no image and no guest."""
+files and the two packages of the Debian base, their diversions and alternatives run in scratch
+roots; the retired earlier base is refused (no values, no packages, no identity files). Needs no
+image and no guest."""
 import os
 from pathlib import Path
 import re
@@ -84,60 +85,6 @@ def scratch_root(scratch, tools):
     return root, admin, env
 
 
-def diversions(base, scratch, kind):
-    """The package's preinst and postrm, run in a scratch root: dpkg-divert is given that root
-    (--instdir, --admindir) by a stand-in first on PATH, and the scripts reach files through
-    $DPKG_ROOT as dpkg gives it to them. A diverted path that is a symbolic link in the package
-    (dpkg's origins/default) is one in the distributor's root too."""
-    paths = brand.BASES[kind]['diverted'] + brand.BASES[kind]['hidden']
-    hidden = set(brand.BASES[kind]['hidden'])
-    root, admin, env = scratch_root(scratch, {'dpkg-divert': '--instdir="{root}" --admindir="{admin}"'})
-    run = lambda script, *args: subprocess.run(['sh', str(base / 'DEBIAN' / script), *args], env=env,
-                                               capture_output=True, text=True)
-    place = lambda path: root / path.lstrip('/')
-    links = {path for path in paths if (base / path.lstrip('/')).is_symlink()}
-
-    def put(path, text):
-        if path in links:
-            place(path).symlink_to(text)
-        else:
-            place(path).write_text(text + '\n')
-
-    def got(path):
-        target = place(path)
-        return os.readlink(target) if target.is_symlink() else target.read_text().rstrip('\n')
-
-    for path in paths:
-        place(path).parent.mkdir(parents=True, exist_ok=True)
-        put(path, 'distributor')
-    added = run('preinst', 'install')
-    for path in paths:
-        if path not in hidden:
-            put(path, 'ours')  # dpkg unpacks the package
-    check(f'{kind}-divert-install', added.returncode == 0 and all(
-        got(path + '.distrib') == 'distributor' for path in paths) and
-        not any(os.path.lexists(place(path)) for path in hidden), added.stderr[-300:])
-    # dpkg remove: the package's files (none of the diverted ones is a conffile) go before postrm.
-    # One stays, as if made again by hand: it must be kept aside, not block the removal.
-    kept = paths[1]
-    for path in paths:
-        if path != kept and path not in hidden:
-            place(path).unlink()
-    removed = run('postrm', 'remove')
-    listed = (admin / 'diversions').read_text() if (admin / 'diversions').exists() else ''
-    check(f'{kind}-divert-remove', removed.returncode == 0 and not listed.strip() and all(
-        got(path) == 'distributor' and not os.path.lexists(place(path + '.distrib'))
-        for path in paths), removed.stderr[-300:])
-    check(f'{kind}-divert-remove-keeps-a-file-in-the-way', got(kept + '.waylinux-old') == 'ours')
-    purged = run('postrm', 'purge')
-    check(f'{kind}-divert-purge', purged.returncode == 0 and not place(kept + '.waylinux-old').exists(),
-          purged.stderr[-300:])
-    conffiles = (base / 'DEBIAN/conffiles').read_text().split() if (base / 'DEBIAN/conffiles').exists() else []
-    check(f'{kind}-identity-not-conffiles', not set(conffiles) & set(paths), str(conffiles))
-    shipped = [path for path in hidden if os.path.lexists(base / path.lstrip('/'))]
-    check(f'{kind}-hidden-not-shipped', not shipped, str(shipped))
-
-
 def alternatives(tree, scratch, kind):
     """waylinux-brand's postinst and prerm in a scratch root (update-alternatives --root): each
     alternative of the base is registered on configure, points at the brand's path, and is gone
@@ -165,8 +112,8 @@ def alternatives(tree, scratch, kind):
 
 
 def staged(work, kind, env):
-    """Two stagings of the base's packages (named with --base, as image/brand-stage.sh and
-    image/debian/brand.sh call it); both must give the same bytes."""
+    """Two stagings of the base's packages (named with --base, as image/debian/brand.sh calls
+    it); both must give the same bytes."""
     option = ['--base', kind]
     results = [subprocess.run([sys.executable, str(ROOT / 'brand/brand.py'), *option, 'stage',
                                str(work / f'{kind}-{n}'), BUILD], env=env, capture_output=True, text=True)
@@ -179,22 +126,43 @@ def staged(work, kind, env):
 
 
 def main():
-    values = brand.conf(base='ubuntu')
+    values = brand.conf(base='debian')
     one_place(values)
     work = Path(os.environ['TMPDIR']) / 'brand-test'
     if work.exists():
         shutil.rmtree(work)
     work.mkdir(parents=True)
     env = dict(os.environ, SOURCE_DATE_EPOCH='1763400000')
-    earlier(staged(work, 'ubuntu', env), values, env, work)
-    debian(staged(work, 'debian', env), brand.conf(base='debian'), work)
+    retired(work, env)
+    staging = staged(work, 'debian', env)
+    artwork(staging, values, env)
+    debian(staging, values, work)
     shutil.rmtree(work)
     print(f'brand: {"FAIL " + ", ".join(failures) if failures else "PASS"}')
     return 1 if failures else 0
 
 
-def earlier(staging, values, env, work):
-    """The earlier base's packages, as they were before the base selector (same names, same files)."""
+def retired(work, env):
+    """The earlier base is retired: its values are read for no package, and neither the module nor
+    the program makes its packages or its identity files; nothing is written."""
+    try:
+        brand.conf(base='ubuntu')
+        refused = False
+    except ValueError as error:
+        refused = 'retired' in str(error)
+    check('earlier-base-values-refused', refused)
+    for command in ('stage', 'identity'):
+        out = work / f'retired-{command}'
+        done = subprocess.run([sys.executable, str(ROOT / 'brand/brand.py'), '--base', 'ubuntu', command,
+                               str(out), BUILD], env=env, capture_output=True, text=True)
+        check(f'earlier-base-{command}-refused', done.returncode != 0 and 'is retired' in done.stderr
+              and not out.exists(), done.stderr[-300:])
+    check('one-base-left', set(brand.BASES) == {'debian'}, str(sorted(brand.BASES)))
+
+
+def artwork(staging, values, env):
+    """What the brand's packages carry on any base: the icons, the wallpapers, the settings and
+    the identity's own values; and the one address variable."""
     tree = staging / 'waylinux-brand'
     for size in brand.ICON_SIZES:
         png = tree / f'usr/share/icons/hicolor/{size}x{size}/apps/{values["LOGO"]}.png'
@@ -212,40 +180,18 @@ def earlier(staging, values, env, work):
     override = (tree / 'usr/share/glib-2.0/schemas/90_waylinux-brand.gschema.override').read_text()
     check('override-login-logo', f"logo='/usr/share/pixmaps/{values['LOGO']}-text-dark.svg'" in override)
     check('override-accent', f"accent-color='{values['ACCENT_NAME']}'" in override)
-    check('override-neutral', not re.search(r'(?i)ubuntu|canonical', override))
-    script = (tree / 'usr/share/plymouth/themes/waylinux/waylinux.script').read_text()
-    check('plymouth-filled', '@' not in script and 'Window.SetBackgroundTopColor(0.0588' in script)
-    base = staging / 'waylinux-base-files'
-    release = (base / 'usr/lib/os-release').read_text()
+    check('override-neutral', not re.search(r'(?i)ubuntu|canonical|debian', override))
+    release = (staging / 'waylinux-base-files' / brand.PRIVATE.lstrip('/') / 'usr/lib/os-release').read_text()
     fields = dict(line.split('=', 1) for line in release.splitlines())
     check('os-release-name', fields['NAME'] == '"WayLinux"' or fields['NAME'] == 'WayLinux')
     check('os-release-id', fields['ID'] == values['ID'] and fields['LOGO'] == values['LOGO'])
     check('os-release-build', fields['BUILD_ID'] == BUILD[:12])
-    shown = [line for line in release.splitlines()
-             if re.search(r'(?i)ubuntu|canonical', line) and not re.match(r'(ID_LIKE|UBUNTU_CODENAME)=', line)]
-    check('os-release-no-distributor', not shown, str(shown))
     check('os-release-no-codename', 'VERSION_CODENAME' not in fields)
-    for path in ('etc/issue', 'etc/issue.net', 'etc/lsb-release', 'etc/update-motd.d/00-header',
-                 'etc/update-motd.d/10-help-text'):
-        text = (base / path).read_text()
-        check(f'identity-{path}', values['NAME'] in text and not re.search(r'(?i)ubuntu|canonical', text))
-    legal = (base / 'etc/legal').read_text()
-    check('legal-attribution', 'not affiliated with or endorsed by' in legal and values['HOME_URL'] in legal)
     moved = subprocess.run([sys.executable, '-c', 'import sys; sys.path.insert(0, sys.argv[1]); import brand; '
-                            'print(brand.os_release(brand.conf(base="ubuntu"), sys.argv[2], "ubuntu"))', str(ROOT / 'brand'), BUILD],
+                            'print(brand.os_release(brand.conf(base="debian"), sys.argv[2], "debian"))', str(ROOT / 'brand'), BUILD],
                            env=dict(env, WL_HOME_URL='https://example.org/waylinux'), capture_output=True, text=True)
     urls = re.findall(r'^\w+_URL="?([^"\n]*)', moved.stdout, re.M)
     check('home-url-one-variable', urls and all(u.startswith('https://example.org/waylinux') for u in urls), str(urls))
-    for deb, wanted in (('waylinux-brand.deb', ('Provides: ubuntu-wallpapers, plymouth-theme',
-                                               'Conflicts: ', 'Replaces: ')),
-                        ('waylinux-base-files.deb', ('Depends: base-files',))):
-        info = subprocess.run(['dpkg-deb', '-I', str(staging / deb)], capture_output=True, text=True).stdout
-        check(f'control-{deb}', all(w in info for w in wanted), info[-300:])
-    diversions(base, work / 'ubuntu-divert', 'ubuntu')
-    alternatives(tree, work / 'ubuntu-alternatives', 'ubuntu')
-    preinst = (base / 'DEBIAN/preinst').read_text()
-    check('diverts-every-identity-file', all(p in preinst for p in brand.DIVERTED))
-    packaged(staging, 'ubuntu')
 
 
 def packaged(staging, kind):

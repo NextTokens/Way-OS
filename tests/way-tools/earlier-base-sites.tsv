@@ -6,33 +6,14 @@
 # earlier or an unknown base, its message, a test of one), comparison (the earlier base's build or
 # test path kept for comparison, and the host tests of that path), vendor-word (the vendor's name
 # of something that is no base selection: a user, a host name, firmware or console text).
-brand/brand.py	1	comparison	'ubuntu': dict(
-brand/brand.py	1	comparison	elif base != 'ubuntu':
-brand/brand.py	1	comparison	summary = 'os-release, issue, legal, motd' if base == 'ubuntu' else 'os-release, issue, motd, dpkg vendor'
-image/brand-check.py	1	comparison	'ubuntu': dict(shown=SHOWN, packages=PACKAGES, paths=PATHS, boot_paths=BOOT_PATHS,
-image/brand-check.py	1	comparison	f'{"" if args.base == "ubuntu" else ", base " + args.base})')
-image/brand-check.py	1	comparison	if args.base == 'ubuntu' and other_layout(raw) is not None:
-image/brand-check.py	1	comparison	if base != 'ubuntu' and path.startswith('/usr/share/gnome-background-properties/'):
-image/brand-check.py	1	comparison	if base == 'ubuntu':
-image/brand-check.py	1	comparison	script = path.startswith('/etc/update-motd.d/') or base != 'ubuntu' and kind == 'root' and \
+brand/brand.py	1	refusal	RETIRED = 'ubuntu'
+image/brand-check.py	1	refusal	if args.base == 'ubuntu':
 tests/way-apparmor/guard_test.sh	1	comparison	[ "$WAY_DIST" = ubuntu ] || \\'
 tests/way-apparmor/guard_test.sh	1	comparison	[ "$WAY_DIST" = ubuntu ] || {
-tests/way-brand/brand_test.py	1	selection	alternatives(tree, work / 'ubuntu-alternatives', 'ubuntu')
-tests/way-brand/brand_test.py	1	selection	diversions(base, work / 'ubuntu-divert', 'ubuntu')
-tests/way-brand/brand_test.py	1	selection	earlier(staged(work, 'ubuntu', env), values, env, work)
-tests/way-brand/brand_test.py	1	selection	packaged(staging, 'ubuntu')
-tests/way-brand/brand_test.py	1	selection	values = brand.conf(base='ubuntu')
-tests/way-brand/check_test.py	1	selection	'usr/share/glib-2.0/schemas/90_waylinux-brand.gschema.override': brand.gschema_override(values, 'ubuntu'),
-tests/way-brand/check_test.py	1	selection	('debian-output-odd-id', ['--base', 'ubuntu'], 'odd-id'),
-tests/way-brand/check_test.py	1	selection	builder, out_builder = run_check(disk, '--base', 'ubuntu', '--builder')
-tests/way-brand/check_test.py	2	selection	case('identity-legal', 'identity', root={'etc/legal': brand.legal(brand.conf(base='ubuntu'), 'ubuntu') +
-tests/way-brand/check_test.py	1	selection	earlier, said = run_check(disk, '--base', 'ubuntu')
-tests/way-brand/check_test.py	1	selection	files = {path.lstrip('/'): text for path, (_mode, text) in brand.identity(values, BUILD, 'ubuntu').items()}
-tests/way-brand/check_test.py	1	vendor-word	ok = ok and not any(f'shown-name esp:/EFI/{folder}:' in out for folder in ('BOOT', 'Linux', 'ubuntu'))
-tests/way-brand/check_test.py	2	selection	osrel = brand.os_release(brand.conf(base='ubuntu'), BUILD, 'ubuntu').encode()
-tests/way-brand/check_test.py	1	selection	strict, out = run_check(disk, '--base', 'ubuntu')
-tests/way-brand/check_test.py	1	selection	values = brand.conf(base='ubuntu')
-tests/way-brand/gate_test.py	2	comparison	('debian', 2, False), ('ubuntu', 0, True), ('ubuntu', 3, False)):
+tests/way-brand/brand_test.py	1	refusal	brand.conf(base='ubuntu')
+tests/way-brand/brand_test.py	1	refusal	done = subprocess.run([sys.executable, str(ROOT / 'brand/brand.py'), '--base', 'ubuntu', command,
+tests/way-brand/check_test.py	1	refusal	('debian-output-earlier-base', ['--base', 'ubuntu'], 'clean'),
+tests/way-brand/check_test.py	1	refusal	earlier, said = run_check(disk, '--base', 'ubuntu')
 tests/way-egress/host_test.py	1	selection	p = subprocess.run(LIMITED + ['20', sys.executable, '-I', str(tools.relay), '--print-list', 'ubuntu'],
 tests/way-image/apparmor-control.sh	1	refusal	ubuntu) echo "apparmor control: WL_INSTANCE_DIST=ubuntu is the retired earlier base; the control stages the debian builder only" >&2; exit 2 ;;
 tests/way-image/run.sh	1	refusal	ubuntu) echo "way-image: WL_INSTANCE_DIST=ubuntu is the retired earlier base; the walk judges the debian image only" >&2; exit 2 ;;

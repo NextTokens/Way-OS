@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Build-time brand check of a BUILT image: the distributor's marks must not be shown.
 
-    brand-check.py --base ubuntu|debian [--builder | --enforce G,.. --report G,..] [--json OUT] DISK
+    brand-check.py --base debian [--builder | --enforce G,.. --report G,..] [--json OUT] DISK
 
 DISK is the raw canonical disk the builders make, or a qcow2 (converted to a private raw copy
 under local/ first). It is read through the project's unprivileged readers only: the root and
@@ -41,8 +41,9 @@ what U3, U4, U5, U6 and U7 remove). What each group checks today:
             an ENABLED archive source in /etc/apt/sources.list or sources.list.d (a one-line
             "deb" entry not commented out, or a deb822 stanza without "Enabled: no"); the
             study ships the entry disabled                         (removed by way-previewroot, U3)
-  boot      installed distribution kernel, shim and signed-GRUB packages, /EFI/ubuntu and the
-            distribution's kernels and initrds on the boot partition
+  boot      installed distribution kernel, shim and signed-GRUB packages, the distributions'
+            loader folders (/EFI/debian, the earlier vendor's /EFI/ubuntu) and their kernels and
+            initrds in /boot
                                                                  (removed by way-previewkernel, U7)
 Checked elsewhere on the same built image, by the image builders: which kernels and loaders can
 boot it, whatever their names, and that no distribution kernel or distributor loader package is
@@ -55,11 +56,13 @@ the packages that put the distributor's marks into such files are deny-listed in
 
 Enforced groups fail the check (exit 1) on any finding; reported groups are printed only.
 
-Rules are per base, chosen by --base with the tree's selector values (as image/packages/check.py
---base debian is): ubuntu (the default, the earlier base) or debian. The Debian profile:
-  - the groups above with Debian's names beside the earlier base's (shown names, packages,
-    paths: desktop-base's artwork folders and Debian's logos, the loader's folder /EFI/debian and
-    the base's kernels and initrds in /boot);
+The rules are the Debian base's, named by --base debian (the tree's selector value, as
+image/packages/check.py --base debian is); --base ubuntu, the retired earlier base, is refused
+(a refusal, exit 1), and so is any other base. The profile:
+  - the groups above with Debian's names beside the earlier vendor's (the EARLIER_VENDOR_ lists:
+    the marks of the base the image left, which it must not show either; shown names,
+    packages, paths: desktop-base's artwork folders and Debian's logos, the loader's folder
+    /EFI/debian and the base's kernels and initrds in /boot);
   - the identity files of the Debian packages (os-release, issue, issue.net, motd with its
     attribution lines, dpkg's vendor record), no compound of the base's name in them (Debian's
     trademark policy: the word on its own), and every path waylinux-base-files diverts diverted
@@ -88,15 +91,15 @@ an existing user's account picture (AccountsService, ~/.face) is outside it, onl
 template /etc/skel/.face* is checked; the Debian profile's deny rules for every wallpaper folder
 and every Plymouth theme are broader than their purpose (they refuse artwork that is not the
 base's too) until the slice that adds the brand's own splash narrows them.
-A disk whose layout is not the chosen base's is not judged: on a disk in the Debian base's layout
-(no boot partition) without --base debian the check says so, names the option and exits 3, never
-0 (its JSON says "verdict": "not-run"). --base debian reads a disk of either layout.
+The check reads a disk of either layout: with a boot partition, or with /boot in the root file
+system (the Debian disk today).
 The default enforces every group: what a published preview needs, and what the image builders run
 since the preview stack (all five groups landed). A finding names its group, rule and path.
 
-A package that matches a rule but must stay is an exact exception (KEPT): one name, the kept
-package that depends on it, and why it shows nothing to a person by itself. It is printed as kept,
-not as a finding, and only while that dependent is installed; no pattern is widened for it.
+A package that matches a rule but must stay would be an exact exception (the profile's kept
+table): one name, the kept package that depends on it, and why it shows nothing to a person by
+itself. It is printed as kept, not as a finding, and only while that dependent is installed; no
+pattern is widened for it. The Debian profile has none: every match is a finding.
 """
 import signal
 import sys
@@ -184,25 +187,11 @@ GROUPS = ('brand', 'dress', 'identity', 'services', 'boot')
 # What --builder enforces: the groups whose units have landed (all five since the preview stack
 # assembled way-previewroot and way-previewkernel with the brand); the others would be reported.
 LANDED = ('brand', 'dress', 'identity', 'services', 'boot')
-# Exact exceptions: name -> (the kept packages that depend on it, why it shows nothing itself).
-# Read from the dependency fields of the release image (preview stack, Part 1); each applies
-# only while one of those dependents is installed.
-KEPT = {
-    'libsnapd-glib-2-1': (('libpipewire-0.3-modules', 'libwireplumber-0.5-0'),
-                          'a library that talks to a snapd socket; no snapd is installed and it '
-                          'ships no shown file'),
-    'libwhoopsie0': (('whoopsie-preferences',),
-                     'a library of the error tracker; whoopsie, which sends reports, is not installed'),
-    'libwhoopsie-preferences0': (('gnome-control-center', 'whoopsie-preferences'),
-                                 'a library for the error-reporting setting; no shown file'),
-    'whoopsie-preferences': (('gnome-control-center',),
-                             'a D-Bus service and polkit action for that setting; whether Settings '
-                             'shows a row for it is a guest point (the Privacy panel)'),
-}
-# The distributor's names as a person would read them.
-SHOWN = re.compile(r'(?i)ubuntu|canonical|launchpad|snapcraft|landscape\.canonical')
-# (group, installed package name pattern)
-PACKAGES = [
+# The earlier vendor's marks, kept as what the Debian profile refuses beside Debian's own (an image
+# of this tree shows neither): its names as a person would read them,
+EARLIER_VENDOR_SHOWN = re.compile(r'(?i)ubuntu|canonical|launchpad|snapcraft|landscape\.canonical')
+# its packages (group, installed package name pattern),
+EARLIER_VENDOR_PACKAGES = [
     ('brand', 'ubuntu-wallpapers*'), ('brand', 'plymouth-theme-ubuntu*'), ('brand', 'ubuntu-settings'),
     ('dress', 'ubuntu-session'), ('dress', 'gnome-shell-ubuntu-extensions'), ('dress', 'yaru-*'),
     ('dress', 'gnome-shell-extension-ubuntu-*'), ('dress', 'gnome-shell-extension-desktop-icons*'),
@@ -223,8 +212,8 @@ BOOT_RULES = [
     ('boot', 'shim-signed'), ('boot', 'grub-efi-amd64-signed'), ('boot', 'secureboot-db'),
     ('boot', 'fwupd-signed'),
 ]
-# (group, root path glob); a glob matches names in one directory level, as fnmatch does.
-PATHS = [
+# its paths (group, root path glob; a glob matches names in one directory level, as fnmatch does),
+EARLIER_VENDOR_PATHS = [
     ('brand', '/usr/share/pixmaps/ubuntu-logo*'), ('brand', '/usr/share/backgrounds/*ubuntu*'),
     ('brand', '/usr/share/backgrounds/warty-final*'), ('brand', '/usr/share/plymouth/themes/ubuntu-*'),
     ('brand', '/usr/share/plymouth/ubuntu-logo*'),
@@ -241,9 +230,9 @@ PATHS = [
 ]
 # Where APT reads its archive sources: an enabled entry lets an upgrade bring back what was removed.
 SOURCES = ('/etc/apt/sources.list', '/etc/apt/sources.list.d/*.list', '/etc/apt/sources.list.d/*.sources')
-# (group, partition, path glob)
-BOOT_PATHS = [('boot', 'esp', '/EFI/ubuntu'), ('boot', 'boot', '/vmlinuz-*-generic'),
-              ('boot', 'boot', '/initrd.img-*-generic')]
+# and its loader folder and kernels (group, partition, path glob).
+EARLIER_VENDOR_BOOT_PATHS = [('boot', 'esp', '/EFI/ubuntu'), ('boot', 'boot', '/vmlinuz-*-generic'),
+                             ('boot', 'boot', '/initrd.img-*-generic')]
 # Shown text files of the root: (group, glob). Each line naming the distributor is a finding,
 # except the allowed lines below.
 SHOWN_FILES = [
@@ -276,25 +265,25 @@ MOTD_RUN = re.compile(r'^[a-z0-9]+$|^_?([a-z0-9_.]+-)+[a-z0-9]+$|^[a-zA-Z0-9_-]+
 SHOWN_LINES = {'.desktop': re.compile(r'^(Name|GenericName|Comment|X-GNOME-FullName)(\[[^]]*\])?=')}
 # Factual attribution allowed in shown files (investigation 4.4).
 # In every copy of os-release (the files and a unified kernel image's .osrel): read by tools,
-# never shown.
-OS_RELEASE_ALLOWED = re.compile(r'^(ID_LIKE|UBUNTU_CODENAME)=')
+# never shown. The earlier vendor's codename key is not allowed: the Debian image keeps none.
+OS_RELEASE_ALLOWED = re.compile(r'^ID_LIKE=')
 # A boot loader's own .osrel (the project-signed systemd-boot on the EFI partition) names the
 # loader and its package version, which carries the distributor's name as a version string
 # (259.9-0ubuntu0.1): factual attribution, as the release plan's allow list has version strings.
 # Exactly these two lines, with one Debian version token and nothing else.
 LOADER_VERSION = re.compile(r'^(NAME="systemd-boot |VERSION=")[0-9][0-9A-Za-z.+~]*-[0-9A-Za-z.+~]+"$')
 
-# The Debian base's profile (--base debian): Debian's names beside the earlier base's, which no
+# The Debian base's profile (--base debian): Debian's names beside the earlier vendor's, which no
 # image may show either. Debian 13's look: desktop-base (its theme is "ceratopsian").
-DEBIAN_SHOWN = re.compile(SHOWN.pattern + r'|debian|trixie|ceratopsian')
-DEBIAN_PACKAGES = PACKAGES + [
+DEBIAN_SHOWN = re.compile(EARLIER_VENDOR_SHOWN.pattern + r'|debian|trixie|ceratopsian')
+DEBIAN_PACKAGES = EARLIER_VENDOR_PACKAGES + [
     ('brand', 'desktop-base'), ('brand', 'plymouth-themes'), ('brand', 'plymouth-theme-*'),
     ('services', 'reportbug'), ('services', 'python3-reportbug'), ('services', 'popularity-contest'),
     ('services', 'debian-reference*'),
 ]
 # What desktop-base 13.0.4 installs outside the folders of other packages (its file list, read
 # on the Debian desktop), and Debian's logos by name wherever they are.
-DEBIAN_PATHS = PATHS + [
+DEBIAN_PATHS = EARLIER_VENDOR_PATHS + [
     ('brand', '/usr/share/desktop-base'), ('brand', '/usr/share/images/desktop-base'),
     ('brand', '/usr/share/icons/desktop-base'), ('brand', '/usr/share/icons/vendor'),
     ('brand', '/usr/share/icons/*/*/emblems/emblem-debian*'),
@@ -306,7 +295,7 @@ DEBIAN_PATHS = PATHS + [
     ('brand', '/usr/share/plymouth/themes/*'), ('brand', '/usr/share/plasma/look-and-feel/org.debian.*'),
     ('brand', '/etc/skel/.face*'), ('brand', '/etc/xdg/kcm-about-distrorc'),
 ]
-DEBIAN_BOOT_PATHS = BOOT_PATHS + [('boot', 'esp', '/EFI/debian'), ('boot', 'boot', '/vmlinuz-*-amd64'),
+DEBIAN_BOOT_PATHS = EARLIER_VENDOR_BOOT_PATHS + [('boot', 'esp', '/EFI/debian'), ('boot', 'boot', '/vmlinuz-*-amd64'),
                                   ('boot', 'boot', '/initrd.img-*-amd64')]
 DEBIAN_SHOWN_FILES = SHOWN_FILES + [
     ('identity', '/etc/motd'), ('identity', '/usr/share/gnome-background-properties/*.xml'),
@@ -340,11 +329,8 @@ SETTINGS = [
 FILE_DBS = {'/var/lib/gdm3/greeter-dconf-defaults': '/usr/share/gdm/dconf'}
 # The alternative the brand registers, and its folder.
 ALTERNATIVES = {'vendor-logos': ('/usr/share/images/vendor-logos', brand_conf.VENDOR_LOGOS)}
+# The one profile. kept: no exact exception; every package a rule matches is a finding.
 PROFILES = {
-    'ubuntu': dict(shown=SHOWN, packages=PACKAGES, paths=PATHS, boot_paths=BOOT_PATHS,
-                   shown_files=SHOWN_FILES, attribution='/etc/legal', positive=False, kept=KEPT),
-    # The exact exceptions are the earlier base's packages: the Debian image lists none of them,
-    # so on Debian each is a finding like any other.
     'debian': dict(shown=DEBIAN_SHOWN, packages=DEBIAN_PACKAGES, paths=DEBIAN_PATHS,
                    boot_paths=DEBIAN_BOOT_PATHS, shown_files=DEBIAN_SHOWN_FILES, attribution='/etc/motd',
                    positive=True, kept={}),
@@ -352,7 +338,7 @@ PROFILES = {
 
 
 def legal_allowed(base):
-    """The attribution lines (/etc/legal, on Debian /etc/motd), from the brand's one configuration."""
+    """The attribution lines (/etc/motd), from the brand's one configuration."""
     values = brand_conf.conf(base=base)
     return {line.strip() for line in brand_conf.legal(values, base).splitlines() if line.strip()}
 
@@ -589,11 +575,11 @@ def shown_findings(image, group, path, text, kind='root', os_release=False, *, b
     profile = PROFILES[base]
     legal = legal_allowed(base) if path == profile['attribution'] and kind == 'root' else set()
     lines_rule = SHOWN_LINES.get(Path(path).suffix)
-    if base != 'ubuntu' and path.startswith('/usr/share/gnome-background-properties/'):
+    if path.startswith('/usr/share/gnome-background-properties/'):
         lines_rule = XML_NAME
     group = next((g for pattern, g in FILE_GROUPS if fnmatch.fnmatchcase(path, pattern)), group)
     # A script shows what it prints, not its comments.
-    script = path.startswith('/etc/update-motd.d/') or base != 'ubuntu' and kind == 'root' and \
+    script = path.startswith('/etc/update-motd.d/') or kind == 'root' and \
         any(fnmatch.fnmatchcase(path, pattern) for pattern in COMMENTED)
     for number, line in enumerate(text.splitlines(), 1):
         if lines_rule and not lines_rule.match(line):
@@ -1029,10 +1015,8 @@ def positive_findings(image, base):
 
 
 def open_image(raw, base, scratch=None):
-    """The disk read in the base's layout: the earlier base's always has a boot partition; the
-    Debian disk has none today and may get one (both are read)."""
-    if base == 'ubuntu':
-        return Image(raw, scratch=scratch)
+    """The disk read in its layout: the Debian disk has no boot partition today and may get one
+    (both are read)."""
     try:
         partitions(Path(raw))
         return Image(raw, scratch=scratch)
@@ -1110,24 +1094,6 @@ def check(raw, base, scratch=None):
         image.close()
 
 
-def other_layout(raw):
-    """The os-release ID of a disk the earlier base's rules (the default) do not judge: a disk in
-    the Debian base's earlier layout (no boot partition), or a fresh-root Debian disk (with a boot
-    partition) whose os-release is still Debian's; None for any other disk."""
-    try:
-        partitions(Path(raw))
-        boot = True
-    except ValueError:
-        boot = False
-    image = Image(raw, boot=boot)
-    try:
-        text = image.text('root', '/etc/os-release') or ''
-    finally:
-        image.close()
-    found = re.findall(r'^ID=["\']?([^"\'\n]*)', text, re.M)
-    if boot:
-        return 'debian' if found and found[0] == 'debian' else None
-    return found[0][:40] if found else ''
 
 
 class Refused(Exception):
@@ -1445,15 +1411,20 @@ def judge(argv, state):
     import tempfile
     parser = QuietParser(description=__doc__.splitlines()[0], add_help=False, allow_abbrev=False)
     parser.add_argument('disk')
-    # No default: a caller names the base whose rules judge the disk (the earlier base's, or
-    # Debian's), so none judges a disk with the other base's rules by leaving it out.
-    parser.add_argument('--base', choices=sorted(PROFILES), required=True)
+    # No default: a caller names the base whose rules judge the disk, debian, so no call judges a
+    # disk by leaving it out. The retired earlier base is refused by name, any other base as a
+    # bad argument.
+    parser.add_argument('--base', required=True)
     parser.add_argument('--enforce', default=','.join(GROUPS))
     parser.add_argument('--report', default='')
     parser.add_argument('--json')
     parser.add_argument('--builder', action='store_true')
     args = parser.parse_args(argv)
     state['json'] = args.json
+    if args.base == 'ubuntu':
+        raise Refused('the earlier base is retired, its rules judge no disk (use --base debian)')
+    if args.base not in PROFILES:
+        raise Refused('bad arguments')
     if args.builder:
         args.enforce, args.report = ','.join(LANDED), ','.join(g for g in GROUPS if g not in LANDED)
     enforce = [g for g in args.enforce.split(',') if g]
@@ -1463,10 +1434,6 @@ def judge(argv, state):
     base_scratch = Path(os.environ.get('TMPDIR', ROOT / 'local/tmp'))
     state['scratch'] = tempfile.mkdtemp(prefix='brand-check-', dir=base_scratch)
     raw = private_raw(args.disk, state['scratch'])
-    if args.base == 'ubuntu' and other_layout(raw) is not None:
-        reason = ('the disk is in the Debian base\'s layout (no boot partition): the Debian base\'s rules '
-                  'judge it, with --base debian')
-        return 3, [f'brand-check: NOT RUN ({reason})'], {'verdict': 'not-run', 'reason': reason}
     findings, count, kept = check(raw, args.base, state['scratch'])
     failed, lines = 0, []
     for group in GROUPS:
@@ -1485,7 +1452,7 @@ def judge(argv, state):
         failed += len(mine) if mode == 'enforced' else 0
     verdict = 'FAIL' if failed else 'PASS'
     lines.append(f'brand-check: {verdict} ({failed} enforced finding(s), {count} packages read'
-                 f'{"" if args.base == "ubuntu" else ", base " + args.base})')
+                 f', base {args.base})')
     data = {'base': args.base, 'packages': count, 'enforced': enforce, 'reported': report,
             'findings': [dict(zip(('group', 'rule', 'where', 'what'), f)) for f in findings],
             'kept': [dict(zip(('group', 'package', 'pattern', 'needed_by'), k)) for k in kept]}

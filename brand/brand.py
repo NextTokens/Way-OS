@@ -8,9 +8,9 @@
     brand.py svg NAME [VARIANT]              a filled SVG source on standard output
     brand.py overlay DIR                     the test instances' brand overlay (wallpaper, settings)
 
-B is the base the packages are made for, by the tree's base selector: ubuntu (the earlier base)
-or debian. There is no default: identity and stage need it, and value needs it for a value of the
-base's own (BASE_KEYS). BUILD is the outer commit (12 hex digits are used as BUILD_ID). Packages
+B is the base the packages are made for, by the tree's base selector: debian (the retired
+earlier base, ubuntu, is refused by name). There is no default: identity and stage need it,
+and value needs it for a value of the base's own (BASE_KEYS). BUILD is the outer commit (12 hex digits are used as BUILD_ID). Packages
 are built with the build machine's dpkg-deb, owned by root, with every time set to
 SOURCE_DATE_EPOCH, so two stagings of one commit give the same bytes.
 """
@@ -28,17 +28,10 @@ import svg  # noqa: E402
 ICON_SIZES = (16, 22, 24, 32, 48, 64, 128, 256, 512)
 WALLPAPER = (3840, 2160)
 PLYMOUTH_LOGO = 96
-# Files of base-files that show the distributor's name; waylinux-base-files diverts each.
-DIVERTED = ('/usr/lib/os-release', '/etc/lsb-release', '/etc/issue', '/etc/issue.net',
-            '/etc/legal', '/etc/update-motd.d/00-header', '/etc/update-motd.d/10-help-text')
-# Packages the brand replaces (investigation 1.2, branding and trade dress): waylinux-brand
-# conflicts with and replaces each. The distributor's gnome-shell depends on its wallpaper
-# package by name, so waylinux-brand also provides that one name; nothing shows it.
-REPLACES = ('ubuntu-wallpapers', 'ubuntu-wallpapers-resolute', 'plymouth-theme-ubuntu-text',
-            'ubuntu-settings')
-PROVIDES = ('ubuntu-wallpapers', 'plymouth-theme')
-# The keys of brand.conf that name the base; DEBIAN_<key> holds the Debian base's value.
-BASE_KEYS = ('ID_LIKE', 'BASE_CODENAME', 'BASE_NAME', 'BASE_MARK', 'BASE_OWNER', 'BASE_PARTY')
+# The keys of brand.conf that name the base (the Debian base's values).
+BASE_KEYS = ('ID_LIKE', 'BASE_NAME', 'BASE_MARK', 'BASE_OWNER', 'BASE_PARTY')
+# The earlier base, retired: the packages are made for it no more, and naming it is refused.
+RETIRED = 'ubuntu'
 # Where the Debian base's packages find a vendor logo: the vendor-logos alternative (a folder),
 # and its files: (name, drawing, PNG height or None for the SVG source).
 VENDOR_LOGOS = '/usr/share/waylinux/vendor-logos'
@@ -46,33 +39,20 @@ VENDOR_LOGO_FILES = tuple(
     [('logo.svg', 'logo', None), ('logo-text.svg', 'wordmark', None), ('logo-text-version.svg', 'wordmark', None)] +
     [(f'logo-{h}.png', 'logo', h) for h in (64, 128, 256)] +
     [(f'logo-text{v}-{h}.png', 'wordmark', h) for v in ('', '-version') for h in (64, 128, 256)])
-# What the packages are on each base. diverted: the identity files waylinux-base-files diverts
+# What the packages are on the base. diverted: the identity files waylinux-base-files diverts
 # and writes; hidden: files of other packages it diverts aside and writes nothing in their place
-# (a renamed icon is no longer found by its name); attribution: the one of them that carries the attribution text; codename: the
-# os-release key of the base's codename (None: none); replaces: the packages waylinux-brand
+# (a renamed icon is no longer found by its name); attribution: the one of them that carries the attribution text (the base
+# keeps no os-release codename key); replaces: the packages waylinux-brand
 # conflicts with and replaces; provides: the names it provides (the base's Settings or shell
 # depend on that name); splash: the Plymouth theme; alternatives: (name, link, path, priority)
 # registered by waylinux-brand's postinst and removed by its prerm; start_in_overview: the
 # shell key the base's desktop has; affiliation and mark_verb: the words of the attribution's
-# second paragraph (on Debian the trademark policy's own example: "X is not affiliated with
+# second paragraph (the trademark policy's own example: "X is not affiliated with
 # Debian. Debian is a registered trademark owned by Software in the Public Interest, Inc.");
 # brand_excludes and base_excludes: the dpkg path-exclude lines (with their comment) of each
-# package, None for no file; divert: how the identity files are diverted, 'rename' or 'copy'
-# (without rename, from the package's private copy, so no live file is ever absent: divert_copy).
+# package, None for no file; divert: how the identity files are diverted, 'copy' (without
+# rename, from the package's private copy, so no live file is ever absent: divert_copy).
 BASES = {
-    'ubuntu': dict(
-        diverted=DIVERTED, hidden=(), attribution='/etc/legal', codename='UBUNTU_CODENAME',
-        replaces=REPLACES, provides=PROVIDES, splash=True,
-        alternatives=(('default.plymouth', '/usr/share/plymouth/themes/default.plymouth',
-                       '/usr/share/plymouth/themes/waylinux/waylinux.plymouth', 150),),
-        start_in_overview=True, affiliation='is not affiliated with or endorsed by', mark_verb='of',
-        divert='rename',
-        brand_excludes="# The distributor's Settings panel for its dock is not installed on WayLinux.\n"
-                       'path-exclude=/usr/share/applications/gnome-ubuntu-panel.desktop\n'
-                       "# Nor the shell mode of the distributor's session, which is not installed.\n"
-                       'path-exclude=/usr/share/gnome-shell/modes/ubuntu.json\n',
-        base_excludes="# The distributor's logos from base-files are not installed on WayLinux.\n"
-                      'path-exclude=/usr/share/pixmaps/ubuntu-logo*\n'),
     # Debian 13: no lsb-release file, no legal file and no motd scripts in base-files; the
     # message of the day is /etc/motd. dpkg's vendor is the project's own (/etc/dpkg/origins/
     # <ID>, Parent: Debian), and the name dpkg reads, origins/default, points at it (Debian's
@@ -87,7 +67,7 @@ BASES = {
     'debian': dict(
         diverted=('/usr/lib/os-release', '/etc/issue', '/etc/issue.net', '/etc/motd',
                   '/etc/dpkg/origins/default'),
-        hidden=('/usr/share/pixmaps/debian-logo.png',), attribution='/etc/motd', codename=None,
+        hidden=('/usr/share/pixmaps/debian-logo.png',), attribution='/etc/motd',
         # base-files is Essential: these three are never left without the base's file or ours.
         essential=('/usr/lib/os-release', '/etc/issue', '/etc/issue.net'),
         # Of those, the configuration files of base-files 13.8+deb13u7 (its Conffiles field on the
@@ -101,8 +81,10 @@ BASES = {
 
 
 def conf(path=HERE / 'brand.conf', base=None):
-    """The values of brand.conf for the base B; with no base, only the values every base shares
-    (the base's own BASE_KEYS are left out, so none is read as the earlier base's by omission)."""
+    """The values of brand.conf for the base B; with no base, only the values that do not name
+    the base (its BASE_KEYS are left out, so none is read without the base being named)."""
+    if base == RETIRED:
+        raise ValueError(f'the earlier base {base!r} is retired: the brand is made for debian')
     if base is not None and base not in BASES:
         raise ValueError(f'no base {base!r}: one of {", ".join(BASES)}')
     values = {}
@@ -116,9 +98,6 @@ def conf(path=HERE / 'brand.conf', base=None):
     if base is None:
         for key in BASE_KEYS:
             values.pop(key, None)
-    elif base != 'ubuntu':
-        for key in BASE_KEYS:
-            values[key] = values.get(f'{base.upper()}_{key}', '')
     home = os.environ.get('WL_HOME_URL')
     if home:
         if not re.fullmatch(r'https://[A-Za-z0-9.-]+(/[A-Za-z0-9._~/-]*)?', home):
@@ -178,8 +157,6 @@ def os_release(values, build, base):
         ('LOGO', values['LOGO']), ('ANSI_COLOR', ansi(values['LUMEN'])),
         ('DEFAULT_HOSTNAME', values['DEFAULT_HOSTNAME']),
     ]
-    if BASES[base]['codename']:
-        lines.append((BASES[base]['codename'], values['BASE_CODENAME']))
     out = []
     for key, value in lines:
         if value:
@@ -189,7 +166,7 @@ def os_release(values, build, base):
 
 
 def legal(values, base):
-    """The factual attribution (/etc/legal, on Debian /etc/motd), wrapped for an 80-column console."""
+    """The factual attribution (/etc/motd), wrapped for an 80-column console."""
     import textwrap
     # True of the interim root (the distributor's cloud image plus packages) and of the root built
     # from a pinned package list alike, and true before the project's source is public: the
@@ -216,18 +193,10 @@ def identity(values, build, base):
     pretty = values['PRETTY_NAME']
     files = {
         '/usr/lib/os-release': (0o644, os_release(values, build, base)),
-        '/etc/lsb-release': (0o644, f"DISTRIB_ID={values['NAME']}\nDISTRIB_RELEASE={values['VERSION_ID']}\n"
-                                    f'DISTRIB_DESCRIPTION="{pretty}"\n'),
         '/etc/issue': (0o644, f'{pretty} \\n \\l\n\n'),
         '/etc/issue.net': (0o644, f'{pretty}\n'),
-        '/etc/legal': (0o644, '\n' + legal(values, base) + '\n'),
         '/etc/motd': (0o644, '\n' + legal(values, base) + '\n'),
         '/etc/dpkg/origins/default': (None, values['ID']),
-        '/etc/update-motd.d/00-header': (0o755, '#!/bin/sh\n# The WayLinux message-of-the-day header.\n'
-            f'printf "Welcome to {pretty} (%s %s %s)\\n" "$(uname -o)" "$(uname -r)" "$(uname -m)"\n'),
-        '/etc/update-motd.d/10-help-text': (0o755, '#!/bin/sh\n# Where WayLinux help is.\nprintf "\\n"\n'
-            f'printf " * Documentation:  %s\\n" "{values["DOCUMENTATION_URL"]}"\n'
-            f'printf " * Report problems: %s\\n" "{values["BUG_REPORT_URL"]}"\n'),
     }
     return {path: files[path] for path in BASES[base]['diverted']}
 
@@ -435,40 +404,11 @@ def control(values, package, description, extra=''):
 
 
 def divert_scripts(base):
-    """The maintainer scripts of waylinux-base-files: {name: text}."""
-    if BASES[base]['divert'] == 'copy':
-        return divert_copy(base)
-    paths = ' '.join(BASES[base]['diverted'] + BASES[base]['hidden'])
-    preinst = f"""#!/bin/sh
-# Keep the distributor's identity files aside so that its base-files upgrades write there.
-set -e
-if [ "$1" = install ] || [ "$1" = upgrade ]; then
-    for path in {paths}; do
-        dpkg-divert --package waylinux-base-files --add --rename --divert "$path.distrib" "$path"
-    done
-fi
-"""
-    # dpkg-divert --rename refuses to put the distributor's copy back over a file that is there
-    # (dpkg-divert(1)). Ours are not conffiles, so dpkg has deleted them before this runs; a file
-    # still at the path (made by hand since) is kept aside as .waylinux-old, not lost.
-    postrm = f"""#!/bin/sh
-set -e
-if [ "$1" = remove ] || [ "$1" = purge ] || [ "$1" = abort-install ]; then
-    for path in {paths}; do
-        if [ -e "$DPKG_ROOT$path.distrib" ] && {{ [ -e "$DPKG_ROOT$path" ] || [ -L "$DPKG_ROOT$path" ]; }}; then
-            mv -f "$DPKG_ROOT$path" "$DPKG_ROOT$path.waylinux-old"
-            echo "waylinux-base-files: kept $path as $path.waylinux-old" >&2
-        fi
-        dpkg-divert --package waylinux-base-files --remove --rename --divert "$path.distrib" "$path"
-    done
-fi
-if [ "$1" = purge ]; then
-    for path in {paths}; do
-        rm -f "$DPKG_ROOT$path.waylinux-old"
-    done
-fi
-"""
-    return {'preinst': preinst, 'postrm': postrm}
+    """The maintainer scripts of waylinux-base-files: {name: text}. The base diverts its identity
+    files without rename (divert_copy); the earlier base's diversion by rename left with it."""
+    if BASES[base]['divert'] != 'copy':
+        raise ValueError(f'base {base!r}: identity files are diverted without rename (divert copy)')
+    return divert_copy(base)
 
 
 # Shell helpers of divert_copy(): whether a path is there (a dangling link counts), whether two
@@ -686,7 +626,7 @@ def stage(out, build, base):
     postinst, prerm = brand_scripts(base)
     write(brand, '/DEBIAN/postinst', postinst, 0o755)
     write(brand, '/DEBIAN/prerm', prerm, 0o755)
-    summary = 'os-release, issue, legal, motd' if base == 'ubuntu' else 'os-release, issue, motd, dpkg vendor'
+    summary = 'os-release, issue, motd, dpkg vendor'
     # Without rename (Debian), base-files must be configured before this package's preinst adds
     # the diversions: dpkg configures a configuration file at its diverted name, so a base-files
     # unpacked in the same transaction (the fresh root's one bootstrap) would never install its
@@ -736,6 +676,8 @@ def main(argv):
     base = None
     if len(argv) >= 2 and argv[0] == '--base':
         base, argv = argv[1], argv[2:]
+        if base == RETIRED:
+            raise SystemExit(f'brand.py: the earlier base {base!r} is retired: the brand is made for debian')
         if base not in BASES:
             raise SystemExit(f'brand.py: no base {base!r}: one of {", ".join(BASES)}')
     if len(argv) >= 2 and argv[0] == 'value' and argv[1] in BASE_KEYS and base is None:

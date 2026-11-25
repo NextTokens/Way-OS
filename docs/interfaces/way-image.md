@@ -235,8 +235,8 @@ The builder's steps, in this order (`image/builder.sh`, then `image/archive.sh`)
    list leaves out would otherwise take them without that plan check.
 3. **Package sync** (`image/packages/guest.py sync`): one solver run for the list, the two own
    packages (from the payload's `brand/*.deb`) and the Ask build tools. `waylinux-brand`
-   provides `ubuntu-wallpapers` (gnome-shell depends on it by name) and replaces the
-   distributor's artwork in the same run. Then the Ask build, then `enforce`: everything not
+   provided `ubuntu-wallpapers` (that base's gnome-shell depended on it by name) and replaced
+   the distributor's artwork in the same run. Then the Ask build, then `enforce`: everything not
    listed is purged (the distributor's session, extensions, theme and artwork among it).
 4. **Brand** (`image/brand.sh`): it now installs nothing. It requires the distributor's look to
    be gone and `gnome-session` present, and sets the splash, GRUB's distributor name and the
@@ -305,10 +305,10 @@ version the snapshot installs is written in `/etc/way/distribution-packages` and
 `openssh-client` stays because its `ssh-keygen` makes each clone's host keys. `chrony`
 stays as the only time service.
 
-The image ships
+The earlier base's image shipped
 `/etc/apt/sources.list.d/ubuntu.sources` pointing at the snapshot and **disabled**, and
-`/etc/apt/preferences.d/waylinux-refused.pref`, which refuses those packages from any
-source; no package index is shipped. The distribution's artwork and trade dress are refused
+`/etc/apt/preferences.d/waylinux-refused.pref`, which refused those packages from any
+source; no package index was shipped. The distribution's artwork and trade dress are refused
 too, replaced by the two own packages. The distribution's kernels and the distributor's loaders
 are not in the list: `way-boot.pref` refuses them, and `image/packages/check.py` requires that
 file to be the project's own and allows no other APT preference. Only the BIOS boot chain
@@ -463,7 +463,7 @@ fails, and the distributor's signed firmware-update program (`fwupd-signed`).
 
 | Image | What can boot | How | Verified at boot |
 |---|---|---|---|
-| standard, agentic (BIOS) | `/boot/vmlinuz-7.3.4-way+` with `initrd.img-7.3.4-way+`, the only kernel | BIOS GRUB (built by `grub-install` from `grub-pc-bin`): `Ubuntu` and `Advanced options` → `with Linux 7.3.4-way+`; its command line can start any kernel file it can read, and the only one on the disk is ours | nothing: BIOS checks no signature; GRUB, its configuration, kernel, initrd and command line are unsigned |
+| standard, agentic (BIOS) | `/boot/vmlinuz-7.3.4-way+` with `initrd.img-7.3.4-way+`, the only kernel | BIOS GRUB (built by `grub-install` from `grub-pc-bin`): `Ubuntu` (the earlier base's entry name) and `Advanced options` → `with Linux 7.3.4-way+`; its command line can start any kernel file it can read, and the only one on the disk is ours | nothing: BIOS checks no signature; GRUB, its configuration, kernel, initrd and command line are unsigned |
 | Secure Boot, release (UEFI, `secure`, own variable store) | `/EFI/Linux/way.efi`, then `/EFI/Linux/way-previous.efi`: project-signed UKIs of the same build (release: release-signed) | the firmware itself, through the store's boot entries in that order (`image/secureboot/boot-entries.sh`): no shim, no GRUB, no MOK manager | the firmware verifies the UKI (kernel, initrd, command line, `.osrel` in one signature) against this project's certificate, the only one in `db`; the kernel enforces module signatures and integrity lockdown |
 | Secure Boot, release (UEFI, store without the entries) | the same UKIs | the removable path `/EFI/BOOT/BOOTX64.EFI`: systemd-boot (the distributor's build, signed by this project), `loader.conf` default `way.efi`, no auto-detected entries | as above when Secure Boot is on; nothing when it is off (`uefi` mode) |
 | Secure Boot (BIOS mode) | `/boot/vmlinuz-7.3.4-way+` (project-signed) with its initrd | BIOS GRUB's ordinary menu, now our kernel only | nothing at boot; the kernel still enforces module signatures and lockdown |

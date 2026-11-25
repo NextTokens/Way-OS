@@ -272,6 +272,14 @@ toolroot_own_loader_text() { # <decimal bytes...>: the printable ASCII they spel
     printf '%s' "$toolroot_text"
 }
 
+toolroot_own_loader_nl='
+'
+toolroot_own_loader_phys() { # <folder>: its physical path in toolroot_phys, a trailing newline kept
+    toolroot_phys=$(CDPATH= cd -P -- "$1" 2>/dev/null && pwd -P && echo .) || { toolroot_phys=; return 1; }
+    toolroot_phys=${toolroot_phys%.}
+    toolroot_phys=${toolroot_phys%"$toolroot_own_loader_nl"}
+}
+
 toolroot_own_loader() {
     [ "$WL_TOOLROOT_SELECTED" != / ] || return 0
     toolroot_root=$WL_TOOLROOT_SELECTED
@@ -284,7 +292,8 @@ toolroot_own_loader() {
     case "$toolroot_first" in '#!'*) return 0 ;; esac
     # The root's own reader: a regular file in the root's usr/bin, no link on its path.
     toolroot_bb=$toolroot_root/usr/bin/busybox
-    toolroot_bb_dir=$(CDPATH= cd -P -- "$toolroot_root/usr/bin" 2>/dev/null && pwd -P) || toolroot_bb_dir=
+    toolroot_bb_dir=
+    ! toolroot_own_loader_phys "$toolroot_root/usr/bin" || toolroot_bb_dir=$toolroot_phys
     if [ "$toolroot_bb_dir" != "$toolroot_root/usr/bin" ] || [ ! -f "$toolroot_bb" ] || [ -L "$toolroot_bb" ] ||
        [ ! -x "$toolroot_bb" ]; then
         toolroot_own_loader_fail "$1" "$2" "that cannot be checked: the root has no static busybox (usr/bin/busybox) to read it with"
@@ -310,7 +319,9 @@ toolroot_own_loader() {
     # (busybox realpath takes no '--'; the path is absolute, so no option can be read from it)
     toolroot_prog_real=
     case "$toolroot_file" in
-        /*) toolroot_prog_real=$("$toolroot_bb" realpath "$toolroot_file" 2>/dev/null) || toolroot_prog_real= ;;
+        /*) toolroot_prog_real=$("$toolroot_bb" realpath "$toolroot_file" 2>/dev/null && echo .) || toolroot_prog_real=
+            toolroot_prog_real=${toolroot_prog_real%.}
+            toolroot_prog_real=${toolroot_prog_real%"$toolroot_own_loader_nl"} ;;
     esac
     case "$toolroot_prog_real" in
         "$toolroot_root"/*) ;;
@@ -367,7 +378,8 @@ toolroot_own_loader() {
         return 1
     fi
     # The loader: a regular file, no link on its path, the one SEALED records.
-    toolroot_ldir=$(CDPATH= cd -P -- "${toolroot_loader%/*}" 2>/dev/null && pwd -P) || toolroot_ldir=
+    toolroot_ldir=
+    ! toolroot_own_loader_phys "${toolroot_loader%/*}" || toolroot_ldir=$toolroot_phys
     if [ "$toolroot_ldir" != "${toolroot_loader%/*}" ] || [ ! -f "$toolroot_loader" ] || [ -L "$toolroot_loader" ]; then
         toolroot_own_loader_fail "$toolroot_file" "$toolroot_what" "whose loader $toolroot_loader is not a regular file of the root (missing, or a link)"
         return 1

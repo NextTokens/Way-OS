@@ -16,22 +16,25 @@ through its own Debian loader) with:
      - Blocks direct execve() of any file outside the selected tool root (and outside the
        crate's target output directory for cargo-kernel build scripts and test binaries) across
        the entire process tree.
-     - Honest scope while the host section's binaries (and host-run build scripts / hosttests
-       linked dynamically by default cc) still use the machine's loader (/lib64/ld-linux-x86-64.so.2)
-       and the machine's shared libraries (via /etc/ld.so.cache) and READ is unconfined: the host
-       ELF loader file remains EXECUTE-allowed (so `ld.so <program>` and `dlopen()` are not
-       blocked by Landlock alone), /bin/sh remains EXECUTE-allowed for rustc and cargo-kernel
-       wrapper invocations (builtins only; external exec is blocked by Landlock), a writable
-       EXECUTE-allowed target_dir allows copying a readable host binary into OUT_DIR while READ
-       stays open, argument allowlists in toolroot-args.py are best-effort invocation-time
-       defence in depth binding wrapper calls only (a jailed build script may run any program
-       inside the root directly with any arguments), READ-class paths are not guaranteed closed
-       by the argument layer (header search symlinks, #include "/usr/include/...", build.rs
-       reading host files, a literal copy of a real host archive in -L, a concurrent writer
-       altering a file after check time, or unchecked path forms), and host-run's python3.13
-       inside the tool root remains EXECUTE-allowed. A separate unit (tmp/way-hostloader) moves
-       the host section and host-run outputs onto the tool root's own loader, after which the
-       jail can drop the machine loader and confine READ to the root, tree, output and tmp.
+     - The host section and kernel-rust run on the tool root's own loader and libraries
+       (<root>/host-loader, rewritten at fetch time by tools/toolroot-loader.py; the wrappers'
+       toolroot_own_loader refuses a root that is not), so the cc, ar and cargo-meta jails allow
+       EXECUTE beneath the selected root ONLY: a program of the root that names the machine's
+       loader (/lib64/ld-linux-x86-64.so.2) cannot start there, as the kernel opens a program's
+       loader for execution too (exec_confined says so and fails).
+     - Honest scope: the rustc and cargo-kernel jails still allow the machine's loader and
+       /bin/sh, because they start the machine's /bin/sh (the interpreter of the cc and rustc
+       wrapper scripts; builtins only, external exec blocked by Landlock) and, for cargo-kernel,
+       build scripts and test programs linked by the root's compiler, whose loader is the guest's
+       standard /lib64/ld-linux-x86-64.so.2, the machine's here. A writable EXECUTE-allowed
+       target_dir allows copying a readable host binary into OUT_DIR while READ stays open;
+       argument allowlists in toolroot-args.py are best-effort invocation-time defence in depth
+       binding wrapper calls only (a jailed build script may run any program inside the root
+       directly with any arguments); READ-class paths are not guaranteed closed by the argument
+       layer (header search symlinks, #include "/usr/include/...", build.rs reading host files, a
+       literal copy of a real host archive in -L, a concurrent writer altering a file after check
+       time, or unchecked path forms); host-run's python3.13 inside the tool root remains
+       EXECUTE-allowed. Confining READ to the root, tree, output and tmp is a separate unit.
 """
 import ctypes
 import os
@@ -84,9 +87,9 @@ class PathBeneathAttr(ctypes.Structure):
     _fields_ = [('allowed_access', ctypes.c_uint64), ('parent_fd', ctypes.c_int32)]
 
 
-def die(prefix, msg):
+def die(prefix, msg, status=1):
     print(f'{prefix}: {msg}', file=sys.stderr)
-    sys.exit(1)
+    sys.exit(status)
 
 
 REPO_TREE = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../..'))
@@ -281,6 +284,16 @@ def apply_landlock(prefix, allow_exec_paths):
         os.close(ruleset_fd)
 
 
+def exec_confined(prefix, program, args, env):
+    """execve() under the installed Landlock domain; a refusal (a program whose loader lies
+    outside the allowed folders: EACCES) is one stderr line and status 126, never a traceback."""
+    try:
+        os.execve(program, [program, *args], env)
+    except OSError as exc:
+        die(prefix, f'exec {program}: {exc.strerror}: refused (a program of the tool root runs '
+                    "only on the root's own loader: run sh tools/fetch-toolroot.sh)", status=126)
+
+
 def host_ld_so():
     for candidate in ('/lib64/ld-linux-x86-64.so.2', '/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2'):
         if os.path.exists(candidate):
@@ -407,10 +420,11 @@ def exec_cc(params, args):
     env['PATH'] = f'{root_phys}/usr/bin'
     env['LD_LIBRARY_PATH'] = f'{root_phys}/usr/lib/x86_64-linux-gnu:{root_phys}/usr/lib/x86_64-linux-gnu/systemd'
     host_loader_env(root_phys, env)
-    allow = [root_phys, host_ld_so()]
+    # The root's programs run on the root's own loader: nothing of the machine is EXECUTE-allowed.
+    allow = [root_phys]
     if link_step != '1':
         apply_landlock(prefix, allow)
-        os.execve(driver_phys, [driver_phys, *args], env)
+        exec_confined(prefix, driver_phys, args, env)
     rc, _ = run_confined(prefix, driver_phys, args, env, allow)
     if rc != 0:
         return rc
@@ -429,8 +443,8 @@ def exec_ar(params, args):
     env['PATH'] = f'{root_phys}/usr/bin'
     env['LD_LIBRARY_PATH'] = lib_phys
     host_loader_env(root_phys, env)
-    apply_landlock(prefix, [root_phys, host_ld_so()])
-    os.execve(prog_phys, [prog_phys, *args], env)
+    apply_landlock(prefix, [root_phys])
+    exec_confined(prefix, prog_phys, args, env)
 
 
 def exec_rustc(params, args):
@@ -492,9 +506,10 @@ def exec_rustc(params, args):
                 and os.path.isdir(cand) and os.access(cand, os.W_OK)):
             env['TMPDIR'] = cand
     # Wrappers run host-run's python3.13 inside root_phys, so /usr/bin/python3 is NOT allowed.
+    # The machine's loader stays for /bin/sh, the cc wrapper script's interpreter.
     allow = [root_phys, host_ld_so(), '/bin/sh', cc_wrapper]
     apply_landlock(prefix, allow)
-    os.execve(driver_phys, [driver_phys, *args], env)
+    exec_confined(prefix, driver_phys, args, env)
 
 
 def exec_cargo_meta(params, args):
@@ -519,8 +534,8 @@ def exec_cargo_meta(params, args):
         if inside(os.path.realpath(tdir), root_phys):
             die(prefix, f'CARGO_TARGET_DIR {tdir} resolves inside {root_phys}: writing into the tool root is refused')
         env['CARGO_TARGET_DIR'] = tdir
-    apply_landlock(prefix, [root_phys, host_ld_so()])
-    os.execve(prog_phys, [prog_phys, *args], env)
+    apply_landlock(prefix, [root_phys])
+    exec_confined(prefix, prog_phys, args, env)
 
 
 def exec_cargo_kernel(params, args):
@@ -565,6 +580,8 @@ def exec_cargo_kernel(params, args):
             die(prefix, f'WL_KERNEL_SRC {ksrc} resolves into a machine folder: refused')
         env['WL_KERNEL_SRC'] = ksrc
     # Wrappers run host-run's python3.13 inside root_phys, so /usr/bin/python3 is NOT allowed.
+    # The machine's loader stays for /bin/sh and for the build scripts and test programs the
+    # root's compiler links (their loader is the standard /lib64/ld-linux-x86-64.so.2).
     allow = [
         root_phys, host_ld_so(), '/bin/sh',
         os.path.join(here_phys, 'kernel/rustc'),
@@ -587,7 +604,7 @@ def exec_cargo_kernel(params, args):
         os.makedirs(way_tmp, exist_ok=True)
         env['TMPDIR'] = way_tmp
     apply_landlock(prefix, allow)
-    os.execve(prog_phys, [prog_phys, *args], env)
+    exec_confined(prefix, prog_phys, args, env)
 
 
 def main(argv):

@@ -25,8 +25,10 @@ empty. A second case of each runs on a made-up tool root that lacks the program:
 with the fetcher's line, the trap record again empty.
 
   python3 tests/way-tools/clean_machine_test.py
-Uses the selected tool root (WL_TOOLROOT, else local/toolroot-debian). Scratch below local/tmp,
-removed at the end. The last line is the verdict.
+Uses the selected tool root (WL_TOOLROOT, else local/toolroot-debian). No other WL_* variable of
+the caller reaches a case (the programs here read WL_KERNEL_SRC, WL_KERNEL_OUT, WL_VM_* and more):
+each case sets the ones it needs, and the hook comparison's cases name WL_KERNEL_SRC and
+WL_KERNEL_OUT each time. Scratch below local/tmp, removed at the end. The last line is the verdict.
 """
 import hashlib
 import os
@@ -81,10 +83,18 @@ def check(label, good, detail=''):
           flush=True)
 
 
+def caller_environment():
+    """The caller's environment without its WL_* variables (WL_TOOLROOT, this test's input, aside)
+    and the loader's: a gate's WL_KERNEL_SRC or WL_VM_SECONDS must not change a verdict here."""
+    return {k: v for k, v in os.environ.items()
+            if not (k.startswith('WL_') and k != 'WL_TOOLROOT')
+            and k not in ('LD_LIBRARY_PATH', 'LD_PRELOAD', 'LD_AUDIT')}
+
+
 def selected_root():
     out = subprocess.run(['sh', '-c', 'WL=$1; . "$WL/tools/toolroot-select.sh"; toolroot_select && '
                           'printf "%s\\n" "$WL_TOOLROOT_SELECTED"', 'select', str(ROOT)],
-                         capture_output=True, text=True)
+                         env=caller_environment(), capture_output=True, text=True)
     if out.returncode:
         raise SystemExit(f'clean-machine test: FAIL no tool root: {out.stderr.strip()}')
     return Path(out.stdout.strip())
@@ -112,8 +122,7 @@ def main():
     bare.mkdir()
     (bare / 'MANIFEST').write_text('m4 1.4.19-8 amd64 ' + '0' * 64 + '\n')
     machine_path = '/usr/local/bin:/usr/bin:/bin'
-    base = {k: v for k, v in os.environ.items()
-            if k not in ('WL_TOOLROOT', 'LD_LIBRARY_PATH', 'LD_PRELOAD', 'LD_AUDIT', 'WL_SWTPM')}
+    base = {k: v for k, v in caller_environment().items() if k != 'WL_TOOLROOT'}
     base.update(PATH=f'{trap}:{machine_path}', PYTHONDONTWRITEBYTECODE='1', TMPDIR=str(work))
     if os.environ.get('WL_TOOLROOT'):
         # The root this test was given, by its physical path (a relative one would mean another
@@ -123,7 +132,13 @@ def main():
 
     def run(argv, extra=None, cwd=None, timeout=300):
         log.write_text('')
-        env = dict(base, **(extra or {}))
+        env = dict(base)
+        for name, value in (extra or {}).items():
+            # A value of None unsets the variable.
+            if value is None:
+                env.pop(name, None)
+            else:
+                env[name] = value
         try:
             done = subprocess.run([str(a) for a in argv], env=env, cwd=cwd, capture_output=True, text=True,
                                   timeout=timeout)
@@ -140,6 +155,13 @@ def main():
                               capture_output=True, text=True)
 
     try:
+        # 0. What a case starts with: none of the caller's WL_* variables (a gate's WL_KERNEL_SRC,
+        # WL_KERNEL_OUT, WL_VM_*), WL_TOOLROOT only when the test was given one, as its physical path.
+        code, text, hits = run([sys.executable, '-B', '-c',
+                                'import os\nprint(sorted(k for k in os.environ if k.startswith("WL_")))'])
+        check("a case starts with none of the caller's WL_* variables, WL_TOOLROOT aside",
+              code == 0 and not hits and text.strip() == str(['WL_TOOLROOT'] if 'WL_TOOLROOT' in base else []),
+              f'status {code}, trapped {hits}: {text}')
         # 1a. The instance seed (tools/instance/mk-seed.sh) in a staged copy of the checkout's tools,
         # its local/toolroot-debian the selected tool root.
         stage = work / 'stage'
@@ -351,6 +373,12 @@ def main():
         # symbol, a section and the relocations, on the C library's start object.
         kernel_out = work / 'kernel-out'
         kernel_out.mkdir()
+
+        def trees(source=None, out=kernel_out):
+            """The hook comparison's two trees, named by each of its cases (None: unset), whatever
+            the caller's environment holds."""
+            return {'WL_KERNEL_SRC': None if source is None else str(source),
+                    'WL_KERNEL_OUT': None if out is None else str(out)}
         script = ('import importlib.util, sys\n'
                   'from pathlib import Path\n'
                   'spec = importlib.util.spec_from_file_location("compare_off", sys.argv[1])\n'
@@ -362,10 +390,10 @@ def main():
                   'assert section == ".text" and len(code) == size > 0 and rows, (section, size, rows)\n'
                   'print("read", size, len(rows))\n')
         argv = [sys.executable, '-B', '-c', script, ROOT / 'tests/way-hook/compare-off.py', f'{lib}/crt1.o', work]
-        code, text, hits = run(argv, {'WL_KERNEL_OUT': str(kernel_out)})
+        code, text, hits = run(argv, trees())
         check("the hook comparison reads objects with the tool root's objdump and objcopy, none from PATH",
               code == 0 and not hits and 'read' in text, f'status {code}, trapped {hits}: {text}')
-        code, text, hits = run(argv, {'WL_KERNEL_OUT': str(kernel_out), 'WL_TOOLROOT': str(bare)})
+        code, text, hits = run(argv, {**trees(), 'WL_TOOLROOT': str(bare)})
         check('the hook comparison refuses a tool root without objdump',
               refused(code, text, hits, 'has no objdump', 'fetch-toolroot'), f'status {code}, trapped {hits}: {text}')
 
@@ -398,7 +426,7 @@ def main():
             pins = subprocess.run(['sh', '-c', '. "$1"; printf "%s %s %s %s" "$WL_INSTANCE_SHA256" '
                                    '"$WL_INSTANCE_KERNEL_RELEASE" "$WL_INSTANCE_KERNEL_SHA256" "$WL_INSTANCE_INITRD_SHA256"',
                                    'pins', ROOT / 'tools/instance/debian/image.env'],
-                                  capture_output=True, text=True, check=True).stdout.split()
+                                  env=base, capture_output=True, text=True, check=True).stdout.split()
             (engine_out / '.way-guest-built').write_text(
                 'boot-kernel debian-image image={} release={} bzImage={} initrd={}\n'.format(*pins) +
                 f'manifest {hashlib.sha256(manifest.encode()).hexdigest()}\n')
@@ -467,12 +495,13 @@ def main():
                  'writable by its group or others')):
             ran_guest.unlink(missing_ok=True)
             argv = [sys.executable, '-B', '-c', script, folder / 'compare-off.py', f'{lib}/crt1.o', work]
-            code, text, hits = run(argv, {'WL_KERNEL_OUT': str(kernel_out)})
+            code, text, hits = run(argv, trees())
             whole = (code not in (0, 'timeout') and not hits and not ran_guest.exists() and
                      'runs only as the builder guest' in text and 'this process is not root' in text)
             rule = ''
             if says:
-                rcode, rule, rhits = run([sys.executable, '-B', '-c', targeted, folder / 'compare-off.py'])
+                rcode, rule, rhits = run([sys.executable, '-B', '-c', targeted, folder / 'compare-off.py'],
+                                         trees(out=None))
                 whole = whole and rcode == 0 and not rhits and says in rule and not ran_guest.exists()
             check(f"the hook comparison's lone copy is refused with {label}, its builder_guest.py never run",
                   whole, f'status {code}, guest ran: {ran_guest.exists()}, trapped {hits}: {text}; rule: {rule}')
@@ -488,7 +517,7 @@ def main():
                   '    except OSError as error:\n        print("refused", error.strerror)\n')
         ran_guest.unlink(missing_ok=True)
         code, text, hits = run([sys.executable, '-B', '-c', loader, fake_only / 'compare-off.py', fake_only,
-                                work / 'lone/symlink'])
+                                work / 'lone/symlink'], trees(out=None))
         check("the lone copy's loader runs builder_guest.py from its descriptor and refuses a link to it",
               code == 0 and not hits and text.split('\n')[:2] == ['loaded True', 'refused Too many levels of symbolic links']
               and ran_guest.exists(), f'status {code}, trapped {hits}: {text}')
@@ -505,7 +534,7 @@ def main():
         whole_tree = ('import runpy, sys\nsys.argv = [sys.argv[1], "--tree"]\n'
                       'try:\n    runpy.run_path(sys.argv[0], run_name="__main__")\n'
                       'except SystemExit as error:\n    print("refused", error)\n')
-        code, text, hits = run([sys.executable, '-B', '-c', whole_tree, shaped / 'compare-off.py'])
+        code, text, hits = run([sys.executable, '-B', '-c', whole_tree, shaped / 'compare-off.py'], trees(out=None))
         check("a payload-shaped lone copy (way/payload/, no tools/) run with --tree and no tree is refused with its line",
               code == 0 and not hits and text.startswith('refused compare-off:') and 'Traceback' not in text
               and not ran_guest.exists(), f'status {code}, trapped {hits}: {text}')
@@ -514,8 +543,7 @@ def main():
                     'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n'
                     'm.lone_copy = lambda: True\nsys.argv = [sys.argv[1], "--tree"]\n'
                     'try:\n    m.main()\nexcept SystemExit as error:\n    print("refused", error)\n')
-        code, text, hits = run([sys.executable, '-B', '-c', stood_in, shaped / 'compare-off.py'],
-                               {'WL_KERNEL_OUT': str(kernel_out)})
+        code, text, hits = run([sys.executable, '-B', '-c', stood_in, shaped / 'compare-off.py'], trees())
         check("the payload-shaped lone copy, its gate stood in, takes no kernel tree from where it lies",
               code == 0 and not hits and text.startswith('refused compare-off:') and 'WL_KERNEL_SRC' in text
               and 'Traceback' not in text, f'status {code}, trapped {hits}: {text}')
@@ -530,7 +558,8 @@ def main():
                   'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n'
                   'print("folder", m.copy_folder(sys.argv[1]))\n'
                   'print("map", m.lone_refusal(sys.argv[2], euid=0, owner=os.getuid(), uid_map="0 1000 1"))\n')
-        code, text, hits = run([sys.executable, '-B', '-c', dotted, f'{work}/dot-b/link/../compare-off.py', fake_only])
+        code, text, hits = run([sys.executable, '-B', '-c', dotted, f'{work}/dot-b/link/../compare-off.py', fake_only],
+                               trees(out=None))
         check("a lone copy reached through a link and a '..', and a user namespace's uid map, are refused",
               code == 0 and not hits and 'is reached through a link' in text and 'not in the initial user namespace' in text,
               f'status {code}, trapped {hits}: {text}')
@@ -560,7 +589,8 @@ def main():
                    'g = {"__file__": "/compare-off.py", "__name__": "compare_off_shallow"}\n'
                    'exec(compile(open(sys.argv[1]).read(), "/compare-off.py", "exec"), g)\n'
                    'try:\n    g["binutil"]("objdump")\nexcept SystemExit as error:\n    print("refused", error)\n')
-        code, text, hits = run([sys.executable, '-B', '-c', shallow, ROOT / 'tests/way-hook/compare-off.py'])
+        code, text, hits = run([sys.executable, '-B', '-c', shallow, ROOT / 'tests/way-hook/compare-off.py'],
+                               trees(out=None))
         check("a copy of the hook comparison directly below / is refused with its line, no IndexError",
               code == 0 and not hits and text.startswith('refused compare-off:') and 'Traceback' not in text,
               f'status {code}, trapped {hits}: {text}')
@@ -572,7 +602,7 @@ def main():
                         'try:\n    exec(compile(source, "/compare-off.py", "exec"), g)\n'
                         'except SystemExit as error:\n    print("refused", error)\n')
         code, text, hits = run([sys.executable, '-B', '-c', shallow_tree, ROOT / 'tests/way-hook/compare-off.py'],
-                               {'WL_KERNEL_SRC': str(work), 'WL_KERNEL_OUT': str(work)})
+                               trees(work, work))
         check("a copy directly below / run with --tree is refused with its line, no TypeError",
               code == 0 and not hits and text.startswith('refused compare-off:') and 'Traceback' not in text,
               f'status {code}, trapped {hits}: {text}')
@@ -656,7 +686,7 @@ def main():
                 ("the Python helper (library) refuses a library folder that links out of the tool root",
                  python_argv, library_out, 'outside the selected tool root')):
             ran.unlink(missing_ok=True)
-            code, text, hits = run(argv, {'WL_KERNEL_OUT': str(kernel_out), 'WL_TOOLROOT': str(made)})
+            code, text, hits = run(argv, {**trees(), 'WL_TOOLROOT': str(made)})
             check(label, code not in (0, 'timeout') and says in text and not hits and not ran.exists(),
                   f'status {code}, ran outside: {ran.exists()}, trapped {hits}: {text}')
         # The seed, through the shared helper: its mkfs.vfat a link out of the root.

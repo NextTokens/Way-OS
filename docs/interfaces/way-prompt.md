@@ -78,11 +78,10 @@ sh tests/way-prompt/desktop-regression.sh
 sh tests/way-prompt/regressions.sh
 ```
 
-The preparation installs Ubuntu's `cage` and `wayland-utils`, with no recommended
-packages. Tested versions: Cage 0.2.1-1, wlroots 0.19.2-1, libseat 0.9.2-2 and
-wayland-utils 1.3.0-1 (default base). On the Debian base (`WL_INSTANCE_DIST=debian`) the same
-payload installs Cage 0.2.0-2, wlroots 0.18.2-3, libseat 0.9.1-1 and wayland-utils 1.2.0-2, and
-its logind has no `user-light` session class: the kiosk sessions use the class `user` with the
+The preparation installs Debian's `cage`, `wayland-utils` and `fonts-dejavu-core`, with no
+recommended packages: Cage 0.2.0-2, wlroots 0.18.2-3, libseat 0.9.1-1 and wayland-utils 1.2.0-2 (on the earlier base
+the same payload installed Cage 0.2.1-1, wlroots 0.19.2-1, libseat 0.9.2-2 and wayland-utils
+1.3.0-1). Debian 13's logind has no `user-light` session class: the kiosk sessions use the class `user` with the
 kiosk account's user manager masked ("Processes and authority", below; the layer is made
 with `tests/way-prompt/provision-layer.sh`). Cage was chosen because it runs one kiosk client, uses logind
 through libseat, and needs no desktop shell or extensions. Its default disables VT
@@ -202,7 +201,7 @@ configuration instead of by the class, and checked when provisioning and live:
   matches the kiosk uid among all four uids of each process, names programs by their
   executable file, requires exactly one session of the account, led by the unit's main
   process, and, where the class is `user`, the manager unit masked (not merely stopped).
-- **The image path, shown on the default base:** the standard image built from this unit's tip
+- **The image path, shown on the earlier base:** the standard image built from this unit's tip
   runs `kiosk-session install` and `check` in its provisioning (`installed class=user-light`,
   systemd 259, then `PASS`), and its walk (`tests/way-image/run.sh`) shows a consent card on the
   installed image through `way-image-session.service` with the check in that path: shown, a
@@ -215,7 +214,7 @@ configuration instead of by the class, and checked when provisioning and live:
   over the greeter and a real card approved through `way-image-session.service`, with the check in
   the card's path (`kiosk-session: PASS` in the session's journal) and `kiosk_isolation.py --watch`
   passing for both kiosks on the installed image (`class=user`, `user@61200.service=masked/inactive`).
-  The session unit peaked at 11 tasks of its 16 (the default base: 11 to 13). The negative control:
+  The session unit peaked at 11 tasks of its 16 (the earlier base: 11 to 13). The negative control:
   `tests/way-image/kiosk-control.sh` builds the Debian image with the mask removed right after
   provisioning lays it down, and the build stops at the check (`user@61200.service is loaded, not
   masked`).

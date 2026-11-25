@@ -17,7 +17,7 @@ prefixes, is a tracked file.
 --mutate <case> checks a copy of the lists changed by one fault (the host test expects each to be
 refused): no-caller, missing-word, forbidden-package, builder-set, unknown-assignment,
 undocumented-value, partial-value, env-assignment, env-ignore, env-double-dash, locked-env,
-toolchain-set, missing-script, locked-missing-script, duplicate-step.
+env-split, flock-wait, toolchain-set, missing-script, locked-missing-script, duplicate-step.
 """
 import os
 import re
@@ -111,22 +111,31 @@ def steps(tree, text, tracked):
                 faults.append(f'steps.tsv:{number}: {error}')
                 continue
             # The command's prefixes, in any order and number: assignments; `env` with its options
-            # (-i, -, --, -0, -v, -u <name>, -C <folder>, -S <string> and their long forms) and its
-            # assignments; `export`; `flock [-options] <lock>`. Every assignment among them is
-            # checked; what follows is the command.
+            # (-i, -, --, -0, -v, -u <name>, -C <folder> and their long forms; -S <string>, whose
+            # string is split and read as more of the command) and its assignments; `export`;
+            # `flock [-options] <lock>` (-w, --wait, --timeout, -E and --conflict-exit-code take a
+            # value). Every assignment among them is checked; what follows is the command.
             while words:
                 head = words[0]
                 if head in ('env', 'export'):
                     words.pop(0)
                     while words and words[0].startswith('-'):
                         option = words.pop(0)
-                        if option in ('-u', '--unset', '-C', '--chdir', '-S', '--split-string') and words:
+                        if option.startswith('--split-string='):
+                            words = shlex.split(option.split('=', 1)[1]) + words
+                        elif option in ('-S', '--split-string') and words:
+                            words = shlex.split(words.pop(0)) + words
+                        elif option.startswith('-S') and len(option) > 2:
+                            words = shlex.split(option[2:]) + words
+                        elif option in ('-u', '--unset', '-C', '--chdir') and words:
                             words.pop(0)
                     continue
                 if head == 'flock':
                     words.pop(0)
                     while words and words[0].startswith('-'):
-                        words.pop(0)
+                        option = words.pop(0)
+                        if option in ('-w', '--wait', '--timeout', '-E', '--conflict-exit-code') and words:
+                            words.pop(0)
                     words = words[1:]
                     continue
                 if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*=.*', head):
@@ -171,6 +180,10 @@ def mutate(case, plist, stext):
         return plist, stext + 'image-again\tenv -- WL_VM_CPUS=1 sh image/build.sh\n'
     if case == 'locked-env':
         return plist, stext + 'image-again\tflock local/locks/lane-heavy.lock env WL_VM_CPUS=1 sh image/build.sh\n'
+    if case == 'env-split':
+        return plist, stext + "image-again\tenv -S 'WL_VM_CPUS=1 sh image/no-such-build.sh'\n"
+    if case == 'flock-wait':
+        return plist, stext + 'image-again\tflock -w 10 local/locks/lane-heavy.lock env WL_VM_CPUS=1 sh image/build.sh\n'
     if case == 'toolchain-set':
         return plist, stext + 'image-again\tWL_KERNEL_TOOLCHAIN=debian sh image/build.sh\n'
     if case == 'missing-script':

@@ -220,12 +220,25 @@ created by `tools/fetch-kernel.sh` from the release tarball:
 
 Parallel units use temporary `tmp/<unit>` branches from `main` in `.worktrees/<unit>`, each
 built into its own output directory. The lead merges each unit into `main`, removes its worktree
-and deletes the temporary branch:
+and deletes the temporary branch. A unit branch's own commits are built on this machine, in the
+development mode, which compiles and checks them and boots nothing:
 
 ```sh
 git -C linux worktree add ../.worktrees/<unit> -b tmp/<unit> main
-WL_KERNEL_SRC=$PWD/.worktrees/<unit> WL_KERNEL_OUT=$PWD/local/build/kernel-<unit> \
-    sh tools/build-kernel.sh dev
+WL_KERNEL_BUILDER=host-development WL_KERNEL_SRC=$PWD/.worktrees/<unit> \
+    sh tools/kernel-variant.sh <variant>      # local/build/kernel-<variant>-<unit>
+```
+
+A kernel a suite or an image boots is a guest build, and the builder guest builds only the tree
+`kernel/series` gives on the release (`kernel/series.tree`; `tools/build-kernel-guest.sh` refuses
+a tree `WL_KERNEL_SRC` holds that is another one, or that has changes or untracked files). So a
+unit's kernel is booted once the checkout the build runs from carries the unit's series:
+`series/` exported from `tmp/<unit>` and `series.tree` its tree, as the refresh above does for
+`main`. Then, unchanged from the variant recipe:
+
+```sh
+WL_KERNEL_SRC=$PWD/.worktrees/<unit> sh tools/kernel-variant.sh <variant>
+# local/build/kernel-<variant>-<unit>-guest
 ```
 
 The suites boot named variants of `main`: `variants.conf` lists each variant's fragments, and
@@ -236,7 +249,7 @@ under the tree, every fragment's contents, `tools/build-kernel.sh` and what it s
 `kernel/base.env`); a fragment newer than the output's `.config` also counts as a change. A build
 script whose signing no stamp describes (the release build's) reports `always-build` and runs on
 every request. A variant of another tree goes to
-`local/build/kernel-<variant>-<tree directory>`.
+`local/build/kernel-<variant>-<tree directory>-guest` (without `-guest` in the development mode).
 
 Suites ask through `tools/kernel-out.sh` (`kernel_out <variant>`), which also holds
 `<output>.lock` shared for as long as the suite runs. Every build, `--into` and `--make` of the

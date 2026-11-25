@@ -453,6 +453,67 @@ REAL_BUSYBOX = REAL / 'usr/bin/busybox'
 CC_WRAPPER = ROOT / 'tools/toolroot-bin/cc'
 GCC_WRAPPER = ROOT / 'tools/toolroot-bin/gcc'
 AR_WRAPPER = ROOT / 'tools/toolroot-bin/ar'
+JAIL = ROOT / 'tools/toolroot-bin/toolroot-jail.py'
+HOST_RUN_LIBS = REAL / 'host-run/usr/lib' / MULTIARCH
+HOST_RUN_LD = HOST_RUN_LIBS / 'ld-linux-x86-64.so.2'
+HOST_RUN_PY = REAL / 'host-run/usr/bin/python3.13'
+HOST_RUN_STRACE = REAL / 'host-run/usr/bin/strace'
+
+
+def host_run(*argv):
+    """A program of the root's host-run section, through that section's own loader (as
+    tools/toolroot-select.sh's toolroot_python runs its python3.13)."""
+    return [str(HOST_RUN_LD), '--inhibit-cache', '--library-path', str(HOST_RUN_LIBS),
+            '--argv0', str(argv[0]), *map(str, argv)]
+
+
+def jail(*argv):
+    """tools/toolroot-bin/toolroot-jail.py <argv>, run on host-run's python3.13 as the wrappers run it."""
+    return host_run(HOST_RUN_PY, '-B', '-I', '-S', JAIL, *argv)
+
+
+def traced_opens(log, is_roots):
+    """The files a strace -f log (openat, execve, clone, clone3, fork, vfork) shows opened by the
+    processes whose program is_roots(path) accepts: each process from its successful execve() on,
+    and a child from its creation until it runs a program of its own."""
+    state, opened, pending = {}, [], {}
+    for line in Path(log).read_text(errors='replace').splitlines():
+        pid, _, call = line.partition(' ')
+        # A call another process interrupted: its two halves joined.
+        if call.endswith(' <unfinished ...>'):
+            pending[pid] = call[:-len(' <unfinished ...>')]
+            continue
+        m = re.match(r'<\.\.\. \w+ resumed>(.*)$', call)
+        if m:
+            call = pending.pop(pid, '') + m.group(1)
+        m = re.match(r'(clone3?|v?fork)\(.*\)\s+= (\d+)$', call)
+        if m:
+            # (a child's own execve() can be logged before its parent's clone returns)
+            state.setdefault(m.group(2), state.get(pid, False))
+            continue
+        m = re.match(r'execve\("([^"]*)", .*\)\s+= 0$', call)
+        if m:
+            state[pid] = is_roots(m.group(1))
+            continue
+        m = re.match(r'openat\([^,]*, "([^"]*)", [^)]*\)\s+= \d+', call)
+        if m and state.get(pid):
+            opened.append(m.group(1))
+    return opened
+
+
+_ATTACH = None
+
+
+def attach_host_run_python(root):
+    """tests/way-tools/toolroot_test.py's fixture: host-run's python3.13 COPIED into a made-up root,
+    which the wrappers run their argument rule and jail on."""
+    global _ATTACH
+    if _ATTACH is None:
+        spec = importlib.util.spec_from_file_location('toolroot_test_fixtures', ROOT / 'tests/way-tools/toolroot_test.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _ATTACH = module.attach_host_run_python
+    _ATTACH(root)
 
 
 def elf_of(path):
@@ -629,6 +690,7 @@ class HostLoaderTest(unittest.TestCase):
         (root / 'MANIFEST').write_text('binutils-x86-64-linux-gnu 2.44-3 amd64 0\n', encoding='ascii')
         if busybox:
             shutil.copy2(REAL_BUSYBOX, root / 'usr/bin/busybox')
+        attach_host_run_python(root)
         ld = root / loader.LOADER
         ld.parent.mkdir(parents=True, exist_ok=True)
         ld.write_bytes(b'stand-in loader\n')
@@ -793,23 +855,106 @@ class HostLoaderTest(unittest.TestCase):
                                 env={k: v for k, v in os.environ.items() if k != 'GCONV_PATH'})
         self.assertEqual((result.returncode, result.stdout), (0, 'passed unset\n'), result.stderr)
 
-    @unittest.skipUnless(REAL_GCC.is_file() and (REAL / loader.LOADER_LIBS / 'gconv/ISO8859-1.so').is_file(),
-                         'no Debian tool root with a [host-loader] section (run sh tools/fetch-toolroot.sh)')
+    @unittest.skipUnless(REAL_GCC.is_file() and (REAL / loader.LOADER_LIBS / 'gconv/ISO8859-1.so').is_file()
+                         and HOST_RUN_STRACE.is_file(),
+                         'no Debian tool root with a [host-loader] section and strace (run sh tools/fetch-toolroot.sh)')
     def test_c_compiler_takes_the_roots_charset_modules(self):
         # A character set the C library does not build in: its module is the root's, not the one
-        # the machine's gconv-modules.cache names.
+        # the machine's gconv-modules.cache names. The wrapper's argument rule does not let
+        # -finput-charset through, so the C compiler's jail is run directly (its environment
+        # allowlist carries GCONV_PATH), under the root's own strace.
         work = self.base / 'charset'
         work.mkdir(exist_ok=True)
         (work / 'latin1.c').write_bytes(b'const char *s = "caf\xe9";\nint main(void) { return 0; }\n')
         env = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT_BIN_ACTIVE', 'GCONV_PATH')}
-        env.update(WL_TOOLROOT=str(REAL), LD_DEBUG='libs', LD_DEBUG_OUTPUT=str(work / 'ld'))
-        result = subprocess.run(['sh', str(CC_WRAPPER), '-finput-charset=ISO-8859-1', '-c', '-o', str(work / 'l.o'),
-                                 str(work / 'latin1.c')], env=env, cwd=work,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        env['WL_TOOLROOT'] = str(REAL)
+        through = subprocess.run(['sh', str(CC_WRAPPER), '-finput-charset=ISO-8859-1', '-c', '-o', str(work / 'w.o'),
+                                  str(work / 'latin1.c')], env=env, cwd=work,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(through.returncode, 1, through.stderr)
+        self.assertIn('-finput-charset=ISO-8859-1', through.stderr)
+        log = work / 'strace'
+        result = subprocess.run(
+            host_run(HOST_RUN_STRACE, '-f', '-qq', '-e', 'trace=openat,execve,clone,clone3,fork,vfork', '-o', log, *jail(
+                '--cc', 'cc', REAL, REAL_GCC, '0', '', REAL / 'usr/bin/x86_64-linux-gnu-readelf', '--',
+                '-finput-charset=ISO-8859-1', '-c', '-o', work / 'l.o', work / 'latin1.c')),
+            env={'PATH': '/usr/bin:/bin', 'HOME': str(work), 'TMPDIR': str(work)}, cwd=work,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        text = ''.join(p.read_text(errors='replace') for p in work.glob('ld.*'))
-        modules = set(re.findall(r'calling init: (\S*/gconv/\S+)', text))
-        self.assertEqual(modules, {f'{REAL}/{loader.LOADER_LIBS}/gconv/ISO8859-1.so'})
+        self.assertTrue((work / 'l.o').is_file())
+        # What the root's own processes opened: a process is the root's from its execve() of a program
+        # of the host section on (the jail itself runs on host-run's python3.13 before that), and a
+        # process it starts is the root's until it runs another program.
+        opened = traced_opens(log, lambda path: path.startswith(f'{REAL}/') and not path.startswith(f'{REAL}/host-run/'))
+        opened = [path for path in opened if 'gconv' in path]
+        self.assertIn(f'{REAL}/{loader.LOADER_LIBS}/gconv/ISO8859-1.so', opened)
+        for path in opened:
+            self.assertTrue(path.startswith(f'{REAL}/{loader.LOADER_LIBS}/gconv/'), path)
+
+    @unittest.skipUnless(REAL_GCC.is_file() and (REAL / loader.LOADER_LIBS / 'gconv/ISO8859-1.so').is_file(),
+                         'no Debian tool root with a [host-loader] section (run sh tools/fetch-toolroot.sh)')
+    def test_roots_c_library_has_no_machine_charset_modules(self):
+        # Without GCONV_PATH a program on the root's C library has the character sets the library
+        # builds in and no other (its default module folder and cache name no file); with it, the
+        # root's modules.
+        data = (REAL / loader.LIBC).read_bytes()
+        for pattern, _count in loader.LIBC_PATCHES:
+            self.assertNotIn(pattern, data)
+        prog = self.build_c('iconv', '#include <iconv.h>\n#include <stdio.h>\n'
+                            'int main(void) { iconv_t c = iconv_open("ISO-8859-1", "UTF-8");'
+                            ' puts(c == (iconv_t) -1 ? "none" : "converts"); return 0; }\n')
+        out = self.relinked(prog, f'{REAL}/{loader.LOADER_LIBS}')
+        for env, says in (({}, 'none\n'),
+                          ({'GCONV_PATH': f'{REAL}/{loader.LOADER_LIBS}/gconv'}, 'converts\n')):
+            run = subprocess.run([str(out)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.assertEqual((run.returncode, run.stdout), (0, says), (env, run.stderr))
+
+    # --- The jails allow EXECUTE beneath the root only (tools/toolroot-bin/toolroot-jail.py) ----
+
+    @unittest.skipUnless(REAL_GCC.is_file() and (REAL / loader.SEALED).is_file() and HOST_RUN_PY.is_file(),
+                         'no Debian tool root with a [host-loader] section (run sh tools/fetch-toolroot.sh)')
+    def test_jails_run_the_roots_programs_without_the_machines_loader(self):
+        work = self.base / 'jail-real'
+        work.mkdir(exist_ok=True)
+        env = {'PATH': '/usr/bin:/bin', 'HOME': str(work), 'TMPDIR': str(work)}
+        for argv, says in (
+                (('--ar', REAL, REAL / 'usr/bin/x86_64-linux-gnu-ar', '--', '--version'), 'GNU ar'),
+                (('--cc', 'cc', REAL, REAL_GCC, '0', '', REAL / 'usr/bin/x86_64-linux-gnu-readelf', '--', '--version'),
+                 'x86_64-linux-gnu-gcc-14'),
+                (('--cargo-meta', REAL, REAL / 'kernel-rust/usr/bin/cargo', work / 'cargo-home', '--', '--version'),
+                 'cargo ')):
+            result = subprocess.run(jail(*argv), env=env, cwd=work,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.assertEqual(result.returncode, 0, (argv[0], result.stderr))
+            self.assertIn(says, result.stdout, argv[0])
+
+    @unittest.skipUnless(REAL_GCC.is_file() and HOST_RUN_PY.is_file() and Path('/lib64/ld-linux-x86-64.so.2').exists(),
+                         'no Debian tool root, or no machine loader to refuse (run sh tools/fetch-toolroot.sh)')
+    def test_jails_refuse_a_program_on_the_machines_loader(self):
+        # Past the wrappers' own check (the jail called directly): a program of the root naming the
+        # machine's loader cannot start, as the kernel opens the loader for execution as well.
+        prog = self.build_c('jailhello', '#include <stdio.h>\nint main(void) { puts("hello"); return 0; }\n')
+        control = subprocess.run([str(prog)], env={}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual((control.returncode, control.stdout), (0, 'hello\n'), control.stderr)
+        root = (self.base / 'jail-machine-loader')
+        for rel in ('usr/bin/x86_64-linux-gnu-ar', 'usr/bin/x86_64-linux-gnu-gcc-14',
+                    'usr/bin/x86_64-linux-gnu-readelf', 'kernel-rust/usr/bin/cargo'):
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(prog, root / rel)
+        (root / 'usr/lib' / MULTIARCH).mkdir(parents=True, exist_ok=True)
+        root = root.resolve()
+        work = self.base / 'jail-work'
+        work.mkdir(exist_ok=True)
+        env = {'PATH': '/usr/bin:/bin', 'HOME': str(work), 'TMPDIR': str(work)}
+        for argv in (('--ar', root, root / 'usr/bin/x86_64-linux-gnu-ar', '--', 't'),
+                     ('--cc', 'cc', root, root / 'usr/bin/x86_64-linux-gnu-gcc-14', '0', '',
+                      root / 'usr/bin/x86_64-linux-gnu-readelf', '--', '-c', 'x.c'),
+                     ('--cargo-meta', root, root / 'kernel-rust/usr/bin/cargo', work / 'cargo-home', '--', '--version')):
+            result = subprocess.run(jail(*argv), env=env, cwd=work,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.assertEqual((result.returncode, result.stdout), (126, ''), (argv[0], result.stderr))
+            self.assertIn("refused (a program of the tool root runs only on the root's own loader", result.stderr, argv[0])
+            self.assertIn('Permission denied', result.stderr, argv[0])
 
 
 if __name__ == '__main__':

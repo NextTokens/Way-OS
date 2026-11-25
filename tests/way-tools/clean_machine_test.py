@@ -152,7 +152,10 @@ def main():
         return code not in (0, 'timeout') and not hits and all(word in text for word in words)
 
     def root_tool(path, *args):
-        return subprocess.run([str(root / path), *map(str, args)], env=dict(base, LD_LIBRARY_PATH=lib),
+        # With the root's character set modules (its mtools needs codepage 850).
+        return subprocess.run([str(root / path), *map(str, args)],
+                              env=dict(base, LD_LIBRARY_PATH=lib,
+                                       GCONV_PATH=str(root / 'host-loader/usr/lib/x86_64-linux-gnu/gconv')),
                               capture_output=True, text=True)
 
     try:
@@ -190,7 +193,9 @@ def main():
         # A root with dosfstools and no mtools.
         fat_only = work / 'fat-only-root'
         (fat_only / 'usr/sbin').mkdir(parents=True)
-        shutil.copyfile(root / 'usr/sbin/mkfs.fat', fat_only / 'usr/sbin/mkfs.vfat')
+        # A stand-in (a script: a copy of the root's mkfs.fat would still name the root's own
+        # loader, and a moved root's program is refused before the mtools are looked for).
+        (fat_only / 'usr/sbin/mkfs.vfat').write_text('#!/bin/sh\nexit 0\n')
         (fat_only / 'usr/sbin/mkfs.vfat').chmod(0o755)
         code, text, hits = run(['sh', stage / 'tools/instance/mk-seed.sh'],
                                {'WL_INSTANCE_DIST': 'debian', 'WL_TOOLROOT': str(fat_only)})
@@ -656,7 +661,9 @@ def main():
             for tool in programs:
                 target = made / 'usr/bin' / f'x86_64-linux-gnu-{tool}'
                 if library_out:
-                    shutil.copyfile(root / f'usr/bin/x86_64-linux-gnu-{tool}', target)
+                    # A stand-in script: a copied program of the root would name that root's
+                    # loader, which the own-loader check refuses before the library folder.
+                    target.write_text('#!/bin/sh\nexit 0\n')
                     target.chmod(0o755)
                 else:
                     target.symlink_to(outside / 'tool')

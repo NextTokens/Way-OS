@@ -32,6 +32,7 @@ def load(name, path):
 
 
 toolroot = load('fetch_toolroot', ROOT / 'tools/fetch-toolroot.py')
+hostloader = load('toolroot_loader', ROOT / 'tools/toolroot-loader.py')
 check = toolroot.check
 fetcher = toolroot.fetcher
 
@@ -736,6 +737,82 @@ def _copy_entry(src, dst):
         shutil.copy2(src, dst)
 
 
+def _retargeted(data, rel, real, root):
+    """A program of the real root (rewritten for its location, tools/toolroot-loader.py) re-targeted
+    to <root>: its loader and the run path entries under the real root, as the fetcher writes them."""
+    elf = hostloader.Elf(data, rel)
+    rpath = [f'{root}{entry[len(real):]}' if entry.startswith(f'{real}/') else entry
+             for entry in elf.path_list(hostloader.DT_RPATH)]
+    return hostloader.relink_program(data, rel, f'{root}/{hostloader.LOADER}', ':'.join(rpath))
+
+
+def _write_sealed(root, entries):
+    """<root>/host-loader/SEALED for <root>'s own location: {rel: digest}, the loader included."""
+    sealed = root / hostloader.SEALED
+    if sealed.exists() or sealed.is_symlink():
+        sealed.unlink()
+    lines = [f'location {root}\n'] + [f'{digest} 0 {rel}\n' for rel, digest in sorted(entries.items())]
+    sealed.write_text(''.join(lines), encoding='utf-8')
+
+
+def attach_reader(root):
+    """The real root's static busybox (od, sha256sum, realpath), copied: what toolroot_own_loader reads
+    a program of the root with."""
+    real = REAL_ROOT.resolve() / 'usr/bin/busybox'
+    if real.is_file():
+        (root / 'usr/bin').mkdir(parents=True, exist_ok=True)
+        _copy_entry(real, root / 'usr/bin/busybox')
+
+
+def adopt_root_programs(root, rels):
+    """Programs of the real root in a made-up root, the way the fetcher would leave them there: its
+    [host-loader] section copied in, each program re-targeted to <root>'s own loader, and a SEALED
+    recording them for <root>'s location. Copies only."""
+    real = REAL_ROOT.resolve()
+    root = root.resolve()
+    if not (root / 'host-loader').is_dir():
+        shutil.copytree(real / 'host-loader', root / 'host-loader', symlinks=True)
+    entries = {}
+    if (root / hostloader.SEALED).is_file():
+        entries = {rel: new for rel, (new, _old) in hostloader.read_sealed(root)[1].items()}
+    entries[hostloader.LOADER] = sha((root / hostloader.LOADER).read_bytes())
+    for rel in rels:
+        src, dst = real / rel, root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        data = _retargeted(src.read_bytes(), rel, str(real), str(root))
+        if dst.exists() or dst.is_symlink():
+            dst.unlink()
+        dst.write_bytes(data)
+        dst.chmod(src.stat().st_mode & 0o7777)
+        entries[rel] = sha(data)
+    _write_sealed(root, entries)
+    attach_reader(root)
+
+
+def copy_of_real_root(dst):
+    """A whole COPY of the real tool root at <dst> (never hard links), re-targeted to <dst>'s own
+    location: every program SEALED records that names the real root's loader runs on <dst>'s."""
+    real = REAL_ROOT.resolve()
+    subprocess.run(['cp', '-a', '--', str(real), str(dst)], check=True)
+    dst = dst.resolve()
+    _location, files = hostloader.read_sealed(dst)
+    entries = {}
+    for rel, (new, _old) in files.items():
+        path = dst / rel
+        data = path.read_bytes()
+        if rel != hostloader.LOADER and data[:4] == b'\x7fELF' and \
+                hostloader.Elf(data, rel).interp == f'{real}/{hostloader.LOADER}':
+            mode = path.stat().st_mode & 0o7777
+            data = _retargeted(data, rel, str(real), str(dst))
+            path.unlink()
+            path.write_bytes(data)
+            path.chmod(mode)
+            new = sha(data)
+        entries[rel] = new
+    _write_sealed(dst, entries)
+    return dst
+
+
 def attach_host_run_python(root):
     """Copy (never hard-link) the real Debian tool root's [host-run] Python 3.13 runtime subset
     into a synthetic test tool root so toolroot-bin wrappers run toolroot-args.py and
@@ -763,6 +840,7 @@ def stand_in_compiler(root, sample_out=None):
     """A native static ELF stand-in for the tool root's GCC in a made-up tool root: records
     the PATH it was started with, its arguments and allowlisted environment under full Landlock."""
     attach_host_run_python(root)
+    attach_reader(root)
     helper = stand_in_binary()
     driver = root / 'usr/bin/x86_64-linux-gnu-gcc-14'
     driver.parent.mkdir(parents=True, exist_ok=True)
@@ -778,8 +856,9 @@ def stand_in_compiler(root, sample_out=None):
 
 
 def stand_in_readelf(root):
-    """The made-up tool root's readelf: the REAL Debian tool root's native ELF binary and its
-    tool-root shared libraries copied (never hard-linked) into the made-up root, so both
+    """The made-up tool root's readelf: the REAL Debian tool root's native ELF binary, re-targeted to
+    the made-up root's own loader (adopt_root_programs), and its tool-root shared libraries copied
+    into the made-up root, so both
     toolroot_static_program and toolroot-jail.py's Landlock-confined post-link runpath check
     run it inside the made-up root without executing outside binaries."""
     real = REAL_ROOT.resolve()
@@ -789,7 +868,7 @@ def stand_in_readelf(root):
     lib_dst.mkdir(parents=True, exist_ok=True)
     if tool.exists() or tool.is_symlink():
         tool.unlink()
-    _copy_entry(real / 'usr/bin/x86_64-linux-gnu-readelf', tool)
+    adopt_root_programs(root, ['usr/bin/x86_64-linux-gnu-readelf'])
     for pat in ('libctf-nobfd.so.0*', 'libz.so.1*', 'libzstd.so.1*', 'libsframe.so.1*'):
         for lib in (real / 'usr/lib/x86_64-linux-gnu').glob(pat):
             _copy_entry(lib, lib_dst / lib.name)
@@ -822,6 +901,7 @@ def minimal_jail_root(root):
 def stand_in_rustc(root):
     """A native static ELF stand-in for the tool root's rustc and its standard library."""
     attach_host_run_python(root)
+    attach_reader(root)
     driver = root / 'usr/bin/rustc'
     driver.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(stand_in_binary(), driver)
@@ -835,6 +915,7 @@ def stand_in_rustc(root):
 def stand_in_kernel_rust(root):
     """Native static ELF stand-ins for the tool root's kernel Rust compiler and cargo."""
     attach_host_run_python(root)
+    attach_reader(root)
     helper = stand_in_binary()
     base = root / 'kernel-rust/usr'
     (base / 'bin').mkdir(parents=True, exist_ok=True)
@@ -893,6 +974,11 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
         if busybox.exists():
             busybox.unlink()
 
+    def place_busybox(self):
+        # A static BusyBox in the root: the real root's own (copied), which is also what
+        # toolroot_own_loader reads the root's programs with.
+        attach_reader(self.debian)
+
     def pack(self, extra_env):
         env = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT', 'WL_BUSYBOX')}
         env.update({'WL_GUEST_MODULES': 'none', 'WL_KERNEL_OUT': str(self.repo / 'none')})
@@ -926,7 +1012,7 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
         shutil.copy2(self.static, chosen)
         env = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT', 'WL_GUEST_MODULES', 'WL_KERNEL_BUILDER')}
         env.update({'WL_BUSYBOX': str(chosen), 'WL_KERNEL_OUT': str(out), 'WL_TOOLROOT': 'local/toolroot-debian'})
-        shutil.copy2(self.static, self.debian / 'usr/bin/busybox')
+        self.place_busybox()
         def packed(extra):
             result = subprocess.run(['sh', str(self.repo / 'tools/mk-initramfs.sh'), 'modules-case'],
                                     env=dict(env, **extra), text=True, stdout=subprocess.PIPE,
@@ -938,14 +1024,14 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
         self.assertEqual(packed({'WL_GUEST_MODULES': 'none'}), [])
 
     def test_wl_busybox_wins(self):
-        shutil.copy2(self.static, self.debian / 'usr/bin/busybox')
+        self.place_busybox()
         chosen = Path(self.tmp.name) / 'chosen-busybox'
         shutil.copy2(self.static, chosen)
         result = self.pack({'WL_BUSYBOX': str(chosen), 'WL_TOOLROOT': 'local/toolroot-debian'})
         self.assertEqual(self.used(result), chosen)
 
     def test_debian_root_busybox_is_taken(self):
-        shutil.copy2(self.static, self.debian / 'usr/bin/busybox')
+        self.place_busybox()
         for selected in ('local/toolroot-debian', str(self.debian), str(self.debian) + '/'):
             result = self.pack({'WL_TOOLROOT': selected})
             self.assertEqual(self.used(result), self.debian / 'usr/bin/busybox', selected)
@@ -954,7 +1040,7 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
                           result.stdout, selected)
 
     def test_debian_root_without_compiler_fails(self):
-        shutil.copy2(self.static, self.debian / 'usr/bin/busybox')
+        self.place_busybox()
         driver = self.debian / 'usr/bin/x86_64-linux-gnu-gcc-14'
         driver.rename(driver.with_name('moved-away'))
         image = self.repo / 'local/build/initramfs-busybox-case.cpio.gz'
@@ -973,7 +1059,7 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
     def test_dynamic_busybox_is_refused(self):
         # A dynamically linked program as BusyBox, judged by the selected root's readelf: refused
         # before the compiler runs or an image is written.
-        shutil.copy2(self.static, self.debian / 'usr/bin/busybox')
+        self.place_busybox()
         dynamic = Path(self.tmp.name) / 'dynamic-busybox'
         shutil.copy2(REAL_ROOT / 'usr/bin/mtools', dynamic)
         image = self.repo / 'local/build/initramfs-busybox-case.cpio.gz'
@@ -988,7 +1074,7 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
 
     def test_debian_root_without_readelf_fails(self):
         # A root with BusyBox and no readelf: the static check fails closed with the fetcher's line.
-        shutil.copy2(self.static, self.debian / 'usr/bin/busybox')
+        self.place_busybox()
         readelf = self.debian / 'usr/bin/x86_64-linux-gnu-readelf'
         readelf.rename(readelf.with_name('readelf-moved-away'))
         image = self.repo / 'local/build/initramfs-busybox-case.cpio.gz'
@@ -1063,7 +1149,7 @@ class MkInitramfsBusyBoxTest(unittest.TestCase):
         self.assert_fails_closed('local/no-such-root', 'is not a folder: run sh tools/fetch-toolroot.sh')
 
     def test_default_root_takes_debian_busybox(self):
-        shutil.copy2(self.static, self.debian / 'usr/bin/busybox')
+        self.place_busybox()
         result = self.pack({})
         self.assertEqual(self.used(result), self.debian / 'usr/bin/busybox')
         result = self.pack({'WL_TOOLROOT': ''})
@@ -3280,6 +3366,7 @@ class ToolJailStructuralTest(unittest.TestCase):
         (broken / 'kernel-rust/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib').mkdir(parents=True)
         (broken / 'kernel-rust/usr/lib/rustlib/x86_64-unknown-linux-gnu/lib/libstd-0.rlib').write_bytes(b'')
         (broken / 'MANIFEST').write_text('binutils-x86-64-linux-gnu 0 amd64 0\n', encoding='ascii')
+        attach_reader(broken)
         for label, argv in (
             ('cc', [str(bin_dir / 'cc'), '-c', str(self.hello_c)]),
             ('rustc', [str(bin_dir / 'rustc'), str(self.hello_rs)]),

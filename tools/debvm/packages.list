@@ -11,7 +11,9 @@
 # image/secureboot/debian-loader.sh), swtpm and python3-pefile (the tool root's), gcc, rustc and
 # cargo (the tool root's; product programs and kernels are compiled in the builder guest), curl
 # (tools/fetch-kernel.sh runs offline, tools/instance/fetch-image.sh is not run), socat
-# (screenshots of the desktop walks only).
+# (tools/instance/screenshot.sh, which tools/instance/run-instance.sh runs only for a payload's
+# WAY-SCREENSHOT line; the one payload that prints it, tools/instance/payloads/desktop-check, is
+# run by hand, never by a step of steps.tsv).
 qemu-system-x86 qemu-system-x86_64 tools/run-vm.sh tools/instance/boot.sh
 qemu-utils qemu-img tools/instance/run-instance.sh tests/way-reprobuild/check.py
 python3 python3 tools/fetch-toolroot.sh image/build.sh
@@ -19,7 +21,7 @@ python3-cryptography cryptography tools/release/signatures.py tools/key-absent.p
 sbsigntool sbverify tools/release/release.py tests/way-release/host.py
 sbsigntool sbattach tools/release/audit.py
 git git tools/fetch-kernel.sh tools/check-series.sh
-make make tools/build-kernel.sh
+make make tools/build-kernel.sh tests/way-linkpolicy/cases.py tests/way-agentic/build.sh
 fdisk sfdisk tools/instance/debian/image-kernel.sh tests/way-tools/image-shutdown.py
 gdisk sgdisk tests/way-release/fixtures.py
 cpio cpio tests/way-tools/long-record.sh tests/way-tools/poweroff-warning.sh
@@ -29,3 +31,7 @@ procps ps tools/kernel-variant.sh
 xz-utils xz tools/fetch-kernel.sh
 ca-certificates https tools/fetch-toolroot.py
 e2fsprogs mkfs.ext4 tools/instance/run-instance.sh
+zstd zstd tools/check-sources.py tools/bundle-sources.py
+openssh-client ssh-keygen tools/preview/sign tests/way-tools/preview.sh tests/way-tools/publish_check_test.py
+kmod depmod tools/instance/mk-modules.sh
+iproute2 ip tools/debvm/provision.sh tools/instance/debian/apt-snapshot.sh

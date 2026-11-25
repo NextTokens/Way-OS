@@ -21,7 +21,7 @@ It passes when the last line is `run-vm: PASS`. Each test prints `WAY-LSMTEST ok
 
 The KUnit suites (`way`, the rules of a principal, and `way_audit_limit`, the accounts of the
 audit chain's limit) need their own build with the test fragment, the lsm-test variant
-(`local/build/kernel-lsm-test`), built the same way. That fragment is the only one that builds
+(`local/build/kernel-lsm-test-guest`), built the same way. That fragment is the only one that builds
 KUnit itself; no other variant, the product kernels included, runs KUnit suites at boot:
 
 ```sh

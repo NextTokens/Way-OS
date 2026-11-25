@@ -533,10 +533,19 @@ export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 export WL_KERNEL_SRC=$PWD/linux
 export WL_KERNEL_OUT=$(sh tools/kernel-variant.sh engine)   # built from main when absent
 sh hosttests/way-engine/run.sh
-sh tools/kernel-variant.sh --make "$WL_KERNEL_OUT" W=1 drivers/way/engine/
-sh tools/kernel-variant.sh --make "$WL_KERNEL_OUT" W=1 CLIPPY=1 drivers/way/engine/
 sh tests/way-engine/run.sh test
 WL_HARM_PASSES=3 WL_HARM_SECONDS=2 sh tests/way-engine/run.sh measure
+```
+
+The variant is built in the Debian builder guest by default (`tools/kernel-builder.sh`), whose
+output holds the results and no build tree. The `W=1` and Clippy passes run make in a build tree,
+which only the development mode keeps on this machine; nothing boots its output:
+
+```sh
+export WL_KERNEL_BUILDER=host-development
+DEV_OUT=$(sh tools/kernel-variant.sh engine)   # local/build/kernel-engine
+sh tools/kernel-variant.sh --make "$DEV_OUT" W=1 drivers/way/engine/
+sh tools/kernel-variant.sh --make "$DEV_OUT" W=1 CLIPPY=1 drivers/way/engine/
 ```
 
 The 35 host tests and host Clippy passed with Rust 1.93.1. The kernel image and modules built;

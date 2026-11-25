@@ -122,8 +122,8 @@ rm -f "$(secureboot_scratch)/keys/module.pem"
 secureboot_keys
 WL_KERNEL_FRAGMENTS="$WL/kernel/configs/alpha.config" sh "$WL/tools/build-kernel.sh" dev
 EOF
-# Makes every file keys.sh requires and records the run; refuses to run unlocked. On the Debian
-# base that includes the TPM emulator as the real prepare.sh makes it: the selected tool root's
+# Makes every file keys.sh requires and records the run; refuses to run unlocked. That includes
+# the TPM emulator as the real prepare.sh makes it: the selected tool root's
 # (keys.sh secureboot_swtpm_root refuses any other), here one file of its closure, copied byte for
 # byte with the closure list, the digest list, the wrapper and the record keys.sh checks.
 cat > "$T/image/secureboot/prepare.sh" <<'EOF'
@@ -133,12 +133,8 @@ WL=$(cd "$(dirname "$0")/../.." && pwd)
 s=$WL_SECUREBOOT_SCRATCH
 [ "${WL_SECUREBOOT_KEYS_LOCKED:-0}" = 1 ] || exit 7
 flock -n -s "$s/keys.lock" true && { echo "fake prepare: keys.lock not exclusive" >&2; exit 7; }
-debian=0
-[ "${WL_INSTANCE_DIST:-debian}" = ubuntu ] || debian=1
-if [ "$debian" = 1 ]; then
-    . "$WL/image/secureboot/keys.sh"
-    secureboot_swtpm_root || exit 1
-fi
+. "$WL/image/secureboot/keys.sh"
+secureboot_swtpm_root || exit 1
 mkdir -p "$s/keys" "$s/firmware" "$s/tools/usr/bin"
 for n in pk kek project rogue model; do
     [ -s "$s/keys/$n.key" ] || echo "$n-key-$(date +%s%N)" > "$s/keys/$n.key"
@@ -148,19 +144,17 @@ cat "$s/keys/project.key" "$s/keys/project.crt" > "$s/keys/module.pem"
 echo 'CONFIG_MODULE_SIG_KEY="way-module-signing.pem"' > "$s/signing.config"
 for f in firmware/code.fd firmware/blank.fd firmware/enrolled.fd firmware/enrolled.json \
          tools/swtpm tools/usr/bin/virt-fw-vars; do echo x > "$s/$f"; done
-if [ "$debian" = 1 ]; then
-    p=$(cd -P "$s" && pwd -P)
-    c=$p/tools/swtpm-closure.fake
-    rm -rf "$c"
-    mkdir -p "$c"
-    cp "$_sb_root/guest/usr/bin/swtpm" "$c/swtpm"
-    printf '# MANIFEST %s\ntoolroot swtpm %s guest/usr/bin/swtpm\n' "$_sb_manifest" "$(sha256sum < "$c/swtpm" | cut -d' ' -f1)" > "$c/.way-closure"
-    (cd "$c" && sha256sum .way-closure swtpm) > "$p/tools/sums.new"
-    mv "$p/tools/sums.new" "$c/.way-sums"
-    secureboot_swtpm_wrapper "$c" > "$s/tools/swtpm"
-    printf 'root %s\nmanifest %s\nguest-manifest %s\nclosure %s\nsums %s\n' "$_sb_root" "$_sb_manifest" \
-        "$_sb_guest_manifest" "$c" "$(sha256sum < "$c/.way-sums" | cut -d' ' -f1)" > "$s/tools/swtpm.record"
-fi
+p=$(cd -P "$s" && pwd -P)
+c=$p/tools/swtpm-closure.fake
+rm -rf "$c"
+mkdir -p "$c"
+cp "$_sb_root/guest/usr/bin/swtpm" "$c/swtpm"
+printf '# MANIFEST %s\ntoolroot swtpm %s guest/usr/bin/swtpm\n' "$_sb_manifest" "$(sha256sum < "$c/swtpm" | cut -d' ' -f1)" > "$c/.way-closure"
+(cd "$c" && sha256sum .way-closure swtpm) > "$p/tools/sums.new"
+mv "$p/tools/sums.new" "$c/.way-sums"
+secureboot_swtpm_wrapper "$c" > "$s/tools/swtpm"
+printf 'root %s\nmanifest %s\nguest-manifest %s\nclosure %s\nsums %s\n' "$_sb_root" "$_sb_manifest" \
+    "$_sb_guest_manifest" "$c" "$(sha256sum < "$c/.way-sums" | cut -d' ' -f1)" > "$s/tools/swtpm.record"
 sh "$(dirname "$0")/boot-entries.sh" --stamp > "$s/firmware/boot-entries"
 echo run >> "$s/prepare-runs"
 EOF

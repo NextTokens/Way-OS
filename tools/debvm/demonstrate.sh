@@ -99,12 +99,17 @@ echo "debvm: run B of main $(cat "$run/payload/commit") on $layer ($nested)"
 # The runner in a session of its own, watched (tools/debvm/common.sh, debvm_watched): once the
 # drive passes 85%, or its use cannot be read, or this script gets TERM, INT or HUP, every process
 # of that session (the runner, its boot pipeline, timeout, QEMU) is stopped and the stop recorded
-# in watch.log; the runner's own exit removes its disks.
+# in watch.log; the runner's own exit removes its disks (nothing signals it while it does).
 status=0
 debvm_watched "$run/watch.log" 60 env WL_KERNEL_OUT="$kernel" WL_INSTANCE_BASE="$layer" WL_INSTANCE_NET=1 \
+    WL_PEAK_OVERLAY_MARKER="$run/active-disks" \
     WL_VM_CPUS=12 WL_VM_MEMORY=24576 WL_VM_MEMORY_HEADROOM=3072 WL_INSTANCE_SCRATCH_SIZE=320G \
     WL_INSTANCE_RESULTS_SIZE=12288M WL_VM_SECONDS=216000 \
     sh "$WL/tools/instance/run-instance.sh" "$run/payload" > "$run/runner.log" 2>&1 || status=$?
+# The runner names its disk folder in active-disks and removes the marker after the folder. A
+# marker still there means its cleanup did not finish (a stop that had to kill it, or a runner
+# that died): the folder is removed here, contained (tools/debvm/common.sh, debvm_remove_disks).
+debvm_remove_disks "$run/active-disks" "$INSTANCE_OUT" "$run/watch.log" || { [ "$status" -ne 0 ] || status=1; }
 
 # The evidence: the results disk as it came back, the runner's log and serial log, the summary.
 evidence=$DEBVM_DIR/evidence/$layer/demonstrate-$when

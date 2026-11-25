@@ -188,73 +188,134 @@ else
 fi
 
 # 8. Run B's stop (tools/debvm/common.sh, debvm_watched, as demonstrate.sh runs the runner): the
-# drive above 85%, its use unreadable, or TERM to the watching script stops every process of the
-# runner's session, QEMU included, and records it. A stand-in runner of run-instance.sh's shape: a
-# TERM trap that waits for its foreground pipeline (as dash does), an EXIT trap that removes its
-# disks, and a pipeline in which `timeout` (a process group of its own) runs a stand-in QEMU, a
-# plain sleep that ignores nothing. The control shows why: TERM to the runner's pid alone leaves
-# that QEMU running.
+# drive above 85%, its use unreadable, or TERM to the watching script stops the VM, and the
+# runner's own cleanup, which removes its disks, runs to its end with nothing signalling it. A
+# stand-in runner of run-instance.sh's shape: a TERM trap that waits for its foreground pipeline
+# (as dash does); a disk folder in a stand-in instance folder, named as a run, with a few thousand
+# files, that it names in a marker (WL_PEAK_OVERLAY_MARKER); an EXIT cleanup that takes
+# CLEANUP_SECONDS and removes the folder, then the marker; and a pipeline in which `timeout` (a
+# process group of its own) runs a stand-in QEMU, whose program name is qemu-system-x86_64 as the
+# tool root's loader gives it (--argv0). The control shows the earlier finding: TERM to the
+# runner's pid alone leaves that QEMU running.
 S=$T/stop
-mkdir -p "$S"
+mkdir -p "$S/instance"
 cat > "$S/runner.sh" <<'EOF'
+d=$1
+disks=$d/instance/run-20261125-120000-$$
 trap 'exit 143' TERM
-trap 'rm -f "$1/disks"' EXIT
-: > "$1/disks"
-{ timeout 600 sh "$1/qemu-system-x86_64" "$1"; } | cat
+trap 'sleep "${CLEANUP_SECONDS:-0}"; rm -rf "$disks"; rm -f "$d/marker"' EXIT
+mkdir -p "$disks/many"
+printf '%s\n' "$disks" > "$d/marker"
+i=0
+while [ $i -lt 3000 ]; do : > "$disks/many/$i"; i=$((i + 1)); done
+{ timeout 600 sh "$d/qemu.sh" "$d"; } | cat
 EOF
-printf 'echo "$$" > "$1/qemu.pid"\nexec sleep 600\n' > "$S/qemu-system-x86_64"
+cat > "$S/qemu.sh" <<'EOF'
+[ -z "${QEMU_IGNORES_TERM:-}" ] || trap '' TERM
+echo "$$" > "$1/qemu.pid"
+exec bash -c 'exec -a "$0" sleep 600' "$1/qemu-system-x86_64"
+EOF
 cat > "$S/harness.sh" <<'EOF'
 # harness.sh <checkout> <case folder> <drive: high|unreadable|low> [<command>...]
 WL=$1 d=$2 drive=$3
 shift 3
 . "$WL/tools/debvm/common.sh"
-DEBVM_STOP_GRACE=5
+DEBVM_STOP_GRACE=${STOP_GRACE:-5}
+DEBVM_CLEANUP_BOUND=${CLEANUP_BOUND:-30}
 debvm_disk_percent() {
     if [ ! -s "$d/qemu.pid" ]; then echo 10; return; fi
     case "$drive" in high) echo 90 ;; unreadable) echo ;; *) echo 10 ;; esac
 }
 debvm_watched "$d/watch.log" 1 "$@"
 EOF
-stop_case() { # <case> <drive>: the case folder's runner under the harness, bounded
+stop_case() { # <case> <drive> [VAR=value...]: the case folder's runner under the harness, bounded
     d=$S/$1
-    mkdir -p "$d"
-    cp "$S/qemu-system-x86_64" "$d/"
+    drive=$2
+    shift 2
+    mkdir -p "$d/instance"
+    cp "$S/qemu.sh" "$d/"
     status=0
-    timeout 120 sh "$S/harness.sh" "$WL" "$d" "$2" sh "$S/runner.sh" "$d" > "$d/out" 2>&1 || status=$?
+    env "$@" timeout 120 sh "$S/harness.sh" "$WL" "$d" "$drive" sh "$S/runner.sh" "$d" > "$d/out" 2>&1 || status=$?
 }
 qemu_gone() { # <case folder>: its stand-in QEMU ran and is gone
     [ -s "$1/qemu.pid" ] && ! kill -0 "$(cat "$1/qemu.pid")" 2> /dev/null
 }
-stop_case high high
+cleaned() { # <case folder>: the runner's cleanup ran to its end (disks and marker gone)
+    [ -z "$(ls -A "$1/instance" 2> /dev/null)" ] && [ ! -e "$1/marker" ]
+}
+show() { { cat "$1/out" "$1/watch.log" 2> /dev/null || :; }; echo "status $status"; }
+stop_case high high CLEANUP_SECONDS=3
 d=$S/high
-if [ "$status" -eq 143 ] && qemu_gone "$d" && [ ! -e "$d/disks" ] &&
-    grep -q 'stopping run B (the drive is 90% full, above 85%)' "$d/watch.log" &&
-    grep -q '^debvm: run B stopped: no process of session ' "$d/watch.log"; then
-    ok "the drive above 85% stops the whole session: QEMU gone, the runner's cleanup ran, the stop recorded"
+if [ "$status" -eq 143 ] && qemu_gone "$d" && cleaned "$d" &&
+    grep -q 'stopping run B (the drive is 90% full, above 85%): TERM, once, to session ' "$d/watch.log" &&
+    grep -q '^debvm: run B stopped: the session ended by itself, its cleanup done' "$d/watch.log"; then
+    ok "the drive above 85% stops the VM, and the runner's slow cleanup (3 s, 3000 files) runs to its end"
 else
-    { cat "$d/out" "$d/watch.log" 2> /dev/null || :; }; echo "status $status"; bad "the drive above 85% stops the whole session"
+    show "$d"; bad "the drive above 85% stops the VM, and the runner's slow cleanup runs to its end"
+fi
+stop_case stubborn high QEMU_IGNORES_TERM=1 CLEANUP_SECONDS=2 STOP_GRACE=2
+d=$S/stubborn
+if [ "$status" -eq 143 ] && qemu_gone "$d" && cleaned "$d" &&
+    grep -q '^debvm: QEMU still running after 2 s: KILL to QEMU alone: ' "$d/watch.log"; then
+    ok "a QEMU that ignores TERM is killed alone after the grace; the runner's cleanup still runs to its end"
+else
+    show "$d"; bad "a QEMU that ignores TERM is killed alone after the grace"
+fi
+stop_case endless high CLEANUP_SECONDS=600 CLEANUP_BOUND=3
+d=$S/endless
+left=$(cat "$d/marker" 2> /dev/null)
+if [ "$status" -eq 125 ] && qemu_gone "$d" && [ -d "$left" ] &&
+    grep -q '^debvm: the session did not end in 3 s: KILL to ' "$d/watch.log" &&
+    ( . tools/debvm/common.sh; debvm_remove_disks "$d/marker" "$d/instance" "$d/watch.log" ) &&
+    [ ! -e "$left" ] && [ ! -e "$d/marker" ] &&
+    grep -q "^debvm: the runner's cleanup did not finish: its disks $left were removed here" "$d/watch.log"; then
+    ok "a cleanup that does not end in the bound is killed, and the run's disk folder is removed here, contained"
+else
+    show "$d"; bad "a cleanup that does not end in the bound: killed, and its disk folder removed here"
+fi
+# The removal takes only a run's folder in the instance folder.
+r=$S/refuse
+mkdir -p "$r/instance" "$r/elsewhere/run-20261125-120000-1" "$r/instance/other" "$r/instance/run-20261125-120000-3"
+ln -s "$r/elsewhere/run-20261125-120000-1" "$r/instance/run-20261125-120000-2"
+refusals=0
+for pair in "$r/elsewhere/run-20261125-120000-1|$r/elsewhere/run-20261125-120000-1" \
+    "$r/instance/run-20261125-120000-2|$r/instance/run-20261125-120000-2" "$r/instance/other|$r/instance/other" \
+    "instance/run-20261125-120000-3|$r/instance/run-20261125-120000-3" \
+    "$r/instance/../instance/run-20261125-120000-3|$r/instance/run-20261125-120000-3"; do
+    printf '%s\n' "${pair%%|*}" > "$r/marker"
+    real=${pair#*|}
+    if ! ( . tools/debvm/common.sh; debvm_remove_disks "$r/marker" "$r/instance" "$r/log" ) &&
+        { [ -e "$real" ] || [ -L "$real" ]; }; then
+        refusals=$((refusals + 1))
+    fi
+done
+if [ "$refusals" -eq 5 ] && [ -d "$r/elsewhere/run-20261125-120000-1" ] && [ -d "$r/instance/run-20261125-120000-3" ] &&
+    [ "$(grep -c 'are left, refused' "$r/log")" -eq 5 ]; then
+    ok "the removal refuses a folder outside the instance folder, a link, another name, a relative path and a .. part"
+else
+    cat "$r/log" 2> /dev/null || :; bad "the removal refuses what is not a run's folder in the instance folder"
 fi
 stop_case unreadable unreadable
 d=$S/unreadable
-if [ "$status" -eq 143 ] && qemu_gone "$d" && grep -q 'cannot be read' "$d/watch.log"; then
+if [ "$status" -eq 143 ] && qemu_gone "$d" && cleaned "$d" && grep -q 'cannot be read' "$d/watch.log"; then
     ok "a drive use that cannot be read stops the run (fails closed)"
 else
-    { cat "$d/out" "$d/watch.log" 2> /dev/null || :; }; bad "a drive use that cannot be read stops the run"
+    show "$d"; bad "a drive use that cannot be read stops the run"
 fi
 d=$S/signal
-mkdir -p "$d"
-cp "$S/qemu-system-x86_64" "$d/"
-timeout 120 sh "$S/harness.sh" "$WL" "$d" low sh "$S/runner.sh" "$d" > "$d/out" 2>&1 &
+mkdir -p "$d/instance"
+cp "$S/qemu.sh" "$d/"
+env CLEANUP_SECONDS=2 timeout 120 sh "$S/harness.sh" "$WL" "$d" low sh "$S/runner.sh" "$d" > "$d/out" 2>&1 &
 h=$!
 n=0
 while [ ! -s "$d/qemu.pid" ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
 kill -TERM "$h"
 status=0
 wait "$h" || status=$?
-if [ "$status" -eq 143 ] && qemu_gone "$d" && [ ! -e "$d/disks" ] && grep -q 'stopping run B (run B got TERM)' "$d/watch.log"; then
-    ok "TERM to the watching script stops the whole session: no QEMU left behind"
+if [ "$status" -eq 143 ] && qemu_gone "$d" && cleaned "$d" && grep -q 'stopping run B (run B got TERM)' "$d/watch.log"; then
+    ok "TERM to the watching script stops the VM: no QEMU left behind, the cleanup done"
 else
-    { cat "$d/out" "$d/watch.log" 2> /dev/null || :; }; echo "status $status"; bad "TERM to the watching script stops the whole session"
+    show "$d"; bad "TERM to the watching script stops the VM"
 fi
 d=$S/done
 mkdir -p "$d"
@@ -267,8 +328,8 @@ else
 fi
 # The control: the earlier stop, TERM to the runner's pid alone.
 d=$S/control
-mkdir -p "$d"
-cp "$S/qemu-system-x86_64" "$d/"
+mkdir -p "$d/instance"
+cp "$S/qemu.sh" "$d/"
 sh "$S/runner.sh" "$d" > /dev/null 2>&1 &
 r=$!
 n=0

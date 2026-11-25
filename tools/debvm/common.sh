@@ -20,41 +20,124 @@ debvm_session_pids() {
     ps -e -o pid= -o sid= | awk -v s="$1" '$2 == s { print $1 }'
 }
 
-# debvm_stop_session <session id> <log> <reason>: stops every process of the session (the VM's
-# runner, its boot pipeline, the scope, timeout and QEMU, whatever process group each made for
-# itself): TERM to each, again to any that appears, for DEBVM_STOP_GRACE seconds; then KILL to what
-# is left, for 20 seconds more. Each stage, with the process ids, goes to <log>. Returns 0 once no
-# process of the session is left, 1 otherwise (named in <log>).
+# QEMU's processes of one session: those whose program (the first word of their command line;
+# the tool root's loader starts QEMU with --argv0 qemu-system-<arch>) is qemu-system-*.
+debvm_session_qemu() {
+    ps -e -o pid= -o sid= -o args= | awk -v s="$1" '$2 == s { n = split($3, w, "/"); if (w[n] ~ /^qemu-system-/) print $1 }'
+}
+
+# debvm_stop_session <session id> <log> <reason>: stops the VM of one session and lets its runner
+# clean up (tools/instance/run-instance.sh removes its disks on its way out; a signal to that
+# removal would leave them on the drive):
+#   1. TERM, once, to every process of the session (the runner, its boot pipeline, the scope,
+#      timeout, QEMU: whatever process group each made for itself);
+#   2. up to DEBVM_STOP_GRACE seconds for QEMU to end; a QEMU still there is sent KILL, QEMU's
+#      processes alone, never the runner or its cleanup;
+#   3. up to DEBVM_CLEANUP_BOUND seconds for the whole session to end by itself, signalling
+#      nothing;
+#   4. only past that bound, KILL to what is left (the cleanup did not finish: the caller removes
+#      the run's disks itself, debvm_remove_disks).
+# Each stage, with the process ids, goes to <log>. Returns 0 when the session ended by itself
+# (step 3), 1 when it had to be killed (step 4), 2 when even that left a process.
 DEBVM_STOP_GRACE=60
+DEBVM_CLEANUP_BOUND=1800
 debvm_stop_session() {
     _ds_sid=$1 _ds_log=$2
-    echo "debvm: stopping run B ($3): TERM to session $_ds_sid: $(debvm_session_pids "$_ds_sid" | tr '\n' ' ')" >> "$_ds_log"
+    _ds_all=$(debvm_session_pids "$_ds_sid" | tr '\n' ' ')
+    echo "debvm: stopping run B ($3): TERM, once, to session $_ds_sid: $_ds_all" >> "$_ds_log"
+    # shellcheck disable=SC2086  # process ids, one word each
+    [ -z "$_ds_all" ] || kill -TERM $_ds_all 2> /dev/null || :
     _ds_n=0
-    for _ds_signal in TERM KILL; do
-        _ds_limit=$DEBVM_STOP_GRACE
-        [ "$_ds_signal" = TERM ] || _ds_limit=20
-        _ds_n=0
-        while _ds_left=$(debvm_session_pids "$_ds_sid") && [ -n "$_ds_left" ] && [ "$_ds_n" -lt "$_ds_limit" ]; do
-            # shellcheck disable=SC2086  # process ids, one word each
-            kill -"$_ds_signal" $_ds_left 2> /dev/null || :
-            sleep 1
-            _ds_n=$((_ds_n + 1))
-        done
-        if [ -z "$(debvm_session_pids "$_ds_sid")" ]; then
-            echo "debvm: run B stopped: no process of session $_ds_sid is left (after ${_ds_n} s of $_ds_signal)" >> "$_ds_log"
-            return 0
-        fi
-        [ "$_ds_signal" = KILL ] || echo "debvm: still running after $DEBVM_STOP_GRACE s of TERM: KILL to $(debvm_session_pids "$_ds_sid" | tr '\n' ' ')" >> "$_ds_log"
+    while [ -n "$(debvm_session_qemu "$_ds_sid")" ] && [ "$_ds_n" -lt "$DEBVM_STOP_GRACE" ]; do
+        sleep 1
+        _ds_n=$((_ds_n + 1))
     done
-    echo "debvm: NOT STOPPED: session $_ds_sid still has $(debvm_session_pids "$_ds_sid" | tr '\n' ' ')" >> "$_ds_log"
+    _ds_qemu=$(debvm_session_qemu "$_ds_sid" | tr '\n' ' ')
+    if [ -n "$_ds_qemu" ]; then
+        echo "debvm: QEMU still running after $DEBVM_STOP_GRACE s: KILL to QEMU alone: $_ds_qemu" >> "$_ds_log"
+        # shellcheck disable=SC2086
+        kill -KILL $_ds_qemu 2> /dev/null || :
+    else
+        echo "debvm: QEMU ended after ${_ds_n} s" >> "$_ds_log"
+    fi
+    _ds_n=0
+    while [ -n "$(debvm_session_pids "$_ds_sid")" ] && [ "$_ds_n" -lt "$DEBVM_CLEANUP_BOUND" ]; do
+        sleep 1
+        _ds_n=$((_ds_n + 1))
+    done
+    if [ -z "$(debvm_session_pids "$_ds_sid")" ]; then
+        echo "debvm: run B stopped: the session ended by itself, its cleanup done, ${_ds_n} s after QEMU" >> "$_ds_log"
+        return 0
+    fi
+    _ds_left=$(debvm_session_pids "$_ds_sid" | tr '\n' ' ')
+    echo "debvm: the session did not end in $DEBVM_CLEANUP_BOUND s: KILL to $_ds_left (its cleanup did not finish)" >> "$_ds_log"
+    _ds_n=0
+    while _ds_left=$(debvm_session_pids "$_ds_sid") && [ -n "$_ds_left" ] && [ "$_ds_n" -lt 20 ]; do
+        # shellcheck disable=SC2086
+        kill -KILL $_ds_left 2> /dev/null || :
+        sleep 1
+        _ds_n=$((_ds_n + 1))
+    done
+    if [ -n "$(debvm_session_pids "$_ds_sid")" ]; then
+        echo "debvm: NOT STOPPED: session $_ds_sid still has $(debvm_session_pids "$_ds_sid" | tr '\n' ' ')" >> "$_ds_log"
+        return 2
+    fi
+    echo "debvm: run B stopped: the session killed" >> "$_ds_log"
     return 1
+}
+
+# debvm_remove_disks <marker> <instance folder> <log>: when the runner's own cleanup did not finish,
+# its disk folder, which it names in <marker> (tools/instance/run-instance.sh writes it there and
+# removes the marker after the folder: WL_PEAK_OVERLAY_MARKER), is removed here. Only a folder
+# contained in the instance folder: an absolute path without . or .. parts, a directory that is no
+# link, named as the runner names a run (run-<date>-<time>-<pid>), whose physical parent is the
+# instance folder's own. Anything else is left and named in <log>. Returns 0 when nothing is left.
+debvm_remove_disks() {
+    _dr_marker=$1 _dr_parent=$2 _dr_log=$3
+    [ -f "$_dr_marker" ] || return 0
+    _dr_path=$(head -n 1 -- "$_dr_marker")
+    _dr_top=$(CDPATH= cd -P -- "$_dr_parent" 2> /dev/null && pwd -P) || {
+        echo "debvm: the instance folder $_dr_parent cannot be read: the disks named in $_dr_marker are left" >> "$_dr_log"; return 1; }
+    case "$_dr_path" in
+    /*/./*|/*/../*|*/.|*/..) _dr_bad="a path with . or .. parts" ;;
+    /*) _dr_bad= ;;
+    *) _dr_bad="not an absolute path" ;;
+    esac
+    if [ -z "$_dr_bad" ]; then
+        case "${_dr_path##*/}" in
+        run-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]-*[0-9]) ;;
+        *) _dr_bad="not named as a run" ;;
+        esac
+    fi
+    if [ -z "$_dr_bad" ] && [ ! -e "$_dr_path" ] && [ ! -L "$_dr_path" ]; then
+        rm -f -- "$_dr_marker"
+        return 0
+    fi
+    if [ -z "$_dr_bad" ]; then
+        if [ -L "$_dr_path" ] || [ ! -d "$_dr_path" ]; then _dr_bad="not a folder"
+        elif [ "$(CDPATH= cd -P -- "${_dr_path%/*}" 2> /dev/null && pwd -P)" != "$_dr_top" ]; then _dr_bad="not in $_dr_top"
+        fi
+    fi
+    if [ -n "$_dr_bad" ]; then
+        echo "debvm: the disks named in $_dr_marker are left, refused: $_dr_path ($_dr_bad)" >> "$_dr_log"
+        return 1
+    fi
+    rm -rf -- "$_dr_path"
+    if [ -e "$_dr_path" ]; then
+        echo "debvm: the run's disks $_dr_path could not all be removed" >> "$_dr_log"
+        return 1
+    fi
+    rm -f -- "$_dr_marker"
+    echo "debvm: the runner's cleanup did not finish: its disks $_dr_path were removed here" >> "$_dr_log"
+    return 0
 }
 
 # debvm_watched <log> <poll seconds> <command>...: runs <command> in a session of its own (setsid)
 # and waits for it. Every <poll seconds> the drive's use is read; once it is above
 # DEBVM_STOP_PERCENT, or cannot be read, or this shell gets TERM, INT or HUP, the whole session is
 # stopped (debvm_stop_session) and the reason recorded in <log>. Returns the command's status;
-# 143 when it was stopped, 125 when the stop left a process behind.
+# 143 when it was stopped and the session ended by itself, 125 when it had to be killed (its
+# cleanup did not finish: debvm_remove_disks) or a process was left.
 debvm_watched() {
     _dw_log=$1 _dw_poll=$2
     shift 2
@@ -80,6 +163,8 @@ debvm_watched() {
         *) [ "$_dw_p" -le "$DEBVM_STOP_PERCENT" ] || _dw_why="the drive is $_dw_p% full, above $DEBVM_STOP_PERCENT%" ;;
         esac
         [ -z "$_dw_why" ] || break
+        # A signal that came while the drive was read is acted on now, not after the sleep.
+        if [ -n "$_dw_sig" ]; then _dw_why="run B got $_dw_sig"; break; fi
         sleep "$_dw_poll" &
         _dw_sleep=$!
         wait "$_dw_sleep" 2> /dev/null || :

@@ -4634,9 +4634,12 @@ class NoMachineRouteTest(unittest.TestCase):
     or toolchain. A link the tool root cannot make (a sanitizer whose runtime it lacks) and
     WL_HOST_LINK set are refused with one stderr line and status 1, and nothing outside the tool
     root runs: a trap folder on PATH records every call of the machine's compiler, linker and
-    assembler names, and (where strace is on the machine) an execve trace records every program
-    started, by any path, /usr/bin's included. address and undefined still link from the tool
-    root's libasan8 and libubsan1."""
+    assembler names, and an execve trace records every program started, by any path, /usr/bin's
+    included. The trace is the tool root's own strace (its [host-run] section, run through
+    tools/toolroot-run.sh by tools/toolroot_select.py's host_run, contained and failing closed),
+    never the machine's: a clean Debian machine has no strace, and without the root's the tests
+    fail rather than skip. address and undefined still link from the tool root's libasan8 and
+    libubsan1."""
 
     REAL = REAL_ROOT
     DRIVER = REAL_ROOT / 'usr/bin/x86_64-linux-gnu-gcc-14'
@@ -4645,9 +4648,25 @@ class NoMachineRouteTest(unittest.TestCase):
         'lto-wrapper', 'ld', 'ld.bfd', 'ld.gold', 'ld.lld', 'x86_64-linux-gnu-ld', 'as',
         'x86_64-linux-gnu-as', 'clang', 'rustc', 'cargo',
     )
-    STRACE = shutil.which('strace', path='/usr/bin:/bin')
+
+    @classmethod
+    def strace_argv(cls):
+        """The argv that starts the tool root's own strace (REAL_ROOT's [host-run] strace), or a
+        test failure naming what is missing. Never a machine path."""
+        sys.path.insert(0, str(ROOT / 'tools'))
+        try:
+            import toolroot_select
+        finally:
+            sys.path.pop(0)
+        try:
+            with mock.patch.dict(os.environ, {'WL_TOOLROOT': str(cls.REAL)}):
+                return toolroot_select.host_run('strace', 'usr/bin/strace', 'strace')
+        except toolroot_select.Missing as error:
+            raise AssertionError(f"no execve witness: the tool root's strace is missing ({error}); "
+                                 'run sh tools/fetch-toolroot.sh') from None
 
     def setUp(self):
+        self.strace = self.strace_argv()
         SCRATCH.mkdir(parents=True, exist_ok=True)
         self.tmp = tempfile.TemporaryDirectory(prefix='noroute-', dir=SCRATCH)
         self.work = w = Path(self.tmp.name)
@@ -4681,7 +4700,7 @@ class NoMachineRouteTest(unittest.TestCase):
         return str(real) in {os.path.realpath(p) for p in ('/bin/sh', '/usr/bin/prlimit', '/usr/bin/readlink')}
 
     def run_cmd(self, argv, extra_env=None, path_first=False):
-        """argv under prlimit (and strace when present), PATH = [the wrappers:]trap:/usr/bin:/bin.
+        """argv under prlimit and the tool root's strace, PATH = [the wrappers:]trap:/usr/bin:/bin.
         Returns the result, the trap's hits and the programs started outside allowed_exec."""
         if self.log.exists():
             self.log.unlink()
@@ -4692,16 +4711,18 @@ class NoMachineRouteTest(unittest.TestCase):
         trace = self.work / 'execve.log'
         if trace.exists():
             trace.unlink()
-        lead = [self.STRACE, '-f', '-qq', '-e', 'trace=execve', '-o', str(trace)] if self.STRACE else []
+        # host_run's shell assigns WL_TOOLROOT for its own selection; the traced command gets
+        # the caller's value back (strace -E), so the wrappers see exactly env.
+        keep = ['-E', f'WL_TOOLROOT={env["WL_TOOLROOT"]}'] if 'WL_TOOLROOT' in env else []
+        lead = [*self.strace, '-f', '-qq', '-e', 'trace=execve', *keep, '-o', str(trace)]
         res = subprocess.run([*lead, 'prlimit', '--core=1:1', '--', *argv], env=env, cwd=self.work, text=True,
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              timeout=300, check=False)
         hits = self.log.read_text().splitlines() if self.log.exists() else []
-        outside = []
-        if self.STRACE:
-            started = re.findall(r'execve\("([^"]+)", .*\) = 0$', trace.read_text(), re.M)
-            self.assertTrue(started, 'the execve trace recorded nothing')
-            outside = [p for p in started if not self.allowed_exec(p)]
+        self.assertTrue(trace.is_file(), ("the tool root's strace wrote no trace", res.stderr[-400:]))
+        started = re.findall(r'execve\("([^"]+)", .*\) = 0$', trace.read_text(), re.M)
+        self.assertTrue(started, 'the execve trace recorded nothing')
+        outside = [p for p in started if not self.allowed_exec(p)]
         return res, hits, outside
 
     def test_ubsan_names_match_the_argument_rule(self):

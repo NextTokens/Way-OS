@@ -227,8 +227,39 @@ def shell_string_compiles(snippet):
 
 
 # The wrappers' own test sets WL_HOST_LINK to prove every wrapper refuses it (decision 22): its
-# calls that name it are judged as any other call. Anywhere else such a call is a finding.
+# calls that name it are judged as any other call. Anywhere else setting it is a finding: in a
+# call, in an environment bound earlier (dict(...), {...}, env[...] = ..., os.environ, putenv,
+# setdefault), as an env argv word or a shell assignment in a string, and in a shell entry point
+# or Makefile (VAR=, export, env, ${VAR:=...}, :=, ?=, +=, override). Unsetting it is not.
 HOST_LINK_REFUSAL_TESTS = frozenset({'tests/way-tools/toolroot_test.py'})
+HOST_LINK_SHELL_WORD = re.compile(r'(?:^|[;&|`]\s*|\benv\s+(?:-\S+\s+)*)(?:export\s+)?WL_HOST_LINK=')
+HOST_LINK_SH = re.compile(r'(?:^|[\s;&|(`{])(?:export\s+|override\s+)*WL_HOST_LINK\s*[:+?!]?=', re.M)
+
+
+def host_link_settings(tree):
+    """The line numbers of a Python tree (or of one node) that set WL_HOST_LINK (see
+    HOST_LINK_REFUSAL_TESTS). A string that stands alone as a statement (a docstring) sets nothing."""
+    def named(node):
+        return isinstance(node, ast.Constant) and node.value == 'WL_HOST_LINK'
+    lines = set()
+    prose = {id(node.value) for node in ast.walk(tree)
+             if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)}
+    for node in ast.walk(tree):
+        if id(node) in prose:
+            continue
+        if isinstance(node, ast.keyword) and node.arg == 'WL_HOST_LINK':
+            lines.add(node.value.lineno)
+        elif isinstance(node, ast.Dict) and any(named(k) for k in node.keys if k is not None):
+            lines.add(node.lineno)
+        elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store) and named(node.slice):
+            lines.add(node.lineno)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and \
+                node.func.attr in ('putenv', 'setdefault', '__setitem__') and node.args and named(node.args[0]):
+            lines.add(node.lineno)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and \
+                HOST_LINK_SHELL_WORD.search(node.value):
+            lines.add(node.lineno)
+    return sorted(lines)
 
 
 def py_judge(text, host_link_refusal_test=False):
@@ -626,7 +657,7 @@ def py_judge(text, host_link_refusal_test=False):
         # WL_HOST_LINK is refused by every wrapper (docs/DECISIONS.md, decision 22): a call that sets
         # it is a compile that cannot succeed, and the route it once asked for is gone, whatever
         # PATH the call has.
-        if 'WL_HOST_LINK' in whole and not host_link_refusal_test:
+        if host_link_settings(call) and not host_link_refusal_test:
             unselected_compiler.append(f'line {call.lineno}: WL_HOST_LINK, refused since decision 22')
             continue
         if kind == 'wrapped' or inline_sel:
@@ -655,7 +686,9 @@ def py_judge(text, host_link_refusal_test=False):
         else:
             unselected_compiler.append(f'line {call.lineno}')
 
-    compiles = bool(calls) or bool(machine)
+    host_link = [] if host_link_refusal_test else \
+        [f'line {n}: sets WL_HOST_LINK, refused since decision 22' for n in host_link_settings(tree)]
+    compiles = bool(calls) or bool(machine) or bool(host_link)
     callees = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
@@ -688,8 +721,8 @@ def py_judge(text, host_link_refusal_test=False):
                         callees.append('@' + c_dir)
                     elif f_file:
                         callees.append('@' + f_file)
-    findings = machine + unselected_compiler + ['~' + u for u in unselected_binutil] + callees
-    return compiles, compiles and not machine and selected == len(calls), findings
+    findings = machine + host_link + unselected_compiler + ['~' + u for u in unselected_binutil] + callees
+    return compiles, compiles and not machine and not host_link and selected == len(calls), findings
 
 
 def judge(name, text):
@@ -698,6 +731,10 @@ def judge(name, text):
     if name.endswith('.py'):
         compiles, selects, findings = py_judge(text, name in HOST_LINK_REFUSAL_TESTS)
         return compiles, selects, [f if f.startswith(('@', '~')) else '!' + f for f in findings]
+    host_link = HOST_LINK_SH.search(code)
+    if host_link and name not in HOST_LINK_REFUSAL_TESTS:
+        line = code.count('\n', 0, host_link.start()) + 1
+        return True, False, [f'!line {line}: sets WL_HOST_LINK, refused since decision 22']
     if name.endswith(('Makefile', '.mk')):
         first_var = MK_VAR_CC.search(code)
         first_rec = MK_RECIPE_CC.search(code)
@@ -733,9 +770,12 @@ def judge(name, text):
     for m in PY_HEREDOC.finditer(text):
         body = m.group(3)
         try:
-            pc, ps, _pf = py_judge(body)
+            pc, ps, pf = py_judge(body)
         except SyntaxError:
             continue
+        if name not in HOST_LINK_REFUSAL_TESTS and any('sets WL_HOST_LINK' in f for f in pf):
+            line = text.count('\n', 0, m.start()) + 1
+            return True, False, [f'!line {line}: a here-doc sets WL_HOST_LINK, refused since decision 22']
         if pc:
             py_compiles = True
             if not ps and not (selected and selected.start() < m.start()):
@@ -909,6 +949,21 @@ def static_cases(table_out=None):
         ('echo piped to sh compiling without env.sh is found', 'WL=/repo\necho "cc -o x x.c" | sh\n', (True, False)),
         ('env VAR=val cc without env.sh is found', 'WL=/repo\nenv CFLAGS=-O2 cc -o x x.c\n', (True, False)),
         ('command cc without env.sh is found', 'WL=/repo\ncommand cc -o x x.c\n', (True, False)),
+        ('WL_HOST_LINK=1 before a selected cc is found (refused since decision 22)',
+         'WL=/repo\n. "$WL/env.sh"\nWL_HOST_LINK=1 cc -o x x.c\n', (True, False)),
+        ('export WL_HOST_LINK in a shell entry point that compiles nothing is found',
+         'WL=/repo\nexport WL_HOST_LINK=1\nsh "$WL/tests/x/run.sh"\n', (True, False)),
+        ('env WL_HOST_LINK=1 after env.sh is found', 'WL=/repo\n. "$WL/env.sh"\nenv WL_HOST_LINK=1 gcc x.c\n',
+         (True, False)),
+        ('${WL_HOST_LINK:=1} is found', 'WL=/repo\n. "$WL/env.sh"\n: "${WL_HOST_LINK:=1}"\ncc x.c\n', (True, False)),
+        ('WL_HOST_LINK in a python here-doc after env.sh is found',
+         "WL=/repo\n. \"$WL/env.sh\"\npython3 - <<'EOF'\nimport os\nos.environ['WL_HOST_LINK'] = '1'\nEOF\n",
+         (True, False)),
+        ('unsetting WL_HOST_LINK (env -u, unset, a test of it) is not a finding',
+         'WL=/repo\n. "$WL/env.sh"\nunset WL_HOST_LINK\n[ -z "${WL_HOST_LINK:-}" ]\n'
+         'env -u WL_HOST_LINK make -C services\ncc -o x x.c\n', (True, True)),
+        ('a comment or a message naming WL_HOST_LINK=1 is not a finding',
+         'WL=/repo\n# WL_HOST_LINK=1 is refused\necho "WL_HOST_LINK=1 is refused"\n', (False, True)),
     )
     for label, text, want in shell:
         check(label, judge('x.sh', text)[:2] == want, str(judge('x.sh', text)))
@@ -1025,6 +1080,36 @@ def static_cases(table_out=None):
          "import os, subprocess\nos.environ['PATH'] = os.pathsep.join(['/r/tools/toolroot-bin', '/usr/bin'])\n"
          "subprocess.run(['readelf', '-n', 'x'])\n", (True, False)),
     )
+    host_link_python = (
+        ('an environment bound earlier with WL_HOST_LINK (keyword) is found',
+         "import os, subprocess\nhost_env = dict(os.environ, WL_HOST_LINK='1', "
+         "PATH=f\"{ROOT / 'tools/toolroot-bin'}:x\")\nsubprocess.run(['cc', 'x.c'], env=host_env)\n"),
+        ('os.environ[\'WL_HOST_LINK\'] = ... is found',
+         "import os, subprocess\nos.environ['WL_HOST_LINK'] = '1'\n"),
+        ('os.environ.setdefault / os.putenv of WL_HOST_LINK are found',
+         "import os\nos.environ.setdefault('WL_HOST_LINK', '1')\nos.putenv('WL_HOST_LINK', '1')\n"),
+        ('a dict literal or update with WL_HOST_LINK is found',
+         "import os\nenv = dict(os.environ)\nenv.update({'WL_HOST_LINK': '1'})\n"),
+        ('an env argv word WL_HOST_LINK=1 is found',
+         "import subprocess\nsubprocess.run(['env', 'WL_HOST_LINK=1', str(ROOT / 'tools/toolroot-bin/cc'), 'x.c'])\n"),
+        ('a shell string assigning WL_HOST_LINK is found',
+         "import subprocess\nsubprocess.run('WL_HOST_LINK=1 make -C services', shell=True)\n"),
+    )
+    for label, text in host_link_python:
+        got = py_judge(text)
+        check(label, got[:2] == (True, False) and any('sets WL_HOST_LINK' in f for f in got[2]), str(got))
+        got = judge('x.py', text)
+        check(f'{label} (judged as an entry point)', got[:2] == (True, False), str(got))
+    for label, text, want in (
+            ('unsetting WL_HOST_LINK in Python (pop, del, env -u) is not a finding',
+             "import os, subprocess\nenv = dict(os.environ)\nenv.pop('WL_HOST_LINK', None)\n"
+             "del os.environ['WL_HOST_LINK']\nsubprocess.run(['env', '-u', 'WL_HOST_LINK', "
+             "str(ROOT / 'tools/toolroot-bin/cc'), 'x.c'])\n", (True, True)),
+            ('a docstring naming WL_HOST_LINK=1 is not a finding',
+             "def f():\n    \"\"\"WL_HOST_LINK=1 is refused since decision 22.\"\"\"\n", (False, False)),
+    ):
+        got = py_judge(text)
+        check(label, got[:2] == want and not any('WL_HOST_LINK' in f for f in got[2]), str(got))
     for label, text, want in python:
         got = py_judge(text)[:2]
         check(label, got == want, str(got))
@@ -1047,6 +1132,12 @@ def static_cases(table_out=None):
          'include compat/compilers.mk\nCC = cc\nall:\n\t$(CC) -o x x.c\n', (True, False)),
         ('a Makefile with include compilers.mk and CC ?= cc is accepted',
          'include compat/compilers.mk\nCC ?= cc\nall:\n\t$(CC) -o x x.c\n', (True, True)),
+        ('a Makefile exporting WL_HOST_LINK is found',
+         'include compat/compilers.mk\nexport WL_HOST_LINK := 1\nall:\n\t$(CC) -o x x.c\n', (True, False)),
+        ('a Makefile recipe setting WL_HOST_LINK is found',
+         'include compat/compilers.mk\nall:\n\tWL_HOST_LINK=1 $(CC) -o x x.c\n', (True, False)),
+        ('a Makefile override of WL_HOST_LINK is found',
+         'include compat/compilers.mk\noverride WL_HOST_LINK = 1\nall:\n\t$(CC) -o x x.c\n', (True, False)),
     )
     for label, text, want in make_controls:
         mk = judge('Makefile', text)

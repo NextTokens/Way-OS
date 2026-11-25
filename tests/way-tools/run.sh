@@ -4731,7 +4731,17 @@ for p in way-ai-setup way-ai-setup-client way-audit-verify; do : > "${a#OUT=}/bi
     tests/way-engine/run.sh)
         cp "$HERE/tests/way-engine/summarize.py" "$r/tests/way-engine/"
         guest_lines_stub "$r/tests/way-engine/build.sh" 'mkdir -p "$TMPDIR/payload"' 'echo 1 > "$TMPDIR/payload/passes"' \
-            'echo 1 > "$TMPDIR/payload/seconds"' 'printf "%s\n" "$TMPDIR/payload"' ;;
+            'echo 1 > "$TMPDIR/payload/seconds"' 'printf "%s\n" "$TMPDIR/payload"'
+        # Its register check disassembles the module with the selected tool root's objdump, by
+        # path, and stops on a disassembly that lists no code: a stand-in selection whose root,
+        # in this root, has an objdump that lists one empty section of the empty stand-in module.
+        cat > "$r/tools/toolroot-select.sh" <<'SELECT'
+toolroot_select() { WL_TOOLROOT_SELECTED=$WL/local/toolroot-stub; }
+toolroot_program() { printf '%s\n' "$WL_TOOLROOT_SELECTED/$1"; }
+toolroot_library() { printf '%s\n' "$WL_TOOLROOT_SELECTED/$1"; }
+SELECT
+        guest_lines_stub "$r/local/toolroot-stub/usr/bin/x86_64-linux-gnu-objdump" \
+            'printf "%s\n" "Disassembly of section .text:"' ;;
     tests/way-redteam5/regressions.py)
         cp "$HERE/tools/rewrite.py" "$r/tools/"
         cp "$HERE/tests/way-audit/run.sh" "$r/tests/way-redteam5/audit-run.sh"

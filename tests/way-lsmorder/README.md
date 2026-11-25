@@ -66,7 +66,7 @@ assertions.
 
     flock local/locks/lane-heavy.lock sh tests/way-lsmorder/instance.sh
 
-The same checks in the Ubuntu instance (tools/instance/run-instance.sh), under a profile of the
+The same checks in the Debian instance (tools/instance/run-instance.sh), under a profile of the
 distribution's policy in unconfined or complain mode (`aa-exec -p`), and the kernel log of the
 whole boot. Passes when run-instance.sh prints PASS (judged the same way; the instance's command
 line carries the limiter pair `sysctl.kernel.printk_ratelimit=1

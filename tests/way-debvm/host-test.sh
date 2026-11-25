@@ -195,26 +195,38 @@ fi
 # (as dash does); a disk folder in a stand-in instance folder, named as a run, with a few thousand
 # files, that it names in a marker (WL_PEAK_OVERLAY_MARKER); an EXIT cleanup that takes
 # CLEANUP_SECONDS and removes the folder, then the marker; and a pipeline in which `timeout` (a
-# process group of its own) runs a stand-in QEMU, whose program name is qemu-system-x86_64 as the
-# tool root's loader gives it (--argv0). The control shows the earlier finding: TERM to the
-# runner's pid alone leaves that QEMU running.
+# process group of its own) runs a stand-in QEMU started exactly as tools/toolroot-run.sh starts
+# the tool root's QEMU: the [host-run] section's own loader with --argv0 qemu-system-x86_64 (the
+# program a Python of the section that sleeps), so its /proc/<pid>/comm and word 0 are the
+# loader's. The cases run with a narrow COLUMNS exported (ps would cut a long command line). Every
+# run name is made at run time. The control shows the earlier finding: TERM to the runner's pid
+# alone leaves that QEMU running.
 S=$T/stop
 mkdir -p "$S/instance"
 cat > "$S/runner.sh" <<'EOF'
-d=$1
-disks=$d/instance/run-20261125-120000-$$
+d=$1 wl=$2
+disks=$d/instance/$(date -u +run-%Y%m%d-%H%M%S)-$$
 trap 'exit 143' TERM
 trap 'sleep "${CLEANUP_SECONDS:-0}"; rm -rf "$disks"; rm -f "$d/marker"' EXIT
 mkdir -p "$disks/many"
 printf '%s\n' "$disks" > "$d/marker"
 i=0
 while [ $i -lt 3000 ]; do : > "$disks/many/$i"; i=$((i + 1)); done
-{ timeout 600 sh "$d/qemu.sh" "$d"; } | cat
+{ timeout 600 sh "$d/qemu.sh" "$d" "$wl"; } | cat
 EOF
 cat > "$S/qemu.sh" <<'EOF'
+# The stand-in QEMU (qemu.sh <case folder> <checkout>), as tools/toolroot-bin/qemu-system-x86_64
+# runs the real one: toolroot_run, the loader of the selected tool root's [host-run] section.
 [ -z "${QEMU_IGNORES_TERM:-}" ] || trap '' TERM
 echo "$$" > "$1/qemu.pid"
-exec bash -c 'exec -a "$0" sleep 600' "$1/qemu-system-x86_64"
+WL=$2
+. "$WL/tools/toolroot-select.sh"
+toolroot_select || exit 1
+. "$WL/tools/toolroot-run.sh"
+# A bare --argv0 leaves this Python no prefix of its own: its home is named instead.
+PYTHONHOME=$WL_TOOLROOT_SELECTED/host-run/usr
+export PYTHONHOME
+toolroot_run python3.13 usr/bin/python3.13 qemu-system-x86_64 -c 'import time; time.sleep(600)'
 EOF
 cat > "$S/harness.sh" <<'EOF'
 # harness.sh <checkout> <case folder> <drive: high|unreadable|low> [<command>...]
@@ -223,6 +235,8 @@ shift 3
 . "$WL/tools/debvm/common.sh"
 DEBVM_STOP_GRACE=${STOP_GRACE:-5}
 DEBVM_CLEANUP_BOUND=${CLEANUP_BOUND:-30}
+COLUMNS=40
+export COLUMNS
 debvm_disk_percent() {
     if [ ! -s "$d/qemu.pid" ]; then echo 10; return; fi
     case "$drive" in high) echo 90 ;; unreadable) echo ;; *) echo 10 ;; esac
@@ -236,7 +250,7 @@ stop_case() { # <case> <drive> [VAR=value...]: the case folder's runner under th
     mkdir -p "$d/instance"
     cp "$S/qemu.sh" "$d/"
     status=0
-    env "$@" timeout 120 sh "$S/harness.sh" "$WL" "$d" "$drive" sh "$S/runner.sh" "$d" > "$d/out" 2>&1 || status=$?
+    env "$@" timeout 120 sh "$S/harness.sh" "$WL" "$d" "$drive" sh "$S/runner.sh" "$d" "$WL" > "$d/out" 2>&1 || status=$?
 }
 qemu_gone() { # <case folder>: its stand-in QEMU ran and is gone
     [ -s "$1/qemu.pid" ] && ! kill -0 "$(cat "$1/qemu.pid")" 2> /dev/null
@@ -274,27 +288,53 @@ if [ "$status" -eq 125 ] && qemu_gone "$d" && [ -d "$left" ] &&
 else
     show "$d"; bad "a cleanup that does not end in the bound: killed, and its disk folder removed here"
 fi
-# The removal takes only a run's folder in the instance folder.
-r=$S/refuse
-mkdir -p "$r/instance" "$r/elsewhere/run-20261125-120000-1" "$r/instance/other" "$r/instance/run-20261125-120000-3"
-ln -s "$r/elsewhere/run-20261125-120000-1" "$r/instance/run-20261125-120000-2"
-refusals=0
-for pair in "$r/elsewhere/run-20261125-120000-1|$r/elsewhere/run-20261125-120000-1" \
-    "$r/instance/run-20261125-120000-2|$r/instance/run-20261125-120000-2" "$r/instance/other|$r/instance/other" \
-    "instance/run-20261125-120000-3|$r/instance/run-20261125-120000-3" \
-    "$r/instance/../instance/run-20261125-120000-3|$r/instance/run-20261125-120000-3"; do
-    printf '%s\n' "${pair%%|*}" > "$r/marker"
-    real=${pair#*|}
-    if ! ( . tools/debvm/common.sh; debvm_remove_disks "$r/marker" "$r/instance" "$r/log" ) &&
-        { [ -e "$real" ] || [ -L "$real" ]; }; then
-        refusals=$((refusals + 1))
+# The removal (tools/debvm/remove-disks.py through debvm_remove_disks) takes only a run's folder
+# directly in the physical instance folder, and removes it through descriptors: every shape below
+# is refused with the folder, the outside and the marker left; the last case is removed whole, its
+# links to the outside unlinked and their targets kept.
+r=$S/remove
+run=$(date -u +run-%Y%m%d-%H%M%S)
+mkdir -p "$r/instance" "$r/victim/$run-1" "$r/outside"
+echo keep > "$r/outside/file"
+ln -s "$r/instance" "$r/same"
+ln -s "$r/victim" "$r/swapped"
+ln -s "$r/outside" "$r/instance/$run-2"
+remove_case() { # <label> <marker text> <folder that must be left>
+    printf '%s\n' "$2" > "$r/marker"
+    if ! ( . tools/debvm/common.sh; debvm_remove_disks "$r/marker" "$r/instance" "$r/log" ) > /dev/null &&
+        { [ -e "$3" ] || [ -L "$3" ]; } && [ -f "$r/marker" ] && [ "$(cat "$r/outside/file")" = keep ] &&
+        tail -n 1 "$r/log" | grep -q '^debvm: the disks named in .* are left, refused: '; then
+        ok "the removal refuses $1"
+    else
+        { tail -n 2 "$r/log" 2> /dev/null || :; }; bad "the removal refuses $1"
     fi
-done
-if [ "$refusals" -eq 5 ] && [ -d "$r/elsewhere/run-20261125-120000-1" ] && [ -d "$r/instance/run-20261125-120000-3" ] &&
-    [ "$(grep -c 'are left, refused' "$r/log")" -eq 5 ]; then
-    ok "the removal refuses a folder outside the instance folder, a link, another name, a relative path and a .. part"
+}
+mkdir -p "$r/instance/$run-3"
+remove_case "a parent named through a link to the instance folder" "$r/same/$run-3" "$r/instance/$run-3"
+remove_case "a parent named through a link swapped to another folder" "$r/swapped/$run-1" "$r/victim/$run-1"
+remove_case "a /./ part" "$r/instance/./$run-3" "$r/instance/$run-3"
+remove_case "a leading /./" "/.$r/instance/$run-3" "$r/instance/$run-3"
+remove_case "a /../ part" "$r/instance/../instance/$run-3" "$r/instance/$run-3"
+remove_case "a leading /../" "/..$r/instance/$run-3" "$r/instance/$run-3"
+remove_case "a root-level name (an empty parent)" "/$run-3" "$r/instance/$run-3"
+remove_case "a relative path" "instance/$run-3" "$r/instance/$run-3"
+remove_case "a pid that is not digits" "$r/instance/${run}-x3" "$r/instance/$run-3"
+remove_case "a doubled slash" "$r/instance//$run-3" "$r/instance/$run-3"
+remove_case "a trailing slash" "$r/instance/$run-3/" "$r/instance/$run-3"
+remove_case "a folder that is not there (the marker kept)" "$r/instance/$run-4" "$r/instance/$run-3"
+remove_case "a run folder that is a link to the outside" "$r/instance/$run-2" "$r/outside/file"
+mkdir -p "$r/instance/$run-5/a/b"
+: > "$r/instance/$run-5/a/b/f"
+ln -s "$r/outside" "$r/instance/$run-5/a/dirlink"
+ln -s "$r/outside/file" "$r/instance/$run-5/filelink"
+printf '%s\n' "$r/instance/$run-5" > "$r/marker"
+if ( . tools/debvm/common.sh; debvm_remove_disks "$r/marker" "$r/instance" "$r/log" ) > /dev/null &&
+    [ ! -e "$r/instance/$run-5" ] && [ ! -e "$r/marker" ] && [ "$(cat "$r/outside/file")" = keep ] &&
+    [ -d "$r/victim/$run-1" ] && [ -z "$(ls -A "$r/instance" | grep -v -e "^$run-2\$" -e "^$run-3\$")" ] &&
+    grep -q "^debvm: the runner's cleanup did not finish: its disks $r/instance/$run-5 were removed here" "$r/log"; then
+    ok "the removal removes a run's folder whole, its links unlinked, their targets and every other folder kept"
 else
-    cat "$r/log" 2> /dev/null || :; bad "the removal refuses what is not a run's folder in the instance folder"
+    { tail -n 2 "$r/log" 2> /dev/null || :; }; ls -A "$r/instance"; bad "the removal removes a run's folder whole"
 fi
 stop_case unreadable unreadable
 d=$S/unreadable
@@ -306,7 +346,7 @@ fi
 d=$S/signal
 mkdir -p "$d/instance"
 cp "$S/qemu.sh" "$d/"
-env CLEANUP_SECONDS=2 timeout 120 sh "$S/harness.sh" "$WL" "$d" low sh "$S/runner.sh" "$d" > "$d/out" 2>&1 &
+env CLEANUP_SECONDS=2 timeout 120 sh "$S/harness.sh" "$WL" "$d" low sh "$S/runner.sh" "$d" "$WL" > "$d/out" 2>&1 &
 h=$!
 n=0
 while [ ! -s "$d/qemu.pid" ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
@@ -331,7 +371,7 @@ fi
 d=$S/control
 mkdir -p "$d/instance"
 cp "$S/qemu.sh" "$d/"
-sh "$S/runner.sh" "$d" > /dev/null 2>&1 &
+sh "$S/runner.sh" "$d" "$WL" > /dev/null 2>&1 &
 r=$!
 n=0
 while [ ! -s "$d/qemu.pid" ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done

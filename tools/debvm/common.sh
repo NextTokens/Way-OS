@@ -20,10 +20,31 @@ debvm_session_pids() {
     ps -e -o pid= -o sid= | awk -v s="$1" '$2 == s { print $1 }'
 }
 
-# QEMU's processes of one session: those whose program (the first word of their command line;
-# the tool root's loader starts QEMU with --argv0 qemu-system-<arch>) is qemu-system-*.
+# QEMU's processes of one session, read from each process's whole command line
+# (/proc/<pid>/cmdline, its words NUL-separated: no column limit of ps, no word split on spaces).
+# A process is QEMU when its program (word 0) is qemu-system-*, or when it is a Linux loader
+# (ld-linux*.so*) whose --argv0 value or whose program (the first word after the loader's own
+# options) is qemu-system-*: tools/toolroot-run.sh starts the tool root's QEMU as
+#   <root>/host-run/usr/lib64/ld-linux-x86-64.so.2 --inhibit-cache --library-path <folders>
+#     --argv0 qemu-system-x86_64 <root>/host-run/usr/bin/qemu-system-x86_64 <arguments>
+# and neither its /proc/<pid>/comm nor word 0 changes. A process that only names QEMU among its
+# arguments (timeout, the wrapper's sh, the runner) is not QEMU.
 debvm_session_qemu() {
-    ps -e -o pid= -o sid= -o args= | awk -v s="$1" '$2 == s { n = split($3, w, "/"); if (w[n] ~ /^qemu-system-/) print $1 }'
+    for _dq in $(debvm_session_pids "$1"); do
+        [ -r "/proc/$_dq/cmdline" ] || continue
+        tr '\0' '\n' < "/proc/$_dq/cmdline" 2> /dev/null | awk -v pid="$_dq" '
+            function base(word,   parts, n) { n = split(word, parts, "/"); return parts[n] }
+            NR == 1 {
+                if (base($0) ~ /^qemu-system-/) { print pid; exit }
+                loader = (base($0) ~ /^ld-linux.*\.so/)
+                if (!loader) exit
+                next
+            }
+            want != "" { if (want == "--argv0" && base($0) ~ /^qemu-system-/) { print pid; exit } want = ""; next }
+            /^--(library-path|argv0|preload|audit|inhibit-rpath)$/ { want = $0; next }
+            /^--/ { next }
+            { if (base($0) ~ /^qemu-system-/) print pid; exit }'
+    done
 }
 
 # debvm_stop_session <session id> <log> <reason>: stops the VM of one session and lets its runner
@@ -88,48 +109,24 @@ debvm_stop_session() {
 
 # debvm_remove_disks <marker> <instance folder> <log>: when the runner's own cleanup did not finish,
 # its disk folder, which it names in <marker> (tools/instance/run-instance.sh writes it there and
-# removes the marker after the folder: WL_PEAK_OVERLAY_MARKER), is removed here. Only a folder
-# contained in the instance folder: an absolute path without . or .. parts, a directory that is no
-# link, named as the runner names a run (run-<date>-<time>-<pid>), whose physical parent is the
-# instance folder's own. Anything else is left and named in <log>. Returns 0 when nothing is left.
+# removes the marker after the folder: WL_PEAK_OVERLAY_MARKER), is removed here by
+# tools/debvm/remove-disks.py on the selected tool root's Python (tools/toolroot-run.sh, -I):
+# only a folder named as a run, directly in the physical instance folder, opened and removed
+# through descriptors that never follow a link. Anything else is refused and named in <log>.
+# Returns 0 when the folder was removed or there is no marker, 1 otherwise.
 debvm_remove_disks() {
-    _dr_marker=$1 _dr_parent=$2 _dr_log=$3
-    [ -f "$_dr_marker" ] || return 0
-    _dr_path=$(head -n 1 -- "$_dr_marker")
-    _dr_top=$(CDPATH= cd -P -- "$_dr_parent" 2> /dev/null && pwd -P) || {
-        echo "debvm: the instance folder $_dr_parent cannot be read: the disks named in $_dr_marker are left" >> "$_dr_log"; return 1; }
-    case "$_dr_path" in
-    /*/./*|/*/../*|*/.|*/..) _dr_bad="a path with . or .. parts" ;;
-    /*) _dr_bad= ;;
-    *) _dr_bad="not an absolute path" ;;
-    esac
-    if [ -z "$_dr_bad" ]; then
-        case "${_dr_path##*/}" in
-        run-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]-*[0-9]) ;;
-        *) _dr_bad="not named as a run" ;;
-        esac
-    fi
-    if [ -z "$_dr_bad" ] && [ ! -e "$_dr_path" ] && [ ! -L "$_dr_path" ]; then
-        rm -f -- "$_dr_marker"
-        return 0
-    fi
-    if [ -z "$_dr_bad" ]; then
-        if [ -L "$_dr_path" ] || [ ! -d "$_dr_path" ]; then _dr_bad="not a folder"
-        elif [ "$(CDPATH= cd -P -- "${_dr_path%/*}" 2> /dev/null && pwd -P)" != "$_dr_top" ]; then _dr_bad="not in $_dr_top"
-        fi
-    fi
-    if [ -n "$_dr_bad" ]; then
-        echo "debvm: the disks named in $_dr_marker are left, refused: $_dr_path ($_dr_bad)" >> "$_dr_log"
+    [ -e "$1" ] || [ -L "$1" ] || return 0
+    (
+        . "$WL/tools/toolroot-select.sh" && toolroot_select || exit 1
+        . "$WL/tools/toolroot-run.sh"
+        # The program's own path as its argv[0]: Python finds its standard library from it.
+        toolroot_run python3.13 usr/bin/python3.13 "$WL_TOOLROOT_SELECTED/host-run/usr/bin/python3.13" \
+            -I -B "$WL/tools/debvm/remove-disks.py" "$1" "$2" "$3"
+    ) || {
+        [ -s "$3" ] && grep -q '^debvm: the disks named in ' "$3" ||
+            echo "debvm: the disks named in $1 are left: the remover did not run (the tool root's Python)" >> "$3"
         return 1
-    fi
-    rm -rf -- "$_dr_path"
-    if [ -e "$_dr_path" ]; then
-        echo "debvm: the run's disks $_dr_path could not all be removed" >> "$_dr_log"
-        return 1
-    fi
-    rm -f -- "$_dr_marker"
-    echo "debvm: the runner's cleanup did not finish: its disks $_dr_path were removed here" >> "$_dr_log"
-    return 0
+    }
 }
 
 # debvm_watched <log> <poll seconds> <command>...: runs <command> in a session of its own (setsid)

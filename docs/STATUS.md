@@ -9,17 +9,14 @@ The stage in progress is **1 Alpha: a VM preview**, with stage 0 (public source)
 has been published and nothing has run on real hardware yet. The owner's decisions about
 publication, the preview and the base distribution are in `DECISIONS.md`.
 
-**The base distribution is in transition.** The tree still builds its images and runs its suites
-on the old base, Ubuntu 26.04 LTS user space, and the preview on `main` is built on it. The
-published system will be built from Debian 13 (decision 10). The standard test image now also
-builds on Debian 13, by the same pipeline (`WL_INSTANCE_DIST=debian sh image/build.sh`;
-`docs/interfaces/way-image.md`, "The Debian base"); it carries no WayLinux brand yet (Debian's own
-marks; the brand check says it did not run), and the Secure Boot and agentic images still build on
-the old base only. The
-first part of the migration is on `main`: a base selector and a Debian 13 base for the test
-instance beside the Ubuntu one (`tools/instance/base.sh`, `tools/instance/debian/`;
-`docs/interfaces/way-instance.md`, "Bases"). The gate, the package pin's own tests and, since
-2026-11-20, the desktop suites and the standard image build and walk run on it. Its packages come from Debian's archive and security archive at one dated
+**The base distribution is Debian 13** (decision 10). The tree builds its images, its kernels
+(in the Debian builder guest) and its host tool root from Debian 13 and runs its suites on the
+Debian 13 test instance; the old base, Ubuntu 26.04 LTS user space, has left the build
+(`tools/instance/base.sh` refuses any base but `debian`; `docs/interfaces/way-instance.md`,
+"Bases"). The standard, Secure Boot and agentic images build on Debian alone (`sh image/build.sh`;
+`docs/interfaces/way-image.md`, "The Debian base"), with the WayLinux brand packages built for
+Debian in the builder guest (`brand/README.md`). The preview on `main` was built on the old base
+and is the baseline (decision 15, below). The test instance's packages come from Debian's archive and security archive at one dated
 snapshot, each under its own key, and each signed index is pinned in the tree by its digest
 (`tools/instance/debian/archive-pins`): a run whose indexes are not the pinned ones fails in the
 guest and again on the host, and after a failure nothing stays installable. The desktop,
@@ -30,8 +27,8 @@ runs in the ordinary class with its service manager masked, checked at provision
 every trusted screen and live. Per the units' reports (not tracked), this is shown on instance
 guests on both bases and, from the image's own provisioning through its first boot, on the
 Debian image (its walk approves a real card; a control build without the mask fails at
-provisioning). The instance suites and their payloads declare both bases and take the selected
-base's disk, kernel and account; on the Debian instance the fifth red-team battery (desktop and
+provisioning). The instance suites and their payloads declare the Debian base and take its disk,
+kernel and account; on the Debian instance the fifth red-team battery (desktop and
 automation) and the audit-quote runs give the verdicts of the record case for case (per the
 unit's report, not tracked). The old-base preview is the baseline the
 build based on Debian will be compared against (decision 15); what held on it, case by case, is in

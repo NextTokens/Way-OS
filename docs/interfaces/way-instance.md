@@ -13,8 +13,9 @@ memory, CPU and time, named `waylinux-instance-*`.
 
 ```sh
 sh tools/instance/fetch-image.sh        # the pinned cloud image, verified (328 MiB, once)
-sh tools/kernel-variant.sh instance    # the instance kernel (kernel/variants.conf), built when absent
-sh tools/instance/prepare.sh            # first boot: makes the prepared disk (about 9 s)
+sh tools/instance/prepare.sh            # first boot, under the image's own kernel: the base disk
+sh tools/kernel-variant.sh instance    # the instance kernel (kernel/variants.conf), built when
+                                        # absent, in the builder guest, which starts from that disk
 sh tools/instance/run-instance.sh tools/instance/payloads/gate    # the gate: PASS or FAIL
 sh tools/instance/console.sh            # look around by hand on the serial console
 ```
@@ -722,7 +723,9 @@ WL_KERNEL_OUT=$PWD/local/build/kernel-instance-<unit>-guest sh tools/instance/ru
 
 `tools/kernel-variant.sh` prints the output it built: by default (`tools/kernel-builder.sh`) the
 variant is built in the Debian builder guest, from the tracked tarball and `kernel/series`, which
-must give the tree `WL_KERNEL_SRC` names, committed and clean (`kernel/README.md`). A fragment of
+must give the tree `WL_KERNEL_SRC` names, committed and clean: the checkout carries the unit's
+exported series first (`kernel/README.md`, which also gives the development-mode build of a
+unit's commits, compiled here and booted nowhere). A fragment of
 the unit's own goes on the variant's line in `kernel/variants.conf`. A kernel built on this
 machine (`WL_KERNEL_BUILDER=host-development`) is refused at boot.
 

@@ -68,9 +68,13 @@ export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 export WL_KERNEL_SRC=$PWD/linux
 export WL_KERNEL_OUT=$(sh tools/kernel-variant.sh instance)   # built from main when absent
 
-# Once: prepare a separate disk; package installation happens only in the guest.
-WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT=way-prompt WL_INSTANCE_NET=1 \
+# Once: the kiosk layer, in two steps. The preparation installs the packages (only in the
+# guest) into way-prompt-cage; provision-layer.sh provisions the kiosk and lays down the mask
+# in a boot of its own and keeps that disk as way-prompt after a judged normal shutdown.
+WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT=way-prompt-cage WL_INSTANCE_NET=1 \
     sh tools/instance/run-instance.sh tools/instance/payloads/way-prompt-prepare
+sh tests/way-prompt/provision-layer.sh
+sh tests/way-prompt/provision-layer.sh control   # must fail on the check; keeps nothing
 
 sh desktop/prompt/build.sh
 sh tests/way-prompt/run.sh

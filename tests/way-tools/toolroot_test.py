@@ -511,7 +511,7 @@ def link_kind(path):
     """'static', 'static-pie' or 'dynamic', as the Debian tool root's readelf reads <path> (never the
     machine's file: a clean Debian machine has none): an ELF executable without a program
     interpreter or a needed library is static (type EXEC) or static-pie (type DYN, DF_1_PIE)."""
-    out = root_binutil('readelf', '-W', '-h', '-l', '-d', str(path))
+    out = root_binutil('readelf', '-W', '-h', '-l', '-d', '--', str(path))
     kind = re.search(r'^ +Type: +(\w+) ', out, re.M)
     if re.search(r'^ +INTERP ', out, re.M) or '(NEEDED)' in out or not kind:
         return 'dynamic'

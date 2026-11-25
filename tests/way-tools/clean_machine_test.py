@@ -793,6 +793,40 @@ def main():
                   f'status {code}, trapped {hits}: {text}')
             print('clean-machine test: note: this system has no binutils; the root / static case ran as a refusal',
                   flush=True)
+        # The static check with a PATH of the tool root's usr/bin alone and a trap after it, as in the
+        # tool-root jail: it starts no program by name that the root lacks (grep, sed, awk and the
+        # rest are trapped), on a static program (the root's BusyBox), a dynamic one (the root's
+        # mtools) and a static-pie one (built here by the root's compiler), the last two refused.
+        jail = work / 'jail-trap'
+        jail.mkdir()
+        for name in ('grep', 'egrep', 'fgrep', 'sed', 'awk', 'mawk', 'gawk', 'cut', 'tr', 'head', 'tail', 'cat',
+                     'wc', 'sort', 'uniq', 'expr', 'od', 'env', 'file', 'readelf', 'x86_64-linux-gnu-readelf',
+                     'readlink', 'realpath', 'dirname', 'basename'):
+            (jail / name).write_text(TRAP.replace('@LOG@', str(log)))
+            (jail / name).chmod(0o755)
+        source = work / 'static-pie.c'
+        source.write_text('int main(void) { return 0; }\n')
+        spie = work / 'static-pie'
+        code, text, hits = run(['sh', ROOT / 'tools/toolroot-bin/cc', '-static-pie', '-fPIE', '-O2', '-o', spie, source],
+                               {'PATH': f'{ROOT}/tools/toolroot-bin:{trap}:{machine_path}'})
+        header = root_tool('usr/bin/x86_64-linux-gnu-readelf', '-W', '-h', '-l', '-d', spie) if spie.is_file() else None
+        check("the root's compiler builds a static-pie program (type DYN, PIE, no interpreter, no needed library)",
+              code == 0 and not hits and header is not None and header.returncode == 0 and
+              re.search(r'^ +Type: +DYN ', header.stdout, re.M) is not None and
+              re.search(r'\(FLAGS_1\) +Flags: .*\bPIE\b', header.stdout, re.M) is not None and
+              '(NEEDED)' not in header.stdout and re.search(r'^ +INTERP ', header.stdout, re.M) is None,
+              f'status {code}, trapped {hits}: {text}; {header and header.stdout[-400:]}')
+        jailed = {'PATH': f'{root}/usr/bin:{jail}'}
+        for label, program, good in (('a static program', root / 'usr/bin/busybox', True),
+                                     ('a dynamic program', root / 'usr/bin/mtools', False),
+                                     ('a static-pie program', spie, False)):
+            code, text, hits = run(['/bin/sh', '-c', script, 'static', ROOT, program], jailed)
+            if good:
+                verdict = code == 0 and not hits and text.strip() == 'static'
+            else:
+                verdict = refused(code, text, hits, 'not a statically linked executable') and 'not found' not in text
+            check(f"the static check with PATH the root's usr/bin alone {'takes' if good else 'refuses'} {label}, "
+                  'nothing trapped', verdict, f'status {code}, trapped {hits}: {text}')
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print(f'clean-machine test: {"PASS" if not failures else "FAIL"} ({count} cases'

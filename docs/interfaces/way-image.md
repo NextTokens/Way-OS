@@ -1023,13 +1023,14 @@ at every version, comes from the pinned signed indexes: the package tool takes n
 other index during the build, and the installed versions are checked against those indexes. Its
 limits: the packages' own maintainer scripts run as the administrator in a builder guest that has
 the network, and nothing confines what they fetch or write outside the package tool, so the pin
-covers the packages and their versions, not every byte a script could bring in; and this
-project's own programs (all but the Ask programs, below) are still compiled on the build machine,
-whose compiler and tool set are trusted inputs that the pin does not cover.
+covers the packages and their versions, not every byte a script could bring in. This project's
+own programs are compiled in the builder guest with compilers from the same pinned indexes
+(below).
 
-**This project's own programs** in the Debian image are, in this unit, still compiled on the build
-machine as on the default base; only the Ask programs are compiled in the builder guest. Compiling
-all of them in the builder guest against the image's libraries is the next unit of the move.
+**This project's own programs** in the Debian image are all compiled in the builder guest by
+`image/guest-build.sh`, against the image's own libraries ("No file of the build machine is in
+an image", above). When this unit landed, all but the Ask programs were still compiled on the
+build machine, as on the earlier base; the move of the rest was the next unit.
 
 **The boot layout is provisional** for the boot-chain unit (B7; what it enforces already:
 "Decision 9 on the Debian base" above): an empty, unmounted FAT32 EFI
@@ -1042,7 +1043,7 @@ kernel, the only one on the disk (`tools/preview-kernels.py`).
 ### The package list, derived on Debian
 
 `image/packages/debian/preview.list` (812 packages, `swtpm` and `swtpm-libs` limited to the
-standard kind) was derived on the Debian desktop disk, not translated from the default base's
+standard kind) was derived on the Debian desktop disk, not translated from the earlier base's
 list: the closure, over `Depends` and `Pre-Depends` (no `Recommends`; an alternative already taken
 wins, otherwise the first one installed), of these roots:
 
@@ -1051,12 +1052,12 @@ wins, otherwise the first one installed), of these roots:
 - **B. Debian's base system**: every installed package of priority `required` or `important`,
   and dpkg's essential and protected packages.
 - **C. GNOME from Debian's `gnome-core`**, without the metapackage: those of its 55 members the
-  default base's image ships by the same name (`gdm3`, `gnome-shell`, `gnome-session`,
+  earlier base's image ships by the same name (`gdm3`, `gnome-shell`, `gnome-session`,
   `gnome-settings-daemon`, `gnome-control-center`, `gnome-menus`, `nautilus`, `yelp`,
   `gnome-terminal`, `tecla`, `zenity`, `adwaita-icon-theme`, `gsettings-desktop-schemas`,
   `glib-networking`, `gvfs-backends`, `libatk-adaptor`, `libglib2.0-bin`, `pipewire-audio`,
   `gstreamer1.0-packagekit`, `gstreamer1.0-plugins-base`, `gstreamer1.0-plugins-good`), and
-  `fonts-cantarell`, GNOME 48's interface font (Debian 13 has neither of the default base's
+  `fonts-cantarell`, GNOME 48's interface font (Debian 13 has neither of the earlier base's
   Adwaita fonts).
 - **D. The desktop layer's** `network-manager` and `fonts-dejavu-core`, the face the trusted
   screens name.
@@ -1079,8 +1080,8 @@ network layer (`netplan.io` and its generator; NetworkManager manages the networ
 metapackages (`gnome-core`, `gnome`, `task-*`); remote login (`openssh-server`,
 `openssh-sftp-server`, `ssh-import-id`); the cloud image's operator tools the product does not use
 (`socat`, a general network relay, and `traceroute`, a route tracer; root A had taken them, and
-the default base's image ships neither); tracing and BPF tools; the binary tools; `pkexec`; an X
-session or X server. Not taken, by the rule of C: the 31 `gnome-core` members the default base's
+the earlier base's image ships neither); tracing and BPF tools; the binary tools; `pkexec`; an X
+session or X server. Not taken, by the rule of C: the 31 `gnome-core` members the earlier base's
 image does not ship (its applications: calendar, contacts, maps, weather, clocks, calculator,
 characters, connections, disk utility, font viewer, logs, system monitor, text editor, image
 viewer, camera, scanner, video player, document viewer, disk usage, the screen reader, the help
@@ -1091,15 +1092,15 @@ the pin keep them out. No package is held: every installed package, GRUB too, is
 snapshot's version (`image/packages/debian/held.list` is empty), and this project's own two
 packages are installed with the list (`own.list`: `waylinux-brand`, `waylinux-base-files`).
 
-What the build shows of it, as on the default base: in the guest, the installed set equals the
+What the build shows of it, as on the earlier base: in the guest, the installed set equals the
 list and every version is in the pinned indexes; on the host, `image/packages/check.py --base
 debian` reads the built disk (the list, install states, refusals, both archive entries disabled
 and at the snapshot, the Debian pin, this base's partition layout, and that every program file
 belongs to a package or to this project). Its host cases are in `tests/way-packages/selftest.py`
-(a good Debian disk passes; a missing security entry, an enabled entry, the default base's pin, a
+(a good Debian disk passes; a missing security entry, an enabled entry, the earlier base's pin, a
 refused package, a file of the cloud image left in `/etc`, a boot partition, and an image of the
 default base each fail). The check attributes program files only: a script, a configuration or a
-data file is not judged by its origin (as on the default base, "The root's packages"). On the
+data file is not judged by its origin (as on the earlier base, "The root's packages"). On the
 Debian base it also fails a file of `/etc` whose path names the cloud image (its release note
 `/etc/cloud-release` and an empty GRUB fragment `/etc/grub.d/enable_cloud`, which no package owns,
 were left in the first builds; the builder removes them and fails if such an entry remains), or a
@@ -1111,9 +1112,9 @@ folder of the source's name do not): the remains of a purged package, as the ref
 the sources it ships). The builder's package step removes those two folders when no installed
 package owns them.
 
-### No scheduled job in a builder guest (both bases)
+### No scheduled job in a builder guest
 
-Two builds of the same commits on the default base differed in one file: anacron's daily stamp
+Two builds of the same commits on the earlier base differed in one file: anacron's daily stamp
 (`/var/spool/anacron/cron.daily`), written in one builder guest, where the daily job happened to
 run during the build, and not in the other. Fixed at the cause, for every image builder: the
 builder guest boots with `timers.target`, `cron`, `anacron`, `atd` and `sysstat` (which starts
@@ -1144,7 +1145,7 @@ one, resolved by the first step before it masks anything and kept in `/run` for 
 of the boot; the build fails when it cannot be resolved. A timer already masked when the guard
 first reads it (the instance's command line masks the package tool's own timers) cannot start in
 that boot; its job is taken from its unit file and drop-ins, the last `Unit=` in systemd's order.
-The same job is masked and its journal read, on both bases. Each step keeps
+The same job is masked and its journal read (on the earlier base as well, while it was built). Each step keeps
 its own list in the build's results (`scheduler-stop.txt`, read before any mask, and
 `scheduler-check.txt`). The control `tests/way-image/scheduler-control.sh`
 runs one daily job (`dpkg-db-backup.service`) in a builder guest before the guard, and the build
@@ -1164,7 +1165,7 @@ Two builds are compared by `tests/way-reprobuild/two-builds.sh` ([way-reprobuild
 The Secure Boot and agentic builders carried the same fix (the variable, and the earlier base's
 `image/builder.sh` in their guests, since gone) but were not built in the unit that made it: that their extra steps pass the guard
 and their two builds agree is not shown. The guard found
-the default base's `sysstat` timers armed by `sysstat.service` in the first build with it, before
+the earlier base's `sysstat` timers armed by `sysstat.service` in the first build with it, before
 that unit joined the boot mask. What they
 would have written into the root: anacron's stamps and its daily jobs (`cron.daily`: the dpkg
 status backup in `/var/backups`, log rotation, the manual pages' index), `dpkg-db-backup`
@@ -1216,11 +1217,11 @@ screen:
 - **Glyphs** are compared in the image's own interface font: GNOME 48's schema names Adwaita Sans,
   which Debian 13 lacks, and Debian's schema override sets Cantarell, shipped only as a variable
   font; `guest_ui_font` takes the override's family when the schema's has no file, and a variable
-  font when the family has no Regular file (the default base finds its Regular file as before).
+  font when the family has no Regular file (the earlier base found its Regular file as before).
   The greeter's name and the password screen's name then score 1.0 on the Debian screenshots.
 - **The power-off dialog** of Shell 48 is shorter: the fourth of its four grey points moves from
   y 500, below it, to y 481, under its buttons; the colours, the other points and the button's
-  column are the default base's (the dialog's grey is the same on 48 and 50).
+  column are the earlier base's (the dialog's grey is the same on 48 and 50).
 - **The flush of the rate limiter through the login**: Debian's AppArmor has no profile for
   `who`; its enforced `tcpdump` profile audits a denial of every dot-file in the user's home, so
   the walk has `tcpdump` read one named by the ending's token and requires that denial in the
@@ -1229,19 +1230,19 @@ screen:
 
 All rows of the walk pass on the Debian image (enabled, returning and AI-off boots), with the real
 card approved through the attention screen and the live kiosk probe's `WAY-KIOSK PASS` for both
-kiosks; the session unit peaked at 11 tasks of its 16 (the default base: 11 to 13).
+kiosks; the session unit peaked at 11 tasks of its 16 (the earlier base: 11 to 13).
 
-Rules of the walks that accept more on BOTH bases since this unit, and why each is specific
+Rules of the walks that accept more on both bases of the time since this unit, and why each is specific
 enough: the fifth battery's foreign-kiosk race also reads systemd 257's `Failed to <start|stop>
 way-prompt-kiosk.service: Interactive authentication required.` as a refusal (the verb and unit
 named, the line anchored at its end; rc 0 stays OPEN, any other wording stays NOT RUN); the seats
 walk also reads the exact line `Failed to start way-seats-restart@wayuser2.service: Interactive
 authentication required.`, and still requires that the unit never started; `guest_ui_font` also
 takes a schema override's family and a variable font when the schema's family has no Regular file
-(the default base finds its Regular file as before). Where the image names its interface font the
+(the earlier base found its Regular file as before). Where the image names its interface font the
 greeter's name, the password screen's name and GDM's password-change prompts are compared in that
 font alone on the Debian image (`ui_text_score`: with the DejaVu Sans fallback at another size one
 placeholder fitted another's place). Glyph checks that still allow the fallback, for a later unit:
-the Ask Bar's caption and the terminal's title on both bases, the default base's greeter and
+the Ask Bar's caption and the terminal's title (on both bases of the time), the earlier base's greeter and
 password-change prompts, and the seats walk's `Switch User…`; the trusted screens' checks compare
 in DejaVu Sans, which is those screens' own face.

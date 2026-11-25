@@ -15,7 +15,9 @@
 # as it builds kernels inside):
 #   flock -x local/locks/lane-heavy.lock prlimit --core=1:1 -- sh tools/debvm/demonstrate.sh
 #   sh tools/debvm/demonstrate.sh --stage-only <new folder>   stage the payload only
-# The run is ended (TERM to its runner) when the drive passes 85%; it starts only at 75% or below.
+# The run is stopped (every process of its session: the runner, its boot pipeline, QEMU) when the
+# drive passes 85% or its use cannot be read, and when this script gets TERM, INT or HUP; it
+# starts only at 75% or below.
 set -eu
 unset CDPATH
 WL=$(cd -P -- "$(dirname -- "$0")/../.." && pwd -P)
@@ -94,27 +96,15 @@ mkdir -p "$DEBVM_DIR/$layer"
 mkdir -m 700 "$run"
 stage_payload "$run/payload"
 echo "debvm: run B of main $(cat "$run/payload/commit") on $layer ($nested)"
-WL_KERNEL_OUT=$kernel WL_INSTANCE_BASE=$layer WL_INSTANCE_NET=1 WL_VM_CPUS=12 WL_VM_MEMORY=24576 \
-    WL_VM_MEMORY_HEADROOM=3072 WL_INSTANCE_SCRATCH_SIZE=240G WL_INSTANCE_RESULTS_SIZE=8192M \
-    WL_VM_SECONDS=108000 sh "$WL/tools/instance/run-instance.sh" "$run/payload" > "$run/runner.log" 2>&1 &
-runner=$!
-# The drive's watch: above 85% the runner is ended (its own TERM trap removes its disks).
-(
-    while kill -0 "$runner" 2> /dev/null; do
-        p=$(debvm_disk_percent)
-        if [ -n "$p" ] && [ "$p" -gt "$DEBVM_STOP_PERCENT" ]; then
-            echo "debvm: the drive is $p% full, above $DEBVM_STOP_PERCENT%: run B ended" >> "$run/watch.log"
-            kill -TERM "$runner" 2> /dev/null
-            break
-        fi
-        sleep 60
-    done
-) &
-watch=$!
+# The runner in a session of its own, watched (tools/debvm/common.sh, debvm_watched): once the
+# drive passes 85%, or its use cannot be read, or this script gets TERM, INT or HUP, every process
+# of that session (the runner, its boot pipeline, timeout, QEMU) is stopped and the stop recorded
+# in watch.log; the runner's own exit removes its disks.
 status=0
-wait "$runner" || status=$?
-kill "$watch" 2> /dev/null || :
-wait "$watch" 2> /dev/null || :
+debvm_watched "$run/watch.log" 60 env WL_KERNEL_OUT="$kernel" WL_INSTANCE_BASE="$layer" WL_INSTANCE_NET=1 \
+    WL_VM_CPUS=12 WL_VM_MEMORY=24576 WL_VM_MEMORY_HEADROOM=3072 WL_INSTANCE_SCRATCH_SIZE=240G \
+    WL_INSTANCE_RESULTS_SIZE=8192M WL_VM_SECONDS=108000 \
+    sh "$WL/tools/instance/run-instance.sh" "$run/payload" > "$run/runner.log" 2>&1 || status=$?
 
 # The evidence: the results disk as it came back, the runner's log and serial log, the summary.
 evidence=$DEBVM_DIR/evidence/$layer/demonstrate-$when
@@ -129,6 +119,7 @@ fi
     echo "main $(cat "$run/payload/commit")"
     echo "layer $layer"
     echo "run-instance status=$status"
+    [ ! -f "$run/watch.log" ] || cat "$run/watch.log"
     grep -h '^run-instance: ' "$run/runner.log" | tail -n 3
     [ ! -f "$evidence/demo/steps.txt" ] || cat "$evidence/demo/steps.txt"
 } > "$evidence/SUMMARY.txt"

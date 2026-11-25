@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Shared by the host scripts of tools/debvm/ (make-vm.sh, demonstrate.sh, collect.sh), sourced
+# Shared by the host scripts of tools/debvm/ (make-vm.sh, demonstrate.sh), sourced
 # once WL is the repository root (resolved physically). Nothing here changes this machine: the
 # checks read /sys, /dev/kvm's mode, the drive's use and the process table, and everything
 # written is under local/.
@@ -15,6 +15,98 @@ DEBVM_DIR=$WL/local/tmp/debvm
 debvm_disk_percent() {
     df -P -- "$WL/local" | awk 'NR == 2 { sub(/%$/, "", $5); print $5 }'
 }
+# The processes of one session, by its id (ps of procps, the whole process table).
+debvm_session_pids() {
+    ps -e -o pid= -o sid= | awk -v s="$1" '$2 == s { print $1 }'
+}
+
+# debvm_stop_session <session id> <log> <reason>: stops every process of the session (the VM's
+# runner, its boot pipeline, the scope, timeout and QEMU, whatever process group each made for
+# itself): TERM to each, again to any that appears, for DEBVM_STOP_GRACE seconds; then KILL to what
+# is left, for 20 seconds more. Each stage, with the process ids, goes to <log>. Returns 0 once no
+# process of the session is left, 1 otherwise (named in <log>).
+DEBVM_STOP_GRACE=60
+debvm_stop_session() {
+    _ds_sid=$1 _ds_log=$2
+    echo "debvm: stopping run B ($3): TERM to session $_ds_sid: $(debvm_session_pids "$_ds_sid" | tr '\n' ' ')" >> "$_ds_log"
+    _ds_n=0
+    for _ds_signal in TERM KILL; do
+        _ds_limit=$DEBVM_STOP_GRACE
+        [ "$_ds_signal" = TERM ] || _ds_limit=20
+        _ds_n=0
+        while _ds_left=$(debvm_session_pids "$_ds_sid") && [ -n "$_ds_left" ] && [ "$_ds_n" -lt "$_ds_limit" ]; do
+            # shellcheck disable=SC2086  # process ids, one word each
+            kill -"$_ds_signal" $_ds_left 2> /dev/null || :
+            sleep 1
+            _ds_n=$((_ds_n + 1))
+        done
+        if [ -z "$(debvm_session_pids "$_ds_sid")" ]; then
+            echo "debvm: run B stopped: no process of session $_ds_sid is left (after ${_ds_n} s of $_ds_signal)" >> "$_ds_log"
+            return 0
+        fi
+        [ "$_ds_signal" = KILL ] || echo "debvm: still running after $DEBVM_STOP_GRACE s of TERM: KILL to $(debvm_session_pids "$_ds_sid" | tr '\n' ' ')" >> "$_ds_log"
+    done
+    echo "debvm: NOT STOPPED: session $_ds_sid still has $(debvm_session_pids "$_ds_sid" | tr '\n' ' ')" >> "$_ds_log"
+    return 1
+}
+
+# debvm_watched <log> <poll seconds> <command>...: runs <command> in a session of its own (setsid)
+# and waits for it. Every <poll seconds> the drive's use is read; once it is above
+# DEBVM_STOP_PERCENT, or cannot be read, or this shell gets TERM, INT or HUP, the whole session is
+# stopped (debvm_stop_session) and the reason recorded in <log>. Returns the command's status;
+# 143 when it was stopped, 125 when the stop left a process behind.
+debvm_watched() {
+    _dw_log=$1 _dw_poll=$2
+    shift 2
+    rm -f -- "$_dw_log.session"
+    setsid -w sh -c 'echo "$$" > "$0"; exec "$@"' "$_dw_log.session" "$@" &
+    _dw_pid=$!
+    _dw_sig= _dw_why= _dw_left= _dw_sleep=
+    trap '_dw_sig=TERM' TERM
+    trap '_dw_sig=INT' INT
+    trap '_dw_sig=HUP' HUP
+    _dw_n=0
+    while [ ! -s "$_dw_log.session" ] && [ "$_dw_n" -lt 100 ] && kill -0 "$_dw_pid" 2> /dev/null; do
+        sleep 0.1
+        _dw_n=$((_dw_n + 1))
+    done
+    _dw_sid=$(cat "$_dw_log.session" 2> /dev/null)
+    case "$_dw_sid" in ''|*[!0-9]*) _dw_why="its session id was not recorded" ;; esac
+    while [ -z "$_dw_why" ] && kill -0 "$_dw_pid" 2> /dev/null; do
+        if [ -n "$_dw_sig" ]; then _dw_why="run B got $_dw_sig"; break; fi
+        _dw_p=$(debvm_disk_percent)
+        case "$_dw_p" in
+        ''|*[!0-9]*) _dw_why="the use of the drive of $WL/local cannot be read" ;;
+        *) [ "$_dw_p" -le "$DEBVM_STOP_PERCENT" ] || _dw_why="the drive is $_dw_p% full, above $DEBVM_STOP_PERCENT%" ;;
+        esac
+        [ -z "$_dw_why" ] || break
+        sleep "$_dw_poll" &
+        _dw_sleep=$!
+        wait "$_dw_sleep" 2> /dev/null || :
+        kill "$_dw_sleep" 2> /dev/null || :
+    done
+    if [ -n "$_dw_why" ]; then
+        case "$_dw_sid" in
+        ''|*[!0-9]*)
+            echo "debvm: stopping run B ($_dw_why): KILL to $_dw_pid, its session unknown" >> "$_dw_log"
+            kill -KILL "$_dw_pid" 2> /dev/null || :
+            _dw_left=1 ;;
+        *) debvm_stop_session "$_dw_sid" "$_dw_log" "$_dw_why" || _dw_left=1 ;;
+        esac
+    fi
+    while :; do
+        wait "$_dw_pid"
+        _dw_status=$?
+        kill -0 "$_dw_pid" 2> /dev/null || break
+    done
+    trap - TERM INT HUP
+    if [ -n "$_dw_why" ]; then
+        [ -z "$_dw_left" ] || return 125
+        return 143
+    fi
+    return "$_dw_status"
+}
+
 debvm_disk_start() {
     _dp=$(debvm_disk_percent)
     case "$_dp" in ''|*[!0-9]*) debvm_fail "the use of the drive of $WL/local cannot be read" ;; esac

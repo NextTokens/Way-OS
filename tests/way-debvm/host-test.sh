@@ -187,5 +187,101 @@ else
     bad "the snapshot step's staging, its recheck, or a step's text on the console"
 fi
 
+# 8. Run B's stop (tools/debvm/common.sh, debvm_watched, as demonstrate.sh runs the runner): the
+# drive above 85%, its use unreadable, or TERM to the watching script stops every process of the
+# runner's session, QEMU included, and records it. A stand-in runner of run-instance.sh's shape: a
+# TERM trap that waits for its foreground pipeline (as dash does), an EXIT trap that removes its
+# disks, and a pipeline in which `timeout` (a process group of its own) runs a stand-in QEMU, a
+# plain sleep that ignores nothing. The control shows why: TERM to the runner's pid alone leaves
+# that QEMU running.
+S=$T/stop
+mkdir -p "$S"
+cat > "$S/runner.sh" <<'EOF'
+trap 'exit 143' TERM
+trap 'rm -f "$1/disks"' EXIT
+: > "$1/disks"
+{ timeout 600 sh "$1/qemu-system-x86_64" "$1"; } | cat
+EOF
+printf 'echo "$$" > "$1/qemu.pid"\nexec sleep 600\n' > "$S/qemu-system-x86_64"
+cat > "$S/harness.sh" <<'EOF'
+# harness.sh <checkout> <case folder> <drive: high|unreadable|low> [<command>...]
+WL=$1 d=$2 drive=$3
+shift 3
+. "$WL/tools/debvm/common.sh"
+DEBVM_STOP_GRACE=5
+debvm_disk_percent() {
+    if [ ! -s "$d/qemu.pid" ]; then echo 10; return; fi
+    case "$drive" in high) echo 90 ;; unreadable) echo ;; *) echo 10 ;; esac
+}
+debvm_watched "$d/watch.log" 1 "$@"
+EOF
+stop_case() { # <case> <drive>: the case folder's runner under the harness, bounded
+    d=$S/$1
+    mkdir -p "$d"
+    cp "$S/qemu-system-x86_64" "$d/"
+    status=0
+    timeout 120 sh "$S/harness.sh" "$WL" "$d" "$2" sh "$S/runner.sh" "$d" > "$d/out" 2>&1 || status=$?
+}
+qemu_gone() { # <case folder>: its stand-in QEMU ran and is gone
+    [ -s "$1/qemu.pid" ] && ! kill -0 "$(cat "$1/qemu.pid")" 2> /dev/null
+}
+stop_case high high
+d=$S/high
+if [ "$status" -eq 143 ] && qemu_gone "$d" && [ ! -e "$d/disks" ] &&
+    grep -q 'stopping run B (the drive is 90% full, above 85%)' "$d/watch.log" &&
+    grep -q '^debvm: run B stopped: no process of session ' "$d/watch.log"; then
+    ok "the drive above 85% stops the whole session: QEMU gone, the runner's cleanup ran, the stop recorded"
+else
+    cat "$d/out" "$d/watch.log" 2> /dev/null; echo "status $status"; bad "the drive above 85% stops the whole session"
+fi
+stop_case unreadable unreadable
+d=$S/unreadable
+if [ "$status" -eq 143 ] && qemu_gone "$d" && grep -q 'cannot be read' "$d/watch.log"; then
+    ok "a drive use that cannot be read stops the run (fails closed)"
+else
+    cat "$d/out" "$d/watch.log" 2> /dev/null; bad "a drive use that cannot be read stops the run"
+fi
+d=$S/signal
+mkdir -p "$d"
+cp "$S/qemu-system-x86_64" "$d/"
+timeout 120 sh "$S/harness.sh" "$WL" "$d" low sh "$S/runner.sh" "$d" > "$d/out" 2>&1 &
+h=$!
+n=0
+while [ ! -s "$d/qemu.pid" ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+kill -TERM "$h"
+status=0
+wait "$h" || status=$?
+if [ "$status" -eq 143 ] && qemu_gone "$d" && [ ! -e "$d/disks" ] && grep -q 'stopping run B (run B got TERM)' "$d/watch.log"; then
+    ok "TERM to the watching script stops the whole session: no QEMU left behind"
+else
+    cat "$d/out" "$d/watch.log" 2> /dev/null; echo "status $status"; bad "TERM to the watching script stops the whole session"
+fi
+d=$S/done
+mkdir -p "$d"
+status=0
+timeout 60 sh "$S/harness.sh" "$WL" "$d" high sh -c 'exit 7' > "$d/out" 2>&1 || status=$?
+if [ "$status" -eq 7 ] && ! grep -q 'stopping' "$d/watch.log" 2> /dev/null; then
+    ok "a run that ends by itself keeps its own status, nothing stopped"
+else
+    cat "$d/out"; echo "status $status"; bad "a run that ends by itself keeps its own status"
+fi
+# The control: the earlier stop, TERM to the runner's pid alone.
+d=$S/control
+mkdir -p "$d"
+cp "$S/qemu-system-x86_64" "$d/"
+sh "$S/runner.sh" "$d" > /dev/null 2>&1 &
+r=$!
+n=0
+while [ ! -s "$d/qemu.pid" ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+kill -TERM "$r"
+sleep 3
+if [ -s "$d/qemu.pid" ] && kill -0 "$(cat "$d/qemu.pid")" 2> /dev/null && kill -0 "$r" 2> /dev/null; then
+    ok "control: TERM to the runner's pid alone leaves its QEMU (and the runner) running"
+else
+    bad "control: TERM to the runner's pid alone stopped QEMU (the case would prove nothing)"
+fi
+[ ! -s "$d/qemu.pid" ] || kill -TERM "$(cat "$d/qemu.pid")" 2> /dev/null || :
+wait "$r" 2> /dev/null || :
+
 [ "$fails" -eq 0 ] || { echo "way-debvm host: FAIL ($fails)"; exit 1; }
 echo "way-debvm host: PASS"

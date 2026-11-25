@@ -9,8 +9,8 @@ static program and boots a virtual machine through `tools/run-vm.sh`.
 ## Run
 
 Without `WL_KERNEL_OUT` the suite boots the dev variant of `kernel/variants.conf`, which
-`tools/kernel-variant.sh` builds from `main` in `linux/` into `local/build/kernel-dev` when
-absent:
+`tools/kernel-variant.sh` builds from `main` in `linux/` in the Debian builder guest into
+`local/build/kernel-dev-guest` when absent:
 
 ```sh
 sh tests/way-lsm/run.sh normal

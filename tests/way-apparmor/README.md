@@ -121,8 +121,8 @@ What the guard fails on besides a refusal, on purpose:
   missing and the layer fails with `no record flowed`.
 - **The journal missed kernel records.** journald's own record "Missed N kernel messages" (message
   id `e9bf28e6e834481bb6f48f548ad13606`, not on the kernel transport) after the mark fails the
-  layer. The record exists on both bases' journald (the instance control checks the catalog and
-  the binary); it cannot be made to happen in a judged instance run, whose judge already fails a
+  layer. The record exists in the Debian base's journald, as it did in the earlier base's (the
+  instance control checks the catalog and the binary); it cannot be made to happen in a judged instance run, whose judge already fails a
   boot whose kernel log has a gap.
 - **Any rate-limit suppression line in the window.** The kernel's `<function>: N callbacks
   suppressed` names whichever caller reset the limit, and the limit kauditd's copies go through is
@@ -144,7 +144,7 @@ lines in the install log fail (the refused evince load's `apparmor_parser: Unabl
 and an unreadable one fails; no probe record, or only another check's probe, fails as "no record
 flowed"; journald's missed-messages record fails; the audit-lost line and the loader's `Unable to
 add` and `Unable to load` lines fail. Then the desktop payload itself (`tools/instance/payloads/desktop/run.sh`,
-or `WL_DESKTOP_PAYLOAD`): its one install line, serving both bases, has the guard's `mark` before
+or `WL_DESKTOP_PAYLOAD`): its one install line has the guard's `mark` before
 it and its `check` with apt's log after it, whose failure the payload keeps in the status it fails
 on; copies without the mark, without the check, with the check's failure dropped, without apt's
 log, with the check before the install, with a second package step (also spelled `apt-get -y
@@ -168,5 +168,5 @@ older copy of the guard as `guard`, it shows which cases that copy did not hold.
 | `test.sh` | Guest: the case above |
 | `guest/aa_perms.c` | Writes a profile in the kernel's binary policy format with a permission table of a chosen size (`load`), the same cut short in its table (`broken`), a profile with one of the loader's other tables of a chosen size (`with`) or cut short in it (`cut`), one long string of a kind the loader copies (`long`, `longcut`), a profile with a long name (`name`), a profile with a rename or attach string (`rename`, `renamecut`, `attach`), a profile with a rejected transition-table entry (`reject`), either under the injection (`inject`), removes one (`remove`), or prints one (`dump`, `dumpwith`, `dumplong`) |
 | `kernel.config` | The test-only fragment of the `apparmor-test` variant |
-| `guard.sh`, `guard/` | The layer guard's control, an instance payload for both bases |
+| `guard.sh`, `guard/` | The layer guard's control, an instance payload for the Debian base |
 | `guard_test.sh` | The layer guard's host cases |

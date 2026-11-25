@@ -233,8 +233,9 @@ builder's (pinned packages, two builds compared). Status 4 is never a pass.
 ## The cases
 
 `tests/way-linkpolicy/cases.py` (run by the suite) holds for every rule a file that fails it,
-built on the spot by the build machine's compiler with the flag set and one property taken
-away: lazy binding, no RELRO, an executable stack, a run path (new and old style), an extra
+built on the spot by the selected tool root's compiler (`tools/toolroot-bin`) with the flag set
+and one property taken away: lazy binding, no RELRO, an executable stack, a run path (new and
+old style), an extra
 library, another loader, no build id, no control-flow marking, no stack protector, no
 stack-clash protection, fortification at level 2 and none, a second unit without a level, the
 build path embedded (also after `-I`, `-L`, `-isystem`, `//` and `file://`), compressed debug

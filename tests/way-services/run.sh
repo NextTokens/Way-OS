@@ -73,10 +73,11 @@ for variant in $builds; do
     [ "$variant" = san ] && san=1
     if [ -n "$saved_library_path" ]; then LD_LIBRARY_PATH=$saved_library_path; export LD_LIBRARY_PATH
     else unset LD_LIBRARY_PATH; fi
-    # When the selected tool root (the default Debian root included) carries the sanitizer
-    # runtimes (libasan8, libubsan1), the sanitizer build is linked by its compiler
-    # (tools/toolroot-bin/cc) and its programs load those runtimes from its library folder,
-    # not the machine's.
+    # The sanitizer build is linked by the selected tool root's compiler (tools/toolroot-bin/cc)
+    # against that root's sanitizer runtimes (libasan8, libubsan1; the default Debian root
+    # carries them), and its programs load them from its library folder, not the machine's. A
+    # root without them makes the sanitizer link fail with the wrapper's refusal: it is never
+    # handed to the machine's compiler (docs/DECISIONS.md, decision 22).
     if [ -n "$san" ]; then
         WL=$root
         . "$root/tools/toolroot-select.sh"

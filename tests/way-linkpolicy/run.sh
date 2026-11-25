@@ -3,7 +3,8 @@
 # Host suite of the linkage policy (docs/interfaces/way-linkpolicy.md). No guest, no network.
 #
 #  1. Every row of image/programs.policy built through its recipe into a fresh folder, with the
-#     build machine's compilers and the tool root's libraries, linked as the image builder links
+#     selected tool root's compilers (tools/toolroot-bin, first on PATH by env.sh) and its
+#     libraries, linked as the image builder links
 #     them (LINK=dynamic, image/guest-build.sh), and each file judged against its
 #     row (tools/linkpolicy.py --expect host: the target row, or the host expectation where the
 #     row names one), with this tree, the home folder and the scratch folder as paths that must

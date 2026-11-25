@@ -64,8 +64,10 @@ and security reports go through the private channel in `SECURITY.md`.
   pinned, signed snapshot indexes and unpacks them under `local/toolroot-debian`; nothing
   is installed on the development machine. This is the default selected by `env.sh`.
   Build steps put `tools/toolroot-bin` first in PATH, so C and Rust compilers come from
-  that root. A dynamic host tool link may use the machine's C compiler only with
-  `WL_HOST_LINK=1` or a sanitizer flag; the wrapper announces that choice.
+  that root, and nothing goes to the machine's compiler (`docs/DECISIONS.md`, decision 22):
+  a link the tool root cannot make, such as one naming a sanitizer whose runtime it does not
+  carry (it carries address and undefined), is refused with a message, and `WL_HOST_LINK` is
+  no longer honoured (set, it is refused).
 - **Programs the scripts call but do not fetch:** `git`, `curl`, `tar` and `xz`, `make`,
   `python3` with the `cryptography` module (release tests), `qemu-system-x86_64` and
   `qemu-img`, `swtpm` and `sbsign` (release tests). The selected tool root supplies

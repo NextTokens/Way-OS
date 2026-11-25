@@ -634,6 +634,8 @@ def mtools_case(work, tool, how):
     gconv = 'host-loader/usr/lib/x86_64-linux-gnu/gconv'
     if (real / gconv).is_dir():
         shutil.copytree(real / gconv, root / gconv, symlinks=True)
+        for folder, _dirs, _files in os.walk(root / gconv):
+            os.chmod(folder, 0o755)  # the shared root may be read-only; this copy is removed again
     for name in ('mdir', 'mtype'):
         program = root / 'usr/bin' / name
         if name != tool:

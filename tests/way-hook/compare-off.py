@@ -209,7 +209,9 @@ def symbol(obj, name):
 def section(obj, name, temp):
     path = temp / (obj.stem + name.replace(".", "-") + ".bin")
     objcopy, env = binutil("objcopy")
-    subprocess.run([objcopy, "--dump-section", f"{name}={path}", str(obj)], check=True, env=env)
+    # An output file of its own in the scratch: given none, objcopy rewrites its input in place,
+    # which is a file of the tool root (read-only, and never to be written).
+    subprocess.run([objcopy, "--dump-section", f"{name}={path}", str(obj), str(path) + ".o"], check=True, env=env)
     return path.read_bytes()
 
 

@@ -726,6 +726,12 @@ def stand_in_binary():
     return cache
 
 
+def owner_writable(tree):
+    """A copied tree of the real root writable by its owner again: the shared root may be marked
+    read-only, and cp -a / copytree keep its modes."""
+    subprocess.run(['chmod', '-R', 'u+w', '--', str(tree)], check=True)
+
+
 def _copy_entry(src, dst):
     """Copy a regular file or symlink without ever creating a hard link to the shared tool root."""
     if src.is_symlink():
@@ -772,6 +778,7 @@ def adopt_root_programs(root, rels):
     root = root.resolve()
     if not (root / 'host-loader').is_dir():
         shutil.copytree(real / 'host-loader', root / 'host-loader', symlinks=True)
+        owner_writable(root / 'host-loader')
     entries = {}
     if (root / hostloader.SEALED).is_file():
         entries = {rel: new for rel, (new, _old) in hostloader.read_sealed(root)[1].items()}
@@ -794,6 +801,7 @@ def copy_of_real_root(dst):
     location: every program SEALED records that names the real root's loader runs on <dst>'s."""
     real = REAL_ROOT.resolve()
     subprocess.run(['cp', '-a', '--', str(real), str(dst)], check=True)
+    owner_writable(dst)
     dst = dst.resolve()
     _location, files = hostloader.read_sealed(dst)
     entries = {}
@@ -834,6 +842,7 @@ def attach_host_run_python(root):
     pylib_dst = dst_hr / 'usr/lib/python3.13'
     if not pylib_dst.exists():
         shutil.copytree(pylib_src, pylib_dst, symlinks=True)
+        owner_writable(pylib_dst)
 
 
 def stand_in_compiler(root, sample_out=None):
@@ -2778,6 +2787,7 @@ class HostRunFailClosedTest(unittest.TestCase):
         # Copy the real host-run section ONCE per test run (never hard-linked to the shared root)
         # and remove it in tearDownClass; individual tests temporarily move aside the files they break.
         shutil.copytree(HOST_RUN.resolve(), cls.copied_root / 'host-run', symlinks=True)
+        owner_writable(cls.copied_root / 'host-run')
 
     @classmethod
     def tearDownClass(cls):

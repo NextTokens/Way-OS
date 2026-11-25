@@ -488,27 +488,32 @@ guest tests under `tests/way-consent/` are GPL-3.0-or-later.
 
 ## Reproduction
 
-From the outer repository root, using the existing toolchain:
+From the outer repository root:
 
 ```sh
 mkdir -p local/tmp/way-consent
-export XDG_RUNTIME_DIR=/run/user/$(id -u)
-export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 export TMPDIR=$PWD/local/tmp/way-consent
-export WL_KERNEL_SRC=$PWD/linux WL_JOBS=8
 sh hosttests/way-consent/run.sh
-export WL_KERNEL_OUT=$PWD/local/build/kernel-way-consent
-export WL_KERNEL_FRAGMENTS=$PWD/kernel/configs/way-consent.config
-sh tools/build-kernel.sh dev
 sh tests/way-consent/run.sh normal
 sh tests/way-consent/run.sh off
 WL_TEST_OUT=$PWD/local/tmp/way-consent/lsm-final sh tests/way-lsm/run.sh normal
 WL_TEST_OUT=$PWD/local/tmp/way-consent/audit-notpm sh tests/way-audit/run.sh notpm
-export WL_KERNEL_OUT=$PWD/local/build/kernel-way-consent-test
-export WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/way-consent.config $PWD/kernel/configs/way-consent-test.config"
-sh tools/build-kernel.sh dev
 sh tests/way-consent/run.sh audit
 ```
+
+The host tests build with the kernel Rust toolchain of the tool root
+(`tools/toolroot-bin/cargo-kernel`, offline) and test the tree `WL_KERNEL_SRC` names (default
+`linux/`). Each guest run script names its kernel variant of `kernel/variants.conf` and asks
+`tools/kernel-out.sh` for it: `tests/way-consent/run.sh normal` and `off` boot `dev`, `audit`
+boots `consent-test` (`way-consent-test.config` over `way-dev.config`, with
+`way-hardening.config` as every variant), `tests/way-lsm/run.sh normal` boots `dev` and
+`tests/way-audit/run.sh notpm` boots `audit`. With `WL_KERNEL_OUT` unset, `tools/kernel-variant.sh`
+builds the variant from `linux/` in the Debian builder guest (the default builder,
+`tools/kernel-builder.sh`) into `local/build/kernel-<variant>-guest` unless its stamp is current;
+no kernel is built by hand. `way-consent.config` names only options `way-dev.config` already
+sets, so `dev` stands for it (`kernel/variants.conf`). A suite given `WL_KERNEL_OUT` uses that build as it is, and the boot
+check (`tools/kernel-guest-verify.sh --boot`) refuses a kernel built on this machine
+(`WL_KERNEL_BUILDER=host-development`) in every mode.
 
 The audit `notpm` verdict is deliberately UNANCHORED: hashes verify, and no TPM is attached.
 Consent tests (`tests/way-consent/guest/consent.c`) cover ten normal scenarios, five

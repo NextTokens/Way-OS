@@ -229,8 +229,9 @@ WL_KERNEL_SRC=$PWD/.worktrees/<unit> WL_KERNEL_OUT=$PWD/local/build/kernel-<unit
 ```
 
 The suites boot named variants of `main`: `variants.conf` lists each variant's fragments, and
-`sh tools/kernel-variant.sh <variant>` builds `linux/` into `local/build/kernel-<variant>` unless
-the output's stamp is current. The stamp hashes the commit, `git diff HEAD`, the untracked files
+`sh tools/kernel-variant.sh <variant>` builds `linux/` into `local/build/kernel-<variant>-guest`
+(in the Debian builder guest, the default; `local/build/kernel-<variant>` in the development
+mode) unless the output's stamp is current. The stamp hashes the commit, `git diff HEAD`, the untracked files
 under the tree, every fragment's contents, `tools/build-kernel.sh` and what it sources (`env.sh`,
 `kernel/base.env`); a fragment newer than the output's `.config` also counts as a change. A build
 script whose signing no stamp describes (the release build's) reports `always-build` and runs on

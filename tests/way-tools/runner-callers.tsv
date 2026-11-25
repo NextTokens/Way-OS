@@ -19,6 +19,7 @@ tests/way-auditload/run.py	1	own-evidence	needs the guest's PASS line in this ru
 tests/way-auditlog/regressions.sh	2	mention	checks that the stage holds tools/run-vm.sh (git ls-files, test -f); its suites boot through vm_boot
 tests/way-auditquote/guest-ukis-run.sh	1	own-evidence	one guest line in this run's output, and digests and signatures of the run its PASS line names
 tests/way-debpin/run.sh	1	control	its control mode must fail on the fault's own line; install, layer and gate boot through instance_boot
+tests/way-debvm/lists.py	1	mention	a fault case of the clean VM's package list names tools/run-vm.sh as a caller that does not name sgdisk; runs nothing
 tests/way-desktop/drive.py	1	own-evidence	a display walk: its run folder found by a token of its own, screenshots and results judged
 tests/way-desktop/layer-control.sh	1	control	a negative control: the run must fail, with the product's FAILED line on its console
 tests/way-desktop/regressions.sh	2	mention	checks that the stage holds tools/run-vm.sh (git ls-files, test -f); its suites boot through vm_boot
@@ -89,6 +90,9 @@ tests/way-tools/toolroot_test.py	1	mention	names the runner in a table or text i
 tests/way-w1/regressions.sh	2	mention	checks that the stage holds tools/run-vm.sh (git ls-files, test -f); its suites boot through vm_boot
 tools/build-kernel-guest.sh	2	own-evidence	THE STATUS ALONE in its prepare step (the kept disk, no guest line); its build reads the results of the run its PASS line names
 tools/builder_guest.py	2	mention	its docstring names the runner that stages the payload token and the .way-base record; runs nothing
+tools/debvm/demonstrate.sh	1	own-evidence	run B of the clean Debian 13 VM: THE RUNNER'S STATUS ALONE (the payload ends with its count of failed steps); each step's verdict lines and status are brought back in the results and summarised, not judged through the helper
+tools/debvm/make-vm.sh	1	own-evidence	run A of the clean Debian 13 VM: THE STATUS ALONE and the kept layer (no guest line required); the payload's WAY-DEBVM lines and the package record are kept as evidence
+tools/debvm/packages.list	4	mention	the clean VM's package list names runners as the callers of the programs it installs; runs nothing
 tools/instance/debian/pin-update.sh	1	control	the pin update: the run fails by design; reads the indexes it brought back
 tools/instance/guest-lines.sh	2	runner	the helper that runs both runners and judges a boot on its guest's lines
 tools/instance/run-instance.sh	1	runner	the runner itself (its usage line)

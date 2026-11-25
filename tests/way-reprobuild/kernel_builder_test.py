@@ -12,8 +12,10 @@ the stamp's identity questions and starts no guest), each caller is run until it
 Each must reach the stand-in with an output named for a guest build (ending in -guest, or the
 suite's own output); an explicit WL_KERNEL_BUILDER=host is refused by each with one line naming the
 development mode, before the stand-in is called; WL_KERNEL_BUILDER=host-development never reaches
-the stand-in; --make is refused outside the development mode; the builder guest's own build
-(WL_KERNEL_TOOLCHAIN=debian) is never sent to a guest again.
+the stand-in (its Rust compiler, rustup's proxy, is a stub over a stub rustup home first on PATH,
+so the machine's rustc is never run, and the build asks that stub for the sysroot); --make is
+refused outside the development mode; the builder guest's own build (WL_KERNEL_TOOLCHAIN=debian)
+is never sent to a guest again.
 
 The builder choice is judged for a caller OUTSIDE the heavy lane: under it tools/kernel-variant.sh
 builds nothing and refuses first (it finds the lane's flock among its process ancestors, or
@@ -91,6 +93,39 @@ while True:
     data += chunk
 sys.exit(int(data) if data else 125)
 '''
+
+
+def rustup_stub(root, calls):
+    """A stub of rustup's proxy over a stub rustup home, for the development-mode case (as the
+    variants self-test's fail-closed fixture has): tools/build-kernel.sh takes the first rustc
+    outside the tool root on the caller's PATH as rustup's proxy and asks it for the sysroot, so
+    without it the case would run the machine's rustc. The proxy and the toolchain's rustc record
+    each call in <calls> (named in the stubs: the sysroot is asked under env -i) and answer only
+    --print sysroot. Returns (proxy folder, rustup home)."""
+    toolchain_name = next(line.split('=', 1)[1].strip().strip('"')
+                          for line in (root / 'kernel/base.env').read_text().splitlines()
+                          if line.startswith('WL_RUST_TOOLCHAIN='))
+    home = root / 'local/tmp/rustup-stub'
+    toolchain = home / 'toolchains' / f'{toolchain_name}-x86_64-unknown-linux-gnu'
+    (toolchain / 'bin').mkdir(parents=True)
+    (toolchain / 'lib/rustlib').mkdir(parents=True)
+    # What rustup and its installer leave in an installed toolchain (tools/build-kernel.sh checks it).
+    for record in ('rust-installer-version', 'multirust-channel-manifest.toml', 'multirust-config.toml',
+                   'manifest-rustc-x86_64-unknown-linux-gnu'):
+        (toolchain / 'lib/rustlib' / record).write_text('3\n')
+    (toolchain / 'lib/rustlib/components').write_text('rustc-x86_64-unknown-linux-gnu\nrust-src\n')
+    (home / 'settings.toml').write_text('version = "12"\n')
+    (toolchain / 'bin/rustc').write_text(
+        f'#!/bin/sh\nprintf \'toolchain %s\\n\' "$*" >> \'{calls}\'\n'
+        '[ "$*" = "--print sysroot" ] || exit 1\ncd -P "$(dirname "$0")/.." && pwd -P\n')
+    proxy = root / 'local/tmp/rustup-stub-bin'
+    proxy.mkdir()
+    (proxy / 'rustc').write_text(
+        f'#!/bin/sh\nprintf \'proxy %s\\n\' "$*" >> \'{calls}\'\n[ -n "${{RUSTUP_HOME:-}}" ] || exit 1\n'
+        'exec "$RUSTUP_HOME/toolchains/$RUSTUP_TOOLCHAIN-x86_64-unknown-linux-gnu/bin/rustc" "$@"\n')
+    for stub in (toolchain / 'bin/rustc', proxy / 'rustc'):
+        stub.chmod(0o755)
+    return proxy, home
 
 
 def copy_checkout(root):
@@ -182,9 +217,19 @@ def main(work=None):
                 failures.append(f'tools/kernel-variant.sh instance {label}: not refused before any build '
                                 f'(exit {result.returncode}, calls {lines!r}; {result.stderr.strip()[-300:]!r})')
         # The development mode, by name: built here (it fails on the stand-in tree), never sent to a guest.
-        result, lines = run(['sh', 'tools/kernel-variant.sh', 'instance'], WL_KERNEL_BUILDER='host-development')
+        # Its Rust compiler is rustup's proxy, the first rustc outside the tool root on the caller's
+        # PATH: a stub over a stub home comes first, so the machine's rustc is never run, and the
+        # build asks that stub (and only it) for the sysroot.
+        rustc_calls = scratch / 'rustc-calls'
+        proxy, rustup_home = rustup_stub(root, rustc_calls)
+        result, lines = run(['sh', 'tools/kernel-variant.sh', 'instance'], WL_KERNEL_BUILDER='host-development',
+                            PATH=f'{proxy}:{base["PATH"]}', RUSTUP_HOME=str(rustup_home))
         if build_calls(lines) or '-guest' in result.stdout:
             failures.append(f'WL_KERNEL_BUILDER=host-development went to the builder guest ({lines!r})')
+        asked = rustc_calls.read_text().splitlines() if rustc_calls.exists() else []
+        if asked != ['proxy --print sysroot', 'toolchain --print sysroot']:
+            failures.append(f'WL_KERNEL_BUILDER=host-development: the stub rustup proxy was not the rustc asked '
+                            f'for the sysroot (its calls {asked!r}; {result.stderr.strip()[-300:]!r})')
         result, lines = run(['sh', 'tools/kernel-variant.sh', '--make', str(root / 'local/build'), 'modules'])
         if not (result.returncode != 0 and 'only in the development mode' in result.stderr):
             failures.append(f'--make outside the development mode: not refused ({result.stderr.strip()[-200:]!r})')

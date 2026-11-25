@@ -74,6 +74,7 @@ tests/way-redteam/guest/redteam.c	AF_INET	2	mention	B10	fixture
 tests/way-redteam/guest/redteam.c	AF_INET6	2	mention	B10	fixture
 tests/way-redteam5/automation.sh	apt-get	1	guest-pin	way-debinstance	Debian guest installs dbus-user-session after the snapshot step; the networked run checks returned indexes against archive pins.
 tests/way-redteam5/desktop.sh	apt-get	1	guest-pin	way-debinstance	Debian guest installs cron after the snapshot step; the networked run checks returned indexes against archive pins.
+tests/way-reprobuild/kernel_builder_test.py	rustup	9	mention	way-kbtestrust	fixture
 tests/way-reprobuild/selftest.py	cargo	7	mention	B10	fixture
 tests/way-reprobuild/selftest.py	rustup	24	mention	B10	fixture
 tests/way-secureboot/build-probes.sh	apt-get	1	host-config	H	Host package download uses the build machine APT configuration.

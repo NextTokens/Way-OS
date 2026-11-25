@@ -34,3 +34,6 @@ openssh-client ssh-keygen tools/preview/sign tests/way-tools/preview.sh tests/wa
 kmod depmod tools/instance/mk-modules.sh
 iproute2 ip tools/debvm/provision.sh tools/instance/debian/apt-snapshot.sh
 socat socat tools/instance/screenshot.sh
+python3-pil PIL tests/way-image/walk.py tests/way-image/screens.py tests/way-desktop/drive.py tests/way-prompt/drive.py tests/way-sak/drive.py tests/way-sak/phrase_image.py
+python3-zstandard zstandard tests/way-release/zstd_standin_test.py tools/py313/compression/zstd.py
+fonts-dejavu-core DejaVuSans.ttf tests/way-sak/phrase_image.py tests/way-sak/drive.py

@@ -51,9 +51,9 @@ required file is missing or `module.pem` is not the project key. A run holds one
 scratch: a second one is refused. Lock order: the kernel output first, then the
 keys, in every script; a run that holds keys and asks for an output is refused,
 so a build holding the output and waiting for the keys cannot deadlock with it. The kernel carries the module key of its
-scratch, so each scratch has its own kernel output: `local/build/kernel-secureboot`
-for the default one, `local/build/kernel-secureboot-<hash of the scratch path>`
-for any other. Its stamp includes the scratch's project certificate, module key
+scratch, so each scratch has its own kernel output: `local/build/kernel-secureboot-guest`
+for the default one, `local/build/kernel-secureboot-<hash of the scratch path>-guest`
+for any other (built in the Debian builder guest, the default builder). Its stamp includes the scratch's project certificate, module key
 and signing fragment, so new keys rebuild and re-sign it.
 
 The output is `local/build/way-secureboot-debian/way-test.qcow2`, with SHA-256, a staged

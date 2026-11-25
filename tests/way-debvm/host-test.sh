@@ -309,5 +309,17 @@ else
     cat "$R4/out2"; bad "redteam4 given a private WL_KERNEL_OUT builds nothing"
 fi
 
+# The step linkpolicy-drain (tests/way-linkpolicy/drain.sh, as way-linkpolicy.md gives it) the same
+# way: its instance kernel by variant, with nothing set.
+mkdir -p "$R4/tests/way-linkpolicy"
+cp tests/way-linkpolicy/drain.sh "$R4/tests/way-linkpolicy/"
+rm -f "$R4/asked"
+env -u WL_KERNEL_SRC -u WL_KERNEL_OUT sh "$R4/tests/way-linkpolicy/drain.sh" > "$R4/out3" 2>&1 || :
+if [ "$(cat "$R4/asked" 2> /dev/null)" = "instance WL_KERNEL_SRC=$R4/linux" ] && ! grep -q 'name the instance kernel' "$R4/out3"; then
+    ok "the link policy's drain with nothing set asks for the instance variant from linux/"
+else
+    { cat "$R4/asked" "$R4/out3" 2> /dev/null || :; }; bad "the link policy's drain with nothing set asks for the instance variant"
+fi
+
 [ "$fails" -eq 0 ] || { echo "way-debvm host: FAIL ($fails)"; exit 1; }
 echo "way-debvm host: PASS"

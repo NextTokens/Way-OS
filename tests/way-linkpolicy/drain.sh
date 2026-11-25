@@ -8,13 +8,16 @@
 #     flock local/locks/lane-heavy.lock sh tests/way-linkpolicy/drain.sh
 #   WL_LINKPOLICY_DRAIN_SCRATCH  scratch (default local/tmp/way-linkpolicy-drain)
 #   WL_KERNEL_SRC                kernel tree (default linux/)
-#   WL_KERNEL_OUT                the instance kernel build to boot (it must exist)
+#   WL_KERNEL_OUT                the kernel build to boot (default: the instance variant, built
+#                                when absent; a given one must exist)
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 S=${WL_LINKPOLICY_DRAIN_SCRATCH:-$WL/local/tmp/way-linkpolicy-drain}
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
-: "${WL_KERNEL_OUT:?name the instance kernel build to boot}"
-export WL_KERNEL_OUT
+# The instance's kernel, asked through tools/kernel-out.sh as every suite asks for its own: the
+# instance variant, built when absent; a given WL_KERNEL_OUT is used as it is.
+. "$WL/tools/kernel-out.sh"
+kernel_out instance
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export TMPDIR=$S/tmp
 mkdir -p "$S/payload" "$TMPDIR"

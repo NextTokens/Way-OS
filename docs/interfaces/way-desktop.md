@@ -13,7 +13,7 @@ imitation can still collect credentials from a careless user after hand-back,
 so phrase harvest remains an OPEN limit.
 
 `desktop/` provides the extension and presenter helper. `tests/way-desktop/` drives the
-Ubuntu desktop instance through QMP. No kernel or existing service source was changed.
+Debian desktop instance through QMP. No kernel or existing service source was changed.
 The first passing acceptance run uses GNOME Shell 50.1, the prepared `desktop.qcow2`, and
 the existing `way-w1` kernel at `500f1f52f6b14cab846a0e8746a8b9b838fbaa79`
 (Linux 7.3.4-way+). The guest uses the real W1 backend, never the host stand-ins.
@@ -67,24 +67,24 @@ driver substitutes only its root lookup and scratch path. The kernel drivers run
 private copied fixture, as W1's regressions do. This keeps sockets, temporary credentials,
 initramfs images and logs under this unit's scratch instead of overwriting other sessions.
 
-## Both shells: GNOME 48 (Debian base) and GNOME 50 (default base)
+## GNOME 48 (Debian base), and GNOME 50 on the earlier base
 
-While both bases exist (`docs/interfaces/way-instance.md`, "Bases"), the desktop code runs
-unchanged on both. Each suite runs on the base `WL_INSTANCE_DIST` chooses, on that base's
-`desktop` and `way-prompt` disks (`tools/instance/payloads/desktop`, `way-prompt-prepare`;
-both payloads carry a `bases` file).
+The desktop code runs on Debian 13's GNOME 48 and ran unchanged on the earlier base's GNOME 50.
+The earlier base has left the tree (`docs/interfaces/way-instance.md`, "Bases"); what this
+section says of GNOME 50 is the record of that base, kept for comparison. Each suite runs on the
+Debian base's `desktop` and `way-prompt` disks (`tools/instance/payloads/desktop`,
+`way-prompt-prepare`; both payloads carry a `bases` file, which names `debian`).
 
-**The desktop layer.** One payload, one package list per base (`packages.ubuntu`:
-`ubuntu-desktop-minimal network-manager pkexec`; `packages.debian`: `gnome-core
-network-manager`, from Debian's `main` through the base's pinned snapshot only), no
-recommended packages. The account is the base's own: `account.sh` reads `.way-base`
-(`WL_INSTANCE_USER`), or, on the default base, which has none, the default user of the image's
-own cloud-init configuration; no payload or test of the desktop layer, the way-desktop and
+**The desktop layer.** One payload with one package list (`packages.debian`: `gnome-core
+network-manager fonts-dejavu-core`, from Debian's `main` through the base's pinned snapshot
+only), no recommended packages; the earlier base's list left the tree with it. The account is
+the base's own: `account.sh` reads `.way-base` (`WL_INSTANCE_USER`) and refuses a disk without
+that record or of another base; no payload or test of the desktop layer, the way-desktop and
 way-prompt suites and the SAK walk names an account (other suites still do:
 `tests/way-auditload`, `tests/way-phrase`, `tests/way-redteam5`; the earlier base's
-`image/builder.sh`, which named one too, left the tree with that base). GDM's file is the one that
-base's GDM reads: Debian's `/etc/gdm3/daemon.conf`, Ubuntu's (patched) `/etc/gdm3/custom.conf`.
-It sets automatic login, `WaylandEnable=true` and `XorgEnable=false`.
+`image/builder.sh`, which named one too, left the tree with that base). GDM's file is the one
+Debian's GDM reads, `/etc/gdm3/daemon.conf` (the earlier base's read a patched
+`/etc/gdm3/custom.conf`). It sets automatic login, `WaylandEnable=true` and `XorgEnable=false`.
 
 **Wayland only, and it cannot be otherwise.** GNOME 48 still has an X11 session (Debian's
 `gnome-session-xsession`, "GNOME on Xorg") and GDM 48 starts Xorg when an X server is
@@ -99,7 +99,7 @@ reason is printed. `tests/way-desktop/layer-control.sh` is its negative control:
 layer with `gnome-session-xsession` added must fail on the check. The way-desktop and
 way-prompt payloads run the same check (without the GDM key, which older disks lack) on the
 disk under test, and `payloads/desktop-check` refuses an X11 session or offered X session.
-Xwayland is installed on both bases and is not an X server of that kind: the compositor
+Xwayland is installed (as it was on the earlier base) and is not an X server of that kind: the compositor
 starts it for X clients of the session it belongs to (below).
 
 **What changed in the extension for 48.** Two things (the trusted screens' changes for the
@@ -126,10 +126,10 @@ after `opened` on both Shells; the walk's early click is refused on both (the ju
 the refusal inside 600 ms). The card over the Shell's Overview is reasoned from its modal grab,
 not walked: the walks leave the Overview before the card steps.
 
-**Interfaces the desktop code uses, and the versions they were seen working on** (default
-base: Ubuntu 26.04; Debian base: Debian 13, snapshot 20261118T000000Z):
+**Interfaces the desktop code uses, and the versions they were seen working on** (earlier
+base, retired: Ubuntu 26.04; Debian base: Debian 13, snapshot 20261118T000000Z):
 
-| Interface | Used by | Default base | Debian base |
+| Interface | Used by | Earlier base | Debian base |
 |---|---|---|---|
 | GNOME Shell extension API: `Extension`, `getSettings`, `Main.wm.addKeybinding`/`removeKeybinding` (`Meta.KeyBindingFlags.IGNORE_AUTOREPEAT`, `Shell.ActionMode`), `Main.layoutManager.addChrome`/`removeChrome`/`primaryMonitor`, `ModalDialog` (`contentLayout`, `setInitialKeyFocus`, `open`, `close`, `opened`, `captured-event`), `global.stage` `captured-event`/`after-paint`/`set_key_focus` | `desktop/extension` | gnome-shell 50.1-0ubuntu1.5 | gnome-shell 48.7-0+deb13u2 |
 | Mutter/Clutter/St (via the Shell): `Clutter.EventType`, `KEY_*`, `EVENT_STOP`, `ActorAlign`, `St.BoxLayout`/`Label`/`Entry`/`ScrollView`/`Button` | `desktop/extension` | libmutter-18-0 50.1-0ubuntu2.5 | libmutter-16-0 48.7-0+deb13u1 |
@@ -153,13 +153,13 @@ actors drawn by the compositor, so such a client cannot list them, cannot read t
 surface), and its XTEST keys and clicks go to X clients only. `tests/way-desktop/x_probe.py`
 shows it on the Debian base (Shell 48) while the card waits: the probe's own X window receives
 the key it fakes (the positive control), then three Returns (Return denies) and a click on
-APPROVE leave the card untouched. On the default base (Shell 50) the positive control does not
-hold (below), and the walk prints `WAY-DESKTOP NOTSHOWN XTEST` and its judge records
-`xtest_card_case: not shown (positive control failed)` instead of a pass; its final line reads
+APPROVE leave the card untouched. On the earlier base (Shell 50) the positive control did not
+hold (below), and the walk printed `WAY-DESKTOP NOTSHOWN XTEST` and its judge recorded
+`xtest_card_case: not shown (positive control failed)` instead of a pass; its final line read
 `desktop outside judge: PASS (XTEST not shown; <run>)`. What differs on 48 is not Xwayland but the X11 session: under "GNOME on
 Xorg" the Shell itself is an X client and any X client of the user could watch and inject into
 the card. That session is what the layer refuses. The kiosk card and attention screen run on
-VT 8 in their own compositor, without any X listener (the interposer), on both bases.
+VT 8 in their own compositor, without any X listener (the interposer), on Debian as on the earlier base.
 On Shell 50 the probe's positive control did not hold: its own X window did not receive the key
 XTEST faked (on 48 it did), so there the card result shows nothing about XTEST; why (Xwayland
 24.1.10 routing XTEST elsewhere, or the window manager not giving the probe focus) was not

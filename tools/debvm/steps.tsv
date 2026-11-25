@@ -1,32 +1,120 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The steps of run B (tools/debvm/guest-demonstrate.sh), in order: <name><TAB><command>. Each
 # command is run by sh in the checkout of main inside the clean Debian 13 VM, as its ordinary user,
-# with NOTHING of this project set: the default build, tests and walks of every supported variant
-# (the standard, Secure Boot and agentic images and the release test image), as the interface
-# documents give them. The only assignments a command may make are the ones its document names as
-# part of the command: WL_KERNEL_OFFLINE=1 (the kernel release is an input, approved), the Secure
-# Boot walk modes (WAY_SECUREBOOT_MODE) and the host suite's short scratch (WL_TOOLS_TEST_SCRATCH);
-# tests/way-debvm/host-test.sh refuses any other, WL_KERNEL_BUILDER above all. Inside the VM nothing
-# is wrapped in the lane: the VM is the lane (the host holds it for the whole run), its steps run
-# one at a time, and the scripts that take the lane themselves take the VM's own.
-# The first boot of the image and the scripts' first fetches.
+# with NOTHING of this project set: the default build, tests and boot of every supported variant,
+# every suite the interface documents (docs/interfaces/*.md) give for the default path, each as its
+# document's command (tools/debvm/README.md, "Scope", lists what is left out and why). A command
+# makes only the assignments its document names as part of it (tests/way-debvm/lists.py holds the
+# names; WL_KERNEL_BUILDER is refused): the documents' `export WL_KERNEL_OUT=$(sh
+# tools/kernel-variant.sh <variant>)` lines are not repeated, because every suite picks that same
+# variant itself when WL_KERNEL_OUT is unset (tools/kernel-out.sh, kernel/variants.conf), and the
+# documents' TMPDIR, XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS are set by the step runner or the
+# suites themselves. A suite named by several documents runs once. Inside the VM nothing is
+# wrapped in the lane: the VM is the lane (the host holds it for the whole run), its steps run one
+# at a time, and a command that takes the lane itself (its document says so) takes the VM's own.
+# The first boot of the image, the scripts' first fetches, the instance (way-instance.md).
 py313	python3 -I -B /way/payload/py313-check.py .
 toolroot	sh tools/fetch-toolroot.sh
 kernel-source	WL_KERNEL_OFFLINE=1 sh tools/fetch-kernel.sh && git -C linux am -q "$PWD"/kernel/series/*.patch && sh tools/check-series.sh
+instance-kernel	sh tools/kernel-variant.sh instance
 instance-base	sh tools/instance/prepare.sh
-# The standard image (docs/interfaces/way-image.md) and its walk.
+instance-gate	sh tools/instance/run-instance.sh tools/instance/payloads/gate
+desktop-layer	WL_INSTANCE_NET=1 WL_INSTANCE_COMMIT=desktop WL_VM_SECONDS=1800 sh tools/instance/run-instance.sh tools/instance/payloads/desktop
+desktop-check	WL_INSTANCE_BASE=desktop WL_INSTANCE_DISPLAY=1 WL_VM_MEMORY=4096 sh tools/instance/run-instance.sh tools/instance/payloads/desktop-check
+# The standard image (way-image.md), its walks and the seat walks (way-seats.md).
 image-build	sh image/build.sh
 image-walk	sh tests/way-image/run.sh
-# The Secure Boot image (docs/interfaces/way-secureboot.md) and its walks.
+image-regressions	sh tests/way-image/regressions.sh
+image-services	sh tests/way-image/services.sh
+seats-walk	sh tests/way-seats/run.sh
+seats-admin	sh tests/way-seats/admin-run.sh
+seats-system	sh tests/way-seats/system-run.sh
+# The reproducible build (way-reprobuild.md): a second image build and the comparison.
+reprobuild-image	WL_IMAGE_SCRATCH=$PWD/local/tmp/way-reprobuild/image WL_IMAGE_OUT=$PWD/local/build/way-reprobuild sh image/build.sh
+reprobuild	WL_IMAGE_SCRATCH=$PWD/local/tmp/way-reprobuild/image WL_IMAGE_OUT=$PWD/local/build/way-reprobuild sh tests/way-reprobuild/run.sh
+qcow2repro	python3 tests/way-qcow2repro/selftest.py
+# The Secure Boot image (way-secureboot.md) and its walks.
 secureboot-build	sh image/secureboot/build.sh
 secureboot-walk	sh tests/way-secureboot/run.sh
 secureboot-walk-uefi	WAY_SECUREBOOT_MODE=uefi sh tests/way-secureboot/run.sh
 secureboot-walk-bios	WAY_SECUREBOOT_MODE=bios sh tests/way-secureboot/run.sh
 secureboot-refusals	sh tests/way-secureboot/refusals.sh
-# The agentic image (docs/interfaces/way-agentic.md) and its walk.
+secureboot-regressions	sh tests/way-secureboot/regressions.sh
+# The agentic services and image (way-agentic.md).
+agentic-host	sh tests/way-agentic/host.sh
+agentic-run	sh tests/way-agentic/run.sh
+agentic-regressions	sh tests/way-agentic/regressions.sh
+agentic-host-regressions	sh tests/way-agentic/host-regressions.sh
+agentic-w1	sh tests/way-agentic/w1.sh
 agentic-build	sh services/agentic/image.sh
 agentic-walk	sh tests/way-agentic/image.sh
-# The release test image and its suite (docs/interfaces/way-release.md), as far as it goes.
+agentic-seats	WL_SEATS_SCRATCH=$PWD/local/tmp/way-agentic/seats sh tests/way-seats/run.sh "$PWD/local/build/way-agentic/image/way-agentic.qcow2"
+# The services (way-services.md), the answer service (way-ask.md), W1 (way-w1.md).
+services-build	make -C services
+services-build-san	make -C services SAN=1
+services-run	sh tests/way-services/run.sh
+ask-build	make -C services -f broker/Makefile
+ask-build-san	make -C services -f broker/Makefile SAN=1
+ask-build-mock	make -C services -f broker/Makefile TEST_MOCK=1
+ask-run	sh tests/way-ask/run.sh
+ask-instance	sh tests/way-ask/instance.sh
+ask-regressions	sh tests/way-ask/regressions.sh
+w1-run	sh tests/way-w1/run.sh
+w1-services	WL_SERVICE_TEST_ROOT=$PWD/local/tmp/way-w1 sh tests/way-services/run.sh
+w1-regressions	sh tests/way-w1/regressions.sh
+# The audit log and the audit quote (way-auditlog.md, way-auditquote.md).
+auditlog-build	make -C services/auditlog
+auditlog-host	sh tests/way-auditlog/host.sh
+auditlog-run	sh tests/way-auditlog/run.sh
+auditlog-regressions	sh tests/way-auditlog/regressions.sh
+auditlog-host-regressions	sh tests/way-auditlog/host-regressions.sh
+auditquote-run	sh tests/way-auditquote/run.sh
+auditquote-secureboot	sh tests/way-auditquote/secureboot.sh
+auditquote-secureboot-unmeasured	sh tests/way-auditquote/secureboot-unmeasured.sh
+auditquote-race	sh tests/way-auditquote/race.sh
+auditquote-replay	sh tests/way-auditquote/replay.sh
+# The security module, the audit chain, consent, the red-team routes (way-lsm.md, way-audit.md, way-consent.md).
+lsm-normal	sh tests/way-lsm/run.sh normal
+lsm-routes	sh tests/way-lsm/run.sh routes
+lsm-kunit	sh tests/way-lsm/run.sh kunit
+lsm-off	sh tests/way-lsm/run.sh off
+redteam-rt	sh tests/way-redteam/run-rt.sh normal
+redteam4-routes	sh tests/way-redteam4/run.sh routes
+audit-normal	sh tests/way-audit/run.sh normal
+audit-tamper	sh tests/way-audit/run.sh tamper
+audit-notpm	sh tests/way-audit/run.sh notpm
+consent-host	sh hosttests/way-consent/run.sh
+consent-normal	sh tests/way-consent/run.sh normal
+consent-off	sh tests/way-consent/run.sh off
+consent-audit	sh tests/way-consent/run.sh audit
+# The engine, the decision path, the hook, the store, the scheduler (way-engine.md, way-decide.md, way-hook.md, way-store.md, way-sched.md).
+engine-host	sh hosttests/way-engine/run.sh
+engine-test	sh tests/way-engine/run.sh test
+engine-measure	WL_HARM_PASSES=3 WL_HARM_SECONDS=2 sh tests/way-engine/run.sh measure
+decide-host	sh hosttests/way-decide/run.sh
+decide-run	sh tests/way-decide/run.sh
+decide-regressions	sh tests/way-decide/regressions.sh
+hook-test	sh tests/way-hook/run.sh test
+hook-measure	sh tests/way-hook/run.sh measure
+store-host	sh hosttests/way-store/run.sh
+store-run	sh tests/way-store/run.sh
+store-regressions	sh tests/way-store/regressions.sh
+sched-bpf	sh tools/build-bpf.sh
+sched-test	sh tests/way-sched/run.sh test
+sched-measure	WL_SCHED_PASSES=5 WL_SCHED_SECONDS=4 sh tests/way-sched/run.sh measure
+# The desktop, the prompt and the secure attention key (way-desktop.md, way-prompt.md, way-sak.md).
+desktop-build	sh desktop/build.sh
+desktop-run	sh tests/way-desktop/run.sh
+desktop-regressions	sh tests/way-desktop/regressions.sh
+prompt-layer	WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT=way-prompt WL_INSTANCE_NET=1 sh tools/instance/run-instance.sh tools/instance/payloads/way-prompt-prepare
+prompt-build	sh desktop/prompt/build.sh
+prompt-run	sh tests/way-prompt/run.sh
+prompt-desktop-regression	sh tests/way-prompt/desktop-regression.sh
+prompt-regressions	sh tests/way-prompt/regressions.sh
+sak-run	sh tests/way-sak/run.sh
+# The link policy's measurement on Debian 13 (way-linkpolicy.md; it takes the lane itself).
+linkpolicy-debian	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-linkpolicy/debian.sh
+# The release test image and its suite (way-release.md), as far as it goes.
 release	sh tests/way-release/all.sh
 # The host tools suite.
 host-tools	WL_TOOLS_TEST_SCRATCH=$PWD/local/tmp/t sh tests/way-tools/run.sh

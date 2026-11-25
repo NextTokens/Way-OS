@@ -31,7 +31,8 @@ fi
 # 2. The package list and the steps, by their rules (tests/way-debvm/lists.py).
 if python3 -I -B tests/way-debvm/lists.py "$WL"; then ok "packages.list and steps.tsv"; else bad "packages.list and steps.tsv"; fi
 # ... and the checker refuses what it must (each case alone, on a copy of the two lists).
-for case in no-caller missing-word forbidden-package builder-set unknown-assignment missing-script duplicate-step; do
+for case in no-caller missing-word forbidden-package builder-set unknown-assignment undocumented-value \
+    missing-script locked-missing-script duplicate-step; do
     if python3 -I -B tests/way-debvm/lists.py "$WL" --mutate "$case" > "$T/lists-$case.out" 2>&1; then
         bad "lists.py accepts the case $case"
     else

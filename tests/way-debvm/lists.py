@@ -4,16 +4,17 @@
 packages.list: each line is <package> <word> <file>...; the package name is a Debian name; each
 file exists in the tree and names the word as a word of its own; no package that the default path
 takes from the tool root or the builder guest (or that would hide a defect of it) is listed.
-steps.tsv: each line is <name><TAB><command>; names are unique; a command makes no assignment but
-the three its documents name (WL_KERNEL_OFFLINE, WAY_SECUREBOOT_MODE, WL_TOOLS_TEST_SCRATCH) and
-never sets WL_KERNEL_BUILDER; every `sh <path>` and `python3 <path>` it runs from the checkout is
-a tracked file.
+steps.tsv: each line is <name><TAB><command>; names are unique; a command never sets
+WL_KERNEL_BUILDER, and makes no assignment but the three approved ones (WL_KERNEL_OFFLINE,
+WAY_SECUREBOOT_MODE, WL_TOOLS_TEST_SCRATCH) and those an interface document gives as part of a
+command, text for text (`<NAME>=<value>` in docs/interfaces/*.md); every `sh <path>` and
+`python3 <path>` it runs from the checkout, also after a `flock <lock>`, is a tracked file.
 
     python3 -I -B tests/way-debvm/lists.py <tree> [--mutate <case>]
 
 --mutate <case> checks a copy of the lists changed by one fault (the host test expects each to be
 refused): no-caller, missing-word, forbidden-package, builder-set, unknown-assignment,
-missing-script, duplicate-step.
+undocumented-value, missing-script, locked-missing-script, duplicate-step.
 """
 import os
 import re
@@ -55,8 +56,16 @@ def packages(tree, text):
     return faults
 
 
+def documented(tree):
+    """The interface documents' text, where a step's assignments must be found."""
+    folder = os.path.join(tree, 'docs/interfaces')
+    return '\n'.join(open(os.path.join(folder, name), encoding='utf-8').read()
+                     for name in sorted(os.listdir(folder)) if name.endswith('.md'))
+
+
 def steps(tree, text, tracked):
     faults, names = [], set()
+    documents = documented(tree)
     for number, line in enumerate(text.splitlines(), 1):
         if not line.strip() or line.startswith('#'):
             continue
@@ -78,9 +87,16 @@ def steps(tree, text, tracked):
                 faults.append(f'steps.tsv:{number}: {error}')
                 continue
             while words and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*=.*', words[0]):
-                variable = words.pop(0).split('=', 1)[0]
-                if variable not in ALLOWED_ASSIGNMENTS:
-                    faults.append(f'steps.tsv:{number}: the assignment {variable} is not one the documents name')
+                assignment = words.pop(0)
+                variable = assignment.split('=', 1)[0]
+                if variable not in ALLOWED_ASSIGNMENTS and assignment not in documents:
+                    faults.append(f'steps.tsv:{number}: the assignment {assignment} is not one the documents name')
+            # A command its document runs under a lock: `flock [-options] <lock> <command>`.
+            if words and words[0] == 'flock':
+                words.pop(0)
+                while words and words[0].startswith('-'):
+                    words.pop(0)
+                words = words[1:]
             if len(words) >= 2 and words[0] in ('sh', 'python3'):
                 script = next((w for w in words[1:] if not w.startswith('-')), '')
                 if script.startswith('/way/payload/'):
@@ -104,9 +120,13 @@ def mutate(case, plist, stext):
     if case == 'builder-set':
         return plist, stext + 'image-again\tWL_KERNEL_BUILDER=guest sh image/build.sh\n'
     if case == 'unknown-assignment':
-        return plist, stext + 'image-again\tWL_INSTANCE_DIST=debian sh image/build.sh\n'
+        return plist, stext + 'image-again\tWL_VM_CPUS=1 sh image/build.sh\n'
+    if case == 'undocumented-value':
+        return plist, stext + 'image-again\tWL_IMAGE_OUT=$PWD/local/build/elsewhere sh image/build.sh\n'
     if case == 'missing-script':
         return plist, stext + 'image-again\tsh image/no-such-build.sh\n'
+    if case == 'locked-missing-script':
+        return plist, stext + 'image-again\tflock local/locks/lane-heavy.lock sh image/no-such-build.sh\n'
     if case == 'duplicate-step':
         return plist, stext + 'toolroot\tsh tools/fetch-toolroot.sh\n'
     raise SystemExit(f'lists.py: no case {case}')

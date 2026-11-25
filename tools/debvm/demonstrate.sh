@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Run B of the clean Debian 13 VM (tools/debvm/README.md): the layer run A kept
 # (tools/debvm/make-vm.sh) booted once, long, with nested virtualisation; inside it, as its
-# ordinary user and with nothing set, the default build, tests and walks of every variant
-# (tools/debvm/steps.tsv, run by tools/debvm/guest-demonstrate.sh). From this machine it takes
+# ordinary user and with nothing set, the default build, tests and boot of every supported variant:
+# every suite the interface documents give for the default path (tools/debvm/steps.tsv, run by
+# tools/debvm/guest-demonstrate.sh; tools/debvm/README.md, Scope). From this machine it takes
 # three inputs and nothing else: a bundle of main, the pinned cloud image and the pinned kernel
 # release with kernel.org's list, each checked here (tools/debvm/common.sh) and again in the VM.
 # The evidence (every step's command, status, time, verdict lines and log tail; the package record;
@@ -94,8 +95,8 @@ mkdir -m 700 "$run"
 stage_payload "$run/payload"
 echo "debvm: run B of main $(cat "$run/payload/commit") on $layer ($nested)"
 WL_KERNEL_OUT=$kernel WL_INSTANCE_BASE=$layer WL_INSTANCE_NET=1 WL_VM_CPUS=12 WL_VM_MEMORY=24576 \
-    WL_VM_MEMORY_HEADROOM=3072 WL_INSTANCE_SCRATCH_SIZE=160G WL_INSTANCE_RESULTS_SIZE=4096M \
-    WL_VM_SECONDS=43200 sh "$WL/tools/instance/run-instance.sh" "$run/payload" > "$run/runner.log" 2>&1 &
+    WL_VM_MEMORY_HEADROOM=3072 WL_INSTANCE_SCRATCH_SIZE=240G WL_INSTANCE_RESULTS_SIZE=8192M \
+    WL_VM_SECONDS=108000 sh "$WL/tools/instance/run-instance.sh" "$run/payload" > "$run/runner.log" 2>&1 &
 runner=$!
 # The drive's watch: above 85% the runner is ended (its own TERM trap removes its disks).
 (

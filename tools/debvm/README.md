@@ -37,7 +37,7 @@ lane, or with the drive above 75%; run B is ended when the drive passes 85%.
 ```sh
 # Run A (10-20 min): the layer debvm-host-<digest>, the record of every package and version.
 flock -x local/locks/lane-heavy.lock prlimit --core=1:1 -- sh tools/debvm/make-vm.sh
-# Run B (7-10 h): the demonstration of main.
+# Run B (12-22 h, bounded at 30 h): the demonstration of main, 93 steps.
 flock -x local/locks/lane-heavy.lock prlimit --core=1:1 -- sh tools/debvm/demonstrate.sh
 ```
 
@@ -58,3 +58,30 @@ A's, the commit and the inputs' digests).
 
 `sh tests/way-debvm/host-test.sh` checks the scripts, the lists and the input checks and stages
 both payloads; it never boots a guest.
+
+## Scope
+
+The completion test is the default build, tests and boot of every supported variant in a clean
+Debian 13 machine. So `steps.tsv` runs every suite and build that an interface document
+(`docs/interfaces/*.md`) gives for the default path, each as the document's command. The
+instance, its desktop layer and the prompt layer come first, because the other documents start
+from them. A suite named by several documents runs once. A document's `export
+WL_KERNEL_OUT=$(sh tools/kernel-variant.sh <variant>)` line is not repeated: each suite picks
+that variant itself when `WL_KERNEL_OUT` is unset (`tools/kernel-out.sh`, `kernel/variants.conf`).
+
+Left out, each with its reason:
+
+| Document | Command | Why not a step |
+|---|---|---|
+| way-instance.md | `sh tools/instance/fetch-image.sh` | fetches the image's checksum list from the image's site, outside the snapshot; the pinned image is an input, checked against both pins |
+| way-instance.md | `sh tools/instance/console.sh` | an interactive serial console, by hand |
+| way-instance.md | `sh tools/build-kernel.sh dev` and `WL_KERNEL_OUT=...-<unit> sh tools/instance/run-instance.sh <payload>` | a template for a unit's own kernel and payload, with placeholders |
+| way-image.md | `qemu-img create`, `python3 image/install.py`, `sh tools/instance/boot.sh way-image-console` | installing by hand and looking around on the console (`WL_INSTANCE_CONSOLE=1`); `tests/way-image/run.sh` installs and walks the image |
+| way-engine.md | `sh tools/kernel-variant.sh --make "$WL_KERNEL_OUT" W=1 [CLIPPY=1] drivers/way/engine/` | a build tree on this machine, development only: `tools/kernel-variant.sh` refuses `--make` without `WL_KERNEL_BUILDER=host-development` |
+| way-consent.md | `WL_KERNEL_OUT=$PWD/local/build/kernel-way-consent[-test] WL_KERNEL_FRAGMENTS=... sh tools/build-kernel.sh dev` | superseded on main: `tests/way-consent/run.sh` builds and boots the `dev` and `consent-test` variants itself; its three runs are steps |
+| way-consent.md, way-sched.md | `WL_TEST_OUT=... sh tests/way-lsm/run.sh normal`, `... tests/way-audit/run.sh notpm`, `sh tests/way-consent/run.sh normal` | the same suites as the steps `lsm-normal`, `audit-notpm`, `consent-normal` |
+| way-sched.md | `python3 tests/way-sched/summarize.py tests/way-sched/results/<log>` | reads a measurement recorded earlier; not a test of this build |
+| way-secureboot.md, way-image.md | `sh tests/way-image/run.sh` once more, `sh image/build.sh` again | the steps `image-walk` and `image-build` |
+| way-reprobuild.md | `sh tools/fetch-toolroot.sh` | the step `toolroot` |
+| way-egress.md | `python3 -B tests/way-egress/host_test.py` | its document says `tests/way-tools/run.sh` runs it (step `host-tools`) |
+| way-release.md | `WL_SECUREBOOT_SCRATCH=$PWD/local/tmp/way-releasekeys/<fresh name>` | a name to choose; `tests/way-release/all.sh` takes `local/tmp/way-releasekeys/build` by default (`tools/release/common.sh`) |

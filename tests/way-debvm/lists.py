@@ -17,7 +17,7 @@ prefixes, is a tracked file.
 --mutate <case> checks a copy of the lists changed by one fault (the host test expects each to be
 refused): no-caller, missing-word, forbidden-package, builder-set, unknown-assignment,
 undocumented-value, partial-value, env-assignment, env-ignore, env-double-dash, locked-env,
-env-split, flock-wait, toolchain-set, missing-script, locked-missing-script, duplicate-step.
+env-split, env-split-quote, flock-wait, toolchain-set, missing-script, locked-missing-script, duplicate-step.
 """
 import os
 import re
@@ -86,6 +86,15 @@ def documented(tree):
     return '\n'.join([open(os.path.join(tree, n), encoding='utf-8').read() for n in names] + headers)
 
 
+def split(text, number, faults):
+    """The words of env -S's string as sh splits them; a string sh cannot split is a fault."""
+    try:
+        return shlex.split(text)
+    except ValueError as error:
+        faults.append(f'steps.tsv:{number}: env -S {text!r}: {error}')
+        return []
+
+
 def steps(tree, text, tracked):
     faults, names = [], set()
     documents = documented(tree)
@@ -122,11 +131,11 @@ def steps(tree, text, tracked):
                     while words and words[0].startswith('-'):
                         option = words.pop(0)
                         if option.startswith('--split-string='):
-                            words = shlex.split(option.split('=', 1)[1]) + words
+                            words = split(option.split('=', 1)[1], number, faults) + words
                         elif option in ('-S', '--split-string') and words:
-                            words = shlex.split(words.pop(0)) + words
+                            words = split(words.pop(0), number, faults) + words
                         elif option.startswith('-S') and len(option) > 2:
-                            words = shlex.split(option[2:]) + words
+                            words = split(option[2:], number, faults) + words
                         elif option in ('-u', '--unset', '-C', '--chdir') and words:
                             words.pop(0)
                     continue
@@ -182,6 +191,8 @@ def mutate(case, plist, stext):
         return plist, stext + 'image-again\tflock local/locks/lane-heavy.lock env WL_VM_CPUS=1 sh image/build.sh\n'
     if case == 'env-split':
         return plist, stext + "image-again\tenv -S 'WL_VM_CPUS=1 sh image/no-such-build.sh'\n"
+    if case == 'env-split-quote':
+        return plist, stext + "image-again\tenv -S 'WL_VM_CPUS=1 \"sh' image/build.sh\n"
     if case == 'flock-wait':
         return plist, stext + 'image-again\tflock -w 10 local/locks/lane-heavy.lock env WL_VM_CPUS=1 sh image/build.sh\n'
     if case == 'toolchain-set':

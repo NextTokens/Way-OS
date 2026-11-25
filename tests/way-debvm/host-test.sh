@@ -32,7 +32,7 @@ fi
 if python3 -I -B tests/way-debvm/lists.py "$WL"; then ok "packages.list and steps.tsv"; else bad "packages.list and steps.tsv"; fi
 # ... and the checker refuses what it must (each case alone, on a copy of the two lists).
 for case in no-caller missing-word forbidden-package builder-set unknown-assignment undocumented-value \
-    partial-value env-assignment env-ignore env-double-dash locked-env env-split flock-wait toolchain-set \
+    partial-value env-assignment env-ignore env-double-dash locked-env env-split env-split-quote flock-wait toolchain-set \
     missing-script locked-missing-script duplicate-step; do
     if python3 -I -B tests/way-debvm/lists.py "$WL" --mutate "$case" > "$T/lists-$case.out" 2>&1; then
         bad "lists.py accepts the case $case"

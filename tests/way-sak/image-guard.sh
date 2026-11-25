@@ -35,12 +35,20 @@ check_refusal() {
     source=$2
     expected=$3
     fixture=$scratch/$case_name
+    # The image builder takes only a guest build (tools/kernel-guest-verify.sh --boot refuses a
+    # folder made on this machine in every mode, before the checks this guard asserts). The
+    # fixture: the good .config, the source's real bzImage and the good System.map and release, as
+    # copies in a fresh folder (a guest output holds no link), shaped as a guest build's output
+    # (tests/way-tools/standin-kernel.sh); so it is the packed-kernel check that refuses it. The
+    # builder is the default one, the guest.
+    rm -rf "${fixture:?}/kernel"
     mkdir -p "$fixture/kernel/arch/x86/boot" "$fixture/kernel/include/config" "$fixture/scratch" "$fixture/out"
     cp "$good/.config" "$fixture/kernel/.config"
-    ln -sfn "$source/arch/x86/boot/bzImage" "$fixture/kernel/arch/x86/boot/bzImage"
-    ln -sfn "$good/System.map" "$fixture/kernel/System.map"
-    ln -sfn "$good/include/config/kernel.release" "$fixture/kernel/include/config/kernel.release"
-    if WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux} WL_KERNEL_OUT="$fixture/kernel" \
+    cp "$source/arch/x86/boot/bzImage" "$fixture/kernel/arch/x86/boot/bzImage"
+    cp "$good/System.map" "$fixture/kernel/System.map"
+    cp "$good/include/config/kernel.release" "$fixture/kernel/include/config/kernel.release"
+    WL="$WL" sh "$WL/tests/way-tools/standin-kernel.sh" "$fixture/kernel"
+    if env -u WL_KERNEL_BUILDER WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux} WL_KERNEL_OUT="$fixture/kernel" \
        WL_IMAGE_SCRATCH="$fixture/scratch" WL_IMAGE_OUT="$fixture/out" \
        sh image/build.sh --stage-only > "$fixture/result.log" 2>&1; then
         echo "image guard accepted $case_name kernel" >&2; exit 1

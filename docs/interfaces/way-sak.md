@@ -172,8 +172,10 @@ embedded configuration fails closed. `tests/way-sak/regressions.sh` runs
 `image-guard.sh` using a valid image kernel, a real no-SAK bzImage and a real
 uinput-enabled bzImage; set `WL_IMAGE_KERNEL_OUT`, `WL_NO_SAK_KERNEL_OUT` and
 `WL_UINPUT_KERNEL_OUT` to their build directories when their defaults are not
-present. The guard gives the bad kernels a misleading good `.config` and
-requires the copied-kernel check to refuse each. The Secure Boot
+present (builder-guest outputs: the boot check refuses any other). The guard
+gives the bad kernels a misleading good `.config`, in a fixture of copies shaped
+as a guest build's output (`tests/way-tools/standin-kernel.sh`), so the image
+builder reaches its packed-kernel check, and requires that check to refuse each. The Secure Boot
 kernel build includes the SAK fragment too. Both first-boot walks keep the two
 original yes/no questions unchanged; a holder sets a phrase after login through
 the trusted attention screen. The image provisions the listener and kiosk before

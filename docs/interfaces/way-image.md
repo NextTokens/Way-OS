@@ -1099,7 +1099,7 @@ and at the snapshot, the Debian pin, this base's partition layout, and that ever
 belongs to a package or to this project). Its host cases are in `tests/way-packages/selftest.py`
 (a good Debian disk passes; a missing security entry, an enabled entry, the earlier base's pin, a
 refused package, a file of the cloud image left in `/etc`, a boot partition, and an image of the
-default base each fail). The check attributes program files only: a script, a configuration or a
+earlier base each fail). The check attributes program files only: a script, a configuration or a
 data file is not judged by its origin (as on the earlier base, "The root's packages"). On the
 Debian base it also fails a file of `/etc` whose path names the cloud image (its release note
 `/etc/cloud-release` and an empty GRUB fragment `/etc/grub.d/enable_cloud`, which no package owns,

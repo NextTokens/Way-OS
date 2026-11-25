@@ -538,18 +538,25 @@ WL_HARM_PASSES=3 WL_HARM_SECONDS=2 sh tests/way-engine/run.sh measure
 ```
 
 The variant is built in the Debian builder guest by default (`tools/kernel-builder.sh`), whose
-output holds the results and no build tree. The `W=1` and Clippy passes run make in a build tree,
-which only the development mode keeps on this machine; nothing boots its output:
+output holds the results and no build tree. The `W=1` pass runs make in a build tree, which only
+the development mode keeps on this machine; nothing boots its output:
 
 ```sh
 export WL_KERNEL_BUILDER=host-development
 DEV_OUT=$(sh tools/kernel-variant.sh engine)   # local/build/kernel-engine
 sh tools/kernel-variant.sh --make "$DEV_OUT" W=1 drivers/way/engine/
-sh tools/kernel-variant.sh --make "$DEV_OUT" W=1 CLIPPY=1 drivers/way/engine/
 ```
 
+Kernel Clippy has no accepted route today. Kbuild turns it on only for `CLIPPY=1` given on make's
+command line; `tools/build-kernel.sh` passes on no make variable but `M=`, `V=` and `W=` and
+refuses the others (`make argument CLIPPY=1: only M=, V= and W= are passed on`), and it runs make
+with an environment of its own (`env -i` with a fixed list), so `CLIPPY` set by the caller does not
+reach Kbuild either. The host Clippy of the engine's logic files runs in
+`sh hosttests/way-engine/run.sh` (above).
+
 The 35 host tests and host Clippy passed with Rust 1.93.1. The kernel image and modules built;
-`W=1` and kernel Clippy produced no warnings. The guest functional test reported `run-vm: PASS`
+`W=1` and kernel Clippy produced no warnings (in the unit's run, before `tools/build-kernel.sh`
+held make's arguments to `M=`, `V=` and `W=`). The guest functional test reported `run-vm: PASS`
 with 21 models, 2,108 golden cases and 47 malformed files at slices 4096, 0 and 1.
 There were no mismatches, kernel warnings or engine log messages. Signal interruption is
 intentionally skipped at slice 0, which disables the interruption hook too.

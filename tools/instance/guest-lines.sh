@@ -127,7 +127,11 @@ guest_lines_check() {
     # the guest printed them (a guest line may hold a time stamp of a record it quotes).
     guest_from=$(sed -n "${guest_commit_at}s/	.*//p" "$guest_work.map")
     guest_upto=$(sed -n "$((guest_commit_at + guest_begin_at))s/	.*//p" "$guest_work.map")
-    sed -n "$((guest_from + 1)),$((guest_upto - 1))p" "$guest_work.txt" > "$guest_work.test"
+    # None when WAY-KMSG-BEGIN is the line after the commitment (sed would print the first line
+    # of an inverted range).
+    : > "$guest_work.test"
+    [ "$((guest_from + 1))" -gt "$((guest_upto - 1))" ] ||
+        sed -n "$((guest_from + 1)),$((guest_upto - 1))p" "$guest_work.txt" > "$guest_work.test"
     # Exactly n lines for a line given n times.
     guest_checked=0 guest_wrong=''
     guest_counts=$(printf '%s\n' "$guest_want" | awk 'NF { if (!($0 in n)) order[++k] = $0; n[$0]++ }

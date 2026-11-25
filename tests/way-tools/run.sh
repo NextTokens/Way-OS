@@ -4134,7 +4134,8 @@ expect 0 "$status" "a program and its libraries copied from the selected tool ro
 # The helper itself, on a probe suite of its own (guest_lines_probe below), fails a run folder
 # that was there before the boot or that an earlier boot passed on, one that is a symbolic link,
 # is not named as the runner names its own or by another process's PID, "results in <run>/.",
-# a console with a second link, a guest line found more often than given, a failure marker in
+# a console with a second link, a guest line found on a console whose WAY-KMSG-BEGIN follows
+# the commitment at once (no test output), a guest line found more often than given, a failure marker in
 # the middle of a line, guest lines out of order, a console without the hand-over, with an end
 # line that does not open the commitment or gives the test's status as not 0, the guest's lines
 # only outside the test's output, a run of tools/run-vm.sh without this invocation's record of
@@ -4727,6 +4728,7 @@ truncated) sed '1s/.$//' "$r/this-boot" > "$r/lines"; frame "$r/lines" > "$conso
 echoed) printf '%s\n' 'WAY-BOOT kernel=stand-in' > "$r/boot-lines"; frame "$r/boot-lines" > "$console"; cat "$r/this-boot" ;;
 badsecret) frame "$r/this-boot" 0 another > "$console" ;;
 badstatus) frame "$r/this-boot" 1 > "$console" ;;
+adjacent) : > "$r/none"; frame "$r/none" > "$console" ;;
 outregion) : > "$r/none"; frame "$r/none" | sed "/^WAY-KMSG-BEGIN\$/r $r/guest-lines" > "$console" ;;
 crlf) frame "$r/this-boot" | sed 's/$/\r/' > "$console" ;;
 *) frame "$r/this-boot" > "$console" ;;
@@ -4937,6 +4939,11 @@ guest_lines_probe instance pass 1 'WAY-PROBE ok first
 WAY-PROBE ok first'
 [ "$got" = 'status 1, 0 PASS, 1 FAIL' ] || sed 's/^/way-tools:   /' "$root/suite.err" | head -n 5
 expect 'status 1, 0 PASS, 1 FAIL' "$got" "tools/instance/guest-lines.sh instance: fails a guest line given twice on a console that holds it once (stand-in runner: pass)"
+# A console whose WAY-KMSG-BEGIN follows the commitment at once holds no test output: not even
+# WAY-KMSG-BEGIN itself, which an inverted range of lines would give.
+guest_lines_probe instance adjacent 1 'WAY-KMSG-BEGIN'
+[ "$got" = 'status 1, 0 PASS, 1 FAIL' ] || sed 's/^/way-tools:   /' "$root/suite.err" | head -n 5
+expect 'status 1, 0 PASS, 1 FAIL' "$got" "tools/instance/guest-lines.sh instance: finds no test output on a console whose WAY-KMSG-BEGIN follows the commitment at once (stand-in runner: adjacent)"
 
 # The two rules of a new run folder that no stand-in runner can reach, on guest_run_new itself: a
 # folder named by the runner's own PID that was there before the boot (the PID given again), and

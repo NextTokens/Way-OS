@@ -83,7 +83,13 @@ unset toolroot_cmdline toolroot_default_path toolroot_path \
     toolroot_py_has_libc toolroot_py_has_py toolroot_py_pkg \
     toolroot_py_bdir toolroot_py_libs toolroot_py_ddir toolroot_py_dir \
     toolroot_py_bin toolroot_py_loader toolroot_py_obj toolroot_py_list \
-    toolroot_py_lib toolroot_py_arrow toolroot_py_path
+    toolroot_py_lib toolroot_py_arrow toolroot_py_path \
+    toolroot_root toolroot_first toolroot_bb toolroot_bb_dir toolroot_hdr toolroot_file \
+    toolroot_what toolroot_prog_real toolroot_phoff toolroot_phnum toolroot_ph toolroot_interps \
+    toolroot_ioff toolroot_isize toolroot_loader toolroot_named toolroot_want toolroot_shown \
+    toolroot_ldir toolroot_phys toolroot_sealed toolroot_rel toolroot_seal_loc toolroot_seal_ld \
+    toolroot_seal_prog toolroot_new toolroot_old toolroot_sum toolroot_text toolroot_byte \
+    toolroot_gconv
 
 # toolroot_in_builder_guest: tools/builder-guest.sh's test, run only when the tree has it and the
 # payload's token is on the kernel command line (shell builtins up to there, as off a guest).

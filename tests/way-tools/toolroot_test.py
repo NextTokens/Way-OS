@@ -4377,7 +4377,9 @@ class ToolJailStructuralTest(unittest.TestCase):
         (fx_g / 'usr/bin').mkdir(parents=True)
         (fx_g / 'usr/lib/L\n').mkdir(parents=True)
         fx_gout.mkdir(parents=True)
-        _copy_entry(real_root / 'usr/bin/x86_64-linux-gnu-readelf', fx_g / 'usr/bin/x86_64-linux-gnu-readelf')
+        # The real readelf re-targeted to FX_G's own copied loader (a plain copy names the real
+        # root's loader, which the own-loader check refuses as a moved root's program).
+        adopt_root_programs(fx_g, ['usr/bin/x86_64-linux-gnu-readelf'])
         for pat in ('libctf-nobfd.so.0*', 'libz.so.1*', 'libzstd.so.1*', 'libsframe.so.1*'):
             for lib in (real_root / 'usr/lib/x86_64-linux-gnu').glob(pat):
                 _copy_entry(lib, fx_gout / lib.name)

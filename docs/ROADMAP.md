@@ -132,7 +132,7 @@ Exit condition for the first release:
 - Rotation and revocation are exercised on a release candidate.
 - Checksums, signatures and a bill of materials are published with the image.
 
-Where it stands: Two builds of an image are compared bit for bit: byte-identical for the standard image on both bases and for the Secure Boot image on the earlier base (the Secure Boot and agentic images do not build on Debian yet); signing, rotation and revocation tooling tested with test keys; the tools to package, sign and verify a download; kernel builds that do not depend on where the folders are. For the Debian base the package source is pinned by the digest of each signed index (merged). No release keys, versioning or hosting yet.
+Where it stands: Two builds of an image are compared bit for bit: byte-identical for the standard image on both bases and for the Secure Boot image on the earlier base (the Secure Boot and agentic images now build on Debian alone; this page records no two-build comparison of them there); signing, rotation and revocation tooling tested with test keys; the tools to package, sign and verify a download; kernel builds that do not depend on where the folders are. For the Debian base the package source is pinned by the digest of each signed index (merged). No release keys, versioning or hosting yet.
 
 ### Goal 6: updates after installation
 

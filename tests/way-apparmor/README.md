@@ -95,7 +95,7 @@ built with it (`python3 tests/way-image/product_kernel_test.py`, case "fault inj
 
 ## The layer guard's control (heavy lane)
 
-    flock local/locks/lane-heavy.lock sh tests/way-apparmor/guard.sh    # WL_INSTANCE_DIST=ubuntu|debian
+    flock local/locks/lane-heavy.lock sh tests/way-apparmor/guard.sh    # the Debian base (WL_INSTANCE_DIST=debian)
 
 One instance run of `guard/run.sh` on the instance kernel and the base's prepared disk, for the
 guard of the desktop layer's package install

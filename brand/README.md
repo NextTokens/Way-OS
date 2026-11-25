@@ -42,15 +42,13 @@ viewer and the desktop's own loader show.
 
 ## What an image gets
 
-Two packages, made for one base at a time by `brand.py [--base ubuntu|debian] stage` (the tree's
-base selector; `ubuntu`, the earlier base, when none is given). They are built on the build
-machine with its `dpkg-deb`, owned by root, every time at `SOURCE_DATE_EPOCH`, so two stagings of
-one commit give the same bytes. Which base's packages an image build installs is the image
-build's choice (`image/build.sh`); on the earlier base they are installed in the builder guest by
-the image's package step with the package list (`image/packages/own.list`, one solver run) and
-finished by `image/brand.sh`.
-
-On both bases:
+Two packages, made for the Debian base by `brand.py --base debian stage` (the tree's base
+selector; there is no default, and `--base ubuntu`, the retired earlier base, is refused). They
+are built with `dpkg-deb`, owned by root, every time at `SOURCE_DATE_EPOCH`, so two stagings of
+one commit give the same bytes. The image build (`image/build.sh`) stages the brand's sources
+for the Debian builder guest, which builds both packages there with Debian's own `python3` and
+`dpkg-deb` from the archive snapshot and installs them in its target root
+(`image/debian/brand.sh`).
 
 - **`waylinux-brand`**: the mark as `waylinux-logo` in the `hicolor` sizes 16 to 512 and
   scalable, `waylinux-logo-text` and `waylinux-logo-text-dark` (the wordmark; GNOME's About page
@@ -63,20 +61,20 @@ On both bases:
   choice) would mean fetching and building third-party source, which needs the owner's
   approval; the diversion gives the same result without it.
 
-What differs per base (`BASES` in `brand.py`):
+What the packages are on the base (`BASES` in `brand.py`):
 
-| | Ubuntu 26.04 LTS (the earlier base) | *Debian* 13 |
-|---|---|---|
-| `waylinux-brand` replaces (conflicts with, replaces) | the distributor's wallpaper, settings and text-splash packages | `desktop-base`, the package of *Debian*'s artwork (wallpaper, lock and login backgrounds, the loader's background, vendor logos) |
-| ... and provides | the wallpaper package's name (the distributor's `gnome-shell` depends on it) and `plymouth-theme` | `desktop-base` (*Debian*'s `gnome-control-center` depends on that name) |
-| alternative registered by its `postinst`, removed by its `prerm` | `default.plymouth`: the Plymouth theme `waylinux` | `vendor-logos`: `/usr/share/images/vendor-logos` points at the brand's folder `/usr/share/waylinux/vendor-logos`, which holds the mark and the wordmark under the file names *Debian*'s packages read there (the login screen's logo among them) |
-| boot splash | the Plymouth theme `waylinux` | none |
-| settings override | also no overview at start-up (`start-in-overview`, a key of that base's shell) | without that key (GNOME 48's shell has none) |
-| how they are diverted | `dpkg-divert --rename`: the package ships the files at their own paths | without rename (`divert_copy()` in `brand.py`): the package ships them at a private path (`/usr/share/waylinux-base-files/live/`); its preinst copies each live original aside and adds the diversion, its postinst puts our copy over the live file atomically, its prerm puts the original back atomically before the diversion is removed. No live file is ever absent, during an install, an upgrade, a removal, or after one that failed. A diversion whose saved original is lost (a damaged system) is never acted on: each step refuses, keeps it, and names the repair (`apt-get install --reinstall base-files`; for `/etc/issue` and `/etc/issue.net`, configuration files of `base-files`, with `-o Dpkg::Options::=--force-confmiss`) |
-| identity files diverted and written | `os-release`, `lsb-release`, `issue`, `issue.net`, `legal`, the message-of-the-day header and help text | `os-release`, `issue`, `issue.net`, `motd`, and dpkg's `origins/default`, which points at the project's own vendor record `/etc/dpkg/origins/waylinux` (`Vendor`, `Vendor-URL` and `Bugs` from `brand.conf`, `Parent: Debian`) |
-| `os-release` | `ID_LIKE="ubuntu debian"`, `UBUNTU_CODENAME` | `ID_LIKE=debian`, no codename key |
-| attribution | `/etc/legal` | `/etc/motd`: "WayLinux is not affiliated with or endorsed by Debian. Debian is a registered trademark owned by Software in the Public Interest, Inc." (the disclaimer and the notice of *Debian*'s trademark policy) |
-| dpkg `path-exclude` | the distributor's logos from `base-files`, its dock panel and session mode | none |
+| | *Debian* 13 |
+|---|---|
+| `waylinux-brand` replaces (conflicts with, replaces) | `desktop-base`, the package of *Debian*'s artwork (wallpaper, lock and login backgrounds, the loader's background, vendor logos) |
+| ... and provides | `desktop-base` (*Debian*'s `gnome-control-center` depends on that name) |
+| alternative registered by its `postinst`, removed by its `prerm` | `vendor-logos`: `/usr/share/images/vendor-logos` points at the brand's folder `/usr/share/waylinux/vendor-logos`, which holds the mark and the wordmark under the file names *Debian*'s packages read there (the login screen's logo among them) |
+| boot splash | none |
+| settings override | no `start-in-overview` key (GNOME 48's shell has none) |
+| how they are diverted | without rename (`divert_copy()` in `brand.py`): the package ships them at a private path (`/usr/share/waylinux-base-files/live/`); its preinst copies each live original aside and adds the diversion, its postinst puts our copy over the live file atomically, its prerm puts the original back atomically before the diversion is removed. No live file is ever absent, during an install, an upgrade, a removal, or after one that failed. A diversion whose saved original is lost (a damaged system) is never acted on: each step refuses, keeps it, and names the repair (`apt-get install --reinstall base-files`; for `/etc/issue` and `/etc/issue.net`, configuration files of `base-files`, with `-o Dpkg::Options::=--force-confmiss`) |
+| identity files diverted and written | `os-release`, `issue`, `issue.net`, `motd`, and dpkg's `origins/default`, which points at the project's own vendor record `/etc/dpkg/origins/waylinux` (`Vendor`, `Vendor-URL` and `Bugs` from `brand.conf`, `Parent: Debian`) |
+| `os-release` | `ID_LIKE=debian`, no codename key |
+| attribution | `/etc/motd`: "WayLinux is not affiliated with or endorsed by Debian. Debian is a registered trademark owned by Software in the Public Interest, Inc." (the disclaimer and the notice of *Debian*'s trademark policy) |
+| dpkg `path-exclude` | none |
 
 Every address in the identity files (`os-release`, the vendor record) is the project's own, from
 `brand.conf`; where an image names *Debian*, the word stands on its own, never joined or hyphenated
@@ -108,4 +106,4 @@ screen's logo) and must.
 The logo concept and palette (A and the palette are built), the asset terms above, the project's
 home address (`HOME_URL`; today the repository's planned public address, where nothing is
 published yet; the vendor record's `Vendor-URL` and `Bugs` follow it), the attribution wording in
-`/etc/legal` and `/etc/motd`, and whether to keep `UBUNTU_CODENAME` (kept, not shown). See the investigation's section 6.
+`/etc/motd`. See the investigation's section 6.

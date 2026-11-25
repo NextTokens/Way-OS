@@ -80,8 +80,9 @@ network-manager`, from Debian's `main` through the base's pinned snapshot only),
 recommended packages. The account is the base's own: `account.sh` reads `.way-base`
 (`WL_INSTANCE_USER`), or, on the default base, which has none, the default user of the image's
 own cloud-init configuration; no payload or test of the desktop layer, the way-desktop and
-way-prompt suites and the SAK walk names an account (other suites still do: `image/builder.sh`,
-`tests/way-auditload`, `tests/way-phrase`, `tests/way-redteam5`). GDM's file is the one that
+way-prompt suites and the SAK walk names an account (other suites still do:
+`tests/way-auditload`, `tests/way-phrase`, `tests/way-redteam5`; the earlier base's
+`image/builder.sh`, which named one too, left the tree with that base). GDM's file is the one that
 base's GDM reads: Debian's `/etc/gdm3/daemon.conf`, Ubuntu's (patched) `/etc/gdm3/custom.conf`.
 It sets automatic login, `WaylandEnable=true` and `XorgEnable=false`.
 

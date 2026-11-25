@@ -14,7 +14,7 @@ system headers alone, linked with none of the project's objects, and served by t
 - A C compiler (`cc`), `make`, binutils (`nm`) and coreutils (`realpath`, `comm`, `sort`).
 - The unpacked tool root, `local/toolroot-debian` (made by `sh tools/fetch-toolroot.sh`, which unpacks
   distribution packages and installs nothing). The broker it builds (`services/broker/Makefile`
-  as the image's `image/ask-build.sh` runs it, `TEST_MOCK=0`, and its test build with the mock
+  as the image's `image/guest-build.sh` runs it in the builder guest, `TEST_MOCK=0`, and its test build with the mock
   provider, `TEST_MOCK=1`) compiles against `<curl/curl.h>` from
   `local/toolroot-debian/usr/include/<triple>/` and links `-lcurl` from `local/toolroot-debian/usr/lib/<triple>/`
   (package `libcurl4-openssl-dev`). At run time the broker loads the host's own `libcurl.so.4`.

@@ -21,12 +21,12 @@ From the repository root, after preparing the desktop base documented in
 [way-instance.md](way-instance.md):
 
 ```sh
-mkdir -p local/tmp/way-secureboot
-export TMPDIR=$PWD/local/tmp/way-secureboot
+mkdir -p local/tmp/way-secureboot-debian
+export TMPDIR=$PWD/local/tmp/way-secureboot-debian
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export WL_KERNEL_SRC=$PWD/linux
-sh image/secureboot/build.sh   # prepares keys if needed; builds and signs local/build/kernel-secureboot first
+sh image/secureboot/build.sh   # prepares keys if needed; hands the build to image/secureboot/build-debian.sh
 sh tests/way-secureboot/run.sh
 WAY_SECUREBOOT_MODE=uefi sh tests/way-secureboot/run.sh
 WAY_SECUREBOOT_MODE=bios sh tests/way-secureboot/run.sh
@@ -35,7 +35,7 @@ sh tests/way-secureboot/regressions.sh
 sh tests/way-image/run.sh
 ```
 
-`prepare.sh` generates short-lived test keys in `local/tmp/way-secureboot/keys/`.
+`prepare.sh` has short-lived test keys issued in a builder guest into `local/tmp/way-secureboot-debian/keys/`.
 They persist for the corresponding test build, so rebuilding an image does not
 silently change its trust anchors. To rotate them, remove that private scratch
 directory and rebuild the kernel, modules, image and test fixtures together.
@@ -56,7 +56,7 @@ for the default one, `local/build/kernel-secureboot-<hash of the scratch path>`
 for any other. Its stamp includes the scratch's project certificate, module key
 and signing fragment, so new keys rebuild and re-sign it.
 
-The output is `local/build/way-secureboot/way-test.qcow2`, with SHA-256, a staged
+The output is `local/build/way-secureboot-debian/way-test.qcow2`, with SHA-256, a staged
 binary manifest and public key fingerprints alongside it. Installation uses the
 unchanged `image/install.py` regular-file/blank-disk checks. Each boot makes a new
 private OVMF variable file and software TPM state directory beside its serial log.
@@ -64,13 +64,16 @@ The emulator is an ordinary user process using private UNIX sockets; it is stopp
 by its exact PID when that VM ends. Its copied executable avoids the host's
 path-specific swtpm confinement without altering any host security settings.
 
-The only change to the existing image builder is optional `WL_IMAGE_SCRATCH` and
-`WL_IMAGE_OUT` paths, allowing independent staging without overwriting the BIOS
-unit's work. Defaults preserve the existing recipe. The secure variant signs the
-kernel, runs the ordinary installer, then adds EFI files in the builder VM. It
-extracts the ESP files from a private raw disk using mtools, signs them outside
-the guest, and converts the completed disk back to standalone qcow2. No host disk
-is mounted or passed to an installer.
+The Secure Boot image is built by `image/secureboot/build-debian.sh` on the fresh-root builder
+(`image/debian/builder.sh`), with its own `WL_IMAGE_SCRATCH` and `WL_IMAGE_OUT` so that it does
+not overwrite the standard image's work. Everything of the boot chain is made in the builder
+guest with Debian's tools from the pinned snapshot (`image/secureboot/debian-loader.sh`): the
+kernel and systemd-boot signed, the UKI assembled by ukify with Debian's stub and signed, and the
+firmware files made from Debian's OVMF. Nothing is signed on this machine: the guest makes the
+disk final, and the host only copies bytes, converts the container and checks that each signed
+file on the disk is the one the guest signed (`image/secureboot/guest-signed.py`). No host disk
+is mounted or passed to an installer. (The earlier base's builder, which signed the ESP files
+outside the guest, left the tree with that base.)
 
 ## Boot chain and enforcement
 
@@ -235,14 +238,14 @@ owner.
 
 Still stand-ins: the keys, which are test keys made for the run; the software TPM;
 and one seat (concurrent seats do not exist, [way-seats.md](way-seats.md)). No longer stand-ins: the image is staged by
-`image/build.sh` as the product, with no mock provider (`image/ask-build.sh` builds
-the AI programs with `TEST_MOCK=0` and `image/product_ai_check.py` refuses a test
+`image/build.sh` as the product, with no mock provider (`image/guest-build.sh` builds
+the AI programs with `TEST_MOCK=0` in the builder guest and `image/product_ai_check.py` refuses a test
 double); it carries the project's proposed brand instead of the distribution's,
-checked when it is built (`image/brand-check.py`, run by `image/secureboot/build.sh`);
+checked when it is built (`image/brand-check.py`, run by `image/secureboot/build-debian.sh`);
 and the audit collector follows an anchored checkpoint with a TPM-signed quote
 (a quote that fails leaves the checkpoint unquoted; [way-auditlog.md](way-auditlog.md),
 "Signed quotes"). `image/secureboot/build.sh`
-refuses a base other than the earlier one. Kernel debug/configuration data can contain build
+refuses a base other than Debian, the earlier one by name. Kernel debug/configuration data can contain build
 paths; the path check in [way-reprobuild.md](way-reprobuild.md) is required
 before publication. No hardware or host
 Secure Boot enrollment is authorized by these scripts or tests.

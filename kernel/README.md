@@ -191,14 +191,14 @@
   and `tests/way-sak/image-guard.sh` read packed configurations that way (the kernel tree's
   `extract-ikconfig` writes temporary files into the host's `/tmp`). It runs wherever a kernel enters a
   product: in `image/build.sh` on the kernel it packs (the standard, agentic, Secure Boot and
-  release images all go through it), in `image/secureboot/build.sh` on the signed kernel that
-  replaces the packed one, and in `tools/release/resign-image.py` on the kernel it takes from
+  release images all go through it), in `image/secureboot/build-debian.sh` on the kernel signed in
+  the builder guest, which replaces the packed one, and in `tools/release/resign-image.py` on the kernel it takes from
   the image it is given and re-signs. A UKI is checked once it is finished, with `--uki <uki>
   <kernel>`: its one `.linux` section must be byte for byte the kernel already checked for that
-  image, which must pass. That runs in `image/secureboot/sign-disk.py` on the UKI the builder
-  guest assembled, as it comes off the finished image, against the signed kernel
-  `image/secureboot/build.sh` checked (the release image is built from that image); in
-  `tools/release/resign-image.py` on the release UKI around the kernel it re-signed; and on the
+  image, which must pass. That runs in `image/secureboot/guest-signed.py` on both UKI slots of the
+  Secure Boot image (`EFI/Linux/way.efi`, `way-previous.efi`), read from the finished disk, against
+  the signed kernel `image/secureboot/build-debian.sh` checked (the release image is built from that
+  image); in `tools/release/resign-image.py` on the release UKI around the kernel it re-signed; and on the
   test UKIs that stand for a product one (`tests/way-release/quote.sh` and `permissive.py`,
   `tests/way-secureboot/build-probes.sh`, `tests/way-auditquote/secureboot.sh` and
   `secureboot-replay.py`). Host test: `python3 tests/way-image/product_kernel_test.py`.

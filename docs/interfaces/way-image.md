@@ -12,12 +12,16 @@ one boot path to exercise. The installer accepts only standalone qcow2 regular
 files inside `local/`, rejects symlinks, hardlinks, backing chains and nonblank
 targets, and requires equal virtual sizes. It never accepts `/dev/*`.
 
-This document describes the image built on the old base, Ubuntu 26.04 LTS user space (the
-instance's base, [way-instance.md](way-instance.md)), which decision 15 of
-[../DECISIONS.md](../DECISIONS.md) keeps as the baseline; the published system is to be built from
-Debian 13 (decision 10). The standard image now also builds on Debian 13 by the same pipeline
-("The Debian base", the last section); the Secure Boot and agentic images build on the old base
-only.
+Every image is built on Debian 13 (decision 10): the standard, Secure Boot, release and agentic
+images, by the fresh-root builder `image/debian/builder.sh` ("The Debian base", the last
+section, and the builder's own header). The sections before it record the image as it was built
+on the earlier base, Ubuntu 26.04 LTS user space, which decision 15 of
+[../DECISIONS.md](../DECISIONS.md) kept as the baseline until it left the tree. The files of that
+base those sections name left the tree with it: `image/builder.sh`, `image/archive.sh`,
+`image/brand.sh`, `image/brand-stage.sh`, `image/ask-build.sh`, `image/guest/boot-purge.sh`,
+`image/guest/way-boot.pref`, the lists `image/packages/*.list`, `image/secureboot/builder.sh`,
+`sign.sh` and `sign-disk.py`, and `tools/instance/image.env`. A behaviour those sections
+describe holds on Debian only as the last section says.
 
 ## Build, install and run
 
@@ -25,8 +29,8 @@ From the repository root, using the existing tool root, pinned base image and
 prepared `desktop` instance described in [way-instance.md](way-instance.md):
 
 ```sh
-mkdir -p local/tmp/way-image
-export TMPDIR=$PWD/local/tmp/way-image
+mkdir -p local/tmp/way-image-debian
+export TMPDIR=$PWD/local/tmp/way-image-debian
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 export WL_KERNEL_SRC=$PWD/linux
@@ -93,7 +97,7 @@ repository when needed. The base desktop contains the other dependencies.
 Host staging downloads no source, installs nothing, and runs no guest binary.
 The final rootless conversion flattens the successful overlay, so the resulting
 medium has no backing file. The image, manifest and SHA-256 are under
-`local/build/way-image/`; builder logs are under `local/tmp/way-image/` and the
+`local/build/way-image-debian/`; builder logs are under `local/tmp/way-image-debian/` and the
 instance run directory printed by the builder. `--stage-only` prepares the
 guest installer without booting it.
 
@@ -101,14 +105,14 @@ To install manually, create a **12 GiB blank virtual disk** of the same size as
 the medium, then run:
 
 ```sh
-qemu-img create -f qcow2 local/build/way-image/installed.qcow2 12G
-python3 image/install.py local/build/way-image/way-test.qcow2 \
-    local/build/way-image/installed.qcow2
-mkdir -p local/tmp/way-image/console
+qemu-img create -f qcow2 local/build/way-image-debian/installed.qcow2 12G
+python3 image/install.py local/build/way-image-debian/way-test.qcow2 \
+    local/build/way-image-debian/installed.qcow2
+mkdir -p local/tmp/way-image-debian/console
 WL_INSTANCE_DISK_BOOT=1 WL_INSTANCE_CONSOLE=1 WL_INSTANCE_DISPLAY=1 \
 WL_VM_MEMORY=3072 WL_VM_SECONDS=900 sh tools/instance/boot.sh way-image-console \
-    "$PWD/local/build/way-image/installed.qcow2" \
-    "$PWD/local/tmp/way-image/console/serial.log"
+    "$PWD/local/build/way-image-debian/installed.qcow2" \
+    "$PWD/local/tmp/way-image-debian/console/serial.log"
 ```
 
 `WL_INSTANCE_DISK_BOOT=1` is an additive instance-runner option. It omits
@@ -207,7 +211,10 @@ are recorded PCR observations, not signed TPM quotes.
 
 ## The root's packages
 
-The distribution, archive snapshot and packages named in this section are those of the old base.
+The distribution, archive snapshot, packages and builder files named in this section are those of
+the earlier base, which left the tree (see the start of this document); Debian's lists are
+`image/packages/debian/*.list`, its environment file `tools/instance/debian/image.env` and its
+builder `image/debian/builder.sh` ("The Debian base").
 
 The image is still made on the distribution's cloud image (the builder guest's own
 disk), but its packages are this project's list: `image/packages/preview.list` names
@@ -331,9 +338,10 @@ row, compiled by the recorded Debian compilers (`docs/interfaces/way-linkpolicy.
 file's hash admits no program there. The agentic image on the Debian base is the standard image's fresh root with one step more: the payload's `agentic/` folder makes the guest build compile its two programs, and the builder's `agentic` step (`image/debian/builder.sh`) checks them in the guest build's record and installs the package into the target root (`services/agentic/install-guest.sh --image`) before the guest makes the disk final; without that folder the step does nothing. Its files are staged from the bytes of the commit the manifest names (`git show <commit>:<path>`), never the working tree's; the step checks the installer and every staged file by digest before the installer runs, and the image check, told by its caller that this is the agentic image (`--agentic`: without it a disk carrying the package's manifest or either program is refused; with it the manifest, both programs and their rows are required), compares each installed file at the package's paths, and `/etc/way/agentic-manifest`, with that commit's bytes and refuses any other file in the package's folders. The comparison of compiler records shows which toolchain
 made a file, not where it was made: the place is shown by the record the guest step writes. The kernel, its modules and its boot files are not
 programs of the policy: they come from the kernel build and are checked as `kernel/README.md` and
-`tools/preview-kernels.py` say. On the earlier base, until it leaves the tree, only the Ask
-programs are compiled in the guest (`image/ask-build.sh`) and the others are staged built, ours
-by their hash in the manifest. The Ask programs are built as the product (`TEST_MOCK=0`).
+`tools/preview-kernels.py` say. On the earlier base, before it left the tree, only the Ask
+programs were compiled in the guest (by its `image/ask-build.sh`) and the others were staged
+built, ours by their hash in the manifest. The Ask programs are built as the product
+(`TEST_MOCK=0`, `image/guest-build.sh`).
 `image/product_ai_check.py` judges them twice: in the guest right after they are built, and
 on the built image through `image/packages/check.py`. Its payload check runs in every image
 build. The AI setup helper `/usr/lib/way-image/way-ai-setup`, its client
@@ -429,8 +437,10 @@ packages (`linux-virtual` pulls a new `linux-image-*` with every kernel update),
 `grub-efi-amd64-signed` and `fwupd-signed` packages, whose upgrades re-install their signed
 loaders onto the ESP.
 
-**What is removed, and what holds it out.** `image/guest/boot-purge.sh`, run by
-`image/builder.sh` on our own kernel after its initrd is made, purges every installed package
+**What is removed, and what holds it out.** (The earlier base's account, as it was written;
+Debian's files are `image/debian/boot-purge.sh` and `image/debian/way-boot.pref`, "Decision 9 on
+the Debian base".) `image/guest/boot-purge.sh`, run by that base's `image/builder.sh` on our own
+kernel after its initrd is made, purges every installed package
 of the kernel set (`linux-image-*`, `linux-modules-*`, `linux-main-modules-*`, `linux-headers-*`,
 the `linux-generic*`/`linux-virtual*` meta packages and the like) and of the loader set
 (`shim-signed`, `grub-efi-amd64-signed`, `fwupd-signed`, ...), after `apt-get -s` shows the purge
@@ -809,10 +819,10 @@ the loosened limit, and across a window's turn up to twice 400 lines can pass in
 second; that is part of the cost. An
 audit daemon (or journald's audit transport) remains the fuller answer: every record kept,
 the kernel log and its limiter out of the path (the owner's follow-up).
-Where it is written: `GRUB_CMDLINE_LINUX` in `image/builder.sh` (the standard and agentic
-images, both of GRUB's entries) and the UKI's embedded command line in
-`image/secureboot/builder.sh` (the Secure Boot and release images; the release path keeps the
-UKI's `.cmdline` as built). Measured values it changes: GRUB's measurement of the `linux`
+Where it is written: `GRUB_CMDLINE_LINUX` in `image/debian/builder.sh` (the standard and
+agentic images, both of GRUB's entries) and the UKI's embedded command line in
+`image/secureboot/debian-loader.sh` (the Secure Boot and release images; the release path keeps
+the UKI's `.cmdline` as built). Measured values it changes: GRUB's measurement of the `linux`
 command line (PCR 8) in the GRUB-booted images; the UKI's `.cmdline` section (PCR 11, measured
 by the stub) and so the UKI's own hash as the firmware or shim measures it, in the Secure Boot
 and release images; and every enrolled digest or expected value that rests on them (those
@@ -870,13 +880,15 @@ publication.
 ## The WayLinux brand and the build-time brand check
 
 This section describes the brand on the old-base image ("the distributor" is that base's), under
-the working name "WayLinux", which is not the settled public name (decision 13).
+the working name "WayLinux", which is not the settled public name (decision 13). The Debian
+image's brand is in "The Debian base" (its table's row "Brand") and `brand/README.md`.
 
 The image presents itself as WayLinux (all choices PROPOSED until the owner confirms them; one
-place, `brand/brand.conf`; see `brand/README.md`). `image/brand-stage.sh` builds two packages from
-`brand/` on the build machine. The image's package step installs them with the package list in
-one solver run (above), and `image/brand.sh` finishes the brand right after the desktop's
-settings database, before the kernel's initrd and GRUB's menu are made:
+place, `brand/brand.conf`; see `brand/README.md`). On the earlier base `image/brand-stage.sh`
+built two packages from `brand/` on the build machine, the image's package step installed them
+with the package list in one solver run (above), and `image/brand.sh` finished the brand right
+after the desktop's settings database, before the kernel's initrd and GRUB's menu were made
+(those files left the tree with that base):
 
 - `waylinux-base-files`: `os-release`, `lsb-release`, `issue`, `issue.net`, `legal` (the factual
   attribution) and the message-of-the-day header and help text. The distributor's copies are
@@ -886,8 +898,8 @@ settings database, before the kernel's initrd and GRUB's menu are made:
   build time, the Plymouth theme (default), the GSettings defaults (wallpaper, accent, Adwaita,
   login logo, no overview at start-up). The shipped command lines carry
   `quiet splash plymouth.ignore-serial-consoles`: GRUB's `GRUB_CMDLINE_LINUX_DEFAULT` in
-  `image/builder.sh` and the UKI's line in `image/secureboot/builder.sh`, the two places they are
-  built. With `splash`, the screen shows the theme instead of boot text until the login screen.
+  `image/debian/builder.sh` and the UKI's line in `image/secureboot/debian-loader.sh`, the two
+  places they are built today. With `splash`, the screen shows the theme instead of boot text until the login screen.
   Plymouth leaves the serial console alone: first boot asks its questions there
   (`way-firstboot.service`, `/dev/ttyS0`), and with `splash` alone Plymouth managed that console
   too and took keystrokes. The stack's walks lost the answer at a hidden "Repeat password:"
@@ -910,13 +922,12 @@ units that remove what they find: `brand`, `dress`, `identity` (this brand), `se
 (the preview root's removals) and `boot` (the preview kernels and boot chain; the seam for its
 kernel, boot-entry and signature rules). All five groups have landed with the preview stack. The standard, Secure Boot and agentic image
 builds and `tools/release/build-test-image.sh` run it strict: every group enforced, which is also
-what `--builder` means now. A package that a rule denies but that a kept package needs is an
-exact exception (`KEPT` in the script). It names its dependents and says why it shows nothing
-by itself, it is printed as kept, and it holds only while a dependent is installed. The four:
-- `libsnapd-glib-2-1`, needed by `libpipewire-0.3-modules` and `libwireplumber-0.5-0`;
-- `libwhoopsie0`, `libwhoopsie-preferences0` and `whoopsie-preferences`, needed by
-  `gnome-control-center`. Whether Settings' Privacy panel shows a row for them is a guest
-  point.
+what `--builder` means now. Its one profile is Debian's (`--base debian`; `--base ubuntu`, the
+retired earlier base, is refused): Debian's names beside the earlier vendor's, whose mark lists
+it keeps (`EARLIER_VENDOR_*` in the script) as what the Debian image must not show either. The
+earlier base had four exact exceptions, packages a rule denied but a kept package needed
+(`libsnapd-glib-2-1`, `libwhoopsie0`, `libwhoopsie-preferences0`, `whoopsie-preferences`); they
+left with it, and the Debian profile has none.
 
 The shell's mode file of the distributor's session (`modes/ubuntu.json` of
 `gnome-shell-common`) is path-excluded and removed, like the dock's Settings panel.
@@ -933,10 +944,14 @@ First boot now offers a second account with an initial password after the two AI
 
 ## The Debian base
 
-The standard image builds on Debian 13 by the same in-place pipeline: the builder guest's own
-pinned cloud image (the Debian base's `desktop` disk, `tools/instance/payloads/desktop`) is the
-root that is modified, then cleaned, archived, rebuilt and checked on the host. One selector
-chooses the base, as for the instance ([way-instance.md](way-instance.md), "Bases"):
+Every image builds on Debian 13 by the fresh-root builder (`image/debian/builder.sh`): the
+builder guest (the hash-pinned Debian cloud instance) installs the image's root fresh, from the
+pinned package list, onto an empty target drive whose partition table and file systems are this
+project's from the start (`image/debian/layout`), makes that disk final itself, and is thrown
+away; the host then only converts the container and checks the disk. The builder's header lists
+its steps in order. (The earlier in-place pipeline, which modified the builder guest's own cloud
+image, is what the sections above record.) One selector names the base, as for the instance
+([way-instance.md](way-instance.md), "Bases"):
 
 ```sh
 export WL_INSTANCE_DIST=debian
@@ -944,22 +959,24 @@ sh image/build.sh            # local/build/way-image-debian/way-test.qcow2
 sh tests/way-image/run.sh    # the walk, scratch local/tmp/way-image-debian
 ```
 
-With the selector unset, every file the build stages for the default base is what it was before
-(a staged payload of `main` and one of this change differ only in the three files the commit id
-makes: the manifest's `outer_commit` line, `kernel/repro-ids` and the `BUILD_ID` in
-`waylinux-base-files.deb`). The Secure Boot and agentic builders still refuse the selector and
-say which later unit moves them (the boot chain, B7; the agent set).
+The selector's default is debian, and `WL_INSTANCE_DIST=ubuntu`, the retired earlier base, is
+refused. When this section was first written the default was the earlier base and the Secure
+Boot and agentic builders refused the selector; since that base left the tree every builder is
+Debian's.
 
 ### What differs, and why
 
-| | Default base | Debian base |
+The table compares the Debian image with the earlier base's (its column records that base, whose
+files left the tree).
+
+| | Earlier base (retired) | Debian base |
 |---|---|---|
 | Builder disk | Ubuntu 26.04 cloud image + `desktop` layer | Debian 13 genericcloud image + `desktop` layer (`gnome-core`, no recommends) |
-| Guest steps | `image/builder.sh`, `image/archive.sh` | `image/debian/builder.sh`, `image/debian/archive.sh` (the same steps; the differences below) |
+| Guest steps | `image/builder.sh`, `image/archive.sh` (gone) | `image/debian/builder.sh`, `image/debian/archive.sh` (the fresh root: its steps in the builder's header) |
 | Package step | `image/packages/guest.py` | the same file, through `image/packages/debian/debian.py`, which replaces only what names the sources |
-| Lists | `image/packages/*.list` | `image/packages/debian/*.list` (below) |
+| Lists | `image/packages/*.list` (gone) | `image/packages/debian/*.list` (below) |
 | Package sources | one archive at the snapshot | Debian's archive and security archive at the pinned snapshot (`tools/instance/debian/archive-pins`), the host's check of the indexes passing for the build run; the image ships both entries disabled (`debian.sources`) |
-| Kernel and loader purge, APT pin | `image/guest/boot-purge.sh`, `way-boot.pref` | `image/debian/boot-purge.sh`, `image/debian/way-boot.pref` (`linux-image-*`, `linux-headers-*`, `linux-kbuild-*`; Debian's shim, signed GRUB, signed systemd-boot and helpers, the installer's netboot images: derived from the pinned archive, "Decision 9 on the Debian base"; `grub-cloud-amd64`, which depends on them, goes with them); `check.py --base debian` and `preview-kernels.py --pin` require that pin |
+| Kernel and loader purge, APT pin | `image/guest/boot-purge.sh`, `way-boot.pref` (gone) | `image/debian/boot-purge.sh`, `image/debian/way-boot.pref` (`linux-image-*`, `linux-headers-*`, `linux-kbuild-*`; Debian's shim, signed GRUB, signed systemd-boot and helpers, the installer's netboot images: derived from the pinned archive, "Decision 9 on the Debian base"; `grub-cloud-amd64`, which depends on them, goes with them); `check.py --base debian` and `preview-kernels.py --pin` require that pin |
 | Partitions | root, boot, BIOS, EFI | root, BIOS, EFI: `/boot` is a folder of the root file system (`reproducible.py` reads both layouts; `uuids --no-boot`, `normalize` with `-` for the boot archive) |
 | EFI partition | the cloud image's, FAT32 | Debian's is FAT16; after the purge it holds nothing, and a BIOS image does not use it, so the builder makes it again as FAT32 (what the normaliser and the readers of the built disk read) and does not mount it |
 | Root in `fstab` and GRUB | by label | the cloud image names root and EFI by partition id (`root=PARTUUID=`, from its GRUB settings), which the build replaces: root by its label in `fstab`, by its file system UUID in GRUB's entries (checked); the cloud image's GRUB settings and its EFI GRUB copy in `/boot/grub/x86_64-efi` go |
@@ -1140,12 +1157,12 @@ the output.
 The shipped image is not touched by any of it: the image walk checks the booted image's own timer
 set (`assert_shipped_timers`; host cases `tests/way-image/timer_set_test.py`): the trim timer, the
 cleaning of temporary files, dpkg's status backup, the manual pages' index and the file systems'
-scrub active (on the default base also anacron and log rotation), and masked only what the image
-masks on purpose (automatic package updates, no archive being enabled; on the default base also
-the distributor's news and firmware refresh). Neither base turns automatic security updates on.
+scrub active, and masked only what the image masks on purpose (automatic package updates, no
+archive being enabled; the walk knows Debian's set alone since the earlier base left). The image
+does not turn automatic security updates on.
 Two builds are compared by `tests/way-reprobuild/two-builds.sh` ([way-reprobuild.md](way-reprobuild.md)).
-The Secure Boot and agentic builders carry the same fix (the variable, and `image/builder.sh` in
-their guests) but were not built in the unit that made it: that their extra steps pass the guard
+The Secure Boot and agentic builders carried the same fix (the variable, and the earlier base's
+`image/builder.sh` in their guests, since gone) but were not built in the unit that made it: that their extra steps pass the guard
 and their two builds agree is not shown. The guard found
 the default base's `sysstat` timers armed by `sysstat.service` in the first build with it, before
 that unit joined the boot mask. What they

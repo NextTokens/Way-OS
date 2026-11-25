@@ -173,7 +173,8 @@ shim). That was a second way in when this project's kernel failed. It is gone, o
 - no hardware the distribution kernel drives and ours does not (the preview targets virtual
   machines; see the product kernel's hardware table in the release plan) can be used through it;
 - the distributor's ZFS modules, its headers and its kernel meta packages are gone, and an APT
-  pin (`image/guest/way-boot.pref`) refuses them and the distributor's Secure Boot loaders in
+  pin (`image/debian/way-boot.pref`, Debian's; the earlier base's `image/guest/way-boot.pref` left
+the tree with it) refuses them and the distributor's Secure Boot loaders in
   any later install or upgrade; installing one by hand with `dpkg -i` as root is still possible
   and would be a deliberate act, not an upgrade;
 - the distributor's signed firmware-update program goes with `fwupd-signed` (its EFI binary,

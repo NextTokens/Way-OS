@@ -261,8 +261,8 @@ variant must contain a UKI `.linux` section. The checker infers UKI coverage
 from the disk's `EFI/Linux` directory even when build markers are absent; a
 directory without a scanned `.linux` section fails. A complete UKI in another
 EFI location also selects UKI coverage. The stage's
-`secureboot-builder.sh` and the image output's `public-key-fingerprints`
-must agree and additionally require UKI coverage when present. A missing
+`secureboot/loader.sh` (staged by `image/secureboot/build-debian.sh`) and the image output's
+`public-key-fingerprints` must agree and additionally require UKI coverage when present. A missing
 required kernel or disagreement between those markers fails the scan.
 
 Each selected guest file and compressed input is limited to 256 MiB. Extracted

@@ -22,10 +22,10 @@ user network.
 | `tools/instance/egress.sh` | The runner's helper: start, the socket, the emulator's option, seal, stop, judge. |
 | `tests/way-egress/host_test.py` | The host suite (no guest, no network), run by `tests/way-tools/run.sh` (its part 14). |
 
-At this tree the lists are `debian` (`snapshot.debian.org` port 443, from `WL_ARCHIVE_URL` and
-`WL_ARCHIVE_SECURITY_URL` of `tools/instance/debian/image.env`) and `ubuntu`
-(`snapshot.ubuntu.com` port 443, from `WL_ARCHIVE_URL` of `tools/instance/image.env`):
-`python3 -I tools/egress-relay.py --print-list <list>` prints them. A pin file whose variable is
+At this tree the one list is `debian` (`snapshot.debian.org` port 443, from `WL_ARCHIVE_URL` and
+`WL_ARCHIVE_SECURITY_URL` of `tools/instance/debian/image.env`); the retired earlier base has
+none (its environment file left the tree, and `--print-list ubuntu` is refused):
+`python3 -I tools/egress-relay.py --print-list <list>` prints it. A pin file whose variable is
 not set once, as one plain quoted value, to an https address that names its host by a name
 (and not port 0) refuses the list, and the relay does not start. A run is bound to its base's
 list: the helper takes the base's word as the runner has it from its own selection

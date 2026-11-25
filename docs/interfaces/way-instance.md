@@ -115,15 +115,14 @@ executable whatever `chmod` or `git update-index --chmod=+x` said.
 
 Packages come from one place, on every base, by one contract. Every payload disk also
 carries `.way-apt-snapshot.sh`, the base's own step, and its values `.way-archive` (the
-`WL_ARCHIVE_*` of the base's environment file: `tools/instance/image.env` for the default
-base, `tools/instance/debian/image.env` for Debian; see "Bases"): a payload that installs
+`WL_ARCHIVE_*` of the base's environment file, `tools/instance/debian/image.env`; see
+"Bases"): a payload that installs
 packages runs `sh /way/payload/.way-apt-snapshot.sh` first (with `WL_INSTANCE_NET=1`), which
 makes the base's dated archive snapshot the instance's only package source and fetches its
 indexes, prints `WAY-ARCHIVE snapshot=<id>` when it has, and `WAY-ARCHIVE FAILED ...` (exit 1)
-when the snapshot service cannot be used. The default base's step is
-`tools/instance/guest/apt-snapshot.sh` (one archive, the image's keyring); Debian's is
-`tools/instance/debian/apt-snapshot.sh` (two archives, each under its one key, with
-`.way-apt-keyring.py` beside it). A payload must not name these files, nor `.way-base`,
+when the snapshot service cannot be used. The step is `tools/instance/debian/apt-snapshot.sh`
+(two archives, each under its one key, with `.way-apt-keyring.py` beside it); the earlier
+base's step and environment file left the tree with that base. A payload must not name these files, nor `.way-base`,
 itself. `tests/way-packages/run.sh` fails when a guest script installs packages without it.
 
 - Exit 0 for success. Print facts as `WAY-<TAG> ...` lines. A run fails, even if the exit

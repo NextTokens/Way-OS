@@ -20,7 +20,8 @@
 # starts only at 75% or below.
 set -eu
 unset CDPATH
-WL=$(cd -P -- "$(dirname -- "$0")/../.." && pwd -P)
+WL=$(CDPATH= cd -P -- "$(dirname -- "$0")/../.." && pwd -P && echo .)
+WL=${WL%?}; WL=${WL%?}
 cd "$WL"
 . "$WL/tools/debvm/common.sh"
 usage() { echo "usage: demonstrate.sh [--stage-only <new folder>]" >&2; exit 2; }

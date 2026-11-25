@@ -9,7 +9,8 @@
 # removed at the end).
 set -eu
 unset CDPATH
-WL=$(cd -P -- "$(dirname -- "$0")/../.." && pwd -P)
+WL=$(CDPATH= cd -P -- "$(dirname -- "$0")/../.." && pwd -P && echo .)
+WL=${WL%?}; WL=${WL%?}
 cd "$WL"
 fails=0
 ok() { echo "way-debvm host: ok   $*"; }

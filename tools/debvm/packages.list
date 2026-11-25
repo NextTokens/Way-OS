@@ -14,9 +14,7 @@
 # its firmware files in the builder guest, image/secureboot/debian-loader.sh), swtpm and
 # python3-pefile (the tool root's), gcc, rustc and cargo (the tool root's; product programs and
 # kernels are compiled in the builder guest), curl (tools/fetch-kernel.sh runs offline,
-# tools/instance/fetch-image.sh is not run), socat (tools/instance/screenshot.sh, which
-# tools/instance/run-instance.sh runs only for a payload's WAY-SCREENSHOT line; the one payload that
-# prints it, tools/instance/payloads/desktop-check, is run by hand, never by a step of steps.tsv).
+# tools/instance/fetch-image.sh is not run).
 python3 python3 tools/fetch-toolroot.sh image/build.sh
 python3-cryptography cryptography tools/release/signatures.py tools/key-absent.py tools/preview-kernels.py
 sbsigntool sbverify tools/release/release.py tests/way-release/host.py
@@ -35,3 +33,4 @@ zstd zstd tools/check-sources.py tools/bundle-sources.py
 openssh-client ssh-keygen tools/preview/sign tests/way-tools/preview.sh tests/way-tools/publish_check_test.py
 kmod depmod tools/instance/mk-modules.sh
 iproute2 ip tools/debvm/provision.sh tools/instance/debian/apt-snapshot.sh
+socat socat tools/instance/screenshot.sh

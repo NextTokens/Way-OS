@@ -887,27 +887,12 @@ class HostLoaderTest(unittest.TestCase):
         # process it starts is the root's until it runs another program.
         opened = traced_opens(log, lambda path: path.startswith(f'{REAL}/') and not path.startswith(f'{REAL}/host-run/'))
         opened = [path for path in opened if 'gconv' in path]
+        # The module loaded is the root's (GCONV_PATH is searched first; the C library's built-in
+        # folder, Debian's, is the machine's and is still read after it: tools/toolroot-loader.py).
         self.assertIn(f'{REAL}/{loader.LOADER_LIBS}/gconv/ISO8859-1.so', opened)
         for path in opened:
-            self.assertTrue(path.startswith(f'{REAL}/{loader.LOADER_LIBS}/gconv/'), path)
-
-    @unittest.skipUnless(REAL_GCC.is_file() and (REAL / loader.LOADER_LIBS / 'gconv/ISO8859-1.so').is_file(),
-                         'no Debian tool root with a [host-loader] section (run sh tools/fetch-toolroot.sh)')
-    def test_roots_c_library_has_no_machine_charset_modules(self):
-        # Without GCONV_PATH a program on the root's C library has the character sets the library
-        # builds in and no other (its default module folder and cache name no file); with it, the
-        # root's modules.
-        data = (REAL / loader.LIBC).read_bytes()
-        for pattern, _count in loader.LIBC_PATCHES:
-            self.assertNotIn(pattern, data)
-        prog = self.build_c('iconv', '#include <iconv.h>\n#include <stdio.h>\n'
-                            'int main(void) { iconv_t c = iconv_open("ISO-8859-1", "UTF-8");'
-                            ' puts(c == (iconv_t) -1 ? "none" : "converts"); return 0; }\n')
-        out = self.relinked(prog, f'{REAL}/{loader.LOADER_LIBS}')
-        for env, says in (({}, 'none\n'),
-                          ({'GCONV_PATH': f'{REAL}/{loader.LOADER_LIBS}/gconv'}, 'converts\n')):
-            run = subprocess.run([str(out)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            self.assertEqual((run.returncode, run.stdout), (0, says), (env, run.stderr))
+            if path.endswith('.so'):
+                self.assertTrue(path.startswith(f'{REAL}/{loader.LOADER_LIBS}/gconv/'), path)
 
     # --- The jails allow EXECUTE beneath the root only (tools/toolroot-bin/toolroot-jail.py) ----
 

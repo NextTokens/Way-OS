@@ -23,8 +23,9 @@ by name, through PATH).
   host_env(env=None)        a copy of <env> (default: os.environ) for a run of the selected root's
                             host programs alone (mtools, dosfstools), as tools/toolroot-select.sh's
                             toolroot_host_env: GCONV_PATH names <root>/host-loader's gconv folder.
-                            The root's C library has no default module folder (tools/toolroot-loader.py),
-                            so without it mtools has no codepage 850; a root of / is left alone.
+                            Without it the root's C library takes the machine's modules (its built-in
+                            folder is Debian's, the machine's), mtools' codepage 850 among them; a root
+                            of / is left alone.
 As tools/toolroot-select.sh's toolroot_program and toolroot_library: every link followed, the
 result under the resolved root, a program an executable regular file.
 """

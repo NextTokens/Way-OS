@@ -19,13 +19,12 @@ when it unpacks the root (seal_tree):
   - the [host-loader] loader itself searches neither /etc/ld.so.cache nor the machine's default
     folders and reads no /etc/ld.so.preload: those names become paths that cannot exist
     (under /dev, same length), so a library the root does not carry fails to load instead of
-    being taken from the machine;
-  - the [host-loader] C library's built-in character set module folder and its cache (the
-    machine's /usr/lib/x86_64-linux-gnu/gconv, which glibc searches after GCONV_PATH's
-    folders) become such paths too, so a character set module is the root's (GCONV_PATH names
-    <root>/host-loader's gconv folder for the C compiler and ar: toolroot-jail.py) or only one
-    the C library builds in, never a machine module dlopen()ed through the machine's
-    gconv-modules files.
+    being taken from the machine.
+
+The [host-loader] C library keeps Debian's built-in character set module folder (the machine's
+/usr/lib/x86_64-linux-gnu/gconv), so that a root swapped in before this code is merged still
+serves the code of main; the wrappers and callers name <root>/host-loader's gconv folder in
+GCONV_PATH, which glibc searches first.
 
 The rewrite of each file is a pure function of the Debian member's bytes, its path in the root
 and the root's final location (expected()), so tools/toolroot-origin.py checks a rewritten file
@@ -81,13 +80,6 @@ LOADER_PATCHES = (
 )
 
 
-LIBC = f'{SECTION_DIR}/usr/lib/{MULTIARCH}/libc.so.6'
-LIBC_PATCHES = (
-    (b'/usr/lib/x86_64-linux-gnu/gconv/gconv-modules.cache\0', 1),
-    (b'/usr/lib/x86_64-linux-gnu/gconv\0', 1),
-)
-
-
 class Refusal(Exception):
     pass
 
@@ -112,22 +104,14 @@ def _blank(text):
     return out
 
 
-def _patch(data, rel, patches, kind):
-    for pattern, count in patches:
+def patch_loader(data):
+    for pattern, count in LOADER_PATCHES:
         what = pattern.split(b'\0', 1)[0].decode('ascii')
         found = data.count(pattern)
         require(found == count,
-                f'{rel}: {what} found {found} times, not {count}: not the {kind} this rewrite knows')
+                f'{LOADER}: {what} found {found} times, not {count}: not the loader this rewrite knows')
         data = data.replace(pattern, _blank(pattern))
     return data
-
-
-def patch_loader(data):
-    return _patch(data, LOADER, LOADER_PATCHES, 'loader')
-
-
-def patch_libc(data):
-    return _patch(data, LIBC, LIBC_PATCHES, 'C library')
 
 
 class Elf:
@@ -336,8 +320,6 @@ def expected(data, rel, location):
     None when the file is not rewritten."""
     if rel == LOADER:
         return patch_loader(data)
-    if rel == LIBC:
-        return patch_libc(data)
     if part_of(rel) is None or data[:4] != b'\x7fELF':
         return None
     try:
@@ -373,17 +355,14 @@ def _files(root, sections=OTHER_SECTIONS):
 
 
 def seal_tree(root, location):
-    """Rewrite every file of the host and kernel-rust parts and the [host-loader] loader and C
-    library in the unpacked tree <root>, for a root that will live at <location>; write
-    host-loader/SEALED.
+    """Rewrite every file of the host and kernel-rust parts and the [host-loader] loader in the
+    unpacked tree <root>, for a root that will live at <location>; write host-loader/SEALED.
     Returns the rewritten paths."""
     check_location(location)
     root = Path(root)
     loader = root / LOADER
     require(loader.is_file() and not loader.is_symlink(), f'no {LOADER}: the [host-loader] section lacks libc6')
-    libc = root / LIBC
-    require(libc.is_file() and not libc.is_symlink(), f'no {LIBC}: the [host-loader] section lacks libc6')
-    targets = [(LOADER, str(loader), loader.lstat()), (LIBC, str(libc), libc.lstat())] + list(_files(root))
+    targets = [(LOADER, str(loader), loader.lstat())] + list(_files(root))
     lines, sealed = [f'location {location}\n'], []
     for rel, path, st in targets:
         with open(path, 'rb') as handle:

@@ -12,7 +12,7 @@ memory, CPU and time, named `waylinux-instance-*`.
 ## Quick start
 
 ```sh
-sh tools/instance/fetch-image.sh        # the pinned cloud image, verified (819 MiB, once)
+sh tools/instance/fetch-image.sh        # the pinned cloud image, verified (328 MiB, once)
 sh tools/kernel-variant.sh instance    # the instance kernel (kernel/variants.conf), built when absent
 sh tools/instance/prepare.sh            # first boot: makes the prepared disk (about 9 s)
 sh tools/instance/run-instance.sh tools/instance/payloads/gate    # the gate: PASS or FAIL
@@ -24,9 +24,8 @@ sh tools/instance/console.sh            # look around by hand on the serial cons
 | File | What it does |
 |---|---|
 | `base.sh` | The base selector (`WL_INSTANCE_DIST`): sourced by `fetch-image.sh`, `prepare.sh`, `mk-seed.sh`, `boot.sh`, `console.sh` and `run-instance.sh`; see "Bases" |
-| `image.env` | The default base's pinned image: release, build serial, SHA-256, signing key, root partition id |
 | `debian/` | The Debian base: `image.env` (pin, root partition, account, archives), `seed/`, the two-archive step `apt-snapshot.sh` and its `keyring.py`, the index pins `archive-pins`, the host's check of a run against them `check-run.sh`, and `pin-update.sh` (with its payload `pin-update/`), the one way the pins change |
-| `fetch-image.sh` | Downloads the image and checks, on the default base, the signature on the published hash list; on both, the download against the list and the pins, before it is moved into place, and the root partition id |
+| `fetch-image.sh` | Downloads the image and checks it against Debian's published hash list (which carries no signature: "What the image pin rests on") and the pins, before it is moved into place, and the root partition id |
 | `mk-seed.sh` | Builds the cloud-init seed disk (FAT, label `CIDATA`) from `seed/` and `guest/` with `mkfs.vfat` and `mcopy` |
 | `mk-modules.sh` | Packs the built kernel's modules into an ext4 image |
 | `prepare.sh` | Checks the image against its pins, boots it once with the seed and keeps the result as the base's base disk, `<WL_INSTANCE_BASE_DISK>.qcow2` (`tools/instance/debian/image.env`) |
@@ -82,22 +81,25 @@ Units kept from starting, by `systemd.mask=` on the command line (the disk is un
 `WL_INSTANCE_UNMASK=1` lets them start): `snapd.service`, `snapd.socket`,
 `snapd.seeded.service`, `apt-daily.timer`, `apt-daily-upgrade.timer`,
 `unattended-upgrades.service`, `motd-news.timer`, `update-notifier-download.timer`,
-`fwupd-refresh.timer`. Measured: snapd adds 0.5 s to a boot and 3 s to every shutdown and
-calls its store when there is a network; the timers start package work in the background that
-would hold the package lock against a payload. `serial-getty@ttyS0` is masked in judged runs
+`fwupd-refresh.timer`, and the base's own `WL_INSTANCE_MASKED` (Debian:
+`systemd-timesyncd.service`, `chrony.service`). The Debian image has no snapd, `motd-news`,
+update notifier or `fwupd`, so those masks change nothing there; the apt timers and
+`unattended-upgrades` would start package work in the background that would hold the package
+lock against a payload. Measured on the earlier base, which had snapd: it added 0.5 s to a boot
+and 3 s to every shutdown and called its store when there was a network. `serial-getty@ttyS0` is masked in judged runs
 so that no login prompt lands in the log.
 
 ### Options
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `WL_KERNEL_OUT` | `local/build/kernel-instance` | Kernel build to boot; it must exist (`WL_KERNEL_BUILD=1` builds the instance variant there). Without it, the instance variant, built from `linux/` by `tools/kernel-variant.sh` when stale. The run holds the build (`tools/kernel-out.sh`) until it ends. Its modules image is made when missing or older |
-| `WL_INSTANCE_BASE` | `base` | Prepared disk to start from (`local/build/instance/<name>.qcow2`) |
+| `WL_KERNEL_OUT` | `local/build/kernel-instance-guest` | Kernel build to boot; it must exist (`WL_KERNEL_BUILD=1` builds the instance variant there). Without it, the instance variant, built from `linux/` in the Debian builder guest by `tools/kernel-variant.sh` when stale. The run holds the build (`tools/kernel-out.sh`) until it ends. Its modules image is made when missing or older |
+| `WL_INSTANCE_BASE` | `base` | Prepared disk to start from (`local/build/instance-debian/<name>.qcow2`) |
 | `WL_INSTANCE_COMMIT` | unset | Keep the disk of a passing run as a prepared disk of this name |
 | `WL_INSTANCE_TARGET`, `WL_INSTANCE_TARGET_SIZE` | unset, `12G` | Attach an empty target drive (`/dev/disk/by-id/virtio-way-target`) and keep it after a passing run as `<name>.target.qcow2` ("A target drive"); not with `WL_INSTANCE_COMMIT` |
 | `WL_INSTANCE_NET=1` | off | A network card on QEMU's user-mode network: outbound only, address by DHCP, no host configuration |
 | `WL_INSTANCE_DISPLAY=1` | off | A display, keyboard and pointer, reachable only through sockets in the run directory |
-| `WL_INSTANCE_UNMASK=1` | off | Let snapd and the timers above start |
+| `WL_INSTANCE_UNMASK=1` | off | Let the units above start |
 | `WL_INSTANCE_NO_SCHEDULER=1` | off | Also mask `timers.target`, `cron`, `anacron`, `atd` and `sysstat` (which starts its own timers): no timer or scheduled job starts. The image builders set it for their builder guest, so that no daily job writes into the root being built ([way-image.md](way-image.md), "No scheduled job in a builder guest") |
 | `WL_INSTANCE_VERBOSE=1` | off | Show the whole console, not only `WAY-` lines |
 | `WL_VM_MEMORY`, `WL_VM_CPUS` | 2048 MiB, 4 | Guest size; the process is capped at memory + 1 GiB |
@@ -220,7 +222,7 @@ base has left the tree.
 | Account (`WL_INSTANCE_USER`) | `debian` |
 | Package sources for payloads | Debian's archive and security archive on the snapshot service, each under its own key, each index pinned (`debian/archive-pins`) |
  Disks of kernel modules belong to a kernel build and are shared
-(`local/build/instance/modules-*.img`). The guest folder (`guest/`) is the same for both.
+(`local/build/instance/modules-*.img`).
 
 A run cannot use the wrong base silently. `run-instance.sh` refuses, before anything is built
 or booted, a payload without a file named `bases` (one name a line) that lists the chosen
@@ -230,7 +232,7 @@ base, or of none, is never booted under this base's root partition and allow-lis
 `console.sh` checks the disk the same way. A run's report names its base (`run-instance: base
 debian (trixie, <image>)`, and the file `base` in its run folder), and the kernel-log judge is
 given the scope word `base:<name>`. An allow-list entry that holds for one base only joins its
-words with `&` (`payload:desktop&base:ubuntu`: that payload, on that base). Host cases:
+words with `&` (`payload:desktop&base:debian`: that payload, on that base). Host cases:
 `tests/way-tools/run.sh`, section 3.
 
 What a base's environment file says is its alone: `base.sh` clears every value such a file
@@ -351,8 +353,7 @@ the SHA-256 of the `InRelease` file. `base.sh` reads the file: its snapshot line
   `run-instance.sh` calls for every run of this base that had the network (`WL_INSTANCE_NET=1`:
   such a run must have used the step, as the network of this base is for the package archives
   alone), and for every other run whose console shows a `WAY-ARCHIVE` line or the unpinned mark
-  or whose results hold the record or the mark; `INSTANCE_ARCHIVE_CHECK` in `base.sh`, empty on
-  the default base): no mark of an unpinned snapshot anywhere; the record is there; the
+  or whose results hold the record or the mark; `INSTANCE_ARCHIVE_CHECK` in `base.sh`): no mark of an unpinned snapshot anywhere; the record is there; the
   console's index lines are exactly its lines; every recheck line on the console names exactly
   the record's indexes at the record's digests; each index was
   fetched for the pinned time (APT's file name holds it); each copy brought back has the recorded
@@ -379,8 +380,8 @@ the SHA-256 of the `InRelease` file. `base.sh` reads the file: its snapshot line
   its installed packages against the pinned indexes itself), as for the instance's other
   judgements ("How a run works").
 - Host cases: `tests/way-tools/run.sh`, section 3 (the pin file's reading, the comparison, the
-  host check on made-up run folders, links, pipes and globs among them, the runner's call of it
-  and its absence on the default base).
+  host check on made-up run folders, links, pipes and globs among them, and the runner's call of
+  it).
 
 **Moving the pin.** Only by `tools/instance/debian/pin-update.sh <time> [package...]` (under the
 heavy lane). In an instance it checks the current pins as every run does, takes for every
@@ -482,8 +483,8 @@ unit that made this base and of this one:
 | `trixie-updates` | `871ca324ca5e0d5e848fafbd9be0b6ff245563ef2362f685d15ccefc55a0a294` | Tue, 17 Nov 2026 20:11:06 UTC | 20261117T203056Z |
 | `trixie-security` | `619dd69e766c1f8ea8dd5bb1741154960804a8b9849b021e14c8fd1c6af269ab` | Tue, 17 Nov 2026 22:33:40 UTC | 20261117T223407Z |
 
-**What differs from the default base, and what does not.** cloud-init 25.1 reads the same
-NoCloud seed; the network is rendered by netplan for systemd-networkd as on Ubuntu; the root
+**What differs from the earlier base, and what does not.** cloud-init 25.1 reads the same
+NoCloud seed; the network is rendered by netplan for systemd-networkd as it was there; the root
 partition is grown on the first boot by cloud-init's growpart (`cloud-guest-utils`), so the
 GPT warning (`GPT:Primary header thinks Alt. header is not at the end of the disk.`, priority 4)
 is printed by `prepare.sh`'s boot only, which is not judged, and by no later boot. The image
@@ -491,7 +492,7 @@ carries AppArmor 4.1 (`aa-enabled`; 106 profiles load), kmod 34, systemd 257, Py
 `sqv` (no gpg). The clock service is masked as well (`WL_INSTANCE_MASKED`), as it would ask
 public time servers whenever the instance has a network card. The gate passes unchanged; its
 judged boot prints no kernel record of priority 0 to 4 (see "Nothing in flight at the
-power-off" below for the one that did, on both bases), and 109 audit records (at most 106 in
+power-off" below for the one that did, on this base and the earlier one), and 109 audit records (at most 106 in
 any second) against the limiter's 400.
 
 ## Disks and layers
@@ -517,7 +518,7 @@ refuses any other kernel for it:
 `WL_KERNEL_OUT=$(sh tools/instance/debian/image-kernel.sh) sh tools/instance/prepare.sh`.
 
 What the first boot does, from the seed: cloud-init sets the host name, makes the default
-user (`WL_INSTANCE_USER`: `ubuntu` or `debian`, no password), grows the root partition to the
+user (`WL_INSTANCE_USER`: `debian`, no password), grows the root partition to the
 disk (12 GiB by default, `WL_INSTANCE_DISK_SIZE`), then runs `guest/install.sh` from the seed
 disk. That installs the two units, gives the serial console a root login without a password
 (the console belongs to whoever runs the virtual machine; nothing in the instance has a
@@ -527,14 +528,14 @@ file systems (below), and turns cloud-init off for later boots. The seed needs n
 ### Nothing in flight at the power-off
 
 ext4 zeroes in the background the inode tables a file system has not zeroed yet (the kernel
-thread `ext4lazyinit`, one group at a time, from a few seconds after each mount). Both bases'
-prepared disks had most groups not zeroed (the default base 68 of 88, Debian 72 of 95: the
+thread `ext4lazyinit`, one group at a time, from a few seconds after each mount). The prepared
+disks of both bases of the time had most groups not zeroed (the earlier base 68 of 88, Debian 72 of 95: the
 images' own groups and those the first boot's grow added), and the results disk had its one
 group's not zeroed either. Every run starts from the prepared disk again, so before this was
 found every boot zeroed the same groups anew, and a request of it in flight when the hand-over
 powered the instance off failed: `I/O error, dev vda, sector ... op 0x9:(WRITE_ZEROES)`,
 priority 3, on the console's tail, which fails the judge (way-debbase fix round 1: 9 of 143
-gate runs before the fix, 2 of them on the default base). The changes:
+gate runs before the fix, 2 of them on the earlier base). The changes:
 
 - The results disk, made new for every run, is made with its inode tables zeroed
   (`mkfs.ext4 -E lazy_itable_init=0`); before, the instance zeroed them during the payload.
@@ -606,8 +607,8 @@ is there because a boot showed the need:
 | `FUNCTION_TRACER`, `DYNAMIC_FTRACE` | Without them **no BPF security program can be attached**, although `BPF_LSM` is on: systemd logged `bpf-restrict-fs: Failed to link program`. With them: `LSM BPF program attached`. The plain development kernel logs the same failure |
 | `DM_MULTIPATH` | `multipathd.service` failed three times without it |
 | `I2C_CHARDEV` | The image loads `i2c_dev` by name at every boot (`Failed to find module`) |
-| `SECURITY_APPARMOR` | The distribution confines its services with it (179 profiles load) |
-| `BLK_DEV_LOOP`, `SQUASHFS` with XZ, ZSTD, LZO, xattrs | Snap packages |
+| `SECURITY_APPARMOR` | The distribution confines its services with it (106 profiles load on the Debian image; 179 did on the earlier base) |
+| `BLK_DEV_LOOP`, `SQUASHFS` with XZ, ZSTD, LZO, xattrs | Snap packages (the earlier base's; the Debian image has no snapd) |
 
 AppArmor is named in `CONFIG_LSM` (`kernel/configs/way-dev.config`), before bpf:
 `landlock,yama,ipe,way,apparmor,bpf`. A kernel that builds AppArmor (this fragment) runs it
@@ -647,8 +648,8 @@ on purpose.
 **Linux-audit records in the kernel log.** No audit daemon runs and journald does not collect audit messages, so the kernel log is the
 ONLY place Linux-audit records go: the kernel copies each one there (`kauditd_printk_skb`,
 kernel/audit.c), under printk's shared rate limiter, by default ten copies in five seconds (two
-a second). A boot makes 185 to 199 such records (wave 13 census, every serial present when the
-limiter was opened), about 181 of them AppArmor's profile loads by `apparmor_parser` within one
+a second). A boot of the earlier base made 185 to 199 such records (wave 13 census, every serial present when the
+limiter was opened; the Debian gate's judged boot made 109, "The Debian base"), about 181 of them AppArmor's profile loads by `apparmor_parser` within one
 second, the rest the audit start record and the distribution's own denials
 (systemd-detect-virt, fusermount3, who); with the default limit about 175 of them were dropped
 at every boot and the kernel said so ("kauditd_printk_skb: N callbacks suppressed", priority
@@ -710,16 +711,20 @@ The installed images carry the same pair (docs/interfaces/way-image.md).
 `tests/way-tools/audit-flood-instance.sh` is the control: ordinary boots keep every record
 (`tests/way-tools/audit-serials.py` checks the serials of a log), and a flood fails the run.
 
-To boot the instance with a unit's kernel, build it with both fragments and name its output
-directory. For new kernel work, start the temporary branch from `main` first:
+To boot the instance with a unit's kernel, build the instance variant from the unit's tree
+and name its output. For new kernel work, start the temporary branch from `main` first:
 
 ```sh
 git -C linux worktree add ../.worktrees/<unit> -b tmp/<unit> main
-WL_KERNEL_SRC=$PWD/.worktrees/<unit> WL_KERNEL_OUT=$PWD/local/build/kernel-instance-<unit> \
-WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/<unit>.config $PWD/kernel/configs/instance.config" \
-    sh tools/build-kernel.sh dev
-WL_KERNEL_OUT=$PWD/local/build/kernel-instance-<unit> sh tools/instance/run-instance.sh <payload>
+WL_KERNEL_SRC=$PWD/.worktrees/<unit> sh tools/kernel-variant.sh instance
+WL_KERNEL_OUT=$PWD/local/build/kernel-instance-<unit>-guest sh tools/instance/run-instance.sh <payload>
 ```
+
+`tools/kernel-variant.sh` prints the output it built: by default (`tools/kernel-builder.sh`) the
+variant is built in the Debian builder guest, from the tracked tarball and `kernel/series`, which
+must give the tree `WL_KERNEL_SRC` names, committed and clean (`kernel/README.md`). A fragment of
+the unit's own goes on the variant's line in `kernel/variants.conf`. A kernel built on this
+machine (`WL_KERNEL_BUILDER=host-development`) is refused at boot.
 
 **Modules.** Everything the distribution needs is built in. What a build produces as
 modules (today the engine, the decision core and a few netfilter and tunnel modules) reaches the
@@ -732,8 +737,10 @@ and be loaded with `insmod`.
 
 ## Measured
 
-On the development machine, KVM, 4 guest CPUs, 2048 MiB, instance kernel built on 2026-11-14
-from `linux/` with the Way security module merged (`way` and AppArmor both active).
+Measured on the earlier base (Ubuntu 26.04 user space) on 2026-11-14, before the move to
+Debian; the Debian base's own figures are in "The Debian base" above and in "The desktop" below.
+On the development machine, KVM, 4 guest CPUs, 2048 MiB, instance kernel built from
+`linux/` with the Way security module merged (`way` and AppArmor both active).
 
 | What | Value |
 |---|---|
@@ -752,7 +759,7 @@ from `linux/` with the Way security module merged (`way` and AppArmor both activ
 With the plain development kernel (no fragment) the same image also boots, in 3.6 s, but
 `degraded`: `multipathd.service` fails and AppArmor is off, so the gate fails.
 
-What the distribution still says on our kernel, none of it a failure:
+What the earlier base's distribution said on our kernel, none of it a failure:
 
 - `Couldn't write '1' to 'kernel/apparmor_restrict_unprivileged_userns'`: that switch is a
   patch in the distribution's kernel. Here unprivileged user namespaces are not restricted.
@@ -769,8 +776,10 @@ What the distribution still says on our kernel, none of it a failure:
   partition id; `fetch-image.sh` prints the hashes when no hash is pinned and the partition id
   when none is, and `prepare.sh` refuses an image without a pinned hash) and a new
   `prepare.sh`.
-- No initramfs: a root on LVM or an encrypted disk cannot be found. The image's own kernel
-  never runs; its packages still rebuild their initramfs when asked, which only costs time.
+- No initramfs for our kernel: a root on LVM or an encrypted disk cannot be found. The image's
+  own kernel, with the initramfs the image carries, boots only to make the base disk and, by
+  default, the kernel builder guest (`tools/instance/debian/image-kernel.sh`); its packages still
+  rebuild their initramfs when asked, which only costs time.
 - Every run starts from the same disk, so machine id and host keys are the same in all runs.
 - No network unless asked for. With `WL_INSTANCE_NET=1` it is QEMU's user-mode network:
   the instance reaches out, nothing reaches in.
@@ -786,43 +795,48 @@ What the distribution still says on our kernel, none of it a failure:
 Tried once the gate passed, because it turned out to be quick. It is a first step, not yet
 an acceptance test.
 
-**Cost of the package sets** (from `apt-get` inside the instance, on top of the server image):
+**What the layer installs** (`payloads/desktop/packages.debian`, one `apt-get install
+--no-install-recommends`, from Debian's `main` through the base's pinned snapshot only):
+`gnome-core` (Debian's minimal GNOME, GNOME 48), `network-manager`, and `fonts-dejavu-core` (the
+face the trusted screens name). No recommended packages: no browser, no office or printing
+tools. Never `gnome-session-xsession` nor an X server: `payloads/desktop/wayland-only.sh` fails
+the layer when one is installed or comes in as a dependency ([way-desktop.md](way-desktop.md),
+"Wayland only"). On the Debian base this is 805 packages, 499 MB to download and 1993 MB
+installed (from `apt-get` inside the instance, on top of the base disk; the same in three runs at
+the current pin). The earlier base's package sets left the tree with that base.
 
-| Set | Packages | Download | Installed |
-|---|---|---|---|
-| `ubuntu-desktop` | 1004 | 733 MB | 2430 MB |
-| `ubuntu-desktop-minimal` | 863 | 571 MB | 1871 MB |
-| `ubuntu-desktop-minimal` without recommended packages | 498 | 299 MB | 922 MB |
-| the same plus `network-manager` (**what `payloads/desktop` installs**) | 501 | 301 MB | 930 MB |
-| `gnome-shell gdm3 gnome-session ubuntu-session`, no recommended packages | 418 | 196 MB | 560 MB |
-
-The recommended packages of the two full sets include `firefox`, which on this distribution
-is a wrapper that installs a snap from the store: it needs snapd unmasked and running, and
-adds its own download.
-
-**Making the desktop disk** (measured: install 61 to 65 s, whole run 68 to 72 s, layer 1.6 GiB):
+**Making the desktop disk** (measured on the Debian base: install 91 to 128 s, layer 2.9 GiB):
 
 ```sh
 WL_INSTANCE_NET=1 WL_INSTANCE_COMMIT=desktop WL_VM_SECONDS=1800 \
     sh tools/instance/run-instance.sh tools/instance/payloads/desktop
 ```
 
-It works through user-mode networking with no further setup. The payload also hands the
-network to NetworkManager, as the distribution's desktop does (left to the server image's
-network service, every boot waited two minutes for a link), and has the display manager log
-the default user in.
+It works through user-mode networking with no further setup. Before its one transaction the
+payload makes the base's archive snapshot the only package source (`.way-apt-snapshot.sh`) and
+checks again that the indexes in use are the pinned ones (`--recheck desktop-install`); a profile
+the kernel refused to load during the install fails the layer (`apparmor-loads.sh`). The payload
+also hands the network to NetworkManager, as the distribution's desktop does (left to the cloud
+image's network service, every boot waited two minutes for a link), makes the graphical target
+the default (Debian's cloud image boots to the console target), and has GDM log the default user
+in (`/etc/gdm3/daemon.conf`: automatic login, `WaylandEnable=true`, `XorgEnable=false`). It
+prints the versions it installed: on the Debian base `gnome-shell` 48.7-0+deb13u2, `gdm3`
+48.0-2, `gnome-session` 48.0-1+deb13u1, `xwayland` 2:24.1.6-1, `libgtk-4-1` 4.18.6+ds-2, `gjs`
+1.82.3-1.
 
-**Checking the session** (measured: PASS in 29 s, 20 of them waiting for the picture):
+**Checking the session** (20 s of it waiting for the picture):
 
 ```sh
 WL_INSTANCE_BASE=desktop WL_INSTANCE_DISPLAY=1 WL_VM_MEMORY=4096 \
     sh tools/instance/run-instance.sh tools/instance/payloads/desktop-check
 ```
 
-Result on our kernel: `state=running` after 4.3 s, `gnome-shell` of the default user 1 s
-later, an active Wayland session, no failed system or user unit, and a picture of the
-Ubuntu desktop in `screenshots/desktop.png`. Memory in use 611 MiB (`gnome-shell` 326 MiB);
-the check also passes with 1024 MiB. No kernel option beyond the fragment was needed:
+Result on our kernel, on the Debian base: `gnome-shell` of the default user (`debian`) running
+4.2 to 4.7 s after the kernel started, an active Wayland session and no X11 one, no X session
+offered, no failed system or user unit, and a picture of GNOME 48's Overview (the search entry,
+the workspace over Debian 13's default wallpaper, the dash) in `screenshots/desktop.png`: Shell
+48 starts the session in the Overview ([way-desktop.md](way-desktop.md)). Memory in use 583 to
+589 MiB of 3837 (`gnome-shell` 261 to 263 MiB). No kernel option beyond the fragment was needed:
 `DRM_VIRTIO_GPU`, `VIRTIO_INPUT` and `INPUT_EVDEV` are in the development configuration.
 
 **How the display is reached.** `WL_INSTANCE_DISPLAY=1` adds a `virtio-vga` display
@@ -842,14 +856,11 @@ enough for tests; it says nothing about graphics performance.
 
 - Input from outside (clicks and keys through `qmp.sock`), and a way for a test to wait for
   a picture instead of sleeping.
-- The update notifier puts a notification on the screen at login (visible in the picture);
-  tests that compare pictures will want it off.
 - The default user has no password, so a password prompt (polkit) cannot be answered. The
   consent prompt work has to decide how its test user authenticates.
-- Snap applications: unmask snapd, give the instance the network, and expect partial
-  confinement on our kernel (above).
-- One warning in the shell's log, `Extension web-search-provider@ubuntu.com: TypeError`,
-  comes from the distribution's own extension.
+- The shell's log (`gnome-shell-warnings.log` in the results) holds four warnings on the Debian
+  base: three times no RealtimeKit service to raise the KMS thread's priority, and once `Could not
+  issue 'GetUnit' systemd call`.
 
 ## Tracked source guard
 

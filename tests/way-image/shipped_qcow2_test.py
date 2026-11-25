@@ -267,7 +267,23 @@ def main():
             text = Path(nsfs).read_text()
             check('builder-guest test: the kernel tree names the same inodes',
                   re.search(r'USER_NS_INIT_INO\s*=\s*0xEFFFFFFDU', text) and re.search(r'PID_NS_INIT_INO\s*=\s*0xEFFFFFFCU', text))
-        own_root = '29 1 254:1 / / rw,relatime - ext4 /dev/vda1 rw\n'
+        guest_proc = ('25 29 0:23 / /proc rw,nosuid,nodev,noexec,relatime shared:11 - proc proc rw\n'
+                      '35 25 0:30 / /proc/sys/fs/binfmt_misc rw,relatime shared:12 - autofs systemd-1 rw,fd=41\n'
+                      '51 35 0:45 / /proc/sys/fs/binfmt_misc rw,nosuid,nodev,noexec,relatime - binfmt_misc binfmt_misc rw\n')
+        check("builder-guest test: the real guest's table, 29 lines, has at and inside /proc exactly the procfs, "
+              "systemd's automount on it and binfmt_misc on that", len(GUEST_MOUNTINFO.splitlines()) == 29
+              and builder_guest._proc_mounts(GUEST_MOUNTINFO) == (list(builder_guest.PROC_MOUNTS), True)
+              and builder_guest._proc_mounts(guest_proc) == (list(builder_guest.PROC_MOUNTS), True))
+        namespace_c = os.environ.get('WL_KERNEL_SRC', str(ROOT / 'linux')) + '/fs/namespace.c'
+        if os.path.isfile(namespace_c):
+            text = Path(namespace_c).read_text()
+            check('builder-guest test: the kernel lists mounts in the order they were made (m_start over mnt_id_unique, '
+                  'given from a counter that only grows)', re.search(r'mnt = mnt_find_id_at\(p->ns, \*pos\);', text)
+                  and re.search(r'mnt->mnt_id_unique = \+\+mnt_id_ctr;', text)
+                  and re.search(r'rb_next\(&mnt->mnt_node\)', text))
+        auto_line, bin_line = (next(line for line in GUEST_MOUNTINFO.splitlines() if f'- {kind} ' in line)
+                               for kind in ('autofs', 'binfmt_misc'))
+        own_root = '29 1 254:1 / / rw,relatime - ext4 /dev/vda1 rw\n' + guest_proc
         bound_cmdline = GUEST_MOUNTINFO + '90 25 0:23 /4242/comm /proc/cmdline rw,relatime - proc proc rw\n'
         forgeries = (
             # The first review's.
@@ -305,7 +321,7 @@ def main():
             ("procfs over procfs: a helper's /proc/<pid>/comm ('way.payload') bound over /proc/cmdline: "
              'openat2 refuses the bind (EXDEV)', facts(cmdline=None, mountinfo=bound_cmdline), 'cannot be read on its own procfs'),
             ('procfs over procfs: that bind, as the real mount table lists it', facts(mountinfo=bound_cmdline),
-             "a mount inside /proc: [('/proc/cmdline', 'proc')]"),
+             "not exactly a builder guest's"),
             ("procfs over procfs: a helper's comm ('0 0 4294967295') bound over /proc/<pid>/uid_map",
              facts(uid_map=None, mountinfo=GUEST_MOUNTINFO + '91 25 0:23 /4243/comm /proc/4100/uid_map rw - proc proc rw\n'),
              'cannot be read on its own procfs'),
@@ -315,7 +331,7 @@ def main():
              facts(user_ns=None, pid_ns=None, mnt_ns=(None, None),
                    mountinfo=GUEST_MOUNTINFO + '92 25 0:50 / /proc/4100/ns rw - tmpfs tmpfs rw\n'), 'not the initial user namespace'),
             ('that tmpfs folder, as the real mount table lists it',
-             facts(mountinfo=GUEST_MOUNTINFO + '92 25 0:50 / /proc/4100/ns rw - tmpfs tmpfs rw\n'), 'a mount inside /proc'),
+             facts(mountinfo=GUEST_MOUNTINFO + '92 25 0:50 / /proc/4100/ns rw - tmpfs tmpfs rw\n'), "not exactly a builder guest's"),
             ('unshare -Ur -m -p --fork --mount-proc: its own procfs, pid 1 its own (mount namespaces equal)',
              facts(uid_map='         0       1000          1\n', user_ns=4026532501, pid_ns=4026532502,
                    mnt_ns=('mnt:[4026532503]', 'mnt:[4026532503]')), 'not the initial user namespace'),
@@ -325,6 +341,35 @@ def main():
              facts(mountinfo=own_root + '40 29 254:2 / /way/payload ro,relatime - ext4 /dev/vda2 rw\n',
                    payload_dev=(254, 2), payload_source=(True, 254, 2), way_base=(True, 254, 2)), 'not read-only'),
             ('a .way-base bound in from another device', facts(way_base=(True, 254, 2)), 'no .way-base'),
+            # The third review's: the mounts at and inside /proc, exactly the real guest's.
+            *((f'the mounts inside /proc: {label}', facts(mountinfo=table), "not exactly a builder guest's") for label, table in (
+                ('a third entry (a tmpfs on binfmt_misc)',
+                 GUEST_MOUNTINFO + '95 51 0:60 / /proc/sys/fs/binfmt_misc rw - tmpfs tmpfs rw\n'),
+                ('a third entry (an ordinary user\'s binfmt_misc: FS_USERNS_MOUNT)',
+                 GUEST_MOUNTINFO + '95 51 0:60 / /proc/sys/fs/binfmt_misc rw - binfmt_misc binfmt_misc rw\n'),
+                ('a duplicate automount', GUEST_MOUNTINFO.replace(
+                    '51 35 0:45', '52 35 0:30 / /proc/sys/fs/binfmt_misc rw,relatime - autofs systemd-1 rw\n51 35 0:45')),
+                ('binfmt_misc with another source',
+                 GUEST_MOUNTINFO.replace('- binfmt_misc binfmt_misc rw', '- binfmt_misc evil-src rw')),
+                ('the automount with another source', GUEST_MOUNTINFO.replace('- autofs systemd-1 ', '- autofs evil-src ')),
+                ('another file system type where binfmt_misc is',
+                 GUEST_MOUNTINFO.replace('- binfmt_misc binfmt_misc rw', '- tmpfs binfmt_misc rw')),
+                ('another file system type where the automount is', GUEST_MOUNTINFO.replace('- autofs systemd-1 ', '- tmpfs systemd-1 ')),
+                ('binfmt_misc not mounted (the automount alone)', ''.join(
+                    line + '\n' for line in GUEST_MOUNTINFO.splitlines() if '- binfmt_misc ' not in line)),
+                ('none at all', ''.join(line + '\n' for line in GUEST_MOUNTINFO.splitlines() if ' /proc/' not in line)),
+                ('the two in the other order', GUEST_MOUNTINFO.replace(auto_line, '\0').replace(bin_line, auto_line)
+                 .replace('\0', bin_line)),
+                ('binfmt_misc not on the automount (its parent the /proc mount)',
+                 GUEST_MOUNTINFO.replace('51 35 0:45', '51 25 0:45')),
+                ('the automount not on the /proc mount', GUEST_MOUNTINFO.replace('35 25 0:30', '35 29 0:30')),
+                ('a mount below binfmt_misc (a prefix path)',
+                 GUEST_MOUNTINFO + '95 51 0:60 / /proc/sys/fs/binfmt_misc/sub rw - tmpfs tmpfs rw\n'),
+                ('a folder of binfmt_misc bound there (not its own root)',
+                 GUEST_MOUNTINFO.replace('51 35 0:45 / /proc', '51 35 0:45 /sub /proc')),
+                ('a second procfs on /proc', GUEST_MOUNTINFO + '95 25 0:61 / /proc rw - proc proc rw\n'),
+                ('/proc a bind of a procfs folder', GUEST_MOUNTINFO.replace('25 29 0:23 / /proc', '25 29 0:23 /1 /proc')),
+            )),
         )
         for label, forged, reason in forgeries:
             ok, why = builder_guest._judge(forged)

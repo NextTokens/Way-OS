@@ -20,8 +20,14 @@ the procfs is its own pid namespace's. It is true when, and only when:
     tests/way-hook/compare-off.py requires) and /proc/<pid>/ns/user is user:[4026531837]
     (USER_NS_INIT_INO, include/uapi/linux/nsfs.h); its pid namespace is the initial one:
     /proc/<pid>/ns/pid is pid:[4026531836] (PID_NS_INIT_INO); and its mount namespace is pid 1's;
-  - the mount table lists no mount strictly inside /proc, except the two a builder guest has there:
-    systemd's automount and the binfmt_misc file system at /proc/sys/fs/binfmt_misc;
+  - /proc is one procfs mounted at its own root, and the mounts strictly inside it are exactly the
+    two a builder guest has there, once each and in this order: systemd's automount (autofs, source
+    systemd-1) on /proc, then the binfmt_misc file system (source binfmt_misc) that the automount
+    mounted on it, both at /proc/sys/fs/binfmt_misc and at their own roots. The order is the
+    kernel's: a mount table lists a namespace's mounts by the unique id each got when it was made
+    (fs/namespace.c, m_start and m_next over mnt_id_unique), and a mount on another is made after
+    it. systemd-binfmt.service, run at boot for the python3 rule the image ships in
+    /usr/lib/binfmt.d, is what mounts binfmt_misc; a guest where it has not is refused;
   - the kernel command line holds the payload's exact token (way.payload or way.payload=<seconds>,
     tools/instance/run-instance.sh);
   - the root file system is mounted at its own root from the block device /dev/vda1, by device
@@ -61,8 +67,10 @@ IDENTITY_MAP = ['0', '0', '4294967295']
 TOKEN = re.compile(r'way\.payload(=[0-9]+)?')
 ROOT_DEVICE = '/dev/vda1'
 PAYLOAD = '/way/payload'
-# The mounts strictly inside /proc a builder guest has (its mount table, as a guest step read it).
-PROC_MOUNTS = {('/proc/sys/fs/binfmt_misc', 'autofs'), ('/proc/sys/fs/binfmt_misc', 'binfmt_misc')}
+# The mounts strictly inside /proc a builder guest has, in its mount table's order, as (mount
+# point, file system type, source): its mount table, as guest steps read it.
+PROC_MOUNTS = (('/proc/sys/fs/binfmt_misc', 'autofs', 'systemd-1'),
+               ('/proc/sys/fs/binfmt_misc', 'binfmt_misc', 'binfmt_misc'))
 SYS_OPENAT2 = 437               # x86_64
 RESOLVE = 0x01 | 0x04 | 0x08    # RESOLVE_NO_XDEV | RESOLVE_NO_SYMLINKS | RESOLVE_BENEATH
 O_PATH = getattr(os, 'O_PATH', 0o10000000)
@@ -203,10 +211,22 @@ def _facts(proc='/proc', root_device=ROOT_DEVICE, payload=PAYLOAD):
     return facts
 
 
+def _proc_mounts(mountinfo):
+    """The mounts at /proc and strictly inside it as (mount point, type, source) in the table's
+    order, and whether they are exactly a builder guest's: one procfs at /proc at its own root, then
+    PROC_MOUNTS, once each and in order, each at its own root, the automount on that /proc mount and
+    binfmt_misc on the automount (each one's parent mount id)."""
+    entries = [fields for fields in _entries(mountinfo) if fields[4] == '/proc' or fields[4].startswith('/proc/')]
+    named = [(fields[4], fields[fields.index('-', 6) + 1], fields[fields.index('-', 6) + 2]) for fields in entries]
+    exact = (named == [('/proc', 'proc', 'proc'), *PROC_MOUNTS]
+             and all(fields[3] == '/' for fields in entries)
+             and entries[1][1] == entries[0][0] and entries[2][1] == entries[1][0])
+    return named[1:], exact
+
+
 def _judge(facts):
     """(True, '') when the facts are a builder guest's, else (False, the first rule that fails)."""
-    under_proc = sorted({(fields[4], fields[fields.index('-', 6) + 1]) for fields in _entries(facts['mountinfo'])
-                         if fields[4].startswith('/proc/')} - PROC_MOUNTS)
+    under_proc, proc_exact = _proc_mounts(facts['mountinfo'])
     rules = (
         ('not x86_64', facts['machine'] == 'x86_64'),
         ('not root', facts['uid'] == 0 and facts['euid'] == 0),
@@ -217,7 +237,8 @@ def _judge(facts):
          and facts['user_ns'] == USER_NS_INIT_INO),
         ('not the initial pid namespace', facts['pid_ns'] == PID_NS_INIT_INO),
         ('not the initial mount namespace', None not in facts['mnt_ns'] and facts['mnt_ns'][0] == facts['mnt_ns'][1]),
-        (f'a mount inside /proc: {under_proc[:2]}', not under_proc),
+        ("the mounts at and inside /proc are not exactly a builder guest's (one procfs; systemd's automount "
+         f'on it, then binfmt_misc on that): {under_proc[:4]}', proc_exact),
         ('no exact payload token on the kernel command line',
          any(TOKEN.fullmatch(word) for word in (facts['cmdline'] or '').split())),
     )

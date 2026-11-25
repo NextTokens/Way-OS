@@ -254,7 +254,7 @@ bound for a 3-second request, immediate configuration refusal, and no replay aft
 an accepted connection closes.
 
 `tests/way-ask/instance.sh` stages the executables and their shared libraries as files and
-uses `tools/instance/run-instance.sh`. Inside the throwaway Ubuntu guest only, the payload
+uses `tools/instance/run-instance.sh`. Inside the throwaway Debian guest only, the payload
 creates the service users, installs broker/answer units and `/usr/local/bin/ai`, runs a bash
 client as `nobody` both directly and through a oneshot systemd unit, verifies the no-provider
 mode and the original caller's kernel identity, then configures a local TLS

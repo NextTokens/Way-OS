@@ -267,8 +267,10 @@ def main():
             shutil.copyfile(base, boot_real)
             sized_file(fat_real, 64 * mib)
             # The selected tool root's mkfs.fat, by path: a clean Debian machine has no dosfstools.
+            # With the root's character set modules (codepage 850), never the machine's.
             subprocess.run([toolroot_select.program('usr/sbin/mkfs.fat', 'mkfs.fat (dosfstools)'),
-                            '-F', '32', '-s', '1', str(fat_real)], check=True, capture_output=True)
+                            '-F', '32', '-s', '1', str(fat_real)], check=True, capture_output=True,
+                           env=toolroot_select.host_env())
             sized_file(raw_real, 133 * mib)
             with raw_real.open('r+b') as stream:
                 header = bytearray(512)

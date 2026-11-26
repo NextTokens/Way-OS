@@ -118,6 +118,41 @@ def judge(name, text):
     return None
 
 
+def final_write_problem(text):
+    """Why image/debian/builder.sh's finalise_target writes the target drive unsafely, or None.
+
+    The zero (blkdiscard) and the write (dd) of the target drive must both run inside one
+    `flock -x "$DISK" sh -c '...'` (systemd-udevd skips a locked disk, so no partition re-read
+    sees a half-written disk), with `udevadm settle` before that command and after it, and no
+    blkdiscard or dd of the disk outside it."""
+    body = re.search(r'^finalise_target\(\) \{\n(.*?)^\}', text, re.S | re.M)
+    if not body:
+        return 'no finalise_target in image/debian/builder.sh'
+    lines = [line.split('#', 1)[0].strip() for line in body.group(1).split('\n')]
+    # Continued commands joined, so that one command is one entry.
+    commands, part = [], ''
+    for line in lines:
+        part += (' ' if part else '') + line.rstrip('\\').strip()
+        if not line.endswith('\\'):
+            if part:
+                commands.append(part)
+            part = ''
+    locked = [n for n, c in enumerate(commands)
+              if c.startswith('flock -x "$DISK" sh -c ') and 'blkdiscard -z "$1" && dd if="$2" of="$1" ' in c
+              and c.split("sh -c '", 1)[1].split("'", 1)[1].lstrip().startswith('sh "$DISK" ')]
+    if len(locked) != 1:
+        return 'the zero and the write of the target drive are not under one flock -x "$DISK"'
+    at = locked[0]
+    for n, c in enumerate(commands):
+        if n != at and re.search(r'\b(blkdiscard|dd)\b', c) and '$DISK' in c:
+            return f'a blkdiscard or dd of the target drive outside the lock: {c}'
+    if at == 0 or commands[at - 1] != 'udevadm settle':
+        return 'udev is not settled before the locked write'
+    if 'udevadm settle' not in commands[at + 1:at + 3]:
+        return 'udev is not settled after the locked write'
+    return None
+
+
 def main():
     failures = 0
 
@@ -187,6 +222,26 @@ def main():
         check(f'{name} takes the guest\'s qcow2 by its record (reproducible.py guest-qcow2)',
               'image/reproducible.py guest-qcow2 ' in (ROOT / name).read_text())
     builder = (ROOT / 'image/debian/builder.sh').read_text()
+    # The final disk onto the target drive, from which the shipped qcow2 is made: the zero and the
+    # write under one lock on the whole disk, udev settled before and after (no partition re-read
+    # of a half-written disk). Controls: an unlocked write, a lock round one command only and a
+    # missing settle each fail.
+    check('the image builder guest writes the final disk under a whole-disk lock, udev settled',
+          final_write_problem(builder) is None, str(final_write_problem(builder)))
+    locked = ("    udevadm settle\n    flock -x \"$DISK\" sh -c 'blkdiscard -z \"$1\" && dd if=\"$2\" of=\"$1\" bs=4M' "
+              "sh \"$DISK\" f.raw || fail x\n    udevadm settle\n")
+    for label, body, bad in (
+            ('the locked form', locked, False),
+            ('an unlocked zero and write',
+             '    udevadm settle\n    blkdiscard -z "$DISK"\n    dd if=f.raw of="$DISK" bs=4M\n    udevadm settle\n', True),
+            ('a lock round the zero only',
+             "    udevadm settle\n    flock -x \"$DISK\" blkdiscard -z \"$DISK\"\n"
+             "    dd if=f.raw of=\"$DISK\" bs=4M\n    udevadm settle\n", True),
+            ('no settle after', locked.rsplit('    udevadm settle\n', 1)[0], True),
+            ('no settle before', locked.split('\n', 1)[1], True)):
+        text = 'finalise_target() {\n' + body + '}\n'
+        check(f'the final-write rule\'s control: {label} ' + ('fails' if bad else 'passes'),
+              (final_write_problem(text) is not None) == bad, str(final_write_problem(text)))
     check('the image builder guest writes the shipped qcow2 with the pinned qemu-utils',
           'sh guest-qemu-img.sh ship "$WAY_RESULTS/way-image.qcow2.sha256" qemu-utils.version' in builder
           and '"qemu-utils=$(cat qemu-utils.version)"' in builder)

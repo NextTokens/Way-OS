@@ -488,8 +488,17 @@ finalise_target() {
         "$outer_commit" "$kernel_commit" "$(blkid -s UUID -o value /dev/vda1)" "$(blkid -s PARTUUID -o value /dev/vda1)" ||
         fail 'an identifier of the builder is in the final disk'
     # The final bytes onto the target drive: zeroed whole first, then every block that is not zero.
-    blkdiscard -z "$DISK"
-    dd if="$work/local/final.raw" of="$DISK" bs=4M conv=sparse,notrunc,fsync status=none
+    # Both under one exclusive lock on the whole disk (util-linux flock), which systemd-udevd
+    # honours: while it is held, udevd neither probes the disk nor re-reads its partition table.
+    # Without it, the re-read that blkdiscard's close starts could land while dd had written the
+    # primary GPT but not yet the backup at the disk's end, and the kernel logged "Alternate GPT
+    # is invalid" (a priority-4 record the boot judge rightly fails). udev settles first (nothing
+    # of the earlier steps still probing), and the table is re-read once, of the complete disk.
+    udevadm settle
+    flock -x "$DISK" sh -c 'blkdiscard -z "$1" && dd if="$2" of="$1" bs=4M conv=sparse,notrunc,fsync status=none' \
+        sh "$DISK" "$work/local/final.raw" || fail 'the final disk was not written onto the target drive'
+    blockdev --rereadpt "$DISK"
+    udevadm settle
     sync
     final=$(sha256sum "$work/local/final.raw" | cut -d' ' -f1)
     written=$(head -c "$(blockdev --getsize64 "$DISK")" "$DISK" | sha256sum | cut -d' ' -f1)

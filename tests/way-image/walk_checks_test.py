@@ -31,6 +31,8 @@ import tempfile
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.append(str(ROOT / 'tools'))
+import toolroot_path  # noqa: E402,F401  tools/toolroot-bin first in PATH: the tool root's sfdisk, qemu-img, debugfs
 spec = importlib.util.spec_from_file_location('image_walk', ROOT / 'tests/way-image/walk.py')
 walk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(walk)

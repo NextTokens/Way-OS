@@ -17,6 +17,7 @@ import uuid
 sys.path.append(str(Path(__file__).resolve().parents[2] / 'tools'))
 import toolroot_path  # noqa: E402,F401  tools/toolroot-bin first in PATH: the tool root's qemu-img
 import builder_guest  # noqa: E402  the shipped qcow2 is written in the builder guest
+import toolroot_select  # noqa: E402  e2fsck: the selected tool root's on the build machine
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'image/secureboot'))
@@ -31,6 +32,17 @@ TIMES = ('ctime', 'atime', 'mtime', 'crtime')
 
 def command(*args, **kwargs):
     subprocess.run([str(arg) for arg in args], check=True, **kwargs)
+
+
+def e2fsck(*args):
+    """The argv of e2fsck, as the debugfs calls here are run: in the Debian builder guest Debian's
+    own by name (tools/toolroot_path.py leaves the guest's PATH as it is); on the build machine the
+    selected tool root's [host-run] e2fsprogs through tools/toolroot-run.sh, as
+    tools/toolroot-bin/debugfs runs its debugfs. Never from a widened PATH: on Debian e2fsck is in
+    /usr/sbin, which an ordinary user's PATH does not hold."""
+    if toolroot_path.in_builder_guest():
+        return ['e2fsck', *args]
+    return [*toolroot_select.host_run('e2fsprogs', 'usr/sbin/e2fsck', 'e2fsck'), *args]
 
 
 def boot_extent(raw):
@@ -130,7 +142,7 @@ def replace_kernel(partition, guest, signed, epoch):
     if (any(new[name] != old[name] for name in ('mode', 'uid', 'gid', *TIMES)) or
             new['size'] != signed.stat().st_size):
         raise ValueError('re-signed kernel inode does not match the one it replaces')
-    command('e2fsck', '-fn', partition, stdout=subprocess.DEVNULL)
+    command(*e2fsck('-fn', partition), stdout=subprocess.DEVNULL)
 
 
 def strip_signatures(path):

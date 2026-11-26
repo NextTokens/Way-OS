@@ -21,6 +21,7 @@ import uuid
 sys.path.append(str(Path(__file__).resolve().parents[2] / 'tools'))
 import toolroot_path  # noqa: E402,F401  tools/toolroot-bin first in PATH: the tool root's qemu-img
 import builder_guest  # noqa: E402  the shipped qcow2 is written in the builder guest
+import toolroot_select  # noqa: E402  e2fsck: the selected tool root's on the build machine
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE, ENROLMENT, TARGET, SCRATCH = map(lambda s: Path(s).resolve(), sys.argv[1:])
@@ -55,6 +56,17 @@ mv local/tmp/ship/shipped.qcow2 local/tmp/ship/shipped.qcow2.sha256 "$OUT/"
 
 def command(*args, **kwargs):
     subprocess.run([str(arg) for arg in args], check=True, **kwargs)
+
+
+def e2fsck(*args):
+    """The argv of e2fsck, as the debugfs calls here are run: in the Debian builder guest Debian's
+    own by name (tools/toolroot_path.py leaves the guest's PATH as it is); on the build machine the
+    selected tool root's [host-run] e2fsprogs through tools/toolroot-run.sh, as
+    tools/toolroot-bin/debugfs runs its debugfs. Never from a widened PATH: on Debian e2fsck is in
+    /usr/sbin, which an ordinary user's PATH does not hold."""
+    if toolroot_path.in_builder_guest():
+        return ['e2fsck', *args]
+    return [*toolroot_select.host_run('e2fsprogs', 'usr/sbin/e2fsck', 'e2fsck'), *args]
 
 
 if os.environ.get('WL_INSTANCE_DIST') != 'ubuntu' and not builder_guest.inside():
@@ -122,7 +134,7 @@ try:
     command('debugfs', '-R', f'dump /etc/way/boot.enrolment {readback}', root)
     if readback.read_bytes() != ENROLMENT.read_bytes():
         raise ValueError('enrolment readback does not match approved bytes')
-    command('e2fsck', '-fn', root, stdout=subprocess.DEVNULL)
+    command(*e2fsck('-fn', root), stdout=subprocess.DEVNULL)
     with raw.open('r+b') as image_dst, root.open('rb') as partition_src2:
         image_dst.seek(offset)
         while True:

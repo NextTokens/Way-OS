@@ -19,7 +19,8 @@ def build_command():
 
 def medium(root, label):
     """The image's path; SystemExit with one line when it is not a file."""
-    path = Path(os.environ.get('WL_SECUREBOOT_OUT', root / 'local/build/way-secureboot-debian')) / 'way-test.qcow2'
+    # Empty is unset, as in secureboot.sh and image/secureboot/build-debian.sh (${WL_SECUREBOOT_OUT:-...}).
+    path = Path(os.environ.get('WL_SECUREBOOT_OUT') or root / 'local/build/way-secureboot-debian') / 'way-test.qcow2'
     if not path.is_file():
         raise SystemExit(f'{label}: FAIL; the Secure Boot image {path} is missing: '
                          f'make it with {build_command()}')

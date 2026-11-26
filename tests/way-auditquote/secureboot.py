@@ -9,14 +9,26 @@ import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / 'tools'))
 import toolroot_path  # noqa: E402,F401  tools/toolroot-bin first in PATH: the tool root's qemu-img
 
+
+def sibling(name):
+    """tests/way-auditquote/<name>.py loaded by its exact path, never another file of that name:
+    python3 -I or -P leave this folder off sys.path, and a PYTHONPATH entry could shadow it."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('way_auditquote_' + name,
+                                                  Path(__file__).resolve().parent / (name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 ROOT = Path(__file__).resolve().parents[2]
-from sbimage import medium as secureboot_medium  # noqa: E402
 # Refused first, before any folder is made, when the image is not there.
-medium = secureboot_medium(ROOT, 'way-auditquote Secure Boot guest')
+medium = sibling('sbimage').medium(ROOT, 'way-auditquote Secure Boot guest')
 SCRATCH = Path(os.environ['WL_SECUREBOOT_SCRATCH'])
 sys.path.insert(0, str(ROOT / 'image/secureboot'))
 from disk import copy_in, copy_out  # noqa: E402
-from measured import refusal  # noqa: E402
+refusal = sibling('measured').refusal
 
 run = SCRATCH / ('run-' + secrets.token_hex(4))
 run.mkdir()

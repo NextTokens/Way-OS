@@ -176,5 +176,8 @@ sh tests/way-auditquote/replay.sh
 `secureboot.sh` and its two walks start from the Secure Boot image
 `image/secureboot/build-debian.sh` makes (`WL_SECUREBOOT_OUT`, default
 `local/build/way-secureboot-debian`); without it each fails at once with one line naming the
-image and that command (`tests/way-auditquote/sbimage.py`), before anything is made. Host case,
-no guest: `python3 -B tests/way-auditquote/missing_image_test.py`.
+image and that command (`tests/way-auditquote/sbimage.py`), before anything is made; an empty
+`WL_SECUREBOOT_OUT` is the default. The two walks load their sibling modules (`sbimage`,
+`measured`, `tpmproxy`) by exact path, so they run under `python3 -I` and no other file of
+those names on `PYTHONPATH` is imported. Host case, no guest:
+`python3 -B tests/way-auditquote/missing_image_test.py`.

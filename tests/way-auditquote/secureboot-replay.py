@@ -13,17 +13,31 @@ import time
 sys.path.append(str(Path(__file__).resolve().parents[2] / 'tools'))
 import toolroot_path  # noqa: E402,F401  tools/toolroot-bin first in PATH: the tool root's qemu-img
 
+
+def sibling(name):
+    """tests/way-auditquote/<name>.py loaded by its exact path, never another file of that name:
+    python3 -I or -P leave this folder off sys.path, and a PYTHONPATH entry could shadow it."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('way_auditquote_' + name,
+                                                  Path(__file__).resolve().parent / (name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 ROOT = Path(__file__).resolve().parents[2]
-from sbimage import medium as secureboot_medium  # noqa: E402
 # Refused first, before any folder or disk is made, when the image is not there.
-medium = secureboot_medium(ROOT, 'way-auditquote Secure Boot replay')
+medium = sibling('sbimage').medium(ROOT, 'way-auditquote Secure Boot replay')
 SCRATCH = Path(os.environ['WL_SECUREBOOT_SCRATCH'])
 UKIS = SCRATCH / 'ukis'
 KERNEL = Path(os.environ['WL_KERNEL_OUT'])
 sys.path.insert(0, str(ROOT / 'image/secureboot'))
 from disk import copy_in, copy_out  # noqa: E402
-from measured import GUEST_LINE, STUB_WARNING, refusal, unmeasured  # noqa: E402
-from tpmproxy import Withhold  # noqa: E402
+_measured = sibling('measured')
+GUEST_LINE, STUB_WARNING = _measured.GUEST_LINE, _measured.STUB_WARNING
+refusal, unmeasured = _measured.refusal, _measured.unmeasured
+Withhold = sibling('tpmproxy').Withhold
 
 # Negative control (secureboot-unmeasured.sh): only a source boot, in which the TPM's answer
 # to one of the firmware's commands does not come. It must be refused as not measured, and

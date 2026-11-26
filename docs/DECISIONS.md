@@ -159,6 +159,25 @@ carry, or any dynamic link while `WL_HOST_LINK=1` is set) is removed. A sanitize
 build uses has its runtime taken from the same pinned package index into the tool root; a link the
 tool root cannot make is refused with a message and is not handed to the machine's compiler.
 
+## 2026-11-26: the boundary of the Debian toolchain, preview signing and hosted CI
+
+**23. What counts as the toolchain, and where the preview download is signed.**
+- The shell that runs the Rust wrapper scripts and the runtime of Cargo's build scripts are part of
+  the toolchain: they come from the pinned Debian tool root, not from the development machine.
+  Ordinary test orchestration may use the shell and the basic tools a Debian system provides.
+- The development machine's `dpkg-deb` may unpack the pinned packages of the tool root, because the
+  unpacked files are checked against the pinned digests afterwards. The development machine's
+  Python may orchestrate and check. Python that sets file-system identifiers or features, or that
+  otherwise makes bytes of a shipped image, runs as the tool root's pinned Debian Python or inside
+  the Debian builder guest.
+- The preview download is signed by the custodian of the preview download-signing key (decision 7)
+  on the custodian's own machine, from a clean checkout, with `tools/preview/sign` and Debian's
+  `ssh-keygen`, after verifying the image against the download manifest. The private key never
+  sits on the build machine. The custodian and the backup holder are named before publication.
+- Hosted CI runs its jobs in a digest-pinned Debian 13 container; the operating system of the
+  hosted runner itself is infrastructure and is documented as such. This change follows the
+  clean Debian 13 demonstration and uses the compilers of decision 22.
+
 ## Facts the owner has given (2026-11-19)
 
 - The owner's portions of carried-over material that now sit in kernel-side code are licensed

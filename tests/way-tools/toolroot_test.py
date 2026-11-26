@@ -139,7 +139,7 @@ class ToolrootTests(unittest.TestCase):
 
     def _fixture(self, *, corrupt_inrelease=False, corrupt_packages=False,
                  corrupt_deb=False, component='pool/main/p/pkgconf',
-                 oversize_inrelease=False):
+                 oversize_inrelease=False, sample_extra=None):
         snapshot = '20261118T000000Z'
         t_main = '20261117T203056Z'
         t_sec = '20261117T223407Z'
@@ -148,7 +148,7 @@ class ToolrootTests(unittest.TestCase):
         deb_new = build_deb(self.root, 'pkgconf', '1.8.1-4+deb13u1', 'amd64',
                             {'usr/bin/pkgconf': b'new-binary\n'})
         deb_all = build_deb(self.root, 'sample-data', '2.0-1', 'all',
-                            {'usr/share/sample/data': b'sample\n'})
+                            {'usr/share/sample/data': b'sample\n', **(sample_extra or {})})
         f_old = f'{component}/pkgconf_1.8.1-3_amd64.deb'
         f_new = f'{component}/pkgconf_1.8.1-4+deb13u1_amd64.deb'
         f_all = 'pool/main/s/sample/sample-data_2.0-1_all.deb'
@@ -506,9 +506,12 @@ class ToolrootTests(unittest.TestCase):
             [str(libs / 'ld-linux-x86-64.so.2'), '--inhibit-cache', '--library-path', str(libs),
              '--argv0', str(first / 'usr/bin/python3.13'), str(first / 'usr/bin/python3.13'), '-B', '-I', '-S',
              '-c', f'import sys; sys.path.append({str(first / "usr/lib/python3/dist-packages")!r}); '
-                   'import re, wayprobe; print(wayprobe.VALUE, re.__spec__.cached.endswith(".cpython-313.pyc"))'],
+                   'opened = []; sys.addaudithook(lambda e, a: opened.append(str(a[0])) if e == "open" else None); '
+                   'import re, wayprobe; '
+                   'print(wayprobe.VALUE, re.__spec__.cached in opened, re.__file__ in opened, wayprobe.__file__ in opened)'],
             env={}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.assertEqual((run.returncode, run.stdout), (0, 'compiled True\n'), run.stderr)
+        # The bytecode was opened and the sources were not (an audit hook sees every open()).
+        self.assertEqual((run.returncode, run.stdout), (0, 'compiled True False False\n'), run.stderr)
         # Without python3.13 in the section nothing is compiled; a package's own bytecode is refused.
         self.assertEqual(toolroot.compile_bytecode(first, ['libc6']), [])
         with self.assertRaisesRegex(check.Refusal, 'carries bytecode'):
@@ -537,6 +540,59 @@ class ToolrootTests(unittest.TestCase):
                              env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.assertEqual(run.returncode, 1, run.stdout)
         self.assertIn(': machine | outside the selected tool root', run.stdout)
+
+    def test_a_package_that_ships_bytecode_is_refused(self):
+        # The root's only bytecode is what the fetch compiles and records: a .pyc or .pyo anywhere in
+        # a package, or a __pycache__ folder, refuses the fetch in every section, and nothing is
+        # installed.
+        for case, (extra, section) in enumerate((({'usr/share/sample/stray.pyc': b'x'}, ''),
+                               ({'usr/share/sample/old.pyo': b'x'}, '[guest]\n'),
+                               ({'usr/share/sample/__pycache__/m.cpython-313.pyc': b'x'}, '[host-run]\n'))):
+            pins_path, pkg_list, responses, _new, _all = self._fixture(sample_extra=extra)
+            pkg_list.write_text(f'pkgconf\n{section}sample-data\n', encoding='utf-8')
+            dest = self.root / 'local/toolroot-debian'
+            with mock.patch.object(fetcher, 'OPENER', FakeOpener(responses)):
+                with self.assertRaisesRegex(check.Refusal, 'carries bytecode'):
+                    toolroot.run(pkg_list, pins_path, self.root / f'cache-{case}', dest, self.root)
+            self.assertFalse(dest.exists(), extra)
+        tree = self.root / 'tree'
+        (tree / 'a/__pycache__').mkdir(parents=True)
+        (tree / 'b.pyo').write_bytes(b'')
+        (tree / 'c').symlink_to('a/__pycache__')
+        (tree / '__pycache__').symlink_to(tree / 'a')
+        self.assertEqual(toolroot.stray_bytecode(tree), ['__pycache__', 'a/__pycache__', 'b.pyo'])
+
+    @unittest.skipUnless((REAL_ROOT_PATH / 'host-run/usr/bin/python3.13').is_file(),
+                         'the Debian tool root has no [host-run] python3.13 (run sh tools/fetch-toolroot.sh)')
+    def test_origin_checks_the_bytecode_itself_not_only_its_record(self):
+        # tools/toolroot-origin.py's bytecode check on a COPIED section: the magic, the flags, the
+        # source hash, and the payload compiled again by the section's python3.13; a MANIFEST row
+        # rewritten to match tampered bytes does not make them pass.
+        section = self._python_section('o')
+        rows = [line.split() for line in toolroot.compile_bytecode(section, ['libc6', 'python3.13'])]
+        origin = load('toolroot_origin', ROOT / 'tools/toolroot-origin.py')
+        pinned = lambda *_args: (True, 'debian stand-in 1 amd64 deb-sha256=' + '0' * 64)
+        rel = 'usr/lib/python3/dist-packages/__pycache__/wayprobe.cpython-313.pyc'
+        pyc = section / rel
+        good = pyc.read_bytes()
+
+        def check_with(data):
+            pyc.write_bytes(data)
+            want = sha(data)
+            table = [[r[0], r[1], r[2], want if r[1] == rel else r[3]] for r in rows]
+            with mock.patch.object(origin, 'origin', pinned):
+                return origin.bytecode_origin(pyc, section, Path(rel), want, table, section.parent, None, {})
+
+        self.assertEqual(check_with(good), (True, 'bytecode cpython-313 of usr/lib/python3/dist-packages/wayprobe.py, '
+                                                  'debian stand-in 1 amd64 deb-sha256=' + '0' * 64))
+        for data, says in ((b'\xde\xad\r\n' + good[4:], 'not CPython 3.13 bytecode'),
+                           (good[:4] + (3).to_bytes(4, 'little') + good[8:], 'not unchecked-hash bytecode'),
+                           (good[:16] + b'EVIL_TAMPERED_BYTECODE_PAYLOAD', 'does not compile to these bytes'),
+                           (good[:-1] + bytes([good[-1] ^ 1]), 'does not compile to these bytes')):
+            ok, line = check_with(data)
+            self.assertFalse(ok, says)
+            self.assertIn(says, line)
+        pyc.write_bytes(good)
 
     def test_single_verifier_no_second_http_client(self):
         tree = ast.parse((ROOT / 'tools/fetch-toolroot.py').read_text(encoding='utf-8'))

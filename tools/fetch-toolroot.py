@@ -333,6 +333,18 @@ def make_qemu_bundle(run_dir):
     return bundle
 
 
+def stray_bytecode(tree):
+    """Every entry of <tree> that is bytecode or a bytecode folder, by name and without following
+    a link (a __pycache__ folder or link, a *.pyc or *.pyo file anywhere), relative to it, sorted."""
+    found = []
+    for here, dirs, files in os.walk(tree):
+        dirs.sort()
+        for name in dirs + files:
+            if name == '__pycache__' or name.endswith(('.pyc', '.pyo')):
+                found.append(os.path.relpath(os.path.join(here, name), tree))
+    return sorted(found)
+
+
 def section_bytecode(run_dir):
     """Every file under a __pycache__ folder of <run_dir>, relative to it, sorted."""
     found = []
@@ -356,7 +368,7 @@ def compile_bytecode(run_dir, packages):
     did not report."""
     if 'python3.13' not in packages:
         return []
-    check.require(not section_bytecode(run_dir), 'a [host-run] package carries bytecode')
+    check.require(not stray_bytecode(run_dir), 'a [host-run] package carries bytecode')
     libs = run_dir / 'usr/lib' / MULTIARCH
     loader, python = libs / 'ld-linux-x86-64.so.2', run_dir / 'usr/bin/python3.13'
     for path in (loader, python):
@@ -425,6 +437,10 @@ def unpack_root(resolved, cache, dest, repo, guest_resolved=(), kernel_rust_reso
                           f'{result.stderr.decode(errors="replace").strip()[:200]}')
             lines.append(
                 f"{item['package']} {item['version']} {item['arch']} {item['sha256']}\n")
+        # The root's only bytecode is what compile_bytecode() writes and records: a package that
+        # ships any (a .pyc or .pyo anywhere, a __pycache__ folder) is refused.
+        stray = stray_bytecode(target)
+        check.require(not stray, f'a package carries bytecode: {stray[0]}' if stray else '')
         return lines
 
     unpacked_bytes = 0

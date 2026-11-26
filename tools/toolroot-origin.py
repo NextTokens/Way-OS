@@ -18,8 +18,10 @@ One line per file:
   <file>: bytecode cpython-313 of <source>, debian <package> <version> <arch> deb-sha256=<digest>
       a .pyc that tools/fetch-toolroot.py compiled from a pinned source of the section: the
       section's MANIFEST records it ("bytecode <file> cpython-313 <sha256>") with these bytes,
-      it is unchecked-hash bytecode whose source hash is that of <source> beside it, and
-      <source> itself is a pinned member (the line above).
+      it is CPython 3.13 unchecked-hash bytecode whose source hash is that of <source> beside
+      it, <source> itself is a pinned member (the line above), and the section's own pinned
+      python3.13 compiles <source> to these same bytes again (tools/toolroot-bytecode.py
+      --verify, the fetch's compile in memory): the payload is checked, not only its digest.
   <file>: machine | <reason>
       anything else (outside the tool root, no package carries it, or the bytes differ).
 Exit status 0 only when every file is debian.
@@ -33,14 +35,17 @@ import hashlib
 import io
 import lzma
 import os
+import subprocess
 import sys
 import tarfile
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 PARTS = ('host-run', 'kernel-rust', 'guest', 'host-loader', '')
 BYTECODE_RECORD, BYTECODE_TAG = 'bytecode', 'cpython-313'
+MAGIC_313 = (3571).to_bytes(2, 'little') + b'\r\n'  # CPython 3.13's bytecode magic
 
 
 def _load_loader():
@@ -196,7 +201,9 @@ def bytecode_origin(physical, base, inner, want, rows, root, cache, tars):
     stem = inner.name[:-len(f'.{BYTECODE_TAG}.pyc')] if inner.name.endswith(f'.{BYTECODE_TAG}.pyc') else ''
     source = physical.parent.parent / f'{stem}.py'
     # PEP 552 header: magic, flags (1 = hash-based, not checked against the source), source hash.
-    if not stem or len(data) < 16 or int.from_bytes(data[4:8], 'little') != 1:
+    if not stem or len(data) < 16 or data[:4] != MAGIC_313:
+        return False, 'machine | not CPython 3.13 bytecode'
+    if int.from_bytes(data[4:8], 'little') != 1:
         return False, 'machine | not unchecked-hash bytecode'
     if source.is_symlink() or not source.is_file():
         return False, f'machine | no regular source {source.name} beside its __pycache__'
@@ -205,7 +212,44 @@ def bytecode_origin(physical, base, inner, want, rows, root, cache, tars):
     ok, line = origin(str(source), root, cache, tars)
     if not ok:
         return False, f'machine | its source {source.name} is not pinned: {line}'
+    again = recompiled(base, rows, root, cache, tars)
+    if again.get(str(inner)) != want:
+        return False, (f'machine | {again["-"]}' if '-' in again else
+                       'machine | its pinned source does not compile to these bytes')
     return True, f'bytecode {BYTECODE_TAG} of {source.relative_to(base)}, {line}'
+
+
+def recompiled(base, rows, root, cache, tars):
+    """{pyc: sha256} of every bytecode row of the section's MANIFEST, compiled again in memory
+    by the section's python3.13 (once per run); {'-': reason} when that cannot be done. The
+    interpreter, its loader and its C library must be the root's pinned files first."""
+    key = ('recompiled', str(base))
+    if key in tars:
+        return tars[key]
+    libs = base / 'usr/lib/x86_64-linux-gnu'
+    loader, python = libs / 'ld-linux-x86-64.so.2', base / 'usr/bin/python3.13'
+    for needed in (loader, libs / 'libc.so.6', python):
+        ok, line = origin(str(needed), root, cache, tars)
+        if not ok or needed.is_symlink():
+            tars[key] = {'-': f'cannot recompile: {needed.name} is not pinned ({line})'}
+            return tars[key]
+    rels = [row[1] for row in rows if row[0] == BYTECODE_RECORD]
+    with tempfile.TemporaryDirectory(prefix='toolroot-origin-') as empty:
+        try:
+            run = subprocess.run(
+                [str(loader), '--inhibit-cache', '--library-path', str(libs), '--argv0', str(python),
+                 str(python), '-P', '-s', '-S', '-B', '-X', f'pycache_prefix={empty}',
+                 str(HERE / 'toolroot-bytecode.py'), '--verify', str(base), *rels],
+                env={'PYTHONHASHSEED': '0'}, cwd=str(base), stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, timeout=600, check=False)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            tars[key] = {'-': f'cannot recompile: {error}'}
+            return tars[key]
+    if run.returncode != 0:
+        tars[key] = {'-': 'cannot recompile: ' + run.stderr.decode(errors='replace').strip()[-200:]}
+        return tars[key]
+    tars[key] = dict(line.split(' ', 1) for line in run.stdout.decode('ascii').splitlines())
+    return tars[key]
 
 
 def main(argv):

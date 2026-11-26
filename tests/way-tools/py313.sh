@@ -49,7 +49,8 @@ umask 022
     echo '#!/bin/sh'
     echo '# Made by tests/way-tools/py313.sh: Debian'\''s Python 3.13 through its own loader.'
     echo '[ -z "${LD_PRELOAD:-}" ] && [ -z "${LD_AUDIT:-}" ] || { echo "py313: LD_PRELOAD or LD_AUDIT set: refused" >&2; exit 1; }'
-    echo 'unset PYTHONHOME'
+    # No caller's bytecode folder either: -B stops writes, not reads of PYTHONPYCACHEPREFIX.
+    echo 'unset PYTHONHOME PYTHONPYCACHEPREFIX'
     # -B: the tool root is never written (no __pycache__ under host-run).
     printf 'exec %s --inhibit-cache --library-path %s --argv0 %s %s -B "$@"\n' \
         "'$toolroot_run_loader'" "'$toolroot_run_libs'" "'$dir/bin/python3'" "'$toolroot_run_program'"

@@ -18,7 +18,17 @@ A source that does not compile is left without bytecode and named on stderr.
 
 Output: one line per written file, "<pyc relative to the section folder>", sorted; exit status
 0, or 1 with the reason on stderr (nothing is cleaned up: the caller drops the staging root).
+
+    python3.13 -P -s -S -B -X pycache_prefix=<empty folder> toolroot-bytecode.py --verify \
+        <section folder> <pyc>...
+compiles, in memory, the source of each <pyc> (relative to the section folder; the source is
+the regular .py beside its __pycache__ folder) exactly as the fetch did, and prints
+"<pyc> <sha256 of those bytes>" for each ("<pyc> -" when it has no regular source), writing nothing (tools/toolroot-origin.py compares the
+digest with the file's). The pycache prefix names an empty folder, so this interpreter imports
+its own standard library from source as the fetch-time one did (its bytecode did not exist
+yet): the bytes compiled for a module can depend on how the compiler's own modules were loaded.
 """
+import importlib.machinery
 import importlib.util
 import os
 import py_compile
@@ -51,7 +61,47 @@ def compile_tree(section, tree, written, skipped):
             written.append(os.path.relpath(cfile, section))
 
 
+def verify(section, rels):
+    """The digest of the bytes the fetch writes for each <pyc> (relative to <section>)."""
+    import hashlib
+    out = []
+    for rel in rels:
+        head, name = os.path.split(rel)
+        stem = name[:-len('.cpython-313.pyc')] if name.endswith('.cpython-313.pyc') else ''
+        if os.path.basename(head) != '__pycache__' or not stem or os.path.isabs(rel) or \
+                '..' in rel.split('/'):
+            raise SystemExit(f'toolroot-bytecode: {rel} is not bytecode of the section')
+        source_rel = os.path.join(os.path.dirname(head), stem + '.py')
+        source = os.path.join(section, source_rel)
+        try:
+            regular = stat.S_ISREG(os.lstat(source).st_mode)
+        except OSError:
+            regular = False
+        if not regular:
+            out.append(f'{rel} -')  # no regular source: nothing it could be the bytecode of
+            continue
+        with open(source, 'rb') as handle:
+            data = handle.read()
+        # What py_compile.compile() does with these arguments, without writing the file.
+        loader = importlib.machinery.SourceFileLoader('<py_compile>', source)
+        code = loader.source_to_code(data, source_rel, _optimize=0)
+        pyc = importlib._bootstrap_external._code_to_hash_pyc(
+            code, importlib.util.source_hash(data), False)
+        out.append(f'{rel} {hashlib.sha256(pyc).hexdigest()}')
+    return out
+
+
 def main(argv):
+    if argv[:1] == ['--verify']:
+        if len(argv) < 3 or sys.implementation.cache_tag != 'cpython-313' or sys.flags.optimize or \
+                os.environ.get('PYTHONHASHSEED') != '0' or not sys.dont_write_bytecode or \
+                not sys.pycache_prefix or os.listdir(sys.pycache_prefix):
+            print('toolroot-bytecode: --verify needs the section\'s python3.13 with -B, no -O, '
+                  'PYTHONHASHSEED=0 and -X pycache_prefix=<an empty folder>', file=sys.stderr)
+            return 1
+        for line in verify(os.path.realpath(argv[1]), argv[2:]):
+            print(line)
+        return 0
     if len(argv) < 2:
         print('usage: toolroot-bytecode.py <section folder> <tree>...', file=sys.stderr)
         return 2

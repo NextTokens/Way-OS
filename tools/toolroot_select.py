@@ -8,8 +8,19 @@ by name, through PATH).
                             Debian builder guest (tools/builder_guest.py's test, when the tree
                             has it), else local/toolroot-debian. Missing: the line names the fetcher.
   program(relative, what)   that root's <relative> file, a program resolving physically inside
-                            the root (the path is kept, so a multi-call program sees its name);
-                            Missing with the fetcher's line otherwise. Never the machine's PATH.
+                            the root (the path is kept, so a multi-call program sees its name)
+                            and running on the root's own loader (own_loader); Missing with the
+                            fetcher's line otherwise. Never the machine's PATH.
+  own_loader(root, path, what)
+                            as tools/toolroot-select.sh's toolroot_own_loader, fail closed: a
+                            script (#!) or a static ELF passes; any other file must be an ELF64
+                            x86-64 program whose one PT_INTERP is exactly
+                            <root>/host-loader/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2, a
+                            regular file with no link on its path whose SHA-256 host-loader/SEALED
+                            records, SEALED's location being <root> and SEALED listing the program
+                            by its physical path inside the root. A root of / is not checked, nor
+                            a program lying physically in <root>/host-run (host_run() runs those
+                            through that section's own loader by path).
   library(relative, what)   the physical path of a folder of that root (a library folder a
                             program is run with), lying inside it; Missing otherwise.
   host_run(package, relative, name)
@@ -29,8 +40,10 @@ by name, through PATH).
 As tools/toolroot-select.sh's toolroot_program and toolroot_library: every link followed, the
 result under the resolved root, a program an executable regular file.
 """
+import hashlib
 import importlib.util
 import os
+import struct
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -68,7 +81,85 @@ def program(relative, what):
         raise Missing(f'the selected tool root {root} has no {what} ({relative}): run sh tools/fetch-toolroot.sh')
     if os.path.commonpath([str(root), real]) != str(root):
         raise Missing(f'the {what} {path} resolves to {real}, outside the selected tool root {root}: refused')
+    own_loader(root, path, what)
     return str(path)
+
+
+LOADER = 'host-loader/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2'
+SEALED = 'host-loader/SEALED'
+
+
+def own_loader(root, path, what):
+    root = Path(root)
+    if str(root) == '/':
+        return
+    real = os.path.realpath(path)
+    if os.path.commonpath([str(root / 'host-run'), real]) == str(root / 'host-run'):
+        return
+
+    def refuse(reason):
+        raise Missing(f'the selected tool root {root} has a {what} ({path}) {reason}: run sh tools/fetch-toolroot.sh')
+
+    try:
+        with open(real, 'rb') as file:
+            data = file.read(64)
+            if data[:2] == b'#!':
+                return
+            if data[:4] != b'\x7fELF':
+                refuse('that is neither a script nor an ELF program')
+            if len(data) < 64 or data[4:6] != b'\x02\x01' or struct.unpack_from('<H', data, 18)[0] != 62 \
+                    or struct.unpack_from('<H', data, 54)[0] != 56:
+                refuse('whose ELF header is truncated or not an x86-64 ELF64 one')
+            phoff = struct.unpack_from('<Q', data, 32)[0]
+            phnum = struct.unpack_from('<H', data, 56)[0]
+            file.seek(phoff)
+            table = file.read(56 * phnum)
+            if len(table) != 56 * phnum:
+                refuse('whose program headers are truncated')
+            interps = [struct.unpack_from('<IIQQQQ', table, 56 * i) for i in range(phnum)
+                       if struct.unpack_from('<I', table, 56 * i)[0] == 3]
+            if not interps:
+                return
+            if len(interps) > 1:
+                refuse('that names more than one loader')
+            _type, _flags, offset, _vaddr, _paddr, size = interps[0]
+            if not 2 <= size <= 4096:
+                refuse('whose loader entry is out of bounds')
+            file.seek(offset)
+            named = file.read(size)
+    except OSError:
+        refuse('that cannot be read, so its loader cannot be checked')
+    loader = f'{root}/{LOADER}'
+    if len(named) != size:
+        refuse('whose loader name is truncated')
+    if named != loader.encode() + b'\0':
+        shown = named.rstrip(b'\0').decode('ascii', 'replace')
+        refuse(f"that runs on the loader {shown}, not the root's own ({loader})")
+    if os.path.realpath(os.path.dirname(loader)) != os.path.dirname(loader) or os.path.islink(loader) \
+            or not os.path.isfile(loader):
+        refuse(f'whose loader {loader} is not a regular file of the root (missing, or a link)')
+    sealed = root / SEALED
+    rel = os.path.relpath(real, root)
+    try:
+        if sealed.is_symlink() or not sealed.is_file():
+            raise OSError
+        lines = sealed.read_text(encoding='utf-8').splitlines()
+    except (OSError, UnicodeDecodeError):
+        lines = []
+    recorded = {}
+    for line in lines[1:]:
+        parts = line.split(' ', 2)
+        if len(parts) == 3:
+            recorded[parts[2]] = parts[0]
+    if not lines or lines[0] != f'location {root}' or LOADER not in recorded or rel not in recorded:
+        refuse("that host-loader/SEALED does not record as rewritten for this root's location")
+    try:
+        with open(loader, 'rb') as file:
+            digest = hashlib.sha256(file.read()).hexdigest()
+    except OSError:
+        digest = None
+    if digest != recorded[LOADER]:
+        refuse(f'whose loader {loader} is not the one host-loader/SEALED records')
 
 
 def library(relative, what):

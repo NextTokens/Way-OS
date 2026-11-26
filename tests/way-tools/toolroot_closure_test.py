@@ -15,6 +15,7 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -846,6 +847,79 @@ class HostLoaderTest(unittest.TestCase):
                 self.assertEqual(result.stdout, f'{root}/{rel}\n')
             else:
                 self.assertIn('not the root\'s own', result.stderr)
+
+    def py_program(self, root, rel):
+        """tools/toolroot_select.py's program(rel) under WL_TOOLROOT=<root>: (status, text)."""
+        code = ('import sys; sys.path.insert(0, sys.argv[1]); import toolroot_select as t\n'
+                'try:\n    print("OK " + t.program(sys.argv[2], "program"))\n'
+                'except t.Missing as error:\n    print("REFUSED " + str(error)); sys.exit(1)\n')
+        env = {k: v for k, v in os.environ.items() if k != 'WL_TOOLROOT'}
+        env['WL_TOOLROOT'] = str(root)
+        result = subprocess.run([sys.executable, '-I', '-B', '-c', code, str(ROOT / 'tools'), rel], env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        return result.returncode, result.stdout.strip() + result.stderr
+
+    def test_python_helper_takes_a_program_on_the_roots_own_loader(self):
+        root = self.own('py-own')
+        rel = 'usr/bin/x86_64-linux-gnu-ar'
+        self.assertEqual(self.py_program(root, rel), (0, f'OK {root}/{rel}'))
+        # A script and a static program name no loader; host-run (by its physical path) runs only
+        # through its own loader by path (host_run), so a machine-loader program there passes.
+        (root / 'usr/bin/script').write_text('#!/bin/sh\nexit 0\n', encoding='ascii')
+        (root / 'usr/bin/script').chmod(0o755)
+        make_elf(root / 'usr/bin/static', needed=())
+        make_elf(root / 'host-run/usr/bin/hr', needed=('libc.so.6',), interp='/lib64/ld-linux-x86-64.so.2')
+        for rel in ('usr/bin/script', 'usr/bin/static', 'host-run/usr/bin/hr'):
+            status, text = self.py_program(root, rel)
+            self.assertEqual(status, 0, (rel, text))
+        # The builder guest's root, /, is not checked.
+        self.assertEqual(self.py_program('/', 'bin/sh')[0], 0)
+
+    def test_python_helper_refuses_a_program_off_the_roots_loader(self):
+        rel = 'usr/bin/x86_64-linux-gnu-ar'
+        machine = self.fake_root('py-machine', '/lib64/ld-linux-x86-64.so.2')
+        status, text = self.py_program(machine, rel)
+        self.assertEqual(status, 1, text)
+        self.assertIn("that runs on the loader /lib64/ld-linux-x86-64.so.2, not the root's own", text)
+        self.assertIn('run sh tools/fetch-toolroot.sh', text)
+        # A moved root: its programs still name the first location's loader.
+        own = self.own('py-moved-from')
+        moved = self.base / 'py-moved-to'
+        shutil.copytree(own, moved, symlinks=True)
+        status, text = self.py_program(moved.resolve(), rel)
+        self.assertEqual(status, 1, text)
+        self.assertIn(f"that runs on the loader {own}/{loader.LOADER}, not the root's own", text)
+        # Truncated, and neither a script nor an ELF program.
+        broken = self.own('py-truncated')
+        whole = (broken / rel).read_bytes()
+        for data, reason in ((whole[:40], 'is truncated or not an x86-64 ELF64 one'),
+                             (whole[:64 + 30], 'whose program headers are truncated'),
+                             (b'\x01\x02 neither\n', 'that is neither a script nor an ELF program')):
+            (broken / rel).write_bytes(data)
+            status, text = self.py_program(broken, rel)
+            self.assertEqual(status, 1, text)
+            self.assertIn(reason, text)
+
+    def test_python_helper_refuses_what_sealed_does_not_record(self):
+        root = self.own('py-unsealed')
+        rel = 'usr/bin/x86_64-linux-gnu-ar'
+        programs = ['usr/bin/x86_64-linux-gnu-gcc-14', rel]
+        for setup, reason in (
+                (lambda: (root / loader.SEALED).unlink(), 'does not record as rewritten'),
+                (lambda: self.seal(root, programs, location='/somewhere/else'), 'does not record as rewritten'),
+                (lambda: self.seal(root, ['usr/bin/x86_64-linux-gnu-gcc-14']), 'does not record as rewritten'),
+                (lambda: (self.seal(root, programs), (root / loader.LOADER).write_bytes(b'another loader\n')),
+                 'is not the one host-loader/SEALED records')):
+            setup()
+            status, text = self.py_program(root, rel)
+            self.assertEqual(status, 1, (reason, text))
+            self.assertIn(reason, text)
+        # The loader a link: refused as not a regular file of the root.
+        (root / loader.LOADER).unlink()
+        (root / loader.LOADER).symlink_to(root / 'usr/bin/x86_64-linux-gnu-ar')
+        status, text = self.py_program(root, rel)
+        self.assertEqual(status, 1, text)
+        self.assertIn('is not a regular file of the root (missing, or a link)', text)
 
     def test_builder_guest_root_is_not_checked(self):
         # The builder guest selects / : every loader is inside it; the rule passes there.

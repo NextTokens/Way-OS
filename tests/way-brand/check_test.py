@@ -11,6 +11,7 @@ the only one that catches its case. The earlier vendor's marks (the base the ima
 cases of their own: the Debian profile refuses each of them. --base ubuntu, the retired earlier
 base, is refused before any disk is read.
 """
+import hashlib
 import importlib.util
 import os
 import re
@@ -618,11 +619,38 @@ def tool_path(work, tool=None, how=None):
     return str(folder)
 
 
+def adopted_mtools(real, root, rel):
+    """The real root's mtools at <root>/<rel>, re-targeted to <root>'s own loader as the fetcher
+    leaves a root's programs (tools/toolroot-loader.py): <root>/host-loader's loader and C library
+    copied in (mtools loads the C library alone), the program relinked onto them, and a SEALED
+    for <root>'s location, so the check's own-loader rule (tools/toolroot_select.py) takes it.
+    Copies only, never a hard link to a file of the real root."""
+    spec = importlib.util.spec_from_file_location('toolroot_loader', ROOT / 'tools/toolroot-loader.py')
+    loader = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(loader)
+    libs = root / loader.LOADER_LIBS
+    libs.mkdir(parents=True, exist_ok=True)
+    for name in ('ld-linux-x86-64.so.2', 'libc.so.6'):
+        if not (libs / name).exists():
+            shutil.copyfile(real / loader.LOADER_LIBS / name, libs / name)
+            (libs / name).chmod(0o755)
+    data = loader.relink_program((real / 'usr/bin/mtools').read_bytes(), rel,
+                                 f'{root}/{loader.LOADER}', f'{root}/{loader.LOADER_LIBS}')
+    (root / rel).write_bytes(data)
+    (root / rel).chmod(0o755)
+    sealed = root / loader.SEALED
+    lines = sealed.read_text(encoding='utf-8').splitlines(keepends=True) if sealed.is_file() else [
+        f'location {root}\n',
+        f'{hashlib.sha256((libs / "ld-linux-x86-64.so.2").read_bytes()).hexdigest()} 0 {loader.LOADER}\n']
+    lines.append(f'{hashlib.sha256(data).hexdigest()} 0 {rel}\n')
+    sealed.write_text(''.join(lines), encoding='utf-8')
+
+
 def mtools_case(work, tool, how):
     """(PATH, extra environment) of a case for mdir or mtype, which the check takes from the selected
     tool root by path: a made-up tool root holding usr/bin/mdir and usr/bin/mtype, `tool` its
-    stand-in for `how` (absent when missing) and the other a copy of the selected root's mtools
-    program (it loads the C library alone); the PATH of the real tools, its qemu-img kept on the
+    stand-in for `how` (absent when missing) and the other the selected root's mtools program
+    re-targeted to the made-up root (adopted_mtools); the PATH of the real tools, its qemu-img kept on the
     real tool root."""
     real = toolroot_select.selected()
     root = work / f'root-{tool}-{how}'
@@ -639,7 +667,7 @@ def mtools_case(work, tool, how):
     for name in ('mdir', 'mtype'):
         program = root / 'usr/bin' / name
         if name != tool:
-            shutil.copyfile(real / 'usr/bin/mtools', program)
+            adopted_mtools(real, root.resolve(), f'usr/bin/{name}')
         elif how != 'missing':
             program.write_text('#!/bin/sh\n' + STAND_INS[how])
         else:

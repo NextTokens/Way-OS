@@ -38,6 +38,13 @@ here and boots none:
                        tests/way-kshutdown/run.sh, tests/way-redteam/run-rt.sh,
                        tests/way-redteam2/run.sh) stop at the boot check: nothing booted, no
                        verdict, no console to judge.
+Each case runs in a process tree of its own, as tests/way-reprobuild/kernel_builder_test.py runs its
+cases (its DETACH: orphaned to the session's reaper, without WL_HEAVY_LANE), whatever the test's own
+caller is: the redteam4 default case must reach the builder guest's stand-in, which
+tools/kernel-variant.sh refuses under the heavy lane, where the release suite runs this test. Two
+control cases run that call under a lane, under a flock of a lock named lane-heavy.lock (in the
+scratch, not the real lane) and with WL_HEAVY_LANE=held: each is refused with the lane's line before
+any build.
 The kernel tree whose UAPI headers the suites' cases take is the project's: WL_KERNEL_SRC when set,
 otherwise the checkout's linux/ (a worktree has none); neither, and the test stops with one line
 naming both, before any case. Its own cases: a worktree without linux/ takes WL_KERNEL_SRC, a
@@ -139,15 +146,26 @@ def main(work=None):
         (payload / 'run.sh').write_text('#!/bin/sh\nexit 0\n')
         (payload / 'bases').write_text('debian\n')
         qemu_calls, build_calls = scratch / 'qemu.calls', scratch / 'build.calls'
-        base = {k: v for k, v in os.environ.items() if not k.startswith(('WL_KERNEL_', 'WL_SECUREBOOT_', 'WL_IMAGE_', 'WL_TOOLS_'))}
+        base = {k: v for k, v in os.environ.items()
+                if not k.startswith(('WL_KERNEL_', 'WL_SECUREBOOT_', 'WL_IMAGE_', 'WL_TOOLS_')) and k != 'WL_HEAVY_LANE'}
         base.update(PATH=f'{standin_bin}:{os.environ["PATH"]}', WAY_QEMU_CALLS=str(qemu_calls), WAY_KB_CALLS=str(build_calls), WL_KERNEL_SRC=str(src),
                     TMPDIR=str(root / 'local/tmp'), WL_INSTANCE_DIST='debian', PYTHONDONTWRITEBYTECODE='1')
 
-        def run(argv, **extra):
+        def run(argv, lane=None, **extra):
+            """A case detached from the test's caller (lane=None: tests/way-reprobuild/
+            kernel_builder_test.py's DETACH, without WL_HEAVY_LANE), so that a caller under the heavy
+            lane (the release suite) leaves no lane among the case's ancestors; or under a lane of
+            the test's own (lane='flock': a flock of the scratch's lane-heavy.lock, never the real
+            lane's lock)."""
             for calls in (qemu_calls, build_calls):
                 calls.unlink(missing_ok=True)
             env = dict(base, **extra)
-            result = subprocess.run(['prlimit', '--core=1:1', 'timeout', '300'] + argv, cwd=root, env=env,
+            command = ['prlimit', '--core=1:1', 'timeout', '300'] + argv
+            if lane == 'flock':
+                command = ['flock', str(scratch / 'lane-heavy.lock')] + command
+            else:
+                command = [sys.executable, '-I', '-c', builder.DETACH] + command
+            result = subprocess.run(command, cwd=root, env=env,
                                     stdin=subprocess.DEVNULL, capture_output=True, text=True)
             booted = qemu_calls.read_text().splitlines() if qemu_calls.exists() else []
             built = [l for l in (build_calls.read_text().splitlines() if build_calls.exists() else []) if not l.startswith('--')]
@@ -289,6 +307,15 @@ def main(work=None):
              and not any('/kernel-way-coverage' in line for line in built)
              and bool(built) and all('/kernel-coverage-' in line and '-guest' in line for line in built),
              f'exit {result.returncode}, qemu {booted!r}, build {built!r}; {result.stderr.strip()[-300:]!r}')
+        # The case above runs detached; under a lane the same call builds nothing and is refused with
+        # the lane's line (tools/kernel-variant.sh under_lane): what the detachment keeps out.
+        lane_line = 'this is the heavy lane, where nothing is built'
+        for label, lane, extra in (('under a flock of a lane-heavy.lock', 'flock', {}),
+                                   ('with WL_HEAVY_LANE=held', None, {'WL_HEAVY_LANE': 'held'})):
+            result, booted, built = run(['sh', 'tests/way-redteam4/run.sh'], lane=lane, **extra)
+            case(f'tests/way-redteam4/run.sh {label} builds nothing: refused with the lane\'s line',
+                 result.returncode != 0 and not booted and not built and lane_line in result.stderr,
+                 f'exit {result.returncode}, qemu {booted!r}, build {built!r}; {result.stderr.strip()[-300:]!r}')
         default = Path(run(['sh', '-c', 'WL=$PWD; . tools/kernel-builder.sh; kernel_default_out coverage'])[0].stdout.strip())
         stamp = run(['sh', 'tools/kernel-variant.sh', '--stamp', 'coverage'])[0].stdout.strip()
         fragments = run(['sh', 'tools/kernel-variant.sh', '--fragments', 'coverage'])[0].stdout.split()

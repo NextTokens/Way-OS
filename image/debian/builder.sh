@@ -488,16 +488,22 @@ finalise_target() {
         "$outer_commit" "$kernel_commit" "$(blkid -s UUID -o value /dev/vda1)" "$(blkid -s PARTUUID -o value /dev/vda1)" ||
         fail 'an identifier of the builder is in the final disk'
     # The final bytes onto the target drive: zeroed whole first, then every block that is not zero.
-    # Both under one exclusive lock on the whole disk (util-linux flock), which systemd-udevd
-    # honours: while it is held, udevd neither probes the disk nor re-reads its partition table.
-    # Without it, the re-read that blkdiscard's close starts could land while dd had written the
-    # primary GPT but not yet the backup at the disk's end, and the kernel logged "Alternate GPT
-    # is invalid" (a priority-4 record the boot judge rightly fails). udev settles first (nothing
-    # of the earlier steps still probing), and the table is re-read once, of the complete disk.
+    # The zero, the write and the one re-read of the table, all under one exclusive lock on the
+    # whole disk (util-linux flock), which systemd-udevd honours (systemd.io/BLOCK_DEVICE_LOCKING):
+    # while it is held, udevd re-reads no table (its own re-read on a close after a write takes
+    # the lock without waiting first, and skips the re-read when it cannot) and runs no event of
+    # the disk or its partitions (they wait until the lock is released). Without it, the re-read
+    # that blkdiscard's close starts could land while dd had written the primary GPT but not yet
+    # the backup at the disk's end, and the kernel logged "Alternate GPT is invalid" (a
+    # priority-4 record the boot judge rightly fails). The re-read is inside the lock: after the
+    # lock, udevd's probes hold the partitions open, and a re-read then fails with EBUSY. The
+    # kernel's re-read (BLKRRPART) does not look at BSD locks: it refuses only while a partition
+    # is open or the disk is claimed exclusively, which nothing does while the lock is held. udev
+    # settles first (nothing of the earlier steps still probing) and right after the lock (the
+    # events of the re-read, and any that waited, done before the disk is read back).
     udevadm settle
-    flock -x "$DISK" sh -c 'blkdiscard -z "$1" && dd if="$2" of="$1" bs=4M conv=sparse,notrunc,fsync status=none' \
+    flock -x "$DISK" sh -c 'blkdiscard -z "$1" && dd if="$2" of="$1" bs=4M conv=sparse,notrunc,fsync status=none && blockdev --rereadpt "$1"' \
         sh "$DISK" "$work/local/final.raw" || fail 'the final disk was not written onto the target drive'
-    blockdev --rereadpt "$DISK"
     udevadm settle
     sync
     final=$(sha256sum "$work/local/final.raw" | cut -d' ' -f1)

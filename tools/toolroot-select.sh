@@ -17,7 +17,7 @@
 #   Prints the selected tool root's file (the path as asked, so a multi-call program sees its
 #   name), once it resolves PHYSICALLY (every link followed, by the machine's /usr/bin/readlink:
 #   a caller's PATH may be a test's short list) inside the selected root and is an executable
-#   regular file there, and, outside host-run/ (whose programs run only through host-run's own
+#   regular file there, and, physically outside host-run/ (whose programs run only through host-run's own
 #   loader by path, toolroot_python), runs on the root's own loader (toolroot_own_loader); fails
 #   (one stderr line, status 1) otherwise: the fetcher's line when it is not there, a refusal
 #   naming both paths when it resolves outside the root.
@@ -199,8 +199,9 @@ toolroot_program() {
         echo "the $2 ${WL_TOOLROOT_SELECTED%/}/$1 is not an executable regular file ($toolroot_real): refused" >&2
         return 1
     fi
-    case "$1" in
-        host-run/*) ;;
+    # host-run/ by its physical path (toolroot_inside's toolroot_real), not by the name asked.
+    case "$toolroot_real" in
+        "${WL_TOOLROOT_SELECTED%/}/host-run/"*) ;;
         *) toolroot_own_loader "${WL_TOOLROOT_SELECTED%/}/$1" "$2" || return 1 ;;
     esac
     printf '%s\n' "${WL_TOOLROOT_SELECTED%/}/$1"

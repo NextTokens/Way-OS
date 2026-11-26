@@ -390,6 +390,7 @@ def read_sealed(root):
     lines = text.splitlines()
     require(lines and lines[0].startswith('location /'), f'{SEALED}: no location line')
     location = lines[0][len('location '):]
+    check_location(location)
     files = {}
     for line in lines[1:]:
         new, old, rel = line.split(' ', 2)

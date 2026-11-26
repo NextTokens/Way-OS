@@ -5,6 +5,7 @@ BusyBox and C compiler that tools/mk-initramfs.sh takes from the selected tool r
 tools/toolroot-bin (the names cc and gcc; mke2fs and mkfs.ext4 with the tree's pinned configuration),
 tools/toolroot-select.sh and tools/helper-origin.sh."""
 import ast
+import bisect
 import hashlib
 import json
 import importlib.util
@@ -4945,17 +4946,18 @@ class ToolJailStructuralTest(unittest.TestCase):
         minimal_jail_root and stand_in_readelf."""
         # 1) Widened static scan across all tracked tests/ files.
         cp_hardlink = re.compile(
-            r"""(?:\bcp\s+(?:-[a-zA-Z0-9-]+\s+)*(?:-[a-zA-Z]*l[a-zA-Z]*\b|--link\b)"""
-            r"""|['"]cp['"]\s*,\s*(?:['"][^'"]+['"]\s*,\s*)*['"](?:-[a-zA-Z]*l[a-zA-Z]*|--link)['"])"""
+            r"""(?:(?:^|[;&|('"]|\b(?:then|do|else))\s*(?:(?:command(?:\s+-[pvV]+|\s+--)*|exec|env(?:\s+-[a-zA-Z0-9=]+)*)\s+)?(?:(?:/usr)?/bin/)?cp\s+(?:[^;&|#\n]*?\s+)?(?:-[a-zA-Z]*l[a-zA-Z]*|--link)(?=\s|$|[;&|)'"])"""
+            r"""|['"](?:(?:/usr)?/bin/)?cp['"]\s*,\s*(?:(?:\([^)]*\)|[^\]\)\n])*,\s*)?['"](?:-[a-zA-Z]*l[a-zA-Z]*|--link)['"])"""
         )
         os_link_re = re.compile(
             r"""(?:\bos\.link\b|\bfrom\s+os\s+import\b[^#\n]*\blink\b|\.hardlink_to\s*\("""
             r"""|copy_function\s*=\s*[^,\)\n]*\blink\b)"""
         )
         shell_ln_re = re.compile(
-            r"""(?:(?:^|[;&|(]|\b(?:then|do|else))\s*ln\s+(?!-[a-zA-Z]*s[a-zA-Z]*\b|--symbolic\b)"""
-            r"""|\bos\.system\s*\(\s*['"]ln\s+(?!-[a-zA-Z]*s[a-zA-Z]*\b|--symbolic\b)"""
-            r"""|['"]ln['"]\s*,(?!\s*['"](?:-[a-zA-Z]*s[a-zA-Z]*|--symbolic)['"]))"""
+            r"""(?:(?:^|[;&|(]|\b(?:then|do|else))\s*(?:(?:command(?:\s+-[pvV]+|\s+--)*|exec|env(?:\s+-[a-zA-Z0-9=]+)*)\s+)?(?:(?:/usr)?/bin/)?ln\s+(?!(?:[^;&|#\n]*?\s+)?(?:-[a-zA-Z]*s[a-zA-Z]*|--symbolic)(?=\s|$|[;&|)]))"""
+            r"""|'\s*(?:(?:command(?:\s+-[pvV]+|\s+--)*|exec|env(?:\s+-[a-zA-Z0-9=]+)*)\s+)?(?:(?:/usr)?/bin/)?ln\s+(?!(?:[^;&|#\'\n]*?\s+)?(?:-[a-zA-Z]*s[a-zA-Z]*|--symbolic)(?=\s|$|[;&|)\']))"""
+            r"""|"\s*(?:(?:command(?:\s+-[pvV]+|\s+--)*|exec|env(?:\s+-[a-zA-Z0-9=]+)*)\s+)?(?:(?:/usr)?/bin/)?ln\s+(?!(?:[^;&|#"\n]*?\s+)?(?:-[a-zA-Z]*s[a-zA-Z]*|--symbolic)(?=\s|$|[;&|)"]))"""
+            r"""|['"](?:(?:/usr)?/bin/)?ln['"]\s*,(?!(?:\([^)]*\)|[^\]\)\n])*['"](?:-[a-zA-Z]*s[a-zA-Z]*|--symbolic)['"]))"""
         )
         link_dest_re = re.compile(r'--link' + r'-dest\b')
 
@@ -4971,29 +4973,64 @@ class ToolJailStructuralTest(unittest.TestCase):
                 hits.append('link-dest')
             return hits
 
-        # Self-controls covering every pattern (N-1 / reviewer r2 scan.py).
+        # Self-controls covering every pattern (N-1 / N-2).
         for sample in (
             'cp -' + 'al "$R" "$D"',
             "subprocess.run(['cp', '-a" + "l', str(a), str(b)])",
             "subprocess.run(['cp', '-a', '-" + "l', str(a), str(b)])",
             'cp -a --' + 'link "$R" "$D"',
             'cp --archive --' + 'link "$R" "$D"',
+            'cp "$R" "$D" --' + 'link',
+            'cp -a "$R" "$D" --' + 'link',
+            'cp "$R" "$D" -' + 'l',
+            '/bin/' + 'cp "$R" "$D" --' + 'link',
+            '/usr/bin/' + 'cp -a "$R" "$D" --' + 'link',
+            'command ' + 'cp "$R" "$D" --' + 'link',
+            "subprocess.run(['cp', str(a), str(b), '--" + "link'])",
+            "subprocess.run(['/usr/bin/" + "cp', str(a), str(b), '-" + "l'])",
             'os.' + 'link(src, dst)',
             'shutil.copytree(a, b, copy_' + 'function=os.' + 'link)',
             'dst.hard' + 'link_to(src)',
             'from os ' + 'import ' + 'link as hl',
             'l' + 'n "$R/x" "$D/x"',
+            '/bin/l' + 'n "$R/x" "$D/x"',
+            '/usr/bin/l' + 'n "$R/x" "$D/x"',
+            'command l' + 'n "$R/x" "$D/x"',
+            'command -p l' + 'n "$R/x" "$D/x"',
+            'command -- l' + 'n "$R/x" "$D/x"',
+            'env l' + 'n "$R/x" "$D/x"',
             'if true; then ' + 'l' + 'n "$a" "$b"; fi',
+            'if true; then /usr/bin/l' + 'n "$a" "$b"; fi',
+            'if true; then command l' + 'n "$a" "$b"; fi',
             "subprocess.run(['l" + "n', str(a), str(b)])",
+            "subprocess.run(['/bin/l" + "n', str(a), str(b)])",
+            "subprocess.run(['/usr/bin/l" + "n', str(a), str(b)])",
+            "subprocess.run(['sh', '-c', '/bin/l" + "n a b'])",
+            "subprocess.run(['sh', '-c', 'command l" + "n a b'])",
             "os.system('l" + "n %s %s' % (a, b))",
+            "os.system('/usr/bin/l" + "n %s %s' % (a, b))",
+            "os.system('command l" + "n %s %s' % (a, b))",
+            'l' + 'n a b; echo -s',
             '--link' + '-dest="$R"',
         ):
             self.assertTrue(scan_line(sample), f'hard-link guard missed: {sample!r}')
         for benign in (
             'ln -s foo bar',
             'ln -sfn foo bar',
+            '/bin/ln -s foo bar',
+            '/usr/bin/ln -sf foo bar',
+            'command ln -s foo bar',
+            'ln -f -s foo bar',
+            'ln "$a" "$b" -s',
             "subprocess.run(['ln', '-s', a, b])",
+            "subprocess.run(['/usr/bin/ln', '-s', a, b])",
+            "subprocess.run(['/bin/ln', '-f', '-s', a, b])",
+            "subprocess.run(['/usr/bin/ln', str(a), str(b), '--symbolic'])",
+            "subprocess.run(['sh', '-c', '/usr/bin/ln -s a b'])",
             'cp -a src dst',
+            'cp -a --no-dereference src dst',
+            'cp src dst --preserve=all',
+            'cp a b; ls -l',
         ):
             self.assertFalse(scan_line(benign), f'hard-link guard false positive on: {benign!r}')
 
@@ -5068,115 +5105,546 @@ class ToolJailStructuralTest(unittest.TestCase):
         self.assertGreaterEqual(checked, 500, f'expected full copied fixture walk, checked only {checked} files')
 
     def test_no_path_capture_strips_trailing_newlines(self):
-        """Static guard (Round 10 B-1): every $(...) or backtick capture of a toolroot_* path
-        helper, pwd -P, readlink, or realpath used as a path in tracked tools/ and tests/ shell
-        files must keep trailing newlines with a sentinel ('&& echo .', '&& printf .', or Python
-        '\\n.\\n')."""
+        """Static guard (Round 10 B-1, widened for logical pwd/dirname/basename and review N-1
+        gaps): every $(...) or backtick capture of a toolroot_* path helper, pwd (logical or -P),
+        dirname, basename, readlink, realpath, or --way-resolve in tracked tools/ and tests/ shell
+        files (including multi-line captures, nested captures, sh -c strings, shell-shebang
+        heredocs, non-.sh files with a shell shebang, and tools/toolroot-bin wrappers) must keep
+        trailing newlines with a sentinel AND two matching strips on the assigned variable. The
+        exact 4 diagnostic-only allowlisted lines are matched by exact full line and exact count
+        (= 1 each) per file."""
         path_cmd_re = re.compile(
             r'(?:\b(?:toolroot_(?:program|library|run_inside|run_physical|run_resolve|machine_program)'
-            r'|pwd\s+-P|readlink|realpath)\b|--way-resolve\b)'
+            r'|pwd|dirname|basename|readlink|realpath)\b|--way-resolve\b)'
         )
-        sentinel_re = re.compile(r'(?:&&\s*(?:echo|printf)\s+\.|\\n\.\\n)')
+        sentinel_re = re.compile(r'(?:&&\s*(?:echo|printf)\s+\.\s*\)\Z|\\n\.\\n)')
+        shell_shebang_re = re.compile(
+            r'^#!\s*(?:/\S+/(?:env\s+(?:-\S+\s+)*|busybox\s+)?)?(?:ba|da|a|k|z)?sh(?:\s|$)'
+        )
+        non_shell_ext = (
+            '.py', '.md', '.txt', '.tsv', '.json', '.list', '.c', '.h', '.rs', '.png',
+            '.svg', '.config', '.service', '.patch', '.mk', '.allow', '.debian', '.env',
+            '.in', '.template', '.xml', '.html', '.css', '.js', '.yml', '.yaml', '.toml',
+            '.conf', '.rules', '.policy', '.log',
+        )
+        heredoc_re = re.compile(
+            r"<<(-?)\s*(?:'([^']+)'|\"([^\"]+)\"|\\([A-Za-z0-9_]+)|([A-Za-z0-9_]+))"
+        )
+        sh_eval_prefix_re = re.compile(
+            r'(?:^|[\s;|&(])(?:(?:/\S+/)?(?:ba|da|a|k|z)?sh\s+(?:-[a-zA-Z]+\s+)*-c\s+|eval\s+)$'
+        )
 
-        def extract_captures(line):
-            """Extract every $(...) (balanced parens) and `...` substitution on a line."""
+        def is_shell_file(rel, text):
+            if rel.endswith(non_shell_ext) or rel.endswith('Makefile'):
+                return False
+            if rel.endswith('.sh') or rel.startswith('tools/toolroot-bin/'):
+                return True
+            first = text.splitlines()[0] if text else ''
+            return bool(shell_shebang_re.match(first))
+
+        def extract_captures(text, base_line=1):
+            """Shell-aware extraction of every $(...) (including multi-line and nested) and
+            `...` capture in text. Also recursively scans shell-shebang quoted heredocs and
+            single-quoted sh -c / eval strings."""
+            n = len(text)
+            line_starts = [0]
+            for idx, ch in enumerate(text):
+                if ch == '\n':
+                    line_starts.append(idx + 1)
+
+            def pos_to_line(pos):
+                return base_line + bisect.bisect_right(line_starts, pos) - 1
+
             caps = []
-            i, n = 0, len(line)
-            while i < n:
-                if line[i:i + 2] == '$(':
-                    depth = 1
-                    j = i + 2
-                    in_sq = False
-                    while j < n and depth > 0:
-                        ch = line[j]
-                        if ch == "'" and not in_sq:
-                            in_sq = True
-                        elif ch == "'" and in_sq:
-                            in_sq = False
-                        elif not in_sq:
-                            if ch == '(':
-                                depth += 1
-                            elif ch == ')':
-                                depth -= 1
-                        j += 1
-                    caps.append(line[i:j])
-                    i = j
-                elif line[i] == '`':
-                    j = line.find('`', i + 1)
-                    if j == -1:
-                        break
-                    caps.append(line[i:j + 1])
-                    i = j + 1
-                else:
+
+            def scan_heredoc_line(chunk, base_offset):
+                j, m = 0, len(chunk)
+                while j < m:
+                    if chunk[j] == '\\' and j + 1 < m:
+                        j += 2
+                        continue
+                    if chunk[j:j + 2] == '$(':
+                        if j + 2 < m and chunk[j + 2] == '(':
+                            k = chunk.find('))', j + 3)
+                            j = m if k == -1 else k + 2
+                            continue
+                        end = scan(base_offset + j + 2, end_char=')', in_dq=False)
+                        caps.append((pos_to_line(base_offset + j), base_offset + j, end, text[base_offset + j:end], text))
+                        j = end - base_offset
+                        continue
+                    if chunk[j] == '`':
+                        start = base_offset + j
+                        k = j + 1
+                        while k < m:
+                            if chunk[k] == '\\' and k + 1 < m:
+                                k += 2
+                                continue
+                            if chunk[k] == '`':
+                                k += 1
+                                break
+                            k += 1
+                        caps.append((pos_to_line(start), start, base_offset + k, text[start:base_offset + k], text))
+                        j = k
+                        continue
+                    j += 1
+
+            def consume_heredocs(pos, pending):
+                i = pos
+                for strip_tab, delim, quoted in pending:
+                    body_start = i
+                    body_line = pos_to_line(i)
+                    body_end = i
+                    while i < n:
+                        nl = text.find('\n', i)
+                        line_end = n if nl == -1 else nl
+                        line = text[i:line_end]
+                        check = line.lstrip('\t') if strip_tab else line
+                        next_i = n if nl == -1 else nl + 1
+                        if check == delim:
+                            body_end = i
+                            i = next_i
+                            break
+                        if not quoted:
+                            scan_heredoc_line(line, i)
+                        i = next_i
+                    else:
+                        body_end = n
+                    if quoted:
+                        body = text[body_start:body_end]
+                        first_hd = body.splitlines()[0] if body else ''
+                        if shell_shebang_re.match(first_hd):
+                            caps.extend(extract_captures(body, base_line=body_line))
+                return i
+
+            def scan(pos, end_char=None, in_dq=False):
+                i = pos
+                at_word_start = True
+                pending_hd = []
+                while i < n:
+                    ch = text[i]
+                    if end_char is not None and not in_dq and ch == end_char:
+                        return i + 1
+                    if ch == '\\' and i + 1 < n:
+                        i += 2
+                        at_word_start = False
+                        continue
+                    if not in_dq:
+                        if ch == '\n':
+                            i += 1
+                            if pending_hd:
+                                i = consume_heredocs(i, pending_hd)
+                                pending_hd = []
+                            at_word_start = True
+                            continue
+                        if ch == '#' and at_word_start:
+                            nl = text.find('\n', i)
+                            i = n if nl == -1 else nl
+                            continue
+                        if ch == "'":
+                            j = text.find("'", i + 1)
+                            end_sq = n if j == -1 else j + 1
+                            before_sq = text[max(0, i - 64):i]
+                            if sh_eval_prefix_re.search(before_sq):
+                                inner = text[i + 1:j if j != -1 else n]
+                                caps.extend(extract_captures(inner, base_line=pos_to_line(i + 1)))
+                            i = end_sq
+                            at_word_start = False
+                            continue
+                        if ch == '"':
+                            i = scan(i + 1, end_char=None, in_dq=True)
+                            at_word_start = False
+                            continue
+                        if ch == '<' and i + 1 < n and text[i + 1] == '<' and (i + 2 >= n or text[i + 2] != '<'):
+                            hm = heredoc_re.match(text, i)
+                            if hm:
+                                strip_tab = bool(hm.group(1))
+                                if hm.group(2) is not None:
+                                    pending_hd.append((strip_tab, hm.group(2), True))
+                                elif hm.group(3) is not None:
+                                    pending_hd.append((strip_tab, hm.group(3), True))
+                                elif hm.group(4) is not None:
+                                    pending_hd.append((strip_tab, hm.group(4), True))
+                                else:
+                                    pending_hd.append((strip_tab, hm.group(5), False))
+                                i = hm.end()
+                                at_word_start = False
+                                continue
+                    else:
+                        if ch == '"':
+                            return i + 1
+                    if ch == '$' and i + 1 < n and text[i + 1] == '(':
+                        if i + 2 < n and text[i + 2] == '(':
+                            j = text.find('))', i + 3)
+                            i = n if j == -1 else j + 2
+                            at_word_start = False
+                            continue
+                        start = i
+                        end = scan(i + 2, end_char=')', in_dq=False)
+                        caps.append((pos_to_line(start), start, end, text[start:end], text))
+                        i = end
+                        at_word_start = False
+                        continue
+                    if ch == '`':
+                        start = i
+                        j = i + 1
+                        while j < n:
+                            if text[j] == '\\' and j + 1 < n:
+                                j += 2
+                                continue
+                            if text[j] == '`':
+                                j += 1
+                                break
+                            j += 1
+                        caps.append((pos_to_line(start), start, j, text[start:j], text))
+                        i = j
+                        at_word_start = False
+                        continue
+                    at_word_start = ch in ' \t\n;|&()'
                     i += 1
+                return i
+
+            scan(0)
             return caps
 
-        def check_line(line):
-            bad = []
-            for cap in extract_captures(line):
-                if path_cmd_re.search(cap) and not sentinel_re.search(cap):
-                    bad.append(cap)
-            return bad
+        def check_strips(src, start, end):
+            """Verify a sentinel capture is assigned to VAR and followed by two strips on VAR
+            before VAR is used or reassigned."""
+            prefix = src[max(0, start - 80):start]
+            m = re.search(
+                r'(?:^|[ \t\n;|&(]|\b(?:if|elif|then|do|else|local|export)\s+)([A-Za-z_][A-Za-z0-9_]*)=["\']?$',
+                prefix,
+            )
+            if not m:
+                return False, 'sentinel capture is not assigned to a variable'
+            var = m.group(1)
+            after = src[end:end + 600]
+            if after.startswith(('"', "'")):
+                after = after[1:]
+            # Split into simple command chunks across ;, newline, &&, || (skipping comments).
+            ev = re.escape(var)
+            after = re.sub(rf'^[ \t]*\|\|[ \t]*{ev}=[ \t]*(?=(?:[#;\n]|$))', '', after)
+            strip_q_re = re.compile(rf'^\s*{ev}=\$\{{{ev}%\?\}}\s*$')
+            strip_dot_re = re.compile(rf'^\s*{ev}=\$\{{{ev}%\.\}}\s*$')
+            strip_nl_re = re.compile(rf'^\s*{ev}=\$\{{{ev}%"?\$(?:nl|NL)"?\}}\s*$')
+            reassign_re = re.compile(rf'^\s*(?:local\s+|export\s+)?{ev}=')
+            use_re = re.compile(rf'\$(?:{ev}\b|\{{{ev}[^}}]*\}})')
+            guard_re = re.compile(rf'^\s*(?:if\s+)?\[\s*-[nz]\s+"?\${ev}"?\s*\]\s*$')
 
-        # Self-controls proving the guard catches every bare form and accepts sentinel forms.
+            q_strips = 0
+            dot_strip = False
+            nl_strip = False
+            stmts = []
+            for raw_line in after.splitlines()[:10]:
+                stripped = raw_line.lstrip()
+                if not stripped or stripped.startswith('#'):
+                    continue
+                for part in re.split(r'(?:&&|\|\||;)', raw_line):
+                    p = re.sub(r'\s+#.*$', '', part).strip()
+                    p = re.sub(r'^\{\s+', '', p)
+                    p = re.sub(r'(?:^|\s+)\}$', '', p).strip()
+                    if p and p not in ('then', 'do', 'else', 'fi', 'done', '{', '}'):
+                        stmts.append(p)
+            for stmt in stmts[:12]:
+                if strip_q_re.match(stmt):
+                    q_strips += 1
+                    if q_strips >= 2:
+                        return True, ''
+                    continue
+                if strip_dot_re.match(stmt):
+                    dot_strip = True
+                    continue
+                if strip_nl_re.match(stmt):
+                    if dot_strip:
+                        nl_strip = True
+                        return True, ''
+                    break
+                if reassign_re.match(stmt):
+                    break
+                if guard_re.match(stmt):
+                    continue
+                if use_re.search(stmt):
+                    break
+            return False, f'sentinel capture on {var} lacks its two strips'
+
+        # Exact 4 diagnostic-only allowlisted lines (matched by exact full stripped line and exact
+        # per-file count == 1, so reuse in another file, a duplicate in the same file, or appending
+        # another capture on the same line all fail the guard).
+        diag_allow = {
+            ('tests/way-kshutdown/test.sh',
+             'echo "WAY-KSHUTDOWN note eth0 driver $(basename "$(readlink /sys/class/net/eth0/device/driver)")"'): 1,
+            ('tests/way-linkpolicy/guest/run.sh',
+             'printf \'tool cc %s\\n\' "$(readlink -f "$(command -v cc)")"'): 1,
+            ('tests/way-tools/run.sh',
+             'if [ -L "$1" ]; then echo "symlink $2 $(readlink "$1")"'): 1,
+            ('tools/instance/payloads/way-prompt/provision-layer-test.sh',
+             'echo "WAY-KIOSK-LAYER PASS class=$("$kiosk" class) mask=$(readlink "$mask" || echo none) $(systemctl --version | head -n 1)"'): 1,
+        }
+
+        def scan_file(rel, text, allow_map=None, seen_allow=None):
+            if allow_map is None:
+                allow_map = {}
+            if seen_allow is None:
+                seen_allow = {}
+            findings = []
+            allowed_lines_counted = set()
+            for lineno, start, end, cap, src in extract_captures(text):
+                if not path_cmd_re.search(cap):
+                    continue
+                lstart = src.rfind('\n', 0, start) + 1
+                lend = src.find('\n', start)
+                if lend == -1:
+                    lend = len(src)
+                full_line = src[lstart:lend].strip()
+                key = (rel, full_line)
+                if key in allow_map:
+                    if (rel, lineno, full_line) not in allowed_lines_counted:
+                        allowed_lines_counted.add((rel, lineno, full_line))
+                        seen_allow[key] = seen_allow.get(key, 0) + 1
+                    continue
+                if sentinel_re.search(cap):
+                    ok, reason = check_strips(src, start, end)
+                    if not ok:
+                        findings.append(f'{rel}:{lineno}: {reason}: {full_line[:110]}')
+                else:
+                    findings.append(f'{rel}:{lineno}: missing trailing-newline sentinel: {full_line[:110]}')
+            return findings
+
+        # Self-controls proving the guard catches every bare form, every N-1 gap, and accepts valid
+        # sentinel+strip forms.
         for bad_sample in (
             'lib=$(toolroot_library usr/lib/x86_64-linux-gnu lib)',
             'p=$(toolroot_program usr/bin/readelf "readelf (binutils)")',
             'd=$(CDPATH= cd -P -- "$x" && pwd -P)',
+            'd=$(CDPATH= cd -P -- "$x" && pwd)',
+            'd=$(cd "$x" && pwd)',
+            'd=$(pwd)',
+            'd=$(dirname -- "$x")',
+            'b=$(basename -- "$x")',
             'r=$(readlink -f -- "$x")',
             'r=$(realpath -e -- "$x")',
             'r=$(sh "$WL/tools/toolroot-bin/cc" --way-resolve)',
             'r=`readlink -f -- "$x"`',
+            'r=`cd "$x" && pwd`',
+            # Split over two lines (N-1):
+            'r=$(\n    readlink -f -- "$x"\n)',
+            'd=$(\n    cd -P -- "$x" && pwd\n)',
+            # Sentinel without its two strips (N-1):
+            'r=$(realpath -e -- "$x" && echo .)\necho "$r"',
+            'r=$(realpath -e -- "$x" && echo .)\nr=${r%?}\necho "$r"',
+            'r=$(realpath -e -- "$x" && echo .)\nr=${r%?}\nr=$(realpath -e -- "$y" && echo .)\nr=${r%?}; r=${r%?}',
+            'r=$(realpath -e -- "$x" && echo .)\nother=${other%?}; other=${other%?}\necho "$r"',
+            'r=$(realpath -e -- "$x" && echo .)\necho "$r"\nr=${r%?}; r=${r%?}',
+            'r=$(realpath -e -- "$x" && echo .)\nr=${r%"$nl"}\nr=${r%.}',
+            'echo "$(realpath -e -- "$x" && echo .)"',
+            # Nested bare dirname inside a sentinel capture:
+            'WL=$(CDPATH= cd -P -- "$(dirname -- "$0")/.." && pwd -P && echo .)\nWL=${WL%?}; WL=${WL%?}',
+            # Bare capture inside sh -c and inside a shell-shebang heredoc:
+            "xargs -0r sh -c 'r=$(realpath -e -- \"$1\")' _",
+            "cat <<'EOF'\n#!/bin/sh\nd=$(cd \"$1\" && pwd)\nEOF\n",
+            # Semicolon instead of && before echo .:
+            'r=$(realpath -e -- "$x"; echo .)\nr=${r%?}; r=${r%?}',
+            # Wrong sentinel marker (N-2: must be exact `echo .` before `)`):
+            'r=$(dirname -- "$0" && echo .x)\nr=${r%?}; r=${r%?}',
+            'r=$(dirname -- "$0" && echo . extra)\nr=${r%?}; r=${r%?}',
         ):
-            self.assertTrue(check_line(bad_sample), f'sentinel guard missed: {bad_sample}')
-        for ok_sample in (
-            'lib=$(toolroot_library usr/lib/x86_64-linux-gnu lib && echo .)',
-            'p=$(toolroot_program usr/bin/readelf "readelf (binutils)" && echo .)',
-            'd=$(CDPATH= cd -P -- "$x" && pwd -P && echo .)',
-            'r=$(realpath -e -- "$x" && echo .)',
-            'r=$(sh "$WL/tools/toolroot-bin/cc" --way-resolve && echo .)',
-            'r=$(toolroot_python -c \'sys.stdout.write(os.path.realpath(a) + "\\n.\\n")\')',
-        ):
-            self.assertFalse(check_line(ok_sample), f'sentinel guard false positive: {ok_sample}')
+            self.assertTrue(scan_file('tools/sample.sh', bad_sample), f'sentinel guard missed: {bad_sample!r}')
 
-        # Exact 4 diagnostic-only echo/printf log lines (never used as a path).
-        diag_allow = {
-            ('tests/way-kshutdown/test.sh', 'WAY-KSHUTDOWN note eth0 driver'),
-            ('tests/way-linkpolicy/guest/run.sh', "printf 'tool cc %s\\n'"),
-            ('tests/way-tools/run.sh', 'echo "symlink $2 $(readlink "$1")"'),
-            ('tools/instance/payloads/way-prompt/provision-layer-test.sh', 'WAY-KIOSK-LAYER PASS'),
-        }
+        for ok_sample in (
+            'lib=$(toolroot_library usr/lib/x86_64-linux-gnu lib && echo .)\nlib=${lib%?}; lib=${lib%?}',
+            'p=$(toolroot_program usr/bin/readelf "readelf (binutils)" && echo .)\np=${p%?}; p=${p%?}',
+            'd=$(CDPATH= cd -P -- "$x" && pwd -P && echo .)\nd=${d%?}; d=${d%?}',
+            'd=$(cd -- "$x" && pwd && echo .); d=${d%?}; d=${d%?}',
+            'd=$(dirname -- "$x" && echo .)\nd=${d%?}; d=${d%?}',
+            'b=$(basename -- "$x" && echo .)\nb=${b%?}; b=${b%?}',
+            'r=$(realpath -e -- "$x" && echo .)\nr=${r%?}; r=${r%?}',
+            'r=$(cd -P -- "$x" && pwd -P && echo .) || fail "no"\nr=${r%.}\nr=${r%"$nl"}',
+            'r=$(sh "$WL/tools/toolroot-bin/cc" --way-resolve && echo .)\nr=${r%?}; r=${r%?}',
+            'r=$(toolroot_python -c \'sys.stdout.write(os.path.realpath(a) + "\\n.\\n")\')\nr=${r%?}; r=${r%?}',
+            'r=$(\n    realpath -e -- "$x" && echo .\n)\nr=${r%?}; r=${r%?}',
+            'r=$(readlink -f -- "$x" && echo .) || r=\n[ -z "$r" ] || { r=${r%?}; r=${r%?}; }',
+        ):
+            self.assertEqual(scan_file('tools/sample.sh', ok_sample), [], f'sentinel guard false positive: {ok_sample!r}')
+
+        # Self-controls for file detection (non-.sh with shell shebang, toolroot-bin wrappers, non-shell):
+        self.assertTrue(is_shell_file('tools/preview/sign', '#!/bin/sh\n'))
+        self.assertTrue(is_shell_file('tools/custom-tool', '#!/usr/bin/env bash\n'))
+        self.assertTrue(is_shell_file('tools/guest/init', '#!/bin/busybox sh\n'))
+        self.assertTrue(is_shell_file('tools/toolroot-bin/custom', 'd=$(cd "$1" && pwd)\n'))
+        self.assertTrue(is_shell_file('tools/release/common.sh', '# sourced library\n'))
+        self.assertFalse(is_shell_file('tools/toolroot-bin/toolroot-args.py', '#!/usr/bin/env python3\n'))
+        self.assertFalse(is_shell_file('tools/helper', '#!/usr/bin/env python3\n'))
+        self.assertFalse(is_shell_file('tools/data-file', 'plain text\n'))
+
+        # Self-controls for allowlist reuse / duplication / substring piggybacking (N-1):
+        allow_line = 'if [ -L "$1" ]; then echo "symlink $2 $(readlink "$1")"'
+        # 1) Reusing an allowlisted line in another file must fail.
+        self.assertTrue(scan_file('tools/other.sh', allow_line + '\n', diag_allow, {}))
+        # 2) Appending another capture onto the allowlisted line in its own file must fail.
+        self.assertTrue(scan_file('tests/way-tools/run.sh', allow_line + '; x=$(realpath "$1")\n', diag_allow, {}))
+        # 3) Duplicating the allowlisted line twice in its own file exceeds count == 1.
+        dup_seen = {}
+        scan_file('tests/way-tools/run.sh', allow_line + '\n' + allow_line + '\n', diag_allow, dup_seen)
+        self.assertEqual(dup_seen.get(('tests/way-tools/run.sh', allow_line)), 2)
 
         tracked = subprocess.check_output(['git', '-C', str(ROOT), 'ls-files', '--', 'tools', 'tests'],
                                           text=True).splitlines()
         bad = []
+        seen_allow = {}
         for rel in tracked:
             path = ROOT / rel
             if not path.is_file():
-                continue
-            if rel.endswith(('.py', '.md', '.txt', '.tsv', '.json', '.list', '.c', '.h', '.rs', '.png',
-                             '.svg', '.config', '.service', '.patch', '.mk', '.allow', '.debian', '.env',
-                             '.in', '.template', '.xml', '.html', '.css', '.js', '.yml', '.yaml', '.toml',
-                             '.conf', '.rules', '.policy')) or rel.endswith('Makefile'):
                 continue
             try:
                 text = path.read_text(encoding='utf-8')
             except UnicodeDecodeError:
                 continue
-            first = text.splitlines()[0] if text else ''
-            is_shell = rel.endswith('.sh') or rel.startswith('tools/toolroot-bin/') or first.startswith('#!') and 'sh' in first
-            if not is_shell:
+            if not is_shell_file(rel, text):
                 continue
-            for lineno, line in enumerate(text.splitlines(), 1):
-                stripped = line.lstrip()
-                if stripped.startswith('#'):
-                    continue
-                if any(r == rel and sub in line for r, sub in diag_allow):
-                    continue
-                misses = check_line(line)
-                if misses:
-                    bad.append(f'{rel}:{lineno}: missing trailing-newline sentinel: {stripped[:110]}')
-        self.assertEqual(bad, [], 'path captures without trailing-newline sentinel:\n' + '\n'.join(bad))
+            bad.extend(scan_file(rel, text, diag_allow, seen_allow))
+        for key, want_n in diag_allow.items():
+            got_n = seen_allow.get(key, 0)
+            if got_n != want_n:
+                bad.append(f'{key[0]}: expected {want_n} allowlisted diagnostic line(s), found {got_n}: {key[1][:80]}')
+        self.assertEqual(bad, [], 'path captures without trailing-newline sentinel or strips:\n' + '\n'.join(bad))
+
+    def test_live_trailing_newline_fixes(self):
+        """Live end-to-end checks for logical path captures fixed in part 2 under dash and bash:
+        1) tools/release/common.sh (release_retire_keys & release_hold_keys) with scratches 's' and
+           's\\n' side by side: retiring 's\\n' retires ONLY 's\\n' and leaves 's' untouched (and
+           vice versa).
+        2) tools/instance/debian/check-run.sh with run folders 'r' (clean passing run) and 'r\\n'
+           (unpinned run carrying results/.way-archive-unpinned) side by side: checking 'r\\n'
+           inspects 'r\\n' and fails, never silently checking its sibling 'r'."""
+        shells = ['/bin/dash', '/bin/bash']
+        for sh_bin in shells:
+            self.assertTrue(Path(sh_bin).is_file(), f'required shell missing: {sh_bin}')
+
+        # 1) release_retire_keys side-by-side 's' and 's\n' under dash and bash.
+        rel_parent = ROOT / 'local/tmp/way-releasekeys'
+        rel_parent.mkdir(parents=True, exist_ok=True)
+        hierarchy = ('root', 'approval', 'boot', 'kernel', 'kernel-next', 'module', 'model')
+        with tempfile.TemporaryDirectory(prefix='nl-retire-', dir=rel_parent) as td:
+            base = Path(td)
+            s_plain = base / 's'
+            s_nl = base / 's\n'
+
+            key_marker = '-----BEGIN ' + 'PRIVATE KEY-----'
+            cert_marker = '-----BEGIN ' + 'CERTIFICATE-----'
+
+            def plant_scratch(target):
+                (target / 'release').mkdir(parents=True, exist_ok=True)
+                (target / 'keys').mkdir(parents=True, exist_ok=True)
+                for name in hierarchy:
+                    (target / f'release/{name}.key').write_text(f'{key_marker}\nstand-in\n', encoding='ascii')
+                    (target / f'release/{name}.crt').write_text(f'{cert_marker}\nstand-in\n', encoding='ascii')
+                for rel_key in ('keys/project.key', 'keys/module.pem'):
+                    (target / rel_key).write_text(f'{key_marker}\nstand-in\n', encoding='ascii')
+                (target / 'keys-complete').write_text('', encoding='ascii')
+                for lock_name in ('keys.lock', 'retire-pending'):
+                    (target / lock_name).unlink(missing_ok=True)
+
+            def count_keys(target):
+                return sum(
+                    1 for p in target.rglob('*')
+                    if p.is_file() and not p.is_symlink() and key_marker in p.read_text(errors='replace')
+                )
+
+            for sh_bin in shells:
+                # Direction A: retire 's\n' - only 's\n' is retired; sibling 's' stays intact.
+                plant_scratch(s_plain)
+                plant_scratch(s_nl)
+                env = {
+                    'HOME': os.environ.get('HOME', '/'),
+                    'PATH': '/usr/local/bin:/usr/bin:/bin',
+                    'LC_ALL': 'C',
+                    'WL_SECUREBOOT_SCRATCH': str(s_nl),
+                    'WL_RELEASE_KEEP_TEST_KEYS': '0',
+                }
+                r = subprocess.run(
+                    [sh_bin, '-c',
+                     'set -eu; WL=$1; cd "$WL"; . tools/release/common.sh; release_key_lifetime; release_hold_keys',
+                     'retire-nl', str(ROOT)],
+                    env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False,
+                )
+                self.assertEqual(r.returncode, 0, (sh_bin, 'retire s\\n failed:', r.stderr))
+                self.assertEqual(count_keys(s_nl), 0, (sh_bin, 's\\n still has keys after retirement'))
+                self.assertFalse((s_nl / 'keys-complete').exists(), (sh_bin, 's\\n kept keys-complete'))
+                self.assertFalse((s_nl / 'retire-pending').exists(), (sh_bin, 's\\n kept retire-pending'))
+                self.assertTrue((s_nl / 'keys.lock').exists(), (sh_bin, 's\\n did not take its own keys.lock'))
+                self.assertEqual(count_keys(s_plain), 9, (sh_bin, 'retiring s\\n removed keys from sibling s'))
+                self.assertTrue((s_plain / 'keys-complete').exists(), (sh_bin, 'retiring s\\n touched sibling s keys-complete'))
+                self.assertFalse((s_plain / 'keys.lock').exists(), (sh_bin, 'retiring s\\n locked sibling s'))
+
+                # Direction B: retire 's' - only 's' is retired; sibling 's\n' stays intact.
+                plant_scratch(s_plain)
+                plant_scratch(s_nl)
+                env['WL_SECUREBOOT_SCRATCH'] = str(s_plain)
+                r2 = subprocess.run(
+                    [sh_bin, '-c',
+                     'set -eu; WL=$1; cd "$WL"; . tools/release/common.sh; release_key_lifetime; release_hold_keys',
+                     'retire-plain', str(ROOT)],
+                    env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False,
+                )
+                self.assertEqual(r2.returncode, 0, (sh_bin, 'retire s failed:', r2.stderr))
+                self.assertEqual(count_keys(s_plain), 0, (sh_bin, 's still has keys after retirement'))
+                self.assertEqual(count_keys(s_nl), 9, (sh_bin, 'retiring s removed keys from sibling s\\n'))
+                self.assertTrue((s_nl / 'keys-complete').exists(), (sh_bin, 'retiring s touched sibling s\\n'))
+                self.assertFalse((s_nl / 'keys.lock').exists(), (sh_bin, 'retiring s locked sibling s\\n'))
+
+        # 2) tools/instance/debian/check-run.sh side-by-side 'r' (clean) and 'r\n' (unpinned)
+        #    under dash and bash.
+        cr_base = self.work / 'check_run_nl'
+        r_clean = cr_base / 'r'
+        r_nl = cr_base / 'r\n'
+        snap = next(
+            line.split()[1]
+            for line in (ROOT / 'tools/instance/debian/archive-pins').read_text(encoding='ascii').splitlines()
+            if line.startswith('snapshot ')
+        )
+        imp = snap
+        key_fp = '04B54C3CDCA79751B16BC6B5225629DF75B188BD'
+        idx_bytes = b'signed-inrelease-standin\n'
+        idx_sha = sha(idx_bytes)
+        apt_file = f'snapshot.debian.org_archive_debian_{snap}_dists_trixie_InRelease'
+        pins_file = cr_base / 'pins'
+        cr_base.mkdir(parents=True)
+        pins_file.write_text(f'snapshot {snap}\nindex debian/trixie {imp} {idx_sha}\n', encoding='ascii')
+
+        (r_clean / 'results/archive-indexes').mkdir(parents=True)
+        (r_clean / 'results/archive-indexes' / apt_file).write_bytes(idx_bytes)
+        (r_clean / 'results/archive-indexes.txt').write_text(
+            f'debian/trixie {imp} {idx_sha} Tue_17_Nov_2026 {key_fp} {apt_file}\n', encoding='ascii')
+        (r_clean / 'serial.txt').write_text(
+            f'WAY-ARCHIVE index debian/trixie import={imp} sha256={idx_sha} date=Tue_17_Nov_2026 signer={key_fp}\n',
+            encoding='ascii')
+
+        (r_nl / 'results/archive-indexes').mkdir(parents=True)
+        (r_nl / 'results/archive-indexes' / apt_file).write_bytes(idx_bytes)
+        (r_nl / 'results/archive-indexes.txt').write_text(
+            f'debian/trixie {imp} {idx_sha} Tue_17_Nov_2026 {key_fp} {apt_file}\n', encoding='ascii')
+        (r_nl / 'serial.txt').write_text(
+            f'WAY-ARCHIVE index debian/trixie import={imp} sha256={idx_sha} date=Tue_17_Nov_2026 signer={key_fp}\n',
+            encoding='ascii')
+        (r_nl / 'results/.way-archive-unpinned').write_text(f'snapshot={snap}\n', encoding='ascii')
+
+        check_run = ROOT / 'tools/instance/debian/check-run.sh'
+        cr_env = {'HOME': os.environ.get('HOME', '/'), 'PATH': '/usr/local/bin:/usr/bin:/bin', 'LC_ALL': 'C'}
+        for sh_bin in shells:
+            # Control: clean sibling 'r' passes.
+            ok_res = subprocess.run(
+                [sh_bin, str(check_run), str(r_clean), str(pins_file)],
+                env=cr_env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False,
+            )
+            self.assertEqual(ok_res.returncode, 0, (sh_bin, 'clean sibling r did not pass:', ok_res.stdout, ok_res.stderr))
+            # Unpinned 'r\n' MUST fail and name .way-archive-unpinned (never inspect sibling 'r').
+            (r_nl / 'archive-pin').unlink(missing_ok=True)
+            bad_res = subprocess.run(
+                [sh_bin, str(check_run), str(r_nl), str(pins_file)],
+                env=cr_env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False,
+            )
+            self.assertEqual(bad_res.returncode, 1, (sh_bin, 'unpinned r\\n was not refused:', bad_res.stdout, bad_res.stderr))
+            self.assertIn('.way-archive-unpinned', bad_res.stdout + bad_res.stderr, (sh_bin, bad_res.stdout))
+            self.assertTrue((r_nl / 'archive-pin').is_file(), (sh_bin, 'check-run did not write archive-pin inside r\\n'))
 
 
 mke2fs_configs = load('mke2fs_configs', ROOT / 'tests/way-tools/mke2fs_configs.py')

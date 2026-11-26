@@ -294,6 +294,58 @@ status=$(ending ok 0)
 rm -rf "$base/with space"
 scratch=$saved
 
+# Trailing-newline scratch names: scratches 's' and 's\n' side by side under dash and bash.
+# Retiring 's\n' must retire only 's\n' and leave sibling 's' untouched (and vice versa).
+nl='
+'
+nl_dir=$base/trailing-nl
+s_plain=$nl_dir/s
+s_nl="$nl_dir/s$nl"
+for sh_bin in /bin/dash /bin/bash; do
+    [ -x "$sh_bin" ] || fail "required shell missing: $sh_bin"
+    rm -rf "$nl_dir"
+    scratch=$s_plain; plant
+    scratch=$s_nl; plant
+    status=0
+    WL_SECUREBOOT_SCRATCH=$s_nl WL_RELEASE_KEEP_TEST_KEYS=0 "$sh_bin" -c '
+        set -eu
+        WL=$1
+        cd "$WL"
+        . tools/release/common.sh
+        release_key_lifetime
+        release_hold_keys' retire-nl "$WL" 2>/dev/null || status=$?
+    [ "$status" -eq 0 ] || fail "($sh_bin) retirement of scratch s\\n exited $status"
+    [ -z "$(private_keys "$s_nl")" ] || fail "($sh_bin) keys outlived retirement in scratch s\\n"
+    [ ! -e "$s_nl/keys-complete" ] && [ ! -e "$s_nl/retire-pending" ] ||
+        fail "($sh_bin) retirement of s\\n left keys-complete or retire-pending"
+    [ -e "$s_nl/keys.lock" ] || fail "($sh_bin) retirement of s\\n did not lock s\\n/keys.lock"
+    [ "$(private_keys "$s_plain" | wc -l)" -eq "$planted" ] ||
+        fail "($sh_bin) retiring scratch s\\n removed keys from its sibling s"
+    [ -e "$s_plain/keys-complete" ] && [ ! -e "$s_plain/keys.lock" ] ||
+        fail "($sh_bin) retiring scratch s\\n touched its sibling s"
+    # Symmetry: retiring 's' leaves 's\n' intact.
+    rm -rf "$nl_dir"
+    scratch=$s_plain; plant
+    scratch=$s_nl; plant
+    status=0
+    WL_SECUREBOOT_SCRATCH=$s_plain WL_RELEASE_KEEP_TEST_KEYS=0 "$sh_bin" -c '
+        set -eu
+        WL=$1
+        cd "$WL"
+        . tools/release/common.sh
+        release_key_lifetime
+        release_hold_keys' retire-plain "$WL" 2>/dev/null || status=$?
+    [ "$status" -eq 0 ] || fail "($sh_bin) retirement of sibling scratch s exited $status"
+    [ -z "$(private_keys "$s_plain")" ] || fail "($sh_bin) keys outlived retirement in sibling scratch s"
+    nl_count=$(grep -rlZ 'PRIVATE KEY-----' "$s_nl/release" "$s_nl/keys" 2>/dev/null | tr -dc '\0' | wc -c)
+    [ "$nl_count" -eq "$planted" ] ||
+        fail "($sh_bin) retiring scratch s removed keys from its sibling s\\n ($nl_count != $planted)"
+    [ -e "$s_nl/keys-complete" ] && [ ! -e "$s_nl/keys.lock" ] ||
+        fail "($sh_bin) retiring scratch s touched its sibling s\\n"
+done
+rm -rf "$nl_dir"
+scratch=$saved
+
 # Key creation interrupted after approval.key and before approval.crt: no step enters it, and the
 # next creation makes a new hierarchy instead of finishing the old one.
 cat > "$base/cut-tool.sh" <<'TOOL'
@@ -633,4 +685,4 @@ grep -q "the earlier base's release path has left the tree" "$base/host.log" ||
 made=$(ls -d "$WL"/local/tmp/way-releasekeys/host-* 2>/dev/null | sort | comm -13 "$base/before" -)
 [ -z "$made" ] || fail "the refused host test made a folder: $made"
 case "$base" in "$WL"/local/tmp/way-releasekeys/retire-*) rm -rf "$base" ;; esac
-echo 'way-release retire: PASS (ok, failure, TERM, INT and HUP endings; retirement waits for or fails under a user of the keys or a child it started and the next step retires them; failed removals, stray keys and unreadable parts of the scratch are no retirement; paths with spaces; no step enters keys being made or an interrupted creation, which the next creation replaces; scratches with .., a link or outside local/tmp/way-releasekeys refused with nothing removed; no reset under a creation in progress; two creators past a barrier make one hierarchy; retirement through a linked release folder or key file, also several folders down, refused with nothing at the target removed; a caller ignoring INT and HUP; a failed Debian build retiring its keys, none issued here; steps without keys; the Debian host test staging nothing private; the earlier base refused)'
+echo 'way-release retire: PASS (ok, failure, TERM, INT and HUP endings; retirement waits for or fails under a user of the keys or a child it started and the next step retires them; failed removals, stray keys and unreadable parts of the scratch are no retirement; paths with spaces; trailing-newline scratch names under dash and bash; no step enters keys being made or an interrupted creation, which the next creation replaces; scratches with .., a link or outside local/tmp/way-releasekeys refused with nothing removed; no reset under a creation in progress; two creators past a barrier make one hierarchy; retirement through a linked release folder or key file, also several folders down, refused with nothing at the target removed; a caller ignoring INT and HUP; a failed Debian build retiring its keys, none issued here; steps without keys; the Debian host test staging nothing private; the earlier base refused)'

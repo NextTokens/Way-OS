@@ -172,3 +172,9 @@ sh tests/way-auditquote/secureboot-unmeasured.sh
 sh tests/way-auditquote/race.sh
 sh tests/way-auditquote/replay.sh
 ```
+
+`secureboot.sh` and its two walks start from the Secure Boot image
+`image/secureboot/build-debian.sh` makes (`WL_SECUREBOOT_OUT`, default
+`local/build/way-secureboot-debian`); without it each fails at once with one line naming the
+image and that command (`tests/way-auditquote/sbimage.py`), before anything is made. Host case,
+no guest: `python3 -B tests/way-auditquote/missing_image_test.py`.

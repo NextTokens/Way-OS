@@ -14,6 +14,9 @@ sys.path.append(str(Path(__file__).resolve().parents[2] / 'tools'))
 import toolroot_path  # noqa: E402,F401  tools/toolroot-bin first in PATH: the tool root's qemu-img
 
 ROOT = Path(__file__).resolve().parents[2]
+from sbimage import medium as secureboot_medium  # noqa: E402
+# Refused first, before any folder or disk is made, when the image is not there.
+medium = secureboot_medium(ROOT, 'way-auditquote Secure Boot replay')
 SCRATCH = Path(os.environ['WL_SECUREBOOT_SCRATCH'])
 UKIS = SCRATCH / 'ukis'
 KERNEL = Path(os.environ['WL_KERNEL_OUT'])
@@ -46,7 +49,6 @@ command('mkfs.ext4', '-q', '-F', '-L', 'way-audit-replay', state, '64M')
 vars_file = run / 'vars.fd'
 shutil.copyfile(SCRATCH / 'firmware/enrolled.fd', vars_file)
 shim = run / 'shim.efi'
-medium = Path(os.environ.get('WL_SECUREBOOT_OUT', ROOT / 'local/build/way-secureboot-debian')) / 'way-test.qcow2'
 command(sys.executable, ROOT / 'image/reproducible.py', 'convert-raw', medium, raw)
 copy_out(raw, '/EFI/BOOT/BOOTX64.EFI', shim)
 # The loader and every UKI were signed in the builder guest by secureboot.sh (owner decision 10);

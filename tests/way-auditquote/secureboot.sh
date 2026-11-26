@@ -5,6 +5,14 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 . "$WL/env.sh"
 cd "$WL"
+# The Secure Boot image every boot of this suite starts from (image/secureboot/build-debian.sh
+# makes it): refused first, before a kernel, keys or a payload are made, with the line
+# tests/way-auditquote/sbimage.py gives the two walks (once a bare '[Errno 2]' of its conversion).
+medium=${WL_SECUREBOOT_OUT:-$WL/local/build/way-secureboot-debian}/way-test.qcow2
+[ -f "$medium" ] || {
+    echo "way-auditquote Secure Boot: FAIL; the Secure Boot image $medium is missing: make it with ${WL_SECUREBOOT_OUT:+WL_SECUREBOOT_OUT=$WL_SECUREBOOT_OUT }sh image/secureboot/build-debian.sh" >&2
+    exit 1
+}
 export TMPDIR=${TMPDIR:-$WL/local/tmp/way-auditquote}
 export WL_SECUREBOOT_SCRATCH=${WL_SECUREBOOT_SCRATCH:-$TMPDIR/secureboot}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
@@ -42,7 +50,6 @@ WL_GUEST_PAYLOAD=$WL_SECUREBOOT_SCRATCH/test WL_GUEST_MODULES=none sh tools/mk-i
 # Debian's ukify, stub and sbsigntool from the pinned snapshot; this machine stages, checks what
 # comes back (digests, signer, no private key byte) and copies it. secureboot.py and
 # secureboot-replay.py boot these files and sign nothing.
-medium=${WL_SECUREBOOT_OUT:-$WL/local/build/way-secureboot-debian}/way-test.qcow2
 ukis=$WL_SECUREBOOT_SCRATCH/ukis
 stage=$(mktemp -d "$WL_SECUREBOOT_SCRATCH/ukis-stage.XXXXXXXX")
 mkdir "$stage/sign"

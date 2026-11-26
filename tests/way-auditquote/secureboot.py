@@ -10,6 +10,9 @@ sys.path.append(str(Path(__file__).resolve().parents[2] / 'tools'))
 import toolroot_path  # noqa: E402,F401  tools/toolroot-bin first in PATH: the tool root's qemu-img
 
 ROOT = Path(__file__).resolve().parents[2]
+from sbimage import medium as secureboot_medium  # noqa: E402
+# Refused first, before any folder is made, when the image is not there.
+medium = secureboot_medium(ROOT, 'way-auditquote Secure Boot guest')
 SCRATCH = Path(os.environ['WL_SECUREBOOT_SCRATCH'])
 sys.path.insert(0, str(ROOT / 'image/secureboot'))
 from disk import copy_in, copy_out  # noqa: E402
@@ -19,7 +22,6 @@ run = SCRATCH / ('run-' + secrets.token_hex(4))
 run.mkdir()
 raw = run / 'disk.raw'
 disk = run / 'disk.qcow2'
-medium = Path(os.environ.get('WL_SECUREBOOT_OUT', ROOT / 'local/build/way-secureboot-debian')) / 'way-test.qcow2'
 subprocess.run([sys.executable, str(ROOT / 'image/reproducible.py'),
                 'convert-raw', str(medium), str(raw)], check=True)
 shim = run / 'shim.efi'

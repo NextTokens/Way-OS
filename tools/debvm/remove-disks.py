@@ -17,7 +17,7 @@ tool root's Python (tools/debvm/common.sh, debvm_remove_disks), and it removes t
 - the path is, character for character, the physical path of the instance folder, a slash and a
   name of the exact form run-<8 digits>-<6 digits>-<digits>: a relative path, a . or .. part, a
   doubled or trailing slash, a parent named through a link, a root-level name and any other name
-  are refused;
+  are refused; so is an instance folder that is / itself, by any name ('/', '/.', a link to /);
 - the run folder is opened relative to the instance folder's descriptor with O_NOFOLLOW, and must
   be a real directory on the instance folder's device;
 - it is moved aside to a random name beside it (secrets.token_hex), by renameat2 with
@@ -213,6 +213,9 @@ def remove(marker, instance):
         if not instance.startswith('/'):
             raise Refused(f'the instance folder {instance!r} is not an absolute path')
         top = os.path.realpath(instance)
+        # '/' (by any name): top + '/' would be '//', which a marker of '//run-...' matches.
+        if top == '/':
+            raise Refused(f'the instance folder {instance!r} is / itself: no run folder is removed from /')
         name = path[len(top) + 1:] if path.startswith(top + '/') else ''
         if not NAME.fullmatch(name) or path != top + '/' + name:
             raise Refused(f'{path!r} is not a run folder directly in the instance folder {top!r}')

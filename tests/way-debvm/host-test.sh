@@ -325,6 +325,19 @@ remove_case "a doubled slash" "$r/instance//$run-3" "$r/instance/$run-3"
 remove_case "a trailing slash" "$r/instance/$run-3/" "$r/instance/$run-3"
 remove_case "a folder that is not there (the marker kept)" "$r/instance/$run-4" "$r/instance/$run-3"
 remove_case "a run folder that is a link to the outside" "$r/instance/$run-2" "$r/outside/file"
+# An instance folder that is / itself (by its name or as /.): the marker '//<run>' is the
+# instance's path, a slash and a run's name, character for character; refused by name, before
+# anything at / is looked at.
+for root in / /.; do
+    printf '%s\n' "//$run-3" > "$r/marker"
+    if ! ( . tools/debvm/common.sh; debvm_remove_disks "$r/marker" "$root" "$r/log" ) > /dev/null &&
+        [ -f "$r/marker" ] && [ -d "$r/instance/$run-3" ] &&
+        tail -n 1 "$r/log" | grep -q "^debvm: the disks named in .* are left, refused: the instance folder '$root' is / itself"; then
+        ok "the removal refuses the instance folder $root (a marker of //run-...)"
+    else
+        { tail -n 1 "$r/log" 2> /dev/null || :; }; bad "the removal refuses the instance folder $root"
+    fi
+done
 mkdir -p "$r/instance/$run-5/a/b"
 : > "$r/instance/$run-5/a/b/f"
 ln -s "$r/outside" "$r/instance/$run-5/a/dirlink"

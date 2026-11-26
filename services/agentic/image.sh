@@ -31,6 +31,13 @@ export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 if [ "${WL_KERNEL_BUILDER:-guest}" != guest ]; then
     echo "services/agentic/image.sh: WL_KERNEL_BUILDER=$WL_KERNEL_BUILDER is refused: an image takes only a kernel built in the Debian builder guest" >&2; exit 2
 fi
+# The list of runtime files staged into the image (image/packages/check.py --agentic-members)
+# decides what the image carries, so it is read by the tool root's pinned Debian Python, never by
+# this machine's (docs/DECISIONS.md, decision 23; tools/toolroot-select.sh, toolroot_python:
+# -B -I -S). A root without it stops the build here, before a kernel is chosen.
+. "$WL/tools/toolroot-select.sh"
+toolroot_select && toolroot_python_prepare || {
+    echo "services/agentic/image.sh: the tool root's Python (host-run python3.13) is not usable: the staged runtime files are listed by no other Python (decision 23)" >&2; exit 1; }
 . "$WL/tools/kernel-out.sh"
 kernel_out image
 export WL_KERNEL_OUT
@@ -51,7 +58,8 @@ payload=$TMPDIR/builder
 mkdir -p "$payload/agentic/examples"
 # The runtime files and examples: the tracked ones only, as the staging check names them
 # (image/packages/check.py --agentic-members), never the folders as they lie.
-members=$(python3 -I image/packages/check.py --agentic-members)
+members=$(toolroot_python image/packages/check.py --agentic-members) || {
+    echo "way-agentic: the runtime files could not be listed by the tool root's Python" >&2; exit 1; }
 # On Debian each file's bytes are the commit's the manifest names (outer_commit), never the working
 # tree's: `git show <commit>:<path>`, as the kernel's external module folders are staged
 # (tools/build-kernel-guest.sh); a name the commit does not hold as a file is refused. The image

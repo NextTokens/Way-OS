@@ -27,7 +27,7 @@
 # this runner writes (C), one deadline for every wait (D).
 set -eu
 
-WL=$(cd "$(dirname "$0")/.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/tools/toolroot-path.sh"  # the tool root's qemu-system-x86_64 (and the rest of tools/toolroot-bin) by name
 NAME="${1:-dev}"
 . "$WL/tools/kernel-builder.sh"
@@ -262,7 +262,9 @@ esac
 scopes="--scope guest:small --scope vm:$(printf %s "$NAME" | tr -c 'A-Za-z0-9._+-' '_')"
 if [ -f "$OUT/.way-fragments" ]; then
     while IFS= read -r fragment; do
-        scopes="$scopes --scope config:$(basename "$fragment" .config | tr -c 'A-Za-z0-9._+\n-' '_')"
+        frag_name=$(basename -- "$fragment" .config && echo .)
+        frag_name=${frag_name%?}; frag_name=${frag_name%?}
+        scopes="$scopes --scope config:$(printf '%s' "$frag_name" | tr -c 'A-Za-z0-9._+-' '_')"
     done < "$OUT/.way-fragments"
 fi
 # shellcheck disable=SC2086  # the scopes are single words

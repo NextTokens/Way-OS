@@ -14,7 +14,7 @@
 #   WL_KERNEL_OUT          the kernel (default: the dev variant's, built by tools/kernel-variant.sh)
 #   WL_TOOLS_TEST_SCRATCH  scratch folder (default local/tmp/way-tools-test)
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 cd "$WL"
 SRC=${WL_KERNEL_SRC:-$WL/linux}
 OUT=${WL_KERNEL_OUT:-$(WL_KERNEL_SRC=$SRC sh tools/kernel-variant.sh dev)}

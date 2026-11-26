@@ -23,7 +23,7 @@
 # not finish every group it was asked for (judge.sh).
 set -eu
 
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 MODE="${1:-normal}"
 case "$MODE" in
 normal) NAME=way-redteam2;        VARIANT=redteam ;;

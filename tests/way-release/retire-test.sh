@@ -3,7 +3,7 @@
 # Private test keys do not outlive a step that fails or is interrupted, whatever
 # WL_RELEASE_KEEP_TEST_KEYS asks. Host only: no kernel build and no guest runs.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 cd "$WL"
 # A shell cannot trap a signal it was started ignoring, and a detached runner often ignores INT
 # and HUP. The test starts again with default dispositions, so the endings below are the same

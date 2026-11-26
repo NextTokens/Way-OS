@@ -67,7 +67,9 @@ not_root() {
 }
 
 check_path "this script's path" "$0"
-resolve "the checkout" "$(dirname -- "$0")/.."
+script_dir=$(dirname -- "$0" && echo .)
+script_dir=${script_dir%?}; script_dir=${script_dir%?}
+resolve "the checkout" "$script_dir/.."
 WL=$resolved
 not_root "the checkout" "$WL"
 kernel_caller_path=$PATH
@@ -133,7 +135,9 @@ fragments_resolved=
 for fragment in $FRAGMENTS; do
     check_path "configuration fragment" "$fragment"
     [ -f "$fragment" ] || fail "no configuration fragment $fragment: refused (WL_KERNEL_FRAGMENTS is split on blanks)"
-    resolve "the directory of configuration fragment $fragment" "$(dirname -- "$fragment")"
+    fragment_dir=$(dirname -- "$fragment" && echo .)
+    fragment_dir=${fragment_dir%?}; fragment_dir=${fragment_dir%?}
+    resolve "the directory of configuration fragment $fragment" "$fragment_dir"
     fragments_resolved="${fragments_resolved:+$fragments_resolved }${resolved%/}/${fragment##*/}"
 done
 set +f
@@ -181,7 +185,8 @@ else
         case "${parent##*/}" in
         .|..) fail "the output $OUT: refused: '.' or '..' in the part of its path that does not exist yet" ;;
         esac
-        parent=$(dirname -- "$parent")
+        parent=$(dirname -- "$parent" && echo .)
+        parent=${parent%?}; parent=${parent%?}
     done
     resolve "the output's nearest existing directory" "$parent"
     out_create=yes

@@ -3,7 +3,7 @@
 # Build then take the lane lock for the single instance guest. Passes only on the guest's
 # HELD line; a fixture that did not hold exits 4 (lag-verdict.sh).
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export TMPDIR=$(sh "$WL/tests/way-redteam3/new-run-dir.sh" audit-lag-cap)

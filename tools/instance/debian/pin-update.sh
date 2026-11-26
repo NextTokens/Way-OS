@@ -26,7 +26,7 @@
 # Exit status: 0 when the proposal was written, 1 when the run could not give one, 2 when called
 # wrongly.
 set -eu
-WL=$(cd "$(dirname "$0")/../../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 WL_INSTANCE_DIST=debian
 export WL_INSTANCE_DIST
 . "$WL/tools/instance/base.sh"

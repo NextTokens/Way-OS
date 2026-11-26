@@ -7,7 +7,8 @@
 # subject, and the kernel log of the whole boot (D-Bus mediation included)
 # must hold no "error in audit_log_*" line.
 set -u
-here=$(dirname "$0")
+here=$(dirname -- "$0" && echo .)
+here=${here%?}; here=${here%?}
 failed=0
 skipped=0
 ok() { echo "WAY-LSMORDER ok $*"; }

@@ -11,7 +11,7 @@
 # one-copy checks of brand_test.py grep the tracked files (they FAIL outside one), and the
 # detectors read the pre-brand screenshots from git (skipped, with a line, outside one).
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 export TMPDIR=${WL_BRAND_SCRATCH:-$WL/local/tmp/way-brand-test}
 TOOLROOT=${WL_TOOLROOT:-$WL/local/toolroot-debian}
 case "$TOOLROOT" in /*) ;; *) TOOLROOT=$WL/$TOOLROOT ;; esac

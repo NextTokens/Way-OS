@@ -49,7 +49,7 @@
 set -eu
 LC_ALL=C
 export LC_ALL
-WL=$(CDPATH= cd -P -- "$(dirname -- "$0")/../.." && pwd -P && echo .)
+WL=$(CDPATH= cd -P -- "${0%"${0##*/}"}../.." && pwd -P && echo .)
 WL=${WL%?}; WL=${WL%?}
 . "$WL/tools/toolroot-path.sh"  # the tool root's qemu-img (and the rest of tools/toolroot-bin) by name
 SCRATCH=${WL_TOOLS_TEST_SCRATCH:-$WL/local/tmp/way-tools-test}/preview
@@ -284,7 +284,7 @@ echo "WAY-QCOW2 shipped qcow2 made in the guest: \${out##*/} sha256 \$(sha256sum
 EOF
 cat > "$G/tools/release/guest-step-run.sh" <<'EOF'
 set -eu
-G=$(cd "$(dirname "$0")/../.." && pwd)
+G=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); G=${G%?}; G=${G%?}
 folder=$2
 [ -f "$folder/steps.sh" ] && [ ! -e "$folder/out" ] || exit 1
 mkdir "$folder/out" "$folder/work"

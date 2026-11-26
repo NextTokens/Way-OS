@@ -29,7 +29,7 @@
 #         The fault put into that staged builder (a copy), its place and the expected line
 #         printed; nothing is staged and nothing boots (tests/way-image/control_plant_test.py).
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 cd "$WL"
 . "$WL/tests/way-image/control-start.sh"
 usage() { echo 'usage: scheduler-control.sh [--blind|--dropin|--noisy] [--plant <staged builder>]' >&2; exit 2; }
@@ -92,7 +92,9 @@ else
 fi
 control_planted 'scheduler control' "$plant" "$builder" "$marker" "$expect"
 control_boot 'scheduler control' "$scratch"
-record=$(dirname "$serial")/results/scheduler-stop.txt
+serial_dir=$(dirname -- "$serial" && echo .)
+serial_dir=${serial_dir%?}; serial_dir=${serial_dir%?}
+record=$serial_dir/results/scheduler-stop.txt
 grep -aE '^WAY-IMAGE (scheduler|FAILED)|^run-instance:' "$log" "$serial" | sed 's/^[^:]*://; s/^/scheduler control: /'
 if [ "$mode" = job ]; then
     line=$(grep '^stop dpkg-db-backup.service ' "$record" 2>/dev/null || :)

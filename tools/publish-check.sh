@@ -10,4 +10,6 @@
 set -eu
 # Isolated (-I): no environment path, no user site, the script's folder not put on the path, so the
 # documented start does not depend on the caller's environment.
-exec python3 -I -B "$(dirname "$0")/publish-check.py" "$@"
+here=$(dirname -- "$0" && echo .)
+here=${here%?}; here=${here%?}
+exec python3 -I -B "$here/publish-check.py" "$@"

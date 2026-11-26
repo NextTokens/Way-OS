@@ -17,7 +17,7 @@
 # copies of the new indexes itself and writes the proposal for review. A package in one set only
 # (a dependency that only one side's sources pull in) is shown as not in the set on the other.
 set -eu
-here=$(cd "$(dirname "$0")" && pwd)
+here=$(cd -- "${0%"${0##*/}"}." && pwd && echo .); here=${here%?}; here=${here%?}
 new=$(cat "$here/new-snapshot")
 packages=$(cat "$here/packages")
 results=${WAY_RESULTS:-/way/results}

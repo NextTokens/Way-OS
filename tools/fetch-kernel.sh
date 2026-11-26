@@ -11,7 +11,7 @@
 # and WL_KERNEL_DOWNLOADS can select private paths for a fresh-clone check.
 set -eu
 
-WL=$(cd "$(dirname "$0")/.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/kernel/base.env"
 
 VERSION="$WL_KERNEL_VERSION"

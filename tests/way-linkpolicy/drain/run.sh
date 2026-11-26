@@ -6,7 +6,7 @@
 # A stand-in takes that program's place; it prints where its parent is loaded and ends with
 # status 7, which the drain must pass on once its terminal is drained.
 set -u
-here=$(cd "$(dirname "$0")" && pwd)
+here=$(cd -- "${0%"${0##*/}"}." && pwd && echo .); here=${here%?}; here=${here%?}
 work=/run/way-drain
 mkdir -p "$work" /usr/lib/way-image
 cp "$here/console-drain" "$work/console-drain"

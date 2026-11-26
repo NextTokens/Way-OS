@@ -4,7 +4,7 @@
 # (tools/instance/guest-lines.sh): the lines tests/way-auditquote/test.sh prints only when that
 # boot's part of the walk passed must be on the console the runner names.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 # The scratch is a folder named way-auditquote under any TMPDIR: the runner takes an instance
 # boot's suite word from the name of the folder its payload is built in (tools/instance/run-instance.sh;
 # build.sh builds it in $TMPDIR/payload), and the records this suite provokes on purpose are

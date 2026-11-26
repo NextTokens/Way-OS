@@ -12,7 +12,7 @@
 # Prints the payload directory. tests/way-lsm/run.sh does the rest.
 set -eu
 
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/env.sh"
 HERE="$WL/tests/way-lsm"
 MODE="${1:-normal}"

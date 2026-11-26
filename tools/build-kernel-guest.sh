@@ -36,7 +36,7 @@
 #   WL_KERNEL_GUEST_SECONDS  time limit of the guest (default 7200)
 set -eu
 unset CDPATH
-WL=$(CDPATH= cd -P -- "$(dirname -- "$0")/.." && pwd -P && echo .)
+WL=$(CDPATH= cd -P -- "${0%"${0##*/}"}.." && pwd -P && echo .)
 WL=${WL%?}; WL=${WL%?}
 fail() { echo "build-kernel-guest: $*" >&2; exit 1; }
 WL_KERNEL_REQUIRE_GUEST_BOOT=${WL_KERNEL_REQUIRE_GUEST_BOOT:-1}
@@ -330,9 +330,10 @@ stage_checkout() {
             git -C "$WL" ls-files --error-unmatch -- "$rel" > /dev/null 2>&1 ||
                 fail "the build reads $rel, which is not a tracked file"
             staged="$staged $rel"
-            mkdir -p "$payload/waylinux/$(dirname -- "$rel")"
+            dir=$(dirname -- "$rel" && echo .)
+            dir=${dir%?}; dir=${dir%?}
+            mkdir -p "$payload/waylinux/$dir"
             cp "$WL/$rel" "$payload/waylinux/$rel"
-            dir=$(dirname -- "$rel")
             names=$( {
                 grep -oE '\$\{?WL\}?/[A-Za-z0-9._/-]*(\$\{?[A-Za-z_][A-Za-z0-9_]*)?' "$WL/$rel" | sed -E 's@^\$\{?WL\}?/@@'
                 grep -oE "ROOT / '[A-Za-z0-9._/-]+'" "$WL/$rel" | sed -E "s@^ROOT / '(.*)'\$@\\1@"
@@ -371,8 +372,14 @@ for fragment in "$@"; do
     "$WL"/*) rel=${fragment#"$WL"/}
              git -C "$WL" ls-files --error-unmatch -- "$rel" > /dev/null 2>&1 || rel= ;;
     esac
-    [ -n "$rel" ] || rel=.fragments/$n/$(basename -- "$fragment")
-    mkdir -p "$payload/waylinux/$(dirname -- "$rel")"
+    if [ -z "$rel" ]; then
+        frag_base=$(basename -- "$fragment" && echo .)
+        frag_base=${frag_base%?}; frag_base=${frag_base%?}
+        rel=.fragments/$n/$frag_base
+    fi
+    rel_dir=$(dirname -- "$rel" && echo .)
+    rel_dir=${rel_dir%?}; rel_dir=${rel_dir%?}
+    mkdir -p "$payload/waylinux/$rel_dir"
     cp "$fragment" "$payload/waylinux/$rel"
     fragment_list="$fragment_list$fragment
 "
@@ -420,12 +427,16 @@ for fragment in "$@"; do
         ''|pkcs11:*) continue ;;
         /*) [ ! -e "$value" ] || fail "the fragment $fragment names the file $value by an absolute path, which the guest build cannot have" ;;
         *) if [ -n "$sign_cert" ] && [ "${value##*/}" = way-module-signing.pem ]; then
-               mkdir -p "$payload/out-inputs/$(dirname -- "$value")"
+               val_dir=$(dirname -- "$value" && echo .)
+               val_dir=${val_dir%?}; val_dir=${val_dir%?}
+               mkdir -p "$payload/out-inputs/$val_dir"
                install -m 644 "$sign_cert" "$payload/out-inputs/$value"
                echo "build-kernel-guest: the module signing certificate goes to the guest's output as $value (the configuration names it)" >&2
            elif [ -e "$OUT/$value" ] || [ -L "$OUT/$value" ]; then
                case "$value" in *..*) fail "the fragment $fragment names $value, outside the output" ;; esac
-               mkdir -p "$payload/out-inputs/$(dirname -- "$value")"
+               val_dir=$(dirname -- "$value" && echo .)
+               val_dir=${val_dir%?}; val_dir=${val_dir%?}
+               mkdir -p "$payload/out-inputs/$val_dir"
                prlimit --core=1:1 -- python3 "$WL/tools/key-absent.py" --stage --below "$OUT" "$OUT/$value" "$payload/out-inputs/$value" >&2 ||
                    fail "the output's $value is not a regular file of certificates only below the output: a guest build takes no other file from its output"
                chmod 600 "$payload/out-inputs/$value"
@@ -533,7 +544,9 @@ printf 'manifest %s\n' "$(sha256sum < "$res/MANIFEST" | cut -d ' ' -f 1)" >> "$r
 # this, last, by tools/kernel-variant.sh.
 find "$OUT" -mindepth 1 -delete
 (cd "$res" && awk '{ print $2 }' MANIFEST | while IFS= read -r file; do
-    mkdir -p "$OUT/$(dirname -- "$file")"
+    file_dir=$(dirname -- "$file" && echo .)
+    file_dir=${file_dir%?}; file_dir=${file_dir%?}
+    mkdir -p "$OUT/$file_dir"
     cp "$file" "$OUT/$file"
 done)
 # The programs of the export list run on this machine (scripts/sign-file): executable here.

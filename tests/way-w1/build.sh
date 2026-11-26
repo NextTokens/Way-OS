@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Builds only; never executes a guest binary on the host.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/env.sh"
 SRC=${WL_KERNEL_SRC:-$WL/linux}
 . "$WL/tools/kernel-out.sh"

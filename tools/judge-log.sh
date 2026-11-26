@@ -47,7 +47,7 @@
 # warning, 2 when it was called wrongly, a file cannot be read or the
 # allow-list is not well formed.
 set -eu
-HERE=$(cd "$(dirname "$0")" && pwd)
+HERE=$(cd -- "${0%"${0##*/}"}." && pwd && echo .); HERE=${HERE%?}; HERE=${HERE%?}
 
 # --- failure markers --------------------------------------------------------
 # WAY-<SUITE> FAILED, whatever follows (a colon, a quote, more text: every form

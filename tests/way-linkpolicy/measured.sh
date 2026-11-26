@@ -12,7 +12,7 @@
 #   4  no row fails its target, N rows not judged on this compiler (never "held").
 set -eu
 [ $# -ge 2 ] || { echo 'usage: measured.sh RESULTS VERDICTS [POLICY]' >&2; exit 2; }
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 results=$1 verdicts=$2
 policy=${3:-$WL/image/programs.policy}
 mkdir -p "$verdicts"

@@ -22,7 +22,7 @@
 # --guest) or the image's kernel (tools/instance/debian/image-kernel.sh --verify), one the caller
 # holds when it can (tools/kernel-out.sh: kernel outputs are held before the Secure Boot keys).
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 cd "$WL"
 umask 077
 fail() { echo "way-guest-step: $*" >&2; exit 1; }

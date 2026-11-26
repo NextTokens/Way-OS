@@ -14,7 +14,7 @@
 # is handed on, every carriage return removed, a NUL dropped (the known limit). No guest is started.
 #   sh tests/way-tools/console_lines_test.sh <scratch folder>
 set -eu
-HERE=$(cd "$(dirname "$0")/../.." && pwd)
+HERE=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); HERE=${HERE%?}; HERE=${HERE%?}
 S=$1
 rm -rf "$S"
 mkdir -p "$S/gnu"

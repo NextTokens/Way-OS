@@ -6,7 +6,7 @@
 # Usage: sh tests/way-tools/verdict-test.sh
 #   WL_TOOLS_TEST_SCRATCH  scratch folder (default local/tmp/way-tools-test)
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 SCRATCH=${WL_TOOLS_TEST_SCRATCH:-$WL/local/tmp/way-tools-test}/verdict-test
 rm -rf "${SCRATCH:?}"
 mkdir -p "$SCRATCH"

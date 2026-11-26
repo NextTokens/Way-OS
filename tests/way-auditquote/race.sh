@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Build and run only the test-fragment kernel with a delayed anchor publication.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 cd "$WL"
 # The scratch is a folder named way-auditquote under any TMPDIR: the runner takes an instance
 # boot's suite word from the name of the folder its payload is built in (tools/instance/run-instance.sh;

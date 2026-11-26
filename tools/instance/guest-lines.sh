@@ -85,7 +85,9 @@ guest_lines_check() {
     guest_file_own "$guest_console" && [ -s "$guest_console" ] ||
         instance_refuse "$guest_label: the console the runner names is not a regular file of its own that is not empty: $guest_console"
     guest_work=${TMPDIR:-$WL/local/tmp/guest-lines}/$guest_label-$$
-    mkdir -p "$(dirname "$guest_work")"
+    _gl_dir=$(dirname -- "$guest_work" && echo .)
+    _gl_dir=${_gl_dir%?}; _gl_dir=${_gl_dir%?}
+    mkdir -p "$_gl_dir"
     rm -f "$guest_work.txt" "$guest_work.map" "$guest_work.joined" "$guest_work.test"
     tr -d '\r' < "$guest_console" > "$guest_work.txt"
     # tools/judge-boot.sh's apart: a kernel message's time stamp starts a message the console
@@ -199,7 +201,9 @@ $guest_phys
 guest_launch() {
     guest_out=$1 guest_both=$2 guest_lock=$3
     shift 3
-    mkdir -p "$(dirname "$guest_out")"
+    _gl_dir=$(dirname -- "$guest_out" && echo .)
+    _gl_dir=${_gl_dir%?}; _gl_dir=${_gl_dir%?}
+    mkdir -p "$_gl_dir"
     rm -f "$guest_out" "$guest_out.status" "$guest_out.pid"
     { guest_status=0
       ( if [ -n "$guest_lock" ]; then
@@ -221,7 +225,9 @@ instance_boot() {
     shift 3
     [ -n "${INSTANCE_SCRATCH:-}" ] || instance_refuse "$instance_label: INSTANCE_SCRATCH is not set (source tools/instance/base.sh first)"
     instance_out=${GUEST_LINES_OUT:-${TMPDIR:-$WL/local/tmp/guest-lines}/$instance_label-$$.out}
-    mkdir -p "$(dirname "$instance_out")"
+    _gl_dir=$(dirname -- "$instance_out" && echo .)
+    _gl_dir=${_gl_dir%?}; _gl_dir=${_gl_dir%?}
+    mkdir -p "$_gl_dir"
     { [ ! -d "$INSTANCE_SCRATCH" ] || ls -A "$INSTANCE_SCRATCH"; } > "$instance_out.before"
     guest_launch "$instance_out" 0 "${INSTANCE_LOCK:-}" env "$@" sh "$WL/tools/instance/run-instance.sh" "$instance_payload"
     instance_status=$guest_status
@@ -241,7 +247,9 @@ vm_boot() {
     vm_label=$1 vm_name=$2 vm_want=$3 guest_label=$1
     shift 3
     vm_out=${GUEST_LINES_OUT:-${TMPDIR:-$WL/local/tmp/guest-lines}/$vm_label-$$.out}
-    mkdir -p "$(dirname "$vm_out")" "$WL/local/tmp"
+    _gl_dir=$(dirname -- "$vm_out" && echo .)
+    _gl_dir=${_gl_dir%?}; _gl_dir=${_gl_dir%?}
+    mkdir -p "$_gl_dir" "$WL/local/tmp"
     ls -A "$WL/local/tmp" > "$vm_out.before"
     vm_record=$vm_out.record
     rm -f "$vm_record"

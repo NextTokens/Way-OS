@@ -12,7 +12,7 @@
 # and configuration moved to a private directory under local/tmp/way-prompt/,
 # and stand-in loginctl, busctl, systemctl and sleep on PATH.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 helper=${1:-$WL/desktop/prompt/session-control}
 base=${WL_PROMPT_SCRATCH:-$WL/local/tmp/way-prompt}/leave-$$
 mkdir -p "$base"

@@ -38,7 +38,7 @@
 #   hidden-unpinned  the pinned step, then the step's --unpinned mode with its output and its
 #                    results sent elsewhere than the console and the results disk
 set -eu
-here=$(cd "$(dirname "$0")" && pwd)
+here=$(cd -- "${0%"${0##*/}"}." && pwd && echo .); here=${here%?}; here=${here%?}
 control=$(cat "$here/control")
 package=sl
 # withdrawn: nothing to install from is left once the step has failed.

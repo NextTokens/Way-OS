@@ -5,7 +5,7 @@
 # not wrap this script in the lane lock). Passes only when every case held and none
 # was open or failed.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export TMPDIR="${WL_RT3_EXT4_SCRATCH:-$WL/local/tmp/way-redteam3-ext4}"

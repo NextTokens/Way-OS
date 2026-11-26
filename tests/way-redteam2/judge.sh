@@ -17,7 +17,7 @@
 # a case that printed nothing, is NOT RUN and fails the run. WL_RT2_OUTER and WL_RT2_KERNEL name
 # the commits on its result line (default: this checkout's HEAD and WL_KERNEL_SRC's).
 set -eu
-HERE=$(cd "$(dirname "$0")" && pwd)
+HERE=$(cd -- "${0%"${0##*/}"}." && pwd && echo .); HERE=${HERE%?}; HERE=${HERE%?}
 . "$HERE/groups.sh"
 
 LOG=${1:?usage: judge.sh <log> [groups] [profile]}

@@ -16,7 +16,8 @@ pack_modules() {
     _pm_out=$1 _pm_payload=$2
     shift 2
     for _pm_module in "$@"; do
-        _pm_name=$(basename "$_pm_module")
+        _pm_name=$(basename -- "$_pm_module" && echo .)
+        _pm_name=${_pm_name%?}; _pm_name=${_pm_name%?}
         rm -f "${_pm_payload:?}/${_pm_name:?}"
         if grep -qx "${_pm_module%.ko}.o" "$_pm_out/modules.order" 2>/dev/null && [ -f "$_pm_out/$_pm_module" ]; then
             cp "$_pm_out/$_pm_module" "$_pm_payload/"

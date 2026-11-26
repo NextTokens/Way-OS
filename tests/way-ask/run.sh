@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Ordinary-user host tests. All fixtures, credentials, sockets and logs are private.
 set -eu
-root=$(cd "$(dirname "$0")/../.." && pwd)
+root=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); root=${root%?}; root=${root%?}
 WL=$root
 . "$WL/env.sh"
 work="${WAY_ASK_SCRATCH:-$root/local/tmp/way-ask}/run-$$"

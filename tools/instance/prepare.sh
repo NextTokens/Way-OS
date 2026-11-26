@@ -32,7 +32,7 @@
 #   and what tools/instance/boot.sh reads
 set -eu
 
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/tools/toolroot-path.sh"  # the tool root's qemu-img (and the rest of tools/toolroot-bin) by name
 HERE="$WL/tools/instance"
 . "$HERE/base.sh"
@@ -124,9 +124,11 @@ sh "$HERE/mk-seed.sh"
 
 # The backing file is named relative to the overlay, so the folder can move.
 rm -f "$BASE.new"
+base_name=$(basename -- "$BASE" && echo .)
+base_name=${base_name%?}; base_name=${base_name%?}
 (cd "$OUT" && qemu-img create -q -f qcow2 -F qcow2 \
     -b "$INSTANCE_IMAGE_REL" \
-    "$(basename "$BASE").new" "${WL_INSTANCE_DISK_SIZE:-12G}")
+    "$base_name.new" "${WL_INSTANCE_DISK_SIZE:-12G}")
 
 # disk_notes: what each other disk of the folder stands on, for the reader (it never changes a
 # disk or the result). An earlier base disk stays for any run that holds it and is no longer the

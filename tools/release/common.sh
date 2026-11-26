@@ -160,7 +160,8 @@ release_keys_left() {
 }
 release_retire_keys() {
     [ -d "$WL_SECUREBOOT_SCRATCH" ] || return 0
-    release_scratch=$(cd "$WL_SECUREBOOT_SCRATCH" && pwd)
+    release_scratch=$(CDPATH= cd -- "$WL_SECUREBOOT_SCRATCH" && pwd && echo .)
+    release_scratch=${release_scratch%?}; release_scratch=${release_scratch%?}
     # A fresh open: converting this step's own descriptor would succeed under a child sharing it.
     exec 3>&-
     unset WL_SECUREBOOT_KEYS_HELD
@@ -246,7 +247,8 @@ release_create_keys() {
 # Holds the scratch's keys.lock shared until this step ends, then checks the keys are there.
 # Lock order: a step takes its kernel output (tools/kernel-out.sh) before this.
 release_hold_keys() {
-    release_scratch=$(cd "$WL_SECUREBOOT_SCRATCH" 2>/dev/null && pwd) || release_need_keys
+    release_scratch=$(CDPATH= cd -- "$WL_SECUREBOOT_SCRATCH" 2>/dev/null && pwd && echo .) || release_need_keys
+    release_scratch=${release_scratch%?}; release_scratch=${release_scratch%?}
     exec 3>>"$release_scratch/keys.lock"
     flock -s 3
     WL_SECUREBOOT_KEYS_HELD=$release_scratch

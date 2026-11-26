@@ -4,7 +4,7 @@
 # its first step and never outlive it: whichever step fails or is interrupted,
 # they are retired, and the last step retires them on success.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 cd "$WL"
 . tools/release/common.sh
 WL_RELEASE_KEEP_TEST_KEYS=0

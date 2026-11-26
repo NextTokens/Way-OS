@@ -15,5 +15,5 @@
 #   WAY_AUDITQUOTE_STALL_AFTER    seconds after QEMU connects before that command is chosen (default 1)
 #   WAY_AUDITQUOTE_STALL_SECONDS  the longest the answer is withheld (default 400)
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 WAY_AUDITQUOTE_CONTROL=unmeasured exec sh "$WL/tests/way-auditquote/secureboot.sh"

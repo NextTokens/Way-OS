@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Existing host assertions, private output/cache/socket directories, no downloads.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 export TMPDIR=$WL/local/tmp/way-auditlog
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 export CARGO_HOME=$TMPDIR/cargo-home CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=8

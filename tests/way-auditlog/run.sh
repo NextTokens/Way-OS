@@ -4,7 +4,7 @@
 # (tools/instance/guest-lines.sh): the lines tools/instance/payloads/way-auditlog/test.sh prints
 # only when that boot's checks passed must be on the console the runner names.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 export TMPDIR=${TMPDIR:-$WL/local/tmp/way-auditlog}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}

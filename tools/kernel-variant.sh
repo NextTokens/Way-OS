@@ -46,7 +46,7 @@
 set -eu
 unset CDPATH
 
-WL=$(CDPATH= cd -P -- "$(dirname -- "$0")/.." && pwd -P && echo .)
+WL=$(CDPATH= cd -P -- "${0%"${0##*/}"}.." && pwd -P && echo .)
 WL=${WL%?}; WL=${WL%?}
 REGISTRY=$WL/kernel/variants.conf
 # tools/build-kernel.sh bounds the build in a user scope only when it can reach the bus.
@@ -209,7 +209,11 @@ default_output() {
     else
         linux=
     fi
-    [ "$src" = "$linux" ] || out=$out-$(basename -- "$src")
+    if [ "$src" != "$linux" ]; then
+        src_base=$(basename -- "$src" && echo .)
+        src_base=${src_base%?}; src_base=${src_base%?}
+        out=$out-$src_base
+    fi
     # A guest build has an output of its own, beside the host build of the same variant.
     [ "$WL_KERNEL_BUILDER" != guest ] || out=$out-guest
 }

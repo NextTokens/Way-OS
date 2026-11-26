@@ -122,7 +122,9 @@ fi
 
 # The fingerprints are listed from the keys alone: an allowed_signers line may carry
 # options (namespaces=..., valid-before=...) that ssh-keygen -l does not read.
-say "verify: public key(s) of $(basename -- "$SIGNERS"):"
+signers_base=$(basename -- "$SIGNERS" && echo .)
+signers_base=${signers_base%?}; signers_base=${signers_base%?}
+say "verify: public key(s) of $signers_base:"
 awk -v types="$KEYTYPES" '
     BEGIN { n = split(types, t, " "); for (i = 1; i <= n; i++) known[t[i]] = 1 }
     /^[ \t]*#/ { next }
@@ -164,7 +166,8 @@ sha_ok() {
     case "$1" in *[!0123456789abcdef]*) return 1 ;; esac
     [ "${#1}" -eq 64 ]
 }
-dir=$(dirname -- "$MANIFEST")
+dir=$(dirname -- "$MANIFEST" && echo .)
+dir=${dir%?}; dir=${dir%?}
 : > "$WORK/assets"
 section=magic
 lineno=0
@@ -296,7 +299,8 @@ split)
     if [ -e "$OUT" ] || [ -L "$OUT" ]; then
         die "'$OUT' exists already; move it away or name another output path"
     fi
-    outdir=$(dirname -- "$OUT")
+    outdir=$(dirname -- "$OUT" && echo .)
+    outdir=${outdir%?}; outdir=${outdir%?}
     [ -d "$outdir" ] || die "the folder of the output path, '$outdir', is not there"
     tmpout=$(mktemp -- "$OUT.unfinished.XXXXXX") || die "no file could be made beside '$OUT'"
     parts=$(awk '$1 == "image" { printf "%s ", $2 }' < "$WORK/assets")

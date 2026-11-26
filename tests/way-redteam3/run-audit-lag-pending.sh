@@ -5,7 +5,7 @@
 # and the step passed) exits 4 (lag-verdict.sh). RT3-4 is recorded as fixed (c87a3c3,
 # 1c6c33c; docs/review/redteam3.md), so its OPEN line is a regression and fails the step.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export TMPDIR=$(sh "$WL/tests/way-redteam3/new-run-dir.sh" audit-lag-pending)

@@ -9,7 +9,7 @@
 # the earlier rule) fails that case. The cap case: an interval of an hour on the command line
 # gives a wait of at most 10 s.
 set -eu
-HERE=$(cd "$(dirname "$0")/../.." && pwd)
+HERE=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); HERE=${HERE%?}; HERE=${HERE%?}
 tool=$HERE/image/debian/ratelimit-window
 failed=0
 case_() {

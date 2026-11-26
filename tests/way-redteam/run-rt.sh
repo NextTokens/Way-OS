@@ -16,7 +16,7 @@
 # WL_KERNEL_OUT, tools/kernel-variant.sh builds the variant when absent.
 set -eu
 
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 MODE="${1:-normal}"
 case "$MODE" in
 normal) NAME=way-redteam-rt;        VARIANT=redteam ;;

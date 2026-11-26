@@ -5,7 +5,7 @@
 # they are retired here on any failure, and on success unless
 # WL_RELEASE_KEEP_TEST_KEYS=1 leaves them for tests/way-release/run.sh.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/env.sh"
 cd "$WL"
 . tools/release/common.sh

@@ -41,7 +41,7 @@
 # Exit status: QEMU's own, or 124 when the time limit ended the run.
 set -eu
 
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/tools/instance/base.sh"
 [ $# -ge 3 ] || { echo "usage: boot.sh <name> <disk.qcow2> <serial.log> [qemu arguments...]" >&2; exit 2; }
 NAME="$1"; DISK="$2"; LOG="$3"
@@ -145,7 +145,9 @@ DISK=$(absolute "$DISK") LOG=$(absolute "$LOG")
 OUT=${WL_KERNEL_OUT:-$(kernel_default_out instance)} || exit 2
 OUT=$(absolute "$OUT")
 KERNEL="$OUT/arch/x86/boot/bzImage"
-MODULES="$WL/local/build/instance/modules-$(basename "$OUT").img"
+out_base=$(basename -- "$OUT" && echo .)
+out_base=${out_base%?}; out_base=${out_base%?}
+MODULES="$WL/local/build/instance/modules-$out_base.img"
 INITRD=
 if [ -e "$OUT/.way-image-kernel" ]; then
     INITRD="$OUT/initrd.img"
@@ -254,7 +256,8 @@ if [ "${WL_INSTANCE_NET:-0}" = 1 ]; then
     set -- "$@" -nic user,model=virtio-net-pci
 fi
 if [ "${WL_INSTANCE_DISPLAY:-0}" = 1 ]; then
-    SOCKETS=$(dirname "$LOG")
+    SOCKETS=$(dirname -- "$LOG" && echo .)
+    SOCKETS=${SOCKETS%?}; SOCKETS=${SOCKETS%?}
     # The display's two sockets are made in the run folder under the RELATIVE addresses vnc.sock
     # and qmp.sock, QEMU started from inside that folder: a Unix socket's address holds at most
     # 107 bytes, and the folder's own path depends on the checkout's depth. The clients connect

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Run existing kernel and desktop cases unchanged, with this unit's scratch.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 export TMPDIR=${TMPDIR:-$WL/local/tmp/way-sak}
 export WL_PROMPT_SCRATCH=$TMPDIR/prompt-regression
 export WL_PROMPT_OUT=${WL_PROMPT_OUT:-$WL/local/build/way-sak-prompt-regression}

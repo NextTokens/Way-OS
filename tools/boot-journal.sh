@@ -33,7 +33,7 @@
 # Exit status: 0 when the journal was found and read, 1 otherwise.
 set -eu
 # The tool root's qemu-img (and the rest of tools/toolroot-bin) by name.
-WL=$(cd "$(dirname -- "$0")/.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/tools/toolroot-path.sh"
 PATH="$PATH:/usr/sbin:/sbin"
 [ $# -eq 2 ] || [ $# -eq 3 ] || {
@@ -56,7 +56,9 @@ PATH="$PATH:/usr/sbin:/sbin"
 # it, that output is passed on as it was.
 WHOLE_SECONDS=${WL_BOOT_JOURNAL_WHOLE_SECONDS:-1800}
 if [ -z "${WL_BOOT_JOURNAL_BOUNDED:-}" ]; then
-    errors=$(mktemp "$(dirname -- "$2")/boot-journal.XXXXXX") ||
+    errors_dir=$(dirname -- "$2" && echo .)
+    errors_dir=${errors_dir%?}; errors_dir=${errors_dir%?}
+    errors=$(mktemp "$errors_dir/boot-journal.XXXXXX") ||
         { echo "boot-journal: no file for the read's error output beside $2: nothing is read" >&2; exit 1; }
     trap 'rm -f "$errors"' EXIT
     whole=0
@@ -70,7 +72,11 @@ if [ -z "${WL_BOOT_JOURNAL_BOUNDED:-}" ]; then
 fi
 disk=$1 out=$2
 severe=${3:-}
-work=$(mktemp -d "$(dirname "$out")/boot-journal.XXXXXX")
+script_dir=$(dirname -- "$0" && echo .)
+script_dir=${script_dir%?}; script_dir=${script_dir%?}
+out_dir=$(dirname -- "$out" && echo .)
+out_dir=${out_dir%?}; out_dir=${out_dir%?}
+work=$(mktemp -d "$out_dir/boot-journal.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 143' TERM
 fail() { echo "boot-journal: $*" >&2; exit 1; }
@@ -81,7 +87,7 @@ qemu-img convert -O raw "$disk" "$work/disk.raw" || fail "cannot read $disk"
 # default, in files of an eighth of that; a walked image's journal of record holds 2 files of
 # 8 MiB in one folder.
 found=""
-offsets=$(python3 -I "$(dirname "$0")/readback.py" --partitions "$work/disk.raw" 2> "$work/partitions") ||
+offsets=$(python3 -I "$script_dir/readback.py" --partitions "$work/disk.raw" 2> "$work/partitions") ||
     fail "the partitions of $disk were not read: $(tail -n 1 "$work/partitions" | sed 's/^readback: //')"
 tried=" " tries=0
 for offset in $offsets; do
@@ -91,7 +97,7 @@ for offset in $offsets; do
     [ "$tries" -le 16 ] || break
     rm -rf "$work/journal"
     status=0
-    refusal=$(python3 -I "$(dirname "$0")/readback.py" --strict --offset "$offset" \
+    refusal=$(python3 -I "$script_dir/readback.py" --strict --offset "$offset" \
         --entries 10000 --depth 8 --file-bytes 536870912 --bytes 4294967296 \
         "$work/disk.raw" "$work/journal" /var/log/journal journal 2>&1 >/dev/null) || status=$?
     case $status in
@@ -102,10 +108,12 @@ for offset in $offsets; do
 done
 rm -f "$work/disk.raw"
 [ -n "$found" ] || fail "no journal on $disk (/var/log/journal on none of its first 16 partitions)"
-[ -n "$(find "$work/journal" -type f -name '*.journal' | head -n 1)" ] ||
+journal_file=$(find "$work/journal" -type f -name '*.journal' | head -n 1)
+[ -n "$journal_file" ] ||
     fail "no journal on $disk (its /var/log/journal holds no journal file)"
 # The journal directory is the one named after the machine.
-dir=$(dirname "$(find "$work/journal" -type f -name '*.journal' | head -n 1)")
+dir=$(dirname -- "$journal_file" && echo .)
+dir=${dir%?}; dir=${dir%?}
 # The two queries (in the whole read's process group, so that its bound ends them too), each
 # within the shell's own bounds: 1 GiB of memory, 64 MiB written to each
 # of its output and its errors (a write past it fails: the signal is ignored), 300 seconds; the
@@ -150,7 +158,7 @@ stopped=$(grep -c '^Journal stopped' "$work/driver" || true)
     cat "$work/kernel"
     echo "WAY-JOURNAL-TAIL status=$status missed=$missed stopped=$stopped"
 } > "$work/records"
-python3 -I "$(dirname "$0")/journal-export.py" < "$work/records" > "$out" || fail "the journal's export has no end"
+python3 -I "$script_dir/journal-export.py" < "$work/records" > "$out" || fail "the journal's export has no end"
 # The optional third file: the export's records of priority 0 to 4, for the run's log. Taken
 # from the export (the one query), not asked of the journal again; tools/judge-boot.sh judges
 # them, this file only shows them.

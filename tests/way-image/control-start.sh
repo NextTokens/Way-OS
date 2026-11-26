@@ -43,7 +43,7 @@ CONTROL_START='WL_INSTANCE_NO_SCHEDULER=1 WL_INSTANCE_BASE=base WL_INSTANCE_TARG
 control_stage() {
     if [ -n "$3" ]; then
         [ -f "$3/test.sh" ] || { echo "$1: ERROR --plant $3: no staged builder there"; exit 2; }
-        payload=$(cd "$3" && pwd)
+        payload=$(CDPATH= cd -- "$3" && pwd && echo .); payload=${payload%?}; payload=${payload%?}
         return 0
     fi
     mkdir -p "$2"

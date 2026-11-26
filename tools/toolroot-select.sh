@@ -305,12 +305,10 @@ toolroot_own_loader_text() { # <decimal bytes...>: the printable ASCII they spel
     printf '%s' "$toolroot_text"
 }
 
-toolroot_own_loader_nl='
-'
 toolroot_own_loader_phys() { # <folder>: its physical path in toolroot_phys, a trailing newline kept
-    toolroot_phys=$(CDPATH= cd -P -- "$1" 2>/dev/null && pwd -P && echo .) || { toolroot_phys=; return 1; }
-    toolroot_phys=${toolroot_phys%.}
-    toolroot_phys=${toolroot_phys%"$toolroot_own_loader_nl"}
+    toolroot_phys=$(CDPATH= cd -P -- "$1" 2>/dev/null && pwd -P && echo .) || toolroot_phys=
+    [ -z "$toolroot_phys" ] || { toolroot_phys=${toolroot_phys%?}; toolroot_phys=${toolroot_phys%?}; }
+    [ -n "$toolroot_phys" ] || return 1
 }
 
 toolroot_own_loader() {
@@ -353,8 +351,7 @@ toolroot_own_loader() {
     toolroot_prog_real=
     case "$toolroot_file" in
         /*) toolroot_prog_real=$("$toolroot_bb" realpath "$toolroot_file" 2>/dev/null && echo .) || toolroot_prog_real=
-            toolroot_prog_real=${toolroot_prog_real%.}
-            toolroot_prog_real=${toolroot_prog_real%"$toolroot_own_loader_nl"} ;;
+            toolroot_prog_real=${toolroot_prog_real%?}; toolroot_prog_real=${toolroot_prog_real%?} ;;
     esac
     case "$toolroot_prog_real" in
         "$toolroot_root"/*) ;;

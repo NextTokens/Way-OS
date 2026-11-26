@@ -3,7 +3,7 @@
 # Run the existing suites with their payload, compiler and initramfs names
 # isolated. Their tests and judge are unmodified; other units run them too.
 set -eu
-root=$(cd "$(dirname "$0")/../.." && pwd)
+root=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); root=${root%?}; root=${root%?}
 export WAY_ASK_ROOT="$root"
 work="${WAY_ASK_SCRATCH:-$root/local/tmp/way-ask}/regressions-$$"
 mkdir -p "$work"

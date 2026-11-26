@@ -15,7 +15,7 @@
 #   and what tools/instance/boot.sh reads
 set -eu
 
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/tools/instance/base.sh"
 OUT="$INSTANCE_OUT"
 BASE="$OUT/$(instance_prepared "${WL_INSTANCE_BASE:-base}")"

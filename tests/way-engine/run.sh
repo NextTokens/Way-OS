@@ -15,7 +15,7 @@
 # The guest is an ordinary user process; nothing touches the host's kernel.
 set -eu
 
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 HERE="$WL/tests/way-engine"
 MODE="${1:-test}"
 case "$MODE" in
@@ -83,7 +83,9 @@ esac
 export WL_VM_SECONDS
 
 LOG="$WL/local/tmp/way-engine/$MODE-latest.log"
-mkdir -p "$(dirname "$LOG")"
+log_dir=$(dirname -- "$LOG" && echo .)
+log_dir=${log_dir%?}; log_dir=${log_dir%?}
+mkdir -p "$log_dir"
 if [ "$MODE" = test ]; then
     # test.sh runs the functional checks three times (slice 4096, 0 and 1): each must print
     # engine_test's own "passed" line, then a kernel log with nothing from the engine.

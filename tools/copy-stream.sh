@@ -7,4 +7,6 @@
 # Exit status: 0 when the whole input reached both; otherwise not 0, with the reason on standard
 # error. A copy that failed still reads its input to the end, so that the command that writes it
 # is not stopped by a closed pipe in the middle of its work.
-exec python3 -I -B "$(dirname "$0")/copy-stream.py" "$@"
+here=$(dirname -- "$0" && echo .)
+here=${here%?}; here=${here%?}
+exec python3 -I -B "$here/copy-stream.py" "$@"

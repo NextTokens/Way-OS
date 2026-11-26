@@ -18,11 +18,12 @@
 # key in anything returned fails the run loudly. Prints the guest's WAY-UKIS lines and one line
 # naming the tools at their Debian versions.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 cd "$WL"
 fail() { echo "way-auditquote UKIs: $*" >&2; exit 1; }
 [ $# -eq 2 ] || [ $# -eq 4 ] || fail 'usage: guest-ukis-run.sh <stage> <dest> [<key> <certificate>]'
-stage=$(cd "$1" && pwd) || fail "no stage folder $1"
+stage=$(CDPATH= cd -- "$1" && pwd && echo .) || fail "no stage folder $1"
+stage=${stage%?}; stage=${stage%?}
 case "$stage" in "$WL"/local/tmp/?*) ;; *) fail "the stage $stage is not below local/tmp" ;; esac
 dest=$2
 key=${3:-}
@@ -36,8 +37,12 @@ signed=$(awk -F '\t' '$4 == "signed" { print $1 ".efi" }' "$stage/ukis.tsv")
 unsigned=$(awk -F '\t' '$4 == "unsigned" { print $1 ".efi" }' "$stage/ukis.tsv")
 if [ -d "$stage/sign" ]; then
     for file in "$stage"/sign/*.efi; do
-        [ -f "$file" ] && signed="$signed
-$(basename "$file" .efi).signed.efi"
+        if [ -f "$file" ]; then
+            file_base=$(basename -- "$file" .efi && echo .)
+            file_base=${file_base%?}; file_base=${file_base%?}
+            signed="$signed
+$file_base.signed.efi"
+        fi
     done
 fi
 signed=$(printf '%s\n' "$signed" | sed '/^$/d')

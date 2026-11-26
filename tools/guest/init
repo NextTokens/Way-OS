@@ -32,10 +32,12 @@ echo "WAY-RUST $(zcat /proc/config.gz 2>/dev/null | grep -c '^CONFIG_RUST=y')"
 
 for module in /lib/modules/*.ko; do
     [ -e "$module" ] || continue
+    mod_name=$(basename -- "$module" && echo .)
+    mod_name=${mod_name%?}; mod_name=${mod_name%?}
     if insmod "$module"; then
-        echo "WAY-MODULE loaded $(basename "$module")"
+        echo "WAY-MODULE loaded $mod_name"
     else
-        echo "WAY-MODULE FAILED $(basename "$module")"
+        echo "WAY-MODULE FAILED $mod_name"
     fi
 done
 

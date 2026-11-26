@@ -40,7 +40,7 @@
 # packages here.
 set -eu
 # The tool root's qemu-img (and the rest of tools/toolroot-bin) by name.
-WL=$(cd "$(dirname -- "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/tools/toolroot-path.sh"
 . "$WL/tools/builder-guest.sh"
 set -f

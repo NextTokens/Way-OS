@@ -28,7 +28,7 @@
 #   WL_DEBPIN_SCRATCH  scratch (default local/tmp/way-debpin-test); its folder name is the
 #                      runs' suite word
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 HERE=$WL/tests/way-debpin
 S=${WL_DEBPIN_SCRATCH:-$WL/local/tmp/way-debpin-test}
 mkdir -p "$S"

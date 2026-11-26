@@ -11,7 +11,7 @@
 #            manifest, which no stamp describes, so each request builds (incrementally) and
 #            signs again
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 cd "$WL"
 # The builder (tools/kernel-builder.sh): the Debian builder guest unless host-development is asked.
 . "$WL/tools/kernel-builder.sh"
@@ -64,7 +64,9 @@ if [ "$WL_KERNEL_BUILDER" = guest ]; then
     # The gate's manifest and record of these modules are made in the release guest step
     # (tools/release/guest-release-run.sh, release.py record-guest-modules), not on this machine.
     rm -f "$gate"/*.manifest "$gate"/*.manifest.sig "$gate"/*.manifest.signed "$gate"/*.efi
-    rm -f "$WL/local/build/instance/modules-$(basename "$WL_KERNEL_OUT").img"
+    kout_base=$(basename -- "$WL_KERNEL_OUT" && echo .)
+    kout_base=${kout_base%?}; kout_base=${kout_base%?}
+    rm -f "$WL/local/build/instance/modules-$kout_base.img"
     echo "way-release: kernel built and every module signed in the guest ($(grep '^module-signing ' "$WL_KERNEL_OUT/.way-guest-built")); the gate's manifest and record are made in the release guest"
     exit 0
 fi
@@ -102,4 +104,6 @@ for ko in $modules; do
     $tool sign-module "$release" "$WL_KERNEL_OUT/scripts/sign-file" "$ko" \
         --manifest "$gate/modules.manifest"
 done
-rm -f "$WL/local/build/instance/modules-$(basename "$WL_KERNEL_OUT").img"
+kout_base=$(basename -- "$WL_KERNEL_OUT" && echo .)
+kout_base=${kout_base%?}; kout_base=${kout_base%?}
+rm -f "$WL/local/build/instance/modules-$kout_base.img"

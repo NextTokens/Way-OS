@@ -95,7 +95,11 @@ keyreal=${keyreal%?}; keyreal=${keyreal%?}
 [ -f "$0" ] || die "run this tool by its path (sh tools/preview/sign ...)"
 self=$(realpath "$0" && echo .)
 self=${self%?}; self=${self%?}
-toolroot=$(dirname -- "$(dirname -- "$(dirname -- "$self")")")
+toolroot=$self
+for _ in 1 2 3; do
+    toolroot=$(dirname -- "$toolroot" && echo .)
+    toolroot=${toolroot%?}; toolroot=${toolroot%?}
+done
 places=$toolroot
 if command -v git > /dev/null && git -C "$toolroot" rev-parse --show-toplevel > /dev/null 2>&1; then
     common=$(git -C "$toolroot" rev-parse --path-format=absolute --git-common-dir) &&
@@ -162,4 +166,6 @@ say "sign: ssh-keygen: $said"
 ssh-keygen -Y check-novalidate -n way-preview -s "$MANIFEST.sig" < "$MANIFEST" > /dev/null 2>&1 ||
     die "the signature ssh-keygen wrote does not cover the manifest's bytes"
 finished=pass
-say "sign: PASS wrote $(basename -- "$MANIFEST").sig for $(basename -- "$MANIFEST") (namespace way-preview)"
+manifest_base=$(basename -- "$MANIFEST" && echo .)
+manifest_base=${manifest_base%?}; manifest_base=${manifest_base%?}
+say "sign: PASS wrote $manifest_base.sig for $manifest_base (namespace way-preview)"

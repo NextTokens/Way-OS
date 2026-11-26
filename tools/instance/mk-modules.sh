@@ -12,10 +12,11 @@
 #   WL_KERNEL_OUT   kernel output (default: the instance variant's for the builder, tools/kernel-builder.sh)
 set -eu
 
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/tools/kernel-builder.sh"
 OUT=${WL_KERNEL_OUT:-$(kernel_default_out instance)} || exit 1
-NAME=$(basename "$OUT")
+NAME=$(basename -- "$OUT" && echo .)
+NAME=${NAME%?}; NAME=${NAME%?}
 STAGE="$WL/local/tmp/way-instance/modules-$NAME"
 IMAGE="$WL/local/build/instance/modules-$NAME.img"
 
@@ -59,11 +60,15 @@ RELEASE=$(cat "$OUT/include/config/kernel.release")
 TREE="$STAGE/lib/modules/$RELEASE"
 
 rm -rf "$STAGE"
-mkdir -p "$TREE/kernel" "$(dirname "$IMAGE")"
+image_dir=$(dirname -- "$IMAGE" && echo .)
+image_dir=${image_dir%?}; image_dir=${image_dir%?}
+mkdir -p "$TREE/kernel" "$image_dir"
 count=0
 while read -r object; do
     module="${object%.o}.ko"
-    mkdir -p "$TREE/kernel/$(dirname "$module")"
+    mod_dir=$(dirname -- "$module" && echo .)
+    mod_dir=${mod_dir%?}; mod_dir=${mod_dir%?}
+    mkdir -p "$TREE/kernel/$mod_dir"
     cp "$OUT/$module" "$TREE/kernel/$module"
     echo "kernel/$module" >> "$TREE/modules.order"
     count=$((count + 1))

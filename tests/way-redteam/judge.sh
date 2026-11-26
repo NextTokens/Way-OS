@@ -82,7 +82,7 @@ if [ "$MODE" = engine ]; then
     ! grep -q '^WAY-RT-NOTRUN \[engine' "$lines" || fault "an engine case did not run in engine mode"
 fi
 
-HERE=$(cd "$(dirname "$0")" && pwd)
+HERE=$(cd -- "${0%"${0##*/}"}." && pwd && echo .); HERE=${HERE%?}; HERE=${HERE%?}
 verdict=0
 python3 "$HERE/../../tools/redteam-verdict.py" --cases "$HERE/cases.toml" --profile "$MODE" \
     ${WL_RT_OUTER:+--outer "$WL_RT_OUTER"} ${WL_RT_KERNEL:+--kernel "$WL_RT_KERNEL"} \

@@ -16,7 +16,7 @@
 #   WL_KERNEL_SRC          kernel tree with the Way headers (default linux/)
 #   WL_RT2_HOST_SCRATCH    scratch folder (default local/tmp/way-redteam2-host)
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/env.sh"
 HERE=$WL/tests/way-redteam2
 SCRATCH=${WL_RT2_HOST_SCRATCH:-$WL/local/tmp/way-redteam2-host}

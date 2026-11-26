@@ -9,7 +9,7 @@
 #   WL_RT3_OUTER, WL_RT3_KERNEL  the commits on the result line (default: this checkout's
 #                                HEAD and WL_KERNEL_SRC's)
 set -eu
-HERE=$(cd "$(dirname "$0")" && pwd)
+HERE=$(cd -- "${0%"${0##*/}"}." && pwd && echo .); HERE=${HERE%?}; HERE=${HERE%?}
 leg=${1:?usage: judge.sh <leg> <log>...}
 shift
 [ "$#" -gt 0 ] || { echo "judge-rt3: no log for $leg" >&2; exit 2; }

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Existing W1 assertions and broker scenarios, with private drivers and outputs.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 export WAY_IMAGE_ROOT=$WL WAY_IMAGE_WORK=$WL/local/tmp/way-image/services-$$
 export TMPDIR=$WAY_IMAGE_WORK
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
@@ -20,7 +20,7 @@ sys.path.insert(0, str(root / 'tools'))
 from rewrite import Rewrites
 rw = Rewrites('tests/way-image/services.sh')
 s = (root / 'tests/way-w1/build.sh').read_text()
-s = rw.sub(s, 'WL=$(cd "$(dirname "$0")/../.." && pwd)', 'WL="$WAY_IMAGE_ROOT"')
+s = rw.sub(s, 'WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}', 'WL="$WAY_IMAGE_ROOT"')
 s = rw.sub(s, '$WL/local/tmp/way-w1', '$WAY_IMAGE_WORK/w1')
 s = rw.sub(s, 'BACKEND=kernel KERNEL_SRC=', 'BACKEND=kernel OUT="$WAY_IMAGE_WORK/w1-build" KERNEL_SRC=')
 s = rw.sub(s, '"$WL"/local/build/way-services/kernel/bin/*', '"$WAY_IMAGE_WORK"/w1-build/bin/*')

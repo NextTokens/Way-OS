@@ -23,7 +23,7 @@
 #                          is the run's suite word
 #   WL_KERNEL_SRC          kernel tree (default linux/)
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 S=${WL_LINKPOLICY_SCRATCH:-$WL/local/tmp/way-linkpolicy-debian}
 KSRC=${WL_KERNEL_SRC:-$WL/linux}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus

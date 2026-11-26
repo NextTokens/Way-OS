@@ -11,7 +11,7 @@
 # Passes when the last line is "names: PASS".
 set -eu
 
-WL=$(cd "$(dirname "$0")/../../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/env.sh"
 HERE="$WL/tests/way-audit"
 SRC="${WL_KERNEL_SRC:-$WL/linux}"

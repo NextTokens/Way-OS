@@ -45,7 +45,7 @@
 # (whoever can write the folder can write its record too), as with every record of this kind here.
 set -eu
 unset CDPATH
-WL=$(CDPATH= cd -P -- "$(dirname -- "$0")/../../.." && pwd -P && echo .)
+WL=$(CDPATH= cd -P -- "${0%"${0##*/}"}../../.." && pwd -P && echo .)
 WL=${WL%?}; WL=${WL%?}
 WL_INSTANCE_DIST=debian
 . "$WL/tools/instance/base.sh"

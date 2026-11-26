@@ -11,10 +11,11 @@
 #   WL_INSTANCE_DIST     the base (tools/instance/base.sh)
 set -eu
 
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/tools/instance/base.sh"
 
-DOWNLOADS=$(dirname "$INSTANCE_IMAGE")
+DOWNLOADS=$(dirname -- "$INSTANCE_IMAGE" && echo .)
+DOWNLOADS=${DOWNLOADS%?}; DOWNLOADS=${DOWNLOADS%?}
 fail() { echo "fetch-image: $*" >&2; exit 1; }
 mkdir -p "$DOWNLOADS"
 cd "$DOWNLOADS"

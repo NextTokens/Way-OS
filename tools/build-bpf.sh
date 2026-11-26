@@ -4,7 +4,7 @@
 # WL_KERNEL_SRC/OUT select the source and its built vmlinux, never host BTF.
 # WL_BPF_TEST=1 additionally builds the deliberately broken test scheduler.
 set -eu
-WL=$(cd "$(dirname "$0")/.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 export TMPDIR="$WL/local/tmp/way-sched"
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus

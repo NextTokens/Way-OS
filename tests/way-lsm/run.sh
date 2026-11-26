@@ -15,7 +15,7 @@
 # The initramfs has a name of its own, so the development guest's stays.
 set -eu
 
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 MODE="${1:-normal}"
 case "$MODE" in
 normal) NAME=way-lsm;      VARIANT=dev ;;

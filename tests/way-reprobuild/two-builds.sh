@@ -18,7 +18,7 @@
 # that digest. Each build and the comparison take the shared lane's lock
 # (local/locks/lane-heavy.lock) themselves, one at a time; run the driver itself without it.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/tools/toolroot-path.sh"  # the tool root's qemu-img (and the rest of tools/toolroot-bin) by name
 cd "$WL"
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
@@ -38,7 +38,9 @@ compare() {
     mkdir -p "$WL/local/tmp/way-reprobuild"
     TMPDIR=$WL/local/tmp/way-reprobuild python3 -B tests/way-reprobuild/packages.py "$first" "$second" ||
         fail 'the packages differ'
-    TMPDIR=$WL/local/tmp/way-reprobuild WL_IMAGE_SCRATCH=$(dirname "$stage") WL_REPRO_IMAGE=$first \
+    stage_dir=$(dirname -- "$stage" && echo .)
+    stage_dir=${stage_dir%?}; stage_dir=${stage_dir%?}
+    TMPDIR=$WL/local/tmp/way-reprobuild WL_IMAGE_SCRATCH=$stage_dir WL_REPRO_IMAGE=$first \
         sh tests/way-reprobuild/run.sh || fail 'the path scan of the first image'
     echo "two-builds: comparison PASS $a (cmp, qemu-img compare, packages, path scan; nothing excluded)"
 }

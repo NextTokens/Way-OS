@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 case "${WL_INSTANCE_DIST:-debian}" in
 debian) ;;
 *) echo "way-secureboot: WL_INSTANCE_DIST is debian, not $WL_INSTANCE_DIST: the earlier base's probes have left the tree" >&2

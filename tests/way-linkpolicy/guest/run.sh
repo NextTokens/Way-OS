@@ -11,7 +11,7 @@
 # program and a dynamic C program built with the flag set, for the libraries a target row
 # names, and one built with no flag of ours, for the compiler's defaults).
 set -u
-here=$(cd "$(dirname "$0")" && pwd)
+here=$(cd -- "${0%"${0##*/}"}." && pwd && echo .); here=${here%?}; here=${here%?}
 results=${WAY_RESULTS:-/way/results}
 work=/var/tmp/way-build
 packages='gcc make binutils libc6-dev rustc libpam0g-dev libssl-dev libcurl4-openssl-dev'

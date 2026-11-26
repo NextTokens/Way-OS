@@ -9,7 +9,7 @@
 # first boot by the WAY-PREPARED line.
 set -eu
 
-here=$(cd "$(dirname "$0")" && pwd)
+here=$(cd -- "${0%"${0##*/}"}." && pwd && echo .); here=${here%?}; here=${here%?}
 say() { printf '\nWAY-%s\n' "$*" > /dev/console; }
 trap 'say "PREPARE FAILED install.sh stopped early"' EXIT
 

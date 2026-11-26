@@ -12,7 +12,7 @@
 #   WL_DESKTOP_PAYLOAD     the desktop payload to check (default the tracked run.sh)
 #   WL_TOOLS_TEST_SCRATCH  scratch folder (default local/tmp/way-tools-test)
 set -u
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 GUARD=${1:-$WL/tools/instance/payloads/desktop/apparmor-loads.sh}
 S=${WL_TOOLS_TEST_SCRATCH:-$WL/local/tmp/way-tools-test}/apparmor-guard
 rm -rf "${S:?}"

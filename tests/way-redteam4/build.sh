@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Invoke as a detached, logged job and wait for it, per the project rules.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 cd "$WL"
 : "${WL_KERNEL_SRC:?set the read-only kernel source}"
 export XDG_RUNTIME_DIR=/run/user/$(id -u)

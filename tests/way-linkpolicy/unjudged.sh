@@ -6,7 +6,13 @@
 #   sh tests/way-linkpolicy/unjudged.sh BUILD ROWS     prints the paths, one per line
 set -eu
 [ $# -eq 2 ] || { echo 'usage: unjudged.sh BUILD ROWS' >&2; exit 2; }
-rows=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
+rows_dir=$(dirname -- "$2" && echo .)
+rows_dir=${rows_dir%?}; rows_dir=${rows_dir%?}
+rows_dir=$(CDPATH= cd -- "$rows_dir" && pwd && echo .)
+rows_dir=${rows_dir%?}; rows_dir=${rows_dir%?}
+rows_base=$(basename -- "$2" && echo .)
+rows_base=${rows_base%?}; rows_base=${rows_base%?}
+rows=${rows_dir%/}/$rows_base
 cd "$1"
 find . -type f ! -name '*.o' ! -name 'auditlog-tests' | sed 's@^\./@@' | LC_ALL=C sort |
     while read -r path; do

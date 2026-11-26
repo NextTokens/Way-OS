@@ -52,7 +52,7 @@
 # --show prints, when the output passes, its record's builder-disk and boot-kernel lines (the
 # builder disk's base record: at creation or after the fact).
 set -eu
-WL=$(CDPATH= cd -P -- "$(dirname -- "$0")/.." && pwd -P && echo .)
+WL=$(CDPATH= cd -P -- "${0%"${0##*/}"}.." && pwd -P && echo .)
 WL=${WL%?}; WL=${WL%?}
 # chain <boot-kernel line>: the allowlist over the whole chain; exit 1 naming the first link refused.
 chain() {

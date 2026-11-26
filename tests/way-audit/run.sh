@@ -18,7 +18,7 @@
 # test.sh), so the guest is started without one.
 set -eu
 
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 MODE="${1:-normal}"
 case "$MODE" in
 normal) NAME=way-audit;       VARIANT=audit ;;

@@ -3,7 +3,7 @@
 # Private harness copies keep all suites' assertions and isolate their outputs.
 # Legacy engine/decision fixtures explicitly enable the test-only raw loader.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 export WL_PROJECT_ROOT="$WL" TMPDIR="$WL/local/tmp/way-store"
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export CARGO_HOME="$TMPDIR/cargo-home"

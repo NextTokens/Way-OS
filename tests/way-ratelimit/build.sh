@@ -6,7 +6,7 @@
 # Usage: sh tests/way-ratelimit/build.sh
 #   WL_TEST_OUT  payload directory (default local/tmp/way-ratelimit/payload)
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/env.sh"
 HERE=$WL/tests/way-ratelimit
 PAYLOAD=${WL_TEST_OUT:-$WL/local/tmp/way-ratelimit/payload}

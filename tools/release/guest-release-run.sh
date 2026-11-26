@@ -10,7 +10,7 @@
 # copies the release image, the gate's files and the variable store into place. Signing and
 # finalising happen in the guest only.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 cd "$WL"
 : "${WL_SECUREBOOT_SCRATCH:?}" "${WL_SECUREBOOT_OUT:?}" "${WL_KERNEL_OUT:?}"
 release=$WL_SECUREBOOT_SCRATCH/release

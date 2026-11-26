@@ -17,7 +17,7 @@
 #   WL_SERIES_SCRATCH  parent of the scratch tree (default local/tmp/check-series)
 #   WL_KERNEL_OFFLINE=1 and WL_KERNEL_DOWNLOADS as for tools/fetch-kernel.sh
 set -eu
-WL=$(cd "$(dirname "$0")/.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/kernel/base.env"
 want=$(cat "$WL/kernel/series.tree")
 fail() { echo "check-series: FAIL: $*" >&2; exit 1; }
@@ -27,7 +27,8 @@ if [ "${1:-}" = --into ]; then
     [ -n "${2:-}" ] || fail "--into needs a directory"
     [ -z "$(ls -A "$2" 2>/dev/null)" ] || fail "$2 exists and is not empty"
     mkdir -p "$2"
-    TREE=$(cd "$2" && pwd)
+    TREE=$(CDPATH= cd -- "$2" && pwd && echo .)
+    TREE=${TREE%?}; TREE=${TREE%?}
 else
     [ $# -eq 0 ] || fail "usage: sh tools/check-series.sh [--into DIR]"
     PARENT=${WL_SERIES_SCRATCH:-$WL/local/tmp/check-series}
@@ -45,9 +46,13 @@ git -C "$TREE" -c commit.gpgsign=false am -q --keep-cr "$@" ||
 have=$(git -C "$TREE" rev-parse 'HEAD^{tree}')
 echo "check-series: $# patches on base-v$WL_KERNEL_VERSION give tree $have"
 [ "$have" = "$want" ] || fail "kernel/series.tree names $want"
-if [ -d "$WL/linux/.git" ] && [ "$(cd "$WL/linux" && pwd)" != "$TREE" ]; then
-    main=$(git -C "$WL/linux" rev-parse 'main^{tree}')
-    [ "$main" = "$want" ] || fail "linux/ main holds tree $main: the series is not its export"
-    echo "check-series: linux/ main holds the same tree"
+if [ -d "$WL/linux/.git" ]; then
+    linux_tree=$(CDPATH= cd -- "$WL/linux" && pwd && echo .)
+    linux_tree=${linux_tree%?}; linux_tree=${linux_tree%?}
+    if [ "$linux_tree" != "$TREE" ]; then
+        main=$(git -C "$WL/linux" rev-parse 'main^{tree}')
+        [ "$main" = "$want" ] || fail "linux/ main holds tree $main: the series is not its export"
+        echo "check-series: linux/ main holds the same tree"
+    fi
 fi
 echo "check-series: PASS"

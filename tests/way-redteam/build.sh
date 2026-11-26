@@ -5,7 +5,7 @@
 # both into one guest, and this script's payload directory is where it picks
 # this battery up from. No guest program is ever executed on the host.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/env.sh"
 SRC=${WL_KERNEL_SRC:-$WL/linux}
 SCRATCH="${WL_RT_SCRATCH:-$WL/local/tmp/way-redteam}"

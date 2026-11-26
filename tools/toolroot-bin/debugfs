@@ -22,7 +22,8 @@ while [ -L "$self" ]; do
 done
 here=$(CDPATH= cd -P -- "${self%/*}" && pwd -P && echo .) || { echo "toolroot-bin/$name: cannot resolve $0" >&2; exit 1; }
 here=${here%?}; here=${here%?}
-WL=$(CDPATH= cd -- "$here/../.." && pwd)
+WL=$(CDPATH= cd -P -- "$here/../.." && pwd -P && echo .)
+WL=${WL%?}; WL=${WL%?}
 . "$WL/tools/toolroot-select.sh"
 toolroot_select || exit 1
 . "$WL/tools/toolroot-run.sh"

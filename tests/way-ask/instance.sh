@@ -6,7 +6,7 @@
 # names another. It installs the setup socket and service as the image does
 # (tests/way-ask/guest_modes.py, docs/interfaces/way-ai-modes.md).
 set -eu
-root=$(cd "$(dirname "$0")/../.." && pwd)
+root=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); root=${root%?}; root=${root%?}
 WL=$root
 . "$WL/env.sh"
 kernel_src=${WL_KERNEL_SRC:-$root/linux}

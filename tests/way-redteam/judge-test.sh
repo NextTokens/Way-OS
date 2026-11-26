@@ -10,7 +10,7 @@
 # Usage: sh tests/way-redteam/judge-test.sh
 #   WL_RT_JUDGE_SCRATCH  scratch folder (default local/tmp/way-redteam-judge)
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 SCRATCH=${WL_RT_JUDGE_SCRATCH:-$WL/local/tmp/way-redteam-judge}
 NAME=way-redteam-judge
 INITRD=$WL/local/build/initramfs-$NAME.cpio.gz

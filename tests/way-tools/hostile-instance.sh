@@ -29,7 +29,7 @@
 #   WL_TOOLS_TEST_SCRATCH       scratch folder (default local/tmp/way-tools-test)
 # It boots the instance fourteen times: run it in the heavy lane.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/env.sh"
 cd "$WL"
 OUT=${WL_TOOLS_WARN_INSTANCE_OUT:-$WL/local/build/kernel-way-tools-warn-instance}

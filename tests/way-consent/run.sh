@@ -3,7 +3,7 @@
 # Use the unit's own initramfs. No guest program is executed on the host.
 # Usage: sh tests/way-consent/run.sh [normal|audit|off]
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 MODE=${1:-normal}
 case "$MODE" in
 normal) VARIANT=dev ;;

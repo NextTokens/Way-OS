@@ -26,7 +26,7 @@
 # starts only at 75% or below.
 set -eu
 unset CDPATH
-WL=$(CDPATH= cd -P -- "$(dirname -- "$0")/../.." && pwd -P && echo .)
+WL=$(CDPATH= cd -P -- "${0%"${0##*/}"}../.." && pwd -P && echo .)
 WL=${WL%?}; WL=${WL%?}
 cd "$WL"
 . "$WL/tools/debvm/common.sh"
@@ -168,7 +168,9 @@ cp "$run/runner.log" "$run/payload/commit" "$run/payload/inputs.sha256" "$eviden
 [ ! -f "$run/watch.log" ] || cp "$run/watch.log" "$evidence/"
 if results=$(debvm_results "$run/runner.log") && [ -d "$results" ]; then
     cp -R "$results/." "$evidence/"
-    [ ! -f "$(dirname "$results")/serial.log" ] || cp "$(dirname "$results")/serial.log" "$evidence/"
+    results_dir=$(dirname -- "$results" && echo .)
+    results_dir=${results_dir%?}; results_dir=${results_dir%?}
+    [ ! -f "$results_dir/serial.log" ] || cp "$results_dir/serial.log" "$evidence/"
 fi
 # evidence_lines <evidence folder>: for each failed step that brought back what it left in the VM
 # (its vm-files.tsv), the archive's bytes as this machine reads them and the files kept and left as

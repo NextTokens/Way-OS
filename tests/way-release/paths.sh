@@ -3,7 +3,7 @@
 # The build-machine path scan of tests/way-reprobuild, pointed at the release
 # image, the kernel it was built from and the payload staged for it.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 cd "$WL"
 . tools/release/common.sh
 release_space

@@ -24,7 +24,7 @@
 # Usage: sh tests/way-tools/guest-controls.sh
 #   WL_KERNEL_OUT, WL_KERNEL_SRC, WL_TOOLS_TEST_SCRATCH as for poweroff-warning.sh
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 cd "$WL"
 SRC=${WL_KERNEL_SRC:-$WL/linux}
 # The dev variant's kernel, built when it is absent (a small guest: no lane is held here).

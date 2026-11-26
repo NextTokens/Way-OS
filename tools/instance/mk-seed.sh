@@ -15,7 +15,7 @@
 # written, with the fetcher's line.
 set -eu
 
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 HERE="$WL/tools/instance"
 . "$HERE/base.sh"
 OUT="$INSTANCE_OUT"

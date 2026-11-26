@@ -7,7 +7,7 @@
 # refuses another (tools/guest-qemu-img.sh check).
 #   sh tools/guest-qemu-utils.sh
 set -eu
-WL=$(cd "$(dirname "$0")/.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/tools/toolroot-select.sh"
 toolroot_select || exit 1
 manifest=$WL_TOOLROOT_SELECTED/host-run/MANIFEST

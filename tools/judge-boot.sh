@@ -133,7 +133,7 @@
 # Exit status: 0 when the boot is clean, 1 when it is not (the reasons and the
 # lines are on standard error), 2 when called wrongly.
 set -eu
-HERE=$(cd "$(dirname "$0")" && pwd)
+HERE=$(cd -- "${0%"${0##*/}"}." && pwd && echo .); HERE=${HERE%?}; HERE=${HERE%?}
 
 usage() { echo "judge-boot: $*" >&2; exit 2; }
 name=boot reasons="" console="" handover="" journal="" tail="" powered_off=0 measured=0 unmeasured=0 before="" allow="" scopes=""

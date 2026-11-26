@@ -8,7 +8,7 @@
 # with the network (the base's snapshot archives, from inside the guest):
 #   WL_INSTANCE_DIST=debian sh tests/way-desktop/layer-control.sh [package ...]
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 export TMPDIR=$WL/local/tmp/way-desktop
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 dist=${WL_INSTANCE_DIST:-debian}

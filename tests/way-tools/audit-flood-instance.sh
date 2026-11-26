@@ -24,7 +24,7 @@
 #   instance kernel is built (sh tools/kernel-variant.sh instance; nothing is built under the lane).
 #   WL_TOOLS_TEST_SCRATCH  scratch folder (default local/tmp/way-tools-test)
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 cd "$WL"
 SCRATCH=${WL_TOOLS_TEST_SCRATCH:-$WL/local/tmp/way-tools-test}/audit-flood-instance
 QUIET=${WL_TOOLS_QUIET_BOOTS:-5}
@@ -62,7 +62,9 @@ guest() {
     env ${2:-WL_TOOLS_NOTHING=} sh tools/instance/run-instance.sh "$SCRATCH/$1" > "$SCRATCH/$1.out" 2>&1 || verdict=fail
     log=$(sed -n 's/^run-instance: PASS in [0-9]*s (\(.*\), results in .*)$/\1/p; s/^run-instance: FAIL.*see \(.*\)$/\1/p' "$SCRATCH/$1.out" | head -n 1)
     [ -n "$log" ] || fail "$1: the runner gave no verdict: $(tail -n 3 "$SCRATCH/$1.out")"
-    log=$(dirname "$log")/serial.txt
+    log_dir=$(dirname -- "$log" && echo .)
+    log_dir=${log_dir%?}; log_dir=${log_dir%?}
+    log=$log_dir/serial.txt
     echo "audit-flood-instance: $1 judged $verdict ($log)"
     grep -a -q '^WAY-FLOOD ok' "$log" || fail "$1: the payload did not do its part: $(grep -a '^WAY-' "$log" | tail -n 3)"
     python3 tests/way-tools/audit-serials.py "$log" | sed 's/^/audit-flood-instance:   /' || true

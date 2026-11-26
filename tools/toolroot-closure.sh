@@ -27,9 +27,10 @@
 # <folder>/.way-closure lists every copied file with its sha256 and tool-root path.
 set -eu
 
-here=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd -P && echo .)
+here=$(CDPATH= cd -P -- "${0%"${0##*/}"}." && pwd -P && echo .)
 here=${here%?}; here=${here%?}
-WL=$(cd "$here/.." && pwd)
+WL=$(CDPATH= cd -P -- "$here/.." && pwd -P && echo .)
+WL=${WL%?}; WL=${WL%?}
 fail() { echo "toolroot-closure: $*" >&2; exit 1; }
 
 # The shared tool-root selection rule (tools/toolroot-select.sh).

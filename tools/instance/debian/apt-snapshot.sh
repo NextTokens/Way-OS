@@ -64,8 +64,10 @@
 #   On the host: steps 1 and 6 alone, on a pin file and a record (archive-indexes.txt); it
 #   changes nothing.
 set -eu
-script_dir=$(dirname "$0") || exit 1
-here=$(cd "$script_dir" && pwd) || exit 1
+script_dir=$(dirname -- "$0" && echo .) || exit 1
+script_dir=${script_dir%?}; script_dir=${script_dir%?}
+here=$(CDPATH= cd -- "$script_dir" && pwd && echo .) || exit 1
+here=${here%?}; here=${here%?}
 faults=0
 completed=""
 reported=""

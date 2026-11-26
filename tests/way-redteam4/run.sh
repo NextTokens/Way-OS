@@ -6,7 +6,7 @@
 # a shared variant. A given WL_KERNEL_OUT (tests/way-redteam4/build.sh's private build) is used as
 # it is. WL_KERNEL_SRC defaults to linux/, the kernel main, as for every suite.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/env.sh"
 cd "$WL"
 export XDG_RUNTIME_DIR=/run/user/$(id -u)

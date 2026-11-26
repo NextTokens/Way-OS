@@ -13,7 +13,7 @@
 #   WL_TOOLS_TEST_SCRATCH  scratch folder (default local/tmp/way-tools-test)
 # Needs a guest (two small ones).
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 cd "$WL"
 SRC=${WL_KERNEL_SRC:-$WL/linux}
 # The dev variant's kernel, built when it is absent (a small guest: no lane is held here).

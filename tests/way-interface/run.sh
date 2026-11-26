@@ -21,12 +21,13 @@
 # Every process runs as this user, with sockets in a private folder, and is stopped by its id.
 #   sh tests/way-interface/run.sh        WL_IFACE_SCRATCH: scratch (default local/tmp/way-interface)
 set -u
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/env.sh"
 S=${WL_IFACE_SCRATCH:-$WL/local/tmp/way-interface}/run-$$
 . "$WL/tests/way-interface/common.sh"
 mkdir -p "$S/sock" "$S/config" "$S/keys"
-S=$(cd "$S" && pwd)  # absolute, whatever WL_IFACE_SCRATCH was
+S=$(CDPATH= cd -- "$S" && pwd && echo .)  # absolute, whatever WL_IFACE_SCRATCH was
+S=${S%?}; S=${S%?}
 chmod 700 "$S/keys"
 export TMPDIR="$S" WAY_RUNTIME_DIR="$S/sock"
 cases=0 wrong=0 pids=

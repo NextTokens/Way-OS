@@ -31,7 +31,7 @@
 # hand-over (it powers itself off with its load still running), so tools/run-vm.sh judges
 # each boot FAIL; its verdict is not used here.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/tools/toolroot-path.sh"  # the tool root's qemu-system-x86_64 (and the rest of tools/toolroot-bin) by name
 HERE=$WL/tests/way-kshutdown
 CASE=${1:?usage: run.sh <case> [boots] [poweroff|reboot]}
@@ -96,7 +96,9 @@ PATH=$SCRATCH/bin:$PATH
 scopes="--scope guest:small --scope vm:$(printf %s "$NAME" | tr -c 'A-Za-z0-9._+-' '_')"
 if [ -f "$WL_KERNEL_OUT/.way-fragments" ]; then
     while IFS= read -r fragment; do
-        scopes="$scopes --scope config:$(basename "$fragment" .config | tr -c 'A-Za-z0-9._+\n-' '_')"
+        frag_name=$(basename -- "$fragment" .config && echo .)
+        frag_name=${frag_name%?}; frag_name=${frag_name%?}
+        scopes="$scopes --scope config:$(printf '%s' "$frag_name" | tr -c 'A-Za-z0-9._+-' '_')"
     done < "$WL_KERNEL_OUT/.way-fragments"
 fi
 

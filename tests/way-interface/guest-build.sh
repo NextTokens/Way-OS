@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Builds the payload of guest.sh; never executes a guest binary on the host. Prints its folder.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/env.sh"
 SRC=${WL_KERNEL_SRC:-$WL/linux}
 : "${TMPDIR:?}"
@@ -10,7 +10,10 @@ S=$TMPDIR/guest-build
 PAYLOAD=$TMPDIR/payload
 rm -rf "${S:?}" "${PAYLOAD:?}"
 mkdir -p "$S" "$PAYLOAD/bin" "$PAYLOAD/ship" "$PAYLOAD/old" "$PAYLOAD/systemd" "$PAYLOAD/swtpm/lib"
-S=$(cd "$S" && pwd) PAYLOAD=$(cd "$PAYLOAD" && pwd)
+S=$(CDPATH= cd -- "$S" && pwd && echo .)
+S=${S%?}; S=${S%?}
+PAYLOAD=$(CDPATH= cd -- "$PAYLOAD" && pwd && echo .)
+PAYLOAD=${PAYLOAD%?}; PAYLOAD=${PAYLOAD%?}
 . "$WL/tests/way-interface/common.sh"
 make -C "$WL/services" BACKEND=kernel OUT="$S/w1" KERNEL_SRC="$SRC" >&2
 cp "$S"/w1/bin/* "$PAYLOAD/bin/"
@@ -25,7 +28,9 @@ if [ -z "$objs" ]; then
     for f in compat/way_ipc.c compat/way_proc.c compat/way_rights_kernel.c compat/way_audit_kernel.c \
              compat/way_ticket_kernel.c compat/sha256.c gate/gate.c gate/verb_registry.c \
              gate/verb_handlers.c consent/consent_plane.c consent/prompt_rules.c broker/protocol.c; do
-        cc -std=gnu11 -O2 -DWAY_KERNEL -I "$S/w1/include" -c "$WL/services/$f" -o "$S/$(basename "$f" .c).o"
+        obj_base=$(basename -- "$f" .c && echo .)
+        obj_base=${obj_base%?}; obj_base=${obj_base%?}
+        cc -std=gnu11 -O2 -DWAY_KERNEL -I "$S/w1/include" -c "$WL/services/$f" -o "$S/$obj_base.o"
     done
     objs=$(ls "$S"/*.o)
 fi

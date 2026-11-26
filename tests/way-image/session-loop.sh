@@ -15,7 +15,7 @@
 #
 # Nothing is installed and no service of this machine is asked anything.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 script=${1:-$WL/image/guest/session}
 base=${WL_SESSION_LOOP_SCRATCH:-$WL/local/tmp/way-image}/session-loop-$$
 mkdir -p "$base"
@@ -139,8 +139,10 @@ run_loop() { # run_loop DIR
     status=0
     PATH="$1/bin:$PATH" timeout 30 sh "$1/session" > "$1/out" 2>&1 || status=$?
     # 137: the stand-in sleep stopped the loop after its last state.
-    [ "$status" = 137 ] || fail "$(basename "$1"): loop exited $status: $(cat "$1/out")"
-    grep -qx end "$1/log" || fail "$(basename "$1"): the scenario did not reach its end"
+    _run_name=$(basename -- "$1" && echo .)
+    _run_name=${_run_name%?}; _run_name=${_run_name%?}
+    [ "$status" = 137 ] || fail "$_run_name: loop exited $status: $(cat "$1/out")"
+    grep -qx end "$1/log" || fail "$_run_name: the scenario did not reach its end"
 }
 
 count() { grep -c -- "$2" "$1/log" || :; }
@@ -148,7 +150,8 @@ alive() { kill -0 "$1" 2>/dev/null; }
 first_child() { sed -n 1p "$1/children"; }
 
 check() { # check DIR SESSIONS LEAVES FIRST-ALIVE(yes|no) [LAST-UID]
-    name=$(basename "$1")
+    name=$(basename -- "$1" && echo .)
+    name=${name%?}; name=${name%?}
     s=$(count "$1" '^session ')
     l=$(count "$1" '^ordinary .*session-control leave$')
     [ "$s" = "$2" ] || fail "$name: $s sessions started, expected $2"

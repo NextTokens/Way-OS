@@ -10,7 +10,7 @@
 #   WL_SWTPM       the TPM emulator (default /usr/bin/swtpm)
 #   WL_TEST_OUT    payload directory (default local/tmp/way-kshutdown/payload-<case>)
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/env.sh"
 HERE=$WL/tests/way-kshutdown
 CASE=$1 MODE=$2

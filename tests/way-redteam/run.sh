@@ -12,7 +12,7 @@
 # debug) of kernel/variants.conf, built by tools/kernel-variant.sh when absent.
 # Pass WL_KERNEL_OUT where building is not allowed (an integration gate).
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 MODE=${1:-normal}
 case "$MODE" in
 normal) VARIANT=redteam ;;

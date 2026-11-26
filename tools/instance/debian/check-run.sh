@@ -35,7 +35,7 @@
 #   <output> gets its lines in the one form, each fault is a line "archive-pins: ...".
 # Exit status: 0 when every check holds, 1 otherwise, 2 when called wrongly.
 set -eu
-WL=$(cd "$(dirname "$0")/../../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 faults=0
 fault() { echo "archive-pins: $*"; faults=$((faults + 1)); }
 # regular <path> <most bytes>: a regular file, not a symbolic link, of at most that size.
@@ -95,7 +95,8 @@ fi
 WL_INSTANCE_DIST=debian
 . "$WL/tools/instance/base.sh"
 [ $# -ge 1 ] && [ -d "$1" ] || { echo "usage: check-run.sh <run folder> [<pin file>]" >&2; exit 2; }
-run=$(cd "$1" && pwd)
+run=$(CDPATH= cd -- "$1" && pwd && echo .)
+run=${run%?}; run=${run%?}
 pins=${2:-$INSTANCE_ARCHIVE_PINS}
 record=$run/results/archive-indexes.txt
 

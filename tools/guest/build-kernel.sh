@@ -137,9 +137,11 @@ mkdir -p "$w/out"
 [ ! -d "$here/out-inputs" ] || cp -a "$here/out-inputs/." "$w/out/"
 df -h "$w" > "$WAY_RESULTS/disk-before.txt"
 status=0
+libclang_dir=$(dirname -- "$libclang" && echo .)
+libclang_dir=${libclang_dir%?}; libclang_dir=${libclang_dir%?}
 (cd "$w" && env -u LOCALVERSION HOME=/root TMPDIR="$w/tmp" WL_KERNEL_TOOLCHAIN=debian \
     WL_KERNEL_RUSTC="$rustc" WL_KERNEL_RUST_LIB_SRC="$rust_lib_src" \
-    WL_KERNEL_LIBCLANG_PATH="$(dirname "$libclang")" WL_KERNEL_SRC="$w/linux" WL_KERNEL_OUT="$w/out" \
+    WL_KERNEL_LIBCLANG_PATH="$libclang_dir" WL_KERNEL_SRC="$w/linux" WL_KERNEL_OUT="$w/out" \
     WL_KERNEL_FRAGMENTS="$fragments" WL_KERNEL_MODULES="$ext_modules" WL_JOBS="$(cat "$here/jobs")" \
     sh "$w/waylinux/tools/build-kernel.sh" "$name") > "$WAY_RESULTS/build.log" 2>&1 || status=$?
 df -h "$w" > "$WAY_RESULTS/disk-after.txt"

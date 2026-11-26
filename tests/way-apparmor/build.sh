@@ -6,7 +6,7 @@
 # Usage: sh tests/way-apparmor/build.sh
 #   WL_TEST_OUT  payload directory (default local/tmp/way-apparmor/payload)
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/env.sh"
 HERE=$WL/tests/way-apparmor
 PAYLOAD=${WL_TEST_OUT:-$WL/local/tmp/way-apparmor/payload}

@@ -4,7 +4,7 @@
 # kernel subkey. The last step of the sequence, so the private test keys end
 # here whatever happens.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 cd "$WL"
 . tools/release/common.sh
 WL_RELEASE_KEEP_TEST_KEYS=0

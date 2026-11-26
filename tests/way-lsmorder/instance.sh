@@ -8,7 +8,7 @@
 # heavy lane lock, as `flock local/locks/lane-heavy.lock sh tests/way-lsmorder/instance.sh`.
 # Takes the variables of run-instance.sh (WL_KERNEL_SRC, WL_KERNEL_OUT, WL_INSTANCE_BASE).
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/env.sh"
 HERE=$WL/tests/way-lsmorder
 PAYLOAD=${WL_TEST_OUT:-$WL/local/tmp/way-lsmorder/payload-instance}

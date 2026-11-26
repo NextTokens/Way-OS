@@ -14,7 +14,7 @@
 # The answer units also keep their restart policy, and the image's drop-ins
 # must not change their type. TREE defaults to this repository.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 exec python3 -I - "${1:-$WL}" <<'PY'
 import pathlib, re, sys
 

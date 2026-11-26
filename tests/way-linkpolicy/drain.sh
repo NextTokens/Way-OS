@@ -11,7 +11,7 @@
 #   WL_KERNEL_OUT                the kernel build to boot (default: the instance variant, built
 #                                when absent; a given one must exist)
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 S=${WL_LINKPOLICY_DRAIN_SCRATCH:-$WL/local/tmp/way-linkpolicy-drain}
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 # The instance's kernel, asked through tools/kernel-out.sh as every suite asks for its own: the

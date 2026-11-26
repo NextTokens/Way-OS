@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 cd "$WL"
 # The base's own scratch and image, as tests/way-secureboot/run.sh and image/secureboot/boot.sh
 # name them (the Debian default: way-secureboot-debian): boot.sh takes only a run folder inside

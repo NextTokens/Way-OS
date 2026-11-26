@@ -138,7 +138,9 @@ probe=/usr/lib/way-w1/prompt-probe
 # A live prompt Wayland socket is required before negative attempts.
 wayland=$(find /run/way-prompt-card -maxdepth 1 -type s -name 'wayland-*' | head -1)
 [ -S "$wayland" ] || fail 'live prompt socket'
-runuser -u way-prompt -- env XDG_RUNTIME_DIR=/run/way-prompt-card WAYLAND_DISPLAY=$(basename "$wayland") wayland-info > "$WAY_RESULTS/protocols.txt"
+wayland_disp=$(basename -- "$wayland" && echo .)
+wayland_disp=${wayland_disp%?}; wayland_disp=${wayland_disp%?}
+runuser -u way-prompt -- env XDG_RUNTIME_DIR=/run/way-prompt-card WAYLAND_DISPLAY="$wayland_disp" wayland-info > "$WAY_RESULTS/protocols.txt"
 as_user "$probe" socket "$wayland" /run/way-prompt/ui.sock /run/way-prompt-card/bus /run/way-prompt-card/at-spi/bus > "$WAY_RESULTS/unconfined-sockets.log"
 # The user's real session/accessibility buses are reachable before the switch;
 # their event loops cannot serve injection or screen capture while frozen.

@@ -20,7 +20,7 @@
 #   --plant: the fault put into that staged builder (a copy), its place and the expected line
 #   printed; nothing is staged and nothing boots (tests/way-image/control_plant_test.py).
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 cd "$WL"
 . "$WL/tests/way-image/control-start.sh"
 [ "${WL_INSTANCE_DIST:-debian}" = debian ] || {

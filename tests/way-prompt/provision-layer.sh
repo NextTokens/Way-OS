@@ -9,7 +9,7 @@
 #   WL_INSTANCE_DIST=debian sh tests/way-prompt/provision-layer.sh          # way-prompt-cage -> way-prompt
 #   WL_INSTANCE_DIST=debian sh tests/way-prompt/provision-layer.sh control  # must fail, keeps nothing
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 export PYTHONDONTWRITEBYTECODE=1
 export TMPDIR=${WL_PROMPT_SCRATCH:-$WL/local/tmp/way-prompt}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus

@@ -3,7 +3,7 @@
 # The existing suite scripts use fixed scratch/initramfs names. Run unchanged
 # copies in a private fixture so concurrent units cannot overwrite each other.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 . "$WL/tools/kernel-out.sh"
 kernel_out instance

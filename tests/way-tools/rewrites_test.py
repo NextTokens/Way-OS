@@ -240,7 +240,7 @@ for rel, text in w1_users:
     case('1 stale rewrite' in got, f'{rel}: a changed line of tests/way-w1/build.sh fails its step')
 MUTATE.clear()
 # The root line of a copied suite's script, changed as a later commit might change it.
-ROOT_LINE = 'WL=$(cd "$(dirname "$0")/../.." && pwd)'
+ROOT_LINE = 'WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}'
 ROOT_USERS = {
     'tests/way-lsm/build.sh': ['tests/way-ask/regressions.sh', 'tests/way-decide/regressions.sh',
                                'tests/way-store/regressions.sh', 'tests/way-redteam5/regressions.py'],

@@ -14,7 +14,7 @@
 # Settings: WL_VM_SECONDS (default 7200: about 1700 package versions are downloaded and read),
 # WL_VM_MEMORY (default 4096), and what tools/instance/run-instance.sh reads.
 set -eu
-WL=$(cd "$(dirname "$0")/.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 cd "$WL"
 mkdir -p "$WL/local/tmp"
 stage=$(mktemp -d "$WL/local/tmp/boot-packages-stage.XXXXXX")

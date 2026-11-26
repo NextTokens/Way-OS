@@ -65,7 +65,7 @@
 # instance was powered off.
 set -eu
 
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/tools/toolroot-path.sh"  # the tool root's qemu-img (and the rest of tools/toolroot-bin) by name
 HERE="$WL/tools/instance"
 . "$HERE/base.sh"
@@ -87,10 +87,13 @@ fail() { echo "run-instance: $*" >&2; exit 2; }
 umask 077
 PATH="$PATH:/usr/sbin:/sbin"
 [ $# -eq 1 ] || fail "usage: run-instance.sh <payload directory>"
-PAYLOAD=$(cd "$1" 2>/dev/null && pwd) || fail "payload directory $1 does not exist"
+PAYLOAD=$(CDPATH= cd -- "$1" 2>/dev/null && pwd && echo .) || fail "payload directory $1 does not exist"
+PAYLOAD=${PAYLOAD%?}; PAYLOAD=${PAYLOAD%?}
 [ -f "$PAYLOAD/run.sh" ] || fail "$PAYLOAD has no run.sh"
 [ -f "$BASE" ] || fail "no prepared disk at $BASE. tools/instance/prepare.sh makes the base disk; a layer over it is made by running the payload that installs it with WL_INSTANCE_COMMIT=<its name> (desktop: tools/instance/payloads/desktop/run.sh says how; way-prompt: docs/interfaces/way-prompt.md)"
-[ -z "${WL_INSTANCE_COMMIT:-}" ] || [ "$(instance_prepared "$WL_INSTANCE_COMMIT")" != "$(basename "$BASE")" ] ||
+base_name=$(basename -- "$BASE" && echo .)
+base_name=${base_name%?}; base_name=${base_name%?}
+[ -z "${WL_INSTANCE_COMMIT:-}" ] || [ "$(instance_prepared "$WL_INSTANCE_COMMIT")" != "$base_name" ] ||
     fail "a disk cannot be kept under the name of the disk it is made from"
 case "${WL_INSTANCE_COMMIT:-}" in base|"$INSTANCE_BASE_DISK") fail "a run never keeps its disk as the base disk (tools/instance/prepare.sh makes it)" ;; esac
 # A target drive: guest bytes the run keeps only when it passes, under a name no disk has yet.
@@ -118,7 +121,9 @@ instance_disk_base "$BASE" || fail "the prepared disk $BASE does not belong to t
 kernel_out instance
 export WL_KERNEL_OUT
 KERNEL_OUT=$WL_KERNEL_OUT
-MODULES="$WL/local/build/instance/modules-$(basename "$KERNEL_OUT").img"
+kout_name=$(basename -- "$KERNEL_OUT" && echo .)
+kout_name=${kout_name%?}; kout_name=${kout_name%?}
+MODULES="$WL/local/build/instance/modules-$kout_name.img"
 # The pinned image's own kernel (tools/instance/debian/image-kernel.sh) has its modules on the
 # instance's root disk: no modules disk (tools/instance/boot.sh gives it its initramfs instead).
 if [ -e "$KERNEL_OUT/.way-image-kernel" ]; then
@@ -359,7 +364,13 @@ fi
 # these configuration fragments; and what WL_INSTANCE_SCOPE adds, a word or
 # several.
 word() { printf %s "$1" | tr -c 'A-Za-z0-9._+-' '_'; }
-scopes="--scope guest:instance --scope base:$INSTANCE_DIST --scope payload:$(word "$(basename "$PAYLOAD")") --scope suite:$(word "$(basename "$(dirname "$PAYLOAD")")")"
+payload_base=$(basename -- "$PAYLOAD" && echo .)
+payload_base=${payload_base%?}; payload_base=${payload_base%?}
+payload_parent=$(dirname -- "$PAYLOAD" && echo .)
+payload_parent=${payload_parent%?}; payload_parent=${payload_parent%?}
+payload_suite=$(basename -- "$payload_parent" && echo .)
+payload_suite=${payload_suite%?}; payload_suite=${payload_suite%?}
+scopes="--scope guest:instance --scope base:$INSTANCE_DIST --scope payload:$(word "$payload_base") --scope suite:$(word "$payload_suite")"
 for extra in ${WL_INSTANCE_SCOPE:-}; do
     scopes="$scopes --scope $(word "$extra")"
 done
@@ -382,7 +393,9 @@ instance_nested() {
 ! instance_nested || scopes="$scopes --scope nested:instance"
 if [ -f "$KERNEL_OUT/.way-fragments" ]; then
     while IFS= read -r fragment; do
-        scopes="$scopes --scope config:$(basename "$fragment" .config | tr -c 'A-Za-z0-9._+\n-' '_')"
+        frag_name=$(basename -- "$fragment" .config && echo .)
+        frag_name=${frag_name%?}; frag_name=${frag_name%?}
+        scopes="$scopes --scope config:$(printf '%s' "$frag_name" | tr -c 'A-Za-z0-9._+-' '_')"
     done < "$KERNEL_OUT/.way-fragments"
 fi
 # shellcheck disable=SC2086  # the scopes are single words
@@ -398,8 +411,10 @@ if [ -n "$INSTANCE_ARCHIVE_CHECK" ] &&
     { [ "${WL_INSTANCE_NET:-0}" = 1 ] || [ -e "$RUN/results/archive-indexes.txt" ] || [ -L "$RUN/results/archive-indexes.txt" ] ||
       [ -e "$RUN/results/.way-archive-unpinned" ] || [ -L "$RUN/results/.way-archive-unpinned" ] ||
       grep -a -q -e '^WAY-ARCHIVE ' -e 'WAY-ARCHIVE unpinned' "$RUN/serial.txt"; }; then
+    archive_check_name=$(basename -- "$INSTANCE_ARCHIVE_CHECK" && echo .)
+    archive_check_name=${archive_check_name%?}; archive_check_name=${archive_check_name%?}
     sh "$INSTANCE_ARCHIVE_CHECK" "$RUN" "$INSTANCE_ARCHIVE_PINS" >&2 ||
-        fault "the package indexes of this run are not the pinned ones ($(basename "$INSTANCE_ARCHIVE_CHECK"))"
+        fault "the package indexes of this run are not the pinned ones ($archive_check_name)"
 fi
 verdict=FAIL
 [ "$faults" -ne 0 ] || verdict=PASS
@@ -408,7 +423,7 @@ echo "run-instance: base $INSTANCE_DIST ($WL_INSTANCE_RELEASE, $WL_INSTANCE_IMAG
 
 if [ "$verdict" = PASS ] && [ -n "${WL_INSTANCE_COMMIT:-}" ]; then
     # The new disk names its backing disk relative to itself, like base.qcow2.
-    (cd "$OUT" && qemu-img rebase -q -u -F qcow2 -b "$(basename "$BASE")" "$ID/disk.qcow2")
+    (cd "$OUT" && qemu-img rebase -q -u -F qcow2 -b "$base_name" "$ID/disk.qcow2")
     mv "$DISKS/disk.qcow2" "$OUT/$WL_INSTANCE_COMMIT.qcow2"
     echo "run-instance: kept the disk as $OUT/$WL_INSTANCE_COMMIT.qcow2"
 fi

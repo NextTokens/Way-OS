@@ -12,7 +12,7 @@
 # tools/instance/debian/archive-pins or the reader moves (docs/interfaces/way-image.md, "The
 # Debian base").
 set -eu
-here=$(cd "$(dirname "$0")" && pwd)
+here=$(cd -- "${0%"${0##*/}"}." && pwd && echo .); here=${here%?}; here=${here%?}
 results=${WAY_RESULTS:-/way/results}
 # The pinned snapshot is the only package source, its indexes compared with their pins.
 sh "$here/.way-apt-snapshot.sh"

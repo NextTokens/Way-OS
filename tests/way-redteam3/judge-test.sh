@@ -7,7 +7,7 @@
 # missed), or a verdict line names no case of the list.
 # Usage: sh tests/way-redteam3/judge-test.sh   (WL_RT3_JUDGE_SCRATCH: scratch folder)
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 HERE=$WL/tests/way-redteam3
 SCRATCH=${WL_RT3_JUDGE_SCRATCH:-$WL/local/tmp/way-redteam3-judge}
 mkdir -p "$SCRATCH"

@@ -10,7 +10,7 @@
 # a suite holding the output and is refused under its own holder; per-scratch outputs; and that
 # key preparation waits for a holder of the keys and only runs when a file is missing.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 # WL becomes the throwaway checkout below; REPO stays the repository under test.
 REPO=$WL
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
@@ -64,7 +64,7 @@ EOF
 cat > "$T/tools/build-kernel.sh" <<'EOF'
 #!/bin/sh
 set -eu
-WL=$(cd "$(dirname "$0")/.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 out=$WL_KERNEL_OUT
 mkdir -p "$out/arch/x86/boot"
 if [ "${FAKE_REQUIRE_LOCK:-x}" = x ] && flock -n -s "$out.lock" true; then
@@ -95,7 +95,7 @@ EOF
 cat > "$T/tools/fake-builder.sh" <<'EOF'
 #!/bin/sh
 set -eu
-WL=$(cd "$(dirname "$0")/.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 case "${1:-}" in
 --scope) printf '%s' "${FAKE_SCOPE:-}"; exit 0 ;;
 --stamp) echo "material=${FAKE_MATERIAL:-one}"; exit 0 ;;
@@ -107,7 +107,7 @@ EOF
 cat > "$T/tools/always-builder.sh" <<'EOF'
 #!/bin/sh
 set -eu
-WL=$(cd "$(dirname "$0")/.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 case "${1:-}" in --scope) exit 0 ;; --stamp) echo always-build; exit 0 ;; esac
 WL_KERNEL_FRAGMENTS="$WL/kernel/configs/alpha.config" sh "$WL/tools/build-kernel.sh" dev
 EOF
@@ -116,7 +116,7 @@ EOF
 cat > "$T/tools/keyed-builder.sh" <<'EOF'
 #!/bin/sh
 set -eu
-WL=$(cd "$(dirname "$0")/.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 case "${1:-}" in --scope) exit 0 ;; --stamp) echo "keyed=${FAKE_MATERIAL:-one}"; exit 0 ;; esac
 . "$WL/image/secureboot/keys.sh"
 rm -f "$(secureboot_scratch)/keys/module.pem"
@@ -130,7 +130,7 @@ EOF
 cat > "$T/image/secureboot/prepare.sh" <<'EOF'
 #!/bin/sh
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 s=$WL_SECUREBOOT_SCRATCH
 [ "${WL_SECUREBOOT_KEYS_LOCKED:-0}" = 1 ] || exit 7
 flock -n -s "$s/keys.lock" true && { echo "fake prepare: keys.lock not exclusive" >&2; exit 7; }
@@ -157,7 +157,9 @@ mv "$p/tools/sums.new" "$c/.way-sums"
 secureboot_swtpm_wrapper "$c" > "$s/tools/swtpm"
 printf 'root %s\nmanifest %s\nguest-manifest %s\nclosure %s\nsums %s\n' "$_sb_root" "$_sb_manifest" \
     "$_sb_guest_manifest" "$c" "$(sha256sum < "$c/.way-sums" | cut -d' ' -f1)" > "$s/tools/swtpm.record"
-sh "$(dirname "$0")/boot-entries.sh" --stamp > "$s/firmware/boot-entries"
+prep_dir=$(dirname -- "$0" && echo .)
+prep_dir=${prep_dir%?}; prep_dir=${prep_dir%?}
+sh "$prep_dir/boot-entries.sh" --stamp > "$s/firmware/boot-entries"
 echo run >> "$s/prepare-runs"
 EOF
 
@@ -563,7 +565,7 @@ for t2_record in rust-installer-version multirust-channel-manifest.toml multirus
 done
 printf 'rustc-x86_64-unknown-linux-gnu\nrust-src\n' > "$T2_TOOLCHAIN/lib/rustlib/components"
 printf 'version = "12"\n' > "$T2/rustup/settings.toml"
-printf '#!/bin/sh\n[ "$*" = "--print sysroot" ] || exit 1\ncd -P "$(dirname "$0")/.." && pwd -P\n' > "$T2_TOOLCHAIN/bin/rustc"
+printf '%s\n' '#!/bin/sh' '[ "$*" = "--print sysroot" ] || exit 1' 'cd -P -- "${0%"${0##*/}"}.." && pwd -P' > "$T2_TOOLCHAIN/bin/rustc"
 printf '#!/bin/sh\n[ -n "${RUSTUP_HOME:-}" ] || exit 1\nexec "$RUSTUP_HOME/toolchains/$RUSTUP_TOOLCHAIN-x86_64-unknown-linux-gnu/bin/rustc" "$@"\n' > "$T2/bin/rustc"
 chmod 755 "$T2_TOOLCHAIN/bin/rustc" "$T2/bin/rustc"
 rout=$(PATH="$T2/bin:$PATH" RUSTUP_HOME=$T2/rustup WL_KERNEL_SRC=$T2/src sh "$T2/tools/kernel-variant.sh" alpha) ||
@@ -645,7 +647,7 @@ for t3_record in rust-installer-version multirust-channel-manifest.toml multirus
 done
 printf 'rustc-x86_64-unknown-linux-gnu\nrust-src\n' > "$T3_TOOLCHAIN/lib/rustlib/components"
 printf 'version = "12"\n' > "$T3/rustup/settings.toml"
-printf '#!/bin/sh\n[ "$*" = "--print sysroot" ] || exit 1\ncd -P "$(dirname "$0")/.." && pwd -P\n' > "$T3_TOOLCHAIN/bin/rustc"
+printf '%s\n' '#!/bin/sh' '[ "$*" = "--print sysroot" ] || exit 1' 'cd -P -- "${0%"${0##*/}"}.." && pwd -P' > "$T3_TOOLCHAIN/bin/rustc"
 printf '#!/bin/sh\n[ -n "${RUSTUP_HOME:-}" ] || exit 1\nexec "$RUSTUP_HOME/toolchains/$RUSTUP_TOOLCHAIN-x86_64-unknown-linux-gnu/bin/rustc" "$@"\n' > "$T3/bin/rustc"
 chmod 755 "$T3_TOOLCHAIN/bin/rustc" "$T3/bin/rustc"
 # build-kernel.sh saves the caller's PATH before env.sh prepends the Debian root, then

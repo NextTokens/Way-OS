@@ -31,7 +31,7 @@
 set -eu
 
 [ $# -ge 1 ] || { echo "usage: sh tests/way-tools/py313.sh <command> [args...]" >&2; exit 2; }
-WL=$(CDPATH= cd -P -- "$(dirname -- "$0")/../.." && pwd -P && echo .)
+WL=$(CDPATH= cd -P -- "${0%"${0##*/}"}../.." && pwd -P && echo .)
 WL=${WL%?}; WL=${WL%?}
 . "$WL/tools/toolroot-select.sh"
 toolroot_select || exit 1

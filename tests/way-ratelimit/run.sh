@@ -24,7 +24,7 @@
 #       judges the boots' outputs a run left there again, as a run judges them, without a guest
 #       (each <case>-<n>.out it holds, for the cases asked).
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 JUDGE=
 if [ "${1:-}" = --judge ]; then
     [ -d "${2:-}" ] || { echo "way-ratelimit: --judge needs the scratch folder of a run" >&2; exit 2; }

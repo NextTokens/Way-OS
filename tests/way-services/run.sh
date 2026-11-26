@@ -18,8 +18,9 @@
 # asked.
 
 set -u
-here=$(cd "$(dirname "$0")" && pwd)
-root=$(cd "$here/../.." && pwd)
+here=$(cd -- "${0%"${0##*/}"}." && pwd && echo .); here=${here%?}; here=${here%?}
+root=$(CDPATH= cd -- "$here/../.." && pwd && echo .)
+root=${root%?}; root=${root%?}
 work="${WL_SERVICE_TEST_ROOT:-$root/local/tmp/way-services}/run-$$"
 
 builds=
@@ -36,7 +37,8 @@ done
 [ -n "$builds" ] || builds="plain san"
 
 mkdir -p "$work"
-work=$(cd "$work" && pwd) || { echo 'run.sh: cannot resolve private work directory' >&2; exit 2; }
+work=$(CDPATH= cd -- "$work" && pwd && echo .) || { echo 'run.sh: cannot resolve private work directory' >&2; exit 2; }
+work=${work%?}; work=${work%?}
 # Every child keeps this private directory as its cwd.  Socket names through
 # /proc/self/cwd stay short even when the checkout's absolute path is long.
 cd "$work" || { echo "run.sh: cannot enter private work directory: $work" >&2; exit 2; }

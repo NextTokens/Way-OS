@@ -80,7 +80,7 @@
 # Usage: sh tests/way-tools/run.sh
 #   WL_TOOLS_TEST_SCRATCH  scratch folder (default local/tmp/way-tools-test)
 set -eu
-HERE=$(cd "$(dirname "$0")/../.." && pwd)
+HERE=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); HERE=${HERE%?}; HERE=${HERE%?}
 # This shell's own qemu-img and qemu-io are the tool root's too (tools/toolroot-path.sh), before
 # WL becomes the runners' copy below.
 WL=$HERE
@@ -156,7 +156,9 @@ pinned() { (WL=$WL WL_INSTANCE_DIST=$1; . "$WL/tools/instance/base.sh"; printf '
 DEBIAN_IMAGE=$(pinned debian)
 DEBIAN_DISKS=$WL/local/build/instance-debian
 UNRELATED_IMAGE=$SCRATCH/unrelated.qcow2
-mkdir -p "$(dirname "$DEBIAN_IMAGE")" "$DEBIAN_DISKS"
+DEBIAN_IMAGE_DIR=$(dirname -- "$DEBIAN_IMAGE" && echo .)
+DEBIAN_IMAGE_DIR=${DEBIAN_IMAGE_DIR%?}; DEBIAN_IMAGE_DIR=${DEBIAN_IMAGE_DIR%?}
+mkdir -p "$DEBIAN_IMAGE_DIR" "$DEBIAN_DISKS"
 rm -f "$BASE" "$DEBIAN_IMAGE" "$UNRELATED_IMAGE" "$DEBIAN_DISKS/$NAME-wrong.qcow2" "$DEBIAN_DISKS/$NAME-alone.qcow2"
 qemu-img create -q -f qcow2 "$DEBIAN_IMAGE" 1M
 qemu-img create -q -f qcow2 "$UNRELATED_IMAGE" 1M
@@ -215,7 +217,9 @@ if [ -n "$payload" ]; then
     debugfs -R 'ls /' "$payload" 2>/dev/null | tr -s ' ' '\n' > "$WL_TOOLS_CASE/payload-files"
     debugfs -R 'ls -l /' "$payload" > "$WL_TOOLS_CASE/payload-modes" 2>/dev/null || true
     # The host's modes of the payload disk and of the run's disks folder, while the run lives.
-    stat -c %a "$payload" "$(dirname "$payload")" > "$WL_TOOLS_CASE/disk-modes" 2>/dev/null || true
+    payload_dir=$(dirname -- "$payload" && echo .)
+    payload_dir=${payload_dir%?}; payload_dir=${payload_dir%?}
+    stat -c %a "$payload" "$payload_dir" > "$WL_TOOLS_CASE/disk-modes" 2>/dev/null || true
     debugfs -R 'cat /.way-base' "$payload" > "$WL_TOOLS_CASE/payload-way-base" 2>/dev/null || true
     debugfs -R 'cat /.way-archive' "$payload" > "$WL_TOOLS_CASE/payload-way-archive" 2>/dev/null || true
     debugfs -R 'cat /.way-apt-snapshot.sh' "$payload" > "$WL_TOOLS_CASE/payload-way-step" 2>/dev/null || true
@@ -938,7 +942,7 @@ fake_repo() {
     mkdir -p "$SCRATCH/fake-$1/tools"
     (cd "$HERE" && { find tests hosttests -mindepth 2 -maxdepth 2 -type f \( -name '*.sh' -o -name '*.py' -o -name '*.md' \)
                      find tools -type f \( -name '*.sh' -o -name '*.py' \); } |
-        while IFS= read -r f; do mkdir -p "$SCRATCH/fake-$1/$(dirname "$f")"; cp "$f" "$SCRATCH/fake-$1/$f"; done)
+        while IFS= read -r f; do fdir=$(dirname -- "$f" && echo .); fdir=${fdir%?}; fdir=${fdir%?}; mkdir -p "$SCRATCH/fake-$1/$fdir"; cp "$f" "$SCRATCH/fake-$1/$f"; done)
     cp "$HERE/tools/kernel-log.allow" "$SCRATCH/fake-$1/tools/"
 }
 # fake_names <name> <case> <grep text>: exit 2 and the reason named.
@@ -954,7 +958,7 @@ python3 -I "$HERE/tests/way-tools/boot-names.py" "$SCRATCH/fake-plain" "$SCRATCH
 expect 0 "$status" "boot-names.py on an unchanged copy of the scripts (exit status)"
 fake_repo sed
 mkdir -p "$SCRATCH/fake-sed/tests/way-zz"
-printf '%s\n' '#!/bin/sh' 'WL=$(cd "$(dirname "$0")/../.." && pwd)' \
+printf '%s\n' '#!/bin/sh' 'WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}' \
     "sed 's/NAME=way-lsm/NAME=way-zz-lsm/' \"\$WL/tests/way-lsm/run.sh\" > \"\$WL/local/tmp/way-zz/run.sh\"" \
     'sh "$WL/local/tmp/way-zz/run.sh" normal' > "$SCRATCH/fake-sed/tests/way-zz/regressions.sh"
 fake_names sed "a harness that renames with sed" "tests/way-zz/regressions.sh: it names another suite's scripts, is not derived and is not in the table"
@@ -1807,7 +1811,8 @@ instance() {
         got="no verdict line: $(tail -n 1 "$SCRATCH/run.out")"
     else
         cmp -s "$log" "$SCRATCH/case/serial" || got="$got on another log than the prepared one"
-        run=$(dirname "$log")
+        run=$(dirname -- "$log" && echo .)
+        run=${run%?}; run=${run%?}
         rm -f "$run/serial.log" "$run/serial.txt" "$run/qemu.status" "$run/qemu.stderr" "$run/base" "$run/archive-pin" \
             "$run/results/archive-indexes.txt" "$run/results/.way-archive-unpinned"
         if [ -L "$run/results/archive-indexes" ]; then
@@ -1840,9 +1845,14 @@ grep -q "^run-instance: qemu: qemu-system-x86_64: -vnc unix:/x/vnc.sock: UNIX so
     "$SCRATCH/run.out" || got="$got, QEMU's error line not shown"
 grep -q '^run-instance: QEMU ended before the console began$' "$SCRATCH/run.out" || got="$got, its early end not said"
 log=$(sed -n 's/^run-instance: FAIL (QEMU status [0-9]*), see \(.*\)$/\1/p' "$SCRATCH/run.out")
-if [ -n "$log" ] && [ -f "$(dirname "$log")/qemu.stderr" ]; then
-    grep -q 'Path must be less than 108 bytes' "$(dirname "$log")/qemu.stderr" || got="$got, its error not kept"
-    rm -rf "$(dirname "$log")"
+log_dir=
+if [ -n "$log" ]; then
+    log_dir=$(dirname -- "$log" && echo .)
+    log_dir=${log_dir%?}; log_dir=${log_dir%?}
+fi
+if [ -n "$log_dir" ] && [ -f "$log_dir/qemu.stderr" ]; then
+    grep -q 'Path must be less than 108 bytes' "$log_dir/qemu.stderr" || got="$got, its error not kept"
+    rm -rf "$log_dir"
 else
     got="$got, no run folder with its error"
 fi
@@ -1888,7 +1898,8 @@ results_run() { # what the next run prints, and its run folder in $run
         WL_INSTANCE_BASE=$NAME-base WL_INSTANCE_RESULTS_SIZE=8M \
         sh "$WL/tools/instance/run-instance.sh" "$SCRATCH/payload" > "$SCRATCH/run.out" 2>&1 || status=$?
     log=$(sed -n 's/^run-instance: PASS in [0-9]*s (\(.*\), results in .*)$/\1/p; s/^run-instance: FAIL (QEMU status [0-9]*), see \(.*\)$/\1/p' "$SCRATCH/run.out")
-    run=$(dirname "${log:-$SCRATCH/no-run/serial.log}")
+    run=$(dirname -- "${log:-$SCRATCH/no-run/serial.log}" && echo .)
+    run=${run%?}; run=${run%?}
 }
 results_clean() { # the run folder's known files, then its folders, which must then be empty
     rm -f "$run/serial.log" "$run/serial.txt" "$run/qemu.status" "$run/base" \
@@ -2504,7 +2515,8 @@ fetched() {
     mv "$image.keep" "$image"
     expect "$3" "$got" "fetch-image.sh: $2"
 }
-DEBIAN_NAME=$(basename "$DEBIAN_IMAGE")
+DEBIAN_NAME=$(basename -- "$DEBIAN_IMAGE" && echo .)
+DEBIAN_NAME=${DEBIAN_NAME%?}; DEBIAN_NAME=${DEBIAN_NAME%?}
 printf 'not the pinned image\n' > "$SCRATCH/curl/$DEBIAN_NAME"
 printf '%s  %s\n' "$(sha512sum < "$SCRATCH/curl/$DEBIAN_NAME" | cut -d' ' -f1)" "$DEBIAN_NAME" > "$SCRATCH/curl/SHA512SUMS"
 fetched debian "a Debian download the site lists and the pins do not" refused "hash mismatch against"
@@ -3672,7 +3684,8 @@ got=private
 if [ "$status" -ne 0 ] || [ -z "$log" ]; then
     got="the run did not pass: $(tail -n 1 "$SCRATCH/run.out")"
 else
-    run=$(dirname "$log")
+    run=$(dirname -- "$log" && echo .)
+    run=${run%?}; run=${run%?}
     [ "$(stat -c %a "$run")" = 700 ] || got="the run folder is $(stat -c %a "$run")"
     for file in "$run/serial.log" "$run/serial.txt" "$run/qemu.status"; do
         [ ! -e "$file" ] || [ "$(( $(stat -c '0%a' "$file") & 077 ))" = 0 ] || got="$got, ${file##*/} is $(stat -c %a "$file")"
@@ -3718,7 +3731,8 @@ for mask in 022 077 000; do
         [ "$top" = 40755 ] || got="$got, the payload disk's top folder is ${top:-missing}"
         [ "$(sed -n 1p "$SCRATCH/case/disk-modes")" = 600 ] || got="$got, payload.img is $(sed -n 1p "$SCRATCH/case/disk-modes") on the host"
         [ "$(sed -n 2p "$SCRATCH/case/disk-modes")" = 700 ] || got="$got, the disks folder is $(sed -n 2p "$SCRATCH/case/disk-modes") on the host"
-        run=$(dirname "$log")
+        run=$(dirname -- "$log" && echo .)
+        run=${run%?}; run=${run%?}
         [ "$(stat -c %a "$run")" = 700 ] || got="$got, the run folder is $(stat -c %a "$run")"
         rm -rf "${run:?}"
     fi
@@ -4128,7 +4142,9 @@ spdx_case() { # <expected status> <name> <description> <file text, printf format
     rm -rf "${R:?}"
     mkdir -p "$R"
     git -C "$R" init -q
-    mkdir -p "$R/$(dirname "$2")"
+    _spdx_dir=$(dirname -- "$2" && echo .)
+    _spdx_dir=${_spdx_dir%?}; _spdx_dir=${_spdx_dir%?}
+    mkdir -p "$R/$_spdx_dir"
     printf "$4" > "$R/$2"
     # The licence texts, so that the TEXTS rule of the check passes a correctly labelled file.
     cp -R "$HERE/LICENSES" "$R/LICENSES"
@@ -4798,7 +4814,9 @@ guest_lines_kept() {
 guest_lines_stub() {
     f=$1
     shift
-    mkdir -p "$(dirname "$f")"
+    fdir=$(dirname -- "$f" && echo .)
+    fdir=${fdir%?}; fdir=${fdir%?}
+    mkdir -p "$fdir"
     printf '%s\n' '#!/bin/sh' "$@" > "$f"
     chmod +x "$f"
 }
@@ -4817,7 +4835,7 @@ case $a in OUT=*) mkdir -p "${a#OUT=}/bin"; : > "${a#OUT=}/bin/way-launch" ;; es
     tests/way-agentic/w1.sh|tests/way-image/services.sh)
         cp "$HERE/tools/rewrite.py" "$r/tools/"
         # Every line the harness rewrites in a copy of tests/way-w1/build.sh, once.
-        guest_lines_stub "$r/tests/way-w1/build.sh" 'set -eu' 'WL=$(cd "$(dirname "$0")/../.." && pwd)' \
+        guest_lines_stub "$r/tests/way-w1/build.sh" 'set -eu' 'WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}' \
             'p=$WL/local/tmp/way-w1/payload' \
             ': BACKEND=kernel KERNEL_SRC= "$WL"/local/build/way-services/kernel/bin/* HEADERS=$WL/local/build/way-services/kernel/include' \
             'mkdir -p "$p"' 'echo "$p"'
@@ -4886,7 +4904,7 @@ SELECT
         cp "$HERE/tests/way-audit/run.sh" "$r/tests/way-audit/run.sh"
         for suite in lsm audit consent; do
             # The two lines the harness rewrites in each copy, and a payload with its test.sh.
-            guest_lines_stub "$r/tests/way-$suite/build.sh" 'set -eu' 'WL=$(cd "$(dirname "$0")/../.." && pwd)' \
+            guest_lines_stub "$r/tests/way-$suite/build.sh" 'set -eu' 'WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}' \
                 "p=\${WL_TEST_OUT:-\$WL/local/tmp/way-$suite/payload}" 'mkdir -p "$p"' ': > "$p/test.sh"' 'echo "$p"'
         done ;;
     tests/way-sched/run.sh)
@@ -4908,7 +4926,9 @@ SELECT
             tools/instance/payloads/boot-packages/bases tools/release/signatures.py' ;;
     esac
     for f in $files; do
-        mkdir -p "$r/$(dirname "$f")"
+        fdir=$(dirname -- "$f" && echo .)
+        fdir=${fdir%?}; fdir=${fdir%?}
+        mkdir -p "$r/$fdir"
         : > "$r/$f"
     done
 }
@@ -4920,8 +4940,9 @@ guest_lines_root() {
         "$r/local/kernel/drivers/way/engine" "$r/tmp"
     case $1 in
     probe) mkdir -p "$r/tests/way-probe" ;;
-    *) mkdir -p "$r/$(dirname "$1")"; cp "$HERE/$1" "$r/$1"
-       printf '%s\n' '#!/bin/sh' 'mkdir -p "$TMPDIR/payload"' 'printf "%s\n" "$TMPDIR/payload"' > "$r/$(dirname "$1")/build.sh"
+    *) _gl_d=$(dirname -- "$1" && echo .); _gl_d=${_gl_d%?}; _gl_d=${_gl_d%?}
+       mkdir -p "$r/$_gl_d"; cp "$HERE/$1" "$r/$1"
+       printf '%s\n' '#!/bin/sh' 'mkdir -p "$TMPDIR/payload"' 'printf "%s\n" "$TMPDIR/payload"' > "$r/$_gl_d/build.sh"
        guest_lines_extras "$1" "$r" ;;
     esac
     cp "$HERE/tools/instance/guest-lines.sh" "$r/tools/instance/guest-lines.sh"
@@ -4950,8 +4971,8 @@ guest_lines_root() {
 # vm-<name>-<date>-<time>-<PID> in local/tmp, with its record of reasons and this invocation's in
 # WL_VM_RECORD), its console laid out as the hand-over leaves one, unless the case says otherwise.
 case $0 in
-*/tools/instance/run-instance.sh) kind=instance r=$(cd "$(dirname "$0")/../.." && pwd); scratch=$r/local/tmp/way-instance-debian; prefix=run- ;;
-*) kind=vm r=$(cd "$(dirname "$0")/.." && pwd); scratch=$r/local/tmp; prefix=vm-$1- ;;
+*/tools/instance/run-instance.sh) kind=instance; r=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); r=${r%?}; r=${r%?}; scratch=$r/local/tmp/way-instance-debian; prefix=run- ;;
+*) kind=vm; r=$(cd -- "${0%"${0##*/}"}.." && pwd && echo .); r=${r%?}; r=${r%?}; scratch=$r/local/tmp; prefix=vm-$1- ;;
 esac
 standin=$(cat "$r/standin")
 n=$(($(cat "$r/boots") + 1))
@@ -5134,7 +5155,7 @@ guest_lines_probe() {
     cat > "$root/tests/way-probe/run.sh" <<PROBE
 #!/bin/sh
 set -eu
-WL=\$(cd "\$(dirname "\$0")/../.." && pwd)
+WL=\$(cd -- "\${0%"\${0##*/}"}../.." && pwd && echo .); WL=\${WL%?}; WL=\${WL%?}
 $( [ "${5:-0}" = 1 ] || echo '. "$WL/tools/instance/base.sh"' )
 . "\$WL/tools/instance/guest-lines.sh"
 INSTANCE_SUITE=way-probe INSTANCE_FAILED='WAY-PROBE FAILED'

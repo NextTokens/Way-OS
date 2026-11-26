@@ -3,7 +3,7 @@
 # Run unchanged suite payloads with private copies of their path-only harnesses.
 # Avoid overwriting another unit's headers, payload, initramfs or guest logs.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 export WL_PROJECT_ROOT="$WL"
 export TMPDIR="$WL/local/tmp/way-decide"
 mkdir -p "$TMPDIR"

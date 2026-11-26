@@ -14,7 +14,7 @@
 #                      /way/test.sh is run by the guest's init
 set -eu
 
-WL=$(cd "$(dirname "$0")/.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 NAME="${1:-dev}"
 . "$WL/tools/kernel-builder.sh"
 OUT=${WL_KERNEL_OUT:-$(kernel_default_out "$NAME")} || exit 1
@@ -119,6 +119,8 @@ if [ -n "${WL_GUEST_PAYLOAD:-}" ]; then
     chmod 755 "$STAGE/way"
 fi
 
-mkdir -p "$(dirname "$IMAGE")"
+image_dir=$(dirname -- "$IMAGE" && echo .)
+image_dir=${image_dir%?}; image_dir=${image_dir%?}
+mkdir -p "$image_dir"
 (cd "$STAGE" && find . | LC_ALL=C sort | cpio -o -H newc -R 0:0 --quiet | gzip -1) > "$IMAGE"
 echo "mk-initramfs: $IMAGE ($(ls "$STAGE/lib/modules" | wc -l) modules)"

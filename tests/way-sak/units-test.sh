@@ -7,7 +7,7 @@
 # miscounted must fail; only a whole list without a failed unit of the base system passes.
 # Usage: sh tests/way-sak/units-test.sh
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 base=${TMPDIR:-$WL/local/tmp/way-sak}
 mkdir -p "$base"
 SCRATCH=$(mktemp -d "$base/units-test-XXXXXX")

@@ -24,10 +24,12 @@
 # Usage: sh tools/helper-origin.sh <elf>...
 set -u
 [ $# -ge 1 ] || { echo "usage: helper-origin.sh <elf>..." >&2; exit 2; }
-HERE=$(cd "$(dirname -- "$0")" && pwd)
+HERE=$(CDPATH= cd -- "${0%"${0##*/}"}." && pwd && echo .)
+HERE=${HERE%?}; HERE=${HERE%?}
 PATTERNS=${WL_HELPER_ORIGIN_PATTERNS:-$HERE/helper-origin.debian}
 [ -f "$PATTERNS" ] || { echo "helper-origin: $PATTERNS is missing" >&2; exit 2; }
-WL=$(cd "$HERE/.." && pwd)
+WL=$(CDPATH= cd -- "$HERE/.." && pwd && echo .)
+WL=${WL%?}; WL=${WL%?}
 . "$HERE/toolroot-select.sh"
 toolroot_select || exit 2
 readelf=$(toolroot_program usr/bin/x86_64-linux-gnu-readelf readelf && echo .) || exit 2

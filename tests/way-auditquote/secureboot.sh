@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Build a signed test-only UKI and boot it under private OVMF and swtpm.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/env.sh"
 cd "$WL"
 # The Secure Boot image every boot of this suite starts from (image/secureboot/build-debian.sh

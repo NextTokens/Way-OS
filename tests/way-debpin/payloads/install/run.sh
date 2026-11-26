@@ -6,7 +6,7 @@
 # alike: each installed package's version and architecture and the SHA-256 of the .deb APT
 # fetched for it (packages.txt), beside the step's own record of the indexes.
 set -eu
-here=$(cd "$(dirname "$0")" && pwd)
+here=$(cd -- "${0%"${0##*/}"}." && pwd && echo .); here=${here%?}; here=${here%?}
 results=${WAY_RESULTS:-/way/results}
 sh "$here/gate.sh"
 # The image's own keyring against the keyring package as the pinned snapshot serves it (the

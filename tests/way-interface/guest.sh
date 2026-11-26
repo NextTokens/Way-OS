@@ -15,7 +15,7 @@
 # Heavy: wrap it in the heavy lane (flock local/locks/lane-heavy.lock sh tests/way-interface/guest.sh).
 #   WL_KERNEL_OUT  the instance kernel build (default: tools/kernel-variant.sh instance)
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export TMPDIR=${WL_IFACE_SCRATCH:-$WL/local/tmp/way-interface}
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}

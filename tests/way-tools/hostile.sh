@@ -12,7 +12,7 @@
 #   WL_TOOLS_WARN_OUT      kernel built with tests/way-tools/warn.config (see real-warning.sh)
 #   WL_TOOLS_TEST_SCRATCH  scratch folder (default local/tmp/way-tools-test)
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/env.sh"
 cd "$WL"
 OUT=${WL_TOOLS_WARN_OUT:-$WL/local/build/kernel-way-tools-warn}

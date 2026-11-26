@@ -6,5 +6,5 @@
 # modified. Run: sh tools/fetch-toolroot.sh
 set -eu
 
-WL=$(cd "$(dirname "$0")/.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 exec python3 -B "$WL/tools/fetch-toolroot.py" "$@"

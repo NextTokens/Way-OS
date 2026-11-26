@@ -11,7 +11,7 @@
 # (mode 700, keys 600), nothing else.
 set -eu
 umask 077
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 cd "$WL"
 fail() { echo "way-release: $*" >&2; exit 1; }
 case "${1:-}" in
@@ -19,7 +19,8 @@ init)
     [ $# -eq 2 ] || fail 'usage: guest-issue.sh init <folder>'
     dest=$2
     [ ! -e "$dest" ] && [ ! -L "$dest" ] || fail "$dest exists already"
-    parent=$(dirname -- "$dest")
+    parent=$(dirname -- "$dest" && echo .)
+    parent=${parent%?}; parent=${parent%?}
     issue=$(mktemp -d "$parent/release-issue.XXXXXXXX")
     # The issued keys' copies here and a half-made hierarchy are shredded on any ending.
     trap 'find "$issue" "$dest.new" -type f -name "*.key" -exec shred -u -- {} + 2>/dev/null; rm -rf -- "$issue" "$dest.new"' EXIT

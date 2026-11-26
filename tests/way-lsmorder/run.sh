@@ -15,7 +15,7 @@
 # Takes WL_KERNEL_SRC, or WL_KERNEL_OUT for a build that exists (see
 # tools/kernel-out.sh); without them it builds the instance variant of linux/.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 MODE=${1:-all}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 . "$WL/tools/kernel-out.sh"

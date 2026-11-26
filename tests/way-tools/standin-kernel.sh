@@ -8,7 +8,10 @@
 # Usage: sh tests/way-tools/standin-kernel.sh <kernel output folder>   (WL: the checkout)
 set -eu
 [ $# -eq 1 ] && [ -d "$1" ] || { echo "usage: standin-kernel.sh <kernel output folder>" >&2; exit 2; }
-WL=${WL:-$(cd "$(dirname "$0")/../.." && pwd)}
+if [ -z "${WL:-}" ]; then
+    WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .)
+    WL=${WL%?}; WL=${WL%?}
+fi
 . "$WL/tools/instance/debian/image.env"
 cd "$1"
 find . -type f ! -name '.way-*' | sed 's@^\./@@' | LC_ALL=C sort | while IFS= read -r file; do

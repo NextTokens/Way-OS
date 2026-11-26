@@ -21,7 +21,7 @@
 #   WL_KERNEL_SRC               kernel tree for the interface headers (default linux/)
 # The last line says how many checks did not hold; exit status 0 only when none.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/env.sh"
 S=${WL_LINKPOLICY_TEST_SCRATCH:-$WL/local/tmp/way-linkpolicy-test}
 KSRC=${WL_KERNEL_SRC:-$WL/linux}

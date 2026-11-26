@@ -9,7 +9,7 @@
 # removed at the end).
 set -eu
 unset CDPATH
-WL=$(CDPATH= cd -P -- "$(dirname -- "$0")/../.." && pwd -P && echo .)
+WL=$(CDPATH= cd -P -- "${0%"${0##*/}"}../.." && pwd -P && echo .)
 WL=${WL%?}; WL=${WL%?}
 cd "$WL"
 fails=0
@@ -737,8 +737,9 @@ K=$F/recovery
 mkdir -p "$K/tests/way-recovery" "$K/image/secureboot"
 cp tests/way-recovery/run.sh "$K/tests/way-recovery/"
 printf 'secureboot_keys() { echo "scratch $TMPDIR"; exit 0; }\n' > "$K/image/secureboot/keys.sh"
+K_phys=$(CDPATH= cd -P -- "$K" && pwd -P && echo .); K_phys=${K_phys%?}; K_phys=${K_phys%?}
 if out=$(env -u WL_SECUREBOOT_SCRATCH -u WL_INSTANCE_DIST sh "$K/tests/way-recovery/run.sh" uki 2>&1) &&
-    [ "$out" = "scratch $(CDPATH= cd -P -- "$K" && pwd)/local/tmp/way-secureboot-debian" ]; then
+    [ "$out" = "scratch $K_phys/local/tmp/way-secureboot-debian" ]; then
     ok "the recovery walk's uki case with nothing set takes the Debian Secure Boot scratch"
 else
     bad "the recovery walk's uki case with nothing set: $out"

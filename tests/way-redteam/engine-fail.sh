@@ -6,7 +6,7 @@
 # battery names the group, and the completion line the outside judge accepts is absent.
 # Takes the variables of run-rt.sh; uses scratch and a guest name of its own.
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 SCRATCH=${WL_RT_ENGINE_FAIL_SCRATCH:-$WL/local/tmp/way-redteam-engine-fail}
 mkdir -p "$SCRATCH"
 group=${WL_RT_ENGINE_FAIL:-engine/run-edges}

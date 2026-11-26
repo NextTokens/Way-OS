@@ -16,7 +16,7 @@
 # remove it by its literal path to make it again).
 set -eu
 unset CDPATH
-WL=$(CDPATH= cd -P -- "$(dirname -- "$0")/../.." && pwd -P && echo .)
+WL=$(CDPATH= cd -P -- "${0%"${0##*/}"}../.." && pwd -P && echo .)
 WL=${WL%?}; WL=${WL%?}
 cd "$WL"
 . "$WL/tools/debvm/common.sh"
@@ -81,7 +81,9 @@ mkdir -p "$evidence"
 cp "$run/runner.log" "$evidence/"
 if results=$(debvm_results "$run/runner.log") && [ -d "$results" ]; then
     cp -R "$results/." "$evidence/"
-    [ ! -f "$(dirname "$results")/serial.log" ] || cp "$(dirname "$results")/serial.log" "$evidence/"
+    results_dir=$(dirname -- "$results" && echo .)
+    results_dir=${results_dir%?}; results_dir=${results_dir%?}
+    [ ! -f "$results_dir/serial.log" ] || cp "$results_dir/serial.log" "$evidence/"
 fi
 grep -h '^WAY-DEBVM' "$evidence/output.log" 2>/dev/null > "$evidence/verdicts.txt" || :
 echo "run-instance status=$status" >> "$evidence/verdicts.txt"

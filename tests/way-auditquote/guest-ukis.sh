@@ -78,7 +78,8 @@ done < "$here/ukis.tsv"
 if [ -d "$here/sign" ]; then
     for file in "$here"/sign/*.efi; do
         [ -f "$file" ] || continue
-        name=$(basename "$file" .efi)
+        name=$(basename -- "$file" .efi && echo .)
+        name=${name%?}; name=${name%?}
         sbsign --key "$keys/project.key" --cert "$here/keys/project.crt" --output "$out/$name.signed.efi" "$file" \
             > /dev/null 2>&1 || fail "sbsign ($name)"
         sbverify --cert "$here/keys/project.crt" "$out/$name.signed.efi" > /dev/null 2>&1 || fail "$name does not verify"

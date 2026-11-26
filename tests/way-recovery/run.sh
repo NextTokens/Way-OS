@@ -5,7 +5,7 @@
 #   sh tests/way-recovery/run.sh grub   the standard image (BIOS GRUB)
 # A heavy-lane command: run it as  flock local/locks/lane-heavy.lock sh tests/way-recovery/run.sh ...
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 cd "$WL"
 dist=${WL_INSTANCE_DIST:-debian}
 [ "$dist" = debian ] || { echo "way-recovery: no image for WL_INSTANCE_DIST=$dist" >&2; exit 2; }

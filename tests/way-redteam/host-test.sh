@@ -17,7 +17,7 @@
 #   WL_KERNEL_SRC        kernel tree (default linux/)
 #   WL_RT_HOST_SCRATCH   scratch folder (default local/tmp/way-redteam-host)
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
+WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/env.sh"
 HERE=$WL/tests/way-redteam
 SRC=${WL_KERNEL_SRC:-$WL/linux}

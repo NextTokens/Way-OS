@@ -37,6 +37,11 @@ KERNEL_RUST_DIR = 'kernel-rust'
 HOST_RUN_SECTION = '[host-run]'
 HOST_RUN_DIR = 'host-run'
 HOST_LOADER_SECTION = '[host-loader]'
+# The [host-run] section's Python trees, compiled at fetch time (compile_bytecode); their
+# bytecode is recorded in host-run/MANIFEST as "bytecode <file> cpython-313 <sha256>".
+BYTECODE_TREES = ('usr/lib/python3.13', 'usr/lib/python3/dist-packages')
+BYTECODE_RECORD = 'bytecode'
+BYTECODE_TAG = 'cpython-313'
 # QEMU's built-in folders (its firmware path, data folder and module folder), as Debian builds
 # it. QEMU moves them all under <the folder of its executable>/qemu-bundle when that folder
 # exists; run through the section's loader, that executable is the loader, in
@@ -328,6 +333,62 @@ def make_qemu_bundle(run_dir):
     return bundle
 
 
+def section_bytecode(run_dir):
+    """Every file under a __pycache__ folder of <run_dir>, relative to it, sorted."""
+    found = []
+    for here, dirs, files in os.walk(run_dir):
+        dirs.sort()
+        if os.path.basename(here) == '__pycache__':
+            found.extend(os.path.relpath(os.path.join(here, name), run_dir) for name in files)
+    return sorted(found)
+
+
+def compile_bytecode(run_dir, packages):
+    """Compile the [host-run] section's Python trees to bytecode with its own python3.13.
+
+    Run before the section's MANIFEST is written, when the section carries python3.13: every
+    regular .py file of usr/lib/python3.13 and usr/lib/python3/dist-packages gets its
+    __pycache__/<name>.cpython-313.pyc (tools/toolroot-bytecode.py: UNCHECKED_HASH, sorted, one
+    process, PYTHONHASHSEED=0, the same bytes on every fetch). The root is read-only once it is
+    in service, so this is the only time its Python's bytecode is written. Returns the MANIFEST
+    lines "bytecode <pyc> cpython-313 <sha256>", one per file, sorted; refuses a package that
+    carries bytecode of its own, a failing compiler, and any file under __pycache__ the compiler
+    did not report."""
+    if 'python3.13' not in packages:
+        return []
+    check.require(not section_bytecode(run_dir), 'a [host-run] package carries bytecode')
+    libs = run_dir / 'usr/lib' / MULTIARCH
+    loader, python = libs / 'ld-linux-x86-64.so.2', run_dir / 'usr/bin/python3.13'
+    for path in (loader, python):
+        check.require(path.is_file() and not path.is_symlink(),
+                      f'[host-run] has no regular {path.relative_to(run_dir)} to compile with')
+    trees = [tree for tree in BYTECODE_TREES if (run_dir / tree).is_dir() and
+             not (run_dir / tree).is_symlink()]
+    check.require(bool(trees), '[host-run] carries python3.13 but no Python folder')
+    result = subprocess.run(
+        [str(loader), '--inhibit-cache', '--library-path', str(libs), '--argv0', str(python),
+         str(python), '-P', '-s', '-S', '-B', str(HERE / 'toolroot-bytecode.py'), str(run_dir),
+         *trees],
+        env={'PYTHONHASHSEED': '0'}, cwd=str(run_dir), stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, timeout=600, check=False,
+        preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (1, 1)))
+    check.require(result.returncode == 0,
+                  'compiling [host-run]\'s Python failed: '
+                  f'{result.stderr.decode(errors="replace").strip()[-300:]}')
+    reported = result.stdout.decode('ascii').splitlines()
+    written = section_bytecode(run_dir)
+    check.require(bool(written) and reported == written,
+                  'the bytecode written is not the bytecode the compiler reported')
+    lines = []
+    for rel in written:
+        path = run_dir / rel
+        check.require(path.is_file() and not path.is_symlink() and ' ' not in rel and
+                      rel.endswith('.cpython-313.pyc'), f'bytecode file {rel}')
+        lines.append(f'{BYTECODE_RECORD} {rel} {BYTECODE_TAG} '
+                     f'{hashlib.sha256(path.read_bytes()).hexdigest()}\n')
+    return lines
+
+
 def unpack_root(resolved, cache, dest, repo, guest_resolved=(), kernel_rust_resolved=(),
                 host_run_resolved=(), host_loader_resolved=(), location=None):
     """Verify every cached .deb and unpack into a fresh directory atomically.
@@ -401,6 +462,7 @@ def unpack_root(resolved, cache, dest, repo, guest_resolved=(), kernel_rust_reso
                           f'a host package already made {HOST_RUN_DIR}/')
             run_dir.mkdir(mode=0o755)
             run_lines = _unpack(host_run_resolved, run_dir)
+            run_lines += compile_bytecode(run_dir, [item['package'] for item in host_run_resolved])
             (run_dir / 'MANIFEST').write_text(''.join(run_lines), encoding='ascii')
             make_qemu_bundle(run_dir)
 

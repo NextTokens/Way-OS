@@ -24,6 +24,7 @@ from unittest import mock
 from urllib import parse
 
 ROOT = Path(__file__).resolve().parents[2]
+REAL_ROOT_PATH = ROOT / 'local/toolroot-debian'
 SCRATCH = Path(os.environ.get('WL_TOOLS_TEST_SCRATCH', ROOT / 'local/tmp/way-tools-test'))
 
 
@@ -462,6 +463,80 @@ class ToolrootTests(unittest.TestCase):
         link.symlink_to(fake_repo / 'local/toolroot')
         with self.assertRaisesRegex(check.Refusal, 'symlink'):
             toolroot.verify_destination(link, fake_repo)
+
+    def _python_section(self, name):
+        """A [host-run] section in the scratch holding a COPY of the real root's python3.13, its
+        standard library without bytecode, and a small dist-packages tree: a module, a module that
+        does not compile and a module that is a symbolic link."""
+        made = self.root / name
+        attach_host_run_python(made)
+        section = made / 'host-run'
+        for cache in sorted(section.rglob('__pycache__'), reverse=True):
+            shutil.rmtree(cache)
+        site = section / 'usr/lib/python3/dist-packages'
+        site.mkdir(parents=True)
+        (site / 'wayprobe.py').write_text('VALUE = "compiled"\nNAMES = {"a", "b", "c"}\n')
+        (site / 'broken.py').write_text('def (:\n')
+        (site / 'linked.py').symlink_to('wayprobe.py')
+        return section
+
+    @unittest.skipUnless((REAL_ROOT_PATH / 'host-run/usr/bin/python3.13').is_file(),
+                         'the Debian tool root has no [host-run] python3.13 (run sh tools/fetch-toolroot.sh)')
+    def test_host_run_bytecode_is_compiled_at_fetch_the_same_every_time(self):
+        first, second = self._python_section('a'), self._python_section('b')
+        lines = toolroot.compile_bytecode(first, ['libc6', 'python3.13'])
+        self.assertEqual(lines, toolroot.compile_bytecode(second, ['libc6', 'python3.13']))
+        records = [line.split() for line in lines]
+        self.assertTrue(all(len(r) == 4 and r[0] == 'bytecode' and r[2] == 'cpython-313' for r in records))
+        names = [r[1] for r in records]
+        self.assertEqual(names, sorted(names))
+        self.assertIn('usr/lib/python3.13/re/__pycache__/__init__.cpython-313.pyc', names)
+        self.assertIn('usr/lib/python3/dist-packages/__pycache__/wayprobe.cpython-313.pyc', names)
+        for left_out in ('broken', 'linked'):
+            self.assertFalse((first / f'usr/lib/python3/dist-packages/__pycache__/{left_out}.cpython-313.pyc').exists())
+        for rel, digest in ((r[1], r[3]) for r in records):
+            data = (first / rel).read_bytes()
+            self.assertEqual(sha(data), digest, rel)
+            self.assertEqual(data[4:8], b'\x01\x00\x00\x00', rel)  # PEP 552: hash-based, unchecked
+            self.assertEqual(data, (second / rel).read_bytes(), rel)
+        # Unchecked: the section's python3.13 imports the bytecode without reading its source.
+        (first / 'usr/lib/python3/dist-packages/wayprobe.py').write_text('VALUE = "source"\n')
+        libs = first / 'usr/lib/x86_64-linux-gnu'
+        run = subprocess.run(
+            [str(libs / 'ld-linux-x86-64.so.2'), '--inhibit-cache', '--library-path', str(libs),
+             '--argv0', str(first / 'usr/bin/python3.13'), str(first / 'usr/bin/python3.13'), '-B', '-I', '-S',
+             '-c', f'import sys; sys.path.append({str(first / "usr/lib/python3/dist-packages")!r}); '
+                   'import re, wayprobe; print(wayprobe.VALUE, re.__spec__.cached.endswith(".cpython-313.pyc"))'],
+            env={}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual((run.returncode, run.stdout), (0, 'compiled True\n'), run.stderr)
+        # Without python3.13 in the section nothing is compiled; a package's own bytecode is refused.
+        self.assertEqual(toolroot.compile_bytecode(first, ['libc6']), [])
+        with self.assertRaisesRegex(check.Refusal, 'carries bytecode'):
+            toolroot.compile_bytecode(first, ['libc6', 'python3.13'])
+
+    @unittest.skipUnless((REAL_ROOT_PATH / 'host-run/MANIFEST').is_file() and any(
+                             line.startswith('bytecode ') for line in
+                             (REAL_ROOT_PATH / 'host-run/MANIFEST').read_text(encoding='ascii').splitlines())
+                         if (REAL_ROOT_PATH / 'host-run/MANIFEST').is_file() else False,
+                         'the Debian tool root has no fetch-time bytecode (run sh tools/fetch-toolroot.sh)')
+    def test_origin_of_the_roots_bytecode(self):
+        # tools/toolroot-origin.py: a recorded .pyc is the bytecode of a pinned source; a copy of it
+        # with other bytes, or beside another source, is not.
+        real = REAL_ROOT_PATH.resolve()
+        pyc = real / 'host-run/usr/lib/python3.13/re/__pycache__/__init__.cpython-313.pyc'
+        env = {k: v for k, v in os.environ.items() if k != 'WL_TOOLROOT'}
+        run = subprocess.run([sys.executable, '-B', '-I', str(ROOT / 'tools/toolroot-origin.py'), str(pyc)],
+                             env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertRegex(run.stdout, r'^' + re.escape(f'{pyc}: bytecode cpython-313 of usr/lib/python3.13/re/__init__.py, '
+                                                     'debian libpython3.13-minimal ') + r'\S+ amd64 deb-sha256=[0-9a-f]{64}\n$')
+        outside = self.root / '__pycache__/__init__.cpython-313.pyc'
+        outside.parent.mkdir()
+        shutil.copyfile(pyc, outside)
+        run = subprocess.run([sys.executable, '-B', '-I', str(ROOT / 'tools/toolroot-origin.py'), str(outside)],
+                             env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(run.returncode, 1, run.stdout)
+        self.assertIn(': machine | outside the selected tool root', run.stdout)
 
     def test_single_verifier_no_second_http_client(self):
         tree = ast.parse((ROOT / 'tools/fetch-toolroot.py').read_text(encoding='utf-8'))

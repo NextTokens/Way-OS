@@ -15,6 +15,11 @@ One line per file:
       the same, for a file tools/fetch-toolroot.py rewrote to the root's own loader
       (host-loader/SEALED lists it): its bytes equal that member's with the same rewrite
       applied again for the location SEALED records (tools/toolroot-loader.py).
+  <file>: bytecode cpython-313 of <source>, debian <package> <version> <arch> deb-sha256=<digest>
+      a .pyc that tools/fetch-toolroot.py compiled from a pinned source of the section: the
+      section's MANIFEST records it ("bytecode <file> cpython-313 <sha256>") with these bytes,
+      it is unchecked-hash bytecode whose source hash is that of <source> beside it, and
+      <source> itself is a pinned member (the line above).
   <file>: machine | <reason>
       anything else (outside the tool root, no package carries it, or the bytes differ).
 Exit status 0 only when every file is debian.
@@ -23,6 +28,7 @@ What it checks is what tools/fetch-toolroot.py verified: the .deb's digest comes
 pinned snapshot's signed indexes. Debian strips the .comment section that
 tools/helper-origin.sh reads, so this is the origin check for the tool root's own programs.
 """
+import _imp
 import hashlib
 import io
 import lzma
@@ -34,6 +40,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 PARTS = ('host-run', 'kernel-rust', 'guest', 'host-loader', '')
+BYTECODE_RECORD, BYTECODE_TAG = 'bytecode', 'cpython-313'
 
 
 def _load_loader():
@@ -132,8 +139,12 @@ def origin(file, root, cache, tars):
         if not manifest.is_file():
             continue
         want = sha256(physical)
-        for line in manifest.read_text(encoding='ascii').splitlines():
-            package, version, arch, digest = line.split()
+        rows = [line.split() for line in manifest.read_text(encoding='ascii').splitlines()]
+        if inner.parent.name == '__pycache__' and inner.suffix == '.pyc':
+            return bytecode_origin(physical, base, inner, want, rows, root, cache, tars)
+        for package, version, arch, digest in rows:
+            if package == BYTECODE_RECORD:
+                continue
             key = (package, version, arch, digest)
             if key not in tars:
                 deb = find_deb(cache, package, version, arch, digest)
@@ -175,6 +186,26 @@ def origin(file, root, cache, tars):
         if part:
             break
     return False, 'machine | no pinned package of the tool root carries these bytes'
+
+
+def bytecode_origin(physical, base, inner, want, rows, root, cache, tars):
+    """The origin line of a .pyc the fetch compiled (see the usage above)."""
+    if [BYTECODE_RECORD, str(inner), BYTECODE_TAG, want] not in rows:
+        return False, 'machine | bytecode that the section\'s MANIFEST does not record'
+    data = physical.read_bytes()
+    stem = inner.name[:-len(f'.{BYTECODE_TAG}.pyc')] if inner.name.endswith(f'.{BYTECODE_TAG}.pyc') else ''
+    source = physical.parent.parent / f'{stem}.py'
+    # PEP 552 header: magic, flags (1 = hash-based, not checked against the source), source hash.
+    if not stem or len(data) < 16 or int.from_bytes(data[4:8], 'little') != 1:
+        return False, 'machine | not unchecked-hash bytecode'
+    if source.is_symlink() or not source.is_file():
+        return False, f'machine | no regular source {source.name} beside its __pycache__'
+    if _imp.source_hash(int.from_bytes(data[:4], 'little'), source.read_bytes()) != data[8:16]:
+        return False, f'machine | bytecode of another source than {source.name}'
+    ok, line = origin(str(source), root, cache, tars)
+    if not ok:
+        return False, f'machine | its source {source.name} is not pinned: {line}'
+    return True, f'bytecode {BYTECODE_TAG} of {source.relative_to(base)}, {line}'
 
 
 def main(argv):

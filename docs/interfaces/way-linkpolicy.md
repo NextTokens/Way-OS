@@ -41,7 +41,7 @@ ends it with status 2 before anything is printed. The make files name the script
 
 | Set | Flags |
 |---|---|
-| `c-exe` | `-O2 -g -fstack-protector-strong -fstack-clash-protection -fcf-protection=full -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -Wformat -Wformat-security -fPIE`, and the remapping |
+| `c-exe` | `-O2 -g3 -fstack-protector-strong -fstack-clash-protection -fcf-protection=full -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -Wformat -Wformat-security -fPIE`, and the remapping |
 | `c-pic` | the same with `-fPIC`, for a shared object |
 | `ld-pie` | `-pie`, and the link properties |
 | `ld-static-pie` | `-static-pie`, and the link properties |

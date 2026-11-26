@@ -95,9 +95,10 @@ and framing; the C adapter reuses the existing desktop adapter and carried C rul
 GJS is only the GTK presentation layer, using packages already in the desktop disk.
 
 The runner uses a throwaway overlay of `way-prompt.qcow2`, 2 GiB RAM, four guest CPUs,
-a 180-second deadline and private QMP/VNC sockets. The guest payload checks that it is
-inside the instance and has `/dev/way-consent`. Host work is ordinary builds and the
-project's bounded guest scripts. No host session or display interface is used.
+a 300-second deadline (240 s for the guest payload) and private QMP/VNC sockets. The guest
+payload checks that it is inside the instance and has `/dev/way-consent`. Host work is
+ordinary builds and the project's bounded guest scripts. No host session or display
+interface is used.
 
 `desktop-regression.sh` runs copies of the existing `tests/way-desktop/run.sh`, build
 scripts and outside judge. Only root lookup and build/scratch paths change, to avoid

@@ -20,7 +20,8 @@ payload = Path(sys.argv[1])
 token = uuid.uuid4().hex
 (payload / 'run-id').write_text(token + '\n')
 env = os.environ.copy()
-env.update(WL_INSTANCE_BASE='way-prompt', WL_INSTANCE_DISPLAY='1', WL_VM_MEMORY='2048', WL_VM_SECONDS='180')
+# 300 s: payload limit 240 s (run-instance.sh: less 60), over 2x its 112 s on an idle host; 180 s ran out under load.
+env.update(WL_INSTANCE_BASE='way-prompt', WL_INSTANCE_DISPLAY='1', WL_VM_MEMORY='2048', WL_VM_SECONDS='300')
 # Without WL_KERNEL_OUT, run-instance.sh boots the instance variant (built when absent).
 process = subprocess.Popen(['sh', str(ROOT / 'tools/instance/run-instance.sh'), str(payload)], env=env,
     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

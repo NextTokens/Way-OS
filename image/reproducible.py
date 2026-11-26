@@ -16,6 +16,12 @@ import tempfile
 import time
 import uuid
 import zlib
+# The modules beside this file (compare_ext4, disklayout) are found also when it runs isolated
+# (-I leaves the script's folder off sys.path): image/build.sh runs its two staging commands
+# (identities, features) so, as the tool root's pinned Python (docs/DECISIONS.md, decision 23).
+# First, so the folders after it keep the order a plain start gives them.
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.append(str(Path(__file__).resolve().parents[1] / 'tools'))
 try:
     import toolroot_path  # noqa: E402,F401  tools/toolroot-bin first in PATH: the tool root's qemu-img
@@ -1478,6 +1484,10 @@ def main(argv):
     if len(argv) == 4 and argv[1] == 'identities':
         for key in ('root_uuid', 'boot_uuid'):
             print(f'{key}={identity(argv[2], argv[3], key.replace("_", "-"))}')
+    elif len(argv) == 2 and argv[1] == 'features':
+        # The ext4 features the builder guest's mke2fs is given (image/build.sh stages them as
+        # mke2fs.features; image/debian/builder.sh reads them), the same this normaliser checks.
+        print(FEATURES)
     elif len(argv) == 10 and argv[1] == 'normalize':
         normalize(*argv[2:6], int(argv[6]), argv[7], argv[8], argv[9])
     elif len(argv) == 11 and argv[1] == 'normalize-target':
@@ -1515,7 +1525,7 @@ def main(argv):
         # '-' for the boot file system's: the Debian base's layout has none.
         scan_expanded_uuids(argv[2], tuple(value for value in argv[3:5] if value != '-'))
     else:
-        raise Usage('usage: reproducible.py identities OUTER KERNEL | convert-raw QCOW2 RAW | guest-qcow2 QCOW2 RECORD PINNED TARGET CONSOLE | normalize RAW ROOT_TAR BOOT_TAR|- OUTPUT EPOCH OUTER KERNEL STAGED_EXCLUDES | normalize-target RAW LAYOUT ROOT_TAR BOOT_TAR OUTPUT EPOCH OUTER KERNEL STAGED_EXCLUDES | fat RAW EPOCH OUTER KERNEL | uuids RAW [--no-boot] | scan RAW OLD_ROOT OLD_BOOT OUTER KERNEL | scan-target RAW LAYOUT OUTER KERNEL OLD_ID... | scan-expanded QCOW2 OLD_ROOT OLD_BOOT|-')
+        raise Usage('usage: reproducible.py identities OUTER KERNEL | features | convert-raw QCOW2 RAW | guest-qcow2 QCOW2 RECORD PINNED TARGET CONSOLE | normalize RAW ROOT_TAR BOOT_TAR|- OUTPUT EPOCH OUTER KERNEL STAGED_EXCLUDES | normalize-target RAW LAYOUT ROOT_TAR BOOT_TAR OUTPUT EPOCH OUTER KERNEL STAGED_EXCLUDES | fat RAW EPOCH OUTER KERNEL | uuids RAW [--no-boot] | scan RAW OLD_ROOT OLD_BOOT OUTER KERNEL | scan-target RAW LAYOUT OUTER KERNEL OLD_ID... | scan-expanded QCOW2 OLD_ROOT OLD_BOOT|-')
     if usage_file:
         with usage_file.open('a') as record:
             record.write(json.dumps({'command': argv[1], 'programs': bounded.usage()}, sort_keys=True) + '\n')

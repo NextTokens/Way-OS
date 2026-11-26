@@ -18,6 +18,15 @@ export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 if [ "${WL_KERNEL_BUILDER:-guest}" != guest ]; then
     echo "image/build.sh: WL_KERNEL_BUILDER=$WL_KERNEL_BUILDER is refused: an image on Debian takes only a kernel built in the Debian builder guest" >&2; exit 2
 fi
+# The two staged builder inputs that decide the image's bytes (the file systems' identities,
+# kernel/repro-ids, and their ext4 features, mke2fs.features) are made by the tool root's pinned
+# Debian Python, never by this machine's (docs/DECISIONS.md, decision 23): the selected root's
+# [host-run] python3.13 through its own loader, isolated (tools/toolroot-select.sh,
+# toolroot_python: -B -I -S). A root without it stops the build here, before a kernel is chosen
+# or anything is staged.
+. "$WL/tools/toolroot-select.sh"
+toolroot_select && toolroot_python_prepare || {
+    echo "image/build.sh: the tool root's Python (host-run python3.13) is not usable: the staged identities and ext4 features are made by no other Python (decision 23)" >&2; exit 1; }
 . "$WL/tools/kernel-out.sh"
 kernel_out image
 export WL_KERNEL_OUT
@@ -51,7 +60,8 @@ cp "$WL_KERNEL_OUT/include/config/kernel.release" "$PAYLOAD/kernel/"
 git -C "$WL_KERNEL_SRC" show -s --format=%ct HEAD > "$PAYLOAD/kernel/source-date-epoch"
 outer_commit=$(git rev-parse HEAD)
 kernel_commit=$(git -C "$WL_KERNEL_SRC" rev-parse HEAD)
-python3 image/reproducible.py identities "$outer_commit" "$kernel_commit" > "$PAYLOAD/kernel/repro-ids"
+toolroot_python image/reproducible.py identities "$outer_commit" "$kernel_commit" > "$PAYLOAD/kernel/repro-ids" || {
+    echo "image/build.sh: the file systems' identities could not be made by the tool root's Python" >&2; exit 1; }
 packed_config=$TMPDIR/packed-kernel.config
 # The one configuration block in the decompressed kernel, verified (tools/product-kernel.py; the
 # kernel tree's extract-ikconfig would write temporary files into the host's /tmp).
@@ -127,7 +137,9 @@ cp image/debian/root.sh image/debian/layout image/disklayout.py image/mke2fs.con
 # The normaliser itself, run by the builder on the target disk (the final disk is made in the guest).
 mkdir -p "$PAYLOAD/normalise"
 cp image/reproducible.py image/compare_ext4.py image/disklayout.py tools/bounded.py "$PAYLOAD/normalise/"
-python3 -c 'import sys; sys.path.insert(0, "image"); import reproducible; print(reproducible.FEATURES)' > "$PAYLOAD/mke2fs.features"
+# The file systems' ext4 features (the normaliser's own), by the tool root's Python as above.
+toolroot_python image/reproducible.py features > "$PAYLOAD/mke2fs.features" || {
+    echo "image/build.sh: the ext4 features could not be read by the tool root's Python" >&2; exit 1; }
 printf 'outer_commit=%s\nkernel_commit=%s\n' "$outer_commit" "$kernel_commit" > "$PAYLOAD/kernel/commits"
 # The brand: its tracked sources, built into the two packages in the builder guest
 # (image/debian/brand.sh, before the package step), at the source date, with this commit as

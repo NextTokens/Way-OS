@@ -54,9 +54,9 @@
 #   and is not checked.
 # toolroot_host_env
 #   The character set modules of the selected root's host programs are the root's own:
-#   GCONV_PATH names <root>/host-loader's gconv folder. Without it the root's C library reads the
-#   machine's gconv-modules.cache and dlopen()s the machine's module, by its absolute path, for a
-#   character set it does not build in (cc -finput-charset=ISO-8859-1). Only for a run whose
+#   GCONV_PATH names <root>/host-loader's gconv folder. Without it the root's C library has only
+#   the character sets it builds in (its built-in module folder and cache name no file:
+#   tools/toolroot-loader.py), so mtools has no codepage 850. Only for a run whose
 #   every program is the root's (the C compiler and what it starts, ar, openssl): a program of
 #   the machine given it would load Debian's modules into the machine's C library. A root of /
 #   is left alone.

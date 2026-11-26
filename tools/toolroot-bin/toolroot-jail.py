@@ -325,8 +325,8 @@ def base_env(prefix, root_phys):
 def host_loader_env(root_phys, env):
     """The character set modules of a run whose every program is the root's (the C compiler and
     what it starts, ar): GCONV_PATH names <root>/host-loader's gconv folder. Without it the root's
-    C library reads the machine's gconv-modules.cache and dlopen()s the machine's module by its
-    absolute path for a character set it does not build in (cc -finput-charset=ISO-8859-1). Not
+    C library has only the character sets it builds in (its built-in module folder and cache name
+    no file: tools/toolroot-loader.py), so cc -finput-charset=ISO-8859-1 would find no module. Not
     for rustc or cargo-kernel: they start the machine's /bin/sh and cargo's build scripts, which
     must not load Debian's modules into the machine's C library. A root of / is left alone."""
     if root_phys == '/':

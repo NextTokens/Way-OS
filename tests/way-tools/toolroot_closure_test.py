@@ -968,12 +968,41 @@ class HostLoaderTest(unittest.TestCase):
         # process it starts is the root's until it runs another program.
         opened = traced_opens(log, lambda path: path.startswith(f'{REAL}/') and not path.startswith(f'{REAL}/host-run/'))
         opened = [path for path in opened if 'gconv' in path]
-        # The module loaded is the root's (GCONV_PATH is searched first; the C library's built-in
-        # folder, Debian's, is the machine's and is still read after it: tools/toolroot-loader.py).
+        # The module loaded is the root's, and no machine gconv file is read: the C library's
+        # built-in folder and cache name no file (tools/toolroot-loader.py).
         self.assertIn(f'{REAL}/{loader.LOADER_LIBS}/gconv/ISO8859-1.so', opened)
         for path in opened:
-            if path.endswith('.so'):
-                self.assertTrue(path.startswith(f'{REAL}/{loader.LOADER_LIBS}/gconv/'), path)
+            self.assertTrue(path.startswith((f'{REAL}/{loader.LOADER_LIBS}/gconv/', '/dev/null/')), path)
+
+    @unittest.skipUnless(REAL_GCC.is_file() and (REAL / loader.LOADER_LIBS / 'gconv/ISO8859-1.so').is_file()
+                         and HOST_RUN_PY.is_file(),
+                         'no Debian tool root with a [host-loader] section (run sh tools/fetch-toolroot.sh)')
+    def test_roots_c_libraries_have_no_machine_charset_modules(self):
+        # Both C libraries of the root (the host programs' and host-run's) have the character sets
+        # they build in and no other without GCONV_PATH (their default module folder and cache name
+        # no file), and the root's modules with it. host-run's python3.13 (the wrappers' checker and
+        # jail) asks its C library through ctypes; a host program built by the root's compiler on
+        # [host-loader]'s.
+        sealed = loader.read_sealed(REAL)[1]
+        for rel in loader.LIBCS:
+            self.assertIn(rel, sealed)
+            data = (REAL / rel).read_bytes()
+            for pattern, _count in loader.LIBC_PATCHES:
+                self.assertNotIn(pattern, data, rel)
+        ask = ('import ctypes; c = ctypes.CDLL(None); c.iconv_open.restype = ctypes.c_void_p; '
+               'h = c.iconv_open(b"IBM850", b"UTF-8"); print("converts" if h not in (None, 2 ** 64 - 1) else "none")')
+        for env, says in (({}, 'none\n'), ({'GCONV_PATH': f'{REAL}/host-run/usr/lib/x86_64-linux-gnu/gconv'}, 'converts\n')):
+            run = subprocess.run(host_run(HOST_RUN_PY, '-B', '-I', '-S', '-c', ask), env=env,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.assertEqual((run.returncode, run.stdout), (0, says), (env, run.stderr))
+        prog = self.build_c('iconv', '#include <iconv.h>\n#include <stdio.h>\n'
+                            'int main(void) { iconv_t c = iconv_open("ISO-8859-1", "UTF-8");'
+                            ' puts(c == (iconv_t) -1 ? "none" : "converts"); return 0; }\n')
+        out = self.relinked(prog, f'{REAL}/{loader.LOADER_LIBS}')
+        for env, says in (({}, 'none\n'),
+                          ({'GCONV_PATH': f'{REAL}/{loader.LOADER_LIBS}/gconv'}, 'converts\n')):
+            run = subprocess.run([str(out)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.assertEqual((run.returncode, run.stdout), (0, says), (env, run.stderr))
 
     # --- The jails allow EXECUTE beneath the root only (tools/toolroot-bin/toolroot-jail.py) ----
 

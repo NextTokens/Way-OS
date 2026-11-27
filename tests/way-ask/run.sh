@@ -47,6 +47,22 @@ if [ -f "$uapi/linux/way.h" ]; then
 else
     echo "== product setup helper and client: NOT COMPILED (no kernel uapi; set WL_KERNEL_SRC)"
 fi
+# The sanitizer variant's programs load the selected tool root's sanitizer runtimes (libasan8,
+# libubsan1, the ones its compiler linked them against), never the machine's: serve_test.py starts
+# the service as systemd does, with an environment of its own, and the service starts the broker
+# (a sanitizer build in that variant) with the service's; on a machine with no libasan8 of its own
+# the broker could not start, and on one with it, it ran on the machine's. A folder holding only
+# links to those two (as tests/way-agentic/host.sh makes it) is given to serve_test.py, which puts
+# it on LD_LIBRARY_PATH for the broker alone.
+. "$WL/tools/toolroot-select.sh"
+toolroot_select || exit 2
+san_runtimes=$work/san-runtimes
+mkdir -p "$san_runtimes"
+for runtime in libasan.so.8 libubsan.so.1; do
+    toolroot_inside "usr/lib/x86_64-linux-gnu/$runtime" "$runtime" 2>/dev/null && [ -f "$toolroot_real" ] || {
+        echo "way-ask: the selected tool root has no $runtime (sh tools/fetch-toolroot.sh)" >&2; exit 2; }
+    ln -sf "$toolroot_real" "$san_runtimes/$runtime"
+done
 for variant in $builds; do
     if [ "$variant" = mutations ]; then
         # Each guard of the setup service removed must fail its own check (minutes; not a default).
@@ -67,7 +83,9 @@ for variant in $builds; do
     [ "$san" = 0 ] || product=product-san
     python3 "$root/tests/way-ask/modes.py" "$out/$product/bin" \
         "$work/way-ai-setup-test" "$work/$variant/modes"
-    python3 "$root/tests/way-ask/serve_test.py" "$out/$product/bin" \
+    runtimes=
+    [ "$san" = 0 ] || runtimes=$san_runtimes
+    WAY_ASK_SAN_RUNTIMES=$runtimes python3 "$root/tests/way-ask/serve_test.py" "$out/$product/bin" \
         "$work/way-ai-setup-test" "$work/way-ai-setup-client-test" "$work/$variant/serve"
     if ! make -C "$root/services" -f broker/Makefile way-ask "OUT_ROOT=$out" TEST_MOCK=1 SAN="$san" EXTRA_CFLAGS=-Werror \
         > "$work/$variant/build.log" 2>&1; then

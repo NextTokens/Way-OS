@@ -36,6 +36,7 @@ from pathlib import Path
 import pty
 import resource
 import secrets
+import shlex
 import select
 import shutil
 import signal
@@ -235,12 +236,17 @@ if mode == 'block':
 sys.exit(int(mode))
 ''')
 PKCHECK.chmod(0o700)
+# The sanitizer variant's broker loads the tool root's sanitizer runtimes from the folder run.sh
+# names (WAY_ASK_SAN_RUNTIMES: links to those two alone), set for its exec only, after the
+# environment is recorded; the plain variant's gets nothing.
+SAN_RUNTIMES = os.environ.get('WAY_ASK_SAN_RUNTIMES', '')
+SAN_EXEC = f'LD_LIBRARY_PATH={shlex.quote(SAN_RUNTIMES)} ' if SAN_RUNTIMES else ''
 VALIDATOR.write_text(f'''#!/bin/sh
 grep -E '^(NoNewPrivs|CapEff|CapPrm|CapAmb):' /proc/self/status | tr '\\n\\t' '  ' >> {VALIDATOR_LOG}
 echo >> {VALIDATOR_LOG}
 # Its arguments and environment, after the key was typed: for the leak check.
 {{ printf 'ARGV'; printf ' %s' "$@"; echo; env; echo END; }} >> {VALIDATOR_LOG}.environ
-exec {BIN / 'wayllm-broker'} "$@"
+{SAN_EXEC}exec {BIN / 'wayllm-broker'} "$@"
 ''')
 VALIDATOR.chmod(0o700)
 

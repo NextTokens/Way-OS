@@ -12,6 +12,17 @@
 # processes, and stops only the processes it started, by their ids.
 # With run.sh's /proc/self/cwd WORKDIR, call this script only with the run
 # directory as the caller's cwd, so children resolve the same socket paths.
+# WORKDIR must exist.  The scenarios' folders are made and removed through its
+# real path (cd -P resolves /proc/self/cwd too): GNU mkdir -p makes a path's
+# folders by entering each in turn, so through /proc/self/cwd it ends up in
+# /proc/<its own pid> and fails (coreutils 9.7, Debian 13's).  The services and
+# their arguments keep WORKDIR as given, short enough for a socket's name.
+# The services' socket address stays /proc/self/cwd/... for now, in this test
+# only (as before): a socket's name holds 108 bytes, a 32-byte endpoint and
+# ".sock" leave 69 for its folder, and a real absolute folder of a checkout
+# (a worktree's local/tmp/...) is longer; the services require an absolute
+# WAY_RUNTIME_DIR.  A later change may give them the pattern of the display
+# socket instead (fchdir to the verified folder, then a relative name).
 # Run through run.sh, which builds both first.
 
 set -u
@@ -19,6 +30,9 @@ BIN=$1
 TBIN=$2
 WORK=$3
 shift 3
+WORK_REAL=$(CDPATH= cd -P -- "$WORK" 2>/dev/null && pwd -P && echo .) ||
+    { echo "scenarios.sh: WORKDIR $WORK is not a folder" >&2; exit 2; }
+WORK_REAL=${WORK_REAL%?}; WORK_REAL=${WORK_REAL%?}
 ONLY=$*
 UIDN=$(id -u)
 CLI="$BIN/wayagent-cli"
@@ -212,8 +226,8 @@ scenario() {
     fi
     failed_here=0
     RUN="$WORK/$1"
-    rm -rf "$RUN"
-    mkdir -p "$RUN"
+    rm -rf -- "${WORK_REAL:?}/$1"
+    mkdir -- "$WORK_REAL/$1"
     WAY_RUNTIME_DIR="$RUN"
     export WAY_RUNTIME_DIR
     PIDS=

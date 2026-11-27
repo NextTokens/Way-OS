@@ -54,6 +54,10 @@ if [ "${WL_KERNEL_VARIANT_BUILD:-0}" != 1 ]; then
     fi
     exec sh tools/kernel-variant.sh secureboot
 fi
+# The modules' signers are read with modinfo (module-signer.sh): a machine without it stops here,
+# before the build, not after it with every module read as unsigned.
+. "$WL/image/secureboot/module-signer.sh"
+module_signer_ready
 # A guest build boots the builder guest with WL_KERNEL_GUEST_BOOT, a kernel output the runner holds:
 # kernel outputs are held before the keys (tools/kernel-out.sh), so it is held here first.
 if [ "$WL_KERNEL_BUILDER" = guest ]; then
@@ -85,8 +89,7 @@ if [ "$WL_KERNEL_BUILDER" = guest ]; then
     grep -q "^module-signing guest modules=[0-9]* cert=$cert sign-file=[0-9a-f]\{64\}$" "$WL_KERNEL_OUT/.way-guest-built" || {
         echo 'way-secureboot: the guest-built kernel does not record its modules signed in the guest with this certificate' >&2; exit 1; }
     while read -r obj; do
-        [ "$(prlimit --core=1:1 -- modinfo -F signer "$WL_KERNEL_OUT/${obj%.o}.ko")" = 'Way ephemeral project' ] || {
-            echo "way-secureboot: ${obj%.o}.ko is not signed by the project key" >&2; exit 1; }
+        module_signed "$WL_KERNEL_OUT/${obj%.o}.ko" 'Way ephemeral project'
     done < "$WL_KERNEL_OUT/modules.order"
     prlimit --core=1:1 -- python3 tools/key-absent.py "$TMPDIR/keys/project.key" "$WL_KERNEL_OUT"
     rm -f "$WL/local/build/instance/modules-$(basename "$WL_KERNEL_OUT").img"
@@ -113,7 +116,7 @@ while data.endswith(marker):
 p.write_bytes(data)
 PY
     "$WL_KERNEL_OUT/scripts/sign-file" sha256 "$TMPDIR/keys/project.key" "$TMPDIR/keys/project.crt" "$ko"
-    [ "$(modinfo -F signer "$ko")" = 'Way ephemeral project' ]
+    module_signed "$ko" 'Way ephemeral project'
 done < "$WL_KERNEL_OUT/modules.order"
 rm -f "$WL/local/build/instance/modules-$(basename "$WL_KERNEL_OUT").img"
 echo 'way-secureboot: kernel and all module signatures ready'

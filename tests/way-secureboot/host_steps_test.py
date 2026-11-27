@@ -16,11 +16,17 @@ walk (tests/way-secureboot/refusals.sh) fails loudly, with the probe build's own
 verdict line, when that build fails; the audit-quote and release-quote walks take their UKIs from
 the builder guest's step (tests/way-auditquote/guest-ukis.sh), which keeps the project key on a
 tmpfs and removes it before it writes its digests, and whose host side checks digests, signer and
-key absence and fails loudly, naming the tool, when this machine lacks one it needs.
+key absence and fails loudly, naming the tool, when this machine lacks one it needs. And the
+signer of every module the Secure Boot kernel build checks (image/secureboot/module-signer.sh):
+with a PATH that lacks /usr/sbin (an ordinary Debian user's) the machine's modinfo is found there,
+an unsigned module reads as unsigned, a file modinfo cannot read and a machine without modinfo
+fail loudly and never read as "not signed by the project key" (the earlier form, the control,
+did); build-kernel.sh reads signers only through it, ready before the build.
 """
 from pathlib import Path
 import ast
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -291,8 +297,93 @@ def main():
         check('the UKI step fails loudly, naming the tool, when this machine lacks sbverify',
               done.returncode == 1 and 'no sbverify on this machine' in done.stderr and
               not (Path(folder) / 'out').exists(), f'{done.returncode} {done.stderr[-300:]}')
+    signer_cases(check)
     print('host-steps test: ' + ('PASS' if not failures else f'FAIL ({failures})'))
     return 1 if failures else 0
+
+
+def module_object(name=b'way_test'):
+    """An unsigned relocatable ELF module: its .modinfo names it, no signature is appended."""
+    sections = [(b'', b''), (b'.gnu.linkonce.this_module', name.ljust(64, b'\0')),
+                (b'.modinfo', b'name=' + name + b'\0license=GPL\0'), (b'.shstrtab', None)]
+    strings = b''.join(section[0] + b'\0' for section in sections)
+    body, table, offset = b'', b'', 64
+    for label, data in sections:
+        data = strings if data is None else data
+        table += struct.pack('<IIQQQQIIQQ', strings.index(label + b'\0') if label else 0,
+                             1 if label else 0, 0, 0, offset if label else 0, len(data), 0, 0, 1, 0)
+        body += data
+        offset += len(data)
+    header = struct.pack('<16sHHIQQQIHHHHHH', b'\x7fELF\x02\x01\x01' + bytes(9), 1, 62, 1, 0, 0,
+                         offset, 0, 64, 0, 0, 64, len(sections), len(sections) - 1)
+    return header + body + table
+
+
+def signer_cases(check):
+    """image/secureboot/module-signer.sh, which build-kernel.sh reads every module's signer with:
+    modinfo is in /usr/sbin on Debian, which an ordinary user's PATH (here /usr/bin:/bin) lacks; a
+    machine without it, or a module it cannot read, fails loudly and never reads as unsigned."""
+    helper = ROOT / 'image/secureboot/module-signer.sh'
+    signer = 'Way ephemeral project'
+    run = 'set -eu; . "$1"; module_signer_ready; module_signed "$2" "$3"'
+
+    def signed(helper_path, module, path):
+        return subprocess.run(['/bin/sh', '-c', run, 'sh', str(helper_path), str(module), signer],
+                              env={'PATH': path}, capture_output=True, text=True, timeout=60)
+
+    with tempfile.TemporaryDirectory(dir=ROOT / 'local/tmp') as folder:
+        work = Path(folder)
+        module, other = work / 'way_test.ko', work / 'not-a-module.ko'
+        module.write_bytes(module_object())
+        other.write_bytes(b'not an ELF object\n')
+        # The machine's own modinfo, from /usr/sbin or /sbin, with a PATH that lacks both.
+        machine = next((d for d in ('/usr/sbin', '/sbin') if Path(d, 'modinfo').is_file()), None)
+        if machine:
+            done = signed(helper, module, '/usr/bin:/bin')
+            check(f"with PATH /usr/bin:/bin the machine's modinfo ({machine}) reads an unsigned module as unsigned",
+                  done.returncode == 1 and 'way_test.ko is not signed by the project key (its signer: none)' in done.stderr,
+                  f'{done.returncode} {done.stderr[-300:]}')
+            done = signed(helper, other, '/usr/bin:/bin')
+            check('a file modinfo cannot read fails loudly, not as unsigned',
+                  done.returncode == 2 and 'modinfo could not read' in done.stderr and 'not signed' not in done.stderr,
+                  f'{done.returncode} {done.stderr[-300:]}')
+        else:
+            print('host-steps test: not run: the machine has no modinfo in /usr/sbin or /sbin')
+        # No modinfo at all: a copy whose sbin folders are a missing one, and an empty PATH.
+        copy = work / 'module-signer.sh'
+        text = helper.read_text()
+        check('the helper appends /usr/sbin and /sbin to PATH, as tools/instance/mk-modules.sh does',
+              text.count('PATH="$PATH:/usr/sbin:/sbin"') == 1)
+        copy.write_text(text.replace('/usr/sbin:/sbin', str(work / 'no-sbin') + ':' + str(work / 'no-sbin2')))
+        empty = work / 'empty'
+        empty.mkdir()
+        done = signed(copy, module, str(empty))
+        check('a machine without modinfo fails loudly before any module is judged',
+              done.returncode == 2 and 'no modinfo on this machine' in done.stderr and 'not signed' not in done.stderr,
+              f'{done.returncode} {done.stderr[-300:]}')
+        # The control: the form build-kernel.sh had reads that machine's every module as unsigned.
+        old = subprocess.run(['/bin/sh', '-c', '[ "$(modinfo -F signer "$1" 2>/dev/null)" = "$2" ] || '
+                              'echo "$1 is not signed by the project key"', 'sh', str(module), signer],
+                             env={'PATH': str(empty)}, capture_output=True, text=True, timeout=60)
+        check('control: the earlier form reads a missing modinfo as a module not signed by the project key',
+              'is not signed by the project key' in old.stdout, f'{old.returncode} {old.stdout[-200:]}')
+        # Stand-in modinfo programs: the signer read, and another signer.
+        for label, printed, status in (('the project key', signer, 0), ('another key', 'Other key', 1)):
+            standin = work / f'standin-{status}'
+            standin.mkdir()
+            (standin / 'modinfo').write_text(f"#!/bin/sh\nprintf '%s\\n' '{printed}'\n")
+            (standin / 'modinfo').chmod(0o755)
+            done = signed(helper, module, f'{standin}:/usr/bin:/bin')
+            check(f'a module signed by {label} reads as such (status {status})',
+                  done.returncode == status and (status == 0 or f'(its signer: {printed})' in done.stderr),
+                  f'{done.returncode} {done.stderr[-300:]}')
+    script = (ROOT / 'image/secureboot/build-kernel.sh').read_text()
+    calls = [line for line in script.splitlines()
+             if re.search(r'(^|[\s;&|(`$])modinfo\s', line) and not line.lstrip().startswith('#')]
+    check('build-kernel.sh reads signers only through the helper, ready before the build',
+          not calls and '. "$WL/image/secureboot/module-signer.sh"' in script and
+          script.index('\nmodule_signer_ready\n') < script.index('sh tools/build-kernel.sh dev') and
+          script.count("module_signed ") == 2, '; '.join(calls))
 
 
 if __name__ == '__main__':

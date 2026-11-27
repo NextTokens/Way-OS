@@ -13,7 +13,7 @@ export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/ru
 export PYTHONDONTWRITEBYTECODE=1
 case "${1:-}" in
 uki)
-    export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot$suffix}
+    export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot-debian}
     mkdir -p "$TMPDIR"
     . "$WL/image/secureboot/keys.sh"
     secureboot_keys

@@ -19,7 +19,11 @@ steps and then only the drop-in's, which is read back from the disk, root-owned 
 source's bytes; a value other than 1, 0 or empty is refused before the disk is touched. No file
 outside tests/ and docs/ names the drop-in or the switch (the image builds never see it), status
 lines add no console fault, and a power-off that did not end fails with the same line either way.
+The hang probe switch (WL_WALK_HANG_PROBE, hang_probe_cases): the same for its sysctl drop-in, both
+switches together, install() refusing a bad value of either before it makes the target, and the
+SysRq keys sent through a stand-in QMP on a power-off that did not end, with the switch on, only.
 """
+import contextlib
 import importlib.util
 import os
 from pathlib import Path
@@ -118,6 +122,7 @@ def main():
     ai_setup_cases()
     font_cases()
     shutdown_status_cases()
+    hang_probe_cases()
     print('walk-checks: PASS')
 
 
@@ -303,13 +308,29 @@ FLUSH_STEPS = (
         '/etc/systemd/system/multi-user.target.wants/way-image-flush-at-stop.service',
         '/var/lib/way-image-test/flush-token')]
     + ['qemu-img convert -O qcow2 -S 4k <work>/disk.raw <work>/disk.qcow2'])
+def dropin_steps(source, folder, target, made):
+    """The steps of one drop-in (walk.install_dropin): its folder looked up, made when `made`,
+    the file written root-owned 0644, both read back."""
+    return ([f'debugfs -R stat {folder} <volume>']
+            + ([f'debugfs -w -R mkdir {folder} <volume>']
+               + [f'debugfs -w -R sif {folder} {field} <volume>' for field in ('uid 0', 'gid 0', 'mode 040755')]
+               if made else [])
+            + [f'debugfs -w -R write <root>/tests/way-image/{source} {target} <volume>']
+            + [f'debugfs -w -R sif {target} {field} <volume>' for field in ('uid 0', 'gid 0', 'mode 0100644')]
+            + [f'debugfs -R stat {folder} <volume>', f'debugfs -R stat {target} <volume>',
+               f'debugfs -R cat {target} <volume>'])
+
+
 DROPIN = '/etc/systemd/system.conf.d/way-walk-shutdown-status.conf'
-MKDIR_STEPS = ['debugfs -w -R mkdir /etc/systemd/system.conf.d <volume>'] + [
-    f'debugfs -w -R sif /etc/systemd/system.conf.d {field} <volume>' for field in ('uid 0', 'gid 0', 'mode 040755')]
-DROPIN_STEPS = ([f'debugfs -w -R write <root>/tests/way-image/shutdown-status.conf {DROPIN} <volume>']
-                + [f'debugfs -w -R sif {DROPIN} {field} <volume>' for field in ('uid 0', 'gid 0', 'mode 0100644')]
-                + ['debugfs -R stat /etc/systemd/system.conf.d <volume>', f'debugfs -R stat {DROPIN} <volume>',
-                   f'debugfs -R cat {DROPIN} <volume>'])
+PROBE = '/etc/sysctl.d/zz-way-walk-hang-probe.conf'
+
+
+def status_steps(made):
+    return dropin_steps('shutdown-status.conf', '/etc/systemd/system.conf.d', DROPIN, made)
+
+
+def probe_steps(made):
+    return dropin_steps('hang-probe.conf', '/etc/sysctl.d', PROBE, made)
 # What systemd shows with the drop-in (StatusUnitFormat=combined), as written to the console.
 STATUS_LINES = ('\x1b[0;1;37mWelcome to \x1b[0m\x1b[1mWayLinux 0.1\x1b[0m!\r\n'
                 '[\x1b[0;32m  OK  \x1b[0m] Started \x1b[0;1;39mway-w1-harmless.service\x1b[0m - Harmless unit.\r\n'
@@ -349,9 +370,28 @@ def private_disk(folder, tree):
     return disk
 
 
-def flush_steps(disk, environment):
-    """Run the walk's install_flush_at_stop on `disk` with WL_WALK_SHUTDOWN_STATUS as given (None:
-    unset); every program it ran, its paths named as in FLUSH_STEPS."""
+SWITCHES = ('WL_WALK_SHUTDOWN_STATUS', 'WL_WALK_HANG_PROBE')
+
+
+@contextlib.contextmanager
+def switches(status=None, probe=None):
+    """WL_WALK_SHUTDOWN_STATUS and WL_WALK_HANG_PROBE as given (None: unset), put back after."""
+    saved = {name: os.environ.pop(name, None) for name in SWITCHES}
+    try:
+        for name, value in zip(SWITCHES, (status, probe)):
+            if value is not None:
+                os.environ[name] = value
+        yield
+    finally:
+        for name, value in saved.items():
+            os.environ.pop(name, None)
+            if value is not None:
+                os.environ[name] = value
+
+
+def flush_steps(disk, environment, probe=None):
+    """Run the walk's install_flush_at_stop on `disk` with WL_WALK_SHUTDOWN_STATUS as given and
+    WL_WALK_HANG_PROBE as `probe` (None: unset); every program it ran, named as in FLUSH_STEPS."""
     from unittest import mock  # pylint: disable=import-outside-toplevel
     real = subprocess.run
     steps = []
@@ -361,16 +401,8 @@ def flush_steps(disk, environment):
         line = line.replace(work, '<work>').replace(str(disk), '<disk>').replace(str(ROOT), '<root>')
         steps.append(re.sub(r' <work>/disk\.raw\?offset=\d+$', ' <volume>', line))
         return real(argv, *args, **kwargs)
-    saved = os.environ.pop('WL_WALK_SHUTDOWN_STATUS', None)
-    try:
-        if environment is not None:
-            os.environ['WL_WALK_SHUTDOWN_STATUS'] = environment
-        with mock.patch.object(walk.subprocess, 'run', side_effect=spy):
-            walk.install_flush_at_stop(disk)
-    finally:
-        os.environ.pop('WL_WALK_SHUTDOWN_STATUS', None)
-        if saved is not None:
-            os.environ['WL_WALK_SHUTDOWN_STATUS'] = saved
+    with switches(environment, probe), mock.patch.object(walk.subprocess, 'run', side_effect=spy):
+        walk.install_flush_at_stop(disk)
     return steps
 
 
@@ -426,14 +458,13 @@ def shutdown_status_cases():
             check(f'shutdown status off ({name}): the flush unit is there, the drop-in and its folder are not',
                   'Type: regular' in files[FLUSH_UNIT][0] and 'Inode:' not in files[DROPIN][0]
                   and 'Inode:' not in files['/etc/systemd/system.conf.d'][0])
-        for name, tree, extra in (('no folder', bare, MKDIR_STEPS), ('folder there', held, [])):
+        for name, tree, extra in (('no folder', bare, True), ('folder there', held, False)):
             run = folder / ('on-' + name.replace(' ', '-'))
             run.mkdir()
             disk = private_disk(run, tree)
             _, before = disk_files(disk, run)
             steps = flush_steps(disk, '1')
-            wanted = (FLUSH_STEPS[:-1] + ['debugfs -R stat /etc/systemd/system.conf.d <volume>'] + extra
-                      + DROPIN_STEPS + FLUSH_STEPS[-1:])
+            wanted = FLUSH_STEPS[:-1] + status_steps(extra) + FLUSH_STEPS[-1:]
             check(f'shutdown status on ({name}): the steps of the walk before the switch, then the drop-in\'s alone',
                   steps == wanted, '\n'.join(steps))
             files, after = disk_files(disk, run, FLUSH_UNIT, '/etc/systemd/system.conf.d', DROPIN,
@@ -465,7 +496,6 @@ def shutdown_status_cases():
                   and not Path(f'{disk}.flush-stage').exists() and not Path(f'{disk}.flush-token').exists())
         # A power-off that did not end: the same failure line, switch on or off; on, the console's
         # last lines are printed as well.
-        import contextlib  # pylint: disable=import-outside-toplevel
         import io  # pylint: disable=import-outside-toplevel
         class Ended:
             POWEROFF_WAIT = walk.Boot.POWEROFF_WAIT
@@ -475,15 +505,12 @@ def shutdown_status_cases():
         boot.run = run / 'disabled'
         said = {}
         for value in ('0', '1'):
-            os.environ['WL_WALK_SHUTDOWN_STATUS'] = value
             printed = io.StringIO()
             try:
-                with contextlib.redirect_stdout(printed):
+                with switches(value), contextlib.redirect_stdout(printed):
                     walk.Boot.power_pending(boot, len('before the power-off\n'), 'the guest did not power itself off')
             except AssertionError as error:
                 said[value] = (str(error), printed.getvalue())
-            finally:
-                os.environ.pop('WL_WALK_SHUTDOWN_STATUS', None)
         check('shutdown status: a power-off that did not end fails with the same line, switch on or off',
               set(said) == {'0', '1'} and said['0'][0] == said['1'][0] and said['0'][0].startswith(
                   f'the guest did not power itself off within {walk.Boot.POWEROFF_WAIT} s'), str(said))
@@ -507,26 +534,247 @@ def shutdown_status_cases():
     # No image build sees the drop-in: no tracked file outside tests/ and docs/ names it or the
     # switch, and within tests/ only the walks and this test do. The walk writes it in one place,
     # behind the switch, inside the private disk's installer.
-    names = ('shutdown-status.conf', 'WL_WALK_SHUTDOWN_STATUS', 'way-walk-shutdown-status', 'SHUTDOWN_STATUS_')
+    names = ('shutdown-status.conf', 'WL_WALK_SHUTDOWN_STATUS', 'way-walk-shutdown-status', 'SHUTDOWN_STATUS_',
+             'hang-probe.conf', 'WL_WALK_HANG_PROBE', 'way-walk-hang-probe', 'HANG_PROBE_')
     listed = subprocess.run(['git', '-C', str(ROOT), 'ls-files', '-z'], capture_output=True, check=True).stdout
     naming = sorted(name for name in listed.decode().split('\0') if name and (ROOT / name).is_file()
                     and any(word.encode() in (ROOT / name).read_bytes() for word in names))
     allowed = {'tests/way-image/walk.py', 'tests/way-image/walk_checks_test.py', 'tests/way-image/shutdown-status.conf',
-               'tests/way-secureboot/walk.py'}
-    check('shutdown status: no file outside tests/ and docs/ names the drop-in or the switch',
+               'tests/way-image/hang-probe.conf', 'tests/way-secureboot/walk.py'}
+    check('shutdown status and hang probe: no file outside tests/ and docs/ names a drop-in or a switch',
           all(name.startswith('docs/') or name in allowed for name in naming) and set(naming) >= allowed - {
-              'tests/way-image/shutdown-status.conf'}, str(naming))
+              'tests/way-image/shutdown-status.conf', 'tests/way-image/hang-probe.conf'}, str(naming))
     tree = ast.parse((ROOT / 'tests/way-image/walk.py').read_text())
-    callers = sorted({function.name for function in ast.walk(tree) if isinstance(function, ast.FunctionDef)
-                      for node in ast.walk(function) if isinstance(node, ast.Call)
-                      and isinstance(node.func, ast.Name) and node.func.id == 'install_shutdown_status'})
+    calls = [(function.name, node) for function in ast.walk(tree) if isinstance(function, ast.FunctionDef)
+             for node in ast.walk(function) if isinstance(node, ast.Call)
+             and isinstance(node.func, ast.Name) and node.func.id == 'install_dropin']
     installer = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'install_flush_at_stop')
-    guarded = [node for node in ast.walk(installer) if isinstance(node, ast.If)
-               and isinstance(node.test, ast.Name) and node.test.id == 'status'
-               and any(isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
-                       and call.func.id == 'install_shutdown_status' for call in ast.walk(node))]
-    check('shutdown status: the walk writes the drop-in only from the private disk\'s installer, behind the switch',
-          callers == ['install_flush_at_stop'] and len(guarded) == 1, str(callers))
+    guarded = sorted((node.test.id, ast.unparse(node.body[0].value.args[2]))
+                     for node in ast.walk(installer) if isinstance(node, ast.If) and isinstance(node.test, ast.Name)
+                     and len(node.body) == 1 and isinstance(node.body[0], ast.Expr)
+                     and isinstance(node.body[0].value, ast.Call) and getattr(node.body[0].value.func, 'id', '') == 'install_dropin')
+    check('shutdown status and hang probe: each drop-in is written only from the private disk\'s installer, behind its switch',
+          [name for name, _ in calls] == ['install_flush_at_stop'] * 2
+          and guarded == [('probe', 'HANG_PROBE_SOURCE'), ('status', 'SHUTDOWN_STATUS_SOURCE')], str(calls) + str(guarded))
+    source = (ROOT / 'tests/way-image/walk.py').read_text()
+    installer_text = ast.get_source_segment(source, installer)
+    check('shutdown status and hang probe: the installer reads both switches before it makes anything',
+          0 < installer_text.find('status, probe = shutdown_status_on(), hang_probe_on()') < installer_text.find('work.mkdir()'))
+
+
+
+class Guest:
+    """A stand-in guest for a power-off: its QEMU ends at once (`ends`) or never; QMP notes each
+    key chord, the console answers each with a line, and a QMP that `fails` refuses every key."""
+    def __init__(self, log, ends, fails=False):
+        self.log, self.ends, self.fails, self.sent = log, ends, fails, []
+
+    def wait(self, timeout=None):
+        if self.ends:
+            return 0
+        raise subprocess.TimeoutExpired('qemu-system-x86_64', timeout)
+
+    def poll(self):
+        return 0 if self.ends else None
+
+    def keys(self, *keys, hold=20):
+        if self.fails:
+            raise OSError('QMP closed')
+        self.sent.append(keys)
+        with self.log.open('ab') as stream:
+            stream.write(f'[   99.000000] sysrq: key {keys[-1]}\n'.encode())
+
+
+class Ending(walk.Boot):
+    """walk.Boot's own poweroff() and power_pending() on a stand-in guest (Guest): nothing else."""
+    HANG_PROBE_QUIET = .2
+    HANG_PROBE_LIMIT = 1
+
+    def __init__(self, run, ends, fails=False):
+        self.run = run
+        run.mkdir()
+        self.log = run / 'serial.log'
+        self.log.write_bytes(b'wayuser@waylinux:~$ ')
+        self.process = self.qmp = Guest(self.log, ends, fails)
+        self.judged = False
+
+    def flush_limiter(self):
+        pass
+
+    def send(self, line):
+        with self.log.open('ab') as stream:
+            stream.write(line.encode() + b'\n')
+
+    def shot(self, name):
+        pass
+
+    def shutdown_log(self, start):
+        self.judged = True
+
+
+def hang_probe_cases():
+    """The hang probe switch WL_WALK_HANG_PROBE (walk.py's head)."""
+    import ast  # pylint: disable=import-outside-toplevel
+    import io  # pylint: disable=import-outside-toplevel
+    from unittest import mock  # pylint: disable=import-outside-toplevel
+    def check(name, condition, detail=''):
+        if not condition:
+            raise SystemExit(f'walk-checks: FAIL {name} {detail}'.rstrip())
+        print(f'walk-checks: PASS {name}')
+    source = walk.HANG_PROBE_SOURCE.read_bytes()
+    check('hang probe: the drop-in sets kernel.sysrq to 10 (0x2 log level, 0x8 dumps), and nothing else',
+          [line for line in source.decode().splitlines() if line.strip() and not line.startswith('#')]
+          == ['kernel.sysrq = 10'] and walk.HANG_PROBE_DROPIN == PROBE)
+    status = walk.SHUTDOWN_STATUS_SOURCE.read_bytes()
+    folder = Path(tempfile.mkdtemp(prefix='walk-probe-', dir=ROOT / 'local/tmp'))
+    try:
+        bare = folder / 'tree'
+        (bare / 'etc/systemd/system/multi-user.target.wants').mkdir(parents=True)
+        (bare / 'usr/lib').mkdir(parents=True)
+        (bare / 'var/lib').mkdir(parents=True)
+        held = folder / 'tree-held'
+        shutil.copytree(bare, held, symlinks=True)
+        (held / 'etc/systemd/system.conf.d').mkdir()
+        (held / 'etc/sysctl.d').mkdir()
+        (held / 'etc/sysctl.d/10-other.conf').write_text('vm.swappiness = 60\n')
+        for name, value in (('empty', ''), ('0', '0')):
+            run = folder / f'off-{name}'
+            run.mkdir()
+            disk = private_disk(run, bare)
+            steps = flush_steps(disk, None, value)
+            files, _ = disk_files(disk, run, PROBE, '/etc/sysctl.d')
+            check(f'hang probe off ({name}): exactly the steps of the walk before the switches, no drop-in, no folder',
+                  steps == FLUSH_STEPS and 'Inode:' not in files[PROBE][0] and 'Inode:' not in files['/etc/sysctl.d'][0],
+                  '\n'.join(steps))
+        for name, tree, status_value, made in (('alone, no folder', bare, None, True),
+                                               ('with the shutdown status, folders there', held, '1', False)):
+            run = folder / ('on-' + name.replace(' ', '-').replace(',', ''))
+            run.mkdir()
+            disk = private_disk(run, tree)
+            _, before = disk_files(disk, run)
+            steps = flush_steps(disk, status_value, '1')
+            wanted = FLUSH_STEPS[:-1] + (status_steps(False) if status_value else []) + probe_steps(made) + FLUSH_STEPS[-1:]
+            check(f'hang probe on ({name}): the steps of the walk before the switches, then only the drop-ins\'',
+                  steps == wanted, '\n'.join(steps))
+            files, after = disk_files(disk, run, FLUSH_UNIT, '/etc/sysctl.d', PROBE, DROPIN, '/etc/sysctl.d/10-other.conf')
+            stat, data = files[PROBE]
+            check(f'hang probe on ({name}): the drop-in is on the disk, root-owned, 0644, the source\'s bytes',
+                  data == source and 'User:     0' in stat and 'Group:     0' in stat and 'Mode:  0644' in stat, stat[:300])
+            made_stat = files['/etc/sysctl.d'][0]
+            check(f'hang probe on ({name}): its folder is a directory, made root-owned 0755 only when there was none',
+                  'Type: directory' in made_stat and (('User:     0' in made_stat and 'Mode:  0755' in made_stat)
+                                                      if made else 'User:     0' not in made_stat), made_stat[:300])
+            check(f'hang probe on ({name}): the flush unit is there, the EFI and boot partitions are unchanged',
+                  'Type: regular' in files[FLUSH_UNIT][0] and before == after)
+            if status_value:
+                check('hang probe with the shutdown status: both drop-ins, and a sysctl file already there is left as it was',
+                      files[DROPIN][1] == status and files['/etc/sysctl.d/10-other.conf'][1] == b'vm.swappiness = 60\n')
+            else:
+                check('hang probe alone: no shutdown status drop-in', 'Inode:' not in files[DROPIN][0])
+        run = folder / 'refused'
+        run.mkdir()
+        disk = private_disk(run, bare)
+        image = disk.read_bytes()
+        for value in ('yes', 'on', '1 ', '-1'):
+            try:
+                steps, refused = flush_steps(disk, None, value), False
+            except SystemExit as error:
+                steps, refused = [], 'WL_WALK_HANG_PROBE' in str(error)
+            check(f'hang probe {value!r}: refused before the disk is touched',
+                  refused and not steps and disk.read_bytes() == image
+                  and not Path(f'{disk}.flush-stage').exists() and not Path(f'{disk}.flush-token').exists())
+        # install() reads both switches before it makes the target (the review's note).
+        for status_value, probe_value, name in (('yes', None, 'WL_WALK_SHUTDOWN_STATUS'), (None, 'yes', 'WL_WALK_HANG_PROBE')):
+            target = run / 'target.qcow2'
+            ran = []
+            def ran_one(*args, **_kwargs):
+                ran.append(args)
+                raise RuntimeError('install() ran a step before refusing the switch')
+            try:
+                with switches(status_value, probe_value), \
+                        mock.patch.object(walk.subprocess, 'run', side_effect=ran_one), \
+                        mock.patch.object(walk.subprocess, 'check_output', side_effect=ran_one), \
+                        mock.patch.object(walk, 'guest_ui_font', side_effect=ran_one):
+                    walk.install(run / 'no-medium.qcow2', target)
+                refused = False
+            except RuntimeError:
+                refused = False
+            except SystemExit as error:
+                refused = name in str(error)
+            check(f'install(): a bad {name} is refused before anything runs or the target is made',
+                  refused and not ran and not target.exists())
+        # The probe runs on a power-off that did not end, with the switch on, only.
+        said = {}
+        for probe_value in (None, '0', '1'):
+            for ends in (False, True):
+                boot = Ending(folder / f'boot-{probe_value}-{ends}', ends)
+                printed = io.StringIO()
+                error = None
+                with switches(None, probe_value), contextlib.redirect_stdout(printed):
+                    try:
+                        boot.poweroff()
+                    except AssertionError as failure:
+                        error = str(failure)
+                said[probe_value, ends] = (error, boot.qmp.sent, printed.getvalue(), boot)
+        chords = [('alt', 'sysrq', key) for key in ('8', 'w', 'l', 't')]
+        error, sent, printed, boot = said['1', False]
+        kept = boot.run / 'hang-probe.log'
+        check('hang probe on, a power-off that did not end: Alt+SysRq 8, w, l, t, in that order',
+              sent == chords, str(sent))
+        check('hang probe on, a power-off that did not end: the console from the request on is kept, dumps included',
+              kept.exists() and kept.read_bytes().startswith(b'systemctl poweroff\n')
+              and kept.read_bytes().endswith(b'sysrq: key t\n') and f'hang probe: SysRq 8 w l t sent' in printed
+              and boot.log.read_bytes().startswith(b'wayuser@waylinux:~$ '))
+        check('hang probe: a power-off that did not end fails with the same line, switch on, off or unset',
+              error is not None and error == said['0', False][0] == said[None, False][0]
+              and error.startswith(f'the guest did not power itself off within {walk.Boot.POWEROFF_WAIT} s'), str(said))
+        check('hang probe off or unset, a power-off that did not end: no key, nothing kept, nothing printed',
+              all(said[value, False][1] == [] and not (said[value, False][3].run / 'hang-probe.log').exists()
+                  and 'hang probe' not in said[value, False][2] for value in (None, '0')))
+        check('hang probe on or off, a power-off that ended: no key, nothing kept, the shutdown judged',
+              all(said[value, True][0] is None and said[value, True][1] == [] and said[value, True][3].judged
+                  and not (said[value, True][3].run / 'hang-probe.log').exists() for value in (None, '0', '1')))
+        boot = Ending(folder / 'boot-qmp-gone', False, fails=True)
+        printed = io.StringIO()
+        with switches(None, '1'), contextlib.redirect_stdout(printed):
+            try:
+                boot.poweroff()
+                error = None
+            except AssertionError as failure:
+                error = str(failure)
+        check('hang probe: a key QMP refuses ends the probe; the failure line is the same and the console kept',
+              error == said['0', False][0] and 'SysRq 8 not sent' in printed.getvalue()
+              and 'SysRq none sent' in printed.getvalue() and (boot.run / 'hang-probe.log').exists())
+    finally:
+        shutil.rmtree(folder)
+    # Where the walk probes: hang_probe() only from power_pending(), behind the switch, after the
+    # failure line's detail is taken; power_pending() only where a power-off's wait ran out.
+    text = (ROOT / 'tests/way-image/walk.py').read_text()
+    tree = ast.parse(text)
+    boot_class = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'Boot')
+    methods = {node.name: node for node in boot_class.body if isinstance(node, ast.FunctionDef)}
+    def called(node, name):
+        return [call for call in ast.walk(node) if isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Attribute) and call.func.attr == name]
+    probing = sorted(name for name, node in methods.items() if called(node, 'hang_probe'))
+    pending = ast.get_source_segment(text, methods['power_pending'])
+    check('hang probe: only power_pending() probes, behind the switch, after the failure line\'s detail',
+          probing == ['power_pending'] and 0 < pending.find('detail = flush_unit_detail(')
+          < pending.find('if hang_probe_on():\n            # After') < pending.find('self.hang_probe(start)')
+          < pending.find('raise AssertionError'), str(probing))
+    handlers = [handler for node in methods.values() for handler in ast.walk(node)
+                if isinstance(handler, ast.ExceptHandler) and called(handler, 'power_pending')]
+    callers = sorted(name for name, node in methods.items() if called(node, 'power_pending'))
+    check('hang probe: power_pending() is called only where a power-off\'s wait ran out (poweroff, desktop_poweroff)',
+          callers == ['desktop_poweroff', 'poweroff'] and len(handlers) == 2
+          and all(ast.unparse(handler.type) == 'subprocess.TimeoutExpired' for handler in handlers)
+          and sum(len(called(node, 'power_pending')) for node in methods.values()) == 2, str(callers))
+    check('hang probe: the walk still waits POWEROFF_WAIT (60 s) for a power-off', walk.Boot.POWEROFF_WAIT == 60)
+    install = ast.get_source_segment(text, next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                                                and node.name == 'install'))
+    check('install(): both switches are read before the font, the target and image/install.py',
+          0 < install.find('shutdown_status_on()') < install.find('hang_probe_on()') < install.find('UI_FONTS')
+          < install.find("'qemu-img', 'create'") < install.find('image/install.py'))
 
 if __name__ == '__main__':
     main()

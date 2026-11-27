@@ -5,6 +5,8 @@
 WL_WALK_SHUTDOWN_STATUS=1 (a diagnosis, off by default) adds the test-only systemd status drop-in
 to the walk's private installed disks only (tests/way-image/walk.py, install_flush_at_stop;
 docs/interfaces/way-secureboot.md, "Shutdown status"); the power-off limit and the verdict are the same.
+WL_WALK_HANG_PROBE=1 (the same rules) adds a SysRq sysctl drop-in there and, on a power-off that did
+not end, dumps the guest's tasks on the console before the same failure ("Hang probe").
 """
 import importlib.util
 import json

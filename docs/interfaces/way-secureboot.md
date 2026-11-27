@@ -240,6 +240,30 @@ is touched. Status lines start with `[` or spaces and carry no kernel time stamp
 console judge's failure markers and kernel lines, and the brand check before the first login,
 read them as program text; the switch accepts no other console lines.
 
+### Hang probe (a diagnosis, off by default)
+
+`WL_WALK_HANG_PROBE=1` (same values, same walks, same installer and partition check as the
+shutdown status; the two can be on together) makes a power-off that did not end say where the
+guest is stuck. The product kernel allows no SysRq function from the keyboard or the serial
+line (`kernel/configs/way-hardening.config`, `CONFIG_MAGIC_SYSRQ_DEFAULT_ENABLE=0x0`), so the
+switch first adds the test-only sysctl drop-in `tests/way-image/hang-probe.conf` to each private
+installed disk, as `/etc/sysctl.d/zz-way-walk-hang-probe.conf` (last in sysctl.d's order;
+root-owned, 0644, its folder made only when the root has none, read back byte for byte). It sets
+`kernel.sysrq = 10`: the mask's bits 0x2 (the console's log level) and 0x8 (the task, CPU and
+memory dumps), and nothing that kills, syncs, remounts, reboots or powers off. After the serial
+login the walk prints the value the guest runs with (`walk: hang probe: kernel.sysrq is 10`).
+
+Only when the walk's existing 60 s wait for a power-off runs out (`poweroff()`, `desktop_poweroff()`,
+through `power_pending()`), and after the failure line's detail is taken, the walk presses
+Alt+SysRq on the guest's keyboard through QMP with 8 (console log level 8: `quiet` leaves it at
+4, and the dumps print at priority 6), then w (blocked tasks), l (every CPU's backtrace) and t
+(every task), waiting after each until the console has been still for 2 s (30 s at most). It
+keeps the console from the power-off request on as `hang-probe.log` beside `serial.log` (which
+keeps the whole console), prints what it sent, and fails with the same line as without the
+switch. A key QMP refuses ends the probe and changes nothing else. A power-off that ends sends
+no key. It is opt-in rather than always on because the drop-in changes the guest's SysRq mask
+from the product's: a walk without the switch keeps judging the product's setting.
+
 It also waits briefly for the required restart/refusal journal record: completion
 of a systemd job can precede journald draining that unit's stdout.
 No test service or diagnostic payload is installed in the

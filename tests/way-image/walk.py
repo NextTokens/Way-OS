@@ -12,6 +12,13 @@ that systemd shows its status (each unit it starts and stops, by name, and the j
 waits on) on the serial console. Off, the private disk gets exactly what it gets without the
 switch. Neither way does the medium, or any image build, see the drop-in; the power-off limit
 and every verdict are the same (docs/interfaces/way-secureboot.md, "Shutdown status").
+
+WL_WALK_HANG_PROBE=1 (a diagnosis, the same values and rules): the private disks also get the
+test-only sysctl drop-in tests/way-image/hang-probe.conf at HANG_PROBE_DROPIN, which allows the
+SysRq log level and dumps (the product kernel allows no SysRq function), and a power-off that
+did not end within the walk's wait has the guest dump its blocked tasks, every CPU and every
+task on the console through SysRq keys (Boot.hang_probe) before the walk fails with the same
+line ("Hang probe"). A power-off that ends sends nothing.
 """
 import base64
 import hashlib
@@ -372,6 +379,9 @@ class Boot:
         assert not faults, f'the serial console is not the brand\'s: {faults}; see {self.run}'
         print('walk: the serial console speaks the brand (issue, message of the day)', flush=True)
         self.command('id -u')
+        if hang_probe_on():
+            armed = re.search(r'^(\d+)\s*$', self.command('cat /proc/sys/kernel/sysrq', expected=None), re.M)
+            print(f'walk: hang probe: kernel.sysrq is {armed[1] if armed else "unread"} (the drop-in sets 10)', flush=True)
         if hasattr(self, 'setup_choices'):
             ai, agents = ('enabled' if value == 'yes' else 'disabled'
                           for value in self.setup_choices)
@@ -987,7 +997,53 @@ class Boot:
             # The diagnosis's own print (the switch at the module's head); the failure is the same.
             for line in shutdown_status_tail(self.log.read_bytes()[start:].decode(errors='replace')):
                 print(f'{self.run.name}: shutdown status: {line}', flush=True)
+        if hang_probe_on():
+            # After the failure line's detail is taken: the dumps do not change what it says.
+            self.hang_probe(start)
         raise AssertionError(f'{what} within {self.POWEROFF_WAIT} s{detail}')
+
+    # The hang probe (WL_WALK_HANG_PROBE, the module's head): its SysRq keys in order. The
+    # console's log level to 8 first (quiet leaves it at 4, and the dumps are printed at priority
+    # 6), then the blocked tasks, every CPU's backtrace and every task. After each key the probe
+    # waits for the console to stay unchanged HANG_PROBE_QUIET s, HANG_PROBE_LIMIT s at most.
+    HANG_PROBE_KEYS = ('8', 'w', 'l', 't')
+    HANG_PROBE_QUIET = 2
+    HANG_PROBE_LIMIT = 30
+
+    def hang_probe(self, start):
+        """On a power-off that did not end (power_pending), with the switch on only: press
+        Alt+SysRq with each of HANG_PROBE_KEYS on the guest's keyboard through QMP, let the
+        console settle after each, and keep the console from the power-off request on as
+        hang-probe.log beside the serial log (which keeps the whole console). The private disk's
+        sysctl drop-in allows these functions (install_flush_at_stop). A key that cannot be sent
+        (the guest has gone, QMP refuses) ends the probe; it never changes the walk's verdict."""
+        sent = []
+        for key in self.HANG_PROBE_KEYS:
+            if self.process.poll() is not None:
+                break
+            try:
+                self.qmp.keys('alt', 'sysrq', key, hold=100)
+            except (OSError, ValueError, RuntimeError, AttributeError) as error:
+                print(f'{self.run.name}: hang probe: SysRq {key} not sent: {error!r}', flush=True)
+                break
+            sent.append(key)
+            self.console_settles()
+        kept = self.run / 'hang-probe.log'
+        kept.write_bytes(self.log.read_bytes()[start:])
+        print(f'{self.run.name}: hang probe: SysRq {" ".join(sent) or "none"} sent; the console from the '
+              f'power-off request on is kept in {kept}', flush=True)
+
+    def console_settles(self):
+        """Wait until the console has not grown for HANG_PROBE_QUIET s, HANG_PROBE_LIMIT s at most."""
+        deadline = time.monotonic() + self.HANG_PROBE_LIMIT
+        size, since = self.log.stat().st_size, time.monotonic()
+        while time.monotonic() < deadline and self.process.poll() is None:
+            time.sleep(.2)
+            now = self.log.stat().st_size
+            if now != size:
+                size, since = now, time.monotonic()
+            elif time.monotonic() - since >= self.HANG_PROBE_QUIET:
+                return
 
     def poweroff(self):
         self.flush_limiter()
@@ -1131,6 +1187,9 @@ def guest_ui_font(medium, run):
 
 
 def install(medium, target):
+    # The diagnostic switches are read before anything is made: a refused value leaves no target.
+    shutdown_status_on()
+    hang_probe_on()
     if str(medium) not in UI_FONTS:
         UI_FONTS[str(medium)] = guest_ui_font(medium, target.parent)
         if UI_FONTS[str(medium)]:
@@ -1150,37 +1209,51 @@ SHUTDOWN_STATUS_DIR = '/etc/systemd/system.conf.d'
 SHUTDOWN_STATUS_DROPIN = SHUTDOWN_STATUS_DIR + '/way-walk-shutdown-status.conf'
 
 
-def shutdown_status_on():
-    """WL_WALK_SHUTDOWN_STATUS: '1' on; unset, '' or '0' off; any other value is refused."""
-    value = os.environ.get('WL_WALK_SHUTDOWN_STATUS', '')
+# The hang probe's switch (the module's head): its sysctl drop-in's source and place on the
+# private disk. "zz-" puts it last in sysctl.d's order (every folder's files by name), so no
+# earlier file sets kernel.sysrq after it.
+HANG_PROBE_SOURCE = ROOT / 'tests/way-image/hang-probe.conf'
+HANG_PROBE_DIR = '/etc/sysctl.d'
+HANG_PROBE_DROPIN = HANG_PROBE_DIR + '/zz-way-walk-hang-probe.conf'
+
+
+def switch_on(name):
+    """A walk's diagnostic switch: '1' on; unset, '' or '0' off; any other value is refused."""
+    value = os.environ.get(name, '')
     if value not in ('', '0', '1'):
-        raise SystemExit(f'walk: WL_WALK_SHUTDOWN_STATUS is 1 (on) or 0 or unset (off), not {value!r}')
+        raise SystemExit(f'walk: {name} is 1 (on) or 0 or unset (off), not {value!r}')
     return value == '1'
 
 
-def install_shutdown_status(debugfs, volume):
-    """Write the test-only manager drop-in (SHUTDOWN_STATUS_SOURCE) into the private disk's root
-    volume, root-owned and 0644, making its folder (root-owned, 0755) only when the root has none,
-    and read both back: the drop-in must be there with exactly the source's bytes."""
+def shutdown_status_on():
+    """WL_WALK_SHUTDOWN_STATUS (switch_on)."""
+    return switch_on('WL_WALK_SHUTDOWN_STATUS')
+
+
+def hang_probe_on():
+    """WL_WALK_HANG_PROBE (switch_on)."""
+    return switch_on('WL_WALK_HANG_PROBE')
+
+
+def install_dropin(debugfs, volume, source, folder, target):
+    """Write one test-only drop-in (`source`) into the private disk's root volume as `target`,
+    root-owned and 0644, making its `folder` (root-owned, 0755) only when the root has none, and
+    read both back: the drop-in must be there with exactly the source's bytes."""
     def stat(path):
         return subprocess.run([str(debugfs), '-R', f'stat {path}', volume], capture_output=True, text=True, check=True)
     commands = []
-    if 'Inode:' not in stat(SHUTDOWN_STATUS_DIR).stdout:
-        commands += [f'mkdir {SHUTDOWN_STATUS_DIR}', f'sif {SHUTDOWN_STATUS_DIR} uid 0',
-                     f'sif {SHUTDOWN_STATUS_DIR} gid 0', f'sif {SHUTDOWN_STATUS_DIR} mode 040755']
-    commands += [f'write {SHUTDOWN_STATUS_SOURCE} {SHUTDOWN_STATUS_DROPIN}',
-                 f'sif {SHUTDOWN_STATUS_DROPIN} uid 0', f'sif {SHUTDOWN_STATUS_DROPIN} gid 0',
-                 f'sif {SHUTDOWN_STATUS_DROPIN} mode 0100644']
+    if 'Inode:' not in stat(folder).stdout:
+        commands += [f'mkdir {folder}', f'sif {folder} uid 0', f'sif {folder} gid 0', f'sif {folder} mode 040755']
+    commands += [f'write {source} {target}', f'sif {target} uid 0', f'sif {target} gid 0', f'sif {target} mode 0100644']
     for command in commands:
         subprocess.run([str(debugfs), '-w', '-R', command, volume], check=True, capture_output=True)
-    folder = stat(SHUTDOWN_STATUS_DIR).stdout
-    assert 'Inode:' in folder and 'Type: directory' in folder, (SHUTDOWN_STATUS_DIR, folder[:300])
-    result = stat(SHUTDOWN_STATUS_DROPIN).stdout
+    made = stat(folder).stdout
+    assert 'Inode:' in made and 'Type: directory' in made, (folder, made[:300])
+    result = stat(target).stdout
     assert 'Inode:' in result and 'User:     0' in result and 'Group:     0' in result \
-        and 'Mode:  0644' in result, (SHUTDOWN_STATUS_DROPIN, result[:300])
-    written = subprocess.run([str(debugfs), '-R', f'cat {SHUTDOWN_STATUS_DROPIN}', volume],
-                             capture_output=True, check=True).stdout
-    assert written == SHUTDOWN_STATUS_SOURCE.read_bytes(), f'{SHUTDOWN_STATUS_DROPIN} is not the source\'s bytes'
+        and 'Mode:  0644' in result, (target, result[:300])
+    written = subprocess.run([str(debugfs), '-R', f'cat {target}', volume], capture_output=True, check=True).stdout
+    assert written == source.read_bytes(), f'{target} is not the source\'s bytes'
 
 
 def shutdown_status_tail(console, count=40):
@@ -1198,7 +1271,7 @@ def install_flush_at_stop(disk):
     remove the profile way-walk-flush-<token>, an audited refusal, so that copies dropped up to
     then are said in the boot's journal. The token is kept beside the disk (flush_token_of);
     desktop_poweroff() requires the record in the export. A fresh disk, a fresh token."""
-    status = shutdown_status_on()
+    status, probe = shutdown_status_on(), hang_probe_on()
     token = secrets.token_hex(8)
     work = Path(f'{disk}.flush-stage')
     shutil.rmtree(work, ignore_errors=True)
@@ -1231,7 +1304,9 @@ def install_flush_at_stop(disk):
             result = subprocess.run([str(debugfs), '-R', f'stat {path}', volume], capture_output=True, text=True, check=True)
             assert 'Inode:' in result.stdout and ('User:     0' in result.stdout or path == link), (path, result.stdout[:300])
         if status:
-            install_shutdown_status(debugfs, volume)
+            install_dropin(debugfs, volume, SHUTDOWN_STATUS_SOURCE, SHUTDOWN_STATUS_DIR, SHUTDOWN_STATUS_DROPIN)
+        if probe:
+            install_dropin(debugfs, volume, HANG_PROBE_SOURCE, HANG_PROBE_DIR, HANG_PROBE_DROPIN)
         if disk_layout(raw) != layout or any(partition_digest(raw, layout[name]) != protected[name]
                                              for name in protected):
             raise ValueError('the shutdown flush unit changed a boot or EFI partition')
@@ -1242,6 +1317,9 @@ def install_flush_at_stop(disk):
         if status:
             print('way-image private disk: test-only shutdown status drop-in installed '
                   f'({SHUTDOWN_STATUS_DROPIN}, WL_WALK_SHUTDOWN_STATUS=1)', flush=True)
+        if probe:
+            print('way-image private disk: test-only hang probe sysctl drop-in installed '
+                  f'({HANG_PROBE_DROPIN}, WL_WALK_HANG_PROBE=1)', flush=True)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

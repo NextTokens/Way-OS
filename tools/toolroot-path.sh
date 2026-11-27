@@ -14,15 +14,21 @@
 # - In a Debian builder guest (tools/builder-guest.sh) PATH is left as it is: the programs there are
 #   Debian's own, of the pinned snapshot, and the tool root is the build machine's, not in the
 #   guest's tree. Off a guest that is decided by shell builtins (the payload's token is not on the
-#   kernel command line); only with the token present does the guest's full test run.
+#   kernel command line); only with the token present, and only when the tree has that file (a
+#   fixture checkout of a test may not), does the guest's full test run, as in
+#   tools/toolroot-select.sh. Every instance carries the token (the clean Debian VM too, whose
+#   steps run here as its ordinary user): the full test (builder_guest_inside) is what tells a
+#   builder guest from any other instance.
 # Sourced once WL is the repository root (env.sh puts the folder first for the scripts that
 # source it); Python scripts use tools/toolroot_path.py. Not run. Shell builtins only, off a guest.
 toolroot_path_guest=
 if read -r toolroot_path_cmdline < /proc/cmdline 2>/dev/null; then
     case " $toolroot_path_cmdline " in
     *" way.payload "* | *" way.payload="*)
-        . "$WL/tools/builder-guest.sh"
-        ! builder_guest_inside "$WL/tools" || toolroot_path_guest=1 ;;
+        if [ -f "$WL/tools/builder-guest.sh" ]; then
+            . "$WL/tools/builder-guest.sh"
+            ! builder_guest_inside "$WL/tools" || toolroot_path_guest=1
+        fi ;;
     esac
 fi
 if [ -z "$toolroot_path_guest" ]; then

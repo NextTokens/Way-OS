@@ -101,7 +101,7 @@ toolroot_in_builder_guest() {
         *) return 1 ;;
     esac
     . "$WL/tools/builder-guest.sh"
-    builder_guest_inside
+    builder_guest_inside "$WL/tools"
 }
 
 toolroot_select() {

@@ -10,14 +10,22 @@ after env and its options, export or flock) are the three approved ones (WL_KERN
 WAY_SECUREBOOT_MODE, WL_TOOLS_TEST_SCRATCH) or one a document gives as part of a command, whole and
 text for text (`<NAME>=<value>` in docs/interfaces/*.md, a tests/**/README.md or a test script's
 usage header); every `sh <path>` and `python3 <path>` it runs from the checkout, after those
-prefixes, is a tracked file.
+prefixes, is a tracked file. The order: no step uses what a later step makes (ORDER, below): the
+instance base disk (tools/instance/prepare.sh) before any step that builds a kernel or boots a
+guest; a layer (WL_INSTANCE_COMMIT=<name>) before a step that boots on it (WL_INSTANCE_BASE=<name>);
+an image (image/build.sh, image/secureboot/build.sh, services/agentic/image.sh) before a step that
+names its output folder or the variable that names it (WL_IMAGE_OUT, WL_SECUREBOOT_OUT,
+WL_AGENTIC_IMAGE_OUT). A step uses a thing when its command, or the text of a script it runs from
+the checkout or of a script that one names (their lines that are not comments), names it; a host
+test (HOST_TEST: a *_test.py, *-test.sh or selftest script, which runs stand-ins) uses nothing.
 
     python3 -I -B tests/way-debvm/lists.py <tree> [--mutate <case>]
 
 --mutate <case> checks a copy of the lists changed by one fault (the host test expects each to be
 refused): no-caller, missing-word, forbidden-package, builder-set, unknown-assignment,
 undocumented-value, partial-value, env-assignment, env-ignore, env-double-dash, locked-env,
-env-split, env-split-quote, flock-wait, toolchain-set, missing-script, locked-missing-script, duplicate-step.
+env-split, env-split-quote, flock-wait, toolchain-set, missing-script, locked-missing-script, duplicate-step,
+order-base, order-layer, order-image, order-secureboot, order-agentic, order-script.
 """
 import os
 import re
@@ -166,7 +174,125 @@ def steps(tree, text, tracked):
     return faults
 
 
+# What a step makes and how a later step is seen to use it. GUEST: the entry points that build a
+# kernel or boot a guest, every one of which needs the instance base disk (the builder guest boots
+# on it). IMAGES: the script that makes an image, and the output folder its users name.
+BASE_MAKER = 'tools/instance/prepare.sh'
+GUEST = re.compile(r'tools/(kernel-variant|build-kernel|build-kernel-guest|run-vm|instance/run-instance)\.sh'
+                   r'|image/build\.sh|image/secureboot/build[a-z-]*\.sh|kernel_out ')
+IMAGES = {'image/build.sh': ('local/build/way-image-debian', 'WL_IMAGE_OUT'),
+          'image/secureboot/build.sh': ('local/build/way-secureboot-debian', 'WL_SECUREBOOT_OUT'),
+          'services/agentic/image.sh': ('local/build/way-agentic/image', 'WL_AGENTIC_IMAGE_OUT')}
+# A host test by the tree's naming (a *_test.py, a *-test.sh, a selftest.sh or .py): it runs
+# stand-ins in a fixture of its own and uses none of what the steps make, though its text names it.
+HOST_TEST = re.compile(r'(?:^|/)(?:[A-Za-z0-9_-]+_test\.py|[A-Za-z0-9_-]+-test\.sh|selftest\.(?:sh|py))')
+NAMED = re.compile(r'(?<![A-Za-z0-9_.-])((?:tests|hosttests|tools|image|services|desktop)/[A-Za-z0-9_.-]+'
+                   r'(?:/[A-Za-z0-9_.-]+)*\.(?:sh|py))')
+LAYER_MADE = re.compile(r'(?<![A-Za-z0-9_])WL_INSTANCE_COMMIT=([A-Za-z0-9._-]+)')
+LAYER_USED = re.compile(r'(?<![A-Za-z0-9_])WL_INSTANCE_BASE(?:=|:-|=\$\{WL_INSTANCE_BASE:-)([A-Za-z0-9._-]+)')
+
+
+def scripts(command):
+    """The files a command runs from the checkout by sh or python3, after its prefixes."""
+    found = []
+    for part in re.split(r'&&|\|\||;|\|', command):
+        try:
+            words = shlex.split(part)
+        except ValueError:
+            continue
+        while words and (words[0] in ('env', 'export', 'flock', 'mkdir') or
+                         re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*=.*', words[0]) or words[0].startswith('-')):
+            head = words.pop(0)
+            if head == 'flock':
+                while words and words[0].startswith('-'):
+                    words.pop(0)
+                words = words[1:]
+        if len(words) >= 2 and words[0] in ('sh', 'python3'):
+            script = next((w for w in words[1:] if not w.startswith('-')), '')
+            if script and not script.startswith('/'):
+                found.append(script)
+    return found
+
+
+def lines_of(tree, script):
+    try:
+        with open(os.path.join(tree, script), encoding='utf-8', errors='replace') as handle:
+            return [line for line in handle if not line.lstrip().startswith('#')]
+    except OSError:
+        return []
+
+
+def text_of(tree, command):
+    """The command, the lines that are not comments of every script it runs, and those of every
+    script of the checkout that such a script names (one level more: a runner and its walk)."""
+    parts, seen = [command], set()
+    for script in scripts(command):
+        own = lines_of(tree, script)
+        parts.extend(own)
+        seen.add(script)
+        for named in sorted(set(NAMED.findall(''.join(own))) - seen):
+            seen.add(named)
+            parts.extend(lines_of(tree, named))
+    return '\n'.join(parts)
+
+
+def order(tree, text):
+    """Each fault: a step that uses what only a later step makes (or what no step makes before it)."""
+    faults, rows = [], []
+    for number, line in enumerate(text.splitlines(), 1):
+        if line.strip() and not line.startswith('#') and '\t' in line:
+            name, command = line.split('\t', 1)
+            rows.append((number, name, command, text_of(tree, command), scripts(command)))
+    base_at = next((i for i, row in enumerate(rows) if BASE_MAKER in row[4]), None)
+    made = {}
+    for i, (number, name, command, body, run) in enumerate(rows):
+        if run and all(HOST_TEST.fullmatch(script) or HOST_TEST.search(script) for script in run):
+            continue
+        if BASE_MAKER not in run and GUEST.search(body) and (base_at is None or i < base_at):
+            faults.append(f'steps.tsv:{number}: {name} builds a kernel or boots a guest before the instance '
+                          f'base disk is made ({BASE_MAKER}' + (f', the step {rows[base_at][1]})' if base_at is not None else ')'))
+        for layer in LAYER_USED.findall(body):
+            if layer in made or any(layer in LAYER_MADE.findall(r[2]) for r in rows[i + 1:]):
+                if layer not in made:
+                    later = next(r[1] for r in rows[i + 1:] if layer in LAYER_MADE.findall(r[2]))
+                    faults.append(f'steps.tsv:{number}: {name} boots on the layer {layer}, which the later step {later} makes')
+        for layer in LAYER_MADE.findall(command):
+            made.setdefault(layer, name)
+        for maker, (folder, variable) in IMAGES.items():
+            if maker in run and variable + '=' not in command:
+                made.setdefault(folder, name)
+            elif (folder in body or re.search(r'(?<![A-Za-z0-9_])' + variable + r'(?![A-Za-z0-9_])', body)) \
+                    and folder not in made:
+                later = next((r[1] for r in rows[i + 1:] if maker in r[4]), None)
+                if later:
+                    faults.append(f'steps.tsv:{number}: {name} uses {folder}, which the later step {later} makes')
+    return faults
+
+
+def move(stext, name, after):
+    """steps.tsv with the step <name> moved to just after the step <after>."""
+    lines = stext.splitlines(keepends=True)
+    line = next(item for item in lines if item.startswith(name + '\t'))
+    lines.remove(line)
+    at = next(i for i, item in enumerate(lines) if item.startswith(after + '\t'))
+    lines.insert(at + 1, line)
+    return ''.join(lines)
+
+
 def mutate(case, plist, stext):
+    if case == 'order-base':
+        return plist, move(stext, 'instance-base', 'instance-kernel')
+    if case == 'order-layer':
+        return plist, move(stext, 'desktop-layer', 'desktop-check')
+    if case == 'order-image':
+        return plist, move(stext, 'image-build', 'image-walk')
+    if case == 'order-secureboot':
+        return plist, move(stext, 'secureboot-build', 'secureboot-walk')
+    if case == 'order-agentic':
+        return plist, move(stext, 'agentic-build', 'agentic-seats')
+    if case == 'order-script':
+        # A use seen only in the script's text: tests/way-phrase/run.sh names the image's folder.
+        return plist, move(stext, 'image-build', 'phrase-run')
     if case == 'no-caller':
         return plist + 'make make tools/no-such-file.sh\n', stext
     if case == 'missing-word':
@@ -217,7 +343,7 @@ def main():
     import subprocess
     tracked = set(subprocess.run(['git', '-C', tree, 'ls-files', '-z'], check=True,
                                  capture_output=True).stdout.decode().split('\0'))
-    faults = packages(tree, plist) + steps(tree, stext, tracked)
+    faults = packages(tree, plist) + steps(tree, stext, tracked) + order(tree, stext)
     for fault in faults:
         print(f'lists: {fault}')
     return 1 if faults else 0

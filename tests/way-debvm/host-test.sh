@@ -41,6 +41,19 @@ for case in no-caller missing-word forbidden-package builder-set unknown-assignm
         ok "lists.py refuses the case $case"
     fi
 done
+# ... and the order: each case moves one step to after a step that uses what it makes, and is
+# refused with a line naming that user (not for some other fault).
+for pair in order-base:instance-kernel order-layer:desktop-check order-image:image-walk \
+    order-secureboot:secureboot-walk order-agentic:agentic-walk order-script:seats-walk; do
+    case=${pair%%:*} user=${pair#*:}
+    if ! python3 -I -B tests/way-debvm/lists.py "$WL" --mutate "$case" > "$T/lists-$case.out" 2>&1 &&
+        grep -q "^lists: steps.tsv:[0-9]*: $user " "$T/lists-$case.out" &&
+        ! grep -v -q -e ' before the instance base disk is made ' -e ', which the later step ' "$T/lists-$case.out"; then
+        ok "lists.py refuses the order case $case, naming $user"
+    else
+        cat "$T/lists-$case.out"; bad "lists.py refuses the order case $case, naming $user"
+    fi
+done
 
 # 3. The input checks of tools/debvm/common.sh, on stand-ins.
 (
@@ -466,6 +479,216 @@ if [ "$(cat "$R4/asked" 2> /dev/null)" = "instance WL_KERNEL_SRC=$R4/linux" ] &&
     ok "the link policy's drain with nothing set asks for the instance variant from linux/"
 else
     { cat "$R4/asked" "$R4/out3" 2> /dev/null || :; }; bad "the link policy's drain with nothing set asks for the instance variant"
+fi
+
+# 10. What the first run B found, each held here (a guest inside a guest is not booted: each case
+# runs the part that decides, on stand-ins).
+F=$T/findings
+mkdir -p "$F"
+# 10a. The nested builder guest's records (tools/kernel-log.allow): the virtio TXQ line passes only
+# with both nested:instance and kernel:debian-image; the invariant TSC's firmware line only on the
+# VM's own boot (debvm-vm); "Unstable clock detected" nowhere (the invariant TSC removes it).
+judge_case() { # <label> <expected status> <record> <scope>...
+    _label=$1 _want=$2
+    printf '%s\n' "$3" > "$F/kernel"
+    shift 3
+    _args=
+    for _s in "$@"; do _args="$_args --scope $_s"; done
+    # shellcheck disable=SC2086  # the scopes are single words
+    _got=0; sh tools/judge-log.sh --kernel "$F/kernel" $_args > "$F/judge.out" 2>&1 || _got=$?
+    if [ "$_got" = "$_want" ]; then ok "the judge: $_label"; else cat "$F/judge.out"; bad "the judge: $_label (status $_got, not $_want)"; fi
+}
+txq='<4>[   43.708788] net enp0s1: Unexpected TXQ (0) queue failure: -5'
+judge_case "the nested builder's TXQ line passes in its scope" 0 "$txq" guest:instance nested:instance kernel:debian-image
+judge_case "the TXQ line fails outside a nested guest" 1 "$txq" guest:instance kernel:debian-image
+judge_case "the TXQ line fails on a nested guest of another kernel" 1 "$txq" guest:instance nested:instance config:way-dev
+judge_case "a TXQ line of another card fails" 1 '<4>[   43.708788] net enp0s2: Unexpected TXQ (0) queue failure: -5' nested:instance kernel:debian-image
+judge_case "a TXQ line of another queue fails" 1 '<4>[   43.708788] net enp0s1: Unexpected TXQ (1) queue failure: -5' nested:instance kernel:debian-image
+judge_case "an unstable clock fails even nested" 1 '<4>[    1.952297] Unstable clock detected, switching default tracing clock to "global"' nested:instance kernel:debian-image
+fw='<4>[    0.000000] [Firmware Bug]: TSC doesn'"'"'t count with P0 frequency!'
+judge_case "the invariant TSC's firmware line passes on the VM's own boot" 0 "$fw" guest:instance debvm-vm kernel:debian-image
+judge_case "the firmware line fails on any other boot" 1 "$fw" guest:instance nested:instance kernel:debian-image
+# 10b. The nested scope's own test (run-instance.sh, instance_nested), on command lines of its own; the runner
+# adds the word from it; demonstrate.sh gives the VM the invariant TSC and its word; boot.sh maps it.
+sed -n '/^instance_nested() {$/,/^}$/p' tools/instance/run-instance.sh > "$F/nested.sh"
+nested_case() { # <label> <expected status> <command line>
+    printf '%s\n' "$3" > "$F/cmdline"
+    _got=0; sh -c '. "$1"; instance_nested "$2"' nested "$F/nested.sh" "$F/cmdline" || _got=$?
+    if [ "$_got" = "$2" ]; then ok "the nested test: $1"; else bad "the nested test: $1 (status $_got)"; fi
+}
+nested_case "an instance's token" 0 'root=PARTUUID=x ro console=ttyS0 way.payload panic=-1'
+nested_case "the token with a value" 0 'console=ttyS0 way.payload=7140'
+nested_case "a longer word is not the token" 1 'console=ttyS0 way.payloadx=1'
+nested_case "a machine with no token" 1 'BOOT_IMAGE=/vmlinuz root=/dev/nvme0n1p2 ro quiet'
+if [ ! -s "$F/nested.sh" ] || sh -c '. "$1"; instance_nested "$2"' nested "$F/nested.sh" "$F/no-such-cmdline"; then
+    bad "the nested test: an unreadable command line is not nested"
+else
+    ok "the nested test: an unreadable command line is not nested"
+fi
+if grep -q -x '! instance_nested || scopes="$scopes --scope nested:instance"' tools/instance/run-instance.sh &&
+    [ -s "$F/nested.sh" ]; then
+    ok "run-instance.sh judges a nested guest with nested:instance"
+else
+    bad "run-instance.sh judges a nested guest with nested:instance"
+fi
+if grep -q '^    WL_VM_INVTSC=1 WL_INSTANCE_SCOPE=debvm-vm \\$' tools/debvm/demonstrate.sh; then
+    ok "run B's VM has the invariant TSC and the word debvm-vm"
+else
+    bad "run B's VM has the invariant TSC and the word debvm-vm"
+fi
+sed -n '/^cpu=host$/,/^esac$/p' tools/instance/boot.sh > "$F/cpu.sh"
+invtsc_case() { # <value> <expected cpu or "refused">
+    _got=$(WL_VM_INVTSC=$1 sh -c 'fail() { echo refused; exit 2; }; . "$1"; echo "$cpu"' cpu "$F/cpu.sh" 2> /dev/null || :)
+    if [ "$_got" = "$2" ]; then ok "boot.sh: WL_VM_INVTSC=$1 gives $2"; else bad "boot.sh: WL_VM_INVTSC=$1 gives $_got, not $2"; fi
+}
+invtsc_case 0 host
+invtsc_case 1 host,+invtsc
+invtsc_case 2 refused
+invtsc_case 'host,+x' refused
+# 10c. The tool root's PATH selection and root selection in an instance that is not a builder guest
+# (tools/toolroot-path.sh, tools/toolroot-select.sh): copies with the kernel command line read from
+# a file of this test. With the token and no tools/builder-guest.sh (a fixture checkout), sourcing
+# works and PATH gets the tool root's folder; with a builder-guest test, its answer decides, and it
+# is asked about the tree's tools folder.
+G=$F/tree
+mkdir -p "$G/tools/toolroot-bin"
+for f in toolroot-path.sh toolroot-select.sh; do
+    sed "s@/proc/cmdline@$F/cmdline@g" "tools/$f" > "$G/tools/$f"
+done
+printf 'console=ttyS0 way.payload=1\n' > "$F/cmdline"
+path_case() { # <label> <expected: tool root first | as is>
+    _got=$(WL=$G PATH=/usr/bin:/bin sh -c '. "$WL/tools/toolroot-path.sh" && printf "%s\n" "$PATH"' 2> "$F/path.err") || _got="failed: $(cat "$F/path.err")"
+    case "$2:$_got" in
+    "tool root first:$G/tools/toolroot-bin:"* | "as is:/usr/bin:/bin") ok "toolroot-path.sh in an instance: $1" ;;
+    *) bad "toolroot-path.sh in an instance: $1 (PATH $_got)" ;;
+    esac
+}
+path_case "a fixture checkout without tools/builder-guest.sh selects the tool root" "tool root first"
+printf 'builder_guest_inside() { echo "$1" > "%s/asked"; return 1; }\n' "$F" > "$G/tools/builder-guest.sh"
+path_case "an instance that is not a builder guest selects the tool root" "tool root first"
+if [ "$(cat "$F/asked" 2> /dev/null)" = "$G/tools" ]; then ok "toolroot-path.sh asks the builder-guest test about the tree's tools"; else bad "toolroot-path.sh asks about $(cat "$F/asked" 2> /dev/null)"; fi
+printf 'builder_guest_inside() { echo "$1" > "%s/asked"; return 0; }\n' "$F" > "$G/tools/builder-guest.sh"
+path_case "a builder guest keeps its PATH" "as is"
+rm -f "$F/asked"
+if WL=$G sh -c '. "$WL/tools/toolroot-select.sh"; toolroot_in_builder_guest' && [ "$(cat "$F/asked" 2> /dev/null)" = "$G/tools" ]; then
+    ok "toolroot-select.sh asks the builder-guest test about the tree's tools"
+else
+    bad "toolroot-select.sh asks the builder-guest test about the tree's tools (asked: $(cat "$F/asked" 2> /dev/null))"
+fi
+rm -f "$G/tools/builder-guest.sh"
+if WL=$G sh -c '. "$WL/tools/toolroot-select.sh"; toolroot_in_builder_guest'; then
+    bad "toolroot-select.sh: no builder guest without tools/builder-guest.sh"
+else
+    ok "toolroot-select.sh: no builder guest without tools/builder-guest.sh"
+fi
+# ... the control: the form of 514897f7 (no check for the file) fails in such a fixture.
+if git cat-file -e 514897f7:tools/toolroot-path.sh 2> /dev/null; then
+    git show 514897f7:tools/toolroot-path.sh | sed "s@/proc/cmdline@$F/cmdline@g" > "$G/tools/toolroot-path.sh"
+    if WL=$G PATH=/usr/bin:/bin sh -c '. "$WL/tools/toolroot-path.sh"' > /dev/null 2>&1; then
+        bad "the control: toolroot-path.sh of 514897f7 fails in a fixture without tools/builder-guest.sh"
+    else
+        ok "the control: toolroot-path.sh of 514897f7 fails in a fixture without tools/builder-guest.sh"
+    fi
+else
+    echo "way-debvm host: note: no commit 514897f7 in this repository; the control of 10c is not run"
+fi
+# 10d. tests/way-recovery/run.sh uki with nothing set (the VM's case): its Secure Boot scratch is the
+# Debian default, not an unset variable; a stand-in keys.sh stops it there.
+K=$F/recovery
+mkdir -p "$K/tests/way-recovery" "$K/image/secureboot"
+cp tests/way-recovery/run.sh "$K/tests/way-recovery/"
+printf 'secureboot_keys() { echo "scratch $TMPDIR"; exit 0; }\n' > "$K/image/secureboot/keys.sh"
+if out=$(env -u WL_SECUREBOOT_SCRATCH -u WL_INSTANCE_DIST sh "$K/tests/way-recovery/run.sh" uki 2>&1) &&
+    [ "$out" = "scratch $(CDPATH= cd -P -- "$K" && pwd)/local/tmp/way-secureboot-debian" ]; then
+    ok "the recovery walk's uki case with nothing set takes the Debian Secure Boot scratch"
+else
+    bad "the recovery walk's uki case with nothing set: $out"
+fi
+if out=$(WL_SECUREBOOT_SCRATCH=$K/given sh "$K/tests/way-recovery/run.sh" uki 2>&1) && [ "$out" = "scratch $K/given" ]; then
+    ok "the recovery walk's uki case takes a given WL_SECUREBOOT_SCRATCH"
+else
+    bad "the recovery walk's uki case with a given scratch: $out"
+fi
+# 10e. The services' scenarios under GNU coreutils (Debian's mkdir, which makes a path's folders by
+# entering each: through /proc/self/cwd it ends in /proc/<pid>). The control shows this mkdir does
+# that; one scenario of the plain build then passes.
+gnu=
+if mkdir --version 2> /dev/null | head -n 1 | grep -q 'GNU coreutils'; then
+    gnu=$PATH
+elif [ -x /usr/bin/gnumkdir ]; then
+    mkdir -p "$F/gnu"
+    ln -s /usr/bin/gnumkdir "$F/gnu/mkdir"
+    gnu=$F/gnu:$PATH
+fi
+if [ -n "$gnu" ]; then
+    mkdir -p "$F/cwd"
+    if (cd "$F/cwd" && PATH=$gnu mkdir -p /proc/self/cwd/x) 2> /dev/null; then
+        bad "the control: GNU mkdir -p through /proc/self/cwd fails"
+    else
+        ok "the control: GNU mkdir -p through /proc/self/cwd fails"
+    fi
+    if PATH=$gnu WL_SERVICE_TEST_ROOT=$F/services sh tests/way-services/run.sh plain s01 > "$F/services.out" 2>&1; then
+        ok "the services' scenario s01 passes under GNU coreutils"
+    else
+        tail -n 8 "$F/services.out"; bad "the services' scenario s01 passes under GNU coreutils"
+    fi
+else
+    echo "way-debvm host: note: no GNU mkdir here; the services case under GNU coreutils is not run"
+fi
+# 10f. Run B's record (tools/debvm/guest-demonstrate.sh, record): the tool root's five MANIFEST files
+# and SEALED with their digests and the fetch summary; every guest-built output's BUILD and MANIFEST,
+# a nested one too; every disk record. A second call adds nothing.
+D=$F/record
+mkdir -p "$D/c/local/toolroot-debian/guest" "$D/c/local/toolroot-debian/kernel-rust" \
+    "$D/c/local/toolroot-debian/host-run" "$D/c/local/toolroot-debian/host-loader" \
+    "$D/c/local/build/kernel-instance-guest" "$D/c/local/build/way-agentic/kernel" \
+    "$D/c/local/build/kernel-host" "$D/c/local/build/instance-debian" "$D/out/toolroot"
+for f in MANIFEST guest/MANIFEST kernel-rust/MANIFEST host-run/MANIFEST host-loader/MANIFEST host-loader/SEALED; do
+    echo "the file $f" > "$D/c/local/toolroot-debian/$f"
+done
+snapshot=$(printf '%04d%02d%02dT%06dZ' 2026 11 18 0)
+echo "fetch-toolroot: snapshot=$snapshot packages=87 root=/x" > "$D/out/toolroot/log"
+for d in kernel-instance-guest way-agentic/kernel; do
+    echo "BUILD of $d" > "$D/c/local/build/$d/.way-guest-built"
+    echo "MANIFEST of $d" > "$D/c/local/build/$d/.way-guest-manifest"
+done
+echo 'a host build' > "$D/c/local/build/kernel-host/vmlinux"
+echo 'base record' > "$D/c/local/build/instance-debian/base-debian-image-x.qcow2.record"
+sed -n '/^record() {$/,/^}$/p' tools/debvm/guest-demonstrate.sh > "$D/record.sh"
+C=$D/c out=$D/out sh -c 'say() { echo "WAY-DEBVM $*"; }; . "$1"; record; record' record "$D/record.sh" > "$D/console" 2>&1 || :
+r=$D/out/record
+if [ "$(wc -l < "$r/toolroot/digests.txt")" = 6 ] && ! grep -q '^missing' "$r/toolroot/digests.txt" &&
+    [ "$(grep -c '^WAY-DEBVM record toolroot ' "$D/console")" = 6 ] &&
+    (cd "$r/toolroot" && awk '{ print $1 "  " $2 }' digests.txt | sha256sum -c --quiet) &&
+    grep -q "^fetch-toolroot: snapshot=$snapshot " "$r/toolroot/fetch-summary.txt" &&
+    [ "$(cat "$r/builds/kernel-instance-guest/BUILD")" = 'BUILD of kernel-instance-guest' ] &&
+    [ "$(cat "$r/builds/way-agentic+kernel/MANIFEST")" = 'MANIFEST of way-agentic/kernel' ] &&
+    [ ! -e "$r/builds/kernel-host" ] && [ -f "$r/disks/base-debian-image-x.qcow2.record" ] &&
+    [ "$(grep -c '^WAY-DEBVM record build ' "$D/console")" = 2 ] &&
+    [ "$(grep -c '^WAY-DEBVM record disk ' "$D/console")" = 1 ]; then
+    ok "run B's record keeps the tool root's manifests and seal, each guest build's record and each disk's, once"
+else
+    cat "$D/console"; ls -R "$r" 2> /dev/null || :; bad "run B's record"
+fi
+
+# 10g. The ask suite's sanitizer variant: the broker the setup service starts (with the service's
+# own environment) loads the tool root's sanitizer runtimes, from a folder of links to those two
+# alone, never the machine's; the plain variant's broker is given nothing.
+A=$F/ask
+if WAY_ASK_SCRATCH=$A sh tests/way-ask/run.sh san > "$F/ask.out" 2>&1; then
+    ok "the ask suite's sanitizer variant passes"
+else
+    tail -n 8 "$F/ask.out"; bad "the ask suite's sanitizer variant passes"
+fi
+w=$(ls -d "$A"/run-* 2> /dev/null | head -n 1)
+broker=$WL/local/build/way-ask/product-san/bin/wayllm-broker
+if [ -n "$w" ] && grep -q "^LD_LIBRARY_PATH=$w/san-runtimes exec $broker " "$w/san/serve/validator" &&
+    trace=$(env -i LD_TRACE_LOADED_OBJECTS=1 LD_LIBRARY_PATH="$w/san-runtimes" "$broker" 2>&1) &&
+    printf '%s\n' "$trace" | grep -q "libasan.so.8 => $w/san-runtimes/libasan.so.8 " &&
+    [ -L "$w/san-runtimes/libasan.so.8" ] && [ "$w/san-runtimes/libasan.so.8" -ef local/toolroot-debian/usr/lib/x86_64-linux-gnu/libasan.so.8 ]; then
+    ok "the sanitizer broker is started on the tool root's libasan"
+else
+    bad "the sanitizer broker is started on the tool root's libasan"
 fi
 
 [ "$fails" -eq 0 ] || { echo "way-debvm host: FAIL ($fails)"; exit 1; }

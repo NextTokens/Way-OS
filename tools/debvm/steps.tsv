@@ -17,10 +17,10 @@
 py313	python3 -I -B /way/payload/py313-check.py .
 toolroot	sh tools/fetch-toolroot.sh
 kernel-source	WL_KERNEL_OFFLINE=1 sh tools/fetch-kernel.sh && git -C linux am -q "$PWD"/kernel/series/*.patch && WL_KERNEL_OFFLINE=1 sh tools/check-series.sh
+instance-base	sh tools/instance/prepare.sh
 variants-selftest	sh tests/way-variants/selftest.sh
 debvm-host-test	sh tests/way-debvm/host-test.sh
 instance-kernel	sh tools/kernel-variant.sh instance
-instance-base	sh tools/instance/prepare.sh
 instance-gate	sh tools/instance/run-instance.sh tools/instance/payloads/gate
 desktop-layer	WL_INSTANCE_NET=1 WL_INSTANCE_COMMIT=desktop WL_VM_SECONDS=1800 sh tools/instance/run-instance.sh tools/instance/payloads/desktop
 desktop-check	WL_INSTANCE_BASE=desktop WL_INSTANCE_DISPLAY=1 WL_VM_MEMORY=4096 sh tools/instance/run-instance.sh tools/instance/payloads/desktop-check

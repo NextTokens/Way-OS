@@ -133,6 +133,7 @@ fi
     [ ! -f "$run/watch.log" ] || cat "$run/watch.log"
     grep -h '^run-instance: ' "$run/runner.log" | tail -n 3
     [ ! -f "$evidence/demo/steps.txt" ] || cat "$evidence/demo/steps.txt"
+    [ ! -f "$evidence/demo/record/toolroot/digests.txt" ] || sed 's/^/toolroot /' "$evidence/demo/record/toolroot/digests.txt"
 } > "$evidence/SUMMARY.txt"
 # The payload's copies of the inputs are this run's alone: removed by their literal folder.
 rm -rf -- "${run:?}/payload/inputs"

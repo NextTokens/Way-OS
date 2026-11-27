@@ -93,6 +93,51 @@ as_user "$out/setup.log" "git config --global user.name 'WayLinux VM' && git con
     cp $P/inputs/linux-*.tar.xz $P/inputs/sha256sums.asc local/downloads/" setup || die "placing the inputs"
 say "checkout main $commit"
 
+# record: what the steps' builds leave on the scratch disk, kept on the results disk as it appears
+# (after every step: the scratch disk does not come back, and a run stopped early keeps what it
+# had). The tool root the toolroot step fetched: its five sections' MANIFEST files (the root's own,
+# guest, kernel-rust, host-run, host-loader) and the loader section's SEALED, each copied with its
+# SHA-256 in toolroot/digests.txt, and the fetch's summary line (snapshot, package and file counts,
+# bytes). The builder's own record of every kernel output built in the builder guest (its
+# .way-guest-built as BUILD, its .way-guest-manifest as MANIFEST, under builds/<output folder>),
+# and the record of every prepared disk (the base, the builder's disk with its pinned tools, the
+# layers). Each new one is named on the console once (WAY-DEBVM record ...).
+record() {
+    _r=$out/record
+    _t=$C/local/toolroot-debian
+    if [ ! -f "$_r/toolroot/digests.txt" ] && [ -f "$_t/MANIFEST" ]; then
+        mkdir -p "$_r/toolroot"
+        for _f in MANIFEST guest/MANIFEST kernel-rust/MANIFEST host-run/MANIFEST host-loader/MANIFEST host-loader/SEALED; do
+            if [ -f "$_t/$_f" ]; then
+                case "$_f" in */*) mkdir -p "$_r/toolroot/${_f%/*}" ;; esac
+                cp "$_t/$_f" "$_r/toolroot/$_f"
+                echo "$(sha256sum < "$_t/$_f" | cut -d ' ' -f 1) $_f"
+            else
+                echo "missing $_f"
+            fi
+        done > "$_r/toolroot/digests.txt"
+        grep -a '^fetch-toolroot: snapshot=' "$out/toolroot/log" 2>/dev/null | tail -n 1 > "$_r/toolroot/fetch-summary.txt"
+        sed 's/^/WAY-DEBVM record toolroot /' "$_r/toolroot/digests.txt"
+    fi
+    find "$C/local/build" -maxdepth 4 -name .way-guest-built -type f 2>/dev/null | LC_ALL=C sort |
+        while IFS= read -r _b; do
+            _d=${_b%/.way-guest-built}
+            _n=$(printf '%s' "${_d#"$C/local/build/"}" | tr '/' '+')
+            if [ -f "$_r/builds/$_n/BUILD" ] && cmp -s "$_b" "$_r/builds/$_n/BUILD"; then continue; fi
+            mkdir -p "$_r/builds/$_n"
+            cp "$_b" "$_r/builds/$_n/BUILD"
+            [ ! -f "$_d/.way-guest-manifest" ] || cp "$_d/.way-guest-manifest" "$_r/builds/$_n/MANIFEST"
+            say "record build $_n $(sha256sum < "$_b" | cut -d ' ' -f 1)"
+        done
+    for _f in "$C"/local/build/instance-debian/*.record; do
+        [ -f "$_f" ] || continue
+        mkdir -p "$_r/disks"
+        cmp -s "$_f" "$_r/disks/${_f##*/}" && continue
+        cp "$_f" "$_r/disks/"
+        say "record disk ${_f##*/}"
+    done
+}
+
 # The steps.
 : > "$out/steps.txt"
 failed=0
@@ -126,6 +171,7 @@ while IFS=$tab read -r name command; do
     [ "$(stat -c %s "$out/$name/log")" -le 33554432 ] || { mv "$out/$name/log" "$W/$name.log"; echo moved > "$out/$name/log-moved"; }
     echo "STEP $name status=$status seconds=$seconds" >> "$out/steps.txt"
     say "STEP $name status=$status seconds=$seconds"
+    record
     [ "$status" -eq 0 ] || failed=$((failed + 1))
     fstrim $W > /dev/null 2>&1 || :
     df -BM --output=size,used,avail $W | awk -v s="$name" 'NR == 2 { print "WAY-DEBVM disk after " s ": size=" $1 " used=" $2 " available=" $3 }'

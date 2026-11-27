@@ -55,13 +55,18 @@ makes it (the package list, `provision.sh` and the base's pins): a change makes 
 
 `steps.tsv` is the demonstration: one step a line, each run by `sh` in the checkout as the VM's
 ordinary user, with nothing of this project set (only the assignments the documents give as part
-of a command). `guest-demonstrate.sh` runs them in order, records each step's command, status,
+of a command). No step uses what a later step makes: the instance base disk before every step that
+builds a kernel or boots a guest, a layer before a step that boots on it, an image before a step
+that names its output (`tests/way-debvm/lists.py`, the order). `guest-demonstrate.sh` runs them in order, records each step's command, status,
 time, verdict lines and log tail, trims the scratch disk after it, and goes on after a failure.
 
 Evidence goes to `local/tmp/debvm/evidence/<layer>/`: `provision/` (run A: `packages.tsv` from
 `dpkg-query -W`, `policy.txt`, `system.txt`, the console) and `demonstrate-<time>/` (run B:
 `SUMMARY.txt`, `demo/steps.txt`, one folder a step, the package record again, compared with run
-A's, the commit and the inputs' digests).
+A's, the commit and the inputs' digests, and `demo/record/`: the tool root fetched in the VM (its
+five sections' MANIFEST files and SEALED with their digests, the fetch's summary), the builder's
+record of each kernel built in the builder guest and the record of each prepared disk, kept after
+every step).
 
 `sh tests/way-debvm/host-test.sh` checks the scripts, the lists and the input checks and stages
 both payloads; it never boots a guest.

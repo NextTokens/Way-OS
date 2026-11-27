@@ -28,6 +28,13 @@ it fetches the image's checksum list from the image's site.
 The guests' network is QEMU's user network, as on every instance; what they fetch is held to the
 snapshot by its signed, pinned indexes and digests, not by a network filter.
 
+Run B's VM has the invariant TSC (`WL_VM_INVTSC=1`, `tools/instance/boot.sh`): its kernel keeps
+the TSC as its clock, so the guests its steps boot get a stable clock; without it each of them
+warns "Unstable clock detected" and fails its judge. Those guests are nested, and the runner judges
+them with the scope `nested:instance` as well (`tools/instance/run-instance.sh`, `instance_nested`); the VM's own boot is
+judged with the word `debvm-vm`. `tools/kernel-log.allow` names the one record each brings, and
+nothing else.
+
 ## Running it
 
 Both runs are heavy guests and take the lane; run B also holds one of the two kernel build slots

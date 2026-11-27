@@ -106,6 +106,7 @@ so that no login prompt lands in the log.
 | `WL_VM_MEMORY`, `WL_VM_CPUS` | 2048 MiB, 4 | Guest size; the process is capped at memory + 1 GiB |
 | `WL_VM_SECONDS` | 300 | Limit for the whole run. Above 120, `run.sh` itself is stopped 60 s earlier (`WAY-TEST exit=124`) so that a hung payload still reports and powers off |
 | `WL_VM_APPEND` | empty | Extra kernel command line |
+| `WL_VM_INVTSC` | 0 | 1 gives the guest the invariant TSC (`-cpu host,+invtsc`), so a guest it boots itself gets a stable clock (the clean Debian VM, `tools/debvm/demonstrate.sh`) |
 | `WL_INSTANCE_RESULTS_SIZE` | 64M | Size of the results disk |
 
 ## Writing a payload

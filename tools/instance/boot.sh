@@ -21,6 +21,9 @@
 #   WL_VM_MEMORY_HEADROOM  MiB the guest's memory scope allows above that, for QEMU itself and
 #                        the page cache of its disks on this machine (default 1024)
 #   WL_VM_CPUS           guest CPUs (default 4)
+#   WL_VM_INVTSC=1       give the guest the invariant TSC (-cpu host,+invtsc): its kernel then
+#                        keeps the TSC as its clock, so the guests it runs itself (an instance VM
+#                        whose steps boot guests: tools/debvm/demonstrate.sh) get a stable clock
 #   WL_VM_SECONDS        time limit for the whole run (default 600)
 #   WL_VM_APPEND         extra kernel command line
 #   WL_INSTANCE_NET=1    give the guest a network card on QEMU's user-mode
@@ -314,7 +317,13 @@ if [ "${WL_INSTANCE_DISPLAY:-0}" = 1 ]; then
     done
     cd "$SOCKETS" || fail "cannot enter the run folder $SOCKETS"
 fi
-set -- qemu-system-x86_64 -name "waylinux-instance-$NAME" -machine q35,accel=kvm -cpu host \
+cpu=host
+case "${WL_VM_INVTSC:-0}" in
+0) ;;
+1) cpu=host,+invtsc ;;
+*) fail "WL_VM_INVTSC is 0 or 1, not ${WL_VM_INVTSC}" ;;
+esac
+set -- qemu-system-x86_64 -name "waylinux-instance-$NAME" -machine q35,accel=kvm -cpu "$cpu" \
     -smp "$CPUS" -m "${MEMORY}M" -nodefaults -no-reboot -display none \
     -device virtio-rng-pci "$@"
 

@@ -101,8 +101,13 @@ echo "debvm: run B of main $(cat "$run/payload/commit") on $layer ($nested)"
 # drive passes 85%, or its use cannot be read, or this script gets TERM, INT or HUP, every process
 # of that session (the runner, its boot pipeline, timeout, QEMU) is stopped and the stop recorded
 # in watch.log; the runner's own exit removes its disks (nothing signals it while it does).
+# The VM has the invariant TSC (WL_VM_INVTSC=1, tools/instance/boot.sh): its kernel keeps the TSC
+# as its clock, so the guests its steps boot get a stable one; without it every one of them warns
+# "Unstable clock detected" and fails its judge. Its own boot is judged with the word debvm-vm too
+# (tools/kernel-log.allow: the one warning the invariant TSC brings, on an AMD processor).
 status=0
 debvm_watched "$run/watch.log" 60 env WL_KERNEL_OUT="$kernel" WL_INSTANCE_BASE="$layer" WL_INSTANCE_NET=1 \
+    WL_VM_INVTSC=1 WL_INSTANCE_SCOPE=debvm-vm \
     WL_PEAK_OVERLAY_MARKER="$run/active-disks" \
     WL_VM_CPUS=12 WL_VM_MEMORY=24576 WL_VM_MEMORY_HEADROOM=3072 WL_INSTANCE_SCRATCH_SIZE=320G \
     WL_INSTANCE_RESULTS_SIZE=12288M WL_VM_SECONDS=216000 \

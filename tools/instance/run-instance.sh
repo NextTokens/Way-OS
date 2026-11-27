@@ -347,6 +347,21 @@ for extra in ${WL_INSTANCE_SCOPE:-}; do
 done
 # The pinned Debian image's own kernel (tools/instance/debian/image-kernel.sh): its own scope.
 [ ! -e "$KERNEL_OUT/.way-image-kernel" ] || scopes="$scopes --scope kernel:debian-image"
+# instance_nested [<command line file>]: true when this machine is itself an instance of this
+# project, that is when its kernel command line (/proc/cmdline; a host case names a file of its
+# own) holds the payload's token as a word, "way.payload" or "way.payload=<value>", as every
+# instance's does (WL_VM_APPEND below). A guest started here is then a guest inside a guest (the
+# steps of tools/debvm/demonstrate.sh, run in its VM), judged with the scope nested:instance as
+# well (tools/kernel-log.allow). The token alone decides; it says nothing about a builder guest
+# (tools/builder-guest.sh decides that). Shell builtins only.
+instance_nested() {
+    read -r instance_nested_line 2>/dev/null < "${1:-/proc/cmdline}" || return 1
+    case " $instance_nested_line " in
+    *" way.payload "* | *" way.payload="*) return 0 ;;
+    esac
+    return 1
+}
+! instance_nested || scopes="$scopes --scope nested:instance"
 if [ -f "$KERNEL_OUT/.way-fragments" ]; then
     while IFS= read -r fragment; do
         scopes="$scopes --scope config:$(basename "$fragment" .config | tr -c 'A-Za-z0-9._+\n-' '_')"

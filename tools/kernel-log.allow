@@ -23,6 +23,12 @@
 #               kernel:debian-image  the boot kernel is the pinned Debian image's own
 #                                    (tools/instance/debian/image-kernel.sh, run-instance.sh):
 #                                    the first builder guest of the guest build chain
+#               nested:instance      the runner itself runs in an instance of this project
+#                                    (run-instance.sh, instance_nested): the guest is
+#                                    nested, a step of the clean Debian VM (tools/debvm)
+#               <word>               a word of WL_INSTANCE_SCOPE (run-instance.sh), its colons
+#                                    rewritten: debvm-vm, the clean Debian VM's own boot
+#                                    (tools/debvm/demonstrate.sh)
 #             Give the tightest scope the message has.
 #   priority: the record's priority, 0 to 4. A record of another priority does not fit. (A
 #             kernel line of the console's tail, whose priority is known only to be 0 to 4,
@@ -96,6 +102,29 @@ reason: A timing warning of Debian's own kernel (the pinned image's, which boots
   more than doubles). Seen at about 14 s and 36 s into builder boots on 2026-11-22 while the host
   was busy. The project's kernels do not print it in this form, so the entry is for that kernel
   alone; the clocksource's actual verdict, "Marking clocksource ... as unstable", stays judged.
+
+entry: debvm-vm-invtsc-p0-frequency
+scope: debvm-vm&kernel:debian-image
+priority: 4
+pattern: \[Firmware Bug\]: TSC doesn't count with P0 frequency!
+reason: The clean Debian VM of run B (tools/debvm/demonstrate.sh) is given the invariant TSC
+  (WL_VM_INVTSC=1, tools/instance/boot.sh), so that its kernel keeps the TSC as its clock and the
+  guests its steps boot get a stable clock (without it each of them warns "Unstable clock
+  detected" and fails). Debian's kernel on an AMD processor then compares the TSC with the
+  processor's P0 frequency, read from a model-specific register QEMU does not give a guest, and
+  says the firmware is at fault, once, at time 0. Not a fault of the project's code, and that one
+  boot only: the VM's own, on the pinned image's kernel.
+
+entry: nested-builder-virtio-txq
+scope: nested:instance&kernel:debian-image
+priority: 4
+pattern: net enp0s1: Unexpected TXQ \(0\) queue failure: -5
+reason: Seen as the last line of every builder guest's power-down inside the clean Debian VM of
+  run B (2026-11-27), after its kernel log was handed over: a guest inside a guest. The virtio
+  network device's transmit queue is reset as the guest powers off, and Debian's driver says one
+  queued packet could not be sent (-EIO). Nothing is sent then; the builder's work is done and
+  judged before it. The guest's own network card (enp0s1) and the pinned image's kernel only,
+  and only in a nested guest; a builder guest on a development machine does not print it.
 
 entry: kunit-rust-workqueue
 scope: config:way-lsm-test

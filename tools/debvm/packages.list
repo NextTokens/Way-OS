@@ -29,6 +29,7 @@ procps ps tools/kernel-variant.sh
 xz-utils xz tools/fetch-kernel.sh
 ca-certificates https tools/fetch-toolroot.py
 e2fsprogs mkfs.ext4 tools/instance/run-instance.sh
+libarchive13t64 libarchive tools/instance/run-instance.sh tools/instance/mk-modules.sh
 zstd zstd tools/check-sources.py tools/bundle-sources.py
 openssh-client ssh-keygen tools/preview/sign tests/way-tools/preview.sh tests/way-tools/publish_check_test.py
 kmod depmod tools/instance/mk-modules.sh

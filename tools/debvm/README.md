@@ -67,7 +67,8 @@ makes it (the package list, `provision.sh` and the base's pins): a change makes 
 ordinary user, with nothing of this project set (only the assignments the documents give as part
 of a command). No step uses what a later step makes: the instance base disk before every step that
 builds a kernel or boots a guest, a layer before a step that boots on it, an image before a step
-that names its output (`tests/way-debvm/lists.py`, the order). `guest-demonstrate.sh` runs them in order, records each step's command, status,
+that names its output, whether the command or a script it runs (however deep) makes or uses it
+(`tests/way-debvm/lists.py`, the order). `guest-demonstrate.sh` runs them in order, records each step's command, status,
 time, verdict lines and log tail, trims the scratch disk after it, and goes on after a failure.
 
 Evidence goes to `local/tmp/debvm/evidence/<layer>/`: `provision/` (run A: `packages.tsv` from

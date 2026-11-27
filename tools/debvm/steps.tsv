@@ -32,7 +32,8 @@ image-services	sh tests/way-image/services.sh
 seats-walk	sh tests/way-seats/run.sh
 seats-admin	sh tests/way-seats/admin-run.sh
 seats-system	sh tests/way-seats/system-run.sh
-# The standard image's further host tests and walks (way-image.md, way-reprobuild.md, way-packages, way-brand).
+# The standard image's further host tests and walks (way-image.md, way-reprobuild.md, way-packages, way-brand;
+# way-phrase comes after the kiosk layer, below).
 image-session-loop	sh tests/way-image/session-loop.sh
 image-walk-checks	python3 tests/way-image/walk_checks_test.py
 image-preview-kernels	python3 tests/way-image/preview_kernels_test.py
@@ -41,7 +42,6 @@ image-audit-check	python3 tests/way-image/audit_check_test.py
 image-product-kernel	python3 tests/way-image/product_kernel_test.py
 packages-run	sh tests/way-packages/run.sh
 brand-run	sh tests/way-brand/run.sh
-phrase-run	sh tests/way-phrase/run.sh
 # The reproducible build (way-reprobuild.md): a second image build and the comparison.
 reprobuild-image	WL_IMAGE_SCRATCH=$PWD/local/tmp/way-reprobuild/image WL_IMAGE_OUT=$PWD/local/build/way-reprobuild sh image/build.sh
 reprobuild	WL_IMAGE_SCRATCH=$PWD/local/tmp/way-reprobuild/image WL_IMAGE_OUT=$PWD/local/build/way-reprobuild sh tests/way-reprobuild/run.sh
@@ -127,6 +127,9 @@ desktop-regressions	sh tests/way-desktop/regressions.sh
 prompt-layer	WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT=way-prompt-cage WL_INSTANCE_NET=1 sh tools/instance/run-instance.sh tools/instance/payloads/way-prompt-prepare
 prompt-provision-layer	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-prompt/provision-layer.sh
 prompt-provision-layer-control	mkdir -p local/locks && flock local/locks/lane-heavy.lock sh tests/way-prompt/provision-layer.sh control
+# The phrase walks (way-reprobuild.md names the suite): after the kiosk layer, which
+# tests/way-phrase/unavailable.py boots on (WL_INSTANCE_BASE=way-prompt).
+phrase-run	sh tests/way-phrase/run.sh
 prompt-build	sh desktop/prompt/build.sh
 prompt-run	sh tests/way-prompt/run.sh
 prompt-desktop-regression	sh tests/way-prompt/desktop-regression.sh

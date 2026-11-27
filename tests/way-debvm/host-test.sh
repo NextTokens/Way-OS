@@ -44,7 +44,8 @@ done
 # ... and the order: each case moves one step to after a step that uses what it makes, and is
 # refused with a line naming that user (not for some other fault).
 for pair in order-base:instance-kernel order-layer:desktop-check order-image:image-walk \
-    order-secureboot:secureboot-walk order-agentic:agentic-walk order-script:seats-walk; do
+    order-secureboot:secureboot-walk order-agentic:agentic-walk order-script:seats-walk \
+    order-script-layer:phrase-run; do
     case=${pair%%:*} user=${pair#*:}
     if ! python3 -I -B tests/way-debvm/lists.py "$WL" --mutate "$case" > "$T/lists-$case.out" 2>&1 &&
         grep -q "^lists: steps.tsv:[0-9]*: $user " "$T/lists-$case.out" &&

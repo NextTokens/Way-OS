@@ -16,8 +16,13 @@ guest; a layer (WL_INSTANCE_COMMIT=<name>) before a step that boots on it (WL_IN
 an image (image/build.sh, image/secureboot/build.sh, services/agentic/image.sh) before a step that
 names its output folder or the variable that names it (WL_IMAGE_OUT, WL_SECUREBOOT_OUT,
 WL_AGENTIC_IMAGE_OUT). A step uses a thing when its command, or the text of a script it runs from
-the checkout or of a script that one names (their lines that are not comments), names it; a host
-test (HOST_TEST: a *_test.py, *-test.sh or selftest script, which runs stand-ins) uses nothing.
+the checkout, of a script that one names, or of any script the step runs however deep (their lines
+that are not comments), names it. A step makes what its command makes and what a script it runs,
+however deep, makes: a layer such a script keeps (WL_INSTANCE_COMMIT=<name>, or a variable of
+that script holding the name), an image maker such a script runs for the default output. A layer
+is read as sh writes it (quoted, a variable's default) or as Python passes it (a string). A host
+test (HOST_TEST: a *_test.py, *-test.sh or selftest script, which runs stand-ins) uses nothing, and
+what it runs is not followed.
 
     python3 -I -B tests/way-debvm/lists.py <tree> [--mutate <case>]
 
@@ -25,7 +30,8 @@ test (HOST_TEST: a *_test.py, *-test.sh or selftest script, which runs stand-ins
 refused): no-caller, missing-word, forbidden-package, builder-set, unknown-assignment,
 undocumented-value, partial-value, env-assignment, env-ignore, env-double-dash, locked-env,
 env-split, env-split-quote, flock-wait, toolchain-set, missing-script, locked-missing-script, duplicate-step,
-order-base, order-layer, order-image, order-secureboot, order-agentic, order-script.
+order-base, order-layer, order-image, order-secureboot, order-agentic, order-script,
+order-script-layer.
 """
 import os
 import re
@@ -188,8 +194,24 @@ IMAGES = {'image/build.sh': ('local/build/way-image-debian', 'WL_IMAGE_OUT'),
 HOST_TEST = re.compile(r'(?:^|/)(?:[A-Za-z0-9_-]+_test\.py|[A-Za-z0-9_-]+-test\.sh|selftest\.(?:sh|py))')
 NAMED = re.compile(r'(?<![A-Za-z0-9_.-])((?:tests|hosttests|tools|image|services|desktop)/[A-Za-z0-9_.-]+'
                    r'(?:/[A-Za-z0-9_.-]+)*\.(?:sh|py))')
-LAYER_MADE = re.compile(r'(?<![A-Za-z0-9_])WL_INSTANCE_COMMIT=([A-Za-z0-9._-]+)')
-LAYER_USED = re.compile(r'(?<![A-Za-z0-9_])WL_INSTANCE_BASE(?:=|:-|=\$\{WL_INSTANCE_BASE:-)([A-Za-z0-9._-]+)')
+# A script of the checkout that a script RUNS (or sources): in sh, a line's `sh`, `python3`, `exec` or
+# `.` before its path (the path as written, or after one variable such as "$WL/"); in Python, a string
+# that is the path alone (`ROOT / 'tools/run-vm.sh'`, `['sh', 'tests/x.sh']`, f'{ROOT}/tools/x.sh').
+SCRIPT_PATH = r'((?:tests|hosttests|tools|image|services|desktop)/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.(?:sh|py))'
+RUN_SH = re.compile(r'(?:^|[\s;&|(`])(?:sh|python3|exec|\.)\s+(?:-[A-Za-z]+\s+)*["\']?'
+                    r'(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/|\./)?' + SCRIPT_PATH + r'(?![A-Za-z0-9_./-])')
+RUN_PY = re.compile(r'[\'"](?:\{[^}\'"]*\}/)?' + SCRIPT_PATH + r'[\'"]')
+# A layer, as a command or a script gives it: `WL_INSTANCE_<KEY>=<name>` (quoted or not, or as the
+# default of a variable: "${WL_PROMPT_LAYER_FROM:-way-prompt-cage}", ${WL_INSTANCE_BASE:-base}) or
+# a variable of that script that holds a name (keep=way-prompt ... WL_INSTANCE_COMMIT="$keep"); in
+# Python, the key given a string (WL_INSTANCE_BASE='way-prompt', 'WL_INSTANCE_BASE': 'x'). A value
+# built at run time ("debpin-$n", $NAME-kept) is no name.
+NAME_END = r'(?=["\'}\s;)|&`\\]|$)'
+SH_LAYER = r'(?<![A-Za-z0-9_])WL_INSTANCE_{key}(?:=|:-)["\']?(?:\$\{[A-Za-z_][A-Za-z0-9_]*:-)?' \
+           r'([A-Za-z0-9._-]+|\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\})' + NAME_END
+PY_LAYER = r'(?<![A-Za-z0-9_])[\'"]?WL_INSTANCE_{key}[\'"]?\s*[=:]\s*[\'"]([A-Za-z0-9._-]+)[\'"]'
+SH_VALUE = re.compile(r'^\s*(?:export\s+|local\s+|readonly\s+)?([A-Za-z_][A-Za-z0-9_]*)=["\']?([A-Za-z0-9._-]+)["\']?\s*(?:;|$)',
+                      re.M)
 
 
 def scripts(command):
@@ -222,9 +244,35 @@ def lines_of(tree, script):
         return []
 
 
+def runs(tree, script):
+    """The scripts of the checkout that a script runs or sources (RUN_SH, RUN_PY), in its own lines."""
+    text = ''.join(lines_of(tree, script))
+    found = RUN_PY.findall(text) if script.endswith('.py') else RUN_SH.findall(text)
+    return [name for name in dict.fromkeys(found) if name != script and os.path.isfile(os.path.join(tree, name))]
+
+
+def executed(tree, command):
+    """Every script a step runs: those of its command, and every one those run, however deep; not
+    into a host test (HOST_TEST), which runs stand-ins of what it names."""
+    seen = list(dict.fromkeys(scripts(command)))
+    frontier = [script for script in seen if not HOST_TEST.search(script)]
+    while frontier:
+        found = []
+        for script in frontier:
+            for name in runs(tree, script):
+                if HOST_TEST.search(name):
+                    continue
+                if name not in seen:
+                    seen.append(name)
+                    found.append(name)
+        frontier = found
+    return seen
+
+
 def text_of(tree, command):
     """The command, the lines that are not comments of every script it runs, and those of every
-    script of the checkout that such a script names (one level more: a runner and its walk)."""
+    script of the checkout that such a script names (one level more: a runner and its walk), and
+    those of every script that the step runs however deep (executed)."""
     parts, seen = [command], set()
     for script in scripts(command):
         own = lines_of(tree, script)
@@ -233,37 +281,89 @@ def text_of(tree, command):
         for named in sorted(set(NAMED.findall(''.join(own))) - seen):
             seen.add(named)
             parts.extend(lines_of(tree, named))
-    return '\n'.join(parts)
+    for script in executed(tree, command):
+        if script not in seen:
+            seen.add(script)
+            parts.extend(lines_of(tree, script))
+    return '\n'.join(parts), sorted(seen)
+
+
+def layers(tree, key, command, files):
+    """The layers (WL_INSTANCE_<key>: COMMIT made, BASE booted on) the command and the files name."""
+    found = [value for value in re.findall(SH_LAYER.replace('{key}', key), command) if not value.startswith('$')]
+    for script in files:
+        text = ''.join(lines_of(tree, script))
+        if script.endswith('.py'):
+            found.extend(re.findall(PY_LAYER.replace('{key}', key), text))
+            continue
+        values = {}
+        for variable, value in SH_VALUE.findall(text):
+            values.setdefault(variable, []).append(value)
+        for value in re.findall(SH_LAYER.replace('{key}', key), text):
+            if value.startswith('$'):
+                found.extend(values.get(value.strip('${}'), []))
+            else:
+                found.append(value)
+    return list(dict.fromkeys(found))
+
+
+def images_made(tree, command, run):
+    """The images a step makes: a maker (IMAGES) its command runs without naming the maker's
+    variable, or one a script it runs runs on a line that does not stage only, the script naming
+    the variable nowhere (a maker given another output is not the default image)."""
+    made = []
+    for maker, (folder, variable) in IMAGES.items():
+        if maker in scripts(command) and variable + '=' not in command:
+            made.append(folder)
+            continue
+        for script in run:
+            if script == maker or script.endswith('.py'):
+                continue
+            text = ''.join(lines_of(tree, script))
+            if re.search(r'(?<![A-Za-z0-9_])' + variable + r'(?![A-Za-z0-9_])', text):
+                continue
+            if any(maker in RUN_SH.findall(line) and '--stage-only' not in line for line in text.splitlines()):
+                made.append(folder)
+                break
+    return made
 
 
 def order(tree, text):
-    """Each fault: a step that uses what only a later step makes (or what no step makes before it)."""
+    """Each fault: a step that uses what only a later step makes (or what no step makes before it).
+    A step makes a layer that its command, or a script it runs however deep, keeps
+    (WL_INSTANCE_COMMIT), and an image as images_made says; it uses a layer that its command or a
+    script it runs or names boots on (WL_INSTANCE_BASE), and an image whose folder or variable they
+    name. What a step makes itself it may use."""
     faults, rows = [], []
     for number, line in enumerate(text.splitlines(), 1):
         if line.strip() and not line.startswith('#') and '\t' in line:
             name, command = line.split('\t', 1)
-            rows.append((number, name, command, text_of(tree, command), scripts(command)))
+            body, files = text_of(tree, command)
+            run = executed(tree, command)
+            rows.append((number, name, command, body, scripts(command), files,
+                         layers(tree, 'COMMIT', command, run), images_made(tree, command, run)))
     base_at = next((i for i, row in enumerate(rows) if BASE_MAKER in row[4]), None)
     made = {}
-    for i, (number, name, command, body, run) in enumerate(rows):
+    for i, (number, name, command, body, run, files, own_layers, own_images) in enumerate(rows):
         if run and all(HOST_TEST.fullmatch(script) or HOST_TEST.search(script) for script in run):
             continue
         if BASE_MAKER not in run and GUEST.search(body) and (base_at is None or i < base_at):
             faults.append(f'steps.tsv:{number}: {name} builds a kernel or boots a guest before the instance '
                           f'base disk is made ({BASE_MAKER}' + (f', the step {rows[base_at][1]})' if base_at is not None else ')'))
-        for layer in LAYER_USED.findall(body):
-            if layer in made or any(layer in LAYER_MADE.findall(r[2]) for r in rows[i + 1:]):
-                if layer not in made:
-                    later = next(r[1] for r in rows[i + 1:] if layer in LAYER_MADE.findall(r[2]))
-                    faults.append(f'steps.tsv:{number}: {name} boots on the layer {layer}, which the later step {later} makes')
-        for layer in LAYER_MADE.findall(command):
+        for layer in layers(tree, 'BASE', command, files):
+            if layer in made or layer in own_layers:
+                continue
+            later = next((r[1] for r in rows[i + 1:] if layer in r[6]), None)
+            if later:
+                faults.append(f'steps.tsv:{number}: {name} boots on the layer {layer}, which the later step {later} makes')
+        for layer in own_layers:
             made.setdefault(layer, name)
         for maker, (folder, variable) in IMAGES.items():
-            if maker in run and variable + '=' not in command:
+            if folder in own_images:
                 made.setdefault(folder, name)
             elif (folder in body or re.search(r'(?<![A-Za-z0-9_])' + variable + r'(?![A-Za-z0-9_])', body)) \
                     and folder not in made:
-                later = next((r[1] for r in rows[i + 1:] if maker in r[4]), None)
+                later = next((r[1] for r in rows[i + 1:] if folder in r[7]), None)
                 if later:
                     faults.append(f'steps.tsv:{number}: {name} uses {folder}, which the later step {later} makes')
     return faults
@@ -293,6 +393,11 @@ def mutate(case, plist, stext):
     if case == 'order-script':
         # A use seen only in the script's text: tests/way-phrase/run.sh names the image's folder.
         return plist, move(stext, 'image-build', 'phrase-run')
+    if case == 'order-script-layer':
+        # Run B's miss: phrase-run back after brand-run, before the kiosk layer. Its use is two
+        # scripts deep (run.sh, unavailable-run.sh, unavailable.py: WL_INSTANCE_BASE='way-prompt'),
+        # and the layer is made inside tests/way-prompt/provision-layer.sh (WL_INSTANCE_COMMIT="$keep").
+        return plist, move(stext, 'phrase-run', 'brand-run')
     if case == 'no-caller':
         return plist + 'make make tools/no-such-file.sh\n', stext
     if case == 'missing-word':

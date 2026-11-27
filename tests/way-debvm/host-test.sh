@@ -531,7 +531,7 @@ if grep -q -x '! instance_nested || scopes="$scopes --scope nested:instance"' to
 else
     bad "run-instance.sh judges a nested guest with nested:instance"
 fi
-if grep -q '^    WL_VM_INVTSC=1 WL_INSTANCE_SCOPE=debvm-vm \\$' tools/debvm/demonstrate.sh; then
+if grep -q '^    WL_VM_INVTSC=1 WL_INSTANCE_SCOPE=debvm-vm WL_VM_APPEND="\$VM_APPEND" \\$' tools/debvm/demonstrate.sh; then
     ok "run B's VM has the invariant TSC and the word debvm-vm"
 else
     bad "run B's VM has the invariant TSC and the word debvm-vm"
@@ -689,6 +689,57 @@ if [ -n "$w" ] && grep -q "^LD_LIBRARY_PATH=$w/san-runtimes exec $broker " "$w/s
     ok "the sanitizer broker is started on the tool root's libasan"
 else
     bad "the sanitizer broker is started on the tool root's libasan"
+fi
+
+# 10h. Run B's VM takes no asynchronous page faults from the host (no-kvmapf; a targeted run's VM
+# panicked on one under host memory pressure), and starts only with its memory and a margin
+# available. The command line: demonstrate.sh gives the runner WL_VM_APPEND="$VM_APPEND", the
+# runner keeps a caller's WL_VM_APPEND, and boot.sh, run here with a stand-in QEMU that records its
+# arguments, ends the guest's -append with it. The memory check on stand-in meminfo files.
+V=$F/vm
+mkdir -p "$V/bin"
+sed -n '/^VM_MEMORY=/,/^MEMORY_MARGIN=/p' tools/debvm/demonstrate.sh > "$V/settings.sh"
+vm_append=$(sh -c '. "$1"; printf "%s" "$VM_APPEND"' settings "$V/settings.sh")
+if [ "$vm_append" = no-kvmapf ] &&
+    grep -q '^    WL_VM_INVTSC=1 WL_INSTANCE_SCOPE=debvm-vm WL_VM_APPEND="\$VM_APPEND" \\$' tools/debvm/demonstrate.sh &&
+    grep -q 'WL_VM_APPEND="way.payload$inner log_buf_len=16M$ENDS ${WL_VM_APPEND:-}"' tools/instance/run-instance.sh; then
+    ok "run B gives its VM no-kvmapf, and the runner keeps it on the guest's command line"
+else
+    bad "run B gives its VM no-kvmapf, and the runner keeps it on the guest's command line ($vm_append)"
+fi
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "%s/argv"\n' "$V" > "$V/bin/qemu-system-x86_64"
+chmod 755 "$V/bin/qemu-system-x86_64"
+: > "$V/disk.qcow2"
+if kernel=$(sh tools/instance/debian/image-kernel.sh 2> "$V/kernel.err") &&
+    PATH=$V/bin:$PATH WL_KERNEL_OUT=$kernel WL_VM_SECONDS=30 WL_VM_APPEND="way.payload log_buf_len=16M $vm_append" \
+        sh tools/instance/boot.sh debvm-host-append "$V/disk.qcow2" "$V/serial.log" > "$V/boot.out" 2>&1 &&
+    sed -n '/^-append$/{n;p;q}' "$V/argv" | grep -q ' way.payload log_buf_len=16M no-kvmapf$'; then
+    ok "boot.sh ends the VM's kernel command line with way.payload and no-kvmapf"
+else
+    { cat "$V/kernel.err" "$V/boot.out" 2> /dev/null || :; }; bad "boot.sh ends the VM's kernel command line with no-kvmapf"
+fi
+memory_case() { # <label> <expected status> <meminfo text>
+    printf '%s\n' "$3" > "$V/meminfo"
+    _got=0; ( . tools/debvm/common.sh; debvm_memory_check 24576 8192 "$V/meminfo" ) > "$V/memory.out" 2>&1 || _got=$?
+    if [ "$_got" = "$2" ]; then ok "the memory check: $1"; else cat "$V/memory.out"; bad "the memory check: $1 (status $_got)"; fi
+}
+memory_case "enough available memory starts" 0 "$(printf 'MemTotal: 75000000 kB\nMemFree: 1000000 kB\nMemAvailable: 33554432 kB')"
+memory_case "less than the VM and its margin is refused" 1 "$(printf 'MemTotal: 75000000 kB\nMemAvailable: 33554431 kB')"
+memory_case "no MemAvailable line is refused" 1 "$(printf 'MemTotal: 75000000 kB\nMemFree: 60000000 kB')"
+memory_case "a malformed MemAvailable is refused" 1 "$(printf 'MemAvailable: lots kB')"
+if ( . tools/debvm/common.sh; debvm_memory_check 24576 8192 "$V/no-such-meminfo" ) 2> "$V/memory.out"; then
+    bad "the memory check: an unreadable meminfo is refused"
+else
+    ok "the memory check: an unreadable meminfo is refused"
+fi
+printf 'MemAvailable: 1048576 kB\n' > "$V/meminfo"
+( . tools/debvm/common.sh; debvm_memory_check 24576 8192 "$V/meminfo" ) 2> "$V/memory.out" || :
+if grep -q '^debvm: the host has 1024 MiB available (MemAvailable), less than the VM.s 24576 MiB and a margin of 8192 MiB (32768 MiB): refused' "$V/memory.out" &&
+    grep -q '^debvm_memory_check "\$VM_MEMORY" "\$MEMORY_MARGIN" /proc/meminfo || exit 1$' tools/debvm/demonstrate.sh &&
+    [ "$(sh -c '. "$1"; echo "$VM_MEMORY $MEMORY_MARGIN"' settings "$V/settings.sh")" = '24576 8192' ]; then
+    ok "demonstrate.sh checks the host's memory for its VM, and the refusal says how much"
+else
+    cat "$V/memory.out"; bad "demonstrate.sh checks the host's memory for its VM"
 fi
 
 [ "$fails" -eq 0 ] || { echo "way-debvm host: FAIL ($fails)"; exit 1; }

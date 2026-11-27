@@ -35,11 +35,21 @@ them with the scope `nested:instance` as well (`tools/instance/run-instance.sh`,
 judged with the word `debvm-vm`. `tools/kernel-log.allow` names the one record each brings, and
 nothing else.
 
+Run B's VM kernel also takes `no-kvmapf` (`WL_VM_APPEND`, set in `demonstrate.sh`): it accepts
+no asynchronous page faults from the host, so a guest page the host has paged out stalls that
+vCPU instead. Without it, a targeted run B on a host under memory pressure (its swap in use, host
+suites beside the VM) ended with the VM's kernel panicking: "Host injected async #PF in kernel
+mode". For the same reason run B refuses to start unless the host's MemAvailable is at least the
+VM's memory (24576 MiB) and a margin of 8192 MiB, for the memory scope's headroom (3072 MiB:
+QEMU itself, its disks' page cache) and the host's own work. Keep other heavy work off the
+machine while run B runs.
+
 ## Running it
 
 Both runs are heavy guests and take the lane; run B also holds one of the two kernel build slots
 for its whole run. Each refuses to start without nested virtualisation, a usable `/dev/kvm`, the
-lane, or with the drive above 75%; run B is ended when the drive passes 85%.
+lane, or with the drive above 75%; run B also without the VM's memory and its margin available
+(below); run B is ended when the drive passes 85%.
 
 ```sh
 # Run A (10-20 min): the layer debvm-host-<digest>, the record of every package and version.

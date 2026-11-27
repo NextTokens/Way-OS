@@ -220,6 +220,24 @@ debvm_under_lane() {
     return 1
 }
 
+# debvm_memory_check <guest MiB> <margin MiB> [<meminfo file>]: the host has at least the guest's
+# memory and the margin available (MemAvailable of /proc/meminfo, or the file a host case names);
+# refused with one line saying how much there is and how much is needed. A guest whose memory the
+# host has to page out meets KVM's asynchronous page faults, and Debian's kernel panicked on one in
+# kernel mode ("Host injected async #PF in kernel mode", a targeted run B under host load).
+debvm_memory_check() {
+    _dmf=${3:-/proc/meminfo}
+    _dma=$(awk '$1 == "MemAvailable:" && $3 == "kB" && $2 ~ /^[0-9]+$/ { print int($2 / 1024); exit }' "$_dmf" 2>/dev/null)
+    case "$_dma" in
+    ''|*[!0-9]*) echo "debvm: the host's available memory cannot be read (MemAvailable in $_dmf): refused" >&2; return 1 ;;
+    esac
+    _dmn=$(( $1 + $2 ))
+    [ "$_dma" -ge "$_dmn" ] || {
+        echo "debvm: the host has $_dma MiB available (MemAvailable), less than the VM's $1 MiB and a margin of $2 MiB ($_dmn MiB): refused; free memory on this machine first" >&2
+        return 1
+    }
+}
+
 # The kept layer of run A, named by what makes it: the package list, the provision step and the
 # base's pins. A change to any of them is a new layer beside the old one.
 debvm_layer() {

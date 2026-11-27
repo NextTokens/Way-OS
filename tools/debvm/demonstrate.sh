@@ -36,6 +36,16 @@ export WL_INSTANCE_DIST
 . "$WL/tools/instance/base.sh"
 . "$WL/kernel/base.env"
 layer=$(debvm_layer)
+# The VM: its memory, the memory scope's headroom above it (QEMU itself, its disks' page cache),
+# and its kernel's extra command line: no-kvmapf, so that the kernel takes no asynchronous page
+# faults from the host (a guest page the host has paged out then stalls the vCPU instead; Debian's
+# kernel panicked on such a fault in kernel mode under host memory pressure). It starts only when
+# the host has the VM's memory and MEMORY_MARGIN MiB more available (the headroom and the host's
+# own work).
+VM_MEMORY=24576
+VM_HEADROOM=3072
+VM_APPEND=no-kvmapf
+MEMORY_MARGIN=8192
 TARBALL=$WL/local/downloads/linux-$WL_KERNEL_VERSION.tar.xz
 SUMS=$WL/local/downloads/sha256sums.asc
 
@@ -76,6 +86,7 @@ nested=$(debvm_nested) || debvm_fail "this machine offers no nested virtualisati
 [ -w /dev/kvm ] || debvm_fail "/dev/kvm is not usable by this user"
 debvm_disk_start
 debvm_under_lane || debvm_fail "the VM is a heavy guest: run it under flock -x $WL/local/locks/lane-heavy.lock"
+debvm_memory_check "$VM_MEMORY" "$MEMORY_MARGIN" /proc/meminfo || exit 1
 [ -f "$INSTANCE_OUT/$layer.qcow2" ] || debvm_fail "no layer $layer: run A first (tools/debvm/make-vm.sh)"
 kernel=$(sh "$WL/tools/instance/debian/image-kernel.sh") || debvm_fail "the pinned image's own kernel could not be taken out of the image"
 
@@ -107,9 +118,9 @@ echo "debvm: run B of main $(cat "$run/payload/commit") on $layer ($nested)"
 # (tools/kernel-log.allow: the one warning the invariant TSC brings, on an AMD processor).
 status=0
 debvm_watched "$run/watch.log" 60 env WL_KERNEL_OUT="$kernel" WL_INSTANCE_BASE="$layer" WL_INSTANCE_NET=1 \
-    WL_VM_INVTSC=1 WL_INSTANCE_SCOPE=debvm-vm \
+    WL_VM_INVTSC=1 WL_INSTANCE_SCOPE=debvm-vm WL_VM_APPEND="$VM_APPEND" \
     WL_PEAK_OVERLAY_MARKER="$run/active-disks" \
-    WL_VM_CPUS=12 WL_VM_MEMORY=24576 WL_VM_MEMORY_HEADROOM=3072 WL_INSTANCE_SCRATCH_SIZE=320G \
+    WL_VM_CPUS=12 WL_VM_MEMORY="$VM_MEMORY" WL_VM_MEMORY_HEADROOM="$VM_HEADROOM" WL_INSTANCE_SCRATCH_SIZE=320G \
     WL_INSTANCE_RESULTS_SIZE=12288M WL_VM_SECONDS=216000 \
     sh "$WL/tools/instance/run-instance.sh" "$run/payload" > "$run/runner.log" 2>&1 || status=$?
 # The runner names its disk folder in active-disks and removes the marker after the folder. A
@@ -129,6 +140,7 @@ fi
 {
     echo "main $(cat "$run/payload/commit")"
     echo "layer $layer"
+    echo "vm memory=$VM_MEMORY headroom=$VM_HEADROOM append=$VM_APPEND invtsc=1"
     echo "run-instance status=$status"
     [ ! -f "$run/watch.log" ] || cat "$run/watch.log"
     grep -h '^run-instance: ' "$run/runner.log" | tail -n 3

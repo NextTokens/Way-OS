@@ -286,8 +286,10 @@ one missing (1).
 sources the recipes read and the kernel's interface headers (no compiled file; it checks), boots
 a Debian instance with the network, installs from the pinned snapshot only (the base's
 package-source step; the runner checks the run's indexes against the pins) `gcc make binutils
-libc6-dev rustc libpam0g-dev libssl-dev zlib1g-dev libzstd-dev libcurl4-openssl-dev`, builds
-every recipe with `CC=gcc` and the Debian folders as parameters, and brings back the files,
+libc6-dev rustc libpam0g-dev libssl-dev libcurl4-openssl-dev`, builds every recipe with
+`CC=gcc`, the Debian folders as parameters and the link words of the image's own build
+(`image/guest-build.sh`: `LINK=dynamic`, and `OPENSSL_ROOT=/usr` for auditlog), and brings back
+the files,
 the logs, the tool versions (`tools.txt`), the compiler's defaults (`defaults.txt`) and four
 probes. On this machine `tests/way-linkpolicy/measured.sh` judges each file against its target
 row and its host expectation. Its last line and status are the measurement's: 0 only when every

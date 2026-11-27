@@ -61,7 +61,7 @@ tests/way-egress/host_test.py	vendor-name	1	mention	B10	fixture
 tests/way-image/purge_plan_test.py	apt	2	mention	B10	fixture
 tests/way-image/purge_plan_test.py	apt-get	1	mention	B10	fixture
 tests/way-kshutdown/guest/kshutdown.c	AF_INET	4	mention	B10	fixture
-tests/way-linkpolicy/guest/run.sh	apt-get	2	guest-pin	linkpolicy	Debian-only guest runs the snapshot step before both installs; the host checks its networked run indexes against archive pins.
+tests/way-linkpolicy/guest/run.sh	apt-get	1	guest-pin	linkpolicy	Debian-only guest runs the snapshot step before its install; the host checks its networked run indexes against archive pins.
 tests/way-packages/selftest.py	apt	1	mention	B10	guard-text
 tests/way-packages/selftest.py	apt-get	1	mention	B10	comment
 tests/way-packages/selftest.py	apt-get	1	mention	way-closefix	guard-text

@@ -12,6 +12,9 @@
 #  2. The policy file is well formed, every recipe of it is built, and no file is left unjudged.
 #  3. The failing cases (cases.py): a file built here that fails each rule, crafted files that
 #     must be refused, malformed policies, and the flag set's own refusals.
+#  4. The Debian measurement's payload (guest/run.sh) calls each recipe with the link words of
+#     the image's own build (recipe_words.py); controls: a copy without LINK=dynamic, and the
+#     payload of 514897f7 (which measured static builds of ten dynamic rows), are refused.
 #
 # Usage: sh tests/way-linkpolicy/run.sh
 #   WL_LINKPOLICY_TEST_SCRATCH  scratch (default local/tmp/way-linkpolicy-test)
@@ -65,5 +68,23 @@ rc=0
 python3 -I tests/way-linkpolicy/cases.py "$S/cases" > "$S/cases.log" 2>&1 || rc=$?
 grep -E '^(FAIL|note)' "$S/cases.log" || true
 check "$rc" "$(tail -n 1 "$S/cases.log")"
+rc=0
+python3 -I tests/way-linkpolicy/recipe_words.py > "$S/recipe-words.log" 2>&1 || rc=$?
+grep '^recipe-words: FAIL' "$S/recipe-words.log" || true
+check "$rc" "the Debian measurement links each recipe as the image build does ($(tail -n 1 "$S/recipe-words.log"))"
+sed 's/ LINK=dynamic//' tests/way-linkpolicy/guest/run.sh > "$S/guest-run-static.sh"
+rc=0
+python3 -I tests/way-linkpolicy/recipe_words.py "$S/guest-run-static.sh" > "$S/recipe-words-control.log" 2>&1 || rc=$?
+[ "$rc" = 1 ] && grep -q '^recipe-words: FAIL prompt: ' "$S/recipe-words-control.log"
+check $? "the control: a measurement without LINK=dynamic is refused"
+if git cat-file -e 514897f7:tests/way-linkpolicy/guest/run.sh 2> /dev/null; then
+    git show 514897f7:tests/way-linkpolicy/guest/run.sh > "$S/guest-run-earlier.sh"
+    rc=0
+    python3 -I tests/way-linkpolicy/recipe_words.py "$S/guest-run-earlier.sh" > "$S/recipe-words-earlier.log" 2>&1 || rc=$?
+    [ "$rc" = 1 ] && grep -q '^recipe-words: 4 of 7 recipes differ$' "$S/recipe-words-earlier.log"
+    check $? "the control: the measurement of 514897f7 is refused (auditlog, agentic, image, prompt)"
+else
+    echo "note: no commit 514897f7 in this repository; its control is not run"
+fi
 echo "way-linkpolicy: $failed failed"
 [ "$failed" -eq 0 ]

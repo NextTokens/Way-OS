@@ -14,7 +14,7 @@ set -u
 here=$(cd "$(dirname "$0")" && pwd)
 results=${WAY_RESULTS:-/way/results}
 work=/var/tmp/way-build
-packages='gcc make binutils libc6-dev rustc libpam0g-dev libssl-dev zlib1g-dev libzstd-dev libcurl4-openssl-dev'
+packages='gcc make binutils libc6-dev rustc libpam0g-dev libssl-dev libcurl4-openssl-dev'
 sh /way/payload/.way-apt-snapshot.sh || exit 1
 apt-get clean
 # shellcheck disable=SC2086  # package names, one word each
@@ -23,22 +23,11 @@ if ! DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $
     echo 'WAY-LINKPOLICY FAILED the compilers did not install'
     exit 1
 fi
-crypto_libs='-l static=crypto -l static=z -l static=zstd'
-# Debian's static OpenSSL may or may not take its entropy from the jitter library; the recipe
-# links it only when the archive's library asks for it.
-if nm /usr/lib/x86_64-linux-gnu/libcrypto.a 2>/dev/null | grep -q ' U jent_'; then
-    if DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libjitterentropy-dev >> "$results/install.log" 2>&1; then
-        packages="$packages libjitterentropy-dev"
-        crypto_libs="$crypto_libs -l static=jitterentropy"
-    else
-        echo 'WAY-LINKPOLICY FAILED libcrypto.a needs the jitter entropy library, which did not install'
-    fi
-fi
 {
     for package in $packages $(dpkg-query -W -f '${source:Package}\n' gcc rustc | sort -u); do
         printf 'package %s %s\n' "$package" "$(dpkg-query -W -f '${Version}' "$package" 2>/dev/null || echo absent)"
     done
-    for package in gcc-14 cpp-14 libgcc-14-dev libstd-rust-dev libc6 libpam0g libssl3t64 libcurl4t64 zlib1g libzstd1; do
+    for package in gcc-14 cpp-14 libgcc-14-dev libstd-rust-dev libc6 libpam0g libssl3t64 libcurl4t64; do
         printf 'package %s %s\n' "$package" "$(dpkg-query -W -f '${Version}' "$package" 2>/dev/null || echo absent)"
     done
     printf 'tool gcc %s\n' "$(gcc --version | head -n 1)"
@@ -76,18 +65,22 @@ recipe() {
     echo "WAY-LINKPOLICY recipe $name exit=$status"
 }
 : > "$results/recipes.txt"
+# Each recipe with the link words of the image's own build (image/guest-build.sh): the programs a
+# row describes are measured as the image ships them, dynamic where the row says so (the recipes'
+# default, LINK=static, is for the test guests). tests/way-linkpolicy/recipe_words.py compares
+# the two files' words, recipe by recipe.
 recipe w1 make -C "$src/services" BACKEND=kernel OUT="$out/w1" KERNEL_SRC="$kernel" CC=gcc
 recipe auditlog make -C "$src/services/auditlog" OUT="$out/auditlog" KERNEL_SRC="$kernel" \
-    CC=gcc AR=ar RUSTC=rustc OPENSSL_ROOT=/usr CRYPTO=/usr/lib/x86_64-linux-gnu/libcrypto.a \
-    "CRYPTO_LIBS=$crypto_libs"
+    CC=gcc AR=ar RUSTC=rustc LINK=dynamic OPENSSL_ROOT=/usr
 recipe ask make -C "$src/services" -f broker/Makefile way-ask OUT_ROOT="$out/ask" ASK_ROOT= \
     TEST_MOCK=0 SAN=0 EXTRA_CFLAGS=-Werror CC=gcc AR=ar
 recipe agentic env WL_AGENTIC_OUT="$out/agentic" WL_AGENTIC_SCRATCH="$work/agentic-scratch" \
-    WL_KERNEL_SRC="$kernel" sh "$src/services/agentic/build.sh" kernel CC=gcc AR=ar RUSTC=rustc
+    WL_KERNEL_SRC="$kernel" sh "$src/services/agentic/build.sh" kernel CC=gcc AR=ar RUSTC=rustc LINK=dynamic
 recipe desktop sh "$src/desktop/build.sh" OUT="$out/desktop" KERNEL_SRC="$kernel" CC=gcc AR=ar RUSTC=rustc
 recipe prompt sh "$src/desktop/prompt/build.sh" OUT="$out/prompt" KERNEL_SRC="$kernel" \
-    PAM_INCLUDE=/usr/include PAM_LIB=/usr/lib/x86_64-linux-gnu CC=gcc AR=ar RUSTC=rustc
-recipe image sh "$src/image/programs.sh" OUT="$out/image" KERNEL_SRC="$kernel" CC=gcc RUSTC=rustc
+    PAM_INCLUDE=/usr/include PAM_LIB=/usr/lib/x86_64-linux-gnu CC=gcc AR=ar RUSTC=rustc LINK=dynamic
+recipe image sh "$src/image/programs.sh" OUT="$out/image" KERNEL_SRC="$kernel" CC=gcc RUSTC=rustc \
+    LINK=dynamic
 # The libraries a dynamic file needs with these compilers: one small program of each language,
 # with the flag set, dynamically linked (the target rows' needed sets).
 flags=$src/services/compat/buildflags.sh

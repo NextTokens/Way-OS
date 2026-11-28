@@ -4918,6 +4918,112 @@ class Mke2fsWrapperTest(unittest.TestCase):
         self.assertIn('fetch-toolroot', result.stderr)
 
 
+def payload_checkout(dest, status=None, guest=None):
+    """A made-up checkout under dest whose tools read a stand-in kernel command line holding the
+    payload's token (as every instance's does, the clean Debian VM's too) in place of
+    /proc/cmdline; status, when given, is a stand-in /proc/self/status (else the real one is
+    read); guest, when given, is the body of a stand-in tools/builder-guest.sh. The tool root is
+    the real Debian one, by a link. Returns its tools/toolroot-bin."""
+    dest.mkdir(parents=True)
+    install_toolroot_cc(dest)
+    proc = dest / 'proc'
+    proc.mkdir()
+    (proc / 'cmdline').write_text('console=ttyS0 way.payload=215940\n', encoding='ascii')
+    if status is not None:
+        (proc / 'status').write_text(status, encoding='ascii')
+    for name in ('toolroot-select.sh', 'toolroot-path.sh'):
+        text = (ROOT / 'tools' / name).read_text()
+        # The one read of each (a redirection the shell opens itself); comments name them too.
+        for real in ('< /proc/cmdline', '< /proc/self/status'):
+            assert text.count(real) == 1, (name, real)
+        text = text.replace('< /proc/cmdline', f'< {proc / "cmdline"}')
+        if status is not None:
+            text = text.replace('< /proc/self/status', f'< {proc / "status"}')
+        (dest / 'tools' / name).write_text(text)
+    for name in ('toolroot-run.sh', 'builder_guest.py'):
+        shutil.copy2(ROOT / 'tools' / name, dest / 'tools' / name)
+    if guest is None:
+        shutil.copy2(ROOT / 'tools/builder-guest.sh', dest / 'tools/builder-guest.sh')
+    else:
+        (dest / 'tools/builder-guest.sh').write_text(guest)
+    (dest / 'image').mkdir()
+    shutil.copy2(ROOT / 'image/mke2fs.conf', dest / 'image/mke2fs.conf')
+    (dest / 'local').mkdir(exist_ok=True)
+    (dest / 'local/toolroot-debian').symlink_to(REAL_ROOT.resolve(), target_is_directory=True)
+    return dest / 'tools/toolroot-bin'
+
+
+class BuilderGuestProbeTest(unittest.TestCase):
+    """tools/toolroot-select.sh (toolroot_in_builder_guest) and tools/toolroot-path.sh: with the
+    payload's token on the kernel command line, the builder-guest test (tools/builder-guest.sh,
+    whose first step runs /usr/bin/id) runs only for a process whose real and effective uid are 0
+    by the Uid: line of /proc/self/status, read with shell builtins; one that is not root stops
+    before it. A status that cannot be read or parsed leaves the decision to the test. Played on
+    copies of the two scripts that read stand-in proc files, with a stand-in test that records
+    its call and says yes."""
+
+    STATUS = 'Name:\tsh\nUmask:\t0022\nState:\tR (running)\nUid:\t{}\nGid:\t1000\t1000\t1000\t1000\n'
+    CASES = (
+        ('an ordinary user', STATUS.format('1000\t1000\t1000\t1000'), False),
+        ('real uid 0, effective uid not', STATUS.format('0\t1000\t0\t1000'), False),
+        ('effective uid 0, real uid not', STATUS.format('1000\t0\t0\t0'), False),
+        ('root', STATUS.format('0\t0\t0\t0'), True),
+        ('no Uid: line', 'Name:\tsh\nGid:\t0\t0\t0\t0\n', True),
+        ('a Uid: line without an effective uid', STATUS.format('1000'), True),
+        ('a Uid: line that is not numbers', STATUS.format('x\ty\tz\tw'), True),
+        ('an empty status', '', True),
+    )
+
+    def setUp(self):
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        self.tmp = tempfile.TemporaryDirectory(prefix='guest-probe-', dir=SCRATCH)
+        self.work = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def checkout(self, name, status):
+        log = self.work / f'{name}.called'
+        guest = f'builder_guest_inside() {{ echo called >> {log}; return 0; }}\n'
+        return payload_checkout(self.work / name, status=status, guest=guest).parent.parent, log
+
+    def test_select_probes_only_as_root(self):
+        for n, (what, status, called) in enumerate(self.CASES):
+            repo, log = self.checkout(f'select-{n}', status)
+            result = subprocess.run(['sh', '-c', 'WL=$1; . "$WL/tools/toolroot-select.sh"; toolroot_select; '
+                                     'printf "%s\\n" "$WL_TOOLROOT_SELECTED"', 'sh', str(repo)],
+                                    env={'PATH': '/usr/bin:/bin', 'HOME': '/'}, text=True,
+                                    capture_output=True, timeout=60, check=False)
+            self.assertEqual(result.returncode, 0, (what, result.stderr))
+            self.assertEqual(log.exists(), called, what)
+            self.assertEqual(result.stdout, '/\n' if called else f'{REAL_ROOT.resolve()}\n', what)
+
+    def test_path_probes_only_as_root(self):
+        for n, (what, status, called) in enumerate(self.CASES):
+            repo, log = self.checkout(f'path-{n}', status)
+            result = subprocess.run(['sh', '-c', 'WL=$1; . "$WL/tools/toolroot-path.sh"; printf "%s\\n" "$PATH"',
+                                     'sh', str(repo)], env={'PATH': '/usr/bin:/bin', 'HOME': '/'}, text=True,
+                                    capture_output=True, timeout=60, check=False)
+            self.assertEqual((result.returncode, result.stderr), (0, ''), what)
+            self.assertEqual(log.exists(), called, what)
+            # A builder guest's PATH is left as it is; any other process gets the wrappers first.
+            self.assertEqual(result.stdout, '/usr/bin:/bin\n' if called else f'{repo}/tools/toolroot-bin:/usr/bin:/bin\n',
+                             what)
+
+    def test_the_real_status_of_this_user_stops_before_the_test(self):
+        """The stand-in command line only: this ordinary user's own /proc/self/status, as the shell
+        reads it, stops both scripts before the test."""
+        if os.getuid() == 0 or os.geteuid() == 0:
+            self.fail('the host tests run as an ordinary user')
+        repo, log = self.checkout('real', None)
+        for script in ('. "$WL/tools/toolroot-select.sh"; toolroot_select', '. "$WL/tools/toolroot-path.sh"'):
+            result = subprocess.run(['sh', '-c', f'WL=$1; {script}', 'sh', str(repo)],
+                                    env={'PATH': '/usr/bin:/bin', 'HOME': '/'}, text=True,
+                                    capture_output=True, timeout=60, check=False)
+            self.assertEqual((result.returncode, result.stderr), (0, ''), script)
+            self.assertFalse(log.exists(), script)
+
+
 CC_NAMES = ('cc', 'gcc', 'x86_64-linux-gnu-gcc')
 NO_HOST_LINK = ("toolroot-bin/{name}: refused: WL_HOST_LINK is set, and it is no longer honoured: no link goes "
                 "to the machine's compiler (docs/DECISIONS.md, decision 22); unset it\n")
@@ -4977,7 +5083,11 @@ class NoMachineRouteTest(unittest.TestCase):
                                 ' return 40 + a[2] + 1;}\n', encoding='ascii')
         self.hello_rs = w / 'hello.rs'
         self.hello_rs.write_text('fn main(){std::process::exit(42);}\n', encoding='ascii')
-        self.bin = ROOT / 'tools/toolroot-bin'
+        # This checkout's wrappers, and those of a made-up checkout whose tools read a kernel
+        # command line holding the payload's token (every instance's, the clean Debian VM's too):
+        # there the builder-guest test must stop at this ordinary user's uid, before /usr/bin/id.
+        self.checkouts = (ROOT / 'tools/toolroot-bin', payload_checkout(w / 'payload-checkout'))
+        self.bin = self.checkouts[0]
         self.base_env = {'HOME': os.environ.get('HOME', '/'), 'LC_ALL': 'C', 'TMPDIR': str(w / 'tmp'),
                          'PATH': f'{self.trap}:/usr/bin:/bin'}
 
@@ -4985,11 +5095,11 @@ class NoMachineRouteTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def allowed_exec(self, path):
-        """A program a wrapper may start: a file of this checkout's tools/toolroot-bin, anything
-        inside the tool root, the machine's shell, prlimit and readlink (none a compiler, linker or
-        assembler)."""
+        """A program a wrapper may start: a file of the checkout's tools/toolroot-bin (this one's or
+        the made-up payload checkout's), anything inside the tool root, the machine's shell, prlimit
+        and readlink (none a compiler, linker or assembler)."""
         real = Path(os.path.realpath(path))
-        if real.is_relative_to(self.bin.resolve()) or real.is_relative_to(self.REAL.resolve()):
+        if any(real.is_relative_to(b.resolve()) for b in self.checkouts) or real.is_relative_to(self.REAL.resolve()):
             return True
         return str(real) in {os.path.realpath(p) for p in ('/bin/sh', '/usr/bin/prlimit', '/usr/bin/readlink')}
 
@@ -5045,6 +5155,18 @@ class NoMachineRouteTest(unittest.TestCase):
                                     code.startswith('fail "refused: WL_HOST_LINK is set, and it is no longer honoured'),
                                     (path, line))
 
+    @unittest.skipUnless(DRIVER.is_file(), 'the Debian tool root has no compiler (run sh tools/fetch-toolroot.sh)')
+    def test_the_payload_token_is_read_from_the_stand_in(self):
+        """The control of the made-up payload checkout: given a stand-in status that says root as
+        well, the builder-guest test does run, and the trace sees its /usr/bin/id. So the token
+        is read there, and it is this user's uid alone that keeps the cases below exec-free."""
+        root_checkout = payload_checkout(self.work / 'payload-root', status='Name:\tsh\nUid:\t0\t0\t0\t0\n').parent.parent
+        root_bin = root_checkout / 'tools/toolroot-bin'
+        self.checkouts = (*self.checkouts, root_bin)
+        r, hits, outside = self.run_cmd([str(root_bin / 'cc'), '--way-resolve'])
+        self.assertEqual(hits, [])
+        self.assertIn(os.path.realpath('/usr/bin/id'), [os.path.realpath(p) for p in outside], (outside, r.stderr))
+
     @unittest.skipUnless(DRIVER.is_file() and (REAL_ROOT / 'host-run/usr/bin/python3.13').is_file(),
                          'the Debian tool root is incomplete (run sh tools/fetch-toolroot.sh)')
     def test_refused_links_run_nothing_outside_the_root(self):
@@ -5063,28 +5185,29 @@ class NoMachineRouteTest(unittest.TestCase):
             ('-fsanitize=memory', other, dict(san='memory', root=root)),
             ('-fsanitize=address,memory', other, dict(san='memory', root=root)),
         ]
-        for name in CC_NAMES:
-            for flag, line, fields in cases:
-                for path_first in (False, True):
-                    out = self.work / 'refused'
-                    argv = [name if path_first else str(self.bin / name), flag, '-o', str(out), str(self.hello_c)]
-                    r, hits, outside = self.run_cmd(argv, path_first=path_first)
-                    what = (name, flag, path_first)
-                    self.assertEqual((r.returncode, r.stderr), (1, line.format(name=name, flag=flag, **fields)), what)
-                    self.assertEqual((hits, outside), ([], []), what)
-                    self.assertFalse(out.exists(), what)
-            for args, extra in ((['-o', str(self.work / 'h1'), str(self.hello_c)], {'WL_HOST_LINK': '1'}),
-                                (['-c', '-o', str(self.work / 'h1.o'), str(self.hello_c)], {'WL_HOST_LINK': '1'}),
-                                (['-fsanitize=address', '-o', str(self.work / 'h2'), str(self.hello_c)],
-                                 {'WL_HOST_LINK': 'true'}),
-                                (['--way-resolve'], {'WL_HOST_LINK': '0'})):
-                for path_first in (False, True):
-                    argv = [name if path_first else str(self.bin / name), *args]
-                    r, hits, outside = self.run_cmd(argv, extra, path_first=path_first)
-                    what = (name, args, extra, path_first)
-                    self.assertEqual((r.returncode, r.stderr, r.stdout), (1, NO_HOST_LINK.format(name=name), ''), what)
-                    self.assertEqual((hits, outside), ([], []), what)
-            self.assertFalse(any((self.work / n).exists() for n in ('h1', 'h1.o', 'h2')))
+        for self.bin in self.checkouts:
+            for name in CC_NAMES:
+                for flag, line, fields in cases:
+                    for path_first in (False, True):
+                        out = self.work / 'refused'
+                        argv = [name if path_first else str(self.bin / name), flag, '-o', str(out), str(self.hello_c)]
+                        r, hits, outside = self.run_cmd(argv, path_first=path_first)
+                        what = (self.bin, name, flag, path_first)
+                        self.assertEqual((r.returncode, r.stderr), (1, line.format(name=name, flag=flag, **fields)), what)
+                        self.assertEqual((hits, outside), ([], []), what)
+                        self.assertFalse(out.exists(), what)
+                for args, extra in ((['-o', str(self.work / 'h1'), str(self.hello_c)], {'WL_HOST_LINK': '1'}),
+                                    (['-c', '-o', str(self.work / 'h1.o'), str(self.hello_c)], {'WL_HOST_LINK': '1'}),
+                                    (['-fsanitize=address', '-o', str(self.work / 'h2'), str(self.hello_c)],
+                                     {'WL_HOST_LINK': 'true'}),
+                                    (['--way-resolve'], {'WL_HOST_LINK': '0'})):
+                    for path_first in (False, True):
+                        argv = [name if path_first else str(self.bin / name), *args]
+                        r, hits, outside = self.run_cmd(argv, extra, path_first=path_first)
+                        what = (self.bin, name, args, extra, path_first)
+                        self.assertEqual((r.returncode, r.stderr, r.stdout), (1, NO_HOST_LINK.format(name=name), ''), what)
+                        self.assertEqual((hits, outside), ([], []), what)
+                self.assertFalse(any((self.work / n).exists() for n in ('h1', 'h1.o', 'h2')))
 
     @unittest.skipUnless(DRIVER.is_file() and (REAL_ROOT / 'usr/bin/rustc').is_file()
                          and (REAL_ROOT / 'kernel-rust/usr/bin/cargo').is_file()
@@ -5094,7 +5217,10 @@ class NoMachineRouteTest(unittest.TestCase):
         """WL_HOST_LINK is refused by rustc, rustc-kernel and cargo-kernel too (their link goes
         through cc, whose environment the jail rebuilds without it), and a Rust link argument
         naming a sanitizer the root lacks is refused by the argument rule."""
-        bin_dir = ROOT / 'tools/toolroot-bin'
+        for bin_dir in self.checkouts:
+            self.rust_wrappers_refuse_the_host_link(bin_dir)
+
+    def rust_wrappers_refuse_the_host_link(self, bin_dir):
         for name, args in (('rustc', ['-o', str(self.work / 'r1'), str(self.hello_rs)]),
                            ('rustc-kernel', ['--version']),
                            ('cargo-kernel', ['--version'])):
@@ -5121,24 +5247,25 @@ class NoMachineRouteTest(unittest.TestCase):
         runtimes.mkdir()
         for runtime in ('libasan.so.8', 'libubsan.so.1'):
             (runtimes / runtime).symlink_to((self.REAL / 'usr/lib/x86_64-linux-gnu' / runtime).resolve())
-        for flags, needed in ((['-fsanitize=address'], {'libasan.so.8'}),
-                              (['-fsanitize=undefined'], {'libubsan.so.1'}),
-                              (['-fsanitize=address,undefined'], {'libasan.so.8', 'libubsan.so.1'}),
-                              (['-fsanitize=address', '-fsanitize=undefined'], {'libasan.so.8', 'libubsan.so.1'}),
-                              (['-fsanitize=bounds,shift'], {'libubsan.so.1'})):
-            for name in CC_NAMES:
-                out = self.work / f'san-{name}'
-                if out.exists():
-                    out.unlink()
-                r, hits, outside = self.run_cmd([str(self.bin / name), *flags, '-o', str(out), str(self.hello_c)])
-                what = (name, flags)
-                self.assertEqual((r.returncode, r.stderr), (0, ''), what)
-                self.assertEqual((hits, outside), ([], []), what)
-                listed = set(re.findall(r'\(NEEDED\).*\[(.*)\]', root_binutil('readelf', '-d', str(out))))
-                self.assertTrue(needed <= listed, (what, listed))
-                ran = subprocess.run([str(out)], env={'LD_LIBRARY_PATH': str(runtimes), 'PATH': '/usr/bin:/bin'},
-                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False)
-                self.assertEqual(ran.returncode, 42, (what, ran.stderr[-300:]))
+        for self.bin in self.checkouts:
+            for flags, needed in ((['-fsanitize=address'], {'libasan.so.8'}),
+                                  (['-fsanitize=undefined'], {'libubsan.so.1'}),
+                                  (['-fsanitize=address,undefined'], {'libasan.so.8', 'libubsan.so.1'}),
+                                  (['-fsanitize=address', '-fsanitize=undefined'], {'libasan.so.8', 'libubsan.so.1'}),
+                                  (['-fsanitize=bounds,shift'], {'libubsan.so.1'})):
+                for name in CC_NAMES:
+                    out = self.work / f'san-{name}-{self.bin.parent.parent.name}'
+                    if out.exists():
+                        out.unlink()
+                    r, hits, outside = self.run_cmd([str(self.bin / name), *flags, '-o', str(out), str(self.hello_c)])
+                    what = (self.bin, name, flags)
+                    self.assertEqual((r.returncode, r.stderr), (0, ''), what)
+                    self.assertEqual((hits, outside), ([], []), what)
+                    listed = set(re.findall(r'\(NEEDED\).*\[(.*)\]', root_binutil('readelf', '-d', str(out))))
+                    self.assertTrue(needed <= listed, (what, listed))
+                    ran = subprocess.run([str(out)], env={'LD_LIBRARY_PATH': str(runtimes), 'PATH': '/usr/bin:/bin'},
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False)
+                    self.assertEqual(ran.returncode, 42, (what, ran.stderr[-300:]))
 
 
 if __name__ == '__main__':

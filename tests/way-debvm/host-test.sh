@@ -152,13 +152,16 @@ fi
 # guest-demonstrate.sh runs it first, before anything else, fails closed when it fails, and runs
 # its recheck after the last step. A copy of guest-demonstrate.sh runs here with the payload folder
 # in the scratch, a stand-in step that writes what the real one writes (results/archive-indexes.txt
-# with the copies, the WAY-ARCHIVE index lines), a stand-in `ip`, and an `id` that ends the run
-# right after (the account lookup is the next thing it does). Nothing of it needs root.
-guest_run() { # <case> <stand-in step status>
+# with the copies, the WAY-ARCHIVE index lines), a stand-in `ip`, the layer's record of run A's
+# account (or none), and an `id` that ends the run right after (the account lookup is the next
+# thing it does). Nothing of it needs root.
+guest_run() { # <case> <stand-in step status> [account recorded by run A, '-' for none]
     g=$T/guest-$1
-    mkdir -p "$g/payload" "$g/results" "$g/bin"
-    sed "s|^P=/way/payload\$|P=$g/payload|" tools/debvm/guest-demonstrate.sh > "$g/run.sh"
+    mkdir -p "$g/payload" "$g/results" "$g/bin" "$g/layer"
+    sed -e "s|^P=/way/payload\$|P=$g/payload|" -e "s|^L=/etc/way-debvm\$|L=$g/layer|" \
+        tools/debvm/guest-demonstrate.sh > "$g/run.sh"
     printf 'WL_INSTANCE_DIST=debian\nWL_INSTANCE_USER=debian\n' > "$g/payload/.way-base"
+    [ "${3:-wlrun}" = - ] || printf '%s\n' "${3:-wlrun}" > "$g/layer/account"
     snap=$(printf '%04d%02d%02dT%06dZ' 2026 11 18 0)
 cat > "$g/payload/.way-apt-snapshot.sh" <<EOF
 echo "snapshot \$*" >> "$g/calls"
@@ -178,7 +181,7 @@ EOF
 guest_run good 0
 g=$T/guest-good
 if [ "$(cat "$g/calls")" = "snapshot 
-id -u debian" ] && [ -s "$g/results/archive-indexes.txt" ] && [ -f "$g/results/archive-indexes/file" ] &&
+id -u wlrun" ] && [ -s "$g/results/archive-indexes.txt" ] && [ -f "$g/results/archive-indexes/file" ] &&
     grep -q '^WAY-ARCHIVE index ' "$g/out"; then
     ok "run B's payload runs the snapshot step first: its record and WAY-ARCHIVE lines are there for check-run.sh"
 else
@@ -190,6 +193,28 @@ if [ "$(cat "$g/calls")" = "snapshot " ] && grep -q '^WAY-DEBVM FAILED archive s
     ok "run B's payload stops when the snapshot step fails, before anything else"
 else
     cat "$g/calls" "$g/out"; bad "run B's payload stops when the snapshot step fails"
+fi
+# The steps' account is run A's own (the layer's /etc/way-debvm/account), never the base's
+# `debian`, whose name the image's leak scan refuses: a layer without the record, and a record
+# naming the base's account or the base, stop run B before any account is used.
+for pair in none:- base-account:debian; do
+    case=${pair%%:*} account=${pair#*:}
+    guest_run "account-$case" 0 "$account"
+    g=$T/guest-account-$case
+    if [ "$account" = - ]; then want='no account of run A in the layer'; else want="the account '$account' is a name of the base"; fi
+    if [ "$(cat "$g/calls")" = "snapshot " ] && grep -q "^WAY-DEBVM FAILED $want" "$g/out"; then
+        ok "run B refuses the account: $case"
+    else
+        cat "$g/calls" "$g/out"; bad "run B refuses the account: $case"
+    fi
+done
+if grep -qxF 'user=wlrun' tools/debvm/provision.sh &&
+    grep -qxF 'useradd --create-home --user-group --groups kvm "$user" || die "useradd $user"' tools/debvm/provision.sh &&
+    grep -qxF "printf '%s\\n' \"\$user\" > /etc/way-debvm/account" tools/debvm/provision.sh &&
+    ! grep -q -e '^user=\${WL_INSTANCE_USER' -e '^usermod ' tools/debvm/provision.sh; then
+    ok "run A makes the steps' own account wlrun, records it in the layer, and does not use the base's"
+else
+    bad "run A makes the steps' own account wlrun, records it in the layer, and does not use the base's"
 fi
 # The rest, by the script's text: the staging puts the step on every payload disk of the base;
 # the recheck comes after the steps' loop; no line prints a step's own text to the console (only

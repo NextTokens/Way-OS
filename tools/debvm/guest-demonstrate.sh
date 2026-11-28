@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # GUEST ONLY: run B of the clean Debian 13 VM, as the payload's run.sh (tools/debvm/demonstrate.sh
 # stages it). Root only mounts the scratch disk, places the three inputs, starts the account's
-# user manager and trims the disk between steps; every step runs as the base's ordinary account
-# (in group kvm since run A), with Debian's default PATH for a user and nothing of this project
-# set: HOME, USER, LOGNAME, PATH, LANG, the account's runtime folder and bus, and a TMPDIR of its
+# user manager and trims the disk between steps; every step runs as run A's ordinary account
+# (wlrun, named in the layer's /etc/way-debvm/account, in group kvm; not the base's `debian`,
+# whose name the image's leak scan refuses), with Debian's default PATH for a user and nothing of
+# this project set: HOME, USER, LOGNAME, PATH, LANG, the account's runtime folder and bus, and a TMPDIR of its
 # own under the checkout's local/tmp (the root disk is small; the scratch disk holds the work).
 # The steps are tools/debvm/steps.tsv (a name, a tab, a command run by sh in the checkout), in
 # order; a failing step is recorded and the next one still runs. Evidence: $WAY_RESULTS/demo/.
@@ -14,6 +15,7 @@
 say() { echo "WAY-DEBVM $*"; }
 die() { echo "WAY-DEBVM FAILED $*"; exit 1; }
 P=/way/payload
+L=/etc/way-debvm
 [ -f $P/.way-base ] || die "no base record"
 . $P/.way-base
 [ "${WL_INSTANCE_DIST:-}" = debian ] || die "not the Debian base"
@@ -27,7 +29,9 @@ n=0
 until ip route | grep -q '^default' || [ $n -ge 30 ]; do sleep 1; n=$((n + 1)); done
 ip route | grep -q '^default' || die "no network"
 sh $P/.way-apt-snapshot.sh || die "archive snapshot"
-user=${WL_INSTANCE_USER:-}
+# The steps' account, run A's (provision.sh): never the base's own.
+user=$(cat $L/account 2>/dev/null) || die "no account of run A in the layer ($L/account)"
+case "$user" in ''|"$WL_INSTANCE_DIST"|"${WL_INSTANCE_USER:-}") die "the account '$user' is a name of the base" ;; esac
 uid=$(id -u "$user" 2>/dev/null) || die "no account $user"
 home=$(getent passwd "$user" | cut -d : -f 6)
 runtime=/run/user/$uid
@@ -45,8 +49,8 @@ C=$W/waylinux
 
 # The record of the environment first: what run A installed is still all there is.
 dpkg-query -W -f '${Package}\t${Version}\t${Architecture}\t${db:Status-Abbrev}\n' | LC_ALL=C sort > "$out/packages.tsv"
-cp /etc/way-debvm/packages.tsv "$out/packages-run-a.tsv" 2>/dev/null || die "no record of run A in the layer"
-cp /etc/way-debvm/policy.txt /etc/way-debvm/system.txt "$out/" 2>/dev/null
+cp $L/packages.tsv "$out/packages-run-a.tsv" 2>/dev/null || die "no record of run A in the layer"
+cp $L/policy.txt $L/system.txt "$out/" 2>/dev/null
 cmp -s "$out/packages.tsv" "$out/packages-run-a.tsv" || die "the installed packages differ from run A's record"
 {
     echo "commit $commit"

@@ -8,9 +8,13 @@
 #      recommends, in one transaction;
 #   2. the record: every installed package and version, the policy of the listed ones, the
 #      release, the kernel, python3; copied into the layer (/etc/way-debvm/) and the results;
-#   3. the account: in group kvm, lingering (its user manager and bus run without a login), and
-#      the KVM module loaded at every boot; the run fails unless /dev/kvm exists and the module
-#      offers nested virtualisation here, inside the VM.
+#   3. the account the steps run as (run B): one of its own, wlrun, recorded in the layer
+#      (/etc/way-debvm/account); not the base's (WL_INSTANCE_USER, the image's `debian`), whose
+#      name is a word of every Debian image, so that the image's leak scan
+#      (tests/way-reprobuild/check.py), which refuses an account named by a base, can judge it;
+#      in group kvm, lingering (its user manager and bus run without a login), and the KVM module
+#      loaded at every boot; the run fails unless /dev/kvm exists and the module offers nested
+#      virtualisation here, inside the VM.
 # Prints WAY-DEBVM lines; exits non-zero on any failure (the layer is then not kept).
 DEBIAN_FRONTEND=noninteractive
 export DEBIAN_FRONTEND
@@ -19,9 +23,10 @@ die() { echo "WAY-DEBVM FAILED $*"; exit 1; }
 [ -f /way/payload/.way-base ] || die "no base record"
 . /way/payload/.way-base
 [ "${WL_INSTANCE_DIST:-}" = debian ] || die "not the Debian base"
-user=${WL_INSTANCE_USER:-}
-uid=$(id -u "$user" 2>/dev/null) || die "no account $user"
-[ "$uid" -ge 1000 ] || die "the account $user is not an ordinary user"
+# The steps' account: no word of the base (its name, its own account's name), and new here.
+user=wlrun
+case "$user" in "$WL_INSTANCE_DIST"|"${WL_INSTANCE_USER:-}") die "the account $user is a name of the base" ;; esac
+! getent passwd "$user" > /dev/null || die "the account $user exists already"
 out=$WAY_RESULTS
 mkdir -p "$out"
 
@@ -68,7 +73,10 @@ grep -E '^ +[0-9]+ https?://' /etc/way-debvm/policy.txt | grep -v 'snapshot\.deb
     die "a listed package has a source outside the snapshot ($out/foreign-sources.txt)"
 
 # The account and KVM.
-usermod -a -G kvm "$user" || die "usermod kvm"
+useradd --create-home --user-group --groups kvm "$user" || die "useradd $user"
+uid=$(id -u "$user") || die "no account $user"
+[ "$uid" -ge 1000 ] || die "the account $user is not an ordinary user"
+printf '%s\n' "$user" > /etc/way-debvm/account
 loginctl enable-linger "$user" || die "enable-linger"
 if grep -qw svm /proc/cpuinfo; then module=kvm_amd
 elif grep -qw vmx /proc/cpuinfo; then module=kvm_intel

@@ -64,7 +64,11 @@ makes it (the package list, `provision.sh` and the base's pins): a change makes 
 ## The steps and the evidence
 
 `steps.tsv` is the demonstration: one step a line, each run by `sh` in the checkout as the VM's
-ordinary user, with nothing of this project set (only the assignments the documents give as part
+ordinary account `wlrun`, which run A makes (in group kvm, lingering) and records in the layer
+(`/etc/way-debvm/account`). It is not the base's own account `debian`: that name is a word of every
+Debian image, and the image's leak scan (`tests/way-reprobuild/check.py`) refuses an account named
+by the base. Run B refuses a layer without the record or one naming the base's account. Each step
+runs with nothing of this project set (only the assignments the documents give as part
 of a command). No step uses what a later step makes: the instance base disk before every step that
 builds a kernel or boots a guest, a layer before a step that boots on it, an image before a step
 that names its output, whether the command or a script it runs (however deep) makes or uses it

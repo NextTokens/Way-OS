@@ -184,7 +184,7 @@ reason: The hook suite fills a memory control group on purpose, to see the shado
   system call (its RSP line carries ORIG_RAX) is not excused.
 
 entry: hook-oom-kill-unreported
-scope: vm:way-hook*
+scope: vm:way-hook
 priority: 3
 pattern: Memory cgroup out of memory: Killed process [0-9]+ \(hook_guest\) total-vm:[0-9]+kB, anon-rss:[0-9]+kB, file-rss:[0-9]+kB, shmem-rss:[0-9]+kB, UID:0 pgtables:[0-9]+kB oom_score_adj:-?[0-9]+
 after: hook-oom-kill 10
@@ -196,14 +196,51 @@ reason: The same kills as hook-oom-kill, past the first ten: the kernel prints t
   (two runs on kernel 544c73e84), so the last three or four stand alone. Bound so: only once
   hook-oom-kill has excused the kernel's ten whole reports in this boot (a lone kill line
   before that is no ratelimited report), and at most six (the four seen and a margin of two).
-  Only kills of hook_guest by uid 0, only in the hook suite.
+  Only kills of hook_guest by uid 0, and only in the boot of the suite's test mode (way-hook),
+  whose count this is; the measure mode has entries of its own (hook-measure-*).
+
+entry: hook-measure-oom-kill-unreported
+scope: vm:way-hook-measure
+priority: 3
+pattern: Memory cgroup out of memory: Killed process [0-9]+ \(hook_guest\) total-vm:[0-9]+kB, anon-rss:[0-9]+kB, file-rss:[0-9]+kB, shmem-rss:[0-9]+kB, UID:0 pgtables:[0-9]+kB oom_score_adj:-?[0-9]+
+after: hook-oom-kill 10
+most: 236
+reason: The kills of the hook suite's measure mode past the reports that lead them. Each measured
+  operation is one kill of hook_guest at its memory group's limit (tests/way-hook/guest/hook.c,
+  measure and run_phase), and the mode makes a fixed number: two warm-up operations and eight a
+  pass in each of three states, ten passes (tests/way-hook/test.sh; run.sh gives
+  way.hook.passes=10): 3 x (2 + 10 x 8) = 246 kills. The kernel prints the report that leads a kill
+  at most ten times in five seconds and the kill line always (as for hook-oom-kill-unreported), so
+  at least ten are reported whole and at most 236 stand alone: the bound is that count, not a margin
+  over what was seen. Seen in the second run B of the clean Debian VM (2026-11-27): 246 kills in
+  9.7 s, two windows, 20 reports and 226 lone kill lines. Only once hook-oom-kill has excused ten
+  whole reports in this boot. Not judged on purpose, so that each fails until somebody has looked:
+  a run of more passes (WL_HOOK_PASSES above 10, past the bound) and the trace mode (its boot is
+  way-hook-trace, which no entry of this kind names).
+
+entry: hook-measure-oom-report-suppressed
+scope: vm:way-hook-measure
+priority: 4
+pattern: oom_kill_process: [0-9]+ callbacks suppressed
+after: hook-oom-kill 10
+most: 22
+reason: The rate limiter of the measure mode's kill reports (hook-measure-oom-kill-unreported)
+  says how many reports it withheld when a kill opens a new five-second window after one in which
+  it withheld some (lib/ratelimit.c, ___ratelimit; oom_kill_process's limiter, oom_rs). How many
+  such notices a boot has depends on how long its 246 kills take: one in that run B (108 withheld),
+  none on a machine that ends within five seconds. Each needs a window of ten reports and one
+  withheld kill before it and one kill after it, so 22 x 11 + 1 = 243 fit in 246 kills and 23 do
+  not: the bound is that arithmetic, not a margin over what was seen. Only once hook-oom-kill has
+  excused ten whole reports in this boot; the trace mode and longer runs are not judged, as above.
 
 entry: hook-needs-decide
-scope: vm:way-hook*
+scope: vm:way-hook
 priority: 4
 pattern: way_hook_oom: Unknown symbol way_decide_shadow \(err -2\)
 reason: The hook suite loads way_hook_oom.ko before the decision core on purpose and requires
   that the load fails (tests/way-hook/test.sh); this is the module loader saying why it did.
+  Only its test mode does that (the measure and trace modes skip the step: test.sh, the lines
+  under way.hook.measure), so the entry names that mode's boot, way-hook, alone.
 
 entry: tools-test-module
 scope: vm:way-tools-controls* vm:way-tools-poweroff* suite:hostile-instance

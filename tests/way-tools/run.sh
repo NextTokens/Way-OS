@@ -739,6 +739,83 @@ hook_report 115 "$HOOK_TABLE" table syscall > "$SCRATCH/hook-x"
 # shellcheck disable=SC2086
 expect found "$(found --kernel "$SCRATCH/hook-x" $HOOK)" "judge-log allow-list: a kill of hook_guest raised in a system call"
 expect found "$(found --kernel "$SCRATCH/hook-table" --allow "$HERE/tools/kernel-log.allow" --scope guest:small --scope vm:way-lsm)" "judge-log allow-list: the hook suite's kill in another suite's boot"
+# The measure mode's boot (hook-measure-oom-kill-unreported, hook-measure-oom-report-suppressed): 246
+# kills of hook_guest, as the second run B of the clean Debian VM recorded them: ten reports, 108
+# lone kill lines, the limiter's notice of the 108 reports it withheld, ten reports, 118 lone kill
+# lines. Clean under the measure mode's name, by those two entries (226 and 1) and not the test
+# mode's; under the test mode's name it fails (that mode's six still pass, 220 kills and the notice
+# do not), under the trace mode's for all 227, and with the kills' bound at 225 for one record. The
+# bounds hold at their edges (236 lone kills in one window, 22 notices) and fail past them; a
+# notice before ten whole reports, and another function's notice, fail. The test mode's boot is
+# judged as before, and its engine-absent notice fails in a measure boot.
+MEASURE="--allow $HERE/tools/kernel-log.allow --scope guest:small --scope vm:way-hook-measure --scope config:way-hook"
+lone_kills() { # <first pid> <count>
+    awk -v pid="$1" -v n="$2" 'BEGIN { for (i = 0; i < n; i++) printf "<3>[    3.%06d] Memory cgroup out of memory: Killed process %d (hook_guest) total-vm:50516kB, anon-rss:28460kB, file-rss:4kB, shmem-rss:520kB, UID:0 pgtables:96kB oom_score_adj:800\n", i, pid + i }'
+}
+reports() { # <first pid> <count>: whole reports
+    k=0
+    while [ "$k" -lt "$2" ]; do sed "s/123/$(($1 + k))/g" "$SCRATCH/hook-data"; k=$((k + 1)); done
+}
+notice() { echo "<4>[    6.651673] oom_kill_process: $1 callbacks suppressed"; }
+warnings() { grep -c '^warning: ' "$SCRATCH/judge.out" || :; }
+passed() { grep 'passed by the allow-list' "$SCRATCH/judge.out" || :; }
+{ echo "<5>[    0.000000] $FIRST"; reports 200 10; lone_kills 300 108; notice 108; reports 500 10; lone_kills 600 118; } > "$SCRATCH/measure"
+# shellcheck disable=SC2086  # the words of MEASURE and HOOK are single words
+got=$(found --kernel "$SCRATCH/measure" $MEASURE)
+case "$got $(passed)" in
+"clean "*'hook-measure-oom-kill-unreported (226), hook-measure-oom-report-suppressed (1)'*) ;;
+*) got="$got, $(passed)" ;;
+esac
+case "$(passed)" in *'hook-oom-kill-unreported ('*) got="$got, and by the test mode's entry" ;; esac
+! grep -q 'no record met: .*hook-needs-decide' "$SCRATCH/judge.out" || got="$got, the engine-absent entry named"
+expect clean "$got" "judge-log allow-list: the hook suite's measure boot as run B recorded it, clean by its own two entries (226 kills, one notice)"
+# shellcheck disable=SC2086
+got=$(found --kernel "$SCRATCH/measure" $HOOK)
+[ "$got" != found ] || { grep -q '^judge-log: 221 warning lines ' "$SCRATCH/judge.out" && passed | grep -q 'hook-oom-kill-unreported (6)'; } || got="found, but not for 221 records past the test mode's six"
+expect found "$got" "judge-log allow-list: the measure boot under the test mode's name fails for 221 records"
+got=$(found --kernel "$SCRATCH/measure" --allow "$HERE/tools/kernel-log.allow" --scope guest:small --scope vm:way-hook-trace --scope config:way-hook)
+[ "$got" != found ] || grep -q '^judge-log: 227 warning lines ' "$SCRATCH/judge.out" || got="found, but not for all 227 records"
+expect found "$got" "judge-log allow-list: the measure boot under the trace mode's name fails for every lone kill and the notice"
+awk '/^entry: / { e = $2 } e == "hook-measure-oom-kill-unreported" && /^most: / { print "most: 225"; next } { print }' "$HERE/tools/kernel-log.allow" > "$SCRATCH/measure-225.allow"
+got=$(found --kernel "$SCRATCH/measure" --allow "$SCRATCH/measure-225.allow" --scope guest:small --scope vm:way-hook-measure --scope config:way-hook)
+[ "$got" != found ] || [ "$(warnings)" = 1 ] || got="found, but for $(warnings) records"
+expect found "$got" "judge-log allow-list: with the kills' bound at 225 the measure boot fails for its one record past it"
+{ echo "<5>[    0.000000] $FIRST"; reports 200 10; lone_kills 300 236; } > "$SCRATCH/measure-x"
+# shellcheck disable=SC2086
+expect clean "$(found --kernel "$SCRATCH/measure-x" $MEASURE)" "judge-log allow-list: a measure boot of one window, ten reports and 236 lone kills: the bound"
+lone_kills 900 1 >> "$SCRATCH/measure-x"
+# shellcheck disable=SC2086
+got=$(found --kernel "$SCRATCH/measure-x" $MEASURE)
+[ "$got" != found ] || [ "$(warnings)" = 1 ] || got="found, but for $(warnings) records"
+expect found "$got" "judge-log allow-list: the 237th lone kill of a measure boot fails, alone"
+{ echo "<5>[    0.000000] $FIRST"; reports 200 10; for k in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22; do notice "$k"; done; } > "$SCRATCH/measure-x"
+# shellcheck disable=SC2086
+expect clean "$(found --kernel "$SCRATCH/measure-x" $MEASURE)" "judge-log allow-list: 22 notices of withheld reports in a measure boot: the bound"
+notice 23 >> "$SCRATCH/measure-x"
+# shellcheck disable=SC2086
+got=$(found --kernel "$SCRATCH/measure-x" $MEASURE)
+[ "$got" != found ] || [ "$(warnings)" = 1 ] || got="found, but for $(warnings) records"
+expect found "$got" "judge-log allow-list: the 23rd notice of withheld reports fails, alone"
+{ echo "<5>[    0.000000] $FIRST"; reports 200 9; notice 5; lone_kills 300 1; } > "$SCRATCH/measure-x"
+# shellcheck disable=SC2086
+got=$(found --kernel "$SCRATCH/measure-x" $MEASURE)
+[ "$got" != found ] || [ "$(warnings)" = 2 ] || got="found, but for $(warnings) records"
+expect found "$got" "judge-log allow-list: a notice and a lone kill after nine whole reports both fail"
+{ echo "<5>[    0.000000] $FIRST"; reports 200 10; echo '<4>[    6.651673] out_of_memory: 108 callbacks suppressed'; } > "$SCRATCH/measure-x"
+# shellcheck disable=SC2086
+expect found "$(found --kernel "$SCRATCH/measure-x" $MEASURE)" "judge-log allow-list: another function's notice of withheld lines in a measure boot"
+# ... the test mode's boot as before (hook-boot above: ten reports, four lone kills) with its
+# engine-absent notice: clean by the test mode's entries; under the measure mode's name the four
+# kills are the measure entry's and the notice alone fails.
+{ cat "$SCRATCH/hook-boot"; echo '<4>[    2.100000] way_hook_oom: Unknown symbol way_decide_shadow (err -2)'; } > "$SCRATCH/hook-test-boot"
+# shellcheck disable=SC2086
+got=$(found --kernel "$SCRATCH/hook-test-boot" $HOOK)
+[ "$got" != clean ] || passed | grep -q 'hook-oom-kill-unreported (4), hook-needs-decide (1)' || got="clean, but not by the test mode's entries"
+expect clean "$got" "judge-log allow-list: the test mode's boot with its engine-absent notice, clean by its own entries as before"
+# shellcheck disable=SC2086
+got=$(found --kernel "$SCRATCH/hook-test-boot" $MEASURE)
+[ "$got" != found ] || { [ "$(warnings)" = 1 ] && grep -q '^warning: <4> \[    2.100000\] way_hook_oom: Unknown symbol' "$SCRATCH/judge.out" && passed | grep -q 'hook-measure-oom-kill-unreported (4)'; } || got="found, but not for the notice alone"
+expect found "$got" "judge-log allow-list: in a measure boot the test mode's engine-absent notice fails, alone"
 # The decide probe's taint notice (tools/kernel-log.allow, decide-test-module) in the two boots
 # that run the decide suite's guest test, its own and the store suite's run of it again
 # (tests/way-store/regressions.sh), and in no boot that runs another suite's test.

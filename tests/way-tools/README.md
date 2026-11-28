@@ -256,9 +256,15 @@ rebuilt in another folder, whose `suite:` word is that folder (`tests/way-agenti
 `tests/way-image/services.sh`: `suite:w1` for the W1 payload), and every other script that names
 another suite's run, build or test script must stand in its table with what it does, or the check
 fails; its head says what it does not see. A name an entry gives is an exact name, or a prefix
-that only the boots of the tests the entry is meant for begin with: `way-hook*` (the hook suite
-in each mode and under `WL_HOOK_NAME`), `way-redteam*` (the red-team batteries),
-`way-tools-controls*` and `way-tools-poweroff*` (the controls of tests/way-tools).
+that only the boots of the tests the entry is meant for begin with: `way-hook*` (the hook suite's
+whole kill reports, in each mode and under `WL_HOOK_NAME`), `way-redteam*` (the red-team
+batteries), `way-tools-controls*` and `way-tools-poweroff*` (the controls of tests/way-tools).
+What the hook suite's modes bring besides those reports differs by mode and is named by the
+boot's exact name: `way-hook`, the test mode (at most six lone kill lines, the engine-absent
+notice), and `way-hook-measure`, the measure mode (at most 236 lone kill lines of its 246 kills
+and 22 notices of withheld reports). The trace mode (`way-hook-trace`), a measure run of more than
+ten passes and a boot renamed through `WL_HOOK_NAME` have none of these on purpose: each fails
+until somebody has looked into what it prints.
 
 The splats have a list of exceptions of their own in `tools/judge-log.sh`. It is empty and is
 meant to stay so (its one entry was UBSAN's alignment report, which the debug variant printed

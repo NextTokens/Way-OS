@@ -236,7 +236,7 @@ reason: The kills of the hook suite's measure mode past the reports that lead th
 entry: hook-measure-oom-report-suppressed
 scope: vm:way-hook-measure
 priority: 4
-pattern: oom_kill_process: [0-9]+ callbacks suppressed
+pattern: oom_kill_process: ([1-9]|[1-9][0-9]|1[0-9][0-9]|2[0-2][0-9]|23[0-5]) callbacks suppressed
 after: hook-oom-kill 10
 most: 22
 reason: The rate limiter of the measure mode's kill reports (hook-measure-oom-kill-unreported)
@@ -245,8 +245,12 @@ reason: The rate limiter of the measure mode's kill reports (hook-measure-oom-ki
   such notices a boot has depends on how long its 246 kills take: one in that run B (108 withheld),
   none on a machine that ends within five seconds. Each needs a window of ten reports and one
   withheld kill before it and one kill after it, so 22 x 11 + 1 = 243 fit in 246 kills and 23 do
-  not: the bound is that arithmetic, not a margin over what was seen. Only once hook-oom-kill has
-  excused ten whole reports in this boot; the trace mode and longer runs are not judged, as above.
+  not: the bound is that arithmetic, not a margin over what was seen. The number in a notice is
+  how many reports the window before it withheld: at least ten of that window's kills were reported
+  whole, and the kill that opens the next window is reported, so of 246 kills at most
+  246 - 10 - 1 = 235 can be withheld before one notice; the pattern takes 1 to 235 (the kernel
+  prints no notice for none). Seen: 108. Only once hook-oom-kill has excused ten whole reports in
+  this boot; the trace mode and longer runs are not judged, as above.
 
 entry: hook-needs-decide
 scope: vm:way-hook

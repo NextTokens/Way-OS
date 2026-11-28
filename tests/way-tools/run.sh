@@ -803,6 +803,20 @@ expect found "$got" "judge-log allow-list: the 23rd notice of withheld reports f
 got=$(found --kernel "$SCRATCH/measure-x" $MEASURE)
 [ "$got" != found ] || [ "$(warnings)" = 2 ] || got="found, but for $(warnings) records"
 expect found "$got" "judge-log allow-list: a notice and a lone kill after nine whole reports both fail"
+# The notice's number is bounded by the arithmetic (246 - 10 - 1 = 235 withheld at most): 235 and 1
+# pass, 236, 999 and 0 do not.
+for n in 1 235; do
+    { echo "<5>[    0.000000] $FIRST"; reports 200 10; notice "$n"; } > "$SCRATCH/measure-x"
+    # shellcheck disable=SC2086
+    expect clean "$(found --kernel "$SCRATCH/measure-x" $MEASURE)" "judge-log allow-list: a measure boot's notice of $n withheld reports"
+done
+for n in 236 999 0; do
+    { echo "<5>[    0.000000] $FIRST"; reports 200 10; notice "$n"; } > "$SCRATCH/measure-x"
+    # shellcheck disable=SC2086
+    got=$(found --kernel "$SCRATCH/measure-x" $MEASURE)
+    [ "$got" != found ] || [ "$(warnings)" = 1 ] || got="found, but for $(warnings) records"
+    expect found "$got" "judge-log allow-list: a measure boot's notice of $n withheld reports, more than its kills allow or none, fails"
+done
 { echo "<5>[    0.000000] $FIRST"; reports 200 10; echo '<4>[    6.651673] out_of_memory: 108 callbacks suppressed'; } > "$SCRATCH/measure-x"
 # shellcheck disable=SC2086
 expect found "$(found --kernel "$SCRATCH/measure-x" $MEASURE)" "judge-log allow-list: another function's notice of withheld lines in a measure boot"

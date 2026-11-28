@@ -4881,6 +4881,29 @@ class Mke2fsWrapperTest(unittest.TestCase):
         self.assertEqual(first['block size'], 4096)
         self.assertTrue(int(first['read-only compatible'], 16) & 0x8000, 'no fs-verity (RO_COMPAT_VERITY)')
 
+    def test_a_swap_after_the_check_changes_nothing(self):
+        """The pinned file is opened once and mke2fs reads that descriptor: replacing the path with
+        Debian's file (a rename over it), or removing it, after the wrapper's check (here from the
+        selector it sources next, in a made-up checkout) changes nothing of the file system."""
+        debian = dict(self.configs)["Debian's /etc/mke2fs.conf"]
+        for how, swap in (('renamed over', f'cp "{debian}" "$WL/image/new.conf" && mv -f "$WL/image/new.conf" "$WL/image/mke2fs.conf"'),
+                          ('removed', 'rm -f "$WL/image/mke2fs.conf"')):
+            repo = self.work / f'swap-{how.split()[0]}'
+            install_toolroot_cc(repo)
+            (repo / 'image').mkdir()
+            shutil.copy2(self.PINNED, repo / 'image/mke2fs.conf')
+            with open(repo / 'tools/toolroot-select.sh', 'a', encoding='ascii') as stream:
+                stream.write(f'\n# The case: the pinned file swapped after the check.\n{swap} && : > "$WL/swapped"\n')
+            got = self.made([repo / 'tools/toolroot-bin/mkfs.ext4', '-q', '-F'], {'WL_TOOLROOT': str(REAL_ROOT)})
+            self.assertTrue((repo / 'swapped').exists(), how)
+            if how == 'removed':
+                self.assertFalse((repo / 'image/mke2fs.conf').exists())
+            else:
+                self.assertEqual((repo / 'image/mke2fs.conf').read_bytes(), debian.read_bytes())
+            self.assertEqual(got['block size'], 4096, how)
+            self.assertEqual(got, self.made([REAL_ROOT / 'usr/sbin/mkfs.ext4', '-q', '-F'],
+                                            {'MKE2FS_CONFIG': str(self.PINNED)}), how)
+
     def test_refusals(self):
         repo = self.work / 'repo'
         install_toolroot_cc(repo)
@@ -4983,18 +5006,27 @@ def payload_checkout(dest, status=None, guest=None):
 class BuilderGuestProbeTest(unittest.TestCase):
     """tools/toolroot-select.sh (toolroot_in_builder_guest) and tools/toolroot-path.sh: with the
     payload's token on the kernel command line, the builder-guest test (tools/builder-guest.sh,
-    whose first step runs /usr/bin/id) runs only for a process whose real and effective uid are 0
-    by the Uid: line of /proc/self/status, read with shell builtins; one that is not root stops
-    before it. A status that cannot be read (missing, mode 000: silently) or parsed (a uid field
-    that is not all digits is never trimmed into a number) leaves the decision to the test. Played on
+    whose first step runs /usr/bin/id) is skipped only when the Uid: line of /proc/self/status,
+    read with shell builtins, has exactly four fields, all digits and none 0 (an ordinary user: a
+    saved uid of 0 can regain root). Everything else goes on to the test: a uid 0 in any field, a
+    field missing, extra or not all digits (never trimmed into a number), a status that cannot be
+    read (missing, mode 000: silently). Played on
     copies of the two scripts that read stand-in proc files, with a stand-in test that records
     its call and says yes."""
 
     STATUS = 'Name:\tsh\nUmask:\t0022\nState:\tR (running)\nUid:\t{}\nGid:\t1000\t1000\t1000\t1000\n'
     CASES = (
         ('an ordinary user', STATUS.format('1000\t1000\t1000\t1000'), False),
-        ('real uid 0, effective uid not', STATUS.format('0\t1000\t0\t1000'), False),
-        ('effective uid 0, real uid not', STATUS.format('1000\t0\t0\t0'), False),
+        ('real uid 0, effective uid not', STATUS.format('0\t1000\t0\t1000'), True),
+        ('effective uid 0, real uid not', STATUS.format('1000\t0\t0\t0'), True),
+        ('a saved uid of 0, real and effective not', STATUS.format('1000\t1000\t0\t1000'), True),
+        ('a filesystem uid of 0, the others not', STATUS.format('1000\t1000\t1000\t0'), True),
+        ('no saved or filesystem uid', STATUS.format('1000\t1000'), True),
+        ('no filesystem uid', STATUS.format('1000\t1000\t1000'), True),
+        ('a saved uid that is not all digits', STATUS.format('1000\t1000\tx\t1000'), True),
+        ('a filesystem uid that is not all digits', STATUS.format('1000\t1000\t1000\t1000x'), True),
+        ('five fields', STATUS.format('1000\t1000\t1000\t1000\t1000'), True),
+        ('an ordinary user, separated by blanks', 'Uid: 1000 1001 1002 1003\n', False),
         ('root', STATUS.format('0\t0\t0\t0'), True),
         ('no Uid: line', 'Name:\tsh\nGid:\t0\t0\t0\t0\n', True),
         ('a Uid: line without an effective uid', STATUS.format('1000'), True),

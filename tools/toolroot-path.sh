@@ -15,32 +15,41 @@
 #   Debian's own, of the pinned snapshot, and the tool root is the build machine's, not in the
 #   guest's tree. Off a guest that is decided by shell builtins (the payload's token is not on the
 #   kernel command line); only with the token present, only when the tree has that file (a
-#   fixture checkout of a test may not), and only for a process whose real and effective uid may
-#   be 0 (the Uid: line of /proc/self/status, read by the shell itself), does the guest's full
-#   test run, as in tools/toolroot-select.sh. Every instance carries the token (the clean Debian
+#   fixture checkout of a test may not), and only for a process that the Uid: line of
+#   /proc/self/status (read by the shell itself) does not show to be an ordinary user (exactly
+#   four uids, all digits, none 0), does the guest's full test run, as in tools/toolroot-select.sh. Every instance carries the token (the clean Debian
 #   VM too, whose steps run here as its ordinary user): the full test (builder_guest_inside) is
 #   what tells a builder guest from any other instance, and its first step runs /usr/bin/id, so
-#   an ordinary user stops before it, with builtins. A status that cannot be read or parsed leaves
-#   the decision to the test.
+#   an ordinary user stops before it, with builtins. Any other status (unreadable, odd, a uid 0,
+#   a saved uid of 0 among them) leaves the decision to the test.
 # Sourced once WL is the repository root (env.sh puts the folder first for the scripts that
 # source it); Python scripts use tools/toolroot_path.py. Not run. Shell builtins only, off a guest.
 toolroot_path_guest=
 if read -r toolroot_path_cmdline < /proc/cmdline 2>/dev/null; then
     case " $toolroot_path_cmdline " in
     *" way.payload "* | *" way.payload="*)
-        toolroot_path_real= toolroot_path_eff=
-        # Each Uid field whole (one not all digits is not parsed); errors redirected first, so a
-        # status that cannot be opened says nothing.
-        { while read -r toolroot_path_key toolroot_path_uids toolroot_path_e toolroot_path_more; do
+        # The early stop is taken ONLY on a Uid: line of exactly four fields (real, effective, saved,
+        # filesystem uid), each all digits and none of them 0: a saved uid of 0 can regain root.
+        # Anything else (a status that cannot be read, no Uid: line, a field missing, extra or not all
+        # digits, any uid 0) goes on to the full test. Errors are redirected first, so a status that
+        # cannot be opened says nothing.
+        toolroot_path_ordinary=
+        { while read -r toolroot_path_key toolroot_path_a toolroot_path_b toolroot_path_c toolroot_path_d toolroot_path_more; do
               [ "$toolroot_path_key" = Uid: ] || continue
-              toolroot_path_real=$toolroot_path_uids
-              toolroot_path_eff=$toolroot_path_e
+              if [ -z "$toolroot_path_more" ]; then
+                  toolroot_path_ordinary=1
+                  for toolroot_path_one in "$toolroot_path_a" "$toolroot_path_b" "$toolroot_path_c" "$toolroot_path_d"; do
+                      case "$toolroot_path_one" in
+                          '' | *[!0-9]*) toolroot_path_ordinary= ;;
+                          *[1-9]*) ;;
+                          *) toolroot_path_ordinary= ;;
+                      esac
+                  done
+              fi
               break
-          done; } 2>/dev/null < /proc/self/status || toolroot_path_real= toolroot_path_eff=
-        case "$toolroot_path_real,$toolroot_path_eff" in
-            0,0 | ,* | *, | *[!0-9,]*) toolroot_path_root=1 ;;
-            *) toolroot_path_root= ;;
-        esac
+          done; } 2>/dev/null < /proc/self/status || toolroot_path_ordinary=
+        toolroot_path_root=1
+        [ -z "$toolroot_path_ordinary" ] || toolroot_path_root=
         if [ -n "$toolroot_path_root" ] && [ -f "$WL/tools/builder-guest.sh" ]; then
             . "$WL/tools/builder-guest.sh"
             ! builder_guest_inside "$WL/tools" || toolroot_path_guest=1
@@ -103,4 +112,5 @@ export PATH
 fi
 unset toolroot_path_bin toolroot_path_binp toolroot_path_machine toolroot_path_rest toolroot_path_new \
     toolroot_path_first toolroot_path_done toolroot_path_dir toolroot_path_p toolroot_path_guest toolroot_path_cmdline \
-    toolroot_path_uids toolroot_path_key toolroot_path_real toolroot_path_eff toolroot_path_root toolroot_path_more toolroot_path_e
+    toolroot_path_key toolroot_path_a toolroot_path_b toolroot_path_c toolroot_path_d toolroot_path_more \
+    toolroot_path_one toolroot_path_ordinary toolroot_path_root

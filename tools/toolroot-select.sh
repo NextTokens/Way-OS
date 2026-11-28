@@ -89,15 +89,15 @@ unset toolroot_cmdline toolroot_default_path toolroot_path \
     toolroot_ioff toolroot_isize toolroot_loader toolroot_named toolroot_want toolroot_shown \
     toolroot_ldir toolroot_phys toolroot_sealed toolroot_rel toolroot_seal_loc toolroot_seal_ld \
     toolroot_seal_prog toolroot_new toolroot_old toolroot_sum toolroot_text toolroot_byte \
-    toolroot_gconv toolroot_uid_key toolroot_uid_real toolroot_uid_eff toolroot_uids toolroot_uid_e
+    toolroot_gconv toolroot_uid_key toolroot_uid_a toolroot_uid_b toolroot_uid_c toolroot_uid_d \
+    toolroot_uid_more toolroot_uid_one toolroot_uid_ordinary
 
 # toolroot_in_builder_guest: tools/builder-guest.sh's test, run only when the tree has it, the
 # payload's token is on the kernel command line, and this process may be root (shell builtins up
 # to there, as off a guest). Every instance carries the token (the clean Debian VM too, whose steps
-# run as its ordinary user), and the test's first step runs /usr/bin/id: a process whose real or
-# effective uid is not 0 (the Uid: line of /proc/self/status, which the shell opens itself) is no
-# builder guest, and stops before it. A status that cannot be read or parsed leaves the decision
-# to the test, as before.
+# run as its ordinary user), and the test's first step runs /usr/bin/id: a process whose four uids
+# are all not 0 (the Uid: line of /proc/self/status, which the shell opens itself) is no builder
+# guest, and stops before it. Anything else leaves the decision to the test, as before.
 toolroot_in_builder_guest() {
     [ -f "$WL/tools/builder-guest.sh" ] || return 1
     read -r toolroot_cmdline < /proc/cmdline 2>/dev/null || return 1
@@ -105,20 +105,27 @@ toolroot_in_builder_guest() {
         *" way.payload "* | *" way.payload="*) ;;
         *) return 1 ;;
     esac
-    toolroot_uid_real= toolroot_uid_eff=
-    # Uid: real effective saved filesystem; each field kept whole (a field that is not all digits
-    # is not parsed, and leaves the decision to the test). The error redirection comes first, so
-    # a status that cannot be opened says nothing.
-    { while read -r toolroot_uid_key toolroot_uids toolroot_uid_e toolroot_rest; do
+    # The early stop is taken ONLY on a Uid: line of exactly four fields (real, effective, saved,
+    # filesystem uid), each all digits and none of them 0: a saved uid of 0 can regain root.
+    # Anything else (a status that cannot be read, no Uid: line, a field missing, extra or not all
+    # digits, any uid 0) goes on to the full test. Errors are redirected first, so a status that
+    # cannot be opened says nothing.
+    toolroot_uid_ordinary=
+    { while read -r toolroot_uid_key toolroot_uid_a toolroot_uid_b toolroot_uid_c toolroot_uid_d toolroot_uid_more; do
           [ "$toolroot_uid_key" = Uid: ] || continue
-          toolroot_uid_real=$toolroot_uids
-          toolroot_uid_eff=$toolroot_uid_e
+          if [ -z "$toolroot_uid_more" ]; then
+              toolroot_uid_ordinary=1
+              for toolroot_uid_one in "$toolroot_uid_a" "$toolroot_uid_b" "$toolroot_uid_c" "$toolroot_uid_d"; do
+                  case "$toolroot_uid_one" in
+                      '' | *[!0-9]*) toolroot_uid_ordinary= ;;
+                      *[1-9]*) ;;
+                      *) toolroot_uid_ordinary= ;;
+                  esac
+              done
+          fi
           break
-      done; } 2>/dev/null < /proc/self/status || toolroot_uid_real= toolroot_uid_eff=
-    case "$toolroot_uid_real,$toolroot_uid_eff" in
-        0,0 | ,* | *, | *[!0-9,]*) ;;
-        *) return 1 ;;
-    esac
+      done; } 2>/dev/null < /proc/self/status || toolroot_uid_ordinary=
+    [ -z "$toolroot_uid_ordinary" ] || return 1
     . "$WL/tools/builder-guest.sh"
     builder_guest_inside "$WL/tools"
 }

@@ -93,6 +93,26 @@ five sections' MANIFEST files and SEALED with their digests, the fetch's summary
 record of each kernel built in the builder guest and the record of each prepared disk, kept after
 every step).
 
+For every step that FAILED, run B also brings back what the step left inside the VM, whose scratch
+disk does not come back (`guest-demonstrate.sh`, `evidence`), in the step's folder:
+
+- `vm-state.txt`: the VM when the step ended (load, memory, pressure, the disks, the largest
+  processes) and the VM's own kernel messages since the step began: an out-of-memory kill in the
+  VM, which takes a guest's QEMU away, is there; and how many other files the step changed.
+- `vm.tar.gz`: one archive (the host's reader of the results disk takes plain files, 10000 in all)
+  of the files under the checkout's `local/tmp` that the step made or changed and whose names are
+  those of logs, consoles and records or of pictures: each guest's serial log and console (a
+  builder guest's too, the run folder's records), what a payload saved (a desktop walk's
+  screenshots and journal records), the suite's scratch and the step's `TMPDIR`; of `local/build`
+  the logs; and the step's own log when it was too large for the results disk (`TAILS/step.log`).
+  No disk, kernel, object, archive or key material is taken, whatever its name.
+- `vm-files.tsv`: each of those files with its bytes and what was done with it.
+
+The caps keep the results disk bounded: 16 MiB a file (a longer text as its last 16 MiB under
+`TAILS/`), 128 MiB a step before compression (texts first, then pictures, the smallest first),
+3 GiB of archives a run (past it a step keeps its state and list, no archive). `SUMMARY.txt` has an
+`EVIDENCE` line for each failed step and their sum.
+
 `sh tests/way-debvm/host-test.sh` checks the scripts, the lists and the input checks and stages
 both payloads; it never boots a guest.
 

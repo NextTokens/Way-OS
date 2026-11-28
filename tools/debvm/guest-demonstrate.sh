@@ -9,7 +9,8 @@
 # this project set: HOME, USER, LOGNAME, PATH, LANG, the account's runtime folder and bus, and a TMPDIR of its
 # own under the checkout's local/tmp (the root disk is small; the scratch disk holds the work).
 # The steps are tools/debvm/steps.tsv (a name, a tab, a command run by sh in the checkout), in
-# order; a failing step is recorded and the next one still runs. Evidence: $WAY_RESULTS/demo/.
+# order; a failing step is recorded and the next one still runs. Evidence: $WAY_RESULTS/demo/;
+# for a FAILED step also what it left inside the VM, within fixed caps (evidence, below).
 # Nothing a step prints reaches the console: its log, verdict lines and tail stay in the evidence
 # (the console carries only this script's WAY-DEBVM lines and the snapshot step's WAY-ARCHIVE
 # lines, which the host judges).
@@ -18,6 +19,7 @@ die() { echo "WAY-DEBVM FAILED $*"; exit 1; }
 P=/way/payload
 L=/etc/way-debvm
 KERNEL_HOSTNAME=/proc/sys/kernel/hostname HOSTS=/etc/hosts
+MARK=/run/way-debvm-step-mark
 [ -f $P/.way-base ] || die "no base record"
 . $P/.way-base
 [ "${WL_INSTANCE_DIST:-}" = debian ] || die "not the Debian base"
@@ -163,6 +165,113 @@ record() {
     done
 }
 
+# evidence <step> <status> <start, seconds since the epoch> <seconds>: for a FAILED step, what it
+# left inside the VM (the scratch disk does not come back), in the step's folder of the results disk:
+#   vm-state.txt  the VM when the step ended: load, memory, pressure, the disks, the largest
+#                 processes, and the VM's own kernel messages since the step began (an
+#                 out-of-memory kill in the VM, which takes a guest's QEMU away, is one); and how
+#                 many other files the step changed, not looked at;
+#   vm.tar.gz     ONE archive (the host reads the results disk with tools/readback.py: plain
+#                 regular files, 10000 entries in all) of the files under the checkout's local/tmp
+#                 that the step made or changed (change time after its start mark) and whose names
+#                 are those of logs, consoles and records (EV_TEXT: a guest's serial log and
+#                 console, a builder guest's, the run folder's records, a payload's journals) or of
+#                 pictures (EV_PICTURE: a desktop walk's screenshots); of local/build, the logs; and
+#                 the step's own log when it was too large for the results disk (TAILS/step.log);
+#   vm-files.tsv  each of those files: its bytes, what was done with it, its path.
+# Nothing else is taken, whatever its name: no disk, kernel, object, archive or key material (a
+# folder named keys or secrets, *.key, *.pem, *.crt, an emulated TPM's state). The caps: 16 MiB a
+# file (EV_FILE: a larger text as its last 16 MiB under TAILS/, a larger picture left), 128 MiB a
+# step before compression (EV_STEP: texts first, then pictures, the smallest first), 3 GiB of
+# archives a run (EV_RUN: past it a step keeps vm-state.txt and vm-files.tsv, no archive). The step's
+# console line gives the numbers; demonstrate.sh puts them in SUMMARY.txt.
+EV_FILE=16777216
+EV_STEP=134217728
+EV_RUN=3221225472
+ev_run=0
+evidence() {
+    _e=$out/$1 _s=$W/.debvm-evidence _nl='
+'
+    rm -rf -- "$_s"
+    mkdir -p "$_s/TAILS"
+    {
+        echo "step $1 status=$2 seconds=$4 ended $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        echo "load $(cat /proc/loadavg)"
+        grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree|Committed_AS):' /proc/meminfo
+        for _p in cpu memory io; do
+            [ ! -r /proc/pressure/$_p ] || sed "s/^/pressure $_p /" /proc/pressure/$_p
+        done
+        df -BM --output=target,size,used,avail / "$W" "$WAY_RESULTS"
+        echo "== the largest processes (resident KiB, pid, name)"
+        ps -e -o rss=,pid=,comm= --sort=-rss | head -n 15
+        echo "== the VM's kernel messages since the step began"
+        journalctl -k -b -q --no-pager -o short-monotonic --since "@$3" | tail -n 500
+    } > "$_e/vm-state.txt" 2>&1
+    # Every file the step made or changed (a name with a line end in it is none), its bytes first.
+    (cd "$C" 2> /dev/null && find local/tmp local/build -xdev -type f -cnewer "$MARK" ! -name "*$_nl*" \
+        -printf '%s\t%p\n' 2> /dev/null) | LC_ALL=C sort -t "$tab" -k 1,1n -k 2 > "$_s/changed"
+    awk -F '\t' -v file="$EV_FILE" -v step="$EV_STEP" -v keep="$_s/keep" -v tails="$_s/tails" \
+        -v others="$_s/others" '
+        function kind(path,   name) {
+            name = path; sub(/^.*\//, "", name)
+            if (path ~ /(^|\/)(keys|secrets?)\// || name ~ /\.(key|pem|crt|der|p12|pfx)$/ || name ~ /^tpm2?-/ || name ~ /permall|swtpm/) return "secret"
+            if (path ~ /^local\/build\//) return name ~ /\.log$/ ? "text" : ""
+            if (name ~ /^(serial|console|qemu|reasons|verdict|journal|dmesg|output)/ ||
+                name ~ /\.(log|txt|out|err|stderr|stdout|tsv|json|status|export)$/) return "text"
+            if (name ~ /\.(png|ppm)$/) return "picture"
+            return ""
+        }
+        NF == 2 { k = kind($2)
+            if (k == "") { other++; next }
+            n++; size[n] = $1 + 0; path[n] = $2; what[n] = k }
+        END {
+            used = 0
+            for (pass = 1; pass <= 2; pass++) for (i = 1; i <= n; i++) {
+                if (what[i] != (pass == 1 ? "text" : "picture")) continue
+                take = size[i]
+                if (take > file) {
+                    if (pass == 2) { what[i] = "left: a picture above the cap of one file"; continue }
+                    take = file
+                }
+                if (used + take > step) { what[i] = "left: past the cap of one step"; continue }
+                used += take
+                if (size[i] > file) { what[i] = "kept: its last bytes, under TAILS/"; print path[i] > tails }
+                else { what[i] = "kept"; print path[i] > keep }
+            }
+            for (i = 1; i <= n; i++) {
+                if (what[i] == "secret") what[i] = "left: key material"
+                printf "%s\t%s\t%s\n", size[i], what[i], path[i]
+            }
+            print other + 0 > others
+        }' "$_s/changed" > "$_e/vm-files.tsv"
+    : >> "$_s/keep"
+    : >> "$_s/tails"
+    echo "== $(cat "$_s/others" 2> /dev/null || echo 0) other files the step changed, not looked at (no log, console, record or picture)" >> "$_e/vm-state.txt"
+    while IFS= read -r _f; do
+        mkdir -p "$_s/TAILS/${_f%/*}"
+        tail -c "$EV_FILE" "$C/$_f" > "$_s/TAILS/$_f"
+    done < "$_s/tails"
+    [ ! -f "$W/$1.log" ] || tail -c "$EV_FILE" "$W/$1.log" > "$_s/TAILS/step.log"
+    (cd "$_s" && find TAILS -type f | LC_ALL=C sort > "$_s/tail-names")
+    _kept=$(($(wc -l < "$_s/keep") + $(wc -l < "$_s/tail-names")))
+    _left=$(grep -c "${tab}left: " "$_e/vm-files.tsv" || :)
+    _bytes=0
+    if [ "$_kept" -gt 0 ]; then
+        # A file that changed or went while it was read: the archive holds what tar could read.
+        tar -czf "$_e/vm.tar.gz" --no-recursion --verbatim-files-from -C "$C" -T "$_s/keep" \
+            -C "$_s" -T "$_s/tail-names" 2> "$_s/tar.err" || sed 's/^/tar: /' "$_s/tar.err" | tail -n 5 >> "$_e/vm-state.txt"
+        _bytes=$(stat -c %s "$_e/vm.tar.gz" 2> /dev/null || echo 0)
+        if [ $((ev_run + _bytes)) -gt "$EV_RUN" ]; then
+            rm -f "$_e/vm.tar.gz"
+            echo "== no archive: with its $_bytes bytes the run's archives would pass the cap of $EV_RUN bytes" >> "$_e/vm-state.txt"
+            _bytes=0 _kept=0
+        fi
+        ev_run=$((ev_run + _bytes))
+    fi
+    rm -rf -- "$_s"
+    say "evidence $1 kept=$_kept left=$_left archive_bytes=$_bytes run_bytes=$ev_run"
+}
+
 # The steps.
 : > "$out/steps.txt"
 failed=0
@@ -186,6 +295,7 @@ while IFS=$tab read -r name command; do
     mkdir -p "$out/$name"
     printf '%s\n' "$command" > "$out/$name/command"
     say "STEP $name start: $command"
+    : > "$MARK"
     start=$(date +%s)
     status=0
     as_user "$out/$name/log" "$command" "$name" < /dev/null || status=$?
@@ -197,7 +307,7 @@ while IFS=$tab read -r name command; do
     echo "STEP $name status=$status seconds=$seconds" >> "$out/steps.txt"
     say "STEP $name status=$status seconds=$seconds"
     record
-    [ "$status" -eq 0 ] || failed=$((failed + 1))
+    [ "$status" -eq 0 ] || { failed=$((failed + 1)); evidence "$name" "$status" "$start" "$seconds"; }
     fstrim $W > /dev/null 2>&1 || :
     df -BM --output=size,used,avail $W | awk -v s="$name" 'NR == 2 { print "WAY-DEBVM disk after " s ": size=" $1 " used=" $2 " available=" $3 }'
 done < /run/way-debvm-steps

@@ -9,7 +9,9 @@
 # release with kernel.org's list, each checked here (tools/debvm/common.sh) and again in the VM.
 # The evidence (every step's command, status, time, verdict lines and log tail; the package record;
 # the commit; the inputs' digests) comes back on the results disk and is copied to
-# local/tmp/debvm/evidence/<layer>/demonstrate-<time>/ with SUMMARY.txt.
+# local/tmp/debvm/evidence/<layer>/demonstrate-<time>/ with SUMMARY.txt. A FAILED step also
+# brings back what it left inside the VM, within fixed caps (guest-demonstrate.sh, evidence), and
+# SUMMARY.txt has a line of numbers for each.
 #
 # Usage, under the heavy lane (it also holds one of the two kernel build slots for its whole run,
 # as it builds kernels inside):
@@ -137,6 +139,21 @@ if results=$(debvm_results "$run/runner.log") && [ -d "$results" ]; then
     cp -R "$results/." "$evidence/"
     [ ! -f "$(dirname "$results")/serial.log" ] || cp "$(dirname "$results")/serial.log" "$evidence/"
 fi
+# evidence_lines <evidence folder>: for each failed step that brought back what it left in the VM
+# (its vm-files.tsv), the archive's bytes as this machine reads them and the files kept and left as
+# counted here; then their sum. Numbers only: a path in the list is the VM's word.
+evidence_lines() {
+    _n=0 _sum=0
+    for _list in "$1"/demo/*/vm-files.tsv; do
+        [ -f "$_list" ] || continue
+        _dir=${_list%/vm-files.tsv}
+        _bytes=0
+        [ ! -f "$_dir/vm.tar.gz" ] || _bytes=$(stat -c %s "$_dir/vm.tar.gz")
+        echo "EVIDENCE ${_dir##*/} archive_bytes=$_bytes kept=$(grep -c "$(printf '\t')kept" "$_list" || :) left=$(grep -c "$(printf '\t')left: " "$_list" || :)"
+        _n=$((_n + 1)) _sum=$((_sum + _bytes))
+    done
+    [ "$_n" -eq 0 ] || echo "EVIDENCE $_n failed steps, $_sum bytes of archives (caps: 16 MiB a file, 128 MiB a step, 3 GiB a run)"
+}
 {
     echo "main $(cat "$run/payload/commit")"
     echo "layer $layer"
@@ -145,6 +162,7 @@ fi
     [ ! -f "$run/watch.log" ] || cat "$run/watch.log"
     grep -h '^run-instance: ' "$run/runner.log" | tail -n 3
     [ ! -f "$evidence/demo/steps.txt" ] || cat "$evidence/demo/steps.txt"
+    evidence_lines "$evidence"
     [ ! -f "$evidence/demo/record/toolroot/digests.txt" ] || sed 's/^/toolroot /' "$evidence/demo/record/toolroot/digests.txt"
 } > "$evidence/SUMMARY.txt"
 # The payload's copies of the inputs are this run's alone: removed by their literal folder.

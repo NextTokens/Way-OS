@@ -931,5 +931,117 @@ else
     bad "run B names its VM once the account is known, records the name, and fails when it changed during the run"
 fi
 
+# 11c. What a FAILED step left in the VM comes back (guest-demonstrate.sh, evidence): the function
+# alone on a stand-in checkout, with small caps, and a stand-in journalctl and ps (this machine's
+# own kernel log and processes are not read). Kept, in one archive: an instance's serial log and console, a builder
+# guest's serial log, a desktop walk's screenshot and journal record, the run folder's records, a
+# build's log; a log above the cap of one file as its last bytes, the step's moved log as
+# TAILS/step.log. Left and listed: key material, a picture above the cap; not looked at: a disk, a
+# kernel, a binary, what changed before the step. Past the step's cap the larger files are left;
+# past the run's cap a step keeps its state and list, and no archive.
+V=$N/evidence
+c=$V/c/local
+mkdir -p "$V/bin" "$c/tmp/way-instance-debian/run-0" "$c/tmp/way-instance-debian/run-1/results/screenshots" \
+    "$c/tmp/way-instance-debian/run-2" "$c/tmp/debvm-step-one/keys" "$c/build/kernel-x" "$V/w" "$V/out/step-one" "$V/out/step-two"
+printf '#!/bin/sh\necho "[  12.000000] stand-in kernel message"\n' > "$V/bin/journalctl"
+printf '#!/bin/sh\necho "1000 1 stand-in"\n' > "$V/bin/ps"
+chmod 755 "$V/bin/journalctl" "$V/bin/ps"
+echo before > "$c/tmp/way-instance-debian/run-0/serial.log"
+sleep 1.1
+: > "$V/mark"
+sleep 1.1
+echo inner serial > "$c/tmp/way-instance-debian/run-1/serial.log"
+echo inner console > "$c/tmp/way-instance-debian/run-1/serial.txt"
+echo qemu said > "$c/tmp/way-instance-debian/run-1/qemu.stderr"
+echo shot > "$c/tmp/way-instance-debian/run-1/results/screenshots/desktop-01.png"
+echo journal > "$c/tmp/way-instance-debian/run-1/results/gnome-shell-warnings.log"
+head -c 3000 /dev/zero > "$c/tmp/way-instance-debian/run-1/results/screenshots/huge.png"
+echo disk > "$c/tmp/way-instance-debian/run-1/results.img"
+echo builder serial > "$c/tmp/way-instance-debian/run-2/serial.log"
+echo secret > "$c/tmp/debvm-step-one/keys/project.txt"
+echo secret > "$c/tmp/debvm-step-one/project.key"
+echo state > "$c/tmp/debvm-step-one/tpm2-00.permall"
+echo mode > "$c/tmp/debvm-step-one/mode"
+{ head -c 3000 /dev/zero | tr '\0' x; printf '\nLAST-LINE\n'; } > "$c/tmp/debvm-step-one/long.log"
+echo build log > "$c/build/kernel-x/build.log"
+echo kernel > "$c/build/kernel-x/vmlinux"
+echo '{}' > "$c/build/kernel-x/compile_commands.json"
+echo moved step log > "$V/w/step-one.log"
+{ echo "tab='	'"; sed -n '/^EV_FILE=/,/^ev_run=0$/p' tools/debvm/guest-demonstrate.sh; sed -n '/^evidence() {$/,/^}$/p' tools/debvm/guest-demonstrate.sh; } > "$V/fn.sh"
+evidence_case() { # <EV_FILE> <EV_STEP> <EV_RUN of the second step>: both steps, the console to $V/console
+    rm -rf "$V/out/step-one" "$V/out/step-two"; mkdir -p "$V/out/step-one" "$V/out/step-two"
+    PATH=$V/bin:$PATH C=$V/c W=$V/w out=$V/out MARK=$V/mark WAY_RESULTS=$V/out sh -c 'say() { echo "WAY-DEBVM $*"; }; . "$1"
+        EV_FILE=$2 EV_STEP=$3; evidence step-one 1 0 7; EV_RUN=$4; evidence step-two 2 0 9' evidence "$V/fn.sh" "$@" > "$V/console" 2>&1 || :
+}
+evidence_case 2000 1000000 1
+members=$(tar -tzf "$V/out/step-one/vm.tar.gz" 2> /dev/null | LC_ALL=C sort | tr '\n' ' ')
+want="TAILS/local/tmp/debvm-step-one/long.log TAILS/step.log local/build/kernel-x/build.log local/tmp/way-instance-debian/run-1/qemu.stderr local/tmp/way-instance-debian/run-1/results/gnome-shell-warnings.log local/tmp/way-instance-debian/run-1/results/screenshots/desktop-01.png local/tmp/way-instance-debian/run-1/serial.log local/tmp/way-instance-debian/run-1/serial.txt local/tmp/way-instance-debian/run-2/serial.log "
+if [ "$members" = "$want" ] &&
+    [ "$(tar -xzOf "$V/out/step-one/vm.tar.gz" TAILS/local/tmp/debvm-step-one/long.log | wc -c)" = 2000 ] &&
+    [ "$(tar -xzOf "$V/out/step-one/vm.tar.gz" TAILS/local/tmp/debvm-step-one/long.log | tail -n 1)" = LAST-LINE ] &&
+    [ "$(tar -xzOf "$V/out/step-one/vm.tar.gz" TAILS/step.log)" = "moved step log" ]; then
+    ok "a failed step's guests' serial logs and consoles, a screenshot, a journal record and a build's log come back in one archive; a long log as its last bytes"
+else
+    cat "$V/console"; echo "members: $members"; bad "a failed step's archive holds what it must, and nothing else"
+fi
+tab=$(printf '\t')
+if grep -q "^[0-9]*${tab}left: key material${tab}local/tmp/debvm-step-one/keys/project.txt\$" "$V/out/step-one/vm-files.tsv" &&
+    grep -q "^[0-9]*${tab}left: key material${tab}local/tmp/debvm-step-one/project.key\$" "$V/out/step-one/vm-files.tsv" &&
+    grep -q "^[0-9]*${tab}left: key material${tab}local/tmp/debvm-step-one/tpm2-00.permall\$" "$V/out/step-one/vm-files.tsv" &&
+    grep -q "^3000${tab}left: a picture above the cap of one file${tab}local/tmp/way-instance-debian/run-1/results/screenshots/huge.png\$" "$V/out/step-one/vm-files.tsv" &&
+    grep -q "${tab}kept: its last bytes, under TAILS/${tab}local/tmp/debvm-step-one/long.log\$" "$V/out/step-one/vm-files.tsv" &&
+    ! grep -q -e run-0 -e results.img -e vmlinux -e compile_commands -e "${tab}local/tmp/debvm-step-one/mode\$" "$V/out/step-one/vm-files.tsv" &&
+    grep -q '^== 4 other files the step changed, not looked at ' "$V/out/step-one/vm-state.txt"; then
+    ok "key material and a picture above the cap are left and listed; a disk, a kernel, other files and what came before the step are not looked at"
+else
+    cat "$V/out/step-one/vm-files.tsv" "$V/out/step-one/vm-state.txt"; bad "what a failed step's evidence leaves, and says why"
+fi
+if grep -q '^step step-one status=1 seconds=7 ended ' "$V/out/step-one/vm-state.txt" && grep -q '^MemAvailable:' "$V/out/step-one/vm-state.txt" &&
+    grep -A1 -q "^== the VM's kernel messages since the step began" "$V/out/step-one/vm-state.txt" &&
+    grep -q 'stand-in kernel message' "$V/out/step-one/vm-state.txt" &&
+    grep -q '^WAY-DEBVM evidence step-one kept=9 left=4 archive_bytes=[1-9][0-9]* run_bytes=[1-9][0-9]*$' "$V/console"; then
+    ok "a failed step's record of the VM (memory, its kernel messages since the step began) and its console line of numbers"
+else
+    cat "$V/console"; bad "a failed step's record of the VM and its console line"
+fi
+if [ ! -e "$V/out/step-two/vm.tar.gz" ] && [ -s "$V/out/step-two/vm-files.tsv" ] &&
+    grep -q "^== no archive: with its [0-9]* bytes the run's archives would pass the cap of 1 bytes" "$V/out/step-two/vm-state.txt" &&
+    grep -q '^WAY-DEBVM evidence step-two kept=0 left=[0-9]* archive_bytes=0 ' "$V/console" && [ ! -e "$V/w/.debvm-evidence" ]; then
+    ok "past the run's cap a failed step keeps its state and its list, and no archive; nothing stays on the scratch disk"
+else
+    cat "$V/console"; bad "past the run's cap a failed step keeps no archive"
+fi
+evidence_case 2000 40 1
+if [ "$(grep -c "${tab}left: past the cap of one step${tab}" "$V/out/step-one/vm-files.tsv")" -ge 3 ] &&
+    grep -q "^[0-9]*${tab}kept${tab}local/tmp/way-instance-debian/run-1/results/gnome-shell-warnings.log\$" "$V/out/step-one/vm-files.tsv" &&
+    grep -q "${tab}left: past the cap of one step${tab}local/tmp/debvm-step-one/long.log\$" "$V/out/step-one/vm-files.tsv"; then
+    ok "what does not fit the cap of one step is left, the smallest texts kept first"
+else
+    cat "$V/out/step-one/vm-files.tsv"; bad "the cap of one step"
+fi
+# ... run B takes the evidence for a failed step only, from the step's own start; the host's summary
+# has a line of numbers for each failed step and their sum (demonstrate.sh, evidence_lines).
+if grep -q '^    \[ "\$status" -eq 0 \] || { failed=\$((failed + 1)); evidence "\$name" "\$status" "\$start" "\$seconds"; }$' tools/debvm/guest-demonstrate.sh &&
+    [ "$(grep -n '^    : > "\$MARK"$' tools/debvm/guest-demonstrate.sh | cut -d : -f 1)" -lt "$(grep -n '^    as_user "\$out/\$name/log" ' tools/debvm/guest-demonstrate.sh | cut -d : -f 1)" ]; then
+    ok "run B takes the evidence for a failed step only, from the step's own start"
+else
+    bad "run B takes the evidence for a failed step only, from the step's own start"
+fi
+sed -n '/^evidence_lines() {$/,/^}$/p' tools/debvm/demonstrate.sh > "$V/lines.sh"
+mkdir -p "$V/ev/demo/a" "$V/ev/demo/b" "$V/ev/demo/passed" "$V/none/demo/passed"
+printf '10\tkept\tx\n20\tkept: its last bytes, under TAILS/\ty\n5\tleft: key material\tz\n' > "$V/ev/demo/a/vm-files.tsv"
+head -c 1234 /dev/zero > "$V/ev/demo/a/vm.tar.gz"
+printf '5\tleft: past the cap of one step\tz\n' > "$V/ev/demo/b/vm-files.tsv"
+lines=$(sh -c '. "$1"; evidence_lines "$2"' lines "$V/lines.sh" "$V/ev")
+if [ "$lines" = "EVIDENCE a archive_bytes=1234 kept=2 left=1
+EVIDENCE b archive_bytes=0 kept=0 left=1
+EVIDENCE 2 failed steps, 1234 bytes of archives (caps: 16 MiB a file, 128 MiB a step, 3 GiB a run)" ] &&
+    [ -z "$(sh -c '. "$1"; evidence_lines "$2"' lines "$V/lines.sh" "$V/none")" ] &&
+    grep -q '^    evidence_lines "\$evidence"$' tools/debvm/demonstrate.sh; then
+    ok "SUMMARY.txt has a line of numbers for each failed step's evidence and their sum, and none when no step failed"
+else
+    echo "$lines"; bad "SUMMARY.txt's lines for the failed steps' evidence"
+fi
+
 [ "$fails" -eq 0 ] || { echo "way-debvm host: FAIL ($fails)"; exit 1; }
 echo "way-debvm host: PASS"

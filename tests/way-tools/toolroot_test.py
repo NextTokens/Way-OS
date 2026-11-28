@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Host tests for tools/fetch-toolroot.py, tools/toolroot-packages.list, env.sh, the
 BusyBox and C compiler that tools/mk-initramfs.sh takes from the selected tool root,
-tools/toolroot-bin (the names cc and gcc), tools/toolroot-select.sh and tools/helper-origin.sh."""
+tools/toolroot-bin (the names cc and gcc; mke2fs and mkfs.ext4 with the tree's pinned configuration),
+tools/toolroot-select.sh and tools/helper-origin.sh."""
 import ast
 import hashlib
 import json
@@ -4768,6 +4769,153 @@ class ToolJailStructuralTest(unittest.TestCase):
                 if misses:
                     bad.append(f'{rel}:{lineno}: missing trailing-newline sentinel: {stripped[:110]}')
         self.assertEqual(bad, [], 'path captures without trailing-newline sentinel:\n' + '\n'.join(bad))
+
+
+mke2fs_configs = load('mke2fs_configs', ROOT / 'tests/way-tools/mke2fs_configs.py')
+
+
+@unittest.skipUnless((REAL_ROOT / 'usr/sbin/mke2fs').is_file() and (REAL_ROOT / 'MANIFEST').is_file(),
+                     'the Debian tool root has no e2fsprogs (run sh tools/fetch-toolroot.sh)')
+class Mke2fsWrapperTest(unittest.TestCase):
+    """tools/toolroot-bin/mke2fs and mkfs.ext4: the selected tool root's e2fsprogs, given the
+    tree's pinned image/mke2fs.conf whatever MKE2FS_CONFIG the caller set, so a machine's
+    /etc/mke2fs.conf (Debian's: 1 KiB blocks for a small file system) never changes what the
+    tests' file systems are; the store suite's model file system is the same under every
+    configuration; and the refusals, each one stderr line and status 1."""
+
+    BIN = ROOT / 'tools/toolroot-bin'
+    PINNED = ROOT / 'image/mke2fs.conf'
+
+    def setUp(self):
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        self.tmp = tempfile.TemporaryDirectory(prefix='mke2fs-', dir=SCRATCH)
+        self.work = Path(self.tmp.name)
+        self.env = {k: v for k, v in os.environ.items()
+                    if k not in ('WL_TOOLROOT', 'LD_PRELOAD', 'LD_AUDIT', 'MKE2FS_CONFIG', 'WL_TOOLROOT_BIN_NAME')}
+        self.configs = mke2fs_configs.hostile_configs(self.work)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_sh(self, argv, extra=None, **kwargs):
+        return subprocess.run(['sh', *map(str, argv)], env={**self.env, **(extra or {})}, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120, check=False, **kwargs)
+
+    def made(self, argv, extra, size=16 * 1024 * 1024):
+        """The geometry of a fresh file of size formatted by argv (the image path last)."""
+        image = self.work / 'fs.img'
+        image.unlink(missing_ok=True)
+        with open(image, 'wb') as stream:
+            stream.truncate(size)
+        result = subprocess.run([*map(str, argv), str(image)], env={**self.env, **extra}, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120, check=False)
+        self.assertEqual((result.returncode, result.stderr), (0, ''), argv)
+        return mke2fs_configs.geometry(image)
+
+    def test_resolves_the_roots_program_and_runs_it(self):
+        root = REAL_ROOT.resolve()
+        for name in ('mke2fs', 'mkfs.ext4'):
+            result = self.run_sh([self.BIN / name, '--way-resolve'])
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, f'{root}/usr/sbin/{name}\n', ''))
+            result = self.run_sh([self.BIN / name, '--way-config'])
+            self.assertEqual((result.returncode, result.stdout), (0, f'{self.PINNED.resolve()}\n'))
+            result = self.run_sh([self.BIN / name, '-V'])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(result.stderr.startswith('mke2fs 1.47'), result.stderr)
+
+    def test_the_pinned_configuration_wins(self):
+        """MKE2FS_CONFIG pointed at Debian's file, the machine's, and no file: the wrappers make
+        the file system the pinned file makes, and the root's program given Debian's file
+        directly (the control) does not."""
+        program = REAL_ROOT / 'usr/sbin/mkfs.ext4'
+        pinned = self.made([program, '-q', '-F'], {'MKE2FS_CONFIG': str(self.PINNED)})
+        self.assertEqual((pinned['block size'], pinned['inode size']), (4096, 256))
+        debian = dict(self.configs)["Debian's /etc/mke2fs.conf"]
+        control = self.made([program, '-q', '-F'], {'MKE2FS_CONFIG': str(debian)})
+        self.assertEqual(control['block size'], 1024, 'the hostile configuration changes nothing: the case shows nothing')
+        for what, conf in self.configs:
+            for argv in ([self.BIN / 'mkfs.ext4', '-q', '-F'], [self.BIN / 'mke2fs', '-q', '-F', '-t', 'ext4']):
+                self.assertEqual(self.made(argv, {'MKE2FS_CONFIG': str(conf)}), pinned, (what, argv[0]))
+
+    def test_a_tar_stream_is_read_with_the_roots_libarchive(self):
+        """mke2fs -d - (the instance runner's payload disk, mk-modules.sh) with no LD_LIBRARY_PATH:
+        libarchive comes from the root, through the program's own loader."""
+        source = self.work / 'tree'
+        source.mkdir()
+        (source / 'file').write_bytes(b'payload\n')
+        image = self.work / 'tar.img'
+        tar = subprocess.Popen(['tar', '--owner=0', '--group=0', '--numeric-owner', '-cf', '-', '-C', str(source), '.'],
+                               stdout=subprocess.PIPE)
+        result = subprocess.run(['sh', str(self.BIN / 'mkfs.ext4'), '-q', '-F', '-d', '-', str(image), '8M'],
+                                env={'PATH': '/usr/bin:/bin', 'HOME': self.env.get('HOME', '/')}, stdin=tar.stdout,
+                                text=True, capture_output=True, timeout=120, check=False)
+        tar.stdout.close()
+        self.assertEqual(tar.wait(), 0)
+        self.assertEqual((result.returncode, result.stderr), (0, ''))
+        self.assertEqual(mke2fs_configs.geometry(image)['block size'], 4096)
+
+    def test_the_store_models_file_system_is_the_same_under_every_configuration(self):
+        """tests/way-store/build.sh's mkfs.ext4 line, run as build.sh runs it (env.sh sourced): 4 KiB
+        blocks, which fs-verity's 4 KiB Merkle blocks need (guest/store.c), and fs-verity on,
+        whatever MKE2FS_CONFIG says."""
+        lines = [line for line in (ROOT / 'tests/way-store/build.sh').read_text().splitlines()
+                 if line.startswith('mkfs.ext4 ')]
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn(' -b 4096 ', lines[0])
+        fixtures = self.work / 'fixtures'
+        fixtures.mkdir()
+        (fixtures / 'shared.bin').write_bytes(bytes(range(256)) * 64)
+        payload = self.work / 'payload'
+        payload.mkdir()
+        made = {}
+        for what, conf in self.configs:
+            (payload / 'models.ext4').unlink(missing_ok=True)
+            script = f'WL=$1; FIXTURES=$2; PAYLOAD=$3; . "$WL/env.sh"; truncate -s 96M "$PAYLOAD/models.ext4"; {lines[0]}'
+            result = subprocess.run(['sh', '-c', script, 'build.sh', str(ROOT), str(fixtures), str(payload)],
+                                    env={**self.env, 'MKE2FS_CONFIG': str(conf)}, text=True, capture_output=True,
+                                    timeout=120, check=False)
+            self.assertEqual((result.returncode, result.stderr), (0, ''), what)
+            made[what] = mke2fs_configs.geometry(payload / 'models.ext4')
+        first = made[self.configs[0][0]]
+        self.assertTrue(all(one == first for one in made.values()), made)
+        self.assertEqual(first['block size'], 4096)
+        self.assertTrue(int(first['read-only compatible'], 16) & 0x8000, 'no fs-verity (RO_COMPAT_VERITY)')
+
+    def test_refusals(self):
+        repo = self.work / 'repo'
+        install_toolroot_cc(repo)
+        bin_dir = repo / 'tools/toolroot-bin'
+        result = self.run_sh([bin_dir / 'mke2fs', '--way-config'])
+        self.assertEqual((result.returncode, result.stderr),
+                         (1, f'toolroot-bin/mke2fs: the pinned configuration {repo.resolve()}/image/mke2fs.conf is not '
+                             'a regular file of this checkout: refused\n'))
+        (repo / 'image').mkdir()
+        (repo / 'image/mke2fs.conf').symlink_to(self.configs[0][1])
+        result = self.run_sh([bin_dir / 'mkfs.ext4', '--way-resolve'])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('toolroot-bin/mkfs.ext4: the pinned configuration', result.stderr)
+        (repo / 'image/mke2fs.conf').unlink()
+        shutil.copy2(self.PINNED, repo / 'image/mke2fs.conf')
+        result = self.run_sh([bin_dir / 'mke2fs', '--way-resolve'], {'WL_TOOLROOT_BIN_NAME': 'debugfs'})
+        self.assertEqual((result.returncode, result.stderr), (1, 'toolroot-bin/mke2fs: unknown name debugfs\n'))
+        made_up = repo / 'local/made-up'
+        (made_up / 'usr/sbin').mkdir(parents=True)
+        for manifest, line in (('', 'lists no e2fsprogs package'),
+                               ('e2fsprogs 1 amd64 0\n', 'lists no libarchive13t64 package'),
+                               ('e2fsprogs 1 amd64 0\nlibarchive13t64 1 amd64 0\n', 'has no mkfs.ext4 (e2fsprogs)')):
+            (made_up / 'MANIFEST').write_text(manifest, encoding='ascii')
+            result = self.run_sh([bin_dir / 'mkfs.ext4', '-q', self.work / 'never.img'], {'WL_TOOLROOT': str(made_up)})
+            self.assertEqual(result.returncode, 1, line)
+            self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+            self.assertIn(line, result.stderr)
+            self.assertIn('run sh tools/fetch-toolroot.sh', result.stderr)
+            self.assertFalse((self.work / 'never.img').exists())
+        # A program of the root that runs on the machine's loader (a root fetched before the
+        # host-loader rewrite) is refused before it runs.
+        shutil.copy2('/usr/bin/true', made_up / 'usr/sbin/mke2fs')
+        result = self.run_sh([bin_dir / 'mke2fs', '-q', self.work / 'never.img'], {'WL_TOOLROOT': str(made_up)})
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('fetch-toolroot', result.stderr)
 
 
 CC_NAMES = ('cc', 'gcc', 'x86_64-linux-gnu-gcc')

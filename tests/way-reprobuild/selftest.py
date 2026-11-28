@@ -27,8 +27,10 @@ TOOLROOT = (Path(_raw_toolroot) if _raw_toolroot and Path(_raw_toolroot).is_abso
             else ROOT / (_raw_toolroot or 'local/toolroot-debian'))
 DEBUGFS = TOOLROOT / 'usr/sbin/debugfs'
 # The tool root's, as its debugfs: on Debian mkfs.ext4 and mkfs.vfat are in /usr/sbin, which an
-# ordinary user's PATH does not hold.
-MKFS_EXT4 = TOOLROOT / 'usr/sbin/mkfs.ext4'
+# ordinary user's PATH does not hold. mkfs.ext4 through tools/toolroot-bin (the same selection of
+# the root, WL_TOOLROOT), which gives it the tree's pinned configuration: never the machine's
+# /etc/mke2fs.conf.
+MKFS_EXT4 = ROOT / 'tools/toolroot-bin/mkfs.ext4'
 MKFS_VFAT = TOOLROOT / 'usr/sbin/mkfs.vfat'
 
 

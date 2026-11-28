@@ -29,9 +29,11 @@ SBAT = b'sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim\n'
 
 def run(*args, env=None, **kwargs):
     # A program by name may be one of the machine's file system tools the clean Debian VM installs
-    # (sgdisk of gdisk, mke2fs of e2fsprogs: tools/debvm/packages.list), last on PATH, where Debian
-    # puts them (/usr/sbin, which an ordinary user's PATH does not hold), as tests/way-tools/run.sh
-    # adds them. Those the VM does not install are taken from the tool root by path (fat_image).
+    # (sgdisk of gdisk: tools/debvm/packages.list), last on PATH, where Debian puts them (/usr/sbin,
+    # which an ordinary user's PATH does not hold), as tests/way-tools/run.sh adds them. mke2fs is
+    # tools/toolroot-bin's, first on PATH (tools/toolroot_path.py): the tool root's, with the tree's
+    # pinned configuration. Those the VM does not install are taken from the tool root by path
+    # (fat_image).
     env = dict(os.environ if env is None else env)
     env['PATH'] = os.pathsep.join(part for part in (env.get('PATH', os.defpath), '/usr/sbin', '/sbin') if part)
     result = subprocess.run([str(arg) for arg in args], capture_output=True, text=True, env=env, **kwargs)

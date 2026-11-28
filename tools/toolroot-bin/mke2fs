@@ -1,0 +1,77 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The names mke2fs and mkfs.ext4 (tools/toolroot-bin/mkfs.ext4 runs this under that name):
+# Debian's e2fsprogs of the selected tool root (usr/sbin, on the root's own loader:
+# toolroot_program in tools/toolroot-select.sh), given this tree's pinned configuration,
+# image/mke2fs.conf, never the machine's. Put this folder first in PATH (env.sh,
+# tools/toolroot-path.sh).
+# Why: mke2fs reads /etc/mke2fs.conf (its compiled-in path) unless MKE2FS_CONFIG names another
+# file, and that file sets the block size, the inode size and ratio, the features and the
+# journal of every file system it makes. Debian's gives a file system below 512 MiB (type
+# 'small') 1 KiB blocks, Ubuntu's 4 KiB, so the same command made other file systems on a
+# clean Debian machine. MKE2FS_CONFIG is therefore set here to the pinned file whatever the
+# caller set: the same file the product's file systems are made with (image/build.sh stages it
+# for the builder guest; image/reproducible.py refuses to run without it), so test file
+# systems have the product's layout. The file must be a regular file of this checkout.
+# mke2fs -d - reads a tar stream through libarchive, which it loads when it runs: on the root's
+# own loader it is found in the root or not at all (tools/toolroot-packages.list), and the
+# root's MANIFEST must list it.
+#   mke2fs --way-resolve   prints the program file this would run, and nothing else.
+#   mke2fs --way-config    prints the configuration file it is given, and nothing else.
+set -eu
+
+unset LD_PRELOAD LD_AUDIT
+name=${WL_TOOLROOT_BIN_NAME:-mke2fs}
+unset WL_TOOLROOT_BIN_NAME
+case "$name" in
+    mke2fs|mkfs.ext4) ;;
+    *) echo "toolroot-bin/mke2fs: unknown name $name" >&2; exit 1 ;;
+esac
+fail() { echo "toolroot-bin/$name: $*" >&2; exit 1; }
+# This file by physical path (also when a test's PATH folder links to it), its checkout from it;
+# shell builtins and the machine's /usr/bin/readlink only.
+self=$0
+case "$self" in */*) ;; *) fail "run by a path, not $self" ;; esac
+hops=0
+while [ -L "$self" ]; do
+    hops=$((hops + 1)); [ "$hops" -le 40 ] || fail "link loop at $0"
+    target=$(/usr/bin/readlink -- "$self" && echo .) || exit 1
+    target=${target%?}; target=${target%?}
+    case "$target" in /*) self=$target ;; *) self=${self%/*}/$target ;; esac
+done
+here=$(CDPATH= cd -P -- "${self%/*}" && pwd -P && echo .) || fail "cannot resolve $0"
+here=${here%?}; here=${here%?}
+WL=$(CDPATH= cd -P -- "$here/../.." && pwd -P && echo .) || fail "cannot resolve the checkout of $0"
+WL=${WL%?}; WL=${WL%?}
+conf=$WL/image/mke2fs.conf
+[ -f "$conf" ] && [ ! -L "$conf" ] ||
+    fail "the pinned configuration $conf is not a regular file of this checkout: refused"
+if [ "${1:-}" = --way-config ]; then printf '%s\n' "$conf"; exit 0; fi
+. "$WL/tools/toolroot-select.sh"
+toolroot_select || exit 1
+root=$WL_TOOLROOT_SELECTED
+if [ "$root" != / ]; then
+    # Read with shell builtins: a caller's PATH may be a test's short list of programs.
+    e2fsprogs= libarchive=
+    if [ -f "$root/MANIFEST" ]; then
+        while read -r package _rest; do
+            case "$package" in
+                e2fsprogs) e2fsprogs=1 ;;
+                libarchive13t64) libarchive=1 ;;
+            esac
+        done < "$root/MANIFEST"
+    fi
+    [ -n "$e2fsprogs" ] ||
+        fail "the selected tool root $root lists no e2fsprogs package in its MANIFEST: run sh tools/fetch-toolroot.sh"
+    [ -n "$libarchive" ] ||
+        fail "the selected tool root $root lists no libarchive13t64 package in its MANIFEST: run sh tools/fetch-toolroot.sh"
+fi
+# The name as asked (usr/sbin/mkfs.ext4 is a link to mke2fs): the program takes the file system
+# type from it.
+program=$(toolroot_program "usr/sbin/$name" "$name (e2fsprogs)" && echo .) || exit 1
+program=${program%?}; program=${program%?}
+if [ "${1:-}" = --way-resolve ]; then printf '%s\n' "$program"; exit 0; fi
+MKE2FS_CONFIG=$conf
+export MKE2FS_CONFIG
+toolroot_host_env
+exec "$program" "$@"

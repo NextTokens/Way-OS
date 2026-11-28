@@ -228,10 +228,11 @@ size=$(( $(du -sm "$DISKS/payload" | cut -f1) * 5 / 4 + 8 ))
 # unprivileged services, and a secret a caller stages 0600 (a signing key: image/secureboot/
 # build-debian.sh, tools/release/guest-release-run.sh, tools/build-kernel-guest.sh) stays the
 # guest root's alone. The modules image, which holds no secret, is normalised (mk-modules.sh).
-# mkfs.ext4 (the machine's e2fsprogs) reads the archive on its standard input through libarchive,
-# which it loads only when it runs: the machine needs that library too (Debian's libarchive13t64;
-# tools/debvm/packages.list). A script that sources env.sh lends it the tool root's copy through
-# LD_LIBRARY_PATH; a caller that does not, the steps of a clean machine, has only the machine's.
+# mkfs.ext4 is tools/toolroot-bin's (tools/toolroot-path.sh above): the tool root's e2fsprogs with
+# the tree's pinned configuration (image/mke2fs.conf), never the machine's /etc/mke2fs.conf, which
+# gives a disk this small 1 KiB blocks on Debian and 4 KiB on Ubuntu. It reads the archive on its
+# standard input through libarchive, which it loads only when it runs: the tool root's, found by the
+# root's own loader in the root or not at all (tools/toolroot-bin/mke2fs).
 tar --owner=0 --group=0 --numeric-owner -cf - -C "$DISKS/payload" . |
     mkfs.ext4 -q -F -d - -L way-payload -O ^has_journal "$DISKS/payload.img" "${size}M"
 # Its inode tables are zeroed here, not by the instance's kernel in the background while the

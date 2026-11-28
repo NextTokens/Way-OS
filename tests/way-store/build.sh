@@ -24,9 +24,13 @@ for name in ['shared', 'rogue', 'altered', 'corrupt']:
 (p / 'unsigned').write_bytes(b'no signature')
 PY
 python3 "$WL/tests/way-store/sign.py" "$TMPDIR"
-# This formats a private regular file; no host block device or mount is used.
+# This formats a private regular file; no host block device or mount is used. mkfs.ext4 is
+# tools/toolroot-bin's (env.sh), with the tree's pinned configuration. The block size is given
+# here too: fs-verity needs the file system's blocks at least as large as the Merkle tree's
+# (4096: guest/store.c), and a 96 MiB file system is 'small', which a configuration may give
+# 1 KiB blocks (Debian's /etc/mke2fs.conf does).
 truncate -s 96M "$PAYLOAD/models.ext4"
-mkfs.ext4 -q -F -O verity -d "$FIXTURES" "$PAYLOAD/models.ext4"
+mkfs.ext4 -q -F -b 4096 -O verity -d "$FIXTURES" "$PAYLOAD/models.ext4"
 gcc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Werror -pthread \
     -I "$TMPDIR/include" -I "$WL/tests/way-lsm/guest" \
     -I "$WL/tests/way-engine/guest" -I "$WL/tests/way-audit/verify" \

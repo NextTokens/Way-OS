@@ -12,7 +12,6 @@ failed at 226/NAMESPACE. Each case feeds them to the walk's
 checks through a stand-in guest shell. No guest is started.
 """
 import importlib.util
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -222,12 +221,10 @@ def ai_setup_cases():
         (folder / 'root/etc/wayllm/keys/k-1a2b').write_bytes(b'key')
         with open(folder / 'root.img', 'wb') as stream:
             stream.truncate(8 * 1024 * 1024)
-        # mke2fs of e2fsprogs, the machine's (tools/debvm/packages.list), where Debian puts it: in
-        # /usr/sbin, which an ordinary user's PATH does not hold (as tests/way-release/fixtures.py).
-        path = os.pathsep.join(p for p in (os.environ.get('PATH', os.defpath), '/usr/sbin', '/sbin') if p)
-        sbin = dict(os.environ, PATH=path)
-        subprocess.run(['mkfs.ext4', '-q', '-F', '-d', str(folder / 'root'), str(folder / 'root.img')],
-                       check=True, capture_output=True, env=sbin)
+        # The tool root's mkfs.ext4 with the tree's pinned configuration (tools/toolroot-bin/mke2fs),
+        # by path: never the machine's program or its /etc/mke2fs.conf.
+        subprocess.run([str(ROOT / 'tools/toolroot-bin/mkfs.ext4'), '-q', '-F', '-d', str(folder / 'root'),
+                        str(folder / 'root.img')], check=True, capture_output=True)
         with walk.readback.Reader(folder / 'root.img', 0, walk.IMAGE_READ) as image:
             check('AI setup: an empty folder lists no name', image.listing('/etc/wayllm/providers.d') == [])
             check('AI setup: a key file is listed', image.listing('/etc/wayllm/keys') == ['k-1a2b'])

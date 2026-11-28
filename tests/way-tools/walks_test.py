@@ -671,7 +671,8 @@ def main():
         if profile:
             (source / 'etc/apparmor.d/way-test-who').write_text('profile who /usr/bin/who {}\n')
         image = work / f'{name}.img'
-        subprocess.run([str(ROOT / 'local/toolroot-debian/usr/sbin/mke2fs'), '-q', '-F', '-t', 'ext4', '-d', str(source),
+        # The tool root's mke2fs with the tree's pinned configuration, never the machine's /etc one.
+        subprocess.run([str(ROOT / 'tools/toolroot-bin/mke2fs'), '-q', '-F', '-t', 'ext4', '-d', str(source),
                         str(image), '8M'], check=True, capture_output=True)
         return image
 

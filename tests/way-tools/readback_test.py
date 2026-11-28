@@ -14,8 +14,11 @@ folder beside it.
   2. kinds from the inode: an entry whose type disagrees with its inode; --strict refuses a link
      and a pipe; --skip-special makes none of a link, a pipe, a socket and a device and counts
      them.
-  3. bounds: entries, depth, bytes of one file, bytes in all, one folder, metadata, seconds,
-     path length; a file larger than the file system; a file with holes keeps them; a file
+  0. the images are the same file system whatever mke2fs configuration the machine has
+     (Debian's 1 KiB blocks for a small one, this machine's, none): tools/toolroot-bin/mkfs.ext4
+     with the tree's pinned file, and 4 KiB blocks given.
+  3. bounds: entries, depth, bytes of one file, bytes in all, one folder (the root's, by its
+     inode), metadata, seconds, path length; a file larger than the file system; a file with holes keeps them; a file
      larger than one piece comes back whole.
   4. a block map that leads back into itself, an extent tree that names one block twice, a
      folder that claims more than the folder bound, one folder under two names, a folder that
@@ -52,6 +55,7 @@ folder beside it.
 
 Usage: python3 tests/way-tools/readback_test.py   (WL_TOOLS_TEST_SCRATCH for the scratch)
 """
+import contextlib
 import os
 from pathlib import Path
 import shutil
@@ -67,12 +71,19 @@ import toolroot_path  # noqa: E402,F401  tools/toolroot-bin first in PATH: the t
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / 'tools/readback.py'
+# The images' mkfs: tools/toolroot-bin's, by path (the tool root's e2fsprogs with the tree's pinned
+# image/mke2fs.conf, never the machine's /etc/mke2fs.conf), with the block size the cases are
+# written for given too: a 16 MiB file system is 'small', which Debian's configuration gives 1 KiB
+# blocks, and the folder and metadata bounds below are counted for 4 KiB blocks.
+MKFS = [str(ROOT / 'tools/toolroot-bin/mkfs.ext4'), '-q', '-F', '-b', '4096']
 SCRATCH = Path(os.environ.get('WL_TOOLS_TEST_SCRATCH', ROOT / 'local/tmp/way-tools-test')) / 'readback'
 sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'tests/way-release'))
 import readback  # noqa: E402
 import ext4  # noqa: E402
 import fixtures  # noqa: E402
+sys.path.insert(0, str(ROOT / 'tests/way-tools'))
+import mke2fs_configs  # noqa: E402
 
 MIB = 1024 * 1024
 cases = 0
@@ -118,7 +129,7 @@ def image(name, spec, size=16 * MIB, offset=0):
     partition = SCRATCH / f'{name}.part' if offset else path
     with open(partition, 'wb') as stream:
         stream.truncate(size)
-    subprocess.run(['mkfs.ext4', '-q', '-F', '-E', 'root_owner=0:0', '-d', str(source), str(partition)],
+    subprocess.run([*MKFS, '-E', 'root_owner=0:0', '-d', str(source), str(partition)],
                    check=True, capture_output=True)
     if offset:
         with open(path, 'wb') as stream:
@@ -310,7 +321,10 @@ def bounds():
     two = image('bound-total', {'a': b'x' * 1000, 'b': b'y' * 1000})
     refused('one byte more than --bytes is refused', two, '--strict', '--bytes', '1999', reason='1999')
     passes('as many bytes as --bytes pass', two, '--strict', '--bytes', '2000')
-    refused('a folder larger than --directory is refused', two, '--strict', '--directory', '4095', reason='4095')
+    # The root folder is one 4 KiB block, read first: it is the folder refused, by its inode
+    # (with 1 KiB blocks it would pass, and lost+found would be refused in its place).
+    refused('a folder larger than --directory is refused', two, '--strict', '--directory', '4095',
+            reason='folder inode 2 passes the folder bound of 4095 bytes')
     refused('more metadata than --metadata is refused', two, '--strict', '--metadata', '20000', reason='metadata')
     refused('a read past --seconds is refused', two, '--strict', '--seconds', '0', reason='deadline')
     long = image('bound-path', {'abcdefgh/ijklmnop': b'x'})
@@ -651,7 +665,7 @@ def modes():
         os.chmod(item, 0o777)
     with open(path, 'wb') as stream:
         stream.truncate(16 * MIB)
-    subprocess.run(['mkfs.ext4', '-q', '-F', '-d', str(source), str(path)], check=True, capture_output=True)
+    subprocess.run([*MKFS, '-d', str(source), str(path)], check=True, capture_output=True)
     out = SCRATCH / 'open.out'
     result = subprocess.run(['sh', '-c', 'umask 0; exec "$@"', 'sh', sys.executable, '-I', str(TOOL), '--strict',
                              str(path), str(out), '/d', 'one/two/d', '/x', 'x'], capture_output=True, text=True)
@@ -951,10 +965,40 @@ def journal_tools():
            listed.returncode == 1 and listed.stderr == 'readback: refused: no-table.raw: no GPT\n', listed.stderr)
 
 
+def configurations():
+    """image() makes the same file system whatever mke2fs configuration the machine has: Debian's
+    /etc/mke2fs.conf (1 KiB blocks for a file system this small), this machine's, none at all."""
+    work = SCRATCH / 'configurations'
+    work.mkdir()
+    made = {}
+    for what, conf in mke2fs_configs.hostile_configs(work):
+        with environment(MKE2FS_CONFIG=str(conf)):
+            made[what] = mke2fs_configs.geometry(image(f'conf-{len(made)}', {'a': b'x' * 1000, 'b': b'y' * 1000}))
+    first = next(iter(made.values()))
+    expect('image() makes the same file system under every mke2fs configuration',
+           all(one == first for one in made.values()), repr(made))
+    expect('image() makes 4 KiB blocks, as the bounds are written for', first['block size'] == 4096, repr(first))
+
+
+@contextlib.contextmanager
+def environment(**values):
+    """os.environ with the given values for a with block."""
+    saved = {name: os.environ.get(name) for name in values}
+    os.environ.update(values)
+    try:
+        yield
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
 def main():
     shutil.rmtree(SCRATCH, ignore_errors=True)
     SCRATCH.mkdir(parents=True)
-    for part in (names, kinds, bounds, crafted, line, honest, usage, journal, inodes, memory, stops, modes, notes,
+    for part in (configurations, names, kinds, bounds, crafted, line, honest, usage, journal, inodes, memory, stops, modes, notes,
                  journal_tools):
         try:
             part()

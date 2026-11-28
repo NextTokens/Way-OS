@@ -1,0 +1,10 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The name mkfs.ext4: tools/toolroot-bin/mke2fs under this name (see that file).
+self=$0
+while [ -L "$self" ]; do
+    target=$(/usr/bin/readlink -- "$self" && echo .) || exit 1
+    target=${target%?}; target=${target%?}
+    case "$target" in /*) self=$target ;; *) self=${self%/*}/$target ;; esac
+done
+WL_TOOLROOT_BIN_NAME=mkfs.ext4 exec /bin/sh "${self%/*}/mke2fs" "$@"

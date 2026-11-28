@@ -75,8 +75,9 @@ size=$(( $(du -sm "$TREE" | cut -f1) * 5 / 4 + 8 ))
 rm -f "$IMAGE"
 # Packed with normalised modes, whatever umask staged the tree (the runner's is 077): folders and
 # executables 0755, other files 0644, owned by root, as the guest's /lib/modules/<release> is read
-# by its module loader and its unprivileged tools. mkfs.ext4 reads the archive through libarchive,
-# which it loads when it runs (the machine's libarchive13t64: tools/instance/run-instance.sh says why).
+# by its module loader and its unprivileged tools. mkfs.ext4 is the tool root's, with the tree's
+# pinned configuration (tools/toolroot-bin/mke2fs), by path: this script does not put that folder
+# in PATH. It reads the archive through libarchive, the tool root's (tools/instance/run-instance.sh).
 tar --owner=0 --group=0 --numeric-owner --mode='u+rwX,go+rX,go-w' -cf - -C "$TREE" . |
-    mkfs.ext4 -q -F -d - -L way-modules -O ^has_journal "$IMAGE" "${size}M"
+    "$WL/tools/toolroot-bin/mkfs.ext4" -q -F -d - -L way-modules -O ^has_journal "$IMAGE" "${size}M"
 echo "mk-modules: $IMAGE ($count modules for $RELEASE)"

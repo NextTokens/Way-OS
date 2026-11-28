@@ -1084,6 +1084,13 @@ class HostLoaderTest(unittest.TestCase):
         run = subprocess.run(host_run(HOST_RUN_PY, '-B', '-I', '-S', '-c', ask, *names), env={'LANG': 'C.UTF-8'},
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.assertEqual((run.returncode, run.stdout), (0, 'C 1 []\n'), (names, run.stderr))
+        # The time zone with TZ unset: the C library's /etc/localtime is blanked, so UTC (the
+        # machine's own zone is not read); a TZ naming a zone is read as a rule, not a zone file.
+        for env, says in (({}, '0 0\n'), ({'TZ': 'UTC0'}, '0 0\n'), ({'TZ': 'Asia/Kolkata'}, '0 0\n')):
+            zone = subprocess.run(host_run(HOST_RUN_PY, '-B', '-I', '-S', '-c',
+                                           'import time; t = time.localtime(0); print(t.tm_hour, t.tm_min)'),
+                                  env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.assertEqual((zone.returncode, zone.stdout), (0, says), (env, zone.stderr))
 
     # --- The jails allow EXECUTE beneath the root only (tools/toolroot-bin/toolroot-jail.py) ----
 

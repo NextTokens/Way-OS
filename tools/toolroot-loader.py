@@ -38,7 +38,9 @@ when it unpacks the root (seal_tree):
     data, and every root program read the machine's (LANG=C.UTF-8 is not built into glibc 2.41:
     the machine's /usr/lib/locale/C.utf8 was read, even with LOCPATH set, which glibc searches
     before its built-in folder, not instead of it). A root program now runs in the built-in C
-    locale whatever LANG names (LOCPATH still names a folder of the root's own, when one exists);
+    locale whatever LANG names (LOCPATH still names a folder of the root's own, when one exists).
+    Their time zone file and folder (/etc/localtime, /usr/share/zoneinfo) too: with TZ unset a
+    root program runs in UTC, and a TZ is read as a rule (the wrappers and env.sh set TZ=UTC0);
   - the host section's and the [host-run] section's OpenSSL library (libcrypto.so.3) have the
     machine's folders built in: OPENSSLDIR /usr/lib/ssl (openssl.cnf, cert.pem, certs/,
     private/, ct_log_list.cnf, read at run time) and the provider and engine folders
@@ -118,6 +120,11 @@ LIBC_PATCHES = (
     (b'/usr/lib/locale/locale-archive\0', 1),
     (b'/usr/lib/locale\0', 1),
     (b'/usr/share/locale\0', 2),
+    # The time zone files: the default zone (TZ unset) and the folder a TZ's zone file is read
+    # from. glibc tries a TZ value as a file name there first (TZ=UTC0 opened
+    # /usr/share/zoneinfo/UTC0) before it reads the value as a rule.
+    (b'/usr/share/zoneinfo\0', 1),
+    (b'/etc/localtime\0', 1),
 )
 
 # The OpenSSL libraries' built-in folders (OpenSSL 3.5, Debian): OPENSSLDIR and the files under

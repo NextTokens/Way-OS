@@ -935,6 +935,17 @@ pcr='<4>[   18.555169] way: audit chain: TPM register 13 was changed by somethin
     judge_case "the foreign register extension fails there too" 1 "$pcr" $(words_of "$Q/tmp/debvm-auditquote-run/payload")
     judge_case "a caller's WL_INSTANCE_SCOPE does not give the suite's word" 1 "$tpm" $(words_of "$Q/tmp/debvm-auditquote-run/payload" suite:way-auditquote)
 }
+# ... and no word the runner derives itself (kind:word, from its own state) can come from
+# WL_INSTANCE_SCOPE: the runner rewrites a caller's colons, so such a word becomes another; a plain
+# word stays as given (who may set which: tests/way-tools/scope-ledger.tsv).
+given=$(words_of "$Q/tmp/other/payload" 'nested:instance suite:way-auditquote kernel:debian-image config:way-lsm-test debvm-vm')
+case " $(printf '%s' "$given" | tr '\n' ' ') " in
+*" nested:instance "* | *" suite:way-auditquote "* | *" kernel:debian-image "* | *" config:way-lsm-test "*)
+    bad "a derived word came from WL_INSTANCE_SCOPE: $given" ;;
+*" nested_instance suite_way-auditquote kernel_debian-image config_way-lsm-test debvm-vm "*)
+    ok "WL_INSTANCE_SCOPE cannot give a derived word (its colons are rewritten); a plain word stays as given" ;;
+*) bad "the runner's words for a caller's WL_INSTANCE_SCOPE: $given" ;;
+esac
 # ... the control: the three runners as they were (55e935b7) build in the caller's TMPDIR itself.
 if git cat-file -e 55e935b7:tests/way-auditquote/run.sh 2> /dev/null; then
     for script in run race replay; do

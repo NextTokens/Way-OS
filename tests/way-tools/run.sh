@@ -52,6 +52,7 @@
 #  12. The host's read-back of guest-written disks (tools/readback.py): its rules, each on a
 #      made-up image (readback_test.py); run-instance.sh's use of it is among the cases of 3.
 #      The runner hands its caller each console line as it is printed (console_lines_test.sh).
+#      Who may give a boot each scope word of the allow-list (scope_ledger.py, scope-ledger.tsv).
 #  13. The AppArmor guard of the desktop layer's package install
 #      (tools/instance/payloads/desktop/apparmor-loads.sh) on made-up kernel records and install
 #      logs, with a stand-in journalctl (tests/way-apparmor/guard_test.sh).
@@ -4146,6 +4147,13 @@ status=0
 WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -B "$HERE/tests/way-tools/readback_test.py" > "$SCRATCH/readback-test.out" 2>&1 || status=$?
 grep -v '^readback-test: ok ' "$SCRATCH/readback-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "the read-back of guest-written disks: names, kinds, bounds, refusals (readback_test.py, exit status)"
+# Who may give a boot each scope word the allow-list uses (scope_ledger.py, its ledger
+# scope-ledger.tsv): every tracked file that gives one is listed with its role, and a planted
+# caller of each kind is found.
+status=0
+python3 -I -B "$HERE/tests/way-tools/scope_ledger.py" "$HERE" > "$SCRATCH/scope-ledger.out" 2>&1 || status=$?
+grep -v '^scope-ledger: ok ' "$SCRATCH/scope-ledger.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "every caller that gives a boot an allow-list scope word is in tests/way-tools/scope-ledger.tsv (scope_ledger.py, exit status)"
 # The instance runner hands its caller each console line as the guest prints it, with no program
 # between (console_lines_test.sh: with GNU's tools first on PATH; the old form under GNU's tr, the
 # control, holds a line until the guest's output ends).

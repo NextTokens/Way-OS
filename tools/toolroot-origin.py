@@ -264,7 +264,8 @@ def pinned_content(final, target):
     rel = '/'.join(done)
     entry = final.get(rel) if rel else None
     if entry is None:
-        if target.startswith(LINK_PIN_EMPTY_UNDER) or target in LINK_PIN_EMPTY_EXACT:
+        # Judged by the path the target resolves to, as the fetch does.
+        if ('/' + rel).startswith(LINK_PIN_EMPTY_UNDER) or '/' + rel in LINK_PIN_EMPTY_EXACT:
             return b'', None, None
         return None
     row, tar, member = entry

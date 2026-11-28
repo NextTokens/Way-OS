@@ -395,8 +395,8 @@ def pin_outside_links(section, label=''):
       - a regular file there (the package's own, e.g. its /etc conffile): a regular copy of its
         bytes and mode;
       - an EMPTY real folder there: an empty folder of its mode;
-      - nothing there, for a target under LINK_PIN_EMPTY_UNDER or in LINK_PIN_EMPTY_EXACT: an
-        empty regular file (0644);
+      - nothing there, for a target that resolves under LINK_PIN_EMPTY_UNDER or to one of
+        LINK_PIN_EMPTY_EXACT: an empty regular file (0644);
     anything else (a folder with content, another kind of file, any other absolute target, a
     target that climbs out of the section) refuses the fetch. The new entry gets the link's
     modification time. Returns the MANIFEST lines "link-pin <file> <target> <sha256|folder>"
@@ -426,8 +426,10 @@ def pin_outside_links(section, label=''):
                               'another kind of file in its section: refused')
                 plans.append((path, rel, target, None, stat.S_IMODE(st.st_mode)))
         else:
-            check.require(source is not None and (target.startswith(LINK_PIN_EMPTY_UNDER) or
-                                                  target in LINK_PIN_EMPTY_EXACT),
+            # Judged by the path the target resolves to (/etc/../opt/x is not under /etc).
+            where = '/' + '/'.join(parts) if parts is not None else None
+            check.require(where is not None and (where.startswith(LINK_PIN_EMPTY_UNDER) or
+                                                 where in LINK_PIN_EMPTY_EXACT),
                           f'the link {label}{rel} -> {target} leaves the root and its section '
                           'carries no such file: refused')
             plans.append((path, rel, target, b'', 0o644))

@@ -631,6 +631,7 @@ class ToolrootTests(unittest.TestCase):
         # climbs out of the root: the fetch refuses and installs nothing.
         for case, (extra, says) in enumerate((
                 ({'usr/lib/sample/elsewhere': Link('/opt/elsewhere/file')}, 'leaves the root and its section carries no such file'),
+                ({'usr/lib/sample/dotdot': Link('/etc/../opt/elsewhere')}, 'leaves the root and its section carries no such file'),
                 ({'usr/lib/sample/tree': Link('/usr/share/sample')}, 'names a folder with content'),
                 ({'usr/lib/sample/up': Link('../../../../outside')}, 'a link leads out of the root'),
                 ({'usr/lib/sample/hop': Link('../sample/hop')}, 'a link leads out of the root'))):

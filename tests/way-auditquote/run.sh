@@ -5,7 +5,12 @@
 # boot's part of the walk passed must be on the console the runner names.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
-export TMPDIR=${TMPDIR:-$WL/local/tmp/way-auditquote}
+# The scratch is a folder named way-auditquote under any TMPDIR: the runner takes an instance
+# boot's suite word from the name of the folder its payload is built in (tools/instance/run-instance.sh;
+# build.sh builds it in $TMPDIR/payload), and the records this suite provokes on purpose are
+# excused under suite:way-auditquote alone (tools/kernel-log.allow).
+TMPDIR=${TMPDIR:-$WL/local/tmp}
+export TMPDIR="${TMPDIR%/}/way-auditquote"
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 . "$WL/tools/kernel-out.sh"

@@ -798,5 +798,91 @@ else
     cat "$V/memory.out"; bad "demonstrate.sh checks the host's memory for its VM"
 fi
 
+# 11. What the second run B found, each held here.
+N=$T/second
+mkdir -p "$N"
+# 11a. An instance boot's suite word is the name of the folder its payload is in
+# (tools/instance/run-instance.sh), and run B gives each step a TMPDIR of its own. The auditquote
+# suite's three runners, run in a tree of stand-ins (the real build.sh up to its PAYLOAD= line, an
+# instance_boot that writes down the payload it is given): under no TMPDIR, run B's form of one,
+# one with a trailing slash and one already named way-auditquote, the payload is in a folder named
+# way-auditquote, and the runner's own lines give suite:way-auditquote. The other way: a folder of
+# another name, and WL_INSTANCE_SCOPE (which a caller sets), do not give the word, and the two
+# records the suite provokes on purpose fail.
+Q=$N/suite
+mkdir -p "$Q/tree/tools/instance" "$Q/tree/tests/way-auditquote" "$Q/tree/local/disks"
+: > "$Q/tree/env.sh"
+echo 'kernel_out() { WL_KERNEL_OUT=$WL/local/kernel; }' > "$Q/tree/tools/kernel-out.sh"
+echo 'INSTANCE_OUT=$WL/local/disks' > "$Q/tree/tools/instance/base.sh"
+echo 'instance_boot() { printf "%s\n" "$2" > "$WL/given"; exit 0; }' > "$Q/tree/tools/instance/guest-lines.sh"
+cp tests/way-auditquote/run.sh tests/way-auditquote/race.sh tests/way-auditquote/replay.sh "$Q/tree/tests/way-auditquote/"
+{ sed -n '1,/^PAYLOAD=/p' tests/way-auditquote/build.sh; echo 'mkdir -p "$PAYLOAD"; printf "%s\n" "$PAYLOAD"'; } > "$Q/tree/tests/way-auditquote/build.sh"
+sed -n '/^word() { /,/^done$/p' tools/instance/run-instance.sh > "$Q/words.sh"
+words_of() { # <payload folder> [<WL_INSTANCE_SCOPE>]: the scope words the runner gives that boot
+    PAYLOAD=$1 INSTANCE_DIST=debian WL_INSTANCE_SCOPE=${2:-} sh -c '. "$1"; printf "%s\n" "$scopes"' words "$Q/words.sh" | sed 's/--scope //g'
+}
+if [ "$(words_of /x/way-auditquote/payload)" = 'guest:instance base:debian payload:payload suite:way-auditquote' ]; then
+    ok "the runner's own lines give an instance boot the scope words of its payload's folders"
+else
+    bad "the runner's lines for the scope words: $(words_of /x/way-auditquote/payload)"
+fi
+for script in run race replay; do
+    for form in none step slash named; do
+        rm -f "$Q/tree/given"
+        case $form in
+        none) env -u TMPDIR sh "$Q/tree/tests/way-auditquote/$script.sh" > "$Q/out" 2>&1 || : ;;
+        step) TMPDIR=$Q/tmp/debvm-auditquote-run sh "$Q/tree/tests/way-auditquote/$script.sh" > "$Q/out" 2>&1 || : ;;
+        slash) TMPDIR=$Q/tmp/other/ sh "$Q/tree/tests/way-auditquote/$script.sh" > "$Q/out" 2>&1 || : ;;
+        named) TMPDIR=$Q/tmp/way-auditquote sh "$Q/tree/tests/way-auditquote/$script.sh" > "$Q/out" 2>&1 || : ;;
+        esac
+        given=$(cat "$Q/tree/given" 2> /dev/null || :)
+        case "$given $(words_of "$given") " in
+        /*/way-auditquote/payload\ *' suite:way-auditquote '*) ok "tests/way-auditquote/$script.sh, TMPDIR $form: the payload's folder is named way-auditquote" ;;
+        *) cat "$Q/out"; bad "tests/way-auditquote/$script.sh, TMPDIR $form: the payload is '$given'" ;;
+        esac
+    done
+done
+tpm='<4>[   11.046390] tpm tpm0: tpm2_load_context: failed with a TPM error 0x01C5'
+pcr='<4>[   18.555169] way: audit chain: TPM register 13 was changed by something else'
+# shellcheck disable=SC2046  # the scope words are single words
+{
+    judge_case "the suite's refused key context passes in its payload's folder under a step's TMPDIR" 0 "$tpm" $(words_of "$Q/tmp/debvm-auditquote-run/way-auditquote/payload")
+    judge_case "the suite's foreign register extension passes there too" 0 "$pcr" $(words_of "$Q/tmp/debvm-auditquote-run/way-auditquote/payload")
+    judge_case "the refused key context fails for the same payload in a folder of another name" 1 "$tpm" $(words_of "$Q/tmp/debvm-auditquote-run/payload")
+    judge_case "the foreign register extension fails there too" 1 "$pcr" $(words_of "$Q/tmp/debvm-auditquote-run/payload")
+    judge_case "a caller's WL_INSTANCE_SCOPE does not give the suite's word" 1 "$tpm" $(words_of "$Q/tmp/debvm-auditquote-run/payload" suite:way-auditquote)
+}
+# ... the control: the three runners as they were (55e935b7) build in the caller's TMPDIR itself.
+if git cat-file -e 55e935b7:tests/way-auditquote/run.sh 2> /dev/null; then
+    for script in run race replay; do
+        git show "55e935b7:tests/way-auditquote/$script.sh" > "$Q/tree/tests/way-auditquote/$script.sh"
+        rm -f "$Q/tree/given"
+        TMPDIR=$Q/tmp/debvm-auditquote-run sh "$Q/tree/tests/way-auditquote/$script.sh" > "$Q/out" 2>&1 || :
+        if [ "$(cat "$Q/tree/given" 2> /dev/null)" = "$Q/tmp/debvm-auditquote-run/payload" ]; then
+            ok "the control: $script.sh as it was builds in the step's TMPDIR and loses the suite's word"
+        else
+            bad "the control: $script.sh as it was builds in '$(cat "$Q/tree/given" 2> /dev/null)'"
+        fi
+    done
+else
+    echo "way-debvm host: note: no commit 55e935b7 here; the control of 11a is not run"
+fi
+# ... the sweep: every suite word an entry is scoped to, and why it does not come from a caller's
+# TMPDIR. A word without a line here fails, so a new suite-scoped entry brings its case.
+for word in $(sed -n 's/^scope: //p' tools/kernel-log.allow | tr ' &' '\n\n' | sed -n 's/^suite://p' | LC_ALL=C sort -u); do
+    case $word in
+    way-auditquote) why=$(grep -c '^export TMPDIR="${TMPDIR%/}/way-auditquote"$' tests/way-auditquote/run.sh tests/way-auditquote/race.sh tests/way-auditquote/replay.sh | grep -c ':1$') want=3 ;;
+    way-w1) why=$(grep -c -x -F -e 'export TMPDIR=${WL_W1_SCRATCH:-$WL/local/tmp/way-w1}' -e 'PAYLOAD=$TMPDIR/payload' tests/way-w1/build.sh) want=2 ;;
+    w1) why=$(grep -c -F -e "'\$WL/local/tmp/way-w1','\$WL/local/tmp/way-agentic/w1')" -e 'export TMPDIR=$WL/local/tmp/way-agentic' tests/way-agentic/w1.sh)$(grep -c -F "'\$WL/local/tmp/way-w1', '\$WAY_IMAGE_WORK/w1')" tests/way-image/services.sh) want=21 ;;
+    hostile-instance) why=$(grep -c -e '^SCRATCH=${WL_TOOLS_TEST_SCRATCH:-$WL/local/tmp/way-tools-test}/hostile-instance$' -e 'sh tools/instance/run-instance.sh "$SCRATCH/$1"' tests/way-tools/hostile-instance.sh) want=2 ;;
+    *) why=none want=a-case ;;
+    esac
+    if [ "$why" = "$want" ]; then
+        ok "suite:$word: its payload's folder is named by its own script, not by the caller's TMPDIR"
+    else
+        bad "suite:$word: no case shows that its payload's folder does not come from the caller's TMPDIR ($why)"
+    fi
+done
+
 [ "$fails" -eq 0 ] || { echo "way-debvm host: FAIL ($fails)"; exit 1; }
 echo "way-debvm host: PASS"

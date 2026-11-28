@@ -210,7 +210,12 @@ the current user's home, user name and host name
 in both UTF-8 and UTF-16LE. Those values are obtained at run time and are never
 recorded in the repository. The user name is matched as a complete name token;
 an unrelated longer package author's name does not count as the build user's
-identity. A hit fails with the artifact category and pattern
+identity. An account whose name (from LOGNAME and USER, or the real user's own)
+is a word of the image's base, a name in the stage's bases file (`debian`), cannot
+be judged: every image of that base carries the word, so the scan refuses to run,
+with status 2 and its own `REFUSED` line, before it reads anything. Build and scan
+as an account of another name; the clean Debian VM's steps run as `wlrun`
+(`tools/debvm/provision.sh`). A hit fails with the artifact category and pattern
 label; a missing artifact or disk read error also fails. The QEMU NBD process
 is stopped by its exact PID at the end.
 

@@ -9,6 +9,7 @@ import io
 import json
 import mmap
 import os
+import pwd
 from contextlib import contextmanager
 from pathlib import Path
 import re
@@ -86,6 +87,37 @@ def check_disk_space(path):
     usage = shutil.disk_usage(path)
     if usage.used * 100 >= usage.total * 85:
         raise RuntimeError('drive is at or above 85% full')
+
+
+def known_words(stage):
+    """The words the image carries whoever builds it: the names of the bases its stage is built
+    on (image/build.sh writes them to the stage's bases file before any guest runs), so the
+    Debian base's `debian`."""
+    path = Path(stage) / 'bases'
+    return tuple(path.read_text(errors='replace').split()) if path.is_file() else ()
+
+
+def account_refusal(stage):
+    """Why the running account cannot be judged, or None. Its name is scanned as a whole word
+    anywhere (needles), and a name that is a word of the image's base is in every image of that
+    base (deb.debian.org, debian/patches, a maintainer's address): no scan can tell its leak from
+    the base's own words, so the scan refuses to run rather than pass or fail on it. Run the
+    build and the scan as an account of another name (the clean Debian VM's steps run as wlrun,
+    tools/debvm/provision.sh). Both the name the scan matches (getpass, from LOGNAME and USER) and
+    the real user's own name are judged."""
+    names = [getpass.getuser()]
+    try:
+        names.append(pwd.getpwuid(os.getuid()).pw_name)
+    except KeyError:
+        pass
+    words = known_words(stage)
+    for user in names:
+        if user not in words:
+            continue
+        return (f'the account name {user} is a word of the image\'s base ({" ".join(words)}, the '
+                'stage\'s bases file): its leak cannot be told from the base\'s own words, so it '
+                'cannot be judged; build and scan as an account of another name')
+    return None
 
 
 def needles():
@@ -1232,6 +1264,11 @@ def main():
     if len(sys.argv) != 4:
         raise RuntimeError('usage: check.py KERNEL_OUT STAGED_PAYLOAD QCOW2_IMAGE')
     kernel, stage, image = map(Path, sys.argv[1:])
+    # Before anything is read or scanned: an account named by the base cannot be judged.
+    refusal = account_refusal(stage)
+    if refusal:
+        print(f'way-reprobuild: REFUSED {refusal}', file=sys.stderr)
+        return 2
     patterns = needles()
     root = required(kernel / 'arch/x86/boot/bzImage')
     vmlinux = required(kernel / 'vmlinux')

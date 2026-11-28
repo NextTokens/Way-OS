@@ -94,6 +94,78 @@ def scanner_test(work):
     return check
 
 
+def account_name_test(check, work):
+    """The running account's name. A name that is a word of the image's base (the stage's bases
+    file: `debian`, which every Debian image carries) cannot be judged, and the scan refuses to
+    run, before it reads anything; any other name is matched whole, anywhere, as before, which
+    catches each leak form below (the clean Debian VM's steps run as wlrun)."""
+    stage = work / 'account-stage'
+    stage.mkdir()
+    assert check.known_words(stage) == ()
+    (stage / 'bases').write_text('debian\n')
+    assert check.known_words(stage) == ('debian',)
+    # Refused through the real command: the account named in LOGNAME/USER is the base's word,
+    # and nothing is read (the kernel output and the image named here do not exist).
+    missing = work / 'account-missing'
+    env = {'PATH': os.environ.get('PATH', os.defpath), 'LOGNAME': 'debian', 'USER': 'debian',
+           'TMPDIR': os.environ.get('TMPDIR', str(work))}
+    done = subprocess.run([sys.executable, '-B', str(ROOT / 'tests/way-reprobuild/check.py'),
+                           str(missing / 'kernel'), str(stage), str(missing / 'image.qcow2')],
+                          env=env, capture_output=True, text=True, timeout=120)
+    if done.returncode != 2 or not done.stderr.startswith(
+            'way-reprobuild: REFUSED the account name debian is a word of the image\'s base (debian') \
+            or 'ERROR' in done.stderr:
+        raise AssertionError(f'an account named by the base was not refused first: {done.returncode} {done.stderr[-300:]}')
+    original_user, original_pwd = check.getpass.getuser, check.pwd.getpwuid
+    try:
+        # The real user's own name counts too, whatever LOGNAME says.
+        check.getpass.getuser = lambda: 'wlrun'
+        check.pwd.getpwuid = lambda uid: type('entry', (), {'pw_name': 'debian'})()
+        assert 'debian' in (check.account_refusal(stage) or ''), 'the real account debian was not refused'
+        check.pwd.getpwuid = lambda uid: type('entry', (), {'pw_name': 'wlrun'})()
+        assert check.account_refusal(stage) is None, 'the account wlrun was refused'
+        assert check.account_refusal(work) is None, 'a stage without bases refused the account'
+        name = 'wlrun'
+        patterns = check.needles()
+    finally:
+        check.getpass.getuser, check.pwd.getpwuid = original_user, original_pwd
+    # Leak forms of an account's name (build attribution, quoted environment values, per-user
+    # folders, owners as tar, chown and id print them, git identities, user@host), each caught
+    # by the whole-name scan of a non-base account.
+    leaks = [f'Built by {name}', f'built by {name}', f'USER="{name}"', f"USER='{name}'", f'LOGNAME="{name}"',
+             f"LOGNAME='{name}'", f'USERNAME="{name}"', f'SUDO_USER="{name}"', f'KBUILD_BUILD_USER="{name}"',
+             f'USER={name}', f'/var/lib/{name}', f'/var/mail/{name}', f'/var/spool/mail/{name}',
+             f'-rw-r--r-- {name}/{name} 12 2026-11-27 x', f'{name}:root', f'{name}:users', f'{name}:staff',
+             f'{name}:adm', f'{name}:sudo', f'{name}:{name}', f'uid=1000({name}) gid=1000({name})',
+             f'gid=1000({name})', f'Author: {name} <{name}@localhost>', f'Committer: {name} <vm@example.invalid>',
+             f'author {name} <vm@example.invalid> 1764201600 +0000',
+             f'committer {name} <vm@example.invalid> 1764201600 +0000', f'{name}@waylinux',
+             f'Linux version 6.12.117 ({name}@waylinux) (gcc 14)', f'cd ~{name}/src', f'/home/{name}/.cache/x']
+    # Longer names are not the account (name_char), as before.
+    others = [f'{name}ner', f'x{name}', f'{name}_x', f'{name}-x', f'{name}9']
+    files = work / 'account-name'
+    files.mkdir()
+    for encoding in ('utf-8', 'utf-16le'):
+        for number, text in enumerate(leaks):
+            path = files / f'leak-{number}-{encoding}.bin'
+            path.write_bytes(text.encode(encoding))
+            if 'user name' not in check.hits(check.file_chunks(path), patterns):
+                raise AssertionError(f'the account {name} leaked as {text!r} was missed ({encoding})')
+        path = files / f'others-{encoding}.bin'
+        path.write_bytes(' '.join(others).encode(encoding))
+        if 'user name' in check.hits(check.file_chunks(path), patterns):
+            raise AssertionError(f'a longer name read as the account {name} ({encoding})')
+    # This machine's own login, matched whole as before (scanner_test plants it too).
+    login = getpass.getuser()
+    path = files / 'login.bin'
+    path.write_bytes(f'built by {login} here'.encode())
+    if 'user name' not in check.hits(check.file_chunks(path), check.needles()):
+        raise AssertionError("this machine's login was not matched as a whole name")
+    print(f'way-reprobuild: account-name self-test PASS (an account named by the base refused before '
+          f'any read; {len(leaks)} leak forms of a non-base account caught, {len(others)} longer names '
+          'not, 2 encodings; this machine\'s login matched whole)')
+
+
 def cpio_entry(name, payload):
     encoded = name.encode() + b'\0'
     fields = (1, 0o100644, 0, 0, 1, 0, len(payload), 0, 0, 0, 0, len(encoded), 0)
@@ -3044,6 +3116,7 @@ def main():
         work = Path(name)
         check = scanner_test(work)
         socket_path_test(check, work)
+        account_name_test(check, work)
         disklayout, reproducible = target_layout_test(check, work)
         target_normalize_test(disklayout, reproducible, work)
         created_files_test(disklayout, reproducible, work)

@@ -130,6 +130,21 @@ reason: Seen in the kernel log of the clean Debian VM's own boot in a run B (too
   code (its kernel no longer has the message). The VM's own boot on the pinned image's kernel only,
   never a guest a step boots, and once.
 
+entry: nested-builder-hrtimer-interrupt
+scope: nested:instance&kernel:debian-image
+priority: 4
+most: 1
+pattern: hrtimer: interrupt took [0-9]+ ns
+reason: A nested-virtualisation timing record: seen in the builder guest of the sak kernel variant
+  inside the clean Debian VM (a targeted run B, 2026-11-28), 381 s into a 391 s kernel build that
+  passed: "hrtimer: interrupt took 23627034 ns". Debian's kernel (hrtimer_interrupt, pr_warn_once)
+  says it once a boot when an expired timer is still there after three passes; being scheduled
+  away in a VM is a cause its source names, and a guest inside the VM has its processors scheduled
+  twice. As for debvm-vm-hrtimer-interrupt, the clock itself is judged by its own records, and the
+  project's kernel no longer has the message. Only a guest inside an instance of this project
+  (nested:instance: the runner's own kernel command line holds way.payload) on the pinned image's
+  kernel, once a boot; the same record on a builder guest of a development machine still fails.
+
 entry: nested-builder-virtio-txq
 scope: nested:instance&kernel:debian-image
 priority: 4

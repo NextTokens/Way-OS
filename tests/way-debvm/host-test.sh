@@ -598,7 +598,6 @@ judge_case "the firmware line fails on any other boot" 1 "$fw" guest:instance ne
 # kernel, once; nowhere else, in no other form.
 hr='<4>[ 2147.178941] hrtimer: interrupt took 13936 ns'
 judge_case "the VM's slow timer interrupt passes on the VM's own boot" 0 "$hr" guest:instance debvm-vm kernel:debian-image
-judge_case "the slow timer interrupt fails on a nested guest of the image's kernel" 1 "$hr" guest:instance nested:instance kernel:debian-image
 judge_case "the slow timer interrupt fails on an instance of the image's kernel that is not the VM" 1 "$hr" guest:instance kernel:debian-image
 judge_case "the slow timer interrupt fails on the VM's word with another kernel" 1 "$hr" guest:instance debvm-vm config:way-dev
 judge_case "a second slow timer interrupt in one boot fails" 1 "$hr
@@ -606,6 +605,23 @@ judge_case "a second slow timer interrupt in one boot fails" 1 "$hr
 judge_case "a slow timer interrupt at another priority fails" 1 '<3>[ 2147.178941] hrtimer: interrupt took 13936 ns' guest:instance debvm-vm kernel:debian-image
 judge_case "a slow timer interrupt with words after it fails" 1 '<4>[ 2147.178941] hrtimer: interrupt took 13936 ns (again)' guest:instance debvm-vm kernel:debian-image
 judge_case "a slow timer interrupt whose time is no number fails" 1 '<4>[ 2147.178941] hrtimer: interrupt took 1e9 ns' guest:instance debvm-vm kernel:debian-image
+# ... and a nested builder guest's own (nested-builder-hrtimer-interrupt): a guest inside an
+# instance of the project on the image's kernel, once; not a builder on a development machine, not
+# another kernel, not twice, not at another priority or in another form. (The VM's own boot is
+# judged on the development machine, never nested, so the two entries never meet in one boot.)
+nhr='<4>[  381.927413] hrtimer: interrupt took 23627034 ns'
+judge_case "a nested builder's slow timer interrupt passes in its scope" 0 "$nhr" guest:instance nested:instance kernel:debian-image
+if grep -q 'passed by the allow-list: nested-builder-hrtimer-interrupt (1)$' "$F/judge.out"; then
+    ok "the judge: a nested guest's record is the nested entry's, not the VM's own"
+else
+    cat "$F/judge.out"; bad "the judge: a nested guest's record is the nested entry's, not the VM's own"
+fi
+judge_case "the same record on a builder guest that is not nested fails" 1 "$nhr" guest:instance kernel:debian-image
+judge_case "the same record on a nested guest of another kernel fails" 1 "$nhr" guest:instance nested:instance config:way-dev
+judge_case "a second slow timer interrupt in a nested builder's boot fails" 1 "$nhr
+<4>[  390.000001] hrtimer: interrupt took 20001 ns" guest:instance nested:instance kernel:debian-image
+judge_case "a nested builder's slow timer interrupt at priority 3 fails" 1 '<3>[  381.927413] hrtimer: interrupt took 23627034 ns' guest:instance nested:instance kernel:debian-image
+judge_case "a nested builder's slow timer interrupt with words after it fails" 1 '<4>[  381.927413] hrtimer: interrupt took 23627034 ns (again)' guest:instance nested:instance kernel:debian-image
 # 10b. The nested scope's own test (run-instance.sh, instance_nested), on command lines of its own; the runner
 # adds the word from it; demonstrate.sh gives the VM the invariant TSC and its word; boot.sh maps it.
 sed -n '/^instance_nested() {$/,/^}$/p' tools/instance/run-instance.sh > "$F/nested.sh"

@@ -33,9 +33,10 @@ the TSC as its clock, so the guests its steps boot get a stable clock; without i
 warns "Unstable clock detected" and fails its judge. Those guests are nested, and the runner judges
 them with the scope `nested:instance` as well (`tools/instance/run-instance.sh`, `instance_nested`); the VM's own boot is
 judged with the word `debvm-vm`. `tools/kernel-log.allow` names what each brings, and nothing
-else: for a nested guest the one record of its network card at power-off; for the VM's own boot
-the invariant TSC's firmware line and, at most once, the kernel's note that a timer interrupt took
-long (`hrtimer: interrupt took <n> ns`: the VM's processors also run its own guests).
+else: for a nested guest the one record of its network card at power-off and, at most once, the
+kernel's note that a timer interrupt took long (`hrtimer: interrupt took <n> ns`, seen in a builder
+guest inside the VM: its processors are scheduled twice); for the VM's own boot the invariant TSC's
+firmware line and, at most once, the same note (the VM's processors also run its own guests).
 
 Run B's VM kernel also takes `no-kvmapf` (`WL_VM_APPEND`, set in `demonstrate.sh`): it accepts
 no asynchronous page faults from the host, so a guest page the host has paged out stalls that

@@ -89,7 +89,7 @@ unset toolroot_cmdline toolroot_default_path toolroot_path \
     toolroot_ioff toolroot_isize toolroot_loader toolroot_named toolroot_want toolroot_shown \
     toolroot_ldir toolroot_phys toolroot_sealed toolroot_rel toolroot_seal_loc toolroot_seal_ld \
     toolroot_seal_prog toolroot_new toolroot_old toolroot_sum toolroot_text toolroot_byte \
-    toolroot_gconv toolroot_uid_key toolroot_uid_real toolroot_uid_eff toolroot_uids
+    toolroot_gconv toolroot_uid_key toolroot_uid_real toolroot_uid_eff toolroot_uids toolroot_uid_e
 
 # toolroot_in_builder_guest: tools/builder-guest.sh's test, run only when the tree has it, the
 # payload's token is on the kernel command line, and this process may be root (shell builtins up
@@ -106,12 +106,15 @@ toolroot_in_builder_guest() {
         *) return 1 ;;
     esac
     toolroot_uid_real= toolroot_uid_eff=
-    { while read -r toolroot_uid_key toolroot_uids toolroot_rest; do
+    # Uid: real effective saved filesystem; each field kept whole (a field that is not all digits
+    # is not parsed, and leaves the decision to the test). The error redirection comes first, so
+    # a status that cannot be opened says nothing.
+    { while read -r toolroot_uid_key toolroot_uids toolroot_uid_e toolroot_rest; do
           [ "$toolroot_uid_key" = Uid: ] || continue
           toolroot_uid_real=$toolroot_uids
-          toolroot_uid_eff=${toolroot_rest%%[!0-9]*}
+          toolroot_uid_eff=$toolroot_uid_e
           break
-      done; } < /proc/self/status 2>/dev/null || toolroot_uid_real= toolroot_uid_eff=
+      done; } 2>/dev/null < /proc/self/status || toolroot_uid_real= toolroot_uid_eff=
     case "$toolroot_uid_real,$toolroot_uid_eff" in
         0,0 | ,* | *, | *[!0-9,]*) ;;
         *) return 1 ;;

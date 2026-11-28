@@ -44,8 +44,10 @@ here=${here%?}; here=${here%?}
 WL=$(CDPATH= cd -P -- "$here/../.." && pwd -P && echo .) || fail "cannot resolve the checkout of $0"
 WL=${WL%?}; WL=${WL%?}
 conf=$WL/image/mke2fs.conf
-[ -f "$conf" ] && [ ! -L "$conf" ] ||
-    fail "the pinned configuration $conf is not a regular file of this checkout: refused"
+# Fail closed: mke2fs given a file it cannot read takes its built-in defaults (1 KiB blocks for a
+# small file system) and exits 0. $WL is a physical path; no other component may be a link.
+[ -d "$WL/image" ] && [ ! -L "$WL/image" ] && [ -f "$conf" ] && [ ! -L "$conf" ] && [ -r "$conf" ] ||
+    fail "the pinned configuration $conf is not a readable regular file of this checkout, reached without a link: refused"
 if [ "${1:-}" = --way-config ]; then printf '%s\n' "$conf"; exit 0; fi
 . "$WL/tools/toolroot-select.sh"
 toolroot_select || exit 1

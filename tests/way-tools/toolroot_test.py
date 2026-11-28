@@ -4888,12 +4888,39 @@ class Mke2fsWrapperTest(unittest.TestCase):
         result = self.run_sh([bin_dir / 'mke2fs', '--way-config'])
         self.assertEqual((result.returncode, result.stderr),
                          (1, f'toolroot-bin/mke2fs: the pinned configuration {repo.resolve()}/image/mke2fs.conf is not '
-                             'a regular file of this checkout: refused\n'))
+                             'a readable regular file of this checkout, reached without a link: refused\n'))
         (repo / 'image').mkdir()
         (repo / 'image/mke2fs.conf').symlink_to(self.configs[0][1])
         result = self.run_sh([bin_dir / 'mkfs.ext4', '--way-resolve'])
         self.assertEqual(result.returncode, 1)
         self.assertIn('toolroot-bin/mkfs.ext4: the pinned configuration', result.stderr)
+        (repo / 'image/mke2fs.conf').unlink()
+        # A folder image/ that is a link to a folder holding the pinned file: refused.
+        elsewhere = self.work / 'elsewhere'
+        elsewhere.mkdir()
+        shutil.copy2(self.PINNED, elsewhere / 'mke2fs.conf')
+        (repo / 'image').rmdir()
+        (repo / 'image').symlink_to(elsewhere, target_is_directory=True)
+        result = self.run_sh([bin_dir / 'mke2fs', '--way-config'])
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('reached without a link: refused', result.stderr)
+        (repo / 'image').unlink()
+        (repo / 'image').mkdir()
+        # A pinned file it cannot read (mode 000): refused before anything runs. The control: the
+        # root's program given such a file exits 0 with its built-in defaults, 1 KiB blocks.
+        shutil.copy2(self.PINNED, repo / 'image/mke2fs.conf')
+        (repo / 'image/mke2fs.conf').chmod(0)
+        never = self.work / 'unreadable.img'
+        with open(never, 'wb') as stream:
+            stream.truncate(16 * 1024 * 1024)
+        result = self.run_sh([bin_dir / 'mkfs.ext4', '-q', '-F', never])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+        self.assertIn('is not a readable regular file of this checkout', result.stderr)
+        self.assertEqual(never.stat().st_blocks, 0, 'the refused run wrote into the image')
+        control = self.made([REAL_ROOT / 'usr/sbin/mkfs.ext4', '-q', '-F'],
+                            {'MKE2FS_CONFIG': str(repo / 'image/mke2fs.conf')})
+        self.assertEqual(control['block size'], 1024, 'an unreadable configuration changes nothing: the case shows nothing')
         (repo / 'image/mke2fs.conf').unlink()
         shutil.copy2(self.PINNED, repo / 'image/mke2fs.conf')
         result = self.run_sh([bin_dir / 'mke2fs', '--way-resolve'], {'WL_TOOLROOT_BIN_NAME': 'debugfs'})
@@ -4958,7 +4985,8 @@ class BuilderGuestProbeTest(unittest.TestCase):
     payload's token on the kernel command line, the builder-guest test (tools/builder-guest.sh,
     whose first step runs /usr/bin/id) runs only for a process whose real and effective uid are 0
     by the Uid: line of /proc/self/status, read with shell builtins; one that is not root stops
-    before it. A status that cannot be read or parsed leaves the decision to the test. Played on
+    before it. A status that cannot be read (missing, mode 000: silently) or parsed (a uid field
+    that is not all digits is never trimmed into a number) leaves the decision to the test. Played on
     copies of the two scripts that read stand-in proc files, with a stand-in test that records
     its call and says yes."""
 
@@ -4972,6 +5000,10 @@ class BuilderGuestProbeTest(unittest.TestCase):
         ('a Uid: line without an effective uid', STATUS.format('1000'), True),
         ('a Uid: line that is not numbers', STATUS.format('x\ty\tz\tw'), True),
         ('an empty status', '', True),
+        ('an effective uid that is not all digits', STATUS.format('1000\t1000x\t1000\t1000'), True),
+        ('a real uid that is not all digits', STATUS.format('1000x\t1000\t1000\t1000'), True),
+        ('no status file', 'missing', True),
+        ('a status file it cannot read', 'unreadable', True),
     )
 
     def setUp(self):
@@ -4985,7 +5017,13 @@ class BuilderGuestProbeTest(unittest.TestCase):
     def checkout(self, name, status):
         log = self.work / f'{name}.called'
         guest = f'builder_guest_inside() {{ echo called >> {log}; return 0; }}\n'
-        return payload_checkout(self.work / name, status=status, guest=guest).parent.parent, log
+        stand_in = '' if status in ('missing', 'unreadable') else status
+        repo = payload_checkout(self.work / name, status=stand_in, guest=guest).parent.parent
+        if status == 'missing':
+            (repo / 'proc/status').unlink()
+        elif status == 'unreadable':
+            (repo / 'proc/status').chmod(0)
+        return repo, log
 
     def test_select_probes_only_as_root(self):
         for n, (what, status, called) in enumerate(self.CASES):
@@ -4994,7 +5032,8 @@ class BuilderGuestProbeTest(unittest.TestCase):
                                      'printf "%s\\n" "$WL_TOOLROOT_SELECTED"', 'sh', str(repo)],
                                     env={'PATH': '/usr/bin:/bin', 'HOME': '/'}, text=True,
                                     capture_output=True, timeout=60, check=False)
-            self.assertEqual(result.returncode, 0, (what, result.stderr))
+            # Quiet as well: a status that cannot be opened prints nothing.
+            self.assertEqual((result.returncode, result.stderr), (0, ''), what)
             self.assertEqual(log.exists(), called, what)
             self.assertEqual(result.stdout, '/\n' if called else f'{REAL_ROOT.resolve()}\n', what)
 

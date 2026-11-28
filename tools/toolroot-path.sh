@@ -29,12 +29,14 @@ if read -r toolroot_path_cmdline < /proc/cmdline 2>/dev/null; then
     case " $toolroot_path_cmdline " in
     *" way.payload "* | *" way.payload="*)
         toolroot_path_real= toolroot_path_eff=
-        { while read -r toolroot_path_key toolroot_path_uids toolroot_path_more; do
+        # Each Uid field whole (one not all digits is not parsed); errors redirected first, so a
+        # status that cannot be opened says nothing.
+        { while read -r toolroot_path_key toolroot_path_uids toolroot_path_e toolroot_path_more; do
               [ "$toolroot_path_key" = Uid: ] || continue
               toolroot_path_real=$toolroot_path_uids
-              toolroot_path_eff=${toolroot_path_more%%[!0-9]*}
+              toolroot_path_eff=$toolroot_path_e
               break
-          done; } < /proc/self/status 2>/dev/null || toolroot_path_real= toolroot_path_eff=
+          done; } 2>/dev/null < /proc/self/status || toolroot_path_real= toolroot_path_eff=
         case "$toolroot_path_real,$toolroot_path_eff" in
             0,0 | ,* | *, | *[!0-9,]*) toolroot_path_root=1 ;;
             *) toolroot_path_root= ;;
@@ -101,4 +103,4 @@ export PATH
 fi
 unset toolroot_path_bin toolroot_path_binp toolroot_path_machine toolroot_path_rest toolroot_path_new \
     toolroot_path_first toolroot_path_done toolroot_path_dir toolroot_path_p toolroot_path_guest toolroot_path_cmdline \
-    toolroot_path_uids toolroot_path_key toolroot_path_real toolroot_path_eff toolroot_path_root toolroot_path_more
+    toolroot_path_uids toolroot_path_key toolroot_path_real toolroot_path_eff toolroot_path_root toolroot_path_more toolroot_path_e

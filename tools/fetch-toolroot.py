@@ -61,6 +61,16 @@ LINK_PIN_FOLDER = 'folder'
 LINK_PIN_EMPTY_UNDER = ('/etc/',)
 LINK_PIN_EMPTY_EXACT = ('/dev/null',)
 LINK_HOPS = 40
+# Python 3.13 finds its prefix by searching up from its executable's folder for the ZIP landmark
+# lib/python313.zip (then for lib/python3.13/os.py): from host-run/usr/bin that search went on
+# past the root to the machine's folders above it (a lib/python313.zip in one of them would have
+# made that folder the interpreter's prefix). python_zip_landmark() puts an EMPTY zip archive at
+# host-run/usr/lib/python313.zip, where the search ends at the prefix it finds today; sys.path
+# already names that file. Recorded as "generated <file> empty-zip <sha256>".
+GENERATED_RECORD = 'generated'
+PYTHON_ZIP_LANDMARK = 'usr/lib/python313.zip'
+EMPTY_ZIP_TAG = 'empty-zip'
+EMPTY_ZIP = b'PK\x05\x06' + b'\0' * 18
 QEMU_BUNDLE_NOTE = (
     'Made by tools/fetch-toolroot.py, not by a Debian package. QEMU, run through this\n'
     'section\'s loader, finds this folder beside its executable and moves every built-in folder\n'
@@ -467,6 +477,25 @@ def links_leaving(top):
     return sorted(bad)
 
 
+def python_zip_landmark(run_dir, packages):
+    """Write the EMPTY zip archive <run_dir>/usr/lib/python313.zip when the section carries
+    python3.13 (see PYTHON_ZIP_LANDMARK), with python3.13's modification time; refuse when a
+    package ships that file. Returns the MANIFEST line "generated <file> empty-zip <sha256>"."""
+    if 'python3.13' not in packages:
+        return []
+    python, landmark = run_dir / 'usr/bin/python3.13', run_dir / PYTHON_ZIP_LANDMARK
+    check.require(python.is_file() and not python.is_symlink(), '[host-run] has no regular usr/bin/python3.13')
+    check.require(landmark.parent.is_dir() and not landmark.parent.is_symlink() and not os.path.lexists(landmark),
+                  f'{PYTHON_ZIP_LANDMARK}: no folder, or a package already ships it')
+    descriptor = os.open(landmark, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, 'wb') as handle:
+        handle.write(EMPTY_ZIP)
+    os.chmod(landmark, 0o644)
+    mtime = python.lstat().st_mtime_ns
+    os.utime(landmark, ns=(mtime, mtime))
+    return [f'{GENERATED_RECORD} {PYTHON_ZIP_LANDMARK} {EMPTY_ZIP_TAG} {hashlib.sha256(EMPTY_ZIP).hexdigest()}\n']
+
+
 def section_bytecode(run_dir):
     """Every file under a __pycache__ folder of <run_dir>, relative to it, sorted."""
     found = []
@@ -605,6 +634,8 @@ def unpack_root(resolved, cache, dest, repo, guest_resolved=(), kernel_rust_reso
                           f'a host package already made {HOST_RUN_DIR}/')
             run_dir.mkdir(mode=0o755)
             run_lines = _unpack(host_run_resolved, run_dir)
+            # The ZIP landmark first: the compiling python3.13's own prefix search ends at it too.
+            run_lines += python_zip_landmark(run_dir, [item['package'] for item in host_run_resolved])
             run_lines += compile_bytecode(run_dir, [item['package'] for item in host_run_resolved])
             run_lines += pin_outside_links(run_dir, f'{HOST_RUN_DIR}/')
             (run_dir / 'MANIFEST').write_text(''.join(run_lines), encoding='ascii')

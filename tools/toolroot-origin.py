@@ -31,6 +31,10 @@ One line per file:
       section's own file at <target>, links followed as if the section were /), "empty" (no
       package of the section carries <target>: under /etc, or /dev/null) or "empty folder".
       A packaged absolute link is never followed otherwise.
+  <file>: generated empty-zip, the ZIP landmark of host-run's python3.13
+      the empty zip archive tools/fetch-toolroot.py writes at host-run/usr/lib/python313.zip
+      (python_zip_landmark): the section's MANIFEST records it ("generated <file> empty-zip
+      <sha256>") with these bytes, and they are the 22 bytes of an empty archive.
   <file>: machine | <reason>
       anything else (outside the tool root, no package carries it, or the bytes differ).
 Exit status 0 only when every file is debian.
@@ -55,6 +59,9 @@ REPO = HERE.parent
 PARTS = ('host-run', 'kernel-rust', 'guest', 'host-loader', '')
 BYTECODE_RECORD, BYTECODE_TAG = 'bytecode', 'cpython-313'
 LINK_PIN_RECORD, LINK_PIN_FOLDER = 'link-pin', 'folder'
+GENERATED_RECORD, EMPTY_ZIP_TAG, PYTHON_ZIP_LANDMARK = 'generated', 'empty-zip', 'usr/lib/python313.zip'
+EMPTY_ZIP = b'PK\x05\x06' + b'\0' * 18
+NOT_PACKAGES = (BYTECODE_RECORD, LINK_PIN_RECORD, GENERATED_RECORD)
 # tools/fetch-toolroot.py's rule for a target no package of the section carries: an empty file.
 LINK_PIN_EMPTY_UNDER, LINK_PIN_EMPTY_EXACT = ('/etc/',), ('/dev/null',)
 LINK_HOPS = 40
@@ -164,8 +171,14 @@ def origin(file, root, cache, tars):
         pins = [row for row in rows if row[0] == LINK_PIN_RECORD and row[1] == str(inner)]
         if pins:
             return pin_origin(base, inner, want, pins[0], rows, cache, tars)
+        if [GENERATED_RECORD, str(inner), EMPTY_ZIP_TAG, want] in rows:
+            if part == 'host-run' and str(inner) == PYTHON_ZIP_LANDMARK and want == hashlib.sha256(EMPTY_ZIP).hexdigest():
+                return True, "generated empty-zip, the ZIP landmark of host-run's python3.13"
+            return False, 'machine | not the empty zip archive the fetch writes there'
+        if any(row[0] == GENERATED_RECORD and row[1] == str(inner) for row in rows):
+            return False, 'machine | a generated file that its MANIFEST row does not record with these bytes'
         for package, version, arch, digest in rows:
-            if package in (BYTECODE_RECORD, LINK_PIN_RECORD):
+            if package in NOT_PACKAGES:
                 continue
             key = (package, version, arch, digest)
             if key not in tars:
@@ -220,8 +233,7 @@ def section_members(base, rows, cache, tars):
     key = ('members', str(base))
     if key not in tars:
         final = {}
-        for row in sorted((r for r in rows if r[0] not in (BYTECODE_RECORD, LINK_PIN_RECORD)),
-                          key=lambda r: r[0]):
+        for row in sorted((r for r in rows if r[0] not in NOT_PACKAGES), key=lambda r: r[0]):
             package, version, arch, digest = row
             deb = find_deb(cache, package, version, arch, digest)
             if deb is None:

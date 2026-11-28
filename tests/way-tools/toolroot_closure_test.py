@@ -1183,6 +1183,24 @@ class HostLoaderTest(unittest.TestCase):
 
     @unittest.skipUnless(HOST_RUN_PY.is_file() and HOST_RUN_STRACE.is_file(),
                          'no Debian tool root with a [host-run] section (run sh tools/fetch-toolroot.sh)')
+    def test_host_run_python_prefix_search_ends_inside_the_root(self):
+        # Python 3.13 searches up from its executable's folder for lib/python313.zip: the root's
+        # empty archive there (a "generated" row of host-run/MANIFEST) ends the search at the
+        # section's prefix, so no folder above the root is probed; the prefix is the section's.
+        landmark = REAL / 'host-run/usr/lib/python313.zip'
+        self.assertEqual(landmark.read_bytes(), b'PK\x05\x06' + b'\0' * 18)
+        rows = (REAL / 'host-run/MANIFEST').read_text(encoding='ascii').splitlines()
+        self.assertIn(f'generated usr/lib/python313.zip empty-zip {hashlib.sha256(landmark.read_bytes()).hexdigest()}', rows)
+        work = self.base / 'prefix'
+        work.mkdir(exist_ok=True)
+        argv = [HOST_RUN_LD, '--inhibit-cache', '--library-path', HOST_RUN_LIBS, '--argv0', HOST_RUN_PY, HOST_RUN_PY,
+                '-B', '-I', '-S', '-c', 'import sys; print(sys.prefix, sys.path[0])']
+        run, seen = self.traced_outside(argv, {'PATH': '/usr/bin:/bin'}, work)
+        self.assertEqual((run.returncode, run.stdout), (0, f'{REAL}/host-run/usr {landmark}\n'), run.stderr)
+        self.assertEqual({p for p, _r in seen if 'python3' in p}, set(), seen)
+
+    @unittest.skipUnless(HOST_RUN_PY.is_file() and HOST_RUN_STRACE.is_file(),
+                         'no Debian tool root with a [host-run] section (run sh tools/fetch-toolroot.sh)')
     def test_no_machine_nss_module_is_loaded(self):
         # A user name the machine's files do not know sends glibc's NSS on to the next sources of
         # the machine's /etc/nsswitch.conf (a machine's systemd, sss or ldap module): host-run's

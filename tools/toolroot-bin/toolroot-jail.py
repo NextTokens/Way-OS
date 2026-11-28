@@ -529,9 +529,32 @@ def exec_rustc(params, args):
     exec_confined(prefix, driver_phys, args, env)
 
 
+def refuse_machine_cargo_config(prefix):
+    """Cargo reads .cargo/config and .cargo/config.toml from its working folder and every folder
+    above it, to /: in the folders above this checkout they are the machine's, and their content
+    would change the build (no switch stops that search), so a cargo run is refused while one
+    exists there."""
+    here = os.path.realpath(os.getcwd())
+    folders = []
+    while True:
+        folders.append(here)
+        up = os.path.dirname(here)
+        if up == here:
+            break
+        here = up
+    for folder in folders:
+        if folder == REPO_TREE or inside(folder, REPO_TREE):
+            continue
+        for name in ('.cargo/config', '.cargo/config.toml'):
+            path = os.path.join(folder, name)
+            if os.path.lexists(path):
+                die(prefix, f"the machine's {path} exists above this checkout: cargo would read it: refused")
+
+
 def exec_cargo_meta(params, args):
     root, program, cargo_home = params
     prefix = 'toolroot-bin/cargo-kernel'
+    refuse_machine_cargo_config(prefix)
     root_phys = os.path.realpath(root)
     verify_host_run_maps(prefix, root_phys)
     prog_phys = require_inside(prefix, root_phys, program, 'kernel Rust tool')
@@ -558,6 +581,7 @@ def exec_cargo_meta(params, args):
 def exec_cargo_kernel(params, args):
     root, program, here, cargo_home, target_dir = params
     prefix = 'toolroot-bin/cargo-kernel'
+    refuse_machine_cargo_config(prefix)
     root_phys = os.path.realpath(root)
     verify_host_run_maps(prefix, root_phys)
     here_phys = os.path.realpath(here)

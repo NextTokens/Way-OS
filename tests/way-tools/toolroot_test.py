@@ -3418,6 +3418,29 @@ class HostRunFailClosedTest(unittest.TestCase):
         self.assertNotEqual(exited.exception.code, 0)
         self.assertIn('the root\'s GCC driver reads it by itself', err.getvalue())
 
+    # Cargo reads .cargo/config(.toml) in every folder above its working folder: one above the
+    # checkout (the machine's) refuses the run; the checkout's own are cargo's to read.
+    def test_a_machine_cargo_config_above_the_checkout_refuses_cargo(self):
+        jail = load('toolroot_jail_cargo', ROOT / 'tools/toolroot-bin/toolroot-jail.py')
+        above = self.dir / 'above'
+        checkout = above / 'checkout'
+        (checkout / 'crate').mkdir(parents=True)
+        (above / '.cargo').mkdir()
+        (above / '.cargo/config.toml').write_text('[build]\nrustflags = ["-Cplanted"]\n', encoding='ascii')
+        here = os.getcwd()
+        err = io.StringIO()
+        try:
+            os.chdir(checkout / 'crate')
+            with mock.patch.object(jail, 'REPO_TREE', str(checkout.resolve())), mock.patch('sys.stderr', err):
+                with self.assertRaises(SystemExit) as exited:
+                    jail.refuse_machine_cargo_config('test')
+            self.assertNotEqual(exited.exception.code, 0)
+            self.assertIn('exists above this checkout: cargo would read it: refused', err.getvalue())
+            with mock.patch.object(jail, 'REPO_TREE', str(above.resolve())):
+                jail.refuse_machine_cargo_config('test')  # the checkout's own: no refusal
+        finally:
+            os.chdir(here)
+
     # swtpm runs on this machine from [host-run] (its sealed loader); the guests' copy stays in the
     # guest runtime for the closures.
     def test_swtpm_runs_from_host_run(self):

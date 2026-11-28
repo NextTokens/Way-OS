@@ -173,13 +173,16 @@ fi
 # with the copies, the WAY-ARCHIVE index lines), a stand-in `ip`, the layer's record of run A's
 # account (or none), and an `id` that ends the run right after (the account lookup is the next
 # thing it does). Nothing of it needs root.
+# The steps' account as run A names it (provision.sh, account_name).
+sed -n '/^account_name() {$/,/^}$/p' tools/debvm/provision.sh > "$T/account.sh"
+ACCT=$(sh -c '. "$1"; account_name' account "$T/account.sh")
 guest_run() { # <case> <stand-in step status> [account recorded by run A, '-' for none]
     g=$T/guest-$1
     mkdir -p "$g/payload" "$g/results" "$g/bin" "$g/layer"
     sed -e "s|^P=/way/payload\$|P=$g/payload|" -e "s|^L=/etc/way-debvm\$|L=$g/layer|" \
         tools/debvm/guest-demonstrate.sh > "$g/run.sh"
     printf 'WL_INSTANCE_DIST=debian\nWL_INSTANCE_USER=debian\n' > "$g/payload/.way-base"
-    [ "${3:-wlrun}" = - ] || printf '%s\n' "${3:-wlrun}" > "$g/layer/account"
+    [ "${3:-$ACCT}" = - ] || printf '%s\n' "${3:-$ACCT}" > "$g/layer/account"
     snap=$(printf '%04d%02d%02dT%06dZ' 2026 11 18 0)
 cat > "$g/payload/.way-apt-snapshot.sh" <<EOF
 echo "snapshot \$*" >> "$g/calls"
@@ -199,7 +202,7 @@ EOF
 guest_run good 0
 g=$T/guest-good
 if [ "$(cat "$g/calls")" = "snapshot 
-id -u wlrun" ] && [ -s "$g/results/archive-indexes.txt" ] && [ -f "$g/results/archive-indexes/file" ] &&
+id -u $ACCT" ] && [ -s "$g/results/archive-indexes.txt" ] && [ -f "$g/results/archive-indexes/file" ] &&
     grep -q '^WAY-ARCHIVE index ' "$g/out"; then
     ok "run B's payload runs the snapshot step first: its record and WAY-ARCHIVE lines are there for check-run.sh"
 else
@@ -226,13 +229,52 @@ for pair in none:- base-account:debian; do
         cat "$g/calls" "$g/out"; bad "run B refuses the account: $case"
     fi
 done
-if grep -qxF 'user=wlrun' tools/debvm/provision.sh &&
+if grep -qxF 'user=$(account_name) || die "no name for the steps'"'"' account"' tools/debvm/provision.sh &&
     grep -qxF 'useradd --create-home --user-group --groups kvm "$user" || die "useradd $user"' tools/debvm/provision.sh &&
     grep -qxF "printf '%s\\n' \"\$user\" > /etc/way-debvm/account" tools/debvm/provision.sh &&
     ! grep -q -e '^user=\${WL_INSTANCE_USER' -e '^usermod ' tools/debvm/provision.sh; then
-    ok "run A makes the steps' own account wlrun, records it in the layer, and does not use the base's"
+    ok "run A makes the steps' own account, names it, records it in the layer, and does not use the base's"
 else
-    bad "run A makes the steps' own account wlrun, records it in the layer, and does not use the base's"
+    bad "run A makes the steps' own account, names it, records it in the layer, and does not use the base's"
+fi
+# The account's name (provision.sh, account_name): wl and eight hexadecimal digits, a new one each
+# time; judged by the export verifier's own word search (tools/sanitize-verify.py, machine_words:
+# the account it runs as, matched as a word anywhere) over every tracked file, it finds nothing,
+# so an export made in the VM is clean of it; the control, a word the tree does hold, is found.
+# The checks' refusal (tools/machine-names.py) does not refuse it.
+names=$(for n in 1 2 3 4 5; do sh -c '. "$1"; account_name' account "$T/account.sh"; done)
+if [ "$(printf '%s\n' "$names" | grep -c -x 'wl[0-9a-f]\{8\}')" = 5 ] && [ "$(printf '%s\n' "$names" | sort -u | wc -l)" = 5 ] &&
+    python3 -I -B - "$WL" $names provision > "$T/account-words.out" 2>&1 <<'PY'
+import importlib.util, os, subprocess, sys
+tree, names, control = sys.argv[1], sys.argv[2:-1], sys.argv[-1]
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+verify = load('sanitize_verify', tree + '/tools/sanitize-verify.py')
+refusal = load('machine_names', tree + '/tools/machine-names.py').refusal
+files = [f for f in subprocess.run(['git', '-C', tree, 'ls-files', '-z'], capture_output=True, check=True).stdout.decode().split('\0') if f]
+blobs = []
+for f in files:
+    try:
+        blobs.append((f, open(os.path.join(tree, f), 'rb').read()))
+    except (IsADirectoryError, FileNotFoundError):
+        pass
+def hits(account):
+    os.environ['LOGNAME'] = os.environ['USER'] = account
+    words = [rule for what, rule in verify.machine_words() if what == 'user name']
+    assert len(words) == 1, words
+    return [f for f, data in blobs if words[0].search(data)]
+bad = [(n, hits(n)[:3]) for n in names if hits(n) or refusal([('user name', n)])]
+found = hits(control)
+print('names', ' '.join(names), 'bad', bad, 'control', len(found))
+sys.exit(0 if not bad and found else 1)
+PY
+then
+    ok "run A's account names are new each time, and the export verifier's own word search finds none of them in the tree (the control word is found)"
+else
+    cat "$T/account-words.out"; bad "run A's account names, judged by the export verifier's own word search over the tree"
 fi
 # The rest, by the script's text: the staging puts the step on every payload disk of the base;
 # the recheck comes after the steps' loop; no line prints a step's own text to the console (only
@@ -915,10 +957,10 @@ spec = importlib.util.spec_from_file_location("names", "tools/machine-names.py")
 names = importlib.util.module_from_spec(spec); spec.loader.exec_module(names)
 sys.exit(0 if names.refusal([("host name", sys.argv[1]), ("user name", sys.argv[2])]) else 1)' "$1" "$2"
 }
-if ! refused "$one" wlrun && refused way-instance wlrun && refused "$one" debian; then
+if ! refused "$one" "$ACCT" && refused way-instance "$ACCT" && refused "$one" debian; then
     ok "the checks judge the VM under its name for the run and the steps' account, and refuse an instance's name or the base's account"
 else
-    bad "the checks' refusal: '$one' and wlrun must be judged, way-instance and debian refused"
+    bad "the checks' refusal: '$one' and $ACCT must be judged, way-instance and debian refused"
 fi
 at_user=$(grep -n '^uid=\$(id -u "\$user"' tools/debvm/guest-demonstrate.sh | cut -d : -f 1)
 at_host=$(grep -n '^vm_host=\$(vm_hostname) || die ' tools/debvm/guest-demonstrate.sh | cut -d : -f 1)

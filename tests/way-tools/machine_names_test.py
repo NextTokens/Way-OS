@@ -14,10 +14,10 @@ tree's own words. Held here, without a guest:
      account, a host name as run B makes one, and longer or shorter words are not;
   3. each tool as the account debian prints one REFUSED line on its error stream, nothing else, and
      exits 2 before it reads anything (what it is given does not exist; the dry run's work folder
-     is not made); as the account wlrun it is not refused;
+     is not made); as an account of run A's form it is not refused;
   4. a copy of the publish check without machine-names.py beside it, or with one that does not
      load, refuses as well (it cannot judge the names without it);
-  5. the other way: as wlrun the publish check passes a tree that holds the guests' names, and
+  5. the other way: as such an account the publish check passes a tree that holds the guests' names, and
      still finds this machine's own host name in a file.
 Run: WL_TOOLS_TEST_SCRATCH=<folder> python3 -B tests/way-tools/machine_names_test.py
 """
@@ -35,6 +35,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TOOLS = ROOT / 'tools'
 SCRATCH = Path(os.environ.get('WL_TOOLS_TEST_SCRATCH', ROOT / 'local/tmp/way-tools-test')) / 'machine-names'
 cases = wrong = 0
+ACCOUNT = 'wl' + secrets.token_hex(4)  # the form run A gives the clean VM's account (tools/debvm/provision.sh)
 
 
 def expect(label, ok, detail=''):
@@ -97,7 +98,7 @@ def main():
         expect(f'a {what} {name} is refused, saying where the name is given', bool(why) and
                why.startswith(f"this machine's {what} is {name}, a name the project gives its own guests (")
                and 'tools/instance/' in why, why)
-    for what, name in (('user name', 'wlrun'), ('host name', 'wlvm-' + secrets.token_hex(4)), ('host name', 'way-instance2'),
+    for what, name in (('user name', ACCOUNT), ('host name', 'wlvm-' + secrets.token_hex(4)), ('host name', 'way-instance2'),
                        ('host name', 'instance'), ('user name', 'debian13'), ('user name', 'deb')):
         expect(f'a {what} {name} is not refused', names.refusal([(what, name)]) is None)
     expect("a machine's second name is judged as its first",
@@ -105,7 +106,7 @@ def main():
     expect('this machine and this account are not refused (the cases below need that)', names.refusal() is None,
            'run this test on a machine, and as an account, of another name')
 
-    # 3. Each tool refuses the account debian before it reads anything; wlrun is not refused.
+    # 3. Each tool refuses the account debian before it reads anything; run A's form is not refused.
     missing, work = SCRATCH / 'not-there', SCRATCH / 'dry-work'
     calls = (('publish-check', ('--repo', missing, '--rev', 'HEAD')),
              ('sanitize-verify', ('--source', missing, '--export', missing, '--map', missing)),
@@ -118,8 +119,8 @@ def main():
                f'exit {status}: {err[-300:]!r}')
         if label == 'sanitize-dryrun':
             expect('the refused dry run made no work folder', not work.exists())
-        status, out, err = tool(TOOLS / f'{label}.py', *args, account='wlrun')
-        expect(f'{label}.py as the account wlrun is not refused (it fails on its missing inputs)',
+        status, out, err = tool(TOOLS / f'{label}.py', *args, account=ACCOUNT)
+        expect(f"{label}.py as an account of run A's form is not refused (it fails on its missing inputs)",
                status != 0 and 'REFUSED' not in out + err, f'exit {status}: {err[-200:]!r}')
     source = (TOOLS / 'check-sources.py').read_text()
     expect("check-sources.py's R5 rule asks the publish check for its refusal before it searches for the machine",
@@ -135,14 +136,14 @@ def main():
             shutil.copy(TOOLS / name, alone / name)
         if text is not None:
             (alone / 'machine-names.py').write_text(text)
-        status, out, err = tool(alone / 'publish-check.py', '--repo', words, '--rev', 'HEAD', account='wlrun')
+        status, out, err = tool(alone / 'publish-check.py', '--repo', words, '--rev', 'HEAD', account=ACCOUNT)
         expect(f'a copy of the publish check {label} machine-names.py beside it refuses, status 2',
                status == 2 and out == '' and err.startswith('publish-check: REFUSED machine-names.py is not beside this tool or cannot be loaded'),
                f'exit {status}: {err[-200:]!r}')
 
     # 5. The other way: the names are words of the tree, judged as before on a machine of another name.
-    status, out, err = tool(TOOLS / 'publish-check.py', '--repo', words, '--rev', 'HEAD', account='wlrun')
-    expect("as the account wlrun the publish check passes a tree that holds the guests' names",
+    status, out, err = tool(TOOLS / 'publish-check.py', '--repo', words, '--rev', 'HEAD', account=ACCOUNT)
+    expect("as an account of run A's form the publish check passes a tree that holds the guests' names",
            status == 0 and 'publish-check: PASS' in out, f'exit {status}: {out[-200:]}{err[-200:]}')
     host = socket.gethostname().split('.')[0]
     spec = importlib.util.spec_from_file_location('publish_check', TOOLS / 'publish-check.py')
@@ -150,7 +151,7 @@ def main():
     spec.loader.exec_module(publish)
     if any(kind == 'host-name' for kind, _ in publish.Machine(str(ROOT)).patterns):  # its own rule for which names it searches
         leak = repository('leak', {'notes.txt': f'built on {host} last night\n'})
-        status, out, err = tool(TOOLS / 'publish-check.py', '--repo', leak, '--rev', 'HEAD', account='wlrun')
+        status, out, err = tool(TOOLS / 'publish-check.py', '--repo', leak, '--rev', 'HEAD', account=ACCOUNT)
         expect("this machine's own host name in a file is still found", status == 1 and 'host-name notes.txt:1: ' in out,
                f'exit {status}')
     else:

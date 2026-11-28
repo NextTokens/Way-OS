@@ -8,9 +8,9 @@
 #      recommends, in one transaction;
 #   2. the record: every installed package and version, the policy of the listed ones, the
 #      release, the kernel, python3; copied into the layer (/etc/way-debvm/) and the results;
-#   3. the account the steps run as (run B): one of its own, wlrun, recorded in the layer
-#      (/etc/way-debvm/account); not the base's (WL_INSTANCE_USER, the image's `debian`), whose
-#      name is a word of every Debian image, so that the image's leak scan
+#   3. the account the steps run as (run B): one of its own, named here (account_name, below),
+#      recorded in the layer (/etc/way-debvm/account); not the base's (WL_INSTANCE_USER, the
+#      image's `debian`), whose name is a word of every Debian image, so that the image's leak scan
 #      (tests/way-reprobuild/check.py), which refuses an account named by a base, can judge it;
 #      in group kvm, lingering (its user manager and bus run without a login), and the KVM module
 #      loaded at every boot; the run fails unless /dev/kvm exists and the module offers nested
@@ -23,8 +23,20 @@ die() { echo "WAY-DEBVM FAILED $*"; exit 1; }
 [ -f /way/payload/.way-base ] || die "no base record"
 . /way/payload/.way-base
 [ "${WL_INSTANCE_DIST:-}" = debian ] || die "not the Debian base"
+# account_name: the steps' account, `wl` and eight hexadecimal digits of the kernel's random
+# source, made for this layer; printed. No file of the project holds it, so the checks that search
+# what is published for the account they run as (the export's verifier, tools/sanitize-verify.py,
+# matches it as a word anywhere) find no word of the project in it: a fixed name would be a word of
+# this very file. Refused: a name not of that form.
+account_name() {
+    _name=wl$(od -A n -N 4 -t x1 /dev/urandom | tr -d ' \n')
+    case "$_name" in
+    wl[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) printf '%s\n' "$_name" ;;
+    *) return 1 ;;
+    esac
+}
 # The steps' account: no word of the base (its name, its own account's name), and new here.
-user=wlrun
+user=$(account_name) || die "no name for the steps' account"
 case "$user" in "$WL_INSTANCE_DIST"|"${WL_INSTANCE_USER:-}") die "the account $user is a name of the base" ;; esac
 ! getent passwd "$user" > /dev/null || die "the account $user exists already"
 out=$WAY_RESULTS

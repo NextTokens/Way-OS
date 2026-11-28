@@ -3,7 +3,7 @@
 # GUEST ONLY: run B of the clean Debian 13 VM, as the payload's run.sh (tools/debvm/demonstrate.sh
 # stages it). Root only mounts the scratch disk, places the three inputs, starts the account's
 # user manager and trims the disk between steps; every step runs as run A's ordinary account
-# (wlrun, named in the layer's /etc/way-debvm/account, in group kvm; not the base's `debian`,
+# (named by run A for its layer, in the layer's /etc/way-debvm/account, in group kvm; not the base's `debian`,
 # whose name the image's leak scan refuses; the VM's host name is made for the run, vm_hostname),
 # with Debian's default PATH for a user and nothing of
 # this project set: HOME, USER, LOGNAME, PATH, LANG, the account's runtime folder and bus, and a TMPDIR of its

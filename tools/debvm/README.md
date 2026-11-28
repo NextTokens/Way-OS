@@ -86,8 +86,12 @@ the steps asked for (`subset`), and the VM's record (`demo/environment.txt`) and
 ## The steps and the evidence
 
 `steps.tsv` is the demonstration: one step a line, each run by `sh` in the checkout as the VM's
-ordinary account `wlrun`, which run A makes (in group kvm, lingering) and records in the layer
-(`/etc/way-debvm/account`). It is not the base's own account `debian`: that name is a word of every
+ordinary account, which run A makes (in group kvm, lingering) and records in the layer
+(`/etc/way-debvm/account`). Run A names it for the layer, `wl` and eight hexadecimal digits from
+the kernel's random source (`provision.sh`, `account_name`): no file of the project holds the
+name, so the export's verifier (`tools/sanitize-verify.py`), which matches the account it runs as
+as a word anywhere in what is published, finds none of the project's words in it, and an export
+made in the VM is judged as on a development machine. It is not the base's own account `debian`: that name is a word of every
 Debian image, and the image's leak scan (`tests/way-reprobuild/check.py`) refuses an account named
 by the base. Run B refuses a layer without the record or one naming the base's account. For the
 same reason run B gives the VM a host name made for the run, `wlvm-` and eight hexadecimal digits

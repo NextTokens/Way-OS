@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import resource
+import secrets
 import shutil
 import socket
 import struct
@@ -100,7 +101,7 @@ def account_name_test(check, work):
     """The running account's name. A name that is a word of the image's base (the stage's bases
     file: `debian`, which every Debian image carries) cannot be judged, and the scan refuses to
     run, before it reads anything; any other name is matched whole, anywhere, as before, which
-    catches each leak form below (the clean Debian VM's steps run as wlrun)."""
+    catches each leak form below (the clean Debian VM's steps run as an account that run A names)."""
     stage = work / 'account-stage'
     stage.mkdir()
     assert check.known_words(stage) == ()
@@ -121,13 +122,13 @@ def account_name_test(check, work):
     original_user, original_pwd = check.getpass.getuser, check.pwd.getpwuid
     try:
         # The real user's own name counts too, whatever LOGNAME says.
-        check.getpass.getuser = lambda: 'wlrun'
+        name = 'wl' + secrets.token_hex(4)  # the form run A gives the clean VM's account
+        check.getpass.getuser = lambda: name
         check.pwd.getpwuid = lambda uid: type('entry', (), {'pw_name': 'debian'})()
         assert 'debian' in (check.account_refusal(stage) or ''), 'the real account debian was not refused'
-        check.pwd.getpwuid = lambda uid: type('entry', (), {'pw_name': 'wlrun'})()
-        assert check.account_refusal(stage) is None, 'the account wlrun was refused'
+        check.pwd.getpwuid = lambda uid: type('entry', (), {'pw_name': name})()
+        assert check.account_refusal(stage) is None, f'the account {name} was refused'
         assert check.account_refusal(work) is None, 'a stage without bases refused the account'
-        name = 'wlrun'
         patterns = check.needles()
     finally:
         check.getpass.getuser, check.pwd.getpwuid = original_user, original_pwd

@@ -214,8 +214,8 @@ identity. An account whose name (from LOGNAME and USER, or the real user's own)
 is a word of the image's base, a name in the stage's bases file (`debian`), cannot
 be judged: every image of that base carries the word, so the scan refuses to run,
 with status 2 and its own `REFUSED` line, before it reads anything. Build and scan
-as an account of another name; the clean Debian VM's steps run as `wlrun`
-(`tools/debvm/provision.sh`). A hit fails with the artifact category and pattern
+as an account of another name; the clean Debian VM's steps run as one that run A
+names for its layer (`tools/debvm/provision.sh`, `account_name`). A hit fails with the artifact category and pattern
 label; a missing artifact or disk read error also fails. The QEMU NBD process
 is stopped by its exact PID at the end.
 

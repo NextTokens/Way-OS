@@ -102,8 +102,8 @@ def account_refusal(stage):
     anywhere (needles), and a name that is a word of the image's base is in every image of that
     base (deb.debian.org, debian/patches, a maintainer's address): no scan can tell its leak from
     the base's own words, so the scan refuses to run rather than pass or fail on it. Run the
-    build and the scan as an account of another name (the clean Debian VM's steps run as wlrun,
-    tools/debvm/provision.sh). Both the name the scan matches (getpass, from LOGNAME and USER) and
+    build and the scan as an account of another name (the clean Debian VM's steps run as one that
+    run A names, tools/debvm/provision.sh). Both the name the scan matches (getpass, from LOGNAME and USER) and
     the real user's own name are judged."""
     names = [getpass.getuser()]
     try:

@@ -176,26 +176,43 @@ record() {
 #   vm.tar.gz     ONE archive (the host reads the results disk with tools/readback.py: plain
 #                 regular files, 10000 entries in all) of the files under the checkout's local/tmp
 #                 that the step made or changed (change time after its start mark) and whose names
-#                 are those of logs, consoles and records (EV_TEXT: a guest's serial log and
-#                 console, a builder guest's, the run folder's records, a payload's journals) or of
-#                 pictures (EV_PICTURE: a desktop walk's screenshots); of local/build, the logs; and
-#                 the step's own log when it was too large for the results disk (TAILS/step.log);
+#                 are those of logs, consoles and records (a guest's serial log and console, a
+#                 builder guest's, the run folder's records, a payload's journals) or of pictures (a
+#                 desktop walk's screenshots); of local/build, the logs; and the step's own log when
+#                 it was too large for the results disk (TAILS/step.log);
 #   vm-files.tsv  each of those files: its bytes, what was done with it, its path.
-# Nothing else is taken, whatever its name: no disk, kernel, object, archive or key material (a
-# folder named keys or secrets, *.key, *.pem, *.crt, an emulated TPM's state). The caps: 16 MiB a
-# file (EV_FILE: a larger text as its last 16 MiB under TAILS/, a larger picture left), 128 MiB a
-# step before compression (EV_STEP: texts first, then pictures, the smallest first), 3 GiB of
-# archives a run (EV_RUN: past it a step keeps vm-state.txt and vm-files.tsv, no archive). The step's
-# console line gives the numbers; demonstrate.sh puts them in SUMMARY.txt.
+# Never taken, whatever else its name says: a file whose path or name suggests a secret (a folder
+# .ssh, .gnupg, gnupg, keys, secret(s) or private; a name holding credential, secret, token, key or
+# private, or ending .pem, .p12, .pfx, .crt or .der; an emulated TPM's state), and a file whose
+# content holds key material (-----BEGIN or PRIVATE KEY, looked for in the copy that would be
+# archived); nor a disk, kernel, object or archive (their names are none of the above). Each file is
+# copied first, at the bytes counted for it, and the archive is made from the copies: nothing grows
+# past its cap after the count. The caps: 16 MiB a file (EV_FILE: a larger text as its last 16 MiB
+# under TAILS/, a larger picture left), 128 MiB of files a step before compression, the step's own
+# log included (EV_STEP: texts first, then pictures, the smallest first), 1 MiB for vm-state.txt
+# (EV_STATE) and 4 MiB for vm-files.tsv (EV_LIST), each cut at a line with a line saying so; 3 GiB a
+# run for all three files of every failed step (EV_RUN: past it a step's archive is not kept, and
+# its state and list are cut to 64 KiB). The step's console line gives the numbers; demonstrate.sh
+# puts them in SUMMARY.txt.
 EV_FILE=16777216
 EV_STEP=134217728
+EV_STATE=1048576
+EV_LIST=4194304
 EV_RUN=3221225472
 ev_run=0
+# ev_cut <file> <bytes>: the file cut to at most that many bytes, at a line end, and a line saying so.
+ev_cut() {
+    _size=$(stat -c %s "$1")
+    [ "$_size" -gt "$2" ] || return 0
+    head -c "$(($2 - 200))" "$1" | sed '$d' > "$1.cut"
+    echo "== cut here: $_size bytes in all, at most $2 kept" >> "$1.cut"
+    mv -f "$1.cut" "$1"
+}
 evidence() {
     _e=$out/$1 _s=$W/.debvm-evidence _nl='
 '
     rm -rf -- "$_s"
-    mkdir -p "$_s/TAILS"
+    mkdir -p "$_s/F/TAILS"
     {
         echo "step $1 status=$2 seconds=$4 ended $(date -u +%Y-%m-%dT%H:%M:%SZ)"
         echo "load $(cat /proc/loadavg)"
@@ -209,15 +226,20 @@ evidence() {
         echo "== the VM's kernel messages since the step began"
         journalctl -k -b -q --no-pager -o short-monotonic --since "@$3" | tail -n 500
     } > "$_e/vm-state.txt" 2>&1
+    # The step's own log, when it is on the scratch disk, counts towards the step's cap first.
+    _steplog=0
+    [ ! -f "$W/$1.log" ] || _steplog=$(stat -c %s "$W/$1.log")
+    [ "$_steplog" -le "$EV_FILE" ] || _steplog=$EV_FILE
     # Every file the step made or changed (a name with a line end in it is none), its bytes first.
     (cd "$C" 2> /dev/null && find local/tmp local/build -xdev -type f -cnewer "$MARK" ! -name "*$_nl*" \
         -printf '%s\t%p\n' 2> /dev/null) | LC_ALL=C sort -t "$tab" -k 1,1n -k 2 > "$_s/changed"
-    awk -F '\t' -v file="$EV_FILE" -v step="$EV_STEP" -v keep="$_s/keep" -v tails="$_s/tails" \
+    awk -F '\t' -v file="$EV_FILE" -v step="$((EV_STEP - _steplog))" -v keep="$_s/keep" -v tails="$_s/tails" \
         -v others="$_s/others" '
-        function kind(path,   name) {
-            name = path; sub(/^.*\//, "", name)
-            if (path ~ /(^|\/)(keys|secrets?)\// || name ~ /\.(key|pem|crt|der|p12|pfx)$/ || name ~ /^tpm2?-/ || name ~ /permall|swtpm/) return "secret"
-            if (path ~ /^local\/build\//) return name ~ /\.log$/ ? "text" : ""
+        function kind(path,   name, low) {
+            low = tolower(path); name = low; sub(/^.*\//, "", name)
+            if (low ~ /(^|\/)(\.ssh|\.gnupg|gnupg|keys|secrets?|private)\// ||
+                name ~ /credential|secret|token|key|private|\.(pem|p12|pfx|crt|der)$/ || name ~ /^tpm2?-|permall|swtpm/) return "secret"
+            if (low ~ /^local\/build\//) return name ~ /\.log$/ ? "text" : ""
             if (name ~ /^(serial|console|qemu|reasons|verdict|journal|dmesg|output)/ ||
                 name ~ /\.(log|txt|out|err|stderr|stdout|tsv|json|status|export)$/) return "text"
             if (name ~ /\.(png|ppm)$/) return "picture"
@@ -238,38 +260,55 @@ evidence() {
                 if (used + take > step) { what[i] = "left: past the cap of one step"; continue }
                 used += take
                 if (size[i] > file) { what[i] = "kept: its last bytes, under TAILS/"; print path[i] > tails }
-                else { what[i] = "kept"; print path[i] > keep }
+                else { what[i] = "kept"; printf "%s\t%s\n", size[i], path[i] > keep }
             }
             for (i = 1; i <= n; i++) {
-                if (what[i] == "secret") what[i] = "left: key material"
+                if (what[i] == "secret") what[i] = "left: a name of key material"
                 printf "%s\t%s\t%s\n", size[i], what[i], path[i]
             }
             print other + 0 > others
-        }' "$_s/changed" > "$_e/vm-files.tsv"
+        }' "$_s/changed" > "$_s/files"
     : >> "$_s/keep"
     : >> "$_s/tails"
     echo "== $(cat "$_s/others" 2> /dev/null || echo 0) other files the step changed, not looked at (no log, console, record or picture)" >> "$_e/vm-state.txt"
+    # The copies, each at the bytes counted for it (a file that grew is not taken past them).
+    while IFS="$tab" read -r _n _f; do
+        mkdir -p "$_s/F/${_f%/*}"
+        head -c "$_n" "$C/$_f" > "$_s/F/$_f" 2> /dev/null || rm -f "$_s/F/$_f"
+    done < "$_s/keep"
     while IFS= read -r _f; do
-        mkdir -p "$_s/TAILS/${_f%/*}"
-        tail -c "$EV_FILE" "$C/$_f" > "$_s/TAILS/$_f"
+        mkdir -p "$_s/F/TAILS/${_f%/*}"
+        tail -c "$EV_FILE" "$C/$_f" > "$_s/F/TAILS/$_f" 2> /dev/null || rm -f "$_s/F/TAILS/$_f"
     done < "$_s/tails"
-    [ ! -f "$W/$1.log" ] || tail -c "$EV_FILE" "$W/$1.log" > "$_s/TAILS/step.log"
-    (cd "$_s" && find TAILS -type f | LC_ALL=C sort > "$_s/tail-names")
-    _kept=$(($(wc -l < "$_s/keep") + $(wc -l < "$_s/tail-names")))
+    [ ! -f "$W/$1.log" ] || tail -c "$_steplog" "$W/$1.log" > "$_s/F/TAILS/step.log"
+    # Key material in what would be archived: such a copy is dropped, and its row says so.
+    (cd "$_s/F" && grep -r -l -a -F -e '-----BEGIN' -e 'PRIVATE KEY' . 2> /dev/null | sed 's|^\./||' | LC_ALL=C sort) > "$_s/held"
+    while IFS= read -r _f; do rm -f "$_s/F/$_f"; done < "$_s/held"
+    awk -F '\t' -v held="$_s/held" 'BEGIN { while ((getline l < held) > 0) { sub(/^TAILS\//, "", l); h[l] = 1 } }
+        $3 in h && $2 ~ /^kept/ { $2 = "left: key material in its content" } { print $1 "\t" $2 "\t" $3 }' \
+        "$_s/files" > "$_e/vm-files.tsv"
+    ! grep -q -x 'TAILS/step.log' "$_s/held" || echo "== the step's own log holds key material: not kept" >> "$_e/vm-state.txt"
+    (cd "$_s/F" && find . -type f | sed 's|^\./||' | LC_ALL=C sort) > "$_s/names"
+    _kept=$(wc -l < "$_s/names")
     _left=$(grep -c "${tab}left: " "$_e/vm-files.tsv" || :)
+    ev_cut "$_e/vm-state.txt" "$EV_STATE"
+    ev_cut "$_e/vm-files.tsv" "$EV_LIST"
     _bytes=0
     if [ "$_kept" -gt 0 ]; then
-        # A file that changed or went while it was read: the archive holds what tar could read.
-        tar -czf "$_e/vm.tar.gz" --no-recursion --verbatim-files-from -C "$C" -T "$_s/keep" \
-            -C "$_s" -T "$_s/tail-names" 2> "$_s/tar.err" || sed 's/^/tar: /' "$_s/tar.err" | tail -n 5 >> "$_e/vm-state.txt"
+        tar -czf "$_e/vm.tar.gz" --no-recursion --verbatim-files-from -C "$_s/F" -T "$_s/names" 2> "$_s/tar.err" ||
+            sed 's/^/tar: /' "$_s/tar.err" | tail -n 5 >> "$_e/vm-state.txt"
         _bytes=$(stat -c %s "$_e/vm.tar.gz" 2> /dev/null || echo 0)
-        if [ $((ev_run + _bytes)) -gt "$EV_RUN" ]; then
-            rm -f "$_e/vm.tar.gz"
-            echo "== no archive: with its $_bytes bytes the run's archives would pass the cap of $EV_RUN bytes" >> "$_e/vm-state.txt"
-            _bytes=0 _kept=0
-        fi
-        ev_run=$((ev_run + _bytes))
     fi
+    _rest=$(($(stat -c %s "$_e/vm-state.txt") + $(stat -c %s "$_e/vm-files.tsv")))
+    if [ $((ev_run + _bytes + _rest)) -gt "$EV_RUN" ]; then
+        [ "$_bytes" -eq 0 ] || echo "== no archive: with its $_bytes bytes the run's evidence would pass the cap of $EV_RUN bytes" >> "$_e/vm-state.txt"
+        rm -f "$_e/vm.tar.gz"
+        _bytes=0 _kept=0
+        ev_cut "$_e/vm-state.txt" 65536
+        ev_cut "$_e/vm-files.tsv" 65536
+        _rest=$(($(stat -c %s "$_e/vm-state.txt") + $(stat -c %s "$_e/vm-files.tsv")))
+    fi
+    ev_run=$((ev_run + _bytes + _rest))
     rm -rf -- "$_s"
     say "evidence $1 kept=$_kept left=$_left archive_bytes=$_bytes run_bytes=$ev_run"
 }

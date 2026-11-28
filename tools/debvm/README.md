@@ -130,13 +130,21 @@ disk does not come back (`guest-demonstrate.sh`, `evidence`), in the step's fold
   builder guest's too, the run folder's records), what a payload saved (a desktop walk's
   screenshots and journal records), the suite's scratch and the step's `TMPDIR`; of `local/build`
   the logs; and the step's own log when it was too large for the results disk (`TAILS/step.log`).
-  No disk, kernel, object, archive or key material is taken, whatever its name.
+  No disk, kernel, object or archive is taken. Never taken either: a file whose path or name
+  suggests a secret (a folder `.ssh`, `.gnupg`, `gnupg`, `keys`, `secret(s)` or `private`; a name
+  holding `credential`, `secret`, `token`, `key` or `private`, or ending `.pem`, `.p12`, `.pfx`,
+  `.crt` or `.der`; an emulated TPM's state), whatever its extension, and a file whose content
+  holds key material (`-----BEGIN`, `PRIVATE KEY`), looked for in the very copy that would be
+  archived: each file is copied first at the bytes counted for it, and the archive is made from
+  the copies.
 - `vm-files.tsv`: each of those files with its bytes and what was done with it.
 
 The caps keep the results disk bounded: 16 MiB a file (a longer text as its last 16 MiB under
-`TAILS/`), 128 MiB a step before compression (texts first, then pictures, the smallest first),
-3 GiB of archives a run (past it a step keeps its state and list, no archive). `SUMMARY.txt` has an
-`EVIDENCE` line for each failed step and their sum.
+`TAILS/`), 128 MiB of files a step before compression, the step's own log included (texts first,
+then pictures, the smallest first), 1 MiB for `vm-state.txt` and 4 MiB for `vm-files.tsv` (each cut
+at a line, saying so), and 3 GiB a run for all three files of every failed step (past it a step's
+archive is not kept and its state and list are cut to 64 KiB). `SUMMARY.txt` has an `EVIDENCE` line
+for each failed step and their sum.
 
 `sh tests/way-debvm/host-test.sh` checks the scripts, the lists and the input checks and stages
 both payloads; it never boots a guest.

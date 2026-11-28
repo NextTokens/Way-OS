@@ -15,7 +15,8 @@ instance base disk (tools/instance/prepare.sh) before any step that builds a ker
 guest; a layer (WL_INSTANCE_COMMIT=<name>) before a step that boots on it (WL_INSTANCE_BASE=<name>);
 an image (image/build.sh, image/secureboot/build.sh, services/agentic/image.sh) before a step that
 names its output folder or the variable that names it (WL_IMAGE_OUT, WL_SECUREBOOT_OUT,
-WL_AGENTIC_IMAGE_OUT). A step uses a thing when its command, or the text of a script it runs from
+WL_AGENTIC_IMAGE_OUT); and an image made at an output its step gives the maker (OUTPUTS: WL_IMAGE_OUT=
+<folder> and the other output variables of the makers) before a later step that names that folder. A step uses a thing when its command, or the text of a script it runs from
 the checkout, of a script that one names, or of any script the step runs however deep (their lines
 that are not comments), names it. A step makes what its command makes and what a script it runs,
 however deep, makes: a layer such a script keeps (WL_INSTANCE_COMMIT=<name>, or a variable of
@@ -36,7 +37,7 @@ no step, a name given twice, or no name is refused (status 2), and nothing is pr
 refused): no-caller, missing-word, forbidden-package, builder-set, unknown-assignment,
 undocumented-value, partial-value, env-assignment, env-ignore, env-double-dash, locked-env,
 env-split, env-split-quote, flock-wait, toolchain-set, missing-script, locked-missing-script, duplicate-step,
-order-base, order-layer, order-image, order-secureboot, order-agentic, order-script,
+order-base, order-layer, order-image, order-image-out, order-secureboot, order-agentic, order-script,
 order-script-layer.
 """
 import functools
@@ -355,12 +356,38 @@ def images_made(tree, command, run):
     return made
 
 
+# The variables through which a step's command gives an image maker another output (OUTPUTS):
+# the maker then makes that folder, and a later step that names the folder uses it.
+OUTPUTS = {'image/build.sh': ('WL_IMAGE_OUT', 'WL_IMAGE_SCRATCH'),
+           'image/secureboot/build.sh': ('WL_SECUREBOOT_OUT', 'WL_SECUREBOOT_SCRATCH'),
+           'services/agentic/image.sh': ('WL_AGENTIC_IMAGE_OUT', 'WL_AGENTIC_IMAGE_SCRATCH', 'WL_AGENTIC_OUT',
+                                         'WL_AGENTIC_SCRATCH')}
+ASSIGNED = re.compile(r'(?<![A-Za-z0-9_$])([A-Z][A-Z0-9_]*)=(?:"([^"]*)"|\'([^\']*)\'|([^\s;&|]+))')
+
+
+def outputs_made(command):
+    """The folders a step's command gives an image maker it runs as its output (OUTPUTS), each
+    relative to the checkout ($PWD/ and the like taken off)."""
+    made = []
+    for maker, variables in OUTPUTS.items():
+        if maker not in scripts(command):
+            continue
+        for variable, *values in ASSIGNED.findall(command):
+            value = next((v for v in values if v), '')
+            if variable in variables and value:
+                folder = re.sub(r'^(?:"?\$\{?PWD\}?"?|\.)/', '', value).rstrip('/')
+                if folder and not folder.startswith('$'):
+                    made.append(folder)
+    return list(dict.fromkeys(made))
+
+
 def order(tree, text):
     """Each fault: a step that uses what only a later step makes (or what no step makes before it).
     A step makes a layer that its command, or a script it runs however deep, keeps
     (WL_INSTANCE_COMMIT), and an image as images_made says; it uses a layer that its command or a
     script it runs or names boots on (WL_INSTANCE_BASE), and an image whose folder or variable they
-    name. What a step makes itself it may use."""
+    name; and a folder a step gives an image maker as its output (outputs_made), which a later step
+    uses when it names it. What a step makes itself it may use."""
     faults, rows = [], []
     for number, line in enumerate(text.splitlines(), 1):
         if line.strip() and not line.startswith('#') and '\t' in line:
@@ -368,10 +395,11 @@ def order(tree, text):
             body, files = text_of(tree, command)
             run = executed(tree, command)
             rows.append((number, name, command, body, scripts(command), files,
-                         layers(tree, 'COMMIT', command, run), images_made(tree, command, run)))
+                         layers(tree, 'COMMIT', command, run), images_made(tree, command, run), outputs_made(command)))
     base_at = next((i for i, row in enumerate(rows) if BASE_MAKER in row[4]), None)
     made = {}
-    for i, (number, name, command, body, run, files, own_layers, own_images) in enumerate(rows):
+    outputs = {folder for row in rows for folder in row[8]}
+    for i, (number, name, command, body, run, files, own_layers, own_images, own_outputs) in enumerate(rows):
         if run and all(HOST_TEST.fullmatch(script) or HOST_TEST.search(script) for script in run):
             continue
         if BASE_MAKER not in run and GUEST.search(body) and (base_at is None or i < base_at):
@@ -393,6 +421,13 @@ def order(tree, text):
                 later = next((r[1] for r in rows[i + 1:] if folder in r[7]), None)
                 if later:
                     faults.append(f'steps.tsv:{number}: {name} uses {folder}, which the later step {later} makes')
+        for folder in own_outputs:
+            made.setdefault(folder, name)
+        for folder in sorted(outputs - set(own_outputs)):
+            if folder in body and folder not in made:
+                later = next((r[1] for r in rows[i + 1:] if folder in r[8]), None)
+                if later:
+                    faults.append(f'steps.tsv:{number}: {name} uses {folder}, which the later step {later} makes')
     return faults
 
 
@@ -411,7 +446,8 @@ def needs(tree, stext):
     """[(name, line, the names of the earlier steps it needs)] for each step of steps.tsv, read as
     the order rules read it (order, above). A step needs: the two fetches (FETCHES); unless it is a
     host test, the instance base's maker when it builds a kernel or boots a guest, the first earlier
-    maker of each layer it boots on and of each image it uses; every earlier step that runs one of
+    maker of each layer it boots on and of each image it uses, at its default output or at an
+    output a step gave its maker (outputs_made); every earlier step that runs one of
     the suite scripts it runs (a suite's modes build on each other: a --build before its run, the
     installs before their comparison); and, when it takes the lane itself, the builder of each
     kernel variant its scripts ask for (an earlier step whose own command asks for it outside the
@@ -430,6 +466,7 @@ def needs(tree, stext):
         asked = command + '\n' + ''.join(text(tree, script) for script in run)
         rows.append(dict(name=name, line=line, command=command, body=body, files=files, run=run, own=own,
                          host=host, made=layers(tree, 'COMMIT', command, run), images=images_made(tree, command, run),
+                         outputs=outputs_made(command),
                          lane=bool(LANE.search(command)), variants=set() if host else set(VARIANT.findall(asked)),
                          builds=set(VARIANT.findall(command))))
     base = next((row['name'] for row in rows if BASE_MAKER in row['own']), None)
@@ -450,6 +487,9 @@ def needs(tree, stext):
                 if folder not in row['images'] and (folder in row['body'] or
                                                     re.search(r'(?<![A-Za-z0-9_])' + variable + r'(?![A-Za-z0-9_])', row['body'])):
                     need += [r['name'] for r in before if folder in r['images']][:1]
+            for folder in sorted({f for r in before for f in r['outputs']} - set(row['outputs'])):
+                if folder in row['body']:
+                    need += [r['name'] for r in before if folder in r['outputs']][:1]
             if row['lane']:
                 for variant in sorted(row['variants']):
                     outside = [r for r in before if not r['lane']]
@@ -496,6 +536,10 @@ def mutate(case, plist, stext):
         return plist, move(stext, 'secureboot-build', 'secureboot-walk')
     if case == 'order-agentic':
         return plist, move(stext, 'agentic-build', 'agentic-seats')
+    if case == 'order-image-out':
+        # The review's miss: the second image build, made at an output of its own (WL_IMAGE_OUT=
+        # local/build/way-reprobuild), after the comparison that reads it.
+        return plist, move(stext, 'reprobuild-image', 'reprobuild')
     if case == 'order-script':
         # A use seen only in the script's text: tests/way-phrase/run.sh names the image's folder.
         return plist, move(stext, 'image-build', 'phrase-run')

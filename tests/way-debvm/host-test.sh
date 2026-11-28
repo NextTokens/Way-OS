@@ -43,7 +43,7 @@ for case in no-caller missing-word forbidden-package builder-set unknown-assignm
 done
 # ... and the order: each case moves one step to after a step that uses what it makes, and is
 # refused with a line naming that user (not for some other fault).
-for pair in order-base:instance-kernel order-layer:desktop-check order-image:image-walk \
+for pair in order-base:instance-kernel order-layer:desktop-check order-image:image-walk order-image-out:reprobuild \
     order-secureboot:secureboot-walk order-agentic:agentic-walk order-script:seats-walk \
     order-script-layer:phrase-run; do
     case=${pair%%:*} user=${pair#*:}
@@ -1154,6 +1154,10 @@ subset_case "a lane step: the step that builds its kernel, and each layer down t
     "toolroot kernel-source instance-base instance-kernel desktop-layer prompt-layer prompt-provision-layer"
 subset_case "a control with its build mode" tools-hostile-instance \
     "toolroot kernel-source instance-base instance-kernel tools-hostile-instance-build tools-hostile-instance"
+subset_case "a comparison of an image made at an output of its own: that image's build" reprobuild \
+    "toolroot kernel-source instance-base image-build reprobuild-image reprobuild"
+subset_case "the same with another step named first (the review's case)" auditquote-race,reprobuild \
+    "toolroot kernel-source instance-base image-build reprobuild-image reprobuild auditquote-race"
 subset_case "two steps named in the other order: the list's order, each step once" hook-measure,image-walk \
     "toolroot kernel-source instance-base desktop-layer image-build image-walk hook-test hook-measure"
 targets=desktop-run,sak-regressions,prompt-desktop-regression,prompt-run,sak-run,redteam5-desktop,auditload-baseline,auditload-current,store-run,host-tools,image-walk,auditquote-run,hook-measure

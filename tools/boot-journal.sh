@@ -49,15 +49,23 @@ PATH="$PATH:/usr/sbin:/sbin"
     { echo "boot-journal: the core limit of 1 byte could not be set: nothing is read" >&2; exit 1; }
 # The whole read within a time bound of its own (WL_BOOT_JOURNAL_WHOLE_SECONDS: a smaller one for
 # host cases): the script runs again under it, and everything it starts is ended with it. On the
-# walked images of record a read takes 0.7 to 2.3 seconds.
+# walked images of record a read takes 0.7 to 2.3 seconds. The run's error output is kept beside
+# the output until it ends: past the bound the caller gets the bound's one line and nothing else,
+# whichever timeout ended it (GNU's ends the run's whole process group, and the shell inside then
+# reports the program it was waiting for as "Terminated"; uutils' ends the script alone); within
+# it, that output is passed on as it was.
 WHOLE_SECONDS=${WL_BOOT_JOURNAL_WHOLE_SECONDS:-1800}
 if [ -z "${WL_BOOT_JOURNAL_BOUNDED:-}" ]; then
+    errors=$(mktemp "$(dirname -- "$2")/boot-journal.XXXXXX") ||
+        { echo "boot-journal: no file for the read's error output beside $2: nothing is read" >&2; exit 1; }
+    trap 'rm -f "$errors"' EXIT
     whole=0
-    WL_BOOT_JOURNAL_BOUNDED=1 timeout --kill-after=10 "$WHOLE_SECONDS" sh "$0" "$@" || whole=$?
+    WL_BOOT_JOURNAL_BOUNDED=1 timeout --kill-after=10 "$WHOLE_SECONDS" sh "$0" "$@" 2> "$errors" || whole=$?
     if [ "$whole" -eq 124 ] || [ "$whole" -eq 137 ]; then
         echo "boot-journal: the read of $1 passed its time bound of $WHOLE_SECONDS seconds" >&2
         exit 1
     fi
+    cat "$errors" >&2
     exit "$whole"
 fi
 disk=$1 out=$2

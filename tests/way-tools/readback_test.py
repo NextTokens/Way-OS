@@ -935,6 +935,29 @@ def journal_tools():
            result.returncode == 1 and time.monotonic() - started < 30 and result.stderr.splitlines() == [
                f'boot-journal: the read of {disk} passed its time bound of 3 seconds'] and
            not list(SCRATCH.glob('boot-journal.*')), result.stderr)
+    # ... and the same under GNU's timeout, which ends the run's whole process group (the shell
+    # inside then says "Terminated"; uutils' timeout does not): this machine's own when it is
+    # GNU's, else its gnu-prefixed copy.
+    machine = subprocess.run(['timeout', '--version'], capture_output=True, text=True).stdout
+    gnu = shutil.which('gnutimeout') or (shutil.which('timeout') if 'GNU coreutils' in machine else None)
+    if gnu:
+        gnu_dir = SCRATCH / 'gnu-timeout'
+        gnu_dir.mkdir()
+        (gnu_dir / 'timeout').symlink_to(gnu)
+        started = time.monotonic()
+        result = read('slow', disk, WL_BOOT_JOURNAL_SECONDS='60', WL_BOOT_JOURNAL_WHOLE_SECONDS='3',
+                      PATH=f'{gnu_dir}:{bin_dir}:{os.environ["PATH"]}')
+        expect("boot-journal: under GNU's timeout the whole read's bound is the same one line, its folder removed",
+               result.returncode == 1 and time.monotonic() - started < 30 and result.stderr.splitlines() == [
+                   f'boot-journal: the read of {disk} passed its time bound of 3 seconds'] and
+               not list(SCRATCH.glob('boot-journal.*')), result.stderr)
+    else:
+        print("readback-test: note: no GNU timeout on this machine; the bound's case under it is not run")
+    # Within the bound, the run's own error lines reach the caller as before.
+    result = read('killed', disk)
+    expect('boot-journal: within the whole bound a failing query still says why, in its own line',
+           result.returncode == 1 and 'were not read: it ended with status 137' in result.stderr and
+           not list(SCRATCH.glob('boot-journal.*')), result.stderr)
     # Partitions: at most 16 tried; the first that holds /var/log/journal is the one.
     empty = image('jt-empty', {'var/log/journal': 'dir', 'etc/x': b'x'})
     first = fixtures.disk(SCRATCH / 'jt-first.qcow2', [('root', empty), ('root', partition)])

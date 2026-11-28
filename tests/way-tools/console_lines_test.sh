@@ -10,7 +10,8 @@
 # Held here, with GNU's tools first on PATH (the machine's own when they are GNU's, else its
 # gnu-prefixed copies): the function as the runner has it hands over a line before the next one is
 # written, without its carriage returns, the WAY- lines alone unless verbose; the old form, the
-# control, does not (it holds the line until the writer ends). No guest is started.
+# control, does not (it holds the line until the writer ends); a last line without its line end
+# is handed on, every carriage return removed, a NUL dropped (the known limit). No guest is started.
 #   sh tests/way-tools/console_lines_test.sh <scratch folder>
 set -eu
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
@@ -20,7 +21,7 @@ mkdir -p "$S/gnu"
 wrong=0 cases=0
 expect() { # <label> <true|false>
     cases=$((cases + 1))
-    if [ "$2" = true ]; then echo "console-lines: ok $1"; else echo "console-lines: WRONG $1"; wrong=$((wrong + 1)); fi
+    if [ "$2" = true ]; then printf 'console-lines: ok %s\n' "$1"; else printf 'console-lines: WRONG %s\n' "$1"; wrong=$((wrong + 1)); fi
 }
 # GNU's tr, sed, grep, awk and cut first on PATH, where this machine has them.
 for t in tr sed grep cut; do
@@ -56,7 +57,22 @@ expect "the runner's console function hands over a line before the next is writt
 expect "... without its carriage return: '${got#* }'" "$([ "${got#* }" = 'WAY-ONE a' ] && echo true || echo false)"
 expect "... the WAY- lines alone, every carriage return dropped: $(tr '\n' '|' < "$S/rest")" "$([ "$(cat "$S/rest")" = 'WAY-TWO bc' ] && echo true || echo false)"
 expect "... and no program between the console and the reader" \
-    "$(sed -n '/^show() {$/,/^    while IFS= read -r line; do$/p' "$HERE/tools/instance/run-instance.sh" | grep -q -E '\b(tr|sed|grep|awk|cut|stdbuf)\b' && echo false || echo true)"
+    "$(sed -n '/^show() {$/,/^    while IFS= read -r line.*; do$/p' "$HERE/tools/instance/run-instance.sh" | grep -q -E '\b(tr|sed|grep|awk|cut|stdbuf)\b' && echo false || echo true)"
+# The console's end: a last line without its line end is handed on (with one), a lone carriage
+# return at the end is removed like any other (the function removes every CR by design), and a
+# NUL byte is dropped, the known limit of a shell's reader (the old form dropped it too; the whole
+# console is in the run's serial.log).
+ends() { # <function file> <printf format>: what the function hands on, as od -c prints it
+    printf "$2" | VERBOSE=0 RUN=$S HERE=$S sh -c '. "$1"; show' show "$1" | od -A n -c | tr -s ' ' | tr -d '\n'
+}
+expect "... a last line without its line end is handed on: $(ends "$S/new.sh" 'WAY-A\nWAY-TAIL')" \
+    "$([ "$(ends "$S/new.sh" 'WAY-A\nWAY-TAIL')" = ' W A Y - A \n W A Y - T A I L \n' ] && echo true || echo false)"
+expect "... a lone carriage return at the end is removed, the line handed on: $(ends "$S/new.sh" 'WAY-A\nWAY-CR\r')" \
+    "$([ "$(ends "$S/new.sh" 'WAY-A\nWAY-CR\r')" = ' W A Y - A \n W A Y - C R \n' ] && echo true || echo false)"
+expect "... a NUL byte is dropped, the known limit, as the old form did: $(ends "$S/new.sh" 'WAY-A\000B\n')" \
+    "$([ "$(ends "$S/new.sh" 'WAY-A\000B\n')" = ' W A Y - A B \n' ] && [ "$(ends "$S/old.sh" 'WAY-A\000B\n')" = ' W A Y - A B \n' ] && echo true || echo false)"
+expect "the old form dropped the last line without its line end (no regression in the new one): $(ends "$S/old.sh" 'WAY-A\nWAY-TAIL')" \
+    "$([ "$(ends "$S/old.sh" 'WAY-A\nWAY-TAIL')" = ' W A Y - A \n' ] && echo true || echo false)"
 if [ "$gnu_tr" = true ]; then
     got=$(arrival "$S/old.sh")
     expect "the control: the old form under GNU's tr holds the first line until the writer ends (${got%% *} s)" "$([ "${got%% *}" -ge 3 ] && echo true || echo false)"

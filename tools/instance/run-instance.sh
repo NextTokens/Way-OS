@@ -264,11 +264,17 @@ inner=""
 # Each line reaches the caller as the guest prints it: the shell reads the console itself and
 # drops its carriage returns itself, with no program between (a filter such as GNU tr writes into
 # a pipe in blocks of 4 KiB, and a caller that drives the guest by its lines, such as
-# tests/way-desktop/drive.py, then sees a step's line only when more output follows).
+# tests/way-desktop/drive.py, then sees a step's line only when more output follows). What it
+# hands on, by design and by limit:
+#   - every carriage return is removed (the serial console ends its lines with CR LF; the
+#     caller reads lines): a CR is never handed on, wherever it stood in the line;
+#   - a last line without its line end is handed on too, with one (the console's end);
+#   - a NUL byte cannot be held by a shell variable and is dropped (the form before, tr and read,
+#     dropped it too); the whole console, NULs included, is in the run's serial.log.
 VERBOSE="${WL_INSTANCE_VERBOSE:-0}"
 CR=$(printf '\r')
 show() {
-    while IFS= read -r line; do
+    while IFS= read -r line || [ -n "$line" ]; do
         while :; do
             case "$line" in
             *"$CR"*) line=${line%%"$CR"*}${line#*"$CR"} ;;

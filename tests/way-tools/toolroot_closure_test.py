@@ -235,16 +235,22 @@ class ToolrootClosureTest(unittest.TestCase):
     def test_header_links_to_the_machine_fail(self):
         include = self.debian / 'usr/include'
         include.mkdir(parents=True)
+        # The machine's header folders, made here outside the tool root: the test must not depend
+        # on the machine having them (the clean Debian VM has no /usr/include/linux).
+        machine = Path(os.path.realpath(self.base / 'machine-include'))
+        (machine / 'linux').mkdir(parents=True)
+        (machine / MULTIARCH).mkdir()
+        (machine / 'linux/types.h').write_text('/* the machine\'s */\n', encoding='ascii')
         try:
             # usr/include/linux inside the tool root, a link to the machine's folder.
-            os.symlink('/usr/include/linux', include / 'linux')
+            os.symlink(machine / 'linux', include / 'linux')
             result = self.run_helper(['--include'])
             self.assertEqual(result.returncode, 1, result.stdout)
-            self.assertIn('linux resolves outside the tool root (/usr/include/linux)', result.stderr)
+            self.assertIn(f'linux resolves outside the tool root ({machine}/linux)', result.stderr)
             os.unlink(include / 'linux')
             (include / 'linux').mkdir()
             # The multiarch folder as such a link: --include fails, so the Makefile stops.
-            os.symlink(f'/usr/include/{MULTIARCH}', include / MULTIARCH)
+            os.symlink(machine / MULTIARCH, include / MULTIARCH)
             result = self.run_helper(['--include'])
             self.assertEqual(result.returncode, 1)
             self.assertIn(f'{MULTIARCH} resolves outside the tool root', result.stderr)
@@ -253,23 +259,24 @@ class ToolrootClosureTest(unittest.TestCase):
             self.assertIn('no C header folder for the selected tool root', made.stderr)
             os.unlink(include / MULTIARCH)
             # A caller's MULTIARCH_INCLUDE under the headers that is a link to the machine's.
-            os.symlink(f'/usr/include/{MULTIARCH}', include / 'machine-link')
+            os.symlink(machine / MULTIARCH, include / 'machine-link')
             made = self.bpf_flags('local/toolroot-debian', f'MULTIARCH_INCLUDE={include}/machine-link')
             self.assertNotEqual(made.returncode, 0)
             self.assertIn('is missing or resolves outside the selected tool root (links followed)', made.stderr)
             made = self.bpf_flags('local/toolroot-debian', f'MULTIARCH_INCLUDE={include}/linux')
             self.assertEqual(made.returncode, 0, made.stderr)
             # One header file that is a link (the red-team fallbacks check each with --inside).
-            os.symlink('/usr/include/linux/types.h', include / 'linux/types.h')
+            os.symlink(machine / 'linux/types.h', include / 'linux/types.h')
             result = self.run_helper(['--inside', str(include / 'linux/types.h')])
             self.assertEqual(result.returncode, 1)
             self.assertIn('resolves outside the tool root', result.stderr)
             (include / 'linux/real.h').write_text('/* fixture */\n', encoding='ascii')
             self.assertEqual(self.run_helper(['--inside', str(include / 'linux/real.h')]).returncode, 0)
-            self.assertNotEqual(self.run_helper(['--inside', '/usr/include/linux/types.h'],
+            self.assertNotEqual(self.run_helper(['--inside', str(machine / 'linux/types.h')],
                                                toolroot=None).returncode, 0)
         finally:
             shutil.rmtree(include)
+            shutil.rmtree(machine)
 
     def test_missing_manifest_fails(self):
         prog = str(self.debian / 'guest/usr/bin/prog')

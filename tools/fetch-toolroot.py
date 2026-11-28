@@ -49,6 +49,18 @@ BYTECODE_TAG = 'cpython-313'
 # section's folders and never the machine's.
 QEMU_BUILTIN_FOLDERS = ('usr/share/qemu', 'usr/share/seabios', 'usr/lib/ipxe/qemu',
                         f'usr/lib/{MULTIARCH}/qemu')
+# A link a package carries with an absolute target names the machine's file, not the section's
+# (usr/lib/ssl/openssl.cnf -> /etc/ssl/openssl.cnf, host-run's usr/lib/python3.13/sitecustomize.py
+# -> /etc/python3.13/sitecustomize.py): pin_outside_links() replaces each by the section's own
+# content and records it in the section's MANIFEST as "link-pin <file> <target> <sha256|folder>".
+LINK_PIN_RECORD = 'link-pin'
+LINK_PIN_FOLDER = 'folder'
+# The absolute targets a section may lack, each replaced by an EMPTY file: a file under /etc that
+# no package of the section carries (the machine's configuration: an empty one is the root's), and
+# /dev/null (systemd's mask; an empty unit file is masked too).
+LINK_PIN_EMPTY_UNDER = ('/etc/',)
+LINK_PIN_EMPTY_EXACT = ('/dev/null',)
+LINK_HOPS = 40
 QEMU_BUNDLE_NOTE = (
     'Made by tools/fetch-toolroot.py, not by a Debian package. QEMU, run through this\n'
     'section\'s loader, finds this folder beside its executable and moves every built-in folder\n'
@@ -345,6 +357,114 @@ def stray_bytecode(tree):
     return sorted(found)
 
 
+def resolve_inside(top, rel, anchor_absolute):
+    """The components of <rel> under <top> with every link on its path followed, as the path
+    would resolve if <top> were the file system's root (anchor_absolute: an absolute target starts
+    again at <top>) or as it resolves in place (not anchor_absolute: an absolute target is refused).
+    None when the path climbs above <top>, meets an absolute target it may not follow, or takes
+    more than LINK_HOPS links. The last component need not exist."""
+    pending = [part for part in reversed(rel.split('/')) if part not in ('', '.')]
+    done, hops = [], 0
+    while pending:
+        part = pending.pop()
+        if part == '..':
+            if not done:
+                return None
+            done.pop()
+            continue
+        path = os.path.join(top, *done, part)
+        if os.path.islink(path):
+            hops += 1
+            target = os.readlink(path)
+            if hops > LINK_HOPS or (target.startswith('/') and not anchor_absolute):
+                return None
+            if target.startswith('/'):
+                done = []
+            pending.extend(p for p in reversed(target.split('/')) if p not in ('', '.'))
+            continue
+        done.append(part)
+    return done
+
+
+def pin_outside_links(section, label=''):
+    """Replace every link of <section> whose target is absolute by the section's own content.
+
+    Run on a section right after its packages are unpacked (and [host-run]'s bytecode compiled),
+    before its MANIFEST is written. Each such target is looked up inside the section, links
+    followed as on a machine where the section were /, all of them before any is replaced:
+      - a regular file there (the package's own, e.g. its /etc conffile): a regular copy of its
+        bytes and mode;
+      - an EMPTY real folder there: an empty folder of its mode;
+      - nothing there, for a target under LINK_PIN_EMPTY_UNDER or in LINK_PIN_EMPTY_EXACT: an
+        empty regular file (0644);
+    anything else (a folder with content, another kind of file, any other absolute target, a
+    target that climbs out of the section) refuses the fetch. The new entry gets the link's
+    modification time. Returns the MANIFEST lines "link-pin <file> <target> <sha256|folder>"
+    (file relative to <section>), sorted."""
+    found = []
+    for here, dirs, files in os.walk(section):
+        dirs.sort()
+        for name in sorted(dirs + files):
+            path = os.path.join(here, name)
+            if os.path.islink(path) and os.readlink(path).startswith('/'):
+                found.append(path)
+    plans = []
+    for path in sorted(found):
+        rel, target = os.path.relpath(path, section), os.readlink(path)
+        check.require(not any(ch.isspace() for ch in rel + target),
+                      f'a link with white space in its name or target: {label}{rel}')
+        parts = resolve_inside(section, target, True)
+        source = os.path.join(section, *parts) if parts is not None else None
+        if source is not None and os.path.lexists(source):
+            st = os.lstat(source)
+            if stat.S_ISREG(st.st_mode):
+                with open(source, 'rb') as handle:
+                    plans.append((path, rel, target, handle.read(), stat.S_IMODE(st.st_mode)))
+            else:
+                check.require(stat.S_ISDIR(st.st_mode) and not os.listdir(source),
+                              f'the link {label}{rel} -> {target} names a folder with content or '
+                              'another kind of file in its section: refused')
+                plans.append((path, rel, target, None, stat.S_IMODE(st.st_mode)))
+        else:
+            check.require(source is not None and (target.startswith(LINK_PIN_EMPTY_UNDER) or
+                                                  target in LINK_PIN_EMPTY_EXACT),
+                          f'the link {label}{rel} -> {target} leaves the root and its section '
+                          'carries no such file: refused')
+            plans.append((path, rel, target, b'', 0o644))
+    lines = []
+    for path, rel, target, data, mode in plans:
+        mtime = os.lstat(path).st_mtime_ns
+        os.unlink(path)
+        if data is None:
+            os.mkdir(path, mode)
+            os.chmod(path, mode)
+            content = LINK_PIN_FOLDER
+        else:
+            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(descriptor, 'wb') as handle:
+                handle.write(data)
+            os.chmod(path, mode)
+            content = hashlib.sha256(data).hexdigest()
+        os.utime(path, ns=(mtime, mtime))
+        lines.append(f'{LINK_PIN_RECORD} {rel} {target} {content}\n')
+    return sorted(lines)
+
+
+def links_leaving(top):
+    """Every link under <top>, relative to it, that is absolute or resolves outside <top> (in
+    place, every link on its way followed), sorted with its target."""
+    bad = []
+    for here, dirs, files in os.walk(top):
+        dirs.sort()
+        for name in dirs + files:
+            path = os.path.join(here, name)
+            if os.path.islink(path):
+                rel = os.path.relpath(path, top)
+                if resolve_inside(top, rel, False) is None:
+                    bad.append(f'{rel} -> {os.readlink(path)}')
+    return sorted(bad)
+
+
 def section_bytecode(run_dir):
     """Every file under a __pycache__ folder of <run_dir>, relative to it, sorted."""
     found = []
@@ -410,7 +530,9 @@ def unpack_root(resolved, cache, dest, repo, guest_resolved=(), kernel_rust_reso
     section's loader and libraries under <root>/host-loader, each with its own MANIFEST there.
     With a [host-loader] section, the host and kernel-rust programs are rewritten to that loader
     for a root at <location> (default: <dest>), and every library they need must be found in
-    their run paths (tools/toolroot-loader.py), else nothing is installed."""
+    their run paths (tools/toolroot-loader.py), else nothing is installed. Every absolute link
+    of every section is replaced by that section's own content (pin_outside_links, recorded in
+    its MANIFEST), and a root in which any link still leads out of it is refused."""
     dest = verify_destination(dest, repo)
     location = str(dest) if location is None else location
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -446,12 +568,14 @@ def unpack_root(resolved, cache, dest, repo, guest_resolved=(), kernel_rust_reso
     unpacked_bytes = 0
     try:
         manifest_lines = _unpack(resolved, staging)
+        manifest_lines += pin_outside_links(staging)
         if guest_resolved:
             guest_dir = staging / GUEST_DIR
             check.require(not guest_dir.exists() and not guest_dir.is_symlink(),
                           f'a host package already made {GUEST_DIR}/')
             guest_dir.mkdir(mode=0o755)
             guest_lines = _unpack(guest_resolved, guest_dir)
+            guest_lines += pin_outside_links(guest_dir, f'{GUEST_DIR}/')
             (guest_dir / 'MANIFEST').write_text(''.join(guest_lines), encoding='ascii')
             # The link view of a dynamic link (tools/toolroot-bin/cc, --sysroot=<root>): the
             # C library's linker script names /lib/<multiarch>/libc.so.6 and
@@ -470,6 +594,7 @@ def unpack_root(resolved, cache, dest, repo, guest_resolved=(), kernel_rust_reso
                           f'a host package already made {KERNEL_RUST_DIR}/')
             rust_dir.mkdir(mode=0o755)
             rust_lines = _unpack(kernel_rust_resolved, rust_dir)
+            rust_lines += pin_outside_links(rust_dir, f'{KERNEL_RUST_DIR}/')
             (rust_dir / 'MANIFEST').write_text(''.join(rust_lines), encoding='ascii')
 
         if host_run_resolved:
@@ -479,6 +604,7 @@ def unpack_root(resolved, cache, dest, repo, guest_resolved=(), kernel_rust_reso
             run_dir.mkdir(mode=0o755)
             run_lines = _unpack(host_run_resolved, run_dir)
             run_lines += compile_bytecode(run_dir, [item['package'] for item in host_run_resolved])
+            run_lines += pin_outside_links(run_dir, f'{HOST_RUN_DIR}/')
             (run_dir / 'MANIFEST').write_text(''.join(run_lines), encoding='ascii')
             make_qemu_bundle(run_dir)
 
@@ -489,6 +615,7 @@ def unpack_root(resolved, cache, dest, repo, guest_resolved=(), kernel_rust_reso
                           f'a host package already made {HOST_LOADER_DIR}/')
             loader_dir.mkdir(mode=0o755)
             loader_lines = _unpack(host_loader_resolved, loader_dir)
+            loader_lines += pin_outside_links(loader_dir, f'{HOST_LOADER_DIR}/')
             (loader_dir / 'MANIFEST').write_text(''.join(loader_lines), encoding='ascii')
 
         # pkg-config is the name Kbuild asks for.
@@ -512,6 +639,12 @@ def unpack_root(resolved, cache, dest, repo, guest_resolved=(), kernel_rust_reso
                 host_loader.check_closure(staging, location)
             except host_loader.Refusal as refusal:
                 raise check.Refusal(str(refusal)) from None
+
+        # No link of any section leads out of the root: the absolute ones are pinned above, and a
+        # relative one that climbs out of it (or takes more than LINK_HOPS links) refuses the fetch.
+        leaving = links_leaving(staging)
+        check.require(not leaving, f'a link leads out of the root (or takes more than {LINK_HOPS} '
+                                   f'links): {leaving[0]}' if leaving else '')
 
         for root, _dirs, files in os.walk(staging):
             for fname in files:

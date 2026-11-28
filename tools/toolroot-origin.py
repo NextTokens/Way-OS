@@ -22,6 +22,15 @@ One line per file:
       it, <source> itself is a pinned member (the line above), and the section's own pinned
       python3.13 compiles <source> to these same bytes again (tools/toolroot-bytecode.py
       --verify, the fetch's compile in memory): the payload is checked, not only its digest.
+  <file>: link-pin of <target>, debian <package> <version> <arch> deb-sha256=<digest>, content <what>
+      a file or folder tools/fetch-toolroot.py put where a package carries a link with the
+      absolute target <target>: the section's MANIFEST records it ("link-pin <file> <target>
+      <sha256|folder>") with these bytes, the package named is the one whose link ends up at
+      that path, and the bytes are what the fetch's rule gives, derived again from the debs:
+      <what> is "<source> of debian <package> <version> <arch> deb-sha256=<digest>" (the
+      section's own file at <target>, links followed as if the section were /), "empty" (no
+      package of the section carries <target>: under /etc, or /dev/null) or "empty folder".
+      A packaged absolute link is never followed otherwise.
   <file>: machine | <reason>
       anything else (outside the tool root, no package carries it, or the bytes differ).
 Exit status 0 only when every file is debian.
@@ -45,6 +54,11 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 PARTS = ('host-run', 'kernel-rust', 'guest', 'host-loader', '')
 BYTECODE_RECORD, BYTECODE_TAG = 'bytecode', 'cpython-313'
+LINK_PIN_RECORD, LINK_PIN_FOLDER = 'link-pin', 'folder'
+# tools/fetch-toolroot.py's rule for a target no package of the section carries: an empty file.
+LINK_PIN_EMPTY_UNDER, LINK_PIN_EMPTY_EXACT = ('/etc/',), ('/dev/null',)
+LINK_HOPS = 40
+EMPTY_SHA256 = hashlib.sha256(b'').hexdigest()
 MAGIC_313 = (3571).to_bytes(2, 'little') + b'\r\n'  # CPython 3.13's bytecode magic
 
 
@@ -147,8 +161,11 @@ def origin(file, root, cache, tars):
         rows = [line.split() for line in manifest.read_text(encoding='ascii').splitlines()]
         if inner.parent.name == '__pycache__' and inner.suffix == '.pyc':
             return bytecode_origin(physical, base, inner, want, rows, root, cache, tars)
+        pins = [row for row in rows if row[0] == LINK_PIN_RECORD and row[1] == str(inner)]
+        if pins:
+            return pin_origin(base, inner, want, pins[0], rows, cache, tars)
         for package, version, arch, digest in rows:
-            if package == BYTECODE_RECORD:
+            if package in (BYTECODE_RECORD, LINK_PIN_RECORD):
                 continue
             key = (package, version, arch, digest)
             if key not in tars:
@@ -170,6 +187,9 @@ def origin(file, root, cache, tars):
                         member = None
                         break
                     target = member.linkname
+                    if member.issym() and target.startswith('/'):
+                        member = None  # the machine's file: only a link-pin row stands for it
+                        break
                     if member.issym():
                         target = os.path.normpath(os.path.join(os.path.dirname(member.name), target))
                     try:
@@ -191,6 +211,93 @@ def origin(file, root, cache, tars):
         if part:
             break
     return False, 'machine | no pinned package of the tool root carries these bytes'
+
+
+def section_members(base, rows, cache, tars):
+    """{path: (row, tar, member)} of the section's packages as the fetch unpacks them (sorted by
+    package name, a later member replacing an earlier one at the same path), folders included;
+    None when a deb of a package row is not in the verified cache. Once per run."""
+    key = ('members', str(base))
+    if key not in tars:
+        final = {}
+        for row in sorted((r for r in rows if r[0] not in (BYTECODE_RECORD, LINK_PIN_RECORD)),
+                          key=lambda r: r[0]):
+            package, version, arch, digest = row
+            deb = find_deb(cache, package, version, arch, digest)
+            if deb is None:
+                final = None
+                break
+            tar = data_tar(deb)
+            for member in tar.getmembers():
+                name = member.name[2:] if member.name.startswith('./') else member.name
+                if name.rstrip('/'):
+                    final[name.rstrip('/')] = (row, tar, member)
+        tars[key] = final
+    return tars[key]
+
+
+def pinned_content(final, target):
+    """What tools/fetch-toolroot.py's pin_outside_links() puts for a link to <target> (absolute),
+    from the section's members: (bytes, None, entry) for the section's regular file, (None,
+    'folder', entry) for its empty folder, (b'', None, None) for an absent target the rule allows;
+    None when the fetch refuses it."""
+    pending = [part for part in reversed(target.split('/')) if part not in ('', '.')]
+    done, hops = [], 0
+    while pending:
+        part = pending.pop()
+        if part == '..':
+            if not done:
+                return None
+            done.pop()
+            continue
+        entry = final.get('/'.join(done + [part]))
+        if entry is not None and entry[2].issym():
+            hops += 1
+            if hops > LINK_HOPS:
+                return None
+            link = entry[2].linkname
+            if link.startswith('/'):
+                done = []
+            pending.extend(p for p in reversed(link.split('/')) if p not in ('', '.'))
+            continue
+        done.append(part)
+    rel = '/'.join(done)
+    entry = final.get(rel) if rel else None
+    if entry is None:
+        if target.startswith(LINK_PIN_EMPTY_UNDER) or target in LINK_PIN_EMPTY_EXACT:
+            return b'', None, None
+        return None
+    row, tar, member = entry
+    if member.islnk():
+        hard = member.linkname[2:] if member.linkname.startswith('./') else member.linkname
+        member = final[hard][2] if hard in final else None
+        if member is None:
+            return None
+    if member.isfile():
+        return tar.extractfile(member).read(), None, (rel, row)
+    if member.isdir() and not any(name.startswith(rel + '/') for name in final):
+        return None, LINK_PIN_FOLDER, (rel, row)
+    return None
+
+
+def pin_origin(base, inner, want, pin, rows, cache, tars):
+    """The origin line of a file the fetch put in place of a packaged absolute link."""
+    if len(pin) != 4 or pin[3] != want:
+        return False, 'machine | a pinned link\'s file that its MANIFEST row does not record with these bytes'
+    final = section_members(base, rows, cache, tars)
+    if final is None:
+        return False, 'machine | a package of its section is not in the verified download cache'
+    entry = final.get(str(inner))
+    if entry is None or not entry[2].issym() or entry[2].linkname != pin[2]:
+        return False, f'machine | no package of its section carries the link {inner} -> {pin[2]}'
+    (package, version, arch, digest), _tar, _member = entry
+    content = pinned_content(final, pin[2])
+    if content is None or content[0] is None or hashlib.sha256(content[0]).hexdigest() != want:
+        return False, f'machine | not the content the fetch gives for a link to {pin[2]}'
+    what = 'empty' if content[2] is None else (
+        f'{content[2][0]} of debian {" ".join(content[2][1][:3])} deb-sha256={content[2][1][3]}')
+    return True, (f'link-pin of {pin[2]}, debian {package} {version} {arch} deb-sha256={digest}, '
+                  f'content {what}')
 
 
 def bytecode_origin(physical, base, inner, want, rows, root, cache, tars):

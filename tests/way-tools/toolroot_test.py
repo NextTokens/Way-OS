@@ -15,6 +15,7 @@ import re
 from pathlib import Path
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -76,8 +77,13 @@ class FakeOpener:
         return FakeResponse(url, self.responses[url])
 
 
+class Link(str):
+    """A symbolic-link member of build_deb(): its target."""
+
+
 def build_deb(work, package, version, arch, files):
-    """Build a minimal valid .deb package with dpkg-deb."""
+    """Build a minimal valid .deb package with dpkg-deb (a Link value is a symbolic link to its
+    target, None an empty folder)."""
     stage = work / f'deb-{package}-{version}'
     if stage.exists():
         shutil.rmtree(stage)
@@ -89,7 +95,12 @@ def build_deb(work, package, version, arch, files):
     for rel, content in files.items():
         path = stage / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
+        if isinstance(content, Link):
+            path.symlink_to(str(content))
+        elif content is None:
+            path.mkdir(exist_ok=True)
+        else:
+            path.write_bytes(content)
     out = work / f'{package}_{version}_{arch}.deb'
     subprocess.run(['dpkg-deb', '-b', '-Zgzip', str(stage), str(out)],
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -561,6 +572,110 @@ class ToolrootTests(unittest.TestCase):
         (tree / 'c').symlink_to('a/__pycache__')
         (tree / '__pycache__').symlink_to(tree / 'a')
         self.assertEqual(toolroot.stray_bytecode(tree), ['__pycache__', 'a/__pycache__', 'b.pyo'])
+
+    # Links with an absolute target, as Debian's openssl and libpython3.13-minimal carry them
+    # (usr/lib/ssl/openssl.cnf -> /etc/ssl/openssl.cnf, usr/lib/python3.13/sitecustomize.py ->
+    # /etc/python3.13/sitecustomize.py): each names the MACHINE's file.
+    PIN_EXTRA = {
+        'etc/sample/sample.conf': b'conf\n',
+        'usr/lib/sample/sample.conf': Link('/etc/sample/sample.conf'),
+        'etc/sample/certs': None,
+        'usr/lib/sample/certs': Link('/etc/sample/certs'),
+        'usr/lib/sample/absent.pem': Link('/etc/sample/certs/absent.pem'),
+        'usr/lib/sample/masked.service': Link('/dev/null'),
+        'usr/share/sample/via': Link('/usr/lib/sample/sample.conf'),
+        'usr/share/sample/relative': Link('data'),
+    }
+
+    def _pinned_fetch(self, case, section, extra):
+        pins_path, pkg_list, responses, _new, deb_all = self._fixture(sample_extra=extra)
+        pkg_list.write_text(f'pkgconf\n{section}sample-data\n', encoding='utf-8')
+        dest, cache = self.root / f'local/toolroot-{case}', self.root / f'cache-{case}'
+        with mock.patch.object(fetcher, 'OPENER', FakeOpener(responses)):
+            toolroot.run(pkg_list, pins_path, cache, dest, self.root)
+        return dest, cache, sha(deb_all)
+
+    def test_absolute_links_are_pinned_to_the_sections_own_content(self):
+        # Each absolute link is replaced by the section's own content, the target looked up as if
+        # the section were / (a chain of absolute links followed): the package's file (its bytes
+        # and mode), its empty folder, or an empty file for an absent /etc file or /dev/null; each
+        # recorded in the section's MANIFEST; a relative link stays; no link is left absolute.
+        empty = sha(b'')
+        for case, section, part in (('host', '', ''), ('guest', '[guest]\n', 'guest/')):
+            dest, _cache, _digest = self._pinned_fetch(case, section, self.PIN_EXTRA)
+            base = dest / part if part else dest
+            rows = [line for line in (base / 'MANIFEST').read_text(encoding='ascii').splitlines()
+                    if line.startswith('link-pin ')]
+            self.assertEqual(rows, [
+                'link-pin usr/lib/sample/absent.pem /etc/sample/certs/absent.pem ' + empty,
+                'link-pin usr/lib/sample/certs /etc/sample/certs folder',
+                'link-pin usr/lib/sample/masked.service /dev/null ' + empty,
+                'link-pin usr/lib/sample/sample.conf /etc/sample/sample.conf ' + sha(b'conf\n'),
+                'link-pin usr/share/sample/via /usr/lib/sample/sample.conf ' + sha(b'conf\n'),
+            ], case)
+            for rel, data in (('usr/lib/sample/sample.conf', b'conf\n'), ('usr/share/sample/via', b'conf\n'),
+                              ('usr/lib/sample/absent.pem', b''), ('usr/lib/sample/masked.service', b'')):
+                self.assertFalse((base / rel).is_symlink(), rel)
+                self.assertEqual((base / rel).read_bytes(), data, rel)
+            self.assertEqual(stat.S_IMODE((base / 'usr/lib/sample/sample.conf').stat().st_mode),
+                             stat.S_IMODE((base / 'etc/sample/sample.conf').stat().st_mode))
+            self.assertEqual(stat.S_IMODE((base / 'usr/lib/sample/absent.pem').stat().st_mode), 0o644)
+            certs = base / 'usr/lib/sample/certs'
+            self.assertTrue(certs.is_dir() and not certs.is_symlink() and not any(certs.iterdir()))
+            self.assertEqual(os.readlink(base / 'usr/share/sample/relative'), 'data')
+            self.assertEqual([p for p in dest.rglob('*') if p.is_symlink() and os.readlink(p).startswith('/')], [])
+            self.assertEqual(toolroot.links_leaving(dest), [])
+
+    def test_a_link_that_leaves_the_root_is_refused(self):
+        # Any other absolute target, a target folder with content, and a relative link that
+        # climbs out of the root: the fetch refuses and installs nothing.
+        for case, (extra, says) in enumerate((
+                ({'usr/lib/sample/elsewhere': Link('/opt/elsewhere/file')}, 'leaves the root and its section carries no such file'),
+                ({'usr/lib/sample/tree': Link('/usr/share/sample')}, 'names a folder with content'),
+                ({'usr/lib/sample/up': Link('../../../../outside')}, 'a link leads out of the root'),
+                ({'usr/lib/sample/hop': Link('../sample/hop')}, 'a link leads out of the root'))):
+            with self.assertRaisesRegex(check.Refusal, says):
+                self._pinned_fetch(f'refused-{case}', '', extra)
+            self.assertFalse((self.root / f'local/toolroot-refused-{case}').exists(), extra)
+        tree = self.root / 'tree'
+        (tree / 'a').mkdir(parents=True)
+        (tree / 'a/b').symlink_to('/etc')
+        (tree / 'a/c').symlink_to('b/passwd')
+        (tree / 'a/d').symlink_to('../a/e')
+        self.assertEqual(toolroot.links_leaving(tree), ['a/b -> /etc', 'a/c -> b/passwd'])
+        self.assertEqual(toolroot.resolve_inside(str(tree), 'a/c', True), ['etc', 'passwd'])
+        self.assertIsNone(toolroot.resolve_inside(str(tree), 'a/c', False))
+
+    def test_origin_of_a_pinned_link(self):
+        # tools/toolroot-origin.py derives a pinned file's bytes from the debs again: the package
+        # that carries the link, and the section's own file (or empty); other bytes, a row that
+        # does not record them, or a copy of a target without its row: machine.
+        dest, cache, digest = self._pinned_fetch('debian', '', self.PIN_EXTRA)
+        origin = load('toolroot_origin', ROOT / 'tools/toolroot-origin.py')
+        real = dest.resolve()
+        tag = f'debian sample-data 2.0-1 all deb-sha256={digest}'
+
+        def says(rel):
+            return origin.origin(str(real / rel), real, cache, {})
+
+        self.assertEqual(says('usr/lib/sample/sample.conf'), (True, (
+            f'link-pin of /etc/sample/sample.conf, {tag}, content etc/sample/sample.conf of {tag}')))
+        self.assertEqual(says('usr/share/sample/via'), (True, (
+            f'link-pin of /usr/lib/sample/sample.conf, {tag}, content etc/sample/sample.conf of {tag}')))
+        self.assertEqual(says('usr/lib/sample/masked.service'), (True, f'link-pin of /dev/null, {tag}, content empty'))
+        manifest = (real / 'MANIFEST').read_text(encoding='ascii')
+        conf = real / 'usr/lib/sample/sample.conf'
+        conf.write_bytes(b'other\n')
+        self.assertEqual(says('usr/lib/sample/sample.conf'),
+                         (False, "machine | a pinned link's file that its MANIFEST row does not record with these bytes"))
+        (real / 'MANIFEST').write_text(manifest.replace(sha(b'conf\n'), sha(b'other\n'), 1), encoding='ascii')
+        self.assertEqual(says('usr/lib/sample/sample.conf'),
+                         (False, 'machine | not the content the fetch gives for a link to /etc/sample/sample.conf'))
+        (real / 'MANIFEST').write_text(''.join(line + '\n' for line in manifest.splitlines()
+                                               if 'usr/lib/sample/sample.conf' not in line), encoding='ascii')
+        conf.write_bytes(b'conf\n')
+        ok, line = says('usr/lib/sample/sample.conf')
+        self.assertFalse(ok, line)
 
     @unittest.skipUnless((REAL_ROOT_PATH / 'host-run/usr/bin/python3.13').is_file(),
                          'the Debian tool root has no [host-run] python3.13 (run sh tools/fetch-toolroot.sh)')

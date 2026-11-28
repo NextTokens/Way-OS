@@ -114,8 +114,8 @@ CC_EXACT_FLAGS = {
     '-dM', '-dD', '-dN', '-Q', '-###',
     '--version', '-dumpmachine', '-dumpversion', '-dumpfullversion', '-dumpspecs',
     '-print-search-dirs', '-print-multiarch', '-print-libgcc-file-name',
-    # Link / ABI / target flags
-    '-static', '-static-pie', '-pie', '-no-pie', '-nopie', '-shared', '-rdynamic',
+    # Link / ABI / target flags (--shared: GCC's other spelling of -shared; libbpf's Makefile links with it)
+    '-static', '-static-pie', '-pie', '-no-pie', '-nopie', '-shared', '--shared', '-rdynamic',
     '-pthread', '-nostdlib', '-nodefaultlibs', '-nostartfiles', '-nostdinc', '-ffreestanding',
     '-m16', '-m32', '-m64', '-mfentry', '-mrecord-mcount', '-mskip-rax-setup',
     '-mindirect-branch-cs-prefix', '-mindirect-branch-register',
@@ -232,7 +232,7 @@ PREPROC_TARGET_OPTS = {'-MT', '-MQ'}
 
 # rustc -C link-arg(s) safe standalone flags.
 RUSTC_LINK_FLAGS = {
-    '-static', '-static-pie', '-pie', '-shared', '-nostdlib', '-nodefaultlibs',
+    '-static', '-static-pie', '-pie', '-shared', '--shared', '-nostdlib', '-nodefaultlibs',
     '-pthread', '-rdynamic', '-fuse-ld=bfd',
 }
 

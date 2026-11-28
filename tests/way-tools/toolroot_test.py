@@ -1267,7 +1267,10 @@ class ToolrootCcTest(unittest.TestCase):
         source.write_text('int main(void) { return 0; }\n', encoding='ascii')
         self.guest_runtime(True)
         try:
-            for args in (['-o', 'dyn-a'], ['-odyn-b'], ['-shared', '-fPIC', '-o', 'dyn.so'], []):
+            # --shared is GCC's other spelling of -shared (libbpf's Makefile links libbpf.so with
+            # it): taken exactly as -shared, and handed on as written.
+            for args in (['-o', 'dyn-a'], ['-odyn-b'], ['-shared', '-fPIC', '-o', 'dyn.so'],
+                         ['--shared', '-fPIC', '-o', 'dyn2.so'], []):
                 argv_file = self.debian / 'argv'
                 if argv_file.exists():
                     argv_file.unlink()
@@ -1277,6 +1280,18 @@ class ToolrootCcTest(unittest.TestCase):
                 argv = argv_file.read_text().splitlines()
                 self.assertEqual(argv[:2], [f'--sysroot={self.debian}', f'-B{self.debian}/usr/bin/'])
                 self.assertEqual(argv[-1], f'-Wl,-rpath-link,{self.debian}/guest/usr/lib/x86_64-linux-gnu')
+                for word in ('-shared', '--shared'):
+                    self.assertEqual(argv.count(word), args.count(word), (word, args))
+            # Only that one word: near spellings stay refused, and nothing runs.
+            for word in ('--share', '--shared-libgcc', '--shared=1', '---shared', '--Shared'):
+                argv_file = self.debian / 'argv'
+                if argv_file.exists():
+                    argv_file.unlink()
+                result = self.run_cc('cc', [word, '-fPIC', '-o', 'dyn3.so', str(source)],
+                                     {'WL_TOOLROOT': 'local/toolroot-debian'})
+                self.assertNotEqual(result.returncode, 0, word)
+                self.assertIn('refused', result.stderr, word)
+                self.assertFalse(argv_file.exists(), word)
             # The same link with no selection is still made by the tool-root compiler.
             result = self.run_cc('cc', ['-o', 'dyn-default', str(source)], {})
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -2155,6 +2170,13 @@ class ToolrootCcTest(unittest.TestCase):
         # -fuse-ld=bfd, the tool root's own ld.bfd, passes.
         result = self.run_cc('rustc', ['-C', 'link-arg=-fuse-ld=bfd', 'main.rs', '-o', 'main'], root)
         self.assertEqual(result.returncode, 0, result.stderr)
+        # A shared link, in either of GCC's spellings, passes; a longer word does not.
+        for word in ('-shared', '--shared'):
+            result = self.run_cc('rustc', ['-C', f'link-arg={word}', 'main.rs', '-o', 'main'], root)
+            self.assertEqual(result.returncode, 0, (word, result.stderr))
+        result = self.run_cc('rustc', ['-C', 'link-arg=--shared-libgcc', 'main.rs', '-o', 'main'], root)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('refused', result.stderr)
         # The one -C linker= accepted is the wrapper's own cc (cargo-kernel names it as cargo's
         # target linker for clippy's driver); a cc named so elsewhere, or an empty one, is not.
         own = self.wrapper_dir / 'cc'

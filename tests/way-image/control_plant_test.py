@@ -2,14 +2,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The image build's negative controls, planted on the host: no staging, no guest.
 
-Each control (tests/way-image/{index,kiosk,scheduler}-control.sh) takes --plant <staged
+Each control (tests/way-image/{index,kiosk,scheduler,apparmor}-control.sh) takes --plant <staged
 builder>: it puts its fault into that folder and prints where, and the line it expects of the
 build. The folder here is made from the tree's own builder (image/debian/builder.sh as test.sh,
 image/guest/provision-prompt.sh), so a fault whose place left the builder fails here, not in a
 guest. Checked:
   1. every control on the builder as it is: status 0, exactly one line added, at the fault's
-     place (index: right after the proof; --late: directly before the package step, in its
-     root; kiosk: right after the mask is laid down; scheduler: directly before
+     place (index: right after the proof; --late and apparmor: directly before the package
+     step, in its root; kiosk: right after the mask is laid down; scheduler: directly before
      the guard), and the script still parses;
   2. the package step is found in the builder, not named: another verb, the earlier builder's
      form (in the builder's own root) are followed; no step, or an in_root of two roots, is
@@ -39,6 +39,7 @@ CONTROLS = {
     'scheduler-blind': ['scheduler-control.sh', '--blind'],
     'scheduler-dropin': ['scheduler-control.sh', '--dropin'],
     'scheduler-noisy': ['scheduler-control.sh', '--noisy'],
+    'apparmor': ['apparmor-control.sh'],
 }
 failures = 0
 cases = 0
@@ -133,7 +134,7 @@ def main():
                 check(old[at_line - 1] == "sh /way/payload/.way-apt-snapshot.sh || fail 'the archive snapshot could not be used'",
                       'index: the fault right after the proof, in the builder\'s own lists')
                 check(text.startswith('cp /var/lib/apt/lists/'), 'index: the builder\'s own list folder')
-            elif name == 'index-late':
+            elif name in ('index-late', 'apparmor'):
                 check(at_line == first, f'{name}: directly before the package step: {old[first].strip() if first >= 0 else None}')
                 in_root = old[first].lstrip().startswith('in_root ') if first >= 0 else False
                 where = 'the target root' if in_root else "the builder's own"
@@ -170,7 +171,7 @@ def main():
         bad_root = builder.replace('in_root() {\n', 'in_root() {\n    [ -n "${OTHER:-}" ] && chroot "$OTHER" true\n', 1)
         for what, changed in (('no package step', no_step), ('an in_root of two roots', bad_root)):
             check(changed != builder, f'{what}: the case changes the builder')
-            for name in ('index-late',):
+            for name in ('index-late', 'apparmor'):
                 at = stage(tmp / 'refuse', changed)
                 done = plant(CONTROLS[name], at)
                 check(done.returncode == 2 and 'ERROR' in done.stdout and (at / 'test.sh').read_text() == changed,
@@ -224,6 +225,8 @@ def main():
                                 'WAY-IMAGE FAILED scheduler: the journal of this boot shows no start of its own daemon: no job that ran could be seen'),
             'scheduler-noisy': ('image/guest/scheduler.sh', 'fail "the journal of this boot shows no start of its own daemon',
                                 'WAY-IMAGE FAILED scheduler: the journal of this boot shows no start of its own daemon: no job that ran could be seen'),
+            'apparmor': ('image/packages/guest.py', "fail(f'{len(missing)} AppArmor profiles shipped and not loaded after {step}: '",
+                         'WAY-PACKAGES FAILED 1 AppArmor profiles shipped and not loaded after enforce: way-control-refused'),
         }
         for name, (path, text, line) in messages.items():
             if source_has(path, text) and expects.get(name):

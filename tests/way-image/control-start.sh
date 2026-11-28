@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Sourced by the negative controls of the Debian image build (tests/way-image/index-control.sh,
-# kiosk-control.sh, scheduler-control.sh), with WL the repository root and the shell standing in
-# it. A control stages the image's builder, puts one fault into the staged
+# kiosk-control.sh, scheduler-control.sh, apparmor-control.sh), with WL the repository root and
+# the shell standing in it. A control stages the image's builder, puts one fault into the staged
 # copy and starts the builder as image/build.sh starts it; the build must stop at the check the
 # fault is for, and the control's verdict names that check.
 #

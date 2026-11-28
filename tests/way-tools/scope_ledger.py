@@ -16,12 +16,14 @@ scope word an entry uses, each tracked file that the checks below see giving it,
 A file seen giving a word and not listed for it fails, and so does a row whose file no longer
 gives it, a row for a word no entry uses, and a word without a producer.
 
-What counts as giving a word (each line that is not a comment, of every tracked file but the
+What counts as giving a word (fail-closed where a form cannot be read; each line that is not a
+comment, of every tracked file but the
 documents, the allow-list, the ledger and this file, whose planted callers are its controls' data):
-  a plain word (no colon)  a WL_INSTANCE_SCOPE assignment whose value holds the word, or is not a
-                           literal (a variable: it could hold any word)
-  vm:<name>[*]             a file that starts a small guest (sh .../tools/run-vm.sh <name>, vm_boot,
-                           or the runner's path as a program argument) and has the name as a word,
+  a plain word (no colon)  a line that names WL_INSTANCE_SCOPE, unless every value it gives it is
+                           a literal without the word (sh, or Python: a subscript, setdefault, a
+                           dict entry, a keyword): any other use could give any word
+  vm:<name>[*]             a file that refers to tools/run-vm.sh or vm_boot in any form (a call, a
+                           variable holding the runner's path) and has the name as a word,
                            or a prefix of it that it composes a name from (way-hook-$MODE, or a
                            file with a $X-$Y name); a word after vm: is the judge's, not a name
   suite:<folder>           a file that builds or starts an instance payload (run-instance.sh,
@@ -34,8 +36,9 @@ WL_INSTANCE_SCOPE cannot give a derived word: run-instance.sh rewrites its colon
 (tests/way-debvm/host-test.sh, 11a).
 
 Self-controls, run each time on a changed copy of the tree's text and ledger: a planted caller of
-each kind (WL_INSTANCE_SCOPE=debvm-vm, run-vm.sh way-hook-measure, a payload in a way-auditquote
-folder) fails, a dropped row fails, a stale row fails.
+each kind (WL_INSTANCE_SCOPE=debvm-vm in sh, in os.environ, in an env dict, from a variable;
+run-vm.sh way-hook-measure, directly and through a variable holding the runner; a payload in a
+way-auditquote folder) fails, a dropped row fails, a stale row fails.
 
   python3 -I -B tests/way-tools/scope_ledger.py <repository>
 Exit status 0 when the ledger holds, 1 when it does not (each problem named).
@@ -48,8 +51,16 @@ LEDGER = 'tests/way-tools/scope-ledger.tsv'
 SELF = 'tests/way-tools/scope_ledger.py'  # its planted callers are its controls' data, not callers
 ROLES = {'producer', 'test', 'other'}
 COMMENT = re.compile(r'^\s*(#|//|/\*|\*)')
-BOOT = re.compile(r'(?:\bsh\s+(?:-\w+\s+)?"?[^"\s]*tools/run-vm\.sh"?\s+["$\w]|\bvm_boot\s|'
-                  r'[\'"]tools/run-vm\.sh[\'"]\s*\)?\s*,)')
+# A file that refers to the small-guest runner in any form (a call, a variable holding its path, a
+# string): it is taken to start small guests, fail-closed; the name it gives is read below.
+BOOT = re.compile(r'run-vm\.sh|\bvm_boot\b')
+# WL_INSTANCE_SCOPE given a literal value: in sh (WL_INSTANCE_SCOPE=word, quoted or not) and in
+# Python (env['WL_INSTANCE_SCOPE'] = '...', os.environ.setdefault('WL_INSTANCE_SCOPE', '...'),
+# {'WL_INSTANCE_SCOPE': '...'}, dict(..., WL_INSTANCE_SCOPE='...')). A line that refers to the
+# variable in any other way could give any word: it gives each, fail-closed.
+SCOPE_VALUE = re.compile(r'WL_INSTANCE_SCOPE(?:=(?:"([^"$`]*)"' + r"|'([^']*)'" + r'|([^\s"' + r"'" + r'$`;&|)]+)(?=[\s;&|)]|$))'
+                         + r'|[' + r"'" + r'"]\s*(?:\]\s*=|:|,)\s*[' + r"'" + r'"]([^' + r"'" + r'"]*)[' + r"'" + r'"]'
+                         + r'|\s*=\s*[' + r"'" + r'"]([^' + r"'" + r'"]*)[' + r"'" + r'"])')
 NAME = re.compile(r'(?:(?<=:-)|(?<![\w./:-]))(way-[a-z0-9][a-z0-9._-]*?)(-?\$|(?=[^\w.-]|$))')
 COMPOSES = re.compile(r'\$\{?\w+\}?-\$')
 INSTANCE = re.compile(r'run-instance\.sh|instance_boot\s|PAYLOAD=|payload=')
@@ -65,11 +76,13 @@ def gives(word, lines):
     """Whether the lines (of one file, comments removed) give the word, by the rules above."""
     kind, colon, name = word.partition(':')
     if not colon:
+        token = re.compile(r'(?<![\w.-])' + re.escape(word) + r'(?![\w.-])')
         for line in lines:
-            if 'WL_INSTANCE_SCOPE=' in line:
-                value = line.split('WL_INSTANCE_SCOPE=', 1)[1].split()[0] if line.split('WL_INSTANCE_SCOPE=', 1)[1].split() else ''
-                if '$' in value or re.search(r'(?<![\w.-])' + re.escape(word) + r'(?![\w.-])', value):
-                    return True
+            if 'WL_INSTANCE_SCOPE' not in line:
+                continue
+            values = [next(v for v in m.groups() if v is not None) for m in SCOPE_VALUE.finditer(line)]
+            if not values or any(token.search(v) or '$' in v or '`' in v for v in values):
+                return True
         return False
     glob = name.endswith('*')
     name = name.rstrip('*')
@@ -160,6 +173,17 @@ def main():
         'run-vm.sh under the measure mode\'s name by another caller': ('vm:way-hook-measure', ['sh "$WL/tools/run-vm.sh" way-hook-measure']),
         'a payload in a way-auditquote folder by another caller': ('suite:way-auditquote', ['PAYLOAD=$WL/local/tmp/way-auditquote/payload', 'sh tools/instance/run-instance.sh "$PAYLOAD"']),
     }
+    planted.update({
+        "the review's Python caller (os.environ['WL_INSTANCE_SCOPE'] = 'debvm-vm')": ('debvm-vm', [
+            'os.environ["WL_INSTANCE_SCOPE"] = "debvm-vm"',
+            "subprocess.run(['sh', 'tools/instance/run-instance.sh', payload], check=True)"]),
+        "a Python caller's env dict ({'WL_INSTANCE_SCOPE': 'debvm-vm'})": ('debvm-vm', [
+            "env = {**os.environ, 'WL_INSTANCE_SCOPE': 'debvm-vm'}"]),
+        'a WL_INSTANCE_SCOPE taken from elsewhere (fail-closed)': ('debvm-vm', [
+            'export WL_INSTANCE_SCOPE="$1"']),
+        "the review's runner held in a variable (VM_RUNNER=tools/run-vm.sh)": ('vm:way-hook-measure', [
+            'VM_RUNNER=tools/run-vm.sh', 'sh "$VM_RUNNER" way-hook-measure']),
+    })
     for label, (word, lines) in planted.items():
         found = check({**texts, 'tests/way-planted/run.sh': lines}, allow_text, ledger_text)
         ok = any(p.startswith(f'tests/way-planted/run.sh gives the scope word {word} ') for p in found)

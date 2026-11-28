@@ -3295,6 +3295,46 @@ class HostRunFailClosedTest(unittest.TestCase):
                                  env=clean_env(WL_PY313_DIR=str(self.dir / 'py313'), LD_PRELOAD='/lib/x86_64-linux-gnu/libc.so.6'),
                                  text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
         self.assertEqual(refused.returncode, 1)
+        # Python's site imports sitecustomize at every start: from host-run's OWN regular file
+        # (Debian's link to /etc/python3.13/sitecustomize.py, the machine's file on a Debian 13
+        # machine, is pinned at fetch time), and while site runs nothing outside host-run and the
+        # interpreter's own folder is opened or listed (an audit hook installed before site.main()).
+        venv = self.dir / 'py313'
+        hook = ('import os, sys; seen = []; '
+                'sys.addaudithook(lambda e, a: seen.append(os.fsdecode(a[0])) if e in ("open", "os.listdir", "os.scandir") '
+                'and isinstance(a[0], (str, bytes)) else None); '
+                'import site; site.main(); import sitecustomize; '
+                'print(sitecustomize.__file__, os.path.islink(sitecustomize.__file__), sitecustomize.__file__ in seen); '
+                'print("\\n".join(sorted({os.path.realpath(p) for p in seen})))')
+        site_run = subprocess.run(['/bin/sh', str(ROOT / 'tests/way-tools/py313.sh'), 'python3', '-I', '-S', '-c', hook],
+                                  env=clean_env(WL_PY313_DIR=str(venv)), text=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        self.assertEqual(site_run.returncode, 0, site_run.stderr)
+        first, *opened = site_run.stdout.splitlines()
+        own = HOST_RUN.resolve() / 'usr/lib/python3.13/sitecustomize.py'
+        self.assertEqual(first, f'{own} False True')
+        self.assertEqual(own.read_bytes(), (HOST_RUN.resolve() / 'etc/python3.13/sitecustomize.py').read_bytes())
+        self.assertTrue(opened)
+        for path in opened:
+            self.assertTrue(path.startswith((f'{HOST_RUN.resolve()}/', f'{venv.resolve()}/')), path)
+        # A section whose sitecustomize.py is a link out of host-run (to the machine's /etc, or to
+        # any file outside the section) is refused before anything runs.
+        custom = self.copied_root / 'host-run/usr/lib/python3.13/sitecustomize.py'
+        outside = self.dir / 'sitecustomize.py'
+        outside.write_text('print("OUTSIDE")\n', encoding='ascii')
+        for target in ('/etc/python3.13/sitecustomize.py', str(outside)):
+            with self._stash_and_restore([custom]):
+                custom.symlink_to(target)
+                try:
+                    linked = subprocess.run(['/bin/sh', str(ROOT / 'tests/way-tools/py313.sh'), 'python3', '-c', 'print("RAN")'],
+                                            env=clean_env(WL_TOOLROOT=str(self.copied_root), WL_PY313_DIR=str(self.dir / 'py313-linked')),
+                                            text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+                finally:
+                    custom.unlink()
+            self.assertEqual(linked.returncode, 1, target)
+            self.assertIn('Python site customization', linked.stderr)
+            self.assertNotIn('RAN', linked.stdout + linked.stderr)
+            self.assertNotIn('OUTSIDE', linked.stdout + linked.stderr)
 
     # The fetcher makes the bundle: every built-in folder a link into the section or empty.
     def test_fetcher_makes_the_qemu_bundle(self):

@@ -20,9 +20,11 @@
 # (sys.base_prefix) with -I and -E too, and sys.executable is bin/python3: a child a script
 # starts through sys.executable runs this interpreter, through the same loader, again.
 # PATH gets bin/ first for the command, so `python3` and `#!/usr/bin/env python3` reach it.
-# Refused: a tool root without the packages, LD_PRELOAD or LD_AUDIT, and a machine that has
-# /etc/python3.13/sitecustomize.py (Debian's usr/lib/python3.13/sitecustomize.py links there,
-# so the machine's file would run in every start).
+# Refused: a tool root without the packages, LD_PRELOAD or LD_AUDIT, and a section whose
+# usr/lib/python3.13/sitecustomize.py (Python's site imports it at every start) is not a regular
+# file inside host-run: Debian's package carries it as a link to /etc/python3.13/sitecustomize.py,
+# the machine's file (a Debian 13 machine has one), which tools/fetch-toolroot.py replaces by the
+# package's own copy (a link-pin row of host-run/MANIFEST).
 set -eu
 
 [ $# -ge 1 ] || { echo "usage: sh tests/way-tools/py313.sh <command> [args...]" >&2; exit 2; }
@@ -35,8 +37,7 @@ toolroot_run_require python3.13 python3.13-minimal libpython3.13-stdlib python3-
     python3-zstandard python3-pil python3-pefile python3-virt-firmware
 toolroot_run_prepare python3.13 usr/bin/python3.13
 toolroot_run_closed
-[ ! -e /etc/python3.13/sitecustomize.py ] ||
-    toolroot_run_fail "/etc/python3.13/sitecustomize.py exists: Debian's sitecustomize link would run the machine's file; refused"
+toolroot_run_inside "$toolroot_run_root/usr/lib/python3.13/sitecustomize.py" "Python site customization" -f > /dev/null
 home=$(toolroot_run_inside "$toolroot_run_root/usr/bin" "Python program folder" -d && echo .) || exit 1
 home=${home%?}; home=${home%?}
 

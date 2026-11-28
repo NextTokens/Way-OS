@@ -1004,6 +1004,87 @@ class HostLoaderTest(unittest.TestCase):
             run = subprocess.run([str(out)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             self.assertEqual((run.returncode, run.stdout), (0, says), (env, run.stderr))
 
+    def test_openssl_and_locale_patches_need_the_known_libraries(self):
+        # The OpenSSL library's seven built-in folders and the C library's locale folders: each
+        # exactly as often as listed, else the rewrite refuses; each blank names no file.
+        good = b'x\0'.join(pattern * count for pattern, count in loader.CRYPTO_PATCHES)
+        patched = loader.patch_crypto(good)
+        self.assertEqual(len(patched), len(good))
+        for pattern, _count in loader.CRYPTO_PATCHES:
+            self.assertNotIn(pattern, patched)
+        for bad in (b'', good + loader.CRYPTO_PATCHES[0][0], good.replace(loader.CRYPTO_PATCHES[-1][0], b'')):
+            with self.assertRaisesRegex(loader.Refusal, 'not the OpenSSL library this rewrite knows'):
+                loader.patch_crypto(bad)
+        for pattern, _count in loader.CRYPTO_PATCHES + loader.LIBC_PATCHES:
+            for piece in loader._blank(pattern).split(b'\0'):
+                self.assertTrue(piece == b'' or piece.startswith(b'/dev/'), piece)
+        self.assertEqual(loader.expected(good, loader.HOST_RUN_CRYPTO, '/x'), patched)
+        self.assertEqual(loader.expected(good, loader.CRYPTO, '/x'), patched)  # not an ELF: blanked only
+        self.assertIsNone(loader.expected(good, 'usr/lib/x86_64-linux-gnu/libother.so.3', '/x'))
+
+    @unittest.skipUnless(HOST_RUN_PY.is_file() and (REAL / loader.HOST_RUN_CRYPTO).is_file()
+                         and (REAL / loader.CRYPTO).is_file(),
+                         'no Debian tool root with both OpenSSL libraries (run sh tools/fetch-toolroot.sh)')
+    def test_roots_openssl_libraries_have_no_machine_folders(self):
+        # Both OpenSSL libraries of the root are sealed with their built-in configuration,
+        # certificate, provider and engine folders blanked: the root's openssl reports them as
+        # /dev names, host-run's python3.13 loads no provider without OPENSSL_MODULES and the
+        # section's own legacy provider with it, and maps nothing of the machine's /usr/lib/ssl
+        # or provider folder.
+        sealed = loader.read_sealed(REAL)[1]
+        for rel in loader.CRYPTOS:
+            self.assertIn(rel, sealed)
+            data = (REAL / rel).read_bytes()
+            for pattern, _count in loader.CRYPTO_PATCHES:
+                self.assertNotIn(pattern, data, rel)
+        for item in ('-configdir', '-modulesdir'):
+            info = subprocess.run(['/bin/sh', str(ROOT / 'tools/toolroot-bin/openssl'), 'info', item],
+                                  env={'PATH': '/usr/bin:/bin', 'WL_TOOLROOT': str(REAL)},
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.assertEqual(info.returncode, 0, info.stderr)
+            self.assertTrue(info.stdout.strip().startswith('/dev/null/'), (item, info.stdout))
+        ask = ('import ctypes, ssl; c = ctypes.CDLL("libcrypto.so.3"); c.OSSL_PROVIDER_load.restype = ctypes.c_void_p; '
+               'p = c.OSSL_PROVIDER_load(None, b"legacy"); '
+               'maps = [l.split()[-1] for l in open("/proc/self/maps") if "/" in l]; '
+               'print("legacy" if p else "none", ssl.get_default_verify_paths().openssl_cafile.startswith("/dev/null"), '
+               'sorted({m for m in maps if m.startswith(("/usr/lib/ssl", "/usr/lib/x86_64-linux-gnu/ossl-modules", '
+               '"/usr/lib/x86_64-linux-gnu/engines-3"))}), '
+               'sorted({m.rsplit("/", 1)[-1] for m in maps if "/ossl-modules/" in m}))')
+        modules = f'{REAL}/host-run/usr/lib/x86_64-linux-gnu/ossl-modules'
+        for env, says in (({}, 'none True [] []\n'),
+                          ({'OPENSSL_MODULES': modules}, "legacy True [] ['legacy.so']\n")):
+            run = subprocess.run(host_run(HOST_RUN_PY, '-B', '-I', '-S', '-c', ask), env=env,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.assertEqual((run.returncode, run.stdout), (0, says), (env, run.stderr))
+
+    @unittest.skipUnless(HOST_RUN_PY.is_file() and (REAL / loader.HOST_RUN_LOADER).is_file(),
+                         'no Debian tool root with a [host-run] section (run sh tools/fetch-toolroot.sh)')
+    def test_host_run_loader_and_locale_take_nothing_from_the_machine(self):
+        # host-run's loader is sealed like [host-loader]'s (no /etc/ld.so.preload, no cache, no
+        # default folders): a library it is asked for by name that the section does not carry is
+        # not found, even when the machine has it; and with LANG=C.UTF-8 nothing of the machine's
+        # locale data is mapped (the C library's locale folders are blanked): the C locale.
+        sealed = loader.read_sealed(REAL)[1]
+        self.assertIn(loader.HOST_RUN_LOADER, sealed)
+        data = (REAL / loader.HOST_RUN_LOADER).read_bytes()
+        for pattern, _count in loader.LOADER_PATCHES:
+            self.assertNotIn(pattern, data)
+        machine = Path('/usr/lib/x86_64-linux-gnu')
+        names = sorted(p.name for p in machine.glob('lib*.so.*')
+                       if p.is_file() and not (HOST_RUN_LIBS / p.name).exists())[:3] if machine.is_dir() else []
+        ask = ('import ctypes, locale, sys\n'
+               'for name in sys.argv[1:]:\n'
+               '    try:\n'
+               '        ctypes.CDLL(name); print("LOADED", name)\n'
+               '    except OSError:\n'
+               '        pass\n'
+               'maps = [l.split()[-1] for l in open("/proc/self/maps") if "/" in l]\n'
+               'print(locale.setlocale(locale.LC_CTYPE), sys.flags.utf8_mode, '
+               'sorted({m for m in maps if not m.startswith(sys.executable.rsplit("/host-run/", 1)[0] + "/")}))')
+        run = subprocess.run(host_run(HOST_RUN_PY, '-B', '-I', '-S', '-c', ask, *names), env={'LANG': 'C.UTF-8'},
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual((run.returncode, run.stdout), (0, 'C 1 []\n'), (names, run.stderr))
+
     # --- The jails allow EXECUTE beneath the root only (tools/toolroot-bin/toolroot-jail.py) ----
 
     @unittest.skipUnless(REAL_GCC.is_file() and (REAL / loader.SEALED).is_file() and HOST_RUN_PY.is_file(),

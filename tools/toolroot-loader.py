@@ -19,7 +19,11 @@ when it unpacks the root (seal_tree):
   - the [host-loader] loader itself searches neither /etc/ld.so.cache nor the machine's default
     folders and reads no /etc/ld.so.preload: those names become paths that cannot exist
     (under /dev, same length), so a library the root does not carry fails to load instead of
-    being taken from the machine;
+    being taken from the machine; the [host-run] loader (which tools/toolroot-run.sh, the
+    wrappers' python3.13 and tests/way-tools/py313.sh start by hand, with --library-path) gets
+    the same rewrite: without it, it read the machine's /etc/ld.so.preload into every [host-run]
+    process and searched the machine's folders for a library it was asked to load (an NSS
+    module, a dlopen() by name);
   - the [host-loader] C library's and the [host-run] C library's built-in character set module
     folder and its cache (the machine's /usr/lib/x86_64-linux-gnu/gconv, which glibc reads
     after GCONV_PATH's folders, and whose gconv-modules.cache it reads when GCONV_PATH is unset)
@@ -28,7 +32,22 @@ when it unpacks the root (seal_tree):
     tools/toolroot_select.py host_env; <root>/host-run's for its programs: toolroot-run.sh), or
     one the C library builds in (UTF-8, ASCII, UCS), never a machine module or a machine
     gconv-modules file. The [host-run] C library is the one host-run's python3.13 (the wrappers'
-    checker and jail) runs on; it is not relinked, only patched.
+    checker and jail) runs on; it is not relinked, only patched. Their built-in locale folder,
+    locale archive and message catalog folder (/usr/lib/locale, its locale-archive,
+    /usr/share/locale, with its locale.alias) become such paths too: the root carries no locale
+    data, and every root program read the machine's (LANG=C.UTF-8 is not built into glibc 2.41:
+    the machine's /usr/lib/locale/C.utf8 was read, even with LOCPATH set, which glibc searches
+    before its built-in folder, not instead of it). A root program now runs in the built-in C
+    locale whatever LANG names (LOCPATH still names a folder of the root's own, when one exists);
+  - the host section's and the [host-run] section's OpenSSL library (libcrypto.so.3) have the
+    machine's folders built in: OPENSSLDIR /usr/lib/ssl (openssl.cnf, cert.pem, certs/,
+    private/, ct_log_list.cnf, read at run time) and the provider and engine folders
+    (MODULESDIR, ENGINESDIR, whose modules it loads: the machine's ossl-modules/legacy.so). They
+    become such paths too: OpenSSL runs with its built-in defaults and providers, and a caller
+    that needs a configuration or a loadable provider names the root's own with OPENSSL_CONF
+    and OPENSSL_MODULES (tools/toolroot-bin/openssl; tests/way-tools/py313.sh for host-run's
+    python3-cryptography, which loads the legacy provider at import). The host section's library
+    is otherwise rewritten as any other of its libraries (a DT_RUNPATH, if it had one).
 
 The rewrite of each file is a pure function of the Debian member's bytes, its path in the root
 and the root's final location (expected()), so tools/toolroot-origin.py checks a rewritten file
@@ -55,6 +74,8 @@ from pathlib import Path
 MULTIARCH = 'x86_64-linux-gnu'
 SECTION_DIR = 'host-loader'
 LOADER = f'{SECTION_DIR}/usr/lib/{MULTIARCH}/ld-linux-x86-64.so.2'
+HOST_RUN_LOADER = f'host-run/usr/lib/{MULTIARCH}/ld-linux-x86-64.so.2'
+LOADERS = (LOADER, HOST_RUN_LOADER)
 SEALED = f'{SECTION_DIR}/SEALED'
 LOADER_LIBS = f'{SECTION_DIR}/usr/lib/{MULTIARCH}'
 # The parts of the root that are rewritten, and the library folders (root-relative) a program
@@ -92,6 +113,28 @@ LIBCS = (LIBC, HOST_RUN_LIBC)
 LIBC_PATCHES = (
     (b'/usr/lib/x86_64-linux-gnu/gconv/gconv-modules.cache\0', 1),
     (b'/usr/lib/x86_64-linux-gnu/gconv\0', 1),
+    # The built-in locale archive and folder (setlocale), and the message catalog folder that
+    # gettext and the locale alias file are read from.
+    (b'/usr/lib/locale/locale-archive\0', 1),
+    (b'/usr/lib/locale\0', 1),
+    (b'/usr/share/locale\0', 2),
+)
+
+# The OpenSSL libraries' built-in folders (OpenSSL 3.5, Debian): OPENSSLDIR and the files under
+# it that libcrypto names by itself, the provider folder and the engine folder, each exactly
+# once; blanked like the loader's names. (The version text 'OPENSSLDIR: "/usr/lib/ssl"' that
+# `openssl version -d` prints is no path that is opened, and is left.)
+CRYPTO = f'usr/lib/{MULTIARCH}/libcrypto.so.3'
+HOST_RUN_CRYPTO = f'host-run/usr/lib/{MULTIARCH}/libcrypto.so.3'
+CRYPTOS = (CRYPTO, HOST_RUN_CRYPTO)
+CRYPTO_PATCHES = (
+    (b'/usr/lib/ssl\0', 1),
+    (b'/usr/lib/ssl/cert.pem\0', 1),
+    (b'/usr/lib/ssl/certs\0', 1),
+    (b'/usr/lib/ssl/ct_log_list.cnf\0', 1),
+    (b'/usr/lib/ssl/private\0', 1),
+    (b'/usr/lib/x86_64-linux-gnu/ossl-modules\0', 1),
+    (b'/usr/lib/x86_64-linux-gnu/engines-3\0', 1),
 )
 
 
@@ -129,12 +172,16 @@ def _patch(data, rel, patches, kind):
     return data
 
 
-def patch_loader(data):
-    return _patch(data, LOADER, LOADER_PATCHES, 'loader')
+def patch_loader(data, rel=LOADER):
+    return _patch(data, rel, LOADER_PATCHES, 'loader')
 
 
 def patch_libc(data, rel=LIBC):
     return _patch(data, rel, LIBC_PATCHES, 'C library')
+
+
+def patch_crypto(data, rel=CRYPTO):
+    return _patch(data, rel, CRYPTO_PATCHES, 'OpenSSL library')
 
 
 class Elf:
@@ -341,21 +388,26 @@ def program_rpath(rel, elf, location):
 def expected(data, rel, location):
     """What the root holds at <rel> for a member with these bytes: the rewritten bytes, or
     None when the file is not rewritten."""
-    if rel == LOADER:
-        return patch_loader(data)
+    if rel in LOADERS:
+        return patch_loader(data, rel)
     if rel in LIBCS:
         return patch_libc(data, rel)
+    # The OpenSSL libraries: blanked first; the host section's is then rewritten as any other.
+    patched = patch_crypto(data, rel) if rel in CRYPTOS else None
+    if patched is not None:
+        data = patched
     if part_of(rel) is None or data[:4] != b'\x7fELF':
-        return None
+        return patched
     try:
         elf = Elf(data, rel)
     except Refusal:
-        return None
+        return patched
     if elf.e_type not in (ET_EXEC, ET_DYN) or elf.dyn_phdr is None:
-        return None
+        return patched
     if elf.interp is not None:
         return relink_program(data, rel, f'{location}/{LOADER}', program_rpath(rel, elf, location))
-    return runpath_as_rpath(data, rel)
+    rewritten = runpath_as_rpath(data, rel)
+    return patched if rewritten is None else rewritten
 
 
 def check_location(location):
@@ -381,8 +433,9 @@ def _files(root, sections=OTHER_SECTIONS):
 
 def seal_tree(root, location):
     """Rewrite every file of the host and kernel-rust parts, the [host-loader] loader and C
-    library and the [host-run] C library (when the root has that section) in the unpacked tree
-    <root>, for a root that will live at <location>; write host-loader/SEALED.
+    library, the [host-run] loader and C library (when the root has that section), both OpenSSL
+    libraries (when the root carries them) in the unpacked tree <root>, for a root that will
+    live at <location>; write host-loader/SEALED.
     Returns the rewritten paths."""
     check_location(location)
     root = Path(root)
@@ -396,6 +449,20 @@ def seal_tree(root, location):
         require(run_libc.is_file() and not run_libc.is_symlink(),
                 f'no {HOST_RUN_LIBC}: the [host-run] section lacks libc6')
         targets.append((HOST_RUN_LIBC, str(run_libc), run_libc.lstat()))
+        run_loader = root / HOST_RUN_LOADER
+        require(run_loader.is_file() and not run_loader.is_symlink(),
+                f'no regular {HOST_RUN_LOADER}: the [host-run] section lacks libc6')
+        targets.append((HOST_RUN_LOADER, str(run_loader), run_loader.lstat()))
+    # The [host-run] OpenSSL library (the host section's is one of _files()): a regular file when
+    # the section carries it.
+    run_crypto = root / HOST_RUN_CRYPTO
+    if os.path.lexists(run_crypto):
+        require(run_crypto.is_file() and not run_crypto.is_symlink(),
+                f'{HOST_RUN_CRYPTO} is not a regular file')
+        targets.append((HOST_RUN_CRYPTO, str(run_crypto), run_crypto.lstat()))
+    crypto = root / CRYPTO
+    require(not os.path.lexists(crypto) or (crypto.is_file() and not crypto.is_symlink()),
+            f'{CRYPTO} is not a regular file')
     targets += list(_files(root))
     lines, sealed = [f'location {location}\n'], []
     for rel, path, st in targets:

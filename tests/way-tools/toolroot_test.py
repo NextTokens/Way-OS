@@ -3163,8 +3163,12 @@ class HostRunFailClosedTest(unittest.TestCase):
         with self._stash_and_restore(libs) as root:
             result = self.run_wrapper('qemu-img', '--version', root=root)
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn('would load libzstd.so.1 from', result.stderr)
-        self.assertIn('refused', result.stderr)
+        # The section's loader is sealed (no machine folder searched), so it does not find the
+        # library at all; a loader that searched the machine's folders would find the machine's
+        # copy, which the wrapper refuses as loaded from outside the section.
+        self.assertTrue('libzstd.so.1: cannot open shared object file' in result.stderr or
+                        ('would load libzstd.so.1 from' in result.stderr and 'refused' in result.stderr),
+                        result.stderr)
         self.assertNotIn('qemu-img version', result.stdout)
 
     # (2)(3) QEMU's search list, firmware and modules alike, is the section's and nothing else.
@@ -3318,6 +3322,24 @@ class HostRunFailClosedTest(unittest.TestCase):
         self.assertTrue(opened)
         for path in opened:
             self.assertTrue(path.startswith((f'{HOST_RUN.resolve()}/', f'{venv.resolve()}/')), path)
+        # OpenSSL: the root's libcrypto has no built-in folders, so the interpreter names the root's
+        # own configuration and host-run's provider folder; python3-cryptography loads the legacy
+        # provider at import from there, and nothing of the machine's ssl, provider or locale
+        # folders is mapped (LANG=C.UTF-8: the C locale, the machine's C.utf8 is not read).
+        probe = ('import os, ssl, cryptography.hazmat.bindings._rust; '
+                 'maps = sorted({l.split()[-1] for l in open("/proc/self/maps") if " /" in l}); '
+                 'print(os.environ["OPENSSL_CONF"]); print(os.environ["OPENSSL_MODULES"]); '
+                 'print([m for m in maps if "/ossl-modules/" in m]); '
+                 'print([m for m in maps if m.startswith(("/usr/lib/ssl", "/usr/lib/locale", "/usr/lib/x86_64-linux-gnu/ossl-modules"))])')
+        crypto = subprocess.run(['/bin/sh', str(ROOT / 'tests/way-tools/py313.sh'), 'python3', '-I', '-c', probe],
+                                env=clean_env(WL_PY313_DIR=str(venv), LANG='C.UTF-8', OPENSSL_CONF='/etc/ssl/openssl.cnf',
+                                              OPENSSL_MODULES='/usr/lib/x86_64-linux-gnu/ossl-modules'),
+                                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        self.assertEqual(crypto.returncode, 0, crypto.stderr)
+        root = HOST_RUN.resolve().parent
+        self.assertEqual(crypto.stdout.splitlines(), [
+            f'{root}/usr/lib/ssl/openssl.cnf', f'{HOST_RUN.resolve()}/usr/lib/x86_64-linux-gnu/ossl-modules',
+            str([f'{HOST_RUN.resolve()}/usr/lib/x86_64-linux-gnu/ossl-modules/legacy.so']), '[]'])
         # A section whose sitecustomize.py is a link out of host-run (to the machine's /etc, or to
         # any file outside the section) is refused before anything runs.
         custom = self.copied_root / 'host-run/usr/lib/python3.13/sitecustomize.py'
@@ -4070,7 +4092,11 @@ class ToolJailStructuralTest(unittest.TestCase):
                 r, hits = self.run_cmd(argv, {'WL_TOOLROOT': str(tr_miss), 'CARGO_TARGET_DIR': str(w / f'te_{ext_name}')})
                 self.assertNotEqual(r.returncode, 0, (ext_name, label, r.stderr))
                 self.assertEqual(hits, [], (ext_name, label, hits))
-                self.assertIn('refused', r.stderr, (ext_name, label, r.stderr))
+                # Refused as loaded from outside the section, or (the sealed host-run loader
+                # searches no machine folder) not found at all.
+                self.assertTrue('refused' in r.stderr or
+                                re.search(rf'{ext_name}\.so[.0-9]*: cannot open shared object file', r.stderr),
+                                (ext_name, label, r.stderr))
 
     @unittest.skipUnless(DRIVER.is_file() and (REAL / 'usr/bin/rustc').is_file()
                          and (REAL / 'host-run/usr/bin/python3.13').is_file(),

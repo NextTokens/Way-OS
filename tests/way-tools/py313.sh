@@ -16,6 +16,9 @@
 #                                             with --argv0 <that script>
 #   pyvenv.cfg                                home = <root>/host-run/usr/bin, the system site
 #                                             packages included
+# and bin/python3 sets OPENSSL_CONF (<root>/usr/lib/ssl/openssl.cnf), OPENSSL_MODULES and
+# OPENSSL_ENGINES (host-run's ossl-modules and engines-3) for every start: the root's OpenSSL
+# library has no built-in folders.
 # so Python finds its standard library and Debian's dist-packages under <root>/host-run/usr
 # (sys.base_prefix) with -I and -E too, and sys.executable is bin/python3: a child a script
 # starts through sys.executable runs this interpreter, through the same loader, again.
@@ -40,6 +43,18 @@ toolroot_run_closed
 toolroot_run_inside "$toolroot_run_root/usr/lib/python3.13/sitecustomize.py" "Python site customization" -f > /dev/null
 home=$(toolroot_run_inside "$toolroot_run_root/usr/bin" "Python program folder" -d && echo .) || exit 1
 home=${home%?}; home=${home%?}
+# OpenSSL: the root's libcrypto has no built-in folders (tools/toolroot-loader.py blanks the
+# machine's /usr/lib/ssl and provider folder), so the interpreter names the root's own: Debian's
+# openssl.cnf as the root pins it (usr/lib/ssl/openssl.cnf, the file a Debian machine's
+# OPENSSLDIR names) and host-run's provider and engine folders (python3-cryptography loads the
+# legacy provider at import and fails without it).
+toolroot_inside usr/lib/ssl/openssl.cnf "OpenSSL configuration" && [ -f "$toolroot_real" ] ||
+    toolroot_run_fail "the selected tool root $WL_TOOLROOT_SELECTED has no regular usr/lib/ssl/openssl.cnf inside it: run sh tools/fetch-toolroot.sh"
+ossl_conf=$toolroot_real
+ossl_modules=$(toolroot_run_inside "$toolroot_run_root/usr/lib/x86_64-linux-gnu/ossl-modules" "OpenSSL provider folder" -d && echo .) || exit 1
+ossl_modules=${ossl_modules%?}; ossl_modules=${ossl_modules%?}
+ossl_engines=$(toolroot_run_inside "$toolroot_run_root/usr/lib/x86_64-linux-gnu/engines-3" "OpenSSL engine folder" -d && echo .) || exit 1
+ossl_engines=${ossl_engines%?}; ossl_engines=${ossl_engines%?}
 
 dir=${WL_PY313_DIR:-$WL/local/tmp/py313}
 mkdir -p "$dir/bin"
@@ -52,6 +67,9 @@ umask 022
     echo '[ -z "${LD_PRELOAD:-}" ] && [ -z "${LD_AUDIT:-}" ] || { echo "py313: LD_PRELOAD or LD_AUDIT set: refused" >&2; exit 1; }'
     # No caller's bytecode folder either: -B stops writes, not reads of PYTHONPYCACHEPREFIX.
     echo 'unset PYTHONHOME PYTHONPYCACHEPREFIX'
+    # The root's OpenSSL configuration, providers and engines, never a caller's or the machine's.
+    printf 'OPENSSL_CONF=%s OPENSSL_MODULES=%s OPENSSL_ENGINES=%s\nexport OPENSSL_CONF OPENSSL_MODULES OPENSSL_ENGINES\n' \
+        "'$ossl_conf'" "'$ossl_modules'" "'$ossl_engines'"
     # -B: the tool root is never written (no __pycache__ under host-run).
     printf 'exec %s --inhibit-cache --library-path %s --argv0 %s %s -B "$@"\n' \
         "'$toolroot_run_loader'" "'$toolroot_run_libs'" "'$dir/bin/python3'" "'$toolroot_run_program'"

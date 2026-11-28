@@ -191,9 +191,10 @@ record() {
 # under TAILS/, a larger picture left), 128 MiB of files a step before compression, the step's own
 # log included (EV_STEP: texts first, then pictures, the smallest first), 1 MiB for vm-state.txt
 # (EV_STATE) and 4 MiB for vm-files.tsv (EV_LIST), each cut at a line with a line saying so; 3 GiB a
-# run for all three files of every failed step (EV_RUN: past it a step's archive is not kept, and
-# its state and list are cut to 64 KiB). The step's console line gives the numbers; demonstrate.sh
-# puts them in SUMMARY.txt.
+# run for every byte of every failed step's evidence (EV_RUN, never passed: each file counts
+# against what is left before it is written; the archive is kept only whole beside its state and
+# list; the state and the list are cut to what is left, or not written; ev_put). The step's
+# console line gives the numbers and which were written; demonstrate.sh puts them in SUMMARY.txt.
 EV_FILE=16777216
 EV_STEP=134217728
 EV_STATE=1048576
@@ -207,6 +208,27 @@ ev_cut() {
     head -c "$(($2 - 200))" "$1" | sed '$d' > "$1.cut"
     echo "== cut here: $_size bytes in all, at most $2 kept" >> "$1.cut"
     mv -f "$1.cut" "$1"
+}
+# ev_put <staged file> <file on the results disk> [whole]: the file written only within what is left
+# of the run's budget (EV_RUN less ev_run), counted before it is written: whole when it fits;
+# else, unless it must be whole, cut at a line to what is left, saying so (ev_cut), when at
+# least 256 bytes are left; else not written. ev_put_said: whole, cut or none.
+ev_put() {
+    _room=$((EV_RUN - ev_run))
+    _size=$(stat -c %s "$1")
+    if [ "$_size" -le "$_room" ]; then
+        ev_put_said=whole
+    elif [ -z "${3:-}" ] && [ "$_room" -ge 256 ]; then
+        ev_cut "$1" "$_room"
+        ev_put_said=cut
+    else
+        ev_put_said=none
+        return 0
+    fi
+    _size=$(stat -c %s "$1")
+    [ "$_size" -le "$_room" ] || { ev_put_said=none; return 0; }
+    ev_run=$((ev_run + _size))
+    mv -f "$1" "$2"
 }
 evidence() {
     _e=$out/$1 _s=$W/.debvm-evidence _nl='
@@ -225,7 +247,7 @@ evidence() {
         ps -e -o rss=,pid=,comm= --sort=-rss | head -n 15
         echo "== the VM's kernel messages since the step began"
         journalctl -k -b -q --no-pager -o short-monotonic --since "@$3" | tail -n 500
-    } > "$_e/vm-state.txt" 2>&1
+    } > "$_s/state" 2>&1
     # The step's own log, when it is on the scratch disk, counts towards the step's cap first.
     _steplog=0
     [ ! -f "$W/$1.log" ] || _steplog=$(stat -c %s "$W/$1.log")
@@ -270,7 +292,7 @@ evidence() {
         }' "$_s/changed" > "$_s/files"
     : >> "$_s/keep"
     : >> "$_s/tails"
-    echo "== $(cat "$_s/others" 2> /dev/null || echo 0) other files the step changed, not looked at (no log, console, record or picture)" >> "$_e/vm-state.txt"
+    echo "== $(cat "$_s/others" 2> /dev/null || echo 0) other files the step changed, not looked at (no log, console, record or picture)" >> "$_s/state"
     # The copies, each at the bytes counted for it (a file that grew is not taken past them).
     while IFS="$tab" read -r _n _f; do
         mkdir -p "$_s/F/${_f%/*}"
@@ -286,31 +308,40 @@ evidence() {
     while IFS= read -r _f; do rm -f "$_s/F/$_f"; done < "$_s/held"
     awk -F '\t' -v held="$_s/held" 'BEGIN { while ((getline l < held) > 0) { sub(/^TAILS\//, "", l); h[l] = 1 } }
         $3 in h && $2 ~ /^kept/ { $2 = "left: key material in its content" } { print $1 "\t" $2 "\t" $3 }' \
-        "$_s/files" > "$_e/vm-files.tsv"
-    ! grep -q -x 'TAILS/step.log' "$_s/held" || echo "== the step's own log holds key material: not kept" >> "$_e/vm-state.txt"
+        "$_s/files" > "$_s/list"
+    ! grep -q -x 'TAILS/step.log' "$_s/held" || echo "== the step's own log holds key material: not kept" >> "$_s/state"
     (cd "$_s/F" && find . -type f | sed 's|^\./||' | LC_ALL=C sort) > "$_s/names"
     _kept=$(wc -l < "$_s/names")
-    _left=$(grep -c "${tab}left: " "$_e/vm-files.tsv" || :)
-    ev_cut "$_e/vm-state.txt" "$EV_STATE"
-    ev_cut "$_e/vm-files.tsv" "$EV_LIST"
+    _left=$(grep -c "${tab}left: " "$_s/list" || :)
+    ev_cut "$_s/state" "$EV_STATE"
+    ev_cut "$_s/list" "$EV_LIST"
     _bytes=0
     if [ "$_kept" -gt 0 ]; then
-        tar -czf "$_e/vm.tar.gz" --no-recursion --verbatim-files-from -C "$_s/F" -T "$_s/names" 2> "$_s/tar.err" ||
-            sed 's/^/tar: /' "$_s/tar.err" | tail -n 5 >> "$_e/vm-state.txt"
-        _bytes=$(stat -c %s "$_e/vm.tar.gz" 2> /dev/null || echo 0)
+        tar -czf "$_s/vm.tar.gz" --no-recursion --verbatim-files-from -C "$_s/F" -T "$_s/names" 2> "$_s/tar.err" ||
+            sed 's/^/tar: /' "$_s/tar.err" | tail -n 5 >> "$_s/state"
+        _bytes=$(stat -c %s "$_s/vm.tar.gz" 2> /dev/null || echo 0)
     fi
-    _rest=$(($(stat -c %s "$_e/vm-state.txt") + $(stat -c %s "$_e/vm-files.tsv")))
-    if [ $((ev_run + _bytes + _rest)) -gt "$EV_RUN" ]; then
-        [ "$_bytes" -eq 0 ] || echo "== no archive: with its $_bytes bytes the run's evidence would pass the cap of $EV_RUN bytes" >> "$_e/vm-state.txt"
-        rm -f "$_e/vm.tar.gz"
+    # The results disk: every byte counts against what is left of the run's budget before it is
+    # written (ev_put). The archive is kept only whole, and only when the state and the list fit
+    # beside it; else the state says so, and the state and the list are each written whole, cut
+    # to what is left, or not at all. The console line says which.
+    if [ "$_bytes" -gt 0 ] && [ $((ev_run + _bytes + $(stat -c %s "$_s/state") + $(stat -c %s "$_s/list"))) -gt "$EV_RUN" ]; then
+        sed -i "1a == no archive: with its $_bytes bytes the run's evidence would pass the cap of $EV_RUN bytes" "$_s/state"
+        rm -f "$_s/vm.tar.gz"
         _bytes=0 _kept=0
-        ev_cut "$_e/vm-state.txt" 65536
-        ev_cut "$_e/vm-files.tsv" 65536
-        _rest=$(($(stat -c %s "$_e/vm-state.txt") + $(stat -c %s "$_e/vm-files.tsv")))
     fi
-    ev_run=$((ev_run + _bytes + _rest))
+    ev_put "$_s/state" "$_e/vm-state.txt"
+    _state=$ev_put_said
+    ev_put "$_s/list" "$_e/vm-files.tsv"
+    _list=$ev_put_said
+    _archive=none
+    if [ "$_bytes" -gt 0 ]; then
+        ev_put "$_s/vm.tar.gz" "$_e/vm.tar.gz" whole
+        _archive=$ev_put_said
+        [ "$_archive" = whole ] || _bytes=0 _kept=0
+    fi
     rm -rf -- "$_s"
-    say "evidence $1 kept=$_kept left=$_left archive_bytes=$_bytes run_bytes=$ev_run"
+    say "evidence $1 kept=$_kept left=$_left archive_bytes=$_bytes state=$_state list=$_list archive=$_archive run_bytes=$ev_run"
 }
 
 # The steps.

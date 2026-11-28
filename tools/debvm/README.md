@@ -142,8 +142,10 @@ disk does not come back (`guest-demonstrate.sh`, `evidence`), in the step's fold
 The caps keep the results disk bounded: 16 MiB a file (a longer text as its last 16 MiB under
 `TAILS/`), 128 MiB of files a step before compression, the step's own log included (texts first,
 then pictures, the smallest first), 1 MiB for `vm-state.txt` and 4 MiB for `vm-files.tsv` (each cut
-at a line, saying so), and 3 GiB a run for all three files of every failed step (past it a step's
-archive is not kept and its state and list are cut to 64 KiB). `SUMMARY.txt` has an `EVIDENCE` line
+at a line, saying so), and 3 GiB a run for every byte of every failed step's evidence, never
+passed: each file counts against what is left before it is written, the archive is kept only whole
+and beside its state and list, and the state and the list are cut to what is left (saying so) or
+not written; the step's console line says which. `SUMMARY.txt` has an `EVIDENCE` line
 for each failed step and their sum.
 
 `sh tests/way-debvm/host-test.sh` checks the scripts, the lists and the input checks and stages

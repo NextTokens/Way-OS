@@ -1035,8 +1035,11 @@ fi
 # (-----BEGIN, PRIVATE KEY, in a kept file or a long one's last bytes), a picture above the cap;
 # not looked at: a disk, a kernel, a binary, what changed before the step. Every archived file is
 # within the cap of one file, and the step's own log counts towards the step's cap; past it the
-# larger files are left; vm-state.txt and vm-files.tsv are cut at their caps; past the run's cap
-# a step keeps its state and list, and no archive.
+# larger files are left; vm-state.txt and vm-files.tsv are cut at their caps; and every byte
+# written counts against the run's budget before it is written: with a budget of 1 byte nothing is
+# written; a budget that runs out in the state cuts the state, writes no list and no archive; a
+# budget short of the archive alone keeps the state (saying so) and the list; the bytes written
+# are never more than the budget, and the console line says what was written.
 V=$N/evidence
 c=$V/c/local
 mkdir -p "$V/bin" "$c/tmp/way-instance-debian/run-0" "$c/tmp/way-instance-debian/run-1/results/screenshots" \
@@ -1077,14 +1080,16 @@ echo kernel > "$c/build/kernel-x/vmlinux"
 echo '{}' > "$c/build/kernel-x/compile_commands.json"
 echo moved step log > "$V/w/step-one.log"
 { echo "tab='	'"; sed -n '/^EV_FILE=/,/^ev_run=0$/p' tools/debvm/guest-demonstrate.sh; sed -n '/^ev_cut() {$/,/^}$/p' tools/debvm/guest-demonstrate.sh
-    sed -n '/^evidence() {$/,/^}$/p' tools/debvm/guest-demonstrate.sh; } > "$V/fn.sh"
-evidence_case() { # <EV_FILE> <EV_STEP> <EV_RUN of the second step> [<EV_STATE> <EV_LIST>]: both steps, the console to $V/console
+    sed -n '/^ev_put() {$/,/^}$/p' tools/debvm/guest-demonstrate.sh; sed -n '/^evidence() {$/,/^}$/p' tools/debvm/guest-demonstrate.sh; } > "$V/fn.sh"
+evidence_case() { # <EV_FILE> <EV_STEP> <EV_RUN> [<EV_STATE> <EV_LIST>]: two failed steps, the console to $V/console
     rm -rf "$V/out/step-one" "$V/out/step-two"; mkdir -p "$V/out/step-one" "$V/out/step-two"
     PATH=$V/bin:$PATH C=$V/c W=$V/w out=$V/out MARK=$V/mark WAY_RESULTS=$V/out sh -c 'say() { echo "WAY-DEBVM $*"; }; . "$1"
-        EV_FILE=$2 EV_STEP=$3 EV_STATE=${5:-$EV_STATE} EV_LIST=${6:-$EV_LIST}; evidence step-one 1 0 7; EV_RUN=$4; evidence step-two 2 0 9' \
+        EV_FILE=$2 EV_STEP=$3 EV_RUN=$4 EV_STATE=${5:-$EV_STATE} EV_LIST=${6:-$EV_LIST}; evidence step-one 1 0 7; evidence step-two 2 0 9' \
         evidence "$V/fn.sh" "$@" > "$V/console" 2>&1 || :
 }
-evidence_case 2000 1000000 1
+written() { find "$V/out/step-one" "$V/out/step-two" -type f -printf '%s\n' | awk '{ n += $1 } END { print n + 0 }'; }
+run_bytes() { sed -n 's/^WAY-DEBVM evidence step-two .* run_bytes=\([0-9]*\)$/\1/p' "$V/console"; }
+evidence_case 2000 1000000 1000000000
 members=$(tar -tzf "$V/out/step-one/vm.tar.gz" 2> /dev/null | LC_ALL=C sort | tr '\n' ' ')
 want="TAILS/local/tmp/debvm-step-one/long.log TAILS/step.log local/build/kernel-x/build.log local/tmp/way-instance-debian/run-1/qemu.stderr local/tmp/way-instance-debian/run-1/results/gnome-shell-warnings.log local/tmp/way-instance-debian/run-1/results/screenshots/desktop-01.png local/tmp/way-instance-debian/run-1/serial.log local/tmp/way-instance-debian/run-1/serial.txt local/tmp/way-instance-debian/run-2/serial.log "
 if [ "$members" = "$want" ] &&
@@ -1117,19 +1122,45 @@ fi
 if grep -q '^step step-one status=1 seconds=7 ended ' "$V/out/step-one/vm-state.txt" && grep -q '^MemAvailable:' "$V/out/step-one/vm-state.txt" &&
     grep -A1 -q "^== the VM's kernel messages since the step began" "$V/out/step-one/vm-state.txt" &&
     grep -q 'stand-in kernel message' "$V/out/step-one/vm-state.txt" &&
-    grep -q '^WAY-DEBVM evidence step-one kept=9 left=12 archive_bytes=[1-9][0-9]* run_bytes=[1-9][0-9]*$' "$V/console"; then
+    grep -q '^WAY-DEBVM evidence step-one kept=9 left=12 archive_bytes=[1-9][0-9]* state=whole list=whole archive=whole run_bytes=[1-9][0-9]*$' "$V/console"; then
     ok "a failed step's record of the VM (memory, its kernel messages since the step began) and its console line of numbers"
 else
     cat "$V/console"; bad "a failed step's record of the VM and its console line"
 fi
-if [ ! -e "$V/out/step-two/vm.tar.gz" ] && [ -s "$V/out/step-two/vm-files.tsv" ] &&
-    grep -q "^== no archive: with its [0-9]* bytes the run's evidence would pass the cap of 1 bytes" "$V/out/step-two/vm-state.txt" &&
-    grep -q '^WAY-DEBVM evidence step-two kept=0 left=[0-9]* archive_bytes=0 ' "$V/console" && [ ! -e "$V/w/.debvm-evidence" ]; then
-    ok "past the run's cap a failed step keeps its state and its list, and no archive; nothing stays on the scratch disk"
+if [ "$(written)" = "$(run_bytes)" ] && [ ! -e "$V/w/.debvm-evidence" ]; then
+    ok "the run's count is the bytes written ($(written)); nothing stays on the scratch disk"
 else
-    cat "$V/console"; bad "past the run's cap a failed step keeps no archive"
+    cat "$V/console"; bad "the run's count ($(run_bytes)) is not the bytes written ($(written))"
 fi
-evidence_case 2000 40 1
+# ... the run's budget, every byte counted before it is written. Sizes as written with room to spare.
+full_state=$(stat -c %s "$V/out/step-one/vm-state.txt") full_list=$(stat -c %s "$V/out/step-one/vm-files.tsv")
+evidence_case 2000 1000000 1
+if [ "$(written)" = 0 ] && [ "$(run_bytes)" = 0 ] &&
+    [ "$(grep -c '^WAY-DEBVM evidence step-[a-z]* kept=0 left=[0-9]* archive_bytes=0 state=none list=none archive=none run_bytes=0$' "$V/console")" = 2 ]; then
+    ok "with a run's budget of 1 byte nothing is written, and the console says so"
+else
+    cat "$V/console"; find "$V/out" -type f; bad "with a run's budget of 1 byte nothing is written"
+fi
+evidence_case 2000 1000000 600
+if [ "$(written)" -le 600 ] && [ "$(written)" = "$(run_bytes)" ] && [ ! -e "$V/out/step-one/vm.tar.gz" ] && [ ! -e "$V/out/step-one/vm-files.tsv" ] &&
+    sed -n 2p "$V/out/step-one/vm-state.txt" | grep -q "^== no archive: with its [0-9]* bytes the run's evidence would pass the cap of 600 bytes$" &&
+    tail -n 1 "$V/out/step-one/vm-state.txt" | grep -q '^== cut here: [0-9]* bytes in all, at most [0-9]* kept$' &&
+    grep -q '^WAY-DEBVM evidence step-one .* state=cut list=none archive=none run_bytes=[0-9]*$' "$V/console" &&
+    grep -q '^WAY-DEBVM evidence step-two .* state=none list=none archive=none run_bytes=[0-9]*$' "$V/console"; then
+    ok "a budget that runs out in the state: the state cut to it, saying so, no list, no archive ($(written) bytes of 600)"
+else
+    cat "$V/console"; find "$V/out" -type f -printf '%s %p\n'; bad "a budget that runs out in the state ($(written) bytes of 600)"
+fi
+budget=$((full_state + full_list + 200))
+evidence_case 2000 1000000 "$budget"
+if [ "$(written)" -le "$budget" ] && [ "$(written)" = "$(run_bytes)" ] && [ ! -e "$V/out/step-one/vm.tar.gz" ] &&
+    [ -s "$V/out/step-one/vm-files.tsv" ] && sed -n 2p "$V/out/step-one/vm-state.txt" | grep -q '^== no archive: ' &&
+    grep -q '^WAY-DEBVM evidence step-one kept=0 .* archive_bytes=0 state=whole list=whole archive=none ' "$V/console"; then
+    ok "a budget short of the archive alone: the state, saying so, and the list are written, no archive ($(written) bytes of $budget)"
+else
+    cat "$V/console"; find "$V/out" -type f -printf '%s %p\n'; bad "a budget short of the archive alone ($(written) bytes of $budget)"
+fi
+evidence_case 2000 40 1000000000
 if [ "$(grep -c "${tab}left: past the cap of one step${tab}" "$V/out/step-one/vm-files.tsv")" -ge 3 ] &&
     grep -q "^[0-9]*${tab}kept${tab}local/tmp/way-instance-debian/run-1/results/gnome-shell-warnings.log\$" "$V/out/step-one/vm-files.tsv" &&
     grep -q "${tab}left: past the cap of one step${tab}local/tmp/debvm-step-one/long.log\$" "$V/out/step-one/vm-files.tsv"; then
@@ -1146,7 +1177,7 @@ else
     tar -tvzf "$V/out/step-one/vm.tar.gz"; bad "the step's own log counts towards the cap of one step ($total bytes)"
 fi
 # ... and vm-state.txt and vm-files.tsv have caps of their own, each cut at a line, saying so.
-evidence_case 2000 1000000 1 400 300
+evidence_case 2000 1000000 1000000000 400 300
 if [ "$(stat -c %s "$V/out/step-one/vm-state.txt")" -le 400 ] && [ "$(stat -c %s "$V/out/step-one/vm-files.tsv")" -le 300 ] &&
     tail -n 1 "$V/out/step-one/vm-state.txt" | grep -q '^== cut here: [0-9]* bytes in all, at most 400 kept$' &&
     tail -n 1 "$V/out/step-one/vm-files.tsv" | grep -q '^== cut here: [0-9]* bytes in all, at most 300 kept$'; then

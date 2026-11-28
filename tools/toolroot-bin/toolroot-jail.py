@@ -48,7 +48,8 @@ MACHINE = ('/usr', '/lib', '/lib32', '/lib64', '/libx32', '/opt', '/etc')
 #   TMPDIR             scratch folder for compiler/linker/archiver temporary files
 #   SOURCE_DATE_EPOCH  reproducible timestamps (__DATE__, __TIME__, archive mtimes)
 #   LC_ALL, LANG       deterministic locale and diagnostic formatting
-#   TZ                 deterministic timezone under SOURCE_DATE_EPOCH
+#   TZ                 always UTC0 (base_env): UTC by rule, so the root's C library reads no
+#                      machine /etc/localtime or zone file, whatever the caller set
 COMMON_ENV = ('HOME', 'TMPDIR', 'SOURCE_DATE_EPOCH', 'LC_ALL', 'LANG', 'TZ')
 
 # Additional compile-time variables passed ONLY to rustc-kernel (read by env!() in hosttests/*
@@ -319,6 +320,7 @@ def base_env(prefix, root_phys):
                 if inside(real_tmp, root_phys) or is_other_toolroot(real_tmp, root_phys):
                     die(prefix, f'TMPDIR {val} resolves to {real_tmp}, inside a tool root: writing into the tool root is refused')
             env[key] = val
+    env['TZ'] = 'UTC0'
     return env
 
 

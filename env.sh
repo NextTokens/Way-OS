@@ -28,6 +28,10 @@ if [ -z "${WL_LLVM:-}" ]; then
 fi
 
 PATH="$WL/tools/toolroot-bin:$WL_TOOLROOT/usr/sbin:$WL_TOOLROOT/usr/bin:$WL_TOOLROOT/usr/lib/llvm-$WL_LLVM/bin:$PATH"
+# The tool root's programs on this PATH (nm, objdump, readelf, pahole, ...) in UTC by rule:
+# their C library reads no machine /etc/localtime or zone file (the wrappers set the same).
+TZ=UTC0
+export TZ
 LD_LIBRARY_PATH="$WL_TOOLROOT/usr/lib/$WL_MULTIARCH:$WL_TOOLROOT/usr/lib/$WL_MULTIARCH/systemd${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 if [ -d "$WL_TOOLROOT/usr/lib/python3/dist-packages" ]; then
     PYTHONPATH="$WL_TOOLROOT/usr/lib/python3/dist-packages${PYTHONPATH:+:$PYTHONPATH}"

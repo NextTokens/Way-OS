@@ -440,8 +440,14 @@ toolroot_own_loader() {
 }
 
 toolroot_host_env() {
+    [ "$WL_TOOLROOT_SELECTED" != / ] || return 0
+    # The time zone of the root's programs: UTC, named by rule (no file is read), whatever the
+    # caller set: their C library would read the machine's /etc/localtime, or a zone file of the
+    # machine's /usr/share/zoneinfo for a TZ that names one.
+    TZ=UTC0
+    export TZ
     toolroot_gconv=$WL_TOOLROOT_SELECTED/host-loader/usr/lib/x86_64-linux-gnu/gconv
-    [ "$WL_TOOLROOT_SELECTED" != / ] && [ -d "$toolroot_gconv" ] && [ ! -L "$toolroot_gconv" ] || return 0
+    [ -d "$toolroot_gconv" ] && [ ! -L "$toolroot_gconv" ] || return 0
     GCONV_PATH=$toolroot_gconv
     export GCONV_PATH
 }

@@ -16,7 +16,7 @@
 #                                             with --argv0 <that script>
 #   pyvenv.cfg                                home = <root>/host-run/usr/bin, the system site
 #                                             packages included
-# and bin/python3 sets OPENSSL_CONF (<root>/usr/lib/ssl/openssl.cnf), OPENSSL_MODULES and
+# and bin/python3 sets TZ=UTC0, OPENSSL_CONF (<root>/usr/lib/ssl/openssl.cnf), OPENSSL_MODULES and
 # OPENSSL_ENGINES (host-run's ossl-modules and engines-3) for every start: the root's OpenSSL
 # library has no built-in folders.
 # so Python finds its standard library and Debian's dist-packages under <root>/host-run/usr
@@ -68,6 +68,8 @@ umask 022
     # No caller's bytecode folder either: -B stops writes, not reads of PYTHONPYCACHEPREFIX.
     echo 'unset PYTHONHOME PYTHONPYCACHEPREFIX'
     # The root's OpenSSL configuration, providers and engines, never a caller's or the machine's.
+    # UTC by rule: no machine /etc/localtime or zone file.
+    echo 'TZ=UTC0; export TZ'
     printf 'OPENSSL_CONF=%s OPENSSL_MODULES=%s OPENSSL_ENGINES=%s\nexport OPENSSL_CONF OPENSSL_MODULES OPENSSL_ENGINES\n' \
         "'$ossl_conf'" "'$ossl_modules'" "'$ossl_engines'"
     # -B: the tool root is never written (no __pycache__ under host-run).

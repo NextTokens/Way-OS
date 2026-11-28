@@ -176,6 +176,9 @@ def host_env(env=None):
     env = dict(os.environ if env is None else env)
     root = selected()
     gconv = root / 'host-loader/usr/lib/x86_64-linux-gnu/gconv'
+    if str(root) != '/':
+        # UTC by rule for the root's programs (no machine /etc/localtime or zone file is read).
+        env['TZ'] = 'UTC0'
     if str(root) != '/' and gconv.is_dir() and not gconv.is_symlink():
         env['GCONV_PATH'] = str(gconv)
     return env

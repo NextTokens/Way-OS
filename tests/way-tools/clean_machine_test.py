@@ -302,12 +302,12 @@ def main():
         code, text, hits = run(['sh', '-c', script, 'run-vm-tpm', ROOT], cwd=tpm_case, timeout=60)
         check("run-vm.sh's swtpm is the tool root's (its own Debian loader), none from PATH",
               len(line) == 1 and code == 0 and not hits and
-              text.strip().splitlines()[:1] == [f'{root}/guest/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2'],
+              text.strip().splitlines()[:1] == [f'{root}/host-run/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2'],
               f'lines {line}, status {code}, trapped {hits}: {text}')
         code, text, hits = run(['sh', '-c', 'WL=$1; . "$WL/tools/toolroot-path.sh"; exec swtpm --version', 'x', ROOT],
                                {'WL_TOOLROOT': str(bare)})
         check('the name swtpm refuses a tool root without the emulator',
-              refused(code, text, hits, 'lists no swtpm', 'guest/MANIFEST', 'fetch-toolroot'),
+              refused(code, text, hits, 'lists no swtpm', 'host-run/MANIFEST', 'fetch-toolroot'),
               f'status {code}, trapped {hits}: {text}')
 
         # 3. The brand suite's compiled settings (tests/way-brand/check_test.py's own functions).

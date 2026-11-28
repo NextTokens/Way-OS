@@ -252,6 +252,8 @@ class ToolrootTests(unittest.TestCase):
         self.assertEqual(host, names)
         for name in ('swtpm', 'swtpm-libs', 'libtpms0', 'libc6'):
             self.assertIn(name, guest)
+            # ... and in [host-run], whose sealed loader runs the emulator on this machine.
+            self.assertIn(name, toolroot.read_package_parts(real_list)['host-run'])
         for name in ('rustc', 'libstd-rust-dev', 'libstd-rust-1.85'):
             self.assertIn(name, names)
         # The kernel Rust compiler has the default rustc's paths: a section of its own, and the
@@ -3340,6 +3342,12 @@ class HostRunFailClosedTest(unittest.TestCase):
         self.assertEqual(crypto.stdout.splitlines(), [
             f'{root}/usr/lib/ssl/openssl.cnf', f'{HOST_RUN.resolve()}/usr/lib/x86_64-linux-gnu/ossl-modules',
             str([f'{HOST_RUN.resolve()}/usr/lib/x86_64-linux-gnu/ossl-modules/legacy.so']), '[]'])
+        # The time zone: UTC by rule (TZ=UTC0) whatever the caller set, so no zone file is read.
+        zone = subprocess.run(['/bin/sh', str(ROOT / 'tests/way-tools/py313.sh'), 'python3', '-I', '-c',
+                               'import os, time; print(os.environ["TZ"], time.localtime(0).tm_zone, time.localtime(0).tm_hour)'],
+                              env=clean_env(WL_PY313_DIR=str(venv), TZ='Asia/Kolkata'),
+                              text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        self.assertEqual((zone.returncode, zone.stdout), (0, 'UTC0 UTC 0\n'), zone.stderr)
         # A section whose sitecustomize.py is a link out of host-run (to the machine's /etc, or to
         # any file outside the section) is refused before anything runs.
         custom = self.copied_root / 'host-run/usr/lib/python3.13/sitecustomize.py'
@@ -3358,6 +3366,45 @@ class HostRunFailClosedTest(unittest.TestCase):
             self.assertIn('Python site customization', linked.stderr)
             self.assertNotIn('RAN', linked.stdout + linked.stderr)
             self.assertNotIn('OUTSIDE', linked.stdout + linked.stderr)
+
+    # The root's programs run in UTC by rule (TZ=UTC0), whatever the caller set: the shell and
+    # Python host environments, toolroot-run.sh's programs, the jail's base environment, env.sh.
+    def test_the_roots_programs_get_utc_whatever_the_caller_set(self):
+        env = clean_env(TZ='Asia/Kolkata')
+        shell = subprocess.run(['/bin/sh', '-c', 'WL=$1; . "$WL/tools/toolroot-select.sh"; toolroot_select || exit 1; '
+                                'toolroot_host_env; echo "$TZ"', 'tz', str(ROOT)],
+                               env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        self.assertEqual((shell.returncode, shell.stdout), (0, 'UTC0\n'), shell.stderr)
+        python = subprocess.run([sys.executable, '-I', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); '
+                                 'import toolroot_select as t; print(t.host_env()["TZ"])', str(ROOT / 'tools')],
+                                env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        self.assertEqual((python.returncode, python.stdout), (0, 'UTC0\n'), python.stderr)
+        sys.path.insert(0, str(ROOT / 'tools'))
+        try:
+            import toolroot_select
+            argv = toolroot_select.host_run('python3.13', 'usr/bin/python3.13', str(HOST_RUN.resolve() / 'usr/bin/python3.13'))
+        finally:
+            sys.path.remove(str(ROOT / 'tools'))
+        run = subprocess.run(argv + ['-B', '-I', '-S', '-c', 'import os, time; print(os.environ["TZ"], time.localtime(0).tm_zone)'],
+                             env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        self.assertEqual((run.returncode, run.stdout), (0, 'UTC0 UTC\n'), run.stderr)
+        jail = load('toolroot_jail', ROOT / 'tools/toolroot-bin/toolroot-jail.py')
+        with mock.patch.dict(os.environ, {'TZ': 'Asia/Kolkata'}):
+            self.assertEqual(jail.base_env('test', str(HOST_RUN.resolve().parent))['TZ'], 'UTC0')
+        sourced = subprocess.run(['/bin/sh', '-c', 'WL=$1; . "$WL/env.sh" > /dev/null 2>&1; echo "$TZ"', 'tz', str(ROOT)],
+                                 env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+        self.assertEqual(sourced.stdout, 'UTC0\n', sourced.stderr)
+
+    # swtpm runs on this machine from [host-run] (its sealed loader); the guests' copy stays in the
+    # guest runtime for the closures.
+    def test_swtpm_runs_from_host_run(self):
+        resolved = self.run_wrapper('swtpm', '--way-resolve')
+        self.assertEqual(resolved.returncode, 0, resolved.stderr)
+        self.assertEqual(resolved.stdout.strip(), str(HOST_RUN.resolve() / 'usr/bin/swtpm'))
+        version = self.run_wrapper('swtpm', '--version')
+        self.assertEqual(version.returncode, 0, version.stderr)
+        self.assertIn('TPM emulator version', version.stdout)
+        self.assertTrue((HOST_RUN.resolve().parent / 'guest/usr/bin/swtpm').is_file())
 
     # The fetcher makes the bundle: every built-in folder a link into the section or empty.
     def test_fetcher_makes_the_qemu_bundle(self):

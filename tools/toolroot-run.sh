@@ -167,6 +167,9 @@ toolroot_run() {
     # A Python of the section writes no __pycache__ into the tool root.
     PYTHONDONTWRITEBYTECODE=1
     export PYTHONDONTWRITEBYTECODE
+    # UTC by rule: the section's C library reads no machine /etc/localtime or zone file.
+    TZ=UTC0
+    export TZ
     if [ "${TOOLROOT_RUN_KEEP_DATA_ENV:-}" != 1 ]; then
         GCONV_PATH=$toolroot_run_root/usr/lib/x86_64-linux-gnu/gconv
         LOCPATH=$toolroot_run_root/usr/lib/locale

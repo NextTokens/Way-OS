@@ -350,6 +350,14 @@ libdconf1
 # suite and tests/way-tools/socket_paths_test.py), started through tools/toolroot-run.sh.
 strace
 libunwind8
+# swtpm (tools/toolroot-bin/swtpm): the TPM emulator tools/run-vm.sh starts ON THIS MACHINE for
+# WL_VM_TPM=1 runs, through this section's own sealed loader (no machine /etc/ld.so.preload or
+# library folder is read). The guest runtime keeps its own copy for the guests' closures
+# (tools/toolroot-closure.sh --which swtpm searches guest/ and the host section, never this one);
+# what else it loads (libseccomp2, libssl3t64, libzstd1, zlib1g, libc6) is this section's already.
+swtpm
+swtpm-libs
+libtpms0
 
 # The host section's and the kernel-rust section's own loader, C library and every other library
 # their programs load that neither section carries (from each program's and library's DT_NEEDED

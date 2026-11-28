@@ -74,6 +74,7 @@ tests/way-secureboot/regressions.sh	2	mention	checks that the stage holds tools/
 tests/way-tools/audit-flood-instance.sh	1	fixture	a control of the runner's own verdict (tests/way-tools/run.sh): expects its refusal or reason
 tests/way-tools/boot-names.py	19	mention	the boot names' dry run: stand-in runners in a sandbox, no guest
 tests/way-tools/clean_machine_test.py	3	mention	reads run-vm.sh's text and runs its swtpm line alone, with the tool root's selection; boots no runner
+tests/way-tools/console_lines_test.sh	2	mention	takes tools/instance/run-instance.sh's console function (show) and its carriage-return line out of it, to run them on a pipe of its own with GNU's tools first on PATH; runs no runner
 tests/way-tools/display_sockets_test.py	1	mention	names the runner in a table or text it checks; runs nothing
 tests/way-tools/guest-controls.sh	1	fixture	a control of the runner's own verdict (tests/way-tools/run.sh): expects its refusal or reason
 tests/way-tools/guest_modes_test.py	1	mention	names the runner in a table or text it checks; runs nothing

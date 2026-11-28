@@ -51,6 +51,7 @@
 #     of every tool run, with throwaway keys made in scratch and deleted after.
 #  12. The host's read-back of guest-written disks (tools/readback.py): its rules, each on a
 #      made-up image (readback_test.py); run-instance.sh's use of it is among the cases of 3.
+#      The runner hands its caller each console line as it is printed (console_lines_test.sh).
 #  13. The AppArmor guard of the desktop layer's package install
 #      (tools/instance/payloads/desktop/apparmor-loads.sh) on made-up kernel records and install
 #      logs, with a stand-in journalctl (tests/way-apparmor/guard_test.sh).
@@ -4145,6 +4146,13 @@ status=0
 WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -B "$HERE/tests/way-tools/readback_test.py" > "$SCRATCH/readback-test.out" 2>&1 || status=$?
 grep -v '^readback-test: ok ' "$SCRATCH/readback-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "the read-back of guest-written disks: names, kinds, bounds, refusals (readback_test.py, exit status)"
+# The instance runner hands its caller each console line as the guest prints it, with no program
+# between (console_lines_test.sh: with GNU's tools first on PATH; the old form under GNU's tr, the
+# control, holds a line until the guest's output ends).
+status=0
+sh "$HERE/tests/way-tools/console_lines_test.sh" "$SCRATCH/console-lines" > "$SCRATCH/console-lines.out" 2>&1 || status=$?
+grep -v '^console-lines: ok ' "$SCRATCH/console-lines.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "the instance runner's console reaches its caller line by line (console_lines_test.sh, exit status)"
 # A display instance's sockets from a run folder of any depth (display_sockets_test.py: boot.sh with
 # a stand-in QEMU that binds them, from a run folder of 200 bytes).
 status=0

@@ -261,9 +261,20 @@ inner=""
 # come, or everything with WL_INSTANCE_VERBOSE=1. When the payload prints
 # "WAY-SCREENSHOT <name>", a picture of the display is taken from outside at
 # that moment (the payload should leave the screen alone for a few seconds).
+# Each line reaches the caller as the guest prints it: the shell reads the console itself and
+# drops its carriage returns itself, with no program between (a filter such as GNU tr writes into
+# a pipe in blocks of 4 KiB, and a caller that drives the guest by its lines, such as
+# tests/way-desktop/drive.py, then sees a step's line only when more output follows).
 VERBOSE="${WL_INSTANCE_VERBOSE:-0}"
+CR=$(printf '\r')
 show() {
-    tr -d '\r' | while IFS= read -r line; do
+    while IFS= read -r line; do
+        while :; do
+            case "$line" in
+            *"$CR"*) line=${line%%"$CR"*}${line#*"$CR"} ;;
+            *) break ;;
+            esac
+        done
         case "$line" in
         WAY-SCREENSHOT\ *)
             name=$(printf '%s' "${line#WAY-SCREENSHOT }" | tr -c 'A-Za-z0-9_-' '_')

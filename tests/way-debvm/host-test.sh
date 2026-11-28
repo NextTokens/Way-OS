@@ -552,6 +552,18 @@ judge_case "an unstable clock fails even nested" 1 '<4>[    1.952297] Unstable c
 fw='<4>[    0.000000] [Firmware Bug]: TSC doesn'"'"'t count with P0 frequency!'
 judge_case "the invariant TSC's firmware line passes on the VM's own boot" 0 "$fw" guest:instance debvm-vm kernel:debian-image
 judge_case "the firmware line fails on any other boot" 1 "$fw" guest:instance nested:instance kernel:debian-image
+# The VM's own slow timer interrupt (debvm-vm-hrtimer-interrupt): the VM's own boot on the image's
+# kernel, once; nowhere else, in no other form.
+hr='<4>[ 2147.178941] hrtimer: interrupt took 13936 ns'
+judge_case "the VM's slow timer interrupt passes on the VM's own boot" 0 "$hr" guest:instance debvm-vm kernel:debian-image
+judge_case "the slow timer interrupt fails on a nested guest of the image's kernel" 1 "$hr" guest:instance nested:instance kernel:debian-image
+judge_case "the slow timer interrupt fails on an instance of the image's kernel that is not the VM" 1 "$hr" guest:instance kernel:debian-image
+judge_case "the slow timer interrupt fails on the VM's word with another kernel" 1 "$hr" guest:instance debvm-vm config:way-dev
+judge_case "a second slow timer interrupt in one boot fails" 1 "$hr
+<4>[ 2150.000001] hrtimer: interrupt took 20001 ns" guest:instance debvm-vm kernel:debian-image
+judge_case "a slow timer interrupt at another priority fails" 1 '<3>[ 2147.178941] hrtimer: interrupt took 13936 ns' guest:instance debvm-vm kernel:debian-image
+judge_case "a slow timer interrupt with words after it fails" 1 '<4>[ 2147.178941] hrtimer: interrupt took 13936 ns (again)' guest:instance debvm-vm kernel:debian-image
+judge_case "a slow timer interrupt whose time is no number fails" 1 '<4>[ 2147.178941] hrtimer: interrupt took 1e9 ns' guest:instance debvm-vm kernel:debian-image
 # 10b. The nested scope's own test (run-instance.sh, instance_nested), on command lines of its own; the runner
 # adds the word from it; demonstrate.sh gives the VM the invariant TSC and its word; boot.sh maps it.
 sed -n '/^instance_nested() {$/,/^}$/p' tools/instance/run-instance.sh > "$F/nested.sh"

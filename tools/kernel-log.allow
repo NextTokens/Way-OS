@@ -115,6 +115,21 @@ reason: The clean Debian VM of run B (tools/debvm/demonstrate.sh) is given the i
   says the firmware is at fault, once, at time 0. Not a fault of the project's code, and that one
   boot only: the VM's own, on the pinned image's kernel.
 
+entry: debvm-vm-hrtimer-interrupt
+scope: debvm-vm&kernel:debian-image
+priority: 4
+most: 1
+pattern: hrtimer: interrupt took [0-9]+ ns
+reason: Seen in the kernel log of the clean Debian VM's own boot in a run B (tools/debvm/demonstrate.sh,
+  2026-11-27), 36 minutes in, while its steps ran guests of their own: "hrtimer: interrupt took
+  13936 ns". Debian's kernel (hrtimer_interrupt) says it, once a boot (pr_warn_once), when its
+  timer interrupt still found an expired timer after three passes; its source names "being
+  scheduled away when running in a VM" as a cause, and the VM's processors are threads of the
+  development machine that also run the VM's own guests. The clock itself is judged by its own
+  records ("Unstable clock detected", "Marking clocksource ... as unstable"). Not the project's
+  code (its kernel no longer has the message). The VM's own boot on the pinned image's kernel only,
+  never a guest a step boots, and once.
+
 entry: nested-builder-virtio-txq
 scope: nested:instance&kernel:debian-image
 priority: 4

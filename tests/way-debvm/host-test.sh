@@ -660,16 +660,20 @@ invtsc_case 1 host,+invtsc
 invtsc_case 2 refused
 invtsc_case 'host,+x' refused
 # 10c. The tool root's PATH selection and root selection in an instance that is not a builder guest
-# (tools/toolroot-path.sh, tools/toolroot-select.sh): copies with the kernel command line read from
-# a file of this test. With the token and no tools/builder-guest.sh (a fixture checkout), sourcing
-# works and PATH gets the tool root's folder; with a builder-guest test, its answer decides, and it
-# is asked about the tree's tools folder.
+# (tools/toolroot-path.sh, tools/toolroot-select.sh): copies with the kernel command line and the
+# process's status (its Uid: line) read from files of this test, so that the cases do not depend on
+# the account that runs them. With the token and no tools/builder-guest.sh (a fixture checkout),
+# sourcing works and PATH gets the tool root's folder; with a builder-guest test and a process that
+# may be root (uid 0), its answer decides, and it is asked about the tree's tools folder; an
+# ordinary user (a Uid line of exactly four numeric, non-zero fields: the clean VM's steps) stops
+# before the test and gets the tool root; any other Uid line leaves the decision to the test.
 G=$F/tree
 mkdir -p "$G/tools/toolroot-bin"
 for f in toolroot-path.sh toolroot-select.sh; do
-    sed "s@/proc/cmdline@$F/cmdline@g" "tools/$f" > "$G/tools/$f"
+    sed -e "s@/proc/cmdline@$F/cmdline@g" -e "s@/proc/self/status@$F/status@g" "tools/$f" > "$G/tools/$f"
 done
 printf 'console=ttyS0 way.payload=1\n' > "$F/cmdline"
+printf 'Name:\tsh\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\n' > "$F/status"
 path_case() { # <label> <expected: tool root first | as is>
     _got=$(WL=$G PATH=/usr/bin:/bin sh -c '. "$WL/tools/toolroot-path.sh" && printf "%s\n" "$PATH"' 2> "$F/path.err") || _got="failed: $(cat "$F/path.err")"
     case "$2:$_got" in
@@ -689,6 +693,27 @@ if WL=$G sh -c '. "$WL/tools/toolroot-select.sh"; toolroot_in_builder_guest' && 
 else
     bad "toolroot-select.sh asks the builder-guest test about the tree's tools (asked: $(cat "$F/asked" 2> /dev/null))"
 fi
+# ... an ordinary user (real and effective uid 1000) is no builder guest: neither script asks the
+# test, the tool root is selected.
+printf 'Name:\tsh\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\n' > "$F/status"
+rm -f "$F/asked"
+path_case "an ordinary user in a builder guest's tree selects the tool root" "tool root first"
+if [ ! -e "$F/asked" ] && ! WL=$G sh -c '. "$WL/tools/toolroot-select.sh"; toolroot_in_builder_guest' && [ ! -e "$F/asked" ]; then
+    ok "an ordinary user stops before the builder-guest test, in both scripts"
+else
+    bad "an ordinary user stops before the builder-guest test, in both scripts (asked: $(cat "$F/asked" 2> /dev/null))"
+fi
+# ... a Uid line that is not four numeric fields (Uid: 1000 1000) does not stop either script: the
+# builder-guest test decides (it answers "guest" here, so PATH is kept and the test was asked).
+printf 'Name:\tsh\nUid:\t1000\t1000\n' > "$F/status"
+rm -f "$F/asked"
+path_case "a Uid line of two fields goes to the builder-guest test" "as is"
+if WL=$G sh -c '. "$WL/tools/toolroot-select.sh"; toolroot_in_builder_guest' && [ "$(cat "$F/asked" 2> /dev/null)" = "$G/tools" ]; then
+    ok "a Uid line of two fields goes to the builder-guest test, in both scripts"
+else
+    bad "a Uid line of two fields goes to the builder-guest test, in both scripts (asked: $(cat "$F/asked" 2> /dev/null))"
+fi
+printf 'Name:\tsh\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\n' > "$F/status"
 rm -f "$G/tools/builder-guest.sh"
 if WL=$G sh -c '. "$WL/tools/toolroot-select.sh"; toolroot_in_builder_guest'; then
     bad "toolroot-select.sh: no builder guest without tools/builder-guest.sh"

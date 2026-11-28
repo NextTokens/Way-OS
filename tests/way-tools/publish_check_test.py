@@ -1350,7 +1350,7 @@ def round5_cases():
 
 
 TOOLS = ("publish-check.py", "publish-check.sh", "sanitize-export.py", "sanitize-verify.py", "sanitize-dryrun.py",
-         "redact-streams.py")
+         "redact-streams.py", "machine-names.py")
 SHADOW = "token = '" + "s3cr3t" + "SHADOWx9'  (\n"  # a credential-shaped text on a line that is no Python
 
 

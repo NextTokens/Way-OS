@@ -884,5 +884,52 @@ for word in $(sed -n 's/^scope: //p' tools/kernel-log.allow | tr ' &' '\n\n' | s
     fi
 done
 
+# 11b. The VM's host name for the run (guest-demonstrate.sh, vm_hostname): the function alone,
+# with files of this test for the kernel's host name and the hosts file. The name is wlvm- and
+# eight hexadecimal digits, new each time, set and named in the hosts file; a kernel that does not
+# keep it (here /dev/null, which reads back empty) stops the run. The checks that search for the
+# machine's names judge under such a name and the steps' account, and refuse an instance's name
+# (tools/machine-names.py). The script sets it once the account is known, records it, and fails
+# when it changed by the end.
+H=$N/hostname
+mkdir -p "$H"
+sed -n '/^vm_hostname() {$/,/^}$/p' tools/debvm/guest-demonstrate.sh > "$H/fn.sh"
+host_case() { # <kernel's host name file>: what vm_hostname prints
+    : > "$H/hosts"
+    KERNEL_HOSTNAME=$1 HOSTS=$H/hosts sh -c '. "$1"; vm_hostname' fn "$H/fn.sh" 2> /dev/null || :
+}
+echo way-instance > "$H/kernel"
+one=$(host_case "$H/kernel")
+hosts_one=$(cat "$H/hosts")
+two=$(host_case "$H/kernel")
+case "$one" in wlvm-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) form=yes ;; *) form=no ;; esac
+if [ "$form" = yes ] && [ "$one" != "$two" ] && [ "$(cat "$H/kernel")" = "$two" ] && [ "$hosts_one" = "127.0.1.1 $one" ]; then
+    ok "run B's VM gets a host name made for the run (wlvm- and eight hexadecimal digits), set and named in its hosts file"
+else
+    bad "run B's VM host name: '$one', then '$two'; hosts '$hosts_one'"
+fi
+if [ -z "$(host_case /dev/null)" ]; then ok "a host name the kernel does not keep stops run B"; else bad "a host name the kernel does not keep stops run B"; fi
+refused() { # <host name> <account>: status 0 when the checks refuse a machine so named
+    python3 -I -B -c 'import importlib.util, sys
+spec = importlib.util.spec_from_file_location("names", "tools/machine-names.py")
+names = importlib.util.module_from_spec(spec); spec.loader.exec_module(names)
+sys.exit(0 if names.refusal([("host name", sys.argv[1]), ("user name", sys.argv[2])]) else 1)' "$1" "$2"
+}
+if ! refused "$one" wlrun && refused way-instance wlrun && refused "$one" debian; then
+    ok "the checks judge the VM under its name for the run and the steps' account, and refuse an instance's name or the base's account"
+else
+    bad "the checks' refusal: '$one' and wlrun must be judged, way-instance and debian refused"
+fi
+at_user=$(grep -n '^uid=\$(id -u "\$user"' tools/debvm/guest-demonstrate.sh | cut -d : -f 1)
+at_host=$(grep -n '^vm_host=\$(vm_hostname) || die ' tools/debvm/guest-demonstrate.sh | cut -d : -f 1)
+if [ -n "$at_user" ] && [ -n "$at_host" ] && [ "$at_host" -gt "$at_user" ] &&
+    grep -q '^    echo "host_name \$vm_host account \$user"$' tools/debvm/guest-demonstrate.sh &&
+    grep -q '^if \[ "\$(cat "\$KERNEL_HOSTNAME")" != "\$vm_host" \]; then$' tools/debvm/guest-demonstrate.sh &&
+    grep -q '^KERNEL_HOSTNAME=/proc/sys/kernel/hostname HOSTS=/etc/hosts$' tools/debvm/guest-demonstrate.sh; then
+    ok "run B names its VM once the account is known, records the name, and fails when it changed during the run"
+else
+    bad "run B names its VM once the account is known, records the name, and fails when it changed during the run"
+fi
+
 [ "$fails" -eq 0 ] || { echo "way-debvm host: FAIL ($fails)"; exit 1; }
 echo "way-debvm host: PASS"

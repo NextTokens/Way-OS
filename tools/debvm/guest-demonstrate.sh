@@ -4,7 +4,8 @@
 # stages it). Root only mounts the scratch disk, places the three inputs, starts the account's
 # user manager and trims the disk between steps; every step runs as run A's ordinary account
 # (wlrun, named in the layer's /etc/way-debvm/account, in group kvm; not the base's `debian`,
-# whose name the image's leak scan refuses), with Debian's default PATH for a user and nothing of
+# whose name the image's leak scan refuses; the VM's host name is made for the run, vm_hostname),
+# with Debian's default PATH for a user and nothing of
 # this project set: HOME, USER, LOGNAME, PATH, LANG, the account's runtime folder and bus, and a TMPDIR of its
 # own under the checkout's local/tmp (the root disk is small; the scratch disk holds the work).
 # The steps are tools/debvm/steps.tsv (a name, a tab, a command run by sh in the checkout), in
@@ -16,6 +17,7 @@ say() { echo "WAY-DEBVM $*"; }
 die() { echo "WAY-DEBVM FAILED $*"; exit 1; }
 P=/way/payload
 L=/etc/way-debvm
+KERNEL_HOSTNAME=/proc/sys/kernel/hostname HOSTS=/etc/hosts
 [ -f $P/.way-base ] || die "no base record"
 . $P/.way-base
 [ "${WL_INSTANCE_DIST:-}" = debian ] || die "not the Debian base"
@@ -37,6 +39,24 @@ home=$(getent passwd "$user" | cut -d : -f 6)
 runtime=/run/user/$uid
 out=$WAY_RESULTS/demo
 mkdir -p "$out"
+# vm_hostname: the VM's host name for this run, wlvm- and eight hexadecimal digits from the
+# kernel's random source, set on the running kernel and named in the hosts file (so that nothing
+# asks a resolver for it); printed. Every instance is named way-instance by its seed, and the
+# checks that search for this machine's names refuse a machine named as the project names its own
+# guests (tools/machine-names.py); the account is run A's own (above). A name made for the run is in
+# no file, so those checks judge here. Only this VM's running kernel is renamed: no seed, no layer.
+vm_hostname() {
+    _new=wlvm-$(od -A n -N 4 -t x1 /dev/urandom | tr -d ' \n')
+    case "$_new" in
+    wlvm-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+    *) return 1 ;;
+    esac
+    printf '%s\n' "$_new" > "$KERNEL_HOSTNAME" || return 1
+    [ "$(cat "$KERNEL_HOSTNAME")" = "$_new" ] || return 1
+    printf '127.0.1.1 %s\n' "$_new" >> "$HOSTS" || return 1
+    printf '%s\n' "$_new"
+}
+vm_host=$(vm_hostname) || die "the VM's host name for the run could not be set"
 commit=$(cat $P/commit)
 folder=$(sed -n 's/^folder=\([^ ]*\) .*/\1/p' $P/image)
 image=$(sed -n 's/.* image=\([^ ]*\)$/\1/p' $P/image)
@@ -59,6 +79,7 @@ cmp -s "$out/packages.tsv" "$out/packages-run-a.tsv" || die "the installed packa
     echo "python3 $(python3 --version 2>&1)"
     echo "cpus $(nproc) memory_kib $(awk '/^MemTotal/ { print $2 }' /proc/meminfo)"
     echo "kvm $(cat /etc/modules-load.d/way-debvm.conf) nested=$(cat /sys/module/kvm_*/parameters/nested 2>/dev/null | head -n 1)"
+    echo "host_name $vm_host account $user"
 } > "$out/environment.txt"
 sed 's/^/WAY-DEBVM environment /' "$out/environment.txt"
 [ -c /dev/kvm ] || die "no /dev/kvm in the VM"
@@ -182,6 +203,10 @@ while IFS=$tab read -r name command; do
 done < /run/way-debvm-steps
 if ! sh $P/.way-apt-snapshot.sh --recheck debvm-demonstrate; then
     say "the package indexes changed during the run"
+    failed=$((failed + 1))
+fi
+if [ "$(cat "$KERNEL_HOSTNAME")" != "$vm_host" ]; then
+    say "the VM's host name changed during the run"
     failed=$((failed + 1))
 fi
 say "DONE steps=$(wc -l < "$out/steps.txt") failed=$failed"

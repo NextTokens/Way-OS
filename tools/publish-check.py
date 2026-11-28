@@ -43,13 +43,15 @@ found in written as `*`, so a path or an address found around or inside a secret
 it; a run name found inside one is printed as `*` only. Allow entries and digests are compared
 with the full text, never printed. Exit 1 on a
 finding, a stale allow entry, a cap reached or an object git cannot give; 2 on a wrong
-command or allow-list; 0 otherwise.
+command or allow-list, and on a machine it cannot judge (REFUSED, before anything is read: its host
+or account name is one the project gives its own guests, tools/machine-names.py); 0 otherwise.
 
 Classes:
   machine-path  an absolute path that exists on one machine only (a data or removable-drive
                 mount, a Windows drive, this checkout's own location)
   home-path     a home folder (of Linux, macOS or Windows, and this user's own)
-  host-name     this machine's host name
+  host-name     this machine's host name (a machine named as the project names its own guests
+                is refused instead: tools/machine-names.py)
   session       an agent session identifier or its private folder
   email         an e-mail address that is not a reserved, example or no-reply address, except
                 the one form admitted below (SIGN-OFF)
@@ -1434,6 +1436,21 @@ def judge(report, findings, places, cap):
             break
 
 
+def machine_refusal():
+    """Why this tool cannot judge the machine it runs on, or None: its host or account name is one
+    the project gives its own guests (tools/machine-names.py, beside this file, says which and
+    why). A machine-names.py that is not beside this file or cannot be loaded is a refusal too:
+    this machine's names cannot be judged without it."""
+    path = Path(__file__).resolve().parent / "machine-names.py"
+    try:
+        spec = importlib.util.spec_from_file_location("machine_names", path)
+        names = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(names)
+        return names.refusal()
+    except Exception:  # noqa: BLE001: any failure to load is the same refusal
+        return f"{path.name} is not beside this tool or cannot be loaded: this machine's names cannot be judged"
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--repo", default=str(Path(__file__).resolve().parents[1]))
@@ -1447,6 +1464,10 @@ def main(argv=None):
     which.add_argument("--rev", default="HEAD")
     which.add_argument("--history", metavar="REV")
     args = parser.parse_args(argv)
+    refusal = machine_refusal()
+    if refusal:
+        emit(f"publish-check: REFUSED {refusal}", sys.stderr)
+        return 2
     repo = args.repo
     allow_path = (args.allow or Path(repo) / "tools/publish-allow.txt").resolve()
     try:

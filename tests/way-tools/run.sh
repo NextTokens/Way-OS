@@ -39,7 +39,9 @@
 #  8. The publish check (tools/publish-check.sh): its host cases (publish_check_test.py),
 #     then the tree of HEAD, which must hold no machine, personal or secret data.
 #  9. The sanitized export of the history (tools/sanitize-export.py and its verifier): host
-#     cases on synthetic repositories (sanitize_export_test.py).
+#     cases on synthetic repositories (sanitize_export_test.py). Both checks search for the
+#     names of the machine they run on, and refuse a machine named as the project names its
+#     own guests (tools/machine-names.py; machine_names_test.py).
 #  10. SPDX coverage of tracked source files (spdx_check.py) and the checker's own host cases;
 #      its two licence rules (every identifier has its text under LICENSES/; no GPL-2.0-only
 #      file takes in an Apache-2.0 or GPL-3.0 file, directly or through others): spdx_check_test.py.
@@ -4017,6 +4019,9 @@ expect 0 "$status" "the publish check on the tree of HEAD (exit status)"
 status=0
 WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -B "$HERE/tests/way-tools/sanitize_export_test.py" || status=$?
 expect 0 "$status" "the sanitized export's host cases (sanitize_export_test.py, exit status)"
+status=0
+WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -B "$HERE/tests/way-tools/machine_names_test.py" || status=$?
+expect 0 "$status" "the checks that search for this machine's names refuse a machine named as the project's guests (machine_names_test.py, exit status)"
 
 # --- 10. source licences --------------------------------------------------------------------
 status=0

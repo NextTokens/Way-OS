@@ -818,6 +818,9 @@ def project_archive(path, epoch, release=False, scratch_dir=None):
         require(not failures, 'R5 licence lines')
         allow = publish.Allow(here / 'tools/publish-allow.txt', 'tools/publish-allow.txt')
         require(not allow.errors, 'R5 trusted publish allow')
+        # The publish check's own refusal: a machine named as the project names its own guests
+        # cannot be judged for its names (tools/machine-names.py).
+        require(publish.machine_refusal() is None, 'R5 machine named as one of the project guests')
         machine = publish.Machine(root)
         for key in paths:
             data = (root / key).read_bytes()

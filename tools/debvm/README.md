@@ -69,7 +69,15 @@ makes it (the package list, `provision.sh` and the base's pins): a change makes 
 ordinary account `wlrun`, which run A makes (in group kvm, lingering) and records in the layer
 (`/etc/way-debvm/account`). It is not the base's own account `debian`: that name is a word of every
 Debian image, and the image's leak scan (`tests/way-reprobuild/check.py`) refuses an account named
-by the base. Run B refuses a layer without the record or one naming the base's account. Each step
+by the base. Run B refuses a layer without the record or one naming the base's account. For the
+same reason run B gives the VM a host name made for the run, `wlvm-` and eight hexadecimal digits
+from the kernel's random source, set on its running kernel before the first step, recorded in
+`demo/environment.txt` and checked again at the end (`guest-demonstrate.sh`, `vm_hostname`): every
+instance is named `way-instance` by its seed, and the publish check, the export's verifier and dry
+run and the source check, which search what is published for the names of the machine they run
+on, refuse a machine named as the project names its own guests (`tools/machine-names.py`). A name
+made for the run is in no file, so they judge in the VM (`host-tools`) as on a development machine;
+no other instance's name changes. Each step
 runs with nothing of this project set (only the assignments the documents give as part
 of a command). No step uses what a later step makes: the instance base disk before every step that
 builds a kernel or boots a guest, a layer before a step that boots on it, an image before a step

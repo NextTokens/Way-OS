@@ -295,7 +295,7 @@ def import_path_cases(other, private):
         repo = SCRATCH / name
         (repo / "tools").mkdir(parents=True)
         for tool_name in ("publish-check.py", "sanitize-export.py", "sanitize-verify.py", "sanitize-dryrun.py",
-                          "redact-streams.py"):
+                          "redact-streams.py", "machine-names.py"):
             shutil.copy(SCRIPT_DIR / tool_name, repo / "tools" / tool_name)
         (repo / "tools/publish-allow.txt").write_text("# nothing allowed\n")
         for module in ("argparse", "re"):
@@ -552,7 +552,7 @@ def main():
     # The dry run's messages gate and the export's own history allow-list.
     allowed = SCRATCH / "allowed"
     (allowed / "tools").mkdir(parents=True)
-    for name in ("publish-check.py", "sanitize-export.py", "redact-streams.py"):
+    for name in ("publish-check.py", "sanitize-export.py", "redact-streams.py", "machine-names.py"):
         shutil.copy(SCRIPT_DIR / name, allowed / "tools" / name)
     (allowed / "tools/publish-allow.txt").write_text("# nothing\n")
     git(allowed, "init", "-q", "-b", "main")
@@ -589,7 +589,7 @@ def main():
     # mount in that message does not let the messages gate pass it.
     glued = SCRATCH / "glued"
     (glued / "tools").mkdir(parents=True)
-    for name in ("publish-check.py", "sanitize-export.py", "redact-streams.py"):
+    for name in ("publish-check.py", "sanitize-export.py", "redact-streams.py", "machine-names.py"):
         shutil.copy(SCRIPT_DIR / name, glued / "tools" / name)
     (glued / "tools/publish-allow.txt").write_text("# nothing\n")
     git(glued, "init", "-q", "-b", "main")

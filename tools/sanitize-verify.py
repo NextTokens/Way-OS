@@ -24,10 +24,11 @@ What it proves, over every commit of the export (not only the tip):
   leftovers  no text blob or message of the export holds a literal of the text rules, a word of
              a run-name shape (tools/sanitize-export.py RUN_SHAPES, less what the run-name-ok
              and run-shape-ok rules of that text's scope explain),
-             or this machine's host or user name
+             or this machine's host or user name (a machine named as the project names its
+             own guests is refused instead, before anything is read: tools/machine-names.py)
 It also prints the tip's diff summary: each changed path with its replaced and rewritten words.
 The rules' own semantics come from tools/sanitize-export.py; the id check does not.
-Exit 0 when every check holds, 1 otherwise, 2 on a wrong command.
+Exit 0 when every check holds, 1 otherwise, 2 on a wrong command or a machine it cannot judge (REFUSED).
 """
 import sys
 
@@ -461,6 +462,21 @@ def machine_words():
     return out
 
 
+def machine_refusal():
+    """Why this tool cannot judge the machine it runs on, or None: its host or account name is one
+    the project gives its own guests (tools/machine-names.py, beside this file, says which and
+    why). A machine-names.py that is not beside this file or cannot be loaded is a refusal too:
+    this machine's names cannot be judged without it."""
+    path = Path(__file__).resolve().parent / "machine-names.py"
+    try:
+        spec = importlib.util.spec_from_file_location("machine_names", path)
+        names = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(names)
+        return names.refusal()
+    except Exception:  # noqa: BLE001: any failure to load is the same refusal
+        return f"{path.name} is not beside this tool or cannot be loaded: this machine's names cannot be judged"
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--source", required=True)
@@ -474,6 +490,10 @@ def main(argv=None):
     parser.add_argument("--list", type=int, default=12, help="words of each kind to print")
     args = parser.parse_args(argv)
     args.ref = args.ref or ["main"]
+    refusal = machine_refusal()
+    if refusal:
+        print(f"sanitize-verify: REFUSED {refusal}", file=sys.stderr)
+        return 2
     try:
         check = Check(args)
         check.structure()

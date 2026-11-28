@@ -11,7 +11,9 @@ The source is only read: it is cloned (bare, objects copied, unreachable ones to
 WORK/src.git, and with --ref the clone's main is set to that branch (the clone only). WORK must
 not exist. Every check below is a gate: the first that fails stops the run with
 `sanitize-dryrun: FAIL at <gate>: <why>` and exit 1; the line `sanitize-dryrun: PASS` is printed
-only when every gate passed. Each gate's output is saved in WORK/proof/.
+only when every gate passed. Each gate's output is saved in WORK/proof/. On a machine it cannot
+judge (its host or account name is one the project gives its own guests, tools/machine-names.py)
+it prints `sanitize-dryrun: REFUSED <why>` and exits 2 before WORK is made.
 
 Gates, in order:
   freeze        (--freeze-check) the source holds no ref but refs/heads/main: no other branch,
@@ -443,6 +445,13 @@ def main(argv=None):
     if args.series_tree and not args.check_series:
         print("sanitize-dryrun: --series-tree is used by the check-series gate only: give --check-series too",
               file=sys.stderr)
+        return 2
+    # Its messages gate searches for this machine's names, and its gates run the two tools that
+    # do: a machine named as the project names its own guests is refused before any gate
+    # (tools/machine-names.py, through the publish check's own refusal).
+    refusal = pc.machine_refusal()
+    if refusal:
+        print(f"sanitize-dryrun: REFUSED {refusal}", file=sys.stderr)
         return 2
     work = Path(args.work).resolve()
     if work.exists():

@@ -1013,8 +1013,14 @@ changed, with a pinned index missing and with an extra one each fail (`tests/way
 which also holds the Debian build's guest steps to no index refresh); a recheck naming another
 digest or leaving one out fails the run (`tests/way-tools/run.sh`). The guest control
 `tests/way-image/index-control.sh` replaces, right after the proof, a pinned index with another
-validly signed one of the same archive (with `--late`: just before the package step), and the
-build must stop at the next package step naming it. The desktop layer (`tools/instance/payloads/desktop`)
+validly signed one of the same archive, and the build must stop at the builder's next check naming
+it; with `--late` it does so directly before the package step (the builder's first line that runs
+`packages/debian.py`, found in the staged builder), in the lists of the root that step runs in,
+and the package step's own first check must stop it. No check of the indexes passes after the
+fault. Like every negative control of the image build, it starts the builder exactly as
+`image/build.sh` does (`tests/way-image/control-start.sh`), and `--plant` puts its fault into a
+staged builder on the host without a guest (`tests/way-image/control_plant_test.py`, in
+`tests/way-tools/run.sh`). The desktop layer (`tools/instance/payloads/desktop`)
 installs in one transaction right after its own proof and fetches nothing after it; it checks the
 indexes again immediately before that transaction in the same way.
 

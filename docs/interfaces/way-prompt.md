@@ -221,8 +221,9 @@ configuration instead of by the class, and checked when provisioning and live:
   passing for both kiosks on the installed image (`class=user`, `user@61200.service=masked/inactive`).
   The session unit peaked at 11 tasks of its 16 (the earlier base: 11 to 13). The negative control:
   `tests/way-image/kiosk-control.sh` builds the Debian image with the mask removed right after
-  provisioning lays it down, and the build stops at the check (`user@61200.service is loaded, not
-  masked`).
+  provisioning lays it down, and the build stops at the check: in the fresh root, which is not
+  running, `kiosk-session offline-check` (`/etc/systemd/system/user@61200.service is not a mask`);
+  on a running system `kiosk-session check` (`user@61200.service is loaded, not masked`).
 - **The time limits.** The walks exercise the kiosks' time limits through a short drop-in
   (8 s); the shipped limits (180 s for the card, 60 s for the attention screen) are unchanged,
   and `tests/way-sak/runtime.sh` asserts them before it overrides them.

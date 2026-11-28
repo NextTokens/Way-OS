@@ -3877,6 +3877,14 @@ status=0
 PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/tests/way-image/timer_set_test.py" > "$SCRATCH/timer-set-test.out" 2>&1 || status=$?
 tail -n 1 "$SCRATCH/timer-set-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "the walk's check of the shipped timer set (timer_set_test.py, exit status)"
+# The image build's negative controls planted on the host, in a builder made from the tree: each
+# fault at its place, the package step found in the builder, the start image/build.sh's, each
+# expected line the product's (tests/way-image/control_plant_test.py; nothing staged or booted).
+status=0
+WL_TOOLS_TEST_SCRATCH="$SCRATCH" PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/tests/way-image/control_plant_test.py" > "$SCRATCH/control-plant.out" 2>&1 || status=$?
+grep '^FAIL ' "$SCRATCH/control-plant.out" | head -n 5 | sed 's/^/way-tools:   /'
+tail -n 1 "$SCRATCH/control-plant.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "the image controls' faults find their places in the builder as it is (control_plant_test.py, exit status)"
 # The Debian base's purge, pin and image check against the recorded answer of the pinned archive
 # (tools/instance/payloads/boot-packages; tests/way-image/boot_packages_test.py).
 status=0

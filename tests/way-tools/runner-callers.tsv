@@ -26,10 +26,8 @@ tests/way-desktop/layer-control.sh	1	control	a negative control: the run must fa
 tests/way-desktop/regressions.sh	2	mention	checks that the stage holds tools/run-vm.sh (git ls-files, test -f); its suites boot through vm_boot
 tests/way-hook/run.sh	1	own-evidence	its judge (verify.py, summarize.py) on the guest's lines in this run's output
 tests/way-image/apparmor-control.sh	1	control	a negative control: the run must fail, with the product's FAILED line on its console
-tests/way-image/index-control.sh	1	control	a negative control: the run must fail, with the product's FAILED line on its console
-tests/way-image/kiosk-control.sh	1	control	a negative control: the run must fail, with the product's FAILED line on its console
+tests/way-image/control-start.sh	1	control	the start of the image build's negative controls (index, kiosk, scheduler), image/build.sh's own: each run must fail, with the product's FAILED line on its console
 tests/way-image/regressions.sh	2	mention	checks that the stage holds tools/run-vm.sh (git ls-files, test -f); its suites boot through vm_boot
-tests/way-image/scheduler-control.sh	1	control	a negative control: the run must fail, with the product's FAILED line on its console
 tests/way-image/shipped_qcow2_test.py	1	mention	classifies the runner among the qcow2 writers (its overlay is no shipped qcow2); runs nothing
 tests/way-kshutdown/run.sh	1	own-evidence	the runner fails such a run by design; judge.py and judge-log.sh on this run's output
 tests/way-linkpolicy/debian.sh	1	own-evidence	NOT A GUEST LINE: measured.sh on the results of the run its PASS line names alone (a stale run folder passes it)

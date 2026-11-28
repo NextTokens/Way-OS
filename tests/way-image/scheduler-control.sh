@@ -1,7 +1,11 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Negative controls of the scheduler guard of the image builders (image/guest/scheduler.sh). A heavy
-# command each (one builder guest).
+# command each (one builder guest, started as image/build.sh starts it:
+# tests/way-image/control-start.sh). The guard is the builder's first step, before the package
+# source step, so a run it stops has proved no index: the runner then also fails it for the
+# indexes ("the package indexes of this run are not the pinned ones (check-run.sh)": a run with
+# the network that brought back no record of them), which is not this control's signal.
 #     WL_INSTANCE_DIST=debian sh tests/way-image/scheduler-control.sh            (the default: debian)
 #         A daily job runs and finishes before the guard looks: the build must stop at the guard
 #         naming it. The job is dpkg-db-backup.service, a one-shot job (it writes a backup of dpkg's
@@ -21,34 +25,40 @@
 #         The guard's journal reader prints a warning on its error stream, nothing on its output,
 #         and exits 0: the build must stop at the guard, which requires the journal daemon's start
 #         record on the output.
+#     ... [--plant <staged builder>]
+#         The fault put into that staged builder (a copy), its place and the expected line
+#         printed; nothing is staged and nothing boots (tests/way-image/control_plant_test.py).
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
-mode=job
-case "${1:-}" in
-'') ;;
---blind) mode=blind ;;
---dropin) mode=dropin ;;
---noisy) mode=noisy ;;
-*) echo 'usage: scheduler-control.sh [--blind|--dropin|--noisy]' >&2; exit 2 ;;
-esac
+. "$WL/tests/way-image/control-start.sh"
+usage() { echo 'usage: scheduler-control.sh [--blind|--dropin|--noisy] [--plant <staged builder>]' >&2; exit 2; }
+mode=job plant=
+while [ $# -gt 0 ]; do
+    case "$1" in
+    --blind) mode=blind ;;
+    --dropin) mode=dropin ;;
+    --noisy) mode=noisy ;;
+    --plant) [ $# -ge 2 ] || usage; plant=$2; shift ;;
+    *) usage ;;
+    esac
+    shift
+done
 export WL_INSTANCE_DIST=${WL_INSTANCE_DIST:-debian}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 scratch=${WL_IMAGE_SCRATCH:-$WL/local/tmp/way-image-scheduler-control}
-mkdir -p "$scratch"
-WL_IMAGE_SCRATCH=$scratch WL_IMAGE_OUT=$scratch/out sh image/build.sh --stage-only > "$scratch/stage.log" 2>&1 || {
-    tail -n 20 "$scratch/stage.log"; echo 'scheduler control: ERROR the builder could not be staged'; exit 2;
-}
-builder=$scratch/builder/test.sh
+control_stage 'scheduler control' "$scratch" "$plant"
+builder=$payload/test.sh
 step='sh guest/scheduler.sh stop "$WAY_RESULTS"'
 [ "$(grep -cxF "$step" "$builder")" = 1 ] || { echo "scheduler control: ERROR $builder has no single guard step"; exit 2; }
 if [ "$mode" = job ]; then
     # The fault: a daily job runs, and finishes, before the guard looks.
     sed -i "\\|^sh guest/scheduler.sh stop \"\$WAY_RESULTS\"\$|i systemctl start dpkg-db-backup.service" "$builder"
     expect='^WAY-IMAGE FAILED scheduler: (ran in this boot:.* dpkg-db-backup\.service|dpkg-db-backup\.service ran in this boot)'
+    marker='^systemctl start dpkg-db-backup\.service$'
 elif [ "$mode" = dropin ]; then
     # The fault: the timer's drop-in redirects it to another job, which runs before the guard.
-    fault=$scratch/builder/dropin-fault.sh
+    fault=$payload/dropin-fault.sh
     {
         printf '#!/bin/sh\nset -eu\n'
         printf 'printf "[Service]\\nType=oneshot\\nExecStart=/bin/true\\n" > /run/systemd/system/way-control-job.service\n'
@@ -60,10 +70,11 @@ elif [ "$mode" = dropin ]; then
     } > "$fault"
     sed -i "\\|^sh guest/scheduler.sh stop \"\$WAY_RESULTS\"\$|i sh /way/payload/dropin-fault.sh" "$builder"
     expect='^WAY-IMAGE FAILED scheduler: (ran in this boot:.* way-control-job\.service|way-control-job\.service ran in this boot)'
+    marker='^sh /way/payload/dropin-fault\.sh$'
 elif [ "$mode" = noisy ]; then
     # The fault: the guard's journal reader prints a warning on its error stream and nothing
     # else, and exits 0 (the stand-in lives in /run, in this builder guest only).
-    fault=$scratch/builder/noisy-fault.sh
+    fault=$payload/noisy-fault.sh
     {
         printf 'mkdir -p /run/way-noisy-journal\n'
         printf 'printf "#!/bin/sh\\necho \\"Warning: journal files were found to be corrupted\\" >&2\\nexit 0\\n" > /run/way-noisy-journal/journalctl\n'
@@ -71,19 +82,16 @@ elif [ "$mode" = noisy ]; then
     } > "$fault"
     sed -i "\\|^sh guest/scheduler.sh stop \"\$WAY_RESULTS\"\$|i . /way/payload/noisy-fault.sh; export PATH=/run/way-noisy-journal:\$PATH" "$builder"
     expect='^WAY-IMAGE FAILED scheduler: the journal of this boot shows no start of its own daemon'
+    marker='^\. /way/payload/noisy-fault\.sh;'
 else
     # The fault: the guard's journal reader answers nothing (the stand-in lives in /run, in this
     # builder guest only).
     sed -i "\\|^sh guest/scheduler.sh stop \"\$WAY_RESULTS\"\$|i mkdir -p /run/way-blind-journal; printf '#!/bin/sh\\\\nexit 0\\\\n' > /run/way-blind-journal/journalctl; chmod 755 /run/way-blind-journal/journalctl; export PATH=/run/way-blind-journal:\$PATH" "$builder"
     expect='^WAY-IMAGE FAILED scheduler: the journal of this boot shows no start of its own daemon'
+    marker='^mkdir -p /run/way-blind-journal;'
 fi
-log=$scratch/control-instance.log
-status=0
-WL_INSTANCE_NO_SCHEDULER=1 WL_INSTANCE_BASE=desktop WL_INSTANCE_RESULTS_SIZE=1024M \
-    WL_INSTANCE_NET=1 WL_VM_MEMORY=3072 WL_VM_SECONDS=900 \
-    sh tools/instance/run-instance.sh "$scratch/builder" > "$log" 2>&1 || status=$?
-serial=$(sed -n 's/^run-instance: .*see \(.*serial\.log\)$/\1/p; s/^run-instance: PASS .*(\(.*serial\.log\),.*/\1/p' "$log" | tail -n 1)
-[ -n "$serial" ] && [ -f "$serial" ] || { echo "scheduler control: ERROR no serial log of the run in $log"; exit 2; }
+control_planted 'scheduler control' "$plant" "$builder" "$marker" "$expect"
+control_boot 'scheduler control' "$scratch"
 record=$(dirname "$serial")/results/scheduler-stop.txt
 grep -aE '^WAY-IMAGE (scheduler|FAILED)|^run-instance:' "$log" "$serial" | sed 's/^[^:]*://; s/^/scheduler control: /'
 if [ "$mode" = job ]; then
@@ -103,5 +111,5 @@ if [ "$status" -ne 0 ] && grep -aqE "$expect" "$serial" && ! grep -aq '^WAY-IMAG
     echo "scheduler control: PASS ($what)"
     exit 0
 fi
-echo "scheduler control: FAIL (status $status; the build did not stop at the guard as the control requires; see $serial)"
+echo "scheduler control: FAIL ($mode; status $status; the build did not stop at the guard as the control requires; it stopped at: $(control_stopped "$log" "$serial"); see $serial)"
 exit 1

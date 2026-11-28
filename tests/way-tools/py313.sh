@@ -51,6 +51,9 @@ home=${home%?}; home=${home%?}
 toolroot_inside usr/lib/ssl/openssl.cnf "OpenSSL configuration" && [ -f "$toolroot_real" ] ||
     toolroot_run_fail "the selected tool root $WL_TOOLROOT_SELECTED has no regular usr/lib/ssl/openssl.cnf inside it: run sh tools/fetch-toolroot.sh"
 ossl_conf=$toolroot_real
+mtoolsrc=/dev/null
+[ ! -f "$WL_TOOLROOT_SELECTED/etc/mtools.conf" ] || [ -L "$WL_TOOLROOT_SELECTED/etc/mtools.conf" ] ||
+    mtoolsrc=$WL_TOOLROOT_SELECTED/etc/mtools.conf
 ossl_modules=$(toolroot_run_inside "$toolroot_run_root/usr/lib/x86_64-linux-gnu/ossl-modules" "OpenSSL provider folder" -d && echo .) || exit 1
 ossl_modules=${ossl_modules%?}; ossl_modules=${ossl_modules%?}
 ossl_engines=$(toolroot_run_inside "$toolroot_run_root/usr/lib/x86_64-linux-gnu/engines-3" "OpenSSL engine folder" -d && echo .) || exit 1
@@ -70,6 +73,9 @@ umask 022
     # The root's OpenSSL configuration, providers and engines, never a caller's or the machine's.
     # UTC by rule: no machine /etc/localtime or zone file.
     echo 'TZ=UTC0; export TZ'
+    # No machine configuration by name (as toolroot_host_env): e2fsck, libblkid, mtools.
+    printf 'E2FSCK_CONFIG=/dev/null BLKID_FILE=/dev/null BLKID_CONF=/dev/null MTOOLSRC=%s\nexport E2FSCK_CONFIG BLKID_FILE BLKID_CONF MTOOLSRC\n' \
+        "'$mtoolsrc'"
     printf 'OPENSSL_CONF=%s OPENSSL_MODULES=%s OPENSSL_ENGINES=%s\nexport OPENSSL_CONF OPENSSL_MODULES OPENSSL_ENGINES\n' \
         "'$ossl_conf'" "'$ossl_modules'" "'$ossl_engines'"
     # -B: the tool root is never written (no __pycache__ under host-run).

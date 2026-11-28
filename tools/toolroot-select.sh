@@ -446,6 +446,12 @@ toolroot_host_env() {
     # machine's /usr/share/zoneinfo for a TZ that names one.
     TZ=UTC0
     export TZ
+    # Machine configuration the root's programs would read by name: none for e2fsck and libblkid,
+    # the root's own Debian file for mtools (MTOOLSRC: no ~/.mtoolsrc either).
+    E2FSCK_CONFIG=/dev/null BLKID_FILE=/dev/null BLKID_CONF=/dev/null MTOOLSRC=/dev/null
+    [ ! -f "$WL_TOOLROOT_SELECTED/etc/mtools.conf" ] || [ -L "$WL_TOOLROOT_SELECTED/etc/mtools.conf" ] ||
+        MTOOLSRC=$WL_TOOLROOT_SELECTED/etc/mtools.conf
+    export E2FSCK_CONFIG BLKID_FILE BLKID_CONF MTOOLSRC
     toolroot_gconv=$WL_TOOLROOT_SELECTED/host-loader/usr/lib/x86_64-linux-gnu/gconv
     [ -d "$toolroot_gconv" ] && [ ! -L "$toolroot_gconv" ] || return 0
     GCONV_PATH=$toolroot_gconv

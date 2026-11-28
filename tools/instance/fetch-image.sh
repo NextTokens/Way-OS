@@ -27,7 +27,7 @@ download() {
     if [ -f "$WL_INSTANCE_IMAGE" ]; then
         candidate=$WL_INSTANCE_IMAGE
     else
-        curl -fL --retry 3 -C - -o "$WL_INSTANCE_IMAGE.part" "$1"
+        curl -q -fL --retry 3 -C - -o "$WL_INSTANCE_IMAGE.part" "$1"
         candidate=$WL_INSTANCE_IMAGE.part
     fi
 }
@@ -43,7 +43,7 @@ promote() {
 # Debian's cloud images: a SHA512SUMS list in the build's folder ("<hash>  <name>"), no
 # signature on it. The image must match the list and both pinned hashes.
 debian_fetch() {
-    curl -fsSL --retry 3 -o SHA512SUMS "$WL_INSTANCE_SITE/SHA512SUMS"
+    curl -q -fsSL --retry 3 -o SHA512SUMS "$WL_INSTANCE_SITE/SHA512SUMS"
     published=$(awk -v name="$WL_INSTANCE_IMAGE" '$2 == name { print $1 }' SHA512SUMS)
     [ -n "$published" ] || fail "$WL_INSTANCE_IMAGE is not listed in $WL_INSTANCE_SITE/SHA512SUMS"
     echo "note: Debian publishes no signature for its cloud images; the pin rests on the site's TLS alone" >&2

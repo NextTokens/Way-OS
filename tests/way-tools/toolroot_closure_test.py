@@ -1092,6 +1092,116 @@ class HostLoaderTest(unittest.TestCase):
                                   env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             self.assertEqual((zone.returncode, zone.stdout), (0, says), (env, zone.stderr))
 
+    def traced_outside(self, argv, env, work):
+        """The paths a run of <argv> opened, checked or stat()ed outside the root and <work>, by
+        host-run's strace (every process), with their result."""
+        out = work / 'strace.out'
+        run = subprocess.run(host_run(HOST_RUN_STRACE, '-f', '-qq', '-s', '300', '-o', out, '-e',
+                                      'trace=open,openat,stat,lstat,newfstatat,statx,access,faccessat,faccessat2',
+                                      *argv),
+                             env=env, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        seen = set()
+        for line in out.read_text(encoding='utf-8', errors='replace').splitlines():
+            match = re.search(r'"(/[^"]*)"', line)
+            if not match:
+                continue
+            path = match.group(1)
+            if path.startswith((f'{REAL}/', f'{work}/', '/dev/', '/proc/', '/sys/')) or path in (str(REAL), str(work)):
+                continue
+            seen.add((path, 'ENOENT' if 'ENOENT' in line else 'ENOTDIR' if 'ENOTDIR' in line else 'ok'))
+        return run, seen
+
+    @unittest.skipUnless(REAL_GCC.is_file() and HOST_RUN_STRACE.is_file() and (REAL / 'usr/bin/mtools').is_file()
+                         and (REAL / 'usr/sbin/e2fsck').is_file(),
+                         'no Debian tool root with mtools, e2fsprogs and host-run strace (run sh tools/fetch-toolroot.sh)')
+    def test_root_programs_read_no_machine_configuration(self):
+        # The configuration names mtools, busybox and GnuTLS build in are blanked and sealed; with
+        # the root programs' environment (tools/toolroot_select.py config_env: MTOOLSRC the root's
+        # own mtools.conf, E2FSCK_CONFIG, BLKID_FILE, BLKID_CONF /dev/null) mformat, e2fsck,
+        # busybox, the GCC driver (its specs file is the root's) and GnuTLS open or probe nothing
+        # of the machine's configuration; without the variables (the controls) the machine's
+        # names are reached, so the variables are what keeps them out.
+        sealed = loader.read_sealed(REAL)[1]
+        for rel, patterns in loader.PROGRAM_PATCHES.items():
+            if (REAL / rel).is_file():
+                self.assertIn(rel, sealed)
+                data = (REAL / rel).read_bytes()
+                for pattern, *_rest in patterns:
+                    self.assertNotIn(pattern, data, rel)
+        sys.path.insert(0, str(ROOT / 'tools'))
+        try:
+            import toolroot_select
+            pinned = toolroot_select.config_env(REAL)
+        finally:
+            sys.path.remove(str(ROOT / 'tools'))
+        self.assertEqual(pinned['MTOOLSRC'], str(REAL / 'etc/mtools.conf'))
+        work = self.base / 'config'
+        work.mkdir(exist_ok=True)
+        home = self.base / 'config-home'  # beside the work folder, whose paths the trace leaves out
+        home.mkdir(exist_ok=True)
+        (home / '.mtoolsrc').write_text('this is no mtools configuration\n', encoding='ascii')
+        bare = {'PATH': '/usr/bin:/bin', 'HOME': str(home), 'LC_ALL': 'C', 'TZ': 'UTC0'}
+        mformat = [REAL / 'usr/bin/mformat', '-C', '-i', work / 'fat.img', '-f', '1440', '::']
+        for image in work.glob('*.img'):
+            image.unlink()
+        gconv = {'GCONV_PATH': str(REAL / loader.LOADER_LIBS / 'gconv')}
+        run, seen = self.traced_outside(mformat, {**bare, **pinned, **gconv}, work)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual({p for p, _r in seen if p.startswith('/etc/')}, set(), seen)
+        # Of the home folder only the folder itself, whose read gives no content: its .mtoolsrc
+        # (here not mtools syntax) is never opened, whatever the environment.
+        self.assertEqual({p for p, _r in seen if p.startswith(str(home))}, {f'{home}/'}, seen)
+        (work / 'fat.img').unlink()
+        run, seen = self.traced_outside(mformat, {**bare, **gconv}, work)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual({p for p, _r in seen if p.startswith(('/etc/', f'{home}/.'))}, set(), seen)
+        # e2fsck on an ext4 image of the root's mke2fs (the tree's pinned configuration).
+        subprocess.run([REAL / 'usr/sbin/mke2fs', '-q', '-F', '-t', 'ext4', work / 'e.img', '4M'],
+                       env={**bare, 'MKE2FS_CONFIG': str(ROOT / 'image/mke2fs.conf')}, check=True,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        e2fsck = [REAL / 'usr/sbin/e2fsck', '-fn', work / 'e.img']
+        run, seen = self.traced_outside(e2fsck, {**bare, **pinned}, work)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual({p for p, _r in seen if p.startswith(('/etc/', '/run/'))}, set(), seen)
+        run, seen = self.traced_outside(e2fsck, bare, work)
+        self.assertTrue({p for p, _r in seen} & {'/etc/e2fsck.conf', '/etc/blkid.conf'}, seen)
+        # busybox, the GCC driver and GnuTLS (host-run's, loaded by its python3.13): nothing of the
+        # machine's configuration, whatever the environment.
+        run, seen = self.traced_outside([REAL_BUSYBOX, 'true'], bare, work)
+        self.assertEqual((run.returncode, {p for p, _r in seen if p.startswith('/etc/')}), (0, set()), seen)
+        # The GCC driver: of the machine's GCC folders only the specs file it checks by a name built
+        # into its code (listed; the compile wrappers refuse when it exists: toolroot-jail.py
+        # MACHINE_GCC_SPECS), and nothing under /etc.
+        run, seen = self.traced_outside([REAL_GCC, '-v', '-E', '-x', 'c', '/dev/null', '-o', work / 'null.i'], bare, work)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual({p for p, _r in seen if p.startswith(('/usr/lib/gcc', '/usr/libexec/gcc', '/etc/'))},
+                         {'/usr/lib/gcc/x86_64-linux-gnu/specs'}, seen)
+        gnutls = [HOST_RUN_LD, '--inhibit-cache', '--library-path', HOST_RUN_LIBS, '--argv0', HOST_RUN_PY, HOST_RUN_PY,
+                  '-B', '-I', '-S', '-c', 'import ctypes; ctypes.CDLL("libgnutls.so.30").gnutls_global_init()']
+        run, seen = self.traced_outside(gnutls, bare, work)
+        self.assertEqual((run.returncode, {p for p, _r in seen if p.startswith('/etc/gnutls')}), (0, set()), (run.stderr, seen))
+
+    @unittest.skipUnless(HOST_RUN_PY.is_file() and HOST_RUN_STRACE.is_file(),
+                         'no Debian tool root with a [host-run] section (run sh tools/fetch-toolroot.sh)')
+    def test_no_machine_nss_module_is_loaded(self):
+        # A user name the machine's files do not know sends glibc's NSS on to the next sources of
+        # the machine's /etc/nsswitch.conf (a machine's systemd, sss or ldap module): host-run's
+        # sealed loader searches no machine folder, so no module of the machine is opened or mapped.
+        work = self.base / 'nss'
+        work.mkdir(exist_ok=True)
+        ask = ('import pwd, grp\n'
+               'for f, n in ((pwd.getpwnam, "way-no-such-user"), (grp.getgrnam, "way-no-such-group")):\n'
+               '    try:\n'
+               '        f(n)\n'
+               '    except KeyError:\n'
+               '        pass\n'
+               'print(sorted({l.split()[-1] for l in open("/proc/self/maps") if "libnss" in l}))')
+        argv = [HOST_RUN_LD, '--inhibit-cache', '--library-path', HOST_RUN_LIBS, '--argv0', HOST_RUN_PY, HOST_RUN_PY,
+                '-B', '-I', '-S', '-c', ask]
+        run, seen = self.traced_outside(argv, {'PATH': '/usr/bin:/bin'}, work)
+        self.assertEqual((run.returncode, run.stdout), (0, '[]\n'), run.stderr)
+        self.assertEqual({p for p, _r in seen if 'libnss' in p or p.startswith(('/lib', '/usr/lib'))}, set(), seen)
+
     # --- The jails allow EXECUTE beneath the root only (tools/toolroot-bin/toolroot-jail.py) ----
 
     @unittest.skipUnless(REAL_GCC.is_file() and (REAL / loader.SEALED).is_file() and HOST_RUN_PY.is_file(),

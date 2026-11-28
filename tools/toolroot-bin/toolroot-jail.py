@@ -321,6 +321,10 @@ def base_env(prefix, root_phys):
                     die(prefix, f'TMPDIR {val} resolves to {real_tmp}, inside a tool root: writing into the tool root is refused')
             env[key] = val
     env['TZ'] = 'UTC0'
+    # No machine configuration by name (as toolroot_host_env): e2fsck, libblkid, mtools.
+    mtools = os.path.join(root_phys, 'etc/mtools.conf')
+    env.update({'E2FSCK_CONFIG': '/dev/null', 'BLKID_FILE': '/dev/null', 'BLKID_CONF': '/dev/null',
+                'MTOOLSRC': mtools if os.path.isfile(mtools) and not os.path.islink(mtools) else '/dev/null'})
     return env
 
 
@@ -405,10 +409,21 @@ def check_output_runpath(prefix, output, readelf, env, allow_exec_paths):
     return 0
 
 
+# The machine's GCC specs file the root's driver checks by itself, with a name built into its code
+# (its configured prefix /usr/lib/gcc/ with the machine name; read when present, replacing or
+# adding to the driver's specs): a machine that has one could change every compile of the root,
+# so the compile is refused instead (no such file on a Debian or Ubuntu machine by default).
+MACHINE_GCC_SPECS = ('/usr/lib/gcc/x86_64-linux-gnu/specs',)
+
+
 def exec_cc(params, args):
     name, root, driver, link_step, output, readelf = params
     prefix = f'toolroot-bin/{name}'
     root_phys = os.path.realpath(root)
+    for specs in MACHINE_GCC_SPECS:
+        if os.path.lexists(specs):
+            die(prefix, f"the machine's {specs} exists: the root's GCC driver reads it by itself "
+                        '(its built-in name), so a compile would take its specs: refused')
     verify_host_run_maps(prefix, root_phys)
     driver_phys = require_inside(prefix, root_phys, driver, 'C compiler')
     readelf_phys = require_inside(prefix, root_phys, readelf, 'readelf')

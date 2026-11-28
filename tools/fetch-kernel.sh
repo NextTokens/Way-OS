@@ -26,13 +26,13 @@ mkdir -p "$DOWNLOADS"
 cd "$DOWNLOADS"
 if [ ! -f "$TARBALL" ]; then
     [ "${WL_KERNEL_OFFLINE:-0}" != 1 ] || fail "offline tarball missing in $DOWNLOADS"
-    curl -fL --retry 3 -o "$TARBALL.part" "$SITE/$TARBALL"
+    curl -q -fL --retry 3 -o "$TARBALL.part" "$SITE/$TARBALL"
     mv "$TARBALL.part" "$TARBALL"
 fi
 if [ "${WL_KERNEL_OFFLINE:-0}" = 1 ]; then
     [ -f sha256sums.asc ] || fail "offline checksum list missing in $DOWNLOADS"
 else
-    curl -fsSL --retry 3 -o sha256sums.asc "$SITE/sha256sums.asc"
+    curl -q -fsSL --retry 3 -o sha256sums.asc "$SITE/sha256sums.asc"
 fi
 
 have=$(sha256sum "$TARBALL" | cut -d' ' -f1)

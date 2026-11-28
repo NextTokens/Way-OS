@@ -32,6 +32,13 @@ PATH="$WL/tools/toolroot-bin:$WL_TOOLROOT/usr/sbin:$WL_TOOLROOT/usr/bin:$WL_TOOL
 # their C library reads no machine /etc/localtime or zone file (the wrappers set the same).
 TZ=UTC0
 export TZ
+# ... and no machine configuration by name: none for e2fsck and libblkid, the root's own Debian
+# file for mtools (MTOOLSRC: no ~/.mtoolsrc either).
+E2FSCK_CONFIG=/dev/null BLKID_FILE=/dev/null BLKID_CONF=/dev/null MTOOLSRC=/dev/null
+if [ -f "$WL_TOOLROOT/etc/mtools.conf" ] && [ ! -L "$WL_TOOLROOT/etc/mtools.conf" ]; then
+    MTOOLSRC="$WL_TOOLROOT/etc/mtools.conf"
+fi
+export E2FSCK_CONFIG BLKID_FILE BLKID_CONF MTOOLSRC
 LD_LIBRARY_PATH="$WL_TOOLROOT/usr/lib/$WL_MULTIARCH:$WL_TOOLROOT/usr/lib/$WL_MULTIARCH/systemd${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 if [ -d "$WL_TOOLROOT/usr/lib/python3/dist-packages" ]; then
     PYTHONPATH="$WL_TOOLROOT/usr/lib/python3/dist-packages${PYTHONPATH:+:$PYTHONPATH}"

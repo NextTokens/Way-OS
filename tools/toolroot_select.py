@@ -172,6 +172,14 @@ def library(relative, what):
     return real
 
 
+def config_env(root):
+    """The pinned configuration variables of the root's programs (tools/toolroot-select.sh's
+    toolroot_host_env sets the same)."""
+    mtools = Path(root) / 'etc/mtools.conf'
+    return {'E2FSCK_CONFIG': '/dev/null', 'BLKID_FILE': '/dev/null', 'BLKID_CONF': '/dev/null',
+            'MTOOLSRC': str(mtools) if mtools.is_file() and not mtools.is_symlink() else '/dev/null'}
+
+
 def host_env(env=None):
     env = dict(os.environ if env is None else env)
     root = selected()
@@ -179,6 +187,9 @@ def host_env(env=None):
     if str(root) != '/':
         # UTC by rule for the root's programs (no machine /etc/localtime or zone file is read).
         env['TZ'] = 'UTC0'
+        # Machine configuration the root's programs would read by name: none for e2fsck and
+        # libblkid, the root's own Debian file for mtools (MTOOLSRC: no ~/.mtoolsrc either).
+        env.update(config_env(root))
     if str(root) != '/' and gconv.is_dir() and not gconv.is_symlink():
         env['GCONV_PATH'] = str(gconv)
     return env

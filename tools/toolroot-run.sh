@@ -170,6 +170,11 @@ toolroot_run() {
     # UTC by rule: the section's C library reads no machine /etc/localtime or zone file.
     TZ=UTC0
     export TZ
+    # No machine configuration by name (as toolroot_host_env): e2fsck, libblkid, mtools.
+    E2FSCK_CONFIG=/dev/null BLKID_FILE=/dev/null BLKID_CONF=/dev/null MTOOLSRC=/dev/null
+    [ ! -f "$WL_TOOLROOT_SELECTED/etc/mtools.conf" ] || [ -L "$WL_TOOLROOT_SELECTED/etc/mtools.conf" ] ||
+        MTOOLSRC=$WL_TOOLROOT_SELECTED/etc/mtools.conf
+    export E2FSCK_CONFIG BLKID_FILE BLKID_CONF MTOOLSRC
     if [ "${TOOLROOT_RUN_KEEP_DATA_ENV:-}" != 1 ]; then
         GCONV_PATH=$toolroot_run_root/usr/lib/x86_64-linux-gnu/gconv
         LOCPATH=$toolroot_run_root/usr/lib/locale

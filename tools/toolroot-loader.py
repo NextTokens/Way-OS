@@ -51,6 +51,11 @@ when it unpacks the root (seal_tree):
     python3-cryptography, which loads the legacy provider at import). The host section's library
     is otherwise rewritten as any other of its libraries (a DT_RUNPATH, if it had one).
 
+  - mtools, busybox-static and both GnuTLS libraries of the host programs name machine
+    configuration files (/etc/mtools.conf, /etc/busybox.conf, /etc/gnutls/config, ...): those
+    names become such paths too (PROGRAM_PATCHES), so the root's own configuration, or none,
+    applies.
+
 The rewrite of each file is a pure function of the Debian member's bytes, its path in the root
 and the root's final location (expected()), so tools/toolroot-origin.py checks a rewritten file
 against its pinned package by applying it again. <root>/host-loader/SEALED records the
@@ -134,6 +139,27 @@ LIBC_PATCHES = (
 CRYPTO = f'usr/lib/{MULTIARCH}/libcrypto.so.3'
 HOST_RUN_CRYPTO = f'host-run/usr/lib/{MULTIARCH}/libcrypto.so.3'
 CRYPTOS = (CRYPTO, HOST_RUN_CRYPTO)
+
+# Machine configuration files other root programs and libraries name by themselves (Debian 13),
+# each exactly once; blanked like the loader's names, so the root's own (or none) applies:
+#   mtools (mcopy, mformat, ... are its links): /etc/mtools.conf, /etc/default/mtools.conf and
+#     the old /etc/mtools and /etc/default/mtools (the callers' environment names the root's own etc/mtools.conf as
+#     MTOOLSRC); and the home file: mtools reads $HOME/.mtoolsrc as well as MTOOLSRC, so the name
+#     it appends to the home folder becomes "/" (the folder itself: its read gives EISDIR, no
+#     content, and mtools goes on);
+#   busybox-static (the wrappers' od and sha256sum, the guests' initramfs): /etc/busybox.conf,
+#     whose applet permissions it applies when run by a user (a guest's pid 1 is root and never
+#     reads it);
+#   GnuTLS of [host-loader] (the TLS of the host programs' network fetches) and of [host-run]
+#     (QEMU's): the system priority file /etc/gnutls/config.
+PROGRAM_PATCHES = {
+    'usr/bin/mtools': ((b'/etc/mtools.conf\0', 1), (b'/etc/default/mtools.conf\0', 1), (b'/etc/mtools\0', 1),
+                       (b'/etc/default/mtools\0', 1),
+                       (b'/.mtoolsrc\0', 1, b'/' + b'\0' * 10)),
+    'usr/bin/busybox': ((b'/etc/busybox.conf\0', 1),),
+    f'{SECTION_DIR}/usr/lib/{MULTIARCH}/libgnutls.so.30.40.3': ((b'/etc/gnutls/config\0', 1),),
+    f'host-run/usr/lib/{MULTIARCH}/libgnutls.so.30.40.3': ((b'/etc/gnutls/config\0', 1),),
+}
 CRYPTO_PATCHES = (
     (b'/usr/lib/ssl\0', 1),
     (b'/usr/lib/ssl/cert.pem\0', 1),
@@ -170,12 +196,16 @@ def _blank(text):
 
 
 def _patch(data, rel, patches, kind):
-    for pattern, count in patches:
+    """Each (pattern, count[, replacement]): the pattern exactly count times, replaced by its
+    blank (_blank) or by the given bytes of the same length."""
+    for pattern, count, *given in patches:
         what = pattern.split(b'\0', 1)[0].decode('ascii')
         found = data.count(pattern)
         require(found == count,
                 f'{rel}: {what} found {found} times, not {count}: not the {kind} this rewrite knows')
-        data = data.replace(pattern, _blank(pattern))
+        replacement = given[0] if given else _blank(pattern)
+        require(len(replacement) == len(pattern), f'{rel}: the replacement of {what} has another length')
+        data = data.replace(pattern, replacement)
     return data
 
 
@@ -399,8 +429,11 @@ def expected(data, rel, location):
         return patch_loader(data, rel)
     if rel in LIBCS:
         return patch_libc(data, rel)
-    # The OpenSSL libraries: blanked first; the host section's is then rewritten as any other.
+    # The OpenSSL libraries and the configuration-reading programs and libraries: blanked first;
+    # a host-section file is then rewritten as any other.
     patched = patch_crypto(data, rel) if rel in CRYPTOS else None
+    if rel in PROGRAM_PATCHES:
+        patched = _patch(data, rel, PROGRAM_PATCHES[rel], 'program')
     if patched is not None:
         data = patched
     if part_of(rel) is None or data[:4] != b'\x7fELF':
@@ -441,7 +474,8 @@ def _files(root, sections=OTHER_SECTIONS):
 def seal_tree(root, location):
     """Rewrite every file of the host and kernel-rust parts, the [host-loader] loader and C
     library, the [host-run] loader and C library (when the root has that section), both OpenSSL
-    libraries (when the root carries them) in the unpacked tree <root>, for a root that will
+    libraries and the files of PROGRAM_PATCHES (when the root carries them) in the unpacked tree
+    <root>, for a root that will
     live at <location>; write host-loader/SEALED.
     Returns the rewritten paths."""
     check_location(location)
@@ -470,6 +504,16 @@ def seal_tree(root, location):
     crypto = root / CRYPTO
     require(not os.path.lexists(crypto) or (crypto.is_file() and not crypto.is_symlink()),
             f'{CRYPTO} is not a regular file')
+    # The other sections' files with machine configuration names (the host section's are among
+    # _files()): regular files when the section carries them.
+    for rel in PROGRAM_PATCHES:
+        path = root / rel
+        if part_of(rel) is None and os.path.lexists(path):
+            require(path.is_file() and not path.is_symlink(), f'{rel} is not a regular file')
+            targets.append((rel, str(path), path.lstat()))
+        elif part_of(rel) is not None:
+            require(not os.path.lexists(path) or (path.is_file() and not path.is_symlink()),
+                    f'{rel} is not a regular file')
     targets += list(_files(root))
     lines, sealed = [f'location {location}\n'], []
     for rel, path, st in targets:

@@ -3372,13 +3372,17 @@ class HostRunFailClosedTest(unittest.TestCase):
     def test_the_roots_programs_get_utc_whatever_the_caller_set(self):
         env = clean_env(TZ='Asia/Kolkata')
         shell = subprocess.run(['/bin/sh', '-c', 'WL=$1; . "$WL/tools/toolroot-select.sh"; toolroot_select || exit 1; '
-                                'toolroot_host_env; echo "$TZ"', 'tz', str(ROOT)],
+                                'toolroot_host_env; echo "$TZ $E2FSCK_CONFIG $BLKID_FILE $BLKID_CONF $MTOOLSRC"', 'tz', str(ROOT)],
                                env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
-        self.assertEqual((shell.returncode, shell.stdout), (0, 'UTC0\n'), shell.stderr)
+        mtoolsrc = str(HOST_RUN.resolve().parent / 'etc/mtools.conf')
+        pinned = f'UTC0 /dev/null /dev/null /dev/null {mtoolsrc}\n'
+        self.assertEqual((shell.returncode, shell.stdout), (0, pinned), shell.stderr)
         python = subprocess.run([sys.executable, '-I', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); '
-                                 'import toolroot_select as t; print(t.host_env()["TZ"])', str(ROOT / 'tools')],
+                                 'import toolroot_select as t; e = t.host_env(); '
+                                 'print(*(e[k] for k in ("TZ", "E2FSCK_CONFIG", "BLKID_FILE", "BLKID_CONF", "MTOOLSRC")))',
+                                 str(ROOT / 'tools')],
                                 env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
-        self.assertEqual((python.returncode, python.stdout), (0, 'UTC0\n'), python.stderr)
+        self.assertEqual((python.returncode, python.stdout), (0, pinned), python.stderr)
         sys.path.insert(0, str(ROOT / 'tools'))
         try:
             import toolroot_select
@@ -3390,10 +3394,29 @@ class HostRunFailClosedTest(unittest.TestCase):
         self.assertEqual((run.returncode, run.stdout), (0, 'UTC0 UTC\n'), run.stderr)
         jail = load('toolroot_jail', ROOT / 'tools/toolroot-bin/toolroot-jail.py')
         with mock.patch.dict(os.environ, {'TZ': 'Asia/Kolkata'}):
-            self.assertEqual(jail.base_env('test', str(HOST_RUN.resolve().parent))['TZ'], 'UTC0')
-        sourced = subprocess.run(['/bin/sh', '-c', 'WL=$1; . "$WL/env.sh" > /dev/null 2>&1; echo "$TZ"', 'tz', str(ROOT)],
+            base = jail.base_env('test', str(HOST_RUN.resolve().parent))
+            self.assertEqual(' '.join(base[k] for k in ('TZ', 'E2FSCK_CONFIG', 'BLKID_FILE', 'BLKID_CONF', 'MTOOLSRC')) + '\n',
+                             pinned)
+        sourced = subprocess.run(['/bin/sh', '-c', 'WL=$1; . "$WL/env.sh" > /dev/null 2>&1; '
+                                  'echo "$TZ $E2FSCK_CONFIG $BLKID_FILE $BLKID_CONF $MTOOLSRC"', 'tz', str(ROOT)],
                                  env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
-        self.assertEqual(sourced.stdout, 'UTC0\n', sourced.stderr)
+        self.assertEqual(sourced.stdout, f'UTC0 /dev/null /dev/null /dev/null {REAL_ROOT_PATH}/etc/mtools.conf\n', sourced.stderr)
+
+    # The machine's GCC specs file the root's driver checks by itself: a compile is refused while it
+    # exists (toolroot-jail.py MACHINE_GCC_SPECS; a stand-in path, the machine's is never made).
+    def test_a_machine_gcc_specs_file_refuses_the_compile(self):
+        jail = load('toolroot_jail_specs', ROOT / 'tools/toolroot-bin/toolroot-jail.py')
+        self.assertEqual(jail.MACHINE_GCC_SPECS, ('/usr/lib/gcc/x86_64-linux-gnu/specs',))
+        stand_in = self.dir / 'specs'
+        stand_in.write_text('*cc1:\n-DPLANTED\n', encoding='ascii')
+        root = HOST_RUN.resolve().parent
+        params = ('cc', str(root), str(root / 'usr/bin/x86_64-linux-gnu-gcc-14'), '0', '', str(root / 'usr/bin/x86_64-linux-gnu-readelf'))
+        err = io.StringIO()
+        with mock.patch.object(jail, 'MACHINE_GCC_SPECS', (str(stand_in),)), mock.patch('sys.stderr', err):
+            with self.assertRaises(SystemExit) as exited:
+                jail.exec_cc(params, ['-c', 'x.c'])
+        self.assertNotEqual(exited.exception.code, 0)
+        self.assertIn('the root\'s GCC driver reads it by itself', err.getvalue())
 
     # swtpm runs on this machine from [host-run] (its sealed loader); the guests' copy stays in the
     # guest runtime for the closures.

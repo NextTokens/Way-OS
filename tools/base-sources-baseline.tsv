@@ -136,9 +136,11 @@ tests/way-tools/source_guard_test.py	urlopen	7	mention	B10	fixture
 tests/way-tools/source_guard_test.py	uvt-simplestreams-libvirt	1	mention	B10	fixture
 tests/way-tools/source_guard_test.py	vendor-name	10	mention	B10	fixture
 tests/way-tools/toolroot_closure_test.py	cargo	8	mention	way-hostloader	fixture
+tests/way-tools/toolroot_test.py	cargo	1	mention	way-argvalues	comment
 tests/way-tools/toolroot_test.py	cargo	10	mention	way-debrust	comment
 tests/way-tools/toolroot_test.py	cargo	14	mention	way-debrust	fixture
 tests/way-tools/toolroot_test.py	cargo	2	mention	way-noroute	fixture
+tests/way-tools/toolroot_test.py	cargo	5	mention	way-argvalues	fixture
 tests/way-tools/toolroot_test.py	cargo	5	mention	way-rootv4	fixture
 tests/way-tools/toolroot_test.py	cargo	8	mention	way-tooljail	fixture
 tests/way-tools/toolroot_test.py	rsync	1	mention	way-debcc	guard-text
@@ -235,6 +237,8 @@ tools/toolroot-bin/cargo-kernel	cargo	7	mention	way-debrust	diagnostic
 tools/toolroot-bin/cargo-kernel	rustup	1	mention	way-debrust	comment
 tools/toolroot-bin/rustc	rustup	1	mention	way-debrust	diagnostic
 tools/toolroot-bin/rustc	rustup	4	mention	way-debrust	comment
+tools/toolroot-bin/toolroot-args.py	cargo	1	mention	way-argvalues	comment
+tools/toolroot-bin/toolroot-args.py	cargo	2	mention	way-argvalues	local-operand
 tools/toolroot-bin/toolroot-args.py	cargo	2	mention	way-tooljail	local-operand
 tools/toolroot-bin/toolroot-args.py	cargo	3	mention	way-tooljail	comment
 tools/toolroot-bin/toolroot-args.py	cargo	6	mention	way-tooljail	diagnostic

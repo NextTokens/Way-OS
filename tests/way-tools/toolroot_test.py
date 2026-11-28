@@ -6320,5 +6320,99 @@ class NoMachineRouteTest(unittest.TestCase):
                     self.assertEqual(ran.returncode, 42, (what, ran.stderr[-300:]))
 
 
+class ArgValuesTest(unittest.TestCase):
+    """build_allowed_roots reads a call's arguments with the arities its checkers read them with:
+    the value of another option (-MT, -D, --remap-path-prefix, --cfg, -p, ...) is never taken as an
+    output (-o<path>) and widens no root, and nothing after '--' is the tool's option (review of
+    tmp/way-readconf round 4, R4-3, on main's argument layer). Each separate-value option of every
+    mode is checked with a value spelled -o<victim>/x; live, the wrappers refuse -I and -L of a
+    folder outside the roots with such a value beside them, as they do without it."""
+
+    def setUp(self):
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        self.tmp = tempfile.TemporaryDirectory(prefix='argvalues-', dir=SCRATCH)
+        self.work = Path(self.tmp.name)
+        self.args = load('toolroot_args_av', ROOT / 'tools/toolroot-bin/toolroot-args.py')
+        self.victim = self.work / 'victim'
+        self.victim.mkdir()
+        self.root = os.path.realpath(REAL_ROOT) if REAL_ROOT.exists() else str(self.work / 'root')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def roots(self, args, mode):
+        old = os.getcwd()
+        os.chdir(self.work)
+        try:
+            with mock.patch.dict(os.environ, {'PATH': '/usr/bin:/bin'}, clear=True):
+                return self.args.build_allowed_roots(self.root, mode, list(args))
+        finally:
+            os.chdir(old)
+
+    def test_option_values_are_never_outputs(self):
+        v = os.path.realpath(self.victim)
+        smuggled = f'-o{self.victim}/x'
+        named_outputs = {'cc': {'-o'}, 'rustc': {'-o', '--out-dir'}, 'cargo': {'--target-dir', '--manifest-path'}}
+        for mode, own in named_outputs.items():
+            opts = sorted(self.args.separate_value_options(mode=mode) - own)
+            self.assertTrue(opts, mode)
+            for opt in opts:
+                self.assertNotIn(v, self.roots([opt, smuggled, 'x'], mode=mode), (mode, opt))
+        # Named as the output itself, it is one (by design).
+        self.assertIn(v, self.roots(['-c', '-o', f'{self.victim}/x.o', 'x.c'], mode='cc'))
+        self.assertIn(v, self.roots([smuggled, '-c', 'x.c'], mode='cc'))
+        self.assertIn(v, self.roots(['--out-dir', str(self.victim), 'x.rs'], mode='rustc'))
+        self.assertIn(v, self.roots(['build', '--target-dir', str(self.victim)], mode='cargo'))
+        # After '--' nothing is cargo's (or the tool's).
+        self.assertNotIn(v, self.roots(['test', '--offline', '--', '--target-dir', str(self.victim)], mode='cargo'))
+        self.assertNotIn(v, self.roots(['run', '--offline', '--', '--manifest-path', f'{self.victim}/Cargo.toml'],
+                                       mode='cargo'))
+        self.assertNotIn(v, self.roots(['-c', 'x.c', '--', '-o', f'{self.victim}/x'], mode='cc'))
+        self.assertNotIn(v, self.roots(['x.rs', '--', '--out-dir', str(self.victim)], mode='rustc'))
+
+    def test_separate_value_options_match_the_checkers(self):
+        # Every option the cc checker takes a separate value for is in the table: a call that
+        # names each with a plain value passes the checker's arity (no value read as an operand).
+        cc = self.args.separate_value_options(mode='cc')
+        for opt in ('-MT', '-MQ', '-MF', '-D', '-U', '-x', '-u', '-e', '-l', '-I', '-L', '-include', '-Xlinker'):
+            self.assertIn(opt, cc)
+        rs = self.args.separate_value_options(mode='rustc')
+        for opt in ('--remap-path-prefix', '--cfg', '--check-cfg', '-C', '-L', '--extern', '--crate-name', '-A', '--deny'):
+            self.assertIn(opt, rs)
+        self.assertIn('-p', self.args.separate_value_options(mode='cargo'))
+
+    @unittest.skipUnless((REAL_ROOT / 'usr/bin/x86_64-linux-gnu-gcc-14').is_file(), 'needs the Debian tool root')
+    def test_live_a_smuggled_value_widens_nothing(self):
+        run = self.work / 'run'
+        run.mkdir()
+        (self.victim / 'v.h').write_text('#define V 7\n', encoding='ascii')
+        (run / 'g.c').write_text('#include "v.h"\nint g(void) { return V; }\n', encoding='ascii')
+        (run / 'h.rs').write_text('pub fn one() -> u32 { 1 }\n', encoding='ascii')
+        libdir = self.work / 'libdir'
+        libdir.mkdir()
+        # A made-up checkout: this one would hold the victim (its whole tree is an allowed root).
+        repo = self.work / 'repo'
+        install_toolroot_cc(repo)
+        (repo / 'local').mkdir()
+        (repo / 'local/toolroot-debian').symlink_to(REAL_ROOT.resolve())
+        bindir = repo / 'tools/toolroot-bin'
+        env = {'HOME': os.environ.get('HOME', '/'), 'LC_ALL': 'C', 'PATH': '/usr/bin:/bin'}
+
+        def call(argv):
+            return subprocess.run(['prlimit', '--core=1:1', '--', *argv], env=env, cwd=run, text=True,
+                                  capture_output=True, timeout=300, check=False)
+        cc, rustc = str(bindir / 'cc'), str(bindir / 'rustc')
+        for vector in ([], ['-MD', '-MF', 'dep.d', '-MT', f'-o{self.victim}/x'], ['-D', f'-o{self.victim}/x'],
+                       ['-MQ', f'-o{self.victim}/x']):
+            r = call([cc, *vector, '-I', str(self.victim), '-c', 'g.c', '-o', 'out.o'])
+            self.assertNotEqual(r.returncode, 0, (vector, r.stderr))
+            self.assertIn('outside the selected tool root, tree and build output', r.stderr, vector)
+        for vector in ([], ['--remap-path-prefix', f'-o{libdir}/x=neutral'], ['--cfg', f'-o{libdir}/x']):
+            r = call([rustc, '--crate-type', 'lib', *vector, '-L', f'native={libdir}', '--out-dir', str(run / 'ro'), 'h.rs'])
+            self.assertNotEqual(r.returncode, 0, (vector, r.stderr))
+            self.assertIn('outside the selected tool root, tree and build output', r.stderr, vector)
+        self.assertEqual(sorted(os.listdir(self.victim)), ['v.h'])
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

@@ -495,6 +495,31 @@ def _output_root_of(root, value, is_dir=False):
     return d
 
 
+def separate_value_options(mode):
+    """The options of <mode> whose value is the next argument, as check_args, check_rustc and
+    check_cargo read them (the rest of a call's options take no value or an attached one)."""
+    if mode == 'cc':
+        return CC_SEPARATE_VALUE
+    if mode == 'rustc':
+        return RUSTC_SEPARATE_VALUE | RUSTC_LINT_FLAGS
+    if mode == 'cargo':
+        return CARGO_VALUE_FLAGS
+    return set()
+
+
+# check_args' options that take the next argument as their value.
+CC_SEPARATE_VALUE = {
+    '-o', '-B', '-Xlinker', '-Xassembler', '-Xpreprocessor', '-l', '-MF', '-D', '-U', '-MT', '-MQ', '-x', '-u',
+    '-e', '--sysroot', '-isysroot', '-wrapper', '-fplugin', '-iplugindir', '-specs', '--specs', '--prefix',
+} | set(CC_PATH_OPTIONS)
+# check_rustc's options that take the next argument as their value (and its lint flags).
+RUSTC_SEPARATE_VALUE = {
+    '-o', '--out-dir', '-C', '--codegen', '-L', '--extern', '-l', '--edition', '--crate-name', '--crate-type',
+    '--emit', '--print', '--cfg', '--check-cfg', '--error-format', '--json', '--color', '--cap-lints',
+    '--diagnostic-width', '--remap-path-prefix', '--sysroot', '--target', '-Z',
+}
+
+
 def build_allowed_roots(root, mode, args):
     """Build the allowed path-component base directories: the selected tool root, the
     repository checkout, a validated kernel source tree, and caller-named cwd / output /
@@ -536,16 +561,27 @@ def build_allowed_roots(root, mode, args):
     if os.path.islink(kbuild_src) and os.path.isdir(kbuild_src):
         add(kbuild_src)
 
-    # Include build output roots derived from explicit output arguments in this invocation.
+    # Include build output roots derived from explicit output arguments in this invocation, read
+    # with the arities the checkers below read them with: the value of another option (-MT, -D,
+    # --remap-path-prefix, --cfg, -p, ...) is never an output, whatever it looks like (-o<path>),
+    # and nothing after '--' is this tool's option (cargo hands it to the program or test harness).
+    values = separate_value_options(mode)
     i = 0
     while i < len(args):
         arg = args[i]
         nxt = args[i + 1] if i + 1 < len(args) else None
+        if arg == '--':
+            break
         if mode in ('cc', 'rustc'):
             if arg == '-o' and nxt is not None:
                 add(_output_root_of(root, nxt))
                 i += 2
                 continue
+        if arg in values and not (mode == 'rustc' and arg == '--out-dir') and not (
+                mode == 'cargo' and arg in ('--target-dir', '--manifest-path')):
+            i += 2
+            continue
+        if mode in ('cc', 'rustc'):
             if arg.startswith('-o') and len(arg) > 2:
                 add(_output_root_of(root, arg[2:]))
         if mode == 'rustc':

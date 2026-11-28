@@ -33,6 +33,7 @@ env-split, env-split-quote, flock-wait, toolchain-set, missing-script, locked-mi
 order-base, order-layer, order-image, order-secureboot, order-agentic, order-script,
 order-script-layer.
 """
+import functools
 import os
 import re
 import shlex
@@ -204,12 +205,13 @@ RUN_PY = re.compile(r'[\'"](?:\{[^}\'"]*\}/)?' + SCRIPT_PATH + r'[\'"]')
 # A layer, as a command or a script gives it: `WL_INSTANCE_<KEY>=<name>` (quoted or not, or as the
 # default of a variable: "${WL_PROMPT_LAYER_FROM:-way-prompt-cage}", ${WL_INSTANCE_BASE:-base}) or
 # a variable of that script that holds a name (keep=way-prompt ... WL_INSTANCE_COMMIT="$keep"); in
-# Python, the key given a string (WL_INSTANCE_BASE='way-prompt', 'WL_INSTANCE_BASE': 'x'). A value
-# built at run time ("debpin-$n", $NAME-kept) is no name.
+# Python, the key given a string (WL_INSTANCE_BASE='way-prompt', 'WL_INSTANCE_BASE': 'x',
+# env['WL_INSTANCE_BASE'] = 'x', env.setdefault('WL_INSTANCE_BASE', 'x'); a comparison with == is
+# not one). A value built at run time ("debpin-$n", $NAME-kept) is no name.
 NAME_END = r'(?=["\'}\s;)|&`\\]|$)'
 SH_LAYER = r'(?<![A-Za-z0-9_])WL_INSTANCE_{key}(?:=|:-)["\']?(?:\$\{[A-Za-z_][A-Za-z0-9_]*:-)?' \
            r'([A-Za-z0-9._-]+|\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\})' + NAME_END
-PY_LAYER = r'(?<![A-Za-z0-9_])[\'"]?WL_INSTANCE_{key}[\'"]?\s*[=:]\s*[\'"]([A-Za-z0-9._-]+)[\'"]'
+PY_LAYER = r'(?<![A-Za-z0-9_])[\'"]?WL_INSTANCE_{key}[\'"]?\s*(?:\]\s*)?[=:,]\s*[\'"]([A-Za-z0-9._-]+)[\'"]'
 SH_VALUE = re.compile(r'^\s*(?:export\s+|local\s+|readonly\s+)?([A-Za-z_][A-Za-z0-9_]*)=["\']?([A-Za-z0-9._-]+)["\']?\s*(?:;|$)',
                       re.M)
 
@@ -236,12 +238,14 @@ def scripts(command):
     return found
 
 
+@functools.lru_cache(maxsize=None)
 def lines_of(tree, script):
+    """The lines of a script that are not comments (read once: every step's reading shares them)."""
     try:
         with open(os.path.join(tree, script), encoding='utf-8', errors='replace') as handle:
-            return [line for line in handle if not line.lstrip().startswith('#')]
+            return tuple(line for line in handle if not line.lstrip().startswith('#'))
     except OSError:
-        return []
+        return ()
 
 
 def runs(tree, script):
@@ -251,6 +255,7 @@ def runs(tree, script):
     return [name for name in dict.fromkeys(found) if name != script and os.path.isfile(os.path.join(tree, name))]
 
 
+@functools.lru_cache(maxsize=None)
 def executed(tree, command):
     """Every script a step runs: those of its command, and every one those run, however deep; not
     into a host test (HOST_TEST), which runs stand-ins of what it names."""
@@ -266,7 +271,7 @@ def executed(tree, command):
                     seen.append(name)
                     found.append(name)
         frontier = found
-    return seen
+    return tuple(seen)
 
 
 def text_of(tree, command):
@@ -288,43 +293,59 @@ def text_of(tree, command):
     return '\n'.join(parts), sorted(seen)
 
 
+@functools.lru_cache(maxsize=None)
+def text(tree, script):
+    return ''.join(lines_of(tree, script))
+
+
+@functools.lru_cache(maxsize=None)
+def script_layers(tree, key, script):
+    """The layers (WL_INSTANCE_<key>) one script names, its variables resolved (SH_VALUE)."""
+    body = text(tree, script)
+    if script.endswith('.py'):
+        return tuple(re.findall(PY_LAYER.replace('{key}', key), body))
+    values, found = {}, []
+    for variable, value in SH_VALUE.findall(body):
+        values.setdefault(variable, []).append(value)
+    for value in re.findall(SH_LAYER.replace('{key}', key), body):
+        found.extend(values.get(value.strip('${}'), []) if value.startswith('$') else [value])
+    return tuple(found)
+
+
 def layers(tree, key, command, files):
     """The layers (WL_INSTANCE_<key>: COMMIT made, BASE booted on) the command and the files name."""
     found = [value for value in re.findall(SH_LAYER.replace('{key}', key), command) if not value.startswith('$')]
     for script in files:
-        text = ''.join(lines_of(tree, script))
-        if script.endswith('.py'):
-            found.extend(re.findall(PY_LAYER.replace('{key}', key), text))
-            continue
-        values = {}
-        for variable, value in SH_VALUE.findall(text):
-            values.setdefault(variable, []).append(value)
-        for value in re.findall(SH_LAYER.replace('{key}', key), text):
-            if value.startswith('$'):
-                found.extend(values.get(value.strip('${}'), []))
-            else:
-                found.append(value)
+        found.extend(script_layers(tree, key, script))
     return list(dict.fromkeys(found))
+
+
+@functools.lru_cache(maxsize=None)
+def default_makers(tree, script):
+    """The image makers (IMAGES) a shell script runs for the default output: on a line that does
+    not stage only, the script naming the maker's variable nowhere (a maker given another output
+    is not the default image)."""
+    if script.endswith('.py'):
+        return frozenset()
+    body = text(tree, script)
+    makers = set()
+    for maker, (_, variable) in IMAGES.items():
+        if script == maker or re.search(r'(?<![A-Za-z0-9_])' + variable + r'(?![A-Za-z0-9_])', body):
+            continue
+        if any(maker in RUN_SH.findall(line) and '--stage-only' not in line for line in body.splitlines()):
+            makers.add(maker)
+    return frozenset(makers)
 
 
 def images_made(tree, command, run):
     """The images a step makes: a maker (IMAGES) its command runs without naming the maker's
-    variable, or one a script it runs runs on a line that does not stage only, the script naming
-    the variable nowhere (a maker given another output is not the default image)."""
+    variable, or one a script it runs runs for the default output (default_makers)."""
     made = []
     for maker, (folder, variable) in IMAGES.items():
         if maker in scripts(command) and variable + '=' not in command:
             made.append(folder)
-            continue
-        for script in run:
-            if script == maker or script.endswith('.py'):
-                continue
-            text = ''.join(lines_of(tree, script))
-            if re.search(r'(?<![A-Za-z0-9_])' + variable + r'(?![A-Za-z0-9_])', text):
-                continue
-            if any(maker in RUN_SH.findall(line) and '--stage-only' not in line for line in text.splitlines()):
-                made.append(folder)
-                break
+        elif any(maker in default_makers(tree, script) for script in run):
+            made.append(folder)
     return made
 
 

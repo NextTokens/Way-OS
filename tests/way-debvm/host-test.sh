@@ -56,6 +56,24 @@ for pair in order-base:instance-kernel order-layer:desktop-check order-image:ima
     fi
 done
 
+# ... and a layer in each form a Python script writes it (lists.py PY_LAYER), and not a comparison.
+mkdir -p "$T/pyforms/tests"
+cat > "$T/pyforms/tests/forms.py" <<'FORMS'
+env = dict(os.environ, WL_INSTANCE_BASE='kwarg')
+env = {'WL_INSTANCE_BASE': 'dict'}
+env['WL_INSTANCE_BASE'] = 'item'
+env.setdefault('WL_INSTANCE_BASE', 'default')
+if env['WL_INSTANCE_BASE'] == 'compared':
+    pass
+FORMS
+forms=$(python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import lists
+print(" ".join(lists.layers(sys.argv[2], "BASE", "", ["tests/forms.py"])))' tests/way-debvm "$T/pyforms")
+if [ "$forms" = 'kwarg dict item default' ]; then
+    ok "lists.py reads a layer a Python script gives as a keyword, a dict entry, an item and a default, not a comparison"
+else
+    echo "$forms"; bad "lists.py reads a layer a Python script gives as a keyword, a dict entry, an item and a default, not a comparison"
+fi
+
 # 3. The input checks of tools/debvm/common.sh, on stand-ins.
 (
     . tools/debvm/common.sh

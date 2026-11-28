@@ -1441,6 +1441,20 @@ def check_rustc_link_args(root, tokens, what):
         raise Refused(f'{what} {tok}: linker argument is not on the allowlist')
 
 
+def shim_cc(root, here):
+    """The physical path of the cc shim toolroot-jail.py made for this root and folder, when it
+    verifies; '' otherwise."""
+    import importlib.util
+    try:
+        spec = importlib.util.spec_from_file_location('toolroot_jail_shims', os.path.join(here, 'toolroot-jail.py'))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        shims = mod.shims_verified(os.path.realpath(root), here)
+    except Exception:
+        return ''
+    return os.path.realpath(shims['cc']) if shims else ''
+
+
 def check_codegen(root, value):
     """True allowlist for rustc -C / --codegen keys and values."""
     if not value:
@@ -1449,12 +1463,14 @@ def check_codegen(root, value):
     # rustc reads '_' and '-' in a -C key alike (link_args is link-args).
     key = key.replace('_', '-')
     if key == 'linker':
-        # The one linker accepted is the wrapper's own cc (beside this file), which the wrapper
-        # appends last in any case; cargo-kernel passes it as target linker for clippy's driver.
-        own = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cc'))
-        if not sep or not rest or os.path.realpath(rest) != own:
-            raise Refused(f'-C {value}: the wrapper sets the only linker')
-        return
+        # The one linker accepted is the wrapper's own cc (beside this file), which the jail
+        # appends last in any case, or that cc's shim on the tool root's sh (toolroot-jail.py's
+        # shims_verified: cargo-kernel passes it as target linker for clippy's driver).
+        here = os.path.dirname(os.path.abspath(__file__))
+        own = os.path.realpath(os.path.join(here, 'cc'))
+        if sep and rest and os.path.realpath(rest) in (own, shim_cc(root, os.path.realpath(here))):
+            return
+        raise Refused(f'-C {value}: the wrapper sets the only linker')
     if key in ('linker-flavor', 'link-self-contained', 'linker-features'):
         raise Refused(f'-C {value}: the wrapper links through its cc, which sets the only linker')
     if key == 'ar':

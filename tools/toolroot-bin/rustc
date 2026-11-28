@@ -82,6 +82,7 @@ esac
 # Structural true-allowlist argument check (response files refused, all options/-C keys allowlisted).
 toolroot_python "$here/toolroot-args.py" --rustc "$root" "$@" || exit 1
 
-# Cleared environment allowlist and Landlock EXECUTE jail: tools/toolroot-bin/toolroot-jail.py.
+# Cleared environment allowlist and Landlock EXECUTE jail: tools/toolroot-bin/toolroot-jail.py, which
+# appends the linker last: this folder's cc, run on the tool root's own sh (its shim).
 toolroot_python_exec "$here/toolroot-jail.py" --rustc "$name" "$root" "$driver" "$here" "$is_kernel" -- \
-    --sysroot="$sysroot" "$@" -C linker="$here/cc"
+    --sysroot="$sysroot" "$@"

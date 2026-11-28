@@ -2354,7 +2354,7 @@ class ToolrootCcTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         argv = (self.debian / 'rust-argv').read_text().splitlines()
         self.assertEqual(argv, [f'--sysroot={self.debian}/usr', '--edition=2021', 'main.rs', '-o',
-                                'main', '-C', f'linker={self.wrapper_dir.resolve()}/cc'])
+                                'main', '-C', f"linker={shim_path(self.wrapper_dir, self.debian, 'cc')}"])
         toolchain, root, ldlib, bootstrap = (self.debian / 'rust-env').read_text().splitlines()
         self.assertEqual(toolchain, '')
         self.assertEqual(bootstrap, '')
@@ -2435,7 +2435,10 @@ class ToolrootCcTest(unittest.TestCase):
         own = self.wrapper_dir / 'cc'
         result = self.run_cc('rustc', ['-C', f'linker={own}', 'main.rs', '-o', 'main'], root)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(argv_file.read_text().splitlines()[-1], f'linker={own}')
+        # The caller's is passed on; the jail's own (cc on the root's sh, the shim) comes last.
+        lines = argv_file.read_text().splitlines()
+        self.assertEqual(lines[-2:], ['-C', f"linker={shim_path(self.wrapper_dir, self.debian, 'cc')}"])
+        self.assertIn(f'linker={own}', lines[:-2])
         alias = Path(self.tmp.name) / 'linker-alias'
         alias.mkdir(exist_ok=True)
         other = alias / 'other-cc'
@@ -2511,7 +2514,8 @@ class ToolrootCcTest(unittest.TestCase):
         self.assertIn(f'cargo-kernel: {kbin}/cargo (cargo 9.9.9 (stand-in))', result.stderr)
         self.assertEqual((self.debian / 'kernel-rust/cargo-argv').read_text().splitlines(), ['test', '--offline'])
         rustc, incremental, home, toolchain = (self.debian / 'kernel-rust/cargo-env').read_text().splitlines()
-        self.assertEqual(rustc, f'{self.wrapper_dir.resolve()}/kernel/rustc')
+        # cargo-kernel's RUSTC is kernel/rustc on the tool root's own sh (the jail's shim).
+        self.assertEqual(rustc, shim_path(self.wrapper_dir, self.debian, 'kernel/rustc'))
         self.assertEqual((incremental, toolchain), ('0', ''))
         self.assertTrue(home.startswith(f'{self.repo}/local/tmp/cargo-kernel/home.'), home)
         self.assertEqual((self.debian / 'kernel-rust/cargo-home-state').read_text().strip(), 'empty')
@@ -6412,6 +6416,340 @@ class ArgValuesTest(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0, (vector, r.stderr))
             self.assertIn('outside the selected tool root, tree and build output', r.stderr, vector)
         self.assertEqual(sorted(os.listdir(self.victim)), ['v.h'])
+def shim_path(bin_dir, root, name):
+    """Where toolroot-jail.py of <bin_dir> puts its shim <name> (cc, kernel/rustc) for <root>."""
+    jail = load('toolroot_jail_expect', Path(bin_dir) / 'toolroot-jail.py')
+    return os.path.join(jail.shim_dir(os.path.realpath(root), os.path.realpath(bin_dir))[0], name)
+
+
+def sibling_checkout(test, name):
+    """A made-up checkout in a scratch folder of its own (removed with the test)."""
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    tmp = tempfile.TemporaryDirectory(prefix=f'{name}-', dir=SCRATCH)
+    test.addCleanup(tmp.cleanup)
+    return Path(tmp.name) / name
+
+
+def landlock_abi_live():
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+    return libc.syscall(444, None, ctypes.c_size_t(0), ctypes.c_uint32(1))
+
+
+class ShimTest(unittest.TestCase):
+    """toolroot-jail.py's shims: the cc and kernel rustc wrappers on the tool root's own busybox sh,
+    made once and read-only, a tampered folder refused, the checker's -C linker accepting the
+    verified shim only; and the wrappers' entry points behave the same under busybox ash as under
+    the machine's /bin/sh (the ash matrix)."""
+
+    def setUp(self):
+        if not (REAL_ROOT / 'usr/bin/busybox').is_file() or not (REAL_ROOT / 'usr/bin/x86_64-linux-gnu-gcc-14').is_file():
+            self.skipTest('the Debian tool root is incomplete (run sh tools/fetch-toolroot.sh)')
+        self.repo = sibling_checkout(self, 'shimrepo')
+        install_toolroot_cc(self.repo)
+        (self.repo / 'local').mkdir()
+        (self.repo / 'local/toolroot-debian').symlink_to(REAL_ROOT.resolve())
+        self.bin = self.repo / 'tools/toolroot-bin'
+        self.jail = load('toolroot_jail_shim', self.bin / 'toolroot-jail.py')
+        self.root = os.path.realpath(REAL_ROOT)
+        self.here = os.path.realpath(self.bin)
+        self.work = self.repo.parent / 'work'
+        self.work.mkdir()
+        self.env = {'HOME': os.environ.get('HOME', '/'), 'LC_ALL': 'C', 'PATH': '/usr/bin:/bin',
+                    'TMPDIR': str(self.work)}
+
+    def tearDown(self):
+        shims = self.repo / 'local/tmp/toolroot-shims'
+        if shims.is_dir():
+            for d in [shims, *shims.rglob('*')]:
+                if d.is_dir() and not d.is_symlink():
+                    d.chmod(0o755)
+
+    def test_made_once_read_only_and_tamper_refused(self):
+        shims = {k: h.path for k, h in self.jail.ensure_shims('t', self.root, self.here).items()}
+        self.assertEqual(sorted(shims), ['cc', 'kernel/rustc'])
+        folder = Path(shims['cc']).parent
+        for p in (folder, folder / 'kernel', Path(shims['cc']), Path(shims['kernel/rustc'])):
+            self.assertEqual(p.lstat().st_mode & 0o7777, 0o555, p)
+        text = Path(shims['cc']).read_text(encoding='utf-8')
+        self.assertTrue(text.startswith(f'#!{self.root}/usr/bin/busybox sh\n'), text)
+        self.assertIn(f"sh '{self.here}/cc' \"$@\"", text)
+        self.assertEqual({k: h.path for k, h in self.jail.ensure_shims('t', self.root, self.here).items()}, shims)
+        self.assertEqual([p.name for p in folder.parent.iterdir()], [folder.name])
+        # Tampered: content, then mode; each is refused, never rewritten.
+        cc = Path(shims['cc'])
+        cc.chmod(0o755)
+        folder.chmod(0o755)
+        cc.write_text(text + 'echo extra\n', encoding='utf-8')
+        cc.chmod(0o555)
+        folder.chmod(0o555)
+        buf = io.StringIO()
+        with mock.patch.object(sys, 'stderr', buf), self.assertRaises(SystemExit) as ctx:
+            self.jail.ensure_shims('t', self.root, self.here)
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertIn('does not hold the wrappers\' shims', buf.getvalue())
+        self.assertIn('echo extra', cc.read_text(encoding='utf-8'))
+        cc.chmod(0o755)
+        folder.chmod(0o755)
+        cc.write_text(text, encoding='utf-8')
+        folder.chmod(0o555)
+        self.assertIsNone(self.jail.shims_verified(self.root, self.here))
+
+    def test_a_root_of_slash_keeps_the_wrapper_scripts(self):
+        # The builder guest's own system is the tool root: its /bin/sh runs the wrappers.
+        got = self.jail.wrapper_scripts('t', '/', self.here)
+        self.assertEqual(got, {'cc': f'{self.here}/cc', 'kernel/rustc': f'{self.here}/kernel/rustc'})
+        self.assertFalse((self.repo / 'local/tmp/toolroot-shims').exists())
+
+    def test_checker_takes_the_verified_shim_as_linker_only(self):
+        args = load('toolroot_args_shim', self.bin / 'toolroot-args.py')
+        shims = {k: h.path for k, h in self.jail.ensure_shims('t', self.root, self.here).items()}
+        args.check_codegen(self.root, f'linker={shims["cc"]}')
+        args.check_codegen(self.root, f'linker={self.here}/cc')
+        copy = self.work / 'cc'
+        shutil.copyfile(shims['cc'], copy)
+        copy.chmod(0o555)
+        for bad in (str(copy), f'{self.root}/usr/bin/x86_64-linux-gnu-gcc-14', '/bin/sh'):
+            with self.assertRaises(args.Refused):
+                args.check_codegen(self.root, f'linker={bad}')
+
+    def run_both(self, argv_tail, script='cc', extra=None):
+        """The same call through the machine's /bin/sh and through the shim's busybox sh."""
+        shims = {k: h.path for k, h in self.jail.ensure_shims('t', self.root, self.here).items()}
+        env = dict(self.env, **(extra or {}))
+        out = []
+        for argv in (['/bin/sh', str(self.bin / script), *argv_tail],
+                     [shims['cc' if script == 'cc' else 'kernel/rustc'], *argv_tail]):
+            out.append(subprocess.run(['prlimit', '--core=1:1', '--', *argv], env=env, cwd=self.work,
+                                      text=True, capture_output=True, timeout=300, check=False))
+        return out
+
+    def test_ash_matrix_of_the_wrappers_entry_points(self):
+        (self.work / 'h.c').write_text('int main(void){ return 42; }\n', encoding='ascii')
+        (self.work / 'h.rs').write_text('fn main(){ std::process::exit(42); }\n', encoding='ascii')
+        for label, tail, script, extra in (
+                ('resolve', ['--way-resolve'], 'cc', None),
+                ('static link', ['-static', '-o', 'hs', 'h.c'], 'cc', None),
+                ('host link refused', ['-o', 'hx', 'h.c'], 'cc', {'WL_HOST_LINK': '1'}),
+                ('sanitizer refused', ['-fsanitize=thread', '-o', 'ht', 'h.c'], 'cc', None),
+                ('machine path refused', ['-I', '/usr/include', '-c', '-o', 'hi.o', 'h.c'], 'cc', None),
+                ('chain guard', ['-c', '-o', 'hg.o', 'h.c'], 'cc', {'WL_TOOLROOT_BIN_ACTIVE': 'cc'}),
+                ('kernel rustc resolve', ['--way-resolve'], 'rustc-kernel', None),
+                ('kernel rustc static', ['-C', 'target-feature=+crt-static', '-o', 'hr', 'h.rs'], 'rustc-kernel', None),
+                ('kernel rustc toolchain refused', ['+stable', '--version'], 'rustc-kernel', None)):
+            dash, ash = self.run_both(tail, script, extra)
+            self.assertEqual((dash.returncode, dash.stdout, dash.stderr), (ash.returncode, ash.stdout, ash.stderr),
+                             label)
+            if label in ('resolve', 'static link', 'kernel rustc resolve', 'kernel rustc static'):
+                self.assertEqual(ash.returncode, 0, (label, ash.stderr))
+            else:
+                self.assertNotEqual(ash.returncode, 0, label)
+        ran = subprocess.run([str(self.work / 'hs')], check=False, timeout=60)
+        self.assertEqual(ran.returncode, 42)
+
+
+class DecisionTwentyThreeTest(unittest.TestCase):
+    """Decision 23: nothing of the machine's userland in the rustc and cargo-kernel exec chains.
+    The jails' execution lists name the tool root, the verified shims and (cargo-kernel) the target
+    only: never /bin/sh or the machine's loader. Live: a build script that tries the machine's
+    /bin/sh and a machine program is refused, the cc it finds on PATH is the shim and compiles, and
+    the build script and test program are static (no program interpreter). The shims fail closed
+    (one refusal line, no traceback, no hang) when their folder is a link, unreadable (mode 0000),
+    holds a FIFO in a shim's place, or a shim is replaced in place between its check and its rule."""
+
+    def setUp(self):
+        if not (REAL_ROOT / 'usr/bin/busybox').is_file() or not (REAL_ROOT / 'usr/bin/x86_64-linux-gnu-gcc-14').is_file():
+            self.skipTest('the Debian tool root is incomplete (run sh tools/fetch-toolroot.sh)')
+        self.repo = sibling_checkout(self, 'd23repo')
+        install_toolroot_cc(self.repo)
+        (self.repo / 'local').mkdir()
+        (self.repo / 'local/toolroot-debian').symlink_to(REAL_ROOT.resolve())
+        self.bin = self.repo / 'tools/toolroot-bin'
+        self.jail = load('toolroot_jail_d23', self.bin / 'toolroot-jail.py')
+        self.root = os.path.realpath(REAL_ROOT)
+        self.here = os.path.realpath(self.bin)
+        self.work = self.repo.parent / 'work'
+        self.work.mkdir()
+
+    def tearDown(self):
+        for d in [self.repo, *self.repo.rglob('*')] if self.repo.exists() else []:
+            if d.is_dir() and not d.is_symlink():
+                d.chmod(0o755)
+
+    def captured_allow(self, fn, params, args, env=None):
+        """The execution list a jail would install (apply_landlock and exec stubbed)."""
+        got = {}
+
+        class Done(Exception):
+            pass
+
+        def fake_apply(prefix, allow):
+            got['allow'] = list(allow)
+
+        def fake_exec(prefix, program, a, e):
+            got['env'], got['args'] = e, a
+            raise Done()
+        with mock.patch.object(self.jail, 'apply_landlock', fake_apply), \
+                mock.patch.object(self.jail, 'exec_confined', fake_exec), \
+                mock.patch.dict(os.environ, env or {}):
+            try:
+                fn(params, args)
+            except Done:
+                pass
+        return got
+
+    def test_the_execution_lists_name_nothing_of_the_machine(self):
+        ld = [os.path.realpath(p) for p in ('/lib64/ld-linux-x86-64.so.2', '/bin/sh', '/usr/bin/dash')
+              if os.path.exists(p)]
+        r = self.captured_allow(self.jail.exec_rustc, ['rustc', self.root, os.path.join(self.root, 'usr/bin/rustc'),
+                                                       self.here, '0'],
+                                ['--version'])
+        t = self.work / 'target'
+        k = self.captured_allow(self.jail.exec_cargo_kernel,
+                                [self.root, f'{self.root}/kernel-rust/usr/bin/cargo', self.here,
+                                 str(self.repo / 'local/tmp/cargo-kernel/home'), str(t)], ['build', '--offline'])
+        for label, got, n_shims in (('rustc', r, 1), ('cargo-kernel', k, 2)):
+            allow = got['allow']
+            shims = [a for a in allow if isinstance(a, self.jail.HeldFile)]
+            self.assertEqual(len(shims), n_shims, (label, allow))
+            for a in allow:
+                p = a.path if isinstance(a, self.jail.HeldFile) else os.path.realpath(a)
+                self.assertNotIn(p, ld, (label, p))
+                self.assertTrue(p == self.root or p.startswith(self.root + '/') or p.startswith(self.jail.SHIM_PARENT + '/')
+                                or p == os.path.realpath(t), (label, p))
+        self.assertEqual(r['args'][-2:], ['-C', f'linker={shims_cc(self)}'])
+        env = k['env']
+        self.assertEqual(env['RUSTC'], os.path.join(os.path.dirname(shims_cc(self)), 'kernel/rustc'))
+        self.assertEqual(env['CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER'], shims_cc(self))
+        self.assertEqual(env['PATH'].split(':')[1], os.path.dirname(shims_cc(self)))
+        self.assertEqual(env['CARGO_ENCODED_RUSTFLAGS'], '-Ctarget-feature=+crt-static')
+        self.assertEqual(env['CARGO_ENCODED_RUSTDOCFLAGS'], '-Ctarget-feature=+crt-static')
+        # The rustc wrapper no longer appends a linker of its own: the jail's is the last.
+        self.assertNotIn('linker=', (self.bin / 'rustc').read_text(encoding='utf-8').split('toolroot-jail.py')[-1])
+
+    def test_live_build_script_finds_no_machine_shell_and_is_static(self):
+        if landlock_abi_live() < 1 or not (REAL_ROOT / 'kernel-rust/usr/bin/cargo').is_file():
+            self.skipTest('needs Landlock and the kernel-rust section')
+        c = self.repo / 'hosttests/d23probe'
+        (c / 'src').mkdir(parents=True)
+        (c / 'Cargo.toml').write_text('[package]\nname = "d23probe"\nversion = "0.1.0"\nedition = "2021"\n'
+                                      'build = "build.rs"\n\n[workspace]\n', encoding='ascii')
+        (c / 'Cargo.lock').write_text('# This file is automatically @generated by Cargo.\n# It is not intended for '
+                                      'manual editing.\nversion = 4\n\n[[package]]\nname = "d23probe"\nversion = "0.1.0"\n',
+                                      encoding='ascii')
+        (c / 'build.rs').write_text(
+            'use std::{env, fs, path::PathBuf, process::Command};\n'
+            'fn main() {\n'
+            '    let out = PathBuf::from(env::var("OUT_DIR").unwrap());\n'
+            '    fs::write(out.join("p.c"), "int p(void) { return 7; }\\n").unwrap();\n'
+            '    for (label, prog, args) in [("SH", "/bin/sh", vec!["-c", "true"]), ("ENV", "/usr/bin/env", vec!["true"]),\n'
+            '                                ("CC", "cc", vec!["-c", "-o"])] {\n'
+            '        let mut cmd = Command::new(prog);\n'
+            '        cmd.args(&args);\n'
+            '        if label == "CC" { cmd.arg(out.join("p.o")).arg(out.join("p.c")); }\n'
+            '        match cmd.output() {\n'
+            '            Ok(o) => println!("cargo:warning=D23 {label} status {:?}", o.status.code()),\n'
+            '            Err(e) => println!("cargo:warning=D23 {label} error {:?}", e.raw_os_error()),\n'
+            '        }\n'
+            '    }\n'
+            '}\n', encoding='ascii')
+        (c / 'src/main.rs').write_text('fn main() {}\n#[test]\nfn runs() { assert_eq!(1 + 1, 2); }\n', encoding='ascii')
+        t = self.repo / 'local/build/t'
+        env = {'HOME': os.environ.get('HOME', '/'), 'LC_ALL': 'C', 'PATH': '/usr/bin:/bin'}
+        res = subprocess.run(['prlimit', '--core=1:1', '--', str(self.bin / 'cargo-kernel'), 'test', '--offline',
+                              '--manifest-path', str(c / 'Cargo.toml'), '--target-dir', str(t)],
+                             env=env, cwd=self.work, text=True, capture_output=True, timeout=600, check=False)
+        out = res.stdout + res.stderr
+        self.assertEqual(res.returncode, 0, out[-3000:])
+        import errno as _e
+        self.assertIn(f'D23 SH error Some({_e.EACCES})', out)
+        self.assertIn(f'D23 ENV error Some({_e.EACCES})', out)
+        self.assertIn('D23 CC status Some(0)', out)
+        self.assertIn('test runs ... ok', out)
+        readelf = REAL_ROOT / 'usr/bin/x86_64-linux-gnu-readelf'
+        progs = [p for p in list(t.glob('debug/build/d23probe-*/build-script-build')) + list(t.glob('debug/deps/d23probe-*'))
+                 if p.is_file() and os.access(p, os.X_OK) and not p.suffix]
+        self.assertGreaterEqual(len(progs), 2, progs)
+        for p in progs:
+            hdr = subprocess.run([str(readelf), '-l', str(p)], text=True, capture_output=True, check=True).stdout
+            self.assertNotIn('INTERP', hdr, p)
+
+    def test_shims_fail_closed(self):
+        def refused(fn, *a):
+            buf = io.StringIO()
+            with mock.patch.object(sys, 'stderr', buf), self.assertRaises(SystemExit) as ctx:
+                fn(*a)
+            self.assertEqual(ctx.exception.code, 1)
+            self.assertNotIn('Traceback', buf.getvalue())
+            return buf.getvalue()
+        shims = self.jail.ensure_shims('t', self.root, self.here)
+        folder = Path(shims['cc'].path).parent
+        sp = Path(self.jail.SHIM_PARENT)
+        # Unreadable (mode 0000: Landlock does not confine chmod): one refusal line.
+        sp.chmod(0)
+        try:
+            self.assertIn('refused', refused(self.jail.ensure_shims, 't', self.root, self.here))
+        finally:
+            sp.chmod(0o755)
+        # A FIFO in a shim's place: no hang, no shim.
+        folder.chmod(0o755)
+        cc = folder / 'cc'
+        cc.chmod(0o755)
+        text = cc.read_bytes()
+        cc.unlink()
+        os.mkfifo(cc, 0o555)
+        folder.chmod(0o555)
+        self.assertIsNone(self.jail.held_shims(self.root, self.here))
+        self.assertIn('does not hold the wrappers', refused(self.jail.ensure_shims, 't', self.root, self.here))
+        folder.chmod(0o755)
+        cc.unlink()
+        cc.write_bytes(text)
+        cc.chmod(0o555)
+        folder.chmod(0o555)
+        self.assertIsNotNone(self.jail.held_shims(self.root, self.here))
+        # The shims' folder a link to a folder of byte-identical shims: refused.
+        att = self.work / 'att'
+        os.rename(sp, att)
+        sp.symlink_to(att)
+        try:
+            self.assertIsNone(self.jail.held_shims(self.root, self.here))
+            self.assertIn('refused', refused(self.jail.ensure_shims, 't', self.root, self.here))
+        finally:
+            sp.unlink()
+            os.rename(att, sp)
+        # A shim replaced in place after its check: its rule is the checked descriptor's (in a child).
+        if landlock_abi_live() >= 1:
+            held = self.jail.ensure_shims('t', self.root, self.here)
+            folder.chmod(0o755)
+            cc.chmod(0o755)
+            cc.unlink()
+            cc.write_text('#!/bin/sh\necho TAMPERED\n', encoding='ascii')
+            cc.chmod(0o555)
+            folder.chmod(0o555)
+            pid = os.fork()
+            if pid == 0:
+                code = 9
+                try:
+                    with mock.patch.object(sys, 'stderr', io.StringIO()):
+                        try:
+                            self.jail.apply_landlock('t', [self.root, held['cc']])
+                            code = 0
+                        except SystemExit:
+                            code = 1
+                finally:
+                    os._exit(code)
+            _, status = os.waitpid(pid, 0)
+            self.assertEqual(os.WEXITSTATUS(status), 1)
+            folder.chmod(0o755)
+            cc.unlink()
+            cc.write_bytes(text)
+            cc.chmod(0o555)
+            folder.chmod(0o555)
+
+
+def shims_cc(test):
+    return test.jail.shims_verified(test.root, test.here)['cc']
 
 
 if __name__ == '__main__':

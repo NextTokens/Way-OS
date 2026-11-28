@@ -22,23 +22,30 @@ through its own Debian loader) with:
        EXECUTE beneath the selected root ONLY: a program of the root that names the machine's
        loader (/lib64/ld-linux-x86-64.so.2) cannot start there, as the kernel opens a program's
        loader for execution too (exec_confined says so and fails).
-     - Honest scope: the rustc and cargo-kernel jails still allow the machine's loader and
-       /bin/sh, because they start the machine's /bin/sh (the interpreter of the cc and rustc
-       wrapper scripts; builtins only, external exec blocked by Landlock) and, for cargo-kernel,
-       build scripts and test programs linked by the root's compiler, whose loader is the guest's
-       standard /lib64/ld-linux-x86-64.so.2, the machine's here. A writable EXECUTE-allowed
-       target_dir allows copying a readable host binary into OUT_DIR while READ stays open;
-       argument allowlists in toolroot-args.py are best-effort invocation-time defence in depth
-       binding wrapper calls only (a jailed build script may run any program inside the root
-       directly with any arguments); READ-class paths are not guaranteed closed by the argument
-       layer (header search symlinks, #include "/usr/include/...", build.rs reading host files, a
-       literal copy of a real host archive in -L, a concurrent writer altering a file after check
-       time, or unchecked path forms); host-run's python3.13 inside the tool root remains
-       EXECUTE-allowed. Confining READ to the root, tree, output and tmp is a separate unit.
+     - The rustc and cargo-kernel jails allow nothing of the machine either (decision 23): the
+       wrapper scripts they start (rustc's linker cc; cargo's RUSTC and target linker, and the cc
+       a build script finds on PATH) run as shims on the tool root's own static busybox sh, under
+       <checkout>/local/tmp/toolroot-shims/<digest>: made once and read-only by descriptor (the
+       folder walked from the checkout without a link), verified byte for byte through the
+       descriptors their EXECUTE rules are added from, refused when they differ. cargo-kernel's
+       build scripts and test programs are linked static (+crt-static), so they need no loader
+       and no library of the machine. Not /bin/sh, not the machine's loader. A root of / (the
+       builder guest, whose own Debian system is the tool root) keeps the wrapper scripts on its
+       /bin/sh and dynamic host outputs.
+     - Honest scope: a writable EXECUTE-allowed target_dir allows copying a readable host binary
+       into OUT_DIR while READ stays open; argument allowlists in toolroot-args.py are
+       best-effort invocation-time defence in depth binding wrapper calls only (a jailed build
+       script may run any program inside the root directly with any arguments); READ-class paths
+       are not guaranteed closed by the argument layer (header search symlinks, #include
+       "/usr/include/...", build.rs reading host files, a literal copy of a real host archive in
+       -L, a concurrent writer altering a file after check time, or unchecked path forms);
+       host-run's python3.13 inside the tool root remains EXECUTE-allowed. Confining READ to the
+       root, tree, output and tmp is a separate unit.
 """
 import ctypes
 import os
 import re
+import stat
 import sys
 
 MACHINE = ('/usr', '/lib', '/lib32', '/lib64', '/libx32', '/opt', '/etc')
@@ -260,6 +267,17 @@ def apply_landlock(prefix, allow_exec_paths):
         for raw in allow_exec_paths:
             if not raw:
                 continue
+            if isinstance(raw, HeldFile):
+                # A verified shim: its rule comes from the descriptor its bytes were checked through,
+                # and only while it is still where it was checked (a file put at its path since is
+                # another object and gets no rule).
+                if fd_path(raw.fd) != raw.path:
+                    die(prefix, f'{raw.path} moved or was replaced between its check and its rule: refused')
+                rule = PathBeneathAttr(LANDLOCK_ACCESS_FS_EXECUTE, raw.fd)
+                if libc.syscall(SYS_LANDLOCK_ADD_RULE, ctypes.c_int(ruleset_fd),
+                                ctypes.c_int(LANDLOCK_RULE_PATH_BENEATH), ctypes.byref(rule), ctypes.c_uint32(0)) != 0:
+                    die(prefix, f'landlock_add_rule({raw.path}) failed: {os.strerror(ctypes.get_errno())}')
+                continue
             real = os.path.realpath(raw)
             if real in seen or not os.path.exists(real):
                 continue
@@ -285,6 +303,295 @@ def apply_landlock(prefix, allow_exec_paths):
         os.close(ruleset_fd)
 
 
+# The wrapper scripts a jailed rustc and cargo-kernel start (rustc's linker cc; cargo's RUSTC and
+# target linker) run on the tool root's own static busybox sh, never the machine's /bin/sh: shims
+# under <checkout>/local/tmp/toolroot-shims/<digest>, made once and read-only, by descriptor (the
+# folder walked from the checkout without a link, every mkdir, write, chmod and rename against held
+# folders), and verified through the descriptors their EXECUTE rules are added from.
+DIR_FLAGS = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+SHIM_PARENT = os.path.join(REPO_TREE, 'local/tmp/toolroot-shims')
+
+
+class HeldFile:
+    """A file held open once verified: <path> is where /proc/self/fd says the descriptor is. Its
+    Landlock rule is added from this descriptor (apply_landlock), so a file put at the same path
+    after the check is another object and gets no rule."""
+
+    def __init__(self, fd, path):
+        self.fd = fd
+        self.path = path
+
+    def close(self):
+        if self.fd >= 0:
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+            self.fd = -1
+
+
+def fd_path(fd):
+    """Where the descriptor is ('' when /proc cannot say)."""
+    try:
+        return os.readlink(f'/proc/self/fd/{fd}')
+    except OSError:
+        return ''
+
+
+def _walk_open(path):
+    """The folder at the physical path <path> opened from / one component at a time, never through a
+    link: a descriptor, or None."""
+    if not path.startswith('/') or os.path.normpath(path) != path or path.startswith('//'):
+        return None
+    try:
+        fd = os.open('/', DIR_FLAGS)
+    except OSError:
+        return None
+    for part in [p for p in path.split('/') if p]:
+        try:
+            nxt = os.open(part, DIR_FLAGS, dir_fd=fd)
+        except OSError:
+            os.close(fd)
+            return None
+        os.close(fd)
+        fd = nxt
+    if fd_path(fd) != path:
+        os.close(fd)
+        return None
+    return fd
+
+
+def shims_folder(prefix):
+    """<checkout>/local/tmp/toolroot-shims walked from the checkout without a link (made where
+    missing, against its held parent): its descriptor."""
+    fd = _walk_open(REPO_TREE)
+    if fd is None:
+        die(prefix, f'the checkout {REPO_TREE} is not a physical folder: refused')
+    try:
+        for part in ('local', 'tmp', 'toolroot-shims'):
+            try:
+                nxt = os.open(part, DIR_FLAGS, dir_fd=fd)
+            except FileNotFoundError:
+                try:
+                    os.mkdir(part, 0o755, dir_fd=fd)
+                except FileExistsError:
+                    pass
+                nxt = os.open(part, DIR_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+    except OSError as exc:
+        os.close(fd)
+        die(prefix, f'the shims\' folder {SHIM_PARENT}: a link, not a folder or not usable ({exc.strerror}): refused')
+    if fd_path(fd) != SHIM_PARENT:
+        os.close(fd)
+        die(prefix, f'the shims\' folder is not at {SHIM_PARENT}: refused')
+    return fd
+
+
+def _sh_quote(text):
+    return "'" + text.replace("'", "'\\''") + "'"
+
+
+def shim_texts(root_phys, here_phys):
+    """The wrapper scripts a jailed run starts (rustc's linker cc; cargo-kernel's RUSTC, named rustc as
+    clippy's driver needs), each as a script on the tool root's own static busybox sh instead of
+    the machine's /bin/sh: {name: text}."""
+    busybox = os.path.join(root_phys, 'usr/bin/busybox')
+    head = f'#!{busybox} sh\n# Made by tools/toolroot-bin/toolroot-jail.py: a wrapper on the tool root\'s sh.\n'
+    run = f'exec {_sh_quote(busybox)} sh'
+    return {
+        'cc': f'{head}{run} {_sh_quote(os.path.join(here_phys, "cc"))} "$@"\n',
+        'kernel/rustc': (f'{head}WL_TOOLROOT_RUST_KERNEL=1\nexport WL_TOOLROOT_RUST_KERNEL\n'
+                         f'{run} {_sh_quote(os.path.join(here_phys, "rustc"))} "$@"\n'),
+    }
+
+
+def _fnv1a(data, basis):
+    h = basis
+    for byte in data:
+        h = ((h ^ byte) * 0x100000001b3) & 0xffffffffffffffff
+    return h
+
+
+def shim_dir(root_phys, here_phys):
+    """The shim folder's name is a digest of its texts (FNV-1a, two 64-bit bases: a name, not a
+    seal; what the folder holds is compared byte for byte). No hashlib here: on host-run's
+    python3.13 it loads a crypto library the section does not carry."""
+    texts = shim_texts(root_phys, here_phys)
+    data = b''.join(name.encode() + b'\0' + texts[name].encode('utf-8', 'surrogateescape') + b'\0'
+                    for name in sorted(texts))
+    name = '%016x%016x' % (_fnv1a(data, 0xcbf29ce484222325), _fnv1a(data, 0x84222325cbf29ce4))
+    return os.path.join(SHIM_PARENT, name), texts
+
+
+def held_shims(root_phys, here_phys):
+    """The shims of (root, wrappers' folder), the folder walked from the checkout without a link and
+    each file opened O_NOFOLLOW|O_NONBLOCK below its held folder and verified THROUGH that descriptor
+    (a regular file of this user's, 0555, exactly shim_texts' bytes; folders this user's and 0555):
+    {name: HeldFile}, else None. Never blocks (a FIFO in a shim's place is no regular file)."""
+    final, texts = shim_dir(root_phys, here_phys)
+    uid = os.getuid()
+    top = _walk_open(final)
+    if top is None:
+        return None
+    kfd = None
+    out = {}
+    try:
+        try:
+            kfd = os.open('kernel', DIR_FLAGS, dir_fd=top)
+            for d in (top, kfd):
+                st = os.fstat(d)
+                if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid or stat.S_IMODE(st.st_mode) != 0o555:
+                    return None
+        except OSError:
+            return None
+        for name, text in texts.items():
+            dfd, base = (kfd, name.split('/', 1)[1]) if name.startswith('kernel/') else (top, name)
+            try:
+                fd = os.open(base, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dfd)
+            except OSError:
+                return None
+            held = HeldFile(fd, fd_path(fd))
+            try:
+                st = os.fstat(fd)
+                ok = stat.S_ISREG(st.st_mode) and st.st_uid == uid and stat.S_IMODE(st.st_mode) == 0o555
+                want = text.encode('utf-8', 'surrogateescape')
+                data = b''
+                while ok and len(data) <= len(want):
+                    chunk = os.read(fd, 65536)
+                    if not chunk:
+                        break
+                    data += chunk
+            except OSError:
+                ok = False
+            if not ok or data != want or held.path != os.path.join(final, name):
+                held.close()
+                return None
+            out[name] = held
+        return out
+    finally:
+        if kfd is not None:
+            os.close(kfd)
+        os.close(top)
+        if len(out) != len(texts):
+            for h in out.values():
+                h.close()
+
+
+def shims_verified(root_phys, here_phys):
+    """held_shims' paths ({name: path}), or None (toolroot-args.py's linker rule takes the verified
+    cc shim by its path)."""
+    shims = held_shims(root_phys, here_phys)
+    if shims is None:
+        return None
+    for h in shims.values():
+        h.close()
+    return {name: h.path for name, h in shims.items()}
+
+
+def _remove_tree_at(dir_fd, name):
+    """Remove <name> below the held folder <dir_fd> by descriptor, a link removed as a link."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return
+    except OSError:
+        os.unlink(name, dir_fd=dir_fd)
+        return
+    try:
+        os.chmod(fd, 0o700)
+        for entry in list(os.scandir(fd)):
+            if entry.is_dir(follow_symlinks=False):
+                _remove_tree_at(fd, entry.name)
+            else:
+                os.unlink(entry.name, dir_fd=fd)
+    finally:
+        os.close(fd)
+    os.rmdir(name, dir_fd=dir_fd)
+
+
+def wrapper_scripts(prefix, root_phys, here_phys):
+    """The cc and kernel/rustc a jailed run starts: the shims (HeldFile), or for a root of / (the
+    builder guest, whose own system is the tool root and runs /bin/sh) the wrapper scripts
+    themselves (their paths)."""
+    if root_phys == '/':
+        return {'cc': os.path.join(here_phys, 'cc'), 'kernel/rustc': os.path.join(here_phys, 'kernel/rustc')}
+    return ensure_shims(prefix, root_phys, here_phys)
+
+
+def shim_path(shim):
+    return shim.path if isinstance(shim, HeldFile) else shim
+
+
+def ensure_shims(prefix, root_phys, here_phys):
+    """Make (once, atomically: a folder written whole, then renamed into place, against held
+    folders) and verify the shims of shim_texts under local/tmp/toolroot-shims/<digest>: {name:
+    HeldFile}. A folder that exists but does not verify is refused, never rewritten; every error is
+    one refusal line."""
+    busybox = require_inside(prefix, root_phys, os.path.join(root_phys, 'usr/bin/busybox'), 'busybox')
+    if not os.path.isfile(busybox) or not os.access(busybox, os.X_OK):
+        die(prefix, f'the tool root\'s busybox {busybox} is not an executable file: refused')
+    if any(c.isspace() for c in busybox) or len(busybox) > 200:
+        die(prefix, f'the tool root\'s busybox path {busybox!r} cannot be a script interpreter: refused')
+    if root_phys == '/':
+        die(prefix, 'a root of / has no shims')
+    final, texts = shim_dir(root_phys, here_phys)
+    shims = held_shims(root_phys, here_phys)
+    if shims is not None:
+        return shims
+    parent = shims_folder(prefix)
+    try:
+        try:
+            os.lstat(os.path.basename(final), dir_fd=parent)
+            present = True
+        except FileNotFoundError:
+            present = False
+        if not present:
+            tmp = '.new-' + os.urandom(8).hex()
+            made = False
+            try:
+                os.mkdir(tmp, 0o755, dir_fd=parent)
+                made = True
+                tfd = os.open(tmp, DIR_FLAGS, dir_fd=parent)
+                try:
+                    os.mkdir('kernel', 0o755, dir_fd=tfd)
+                    kfd = os.open('kernel', DIR_FLAGS, dir_fd=tfd)
+                    try:
+                        for name, text in texts.items():
+                            dfd, base = (kfd, name.split('/', 1)[1]) if name.startswith('kernel/') else (tfd, name)
+                            fd = os.open(base, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                                         0o755, dir_fd=dfd)
+                            with os.fdopen(fd, 'wb') as f:
+                                f.write(text.encode('utf-8', 'surrogateescape'))
+                            os.chmod(base, 0o555, dir_fd=dfd)
+                    finally:
+                        os.close(kfd)
+                    os.chmod('kernel', 0o555, dir_fd=tfd)
+                finally:
+                    os.close(tfd)
+                os.chmod(tmp, 0o555, dir_fd=parent)
+                try:
+                    os.rename(tmp, os.path.basename(final), src_dir_fd=parent, dst_dir_fd=parent)
+                    made = False
+                except OSError:
+                    pass  # another run made it first: verified below
+            finally:
+                if made:
+                    try:
+                        _remove_tree_at(parent, tmp)
+                    except OSError:
+                        pass
+    except OSError as exc:
+        die(prefix, f'cannot make the shims in {SHIM_PARENT} ({exc.strerror}): refused')
+    finally:
+        os.close(parent)
+    shims = held_shims(root_phys, here_phys)
+    if shims is None:
+        die(prefix, f'the shim folder {final} does not hold the wrappers\' shims (or is not this '
+                    'user\'s, read-only): refused')
+    return shims
+
+
 def exec_confined(prefix, program, args, env):
     """execve() under the installed Landlock domain; a refusal (a program whose loader lies
     outside the allowed folders: EACCES) is one stderr line and status 126, never a traceback."""
@@ -293,13 +600,6 @@ def exec_confined(prefix, program, args, env):
     except OSError as exc:
         die(prefix, f'exec {program}: {exc.strerror}: refused (a program of the tool root runs '
                     "only on the root's own loader: run sh tools/fetch-toolroot.sh)", status=126)
-
-
-def host_ld_so():
-    for candidate in ('/lib64/ld-linux-x86-64.so.2', '/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2'):
-        if os.path.exists(candidate):
-            return os.path.realpath(candidate)
-    return None
 
 
 def base_env(prefix, root_phys):
@@ -332,9 +632,9 @@ def host_loader_env(root_phys, env):
     """The character set modules of a run whose every program is the root's (the C compiler and
     what it starts, ar): GCONV_PATH names <root>/host-loader's gconv folder. Without it the root's
     C library has only the character sets it builds in (its built-in module folder and cache name
-    no file: tools/toolroot-loader.py), so cc -finput-charset=ISO-8859-1 would find no module. Not
-    for rustc or cargo-kernel: they start the machine's /bin/sh and cargo's build scripts, which
-    must not load Debian's modules into the machine's C library. A root of / is left alone."""
+    no file: tools/toolroot-loader.py), so cc -finput-charset=ISO-8859-1 would find no module. Set
+    by the cc and ar jails; rustc and cargo-kernel reach the root's C compiler only through the cc
+    shim, whose own jail sets it. A root of / is left alone."""
     if root_phys == '/':
         return
     gconv = os.path.join(root_phys, 'host-loader/usr/lib/x86_64-linux-gnu/gconv')
@@ -471,7 +771,6 @@ def exec_rustc(params, args):
     verify_host_run_maps(prefix, root_phys)
     here_phys = os.path.realpath(here)
     driver_phys = require_inside(prefix, root_phys, driver, 'Rust compiler')
-    cc_wrapper = os.path.realpath(os.path.join(here_phys, 'cc'))
     env = base_env(prefix, root_phys)
     if is_kernel == '1':
         env['PATH'] = f'{root_phys}/kernel-rust/usr/bin:{root_phys}/usr/bin'
@@ -522,9 +821,11 @@ def exec_rustc(params, args):
                 and not inside(cand, root_phys) and not machine_path(root_phys, cand)
                 and os.path.isdir(cand) and os.access(cand, os.W_OK)):
             env['TMPDIR'] = cand
-    # Wrappers run host-run's python3.13 inside root_phys, so /usr/bin/python3 is NOT allowed.
-    # The machine's loader stays for /bin/sh, the cc wrapper script's interpreter.
-    allow = [root_phys, host_ld_so(), '/bin/sh', cc_wrapper]
+    # The linker is the cc wrapper on the root's own busybox sh (a shim), appended last: nothing of
+    # the machine is EXECUTE-allowed, not /bin/sh and not the machine's loader.
+    shims = wrapper_scripts(prefix, root_phys, here_phys)
+    allow = [root_phys, shims['cc']]
+    args = [*args, '-C', f'linker={shim_path(shims["cc"])}']
     apply_landlock(prefix, allow)
     exec_confined(prefix, driver_phys, args, env)
 
@@ -588,15 +889,18 @@ def exec_cargo_kernel(params, args):
     prog_phys = require_inside(prefix, root_phys, program, 'kernel Rust tool')
     kbin = f'{root_phys}/kernel-rust/usr/bin'
     env = base_env(prefix, root_phys)
-    env['PATH'] = f'{kbin}:{here_phys}:{root_phys}/usr/bin'
+    shims = wrapper_scripts(prefix, root_phys, here_phys)
+    # PATH's wrapper folder is the shims' (cc on the root's sh), not tools/toolroot-bin, whose
+    # scripts name the machine's /bin/sh.
+    env['PATH'] = f'{kbin}:{os.path.dirname(shim_path(shims["cc"]))}:{root_phys}/usr/bin'
     env['LD_LIBRARY_PATH'] = (
         f'{root_phys}/kernel-rust/usr/lib/x86_64-linux-gnu:{root_phys}/usr/lib/x86_64-linux-gnu'
     )
     env['CARGO_HOME'] = cargo_home
-    env['RUSTC'] = f'{here_phys}/kernel/rustc'
+    env['RUSTC'] = shim_path(shims['kernel/rustc'])
     env['RUSTDOC'] = f'{kbin}/rustdoc'
     env['CARGO_INCREMENTAL'] = '0'
-    env['CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER'] = f'{here_phys}/cc'
+    env['CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER'] = shim_path(shims['cc'])
     env['WL_TOOLROOT'] = root_phys
     active = os.environ.get('WL_TOOLROOT_BIN_ACTIVE')
     if active:
@@ -620,15 +924,15 @@ def exec_cargo_kernel(params, args):
         if machine_path(root_phys, ksrc):
             die(prefix, f'WL_KERNEL_SRC {ksrc} resolves into a machine folder: refused')
         env['WL_KERNEL_SRC'] = ksrc
-    # Wrappers run host-run's python3.13 inside root_phys, so /usr/bin/python3 is NOT allowed.
-    # The machine's loader stays for /bin/sh and for the build scripts and test programs the
-    # root's compiler links (their loader is the standard /lib64/ld-linux-x86-64.so.2).
-    allow = [
-        root_phys, host_ld_so(), '/bin/sh',
-        os.path.join(here_phys, 'kernel/rustc'),
-        os.path.join(here_phys, 'rustc'),
-        os.path.join(here_phys, 'cc'),
-    ]
+    # The compiler and linker wrappers run on the root's own busybox sh (shims), so /bin/sh is not
+    # allowed; the build scripts and test programs are linked static (+crt-static: no loader, no
+    # library of the machine when they run), so the machine's loader is not allowed either. Set
+    # here, after cargo-kernel refused a caller's flag variables. A root of / (the builder guest)
+    # keeps the wrapper scripts on its own /bin/sh and dynamic host outputs.
+    if root_phys != '/':
+        env['CARGO_ENCODED_RUSTFLAGS'] = '-Ctarget-feature=+crt-static'
+        env['CARGO_ENCODED_RUSTDOCFLAGS'] = '-Ctarget-feature=+crt-static'
+    allow = [root_phys, shims['cc'], shims['kernel/rustc']]
     if target_dir:
         if target_dir.startswith(('=', '$SYSROOT', '${SYSROOT}')) or '$' in target_dir:
             die(prefix, f'target directory {target_dir}: sysroot prefixes and $ are refused')

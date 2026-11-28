@@ -140,6 +140,7 @@ tests/way-tools/toolroot_test.py	cargo	1	mention	way-argvalues	comment
 tests/way-tools/toolroot_test.py	cargo	10	mention	way-debrust	comment
 tests/way-tools/toolroot_test.py	cargo	14	mention	way-debrust	fixture
 tests/way-tools/toolroot_test.py	cargo	2	mention	way-noroute	fixture
+tests/way-tools/toolroot_test.py	cargo	4	mention	way-d23shell	fixture
 tests/way-tools/toolroot_test.py	cargo	5	mention	way-argvalues	fixture
 tests/way-tools/toolroot_test.py	cargo	5	mention	way-rootv4	fixture
 tests/way-tools/toolroot_test.py	cargo	8	mention	way-tooljail	fixture
@@ -243,6 +244,7 @@ tools/toolroot-bin/toolroot-args.py	cargo	2	mention	way-tooljail	local-operand
 tools/toolroot-bin/toolroot-args.py	cargo	3	mention	way-tooljail	comment
 tools/toolroot-bin/toolroot-args.py	cargo	6	mention	way-tooljail	diagnostic
 tools/toolroot-bin/toolroot-args.py	rustup	2	mention	way-tooljail	diagnostic
+tools/toolroot-bin/toolroot-jail.py	cargo	1	mention	way-d23shell	comment
 tools/toolroot-bin/toolroot-jail.py	cargo	1	mention	way-tooljail	local-operand
 tools/toolroot-bin/toolroot-jail.py	cargo	4	mention	way-tooljail	comment
 tools/toolroot-bin/toolroot-jail.py	cargo	6	mention	way-rootv4	guard-text

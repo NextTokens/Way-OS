@@ -11,8 +11,9 @@
 #   into <scratch>/builder. <plant> a folder (the control's --plant <folder>): that staged builder
 #   as it is; nothing is staged. Sets payload.
 # control_package_step <label> <builder script>
-#   The builder's package step, read from the staged builder: its first line that runs
-#   python3 ... packages/debian.py <verb>, directly or through in_root. Sets step_at (its line
+#   The builder's package step, read from the staged builder: its first line (not a comment, not
+#   the text of a here document) that runs python3 ... packages/debian.py <verb>, directly or
+#   through in_root. Sets step_at (its line
 #   number), step_text, and step_root: the variable of the root in_root runs it in (the one root
 #   of in_root's own chroot), or empty for the builder's own root.
 # control_planted <label> <plant> <script> <marker> <expected>
@@ -55,7 +56,15 @@ control_stage() {
 }
 
 control_package_step() {
-    step_text=$(grep -nE '^[[:space:]]*(in_root[[:space:]]+)?python3([[:space:]]+-[A-Za-z]+)*[[:space:]]+packages/debian\.py[[:space:]]+[a-z]+([[:space:]]|$)' "$2" | head -n 1)
+    # The text of a here document is no line of the script: its body is passed over.
+    step_text=$(awk '
+        body != "" { t = $0; if (dash) sub(/^\t+/, "", t); if (t == body) body = ""; next }
+        /^[[:space:]]*#/ { next }
+        /^[[:space:]]*(in_root[[:space:]]+)?python3([[:space:]]+-[A-Za-z]+)*[[:space:]]+packages\/debian\.py[[:space:]]+[a-z]+([[:space:]]|$)/ { print NR ":" $0; exit }
+        match($0, /(^|[^<])<<-?[[:space:]]*["\047]?[A-Za-z_][A-Za-z0-9_]*/) {
+            s = substr($0, RSTART, RLENGTH); sub(/^[^<]*<</, "", s); dash = (s ~ /^-/)
+            sub(/^-?[[:space:]]*["\047]?/, "", s); body = s
+        }' "$2")
     [ -n "$step_text" ] || { echo "$1: ERROR $2 runs no package step (python3 ... packages/debian.py <verb>)"; exit 2; }
     step_at=${step_text%%:*} step_text=${step_text#*:}
     step_root=
@@ -68,10 +77,39 @@ control_package_step() {
     esac
 }
 
+# image/build.sh read as the shell reads its commands: logical lines (a line ending in a backslash
+# continues on the next one; a comment line never does), comments and the bodies of here
+# documents left out. Exactly one logical line may name run-instance.sh, and it must be
+# CONTROL_START from the start of its first line, line for line, followed by " | tee ".
 control_start_check() {
-    python3 -I -c 'import sys; sys.exit(open(sys.argv[1], encoding="utf-8").read().count(sys.argv[2] + " | tee ") != 1)' \
-        "$WL/image/build.sh" "$CONTROL_START" || {
-        echo "$1: ERROR image/build.sh does not start its builder as CONTROL_START (tests/way-image/control-start.sh) says: make them one again"; exit 2;
+    python3 -I - "$WL/image/build.sh" "$CONTROL_START" <<'PY' || {
+import re, sys
+lines = open(sys.argv[1], encoding='utf-8').read().split('\n')
+start = sys.argv[2].split('\n')
+OPENS = re.compile(r'(?:^|[^<])<<(-?)\s*([\'"]?)([A-Za-z_][A-Za-z0-9_]*)\2')
+logical, body, dash, i = [], None, False, 0
+while i < len(lines):
+    line = lines[i]
+    i += 1
+    if body is not None:
+        if (line.lstrip('\t') if dash else line) == body:
+            body = None
+        continue
+    if line.lstrip().startswith('#'):
+        continue
+    parts = [line]
+    while parts[-1].endswith('\\') and i < len(lines):
+        parts.append(lines[i])
+        i += 1
+    opened = OPENS.search(' '.join(parts))
+    if opened:
+        dash, body = opened.group(1) == '-', opened.group(3)
+    logical.append(parts)
+runs = [parts for parts in logical if 'run-instance.sh' in ' '.join(parts)]
+sys.exit(not (len(runs) == 1 and len(runs[0]) == len(start) and runs[0][:-1] == start[:-1]
+              and runs[0][-1].startswith(start[-1] + ' | tee ')))
+PY
+        echo "$1: ERROR image/build.sh does not start its builder as CONTROL_START (tests/way-image/control-start.sh) says, in its one start of run-instance.sh: make them one again"; exit 2;
     }
 }
 

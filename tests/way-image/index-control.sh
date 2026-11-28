@@ -50,7 +50,7 @@ if [ "$mode" = early ]; then
 else
     control_package_step 'index control' "$builder"
     at=$step_at lists=/var/lib/apt/lists
-    [ -z "$step_root" ] || lists="\$$step_root/var/lib/apt/lists"
+    [ -z "$step_root" ] || lists="\"\$$step_root\"/var/lib/apt/lists"
     expect='^WAY-PACKAGES FAILED the package indexes in use are not the pinned ones \(before [^)]+\)'
     what="the package step's own first check"
 fi

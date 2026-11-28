@@ -12,11 +12,14 @@ guest. Checked:
      step, in its root; kiosk: right after the mask is laid down; scheduler: directly before
      the guard), and the script still parses;
   2. the package step is found in the builder, not named: another verb, the earlier builder's
-     form (in the builder's own root) are followed; no step, or an in_root of two roots, is
+     form (in the builder's own root) are followed, the text of a here document is passed over; no step, or an in_root of two roots, is
      refused (status 2, the builder unchanged); the step found is the first the builder runs
      (its function is called before every other function with a package step);
   3. a place gone (the proof, the guard, the kiosk install) is refused, status 2;
-  4. the start: a build.sh whose start is not the controls' CONTROL_START is refused, status 2;
+  4. the start: a build.sh whose one start of the runner is not the controls' CONTROL_START is
+     refused, status 2 (a setting changed or gone, a variable before it on its line or on a line
+     continued into it, its first line commented out, a second start, its text left only in a
+     here document); its text also in a here document beside the start as it is passes;
   5. each expected line matches the product's own message (its text found in the sources).
 """
 import os
@@ -84,18 +87,43 @@ def parses(path):
     return subprocess.run([shell, '-n', str(path)], capture_output=True).returncode == 0
 
 
+def here_lines(text):
+    """The indexes of the lines that are the text of a here document."""
+    out, body, dash = set(), None, False
+    for index, line in enumerate(text.split('\n')):
+        if body is not None:
+            out.add(index)
+            if (line.lstrip('\t') if dash else line) == body:
+                body = None
+            continue
+        opened = HERE_DOCUMENT.search(line)
+        if opened and not line.lstrip().startswith('#'):
+            dash, body = opened.group(1) == '-', opened.group(3)
+    return out
+
+
+HERE_DOCUMENT = re.compile(r'(?:^|[^<])<<(-?)\s*([\'"]?)([A-Za-z_][A-Za-z0-9_]*)\2')
+
+
 def functions(text):
-    """{name: [lines]} of the script's functions written as `name() {` ... `}`, and its top-level
-    calls of them, in order."""
-    found, calls, current = {}, [], None
-    for line in text.split('\n'):
+    """{name: [line indexes]} of the script's functions written as `name() {` ... `}`, and its
+    top-level calls of them, in order; the text of a here document is no line of the script."""
+    found, calls, current, body, dash = {}, [], None, None, False
+    for index, line in enumerate(text.split('\n')):
+        if body is not None:
+            if (line.lstrip('\t') if dash else line) == body:
+                body = None
+            continue
+        opened = HERE_DOCUMENT.search(line)
+        if opened and not line.lstrip().startswith('#'):
+            dash, body = opened.group(1) == '-', opened.group(3)
         start = re.match(r'^([a-z_]+)\(\) \{$', line)
         if current is None and start:
             current = found[start.group(1)] = []
         elif current is not None and line == '}':
             current = None
         elif current is not None:
-            current.append(line)
+            current.append(index)
         elif re.fullmatch(r'[a-z_]+', line):
             calls.append(line)
     return found, calls
@@ -108,7 +136,8 @@ def main():
         tmp = Path(tmp)
         builder = BUILDER.read_text()
         lines = builder.split('\n')
-        steps = [i for i, line in enumerate(lines) if STEP.match(line)]
+        texts = here_lines(builder)
+        steps = [i for i, line in enumerate(lines) if STEP.match(line) and i not in texts]
         check(bool(steps), 'the builder as it is has a package step')
         first = steps[0] if steps else -1
 
@@ -150,8 +179,8 @@ def main():
 
         # 2. The package step is found, not named.
         found, calls = functions(builder)
-        holders = [fn for fn, body in found.items() if any(STEP.match(line) for line in body)]
-        first_fn = next((fn for fn, body in found.items() if first >= 0 and lines[first] in body), None)
+        holders = [fn for fn, body in found.items() if any(STEP.match(lines[at]) for at in body)]
+        first_fn = next((fn for fn, body in found.items() if first in body), None)
         called = [fn for fn in calls if fn in holders]
         check(bool(called) and called[0] == first_fn,
               f'the first package step in the file is the first the builder runs ({first_fn}; called in order: {called})')
@@ -167,6 +196,17 @@ def main():
             new_lines = (at / 'test.sh').read_text().split('\n')
             ok = done.returncode == 0 and one is not None and STEP.match(new_lines[one[0] + 1])
             check(bool(ok) and ('$TARGET' in one[1]) == want_root, f'late, {what}: followed ({done.stdout.strip()[:160]})')
+        # A here document's text that reads like the step, before it, is not the step.
+        note = "cat > /run/way-note <<'NOTE'\npython3 -I packages/debian.py sync make\nNOTE\n"
+        changed = builder.replace('root_packages() {\n', note + 'root_packages() {\n', 1)
+        check(changed != builder, 'late, a here document before the step: the case changes the builder')
+        at = stage(tmp / 'here', changed)
+        done = plant(CONTROLS['index-late'], at)
+        new_lines = (at / 'test.sh').read_text().split('\n')
+        one = added(changed, '\n'.join(new_lines))
+        check(done.returncode == 0 and one is not None and new_lines[one[0] + 1] == '    in_root python3 -I packages/debian.py enforce'
+              and note in '\n'.join(new_lines),
+              f'late, a here document before the step: planted before the step, the text untouched ({done.stdout.strip()[:120]})')
         no_step = '\n'.join(line for line in lines if not STEP.match(line))
         bad_root = builder.replace('in_root() {\n', 'in_root() {\n    [ -n "${OTHER:-}" ] && chroot "$OTHER" true\n', 1)
         for what, changed in (('no package step', no_step), ('an in_root of two roots', bad_root)):
@@ -190,9 +230,20 @@ def main():
 
         # 4. The start is image/build.sh's.
         build = (ROOT / 'image/build.sh').read_text()
+        head = 'WL_INSTANCE_NO_SCHEDULER=1 WL_INSTANCE_BASE=base WL_INSTANCE_TARGET="$name" WL_INSTANCE_TARGET_SIZE=12G \\\n'
+        tee = '    sh tools/instance/run-instance.sh "$PAYLOAD" | tee "$TMPDIR/build-instance.log"\n'
+        block = build[build.find(head):build.find(tee) + len(tee)] if head in build and tee in build else ''
+        check(block.count('\n') == 3, 'image/build.sh starts its builder in three lines, from the start of a line')
+        copy = "cat > /dev/null <<'COPY'\n" + block + 'COPY\n'
         for what, changed, status in (('as it is', build, 0),
                                       ('a shorter time limit', build.replace('WL_VM_SECONDS=1800', 'WL_VM_SECONDS=900'), 2),
-                                      ('no target drive', build.replace('WL_INSTANCE_TARGET="$name" ', ''), 2)):
+                                      ('no target drive', build.replace('WL_INSTANCE_TARGET="$name" ', ''), 2),
+                                      ('a variable put before the start', build.replace(head, 'WL_INSTANCE_SCRATCH_SIZE=4G ' + head), 2),
+                                      ('a variable on the line above, continued', build.replace(head, 'WL_INSTANCE_SCRATCH_SIZE=4G \\\n' + head), 2),
+                                      ('the first line of the start commented out', build.replace(head, '# ' + head), 2),
+                                      ('a second start of the runner', build.replace(tee, tee + 'sh tools/instance/run-instance.sh "$PAYLOAD" > /dev/null\n'), 2),
+                                      ('the start changed, its old text in a here document', build.replace('WL_VM_SECONDS=1800', 'WL_VM_SECONDS=900') + copy, 2),
+                                      ('its text also in a here document, the start as it is', build + copy, 0)):
             fake = tmp / 'fake'
             if fake.exists():
                 shutil.rmtree(fake)

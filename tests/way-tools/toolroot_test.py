@@ -14,9 +14,11 @@ import os
 import re
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 from urllib import parse
@@ -4881,28 +4883,133 @@ class Mke2fsWrapperTest(unittest.TestCase):
         self.assertEqual(first['block size'], 4096)
         self.assertTrue(int(first['read-only compatible'], 16) & 0x8000, 'no fs-verity (RO_COMPAT_VERITY)')
 
+    def checkout_with_pinned(self, name):
+        """A made-up checkout (tools/ of this one, the pinned file), and a TMPDIR of its own."""
+        repo = self.work / name
+        install_toolroot_cc(repo)
+        (repo / 'image').mkdir()
+        shutil.copy2(self.PINNED, repo / 'image/mke2fs.conf')
+        tmp = self.work / f'{name}-tmp'
+        tmp.mkdir()
+        return repo, tmp
+
+    def helper(self, repo, program, args, tmp, **kwargs):
+        """tools/toolroot-bin/toolroot-mke2fs.py on the tool root's own Python, as the wrapper starts
+        it, for the checkout repo and the program given (a stand-in that acts between the copy and
+        mke2fs)."""
+        script = ('WL=$1; shift; . "$WL/tools/toolroot-select.sh"; toolroot_select || exit 1; '
+                  'toolroot_python_exec "$WL/tools/toolroot-bin/toolroot-mke2fs.py" "$@"')
+        argv = ['sh', '-c', script, 'sh', str(ROOT), 'mkfs.ext4', str(repo), str(program), *map(str, args)]
+        return subprocess.Popen(argv, env={**self.env, 'TMPDIR': str(tmp)}, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs)
+
+    def stand_in(self, name, body):
+        tool = self.work / name
+        tool.write_text('#!/bin/sh\n' + body, encoding='ascii')
+        tool.chmod(0o755)
+        return tool
+
     def test_a_swap_after_the_check_changes_nothing(self):
-        """The pinned file is opened once and mke2fs reads that descriptor: replacing the path with
-        Debian's file (a rename over it), or removing it, after the wrapper's check (here from the
-        selector it sources next, in a made-up checkout) changes nothing of the file system."""
+        """The pinned file is read once, at its check, into a private copy that mke2fs is given:
+        renaming Debian's file over the checkout's path, or removing it, between the copy and
+        mke2fs (a stand-in program does it, then starts the root's mkfs.ext4) changes nothing of
+        the file system. The copy's folder is the call's own (mode 0700, under TMPDIR) and is gone
+        afterwards."""
         debian = dict(self.configs)["Debian's /etc/mke2fs.conf"]
-        for how, swap in (('renamed over', f'cp "{debian}" "$WL/image/new.conf" && mv -f "$WL/image/new.conf" "$WL/image/mke2fs.conf"'),
-                          ('removed', 'rm -f "$WL/image/mke2fs.conf"')):
-            repo = self.work / f'swap-{how.split()[0]}'
-            install_toolroot_cc(repo)
-            (repo / 'image').mkdir()
-            shutil.copy2(self.PINNED, repo / 'image/mke2fs.conf')
-            with open(repo / 'tools/toolroot-select.sh', 'a', encoding='ascii') as stream:
-                stream.write(f'\n# The case: the pinned file swapped after the check.\n{swap} && : > "$WL/swapped"\n')
-            got = self.made([repo / 'tools/toolroot-bin/mkfs.ext4', '-q', '-F'], {'WL_TOOLROOT': str(REAL_ROOT)})
-            self.assertTrue((repo / 'swapped').exists(), how)
+        for how, swap in (('renamed over', f'cp "{debian}" "$1/image/new.conf" && mv -f "$1/image/new.conf" "$1/image/mke2fs.conf"'),
+                          ('removed', 'rm -f "$1/image/mke2fs.conf"')):
+            repo, tmp = self.checkout_with_pinned(f'swap-{how.split()[0]}')
+            seen = self.work / f'seen-{how.split()[0]}'
+            tool = self.stand_in(f'tool-swap-{how.split()[0]}', f'set -eu\nset -- "{repo}" "$@"\n'
+                                 f'printf "%s %s\\n" "$MKE2FS_CONFIG" "$(stat -c %a "${{MKE2FS_CONFIG%/*}}")" > "{seen}"\n'
+                                 f'{swap}\nshift\nexec "{REAL_ROOT}/usr/sbin/mkfs.ext4" "$@"\n')
+            image = self.work / f'swap-{how.split()[0]}.img'
+            with open(image, 'wb') as stream:
+                stream.truncate(16 * 1024 * 1024)
+            run = self.helper(repo, tool, ['-q', '-F', image], tmp)
+            out, err = run.communicate(timeout=120)
+            self.assertEqual((run.returncode, err), (0, ''), how)
+            copy, mode = seen.read_text().split()
+            self.assertTrue(copy.startswith(f'{tmp}/toolroot-mke2fs-') and copy.endswith('/mke2fs.conf'), copy)
+            self.assertEqual(mode, '700', how)
             if how == 'removed':
                 self.assertFalse((repo / 'image/mke2fs.conf').exists())
             else:
                 self.assertEqual((repo / 'image/mke2fs.conf').read_bytes(), debian.read_bytes())
+            got = mke2fs_configs.geometry(image)
             self.assertEqual(got['block size'], 4096, how)
             self.assertEqual(got, self.made([REAL_ROOT / 'usr/sbin/mkfs.ext4', '-q', '-F'],
                                             {'MKE2FS_CONFIG': str(self.PINNED)}), how)
+            self.assertEqual(list(tmp.iterdir()), [], 'the private folder is left behind')
+
+    def test_the_private_copy_is_removed_on_failure_and_on_a_signal(self):
+        repo, tmp = self.checkout_with_pinned('ends')
+        run = self.helper(repo, self.stand_in('fails', 'exit 3\n'), [], tmp)
+        run.communicate(timeout=120)
+        self.assertEqual(run.returncode, 3)
+        self.assertEqual(list(tmp.iterdir()), [])
+        started = self.work / 'started'
+        run = self.helper(repo, self.stand_in('sleeps', f': > "{started}"\nexec sleep 60\n'), [], tmp)
+        deadline = time.monotonic() + 60
+        while not started.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(started.exists(), 'the stand-in never started')
+        self.assertEqual(len(list(tmp.iterdir())), 1)
+        run.send_signal(signal.SIGTERM)
+        run.communicate(timeout=60)
+        self.assertEqual(run.returncode, -signal.SIGTERM, 'ended by the signal mke2fs was ended by')
+        self.assertEqual(list(tmp.iterdir()), [], 'the private folder is left behind after SIGTERM')
+
+    def test_the_callers_descriptors_are_left_alone(self):
+        """A folder the caller opened on any of the descriptors 3 to 9 is still that folder for
+        mke2fs -d /proc/self/fd/N, through the wrapper."""
+        source = self.work / 'fd-source'
+        source.mkdir()
+        (source / 'file').write_bytes(b'from the caller\n')
+        tmp = self.work / 'fd-tmp'
+        tmp.mkdir()
+        for number in range(3, 10):
+            image = self.work / f'fd{number}.img'
+            result = subprocess.run(['sh', '-c', f'exec {number}< "$1"; shift; exec "$@"', 'sh', str(source),
+                                     str(self.BIN / 'mkfs.ext4'), '-q', '-F', '-d', f'/proc/self/fd/{number}',
+                                     str(image), '8M'],
+                                    env={**self.env, 'TMPDIR': str(tmp)}, text=True, capture_output=True,
+                                    timeout=120, check=False)
+            self.assertEqual((result.returncode, result.stderr), (0, ''), number)
+            self.assertEqual(mke2fs_configs.geometry(image)['block size'], 4096, number)
+            read = subprocess.run([str(self.BIN / 'debugfs'), '-R', 'cat /file', str(image)], env=self.env,
+                                  capture_output=True, timeout=60, check=False)
+            self.assertEqual(read.stdout, b'from the caller\n', number)
+        self.assertEqual(list(tmp.iterdir()), [])
+
+    def test_a_fifo_link_or_nothing_swapped_in_after_the_path_checks_is_refused_without_waiting(self):
+        """Between the wrapper's checks by path and the helper's open (from the selector the
+        wrapper sources in between, in a made-up checkout), the pinned file becomes a FIFO, a link to
+        Debian's file, or nothing: refused in one line, within the timeout, nothing written."""
+        debian = dict(self.configs)["Debian's /etc/mke2fs.conf"]
+        for how, swap, why in (('a FIFO', 'rm -f "$WL/image/mke2fs.conf" && /usr/bin/mkfifo "$WL/image/mke2fs.conf"',
+                                'not a regular file'),
+                               ('a link', f'rm -f "$WL/image/mke2fs.conf" && ln -s "{debian}" "$WL/image/mke2fs.conf"',
+                                'Too many levels of symbolic links'),
+                               ('nothing', 'rm -f "$WL/image/mke2fs.conf"', 'No such file or directory'),
+                               ('image/ a link', f'mv "$WL/image" "$WL/image.real" && ln -s image.real "$WL/image"',
+                                'Not a directory')):
+            tag = how.replace(' ', '-').replace('/', '')
+            repo, tmp = self.checkout_with_pinned(f'late-{tag}')
+            with open(repo / 'tools/toolroot-select.sh', 'a', encoding='ascii') as stream:
+                stream.write(f'\n# The case: the pinned file swapped after the checks by path.\n{swap}\n')
+            image = self.work / f'late-{tag}.img'
+            with open(image, 'wb') as stream:
+                stream.truncate(16 * 1024 * 1024)
+            result = subprocess.run([str(repo / 'tools/toolroot-bin/mkfs.ext4'), '-q', '-F', str(image)],
+                                    env={**self.env, 'TMPDIR': str(tmp), 'WL_TOOLROOT': str(REAL_ROOT)},
+                                    text=True, capture_output=True, timeout=60, check=False)
+            self.assertEqual(result.returncode, 1, (how, result.stderr))
+            self.assertEqual(len(result.stderr.splitlines()), 1, (how, result.stderr))
+            self.assertIn('reached without a link: refused', result.stderr, how)
+            self.assertIn(why, result.stderr, how)
+            self.assertEqual(image.stat().st_blocks, 0, how)
+            self.assertEqual(list(tmp.iterdir()), [], how)
 
     def test_refusals(self):
         repo = self.work / 'repo'

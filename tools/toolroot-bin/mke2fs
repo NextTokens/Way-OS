@@ -10,7 +10,7 @@
 # journal of every file system it makes. Debian's gives a file system below 512 MiB (type
 # 'small') 1 KiB blocks, Ubuntu's 4 KiB, so the same command made other file systems on a
 # clean Debian machine. MKE2FS_CONFIG is therefore set here to the pinned file whatever the
-# caller set (as the descriptor it was judged on, below): the same file the product's file
+# caller set (a private copy of it, below): the same file the product's file
 # systems are made with (image/build.sh stages it for the builder guest; image/reproducible.py
 # refuses to run without it), so test file systems have the product's layout. The file must be
 # a readable regular file of this checkout.
@@ -46,21 +46,20 @@ WL=$(CDPATH= cd -P -- "$here/../.." && pwd -P && echo .) || fail "cannot resolve
 WL=${WL%?}; WL=${WL%?}
 conf=$WL/image/mke2fs.conf
 # Fail closed: mke2fs given a file it cannot read takes its built-in defaults (1 KiB blocks for a
-# small file system) and exits 0. $WL is a physical path; no other component may be a link. The
-# file is opened ONCE, on descriptor 9, and what the descriptor holds is judged: a regular file
-# opened at exactly this path (its /proc/self/fd link, which names the file as opened, every link
-# resolved). mke2fs is given that descriptor (/proc/self/fd/9, which /dev/fd/9 links to: the same
-# process after exec), so a later swap of the path cannot change what it reads.
-refused="the pinned configuration $conf is not a readable regular file of this checkout, reached without a link: refused"
-[ -d "$WL/image" ] && [ ! -L "$WL/image" ] && [ -f "$conf" ] && [ ! -L "$conf" ] && [ -r "$conf" ] || fail "$refused"
-{ command exec 9< "$conf"; } 2>/dev/null || fail "$refused"
-opened=$(/usr/bin/readlink -- /proc/self/fd/9 && echo .) || fail "$refused"
-opened=${opened%?}; opened=${opened%?}
-[ "$opened" = "$conf" ] && [ -f /proc/self/fd/9 ] || fail "$refused (opened as $opened)"
+# small file system) and exits 0. $WL is a physical path; no other component may be a link. These
+# checks by path refuse early with a clear line; the one that decides is toolroot-mke2fs.py's,
+# which opens the file once by an openat walk (no link, no wait on a FIFO), judges that
+# descriptor and gives mke2fs a private copy of what it read: a later swap of the path changes
+# nothing, and no descriptor of the caller is touched (`-d /proc/self/fd/N` keeps working).
+[ -d "$WL/image" ] && [ ! -L "$WL/image" ] && [ -f "$conf" ] && [ ! -L "$conf" ] && [ -r "$conf" ] ||
+    fail "the pinned configuration $conf is not a readable regular file of this checkout, reached without a link: refused"
 if [ "${1:-}" = --way-config ]; then printf '%s\n' "$conf"; exit 0; fi
 . "$WL/tools/toolroot-select.sh"
 toolroot_select || exit 1
 root=$WL_TOOLROOT_SELECTED
+# The builder guest (a root of /) makes its file systems itself, with its own pinned file
+# (image/debian/builder.sh), and has no host-run Python for the copy below.
+[ "$root" != / ] || fail "the selected tool root is / (a builder guest): image/debian/builder.sh makes its file systems; refused"
 if [ "$root" != / ]; then
     # Read with shell builtins: a caller's PATH may be a test's short list of programs.
     e2fsprogs= libarchive=
@@ -82,7 +81,5 @@ fi
 program=$(toolroot_program "usr/sbin/$name" "$name (e2fsprogs)" && echo .) || exit 1
 program=${program%?}; program=${program%?}
 if [ "${1:-}" = --way-resolve ]; then printf '%s\n' "$program"; exit 0; fi
-MKE2FS_CONFIG=/proc/self/fd/9
-export MKE2FS_CONFIG
 toolroot_host_env
-exec "$program" "$@"
+toolroot_python_exec "$here/toolroot-mke2fs.py" "$name" "$WL" "$program" "$@"

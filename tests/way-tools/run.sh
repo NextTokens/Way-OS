@@ -125,7 +125,8 @@ for file in run-vm.sh kernel-guest-verify.sh kernel-builder.sh instance/debian/i
     instance/screenshot.sh instance/prepare.sh instance/fetch-image.sh guest/handover.c readback.py release/ext4.py \
     toolroot-select.sh toolroot-bin/cc toolroot-bin/gcc toolroot-bin/toolroot-args.py toolroot-bin/toolroot-jail.py \
     toolroot-path.sh toolroot_path.py toolroot-run.sh toolroot-bin/qemu-img toolroot-bin/qemu-io toolroot-bin/qemu-nbd \
-    toolroot-bin/qemu-system-x86_64 toolroot-bin/sfdisk toolroot-bin/debugfs toolroot-bin/mke2fs toolroot-bin/mkfs.ext4; do
+    toolroot-bin/qemu-system-x86_64 toolroot-bin/sfdisk toolroot-bin/debugfs toolroot-bin/mke2fs toolroot-bin/mkfs.ext4 \
+    toolroot-bin/toolroot-mke2fs.py; do
     [ ! -f "$HERE/tools/$file" ] || cp "$HERE/tools/$file" "$WL/tools/$file"
 done
 [ ! -d "$HERE/tools/instance/debian/pin-update" ] || cp -R "$HERE/tools/instance/debian/pin-update" "$WL/tools/instance/debian/"

@@ -1043,5 +1043,85 @@ else
     echo "$lines"; bad "SUMMARY.txt's lines for the failed steps' evidence"
 fi
 
+# 11d. A targeted run B (demonstrate.sh --steps; tests/way-debvm/lists.py --subset): the named steps
+# and every step they need, in the list's order; refused names; the staging.
+subset_of() { python3 -I -B tests/way-debvm/lists.py "$WL" --subset "$1" 2> /dev/null | cut -f 1 | tr '\n' ' '; }
+subset_case() { # <label> <steps> <expected names>
+    _got=$(subset_of "$2")
+    if [ "$_got" = "$3 " ]; then ok "a targeted run of $1"; else bad "a targeted run of $1: $_got"; fi
+}
+subset_case "a host test: the two fetches and the step" image-walk-checks "toolroot kernel-source image-walk-checks"
+subset_case "a walk: the base, the layer the image is built on, the image" image-walk \
+    "toolroot kernel-source instance-base desktop-layer image-build image-walk"
+subset_case "a second mode of a suite: its earlier mode" hook-measure "toolroot kernel-source instance-base hook-test hook-measure"
+subset_case "a comparison: the two installs it compares and the kernel they take the lane for" debpin-compare \
+    "toolroot kernel-source instance-base instance-kernel debpin-install-1 debpin-install-2 debpin-compare"
+subset_case "a lane step: the step that builds its kernel, and each layer down to the base" prompt-provision-layer \
+    "toolroot kernel-source instance-base instance-kernel desktop-layer prompt-layer prompt-provision-layer"
+subset_case "a control with its build mode" tools-hostile-instance \
+    "toolroot kernel-source instance-base instance-kernel tools-hostile-instance-build tools-hostile-instance"
+subset_case "two steps named in the other order: the list's order, each step once" hook-measure,image-walk \
+    "toolroot kernel-source instance-base desktop-layer image-build image-walk hook-test hook-measure"
+targets=desktop-run,sak-regressions,prompt-desktop-regression,prompt-run,sak-run,redteam5-desktop,auditload-baseline,auditload-current,store-run,host-tools,image-walk,auditquote-run,hook-measure
+python3 -I -B tests/way-debvm/lists.py "$WL" --subset "$targets" > "$N/subset.tsv" 2> "$N/subset.err" || :
+if python3 -I -B - "$WL" "$N/subset.tsv" "$targets" > "$N/subset.out" 2>&1 <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1] + '/tests/way-debvm')
+import lists
+whole = [l for l in open(sys.argv[1] + '/tools/debvm/steps.tsv').read().splitlines() if l.strip() and not l.startswith('#')]
+part = open(sys.argv[2]).read().splitlines()
+names = [l.split('\t')[0] for l in part]
+faults = lists.order(sys.argv[1], '\n'.join(part) + '\n')
+print(len(part), faults[:3])
+sys.exit(0 if part and [l for l in whole if l in part] == part and set(sys.argv[3].split(',')) <= set(names)
+         and len(part) < len(whole) and not faults else 1)
+PY
+then
+    ok "a targeted run of thirteen steps: lines of steps.tsv in its order, each named step, and the order rules hold ($(cut -d ' ' -f 1 "$N/subset.out") steps)"
+else
+    cat "$N/subset.out" "$N/subset.err"; bad "a targeted run of thirteen steps"
+fi
+for refused in no-such-step image-walk,no-such-step image-walk,image-walk image-walk, ,image-walk 'image-walk hook-measure' ''; do
+    if python3 -I -B tests/way-debvm/lists.py "$WL" --subset "$refused" > "$N/subset.out" 2> "$N/subset.err"; then
+        bad "lists.py --subset accepts '$refused'"
+    elif [ ! -s "$N/subset.out" ] && grep -q "^lists: --subset " "$N/subset.err"; then
+        ok "lists.py --subset refuses '$refused' and prints no step"
+    else
+        cat "$N/subset.err"; bad "lists.py --subset '$refused': refused for another reason"
+    fi
+done
+for wrong in '--steps' '--steps a --steps b' '--stage-only' '--stage-only x --stage-only y' '--steps ""' '--other x'; do
+    eval "set -- $wrong"
+    if sh tools/debvm/demonstrate.sh "$@" > "$N/usage.out" 2>&1 || ! grep -q '^usage: demonstrate.sh ' "$N/usage.out"; then
+        cat "$N/usage.out"; bad "demonstrate.sh $wrong is a wrong command"
+    else
+        ok "demonstrate.sh $wrong is a wrong command"
+    fi
+done
+if [ -f "local/downloads/linux-$WL_KERNEL_VERSION.tar.xz" ]; then
+    if sh tools/debvm/demonstrate.sh --steps hook-measure --stage-only "$N/staged" > "$N/staged.out" 2>&1 &&
+        [ "$(cut -f 1 "$N/staged/steps.tsv" | tr '\n' ' ')" = "toolroot kernel-source instance-base hook-test hook-measure " ] &&
+        [ "$(cat "$N/staged/subset")" = hook-measure ] && grep -q -x -F "$(grep '^hook-measure	' tools/debvm/steps.tsv)" "$N/staged/steps.tsv" &&
+        grep -q '(steps TARGETED, not the demonstration: 5 steps for --steps hook-measure)$' "$N/staged.out"; then
+        ok "demonstrate.sh --steps stages the targeted steps and the names asked for, and says it is not the demonstration"
+    else
+        cat "$N/staged.out"; bad "demonstrate.sh --steps --stage-only"
+    fi
+    rm -rf -- "$N/staged"
+    if sh tools/debvm/demonstrate.sh --stage-only "$N/staged-bad" --steps no-such-step > "$N/staged.out" 2>&1 || [ -e "$N/staged-bad" ]; then
+        cat "$N/staged.out"; bad "demonstrate.sh --steps with a name that is no step stages nothing"
+    else
+        ok "demonstrate.sh --steps with a name that is no step is refused before anything is staged"
+    fi
+else
+    echo "way-debvm host: note: not run: the staging of a targeted run B (no local/downloads/linux-$WL_KERNEL_VERSION.tar.xz)"
+fi
+if grep -q '^    if \[ -f \$P/subset \]; then echo "steps TARGETED \$(cat \$P/subset)"; else echo "steps all"; fi$' tools/debvm/guest-demonstrate.sh &&
+    grep -q '^    cat "\$run/steps-note"$' tools/debvm/demonstrate.sh; then
+    ok "a targeted run says so in the VM's record and in SUMMARY.txt"
+else
+    bad "a targeted run says so in the VM's record and in SUMMARY.txt"
+fi
+
 [ "$fails" -eq 0 ] || { echo "way-debvm host: FAIL ($fails)"; exit 1; }
 echo "way-debvm host: PASS"

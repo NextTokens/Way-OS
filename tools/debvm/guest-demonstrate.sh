@@ -9,7 +9,8 @@
 # this project set: HOME, USER, LOGNAME, PATH, LANG, the account's runtime folder and bus, and a TMPDIR of its
 # own under the checkout's local/tmp (the root disk is small; the scratch disk holds the work).
 # The steps are tools/debvm/steps.tsv (a name, a tab, a command run by sh in the checkout), in
-# order; a failing step is recorded and the next one still runs. Evidence: $WAY_RESULTS/demo/;
+# order (a targeted run: the steps demonstrate.sh --steps staged, the names asked for in the
+# payload's subset); a failing step is recorded and the next one still runs. Evidence: $WAY_RESULTS/demo/;
 # for a FAILED step also what it left inside the VM, within fixed caps (evidence, below).
 # Nothing a step prints reaches the console: its log, verdict lines and tail stay in the evidence
 # (the console carries only this script's WAY-DEBVM lines and the snapshot step's WAY-ARCHIVE
@@ -82,6 +83,7 @@ cmp -s "$out/packages.tsv" "$out/packages-run-a.tsv" || die "the installed packa
     echo "cpus $(nproc) memory_kib $(awk '/^MemTotal/ { print $2 }' /proc/meminfo)"
     echo "kvm $(cat /etc/modules-load.d/way-debvm.conf) nested=$(cat /sys/module/kvm_*/parameters/nested 2>/dev/null | head -n 1)"
     echo "host_name $vm_host account $user"
+    if [ -f $P/subset ]; then echo "steps TARGETED $(cat $P/subset)"; else echo "steps all"; fi
 } > "$out/environment.txt"
 sed 's/^/WAY-DEBVM environment /' "$out/environment.txt"
 [ -c /dev/kvm ] || die "no /dev/kvm in the VM"

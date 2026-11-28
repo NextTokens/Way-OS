@@ -25,6 +25,12 @@ test (HOST_TEST: a *_test.py, *-test.sh or selftest script, which runs stand-ins
 what it runs is not followed.
 
     python3 -I -B tests/way-debvm/lists.py <tree> [--mutate <case>]
+    python3 -I -B tests/way-debvm/lists.py <tree> --subset <step>[,<step>...]
+
+--subset prints the lines of steps.tsv for the named steps and every step they need, in the list's
+order: the steps of a targeted run B (tools/debvm/demonstrate.sh --steps). What a step needs is
+what the order rules see it use (needs, below), and what those steps need in turn. A name that is
+no step, a name given twice, or no name is refused (status 2), and nothing is printed.
 
 --mutate <case> checks a copy of the lists changed by one fault (the host test expects each to be
 refused): no-caller, missing-word, forbidden-package, builder-set, unknown-assignment,
@@ -390,6 +396,85 @@ def order(tree, text):
     return faults
 
 
+# needs: the two fetches every other step starts from (FETCHES), the scripts of a suite (SUITE),
+# a kernel variant a script asks for by name (VARIANT: `kernel_out <variant>`, or `sh
+# tools/kernel-variant.sh <variant>`, the path as written or after one variable), and a command that
+# takes the lane itself (LANE: under it tools/kernel-variant.sh builds nothing).
+FETCHES = ('toolroot', 'kernel-source')
+SUITE = re.compile(r'(?:tests|hosttests)/')
+VARIANT = re.compile(r'(?m)(?:^\s*kernel_out\s+|\bsh\s+"?(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/)?tools/kernel-variant\.sh"?\s+)'
+                     r'([a-z][a-z0-9-]*)(?![A-Za-z0-9_-])')
+LANE = re.compile(r'(?:^|[\s;&|])flock\s[^;&|]*lane-heavy\.lock')
+
+
+def needs(tree, stext):
+    """[(name, line, the names of the earlier steps it needs)] for each step of steps.tsv, read as
+    the order rules read it (order, above). A step needs: the two fetches (FETCHES); unless it is a
+    host test, the instance base's maker when it builds a kernel or boots a guest, the first earlier
+    maker of each layer it boots on and of each image it uses; every earlier step that runs one of
+    the suite scripts it runs (a suite's modes build on each other: a --build before its run, the
+    installs before their comparison); and, when it takes the lane itself, the builder of each
+    kernel variant its scripts ask for (an earlier step whose own command asks for it outside the
+    lane, else the first earlier step outside the lane whose scripts do). It errs toward more
+    steps. What the rules cannot see (a variant or a product named at run time) is not found: the
+    step then fails with its own message, as it would alone."""
+    rows = []
+    for line in stext.splitlines():
+        if not line.strip() or line.startswith('#') or '\t' not in line:
+            continue
+        name, command = line.split('\t', 1)
+        body, files = text_of(tree, command)
+        run = executed(tree, command)
+        own = scripts(command)
+        host = bool(own) and all(HOST_TEST.search(script) for script in own)
+        asked = command + '\n' + ''.join(text(tree, script) for script in run)
+        rows.append(dict(name=name, line=line, command=command, body=body, files=files, run=run, own=own,
+                         host=host, made=layers(tree, 'COMMIT', command, run), images=images_made(tree, command, run),
+                         lane=bool(LANE.search(command)), variants=set() if host else set(VARIANT.findall(asked)),
+                         builds=set(VARIANT.findall(command))))
+    base = next((row['name'] for row in rows if BASE_MAKER in row['own']), None)
+    out = []
+    for i, row in enumerate(rows):
+        before = rows[:i]
+        names = [r['name'] for r in before]
+        need = [name for name in FETCHES if name in names]
+        suite = {script for script in row['own'] if SUITE.match(script)}
+        need += [r['name'] for r in before if suite & set(r['own'])]
+        if not row['host']:
+            if base in names and GUEST.search(row['body']):
+                need.append(base)
+            for layer in layers(tree, 'BASE', row['command'], row['files']):
+                if layer not in row['made']:
+                    need += [r['name'] for r in before if layer in r['made']][:1]
+            for folder, variable in IMAGES.values():
+                if folder not in row['images'] and (folder in row['body'] or
+                                                    re.search(r'(?<![A-Za-z0-9_])' + variable + r'(?![A-Za-z0-9_])', row['body'])):
+                    need += [r['name'] for r in before if folder in r['images']][:1]
+            if row['lane']:
+                for variant in sorted(row['variants']):
+                    outside = [r for r in before if not r['lane']]
+                    builder = next((r['name'] for r in outside if variant in r['builds']), None) or \
+                        next((r['name'] for r in outside if variant in r['variants']), None)
+                    need += [builder] if builder else []
+        out.append((row['name'], row['line'], list(dict.fromkeys(need))))
+    return out
+
+
+def subset(tree, stext, wanted):
+    """(the lines of the named steps and of every step they need, in the list's order; the names
+    that are no step)."""
+    steps = needs(tree, stext)
+    known = {name: need for name, _, need in steps}
+    unknown = [name for name in wanted if name not in known]
+    take, todo = set(), [name for name in wanted if name in known]
+    while todo:
+        name = todo.pop()
+        if name not in take:
+            take.add(name)
+            todo += known[name]
+    return [line for name, line, _ in steps if name in take], unknown
+
+
 def move(stext, name, after):
     """steps.tsv with the step <name> moved to just after the step <after>."""
     lines = stext.splitlines(keepends=True)
@@ -462,6 +547,16 @@ def main():
     tree = sys.argv[1]
     plist = open(os.path.join(tree, 'tools/debvm/packages.list'), encoding='utf-8').read()
     stext = open(os.path.join(tree, 'tools/debvm/steps.tsv'), encoding='utf-8').read()
+    if len(sys.argv) == 4 and sys.argv[2] == '--subset':
+        wanted = sys.argv[3].split(',')
+        chosen, unknown = subset(tree, stext, wanted)
+        if unknown or '' in wanted or len(set(wanted)) != len(wanted):
+            why = f'no step of steps.tsv: {" ".join(unknown)}' if unknown and '' not in wanted else \
+                'names of steps, each once, with a comma between them'
+            print(f'lists: --subset {sys.argv[3]!r}: {why}', file=sys.stderr)
+            return 2
+        print('\n'.join(chosen))
+        return 0
     if len(sys.argv) == 4 and sys.argv[2] == '--mutate':
         plist, stext = mutate(sys.argv[3], plist, stext)
     elif len(sys.argv) != 2:

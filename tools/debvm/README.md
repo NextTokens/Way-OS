@@ -63,6 +63,26 @@ flock -x local/locks/lane-heavy.lock prlimit --core=1:1 -- sh tools/debvm/demons
 `--stage-only <new folder>` stages either payload without a guest. The layer is named by what
 makes it (the package list, `provision.sh` and the base's pins): a change makes a new layer.
 
+A targeted run B looks into some steps without the day and a half of the whole list:
+
+```sh
+# The named steps and every step they need, in the list's order.
+flock -x local/locks/lane-heavy.lock prlimit --core=1:1 -- sh tools/debvm/demonstrate.sh --steps image-walk,hook-measure
+# Which steps that is, without a guest:
+python3 -I -B tests/way-debvm/lists.py . --subset image-walk,hook-measure
+```
+
+What a step needs is what the order rules see it use (`tests/way-debvm/lists.py`, `needs`): the
+two fetches (the tool root, the kernel source), the instance base disk when it builds a kernel or
+boots a guest, the step that makes each layer it boots on and each image it uses, the earlier
+steps that run the same suite script (a suite's modes build on each other), and, for a step that
+takes the lane itself, the step that builds its kernel; and what those need. It errs toward more
+steps. A need the rules cannot see (a kernel variant or a product named at run time) is not
+found, and the step then fails with its own message, as it would alone. A name that is no step is
+refused before anything is staged. A targeted run is never the demonstration: its payload names
+the steps asked for (`subset`), and the VM's record (`demo/environment.txt`) and `SUMMARY.txt` say
+`TARGETED`.
+
 ## The steps and the evidence
 
 `steps.tsv` is the demonstration: one step a line, each run by `sh` in the checkout as the VM's

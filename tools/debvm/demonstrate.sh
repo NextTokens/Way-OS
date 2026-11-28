@@ -17,6 +17,10 @@
 # as it builds kernels inside):
 #   flock -x local/locks/lane-heavy.lock prlimit --core=1:1 -- sh tools/debvm/demonstrate.sh
 #   sh tools/debvm/demonstrate.sh --stage-only <new folder>   stage the payload only
+#   --steps <step>[,<step>...] (with either): a TARGETED run B, of the named steps of steps.tsv and
+#       every step they need, in the list's order (tests/way-debvm/lists.py --subset says which);
+#       it looks into those steps and is never the demonstration, and its record and SUMMARY.txt
+#       say so.
 # The run is stopped (every process of its session: the runner, its boot pipeline, QEMU) when the
 # drive passes 85% or its use cannot be read, and when this script gets TERM, INT or HUP; it
 # starts only at 75% or below.
@@ -26,13 +30,17 @@ WL=$(CDPATH= cd -P -- "$(dirname -- "$0")/../.." && pwd -P && echo .)
 WL=${WL%?}; WL=${WL%?}
 cd "$WL"
 . "$WL/tools/debvm/common.sh"
-usage() { echo "usage: demonstrate.sh [--stage-only <new folder>]" >&2; exit 2; }
-stage=
-case "${1:-}" in
---stage-only) [ $# -eq 2 ] || usage; stage=$2 ;;
-'') [ $# -eq 0 ] || usage ;;
-*) usage ;;
-esac
+usage() { echo "usage: demonstrate.sh [--steps <step>[,<step>...]] [--stage-only <new folder>]" >&2; exit 2; }
+stage= steps=
+while [ $# -gt 0 ]; do
+    [ $# -ge 2 ] && [ -n "$2" ] || usage
+    case $1 in
+    --stage-only) [ -z "$stage" ] || usage; stage=$2 ;;
+    --steps) [ -z "$steps" ] || usage; steps=$2 ;;
+    *) usage ;;
+    esac
+    shift 2
+done
 WL_INSTANCE_DIST=debian
 export WL_INSTANCE_DIST
 . "$WL/tools/instance/base.sh"
@@ -52,10 +60,18 @@ TARBALL=$WL/local/downloads/linux-$WL_KERNEL_VERSION.tar.xz
 SUMS=$WL/local/downloads/sha256sums.asc
 
 # stage_payload <new folder>: run.sh, bases, steps.tsv, py313-check.py, commit, layer, and
+# (a targeted run) subset, the names asked for, with steps.tsv holding those steps and what they
+# need (tests/way-debvm/lists.py --subset, which refuses a name that is no step before anything is
+# staged); and
 # inputs/ with the three inputs and their digests. Nothing else.
 stage_payload() {
     [ ! -e "$1" ] && [ ! -L "$1" ] || debvm_fail "the payload folder $1 exists already"
     commit=$(git -C "$WL" rev-parse --verify -q 'refs/heads/main^{commit}') || debvm_fail "no branch main"
+    chosen=
+    if [ -n "$steps" ]; then
+        chosen=$(python3 -I -B "$WL/tests/way-debvm/lists.py" "$WL" --subset "$steps") && [ -n "$chosen" ] ||
+            debvm_fail "refused: --steps $steps (tests/way-debvm/lists.py --subset)"
+    fi
     mkdir -p -- "$1/inputs"
     git -C "$WL" bundle create -q "$1/inputs/main.bundle" refs/heads/main 2> /dev/null ||
         debvm_fail "the bundle of main could not be made"
@@ -70,6 +86,11 @@ stage_payload() {
     (cd "$1/inputs" && sha256sum -- * > ../inputs.sha256)
     install -m 755 "$WL/tools/debvm/guest-demonstrate.sh" "$1/run.sh"
     install -m 644 "$WL/tools/debvm/steps.tsv" "$WL/tools/debvm/py313-check.py" "$1/"
+    if [ -n "$steps" ]; then
+        printf '%s\n' "$chosen" > "$1/steps.tsv"
+        printf '%s\n' "$steps" > "$1/subset"
+        chmod 644 "$1/subset"
+    fi
     printf 'debian\n' > "$1/bases"
     printf '%s\n' "$commit" > "$1/commit"
     printf '%s\n' "$layer" > "$1/layer"
@@ -78,9 +99,17 @@ stage_payload() {
     chmod 644 "$1/bases" "$1/commit" "$1/layer" "$1/image" "$1/inputs.sha256" "$1/inputs/"*
 }
 
+# steps_note <payload folder>: the run's steps, in one line.
+steps_note() {
+    if [ -f "$1/subset" ]; then
+        echo "steps TARGETED, not the demonstration: $(grep -c . "$1/steps.tsv") steps for --steps $(cat "$1/subset")"
+    else
+        echo "steps all: $(grep -c -v -e '^#' -e '^[[:space:]]*$' "$1/steps.tsv") of tools/debvm/steps.tsv"
+    fi
+}
 if [ -n "$stage" ]; then
     stage_payload "$stage"
-    echo "debvm: staged run B of main $(cat "$stage/commit") on the layer $layer in $stage"
+    echo "debvm: staged run B of main $(cat "$stage/commit") on the layer $layer in $stage ($(steps_note "$stage"))"
     exit 0
 fi
 
@@ -110,6 +139,8 @@ mkdir -p "$DEBVM_DIR/$layer"
 mkdir -m 700 "$run"
 stage_payload "$run/payload"
 echo "debvm: run B of main $(cat "$run/payload/commit") on $layer ($nested)"
+steps_note "$run/payload" > "$run/steps-note"
+echo "debvm: $(cat "$run/steps-note")"
 # The runner in a session of its own, watched (tools/debvm/common.sh, debvm_watched): once the
 # drive passes 85%, or its use cannot be read, or this script gets TERM, INT or HUP, every process
 # of that session (the runner, its boot pipeline, timeout, QEMU) is stopped and the stop recorded
@@ -157,6 +188,7 @@ evidence_lines() {
 {
     echo "main $(cat "$run/payload/commit")"
     echo "layer $layer"
+    cat "$run/steps-note"
     echo "vm memory=$VM_MEMORY headroom=$VM_HEADROOM append=$VM_APPEND invtsc=1"
     echo "run-instance status=$status"
     [ ! -f "$run/watch.log" ] || cat "$run/watch.log"

@@ -3993,6 +3993,13 @@ status=0
 PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/tests/way-image/timer_set_test.py" > "$SCRATCH/timer-set-test.out" 2>&1 || status=$?
 tail -n 1 "$SCRATCH/timer-set-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "the walk's check of the shipped timer set (timer_set_test.py, exit status)"
+# First-boot setup: the root service with the serial console and the setup screen's socket, from
+# the tracked source (tests/way-image/firstboot_test.py; stand-ins for the account tools).
+status=0
+WL_TOOLS_TEST_SCRATCH="$SCRATCH" PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/tests/way-image/firstboot_test.py" > "$SCRATCH/firstboot-test.out" 2>&1 || status=$?
+grep '^FAIL ' "$SCRATCH/firstboot-test.out" | head -n 5 | sed 's/^/way-tools:   /'
+tail -n 1 "$SCRATCH/firstboot-test.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "first-boot setup on the serial console and the setup screen (firstboot_test.py, exit status)"
 # The image build's negative controls planted on the host, in a builder made from the tree: each
 # fault at its place, the package step found in the builder, the start image/build.sh's, each
 # expected line the product's (tests/way-image/control_plant_test.py; nothing staged or booted).

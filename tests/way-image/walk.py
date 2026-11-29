@@ -19,6 +19,11 @@ SysRq log level and dumps (the product kernel allows no SysRq function), and a p
 did not end within the walk's wait has the guest dump its blocked tasks, every CPU and every
 task on the console through SysRq keys (Boot.hang_probe) before the walk fails with the same
 line ("Hang probe"). A power-off that ends sends nothing.
+
+WL_IMAGE_SETUP_SCREEN=1 (the same values and rules): the enabled boot answers first boot on the
+VM's screen with QMP keys alone (Boot.screen_setup: image/guest/firstboot-screen.js), then shows
+that root's login and the owner's name with a guessed password are refused; the disabled boot
+still answers on the serial console, the recovery path. Off, both boots use the console as before.
 """
 import base64
 import hashlib
@@ -365,6 +370,42 @@ class Boot:
         self.cursor -= len('login:')
         self.setup_choices = (ai, agents)
         print(f'first boot: account created, AI={ai}, agents={agents}', flush=True)
+
+    def screen_setup(self, password, ai, agents):
+        """First boot answered on the VM's screen with QMP keys alone: the setup screen on the
+        trusted screens' background, focus in the owner's password field; Tab walks the fields
+        and the yes/no pairs (each starts unchosen), Space chooses, Return finishes. The console
+        must say the answers came from the screen; nothing is typed there until the login, and
+        then a login as root and as the owner with a guessed password must both be refused."""
+        self.wait(re.escape("The same questions are on the VM's screen."))
+        self.wait_screen('setup-01-shown', lambda im: im.getpixel((20, 20)) == (21, 38, 56), timeout=90)
+        time.sleep(2)  # the presenter connects within its 500 ms retry; Finish is inactive until then
+        self.type(password, hold=50)
+        self.qmp.keys('tab')
+        self.type(password, hold=50)
+        for answer in (ai, agents, 'no'):
+            self.qmp.keys('tab')  # to Yes; after each answer the focus is on its No
+            if answer == 'no':
+                self.qmp.keys('tab')
+            self.qmp.keys('spc')
+            if answer == 'yes':
+                self.qmp.keys('tab')
+        self.qmp.keys('tab')  # to Finish (the hidden second-user fields take no focus)
+        self.shot('setup-02-answered')
+        self.qmp.keys('ret')
+        self.wait(re.escape('The answers were given on the setup screen.'), timeout=60)
+        self.shot('setup-03-done')
+        for name, guess in (('root', ''), ('wayuser', 'wayuser')):
+            self.wait('login:')
+            self.send(name)
+            self.wait('Password:')
+            self.send(guess)
+            self.wait('Login incorrect', timeout=30)
+        self.wait('login:')
+        self.cursor -= len('login:')
+        self.setup_choices = (ai, agents)
+        print(f'first boot on the screen: account created, AI={ai}, agents={agents}; '
+              'root and a guessed owner password refused', flush=True)
 
     def login(self, password):
         self.wait('login:')
@@ -1235,6 +1276,11 @@ def hang_probe_on():
     return switch_on('WL_WALK_HANG_PROBE')
 
 
+def screen_setup_on():
+    """WL_IMAGE_SETUP_SCREEN (switch_on)."""
+    return switch_on('WL_IMAGE_SETUP_SCREEN')
+
+
 def install_dropin(debugfs, volume, source, folder, target):
     """Write one test-only drop-in (`source`) into the private disk's root volume as `target`,
     root-owned and 0644, making its `folder` (root-owned, 0755) only when the root has none, and
@@ -1740,7 +1786,10 @@ def on_walk(boot, password, probe):
         flush_token_of(boot.disk)
     except OSError:
         raise ValueError('on_walk requires the shutdown flush unit installed on this boot disk') from None
-    boot.setup(password, 'yes', 'yes')
+    if screen_setup_on():
+        boot.screen_setup(password, 'yes', 'yes')
+    else:
+        boot.setup(password, 'yes', 'yes')
     boot.login(password)
     assert_kernel_exposure(boot)
     cpu_output = boot.command("printf 'WAY-CPUS %s\\n' \"$(grep -c '^processor' /proc/cpuinfo)\"")

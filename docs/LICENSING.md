@@ -46,6 +46,34 @@ The copies below were taken without network access and are unmodified. SHA-256 i
 
 ## Notices and limits
 
+The offline image SBOM tool is `tools/sbom.py`. It writes SPDX 2.3 JSON from the image's
+`var/lib/dpkg/status`, `etc/way/distribution-packages`, `etc/way/image-manifest`,
+`etc/way/archive-snapshot`, and `etc/way/guest-built`. Staged project programs named
+by the image manifest and programs recorded as built in the guest are both included;
+an installed guest-built program takes precedence over a staged program of the same name.
+`--metadata-dir` names an
+extracted root with those paths; `--image`
+reads an existing standalone qcow2 through the image checker's read-only disk reader.
+With `--strict-policy`, the guest-built program set is checked against
+`image/programs.policy` (including the agentic rows when present); this is useful
+for an image built from the current policy. Historical previews retain their own
+program list from the image records.
+Pass `--source-index` with a source bundle's `SOURCES-INDEX.tsv` to include exact Debian
+source archive references and check each external package version against that index.
+The pinned `tools/instance/debian/archive-pins` snapshot and signed index digests
+must match the image's sealed records.
+The sealed record also identifies which installed packages were built by this project,
+so older preview images can be inventoried against their own build state.
+Use `SOURCE_DATE_EPOCH=<epoch> python3 -I -B tools/sbom.py generate --metadata-dir ROOT
+--source-index SOURCES-INDEX.tsv --output sbom.json`; substitute `verify` to reject an
+SBOM missing any installed package or project-built program. No network is used.
+
+For Debian packages the SBOM records `NOASSERTION` for the licence because this tree does
+not assign a licence to each package; its `sourceInfo` points to the image's Debian
+copyright notice, pinned source index when supplied, and snapshot. The brand package is
+also `NOASSERTION`: its proposed LicenseRef is explicitly not a grant. Project-built
+user-space programs and the identity package use the GPL-3.0-or-later inventory row above.
+
 - Preserve every existing SPDX and copyright line in the kernel patches and source. `kernel/bpf/sched/scx_way.bpf.c` carries the three copyright lines from the pinned upstream Linux `tools/sched_ext/scx_simple.bpf.c` alongside its GPL-2.0-only SPDX line. The two public upstream addresses are allowed by exact digest and reason in the publish check; they are attribution, not project contact addresses.
 - The earlier trees are recorded by the variables `$WAYOS_OLD_TREE` and `$WAYOS2_TREE`. Both state GPL-3.0-or-later for their first-party code (`$WAYOS_OLD_TREE` in its `LICENSE` and `REUSE.toml`, with Apache-2.0 for its public interface headers; `$WAYOS2_TREE` in its `README.md`, `LICENSE` and workspace manifest). Their histories, the authorship of every carried path and the two owner questions (the GPL-2.0-only grant OQ1 and the attestation OQ2) and the owner's answers of 2026-11-19 are in `PROVENANCE.md`.
 - The evidence screenshots depict a test guest and may contain distribution and GNOME marks and artwork. No endorsement is claimed. Replace or clear the depicted art before publishing those images as project artwork.

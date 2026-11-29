@@ -6,7 +6,7 @@ documents deliberately omit implementation citations.
 
 | Reader claim | Current source or interface |
 |---|---|
-| The release contains a signed manifest, qcow2 (or split fallback), and an enrolled variable asset; verification checks the signature before assets, then size and SHA-256. | `docs/preview-signing.md:98-147`, `docs/preview-signing.md:254-270`; `tools/preview/verify:108-155`, `tools/preview/verify:261-319`; `tools/preview/package:286-304` |
+| The release contains a signed manifest, qcow2 (or split fallback), and an enrolled variable asset; verification checks the signature before assets, then size and SHA-256. The VM recipe checks the copied image and variables against the signed digest lines again. | `docs/preview-signing.md:98-147`, `docs/preview-signing.md:254-270`; `tools/preview/verify:108-155`, `tools/preview/verify:261-319`; `tools/preview/package:286-304` |
 | The tester must compare the displayed signing-key fingerprint with a separately trusted publication; real download key and release link are pending. | `docs/preview-signing.md:179-202`, `docs/preview-signing.md:231-253` |
 | Debian's OVMF Secure Boot code and enrolled variable store are distinct; the code is read-only, a private variable copy writable, with SMM and `cfi.pflash01` secure mode. | `image/secureboot/debian-loader.sh:109-121`; `image/secureboot/boot.sh:37-50` |
 | The software TPM uses a private state folder and Unix control socket; boot is bounded and uses KVM, 4 CPUs, 3072 MiB RAM. | `image/secureboot/boot.sh:19-35`; `tools/instance/boot.sh:273-277`, `tools/instance/boot.sh:323-340`; `docs/interfaces/way-image.md:104-115` |

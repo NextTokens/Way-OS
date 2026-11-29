@@ -43,7 +43,10 @@ sh tools/preview/verify "$release_dir/MANIFEST" "$signers" "$work/assembled.qcow
 image_name=$(awk '$1 == "image" { print $2; exit }' "$release_dir/MANIFEST")
 image_asset=$(awk '$1 == "group" { group = $2 } $1 == "asset" && group == "image" { print $2; exit }' "$release_dir/MANIFEST")
 vars_asset=$(awk '$1 == "group" { group = $2 } $1 == "asset" && group == "vars" { print $2; exit }' "$release_dir/MANIFEST")
+image_sha=$(awk '$1 == "image" { print $4; exit }' "$release_dir/MANIFEST")
+vars_sha=$(awk -v name="$vars_asset" '$1 == "asset" && $2 == name { print $4; exit }' "$release_dir/MANIFEST")
 test -n "$image_name" && test -n "$image_asset" && test -n "$vars_asset"
+test -n "$image_sha" && test -n "$vars_sha"
 
 # Negative control: damage a private copy of one image asset, never the download.
 mkdir "$work/tampered"
@@ -62,6 +65,8 @@ else
     cp "$release_dir/$image_name" "$work/medium.qcow2"
 fi
 cp "$release_dir/$vars_asset" "$work/vars.fd"
+printf '%s  %s\n' "$image_sha" "$work/medium.qcow2" | sha256sum -c -
+printf '%s  %s\n' "$vars_sha" "$work/vars.fd" | sha256sum -c -
 qemu-img check "$work/medium.qcow2"
 qemu-img create -f qcow2 "$work/installed.qcow2" 12G
 qemu-img convert -n -O qcow2 "$work/medium.qcow2" "$work/installed.qcow2"

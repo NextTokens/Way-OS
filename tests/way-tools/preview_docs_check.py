@@ -23,14 +23,14 @@ CONTRACT_DOCS = (
     "docs/preview-signing.md",
 )
 PROMISE = re.compile(
-    r"\b(?:preview|alpha)\b.{0,100}\b"
-    r"(?:has|offers?|supports?|provides?|includes?|receives?)\s+"
-    r"(?!(?:no|not|never)\b)(?:an?\s+|the\s+)?"
-    r"(?:in-place updates?|update channel|rollback)\b",
+    r"\b(?:preview|alpha)\b[^.!?]{0,120}\b"
+    r"(?:has|offers?|supports?|provides?|includes?|receives?|can|will)\b\s+"
+    r"(?P<detail>[^.!?]{0,100}\b(?:in-place updates?|automatic updates?|"
+    r"update channel|rollback)\b)",
     re.I,
 )
 REVERSE_PROMISE = re.compile(
-    r"\b(?:in-place updates?|update channel|rollback)\b.{0,70}"
+    r"\b(?:in-place updates?|automatic updates?|update channel|rollback)\b[^.!?]{0,70}"
     r"\b(?:is|are)\s+(?:available|enabled|supported|provided|included)\s+"
     r"(?:for|in)\s+(?:the\s+)?(?:preview|alpha)\b",
     re.I,
@@ -39,6 +39,18 @@ REVERSE_PROMISE = re.compile(
 
 def words(markdown: str) -> str:
     return " ".join(re.sub(r"(?m)^\s*>\s?", "", markdown).split())
+
+
+def promises(markdown: str):
+    for paragraph in re.finditer(r"(?s)(?:\A|\n\n)(.*?)(?=\n\n|\Z)", markdown):
+        line = markdown.count("\n", 0, paragraph.start(1)) + 1
+        passage = words(paragraph.group(1))
+        forward = PROMISE.search(passage)
+        if forward and not re.search(r"\b(?:no|not|never|without)\b",
+                                     forward.group("detail"), re.I):
+            yield line
+        elif REVERSE_PROMISE.search(passage):
+            yield line
 
 
 def shell_blocks(markdown: str):
@@ -60,9 +72,8 @@ def main() -> int:
             continue
         body = path.read_text(encoding="utf-8")
         checked += 1
-        for number, line in enumerate(body.splitlines(), 1):
-            if PROMISE.search(line) or REVERSE_PROMISE.search(line):
-                failures.append(f"{name}:{number}: affirmative preview update or rollback claim")
+        for line in promises(body):
+            failures.append(f"{name}:{line}: affirmative preview update or rollback claim")
         if name in CONTRACT_DOCS and CONTRACT not in words(body):
             failures.append(f"{name}: missing shared update and recovery contract")
 

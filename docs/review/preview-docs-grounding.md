@@ -26,6 +26,8 @@ documents deliberately omit implementation citations.
 | NetworkManager is included; the image excludes usage-statistics and reportbug packages, has no default provider or credential; network access depends on the VM NIC and later configuration. | `docs/interfaces/way-image.md:1064-1088`; `image/packages/debian/refused.list:22-24`; `docs/interfaces/way-ask.md:264-270`; `tools/instance/boot.sh:255-257` |
 
 The VM recipe's source-aligned commands are checked with `sh -n` by
-`tests/way-tools/preview_docs_check.py`. `tests/way-tools/preview.sh` supplies
-the verifier's positive and tampered-asset host fixtures. The graphical
+`tests/way-tools/preview_docs_check.py`; `tests/way-preview-docs/host_fixture.py`
+runs its host steps through the disk comparison without starting a VM.
+`tests/way-tools/preview.sh` also supplies the verifier's positive and
+tampered-asset host fixtures. The graphical
 first-boot change and actual fresh-reader boot remain separate lane work.

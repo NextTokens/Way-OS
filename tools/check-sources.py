@@ -8,6 +8,7 @@ import gzip
 import hashlib
 import importlib.util
 import io
+import json
 import lzma
 import zlib
 import os
@@ -429,7 +430,7 @@ def image_tar(path):
             elif member.isfile():
                 regular_seen.add(value)
             if member.isfile() and (value == 'var/lib/dpkg/status' or
-                    value == 'etc/way/guest-built' or value.startswith('usr/share/doc/') and
+                    value in IMAGE_RECORDS or value.startswith('usr/share/doc/') and
                     (value.endswith('/copyright') or value.startswith('usr/share/doc/waylinux/')) or
                     value.startswith('usr/share/common-licenses/') or
                     value.startswith('boot/config-')):
@@ -440,6 +441,132 @@ def image_tar(path):
                 stream = archive.extractfile(member)
                 selected[value] = stream.read(bound + 1)
                 require(len(selected[value]) == member.size, 'image metadata read')
+    return selected, links
+
+
+IMAGE_RECORDS = ('etc/way/guest-built', 'etc/way/image-manifest',
+                 'etc/way/distribution-packages', 'etc/way/archive-snapshot')
+
+
+def image_records(selected, fields, pin_entries, installed, own=frozenset()):
+    """Cross-check the image's seal against its package database and the bundle pins."""
+    require(all(key in selected for key in IMAGE_RECORDS[1:]), 'R2 image records absent')
+    build = selected['etc/way/image-manifest'].decode('utf-8')
+    require(re.findall(r'^outer_commit=([0-9a-f]{40})$', build, re.M) ==
+            [fields['outer_commit']] and
+            re.findall(r'^archive_snapshot=(\S+)$', build, re.M) ==
+            [fields['archive_snapshot']] and
+            re.findall(r'^dist=(\S+)$', build, re.M) == ['debian'],
+            'R2 image build manifest')
+    expected_packages = ''.join(f'{pkg}\t{row["Version"]}\n'
+                                for pkg, row in sorted(installed.items()))
+    require(selected['etc/way/distribution-packages'] == expected_packages.encode(),
+            'R2 image package versions')
+    seal = selected['etc/way/archive-snapshot'].decode('utf-8')
+    require(re.findall(r'^snapshot=(\S+)$', seal, re.M) == [fields['archive_snapshot']] and
+            re.findall(r'^packages=([0-9]+)$', seal, re.M) == [str(len(installed))],
+            'R2 image snapshot')
+    recorded = re.findall(r'^([0-9a-f]{64})  (\S+_InRelease)$', seal, re.M)
+    expected = [(sha, 'snapshot.debian.org_archive_' + key.split('/', 1)[0] + '_' +
+                 fields['archive_snapshot'] + '_dists_' + key.split('/', 1)[1] + '_InRelease')
+                for key, (_, sha) in pin_entries.items()]
+    require(sorted(recorded) == sorted(expected), 'R1 image pinned indexes')
+    own_rows = re.findall(r'^own=([A-Za-z0-9+._:~-]+)=([^\n]+)$', seal, re.M)
+    require(sorted(own_rows) == sorted((pkg, installed[pkg]['Version'])
+                                     for pkg in installed if pkg in own),
+            'R2 own package versions')
+
+
+def preview_image(manifest, disk, bound):
+    """Bind the named, packaged qcow2 and the source bundle to one preview MANIFEST."""
+    data = small(Path(manifest), 1024 * 1024)
+    require(hashlib.sha256(data).hexdigest() == bound, 'R7 another image manifest')
+    rows = data.decode('ascii').splitlines()
+    require(rows and rows[0] == 'WAYPREVIEW01' and data.endswith(b'\n'),
+            'R7 preview manifest')
+    image = [row.split(' ') for row in rows if row.startswith('image ')]
+    asset = [row.split(' ') for row in rows if row.startswith('asset ')]
+    require(len(image) == 1 and len(image[0]) == 4 and
+            image[0][1:] in [row[1:] for row in asset] and
+            image[0][1] == Path(disk).name and
+            digest(Path(disk), GATE) == (int(image[0][2]), image[0][3]),
+            'R7 preview image asset')
+
+
+def image_disk(path, workspace):
+    """Read selected metadata from the qcow2 itself, without a mount or a boot."""
+    reader = trusted_module(Path(__file__).with_name('readback.py'), 'way_source_readback')
+    try:
+        return _image_disk(reader, path, workspace)
+    except (reader.Refused, reader.ext4.Unsupported) as error:
+        raise Refusal(f'R2 image reader: {error}') from None
+
+
+def _image_disk(reader, path, workspace):
+    info = json.loads(subprocess.run(['qemu-img', 'info', '--output=json', str(path)],
+                                     capture_output=True, check=True, timeout=60).stdout)
+    require(info.get('format') == 'qcow2' and not info.get('backing-filename') and
+            not info.get('data-file') and 0 < info.get('virtual-size', 0) <= 64 * 1024 ** 3,
+            'R2 standalone qcow2')
+    raw = workspace / 'image.raw'
+    subprocess.run(['qemu-img', 'convert', '-f', 'qcow2', '-O', 'raw', '-S', '4k',
+                    str(path), str(raw)], stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL, check=True, timeout=900)
+    partitions = reader.gpt(raw)
+    root_type = '4f68bce3-e8cd-4db1-96e7-fbcaf984b709'
+    boot_type = 'bc13c2ff-59e6-4262-a352-b275fd6f7172'
+    roots = [offset for kind, _, offset, _ in partitions if str(kind) == root_type]
+    boots = [offset for kind, _, offset, _ in partitions if str(kind) == boot_type]
+    require(len(roots) == len(boots) == 1, 'R2 image partitions')
+    selected, links, count, total = {}, {}, 0, 0
+    bounds = reader.Bounds(entries=MAX_ENTRIES, depth=32, file_bytes=8 * 1024 * 1024,
+                           total_bytes=128 * 1024 * 1024, seconds=900)
+
+    def collect(system, node, path, depth=0):
+        nonlocal count, total
+        require(depth <= 32 and count < MAX_ENTRIES, 'R2 image metadata bounds')
+        count += 1
+        if stat.S_ISDIR(node.mode):
+            for raw_name, child in system.children(node):
+                relative = name(path + '/' + raw_name.decode('utf-8'))
+                collect(system, child, relative, depth + 1)
+        elif stat.S_ISLNK(node.mode):
+            require(node.size <= 1024, 'R2 image link')
+            if node.size < 60 and not node.flags & 0x80000:
+                target = node.block[:node.size]
+            else:
+                target = reader.ext4.Ext4.read(system, node, 1025)
+            links[path] = target.decode('utf-8')
+        elif stat.S_ISREG(node.mode):
+            if (path == 'var/lib/dpkg/status' or path in IMAGE_RECORDS or
+                    path.startswith('usr/share/doc/') and
+                    (path.endswith('/copyright') or path.startswith('usr/share/doc/waylinux/')) or
+                    path.startswith('usr/share/common-licenses/') or
+                    path.startswith('boot/config-')):
+                limit = 8 * 1024 * 1024 if path == 'var/lib/dpkg/status' else MAX_COPYRIGHT
+                require(node.size <= limit, 'R2 image metadata size')
+                data = system.read(node, limit)
+                total += len(data)
+                require(total <= 128 * 1024 * 1024, 'R2 image metadata total')
+                selected[path] = data
+        else:
+            require(False, 'R2 image metadata kind')
+
+    with contextlib.closing(reader.Image(raw, roots[0], bounds)) as root:
+        for path in ('/var/lib/dpkg/status',) + tuple('/' + key for key in IMAGE_RECORDS):
+            try:
+                collect(root, root.lookup(path), path.lstrip('/'))
+            except reader.Absent:
+                if path != '/etc/way/guest-built':
+                    raise Refusal('R2 image metadata absent') from None
+        for path in ('/usr/share/doc', '/usr/share/common-licenses'):
+            collect(root, root.lookup(path), path.lstrip('/'))
+    with contextlib.closing(reader.Image(raw, boots[0], bounds)) as boot:
+        for raw_name, child in boot.children(boot.lookup('/')):
+            part = raw_name.decode('utf-8')
+            if part.startswith('config-'):
+                collect(boot, child, 'boot/' + part)
+    require(any(key.startswith('boot/config-') for key in selected), 'R6 image config')
     return selected, links
 
 
@@ -636,7 +763,9 @@ def manifest(bundle, github_limit=False, expected_pins=None):
     require(not loose.is_symlink() and (not loose.exists() or loose.is_dir()),
             'R1 loose index directory')
     actual = {p.name for p in bundle.iterdir() if p.name != 'indexes'}
-    require(actual == set(assets) | {'SOURCES-MANIFEST'}, 'R7 asset set')
+    require(actual in (set(assets) | {'SOURCES-MANIFEST'},
+                       set(assets) | {'SOURCES-MANIFEST', 'SOURCES-MANIFEST.sig'}),
+            'R7 asset set')
     for asset, proof in assets.items():
         require(digest(bundle / asset, GATE if github_limit else MAX_ARCHIVE) == proof,
                 'R7 asset digest')
@@ -1074,6 +1203,13 @@ def verify_in_scratch(args, workspace):
     bundle = Path(args.bundle)
     pin_snapshot, pin_entries = pins(Path(args.pins))
     fields, assets = manifest(bundle, args.github_limit, (pin_snapshot, pin_entries))
+    image_manifest = getattr(args, 'image_manifest', None)
+    image_path = getattr(args, 'image_disk', None)
+    if image_manifest and image_path:
+        preview_image(image_manifest, image_path, fields['image_manifest_sha256'])
+    elif image_manifest:
+        require(digest(Path(image_manifest), 1024 * 1024)[1] ==
+                fields['image_manifest_sha256'], 'R7 another image manifest')
     require(fields.get('project') in assets and fields.get('notices') in assets and
             fields['project'] != fields['notices'] and
             all(fields[key].endswith(('.tar', '.tar.zst')) for key in ('project', 'notices')) and
@@ -1129,11 +1265,23 @@ def verify_in_scratch(args, workspace):
                 'R1 loose index set')
         for path, data in embedded.items():
             require(small(bundle / path, MAX_INDEX) == data, 'R1 loose index mismatch')
-    selected, links = image_tar(Path(args.root_tar))
+    if image_path:
+        selected, links = image_disk(Path(image_path), workspace)
+        if args.root_tar:
+            from_tar = image_tar(Path(args.root_tar))
+            require(from_tar == (selected, links), 'R2 root tar differs from image')
+    else:
+        selected, links = image_tar(Path(args.root_tar))
     require('var/lib/dpkg/status' in selected, 'R2 status absent')
     own = own_packages(args.own)
     companion_text = getattr(args, 'companion', None)
     companion = None
+    if args.vars and not companion_text and image_path:
+        rows = small(bundle / 'SOURCES-INDEX.tsv', 16 * 1024 * 1024).decode('utf-8').splitlines()
+        pairs = {tuple(row.split('\t')[3:5]) for row in rows[1:]
+                 if row.startswith('companion\t')}
+        require(len(pairs) == 1, 'R3 companion source index')
+        companion_text = '='.join(next(iter(pairs)))
     if companion_text:
         require('=' in companion_text, 'R3 companion source')
         companion = tuple(companion_text.split('=', 1))
@@ -1141,6 +1289,8 @@ def verify_in_scratch(args, workspace):
     installed, needed = closure(selected['var/lib/dpkg/status'], binaries if not args.source_only else None,
                                 sources,
                                 selected.get('etc/way/guest-built', b''), args.vars, own, companion)
+    if not args.source_only and image_path:
+        image_records(selected, fields, pin_entries, installed, own)
     for text in args.extra_source:
         require('=' in text, 'R3 extra source')
         pair = tuple(text.split('=', 1))
@@ -1225,10 +1375,13 @@ def verify_in_scratch(args, workspace):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--bundle', required=True)
-    parser.add_argument('--root-tar', required=True)
+    parser.add_argument('--root-tar')
+    parser.add_argument('--image-manifest', type=Path)
+    parser.add_argument('--image-disk', type=Path)
     parser.add_argument('--pins', default=Path(__file__).resolve().parents[1] /
                         'tools/instance/debian/archive-pins')
-    parser.add_argument('--own')
+    parser.add_argument('--own', default=Path(__file__).resolve().parents[1] /
+                        'image/packages/debian/own.list')
     parser.add_argument('--kernel-sha')
     parser.add_argument('--scratch', type=Path)
     parser.add_argument('--companion')
@@ -1239,18 +1392,21 @@ def main():
     parser.add_argument('--release', action='store_true')
     args = parser.parse_args()
     try:
+        require(args.root_tar or args.image_disk, 'R2 image root required')
+        require(args.source_only or args.image_disk and args.image_manifest,
+                'R7 complete mode needs the packaged image and its manifest')
         require(args.source_only or args.kernel_sha is not None, 'R6 kernel sha required')
         packages, sources = verify(args)
     except (Refusal, OSError, UnicodeError, tarfile.TarError, lzma.LZMAError, zlib.error,
             MemoryError, RecursionError,
-            subprocess.TimeoutExpired,
+            subprocess.TimeoutExpired, subprocess.CalledProcessError,
             ValueError, EOFError, AttributeError, KeyError, TypeError) as error:
         print(f'check-sources: refused: {error}', file=sys.stderr)
         return 1
     if args.source_only:
         print(f'check-sources: source-only passed: {packages} installed packages, {sources} source pairs; '
               'R1 Sources chain, R3 and R7 checked; R1 binary indexes, R2, R4, R5 and R6 '
-              'not checked (not yet verifiable on this bundle); '
+              'not checked; '
               'kernel, project and notices assets checked by digest only')
     else:
         print(f'check-sources: passed: {packages} installed packages, {sources} source pairs')

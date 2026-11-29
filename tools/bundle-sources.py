@@ -166,8 +166,22 @@ def bundle(args):
     companion = tuple(companion_text.split('=', 1)) if companion_text and '=' in companion_text else None
     check.require(not companion_text or companion and
                   all(check.ATOM.fullmatch(x) for x in companion), 'companion source')
+    full = getattr(args, 'full', False)
+    image_disk = getattr(args, 'image_disk', None)
+    if image_disk:
+        with check.scratch(check.DEFAULT_SCRATCH) as workspace:
+            check.preview_image(args.image_manifest, image_disk,
+                                check.digest(args.image_manifest, 1024 * 1024)[1])
+            selected, links = check.image_disk(image_disk, workspace)
+            from_tar = check.image_tar(args.root_tar)
+            check.require(from_tar[0] == selected and
+                          all(from_tar[1].get(path) == target for path, target in links.items()),
+                          'image root differs from packaged disk')
+    check.require(not full or image_disk, 'complete bundle needs the packaged image')
+    own = check.own_packages(getattr(args, 'own', None))
     source = fetcher.plan(args.root_tar, args.inrelease_dir, args.cache, args.pins,
-                          args.extra_source, args.vars, True, offline=True, companion=companion)
+                          args.extra_source, args.vars, True, offline=True,
+                          companion=companion, own=own)
     check.require(source['fetched'] == 0, 'offline source cache')
     for path, (proof, _, _) in source['files'].items():
         check.require(check.digest(args.cache / path, proof[0]) == proof,
@@ -180,6 +194,34 @@ def bundle(args):
         shutil.copyfile(cached, index_dir / (label + '-source-Sources.xz'))
         (index_dir / (label + '-InRelease')).chmod(0o644)
         (index_dir / (label + '-source-Sources.xz')).chmod(0o644)
+        if full:
+            references = check.inrelease(check.small(signed, 300000))
+            for kind in ('binary-amd64-Packages.xz', 'binary-all-Packages.xz'):
+                reference = 'main/' + kind.replace('-Packages.xz', '/Packages.xz')
+                check.require(reference in references, 'pinned binary index reference')
+                path = args.cache / 'indexes' / (label + '-' + kind)
+                if not path.exists():
+                    binary_dir = getattr(args, 'binary_index_dir', None) or (
+                        HERE.parent / 'local/downloads/debian-toolroot/indexes')
+                    path = binary_dir / (label + '-' + references[reference][1][:16] +
+                                         '-main-' + kind)
+                check.require(check.digest(path, check.MAX_INDEX) == references[reference],
+                              'pinned binary index')
+                destination = index_dir / (label + '-' + kind)
+                shutil.copyfile(path, destination)
+                destination.chmod(0o644)
+    if full:
+        _, _, binaries, _ = check.archive_indexes(output, args.pins, False)
+        selected, _ = check.image_tar(args.root_tar)
+        installed, needed = check.closure(selected['var/lib/dpkg/status'], binaries,
+                                          source['sources'],
+                                          selected.get('etc/way/guest-built', b''),
+                                          args.vars, own, companion)
+        for text in args.extra_source:
+            pair = tuple(text.split('=', 1))
+            needed.setdefault(pair, set()).add('explicit')
+        check.require(installed == source['installed'] and needed == source['needed'],
+                      'pinned binary package closure')
     grouped = grouped_sources(source['needed'], source['sources'])
     shards, current, amount = [], [], 10240
     index_members = []
@@ -261,6 +303,12 @@ def main():
     parser.add_argument('--extra-source', action='append', default=[])
     parser.add_argument('--vars', action='store_true')
     parser.add_argument('--companion')
+    parser.add_argument('--own', type=Path, default=HERE.parent / 'image/packages/debian/own.list')
+    parser.add_argument('--image-disk', type=Path)
+    parser.add_argument('--full', action='store_true',
+                        help='include and check pinned binary indexes against the packaged image')
+    parser.add_argument('--binary-index-dir', type=Path,
+                        help='offline pinned binary index cache when absent from the source cache')
     args = parser.parse_args()
     try:
         installed, sources, files, shards = bundle(args)

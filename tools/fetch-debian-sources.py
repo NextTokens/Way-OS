@@ -106,7 +106,10 @@ def inrelease_path(folder, snapshot, key):
 
 
 def plan(root_tar, inrelease_dir, cache, pin_file, extras=(), vars_present=False,
-         indexes_only=False, offline=False, companion=None):
+         indexes_only=False, offline=False, companion=None, own=None):
+    if own is None:
+        own = check.own_packages(Path(__file__).resolve().parents[1] /
+                                 'image/packages/debian/own.list')
     snapshot, pins = check.pins(pin_file)
     sources, origin, expected_indexes = {}, {}, {}
     newly_fetched, new_bytes = 0, 0
@@ -154,7 +157,7 @@ def plan(root_tar, inrelease_dir, cache, pin_file, extras=(), vars_present=False
     check.require('var/lib/dpkg/status' in selected, 'image status')
     installed, needed = check.closure(selected['var/lib/dpkg/status'], None, sources,
                                       selected.get('etc/way/guest-built', b''), vars_present,
-                                      companion=companion)
+                                      own=own, companion=companion)
     for text in extras:
         check.require('=' in text, 'extra source')
         package, version = text.split('=', 1)
@@ -193,6 +196,9 @@ def main():
     parser.add_argument('--extra-source', action='append', default=[])
     parser.add_argument('--vars', action='store_true')
     parser.add_argument('--companion')
+    parser.add_argument('--own', type=Path,
+                        default=Path(__file__).resolve().parents[1] /
+                        'image/packages/debian/own.list')
     parser.add_argument('--plan-only', action='store_true')
     args = parser.parse_args()
     try:
@@ -203,7 +209,8 @@ def main():
         check.require(not args.companion or companion and
                       all(check.ATOM.fullmatch(x) for x in companion), 'companion source')
         result = plan(args.root_tar, args.inrelease_dir, args.cache, args.pins,
-                      args.extra_source, args.vars, args.plan_only, companion=companion)
+                      args.extra_source, args.vars, args.plan_only, companion=companion,
+                      own=check.own_packages(args.own))
     except (check.Refusal, OSError, UnicodeError, ValueError, error.URLError,
             MemoryError, RecursionError,
             lzma.LZMAError, zlib.error, subprocess.TimeoutExpired,

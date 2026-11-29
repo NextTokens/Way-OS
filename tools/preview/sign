@@ -9,7 +9,7 @@
 # was called from, the enclosing git repository's git directory and every worktree git
 # lists for it (the main one among them), whatever link or worktree the tool is called
 # through. It signs one
-# thing, a preview MANIFEST, under the fixed signature namespace way-preview, so it cannot
+# thing, a preview MANIFEST or companion SOURCES-MANIFEST, under the fixed signature namespace way-preview, so it cannot
 # be reused where a Secure Boot key or a release key is wanted: those are X.509
 # certificates under tools/release/ with their own gate and their own holders
 # (docs/interfaces/way-release.md), and nothing there reads an OpenSSH key. Writes the
@@ -19,7 +19,7 @@
 # "sign: FAIL <the check that failed>" (exit 1).
 #
 # Usage: sh tools/preview/sign MANIFEST KEY
-#   MANIFEST  the manifest to sign (it must begin with the WAYPREVIEW01 line)
+#   MANIFEST  the image or source manifest to sign (WAYPREVIEW01 or WAYSOURCES01)
 #   KEY       the OpenSSH private key, by path, outside the repository
 #
 # Written for Linux (GNU coreutils, uutils or BusyBox userland, any POSIX sh): needs
@@ -78,8 +78,10 @@ stage="reading the manifest"
 [ -f "$MANIFEST" ] || die "the manifest '$MANIFEST' is not there"
 # Only the first 13 bytes are read for the magic line and its line end. The translation
 # maps a line end, and only a line end, to '#' (a '#' itself becomes 'x').
-[ "$(head -c 13 < "$MANIFEST" | tr '#\n' 'x#')" = 'WAYPREVIEW01#' ] ||
-    die "'$MANIFEST' is not a preview manifest; this key signs preview downloads only"
+case "$(head -c 13 < "$MANIFEST" | tr '#\n' 'x#')" in
+'WAYPREVIEW01#' | 'WAYSOURCES01#') ;;
+*) die "'$MANIFEST' is not a preview manifest (image or source)" ;;
+esac
 [ "$(tr -d '\n -~' < "$MANIFEST" | wc -c | tr -d ' \t')" = 0 ] ||
     die "'$MANIFEST' holds a byte that is not printable ASCII or a line end; a preview manifest holds none"
 [ "$(tail -c 1 < "$MANIFEST" | tr '#\n' 'x#')" = '#' ] ||

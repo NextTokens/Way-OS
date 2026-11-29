@@ -1,0 +1,632 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# What a person holding a preview runs, offline, on the preview's source bundle.
+#
+# It answers four questions about a SOURCES-MANIFEST and the assets beside it:
+#   1. was the source manifest signed by a preview key of the published signers file, in
+#      the preview's namespace, under the preview's principal;
+#   2. is every source asset the person holds the one the manifest names (a regular file,
+#      its size, its SHA-256): every asset, or only the ones named with --only;
+#   3. does the source manifest belong to THIS image: it carries the SHA-256 of the
+#      image's own MANIFEST, compared with the MANIFEST given with --image, which must be
+#      a whole preview manifest (the grammar tools/preview/verify reads) whose own
+#      signature, MANIFEST.sig beside it, verifies under the same signers file.
+#   4. does the exact packaged qcow2 named by that manifest have the installed
+#      packages, pinned indexes, notices, project export and kernel series supplied
+#      by this bundle? --disk selects that package and check-sources.py checks it.
+# The signature and asset phase reads each file once, at most one byte past its
+# bound, into a private snapshot. Size and SHA-256 are checked on the same bytes.
+# The complete closure phase reopens the package and source assets to inspect their
+# contents and checks their digests again against the signed manifests.
+#
+# What PASS (and what a PARTIAL's checked part) says about the signature and asset
+# phase: each judged file (the source manifest and its signature, the signers file,
+# each asset checked, the image manifest and its signature) was read once as a plain
+# regular file that is not a link, and the bytes read are the signed ones. When the
+# tool finished, each path still named the same file, of the same size, as at that read.
+# Each path is looked at three times: the file as it was opened (before any byte is read),
+# the path right after the read, and every path once more just before the verdict; a
+# difference at any look is a FAIL saying the file changed while it was being checked.
+# What happens to a file after the tool has ended is outside any check: whoever needs
+# the checked bytes themselves keeps the folder unchanged while, and after, it runs.
+# Nothing of the source manifest but its first line is read, and no asset is opened,
+# before the signature has verified. The manifest is read strictly, in the one form
+# tools/bundle-sources.py writes and tools/preview/sign signs.
+#
+# On an output that is open, the last line printed is always exactly one of:
+#   "verify-sources: PASS ..."     (exit 0) all four were checked, and hold;
+#   "verify-sources: PARTIAL ..."  (exit 2) what was checked holds, and the line names
+#                                  what was NOT checked (assets left out with --only, or
+#                                  the binding to the image when no --image was given,
+#                                  or the image closure when no --disk was given);
+#                                  never a plain pass;
+#   "verify-sources: FAIL ..."     (exit 1) the check that failed.
+# No other path ends the tool: a command that stops it unexpectedly, or a signal, ends it
+# with a FAIL line too. An output that is closed while the tool runs (a reader that left)
+# ends it at once with exit status 141: it removes its work folder and prints nothing more,
+# on either stream (nothing could be read).
+#
+# Usage: sh tools/preview/verify-sources [--image MANIFEST --disk IMAGE.qcow2]
+#        [--only ASSET]... SOURCES-MANIFEST SIGNERS
+#   --image MANIFEST  the preview image's MANIFEST, with its MANIFEST.sig beside it (its
+#                     assets are tools/preview/verify's to check)
+#   --disk IMAGE      the packaged qcow2 named by that manifest; required for PASS
+#   --pins FILE       the offline Debian archive pins (default: this tree's pins)
+#   --own FILE        the list of this project's own packages (default: this tree's list)
+#   --only ASSET      check only this asset of the source manifest; may be repeated
+#   SOURCES-MANIFEST  the source bundle's manifest; its assets lie beside it
+#   SIGNERS           the published allowed_signers file, or a bare OpenSSH public key file
+#   (a path that begins with a dash is given after "--")
+#
+# Written for Linux (GNU coreutils, uutils or BusyBox userland, any POSIX sh): needs
+# OpenSSH's ssh-keygen 8.2 or newer (for -Y), sha256sum, awk, od, stat (with -c and -L, as
+# GNU, uutils and BusyBox have it), /dev/fd, the usual shell tools, and room under TMPDIR for the snapshot of one asset (at most 1.9 GiB; point
+# TMPDIR at the bundle's own disk if /tmp is small).
+set -eu
+set -f
+LC_ALL=C
+export LC_ALL
+
+# One output line per call, and no byte of a value reaches it raw: every byte that is not
+# printable ASCII (a line end, a carriage return, an escape or another control byte, any
+# byte above 0x7e) is shown as \xHH, and a backslash as \x5c, so that no value (a path, a
+# name, a tool's message) can start a line of its own, go back to the start of one, move
+# the cursor, forge a verdict line or hide the last one. A line of printable ASCII only,
+# without a backslash or a bracket, is printed as it is (od and awk are not needed then).
+PRINTABLE=' !"#$%&()*+,./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ^_`abcdefghijklmnopqrstuvwxyz{|}~'"'"'-'
+# A write that fails (the output was closed: a reader that left) ends the tool at once as
+# a closed output, status 141, with nothing more printed on either stream: the shell's
+# and the child's own complaint about the failed write go to /dev/null, and the ending is
+# marked closed before the exit handler could print a FAIL line.
+say() {
+    case "$*" in
+    *[!$PRINTABLE]*)
+        { printf '%s' "$*" | od -An -v -tx1 | awk '
+            BEGIN { for (i = 32; i < 127; i++) if (i != 92) c[sprintf("%02x", i)] = sprintf("%c", i) }
+            { for (i = 1; i <= NF; i++) if ($i in c) printf "%s", c[$i]; else printf "\\x%s", $i }
+            END { printf "\n" }'; } 2>/dev/null ;;
+    *) printf '%s\n' "$*" 2>/dev/null ;;
+    esac || { finished=closed; exit 141; }
+}
+finished=
+stage="reading the arguments"
+WORK=
+die() {
+    finished=fail
+    say "verify-sources: FAIL $*" >&2
+    exit 1
+}
+on_exit() {
+    status=$?
+    if [ -n "$WORK" ]; then rm -rf -- "${WORK:?}"; fi
+    if [ "$status" -ne 0 ] && [ -z "$finished" ]; then
+        say "verify-sources: FAIL stopped unexpectedly while $stage (exit status $status)" >&2
+    fi
+    exit "$status"
+}
+trap on_exit EXIT
+trap 'die "stopped by a signal while $stage"' HUP INT TERM
+# A closed output: nothing more is printed (it would go into the closed pipe); on_exit
+# removes the work folder.
+trap 'finished=closed; exit 141' PIPE
+
+USAGE="usage: sh tools/preview/verify-sources [--image MANIFEST --disk IMAGE.qcow2] [--only ASSET]... SOURCES-MANIFEST SIGNERS"
+ALNUM=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789
+# Character sets are spelled out, never ranges, so that no locale can widen them.
+name_ok() {
+    case "$1" in [$ALNUM]*) ;; *) return 1 ;; esac
+    case "$1" in *[!$ALNUM._+-]*) return 1 ;; esac
+    return 0
+}
+IMAGE=
+imagegiven=
+DISK=
+diskgiven=
+PINS=
+OWN=
+only=' '
+onlycount=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+    --image)
+        [ $# -ge 2 ] || die "$USAGE"
+        [ -z "$imagegiven" ] || die "--image is given twice"
+        IMAGE=$2
+        imagegiven=yes
+        shift 2 ;;
+    --disk)
+        [ $# -ge 2 ] || die "$USAGE"
+        [ -z "$diskgiven" ] || die "--disk is given twice"
+        DISK=$2
+        diskgiven=yes
+        shift 2 ;;
+    --pins)
+        [ $# -ge 2 ] || die "$USAGE"
+        [ -z "$PINS" ] || die "--pins is given twice"
+        PINS=$2
+        shift 2 ;;
+    --own)
+        [ $# -ge 2 ] || die "$USAGE"
+        [ -z "$OWN" ] || die "--own is given twice"
+        OWN=$2
+        shift 2 ;;
+    --only)
+        [ $# -ge 2 ] || die "$USAGE"
+        name_ok "$2" || die "--only names '$2', which is not an asset name (a plain word)"
+        case "$only" in *" $2 "*) die "--only names '$2' twice" ;; esac
+        only="$only$2 "
+        onlycount=$((onlycount + 1))
+        shift 2 ;;
+    --) shift; break ;;
+    -*) die "unknown option '$1'; $USAGE" ;;
+    *) break ;;
+    esac
+done
+[ $# -eq 2 ] || die "$USAGE"
+MANIFEST=$1
+SIGNERS=$2
+[ -z "$diskgiven" ] || [ -n "$imagegiven" ] || die "--disk needs --image"
+# A path that begins with a dash is never taken for an option by a command below: every
+# command gets a path on standard input, after "--", or as an option's own argument.
+for tool in ssh-keygen sha256sum awk od stat cat wc tr cut head mktemp dirname basename rm; do
+    command -v "$tool" > /dev/null || die "$tool is needed to verify a source bundle"
+done
+
+# Byte counts are read one way everywhere, without the padding some wc print.
+size_of() { wc -c < "$1" | tr -d ' \t'; }
+# The looks at a path. stat -c gives, in GNU, uutils and BusyBox alike: the device and the
+# inode (which file it is), the size, the raw mode (its kind: a plain regular file is
+# 0x8000 under the mask 0xf000) and the status-change time in seconds. stat without -L
+# looks at the path itself (a link is seen as a link); stat -L on /dev/fd/3 looks at the
+# file that was opened on descriptor 3. What these looks cannot see: a change of content
+# that keeps the file, its size and its status-change second (a rewrite in place within
+# the same second); that is covered only by the snapshot having been what was hashed.
+# A path swapped for a named pipe between the first check and the open makes the open
+# wait; it does not pass.
+LOOKFMT='%d %i %s %f %Z'
+look() { stat -c "$LOOKFMT" -- "$1" 2>/dev/null; }
+is_plain() {
+    set -- $1
+    [ $# -eq 5 ] && [ $(( 0x$4 & 61440 )) -eq 32768 ]
+}
+changed() { die "'$1' changed while it was being checked: $2"; }
+nlooks=0
+# read_once <path> <copy> <bound> <message if it cannot be read>: the path opened once on
+# descriptor 3; the opened file looked at; at most one byte past the bound read from it
+# into the private copy; the path looked at again. The two looks must be one plain
+# regular file, the same one. Sets OPENED (the first look) and READSIZE (bytes read).
+# The shell's own complaint about a path is never printed (2>/dev/null comes before the
+# redirection it would be about).
+read_once() {
+    if { stat -L -c "$LOOKFMT" /dev/fd/3 > "$WORK/opened" && head -c $(($3 + 1)) <&3 > "$2"; } 2>/dev/null 3< "$1"; then
+        :
+    else
+        die "$4"
+    fi
+    OPENED=$(cat "$WORK/opened")
+    is_plain "$OPENED" || changed "$1" "the file opened is not a plain regular file"
+    after=$(look "$1") || changed "$1" "the path is gone right after it was read"
+    is_plain "$after" || changed "$1" "right after it was read, the path names something that is not a plain regular file (a link, or another kind)"
+    [ "$OPENED" = "$after" ] ||
+        changed "$1" "right after it was read, the path names another file, or the file has another size or status than when it was opened"
+    READSIZE=$(size_of "$2")
+}
+# read_whole <path>: the bytes read are all the file held when it was opened; the path
+# is then kept for the last look, just before the verdict.
+read_whole() {
+    set -- "$1" $OPENED
+    [ "$READSIZE" = "$4" ] || changed "$1" "it held $4 bytes when it was opened and $READSIZE were read"
+    nlooks=$((nlooks + 1))
+    eval "lookp_$nlooks=\$1 lookv_$nlooks=\$OPENED"
+}
+# last_looks: every judged path, once more: the same file, size and status as when read.
+last_looks() {
+    stage="looking at every judged path once more"
+    i=0
+    while [ "$i" -lt "$nlooks" ]; do
+        i=$((i + 1))
+        eval "lp=\$lookp_$i lv=\$lookv_$i"
+        now=$(look "$lp") || changed "$lp" "the path is gone at the end"
+        [ "$now" = "$lv" ] ||
+            changed "$lp" "at the end, the path names another file, or the file has another size or status than when it was read"
+    done
+}
+# snapshot <file> <copy> <the file> <a file of its kind>: a file read whole (read_once and
+# read_whole) at most one byte past the bound into the private copy that is judged from
+# then on; a file over the bound is refused.
+snapshot() {
+    [ ! -L "$1" ] || die "$3 '$1' is a symbolic link; give the file itself"
+    read_once "$1" "$2" "$LIMIT" "$3 '$1' cannot be read"
+    [ "$READSIZE" -le "$LIMIT" ] || die "$3 '$1' is larger than $4 can be (1 MiB)"
+    read_whole "$1"
+}
+# Every file read whole is bounded first.
+LIMIT=1048576
+# The bundler's gate for one asset (1.9 GiB), as tools/check-sources.py has it.
+GATE=2040109465
+
+stage="reading the source manifest's first line"
+[ -f "$MANIFEST" ] || die "the source manifest '$MANIFEST' is not there"
+[ -f "$SIGNERS" ] || die "the public key file '$SIGNERS' is not there"
+[ -r "$MANIFEST" ] || die "the source manifest '$MANIFEST' cannot be read"
+[ -r "$SIGNERS" ] || die "the public key file '$SIGNERS' cannot be read"
+
+stage="making a private work folder"
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/way-sources-verify.XXXXXX") ||
+    die "no private work folder could be made under '${TMPDIR:-/tmp}'"
+# One private copy of the manifest is what the signature is checked on and what is then
+# read: the file cannot change between the two. Copying is not reading: nothing of it is
+# parsed before the signature has verified.
+M=$WORK/SOURCES-MANIFEST
+snapshot "$MANIFEST" "$M" "the source manifest" "a source manifest"
+# Only the first 13 bytes are read here: the magic line and its line end. The
+# translation maps a line end, and only a line end, to '#' (a '#' itself becomes 'x').
+# A preview's image MANIFEST begins with WAYPREVIEW01 and is refused here: the two kinds
+# are signed by the same key in the same namespace, and only this line tells them apart.
+magic=$(head -c 13 < "$M" | tr '#\n' 'x#')
+case "$magic" in
+'WAYSOURCES01#') ;;
+'WAYPREVIEW01#') die "'$MANIFEST' is a preview image manifest, not a source manifest; give it with --image, and verify it with tools/preview/verify" ;;
+*) die "'$MANIFEST' is not a source manifest" ;;
+esac
+
+# A bare public key file (one key, no principal) is wrapped as a one-line allowed_signers
+# file with the role principal; any other file is taken to be allowed_signers already.
+stage="reading the public key file"
+# The two security-key types carry OpenSSH's domain in their names; it is joined here so
+# that the name is not read as an address.
+SKDOMAIN=openssh.com
+KEYTYPES="ssh-ed25519 ssh-rsa ssh-dss ecdsa-sha2-nistp256 ecdsa-sha2-nistp384 ecdsa-sha2-nistp521 sk-ssh-ed25519@$SKDOMAIN sk-ecdsa-sha2-nistp256@$SKDOMAIN"
+is_key_type() {
+    case " $KEYTYPES " in *" $1 "*) return 0 ;; esac
+    return 1
+}
+signers=$WORK/signers
+snapshot "$SIGNERS" "$signers" "the public key file" "a signers file"
+# awk counts the lines that hold something, a last line without a line end as well.
+lines=$(awk 'NF { n++ } END { print n + 0 }' < "$signers")
+[ "$lines" -ge 1 ] || die "the public key file '$SIGNERS' is empty"
+first=$(awk 'NF { print; exit }' < "$signers")
+set -- $first
+if is_key_type "$1"; then
+    [ "$lines" -eq 1 ] ||
+        die "the public key file '$SIGNERS' begins with a bare key but holds $lines lines; give the published signers file, or one key"
+    printf 'way-preview %s\n' "$first" > "$WORK/allowed_signers"
+    signers=$WORK/allowed_signers
+fi
+
+# The fingerprints are listed from the keys alone: an allowed_signers line may carry
+# options (namespaces=..., valid-before=...) that ssh-keygen -l does not read.
+say "verify-sources: public key(s) of $(basename -- "$SIGNERS"):"
+awk -v types="$KEYTYPES" '
+    BEGIN { n = split(types, t, " "); for (i = 1; i <= n; i++) known[t[i]] = 1 }
+    /^[ \t]*#/ { next }
+    { for (i = 1; i < NF; i++) if ($i in known) { print $i, $(i + 1); break } }
+' < "$signers" > "$WORK/keys"
+ssh-keygen -lf "$WORK/keys" 2>/dev/null ||
+    say "verify-sources: (their fingerprints could not be listed; compare the published one yourself)"
+
+# The signature, on the private copy, before anything more of it is read: a fixed
+# principal, a fixed namespace, and ssh-keygen's own exit status.
+stage="verifying the source manifest's signature"
+[ -f "$MANIFEST.sig" ] || die "the signature file '$MANIFEST.sig' is not there"
+snapshot "$MANIFEST.sig" "$WORK/SOURCES-MANIFEST.sig" "the signature file" "a signature"
+if message=$(ssh-keygen -Y verify -f "$signers" -I way-preview -n way-preview -s "$WORK/SOURCES-MANIFEST.sig" < "$M" 2>&1); then
+    say "verify-sources: $message"
+else
+    die "the source manifest signature does not verify under the public key(s) of '$SIGNERS' (altered bytes, or a signature by another key, principal or namespace)"
+fi
+
+# The manifest is read strictly: printable ASCII lines, each ended by a line end, fields
+# apart by single spaces, the fixed lines in their fixed order, then the assets in the
+# order the bundler writes them (the index, the notices, the Debian source parts
+# numbered from 001 without a gap, the kernel, the project), every name, size and digest
+# in its form. What is not understood stops the verification instead of being skipped.
+stage="reading the source manifest"
+[ "$(tr -d '\n -~' < "$M" | wc -c | tr -d ' \t')" = 0 ] ||
+    die "the source manifest holds a byte that is not printable ASCII or a line end"
+digits_ok() {
+    case "$1" in 0) return 0 ;; [123456789]*) ;; *) return 1 ;; esac
+    case "$1" in *[!0123456789]*) return 1 ;; esac
+    [ "${#1}" -le "$2" ]
+}
+hex_ok() {
+    case "$1" in *[!0123456789abcdef]*) return 1 ;; esac
+    [ "${#1}" -eq "$2" ]
+}
+snapshot_ok() {
+    case "$1" in
+    20[0123456789][0123456789][0123456789][0123456789][0123456789][0123456789]T[0123456789][0123456789][0123456789][0123456789][0123456789][0123456789]Z) return 0 ;;
+    esac
+    return 1
+}
+# fixed <key> <check> [<argument of the check>]: one fixed "<key> <value>" line, its
+# value judged by <check> <value> [<argument>].
+fixed() {
+    key=$1
+    judge=$2
+    shift 2
+    [ "$nf" -eq 2 ] && [ "$f1" = "$key" ] || die "source manifest line $lineno is not the $key line: $line"
+    "$judge" "$f2" "$@" || die "source manifest line $lineno: the value of $key is not in its form"
+}
+is() { [ "$1" = "$2" ]; }
+dir=$(dirname -- "$MANIFEST")
+: > "$WORK/assets"
+section=magic
+lineno=0
+part=0
+count=0
+line=
+while IFS= read -r line; do
+    lineno=$((lineno + 1))
+    set -- $line
+    [ "$*" = "$line" ] ||
+        die "source manifest line $lineno is not in the manifest's form (fields apart by single spaces, none before the first or after the last)"
+    nf=$# f1=${1-} f2=${2-}
+    case "$section" in
+    magic)
+        # The first line is the WAYSOURCES01 line: its 13 bytes were compared above.
+        section=epoch ;;
+    epoch) fixed epoch digits_ok 12; section=archive_snapshot ;;
+    archive_snapshot) fixed archive_snapshot snapshot_ok; section=image_manifest_sha256 ;;
+    image_manifest_sha256) fixed image_manifest_sha256 hex_ok 64; BOUND=$f2; section=outer_commit ;;
+    outer_commit) fixed outer_commit hex_ok 40; COMMIT=$f2; section=project ;;
+    project) fixed project is sources-project.tar.zst; section=notices ;;
+    notices) fixed notices is notices.tar.zst; section=kernel_tarball_sha256 ;;
+    kernel_tarball_sha256) fixed kernel_tarball_sha256 hex_ok 64; KERNEL_SHA=$f2; section=series_tree ;;
+    series_tree) fixed series_tree hex_ok 40; section=pin1 ;;
+    pin1) fixed inrelease-debian-security-trixie-security hex_ok 64; section=pin2 ;;
+    pin2) fixed inrelease-debian-trixie hex_ok 64; section=pin3 ;;
+    pin3) fixed inrelease-debian-trixie-updates hex_ok 64; section=index ;;
+    index|notice|part|kernel|project_asset)
+        [ "$nf" -eq 4 ] && [ "$1" = asset ] || die "source manifest line $lineno is not an asset line: $line"
+        digits_ok "$3" 10 && [ "$3" -le "$GATE" ] && hex_ok "$4" 64 ||
+            die "source manifest line $lineno has an asset that is not a size of at most $GATE bytes and a SHA-256"
+        next=$(printf 'sources-debian-part%03d.tar' $((part + 1)))
+        case "$section:$2" in
+        index:SOURCES-INDEX.tsv) section=notice ;;
+        notice:notices.tar.zst) section=part ;;
+        part:"$next") part=$((part + 1)) ;;
+        part:sources-kernel.tar)
+            [ "$part" -ge 1 ] || die "source manifest line $lineno: the manifest names no Debian source part before the kernel"
+            section=project_asset ;;
+        project_asset:sources-project.tar.zst) section=last ;;
+        *) die "source manifest line $lineno names the asset '$2' where the bundle's next asset stands (an unknown, repeated or misplaced name)" ;;
+        esac
+        [ "$part" -le 999 ] || die "source manifest line $lineno: more Debian source parts than the bundle numbers (999)"
+        printf '%s %s %s\n' "$2" "$3" "$4" >> "$WORK/assets"
+        count=$((count + 1)) ;;
+    last)
+        die "source manifest line $lineno stands after the manifest's last asset: $line" ;;
+    esac
+done < "$M"
+# read leaves a last line that has no line end in $line.
+[ -z "$line" ] || die "the source manifest's last line has no line end"
+[ "$section" = last ] || die "the source manifest ends before its last asset (it stops after line $lineno)"
+
+# Every name given with --only must be an asset of this manifest.
+for name in $only; do
+    awk -v n="$name" '$1 == n { found = 1 } END { exit !found }' < "$WORK/assets" ||
+        die "--only names '$name', which the source manifest does not name"
+done
+
+# Every asset that is checked, the same way: a regular file of the bundle's folder (not a
+# link to bytes elsewhere), readable, and then read ONCE, at most one byte past the size
+# the manifest says, into a private snapshot: its size and its SHA-256 are taken from the
+# snapshot (hashed on standard input: sha256sum would escape a file name that holds a
+# line end, and its digest would then begin with a backslash). A file that grows, shrinks
+# or is replaced meanwhile is judged by the bytes that were read, size and digest alike.
+# (One read into two counters at once, tee into wc, is not used: an implementation of tee
+# in use fails when both its outputs are pipes.)
+checked=0
+unchecked=
+while read -r aname asize asha; do
+    if [ "$onlycount" -gt 0 ]; then
+        case "$only" in
+        *" $aname "*) ;;
+        *) unchecked="$unchecked $aname"; continue ;;
+        esac
+    fi
+    stage="checking the asset $aname"
+    path=$dir/$aname
+    if [ -L "$path" ]; then
+        die "asset '$aname' is a symbolic link; an asset is a regular file of the bundle's folder"
+    fi
+    [ -e "$path" ] || die "asset '$aname' is missing"
+    [ -f "$path" ] || die "asset '$aname' is not a regular file"
+    [ -r "$path" ] || die "asset '$aname' cannot be read"
+    read_once "$path" "$WORK/asset" "$asize" "asset '$aname' cannot be read"
+    got=$READSIZE
+    [ "$got" -le "$asize" ] || die "asset '$aname' has more than $asize bytes; the source manifest says $asize"
+    read_whole "$path"
+    [ "$got" = "$asize" ] || die "asset '$aname' has $got bytes; the source manifest says $asize"
+    got=$(sha256sum < "$WORK/asset" | cut -d' ' -f1)
+    rm -f -- "$WORK/asset"
+    [ "$got" = "$asha" ] || die "asset '$aname' has SHA-256 $got; the source manifest says $asha"
+    checked=$((checked + 1))
+    say "verify-sources: asset $aname ok ($asize bytes)"
+done < "$WORK/assets"
+
+# The binding: the image MANIFEST given is, byte for byte, the one the signed source
+# manifest names; and it is a whole preview manifest whose own signature verifies under
+# the same signers file, principal and namespace. Its assets are tools/preview/verify's
+# to check. A file given that is not all of this is a FAIL, never a binding.
+# notwhole <reason>: the image manifest is refused as not a whole preview manifest.
+notwhole() { die "the image manifest '$IMAGE' is not a whole preview manifest: $*"; }
+# whole_preview <file>: the grammar tools/preview/verify reads a preview manifest by, the
+# same lines in the same order with the same counts and names, and the default form's
+# image record against its one image asset. (Kept the same as verify's: the host cases
+# feed one table of good and bad preview manifests to both tools.)
+whole_preview() {
+    [ "$(tr -d '\n -~' < "$1" | wc -c | tr -d ' \t')" = 0 ] ||
+        notwhole "it holds a byte that is not printable ASCII or a line end"
+    psection=magic
+    plineno=0
+    groups=0
+    seen=0
+    counted=0
+    want=0
+    groupnames=' '
+    assetnames=' '
+    imagecount=0
+    imageasset=
+    pline=
+    while IFS= read -r pline; do
+        plineno=$((plineno + 1))
+        set -- $pline
+        [ "$*" = "$pline" ] ||
+            notwhole "line $plineno is not in the manifest's form (fields apart by single spaces, none before the first or after the last)"
+        case "$psection" in
+        magic)
+            # The first line is the WAYPREVIEW01 line: its 13 bytes were compared before.
+            psection=version ;;
+        version)
+            [ $# -eq 2 ] && [ "$1" = version ] || notwhole "line $plineno is not a version line"
+            name_ok "$2" || notwhole "line $plineno has a version that is not a plain word"
+            psection=form ;;
+        form)
+            [ $# -eq 2 ] && [ "$1" = form ] && { [ "$2" = qcow2 ] || [ "$2" = split ]; } ||
+                notwhole "line $plineno is not a form line (qcow2 or split)"
+            FORM=$2
+            psection=image ;;
+        image)
+            [ $# -eq 4 ] && [ "$1" = image ] || notwhole "line $plineno is not an image line"
+            { name_ok "$2" && digits_ok "$3" 18 && hex_ok "$4" 64; } ||
+                notwhole "line $plineno has an image record that is not a name, a size and a SHA-256"
+            IREC="$2 $3 $4"
+            psection=groups ;;
+        groups)
+            [ $# -eq 2 ] && [ "$1" = groups ] && digits_ok "$2" 18 || notwhole "line $plineno is not a groups line"
+            groups=$2
+            [ "$groups" -ge 1 ] || notwhole "it names no group of assets"
+            psection=group ;;
+        group)
+            [ $# -eq 2 ] && [ "$1" = group ] || notwhole "line $plineno is not a group line"
+            name_ok "$2" || notwhole "line $plineno has a group name that is not a plain word"
+            case "$groupnames" in *" $2 "*) notwhole "line $plineno names the group '$2' twice" ;; esac
+            groupnames="$groupnames$2 "
+            GNAME=$2
+            seen=$((seen + 1))
+            if [ "$seen" -eq 1 ] && [ "$GNAME" != image ]; then
+                notwhole "the first group of assets must be the image"
+            fi
+            counted=0
+            psection=assets ;;
+        assets)
+            [ $# -eq 2 ] && [ "$1" = assets ] && digits_ok "$2" 18 || notwhole "line $plineno is not an assets line"
+            want=$2
+            if [ "$GNAME" = image ] && [ "$want" -eq 0 ]; then
+                notwhole "line $plineno: the image group holds no asset"
+            fi
+            if [ "$want" -gt 0 ]; then
+                psection=asset
+            elif [ "$seen" -lt "$groups" ]; then
+                psection=group
+            else
+                psection=last
+            fi ;;
+        asset)
+            [ $# -eq 4 ] && [ "$1" = asset ] || notwhole "line $plineno is not an asset line"
+            { name_ok "$2" && digits_ok "$3" 18 && hex_ok "$4" 64; } ||
+                notwhole "line $plineno has an asset that is not a name, a size and a SHA-256"
+            case "$assetnames" in *" $2 "*) notwhole "line $plineno names the asset '$2' twice" ;; esac
+            assetnames="$assetnames$2 "
+            if [ "$GNAME" = image ]; then
+                imagecount=$((imagecount + 1))
+                imageasset="$2 $3 $4"
+            fi
+            counted=$((counted + 1))
+            if [ "$counted" -eq "$want" ]; then
+                if [ "$seen" -lt "$groups" ]; then psection=group; else psection=last; fi
+            fi ;;
+        last)
+            notwhole "line $plineno stands after the manifest's last asset" ;;
+        esac
+    done < "$1"
+    [ -z "$pline" ] || notwhole "its last line has no line end"
+    [ "$psection" = last ] || notwhole "it ends before its last asset (it stops after line $plineno)"
+    if [ "$FORM" = qcow2 ]; then
+        [ "$imagecount" -eq 1 ] ||
+            notwhole "form qcow2: the image group holds $imagecount assets; exactly one image asset is that form"
+        [ "$imageasset" = "$IREC" ] || notwhole "no asset matches its image record"
+    fi
+}
+bound=
+if [ -n "$imagegiven" ]; then
+    stage="checking the binding to the image manifest"
+    [ ! -L "$IMAGE" ] || die "the image manifest '$IMAGE' is a symbolic link; give the file itself"
+    [ -f "$IMAGE" ] || die "the image manifest '$IMAGE' is not there"
+    [ -r "$IMAGE" ] || die "the image manifest '$IMAGE' cannot be read"
+    snapshot "$IMAGE" "$WORK/MANIFEST" "the image manifest" "a preview image manifest"
+    case "$(head -c 13 < "$WORK/MANIFEST" | tr '#\n' 'x#')" in
+    'WAYPREVIEW01#') ;;
+    'WAYSOURCES01#') die "'$IMAGE' is a source manifest, not the preview image's MANIFEST" ;;
+    *) die "'$IMAGE' is not a preview image manifest" ;;
+    esac
+    got=$(sha256sum < "$WORK/MANIFEST" | cut -d' ' -f1)
+    [ "$got" = "$BOUND" ] ||
+        die "the source manifest belongs to another image: it names the image manifest SHA-256 $BOUND; '$IMAGE' has SHA-256 $got"
+    # Its own signature, before any more of it is read than its first line.
+    [ ! -L "$IMAGE.sig" ] && [ -f "$IMAGE.sig" ] ||
+        die "the image manifest's signature file '$IMAGE.sig' is not there; a binding needs the image manifest signed"
+    snapshot "$IMAGE.sig" "$WORK/MANIFEST.sig" "the image manifest's signature file" "a signature"
+    if imessage=$(ssh-keygen -Y verify -f "$signers" -I way-preview -n way-preview -s "$WORK/MANIFEST.sig" < "$WORK/MANIFEST" 2>&1); then
+        :
+    else
+        die "the image manifest's signature does not verify under the public key(s) of '$SIGNERS' (altered bytes, or a signature by another key, principal or namespace)"
+    fi
+    whole_preview "$WORK/MANIFEST"
+    bound=yes
+    say "verify-sources: bound to the image manifest $(basename -- "$IMAGE") (SHA-256 $BOUND), a whole preview manifest; its signature: $imessage"
+fi
+
+# A complete verdict also checks the downloaded image asset and reads its package
+# database and notices directly from the qcow2. The source manifest's digest alone
+# cannot establish that the package bytes being checked are those of this image.
+complete=
+if [ -n "$diskgiven" ] && [ "$onlycount" -eq 0 ]; then
+    stage="checking the preview package and its complete source closure"
+    [ "$FORM" = qcow2 ] || die "--disk currently needs a qcow2 preview package"
+    self=$(cd -- "$(dirname -- "$0")/../.." && pwd)
+    if package_result=$(sh "$self/tools/preview/verify" "$IMAGE" "$SIGNERS" 2>&1); then
+        :
+    else
+        die "the preview package failed its signature or asset check: $package_result"
+    fi
+    set -- --bundle "$dir" --image-manifest "$IMAGE" --image-disk "$DISK" \
+        --kernel-sha "$KERNEL_SHA" --github-limit
+    if [ -n "$PINS" ]; then set -- "$@" --pins "$PINS"; fi
+    if [ -n "$OWN" ]; then set -- "$@" --own "$OWN"; fi
+    if awk '$0 == "group vars" { found=1 } END { exit !found }' < "$WORK/MANIFEST"; then
+        set -- "$@" --vars
+    fi
+    if closure_result=$(python3 -I -B "$self/tools/check-sources.py" "$@" 2>&1); then
+        complete=yes
+        say "verify-sources: $closure_result"
+    else
+        die "the packaged image and source closure do not verify: $closure_result"
+    fi
+fi
+
+last_looks
+finished=pass
+if [ -z "$unchecked" ] && [ -n "$bound" ] && [ -n "$complete" ]; then
+    say "verify-sources: PASS all $count source assets of commit $COMMIT, bound to the image manifest SHA-256 $BOUND"
+    exit 0
+fi
+what="the signature and $checked of $count source assets checked and right"
+if [ -n "$unchecked" ]; then
+    what="$what; NOT checked:$unchecked"
+fi
+if [ -n "$bound" ]; then
+    what="$what; bound to the image manifest SHA-256 $BOUND"
+    if [ -z "$diskgiven" ]; then
+        what="$what; NOT checked: the image asset and its installed package and notice closure (no --disk given)"
+    elif [ -n "$unchecked" ]; then
+        what="$what; NOT checked: the image asset and its installed package and notice closure (--only was given)"
+    fi
+else
+    what="$what; NOT checked: the binding to the image (no --image given; this source manifest names the image manifest SHA-256 $BOUND)"
+fi
+say "verify-sources: PARTIAL $what"
+exit 2

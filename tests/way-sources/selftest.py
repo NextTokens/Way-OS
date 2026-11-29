@@ -64,6 +64,46 @@ def tar(path, files, epoch=100, gzip=False, metadata=None, sorted_names=True):
             archive.addfile(info, io.BytesIO(value))
 
 
+def fixture_image(folder, files, name='fixture.qcow2'):
+    """A small GPT qcow2 with the same root and boot partition types as a preview."""
+    root = folder / ('root-' + name)
+    boot = folder / ('boot-' + name)
+    root.mkdir()
+    boot.mkdir()
+    for key, data in files.items():
+        relative = key.removeprefix('./')
+        if relative.startswith('boot/'):
+            target = boot / relative.removeprefix('boot/')
+        else:
+            target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+    root_fs = folder / (name + '.root.ext4')
+    boot_fs = folder / (name + '.boot.ext4')
+    raw = folder / (name + '.raw')
+    with root_fs.open('wb') as stream:
+        stream.truncate(32 * 1024 * 1024)
+    with boot_fs.open('wb') as stream:
+        stream.truncate(8 * 1024 * 1024)
+    for source, tree in ((root_fs, root), (boot_fs, boot)):
+        subprocess.run(['mkfs.ext4', '-F', '-q', '-d', str(tree), str(source)],
+                       check=True, capture_output=True)
+    with raw.open('wb') as stream:
+        stream.truncate(64 * 1024 * 1024)
+    subprocess.run(['sgdisk', '-o', '-n', '1:2048:67583',
+                    '-t', '1:4f68bce3-e8cd-4db1-96e7-fbcaf984b709',
+                    '-n', '2:67584:83967',
+                    '-t', '2:bc13c2ff-59e6-4262-a352-b275fd6f7172', str(raw)],
+                   check=True, capture_output=True)
+    for source, offset in ((root_fs, '1'), (boot_fs, '33')):
+        subprocess.run(['dd', 'if=' + str(source), 'of=' + str(raw), 'bs=1M',
+                        'seek=' + offset, 'conv=notrunc', 'status=none'], check=True)
+    image = folder / name
+    subprocess.run(['qemu-img', 'convert', '-f', 'raw', '-O', 'qcow2',
+                    str(raw), str(image)], check=True, capture_output=True)
+    return image
+
+
 class SourceCases(unittest.TestCase):
     def setUp(self):
         if hasattr(check, 'private_directory'):
@@ -334,7 +374,7 @@ class SourceCases(unittest.TestCase):
                                                  '--root-tar', 'root', '--source-only']), \
                 contextlib.redirect_stdout(output):
             self.assertEqual(check.main(), 0)
-        self.assertIn('not checked (not yet verifiable on this bundle)', output.getvalue())
+        self.assertIn('not checked', output.getvalue())
         self.assertIn('kernel, project and notices assets checked by digest only',
                       output.getvalue())
 
@@ -1269,6 +1309,130 @@ class SourceCases(unittest.TestCase):
         rewrite_asset(bad, 'notices.tar.zst', compressed.read_bytes())
         self.refuses('R4 notice member set', lambda: check.verify(SimpleNamespace(
             **{**vars(verdict), 'bundle': bad})))
+
+        # The complete path starts at the package's qcow2, not at a caller's
+        # independently prepared root archive. The pinned binary indexes are
+        # carried in the bundle and both manifests are signed with a test key.
+        root_files.update({
+            './etc/way/image-manifest':
+                ('format=1\nouter_commit=' + 'a' * 40 + '\ndist=debian\n'
+                 'archive_snapshot=' + snapshot + '\n').encode(),
+            './etc/way/distribution-packages': b'example\t1\n',
+            './etc/way/archive-snapshot':
+                ('snapshot=' + snapshot + '\npackages=1\n' + ''.join(
+                    line.split()[-1] + '  ' + fetcher.inrelease_path(
+                        signed, snapshot, line.split()[1]).name + '\n'
+                    for line in pins[1:])).encode(),
+        })
+        tar(root_tar, root_files, epoch, gzip=True)
+        for key, data in binary_indexes.items():
+            (cache / 'indexes' / key).write_bytes(data)
+        image = fixture_image(self.root, root_files)
+        vars_asset = self.root / 'fixture-vars.fd'
+        vars_asset.write_bytes(b'vars')
+        image_manifest.write_text(
+            'WAYPREVIEW01\nversion fixture\nform qcow2\n'
+            f'image {image.name} {image.stat().st_size} {sha(image.read_bytes())}\n'
+            'groups 2\ngroup image\nassets 1\n'
+            f'asset {image.name} {image.stat().st_size} {sha(image.read_bytes())}\n'
+            'group vars\nassets 1\n'
+            f'asset {vars_asset.name} {vars_asset.stat().st_size} '
+            f'{sha(vars_asset.read_bytes())}\n')
+        complete_a, complete_b = self.root / 'bound-a', self.root / 'bound-b'
+        complete_options = {**vars(options), 'full': True, 'image_disk': image,
+                            'own': None, 'vars': True, 'companion': 'extra=2'}
+        self.assertEqual(bundler.bundle(SimpleNamespace(**{**complete_options,
+                                                           'output': complete_a})), (1, 2, 6, 1))
+        self.assertEqual(bundler.bundle(SimpleNamespace(**{**complete_options,
+                                                           'output': complete_b})), (1, 2, 6, 1))
+        self.assertEqual({p.relative_to(complete_a).as_posix(): sha(p.read_bytes())
+                          for p in complete_a.rglob('*') if p.is_file()},
+                         {p.relative_to(complete_b).as_posix(): sha(p.read_bytes())
+                          for p in complete_b.rglob('*') if p.is_file()})
+
+        with tempfile.TemporaryDirectory(prefix='way-source-key-') as keydir:
+            key = Path(keydir) / 'key'
+            subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '',
+                            '-C', 'source-test', '-f', str(key)], check=True, capture_output=True)
+            signers = self.root / 'signers'
+            signers.write_text('way-preview ' + key.with_suffix('.pub').read_text())
+            environment = {**os.environ, 'TMPDIR': str(self.root)}
+
+            def sign(path):
+                result = subprocess.run(['sh', str(ROOT / 'tools/preview/sign'), str(path),
+                                         str(key)], capture_output=True, env=environment,
+                                        timeout=60)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+
+            def verify(folder, manifest=image_manifest, disk=image):
+                return subprocess.run(['sh', str(ROOT / 'tools/preview/verify-sources'),
+                                       '--image', str(manifest), '--disk', str(disk),
+                                       '--pins', str(pin_path),
+                                       str(folder / 'SOURCES-MANIFEST'), str(signers)],
+                                      capture_output=True, env=environment, timeout=180)
+
+            sign(image_manifest)
+            sign(complete_a / 'SOURCES-MANIFEST')
+            result = verify(complete_a)
+            self.assertEqual(result.returncode, 0, result.stderr.decode()[-1200:])
+            self.assertIn(b'verify-sources: PASS', result.stdout.splitlines()[-1])
+            partial = subprocess.run(
+                ['sh', str(ROOT / 'tools/preview/verify-sources'), '--image',
+                 str(image_manifest), str(complete_a / 'SOURCES-MANIFEST'), str(signers)],
+                capture_output=True, env=environment, timeout=60)
+            self.assertEqual(partial.returncode, 2, partial.stderr.decode())
+            self.assertIn(b'NOT checked: the image asset', partial.stdout.splitlines()[-1])
+
+            other_manifest = self.root / 'other-image-manifest'
+            other_manifest.write_bytes(image_manifest.read_bytes().replace(
+                b'version fixture\n', b'version other\n'))
+            sign(other_manifest)
+            result = verify(complete_a, other_manifest)
+            self.assertEqual(result.returncode, 1, result.stderr.decode())
+            self.assertIn(b'belongs to another image', result.stderr)
+
+            missing = self.root / 'bound-missing-source'
+            shutil.copytree(complete_a, missing)
+            rewrite_tar(missing, shard, {'pool/main/e/example/example_1.dsc': None})
+            sign(missing / 'SOURCES-MANIFEST')
+            result = verify(missing)
+            self.assertEqual(result.returncode, 1, result.stderr.decode())
+            self.assertIn(b'R3 source member set', result.stderr)
+
+            changed = self.root / 'bound-changed-notice'
+            shutil.copytree(complete_a, changed)
+            altered_notice = self.root / 'changed-notice.tar'
+            tar(altered_notice, {**notice_files, 'copyright/example': b'changed'}, epoch)
+            altered_zst = self.root / 'changed-notice.tar.zst'
+            bundler.compress_tar(altered_notice, altered_zst)
+            rewrite_asset(changed, 'notices.tar.zst', altered_zst.read_bytes())
+            sign(changed / 'SOURCES-MANIFEST')
+            result = verify(changed)
+            self.assertEqual(result.returncode, 1, result.stderr.decode())
+            self.assertIn(b'R4 copyright notice', result.stderr)
+
+            changed_root = dict(root_files)
+            changed_root['./var/lib/dpkg/status'] = status.replace(b'Version: 1\n',
+                                                                    b'Version: 9\n')
+            changed_root['./etc/way/distribution-packages'] = b'example\t9\n'
+            changed_image = fixture_image(self.root, changed_root, 'changed.qcow2')
+            changed_manifest = self.root / 'changed-image-manifest'
+            changed_manifest.write_bytes(image_manifest.read_bytes().replace(
+                image.name.encode(), changed_image.name.encode()).replace(
+                    str(image.stat().st_size).encode(),
+                    str(changed_image.stat().st_size).encode()).replace(
+                    sha(image.read_bytes()).encode(),
+                    sha(changed_image.read_bytes()).encode()))
+            sign(changed_manifest)
+            version_bundle = self.root / 'bound-changed-version'
+            shutil.copytree(complete_a, version_bundle)
+            source_manifest = version_bundle / 'SOURCES-MANIFEST'
+            source_manifest.write_text(source_manifest.read_text().replace(
+                sha(image_manifest.read_bytes()), sha(changed_manifest.read_bytes())))
+            sign(source_manifest)
+            result = verify(version_bundle, changed_manifest, changed_image)
+            self.assertEqual(result.returncode, 1, result.stderr.decode())
+            self.assertIn(b'R2 pinned main package', result.stderr)
 
     def test_serial_fetch_keeps_only_verified_bytes(self):
         cache = self.root / 'cache'

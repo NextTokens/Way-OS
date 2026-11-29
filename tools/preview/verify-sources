@@ -62,6 +62,8 @@
 # OpenSSH's ssh-keygen 8.2 or newer (for -Y), sha256sum, awk, od, stat (with -c and -L, as
 # GNU, uutils and BusyBox have it), /dev/fd, the usual shell tools, and room under TMPDIR for the snapshot of one asset (at most 1.9 GiB; point
 # TMPDIR at the bundle's own disk if /tmp is small).
+# A complete --disk check also needs Python 3, qemu-img, zstd, git, and this
+# tree's tools/check-sources.py and Debian pin files.
 set -eu
 set -f
 LC_ALL=C

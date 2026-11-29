@@ -1,7 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The logind session class of the two kiosk units (way-prompt-kiosk, way-sak-kiosk) and the
-# guarantee that the kiosk account never has a user service manager. Root only; installed as
+# The logind session class of the two kiosk units (way-prompt-kiosk, way-sak-kiosk), and of the
+# image's first-boot setup screen (way-firstboot-screen, image/guest/) where that unit is installed,
+# and the guarantee that the kiosk account never has a user service manager. Root only; installed as
 # /usr/lib/way-prompt/kiosk-session by the script that installs the kiosk units
 # (desktop/prompt/install-guest.sh, image/guest/provision-prompt.sh).
 #
@@ -51,6 +52,9 @@ set -euf
 export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 022
 UNITS="way-prompt-kiosk way-sak-kiosk"
+# The image's setup screen runs as the same account; it is judged like the two wherever it is
+# installed (not in the instance layers, which have no first boot).
+SETUP_UNIT=way-firstboot-screen
 ACCOUNT=way-prompt
 DESKTOP_GROUP=way-prompt-desktop
 DEVICE_GROUPS="video input render"
@@ -88,6 +92,12 @@ account_uid() {
     uid=${rest%%:*}
     case "$uid" in ''|*[!0-9]*) fail "a malformed account entry for $ACCOUNT" ;; esac
     printf '%s\n' "$uid"
+}
+
+# The kiosk units installed in a unit folder: the two, and the setup screen where it is there.
+units_in() {
+    printf '%s\n' $UNITS
+    [ ! -f "$1/$SETUP_UNIT.service" ] || printf '%s\n' "$SETUP_UNIT"
 }
 
 # Counts the occurrences of " ; " in $1 (the separators of one exec command systemd prints).
@@ -347,7 +357,7 @@ install)
         [ -f "$dir/$unit.service" ] || fail "no $dir/$unit.service"
     done
     if [ "$chosen" = user ]; then
-        for unit in $UNITS; do
+        for unit in $(units_in "$dir"); do
             mkdir -p "$dir/$unit.service.d"
             {
                 printf '%s\n' "# kiosk-session: this logind has no session class user-light (systemd < 258)."
@@ -365,7 +375,7 @@ install)
             ln -sfn /dev/null "/etc/systemd/system/user@$uid.service"
     else
         # A logind that has user-light now (systemd upgraded): no drop-in of an earlier install.
-        for unit in $UNITS; do
+        for unit in $(units_in "$dir"); do
             rm -f "$dir/$unit.service.d/session-class.conf"
         done
     fi
@@ -388,7 +398,7 @@ check)
     chosen=$(class)
     uid=$(account_uid)
     [ ! -e "/var/lib/systemd/linger/$ACCOUNT" ] || fail "lingering is on for $ACCOUNT"
-    for unit in $UNITS; do
+    for unit in $(units_in /etc/systemd/system); do
         check_unit "$unit" "$chosen"
     done
     manager="user@$uid.service"
@@ -421,7 +431,7 @@ offline-check)
     chosen=$(class)
     uid=$(account_uid)
     [ ! -e "/var/lib/systemd/linger/$ACCOUNT" ] || fail "lingering is on for $ACCOUNT"
-    for unit in $UNITS; do
+    for unit in $(units_in /etc/systemd/system); do
         [ -f "/etc/systemd/system/$unit.service" ] || fail "no /etc/systemd/system/$unit.service"
         if [ "$chosen" = user ]; then
             drop=/etc/systemd/system/$unit.service.d/session-class.conf

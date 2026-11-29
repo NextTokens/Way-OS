@@ -118,6 +118,18 @@ wait_prompt_session() {
         sleep .05
     done
 }
+# The image's first-boot setup screen (image/guest/way-firstboot-screen.service): the kiosk
+# account's session on seat0's VT 1, while that unit runs.
+setup_session() {
+    loginctl list-sessions --no-legend | awk '$2 == 61200 && $4 == "seat0" { print $1 }' |
+        while read -r candidate; do
+            if [ "$(loginctl show-session "$candidate" -p VTNr --value 2>/dev/null)" = 1 ] &&
+                [ "$(loginctl show-session "$candidate" -p Service --value 2>/dev/null)" = way-prompt ]; then
+                printf '%s\n' "$candidate"
+                break
+            fi
+        done
+}
 # Before any trusted screen: the kiosk account cannot get a user service manager and no desktop
 # account the prompt serves holds a static device group (kiosk-session check, on every base; on
 # a logind without user-light the kiosk units run it again as their first step).
@@ -181,6 +193,17 @@ start)
     ;;
 attention)
     kiosk_ready
+    # First boot, before any account exists: the setup screen is the system's only screen, and
+    # there is no session to return to. The gesture brings the setup screen back; while setup
+    # is starting it does nothing. After setup (the record exists) the gesture is as always.
+    if [ ! -e /etc/way/setup ] && [ -e /etc/systemd/system/way-firstboot-screen.service ]; then
+        if systemctl is-active --quiet way-firstboot-screen.service; then
+            setup=$(setup_session)
+            if [ -n "$setup" ]; then activate "$setup"; fi
+            exit 0
+        fi
+        [ "$(systemctl show way-firstboot.service -p ActiveState --value)" != activating ] || exit 0
+    fi
     stale=0
     if [ -f "$state/session" ]; then
         session=

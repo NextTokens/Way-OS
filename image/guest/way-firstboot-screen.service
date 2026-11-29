@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The first-boot setup screen. Started only by way-firstboot (image/firstboot.rs) while no setup
+# record exists, and stopped by it; the trusted screens' Cage invocation and sandbox
+# (desktop/prompt/way-sak-kiosk.service), on VT 1 before the login screen exists.
+[Unit]
+Description=Way first-boot setup screen
+ConditionPathExists=!/etc/way/setup
+# Ordering only, and no Conflicts=: this unit starts while the login manager's and VT 1 getty's
+# start jobs wait for way-firstboot, and a conflict (or pulling in plymouth-quit.service, which
+# gdm.service conflicts with) would replace those jobs with stops. way-firstboot ends a boot
+# splash itself and stops this unit before it completes.
+After=systemd-user-sessions.service plymouth-quit-wait.service
+[Service]
+User=way-prompt
+PAMName=way-prompt
+TTYPath=/dev/tty1
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+TTYReset=yes
+TTYVHangup=yes
+UtmpIdentifier=tty1
+Environment=XDG_SESSION_TYPE=wayland XDG_SESSION_CLASS=user-light XDG_SEAT=seat0 XDG_VTNR=1
+Environment=LIBSEAT_BACKEND=logind WLR_BACKENDS=drm,libinput WLR_RENDERER=pixman
+Environment=GDK_BACKEND=wayland GTK_A11Y=none NO_AT_BRIDGE=1
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/way-prompt/no-session-bus
+ExecStartPre=/usr/bin/python3 -c "import ctypes; getattr(ctypes.CDLL('/usr/lib/way-prompt/no-xwayland.so'), 'wlr_xwayland_create')"
+ExecStart=/usr/lib/way-w1/way-launch ordinary /usr/bin/env LD_PRELOAD=/usr/lib/way-prompt/no-xwayland.so XDG_RUNTIME_DIR=/run/way-firstboot-screen DBUS_SESSION_BUS_ADDRESS=unix:path=/run/way-prompt/no-session-bus GTK_A11Y=none NO_AT_BRIDGE=1 /usr/bin/cage -- /usr/bin/gjs -m /usr/lib/way-image/firstboot-screen.js
+NoNewPrivileges=yes
+UMask=0077
+RuntimeDirectory=way-firstboot-screen
+RuntimeDirectoryMode=0700
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateIPC=yes
+ProtectHome=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+TimeoutStopSec=10

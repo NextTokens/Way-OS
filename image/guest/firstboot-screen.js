@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The first-boot setup screen (way-firstboot-screen.service): the serial wizard's questions on
+// the VM's display. A presenter only: way-firstboot (image/firstboot.rs, root) judges every
+// answer, provisions the accounts and writes /etc/way/setup. No choice has a default here either:
+// each yes/no pair starts with neither button chosen, and the request carries the words.
+import Gtk from 'gi://Gtk?version=4.0';
+import Gdk from 'gi://Gdk?version=4.0';
+import GLib from 'gi://GLib';
+import Gio from 'gi://Gio';
+Gtk.init();
+const SOCKET = '/run/way-firstboot/screen.sock';
+const READY = 'WAYSETUP1 ready';
+const REFUSED = {
+    protocol: 'The setup service refused the request. Answer every question again.',
+    choices: 'Answer each question with Yes or No. There is no default.',
+    password: 'Use 12–128 printable characters for the password, without spaces or colons.',
+    mismatch: 'The two passwords differ. Type the same password twice.',
+    name: 'Use an unused name of 1–32 lowercase letters, digits, _ or -, beginning with a letter.',
+    'second-password': 'Use 12–128 printable characters for the second password, without spaces or colons.',
+    'second-mismatch': 'The second user\'s two passwords differ. Type the same password twice.',
+};
+const css = new Gtk.CssProvider();
+// One face on every base, as on the trusted screens (desktop/prompt/no-card.js).
+css.load_from_string('window { background: #152638; color: #ffffff; font-family: "DejaVu Sans"; } ' +
+    'label { font-size: 20px; } .title { font-size: 30px; } .advice { font-size: 16px; } ' +
+    'button, entry { font-size: 18px; }');
+Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
+const win = new Gtk.Window({title: 'Way first-boot setup', decorated: false});
+const box = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 12, margin_start: 160, margin_end: 160,
+    valign: Gtk.Align.CENTER});
+win.set_child(box);
+const label = (text, classes = []) => new Gtk.Label({label: text, wrap: true, css_classes: classes,
+    justify: Gtk.Justification.CENTER, halign: Gtk.Align.CENTER});
+box.append(label('WAY · FIRST-BOOT SETUP', ['title']));
+box.append(label('Create the local login wayuser. No password is supplied with this image.\n' +
+    'AI is not configured. Questions are unavailable until you set up a provider with way-ai-setup set.'));
+box.append(label('This screen appears once, before any account exists; the same questions are on the serial ' +
+    'console. A later screen asking them is not the system\'s. After login, press Ctrl+Alt+F10 to set your ' +
+    'private phrase: the system\'s screens show it from then on.', ['advice']));
+const password = new Gtk.PasswordEntry({placeholder_text: 'Choose a password for wayuser (12+ characters)', width_chars: 44});
+const repeat = new Gtk.PasswordEntry({placeholder_text: 'Repeat password', width_chars: 44});
+box.append(password);
+box.append(repeat);
+// A yes/no pair: two grouped toggles, neither active; null until the person chooses.
+function choice(question) {
+    const row = new Gtk.Box({orientation: Gtk.Orientation.HORIZONTAL, spacing: 12, halign: Gtk.Align.CENTER});
+    row.append(label(question));
+    const yes = new Gtk.ToggleButton({label: 'Yes', active: false});
+    const no = new Gtk.ToggleButton({label: 'No', active: false, group: yes});
+    row.append(yes);
+    row.append(no);
+    box.append(row);
+    return {yes, no, value: () => (yes.get_active() ? 'yes' : no.get_active() ? 'no' : null)};
+}
+const ai = choice('Enable AI questions when a provider is configured?');
+const agents = choice('Enable agent automation?');
+const second = choice('Add a second local user now?');
+const secondBox = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 12, visible: false});
+const name = new Gtk.Entry({placeholder_text: 'Second local user name', width_chars: 44});
+const secondPassword = new Gtk.PasswordEntry({placeholder_text: 'Password for the second user (12+ characters)', width_chars: 44});
+const secondRepeat = new Gtk.PasswordEntry({placeholder_text: 'Repeat the second user\'s password', width_chars: 44});
+for (const entry of [name, secondPassword, secondRepeat]) secondBox.append(entry);
+box.append(secondBox);
+second.yes.connect('toggled', () => secondBox.set_visible(second.yes.get_active()));
+const finish = new Gtk.Button({label: 'Finish setup', halign: Gtk.Align.CENTER, sensitive: false});
+box.append(finish);
+const status = label('Waiting for the setup service…');
+box.append(status);
+const secrets = [password, repeat, secondPassword, secondRepeat];
+// Tabs and line ends cannot be in a valid answer; the service refuses them, so none is sent.
+const field = text => text.replace(/[\t\r\n]/g, ' ');
+function request() {
+    const wanted = second.value() === 'yes';
+    return ['SETUP', field(password.get_text()), field(repeat.get_text()), ai.value(), agents.value(),
+        second.value(), wanted ? field(name.get_text()) : '', wanted ? field(secondPassword.get_text()) : '',
+        wanted ? field(secondRepeat.get_text()) : ''].join('\t') + '\n';
+}
+let connection = null, input = null, finished = false;
+function end(text) {
+    finished = true;
+    for (const widget of [password, repeat, name, secondPassword, secondRepeat, ai.yes, ai.no, agents.yes,
+        agents.no, second.yes, second.no, finish]) widget.set_sensitive(false);
+    for (const entry of secrets) entry.set_text('');
+    status.set_label(text);
+}
+function replied(reply) {
+    if (reply === 'DONE') end('Setup complete. Your choices are stored. The login screen comes next; log in as wayuser.');
+    else if (reply === 'ELSEWHERE') end('Setup was completed on the serial console. The login screen comes next.');
+    else if (reply === 'FAILED') end('Setup failed and nothing was recorded. Restart the machine to set it up again.');
+    else if (reply !== null && reply.startsWith('REFUSED ') && REFUSED[reply.slice(8)]) {
+        status.set_label(REFUSED[reply.slice(8)]);
+        finish.set_sensitive(true);
+    } else {
+        end('The setup service stopped answering. Use the serial console, or restart the machine.');
+    }
+}
+function listen() {
+    input.read_line_async(GLib.PRIORITY_DEFAULT, null, (stream, result) => {
+        let reply = null;
+        try {
+            [reply] = stream.read_line_finish_utf8(result);
+        } catch (_error) { /* An ended connection is the reply null. */ }
+        if (finished) return;
+        replied(reply);
+        if (!finished) listen();
+    });
+}
+function connect() {
+    if (finished) return GLib.SOURCE_REMOVE;
+    try {
+        connection = new Gio.SocketClient().connect(new Gio.UnixSocketAddress({path: SOCKET}), null);
+        input = new Gio.DataInputStream({base_stream: connection.get_input_stream()});
+        const [first] = input.read_line_utf8(null);
+        if (first !== READY) throw new Error('not the setup service');
+    } catch (_error) {
+        connection = null;
+        return GLib.SOURCE_CONTINUE;
+    }
+    status.set_label('');
+    finish.set_sensitive(true);
+    listen();
+    return GLib.SOURCE_REMOVE;
+}
+finish.connect('clicked', () => {
+    if (ai.value() === null || agents.value() === null || second.value() === null) {
+        status.set_label(REFUSED.choices);
+        return;
+    }
+    finish.set_sensitive(false);
+    status.set_label('Saving…');
+    try {
+        connection.get_output_stream().write_all(new TextEncoder().encode(request()), null);
+    } catch (_error) {
+        end('The setup service stopped answering. Use the serial console, or restart the machine.');
+        return;
+    }
+    for (const entry of secrets) entry.set_text('');
+});
+win.present();
+password.grab_focus();
+if (connect() === GLib.SOURCE_CONTINUE) GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, connect);
+new GLib.MainLoop(null, false).run();

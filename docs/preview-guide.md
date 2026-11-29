@@ -28,19 +28,26 @@ this step; it does not change the recorded choices or the no-default rule.
 
 ## Ask, configure, and approve
 
-In a terminal after login, try `ai 'What can this preview do?'`. Before a
-provider is configured, it reports `AI not configured` and exits 3; it makes
-no provider request. If you answered `no` to AI questions at first boot, the
-broker refuses questions even if a provider is configured. If you answered
+In a terminal after login, try `ai 'What can this preview do?'`. If you
+answered `yes` to AI questions but have no provider configured, it reports
+`AI not configured` and exits 3 without a provider request. If you answered
+`no` at first boot, it instead says `AI is off` and exits 1, even if a
+provider is configured. If you answered
 `yes`, `way-ai-setup set` is the optional local setup command. It prompts for
 an HTTPS endpoint, model and key, authenticates the owner through polkit, and
 reads the key from the terminal without echo. `way-ai-setup replace` and
 `way-ai-setup remove` change or clear it. The configured provider receives
 the question and credential; read [Privacy](PRIVACY.md) before setting one.
 Answers are labelled `[AI MODEL/UNVALIDATED]`, so treat them as untrusted text.
+No real AI provider has been tried in the preview acceptance walk. The VM
+recipe starts offline; to try a provider, shut down and restart its saved
+disk and TPM state in `online` mode. That also permits automatic NTP requests;
+see [Privacy](PRIVACY.md).
 
 For the trusted consent demonstration, first press **Ctrl+Alt+F10** on the
 VM's virtio keyboard and set a private phrase on the trusted attention screen.
+If the host intercepts that shortcut, capture the QEMU GTK window's keyboard
+before pressing it, or send `ctrl-alt-f10` from QEMU's monitor.
 The first set asks for the current login password. Check that the chosen
 phrase appears whenever you invoke the attention screen yourself. A screen
 without it is not the system's trusted screen. Do not type the phrase or a

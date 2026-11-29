@@ -8,20 +8,29 @@ protection from the VM's administrator or host controller.
 ## A question to `ai`
 
 An `ai QUESTION` command sends the typed question to the local `way-ask`
-service, then to `wayllm-broker`. With no selected provider or no usable
-credential, the broker returns `AI not configured` and makes no provider
-request. With first-boot AI disabled, it refuses before provider work.
+service, then to `wayllm-broker`. When first-boot AI is enabled but no
+provider or usable credential is selected, the broker returns `AI not
+configured` and makes no provider request. With first-boot AI disabled, it
+refuses before provider work.
 
 After `way-ai-setup set`, the broker constructs one HTTPS JSON chat request
 from the configured template. The chosen endpoint receives the question,
-selected model and output-token settings, and the configured credential in
-an authorization header. It can observe the network connection and can apply
+selected model, output-token setting, temperature and the configured credential
+in an authorization header. It can observe the network connection and can apply
 its own logging and retention policies. The image cannot control what that
 external provider keeps. The broker requires HTTPS and a matching allowed
 host, verifies the certificate and host name, and follows no redirects. Its
 reply is displayed as unvalidated model text; it is never an authority for
 an action. A command typed in a shell may also remain in that shell's history;
 do not put secrets in questions.
+
+Each answer call also writes service-journal lines from the answer route and
+broker with the requester's UID, process identifier, status and answer size.
+The first `wayuser` account belongs to `adm`, so that user can read system
+journal entries, including these records. The broker's fixed diagnostic lines
+do not include the question or answer text, but the journal still records
+activity. No real AI provider has been tried in this preview's acceptance
+walk; a configured external endpoint is an optional tester experiment.
 
 The product does not ship a mock answer provider or a default credential.
 `way-ai-setup set|replace|remove` is a local, authenticated operation. The
@@ -63,14 +72,19 @@ activity was logged or that records cannot be removed by root. See the
 
 ## Network and telemetry boundary
 
-The image has NetworkManager and can use the VM's network device. The
-[tester recipe](preview-vm.md) attaches QEMU user-mode networking so a
-configured provider can be reached; omitting that NIC makes that walk
-offline. The build excludes the distribution's `popularity-contest` usage
+The image has NetworkManager and can use the VM's network device. It also
+includes an enabled `systemd-timesyncd` clock service. When a NIC has
+connectivity, that service can send NTP time requests to Debian's public
+time-server pool even with no provider configured. The packets exchange
+timestamps; the server sees the NATed source address of a QEMU user-mode
+connection. The [tester recipe](preview-vm.md) starts with `-nic none`, which
+blocks this and other guest network traffic. Its explicit `online` mode adds
+QEMU user-mode networking for a provider experiment and permits NTP traffic.
+The build excludes the distribution's `popularity-contest` usage
 statistics and `reportbug` packages, ships no configured provider or test
 credential, leaves Debian package sources disabled, and masks
 `apt-daily.timer` and `apt-daily-upgrade.timer`. There is no project telemetry
 endpoint in this preview path. These facts do not make an attached network
-private: a configured provider, desktop software, the host hypervisor and
+private: the clock service, a configured provider, desktop software, the host hypervisor and
 any software a user later installs have their own data flows. Use an offline
 VM when network traffic is outside your test scope.

@@ -8,10 +8,13 @@ built image, are in [interfaces/way-image.md](interfaces/way-image.md), "Kernel 
 boot them".
 
 **Read this first.** This is for the virtual-machine preview only. It does not make the boot
-chain completely trusted or enforced (see "Limits" below), the recovery policy for physical
-machines is decided later, at hardware acceptance, and nothing here rolls back an update:
-there are no updates yet. If the preview is ever updated in place, "previous" below will mean
-the image before the update; today it means a second copy of the same build.
+chain completely trusted or enforced (see "Limits" below), and the recovery policy for physical
+machines is decided later, at hardware acceptance.
+
+**Update and recovery contract:** This preview has no in-place update or
+rollback. A new preview means a new virtual disk and explicit migration of
+user data. The “previous” UKI is a copy of the same build, not an older
+release. Debian's update timers remain disabled.
 
 ## What you need
 
@@ -205,8 +208,8 @@ the tree with it) refuses them and the distributor's Secure Boot loaders in
   what ran; nothing here enforces a measurement.
 - **Physical machines** get their recovery policy at hardware acceptance (decision 9). Nothing
   here was tried on hardware.
-- **Not an update rollback.** There are no updates; level 1 falls back between two files of
-  the same build, level 2 copies the image you installed, level 3 starts again.
+- **No update rollback.** Level 1 falls back between two files of the same build,
+  level 2 copies the image you installed, and level 3 starts again.
 - The fallback is the firmware's: OVMF in these tests. Another hypervisor's firmware may treat
   a refused boot entry differently; level 2 does not depend on it.
 

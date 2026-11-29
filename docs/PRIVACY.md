@@ -1,0 +1,76 @@
+# Privacy and data flow in the VM preview
+
+This notice describes the Debian 13 **test image** as built today. It is a
+local virtual machine with an optional, owner-configured HTTPS answer
+provider. It does not promise anonymity, a fixed data-retention period, or
+protection from the VM's administrator or host controller.
+
+## A question to `ai`
+
+An `ai QUESTION` command sends the typed question to the local `way-ask`
+service, then to `wayllm-broker`. With no selected provider or no usable
+credential, the broker returns `AI not configured` and makes no provider
+request. With first-boot AI disabled, it refuses before provider work.
+
+After `way-ai-setup set`, the broker constructs one HTTPS JSON chat request
+from the configured template. The chosen endpoint receives the question,
+selected model and output-token settings, and the configured credential in
+an authorization header. It can observe the network connection and can apply
+its own logging and retention policies. The image cannot control what that
+external provider keeps. The broker requires HTTPS and a matching allowed
+host, verifies the certificate and host name, and follows no redirects. Its
+reply is displayed as unvalidated model text; it is never an authority for
+an action. A command typed in a shell may also remain in that shell's history;
+do not put secrets in questions.
+
+The product does not ship a mock answer provider or a default credential.
+`way-ai-setup set|replace|remove` is a local, authenticated operation. The
+key is read from the terminal without echo and stored in a broker-owned
+0600 file below the 0700 `/etc/wayllm/keys/` directory; the active provider
+configuration is under `/etc/wayllm/providers.d/`. The answer route and
+ordinary users cannot traverse the key directory. Guest root and someone
+with access to the VM disk or its host can read or replace local files. The
+key is not sealed to the TPM. The setup audit records operation intent and
+outcome, selected endpoint host and actor UID, but no key bytes.
+
+The first-boot login password is set through `chpasswd`; its hash is part of
+the guest's account database, not the downloaded asset. The trusted-screen
+phrase is stored per user under `/etc/way-prompt/indicators/` with restricted
+ownership and permissions. Both remain on the VM disk and are within reach
+of guest root or someone who controls the disk.
+
+## A consent decision
+
+For the exact local command `ai restart way-w1-harmless`, `ai` selects the
+action route before a model is called. If agents are enabled, the gate raises
+a request to the consent plane. The trusted card shows the action and the
+user's chosen private phrase. Approve and Deny produce kernel consent events;
+the plane writes `agentd.consent.approve` or `agentd.consent.deny` intent and
+result records with correlation, task and actor identifiers, and the gate
+records the claim and execution outcome. Those events are copied into
+`/var/lib/way-auditlog/audit.wal`. The plane and gate also write operational
+messages to the system journal, including consent correlation, task, actor
+PID and result. This is activity data, even when a provider was never used.
+
+The kernel audit ring is bounded and can report dropped records. The audit
+collector appends its journal across boots and has no rotation or removal
+operation of its own. The system journal is present under `/var/log/journal`;
+systemd journald manages its storage and rotation. The image sets no privacy
+retention deadline for either store. A quote or `way-audit-check` pass is an
+integrity statement about available evidence, not a promise that every
+activity was logged or that records cannot be removed by root. See the
+[first-use guide](preview-guide.md) for the verifier's limits.
+
+## Network and telemetry boundary
+
+The image has NetworkManager and can use the VM's network device. The
+[tester recipe](preview-vm.md) attaches QEMU user-mode networking so a
+configured provider can be reached; omitting that NIC makes that walk
+offline. The build excludes the distribution's `popularity-contest` usage
+statistics and `reportbug` packages, ships no configured provider or test
+credential, leaves Debian package sources disabled, and masks
+`apt-daily.timer` and `apt-daily-upgrade.timer`. There is no project telemetry
+endpoint in this preview path. These facts do not make an attached network
+private: a configured provider, desktop software, the host hypervisor and
+any software a user later installs have their own data flows. Use an offline
+VM when network traffic is outside your test scope.

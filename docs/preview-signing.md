@@ -270,6 +270,14 @@ virtual machine recipe); where the guide and the security policy are; and the pl
 statement of the preview's update story. Nothing in the release text overrides the
 manifest — sizes and hashes live there, under the signature.
 
+> **Update and recovery contract:** This preview has no in-place update or
+> rollback. A new preview means a new virtual disk and explicit migration of
+> user data. The “previous” UKI is a copy of the same build, not an older
+> release. Debian's update timers remain disabled.
+
+The tester's exact [KVM, OVMF and software-TPM recipe](preview-vm.md) starts from
+the verified assets. Its first boot still needs a short fresh-reader VM run.
+
 ## Rotation, loss and exposure
 
 Every change below is a reviewed change to `download-key/preview-signers` in the

@@ -166,8 +166,8 @@ def bundle(args):
     companion = tuple(companion_text.split('=', 1)) if companion_text and '=' in companion_text else None
     check.require(not companion_text or companion and
                   all(check.ATOM.fullmatch(x) for x in companion), 'companion source')
-    full = getattr(args, 'full', False)
     image_disk = getattr(args, 'image_disk', None)
+    full = bool(image_disk) or getattr(args, 'full', False)
     if image_disk:
         with check.scratch(check.DEFAULT_SCRATCH) as workspace:
             check.preview_image(args.image_manifest, image_disk,

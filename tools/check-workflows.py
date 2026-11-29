@@ -27,7 +27,12 @@ YAML reader), then refuses:
   path part (/usr/bin/apt-get is apt-get), and a word that holds a command of its own (sh -c,
   bash -c, $(...), backquotes) is read again the same way; a command that does not split into
   words is refused;
-- a dormant workflow without its ACTIVATION comment and its one-line `on: [workflow_dispatch]`.
+- a dormant workflow without its ACTIVATION comment and its one-line `on: [workflow_dispatch]`;
+- until activation (while the container digest is the placeholder): any file under
+  .github/workflows/ but host.yml, and any trigger but workflow_dispatch (push, pull_request,
+  schedule or any other), each named;
+- a workflow without its one "# ALLOWED ACTIONS (decision 23): actions/checkout@<40 hex>" header
+  line, or an action other than exactly the one it names: activation adds no action.
 
 Prints one line per fault and a last line PASS or FAIL; exit 0 or 1 (2 for a usage fault).
 """
@@ -72,6 +77,8 @@ WORD_PARTS = re.compile(r'[=:]')
 FORBIDDEN_TEXT = re.compile(r'(?i)(rustup|archive\.ubuntu\.com|ubuntu\.com/|launchpad|ppa:|'
                             r'(?<![A-Za-z0-9_])secrets(?![A-Za-z0-9_])|github\.token|\bACTIONS_)')
 ACTIVATION_COMMENT = '# ACTIVATION (decision 23)'
+ALLOWED_LINE = re.compile(r'^# ALLOWED ACTIONS \(decision 23\): (actions/checkout@[0-9a-f]{40}) ', re.M)
+ONLY_WORKFLOW = '.github/workflows/host.yml'
 DORMANT_LINE = 'on: [workflow_dispatch]'
 
 
@@ -327,6 +334,10 @@ def check_workflow(name, text):
     for bad in sorted(on & {'pull_request_target', 'workflow_run'}):
         faults.append(f'{name}: trigger {bad} is not taken')
     dormant = on == {'workflow_dispatch'}
+    allowed = ALLOWED_LINE.findall(text)
+    if len(allowed) != 1:
+        faults.append(f'{name}: not one "# ALLOWED ACTIONS (decision 23): actions/checkout@<commit> " header line')
+    allowed = allowed[0] if len(allowed) == 1 else None
     if dormant:
         if text.count(ACTIVATION_COMMENT) != 1:
             faults.append(f'{name}: dormant without its one "{ACTIVATION_COMMENT}" comment')
@@ -400,6 +411,8 @@ def check_workflow(name, text):
                     continue
                 if not COMMIT.match(match.group('ref')):
                     faults.append(f'{here}: action {uses!r} is not pinned by commit')
+                elif uses != allowed:
+                    faults.append(f'{here}: action {uses!r} is not the one the header allows ({allowed})')
                 options = step.get('with') or {}
                 if not isinstance(options, dict) or options.get('persist-credentials') != 'false':
                     faults.append(f'{here}: a checkout must not keep its credentials')
@@ -450,6 +463,10 @@ def check_workflow(name, text):
                     faults.append(f'{here}: {program!r} in a step command')
         if stage != 'owned':
             faults.append(f'{where}: never reaches the account\'s checkout (bootstrap, setup, tree, own)')
+    if any(image.endswith(PLACEHOLDER) for image in images):
+        for trigger in sorted(on - {'workflow_dispatch'}):
+            faults.append(f'{name}: trigger {trigger} while the container digest is the placeholder '
+                          '(workflow_dispatch only until activation)')
     return faults, images, dormant
 
 
@@ -485,6 +502,11 @@ def main():
             pass
     if len(images) > 1:
         faults.append(f'more than one container image: {", ".join(sorted(images))}')
+    names = [path.relative_to(repo).as_posix() for path in files]
+    if ONLY_WORKFLOW not in names or any(image.endswith(PLACEHOLDER) for image in images):
+        for name in names:
+            if name != ONLY_WORKFLOW:
+                faults.append(f'{name}: until activation the only workflow is {ONLY_WORKFLOW}')
     for fault in faults:
         print(f'check-workflows: {fault}')
     state = (f'DORMANT ({", ".join(dormant_names)}: workflow_dispatch only)' if dormant_names

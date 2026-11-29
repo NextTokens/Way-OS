@@ -108,6 +108,24 @@ with tempfile.TemporaryDirectory(dir=SCRATCH_PARENT) as scratch:
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
     report(two_run.returncode == 1 and 'more than one container image' in two_run.stdout,
            'refused: two different images across the jobs')
+    def check_tree():
+        done = subprocess.run([sys.executable, '-B', str(root / 'tools/check-workflows.py'), '--repo', str(root)],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
+        return done.returncode, done.stdout
+    for other in ('lint.yml', 'release.yaml', 'notes.txt'):
+        (root / '.github/workflows/host.yml').write_text(WORKFLOW if CW.PLACEHOLDER in WORKFLOW
+                                                         else recorded(WORKFLOW, CW.PLACEHOLDER), encoding='utf-8')
+        (root / '.github/workflows' / other).write_text(WORKFLOW, encoding='utf-8')
+        status, out = check_tree()
+        report(status == 1 and f'.github/workflows/{other}: until activation the only workflow is .github/workflows/host.yml' in out,
+               f'refused: another workflow file ({other}) while the digest is the placeholder')
+        (root / '.github/workflows' / other).unlink()
+    (root / '.github/workflows/host.yml').write_text(active, encoding='utf-8')
+    (root / '.github/workflows/second.yml').write_text(active, encoding='utf-8')
+    status, out = check_tree()
+    report(status == 0, f'after activation (digest recorded), a second workflow is judged on its own: exit {status}')
+    (root / '.github/workflows/second.yml').unlink()
+    (root / '.github/workflows/host.yml').write_text(two, encoding='utf-8')
     (root / '.github/actions').mkdir()
     actions_run = subprocess.run([sys.executable, '-B', str(root / 'tools/check-workflows.py'), '--repo', str(root)],
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
@@ -147,8 +165,8 @@ setup = ('      - name: the container\'s packages from the pinned snapshot, and 
          '        working-directory: .ci-bootstrap\n        run: sh tools/ci/container.sh setup\n')
 refused('no setup step', once(base, setup, ''), 'out of order')
 refused('setup outside the bootstrap checkout', once(base, setup, setup.replace('        working-directory: .ci-bootstrap\n', '')), 'setup must be the only command')
-refused('an action by tag', once(base, 'actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683', 'actions/checkout@v4'), 'is not pinned by commit')
-refused('a foreign action', once(base, 'actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683', 'dtolnay/rust-toolchain@' + 'c' * 40), 'is not taken')
+refused('an action by tag', once(base, 'uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683', 'uses: actions/checkout@v4'), 'is not pinned by commit')
+refused('a foreign action', once(base, 'uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683', 'uses: dtolnay/rust-toolchain@' + 'c' * 40), 'is not taken')
 refused('a container action', once(base, 'uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683', 'uses: docker://debian:trixie'), 'is not taken')
 refused('a checkout that keeps its credentials', once(base, 'persist-credentials: false', 'persist-credentials: true'), 'must not keep its credentials')
 refused('secrets', once(base, '  PYTHONDONTWRITEBYTECODE: "1"\n', '  PYTHONDONTWRITEBYTECODE: "1"\n  TOKEN: ${{ secrets.TOKEN }}\n'), 'secrets')
@@ -176,6 +194,25 @@ refused('an anchor', once(base, '    timeout-minutes: 20\n', '    timeout-minute
 refused('a flow mapping', once(base, 'permissions:\n  contents: read\n', 'permissions: {contents: read}\n'), 'a form this reader does not take')
 refused('a dormant workflow with its trigger as a block', once(base, 'on: [workflow_dispatch]\n', 'on:\n  workflow_dispatch:\n'), 'is not the one line')
 refused('a dormant workflow without its ACTIVATION comment', base.replace(CW.ACTIVATION_COMMENT, '# activation'), 'ACTIVATION')
+# The lead's rules for the first push: until activation the only trigger is workflow_dispatch,
+# and the header names the one action activation may use.
+placeholder = WORKFLOW if CW.PLACEHOLDER in WORKFLOW else recorded(WORKFLOW, CW.PLACEHOLDER)
+for trigger, text in (('push', once(placeholder, '\non: [workflow_dispatch]\n', '\non: [push, workflow_dispatch]\n')),
+                      ('pull_request', once(placeholder, '\non: [workflow_dispatch]\n', '\non: [pull_request]\n')),
+                      ('schedule', once(placeholder, '\non: [workflow_dispatch]\n',
+                                        "\non:\n  schedule:\n    - cron: '0 3 * * *'\n  workflow_dispatch:\n"))):
+    refused(f'a {trigger} trigger while the digest is the placeholder', text,
+            f'trigger {trigger} while the container digest is the placeholder')
+header_line = next(line for line in WORKFLOW.split('\n') if line.startswith('# ALLOWED ACTIONS (decision 23): '))
+report(header_line.startswith('# ALLOWED ACTIONS (decision 23): actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 ')
+       and 'nothing else' in WORKFLOW.split('\nname:', 1)[0],
+       'the header names actions/checkout by its commit, and nothing else, as the allowed actions')
+refused('no ALLOWED ACTIONS line', once(base, header_line + '\n', ''), 'ALLOWED ACTIONS')
+refused('two ALLOWED ACTIONS lines', once(base, header_line + '\n', header_line + '\n' + header_line + '\n'), 'ALLOWED ACTIONS')
+refused('a checkout at another commit than the header names', once(base, 'uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683', 'uses: actions/checkout@' + 'd' * 40),
+        'is not the one the header allows')
+refused('a header that names another commit', once(base, header_line, header_line.replace('11bd71901bbe5b1630ceea73d27597364c9af683', 'e' * 40)),
+        'is not the one the header allows')
 
 # 3. The documented activation.
 header = WORKFLOW.split('\nname:', 1)[0]

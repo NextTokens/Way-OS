@@ -188,10 +188,13 @@ image or the runner. The jobs:
   rebuilds; the container is given the runner's `/dev/kvm`, which the suite's stand-in runners
   check as the real ones do (they boot nothing).
 
-`python3 -B tools/check-workflows.py` refuses a job outside the container, an Ubuntu or
-unpinned image, an active workflow without the digest, rustup, an APT or download command in a
-step, a command that does not go through `tools/ci/container.sh`, an action not pinned by commit,
-and any use of secrets. These host tests need the tool root or more and are not in the workflow
+Until activation `host.yml` is the only workflow file, and it runs on `workflow_dispatch` alone.
+The one action it uses, and the only one activation may use, is `actions/checkout` pinned by the
+commit its header names. `python3 -B tools/check-workflows.py` refuses a job outside the
+container, an Ubuntu or unpinned image, an active workflow without the digest, any other workflow
+file or any trigger but `workflow_dispatch` while the digest is the placeholder, rustup, an APT or
+download command in a step, a command that does not go through `tools/ci/container.sh`, any action
+but that one checkout, and any use of secrets. These host tests need the tool root or more and are not in the workflow
 yet:
 
 | Host test | What it needs |

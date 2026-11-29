@@ -881,6 +881,28 @@ run_fail "sign: run from a linked worktree, a key inside the main worktree" "ins
 $G init -q "$F/other"
 run_fail "sign: run from a linked worktree with the caller's GIT_DIR naming another repository, a key inside the main worktree" "inside the repository" \
     env GIT_DIR="$F/other/.git" sh "$F/linked/tools/preview/sign" "$SCRATCH/out1/MANIFEST" "$F/main/key"
+# A checkout registered under its parent's local/tmp/ still has committable files.
+# The test-only switch must use that checkout's own local/tmp/, not its parent list entry.
+N=$F/main/local/tmp/nested
+mkdir -p "$F/main/local/tmp"
+$G -C "$F/main" worktree add -q --detach "$N"
+mkdir -p "$N/tools/preview" "$N/tools/keys" "$N/local/tmp/keys"
+cp -- "$P/sign" "$N/tools/preview/sign"
+cp -- "$KEYS/custodian" "$N/tools/keys/key"
+cp -- "$KEYS/custodian" "$N/local/tmp/keys/key"
+expect '?? tools/keys/key' "$(git -C "$N" status --short -- tools/keys/key)" \
+    "sign: the nested checkout's key path is committable"
+fresh out1 nested-sign
+run_fail "sign: a committable key in a checkout nested under local/tmp/" "inside the repository" \
+    env WL_PREVIEW_TEST_KEYDIR="$N" sh "$N/tools/preview/sign" "$SCRATCH/nested-sign/MANIFEST" "$N/tools/keys/key"
+run_ok "sign: a test key under the nested checkout's own local/tmp/" \
+    env WL_PREVIEW_TEST_KEYDIR="$N/local/tmp/keys" sh "$N/tools/preview/sign" "$SCRATCH/nested-sign/MANIFEST" "$N/local/tmp/keys/key"
+run_fail "sign: the nested test key without the test-only switch" "inside the repository" \
+    env -u WL_PREVIEW_TEST_KEYDIR sh "$N/tools/preview/sign" "$SCRATCH/nested-sign/MANIFEST" "$N/local/tmp/keys/key"
+git -C "$N" status --ignored --short > "$SCRATCH/nested-status"
+rm -rf "$N/tools" "$N/local"
+[ -z "$(git -C "$N" status --ignored --short)" ] || die "the nested test checkout is not clean"
+git -C "$F/main" worktree remove "$N"
 $G init -q --separate-git-dir="$F/sep.git" "$F/sep"
 mkdir -p "$F/sep/tools/preview"
 cp -- "$P/sign" "$F/sep/tools/preview/sign"

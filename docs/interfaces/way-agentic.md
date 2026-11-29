@@ -300,11 +300,13 @@ more users/seats, model planning, target-pidfd consent and
 safe delegation of arbitrary filesystem access remain outside this interface.
 
 The path-neutral [validation record](../../tests/way-agentic/evidence/result.json)
-includes the tested image digest. The [isolated card of that run](../../tests/way-agentic/evidence/consent.png)
-was captured by QMP after entering the exact request in the installed Ask Bar. It is a picture of
-an earlier build, from before the private phrase: the card a person sees today also shows their
-phrase and the advice lines ([way-sak.md](way-sak.md)), and a card without the phrase is what
-that card teaches a person to distrust.
+includes the tested image digest. The isolated card of that run, captured by QMP after entering the
+exact request in the installed Ask Bar, was a picture of an earlier build on the earlier base, from
+before the private phrase; it left the tree by decision 14 ([DECISIONS.md](../DECISIONS.md)). The
+[card of a later passing walk on the *Debian* image](../../tests/way-agentic/evidence/debian13/action-card.png)
+(2026-11-26, main `514897f7`; [README](../../tests/way-agentic/evidence/README.md)) was captured the
+same way and shows today's card: the walk's throwaway private phrase at the top and the advice
+lines at the bottom ([way-sak.md](way-sak.md)).
 The image's first-boot console drain is an additive package fix; the base image
 unit can adopt the same `tcdrain` before releasing its terminal.
 

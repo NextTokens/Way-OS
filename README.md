@@ -34,8 +34,10 @@ container after the clean *Debian* 13 demonstration (decision 23).
 
 **What in the tree still refers to the old base**, and why it stays (decision 14):
 
-- **Its record.** The screenshots under `tests/*/evidence/` were taken on it; they leave the tip
-  and its exported history before the source is published (decision 14). The baseline record
+- **Its record.** The verdict files of the test runs on it whose screenshots the tree held, kept as
+  history under `tests/*/evidence/`. Those screenshots have left the tip; they and every earlier
+  version of them leave the exported history before the source is published (decision 14). The
+  screenshots now under `tests/*/evidence/debian13/` were taken on *Debian* 13. The baseline record
   `docs/review/baseline-earlier-base.md` and its table say what held on it, case by case: the
   reference the build based on *Debian* is compared against (decision 15). The decision records
   (`docs/DECISIONS.md`), the other review records under `docs/review/`, the dated rows and wave

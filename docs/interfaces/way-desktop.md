@@ -57,8 +57,8 @@ GNOME's default 1280x800 display, scale and fonts are the acceptance fixture.
 The instance prints `run-instance: PASS`; the controller then requires
 `outside pixel and outcome checks: PASS` and `desktop outside judge: PASS`. A controller
 failure is a failed test even if the guest passed. Results and screenshots remain in the
-instance run directory printed by the judge. The committed [evidence](../../tests/way-desktop/evidence/outside-judge.json)
-records the passing pixel/outcome checks.
+instance run directory printed by the judge. The committed [evidence](../../tests/way-desktop/evidence/debian13/outside-judge.json)
+records the passing pixel/outcome checks of a run on the *Debian* base.
 
 `regressions.sh` runs the existing service and Ask suites in plain and sanitizer builds,
 then the existing LSM normal, audit notpm and consent normal guest suites. Their test cases
@@ -394,26 +394,30 @@ person's desktop. The installed image no longer serves that dialog's consent soc
 ([way-image.md](way-image.md)); it was replaced by the separate consent session of
 [way-prompt.md](way-prompt.md), whose card today also shows the person's private phrase and
 advice lines ([way-sak.md](way-sak.md)). A dialog in the desktop without the phrase is what that
-card teaches a person to distrust. Pictures 05 to 09 below show the retired dialog; all the
-pictures are from a build of 2026-11-14, before the private phrase.
+card teaches a person to distrust. Pictures 05 to 09 below show the retired dialog.
 
-The passing run took 37 seconds with no failed boot units. The outside judge observed an
-early APPROVE attempt at **148 ms**, rejected it, and observed exactly one later approval
-and one restart. Two repeated polls caused no extra restart. The committed screenshots are
-from that same run, not mock-ups:
+The passing run of 2026-11-14 on the earlier base took 37 seconds with no failed boot units. The
+outside judge observed an early APPROVE attempt at **148 ms**, rejected it, and observed exactly one
+later approval and one restart. Two repeated polls caused no extra restart. Its screenshots were
+taken on the earlier base and left the tree by decision 14 ([DECISIONS.md](../DECISIONS.md)).
+
+The suite walks the same steps on the *Debian* base. The committed screenshots are from its passing
+run of 2026-11-29 (main `f53f527d`; [README](../../tests/way-desktop/evidence/README.md),
+[verdict](../../tests/way-desktop/evidence/debian13/outside-judge.json)), not mock-ups; there the
+early attempt came at 204 ms and was rejected, with exactly one later approval and one restart:
 
 | Step | Screenshot and observation |
 |---|---|
-| Desktop | [01](../../tests/way-desktop/evidence/01-desktop.png) |
-| Shortcut | [02 — bottom bar open](../../tests/way-desktop/evidence/02-ask-open.png) |
-| Answer | [03 — mock provenance on every row](../../tests/way-desktop/evidence/03-labelled-answer.png); 11 visible labelled rows checked |
-| Escape | [04 — bar closed](../../tests/way-desktop/evidence/04-ask-closed.png); restored background pixels |
-| Early input | [05 — unarmed card](../../tests/way-desktop/evidence/05-early-click.png); helper rejected the 148 ms attempt |
-| Keyboard | [06 — noun typed, Tab used](../../tests/way-desktop/evidence/06-noun-enter-denies.png); Enter denied, no restart |
-| Wrong noun | [07 — no approval sent](../../tests/way-desktop/evidence/07-wrong-noun.png) |
-| Stacking | [08 — fullscreen client below the modal](../../tests/way-desktop/evidence/08-window-below-modal.png); card pixels unchanged while background changed |
-| Approval | [09 — correct noun and armed button](../../tests/way-desktop/evidence/09-armed-confirmation.png) |
-| Outcome | [10 — card closed](../../tests/way-desktop/evidence/10-approved.png); requester success, exactly one restart |
+| Desktop | [01 — the session in the Overview, where Shell 48 starts it](../../tests/way-desktop/evidence/debian13/01-desktop.png) |
+| Shortcut | [02 — bottom bar open](../../tests/way-desktop/evidence/debian13/02-ask-open.png) |
+| Answer | [03 — mock provenance on every row](../../tests/way-desktop/evidence/debian13/03-labelled-answer.png); 11 visible labelled rows checked |
+| Escape | [04 — bar closed](../../tests/way-desktop/evidence/debian13/04-ask-closed.png); restored background pixels (the same picture as 01) |
+| Early input | [05 — unarmed card](../../tests/way-desktop/evidence/debian13/05-early-click.png); helper rejected the 204 ms attempt |
+| Keyboard | [06 — noun typed, Tab used](../../tests/way-desktop/evidence/debian13/06-noun-enter-denies.png); Enter denied, no restart |
+| Wrong noun | [07 — no approval sent](../../tests/way-desktop/evidence/debian13/07-wrong-noun.png) |
+| Stacking | [08 — fullscreen client below the modal](../../tests/way-desktop/evidence/debian13/08-window-below-modal.png); card pixels unchanged while background changed |
+| Approval | [09 — the noun being typed](../../tests/way-desktop/evidence/debian13/09-armed-confirmation.png): the shot comes right after typing, so the field shows `restar` and the refusal of the wrong noun is still drawn; the approval is judged by its outcome |
+| Outcome | [10 — card closed](../../tests/way-desktop/evidence/debian13/10-approved.png); requester success, exactly one restart |
 
 | Command/check | Result |
 |---|---|

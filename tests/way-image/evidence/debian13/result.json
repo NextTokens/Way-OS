@@ -1,0 +1,9 @@
+{
+  "verdict": "PASS",
+  "seconds": 164.0,
+  "disk_boot": true,
+  "payload_disks": 0,
+  "returning_boot": true,
+  "ai_disabled_refused": true,
+  "agents_disabled_refused": true
+}

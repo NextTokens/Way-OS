@@ -1,31 +1,39 @@
 # Screenshots: evidence of a test run
 
-The pictures in this folder are screenshots of a **test guest**: a virtual machine that the
-suite in `tests/way-agentic/` boots under QEMU on the project's kernel and judges from outside.
-They show the consent card an agent's action raised, from a passing run of the agentic suite. The JSON and text files beside them are the run's verdict files.
+`debian13/action-card.png` is a screenshot of a **test guest**: the installed agentic image, which
+the walk of `tests/way-agentic/image.sh` boots under QEMU on the project's kernel and judges from
+outside. It shows the consent card that the exact request typed into the installed Ask Bar raised,
+in the card's own session, before the noun is typed (APPROVE still waiting). The JSON file beside
+this README is a verdict file of the earlier base (below).
 
-The guest was built on Ubuntu 26.04 LTS user space, the earlier base, which has since left the
-tree (`docs/interfaces/way-instance.md`, "Bases"), so the distribution's logo and artwork and the
-names of the distribution and of its desktop components can appear in the pictures. Those names,
-logos and artwork belong to their owners. They are shown only because the test guest uses that
-software; no endorsement of this project by their owners, or of their products by this project,
-is implied. What branding a published image may carry is an open item of the road to the first
-release (`docs/ROADMAP.md`, "The brand, and compliance with the base distribution's policy").
+The image is built on *Debian* 13 user space (`docs/interfaces/way-image.md`, "The Debian base").
+The card is this project's own drawing; no distribution artwork is on it. The private phrase at the
+top is the walk's own throwaway phrase, not a person's.
+What branding a published image may carry is an open item of the road to the first release
+(`docs/ROADMAP.md`, "The brand, and compliance with the base distribution's policy").
 
-## These pictures are from an earlier build
+## Where the picture comes from
 
-All the pictures in this folder were taken on 2026-11-14, from a build made **before the
-private phrase existed**. `consent.png` shows the approval card of that build, without the phrase line and the
-advice lines. The card a person sees today (`desktop/prompt/card.js`)
-also shows their private phrase at the top ("Your private phrase: ...") and four advice lines
-at the bottom, and a card without the phrase is exactly what that card teaches a person to
-distrust. No picture here shows the attention screen. The pictures will be regenerated from
-the current image; until then, read them as a record of that earlier build, not as the
-system of today. Today's walks read these lines on screen, but not all of them in each:
-`tests/way-image/walk.py` reads the private phrase and the four advice lines on the attention
-screen's phrase check, and the four advice lines on the approval card (not the phrase there);
-`tests/way-prompt/verify.py` reads the card's four advice lines and the closing notice after it,
-not the phrase.
+It was taken on 2026-11-26 in the clean re-proof of the Debian migration, at main `514897f7`, by
+`sh tests/way-agentic/image.sh` (PASS: "installed Ask Bar exact action, system and user loop workers,
+device access table, isolated card (both kiosks live-checked), confined requester, TPM audit"; the
+walk before it PASS on the enabled, returning and disabled boots). It is the picture that walk
+calls `01-action-card`, copied unchanged. It was not taken again on a later main: between
+`514897f7` and `f53f527d` nothing under `desktop/` (the card's code) or `services/agentic/`
+changed, and the same card, with the same lines, is in the prompt suite's pictures of 2026-11-29
+(`tests/way-prompt/evidence/debian13/02-prompt-deny.png`).
 
-The account names on the screens are synthetic accounts of the test guest; no person's
-data is shown.
+The card a person sees today shows their private phrase at the top ("Your private phrase: ...")
+and four advice lines at the bottom. No picture here shows the attention screen. Today's walks read
+these lines on screen, but not all of them in each: `tests/way-image/walk.py` reads the private
+phrase and the four advice lines on the attention screen's phrase check, and the four advice lines
+on the approval card (not the phrase there); `tests/way-prompt/verify.py` reads the card's four
+advice lines and the closing notice after it, not the phrase.
+
+## The earlier base
+
+The picture this folder held before (`consent.png`, the card of a build of 2026-11-14, from before
+the private phrase existed) was taken on the earlier base, Ubuntu 26.04 LTS user space, which has
+since left the tree (`docs/interfaces/way-instance.md`, "Bases"). By decision 14
+(`docs/DECISIONS.md`) it has left the tip, and it leaves the exported history before the source is
+published. `result.json` is the validation record of that earlier run, kept as a historical result.

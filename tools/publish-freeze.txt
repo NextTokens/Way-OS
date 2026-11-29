@@ -23,31 +23,32 @@
 #                                   no line: it shows in a diff, and a reviewer looks at it, and at
 #                                   any long encoded block in a text file, as at a cleared file.
 since a6916e112d2bcfab20d32cb78a65206b8d848ba6
-picture tests/way-agentic/evidence/consent.png sha256:ccf57f3c0067fec6b456cd465ac95e30db7155b0fcf74525f42f75b05f1b4e9b
-picture tests/way-desktop/evidence/01-desktop.png sha256:b9772cdb83fde3e8940024d9c73fd3b59e25875f73f279604ca4f9eff91404d6
-picture tests/way-desktop/evidence/02-ask-open.png sha256:bff0c31fd12ed17c8fcbca1a9f4680b987048982e8a014bcdf9d934396f341ab
-picture tests/way-desktop/evidence/03-labelled-answer.png sha256:100782a69dd763faf33ba2da33dc385091e0a2342a30524fa7ef95fe7502f880
-picture tests/way-desktop/evidence/04-ask-closed.png sha256:b9772cdb83fde3e8940024d9c73fd3b59e25875f73f279604ca4f9eff91404d6
-picture tests/way-desktop/evidence/05-early-click.png sha256:82ccd48c539c6aaf9ad7b50025cdbec805ad20c652f77d0f1bd38643631d022d
-picture tests/way-desktop/evidence/06-noun-enter-denies.png sha256:6c32aa378f2c6535e22895ec228b2e46e6ace8d560cd11cfeeb6ede66cb3c00b
-picture tests/way-desktop/evidence/07-wrong-noun.png sha256:d64b83a3ac26fc01f5137999a98c1c0a363c6ce46a15640fd32aa458044f089c
-picture tests/way-desktop/evidence/08-window-below-modal.png sha256:d90a1fb929ffd3389ea3b4038eb9aae7e14b06991e505ef674e12dddd17f8749
-picture tests/way-desktop/evidence/09-armed-confirmation.png sha256:8c4bb3b937bd125151c674ebbeba5bdd4d0f53edfd07b644eac4ca4e1673e3e2
-picture tests/way-desktop/evidence/10-approved.png sha256:a2511466b2ffcef92ba1b2ede34edce0e885072ae9c0dc0d4622ea97f9009041
-picture tests/way-image/evidence/01-login.png sha256:118f2125b2bd5544af3199ce398ca21354cfe661ad27a02a48da17d1276a12ce
-picture tests/way-image/evidence/02-desktop.png sha256:997a98287970ddcb43dc03182dbf244c58adc6431fdcd05f834ed509ea85d904
-picture tests/way-image/evidence/03-terminal.png sha256:f9a77c901831d7c4faa980440de083c4df39a2ecb0dc683a6f705ca2aefd4169
-picture tests/way-image/evidence/04-ask.png sha256:c743beac1e117caad189a3b9679dcbd1419be95b891dd78f5b81dac3efce5841
-picture tests/way-image/evidence/05-consent.png sha256:0731cab9b2c362a062c2d3c8f0e34b773a12afc595ae91ff517613afcce2e0fa
-picture tests/way-image/evidence/06-armed.png sha256:332e66087825b0e1e1748d1490186465c61d337700ca6a614fc06c0fd3a04b89
-picture tests/way-image/evidence/07-approved.png sha256:16e03c7f9fabdaedbf4f031754e5fc8ee062f2abdb0d5cc717fc22c28aa41b64
-picture tests/way-image/evidence/08-power-dialog.png sha256:2a750ef05674ccf27ab3b8a565cb163f9474d04d9c679e71ddf6c163826a4d34
-picture tests/way-prompt/evidence/01-desktop.png sha256:2a1c31fb25b9d08d4ed8d983ffd854657dea114dbd2105c58ae6a832347b8ccf
-picture tests/way-prompt/evidence/02-prompt-deny.png sha256:cb98a555a4e4944d7130bf9c3cced4c02a2dea0857eb0ec2e9507ed43f2f505b
-picture tests/way-prompt/evidence/03-restored.png sha256:2a1c31fb25b9d08d4ed8d983ffd854657dea114dbd2105c58ae6a832347b8ccf
-picture tests/way-prompt/evidence/04-isolated.png sha256:d12fc50491e268f40d5b7e242a6565780803e8ce20fc7b070717ba108f86d359
-picture tests/way-prompt/evidence/05-armed.png sha256:a6e8ea1f98d748964a68dba13d21e627f7cd93265ffbf9101a8b8a81162226a4
-picture tests/way-prompt/evidence/06-lookalike-no-token.png sha256:a2511466b2ffcef92ba1b2ede34edce0e885072ae9c0dc0d4622ea97f9009041
-picture tests/way-prompt/evidence/07-fallback.png sha256:2a1c31fb25b9d08d4ed8d983ffd854657dea114dbd2105c58ae6a832347b8ccf
-picture tests/way-prompt/evidence/08-vt-switch-refused.png sha256:e9023b8ad382b7386e785c3155513c45bcb90e2a218cf0317571a57559eeb75e
-picture tests/way-prompt/evidence/09-wrong-noun.png sha256:93bd5e89de6768634bc1420d2d6e06e3d2d21fc3c09cdfbde6d9638bcc5eee6c
+cleared tests/way-agentic/evidence/debian13/action-card.png sha256:4ef36d215f072d47f34d047efdadc9fc34b1c482c5ef49f2e0ea813861f886ca | agentic walk consent card on the Debian 13 image, looked at: throwaway test phrase, no host or person data
+cleared tests/way-desktop/evidence/debian13/01-desktop.png sha256:5edb3c551bcc2d8cb70bfe60bf8563e24032b805a558424a6d1a835684ef1adc | desktop suite screenshot on the Debian 13 guest, looked at: intended scene, no distribution branding, host, user or secret
+cleared tests/way-desktop/evidence/debian13/02-ask-open.png sha256:c5162a10b14cb4c4178d91aafb9a5984420f866383205802344e1d47570df876 | desktop suite screenshot on the Debian 13 guest, looked at: intended scene, no distribution branding, host, user or secret
+cleared tests/way-desktop/evidence/debian13/03-labelled-answer.png sha256:18107a451365ee7807877050a3036cf95d0b4b2853bca1d2d116ca818c925b43 | desktop suite screenshot on the Debian 13 guest, looked at: intended scene, no distribution branding, host, user or secret
+cleared tests/way-desktop/evidence/debian13/04-ask-closed.png sha256:5edb3c551bcc2d8cb70bfe60bf8563e24032b805a558424a6d1a835684ef1adc | desktop suite screenshot on the Debian 13 guest, looked at: intended scene, no distribution branding, host, user or secret
+cleared tests/way-desktop/evidence/debian13/05-early-click.png sha256:df5865c5b99ddd57ebf0c089af53f57440123e33793af3adf519ffd9504e4b85 | desktop suite screenshot on the Debian 13 guest, looked at: intended scene, no distribution branding, host, user or secret
+cleared tests/way-desktop/evidence/debian13/06-noun-enter-denies.png sha256:31beacf454ccbf9a9b7dc07bd6e366ee738530fa3a7168d0b46b921f713c76d5 | desktop suite screenshot on the Debian 13 guest, looked at: intended scene, no distribution branding, host, user or secret
+cleared tests/way-desktop/evidence/debian13/07-wrong-noun.png sha256:1dcbe7454500eb082a1f4ab611c80d53cf87a66d7a33d7f38b9621a3762502f4 | desktop suite screenshot on the Debian 13 guest, looked at: intended scene, no distribution branding, host, user or secret
+cleared tests/way-desktop/evidence/debian13/08-window-below-modal.png sha256:d3440a5933dabe86f7cdfac39b0b4635d06891aa79c8e0948ca05eb735ee9980 | desktop suite screenshot on the Debian 13 guest, looked at: intended scene, no distribution branding, host, user or secret
+cleared tests/way-desktop/evidence/debian13/09-armed-confirmation.png sha256:8cadcfc47380bdc5a54a8440071e4dc013042f4974fa8db32635732819d1a1bc | desktop suite screenshot on the Debian 13 guest, looked at: intended scene, no distribution branding, host, user or secret
+cleared tests/way-desktop/evidence/debian13/10-approved.png sha256:04e5fbd8ec26acab7cbda75d5a97c813bac86e4b88bfdcab29511e2d2004f2e3 | desktop suite screenshot on the Debian 13 guest, looked at: intended scene, no distribution branding, host, user or secret
+cleared tests/way-image/evidence/debian13/01-login.png sha256:671c1b5e272926a861a2b055711676be2e6a44f4a554e4bbfb32ae9dc3de896a | standard image walk screenshot on Debian 13, looked at: WayLinux brand only, synthetic account, no host or secret
+cleared tests/way-image/evidence/debian13/02-desktop.png sha256:334cfe0767a8a76e8c4a5ba141d3698a051458821b6656e7d527b96aa1dbef92 | standard image walk screenshot on Debian 13, looked at: WayLinux brand only, synthetic account, no host or secret
+cleared tests/way-image/evidence/debian13/03-terminal.png sha256:91328b8bea6356135a3bd715c90152650ff6b4bc2c041dc19780578253a58c46 | standard image walk screenshot on Debian 13, looked at: WayLinux brand only, synthetic account, no host or secret
+cleared tests/way-image/evidence/debian13/04-ask.png sha256:d05ce84779720e3b4ec157dbce42224dd10739f6128e8513520c0377a5597f43 | standard image walk screenshot on Debian 13, looked at: WayLinux brand only, synthetic account, no host or secret
+cleared tests/way-image/evidence/debian13/05-consent.png sha256:5a95160dd0548436e5fb057ef6237ea96f89f1a094492ba48673abaa4a67bf72 | standard image walk screenshot on Debian 13, looked at: WayLinux brand only, synthetic account, no host or secret
+cleared tests/way-image/evidence/debian13/06-armed.png sha256:ef23b975f9b3956f5cc4b8a9c3c118ac0cf8f4d40b31e7a9dcf8f2f05eb9d5a1 | standard image walk screenshot on Debian 13, looked at: WayLinux brand only, synthetic account, no host or secret
+cleared tests/way-image/evidence/debian13/07-approved.png sha256:334cfe0767a8a76e8c4a5ba141d3698a051458821b6656e7d527b96aa1dbef92 | standard image walk screenshot on Debian 13, looked at: WayLinux brand only, synthetic account, no host or secret
+cleared tests/way-image/evidence/debian13/08-power-dialog.png sha256:608824a6e32db3de18df66b4cff87ce96860a89ca2721df279d73c473337a53b | standard image walk screenshot on Debian 13, looked at: WayLinux brand only, synthetic account, no host or secret
+cleared tests/way-prompt/evidence/debian13/01-desktop.png sha256:b385db687f02bbdf59f218fbea4646341a1f88f56ade2197a1c10de5ba0013b5 | prompt suite screenshot on the Debian 13 guest, looked at: intended scene, throwaway test phrase, no host, user or secret
+cleared tests/way-prompt/evidence/debian13/02-prompt-deny.png sha256:6ffde5243183cc7c7b27832f2505e7214f93ad4e08d258fc710a0216a70f91f6 | prompt suite screenshot on the Debian 13 guest, looked at: intended scene, throwaway test phrase, no host, user or secret
+cleared tests/way-prompt/evidence/debian13/03-restored.png sha256:b385db687f02bbdf59f218fbea4646341a1f88f56ade2197a1c10de5ba0013b5 | prompt suite screenshot on the Debian 13 guest, looked at: intended scene, throwaway test phrase, no host, user or secret
+cleared tests/way-prompt/evidence/debian13/04-isolated.png sha256:b112dcebde2a10ff55b44036381ddecf5925c7f62da312920c00e5f09a49bbfe | prompt suite screenshot on the Debian 13 guest, looked at: intended scene, throwaway test phrase, no host, user or secret
+cleared tests/way-prompt/evidence/debian13/05-armed.png sha256:630155878a3001ebc4ef68f42e05a4f2d6de9b4ad20c91a233eaacad228d72fc | prompt suite screenshot on the Debian 13 guest, looked at: intended scene, throwaway test phrase, no host, user or secret
+cleared tests/way-prompt/evidence/debian13/06-lookalike-no-token.png sha256:04e5fbd8ec26acab7cbda75d5a97c813bac86e4b88bfdcab29511e2d2004f2e3 | prompt suite screenshot on the Debian 13 guest, looked at: intended scene, throwaway test phrase, no host, user or secret
+cleared tests/way-prompt/evidence/debian13/07-fallback.png sha256:f9e71fa09208fa34c0fbb40e008283d0b0da7919a9fc28e3b44696025f9563b7 | prompt suite screenshot on the Debian 13 guest, looked at: intended scene, throwaway test phrase, no host, user or secret
+cleared tests/way-prompt/evidence/debian13/08-vt-switch-refused.png sha256:a6670bc1da7d74388e0d79af6eba7d60ee3cac936699e3614aa35f228e19903c | prompt suite screenshot on the Debian 13 guest, looked at: intended scene, throwaway test phrase, no host, user or secret
+cleared tests/way-prompt/evidence/debian13/09-wrong-noun.png sha256:b414688463aab6e31c5e4e67ff610c61323981db11e6cf64c8eb1df38d03b7f8 | prompt suite screenshot on the Debian 13 guest, looked at: intended scene, throwaway test phrase, no host, user or secret
+cleared tests/way-prompt/evidence/debian13/10-card-notice.png sha256:c22085876e1dd9ca42d546244e38eec7314f25d243fc515b8f8f4d6722716bb8 | prompt suite screenshot on the Debian 13 guest, looked at: intended scene, throwaway test phrase, no host, user or secret

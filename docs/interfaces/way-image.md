@@ -726,11 +726,12 @@ returning and disabled runs together took **72.9 s** with guest flushes honored.
 The returning run reported
 two intact linked audit boots; the disabled run rejected both `ai` and a direct
 broker-protocol request, and the gate reported status -14 without a restart.
-The precise final image hash and path-neutral evidence of that run are retained under
-[`tests/way-image/evidence/`](../../tests/way-image/evidence/). Its pictures are of an earlier
-build, from before the private phrase: the card a person sees today also shows their phrase and
-the advice lines ([way-sak.md](way-sak.md)), and a card without the phrase is what that card
-teaches a person to distrust.
+The pictures of that walk were of an earlier build on the earlier base, from before the private
+phrase; they left the tree by decision 14 ([DECISIONS.md](../DECISIONS.md)). The pictures under
+[`tests/way-image/evidence/debian13/`](../../tests/way-image/evidence/debian13/) come from a
+passing walk of the standard image on the *Debian* base on 2026-11-29 (main `f53f527d`; its
+verdict beside them, [README](../../tests/way-image/evidence/README.md)): the card there shows
+the walk's throwaway private phrase and the advice lines ([way-sak.md](way-sak.md)).
 
 Required existing guest suites passed on the same kernel branch/build: LSM
 19/19, audit notpm 16/16 (correctly UNANCHORED), and consent 8/8. The unchanged

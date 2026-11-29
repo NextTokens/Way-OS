@@ -165,7 +165,7 @@ def main():
     # The tracked evidence of the branded image (U11): the named screens read as what they are.
     if os.environ.get('WL_BRAND_FONT'):
         phrase_image.use_font(os.environ['WL_BRAND_FONT'])
-    judge_folder(ROOT / 'tests/way-image/evidence', user, failures, 'evidence')
+    judge_folder(ROOT / 'tests/way-image/evidence/debian13', user, failures, 'evidence')
     shots = os.environ.get('WL_BRAND_SHOTS')
     if shots:
         # The walk dumped the image's own UI font into its run folder (tests/way-image/walk.py,

@@ -1,0 +1,1 @@
+AUDIT PASS issued=3 shown=3 denied=2 approved=1 redeemed=1 failures=1 dropped=0

@@ -391,17 +391,21 @@ This does not affect the warnings-as-errors compiler build or the runtime tests.
 `tests/way-prompt/run.sh` requires both `run-instance: PASS` and the outside pixel/outcome
 judge. QMP supplies virtual hardware keys and clicks; there is no UI testing action or
 accessibility backdoor. Screenshots and raw guest results remain in the run directory.
-The committed [outside result](../../tests/way-prompt/evidence/outside-judge.json) and
-[screenshots](../../tests/way-prompt/evidence/) come from the final passing run of the earlier
-build, before the private phrase: the card a person sees today also shows their phrase and the
-advice lines ([way-sak.md](way-sak.md)), and a card without the phrase is what that card teaches
-a person to distrust. Today's judge asks for ten screenshots; this set has nine.
+The screenshots of the final passing run of the earlier build (before the private phrase, on the
+earlier base) left the tree by decision 14 ([DECISIONS.md](../DECISIONS.md)); its
+[outside result](../../tests/way-prompt/evidence/outside-judge.json) is kept as a historical
+result. The committed [screenshots](../../tests/way-prompt/evidence/debian13/), with their
+[outside result](../../tests/way-prompt/evidence/debian13/outside-judge.json) and
+[audit check](../../tests/way-prompt/evidence/debian13/audit-check.txt), come from a passing run on
+the *Debian* base on 2026-11-29 (main `f53f527d`): all ten that today's judge asks for, with
+today's card, which shows the suite's own test phrase at the top and the four advice lines at the
+bottom ([way-sak.md](way-sak.md)).
 
 The screenshots show the desktop, the prompt before denial, restored GNOME, the prompt
-surviving user interference and a VT shortcut, wrong-noun refusal, the correct noun being
-typed (`05-armed.png`: the field still shows `restar` and the status line still holds the
-refusal of the wrong noun before it, as the shot is taken right after typing), the ordinary
-look-alike after return, and the desktop after startup failure.
+surviving user interference and a VT shortcut, wrong-noun refusal, the correct noun typed
+(`05-armed.png`: the field holds `restart` and APPROVE is armed, but the line under the buttons
+still holds the refusal of the wrong noun before it, as the shot is taken right after typing), the
+ordinary look-alike after return, the desktop after startup failure and the card's closing notice.
 The test checks the service starts exactly twice (initial start plus one restart), both
 repeated polls succeed without executing again, and the failure produces no third start.
 

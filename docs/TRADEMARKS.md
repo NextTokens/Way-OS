@@ -36,8 +36,9 @@ get covers the files, not the right to present something as WayLinux.
 ## Other marks
 
 The test images combine this project's own kernel and programs with *Debian* 13 packages
-(decision 10); the old-base test images combined them with Ubuntu packages, and the screenshots
-under `tests/*/evidence/` were taken on those. On the *Debian* images the brand's packages take
+(decision 10); the old-base test images combined them with Ubuntu packages. The screenshots taken
+on those have left the tree (decision 14); the screenshots under `tests/*/evidence/debian13/` were
+taken on the *Debian* test guests and images. On the *Debian* images the brand's packages take
 the place of *Debian*'s artwork and identity ([../brand/README.md](../brand/README.md)):
 `waylinux-brand` replaces `desktop-base` (*Debian*'s wallpaper, lock and login backgrounds, the
 loader's background and vendor logos) and points the `vendor-logos` alternative at the WayLinux

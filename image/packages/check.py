@@ -31,6 +31,9 @@ image fails when
     (tools/instance/debian/archive-pins), and no other;
   - the kernel exposure settings of image/guest/99-way-kernel-exposure.conf are not
     shipped as they are, or a sysctl file read after them sets one of their keys;
+  - a private walk probe, test key, preloaded provider file, mock marker or fault-injection
+    file is shipped; the labelled restart demonstration is permitted, and the shipped
+    kernel is checked again against the product test/fault options;
   - a program file (an ELF object, anywhere in the root or boot file system) is neither
     a package's file as dpkg recorded it, nor a file this project staged (its SHA-256 in
     a MANIFEST given), nor one the builder linked from staged sources against the image's
@@ -96,6 +99,10 @@ import ext4  # noqa: E402  pylint: disable=wrong-import-position
 import product_ai_check  # noqa: E402  pylint: disable=wrong-import-position
 import reproducible  # noqa: E402  pylint: disable=wrong-import-position
 import disklayout  # noqa: E402  pylint: disable=wrong-import-position
+
+_shipguard_spec = importlib.util.spec_from_file_location('way_shipguard', Path(__file__).with_name('shipguard.py'))
+shipguard = importlib.util.module_from_spec(_shipguard_spec)
+_shipguard_spec.loader.exec_module(shipguard)
 
 PACKAGES = ROOT / 'image/packages/debian'
 KINDS = ('standard', 'uefi')
@@ -505,6 +512,23 @@ class Judge:
 
     def fail(self, message):
         self.failures.append(message)
+
+    def shipment(self, trees):
+        """The finished root contains no private-walk, mock, or fault-injection artifact."""
+        for tree in trees:
+            for finding in shipguard.findings(tree):
+                self.fail(f'shipment: {finding}')
+        # The build checks its kernel before staging; check the shipped bytes too.
+        kernels = [(tree, path) for tree in trees for path in tree.files
+                   if path.startswith('boot/vmlinuz-')]
+        for tree, path in kernels:
+            kernel = self.work / 'shipment-kernel'
+            kernel.write_bytes(tree.read(path))
+            result = subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'tools/product-kernel.py'),
+                                     str(kernel), 'shipped kernel'], capture_output=True, text=True)
+            kernel.unlink()
+            if result.returncode:
+                self.fail(f'shipment: {path}: {result.stdout.strip() or result.stderr.strip()}')
 
     def layout(self, partitions, disk_guid, labels):
         names = {kind: name for kind, _, name, _, _ in partitions}
@@ -1110,6 +1134,10 @@ def main():
         judge.orphan_bytecode(trees[0])
         judge.apparmor_files(trees[0])
         judge.work = work
+        try:
+            judge.shipment(trees)
+        except ValueError as error:
+            judge.fail(f'shipment source rule: {error}')
         counts = judge.programs(trees)
         agentic_files = judge.agentic_text(trees[0])
         if agentic_files:

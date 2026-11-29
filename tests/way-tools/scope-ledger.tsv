@@ -78,9 +78,6 @@ vm:way-tools-controls*	tests/way-tools/run.sh	test	the judges' host test: runner
 vm:way-tools-poweroff*	tests/way-tools/poweroff-warning.sh	producer	the power-off warning controls boot as way-tools-poweroff
 vm:way-tools-poweroff*	tests/way-tools/run.sh	test	the judges' host test: runner cases whose names it composes ($X-$Y)
 debvm-vm	tools/instance/run-instance.sh	other	the runner itself: it reads WL_INSTANCE_SCOPE (its caller's words, each colon rewritten) and gives none of its own
-vm:way-audit	tests/way-image/regressions.sh	producer	runs the audit suite's run.sh unchanged from a stage (way-audit notpm): its boot keeps the suite's name
-vm:way-audit	tests/way-prompt/regressions.sh	producer	runs the audit suite's run.sh unchanged from a stage: its boot keeps the suite's name
-vm:way-audit	tests/way-secureboot/regressions.sh	producer	runs the audit suite's run.sh unchanged from a stage: its boot keeps the suite's name
 vm:way-decide	tests/way-tools/toolroot_test.py	test	the tool root's host test: runs copies of hosttests/way-decide/run.sh with a stand-in cargo; boots nothing
 vm:way-store	tests/way-tools/toolroot_test.py	test	the tool root's host test: runs copies of hosttests/way-store/run.sh with a stand-in cargo; boots nothing
 vm:way-redteam*	tests/way-redteam/engine-fail.sh	producer	the first battery's engine-failure control: run-rt.sh under WL_RT_NAME=way-redteam-engine-fail

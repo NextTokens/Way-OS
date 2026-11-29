@@ -480,7 +480,7 @@ def image_records(selected, fields, pin_entries, installed, own=frozenset()):
             'R2 own package versions')
 
 
-def preview_image(manifest, disk, bound):
+def preview_image(manifest, disk, disk_proof, bound):
     """Bind the named, packaged qcow2 and the source bundle to one preview MANIFEST."""
     data = small(Path(manifest), 1024 * 1024)
     require(hashlib.sha256(data).hexdigest() == bound, 'R7 another image manifest')
@@ -492,8 +492,44 @@ def preview_image(manifest, disk, bound):
     require(len(image) == 1 and len(image[0]) == 4 and
             image[0][1:] in [row[1:] for row in asset] and
             image[0][1] == Path(disk).name and
-            digest(Path(disk), GATE) == (int(image[0][2]), image[0][3]),
+            disk_proof == (int(image[0][2]), image[0][3]),
             'R7 preview image asset')
+
+
+def stage_image_disk(path, workspace):
+    """Hash one bounded read into private scratch; qemu-img reads those same bytes."""
+    path = Path(path)
+    before = path.lstat()
+    require(stat.S_ISREG(before.st_mode) and 0 < before.st_size <= GATE,
+            'R7 preview image asset')
+    descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+    staged = workspace / 'preview-image.qcow2'
+    hashed = hashlib.sha256()
+    with os.fdopen(descriptor, 'rb') as source:
+        opened = os.fstat(source.fileno())
+        require(stat.S_ISREG(opened.st_mode) and
+                (opened.st_dev, opened.st_ino, opened.st_size) ==
+                (before.st_dev, before.st_ino, before.st_size), 'R7 preview image asset')
+        remaining = opened.st_size
+        with staged.open('xb') as target:
+            while remaining:
+                block = source.read(min(1024 * 1024, remaining))
+                require(block, 'R7 preview image changed while reading')
+                target.write(block)
+                hashed.update(block)
+                remaining -= len(block)
+            require(not source.read(1), 'R7 preview image changed while reading')
+        after = os.fstat(source.fileno())
+        require((after.st_dev, after.st_ino, after.st_size, after.st_ctime_ns) ==
+                (opened.st_dev, opened.st_ino, opened.st_size, opened.st_ctime_ns),
+                'R7 preview image changed while reading')
+    return staged, (opened.st_size, hashed.hexdigest())
+
+
+def bound_image_disk(manifest, disk, bound, workspace):
+    staged, proof = stage_image_disk(disk, workspace)
+    preview_image(manifest, disk, proof, bound)
+    return image_disk(staged, workspace)
 
 
 def image_disk(path, workspace):
@@ -506,10 +542,13 @@ def image_disk(path, workspace):
 
 
 def _image_disk(reader, path, workspace):
-    info = json.loads(subprocess.run(['qemu-img', 'info', '--output=json', str(path)],
+    info = json.loads(subprocess.run(['qemu-img', 'info', '-f', 'qcow2', '--output=json', str(path)],
                                      capture_output=True, check=True, timeout=60).stdout)
+    format_specific = info.get('format-specific') or {}
+    format_data = format_specific.get('data') if isinstance(format_specific, dict) else None
     require(info.get('format') == 'qcow2' and not info.get('backing-filename') and
-            not info.get('data-file') and 0 < info.get('virtual-size', 0) <= 64 * 1024 ** 3,
+            isinstance(format_data, dict) and not format_data.get('data-file') and
+            0 < info.get('virtual-size', 0) <= 64 * 1024 ** 3,
             'R2 standalone qcow2')
     raw = workspace / 'image.raw'
     subprocess.run(['qemu-img', 'convert', '-f', 'qcow2', '-O', 'raw', '-S', '4k',
@@ -1208,9 +1247,7 @@ def verify_in_scratch(args, workspace):
     fields, assets = manifest(bundle, args.github_limit, (pin_snapshot, pin_entries))
     image_manifest = getattr(args, 'image_manifest', None)
     image_path = getattr(args, 'image_disk', None)
-    if image_manifest and image_path:
-        preview_image(image_manifest, image_path, fields['image_manifest_sha256'])
-    elif image_manifest:
+    if image_manifest and not image_path:
         require(digest(Path(image_manifest), 1024 * 1024)[1] ==
                 fields['image_manifest_sha256'], 'R7 another image manifest')
     require(fields.get('project') in assets and fields.get('notices') in assets and
@@ -1269,7 +1306,12 @@ def verify_in_scratch(args, workspace):
         for path, data in embedded.items():
             require(small(bundle / path, MAX_INDEX) == data, 'R1 loose index mismatch')
     if image_path:
-        selected, links = image_disk(Path(image_path), workspace)
+        if image_manifest:
+            selected, links = bound_image_disk(image_manifest, image_path,
+                                               fields['image_manifest_sha256'], workspace)
+        else:
+            staged, _ = stage_image_disk(image_path, workspace)
+            selected, links = image_disk(staged, workspace)
         if args.root_tar:
             from_tar = image_tar(Path(args.root_tar))
             require(from_tar == (selected, links), 'R2 root tar differs from image')

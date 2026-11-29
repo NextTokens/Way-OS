@@ -7,6 +7,7 @@ import contextlib
 import gzip
 import importlib.util
 import io
+import json
 import lzma
 import os
 from pathlib import Path
@@ -943,6 +944,51 @@ class SourceCases(unittest.TestCase):
         archive_path.write_bytes(archive_path.read_bytes() + b'x')
         self.refuses('file kind or size', lambda: notices.source_copyright(record, self.root))
 
+    def test_external_qcow2_data_file_is_refused(self):
+        image = self.root / 'external.qcow2'
+        data = self.root / 'external.raw'
+        subprocess.run(['qemu-img', 'create', '-q', '-f', 'qcow2', '-o',
+                        'data_file=' + str(data), str(image), '64M'],
+                       check=True, capture_output=True)
+        info = json.loads(subprocess.check_output(
+            ['qemu-img', 'info', '-f', 'qcow2', '--output=json', str(image)]))
+        self.assertTrue(info['format-specific']['data']['data-file'])
+        with check.scratch(check.DEFAULT_SCRATCH) as workspace:
+            self.refuses('R2 standalone qcow2',
+                         lambda: check.image_disk(image, workspace))
+
+    def test_image_conversion_uses_the_hashed_private_copy(self):
+        image = fixture_image(self.root, {
+            './var/lib/dpkg/status': b'Package: example\n',
+            './etc/way/image-manifest': b'fixture\n',
+            './etc/way/distribution-packages': b'example\t1\n',
+            './etc/way/archive-snapshot': b'fixture\n',
+            './usr/share/doc/example/copyright': b'fixture\n',
+            './usr/share/common-licenses/GPL-3': b'fixture\n',
+            './boot/config-test': b'fixture\n',
+        }, 'held.qcow2')
+        proof = (image.stat().st_size, sha(image.read_bytes()))
+        manifest = self.root / 'held-manifest'
+        manifest.write_text('WAYPREVIEW01\n'
+                            f'image {image.name} {proof[0]} {proof[1]}\n'
+                            f'asset {image.name} {proof[0]} {proof[1]}\n')
+        real_run = subprocess.run
+        converted = []
+
+        def change_original(command, *args, **kwargs):
+            if command[:2] == ['qemu-img', 'convert']:
+                converted.append(Path(command[-2]))
+                image.write_bytes(b'changed after the signed copy was made')
+            return real_run(command, *args, **kwargs)
+
+        with check.scratch(check.DEFAULT_SCRATCH) as workspace:
+            with mock.patch.object(check.subprocess, 'run', side_effect=change_original):
+                selected, _ = check.bound_image_disk(manifest, image,
+                                                     sha(manifest.read_bytes()), workspace)
+            self.assertEqual(selected['var/lib/dpkg/status'], b'Package: example\n')
+            self.assertEqual(converted, [workspace / 'preview-image.qcow2'])
+        self.assertNotEqual(sha(image.read_bytes()), proof[1])
+
     def test_full_bundle_pass_and_rule_refusals(self):
         from types import SimpleNamespace
 
@@ -1385,6 +1431,18 @@ class SourceCases(unittest.TestCase):
                 capture_output=True, env=environment, timeout=60)
             self.assertEqual(partial.returncode, 2, partial.stderr.decode())
             self.assertIn(b'NOT checked: the image asset', partial.stdout.splitlines()[-1])
+
+            alias = complete_a / 'OTHER-MANIFEST'
+            alias.write_bytes((complete_a / 'SOURCES-MANIFEST').read_bytes())
+            sign(alias)
+            result = subprocess.run(
+                ['sh', str(ROOT / 'tools/preview/verify-sources'), '--image',
+                 str(image_manifest), '--disk', str(image), '--pins', str(pin_path),
+                 str(alias), str(signers)], capture_output=True, env=environment, timeout=60)
+            self.assertEqual(result.returncode, 1, result.stderr.decode())
+            self.assertIn(b'needs a file named SOURCES-MANIFEST', result.stderr)
+            alias.unlink()
+            Path(str(alias) + '.sig').unlink()
 
             other_manifest = self.root / 'other-image-manifest'
             other_manifest.write_bytes(image_manifest.read_bytes().replace(

@@ -168,9 +168,11 @@ done
 MANIFEST=$1
 SIGNERS=$2
 [ -z "$diskgiven" ] || [ -n "$imagegiven" ] || die "--disk needs --image"
+[ -z "$diskgiven" ] || [ "${MANIFEST##*/}" = SOURCES-MANIFEST ] ||
+    die "--disk needs a file named SOURCES-MANIFEST"
 # A path that begins with a dash is never taken for an option by a command below: every
 # command gets a path on standard input, after "--", or as an option's own argument.
-for tool in ssh-keygen sha256sum awk od stat cat wc tr cut head mktemp dirname basename rm; do
+for tool in ssh-keygen sha256sum awk od stat cat wc tr cut head mktemp dirname basename rm cmp; do
     command -v "$tool" > /dev/null || die "$tool is needed to verify a source bundle"
 done
 
@@ -609,7 +611,9 @@ if [ -n "$diskgiven" ] && [ "$onlycount" -eq 0 ]; then
     if awk '$0 == "group vars" { found=1 } END { exit !found }' < "$WORK/MANIFEST"; then
         set -- "$@" --vars
     fi
+    cmp -s -- "$M" "$MANIFEST" || die "the source manifest changed after its signed snapshot"
     if closure_result=$(python3 -I -B "$self/tools/check-sources.py" "$@" 2>&1); then
+        cmp -s -- "$M" "$MANIFEST" || die "the source manifest changed during the closure check"
         complete=yes
         say "verify-sources: $closure_result"
     else

@@ -170,9 +170,9 @@ def bundle(args):
     full = bool(image_disk) or getattr(args, 'full', False)
     if image_disk:
         with check.scratch(check.DEFAULT_SCRATCH) as workspace:
-            check.preview_image(args.image_manifest, image_disk,
-                                check.digest(args.image_manifest, 1024 * 1024)[1])
-            selected, links = check.image_disk(image_disk, workspace)
+            selected, links = check.bound_image_disk(
+                args.image_manifest, image_disk,
+                check.digest(args.image_manifest, 1024 * 1024)[1], workspace)
             from_tar = check.image_tar(args.root_tar)
             check.require(from_tar[0] == selected and
                           all(from_tar[1].get(path) == target for path, target in links.items()),

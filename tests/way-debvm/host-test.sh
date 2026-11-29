@@ -29,6 +29,15 @@ else
     bad "py313-check.py parses"
 fi
 
+# The kernel release is judged by the digest kernel/base.env pins alone: no consumer of it names
+# kernel.org's checksum list outside a comment (tools/fetch-kernel.sh no longer fetches it).
+if awk '/^[[:space:]]*#/ { next } /sha256sums/ { print FILENAME ":" FNR ": " $0; found = 1 } END { exit found }' \
+    tools/debvm/*.sh tools/fetch-kernel.sh tools/check-series.sh tools/build-kernel-guest.sh > "$T/lists.out"; then
+    ok "no kernel-release consumer reads a checksum list"
+else
+    cat "$T/lists.out"; bad "a kernel-release consumer reads a checksum list"
+fi
+
 # 2. The package list and the steps, by their rules (tests/way-debvm/lists.py).
 if python3 -I -B tests/way-debvm/lists.py "$WL"; then ok "packages.list and steps.tsv"; else bad "packages.list and steps.tsv"; fi
 # ... and the checker refuses what it must (each case alone, on a copy of the two lists).
@@ -98,14 +107,13 @@ fi
     # An image that is not the pinned one.
     printf 'not the image\n' > "$T/image.qcow2"
     ! debvm_check_image "$T/image.qcow2" 2> /dev/null || { echo "image: a stand-in accepted"; r=1; }
-    # A kernel release that is not the pinned one; the pinned digest listed under another name.
+    # A kernel release that is not the pinned one is refused; the pinned one passes on its
+    # digest alone, with no checksum list beside it.
     printf 'not the release\n' > "$T/linux.tar.xz"
-    printf '%s  linux-%s.tar.xz\n' "$(sha256sum < "$T/linux.tar.xz" | cut -d ' ' -f 1)" "$WL_KERNEL_VERSION" > "$T/sums.asc"
-    ! debvm_check_kernel "$T/linux.tar.xz" "$T/sums.asc" 2> /dev/null || { echo "kernel: a stand-in accepted"; r=1; }
+    ! debvm_check_kernel "$T/linux.tar.xz" 2> /dev/null || { echo "kernel: a stand-in accepted"; r=1; }
     if [ -f local/downloads/linux-$WL_KERNEL_VERSION.tar.xz ]; then
-        printf '%s  linux-0.0.tar.xz\n' "$WL_KERNEL_SHA256" > "$T/other.asc"
-        ! debvm_check_kernel "local/downloads/linux-$WL_KERNEL_VERSION.tar.xz" "$T/other.asc" 2> /dev/null ||
-            { echo "kernel: a list that names another release accepted"; r=1; }
+        debvm_check_kernel "local/downloads/linux-$WL_KERNEL_VERSION.tar.xz" 2> /dev/null ||
+            { echo "kernel: the pinned release refused"; r=1; }
     fi
     # The drive's limit: a start above 75% is refused (the use as a stand-in reads it).
     ! (debvm_disk_percent() { echo 76; }; debvm_disk_start) 2> /dev/null || { echo "disk: 76% accepted"; r=1; }
@@ -132,7 +140,7 @@ else
     if sh tools/debvm/demonstrate.sh --stage-only "$T/b" > "$T/b.out" 2>&1; then
         list=$(cd "$T/b" && find . -mindepth 1 | LC_ALL=C sort | tr '\n' ' ')
         img=$(WL_INSTANCE_DIST=debian sh -c '. tools/instance/debian/image.env; echo "$WL_INSTANCE_IMAGE"')
-        want="./bases ./commit ./image ./inputs ./inputs.sha256 ./inputs/$img ./inputs/linux-$WL_KERNEL_VERSION.tar.xz ./inputs/main.bundle ./inputs/sha256sums.asc ./layer ./py313-check.py ./run.sh ./steps.tsv "
+        want="./bases ./commit ./image ./inputs ./inputs.sha256 ./inputs/$img ./inputs/linux-$WL_KERNEL_VERSION.tar.xz ./inputs/main.bundle ./layer ./py313-check.py ./run.sh ./steps.tsv "
         if [ "$list" = "$want" ] && cmp -s "$T/b/run.sh" tools/debvm/guest-demonstrate.sh &&
             [ "$(cat "$T/b/commit")" = "$(git rev-parse refs/heads/main)" ] &&
             (cd "$T/b/inputs" && sha256sum -c --quiet ../inputs.sha256) &&

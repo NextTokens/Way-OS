@@ -57,7 +57,6 @@ VM_HEADROOM=3072
 VM_APPEND=no-kvmapf
 MEMORY_MARGIN=8192
 TARBALL=$WL/local/downloads/linux-$WL_KERNEL_VERSION.tar.xz
-SUMS=$WL/local/downloads/sha256sums.asc
 
 # stage_payload <new folder>: run.sh, bases, steps.tsv, py313-check.py, commit, layer, and
 # (a targeted run) subset, the names asked for, with steps.tsv holding those steps and what they
@@ -77,12 +76,12 @@ stage_payload() {
         debvm_fail "the bundle of main could not be made"
     debvm_check_bundle "$1/inputs/main.bundle" "$commit" || debvm_fail "the bundle is not main at $commit"
     debvm_check_image "$INSTANCE_IMAGE" || debvm_fail "refused: the image"
-    debvm_check_kernel "$TARBALL" "$SUMS" || debvm_fail "refused: the kernel release"
+    debvm_check_kernel "$TARBALL" || debvm_fail "refused: the kernel release"
     cp "$INSTANCE_IMAGE" "$1/inputs/$WL_INSTANCE_IMAGE"
-    cp "$TARBALL" "$SUMS" "$1/inputs/"
+    cp "$TARBALL" "$1/inputs/"
     # The copies, checked as staged (a copy is what goes in).
     debvm_check_image "$1/inputs/$WL_INSTANCE_IMAGE" || debvm_fail "refused: the staged image"
-    debvm_check_kernel "$1/inputs/${TARBALL##*/}" "$1/inputs/sha256sums.asc" || debvm_fail "refused: the staged kernel release"
+    debvm_check_kernel "$1/inputs/${TARBALL##*/}" || debvm_fail "refused: the staged kernel release"
     (cd "$1/inputs" && sha256sum -- * > ../inputs.sha256)
     install -m 755 "$WL/tools/debvm/guest-demonstrate.sh" "$1/run.sh"
     install -m 644 "$WL/tools/debvm/steps.tsv" "$WL/tools/debvm/py313-check.py" "$1/"

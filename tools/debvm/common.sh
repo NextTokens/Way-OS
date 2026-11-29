@@ -260,8 +260,8 @@ debvm_results() {
 }
 
 # The three inputs run B takes from this machine, each checked before it is staged (the guest
-# checks them again): the bundle of main, the pinned cloud image, the pinned kernel release with
-# kernel.org's list. Nothing else of this machine goes into the VM.
+# checks them again): the bundle of main, the pinned cloud image, the pinned kernel release (its
+# digest in kernel/base.env; no checksum list). Nothing else of this machine goes into the VM.
 # debvm_check_bundle <bundle> <commit>: a valid bundle whose one head, refs/heads/main, is <commit>.
 debvm_check_bundle() {
     git bundle verify -q "$1" > /dev/null 2>&1 || { echo "debvm: $1 is not a valid bundle" >&2; return 1; }
@@ -274,16 +274,13 @@ debvm_check_bundle() {
 debvm_check_image() {
     instance_image_verified "$1" || { echo "debvm: $1 is not the pinned cloud image" >&2; return 1; }
 }
-# debvm_check_kernel <tarball> <sha256sums.asc>: the release kernel/base.env pins, listed with
-# the same digest in kernel.org's list (tools/fetch-kernel.sh checks the pin again in the VM).
+# debvm_check_kernel <tarball>: the release kernel/base.env pins, by its digest alone
+# (tools/fetch-kernel.sh checks the pin again in the VM).
 debvm_check_kernel() {
     (
         . "$WL/kernel/base.env"
         _dk=$(sha256sum < "$1" | cut -d ' ' -f 1)
         [ -n "$WL_KERNEL_SHA256" ] && [ "$_dk" = "$WL_KERNEL_SHA256" ] ||
             { echo "debvm: $1 has the SHA-256 $_dk, not the $WL_KERNEL_SHA256 kernel/base.env pins" >&2; exit 1; }
-        _dl=$(awk -v name="linux-$WL_KERNEL_VERSION.tar.xz" '$2 == name { print $1 }' "$2")
-        [ "$_dl" = "$_dk" ] ||
-            { echo "debvm: $2 does not list linux-$WL_KERNEL_VERSION.tar.xz with that digest" >&2; exit 1; }
     )
 }

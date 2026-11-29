@@ -9,14 +9,15 @@
 #   2. replace the line `on: [workflow_dispatch]` with `on: [push, pull_request, workflow_dispatch]`;
 #   3. renew the workflow's digest row in tools/base-source-configs.tsv (the guard asks for it).
 # Until activation this is the only workflow file, and it runs on workflow_dispatch alone.
-# ALLOWED ACTIONS (decision 23): actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 (v4.2.2),
-# pinned by that commit, and nothing else: no other action, no action by tag or branch, no
+# ALLOWED ACTIONS (decision 23): actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 (v4.2.2)
+# That one action, pinned by that commit, and nothing else: no other action, no action by tag or branch, no
 # container action (docker://), no local action (.github/actions/), no reusable workflow.
 # Activation adds no action; another one, or another pin, is its own reviewed change.
 # python3 -B tools/check-workflows.py refuses an active workflow without a digest, any other
 # workflow file or any trigger but workflow_dispatch while the digest is the placeholder, a job
-# outside the container, an Ubuntu container, rustup, an APT command in a step, an unpinned image,
-# and any action but the one above (cases: tests/way-tools/ci_workflow_test.py).
+# outside the container, an Ubuntu container, an unpinned image, any action but the one above,
+# and any step command it does not list by its exact text: a new check needs a reviewed line in
+# the checker as well (cases: tests/way-tools/ci_workflow_test.py).
 #
 # The hosted runner's own system (runs-on) is infrastructure: it starts the container and
 # carries the workspace, and nothing of it compiles, links or checks this tree. Every step runs

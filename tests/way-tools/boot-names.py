@@ -72,6 +72,7 @@ KNOWN = {
     'tests/way-tools/compiler_select_test.py': ('host', "the compiler selection's host test; reads other suites' scripts as text and dry-runs the services Makefiles (make -n); boots nothing"),
     'tests/way-tools/scope_ledger.py': ('host', "the scope ledger's check; reads the tree's text for the lines that give a boot its scope words, and plants such lines in copies of that text; boots nothing"),
     'tests/way-tools/toolroot_test.py': ('host', "the tool root's host test; runs copies of hosttests/way-decide/run.sh and hosttests/way-store/run.sh in a scratch repository with a stand-in cargo that prints its toolchain argument and compiles nothing; boots nothing"),
+    'tools/check-workflows.py': ('host', "the hosted workflow checker; lists, as text it compares, the exact commands the workflow's jobs run (tests/way-tools/run.sh and the hosttests' run.sh among them); runs none"),
     'tools/sanitize-dryrun.py': ('host', "the export's gated dry run; runs tests/way-tools/run.sh (the host row above) in a checkout of the published tip"),
     'tests/way-agentic/regressions.sh': ('same-names', 'runs unchanged copies of way-lsm, way-audit and way-consent from a stage'),
     'tests/way-auditlog/regressions.sh': ('same-names', 'runs unchanged copies of way-lsm, way-audit and way-consent from a stage'),

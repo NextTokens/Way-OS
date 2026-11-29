@@ -31,8 +31,11 @@ YAML reader), then refuses:
 - until activation (while the container digest is the placeholder): any file under
   .github/workflows/ but host.yml, and any trigger but workflow_dispatch (push, pull_request,
   schedule or any other), each named;
-- a workflow without its one "# ALLOWED ACTIONS (decision 23): actions/checkout@<40 hex>" header
-  line, or an action other than exactly the one it names: activation adds no action.
+- a workflow whose leading comment block does not hold, as one whole line, exactly
+  ALLOWED_HEADER (below), or that names allowed actions on any other line, or that uses any
+  action but ALLOWED_ACTION: activation adds no action;
+- FAIL CLOSED: a step command that is not, by its exact text, setup, own, or run with one of
+  RUN_COMMANDS (below); the program and secrets words are a second layer, not the boundary.
 
 Prints one line per fault and a last line PASS or FAIL; exit 0 or 1 (2 for a usage fault).
 """
@@ -77,7 +80,44 @@ WORD_PARTS = re.compile(r'[=:]')
 FORBIDDEN_TEXT = re.compile(r'(?i)(rustup|archive\.ubuntu\.com|ubuntu\.com/|launchpad|ppa:|'
                             r'(?<![A-Za-z0-9_])secrets(?![A-Za-z0-9_])|github\.token|\bACTIONS_)')
 ACTIVATION_COMMENT = '# ACTIVATION (decision 23)'
-ALLOWED_LINE = re.compile(r'^# ALLOWED ACTIONS \(decision 23\): (actions/checkout@[0-9a-f]{40}) ', re.M)
+# The one action a workflow may use, and the whole header line that must name it, exactly.
+ALLOWED_ACTION = 'actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683'
+ALLOWED_HEADER = '# ALLOWED ACTIONS (decision 23): ' + ALLOWED_ACTION + ' (v4.2.2)'
+# FAIL CLOSED: the only commands a step may run as the checks' account, each by its exact text
+# after "sh tools/ci/container.sh run ". Anything else in a run: is refused, whatever it contains;
+# the program and secrets words above are a second layer, not the boundary. A command listed
+# here that no workflow runs is refused too, so the list holds only what the jobs use.
+RUN_COMMANDS = (
+    'sh tools/publish-check.sh --history HEAD',
+    'python3 -B tests/way-tools/publish_check_test.py',
+    'python3 -B tests/way-tools/sanitize_export_test.py',
+    'python3 -B tools/check-workflows.py --repo .',
+    'python3 -B tests/way-tools/ci_workflow_test.py',
+    'python3 -B tools/check-base-sources.py --repo .',
+    'python3 -B tools/check-base-sources.py --repo . --strict',
+    'python3 -B tests/way-tools/spdx_check.py --repo .',
+    'sh tools/fetch-toolroot.sh',
+    'python3 -B .claude/hooks/test_guard.py',
+    'python3 -B tests/way-image/audit_check_test.py',
+    'python3 -B tests/way-image/probe_contract_test.py',
+    'python3 -B tests/way-image/walk_checks_test.py',
+    'python3 -B tests/way-redteam3/scan_kernel_logs_test.py',
+    'python3 -B tests/way-redteam4/judge-test.py',
+    'python3 -B tests/way-redteam5/test_judge.py',
+    'python3 -B tests/way-tools/redteam_verdict_test.py',
+    'sh -c \'for list in tests/way-redteam*/cases.toml; do python3 -B tools/redteam-verdict.py --cases "$list" --check || exit 1; done\'',
+    'sh tests/way-redteam3/judge-test.sh',
+    'sh tests/way-ask/units-test.sh',
+    'sh tests/way-release/retire-test.sh',
+    'sh tests/way-variants/selftest.sh',
+    'sh tools/check-series.sh --into linux',
+    'sh tests/way-audit/host/names.sh',
+    'sh hosttests/way-consent/run.sh',
+    'sh hosttests/way-decide/run.sh',
+    'sh hosttests/way-engine/run.sh',
+    'sh hosttests/way-store/run.sh',
+    'sh tests/way-tools/run.sh',
+)
 ONLY_WORKFLOW = '.github/workflows/host.yml'
 DORMANT_LINE = 'on: [workflow_dispatch]'
 
@@ -334,10 +374,18 @@ def check_workflow(name, text):
     for bad in sorted(on & {'pull_request_target', 'workflow_run'}):
         faults.append(f'{name}: trigger {bad} is not taken')
     dormant = on == {'workflow_dispatch'}
-    allowed = ALLOWED_LINE.findall(text)
-    if len(allowed) != 1:
-        faults.append(f'{name}: not one "# ALLOWED ACTIONS (decision 23): actions/checkout@<commit> " header line')
-    allowed = allowed[0] if len(allowed) == 1 else None
+    # The header is the comment block the file starts with; the line must be one of its lines,
+    # whole and exact, and no other line of the file may name allowed actions.
+    lines_all = text.split('\n')
+    header = []
+    for line in lines_all:
+        if not line.startswith('#'):
+            break
+        header.append(line)
+    if header.count(ALLOWED_HEADER) != 1 or sum('ALLOWED ACTIONS' in line for line in lines_all) != 1:
+        faults.append(f'{name}: the header must hold the one whole line {ALLOWED_HEADER!r}, '
+                      'and no other line may name allowed actions')
+    allowed = ALLOWED_ACTION
     if dormant:
         if text.count(ACTIVATION_COMMENT) != 1:
             faults.append(f'{name}: dormant without its one "{ACTIVATION_COMMENT}" comment')
@@ -453,6 +501,9 @@ def check_workflow(name, text):
                     if stage != 'owned' or directory is not None:
                         faults.append(f'{here}: a check before the checkout is the account\'s, '
                                       f'or outside {TREE}')
+                    if line[len(RUN):] not in RUN_COMMANDS:
+                        faults.append(f'{here}: a command the checker does not list (fail closed): '
+                                      f'{line[len(RUN):][:80]!r}')
                 else:
                     faults.append(f'{here}: a command that does not go through tools/ci/container.sh: '
                                   f'{line[:80]!r}')
@@ -503,6 +554,20 @@ def main():
     if len(images) > 1:
         faults.append(f'more than one container image: {", ".join(sorted(images))}')
     names = [path.relative_to(repo).as_posix() for path in files]
+    used = set()
+    for path in files:
+        try:
+            jobs_of = parse(path.read_text(encoding='utf-8')).get('jobs') or {}
+        except (YamlError, UnicodeDecodeError):
+            continue
+        for job in (jobs_of.values() if isinstance(jobs_of, dict) else []):
+            for step in (job.get('steps') or []) if isinstance(job, dict) else []:
+                run = step.get('run') if isinstance(step, dict) else None
+                if isinstance(run, str):
+                    used |= {line.strip()[len(RUN):] for line in run.split('\n') if line.strip().startswith(RUN)}
+    for command in RUN_COMMANDS:
+        if command not in used:
+            faults.append(f'tools/check-workflows.py: the listed command {command!r} is run by no workflow')
     if ONLY_WORKFLOW not in names or any(image.endswith(PLACEHOLDER) for image in images):
         for name in names:
             if name != ONLY_WORKFLOW:

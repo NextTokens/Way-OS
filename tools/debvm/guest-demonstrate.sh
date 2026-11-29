@@ -119,7 +119,7 @@ as_user "$out/clone.log" "git clone -q --branch main $P/inputs/main.bundle $C &&
 [ "$(tail -n 1 "$out/clone.log")" = "$commit" ] || die "the checkout is not main at $commit"
 as_user "$out/setup.log" "git config --global user.name 'WayLinux VM' && git config --global user.email vm@example.invalid &&
     mkdir -p local/downloads/$folder && cp $P/inputs/$image local/downloads/$folder/ && chmod a-w local/downloads/$folder/$image &&
-    cp $P/inputs/linux-*.tar.xz $P/inputs/sha256sums.asc local/downloads/" setup || die "placing the inputs"
+    cp $P/inputs/linux-*.tar.xz local/downloads/" setup || die "placing the inputs"
 say "checkout main $commit"
 
 # record: what the steps' builds leave on the scratch disk, kept on the results disk as it appears

@@ -17,8 +17,8 @@ project beyond what the instance runner needs.
   `tools/instance/debian/archive-pins`), without recommends. Each line names the program it gives
   and a file that calls it; what the tool root or the builder guest supplies is not installed.
 - A `git bundle` of `main` (one head, checked); the checkout inside is a clone of it, no network.
-- The pinned kernel release (`linux-<version>.tar.xz` and kernel.org's `sha256sums.asc`), checked
-  against `kernel/base.env`; inside, `WL_KERNEL_OFFLINE=1 sh tools/fetch-kernel.sh` checks it
+- The pinned kernel release (`linux-<version>.tar.xz`), checked against the digest
+  `kernel/base.env` pins (no checksum list is staged or read); inside, `WL_KERNEL_OFFLINE=1 sh tools/fetch-kernel.sh` checks it
   again. kernel.org is not reached from the VM.
 
 Everything else (the Debian tool root, every builder guest's packages) is fetched inside by the

@@ -620,9 +620,19 @@ word for word as before, while it serves the socket; one poll loop reads both. T
 complete, valid set of answers, from either frontend, is provisioned; the other is told
 (`ELSEWHERE` to a connected screen; "The answers were given on the setup screen." on the
 console, whose echo is restored). Accounts, passwords and the record are made only then, by
-the same commands in the same order as before. The screen is then stopped (after it has shown
-its answer for two seconds) and the login screen starts as before. After a failure a connected
-screen keeps showing it and nothing starts; without a connection the screen is stopped.
+the same commands in the same order as before, as a journaled sequence: first a marker,
+`/etc/way/setup.pending` (root, 0600), naming the accounts about to be made; then the accounts;
+then the record staged as `/etc/way/setup.new`; then the frontends are told and the screen is
+stopped (after it has shown its answer for two seconds) and seen stopped (`systemctl
+is-active` false); only then is the record committed by rename, and the marker removed last.
+A screen that does not stop, or is still active, fails setup. Every start without a record
+first removes what an interrupted setup left: the accounts the marker names, `wayuser`, and
+every member of `way-prompt-desktop` (only setup puts accounts there before the record exists),
+with their homes, then the marker and a staged record; an unreadable marker or a removal that
+fails refuses startup before any question. So a record missing on a set-up system means its
+accounts are removed at the next start. A marker beside a committed record is removed. A failure
+during setup removes the accounts at once. After a failure a connected screen keeps showing
+it and nothing starts; without a connection the screen is stopped.
 
 The screen (`image/guest/way-firstboot-screen.service`, `image/guest/firstboot-screen.js`) is
 the trusted screens' kiosk on VT 1: the `way-prompt` account and PAM service, distribution
@@ -632,8 +642,12 @@ capabilities, the same session class and `kiosk-session check` as its first star
 (`desktop/prompt/kiosk-session` judges it wherever it is installed). It is a presenter: it
 sends one line, `SETUP`, the two passwords, the three answers as the words `yes` or `no`, and
 the second user's name and passwords (empty for no), tab-separated; each yes/no pair starts
-with neither button chosen. The root program accepts a connection only from the kiosk
-account's uid (`SO_PEERCRED`), one at a time, greets it `WAYSETUP1 ready`, bounds a request at
+with neither button chosen. The root program accepts a connection only from the setup screen
+itself: the kiosk account's uid (`SO_PEERCRED`) and a process whose control group is the screen
+unit's or that of the unit's main process (the logind session scope pam_systemd puts the kiosk
+and its presenter in), read through the pidfd the connection pinned (`SO_PEERPIDFD`) and that
+process seen alive afterwards, so another process of the kiosk account (a card or attention
+kiosk) is refused. One connection at a time; it greets it `WAYSETUP1 ready`, bounds a request at
 4,096 bytes, and answers `REFUSED <rule>` (`protocol`, `choices`, `password`, `mismatch`, `name`,
 `second-password`, `second-mismatch`: the serial console's rules, and the owner's name is never
 a second account), `DONE` or `FAILED`. The unit cannot start once `/etc/way/setup` exists, is
@@ -655,9 +669,12 @@ says "The setup screen is unavailable. Answer here." and setup runs there alone;
 console's input ends while the screen is served, setup continues on the screen. Host test:
 `python3 tests/way-image/firstboot_test.py` (the product and a test build from the tracked
 source; stand-ins for the account tools and systemd; the console transcript word for word,
-each refusal, both winners, the peer check, one connection, the bounds, failure and
-interruption, the record, and the static rules of the presenter, unit and wiring), run by
-`tests/way-tools/run.sh`. Not yet walked in a guest: that the screen appears on a blank
+each refusal, both winners, the peer checks (another uid, and same-uid processes of other
+control groups), one connection, the bounds, failure, a kill at each of the ten steps of
+provisioning and the start after it, leftover accounts, an unreadable marker, a screen that
+does not stop, the record, the static rules of the presenter, unit and wiring, and eight
+mutation controls: copies of the source with one rule broken each, which must fail the cases),
+run by `tests/way-tools/run.sh`. Not yet walked in a guest: that the screen appears on a blank
 installed VM, is answered with QMP keyboard input alone, and reaches the greeter.
 
 ## Outside walk and old acceptance rows

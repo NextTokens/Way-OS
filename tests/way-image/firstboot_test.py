@@ -41,8 +41,15 @@ SOURCE = ROOT / 'image/firstboot.rs'
 PRESENTER = ROOT / 'image/guest/firstboot-screen.js'
 UNIT = ROOT / 'image/guest/way-firstboot-screen.service'
 SAK_KIOSK = ROOT / 'desktop/prompt/way-sak-kiosk.service'
-FAILURES = []
-PASSED = []
+
+
+class Ledger:
+    """The verdicts of one run of the cases: the tracked source's, or a mutant's (quiet)."""
+    def __init__(self, quiet=False):
+        self.passed, self.failed, self.quiet = [], [], quiet
+
+
+LEDGER = Ledger()
 
 RULE = 'Use 12–128 printable characters, without spaces or colons, and repeat them exactly.'
 NAME_RULE = 'Use an unused name of 1–32 lowercase letters, digits, _ or -, beginning with a letter.'
@@ -59,53 +66,96 @@ SCREEN_OFF = 'The setup screen is unavailable. Answer here.\n'
 DONE_LINE = 'Way setup complete. Your choices are stored. Log in as wayuser.\n'
 P1, P2 = 'first-Secret-1', 'second-Secret2'
 
+# The stand-ins keep the accounts (users/), the desktop group's members (etc/group), the setup
+# screen's unit (its control group and main process, unit-cgroup and unit-mainpid; whether it is
+# still active, screen-active) and log every call; fail/<name> makes one fail.
+PRELUDE = r'''r=$WAY_FIRSTBOOT_TEST_ROOT
+member() { sed -i "/^way-prompt-desktop:/ { s/:\$/:$1/; t; s/\$/,$1/ }" "$r/etc/group"; }
+unmember() { sed -i "/^way-prompt-desktop:/ { s/\([:,]\)$1,/\1/; s/:$1\$/:/; s/,$1\$// }" "$r/etc/group"; }
+'''
 STANDINS = {
     'id': 'case "$1" in -u) cat "$r/uid" ;; *) [ -e "$r/users/$1" ] ;; esac',
-    'useradd': 'for a; do n=$a; done; [ ! -e "$r/fail/useradd" ] || exit 1; : > "$r/users/$n"',
-    'userdel': 'for a; do n=$a; done; rm -f "$r/users/$n"',
+    'useradd': ('for a; do n=$a; done; [ ! -e "$r/fail/useradd" ] || exit 1; : > "$r/users/$n"\n'
+                'case " $* " in *way-prompt-desktop*) member "$n" ;; esac'),
+    'userdel': 'for a; do n=$a; done; [ ! -e "$r/fail/userdel" ] || exit 1; rm -f "$r/users/$n"; unmember "$n"',
     'chpasswd': 'IFS= read -r line; printf "%s\\n" "$line" >> "$r/passwords"; [ ! -e "$r/fail/chpasswd" ]',
     'chage': '[ ! -e "$r/fail/chage" ]',
-    'usermod': '[ ! -e "$r/fail/usermod" ]',
+    'usermod': '[ ! -e "$r/fail/usermod" ] || exit 1; member "$4"',
     'stty': ':',
-    'systemctl': '[ ! -e "$r/fail/$1" ]',
+    'systemctl': ('case "$1" in\n'
+                  'show) case "$3" in ControlGroup) cat "$r/unit-cgroup" ;; MainPID) cat "$r/unit-mainpid" ;; esac ;;\n'
+                  'is-active) [ -e "$r/screen-active" ] ;;\n'
+                  'stop) [ ! -e "$r/etc/way/setup" ] || echo "stop saw the record" >> "$r/log"; [ ! -e "$r/fail/stop" ] ;;\n'
+                  '*) [ ! -e "$r/fail/$1" ] ;;\nesac'),
     'plymouth': ':',
 }
+SCREEN_CGROUP = '/system.slice/way-firstboot-screen.service'
+SESSION_CGROUP = '/user.slice/user-61200.slice/session-c9.scope'
+STEPS = ('marker', 'owner-account', 'owner-password', 'second-account', 'second-password', 'second-expiry',
+         'second-group', 'record-staged', 'screen-stopped', 'record')
 
 
 def check(condition, what):
-    (PASSED if condition else FAILURES).append(what)
-    print(('PASS ' if condition else 'FAIL ') + what, flush=True)
+    (LEDGER.passed if condition else LEDGER.failed).append(what)
+    if not LEDGER.quiet:
+        print(('PASS ' if condition else 'FAIL ') + what, flush=True)
+
+
+def compile_one(source, cfg, out):
+    """One build, by the selected tool root's rustc (its wrapper in tools/toolroot-bin, never the
+    machine's), with the edition and warnings image/programs.sh gives. True when it built."""
+    return subprocess.run([str(ROOT / 'tools/toolroot-bin/rustc'), '--edition=2024', '-D', 'warnings', *cfg,
+                           str(source), '-o', str(out)]).returncode == 0
 
 
 def build(work):
-    """The product and test builds, by the selected tool root's rustc (its wrapper in
-    tools/toolroot-bin, never the machine's), with the edition and warnings image/programs.sh gives."""
+    """The product and test builds of the tracked source."""
     out = {}
     for name, cfg in (('product', []), ('test', ['--cfg', 'way_firstboot_test'])):
         out[name] = work / f'way-firstboot-{name}'
-        subprocess.run([str(ROOT / 'tools/toolroot-bin/rustc'), '--edition=2024', '-D', 'warnings', *cfg,
-                        str(SOURCE), '-o', str(out[name])], check=True)
+        if not compile_one(SOURCE, cfg, out[name]):
+            raise SystemExit(f'firstboot_test: {SOURCE} does not compile ({name})')
     return out
 
 
 class Fixture:
     def __init__(self, work, name, accounts=None):
         self.root = work / name
-        for sub in ('bin', 'users', 'fail', 'etc/way', 'etc/way-prompt', 'run'):
+        for sub in ('bin', 'users', 'fail', 'etc/way', 'etc/way-prompt', 'run', f'proc/{os.getpid()}'):
             (self.root / sub).mkdir(parents=True)
+        (self.root / 'etc/group').write_text('root:x:0:\nadm:x:4:\nway-prompt-desktop:x:1001:\n')
+        # This test process is the genuine screen: the main process of the screen's unit, in the
+        # session scope it leads (as pam_systemd places the kiosk's main process).
+        (self.root / 'unit-cgroup').write_text(SCREEN_CGROUP + '\n')
+        (self.root / 'unit-mainpid').write_text(f'{os.getpid()}\n')
+        self.cgroup(os.getpid(), SESSION_CGROUP)
         (self.root / 'etc/way/image-version').write_text('1\n')
         (self.root / 'uid').write_text('0\n')
         (self.root / 'etc/passwd').write_text(accounts if accounts is not None else
             'root:x:0:0:root:/root:/bin/sh\nway-prompt:x:61200:61200::/nonexistent:/usr/sbin/nologin\n')
         for tool, body in STANDINS.items():
             path = self.root / 'bin' / tool
-            path.write_text('#!/bin/sh\nr=$WAY_FIRSTBOOT_TEST_ROOT\n'
-                            f'printf "%s\\n" "{tool} $*" >> "$r/log"\n{body}\n')
+            path.write_text('#!/bin/sh\n' + PRELUDE + f'printf "%s\\n" "{tool} $*" >> "$r/log"\n{body}\n')
             path.chmod(0o755)
         self.socket = self.root / 'run/way-firstboot/screen.sock'
 
     def fail(self, what):
         (self.root / 'fail' / what).write_text('')
+
+    def cgroup(self, pid, group):
+        (self.root / f'proc/{pid}').mkdir(parents=True, exist_ok=True)
+        (self.root / f'proc/{pid}/cgroup').write_text(f'0::{group}\n')
+
+    def users(self):
+        return sorted(p.name for p in (self.root / 'users').iterdir())
+
+    def members(self):
+        line = next(l for l in (self.root / 'etc/group').read_text().splitlines() if l.startswith('way-prompt-desktop:'))
+        return [m for m in line.split(':')[3].split(',') if m]
+
+    def pending(self):
+        path = self.root / 'etc/way/setup.pending'
+        return path.read_text() if path.exists() else None
 
     def log(self):
         path = self.root / 'log'
@@ -122,9 +172,11 @@ class Fixture:
 
 class Run:
     """The service, its standard input a pipe standing for the serial console."""
-    def __init__(self, binary, fixture, peer=None, args=()):
+    def __init__(self, binary, fixture, peer=None, args=(), kill=None):
         env = {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C', 'WAY_FIRSTBOOT_TEST_ROOT': str(fixture.root),
                'WAY_FIRSTBOOT_TEST_PEER_UID': str(os.getuid() if peer is None else peer)}
+        if kill:
+            env['WAY_FIRSTBOOT_TEST_KILL'] = kill
         self.process = subprocess.Popen([str(binary), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, env=env, cwd=fixture.root)
         self.out, self.err, self.cursor = bytearray(), bytearray(), 0
@@ -307,7 +359,12 @@ def case_screen(binary, work):
     check(f.passwords() == [f'wayuser:{P1}', f'second:{P2}'], 'screen: both passwords reach chpasswd')
     check('\nThe answers were given on the setup screen.\n' in run.text() and run.text().endswith(DONE_LINE),
           'screen: the serial console says where the answers came from and that setup is complete')
-    check(f.log()[-1] == 'systemctl stop way-firstboot-screen.service', 'screen: the screen is stopped last')
+    log = f.log()
+    stop = log.index('systemctl stop way-firstboot-screen.service')
+    check(log[stop + 1] == 'systemctl is-active --quiet way-firstboot-screen.service' and
+          'stop saw the record' not in log, 'screen: the screen is stopped and seen stopped before the record')
+    check(f.pending() is None and f.users() == ['second', 'taken', 'wayuser'] and f.members() == ['wayuser', 'second'],
+          'screen: the marker is gone; the two accounts are in the desktop group')
     check(not (f.root / 'run/way-firstboot').exists(), 'screen: the socket and its folder are removed')
     client.close()
 
@@ -397,6 +454,8 @@ def case_failures(binary, work):
     check('systemctl stop way-firstboot-screen.service' not in f.log(),
           'failure on the screen: the screen is left showing the failure')
     check(DONE_LINE not in run.text(), 'failure on the screen: no completion line')
+    check(f.users() == [] and f.members() == [] and f.pending() is None and 'userdel --remove wayuser' in f.log(),
+          'failure on the screen: the half-made owner account is removed at once, and the marker')
     g = Fixture(work, 'fail-serial')
     g.fail('useradd')
     run = Run(binary, g)
@@ -429,8 +488,10 @@ def case_interrupted(binary, work):
           'interrupted: the owner\'s name is never a second account')
     check(client.ask(setup()) == b'DONE\n' and again.end() == 0, 'interrupted: setup completes on the rerun')
     log = f.log()
-    check(not any(line.endswith(' wayuser') and line.startswith('useradd') for line in log) and
-          f.passwords() == [f'wayuser:{P1}'], 'interrupted: an existing owner account gets the new password')
+    check(log.index('userdel --remove wayuser') < log.index(
+        'useradd --create-home --user-group --groups adm,way-prompt-desktop --shell /bin/bash wayuser') and
+          f.users() == ['wayuser'] and f.passwords() == [f'wayuser:{P1}'],
+          'interrupted: an owner account without a record is removed before the questions, then made anew')
 
 
 def case_record(binary, work):
@@ -440,6 +501,11 @@ def case_record(binary, work):
     check(run.end() == 0 and run.text() == 'Way setup already complete.\n' and
           not any(line.startswith('systemctl') for line in f.log()),
           'record: a valid record skips setup and never starts the screen')
+    (f.root / 'etc/way/setup.pending').write_text('wayuser\n')
+    (f.root / 'users/wayuser').write_text('')
+    run = Run(binary, f)
+    check(run.end() == 0 and f.pending() is None and f.users() == ['wayuser'],
+          'record: a marker left beside a committed record is removed; the accounts stay')
     (f.root / 'etc/way/setup').write_text('recorded=1\nai=maybe\nagents=disabled\n')
     run = Run(binary, f)
     check(run.end() == 1 and b'invalid setup record; refusing startup' in run.err and
@@ -503,6 +569,193 @@ def case_screen_unavailable(binary, work):
     run.close()
     run.end()
     check(not list((g.root / 'elsewhere').iterdir()), 'screen unavailable: nothing is written through the link')
+
+
+IMPOSTOR = r"""
+import os, socket, sys
+root, group = sys.argv[1], sys.argv[2]
+if group:
+    os.makedirs(os.path.join(root, 'proc', str(os.getpid())), exist_ok=True)
+    with open(os.path.join(root, 'proc', str(os.getpid()), 'cgroup'), 'w') as out:
+        out.write('0::' + group + '\n')
+os.chdir(os.path.join(root, 'run/way-firstboot'))
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(5)
+s.connect('screen.sock')
+try:
+    data = s.makefile('rb').readline()
+except OSError:
+    data = b''
+sys.stdout.write(repr(data))
+"""
+
+
+def impostor(fixture, group):
+    """Another process of the same account (this test's uid), in the given control group (or none
+    known), connecting first: what the service says to it."""
+    while not fixture.socket.exists():
+        time.sleep(.01)
+    out = subprocess.run([sys.executable, '-I', '-c', IMPOSTOR, str(fixture.root), group],
+                         capture_output=True, text=True, timeout=20)
+    return out.stdout
+
+
+def case_session(binary, work):
+    f = Fixture(work, 'session')
+    run = Run(binary, f)
+    check(impostor(f, '/system.slice/way-sak-kiosk.service') == "b''",
+          'session: a process of the same uid in another kiosk unit is refused')
+    check(impostor(f, '/user.slice/user-61200.slice/session-c4.scope') == "b''",
+          'session: a process of the same uid in another session scope is refused')
+    check(impostor(f, '') == "b''", 'session: a process of the same uid with no readable control group is refused')
+    check(run.err.count(b'refused a screen connection (control group') >= 2,
+          'session: the refusals name the control group')
+    client = Client(f)
+    check(client.line() == b'WAYSETUP1 ready\n' and client.ask(setup()) == b'DONE\n' and run.end() == 0,
+          'session: the screen itself (the unit\'s main process\'s session scope) is greeted and completes setup')
+    g = Fixture(work, 'session-unit')
+    g.cgroup(os.getpid(), SCREEN_CGROUP)
+    (g.root / 'unit-mainpid').write_text('0\n')
+    run = Run(binary, g)
+    client = Client(g)
+    check(client.line() == b'WAYSETUP1 ready\n' and client.ask(setup()) == b'DONE\n' and run.end() == 0,
+          'session: a process in the screen unit\'s own control group is the screen')
+    h = Fixture(work, 'session-nomain')
+    (h.root / 'unit-mainpid').write_text('0\n')
+    run = Run(binary, h)
+    client = Client(h)
+    check(client.line() == b'', 'session: with no main process of the screen, its session scope is no longer the screen\'s')
+    serial_owner(run)
+    for line in ('no', 'no', 'no'):
+        run.send(line)
+    check(run.end() == 0, 'session: the serial console still completes setup')
+
+
+def case_interruptions(binary, work):
+    """Killed at each step of provisioning (SIGKILL: nothing runs after it), the next start leaves
+    nothing of the earlier answers and asks again; killed after the record, it is done."""
+    for step in STEPS:
+        f = Fixture(work, f'kill-{step}')
+        run = Run(binary, f, kill=step)
+        client = Client(f)
+        client.line()
+        client.ask(setup(second='yes', name='second', pw2=P2))
+        rc = run.end()
+        done = step == 'record'
+        check(rc == -9 and (f.record() is not None) == done and f.pending() == 'wayuser\nsecond\n',
+              f'interrupted at {step}: killed with the marker in place, {"the record committed" if done else "no record"}')
+        made = f.users()
+        (f.root / 'log').unlink(missing_ok=True)
+        again = Run(binary, f)
+        if done:
+            check(again.end() == 0 and again.text() == 'Way setup already complete.\n' and f.pending() is None and
+                  f.users() == ['second', 'wayuser'], f'interrupted at {step}: the next start is complete, the marker removed')
+            continue
+        asked = again.wait(CHOOSE.format('wayuser'))
+        removed = [line.split()[-1] for line in f.log() if line.startswith('userdel --remove ')]
+        check(asked and f.users() == [] and f.members() == [] and f.pending() is None and
+              not (f.root / 'etc/way/setup.new').exists() and sorted(removed) == made,
+              f'interrupted at {step}: before any question the accounts it made ({", ".join(made) or "none"}) are removed, '
+              'and the marker and any staged record')
+        client = Client(f)
+        client.line()
+        check(client.ask(setup(ai='no', agents='no')) == b'DONE\n' and again.end() == 0 and
+              f.record() == 'recorded=1\nai=disabled\nagents=disabled\n' and f.users() == ['wayuser'],
+              f'interrupted at {step}: setup then completes with the new answers alone')
+
+
+def case_leftovers(binary, work):
+    f = Fixture(work, 'leftovers')
+    for name in ('wayuser', 'olduser'):
+        (f.root / 'users' / name).write_text('')
+    (f.root / 'etc/group').write_text('root:x:0:\nadm:x:4:wayuser\nway-prompt-desktop:x:1001:wayuser,olduser\n')
+    run = Run(binary, f)
+    check(run.wait(CHOOSE.format('wayuser')) and f.users() == [] and f.members() == [] and
+          'Removed the account olduser, left by an interrupted setup.' in run.text(),
+          'leftovers: without a record or marker, the owner and every desktop-group member are removed first')
+    run.close()
+    run.end()
+    g = Fixture(work, 'bad-marker')
+    (g.root / 'etc/way/setup.pending').write_text('Bad Name\n')
+    run = Run(binary, g)
+    check(run.end() == 1 and b'unreadable setup marker' in run.err and CHOOSE.format('wayuser') not in run.text() and
+          not any(line.startswith('systemctl') for line in g.log()), 'leftovers: an unreadable marker refuses startup')
+    h = Fixture(work, 'userdel-fails')
+    (h.root / 'users/wayuser').write_text('')
+    h.fail('userdel')
+    run = Run(binary, h)
+    check(run.end() == 1 and CHOOSE.format('wayuser') not in run.text() and h.users() == ['wayuser'],
+          'leftovers: a removal that fails refuses startup before any question')
+
+
+def case_stop(binary, work):
+    for name, fault in (('stop-fails', 'fail'), ('stop-unconfirmed', 'active')):
+        f = Fixture(work, name)
+        if fault == 'fail':
+            f.fail('stop')
+        else:
+            (f.root / 'screen-active').write_text('')
+        run = Run(binary, f)
+        client = Client(f)
+        client.line()
+        first = client.ask(setup())
+        last = client.line()
+        rc = run.end()
+        check(first == b'DONE\n' and last == b'FAILED\n' and rc == 1, f'{name}: the screen is told, then told it failed; the service fails')
+        check(f.record() is None and f.users() == [] and f.pending() is None and DONE_LINE not in run.text(),
+              f'{name}: no record, the accounts removed: nothing after first boot starts, the next start asks again')
+
+
+MUTATIONS = (
+    ('no uid check', 'if uid != self.peer { return Ok(Err(format!("uid {uid}"))); }',
+     'if uid != self.peer && uid == u32::MAX { return Ok(Err(format!("uid {uid}"))); }'),
+    ('no session check', 'if !allowed.iter().any(|g| *g == group) {',
+     'if !allowed.iter().any(|g| *g == group) && group.is_empty() {'),
+    ('a default answer', '"yes" => Some(true), "no" => Some(false), _ => None', '"yes" => Some(true), _ => Some(false)'),
+    ('the owner\'s name as a second account', 'if !valid_user(user) || user == OWNER { return Ok(false); }',
+     'if !valid_user(user) { return Ok(false); }'),
+    ('no rollback before the questions', '    rollback()?;\n    setup()',
+     '    if std::env::args().len() > 9 { rollback()?; }\n    setup()'),
+    ('a stop not confirmed', '.args(["is-active", "--quiet", SCREEN_UNIT]).status()?.success() {',
+     '.args(["is-active", "--quiet", SCREEN_UNIT]).status()?.success() && HOLD_SECONDS > 9 {'),
+    ('a failed stop ignored', '    command("/usr/bin/systemctl", &["stop", SCREEN_UNIT])?;\n',
+     '    let _ = command("/usr/bin/systemctl", &["stop", SCREEN_UNIT]);\n'),
+    ('the record before the screen stops', '    finish()?;\n    checkpoint("screen-stopped");\n    commit(&staged, "/etc/way/setup")?;',
+     '    commit(&staged, "/etc/way/setup")?;\n    finish()?;\n    checkpoint("screen-stopped");'),
+)
+
+
+def run_cases(binary, work):
+    for case in CASES:
+        try:
+            case(binary, work)
+        except Exception as error:  # a case that breaks is a failure of that case, not of the run
+            check(False, f'{case.__name__}: {type(error).__name__}: {error}')
+
+
+def mutation_controls(work):
+    """Each security rule broken on purpose in a copy of the source: the copy must compile and
+    the cases must fail on it."""
+    global LEDGER
+    text = SOURCE.read_text()
+    for index, (name, old, new) in enumerate(MUTATIONS):
+        place = work / f'mutant-{index}'
+        place.mkdir()
+        applies = text.count(old) == 1
+        source = place / 'firstboot.rs'
+        source.write_text(text.replace(old, new))
+        built = applies and compile_one(source, ['--cfg', 'way_firstboot_test'], place / 'way-firstboot-test')
+        kept, LEDGER = LEDGER, Ledger(quiet=True)
+        try:
+            if built:
+                run_cases(place / 'way-firstboot-test', place)
+        finally:
+            mutant, LEDGER = LEDGER, kept
+        check(built and mutant.failed, f'control: {name} (a mutant of the source) fails the cases '
+              f'({len(mutant.failed)} of {len(mutant.failed) + len(mutant.passed)} checks; '
+              f'{"applied and built" if built else "did NOT apply or build"})')
+        if built and mutant.failed:
+            print(f'  first caught by: {mutant.failed[0]}')
 
 
 def static_checks(builds):
@@ -570,18 +823,19 @@ def main():
     work = Path(sys.argv[1]) if len(sys.argv) == 2 else Path(tempfile.mkdtemp(prefix='fbt-', dir=scratch))
     work.mkdir(parents=True, exist_ok=True)
     builds = build(work)
-    for case in (case_serial_only, case_serial_second_user, case_screen, case_screen_wins_mid_serial,
-                 case_serial_wins, case_peer_refused, case_one_screen, case_oversized, case_failures,
-                 case_interrupted, case_record, case_not_root, case_console_end, case_screen_unavailable):
-        try:
-            case(builds['test'], work)
-        except Exception as error:  # a case that breaks is a failure of that case, not of the run
-            check(False, f'{case.__name__}: {type(error).__name__}: {error}')
+    run_cases(builds['test'], work)
     static_checks(builds)
-    print(f'firstboot_test: {len(PASSED)} checks passed, {len(FAILURES)} failed (work: {work})')
-    if not FAILURES and len(sys.argv) == 1:
+    mutation_controls(work)
+    print(f'firstboot_test: {len(LEDGER.passed)} checks passed, {len(LEDGER.failed)} failed (work: {work})')
+    if not LEDGER.failed and len(sys.argv) == 1:
         shutil.rmtree(work)
-    return 1 if FAILURES else 0
+    return 1 if LEDGER.failed else 0
+
+
+CASES = (case_serial_only, case_serial_second_user, case_screen, case_screen_wins_mid_serial, case_serial_wins,
+         case_peer_refused, case_session, case_one_screen, case_oversized, case_failures, case_interrupted,
+         case_interruptions, case_leftovers, case_stop, case_record, case_not_root, case_console_end,
+         case_screen_unavailable)
 
 
 if __name__ == '__main__':

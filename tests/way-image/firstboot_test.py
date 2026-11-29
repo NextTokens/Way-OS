@@ -10,18 +10,21 @@ the serial console and the setup screen's socket, item by item against docs/inte
 
 Runs for real: the program as compiled from the tracked source with the tool root's rustc (the
 product build and a test build, --cfg way_firstboot_test, whose only differences are its paths
-and programs taken relative to its working directory, a fixture root, the expected peer uid, and
-no two-second hold), the poll loop
-over a pipe standing for the serial console and a real UNIX socket, the peer-uid check
-(SO_PEERCRED of the connecting process), the request bounds, the record's atomic write, the
-socket folder's modes and removal.
+and programs taken relative to its working directory, a fixture root, the expected connector
+uid, a kill point at each provisioning step, a 2 s query bound and no two-second hold), the poll
+loop over a pipe standing for the serial console and a real UNIX socket, the connector checks
+(SO_PEERCRED, the pidfd SO_PEERPIDFD pins, the unit's main process), the reply file, the request
+bounds, the marker, the record's atomic write, the folders' modes and removal. Eight-plus
+mutation controls: copies of the source with one rule broken each must fail the cases.
 
 Stood in (recording scripts under the fixture's bin/): id, useradd, userdel, chpasswd, chage,
-usermod, stty, systemctl and plymouth. What they cannot prove, and the guest walk must: that the
-accounts, password and groups really exist, that systemd starts and stops the screen, that Cage
-and gjs draw it on VT 1 under the kiosk account, that the file owner and group are root and
-way-prompt (chown runs only in the product build, as root), that the kiosk account's peer uid is
-61200, and that the presenter (gjs, absent on the host) behaves as its static rules here say.
+usermod, stty, systemctl and plymouth; this test process connects as the screen. What they
+cannot prove, and the guest walk must: that the accounts, passwords and groups really exist,
+that systemd connects the presenter's standard output to the socket as root (StandardOutput=
+file: on a socket) and reports the main process as here, that it starts and stops the screen,
+that Cage and gjs draw it on VT 1 under the kiosk account, that the folders' owners are root and
+way-prompt (chown runs only in the product build, as root), and that the presenter (gjs, absent
+on the host) behaves as its static rules here say.
 """
 import os
 from pathlib import Path
@@ -44,9 +47,14 @@ SAK_KIOSK = ROOT / 'desktop/prompt/way-sak-kiosk.service'
 
 
 class Ledger:
-    """The verdicts of one run of the cases: the tracked source's, or a mutant's (quiet)."""
+    """The verdicts of one run of the cases: the tracked source's, or a mutant's (quiet, and
+    ended at its first failed check: one is enough to show the mutant is caught)."""
     def __init__(self, quiet=False):
         self.passed, self.failed, self.quiet = [], [], quiet
+
+
+class Caught(BaseException):
+    """A mutant's first failed check (not an Exception: a case's own handler lets it through)."""
 
 
 LEDGER = Ledger()
@@ -66,39 +74,44 @@ SCREEN_OFF = 'The setup screen is unavailable. Answer here.\n'
 DONE_LINE = 'Way setup complete. Your choices are stored. Log in as wayuser.\n'
 P1, P2 = 'first-Secret-1', 'second-Secret2'
 
-# The stand-ins keep the accounts (users/), the desktop group's members (etc/group), the setup
-# screen's unit (its control group and main process, unit-cgroup and unit-mainpid; whether it is
-# still active, screen-active) and log every call; fail/<name> makes one fail.
+# The stand-ins keep the accounts (users/<name> holds its uid), the desktop group's members
+# (etc/group), the setup screen's main process (unit-mainpid) and the state the service manager
+# reports for it (screen-state), and log every call; fail/<name> makes one fail, hang-state makes
+# the state query hang.
 PRELUDE = r'''r=$WAY_FIRSTBOOT_TEST_ROOT
 member() { sed -i "/^way-prompt-desktop:/ { s/:\$/:$1/; t; s/\$/,$1/ }" "$r/etc/group"; }
 unmember() { sed -i "/^way-prompt-desktop:/ { s/\([:,]\)$1,/\1/; s/:$1\$/:/; s/,$1\$// }" "$r/etc/group"; }
 '''
 STANDINS = {
-    'id': 'case "$1" in -u) cat "$r/uid" ;; *) [ -e "$r/users/$1" ] ;; esac',
-    'useradd': ('for a; do n=$a; done; [ ! -e "$r/fail/useradd" ] || exit 1; : > "$r/users/$n"\n'
+    'id': ('case "$1" in\n-u) if [ $# = 1 ]; then cat "$r/uid"; else [ -e "$r/users/$2" ] && cat "$r/users/$2"; fi ;;\n'
+           '*) [ -e "$r/users/$1" ] ;;\nesac'),
+    'useradd': ('uid=1999 prev=; for a; do [ "$prev" != --uid ] || uid=$a; prev=$a; n=$a; done\n'
+                '[ ! -e "$r/fail/useradd" ] || exit 1; printf "%s\\n" "$uid" > "$r/users/$n"\n'
                 'case " $* " in *way-prompt-desktop*) member "$n" ;; esac'),
     'userdel': 'for a; do n=$a; done; [ ! -e "$r/fail/userdel" ] || exit 1; rm -f "$r/users/$n"; unmember "$n"',
     'chpasswd': 'IFS= read -r line; printf "%s\\n" "$line" >> "$r/passwords"; [ ! -e "$r/fail/chpasswd" ]',
     'chage': '[ ! -e "$r/fail/chage" ]',
     'usermod': '[ ! -e "$r/fail/usermod" ] || exit 1; member "$4"',
     'stty': ':',
-    'systemctl': ('case "$1" in\n'
-                  'show) case "$3" in ControlGroup) cat "$r/unit-cgroup" ;; MainPID) cat "$r/unit-mainpid" ;; esac ;;\n'
-                  'is-active) [ -e "$r/screen-active" ] ;;\n'
-                  'stop) [ ! -e "$r/etc/way/setup" ] || echo "stop saw the record" >> "$r/log"; [ ! -e "$r/fail/stop" ] ;;\n'
+    'systemctl': ('case "$1 $3" in\n'
+                  '"show MainPID") cat "$r/unit-mainpid" ;;\n'
+                  '"show ActiveState") [ ! -e "$r/hang-state" ] || sleep 5; [ ! -e "$r/fail/show-state" ] || exit 1; cat "$r/screen-state" ;;\n'
+                  'stop*) [ ! -e "$r/etc/way/setup" ] || echo "stop saw the record" >> "$r/log"; [ ! -e "$r/fail/stop" ] ;;\n'
                   '*) [ ! -e "$r/fail/$1" ] ;;\nesac'),
     'plymouth': ':',
 }
-SCREEN_CGROUP = '/system.slice/way-firstboot-screen.service'
-SESSION_CGROUP = '/user.slice/user-61200.slice/session-c9.scope'
+HEAD = 'way-setup-pending 1\n'
 STEPS = ('marker', 'owner-account', 'owner-password', 'second-account', 'second-password', 'second-expiry',
          'second-group', 'record-staged', 'screen-stopped', 'record')
+REFUSAL = 'refusing startup and keeping every account'
 
 
 def check(condition, what):
     (LEDGER.passed if condition else LEDGER.failed).append(what)
     if not LEDGER.quiet:
         print(('PASS ' if condition else 'FAIL ') + what, flush=True)
+    elif not condition:
+        raise Caught(what)
 
 
 def compile_one(source, cfg, out):
@@ -119,32 +132,48 @@ def build(work):
 
 
 class Fixture:
-    def __init__(self, work, name, accounts=None):
+    def __init__(self, work, name):
         self.root = work / name
-        for sub in ('bin', 'users', 'fail', 'etc/way', 'etc/way-prompt', 'run', f'proc/{os.getpid()}'):
+        for sub in ('bin', 'users', 'fail', 'etc/way', 'etc/way-prompt', 'run'):
             (self.root / sub).mkdir(parents=True)
-        (self.root / 'etc/group').write_text('root:x:0:\nadm:x:4:\nway-prompt-desktop:x:1001:\n')
-        # This test process is the genuine screen: the main process of the screen's unit, in the
-        # session scope it leads (as pam_systemd places the kiosk's main process).
-        (self.root / 'unit-cgroup').write_text(SCREEN_CGROUP + '\n')
-        (self.root / 'unit-mainpid').write_text(f'{os.getpid()}\n')
-        self.cgroup(os.getpid(), SESSION_CGROUP)
         (self.root / 'etc/way/image-version').write_text('1\n')
         (self.root / 'uid').write_text('0\n')
-        (self.root / 'etc/passwd').write_text(accounts if accounts is not None else
-            'root:x:0:0:root:/root:/bin/sh\nway-prompt:x:61200:61200::/nonexistent:/usr/sbin/nologin\n')
+        (self.root / 'etc/passwd').write_text('root:x:0:0:root:/root:/bin/sh\n'
+                                              'way-prompt:x:61200:61200::/nonexistent:/usr/sbin/nologin\n')
+        (self.root / 'etc/group').write_text('root:x:0:\nadm:x:4:\nway-prompt-desktop:x:1001:\n')
+        # This test process is the screen: the main process of the screen's unit.
+        (self.root / 'unit-mainpid').write_text(f'{os.getpid()}\n')
+        (self.root / 'screen-state').write_text('inactive\n')
         for tool, body in STANDINS.items():
             path = self.root / 'bin' / tool
             path.write_text('#!/bin/sh\n' + PRELUDE + f'printf "%s\\n" "{tool} $*" >> "$r/log"\n{body}\n')
             path.chmod(0o755)
         self.socket = self.root / 'run/way-firstboot/screen.sock'
+        self.reply = self.root / 'run/way-firstboot-reply/reply'
 
     def fail(self, what):
         (self.root / 'fail' / what).write_text('')
 
-    def cgroup(self, pid, group):
-        (self.root / f'proc/{pid}').mkdir(parents=True, exist_ok=True)
-        (self.root / f'proc/{pid}/cgroup').write_text(f'0::{group}\n')
+    def plant(self, name, uid, member=True):
+        """An account as an earlier, completed setup made it."""
+        (self.root / 'users' / name).write_text(f'{uid}\n')
+        if member:
+            lines = (self.root / 'etc/group').read_text().splitlines()
+            lines = [l + (',' if not l.endswith(':') else '') + name if l.startswith('way-prompt-desktop:') else l
+                     for l in lines]
+            (self.root / 'etc/group').write_text('\n'.join(lines) + '\n')
+
+    def log(self):
+        path = self.root / 'log'
+        return path.read_text().splitlines() if path.exists() else []
+
+    def record(self):
+        path = self.root / 'etc/way/setup'
+        return path.read_text() if path.is_file() else None
+
+    def passwords(self):
+        path = self.root / 'passwords'
+        return path.read_text().splitlines() if path.exists() else []
 
     def users(self):
         return sorted(p.name for p in (self.root / 'users').iterdir())
@@ -157,17 +186,11 @@ class Fixture:
         path = self.root / 'etc/way/setup.pending'
         return path.read_text() if path.exists() else None
 
-    def log(self):
-        path = self.root / 'log'
-        return path.read_text().splitlines() if path.exists() else []
+    def started(self):
+        return any(line.startswith('systemctl') for line in self.log())
 
-    def record(self):
-        path = self.root / 'etc/way/setup'
-        return path.read_text() if path.exists() else None
-
-    def passwords(self):
-        path = self.root / 'passwords'
-        return path.read_text().splitlines() if path.exists() else []
+    def removed(self):
+        return [line.split()[-1] for line in self.log() if line.startswith('userdel')]
 
 
 class Run:
@@ -219,38 +242,74 @@ class Run:
             return None
 
 
+def connect(path):
+    """A stream socket connected by the name relative to its folder: a fixture's whole path can
+    exceed what a socket address holds."""
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    here = os.open('.', os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.chdir(path.parent)
+        sock.connect(path.name)
+    finally:
+        os.fchdir(here)
+        os.close(here)
+    return sock
+
+
 class Client:
+    """The presenter: it writes requests on the channel (its standard output, connected by the
+    service manager; here this process connects, standing for it) and reads the numbered replies
+    from the reply file."""
     def __init__(self, fixture, timeout=10):
         deadline = time.monotonic() + timeout
         while not fixture.socket.exists():
             if time.monotonic() > deadline:
                 raise AssertionError('the setup socket did not appear')
             time.sleep(.01)
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.settimeout(timeout)
-        # By its name relative to its folder: a fixture's whole path can exceed an address.
-        here = os.open('.', os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.chdir(fixture.socket.parent)
-            self.sock.connect(fixture.socket.name)
-        finally:
-            os.fchdir(here)
-            os.close(here)
-        self.file = self.sock.makefile('rb')
+        self.sock = connect(fixture.socket)
+        self.reply, self.seen = fixture.reply, 0
 
-    def line(self):
+    def line(self, timeout=5):
+        """The next reply (as a line), or b'' when none comes."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                number, reply = self.reply.read_text().split(' ', 1)
+                if int(number) > self.seen:
+                    self.seen = int(number)
+                    return reply.encode()
+            except (OSError, ValueError):
+                pass
+            time.sleep(.01)
+        return b''
+
+    def ask(self, request, timeout=5):
         try:
-            return self.file.readline()
-        except (TimeoutError, ConnectionResetError):
+            self.sock.sendall(request if isinstance(request, bytes) else request.encode())
+        except OSError:
             return b''
-
-    def ask(self, request):
-        self.sock.sendall(request if isinstance(request, bytes) else request.encode())
-        return self.line()
+        return self.line(timeout)
 
     def close(self):
-        self.file.close()
         self.sock.close()
+
+
+STEP = r"""
+import os, socket, sys, time
+os.chdir(sys.argv[1])
+s = socket.socket(socket.AF_UNIX)
+s.connect('screen.sock')
+s.sendall(sys.argv[2].encode())
+time.sleep(.3)
+"""
+
+
+def start_step(fixture, output):
+    """A start step of the screen's unit (kiosk-session check): another process, whose standard
+    output the service manager also connects; it writes its output, here a valid request too."""
+    while not fixture.socket.exists():
+        time.sleep(.01)
+    subprocess.run([sys.executable, '-I', '-c', STEP, str(fixture.socket.parent), output], timeout=20, check=True)
 
 
 def setup(owner=P1, repeat=None, ai='yes', agents='no', second='no', name='', pw2='', rep2=None):
@@ -280,10 +339,10 @@ def case_serial_only(binary, work):
     check(f.record() == 'recorded=1\nai=enabled\nagents=disabled\n', 'serial only: the record holds the answers')
     check(f.passwords() == [f'wayuser:{P1}'], 'serial only: one password, the owner\'s, given to chpasswd on stdin')
     log = f.log()
-    check('useradd --create-home --user-group --groups adm,way-prompt-desktop --shell /bin/bash wayuser' in log,
+    check('useradd --create-home --user-group --groups adm,way-prompt-desktop --shell /bin/bash --uid 1000 wayuser' in log,
           'serial only: the owner account as before')
     check(log.index('stty -echo') < log.index('stty echo') < log.index(
-        'useradd --create-home --user-group --groups adm,way-prompt-desktop --shell /bin/bash wayuser'),
+        'useradd --create-home --user-group --groups adm,way-prompt-desktop --shell /bin/bash --uid 1000 wayuser'),
           'serial only: no echo while passwords are typed, echo back before provisioning')
     check('systemctl stop way-firstboot-screen.service' not in log, 'serial only: no screen to stop')
     check(not (f.root / 'run/way-firstboot').exists(), 'serial only: no socket folder is left')
@@ -291,7 +350,7 @@ def case_serial_only(binary, work):
 
 def case_serial_second_user(binary, work):
     f = Fixture(work, 'serial-second')
-    (f.root / 'users/taken').write_text('')
+    f.plant('taken', 1500, member=False)
     run = Run(binary, f)
     check(run.wait(SCREEN_ON), 'serial second user: the screen is offered')
     serial_owner(run)
@@ -309,8 +368,8 @@ def case_serial_second_user(binary, work):
     check(f.record() == 'recorded=1\nai=disabled\nagents=enabled\n', 'serial second user: the record')
     check(f.passwords() == [f'wayuser:{P1}', f'second:{P2}'], 'serial second user: both passwords, in order')
     log = f.log()
-    owner = log.index('useradd --create-home --user-group --groups adm,way-prompt-desktop --shell /bin/bash wayuser')
-    check(owner < log.index('useradd --create-home --shell /bin/bash second') < log.index('chage -d 0 second') <
+    owner = log.index('useradd --create-home --user-group --groups adm,way-prompt-desktop --shell /bin/bash --uid 1000 wayuser')
+    check(owner < log.index('useradd --create-home --shell /bin/bash --uid 1002 second') < log.index('chage -d 0 second') <
           log.index('usermod -a -G way-prompt-desktop second'),
           'serial second user: owner, then the second account with an expired password and the group')
     check(log.index('systemctl start --no-block way-firstboot-screen.service') <
@@ -319,13 +378,13 @@ def case_serial_second_user(binary, work):
 
 def case_screen(binary, work):
     f = Fixture(work, 'screen')
-    (f.root / 'users/taken').write_text('')
+    f.plant('taken', 1500, member=False)
     run = Run(binary, f)
     client = Client(f)
-    check(client.line() == b'WAYSETUP1 ready\n', 'screen: the service greets the kiosk account')
-    folder, sock = os.stat(f.root / 'run/way-firstboot'), os.stat(f.socket)
-    check(stat.S_IMODE(folder.st_mode) == 0o710 and stat.S_IMODE(sock.st_mode) == 0o660 and
-          stat.S_ISSOCK(sock.st_mode), 'screen: folder 0710 and socket 0660 (owner and group: guest)')
+    check(client.line() == b'WAYSETUP1 ready\n', 'screen: the service greets the screen in the reply file')
+    replies, reply = os.stat(f.reply.parent), os.stat(f.reply)
+    check(stat.S_IMODE(replies.st_mode) == 0o750 and stat.S_IMODE(reply.st_mode) == 0o640,
+          'screen: the reply folder 0750 and file 0640 (root and the kiosk group in the guest: readable, not writable)')
     refusals = [
         ('HELLO\n', 'protocol'), ('\t'.join(['SETUP', P1, P1, 'yes', 'no', 'no', '', '']) + '\n', 'protocol'),
         ('\t'.join(['SETUP', P1, P1, 'yes', 'no', 'no', '', '', '', '']) + '\n', 'protocol'),
@@ -361,11 +420,12 @@ def case_screen(binary, work):
           'screen: the serial console says where the answers came from and that setup is complete')
     log = f.log()
     stop = log.index('systemctl stop way-firstboot-screen.service')
-    check(log[stop + 1] == 'systemctl is-active --quiet way-firstboot-screen.service' and
+    check(log[stop + 1] == 'systemctl show -p ActiveState --value way-firstboot-screen.service' and
           'stop saw the record' not in log, 'screen: the screen is stopped and seen stopped before the record')
     check(f.pending() is None and f.users() == ['second', 'taken', 'wayuser'] and f.members() == ['wayuser', 'second'],
           'screen: the marker is gone; the two accounts are in the desktop group')
-    check(not (f.root / 'run/way-firstboot').exists(), 'screen: the socket and its folder are removed')
+    check(not (f.root / 'run/way-firstboot').exists() and not f.reply.parent.exists(),
+          'screen: the socket, the reply file and their folders are removed')
     client.close()
 
 
@@ -383,7 +443,7 @@ def case_screen_wins_mid_serial(binary, work):
     check(f.passwords() == [f'wayuser:{P1}'] and f.record() == 'recorded=1\nai=enabled\nagents=enabled\n',
           'mid serial: the serial console\'s partial answer is discarded')
     check(log.index('stty -echo') < log.index('stty echo') < log.index(
-        'useradd --create-home --user-group --groups adm,way-prompt-desktop --shell /bin/bash wayuser'),
+        'useradd --create-home --user-group --groups adm,way-prompt-desktop --shell /bin/bash --uid 1000 wayuser'),
           'mid serial: the console\'s echo is restored before provisioning')
 
 
@@ -406,10 +466,7 @@ def case_peer_refused(binary, work):
     f = Fixture(work, 'peer')
     run = Run(binary, f, peer=os.getuid() + 1)
     client = Client(f)
-    check(client.line() == b'', 'peer: a connection from another uid is closed without a greeting')
-    deadline = time.monotonic() + 5
-    while b'refused a screen connection (uid' not in run.err and time.monotonic() < deadline:
-        time.sleep(.01)
+    check(client.line(timeout=1.5) == b'', 'peer: a connection whose connector is not root (here: another uid) gets no greeting')
     check(b'refused a screen connection (uid' in run.err, 'peer: the refusal is logged')
     serial_owner(run)
     for line in ('no', 'no', 'no'):
@@ -418,14 +475,40 @@ def case_peer_refused(binary, work):
           'peer: the serial console still completes setup')
 
 
-def case_one_screen(binary, work):
-    f = Fixture(work, 'one-screen')
+def case_channel(binary, work):
+    f = Fixture(work, 'channel')
     run = Run(binary, f)
-    first = Client(f)
-    check(first.line() == b'WAYSETUP1 ready\n', 'one screen: the first connection is greeted')
-    second = Client(f)
-    check(second.line() == b'', 'one screen: a second connection is closed while one is open')
-    check(first.ask(setup()) == b'DONE\n' and run.end() == 0, 'one screen: the first still completes setup')
+    while not f.socket.exists():
+        time.sleep(.01)
+    folder, sock = os.stat(f.socket.parent), os.stat(f.socket)
+    check(stat.S_IMODE(folder.st_mode) == 0o700 and stat.S_IMODE(sock.st_mode) == 0o600 and stat.S_ISSOCK(sock.st_mode),
+          'channel: the socket folder 0700 and the socket 0600 (root\'s in the guest: no other account reaches it)')
+    start_step(f, 'kiosk-session: PASS class=user\n' + setup(ai='yes', agents='yes'))
+    time.sleep(.3)
+    check(f.record() is None and not f.users() and not f.reply.exists(),
+          'channel: a start step\'s output (here a valid request too) is read away: no greeting, no answer taken')
+    client = Client(f)
+    check(client.line() == b'WAYSETUP1 ready\n', 'channel: the unit\'s main process is the screen and is greeted')
+    deadline = time.monotonic() + 2
+    while f.socket.exists() and time.monotonic() < deadline:
+        time.sleep(.01)
+    try:
+        connect(f.socket).close()
+        later = False
+    except OSError:
+        later = True
+    check(later, 'channel: once the screen is connected the socket is gone; nothing else can connect')
+    check(client.ask(setup(ai='no', agents='no')) == b'DONE\n' and run.end() == 0 and
+          f.record() == 'recorded=1\nai=disabled\nagents=disabled\n', 'channel: the screen\'s own answers are recorded')
+    g = Fixture(work, 'channel-nomain')
+    (g.root / 'unit-mainpid').write_text('0\n')
+    run = Run(binary, g)
+    client = Client(g)
+    check(client.line(timeout=1.5) == b'', 'channel: with no main process of the unit, no connection is the screen')
+    serial_owner(run)
+    for line in ('no', 'no', 'no'):
+        run.send(line)
+    check(run.end() == 0, 'channel: the serial console still completes setup')
 
 
 def case_oversized(binary, work):
@@ -433,11 +516,13 @@ def case_oversized(binary, work):
     run = Run(binary, f)
     client = Client(f)
     client.line()
-    check(client.ask('x' * 5000) == b'REFUSED protocol\n' and client.line() == b'',
-          'oversized: a request past 4096 bytes is refused and its connection closed')
-    again = Client(f)
-    check(again.line() == b'WAYSETUP1 ready\n', 'oversized: the screen may connect again')
-    check(again.ask(setup()) == b'DONE\n' and run.end() == 0, 'oversized: and complete setup')
+    check(client.ask('x' * 5000) == b'REFUSED protocol\n', 'oversized: a request past 4096 bytes is refused')
+    check(client.ask(setup(), timeout=1.5) == b'', 'oversized: and the screen is dropped')
+    serial_owner(run)
+    for line in ('no', 'no', 'no'):
+        run.send(line)
+    check(run.end() == 0 and f.record() == 'recorded=1\nai=disabled\nagents=disabled\n',
+          'oversized: the serial console completes setup')
 
 
 def case_failures(binary, work):
@@ -453,9 +538,8 @@ def case_failures(binary, work):
     check(b'Way setup incomplete: password was not stored' in run.err, 'failure on the screen: the reason on the console')
     check('systemctl stop way-firstboot-screen.service' not in f.log(),
           'failure on the screen: the screen is left showing the failure')
-    check(DONE_LINE not in run.text(), 'failure on the screen: no completion line')
-    check(f.users() == [] and f.members() == [] and f.pending() is None and 'userdel --remove wayuser' in f.log(),
-          'failure on the screen: the half-made owner account is removed at once, and the marker')
+    check(f.users() == [] and f.members() == [] and f.pending() is None and f.removed() == ['wayuser'],
+          'failure on the screen: the account this attempt made is removed at once, and its marker')
     g = Fixture(work, 'fail-serial')
     g.fail('useradd')
     run = Run(binary, g)
@@ -463,7 +547,7 @@ def case_failures(binary, work):
     for line in ('yes', 'yes', 'no'):
         run.send(line)
     rc = run.end()
-    check(rc == 1 and g.record() is None, 'failure on the console: the service fails without a record')
+    check(rc == 1 and g.record() is None and g.pending() is None, 'failure on the console: the service fails without a record')
     check('systemctl stop way-firstboot-screen.service' in g.log(),
           'failure on the console: a screen that never connected is stopped')
 
@@ -476,44 +560,171 @@ def case_interrupted(binary, work):
     check(run.wait(AGENTS_Q), 'interrupted: setup is under way')
     run.process.send_signal(signal.SIGTERM)
     run.end()
-    check(f.record() is None and not (f.root / 'etc/way/setup.new').exists() and not f.passwords(),
-          'interrupted: no record, no password, no account before the answers are complete')
-    (f.root / 'users/wayuser').write_text('')  # as an interrupted earlier version could leave it
-    (f.root / 'log').unlink()
+    check(f.record() is None and f.pending() is None and not f.passwords() and not f.users(),
+          'interrupted: no record, marker, password or account before the answers are complete')
     again = Run(binary, f)
     check(again.wait(BANNER + SCREEN_ON + CHOOSE.format('wayuser')), 'interrupted: the next boot asks from the start')
     client = Client(f)
     client.line()
     check(client.ask(setup(second='yes', name='wayuser', pw2=P2)) == b'REFUSED name\n',
           'interrupted: the owner\'s name is never a second account')
-    check(client.ask(setup()) == b'DONE\n' and again.end() == 0, 'interrupted: setup completes on the rerun')
-    log = f.log()
-    check(log.index('userdel --remove wayuser') < log.index(
-        'useradd --create-home --user-group --groups adm,way-prompt-desktop --shell /bin/bash wayuser') and
-          f.users() == ['wayuser'] and f.passwords() == [f'wayuser:{P1}'],
-          'interrupted: an owner account without a record is removed before the questions, then made anew')
+    check(client.ask(setup()) == b'DONE\n' and again.end() == 0 and f.users() == ['wayuser'],
+          'interrupted: setup completes on the rerun')
+
+
+def case_interruptions(binary, work):
+    """Killed at each step of provisioning (SIGKILL: nothing runs after it), the next start removes
+    the accounts the attempt's marker proves it made and asks again; after the record, it is done."""
+    for step in STEPS:
+        f = Fixture(work, f'kill-{step}')
+        run = Run(binary, f, kill=step)
+        client = Client(f)
+        client.line()
+        client.ask(setup(second='yes', name='second', pw2=P2), timeout=1)
+        rc = run.end()
+        done = step == 'record'
+        check(rc == -9 and (f.record() is not None) == done and f.pending() == HEAD + 'wayuser 1000\nsecond 1002\n',
+              f'interrupted at {step}: killed with the marker (each account and its uid) in place, '
+              f'{"the record committed" if done else "no record"}')
+        made = f.users()
+        (f.root / 'log').unlink(missing_ok=True)
+        again = Run(binary, f)
+        if done:
+            check(again.end() == 0 and again.text() == 'Way setup already complete.\n' and f.pending() is None and
+                  f.users() == ['second', 'wayuser'] and not f.removed(),
+                  f'interrupted at {step}: the next start is complete, the marker removed, nothing deleted')
+            continue
+        asked = again.wait(CHOOSE.format('wayuser'))
+        check(asked and f.users() == [] and f.members() == [] and f.pending() is None and
+              not (f.root / 'etc/way/setup.new').exists() and sorted(f.removed()) == made,
+              f'interrupted at {step}: before any question the accounts it made ({", ".join(made) or "none"}) are removed, '
+              'and the marker and any staged record')
+        client = Client(f)
+        client.line()
+        check(client.ask(setup(ai='no', agents='no')) == b'DONE\n' and again.end() == 0 and
+              f.record() == 'recorded=1\nai=disabled\nagents=disabled\n' and f.users() == ['wayuser'],
+              f'interrupted at {step}: setup then completes with the new answers alone')
+
+
+def refused_start(f, what, why):
+    """A start that must refuse before any question, delete nothing and start nothing."""
+    users = f.users()
+    run = Run(binary_under_test(), f)
+    rc = run.end()
+    check(rc == 1 and why.encode() in run.err and CHOOSE.format('wayuser') not in run.text() and
+          not f.removed() and not f.started() and f.users() == users,
+          f'{what}: startup refused ({why}), every account kept, no question, nothing started')
+    return run
+
+
+def case_leftovers(binary, work):
+    f = Fixture(work, 'leftovers')
+    f.plant('wayuser', 1000)
+    f.plant('olduser', 1003)
+    run = refused_start(f, 'accounts without a record or marker', 'accounts of a setup exist without a setup record (wayuser, olduser)')
+    check(REFUSAL.encode() in run.err and b'docs/preview-recovery.md' in run.err,
+          'accounts without a record or marker: the refusal names the recovery')
+    g = Fixture(work, 'marker-other')
+    g.plant('wayuser', 1000)
+    (g.root / 'etc/way/setup.pending').write_text(HEAD + 'wayuser 1005\n')
+    refused_start(g, 'a marker from another attempt (the account has another uid)', 'was not made by the interrupted setup')
+    check(g.pending() == HEAD + 'wayuser 1005\n', 'a marker from another attempt: the marker is kept too')
+    for index, text in enumerate(('wayuser 1000\n', HEAD + 'Bad Name 1000\n', HEAD + 'wayuser 70000\n', HEAD,
+                                  HEAD + 'wayuser 1000', HEAD + 'wayuser\n')):
+        h = Fixture(work, f'marker-bad-{index}')
+        h.plant('wayuser', 1000)
+        (h.root / 'etc/way/setup.pending').write_text(text)
+        refused_start(h, f'an unreadable marker {text!r}', 'an unreadable setup marker')
+    k = Fixture(work, 'userdel-fails')
+    k.plant('wayuser', 1000)
+    (k.root / 'etc/way/setup.pending').write_text(HEAD + 'wayuser 1000\n')
+    k.fail('userdel')
+    run = Run(binary, k)
+    check(run.end() == 1 and CHOOSE.format('wayuser') not in run.text() and k.users() == ['wayuser'] and
+          k.pending() is not None, 'a removal that fails: startup refused before any question, the marker kept')
+    m = Fixture(work, 'marker-absent')
+    (m.root / 'etc/way/setup.pending').write_text(HEAD + 'wayuser 1000\nsecond 1002\n')
+    run = Run(binary, m)
+    check(run.wait(CHOOSE.format('wayuser')) and m.pending() is None and not m.removed(),
+          'a marker whose accounts were never made: it is removed and the questions are asked')
+    run.close()
+    run.end()
+
+
+def case_record_lost(binary, work):
+    f = Fixture(work, 'record-deleted')
+    run = Run(binary, f)
+    client = Client(f)
+    client.line()
+    client.ask(setup(second='yes', name='second', pw2=P2))
+    check(run.end() == 0 and f.record() is not None, 'record deleted: a completed setup')
+    (f.root / 'etc/way/setup').unlink()
+    (f.root / 'log').unlink()
+    refused_start(f, 'record deleted on a set-up system',
+                  'accounts of a setup exist without a setup record (wayuser, second)')
+    for name, spoil in (('record-folder', lambda path: path.mkdir()),
+                        ('record-unreadable', lambda path: (path.write_text('recorded=1\nai=enabled\nagents=enabled\n'),
+                                                            path.chmod(0)))):
+        if name == 'record-unreadable' and os.getuid() == 0:
+            continue  # root reads a file of mode 0 anyway
+        g = Fixture(work, name)
+        g.plant('wayuser', 1000)
+        spoil(g.root / 'etc/way/setup')
+        refused_start(g, f'{name}: a record that cannot be read', 'the setup record cannot be read')
+        (g.root / 'etc/way/setup').chmod(0o755)
+    h = Fixture(work, 'record-bytes')
+    h.plant('wayuser', 1000)
+    (h.root / 'etc/way/setup').write_bytes(b'recorded=1\nai=enabled\nagents=\xffenabled\n')
+    refused_start(h, 'a record that is not text', 'invalid setup record')
+
+
+def case_stop(binary, work):
+    for name, fault in (('stop-fails', 'fail/stop'), ('state-active', 'active\n'), ('state-deactivating', 'deactivating\n'),
+                        ('state-empty', ''), ('state-other', 'inactive extra\n'), ('state-no-line-end', 'inactive'),
+                        ('state-query-fails', 'fail/show-state'), ('state-query-hangs', 'hang-state')):
+        f = Fixture(work, name)
+        if fault.startswith('fail/'):
+            f.fail(fault[5:])
+        elif fault == 'hang-state':
+            (f.root / 'hang-state').write_text('')
+        else:
+            (f.root / 'screen-state').write_text(fault)
+        run = Run(binary, f)
+        client = Client(f)
+        client.line()
+        first = client.ask(setup())
+        last = client.line()
+        rc = run.end()
+        check(first == b'DONE\n' and last == b'FAILED\n' and rc == 1 and f.record() is None and f.users() == [] and
+              f.pending() is None and DONE_LINE not in run.text(),
+              f'{name}: not a confirmed stop: the screen told it failed, no record, the account removed, the service fails')
+    g = Fixture(work, 'state-failed')
+    (g.root / 'screen-state').write_text('failed\n')
+    run = Run(binary, g)
+    client = Client(g)
+    client.line()
+    check(client.ask(setup()) == b'DONE\n' and run.end() == 0 and g.record() is not None,
+          'state-failed: a unit seen failed after its stop counts as stopped')
 
 
 def case_record(binary, work):
     f = Fixture(work, 'record')
     (f.root / 'etc/way/setup').write_text('recorded=1\nai=enabled\nagents=disabled\n')
     run = Run(binary, f)
-    check(run.end() == 0 and run.text() == 'Way setup already complete.\n' and
-          not any(line.startswith('systemctl') for line in f.log()),
+    check(run.end() == 0 and run.text() == 'Way setup already complete.\n' and not f.started(),
           'record: a valid record skips setup and never starts the screen')
-    (f.root / 'etc/way/setup.pending').write_text('wayuser\n')
-    (f.root / 'users/wayuser').write_text('')
+    (f.root / 'etc/way/setup.pending').write_text(HEAD + 'wayuser 1000\n')
+    f.plant('wayuser', 1000)
     run = Run(binary, f)
-    check(run.end() == 0 and f.pending() is None and f.users() == ['wayuser'],
+    check(run.end() == 0 and f.pending() is None and f.users() == ['wayuser'] and not f.removed(),
           'record: a marker left beside a committed record is removed; the accounts stay')
     (f.root / 'etc/way/setup').write_text('recorded=1\nai=maybe\nagents=disabled\n')
     run = Run(binary, f)
-    check(run.end() == 1 and b'invalid setup record; refusing startup' in run.err and
-          not any(line.startswith('systemctl') for line in f.log()), 'record: an invalid record refuses startup')
+    check(run.end() == 1 and b'invalid setup record; refusing startup' in run.err and not f.started(),
+          'record: an invalid record refuses startup')
     (f.root / 'etc/way/setup').unlink()
     run = Run(binary, f, args=('--add-user', 'second'))
-    check(run.end() == 1 and b'setup is incomplete' in run.err and
-          not any(line.startswith('systemctl') for line in f.log()),
+    check(run.end() == 1 and b'setup is incomplete' in run.err and not f.started(),
           'record: no account is added before setup is complete')
 
 
@@ -526,8 +737,7 @@ def case_not_root(binary, work):
     g = Fixture(work, 'no-image')
     (g.root / 'etc/way/image-version').unlink()
     run = Run(binary, g)
-    check(run.end() == 1 and not any(line.startswith('systemctl') for line in g.log()),
-          'not the image: refused before anything starts')
+    check(run.end() == 1 and not g.started(), 'not the image: refused before anything starts')
 
 
 def case_console_end(binary, work):
@@ -553,189 +763,73 @@ def case_console_end(binary, work):
 
 
 def case_screen_unavailable(binary, work):
-    f = Fixture(work, 'ambiguous', accounts='way-prompt:x:61200:61200::/:/bin/false\nway-prompt:x:1:1::/:/bin/false\n')
-    run = Run(binary, f)
-    check(run.wait(SCREEN_OFF), 'screen unavailable: two kiosk account entries give no screen')
-    check(not any(line.startswith('systemctl') for line in f.log()), 'screen unavailable: nothing is started')
-    serial_owner(run)
-    for line in ('no', 'no', 'no'):
-        run.send(line)
-    check(run.end() == 0, 'screen unavailable: the serial console completes setup')
-    g = Fixture(work, 'symlink')
-    (g.root / 'elsewhere').mkdir()
-    (g.root / 'run/way-firstboot').symlink_to(g.root / 'elsewhere')
-    run = Run(binary, g)
-    check(run.wait(SCREEN_OFF), 'screen unavailable: a socket folder that is a link is refused')
-    run.close()
-    run.end()
-    check(not list((g.root / 'elsewhere').iterdir()), 'screen unavailable: nothing is written through the link')
-
-
-IMPOSTOR = r"""
-import os, socket, sys
-root, group = sys.argv[1], sys.argv[2]
-if group:
-    os.makedirs(os.path.join(root, 'proc', str(os.getpid())), exist_ok=True)
-    with open(os.path.join(root, 'proc', str(os.getpid()), 'cgroup'), 'w') as out:
-        out.write('0::' + group + '\n')
-os.chdir(os.path.join(root, 'run/way-firstboot'))
-s = socket.socket(socket.AF_UNIX)
-s.settimeout(5)
-s.connect('screen.sock')
-try:
-    data = s.makefile('rb').readline()
-except OSError:
-    data = b''
-sys.stdout.write(repr(data))
-"""
-
-
-def impostor(fixture, group):
-    """Another process of the same account (this test's uid), in the given control group (or none
-    known), connecting first: what the service says to it."""
-    while not fixture.socket.exists():
-        time.sleep(.01)
-    out = subprocess.run([sys.executable, '-I', '-c', IMPOSTOR, str(fixture.root), group],
-                         capture_output=True, text=True, timeout=20)
-    return out.stdout
-
-
-def case_session(binary, work):
-    f = Fixture(work, 'session')
-    run = Run(binary, f)
-    check(impostor(f, '/system.slice/way-sak-kiosk.service') == "b''",
-          'session: a process of the same uid in another kiosk unit is refused')
-    check(impostor(f, '/user.slice/user-61200.slice/session-c4.scope') == "b''",
-          'session: a process of the same uid in another session scope is refused')
-    check(impostor(f, '') == "b''", 'session: a process of the same uid with no readable control group is refused')
-    check(run.err.count(b'refused a screen connection (control group') >= 2,
-          'session: the refusals name the control group')
-    client = Client(f)
-    check(client.line() == b'WAYSETUP1 ready\n' and client.ask(setup()) == b'DONE\n' and run.end() == 0,
-          'session: the screen itself (the unit\'s main process\'s session scope) is greeted and completes setup')
-    g = Fixture(work, 'session-unit')
-    g.cgroup(os.getpid(), SCREEN_CGROUP)
-    (g.root / 'unit-mainpid').write_text('0\n')
-    run = Run(binary, g)
-    client = Client(g)
-    check(client.line() == b'WAYSETUP1 ready\n' and client.ask(setup()) == b'DONE\n' and run.end() == 0,
-          'session: a process in the screen unit\'s own control group is the screen')
-    h = Fixture(work, 'session-nomain')
-    (h.root / 'unit-mainpid').write_text('0\n')
-    run = Run(binary, h)
-    client = Client(h)
-    check(client.line() == b'', 'session: with no main process of the screen, its session scope is no longer the screen\'s')
-    serial_owner(run)
-    for line in ('no', 'no', 'no'):
-        run.send(line)
-    check(run.end() == 0, 'session: the serial console still completes setup')
-
-
-def case_interruptions(binary, work):
-    """Killed at each step of provisioning (SIGKILL: nothing runs after it), the next start leaves
-    nothing of the earlier answers and asks again; killed after the record, it is done."""
-    for step in STEPS:
-        f = Fixture(work, f'kill-{step}')
-        run = Run(binary, f, kill=step)
-        client = Client(f)
-        client.line()
-        client.ask(setup(second='yes', name='second', pw2=P2))
-        rc = run.end()
-        done = step == 'record'
-        check(rc == -9 and (f.record() is not None) == done and f.pending() == 'wayuser\nsecond\n',
-              f'interrupted at {step}: killed with the marker in place, {"the record committed" if done else "no record"}')
-        made = f.users()
-        (f.root / 'log').unlink(missing_ok=True)
-        again = Run(binary, f)
-        if done:
-            check(again.end() == 0 and again.text() == 'Way setup already complete.\n' and f.pending() is None and
-                  f.users() == ['second', 'wayuser'], f'interrupted at {step}: the next start is complete, the marker removed')
-            continue
-        asked = again.wait(CHOOSE.format('wayuser'))
-        removed = [line.split()[-1] for line in f.log() if line.startswith('userdel --remove ')]
-        check(asked and f.users() == [] and f.members() == [] and f.pending() is None and
-              not (f.root / 'etc/way/setup.new').exists() and sorted(removed) == made,
-              f'interrupted at {step}: before any question the accounts it made ({", ".join(made) or "none"}) are removed, '
-              'and the marker and any staged record')
-        client = Client(f)
-        client.line()
-        check(client.ask(setup(ai='no', agents='no')) == b'DONE\n' and again.end() == 0 and
-              f.record() == 'recorded=1\nai=disabled\nagents=disabled\n' and f.users() == ['wayuser'],
-              f'interrupted at {step}: setup then completes with the new answers alone')
-
-
-def case_leftovers(binary, work):
-    f = Fixture(work, 'leftovers')
-    for name in ('wayuser', 'olduser'):
-        (f.root / 'users' / name).write_text('')
-    (f.root / 'etc/group').write_text('root:x:0:\nadm:x:4:wayuser\nway-prompt-desktop:x:1001:wayuser,olduser\n')
-    run = Run(binary, f)
-    check(run.wait(CHOOSE.format('wayuser')) and f.users() == [] and f.members() == [] and
-          'Removed the account olduser, left by an interrupted setup.' in run.text(),
-          'leftovers: without a record or marker, the owner and every desktop-group member are removed first')
-    run.close()
-    run.end()
-    g = Fixture(work, 'bad-marker')
-    (g.root / 'etc/way/setup.pending').write_text('Bad Name\n')
-    run = Run(binary, g)
-    check(run.end() == 1 and b'unreadable setup marker' in run.err and CHOOSE.format('wayuser') not in run.text() and
-          not any(line.startswith('systemctl') for line in g.log()), 'leftovers: an unreadable marker refuses startup')
-    h = Fixture(work, 'userdel-fails')
-    (h.root / 'users/wayuser').write_text('')
-    h.fail('userdel')
-    run = Run(binary, h)
-    check(run.end() == 1 and CHOOSE.format('wayuser') not in run.text() and h.users() == ['wayuser'],
-          'leftovers: a removal that fails refuses startup before any question')
-
-
-def case_stop(binary, work):
-    for name, fault in (('stop-fails', 'fail'), ('stop-unconfirmed', 'active')):
-        f = Fixture(work, name)
-        if fault == 'fail':
-            f.fail('stop')
-        else:
-            (f.root / 'screen-active').write_text('')
-        run = Run(binary, f)
-        client = Client(f)
-        client.line()
-        first = client.ask(setup())
-        last = client.line()
-        rc = run.end()
-        check(first == b'DONE\n' and last == b'FAILED\n' and rc == 1, f'{name}: the screen is told, then told it failed; the service fails')
-        check(f.record() is None and f.users() == [] and f.pending() is None and DONE_LINE not in run.text(),
-              f'{name}: no record, the accounts removed: nothing after first boot starts, the next start asks again')
+    for name, folder in (('symlink', 'run/way-firstboot'), ('reply-symlink', 'run/way-firstboot-reply')):
+        g = Fixture(work, name)
+        (g.root / 'elsewhere').mkdir()
+        (g.root / folder).symlink_to(g.root / 'elsewhere')
+        run = Run(binary, g)
+        check(run.wait(SCREEN_OFF) and not g.started(), f'screen unavailable: {folder} as a link is refused, nothing started')
+        serial_owner(run)
+        for line in ('no', 'no', 'no'):
+            run.send(line)
+        check(run.end() == 0 and not list((g.root / 'elsewhere').iterdir()),
+              f'screen unavailable ({folder}): the serial console completes setup; nothing written through the link')
 
 
 MUTATIONS = (
-    ('no uid check', 'if uid != self.peer { return Ok(Err(format!("uid {uid}"))); }',
-     'if uid != self.peer && uid == u32::MAX { return Ok(Err(format!("uid {uid}"))); }'),
-    ('no session check', 'if !allowed.iter().any(|g| *g == group) {',
-     'if !allowed.iter().any(|g| *g == group) && group.is_empty() {'),
+    ('no connector uid check', 'if uid != self.peer { return Ok(Peer::Refused(format!("uid {uid}"))); }',
+     'if uid != self.peer && uid == u32::MAX { return Ok(Peer::Refused(format!("uid {uid}"))); }'),
+    ('a start step taken for the screen', 'Ok(if main != 0 && pid == main { Peer::Screen } else { Peer::Step })',
+     'Ok(if main != 0 || pid == main { Peer::Screen } else { Peer::Step })'),
+    ('the socket left open after the screen connects', '            self.listener = None;\n            unlisten();\n',
+     '            self.listener.as_ref().map(|_| ());\n'),
     ('a default answer', '"yes" => Some(true), "no" => Some(false), _ => None', '"yes" => Some(true), _ => Some(false)'),
     ('the owner\'s name as a second account', 'if !valid_user(user) || user == OWNER { return Ok(false); }',
      'if !valid_user(user) { return Ok(false); }'),
-    ('no rollback before the questions', '    rollback()?;\n    setup()',
-     '    if std::env::args().len() > 9 { rollback()?; }\n    setup()'),
-    ('a stop not confirmed', '.args(["is-active", "--quiet", SCREEN_UNIT]).status()?.success() {',
-     '.args(["is-active", "--quiet", SCREEN_UNIT]).status()?.success() && HOLD_SECONDS > 9 {'),
-    ('a failed stop ignored', '    command("/usr/bin/systemctl", &["stop", SCREEN_UNIT])?;\n',
-     '    let _ = command("/usr/bin/systemctl", &["stop", SCREEN_UNIT]);\n'),
+    ('no recovery before the questions', '    recover()?;\n    setup()',
+     '    if std::env::args().len() > 9 { recover()?; }\n    setup()'),
+    ('accounts without a record not refused', '    if !kept.is_empty() {\n',
+     '    if !kept.is_empty() && kept.is_empty() {\n'),
+    ('a marker account removed whatever its uid', 'Some(found) if found == *uid => {',
+     'Some(found) if found == *uid || found != *uid => {'),
+    ('an unreadable record taken for a missing one', 'Err(e) if e.kind() == io::ErrorKind::NotFound => None,',
+     'Err(e) if e.kind() == io::ErrorKind::NotFound || e.kind() != io::ErrorKind::NotFound => None,'),
+    ('any state taken for a stop', 'Ok((true, state)) if state == "inactive\\n" || state == "failed\\n" => Ok(()),',
+     'Ok((true, state)) if !state.is_empty() || state.is_empty() => Ok(()),'),
+    ('a failed state query taken for a stop',
+     '        Ok((_, state)) => Err(io::Error::other(format!("the setup screen\'s stop is not confirmed (state {:?})", state.trim_end()))),',
+     '        Ok((false, _)) => Ok(()),\n        Ok((_, state)) => Err(io::Error::other(format!("the setup screen\'s stop is not confirmed (state {:?})", state.trim_end()))),'),
+    ('an unanswered state query taken for a stop',
+     '        Err(error) => Err(io::Error::other(format!("the setup screen\'s stop is not confirmed: {error}"))),\n    }\n}',
+     '        Err(_) => Ok(()),\n    }\n}'),
+    ('a failed stop ignored', 'Ok((false, _)) => return Err(io::Error::other("the setup screen did not stop")),',
+     'Ok((false, _)) => (),'),
     ('the record before the screen stops', '    finish()?;\n    checkpoint("screen-stopped");\n    commit(&staged, "/etc/way/setup")?;',
      '    commit(&staged, "/etc/way/setup")?;\n    finish()?;\n    checkpoint("screen-stopped");'),
 )
 
+BINARY = []
+
+
+def binary_under_test():
+    return BINARY[-1]
+
 
 def run_cases(binary, work):
-    for case in CASES:
-        try:
-            case(binary, work)
-        except Exception as error:  # a case that breaks is a failure of that case, not of the run
-            check(False, f'{case.__name__}: {type(error).__name__}: {error}')
+    BINARY.append(binary)
+    try:
+        for case in CASES:
+            try:
+                case(binary, work)
+            except Exception as error:  # a case that breaks is a failure of that case, not of the run
+                check(False, f'{case.__name__}: {type(error).__name__}: {error}')
+    finally:
+        BINARY.pop()
 
 
 def mutation_controls(work):
-    """Each security rule broken on purpose in a copy of the source: the copy must compile and
-    the cases must fail on it."""
+    """Each rule broken on purpose in a copy of the source: the copy must compile and the cases
+    must fail on it."""
     global LEDGER
     text = SOURCE.read_text()
     for index, (name, old, new) in enumerate(MUTATIONS):
@@ -749,13 +843,12 @@ def mutation_controls(work):
         try:
             if built:
                 run_cases(place / 'way-firstboot-test', place)
+        except Caught:
+            pass
         finally:
             mutant, LEDGER = LEDGER, kept
         check(built and mutant.failed, f'control: {name} (a mutant of the source) fails the cases '
-              f'({len(mutant.failed)} of {len(mutant.failed) + len(mutant.passed)} checks; '
-              f'{"applied and built" if built else "did NOT apply or build"})')
-        if built and mutant.failed:
-            print(f'  first caught by: {mutant.failed[0]}')
+              f'({"caught by: " + mutant.failed[0] if mutant.failed else "NOT caught" if built else "did NOT apply or build"})')
 
 
 def static_checks(builds):
@@ -774,8 +867,13 @@ def static_checks(builds):
           'static: the screen handles DONE, ELSEWHERE and FAILED')
     check("const READY = 'WAYSETUP1 ready';" in js and 'const READY: &str = "WAYSETUP1 ready\\n";' in source,
           'static: one greeting on both sides')
-    check("const SOCKET = '/run/way-firstboot/screen.sock';" in js and 'at("/run/way-firstboot")' in source,
-          'static: one socket path on both sides')
+    check("const REPLY = '/run/way-firstboot-reply/reply';" in js and 'const REPLIES: &str = "/run/way-firstboot-reply";' in source,
+          'static: one reply file on both sides')
+    check("new Gio.UnixOutputStream({fd: 1, close_fd: false})" in js and 'SocketClient' not in js and
+          'UnixSocketAddress' not in js, 'static: the screen writes only to the standard output it was given; it opens no socket')
+    check('StandardOutput=file:/run/way-firstboot/screen.sock' in unit and 'at("/run/way-firstboot")' in source and
+          'from_mode(0o700)' in source and 'from_mode(0o600)' in source,
+          'static: the service manager connects the screen\'s standard output to the root-only socket')
     toggles = re.findall(r'new Gtk\.ToggleButton\(\{[^}]*\}\)', js)
     check(len(toggles) == 2 and all('active: false' in t for t in toggles) and 'active: true' not in js and
           'set_active(' not in js, 'static: no choice on the screen starts chosen or is chosen for the person')
@@ -833,8 +931,8 @@ def main():
 
 
 CASES = (case_serial_only, case_serial_second_user, case_screen, case_screen_wins_mid_serial, case_serial_wins,
-         case_peer_refused, case_session, case_one_screen, case_oversized, case_failures, case_interrupted,
-         case_interruptions, case_leftovers, case_stop, case_record, case_not_root, case_console_end,
+         case_peer_refused, case_channel, case_oversized, case_failures, case_interrupted, case_interruptions,
+         case_leftovers, case_record_lost, case_stop, case_record, case_not_root, case_console_end,
          case_screen_unavailable)
 
 

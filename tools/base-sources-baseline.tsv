@@ -84,6 +84,12 @@ tests/way-tools/boot-names.py	cargo	1	mention	B10	fixture
 tests/way-tools/boot-names.py	cargo	1	mention	way-debrust	diagnostic
 tests/way-tools/boot-names.py	rustup	1	mention	B10	comment
 tests/way-tools/boot-names.py	rustup	1	mention	B10	fixture
+tests/way-tools/ci_workflow_test.py	apt	3	mention	ci	fixture
+tests/way-tools/ci_workflow_test.py	apt-get	3	mention	ci	fixture
+tests/way-tools/ci_workflow_test.py	curl	2	mention	ci	fixture
+tests/way-tools/ci_workflow_test.py	docker	6	mention	ci	fixture
+tests/way-tools/ci_workflow_test.py	rustup	7	mention	ci	fixture
+tests/way-tools/ci_workflow_test.py	vendor-name	2	mention	ci	fixture
 tests/way-tools/compiler_select_test.py	cargo	2	mention	B10	diagnostic
 tests/way-tools/compiler_select_test.py	cargo	4	mention	way-tooljail	fixture
 tests/way-tools/publish_check_test.py	git-remote	1	mention	pubrules	local-operand
@@ -156,6 +162,20 @@ tools/check-base-sources.py	rustup	2	mention	B10	guard-text
 tools/check-base-sources.py	wget	1	mention	B10	guard-text
 tools/check-base-sources.py	yarn	1	mention	B10	guard-text
 tools/check-series.sh	curl	1	mention	B10	comment
+tools/check-workflows.py	add-apt-repository	1	mention	ci	guard-text
+tools/check-workflows.py	apt	1	mention	ci	guard-text
+tools/check-workflows.py	apt-get	1	mention	ci	guard-text
+tools/check-workflows.py	aptitude	1	mention	ci	guard-text
+tools/check-workflows.py	curl	1	mention	ci	guard-text
+tools/check-workflows.py	docker	3	mention	ci	guard-text
+tools/check-workflows.py	pip	1	mention	ci	guard-text
+tools/check-workflows.py	pip3	1	mention	ci	guard-text
+tools/check-workflows.py	podman	1	mention	ci	guard-text
+tools/check-workflows.py	rustup	5	mention	ci	guard-text
+tools/check-workflows.py	snap	1	mention	ci	guard-text
+tools/check-workflows.py	wget	1	mention	ci	guard-text
+tools/ci/container.sh	apt	1	pinned-source	ci	CONTAINER ONLY (refuses elsewhere): APT in the hosted CI container, whose only sources are the imports archive-pins names, each signed index checked against its pinned SHA-256 before any install.
+tools/ci/container.sh	apt-get	4	pinned-source	ci	CONTAINER ONLY (refuses elsewhere): apt-get update and install in the hosted CI container from the pinned snapshot only; each signed index is checked against archive-pins and each listed package's source against the snapshot.
 tools/debvm/guest-demonstrate.sh	git-remote	1	mention	way-debvm	diagnostic
 tools/debvm/guest-demonstrate.sh	git-remote	1	mention	way-debvm	local-operand
 tools/debvm/provision.sh	apt	1	mention	way-debvm	comment

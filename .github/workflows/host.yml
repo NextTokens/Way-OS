@@ -1,99 +1,205 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Host checks on every push and pull request, on a stock hosted runner.
+# Host checks in a digest-pinned Debian 13 container (decision 23, docs/DECISIONS.md).
 #
-# Runs what needs no KVM and no tool root (local/toolroot is unpacked from the packages of the
-# development distribution, which a hosted runner does not carry). What does not run here, and
-# why, is listed in README.md ("Checks on every push"). Guest suites and the red-team batteries
-# need a machine with KVM and are run there.
+# DORMANT. This workflow runs on no push and no pull request until decision 23's condition is
+# met (the clean Debian 13 demonstration); until then it can only be started by hand, and it
+# cannot even start: the container's digest is not recorded yet (the `image:` lines below).
+# ACTIVATION (decision 23), after the demonstration, in one reviewed commit:
+#   1. record the image's digest in the four `image:` lines (one value, the same in each);
+#   2. replace the line `on: [workflow_dispatch]` with `on: [push, pull_request, workflow_dispatch]`;
+#   3. renew the workflow's digest row in tools/base-source-configs.tsv (the guard asks for it).
+# python3 -B tools/check-workflows.py refuses an active workflow without a digest, a job outside
+# the container, an Ubuntu container, rustup, an APT command in a step, and an unpinned image
+# or action (cases: tests/way-tools/ci_workflow_test.py).
 #
-# No secrets, read-only access to the repository, actions pinned by commit.
+# The hosted runner's own system (runs-on) is infrastructure: it starts the container and
+# carries the workspace, and nothing of it compiles, links or checks this tree. Every step runs
+# in the container. The container's packages come from the pinned snapshot only
+# (tools/ci/container.sh setup: tools/instance/debian/archive-pins); the compilers are the tool
+# root's (tools/fetch-toolroot.py from the same snapshot, decision 22), never the image's or the
+# runner's; no rustup. The checks run as an ordinary account of the container, not as root.
+# Each job checks out the commit twice: first without Git (the container has none yet), only for
+# tools/ci/container.sh; then, with the pinned Git installed, the checkout the checks use.
+#
+# No secrets, read-only access to the repository, actions pinned by commit. Nothing here boots
+# a guest; what is not run here, and why, is listed in README.md ("Checks on every push").
 name: host
 
-on:
-  push:
-  pull_request:
+on: [workflow_dispatch]
 
 permissions:
   contents: read
 
+env:
+  WL_CI_CONTAINER: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+defaults:
+  run:
+    shell: sh -eu {0}
+    working-directory: tree
+
 jobs:
   publish:
-    name: publish check
+    name: publish check and the source guards
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
+    container:
+      image: docker.io/library/debian:trixie@sha256:DIGEST-TO-BE-RECORDED
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          path: .ci-bootstrap
+          persist-credentials: false
+      - name: the container's packages from the pinned snapshot, and the account the checks run as
+        working-directory: .ci-bootstrap
+        run: sh tools/ci/container.sh setup
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: tree
           persist-credentials: false
           fetch-depth: 0  # the freeze judges every commit after the one tools/publish-freeze.txt records
+      - name: the checkout to the account
+        working-directory: .
+        run: sh tree/tools/ci/container.sh own tree
       - name: no machine, personal or secret data in the tree
-        run: sh tools/publish-check.sh
+        run: sh tools/ci/container.sh run sh tools/publish-check.sh
       - name: the publish check's host cases
-        run: python3 -B tests/way-tools/publish_check_test.py
+        run: sh tools/ci/container.sh run python3 -B tests/way-tools/publish_check_test.py
       - name: the sanitized export's host cases
-        run: python3 -B tests/way-tools/sanitize_export_test.py
+        run: sh tools/ci/container.sh run python3 -B tests/way-tools/sanitize_export_test.py
+      - name: the hosted workflows themselves
+        run: |
+          sh tools/ci/container.sh run python3 -B tools/check-workflows.py --repo .
+          sh tools/ci/container.sh run python3 -B tests/way-tools/ci_workflow_test.py
+      - name: the tracked source guard, normal and strict
+        run: |
+          sh tools/ci/container.sh run python3 -B tools/check-base-sources.py --repo .
+          sh tools/ci/container.sh run python3 -B tools/check-base-sources.py --repo . --strict
+      - name: SPDX coverage
+        run: sh tools/ci/container.sh run python3 -B tests/way-tools/spdx_check.py --repo .
 
   static:
     name: host tests without a kernel tree
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      PYTHONDONTWRITEBYTECODE: "1"
+    timeout-minutes: 40
+    container:
+      image: docker.io/library/debian:trixie@sha256:DIGEST-TO-BE-RECORDED
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          path: .ci-bootstrap
           persist-credentials: false
+      - name: the container's packages from the pinned snapshot, and the account the checks run as
+        working-directory: .ci-bootstrap
+        run: sh tools/ci/container.sh setup
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: tree
+          persist-credentials: false
+      - name: the checkout to the account
+        working-directory: .
+        run: sh tree/tools/ci/container.sh own tree
+      - name: the tool root from the pinned snapshot (decision 22)
+        run: sh tools/ci/container.sh run sh tools/fetch-toolroot.sh
       - name: the development guard's cases
-        run: python3 -B .claude/hooks/test_guard.py
+        run: sh tools/ci/container.sh run python3 -B .claude/hooks/test_guard.py
       - name: the image walk's judges
         run: |
-          python3 -B tests/way-image/audit_check_test.py
-          python3 -B tests/way-image/probe_contract_test.py
-          python3 -B tests/way-image/walk_checks_test.py
+          sh tools/ci/container.sh run python3 -B tests/way-image/audit_check_test.py
+          sh tools/ci/container.sh run python3 -B tests/way-image/probe_contract_test.py
+          sh tools/ci/container.sh run python3 -B tests/way-image/walk_checks_test.py
       - name: the red-team batteries' outside judges and the third battery's log scan
         run: |
-          python3 -B tests/way-redteam3/scan_kernel_logs_test.py
-          python3 -B tests/way-redteam4/judge-test.py
-          python3 -B tests/way-redteam5/test_judge.py
+          sh tools/ci/container.sh run python3 -B tests/way-redteam3/scan_kernel_logs_test.py
+          sh tools/ci/container.sh run python3 -B tests/way-redteam4/judge-test.py
+          sh tools/ci/container.sh run python3 -B tests/way-redteam5/test_judge.py
       - name: the one rule of the red-team batteries, their lists and the third battery's legs
         run: |
-          python3 -B tests/way-tools/redteam_verdict_test.py
-          for list in tests/way-redteam*/cases.toml; do python3 -B tools/redteam-verdict.py --cases "$list" --check; done
-          sh tests/way-redteam3/judge-test.sh
+          sh tools/ci/container.sh run python3 -B tests/way-tools/redteam_verdict_test.py
+          sh tools/ci/container.sh run sh -c 'for list in tests/way-redteam*/cases.toml; do python3 -B tools/redteam-verdict.py --cases "$list" --check || exit 1; done'
+          sh tools/ci/container.sh run sh tests/way-redteam3/judge-test.sh
       - name: the service units' start-up order
-        run: sh tests/way-ask/units-test.sh
+        run: sh tools/ci/container.sh run sh tests/way-ask/units-test.sh
       - name: release key retirement
-        run: sh tests/way-release/retire-test.sh
+        run: sh tools/ci/container.sh run sh tests/way-release/retire-test.sh
       - name: kernel variant and output-lock self-test
-        run: sh tests/way-variants/selftest.sh
+        run: sh tools/ci/container.sh run sh tests/way-variants/selftest.sh
 
   kernel:
     name: kernel series and the host tests that need its tree
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      PYTHONDONTWRITEBYTECODE: "1"
       # The kernel tree is made by commits (the release import, the series): a placeholder
-      # identity for the whole job, as a stock runner has none.
+      # identity for the whole job, as a fresh container has none.
       GIT_AUTHOR_NAME: waylinux-ci
       GIT_AUTHOR_EMAIL: ci@waylinux.invalid
       GIT_COMMITTER_NAME: waylinux-ci
       GIT_COMMITTER_EMAIL: ci@waylinux.invalid
+    container:
+      image: docker.io/library/debian:trixie@sha256:DIGEST-TO-BE-RECORDED
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          path: .ci-bootstrap
           persist-credentials: false
+      - name: the container's packages from the pinned snapshot, and the account the checks run as
+        working-directory: .ci-bootstrap
+        run: sh tools/ci/container.sh setup
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: tree
+          persist-credentials: false
+      - name: the checkout to the account
+        working-directory: .
+        run: sh tree/tools/ci/container.sh own tree
+      - name: the tool root from the pinned snapshot (decision 22)
+        run: sh tools/ci/container.sh run sh tools/fetch-toolroot.sh
       - name: kernel/series rebuilds the kernel tree exactly from the hash-checked release, into linux/
-        run: sh tools/check-series.sh --into linux
-      - name: the Rust toolchain named in kernel/base.env
-        run: |
-          . kernel/base.env
-          rustup toolchain install "$WL_RUST_TOOLCHAIN" --profile minimal --component clippy,rust-src
+        run: sh tools/ci/container.sh run sh tools/check-series.sh --into linux
       - name: the audit verifier names every kind the kernel header defines
-        run: sh tests/way-audit/host/names.sh
-      - name: kernel logic host tests (consent, decide, engine, store) and clippy
+        run: sh tools/ci/container.sh run sh tests/way-audit/host/names.sh
+      - name: kernel logic host tests (consent, decide, engine, store) and clippy, with the tool root's Rust
         run: |
-          sh hosttests/way-consent/run.sh
-          sh hosttests/way-decide/run.sh
-          sh hosttests/way-engine/run.sh
-          sh hosttests/way-store/run.sh
+          sh tools/ci/container.sh run sh hosttests/way-consent/run.sh
+          sh tools/ci/container.sh run sh hosttests/way-decide/run.sh
+          sh tools/ci/container.sh run sh hosttests/way-engine/run.sh
+          sh tools/ci/container.sh run sh hosttests/way-store/run.sh
+
+  tools:
+    name: the host tools suite
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      GIT_AUTHOR_NAME: waylinux-ci
+      GIT_AUTHOR_EMAIL: ci@waylinux.invalid
+      GIT_COMMITTER_NAME: waylinux-ci
+      GIT_COMMITTER_EMAIL: ci@waylinux.invalid
+    container:
+      image: docker.io/library/debian:trixie@sha256:DIGEST-TO-BE-RECORDED
+      # The suite's stand-in runners refuse to start without a writable /dev/kvm, as the real
+      # ones do; they boot nothing.
+      options: --device /dev/kvm
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: .ci-bootstrap
+          persist-credentials: false
+      - name: the container's packages from the pinned snapshot, and the account the checks run as
+        working-directory: .ci-bootstrap
+        run: sh tools/ci/container.sh setup
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: tree
+          persist-credentials: false
+          fetch-depth: 0  # the suite runs the publish check on the tree of HEAD
+      - name: the checkout to the account
+        working-directory: .
+        run: sh tree/tools/ci/container.sh own tree
+      - name: the tool root from the pinned snapshot (decision 22)
+        run: sh tools/ci/container.sh run sh tools/fetch-toolroot.sh
+      - name: the kernel tree the suite's cases read, from the series
+        run: sh tools/ci/container.sh run sh tools/check-series.sh --into linux
+      - name: the host tools suite
+        run: sh tools/ci/container.sh run sh tests/way-tools/run.sh

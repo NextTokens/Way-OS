@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The Debian packages the hosted CI container needs beyond tools/debvm/packages.list (which
+# tools/ci/container.sh installs first, the clean Debian 13 VM's own list). Installed by
+# tools/ci/container.sh setup from the pinned snapshot only, without recommends.
+# A line: <package> <the program it gives> <a file of this tree that calls it>...
+# The VM stages the kernel release on its disk and runs tools/fetch-kernel.sh offline; a hosted
+# job fetches it from kernel.org, hash-checked against kernel/base.env.
+curl curl tools/fetch-kernel.sh

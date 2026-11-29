@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Host cases of tools/check-workflows.py and tools/ci/container.sh (decision 23).
+
+    python3 -B tests/way-tools/ci_workflow_test.py
+
+1. The tracked workflows pass, and the tree's host.yml is dormant with the digest unrecorded or
+   recorded (either is reported; an active one must have it).
+2. Each refusal on a workflow derived from the tracked host.yml by one edit: an active workflow
+   with the placeholder digest, a tag-only image, an Ubuntu image, another registry, a job
+   without a container, two digests, rustup, an APT command, a download tool, a command outside
+   tools/ci/container.sh, a check before the account's checkout, an unpinned or foreign action,
+   a checkout that keeps its credentials, secrets, pull_request_target, a write permission, an
+   unversioned runner label, privileged container options, a service, the reader's refused
+   forms (a tab, a duplicate key, an anchor, a flow mapping), a dormant workflow without its
+   one-line trigger.
+3. The documented activation (the header's two edits) gives an ACTIVE workflow that passes.
+4. tools/ci/container.sh refuses outside the container (exit 2, REFUSED), whatever the
+   environment claims, and changes nothing; tools/ci/packages.list names files that call the
+   word it gives.
+Boots nothing, fetches nothing; prints one line per case and a last PASS or FAIL line.
+"""
+import importlib.util
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+REPO = Path(__file__).resolve().parents[2]
+SPEC = importlib.util.spec_from_file_location('check_workflows', REPO / 'tools/check-workflows.py')
+CW = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(CW)
+WORKFLOW = (REPO / '.github/workflows/host.yml').read_text(encoding='utf-8')
+DIGEST = 'a' * 64
+OTHER = 'b' * 64
+failures = 0
+
+
+def report(ok, what):
+    global failures
+    print(f'ci-workflow: {"PASS" if ok else "FAIL"} {what}')
+    if not ok:
+        failures += 1
+
+
+def recorded(text, digest=DIGEST):
+    return re.sub(r'@sha256:(' + CW.PLACEHOLDER + r'|[0-9a-f]{64})', '@sha256:' + digest, text)
+
+
+def activated(text):
+    return text.replace('\non: [workflow_dispatch]\n', '\non: [push, pull_request, workflow_dispatch]\n', 1)
+
+
+def once(text, old, new):
+    assert text.count(old) >= 1, old
+    return text.replace(old, new, 1)
+
+
+def refused(name, text, needle):
+    faults, _, _ = CW.check_workflow('host.yml', text)
+    ok = any(needle in fault for fault in faults)
+    report(ok, f'refused: {name}' + ('' if ok else f' (faults: {faults})'))
+
+
+def passes(name, text, dormant):
+    faults, _, is_dormant = CW.check_workflow('host.yml', text)
+    report(not faults and is_dormant == dormant, f'passes: {name}' + (f' (faults: {faults})' if faults else ''))
+
+
+# 1. The tracked workflows.
+result = subprocess.run([sys.executable, '-B', str(REPO / 'tools/check-workflows.py'), '--repo', str(REPO)],
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
+report(result.returncode == 0 and 'check-workflows: PASS' in result.stdout,
+       'the tracked workflows: ' + result.stdout.strip().split('\n')[-1])
+faults, images, dormant = CW.check_workflow('host.yml', WORKFLOW)
+report(not faults and len(images) == 1 and (dormant or not next(iter(images)).endswith(CW.PLACEHOLDER)),
+       'host.yml: one image, and a recorded digest unless dormant')
+report(len(CW.parse(WORKFLOW)['jobs']) == 4, 'host.yml: the four jobs (publish, static, kernel, tools)')
+
+# 2. Refusals, each one edit away from the tracked workflow (with a digest, so that only the
+#    edit is judged).
+base = recorded(WORKFLOW)
+active = activated(base)
+passes('the tracked workflow with a digest recorded, still dormant', base, True)
+refused('active with the placeholder digest', activated(WORKFLOW) if CW.PLACEHOLDER in WORKFLOW
+        else activated(recorded(WORKFLOW, CW.PLACEHOLDER)), 'the image digest is not recorded')
+refused('a tag-only image', once(base, '@sha256:' + DIGEST, ''), 'is not Debian 13 from the Docker library by digest')
+refused('an Ubuntu image', once(base, 'docker.io/library/debian:trixie@', 'docker.io/library/ubuntu:24.04@'), 'an Ubuntu container')
+refused('another registry', once(base, 'docker.io/library/debian:', 'ghcr.io/library/debian:'), 'by digest')
+refused('Debian 12', once(base, 'debian:trixie@', 'debian:bookworm@'), 'by digest')
+refused('an image from a variable', once(base, 'image: docker.io/library/debian:trixie@sha256:' + DIGEST,
+                                         'image: ${{ vars.IMAGE }}'), 'by digest')
+refused('a job without a container', once(base, '    container:\n      image: docker.io/library/debian:trixie@sha256:'
+                                          + DIGEST + '\n    steps:', '    steps:'), 'runs outside a container')
+two = once(base, '@sha256:' + DIGEST, '@sha256:' + OTHER)
+with tempfile.TemporaryDirectory(dir=os.environ.get('WL_TOOLS_TEST_SCRATCH') or None) as scratch:
+    root = Path(scratch)
+    (root / '.github/workflows').mkdir(parents=True)
+    (root / '.github/workflows/host.yml').write_text(two, encoding='utf-8')
+    (root / 'tools').mkdir()
+    shutil.copy(REPO / 'tools/check-workflows.py', root / 'tools/check-workflows.py')
+    two_run = subprocess.run([sys.executable, '-B', str(root / 'tools/check-workflows.py'), '--repo', str(root)],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
+    report(two_run.returncode == 1 and 'more than one container image' in two_run.stdout,
+           'refused: two different images across the jobs')
+    (root / '.github/actions').mkdir()
+    actions_run = subprocess.run([sys.executable, '-B', str(root / 'tools/check-workflows.py'), '--repo', str(root)],
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
+    report(actions_run.returncode == 1 and 'local actions are not taken' in actions_run.stdout,
+           'refused: a local action folder')
+step = '        run: sh tools/ci/container.sh run sh tests/way-ask/units-test.sh\n'
+refused('rustup in a command', once(base, step, step.replace('sh tests/way-ask/units-test.sh', 'rustup toolchain install 1.93.1')), 'rustup')
+refused('rustup in an inner shell', once(base, step, step.replace('sh tests/way-ask/units-test.sh', "sh -c 'rustup show'")), 'rustup')
+refused('an APT command through the account', once(base, step, step.replace('sh tests/way-ask/units-test.sh', 'apt-get install -y gcc')), "'apt-get' in a step command")
+refused('apt in an inner shell', once(base, step, step.replace('sh tests/way-ask/units-test.sh', "sh -c 'apt install gcc'")), "'apt' in a step command")
+refused('a download tool', once(base, step, step.replace('sh tests/way-ask/units-test.sh', 'curl -fsSL https://example.invalid/x')), "'curl' in a step command")
+refused('sudo', once(base, step, step.replace('sh tests/way-ask/units-test.sh', 'sudo id')), "'sudo' in a step command")
+refused('a command outside container.sh', once(base, step, '        run: apt-get update\n'), 'does not go through tools/ci/container.sh')
+refused('a plain command outside container.sh', once(base, step, '        run: sh tests/way-ask/units-test.sh\n'), 'does not go through tools/ci/container.sh')
+refused("Ubuntu's archive in a value", once(base, step, '        run: sh tools/ci/container.sh run echo http://archive.ubuntu.com/ubuntu\n'), 'archive.ubuntu.com')
+own = '      - name: the checkout to the account\n        working-directory: .\n        run: sh tree/tools/ci/container.sh own tree\n'
+refused('a check before the account owns the checkout', once(base, own, ''), 'before the checkout is the account')
+setup = ('      - name: the container\'s packages from the pinned snapshot, and the account the checks run as\n'
+         '        working-directory: .ci-bootstrap\n        run: sh tools/ci/container.sh setup\n')
+refused('no setup step', once(base, setup, ''), 'out of order')
+refused('setup outside the bootstrap checkout', once(base, setup, setup.replace('        working-directory: .ci-bootstrap\n', '')), 'setup must be the only command')
+refused('an action by tag', once(base, 'actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683', 'actions/checkout@v4'), 'is not pinned by commit')
+refused('a foreign action', once(base, 'actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683', 'dtolnay/rust-toolchain@' + 'c' * 40), 'is not taken')
+refused('a container action', once(base, 'uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683', 'uses: docker://debian:trixie'), 'is not taken')
+refused('a checkout that keeps its credentials', once(base, 'persist-credentials: false', 'persist-credentials: true'), 'must not keep its credentials')
+refused('secrets', once(base, '  PYTHONDONTWRITEBYTECODE: "1"\n', '  PYTHONDONTWRITEBYTECODE: "1"\n  TOKEN: ${{ secrets.TOKEN }}\n'), 'secrets.')
+refused('pull_request_target', once(active, '\non: [push, pull_request, workflow_dispatch]\n', '\non: [push, pull_request_target]\n'), 'pull_request_target')
+refused('a write permission', once(base, '  contents: read\n', '  contents: write\n'), 'only read or none')
+refused('no top-level permissions', once(base, 'permissions:\n  contents: read\n', ''), 'no top-level permissions')
+refused('an unversioned runner', once(base, 'runs-on: ubuntu-24.04', 'runs-on: ubuntu-latest'), 'is not a versioned hosted runner')
+refused('a self-hosted runner', once(base, 'runs-on: ubuntu-24.04', 'runs-on: self-hosted'), 'is not a versioned hosted runner')
+refused('privileged container options', once(base, 'options: --device /dev/kvm', 'options: --privileged'), 'container options')
+refused('container credentials', once(base, '      options: --device /dev/kvm\n', '      options: --device /dev/kvm\n      credentials:\n        username: x\n'), "container key 'credentials'")
+refused('a service container', once(base, '    timeout-minutes: 20\n', '    timeout-minutes: 20\n    services:\n      db:\n        image: postgres\n'), "key 'services'")
+refused('a step shell of its own', once(base, step, step + '        shell: bash\n'), "key 'shell'")
+refused('a tab', once(base, '  contents: read\n', '\tcontents: read\n'), 'a tab character')
+refused('a duplicate key', once(base, '    timeout-minutes: 20\n', '    timeout-minutes: 20\n    timeout-minutes: 30\n'), 'twice')
+refused('an anchor', once(base, '    timeout-minutes: 20\n', '    timeout-minutes: &t 20\n'), 'a form this reader does not take')
+refused('a flow mapping', once(base, 'permissions:\n  contents: read\n', 'permissions: {contents: read}\n'), 'a form this reader does not take')
+refused('a dormant workflow with its trigger as a block', once(base, 'on: [workflow_dispatch]\n', 'on:\n  workflow_dispatch:\n'), 'is not the one line')
+refused('a dormant workflow without its ACTIVATION comment', base.replace(CW.ACTIVATION_COMMENT, '# activation'), 'ACTIVATION')
+
+# 3. The documented activation.
+header = WORKFLOW.split('\nname:', 1)[0]
+report('replace the line `on: [workflow_dispatch]` with `on: [push, pull_request, workflow_dispatch]`' in header,
+       'the header names the one-line activation exactly')
+passes('activated as the header says, with a digest', active, False)
+report(CW.triggers(CW.parse(active)['on']) == {'push', 'pull_request', 'workflow_dispatch'},
+       'the activated workflow runs on push and pull request')
+
+# 4. tools/ci/container.sh outside the container, and tools/ci/packages.list.
+script = REPO / 'tools/ci/container.sh'
+claims = [{}, {'WL_CI_CONTAINER': '1'}, {'WL_CI_CONTAINER': '1', 'GITHUB_ACTIONS': 'true'}]
+for claim in claims:
+    for words in (['setup'], ['own', str(REPO)], ['run', 'true']):
+        env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), **claim}
+        run = subprocess.run(['sh', str(script), *words], env=env, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, check=False, timeout=60)
+        report(run.returncode == 2 and 'WAY-CI REFUSED' in run.stdout,
+               f'container.sh {words[0]} refused outside the container ({" ".join(sorted(claim)) or "no claim"})'
+               + ('' if run.returncode == 2 else f': exit {run.returncode}: {run.stdout.strip()[-200:]}'))
+listed = 0
+for line in (REPO / 'tools/ci/packages.list').read_text(encoding='utf-8').split('\n'):
+    if not line.strip() or line.lstrip().startswith('#'):
+        continue
+    package, word, *callers = line.split()
+    report(bool(re.fullmatch(r'[a-z0-9][a-z0-9+.-]+', package)) and bool(callers) and all(
+        (REPO / caller).is_file() and word in (REPO / caller).read_text(encoding='utf-8') for caller in callers),
+        f'packages.list: {package} gives {word}, called by {" ".join(callers)}')
+    listed += 1
+report(listed >= 1, 'packages.list names at least one package')
+
+print(f'ci-workflow: {"FAIL" if failures else "PASS"}: {failures} failed')
+sys.exit(1 if failures else 0)

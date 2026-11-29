@@ -1,0 +1,466 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Check the hosted CI workflows against decisions 22 and 23.
+
+    python3 -B tools/check-workflows.py [--repo <checkout>]
+
+Reads every tracked-form file under .github/workflows/ (and refuses any under .github/actions/),
+parses it with a small reader of the YAML forms this tree uses (block mappings and sequences,
+plain and quoted scalars, one-line sequences of plain words, literal blocks; anything else, a
+duplicate key or a tab in the indentation is refused, so what passes here reads the same to any
+YAML reader), then refuses:
+
+- a job that does not run in a container, a container image that is not Debian 13 from the
+  Docker library by digest (docker.io/library/debian:trixie[-<date>][-slim]@sha256:<64 hex>),
+  an Ubuntu image, an image from a variable, a service container, or two different images;
+- the one exception: the placeholder digest DIGEST-TO-BE-RECORDED while the workflow is
+  DORMANT (it runs on workflow_dispatch alone); an active workflow needs the digest;
+- a runner label other than a versioned hosted one (ubuntu-YY.MM: the runner's own system is
+  infrastructure, decision 23), a reusable workflow, a shell of a step's own;
+- an action that is not actions/checkout pinned by a 40-hex commit, or a checkout that keeps
+  its credentials; any use of secrets, pull_request_target or workflow_run; a permission
+  other than read or none;
+- a step command that does not go through tools/ci/container.sh (setup first, from the Git-less
+  checkout, then own, then run), and any word of a package tool, rustup, sudo or a download
+  tool in a step's command;
+- a dormant workflow without its ACTIVATION comment and its one-line `on: [workflow_dispatch]`.
+
+Prints one line per fault and a last line PASS or FAIL; exit 0 or 1 (2 for a usage fault).
+"""
+import argparse
+from pathlib import Path
+import re
+import sys
+
+PLACEHOLDER = 'DIGEST-TO-BE-RECORDED'
+IMAGE = re.compile(r'^docker\.io/library/debian:trixie(?:-[0-9]{8})?(?:-slim)?'
+                   r'@sha256:(?P<digest>[0-9a-f]{64}|' + PLACEHOLDER + r')$')
+RUNNER = re.compile(r'^ubuntu-[0-9]{2}\.[0-9]{2}$')
+ACTION = re.compile(r'^(?P<name>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@(?P<ref>[^\s]+)$')
+COMMIT = re.compile(r'^[0-9a-f]{40}$')
+ALLOWED_ACTIONS = {'actions/checkout'}
+ALLOWED_OPTIONS = {'--device /dev/kvm'}
+TOP_KEYS = {'name', 'on', 'permissions', 'env', 'defaults', 'jobs', 'concurrency'}
+JOB_KEYS = {'name', 'runs-on', 'timeout-minutes', 'env', 'container', 'steps', 'permissions',
+            'defaults', 'needs', 'if', 'strategy', 'concurrency'}
+STEP_KEYS = {'name', 'uses', 'with', 'run', 'working-directory', 'env', 'if', 'timeout-minutes',
+             'id', 'continue-on-error'}
+CONTAINER_KEYS = {'image', 'options', 'env'}
+SHELL = 'sh -eu {0}'
+SETUP = 'sh tools/ci/container.sh setup'
+OWN = 'sh tree/tools/ci/container.sh own tree'
+RUN = 'sh tools/ci/container.sh run '
+BOOTSTRAP = '.ci-bootstrap'
+TREE = 'tree'
+# A word of a package tool, of rustup, sudo or a download tool, anywhere in a step's command.
+FORBIDDEN_WORD = re.compile(
+    r'(?<![\w./-])(apt|apt-get|apt-cache|apt-key|aptitude|add-apt-repository|dpkg|rustup|'
+    r'pip|pip3|sudo|su|curl|wget|docker|podman|snap|brew|cargo-install)(?![\w-])')
+# Anywhere in any value (not in comments): Ubuntu's archives and rustup.
+FORBIDDEN_TEXT = re.compile(r'(?i)(rustup|archive\.ubuntu\.com|ubuntu\.com/|launchpad|ppa:|'
+                            r'secrets\.|github\.token|\bACTIONS_)')
+ACTIVATION_COMMENT = '# ACTIVATION (decision 23)'
+DORMANT_LINE = 'on: [workflow_dispatch]'
+
+
+class YamlError(Exception):
+    pass
+
+
+KEY = re.compile(r'''^(?P<key>[A-Za-z_][A-Za-z0-9_.-]*|"[^"\\]*"|'[^']*'):(?:[ ]+(?P<rest>.*))?$''')
+
+
+def strip_comment(line):
+    """The line without a comment: '#' at its start or after a blank, outside quotes."""
+    quote = None
+    for i, ch in enumerate(line):
+        if quote:
+            if ch == quote:
+                quote = None
+            continue
+        if ch in '"\'' and (i == 0 or line[i - 1] in ' [,:-'):
+            quote = ch
+        elif ch == '#' and (i == 0 or line[i - 1] in ' \t'):
+            return line[:i].rstrip()
+    if quote:
+        raise YamlError(f'an unclosed quote: {line.strip()!r}')
+    return line.rstrip()
+
+
+def scalar(text, where):
+    text = text.strip()
+    if not text:
+        return None
+    first = text[0]
+    if first == '[':
+        if not text.endswith(']'):
+            raise YamlError(f'{where}: a sequence on one line must close on it')
+        items = [item.strip() for item in text[1:-1].split(',')]
+        if any(not re.fullmatch(r'[A-Za-z0-9_.-]+', item) for item in items):
+            raise YamlError(f'{where}: a one-line sequence holds plain words only')
+        return items
+    if first in '{&*!?%@`|>':
+        raise YamlError(f'{where}: a form this reader does not take ({first})')
+    if first == "'":
+        if not text.endswith("'") or len(text) < 2:
+            raise YamlError(f'{where}: an unclosed quote')
+        body = text[1:-1]
+        if re.search(r"(?<!')'(?!')", body.replace("''", '')):
+            raise YamlError(f'{where}: a quote inside a quoted word')
+        return body.replace("''", "'")
+    if first == '"':
+        if not text.endswith('"') or len(text) < 2 or '\\' in text or '"' in text[1:-1]:
+            raise YamlError(f'{where}: a double-quoted word with escapes or inner quotes')
+        return text[1:-1]
+    if ': ' in text or text.endswith(':'):
+        raise YamlError(f'{where}: a plain word holding ": "')
+    return text
+
+
+class Reader:
+    def __init__(self, text):
+        if '\t' in text:
+            raise YamlError('a tab character')
+        self.lines = text.split('\n')
+        self.i = 0
+
+    def peek(self):
+        while self.i < len(self.lines):
+            raw = self.lines[self.i]
+            body = strip_comment(raw)
+            if body.strip():
+                if body.strip() in ('---', '...'):
+                    raise YamlError(f'line {self.i + 1}: a document marker')
+                return len(body) - len(body.lstrip(' ')), body.strip()
+            self.i += 1
+        return None
+
+    def node(self, indent):
+        head = self.peek()
+        if head is None or head[0] != indent:
+            raise YamlError(f'line {self.i + 1}: expected content at indent {indent}')
+        if head[1] == '-' or head[1].startswith('- '):
+            return self.sequence(indent)
+        return self.mapping(indent)
+
+    def value_after(self, indent, rest, where):
+        if rest is None or rest == '':
+            nxt = self.peek()
+            if nxt is not None and nxt[0] > indent:
+                return self.node(nxt[0])
+            if nxt is not None and nxt[0] == indent and (nxt[1] == '-' or nxt[1].startswith('- ')):
+                raise YamlError(f'{where}: a sequence at its key\'s own indent')
+            return None
+        if rest in ('|', '|-'):
+            return self.block(indent, rest == '|-')
+        return scalar(rest, where)
+
+    def block(self, indent, strip):
+        lines = []
+        width = None
+        while self.i < len(self.lines):
+            raw = self.lines[self.i]
+            if raw.strip():
+                lead = len(raw) - len(raw.lstrip(' '))
+                if lead <= indent:
+                    break
+                if width is None:
+                    width = lead
+                if lead < width:
+                    raise YamlError(f'line {self.i + 1}: a literal block line less indented than its first')
+                lines.append(raw[width:])
+            else:
+                lines.append('')
+            self.i += 1
+        while lines and lines[-1] == '':
+            lines.pop()
+        if not lines:
+            raise YamlError(f'line {self.i}: an empty literal block')
+        return '\n'.join(lines) + ('' if strip else '\n')
+
+    def mapping(self, indent):
+        out = {}
+        while True:
+            head = self.peek()
+            if head is None or head[0] < indent:
+                return out
+            if head[0] > indent:
+                raise YamlError(f'line {self.i + 1}: unexpected indentation')
+            if head[1] == '-' or head[1].startswith('- '):
+                raise YamlError(f'line {self.i + 1}: a sequence item inside a mapping')
+            where = f'line {self.i + 1}'
+            match = KEY.match(head[1])
+            if not match:
+                raise YamlError(f'{where}: not a "key: value" line: {head[1]!r}')
+            key = match.group('key').strip('"\'')
+            if key in out:
+                raise YamlError(f'{where}: the key {key!r} twice')
+            self.i += 1
+            out[key] = self.value_after(indent, match.group('rest'), where)
+
+    def sequence(self, indent):
+        out = []
+        while True:
+            head = self.peek()
+            if head is None or head[0] < indent:
+                return out
+            if head[0] > indent or not (head[1] == '-' or head[1].startswith('- ')):
+                if head[0] == indent:
+                    raise YamlError(f'line {self.i + 1}: a mapping key inside a sequence')
+                raise YamlError(f'line {self.i + 1}: unexpected indentation')
+            item = head[1][1:].lstrip(' ')
+            where = f'line {self.i + 1}'
+            if not item:
+                raise YamlError(f'{where}: an empty sequence item')
+            if KEY.match(item):
+                # "- key: value": a mapping whose first line is this one, two columns in.
+                self.lines[self.i] = ' ' * (indent + 2) + item
+                out.append(self.mapping(indent + 2))
+            else:
+                self.i += 1
+                out.append(scalar(item, where))
+
+
+def parse(text):
+    reader = Reader(text)
+    head = reader.peek()
+    if head is None:
+        raise YamlError('an empty workflow')
+    if head[0] != 0:
+        raise YamlError('the document does not start at column 0')
+    data = reader.node(0)
+    if reader.peek() is not None:
+        raise YamlError(f'line {reader.i + 1}: content after the document')
+    if not isinstance(data, dict):
+        raise YamlError('the document is not a mapping')
+    return data
+
+
+def values(node):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield key
+            yield from values(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from values(item)
+    elif node is not None:
+        yield node
+
+
+def triggers(on):
+    if isinstance(on, str):
+        return {on}
+    if isinstance(on, list):
+        return set(on)
+    if isinstance(on, dict):
+        return set(on)
+    return set()
+
+
+def check_permissions(perms, where, faults):
+    if perms is None:
+        return
+    if isinstance(perms, str) or not isinstance(perms, dict):
+        faults.append(f'{where}: permissions must be a mapping of read or none')
+        return
+    for key, value in perms.items():
+        if value not in ('read', 'none'):
+            faults.append(f'{where}: permission {key}: {value} (only read or none)')
+
+
+def check_workflow(name, text):
+    """Faults of one workflow, its images, and whether it is dormant."""
+    faults = []
+    try:
+        data = parse(text)
+    except YamlError as error:
+        return [f'{name}: does not parse: {error}'], set(), False
+    images = set()
+    for key in set(data) - TOP_KEYS:
+        faults.append(f'{name}: top-level key {key!r} is not taken')
+    for value in values(data):
+        if isinstance(value, str) and FORBIDDEN_TEXT.search(value):
+            faults.append(f'{name}: {FORBIDDEN_TEXT.search(value).group(0)!r} in {value.strip()[:80]!r}')
+    on = triggers(data.get('on'))
+    if not on:
+        faults.append(f'{name}: no trigger')
+    for bad in sorted(on & {'pull_request_target', 'workflow_run'}):
+        faults.append(f'{name}: trigger {bad} is not taken')
+    dormant = on == {'workflow_dispatch'}
+    if dormant:
+        if text.count(ACTIVATION_COMMENT) != 1:
+            faults.append(f'{name}: dormant without its one "{ACTIVATION_COMMENT}" comment')
+        if [line for line in text.split('\n') if line.startswith('on:')] != [DORMANT_LINE]:
+            faults.append(f'{name}: dormant, but its trigger is not the one line {DORMANT_LINE!r}')
+    if 'permissions' not in data:
+        faults.append(f'{name}: no top-level permissions')
+    check_permissions(data.get('permissions'), name, faults)
+    defaults = data.get('defaults') or {}
+    run_defaults = defaults.get('run') if isinstance(defaults, dict) else None
+    if not isinstance(run_defaults, dict) or run_defaults.get('shell') != SHELL \
+            or run_defaults.get('working-directory') != TREE:
+        faults.append(f'{name}: defaults.run must be shell {SHELL!r}, working-directory {TREE}')
+    jobs = data.get('jobs')
+    if not isinstance(jobs, dict) or not jobs:
+        return faults + [f'{name}: no jobs'], images, dormant
+    for job_name, job in jobs.items():
+        where = f'{name}: job {job_name}'
+        if not isinstance(job, dict):
+            faults.append(f'{where}: not a mapping')
+            continue
+        for key in set(job) - JOB_KEYS:
+            faults.append(f'{where}: key {key!r} is not taken (a reusable workflow, services, ...)')
+        check_permissions(job.get('permissions'), where, faults)
+        if job.get('defaults') is not None:
+            faults.append(f'{where}: defaults of its own')
+        runner = job.get('runs-on')
+        if not isinstance(runner, str) or not RUNNER.match(runner):
+            faults.append(f'{where}: runs-on {runner!r} is not a versioned hosted runner (ubuntu-YY.MM)')
+        container = job.get('container')
+        if not isinstance(container, dict):
+            faults.append(f'{where}: runs outside a container')
+        else:
+            for key in set(container) - CONTAINER_KEYS:
+                faults.append(f'{where}: container key {key!r} is not taken')
+            image = container.get('image')
+            match = IMAGE.match(image) if isinstance(image, str) else None
+            if not isinstance(image, str):
+                faults.append(f'{where}: no container image')
+            elif 'ubuntu' in image.lower():
+                faults.append(f'{where}: an Ubuntu container ({image})')
+            elif not match:
+                faults.append(f'{where}: image {image!r} is not Debian 13 from the Docker library by digest')
+            elif match.group('digest') == PLACEHOLDER and not dormant:
+                faults.append(f'{where}: active, but the image digest is not recorded ({image})')
+            if isinstance(image, str):
+                images.add(image)
+            options = container.get('options')
+            if options is not None and options not in ALLOWED_OPTIONS:
+                faults.append(f'{where}: container options {options!r} are not taken')
+        steps = job.get('steps')
+        if not isinstance(steps, list) or not steps:
+            faults.append(f'{where}: no steps')
+            continue
+        stage = 'start'  # start -> bootstrap -> setup -> tree -> owned
+        for number, step in enumerate(steps, 1):
+            here = f'{where}, step {number}'
+            if not isinstance(step, dict):
+                faults.append(f'{here}: not a mapping')
+                continue
+            for key in set(step) - STEP_KEYS:
+                faults.append(f'{here}: key {key!r} is not taken')
+            if ('uses' in step) == ('run' in step):
+                faults.append(f'{here}: needs exactly one of uses and run')
+                continue
+            if 'uses' in step:
+                uses = step['uses']
+                match = ACTION.match(uses) if isinstance(uses, str) else None
+                if not match or match.group('name') not in ALLOWED_ACTIONS:
+                    faults.append(f'{here}: action {uses!r} is not taken')
+                    continue
+                if not COMMIT.match(match.group('ref')):
+                    faults.append(f'{here}: action {uses!r} is not pinned by commit')
+                options = step.get('with') or {}
+                if not isinstance(options, dict) or options.get('persist-credentials') != 'false':
+                    faults.append(f'{here}: a checkout must not keep its credentials')
+                    options = options if isinstance(options, dict) else {}
+                for key in set(options) - {'path', 'persist-credentials', 'fetch-depth'}:
+                    faults.append(f'{here}: checkout option {key!r} is not taken')
+                path = options.get('path')
+                if stage == 'start' and path == BOOTSTRAP:
+                    stage = 'bootstrap'
+                elif stage == 'setup' and path == TREE:
+                    stage = 'tree'
+                else:
+                    faults.append(f'{here}: checkout to {path!r} out of order '
+                                  f'(first {BOOTSTRAP}, then after setup {TREE})')
+                continue
+            run = step['run']
+            if not isinstance(run, str):
+                faults.append(f'{here}: run is not text')
+                continue
+            directory = step.get('working-directory')
+            lines = [line.strip() for line in run.split('\n') if line.strip()]
+            for line in lines:
+                if line.endswith('\\'):
+                    faults.append(f'{here}: a continued line')
+                if line == SETUP:
+                    if stage != 'bootstrap' or directory != BOOTSTRAP or len(lines) != 1:
+                        faults.append(f'{here}: setup must be the only command of the step after the '
+                                      f'{BOOTSTRAP} checkout, in {BOOTSTRAP}')
+                    else:
+                        stage = 'setup'
+                elif line == OWN:
+                    if stage != 'tree' or directory != '.' or len(lines) != 1:
+                        faults.append(f'{here}: own must be the only command of the step after the '
+                                      f'{TREE} checkout, in .')
+                    else:
+                        stage = 'owned'
+                elif line.startswith(RUN):
+                    if stage != 'owned' or directory is not None:
+                        faults.append(f'{here}: a check before the checkout is the account\'s, '
+                                      f'or outside {TREE}')
+                    word = FORBIDDEN_WORD.search(line[len(RUN):])
+                    if word:
+                        faults.append(f'{here}: {word.group(0)!r} in a step command')
+                else:
+                    faults.append(f'{here}: a command that does not go through tools/ci/container.sh: '
+                                  f'{line[:80]!r}')
+                    word = FORBIDDEN_WORD.search(line)
+                    if word:
+                        faults.append(f'{here}: {word.group(0)!r} in a step command')
+        if stage != 'owned':
+            faults.append(f'{where}: never reaches the account\'s checkout (bootstrap, setup, tree, own)')
+    return faults, images, dormant
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    parser.add_argument('--repo', type=Path, default=Path(__file__).resolve().parent.parent)
+    args = parser.parse_args()
+    repo = args.repo
+    workflows = repo / '.github' / 'workflows'
+    faults = []
+    if (repo / '.github' / 'actions').exists():
+        faults.append('.github/actions: local actions are not taken')
+    files = sorted(p for p in workflows.iterdir() if p.is_file()) if workflows.is_dir() else []
+    if not files:
+        faults.append('.github/workflows: no workflow')
+    images = set()
+    dormant_names = []
+    jobs = 0
+    for path in files:
+        name = path.relative_to(repo).as_posix()
+        if path.suffix not in ('.yml', '.yaml'):
+            faults.append(f'{name}: not a .yml or .yaml file')
+            continue
+        text = path.read_text(encoding='utf-8')
+        found, used, dormant = check_workflow(name, text)
+        faults.extend(found)
+        images |= used
+        if dormant:
+            dormant_names.append(name)
+        try:
+            jobs += len(parse(text).get('jobs') or {})
+        except YamlError:
+            pass
+    if len(images) > 1:
+        faults.append(f'more than one container image: {", ".join(sorted(images))}')
+    for fault in faults:
+        print(f'check-workflows: {fault}')
+    state = (f'DORMANT ({", ".join(dormant_names)}: workflow_dispatch only)' if dormant_names
+             else 'ACTIVE')
+    digest = 'none'
+    if len(images) == 1:
+        image = next(iter(images))
+        digest = ('NOT RECORDED (allowed only while dormant)' if image.endswith(PLACEHOLDER)
+                  else image.split('@', 1)[1])
+    verdict = 'FAIL' if faults else 'PASS'
+    print(f'check-workflows: {verdict}: {len(files)} workflows, {jobs} jobs; {state}; '
+          f'container digest {digest}')
+    return 1 if faults else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -40,6 +40,7 @@ tests/way-tools/run.sh	1	vendor-word	printf 'Ubuntu 26.04.1 LTS way-instance tty
 tests/way-tools/run.sh	1	refusal	printf 'WL_INSTANCE_DIST=ubuntu\nWL_INSTANCE_USER=ubuntu\n' > "$SCRATCH/account/.way-base"
 tests/way-tools/run.sh	1	refusal	refused "$SCRATCH/payload-debian" "the retired base" "WL_INSTANCE_DIST is debian, not ubuntu" WL_INSTANCE_DIST=ubuntu
 tests/way-tools/walks_test.py	1	refusal	for base, said in (('ubuntu', 'is the retired earlier base'), ('fedora', 'WL_INSTANCE_DIST is debian, not fedora')):
+tools/check-workflows.py	1	refusal	elif 'ubuntu' in image.lower():
 tools/preview/package	1	comparison	if ! builder_guest_inside "$WL/tools" && [ "${WL_INSTANCE_DIST:-debian}" != ubuntu ]; then
 tools/publish-check.py	1	vendor-word	if len(host) >= 5 and host.lower() not in ("localhost", "ubuntu", "debian", "runner"):
 tools/release/resign-image.py	1	refusal	if os.environ.get('WL_INSTANCE_DIST') != 'ubuntu' and not builder_guest.inside():

@@ -21,7 +21,7 @@ system headers alone, linked with none of the project's objects, and served by t
 - No network, no root, no kernel of this project: the stand-in plane and gate are built by
   `services/Makefile` without `BACKEND=kernel`.
 
-**CI does not run it yet.** `.github/workflows/host.yml` has no step that unpacks the tool root,
-so this suite (like the broker's own `tests/way-ask/run.sh`) runs only where `local/toolroot-debian`
+**CI does not run it yet.** `.github/workflows/host.yml` (dormant until decision 23) fetches the
+tool root in its container jobs but has no step for this suite, so it (like the broker's own `tests/way-ask/run.sh`) runs only where `local/toolroot-debian`
 exists. `guest.sh` needs KVM and this project's instance kernel and disk
 (`docs/interfaces/way-instance.md`), and is not a CI job either.

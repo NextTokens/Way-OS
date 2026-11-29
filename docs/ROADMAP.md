@@ -31,8 +31,8 @@ the move still needs is its final verification (stage 1 below, "Everything prove
 build based on Debian"): one integration run of every suite, walk and red-team battery on a
 recorded commit, and a demonstration of the default build, tests and boots of every supported
 variant in a clean Debian 13 virtual machine. No image is offered for download before that
-verified build; the hosted checks move into a digest-pinned Debian 13 container after the clean
-Debian 13 demonstration (decision 23).
+verified build; the hosted checks run in a digest-pinned Debian 13 container and are dormant until
+the clean Debian 13 demonstration, when decision 23 activates them.
 
 ## Stages
 
@@ -185,7 +185,7 @@ Exit condition for the first release:
 - Stable updates of the base kernel are applied by a documented routine.
 - Fixes to shared code that are not specific to this project are carried in the patch series, each with its test (decision 21).
 
-Where it stands: Independent review of every change before it merges and the batteries are routine; the small document commits that land between reviews are read afterwards in a closing read (the last on 2026-11-21; its findings are fixed). A workflow for the host checks on every push is in the tree; nothing is pushed, so it has not run. Its jobs move into a digest-pinned Debian 13 container after the clean Debian 13 demonstration (decision 23). No review of a whole release candidate and no rebase onto a newer kernel base yet.
+Where it stands: Independent review of every change before it merges and the batteries are routine; the small document commits that land between reviews are read afterwards in a closing read (the last on 2026-11-21; its findings are fixed). A workflow for the host checks on every push is in the tree; nothing is pushed, so it has not run. Its jobs run in a digest-pinned Debian 13 container, and it is dormant until the clean Debian 13 demonstration, when decision 23 activates it and the container's digest is recorded. No review of a whole release candidate and no rebase onto a newer kernel base yet.
 
 ## The work, stage by stage
 

@@ -4109,12 +4109,28 @@ strict_status=0
 python3 -B "$HERE/tools/check-base-sources.py" --repo "$HERE" --strict > "$SCRATCH/source-guard-strict.out" 2>&1 || strict_status=$?
 strict_expected=$(python3 -B -c 'import csv,sys; read=lambda p:list(csv.reader(open(p),delimiter="\t")); w=[r for r in read(sys.argv[1]) if r[3] in ("vendor", "host-config")]; c=[r for r in read(sys.argv[2]) if r[2] in ("vendor", "host-config")]; print("strict mode: %d rows, %d occurrences" % (len(w)+len(c), sum(int(r[2]) for r in w)+len(c)))' "$HERE/tools/base-sources-baseline.tsv" "$HERE/tools/base-source-configs.tsv")
 strict_classes=$(python3 -B -c 'import csv,sys; read=lambda p:list(csv.reader(open(p),delimiter="\t")); w=read(sys.argv[1]); c=read(sys.argv[2]); print(" ".join("%s=%d" % (kind, sum(int(r[2]) for r in w if r[3]==kind)+sum(r[2]==kind for r in c)) for kind in ("vendor","host-config")))' "$HERE/tools/base-sources-baseline.tsv" "$HERE/tools/base-source-configs.tsv")
+# With no vendor or host-configuration row left, strict mode passes (status 0, and it names no
+# strict row); with any, it fails and names their exact counts.
 status=1
-[ "$strict_status" -eq 1 ] && grep -Fq "$strict_expected" "$SCRATCH/source-guard-strict.out" && grep -Fq '0 new, 0 stale, 0 changed' "$SCRATCH/source-guard-strict.out" && status=0
+case "$strict_expected" in
+"strict mode: 0 rows, 0 occurrences")
+    [ "$strict_status" -eq 0 ] && grep -Fq 'source-guard: PASS:' "$SCRATCH/source-guard-strict.out" &&
+        ! grep -Fq 'strict mode:' "$SCRATCH/source-guard-strict.out" &&
+        grep -Fq '0 new, 0 stale, 0 changed' "$SCRATCH/source-guard-strict.out" && status=0 ;;
+*)
+    [ "$strict_status" -eq 1 ] && grep -Fq "$strict_expected" "$SCRATCH/source-guard-strict.out" && grep -Fq '0 new, 0 stale, 0 changed' "$SCRATCH/source-guard-strict.out" && status=0 ;;
+esac
 for item in $strict_classes; do
     grep -Fq "$item" "$SCRATCH/source-guard-strict.out" || status=1
 done
-expect 0 "$status" "strict mode lists the exact vendor and host-configuration counts (exit status)"
+expect 0 "$status" "strict mode passes with no vendor or host-configuration row, or lists their exact counts (exit status)"
+
+# --- 7b. the hosted CI workflows (decision 23) ------------------------------------------------
+status=0
+WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -B "$HERE/tests/way-tools/ci_workflow_test.py" > "$SCRATCH/ci-workflow-test.out" 2>&1 || status=$?
+[ "$status" -eq 0 ] || grep -v ': PASS ' "$SCRATCH/ci-workflow-test.out" >&2
+tail -n 1 "$SCRATCH/ci-workflow-test.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "the hosted workflows run in the digest-pinned Debian container, dormant until decision 23 (ci_workflow_test.py, exit status)"
 
 # --- 8. the publish check -------------------------------------------------------------------
 status=0

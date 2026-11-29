@@ -29,8 +29,8 @@ demonstration of the default build, tests and boots of every supported variant i
 the move is complete, and a result this tree states as shown on the old base is not yet claimed
 for *Debian*. No image is offered for download: downloadable images wait for that verified build
 (decision 14). The hosted checks (`.github/workflows/host.yml`, "Checks on every push" below) run
-their jobs directly on a stock hosted runner today; they move into a digest-pinned *Debian* 13
-container after the clean *Debian* 13 demonstration (decision 23).
+their jobs in a digest-pinned *Debian* 13 container and are dormant until the clean *Debian* 13
+demonstration, when decision 23 activates them.
 
 **What in the tree still refers to the old base**, and why it stays (decision 14):
 
@@ -60,7 +60,8 @@ container after the clean *Debian* 13 demonstration (decision 23).
   beside *Debian*'s (`tools/linkpolicy.shape` and `docs/interfaces/way-linkpolicy.md` name the
   Ubuntu compiler of the build machine they were first derived on).
 - **The hosted runner.** The jobs of `.github/workflows/host.yml` name the runner's own system
-  (`runs-on`) until decision 23's container replaces it; the runner's system is infrastructure.
+  (`runs-on`), which only starts their *Debian* 13 container; the runner's system is
+  infrastructure (decision 23).
 
 ## For readers outside the project
 
@@ -151,24 +152,53 @@ Debian builder guest, `kernel/README.md`), then `sh tools/mk-initramfs.sh` (a Bu
 
 ### Checks on every push
 
-`.github/workflows/host.yml` runs on every push and pull request, on a stock hosted runner
-with read-only access and no secrets. Nothing has been pushed yet, so it has not run there. Its
-jobs run directly on the runner's own system today; after the clean *Debian* 13 demonstration
-they move into a digest-pinned *Debian* 13 container with the compilers of decision 22 (decision
-23). It runs the publish check (`sh tools/publish-check.sh`) and its
-cases; the host tests that need neither the tool root nor KVM (the development guard, the image
-walk's judges, the fourth and fifth red-team judges, the unit start-up order, release key
-retirement, the kernel-variant self-test); `sh tools/check-series.sh`; and, on the kernel tree
-the series rebuilds, the audit verifier's names and the Rust host tests of consent, decide,
-engine and store with clippy. These need a development machine and are not run there:
+`.github/workflows/host.yml` holds the hosted checks, with read-only access and no secrets.
+Nothing has been pushed yet, so it has not run there. It is **dormant**: it runs on no push and
+no pull request until decision 23 activates it, after the clean *Debian* 13 demonstration, and the
+jobs that ran directly on the runner's own system are gone. Its jobs run in a digest-pinned
+*Debian* 13 container with the compilers of decision 22 (decision 23); the digest is recorded at
+activation, so until then not even a job started by hand can begin. Activation is one reviewed
+commit, as the workflow's header says: record the image digest in its four `image:` lines (one
+value), replace the line `on: [workflow_dispatch]` with
+`on: [push, pull_request, workflow_dispatch]`, and renew the workflow's row in
+`tools/base-source-configs.tsv`.
 
-| Host test | Why not on a hosted runner |
+Every job runs in the one container (`docker.io/library/debian:trixie@sha256:<digest>`). The
+hosted runner's own system (`runs-on: ubuntu-24.04`) is infrastructure: it starts the container
+and carries the workspace; nothing of it compiles, links or checks the tree. In the container,
+`sh tools/ci/container.sh setup` makes the snapshot of `tools/instance/debian/archive-pins` the
+only package source (each signed index checked against its pinned digest), installs the clean
+*Debian* 13 VM's packages (`tools/debvm/packages.list`) and `tools/ci/packages.list`, and makes the
+ordinary account every check runs as. The compilers are the tool root's, fetched from the same
+pins by `sh tools/fetch-toolroot.sh` (decision 22); there is no rustup and no compiler of the
+image or the runner. The jobs:
+
+- `publish`: the publish check (`sh tools/publish-check.sh`, over the whole history) and its
+  cases, the sanitized export's cases, the workflow check (`python3 -B tools/check-workflows.py`
+  and `tests/way-tools/ci_workflow_test.py`), the tracked source guard in its normal and strict
+  modes, and SPDX coverage;
+- `static`: the host tests that need no kernel tree (the development guard, the image walk's
+  judges, the red-team judges and lists, the unit start-up order, release key retirement, the
+  kernel-variant self-test);
+- `kernel`: `sh tools/check-series.sh --into linux` (the release fetched from kernel.org and
+  hash-checked), the audit verifier's names, and the Rust host tests of consent, decide, engine
+  and store with clippy, with the tool root's Rust;
+- `tools`: the host tools suite, `sh tests/way-tools/run.sh`, on the kernel tree the series
+  rebuilds; the container is given the runner's `/dev/kvm`, which the suite's stand-in runners
+  check as the real ones do (they boot nothing).
+
+`python3 -B tools/check-workflows.py` refuses a job outside the container, an Ubuntu or
+unpinned image, an active workflow without the digest, rustup, an APT or download command in a
+step, a command that does not go through `tools/ci/container.sh`, an action not pinned by commit,
+and any use of secrets. These host tests need the tool root or more and are not in the workflow
+yet:
+
+| Host test | What it needs |
 |---|---|
-| `sh tests/way-tools/run.sh` | refuses to run without a writable `/dev/kvm` (its stand-in runners check it as the real ones do); needs `qemu-img` and `debugfs` |
 | `sh tests/way-redteam/host-test.sh`, `sh tests/way-redteam2/host-test.sh` | the same `/dev/kvm` check in their end-to-end runner case |
 | `python3 tests/way-reprobuild/selftest.py`, `python3 tests/way-qcow2repro/selftest.py` | e2fsprogs and mtools from the tool root, `qemu-img` |
 | `python3 tests/way-image/product_kernel_test.py` | `ukify` from the tool root |
-| `python3 tests/way-release/gate-test.py`, `audit-test.py` | `sbsign`, which a stock runner does not have |
+| `python3 tests/way-release/gate-test.py`, `audit-test.py` | `sbsign` |
 | `sh tests/way-auditlog/host.sh`, `host-regressions.sh`; `sh tests/way-agentic/host.sh`, `host-regressions.sh` | static crypto, compression and entropy libraries from the tool root |
 | `sh tests/way-linkpolicy/run.sh` | builds every program row through its recipe: the tool root's static crypto libraries and its PAM and curl folders, and the kernel tree's interface headers |
 

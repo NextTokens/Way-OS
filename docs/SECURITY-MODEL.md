@@ -165,6 +165,15 @@ presenter does, and the person's trust in the screen rests on that presenter, th
 and the login manager (`docs/LIMITATIONS.md`, "The kernel checks the ticket; a privileged
 presenter draws the card").
 
+First-boot setup can be answered on the VM's screen as well as on the serial console. That
+screen runs before any account, desktop, agent or login screen exists, under the same kiosk
+account, Cage invocation and sandbox as the trusted screens; it only presents, and the root
+setup program judges every answer, accepts the screen's connection from the kiosk account's
+uid alone, and makes accounts and the record only from one complete, valid set of answers. The
+screen never starts once the record exists, and during setup the attention key brings it back
+(`docs/interfaces/way-image.md`, "The setup screen"; host test
+`tests/way-image/firstboot_test.py`; not yet walked in a guest).
+
 ## What the preview must not be relied on for
 
 The preview is a virtual-machine image for trying the system. Do not rely on it for any of the

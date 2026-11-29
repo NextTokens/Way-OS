@@ -567,9 +567,11 @@ stops apt, not root).
 
 ## First boot
 
-The serial-console wizard asks for a password for the local account `wayuser`,
+The first-boot setup asks for a password for the local account `wayuser`,
 then explicitly asks **Enable AI questions when a provider is configured?** and **Enable agent
-automation?**. It accepts only `yes` or `no`, without defaults. The wording and
+automation?**, then whether to add a second local user. It accepts only `yes` or `no`, without
+defaults. It asks on two frontends at once, the serial console and the VM's screen (below, "The
+setup screen"); one root program judges every answer. The wording and
 record format come from WayOS `userland/coreutils/firstboot.c:400–466` at
 `a581659e`; provisioning and durable writes are new Rust code with no crates.
 The image explains that AI questions are unavailable until `way-ai-setup set` configures
@@ -591,7 +593,8 @@ agents=enabled
 ```
 
 The record is validated on later boots and the questions are skipped. A failed
-or interrupted setup leaves no completion record; startup of the Way services
+or interrupted setup leaves no completion record, and no account or password before
+the answers are complete; startup of the Way services
 and display login depends on successful setup. The image is a fresh root, not an
 instance's disk: it has no instance account, and the package check refuses SSH host
 keys, cloud-init and a machine ID on it. Root is locked and SSH is disabled. Each
@@ -606,6 +609,56 @@ missing, unsafe or malformed. Existing broker deployments that do not supply
 this option keep their prior behavior. With agents off, the existing gate
 re-reads `/etc/way/setup` and refuses actions with status -14. First-boot
 choices are independent. There is no later preferences UI in this image.
+
+### The setup screen
+
+`way-firstboot.service` (root, its terminal the serial console `ttyS0`) runs
+`/usr/lib/way-image/way-firstboot` (`image/firstboot.rs`). With no record it opens
+`/run/way-firstboot/screen.sock` (folder root:`way-prompt` 0710, socket 0660), ends a boot
+splash (`plymouth quit`), starts `way-firstboot-screen.service` and asks the serial questions,
+word for word as before, while it serves the socket; one poll loop reads both. The first
+complete, valid set of answers, from either frontend, is provisioned; the other is told
+(`ELSEWHERE` to a connected screen; "The answers were given on the setup screen." on the
+console, whose echo is restored). Accounts, passwords and the record are made only then, by
+the same commands in the same order as before. The screen is then stopped (after it has shown
+its answer for two seconds) and the login screen starts as before. After a failure a connected
+screen keeps showing it and nothing starts; without a connection the screen is stopped.
+
+The screen (`image/guest/way-firstboot-screen.service`, `image/guest/firstboot-screen.js`) is
+the trusted screens' kiosk on VT 1: the `way-prompt` account and PAM service, distribution
+Cage without VT switching running one GTK/GJS client under `way-launch ordinary`, the
+no-Xwayland start gate, a private 0700 runtime folder, no network, private `/tmp` and IPC, no
+capabilities, the same session class and `kiosk-session check` as its first start step
+(`desktop/prompt/kiosk-session` judges it wherever it is installed). It is a presenter: it
+sends one line, `SETUP`, the two passwords, the three answers as the words `yes` or `no`, and
+the second user's name and passwords (empty for no), tab-separated; each yes/no pair starts
+with neither button chosen. The root program accepts a connection only from the kiosk
+account's uid (`SO_PEERCRED`), one at a time, greets it `WAYSETUP1 ready`, bounds a request at
+4,096 bytes, and answers `REFUSED <rule>` (`protocol`, `choices`, `password`, `mismatch`, `name`,
+`second-password`, `second-mismatch`: the serial console's rules, and the owner's name is never
+a second account), `DONE` or `FAILED`. The unit cannot start once `/etc/way/setup` exists, is
+started and stopped only by the root program, is enabled by nothing, and has no `Conflicts=`
+or `Wants=`: those would replace the login manager's and VT 1 getty's start jobs, queued
+behind first boot, with stops.
+
+The trusted-path rules are unchanged. First boot runs before any account, desktop, agent or
+login screen exists, so the setup screen is the only thing on the display, drawn by the same
+privileged presenter account as the consent card and the attention screen. It never shows or
+asks for a private phrase (none exists yet; each holder sets one after login with
+Ctrl+Alt+F10) and tells the person that it appears once, before any account exists, and that a
+later screen asking these questions is not the system's. While it runs, Ctrl+Alt+F10 brings it
+back (`session-control attention`: with no record and the screen's unit active it activates
+the screen's session; while setup is starting it does nothing); after setup the gesture is as
+before. The serial console remains a complete recovery path: if the screen cannot start (no
+kiosk account entry, a socket folder that is not a folder, a refused unit start) the console
+says "The setup screen is unavailable. Answer here." and setup runs there alone; if the
+console's input ends while the screen is served, setup continues on the screen. Host test:
+`python3 tests/way-image/firstboot_test.py` (the product and a test build from the tracked
+source; stand-ins for the account tools and systemd; the console transcript word for word,
+each refusal, both winners, the peer check, one connection, the bounds, failure and
+interruption, the record, and the static rules of the presenter, unit and wiring), run by
+`tests/way-tools/run.sh`. Not yet walked in a guest: that the screen appears on a blank
+installed VM, is answered with QMP keyboard input alone, and reaches the greeter.
 
 ## Outside walk and old acceptance rows
 

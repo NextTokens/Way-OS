@@ -181,6 +181,15 @@ original yes/no questions unchanged; a holder sets a phrase after login through
 the trusted attention screen. The image provisions the listener and kiosk before
 the first desktop login.
 
+## First boot
+
+Before setup completes there is no account and no session to return to. While the image's
+first-boot setup screen runs (`way-firstboot-screen.service`, the same kiosk account and Cage
+invocation, on VT 1), `session-control attention` activates that screen's session instead of
+starting the attention kiosk; while setup is starting it does nothing. The setup screen never
+shows or asks for a phrase. Once `/etc/way/setup` exists the gesture behaves as above. See
+[way-image.md](way-image.md), "The setup screen".
+
 ## Two-user image binding
 
 On the installed image, the trusted screen selects the active local account’s private phrase; the greeter discloses no account phrase. A pending card remains bound to its own nominated session when the attention key is pressed. See [way-seats.md](way-seats.md).

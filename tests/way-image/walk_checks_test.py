@@ -10,9 +10,20 @@ when the session loop tore its session down; run21 passed, but its prompt was
 refused one poll made before its nomination; run20 booted with way-ask.service
 failed at 226/NAMESPACE. Each case feeds them to the walk's
 checks through a stand-in guest shell. No guest is started.
+
+The shutdown status switch (WL_WALK_SHUTDOWN_STATUS, shutdown_status_cases): on a made-up private
+disk (GPT with EFI, boot and root partitions, the root an ext4 made here), the walk's own
+install_flush_at_stop runs with the tool root's qemu-img and debugfs. Off, it makes exactly the
+fixed list of steps it made before the switch existed and the disk has no drop-in; on, the same
+steps and then only the drop-in's, which is read back from the disk, root-owned and 0644, with the
+source's bytes; a value other than 1, 0 or empty is refused before the disk is touched. No file
+outside tests/ and docs/ names the drop-in or the switch (the image builds never see it), status
+lines add no console fault, and a power-off that did not end fails with the same line either way.
 """
 import importlib.util
+import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -104,6 +115,7 @@ def main():
         'the unit check must wait for the boot to settle'
     ai_setup_cases()
     font_cases()
+    shutdown_status_cases()
     print('walk-checks: PASS')
 
 
@@ -266,6 +278,253 @@ def ai_setup_cases():
     check('AI setup: each request is checked as one exact transaction', case.count('setup_transaction(') == 3)
     check('AI setup: the disk scan gets the throwaway key',
           'ai_configuration_on_disk(disk, run, AI_SETUP_KEY[0]' in main)
+
+
+# The steps install_flush_at_stop made before WL_WALK_SHUTDOWN_STATUS existed, as recorded with it
+# off: <disk> the private disk, <work> its stage, <root> the checkout, <volume> the root volume.
+FLUSH_UNIT = '/etc/systemd/system/way-image-flush-at-stop.service'
+FLUSH_STEPS = (
+    ['qemu-img convert -O raw -S 4k <disk> <work>/disk.raw']
+    + [f'debugfs -w -R {command} <volume>' for command in (
+        'mkdir /usr/lib/way-image-test', 'mkdir /var/lib/way-image-test',
+        'write <root>/tests/way-image/flush-at-stop.sh /usr/lib/way-image-test/flush-at-stop.sh',
+        f'write <root>/tests/way-image/flush-at-stop.service {FLUSH_UNIT}',
+        'write <work>/flush-token /var/lib/way-image-test/flush-token',
+        f'symlink /etc/systemd/system/multi-user.target.wants/way-image-flush-at-stop.service {FLUSH_UNIT}')]
+    + [f'debugfs -w -R sif {path} {field} <volume>'
+       for path, mode in (('/usr/lib/way-image-test', '040755'), ('/var/lib/way-image-test', '040700'),
+                          ('/usr/lib/way-image-test/flush-at-stop.sh', '0100755'), (FLUSH_UNIT, '0100644'),
+                          ('/var/lib/way-image-test/flush-token', '0100600'))
+       for field in ('uid 0', 'gid 0', f'mode {mode}')]
+    + [f'debugfs -R stat {path} <volume>' for path in (
+        '/usr/lib/way-image-test/flush-at-stop.sh', FLUSH_UNIT,
+        '/etc/systemd/system/multi-user.target.wants/way-image-flush-at-stop.service',
+        '/var/lib/way-image-test/flush-token')]
+    + ['qemu-img convert -O qcow2 -S 4k <work>/disk.raw <work>/disk.qcow2'])
+DROPIN = '/etc/systemd/system.conf.d/way-walk-shutdown-status.conf'
+MKDIR_STEPS = ['debugfs -w -R mkdir /etc/systemd/system.conf.d <volume>'] + [
+    f'debugfs -w -R sif /etc/systemd/system.conf.d {field} <volume>' for field in ('uid 0', 'gid 0', 'mode 040755')]
+DROPIN_STEPS = ([f'debugfs -w -R write <root>/tests/way-image/shutdown-status.conf {DROPIN} <volume>']
+                + [f'debugfs -w -R sif {DROPIN} {field} <volume>' for field in ('uid 0', 'gid 0', 'mode 0100644')]
+                + ['debugfs -R stat /etc/systemd/system.conf.d <volume>', f'debugfs -R stat {DROPIN} <volume>',
+                   f'debugfs -R cat {DROPIN} <volume>'])
+# What systemd shows with the drop-in (StatusUnitFormat=combined), as written to the console.
+STATUS_LINES = ('\x1b[0;1;37mWelcome to \x1b[0m\x1b[1mWayLinux 0.1\x1b[0m!\r\n'
+                '[\x1b[0;32m  OK  \x1b[0m] Started \x1b[0;1;39mway-w1-harmless.service\x1b[0m - Harmless unit.\r\n'
+                '[\x1b[0;32m  OK  \x1b[0m] Started serial-getty@ttyS0.service - Serial Getty on ttyS0.\r\n'
+                '         Stopping way-image-flush-at-stop.service - Test-only flush of the kernel log\'s rate '
+                'limiter at shutdown...\r\n'
+                '[\x1b[0;1;31mFAILED\x1b[0m] Failed to stop way-x.service - X.\r\n'
+                '\r\x1b[K[\x1b[0;31m*     \x1b[0m] A stop job is running for way-x.service - X (12s / 1min 30s)\r\n'
+                '[\x1b[0;32m  OK  \x1b[0m] Reached target poweroff.target - System Power Off.\r\n')
+
+
+def private_disk(folder, tree):
+    """A private installed disk as install_flush_at_stop reads one (reproducible.partitions): GPT
+    with an EFI, a boot and a root partition, the root an ext4 of the folder `tree`, made with
+    the tool root's mkfs.ext4 by path (as above) and the tool root's sfdisk and qemu-img."""
+    layout = sys.modules['reproducible']
+    raw = folder / 'disk.raw'
+    with open(raw, 'wb') as stream:
+        stream.truncate((6144 + 16384 + 2048) * 512)
+    table = ''.join(f'start={start}, size={size}, type={str(kind).upper()}\n' for start, size, kind in (
+        (2048, 2048, layout.ESP_TYPE), (4096, 2048, layout.BOOT_TYPE), (6144, 16384, layout.ROOT_TYPE)))
+    subprocess.run(['sfdisk', '-q', str(raw)], input='label: gpt\n' + table, text=True, check=True, capture_output=True)
+    root = folder / 'root.img'
+    with open(root, 'wb') as stream:
+        stream.truncate(16384 * 512)
+    subprocess.run([str(ROOT / 'tools/toolroot-bin/mkfs.ext4'), '-q', '-F', '-d', str(tree), str(root)],
+                   check=True, capture_output=True)
+    with open(raw, 'r+b') as stream:
+        stream.seek(2048 * 512)
+        stream.write(os.urandom(2 * 2048 * 512))
+        stream.seek(6144 * 512)
+        stream.write(root.read_bytes())
+    disk = folder / 'installed.qcow2'
+    subprocess.run(['qemu-img', 'convert', '-O', 'qcow2', str(raw), str(disk)], check=True)
+    raw.unlink()
+    root.unlink()
+    return disk
+
+
+def flush_steps(disk, environment):
+    """Run the walk's install_flush_at_stop on `disk` with WL_WALK_SHUTDOWN_STATUS as given (None:
+    unset); every program it ran, its paths named as in FLUSH_STEPS."""
+    from unittest import mock  # pylint: disable=import-outside-toplevel
+    real = subprocess.run
+    steps = []
+    work = f'{disk}.flush-stage'
+    def spy(argv, *args, **kwargs):
+        line = ' '.join(['debugfs' if str(argv[0]).endswith('/debugfs') else str(argv[0])] + [str(a) for a in argv[1:]])
+        line = line.replace(work, '<work>').replace(str(disk), '<disk>').replace(str(ROOT), '<root>')
+        steps.append(re.sub(r' <work>/disk\.raw\?offset=\d+$', ' <volume>', line))
+        return real(argv, *args, **kwargs)
+    saved = os.environ.pop('WL_WALK_SHUTDOWN_STATUS', None)
+    try:
+        if environment is not None:
+            os.environ['WL_WALK_SHUTDOWN_STATUS'] = environment
+        with mock.patch.object(walk.subprocess, 'run', side_effect=spy):
+            walk.install_flush_at_stop(disk)
+    finally:
+        os.environ.pop('WL_WALK_SHUTDOWN_STATUS', None)
+        if saved is not None:
+            os.environ['WL_WALK_SHUTDOWN_STATUS'] = saved
+    return steps
+
+
+def disk_files(disk, folder, *paths):
+    """{path: (stat text, bytes or None)} read from the disk's root volume with the tool root's
+    debugfs, and the digest of its EFI and boot partitions."""
+    import hashlib  # pylint: disable=import-outside-toplevel
+    raw = folder / 'read.raw'
+    subprocess.run(['qemu-img', 'convert', '-O', 'raw', str(disk), str(raw)], check=True)
+    volume = f'{raw}?offset={6144 * 512}'
+    found = {}
+    for path in paths:
+        stat = subprocess.run(['debugfs', '-R', f'stat {path}', volume], capture_output=True, text=True, check=True).stdout
+        data = (subprocess.run(['debugfs', '-R', f'cat {path}', volume], capture_output=True, check=True).stdout
+                if 'Type: regular' in stat else None)
+        found[path] = (stat, data)
+    with open(raw, 'rb') as stream:
+        stream.seek(2048 * 512)
+        protected = hashlib.sha256(stream.read(2 * 2048 * 512)).hexdigest()
+    raw.unlink()
+    return found, protected
+
+
+def shutdown_status_cases():
+    """The diagnostic switch WL_WALK_SHUTDOWN_STATUS (walk.py's head)."""
+    import ast  # pylint: disable=import-outside-toplevel
+    def check(name, condition, detail=''):
+        if not condition:
+            raise SystemExit(f'walk-checks: FAIL {name} {detail}'.rstrip())
+        print(f'walk-checks: PASS {name}')
+    source = walk.SHUTDOWN_STATUS_SOURCE.read_bytes()
+    check('shutdown status: the drop-in shows status by unit name and leaves the log target to the journal',
+          b'\n[Manager]\nShowStatus=yes\nStatusUnitFormat=combined\nLogLevel=info\nLogTarget=journal-or-kmsg\n' in source
+          and source.endswith(b'LogTarget=journal-or-kmsg\n') and walk.SHUTDOWN_STATUS_DROPIN == DROPIN)
+    folder = Path(tempfile.mkdtemp(prefix='walk-status-', dir=ROOT / 'local/tmp'))
+    try:
+        bare = folder / 'tree'
+        (bare / 'etc/systemd/system/multi-user.target.wants').mkdir(parents=True)
+        (bare / 'usr/lib').mkdir(parents=True)
+        (bare / 'var/lib').mkdir(parents=True)
+        held = folder / 'tree-held'
+        shutil.copytree(bare, held, symlinks=True)
+        (held / 'etc/systemd/system.conf.d').mkdir()
+        (held / 'etc/systemd/system.conf.d/other.conf').write_text('[Manager]\n')
+        for name, environment in (('unset', None), ('empty', ''), ('0', '0')):
+            run = folder / f'off-{name}'
+            run.mkdir()
+            disk = private_disk(run, bare)
+            steps = flush_steps(disk, environment)
+            check(f'shutdown status off ({name}): exactly the steps of the walk before the switch',
+                  steps == FLUSH_STEPS, '\n'.join(steps))
+            files, _ = disk_files(disk, run, FLUSH_UNIT, '/etc/systemd/system.conf.d', DROPIN)
+            check(f'shutdown status off ({name}): the flush unit is there, the drop-in and its folder are not',
+                  'Type: regular' in files[FLUSH_UNIT][0] and 'Inode:' not in files[DROPIN][0]
+                  and 'Inode:' not in files['/etc/systemd/system.conf.d'][0])
+        for name, tree, extra in (('no folder', bare, MKDIR_STEPS), ('folder there', held, [])):
+            run = folder / ('on-' + name.replace(' ', '-'))
+            run.mkdir()
+            disk = private_disk(run, tree)
+            _, before = disk_files(disk, run)
+            steps = flush_steps(disk, '1')
+            wanted = (FLUSH_STEPS[:-1] + ['debugfs -R stat /etc/systemd/system.conf.d <volume>'] + extra
+                      + DROPIN_STEPS + FLUSH_STEPS[-1:])
+            check(f'shutdown status on ({name}): the steps of the walk before the switch, then the drop-in\'s alone',
+                  steps == wanted, '\n'.join(steps))
+            files, after = disk_files(disk, run, FLUSH_UNIT, '/etc/systemd/system.conf.d', DROPIN,
+                                      '/etc/systemd/system.conf.d/other.conf')
+            stat, data = files[DROPIN]
+            check(f'shutdown status on ({name}): the drop-in is on the disk, root-owned, 0644, the source\'s bytes',
+                  data == source and 'User:     0' in stat and 'Group:     0' in stat and 'Mode:  0644' in stat, stat[:300])
+            folder_stat = files['/etc/systemd/system.conf.d'][0]
+            check(f'shutdown status on ({name}): its folder is a directory, made root-owned 0755 only when there was none',
+                  'Type: directory' in folder_stat and (('User:     0' in folder_stat and 'Mode:  0755' in folder_stat)
+                                                        if extra else 'User:     0' not in folder_stat), folder_stat[:300])
+            check(f'shutdown status on ({name}): the flush unit is there too, the EFI and boot partitions are unchanged',
+                  'Type: regular' in files[FLUSH_UNIT][0] and before == after)
+            if not extra:
+                check('shutdown status on (folder there): a drop-in already there is left as it was',
+                      files['/etc/systemd/system.conf.d/other.conf'][1] == b'[Manager]\n')
+        run = folder / 'refused'
+        run.mkdir()
+        disk = private_disk(run, bare)
+        image = disk.read_bytes()
+        for value in ('yes', 'true', ' 1', '2'):
+            try:
+                steps = flush_steps(disk, value)
+                refused = False
+            except SystemExit as error:
+                steps, refused = [], 'WL_WALK_SHUTDOWN_STATUS' in str(error)
+            check(f'shutdown status {value!r}: refused before the disk is touched',
+                  refused and not steps and disk.read_bytes() == image
+                  and not Path(f'{disk}.flush-stage').exists() and not Path(f'{disk}.flush-token').exists())
+        # A power-off that did not end: the same failure line, switch on or off; on, the console's
+        # last lines are printed as well.
+        import contextlib  # pylint: disable=import-outside-toplevel
+        import io  # pylint: disable=import-outside-toplevel
+        class Ended:
+            POWEROFF_WAIT = walk.Boot.POWEROFF_WAIT
+        boot = Ended()
+        boot.log = run / 'serial.log'
+        boot.log.write_bytes(b'before the power-off\n' + STATUS_LINES.encode())
+        boot.run = run / 'disabled'
+        said = {}
+        for value in ('0', '1'):
+            os.environ['WL_WALK_SHUTDOWN_STATUS'] = value
+            printed = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(printed):
+                    walk.Boot.power_pending(boot, len('before the power-off\n'), 'the guest did not power itself off')
+            except AssertionError as error:
+                said[value] = (str(error), printed.getvalue())
+            finally:
+                os.environ.pop('WL_WALK_SHUTDOWN_STATUS', None)
+        check('shutdown status: a power-off that did not end fails with the same line, switch on or off',
+              set(said) == {'0', '1'} and said['0'][0] == said['1'][0] and said['0'][0].startswith(
+                  f'the guest did not power itself off within {walk.Boot.POWEROFF_WAIT} s'), str(said))
+        check('shutdown status: on, the console\'s last lines are printed, by the boot; off, nothing',
+              said['0'][1] == '' and 'disabled: shutdown status: [ OK ] Reached target poweroff.target' not in said['1'][1]
+              and 'disabled: shutdown status: [  OK  ] Reached target poweroff.target - System Power Off.' in said['1'][1]
+              and 'disabled: shutdown status: [*     ] A stop job is running for way-x.service' in said['1'][1]
+              and 'before the power-off' not in said['1'][1], said['1'][1] if said else '')
+        # Status lines on a console: no failure marker, no kernel line, no fault of the brand check.
+        console = run / 'console.log'
+        console.write_bytes(STATUS_LINES.encode())
+        judged = subprocess.run(['sh', str(ROOT / 'tools/judge-log.sh'), '--console', str(console)],
+                                capture_output=True, text=True)
+        check('shutdown status: the console judge finds no marker in systemd\'s status lines',
+              judged.returncode == 0, judged.stdout + judged.stderr)
+        sample = 'WayLinux 0.1 waylinux ttyS0\n\nwaylinux login: '
+        check('shutdown status: status lines add no fault to the serial brand check',
+              walk.serial_brand_faults(STATUS_LINES + sample) == walk.serial_brand_faults(sample))
+    finally:
+        shutil.rmtree(folder)
+    # No image build sees the drop-in: no tracked file outside tests/ and docs/ names it or the
+    # switch, and within tests/ only the walks and this test do. The walk writes it in one place,
+    # behind the switch, inside the private disk's installer.
+    names = ('shutdown-status.conf', 'WL_WALK_SHUTDOWN_STATUS', 'way-walk-shutdown-status', 'SHUTDOWN_STATUS_')
+    listed = subprocess.run(['git', '-C', str(ROOT), 'ls-files', '-z'], capture_output=True, check=True).stdout
+    naming = sorted(name for name in listed.decode().split('\0') if name and (ROOT / name).is_file()
+                    and any(word.encode() in (ROOT / name).read_bytes() for word in names))
+    allowed = {'tests/way-image/walk.py', 'tests/way-image/walk_checks_test.py', 'tests/way-image/shutdown-status.conf',
+               'tests/way-secureboot/walk.py'}
+    check('shutdown status: no file outside tests/ and docs/ names the drop-in or the switch',
+          all(name.startswith('docs/') or name in allowed for name in naming) and set(naming) >= allowed - {
+              'tests/way-image/shutdown-status.conf'}, str(naming))
+    tree = ast.parse((ROOT / 'tests/way-image/walk.py').read_text())
+    callers = sorted({function.name for function in ast.walk(tree) if isinstance(function, ast.FunctionDef)
+                      for node in ast.walk(function) if isinstance(node, ast.Call)
+                      and isinstance(node.func, ast.Name) and node.func.id == 'install_shutdown_status'})
+    installer = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'install_flush_at_stop')
+    guarded = [node for node in ast.walk(installer) if isinstance(node, ast.If)
+               and isinstance(node.test, ast.Name) and node.test.id == 'status'
+               and any(isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                       and call.func.id == 'install_shutdown_status' for call in ast.walk(node))]
+    check('shutdown status: the walk writes the drop-in only from the private disk\'s installer, behind the switch',
+          callers == ['install_flush_at_stop'] and len(guarded) == 1, str(callers))
 
 if __name__ == '__main__':
     main()

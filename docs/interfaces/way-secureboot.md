@@ -211,6 +211,35 @@ them in the outside walk log; they are copied from the one journal export the
 judge reads, not asked for again, and the judge's verdict on them is the one that
 counts. The enrolment and quote tests still run on their own disks.
 
+### Shutdown status (a diagnosis, off by default)
+
+The installed image boots with `quiet`, so systemd shows only errors on its console, and a
+walk's journal, read from the disk after the power-off, ends where the journal last reached
+the disk: a shutdown that never ends names none of its units. `WL_WALK_SHUTDOWN_STATUS=1`
+(for `tests/way-secureboot/run.sh`, and for every walk that installs through
+`tests/way-image/walk.py`'s `install()`: the image and agentic walks too) adds one more
+test-only file to each private installed disk, through the same installer as the shutdown
+flush unit and under the same partition check: the systemd manager drop-in
+`tests/way-image/shutdown-status.conf`, written root-owned and 0644 as
+`/etc/systemd/system.conf.d/way-walk-shutdown-status.conf` (its folder is made, root-owned,
+0755, only when the root has none) and read back byte for byte. It sets `ShowStatus=yes`
+and `StatusUnitFormat=combined`, so the serial console shows each unit the boot starts and
+the shutdown stops, by name, and the job a shutdown still waits on after 5 s. `LogLevel`
+and `LogTarget` stay systemd's defaults on purpose: the walk reads systemd's own records from
+the journal (the start counts of `way-w1-harmless`), which `LogTarget=console` would take
+out of it. When a power-off does not end, the walk also prints the console's last 40 lines
+in its log (`<boot>: shutdown status: ...`).
+
+What does not change: the power-off limit (60 s), every check, every verdict and the failure
+line (a line of systemd's that names the flush unit is quoted in it, as with any console);
+the medium, which is only read; and the image builds, which never read the drop-in (no file
+outside `tests/` and `docs/` names it, `tests/way-image/walk_checks_test.py`). With the switch
+unset, empty or `0` the private disk gets exactly the debugfs steps it got before the switch
+existed (the same test, against a fixed list), and any other value is refused before the disk
+is touched. Status lines start with `[` or spaces and carry no kernel time stamp, so the
+console judge's failure markers and kernel lines, and the brand check before the first login,
+read them as program text; the switch accepts no other console lines.
+
 It also waits briefly for the required restart/refusal journal record: completion
 of a systemd job can precede journald draining that unit's stdout.
 No test service or diagnostic payload is installed in the

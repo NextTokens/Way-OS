@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Reuse every image walk assertion, changing only virtual firmware and TPM."""
+"""Reuse every image walk assertion, changing only virtual firmware and TPM.
+
+WL_WALK_SHUTDOWN_STATUS=1 (a diagnosis, off by default) adds the test-only systemd status drop-in
+to the walk's private installed disks only (tests/way-image/walk.py, install_flush_at_stop;
+docs/interfaces/way-secureboot.md, "Shutdown status"); the power-off limit and the verdict are the same.
+"""
 import importlib.util
 import json
 import os

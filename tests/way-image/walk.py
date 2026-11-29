@@ -4,6 +4,14 @@
 
 The private installed disk gets one test-only root probe unit for live kiosk
 introspection; the product medium and its kiosk units remain unchanged.
+
+WL_WALK_SHUTDOWN_STATUS=1 (a diagnosis; unset, empty or 0 is off, any other value is refused):
+every private installed disk this walk makes (install(), through install_flush_at_stop) also gets
+the test-only manager drop-in tests/way-image/shutdown-status.conf at SHUTDOWN_STATUS_DROPIN, so
+that systemd shows its status (each unit it starts and stops, by name, and the job a shutdown
+waits on) on the serial console. Off, the private disk gets exactly what it gets without the
+switch. Neither way does the medium, or any image build, see the drop-in; the power-off limit
+and every verdict are the same (docs/interfaces/way-secureboot.md, "Shutdown status").
 """
 import base64
 import hashlib
@@ -975,6 +983,10 @@ class Boot:
         """The failure line of a power-off that did not end, with what the console shows of the
         shutdown flush unit (flush_unit_detail)."""
         detail = flush_unit_detail(self.log.read_bytes()[start:].decode(errors='replace'))
+        if shutdown_status_on():
+            # The diagnosis's own print (the switch at the module's head); the failure is the same.
+            for line in shutdown_status_tail(self.log.read_bytes()[start:].decode(errors='replace')):
+                print(f'{self.run.name}: shutdown status: {line}', flush=True)
         raise AssertionError(f'{what} within {self.POWEROFF_WAIT} s{detail}')
 
     def poweroff(self):
@@ -1132,6 +1144,52 @@ def install(medium, target):
     install_flush_at_stop(target)
 
 
+# The diagnostic switch (the module's head): the drop-in's source and its place on the private disk.
+SHUTDOWN_STATUS_SOURCE = ROOT / 'tests/way-image/shutdown-status.conf'
+SHUTDOWN_STATUS_DIR = '/etc/systemd/system.conf.d'
+SHUTDOWN_STATUS_DROPIN = SHUTDOWN_STATUS_DIR + '/way-walk-shutdown-status.conf'
+
+
+def shutdown_status_on():
+    """WL_WALK_SHUTDOWN_STATUS: '1' on; unset, '' or '0' off; any other value is refused."""
+    value = os.environ.get('WL_WALK_SHUTDOWN_STATUS', '')
+    if value not in ('', '0', '1'):
+        raise SystemExit(f'walk: WL_WALK_SHUTDOWN_STATUS is 1 (on) or 0 or unset (off), not {value!r}')
+    return value == '1'
+
+
+def install_shutdown_status(debugfs, volume):
+    """Write the test-only manager drop-in (SHUTDOWN_STATUS_SOURCE) into the private disk's root
+    volume, root-owned and 0644, making its folder (root-owned, 0755) only when the root has none,
+    and read both back: the drop-in must be there with exactly the source's bytes."""
+    def stat(path):
+        return subprocess.run([str(debugfs), '-R', f'stat {path}', volume], capture_output=True, text=True, check=True)
+    commands = []
+    if 'Inode:' not in stat(SHUTDOWN_STATUS_DIR).stdout:
+        commands += [f'mkdir {SHUTDOWN_STATUS_DIR}', f'sif {SHUTDOWN_STATUS_DIR} uid 0',
+                     f'sif {SHUTDOWN_STATUS_DIR} gid 0', f'sif {SHUTDOWN_STATUS_DIR} mode 040755']
+    commands += [f'write {SHUTDOWN_STATUS_SOURCE} {SHUTDOWN_STATUS_DROPIN}',
+                 f'sif {SHUTDOWN_STATUS_DROPIN} uid 0', f'sif {SHUTDOWN_STATUS_DROPIN} gid 0',
+                 f'sif {SHUTDOWN_STATUS_DROPIN} mode 0100644']
+    for command in commands:
+        subprocess.run([str(debugfs), '-w', '-R', command, volume], check=True, capture_output=True)
+    folder = stat(SHUTDOWN_STATUS_DIR).stdout
+    assert 'Inode:' in folder and 'Type: directory' in folder, (SHUTDOWN_STATUS_DIR, folder[:300])
+    result = stat(SHUTDOWN_STATUS_DROPIN).stdout
+    assert 'Inode:' in result and 'User:     0' in result and 'Group:     0' in result \
+        and 'Mode:  0644' in result, (SHUTDOWN_STATUS_DROPIN, result[:300])
+    written = subprocess.run([str(debugfs), '-R', f'cat {SHUTDOWN_STATUS_DROPIN}', volume],
+                             capture_output=True, check=True).stdout
+    assert written == SHUTDOWN_STATUS_SOURCE.read_bytes(), f'{SHUTDOWN_STATUS_DROPIN} is not the source\'s bytes'
+
+
+def shutdown_status_tail(console, count=40):
+    """The console's last `count` lines with text (escape sequences and carriage returns taken
+    out): what systemd's status showed last, for the run's log of a power-off that did not end."""
+    lines = [line.strip() for line in Boot.clean(console).replace('\r', '\n').splitlines()]
+    return [line for line in lines if line][-count:]
+
+
 def install_flush_at_stop(disk):
     """Write the test-only unit tests/way-image/flush-at-stop.service, its script and a token of
     this disk into the private installed disk (root-owned, as debugfs would otherwise give them the
@@ -1140,6 +1198,7 @@ def install_flush_at_stop(disk):
     remove the profile way-walk-flush-<token>, an audited refusal, so that copies dropped up to
     then are said in the boot's journal. The token is kept beside the disk (flush_token_of);
     desktop_poweroff() requires the record in the export. A fresh disk, a fresh token."""
+    status = shutdown_status_on()
     token = secrets.token_hex(8)
     work = Path(f'{disk}.flush-stage')
     shutil.rmtree(work, ignore_errors=True)
@@ -1171,6 +1230,8 @@ def install_flush_at_stop(disk):
         for path in ('/usr/lib/way-image-test/flush-at-stop.sh', unit, link, '/var/lib/way-image-test/flush-token'):
             result = subprocess.run([str(debugfs), '-R', f'stat {path}', volume], capture_output=True, text=True, check=True)
             assert 'Inode:' in result.stdout and ('User:     0' in result.stdout or path == link), (path, result.stdout[:300])
+        if status:
+            install_shutdown_status(debugfs, volume)
         if disk_layout(raw) != layout or any(partition_digest(raw, layout[name]) != protected[name]
                                              for name in protected):
             raise ValueError('the shutdown flush unit changed a boot or EFI partition')
@@ -1178,6 +1239,9 @@ def install_flush_at_stop(disk):
         os.replace(work / 'disk.qcow2', disk)
         Path(f'{disk}.flush-token').write_text(token + '\n')
         print('way-image private disk: test-only shutdown flush of the rate limiter installed', flush=True)
+        if status:
+            print('way-image private disk: test-only shutdown status drop-in installed '
+                  f'({SHUTDOWN_STATUS_DROPIN}, WL_WALK_SHUTDOWN_STATUS=1)', flush=True)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

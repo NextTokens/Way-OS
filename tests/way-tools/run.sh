@@ -4278,7 +4278,7 @@ fi
 expect 0 "$status" "source bundle verifier and notices builder${source_note} (tests/way-sources/selftest.py, exit status)"
 
 status=0
-python3 -I -B "$HERE/tests/way-sbom/selftest.py" > "$SCRATCH/sbom-test.out" 2>&1 || status=$?
+WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -I -B "$HERE/tests/way-sbom/selftest.py" > "$SCRATCH/sbom-test.out" 2>&1 || status=$?
 grep '^test_' "$SCRATCH/sbom-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "offline SPDX image inventory and verifier (tests/way-sbom/selftest.py, exit status)"
 

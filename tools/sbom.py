@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 sys.path.append(str(Path(__file__).resolve().parent))
@@ -80,6 +81,10 @@ def manifest(data):
          'not a Debian image manifest')
     need(re.fullmatch(r'20[0-9]{6}T[0-9]{6}Z', fields.get('archive_snapshot', '')),
          'image snapshot missing')
+    need(re.fullmatch(r'[0-9a-f]{40}', fields.get('kernel_commit', '')) and
+         ATOM.fullmatch(fields.get('kernel_release', '')) and
+         re.fullmatch(r'[0-9a-f]{40}', fields.get('outer_commit', '')),
+         'image build identity missing')
     return fields
 
 
@@ -97,6 +102,13 @@ def staged_programs(data):
              'invalid or duplicate image program manifest row')
         result[path] = match[1]
     return result
+
+
+def manifest_digest(data, path):
+    rows = [match[1] for line in data.decode('utf-8').splitlines()
+            if (match := MANIFEST_FILE.fullmatch(line)) and match[2] == path]
+    need(len(rows) == 1, f'image manifest lacks exactly one {path} row')
+    return rows[0]
 
 
 def pinned_indexes(data):
@@ -143,8 +155,9 @@ def sealed_indexes(data, snapshot, count, expected):
             fields[key] = value
         else:
             raise Refusal('malformed archive record')
-    need(fields.get('snapshot') == snapshot and fields.get('packages') == str(count)
-         and recorded == expected, 'image sealed indexes differ from pins')
+    need(fields.get('snapshot') == snapshot, 'image sealed snapshot differs from pins')
+    need(fields.get('packages') == str(count), 'image sealed package count differs from installed database')
+    need(recorded == expected, 'image sealed indexes differ from pins')
     return own
 
 
@@ -171,18 +184,39 @@ def source_index(data):
 def policy_paths(data):
     policy = configparser.ConfigParser(interpolation=None, strict=True)
     policy.read_string(data.decode('utf-8'))
-    standard, agentic, recipes = set(), set(), {}
+    standard, agentic, recipes, built = set(), set(), {}, {}
     for section in policy.sections():
         path = policy.get(section, 'path')
         recipe = policy.get(section, 'recipe')
+        build_path = policy.get(section, 'built')
         need(re.fullmatch(r'/[A-Za-z0-9._+/-]+', path) is not None and
-             '..' not in path.split('/') and recipe in SOURCE_DIR, 'program policy row')
+             '..' not in path.split('/') and recipe in SOURCE_DIR and
+             re.fullmatch(r'[A-Za-z0-9._+/-]+', build_path) is not None and
+             '..' not in build_path.split('/'), 'program policy row')
         target = agentic if recipe == 'agentic' else standard
         need(path not in standard and path not in agentic, 'duplicate program policy path')
         target.add(path)
         recipes[path] = recipe
+        built[path] = build_path.rsplit('/', 1)[-1]
     need(standard, 'program policy empty')
-    return standard, agentic, recipes
+    return standard, agentic, recipes, built
+
+
+def inventory_licenses():
+    rows = read(ROOT / 'docs/LICENSING.md', 1024 * 1024).decode('utf-8').splitlines()
+    def row(prefix, expression):
+        matches = [re.search(expression, line.split('|')[2]) for line in rows
+                   if line.startswith(prefix) and len(line.split('|')) >= 4]
+        need(len(matches) == 1 and matches[0] is not None,
+             f'licence inventory row missing: {prefix}')
+        return matches[0][1]
+    brand_rows = [line for line in rows if line.startswith('| `brand/`:')]
+    need(len(brand_rows) == 1 and 'LicenseRef-waylinux-brand-proposed' in brand_rows[0]
+         and 'terms are not settled' in brand_rows[0], 'brand licence inventory row missing')
+    return dict(kernel=row('| Linux base and this project', r'Kernel as a whole (GPL-[0-9.]+-only)'),
+                program=row('| `services/`, `desktop/`', r'(GPL-[0-9.]+-or-later) for separate'),
+                base=row('| `brand/`:', r'`waylinux-base-files` package \(the identity files\): (GPL-[0-9.]+-or-later)'),
+                interface=row('| The interface headers of the services:', r'(Apache-[0-9.]+),'))
 
 
 def image_inputs(image):
@@ -192,8 +226,8 @@ def image_inputs(image):
     spec.loader.exec_module(module)
     reader = module.load_reader()
     scratch = reader.scratch_dir()
-    info = json.loads(__import__('subprocess').check_output(
-        ['qemu-img', 'info', '--output=json', str(image)]))
+    info = json.loads(subprocess.check_output(
+        ['qemu-img', 'info', '--output=json', str(image)], timeout=30))
     need(info.get('format') == 'qcow2' and not info.get('backing-filename'),
          'image must be standalone qcow2')
     partitions, _ = module.gpt(reader, image, scratch, info['virtual-size'])
@@ -207,7 +241,18 @@ def image_inputs(image):
         for name in INPUTS:
             need(name in tree.files and tree.files[name].size <= LIMIT,
                  f'image metadata absent or oversized: {name}')
-        return {name: tree.read(name, LIMIT) for name in INPUTS}
+        data = {name: tree.read(name, LIMIT) for name in INPUTS}
+        fields = manifest(data['etc/way/image-manifest'])
+        release = fields['kernel_release']
+        boot = f'boot/vmlinuz-{release}'
+        modules = f'usr/lib/modules/{release}/'
+        need(boot in tree.files and
+             hashlib.sha256(tree.read(boot)).hexdigest() ==
+             manifest_digest(data['etc/way/image-manifest'], 'kernel/bzImage'),
+             'image kernel differs from manifest')
+        need(any(path.startswith(modules) for path in tree.files),
+             'image kernel modules directory absent')
+        return data, set(tree.files)
 
 
 INPUTS = ('var/lib/dpkg/status', 'etc/way/distribution-packages',
@@ -217,12 +262,14 @@ INPUTS = ('var/lib/dpkg/status', 'etc/way/distribution-packages',
 def inputs(args):
     if args.image:
         return image_inputs(args.image)
-    return {name: read(args.metadata_dir / name) for name in INPUTS}
+    return {name: read(args.metadata_dir / name) for name in INPUTS}, None
 
 
 def components(args):
-    data = inputs(args)
+    data, image_files = inputs(args)
     image_manifest = manifest(data['etc/way/image-manifest'])
+    kernel_digest = manifest_digest(data['etc/way/image-manifest'], 'kernel/bzImage')
+    licenses = inventory_licenses()
     snapshot, expected_indexes = pinned_indexes(read(args.pins, 8192))
     need(image_manifest['archive_snapshot'] == snapshot, 'image snapshot differs from pins')
     recorded = {}
@@ -256,15 +303,27 @@ def components(args):
              match[2] not in programs, 'guest-built program row')
         programs[match[2]] = match[1]
     need(programs, 'guest-built programs absent')
-    standard, agentic, recipes = policy_paths(read(args.programs_policy, 1024 * 1024))
+    standard, agentic, recipes, built = policy_paths(read(args.programs_policy, 1024 * 1024))
+    staged = staged_programs(data['etc/way/image-manifest'])
+    staged_names = {path.rsplit('/', 1)[-1] for path in staged}
+    active = standard | (agentic if set(programs) & agentic or
+                         any(built[path] in staged_names for path in agentic) else set())
+    expected_guest = {path for path in active if built[path] not in staged_names}
+    need(expected_guest <= set(programs),
+         'guest-built record lacks programs required by image policy: ' +
+         ', '.join(sorted(expected_guest - set(programs))))
     if args.strict_policy:
-        need(set(programs) in (standard, standard | agentic),
+        need(set(programs) == expected_guest,
              'guest-built programs differ from image policy')
-    guest_names = {path.rsplit('/', 1)[-1] for path in programs}
-    for path, digest in staged_programs(data['etc/way/image-manifest']).items():
-        if path.rsplit('/', 1)[-1] not in guest_names:
-            programs[path] = digest
-    recipe_by_name = {path.rsplit('/', 1)[-1]: recipe for path, recipe in recipes.items()}
+    if image_files is not None:
+        need(all(path.lstrip('/') in image_files for path in expected_guest),
+             'image lacks a policy program recorded as guest-built')
+        need(all(path.lstrip('/') in image_files for path in programs),
+             'image lacks a recorded guest-built program')
+    programs.update(staged)
+    recipe_by_build = {built[path]: recipes[path] for path in active}
+    installed_by_build = {built[path]: path.rsplit('/', 1)[-1] for path in active}
+    installed_path_by_build = {built[path]: path for path in active}
     packages = []
     for name, item in sorted(installed.items()):
         source, source_version = source_pair(item)
@@ -273,7 +332,7 @@ def components(args):
             need(refs and {(row[0], row[1]) for row in refs} == {(source, source_version)},
                  f'package lacks matching pinned source row: {name}')
         notice = f'usr/share/doc/{name}/copyright'
-        license_id = 'GPL-3.0-or-later' if name == 'waylinux-base-files' else 'NOASSERTION'
+        license_id = licenses['base'] if name == 'waylinux-base-files' else 'NOASSERTION'
         source_info = (f'Debian source {source} {source_version}; snapshot {snapshot}; '
                        f'notice {notice}')
         if name in own:
@@ -292,40 +351,84 @@ def components(args):
             packages[-1]['licenseComments'] = ('Licence not settled; see docs/LICENSING.md and '
                                                'LICENSES/other/LicenseRef-waylinux-brand-proposed')
     for path, digest in sorted(programs.items()):
+        build_name = path.rsplit('/', 1)[-1]
+        name = installed_by_build.get(build_name, build_name) if not path.startswith('/') else build_name
         if path.startswith('bin/'):
-            name = path.rsplit('/', 1)[-1]
-            source_dir = ('services/tools/' if name == 'way-agent-run' else
-                          'image/' if name == 'way-ai-setup-client' else
-                          SOURCE_DIR.get(recipe_by_name.get(name), ''))
+            source_dir = ('services/tools/' if build_name == 'way-agent-run' else
+                          'tests/way-audit/verify/' if build_name == 'way-audit-verify' else
+                          'image/' if build_name == 'way-ai-setup-client' else
+                          SOURCE_DIR.get(recipe_by_build.get(build_name), ''))
         elif path == 'prompt/pam_way_rights.so':
             source_dir = 'desktop/prompt/'
         else:
             source_dir = SOURCE_DIR.get(recipes.get(path), '')
         packages.append(dict(SPDXID=f'SPDXRef-Program-{len(packages)+1}',
-                             name=path.rsplit('/', 1)[-1], versionInfo=image_manifest.get('outer_commit', 'NOASSERTION'),
+                             name=name, versionInfo=image_manifest['outer_commit'],
                              filesAnalyzed=False, downloadLocation='NOASSERTION',
-                             licenseConcluded='NOASSERTION', licenseDeclared='GPL-3.0-or-later',
+                             licenseConcluded='NOASSERTION', licenseDeclared=licenses['program'],
                              copyrightText='NOASSERTION',
                              checksums=[dict(algorithm='SHA256', checksumValue=digest)],
                              sourceInfo=f'Project source sources-project.tar.zst:project/{source_dir}; '
-                                        f'notice NOTICE; docs/LICENSING.md; image program {path}'))
-    return packages, data
+                                        f'notice NOTICE; docs/LICENSING.md; image program {path}' +
+                                        (f'; installed path {installed_path_by_build[build_name]}'
+                                         if build_name in installed_path_by_build else '')))
+        if name in ('wayllm-broker', 'way-askd', 'ai'):
+            packages[-1]['licenseComments'] = (
+                f'Includes {licenses["interface"]} interface header services/broker/protocol.h; '
+                'see docs/LICENSING.md and NOTICE')
+    release = image_manifest['kernel_release']
+    kernel = dict(SPDXID='SPDXRef-Project-Kernel', name='linux', versionInfo=release,
+                  filesAnalyzed=False, downloadLocation='NOASSERTION',
+                  licenseConcluded='NOASSERTION', licenseDeclared=licenses['kernel'],
+                  copyrightText='NOASSERTION',
+                  checksums=[dict(algorithm='SHA256', checksumValue=kernel_digest)],
+                  sourceInfo=('Project kernel source kernel/series/; '
+                              f'kernel commit {image_manifest["kernel_commit"]}; '
+                              f'image path /boot/vmlinuz-{release}; notice NOTICE; docs/LICENSING.md'))
+    modules = dict(SPDXID='SPDXRef-Project-Kernel-Modules', name='linux-modules',
+                   versionInfo=release, filesAnalyzed=False,
+                   downloadLocation='NOASSERTION', licenseConcluded='NOASSERTION',
+                   licenseDeclared=licenses['kernel'], copyrightText='NOASSERTION',
+                   sourceInfo=(f'Kernel module subtree /usr/lib/modules/{release}/; '
+                               f'kernel commit {image_manifest["kernel_commit"]}; '
+                               'source kernel/series/; notice NOTICE; docs/LICENSING.md'))
+    packages.extend((kernel, modules))
+    image_package = dict(SPDXID='SPDXRef-Preview-Image', name='way-os-preview-image',
+                         versionInfo=image_manifest['outer_commit'], filesAnalyzed=False,
+                         downloadLocation='NOASSERTION', licenseConcluded='NOASSERTION',
+                         licenseDeclared='NOASSERTION', copyrightText='NOASSERTION',
+                         sourceInfo=('Preview image assembled by image/build.sh; '
+                                     'identity etc/way/image-manifest; notice NOTICE; docs/LICENSING.md'))
+    if args.image:
+        digest = hashlib.sha256()
+        with args.image.open('rb') as stream:
+            for chunk in iter(lambda: stream.read(8 * 1024 * 1024), b''):
+                digest.update(chunk)
+        image_package['checksums'] = [dict(algorithm='SHA256', checksumValue=digest.hexdigest())]
+    return image_package, packages
 
 
 def document(args):
-    packages, data = components(args)
+    image_package, components_list = components(args)
+    packages = [image_package, *components_list]
     epoch = args.epoch
     need(epoch is not None and epoch >= 0, 'SOURCE_DATE_EPOCH required')
     created = datetime.fromtimestamp(epoch, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-    digest = hashlib.sha256(json.dumps([packages, created], sort_keys=True).encode()).hexdigest()
+    digest = hashlib.sha256(json.dumps(packages, sort_keys=True).encode()).hexdigest()
     return dict(spdxVersion='SPDX-2.3', dataLicense='CC0-1.0', SPDXID='SPDXRef-DOCUMENT',
                 name='Way-OS Debian preview image',
                 documentNamespace=f'https://spdx.org/spdxdocs/way-os-preview-{digest}',
-                creationInfo=dict(created=created, creators=['Tool: way-sbom']),
+                creationInfo=dict(created=created, creators=['Tool: way-sbom-2.0']),
                 packages=packages,
                 relationships=[dict(spdxElementId='SPDXRef-DOCUMENT',
-                                    relationshipType='DESCRIBES', relatedSpdxElement=p['SPDXID'])
-                               for p in packages])
+                                    relationshipType='DESCRIBES',
+                                    relatedSpdxElement=image_package['SPDXID'])] +
+                              [dict(spdxElementId=image_package['SPDXID'],
+                                    relationshipType='CONTAINS', relatedSpdxElement=p['SPDXID'])
+                               for p in components_list] +
+                              [dict(spdxElementId='SPDXRef-Project-Kernel',
+                                    relationshipType='CONTAINS',
+                                    relatedSpdxElement='SPDXRef-Project-Kernel-Modules')])
 
 
 def encoded(args):
@@ -354,7 +457,8 @@ def main():
         else:
             need(read(args.output, 64 * 1024 * 1024) == result,
                  'SBOM differs from complete image inventory')
-    except (Refusal, OSError, UnicodeError, OverflowError, configparser.Error) as error:
+    except (Refusal, OSError, UnicodeError, OverflowError, configparser.Error,
+            subprocess.TimeoutExpired, subprocess.CalledProcessError, KeyError) as error:
         print(f'way-sbom: refused: {error}', file=sys.stderr)
         return 1
     print(f'way-sbom: {args.command} passed')

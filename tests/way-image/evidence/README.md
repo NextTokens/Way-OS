@@ -29,8 +29,11 @@ name to the check of run names. The walk takes more pictures, which stay in its 
   at the top ("Your private phrase: ...", the walk's own throwaway phrase), the card, and the four
   advice lines at the bottom. In `06-armed.png` the noun is typed and APPROVE is armed; the line
   under the buttons still holds the refusal of a wrong noun the walk tried before it.
-- The terminal title and prompt read `wayuser@waylinux`: the test image's synthetic account and
-  its own host name.
+- The login screen, the terminal title and the prompt show only the test guest's own synthetic
+  names: the account `wayuser`, the guest host name `waylinux` and, in `03-terminal.png`, the
+  path of a file in that account's home folder in the guest (`terminal-witness`, which the walk
+  writes and reads back). No name, path or other data of the development machine or of any
+  person is shown.
 
 No picture here shows the attention screen. Today's walks read these lines on screen, but not all of
 them in each: `tests/way-image/walk.py` reads the private phrase and the four advice lines on the

@@ -1,0 +1,1 @@
+PASS installed Ask Bar exact action, system and user loop workers, device access table, isolated card (both kiosks live-checked), confined requester, TPM audit

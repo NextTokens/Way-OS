@@ -87,7 +87,7 @@ tests/way-tools/boot-names.py	rustup	1	mention	B10	fixture
 tests/way-tools/ci_workflow_test.py	apt	5	mention	ci	fixture
 tests/way-tools/ci_workflow_test.py	apt-get	9	mention	ci	fixture
 tests/way-tools/ci_workflow_test.py	cargo	3	mention	ci	fixture
-tests/way-tools/ci_workflow_test.py	curl	11	mention	ci	fixture
+tests/way-tools/ci_workflow_test.py	curl	12	mention	ci	fixture
 tests/way-tools/ci_workflow_test.py	docker	7	mention	ci	fixture
 tests/way-tools/ci_workflow_test.py	pip	3	mention	ci	fixture
 tests/way-tools/ci_workflow_test.py	rustup	8	mention	ci	fixture

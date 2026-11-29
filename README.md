@@ -194,8 +194,10 @@ commit its header names. `python3 -B tools/check-workflows.py` refuses a job out
 container, an Ubuntu or unpinned image, an active workflow without the digest, any other workflow
 file or any trigger but `workflow_dispatch` while the digest is the placeholder, rustup, an APT or
 download command in a step, any step command it does not list by its exact text (it fails closed:
-a new check needs a reviewed line in the checker), any action but that one checkout, and any use
-of secrets. These host tests need the tool root or more and are not in the workflow
+a new check needs a reviewed line in the checker), any environment but the exact pairs it lists
+(none in a step or the container), any `${{ }}` expression, any key it does not list (services,
+outputs, conditions, step shells, job defaults, container volumes), any action but that one
+checkout, and any use of secrets. These host tests need the tool root or more and are not in the workflow
 yet:
 
 | Host test | What it needs |

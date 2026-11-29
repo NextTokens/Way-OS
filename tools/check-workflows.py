@@ -35,7 +35,13 @@ YAML reader), then refuses:
   ALLOWED_HEADER (below), or that names allowed actions on any other line, or that uses any
   action but ALLOWED_ACTION: activation adds no action;
 - FAIL CLOSED: a step command that is not, by its exact text, setup, own, or run with one of
-  RUN_COMMANDS (below); the program and secrets words are a second layer, not the boundary.
+  RUN_COMMANDS (below); the program and secrets words are a second layer, not the boundary;
+- FAIL CLOSED on what could change what a listed command does: an environment other than
+  exactly WORKFLOW_ENV (the workflow's) and JOB_ENV (a job's, or none), and any step or
+  container environment (BASH_ENV, PATH, ...); defaults other than the exact shell and folder;
+  a step working-directory other than the bootstrap checkout's or "."; container volumes or
+  options beyond --device /dev/kvm; services, outputs, matrices, conditions, step shells and
+  every other key not listed; a ${{ }} expression in any value.
 
 Prints one line per fault and a last line PASS or FAIL; exit 0 or 1 (2 for a usage fault).
 """
@@ -53,12 +59,21 @@ ACTION = re.compile(r'^(?P<name>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@(?P<ref>[^\s]+)
 COMMIT = re.compile(r'^[0-9a-f]{40}$')
 ALLOWED_ACTIONS = {'actions/checkout'}
 ALLOWED_OPTIONS = {'--device /dev/kvm'}
-TOP_KEYS = {'name', 'on', 'permissions', 'env', 'defaults', 'jobs', 'concurrency'}
-JOB_KEYS = {'name', 'runs-on', 'timeout-minutes', 'env', 'container', 'steps', 'permissions',
-            'defaults', 'needs', 'if', 'strategy', 'concurrency'}
-STEP_KEYS = {'name', 'uses', 'with', 'run', 'working-directory', 'env', 'if', 'timeout-minutes',
-             'id', 'continue-on-error'}
-CONTAINER_KEYS = {'image', 'options', 'env'}
+# FAIL CLOSED on everything that can change what a listed command does: only these keys, and
+# the environment exactly as below. No step env, no container env or volumes, no services,
+# outputs, matrices, conditions, step shells or job defaults; no ${{ }} expression in any value.
+TOP_KEYS = {'name', 'on', 'permissions', 'env', 'defaults', 'jobs'}
+JOB_KEYS = {'name', 'runs-on', 'timeout-minutes', 'env', 'container', 'steps'}
+STEP_KEYS = {'name', 'uses', 'with', 'run', 'working-directory'}
+CONTAINER_KEYS = {'image', 'options'}
+# The workflow's environment, exactly; a job's is absent or exactly the placeholder Git identity
+# the kernel tree's commits need (tools/check-series.sh).
+WORKFLOW_ENV = {'WL_CI_CONTAINER': '1', 'PYTHONDONTWRITEBYTECODE': '1'}
+JOB_ENV = {'GIT_AUTHOR_NAME': 'waylinux-ci', 'GIT_AUTHOR_EMAIL': 'ci@waylinux.invalid',
+           'GIT_COMMITTER_NAME': 'waylinux-ci', 'GIT_COMMITTER_EMAIL': 'ci@waylinux.invalid'}
+STEP_DIRECTORIES = {None, '.ci-bootstrap', '.'}
+CHECKOUT_DEPTHS = {None, '0'}
+TOP_PERMISSIONS = {'contents': 'read'}
 SHELL = 'sh -eu {0}'
 SETUP = 'sh tools/ci/container.sh setup'
 OWN = 'sh tree/tools/ci/container.sh own tree'
@@ -368,6 +383,14 @@ def check_workflow(name, text):
     for value in values(data):
         if isinstance(value, str) and FORBIDDEN_TEXT.search(value):
             faults.append(f'{name}: {FORBIDDEN_TEXT.search(value).group(0)!r} in {value.strip()[:80]!r}')
+        if isinstance(value, str) and '${{' in value:
+            faults.append(f'{name}: an expression (${{{{ }}}}) in {value.strip()[:80]!r}: none is taken')
+    if data.get('env') != WORKFLOW_ENV:
+        faults.append(f'{name}: the workflow env must be exactly {WORKFLOW_ENV}')
+    if data.get('permissions') != TOP_PERMISSIONS:
+        faults.append(f'{name}: the permissions must be exactly {TOP_PERMISSIONS}')
+    if data.get('defaults') != {'run': {'shell': SHELL, 'working-directory': TREE}}:
+        faults.append(f'{name}: defaults must be exactly run: shell {SHELL!r}, working-directory {TREE}')
     on = triggers(data.get('on'))
     if not on:
         faults.append(f'{name}: no trigger')
@@ -410,8 +433,10 @@ def check_workflow(name, text):
         for key in set(job) - JOB_KEYS:
             faults.append(f'{where}: key {key!r} is not taken (a reusable workflow, services, ...)')
         check_permissions(job.get('permissions'), where, faults)
-        if job.get('defaults') is not None:
-            faults.append(f'{where}: defaults of its own')
+        if job.get('env') is not None and job.get('env') != JOB_ENV:
+            faults.append(f'{where}: a job env must be absent or exactly {JOB_ENV}')
+        if not re.fullmatch(r'[0-9]{1,3}', str(job.get('timeout-minutes', '0'))):
+            faults.append(f'{where}: timeout-minutes is not a number')
         runner = job.get('runs-on')
         if not isinstance(runner, str) or not RUNNER.match(runner):
             faults.append(f'{where}: runs-on {runner!r} is not a versioned hosted runner (ubuntu-YY.MM)')
@@ -467,6 +492,10 @@ def check_workflow(name, text):
                     options = options if isinstance(options, dict) else {}
                 for key in set(options) - {'path', 'persist-credentials', 'fetch-depth'}:
                     faults.append(f'{here}: checkout option {key!r} is not taken')
+                if options.get('fetch-depth') not in CHECKOUT_DEPTHS:
+                    faults.append(f'{here}: checkout fetch-depth {options.get("fetch-depth")!r} is not taken')
+                if 'working-directory' in step:
+                    faults.append(f'{here}: a checkout with a working-directory')
                 path = options.get('path')
                 if stage == 'start' and path == BOOTSTRAP:
                     stage = 'bootstrap'
@@ -481,6 +510,8 @@ def check_workflow(name, text):
                 faults.append(f'{here}: run is not text')
                 continue
             directory = step.get('working-directory')
+            if directory not in STEP_DIRECTORIES:
+                faults.append(f'{here}: working-directory {directory!r} is not taken')
             lines = [line.strip() for line in run.split('\n') if line.strip()]
             for line in lines:
                 if line.endswith('\\'):

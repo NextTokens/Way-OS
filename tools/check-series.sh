@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Check that kernel/series/ rebuilds the kernel tree exactly from the upstream release.
 #
-# The release tarball is fetched and hash-checked by tools/fetch-kernel.sh (against kernel.org's
-# list and the hash pinned in kernel/base.env) and unpacked into a fresh repository; the series
+# The release tarball is fetched and hash-checked by tools/fetch-kernel.sh (against the hash
+# pinned in kernel/base.env alone; no checksum list is fetched) and unpacked into a fresh repository; the series
 # is applied with `git am`; the resulting tree must be the one kernel/series.tree names. When
 # linux/ exists (and is not the tree made here), its main must hold that tree too. Needs no
 # root, no KVM and no build: git, curl, tar and xz, about 2 GB of disk and a few minutes.

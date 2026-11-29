@@ -6,7 +6,8 @@
 # every suite the interface documents give for the default path (tools/debvm/steps.tsv, run by
 # tools/debvm/guest-demonstrate.sh; tools/debvm/README.md, Scope). From this machine it takes
 # three inputs and nothing else: a bundle of main, the pinned cloud image and the pinned kernel
-# release with kernel.org's list, each checked here (tools/debvm/common.sh) and again in the VM.
+# release (by the digest kernel/base.env pins; no checksum list), each checked here
+# (tools/debvm/common.sh) and again in the VM.
 # The evidence (every step's command, status, time, verdict lines and log tail; the package record;
 # the commit; the inputs' digests) comes back on the results disk and is copied to
 # local/tmp/debvm/evidence/<layer>/demonstrate-<time>/ with SUMMARY.txt. A FAILED step also

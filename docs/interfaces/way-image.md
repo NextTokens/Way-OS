@@ -613,47 +613,71 @@ choices are independent. There is no later preferences UI in this image.
 ### The setup screen
 
 `way-firstboot.service` (root, its terminal the serial console `ttyS0`) runs
-`/usr/lib/way-image/way-firstboot` (`image/firstboot.rs`). With no record it opens
-`/run/way-firstboot/screen.sock` (folder root:`way-prompt` 0710, socket 0660), ends a boot
-splash (`plymouth quit`), starts `way-firstboot-screen.service` and asks the serial questions,
-word for word as before, while it serves the socket; one poll loop reads both. The first
-complete, valid set of answers, from either frontend, is provisioned; the other is told
+`/usr/lib/way-image/way-firstboot` (`image/firstboot.rs`). With no record it opens the screen's
+channel, `/run/way-firstboot/screen.sock` (folder root 0700, socket 0600: no account but root
+reaches it), and the reply folder `/run/way-firstboot-reply` (root:`way-prompt` 0750), ends a
+boot splash (`plymouth quit`), starts `way-firstboot-screen.service` and asks the serial
+questions, word for word as before, while it serves the channel; one poll loop reads both. The
+first complete, valid set of answers, from either frontend, is provisioned; the other is told
 (`ELSEWHERE` to a connected screen; "The answers were given on the setup screen." on the
-console, whose echo is restored). Accounts, passwords and the record are made only then, by
-the same commands in the same order as before, as a journaled sequence: first a marker,
-`/etc/way/setup.pending` (root, 0600), naming the accounts about to be made; then the accounts;
-then the record staged as `/etc/way/setup.new`; then the frontends are told and the screen is
-stopped (after it has shown its answer for two seconds) and seen stopped (`systemctl
-is-active` false); only then is the record committed by rename, and the marker removed last.
-A screen that does not stop, or is still active, fails setup. Every start without a record
-first removes what an interrupted setup left: the accounts the marker names, `wayuser`, and
-every member of `way-prompt-desktop` (only setup puts accounts there before the record exists),
-with their homes, then the marker and a staged record; an unreadable marker or a removal that
-fails refuses startup before any question. So a record missing on a set-up system means its
-accounts are removed at the next start. A marker beside a committed record is removed. A failure
-during setup removes the accounts at once. After a failure a connected screen keeps showing
-it and nothing starts; without a connection the screen is stopped.
+console, whose echo is restored).
+
+**The channel.** The screen cannot open a channel of its own. Its unit has
+`StandardOutput=file:/run/way-firstboot/screen.sock`: the service manager connects, as root,
+the standard output of each process of the unit to the socket before that process takes the
+kiosk account (a start step's, such as `kiosk-session check`, and the screen's main process's,
+which `way-launch` passes on to Cage and the presenter: it closes descriptors from 3 up, not
+0 to 2). As a second layer the root program takes a connection as the screen only when its
+connector's uid is root (`SO_PEERCRED`) and its process (the pidfd the connection pinned,
+`SO_PEERPIDFD`, still that process afterwards) is the unit's main process; a start step's
+output is read and discarded, never greeted or taken as answers. Once the screen is connected
+the socket is closed and removed, so nothing else can connect. Replies go the other way, in
+`/run/way-firstboot-reply/reply` (0640, replaced whole), `<number> <reply>`: `WAYSETUP1 ready`,
+`REFUSED <rule>`, `DONE`, `ELSEWHERE`, `FAILED`, none of them secret; the kiosk account can read
+the file and change nothing there, and root never writes into the socket. The presenter sends
+one line, `SETUP`, the two passwords, the three answers as the words `yes` or `no`, and the
+second user's name and passwords (empty for no), tab-separated, bounded at 4,096 bytes; a
+longer request is refused and ends the screen (the console remains). Refusal rules
+(`protocol`, `choices`, `password`, `mismatch`, `name`, `second-password`, `second-mismatch`) are
+the serial console's, and the owner's name is never a second account.
+
+**Provisioning** is a journaled sequence with the commands and order of the serial-only
+wizard. First a marker, `/etc/way/setup.pending` (root, 0600): `way-setup-pending 1`, then one
+line per account about to be made with the uid it is made with (the lowest uids of the local
+range free in `/etc/passwd` and `/etc/group`, given to `useradd --uid`). Then the accounts; the
+record staged as `/etc/way/setup.new`; the frontends told; the screen stopped (after it has
+shown its answer for two seconds) and its stop confirmed; only then is the record committed by
+rename, and the marker removed last. A stop is confirmed only when `systemctl stop` succeeds
+and `systemctl show -p ActiveState --value` then succeeds and prints exactly `inactive` or
+`failed`; a failure, any other output or no answer within 10 seconds fails setup, so the
+login manager and the getty stay held. A failure during setup removes at once the accounts
+this attempt made.
+
+**Recovery is never destructive beyond the interrupted attempt.** A start without a record
+removes an account only when an interrupted attempt's marker names it with the uid the account
+has, which is the account that attempt made; then the marker and a staged record are removed and
+the questions are asked again. Startup is refused, and nothing is deleted, when:
+- an account of a setup (`wayuser`, or a member of `way-prompt-desktop`) exists with no record
+  and no marker naming it: a set-up system whose record is lost;
+- the marker is unreadable, or names an account that has another uid;
+- an account the marker names cannot be removed;
+- the record exists but cannot be read (a folder, no permission, an I/O error): it is never
+  taken for a missing one; a record that is not exactly one of the four valid forms is refused
+  as before.
+The refusal says so on the serial console ("refusing startup and keeping every account"); nothing
+after first boot starts. The recovery is in [docs/preview-recovery.md](../preview-recovery.md),
+"First boot refused". A marker beside a committed record is removed.
 
 The screen (`image/guest/way-firstboot-screen.service`, `image/guest/firstboot-screen.js`) is
 the trusted screens' kiosk on VT 1: the `way-prompt` account and PAM service, distribution
 Cage without VT switching running one GTK/GJS client under `way-launch ordinary`, the
 no-Xwayland start gate, a private 0700 runtime folder, no network, private `/tmp` and IPC, no
 capabilities, the same session class and `kiosk-session check` as its first start step
-(`desktop/prompt/kiosk-session` judges it wherever it is installed). It is a presenter: it
-sends one line, `SETUP`, the two passwords, the three answers as the words `yes` or `no`, and
-the second user's name and passwords (empty for no), tab-separated; each yes/no pair starts
-with neither button chosen. The root program accepts a connection only from the setup screen
-itself: the kiosk account's uid (`SO_PEERCRED`) and a process whose control group is the screen
-unit's or that of the unit's main process (the logind session scope pam_systemd puts the kiosk
-and its presenter in), read through the pidfd the connection pinned (`SO_PEERPIDFD`) and that
-process seen alive afterwards, so another process of the kiosk account (a card or attention
-kiosk) is refused. One connection at a time; it greets it `WAYSETUP1 ready`, bounds a request at
-4,096 bytes, and answers `REFUSED <rule>` (`protocol`, `choices`, `password`, `mismatch`, `name`,
-`second-password`, `second-mismatch`: the serial console's rules, and the owner's name is never
-a second account), `DONE` or `FAILED`. The unit cannot start once `/etc/way/setup` exists, is
-started and stopped only by the root program, is enabled by nothing, and has no `Conflicts=`
-or `Wants=`: those would replace the login manager's and VT 1 getty's start jobs, queued
-behind first boot, with stops.
+(`desktop/prompt/kiosk-session` judges it wherever it is installed). Each yes/no pair starts
+with neither button chosen. The unit cannot start once `/etc/way/setup` exists, is started and
+stopped only by the root program, is enabled by nothing, and has no `Conflicts=` or `Wants=`:
+those would replace the login manager's and VT 1 getty's start jobs, queued behind first boot,
+with stops.
 
 The trusted-path rules are unchanged. First boot runs before any account, desktop, agent or
 login screen exists, so the setup screen is the only thing on the display, drawn by the same
@@ -663,19 +687,21 @@ Ctrl+Alt+F10) and tells the person that it appears once, before any account exis
 later screen asking these questions is not the system's. While it runs, Ctrl+Alt+F10 brings it
 back (`session-control attention`: with no record and the screen's unit active it activates
 the screen's session; while setup is starting it does nothing); after setup the gesture is as
-before. The serial console remains a complete recovery path: if the screen cannot start (no
-kiosk account entry, a socket folder that is not a folder, a refused unit start) the console
-says "The setup screen is unavailable. Answer here." and setup runs there alone; if the
-console's input ends while the screen is served, setup continues on the screen. Host test:
+before. The serial console remains a complete recovery path: if the screen cannot start (a
+channel or reply folder that is not a folder, a refused unit start) the console says "The setup
+screen is unavailable. Answer here." and setup runs there alone; if the console's input ends
+while the screen is served, setup continues on the screen. Host test:
 `python3 tests/way-image/firstboot_test.py` (the product and a test build from the tracked
 source; stand-ins for the account tools and systemd; the console transcript word for word,
-each refusal, both winners, the peer checks (another uid, and same-uid processes of other
-control groups), one connection, the bounds, failure, a kill at each of the ten steps of
-provisioning and the start after it, leftover accounts, an unreadable marker, a screen that
-does not stop, the record, the static rules of the presenter, unit and wiring, and eight
+each refusal, both winners, the connector checks, a start step's output read away, the socket
+gone once the screen is connected, the bounds, failure, a kill at each of the ten steps of
+provisioning and the start after it, the refusals above with every account kept, each way a
+stop is not confirmed, the record, the static rules of the presenter, unit and wiring, and 14
 mutation controls: copies of the source with one rule broken each, which must fail the cases),
-run by `tests/way-tools/run.sh`. Not yet walked in a guest: that the screen appears on a blank
-installed VM, is answered with QMP keyboard input alone, and reaches the greeter.
+run by the tools suite. Not yet shown in a guest: that systemd connects the presenter's
+standard output to the socket as root and reports its main process as the connecting one, that
+the screen appears on a blank installed VM, is answered with QMP keyboard input alone, and
+reaches the greeter.
 
 ## Outside walk and old acceptance rows
 

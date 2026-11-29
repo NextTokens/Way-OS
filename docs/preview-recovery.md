@@ -148,6 +148,36 @@ python3 tools/readback.py --skip-special --offset <root partition byte offset> \
     --path 3072 broken.raw saved-home /home home /etc/way/setup etc-way/setup
 ```
 
+## First boot refused
+
+The first-boot setup (`docs/interfaces/way-image.md`, "The setup screen") never deletes an
+account it did not make in the attempt that was interrupted. When it finds a set-up system
+without a readable setup record, it refuses to start, keeps every account and home folder,
+and says on the serial console `... refusing startup and keeping every account
+(docs/preview-recovery.md, "First boot refused")`; neither the login screen nor a login prompt
+starts. The causes: accounts of a setup (`wayuser`, or a member of `way-prompt-desktop`)
+without `/etc/way/setup`; a record that exists but cannot be read; an unreadable
+`/etc/way/setup.pending`, or one naming an account with another uid; an account it could not
+remove.
+
+Recovery is level 3 above, from outside the VM, with the record left out when it is missing
+(`save-home` requires it, so use the plain command, which copies `/home` alone):
+
+```sh
+python3 tools/readback.py --skip-special --offset <root partition byte offset> \
+    --entries 1000000 --depth 64 --directory 16777216 --metadata 2147483648 --seconds 3600 \
+    --path 3072 broken.raw saved-home /home home
+qemu-img create -f qcow2 fresh.qcow2 12G
+python3 image/install.py way-preview.qcow2 fresh.qcow2
+```
+
+The raw copy and the offset are made and read as in level 2. When the record is still there
+but unreadable, `save-home` copies it too (it refuses a record that is not a regular file; then
+use the plain command). The fresh disk asks the questions again at first boot; copy what you
+need from `saved-home/home` into the new account afterwards. Nothing is repaired inside the
+refused VM: a record written back by hand would have to match the choices the accounts were
+made under, which this tool cannot know.
+
 ## Chosen, and not chosen
 
 Chosen: the firmware's own fallback between two signed UKIs (level 1), and repair or

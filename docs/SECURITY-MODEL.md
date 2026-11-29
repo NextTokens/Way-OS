@@ -168,11 +168,14 @@ presenter draws the card").
 First-boot setup can be answered on the VM's screen as well as on the serial console. That
 screen runs before any account, desktop, agent or login screen exists, under the same kiosk
 account, Cage invocation and sandbox as the trusted screens; it only presents, and the root
-setup program judges every answer, accepts a connection only from the screen's own processes
-(the kiosk uid and the screen's unit or session control group, judged on a pidfd), and makes
-accounts and the record only from one complete, valid set of answers, journaled so that an
-interrupted setup is removed before the questions are asked again; the record is committed only
-after the screen is seen stopped. The screen never starts once the record exists, and during
+setup program judges every answer. The screen's only channel is its standard output, which the
+service manager connects as root to a socket only root can reach; the program takes as the
+screen only the unit's main process (judged on a pidfd), and removes the socket once it is
+connected. Accounts and the record are made only from one complete, valid set of answers,
+journaled: an interrupted attempt's own accounts (by name and uid) are removed before the
+questions are asked again, and anything else (a lost or unreadable record beside existing
+accounts) refuses startup and deletes nothing; the record is committed only after the screen's
+stop is confirmed. The screen never starts once the record exists, and during
 setup the attention key brings it back
 (`docs/interfaces/way-image.md`, "The setup screen"; host test
 `tests/way-image/firstboot_test.py`; not yet walked in a guest).

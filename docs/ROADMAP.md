@@ -172,7 +172,7 @@ Exit condition for the first release:
 - An installation guide, a user guide, the security model with its stated limits and a contribution guide exist.
 - Checks run automatically on every change.
 
-Where it stands: The publish-safety audit is done. In the tree: the licence texts and notices, the component table, the provenance inventory with the owner's answers, a licence line on every source file or a listed exception, with its check, the publish check, the history export tools, the security policy text, the known limitations and the security model for outside readers, the contribution terms, and Apache-2.0 interface headers for client programs. Decided 2026-11-19: source first, not urgent; the earlier desktop screenshots leave the tip and the exported history first; the README says what still refers to the earlier base. Nothing is pushed yet. Open: the role address for security reports, the public name (target: Way-OS, after a name search), and the terms of the brand's artwork.
+Where it stands: The publish-safety audit is done. In the tree: the licence texts and notices, the component table, the provenance inventory with the owner's answers, a licence line on every source file or a listed exception, with its check, the publish check, the history export tools, the security policy text, the known limitations and the security model for outside readers, the contribution terms, and Apache-2.0 interface headers for client programs. Decided 2026-11-19: source first, not urgent; the earlier desktop screenshots leave the tip and the exported history first; the README says what still refers to the earlier base. Done 2026-11-29: the earlier screenshots have left the tip, replaced by captures taken on Debian 13, and the sanitized export, which holds none of them in any commit, is pushed to the project's repository on GitHub (private, and treated as public; `docs/HISTORY.md` says what the export changes and keeps). Open: the role address for security reports, the public name (target: Way-OS, after a name search), and the terms of the brand's artwork.
 
 ### Goal 9: independent assurance, and keeping up with upstream
 
@@ -185,7 +185,7 @@ Exit condition for the first release:
 - Stable updates of the base kernel are applied by a documented routine.
 - Fixes to shared code that are not specific to this project are carried in the patch series, each with its test (decision 21).
 
-Where it stands: Independent review of every change before it merges and the batteries are routine; the small document commits that land between reviews are read afterwards in a closing read (the last on 2026-11-21; its findings are fixed). A workflow for the host checks on every push is in the tree; nothing is pushed, so it has not run. Its jobs run in a digest-pinned Debian 13 container, and it is dormant until the clean Debian 13 demonstration, when decision 23 activates it and the container's digest is recorded. No review of a whole release candidate and no rebase onto a newer kernel base yet.
+Where it stands: Independent review of every change before it merges and the batteries are routine; the small document commits that land between reviews are read afterwards in a closing read (the last on 2026-11-21; its findings are fixed). A workflow for the host checks on every push is in the tree. Its jobs run in a digest-pinned Debian 13 container, and it is dormant until the clean Debian 13 demonstration, when decision 23 activates it and the container's digest is recorded. The source is pushed (2026-11-29) with GitHub Actions switched off on the repository, so it has not run. No review of a whole release candidate and no rebase onto a newer kernel base yet.
 
 ## The work, stage by stage
 
@@ -197,18 +197,18 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 |---|---|---|---|
 | Publish-safety audit of the files and the whole history | 8 | Done |  |
 | Machine details out of the tip, with a repeatable check | 8 | Done |  |
+| Publish a sanitized history, with a private map to the original | 8 | Done |  |
 | Publish the security reviews and the known limitations | 8 | Done |  |
 | Provenance inventory of everything carried over from the earlier projects | 8 | Done |  |
 | A licence line on every source file, or a listed exception | 8 | Done |  |
+| The earlier desktop screenshots: attributed, then out before publication | 8 | Done |  |
+| First push of the source to the repository | 8 | Done |  |
 | Licence texts, the component boundary and third-party notices | 8 | Done |  |
 | README for readers outside the project | 8 | Done |  |
 | Contribution guide | 8 | Done |  |
 | Interface headers under Apache-2.0 | 8 | Done |  |
-| Publish a sanitized history, with a private map to the original | 8 | In Progress |  |
-| The earlier desktop screenshots: attributed, then out before publication | 8 | In Progress |  |
 | Security policy and private vulnerability reporting | 8 | In Progress | Owner input |
 | Checks that run on every push | 9 | In Progress |  |
-| First push of the source to the repository | 8 | Todo | Owner decision |
 
 ### 1 Alpha: VM preview
 
@@ -224,11 +224,13 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | Audit records keep their context under the shipped module order | 2 | Done |  |
 | Test image installs and passes its outside walk in guests | 3 | Done |  |
 | Consent prompt on a trusted screen, with kiosk isolation checked live | 3 | Done |  |
+| Evidence pictures that match the current build | 9 | Done |  |
 | A test that did not run is not a pass | 9 | Done |  |
 | Kernel builds that do not depend on where the folders are | 5 | Done |  |
 | Measure the packaged preview image against the hosting limit | 5 | Done |  |
 | Release key hierarchy, signing gate, rotation and revocation tooling | 5 | Done |  |
 | The security model and its stated limits | 8 | Done |  |
+| State the preview's update story plainly | 6 | Done |  |
 | Decided: the system is built from Debian 13 | 8 | Done |  |
 | A record of what held on the earlier base, case by case | 9 | Done |  |
 | A Debian 13 test instance beside the present one, behind one selector | 3 | Done |  |
@@ -238,7 +240,6 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | AppArmor loads a profile with a large table when memory is fragmented | 2 | Done |  |
 | The consent card says clearly who asks and what state it is in | 3 | In Progress |  |
 | Remove the superseded approval dialog from the image | 3 | In Progress |  |
-| Evidence pictures that match the current build | 9 | In Progress |  |
 | After a change to the test runner, run every suite that boots another suite's test | 9 | In Progress |  |
 | Build the preview image from the signed kernel line | 3 | In Progress |  |
 | Nothing test-only in a shipped image | 3 | In Progress |  |
@@ -247,7 +248,9 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | This project's kernels only in the preview, with a tested recovery from outside the VM | 3 | In Progress |  |
 | 'AI not configured' as an operating mode, and bring-your-own-key setup | 4 | In Progress |  |
 | Preview download-signing key and signed downloads | 5 | In Progress | Owner input |
+| Recipe for testers' virtual machines | 5 | In Progress |  |
 | Byte-identical builds of both image kinds | 5 | In Progress |  |
+| Install-and-use guide for the preview | 8 | In Progress |  |
 | The published root installed fresh from the pinned list | 3 | In Progress |  |
 | Every program of ours in the image is compiled in the builder guest | 5 | In Progress |  |
 | The brand on the Debian base | 3 | In Progress |  |
@@ -259,9 +262,6 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | Kernel fixes found while proving the system on Debian | 2 | In Progress |  |
 | Run the red-team coverage cases still listed as not run | 1 | Todo |  |
 | First-boot setup on the screen | 3 | Todo |  |
-| Recipe for testers' virtual machines | 5 | Todo |  |
-| Install-and-use guide for the preview | 8 | Todo |  |
-| State the preview's update story plainly | 6 | Todo |  |
 | Alpha exit: a reader with only the guide completes the walk | 9 | Todo |  |
 | Who watches the security advisories of the base and the kernel | 9 | Todo | Owner input |
 
@@ -327,7 +327,6 @@ What is left is of two kinds.
 
 **Decisions and outside dependencies still ahead:**
 
-- First push of the source to the repository (0 Public source; owner decision).
 - Choose and obtain the reference machines (2 Beta: on hardware; hardware).
 - A way onto a real machine (2 Beta: on hardware; owner decision).
 - Disk encryption (2 Beta: on hardware; owner decision).

@@ -9,6 +9,7 @@ copied digests, fill a fresh 12 GiB disk, and compare the virtual contents.
 
 from hashlib import sha256
 from pathlib import Path
+import os
 import re
 import shutil
 import subprocess
@@ -31,7 +32,7 @@ def main():
     local = ROOT / "local/tmp"
     local.mkdir(parents=True, exist_ok=True)
     fixture = Path(tempfile.mkdtemp(prefix="preview-docs-fixture.", dir=local))
-    vm_run = None
+    vm_runs = []
     try:
         release = fixture / "release"
         release.mkdir()
@@ -52,33 +53,47 @@ def main():
             "-f", str(key), stdout=subprocess.DEVNULL)
         run("ssh-keygen", "-Y", "sign", "-f", str(key), "-n", "way-preview",
             str(manifest), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        fingerprint = subprocess.check_output(
+            ["ssh-keygen", "-lf", str(key) + ".pub"], text=True
+        ).split()[1]
 
         document = (ROOT / "docs/preview-vm.md").read_text()
         blocks = re.findall(r"(?ms)^```sh\n(.*?)^```\s*$", document)
-        if len(blocks) != 1 or 'mkdir "$work/tpm"' not in blocks[0]:
-            raise AssertionError("one VM recipe with a TPM boundary is required")
+        if len(blocks) != 2 or 'mkdir "$work/tpm"' not in blocks[0]:
+            raise AssertionError("install and returning-boot recipes with a TPM boundary are required")
         host_only = blocks[0].split('mkdir "$work/tpm"', 1)[0]
-        # The host fixture stops before TPM and QEMU. Its OVMF/KVM capability
-        # probe is irrelevant; all the release, copy and install commands run.
-        host_only = host_only.replace('test -r "$code" && test -w /dev/kvm', ':')
-        result = subprocess.run(
-            ["sh", "-s", "--", str(release), str(key) + ".pub"],
-            input=host_only, text=True, capture_output=True, cwd=ROOT, check=False,
-        )
-        match = re.search(r"^Keep this run folder: (.+)$", result.stdout, re.M)
-        if match:
-            vm_run = Path(match.group(1))
+        args = ["sh", "-s", "--", str(release), str(key) + ".pub", fingerprint]
+        environment = {**os.environ, "OVMF_CODE": str(variables)}
+
+        def play(arguments, env):
+            result = subprocess.run(arguments, input=host_only, text=True,
+                                    capture_output=True, cwd=ROOT, env=env, check=False)
+            match = re.search(r"^Keep this run folder: (.+)$", result.stdout, re.M)
+            if match:
+                vm_runs.append(Path(match.group(1)))
+            return result
+
+        bad_code = play(args, {**environment, "OVMF_CODE": str(fixture / "missing-ovmf")})
+        if bad_code.returncode == 0 or "Keep this run folder:" in bad_code.stdout:
+            raise AssertionError("missing OVMF code did not stop before disk creation")
+        wrong_key = play(args[:-1] + ["SHA256:wrong"], environment)
+        if wrong_key.returncode == 0 or "fingerprint differs" not in wrong_key.stderr:
+            raise AssertionError("wrong signing-key fingerprint did not stop the install")
+        if vm_runs and (vm_runs[-1] / "medium.qcow2").exists():
+            raise AssertionError("wrong fingerprint still copied the image")
+        result = play(args, environment)
         if (result.returncode or "Tampered asset refused: PASS" not in result.stdout
                 or "Images are identical." not in result.stdout
                 or result.stdout.count(": OK") < 2):
             raise AssertionError(result.stdout[-1000:] + "\n" + result.stderr[-1000:])
-        print("preview VM host fixture: PASS (verified assets, tamper refusal, "
-              "copied digests, fresh disk and comparison; no boot)")
+        print("preview VM host fixture: PASS (OVMF and fingerprint refusals, verified assets, "
+              "tamper refusal, copied digests, fresh disk and comparison; no boot)")
     finally:
         shutil.rmtree(fixture)
-        if (vm_run and vm_run.is_dir() and vm_run.parent == local
-                and vm_run.name.startswith("preview-vm.")):
-            shutil.rmtree(vm_run)
+        for vm_run in vm_runs:
+            if (vm_run.is_dir() and vm_run.parent == local
+                    and vm_run.name.startswith("preview-vm.")):
+                shutil.rmtree(vm_run)
 
 
 if __name__ == "__main__":

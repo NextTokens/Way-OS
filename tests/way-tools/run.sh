@@ -49,6 +49,9 @@
 #     on a synthetic image in both forms, determinism, every tampering and malformed
 #     manifest that must fail, sign's key refusal, and one verdict line as the last line
 #     of every tool run, with throwaway keys made in scratch and deleted after.
+#     The preview reader docs' update claim and shell-syntax check
+#     (preview_docs_check.py), and their verified-install host fixture
+#     (tests/way-preview-docs/host_fixture.py), run without a guest.
 #  12. The host's read-back of guest-written disks (tools/readback.py): its rules, each on a
 #      made-up image (readback_test.py); run-instance.sh's use of it is among the cases of 3.
 #      The runner hands its caller each console line as it is printed (console_lines_test.sh).
@@ -4171,6 +4174,14 @@ status=0
 WL_TOOLS_TEST_SCRATCH="$SCRATCH" sh "$HERE/tests/way-tools/preview.sh" > "$SCRATCH/preview-test.out" 2>&1 || status=$?
 grep '^preview-test: ' "$SCRATCH/preview-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "the preview download tools: package, sign, verify (preview.sh, exit status)"
+status=0
+python3 -B "$HERE/tests/way-tools/preview_docs_check.py" > "$SCRATCH/preview-docs-check.out" 2>&1 || status=$?
+tail -n 1 "$SCRATCH/preview-docs-check.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "the tracked preview docs' update contract and shell recipes (preview_docs_check.py, exit status)"
+status=0
+python3 -B "$HERE/tests/way-preview-docs/host_fixture.py" > "$SCRATCH/preview-docs-fixture.out" 2>&1 || status=$?
+tail -n 1 "$SCRATCH/preview-docs-fixture.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "the preview VM recipe's host commands and refusals (host_fixture.py, exit status)"
 
 # --- 12. the read-back of guest-written disks -----------------------------------------------
 status=0

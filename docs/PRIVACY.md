@@ -73,10 +73,13 @@ activity was logged or that records cannot be removed by root. See the
 ## Network and telemetry boundary
 
 The image has NetworkManager and can use the VM's network device. It also
-includes an enabled `systemd-timesyncd` clock service. When a NIC has
-connectivity, that service can send NTP time requests to Debian's public
-time-server pool even with no provider configured. The packets exchange
-timestamps; the server sees the NATed source address of a QEMU user-mode
+includes an enabled `systemd-timesyncd` clock service. With a connected NIC,
+it starts at boot and keeps polling Debian's public NTP pool without a provider,
+initially every 32 seconds and backing off to about every 34 minutes. Each
+connection first resolves the pool names through QEMU's resolver and the host's
+configured DNS resolver. Each request carries the NTP version, client mode and
+a random 64-bit value, not the guest's clock reading; the server's reply carries
+timestamps. The NTP server sees the NATed source address of a QEMU user-mode
 connection. The [tester recipe](preview-vm.md) starts with `-nic none`, which
 blocks this and other guest network traffic. Its explicit `online` mode adds
 QEMU user-mode networking for a provider experiment and permits NTP traffic.

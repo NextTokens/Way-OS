@@ -32,6 +32,8 @@ def record(path):
 
 
 def main():
+    if not os.access("/dev/kvm", os.W_OK):
+        raise AssertionError("the VM recipe fixture requires writable /dev/kvm")
     local = ROOT / "local/tmp"
     local.mkdir(parents=True, exist_ok=True)
     fixture = Path(tempfile.mkdtemp(prefix="preview-docs-fixture.", dir=local))

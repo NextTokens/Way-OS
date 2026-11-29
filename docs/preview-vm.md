@@ -8,13 +8,13 @@ and this repository. The split asset form also needs `zstd`. The host must
 expose `/dev/kvm` to the tester. Allow 4 virtual CPUs, 3 GiB of guest RAM, a
 12 GiB virtual disk, and space for at least three image-sized files (the
 download, private medium, and installed disk). Each interactive boot is bounded
-to two hours so there is time for the 20–40 minute first-use walk and a clean
+to two hours so there is time for an estimated 20–40 minute first-use walk and a clean
 guest shutdown. This is a test-key preview, not a release-key image.
 
 Get the signers file and the signing key's expected `SHA256:...` fingerprint
 from the release's separately published key information. Pass that independent
 fingerprint as the third argument; the script compares it with the key that
-actually signed the manifest before it copies or boots anything. The first real download key and
+actually signed the manifest before it installs or boots anything. The first real download key and
 release link are still pending; a test-key bundle needs its matching test public
 key. Keep the downloaded release folder unchanged. This recipe neither fetches
 files nor installs host packages.
@@ -75,7 +75,7 @@ if sh tools/preview/verify "$work/tampered/MANIFEST" "$signers" "$work/tampered-
     echo 'ERROR: the altered asset verified' >&2
     exit 1
 fi
-grep -q 'verify: FAIL asset' "$work/tamper.log"
+grep -q 'verify: FAIL asset .* has .* bytes' "$work/tamper.log"
 rm -r -- "$work/tampered"
 echo 'Tampered asset refused: PASS'
 
@@ -111,14 +111,23 @@ case "$network" in
     online) nic=user,model=virtio-net-pci ;;
     *) echo 'Network mode must be offline or online' >&2; exit 1 ;;
 esac
-socket_dir=$(mktemp -d "$work/tpm-socket.XXXXXX")
+socket_root=${XDG_RUNTIME_DIR:-/tmp}
+socket_dir=$(mktemp -d "$socket_root/waytpm.XXXXXX")
+chmod 700 "$socket_dir"
+socket_path=$socket_dir/s
+socket_bytes=$(printf %s "$socket_path" | wc -c)
+if test "$socket_bytes" -gt 107; then
+    echo 'TPM socket path is too long; use a shorter XDG_RUNTIME_DIR or unset it' >&2
+    rm -r -- "$socket_dir"
+    exit 1
+fi
 swtpm socket --tpm2 --tpmstate "dir=$work/tpm" \
-    --ctrl "type=unixio,path=$socket_dir/control.sock" --flags not-need-init \
+    --ctrl "type=unixio,path=$socket_path" --flags not-need-init \
     --seccomp action=none > "$socket_dir/tpm.log" 2>&1 &
 tpm_pid=$!
-trap 'kill "$tpm_pid" 2>/dev/null || :; wait "$tpm_pid" 2>/dev/null || :; rm -r -- "$socket_dir"' EXIT HUP INT TERM
+trap 'kill "$tpm_pid" 2>/dev/null || :; wait "$tpm_pid" 2>/dev/null || :; rm -rf -- "$socket_dir"' EXIT HUP INT TERM
 n=0
-while test ! -S "$socket_dir/control.sock"; do
+while test ! -S "$socket_path"; do
     kill -0 "$tpm_pid" || { cat "$socket_dir/tpm.log" >&2; exit 1; }
     n=$((n + 1))
     test "$n" -lt 100 || { echo 'TPM socket did not appear' >&2; exit 1; }
@@ -133,7 +142,7 @@ timeout --foreground --kill-after=10s 7200s qemu-system-x86_64 \
     -drive "if=pflash,format=raw,unit=0,readonly=on,file=$code" \
     -drive "if=pflash,format=raw,unit=1,file=$work/vars.fd" \
     -drive "if=virtio,format=qcow2,file=$work/installed.qcow2" \
-    -chardev "socket,id=waytpm,path=$socket_dir/control.sock" \
+    -chardev "socket,id=waytpm,path=$socket_path" \
     -tpmdev emulator,id=waytpm,chardev=waytpm -device tpm-tis,tpmdev=waytpm \
     -device virtio-rng-pci -device virtio-vga \
     -device virtio-keyboard-pci -device virtio-tablet-pci \
@@ -148,9 +157,13 @@ in the terminal running QEMU. The default `offline` mode uses `-nic none` and
 blocks all guest network traffic, including automatic time sync. If you set
 `WAY_PREVIEW_NET=online` before starting the script, QEMU user-mode networking
 allows provider access **and** the image's enabled `systemd-timesyncd` service
-can send NTP time requests to Debian's public time-server pool after the NIC
-has connectivity, without any provider being configured. Those requests carry
-time-synchronization timestamps; the server sees the NATed source address.
+can send NTP requests to Debian's public time-server pool without a provider.
+It starts at boot and keeps polling while online, initially every 32 seconds
+and backing off to about every 34 minutes. Each connection first resolves the
+pool names through QEMU's resolver and the host's configured DNS resolver.
+Each request carries the NTP version, client mode and a random 64-bit value,
+not the guest's clock reading; the server's reply carries timestamps. The NTP
+server sees the NATed source address.
 The preview has no inbound login service.
 
 Finish the walk and shut down from the guest before the two-hour limit. If the

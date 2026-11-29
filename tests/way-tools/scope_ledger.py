@@ -28,9 +28,10 @@ documents, the allow-list, the ledger and this file, whose planted callers are i
   vm:<name>[*]             a file that refers to tools/run-vm.sh or vm_boot in any form (a call, a
                            variable holding the runner's path) and has the name as a word,
                            or a prefix of it that it composes a name from (way-hook-$MODE, or a
-                           file with a $X-$Y name); a harness's '<suite> <mode>' pair is read as
-                           the name that mode gives in tests/<suite>/run.sh ("notpm) NAME=..."); a
-                           word after vm: is the judge's, not a name
+                           file with a $X-$Y name); a harness's '<suite> <mode>' pair credits both
+                           the suite's bare name and the name that mode gives in tests/<suite>/run.sh
+                           ("notpm) NAME=..."), fail-closed: whether the mode reaches the suite is not
+                           read; a word after vm: is the judge's, not a name
   suite:<folder>           a file that builds or starts an instance payload (run-instance.sh,
                            instance_boot, PAYLOAD=, payload=) and has the folder as a path component
                            (not under tests/ or hosttests/, not under a system folder of a guest)
@@ -179,8 +180,10 @@ def gives(word, lines, source=None, names=None):
         if not any(BOOT.search(line) for line in lines):
             return False
         names = names or {}
-        lines = [PAIR.sub(lambda m: f"'{names[(m.group(2), m.group(3))]}'" if (m.group(2), m.group(3)) in names
-                          else m.group(0), line) for line in lines]
+        # A pair credits both names, fail-closed: the mode's (when the harness passes the mode) and
+        # the suite's bare one (when it does not, the suite runs its default mode).
+        lines = lines + [f"'{names[(m.group(2), m.group(3))]}'" for line in lines for m in PAIR.finditer(line)
+                         if (m.group(2), m.group(3)) in names]
         composes = any(COMPOSES.search(line) for line in lines)
         for line in lines:
             for m in NAME.finditer(line):
@@ -260,67 +263,92 @@ def tree_texts(repo):
     return texts, sources
 
 
+def controls(texts, sources, allow_text, ledger_text):
+    """The self-controls, numbered from 1: (label, a function giving True when the change is found)."""
+    out = []
+
+    def planted(label, word, lines, python=False):
+        path = 'tests/way-planted/run.py' if python else 'tests/way-planted/run.sh'
+
+        def found():
+            extra = {path: '\n'.join(lines) + '\n'} if python else {}
+            problems = check({**texts, path: lines}, allow_text, ledger_text, {**sources, **extra})
+            return any(p.startswith(f'{path} gives the scope word {word} ') for p in problems)
+        out.append((label + ' is found', found))
+
+    def row_change(label, ledger, wanted):
+        out.append((label + ' is found', lambda: any(wanted(p) for p in check(texts, allow_text, ledger, sources))))
+
+    planted('WL_INSTANCE_SCOPE=debvm-vm by another caller', 'debvm-vm', ['WL_INSTANCE_SCOPE=debvm-vm sh tools/instance/run-instance.sh "$p"'])
+    planted("run-vm.sh under the measure mode's name by another caller", 'vm:way-hook-measure', ['sh "$WL/tools/run-vm.sh" way-hook-measure'])
+    planted('a payload in a way-auditquote folder by another caller', 'suite:way-auditquote',
+            ['PAYLOAD=$WL/local/tmp/way-auditquote/payload', 'sh tools/instance/run-instance.sh "$PAYLOAD"'])
+    planted("the review's Python caller (os.environ['WL_INSTANCE_SCOPE'] = 'debvm-vm')", 'debvm-vm',
+            ['os.environ["WL_INSTANCE_SCOPE"] = "debvm-vm"', "subprocess.run(['sh', 'tools/instance/run-instance.sh', payload], check=True)"], True)
+    planted("a Python caller's env dict ({'WL_INSTANCE_SCOPE': 'debvm-vm'})", 'debvm-vm', ["env = {**os.environ, 'WL_INSTANCE_SCOPE': 'debvm-vm'}"], True)
+    planted('a WL_INSTANCE_SCOPE taken from elsewhere (fail-closed)', 'debvm-vm', ['export WL_INSTANCE_SCOPE="$1"'])
+    planted("the review's runner held in a variable (VM_RUNNER=tools/run-vm.sh)", 'vm:way-hook-measure',
+            ['VM_RUNNER=tools/run-vm.sh', 'sh "$VM_RUNNER" way-hook-measure'])
+    planted("the review's literal followed by an expression (\"\" + scope)", 'debvm-vm',
+            ['scope = "debvm-vm"', 'os.environ["WL_INSTANCE_SCOPE"] = "" + scope',
+             "subprocess.run(['sh', 'tools/instance/run-instance.sh', payload], check=True)"], True)
+    planted("the review's dict with the key twice (Python keeps the last)", 'debvm-vm',
+            ['scope = "debvm-vm"', 'env = {"WL_INSTANCE_SCOPE": "harmless", "WL_INSTANCE_SCOPE": scope}'], True)
+    planted('a Python file ast cannot parse (fail-closed)', 'debvm-vm', ['env["WL_INSTANCE_SCOPE"] = ('], True)
+    planted('a shell value joined to an expansion (WL_INSTANCE_SCOPE=x$y)', 'debvm-vm',
+            ['WL_INSTANCE_SCOPE=deb$y sh tools/instance/run-instance.sh "$p"'])
+    demonstrate = next((line for line in ledger_text.splitlines() if line.startswith('debvm-vm\ttools/debvm/demonstrate.sh\t')), None)
+    row_change('a dropped row (demonstrate.sh, debvm-vm)', ledger_text.replace(f'{demonstrate}\n', '') if demonstrate else ledger_text,
+               lambda p: p.startswith('tools/debvm/demonstrate.sh gives the scope word debvm-vm '))
+    row_change('a stale row', ledger_text + 'debvm-vm\ttools/run-vm.sh\tproducer\ta row its file does not back\n',
+               lambda p: p.endswith('tools/run-vm.sh no longer gives debvm-vm: a stale row'))
+    image = next((line for line in ledger_text.splitlines() if line.startswith('vm:way-audit\ttests/way-image/regressions.sh\t')), None)
+    row_change("a dropped row of a pair credited both names (the image regressions' way-audit, beside its notpm mode)",
+               ledger_text.replace(f'{image}\n', '') if image else ledger_text,
+               lambda p: p.startswith('tests/way-image/regressions.sh gives the scope word vm:way-audit '))
+    # 15: the review's probe: the image regressions as they are, but the mode not passed to the suite
+    # (sh "tests/$1/run.sh" without "$2"): the audit suite then runs its default mode, way-audit.
+    harness = texts.get('tests/way-image/regressions.sh', [])
+    probe = [line.replace('sh "tests/$1/run.sh" "$2"', 'sh "tests/$1/run.sh"') for line in harness]
+    out.append(("the review's probe (a harness that names 'way-audit notpm' and does not pass the mode) as a way-audit producer is found",
+                lambda: probe != harness and any(
+                    p.startswith('tests/way-planted/run.sh gives the scope word vm:way-audit ')
+                    for p in check({**texts, 'tests/way-planted/run.sh': probe}, allow_text, ledger_text, sources))))
+    return out
+
+
 def main():
-    repo = sys.argv[1] if len(sys.argv) == 2 else sys.exit(__doc__)
+    """python3 -I -B tests/way-tools/scope_ledger.py <repository> [--control <n>]
+    With --control, that self-control alone (numbered as printed): its line, status 0 when found."""
+    args = sys.argv[1:]
+    if len(args) not in (1, 3) or (len(args) == 3 and (args[1] != '--control' or not args[2].isdigit())):
+        sys.exit(__doc__)
+    repo = args[0]
     texts, sources = tree_texts(repo)
     allow_text = open(f'{repo}/tools/kernel-log.allow', encoding='utf-8').read()
     ledger_text = open(f'{repo}/{LEDGER}', encoding='utf-8').read()
+    listed = controls(texts, sources, allow_text, ledger_text)
+    if len(args) == 3:
+        number = int(args[2])
+        if not 1 <= number <= len(listed):
+            sys.exit(f'scope-ledger: no control {number} (1 to {len(listed)})')
+        label, found = listed[number - 1]
+        ok = found()
+        print(f"scope-ledger: {'ok' if ok else 'FAIL'} control {number}: {label}")
+        return 0 if ok else 1
     problems = check(texts, allow_text, ledger_text, sources)
     for problem in problems:
         print(f'scope-ledger: FAIL {problem}')
-    # Self-controls: each change must be found, with the problem it names.
-    controls = 0
-    planted = {
-        'WL_INSTANCE_SCOPE=debvm-vm by another caller': ('debvm-vm', ['WL_INSTANCE_SCOPE=debvm-vm sh tools/instance/run-instance.sh "$p"']),
-        'run-vm.sh under the measure mode\'s name by another caller': ('vm:way-hook-measure', ['sh "$WL/tools/run-vm.sh" way-hook-measure']),
-        'a payload in a way-auditquote folder by another caller': ('suite:way-auditquote', ['PAYLOAD=$WL/local/tmp/way-auditquote/payload', 'sh tools/instance/run-instance.sh "$PAYLOAD"']),
-    }
-    planted.update({
-        "the review's Python caller (os.environ['WL_INSTANCE_SCOPE'] = 'debvm-vm')": ('debvm-vm', [
-            'os.environ["WL_INSTANCE_SCOPE"] = "debvm-vm"',
-            "subprocess.run(['sh', 'tools/instance/run-instance.sh', payload], check=True)"]),
-        "a Python caller's env dict ({'WL_INSTANCE_SCOPE': 'debvm-vm'})": ('debvm-vm', [
-            "env = {**os.environ, 'WL_INSTANCE_SCOPE': 'debvm-vm'}"]),
-        'a WL_INSTANCE_SCOPE taken from elsewhere (fail-closed)': ('debvm-vm', [
-            'export WL_INSTANCE_SCOPE="$1"']),
-        "the review's runner held in a variable (VM_RUNNER=tools/run-vm.sh)": ('vm:way-hook-measure', [
-            'VM_RUNNER=tools/run-vm.sh', 'sh "$VM_RUNNER" way-hook-measure']),
-    })
-    planted.update({
-        "the review's literal followed by an expression (\"\" + scope)": ('debvm-vm', [
-            'scope = "debvm-vm"', 'os.environ["WL_INSTANCE_SCOPE"] = "" + scope',
-            "subprocess.run(['sh', 'tools/instance/run-instance.sh', payload], check=True)"]),
-        "the review's dict with the key twice (Python keeps the last)": ('debvm-vm', [
-            'scope = "debvm-vm"', 'env = {"WL_INSTANCE_SCOPE": "harmless", "WL_INSTANCE_SCOPE": scope}']),
-        'a Python file ast cannot parse (fail-closed)': ('debvm-vm', ['env["WL_INSTANCE_SCOPE"] = (']),
-        "a shell value joined to an expansion (WL_INSTANCE_SCOPE=x$y)": ('debvm-vm', ['WL_INSTANCE_SCOPE=deb$y sh tools/instance/run-instance.sh "$p"']),
-    })
-    for label, (word, lines) in planted.items():
-        path = 'tests/way-planted/run.py' if any('os.environ' in l or 'env = {' in l or 'env[' in l for l in lines) else 'tests/way-planted/run.sh'
-        source = '\n'.join(lines) + '\n' if path.endswith('.py') else None
-        found = check({**texts, path: lines}, allow_text, ledger_text, {**sources, **({path: source} if source else {})})
-        ok = any(p.startswith(f'{path} gives the scope word {word} ') for p in found)
-        print(f"scope-ledger: {'ok' if ok else 'FAIL'} control: {label} is found")
-        controls += not ok
-    rows = [line for line in ledger_text.splitlines() if line.startswith('debvm-vm\ttools/debvm/demonstrate.sh\t')]
-    dropped = check(texts, allow_text, ledger_text.replace(rows[0] + '\n', ''), sources) if rows else []
-    ok = bool(rows) and any(p.startswith('tools/debvm/demonstrate.sh gives the scope word debvm-vm ') for p in dropped)
-    print(f"scope-ledger: {'ok' if ok else 'FAIL'} control: a dropped row (demonstrate.sh, debvm-vm) is found")
-    controls += not ok
-    stale = check(texts, allow_text, ledger_text + 'debvm-vm\ttools/run-vm.sh\tproducer\ta row its file does not back\n', sources)
-    ok = any(p.endswith('tools/run-vm.sh no longer gives debvm-vm: a stale row') for p in stale)
-    print(f"scope-ledger: {'ok' if ok else 'FAIL'} control: a stale row is found")
-    controls += not ok
-    wrong = check(texts, allow_text, ledger_text + 'vm:way-audit\ttests/way-image/regressions.sh\tproducer\t'
-                  'claims the audit suite\'s normal name for its notpm run\n', sources)
-    ok = any(p.endswith('tests/way-image/regressions.sh no longer gives vm:way-audit: a stale row') for p in wrong)
-    print(f"scope-ledger: {'ok' if ok else 'FAIL'} control: a row with a wrong vm: word (the notpm run as way-audit) is found")
-    controls += not ok
+    missed = 0
+    for number, (label, found) in enumerate(listed, 1):
+        ok = found()
+        print(f"scope-ledger: {'ok' if ok else 'FAIL'} control {number}: {label}")
+        missed += not ok
     words = allow_words(allow_text)
-    status = 1 if problems or controls else 0
+    status = 1 if problems or missed else 0
     print(f"scope-ledger: {'PASS' if not status else 'FAIL'} ({len(words)} scope words, "
           f"{sum(1 for line in ledger_text.splitlines() if line and not line.startswith('#'))} rows, "
-          f"{len(problems)} problems, {controls} controls not found)")
+          f"{len(problems)} problems, {missed} of {len(listed)} controls not found)")
     return status
 
 

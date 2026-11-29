@@ -38,6 +38,9 @@ vm:way-audit	tests/way-audit/run.sh	producer	the audit suite's normal mode boots
 vm:way-audit	tests/way-store/regressions.sh	other	its rewrite step lists the suites it stages; it boots only way-store-decide under a name of its own (boot-names.py derives it)
 vm:way-audit	tests/way-tools/boot-names.py	test	derives the boot names of the harnesses by dry runs with a stub runner
 vm:way-audit	tests/way-tools/run.sh	test	the judges' host test: guest-lines cases and harness copies that name the suite
+vm:way-audit	tests/way-image/regressions.sh	producer	credited fail-closed: the harness names the suite; it runs notpm mode (way-audit-notpm, also credited), but a pair credits the suite's bare name too
+vm:way-audit	tests/way-prompt/regressions.sh	producer	credited fail-closed: the harness names the suite; it runs notpm mode (way-audit-notpm, also credited), but a pair credits the suite's bare name too
+vm:way-audit	tests/way-secureboot/regressions.sh	producer	credited fail-closed: the harness names the suite; it runs notpm mode (way-audit-notpm, also credited), but a pair credits the suite's bare name too
 vm:way-audit-test	tests/way-audit/run.sh	producer	the audit suite's tamper mode boots as way-audit-test
 vm:way-audit-test	tests/way-tools/run.sh	test	the judges' host test: guest-lines cases and harness copies that name the suite
 vm:way-decide	tests/way-decide/run.sh	producer	the decide suite boots as way-decide

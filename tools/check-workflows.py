@@ -18,11 +18,15 @@ YAML reader), then refuses:
 - a runner label other than a versioned hosted one (ubuntu-YY.MM: the runner's own system is
   infrastructure, decision 23), a reusable workflow, a shell of a step's own;
 - an action that is not actions/checkout pinned by a 40-hex commit, or a checkout that keeps
-  its credentials; any use of secrets, pull_request_target or workflow_run; a permission
+  its credentials; any use of secrets (the word secrets in any value, in any case and form:
+  secrets.X, secrets['X'], secrets["X"], toJSON(secrets)), pull_request_target or workflow_run; a permission
   other than read or none;
 - a step command that does not go through tools/ci/container.sh (setup first, from the Git-less
-  checkout, then own, then run), and any word of a package tool, rustup, sudo or a download
-  tool in a step's command;
+  checkout, then own, then run), and a package tool, rustup, sudo or a download tool anywhere
+  in a step's command: each shell word is read (shlex), split at = and :, and judged by its last
+  path part (/usr/bin/apt-get is apt-get), and a word that holds a command of its own (sh -c,
+  bash -c, $(...), backquotes) is read again the same way; a command that does not split into
+  words is refused;
 - a dormant workflow without its ACTIVATION comment and its one-line `on: [workflow_dispatch]`.
 
 Prints one line per fault and a last line PASS or FAIL; exit 0 or 1 (2 for a usage fault).
@@ -30,6 +34,7 @@ Prints one line per fault and a last line PASS or FAIL; exit 0 or 1 (2 for a usa
 import argparse
 from pathlib import Path
 import re
+import shlex
 import sys
 
 PLACEHOLDER = 'DIGEST-TO-BE-RECORDED'
@@ -52,15 +57,49 @@ OWN = 'sh tree/tools/ci/container.sh own tree'
 RUN = 'sh tools/ci/container.sh run '
 BOOTSTRAP = '.ci-bootstrap'
 TREE = 'tree'
-# A word of a package tool, of rustup, sudo or a download tool, anywhere in a step's command.
-FORBIDDEN_WORD = re.compile(
-    r'(?<![\w./-])(apt|apt-get|apt-cache|apt-key|aptitude|add-apt-repository|dpkg|rustup|'
-    r'pip|pip3|sudo|su|curl|wget|docker|podman|snap|brew|cargo-install)(?![\w-])')
-# Anywhere in any value (not in comments): Ubuntu's archives and rustup.
+# Programs no step command may name, judged by a word's last path part: package tools, rustup and
+# other toolchain or package fetchers, ways to another identity, download and transfer tools, and
+# container tools. A step fetches nothing itself: the checkout action and the tree's own scripts,
+# which the tracked source guard counts, do.
+FORBIDDEN_PROGRAMS = frozenset({
+    'apt', 'apt-get', 'apt-cache', 'apt-key', 'apt-mark', 'aptitude', 'add-apt-repository', 'dpkg',
+    'debootstrap', 'mmdebstrap', 'rustup', 'rustup-init', 'cargo', 'pip', 'pip3', 'pipx', 'uv',
+    'npm', 'npx', 'gem', 'sudo', 'su', 'doas', 'runuser', 'curl', 'wget', 'aria2c', 'gh', 'nc',
+    'ncat', 'docker', 'podman', 'snap', 'brew'})
+WORD_PARTS = re.compile(r'[=:]')
+# Anywhere in any value, in any case (not in comments): Ubuntu's archives, rustup, every form
+# of a secrets reference, the job token and the runner's own variables.
 FORBIDDEN_TEXT = re.compile(r'(?i)(rustup|archive\.ubuntu\.com|ubuntu\.com/|launchpad|ppa:|'
-                            r'secrets\.|github\.token|\bACTIONS_)')
+                            r'(?<![A-Za-z0-9_])secrets(?![A-Za-z0-9_])|github\.token|\bACTIONS_)')
 ACTIVATION_COMMENT = '# ACTIVATION (decision 23)'
 DORMANT_LINE = 'on: [workflow_dispatch]'
+
+
+def programs(command, depth=0):
+    """The forbidden programs a shell command names (see FORBIDDEN_PROGRAMS), or None when it
+    does not split into words."""
+    if depth > 8:
+        return None
+    lexer = shlex.shlex(command.replace('`', ' ; '), posix=True, punctuation_chars=';&|()<>')
+    lexer.whitespace_split = True
+    lexer.commenters = ''
+    try:
+        words = list(lexer)
+    except ValueError:
+        return None
+    found = []
+    for word in words:
+        for part in WORD_PARTS.split(word.replace('$', ' ')):
+            for piece in part.split():
+                name = piece.rstrip('/').rsplit('/', 1)[-1]
+                if name in FORBIDDEN_PROGRAMS:
+                    found.append(name)
+        if word != command and re.search(r'[\s;&|()`]', word):
+            inner = programs(word, depth + 1)
+            if inner is None:
+                return None
+            found.extend(inner)
+    return found
 
 
 class YamlError(Exception):
@@ -401,15 +440,14 @@ def check_workflow(name, text):
                     if stage != 'owned' or directory is not None:
                         faults.append(f'{here}: a check before the checkout is the account\'s, '
                                       f'or outside {TREE}')
-                    word = FORBIDDEN_WORD.search(line[len(RUN):])
-                    if word:
-                        faults.append(f'{here}: {word.group(0)!r} in a step command')
                 else:
                     faults.append(f'{here}: a command that does not go through tools/ci/container.sh: '
                                   f'{line[:80]!r}')
-                    word = FORBIDDEN_WORD.search(line)
-                    if word:
-                        faults.append(f'{here}: {word.group(0)!r} in a step command')
+                named = programs(line)
+                if named is None:
+                    faults.append(f'{here}: a command that does not split into shell words: {line[:80]!r}')
+                for program in sorted(set(named or [])):
+                    faults.append(f'{here}: {program!r} in a step command')
         if stage != 'owned':
             faults.append(f'{where}: never reaches the account\'s checkout (bootstrap, setup, tree, own)')
     return faults, images, dormant

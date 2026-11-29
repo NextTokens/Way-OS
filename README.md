@@ -173,8 +173,9 @@ ordinary account every check runs as. The compilers are the tool root's, fetched
 pins by `sh tools/fetch-toolroot.sh` (decision 22); there is no rustup and no compiler of the
 image or the runner. The jobs:
 
-- `publish`: the publish check (`sh tools/publish-check.sh`, over the whole history) and its
-  cases, the sanitized export's cases, the workflow check (`python3 -B tools/check-workflows.py`
+- `publish`: the publish check over every blob and commit record of the pushed history
+  (`sh tools/publish-check.sh --history HEAD`; the pushed repository carries only the sanitized
+  export, decisions 1 and 14, so that is the history it judges) and its cases, the sanitized export's cases, the workflow check (`python3 -B tools/check-workflows.py`
   and `tests/way-tools/ci_workflow_test.py`), the tracked source guard in its normal and strict
   modes, and SPDX coverage;
 - `static`: the host tests that need no kernel tree (the development guard, the image walk's

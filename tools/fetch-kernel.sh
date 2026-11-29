@@ -3,11 +3,13 @@
 # Fetch the upstream kernel release this fork is based on and set up linux/.
 #
 # The source is a pinned release tarball from kernel.org, checked against the
-# published SHA-256 list and against the hash pinned in kernel/base.env. The
+# SHA-256 pinned in kernel/base.env (taken once from kernel.org's signed
+# sha256sums.asc when the release was pinned). Nothing else is fetched: not the
+# checksum list, which no pin covers; without a pin the script refuses. The
 # unpacked tree becomes its own git repository: tag `base-v<version>` marks
 # the release exactly as published, and `main` is the only branch.
 # Run: sh tools/fetch-kernel.sh
-# WL_KERNEL_OFFLINE=1 uses the cached tarball and checksum list; WL_KERNEL_TREE
+# WL_KERNEL_OFFLINE=1 uses the cached tarball only; WL_KERNEL_TREE
 # and WL_KERNEL_DOWNLOADS can select private paths for a fresh-clone check.
 set -eu
 
@@ -22,28 +24,25 @@ TREE="${WL_KERNEL_TREE:-$WL/linux}"
 
 fail() { echo "fetch-kernel: $*" >&2; exit 1; }
 
+case "$WL_KERNEL_SHA256" in
+*[!0-9a-f]*|'') fail "kernel/base.env pins no SHA-256 for $TARBALL; pin WL_KERNEL_SHA256 first (from kernel.org's signed checksum list)" ;;
+esac
+[ ${#WL_KERNEL_SHA256} -eq 64 ] || fail "kernel/base.env's WL_KERNEL_SHA256 is not a SHA-256"
 mkdir -p "$DOWNLOADS"
 cd "$DOWNLOADS"
 if [ ! -f "$TARBALL" ]; then
     [ "${WL_KERNEL_OFFLINE:-0}" != 1 ] || fail "offline tarball missing in $DOWNLOADS"
+    rm -f "$TARBALL.part"
     curl -q -fL --retry 3 -o "$TARBALL.part" "$SITE/$TARBALL"
+    # A download takes the tarball's name only once it is the pinned one.
+    have=$(sha256sum "$TARBALL.part" | cut -d' ' -f1)
+    [ "$have" = "$WL_KERNEL_SHA256" ] ||
+        { rm -f "$TARBALL.part"; fail "hash mismatch against kernel/base.env: downloaded $have, pinned $WL_KERNEL_SHA256"; }
     mv "$TARBALL.part" "$TARBALL"
 fi
-if [ "${WL_KERNEL_OFFLINE:-0}" = 1 ]; then
-    [ -f sha256sums.asc ] || fail "offline checksum list missing in $DOWNLOADS"
-else
-    curl -q -fsSL --retry 3 -o sha256sums.asc "$SITE/sha256sums.asc"
-fi
-
+# The pin alone decides; kernel.org's checksum list is neither fetched nor read.
 have=$(sha256sum "$TARBALL" | cut -d' ' -f1)
-published=$(awk -v name="$TARBALL" '$2 == name { print $1 }' sha256sums.asc)
-[ -n "$published" ] || fail "$TARBALL is not listed in kernel.org's sha256sums.asc"
-[ "$have" = "$published" ] || fail "hash mismatch: have $have, kernel.org lists $published"
-if [ -n "$WL_KERNEL_SHA256" ]; then
-    [ "$have" = "$WL_KERNEL_SHA256" ] || fail "hash mismatch against kernel/base.env: have $have"
-else
-    echo "note: kernel/base.env has no pinned hash yet; pin WL_KERNEL_SHA256=\"$have\""
-fi
+[ "$have" = "$WL_KERNEL_SHA256" ] || fail "hash mismatch against kernel/base.env: have $have, pinned $WL_KERNEL_SHA256"
 echo "verified $TARBALL sha256 $have"
 
 if [ -d "$TREE/.git" ]; then

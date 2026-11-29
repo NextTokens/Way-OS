@@ -211,7 +211,6 @@ def approved_sources(root, paths, vocabulary):
         one(image, 'WL_INSTANCE_SITE').rstrip('/') + '/SHA512SUMS',
         one(image, 'WL_INSTANCE_SITE').rstrip('/') + '/' + one(image, 'WL_INSTANCE_IMAGE'),
         f'https://cdn.kernel.org/pub/linux/kernel/v{version.split(".")[0]}.x/linux-{version}.tar.xz',
-        f'https://cdn.kernel.org/pub/linux/kernel/v{version.split(".")[0]}.x/sha256sums.asc',
     }
     prefixes = {one(image, 'WL_ARCHIVE_URL').rstrip('/') + '/' + snapshot[0],
                 one(image, 'WL_ARCHIVE_SECURITY_URL').rstrip('/') + '/' + snapshot[0]}

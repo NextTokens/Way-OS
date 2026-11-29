@@ -4131,6 +4131,11 @@ WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -B "$HERE/tests/way-tools/ci_workflow_t
 [ "$status" -eq 0 ] || grep -v ': PASS ' "$SCRATCH/ci-workflow-test.out" >&2
 tail -n 1 "$SCRATCH/ci-workflow-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "the hosted workflows run in the digest-pinned Debian container, dormant until decision 23 (ci_workflow_test.py, exit status)"
+status=0
+WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -B "$HERE/tests/way-tools/fetch_kernel_test.py" > "$SCRATCH/fetch-kernel-test.out" 2>&1 || status=$?
+[ "$status" -eq 0 ] || grep -v ': PASS ' "$SCRATCH/fetch-kernel-test.out" >&2
+tail -n 1 "$SCRATCH/fetch-kernel-test.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "tools/fetch-kernel.sh fetches only the pinned release, never the checksum list (fetch_kernel_test.py, exit status)"
 
 # --- 8. the publish check -------------------------------------------------------------------
 status=0

@@ -275,7 +275,7 @@ debvm_check_image() {
     instance_image_verified "$1" || { echo "debvm: $1 is not the pinned cloud image" >&2; return 1; }
 }
 # debvm_check_kernel <tarball> <sha256sums.asc>: the release kernel/base.env pins, listed with
-# the same digest in kernel.org's list (tools/fetch-kernel.sh checks both again in the VM).
+# the same digest in kernel.org's list (tools/fetch-kernel.sh checks the pin again in the VM).
 debvm_check_kernel() {
     (
         . "$WL/kernel/base.env"

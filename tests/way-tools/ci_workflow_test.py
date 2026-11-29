@@ -96,7 +96,9 @@ refused('an image from a variable', once(base, 'image: docker.io/library/debian:
 refused('a job without a container', once(base, '    container:\n      image: docker.io/library/debian:trixie@sha256:'
                                           + DIGEST + '\n    steps:', '    steps:'), 'runs outside a container')
 two = once(base, '@sha256:' + DIGEST, '@sha256:' + OTHER)
-with tempfile.TemporaryDirectory(dir=os.environ.get('WL_TOOLS_TEST_SCRATCH') or None) as scratch:
+SCRATCH_PARENT = os.environ.get('WL_TOOLS_TEST_SCRATCH') or str(REPO / 'local/tmp')
+Path(SCRATCH_PARENT).mkdir(parents=True, exist_ok=True)
+with tempfile.TemporaryDirectory(dir=SCRATCH_PARENT) as scratch:
     root = Path(scratch)
     (root / '.github/workflows').mkdir(parents=True)
     (root / '.github/workflows/host.yml').write_text(two, encoding='utf-8')
@@ -119,6 +121,24 @@ refused('apt in an inner shell', once(base, step, step.replace('sh tests/way-ask
 refused('a download tool', once(base, step, step.replace('sh tests/way-ask/units-test.sh', 'curl -fsSL https://example.invalid/x')), "'curl' in a step command")
 refused('sudo', once(base, step, step.replace('sh tests/way-ask/units-test.sh', 'sudo id')), "'sudo' in a step command")
 refused('a command outside container.sh', once(base, step, '        run: apt-get update\n'), 'does not go through tools/ci/container.sh')
+# The same programs in every path form and through every wrapper a step could use.
+for what, command, program in (
+        ('an APT command by absolute path', '/usr/bin/apt-get install -y gcc', 'apt-get'),
+        ('a download tool by absolute path', '/usr/bin/curl -fsSL https://example.invalid/x', 'curl'),
+        ('a download tool by a relative path', './wget https://example.invalid/x', 'wget'),
+        ('a download tool through env', 'env /usr/bin/curl https://example.invalid/x', 'curl'),
+        ('a variable set to a download tool', 'env FETCH=/usr/bin/wget sh tests/way-ask/units-test.sh', 'wget'),
+        ('sudo by absolute path', '/usr/bin/sudo id', 'sudo'),
+        ('an APT command through sh -c', "sh -c '/usr/bin/apt-get install -y gcc'", 'apt-get'),
+        ('an APT command through bash -c', 'bash -c "apt install gcc"', 'apt'),
+        ('a nested sh -c', """bash -c 'sh -c "/usr/bin/apt-get update"'""", 'apt-get'),
+        ('a download tool in a command substitution', 'sh -c \'x=$(/usr/bin/curl -s https://example.invalid)\'', 'curl'),
+        ('a download tool in backquotes', 'sh -c "echo `wget -qO- https://example.invalid`"', 'wget'),
+        ('pip as a module', 'python3 -m pip install x', 'pip'),
+        ('rustup by absolute path', '/opt/x/rustup-init -y', 'rustup-init'),
+        ('cargo by absolute path', '/usr/bin/cargo install x', 'cargo')):
+    refused(what, once(base, step, step.replace('sh tests/way-ask/units-test.sh', command)), f"{program!r} in a step command")
+refused('a command that does not split into shell words', once(base, step, "        run: |\n          sh tools/ci/container.sh run sh -c 'unclosed\n"), 'does not split into shell words')
 refused('a plain command outside container.sh', once(base, step, '        run: sh tests/way-ask/units-test.sh\n'), 'does not go through tools/ci/container.sh')
 refused("Ubuntu's archive in a value", once(base, step, '        run: sh tools/ci/container.sh run echo http://archive.ubuntu.com/ubuntu\n'), 'archive.ubuntu.com')
 own = '      - name: the checkout to the account\n        working-directory: .\n        run: sh tree/tools/ci/container.sh own tree\n'
@@ -131,7 +151,16 @@ refused('an action by tag', once(base, 'actions/checkout@11bd71901bbe5b1630ceea7
 refused('a foreign action', once(base, 'actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683', 'dtolnay/rust-toolchain@' + 'c' * 40), 'is not taken')
 refused('a container action', once(base, 'uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683', 'uses: docker://debian:trixie'), 'is not taken')
 refused('a checkout that keeps its credentials', once(base, 'persist-credentials: false', 'persist-credentials: true'), 'must not keep its credentials')
-refused('secrets', once(base, '  PYTHONDONTWRITEBYTECODE: "1"\n', '  PYTHONDONTWRITEBYTECODE: "1"\n  TOKEN: ${{ secrets.TOKEN }}\n'), 'secrets.')
+refused('secrets', once(base, '  PYTHONDONTWRITEBYTECODE: "1"\n', '  PYTHONDONTWRITEBYTECODE: "1"\n  TOKEN: ${{ secrets.TOKEN }}\n'), 'secrets')
+env_line = '  PYTHONDONTWRITEBYTECODE: "1"\n'
+for what, value in (('secrets in bracket form, single quotes', "${{ secrets['TOKEN'] }}"),
+                    ('secrets in bracket form, double quotes', '\'${{ secrets["TOKEN"] }}\''),
+                    ('all secrets as JSON', '${{ toJSON(secrets) }}'),
+                    ('secrets in capitals', '${{ SECRETS.TOKEN }}'),
+                    ('the secrets context alone', '${{ secrets }}')):
+    refused(what, once(base, env_line, env_line + '  TOKEN: ' + value + '\n'), 'SECRETS' if 'SECRETS' in value else 'secrets')
+refused('secrets in a step command', once(base, step, step.replace('sh tests/way-ask/units-test.sh', 'echo ${{ secrets.TOKEN }}')), 'secrets')
+refused('secrets in a step condition', once(base, step, step + "        if: ${{ secrets.TOKEN != '' }}\n"), 'secrets')
 refused('pull_request_target', once(active, '\non: [push, pull_request, workflow_dispatch]\n', '\non: [push, pull_request_target]\n'), 'pull_request_target')
 refused('a write permission', once(base, '  contents: read\n', '  contents: write\n'), 'only read or none')
 refused('no top-level permissions', once(base, 'permissions:\n  contents: read\n', ''), 'no top-level permissions')

@@ -58,12 +58,15 @@ jobs:
         with:
           path: tree
           persist-credentials: false
-          fetch-depth: 0  # the freeze judges every commit after the one tools/publish-freeze.txt records
+          fetch-depth: 0  # the publish check reads every commit of the pushed history
       - name: the checkout to the account
         working-directory: .
         run: sh tree/tools/ci/container.sh own tree
-      - name: no machine, personal or secret data in the tree
-        run: sh tools/ci/container.sh run sh tools/publish-check.sh
+      # The pushed repository carries only the sanitized export of the history (decisions 1 and
+      # 14), and every blob and commit record of it must pass, not only the tree of HEAD. (The
+      # development machine's original history does not, and is never pushed.)
+      - name: no machine, personal or secret data in the pushed history
+        run: sh tools/ci/container.sh run sh tools/publish-check.sh --history HEAD
       - name: the publish check's host cases
         run: sh tools/ci/container.sh run python3 -B tests/way-tools/publish_check_test.py
       - name: the sanitized export's host cases

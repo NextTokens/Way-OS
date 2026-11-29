@@ -84,14 +84,19 @@ tests/way-tools/boot-names.py	cargo	1	mention	B10	fixture
 tests/way-tools/boot-names.py	cargo	1	mention	way-debrust	diagnostic
 tests/way-tools/boot-names.py	rustup	1	mention	B10	comment
 tests/way-tools/boot-names.py	rustup	1	mention	B10	fixture
-tests/way-tools/ci_workflow_test.py	apt	3	mention	ci	fixture
-tests/way-tools/ci_workflow_test.py	apt-get	3	mention	ci	fixture
-tests/way-tools/ci_workflow_test.py	curl	2	mention	ci	fixture
+tests/way-tools/ci_workflow_test.py	apt	5	mention	ci	fixture
+tests/way-tools/ci_workflow_test.py	apt-get	9	mention	ci	fixture
+tests/way-tools/ci_workflow_test.py	cargo	3	mention	ci	fixture
+tests/way-tools/ci_workflow_test.py	curl	8	mention	ci	fixture
 tests/way-tools/ci_workflow_test.py	docker	6	mention	ci	fixture
-tests/way-tools/ci_workflow_test.py	rustup	7	mention	ci	fixture
+tests/way-tools/ci_workflow_test.py	pip	3	mention	ci	fixture
+tests/way-tools/ci_workflow_test.py	rustup	8	mention	ci	fixture
+tests/way-tools/ci_workflow_test.py	rustup-init	2	mention	ci	fixture
 tests/way-tools/ci_workflow_test.py	vendor-name	2	mention	ci	fixture
+tests/way-tools/ci_workflow_test.py	wget	6	mention	ci	fixture
 tests/way-tools/compiler_select_test.py	cargo	2	mention	B10	diagnostic
 tests/way-tools/compiler_select_test.py	cargo	4	mention	way-tooljail	fixture
+tests/way-tools/fetch_kernel_test.py	curl	1	mention	ci	fixture
 tests/way-tools/publish_check_test.py	git-remote	1	mention	pubrules	local-operand
 tests/way-tools/run.sh	apt	10	mention	B10	fixture
 tests/way-tools/run.sh	apt-get	3	mention	B10	comment
@@ -164,15 +169,21 @@ tools/check-base-sources.py	yarn	1	mention	B10	guard-text
 tools/check-series.sh	curl	1	mention	B10	comment
 tools/check-workflows.py	add-apt-repository	1	mention	ci	guard-text
 tools/check-workflows.py	apt	1	mention	ci	guard-text
-tools/check-workflows.py	apt-get	1	mention	ci	guard-text
+tools/check-workflows.py	apt-get	3	mention	ci	guard-text
 tools/check-workflows.py	aptitude	1	mention	ci	guard-text
+tools/check-workflows.py	aria2c	1	mention	ci	guard-text
+tools/check-workflows.py	cargo	1	mention	ci	guard-text
 tools/check-workflows.py	curl	1	mention	ci	guard-text
+tools/check-workflows.py	debootstrap	1	mention	ci	guard-text
 tools/check-workflows.py	docker	3	mention	ci	guard-text
+tools/check-workflows.py	mmdebstrap	1	mention	ci	guard-text
+tools/check-workflows.py	npm	1	mention	ci	guard-text
 tools/check-workflows.py	pip	1	mention	ci	guard-text
 tools/check-workflows.py	pip3	1	mention	ci	guard-text
+tools/check-workflows.py	pipx	1	mention	ci	guard-text
 tools/check-workflows.py	podman	1	mention	ci	guard-text
 tools/check-workflows.py	rustup	5	mention	ci	guard-text
-tools/check-workflows.py	snap	1	mention	ci	guard-text
+tools/check-workflows.py	rustup-init	1	mention	ci	guard-text
 tools/check-workflows.py	wget	1	mention	ci	guard-text
 tools/ci/container.sh	apt	1	pinned-source	ci	CONTAINER ONLY (refuses elsewhere): APT in the hosted CI container, whose only sources are the imports archive-pins names, each signed index checked against its pinned SHA-256 before any install.
 tools/ci/container.sh	apt-get	4	pinned-source	ci	CONTAINER ONLY (refuses elsewhere): apt-get update and install in the hosted CI container from the pinned snapshot only; each signed index is checked against archive-pins and each listed package's source against the snapshot.
@@ -188,7 +199,7 @@ tools/egress-relay.py	getaddrinfo	1	pinned-source	egress	The egress relay resolv
 tools/egress-relay.py	helper:resolve	2	pinned-source	egress	The egress relay's one lookup, for a pin-derived pair only; its definition and its one use.
 tools/fetch-debian-sources.py	build_opener	1	pinned-source	sources	Opener disables proxies and redirects only to the pinned Debian snapshot host.
 tools/fetch-debian-sources.py	helper:fetch	2	pinned-source	sources	Fetcher validates the snapshot host and response digest against the signed pinned source indexes.
-tools/fetch-kernel.sh	curl	2	computed	B10	Kernel URL combines a pinned release and site; resolve each call against kernel/base.env.
+tools/fetch-kernel.sh	curl	1	computed	B10	Kernel URL combines a pinned release and site; resolve each call against kernel/base.env.
 tools/guest/kernel-tools.sh	apt-get	1	guest-pin	kguest	Debian-only payload that makes the kernel builder disk installs the pinned tool versions after the snapshot step; the networked run checks returned indexes against archive pins.
 tools/instance/debian/apt-snapshot.sh	HTTPSConnection	1	computed	B2/B10	Direct HTTPS probe assembles snapshot paths; resolve against signed index and archive pins.
 tools/instance/debian/apt-snapshot.sh	apt	1	mention	B10	comment

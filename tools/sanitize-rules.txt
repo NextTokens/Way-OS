@@ -12,7 +12,10 @@ private | all | local/sanitize/rules.private | - | the literal strings that leav
 # suffix) of one run on the development machine; records keep the directory's kind and write
 # the run part as <id>, as the tip does. Code that FORMATS such a name holds no digits of a
 # date and is untouched; so are dates alone (results/20261114-*.log) and times alone.
-pattern | all | (?<![0-9A-Za-z])20[0-9]{6}-[0-9]{6}-(?:[0-9]{3,8}|[0-9a-f]{6})(?![0-9A-Za-z]) | <id> | a run identifier names one run on the development machine by its date, time and process number
+# The made-up run folder of the tools suite's guest-lines host case (midnight of 2026-01-01, before
+# this project began) is shell code that a replacement would break (an unquoted <id> is a
+# redirection): it is no run, and the rule leaves it.
+pattern | all | (?<![0-9A-Za-z])(?!20260101-000000-)20[0-9]{6}-[0-9]{6}-(?:[0-9]{3,8}|[0-9a-f]{6})(?![0-9A-Za-z]) | <id> | a run identifier names one run on the development machine by its date, time and process number
 # Run and walk folders named with a random hexadecimal suffix (secrets.token_hex(3) or (4)) by the
 # suites: replay-run-, run-, quote-run-, permissive-run-, release-run-, fw- (Secure Boot and
 # release scratch), walk- (the seats walk), change- (way-phrase), image-action- (way-agentic),

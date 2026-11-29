@@ -23,6 +23,9 @@ import resource
 import signal
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import toolroot_path  # noqa: E402,F401  select the pinned qemu-img before reading an image
+
 GATE = 2040109465
 HEX = re.compile(r'^[0-9a-f]{64}$')
 ATOM = re.compile(r'^[A-Za-z0-9][A-Za-z0-9+._:~\-]*$')

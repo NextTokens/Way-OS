@@ -23,6 +23,8 @@ import time
 import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools'))
+import toolroot_path  # noqa: E402,F401  select the pinned qemu-img before making a fixture
 
 
 def load(name, path):

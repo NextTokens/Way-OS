@@ -299,7 +299,7 @@ fi
 
 # The fingerprints are listed from the keys alone: an allowed_signers line may carry
 # options (namespaces=..., valid-before=...) that ssh-keygen -l does not read.
-say "verify-sources: public key(s) of $(basename -- "$SIGNERS"):"
+say "verify-sources: public key(s) of ${SIGNERS##*/}:"
 awk -v types="$KEYTYPES" '
     BEGIN { n = split(types, t, " "); for (i = 1; i <= n; i++) known[t[i]] = 1 }
     /^[ \t]*#/ { next }
@@ -352,7 +352,10 @@ fixed() {
     "$judge" "$f2" "$@" || die "source manifest line $lineno: the value of $key is not in its form"
 }
 is() { [ "$1" = "$2" ]; }
-dir=$(dirname -- "$MANIFEST")
+case "$MANIFEST" in
+    */*) dir=${MANIFEST%/*}; [ -n "$dir" ] || dir=/ ;;
+    *) dir=. ;;
+esac
 : > "$WORK/assets"
 section=magic
 lineno=0
@@ -579,7 +582,7 @@ if [ -n "$imagegiven" ]; then
     fi
     whole_preview "$WORK/MANIFEST"
     bound=yes
-    say "verify-sources: bound to the image manifest $(basename -- "$IMAGE") (SHA-256 $BOUND), a whole preview manifest; its signature: $imessage"
+    say "verify-sources: bound to the image manifest ${IMAGE##*/} (SHA-256 $BOUND), a whole preview manifest; its signature: $imessage"
 fi
 
 # A complete verdict also checks the downloaded image asset and reads its package
@@ -589,7 +592,11 @@ complete=
 if [ -n "$diskgiven" ] && [ "$onlycount" -eq 0 ]; then
     stage="checking the preview package and its complete source closure"
     [ "$FORM" = qcow2 ] || die "--disk currently needs a qcow2 preview package"
-    self=$(cd -- "$(dirname -- "$0")/../.." && pwd)
+    case "$0" in */*) script_dir=${0%/*} ;; *) script_dir=. ;; esac
+    [ -n "$script_dir" ] || script_dir=/
+    self=$(CDPATH= cd -P -- "$script_dir/../.." && pwd -P && echo .) ||
+        die "cannot locate the verifier tree"
+    self=${self%?}; self=${self%?}
     if package_result=$(sh "$self/tools/preview/verify" "$IMAGE" "$SIGNERS" 2>&1); then
         :
     else

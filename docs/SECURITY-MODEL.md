@@ -219,7 +219,9 @@ following. Each item is a stated limit, with its source.
   rows: 561 HELD, 2 OPEN, 23 NOT APPLICABLE, 35 NOT COVERED, none NOT RUN or FAILED, at the
   commits each row names. Both OPEN cases are stated limits: what an agent held before it was
   minted, and the look-alike after the trusted screen closes
-  (`docs/review/baseline-earlier-base.md`, `docs/review/baseline-earlier-base.tsv`).
+  (`docs/review/baseline-earlier-base.md`, `docs/review/baseline-earlier-base.tsv`). On Debian 13,
+  now the only supported base, the batteries run again in the move's final integration run,
+  which is pending (`docs/STATUS.md`).
 - **The project records no outside security review** (`docs/LIMITATIONS.md`, "No review from
   outside the project has happened").
 

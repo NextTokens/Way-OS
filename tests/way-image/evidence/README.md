@@ -5,7 +5,8 @@ suite in `tests/way-image/` boots under QEMU on the project's kernel and judges 
 They show the installed test image's login, desktop, terminal, Ask Bar, consent card and power-off
 dialog, from the outside walk. `result.json` beside them is that walk's verdict.
 
-The image is built on Ubuntu 26.04 LTS user space (`docs/interfaces/way-image.md`), from the
+The image was built on Ubuntu 26.04 LTS user space, the earlier base, which has since left the
+tree (`docs/interfaces/way-image.md`), from the
 archive snapshot 20261118T000000Z, with the distributor's theme packages removed and the WayLinux
 look installed: login logo, wallpaper, Adwaita. Names of the desktop components it runs can appear
 in the pictures; those names belong to their owners. They are shown only because the test image

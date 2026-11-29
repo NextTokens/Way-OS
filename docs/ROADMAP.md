@@ -21,15 +21,18 @@ five red-team batteries before every kernel change is merged. The installable-sy
 young: a preview for virtual machines exists, nothing has run on real hardware, there is no
 update mechanism, and the images are signed with test keys.
 
-The base distribution is in transition. The tree still builds and tests on the earlier base,
-and the preview on the main line is built on it; a Debian 13 base for the test instance is
-merged beside it, with its package source pinned by the digest of each signed index; the
-runner's gate, the pin's own tests and the desktop suites run on it, and the standard test image
-builds on it and passes its walk (no brand yet; the Secure Boot and agentic images do not build
-on it yet). The published system will be built from Debian 13 (decided 2026-11-19, see
-`DECISIONS.md`): the units of that move are items of stage 1 below, the earlier-base preview is
-the baseline they are compared against, and no image is offered for download before the build
-based on Debian has been proved.
+The base distribution is Debian 13, the only one supported (decided 2026-11-19, see
+`DECISIONS.md`). The tree builds and tests on Debian 13 alone: the test instance, with its package
+source pinned by the digest of each signed index, the kernel builder guest, the host tool root,
+and the standard, Secure Boot, agentic and release test images with the brand; the earlier base
+has left the build, and the base selector and the image builders refuse it. The preview first
+assembled on the earlier base is the baseline the build based on Debian is compared against. What
+the move still needs is its final verification (stage 1 below, "Everything proved again on the
+build based on Debian"): one integration run of every suite, walk and red-team battery on a
+recorded commit, and a demonstration of the default build, tests and boots of every supported
+variant in a clean Debian 13 virtual machine. No image is offered for download before that
+verified build; the hosted checks move into a digest-pinned Debian 13 container after the clean
+Debian 13 demonstration (decision 23).
 
 ## Stages
 
@@ -82,7 +85,7 @@ Exit condition for the first release:
 - Every test guest's kernel log is clean under the log judge (any unexplained kernel warning fails the run).
 - The published patch series rebuilds the kernel tree exactly from the upstream tarball.
 
-Where it stands: Built and merged: principals and rights, consent tickets and tokens, the audit chain, the decision core, the integer engine and the model store. Five red-team batteries are in routine use, run by hand. The stricter test runner is merged: an unexplained kernel warning fails a run. Since 2026-11-20 the batteries follow one rule: a case that did not run fails its battery; on the earlier base every battery passes under it, with two open cases that are stated limits.
+Where it stands: Built and merged: principals and rights, consent tickets and tokens, the audit chain, the decision core, the integer engine and the model store. Five red-team batteries are in routine use, run by hand. The stricter test runner is merged: an unexplained kernel warning fails a run. Since 2026-11-20 the batteries follow one rule: a case that did not run fails its battery; on the earlier base every battery passes under it, with two open cases that are stated limits. On the Debian base the batteries run again in the move's final integration run, which is pending.
 
 ### Goal 2: a hardened kernel whose contents can be verified
 
@@ -95,7 +98,7 @@ Exit condition for the first release:
 - The refusal tests pass (unsigned kernel, unsigned module, altered image).
 - Audit records keep their subject and object context under the shipped module order.
 
-Where it stands: The hardening configuration and the artifact checks are merged. The Secure Boot walks on the hardened kernel pass in secure, UEFI and BIOS modes in guests, with whole audit serials and clean kernel logs. The module order and the audit patches that keep the context of Linux audit records are merged, with a suite that asserts them. These results are on the earlier base; the boot chain is not yet shown on the Debian base, and that work is in progress.
+Where it stands: The hardening configuration and the artifact checks are merged. The Secure Boot walks on the hardened kernel pass in secure, UEFI and BIOS modes in guests, with whole audit serials and clean kernel logs. The module order and the audit patches that keep the context of Linux audit records are merged, with a suite that asserts them. These results are on the earlier base. On the Debian base the Secure Boot image builds, with its boot chain made in the builder guest by Debian's tools; its walks are shown again in the move's final integration run, which is pending.
 
 ### Goal 3: an installable system that people can use
 
@@ -107,7 +110,7 @@ Exit condition for the first release:
 - Nothing that exists only for testing ships in the image.
 - The open product decisions are closed (which kernels the image carries, the audit daemon, console and log settings).
 
-Where it stands: The base distribution is in transition. A preview built on the earlier base is on the main line and is the baseline: this project's kernels only with a recovery tool, a root built from a pinned package list, the brand and its build-time check. Decided 2026-11-19: the published system is built from Debian 13; the units of that move are the items below. The standard test image builds on Debian 13 and passes its walk there, without the brand yet; the Secure Boot and agentic images do not build on it yet. There is no way onto a real machine yet, and first-boot setup is on the serial console only.
+Where it stands: The base distribution is Debian 13 (decided 2026-11-19). The preview stack was first assembled on the earlier base, and its results there are the baseline: this project's kernels only with a recovery tool, a root built from a pinned package list, the brand and its build-time check. The standard, Secure Boot, agentic and release test images now build on Debian 13 alone, with the brand; the standard image passes its walk there, and the walks of every image are shown again in the move's final integration run, which is pending. There is no way onto a real machine yet, and first-boot setup is on the serial console only.
 
 ### Goal 4: AI that ships
 
@@ -132,7 +135,7 @@ Exit condition for the first release:
 - Rotation and revocation are exercised on a release candidate.
 - Checksums, signatures and a bill of materials are published with the image.
 
-Where it stands: Two builds of an image are compared bit for bit: byte-identical for the standard image on both bases and for the Secure Boot image on the earlier base (the Secure Boot and agentic images now build on Debian alone; this page records no two-build comparison of them there); signing, rotation and revocation tooling tested with test keys; the tools to package, sign and verify a download; kernel builds that do not depend on where the folders are. For the Debian base the package source is pinned by the digest of each signed index (merged). No release keys, versioning or hosting yet.
+Where it stands: Two builds of an image are compared bit for bit: byte-identical for the standard image on both bases, while both were in the tree, and for the Secure Boot image on the earlier base (the Secure Boot and agentic images now build on Debian alone; this page records no two-build comparison of them there); signing, rotation and revocation tooling tested with test keys; the tools to package, sign and verify a download; kernel builds that do not depend on where the folders are. For the Debian base the package source is pinned by the digest of each signed index (merged). No release keys, versioning or hosting yet.
 
 ### Goal 6: updates after installation
 
@@ -182,7 +185,7 @@ Exit condition for the first release:
 - Stable updates of the base kernel are applied by a documented routine.
 - Fixes to shared code that are not specific to this project are carried in the patch series, each with its test (decision 21).
 
-Where it stands: Independent review of every change before it merges and the batteries are routine; the small document commits that land between reviews are read afterwards in a closing read (the last on 2026-11-21; its findings are fixed). A workflow for the host checks on every push is in the tree; nothing is pushed, so it has not run. No review of a whole release candidate and no rebase onto a newer kernel base yet.
+Where it stands: Independent review of every change before it merges and the batteries are routine; the small document commits that land between reviews are read afterwards in a closing read (the last on 2026-11-21; its findings are fixed). A workflow for the host checks on every push is in the tree; nothing is pushed, so it has not run. Its jobs move into a digest-pinned Debian 13 container after the clean Debian 13 demonstration (decision 23). No review of a whole release candidate and no rebase onto a newer kernel base yet.
 
 ## The work, stage by stage
 

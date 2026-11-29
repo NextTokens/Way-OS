@@ -15,7 +15,7 @@ The project has not made its first release. Until it has, the honest table is sh
 | Version | Supported |
 |---|---|
 | Tip of `main` | Yes. Fixes land here first, each with a regression test. |
-| The newest published preview image | Yes, until a newer preview replaces it. A preview is a preview: it is not to be relied on, and no preview is a supported release. |
+| The newest published preview image | Yes, until a newer preview replaces it. A preview is a preview: it is not to be relied on, and no preview is a supported release. None is published yet: downloadable images wait for the verified build based on Debian 13 (`docs/DECISIONS.md`, decision 14). |
 | Any older commit, and replaced previews | No. |
 
 There are no stable branches and no backports yet: a fix is written once, on `main`, with a

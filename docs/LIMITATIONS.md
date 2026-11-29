@@ -145,9 +145,10 @@ the login manager): their compromise is outside the threat model, by design.
   apt, not root); the firmware owner can authorise other code, and any image signed with the
   project key starts (no rollback protection); the removable-path `loader.conf` is not
   authenticated; and the root filesystem is not authenticated: no dm-verity or equivalent
-  protects it, the user-space verifier in it, or the boot enrolment file. These images and
-  their walks are on the earlier base; on Debian 13 the standard image builds and passes its
-  walk, and the Secure Boot and agentic images do not build yet.
+  protects it, the user-space verifier in it, or the boot enrolment file. The walks of
+  these images were shown on the earlier base. On Debian 13 every one of them builds and the
+  standard image passes its walk; the walks of the others on Debian are part of the move's
+  final integration run, which is pending.
   *Why:* authenticating the BIOS path and the root filesystem needs mechanisms that are not
   built, and hardware whose firmware trusts only the vendor's keys needs a loader a third
   party accepts or the owner's platform keys. *Lift:* goals 2 and 5.

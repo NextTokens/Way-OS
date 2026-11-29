@@ -5,7 +5,8 @@ suite in `tests/way-desktop/` boots under QEMU on the project's kernel and judge
 They show the desktop, the Ask Bar and the consent dialog in the order the desktop suite walks them,
 from a passing run. `outside-judge.json` beside them is that run's verdict file.
 
-The guest is built on Ubuntu 26.04 LTS user space (`docs/interfaces/way-instance.md`), from the
+The guest was built on Ubuntu 26.04 LTS user space, the earlier base, which has since left the
+tree (`docs/interfaces/way-instance.md`, "Bases"), from the
 archive snapshot 20261118T000000Z, with the WayLinux look put on the distributor's desktop by
 `tools/instance/payloads/brand-overlay.sh`. Names of the desktop components it runs can appear in
 the pictures; those names belong to their owners. They are shown only because the test guest uses

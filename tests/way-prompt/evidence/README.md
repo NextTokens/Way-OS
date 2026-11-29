@@ -5,7 +5,8 @@ suite in `tests/way-prompt/` boots under QEMU on the project's kernel and judges
 They show the trusted consent prompt, its isolation from the desktop and the refusals the prompt
 suite checks, from a passing run. The JSON and text files beside them are the run's verdict files.
 
-The guest is built on Ubuntu 26.04 LTS user space (`docs/interfaces/way-instance.md`), from the
+The guest was built on Ubuntu 26.04 LTS user space, the earlier base, which has since left the
+tree (`docs/interfaces/way-instance.md`, "Bases"), from the
 archive snapshot 20261118T000000Z: the way-prompt layer over the instance desktop layer, which
 carries the WayLinux look. Names of the desktop components it runs can appear in the pictures; those
 names belong to their owners. They are shown only because the test guest uses that software; no

@@ -10,20 +10,55 @@ release is `docs/ROADMAP.md`.
 hardware, there is no update mechanism, and the images are test builds: do not rely on it yet.
 `docs/ROADMAP.md` lists what stands between today and a first release.
 
-**The base distribution is *Debian* 13.** The test instance (`tools/instance/debian/`,
-`docs/interfaces/way-instance.md`, "Bases"), the kernel builder guest, the host tool root
-(`tools/fetch-toolroot.sh`), the standard, Secure Boot and agentic images and their package lists
-(`image/packages/debian/`, `docs/interfaces/way-image.md`, "The Debian base") and the brand's
-packaging (`brand/`) use *Debian* 13 alone; the old base, Ubuntu 26.04 LTS, has left the build.
-This project is not affiliated with *Debian*, and *Debian* does not endorse it; *Debian* is a
-registered trademark owned by Software in the Public Interest, Inc. What still refers to the old
-base is its record: the screenshots under `tests/*/evidence/`, taken on it; the baseline record
-`docs/review/baseline-earlier-base.md`, the old-base preview the build based on *Debian* is
-compared against; and passages of the interface documents marked as that base's. The decisions are in
-`docs/DECISIONS.md` (decisions 10, 14 and 15): the screenshots taken on the old base leave the
-tip and its exported history before the source is published, and downloadable images wait for
-the verified build based on *Debian*. `waylinux`, and "WayLinux" in the brand, are a working name; the public name
-is not chosen yet (decision 13).
+**The base distribution is *Debian* 13, and it is the only one supported** (decision 10). The
+test instance (`tools/instance/debian/`, `docs/interfaces/way-instance.md`, "Bases"), the kernel
+builder guest, the host tool root (`tools/fetch-toolroot.sh`), the standard, Secure Boot, agentic
+and release test images and their package lists (`image/packages/debian/`,
+`docs/interfaces/way-image.md`, "The Debian base") and the brand's packaging (`brand/`) use
+*Debian* 13 alone; the old base, Ubuntu 26.04 LTS, has left the build: the base selector
+(`tools/instance/base.sh`) and every image builder refuse it. This project is not affiliated
+with *Debian*, and *Debian* does not endorse it; *Debian* is a registered trademark owned by
+Software in the Public Interest, Inc.
+`waylinux`, and "WayLinux" in the brand, are a working name; the public name is not chosen yet
+(decision 13).
+
+**What the move to *Debian* still needs: its final verification.** Two runs are pending: one
+integration run of every suite, walk and red-team battery on a recorded commit, and a
+demonstration of the default build, tests and boots of every supported variant in a clean
+*Debian* 13 virtual machine (`tools/debvm/README.md`). Until both have passed, nothing here claims
+the move is complete, and a result this tree states as shown on the old base is not yet claimed
+for *Debian*. No image is offered for download: downloadable images wait for that verified build
+(decision 14). The hosted checks (`.github/workflows/host.yml`, "Checks on every push" below) run
+their jobs directly on a stock hosted runner today; they move into a digest-pinned *Debian* 13
+container after the clean *Debian* 13 demonstration (decision 23).
+
+**What in the tree still refers to the old base**, and why it stays (decision 14):
+
+- **Its record.** The screenshots under `tests/*/evidence/` were taken on it; they leave the tip
+  and its exported history before the source is published (decision 14). The baseline record
+  `docs/review/baseline-earlier-base.md` and its table say what held on it, case by case: the
+  reference the build based on *Debian* is compared against (decision 15). The decision records
+  (`docs/DECISIONS.md`), the other review records under `docs/review/`, the dated rows and wave
+  entries of `docs/STATUS.md`, and passages of the interface documents under `docs/interfaces/`
+  that are marked as that base's record results as they were.
+- **Refusals, and the checks that keep it out.** The base selector, every image builder and the
+  brand tool (`brand/brand.py`) refuse it. The brand and package checks (`image/brand-check.py`,
+  `image/packages/check.py`), the boot checks and the image scans name its packages, marks,
+  loader folders and boot entries in order to fail on them; the guard on tracked fetches
+  (`tools/check-base-sources.py` and its `tools/base-source-*.tsv` rows) names its vendor's sites
+  in order to refuse them; their host tests carry those names as fixtures. Each place where code
+  names the old base as a word or a value of its own is listed with its role in
+  `tests/way-tools/earlier-base-sites.tsv`, and a host case keeps that list exact
+  (`tests/way-tools/base_sites.py`, whose header says what it cannot see).
+- **A leftover path in three tools.** `tools/preview/package`, `tools/release/resign-image.py` and
+  `tools/release/ship-enrolment.py` still hold a branch for the old base, taken only when a caller
+  sets `WL_INSTANCE_DIST=ubuntu` itself (role `comparison` in that list); it is to be removed.
+- **Notices, comments and measurements.** The trademark notice in `docs/TRADEMARKS.md`; comments
+  that say how a behaviour on *Debian* differs from the old base's; and measurements recorded
+  beside *Debian*'s (`tools/linkpolicy.shape` and `docs/interfaces/way-linkpolicy.md` name the
+  Ubuntu compiler of the build machine they were first derived on).
+- **The hosted runner.** The jobs of `.github/workflows/host.yml` name the runner's own system
+  (`runs-on`) until decision 23's container replaces it; the runner's system is infrastructure.
 
 ## For readers outside the project
 
@@ -115,7 +150,10 @@ Debian builder guest, `kernel/README.md`), then `sh tools/mk-initramfs.sh` (a Bu
 ### Checks on every push
 
 `.github/workflows/host.yml` runs on every push and pull request, on a stock hosted runner
-with read-only access and no secrets: the publish check (`sh tools/publish-check.sh`) and its
+with read-only access and no secrets. Nothing has been pushed yet, so it has not run there. Its
+jobs run directly on the runner's own system today; after the clean *Debian* 13 demonstration
+they move into a digest-pinned *Debian* 13 container with the compilers of decision 22 (decision
+23). It runs the publish check (`sh tools/publish-check.sh`) and its
 cases; the host tests that need neither the tool root nor KVM (the development guard, the image
 walk's judges, the fourth and fifth red-team judges, the unit start-up order, release key
 retirement, the kernel-variant self-test); `sh tools/check-series.sh`; and, on the kernel tree

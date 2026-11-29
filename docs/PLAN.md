@@ -78,7 +78,7 @@ Each is an owner instruction.
                       loadable policy       scheduling and telemetry scorers (BPF)
                       GPU memory patches    reclaim and accounting for shared memory
  ------------------------------------------------------------------------------------
- base                 Linux 7.3 (kernel/base.env) · distribution user space · GNOME
+ base                 Linux 7.3 (kernel/base.env) · Debian 13 user space · GNOME
 ```
 
 ### 4.1 Governance: the `way` security module

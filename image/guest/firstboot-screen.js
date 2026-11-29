@@ -84,7 +84,7 @@ function end(text) {
     status.set_label(text);
 }
 function replied(reply) {
-    if (reply === 'DONE') end('Setup complete. Your choices are stored. The login screen comes next; log in as wayuser.');
+    if (reply === 'DONE') end('Your answers are accepted. Setup completes when this screen closes; then log in as wayuser.');
     else if (reply === 'ELSEWHERE') end('Setup was completed on the serial console. The login screen comes next.');
     else if (reply === 'FAILED') end('Setup failed and nothing was recorded. Restart the machine to set it up again.');
     else if (reply !== null && reply.startsWith('REFUSED ') && REFUSED[reply.slice(8)]) {

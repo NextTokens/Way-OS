@@ -21,6 +21,11 @@ const SCREEN_UNIT: &str = "way-firstboot-screen.service";
 const READY: &str = "WAYSETUP1 ready\n";
 // The kiosk account (image/guest/provision-prompt.sh: useradd --uid 61200 way-prompt).
 const SCREEN_ACCOUNT: &str = "way-prompt";
+// Provisioning is journaled: this marker, naming the accounts about to be made, is written before
+// the first one; the record is committed last; then the marker is removed. A start without a
+// record removes whatever an interrupted setup left (rollback) before it asks anything.
+const PENDING: &str = "/etc/way/setup.pending";
+const DESKTOP_GROUP: &str = "way-prompt-desktop";
 const LINE_BOUND: usize = 1024;
 const REQUEST_BOUND: usize = 4096;
 
@@ -41,6 +46,18 @@ fn tool(path: &str) -> PathBuf { PathBuf::from("./bin").join(path.rsplit('/').ne
 const HOLD_SECONDS: u64 = 2;
 #[cfg(way_firstboot_test)]
 const HOLD_SECONDS: u64 = 0;
+// The test build can be killed at each step of provisioning (WAY_FIRSTBOOT_TEST_KILL=<step>), to
+// show that every interruption is rolled back; the product build has no such point.
+#[cfg(not(way_firstboot_test))]
+fn checkpoint(_step: &str) {}
+#[cfg(way_firstboot_test)]
+fn checkpoint(step: &str) {
+    unsafe extern "C" { fn kill(pid: i32, signal: i32) -> i32; }
+    if std::env::var("WAY_FIRSTBOOT_TEST_KILL").as_deref() == Ok(step) {
+        let _ = io::stdout().flush();
+        unsafe { kill(std::process::id() as i32, 9); }
+    }
+}
 
 fn command(name: &str, args: &[&str]) -> io::Result<()> {
     if Command::new(tool(name)).args(args).status()?.success() { Ok(()) }
@@ -221,10 +238,15 @@ fn create_user(user: &str, secret: &mut String) -> io::Result<()> {
         if exists_user(user)? { command("/usr/sbin/userdel", &["--remove", user])?; }
         return Err(error);
     }
+    checkpoint("second-account");
     let created = (|| -> io::Result<()> {
         set_password(user, secret)?;
+        checkpoint("second-password");
         command("/usr/bin/chage", &["-d", "0", user])?;
-        command("/usr/sbin/usermod", &["-a", "-G", "way-prompt-desktop", user])
+        checkpoint("second-expiry");
+        command("/usr/sbin/usermod", &["-a", "-G", DESKTOP_GROUP, user])?;
+        checkpoint("second-group");
+        Ok(())
     })();
     if let Err(error) = created {
         command("/usr/sbin/userdel", &["--remove", user])?;
@@ -249,28 +271,99 @@ fn add_user(user: &str) -> io::Result<()> {
     drop(echo);
     create_user(user, &mut secret)
 }
-fn provision(answers: &mut Answers) -> io::Result<()> {
-    if !exists_user(OWNER)? {
-        // --user-group: the setup socket (way-ai-setup.socket) belongs to the owner's own group.
-        command("/usr/sbin/useradd", &["--create-home", "--user-group", "--groups", "adm,way-prompt-desktop", "--shell", "/bin/bash", OWNER])?;
-    }
-    set_password(OWNER, &mut answers.password)?;
-    if let Some((name, secret)) = answers.second.as_mut() { create_user(name, secret)?; }
-    File::open(at("/etc/way-prompt"))?.sync_all()?;
-    let word = |yes| if yes { "enabled" } else { "disabled" };
-    let record = format!("recorded=1\nai={}\nagents={}\n", word(answers.ai), word(answers.agents));
-    let (new, done) = (at("/etc/way/setup.new"), at("/etc/way/setup"));
+// A file of /etc/way written whole and fsynced under its final name's .new, then renamed (when
+// commit) with the folder fsynced.
+fn stage(path: &str, data: &str, mode: u32) -> io::Result<PathBuf> {
+    let new = at(&format!("{path}.new"));
     match fs::remove_file(&new) {
         Ok(()) => (),
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
         Err(e) => return Err(e),
     }
-    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o644).open(&new)?;
-    file.write_all(record.as_bytes())?;
+    let mut file = OpenOptions::new().write(true).create_new(true).mode(mode).open(&new)?;
+    file.write_all(data.as_bytes())?;
     file.sync_all()?;
-    fs::rename(&new, &done)?;
-    File::open(at("/etc/way"))?.sync_all()?;
+    Ok(new)
+}
+fn commit(new: &PathBuf, path: &str) -> io::Result<()> {
+    fs::rename(new, at(path))?;
+    File::open(at("/etc/way"))?.sync_all()
+}
+fn remove_synced(path: &str) -> io::Result<()> {
+    match fs::remove_file(at(path)) {
+        Ok(()) => File::open(at("/etc/way"))?.sync_all(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+// The members of a group, from /etc/group itself: its one entry, or an error.
+fn group_members(name: &str) -> io::Result<Vec<String>> {
+    let groups = fs::read_to_string(at("/etc/group"))?;
+    let entries: Vec<&str> = groups.lines().filter(|l| l.split(':').next() == Some(name)).collect();
+    let [entry] = entries[..] else { return Err(io::Error::other(format!("no single group {name}"))) };
+    let members = entry.splitn(4, ':').nth(3).ok_or_else(|| io::Error::other(format!("a malformed group {name}")))?;
+    Ok(members.split(',').filter(|m| !m.is_empty()).map(str::to_owned).collect())
+}
+// Without a record nothing of a setup may remain: the accounts the marker names, the owner, and
+// every member of the desktop group (only setup puts accounts there before the record exists)
+// are removed, then the marker and a staged record. Any doubt (a name that is not an account
+// name, a removal that fails) stops here, before a question is asked.
+fn rollback() -> io::Result<()> {
+    let mut names = match fs::read_to_string(at(PENDING)) {
+        Ok(text) => text.lines().map(str::to_owned).collect(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    names.push(OWNER.to_owned());
+    names.extend(group_members(DESKTOP_GROUP)?);
+    let mut seen = Vec::new();
+    for name in names {
+        if seen.contains(&name) { continue; }
+        if !valid_user(&name) { return Err(io::Error::other("an unreadable setup marker; refusing startup")); }
+        if exists_user(&name)? {
+            command("/usr/sbin/userdel", &["--remove", &name])?;
+            if exists_user(&name)? { return Err(io::Error::other(format!("the account {name} could not be removed"))); }
+            println!("Removed the account {name}, left by an interrupted setup.");
+        }
+        seen.push(name);
+    }
+    remove_synced("/etc/way/setup.new")?;
+    remove_synced(PENDING)
+}
+// The screen's end: stopped, and seen stopped. Anything else is a failed setup.
+fn stop_screen() -> io::Result<()> {
+    command("/usr/bin/systemctl", &["stop", SCREEN_UNIT])?;
+    if Command::new(tool("/usr/bin/systemctl")).args(["is-active", "--quiet", SCREEN_UNIT]).status()?.success() {
+        return Err(io::Error::other("the setup screen is still running"));
+    }
     Ok(())
+}
+// The marker first, then the accounts with the commands and order of the serial-only wizard, the
+// record staged; `finish` (the frontends told, the screen stopped and seen stopped) before the
+// record is committed; the marker last.
+fn provision(answers: &mut Answers, finish: &mut dyn FnMut() -> io::Result<()>) -> io::Result<()> {
+    let mut names = format!("{OWNER}\n");
+    if let Some((name, _)) = answers.second.as_ref() { names.push_str(&format!("{name}\n")); }
+    let marker = stage(PENDING, &names, 0o600)?;
+    commit(&marker, PENDING)?;
+    checkpoint("marker");
+    if exists_user(OWNER)? { return Err(io::Error::other("the owner account exists before setup")); }
+    // --user-group: the setup socket (way-ai-setup.socket) belongs to the owner's own group.
+    command("/usr/sbin/useradd", &["--create-home", "--user-group", "--groups", "adm,way-prompt-desktop", "--shell", "/bin/bash", OWNER])?;
+    checkpoint("owner-account");
+    set_password(OWNER, &mut answers.password)?;
+    checkpoint("owner-password");
+    if let Some((name, secret)) = answers.second.as_mut() { create_user(name, secret)?; }
+    File::open(at("/etc/way-prompt"))?.sync_all()?;
+    let word = |yes| if yes { "enabled" } else { "disabled" };
+    let record = format!("recorded=1\nai={}\nagents={}\n", word(answers.ai), word(answers.agents));
+    let staged = stage("/etc/way/setup", &record, 0o644)?;
+    checkpoint("record-staged");
+    finish()?;
+    checkpoint("screen-stopped");
+    commit(&staged, "/etc/way/setup")?;
+    checkpoint("record");
+    remove_synced(PENDING)
 }
 
 // ---- The session: the serial console and the setup screen in one poll loop. ----
@@ -280,19 +373,58 @@ struct PollFd { fd: i32, events: i16, revents: i16 }
 struct Ucred { pid: i32, uid: u32, gid: u32 }
 unsafe extern "C" {
     fn poll(fds: *mut PollFd, count: u64, timeout: i32) -> i32;
-    fn getsockopt(fd: i32, level: i32, name: i32, value: *mut Ucred, length: *mut u32) -> i32;
+    fn getsockopt(fd: i32, level: i32, name: i32, value: *mut std::ffi::c_void, length: *mut u32) -> i32;
 }
 const POLLIN: i16 = 0x1;
 const SOL_SOCKET: i32 = 1;
 const SO_PEERCRED: i32 = 17;
+const SO_PEERPIDFD: i32 = 77;
 
 fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
     let mut cred = Ucred { pid: 0, uid: u32::MAX, gid: u32::MAX };
     let mut length = std::mem::size_of::<Ucred>() as u32;
-    if unsafe { getsockopt(stream.as_raw_fd(), SOL_SOCKET, SO_PEERCRED, &mut cred, &mut length) } != 0 {
+    if unsafe { getsockopt(stream.as_raw_fd(), SOL_SOCKET, SO_PEERCRED, (&raw mut cred).cast(), &mut length) } != 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(cred.uid)
+}
+// The connecting process itself, as the kernel pinned it at connect: a pidfd (SO_PEERPIDFD).
+fn peer_pidfd(stream: &UnixStream) -> io::Result<std::os::fd::OwnedFd> {
+    let mut fd: i32 = -1;
+    let mut length = std::mem::size_of::<i32>() as u32;
+    if unsafe { getsockopt(stream.as_raw_fd(), SOL_SOCKET, SO_PEERPIDFD, (&raw mut fd).cast(), &mut length) } != 0 || fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
+}
+// The process a pidfd names, now: its pid, or None once it has ended (this process's own
+// /proc/self/fdinfo, never a fixture).
+fn pidfd_pid(fd: &std::os::fd::OwnedFd) -> io::Result<Option<u32>> {
+    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", fd.as_raw_fd()))?;
+    let pid = info.lines().find_map(|l| l.strip_prefix("Pid:")).map(str::trim)
+        .ok_or_else(|| io::Error::other("a pidfd without a pid"))?;
+    Ok(pid.parse::<u32>().ok().filter(|&p| p > 0))
+}
+// A process's control group (the unified hierarchy's line of /proc/<pid>/cgroup).
+fn cgroup_of(pid: u32) -> io::Result<String> {
+    let text = fs::read_to_string(at(&format!("/proc/{pid}/cgroup")))?;
+    text.lines().find_map(|l| l.strip_prefix("0::")).map(str::to_owned)
+        .ok_or_else(|| io::Error::other(format!("no control group for {pid}")))
+}
+fn screen_property(name: &str) -> io::Result<String> {
+    let out = Command::new(tool("/usr/bin/systemctl")).args(["show", "-p", name, "--value", SCREEN_UNIT]).output()?;
+    if !out.status.success() { return Err(io::Error::other(format!("no {name} of the setup screen"))); }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+// The control groups of the setup screen's processes: its unit's, and that of its main process,
+// which leads the kiosk's logind session (pam_systemd puts it, and the presenter it starts, in
+// that session's scope).
+fn screen_cgroups() -> io::Result<Vec<String>> {
+    let mut groups = vec![screen_property("ControlGroup")?];
+    let main: u32 = screen_property("MainPID")?.parse().map_err(io::Error::other)?;
+    if main > 0 { groups.push(cgroup_of(main)?); }
+    groups.retain(|g| g.starts_with('/') && g.len() > 1);
+    Ok(groups)
 }
 // An account's uid and gid from /etc/passwd itself: exactly one entry, or an error.
 fn account(name: &str) -> io::Result<(u32, u32)> {
@@ -406,13 +538,29 @@ impl Session {
         if self.tty_buffer.len() >= LINE_BOUND { return Err(io::Error::other("input ended or exceeded its bound")); }
         Ok(None)
     }
-    // One screen connection at a time, from the kiosk account only.
+    // Is the peer the setup screen itself: the kiosk account's uid, and a process of the setup
+    // screen's unit or session scope, judged on the pidfd the connection pinned and that process
+    // still alive afterwards (so a pid used again cannot stand in for it). Another process of the
+    // same account (a card or attention kiosk, anything it started) is refused.
+    fn genuine(&self, stream: &UnixStream) -> io::Result<Result<(), String>> {
+        let uid = peer_uid(stream)?;
+        if uid != self.peer { return Ok(Err(format!("uid {uid}"))); }
+        let pidfd = peer_pidfd(stream)?;
+        let Some(pid) = pidfd_pid(&pidfd)? else { return Ok(Err("a process that has ended".into())) };
+        let group = cgroup_of(pid)?;
+        let allowed = screen_cgroups()?;
+        if pidfd_pid(&pidfd)? != Some(pid) { return Ok(Err("a process that has ended".into())); }
+        if !allowed.iter().any(|g| *g == group) { return Ok(Err(format!("control group {group}"))); }
+        Ok(Ok(()))
+    }
+    // One screen connection at a time, from the setup screen only.
     fn accept(&mut self) {
         let Some(listener) = self.listener.as_ref() else { return };
         let Ok((stream, _)) = listener.accept() else { return };
-        match peer_uid(&stream) {
-            Ok(uid) if uid == self.peer && self.screen.is_none() => (),
-            Ok(uid) => { eprintln!("way-firstboot: refused a screen connection (uid {uid})"); return; }
+        match self.genuine(&stream) {
+            Ok(Ok(())) if self.screen.is_none() => (),
+            Ok(Ok(())) => { eprintln!("way-firstboot: refused a second screen connection"); return; }
+            Ok(Err(why)) => { eprintln!("way-firstboot: refused a screen connection ({why})"); return; }
             Err(error) => { eprintln!("way-firstboot: refused a screen connection: {error}"); return; }
         }
         let mut screen = Screen { stream, buffer: Vec::new() };
@@ -506,26 +654,27 @@ fn setup() -> io::Result<()> {
         session.restore_echo();
         session.listener = None;
         if matches!(source, Source::Screen) { println!("\nThe answers were given on the setup screen."); }
-        let provisioned = provision(&mut answers);
-        if let Some(screen) = session.screen.as_mut() {
-            screen.reply(match (&provisioned, source) {
-                (Ok(()), Source::Screen) => "DONE\n",
-                (Ok(()), Source::Serial) => "ELSEWHERE\n",
-                (Err(_), _) => "FAILED\n",
-            });
+        let screen = &mut session.screen;
+        let mut finish = || -> io::Result<()> {
+            if let Some(connected) = screen.as_mut() {
+                connected.reply(if matches!(source, Source::Screen) { "DONE\n" } else { "ELSEWHERE\n" });
+                std::thread::sleep(std::time::Duration::from_secs(HOLD_SECONDS));
+            }
+            if screened { stop_screen() } else { Ok(()) }
+        };
+        let provisioned = provision(&mut answers, &mut finish);
+        if provisioned.is_err() {
+            // A connected screen that was not yet told otherwise shows the failure.
+            if let Some(connected) = session.screen.as_mut() { connected.reply("FAILED\n"); }
+            if let Err(error) = rollback() { eprintln!("way-firstboot: the next start removes what is left: {error}"); }
         }
         provisioned
     })();
     session.restore_echo();
     unlisten();
     // After a failure a connected screen keeps showing it (nothing starts after a failed setup);
-    // otherwise the screen is stopped, after it has shown its last answer.
-    if screened && (result.is_ok() || session.screen.is_none()) {
-        if session.screen.is_some() { std::thread::sleep(std::time::Duration::from_secs(HOLD_SECONDS)); }
-        if command("/usr/bin/systemctl", &["stop", SCREEN_UNIT]).is_err() {
-            eprintln!("way-firstboot: the setup screen did not stop");
-        }
-    }
+    // a screen that never connected is stopped.
+    if result.is_err() && screened && session.screen.is_none() { let _ = stop_screen(); }
     result?;
     println!("Way setup complete. Your choices are stored. Log in as {OWNER}.");
     Ok(())
@@ -541,6 +690,8 @@ fn run() -> io::Result<()> {
             ["enabled", "disabled"].iter().any(|agents|
                 record == format!("recorded=1\nai={ai}\nagents={agents}\n")));
         if !valid { return Err(io::Error::other("invalid setup record; refusing startup")); }
+        // The record is committed before the marker is removed: a marker left beside it is done.
+        remove_synced(PENDING)?;
         let args: Vec<String> = std::env::args().collect();
         if args.len() == 3 && args[1] == "--add-user" { return add_user(&args[2]); }
         if args.len() != 1 { return Err(io::Error::other("usage: way-firstboot [--add-user NAME]")); }
@@ -548,6 +699,7 @@ fn run() -> io::Result<()> {
         return Ok(());
     }
     if std::env::args().len() != 1 { return Err(io::Error::other("setup is incomplete")); }
+    rollback()?;
     setup()
 }
 fn main() {

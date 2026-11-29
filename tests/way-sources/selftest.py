@@ -1356,7 +1356,8 @@ class SourceCases(unittest.TestCase):
                             '-C', 'source-test', '-f', str(key)], check=True, capture_output=True)
             signers = self.root / 'signers'
             signers.write_text('way-preview ' + key.with_suffix('.pub').read_text())
-            environment = {**os.environ, 'TMPDIR': str(self.root)}
+            environment = {**os.environ, 'TMPDIR': str(self.root),
+                           'WL_PREVIEW_TEST_KEYDIR': keydir}
 
             def sign(path):
                 result = subprocess.run(['sh', str(ROOT / 'tools/preview/sign'), str(path),

@@ -116,7 +116,8 @@ fi
 # The host cases sign with throwaway keys made in their scratch, which lies inside the
 # repository's untracked local/tmp/. WL_PREVIEW_TEST_KEYDIR names that one folder for
 # them: a key inside the repository is then accepted only when it lies in that folder
-# and the folder lies under local/tmp/ of every place of the repository that holds it.
+# and the folder lies under local/tmp/ of a registered worktree. A nested worktree
+# can also lie inside its parent's checkout, outside the parent's local/tmp/.
 # This switch is for the host cases only; a real key is kept outside the repository.
 testdir=
 if [ -n "${WL_PREVIEW_TEST_KEYDIR-}" ]; then
@@ -133,9 +134,20 @@ fi
 under() { case "$1/" in "$2"/*) return 0 ;; esac; return 1; }
 # The places are physical already: realpath for this tool, git for the git directory
 # and the worktrees (git records every worktree by its physical path).
+testdir_ok=
+if [ -n "$testdir" ]; then
+    while IFS= read -r place; do
+        if under "$testdir" "$place/local/tmp"; then
+            testdir_ok=yes
+            break
+        fi
+    done <<EOF
+$places
+EOF
+fi
 while IFS= read -r place; do
     under "$keyreal" "$place" || continue
-    if [ -n "$testdir" ] && under "$keyreal" "$testdir" && under "$testdir" "$place/local/tmp"; then
+    if [ -n "$testdir_ok" ] && under "$keyreal" "$testdir"; then
         continue
     fi
     die "the key is inside the repository ($keyreal lies in $place); a download-signing key is kept outside it"

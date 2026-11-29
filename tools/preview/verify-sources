@@ -604,7 +604,10 @@ if [ -n "$diskgiven" ] && [ "$onlycount" -eq 0 ]; then
     else
         die "the preview package failed its signature or asset check: $package_result"
     fi
-    set -- --bundle "$dir" --image-manifest "$IMAGE" --image-disk "$DISK" \
+    signed_sha=$(sha256sum < "$M" | cut -d' ' -f1)
+    hex_ok "$signed_sha" 64 || die "cannot hash the signed source manifest"
+    set -- --bundle "$dir" --manifest-sha256 "$signed_sha" \
+        --image-manifest "$IMAGE" --image-disk "$DISK" \
         --kernel-sha "$KERNEL_SHA" --github-limit
     if [ -n "$PINS" ]; then set -- "$@" --pins "$PINS"; fi
     if [ -n "$OWN" ]; then set -- "$@" --own "$OWN"; fi

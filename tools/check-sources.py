@@ -761,8 +761,13 @@ def index_rows(installed, needed, sources, shard_for):
     return ''.join(rows).encode('utf-8')
 
 
-def manifest(bundle, github_limit=False, expected_pins=None):
-    rows = small(bundle / 'SOURCES-MANIFEST', 1024 * 1024).decode('ascii').splitlines()
+def manifest(bundle, github_limit=False, expected_pins=None, expected_sha256=None):
+    data = small(bundle / 'SOURCES-MANIFEST', 1024 * 1024)
+    if expected_sha256 is not None:
+        require(HEX.fullmatch(expected_sha256) and
+                hashlib.sha256(data).hexdigest() == expected_sha256,
+                'R7 signed source manifest')
+    rows = data.decode('ascii').splitlines()
     require(rows and rows[0] == 'WAYSOURCES01', 'R7 manifest format')
     fields, assets = {}, {}
     for line in rows[1:]:
@@ -1244,7 +1249,8 @@ def own_packages(path):
 def verify_in_scratch(args, workspace):
     bundle = Path(args.bundle)
     pin_snapshot, pin_entries = pins(Path(args.pins))
-    fields, assets = manifest(bundle, args.github_limit, (pin_snapshot, pin_entries))
+    fields, assets = manifest(bundle, args.github_limit, (pin_snapshot, pin_entries),
+                              getattr(args, 'manifest_sha256', None))
     image_manifest = getattr(args, 'image_manifest', None)
     image_path = getattr(args, 'image_disk', None)
     if image_manifest and not image_path:
@@ -1423,6 +1429,7 @@ def main():
     parser.add_argument('--root-tar')
     parser.add_argument('--image-manifest', type=Path)
     parser.add_argument('--image-disk', type=Path)
+    parser.add_argument('--manifest-sha256')
     parser.add_argument('--pins', default=Path(__file__).resolve().parents[1] /
                         'tools/instance/debian/archive-pins')
     parser.add_argument('--own', default=Path(__file__).resolve().parents[1] /

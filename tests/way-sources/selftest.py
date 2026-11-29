@@ -791,6 +791,13 @@ class SourceCases(unittest.TestCase):
                             'asset SOURCES-INDEX.tsv ' + str(index.stat().st_size) + ' ' +
                             sha(index.read_bytes()) + '\n')
         self.assertIn('source.tar', check.manifest(self.root)[1])
+        signed = manifest.read_bytes()
+        self.assertIn('source.tar', check.manifest(
+            self.root, expected_sha256=sha(signed))[1])
+        manifest.write_bytes(signed.replace(b'epoch 100', b'epoch 101'))
+        self.refuses('R7 signed source manifest', lambda: check.manifest(
+            self.root, expected_sha256=sha(signed)))
+        manifest.write_bytes(signed)
         shard.write_bytes(shard.read_bytes() + b'bad')
         self.refuses('R7 asset digest', lambda: check.manifest(self.root))
         limit = check.GATE

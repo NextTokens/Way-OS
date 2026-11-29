@@ -35,8 +35,8 @@ demonstration, when decision 23 activates them.
 **What in the tree still refers to the old base**, and why it stays (decision 14):
 
 - **Its record.** The verdict files of the test runs on it whose screenshots the tree held, kept as
-  history under `tests/*/evidence/`. Those screenshots have left the tip; they and every earlier
-  version of them leave the exported history before the source is published (decision 14). The
+  history under `tests/*/evidence/`. Those screenshots have left the tip, and the published history
+  holds no version of them in any commit (decision 14, `docs/HISTORY.md`). The
   screenshots now under `tests/*/evidence/debian13/` were taken on *Debian* 13. The baseline record
   `docs/review/baseline-earlier-base.md` and its table say what held on it, case by case: the
   reference the build based on *Debian* is compared against (decision 15). The decision records
@@ -153,7 +153,8 @@ Debian builder guest, `kernel/README.md`), then `sh tools/mk-initramfs.sh` (a Bu
 ### Checks on every push
 
 `.github/workflows/host.yml` holds the hosted checks, with read-only access and no secrets.
-Nothing has been pushed yet, so it has not run there. It is **dormant**: it runs on no push and
+The sanitized source history is pushed, but GitHub Actions is switched off on the repository, so
+the workflow has not run there. It is **dormant**: it runs on no push and
 no pull request until decision 23 activates it, after the clean *Debian* 13 demonstration, and the
 jobs that ran directly on the runner's own system are gone. Its jobs run in a digest-pinned
 *Debian* 13 container with the compilers of decision 22 (decision 23); the digest is recorded at

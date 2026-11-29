@@ -155,9 +155,19 @@ os.makedirs(base, exist_ok=True)
 sys.stdout.write(tempfile.mkdtemp(prefix="home.", dir=base) + "\n.\n")
 ' "$WL")
 cargo_home=${cargo_home%?}; cargo_home=${cargo_home%?}
+# Removed by the root's own python3.13 (shutil.rmtree walks by descriptor and removes a link as a
+# link), never by a program of the machine.
 cleanup_home() {
     case "${cargo_home:-}" in
-        "$WL/local/tmp/cargo-kernel/home."?*) rm -rf -- "$cargo_home" ;;
+        "$WL/local/tmp/cargo-kernel/home."?*)
+            toolroot_python -c '
+import os, shutil, sys
+if os.path.lexists(sys.argv[1]):
+    try:
+        shutil.rmtree(sys.argv[1])
+    except OSError as exc:
+        print("toolroot-bin/cargo-kernel: cannot remove %s: %s" % (sys.argv[1], exc.strerror), file=sys.stderr)
+' "$cargo_home" || : ;;
     esac
 }
 trap cleanup_home EXIT

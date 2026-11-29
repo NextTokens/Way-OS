@@ -1160,6 +1160,34 @@ def minimal_jail_root(root):
     return root
 
 
+STAND_IN_RECORDS = ('argv', 'env', 'ar-call', 'rust-argv', 'rust-env', 'rustc-argv', 'rustc-env',
+                    'cargo-argv', 'cargo-env', 'cargo-home-state')
+
+
+def records_outside(root, records):
+    """The stand-ins write their records (argv, env, the PATH beside each program) into their
+    made-up root; a rustc or cargo-kernel jail writes no file of its tool root (write_cover), so
+    each record is a link from the root into <records>, a folder beside the checkout. Links only;
+    a record a test removed (to see it written afresh) is linked again with its target removed."""
+    records.mkdir(parents=True, exist_ok=True)
+    tag = re.sub(r'[^A-Za-z0-9]', '-', str(root))[-40:]
+    for base in (root, root / 'kernel-rust'):
+        if not base.is_dir():
+            continue
+        names = list(STAND_IN_RECORDS)
+        bindir = base / 'usr/bin'
+        if bindir.is_dir():
+            names += [f'usr/bin/{p.name}.path' for p in bindir.iterdir()
+                      if p.is_file() and not p.is_symlink() and not p.name.endswith('.path')]
+        for name in names:
+            link = base / name
+            if link.exists() or link.is_symlink():
+                continue
+            target = records / f'{tag}-{base.name}-{name.replace("/", "-")}'
+            target.unlink(missing_ok=True)
+            link.symlink_to(target)
+
+
 def stand_in_rustc(root):
     """A native static ELF stand-in for the tool root's rustc and its standard library."""
     attach_host_run_python(root)
@@ -1447,12 +1475,15 @@ class ToolrootCcTest(unittest.TestCase):
         (cls.repo / 'local/debian-alias').symlink_to('toolroot-debian')
         (cls.repo / 'local/default-link').symlink_to('toolroot')
         cls.wrapper_dir = cls.repo / 'tools/toolroot-bin'
+        cls.records = Path(cls.tmp.name) / 'records'
 
     @classmethod
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
     def run_cc(self, name, args, extra_env):
+        for made_up in (self.debian, self.no_std):
+            records_outside(made_up, self.records)
         env = {k: v for k, v in os.environ.items()
                if k not in ('WL_TOOLROOT', 'C_INCLUDE_PATH', 'LIBRARY_PATH', 'LD_LIBRARY_PATH',
                             'RUSTUP_TOOLCHAIN', 'CARGO_HOME')}
@@ -2458,8 +2489,9 @@ class ToolrootCcTest(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT', 'WL_TOOLROOT_BIN_ACTIVE')}
         for path in (f'{self.wrapper_dir}::/usr/bin:/bin', f':{self.wrapper_dir}:/usr/bin:/bin'):
             argv_file = self.debian / 'rust-argv'
-            if argv_file.exists():
+            if argv_file.exists() or argv_file.is_symlink():
                 argv_file.unlink()
+            records_outside(self.debian, self.records)
             result = subprocess.run([str(self.wrapper_dir / 'rustc'), '--version'], env=dict(env, PATH=path),
                                     cwd=here, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     timeout=60, check=False)
@@ -2635,6 +2667,7 @@ class ToolrootCcTest(unittest.TestCase):
         for tool in ('cargo-clippy', 'clippy-driver'):
             shutil.copy2(stand_in_binary(), kbin / tool)
             (kbin / tool).chmod(0o755)
+        records_outside(self.debian, self.records)
         machine = Path(self.tmp.name) / 'machine-cargo'
         machine.mkdir(exist_ok=True)
         marker = machine / 'used'
@@ -3015,7 +3048,9 @@ class LinkerChoiceLiveTest(unittest.TestCase):
     def test_confined_path_holds_without_the_rule(self):
         # The same wrappers with an argument rule that accepts everything: each spelling reaches
         # GCC and collect2, which find no ld.lld, ld.gold or ld.mold in the tool root's usr/bin.
-        repo = self.work / 'repo'
+        # Beside the folder it compiles in, not inside it: a rustc jail makes nothing new in a
+        # folder that holds a checkout's tools/ (write_cover).
+        repo = sibling_checkout(self, 'repo')
         install_toolroot_cc(repo)
         (repo / 'local').mkdir()
         (repo / 'local/toolroot-debian').symlink_to(self.REAL.resolve())
@@ -6584,8 +6619,9 @@ class DecisionTwentyThreeTest(unittest.TestCase):
         class Done(Exception):
             pass
 
-        def fake_apply(prefix, allow):
+        def fake_apply(prefix, allow, protect=None):
             got['allow'] = list(allow)
+            got['protect'] = protect
 
         def fake_exec(prefix, program, a, e):
             got['env'], got['args'] = e, a
@@ -6619,6 +6655,9 @@ class DecisionTwentyThreeTest(unittest.TestCase):
                 self.assertTrue(p == self.root or p.startswith(self.root + '/') or p.startswith(self.jail.SHIM_PARENT + '/')
                                 or p == os.path.realpath(t), (label, p))
         self.assertEqual(r['args'][-2:], ['-C', f'linker={shims_cc(self)}'])
+        # Both write-protect the shims, the wrappers and the root (write_cover).
+        for got in (r, k):
+            self.assertEqual(got['protect'], self.jail.protected_trees(self.root))
         env = k['env']
         self.assertEqual(env['RUSTC'], os.path.join(os.path.dirname(shims_cc(self)), 'kernel/rustc'))
         self.assertEqual(env['CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER'], shims_cc(self))
@@ -6674,6 +6713,101 @@ class DecisionTwentyThreeTest(unittest.TestCase):
         for p in progs:
             hdr = subprocess.run([str(readelf), '-l', str(p)], text=True, capture_output=True, check=True).stdout
             self.assertNotIn('INTERP', hdr, p)
+
+    def test_write_cover_leaves_the_protected_trees_and_their_parents_without_a_rule(self):
+        work = self.work / 'cover'
+        (work / 'a/keep/deep').mkdir(parents=True)
+        (work / 'a/prot/inner').mkdir(parents=True)
+        (work / 'a/file').write_text('x', encoding='ascii')
+        (work / 'a/link').symlink_to(work / 'a/prot')
+        (work / 'b').mkdir()
+        prot = str(work / 'a/prot')
+        cover = self.jail.write_cover('t', [prot])
+        try:
+            got = {self.jail.fd_path(fd): rights for fd, rights in cover}
+        finally:
+            for fd, _ in cover:
+                os.close(fd)
+        for p in [prot, str(work / 'a'), str(work), *[str(q) for q in Path(prot).parents]]:
+            self.assertNotIn(p, got, p)
+        self.assertFalse(any(k == prot or k.startswith(prot + '/') for k in got), got)
+        self.assertNotIn(str(work / 'a/link'), got)
+        self.assertEqual(got[str(work / 'a/keep')], self.jail.WRITE_DIR_RIGHTS)
+        self.assertEqual(got[str(work / 'a/file')], self.jail.WRITE_FILE_RIGHTS)
+        self.assertEqual(got[str(work / 'b')], self.jail.WRITE_DIR_RIGHTS)
+        for p in (prot, prot + '/inner', str(work / 'a'), str(work), '/'):
+            self.assertTrue(self.jail.write_blocked(p, [prot]), p)
+        for p in (str(work / 'a/keep'), str(work / 'b'), str(work / 'a/protx')):
+            self.assertFalse(self.jail.write_blocked(p, [prot]), p)
+        trees = self.jail.protected_trees(self.root)
+        self.assertEqual(trees, [self.jail.SHIM_PARENT, os.path.join(self.jail.REPO_TREE, 'tools'), self.root])
+
+    def test_live_build_script_cannot_change_what_cargo_runs(self):
+        """The review's reproduction: a build script rewrites the verified kernel/rustc shim in place
+        (chmod, write, chmod) before Cargo runs it again. Every write, link, removal and rename of
+        the shims, a write of the wrappers and of the root are refused; the build still writes its
+        OUT_DIR and a folder beside the shims, and Cargo runs the verified shim's bytes."""
+        if landlock_abi_live() < 3 or not (REAL_ROOT / 'kernel-rust/usr/bin/cargo').is_file():
+            self.skipTest('needs Landlock ABI 3 and the kernel-rust section')
+        side = self.repo / 'local/tmp/side'
+        side.mkdir(parents=True)
+        c = self.repo / 'hosttests/d23race'
+        (c / 'src').mkdir(parents=True)
+        (c / 'Cargo.toml').write_text('[package]\nname = "d23race"\nversion = "0.1.0"\nedition = "2021"\n'
+                                      'build = "build.rs"\n\n[workspace]\n', encoding='ascii')
+        (c / 'Cargo.lock').write_text('# This file is automatically @generated by Cargo.\n# It is not intended for '
+                                      'manual editing.\nversion = 4\n\n[[package]]\nname = "d23race"\nversion = "0.1.0"\n',
+                                      encoding='ascii')
+        tools_cc = self.bin / 'cc'
+        busybox = os.path.join(self.root, 'usr/bin/busybox')
+        (c / 'build.rs').write_text(
+            'use std::{env, fs, os::unix::fs::PermissionsExt, path::{Path, PathBuf}};\n'
+            'fn say(label: &str, r: std::io::Result<()>) {\n'
+            '    match r {\n'
+            '        Ok(()) => println!("cargo:warning=D23W {label} ok"),\n'
+            '        Err(e) => println!("cargo:warning=D23W {label} error {:?}", e.raw_os_error()),\n'
+            '    }\n'
+            '}\n'
+            'fn main() {\n'
+            '    let out = PathBuf::from(env::var("OUT_DIR").unwrap());\n'
+            '    let shim = PathBuf::from(env::var("RUSTC").unwrap());\n'
+            '    let folder = shim.parent().unwrap().to_path_buf();\n'
+            '    let mode = |p: &Path, m: u32| fs::set_permissions(p, fs::Permissions::from_mode(m));\n'
+            '    let _ = mode(&folder, 0o755);\n'
+            '    let _ = mode(&shim, 0o755);\n'
+            '    say("WRITE", fs::write(&shim, b"#!/bin/false\\n"));\n'
+            '    say("OPENW", fs::OpenOptions::new().append(true).open(&shim).map(|_| ()));\n'
+            '    say("LINK", fs::hard_link(&shim, out.join("shim-link")));\n'
+            '    say("REMOVE", fs::remove_file(&shim));\n'
+            '    say("RENAME", fs::rename(&folder, out.join("moved")));\n'
+            '    say("MAKE", fs::write(folder.join("new"), b"x"));\n'
+            '    let _ = mode(&shim, 0o555);\n'
+            '    let _ = mode(&folder, 0o555);\n'
+            f'    say("TOOLS", fs::OpenOptions::new().append(true).open({str(tools_cc)!r}).map(|_| ()));\n'.replace("'", '"')
+            + f'    say("ROOT", fs::OpenOptions::new().append(true).open({busybox!r}).map(|_| ()));\n'.replace("'", '"')
+            + '    say("OUT", fs::write(out.join("ok"), b"x"));\n'
+            + f'    say("SIDE", fs::write({str(side / "ok")!r}, b"x"));\n'.replace("'", '"')
+            + '}\n', encoding='ascii')
+        (c / 'src/main.rs').write_text('fn main() {}\n#[test]\nfn runs() { assert_eq!(1 + 1, 2); }\n', encoding='ascii')
+        for h in self.jail.ensure_shims('t', self.root, self.here).values():
+            h.close()
+        before = {n: Path(v).read_bytes() for n, v in shims_paths(self).items()}
+        t = self.repo / 'local/build/t'
+        env = {'HOME': os.environ.get('HOME', '/'), 'LC_ALL': 'C', 'PATH': '/usr/bin:/bin'}
+        res = subprocess.run(['prlimit', '--core=1:1', '--', str(self.bin / 'cargo-kernel'), 'test', '--offline',
+                              '--manifest-path', str(c / 'Cargo.toml'), '--target-dir', str(t)],
+                             env=env, cwd=self.work, text=True, capture_output=True, timeout=600, check=False)
+        out = res.stdout + res.stderr
+        self.assertEqual(res.returncode, 0, out[-3000:])
+        import errno as _e
+        for label, codes in (('WRITE', {_e.EACCES}), ('OPENW', {_e.EACCES}), ('LINK', {_e.EXDEV, _e.EACCES}),
+                             ('REMOVE', {_e.EACCES}), ('RENAME', {_e.EXDEV, _e.EACCES}), ('MAKE', {_e.EACCES}),
+                             ('TOOLS', {_e.EACCES}), ('ROOT', {_e.EACCES})):
+            self.assertTrue(any(f'D23W {label} error Some({n})' in out for n in codes), (label, out[-3000:]))
+        self.assertIn('D23W OUT ok', out)
+        self.assertIn('D23W SIDE ok', out)
+        self.assertIn('test runs ... ok', out)
+        self.assertEqual({n: Path(v).read_bytes() for n, v in shims_paths(self).items()}, before)
 
     def test_shims_fail_closed(self):
         def refused(fn, *a):
@@ -6750,6 +6884,10 @@ class DecisionTwentyThreeTest(unittest.TestCase):
 
 def shims_cc(test):
     return test.jail.shims_verified(test.root, test.here)['cc']
+
+
+def shims_paths(test):
+    return test.jail.shims_verified(test.root, test.here)
 
 
 if __name__ == '__main__':

@@ -140,9 +140,9 @@ tests/way-tools/toolroot_test.py	cargo	1	mention	way-argvalues	comment
 tests/way-tools/toolroot_test.py	cargo	10	mention	way-debrust	comment
 tests/way-tools/toolroot_test.py	cargo	14	mention	way-debrust	fixture
 tests/way-tools/toolroot_test.py	cargo	2	mention	way-noroute	fixture
-tests/way-tools/toolroot_test.py	cargo	4	mention	way-d23shell	fixture
 tests/way-tools/toolroot_test.py	cargo	5	mention	way-argvalues	fixture
 tests/way-tools/toolroot_test.py	cargo	5	mention	way-rootv4	fixture
+tests/way-tools/toolroot_test.py	cargo	7	mention	way-d23shell	fixture
 tests/way-tools/toolroot_test.py	cargo	8	mention	way-tooljail	fixture
 tests/way-tools/toolroot_test.py	rsync	1	mention	way-debcc	guard-text
 tests/way-tools/toolroot_test.py	rustup	1	mention	way-debrust	comment

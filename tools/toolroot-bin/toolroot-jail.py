@@ -32,6 +32,12 @@ through its own Debian loader) with:
        and no library of the machine. Not /bin/sh, not the machine's loader. A root of / (the
        builder guest, whose own Debian system is the tool root) keeps the wrapper scripts on its
        /bin/sh and dynamic host outputs.
+     - The same two jails keep what they execute from unwritable to everything they start (build
+       scripts, proc macros, tests): their Landlock layer also handles every write right (ABI >= 3)
+       and grants it everywhere except in the shims' folder, the checkout's tools/ (the wrapper
+       scripts the shims run, their argument rules, this jail) and the tool root, and the folders
+       above them (write_cover). A shim verified once cannot be rewritten, truncated, removed,
+       renamed or hard-linked into a writable folder before Cargo or rustc runs it again.
      - Honest scope: a writable EXECUTE-allowed target_dir allows copying a readable host binary
        into OUT_DIR while READ stays open; argument allowlists in toolroot-args.py are
        best-effort invocation-time defence in depth binding wrapper calls only (a jailed build
@@ -83,7 +89,24 @@ SYS_LANDLOCK_RESTRICT_SELF = 446
 LANDLOCK_CREATE_RULESET_VERSION = 1 << 0
 LANDLOCK_RULE_PATH_BENEATH = 1
 LANDLOCK_ACCESS_FS_EXECUTE = 1 << 0
+LANDLOCK_ACCESS_FS_WRITE_FILE = 1 << 1
+LANDLOCK_ACCESS_FS_REMOVE_DIR = 1 << 4
+LANDLOCK_ACCESS_FS_REMOVE_FILE = 1 << 5
+LANDLOCK_ACCESS_FS_MAKE_CHAR = 1 << 6
+LANDLOCK_ACCESS_FS_MAKE_DIR = 1 << 7
+LANDLOCK_ACCESS_FS_MAKE_REG = 1 << 8
+LANDLOCK_ACCESS_FS_MAKE_SOCK = 1 << 9
+LANDLOCK_ACCESS_FS_MAKE_FIFO = 1 << 10
+LANDLOCK_ACCESS_FS_MAKE_BLOCK = 1 << 11
+LANDLOCK_ACCESS_FS_MAKE_SYM = 1 << 12
 LANDLOCK_ACCESS_FS_REFER = 1 << 13
+LANDLOCK_ACCESS_FS_TRUNCATE = 1 << 14  # ABI >= 3
+# Every write right of a file, and of a folder (what may be made, removed or written below it).
+WRITE_FILE_RIGHTS = LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_TRUNCATE
+WRITE_DIR_RIGHTS = (WRITE_FILE_RIGHTS | LANDLOCK_ACCESS_FS_REMOVE_DIR | LANDLOCK_ACCESS_FS_REMOVE_FILE
+                    | LANDLOCK_ACCESS_FS_MAKE_CHAR | LANDLOCK_ACCESS_FS_MAKE_DIR | LANDLOCK_ACCESS_FS_MAKE_REG
+                    | LANDLOCK_ACCESS_FS_MAKE_SOCK | LANDLOCK_ACCESS_FS_MAKE_FIFO
+                    | LANDLOCK_ACCESS_FS_MAKE_BLOCK | LANDLOCK_ACCESS_FS_MAKE_SYM)
 PR_SET_NO_NEW_PRIVS = 38
 
 
@@ -227,12 +250,16 @@ def verify_host_run_maps(prefix, root_phys):
         die(prefix, f'cannot inspect /proc/self/maps: {exc}')
 
 
-def apply_landlock(prefix, allow_exec_paths):
+def apply_landlock(prefix, allow_exec_paths, protect=None):
     """Confine direct execve() for this process and all descendants via Landlock (ABI v2+
     preferred so cross-directory renames of non-executable artifacts succeed via
     LANDLOCK_ACCESS_FS_REFER without permitting reparenting into executable trees).
     Fails closed whenever Landlock is unavailable (ENOSYS/EOPNOTSUPP) or cannot be installed,
-    because the build host, Debian 13 and builder guests all enable Landlock."""
+    because the build host, Debian 13 and builder guests all enable Landlock.
+    With <protect> (physical folders: protected_trees), the same layer also handles every write
+    right (ABI >= 3, for truncate) and grants them by write_cover: everywhere except in those
+    folders and the folders above them, so nothing this process tree runs can write, truncate,
+    remove, rename or link into what it executes from (the shims) or reads its rules from."""
     libc = ctypes.CDLL(None, use_errno=True)
     libc.syscall.restype = ctypes.c_long
     ver = libc.syscall(SYS_LANDLOCK_CREATE_RULESET, None, ctypes.c_size_t(0),
@@ -244,6 +271,13 @@ def apply_landlock(prefix, allow_exec_paths):
         die(prefix, f'landlock ABI {ver} is unsupported: refusing to run unconfined')
     use_refer = ver >= 2
     handled = LANDLOCK_ACCESS_FS_EXECUTE | (LANDLOCK_ACCESS_FS_REFER if use_refer else 0)
+    cover = []
+    if protect:
+        if ver < 3:
+            die(prefix, f'landlock ABI {ver} has no truncate right: the shims and wrappers cannot be kept '
+                        'unwritable to the build: refusing to run')
+        handled |= WRITE_DIR_RIGHTS
+        cover = write_cover(prefix, protect)
     attr = RulesetAttr(handled)
     ruleset_fd = libc.syscall(SYS_LANDLOCK_CREATE_RULESET, ctypes.byref(attr),
                               ctypes.c_size_t(ctypes.sizeof(attr)), ctypes.c_uint32(0))
@@ -295,12 +329,101 @@ def apply_landlock(prefix, allow_exec_paths):
                     die(prefix, f'landlock_add_rule({real}) failed: {os.strerror(ctypes.get_errno())}')
             finally:
                 os.close(pfd)
+        for cfd, rights in cover:
+            rule = PathBeneathAttr(rights, cfd)
+            if libc.syscall(SYS_LANDLOCK_ADD_RULE, ctypes.c_int(ruleset_fd),
+                            ctypes.c_int(LANDLOCK_RULE_PATH_BENEATH), ctypes.byref(rule), ctypes.c_uint32(0)) != 0:
+                die(prefix, f'landlock_add_rule({fd_path(cfd)}, write) failed: {os.strerror(ctypes.get_errno())}')
         if libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
             die(prefix, f'prctl(PR_SET_NO_NEW_PRIVS) failed: {os.strerror(ctypes.get_errno())}')
         if libc.syscall(SYS_LANDLOCK_RESTRICT_SELF, ctypes.c_int(ruleset_fd), ctypes.c_uint32(0)) != 0:
             die(prefix, f'landlock_restrict_self failed: {os.strerror(ctypes.get_errno())}')
     finally:
         os.close(ruleset_fd)
+        for cfd, _ in cover:
+            os.close(cfd)
+
+
+def protected_trees(root_phys):
+    """What a jailed rustc or cargo-kernel run (and every build script, proc macro and test it
+    starts) may never write: the shims' folder (what Cargo and rustc execute as the compiler and
+    linker), the checkout's tools/ (the wrapper scripts the shims run, their argument rules and
+    this jail) and the tool root."""
+    return [SHIM_PARENT, os.path.join(REPO_TREE, 'tools'), root_phys]
+
+
+def _write_closed(protect):
+    """(the protected folders, the folders above them): no write rule covers either."""
+    prot = {os.path.normpath(p) for p in protect}
+    above = set()
+    for p in prot:
+        d = p
+        while d != '/':
+            d = os.path.dirname(d)
+            above.add(d)
+    above = {a for a in above if a not in prot and not any(inside(a, q) for q in prot)}
+    return prot, above
+
+
+def write_blocked(path, protect):
+    """True when a jailed run cannot write in the physical folder <path>: it is a protected folder,
+    lies inside one, or holds one."""
+    prot, above = _write_closed(protect)
+    return path in above or any(inside(path, q) for q in prot)
+
+
+def refuse_write_blocked_tmp(prefix, env, protect):
+    """A TMPDIR no jailed run could make a file in (a protected folder, or one above it) is one
+    refusal line, not a later failure inside the build."""
+    tmp = env.get('TMPDIR')
+    if tmp and write_blocked(os.path.realpath(tmp), protect):
+        die(prefix, f"TMPDIR {tmp} is, holds or lies in the shims' folder, the checkout's tools/ or the "
+                    'tool root, none of which a build may write: name a folder beside them: refused')
+
+
+def write_cover(prefix, protect):
+    """The write rules of a jail that protects <protect>: [(O_PATH descriptor, rights)], one per
+    entry of each folder above a protected folder that is neither protected nor above one
+    (links skipped: a write through one is judged where it leads). Every folder is walked from /
+    without a link. Nothing new can be made directly in a folder above a protected one."""
+    prot, above = _write_closed(protect)
+    for p in prot:
+        fd = _walk_open(p)
+        if fd is None:
+            die(prefix, f'the protected folder {p} is not a physical folder: refused')
+        os.close(fd)
+    out = []
+    try:
+        for a in sorted(above):
+            fd = _walk_open(a)
+            if fd is None:
+                die(prefix, f'the folder {a} above a protected folder is not a physical folder: refused')
+            try:
+                rfd = os.open('.', os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=fd)
+                try:
+                    names = os.listdir(rfd)
+                finally:
+                    os.close(rfd)
+                for name in names:
+                    child = os.path.join(a, name)
+                    if child in prot or child in above:
+                        continue
+                    try:
+                        cfd = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+                    except OSError:
+                        continue
+                    st = os.fstat(cfd)
+                    if stat.S_ISLNK(st.st_mode):
+                        os.close(cfd)
+                        continue
+                    out.append((cfd, WRITE_DIR_RIGHTS if stat.S_ISDIR(st.st_mode) else WRITE_FILE_RIGHTS))
+            finally:
+                os.close(fd)
+    except BaseException:
+        for cfd, _ in out:
+            os.close(cfd)
+        raise
+    return out
 
 
 # The wrapper scripts a jailed rustc and cargo-kernel start (rustc's linker cc; cargo's RUSTC and
@@ -819,14 +942,20 @@ def exec_rustc(params, args):
             cand = os.path.realpath(os.getcwd())
         if (cand and cand not in ('/', '/tmp', '/var/tmp')
                 and not inside(cand, root_phys) and not machine_path(root_phys, cand)
+                and (root_phys == '/' or not write_blocked(cand, protected_trees(root_phys)))
                 and os.path.isdir(cand) and os.access(cand, os.W_OK)):
             env['TMPDIR'] = cand
     # The linker is the cc wrapper on the root's own busybox sh (a shim), appended last: nothing of
-    # the machine is EXECUTE-allowed, not /bin/sh and not the machine's loader.
+    # the machine is EXECUTE-allowed, not /bin/sh and not the machine's loader. Nothing this run
+    # starts (a proc macro included) can write the shims, the wrappers or the root.
     shims = wrapper_scripts(prefix, root_phys, here_phys)
     allow = [root_phys, shims['cc']]
     args = [*args, '-C', f'linker={shim_path(shims["cc"])}']
-    apply_landlock(prefix, allow)
+    protect = None
+    if root_phys != '/':
+        protect = protected_trees(root_phys)
+        refuse_write_blocked_tmp(prefix, env, protect)
+    apply_landlock(prefix, allow, protect)
     exec_confined(prefix, driver_phys, args, env)
 
 
@@ -942,13 +1071,22 @@ def exec_cargo_kernel(params, args):
             die(prefix, f'target directory {target_dir} resolves inside {root_phys}: writing into the tool root is refused')
         os.makedirs(target_dir, exist_ok=True)
         real_target = os.path.realpath(target_dir)
+        if root_phys != '/' and write_blocked(real_target, protected_trees(root_phys)):
+            die(prefix, f'target directory {target_dir} is, holds or lies in the shims\' folder, the '
+                        "checkout's tools/ or the tool root, none of which a build may write: refused")
         allow.append(real_target)
         # Keep compiler/cargo temporary files inside the same Landlock domain as target_dir
         # so rustc's atomic rename() into target_dir/debug/deps/ never crosses domains (EXDEV).
         way_tmp = os.path.join(real_target, '.way-tmp')
         os.makedirs(way_tmp, exist_ok=True)
         env['TMPDIR'] = way_tmp
-    apply_landlock(prefix, allow)
+    # The build scripts, proc macros and tests this run starts can write neither the shims Cargo
+    # executes as the compiler and linker, nor the wrappers those run, nor the root.
+    protect = None
+    if root_phys != '/':
+        protect = protected_trees(root_phys)
+        refuse_write_blocked_tmp(prefix, env, protect)
+    apply_landlock(prefix, allow, protect)
     exec_confined(prefix, prog_phys, args, env)
 
 

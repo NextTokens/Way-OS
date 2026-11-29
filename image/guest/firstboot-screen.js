@@ -8,7 +8,10 @@ import Gdk from 'gi://Gdk?version=4.0';
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 Gtk.init();
-const SOCKET = '/run/way-firstboot/screen.sock';
+// Requests go out on standard output, which the service manager connected to way-firstboot's
+// root-only socket (way-firstboot-screen.service); replies come back in a file only root writes,
+// "<number> <reply>", replaced whole for each one.
+const REPLY = '/run/way-firstboot-reply/reply';
 const READY = 'WAYSETUP1 ready';
 const REFUSED = {
     protocol: 'The setup service refused the request. Answer every question again.',
@@ -75,7 +78,7 @@ function request() {
         second.value(), wanted ? field(name.get_text()) : '', wanted ? field(secondPassword.get_text()) : '',
         wanted ? field(secondRepeat.get_text()) : ''].join('\t') + '\n';
 }
-let connection = null, input = null, finished = false;
+let channel = null, seen = 0, ready = false, finished = false;
 function end(text) {
     finished = true;
     for (const widget of [password, repeat, name, secondPassword, secondRepeat, ai.yes, ai.no, agents.yes,
@@ -84,42 +87,41 @@ function end(text) {
     status.set_label(text);
 }
 function replied(reply) {
-    if (reply === 'DONE') end('Your answers are accepted. Setup completes when this screen closes; then log in as wayuser.');
+    if (reply === READY) {
+        ready = true;
+        status.set_label('');
+        finish.set_sensitive(true);
+    } else if (!ready) {
+        end('The setup service stopped answering. Use the serial console, or restart the machine.');
+    } else if (reply === 'DONE') end('Your answers are accepted. Setup completes when this screen closes; then log in as wayuser.');
     else if (reply === 'ELSEWHERE') end('Setup was completed on the serial console. The login screen comes next.');
     else if (reply === 'FAILED') end('Setup failed and nothing was recorded. Restart the machine to set it up again.');
-    else if (reply !== null && reply.startsWith('REFUSED ') && REFUSED[reply.slice(8)]) {
+    else if (reply.startsWith('REFUSED ') && REFUSED[reply.slice(8)]) {
         status.set_label(REFUSED[reply.slice(8)]);
         finish.set_sensitive(true);
     } else {
         end('The setup service stopped answering. Use the serial console, or restart the machine.');
     }
 }
-function listen() {
-    input.read_line_async(GLib.PRIORITY_DEFAULT, null, (stream, result) => {
-        let reply = null;
-        try {
-            [reply] = stream.read_line_finish_utf8(result);
-        } catch (_error) { /* An ended connection is the reply null. */ }
-        if (finished) return;
-        replied(reply);
-        if (!finished) listen();
-    });
-}
-function connect() {
+// The newest reply, once: a file "<number> <reply>\n" whose number grows by one each time.
+function poll() {
     if (finished) return GLib.SOURCE_REMOVE;
+    let text = null;
     try {
-        connection = new Gio.SocketClient().connect(new Gio.UnixSocketAddress({path: SOCKET}), null);
-        input = new Gio.DataInputStream({base_stream: connection.get_input_stream()});
-        const [first] = input.read_line_utf8(null);
-        if (first !== READY) throw new Error('not the setup service');
-    } catch (_error) {
-        connection = null;
-        return GLib.SOURCE_CONTINUE;
+        const [ok, bytes] = GLib.file_get_contents(REPLY);
+        if (ok) text = new TextDecoder().decode(bytes);
+    } catch (_error) { return GLib.SOURCE_CONTINUE; }
+    const match = text === null ? null : /^([0-9]+) ([^\n]*)\n$/.exec(text);
+    if (match && Number(match[1]) > seen) {
+        seen = Number(match[1]);
+        replied(match[2]);
     }
-    status.set_label('');
-    finish.set_sensitive(true);
-    listen();
-    return GLib.SOURCE_REMOVE;
+    return GLib.SOURCE_CONTINUE;
+}
+try {
+    channel = new Gio.UnixOutputStream({fd: 1, close_fd: false});
+} catch (_error) {
+    channel = null;
 }
 finish.connect('clicked', () => {
     if (ai.value() === null || agents.value() === null || second.value() === null) {
@@ -129,7 +131,9 @@ finish.connect('clicked', () => {
     finish.set_sensitive(false);
     status.set_label('Saving…');
     try {
-        connection.get_output_stream().write_all(new TextEncoder().encode(request()), null);
+        if (channel === null) throw new Error('no channel');
+        channel.write_all(new TextEncoder().encode(request()), null);
+        channel.flush(null);
     } catch (_error) {
         end('The setup service stopped answering. Use the serial console, or restart the machine.');
         return;
@@ -138,5 +142,5 @@ finish.connect('clicked', () => {
 });
 win.present();
 password.grab_focus();
-if (connect() === GLib.SOURCE_CONTINUE) GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, connect);
+GLib.timeout_add(GLib.PRIORITY_DEFAULT, 100, poll);
 new GLib.MainLoop(null, false).run();

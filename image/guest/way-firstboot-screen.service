@@ -15,7 +15,11 @@ User=way-prompt
 PAMName=way-prompt
 TTYPath=/dev/tty1
 StandardInput=tty
-StandardOutput=journal
+# The presenter's one channel to way-firstboot: the service manager connects this standard output,
+# as root, to a socket only root can reach (/run/way-firstboot, root 0700), for each process of
+# the unit; way-firstboot takes the main process's connection as the screen and reads the start
+# steps' output away. No process of the kiosk account can open a channel of its own.
+StandardOutput=file:/run/way-firstboot/screen.sock
 StandardError=journal
 TTYReset=yes
 TTYVHangup=yes

@@ -205,6 +205,10 @@ Each guest boot is judged by `tools/judge-boot.sh` with the lists in `tools/judg
 | `SECURITY.md` | How to report a security problem, what is supported, what to expect |
 | `docs/SECURITY-MODEL.md` | The security model: actors, boundaries, what each promises and does not |
 | `docs/LIMITATIONS.md` | What the system does not protect and does not yet claim |
+| [docs/preview-vm.md](docs/preview-vm.md) | Verify a preview bundle and run a fresh VM on a host |
+| [docs/preview-guide.md](docs/preview-guide.md) | First use: login, AI, consent and audit verification |
+| [docs/PRIVACY.md](docs/PRIVACY.md) | Preview data flows, local records and network behaviour |
+| [docs/preview-recovery.md](docs/preview-recovery.md) | Host-side recovery and its limits |
 | `docs/review/` | The security review records and their index |
 | `kernel/` | Base release, configuration fragments, exported patch series |
 | `tools/` | Fetch, build and guest scripts |

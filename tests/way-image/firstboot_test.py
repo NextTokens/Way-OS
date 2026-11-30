@@ -25,7 +25,7 @@ cleanup, which they cannot interrupt; the handlers, alarm and mask are restored.
 any process whose program or working folder is under its folder is left (such a process is not a
 descendant, so it is reported, never signalled).
 
-    python3 tests/way-image/firstboot_test.py --cleanup-probe FOLDER term|stranger
+    python3 tests/way-image/firstboot_test.py --cleanup-probe FOLDER term|stranger|restore
         the cleanup in a process of its own, for the test's controls.
 
 Stood in (recording scripts under the fixture's bin/): id, useradd, userdel, chpasswd, chage,
@@ -284,9 +284,12 @@ class Run:
         # there (shielded) holds them off for the whole process: the pumps start with them blocked
         # (a new thread takes its starter's mask), and the main thread's mask is put back.
         previous = signal.pthread_sigmask(signal.SIG_BLOCK, {*STOPS, signal.SIGALRM})
+        self.process.pumps = []
         try:
             for stream, sink in ((self.process.stdout, self.out), (self.process.stderr, self.err)):
-                threading.Thread(target=self.pump, args=(stream, sink), daemon=True).start()
+                pump = threading.Thread(target=self.pump, args=(stream, sink), daemon=True)
+                pump.start()
+                self.process.pumps.append(pump)
         finally:
             signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
@@ -329,6 +332,27 @@ def track(process):
     """Keep `process` (a Popen): from now on only it waits for its child."""
     TRACKED[process.pid] = process
     return process
+
+
+def release():
+    """Every tracked child its Popen has waited for, let go: its output pumps joined (they end at
+    end of file, once the child and its descendants are gone), its pipes closed, its entry dropped.
+    A Popen whose pumps have not ended stays tracked, its pipes open under them."""
+    for pid, process in list(TRACKED.items()):
+        if process.returncode is None:
+            continue
+        pumps = getattr(process, 'pumps', [])
+        for pump in pumps:
+            pump.join(GRACE)
+        if any(pump.is_alive() for pump in pumps):
+            continue
+        for stream in (process.stdin, process.stdout, process.stderr):
+            if stream:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+        del TRACKED[pid]
 
 
 def subreaper():
@@ -447,6 +471,7 @@ def reap_runs(since=0):
     for process in RUNS[since:]:
         process.poll()
     del RUNS[since:]
+    release()
     return ended
 
 
@@ -1519,10 +1544,11 @@ def reaping_controls(work):
               f'ended (the folder scan alone does not see it: {unseen}; it ran: {alive})')
     finally:
         os.close(fd)
-    outer_timer_control()
+    timer_kept_control()
     pump_mask_control(work)
     stale_leader_control(work)
     term_control(work)
+    restore_term_control(work)
     stranger_control(work)
 
 
@@ -1562,16 +1588,21 @@ def wait_file(path, seconds=30):
     return True
 
 
-def restore_control():
+def restore_control(hook=None):
     """The bound and the shields put back what they found: handlers, a running timer (less the time
     spent), the signal mask; also when the bound fires. This control too: the timer that ran before
-    it runs on afterwards."""
+    it runs on afterwards, and SIGTERM and SIGINT are held off (pending) while its own handlers
+    stand in, then delivered to the handlers it restores. `hook` runs inside that window."""
+    outer = signal.pthread_sigmask(signal.SIG_BLOCK, set(STOPS))
     earlier = signal.setitimer(signal.ITIMER_REAL, 0)
     began = time.monotonic()
     sentinel = lambda _signum, _frame: None  # noqa: E731
     saved = {sig: signal.signal(sig, sentinel) for sig in (*STOPS, signal.SIGALRM)}
+    entry = signal.pthread_sigmask(signal.SIG_BLOCK, set())
     fired = False
     try:
+        if hook:
+            hook()
         signal.setitimer(signal.ITIMER_REAL, 1000)
         set_at = time.monotonic()
         with stop_signals():
@@ -1593,15 +1624,19 @@ def restore_control():
         for sig, handler in saved.items():
             signal.signal(sig, handler)
         resume(earlier, began)
-    check(restored and fired and abs(pending - expected) < .1 and not set(STOPS) & blocked,
+        signal.pthread_sigmask(signal.SIG_SETMASK, outer)
+    check(restored and fired and abs(pending - expected) < .1 and blocked == entry,
           'control: the stop handlers, the alarm handler, a running timer (to within 0.1 s of its '
           'remaining time) and the signal mask are restored, also after the bound fired '
           f'(bound fired: {fired}; timer {pending:.2f} s, expected {expected:.2f} s)')
 
 
 def outer_timer_control():
-    """A timer running before the restore control still runs after it, less the time it took."""
+    """A timer running before the restore control still runs after it, less the time it took; and
+    the timer running before this control runs on after it in the same way."""
     sentinel = lambda _signum, _frame: None  # noqa: E731
+    earlier = signal.setitimer(signal.ITIMER_REAL, 0)
+    began = time.monotonic()
     previous = signal.signal(signal.SIGALRM, sentinel)
     try:
         signal.setitimer(signal.ITIMER_REAL, 40)
@@ -1613,9 +1648,32 @@ def outer_timer_control():
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
+        resume(earlier, began)
     check(abs(pending - expected) < .1 and handler is sentinel,
           f'control: a 40 s timer running before the restore control runs on after it ({pending:.2f} s left, '
           f'expected {expected:.2f} s) with its handler')
+
+
+def timer_kept_control():
+    """The outer-timer control itself keeps a timer that ran before it (the restore control's
+    guarantee, one level out): a 60 s timer runs on after it, less the time it took."""
+    sentinel = lambda _signum, _frame: None  # noqa: E731
+    earlier = signal.setitimer(signal.ITIMER_REAL, 0)
+    began = time.monotonic()
+    previous = signal.signal(signal.SIGALRM, sentinel)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 60)
+        set_at = time.monotonic()
+        outer_timer_control()
+        pending = signal.getitimer(signal.ITIMER_REAL)[0]
+        expected = 60 - (time.monotonic() - set_at)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+        resume(earlier, began)
+    check(abs(pending - expected) < .1,
+          f'control: a 60 s timer running before the outer-timer control runs on after it ({pending:.2f} s left, '
+          f'expected {expected:.2f} s)')
 
 
 def pump_mask_control(work):
@@ -1704,6 +1762,28 @@ def term_control(work):
             probe.wait()
 
 
+def restore_term_control(work):
+    """A SIGTERM that arrives while the restore control's own handlers stand in is not lost: it is
+    delivered to the handler restored afterwards, and the test exits 143 without going on."""
+    place = work / 'restore-term'
+    place.mkdir()
+    with open(place / 'probe.log', 'w') as log:
+        probe = track(subprocess.Popen(probe_command(place, 'restore'), stdin=subprocess.DEVNULL, stdout=log, stderr=log))
+    try:
+        inside = wait_file(place / 'restoring')
+        probe.send_signal(signal.SIGTERM)
+        probe.wait(60)
+        went_on = (place / 'went-on').exists()
+        check(inside and probe.returncode == 143 and not went_on,
+              'control: a SIGTERM while the restore control\'s own handlers stand in is delivered afterwards: '
+              f'exit {probe.returncode} (143 wanted), went on: {went_on}'
+              + ('' if probe.returncode == 143 else f': {(place / "probe.log").read_text()[-500:]}'))
+    finally:
+        if probe.poll() is None:
+            probe.kill()
+            probe.wait()
+
+
 def stranger_control(work):
     """A process in the run's folder that is not a descendant (here: this test's child, in the
     folder of a probe that runs the cleanup) is not signalled, and is reported: the probe fails
@@ -1725,9 +1805,16 @@ def stranger_control(work):
 
 
 def cleanup_probe(folder, mode):
-    """--cleanup-probe FOLDER term|stranger: the cleanup in a process of its own, with a service
-    group and a setsid escapee as its descendants. term: the cleanup's start waits 1.5 s (shielded)
-    for a SIGTERM. Prints what the cleanup found; exits 0 when all ended and nothing was left."""
+    """--cleanup-probe FOLDER term|stranger|restore: the cleanup in a process of its own, with a
+    service group and a setsid escapee as its descendants. term: the cleanup's start waits 1.5 s
+    (shielded) for a SIGTERM. Prints what the cleanup found; exits 0 when all ended and nothing was
+    left. restore: the restore control under the stop handlers, saying when its own handlers
+    stand in ('restoring'); 'went-on' if it was not stopped."""
+    if mode == 'restore':
+        with stop_signals():
+            restore_control(hook=lambda: (folder / 'restoring').write_text(''))
+            (folder / 'went-on').write_text('')
+        return 0
     subreaper()
 
     def hook(stage):
@@ -1887,6 +1974,8 @@ def main():
         finally:
             ended, left = cleanup(work)
     check(ended, 'self-check: every descendant of the test is ended')
+    check(not TRACKED, 'self-check: every child the test kept was waited for and let go (pipes closed)'
+          + (f' (still kept: {sorted(TRACKED)})' if TRACKED else ''))
     check(not left, 'self-check: no process whose program or working folder is under this run\'s folder '
           'is left after the test' + (f' (left, not this test\'s, so not signalled: {left})' if left else ''))
     print(f'firstboot_test: {len(LEDGER.passed)} checks passed, {len(LEDGER.failed)} failed (work: {work})')

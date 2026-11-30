@@ -17,6 +17,7 @@ import os
 import re
 from pathlib import Path
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -68,6 +69,24 @@ def bounded():
     import resource
     resource.setrlimit(resource.RLIMIT_AS, (2 << 30, 2 << 30))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+
+def end_group(proc, seconds=10):
+    """After a case's time ran out: the check and every tool it started (its own session) killed,
+    then what it wrote read for at most `seconds`; pipes a process outside the group still holds are
+    closed instead of waited on. (out, err), None for what was not read."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)  # not yet waited for: the group's id is still its own
+    except ProcessLookupError:
+        pass
+    try:
+        return proc.communicate(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        for stream in (proc.stdout, proc.stderr):
+            if stream:
+                stream.close()
+        proc.wait(seconds)
+        return None, None
 
 
 def run_check(disk, *options):
@@ -711,15 +730,14 @@ def tool_cases(work):
             env['PATH'] = path
         start = time.monotonic()
         proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
-                                preexec_fn=bounded)
+                                preexec_fn=bounded, start_new_session=True)
         if term_after:
             time.sleep(term_after)
             proc.send_signal(signal.SIGTERM)
         try:
             out, _ = proc.communicate(timeout=seconds)
         except subprocess.TimeoutExpired:
-            proc.kill()
-            out = 'TIMEOUT ' + proc.communicate()[0]
+            out = 'TIMEOUT ' + (end_group(proc)[0] or '')
         took = time.monotonic() - start
         left = list(scratch.iterdir())
         alive = subprocess.run(['pgrep', '-f', f'^sleep {HANG}$'], capture_output=True).returncode == 0
@@ -938,15 +956,14 @@ def ending_cases(work):
             for fd in closing:
                 os.close(fd)
 
-        proc = subprocess.Popen(argv, stdout=out, stderr=err, env=env, preexec_fn=prepare)
+        proc = subprocess.Popen(argv, stdout=out, stderr=err, env=env, preexec_fn=prepare, start_new_session=True)
         return proc, scratch
 
     def finish(proc, scratch, seconds=60):
         try:
             out, err = proc.communicate(timeout=seconds)
         except subprocess.TimeoutExpired:
-            proc.kill()
-            out, err = proc.communicate()
+            out, err = end_group(proc)
         left = list(scratch.iterdir())
         shutil.rmtree(scratch, ignore_errors=True)
         return proc.returncode, (out or b'').decode('ascii', 'replace'), (err or b'').decode('ascii', 'replace'), left

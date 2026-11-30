@@ -85,6 +85,8 @@ tests/way-tools/long-record.sh	1	fixture	a control of the runner's own verdict (
 tests/way-tools/poweroff-warning.sh	1	fixture	a control of the runner's own verdict (tests/way-tools/run.sh): expects its refusal or reason
 tests/way-tools/real-warning.sh	1	fixture	a control of the runner's own verdict (tests/way-tools/run.sh): expects its refusal or reason
 tests/way-tools/run.sh	19	fixture	the runners' host tests and the helper's, on stand-ins
+tests/way-tools/runner-reruns.py	2	mention	the checked change-to-suite map names the runners as data; runs neither
+tests/way-tools/runner_reruns_test.py	1	mention	asserts one mapped runner path as data; runs no runner
 tests/way-tools/scope-ledger.tsv	6	mention	the scope ledger's rows name the runners as the producers of their derived words (config:, kernel:, nested:); data, runs nothing
 tests/way-tools/scope_ledger.py	15	mention	reads the tree's text for the forms that start a small guest or an instance (the runners' paths, as patterns) and plants such lines in copies of that text; runs nothing
 tests/way-tools/socket_paths_test.py	2	mention	names the runner in a table or text it checks; runs nothing

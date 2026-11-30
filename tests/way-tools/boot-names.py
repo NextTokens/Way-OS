@@ -459,6 +459,32 @@ def kind_of(rel, text):
     return 'unknown'
 
 
+def script_candidates(repo):
+    """Scripts that name another suite's run, build or test script."""
+    # These inventory programs quote harness paths as data; neither starts a guest.
+    inventories = {Path('tests/way-tools/boot-names.py'), Path('tests/way-tools/runner-reruns.py'),
+                   Path('tests/way-tools/runner_reruns_test.py')}
+    scripts = sorted(p.relative_to(repo) for p in list((repo / 'tests').glob('*/*')) + list((repo / 'tools').rglob('*'))
+                     if p.is_file() and p.suffix in ('.sh', '.py'))
+    return [p for p in scripts if p not in inventories and names_another(repo / p)]
+
+
+def cross_suite_harnesses(repo):
+    """The booting harnesses in the checked inventory, keyed by their tracked path."""
+    found = {}
+    for rel in script_candidates(repo):
+        kind = kind_of(rel, (repo / rel).read_text())
+        if kind == 'table':
+            if KNOWN[str(rel)][0] not in ('same-names', 'walk', 'instance-rename', 'signed'):
+                continue
+        elif kind not in ('A', 'B', 'C'):
+            raise Underived(f'{rel}: an unclassified cross-suite script cannot be mapped')
+        if rel.parts[:1] != ('tests',) or not rel.parts[1].startswith('way-'):
+            raise Underived(f'{rel}: a cross-suite harness must belong to a tests/way-* suite')
+        found[str(rel)] = rel.parts[1]
+    return found
+
+
 def main():
     if len(sys.argv) not in (3, 4):
         print('usage: boot-names.py <repository> <scratch folder> [<allow-list>]', file=sys.stderr)
@@ -469,10 +495,7 @@ def main():
         print(f'boot-names: no allow-list at {allow}', file=sys.stderr)
         sys.exit(2)
     listed = entries(allow)
-    me = Path('tests/way-tools/boot-names.py')
-    scripts = sorted(p.relative_to(repo) for p in list((repo / 'tests').glob('*/*')) + list((repo / 'tools').rglob('*'))
-                     if p.is_file() and p.suffix in ('.sh', '.py'))
-    candidates = [p for p in scripts if p != me and names_another(repo / p)]
+    candidates = script_candidates(repo)
     problems, gaps, small, instance, tabled = [], [], 0, 0, 0
     for row in sorted(set(KNOWN) - {str(p) for p in candidates}):
         problems.append(f'{row}: a row of the table, but no script there names another suite now; correct the row')

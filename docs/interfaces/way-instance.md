@@ -20,6 +20,23 @@ sh tools/instance/run-instance.sh tools/instance/payloads/gate    # the gate: PA
 sh tools/instance/console.sh            # look around by hand on the serial console
 ```
 
+### Rerun after a runner or judge change
+
+After changing a shared runner or judge, run **every guest suite that boots another suite's
+test**. The checked map includes the instance runner, small-guest runner, log judges and their
+helpers. A change to a cross-suite harness requires its owning guest suite. From the checkout
+at the tip of the change, print the complete rerun list for its commit range:
+
+```sh
+python3 -I -B tests/way-tools/runner-reruns.py BASE..TIP
+```
+
+Run each printed suite's cross-suite harnesses on the guest and record each kernel-log verdict.
+The host tools suite
+checks the map against the scripts found by `boot-names.py`; a new runner or harness path with
+no mapping fails it. `python3 -I -B tests/way-tools/runner-reruns.py --list` prints the full
+path-to-suite map for review. A host stand-in run does not supply the guest evidence.
+
 ## The pieces
 
 | File | What it does |

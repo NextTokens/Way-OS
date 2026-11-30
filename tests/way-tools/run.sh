@@ -34,6 +34,8 @@
 #     tests/way-lsmorder/lsm-order.
 #  7. The allow-list's scopes by boot name (boot-names.py): every name under which a harness
 #     runs another suite's guest test again is covered by the entries meant for that test.
+#     The checked runner-to-suite map (runner-reruns.py) names every guest suite to rerun
+#     after a shared runner or judge changes, and finds unmapped harnesses and runner paths.
 #     And every rewrite a harness makes of another suite's script still matches that script
 #     (rewrites_test.py, through tools/rewrite.py): a stale rewrite fails here, not in silence.
 #  8. The publish check (tools/publish-check.sh): its host cases (publish_check_test.py),
@@ -857,6 +859,14 @@ status=0
 python3 -I "$HERE/tests/way-tools/boot-names.py" "$HERE" "$SCRATCH/boot-names" > "$SCRATCH/boot-names.out" 2>&1 || status=$?
 tail -n 1 "$SCRATCH/boot-names.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "every boot name a harness gives another suite's test is covered by that test's entries (boot-names.py, exit status)"
+status=0
+python3 -I -B "$HERE/tests/way-tools/runner-reruns.py" --check > "$SCRATCH/runner-reruns.out" 2>&1 || status=$?
+cat "$SCRATCH/runner-reruns.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "every runner and cross-suite harness has a checked guest rerun mapping (runner-reruns.py, exit status)"
+status=0
+WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -I -B "$HERE/tests/way-tools/runner_reruns_test.py" > "$SCRATCH/runner-reruns-test.out" 2>&1 || status=$?
+cat "$SCRATCH/runner-reruns-test.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "runner-reruns.py rejects an omitted cross-suite boot and an unmapped new runner path (runner_reruns_test.py, exit status)"
 # Every rewrite a harness makes of another suite's script matches that script today, and each
 # harness checks its rewrites (rewrites_test.py: its steps on the host, writes discarded).
 status=0

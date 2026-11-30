@@ -361,7 +361,7 @@ compositor handles its device-pause handshake; the full desktop slice is additio
 frozen. Linux is not asked to draw the card or take the compositor's display in kernel
 code.
 
-The UI frames retain the desktop helper's task/correlation and hex text convention:
+The UI frames keep the retired desktop helper's task/correlation and hex text convention:
 `CARD`, `STATE`, `SHOWN`, `ARMED`, `APPROVE`, `DENY`, `STATUS`, `CLOSED`. `CARD` carries the
 two identity lines and `STATE` a final flag, the state line and the deadline line, each hex
 text. A frame for another task or correlation is ignored by the UI. Input buffering is bounded

@@ -114,12 +114,22 @@ PRIVATE_PEM = re.compile(rb'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----')
 MOCK_SETTING = re.compile(rb'(?i)\b(?:name|provider)\s*=\s*mock\b')
 MARKERS = CREDENTIAL + TEST_DOUBLE
 OVERLAP = 256
+# The retired desktop approval dialog (the GNOME presenter and its Shell client, removed from
+# the tree): its program and session unit by name, its socket, and its runtime folder in a
+# unit or a temporary-files setting. Each is a whole word: the Ask Bar keeps its own
+# way-desktop names (way-desktop@waylinux, /usr/lib/way-desktop/ask, way-desktop-ask).
+_WORD = rb'(?<![A-Za-z0-9_-])%s(?![A-Za-z0-9_-])'
+OLD_DIALOG_HINT = b'way-desktop'
+OLD_DIALOG_NAME = re.compile(_WORD % rb'way-desktop-(?:presenter|session\.service)')
+OLD_DIALOG_SOCKET = re.compile(_WORD % rb'way-desktop/presenter\.sock')
+OLD_DIALOG_RUNTIME = re.compile(rb'(?m)^[ \t]*RuntimeDirectory[ \t]*=[^\n]*' + _WORD % OLD_DIALOG_HINT)
+OLD_DIALOG_TMPFILES = re.compile(rb'(?m)^[ \t]*[^#\s][^\n]*' + _WORD % rb'(?:/var)?/run/way-desktop')
 # These four product artifacts contain a marker as data. The three immutable
 # payloads are pinned to the built preview's bytes; the manifest exception is
 # confined to its source-list line, whose digest changes with each build.
 PRODUCT_MARKERS = {
     'usr/share/gnome-shell/extensions/way-desktop@waylinux/extension.js':
-        ('AI MOCK UI provenance styling', '7e8c79dc755adc9378bcff40d29fdf32e60642750cbe684919c2d909aa553ff6',
+        ('AI MOCK UI provenance styling', '9d09cdcd573849f349cff5baf2ce967ceb0f640410f68f1686402058f412b532',
          (b'AI MOCK',)),
     'usr/share/mime/magic':
         ('MIME database PEM signature text', 'e748a2a8516f1ef90fe17a29de24fbb227dd87a0d6609eea9222e2bc0d19d636',
@@ -553,6 +563,44 @@ def _stream(system, inode):
         position += take
 
 
+def _entries(system):
+    """Every entry name of the file system: files, folders, links and the rest."""
+    stack = [(2, '')]
+    while stack:
+        number, folder = stack.pop()
+        for child, kind, name in system.entries(system.inode(number)):
+            path = f'{folder}/{name}'.lstrip('/')
+            yield path
+            if kind == stat.S_IFDIR:
+                stack.append((child, path))
+
+
+def _old_dialog(window, path, whole_start, whole_end):
+    """The retired dialog's interfaces in one scan window. A match touching a window edge
+    that is not the file's own is left to the overlapping window, which sees its neighbours."""
+    kinds = (('name', OLD_DIALOG_NAME), ('socket', OLD_DIALOG_SOCKET), ('runtime', OLD_DIALOG_RUNTIME))
+    if '/tmpfiles.d/' in '/' + path:
+        kinds += (('tmpfiles', OLD_DIALOG_TMPFILES),)
+    return {kind for kind, pattern in kinds for match in pattern.finditer(window)
+            if (whole_start or match.start() > 0) and (whole_end or match.end() < len(window))}
+
+
+def _old_dialog_findings(path, kinds, program):
+    found = []
+    if 'name' in kinds:
+        if path.startswith('var/lib/dpkg/info/') and path.endswith('.list'):
+            found.append(f'package lists old desktop approval dialog: {path}')
+        elif program:
+            found.append(f'old desktop approval interface in a program: {path}')
+        else:
+            found.append(f'old desktop approval dialog is named in {path}')
+    for kind, what in (('socket', 'socket'), ('runtime', 'runtime directory'),
+                       ('tmpfiles', 'temporary-files path')):
+        if kind in kinds:
+            found.append(f'old desktop approval {what} is claimed in {path}')
+    return found
+
+
 def _symlinks(system):
     """Names of image links, including those outside the provider directories."""
     stack = [(2, '')]
@@ -636,6 +684,10 @@ def findings(tree, source=None, key_source=None, owned=None):
                     found.append(f'preloaded provider configuration or credential {folder}/{member}')
             elif entry:
                 found.append(f'provider configuration path is not a directory: {folder}')
+    for path in _entries(system):
+        name = path.encode('utf-8', 'surrogateescape')
+        if OLD_DIALOG_NAME.search(name) or OLD_DIALOG_SOCKET.search(name):
+            found.append(f'old desktop approval dialog is installed: {path}')
     for path in _symlinks(system):
         if path.rsplit('/', 1)[-1].startswith('PRIVATE'):
             found.append(f'forbidden private-named link {path}')
@@ -659,17 +711,27 @@ def findings(tree, source=None, key_source=None, owned=None):
         tail = b''
         hits = set()
         manifest = bytearray() if path == 'etc/way/image-manifest' else None
+        old, first, program = set(), True, False
         for chunk in _stream(system, tree.files[path]):
             digest.update(chunk)
             if manifest is not None and len(manifest) <= 1024 * 1024:
                 manifest.extend(chunk)
             window = tail + chunk
+            if first:
+                program = window.startswith(b'\x7fELF')
+            if OLD_DIALOG_HINT in window:
+                old |= _old_dialog(window, path, first, False)
+            whole_tail = first and len(window) <= OVERLAP
+            first = False
             hits.update(marker for marker in MARKERS if marker in window)
             if PRIVATE_PEM.search(window):
                 hits.add(b'private PEM key')
             if MOCK_SETTING.search(window):
                 hits.add(b'mock setting')
             tail = window[-OVERLAP:]
+        if OLD_DIALOG_HINT in tail:
+            old |= _old_dialog(tail, path, first or whole_tail, True)
+        found.extend(_old_dialog_findings(path, old, program))
         fingerprint = digest.hexdigest()
         if fingerprint in digests:
             found.append(f'private walk source bytes in {path} ({digests[fingerprint]})')

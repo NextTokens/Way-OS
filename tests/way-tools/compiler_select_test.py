@@ -46,7 +46,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 PATTERNS = ('tests/*/run.sh', 'tests/*/host.sh', 'tests/**/*.sh', 'tests/**/*.py', 'hosttests/*/run.sh',
-            'image/*.sh', 'image/**/*.sh', 'tools/*.sh', 'tools/**/*.sh', 'desktop/build.sh',
+            'image/*.sh', 'image/**/*.sh', 'tools/*.sh', 'tools/**/*.sh',
             'desktop/*/build.sh', 'services/*.sh', 'services/*/*.sh', 'services/Makefile', 'services/*.mk',
             'services/*/Makefile', 'services/*/*.mk', 'tests/*/Makefile', 'kernel/**/Makefile')
 GUEST = {
@@ -77,7 +77,7 @@ DATA = {
     'tests/way-tools/boot-names.py': 'compiler names are the names it looks up, not runs',
     'tests/way-tools/compiler_select_test.py': 'this test (its controls hold every form as text)',
 }
-GUARDED = ('desktop/build.sh', 'desktop/prompt/build.sh', 'image/programs.sh', 'services/agentic/build.sh')
+GUARDED = ('desktop/prompt/build.sh', 'image/programs.sh', 'services/agentic/build.sh')
 
 COMPILER = r'(?:cc|gcc|g\+\+|c\+\+|x86_64-linux-gnu-gcc|clang(?:-\d+)?|ld(?:\.bfd|\.gold)?|ar|as|rustc|cargo)'
 BINUTIL = r'(?:readelf|objcopy|objdump|nm|strip)'

@@ -69,8 +69,6 @@ recipe auditlog make -C "$s/services/auditlog" OUT="$out/auditlog" KERNEL_SRC="$
 # the curl headers and library are the image's (ASK_ROOT empty).
 recipe ask make -C "$s/services" -f broker/Makefile way-ask OUT_ROOT="$out/ask" ASK_ROOT= \
     TEST_MOCK=0 SAN=0 EXTRA_CFLAGS=-Werror CC=gcc AR=ar
-recipe desktop sh "$s/desktop/build.sh" OUT="$out/desktop" KERNEL_SRC="$kernel" SCRATCH="$TMPDIR" \
-    CC=gcc AR=ar RUSTC=rustc
 recipe prompt sh "$s/desktop/prompt/build.sh" OUT="$out/prompt" KERNEL_SRC="$kernel" SCRATCH="$TMPDIR" \
     PAM_INCLUDE=/usr/include PAM_LIB=/usr/lib/x86_64-linux-gnu CC=gcc AR=ar RUSTC=rustc LINK=dynamic
 recipe image sh "$s/image/programs.sh" OUT="$out/image" KERNEL_SRC="$kernel" CC=gcc AR=ar RUSTC=rustc \

@@ -7,7 +7,7 @@
 # twice or a second row of a name is an error.
 #   recipe   the recipe that builds it: w1 (services/kernel.mk), auditlog
 #            (services/auditlog/Makefile), ask (services/broker/Makefile), agentic
-#            (services/agentic/build.sh kernel), desktop (desktop/build.sh), prompt
+#            (services/agentic/build.sh kernel), prompt
 #            (desktop/prompt/build.sh), image (image/programs.sh)
 #   built    its path below that recipe's output folder
 #   path     where the image installs it
@@ -116,15 +116,6 @@ recipe = w1
 built = bin/way-quota-record
 path = /usr/lib/way-w1/way-quota-record
 lang = c
-kind = static-pie
-reason = an agent's Landlock domain may execute only beneath /usr/lib/way-w1 (services/tools/way_agent_confine.h): the dynamic loader and the C library cannot be opened from inside it
-require = stack-protector stack-clash fortify
-
-[way-desktop-presenter]
-recipe = desktop
-built = bin/way-desktop-presenter
-path = /usr/lib/way-w1/way-desktop-presenter
-lang = rust
 kind = static-pie
 reason = an agent's Landlock domain may execute only beneath /usr/lib/way-w1 (services/tools/way_agent_confine.h): the dynamic loader and the C library cannot be opened from inside it
 require = stack-protector stack-clash fortify

@@ -13,7 +13,6 @@
 #   mention       names one, never starts it
 #   self          tests/way-tools/toolroot_test.py, the ledger's own test
 # path	lines	kind	reason
-desktop/build.sh	1	toolroot_sh	RUSTC's default in a checkout: the rustc wrapper by toolroot_sh
 desktop/prompt/build.sh	1	toolroot_sh	RUSTC's default in a checkout: the rustc wrapper by toolroot_sh
 docs/interfaces/way-consent.md	1	mention	says the host tests run through cargo-kernel
 hosttests/way-consent/run.sh	1	toolroot_sh	runs cargo-kernel by toolroot_sh

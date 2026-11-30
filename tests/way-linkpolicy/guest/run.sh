@@ -76,7 +76,6 @@ recipe ask make -C "$src/services" -f broker/Makefile way-ask OUT_ROOT="$out/ask
     TEST_MOCK=0 SAN=0 EXTRA_CFLAGS=-Werror CC=gcc AR=ar
 recipe agentic env WL_AGENTIC_OUT="$out/agentic" WL_AGENTIC_SCRATCH="$work/agentic-scratch" \
     WL_KERNEL_SRC="$kernel" sh "$src/services/agentic/build.sh" kernel CC=gcc AR=ar RUSTC=rustc LINK=dynamic
-recipe desktop sh "$src/desktop/build.sh" OUT="$out/desktop" KERNEL_SRC="$kernel" CC=gcc AR=ar RUSTC=rustc
 recipe prompt sh "$src/desktop/prompt/build.sh" OUT="$out/prompt" KERNEL_SRC="$kernel" \
     PAM_INCLUDE=/usr/include PAM_LIB=/usr/lib/x86_64-linux-gnu CC=gcc AR=ar RUSTC=rustc LINK=dynamic
 recipe image sh "$src/image/programs.sh" OUT="$out/image" KERNEL_SRC="$kernel" CC=gcc RUSTC=rustc \

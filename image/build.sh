@@ -92,7 +92,7 @@ mkdir -p "$PAYLOAD/prompt"
 # here: they come from the kernel build (kernel/README.md) and are checked above and by
 # tools/preview-kernels.py below.
 mkdir -p "$PAYLOAD/src/linux/include/uapi/linux"
-git ls-files -z services desktop/build.sh desktop/helper desktop/prompt image/programs.sh \
+git ls-files -z services desktop/helper desktop/prompt image/programs.sh \
     image/programs.policy image/product_ai_check.py image/firstboot.rs image/ai_setup.rs \
     image/ai_setup_peer.c image/ai_setup_client.c tests/way-audit/verify |
     xargs -0 cp --parents -t "$PAYLOAD/src"

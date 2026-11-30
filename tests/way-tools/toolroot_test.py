@@ -7061,16 +7061,16 @@ class DecisionTwentyThreeTest(unittest.TestCase):
                                 judge_rust_wrapper_callers(dict(texts, **{'tests/planted.py': text}), rows)), label)
         # A name with no toolroot-bin anywhere in the file is no wrapper (a package or tool name).
         self.assertFalse(rust_wrapper_naming_lines("FORBIDDEN = {'gcc', 'rustc', 'cargo'}\n"))
-        # The review's mutation: desktop/build.sh's RUSTC default without toolroot_sh, the comment
-        # that names toolroot_sh kept.
-        desk = texts['desktop/build.sh']
+        # The review's mutation: desktop/prompt/build.sh's RUSTC default without toolroot_sh, the
+        # comment that names toolroot_sh kept (desktop/build.sh, where the review found it, is gone).
+        desk = texts['desktop/prompt/build.sh']
         old = 'way_rustc="toolroot_sh $WL/tools/toolroot-bin/rustc"'
         self.assertIn(old, desk)
         self.assertIn('toolroot_sh', desk.replace(old, ''))
         mutated = desk.replace(old, 'way_rustc="$WL/tools/toolroot-bin/rustc"')
-        self.assertTrue(judge_rust_wrapper_callers(dict(texts, **{'desktop/build.sh': mutated}), rows))
+        self.assertTrue(judge_rust_wrapper_callers(dict(texts, **{'desktop/prompt/build.sh': mutated}), rows))
         self.assertTrue(judge_rust_wrapper_callers(
-            dict(texts, **{'desktop/build.sh': desk.replace(old, f'{old.replace("toolroot_sh ", "")}  # toolroot_sh')}), rows))
+            dict(texts, **{'desktop/prompt/build.sh': desk.replace(old, f'{old.replace("toolroot_sh ", "")}  # toolroot_sh')}), rows))
         # Python: the call moved into a comment, or into a docstring, is no start.
         py = ("import subprocess\ndef build():\n    subprocess.run(['sh', '-c', 'toolroot_sh \"$@\"', ROOT,\n"
               "                    str(ROOT / 'tools/toolroot-bin/rustc'), 'x.rs'])\n")

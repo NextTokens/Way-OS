@@ -5,6 +5,13 @@ set -eu
 fail() { echo "WAY-PROMPT FAILED $*"; exit 1; }
 finish() {
     rc=$?; trap - EXIT
+    if [ -n "${probe_runtime_mode:-}" ]; then
+        chmod "$probe_runtime_mode" "$WAY_RUNTIME" || :
+        chmod "$probe_atspi_mode" "$WAY_RUNTIME/at-spi" || :
+        chmod "$probe_bus_mode" "$WAY_RUNTIME/at-spi/bus" || :
+        chmod 600 /dev/uinput || :
+    fi
+    [ -z "${made_uinput:-}" ] || rm -f /dev/uinput
     [ -z "${monitor:-}" ] || { kill "$monitor" 2>/dev/null || :; wait "$monitor" 2>/dev/null || :; }
     systemctl stop way-prompt-cover way-prompt >/dev/null 2>&1 || :
     journalctl -b --no-pager > "$WAY_RESULTS/journal-prompt.log"
@@ -67,8 +74,11 @@ n=0
 until [ -n "$(way_overview)" ]; do n=$((n+1)); [ "$n" -lt 200 ] || fail 'Shell bus'; sleep .05; done
 echo "WAY-PROMPT overview-at-start $(way_overview)"
 way_leave_overview || fail 'the Shell did not leave the Overview'
-# No uinput driver in this kernel: test DAC on its standard node explicitly.
-[ -e /dev/uinput ] || mknod -m 600 /dev/uinput c 10 223
+# No uinput driver ships in this kernel. A harmless character-device fixture at
+# its pathname lets the same open succeed without Landlock and fail with it.
+[ ! -e /dev/uinput ] || fail 'unexpected uinput node'
+mknod -m 600 /dev/uinput c 1 3
+made_uinput=1
 cat > /run/systemd/system/way-w1-harmless.service <<'UNIT'
 [Service]
 ExecStart=/usr/lib/way-w1/way-launch ordinary /bin/sh -c 'echo start >> /run/way-prompt/starts; exec /usr/bin/sleep infinity'
@@ -88,6 +98,27 @@ sleep 1
 export WAY_RUNTIME_DIR=/run/way-w1
 agent=/usr/lib/way-w1/way-agent-run
 cli=/usr/lib/way-w1/wayagent-cli
+probe=/usr/lib/way-w1/prompt-probe
+# Make both targets reachable to uid 61111, the agent's uid. The control and
+# confined calls use the same operation and target while these modes are open.
+probe_runtime_mode= probe_atspi_mode= probe_bus_mode=
+probe_runtime_mode=$(stat -c %a "$WAY_RUNTIME")
+probe_atspi_mode=$(stat -c %a "$WAY_RUNTIME/at-spi")
+probe_bus_mode=$(stat -c %a "$WAY_RUNTIME/at-spi/bus")
+chmod 755 "$WAY_RUNTIME" "$WAY_RUNTIME/at-spi"
+chmod 666 "$WAY_RUNTIME/at-spi/bus" /dev/uinput
+"$probe" control-socket "$WAY_RUNTIME/at-spi/bus" > "$WAY_RESULTS/landlock-control-bus.log" || fail 'agent-uid accessibility control'
+"$probe" control-device /dev/uinput > "$WAY_RESULTS/landlock-control-uinput.log" || fail 'agent-uid device control'
+"$agent" way-prompt-landlock-bus "$probe" landlock-socket "$WAY_RUNTIME/at-spi/bus" > "$WAY_RESULTS/landlock-bus.log" 2>&1 || fail 'accessibility Landlock refusal'
+"$agent" way-prompt-landlock-uinput "$probe" landlock-device /dev/uinput > "$WAY_RESULTS/landlock-uinput.log" 2>&1 || fail 'uinput Landlock refusal'
+grep -q '^LANDLOCK_DENIED ' "$WAY_RESULTS/landlock-bus.log" || fail 'accessibility refusal cause'
+grep -q '^LANDLOCK_DENIED ' "$WAY_RESULTS/landlock-uinput.log" || fail 'device refusal cause'
+chmod "$probe_runtime_mode" "$WAY_RUNTIME"
+chmod "$probe_atspi_mode" "$WAY_RUNTIME/at-spi"
+chmod "$probe_bus_mode" "$WAY_RUNTIME/at-spi/bus"
+chmod 600 /dev/uinput
+unset probe_runtime_mode
+echo 'WAY-PROMPT PASS agent Landlock refused open accessibility bus and uinput test node; same uid controls reached both'
 "$agent" way-prompt-denied "$cli" ask --budget 2 service.restart Agent-ROOT > "$WAY_RESULTS/denied.log" 2>&1 &
 request=$!
 wait_for 'shown task=' /run/way-prompt/presenter.log
@@ -137,7 +168,6 @@ systemctl show "user-$WAY_UID.slice" -p FreezerState > "$WAY_RESULTS/freeze.txt"
 [ "$(loginctl show-session "$prompt_session" -p VTNr --value)" = 8 ] || fail 'prompt VT'
 [ "$(loginctl show-session "$session" -p Active --value)" = no ] || fail 'desktop active'
 python3 /way/payload/kiosk_isolation.py way-prompt-kiosk way-prompt-card || fail 'card kiosk isolation'
-probe=/usr/lib/way-w1/prompt-probe
 # A live prompt Wayland socket is required before negative attempts.
 wayland=$(find /run/way-prompt-card -maxdepth 1 -type s -name 'wayland-*' | head -1)
 [ -S "$wayland" ] || fail 'live prompt socket'

@@ -24,12 +24,10 @@ relative = stage.relative_to(root)
 output = os.environ.get('WL_PROMPT_DESKTOP_OUT', 'local/build/way-prompt-desktop')
 # Which rewrite each file carries today: its key names the file, and it must match there
 # (tools/rewrite.py); in the other files it is applied with no claim.
-NEED = {'desktop/build.sh': {'root', 'scratch', 'build'},
-        'tests/way-desktop/build.sh': {'root', 'scratch', 'build', 'desktop build'},
+NEED = {'tests/way-desktop/build.sh': {'root', 'scratch', 'build'},
         'tests/way-desktop/run.sh': {'root', 'scratch', 'suite build', 'drive'},
         'tests/way-desktop/drive.py': {'ROOT'}}
-for source, target in [('desktop/build.sh', 'desktop-build.sh'),
-                       ('tests/way-desktop/build.sh', 'suite-build.sh'),
+for source, target in [('tests/way-desktop/build.sh', 'suite-build.sh'),
                        ('tests/way-desktop/run.sh', 'run.sh'),
                        ('tests/way-desktop/drive.py', 'drive.py')]:
     need = NEED[source]
@@ -40,7 +38,6 @@ for source, target in [('desktop/build.sh', 'desktop-build.sh'),
                             "ROOT = Path(os.environ['WL_PROMPT_SOURCE_ROOT'])"),
                            ('scratch', 'local/tmp/way-desktop', str(relative)),
                            ('build', 'local/build/way-desktop', output),
-                           ('desktop build', '$WL/desktop/build.sh', '$TMPDIR/desktop-build.sh'),
                            ('suite build', '$WL/tests/way-desktop/build.sh', '$TMPDIR/suite-build.sh'),
                            ('drive', '$WL/tests/way-desktop/drive.py', '$TMPDIR/drive.py')]:
         text = rw.sub(text, old, new, key=f'{source}: {what}', required=what in need)

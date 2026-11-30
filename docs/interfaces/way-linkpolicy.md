@@ -83,8 +83,8 @@ include and library folders as parameters, and no compiler flag from the environ
 file stops when one of these variables comes from the environment rather than the command
 line: `services/kernel.mk` `CC CFLAGS CPPFLAGS LDFLAGS`; `services/auditlog/Makefile`
 `CC AR RUSTC CFLAGS CPPFLAGS LDFLAGS RUSTFLAGS`; `services/broker/Makefile`
-`CC AR CFLAGS CPPFLAGS LDFLAGS EXTRA_CFLAGS`. The two desktop recipes also take `SCRATCH=`, the
-compilers' temporary folder, so that they build from a source folder they cannot write to:
+`CC AR CFLAGS CPPFLAGS LDFLAGS EXTRA_CFLAGS`. The prompt recipe also takes `SCRATCH=`, the
+compilers' temporary folder, so that it builds from a source folder it cannot write to:
 
 | Rows | Recipe | Parameters besides the compilers |
 |---|---|---|
@@ -92,7 +92,6 @@ compilers' temporary folder, so that they build from a source folder they cannot
 | `way-auditlog` | `services/auditlog/Makefile` | `OUT`, `KERNEL_SRC`, `OPENSSL_ROOT`, `CRYPTO`, `CRYPTO_LIBS` |
 | `wayllm-broker`, `way-askd`, `ai` | `services/broker/Makefile` (`TEST_MOCK=0`) | `OUT_ROOT`, `ASK_ROOT` |
 | `way-agentic`, `console-drain` | `services/agentic/build.sh kernel` | `WL_AGENTIC_OUT`, `WL_KERNEL_SRC` |
-| `way-desktop-presenter` | `desktop/build.sh` | `OUT=`, `KERNEL_SRC=`, `SCRATCH=` |
 | `way-prompt`, `way-sak-listener`, `way-prompt-failure`, `no-xwayland.so`, `pam_way_rights.so`, `way-phrase` | `desktop/prompt/build.sh` | `OUT=`, `KERNEL_SRC=`, `PAM_INCLUDE=`, `PAM_LIB=`, `SCRATCH=` |
 | `way-firstboot`, `way-ai-setup`, `way-ai-setup-client`, `way-audit-verify` | `image/programs.sh` | `OUT=`, `KERNEL_SRC=` |
 
@@ -261,7 +260,7 @@ wrong entry size, a file above 256 MiB, a link and a folder. Malformed policies,
 rule, are refused; the real policy fails `no-xwayland.so` built without the note. The flag set
 refuses a path it cannot remap, the root folder and an unknown set; the make files refuse
 compiler flags from the environment; every recipe, copied beside a flag script that fails for
-one set, stops before it runs a compiler, for each set it reads; the desktop recipes build from
+one set, stops before it runs a compiler, for each set it reads; the prompt recipe builds from
 a read-only source folder; the suite's listing of built files no row names (`unjudged.sh`)
 finds a non-executable one and one whose name matches a row only as a pattern. No case may end
 in a traceback.

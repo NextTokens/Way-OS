@@ -127,10 +127,10 @@ serial log. These commands never boot or install onto a host disk.
 |---|---|
 | `/boot/vmlinuz-7.3.4-way+`, `initrd.img-*`, `config-*`, `System.map-*` | Documented kernel file package; first GRUB entry points at Way |
 | `/lib/modules/7.3.4-way+` | Matching modules and depmod indexes; engine and decision modules load at boot |
-| `/usr/lib/way-w1` | Real plane, gate, clients, launcher, session supervisor, quota recorder and desktop presenter |
+| `/usr/lib/way-w1` | Real plane, gate, clients, launcher, session supervisor and quota recorder; no desktop presenter (the retired desktop dialog is refused, [way-desktop.md](way-desktop.md)) |
 | `/opt/way-ask/bin`, `/usr/local/bin/{ai,wayllm-broker,way-askd}` | Broker, answer route and labelled CLI, compiled and linked in the builder guest against the image's own C library and libcurl (hashes and tool versions in `/etc/way/guest-built`); wrappers drop Way rights |
 | `/etc/wayllm/providers.d`, `/etc/wayllm/keys` | Empty provider table means AI not configured; the broker alone reads 0600 credentials from its 0700 directory after setup |
-| `/usr/share/gnome-shell/extensions/way-desktop@waylinux` | System Ask Bar extension and compiled schema; its Shell consent socket is not served |
+| `/usr/share/gnome-shell/extensions/way-desktop@waylinux` | System Ask Bar extension and compiled schema; it holds no consent client |
 | `/usr/lib/way-prompt`, `/etc/way-prompt` | Separate Cage/GTK presenter, session-control helper and trusted return-session binding |
 | `/usr/lib/way-image` | First boot, session launcher and audit-check wrapper/verifier (the standard image's software TPM is the distribution's `swtpm` package, `/usr/bin/swtpm`) |
 | `/usr/lib/way-auditlog`, `/var/lib/way-auditlog/audit.wal` | Persistent collector and its journal, including links across boots |
@@ -156,7 +156,7 @@ POLICY_ADMIN while its child holds PRESENT. These are the existing
 `way-restart-demo` asks systemd to start exactly one fixed client unit. That
 unit mints an agent with ISSUE, uid 61111, W1's Landlock rules, 48 MiB memory,
 12 tasks and 20% CPU. It requests only `service.restart way-w1-harmless` and
-polls through the real consent protocol. The desktop card requires the typed
+polls through the real consent protocol. The trusted card requires the typed
 noun `restart` and an armed approval click. The only executor target remains
 W1's harmless sleep service. A narrow polkit rule lets the image owner start
 this request client and the read-only audit-check unit, including from the

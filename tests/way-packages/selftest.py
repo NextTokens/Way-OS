@@ -110,6 +110,11 @@ def old_image_tree(kind='standard'):
         f'usr/lib/modules/{RELEASE}/kernel/way.ko': elf(interpreter=None, salt=b'module'),
         'opt/way-ask/bin/ai': ai,
         'usr/local/bin/ai': b'#!/bin/sh\nexec /opt/way-ask/bin/ai "$@"\n',
+        'usr/lib/way-prompt/card.js': b'// trusted screen consent card\n',
+        'usr/lib/systemd/system/way-prompt.service': b'[Service]\nExecStart=/usr/lib/way-prompt/way-prompt\n',
+        'usr/share/gnome-shell/extensions/way-desktop@waylinux/extension.js': b'// Ask Bar\n',
+        'usr/lib/systemd/system/way-desktop-ask.service': b'[Service]\nRuntimeDirectory=way-desktop-ask\n',
+        'etc/tmpfiles.d/way-desktop-ask.conf': b'd /run/way-desktop-ask 0755 root root -\n',
     }
     lists = {
         'libc6': ['/usr/lib/x86_64-linux-gnu/libc.so.6', '/lib64/ld-linux-x86-64.so.2',
@@ -423,7 +428,6 @@ def build_rows(out, link='dynamic'):
         ['make', '-s', '-C', 'services/auditlog', f'OUT={out}/auditlog', f'KERNEL_SRC={KERNEL_SRC}', f'LINK={link}'],
         ['make', '-s', '-C', 'services', '-f', 'broker/Makefile', 'way-ask', f'OUT_ROOT={out}/ask',
          'TEST_MOCK=0', 'SAN=0', 'EXTRA_CFLAGS=-Werror'],
-        ['sh', 'desktop/build.sh', f'OUT={out}/desktop', f'KERNEL_SRC={KERNEL_SRC}'],
         ['sh', 'desktop/prompt/build.sh', f'OUT={out}/prompt', f'KERNEL_SRC={KERNEL_SRC}', f'LINK={link}'],
         ['sh', 'image/programs.sh', f'OUT={out}/image', f'KERNEL_SRC={KERNEL_SRC}', f'LINK={link}'],
         ['env', f'WL_AGENTIC_OUT={out}/agentic', f'WL_AGENTIC_SCRATCH={SCRATCH}/agentic-scratch',
@@ -879,6 +883,10 @@ def debian_cases(work):
     text_of = files[sources].decode()
     security = text_of[text_of.index('\nTypes: deb\nURIs: https://snapshot.debian.org/archive/debian-security'):]
     cases = [
+        ('Debian: old desktop dialog program', 'usr/lib/way-w1/way-desktop-presenter',
+         'old dialog', 'old desktop approval dialog'),
+        ('Debian: renamed desktop consent client', 'usr/share/gnome-shell/extensions/way-desktop@waylinux/extension.js',
+         "connect('/run/way-desktop/presenter.sock')", 'old desktop approval socket'),
         ('Debian: the security archive\'s entry missing', sources, text_of.replace(security, '\n'),
          'does not name the snapshot'),
         ('Debian: an archive entry enabled', sources, text_of.replace('Enabled: no\n', '', 1), 'entry is enabled'),
@@ -1084,6 +1092,17 @@ def check_cases(work):
 
     first = names[0]
     cases = [
+        ('old desktop dialog program', add('usr/lib/way-w1/way-desktop-presenter', b'old dialog'),
+         'old desktop approval dialog'),
+        ('old desktop dialog in package list', add('var/lib/dpkg/info/example.list',
+                                                  b'/usr/lib/way-w1/way-desktop-presenter\n'),
+         'package lists old desktop approval dialog'),
+        ('renamed desktop consent service', add('etc/systemd/system/renamed.service',
+                                               b'[Service]\nExecStart=/usr/local/bin/renamed /run/way-desktop/presenter.sock\n'),
+         'old desktop approval socket'),
+        ('renamed desktop presenter program', add('usr/local/bin/renamed',
+                                                 elf(salt=b'way-desktop-presenter')),
+         'old desktop approval interface in a program'),
         ('extra refused package', add('var/lib/dpkg/status',
                                       (status + 'Package: cloud-init\nStatus: install ok installed\n'
                                        'Version: 2\n\n').encode()), 'refused packages installed'),

@@ -991,7 +991,7 @@ def makefile_cases(scratch):
     fake = '#!/bin/sh\n[ "$1" = "$WAY_FAIL" ] && exit 2\nsh {real} "$@"\n'.format(
         real=ROOT / 'services' / 'compat' / 'buildflags.sh')
     files = ['services/kernel.mk', 'services/Makefile', 'services/auditlog/Makefile',
-             'services/broker/Makefile', 'services/broker/targets.mk', 'desktop/build.sh',
+             'services/broker/Makefile', 'services/broker/targets.mk',
              'desktop/prompt/build.sh', 'image/programs.sh', 'services/agentic/build.sh']
     for name in files:
         (tree / name).parent.mkdir(parents=True, exist_ok=True)
@@ -1019,9 +1019,6 @@ def makefile_cases(scratch):
         ('services/broker/Makefile', ['c-exe', 'ld-pie'],
          ['make', '-n', '-C', 'services', '-f', 'broker/Makefile', 'way-ask',
           f'OUT_ROOT={scratch}/mk-out/ask', f'CC={ran_tool}', f'AR={ran_tool}']),
-        ('desktop/build.sh', ['c-exe', 'rust', 'rust-static'],
-         ['sh', 'desktop/build.sh', f'OUT={scratch}/mk-out/desktop', f'KERNEL_SRC={ksrc}',
-          *compilers]),
         ('desktop/prompt/build.sh', ['c-exe', 'c-pic', 'rust', 'rust-static', 'ld-static-pie',
                                      'ld-pie', 'ld-shared'],
          ['sh', 'desktop/prompt/build.sh', f'OUT={scratch}/mk-out/prompt', f'KERNEL_SRC={ksrc}',
@@ -1036,8 +1033,7 @@ def makefile_cases(scratch):
         for name in sets:
             env = dict(os.environ, WAY_FAIL=name, WL_AGENTIC_OUT=f'{scratch}/mk-out/agentic',
                        WL_AGENTIC_SCRATCH=f'{scratch}/mk-out/agentic-scratch',
-                       WL_KERNEL_SRC=ksrc, WL_DESKTOP_SCRATCH=f'{scratch}/mk-out/tmp',
-                       WL_PROMPT_SCRATCH=f'{scratch}/mk-out/tmp')
+                       WL_KERNEL_SRC=ksrc, WL_PROMPT_SCRATCH=f'{scratch}/mk-out/tmp')
             for key in ('CC', 'AR', 'RUSTC', 'CFLAGS', 'CPPFLAGS', 'LDFLAGS', 'RUSTFLAGS',
                         'EXTRA_CFLAGS'):
                 env.pop(key, None)
@@ -1059,7 +1055,7 @@ def readonly_cases(scratch):
     """Finding 11: the desktop recipes build from a source folder they cannot write to, with
     their scratch and output folders elsewhere."""
     tree = scratch / 'ro'
-    for name in ('desktop/build.sh', 'desktop/prompt/build.sh', 'services/compat/buildflags.sh'):
+    for name in ('desktop/prompt/build.sh', 'services/compat/buildflags.sh'):
         (tree / name).parent.mkdir(parents=True, exist_ok=True)
         (tree / name).write_text((ROOT / name).read_text())
     kernel = scratch / 'mk-kernel'
@@ -1071,8 +1067,7 @@ def readonly_cases(scratch):
     for folder in folders:
         folder.chmod(0o555)
     try:
-        for script, scratch_var in (('desktop/build.sh', 'WL_DESKTOP_SCRATCH'),
-                                    ('desktop/prompt/build.sh', 'WL_PROMPT_SCRATCH')):
+        for script, scratch_var in (('desktop/prompt/build.sh', 'WL_PROMPT_SCRATCH'),):
             env = dict(os.environ)
             env.pop(scratch_var, None)
             env.pop('WL_KERNEL_SRC', None)

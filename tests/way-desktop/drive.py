@@ -79,14 +79,11 @@ class QMP:
 
 def verify(run):
     images = {path.stem: Image.open(path).convert('RGB') for path in (run / 'screenshots').glob('*.png')}
-    assert len(images) == 10 and all(im.size == (1280, 800) for im in images.values())
-    # Inspect the rendered pixels, without asking the extension for its state.
+    assert len(images) == 4 and all(im.size == (1280, 800) for im in images.values())
     bar = (100, 433, 1180, 780)
     assert ImageChops.difference(images['01-desktop'].crop(bar), images['02-ask-open'].crop(bar)).getbbox()
     assert not ImageChops.difference(images['01-desktop'].crop(bar), images['04-ask-closed'].crop(bar)).getbbox(), 'Escape did not close bar'
     answer = images['03-labelled-answer']
-    # Each visible mock row must have coloured glyphs in its prefix column.
-    # The screenshots retain the actual label text for visual inspection.
     rows = []
     for y in range(568, 752):
         if any(g > r + 25 and b > r + 15 for r, g, b in [answer.getpixel((x, y)) for x in range(122, 195)]):
@@ -94,35 +91,10 @@ def verify(run):
                 rows.append([])
             rows[-1].append(y)
     assert len(rows) >= 8, 'labelled answer rows missing'
-    modal = (270, 200, 1008, 418)
-    before = images['07-wrong-noun']
-    covered = images['08-window-below-modal']
-    assert not ImageChops.difference(before.crop(modal), covered.crop(modal)).getbbox(), 'ordinary window covered the card'
-    assert ImageChops.difference(before.crop((0, 60, 250, 740)), covered.crop((0, 60, 250, 740))).getbbox(), 'cover attempt did not change background'
-    results = run / 'results'
-    presenter = (results / 'presenter.log').read_text()
-    early = re.search(r'action=APPROVE result=0 age_ms=(\d+) status=Wait for the approval to arm', presenter)
-    assert early and int(early[1]) < 600, 'early click did not reach the helper inside 600 ms'
-    approvals = re.findall(r'action=APPROVE result=1 age_ms=(\d+) status=Approved', presenter)
-    assert len(approvals) == 1 and int(approvals[0]) >= 600
-    assert 'action=DENY result=1' in presenter and 'type the verb noun' in presenter
-    assert (results / 'starts').read_text().splitlines() == ['start', 'start'], 'service restart count'
-    assert 'outcome status=-11' in (results / 'denied.log').read_text()
-    approved = (results / 'approved.log').read_text()
-    assert 'outcome status=0' in approved and approved.count('repoll status=0') == 2
-    assert (results / 'baseline.log').read_text().count('REACHABLE socket=') == 3
-    confined = (results / 'confinement.log').read_text()
-    assert confined.count('DENIED socket=') == 4 and 'DENIED /dev/uinput errno=13' in confined
-    assert 'refused non-Shell peer' in (results / 'auth.log').read_text()
-    probe = (results / 'x-probe.log').read_text()
-    xtest = 'shown' if re.search(r"own X window [1-9][0-9]* time", probe) else 'not shown (positive control failed)'
-    evidence = {'xtest_card_case': xtest,
-                'screenshots': 10, 'visible_labelled_rows': len(rows), 'early_click_ms': int(early[1]),
-                'successful_approvals': 1, 'service_restarts': 1, 'repeat_polls': 2,
-                'input_paths_denied': 5, 'modal_survived_cover_attempt': True}
-    (results / 'outside-judge.json').write_text(json.dumps(evidence, indent=2) + '\n')
-    print('outside pixel and outcome checks: PASS', evidence)
-    return xtest
+    assert not (run / 'results' / 'presenter.log').exists(), 'old presenter ran'
+    evidence = {'screenshots': 4, 'visible_labelled_rows': len(rows), 'old_dialog_absent': True}
+    (run / 'results' / 'outside-judge.json').write_text(json.dumps(evidence, indent=2) + '\n')
+    print('outside Ask Bar and absence checks: PASS', evidence)
 
 
 def main():
@@ -162,35 +134,6 @@ def main():
             qmp.keys('esc')
             time.sleep(.2)
             qmp.shot(run, '04-ask-closed')
-        elif step == 'first-request':
-            qmp.move(710, 542)
-        elif step == 'early':
-            start = time.monotonic()
-            qmp.click()
-            qmp.shot(run, '05-early-click')
-            print(f'EARLY QMP event and screenshot in {1000*(time.monotonic()-start):.0f} ms', flush=True)
-            time.sleep(.8)
-            qmp.text('restart')
-            qmp.keys('tab')
-            qmp.shot(run, '06-noun-enter-denies')
-            qmp.keys('ret')
-        elif step == 'wrong-noun':
-            time.sleep(.8)
-            qmp.text('wrong')
-            qmp.click()
-            time.sleep(.2)
-            qmp.shot(run, '07-wrong-noun')
-        elif step == 'cover':
-            time.sleep(.5)
-            qmp.shot(run, '08-window-below-modal')
-            # The entry keeps keyboard focus while an ordinary client asks for it.
-            qmp.keys('ctrl', 'a')
-            qmp.text('restart')
-            qmp.shot(run, '09-armed-confirmation')
-            qmp.click()
-        elif step == 'done':
-            time.sleep(.4)
-            qmp.shot(run, '10-approved')
             completed = True
     rc = process.wait()
     if qmp:
@@ -198,10 +141,8 @@ def main():
         qmp.sock.close()
     if rc or not completed:
         raise SystemExit(f'desktop outside judge: FAIL (instance={rc}, completed={completed})')
-    xtest = verify(run)
-    # The final verdict names what it does not cover (the XTEST case where its control failed).
-    shown = '' if xtest == 'shown' else 'XTEST not shown; '
-    print(f'desktop outside judge: PASS ({shown}{run})')
+    verify(run)
+    print(f'desktop outside judge: PASS ({run})')
 
 if __name__ == '__main__':
     main()

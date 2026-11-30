@@ -121,7 +121,6 @@ sched-measure	WL_SCHED_PASSES=5 WL_SCHED_SECONDS=4 sh tests/way-sched/run.sh mea
 # The desktop, the prompt and the secure attention key (way-desktop.md, way-prompt.md, way-sak.md). On the
 # Debian base the kiosk layer is made in two steps (tests/way-prompt/provision-layer.sh, its usage):
 # the preparation into way-prompt-cage, then provision-layer.sh (way-prompt-cage -> way-prompt).
-desktop-build	sh desktop/build.sh
 desktop-run	sh tests/way-desktop/run.sh
 desktop-regressions	sh tests/way-desktop/regressions.sh
 prompt-layer	WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT=way-prompt-cage WL_INSTANCE_NET=1 sh tools/instance/run-instance.sh tools/instance/payloads/way-prompt-prepare

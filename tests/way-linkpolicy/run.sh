@@ -46,7 +46,6 @@ status=0
     make -s -C services -f broker/Makefile way-ask OUT_ROOT="$B/ask" TEST_MOCK=0 SAN=0 EXTRA_CFLAGS=-Werror &&
     WL_AGENTIC_OUT="$B/agentic" WL_AGENTIC_SCRATCH="$S/agentic-scratch" WL_KERNEL_SRC="$KSRC" \
         sh services/agentic/build.sh kernel LINK=dynamic &&
-    sh desktop/build.sh OUT="$B/desktop" KERNEL_SRC="$KSRC" &&
     sh desktop/prompt/build.sh OUT="$B/prompt" KERNEL_SRC="$KSRC" LINK=dynamic &&
     sh image/programs.sh OUT="$B/image" KERNEL_SRC="$KSRC" LINK=dynamic
 } > "$S/build.log" 2>&1 || status=$?
@@ -63,7 +62,7 @@ done < "$S/rows"
 # Every ELF file the recipes build that the policy does not name would be a file no row judges.
 unjudged=$(sh tests/way-linkpolicy/unjudged.sh "$B" "$S/rows" | tr '\n' ' ')
 [ -z "$unjudged" ]; check $? "every program the recipes build has a row${unjudged:+ (not: $unjudged)}"
-[ "$rows" -eq 24 ]; check $? "the policy names the 24 compiled files of the inventory ($rows rows)"
+[ "$rows" -eq 23 ]; check $? "the policy names the 23 compiled files of the inventory ($rows rows)"
 rc=0
 python3 -I tests/way-linkpolicy/cases.py "$S/cases" > "$S/cases.log" 2>&1 || rc=$?
 grep -E '^(FAIL|note)' "$S/cases.log" || true
@@ -81,7 +80,7 @@ if git cat-file -e 514897f7:tests/way-linkpolicy/guest/run.sh 2> /dev/null; then
     git show 514897f7:tests/way-linkpolicy/guest/run.sh > "$S/guest-run-earlier.sh"
     rc=0
     python3 -I tests/way-linkpolicy/recipe_words.py "$S/guest-run-earlier.sh" > "$S/recipe-words-earlier.log" 2>&1 || rc=$?
-    [ "$rc" = 1 ] && grep -q '^recipe-words: 4 of 7 recipes differ$' "$S/recipe-words-earlier.log"
+    [ "$rc" = 1 ] && grep -q '^recipe-words: 4 of 6 recipes differ$' "$S/recipe-words-earlier.log"
     check $? "the control: the measurement of 514897f7 is refused (auditlog, agentic, image, prompt)"
 else
     echo "note: no commit 514897f7 in this repository; its control is not run"

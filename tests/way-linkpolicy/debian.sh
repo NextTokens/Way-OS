@@ -33,7 +33,7 @@ mkdir -p "$S/payload/src/linux/include/uapi/linux" "$S/verdicts" "$S/describe" "
 cp "$WL/tests/way-linkpolicy/guest/run.sh" "$S/payload/run.sh"
 printf 'debian\n' > "$S/payload/bases"
 cd "$WL"
-git ls-files -z services desktop/build.sh desktop/helper desktop/prompt \
+git ls-files -z services desktop/helper/adapter.c desktop/prompt \
     image/programs.sh image/firstboot.rs image/ai_setup.rs image/ai_setup_peer.c \
     image/ai_setup_client.c tests/way-audit/verify |
     xargs -0 cp --parents -t "$S/payload/src"

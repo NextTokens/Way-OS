@@ -172,6 +172,48 @@ def main():
             findings = judged(disk(work, dict(clean, **files)), work)
             assert findings, f'{name} passed'
             assert len(findings) == len(set(findings)), (name, findings)
+        # The retired desktop approval dialog: its program, unit, socket and runtime folder are
+        # refused under any name; the Ask Bar's own way-desktop names and the trusted prompt pass.
+        ask_bar = {'usr/share/gnome-shell/extensions/way-desktop@waylinux/metadata.json': b'{"name": "Way Desktop"}',
+                   'usr/lib/way-desktop/ask': b'#!/bin/sh\nexec /usr/local/bin/ai "$@"\n',
+                   'usr/lib/systemd/system/way-desktop-ask.service': b'[Service]\nRuntimeDirectory=way-desktop-ask\n',
+                   'etc/tmpfiles.d/way-desktop-ask.conf': b'd /run/way-desktop-ask 0755 root root -\n',
+                   'usr/lib/way-prompt/card.js': b'// trusted screen consent card\n',
+                   # Same-prefix names whose match would end at one scan window's end, or
+                   # begin at the next window's start, with the deciding neighbour outside it.
+                   'usr/share/doc/fixture/README': (b'x' * (1024 * 1024 - 28) +
+                                                    b'\nway-desktop-session.service-extra\n'),
+                   'usr/share/doc/fixture/NEWS': (b'y' * (1024 * 1024 - 257) +
+                                                  b'xway-desktop-presenter\n' + b'z' * 4096)}
+        expect_clear(judged(disk(work, dict(clean, **ask_bar)), work), 'Ask Bar and trusted prompt names')
+        elf = b'\x7fELF' + bytes(60)
+        for name, files, expected in (
+                ('old program', {'usr/lib/way-w1/way-desktop-presenter': b'old dialog'}, 'dialog is installed'),
+                ('old unit drop-in', {'etc/systemd/system/way-desktop-session.service.d/x.conf': b'[Service]\n'},
+                 'dialog is installed'),
+                ('old unit link', {'etc/systemd/system/way-desktop-presenter.service':
+                                   ('symlink', '/usr/lib/systemd/system/way-prompt.service')}, 'dialog is installed'),
+                ('old socket file', {'run/way-desktop/presenter.sock': b''}, 'dialog is installed'),
+                ('package list', {'var/lib/dpkg/info/fixture.list': b'/usr/lib/way-w1/way-desktop-presenter\n'},
+                 'package lists old desktop approval dialog'),
+                ('renamed client', {'usr/share/gnome-shell/extensions/way-desktop@waylinux/client.mjs':
+                                    b"connect('/run/way-desktop/presenter.sock')\n"}, 'approval socket'),
+                ('socket at sentence end', {'usr/share/doc/fixture/README':
+                                            b'Connect to /run/way-desktop/presenter.sock.\n'}, 'approval socket'),
+                ('socket after NUL and invalid UTF-8', {'usr/lib/way-desktop/renamed':
+                                                        b'#!/bin/sh\n\xff\0connect /run/way-desktop/presenter.sock\n'},
+                 'approval socket'),
+                ('socket across the chunk bound', {'usr/lib/way-desktop/renamed':
+                                                   b'#!/bin/sh\n' + b'x' * (1024 * 1024 - 20) +
+                                                   b'/run/way-desktop/presenter.sock\n'}, 'approval socket'),
+                ('runtime folder', {'etc/systemd/system/renamed.service':
+                                    b'[Service]\nRuntimeDirectory=way-w1 way-desktop\n'}, 'runtime directory'),
+                ('temporary-files folder', {'etc/tmpfiles.d/renamed.conf': b'd /var/run/way-desktop 0755 root root -\n'},
+                 'temporary-files path'),
+                ('renamed program', {'usr/local/bin/renamed': elf + b'way-desktop-presenter\0'},
+                 'interface in a program')):
+            findings = judged(disk(work, dict(clean, **files)), work)
+            assert any(expected in finding for finding in findings), (name, findings)
         assert shipguard.staged_source_prefix() == 'src'
         manifest = (b'format=1\n' + b'0' * 64 + b'  '
                     + shipguard.staged_source_prefix().encode() + b'/services/broker/provider_mock.c\n')

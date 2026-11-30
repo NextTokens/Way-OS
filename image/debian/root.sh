@@ -87,7 +87,7 @@ WRAPPER
     install -m 644 guest/org.waylinux.ai-setup.policy /usr/share/polkit-1/actions/org.waylinux.ai-setup.policy
     cat > /usr/local/bin/way-restart-demo <<'WRAPPER'
 #!/bin/sh
-echo 'Requesting permission to restart way-w1-harmless. Answer the desktop consent card.'
+echo 'Requesting permission to restart way-w1-harmless. Answer the trusted screen consent card.'
 user=$(id -un)
 case "$user" in ''|*[!a-z0-9_-]*) exit 2 ;; esac
 if [ "$user" = wayuser ]; then

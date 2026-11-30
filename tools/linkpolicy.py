@@ -91,7 +91,7 @@ X86_FEATURE_1_IBT, X86_FEATURE_1_SHSTK = 1, 2
 KINDS = ('pie', 'static-pie', 'static', 'shared')
 LANGS = ('c', 'rust')
 REQUIRES = ('cet', 'stack-protector', 'stack-clash', 'fortify')
-RECIPES = ('w1', 'auditlog', 'ask', 'agentic', 'desktop', 'prompt', 'image')
+RECIPES = ('w1', 'auditlog', 'ask', 'agentic', 'prompt', 'image')
 # Absolute paths of a build machine that no file of ours may hold; the build's own folders are
 # added with --forbid. /home/build is the neutral name the home folder is remapped to.
 FORBIDDEN = (b'/home/', b'/root/', b'/data/', b'/mnt/', b'/media/', b'/srv/', b'/tmp/',

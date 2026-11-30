@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Checked runner dependency map and commit-diff guest rerun command.
 
-Usage: python3 -I -B tests/way-tools/runner-reruns.py --check|--list|BASE..TIP
+Usage: python3 -I -B tests/way-tools/runner-reruns.py --check|--list|--write-manifest|BASE..TIP
 BASE..TIP means git diff BASE TIP. The range prints one guest suite per line.
 """
 import ast
+import fnmatch
 import importlib.util
+import os
 import re
 import subprocess
 import sys
@@ -37,9 +39,15 @@ HARNESS_PATHS = frozenset({
     'tests/way-store/regressions.sh', 'tests/way-w1/regressions.sh',
 })
 PATH_REF = re.compile(
-    r'(?<![\w./])(?:(?P<var>\$\{?[A-Za-z_][A-Za-z_0-9]*\}?)/)?'
+    r'(?<![\w./])(?:(?P<var>\$\{[A-Za-z_][A-Za-z_0-9]*(?::\?)?\}|\$[A-Za-z_][A-Za-z_0-9]*)/)?'
     r'(?P<root>tools|image|kernel|tests|brand|services)/(?P<tail>[\w./$*{}-]+)'
     r'|(?<![\w./])(?P<alias>\$\{?(?:HERE|here|RUN_TOOLS)\}?)/(?P<local>[\w./$*{}-]+)')
+VARIABLE_REF = re.compile(r'(?<![\w./])\$(?:\{(?P<braced>[A-Za-z_]\w*)\}|(?P<plain>[A-Za-z_]\w*))/[\w./$*{}-]+')
+RELATIVE_REF = re.compile(r'(?<![\w./])(?P<path>\.{1,2}/[\w./$*{}-]+)')
+PY_SAME_FILE = re.compile(r"\bwith_name\(\s*['\"]([^'\"]+)['\"]\s*\)")
+PY_PARENT_FILE = re.compile(r"\bparent\s*/\s*['\"]([^'\"]+)['\"]")
+SUBSTITUTION = re.compile(r'\$\(([^()]*)\)|`([^`]*)`')
+KNOWN_VARIABLES = {'WL', 'root', 'HERE', 'here', 'RUN_TOOLS'}
 SCRIPT_SUFFIXES = {'.sh', '.py', '.c', '.h'}
 SCRIPT_NAMES = {'init', 'way-payload', 'user-data', 'network-config'}
 CROSS_KINDS = {'same-names', 'walk', 'instance-rename', 'signed'}
@@ -58,12 +66,7 @@ class Tree:
     def __init__(self, repo, revision=None):
         self.repo, self.revision = Path(repo).resolve(), revision
         if revision is None:
-            paths = set(git(repo, 'ls-files', '-z').decode().split('\0'))
-            for folder in ('tools', 'tests'):
-                base = self.repo / folder
-                if base.is_dir():
-                    paths.update(str(p.relative_to(self.repo)) for p in base.rglob('*') if p.is_file())
-            self.files = paths - {''}
+            self.files = set(git(repo, 'ls-files', '-co', '--exclude-standard', '-z').decode().split('\0')) - {''}
         else:
             self.files = set(git(repo, 'ls-tree', '-r', '-z', '--name-only', revision).decode().split('\0')) - {''}
         self.cache = {}
@@ -79,6 +82,12 @@ class Tree:
 
     def children(self, directory):
         return sorted(p for p in self.files if p.startswith(directory.rstrip('/') + '/'))
+
+    def siblings(self, path):
+        folder = str(Path(path).parent)
+        if folder == 'tools':
+            return []
+        return sorted(p for p in self.files if str(Path(p).parent) == folder)
 
 
 def inventory(tree):
@@ -120,16 +129,18 @@ def inventory(tree):
 def references(tree, source):
     """Static repository path references in a file reached from a runner."""
     path = Path(source)
-    if path.suffix not in SCRIPT_SUFFIXES and path.name not in SCRIPT_NAMES:
+    source_text = tree.read(source)
+    if path.suffix not in SCRIPT_SUFFIXES and path.name not in SCRIPT_NAMES and not source_text.startswith('#!'):
         return []
-    # These files are copied into a guest. Their own runtime paths are not host runner inputs.
+    # The host copies these bytes into the guest; their guest-runtime paths are not
+    # paths the host runner opens from this checkout.
     if source.startswith(('tools/guest/', 'tools/instance/guest/', 'tools/instance/debian/seed/')):
         return []
     found = []
     hidden = set()
     if path.suffix == '.py':
         try:
-            parsed = ast.parse(tree.read(source), filename=source)
+            parsed = ast.parse(source_text, filename=source)
         except SyntaxError as error:
             return [(error.lineno or 0, source, None)]
         for node in ast.walk(parsed):
@@ -151,7 +162,7 @@ def references(tree, source):
                         candidate = f"tools/release/{alias.name.replace('.', '/')}.py"
                         if candidate in tree.files:
                             found.append((node.lineno, candidate, (candidate,)))
-    for number, original in enumerate(tree.read(source).splitlines(), 1):
+    for number, original in enumerate(source_text.splitlines(), 1):
         if number in hidden:
             continue
         line = original.strip()
@@ -163,8 +174,7 @@ def references(tree, source):
             line = line.split('#', 1)[0]
         else:
             line = re.split(r'\s+#', line, maxsplit=1)[0]
-        if re.match(r'^(?:echo|printf|fail|die)\b', line) and ' | ' not in line:
-            continue
+        direct = []
         for match in PATH_REF.finditer(line):
             raw = match.group().rstrip('}')
             if match.group('alias'):
@@ -172,7 +182,7 @@ def references(tree, source):
                 base = 'tools' if alias == 'RUN_TOOLS' else str(path.parent)
                 relative = f"{base}/{match.group('local').rstrip('}')}"
             else:
-                variable = (match.group('var') or '').strip('${}')
+                variable = (match.group('var') or '').strip('${}').split(':', 1)[0]
                 if variable and variable not in ('WL', 'root'):
                     found.append((number, raw, None))
                     continue
@@ -186,28 +196,74 @@ def references(tree, source):
                 found.append((number, raw, None))
             elif relative in tree.files:
                 found.append((number, raw, (relative,)))
+                direct.append(raw)
             else:
                 children = tree.children(relative)
                 found.append((number, raw, tuple(children) if children else None))
+                if children:
+                    direct.append(raw)
+        for match in VARIABLE_REF.finditer(line):
+            variable = match.group('braced') or match.group('plain')
+            if variable not in KNOWN_VARIABLES and not any(match.group().startswith(x) for x in direct):
+                found.append((number, match.group().rstrip('}'), None))
+        for match in RELATIVE_REF.finditer(line):
+            raw = match.group('path').rstrip('}')
+            if any(c in raw for c in ('$', '*', '{', '}')):
+                found.append((number, raw, None))
+                continue
+            relative = os.path.normpath(f'{path.parent}/{raw}')
+            if relative == '.' and set(raw) <= {'.', '/'}:
+                continue  # Fixed repository-root locator, not a file input.
+            target = (relative,) if relative in tree.files else tuple(tree.children(relative))
+            found.append((number, raw, target or None))
+        for match in SUBSTITUTION.finditer(line):
+            body = match.group(1) or match.group(2)
+            if body.startswith('command -v '):
+                continue  # Installed PATH program lookup, not a checkout file.
+            if re.search(r'\b(?:sh|python3|source|cat)\b', body) and not (
+                    PATH_REF.search(body) or RELATIVE_REF.search(body) or VARIABLE_REF.search(body)):
+                if re.search(r'\b(?:sh|python3|source)\b|\b[\w.-]+\.(?:sh|py|rules|allow)\b', body):
+                    found.append((number, match.group(), None))
+        if path.suffix == '.py':
+            for pattern in (PY_SAME_FILE, PY_PARENT_FILE):
+                for match in pattern.finditer(line):
+                    relative = os.path.normpath(f'{path.parent}/{match.group(1)}')
+                    target = (relative,) if relative in tree.files else tuple(tree.children(relative))
+                    found.append((number, match.group(), target or None))
+            if 'sys.path.insert(' in line or 'sys.path.append(' in line:
+                search_root = (re.search(r"ROOT\s*/\s*['\"](?:tools|image|brand)['\"]", line) or
+                               'str(HERE)' in line or
+                               'Path(__file__).resolve().parent)' in line)
+                if not search_root and not any(n == number and resolved for n, _, resolved in found):
+                    found.append((number, line, None))
+            if 'spec_from_file_location(' in line or 'importlib.import_module(' in line:
+                if not any(n == number and resolved for n, _, resolved in found):
+                    found.append((number, line, None))
     return found
 
 
 def shared_paths(tree):
     """Derived transitive closure and references that need explicit classification."""
-    found, unclassified, todo = set(), set(), list(ENTRY_PATHS)
+    found, scanned, unclassified, todo = set(), set(), set(), list(ENTRY_PATHS)
     while todo:
         path = todo.pop()
-        if path in found:
+        if path in scanned:
             continue
         if path not in tree.files:
             unclassified.add((path, 0, path))
             continue
+        scanned.add(path)
         found.add(path)
+        found.update(tree.siblings(path))
         for line, raw, resolved in references(tree, path):
             if resolved is None:
                 unclassified.add((path, line, raw))
             else:
-                todo.extend(resolved)
+                found.update(resolved)
+                # A directory read makes its files inputs. Only a specific file
+                # reference runs or sources that file's own dependencies.
+                if len(resolved) == 1:
+                    todo.extend(resolved)
     return found, unclassified
 
 
@@ -240,11 +296,16 @@ def differences(tree, declared_shared=None, declared_harnesses=HARNESS_PATHS):
     declared = declared_paths(tree) if declared_shared is None else set(declared_shared)
     allowed = exclusions(tree)
     problems = []
+    def covered(source, raw):
+        return any(source == owner and fnmatch.fnmatchcase(raw, pattern)
+                   for owner, pattern in allowed)
+
     for source, line, raw in sorted(unknown):
-        if (source, raw) not in allowed:
+        if not covered(source, raw):
             problems.append(f'{source}:{line}: unclassified path-like reference {raw}')
-    for source, raw in sorted(set(allowed) - {(s, r) for s, _, r in unknown}):
-        problems.append(f'{EXCLUSIONS}: stale exclusion {source}: {raw}')
+    for source, pattern in sorted(allowed):
+        if not any(source == s and fnmatch.fnmatchcase(raw, pattern) for s, _, raw in unknown):
+            problems.append(f'{EXCLUSIONS}: stale exclusion {source}: {pattern}')
     for path in sorted(shared - declared):
         problems.append(f'{path}: runner dependency has no rerun mapping')
     for path in sorted(declared - shared):
@@ -278,13 +339,30 @@ def changed_paths(repo, base, tip):
 
 
 def range_suites(repo, base, tip):
-    left, right = mapping(Tree(repo, base)), mapping(Tree(repo, tip))
+    tip_tree = Tree(repo, tip)
+    errors, _ = differences(tip_tree)
+    if errors:
+        raise ValueError(f'{tip}: TIP rerun mapping check failed:\n' + '\n'.join(errors))
+    left, right = mapping(Tree(repo, base)), mapping(tip_tree)
     changed = changed_paths(repo, base, tip)
     touched = changed & (left.keys() | right.keys())
     suites = set().union(*(left.get(path, frozenset()) | right.get(path, frozenset()) for path in touched))
     if touched and not suites:
         raise ValueError(f'{base}..{tip}: runner-touching diff produced no guest suites')
     return sorted(suites)
+
+
+def write_manifest(repo):
+    tree = Tree(repo)
+    shared, _ = shared_paths(tree)
+    errors, _ = differences(tree, declared_shared=shared)
+    if errors:
+        raise ValueError('\n'.join(errors))
+    header = ('# SPDX-License-Identifier: GPL-3.0-or-later\n'
+              '# Checked runner inputs; regenerate with: '
+              'python3 -I -B tests/way-tools/runner-reruns.py --write-manifest\n')
+    (Path(repo) / MANIFEST).write_text(header + ''.join(f'{path}\n' for path in sorted(shared)))
+    return len(shared)
 
 
 def main(argv):
@@ -300,6 +378,8 @@ def main(argv):
             reruns = mapping(Tree(ROOT), check=True)
             for path, suites in sorted(reruns.items()):
                 print(f'{path}\t{",".join(sorted(suites))}')
+        elif argv[0] == '--write-manifest':
+            print(f'runner-reruns: wrote {write_manifest(ROOT)} shared paths to {MANIFEST}')
         else:
             base, sep, tip = argv[0].partition('..')
             if not sep or not base or not tip or '..' in tip:

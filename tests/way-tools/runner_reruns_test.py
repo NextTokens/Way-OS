@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -24,7 +24,9 @@ def git(repo, *args):
     return done.stdout.strip()
 
 
-def commit(repo, message):
+def commit(repo, message, refresh=False):
+    if refresh:
+        reruns.write_manifest(repo)
     git(repo, 'add', '-A')
     git(repo, '-c', 'user.name=Way test', '-c', 'user.email=way@example.invalid',
         'commit', '-qm', message)
@@ -64,6 +66,7 @@ def fixture(repo, full=False):
         dest = repo / 'tests/way-tools/boot-names.py'
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / 'tests/way-tools/boot-names.py', dest)
+    reruns.write_manifest(repo)
     return commit(repo, 'base')
 
 
@@ -108,6 +111,54 @@ def main():
         assert errors == ['tests/way-added/regressions.sh: cross-suite harness has no rerun mapping'], errors
         checks += 1
 
+    plants = [
+        ('dot', 'tools/instance/run-instance.sh', '. ./lane.sh', 'tools/instance/lane.sh'),
+        ('dirname', 'tools/instance/run-instance.sh', '. "$(dirname -- "$0")/lane.sh"', 'tools/instance/lane.sh'),
+        ('zero-dir', 'tools/instance/run-instance.sh', '. "${0%/*}/lane.sh"', 'tools/instance/lane.sh'),
+        ('unknown-variable', 'tools/instance/run-instance.sh', '. "$INSTANCE_DIR/lane.sh"', 'tools/instance/lane.sh'),
+        ('path-command', 'tools/instance/run-instance.sh', 'PATH="$HERE:$PATH" lane.sh', 'tools/instance/lane.sh'),
+        ('python-search', 'tools/run-session.py',
+         "sys.path.insert(0, str(Path(__file__).resolve().parent / 'runner_w24_helpers'))\nimport x_w24",
+         'tools/runner_w24_helpers/x_w24.py'),
+        ('python-with-name', 'tools/run-session.py', "Path(__file__).with_name('runner_w24_name.py')",
+         'tools/runner_w24_name.py'),
+        ('python-parent', 'tools/run-session.py', "Path(__file__).parent / 'runner_w24_parent.rules'",
+         'tools/runner_w24_parent.rules'),
+        ('python-importlib', 'tools/run-session.py', 'importlib.import_module(module_name)',
+         'tools/runner_w24_importlib.py'),
+        ('python-spec', 'tools/run-session.py', "importlib.util.spec_from_file_location('w24', path)",
+         'tools/runner_w24_spec.py'),
+        ('redirect-after-cd', 'tools/instance/run-instance.sh', '(cd "$HERE" && cat < x_w24.rules)',
+         'tools/instance/x_w24.rules'),
+        ('heredoc-source', 'tools/instance/run-instance.sh', "sh <<'W24'\n. ./x_w24.sh\nW24",
+         'tools/instance/x_w24.sh'),
+        ('echo-substitution', 'tools/run-vm.sh', 'echo "$(cat "$WL/tools/runner-w24-echo.rules")"',
+         'tools/runner-w24-echo.rules'),
+        ('printf-substitution', 'tools/run-vm.sh', 'printf "%s" "$(sh "$WL/tools/runner-w24-printf.sh")"',
+         'tools/runner-w24-printf.sh'),
+        ('fail-substitution', 'tools/run-vm.sh', 'fail "$(cat "$WL/tools/runner-w24-fail.rules")"',
+         'tools/runner-w24-fail.rules'),
+        ('die-backticks', 'tools/run-vm.sh', 'die "`sh "$WL/tools/runner-w24-die.sh"`"',
+         'tools/runner-w24-die.sh'),
+        ('bare-substitution', 'tools/run-vm.sh', 'echo "$(sh runner-w24-bare.sh)"',
+         'tools/runner-w24-bare.sh'),
+    ]
+    with tempfile.TemporaryDirectory(prefix='runner-plants-', dir=scratch) as folder:
+        fake = Path(folder)
+        fixture(fake, full=True)
+        for name, host, line, helper in plants:
+            target = fake / host
+            original = target.read_text()
+            put(fake, helper, '#!/bin/sh\n')
+            target.write_text(original + '\n' + line + '\n')
+            errors, _ = reruns.differences(reruns.Tree(fake))
+            assert any(helper in error or 'unclassified path-like reference' in error for error in errors), (name, errors)
+            if name == 'unknown-variable':
+                assert any('$INSTANCE_DIR/lane.sh' in error and 'unclassified' in error for error in errors), errors
+            target.write_text(original)
+            (fake / helper).unlink()
+            checks += 1
+
     mapped = reruns.mapping(tree, check=True)
     assert mapped['tools/instance/run-instance.sh'] == frozenset(suites)
     assert mapped[missing] == frozenset({'way-store'})
@@ -126,6 +177,18 @@ def main():
     with tempfile.TemporaryDirectory(prefix='runner-range-', dir=scratch) as folder:
         repo = Path(folder)
         base = fixture(repo)
+        saved_root = reruns.ROOT
+        output = io.StringIO()
+        try:
+            reruns.ROOT = repo
+            with redirect_stdout(output):
+                assert reruns.main(['--write-manifest']) == 0
+        finally:
+            reruns.ROOT = saved_root
+        assert '--write-manifest' in (repo / reruns.MANIFEST).read_text().splitlines()[1]
+        assert output.getvalue().startswith('runner-reruns: wrote ')
+        checks += 1
+
         helper = repo / 'tools/instance/helper.sh'
         helper.write_text('#!/bin/sh\n# changed helper\n')
         helper_tip = commit(repo, 'transitive helper')
@@ -144,14 +207,14 @@ def main():
         git(repo, 'mv', 'tools/instance/helper.sh', 'tools/instance/renamed-helper.sh')
         runner = repo / 'tools/instance/run-instance.sh'
         runner.write_text(runner.read_text().replace('helper.sh', 'renamed-helper.sh'))
-        rename_tip = commit(repo, 'rename helper')
+        rename_tip = commit(repo, 'rename helper', refresh=True)
         assert 'tools/instance/helper.sh' in reruns.changed_paths(repo, helper_tip, rename_tip)
         assert_all(repo, helper_tip, rename_tip, suites)
         checks += 1
 
         runner.write_text(runner.read_text() + '. "$WL/tools/instance/lane.sh"\n')
         put(repo, 'tools/instance/lane.sh', '#!/bin/sh\n')
-        new_tip = commit(repo, 'add sourced runner')
+        new_tip = commit(repo, 'add sourced runner', refresh=True)
         git(repo, 'switch', '--detach', '-q', rename_tip)
         assert_all(repo, rename_tip, new_tip, suites)
         checks += 1
@@ -168,6 +231,29 @@ def main():
         assert_all(repo, main_tip, merge_tip, suites)
         checks += 1
         assert_all(repo, side_tip, merge_tip, suites)
+        checks += 1
+
+        put(repo, 'tools/instance/unmapped-w24.sh', '#!/bin/sh\n')
+        stale_tip = commit(repo, 'unmapped same-folder helper')
+        errors, _ = reruns.differences(reruns.Tree(repo, stale_tip))
+        assert any('unmapped-w24.sh: runner dependency has no rerun mapping' in error for error in errors), errors
+        put(repo, 'tools/instance/unmapped-w24.sh', '#!/bin/sh\n# helper-only change\n')
+        changed_tip = commit(repo, 'change unmapped helper')
+        try:
+            reruns.range_suites(repo, stale_tip, changed_tip)
+        except ValueError as error:
+            assert 'TIP rerun mapping check failed' in str(error), error
+        else:
+            raise AssertionError('range printed from a TIP with a stale manifest')
+        output = io.StringIO()
+        saved_root = reruns.ROOT
+        try:
+            reruns.ROOT = repo
+            with redirect_stderr(output):
+                assert reruns.main([f'{stale_tip}..{changed_tip}']) == 1
+        finally:
+            reruns.ROOT = saved_root
+        assert 'TIP rerun mapping check failed' in output.getvalue(), output.getvalue()
         checks += 1
 
     print(f'runner-reruns-test: {checks} host cases passed')

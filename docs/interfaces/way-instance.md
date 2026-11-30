@@ -24,11 +24,29 @@ sh tools/instance/console.sh            # look around by hand on the serial cons
 
 After changing a shared runner or judge input, run **every guest suite that boots another
 suite's test**. The checked map starts at the ten instance, small-guest, session and judge
-entry runners. A static scan follows their sourced, executed, compiled, copied and rule-file
-inputs recursively. The resulting paths are checked against
-`tests/way-tools/runner-reruns-paths.txt`; unresolved path references require a reason in
-`runner-reruns-exclusions.tsv`. A change to a cross-suite harness requires its owning guest
-suite. Print the rerun list for a change:
+entry runners. It scans paths they source, run, compile, copy or read as rules, and follows
+specific referenced files recursively. Every tracked file in the folder of a reached file
+also counts as a shared input. This includes `tools/instance/`, `tools/instance/guest/`,
+`tools/instance/debian/`, `tools/guest/`, and other reached folders. The one exception is the
+top-level `tools/` folder: only paths derived by the scan count there, because it contains
+many unrelated tools. Folder siblings count as inputs; their own dependencies are scanned
+when a specific reference reaches them. Files copied into a guest are host inputs as bytes;
+paths they use only at guest runtime do not extend the host input scan.
+
+The derived paths are checked against `tests/way-tools/runner-reruns-paths.txt`. A new input
+fails the host tools suite until the manifest is regenerated and reviewed:
+
+```sh
+python3 -I -B tests/way-tools/runner-reruns.py --write-manifest
+python3 -I -B tests/way-tools/runner-reruns.py --check
+```
+
+The scan includes relative paths, Python import and path construction, and command
+substitutions even inside `echo`, `printf`, `fail`, or `die`. An unresolved path-like token
+fails `--check` until it is mapped or has a source-specific reason in the tracked
+`runner-reruns-exclusions.tsv`. This covers the path forms used by this tree and plausible
+refactors; deliberately obfuscated references remain a limit. A change to a cross-suite
+harness requires its owning guest suite. Print the rerun list for a change:
 
 ```sh
 python3 -I -B tests/way-tools/runner-reruns.py BASE..TIP
@@ -36,17 +54,32 @@ python3 -I -B tests/way-tools/runner-reruns.py BASE..TIP
 
 `BASE..TIP` means `git diff BASE TIP`, including paths deleted or renamed between the two
 trees. The command derives and unions the mappings at both commits, so it works from any
-checkout. Run each printed suite's cross-suite harnesses on the guest and record each
-kernel-log verdict. The host tools suite checks the derived map and the harnesses found by
+checkout. A range refuses a TIP whose mapping check fails. Run each printed suite's
+cross-suite harnesses on the guest and record each kernel-log verdict. The host tools suite
+checks the derived map and the harnesses found by
 `boot-names.py`; a newly used runner path or cross-suite harness without a mapping fails it.
 `python3 -I -B tests/way-tools/runner-reruns.py --list` prints the full path-to-suite map.
 A host stand-in run does not supply the guest evidence.
 
-The inventory leaves out `way-redteam5/run.sh`, `way-seats/system-run.sh`, and
-`way-redteam3/run-*.sh`: each installs its **own** test into another suite's payload, so it
-does not boot that other suite's test. The boot-name scan still has a known limit: a dynamic
-suite path such as `sh "$WL/tests/$suite/$f.sh"` is not recognized as a cross-suite boot;
-review such new forms and add an explicit inventory rule before relying on this command.
+The `boot-names.py` inventory marks these scripts `own-test`. Each places **its own** test
+in a different payload, so none boots that payload's suite test:
+
+| Script | Reason |
+|---|---|
+| `tests/way-release/quote.sh` | Builds the way-auditquote payload and puts its own test in a copy. |
+| `tests/way-redteam3/run-audit-lag-cap.sh` | Builds the way-auditquote payload and puts its own test in it. |
+| `tests/way-redteam3/run-audit-lag-pending.sh` | Same way-auditquote own-test payload. |
+| `tests/way-redteam3/run-audit-live-race.sh` | Same way-auditquote own-test payload. |
+| `tests/way-redteam3/run-quote-rotation.sh` | Same way-auditquote own-test payload. |
+| `tests/way-auditload/run.py` | Builds the way-prompt payload and puts its own test in it. |
+| `tests/way-phrase/unavailable-run.sh` | Builds the way-prompt payload and puts its own test in it. |
+| `tests/way-redteam5/run.sh` | Builds a way-sak or way-agentic payload and puts its own test in it. |
+| `tests/way-sak/build.sh` | Builds the way-prompt payload and puts its own test in it. |
+| `tests/way-seats/system-run.sh` | Copies the way-agentic payload and puts its own test in the copy. |
+
+The boot-name scan has a separate known limit: a dynamic suite path such as
+`sh "$WL/tests/$suite/$f.sh"` is not recognized as a cross-suite boot. Review new forms
+and add an explicit inventory rule before relying on this command.
 
 ## The pieces
 

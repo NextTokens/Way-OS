@@ -334,11 +334,14 @@ def track(process):
     return process
 
 
-def release():
-    """Every tracked child its Popen has waited for, let go: its output pumps joined (they end at
-    end of file, once the child and its descendants are gone), its pipes closed, its entry dropped.
-    A Popen whose pumps have not ended stays tracked, its pipes open under them."""
+def release(only=None):
+    """Every tracked child its Popen has waited for (or only `only`'s), let go: its output pumps
+    joined (they end at end of file, once the child and its descendants are gone), its pipes
+    closed, its entry dropped. A Popen whose pumps have not ended stays tracked, its pipes open
+    under them."""
     for pid, process in list(TRACKED.items()):
+        if only is not None and process is not only:
+            continue
         if process.returncode is None:
             continue
         pumps = getattr(process, 'pumps', [])
@@ -460,6 +463,7 @@ def reap(process):
     group_term(process)
     ended = end_descendants()
     process.poll()
+    release(process)
     return ended
 
 
@@ -1547,6 +1551,7 @@ def reaping_controls(work):
     timer_kept_control()
     pump_mask_control(work)
     stale_leader_control(work)
+    timed_out_end_control(work)
     term_control(work)
     restore_term_control(work)
     stranger_control(work)
@@ -1700,6 +1705,18 @@ def pump_mask_control(work):
     check(len(seen) == 2 and all(wanted <= mask for mask in seen) and after == before,
           'control: a run\'s output pumps hold the stop signals and the alarm blocked from their first step, '
           'and the main thread\'s mask is unchanged')
+
+
+def timed_out_end_control(work):
+    """A run whose end() timed out is ended by reap() and let go at once: no longer tracked, its
+    pipes closed."""
+    run = Run(shutil.which('sleep'), Fixture(work, 'timed-out-end'), args=('300',))
+    code = run.end(timeout=.5)
+    streams = (run.process.stdin, run.process.stdout, run.process.stderr)
+    check(code is None and run.process.returncode is not None and run.process.pid not in TRACKED
+          and all(stream.closed for stream in streams),
+          'control: a run whose end() timed out is ended and let go at once (not tracked, pipes closed) '
+          f'(tracked: {run.process.pid in TRACKED}; closed: {[stream.closed for stream in streams]})')
 
 
 def stale_leader_control(work):

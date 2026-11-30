@@ -44,25 +44,22 @@ int wp_open(struct desktop_card *out, uint64_t *principal, uint32_t *acts_for,
     return 1;
 }
 
-/* 0 while the same card is on offer, with *left_ms the nearer of the plane's
- * and the kernel ticket's deadlines; 1 once the plane has taken it down. */
-int wp_tick(uint32_t *left_ms)
+/* Two plain reads; main.rs (card_state::tick) decides what they mean. The plane:
+ * 1 with *left_ms its remaining time while it still offers this card, else 0. */
+int wp_plane(uint32_t *left_ms)
 {
-    uint32_t plane_left;
-    if (prompt_tick(&card, &plane, &plane_left) != PROMPT_KEEP) return 1;
-    struct way_consent_info info;
-    *left_ms = plane_left;
-    if (ticket_info(card.offer.task_id, &info) && info.remaining_ms < plane_left)
-        *left_ms = info.remaining_ms;
-    return 0;
+    return prompt_tick(&card, &plane, left_ms) == PROMPT_KEEP;
 }
 
-/* The kernel's final word on the card's ticket (WAY_CONSENT_*), 0 when it
- * can no longer be read. */
-uint32_t wp_final(void)
+/* The kernel ticket of this card: 1 with its WAY_CONSENT_* state and remaining
+ * time, or 0 when it cannot be read. */
+int wp_kernel(uint32_t *state, uint32_t *remaining_ms)
 {
     struct way_consent_info info;
-    return ticket_info(card.offer.task_id, &info) ? info.state : 0;
+    if (!ticket_info(card.offer.task_id, &info)) return 0;
+    *state = info.state;
+    *remaining_ms = info.remaining_ms;
+    return 1;
 }
 
 int wp_init(void) { return wd_init((uint32_t)getpid(), 61200); }

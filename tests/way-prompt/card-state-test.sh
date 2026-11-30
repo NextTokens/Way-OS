@@ -14,6 +14,6 @@ mkdir -p "$base"
 export TMPDIR=$base
 rustc --edition=2024 -D warnings --test "$WL/desktop/prompt/card_state.rs" -o "$base/card-state"
 "$base/card-state" --test-threads=1 > "$base/out" 2>&1 || { cat "$base/out"; exit 1; }
-grep -q '^test result: ok\. 5 passed; 0 failed' "$base/out" || { cat "$base/out"; exit 1; }
+grep -q '^test result: ok\. 7 passed; 0 failed' "$base/out" || { cat "$base/out"; exit 1; }
 rm -rf "$base"
-echo 'card-state: PASS (5 cases)'
+echo 'card-state: PASS (7 cases)'

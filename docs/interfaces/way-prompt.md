@@ -123,44 +123,56 @@ is the agent's authoritative name on this card. A process title, service name
 or string in the requested action is not used as an identity.
 
 The request's Risk, Verb, Args and Reason are in a shaded panel headed
-`REQUEST DETAILS · requester supplied data`. They are plain text, never GTK
+`REQUEST DETAILS - requester supplied data`. They are plain text, never GTK
 markup. The broker's card parser accepts only printable ASCII and bounds the
 complete card to 224 bytes; structured Args and Reason are each at most 52
 bytes. It refuses invalid or overlong fields instead of silently cutting an
 action. The panel keeps a requester's `Agent-ROOT` or card-like wording in the
 data area, distinct from the trusted identity lines.
 
-Under the identity a row gives the card's state and its deadline:
-`Card state: PENDING` and `Expires in N s`, where `N` is the nearer of the
-plane's and the kernel ticket's `remaining_ms`, in whole seconds rounded up and
-refreshed each second. The card ends in one of these states, sent before
-`CLOSED`, shown on the card with its controls disabled and repeated under the
-closing frame's two lines:
+Under the identity a row gives the card's state and its deadline. Every 100 ms
+the presenter reads both of the card's sources: the plane's offer
+(`prompt_tick`) and the kernel ticket (`WAY_CONSENT_IOC_READ`, its state and
+`remaining_ms`). The card shows `Card state: PENDING` and `Expires in N s` only
+while the ticket is SHOWN with time left and the plane still offers the card;
+`N` is the nearer of the two deadlines, in whole seconds rounded up. The kernel
+ticket is checked before the plane sets its own deadline, so the two can
+differ; whichever ends first ends the card. The card ends in exactly one of
+these states, sent before `CLOSED`, shown on the card with its controls
+disabled and repeated under the closing frame's two lines:
 
 | State line | When |
 |---|---|
-| `Card state: APPROVED` | the plane took the approval (`PROMPT_DECIDED`) |
-| `Card state: REFUSED` | the plane took the denial: DENY, Enter or Escape |
-| `Card state: EXPIRED · the deadline passed` | the plane took the card down and the kernel ticket is EXPIRED |
-| `Card state: WITHDRAWN by the requester` | the kernel ticket is WITHDRAWN |
-| `Card state: WAITING · another card's turn` | the kernel ticket was displaced and is ISSUED again |
-| `Card state: CLOSED without approval` | any other end, or a ticket that can no longer be read |
+| `Card state: APPROVED` | the plane took the approval (`PROMPT_DECIDED`), or the ticket is APPROVED or REDEEMED |
+| `Card state: REFUSED` | the plane took the denial (DENY, Enter or Escape), or the ticket is DENIED |
+| `Card state: EXPIRED - the deadline passed` | the ticket is EXPIRED, or SHOWN with no time left, whatever the plane says |
+| `Card state: WITHDRAWN by the requester` | the ticket is WITHDRAWN |
+| `Card state: WAITING - another card's turn` | the ticket was displaced and is ISSUED again |
+| `Card state: CLOSED without approval` | the ticket cannot be read, the plane took the card down while the ticket was still SHOWN, or any other state |
+| `Card state: CLOSED without approval (session lost)`, `(no paint)`, `(screen lost)`, `(bad input)` | the presenter gave up: the active-session, frozen-desktop or kiosk check failed; the card did not paint within 5 seconds; the card's connection failed or closed; oversized or malformed input |
 
-A card taken down by the plane is named by one `WAY_CONSENT_IOC_READ` of its
-ticket; the presenter never infers an approval. The presenter composes every
-identity, state and deadline line (`desktop/prompt/card_state.rs`, host test
-`sh tests/way-prompt/card-state-test.sh`); `card.js` only displays them, and
-the presenter's journal records `identity task=…`, the first pending line and
-`state task=… final …`. A presenter failure (no paint, lost session, closed
-UI) still denies through the plane, and the closing frame then names no state.
+A failed ticket read never falls back to the plane's deadline, and no state but
+a pending pair is ever shown as PENDING. Every exit of the presenter's card
+loop, its failures included, goes through one mapping
+(`card_state::finish`) and sends the final state before `CLOSED`; after a
+failure the presenter still denies through the plane, so the card never
+becomes an approval. If the card's screen itself is gone, the state cannot be
+drawn, but it is still in the journal. A card whose kiosk never started or
+never connected was never on screen, so there is no card to name a state on.
+The presenter composes every identity, state and deadline line
+(`desktop/prompt/card_state.rs`; host cases, including a ticket that expired
+while the plane still offers the card, a failed read and each failure class, in
+`sh tests/way-prompt/card-state-test.sh`); `card.js` only displays them. The
+presenter's journal records `identity task=N ...`, the first pending line and
+`state task=N final <state line>`.
 
-Approval begins as `APPROVE · waiting`, then the presenter sends `ARMED` only
-after its post-paint timer and the button reads `APPROVE · ARMED`. A failed
+Approval begins as `APPROVE - waiting`, then the presenter sends `ARMED` only
+after its post-paint timer and the button reads `APPROVE - ARMED`. A failed
 answer shows the prompt rules' fixed reason, rather than a requester-supplied
 sentence, while the card stays `PENDING`. The status clears when the person
 types again; an early-click warning also clears as soon as arming completes.
 The DENY button and the line `Enter and Escape always deny.` are always on the
-card. The buttons' row keeps its place at y 521 on the 1280×800 screen; the
+card. The buttons' row keeps its place at y 521 on the 1280x800 screen; the
 card above it grows upward.
 
 | Process | Account / Way rights | Responsibility |

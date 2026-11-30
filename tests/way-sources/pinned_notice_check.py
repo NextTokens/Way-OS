@@ -8,7 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
-import re
+import subprocess
 import sys
 import types
 from unittest import mock
@@ -16,6 +16,7 @@ import argparse
 
 
 ROOT = Path(__file__).resolve().parents[2]
+CODE_ROOT = ROOT
 PIN_DIR = 'tests/way-sources/pins/'
 INDEX = PIN_DIR + 'SOURCES-INDEX.tsv'
 INSTALLED = PIN_DIR + 'installed.tsv'
@@ -66,6 +67,21 @@ def brand_notices(installed, notices, values=None):
         check.require(installed.get(pkg, {}).get('Version') == values['IMAGE_VERSION'] and
                       notices.get(key) == expected,
                       'W22 brand copyright changed: rebuild bundle and run --refresh')
+
+
+def signed_bundle(bundle, signers):
+    """Use the preview reader's signature and asset phase before fixture inputs."""
+    env = dict(os.environ, TMPDIR=str(CODE_ROOT / 'local/tmp'))
+    result = subprocess.run(
+        ['sh', str(CODE_ROOT / 'tools/preview/verify-sources'), '--only',
+         'SOURCES-INDEX.tsv', str(bundle / 'SOURCES-MANIFEST'), str(signers)],
+        capture_output=True, env=env, timeout=120)
+    lines = result.stdout.splitlines()
+    if result.returncode != 2 or not lines or not lines[-1].startswith(
+            b'verify-sources: PARTIAL the signature and 1 of '):
+        details = result.stderr.splitlines() or lines
+        finding = details[-1].decode('utf-8', 'replace') if details else 'no verdict'
+        raise check.Refusal('W22 refresh signed bundle refused: ' + finding)
 
 
 def rows(data, header, finding):
@@ -151,8 +167,9 @@ def prove(overrides=None):
     return len(installed), len(extra)
 
 
-def refresh(bundle, root_tar, dry_run=False):
+def refresh(bundle, root_tar, signers, dry_run=False):
     """Derive the host fixtures from a complete offline bundle and its image root."""
+    signed_bundle(bundle, signers)
     archive_pins = check.pins(ROOT / ARCHIVE)
     fields, _assets = check.manifest(bundle, expected_pins=archive_pins)
     selected, links = check.image_tar(root_tar)
@@ -256,7 +273,7 @@ def refresh(bundle, root_tar, dry_run=False):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--refresh', nargs=2, metavar=('BUNDLE', 'ROOT_TAR'))
+    parser.add_argument('--refresh', nargs=3, metavar=('BUNDLE', 'ROOT_TAR', 'SIGNERS'))
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
     if args.dry_run and not args.refresh:
@@ -268,5 +285,5 @@ if __name__ == '__main__':
             installed_count, extra_count = prove()
             print(f'W22 notice index: PASS {installed_count} installed, '
                   f'{extra_count} source-only')
-    except (OSError, ValueError, check.Refusal) as error:
+    except (OSError, ValueError, check.Refusal, subprocess.TimeoutExpired) as error:
         raise SystemExit(f'W22 notice index: FAIL {error}') from error

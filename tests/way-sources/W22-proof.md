@@ -113,10 +113,14 @@ After a package-list, archive-pin, or brand change, build a fresh offline bundle
 and image root tar, then refresh the tracked fixtures in one command:
 
 ```sh
-toolroot_python tests/way-sources/pinned_notice_check.py --refresh BUNDLE ROOT.tar.gz
+toolroot_python tests/way-sources/pinned_notice_check.py --refresh BUNDLE ROOT.tar.gz SIGNERS
 ```
 
-The command verifies the bundle's asset digests and archive pins, derives the
+`SIGNERS` is the allowed-signers file for the throwaway preview key whose
+fingerprint is recorded above. The command first uses
+`tools/preview/verify-sources` to verify the source manifest's signature in
+the `way-preview` namespace and the source index asset. It then verifies all
+bundle asset digests and archive pins, derives the
 installed package record and notice rows from the image root and bundle,
 updates the fixture members and their digest pins, and prints changed digests.
 Review the changed files and the notice digest in `tools/publish-freeze.txt`

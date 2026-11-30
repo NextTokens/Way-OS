@@ -546,6 +546,85 @@ class SourceCases(unittest.TestCase):
             self.refuses('W22 pinned input changed', lambda rel=rel, original=original, added=added:
                          pinned_notices.prove({rel: original + added}))
 
+    def test_w22_refresh_requires_signature_before_fixture_reads(self):
+        with tempfile.TemporaryDirectory(prefix='w22-refresh-', dir=ROOT / 'local/tmp') as name:
+            root = Path(name)
+            bundle = root / 'bundle'
+            bundle.mkdir()
+            index = b'fixture source index\n'
+            notice = b'original rustc notice\n'
+            (bundle / 'SOURCES-INDEX.tsv').write_bytes(index)
+            (bundle / 'notices.tar.zst').write_bytes(notice)
+            manifest = bundle / 'SOURCES-MANIFEST'
+            zero64, zero40 = '0' * 64, '0' * 40
+
+            def manifest_text(member):
+                lines = ['WAYSOURCES01', 'epoch 100',
+                         'archive_snapshot 20261118T000000Z',
+                         'image_manifest_sha256 ' + zero64,
+                         'outer_commit ' + zero40,
+                         'project sources-project.tar.zst', 'notices notices.tar.zst',
+                         'kernel_tarball_sha256 ' + zero64, 'series_tree ' + zero40,
+                         'inrelease-debian-security-trixie-security ' + zero64,
+                         'inrelease-debian-trixie ' + zero64,
+                         'inrelease-debian-trixie-updates ' + zero64,
+                         f'asset SOURCES-INDEX.tsv {len(index)} {sha(index)}',
+                         f'asset notices.tar.zst {len(member)} {sha(member)}',
+                         f'asset sources-debian-part001.tar 0 {sha(b"")}',
+                         f'asset sources-kernel.tar 0 {sha(b"")}',
+                         f'asset sources-project.tar.zst 0 {sha(b"")}']
+                return '\n'.join(lines) + '\n'
+
+            manifest.write_text(manifest_text(notice))
+            missing_signers = subprocess.run(
+                [sys.executable, '-I', '-B',
+                 str(ROOT / 'tests/way-sources/pinned_notice_check.py'),
+                 '--refresh', str(bundle), str(root / 'unused-root.tar.gz')],
+                capture_output=True, timeout=30)
+            self.assertNotEqual(missing_signers.returncode, 0)
+            self.assertIn(b'SIGNERS', missing_signers.stderr)
+            for label in ('known', 'unknown'):
+                subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '',
+                                '-C', 'w22-refresh-test', '-f', str(root / label)],
+                               check=True, capture_output=True)
+            signers = root / 'signers'
+            signers.write_text('way-preview ' + (root / 'known.pub').read_text())
+            environment = {**os.environ, 'TMPDIR': str(root),
+                           'WL_PREVIEW_TEST_KEYDIR': str(root)}
+
+            def sign(key):
+                result = subprocess.run(['sh', str(ROOT / 'tools/preview/sign'),
+                                         str(manifest), str(root / key)],
+                                        capture_output=True, env=environment, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+
+            sign('known')
+            pinned_notices.signed_bundle(bundle, signers)
+            good_signature = (bundle / 'SOURCES-MANIFEST.sig').read_bytes()
+            fixture = root / 'fixture'
+            fixture.mkdir()
+            marker = fixture / 'unchanged'
+            marker.write_bytes(b'unchanged\n')
+
+            def refused_without_write():
+                with mock.patch.object(pinned_notices, 'ROOT', fixture), \
+                        mock.patch.object(pinned_notices.check, 'manifest',
+                                          side_effect=AssertionError('fixture read before signature')):
+                    self.refuses('W22 refresh signed bundle refused', lambda:
+                                 pinned_notices.refresh(bundle, root / 'unused-root.tar.gz', signers))
+                self.assertEqual(list(fixture.iterdir()), [marker])
+                self.assertEqual(marker.read_bytes(), b'unchanged\n')
+
+            (bundle / 'SOURCES-MANIFEST.sig').unlink()
+            refused_without_write()
+            sign('unknown')
+            refused_without_write()
+            (bundle / 'SOURCES-MANIFEST.sig').write_bytes(good_signature)
+            forged = b'FORGED rustc notice\n'
+            (bundle / 'notices.tar.zst').write_bytes(forged)
+            manifest.write_text(manifest_text(forged))
+            refused_without_write()
+
     def test_r4_debian_common_licence_prose_aliases(self):
         common = {'GPL-2': b'GPL 2', 'GPL-3': b'GPL 3', 'GFDL-1.3': b'GFDL 1.3'}
         self.assertEqual(check.referenced_common_licence(b'GPL-2.0.', common), 'GPL-2')

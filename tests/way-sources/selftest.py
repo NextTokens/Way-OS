@@ -1459,6 +1459,29 @@ class SourceCases(unittest.TestCase):
             self.assertEqual(result.returncode, 1, result.stderr.decode())
             self.assertIn(b'belongs to another image', result.stderr)
 
+            unsigned_manifest = self.root / 'unsigned-image' / 'MANIFEST'
+            unsigned_manifest.parent.mkdir()
+            unsigned_manifest.write_bytes(image_manifest.read_bytes())
+            result = verify(complete_a, unsigned_manifest)
+            self.assertEqual(result.returncode, 1, result.stderr.decode())
+            self.assertIn(b'signature file', result.stderr)
+
+            # The source manifest may be correctly signed and bound to a signed
+            # image manifest that stops before its declared last asset.
+            truncated_manifest = self.root / 'truncated-image-manifest'
+            truncated_manifest.write_bytes(b''.join(
+                image_manifest.read_bytes().splitlines(keepends=True)[:-1]))
+            sign(truncated_manifest)
+            truncated_bundle = self.root / 'bound-truncated-image'
+            shutil.copytree(complete_a, truncated_bundle)
+            truncated_source = truncated_bundle / 'SOURCES-MANIFEST'
+            truncated_source.write_text(truncated_source.read_text().replace(
+                sha(image_manifest.read_bytes()), sha(truncated_manifest.read_bytes())))
+            sign(truncated_source)
+            result = verify(truncated_bundle, truncated_manifest)
+            self.assertEqual(result.returncode, 1, result.stderr.decode())
+            self.assertIn(b'is not a whole preview manifest', result.stderr)
+
             missing = self.root / 'bound-missing-source'
             shutil.copytree(complete_a, missing)
             rewrite_tar(missing, shard, {'pool/main/e/example/example_1.dsc': None})

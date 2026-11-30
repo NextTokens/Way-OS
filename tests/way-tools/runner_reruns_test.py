@@ -88,6 +88,11 @@ def main():
     assert errors == [f'{stale}: mapped runner dependency is absent from the derived closure'], errors
     checks += 1
 
+    assert reruns.exclusion_matches('$OUT/lane.sh', '$OUT/*')
+    assert not reruns.exclusion_matches('$OUT/tools/lane.sh', '$OUT/*')
+    assert not reruns.exclusion_matches('$OUT/../tools/lane.sh', '$OUT/*')
+    checks += 1
+
     with tempfile.TemporaryDirectory(prefix='runner-map-', dir=scratch) as folder:
         fake = Path(folder)
         fixture(fake, full=True)
@@ -190,11 +195,47 @@ def main():
             try:
                 reruns.differences(reruns.Tree(fake))
             except ValueError as error:
-                assert 'wildcard exclusion under a source root' in str(error), (name, error)
+                assert 'wildcard outside runtime output' in str(error), (name, error)
             else:
                 raise AssertionError(f'{name}: broad exclusion was accepted')
             checks += 1
         exclusions.write_text(original)
+
+        exclusions.write_text(original + f'{VM_RUNNER}\t$OUT/../tools/*\tTraversal plant.\n')
+        try:
+            reruns.differences(reruns.Tree(fake))
+        except ValueError as error:
+            assert 'unsafe exclusion path' in str(error), error
+        else:
+            raise AssertionError('traversal exclusion was accepted')
+        exclusions.write_text(original)
+        checks += 1
+
+        for name, pattern, line in (
+                ('any-path', '*', '. "$_kt_wl/tools/lane-w24.sh"'),
+                ('dollar-any', '$*', '. "$_kt_wl/tools/lane-w24.sh"'),
+                ('dollar-underscore', '$_*', '. "$_kt_wl/tools/lane-w24.sh"'),
+                ('braced-root', '${_kt_wl}/*', '. "${_kt_wl}/tools/lane-w24.sh"'),
+                ('aliased-root', '$top/*', 'top=$_kt_wl\n. "$top/tools/lane-w24.sh"'),
+                ('single-character', '$_kt_wl/?ools/lane-w24.sh', '. "$_kt_wl/tools/lane-w24.sh"')):
+            host = fake / VM_RUNNER
+            original_host = host.read_text()
+            put(fake, 'tools/lane-w24.sh', '#!/bin/sh\n')
+            host.write_text(original_host + '\n' + line + '\n')
+            exclusions.write_text(original + f'{VM_RUNNER}\t{pattern}\tBroad root plant.\n')
+            output = io.StringIO()
+            saved_root = reruns.ROOT
+            try:
+                reruns.ROOT = fake
+                with redirect_stderr(output):
+                    assert reruns.main(['--check']) == 1
+            finally:
+                reruns.ROOT = saved_root
+                host.write_text(original_host)
+                exclusions.write_text(original)
+                (fake / 'tools/lane-w24.sh').unlink()
+            assert 'unsafe exclusion path' in output.getvalue() or 'wildcard outside runtime output' in output.getvalue(), (name, output.getvalue())
+            checks += 1
 
     mapped = reruns.mapping(tree, check=True)
     assert mapped['tools/instance/run-instance.sh'] == frozenset(suites)
@@ -217,6 +258,23 @@ def main():
     assert 'tests/way-hook/run.sh' not in mapped
     assert 'kernel/README.md' not in mapped
     checks += 1
+
+    variant_inputs = (
+        'image/secureboot/build-kernel.sh', 'image/secureboot/kernel.config',
+        'image/kernel.config', 'tests/way-decide/guest/decide.c',
+        'tests/way-tools/late-warn/late_warn.c',
+    )
+    assert set(variant_inputs) <= mapped.keys(), set(variant_inputs) - mapped.keys()
+    with tempfile.TemporaryDirectory(prefix='runner-variants-', dir=scratch) as folder:
+        repo = Path(folder)
+        base = fixture(repo, full=True)
+        for path in variant_inputs:
+            target = repo / path
+            target.write_text(target.read_text() + '\n# range input mutation\n')
+            tip = commit(repo, 'variant input mutation')
+            assert_all(repo, base, tip, suites)
+            base = tip
+            checks += 1
 
     with tempfile.TemporaryDirectory(prefix='runner-range-', dir=scratch) as folder:
         repo = Path(folder)

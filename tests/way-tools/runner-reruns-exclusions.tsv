@@ -1,102 +1,262 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# source<TAB>reference-or-glob<TAB>reason; each source-specific pattern must match a live unresolved token.
+# source<TAB>reference-or-glob<TAB>reason; each pattern must match a live unresolved token.
+# Wildcards are limited to runtime output variables listed in docs/interfaces/way-instance.md.
+image/secureboot/build-kernel.sh	$TMPDIR/keys/module.pem	Generated Secure Boot scratch or kernel build output, not a checkout source.
+image/secureboot/build-kernel.sh	$TMPDIR/keys/project.crt	Generated Secure Boot scratch or kernel build output, not a checkout source.
+image/secureboot/build-kernel.sh	$TMPDIR/keys/project.key	Generated Secure Boot scratch or kernel build output, not a checkout source.
+image/secureboot/build-kernel.sh	$TMPDIR/signing.config	Generated Secure Boot scratch or kernel build output, not a checkout source.
+image/secureboot/build-kernel.sh	$WL_KERNEL_OUT/${obj	Generated Secure Boot scratch or kernel build output, not a checkout source.
+image/secureboot/build-kernel.sh	$WL_KERNEL_OUT/.way-guest-built	Generated Secure Boot scratch or kernel build output, not a checkout source.
+image/secureboot/build-kernel.sh	$WL_KERNEL_OUT/modules.order	Generated Secure Boot scratch or kernel build output, not a checkout source.
+image/secureboot/build-kernel.sh	$WL_KERNEL_OUT/scripts/sign-file	Generated Secure Boot scratch or kernel build output, not a checkout source.
+image/secureboot/build-kernel.sh	$WL_KERNEL_OUT/way-module-signing.pem	Generated Secure Boot scratch or kernel build output, not a checkout source.
+image/secureboot/build-kernel.sh	$scratch/$file	Generated Secure Boot scratch or kernel build output, not a checkout source.
+image/secureboot/keys.sh	$WL_TOOLROOT_SELECTED/MANIFEST	Selected sealed tool root or generated Secure Boot scratch, not a checkout source.
+image/secureboot/keys.sh	$_sb_closure/$_sb_file	Selected sealed tool root or generated Secure Boot scratch, not a checkout source.
+image/secureboot/keys.sh	$_sb_closure/.way-closure	Selected sealed tool root or generated Secure Boot scratch, not a checkout source.
+image/secureboot/keys.sh	$_sb_closure/.way-sums	Selected sealed tool root or generated Secure Boot scratch, not a checkout source.
+image/secureboot/keys.sh	$_sb_dir/keys.lock	Selected sealed tool root or generated Secure Boot scratch, not a checkout source.
+image/secureboot/keys.sh	$_sb_root/$_sb_source	Selected sealed tool root or generated Secure Boot scratch, not a checkout source.
+image/secureboot/keys.sh	$_sb_root/MANIFEST	Selected sealed tool root or generated Secure Boot scratch, not a checkout source.
+image/secureboot/keys.sh	$_sb_root/guest	Selected sealed tool root or generated Secure Boot scratch, not a checkout source.
+image/secureboot/keys.sh	$_sb_root/guest/MANIFEST	Selected sealed tool root or generated Secure Boot scratch, not a checkout source.
+image/secureboot/keys.sh	$d/lib	Selected sealed tool root or generated Secure Boot scratch, not a checkout source.
+image/secureboot/keys.sh	$d/lib/ld-linux-x86-64.so.2	Selected sealed tool root or generated Secure Boot scratch, not a checkout source.
+image/secureboot/keys.sh	$d/swtpm	Selected sealed tool root or generated Secure Boot scratch, not a checkout source.
+image/secureboot/keys.sh	tools/swtpm	Selected sealed tool root or generated Secure Boot scratch, not a checkout source.
+image/secureboot/prepare.sh	$TMPDIR/firmware	Generated Secure Boot scratch output, not a checkout source.
+image/secureboot/prepare.sh	$TMPDIR/keys	Generated Secure Boot scratch output, not a checkout source.
+image/secureboot/prepare.sh	$TMPDIR/keys-issue.XXXXXXXX	Generated Secure Boot scratch output, not a checkout source.
+image/secureboot/prepare.sh	$TMPDIR/keys.lock	Generated Secure Boot scratch output, not a checkout source.
+image/secureboot/prepare.sh	$TMPDIR/keys/$name.crt	Generated Secure Boot scratch output, not a checkout source.
+image/secureboot/prepare.sh	$TMPDIR/keys/$name.crt.new	Generated Secure Boot scratch output, not a checkout source.
+image/secureboot/prepare.sh	$TMPDIR/keys/$name.key	Generated Secure Boot scratch output, not a checkout source.
+image/secureboot/prepare.sh	$TMPDIR/keys/$name.key.new	Generated Secure Boot scratch output, not a checkout source.
+image/secureboot/prepare.sh	$TMPDIR/keys/module.pem	Generated Secure Boot scratch output, not a checkout source.
+image/secureboot/prepare.sh	$TMPDIR/keys/module.pem.new	Generated Secure Boot scratch output, not a checkout source.
+image/secureboot/prepare.sh	$TMPDIR/keys/project.crt	Generated Secure Boot scratch output, not a checkout source.
+image/secureboot/prepare.sh	$TMPDIR/keys/project.key	Generated Secure Boot scratch output, not a checkout source.
+image/secureboot/prepare.sh	$TMPDIR/signing.config	Generated Secure Boot scratch output, not a checkout source.
+image/secureboot/prepare.sh	$TMPDIR/signing.config.new	Generated Secure Boot scratch output, not a checkout source.
+image/secureboot/prepare.sh	$TMPDIR/tools	Generated Secure Boot scratch output, not a checkout source.
+image/secureboot/prepare.sh	$TMPDIR/tools/swtpm	Generated Secure Boot scratch output, not a checkout source.
+image/secureboot/prepare.sh	$TMPDIR/tools/swtpm-sums.new	Generated Secure Boot scratch output, not a checkout source.
+image/secureboot/prepare.sh	$TMPDIR/tools/swtpm.new	Generated Secure Boot scratch output, not a checkout source.
+image/secureboot/prepare.sh	$TMPDIR/tools/swtpm.record	Generated Secure Boot scratch output, not a checkout source.
+image/secureboot/prepare.sh	$TMPDIR/tools/swtpm.record.new	Generated Secure Boot scratch output, not a checkout source.
+image/secureboot/prepare.sh	$closure/.way-sums	Generated Secure Boot scratch output, not a checkout source.
+image/secureboot/prepare.sh	$closure/lib/ld-linux-x86-64.so.2	Generated Secure Boot scratch output, not a checkout source.
+image/secureboot/prepare.sh	$closure/swtpm	Generated Secure Boot scratch output, not a checkout source.
+image/secureboot/prepare.sh	$issue/out/$name.crt	Generated Secure Boot scratch output, not a checkout source.
+image/secureboot/prepare.sh	$issue/out/$name.key	Generated Secure Boot scratch output, not a checkout source.
+image/secureboot/prepare.sh	$issue/steps.sh	Generated Secure Boot scratch output, not a checkout source.
+image/secureboot/prepare.sh	$tools_dir/swtpm-closure.XXXXXXXX	Generated Secure Boot scratch output, not a checkout source.
 tools/build-kernel-guest.sh	$OUT/*	Generated run, build, or guest-staging path; not a checkout file.
+tools/build-kernel-guest.sh	$OUT/include/config/kernel.release	Generated run, build, or guest-staging path; not a checkout file.
 tools/build-kernel-guest.sh	$WL/tests/way-hook/$file	Fixed staged checkout files are already mapped by literal installs above.
 tools/build-kernel-guest.sh	$WL/tools/$file	Fixed staged checkout files are already mapped by literal installs above.
 tools/build-kernel-guest.sh	$WL_KERNEL_GUEST_BOOT/*	Kernel source or build output; tracked configuration and staging inputs are mapped separately.
-tools/build-kernel-guest.sh	$instance_out/*	Generated run, build, or guest-staging path; not a checkout file.
+tools/build-kernel-guest.sh	$WL_KERNEL_GUEST_BOOT/arch/x86/boot/bzImage	Kernel source or build output; tracked configuration and staging inputs are mapped separately.
+tools/build-kernel-guest.sh	$instance_out/$base_disk	Generated run, build, or guest-staging path; not a checkout file.
+tools/build-kernel-guest.sh	$instance_out/$layer.qcow2	Generated run, build, or guest-staging path; not a checkout file.
+tools/build-kernel-guest.sh	$instance_out/$layer.qcow2.record	Generated run, build, or guest-staging path; not a checkout file.
+tools/build-kernel-guest.sh	$instance_out/$layer.qcow2.record.new	Generated run, build, or guest-staging path; not a checkout file.
 tools/build-kernel-guest.sh	$payload/*	Generated run, build, or guest-staging path; not a checkout file.
-tools/build-kernel-guest.sh	$prep/*	Generated run, build, or guest-staging path; not a checkout file.
+tools/build-kernel-guest.sh	$payload/out-inputs/$val_dir	Generated run, build, or guest-staging path; not a checkout file.
+tools/build-kernel-guest.sh	$payload/out-inputs/$value	Generated run, build, or guest-staging path; not a checkout file.
+tools/build-kernel-guest.sh	$payload/sign/cert.pem	Generated run, build, or guest-staging path; not a checkout file.
+tools/build-kernel-guest.sh	$payload/sign/key.pem	Generated run, build, or guest-staging path; not a checkout file.
+tools/build-kernel-guest.sh	$payload/waylinux/$dir	Generated run, build, or guest-staging path; not a checkout file.
+tools/build-kernel-guest.sh	$payload/waylinux/$rel	Generated run, build, or guest-staging path; not a checkout file.
+tools/build-kernel-guest.sh	$payload/waylinux/$rel/$name	Generated run, build, or guest-staging path; not a checkout file.
+tools/build-kernel-guest.sh	$payload/waylinux/$rel_dir	Generated run, build, or guest-staging path; not a checkout file.
+tools/build-kernel-guest.sh	$payload/waylinux/kernel	Generated run, build, or guest-staging path; not a checkout file.
+tools/build-kernel-guest.sh	$payload/waylinux/tools	Generated run, build, or guest-staging path; not a checkout file.
+tools/build-kernel-guest.sh	$prep/bases	Generated run, build, or guest-staging path; not a checkout file.
+tools/build-kernel-guest.sh	$prep/kernel-tools.list	Generated run, build, or guest-staging path; not a checkout file.
+tools/build-kernel-guest.sh	$prep/run.sh	Generated run, build, or guest-staging path; not a checkout file.
 tools/build-kernel-guest.sh	$prep_parent/prepare.XXXXXXXX	Generated scratch directory under local/tmp, not a checkout input.
-tools/build-kernel-guest.sh	$rel/*	Dynamic relative name validated and staged by the kernel builder; its tracked source directory is mapped.
-tools/build-kernel-guest.sh	$res/*	Generated run, build, or guest-staging path; not a checkout file.
+tools/build-kernel-guest.sh	$rel/$name	Dynamic relative name validated and staged by the kernel builder; its tracked source directory is mapped.
+tools/build-kernel-guest.sh	$res/$file	Generated run, build, or guest-staging path; not a checkout file.
+tools/build-kernel-guest.sh	$res/BUILD	Generated run, build, or guest-staging path; not a checkout file.
+tools/build-kernel-guest.sh	$res/MANIFEST	Generated run, build, or guest-staging path; not a checkout file.
 tools/build-kernel-guest.sh	$results/*	Generated run, build, or guest-staging path; not a checkout file.
 tools/build-kernel-guest.sh	$scratch/*	Generated run, build, or guest-staging path; not a checkout file.
-tools/build-kernel-guest.sh	$scratch_parent/*	Generated run, build, or guest-staging path; not a checkout file.
-tools/build-kernel-guest.sh	kernel/configs/*	Build-selected variant or glob; tracked configurations are mapped.
+tools/build-kernel-guest.sh	$scratch_parent/build.XXXXXXXX	Generated run, build, or guest-staging path; not a checkout file.
 tools/build-kernel-guest.sh	kernel/configs/way-$NAME.config	Build-selected variant or glob; tracked configurations are mapped.
 tools/build-kernel.sh	$OUT/*	Generated run, build, or guest-staging path; not a checkout file.
-tools/build-kernel.sh	$SRC/*	Kernel source or build output; tracked configuration and staging inputs are mapped separately.
+tools/build-kernel.sh	$OUT/extmod/$rel	Generated run, build, or guest-staging path; not a checkout file.
+tools/build-kernel.sh	$SRC/.git	Kernel source or build output; tracked configuration and staging inputs are mapped separately.
+tools/build-kernel.sh	$SRC/Makefile	Kernel source or build output; tracked configuration and staging inputs are mapped separately.
+tools/build-kernel.sh	$SRC/scripts/kconfig/merge_config.sh	Kernel source or build output; tracked configuration and staging inputs are mapped separately.
 tools/build-kernel.sh	$WL/kernel/configs/way-$NAME.config	Fixed staged checkout files are already mapped by literal installs above.
 tools/build-kernel.sh	$check/*	Generated run, build, or guest-staging path; not a checkout file.
-tools/build-kernel.sh	$dir/*	Dynamic relative name validated and staged by the kernel builder; its tracked source directory is mapped.
-tools/build-kernel.sh	$out_path/*	Dynamic relative name validated and staged by the kernel builder; its tracked source directory is mapped.
-tools/build-kernel.sh	$path_dir/*	Dynamic relative name validated and staged by the kernel builder; its tracked source directory is mapped.
-tools/build-kernel.sh	$rdir/*	Dynamic relative name validated and staged by the kernel builder; its tracked source directory is mapped.
-tools/build-kernel.sh	$rel/*	Dynamic relative name validated and staged by the kernel builder; its tracked source directory is mapped.
-tools/build-kernel.sh	$resolved/*	Dynamic relative name validated and staged by the kernel builder; its tracked source directory is mapped.
-tools/build-kernel.sh	$rust_lib_src/*	Selected sealed tool-root path; tracked selector and wrappers are mapped.
-tools/build-kernel.sh	$rustlib/*	Selected sealed tool-root path; tracked selector and wrappers are mapped.
-tools/build-kernel.sh	$rustup_home/*	Selected sealed tool-root path; tracked selector and wrappers are mapped.
-tools/build-kernel.sh	$script_dir/..	Checkout root locator, not a file input.
-tools/build-kernel.sh	$toolchain/*	Selected sealed tool-root path; tracked selector and wrappers are mapped.
-tools/builder-guest.sh	$folder/*	Generated run, build, or guest-staging path; not a checkout file.
-tools/fetch-kernel.sh	$SITE/*	Pinned source URL, not a checkout file.
-tools/fetch-kernel.sh	$TREE/*	Kernel source or build output; tracked configuration and staging inputs are mapped separately.
+tools/build-kernel.sh	$check/with/.config	Generated run, build, or guest-staging path; not a checkout file.
+tools/build-kernel.sh	$check/without/.config	Generated run, build, or guest-staging path; not a checkout file.
+tools/build-kernel.sh	$dir/$name	Dynamic relative name validated and staged by the kernel builder; its tracked source directory is mapped.
+tools/build-kernel.sh	$out_path/.way-guest-built	Dynamic relative name validated and staged by the kernel builder; its tracked source directory is mapped.
+tools/build-kernel.sh	$path_dir/rustc	Dynamic relative name validated and staged by the kernel builder; its tracked source directory is mapped.
+tools/build-kernel.sh	$rdir/.config	Dynamic relative name validated and staged by the kernel builder; its tracked source directory is mapped.
+tools/build-kernel.sh	$rel/$name	Dynamic relative name validated and staged by the kernel builder; its tracked source directory is mapped.
+tools/build-kernel.sh	$resolved/Kbuild	Dynamic relative name validated and staged by the kernel builder; its tracked source directory is mapped.
+tools/build-kernel.sh	$rust_lib_src/core/src/lib.rs	Selected sealed tool-root path; tracked selector and wrappers are mapped.
+tools/build-kernel.sh	$rustlib/$record	Selected sealed tool-root path; tracked selector and wrappers are mapped.
+tools/build-kernel.sh	$rustlib/components	Selected sealed tool-root path; tracked selector and wrappers are mapped.
+tools/build-kernel.sh	$rustup_home/settings.toml	Selected sealed tool-root path; tracked selector and wrappers are mapped.
+tools/build-kernel.sh	$rustup_home/toolchains/$name	Selected sealed tool-root path; tracked selector and wrappers are mapped.
+tools/build-kernel.sh	$toolchain/bin/rustc	Selected sealed tool-root path; tracked selector and wrappers are mapped.
+tools/build-kernel.sh	$toolchain/lib/rustlib	Selected sealed tool-root path; tracked selector and wrappers are mapped.
+tools/builder-guest.sh	$folder/builder_guest.py	Generated run, build, or guest-staging path; not a checkout file.
+tools/fetch-kernel.sh	$SITE/$TARBALL	Pinned source URL, not a checkout file.
+tools/fetch-kernel.sh	$TREE/.git	Kernel source or build output; tracked configuration and staging inputs are mapped separately.
 tools/fetch-toolroot.py	spec = importlib.util.spec_from_file_location(name, HERE / filename)	Dynamic import target is selected from mapped tool files by the caller.
-tools/instance/base.sh	../../downloads/$INSTANCE_IMAGE_DIR/$WL_INSTANCE_IMAGE	Pinned image download cache, outside the checkout.
+tools/guest-qemu-utils.sh	$WL_TOOLROOT_SELECTED/host-run/MANIFEST	Selected sealed tool-root file outside the checkout.
 tools/instance/boot.sh	$OUT/*	Generated run, build, or guest-staging path; not a checkout file.
-tools/instance/boot.sh	$_kt_wl/local/*	Repository local runtime storage; not a checkout source.
-tools/instance/debian/image-kernel.sh	$_out/*	Generated run, build, or guest-staging path; not a checkout file.
-tools/instance/debian/image-kernel.sh	$new/*	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/boot.sh	$OUT/arch/x86/boot/bzImage	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/boot.sh	$_kt_wl/local/tmp	Repository local runtime storage; not a checkout source.
+tools/instance/debian/image-kernel.sh	$_out/$RECORD	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/debian/image-kernel.sh	$_out/$_rel	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/debian/image-kernel.sh	$_out/arch/x86/boot/bzImage	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/debian/image-kernel.sh	$_out/initrd.img	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/debian/image-kernel.sh	$new/$RECORD	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/debian/image-kernel.sh	$new/arch/x86/boot	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/debian/image-kernel.sh	$new/arch/x86/boot/bzImage	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/debian/image-kernel.sh	$new/initrd.img	Generated run, build, or guest-staging path; not a checkout file.
 tools/instance/debian/image-kernel.sh	$work/*	Generated run, build, or guest-staging path; not a checkout file.
 tools/instance/debian/image-kernel.sh	kernel/take.XXXXXXXX	Temporary kernel output generated at runtime.
 tools/instance/fetch-image.sh	$SCRATCH/*	Generated run, build, or guest-staging path; not a checkout file.
-tools/instance/fetch-image.sh	$WL_INSTANCE_SITE/*	Pinned source URL, not a checkout file.
-tools/instance/guest-lines.sh	$guest_root/*	Generated run, build, or guest-staging path; not a checkout file.
-tools/instance/guest-lines.sh	$guest_run/*	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/fetch-image.sh	$WL_INSTANCE_SITE/$WL_INSTANCE_IMAGE	Pinned source URL, not a checkout file.
+tools/instance/fetch-image.sh	$WL_INSTANCE_SITE/SHA512SUMS	Pinned source URL, not a checkout file.
+tools/instance/guest-lines.sh	$guest_root/$guest_base	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/guest-lines.sh	$guest_run/reasons	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/guest-lines.sh	$guest_run/results	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/guest-lines.sh	$guest_run/serial.log	Generated run, build, or guest-staging path; not a checkout file.
 tools/instance/mk-modules.sh	$OUT/*	Generated run, build, or guest-staging path; not a checkout file.
-tools/instance/mk-modules.sh	$STAGE/*	Generated run, build, or guest-staging path; not a checkout file.
-tools/instance/mk-modules.sh	$TREE/*	Kernel source or build output; tracked configuration and staging inputs are mapped separately.
-tools/instance/mk-modules.sh	$_kt_wl/local/*	Repository local runtime storage; not a checkout source.
+tools/instance/mk-modules.sh	$OUT/include/config/kernel.release	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/mk-modules.sh	$STAGE/lib/modules/$RELEASE	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/mk-modules.sh	$TREE/kernel	Kernel source or build output; tracked configuration and staging inputs are mapped separately.
+tools/instance/mk-modules.sh	$TREE/kernel/$mod_dir	Kernel source or build output; tracked configuration and staging inputs are mapped separately.
+tools/instance/mk-modules.sh	$TREE/kernel/$module	Kernel source or build output; tracked configuration and staging inputs are mapped separately.
+tools/instance/mk-modules.sh	$TREE/modules.order	Kernel source or build output; tracked configuration and staging inputs are mapped separately.
+tools/instance/mk-modules.sh	$_kt_wl/local/tmp	Repository local runtime storage; not a checkout source.
 tools/instance/mk-modules.sh	kernel/$module	Module output generated by the kernel build.
 tools/instance/mk-seed.sh	$INSTANCE_SCRATCH/*	Generated run, build, or guest-staging path; not a checkout file.
-tools/instance/mk-seed.sh	$INSTANCE_SEED/*	Selected seed directory; tracked files are mapped through base.sh.
+tools/instance/mk-seed.sh	$INSTANCE_SEED/network-config	Selected seed directory; tracked files are mapped through base.sh.
+tools/instance/mk-seed.sh	$INSTANCE_SEED/user-data	Selected seed directory; tracked files are mapped through base.sh.
 tools/instance/mk-seed.sh	$OUT/*	Generated run, build, or guest-staging path; not a checkout file.
 tools/instance/mk-seed.sh	$STAGE/*	Generated run, build, or guest-staging path; not a checkout file.
-tools/instance/payloads/desktop/run.sh	$WAY_RESULTS/*	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/payloads/desktop/run.sh	$WAY_RESULTS/apt-install.log	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/payloads/desktop/run.sh	$WAY_RESULTS/packages.txt	Generated run, build, or guest-staging path; not a checkout file.
 tools/instance/prepare.sh	$INSTANCE_SCRATCH/*	Generated run, build, or guest-staging path; not a checkout file.
 tools/instance/prepare.sh	$OUT/*	Generated run, build, or guest-staging path; not a checkout file.
 tools/instance/prepare.sh	$RUN/*	Generated run, build, or guest-staging path; not a checkout file.
-tools/instance/prepare.sh	$_kt_wl/local/*	Repository local runtime storage; not a checkout source.
+tools/instance/prepare.sh	$_kt_wl/local/tmp	Repository local runtime storage; not a checkout source.
 tools/instance/run-instance.sh	$DISKS/*	Generated run, build, or guest-staging path; not a checkout file.
-tools/instance/run-instance.sh	$ID/*	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/run-instance.sh	$DISKS/payload/$name	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/run-instance.sh	$DISKS/payload/.way-apt-keyring.py	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/run-instance.sh	$DISKS/payload/.way-apt-snapshot.sh	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/run-instance.sh	$DISKS/payload/.way-archive	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/run-instance.sh	$DISKS/payload/.way-base	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/run-instance.sh	$DISKS/payload/.way-run.sh	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/run-instance.sh	$DISKS/payload/run.sh	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/run-instance.sh	$ID/disk.qcow2	Generated run, build, or guest-staging path; not a checkout file.
 tools/instance/run-instance.sh	$INSTANCE_SCRATCH/*	Generated run, build, or guest-staging path; not a checkout file.
 tools/instance/run-instance.sh	$KERNEL_OUT/*	Kernel source or build output; tracked configuration and staging inputs are mapped separately.
+tools/instance/run-instance.sh	$KERNEL_OUT/arch/x86/boot/bzImage	Kernel source or build output; tracked configuration and staging inputs are mapped separately.
 tools/instance/run-instance.sh	$OUT/*	Generated run, build, or guest-staging path; not a checkout file.
-tools/instance/run-instance.sh	$PAYLOAD/*	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/run-instance.sh	$PAYLOAD/bases	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/run-instance.sh	$PAYLOAD/run.sh	Generated run, build, or guest-staging path; not a checkout file.
 tools/instance/run-instance.sh	$RUN/*	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/run-instance.sh	$RUN/results/.way-archive-unpinned	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/run-instance.sh	$RUN/results/archive-indexes.txt	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/run-instance.sh	$RUN/results/lost	Generated run, build, or guest-staging path; not a checkout file.
+tools/instance/run-instance.sh	$RUN/screenshots/$name.png	Generated run, build, or guest-staging path; not a checkout file.
 tools/instance/screenshot.sh	$PWD/$FILE	Screenshot output path from the caller, not a checkout input.
 tools/judge-boot.sh	$work/*	Generated run, build, or guest-staging path; not a checkout file.
 tools/judge-log.sh	$work/*	Generated run, build, or guest-staging path; not a checkout file.
-tools/kernel-guest-verify.sh	$out/*	Generated run, build, or guest-staging path; not a checkout file.
+tools/kernel-guest-verify.sh	$out/.way-guest-built	Generated run, build, or guest-staging path; not a checkout file.
+tools/kernel-guest-verify.sh	$out/.way-guest-manifest	Generated run, build, or guest-staging path; not a checkout file.
+tools/kernel-guest-verify.sh	$out/.way-image-kernel	Generated run, build, or guest-staging path; not a checkout file.
 tools/kernel-guest-verify.sh	$work/*	Generated run, build, or guest-staging path; not a checkout file.
-tools/kernel-out.sh	$WL_KERNEL_OUT/*	Kernel source or build output; tracked configuration and staging inputs are mapped separately.
-tools/kernel-out.sh	$_kt_wl/local/*	Repository local runtime storage; not a checkout source.
+tools/kernel-out.sh	$WL_KERNEL_OUT/arch/x86/boot/bzImage	Kernel source or build output; tracked configuration and staging inputs are mapped separately.
+tools/kernel-out.sh	$_kt_wl/local/tmp	Repository local runtime storage; not a checkout source.
 tools/kernel-variant.sh	$(WL_KERNEL_SRC=$src sh "$builder" --scope)	Selected builder script comes from the mapped build-kernel entry.
-tools/kernel-variant.sh	$XDG_RUNTIME_DIR/*	User session bus socket outside the checkout.
-tools/kernel-variant.sh	$_kt_wl/local/*	Repository local runtime storage; not a checkout source.
-tools/kernel-variant.sh	$out/*	Generated kernel build output, not a checkout input.
+tools/kernel-variant.sh	$XDG_RUNTIME_DIR/bus	User session bus socket outside the checkout.
+tools/kernel-variant.sh	$_kt_wl/local/tmp	Repository local runtime storage; not a checkout source.
+tools/kernel-variant.sh	$out/.way-fragments	Generated kernel build output, not a checkout input.
+tools/kernel-variant.sh	$out/.way-stamp	Generated kernel build output, not a checkout input.
+tools/kernel-variant.sh	$out/arch/x86/boot/bzImage	Generated kernel build output, not a checkout input.
 tools/kernel-variant.sh	$repo/tools/build-kernel.sh	Exact builder script is already mapped.
-tools/kernel-variant.sh	$src/*	Selected external kernel source tree, not a tracked runner helper.
+tools/kernel-variant.sh	$src/Makefile	Selected external kernel source tree, not a tracked runner helper.
 tools/mk-initramfs.sh	$(sh "$CC_WRAPPER" --way-resolve && echo .)	Compiler wrapper is selected by mapped toolroot-select.sh and tools/toolroot-bin/cc.
 tools/mk-initramfs.sh	$STAGE/*	Generated run, build, or guest-staging path; not a checkout file.
-tools/mk-initramfs.sh	$WL_TOOLROOT_SELECTED/*	Selected sealed tool-root path; tracked selector and wrappers are mapped.
-tools/mk-initramfs.sh	$_kt_wl/local/*	Repository local runtime storage; not a checkout source.
+tools/mk-initramfs.sh	$STAGE/bin/busybox	Generated run, build, or guest-staging path; not a checkout file.
+tools/mk-initramfs.sh	$STAGE/lib/modules	Generated run, build, or guest-staging path; not a checkout file.
+tools/mk-initramfs.sh	$STAGE/lib/modules/	Generated run, build, or guest-staging path; not a checkout file.
+tools/mk-initramfs.sh	$STAGE/way/	Generated run, build, or guest-staging path; not a checkout file.
+tools/mk-initramfs.sh	$WL_TOOLROOT_SELECTED/usr/bin/busybox	Selected sealed tool-root path; tracked selector and wrappers are mapped.
+tools/mk-initramfs.sh	$_kt_wl/local/tmp	Repository local runtime storage; not a checkout source.
+tools/release/guest-step-run.sh	$candidate/arch/x86/boot/bzImage	Generated release builder payload, result or kernel output, not a checkout source.
+tools/release/guest-step-run.sh	$folder/guest.log	Generated release builder payload, result or kernel output, not a checkout source.
+tools/release/guest-step-run.sh	$folder/in	Generated release builder payload, result or kernel output, not a checkout source.
+tools/release/guest-step-run.sh	$folder/keys	Generated release builder payload, result or kernel output, not a checkout source.
+tools/release/guest-step-run.sh	$folder/keys/.	Generated release builder payload, result or kernel output, not a checkout source.
+tools/release/guest-step-run.sh	$folder/out	Generated release builder payload, result or kernel output, not a checkout source.
+tools/release/guest-step-run.sh	$folder/payload	Generated release builder payload, result or kernel output, not a checkout source.
+tools/release/guest-step-run.sh	$folder/steps.log	Generated release builder payload, result or kernel output, not a checkout source.
+tools/release/guest-step-run.sh	$folder/steps.sh	Generated release builder payload, result or kernel output, not a checkout source.
+tools/release/guest-step-run.sh	$folder/tools.tsv	Generated release builder payload, result or kernel output, not a checkout source.
+tools/release/guest-step-run.sh	$kernel/.way-image-kernel	Generated release builder payload, result or kernel output, not a checkout source.
+tools/release/guest-step-run.sh	$kernel/arch/x86/boot/bzImage	Generated release builder payload, result or kernel output, not a checkout source.
+tools/release/guest-step-run.sh	$payload/bases	Generated release builder payload, result or kernel output, not a checkout source.
+tools/release/guest-step-run.sh	$payload/in	Generated release builder payload, result or kernel output, not a checkout source.
+tools/release/guest-step-run.sh	$payload/keys	Generated release builder payload, result or kernel output, not a checkout source.
+tools/release/guest-step-run.sh	$payload/keys-back	Generated release builder payload, result or kernel output, not a checkout source.
+tools/release/guest-step-run.sh	$payload/keys/	Generated release builder payload, result or kernel output, not a checkout source.
+tools/release/guest-step-run.sh	$payload/name	Generated release builder payload, result or kernel output, not a checkout source.
+tools/release/guest-step-run.sh	$payload/out-on-disk	Generated release builder payload, result or kernel output, not a checkout source.
+tools/release/guest-step-run.sh	$payload/qemu-utils.version	Generated release builder payload, result or kernel output, not a checkout source.
+tools/release/guest-step-run.sh	$payload/run.sh	Generated release builder payload, result or kernel output, not a checkout source.
+tools/release/guest-step-run.sh	$payload/steps.sh	Generated release builder payload, result or kernel output, not a checkout source.
+tools/release/guest-step-run.sh	$payload/tree.tar	Generated release builder payload, result or kernel output, not a checkout source.
+tools/release/guest-step-run.sh	$results/out	Generated release builder payload, result or kernel output, not a checkout source.
+tools/release/guest-step-run.sh	$results/out.sha256	Generated release builder payload, result or kernel output, not a checkout source.
+tools/release/guest-step-run.sh	$results/steps.log	Generated release builder payload, result or kernel output, not a checkout source.
+tools/release/guest-step-run.sh	$results/tools.tsv	Generated release builder payload, result or kernel output, not a checkout source.
+tools/release/guest-step-run.sh	kernel/.way-image-kernel	Generated release builder payload, result or kernel output, not a checkout source.
+tools/release/guest-step-run.sh	kernel/arch/x86/boot/bzImage	Generated release builder payload, result or kernel output, not a checkout source.
 tools/run-vm.sh	$OUT/*	Generated run, build, or guest-staging path; not a checkout file.
+tools/run-vm.sh	$OUT/arch/x86/boot/bzImage	Generated run, build, or guest-staging path; not a checkout file.
 tools/run-vm.sh	$RUN/*	Generated run, build, or guest-staging path; not a checkout file.
-tools/run-vm.sh	$_kt_wl/local/*	Repository local runtime storage; not a checkout source.
-tools/run-vm.sh	$run/*	Generated run, build, or guest-staging path; not a checkout file.
-tools/toolroot-bin/cc	$here/../..	Fixed root locator in a tool-root wrapper, not a file input.
+tools/run-vm.sh	$RUN/tpm/sock	Generated run, build, or guest-staging path; not a checkout file.
+tools/run-vm.sh	$_kt_wl/local/tmp	Repository local runtime storage; not a checkout source.
+tools/run-vm.sh	$run/console	Generated run, build, or guest-staging path; not a checkout file.
+tools/run-vm.sh	$run/statuses	Generated run, build, or guest-staging path; not a checkout file.
+tools/run-vm.sh	$run/tpm	Generated run, build, or guest-staging path; not a checkout file.
+tools/run-vm.sh	$run/tpm/sock	Generated run, build, or guest-staging path; not a checkout file.
 tools/toolroot-bin/toolroot-jail.py	kernel/rustc	Relative wrapper mapped as tools/toolroot-bin/kernel/rustc.
-tools/toolroot-run.sh	$WL_TOOLROOT_SELECTED/*	Selected sealed tool-root path; tracked selector and wrappers are mapped.
-tools/toolroot-run.sh	$toolroot_run_root/*	Selected sealed tool-root path; tracked selector and wrappers are mapped.
-tools/toolroot-run.sh	$toolroot_run_section/*	Selected sealed tool-root path; tracked selector and wrappers are mapped.
+tools/toolroot-closure.py	spec = importlib.util.spec_from_file_location('toolroot_args', path)	Dynamic import target is selected from mapped tool-root helpers.
+tools/toolroot-run.sh	$WL_TOOLROOT_SELECTED/$toolroot_run_section	Selected sealed tool-root path; tracked selector and wrappers are mapped.
+tools/toolroot-run.sh	$WL_TOOLROOT_SELECTED/$toolroot_run_section/MANIFEST	Selected sealed tool-root path; tracked selector and wrappers are mapped.
+tools/toolroot-run.sh	$WL_TOOLROOT_SELECTED/etc/mtools.conf	Selected sealed tool-root path; tracked selector and wrappers are mapped.
+tools/toolroot-run.sh	$toolroot_run_root/$2	Selected sealed tool-root path; tracked selector and wrappers are mapped.
+tools/toolroot-run.sh	$toolroot_run_root/$toolroot_run_one	Selected sealed tool-root path; tracked selector and wrappers are mapped.
+tools/toolroot-run.sh	$toolroot_run_root/usr/lib/locale	Selected sealed tool-root path; tracked selector and wrappers are mapped.
+tools/toolroot-run.sh	$toolroot_run_root/usr/lib/x86_64-linux-gnu	Selected sealed tool-root path; tracked selector and wrappers are mapped.
+tools/toolroot-run.sh	$toolroot_run_root/usr/lib/x86_64-linux-gnu/gconv	Selected sealed tool-root path; tracked selector and wrappers are mapped.
+tools/toolroot-run.sh	$toolroot_run_root/usr/lib64/ld-linux-x86-64.so.2	Selected sealed tool-root path; tracked selector and wrappers are mapped.
+tools/toolroot-run.sh	$toolroot_run_section/MANIFEST	Selected sealed tool-root path; tracked selector and wrappers are mapped.
 tools/toolroot-run.sh	./$toolroot_run_p	Selected program inside the sealed tool root.
 tools/toolroot-select.sh	$(toolroot_library host-run/usr/lib/python3.13/lib-dynload "host-run python3.13 lib-dynload" && echo .)	Selected library inside the sealed tool root, outside the checkout.
 tools/toolroot-select.sh	$(toolroot_program host-run/usr/bin/python3.13 "host-run python3.13" && echo .)	Selected program inside the sealed tool root, outside the checkout.
-tools/toolroot-select.sh	$WL_TOOLROOT_SELECTED/*	Selected sealed tool-root path; tracked selector and wrappers are mapped.
-tools/toolroot-select.sh	$toolroot_py_ddir/*	Selected sealed tool-root path; tracked selector and wrappers are mapped.
-tools/toolroot-select.sh	$toolroot_py_hphys/*	Selected sealed tool-root path; tracked selector and wrappers are mapped.
-tools/toolroot-select.sh	$toolroot_root/*	Selected sealed tool-root path; tracked selector and wrappers are mapped.
+tools/toolroot-select.sh	$WL_TOOLROOT_SELECTED/etc/mtools.conf	Selected sealed tool-root path; tracked selector and wrappers are mapped.
+tools/toolroot-select.sh	$WL_TOOLROOT_SELECTED/host-loader/usr/lib/x86_64-linux-gnu/gconv	Selected sealed tool-root path; tracked selector and wrappers are mapped.
+tools/toolroot-select.sh	$toolroot_py_ddir/_bz2.cpython-313-x86_64-linux-gnu.so	Selected sealed tool-root path; tracked selector and wrappers are mapped.
+tools/toolroot-select.sh	$toolroot_py_ddir/_ctypes.cpython-313-x86_64-linux-gnu.so	Selected sealed tool-root path; tracked selector and wrappers are mapped.
+tools/toolroot-select.sh	$toolroot_py_ddir/_lzma.cpython-313-x86_64-linux-gnu.so	Selected sealed tool-root path; tracked selector and wrappers are mapped.
+tools/toolroot-select.sh	$toolroot_py_hphys/MANIFEST	Selected sealed tool-root path; tracked selector and wrappers are mapped.
+tools/toolroot-select.sh	$toolroot_root/host-loader/SEALED	Selected sealed tool-root path; tracked selector and wrappers are mapped.
+tools/toolroot-select.sh	$toolroot_root/host-loader/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2	Selected sealed tool-root path; tracked selector and wrappers are mapped.
+tools/toolroot-select.sh	$toolroot_root/usr/bin	Selected sealed tool-root path; tracked selector and wrappers are mapped.
+tools/toolroot-select.sh	$toolroot_root/usr/bin/busybox	Selected sealed tool-root path; tracked selector and wrappers are mapped.
 tools/toolroot_select.py	spec = importlib.util.spec_from_file_location('builder_guest', path)	Dynamic import target is selected from mapped tool files by the caller.

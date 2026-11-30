@@ -29,12 +29,18 @@ specific referenced files recursively. Every tracked file in the folder of a rea
 also counts as a shared input. This includes `tools/instance/`, `tools/instance/guest/`,
 `tools/instance/debian/`, `tools/guest/`, and other reached folders. Documentation (`*.md`)
 does not enter through this folder rule. The top-level `tools/` folder has many unrelated
-tools, so only derived paths count there. The same applies to `tools/release/`, reached via
-`readback.py` importing only `ext4.py`, and `tests/way-hook/`, reached through the staged
-`compare-off.py`: only their specifically referenced files count. Folder siblings count as
+tools, so only derived paths count there. The same applies to `tools/release/`, where
+`readback.py` imports `ext4.py` and the Secure Boot builder calls the guest-step scripts,
+and `tests/way-hook/`, reached through the staged `compare-off.py`: only their specifically
+referenced files count. Folder siblings count as
 inputs elsewhere; their own dependencies are scanned when a specific reference reaches them.
-Files copied into a guest are host inputs as bytes;
-paths they use only at guest runtime do not extend the host input scan.
+Files copied into a guest are host inputs as bytes; paths they use only at guest runtime do
+not extend the host input scan.
+
+The map also parses `kernel/variants.conf` for variants selected by cross-suite harnesses
+and the test scripts they call. It includes each variant's config fragments, all tracked
+files in its `+module` folders, and its `@builder` script. Builder references are scanned
+recursively. A change to any of these inputs requires the cross-suite guest reruns.
 
 The derived paths are checked against `tests/way-tools/runner-reruns-paths.txt`. A new input
 fails the host tools suite until the manifest is regenerated and reviewed:
@@ -47,10 +53,14 @@ python3 -I -B tests/way-tools/runner-reruns.py --check
 The scan includes relative paths, Python import and path construction, and command
 substitutions even inside `echo`, `printf`, `fail`, or `die`. An unresolved path-like token
 fails `--check` until it is mapped or has a source-specific reason in the tracked
-`runner-reruns-exclusions.tsv`. Wildcard exclusions may cover runtime, build, local or scratch
-subtrees; checkout-root and source-folder variables need exact path exclusions. The scan
-covers the path forms used by this tree and plausible refactors; deliberately obfuscated
-references remain a limit. A change to a cross-suite
+`runner-reruns-exclusions.tsv`. Wildcard exclusions are allowed only under these generated
+run, build, and scratch variables: `DISKS`, `INSTANCE_SCRATCH`, `KERNEL_OUT`, `OUT`, `RUN`,
+`SCRATCH`, `STAGE`, `TMPDIR`, `WL_KERNEL_GUEST_BOOT`, `WL_KERNEL_OUT`, `check`, `payload`,
+`results`, `scratch`, and `work`. Other variables require an exact token. The checker
+normalizes `${name}` to `$name`, refuses wildcards in the first path segment and any token
+containing `..`, and matches each path segment separately, so `*` cannot cover `/`.
+The scan covers the path forms used by this tree and plausible refactors; deliberately
+obfuscated references remain a limit. A change to a cross-suite
 harness requires its owning guest suite. Print the rerun list for a change:
 
 ```sh

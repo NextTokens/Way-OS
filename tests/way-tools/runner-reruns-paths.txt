@@ -1,5 +1,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Checked runner inputs; regenerate with: python3 -I -B tests/way-tools/runner-reruns.py --write-manifest
+image/kernel.config
+image/secureboot/boot-entries.sh
+image/secureboot/boot.sh
+image/secureboot/build-debian.sh
+image/secureboot/build-kernel.sh
+image/secureboot/build.sh
+image/secureboot/debian-loader.sh
+image/secureboot/disk.py
+image/secureboot/fixed-time.c
+image/secureboot/guest-signed.py
+image/secureboot/kernel.config
+image/secureboot/keys.sh
+image/secureboot/module-signer.sh
+image/secureboot/prepare.sh
 kernel/base.env
 kernel/configs/instance.config
 kernel/configs/product-test-options.tsv
@@ -87,7 +101,20 @@ kernel/series/0063-apparmor-fall-back-to-vmalloc-for-the-remaining-prof.patch
 kernel/series/0064-apparmor-fall-back-to-vmalloc-for-the-strings-the-po.patch
 kernel/series/0065-apparmor-keep-owned-copies-of-the-rename-and-attach-.patch
 kernel/variants.conf
+tests/way-audit/run.sh
+tests/way-consent/run.sh
+tests/way-decide/guest/Kbuild
+tests/way-decide/guest/decide.c
+tests/way-decide/guest/decide_probe.c
 tests/way-hook/compare-off.py
+tests/way-lsm/run.sh
+tests/way-phrase/protocol-run.sh
+tests/way-phrase/unavailable-run.sh
+tests/way-redteam/kernel.config
+tests/way-store/build.sh
+tests/way-tools/late-warn/Kbuild
+tests/way-tools/late-warn/late_warn.c
+tests/way-w1/build.sh
 tools/build-kernel-guest.sh
 tools/build-kernel.sh
 tools/builder-guest.sh
@@ -98,6 +125,7 @@ tools/fetch-kernel.sh
 tools/fetch-toolroot.py
 tools/fetch-toolroot.sh
 tools/guest-qemu-img.sh
+tools/guest-qemu-utils.sh
 tools/guest/build-kernel.sh
 tools/guest/handover.c
 tools/guest/init
@@ -152,6 +180,8 @@ tools/py313/compression/__init__.py
 tools/py313/compression/zstd.py
 tools/readback.py
 tools/release/ext4.py
+tools/release/guest-step-run.sh
+tools/release/guest-step.sh
 tools/run-reasons.sh
 tools/run-session.py
 tools/run-session.sh
@@ -178,6 +208,8 @@ tools/toolroot-bin/toolroot-args.py
 tools/toolroot-bin/toolroot-jail.py
 tools/toolroot-bin/toolroot-mke2fs.py
 tools/toolroot-bin/x86_64-linux-gnu-gcc
+tools/toolroot-closure.py
+tools/toolroot-closure.sh
 tools/toolroot-packages.list
 tools/toolroot-path.sh
 tools/toolroot-run.sh

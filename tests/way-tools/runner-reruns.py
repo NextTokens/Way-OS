@@ -6,7 +6,6 @@ Usage: python3 -I -B tests/way-tools/runner-reruns.py --check|--list|--write-man
 BASE..TIP means git diff BASE TIP. The range prints one guest suite per line.
 """
 import ast
-import fnmatch
 import importlib.util
 import os
 import re
@@ -48,10 +47,26 @@ PY_SAME_FILE = re.compile(r"\bwith_name\(\s*['\"]([^'\"]+)['\"]\s*\)")
 PY_PARENT_FILE = re.compile(r"\bparent\s*/\s*['\"]([^'\"]+)['\"]")
 SUBSTITUTION = re.compile(r'\$\(([^()]*)\)|`([^`]*)`')
 KNOWN_VARIABLES = {'WL', 'root', 'HERE', 'here', 'RUN_TOOLS'}
-# These variables can name the checkout root or a source folder. A wildcard
-# exclusion under them could hide a newly sourced runner helper.
-SOURCE_ROOT_VARIABLES = ('$_kt_wl/', '$repo/', '$script_dir/', '$PWD/',
-                         '$WL/', '$root/', '$HERE/', '$here/', '$RUN_TOOLS/')
+# Wildcards are valid only beneath these generated run, build and scratch roots.
+RUNTIME_OUTPUT_VARS = frozenset({
+    'DISKS', 'INSTANCE_SCRATCH', 'KERNEL_OUT', 'OUT', 'RUN', 'SCRATCH', 'STAGE',
+    'TMPDIR', 'WL_KERNEL_GUEST_BOOT', 'WL_KERNEL_OUT', 'check', 'payload',
+    'results', 'scratch', 'work',
+})
+# Fixed root locators and the pinned image cache are outside checkout inputs.
+# They cannot use exclusions because traversal tokens are refused there.
+NON_INPUT_REFS = {
+    ('tools/build-kernel.sh', '$script_dir/..'),
+    ('tools/instance/base.sh', '../../downloads/$INSTANCE_IMAGE_DIR/$WL_INSTANCE_IMAGE'),
+    ('tools/toolroot-bin/cc', '$here/../..'),
+    ('tools/toolroot-bin/openssl', '$here/../..'),
+    ('tools/toolroot-closure.sh', '$here/..'),
+    ('tools/release/guest-step-run.sh', '../out.sha256'),
+}
+BRACED_VARIABLE = re.compile(r'\$\{([A-Za-z_]\w*)\}')
+VARIANT_CALL = re.compile(r'\bkernel_out\s+(?P<arg>"[^"\n]+"|\'[^\'\n]+\'|[^\s;]+)')
+VARIANT_BUILDER_CALL = re.compile(r'kernel-variant\.sh["\']?\s+([A-Za-z][\w-]*)')
+TEST_SCRIPT_REF = re.compile(r'(?<![\w./])(tests/way-[\w-]+/[\w/-]+\.(?:sh|py))')
 SCRIPT_SUFFIXES = {'.sh', '.py', '.c', '.h'}
 SCRIPT_NAMES = {'init', 'way-payload', 'user-data', 'network-config'}
 CROSS_KINDS = {'same-names', 'walk', 'instance-rename', 'signed'}
@@ -132,6 +147,77 @@ def inventory(tree):
     return found
 
 
+def variant_inputs(tree, harnesses):
+    """Rules inputs for variants selected by cross-suite harnesses and their scripts."""
+    registry = 'kernel/variants.conf'
+    if registry not in tree.files:
+        return set(), set()
+    scripts, todo, wanted, selectors, edges = set(), list(harnesses), set(), set(), {}
+    while todo:
+        source = todo.pop()
+        if source in scripts or source not in tree.files:
+            continue
+        scripts.add(source)
+        lines = [line for line in tree.read(source).splitlines() if not line.lstrip().startswith('#')]
+        body = '\n'.join(lines)
+        calls = list(VARIANT_CALL.finditer(body))
+        builder_calls = VARIANT_BUILDER_CALL.findall(body)
+        if calls or builder_calls:
+            selectors.add(source)
+        for match in calls:
+            argument = match.group('arg').strip('"\'')
+            if argument in ('$VARIANT', '${VARIANT}'):
+                choices = set(re.findall(r'\bVARIANT=([A-Za-z][\w-]*)', body))
+                if not choices:
+                    raise ValueError(f'{source}: unresolved kernel variant variable')
+                wanted.update(choices)
+            elif argument.startswith('$'):
+                raise ValueError(f'{source}: unresolved kernel variant argument {argument}')
+            else:
+                wanted.add(argument)
+        wanted.update(builder_calls)
+        edges[source] = {ref for ref in TEST_SCRIPT_REF.findall(body) if ref in tree.files}
+        todo.extend(edges[source])
+    selector_inputs = set(selectors)
+    while True:
+        parents = {source for source, refs in edges.items() if refs & selector_inputs}
+        if parents <= selector_inputs:
+            break
+        selector_inputs.update(parents)
+    rules = {}
+    for number, line in enumerate(tree.read(registry).splitlines(), 1):
+        words = line.split('#', 1)[0].split()
+        if not words:
+            continue
+        if len(words) < 2 or words[0] in rules:
+            raise ValueError(f'{registry}:{number}: invalid or duplicate variant')
+        rules[words[0]] = words[1:]
+    found, builders = {registry}, set()
+    for name in sorted(wanted):
+        if name not in rules:
+            raise ValueError(f'{registry}: harness selects unknown variant {name}')
+        if 'kernel/configs/way-dev.config' not in tree.files:
+            raise ValueError(f'{registry}: missing base fragment kernel/configs/way-dev.config')
+        found.add('kernel/configs/way-dev.config')
+        for word in rules[name]:
+            if word.startswith('@'):
+                path = word[1:]
+                builders.add(path)
+            elif word.startswith('+'):
+                path = word[1:]
+                children = tree.children(path)
+                if not children:
+                    raise ValueError(f'{registry}: {name} has empty module folder {path}')
+                found.update(children)
+                continue
+            else:
+                path = word
+            if path not in tree.files:
+                raise ValueError(f'{registry}: {name} has missing input {path}')
+            found.add(path)
+    return found | selector_inputs, builders
+
+
 def references(tree, source):
     """Static repository path references in a file reached from a runner."""
     path = Path(source)
@@ -140,7 +226,7 @@ def references(tree, source):
         return []
     # The host copies these bytes into the guest; their guest-runtime paths are not
     # paths the host runner opens from this checkout.
-    if source.startswith(('tools/guest/', 'tools/instance/guest/', 'tools/instance/debian/seed/')):
+    if source.startswith(('tools/guest/', 'tools/instance/guest/', 'tools/instance/debian/seed/')) or source == 'tools/release/guest-step.sh':
         return []
     found = []
     hidden = set()
@@ -203,7 +289,10 @@ def references(tree, source):
             # HERE and RUN_TOOLS establish aliases; they do not read the whole directory.
             if re.match(r'^(?:HERE|RUN_TOOLS)=', line) and relative in ('tools', 'tools/instance'):
                 continue
-            if any(c in relative for c in ('$', '*', '{', '}')) or '/..' in relative:
+            if relative.endswith('/*') and not any(c in relative for c in ('$', '{', '}')):
+                children = tuple(tree.children(relative[:-2]))
+                found.append((number, raw, children or None))
+            elif any(c in relative for c in ('$', '*', '{', '}')) or '/..' in relative:
                 found.append((number, raw, None))
             elif relative in tree.files:
                 found.append((number, raw, (relative,)))
@@ -258,12 +347,17 @@ def references(tree, source):
             if 'spec_from_file_location(' in line or 'importlib.import_module(' in line:
                 if not any(n == number and resolved for n, _, resolved in found):
                     found.append((number, line, None))
-    return found
+    return [(number, raw, resolved) for number, raw, resolved in found
+            if (source, raw) not in NON_INPUT_REFS]
 
 
 def shared_paths(tree):
     """Derived transitive closure and references that need explicit classification."""
     found, scanned, unclassified, todo = set(), set(), set(), list(ENTRY_PATHS)
+    harnesses = inventory(tree)
+    variant_files, variant_builders = variant_inputs(tree, harnesses)
+    found.update(variant_files - set(harnesses))
+    todo.extend(variant_builders)
     while todo:
         path = todo.pop()
         if path in scanned:
@@ -292,6 +386,23 @@ def declared_paths(tree):
     return {line for line in tree.read(MANIFEST).splitlines() if line and not line.startswith('#')}
 
 
+def normalise_token(token):
+    return BRACED_VARIABLE.sub(lambda match: '$' + match.group(1), token)
+
+
+def exclusion_matches(raw, pattern):
+    raw, pattern = normalise_token(raw), normalise_token(pattern)
+    if '..' in raw or '..' in pattern:
+        return False
+    parts, rule = raw.split('/'), pattern.split('/')
+    def segment_matches(part, item):
+        expression = ''.join('.*' if char == '*' else '.' if char == '?'
+                             else re.escape(char) for char in item)
+        return re.fullmatch(expression, part) is not None
+    return len(parts) == len(rule) and all(segment_matches(part, item)
+                                           for part, item in zip(parts, rule))
+
+
 def exclusions(tree):
     if EXCLUSIONS not in tree.files:
         return {}
@@ -302,12 +413,17 @@ def exclusions(tree):
         parts = line.split('\t')
         if len(parts) != 3 or not all(parts):
             raise ValueError(f'{EXCLUSIONS}:{number}: expected source<TAB>reference<TAB>reason')
-        key = (parts[0], parts[1])
+        pattern = normalise_token(parts[1])
+        segments = pattern.split('/')
+        if '..' in pattern or any(char in segments[0] for char in '*?'):
+            raise ValueError(f'{EXCLUSIONS}:{number}: unsafe exclusion path {parts[1]}')
+        if any(char in pattern for char in '*?'):
+            variable = segments[0][1:] if segments[0].startswith('$') else ''
+            if variable not in RUNTIME_OUTPUT_VARS:
+                raise ValueError(f'{EXCLUSIONS}:{number}: wildcard outside runtime output: {parts[1]}')
+        key = (parts[0], pattern)
         if key in rows:
             raise ValueError(f'{EXCLUSIONS}:{number}: duplicate {key}')
-        if '*' in parts[1] and parts[1].startswith(SOURCE_ROOT_VARIABLES):
-            if parts[1] != '$_kt_wl/local/*':
-                raise ValueError(f'{EXCLUSIONS}:{number}: wildcard exclusion under a source root: {parts[1]}')
         rows[key] = parts[2]
     return rows
 
@@ -319,14 +435,14 @@ def differences(tree, declared_shared=None, declared_harnesses=HARNESS_PATHS):
     allowed = exclusions(tree)
     problems = []
     def covered(source, raw):
-        return any(source == owner and fnmatch.fnmatchcase(raw, pattern)
+        return any(source == owner and exclusion_matches(raw, pattern)
                    for owner, pattern in allowed)
 
     for source, line, raw in sorted(unknown):
         if not covered(source, raw):
             problems.append(f'{source}:{line}: unclassified path-like reference {raw}')
     for source, pattern in sorted(allowed):
-        if not any(source == s and fnmatch.fnmatchcase(raw, pattern) for s, _, raw in unknown):
+        if not any(source == s and exclusion_matches(raw, pattern) for s, _, raw in unknown):
             problems.append(f'{EXCLUSIONS}: stale exclusion {source}: {pattern}')
     for path in sorted(shared - declared):
         problems.append(f'{path}: runner dependency has no rerun mapping')

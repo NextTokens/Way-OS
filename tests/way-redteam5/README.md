@@ -3,11 +3,15 @@
 Run from the outer repository with `sh tests/way-redteam5/run.sh MODE`, where
 MODE is `desktop`, `automation`, `image` or `regressions`. Run long commands detached and wait
 for them, as the project rules require. The runner exports the required runtime
-variables, checks disk use, creates a unique evidence folder under
-`local/tmp/way-coverage-image` by default, and acquires the heavy lane **once**.
+variables, checks disk use, and creates a unique evidence folder under
+`local/tmp/way-coverage-image` by default. Desktop, automation and image runs
+use an existing `flock lane-heavy.lock` ancestor or `WL_HEAVY_LANE=held` holder;
+otherwise they take `lane-heavy.lock` without waiting and refuse a busy lane.
+`WL_RT5_LANE_NOTE` names an optional lane note removed at the end of the run.
+Build the `sak` kernel **before** the desktop run, outside the lane. The kernel
+variant refuses a missing build inside the lane; it does not build one there.
 For an installed-image walk whose QMP socket path would exceed the UNIX limit,
-set `WL_RT5_SCRATCH` to a short directory inside the worktree. Do not wrap the
-runner in a second flock.
+set `WL_RT5_SCRATCH` to a short directory inside the worktree.
 Set `WL_KERNEL_SRC` to the kernel tree when it is outside this worktree.
 
 * `desktop`: prepared `way-prompt` guest, test-only `sak` kernel. A process

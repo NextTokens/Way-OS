@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import struct
 import time
 
 RUNTIME = Path('/run/user/1000')
@@ -15,6 +16,40 @@ assert os.getuid() == 1000
 setup = {}
 context = None
 commits = []
+
+
+def connected_daemon(bus, ibus):
+    # libibus reads this same file to find the bus. Its PID is only a claim;
+    # verify it against the peer of the connection serving this context.
+    address_file = Path(ibus.get_socket_path())
+    fields = {}
+    for line in address_file.read_text().splitlines():
+        if line.startswith('#') or '=' not in line:
+            continue
+        key, value = line.split('=', 1)
+        if key in ('IBUS_ADDRESS', 'IBUS_DAEMON_PID'):
+            if key in fields:
+                raise RuntimeError(f'duplicate {key} in IBus address file')
+            fields[key] = value
+    claimed = fields.get('IBUS_DAEMON_PID', '')
+    if not claimed.isdecimal() or int(claimed) <= 1:
+        raise RuntimeError('IBus address file has no valid daemon PID')
+    if not fields.get('IBUS_ADDRESS') or fields['IBUS_ADDRESS'] != ibus.get_address():
+        raise RuntimeError('IBus address file differs from the connected bus address')
+    connection = bus.get_connection()
+    if connection is None:
+        raise RuntimeError('connected IBus bus has no D-Bus connection')
+    fd = connection.get_stream().get_socket().get_fd()
+    with socket.socket(fileno=os.dup(fd)) as peer:
+        pid, uid, gid = struct.unpack('3i', peer.getsockopt(
+            socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i')))
+    if pid != int(claimed) or uid != os.getuid():
+        raise RuntimeError('IBus address file PID or owner differs from socket peer')
+    return {'daemon_pid': pid, 'daemon_peer_uid': uid, 'daemon_peer_gid': gid,
+            'daemon_address_file': str(address_file),
+            'daemon_cgroup': Path(f'/proc/{pid}/cgroup').read_text().strip()}
+
+
 try:
     import gi
     gi.require_version('IBus', '1.0')
@@ -23,19 +58,8 @@ try:
     bus = IBus.Bus()
     if not bus.is_connected():
         raise RuntimeError('the graphical login has no connected IBus bus')
-    # Ask the bus that serves this context for the service owner's PID. An
-    # independently spawned daemon would make the frozen-slice test vacuous.
-    connection = bus.get_connection()
-    if connection is None:
-        raise RuntimeError('connected IBus bus has no D-Bus connection')
-    daemon_pid = connection.call_sync(
-        'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
-        'GetConnectionUnixProcessID', GLib.Variant('(s)', ('org.freedesktop.IBus',)),
-        GLib.VariantType.new('(u)'), 0, 3000, None).unpack()[0]
-    daemon_cgroup = Path(f'/proc/{daemon_pid}/cgroup').read_text().strip()
-    setup['daemon_pid'] = daemon_pid
-    setup['daemon_cgroup'] = daemon_cgroup
-    if 'user-1000.slice' not in daemon_cgroup:
+    setup.update(connected_daemon(bus, IBus))
+    if 'user-1000.slice' not in setup['daemon_cgroup']:
         raise RuntimeError('connected IBus daemon is outside the frozen user slice')
     context = bus.create_input_context('rt5-ordinary-editor')
     if context is None:

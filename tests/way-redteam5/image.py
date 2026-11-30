@@ -268,7 +268,7 @@ echo b-setup-complete
 
 
 class AdversarialBoot(walk.Boot):
-    vm_seconds = 900
+    vm_seconds = 300
     phrase_number = 0
     foreign_phrase_attempt = False
     attacker_started = False

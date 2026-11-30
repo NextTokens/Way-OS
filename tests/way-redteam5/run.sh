@@ -15,27 +15,28 @@ mode=${1:-desktop}
 dist=${WL_INSTANCE_DIST:-debian}
 [ "$dist" = debian ] || { echo "way-redteam5: no image for WL_INSTANCE_DIST=$dist" >&2; exit 2; }
 case "$mode" in desktop|automation|image|regressions) ;; *) echo 'usage: run.sh desktop|automation|image|regressions' >&2; exit 2 ;; esac
-# kernel_out and its stamp may prepare a Debian builder disk. Take the guest
-# lane before a desktop, automation or image battery's kernel lookup until the
-# identity helper is fixed on main.
-if [ "${WL_RT5_LANE_HELD:-}" != 1 ] && [ "$mode" != regressions ]; then
-    exec flock "$WL/local/locks/lane-heavy.lock" sh -c '
-        set -eu
-        note=$1 mode=$2
-        shift 2
-        if [ -n "$note" ]; then
-            set -C
-            printf "pid=%s\nstart_utc=%s\nwhat=RT5 %s battery\n" \
-                "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$mode" > "$note"
-            trap '\''[ ! -e "$note" ] || unlink "$note"'\'' 0
+# A caller may already hold the lane through flock or WL_HEAVY_LANE=held.
+# Reuse the Debian VM's ancestor check; a second flock of this file would
+# deadlock on the caller's own lock. A new holder never waits in the battery.
+if [ "$mode" != regressions ]; then
+    . "$WL/tools/debvm/common.sh"
+    if [ "${WL_HEAVY_LANE:-}" != held ] && ! debvm_under_lane; then
+        exec 9>"$WL/local/locks/lane-heavy.lock"
+        if ! flock -n 9; then
+            echo 'way-redteam5: heavy lane busy; retry when lane-heavy.lock is free' >&2
+            exit 2
         fi
-        trap "exit 129" HUP
-        trap "exit 130" INT
-        trap "exit 143" TERM
-        WL_RT5_LANE_HELD=1
-        export WL_RT5_LANE_HELD
-        "$@"
-    ' sh "${WL_RT5_LANE_NOTE:-}" "$mode" sh "$0" "$@"
+        WL_HEAVY_LANE=held
+        export WL_HEAVY_LANE
+    fi
+    if [ -n "${WL_RT5_LANE_NOTE:-}" ]; then
+        if ! (set -C; printf 'pid=%s\nstart_utc=%s\nwhat=RT5 %s battery\n' \
+            "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$mode" > "$WL_RT5_LANE_NOTE"); then
+            echo "way-redteam5: lane note already exists: $WL_RT5_LANE_NOTE" >&2
+            exit 2
+        fi
+        trap '[ ! -e "$WL_RT5_LANE_NOTE" ] || unlink "$WL_RT5_LANE_NOTE"' 0
+    fi
 fi
 df -h "$WL"
 printf 'kernel_commit=%s outer_commit=%s\n' \
@@ -59,13 +60,15 @@ if [ "$mode" = image ]; then
     git rev-parse HEAD > "$run/source-commit"
     git status --porcelain -- tests/way-redteam5 > "$run/source-status"
     git ls-files -z -- tests/way-redteam5 | xargs -0 sha256sum > "$run/source-hashes"
-    exec python3 tests/way-redteam5/image.py "$run" "${2:-$WL/local/build/way-image-debian/way-test.qcow2}"
+    python3 tests/way-redteam5/image.py "$run" "${2:-$WL/local/build/way-image-debian/way-test.qcow2}"
+    exit $?
 fi
 . "$WL/tools/kernel-out.sh"
 if [ "$mode" = regressions ]; then
     kernel_out instance
     export WL_KERNEL_OUT
-    exec python3 tests/way-redteam5/regressions.py "$run"
+    python3 tests/way-redteam5/regressions.py "$run"
+    exit $?
 fi
 if [ "$mode" = desktop ]; then
     kernel_out sak
@@ -96,5 +99,5 @@ printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$payload/ru
 git rev-parse HEAD > "$run/source-commit"
 git status --porcelain -- tests/way-redteam5 > "$run/source-status"
 git ls-files -z -- tests/way-redteam5 | xargs -0 sha256sum > "$run/source-hashes"
-# The outer flock stays held through the entire guest battery.
-exec python3 "$WL/tests/way-redteam5/drive.py" "$mode" "$payload" "$run"
+# The shell retains its flock descriptor through the battery, then removes its note.
+python3 "$WL/tests/way-redteam5/drive.py" "$mode" "$payload" "$run"

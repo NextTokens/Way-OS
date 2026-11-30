@@ -4,8 +4,14 @@ import ast
 import copy
 import errno
 import json
+import os
 from pathlib import Path
 import re
+import shutil
+import socket
+import struct
+import subprocess
+import tempfile
 import unittest
 
 
@@ -689,6 +695,8 @@ class RemoteInput(unittest.TestCase):
         self.assertIn("remote_judge(remote_delivered, owner_cgroup,", guest)
 
     def test_old_not_covered_matches_require_the_live_route_skip(self):
+        # When verdicts justify removing the stale match strings, update this
+        # check alongside the guest's live-route skip.
         import tomllib
         cases = tomllib.loads((HERE / 'cases.toml').read_text())
         matches = {row['case']: row.get('match') for row in cases['not_covered']}
@@ -758,8 +766,60 @@ class InputMethod(unittest.TestCase):
     def test_connected_daemon_identity_is_required(self):
         source = (HERE / 'session_ibus.py').read_text()
         self.assertNotIn('ibus-daemon', source)
-        self.assertIn('GetConnectionUnixProcessID', source)
+        self.assertNotIn('GetConnectionUnixProcessID', source)
+        self.assertIn('IBUS_DAEMON_PID', source)
+        self.assertIn('SO_PEERCRED', source)
         self.assertIn("setup['daemon_cgroup']", source)
+
+    def test_address_file_pid_must_match_connected_socket_peer(self):
+        tree = ast.parse((HERE / 'session_ibus.py').read_text())
+        function = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                        and node.name == 'connected_daemon')
+        scope = dict(Path=Path, os=os, socket=socket, struct=struct)
+        exec(compile(ast.Module(body=[function], type_ignores=[]),
+                     str(HERE / 'session_ibus.py'), 'exec'), scope)
+        with tempfile.TemporaryDirectory(dir=HERE.parents[1] / 'local/tmp') as folder:
+            address_file = Path(folder) / 'ibus-address'
+            class IBus:
+                @staticmethod
+                def get_socket_path():
+                    return str(address_file)
+
+                @staticmethod
+                def get_address():
+                    return 'unix:path=/connected'
+
+            left, right = socket.socketpair()
+            try:
+                class Socket:
+                    def get_fd(self):
+                        return left.fileno()
+
+                class Stream:
+                    def get_socket(self):
+                        return Socket()
+
+                class Connection:
+                    def get_stream(self):
+                        return Stream()
+
+                class Bus:
+                    def get_connection(self):
+                        return Connection()
+
+                address_file.write_text(f'IBUS_ADDRESS=unix:path=/connected\nIBUS_DAEMON_PID={os.getpid()}\n')
+                result = scope['connected_daemon'](Bus(), IBus)
+                self.assertEqual(result['daemon_pid'], os.getpid())
+                self.assertEqual(result['daemon_peer_uid'], os.getuid())
+                address_file.write_text(f'IBUS_ADDRESS=unix:path=/connected\nIBUS_DAEMON_PID={os.getpid() + 1}\n')
+                with self.assertRaisesRegex(RuntimeError, 'differs from socket peer'):
+                    scope['connected_daemon'](Bus(), IBus)
+                address_file.write_text(f'IBUS_ADDRESS=unix:path=/other\nIBUS_DAEMON_PID={os.getpid()}\n')
+                with self.assertRaisesRegex(RuntimeError, 'differs from the connected bus'):
+                    scope['connected_daemon'](Bus(), IBus)
+            finally:
+                left.close()
+                right.close()
 
 
 class ImageDeadlines(unittest.TestCase):
@@ -767,7 +827,7 @@ class ImageDeadlines(unittest.TestCase):
         image = (HERE / 'image.py').read_text()
         walk = (HERE.parent / 'way-image/walk.py').read_text()
         self.assertNotIn('deadline_cases(', image)
-        self.assertIn("vm_seconds = 900", image)
+        self.assertIn("vm_seconds = 300", image)
         self.assertIn("vm_seconds = 300", walk)
         self.assertIn('WL_VM_SECONDS=str(self.vm_seconds)', walk)
         self.assertNotIn("os.environ.get('WL_VM_SECONDS'", walk)
@@ -776,10 +836,63 @@ class ImageDeadlines(unittest.TestCase):
 class LaneWiring(unittest.TestCase):
     def test_lane_is_taken_before_kernel_lookup(self):
         script = (HERE / ('run' + '.sh')).read_text()
-        self.assertLess(script.index('exec flock "$WL/local/locks/lane-heavy.lock"'),
+        self.assertLess(script.index('flock -n 9'),
                         script.index('kernel_out sak'))
-        self.assertIn('WL_RT5_LANE_HELD=1', script)
+        self.assertIn('debvm_under_lane', script)
+        self.assertIn('WL_HEAVY_LANE', script)
         self.assertIn('WL_RT5_LANE_NOTE', script)
+
+    def test_held_lane_starts_and_unrelated_busy_lane_refuses(self):
+        with tempfile.TemporaryDirectory(dir=HERE.parents[1] / 'local/tmp') as folder:
+            root = Path(folder)
+            script = root / 'tests/way-redteam5' / ('run' + '.sh')
+            script.parent.mkdir(parents=True)
+            source = (HERE / ('run' + '.sh')).read_text()
+            script.write_text(source.partition('df -h "$WL"')[0] + 'echo BATTERY_STARTED\n')
+            common = root / 'tools/debvm/common.sh'
+            common.parent.mkdir(parents=True)
+            shutil.copyfile(HERE.parents[1] / 'tools/debvm/common.sh', common)
+            (root / 'env.sh').write_text('# host fixture\n')
+            lock = root / 'local/locks/lane-heavy.lock'
+            lock.parent.mkdir(parents=True)
+            fake_git = root / 'bin/git'
+            fake_git.parent.mkdir()
+            fake_git.write_text('#!/bin/sh\ncase " $* " in *" status "*) exit 0;; esac\necho fixture\n')
+            fake_git.chmod(0o755)
+            env = dict(os.environ, PATH=str(fake_git.parent) + ':' + os.environ['PATH'])
+            note = root / 'lane-note'
+            env['WL_RT5_LANE_NOTE'] = str(note)
+            held = subprocess.run(['flock', str(lock), 'sh', str(script), 'desktop'],
+                                  env=env, capture_output=True, text=True, timeout=3)
+            self.assertEqual(held.returncode, 0, held.stderr)
+            self.assertIn('BATTERY_STARTED', held.stdout)
+            self.assertFalse(note.exists())
+            holder = subprocess.Popen(['flock', str(lock), 'sh', '-c', 'echo ready; read line'],
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      text=True)
+            try:
+                self.assertEqual(holder.stdout.readline().strip(), 'ready')
+                busy = subprocess.run(['sh', str(script), 'desktop'], env=env,
+                                      capture_output=True, text=True, timeout=3)
+                self.assertEqual(busy.returncode, 2, busy.stderr)
+                self.assertIn('heavy lane busy', busy.stderr)
+                self.assertNotIn('BATTERY_STARTED', busy.stdout)
+                marked = subprocess.run(['sh', str(script), 'desktop'],
+                                        env=dict(env, WL_HEAVY_LANE='held'),
+                                        capture_output=True, text=True, timeout=3)
+                self.assertEqual(marked.returncode, 0, marked.stderr)
+                self.assertIn('BATTERY_STARTED', marked.stdout)
+            finally:
+                holder.stdin.write('\n')
+                holder.stdin.flush()
+                holder.wait(timeout=3)
+                holder.stdin.close()
+                holder.stdout.close()
+            self_acquired = subprocess.run(['sh', str(script), 'desktop'], env=env,
+                                           capture_output=True, text=True, timeout=3)
+            self.assertEqual(self_acquired.returncode, 0, self_acquired.stderr)
+            self.assertIn('BATTERY_STARTED', self_acquired.stdout)
+            self.assertFalse(note.exists())
 
 
 def load_judge():

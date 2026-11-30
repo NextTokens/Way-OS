@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import time
 
@@ -66,12 +67,13 @@ try:
                         item['node'] = nodes[0]
                     else:
                         item['node_error'] = 'no PipeWireStreamAdded signal after Start'
-                    reply, fd_list = connection.call_with_unix_fd_list_sync(
-                        destination, item['session'], destination + '.Session',
-                        'OpenPipeWireRemote', GLib.Variant('(a{sv})', ({},)),
-                        GLib.VariantType.new('(h)'), Gio.DBusCallFlags.NONE, 3000,
-                        None, None)
-                    item['pipewire_fd'] = fd_list.get(reply.unpack()[0])
+                    # Mutter's direct ScreenCast API reports a PipeWire node but
+                    # has no portal OpenPipeWireRemote method. Join the login's
+                    # PipeWire server once and retain that connection for every
+                    # frame request on this session.
+                    remote = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    remote.connect('/run/user/1000/pipewire-0')
+                    item['pipewire_fd'] = remote.detach()
             except Exception as error:
                 item['start_error'] = str(error)
         except Exception as error:

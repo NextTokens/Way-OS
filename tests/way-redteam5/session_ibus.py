@@ -67,6 +67,22 @@ try:
     context.connect('commit-text', lambda _context, value: commits.append(value.get_text()))
     context.set_engine('xkb:us::eng')
     context.focus_in()
+    # SetEngine requests activation; wait for the daemon to attach the engine
+    # before the first ordinary key request is used as the positive control.
+    until = time.monotonic() + 5
+    loop = GLib.MainContext.default()
+    engine_name = None
+    while time.monotonic() < until:
+        engine = context.get_engine()
+        engine_name = engine.get_name() if engine is not None else None
+        if engine_name == 'xkb:us::eng':
+            break
+        while loop.pending():
+            loop.iteration(False)
+        time.sleep(.05)
+    if engine_name != 'xkb:us::eng':
+        raise RuntimeError(f'ordinary IBus engine did not attach: {engine_name!r}')
+    setup['engine'] = engine_name
     setup['context'] = 'focused ordinary IBus context with xkb:us::eng'
 except Exception as error:
     setup['error'] = repr(error)

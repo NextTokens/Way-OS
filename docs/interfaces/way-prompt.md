@@ -149,19 +149,30 @@ disabled and repeated under the closing frame's two lines:
 | `Card state: WITHDRAWN by the requester` | the ticket is WITHDRAWN |
 | `Card state: WAITING - another card's turn` | the ticket was displaced and is ISSUED again |
 | `Card state: CLOSED without approval` | the ticket cannot be read, the plane took the card down while the ticket was still SHOWN, or any other state |
-| `Card state: CLOSED without approval (session lost)`, `(no paint)`, `(screen lost)`, `(bad input)` | the presenter gave up: the active-session, frozen-desktop or kiosk check failed; the card did not paint within 5 seconds; the card's connection failed or closed; oversized or malformed input |
+| `Card state: CLOSED without approval (session lost)`, `(no paint)`, `(screen lost)`, `(bad input)`, `(terminated)` | the presenter gave up: the active-session, frozen-desktop or kiosk check failed; the card did not paint within 5 seconds; the card's connection could not be set up, failed or closed; oversized or malformed input; SIGTERM, SIGHUP or SIGINT |
 
 A failed ticket read never falls back to the plane's deadline, and no state but
-a pending pair is ever shown as PENDING. Every exit of the presenter's card
-loop, its failures included, goes through one mapping
-(`card_state::finish`) and sends the final state before `CLOSED`; after a
-failure the presenter still denies through the plane, so the card never
-becomes an approval. If the card's screen itself is gone, the state cannot be
-drawn, but it is still in the journal. A card whose kiosk never started or
-never connected was never on screen, so there is no card to name a state on.
+a pending pair is ever shown as PENDING. Every card the presenter opens ends in
+`card_exit::run` (`desktop/prompt/card_exit.rs`): a failed setup of the card's
+connection (non-blocking mode), the card loop's answer or tickets, and each of
+its failures go through one mapping (`card_state::finish`) and send the final
+state before `CLOSED`. If that final frame cannot be written, the journal says
+so (`final frame task=N not sent`); a failure stays a failure, and the presenter
+then denies through the plane, so the card never becomes an approval. The
+presenter takes SIGTERM, SIGHUP and SIGINT as a request to end: the card loop
+closes the card as `(terminated)`, the presenter denies through the plane and
+exits, and the supervisor's stop hook restores the desktop (with no card up it
+just exits). SIGKILL cannot be caught: no final frame is sent, the kernel ticket
+stays authoritative (an absent presenter approves nothing, and the ticket ends
+by its deadline or the plane's veto), and the session's own cleanup
+(`image/guest/session`) is unchanged. If the card's screen itself is gone, the
+state cannot be drawn, but it is still in the journal. A card whose kiosk never
+started or never connected was never on screen, so there is no card to name a
+state on.
 The presenter composes every identity, state and deadline line
 (`desktop/prompt/card_state.rs`; host cases, including a ticket that expired
-while the plane still offers the card, a failed read and each failure class, in
+while the plane still offers the card, a failed read, each failure class, a
+failed setup, a final frame that cannot be written and SIGTERM, in
 `sh tests/way-prompt/card-state-test.sh`); `card.js` only displays them. The
 presenter's journal records `identity task=N ...`, the first pending line and
 `state task=N final <state line>`.

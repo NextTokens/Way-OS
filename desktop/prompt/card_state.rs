@@ -111,6 +111,8 @@ pub enum Failure {
     Screen,
     /// The card's screen sent oversized or malformed input.
     Input,
+    /// The presenter was asked to end (SIGTERM, SIGHUP or SIGINT).
+    Terminated,
 }
 
 /// The final line of a card the presenter gave up on.
@@ -120,6 +122,7 @@ pub fn failed(kind: Failure) -> &'static str {
         Failure::Paint => "Card state: CLOSED without approval (no paint)",
         Failure::Screen => "Card state: CLOSED without approval (screen lost)",
         Failure::Input => "Card state: CLOSED without approval (bad input)",
+        Failure::Terminated => "Card state: CLOSED without approval (terminated)",
     }
 }
 
@@ -200,7 +203,7 @@ mod tests {
 
     #[test]
     fn every_exit_has_a_final_state() {
-        for kind in [Failure::Session, Failure::Paint, Failure::Screen, Failure::Input] {
+        for kind in [Failure::Session, Failure::Paint, Failure::Screen, Failure::Input, Failure::Terminated] {
             let line = finish(Err(kind));
             assert!(line.starts_with(CLOSED) && line != PENDING, "{line}");
         }
@@ -212,7 +215,7 @@ mod tests {
     #[test]
     fn lines_are_ascii() {
         let mut lines = vec![PENDING, APPROVED, REFUSED, EXPIRED, WITHDRAWN, DISPLACED, CLOSED];
-        lines.extend([Failure::Session, Failure::Paint, Failure::Screen, Failure::Input].map(failed));
+        lines.extend([Failure::Session, Failure::Paint, Failure::Screen, Failure::Input, Failure::Terminated].map(failed));
         for line in lines {
             assert!(line.is_ascii(), "{line}");
         }

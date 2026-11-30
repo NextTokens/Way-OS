@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Session lifecycle and bounded wire handling; no fetched crates.
 mod card_state;
+mod card_exit;
+use card_exit::hex;
 use std::{ffi::{c_char, CStr, CString}, fs, io::{self, Read, Write},
     os::{fd::AsRawFd, unix::{fs::PermissionsExt, net::{UnixListener, UnixStream}}},
     process::{Child, Command, Stdio}, thread, time::{Duration, Instant}};
@@ -20,10 +22,6 @@ unsafe extern "C" {
     fn wp_plane(left_ms: *mut u32) -> i32;
     fn wp_kernel(state: *mut u32, remaining_ms: *mut u32) -> i32;
     fn wd_answer(yes: i32, noun: *const c_char, status: *mut c_char) -> i32;
-}
-fn hex(bytes: &[u8]) -> String {
-    let s: String = bytes.iter().take_while(|b| **b != 0).map(|b| format!("{b:02x}")).collect();
-    if s.is_empty() { "-".into() } else { s }
 }
 fn unhex(s: &str) -> Option<CString> {
     if s == "-" { return CString::new("").ok(); }
@@ -80,23 +78,24 @@ fn look() -> card_state::Tick {
 // The card's state line and deadline line (card_state.rs). The UI shows
 // them as they are; a final state is the last frame before CLOSED.
 fn state(s: &mut UnixStream, c: &Card, line: &str, deadline: &str, last: bool) -> io::Result<()> {
-    writeln!(s, "STATE {} {} {} {} {}", c.task, c.corr, u8::from(last),
-        hex(line.as_bytes()), hex(deadline.as_bytes()))
+    card_exit::state(s, c.task, c.corr, line, deadline, last)
 }
-type Failed = (card_state::Failure, io::Error);
+type Failed = card_exit::Failed;
 fn failure(kind: card_state::Failure, why: &str) -> Failed { (kind, io::Error::other(why.to_string())) }
 fn screen(e: io::Error) -> Failed { (card_state::Failure::Screen, e) }
-// Every card the presenter shows ends here, in exactly one final state sent to the UI before
-// CLOSED: its answer, its tickets' final word, or the class of the presenter's failure.
+// Every card the presenter shows ends here (card_exit::run), in exactly one final state sent to
+// the UI before CLOSED: its answer, its tickets' final word, or the class of the presenter's
+// failure, a failed setup of the connection included. A final frame that cannot be written is
+// recorded in the journal; a failure stays a failure, and the caller denies through the plane.
 fn attend(mut s: UnixStream, c: &Card, identity: &[String; 2],
           checker: &mut SessionChecker) -> io::Result<()> {
-    s.set_nonblocking(true)?;
-    let end = show(&mut s, c, identity, checker);
-    let line = card_state::finish(end.as_ref().map(|line| *line).map_err(|(kind, _)| *kind));
-    println!("state task={} final {line}", c.task);
-    let _ = state(&mut s, c, line, "", true);
-    let _ = writeln!(s, "CLOSED {} {}", c.task, c.corr);
-    end.map(|_| ()).map_err(|(_, e)| e)
+    let setup = s.set_nonblocking(true);
+    let ended = card_exit::run(&mut s, c.task, c.corr, setup, |s| show(s, c, identity, checker));
+    println!("state task={} final {}", c.task, ended.line);
+    if let Err(e) = &ended.sent {
+        eprintln!("final frame task={} not sent ({}): {e}", c.task, ended.line);
+    }
+    ended.result
 }
 fn show(s: &mut UnixStream, c: &Card, identity: &[String; 2],
         checker: &mut SessionChecker) -> Result<&'static str, Failed> {
@@ -116,6 +115,9 @@ fn show(s: &mut UnixStream, c: &Card, identity: &[String; 2],
     let start = Instant::now();
     let mut check = Instant::now();
     loop {
+        if let Some(signum) = card_exit::terminated() {
+            return Err(failure(Failure::Terminated, &format!("terminated by signal {signum}")));
+        }
         if check.elapsed() >= Duration::from_millis(100) {
             check = Instant::now();
             match look() {
@@ -199,7 +201,12 @@ fn present(c: &Card, identity: &[String; 2]) -> io::Result<()> {
 }
 fn main() -> io::Result<()> {
     if unsafe { wp_init() } != 0 { return Err(io::Error::other("PRESENT-only authority required")); }
+    card_exit::catch_termination();
     loop {
+        if let Some(signum) = card_exit::terminated() {
+            println!("terminated by signal {signum} with no card up");
+            return Ok(());
+        }
         let mut c = Card::default();
         let mut principal = 0u64;
         let mut acts_for = 0u32;
@@ -215,6 +222,10 @@ fn main() -> io::Result<()> {
                 for _ in 0..20 {
                     if answer(false, c"", &c).0 != 0 || unsafe { wd_tick() } != 0 { break; }
                     thread::sleep(Duration::from_millis(100));
+                }
+                if let Some(signum) = card_exit::terminated() {
+                    // Denied above; the service's stop hook restores the desktop.
+                    return Err(io::Error::other(format!("terminated by signal {signum}; card denied")));
                 }
                 control("failure");
             }

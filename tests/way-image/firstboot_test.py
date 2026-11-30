@@ -16,6 +16,10 @@ loop over a pipe standing for the serial console and a real UNIX socket, the con
 (SO_PEERCRED, the pidfd SO_PEERPIDFD pins, the unit's main process), the reply file, the request
 bounds, the marker, the record's atomic write, the folders' modes and removal. Eight-plus
 mutation controls: copies of the source with one rule broken each must fail the cases.
+Each service runs in a session of its own and is ended with its whole group (SIGTERM, then
+SIGKILL), whatever its case did (a mutant's cases stop at their first failed check); a mutant's
+cases have a hard bound (MUTANT_SECONDS); a SIGTERM ends the test through the same path; and the
+test fails if any process whose program or working folder is under its folder is left.
 
 Stood in (recording scripts under the fixture's bin/): id, useradd, userdel, chpasswd, chage,
 usermod, stty, systemctl and plymouth; this test process connects as the screen. What they
@@ -55,6 +59,21 @@ class Ledger:
 
 class Caught(BaseException):
     """A mutant's first failed check (not an Exception: a case's own handler lets it through)."""
+
+
+class MutantTimeout(BaseException):
+    """A mutant's run of the cases outlasted MUTANT_SECONDS (raised by its alarm)."""
+
+
+# Every service process this test starts (Run), each in a session and process group of its own, so
+# it and whatever it starts (the stand-in tools) can be ended together. A case that stops at a
+# failed check (a mutant's first one ends its run of the cases) never reaches its run's end():
+# without this, a mutant service left waiting on its listening socket outlived the test.
+RUNS = []
+# The grace a service group has after SIGTERM before SIGKILL, and after SIGKILL before it is called
+# left over; the bound on one mutant's run of the cases (all 24 together take 2 to 4 minutes).
+GRACE = 2
+MUTANT_SECONDS = 300
 
 
 LEDGER = Ledger()
@@ -239,7 +258,8 @@ class Run:
             env['WAY_FIRSTBOOT_TEST_KILL'] = kill
         env.update(extra or {})
         self.process = subprocess.Popen([str(binary), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                        stderr=subprocess.PIPE, env=env, cwd=fixture.root)
+                                        stderr=subprocess.PIPE, env=env, cwd=fixture.root, start_new_session=True)
+        RUNS.append(self)
         self.out, self.err, self.cursor = bytearray(), bytearray(), 0
         for stream, sink in ((self.process.stdout, self.out), (self.process.stderr, self.err)):
             threading.Thread(target=self.pump, args=(stream, sink), daemon=True).start()
@@ -275,9 +295,53 @@ class Run:
         try:
             return self.process.wait(timeout)
         except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait()
+            reap(self.process)
             return None
+
+
+def reap(process):
+    """End a service's whole process group (its own session): SIGTERM, then SIGKILL after GRACE.
+    True when nothing of the group is left."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(process.pid, sig)
+        except ProcessLookupError:
+            process.poll()
+            return True
+        deadline = time.monotonic() + GRACE
+        while time.monotonic() < deadline:
+            process.poll()  # the leader's own exit, collected (a zombie still counts as in the group)
+            try:
+                os.killpg(process.pid, 0)
+            except ProcessLookupError:
+                return True
+            time.sleep(.02)
+    return False
+
+
+def reap_runs(since=0):
+    """Every service started since RUNS[since], ended with its group, whatever state its case left it in."""
+    for run in RUNS[since:]:
+        reap(run.process)
+    del RUNS[since:]
+
+
+def leftovers(work):
+    """Processes (other than this one) whose program or working folder is under this run's folder."""
+    found = []
+    here = str(work.resolve())
+    for entry in Path('/proc').iterdir():
+        if not entry.name.isdigit() or int(entry.name) == os.getpid():
+            continue
+        for link in ('exe', 'cwd'):
+            try:
+                target = os.readlink(entry / link)
+            except OSError:
+                continue
+            if target == here or target.startswith(here + '/'):
+                found.append(f'{entry.name} {link} {target}')
+                break
+    return found
 
 
 def connect(path):
@@ -1183,6 +1247,7 @@ def run_cases(binary, work, first=None):
     """Every case; `first` (a mutant's) runs before the others, to find its fault sooner."""
     BINARY.append(binary)
     order = [c for c in CASES if c.__name__ == first] + [c for c in CASES if c.__name__ != first]
+    since = len(RUNS)
     try:
         for case in order:
             try:
@@ -1191,6 +1256,7 @@ def run_cases(binary, work, first=None):
                 check(False, f'{case.__name__}: {type(error).__name__}: {error}')
     finally:
         BINARY.pop()
+        reap_runs(since)
 
 
 def mutation_controls(work):
@@ -1206,15 +1272,50 @@ def mutation_controls(work):
         source.write_text(text.replace(old, new))
         built = applies and compile_one(source, ['--cfg', 'way_firstboot_test'], place / 'way-firstboot-test')
         kept, LEDGER = LEDGER, Ledger(quiet=True)
+        timed_out = False
+        since = len(RUNS)
+        previous = signal.signal(signal.SIGALRM, mutant_alarm)
+        signal.alarm(MUTANT_SECONDS)
         try:
             if built:
                 run_cases(place / 'way-firstboot-test', place, first)
         except Caught:
             pass
+        except MutantTimeout:
+            timed_out = True
         finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
+            reap_runs(since)
             mutant, LEDGER = LEDGER, kept
-        check(built and mutant.failed, f'control: {name} (a mutant of the source) fails the cases '
-              f'({"caught by: " + mutant.failed[0] if mutant.failed else "NOT caught" if built else "did NOT apply or build"})')
+        left = leftovers(place)
+        check(not left, f'control: {name}: no process of the mutant is left after its cases'
+              + (f' (left: {left})' if left else ''))
+        check(built and mutant.failed and not timed_out, f'control: {name} (a mutant of the source) fails the cases '
+              f'({f"timed out after {MUTANT_SECONDS} s" if timed_out else "caught by: " + mutant.failed[0] if mutant.failed else "NOT caught" if built else "did NOT apply or build"})')
+
+
+def reaping_controls(work):
+    """The cleanup's own controls: a group whose leader left a child running is ended whole, and
+    a process left in this run's folder outside any group is what the self-check finds."""
+    place = work / 'reaping'
+    place.mkdir()
+    group = subprocess.Popen(['/bin/sh', '-c', 'sleep 300 & exec sleep 300'], cwd=place, start_new_session=True)
+    time.sleep(.3)
+    ended = reap(group)
+    check(ended and not leftovers(place), 'control: a service group whose leader started a child is ended whole')
+    stray = subprocess.Popen(['sleep', '300'], cwd=place)
+    try:
+        found = leftovers(place)
+        check(any(line.split()[0] == str(stray.pid) for line in found),
+              'control: a process left in this run\'s folder is found by the self-check')
+    finally:
+        stray.kill()
+        stray.wait()
+
+
+def mutant_alarm(_signum, _frame):
+    raise MutantTimeout()
 
 
 STATIC_MUTATIONS = (
@@ -1336,11 +1437,25 @@ def main():
     scratch.mkdir(parents=True, exist_ok=True)
     work = Path(sys.argv[1]) if len(sys.argv) == 2 else Path(tempfile.mkdtemp(prefix='fbt-', dir=scratch))
     work.mkdir(parents=True, exist_ok=True)
-    builds = build(work)
-    run_cases(builds['test'], work)
-    static_checks(builds)
-    static_controls(builds)
-    mutation_controls(work)
+    # A SIGTERM (a suite's timeout) ends the test through its finally path, which ends every service.
+    signal.signal(signal.SIGTERM, lambda _signum, _frame: sys.exit(143))
+    try:
+        builds = build(work)
+        run_cases(builds['test'], work)
+        static_checks(builds)
+        static_controls(builds)
+        mutation_controls(work)
+        reaping_controls(work)
+    finally:
+        reap_runs()
+        left = leftovers(work)
+        for line in left:  # ended here too, so a failed self-check leaves nothing behind either
+            try:
+                os.kill(int(line.split()[0]), signal.SIGKILL)
+            except OSError:
+                pass
+    check(not left, 'self-check: no process whose program or working folder is under this run\'s folder '
+          'is left after the test' + (f' (left: {left})' if left else ''))
     print(f'firstboot_test: {len(LEDGER.passed)} checks passed, {len(LEDGER.failed)} failed (work: {work})')
     if not LEDGER.failed and len(sys.argv) == 1:
         shutil.rmtree(work)

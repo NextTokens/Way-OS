@@ -192,32 +192,50 @@ trusted card's presenter includes it (`desktop/prompt/adapter.c`).
 Approval now has one path, the trusted card session of [way-prompt.md](way-prompt.md). Its card
 names the requesting agent by the kernel ticket's principal and the user it acts for, and shows
 the card's state and deadline. A built image is refused when it carries the old dialog
-(`image/packages/shipguard.py`, run by `image/packages/check.py`):
+(`image/packages/shipguard.py`, run by `image/packages/check.py`; the scope of this check, an
+accidental shipment and not a hostile builder, is the lead's decision in
+[way-image.md](way-image.md)):
 
 - any entry named `way-desktop-presenter` or `way-desktop-session.service` (a link, folder or
   drop-in too), or the path `way-desktop/presenter.sock`;
-- in any file, a package's or not, those names (in a program: "interface in a program") or
-  the socket path, and a package's file list naming them. A package's ownership exempts a file
-  from the mock and credential checks only, never from this one;
-- in a unit file or drop-in of the service manager's folders, a `RuntimeDirectory=` naming
-  `way-desktop`, and in a temporary-files file a line creating `/run/way-desktop`,
-  `/var/run/way-desktop` or `%t/way-desktop`. These files are judged by whole logical lines
-  (continuations joined, comments skipped), however long; a link in those folders is judged at
-  its target; such a file above 4 MiB is refused, never skipped;
+- in any file, a package's or not, those names (in a program: "interface in a program") or the
+  socket path, and a package's file list naming them. A package's ownership exempts a file from
+  the mock and credential checks only, never from this one;
+- any unit named `way-desktop*` (its file, a link to it, or its drop-in folder), and in a unit or
+  drop-in a `RuntimeDirectory=`, `StateDirectory=`, `CacheDirectory=`, `LogsDirectory=` or
+  `ConfigurationDirectory=` entry whose path, before or after its `:`, is or lies below
+  `way-desktop`; in a temporary-files file a line whose path is or lies below `/run/way-desktop`
+  or `/var/run/way-desktop`;
+- a generator (system, user and environment generators, in every folder systemd reads them from)
+  that is not a package's file with the MD5 dpkg recorded for it;
 - any GNOME Shell extension, in any folder, but ours; ours with a file it does not track, without
-  one it does, or with bytes that differ from the tracked ones (only `schemas/gschemas.compiled`,
-  which the image's build makes from the tracked schema, is not compared); and any extension file
-  that uses `ModalDialog`, the Shell's modal dialog.
+  one it does, or with bytes that differ from the tracked ones; and any extension file that uses
+  `ModalDialog`, the Shell's modal dialog. Only `schemas/gschemas.compiled`, which the image's
+  build compiles from the tracked schema, is not compared: a change there can change the
+  extension's settings only, never its code.
+
+Settings files are read as systemd reads them: whole logical lines, a comment line skipped even
+inside a continuation (systemd.syntax(7)), quotes removed, C escapes (`\x2d`, octal, `\u`)
+decoded, and the specifiers systemd expands there (`%n`, `%N`, `%p`, `%P`, `%i`, `%I`, `%j`,
+`%J`, `%t`, `%S`, `%C`, `%L`, `%E` and others) expanded for the unit's own name, a link's name for
+a linked unit; the temporary-files path field the same way. Each folder systemd and the Shell read
+(the system and user unit folders, the tmpfiles folders, the generator folders, the extension
+folders, and those of `root`, `etc/skel` and each `home` account) is resolved inside the image root
+before it is inventoried, so a link put in place of a folder is judged at its target, and a link
+that leaves the root is refused. A settings file above 4 MiB is refused, never skipped.
 
 Names are matched as whole words, so the Ask Bar's own names (`way-desktop@waylinux`,
 `/usr/lib/way-desktop/ask`, `way-desktop-ask`) pass. Other files are read whole, in 1 MiB windows
 with an overlap, and a match at a window's edge is judged in the window that also holds its
-neighbours. `tests/way-image/shipguard_test.py` holds the refusals (each of these forms, a padded
-setting line, a linked unit, a package-owned client, an extension using `ModalDialog`), the edge
+neighbours. `tests/way-image/shipguard_test.py` holds a refused case for each of these forms (among
+them each review's: a padded setting line, a package-owned client, an extension using
+`ModalDialog`, a continuation across a comment, an escaped or specifier-built name, the `:` form,
+a unit named `way-desktop`, a folder replaced by a link, an unrecorded generator), the window edge
 cases and the Ask Bar's acceptance. Run on the last built preview (2026-11-21, made before the
-dialog left) with `WL_SHIPGUARD_PREVIEW` and `WL_SHIPGUARD_PREVIEW_BEFORE_REMOVAL=1`, it finds
-only that preview's dialog and nothing in Debian's files; the next built preview must pass with
-no finding.
+dialog left) with `WL_SHIPGUARD_PREVIEW` and `WL_SHIPGUARD_PREVIEW_BEFORE_REMOVAL=1`, it requires
+exactly that preview's eleven findings, by path and rule (its presenter, session unit, extension
+and manifest), and nothing else, so nothing in Debian's own files is refused; the next built
+preview must pass with no finding.
 
 ## Trust boundary and input injection
 

@@ -93,13 +93,24 @@ def built_preview(work):
             # A preview built before the desktop dialog left the tree: the dialog it still
             # carries must be refused, and nothing else may be (no finding in Debian's files).
             ours = 'usr/share/gnome-shell/extensions/way-desktop@waylinux/'
-            retired = [item for item in judge.failures if 'old desktop approval' in item or
-                       f'our extension file differs from its tracked bytes: {ours}' in item or
-                       item == f'shipment: test credential, mock marker, or private key in {ours}extension.js: AI MOCK']
-            assert any('way-desktop-presenter' in item for item in retired), judge.failures
-            expect_clear([item for item in judge.failures if item not in retired], 'built Debian preview')
-            print(f'built Debian preview (before the dialog left): {len(retired)} retired-dialog '
-                  'findings and no other: PASS')
+            unit = 'etc/systemd/system/way-image-session.service'
+            expected = {
+                'shipment: old desktop approval dialog is installed: usr/lib/way-w1/way-desktop-presenter',
+                'shipment: old desktop approval interface in a program: usr/lib/way-w1/way-desktop-presenter',
+                f'shipment: old desktop approval runtime directory is claimed in {unit}',
+                'shipment: old desktop approval runtime directory is claimed in '
+                'etc/systemd/system/graphical.target.wants/way-image-session.service',
+                'shipment: old desktop approval dialog is named in etc/way/image-manifest',
+                f'shipment: old desktop approval socket is claimed in {ours}extension.js',
+                f'shipment: old desktop approval modal dialog is claimed in {ours}extension.js',
+                f'shipment: test credential, mock marker, or private key in {ours}extension.js: AI MOCK',
+            } | {f'shipment: our extension file differs from its tracked bytes: {ours}{name}'
+                 for name in ('extension.js', 'metadata.json', 'stylesheet.css')}
+            assert len(judge.failures) == len(set(judge.failures)), judge.failures
+            missing, extra = expected - set(judge.failures), set(judge.failures) - expected
+            assert not missing and not extra, f'missing {sorted(missing)}; extra {sorted(extra)}'
+            print(f'built Debian preview (before the dialog left): exactly its {len(expected)} '
+                  'retired-dialog findings: PASS')
             return
         expect_clear(judge.failures, 'built Debian preview')
         print('built Debian preview: shipment PASS')
@@ -193,8 +204,12 @@ def main():
         extension['usr/share/gnome-shell/extensions/way-desktop@waylinux/schemas/gschemas.compiled'] = b'GVariant'
         ask_bar = {**extension,
                    'usr/lib/way-desktop/ask': b'#!/bin/sh\nexec /usr/local/bin/ai "$@"\n',
-                   'usr/lib/systemd/system/way-desktop-ask.service': b'[Service]\nRuntimeDirectory=way-desktop-ask\n'
-                                                                      b'# RuntimeDirectory=way-desktop\n',
+                   'usr/lib/systemd/system/way-ask.service': b'[Service]\nRuntimeDirectory=way-ask way-desktop-ask:alias\n'
+                                                            b'# RuntimeDirectory=way-desktop\n'
+                                                            b'StateDirectory=way-ask/way-desktop\n',
+                   'usr/lib/systemd/system-generators/way-generator': b'#!/bin/sh\n',
+                   'var/lib/dpkg/info/fixture.md5sums': hashlib.md5(b'#!/bin/sh\n').hexdigest().encode()
+                                                        + b'  usr/lib/systemd/system-generators/way-generator\n',
                    'etc/tmpfiles.d/way-desktop-ask.conf': b'd /run/way-desktop-ask 0755 root root -\n',
                    'usr/lib/way-prompt/card.js': b'// trusted screen consent card\n',
                    # Same-prefix names whose match would end at one scan window's end, or
@@ -266,7 +281,69 @@ def main():
                 ('another extension', {'usr/local/share/gnome-shell/extensions/consent@example/extension.js':
                                        b'// Ask\n'}, 'extension that is not ours'),
                 ('modal dialog in a user extension', {'etc/skel/.local/share/gnome-shell/extensions/x@y/ui.js':
-                                                      b'new ModalDialog.ModalDialog()\n'}, 'modal dialog')):
+                                                      b'new ModalDialog.ModalDialog()\n'}, 'modal dialog'),
+                # systemd's own syntax (systemd.syntax(7), systemd.exec(5), tmpfiles.d(5)).
+                ('continuation across a comment', {'etc/systemd/system/renamed.service':
+                                                   b'[Service]\nRuntimeDirectory=way-w1 \\\n# note\n  way-desktop\n'},
+                 'runtime directory'),
+                ('escaped hyphen', {'etc/systemd/system/renamed.service':
+                                    b'[Service]\nRuntimeDirectory=way\\x2ddesktop\n'}, 'runtime directory'),
+                ('quoted entry', {'etc/systemd/system/renamed.service':
+                                  b'[Service]\nRuntimeDirectory="way-desktop"\n'}, 'runtime directory'),
+                ('unit name specifier', {'etc/systemd/system/desktop.service':
+                                         b'[Service]\nRuntimeDirectory=way-%N\n'}, 'runtime directory'),
+                ('full name and prefix specifiers', {'etc/systemd/system/way.service':
+                                                     b'[Service]\nRuntimeDirectory=%p-desktop %n.d\n'},
+                 'runtime directory'),
+                ('instance specifier', {'usr/lib/systemd/system/x@.service': b'[Service]\nRuntimeDirectory=%i\n',
+                                        'etc/systemd/system/x@way-desktop.service':
+                                        ('symlink', '/usr/lib/systemd/system/x@.service')}, 'runtime directory'),
+                ('runtime specifier', {'etc/systemd/system/renamed.service':
+                                       b'[Service]\nRuntimeDirectory=%t/way-desktop\n'}, 'runtime directory'),
+                ('colon form', {'etc/systemd/system/renamed.service':
+                                b'[Service]\nRuntimeDirectory=way-desktop:alias\n'}, 'runtime directory'),
+                ('colon form, second part', {'etc/systemd/system/renamed.service':
+                                             b'[Service]\nRuntimeDirectory=alias:way-desktop\n'}, 'runtime directory'),
+                ('state directory', {'etc/systemd/system/renamed.service':
+                                     b'[Service]\nStateDirectory=way-desktop\n'}, 'state, cache, log'),
+                ('drop-in', {'etc/systemd/system/renamed.service.d/x.conf':
+                             b'[Service]\nRuntimeDirectory=./way-desktop/sub\n'}, 'runtime directory'),
+                ('unit named way-desktop', {'etc/systemd/system/way-desktop.service': b'[Service]\n'}, 'unit name'),
+                ('presenter unit template', {'usr/lib/systemd/system/way-desktop-presenter@.service': b'[Service]\n'},
+                 'unit name'),
+                ('drop-in of a way-desktop unit', {'etc/systemd/system/way-desktop-x.service.d/x.conf':
+                                                   b'[Service]\n'}, 'unit name'),
+                ('user unit in a home', {'home/user/.config/systemd/user/renamed.service':
+                                         b'[Service]\nRuntimeDirectory=way-desktop\n'}, 'runtime directory'),
+                ('escaped temporary-files path', {'etc/tmpfiles.d/renamed.conf':
+                                                  b'd "/run/way\\x2ddesktop" 0755 root root -\n'},
+                 'temporary-files path'),
+                ('temporary-files specifier', {'usr/lib/tmpfiles.d/renamed.conf':
+                                               b'd %t/way-desktop 0755 root root -\n'}, 'temporary-files path'),
+                ('temporary-files path to simplify', {'etc/tmpfiles.d/renamed.conf':
+                                                      b'd /run//./way-desktop/sub 0755 root root -\n'},
+                 'temporary-files path'),
+                # Folders resolved inside the root, links and generators.
+                ('unit folder replaced by a link', {'usr/local/lib/systemd/system': ('symlink', '/opt/units'),
+                                                    'opt/units/renamed.service':
+                                                    b'[Service]\nRuntimeDirectory=way-desktop\n'}, 'runtime directory'),
+                ('tmpfiles folder replaced by a link', {'usr/local/lib/tmpfiles.d': ('symlink', '../../../opt/tmp'),
+                                                        'opt/tmp/renamed.conf': b'd /run/way-desktop 0755 - - -\n'},
+                 'temporary-files path'),
+                ('extension folder replaced by a link', {'usr/local/share/gnome-shell/extensions':
+                                                         ('symlink', '/opt/ext'),
+                                                         'opt/ext/other@x/extension.js': b'// other\n'},
+                 'extension that is not ours'),
+                ('unit folder link leaving the root', {'usr/local/lib/systemd/system':
+                                                       ('symlink', '../../../../../../outside')}, 'escapes root'),
+                ('generator from no package', {'usr/lib/systemd/system-generators/renamed': b'#!/bin/sh\n'},
+                 'generator not a package'),
+                ('generator a package lists with other bytes', {
+                    'usr/lib/systemd/system-generators/renamed': b'#!/bin/sh\nchanged\n',
+                    'var/lib/dpkg/info/renamed.md5sums': hashlib.md5(b'#!/bin/sh\n').hexdigest().encode()
+                    + b'  usr/lib/systemd/system-generators/renamed\n'}, 'generator not a package'),
+                ('generator folder replaced by a link', {'etc/systemd/system-generators': ('symlink', '/opt/gen'),
+                                                         'opt/gen/renamed': b'#!/bin/sh\n'}, 'generator not a package')):
             findings = judged(disk(work, dict(clean, **files)), work)
             assert any(expected in finding for finding in findings), (name, findings)
         assert shipguard.staged_source_prefix() == 'src'

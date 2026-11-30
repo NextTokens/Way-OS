@@ -112,7 +112,7 @@ def old_image_tree(kind='standard'):
         'usr/local/bin/ai': b'#!/bin/sh\nexec /opt/way-ask/bin/ai "$@"\n',
         'usr/lib/way-prompt/card.js': b'// trusted screen consent card\n',
         'usr/lib/systemd/system/way-prompt.service': b'[Service]\nExecStart=/usr/lib/way-prompt/way-prompt\n',
-        'usr/lib/systemd/system/way-desktop-ask.service': b'[Service]\nRuntimeDirectory=way-desktop-ask\n',
+        'usr/lib/systemd/system/way-ask.service': b'[Service]\nRuntimeDirectory=way-ask way-desktop-ask\n',
         'etc/tmpfiles.d/way-desktop-ask.conf': b'd /run/way-desktop-ask 0755 root root -\n',
     }
     # Our extension as the image installs it: its tracked files and the schema compiled from them.

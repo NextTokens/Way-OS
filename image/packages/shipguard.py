@@ -8,6 +8,7 @@ unowned image file is inspected; no private disk, key, or network is needed.
 import ast
 import hashlib
 import json
+import posixpath
 from pathlib import Path
 import re
 import stat
@@ -122,18 +123,38 @@ _WORD = rb'(?<![A-Za-z0-9_-])%s(?![A-Za-z0-9_-])'
 OLD_DIALOG_HINT = b'way-desktop'
 OLD_DIALOG_NAME = re.compile(_WORD % rb'way-desktop-(?:presenter|session\.service)')
 OLD_DIALOG_SOCKET = re.compile(_WORD % rb'way-desktop/presenter\.sock')
-# Unit and temporary-files settings are judged by whole logical lines, not windows: the folders
-# the service manager and systemd-tmpfiles read (a link there is judged at its target). Such a
-# file is small; one above UNIT_MAX is refused, never skipped.
-UNIT_DIR = re.compile(r'^(?:etc|run|usr/lib|usr/local/lib|lib)/systemd/(?:system|user)(?:\.control|\.attached)?/'
-                      r'|^run/systemd/(?:transient|generator(?:\.early|\.late)?)/|(?:^|/)\.config/systemd/user/')
-TMPFILES_DIR = re.compile(r'^(?:etc|run|usr/lib|usr/local/lib|lib)/tmpfiles\.d/|(?:^|/)\.config/user-tmpfiles\.d/')
+# Unit, drop-in and temporary-files files are judged by whole logical lines, read as systemd
+# reads them (systemd.syntax(7), systemd.unit(5), tmpfiles.d(5)): continuations, comments, quoting,
+# C escapes and specifiers. The folders are resolved inside the image root first, so a link put in
+# place of a folder is judged at its target; a link that leaves the root is refused. Such a file is
+# small; one above UNIT_MAX is refused, never skipped.
+UNIT_FOLDERS = tuple(f'{base}/systemd/{kind}' for base in ('etc', 'run', 'usr/local/lib', 'usr/lib', 'lib')
+                     for kind in ('system', 'system.control', 'system.attached',
+                                  'user', 'user.control')) + (
+    'run/systemd/transient', 'run/systemd/generator.early', 'run/systemd/generator',
+    'run/systemd/generator.late', 'usr/local/share/systemd/user', 'usr/share/systemd/user')
+TMPFILES_FOLDERS = tuple(f'{base}/tmpfiles.d' for base in ('etc', 'run', 'usr/local/lib', 'usr/lib', 'lib'))
+GENERATOR_FOLDERS = tuple(f'{base}/systemd/{kind}-generators'
+                          for base in ('etc', 'run', 'usr/local/lib', 'usr/lib', 'lib')
+                          for kind in ('system', 'user', 'system-environment', 'user-environment'))
+# Per account (home/<name>, root, etc/skel): the user manager's units, user tmpfiles, extensions.
+HOME_UNITS = ('.config/systemd/user', '.local/share/systemd/user')
+HOME_TMPFILES = ('.config/user-tmpfiles.d', '.local/share/user-tmpfiles.d')
 UNIT_MAX = 4 * 1024 * 1024
-OLD_DIALOG_RUNTIME_DIRS = (b'/run/way-desktop', b'/var/run/way-desktop', b'%t/way-desktop')
-# GNOME Shell extensions: only ours may be in an image, and only as its tracked files (the
-# compiled schema is made from the tracked one in the image's own build). No file of any
-# extension may use the Shell's modal dialog, the retired dialog's means.
+UNIT_SUFFIXES = ('.service', '.socket', '.device', '.mount', '.automount', '.swap', '.target',
+                 '.path', '.timer', '.slice', '.scope')
+# The unit settings that make a folder, and the folder each is relative to.
+DIRECTORY_KEYS = {b'RuntimeDirectory': '/run', b'StateDirectory': '/var/lib', b'CacheDirectory': '/var/cache',
+                  b'LogsDirectory': '/var/log', b'ConfigurationDirectory': '/etc'}
+OLD_DIALOG_FOLDER = 'way-desktop'
+OLD_DIALOG_RUNTIME_PATHS = ('/run/way-desktop', '/var/run/way-desktop')
+# GNOME Shell extensions: only ours may be in an image, and only as its tracked files. The compiled
+# schema is made from the tracked one in the image's own build and is not compared: a change there
+# can change settings only, not code. No file of any extension may use the Shell's modal dialog,
+# the retired dialog's means.
 EXTENSION = re.compile(r'(?:^|/)gnome-shell/extensions/([^/]+)/(.+)$')
+EXTENSION_FOLDERS = ('usr/share/gnome-shell/extensions', 'usr/local/share/gnome-shell/extensions')
+HOME_EXTENSIONS = ('.local/share/gnome-shell/extensions',)
 OUR_EXTENSION = 'way-desktop@waylinux'
 EXTENSION_SOURCE = 'desktop/extension'
 EXTENSION_BUILT = frozenset({'schemas/gschemas.compiled'})
@@ -600,53 +621,276 @@ def _old_dialog(window, path, whole_start, whole_end):
             if (whole_start or match.start() > 0) and (whole_end or match.end() < len(window))}
 
 
-def _logical_lines(data):
-    """Whole lines with backslash continuations joined, comment lines dropped."""
-    lines, current = [], b''
-    for raw in data.replace(b'\r\n', b'\n').split(b'\n'):
-        if raw.endswith(b'\\'):
-            current += raw[:-1] + b' '
+def _systemd_lines(data):
+    """Logical lines as systemd's configuration parser reads a unit or drop-in: a line whose
+    first non-blank character is # or ; is a comment and is skipped even inside a continuation;
+    a line ending in an unescaped backslash continues on the next, the backslash read as a space."""
+    lines, current = [], None
+    for raw in data.split(b'\n'):
+        raw = raw.removesuffix(b'\r')
+        if raw.lstrip()[:1] in (b'#', b';'):
             continue
-        line = (current + raw).strip()
-        current = b''
-        if line and not line.startswith((b'#', b';')):
+        trailing = len(raw) - len(raw.rstrip(b'\\'))
+        if trailing % 2:
+            current = (current or b'') + raw[:-1] + b' '
+            continue
+        line = ((current or b'') + raw).strip()
+        current = None
+        if line:
             lines.append(line)
-    if current.strip() and not current.strip().startswith((b'#', b';')):
+    if current is not None and current.strip():
         lines.append(current.strip())
     return lines
 
 
-def _old_runtime(path, data):
-    """The retired dialog's runtime folder in a unit's RuntimeDirectory= or a tmpfiles line."""
-    kinds = set()
-    for line in _logical_lines(data):
-        if TMPFILES_DIR.search(path):
-            fields = line.split()
-            target = fields[1] if len(fields) > 1 else b''
-            if any(target == folder or target.startswith(folder + b'/') for folder in OLD_DIALOG_RUNTIME_DIRS):
-                kinds.add('tmpfiles')
+def _words(value):
+    """Whitespace-separated words, quotes removed, backslash escapes kept for _unescape."""
+    words, word, quote, index = [], None, None, 0
+    while index < len(value):
+        char = value[index:index + 1]
+        if char == b'\\' and index + 1 < len(value):
+            word = (word or b'') + value[index:index + 2]
+            index += 2
+            continue
+        if quote:
+            if char == quote:
+                quote = None
+            else:
+                word = (word or b'') + char
+        elif char in (b'"', b"'"):
+            quote, word = char, word or b''
+        elif char.isspace():
+            if word is not None:
+                words.append(word)
+            word = None
         else:
-            key, equal, value = line.partition(b'=')
-            if equal and key.strip() == b'RuntimeDirectory':
-                for token in value.split():
-                    token = token.strip(b'"\'')
-                    if token == OLD_DIALOG_HINT or token.startswith(OLD_DIALOG_HINT + b'/'):
-                        kinds.add('runtime')
+            word = (word or b'') + char
+        index += 1
+    if word is not None:
+        words.append(word)
+    return words
+
+
+_ESCAPES = {b'a': b'\a', b'b': b'\b', b'f': b'\f', b'n': b'\n', b'r': b'\r', b't': b'\t', b'v': b'\v',
+            b'\\': b'\\', b'"': b'"', b"'": b"'", b's': b' ', b':': b':'}
+
+
+def _unescape(word):
+    """C escapes as systemd's cunescape reads them; an invalid escape is kept as it is."""
+    out, index = b'', 0
+    while index < len(word):
+        if word[index:index + 1] != b'\\' or index + 1 >= len(word):
+            out += word[index:index + 1]
+            index += 1
+            continue
+        kind = word[index + 1:index + 2]
+        for name, width, base in ((b'x', 2, 16), (b'u', 4, 16), (b'U', 8, 16)):
+            digits = word[index + 2:index + 2 + width]
+            if kind == name and len(digits) == width and re.fullmatch(rb'[0-9a-fA-F]+', digits):
+                out += chr(int(digits, base)).encode('utf-8', 'surrogatepass')
+                index += 2 + width
+                break
+        else:
+            digits = word[index + 1:index + 4]
+            if re.fullmatch(rb'[0-7]{3}', digits):
+                out += bytes([int(digits, 8) & 0xff])
+                index += 4
+            elif kind in _ESCAPES:
+                out += _ESCAPES[kind]
+                index += 2
+            else:
+                out += word[index:index + 2]
+                index += 2
+    return out
+
+
+def _unit_unescape(text):
+    """systemd's unit-name unescaping (%P, %I, %J): \\xHH is a byte, - is /."""
+    return re.sub(r'\\x([0-9a-fA-F]{2})', lambda m: chr(int(m[1], 16)), text.replace('-', '/'))
+
+
+def _specifiers(text, unit=None):
+    """Expand the specifiers systemd expands in these settings, for a system unit of this name
+    (unit None: a tmpfiles line). An unknown specifier is kept."""
+    table = {'t': '/run', 'S': '/var/lib', 'C': '/var/cache', 'L': '/var/log', 'E': '/etc', 'T': '/tmp',
+             'V': '/var/tmp', 'h': '/root', 'u': 'root', 'U': '0', 'g': 'root', 'G': '0', '%': '%'}
+    if unit:
+        stem = unit.rsplit('.', 1)[0] if unit.endswith(UNIT_SUFFIXES) else unit
+        prefix, at, instance = stem.partition('@')
+        table.update(n=unit, N=stem, p=prefix, P=_unit_unescape(prefix), i=instance if at else '',
+                     I=_unit_unescape(instance) if at else '', j=prefix.rsplit('-', 1)[-1],
+                     J=_unit_unescape(prefix.rsplit('-', 1)[-1]))
+    return re.sub(r'%(.)', lambda m: table.get(m[1], m[0]), text)
+
+
+def _folder_named(path, base):
+    """Whether a folder setting's path names the retired dialog's folder below base."""
+    if not path:
+        return False
+    path = posixpath.normpath(path)
+    for root in (base, '/var' + base) if base == '/run' else (base,):
+        if path == root or path.startswith(root + '/'):
+            path = path[len(root):]
+            break
+    return path.lstrip('/').split('/', 1)[0] == OLD_DIALOG_FOLDER
+
+
+def _unit_name(logical):
+    """The unit a file in a unit folder configures: its name, or for a drop-in its folder's."""
+    parent, _, name = logical.rpartition('/')
+    folder = parent.rsplit('/', 1)[-1]
+    return folder[:-2] if folder.endswith('.d') else name
+
+
+def _unit_kinds(unit, data):
+    """The retired dialog in one unit or drop-in: its name, or a folder setting that makes
+    way-desktop (each entry, before and after its ':', unescaped and expanded)."""
+    kinds = set()
+    if unit.startswith('way-desktop'):
+        kinds.add('unit')
+    for line in _systemd_lines(data):
+        key, equal, value = line.partition(b'=')
+        base = DIRECTORY_KEYS.get(key.strip())
+        if not equal or base is None:
+            continue
+        for word in _words(value.strip()):
+            parts = re.split(rb'(?<!\\):', word)
+            for part in parts:
+                path = _specifiers(_unescape(part).decode('utf-8', 'surrogateescape'), unit)
+                if _folder_named(path, base):
+                    kinds.add('runtime' if base == '/run' else 'directory')
     return kinds
 
 
-def _settings(tree, system):
-    """Unit and temporary-files files by path, links in their folders judged at their target."""
-    paths = {path: path for path in tree.files if UNIT_DIR.search(path) or TMPFILES_DIR.search(path)}
-    for link in _symlinks(system):
-        if UNIT_DIR.search(link) or TMPFILES_DIR.search(link):
-            try:
-                resolved = _resolve(system, link)
-            except ValueError:
-                continue  # reported with the links
-            if resolved is not None and resolved[0] in tree.files:  # a mask's /dev/null is no file
-                paths[link] = resolved[0]
-    return paths
+def _tmpfiles_kinds(data):
+    """The retired dialog's runtime folder in a tmpfiles file's path fields."""
+    kinds = set()
+    for raw in data.split(b'\n'):
+        line = raw.removesuffix(b'\r').strip()
+        if not line or line.startswith(b'#'):
+            continue
+        words = _words(line)
+        if len(words) < 2:
+            continue
+        path = posixpath.normpath(_specifiers(_unescape(words[1]).decode('utf-8', 'surrogateescape')))
+        if any(path == folder or path.startswith(folder + '/') for folder in OLD_DIALOG_RUNTIME_PATHS):
+            kinds.add('tmpfiles')
+    return kinds
+
+
+def _inventory(system, logical, found, seen=None, depth=0):
+    """(path as read, path in the image) of every regular file below a folder, every link
+    followed inside the image root; a link that leaves it is refused."""
+    seen = set() if seen is None else seen
+    try:
+        resolved = _resolve(system, logical)
+    except ValueError as error:
+        found.append(f'{error} (in a settings or extension folder)')
+        return []
+    if resolved is None or resolved[1] is None or depth > 16:
+        return []
+    real, (number, kind) = resolved
+    if kind == stat.S_IFREG:
+        return [(logical, real)]
+    if kind != stat.S_IFDIR or real in seen:
+        return []
+    seen.add(real)
+    files = []
+    for _, _, name in system.entries(system.inode(number)):
+        files += _inventory(system, f'{logical}/{name}', found, seen, depth + 1)
+    return files
+
+
+def _homes(system):
+    """The account folders an image can carry: home/<name>, root and etc/skel."""
+    homes = ['root', 'etc/skel']
+    entry = _lookup(system, 'home')
+    if entry and entry[1] == stat.S_IFDIR:
+        homes += [f'home/{name}' for _, kind, name in system.entries(system.inode(entry[0]))
+                  if kind in (stat.S_IFDIR, stat.S_IFLNK)]
+    return homes
+
+
+def _md5s(tree):
+    """dpkg's recorded MD5 of each package file and conffile, by path."""
+    merged = {'bin': 'usr/bin', 'sbin': 'usr/sbin', 'lib': 'usr/lib', 'lib64': 'usr/lib64'}
+
+    def canonical(path):
+        head, _, rest = path.strip('/').partition('/')
+        return merged.get(head, head) + ('/' + rest if rest else '')
+
+    sums = {}
+    for path in tree.files:
+        if path.startswith('var/lib/dpkg/info/') and path.endswith('.md5sums'):
+            for line in tree.text(path).splitlines():
+                digest, separator, name = line.partition('  ')
+                if separator:
+                    sums[canonical(name)] = digest.strip()
+    for block in tree.text('var/lib/dpkg/status').split('\n\n'):
+        conffiles = re.search(r'^Conffiles:\n((?: .*\n?)*)', block, re.M)
+        for line in conffiles[1].splitlines() if conffiles else ():
+            fields = line.split()
+            if len(fields) >= 2 and fields[0].startswith('/'):
+                sums[canonical(fields[0])] = fields[1]
+    return sums
+
+
+def _settings_findings(tree, system):
+    """Units, drop-ins, tmpfiles, generators and extensions, inventoried from their folders."""
+    found = []
+    homes = _homes(system)
+    units = [entry for folder in UNIT_FOLDERS + tuple(f'{home}/{sub}' for home in homes for sub in HOME_UNITS)
+             for entry in _inventory(system, folder, found)]
+    tmpfiles = [entry for folder in TMPFILES_FOLDERS + tuple(f'{home}/{sub}' for home in homes for sub in HOME_TMPFILES)
+                for entry in _inventory(system, folder, found)]
+    unit_entries = set(units)
+    for logical, real in sorted(unit_entries) + sorted(set(tmpfiles)):
+        inode = tree.files.get(real)
+        if inode is None:
+            continue
+        if inode.size > UNIT_MAX:
+            found.append(f'unit or temporary-files file too large to judge ({inode.size} bytes): {logical}')
+            continue
+        data = b''.join(_stream(system, inode))
+        if (logical, real) in unit_entries:
+            kinds = _unit_kinds(_unit_name(logical), data)
+            target = real.rsplit('/', 1)[-1]
+            if target.startswith(OLD_DIALOG_FOLDER) and target.endswith(UNIT_SUFFIXES):
+                kinds.add('unit')
+        else:
+            kinds = _tmpfiles_kinds(data)
+        found.extend(_old_dialog_findings(logical, kinds, False))
+    sums = _md5s(tree)
+    for folder in GENERATOR_FOLDERS:
+        for logical, real in _inventory(system, folder, found):
+            data = b''.join(_stream(system, tree.files[real])) if real in tree.files else b''
+            if real not in sums or hashlib.md5(data).hexdigest() != sums[real]:
+                found.append(f'generator not a package\'s file as dpkg recorded it: {logical}')
+    extensions = {}
+    for folder in EXTENSION_FOLDERS + tuple(f'{home}/{sub}' for home in homes for sub in HOME_EXTENSIONS):
+        for logical, real in _inventory(system, folder, found):
+            uuid, _, member = logical[len(folder) + 1:].partition('/')
+            extensions.setdefault((folder + '/', uuid), {})[member] = real
+    for path in tree.files:
+        match = EXTENSION.search(path)
+        if match:
+            extensions.setdefault((path[:match.start(1)], match[1]), {})[match[2]] = path
+    tracked = None
+    for (base, uuid), members in sorted(extensions.items()):
+        if uuid != OUR_EXTENSION:
+            found.append(f'GNOME Shell extension that is not ours: {base}{uuid}')
+            continue
+        tracked = tracked or _extension_files()
+        for member in sorted(set(tracked) - set(members)):
+            found.append(f'our extension lacks its tracked file {member}: {base}{uuid}')
+        for member, path in sorted(members.items()):
+            if member in EXTENSION_BUILT:
+                continue
+            if member not in tracked:
+                found.append(f'our extension holds a file it does not track: {base}{uuid}/{member}')
+            elif b''.join(_stream(system, tree.files[path])) != tracked[member]:
+                found.append(f'our extension file differs from its tracked bytes: {base}{uuid}/{member}')
+    return found
 
 
 def _extension_files():
@@ -670,7 +914,9 @@ def _old_dialog_findings(path, kinds, program):
         else:
             found.append(f'old desktop approval dialog is named in {path}')
     for kind, what in (('socket', 'socket'), ('runtime', 'runtime directory'),
-                       ('tmpfiles', 'temporary-files path'), ('modal', 'modal dialog')):
+                       ('directory', 'state, cache, log or configuration directory'),
+                       ('tmpfiles', 'temporary-files path'), ('modal', 'modal dialog'),
+                       ('unit', 'unit name')):
         if kind in kinds:
             found.append(f'old desktop approval {what} is claimed in {path}')
     return found
@@ -772,32 +1018,7 @@ def findings(tree, source=None, key_source=None, owned=None):
             _resolve(system, path)
         except ValueError as error:
             found.append(str(error))
-    for link, path in sorted(_settings(tree, system).items()):
-        inode = tree.files[path]
-        if inode.size > UNIT_MAX:
-            found.append(f'unit or temporary-files file too large to judge ({inode.size} bytes): {link}')
-            continue
-        data = b''.join(_stream(system, inode))
-        found.extend(_old_dialog_findings(link, _old_runtime(link, data), False))
-    extensions = {}
-    for path in tree.files:
-        match = EXTENSION.search(path)
-        if match:
-            extensions.setdefault((path[:match.start(1)], match[1]), {})[match[2]] = path
-    for (base, uuid), members in sorted(extensions.items()):
-        if uuid != OUR_EXTENSION:
-            found.append(f'GNOME Shell extension that is not ours: {base}{uuid}')
-            continue
-        tracked = _extension_files()
-        for member in sorted(set(tracked) - set(members)):
-            found.append(f'our extension lacks its tracked file {member}: {base}{uuid}')
-        for member, path in sorted(members.items()):
-            if member in EXTENSION_BUILT:
-                continue
-            if member not in tracked:
-                found.append(f'our extension holds a file it does not track: {path}')
-            elif b''.join(_stream(system, tree.files[path])) != tracked[member]:
-                found.append(f'our extension file differs from its tracked bytes: {path}')
+    found.extend(_settings_findings(tree, system))
     for path in sorted(tree.files):
         mine = path not in owned
         if mine and path.rsplit('/', 1)[-1].startswith('PRIVATE'):

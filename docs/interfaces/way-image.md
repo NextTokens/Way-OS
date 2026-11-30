@@ -355,6 +355,20 @@ nor one linked in the guest on the image's loader and packaged libraries, nor a 
 of the image's kernel, nor a byte-for-byte copy of a package's file. The host self-test
 is `sh tests/way-packages/run.sh`.
 
+The same check runs the shipment guard (`image/packages/shipguard.py`, host cases
+`python3 -I -B tests/way-image/shipguard_test.py`): no private walk probe, test key, preloaded
+provider file, mock marker or fault-injection file, and no part of the retired desktop approval
+dialog ([way-desktop.md](way-desktop.md), "Retired desktop approval dialog", has its rules).
+**Scope of the retired-dialog check (lead's decision).** It exists to catch the retired approval
+dialog shipping *by accident*: a stale or leftover package, file, unit or extension, or a
+regression of our builder. It does not defend against someone who controls the builder, who
+could as well disable the guard itself. Within that model it catches every form our builder or
+Debian's packaging could plausibly produce, in valid systemd and GNOME syntax, and fails closed on
+what it cannot judge (a settings file too large to read, a folder link that leaves the image
+root, a generator no package recorded, an extension it does not pin). Forms outside that model
+(a deliberately obfuscated client, a program that assembles the old socket's name at run time)
+are a documented limit, not findings.
+
 What that rule does not cover, and what stands in for it:
 - **A non-program file outside `/opt`** (a script, a configuration, data) is not judged
   by its origin. The builder scripts copy only files of this repository (the payload

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Synthetic Debian image metadata, shaped like the image builder's records."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools'))
+import toolroot_path  # noqa: E402,F401  select the pinned image tools for the disk fixture
 TOOL = ROOT / 'tools/sbom.py'
 HASH = 'a' * 64
 
@@ -78,15 +81,68 @@ class SbomTest(unittest.TestCase):
     def put(self, name, value):
         (self.metadata / name).write_text(value)
 
-    def run_tool(self, command, index=True, epoch='1795910400', strict=False):
+    def run_tool(self, command, index=True, epoch='1795910400', strict=False, image=None):
         cmd = [sys.executable, '-I', '-B', str(TOOL), command,
-               '--metadata-dir', str(self.metadata), '--epoch', epoch,
-               '--output', str(self.output), '--programs-policy', str(self.policy)]
+               '--image', str(image)] if image else [
+                   sys.executable, '-I', '-B', str(TOOL), command,
+                   '--metadata-dir', str(self.metadata)]
+        cmd.extend(['--epoch', epoch, '--output', str(self.output),
+                    '--programs-policy', str(self.policy)])
         if index:
             cmd.extend(['--source-index', str(self.index)])
         if strict:
             cmd.append('--strict-policy')
         return subprocess.run(cmd, capture_output=True, text=True)
+
+    def split_boot_image(self):
+        kernel = b'boot partition kernel\n'
+        manifest = self.metadata / 'etc/way/image-manifest'
+        manifest.write_text(manifest.read_text().replace(
+            HASH + '  kernel/bzImage',
+            hashlib.sha256(kernel).hexdigest() + '  kernel/bzImage'))
+        root = self.root / 'image-root'
+        boot = self.root / 'image-boot'
+        for path in self.metadata.rglob('*'):
+            if path.is_file():
+                target = root / path.relative_to(self.metadata)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(path.read_bytes())
+        for name, data in {'boot/vmlinuz-7.3.4-way+': b'stale root kernel\n',
+                           'usr/lib/modules/7.3.4-way+/modules.dep': b'',
+                           'opt/way-ask/bin/wayllm-broker': b'program\n'}.items():
+            target = root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        boot.mkdir()
+        (boot / 'vmlinuz-7.3.4-way+').write_bytes(kernel)
+        root_fs = self.root / 'root.ext4'
+        boot_fs = self.root / 'boot.ext4'
+        raw = self.root / 'image.raw'
+        for path, size, tree in ((root_fs, 32, root), (boot_fs, 8, boot)):
+            with path.open('wb') as stream:
+                stream.truncate(size * 1024 * 1024)
+            subprocess.run(['mkfs.ext4', '-F', '-q', '-d', str(tree), str(path)],
+                           check=True, capture_output=True)
+        with raw.open('wb') as stream:
+            stream.truncate(64 * 1024 * 1024)
+        subprocess.run(['sgdisk', '-o', '-n', '1:2048:67583',
+                        '-t', '1:4f68bce3-e8cd-4db1-96e7-fbcaf984b709',
+                        '-n', '2:67584:83967',
+                        '-t', '2:bc13c2ff-59e6-4262-a352-b275fd6f7172', str(raw)],
+                       check=True, capture_output=True)
+        for path, offset in ((root_fs, '1'), (boot_fs, '33')):
+            subprocess.run(['dd', 'if=' + str(path), 'of=' + str(raw), 'bs=1M',
+                            'seek=' + offset, 'conv=notrunc', 'status=none'], check=True)
+        image = self.root / 'split-boot.qcow2'
+        subprocess.run(['qemu-img', 'convert', '-f', 'raw', '-O', 'qcow2',
+                        str(raw), str(image)], check=True, capture_output=True)
+        return image
+
+    def test_image_kernel_comes_from_boot_partition(self):
+        image = self.split_boot_image()
+        result = self.run_tool('generate', image=image)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.run_tool('verify', image=image).returncode, 0)
 
     def test_determinism_and_inventory(self):
         self.assertEqual(self.run_tool('generate').returncode, 0)

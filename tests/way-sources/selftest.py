@@ -520,6 +520,18 @@ class SourceCases(unittest.TestCase):
             row.encode(), packages, needed, image, {},
             {'extra-notices/rustc_3/copyright': b'Rust licence'}))
 
+    def test_r4_debian_common_licence_prose_aliases(self):
+        common = {'GPL-2': b'GPL 2', 'GPL-3': b'GPL 3', 'GFDL-1.3': b'GFDL 1.3'}
+        self.assertEqual(check.referenced_common_licence(b'GPL-2.0.', common), 'GPL-2')
+        self.assertEqual(check.referenced_common_licence(b'GPL-3.0.', common), 'GPL-3')
+        gzip_notice = b'GNU Free Documentation License, Version 1.3; GFDL-3'
+        self.assertEqual(check.referenced_common_licence(
+            b'GFDL-3', common, 'gzip', gzip_notice), 'GFDL-1.3')
+        self.refuses('R4 referenced licence', lambda: check.referenced_common_licence(
+            b'GFDL-3', common, 'gzip', b'GFDL-3'))
+        self.refuses('R4 referenced licence', lambda: check.referenced_common_licence(
+            b'GPL-4.0', common))
+
     def test_r5_project_rules(self):
         project = self.root / 'project.tar'
         tar(project, {'project/COPYING': b'terms',

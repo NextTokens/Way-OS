@@ -650,6 +650,22 @@ def common_licences(selected, links):
     return result
 
 
+def referenced_common_licence(identifier, common, package=None, notice=b''):
+    """Resolve Debian copyright prose to a shipped common-licence file."""
+    value = identifier.rstrip(b'.').decode('ascii')
+    # Debian's copyright prose sometimes uses SPDX-style version numbers where
+    # its installed common-licences files use the short GNU names.
+    if value in ('GPL-2.0', 'GPL-3.0'):
+        value = value[:-2]
+    # gzip's notice has a bad GFDL-3 path, but explicitly names version 1.3.
+    # Accept that one reference only when the matching full text is shipped.
+    if (value == 'GFDL-3' and package == 'gzip' and
+            b'GNU Free Documentation License, Version 1.3' in notice):
+        value = 'GFDL-1.3'
+    require(value in common, 'R4 referenced licence')
+    return value
+
+
 def source_of(item):
     binary = item['Package']
     version = item['Version']
@@ -1389,13 +1405,14 @@ def verify_in_scratch(args, workspace):
         require(notices.get('common-licenses/' + key) == proof,
                 'R4 common licence')
     for pkg in installed:
+        copyright = copyright_for(pkg, selected, links)
         for identifier in re.findall(rb'/usr/share/common-licenses/([A-Za-z0-9.+_-]+)',
-                                     copyright_for(pkg, selected, links)):
-            require(identifier.rstrip(b'.').decode('ascii') in common, 'R4 referenced licence')
+                                     copyright):
+            referenced_common_licence(identifier, common, pkg, copyright)
     for path, data in notice_data.items():
         if path.startswith('extra-notices/') and path.endswith('/copyright'):
             for identifier in re.findall(rb'/usr/share/common-licenses/([A-Za-z0-9.+_-]+)', data):
-                require(identifier.rstrip(b'.').decode('ascii') in common, 'R4 referenced licence')
+                referenced_common_licence(identifier, common)
     project_notice_paths = {path.removeprefix('project/') for path in project
                             if path.removeprefix('project/') in
                             ('COPYING', 'NOTICE', 'docs/LICENSING.md', 'docs/TRADEMARKS.md') or

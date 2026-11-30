@@ -1,0 +1,53 @@
+# W22 Debian companion proof: blocked at the image notice index
+
+The standard Debian preview was built from outer commit
+`90a4831f6cb5f7f81a91afc73f20f1fa2672d588`. The image and source
+manifests were signed with a throwaway Ed25519 test key
+(`SHA256:MoiJSkcYIiBHL9AcYpivlA+TICe7V8wSx/zsNjDy88s`). No release key was used.
+
+| Object | SHA-256 |
+|---|---|
+| Built `way-test.qcow2` | `b611be855c6d5b0d0bcc592b9d76350ba1eb8483faf031d014bfc5f56ac78a25` |
+| Signed image `MANIFEST` | `d5f4e3cb501473bda012f798c18af7cab449c3fe640e9afee8c072170eef8486` |
+| Signed `SOURCES-MANIFEST` | `dd7735b6cdb1d230973fc461deda12afa130b158c42e10d17cd66bf8d9fb3694` |
+| `SOURCES-INDEX.tsv` | `712b526beaa24e87a7f425413b3739cf28aeb448a0e54755f31e3f94a63b8a4e` |
+| SPDX 2.3 SBOM | `cf134a9576cd37dfa287725399aa1b7a5457887a9b7df52871285660ca756c1d` |
+
+The source manifest binds one Debian source shard, the kernel source and project
+export, and 914 notices to 812 installed packages and 549 source pairs. Its
+three pinned InRelease SHA-256 values are `0584fba32e13e0ab8285fb16c27adea1ec03a73669c18702821094fd6ca86675`
+(Debian), `871ca324ca5e0d5e848fafbd9be0b6ff245563ef2362f685d15ccefc55a0a294`
+(updates), and `619dd69e766c1f8ea8dd5bb1741154960804a8b9849b021e14c8fd1c6af269ab`
+(security). The offline cache held all 1,741 required source files. The
+project tool root supplied Python 3.13.5 and zstd 1.5.7; repeating bundle
+generation with those tools produced the same manifest bytes.
+
+With the offline inputs and signed assets staged by their names, the relevant
+commands were (`INRELEASE`, `SOURCE-CACHE`, and `BINARY-INDEXES` denote the
+pinned index and source caches):
+
+```sh
+WL=$PWD; . ./env.sh; . ./tools/toolroot-select.sh; toolroot_select
+epoch=$(git show -s --format=%ct 90a4831f)
+toolroot_python tools/bundle-sources.py --full --image-disk way-test.qcow2 --root-tar ROOT.tar.gz --inrelease-dir INRELEASE --cache SOURCE-CACHE --binary-index-dir BINARY-INDEXES --output BUNDLE --project-archive PROJECT.tar --kernel-tar LINUX.tar.xz --notices-tar NOTICES.tar --image-manifest MANIFEST --outer-commit 90a4831f6cb5f7f81a91afc73f20f1fa2672d588 --epoch "$epoch"
+sh tools/preview/verify-sources --image MANIFEST --disk way-test.qcow2 SOURCES-MANIFEST SIGNERS
+toolroot_python tools/sbom.py generate --image way-test.qcow2 --source-index SOURCES-INDEX.tsv --strict-policy --epoch "$epoch" --output sbom.json
+toolroot_python tools/sbom.py verify --image way-test.qcow2 --source-index SOURCES-INDEX.tsv --strict-policy --epoch "$epoch" --output sbom.json
+```
+
+The SBOM generate and verify commands passed. A second generation from the same
+inputs matched byte for byte. The full source command failed at `R4 in-image
+index`: the built image has no
+`/usr/share/doc/waylinux/THIRD-PARTY-NOTICES.tsv`. This proof does **not**
+claim a full source PASS. A new image that ships that index is needed; the
+verifier's requirement was retained.
+
+| Refusal control on a copy of these inputs | Finding |
+|---|---|
+| Change one qcow2 byte | `R7 preview image asset` |
+| Remove `copyright/libaa1` from notices, update and sign the source manifest | `R4 copyright notice` |
+| Change `libaa1`'s version in `SOURCES-INDEX.tsv`, update and sign the source manifest | `R3 source closure index` |
+| Remove `/usr/lib/way-w1/agentd` from image-derived guest-built metadata | SBOM names the missing program in `guest-built record lacks programs required by image policy` |
+
+The last control checks the SBOM's record/policy closure; it does not assert
+that a modified qcow2 lacking the binary was verified.

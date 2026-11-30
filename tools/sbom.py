@@ -223,7 +223,7 @@ def inventory_licenses():
 
 
 def image_inputs(image):
-    """Read the same root partition as image/packages/check.py, without mounting or booting."""
+    """Read the root and boot partitions as image/packages/check.py does."""
     spec = importlib.util.spec_from_file_location('way_package_check', ROOT / 'image/packages/check.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -236,11 +236,20 @@ def image_inputs(image):
     partitions, _ = module.gpt(reader, image, scratch, info['virtual-size'])
     roots = [(start, length) for kind, _, _, start, length in partitions
              if kind == module.reproducible.ROOT_TYPE]
-    need(len(roots) == 1, 'one image root partition required')
+    boots = [(start, length) for kind, _, _, start, length in partitions
+             if kind == module.reproducible.BOOT_TYPE]
+    need(len(roots) == 1 and len(boots) <= 1,
+         'one image root and at most one boot partition required')
     with tempfile.TemporaryDirectory(prefix='way-sbom-', dir=scratch) as folder:
-        partition = Path(folder) / 'root'
-        reader.ext4_partition(image, scratch, *roots[0], partition, [0])
-        tree = module.Tree(partition)
+        root_partition = Path(folder) / 'root'
+        reader.ext4_partition(image, scratch, *roots[0], root_partition, [0])
+        tree = module.Tree(root_partition)
+        if boots:
+            boot_partition = Path(folder) / 'boot'
+            reader.ext4_partition(image, scratch, *boots[0], boot_partition, [0])
+            boot_tree = module.Tree(boot_partition, 'boot/')
+        else:
+            boot_tree = tree
         for name in INPUTS:
             need(name in tree.files and tree.files[name].size <= LIMIT,
                  f'image metadata absent or oversized: {name}')
@@ -249,13 +258,13 @@ def image_inputs(image):
         release = fields['kernel_release']
         boot = f'boot/vmlinuz-{release}'
         modules = f'usr/lib/modules/{release}/'
-        need(boot in tree.files and
-             hashlib.sha256(tree.read(boot)).hexdigest() ==
+        need(boot in boot_tree.files and
+             hashlib.sha256(boot_tree.read(boot)).hexdigest() ==
              manifest_digest(data['etc/way/image-manifest'], 'kernel/bzImage'),
              'image kernel differs from manifest')
         need(any(path.startswith(modules) for path in tree.files),
              'image kernel modules directory absent')
-        return data, set(tree.files)
+        return data, set(tree.files) | set(boot_tree.files)
 
 
 INPUTS = ('var/lib/dpkg/status', 'etc/way/distribution-packages',

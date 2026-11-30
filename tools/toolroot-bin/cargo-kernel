@@ -47,6 +47,8 @@ cargo=$(toolroot_program kernel-rust/usr/bin/cargo "kernel Rust cargo" && echo .
 cargo=${cargo%?}; cargo=${cargo%?}
 [ -f "$here/kernel/rustc" ] || fail "no kernel/rustc beside this file ($here/kernel/rustc)"
 toolroot_python_prepare || exit 1
+# Started on the tool root's own sh only (toolroot_sh): nothing of the machine on the Rust path.
+toolroot_require_own_sh cargo-kernel || exit 1
 if [ "${1:-}" = --way-resolve ]; then
     toolroot_python_exec -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$cargo"
 fi

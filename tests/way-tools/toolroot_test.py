@@ -1188,6 +1188,52 @@ def records_outside(root, records):
             link.symlink_to(target)
 
 
+RUST_WRAPPERS = ('rustc', 'rustc-kernel', 'cargo-kernel')
+
+
+def own_sh(argv, env=None):
+    """argv with a Rust wrapper of a checkout's tools/toolroot-bin (named by its path, perhaps after
+    sh) started on the selected tool root's own busybox sh, as every caller starts it (toolroot_sh,
+    decision 23: the wrappers refuse the machine's sh). The root as the wrapper selects it from
+    WL_TOOLROOT; a root without busybox takes the real root's (the wrapper refuses it later, or
+    first says what the root lacks). Any other argv unchanged."""
+    argv = [str(a) for a in argv]
+    pre = []
+    if argv and argv[0] == 'prlimit' and '--' in argv:
+        cut = argv.index('--') + 1
+        pre, argv = argv[:cut], argv[cut:]
+    i = 1 if argv and argv[0] in ('sh', '/bin/sh') else 0
+    if len(argv) <= i:
+        return pre + argv
+    if '/' not in argv[i]:
+        # A name: where the call's PATH finds it (a Rust wrapper there is started the same way).
+        name = argv[i]
+        if name not in RUST_WRAPPERS:
+            return pre + argv
+        found = shutil.which(name, path=(os.environ if env is None else env).get('PATH', os.defpath))
+        if not found:
+            return pre + argv
+        argv = [*argv[:i], found, *argv[i + 1:]]
+    w = Path(argv[i])
+    if w.parent.name == 'kernel' and w.name == 'rustc':
+        checkout = w.parent.parent.parent.parent
+    elif w.name in RUST_WRAPPERS and w.parent.name == 'toolroot-bin':
+        checkout = w.parent.parent.parent
+    else:
+        return pre + argv
+    sel = (os.environ if env is None else env).get('WL_TOOLROOT') or 'local/toolroot-debian'
+    root = Path(sel) if os.path.isabs(sel) else checkout / sel
+    bb = root / 'usr/bin/busybox'
+    if not bb.is_file():
+        bb = REAL_ROOT / 'usr/bin/busybox'
+    return [*pre, str(bb), 'sh', str(w), *argv[i + 1:]]
+
+
+def run_rust(argv, **kwargs):
+    """subprocess.run with a Rust wrapper started as every caller starts it (own_sh)."""
+    return subprocess.run(own_sh(argv, kwargs.get('env')), **kwargs)
+
+
 def stand_in_rustc(root):
     """A native static ELF stand-in for the tool root's rustc and its standard library."""
     attach_host_run_python(root)
@@ -1489,7 +1535,8 @@ class ToolrootCcTest(unittest.TestCase):
                             'RUSTUP_TOOLCHAIN', 'CARGO_HOME')}
         env['PATH'] = f"{self.wrapper_dir}:{env.get('PATH', os.defpath)}"
         env.update({k: v for k, v in extra_env.items() if k != '_cwd'})
-        return subprocess.run([name] + args, env=env, text=True, cwd=extra_env.get('_cwd', self.tmp.name),
+        argv = own_sh([self.wrapper_dir / name, *args], env) if name in RUST_WRAPPERS else [name] + args
+        return subprocess.run(argv, env=env, text=True, cwd=extra_env.get('_cwd', self.tmp.name),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               timeout=120, check=False)
 
@@ -2492,7 +2539,7 @@ class ToolrootCcTest(unittest.TestCase):
             if argv_file.exists() or argv_file.is_symlink():
                 argv_file.unlink()
             records_outside(self.debian, self.records)
-            result = subprocess.run([str(self.wrapper_dir / 'rustc'), '--version'], env=dict(env, PATH=path),
+            result = run_rust([str(self.wrapper_dir / 'rustc'), '--version'], env=dict(env, PATH=path),
                                     cwd=here, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     timeout=60, check=False)
             self.assertNotEqual(result.stdout, 'current rustc\n', (path, result.stderr))
@@ -2506,14 +2553,14 @@ class ToolrootCcTest(unittest.TestCase):
             (aliases / 'rustc').symlink_to(self.wrapper_dir / 'rustc')
         env = {k: v for k, v in os.environ.items() if k not in ('WL_TOOLROOT', 'WL_TOOLROOT_BIN_ACTIVE')}
         path = f"{self.wrapper_dir}:{aliases}:{env.get('PATH', os.defpath)}"
-        result = subprocess.run(['rustc', '--way-resolve'], env=dict(env, PATH=path), text=True,
+        result = run_rust(['rustc', '--way-resolve'], env=dict(env, PATH=path), text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), str(self.rustc))
         # A name already running stops; another name is a call (rustc runs cc as its linker).
         for name, active, refused in (('rustc', 'rustc', True), ('rustc', 'cc', False),
                                       ('cc', 'rustc', False), ('cc', 'rustc:cc', True)):
-            result = subprocess.run([name, '--way-resolve'], text=True, timeout=60, check=False,
+            result = run_rust([name, '--way-resolve'], text=True, timeout=60, check=False,
                                     env=dict(env, PATH=path, WL_TOOLROOT_BIN_ACTIVE=active),
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             if refused:
@@ -2627,7 +2674,7 @@ class ToolrootCcTest(unittest.TestCase):
             for tool in ('cargo-clippy', 'clippy-driver'):
                 (kbin / tool).unlink()
         # kernel/rustc is rustc-kernel under the file name clippy's driver knows.
-        result = subprocess.run([str(self.wrapper_dir / 'kernel/rustc'), '--way-resolve'], text=True,
+        result = run_rust([str(self.wrapper_dir / 'kernel/rustc'), '--way-resolve'], text=True,
                                 env=dict(os.environ, WL_TOOLROOT=str(self.debian), PATH=os.environ['PATH']),
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False)
         self.assertEqual(result.stdout.strip(), str(kbin / 'rustc'), result.stderr)
@@ -2648,7 +2695,7 @@ class ToolrootCcTest(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k not in ('CARGO_HOME', 'WL_TOOLROOT_BIN_ACTIVE')}
         env.update({'WL_TOOLROOT': str((ROOT / 'local/toolroot-debian').resolve()),
                     'CARGO_TARGET_DIR': str(Path(self.tmp.name) / 'registry-target')})
-        result = subprocess.run(['prlimit', '--core=1:1', '--', 'sh', str(ROOT / 'tools/toolroot-bin/cargo-kernel'),
+        result = run_rust(['prlimit', '--core=1:1', '--', 'sh', str(ROOT / 'tools/toolroot-bin/cargo-kernel'),
                                  'build', '--offline', '--manifest-path', str(crate / 'Cargo.toml')],
                                 # From the crate's own folder: the build tool reads a configuration from
                                 # the working folder and its parents, which the wrapper refuses first, so a
@@ -2702,7 +2749,7 @@ class ToolrootCcTest(unittest.TestCase):
                if k not in ('WL_TOOLROOT', 'WL_TOOLROOT_BIN_ACTIVE', 'WL_RUST_TOOLCHAIN')}
         env['PATH'] = f'{self.wrapper_dir}:{machine}:/usr/bin:/bin'
         for name, tool in (('rustc-kernel', 'rustc'), ('cargo-kernel', 'cargo')):
-            result = subprocess.run([name, '--way-resolve'], env=env, text=True, stdout=subprocess.PIPE,
+            result = run_rust([name, '--way-resolve'], env=env, text=True, stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE, timeout=60, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.strip(), str(kbin / tool))
@@ -2889,14 +2936,15 @@ class ToolrootCcTest(unittest.TestCase):
         source = Path(self.tmp.name) / 'hello.rs'
         source.write_text('fn main() { println!("hello"); }\n', encoding='ascii')
         out = Path(self.tmp.name) / 'hello-debian'
-        subprocess.run(['prlimit', '--core=1:1', '--', 'rustc', '--edition=2021', '-D', 'warnings',
+        run_rust(['prlimit', '--core=1:1', '--', 'rustc', '--edition=2021', '-D', 'warnings',
                         '-C', 'target-feature=+crt-static', str(source), '-o', str(out)],
                        env=env, check=True, timeout=300)
         self.assertEqual(subprocess.check_output(['prlimit', '--core=1:1', '--', str(out)],
                                                  text=True), 'hello\n')
         self.assertEqual(link_kind(out), 'static-pie')
         # Its standard library is the tool root's.
-        sysroot = subprocess.check_output(['rustc', '--print', 'sysroot'], env=env, text=True)
+        sysroot = run_rust(['rustc', '--print', 'sysroot'], env=env, text=True, check=True,
+                           stdout=subprocess.PIPE).stdout
         self.assertEqual(sysroot.strip(), str(root / 'usr'))
         # The rustc string it carries is the default compiler's line of tools/helper-origin.debian,
         # exactly: a new pinned rustc fails here, at that line.
@@ -2911,7 +2959,7 @@ class ToolrootCcTest(unittest.TestCase):
                                           env=dict(env, LD_LIBRARY_PATH=str(root / 'usr/lib/x86_64-linux-gnu')))
         self.assertEqual(rust[0], default.strip().replace('rustc ', 'rustc version ', 1))
         self.assertFalse([text for text in strings if text.startswith('Linker:')], strings)
-        result = subprocess.run(['sh', str(ROOT / 'tools/helper-origin.sh'), str(out)], text=True,
+        result = run_rust(['sh', str(ROOT / 'tools/helper-origin.sh'), str(out)], text=True,
                                 stdout=subprocess.PIPE, check=False)
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertTrue(result.stdout.startswith(f'{out}: debian | '), result.stdout)
@@ -2955,7 +3003,7 @@ class CargoKernelClippyTest(unittest.TestCase):
             tmp.mkdir()
             env = {'HOME': os.environ.get('HOME', '/'), 'LC_ALL': 'C', 'TMPDIR': str(tmp),
                    'PATH': f'{trap}:/usr/bin:/bin', 'CARGO_TARGET_DIR': str(work / 'target')}
-            result = subprocess.run(['sh', str(ROOT / 'tools/toolroot-bin/cargo-kernel'), 'clippy', '--offline',
+            result = run_rust(['sh', str(ROOT / 'tools/toolroot-bin/cargo-kernel'), 'clippy', '--offline',
                                      '--manifest-path', str(crate / 'Cargo.toml')], env=env, cwd=crate, text=True,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600, check=False)
             used = marker.read_text() if marker.exists() else ''
@@ -3003,7 +3051,7 @@ class LinkerChoiceLiveTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def run_tool(self, argv):
-        return subprocess.run(['sh'] + argv, env=self.env, cwd=self.work, text=True, stdout=subprocess.PIPE,
+        return subprocess.run(own_sh(['sh'] + argv, self.env), env=self.env, cwd=self.work, text=True, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, timeout=300, check=False)
 
     def spellings(self, bin_dir):
@@ -3141,7 +3189,7 @@ class HostRunFailClosedTest(unittest.TestCase):
             env['WL_TOOLROOT'] = str(root)
         if path is not None:
             env['PATH'] = path
-        return subprocess.run(['/bin/sh', str(ROOT / 'tools/toolroot-bin' / name), *args], env=env, text=True,
+        return subprocess.run(own_sh(['/bin/sh', str(ROOT / 'tools/toolroot-bin' / name), *args], env), env=env, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
 
     # (1) Every host script that runs a QEMU name selects the tool root BEFORE its first run.
@@ -3564,6 +3612,7 @@ class ToolJailStructuralTest(unittest.TestCase):
         env = dict(self.base_env)
         if extra_env:
             env.update(extra_env)
+        argv = own_sh(argv, env)
         if stdout_file is not None:
             with open(stdout_file, 'wb') as out_f:
                 res = subprocess.run(['prlimit', '--core=1:1', '--', *argv], env=env, cwd=cwd or self.work,
@@ -6210,6 +6259,7 @@ class NoMachineRouteTest(unittest.TestCase):
         # the caller's value back (strace -E), so the wrappers see exactly env.
         keep = ['-E', f'WL_TOOLROOT={env["WL_TOOLROOT"]}'] if 'WL_TOOLROOT' in env else []
         lead = [*self.strace, '-f', '-qq', '-e', 'trace=execve', *keep, '-o', str(trace)]
+        argv = own_sh(argv, env)
         res = subprocess.run([*lead, 'prlimit', '--core=1:1', '--', *argv], env=env, cwd=self.work, text=True,
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              timeout=300, check=False)
@@ -6438,8 +6488,8 @@ class ArgValuesTest(unittest.TestCase):
         env = {'HOME': os.environ.get('HOME', '/'), 'LC_ALL': 'C', 'PATH': '/usr/bin:/bin'}
 
         def call(argv):
-            return subprocess.run(['prlimit', '--core=1:1', '--', *argv], env=env, cwd=run, text=True,
-                                  capture_output=True, timeout=300, check=False)
+            return run_rust(['prlimit', '--core=1:1', '--', *argv], env=env, cwd=run, text=True,
+                            capture_output=True, timeout=300, check=False)
         cc, rustc = str(bindir / 'cc'), str(bindir / 'rustc')
         for vector in ([], ['-MD', '-MF', 'dep.d', '-MT', f'-o{self.victim}/x'], ['-D', f'-o{self.victim}/x'],
                        ['-MQ', f'-o{self.victim}/x']):
@@ -6550,11 +6600,14 @@ class ShimTest(unittest.TestCase):
                 args.check_codegen(self.root, f'linker={bad}')
 
     def run_both(self, argv_tail, script='cc', extra=None):
-        """The same call through the machine's /bin/sh and through the shim's busybox sh."""
+        """The same call through another sh and through the shim's busybox sh: the machine's /bin/sh
+        for cc, the root's busybox sh started directly for the Rust wrappers (which refuse the
+        machine's sh: toolroot_require_own_sh)."""
         shims = {k: h.path for k, h in self.jail.ensure_shims('t', self.root, self.here).items()}
         env = dict(self.env, **(extra or {}))
         out = []
-        for argv in (['/bin/sh', str(self.bin / script), *argv_tail],
+        first = ['/bin/sh', str(self.bin / script), *argv_tail]
+        for argv in (first if script == 'cc' else own_sh(first, env),
                      [shims['cc' if script == 'cc' else 'kernel/rustc'], *argv_tail]):
             out.append(subprocess.run(['prlimit', '--core=1:1', '--', *argv], env=env, cwd=self.work,
                                       text=True, capture_output=True, timeout=300, check=False))
@@ -6696,7 +6749,7 @@ class DecisionTwentyThreeTest(unittest.TestCase):
         (c / 'src/main.rs').write_text('fn main() {}\n#[test]\nfn runs() { assert_eq!(1 + 1, 2); }\n', encoding='ascii')
         t = self.repo / 'local/build/t'
         env = {'HOME': os.environ.get('HOME', '/'), 'LC_ALL': 'C', 'PATH': '/usr/bin:/bin'}
-        res = subprocess.run(['prlimit', '--core=1:1', '--', str(self.bin / 'cargo-kernel'), 'test', '--offline',
+        res = run_rust(['prlimit', '--core=1:1', '--', str(self.bin / 'cargo-kernel'), 'test', '--offline',
                               '--manifest-path', str(c / 'Cargo.toml'), '--target-dir', str(t)],
                              env=env, cwd=self.work, text=True, capture_output=True, timeout=600, check=False)
         out = res.stdout + res.stderr
@@ -6711,8 +6764,90 @@ class DecisionTwentyThreeTest(unittest.TestCase):
                  if p.is_file() and os.access(p, os.X_OK) and not p.suffix]
         self.assertGreaterEqual(len(progs), 2, progs)
         for p in progs:
-            hdr = subprocess.run([str(readelf), '-l', str(p)], text=True, capture_output=True, check=True).stdout
+            hdr = run_rust([str(readelf), '-l', str(p)], text=True, capture_output=True, check=True).stdout
             self.assertNotIn('INTERP', hdr, p)
+
+    def test_the_rust_wrappers_run_only_on_the_roots_own_sh(self):
+        """Decision 23 to the entry: rustc, rustc-kernel, cargo-kernel and kernel/rustc refuse to run
+        on the machine's sh (started by sh, by their #! line, or by name from PATH), and run when
+        started by toolroot_sh (tools/toolroot-select.sh) on the tool root's own busybox sh."""
+        if not (REAL_ROOT / 'kernel-rust/usr/bin/cargo').is_file():
+            self.skipTest('needs the kernel-rust section')
+        bin_dir = ROOT / 'tools/toolroot-bin'
+        env = {'HOME': os.environ.get('HOME', '/'), 'LC_ALL': 'C', 'PATH': f'{bin_dir}:/usr/bin:/bin',
+               'WL_TOOLROOT': str(REAL_ROOT.resolve())}
+        launcher = 'WL=$0; . "$WL/tools/toolroot-select.sh" && toolroot_sh "$@"'
+        for name, first in (('rustc', 'rustc '), ('rustc-kernel', 'rustc '), ('cargo-kernel', 'cargo '),
+                            ('kernel/rustc', 'rustc ')):
+            path = str(bin_dir / name)
+            starts = [['/bin/sh', path, '--version'], [path, '--version']]
+            if '/' not in name:
+                starts.append([name, '--version'])
+            for argv in starts:
+                res = subprocess.run(argv, env=env, text=True, capture_output=True, timeout=120, check=False)
+                self.assertEqual(res.returncode, 1, (argv, res.stdout, res.stderr))
+                self.assertIn("not the tool root's own sh", res.stderr, argv)
+                self.assertIn('decision 23', res.stderr, argv)
+                self.assertEqual(res.stdout, '', argv)
+            res = subprocess.run(['sh', '-c', launcher, str(ROOT), path, '--version'], env=env, text=True,
+                                 capture_output=True, timeout=120, check=False)
+            self.assertEqual(res.returncode, 0, (name, res.stderr))
+            self.assertTrue(res.stdout.startswith(first), (name, res.stdout))
+
+    def test_no_tracked_caller_starts_a_rust_wrapper_on_the_machines_sh(self):
+        """Every tracked caller starts the Rust wrappers by toolroot_sh: no 'sh <...>/toolroot-bin/<rust
+        wrapper>' outside this file and the compiler-select fixtures (a planted one is found)."""
+        start = re.compile(r"""(?:^|[\s'"\[(;&|=])(?:/bin/)?sh['"]?[\s,]+"""
+                           r"""[^\n]*tools/toolroot-bin/(?:rustc|rustc-kernel|cargo-kernel|kernel/rustc)\b""")
+
+        # A Python argv or a shell command that names one bare: PATH would start it by its #! line.
+        bare_py = re.compile(r"""(?:\[|\brun\()\s*['"](?:rustc|rustc-kernel|cargo-kernel)['"]\s*,""")
+        # An argv or a command that starts one by its path: the kernel runs it by its #! line.
+        path_py = re.compile(r"""\[\s*(?:str\()?[^,\]]*toolroot-bin/(?:rustc|rustc-kernel|cargo-kernel|kernel/rustc)['")]""")
+        path_sh = re.compile(r'(?:^|[;&|]|\bthen|\bdo|\bexec|\$\()\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*"?[^\s"]*'
+                             r'tools/toolroot-bin/(?:rustc|rustc-kernel|cargo-kernel|kernel/rustc)"?(?=\s|$)')
+        bare_sh = re.compile(r'(?:^|[;&|]|\bthen|\bdo|\$\()\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*'
+                             r'(?:rustc|rustc-kernel|cargo-kernel)(?=\s|$)')
+
+        def offenders(text, shell=True):
+            return [ln for ln in text.splitlines()
+                    if (start.search(ln) or bare_py.search(ln) or path_py.search(ln)
+                        or (shell and (bare_sh.search(ln) or path_sh.search(ln))))
+                    and 'toolroot_sh' not in ln and not ln.lstrip().startswith('#')]
+        self.assertTrue(offenders("        ['rustc', '--edition=2024', '-D', 'warnings',", shell=False))
+        self.assertTrue(offenders("    run('rustc', '--edition=2024', '--cfg', 'x')", shell=False))
+        self.assertTrue(offenders('rustc --edition=2021 -O -D warnings -o x x.rs'))
+        self.assertTrue(offenders('RT_ENGINE_SRC=x rustc-kernel --edition 2021 x.rs'))
+        self.assertFalse(offenders("    for name in ('cargo', 'rustc', 'rustup'):", shell=False))
+        self.assertTrue(offenders("    return subprocess.run([str(ROOT / 'tools/toolroot-bin/rustc'), '--edition=2024',",
+                                  shell=False))
+        self.assertTrue(offenders('"$WL/tools/toolroot-bin/cargo-kernel" test --offline'))
+        self.assertFalse(offenders("    wrapper = ROOT / 'tools/toolroot-bin/rustc-kernel'", shell=False))
+        self.assertTrue(offenders('sh "$WL/tools/toolroot-bin/cargo-kernel" test --offline'))
+        self.assertTrue(offenders("    run = subprocess.run(['sh', str(ROOT / 'tools/toolroot-bin/rustc-kernel')])"))
+        self.assertTrue(offenders('WL_TOOLROOT_RUST_KERNEL=1 exec /bin/sh "$WL/tools/toolroot-bin/rustc" "$@"'))
+        self.assertFalse(offenders('toolroot_sh "$WL/tools/toolroot-bin/cargo-kernel" test --offline'))
+        files = subprocess.run(['git', '-C', str(ROOT), 'ls-files', '-z'], check=True,
+                               stdout=subprocess.PIPE).stdout.decode().split('\0')
+        skip = {'tests/way-tools/toolroot_test.py', 'tests/way-tools/compiler_select_test.py',
+                # Run only in a guest, whose own system is the tool root (its rustc is the root's).
+                'image/guest-build.sh', 'image/debian/builder.sh'}
+        found = []
+        for rel in files:
+            if not rel or rel in skip or rel.startswith('docs/') or rel.endswith(('.md', '.png', '.tsv')):
+                continue
+            if '/guest/' in f'/{rel}':
+                continue
+            path = ROOT / rel
+            if not path.is_file() or path.is_symlink():
+                continue
+            try:
+                text = path.read_text(encoding='utf-8')
+            except (UnicodeDecodeError, OSError):
+                continue
+            shell = rel.endswith(('.sh', '.mk')) or Path(rel).name == 'Makefile' or text.startswith('#!/bin/sh')
+            found += [f'{rel}: {ln.strip()}' for ln in offenders(text, shell)]
+        self.assertEqual(found, [])
 
     def test_write_cover_leaves_the_protected_trees_and_their_parents_without_a_rule(self):
         work = self.work / 'cover'
@@ -6794,7 +6929,7 @@ class DecisionTwentyThreeTest(unittest.TestCase):
         before = {n: Path(v).read_bytes() for n, v in shims_paths(self).items()}
         t = self.repo / 'local/build/t'
         env = {'HOME': os.environ.get('HOME', '/'), 'LC_ALL': 'C', 'PATH': '/usr/bin:/bin'}
-        res = subprocess.run(['prlimit', '--core=1:1', '--', str(self.bin / 'cargo-kernel'), 'test', '--offline',
+        res = run_rust(['prlimit', '--core=1:1', '--', str(self.bin / 'cargo-kernel'), 'test', '--offline',
                               '--manifest-path', str(c / 'Cargo.toml'), '--target-dir', str(t)],
                              env=env, cwd=self.work, text=True, capture_output=True, timeout=600, check=False)
         out = res.stdout + res.stderr

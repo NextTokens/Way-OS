@@ -406,7 +406,8 @@ def deep(root):
     steps = [
         ['cc', '-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror', '-DWAY_AI_SETUP_TEST', '-c',
          str(root / 'image/ai_setup_peer.c'), '-o', str(build / 'peer.o')],
-        ['rustc', '--edition=2024', '-D', 'warnings', '--cfg', 'way_ai_setup_test',
+        ['/bin/sh', '-c', 'WL=$0; . "$WL/tools/toolroot-select.sh" && toolroot_sh "$WL/tools/toolroot-bin/rustc" "$@"', str(root),
+             '--edition=2024', '-D', 'warnings', '--cfg', 'way_ai_setup_test',
          '-C', f'link-arg={build / "peer.o"}', str(root / 'image/ai_setup.rs'), '-o', str(build / 'setup')],
         ['cc', '-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror', '-DWAY_AI_SETUP_TEST',
          str(root / 'image/ai_setup_client.c'), '-o', str(build / 'client')],

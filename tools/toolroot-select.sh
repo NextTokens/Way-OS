@@ -21,6 +21,15 @@
 #   loader by path, toolroot_python), runs on the root's own loader (toolroot_own_loader); fails
 #   (one stderr line, status 1) otherwise: the fetcher's line when it is not there, a refusal
 #   naming both paths when it resolves outside the root.
+# toolroot_sh <script> [args...] / toolroot_sh_exec <script> [args...]
+#   Run (or exec) a tools/toolroot-bin script on the selected tool root's own static busybox sh,
+#   never the machine's sh (decision 23: nothing of the machine on the Rust build path); a root of
+#   / (the builder guest, whose own system is the tool root) runs it on its own /bin/sh. Selects the
+#   root first. The Rust wrappers (rustc, rustc-kernel, cargo-kernel) refuse any other shell
+#   (toolroot_require_own_sh), so every caller starts them this way.
+# toolroot_require_own_sh <name>
+#   Status 0 when the shell running the caller is the selected root's busybox (the same file, by
+#   device and inode of /proc/<shell>/exe), or the root is /; one refusal line, status 1, otherwise.
 # toolroot_library <folder inside the tool root> <what>
 #   Prints the PHYSICAL path of a folder of the selected tool root (a library folder a program
 #   is run with), once it lies inside the root; fails as toolroot_program does.
@@ -577,4 +586,45 @@ toolroot_python_exec() {
     exec "$toolroot_py_loader" --inhibit-cache \
         --library-path "$toolroot_py_libs" --argv0 "$toolroot_py_bin" \
         "$toolroot_py_bin" -B -I -S "$@"
+}
+
+toolroot_sh_busybox() {
+    toolroot_select || return 1
+    if [ "$WL_TOOLROOT_SELECTED" = / ]; then
+        toolroot_sh_bin=/bin/sh toolroot_sh_arg=
+        return 0
+    fi
+    toolroot_inside usr/bin/busybox busybox || return 1
+    if [ ! -f "$toolroot_real" ] || [ ! -x "$toolroot_real" ]; then
+        echo "the busybox ${WL_TOOLROOT_SELECTED%/}/usr/bin/busybox is not an executable regular file ($toolroot_real): refused" >&2
+        return 1
+    fi
+    toolroot_sh_bin="${WL_TOOLROOT_SELECTED%/}/usr/bin/busybox" toolroot_sh_arg=sh
+}
+
+toolroot_sh() {
+    toolroot_sh_busybox || return 1
+    "$toolroot_sh_bin" ${toolroot_sh_arg:+"$toolroot_sh_arg"} "$@"
+}
+
+toolroot_sh_exec() {
+    toolroot_sh_busybox || exit 1
+    exec "$toolroot_sh_bin" ${toolroot_sh_arg:+"$toolroot_sh_arg"} "$@"
+}
+
+toolroot_require_own_sh() {
+    [ "${WL_TOOLROOT_SELECTED:-}" != / ] || return 0
+    toolroot_python -c '
+import os, sys
+bb, name = sys.argv[1], sys.argv[2]
+shell = "/proc/%d/exe" % os.getppid()
+try:
+    got, want = os.stat(shell), os.stat(bb)
+    where = os.readlink(shell)
+except OSError as exc:
+    sys.exit("toolroot-bin/%s: cannot tell which shell runs it (%s): refused" % (name, exc.strerror))
+if (got.st_dev, got.st_ino) != (want.st_dev, want.st_ino):
+    sys.exit("toolroot-bin/%s: run by %s, not the tool root'"'"'s own sh %s: start it with toolroot_sh "
+             "(tools/toolroot-select.sh), never on the machine'"'"'s sh (decision 23): refused" % (name, where, bb))
+' "${WL_TOOLROOT_SELECTED%/}/usr/bin/busybox" "$1"
 }

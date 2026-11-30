@@ -20,8 +20,12 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 # A checkout build uses the selected tool root's compiler wrappers. The builder guest
 # stages this recipe without env.sh and supplies its own compilers and PAM paths.
+way_rustc=rustc
 if [ -f "$WL/env.sh" ]; then
     . "$WL/env.sh"
+    # The Rust wrapper runs on the tool root's own sh (toolroot_sh, decision 23).
+    . "$WL/tools/toolroot-select.sh"
+    way_rustc="toolroot_sh $WL/tools/toolroot-bin/rustc"
 fi
 TMPDIR=${WL_PROMPT_SCRATCH:-$WL/local/tmp/way-prompt}
 OUT=${WL_PROMPT_OUT:-$WL/local/build/way-prompt}
@@ -30,7 +34,7 @@ TOOLROOT=${WL_TOOLROOT:-$WL/local/toolroot-debian}
 case "$TOOLROOT" in /*) ;; *) TOOLROOT=$WL/$TOOLROOT ;; esac
 PAM_INCLUDE=$TOOLROOT/usr/include
 PAM_LIB=$TOOLROOT/usr/lib/x86_64-linux-gnu
-CC=cc AR=ar RUSTC=rustc LINK=static
+CC=cc AR=ar RUSTC=$way_rustc LINK=static
 for arg; do
     case $arg in
         OUT=/?*) OUT=${arg#OUT=} ;;

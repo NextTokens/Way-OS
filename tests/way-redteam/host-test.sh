@@ -19,6 +19,8 @@
 set -eu
 WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/env.sh"
+# The Rust wrappers run on the tool root's own sh (toolroot_sh, decision 23).
+. "$WL/tools/toolroot-select.sh"
 HERE=$WL/tests/way-redteam
 SRC=${WL_KERNEL_SRC:-$WL/linux}
 SCRATCH=${WL_RT_HOST_SCRATCH:-$WL/local/tmp/way-redteam-host}
@@ -45,7 +47,9 @@ gcc -O2 -Wall -Wextra -Werror -I "$HERE/guest" -o "$SCRATCH/long-model" "$HERE/h
 for file in fixed format infer; do
     printf '#[path = "%s/%s.rs"]\npub mod %s;\n' "$ENGINE" "$file" "$file"
 done > "$SCRATCH/engine_src.rs"
-RT_ENGINE_SRC=$SCRATCH/engine_src.rs sh "$WL/tools/toolroot-bin/rustc-kernel" --edition 2021 -C opt-level=2 \
+RT_ENGINE_SRC=$SCRATCH/engine_src.rs
+export RT_ENGINE_SRC
+toolroot_sh "$WL/tools/toolroot-bin/rustc-kernel" --edition 2021 -C opt-level=2 \
     -A dead_code -A unknown_lints -o "$SCRATCH/long_model" "$HERE/host/long_model.rs" \
     2> "$SCRATCH/rustc.err" || fail "long_model.rs: $(cat "$SCRATCH/rustc.err")"
 # shellcheck disable=SC2046

@@ -98,7 +98,8 @@ def build(folder):
     run = lambda *argv: subprocess.run(argv, check=True, capture_output=True, text=True, env=env)
     # A removed guard leaves unused names behind: warnings are not errors in a mutant.
     run('cc', '-std=gnu11', '-O2', '-w', '-DWAY_AI_SETUP_TEST', '-c', str(folder / PEER), '-o', str(folder / 'peer.o'))
-    run('rustc', '--edition=2024', '--cfg', 'way_ai_setup_test', '-A', 'warnings',
+    # The Rust wrapper on the tool root's own sh (toolroot_sh, decision 23), never the machine's.
+    run('sh', '-c', 'WL=$0; . "$WL/tools/toolroot-select.sh" && toolroot_sh "$WL/tools/toolroot-bin/rustc" "$@"', str(ROOT), '--edition=2024', '--cfg', 'way_ai_setup_test', '-A', 'warnings',
         '-C', f'link-arg={folder / "peer.o"}', str(folder / RS), '-o', str(folder / 'setup'))
     run('cc', '-std=gnu11', '-O2', '-w', '-DWAY_AI_SETUP_TEST',
         str(folder / CLIENT), '-o', str(folder / 'client'))

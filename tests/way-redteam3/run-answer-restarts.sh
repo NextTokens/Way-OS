@@ -4,6 +4,8 @@
 set -eu
 WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/env.sh"
+# The Rust wrappers run on the tool root's own sh (toolroot_sh, decision 23).
+. "$WL/tools/toolroot-select.sh"
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export TMPDIR=$(sh "$WL/tests/way-redteam3/new-run-dir.sh" answer-restarts)
@@ -36,7 +38,7 @@ cc -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-cpp -I "$kernel_src/include/uapi" \
 mkdir -p "$TMPDIR/aisetup-lib"
 rm -f "$TMPDIR/aisetup-lib/libaisetup.a"
 ar rcs "$TMPDIR/aisetup-lib/libaisetup.a" "$TMPDIR/ai_setup_audit.o" "$TMPDIR/ai_setup_peer.o"
-rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static \
+toolroot_sh "$WL/tools/toolroot-bin/rustc" --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static \
 	-L "$TMPDIR/aisetup-lib" -l static=aisetup "$WL/image/ai_setup.rs" \
 	-o "$TMPDIR/payload/bin/way-ai-setup"
 cc -static -std=gnu11 -O2 -Wall -Wextra -Werror "$WL/image/ai_setup_client.c" \

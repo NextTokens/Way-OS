@@ -3,6 +3,8 @@
 # Existing host assertions, private output/cache/socket directories, no downloads.
 set -eu
 WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
+# The Rust wrappers run on the tool root's own sh (toolroot_sh, decision 23).
+. "$WL/tools/toolroot-select.sh"
 export TMPDIR=$WL/local/tmp/way-auditlog
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 export CARGO_HOME=$TMPDIR/cargo-home CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=8
@@ -11,8 +13,8 @@ mkdir -p "$TMPDIR" "$CARGO_HOME"
 . "$WL/kernel/base.env"
 cd "$TMPDIR"
 for unit in way-consent way-engine way-decide way-store; do
-    sh "$WL/tools/toolroot-bin/cargo-kernel" test --offline --manifest-path "$WL/hosttests/$unit/Cargo.toml"
-    sh "$WL/tools/toolroot-bin/cargo-kernel" clippy --offline --manifest-path "$WL/hosttests/$unit/Cargo.toml" --all-targets -- -D warnings
+    toolroot_sh "$WL/tools/toolroot-bin/cargo-kernel" test --offline --manifest-path "$WL/hosttests/$unit/Cargo.toml"
+    toolroot_sh "$WL/tools/toolroot-bin/cargo-kernel" clippy --offline --manifest-path "$WL/hosttests/$unit/Cargo.toml" --all-targets -- -D warnings
 done
 WL_SERVICE_TEST_ROOT=$TMPDIR sh "$WL/tests/way-services/run.sh"
 # The AI suite runs as it is, with a scratch folder of this suite's (no copy to rewrite).

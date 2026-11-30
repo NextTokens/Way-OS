@@ -20,6 +20,8 @@ if variant not in ("baseline", "current"):
     raise SystemExit("usage: run.py [baseline|current]")
 scratch = root / "local/tmp/way-auditload"
 scratch.mkdir(parents=True, exist_ok=True)
+# The Rust wrapper on the tool root's own sh (toolroot_sh, decision 23), never the machine's.
+RUSTC = ["sh", "-c", "WL=$0; . \"$WL/tools/toolroot-select.sh\" && toolroot_sh \"$WL/tools/toolroot-bin/rustc\" \"$@\"", str(root)]
 # The selected tool root's compilers (tools/toolroot-bin first, as env.sh puts them), never the machine's.
 env = dict(os.environ, TMPDIR=str(scratch),
            PATH=os.pathsep.join([str(root / "tools/toolroot-bin"), os.environ.get("PATH", "")]),
@@ -62,7 +64,7 @@ if variant == "baseline":
                            ("services/auditlog/verify.rs", "verify.rs")):
         with (baseline / target).open("wb") as output:
             subprocess.run(["git", "show", f"{commit}:{source}"], cwd=root, stdout=output, check=True)
-    subprocess.run(["rustc", "--edition=2024", "-D", "warnings", "-C", "opt-level=2",
+    subprocess.run([*RUSTC, "--edition=2024", "-D", "warnings", "-C", "opt-level=2",
                     "-C", "target-feature=+crt-static", "-L", env["WL_PROMPT_OUT"],
                     "-l", "static=prompt", str(baseline / "prompt-main.rs"),
                     "-o", str(baseline / "way-prompt")], env=env, check=True)
@@ -71,7 +73,7 @@ if variant == "baseline":
     tr_root = Path(raw_tr) if raw_tr and Path(raw_tr).is_absolute() else root / (raw_tr or "local/toolroot-debian")
     tr_lib = tr_root / "usr/lib/x86_64-linux-gnu"
     jitter = ["-l", "static=jitterentropy"] if (tr_lib / "libjitterentropy.a").is_file() else []
-    subprocess.run(["rustc", "--edition=2021", "-D", "warnings", "-O",
+    subprocess.run([*RUSTC, "--edition=2021", "-D", "warnings", "-O",
                     "-C", "target-feature=+crt-static", "-L", f"native={library}",
                     "-l", "static=auditlog", "-L", f"native={tr_lib}",
                     "-l", "static=crypto", "-l", "static=z", "-l", "static=zstd",

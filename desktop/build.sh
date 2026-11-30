@@ -13,13 +13,17 @@ set -eu
 WL=$(cd "$(dirname "$0")/.." && pwd)
 # A checkout build uses the selected tool root's compilers (env.sh). The builder guest stages
 # this recipe without env.sh and names its own compilers.
+way_rustc=rustc
 if [ -f "$WL/env.sh" ]; then
     . "$WL/env.sh"
+    # The Rust wrapper runs on the tool root's own sh (toolroot_sh, decision 23).
+    . "$WL/tools/toolroot-select.sh"
+    way_rustc="toolroot_sh $WL/tools/toolroot-bin/rustc"
 fi
 TMPDIR=${WL_DESKTOP_SCRATCH:-$WL/local/tmp/way-desktop}
 OUT=$WL/local/build/way-desktop
 SRC=${WL_KERNEL_SRC:-$WL/linux}
-CC=cc AR=ar RUSTC=rustc
+CC=cc AR=ar RUSTC=$way_rustc
 for arg; do
     case $arg in
         OUT=/?*) OUT=${arg#OUT=} ;;

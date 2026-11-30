@@ -18,7 +18,7 @@ PATH="$WL/tools/toolroot-bin:$PATH"
 export PATH
 sh "$WL/tools/toolroot-closure.sh" "$OUT/build/bin/scx_simple" "$OUT/build/bin/scx_way" \
     "$OUT/build/test-bin/scx_broken" --into "$PAYLOAD" --lib "$PAYLOAD/lib" >&2
-rustc --edition=2021 -O -D warnings -C target-feature=+crt-static \
+toolroot_sh "$WL/tools/toolroot-bin/rustc" --edition=2021 -O -D warnings -C target-feature=+crt-static \
     --remap-path-prefix "$WL"=. "$WL/tests/way-sched/workload.rs" -o "$PAYLOAD/workload"
 cp "$WL/tests/way-sched/test.sh" "$PAYLOAD/"
 printf '%s\n' "${WL_SCHED_PASSES:-5}" > "$PAYLOAD/passes"

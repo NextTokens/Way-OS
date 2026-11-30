@@ -73,9 +73,9 @@ s=rw.sub(s,'$WL/local/build/hosttests-way-engine', '$WL/local/tmp/way-store/regr
 s=rw.sub(s,'$WL/models/small', '$WL/local/tmp/way-store/regressions/small')
 s=rw.sub(s,'$WL/local/build/way-engine/models', '$WL/local/tmp/way-store/regressions/models')
 s=rw.sub(s,'cd "$WL/hosttests/way-engine"', 'cd "$WL/local/tmp/way-store/regressions"')
-s=rw.sub(s,'sh "$WL/tools/toolroot-bin/cargo-kernel" "$@"', 'sh "$WL/tools/toolroot-bin/cargo-kernel" "$@" --manifest-path "$WL/hosttests/way-engine/Cargo.toml"')
+s=rw.sub(s,'toolroot_sh "$WL/tools/toolroot-bin/cargo-kernel" "$@"', 'toolroot_sh "$WL/tools/toolroot-bin/cargo-kernel" "$@" --manifest-path "$WL/hosttests/way-engine/Cargo.toml"')
 # Cargo arguments after -- are program arguments; specify the manifest before run.
-s=rw.sub(s,'cargo_ run --offline --quiet --bin mkmodels --', 'sh "$WL/tools/toolroot-bin/cargo-kernel" run --offline --manifest-path "$WL/hosttests/way-engine/Cargo.toml" --quiet --bin mkmodels --')
+s=rw.sub(s,'cargo_ run --offline --quiet --bin mkmodels --', 'toolroot_sh "$WL/tools/toolroot-bin/cargo-kernel" run --offline --manifest-path "$WL/hosttests/way-engine/Cargo.toml" --quiet --bin mkmodels --')
 rw.check()
 (base/'engine-host.sh').write_text(s)
 PY

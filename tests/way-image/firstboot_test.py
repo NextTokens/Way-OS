@@ -170,7 +170,9 @@ def check(condition, what):
 def compile_one(source, cfg, out):
     """One build, by the selected tool root's rustc (its wrapper in tools/toolroot-bin, never the
     machine's), with the edition and warnings image/programs.sh gives. True when it built."""
-    return subprocess.run([str(ROOT / 'tools/toolroot-bin/rustc'), '--edition=2024', '-D', 'warnings', *cfg,
+    # On the tool root's own sh (toolroot_sh, decision 23): the wrapper refuses the machine's.
+    return subprocess.run(['/bin/sh', '-c', 'WL=$0; . "$WL/tools/toolroot-select.sh" && toolroot_sh "$@"', str(ROOT),
+                           str(ROOT / 'tools/toolroot-bin/rustc'), '--edition=2024', '-D', 'warnings', *cfg,
                            str(source), '-o', str(out)]).returncode == 0
 
 

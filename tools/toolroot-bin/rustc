@@ -71,6 +71,8 @@ if [ "$is_kernel" = 1 ]; then
 fi
 [ -f "$here/cc" ] && [ -x "$here/cc" ] || fail "no C compiler wrapper beside this file ($here/cc)"
 toolroot_python_prepare || exit 1
+# Started on the tool root's own sh only (toolroot_sh): nothing of the machine on the Rust path.
+toolroot_require_own_sh "$name" || exit 1
 if [ "${1:-}" = --way-resolve ]; then
     toolroot_python_exec -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$driver"
 fi

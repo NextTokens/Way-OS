@@ -4,8 +4,12 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 # A checkout build uses the selected tool root's compilers (env.sh). The builder guest stages
 # this recipe without env.sh and names its own compilers.
+way_rustc=rustc
 if [ -f "$WL/env.sh" ]; then
     . "$WL/env.sh"
+    # The Rust wrapper runs on the tool root's own sh (toolroot_sh, decision 23).
+    . "$WL/tools/toolroot-select.sh"
+    way_rustc="toolroot_sh $WL/tools/toolroot-bin/rustc"
 fi
 cd "$WL"
 export TMPDIR=${WL_AGENTIC_SCRATCH:-$WL/local/tmp/way-agentic}
@@ -18,7 +22,7 @@ mode=${1:-plain}
 # library of the system that builds them: the image builder guest, image/guest-build.sh);
 # LINK=static, the default, links them statically, for the test guests that carry a build of
 # this machine.
-CC=cc AR=ar RUSTC=rustc LINK=static
+CC=cc AR=ar RUSTC=$way_rustc LINK=static
 for arg; do
  case $arg in
   CC=?*) CC=${arg#CC=} ;;

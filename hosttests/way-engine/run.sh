@@ -11,6 +11,8 @@
 set -eu
 
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+# The Rust wrappers run on the tool root's own sh (toolroot_sh, decision 23).
+. "$WL/tools/toolroot-select.sh"
 . "$WL/kernel/base.env"
 CARGO_TARGET_DIR="${WL_HOSTTESTS_ENGINE_TARGET:-$WL/local/build/hosttests-way-engine}"
 CARGO_INCREMENTAL=0
@@ -18,7 +20,7 @@ export CARGO_TARGET_DIR CARGO_INCREMENTAL
 cd "$WL/hosttests/way-engine"
 
 # The kernel Rust toolchain of the selected tool root (tools/toolroot-bin/cargo-kernel).
-cargo_() { sh "$WL/tools/toolroot-bin/cargo-kernel" "$@"; }
+cargo_() { toolroot_sh "$WL/tools/toolroot-bin/cargo-kernel" "$@"; }
 
 what="${1:-all}"
 case "$what" in

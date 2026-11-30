@@ -140,7 +140,9 @@ def kconfig_rust_env(scratch):
     selected tool root's kernel Rust compiler (tools/toolroot-bin/rustc-kernel), failing closed
     if the root lacks it, so no call reaches ~/.rustup or a machine rustc."""
     wrapper = ROOT / 'tools/toolroot-bin/rustc-kernel'
-    resolved = subprocess.run(['sh', str(wrapper), '--way-resolve'],
+    # On the tool root's own sh (toolroot_sh, decision 23): the wrapper refuses the machine's.
+    resolved = subprocess.run(['sh', '-c', 'WL=$0; . "$WL/tools/toolroot-select.sh" && toolroot_sh "$@"',
+                               str(ROOT), str(wrapper), '--way-resolve'],
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     if resolved.returncode != 0:
         detail = (resolved.stderr or resolved.stdout).strip()
@@ -176,7 +178,8 @@ def kconfig_rust_env(scratch):
             '    fi\n'
             '    prev=$arg\n'
             'done\n'
-            f'exec sh "{wrapper}" "$@"\n'
+            f'WL="{ROOT}"; . "$WL/tools/toolroot-select.sh"\n'
+            f'toolroot_sh_exec "{wrapper}" "$@"\n'
         )
         tc_rustc.chmod(0o755)
         proxy = proxy_bin / 'rustc'

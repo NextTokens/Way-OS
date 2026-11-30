@@ -13,6 +13,9 @@ ifneq ($(filter default undefined,$(origin AR)),)
 AR := $(WAY_TOOLROOT_BIN)/ar
 endif
 ifneq ($(filter default undefined,$(origin RUSTC)),)
-RUSTC := $(WAY_TOOLROOT_BIN)/rustc
+# The Rust wrapper runs on the selected root's own busybox sh (toolroot_sh of
+# tools/toolroot-select.sh, decision 23), never the machine's sh: the shell asked once of that rule.
+WAY_RUST_SH := $(shell WL='$(abspath $(WAY_TOOLROOT_BIN)/../..)' sh -c '. "$$WL/tools/toolroot-select.sh" && toolroot_sh_busybox && printf "%s %s" "$$toolroot_sh_bin" "$$toolroot_sh_arg"')
+RUSTC := $(WAY_RUST_SH) $(WAY_TOOLROOT_BIN)/rustc
 endif
 endif

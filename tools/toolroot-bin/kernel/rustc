@@ -3,4 +3,11 @@
 # tools/toolroot-bin/rustc-kernel under the file name rustc, for cargo-kernel's RUSTC: clippy's
 # driver knows the compiler it wraps by that file name only. Not a folder for PATH.
 d=${0%/*}; [ "$d" != "$0" ] || d=.
-WL_TOOLROOT_RUST_KERNEL=1 exec /bin/sh "$d/../rustc" "$@"
+# On the tool root's own sh (toolroot_sh_exec), as every Rust wrapper.
+WL=$(CDPATH= cd -P -- "$d/../../.." && pwd -P && echo .) || exit 1
+WL=${WL%?}; WL=${WL%?}
+. "$WL/tools/toolroot-select.sh"
+{ toolroot_select && toolroot_require_own_sh kernel/rustc; } || exit 1
+WL_TOOLROOT_RUST_KERNEL=1
+export WL_TOOLROOT_RUST_KERNEL
+toolroot_sh_exec "$d/../rustc" "$@"

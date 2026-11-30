@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
 WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
+# The Rust wrappers run on the tool root's own sh (toolroot_sh, decision 23).
+. "$WL/tools/toolroot-select.sh"
 export TMPDIR=$WL/local/tmp/way-agentic
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
@@ -11,8 +13,8 @@ mkdir -p "$CARGO_HOME"
 . "$WL/kernel/base.env"
 cd "$TMPDIR"
 for unit in way-consent way-engine way-decide way-store; do
- sh "$WL/tools/toolroot-bin/cargo-kernel" test --offline --manifest-path "$WL/hosttests/$unit/Cargo.toml"
- sh "$WL/tools/toolroot-bin/cargo-kernel" clippy --offline --manifest-path "$WL/hosttests/$unit/Cargo.toml" --all-targets -- -D warnings
+ toolroot_sh "$WL/tools/toolroot-bin/cargo-kernel" test --offline --manifest-path "$WL/hosttests/$unit/Cargo.toml"
+ toolroot_sh "$WL/tools/toolroot-bin/cargo-kernel" clippy --offline --manifest-path "$WL/hosttests/$unit/Cargo.toml" --all-targets -- -D warnings
 done
 # Preserve all assertions; substitute private paths only. Every rewrite must match
 # (tools/rewrite.py); the AI suite takes its folders from the environment and is not copied.

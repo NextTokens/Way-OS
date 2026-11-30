@@ -5,6 +5,8 @@ set -eu
 root=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); root=${root%?}; root=${root%?}
 WL=$root
 . "$WL/env.sh"
+# The Rust wrappers run on the tool root's own sh (toolroot_sh, decision 23).
+. "$WL/tools/toolroot-select.sh"
 work="${WAY_ASK_SCRATCH:-$root/local/tmp/way-ask}/run-$$"
 mkdir -p "$work"
 chmod 700 "$work"
@@ -21,7 +23,7 @@ out=${WAY_ASK_OUT_ROOT:-$root/local/build/way-ask}
 # the kernel's, a stand-in polkit check (tests/way-ask/serve_test.py).
 cc -std=gnu11 -O2 -Wall -Wextra -Werror -DWAY_AI_SETUP_TEST -c "$root/image/ai_setup_peer.c" \
     -o "$work/ai_setup_peer-test.o"
-rustc --edition=2024 -D warnings --cfg way_ai_setup_test -C link-arg="$work/ai_setup_peer-test.o" \
+toolroot_sh "$WL/tools/toolroot-bin/rustc" --edition=2024 -D warnings --cfg way_ai_setup_test -C link-arg="$work/ai_setup_peer-test.o" \
     "$root/image/ai_setup.rs" -o "$work/way-ai-setup-test"
 cc -std=gnu11 -O2 -Wall -Wextra -Werror -DWAY_AI_SETUP_TEST "$root/image/ai_setup_client.c" \
     -o "$work/way-ai-setup-client-test"
@@ -36,7 +38,7 @@ if [ -f "$uapi/linux/way.h" ]; then
     # library before the C library, which a static link with GNU ld needs (an object given as
     # a link argument comes after it; only a linker that ignores the order resolves it).
     ar rcs "$work/libaisetup.a" "$work/ai_setup_audit.o" "$work/ai_setup_peer.o"
-    rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static \
+    toolroot_sh "$WL/tools/toolroot-bin/rustc" --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static \
         -L "$work" -l static=aisetup "$root/image/ai_setup.rs" -o "$work/way-ai-setup-product"
     cc -static -std=gnu11 -O2 -Wall -Wextra -Werror "$root/image/ai_setup_client.c" \
         -o "$work/way-ai-setup-client-product"

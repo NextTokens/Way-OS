@@ -3978,6 +3978,9 @@ expect 0 "$status" "every on_walk caller uses the combined installer (probe_cont
 # The shipped image guard's offline fixtures and walk-source self-control.
 status=0
 PYTHONDONTWRITEBYTECODE=1 python3 -I -B "$HERE/tests/way-image/shipguard_test.py" > "$SCRATCH/shipguard-test.out" 2>&1 || status=$?
+if [ "$status" -ne 0 ]; then
+    grep '^shipment:' "$SCRATCH/shipguard-test.out" | sed 's/^/way-tools:   /' || :
+fi
 tail -n 1 "$SCRATCH/shipguard-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "the shipped image guard and its source controls (shipguard_test.py, exit status)"
 # The Debian image's desktop detectors (the brand's wallpaper) against the screens they must not

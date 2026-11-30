@@ -3,12 +3,14 @@
 """Host ext4 disk controls for the finished image's test-content refusal."""
 import importlib.util
 import hashlib
+import io
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import redirect_stderr
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -54,6 +56,13 @@ def judged(tree, work):
         tree.system.close()
 
 
+def expect_clear(findings, label):
+    if findings:
+        for finding in findings:
+            print(finding, file=sys.stderr, flush=True)
+        raise AssertionError(f'{label}: {findings}')
+
+
 def built_preview(work):
     image = os.environ.get('WL_SHIPGUARD_PREVIEW')
     if not image:
@@ -78,7 +87,7 @@ def built_preview(work):
         judge.failures = []
         judge.work = work
         judge.shipment(trees)
-        assert not judge.failures, judge.failures
+        expect_clear(judge.failures, 'built Debian preview')
         print('built Debian preview: shipment PASS')
     finally:
         for tree in trees:
@@ -96,13 +105,29 @@ def main():
     with tempfile.TemporaryDirectory(dir=scratch) as temporary:
         work = Path(temporary)
         assert shipguard is check.shipguard
+        printed = subprocess.check_output(
+            [sys.executable, '-I', '-B', str(ROOT / 'image/packages/shipguard.py'), '--repin'],
+            text=True)
+        assert 'hang-' + 'probe.conf' not in printed
+        assert 'shutdown-' + 'status.conf' not in printed
+        proposed = {}
+        exec(compile(printed, '<shipguard --repin>', 'exec'), proposed)
+        pinned = ('INSTALLER_AST_SHA256', 'WALK_CALLS_SHA256', 'TEST_FILES_TRACKED')
+        old_pins = {name: getattr(shipguard, name) for name in pinned}
+        try:
+            for name in pinned:
+                setattr(shipguard, name, proposed[name])
+            assert shipguard.private_walk_paths(), 'pasted --repin output did not pass'
+        finally:
+            for name in pinned:
+                setattr(shipguard, name, old_pins[name])
         extension = 'usr/share/gnome-shell/extensions/way-desktop@waylinux/extension.js'
         assert hashlib.sha256((ROOT / 'desktop/extension/extension.js').read_bytes()).hexdigest() == \
             shipguard.PRODUCT_MARKERS[extension][1]
         clean = {'usr/local/bin/way-restart-demo': b'consent demonstration\n',
                  'etc/systemd/system/way-image-restart.service': b'consent demonstration\n',
                  'etc/systemd/system/way-seats-restart@.service': b'consent demonstration\n'}
-        assert not judged(disk(work, clean), work), 'labelled restart demonstration was refused'
+        expect_clear(judged(disk(work, clean), work), 'labelled restart demonstration')
         targets = shipguard.private_walk_paths()
         for target in sorted(targets):
             files = dict(clean)
@@ -150,15 +175,15 @@ def main():
         assert shipguard.staged_source_prefix() == 'src'
         manifest = (b'format=1\n' + b'0' * 64 + b'  '
                     + shipguard.staged_source_prefix().encode() + b'/services/broker/provider_mock.c\n')
-        assert not judged(disk(work, dict(clean, **{'etc/way/image-manifest': manifest})), work), \
-            'the current builder manifest was refused'
+        expect_clear(judged(disk(work, dict(clean, **{'etc/way/image-manifest': manifest})), work),
+                     'current builder manifest')
         assert judged(disk(work, dict(clean, **{'etc/way/image-manifest': manifest + manifest})), work), \
             'a duplicate source-list marker passed'
         gdm = 'etc/gdm3/daemon.conf'
         gdm_status = (b'Package: gdm3\nStatus: install ok installed\nConffiles:\n '
                       b'/etc/gdm3/daemon.conf ' + b'0' * 32 + b'\n\n')
         good_gdm = {'var/lib/dpkg/status': gdm_status, gdm: shipguard.gdm_edit_bytes()}
-        assert not judged(disk(work, dict(clean, **good_gdm)), work), 'builder GDM edit was refused'
+        expect_clear(judged(disk(work, dict(clean, **good_gdm)), work), 'builder GDM edit')
         bad_gdm = dict(good_gdm, **{gdm: b'AI MOCK\nkey_name = fixture\n'})
         assert any('edited Debian conffile' in finding
                    for finding in judged(disk(work, dict(clean, **bad_gdm)), work))
@@ -215,6 +240,16 @@ def main():
         changed = source.replace(f'{prefix}_DROPIN = {prefix}_DIR +',
                                  f'{prefix}_DROPIN = dynamic_target() +', 1)
         refused_walk(changed, 'dynamic target')
+        main_anchor = '    probe = install_with_kiosk_probe(medium, disk, run)'
+        for label, snippet in (
+                ('subprocess call alias', '    run_tool = subprocess.run\n    run_tool([])'),
+                ('subprocess module alias', '    sp = subprocess\n    sp.run([])'),
+                ('os spawn', "    os.posix_spawn('/bin/true', ['true'], {})"),
+                ('computed os system', "    getattr(os, 'sys' + 'tem')('debug' + 'fs')"),
+                ('new desktop disk helper', '    desktop.zz(disk)')):
+            changed = source.replace(main_anchor, snippet + '\n' + main_anchor, 1)
+            assert changed != source, label
+            refused_walk(changed, label)
         keys = shipguard.KEYS.read_text().replace('keys/project.key', 'keys/new.key keys/project.key', 1)
         assert 'new.key' in shipguard.private_key_names(keys)
         tracked = shipguard._tracked_test_names
@@ -225,6 +260,15 @@ def main():
                 findings = judged(disk(work, clean), work)
                 assert any(item.startswith('shipment: guard could not judge image:') and
                            phrase in item for item in findings), findings
+                diagnostic = io.StringIO()
+                with redirect_stderr(diagnostic):
+                    try:
+                        expect_clear(findings, 'stale inventory')
+                    except AssertionError as error:
+                        assert phrase in str(error) and '--repin' in str(error), error
+                    else:
+                        raise AssertionError('stale inventory was not surfaced')
+                assert 'shipment:' in diagnostic.getvalue() and '--repin' in diagnostic.getvalue()
         finally:
             shipguard._tracked_test_names = tracked
         # Python's ordinary bytecode and an editor backup are worktree debris,
@@ -236,7 +280,7 @@ def main():
             with tempfile.NamedTemporaryFile(prefix='walk.cpython-', suffix='.pyc', dir=cache), \
                     tempfile.NamedTemporaryFile(prefix='walk.py~', dir=shipguard.TEST_FILES):
                 assert shipguard.private_walk_paths()
-                assert not judged(disk(work, clean), work)
+                expect_clear(judged(disk(work, clean), work), 'ignored worktree debris')
         finally:
             if made_cache:
                 try:

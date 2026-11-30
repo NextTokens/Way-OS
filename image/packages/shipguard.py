@@ -47,6 +47,8 @@ WALK_CALLS_SHA256 = {
     'walk.<module>.guest_ui_font': '272afa25f1c4e5bd75342d7c40d907582a52e1de8ac369f678184188bfc5e2ec',
     'walk.<module>.main': 'a3eba579ab3014205a1fe351c914551c8be630f0917137e1ec5779249106c990',
 }
+# Direct calls and aliases are checked below. Changes inside an already-called
+# imported helper require separate review; this is not a pin of whole modules.
 TEST_FILES_TRACKED = frozenset('''
 ai_product_check_test.py
 apparmor-control.sh
@@ -66,6 +68,7 @@ evidence/debian13/07-approved.png
 evidence/debian13/08-power-dialog.png
 evidence/debian13/result.json
 evidence/result.json
+firstboot_test.py
 flush-at-stop.service
 flush-at-stop.sh
 guest_signed_test.py
@@ -150,12 +153,22 @@ class Sites(ast.NodeVisitor):
     def visit_Import(self, node):
         self.record(node)  # A new disk-writing helper import needs review.
     visit_ImportFrom = visit_Import
+    def visit_Assign(self, node):
+        value = node.value
+        if (isinstance(value, ast.Name) and value.id == 'subprocess') or (
+                isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name)
+                and value.value.id == 'subprocess'):
+            self.record(node)  # sp = subprocess or run_tool = subprocess.run
+        self.generic_visit(node)
     def visit_Call(self, node):
         fn = node.func
         name = fn.id if isinstance(fn, ast.Name) else fn.attr if isinstance(fn, ast.Attribute) else ''
         base = fn.value.id if isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name) else ''
         if name.startswith('install') or base in ('subprocess', 'debugfs') or (
-                base == 'os' and name == 'system') or 'debugfs' in ast.dump(node).lower():
+                base == 'os' and (name == 'system' or name.startswith(('exec', 'spawn', 'posix_spawn')))) or (
+                name == 'getattr' and node.args and isinstance(node.args[0], ast.Name)
+                and node.args[0].id in ('os', 'subprocess', 'desktop')) or (
+                base == 'desktop' and name != 'QMP') or 'debugfs' in ast.dump(node).lower():
             self.record(node)
         self.generic_visit(node)
 Sites().visit(tree)
@@ -644,12 +657,16 @@ def repin():
             ('INSTALLER_AST_SHA256', INSTALLER_AST_SHA256, pinned['installers']),
             ('WALK_CALLS_SHA256', WALK_CALLS_SHA256, pinned['calls'])):
         print(f'{label} = {json.dumps(new, indent=4, sort_keys=True)}')
-        print(f'{label} changes: added={sorted(new.keys() - old.keys())}, '
+        print(f'# {label} changes: added={sorted(new.keys() - old.keys())}, '
               f'removed={sorted(old.keys() - new.keys())}, '
               f'changed={sorted(name for name in new.keys() & old.keys() if new[name] != old[name])}')
     names = _tracked_test_names()
-    print('TEST_FILES_TRACKED = frozenset(' + repr(sorted(names)) + ')')
-    print('TEST_FILES_TRACKED changes: '
+    split = {'hang-' + 'probe.conf', 'shutdown-' + 'status.conf'}
+    if not split <= names:
+        raise ValueError('split walk drop-in names are missing from the tracked inventory')
+    print('TEST_FILES_TRACKED = frozenset(' + repr(sorted(names - split)) +
+          ") | {'hang-' + 'probe.conf', 'shutdown-' + 'status.conf'}")
+    print('# TEST_FILES_TRACKED changes: '
           f'added={sorted(names - TEST_FILES_TRACKED)}, removed={sorted(TEST_FILES_TRACKED - names)}')
 
 

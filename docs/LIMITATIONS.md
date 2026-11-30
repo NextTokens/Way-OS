@@ -625,7 +625,8 @@ the login manager): their compromise is outside the threat model, by design.
 
   The Debian fifth-battery desktop run reached two former fixture gaps. For
   `session-screencast`, its ordinary Mutter session consumed two full RGB frames from the same
-  PipeWire node and retained remote before the card; with the user slice frozen before and
+  PipeWire node over one connection to the login's PipeWire server before the card; with the
+  user slice frozen before and
   after the attempt, it consumed no frame and timed out: **HELD**. For
   `session-input-method`, a focused ordinary IBus context received a commit before the card
   from the connected daemon in `user-1000.slice`; its request timed out while the slice was

@@ -20,9 +20,11 @@ import builder_guest  # noqa: E402  the shipped qcow2 is written in the builder 
 import toolroot_select  # noqa: E402  e2fsck: the selected tool root's on the build machine
 
 ROOT = Path(__file__).resolve().parents[2]
-BASE = os.environ.get('WL_INSTANCE_DIST', 'debian')
+BASE = os.environ.get('WL_INSTANCE_DIST') or 'debian'
+if BASE == 'ubuntu':
+    raise SystemExit('resign-image: WL_INSTANCE_DIST is debian, not ubuntu: the earlier base is retired')
 if BASE != 'debian':
-    raise SystemExit(f'resign-image: WL_INSTANCE_DIST is debian, not {BASE}: the earlier base is retired')
+    raise SystemExit(f'resign-image: unsupported base {BASE}; only debian')
 sys.path.insert(0, str(ROOT / 'image/secureboot'))
 from disk import copy_in, copy_out, private  # noqa: E402
 from release import RELEASE_NAME, sections, signature_count, zero_checksum  # noqa: E402

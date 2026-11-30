@@ -237,6 +237,29 @@ def main():
             path.write_text(text)
             faults, _ = scan([str(path)])
             check(label, bool(faults) == fails, '; '.join(faults) or 'no fault')
+    # Run the wrapper in a copy with a variant launcher that records any call. The old wrapper
+    # reached that launcher for an unsupported base, creating WL_KERNEL_OUT on its --into path.
+    with tempfile.TemporaryDirectory(dir=ROOT / 'local/tmp') as folder:
+        copy = Path(folder)
+        for sub in ('tools', 'image/secureboot'):
+            (copy / sub).mkdir(parents=True)
+        (copy / 'image/secureboot/build-kernel.sh').write_text(
+            (ROOT / 'image/secureboot/build-kernel.sh').read_text())
+        (copy / 'tools/kernel-builder.sh').write_text('kernel_builder() { :; }\n')
+        (copy / 'image/secureboot/keys.sh').write_text('secureboot_keys() { :; }\n')
+        (copy / 'tools/kernel-variant.sh').write_text(
+            '#!/bin/sh\nprintf "%s\\n" called > variant-called\n'
+            '[ "$1" = --into ] && mkdir -p "$2"\n')
+        for selector, message in (('ubuntu', 'the retired earlier base'),
+                                  ('fedora', 'unsupported base fedora; only debian')):
+            output = copy / f'fresh-{selector}'
+            env = {'PATH': '/usr/bin:/bin', 'HOME': folder, 'WL_INSTANCE_DIST': selector,
+                   'WL_KERNEL_OUT': str(output)}
+            done = subprocess.run(['sh', str(copy / 'image/secureboot/build-kernel.sh')], env=env,
+                                  capture_output=True, text=True, timeout=10)
+            check(f'build-kernel.sh refuses {selector} before --into creates WL_KERNEL_OUT',
+                  done.returncode == 2 and message in done.stderr and not output.exists() and
+                  not (copy / 'variant-called').exists(), f'{done.returncode} {done.stderr[-300:]}')
     check('a host call of the variable store tool is found', hits('python3 "$S/tools/usr/bin/virt-fw-vars" -i v\n') != [])
     check('a comment is not', hits('# sbsign --key k\n') == [])
     check('a name that only mentions the package is not', hits("tools='systemd-ukify systemd-boot-efi'\n") == [])

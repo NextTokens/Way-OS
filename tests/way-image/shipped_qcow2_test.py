@@ -58,6 +58,8 @@ NOT_SHIPPED = {
 GUEST_ONLY = {
     'tools/guest-qemu-img.sh': "builder_guest_inside \"$here\" || refuse 'outside the builder guest'",
 }
+
+
 def writes(name, text):
     """The (line number, line) of each qemu-img convert or create that writes a qcow2."""
     found = []
@@ -290,6 +292,18 @@ def main():
         check('resign-image.py refuses the retired base by name before writing',
               done.returncode != 0 and 'not ubuntu' in done.stderr and
               not (base / 'resigned.qcow2').exists(), done.stderr[-300:])
+        empty = dict(env, WL_INSTANCE_DIST='')
+        done = subprocess.run([sys.executable, str(ROOT / 'tools/release/resign-image.py'), str(source),
+                               str(base), str(base / 'resigned.qcow2')], env=empty, capture_output=True, text=True)
+        check('resign-image.py treats an empty selector as Debian',
+              done.returncode != 0 and 'builder guest' in done.stderr and
+              not (base / 'resigned.qcow2').exists(), done.stderr[-300:])
+        unknown = dict(env, WL_INSTANCE_DIST='fedora')
+        done = subprocess.run([sys.executable, str(ROOT / 'tools/release/resign-image.py'), str(source),
+                               str(base), str(base / 'resigned.qcow2')], env=unknown, capture_output=True, text=True)
+        check('resign-image.py names an unsupported selector without calling it retired',
+              done.returncode != 0 and 'unsupported base fedora; only debian' in done.stderr and
+              'retired' not in done.stderr and not (base / 'resigned.qcow2').exists(), done.stderr[-300:])
         enrolment = base / 'enrolment'
         enrolment.write_text('WAYBOOT01\n' + 'a' * 64 + '\n')
         (base / 'ship').mkdir()
@@ -306,7 +320,22 @@ def main():
                               env=retired, capture_output=True, text=True)
         check('ship-enrolment.py refuses the retired base by name before writing',
               done.returncode != 0 and 'not ubuntu' in done.stderr and
-              not (base / 'shipped.qcow2').exists(), done.stderr[-300:])
+              not (base / 'shipped.qcow2').exists() and not list((base / 'ship').iterdir()),
+              done.stderr[-300:])
+        done = subprocess.run([sys.executable, str(ROOT / 'tools/release/ship-enrolment.py'), str(source),
+                               str(enrolment), str(base / 'shipped.qcow2'), str(base / 'ship')],
+                              env=dict(env_kernel, WL_INSTANCE_DIST=''), capture_output=True, text=True)
+        check('ship-enrolment.py treats an empty selector as Debian',
+              done.returncode != 0 and 'builder guest' in done.stderr + done.stdout and
+              not (base / 'shipped.qcow2').exists() and not list((base / 'ship').iterdir()),
+              (done.stderr + done.stdout)[-300:])
+        done = subprocess.run([sys.executable, str(ROOT / 'tools/release/ship-enrolment.py'), str(source),
+                               str(enrolment), str(base / 'shipped.qcow2'), str(base / 'ship')],
+                              env=unknown, capture_output=True, text=True)
+        check('ship-enrolment.py names an unsupported selector without calling it retired',
+              done.returncode != 0 and 'unsupported base fedora; only debian' in done.stderr and
+              'retired' not in done.stderr and not (base / 'shipped.qcow2').exists() and
+              not list((base / 'ship').iterdir()), done.stderr[-300:])
         done = subprocess.run(['sh', str(ROOT / 'tools/preview/package'), str(source), str(enrolment),
                                str(base / 'package'), 'fixture'], env=retired, capture_output=True, text=True)
         check('preview/package refuses the retired base by name before writing',

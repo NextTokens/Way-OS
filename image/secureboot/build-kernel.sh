@@ -36,7 +36,8 @@ esac
 # Owner decision 10: on Debian (the default) the variant is built in the builder guest and its
 # modules signed there. Called directly, an unset WL_KERNEL_BUILDER means guest; tools/kernel-variant.sh
 # names the output by it, so a variant build it started with another value is refused below.
-if [ "${WL_INSTANCE_DIST:-debian}" = debian ]; then
+case "${WL_INSTANCE_DIST:-debian}" in
+debian)
     case "${WL_KERNEL_BUILDER:-}" in
     guest) ;;
     '') [ "${WL_KERNEL_VARIANT_BUILD:-0}" = 1 ] || export WL_KERNEL_BUILDER=guest ;;
@@ -46,8 +47,14 @@ if [ "${WL_INSTANCE_DIST:-debian}" = debian ]; then
     if [ "${WL_KERNEL_VARIANT_BUILD:-0}" = 1 ] && [ "${WL_KERNEL_BUILDER:-}" != guest ]; then
         echo 'way-secureboot: on Debian the secureboot kernel is built and its modules signed in the builder guest: run with WL_KERNEL_BUILDER=guest (and WL_KERNEL_GUEST_BOOT); a host build would sign them here' >&2
         exit 2
-    fi
-fi
+    fi ;;
+ubuntu)
+    echo 'way-secureboot: WL_INSTANCE_DIST=ubuntu is the retired earlier base' >&2
+    exit 2 ;;
+*)
+    echo "way-secureboot: unsupported base $WL_INSTANCE_DIST; only debian" >&2
+    exit 2 ;;
+esac
 if [ "${WL_KERNEL_VARIANT_BUILD:-0}" != 1 ]; then
     if [ -n "${WL_KERNEL_OUT:-}" ]; then
         exec sh tools/kernel-variant.sh --into "$WL_KERNEL_OUT" secureboot

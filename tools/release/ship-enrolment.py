@@ -24,9 +24,11 @@ import builder_guest  # noqa: E402  the shipped qcow2 is written in the builder 
 import toolroot_select  # noqa: E402  e2fsck: the selected tool root's on the build machine
 
 ROOT = Path(__file__).resolve().parents[2]
-BASE = os.environ.get('WL_INSTANCE_DIST', 'debian')
+BASE = os.environ.get('WL_INSTANCE_DIST') or 'debian'
+if BASE == 'ubuntu':
+    raise SystemExit('ship-enrolment: WL_INSTANCE_DIST is debian, not ubuntu: the earlier base is retired')
 if BASE != 'debian':
-    raise SystemExit(f'ship-enrolment: WL_INSTANCE_DIST is debian, not {BASE}: the earlier base is retired')
+    raise SystemExit(f'ship-enrolment: unsupported base {BASE}; only debian')
 SOURCE, ENROLMENT, TARGET, SCRATCH = map(lambda s: Path(s).resolve(), sys.argv[1:])
 for path in (SOURCE, ENROLMENT, TARGET, SCRATCH):
     if not path.is_relative_to(ROOT / 'local'):

@@ -6,6 +6,8 @@
 # vendor-word (the vendor name in a fixture or privacy exclusion, with no base selection).
 brand/brand.py	1	refusal	RETIRED = 'ubuntu'
 image/brand-check.py	1	refusal	if args.base == 'ubuntu':
+image/secureboot/build-kernel.sh	1	refusal	ubuntu)
+image/secureboot/build-kernel.sh	1	refusal	echo 'way-secureboot: WL_INSTANCE_DIST=ubuntu is the retired earlier base' >&2
 tests/way-brand/brand_test.py	1	refusal	brand.conf(base='ubuntu')
 tests/way-brand/brand_test.py	1	refusal	done = subprocess.run([sys.executable, str(ROOT / 'brand/brand.py'), '--base', 'ubuntu', command,
 tests/way-brand/check_test.py	1	refusal	('debian-output-earlier-base', ['--base', 'ubuntu'], 'clean'),
@@ -20,6 +22,7 @@ tests/way-packages/selftest.py	1	refusal	done = subprocess.run([sys.executable, 
 tests/way-release/guest_release_test.py	1	refusal	for base in ('debian', 'ubuntu'):
 tests/way-release/retire-test.sh	1	refusal	[ "$status" -ne 0 ] || fail 'the host test ran with WL_INSTANCE_DIST=ubuntu'
 tests/way-release/retire-test.sh	1	refusal	env WL_INSTANCE_DIST=ubuntu python3 tests/way-release/host.py > "$base/host.log" 2>&1 || status=$?
+tests/way-secureboot/host_steps_test.py	1	refusal	for selector, message in (('ubuntu', 'the retired earlier base'),
 tests/way-reprobuild/kernel_boot_test.py	1	refusal	result, booted, built = run(['sh', name, '--stage-only'], WL_INSTANCE_DIST='ubuntu')
 tests/way-reprobuild/selftest.py	1	refusal	refused(stage('earlier', dist=False, base='ubuntu', body=b''), 'does not declare dist=debian')
 tests/way-reprobuild/selftest.py	1	refusal	refused(stage('mixed-base', base='ubuntu'), 'base file does not say debian')
@@ -37,5 +40,7 @@ tests/way-tools/run.sh	1	refusal	refused "$SCRATCH/payload-debian" "the retired 
 tests/way-tools/walks_test.py	1	refusal	for base, said in (('ubuntu', 'is the retired earlier base'), ('fedora', 'WL_INSTANCE_DIST is debian, not fedora')):
 tools/check-workflows.py	1	refusal	elif 'ubuntu' in image.lower():
 tools/publish-check.py	1	vendor-word	if len(host) >= 5 and host.lower() not in ("localhost", "ubuntu", "debian", "runner"):
+tools/release/resign-image.py	1	refusal	if BASE == 'ubuntu':
+tools/release/ship-enrolment.py	1	refusal	if BASE == 'ubuntu':
 tools/sanitize-dryrun.py	1	vendor-word	if len(w) >= 4 and w.lower() not in ("localhost", "ubuntu", "runner", "root", "user")]
 tools/sanitize-verify.py	1	vendor-word	if len(word) >= 4 and word.lower() not in ("localhost", "ubuntu", "runner", "root", "user"):

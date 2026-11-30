@@ -65,6 +65,7 @@ cc -static -std=gnu11 -O2 -Wall -Wextra -Werror tests/way-redteam5/input.c -o "$
 cp tests/way-redteam5/guest.py "$payload/"
 cp tests/way-redteam5/session_probe.py "$payload/"
 cp tests/way-redteam5/session_bus.py "$payload/"
+cp tests/way-redteam5/session_ibus.py "$payload/"
 cp tests/way-redteam5/wayland_keys.py "$payload/"
 cp tests/way-redteam5/x11_probe.py "$payload/"
 cp "tests/way-redteam5/$mode.sh" "$payload/test.sh"

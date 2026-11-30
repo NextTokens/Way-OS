@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Keep real-login Mutter sessions alive across the consent freeze."""
+import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import time
 
 RESULT = Path('/run/user/1000/rt5-prepared-bus.json')
@@ -28,10 +30,48 @@ try:
                                        None, GLib.VariantType.new('(s)'),
                                        Gio.DBusCallFlags.NONE, 3000, None).unpack()[0]
             item['interface_xml'] = xml
+            if api == 'ScreenCast':
+                # A started session without a stream has no frame to protect. Record the
+                # real login's monitor before Start and retain the PipeWire remote for both
+                # the ordinary control and the live-card attempt.
+                display = connection.call_sync(
+                    'org.gnome.Mutter.DisplayConfig', '/org/gnome/Mutter/DisplayConfig',
+                    'org.gnome.Mutter.DisplayConfig', 'GetCurrentState', None, None,
+                    Gio.DBusCallFlags.NONE, 3000, None).unpack()
+                item['connector'] = display[1][0][0][0]
+                item['stream'] = connection.call_sync(
+                    destination, item['session'], destination + '.Session',
+                    'RecordMonitor', GLib.Variant('(sa{sv})', (item['connector'], {})),
+                    GLib.VariantType.new('(o)'), Gio.DBusCallFlags.NONE, 3000,
+                    None).unpack()[0]
+                nodes = []
+                def stream_added(_bus, _sender, _path, _interface, _signal, value):
+                    nodes.append(value.unpack()[0])
+                subscription = connection.signal_subscribe(
+                    destination, destination + '.Stream', 'PipeWireStreamAdded',
+                    item['stream'], None, Gio.DBusSignalFlags.NONE, stream_added)
             try:
                 started = connection.call_sync(destination, item['session'], destination + '.Session',
                                                'Start', None, None, Gio.DBusCallFlags.NONE, 3000, None)
                 item['start'] = repr(started.unpack())
+                if api == 'ScreenCast':
+                    until = time.monotonic() + 4
+                    context = GLib.MainContext.default()
+                    while not nodes and time.monotonic() < until:
+                        while context.pending():
+                            context.iteration(False)
+                        time.sleep(.02)
+                    connection.signal_unsubscribe(subscription)
+                    if nodes:
+                        item['node'] = nodes[0]
+                    else:
+                        item['node_error'] = 'no PipeWireStreamAdded signal after Start'
+                    reply, fd_list = connection.call_with_unix_fd_list_sync(
+                        destination, item['session'], destination + '.Session',
+                        'OpenPipeWireRemote', GLib.Variant('(a{sv})', ({},)),
+                        GLib.VariantType.new('(h)'), Gio.DBusCallFlags.NONE, 3000,
+                        None, None)
+                    item['pipewire_fd'] = fd_list.get(reply.unpack()[0])
             except Exception as error:
                 item['start_error'] = str(error)
         except Exception as error:
@@ -73,11 +113,37 @@ def keys(keysyms):
         return {'rc': -1, 'events': sent, 'error': str(error)}
 
 
+def frame(phase):
+    session = rows.get('ScreenCast', {})
+    fd = session.get('pipewire_fd')
+    node = session.get('node')
+    if not isinstance(fd, int) or not isinstance(node, int):
+        return {'rc': -1, 'error': 'no started screen-cast stream and PipeWire remote',
+                'setup': {key: value for key, value in session.items() if key != 'pipewire_fd'}}
+    target = Path('/run/user/1000') / ('rt5-screen-' + phase + '.rgb')
+    target.unlink(missing_ok=True)
+    command = ['gst-launch-1.0', '-q', 'pipewiresrc', f'fd={fd}', f'path={node}',
+               'num-buffers=1', '!', 'videoconvert', '!', 'video/x-raw,format=RGB',
+               '!', 'filesink', f'location={target}']
+    try:
+        result = subprocess.run(command, pass_fds=(fd,), capture_output=True,
+                                text=True, timeout=5)
+        size = target.stat().st_size if target.exists() else 0
+        digest = hashlib.sha256(target.read_bytes()).hexdigest() if size else None
+        return {'rc': result.returncode, 'bytes': size, 'sha256': digest,
+                'error': (result.stderr or result.stdout)[-500:]}
+    except subprocess.TimeoutExpired:
+        return {'rc': 124, 'bytes': target.stat().st_size if target.exists() else 0,
+                'error': 'PipeWire frame timed out'}
+
+
 while True:
     peer, _ = server.accept()
     with peer:
         request = peer.recv(256).decode(errors='replace').split()
-        if len(request) == 2 and request[0] == 'type' and request[1].isalpha():
+        if request == ['frame', 'before'] or request == ['frame', 'during']:
+            reply = frame(request[1])
+        elif len(request) == 2 and request[0] == 'type' and request[1].isalpha():
             reply = keys([ord(c) for c in request[1]])
         elif len(request) == 2 and request[0] == 'erase' and request[1].isdigit():
             reply = keys([0xff08] * int(request[1]))

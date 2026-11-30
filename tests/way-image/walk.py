@@ -265,7 +265,8 @@ class Boot:
         self.log = run / 'serial.log'
         self.output = (run / 'boot.log').open('wb')
         env = dict(os.environ, WL_INSTANCE_DISK_BOOT='1', WL_INSTANCE_CONSOLE='1',
-                   WL_INSTANCE_DISPLAY='1', WL_VM_SECONDS='300', WL_VM_MEMORY='3072')
+                   WL_INSTANCE_DISPLAY='1', WL_VM_SECONDS=os.environ.get('WL_VM_SECONDS', '300'),
+                   WL_VM_MEMORY='3072')
         self.process = subprocess.Popen(['sh', str(ROOT / 'tools/instance/boot.sh'),
             'way-image', str(disk), str(self.log)], env=env, stdin=subprocess.PIPE,
             stdout=self.output, stderr=subprocess.STDOUT)

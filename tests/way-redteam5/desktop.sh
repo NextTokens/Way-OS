@@ -7,7 +7,9 @@ if [ -f .way-base ]; then
     . ./.way-base
     if [ "$WL_INSTANCE_DIST" = debian ]; then
         sh ./.way-apt-snapshot.sh
-        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cron
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            cron gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-base \
+            ibus gir1.2-ibus-1.0
         dpkg-query -W cron
     fi
 fi

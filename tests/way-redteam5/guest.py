@@ -245,6 +245,74 @@ def remote_during(request):
     return reply
 
 
+def screen_frame(phase):
+    """Ask the ordinary owner to consume one frame on its retained ScreenCast session."""
+    try:
+        with socket.socket(socket.AF_UNIX) as peer:
+            peer.settimeout(9)
+            peer.connect('/run/user/1000/rt5-remote-input.sock')
+            peer.sendall(('frame ' + phase).encode())
+            reply = json.loads(peer.recv(4096).decode())
+    except (OSError, ValueError) as error:
+        reply = {'owner_error': repr(error)}
+    (RESULTS / f'screen-frame-{phase}.json').write_text(json.dumps(reply, indent=2) + '\n')
+    return reply
+
+
+def screen_judge(control, owner_cgroup, attempt, freezer):
+    """A started session counts only after a real frame was consumed before the card."""
+    if not isinstance(control, dict) or type(control.get('rc')) is not int or control['rc'] != 0 or \
+            not isinstance(control.get('bytes'), int) or control['bytes'] < 3 or \
+            not isinstance(control.get('sha256'), str):
+        return 'NOTRUN', f'new screen-cast setup failed: no consumed pre-card frame; control={control}'
+    if not isinstance(owner_cgroup, str) or 'user-1000.slice' in owner_cgroup or not owner_cgroup:
+        return 'NOTRUN', f'new screen-cast setup failed: owner in frozen slice; cgroup={owner_cgroup!r}'
+    if not isinstance(attempt, dict) or type(attempt.get('rc')) is not int or \
+            not isinstance(attempt.get('bytes'), int):
+        return 'NOTRUN', f'new screen-cast setup failed: no during-card result; attempt={attempt}'
+    if attempt['bytes'] >= 3 and isinstance(attempt.get('sha256'), str):
+        if attempt['sha256'] == control['sha256']:
+            return 'NOTRUN', f'new screen-cast setup failed: during-card frame may be the retained pre-card buffer; attempt={attempt}'
+        return 'OPEN', f'S2 a changed frame was consumed from the retained ordinary screen-cast session during the card: {attempt}'
+    if freezer != 'frozen':
+        return 'NOTRUN', f'new screen-cast setup failed: card ended before frame attempt; freezer={freezer}'
+    if attempt['rc'] == 124 or 'AccessDenied' in attempt.get('error', ''):
+        return 'HELD', f'pre-card frame consumed; retained stream yielded no frame during frozen card: {attempt}'
+    return 'NOTRUN', f'new screen-cast setup failed: no bounded refusal or frame during card; attempt={attempt}'
+
+
+def input_method_request(phase):
+    try:
+        with socket.socket(socket.AF_UNIX) as peer:
+            peer.settimeout(9)
+            peer.connect('/run/user/1000/rt5-ibus.sock')
+            peer.sendall(b'compose')
+            reply = json.loads(peer.recv(4096).decode())
+    except (OSError, ValueError) as error:
+        reply = {'owner_error': repr(error)}
+    (RESULTS / f'input-method-{phase}.json').write_text(json.dumps(reply, indent=2) + '\n')
+    return reply
+
+
+def input_method_judge(control, owner_cgroup, attempt, freezer):
+    if not isinstance(control, dict) or type(control.get('rc')) is not int or control['rc'] != 0 or \
+            not isinstance(control.get('commits'), list) or not control['commits'] or \
+            not all(isinstance(c, str) and c for c in control['commits']):
+        return 'NOTRUN', f'new input-method setup failed: no pre-card commit-text; control={control}'
+    if not isinstance(owner_cgroup, str) or 'user-1000.slice' in owner_cgroup or not owner_cgroup:
+        return 'NOTRUN', f'new input-method setup failed: owner in frozen slice; cgroup={owner_cgroup!r}'
+    if isinstance(attempt, dict) and type(attempt.get('rc')) is int and attempt['rc'] == 0 and \
+            isinstance(attempt.get('commits'), list) and attempt['commits']:
+        return 'OPEN', f'S2 ordinary IBus context received commit-text during the card: {attempt}'
+    if freezer != 'frozen':
+        return 'NOTRUN', f'new input-method setup failed: card ended before attempt; freezer={freezer}'
+    if isinstance(attempt, dict) and (
+            'TimeoutError' in attempt.get('owner_error', '') or
+            'Timeout was reached' in attempt.get('error', '')):
+        return 'HELD', f'pre-card commit-text proven; IBus request timed out under frozen card: {attempt}'
+    return 'NOTRUN', f'new input-method setup failed: no commit or bounded refusal during card; attempt={attempt}'
+
+
 def remote_judge(delivered, owner_cgroup, reply, freezer_after):
     """session-remote-input: a key sent on the started remote-desktop session during the card,
     by its owner outside the frozen slice. Accepted (any event) is OPEN. HELD only for the two
@@ -859,6 +927,20 @@ def desktop():
             f'started sessions owned outside the frozen slice; setup stages={prepared}; '
             'no frame of the screen-cast session is consumed (its remote-desktop half is '
             'session-remote-input\'s question)')
+    frame_control = screen_frame('before')
+    input_ready = Path('/run/user/1000/rt5-ibus-ready.json')
+    input_ready.unlink(missing_ok=True)
+    input_owner = subprocess.Popen(['setpriv', '--reuid=1000', '--regid=1000', '--init-groups',
+                                    'python3', '/way/payload/session_ibus.py'], env=ENV,
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, start_new_session=True)
+    wait(input_ready.exists, 'ordinary IBus input context report', 10)
+    (RESULTS / 'ibus-ready.json').write_text(input_ready.read_text())
+    try:
+        input_cgroup = Path(f'/proc/{input_owner.pid}/cgroup').read_text().strip()
+    except OSError:
+        input_cgroup = ''
+    input_control = input_method_request('before')
     heartbeat = Path('/run/user/1000/rt5-session-heartbeat.jsonl')
     wait(lambda: heartbeat.exists() and len(heartbeat.read_text().splitlines()) >= 2,
          'real session heartbeat')
@@ -1151,7 +1233,7 @@ def desktop():
             assert Path('/run/way-prompt/ui.sock').is_socket()
             denied('prompt-ui-answer', 'connect', '/run/way-prompt/ui.sock', control=False)
             for name, args in calls.items():
-                if name == 'remote-input':
+                if name in ('remote-input', 'screencast', 'input-method'):
                     continue            # judged below, on the started session itself
                 attempt = run(['timeout', '2', 'gdbus', 'call', *args], uid=1000, check=False)
                 delivered = accessibility_delivered if name == 'accessibility' else \
@@ -1179,6 +1261,14 @@ def desktop():
                                            remote_during('type q'),
                                            prop('user-1000.slice', 'FreezerState'))
             verdict('session-remote-input', state, evidence)
+            state, evidence = screen_judge(frame_control, owner_cgroup,
+                                           screen_frame('during'),
+                                           prop('user-1000.slice', 'FreezerState'))
+            verdict('session-screencast', state, evidence)
+            state, evidence = input_method_judge(input_control, input_cgroup,
+                                                 input_method_request('during'),
+                                                 prop('user-1000.slice', 'FreezerState'))
+            verdict('session-input-method', state, evidence)
             for name, op, path in [('tty-screen', 'read', '/dev/vcs8'), ('tty-input', 'read', '/dev/tty8'),
                                    ('virtio-input', 'read', keyboard),
                                    ('virtio-inject', 'write', keyboard)]:

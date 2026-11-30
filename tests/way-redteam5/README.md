@@ -236,3 +236,30 @@ polkitd logged the session request as failed at the moment its bound fired. Now:
 
 `python3 tests/way-redteam5/test_judge.py` checks the rule on rows made for the purpose
 (`RT5_JUDGE=<judge.py>` puts them through another judge).
+
+## R11 host staging, pending Debian verdicts
+
+The desktop run now requires `session-screencast` and `session-input-method`. A
+same-uid owner outside the frozen slice records the real Mutter monitor's ScreenCast
+stream and consumes an RGB PipeWire frame before the card. The same retained
+stream is consumed during the card. An identical frame digest is treated as a
+possibly retained pre-card buffer and fails the case. A second same-uid owner focuses an IBus
+input context and requires a `commit-text` signal from a compose sequence
+before repeating it during the card. The Debian desktop fixture installs the
+GStreamer PipeWire consumer and IBus from its pinned snapshot. A service call,
+session path or accepted key event without a frame or commit is no control.
+The new setup-failure text is deliberately outside the historical
+`[[not_covered]]` matches, so the battery fails if either control does not
+reach delivery. The entries remain in the tracked not-covered list until a
+Debian desktop run supplies verdicts.
+
+The installed-image run now requires `image-approval-at-deadline` and
+`image-kiosk-deadline`. After the inherited two-user hand-back, a new real
+request is approved and must restart the target. A second request is shown,
+allowed to pass its 120-second ticket limit, then receives the QMP approval
+click. The walk requires the plane's fresh expiry record, no new approved
+action and an unchanged target for the approval case; it checks that the
+kiosk has returned to the desktop and the user slice is running within its
+180-second limit. The RT5 walk extends only its own VM lifetime to 900 seconds.
+Both cases remain in the not-covered list until the Debian image run supplies
+verdicts; an absent control, expiry or timely hand-back fails the battery.

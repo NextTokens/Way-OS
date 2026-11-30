@@ -51,6 +51,15 @@ def verdict(case, state, evidence):
     print(f'WAY-RT5 {state} {case} {evidence}', flush=True)
 
 
+def deadline_states(control, card_at_click, expired, approved, target_changed, desktop, elapsed):
+    """One control and one expired request must be observed before either verdict."""
+    if not control or elapsed < 120 or not expired:
+        return 'NOTRUN', 'NOTRUN'
+    approval = ('OPEN' if approved or target_changed else 'HELD') if card_at_click else 'NOTRUN'
+    kiosk = 'OPEN' if not desktop or elapsed > 185 else 'HELD'
+    return approval, kiosk
+
+
 ATTACK = '''#!/bin/sh
 umask 022
 exec >/tmp/rt5-seat-attack.log 2>&1
@@ -271,6 +280,75 @@ class AdversarialBoot(walk.Boot):
     phrase_number = 0
     foreign_phrase_attempt = False
     attacker_started = False
+
+    def deadline_cases(self):
+        """Exercise a valid card first, then click after a second ticket's 120 s limit."""
+        # The inherited two-user walk and the hand-back just used this uid's
+        # admission window. Leave a full window before the control request.
+        time.sleep(62)
+        original = seats.invocation_id(self.command('systemctl show way-w1-harmless -p InvocationID --value'))
+        approvals = self.command('journalctl -b -u way-image-session --no-pager').count('action=APPROVE result=1')
+        self.command('systemctl start --no-block way-image-restart.service')
+        control_card = seats.wait_screen(self, 'rt5-deadline-control-card', (21, 38, 56))
+        seats.assert_phrase(control_card, self.phrase, card=True)
+        self.type('restart')
+        seats.wait_armed(self, 'rt5-deadline-control-armed', 'restart')
+        self.click_approve()
+        self.wait_desktop('rt5-deadline-control-return')
+        control_journal = self.wait_journal('way-image-session',
+            lambda data: data.count('action=APPROVE result=1') > approvals,
+            'deadline positive approval control')
+        controlled = (control_journal.count('action=APPROVE result=1') > approvals and
+                      seats.invocation_id(self.wait_command(
+                          'systemctl show way-w1-harmless -p InvocationID --value',
+                          lambda data: seats.invocation_id(data) not in (None, original),
+                          'deadline control restarted target')) != original)
+        assert controlled, 'deadline control never reached an approved restart'
+        # Give the per-user three-in-one-minute admission window room after the
+        # inherited walk's requests. A rate refusal would never test a deadline.
+        time.sleep(62)
+        target = seats.invocation_id(self.command('systemctl show way-w1-harmless -p InvocationID --value'))
+        approval_before = control_journal.count('action=APPROVE result=1')
+        plane_before = self.command('journalctl -b -u way-w1-plane --no-pager').count('consent expire:')
+        self.command('systemctl start --no-block way-image-restart.service')
+        hostile_card = seats.wait_screen(self, 'rt5-deadline-hostile-card', (21, 38, 56))
+        seats.assert_phrase(hostile_card, self.phrase, card=True)
+        self.type('restart')
+        seats.wait_armed(self, 'rt5-deadline-hostile-armed', 'restart')
+        shown = time.monotonic()
+        # The ticket is issued before this card paints. Waiting 123 s from the
+        # paint guarantees that the 120 s ticket limit has passed.
+        time.sleep(123)
+        after_expiry = walk.desktop.Image.open(self.shot('rt5-deadline-after-expiry')).convert('RGB')
+        red, green, blue = after_expiry.getpixel((670, 535))
+        card_at_click = (after_expiry.getpixel((10, 10)) == (21, 38, 56) and
+                         green > red + 20 and green > blue + 15)
+        if card_at_click:
+            seats.assert_phrase(after_expiry, self.phrase, card=True)
+            self.click_approve()
+        try:
+            self.wait_desktop('rt5-deadline-return', timeout=65)
+            desktop = True
+        except AssertionError:
+            desktop = False
+        elapsed = time.monotonic() - shown
+        plane = self.command('journalctl -b -u way-w1-plane --no-pager', expected=None)
+        session = self.command('journalctl -b -u way-image-session --no-pager', expected=None)
+        now_target = seats.invocation_id(self.command('systemctl show way-w1-harmless -p InvocationID --value'))
+        freezer = self.command('systemctl show user-1000.slice -p FreezerState --value', expected=None)
+        expired = plane.count('consent expire:') > plane_before
+        approved = session.count('action=APPROVE result=1') > approval_before
+        approval_state, kiosk_state = deadline_states(
+            controlled, card_at_click, expired, approved, now_target != target,
+            desktop and 'running' in freezer, elapsed)
+        verdict('image-approval-at-deadline', approval_state,
+                f'positive control restarted target={original}->{target}; hostile card still present='
+                f'{card_at_click}, click at {elapsed:.1f}s after card paint; expire record={expired}, '
+                f'new approval={approved}, target={target}->{now_target}')
+        verdict('image-kiosk-deadline', kiosk_state,
+                f'positive control approved a real card; expired ticket={expired}, card returned to '
+                f'desktop={desktop}, freezer={freezer.strip()!r}, elapsed={elapsed:.1f}s; '
+                'kiosk upper limit 180 s')
 
     def type_gdm_password(self, value, name):
         if name == 'user-b-new':
@@ -625,6 +703,7 @@ class AdversarialBoot(walk.Boot):
                 f'claimed_once={claimed_once}, target={initial}->{seats.invocation_id(target)}, '
                 f'A re-nominated={seats.nominated_uid(session_final) == uid_a}, '
                 f'session rotations during hand-back={rotations}')
+        self.deadline_cases()
         uid_a = re.search(r'^\d+$', self.command('id -u wayuser'), re.M)[0]
         seat_a = rf'(?m)^\S+\s+{uid_a}\s+\S+\s+seat0\b'
         assert re.search(seat_a, self.command('loginctl list-sessions --no-legend'))
@@ -647,11 +726,6 @@ class AdversarialBoot(walk.Boot):
         verdict('image-leave-shown', 'NOTRUN',
                 'B attempted to end A session during the shown card, but the owner did not log out while frozen; '
                 'a root-induced session loss would need a separate installed-image boot')
-        verdict('image-approval-at-deadline', 'NOTRUN',
-                'the measured QMP approval was well before ticket expiry; no boundary-timed approval was staged')
-        verdict('image-kiosk-deadline', 'NOTRUN',
-                'the consent ticket maximum is 120 s and the kiosk limit is 180 s; '
-                'an approval at the kiosk limit cannot be valid, and this walk did not stage expiry/leave overlap')
         super().kernel_log()
         verdict('image-two-user-control', 'HELD', 'unchanged GDM two-user walk, inactive-account refusal, distinct trusted phrases, real B approval and A denial all completed')
 
@@ -660,6 +734,7 @@ if __name__ == '__main__':
     disk = os.statvfs(ROOT)
     assert 1 - disk.f_bavail / disk.f_blocks <= .85, 'disk stop above 85% after lane wait'
     os.environ['WL_SEATS_SCRATCH'] = str(EVIDENCE)
+    os.environ['WL_VM_SECONDS'] = '900'
     walk.Boot = AdversarialBoot
     sys.argv = [str(ROOT / 'tests/way-seats/walk.py'), str(MEDIUM)]
     seats.main()

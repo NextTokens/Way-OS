@@ -46,7 +46,8 @@ def fixture(repo, full=False):
     git(repo, 'init', '-q')
     if full:
         paths = reruns.shared_paths(reruns.Tree(ROOT))[0]
-        paths |= reruns.HARNESS_PATHS | {reruns.MANIFEST, reruns.EXCLUSIONS}
+        paths |= reruns.HARNESS_PATHS | {reruns.MANIFEST, reruns.EXCLUSIONS,
+                                         'tests/way-tools/boot-names.py'}
         for path in paths:
             dest = repo / path
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -60,6 +61,9 @@ def fixture(repo, full=False):
             dest = repo / path
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / path, dest)
+        dest = repo / 'tests/way-tools/boot-names.py'
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / 'tests/way-tools/boot-names.py', dest)
     return commit(repo, 'base')
 
 

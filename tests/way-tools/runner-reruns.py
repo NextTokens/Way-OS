@@ -84,6 +84,18 @@ class Tree:
 def inventory(tree):
     """Cross-suite harnesses in this tree, using boot-names' categories and matcher."""
     found = {}
+    rules = 'tests/way-tools/boot-names.py'
+    known, ref = boot_names.KNOWN, boot_names.REF
+    if rules in tree.files:
+        parsed = ast.parse(tree.read(rules), filename=rules)
+        for node in parsed.body:
+            if not isinstance(node, ast.Assign) or not any(isinstance(t, ast.Name) for t in node.targets):
+                continue
+            names = {t.id for t in node.targets if isinstance(t, ast.Name)}
+            if 'KNOWN' in names:
+                known = ast.literal_eval(node.value)
+            if 'REF' in names:
+                ref = re.compile(ast.literal_eval(node.value.args[0]))
     inventories = {'tests/way-tools/boot-names.py', 'tests/way-tools/runner-reruns.py',
                    'tests/way-tools/runner_reruns_test.py'}
     for path in sorted(tree.files):
@@ -93,9 +105,9 @@ def inventory(tree):
         text = tree.read(path)
         own = rel.parts[1]
         if not any(match.group(1) != own for line in text.splitlines()
-                   if not line.lstrip().startswith('#') for match in boot_names.REF.finditer(line)):
+                   if not line.lstrip().startswith('#') for match in ref.finditer(line)):
             continue
-        row = boot_names.KNOWN.get(path)
+        row = known.get(path)
         if row:
             if row[0] not in CROSS_KINDS:
                 continue

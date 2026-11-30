@@ -1315,6 +1315,17 @@ def static_checks(builds, js=None, unit=None):
     check('systemctl is-active --quiet way-firstboot-screen.service' in attention and
           'activate "$setup"' in attention and '[ ! -e /etc/way/setup ]' in attention,
           'static: the attention key during first boot brings back the setup screen')
+    # The service manager's PAM session process, (sd-pam), keeps the unit's original standard output
+    # (the channel) for the session's life (a guest walk of the image found it beside Cage and the
+    # presenter, and nothing else). Its copy is out of the kiosk account's reach only while the unit
+    # has no capabilities and the image keeps Yama's ptrace scope at 2; both documents say so.
+    exposure = (ROOT / 'image/guest/99-way-kernel-exposure.conf').read_text()
+    documents = [(ROOT / path).read_text() for path in ('docs/interfaces/way-image.md', 'docs/SECURITY-MODEL.md')]
+    check('PAMName=way-prompt' in unit.splitlines() and 'CapabilityBoundingSet=' in unit.splitlines() and
+          re.search(r'^kernel\.yama\.ptrace_scope = 2$', exposure, re.M) is not None and
+          all('`(sd-pam)`' in text and 'trusted base' in text for text in documents),
+          'static: the PAM session process\'s copy of the channel stays out of the kiosk account\'s reach '
+          '(no capabilities, ptrace scope 2), and both documents name it in the trusted base')
 
 
 def main():

@@ -173,11 +173,14 @@ service manager connects as root to a socket only root can reach; the program ta
 screen only the unit's main process (judged on a pidfd), removes the socket once it is
 connected and takes at most 10 requests from it (a refused one can be corrected); the unit's
 start and the presenter's first step move the channel onto a close-on-exec descriptor of the
-presenter, so nothing it starts inherits it. The setup screen's trusted base is Cage and the
-presenter: Cage keeps its inherited copy of the channel, and needs none to answer, since it
-delivers the screen's keyboard input and draws it; a compromised Cage defeats the setup screen
-either way, as a compromised kiosk compositor defeats the trusted screens. Nothing else holds the
-channel. Accounts and the record are made only from one complete, valid set of answers, journaled
+presenter, so nothing it starts inherits it. The setup screen's trusted base is the service
+manager, Cage and the presenter: Cage keeps its inherited copy of the channel, and needs none to
+answer, since it delivers the screen's keyboard input and draws it; a compromised Cage defeats the
+setup screen either way, as a compromised kiosk compositor defeats the trusted screens. The
+service manager's PAM session process for the unit, `(sd-pam)`, keeps the unit's original
+standard output, the channel, for the session's life; it runs only the service manager's code,
+under the kiosk account, which cannot attach to it or take its descriptors (Yama ptrace scope 2,
+no capabilities). Nothing else holds the channel. Accounts and the record are made only from one complete, valid set of answers, journaled
 in two phases: an interrupted attempt's own accounts (each noted made, with its uid, its home
 folder's device, inode and birth time and its shadow day) are removed, all or none, before the
 questions are asked again, and anything else (a lost or unreadable record beside existing

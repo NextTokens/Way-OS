@@ -11,10 +11,11 @@ download unchanged for [recovery](preview-recovery.md).
 ## First boot and login
 
 The VM's display shows the first-boot setup screen before login. Use the
-keyboard to choose and repeat a password for `wayuser` (12–128 printable
+keyboard (Tab moves to the next field, Shift+Tab back, and Space presses the
+selected button) to choose and repeat a password for `wayuser` (12-128 printable
 characters, without spaces or colons). Explicitly choose **Yes** or **No** for
-“Enable AI questions when a provider is configured?”, “Enable agent
-automation?”, and “Add a second local user now?”. None of these choices has a
+"Enable AI questions when a provider is configured?", "Enable agent
+automation?", and "Add a second local user now?". None of these choices has a
 default. If you add a user, give an unused name and choose and repeat that
 user's password; the second user must change that initial password at first
 GDM login. Select **Finish setup**, wait for the screen to close, then log in

@@ -740,10 +740,11 @@ after the request taken and at the tenth refusal, useradd races, a planned uid i
 mismatch in a two-account marker, a replacement home with the same device and inode born later,
 another shadow day, a home without a birth time (at creation and at recovery), and 27 controls: copies of the source, unit or presenter with one rule broken each,
 which must fail the cases or the static checks),
-run by the tools suite. Not yet shown in a guest: that systemd connects the presenter's
-standard output to the socket as root and reports its main process as the connecting one, that
-the screen appears on a blank installed VM, is answered with QMP keyboard input alone, and
-reaches the greeter.
+run by the tools suite. A guest walk of an image built from `main` showed the rest: systemd
+connects the presenter's standard output to the socket as root and reports its main process as
+the connecting one, the screen appears on a blank installed VM, is answered with QMP keyboard
+input alone, and reaches the greeter (`tests/way-image/evidence/README.md`, "The first-boot setup
+screen"). Not yet shown on the signed Secure Boot preview.
 
 ## Outside walk and old acceptance rows
 

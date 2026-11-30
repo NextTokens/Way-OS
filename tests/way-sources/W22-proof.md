@@ -10,10 +10,12 @@ manifests were signed with a throwaway Ed25519 test key
 | Built `way-test.qcow2` | `b611be855c6d5b0d0bcc592b9d76350ba1eb8483faf031d014bfc5f56ac78a25` |
 | Signed image `MANIFEST` | `d5f4e3cb501473bda012f798c18af7cab449c3fe640e9afee8c072170eef8486` |
 | Signed `SOURCES-MANIFEST` | `dd7735b6cdb1d230973fc461deda12afa130b158c42e10d17cd66bf8d9fb3694` |
+| `SOURCES-MANIFEST.sig` | `16c35e9fbbdba2341599054143a569fd806ed34ba75d0b8e89baa7898178348b` |
 | `SOURCES-INDEX.tsv` | `712b526beaa24e87a7f425413b3739cf28aeb448a0e54755f31e3f94a63b8a4e` |
 | SPDX 2.3 SBOM | `cf134a9576cd37dfa287725399aa1b7a5457887a9b7df52871285660ca756c1d` |
 
-The source manifest binds one Debian source shard, the kernel source and project
+The source manifest seals the exact bundle members, including one Debian source
+shard, the kernel source and project
 export, and 914 notices to 812 installed packages and 549 source pairs. Its
 three pinned InRelease SHA-256 values are `0584fba32e13e0ab8285fb16c27adea1ec03a73669c18702821094fd6ca86675`
 (Debian), `871ca324ca5e0d5e848fafbd9be0b6ff245563ef2362f685d15ccefc55a0a294`

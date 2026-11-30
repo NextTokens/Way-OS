@@ -81,6 +81,7 @@ P1, P2 = 'first-Secret-1', 'second-Secret2'
 PRELUDE = r'''r=$WAY_FIRSTBOOT_TEST_ROOT
 member() { sed -i "/^way-prompt-desktop:/ { s/:\$/:$1/; t; s/\$/,$1/ }" "$r/etc/group"; }
 unmember() { sed -i "/^way-prompt-desktop:/ { s/\([:,]\)$1,/\1/; s/:$1\$/:/; s/,$1\$// }" "$r/etc/group"; }
+day() { sed -i "s/^$1:\([^:]*\):[^:]*:/$1:\1:$2:/" "$r/etc/shadow"; }
 '''
 STANDINS = {
     'id': ('case "$1" in\n-u) if [ $# = 1 ]; then cat "$r/uid"; else [ -e "$r/users/$2" ] && cat "$r/users/$2"; fi ;;\n'
@@ -89,15 +90,17 @@ STANDINS = {
     'useradd': ('uid=1999 prev=; for a; do [ "$prev" != --uid ] || uid=$a; prev=$a; n=$a; done\n'
                 'if [ -e "$r/fail/useradd-race" ]; then printf "1500\\n" > "$r/users/$n"; mkdir -p "$r/home/$n"; exit 9; fi\n'
                 '[ ! -e "$r/fail/useradd" ] || exit 1; printf "%s\\n" "$uid" > "$r/users/$n"; mkdir -p "$r/home/$n"\n'
+                'printf "%s:!:20000:0:99999:7:::\\n" "$n" >> "$r/etc/shadow"\n'
                 'case " $* " in *way-prompt-desktop*) member "$n" ;; esac'),
     'userdel': ('for a; do n=$a; done; [ ! -e "$r/fail/userdel" ] || exit 1; rm -f "$r/users/$n"; rm -rf "$r/home/$n"\n'
-                'unmember "$n"'),
+                'unmember "$n"; sed -i "/^$n:/d" "$r/etc/shadow"'),
     'getent': ('[ "$1" = passwd ] || exit 2\n'
                'case "$2" in\n'
                '[0-9]*) for f in "$r"/users/*; do [ -e "$f" ] && [ "$(cat "$f")" = "$2" ] && exit 0; done; exit 2 ;;\n'
                '*) [ -e "$r/users/$2" ] || exit 2; u=$(cat "$r/users/$2"); echo "$2:x:$u:$u::/home/$2:/bin/bash" ;;\nesac'),
-    'chpasswd': 'IFS= read -r line; printf "%s\\n" "$line" >> "$r/passwords"; [ ! -e "$r/fail/chpasswd" ]',
-    'chage': '[ ! -e "$r/fail/chage" ]',
+    'chpasswd': ('IFS= read -r line; printf "%s\\n" "$line" >> "$r/passwords"; [ ! -e "$r/fail/chpasswd" ] || exit 1\n'
+                 'day "${line%%:*}" 20001'),
+    'chage': '[ ! -e "$r/fail/chage" ] || exit 1; day "$3" "$2"',
     'usermod': '[ ! -e "$r/fail/usermod" ] || exit 1; member "$4"',
     'stty': ':',
     'systemctl': ('case "$1 $3" in\n'
@@ -153,6 +156,7 @@ class Fixture:
         (self.root / 'etc/passwd').write_text('root:x:0:0:root:/root:/bin/sh\n'
                                               'way-prompt:x:61200:61200::/nonexistent:/usr/sbin/nologin\n')
         (self.root / 'etc/group').write_text('root:x:0:\nadm:x:4:\nway-prompt-desktop:x:1001:\n')
+        (self.root / 'etc/shadow').write_text('root:*:19000:0:99999:7:::\n')
         # This test process is the screen: the main process of the screen's unit.
         (self.root / 'unit-mainpid').write_text(f'{os.getpid()}\n')
         (self.root / 'screen-state').write_text('inactive\n')
@@ -170,6 +174,8 @@ class Fixture:
         """An account as an earlier, completed setup made it."""
         (self.root / 'users' / name).write_text(f'{uid}\n')
         (self.root / 'home' / name).mkdir(parents=True, exist_ok=True)
+        with (self.root / 'etc/shadow').open('a') as shadow:
+            shadow.write(f'{name}:!:19500:0:99999:7:::\n')
         if member:
             lines = (self.root / 'etc/group').read_text().splitlines()
             lines = [l + (',' if not l.endswith(':') else '') + name if l.startswith('way-prompt-desktop:') else l
@@ -198,6 +204,21 @@ class Fixture:
     def inode(self, name):
         return (self.root / 'home' / name).stat().st_ino
 
+    def edit_created(self, name, **fields):
+        """Change fields of an account's "created" line: dev, ino, birth, day."""
+        index = {'dev': 3, 'ino': 4, 'birth': 5, 'day': 6}
+        lines = self.pending().splitlines()
+        for at, line in enumerate(lines):
+            parts = line.split(' ')
+            if parts[:2] == ['created', name]:
+                for key, value in fields.items():
+                    parts[index[key]] = str(value)
+                lines[at] = ' '.join(parts)
+        (self.root / 'etc/way/setup.pending').write_text('\n'.join(lines) + '\n')
+
+    def created(self, name):
+        return next(l.split(' ') for l in self.pending().splitlines() if l.startswith(f'created {name} '))
+
     def pending(self):
         path = self.root / 'etc/way/setup.pending'
         return path.read_text() if path.exists() else None
@@ -211,11 +232,12 @@ class Fixture:
 
 class Run:
     """The service, its standard input a pipe standing for the serial console."""
-    def __init__(self, binary, fixture, peer=None, args=(), kill=None):
+    def __init__(self, binary, fixture, peer=None, args=(), kill=None, extra=None):
         env = {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C', 'WAY_FIRSTBOOT_TEST_ROOT': str(fixture.root),
                'WAY_FIRSTBOOT_TEST_PEER_UID': str(os.getuid() if peer is None else peer)}
         if kill:
             env['WAY_FIRSTBOOT_TEST_KILL'] = kill
+        env.update(extra or {})
         self.process = subprocess.Popen([str(binary), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, env=env, cwd=fixture.root)
         self.out, self.err, self.cursor = bytearray(), bytearray(), 0
@@ -418,10 +440,22 @@ def case_screen(binary, work):
         (setup(second='yes', name='second', pw2='short'), 'second-password'),
         (setup(second='yes', name='second', pw2=P2, rep2=P2 + 'x'), 'second-mismatch'),
     ]
-    replies = [(client.ask(request), code) for request, code in refusals]
+    chunks = [refusals[i:i + 9] for i in range(0, len(refusals), 9)]
+    replies = [(client.ask(request), code) for request, code in chunks[-1]]
+    for index, chunk in enumerate(chunks[:-1]):
+        g = Fixture(work, f'screen-refusals-{index}')
+        g.plant('taken', 1500, member=False)
+        other = Run(binary, g)
+        more = Client(g)
+        more.line()
+        replies += [(more.ask(request), code) for request, code in chunk]
+        check(g.record() is None and not any(line.startswith('useradd') for line in g.log()),
+              f'screen: nothing is provisioned on a refusal (channel {index + 2})')
+        more.ask(setup())
+        other.end()
     check(all(reply == f'REFUSED {code}\n'.encode() for reply, code in replies),
-          f'screen: {len(refusals)} malformed or rule-breaking requests are each refused by rule: '
-          + ', '.join(sorted({code for _, code in refusals})))
+          f'screen: {len(refusals)} malformed or rule-breaking requests (at most nine on a channel) are each refused '
+          'by rule: ' + ', '.join(sorted({code for _, code in refusals})))
     bad = [(r, c) for r, c in replies if r != f'REFUSED {c}\n'.encode()]
     if bad:
         print(f'  unexpected replies: {bad}')
@@ -646,14 +680,14 @@ def case_leftovers(binary, work):
     run = refused_start(f, 'accounts without a record or marker', 'accounts of a setup exist without a setup record (wayuser, olduser)')
     check(REFUSAL.encode() in run.err and b'docs/preview-recovery.md' in run.err,
           'accounts without a record or marker: the refusal names the recovery')
+    other = HEAD + 'planned wayuser 1005\ncreated wayuser 1005 8:1 5 1.000000000 20000\n'
     g = Fixture(work, 'marker-other-uid')
     g.plant('wayuser', 1000)
-    (g.root / 'etc/way/setup.pending').write_text(HEAD + 'planned wayuser 1005\ncreated wayuser 1005 1\n')
+    (g.root / 'etc/way/setup.pending').write_text(other)
     refused_start(g, 'a marker from another attempt (the account has another uid)', 'does not show that the account wayuser')
-    check(g.pending() == HEAD + 'planned wayuser 1005\ncreated wayuser 1005 1\n', 'a marker from another attempt: the marker is kept too')
-    g = Fixture(work, 'marker-reused')
-    g.plant('wayuser', 1000)
-    (g.root / 'etc/way/setup.pending').write_text(HEAD + f'planned wayuser 1000\ncreated wayuser 1000 {g.inode("wayuser") + 7}\n')
+    check(g.pending() == other, 'a marker from another attempt: the marker is kept too')
+    g = noted(binary, work, 'marker-reused', 'owner-account')
+    g.edit_created('wayuser', ino=int(g.created('wayuser')[4]) + 7)
     refused_start(g, 'a marker reusing an existing account (same name and uid, another home)', 'does not show that the account wayuser')
     g = Fixture(work, 'marker-planned-taken')
     g.plant('wayuser', 1000)
@@ -671,14 +705,15 @@ def case_leftovers(binary, work):
                                   HEAD + 'planned wayuser 1000\nremoved wayuser\n',
                                   HEAD + 'planned wayuser 1000\ncreated wayuser 1002 5\n',
                                   HEAD + 'planned wayuser 1000\ncreated wayuser 1000 5\nplanned second 1002\n',
-                                  HEAD + 'planned wayuser 1000\ncreated wayuser 1000 x\n')):
+                                  HEAD + 'planned wayuser 1000\ncreated wayuser 1000 x\n',
+                                  HEAD + 'planned wayuser 1000\ncreated wayuser 1000 8:1 5 1.5 20000\n',
+                                  HEAD + 'planned wayuser 1000\ncreated wayuser 1000 81 5 1.000000000 20000\n',
+                                  HEAD + 'planned wayuser 1000\ncreated wayuser 1000 8:1 5 1.000000000 -1\n')):
         h = Fixture(work, f'marker-bad-{index}')
         h.plant('wayuser', 1000)
         (h.root / 'etc/way/setup.pending').write_text(text)
         refused_start(h, f'an unreadable marker {text!r}', 'an unreadable setup marker')
-    k = Fixture(work, 'userdel-fails')
-    k.plant('wayuser', 1000)
-    (k.root / 'etc/way/setup.pending').write_text(HEAD + f'planned wayuser 1000\ncreated wayuser 1000 {k.inode("wayuser")}\n')
+    k = noted(binary, work, 'userdel-fails', 'owner-account')
     k.fail('userdel')
     run = Run(binary, k)
     check(run.end() == 1 and CHOOSE.format('wayuser') not in run.text() and k.users() == ['wayuser'] and
@@ -691,15 +726,98 @@ def case_leftovers(binary, work):
           'a marker whose accounts were never made: it is removed and the questions are asked')
     run.close()
     run.end()
-    n = Fixture(work, 'marker-half-removed')
-    n.plant('second', 1002)
-    (n.root / 'etc/way/setup.pending').write_text(
-        PLAN + f'created wayuser 1000 1\ncreated second 1002 {n.inode("second")}\nremoved wayuser\n')
+    n = noted(binary, work, 'marker-half-removed', 'second-account')
+    (n.root / 'users/wayuser').unlink()  # as the interrupted recovery's userdel left it, before its note
+    shutil.rmtree(n.root / 'home/wayuser')
+    (n.root / 'etc/way/setup.pending').write_text(n.pending() + 'removed wayuser\n')
     run = Run(binary, n)
     check(run.wait(CHOOSE.format('wayuser')) and n.users() == [] and n.removed() == ['second'] and n.pending() is None,
           'a recovery interrupted after one removal: the next start removes the rest it can prove')
     run.close()
     run.end()
+
+
+def noted(binary, work, name, step):
+    """A fixture where setup made and noted its accounts up to `step`, then was killed: the marker
+    holds the real evidence of each account it made."""
+    f = Fixture(work, name)
+    run = Run(binary, f, kill=step)
+    client = Client(f)
+    client.line()
+    client.ask(setup(second='yes', name='second', pw2=P2), timeout=1)
+    assert run.end() == -9 and 'created wayuser' in (f.pending() or ''), f'{name}: no noted account'
+    (f.root / 'log').unlink(missing_ok=True)
+    return f
+
+
+def case_evidence(binary, work):
+    """The evidence a recovery must see before it deletes: home folder device, inode and birth
+    time, uid, shadow day. A replacement that matches all but one of them is not deleted."""
+    f = noted(binary, work, 'evidence-ok', 'owner-account')
+    run = Run(binary, f)
+    check(run.wait(CHOOSE.format('wayuser')) and f.users() == [] and f.removed() == ['wayuser'],
+          'evidence: an account whose evidence matches is the attempt\'s own and is removed')
+    run.close()
+    run.end()
+    g = noted(binary, work, 'evidence-inode-reused', 'owner-account')
+    old = g.created('wayuser')
+    shutil.rmtree(g.root / 'home/wayuser')
+    time.sleep(.02)
+    (g.root / 'home/wayuser').mkdir()  # the replacement's home, made later
+    # Its inode number may or may not be used again on this file system: the marker is given the
+    # replacement's device and inode, as if it had been, with the old birth time.
+    fresh = os.stat(g.root / 'home/wayuser')
+    g.edit_created('wayuser', dev=f'{os.major(fresh.st_dev)}:{os.minor(fresh.st_dev)}', ino=fresh.st_ino, birth=old[5])
+    refused_start(g, 'a replacement home with the same device and inode, born later', 'does not show that the account wayuser')
+    h = noted(binary, work, 'evidence-shadow-day', 'owner-account')
+    (h.root / 'etc/shadow').write_text((h.root / 'etc/shadow').read_text().replace('wayuser:!:20000:', 'wayuser:!:20002:'))
+    refused_start(h, 'an account whose shadow day is not the noted one', 'does not show that the account wayuser')
+    k = noted(binary, work, 'evidence-no-birth', 'owner-account')
+    run = Run(binary, k, extra={'WAY_FIRSTBOOT_TEST_NO_BTIME': '1'})
+    check(run.end() == 1 and b'does not show that the account wayuser' in run.err and k.users() == ['wayuser'] and
+          not k.removed(), 'evidence: without a birth time to compare, startup is refused and nothing deleted')
+    m = Fixture(work, 'evidence-no-birth-at-creation')
+    run = Run(binary, m, extra={'WAY_FIRSTBOOT_TEST_NO_BTIME': '1'})
+    client = Client(m)
+    client.line()
+    check(client.ask(setup()) == b'FAILED\n' and run.end() == 1 and m.users() == ['wayuser'] and not m.removed() and
+          b'cannot be shown to be this setup\'s' in run.err,
+          'evidence: a home without a birth time cannot be noted: setup fails and keeps the account')
+    (m.root / 'log').unlink(missing_ok=True)
+    refused_start(m, 'a home without a birth time, next start', 'does not show that the account wayuser')
+    n = noted(binary, work, 'evidence-noted-again', 'second-expiry')
+    check(n.created('second')[6] == '0' and n.created('wayuser')[6] == '20001',
+          'evidence: the shadow day is noted again after the password and the expiry')
+
+
+def case_request_bound(binary, work):
+    """Refused requests can be corrected and sent again on the same channel, up to ten requests;
+    the tenth refusal ends the channel."""
+    f = Fixture(work, 'bound-ok')
+    run = Run(binary, f)
+    client = Client(f)
+    client.line()
+    refused = [client.ask(setup(ai='maybe')) for _ in range(9)]
+    check(refused == [b'REFUSED choices\n'] * 9 and client.ask(setup()) == b'DONE\n' and run.end() == 0,
+          'request bound: nine refusals, then the tenth request is taken')
+    g = Fixture(work, 'bound-reached')
+    run = Run(binary, g)
+    client = Client(g)
+    client.line()
+    replies = [client.ask(setup(ai='maybe')) for _ in range(10)]
+    client.sock.settimeout(1)
+    try:
+        closed = client.sock.recv(1) == b''
+    except OSError:
+        closed = False
+    check(replies[:9] == [b'REFUSED choices\n'] * 9 and replies[9] == b'REFUSED limit\n' and closed,
+          'request bound: the tenth refusal is answered REFUSED limit and the channel is closed')
+    check(client.ask(setup(), timeout=1) == b'', 'request bound: a request after the bound is not taken')
+    serial_owner(run)
+    for line in ('no', 'no', 'no'):
+        run.send(line)
+    check(run.end() == 0 and g.record() == 'recorded=1\nai=disabled\nagents=disabled\n',
+          'request bound: the serial console still completes setup')
 
 
 def case_later_mismatch(binary, work):
@@ -901,7 +1019,7 @@ def case_record(binary, work):
     check(run.end() == 0 and run.text() == 'Way setup already complete.\n' and not f.started(),
           'record: a valid record skips setup and never starts the screen')
     f.plant('wayuser', 1000)
-    (f.root / 'etc/way/setup.pending').write_text(HEAD + f'planned wayuser 1000\ncreated wayuser 1000 {f.inode("wayuser")}\n')
+    (f.root / 'etc/way/setup.pending').write_text(HEAD + 'planned wayuser 1000\ncreated wayuser 1000 8:1 5 1.000000000 19500\n')
     run = Run(binary, f)
     check(run.end() == 0 and f.pending() is None and f.users() == ['wayuser'] and not f.removed(),
           'record: a marker left beside a committed record is removed; the accounts stay')
@@ -978,8 +1096,16 @@ MUTATIONS = (
     ('accounts without a record not refused', 'case_leftovers', '    if !kept.is_empty() {\n',
      '    if !kept.is_empty() && kept.is_empty() {\n'),
     ('the evidence of creation ignored', 'case_leftovers',
-     'if found == *uid && home_inode(name)? == Some(inode) => doomed.push(name.clone()),',
-     'if found == *uid && (inode == inode || home_inode(name)? == Some(inode)) => doomed.push(name.clone()),'),
+     'if found == *uid && evidence(name)? == Some(noted) => doomed.push(name.clone()),',
+     'if found == *uid && (noted == noted || evidence(name)? == Some(noted)) => doomed.push(name.clone()),'),
+    ('the birth time not compared', 'case_evidence', 'if found == *uid && evidence(name)? == Some(noted) =>',
+     'if found == *uid && evidence(name)?.map(|e| (e.major, e.minor, e.ino, e.day)) == Some((noted.major, noted.minor, noted.ino, noted.day)) =>'),
+    ('the shadow day not compared', 'case_evidence', 'if found == *uid && evidence(name)? == Some(noted) =>',
+     'if found == *uid && evidence(name)?.map(|e| (e.major, e.minor, e.ino, e.birth)) == Some((noted.major, noted.minor, noted.ino, noted.birth)) =>'),
+    ('a missing birth time accepted', 'case_evidence', '|| buf.mask & STATX_BTIME == 0 || birth_hidden()',
+     '|| (buf.mask & STATX_BTIME == 0 && !birth_hidden())'),
+    ('no request bound', 'case_request_bound', 'Err(_) if screen.requests >= MAX_REQUESTS => {',
+     'Err(_) if screen.requests >= MAX_REQUESTS * 1000 => {'),
     ('an account deleted while the marker is still judged', 'case_later_mismatch', '=> doomed.push(name.clone()),',
      '=> { let _ = command("/usr/sbin/userdel", &["--remove", name]); doomed.push(name.clone()) }'),
     ('a planned account present under another identity accepted', 'case_leftovers', '(None, false, None) if !uid_in_use(*uid)? => (),',
@@ -1096,7 +1222,9 @@ def static_checks(builds, js=None, unit=None):
     codes = set(re.findall(r'Err\("([a-z-]+)"\)', parse))
     table = js[js.index('const REFUSED = {'):js.index('};', js.index('const REFUSED = {'))]
     named = set(re.findall(r"^\s*'?([a-z-]+)'?:", table, re.M))
-    check(codes == named and len(codes) == 7, f'static: the screen has a message for every refusal ({sorted(codes)})')
+    check(codes | {'limit'} == named and len(codes) == 7 and 'Err(_) if screen.requests >= MAX_REQUESTS' in source and
+          'const MAX_REQUESTS: u32 = 10;' in source and "reply === 'REFUSED limit'" in js,
+          f'static: the screen has a message for every refusal ({sorted(codes)}) and for the request bound (10)')
     check(all(f"reply === '{word}'" in js for word in ('DONE', 'ELSEWHERE', 'FAILED')),
           'static: the screen handles DONE, ELSEWHERE and FAILED')
     check("const READY = 'WAYSETUP1 ready';" in js and 'const READY: &str = "WAYSETUP1 ready\\n";' in source,
@@ -1173,7 +1301,8 @@ def main():
 
 CASES = (case_serial_only, case_serial_second_user, case_screen, case_screen_wins_mid_serial, case_serial_wins,
          case_peer_refused, case_channel, case_presenter_child, case_channel_closed, case_oversized, case_failures,
-         case_interrupted, case_interruptions, case_leftovers, case_later_mismatch, case_creation_races,
+         case_interrupted, case_interruptions, case_leftovers, case_evidence, case_request_bound, case_later_mismatch,
+         case_creation_races,
          case_record_lost, case_stop, case_record, case_not_root, case_console_end, case_screen_unavailable)
 
 

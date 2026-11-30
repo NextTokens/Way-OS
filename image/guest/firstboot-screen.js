@@ -26,7 +26,7 @@ const OutputStream = Unix?.OutputStream ?? Gio.UnixOutputStream;
 Gtk.init();
 // Requests go out on the channel the service manager connected to way-firstboot's root-only
 // socket (way-firstboot-screen.service), taken above; replies come back in a file only root
-// writes, "<number> <reply>", replaced whole for each one. One request is accepted per channel.
+// writes, "<number> <reply>", replaced whole for each one. Up to ten requests per channel.
 const REPLY = '/run/way-firstboot-reply/reply';
 const READY = 'WAYSETUP1 ready';
 const REFUSED = {
@@ -37,6 +37,7 @@ const REFUSED = {
     name: 'Use an unused name of 1–32 lowercase letters, digits, _ or -, beginning with a letter.',
     'second-password': 'Use 12–128 printable characters for the second password, without spaces or colons.',
     'second-mismatch': 'The second user\'s two passwords differ. Type the same password twice.',
+    limit: 'Too many attempts on this screen. Use the serial console, or restart the machine.',
 };
 const css = new Gtk.CssProvider();
 // One face on every base, as on the trusted screens (desktop/prompt/no-card.js).
@@ -112,6 +113,7 @@ function replied(reply) {
     } else if (reply === 'DONE') end('Your answers are accepted. Setup completes when this screen closes; then log in as wayuser.');
     else if (reply === 'ELSEWHERE') end('Setup was completed on the serial console. The login screen comes next.');
     else if (reply === 'FAILED') end('Setup failed and nothing was recorded. Restart the machine to set it up again.');
+    else if (reply === 'REFUSED limit') end(REFUSED.limit);
     else if (reply.startsWith('REFUSED ') && REFUSED[reply.slice(8)]) {
         status.set_label(REFUSED[reply.slice(8)]);
         finish.set_sensitive(true);

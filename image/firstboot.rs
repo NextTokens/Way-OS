@@ -23,7 +23,9 @@ const SCREEN_UNIT: &str = "way-firstboot-screen.service";
 const READY: &str = "WAYSETUP1 ready\n";
 // Provisioning is journaled in this marker, in two phases: every account is first "planned" (its
 // name and the uid it gets, both checked free), then, after its useradd succeeded, "created",
-// with evidence that can be checked again (its uid and its home folder's inode). The record is
+// with evidence that can be checked again (its uid, its home folder's device, inode and birth
+// time, and its shadow entry's last-change day, noted again after each step that changes it).
+// The record is
 // committed last; then the marker is removed. A start without a record validates the whole
 // marker before it deletes anything, deletes only "created" accounts that still match their
 // evidence, and on any doubt refuses startup and deletes nothing.
@@ -32,6 +34,8 @@ const MARKER_HEAD: &str = "way-setup-pending 2";
 const DESKTOP_GROUP: &str = "way-prompt-desktop";
 const LINE_BOUND: usize = 1024;
 const REQUEST_BOUND: usize = 4096;
+// Requests one channel may make: a refused one can be corrected and sent again, this many times.
+const MAX_REQUESTS: u32 = 10;
 
 // Paths and programs: the installed system's, or, in the test build (tests/way-image/
 // firstboot_test.py, --cfg way_firstboot_test), the same names relative to the working directory,
@@ -240,14 +244,12 @@ fn set_password(user: &str, secret: &mut String) -> io::Result<()> {
     if !status.success() { return Err(io::Error::other("password was not stored")); }
     Ok(())
 }
-// The second account's settings after its useradd: a password, expired, and the desktop group.
+// An added account's settings after its useradd (--add-user): a password, expired, and the
+// desktop group. Setup does the same steps itself, noting the evidence after each.
 fn second_settings(user: &str, secret: &mut String) -> io::Result<()> {
     set_password(user, secret)?;
-    checkpoint("second-password");
     command("/usr/bin/chage", &["-d", "0", user])?;
-    checkpoint("second-expiry");
     command("/usr/sbin/usermod", &["-a", "-G", DESKTOP_GROUP, user])?;
-    checkpoint("second-group");
     println!("Local user {user} must change the password at first login, then set a private phrase with Ctrl+Alt+F10.");
     Ok(())
 }
@@ -359,31 +361,70 @@ fn uid_in_use(uid: u32) -> io::Result<bool> {
     Ok(Command::new(tool("/usr/bin/getent")).args(["passwd", &uid.to_string()]).stdout(Stdio::null())
         .stderr(Stdio::null()).status()?.success())
 }
-// The inode of an account's home folder, as its passwd entry names it: evidence of the account
-// useradd made (a removed and remade account has another).
-fn home_inode(user: &str) -> io::Result<Option<u64>> {
-    use std::os::unix::fs::MetadataExt;
+// statx(2), for the birth time std does not promise: the struct of the kernel's UAPI.
+#[repr(C)]
+struct StatxTime { sec: i64, nsec: u32, reserved: i32 }
+#[repr(C)]
+struct Statx {
+    mask: u32, blksize: u32, attributes: u64, nlink: u32, uid: u32, gid: u32, mode: u16, spare0: u16,
+    ino: u64, size: u64, blocks: u64, attributes_mask: u64, atime: StatxTime, btime: StatxTime,
+    ctime: StatxTime, mtime: StatxTime, rdev_major: u32, rdev_minor: u32, dev_major: u32, dev_minor: u32,
+    spare: [u64; 14],
+}
+unsafe extern "C" {
+    fn statx(dirfd: i32, path: *const std::ffi::c_char, flags: i32, mask: u32, buf: *mut Statx) -> i32;
+}
+const AT_FDCWD: i32 = -100;
+const AT_SYMLINK_NOFOLLOW: i32 = 0x100;
+const STATX_BASIC: u32 = 0x7ff;
+const STATX_BTIME: u32 = 0x800;
+// What shows an account is the one this attempt made: its home folder's device, inode and birth
+// time (a folder made later in its place has another birth time, even when its inode number is
+// used again) and its shadow entry's last-change day.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Evidence { major: u32, minor: u32, ino: u64, birth: (i64, u32), day: i64 }
+#[cfg(not(way_firstboot_test))]
+fn birth_hidden() -> bool { false }
+#[cfg(way_firstboot_test)]
+fn birth_hidden() -> bool { std::env::var_os("WAY_FIRSTBOOT_TEST_NO_BTIME").is_some() }
+// The account's home folder (as its passwd entry names it) by statx, and its shadow day. None when
+// any part is missing: no account or home folder, a home that is not a folder, no birth time.
+fn evidence(user: &str) -> io::Result<Option<Evidence>> {
     let out = Command::new(tool("/usr/bin/getent")).args(["passwd", user]).stderr(Stdio::null()).output()?;
     if !out.status.success() { return Ok(None); }
     let entry = String::from_utf8_lossy(&out.stdout).trim_end().to_owned();
     let Some(home) = entry.split(':').nth(5).filter(|h| h.starts_with('/')) else { return Ok(None) };
-    match fs::symlink_metadata(at(home)) {
-        Ok(meta) if meta.file_type().is_dir() => Ok(Some(meta.ino())),
-        Ok(_) => Ok(None),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
+    let path = std::ffi::CString::new(at(home).into_os_string().into_encoded_bytes()).map_err(io::Error::other)?;
+    let mut buf: Statx = unsafe { std::mem::zeroed() };
+    if unsafe { statx(AT_FDCWD, path.as_ptr(), AT_SYMLINK_NOFOLLOW, STATX_BASIC | STATX_BTIME, &mut buf) } != 0 {
+        let error = io::Error::last_os_error();
+        return if error.kind() == io::ErrorKind::NotFound { Ok(None) } else { Err(error) };
     }
+    if buf.mode & 0o170000 != 0o040000 || buf.mask & STATX_BTIME == 0 || birth_hidden() { return Ok(None); }
+    let Some(day) = shadow_day(user)? else { return Ok(None) };
+    Ok(Some(Evidence { major: buf.dev_major, minor: buf.dev_minor, ino: buf.ino,
+                       birth: (buf.btime.sec, buf.btime.nsec), day }))
+}
+// The last-change day of an account's shadow entry (its third field), read from /etc/shadow.
+fn shadow_day(user: &str) -> io::Result<Option<i64>> {
+    let shadow = fs::read_to_string(at("/etc/shadow"))?;
+    let entries: Vec<&str> = shadow.lines().filter(|l| l.split(':').next() == Some(user)).collect();
+    let [entry] = entries[..] else { return Ok(None) };
+    Ok(entry.split(':').nth(2).and_then(|d| d.parse().ok()))
 }
 // The marker: its head, then "planned <name> <uid>" for each account (at least one, names and
-// uids distinct), then in order "created <name> <uid> <home inode>" for planned accounts whose
-// useradd succeeded, and "removed <name>" for created accounts recovery has removed.
+// uids distinct), then in order "created <name> <uid> <major>:<minor> <inode> <birth s>.<ns> <day>"
+// for planned accounts whose useradd succeeded (the evidence as last noted), and "removed
+// <name>" for created accounts recovery has removed.
 #[derive(Default)]
-struct Marker { planned: Vec<(String, u32)>, created: Vec<(String, u32, u64)>, removed: Vec<String> }
+struct Marker { planned: Vec<(String, u32)>, created: Vec<(String, u32, Evidence)>, removed: Vec<String> }
 impl Marker {
     fn text(&self) -> String {
         let mut text = format!("{MARKER_HEAD}\n");
         for (name, uid) in &self.planned { text.push_str(&format!("planned {name} {uid}\n")); }
-        for (name, uid, inode) in &self.created { text.push_str(&format!("created {name} {uid} {inode}\n")); }
+        for (name, uid, e) in &self.created {
+            text.push_str(&format!("created {name} {uid} {}:{} {} {}.{:09} {}\n", e.major, e.minor, e.ino, e.birth.0, e.birth.1, e.day));
+        }
         for name in &self.removed { text.push_str(&format!("removed {name}\n")); }
         text
     }
@@ -404,10 +445,17 @@ impl Marker {
                     if marker.planned.iter().any(|(n, u)| n == name || *u == id) { return None; }
                     marker.planned.push((name.to_owned(), id));
                 }
-                ["created", name, id, inode] if marker.removed.is_empty() => {
-                    let (id, inode) = (uid(id)?, inode.parse::<u64>().ok()?);
+                ["created", name, id, device, ino, birth, day] if marker.removed.is_empty() => {
+                    let id = uid(id)?;
+                    let (major, minor) = device.split_once(':')?;
+                    let (sec, nsec) = birth.split_once('.')?;
+                    if nsec.len() != 9 { return None; }
+                    let evidence = Evidence { major: digits(major)?.parse().ok()?, minor: digits(minor)?.parse().ok()?,
+                                              ino: digits(ino)?.parse().ok()?,
+                                              birth: (digits(sec)?.parse().ok()?, digits(nsec)?.parse().ok()?),
+                                              day: digits(day)?.parse().ok()? };
                     if !marker.planned.contains(&(name.to_owned(), id)) || marker.created.iter().any(|c| c.0 == name) { return None; }
-                    marker.created.push((name.to_owned(), id, inode));
+                    marker.created.push((name.to_owned(), id, evidence));
                 }
                 ["removed", name] => {
                     if !marker.created.iter().any(|c| c.0 == name) || marker.removed.iter().any(|r| r == name) { return None; }
@@ -419,6 +467,10 @@ impl Marker {
         if marker.planned.is_empty() { return None; }
         Some(marker)
     }
+}
+// A field of plain decimal digits (no sign, no space), or None.
+fn digits(text: &str) -> Option<&str> {
+    Some(text).filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
 }
 fn read_marker() -> io::Result<Option<Marker>> {
     let bytes = match fs::read(at(PENDING)) {
@@ -444,7 +496,7 @@ fn recover() -> io::Result<()> {
             let now = account_uid(name)?;
             match (created, removed, now) {
                 (Some(_), true, None) if !uid_in_use(*uid)? => (),
-                (Some(inode), false, Some(found)) if found == *uid && home_inode(name)? == Some(inode) => doomed.push(name.clone()),
+                (Some(noted), false, Some(found)) if found == *uid && evidence(name)? == Some(noted) => doomed.push(name.clone()),
                 (None, false, None) if !uid_in_use(*uid)? => (),
                 _ => return Err(refused(format!(
                     "the setup marker does not show that the account {name} (uid {uid}) is the interrupted setup's own"))),
@@ -472,12 +524,20 @@ fn recover() -> io::Result<()> {
 // One account of setup: useradd with its planned uid, then, only once it succeeded and the
 // account is there with that uid, "created" with its evidence in the marker. A failed useradd
 // deletes nothing (recovery then finds the account planned only, and refuses if it exists).
+// After a step that changes an account (its password, its expiry), its evidence is noted again.
+fn note_again(marker: &mut Marker, user: &str) -> io::Result<()> {
+    let noted = evidence(user)?.ok_or_else(|| io::Error::other(format!("the account {user} lost its evidence")))?;
+    let entry = marker.created.iter_mut().find(|c| c.0 == user).ok_or_else(|| io::Error::other("an account not noted"))?;
+    entry.2 = noted;
+    marker.write()
+}
 fn make_account(marker: &mut Marker, user: &str, uid: u32, args: &[&str], step: &str) -> io::Result<()> {
     command("/usr/sbin/useradd", args)?;
     checkpoint(&format!("{step}-useradd"));
     if account_uid(user)? != Some(uid) { return Err(io::Error::other(format!("the account {user} is not the one useradd was asked to make"))); }
-    let inode = home_inode(user)?.ok_or_else(|| io::Error::other(format!("the account {user} has no home folder")))?;
-    marker.created.push((user.to_owned(), uid, inode));
+    let noted = evidence(user)?.ok_or_else(|| io::Error::other(format!(
+        "the account {user} has no home folder with a birth time, or no shadow entry: it cannot be shown to be this setup's")))?;
+    marker.created.push((user.to_owned(), uid, noted));
     marker.write()?;
     checkpoint(&format!("{step}-account"));
     Ok(())
@@ -516,11 +576,20 @@ fn provision(answers: &mut Answers, finish: &mut dyn FnMut() -> io::Result<()>) 
     make_account(&mut marker, OWNER, uids[0], &["--create-home", "--user-group", "--groups", "adm,way-prompt-desktop",
                                                  "--shell", "/bin/bash", "--uid", &owner_uid, OWNER], "owner")?;
     set_password(OWNER, &mut answers.password)?;
+    note_again(&mut marker, OWNER)?;
     checkpoint("owner-password");
     if let Some((name, secret)) = answers.second.as_mut() {
         let uid = uids[1].to_string();
         make_account(&mut marker, name, uids[1], &["--create-home", "--shell", "/bin/bash", "--uid", &uid, name], "second")?;
-        second_settings(name, secret)?;
+        set_password(name, secret)?;
+        note_again(&mut marker, name)?;
+        checkpoint("second-password");
+        command("/usr/bin/chage", &["-d", "0", name])?;
+        note_again(&mut marker, name)?;
+        checkpoint("second-expiry");
+        command("/usr/sbin/usermod", &["-a", "-G", DESKTOP_GROUP, name])?;
+        checkpoint("second-group");
+        println!("Local user {name} must change the password at first login, then set a private phrase with Ctrl+Alt+F10.");
     }
     File::open(at("/etc/way-prompt"))?.sync_all()?;
     let word = |yes| if yes { "enabled" } else { "disabled" };
@@ -656,10 +725,12 @@ fn group_gid(name: &str) -> io::Result<u32> {
     entry.split(':').nth(2).and_then(|g| g.parse().ok()).ok_or_else(|| io::Error::other(format!("a malformed group {name}")))
 }
 
-struct Screen { stream: UnixStream, buffer: Vec<u8>, number: u64 }
+struct Screen { stream: UnixStream, buffer: Vec<u8>, number: u64, requests: u32 }
 impl Screen {
-    // One complete request is taken per channel: then it is shut both ways, so nothing more is
-    // read from it (replies go through the reply file).
+    // Up to MAX_REQUESTS requests per channel, each judged by the serial console's rules: a
+    // refused one can be corrected. Once one is taken (or the bound is reached, or a request is
+    // broken) the channel is shut both ways and nothing more is read from it (replies go through
+    // the reply file).
     fn close_channel(&mut self) { let _ = self.stream.shutdown(std::net::Shutdown::Both); }
     fn reply(&mut self, line: &str) -> bool {
         self.number += 1;
@@ -762,7 +833,7 @@ impl Session {
             Ok(Peer::Refused(why)) => { eprintln!("way-firstboot: refused a screen connection ({why})"); return; }
             Err(error) => { eprintln!("way-firstboot: refused a screen connection: {error}"); return; }
         }
-        let mut screen = Screen { stream, buffer: Vec::new(), number: 0 };
+        let mut screen = Screen { stream, buffer: Vec::new(), number: 0, requests: 0 };
         if screen.stream.set_nonblocking(true).is_ok() && screen.reply(READY) {
             self.screen = Some(screen);
             self.listener = None;
@@ -778,8 +849,9 @@ impl Session {
             Err(_) => { self.steps.remove(index); }
         }
     }
-    // Screen input: a refusal is answered and the screen may ask again; a broken or oversized
-    // request ends the connection, and with it the screen (the serial console remains).
+    // Screen input: a refusal is answered and the screen may ask again, up to MAX_REQUESTS
+    // requests; then, or after a broken or oversized request, the channel ends, and with it the
+    // screen (the serial console remains).
     fn screen_input(&mut self) -> io::Result<Option<Answers>> {
         let Some(screen) = self.screen.as_mut() else { return Ok(None) };
         let mut chunk = [0u8; REQUEST_BOUND];
@@ -802,8 +874,15 @@ impl Session {
             Ok(line) if raw.len() <= REQUEST_BOUND => parse_screen(line, &mut available_user)?,
             _ => Err("protocol"),
         };
+        screen.requests += 1;
         match parsed {
             Ok(answers) => Ok(Some(answers)),
+            Err(_) if screen.requests >= MAX_REQUESTS => {
+                screen.reply("REFUSED limit\n");
+                screen.close_channel();
+                self.screen = None;
+                Ok(None)
+            }
             Err(code) => {
                 if !screen.reply(&format!("REFUSED {code}\n")) { self.screen = None; }
                 Ok(None)

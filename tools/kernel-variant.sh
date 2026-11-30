@@ -17,7 +17,8 @@
 #   sh tools/kernel-variant.sh --into <output> <variant>
 #       The same, into a given output directory (an explicit request to build there).
 #   sh tools/kernel-variant.sh --stamp <variant>
-#       Prints what the variant's output must carry to be current, without building.
+#       Prints what the variant's output must carry to be current, without preparing a builder
+#       disk or booting. An absent builder disk makes the stamp transient until it is prepared.
 #   sh tools/kernel-variant.sh --fragments <variant>
 #       Prints the variant's fragments as absolute paths, without way-dev.config (always the
 #       base) and without a generated fragment its build script adds.
@@ -267,6 +268,14 @@ ensure() {
     mkdir -p -- "$out"
     out=$(CDPATH= cd -P -- "$out" && pwd -P && echo .)
     out=${out%?}; out=${out%?}
+    # The stamp names the prepared disk's recorded bytes. Prepare it explicitly before asking
+    # for a stamp, except when the heavy lane forbids a build; there a missing disk gives the
+    # same stale-output refusal as any other missing build input. The release variant may build
+    # under its caller's lane, so it may prepare there too. Preparation itself takes a build slot.
+    if [ "$WL_KERNEL_BUILDER" = guest ] &&
+        { ! under_lane || [ "${WL_KERNEL_BUILD_IN_LANE:-}" = "$variant" ]; }; then
+        sh "$WL/tools/build-kernel-guest.sh" --prepare-layer
+    fi
     stamp=$(stamp_of)
     lock_output -s "$out"
     if ! current; then

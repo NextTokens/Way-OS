@@ -20,9 +20,10 @@
 # the pinned tools, the compilers, the fragments' digests and the scratch disk's free space) and
 # is never a host build tree.
 #
-# The guest is CPU work, not a timing-sensitive test: it does not take the guest lane. It takes
-# one of the two kernel build slots (local/locks/build.0, build.1) as a host build does, with at
-# most 8 virtual CPUs (WL_JOBS, default 8), under nice -n 10.
+# The guest is CPU work, not a timing-sensitive test: it does not take the guest lane. Both
+# preparation and building take one of the two kernel build slots (local/locks/build.0,
+# build.1), so at most two builder guests run at once. A build uses at most 8 virtual CPUs
+# (WL_JOBS, default 8), under nice -n 10.
 #   WL_KERNEL_GUEST_BOOT     the kernel output the builder guest itself boots, used as it is
 #                            (required: asking tools/kernel-out.sh for one could start a build,
 #                            and with WL_KERNEL_BUILDER=guest a guest build waiting for itself).
@@ -96,7 +97,8 @@ esac
 # are checked against them before every boot; a mismatch or a missing record refuses (a disk is
 # never made again over it). Every build starts from the builder disk read-only, through an
 # overlay of its own, without a network.
-# Made under local/locks/kguest-disk.lock, so two builds never make it twice.
+# Made under local/locks/kguest-disk.lock, so two builds never make it twice. The caller also
+# holds a build slot before entering ensure_layer; identity queries only check an existing disk.
 instance_out=$(WL="$WL" WL_INSTANCE_DIST=debian sh -c '. "$WL/tools/instance/base.sh" && printf %s "$INSTANCE_OUT"')
 image_pin=$(WL="$WL" WL_INSTANCE_DIST=debian sh -c '. "$WL/tools/instance/base.sh" && printf %s "$WL_INSTANCE_SHA256"')
 # The base disk (tools/instance/base.sh: the environment file's WL_INSTANCE_BASE_DISK); the
@@ -183,6 +185,8 @@ ensure_layer() {
     [ -f "$instance_out/$base_disk" ] || fail "no Debian base disk $instance_out/$base_disk (WL_INSTANCE_DIST=debian WL_KERNEL_OUT=\$(sh tools/instance/debian/image-kernel.sh) sh tools/instance/prepare.sh)"
     if [ ! -f "$instance_out/$layer.qcow2" ]; then
         [ ! -e "$instance_out/$layer.qcow2.record" ] || fail "$instance_out/$layer.qcow2.record exists without its disk: refused"
+        used=$(df -P "$WL" | awk 'NR == 2 { gsub(/%/, "", $5); print $5 }')
+        [ "$used" -le 85 ] || fail "the drive is ${used}% full; not preparing a builder disk above 85%"
         echo "build-kernel-guest: making the builder's prepared disk $layer with the pinned tools" >&2
         check_base "$instance_out/$base_disk"
         base_before=$base_recorded
@@ -211,17 +215,39 @@ ensure_layer() {
     exec 8>&-
 }
 
+# A build slot is held on fd 9 until this process exits. Take it before ensure_layer, including
+# its preparation boot, so the preparation and build guests share one two-guest limit.
+build_slot() {
+    mkdir -p "$WL/local/locks"
+    exec 9>"$WL/local/locks/build.0"
+    if ! flock -n 9; then
+        exec 9>"$WL/local/locks/build.1"
+        if ! flock -n 9; then
+            echo "build-kernel-guest: two builds or preparations are already running; waiting for a slot" >&2
+            flock 9
+        fi
+    fi
+}
+
 case "${1:-}" in
 --identity)
-    # For the guest stamp (tools/kernel-variant.sh): the builder disk and the boot kernel.
+    # For the guest stamp (tools/kernel-variant.sh): only read an existing builder disk.
     [ $# -eq 1 ] || fail 'usage: build-kernel-guest.sh --identity'
+    [ -f "$instance_out/$layer.qcow2" ] ||
+        fail "the builder's prepared disk $instance_out/$layer.qcow2 is absent; run --prepare-layer before building"
+    check_layer "$instance_out/$layer.qcow2" "$instance_out/$base_disk"
     boot_identity
-    ident_scratch=$WL/local/tmp/kernel-guest
-    mkdir -p "$ident_scratch"
-    ident_scratch=$(mktemp -d "$ident_scratch/identity.XXXXXXXX")
-    trap 'rm -rf "${ident_scratch:?}"' EXIT
-    ensure_layer "$ident_scratch"
     printf '%s\n%s\n' "$builder_disk" "$boot_kernel"
+    exit 0 ;;
+--prepare-layer)
+    [ $# -eq 1 ] || fail 'usage: build-kernel-guest.sh --prepare-layer'
+    build_slot
+    boot_identity
+    prep_parent=$WL/local/tmp/kernel-guest
+    mkdir -p "$prep_parent"
+    prep_scratch=$(mktemp -d "$prep_parent/prepare.XXXXXXXX")
+    trap 'rm -rf "${prep_scratch:?}"' EXIT
+    ensure_layer "$prep_scratch"
     exit 0 ;;
 --boot-identity)
     # The boot kernel's line alone, without the builder disk (the host cases of the selection).
@@ -475,19 +501,9 @@ set +f
 disk_size=${WL_KERNEL_GUEST_DISK:-40G}
 case "$disk_size" in [0-9]*G) ;; *) fail "WL_KERNEL_GUEST_DISK $disk_size: a size in G" ;; esac
 [ "${disk_size%G}" -ge 20 ] || fail "WL_KERNEL_GUEST_DISK $disk_size: the build's scratch disk is 20G or more"
+build_slot
 boot_identity
 ensure_layer "$scratch"
-
-# One of the two build slots, held until this script exits.
-mkdir -p "$WL/local/locks"
-exec 9>"$WL/local/locks/build.0"
-if ! flock -n 9; then
-    exec 9>"$WL/local/locks/build.1"
-    if ! flock -n 9; then
-        echo "build-kernel-guest: two builds are already running; waiting for a slot" >&2
-        flock 9
-    fi
-fi
 
 log=$scratch/instance.log
 echo "build-kernel-guest: building $NAME in the Debian builder guest ($JOBS CPUs)" >&2

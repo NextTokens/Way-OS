@@ -57,7 +57,7 @@ printf '%s\n' "$*" >> "$WAY_KB_CALLS"
 case "${1:-}" in
 --identity) echo 'builder-disk stand-in'; echo 'boot-kernel stand-in'; exit 0 ;;
 --module-identity) echo 'tree=stand-in state=stand-in'; exit 0 ;;
---check-module|--boot-identity) exit 0 ;;
+--check-module|--boot-identity|--prepare-layer) exit 0 ;;
 esac
 echo 'build-kernel-guest stand-in: no guest started' >&2
 exit 7
@@ -140,9 +140,20 @@ def copy_checkout(root):
         shutil.copy2(source, root / rel)
     (root / 'local/build').mkdir(parents=True)
     (root / 'local/tmp').mkdir(parents=True)
+    common_git = subprocess.check_output(
+        ['git', '-C', str(ROOT), 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+        text=True).strip()
+    shared_local = Path(common_git).parent / 'local'
     for name in ('downloads', 'toolroot-debian', 'toolroot'):
-        if (ROOT / 'local' / name).exists():
-            (root / 'local' / name).symlink_to((ROOT / 'local' / name).resolve())
+        source = ROOT / 'local' / name
+        if not source.exists():
+            source = shared_local / name
+        if source.exists():
+            (root / 'local' / name).symlink_to(source.resolve())
+    # A worktree has no extracted image kernel of its own. The host test may read the main
+    # checkout's verified bootstrap output; it never changes that output or starts a guest.
+    for source in (shared_local / 'build').glob('kernel-debian-image-*'):
+        (root / 'local/build' / source.name).symlink_to(source.resolve())
     (root / 'tools/build-kernel-guest.sh').write_text(STAND_IN)
     (root / 'image/secureboot/keys.sh').write_text(KEYS_STAND_IN)
 
@@ -195,7 +206,9 @@ def main(work=None):
         for name, (argv, output) in callers.items():
             result, lines = run(argv)
             built = build_calls(lines)
+            prepared = lines.count('--prepare-layer')
             if not (len(built) == 1 and built[0].startswith('dev ') and output in built[0]
+                    and (prepared == 0 if 'tests/way-redteam4/build.sh' in name else prepared == 1)
                     and (output.startswith('/kernel-') is False or built[0].split()[2].endswith('-guest'))
                     and 'build-kernel-guest stand-in: no guest started' in result.stderr):
                 failures.append(f'{name}, nothing set: its kernel step did not go to the builder guest '

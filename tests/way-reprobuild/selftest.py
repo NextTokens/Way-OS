@@ -3148,6 +3148,12 @@ def main():
         layer_record_test(work)
         boot_refusal_test(work)
         module_folder_test(work)
+        # A stamp or identity query cannot prepare a missing builder layer; preparation holds
+        # one of the two build slots. All possible guest commands are recording stubs.
+        spec = importlib.util.spec_from_file_location('way_kernel_layer', ROOT / 'tests/way-reprobuild/kernel_layer_test.py')
+        kernel_layer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(kernel_layer)
+        kernel_layer.main()
         # The bootstrap kernel: the pinned Debian image's own (tests/way-reprobuild/image_kernel.py).
         spec = importlib.util.spec_from_file_location('way_image_kernel', ROOT / 'tests/way-reprobuild/image_kernel.py')
         image_kernel = importlib.util.module_from_spec(spec)

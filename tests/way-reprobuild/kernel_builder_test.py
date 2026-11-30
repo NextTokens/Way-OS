@@ -157,6 +157,8 @@ def main(work=None):
         scratch = Path(scratch)
         root = scratch / 'root'
         copy_checkout(root)
+        (root / 'tools/release/build-kernel.sh').write_text(
+            '#!/bin/sh\nprintf "release %s\\n" "$*" >> "$WAY_KB_CALLS"\nexit 93\n')
         src = scratch / 'src'
         src.mkdir()
         (src / 'Makefile').write_text('all:\n\tfalse\n')
@@ -183,6 +185,40 @@ def main(work=None):
 
         def build_calls(lines):
             return [l for l in lines if not l.startswith('--')]
+
+        # The selector is checked in kernel-variant before --into can make an output or lock.
+        # The builder guest is a recording stub in this copy; no kernel or guest is started.
+        for selector, message in (('ubuntu', 'the retired earlier base'),
+                                  ('fedora', 'unsupported base fedora; only debian')):
+            for variant in ('instance', 'release'):
+                out = root / 'local/build' / f'fresh-{variant}-{selector}'
+                result, lines = run(['sh', 'tools/kernel-variant.sh', '--into', str(out), variant],
+                                    WL_INSTANCE_DIST=selector)
+                if not (result.returncode == 2 and message in result.stderr and not out.exists()
+                        and not Path(f'{out}.lock').exists() and 'kernel-variant: building' not in result.stderr
+                        and not lines):
+                    failures.append(f'{variant} --into {selector}: output, lock or build started '
+                                    f'(exit {result.returncode}, calls {lines!r}; {result.stderr.strip()[-300:]!r})')
+            result, lines = run(['sh', 'tools/kernel-variant.sh', 'release'],
+                                WL_INSTANCE_DIST=selector)
+            if not (result.returncode == 2 and message in result.stderr and
+                    not list((root / 'local/build').glob('kernel-release*')) and
+                    'kernel-variant: building' not in result.stderr and not lines):
+                failures.append(f'release default output {selector}: builder, output or lock started '
+                                f'(exit {result.returncode}, calls {lines!r}; {result.stderr.strip()[-300:]!r})')
+            out = root / 'local/build' / f'fresh-kernel-out-{selector}'
+            result, lines = run(['sh', '-c', 'WL=$PWD; . tools/kernel-out.sh; kernel_out secureboot'],
+                                WL_INSTANCE_DIST=selector, WL_KERNEL_OUT=str(out), WL_KERNEL_BUILD='1')
+            if not (result.returncode != 0 and message in result.stderr and not out.exists()
+                    and not Path(f'{out}.lock').exists() and 'kernel-variant: building' not in result.stderr
+                    and not lines):
+                failures.append(f'kernel_out --into {selector}: output, lock or build started '
+                                f'(exit {result.returncode}, calls {lines!r}; {result.stderr.strip()[-300:]!r})')
+        empty, lines = run(['sh', 'tools/kernel-variant.sh', '--fragments', 'instance'],
+                           WL_INSTANCE_DIST='')
+        if not (empty.returncode == 0 and 'instance.config' in empty.stdout and not lines):
+            failures.append(f'empty base selector did not use Debian: '
+                            f'(exit {empty.returncode}, calls {lines!r}; {empty.stderr.strip()[-300:]!r})')
 
         callers = {
             'tools/kernel-variant.sh instance': (['sh', 'tools/kernel-variant.sh', 'instance'], '/kernel-instance-src-guest'),
@@ -259,7 +295,7 @@ def main(work=None):
     print(f'way-reprobuild: kernel builder self-test PASS ({len(callers)} callers: with nothing set each kernel step '
           'goes to the builder guest, WL_KERNEL_BUILDER=host refused by each before any build; the development '
           "mode stays here; --make only in it; the builder guest's own build stays there; under a lane "
-          'nothing builds)')
+          'nothing builds; unsupported bases make no variant output or lock)')
 
 
 if __name__ == '__main__':

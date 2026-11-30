@@ -56,6 +56,11 @@ DBUS_SESSION_BUS_ADDRESS=${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/
 export XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
 
 fail() { echo "kernel-variant: $*" >&2; exit 2; }
+case "${WL_INSTANCE_DIST:-debian}" in
+debian) ;;
+ubuntu) fail 'WL_INSTANCE_DIST=ubuntu is the retired earlier base' ;;
+*) fail "unsupported base $WL_INSTANCE_DIST; only debian" ;;
+esac
 # The builder, decided once for the output's name, its stamp and the build (tools/kernel-builder.sh):
 # guest unless WL_KERNEL_BUILDER=host-development; host is refused.
 . "$WL/tools/kernel-builder.sh"

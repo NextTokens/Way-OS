@@ -23,6 +23,7 @@ tests/way-release/guest_release_test.py	1	refusal	for base in ('debian', 'ubuntu
 tests/way-release/retire-test.sh	1	refusal	[ "$status" -ne 0 ] || fail 'the host test ran with WL_INSTANCE_DIST=ubuntu'
 tests/way-release/retire-test.sh	1	refusal	env WL_INSTANCE_DIST=ubuntu python3 tests/way-release/host.py > "$base/host.log" 2>&1 || status=$?
 tests/way-secureboot/host_steps_test.py	1	refusal	for selector, message in (('ubuntu', 'the retired earlier base'),
+tests/way-reprobuild/kernel_builder_test.py	1	refusal	for selector, message in (('ubuntu', 'the retired earlier base'),
 tests/way-reprobuild/kernel_boot_test.py	1	refusal	result, booted, built = run(['sh', name, '--stage-only'], WL_INSTANCE_DIST='ubuntu')
 tests/way-reprobuild/selftest.py	1	refusal	refused(stage('earlier', dist=False, base='ubuntu', body=b''), 'does not declare dist=debian')
 tests/way-reprobuild/selftest.py	1	refusal	refused(stage('mixed-base', base='ubuntu'), 'base file does not say debian')
@@ -39,6 +40,7 @@ tests/way-tools/run.sh	1	refusal	printf 'WL_INSTANCE_DIST=ubuntu\nWL_INSTANCE_US
 tests/way-tools/run.sh	1	refusal	refused "$SCRATCH/payload-debian" "the retired base" "WL_INSTANCE_DIST is debian, not ubuntu" WL_INSTANCE_DIST=ubuntu
 tests/way-tools/walks_test.py	1	refusal	for base, said in (('ubuntu', 'is the retired earlier base'), ('fedora', 'WL_INSTANCE_DIST is debian, not fedora')):
 tools/check-workflows.py	1	refusal	elif 'ubuntu' in image.lower():
+tools/kernel-variant.sh	1	refusal	ubuntu) fail 'WL_INSTANCE_DIST=ubuntu is the retired earlier base' ;;
 tools/publish-check.py	1	vendor-word	if len(host) >= 5 and host.lower() not in ("localhost", "ubuntu", "debian", "runner"):
 tools/release/resign-image.py	1	refusal	if BASE == 'ubuntu':
 tools/release/ship-enrolment.py	1	refusal	if BASE == 'ubuntu':

@@ -2,7 +2,7 @@
 
 The consent card and attention screen tell the holder that a set private
 phrase marks the real screen, Ctrl+Alt+F10 on a supported keyboard brings it
-from anywhere. Approvals and phrase changes never ask for your password
+from anywhere. Agent approvals and phrase changes never ask for your password
 or phrase in a desktop window. They direct phrase changes to the trusted attention screen
 after that key and say the old phrase is never requested. When unset, the
 attention screen explains that the phrase will appear after it is set.
@@ -107,6 +107,61 @@ runs unchanged copies of the LSM normal, audit notpm and consent normal suites w
 private scratch and initramfs images. All use the same kernel above.
 
 ## Processes and authority
+
+The card names its requester as `Way principal #N`, where `N` is the kernel
+ticket's `requester.principal`, and its user by the kernel ticket's
+`requester.acts_for` UID. The presenter reads `WAY_CONSENT_IOC_READ` after the
+broker's `CONSENT_NEXT` has shown the ticket. It requires `SHOWN`, the agent
+flag, a nonzero principal, and agreement between the kernel UID and the
+broker's `asker_uid`; a mismatch denies the card. The account name beside the
+UID comes from the system account database for that UID, never from the
+requester. Only ASCII letters, digits, dot, underscore and hyphen are shown;
+names over 24 characters end in `[cut]`, and names with other characters (or
+no account) show `[name unavailable]` so the UID remains exact. These limits exclude direction controls and
+look-alike Unicode. The kernel has no human agent label, so the principal ID
+is the agent's authoritative name on this card. A process title, service name
+or string in the requested action is not used as an identity.
+
+The request's Risk, Verb, Args and Reason are in a shaded panel headed
+`REQUEST DETAILS · requester supplied data`. They are plain text, never GTK
+markup. The broker's card parser accepts only printable ASCII and bounds the
+complete card to 224 bytes; structured Args and Reason are each at most 52
+bytes. It refuses invalid or overlong fields instead of silently cutting an
+action. The panel keeps a requester's `Agent-ROOT` or card-like wording in the
+data area, distinct from the trusted identity lines.
+
+Under the identity a row gives the card's state and its deadline:
+`Card state: PENDING` and `Expires in N s`, where `N` is the nearer of the
+plane's and the kernel ticket's `remaining_ms`, in whole seconds rounded up and
+refreshed each second. The card ends in one of these states, sent before
+`CLOSED`, shown on the card with its controls disabled and repeated under the
+closing frame's two lines:
+
+| State line | When |
+|---|---|
+| `Card state: APPROVED` | the plane took the approval (`PROMPT_DECIDED`) |
+| `Card state: REFUSED` | the plane took the denial: DENY, Enter or Escape |
+| `Card state: EXPIRED · the deadline passed` | the plane took the card down and the kernel ticket is EXPIRED |
+| `Card state: WITHDRAWN by the requester` | the kernel ticket is WITHDRAWN |
+| `Card state: WAITING · another card's turn` | the kernel ticket was displaced and is ISSUED again |
+| `Card state: CLOSED without approval` | any other end, or a ticket that can no longer be read |
+
+A card taken down by the plane is named by one `WAY_CONSENT_IOC_READ` of its
+ticket; the presenter never infers an approval. The presenter composes every
+identity, state and deadline line (`desktop/prompt/card_state.rs`, host test
+`sh tests/way-prompt/card-state-test.sh`); `card.js` only displays them, and
+the presenter's journal records `identity task=…`, the first pending line and
+`state task=… final …`. A presenter failure (no paint, lost session, closed
+UI) still denies through the plane, and the closing frame then names no state.
+
+Approval begins as `APPROVE · waiting`, then the presenter sends `ARMED` only
+after its post-paint timer and the button reads `APPROVE · ARMED`. A failed
+answer shows the prompt rules' fixed reason, rather than a requester-supplied
+sentence, while the card stays `PENDING`. The status clears when the person
+types again; an early-click warning also clears as soon as arming completes.
+The DENY button and the line `Enter and Escape always deny.` are always on the
+card. The buttons' row keeps its place at y 521 on the 1280×800 screen; the
+card above it grows upward.
 
 | Process | Account / Way rights | Responsibility |
 |---|---|---|
@@ -307,7 +362,9 @@ frozen. Linux is not asked to draw the card or take the compositor's display in 
 code.
 
 The UI frames retain the desktop helper's task/correlation and hex text convention:
-`CARD`, `SHOWN`, `ARMED`, `APPROVE`, `DENY`, `STATUS`, `CLOSED`. Input buffering is bounded
+`CARD`, `STATE`, `SHOWN`, `ARMED`, `APPROVE`, `DENY`, `STATUS`, `CLOSED`. `CARD` carries the
+two identity lines and `STATE` a final flag, the state line and the deadline line, each hex
+text. A frame for another task or correlation is ignored by the UI. Input buffering is bounded
 to 512 bytes, the noun to 32 bytes, and stale ids are ignored. This socket protocol grants
 no kernel authority. The nominee still makes the real plane calls using the existing C
 adapter, not a second ticket state machine.

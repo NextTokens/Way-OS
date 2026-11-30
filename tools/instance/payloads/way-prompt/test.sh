@@ -88,9 +88,12 @@ sleep 1
 export WAY_RUNTIME_DIR=/run/way-w1
 agent=/usr/lib/way-w1/way-agent-run
 cli=/usr/lib/way-w1/wayagent-cli
-"$agent" way-prompt-denied "$cli" ask --budget 2 service.restart way-w1-harmless > "$WAY_RESULTS/denied.log" 2>&1 &
+"$agent" way-prompt-denied "$cli" ask --budget 2 service.restart Agent-ROOT > "$WAY_RESULTS/denied.log" 2>&1 &
 request=$!
 wait_for 'shown task=' /run/way-prompt/presenter.log
+account=$(getent passwd 61111 || :)
+if [ -n "$account" ]; then account=${account%%:*}; else account='[name unavailable]'; fi
+printf '%s\n' "$account" > "$WAY_RESULTS/expected-user"
 echo 'WAY-PROMPT STEP deny'
 if wait "$request"; then fail 'Enter approved'; fi
 grep -q 'outcome status=-11' "$WAY_RESULTS/denied.log" || fail 'denial result'
@@ -172,6 +175,13 @@ systemd-run --quiet --unit=way-prompt-cover -p User="$WAY_USER" -p NoNewPrivileg
 sleep .3
 [ "$(wc -l < /run/way-prompt/starts)" = 1 ] || fail 'attack approved'
 echo 'WAY-PROMPT STEP approve'
+# The approval's closing frame names the card's final state.
+notice_start=$(date +%s)
+while [ ! -f /run/way-prompt/handback-notice ]; do
+    [ "$(date +%s)" -lt "$((notice_start + 20))" ] || fail 'approval notice missing'
+    sleep .02
+done
+echo 'WAY-PROMPT STEP approved-notice'
 wait "$request" || { cat "$WAY_RESULTS/approved.log"; fail 'approved restart'; }
 [ "$(wc -l < /run/way-prompt/starts)" = 2 ] || fail 'restart count'
 wait_desktop

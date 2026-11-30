@@ -163,6 +163,37 @@ def trusted_advice(image, phrase_set, card=False):
                             795 if card else 720, 18)
 
 
+def card_identity(image, principal, account, uid):
+    """The kernel's requester above the request-data panel (desktop/prompt/card_state.rs)."""
+    assert_text_in_band(image, f'Requesting agent: Way principal #{principal}', 170, 400, 20)
+    assert_text_in_band(image, f'Acts for user: {account} (UID {uid})', 195, 430, 20)
+    heading = 'REQUEST DETAILS · requester supplied data'
+    assert max(text_score(image, heading, (80, y, 1200, y + 22), 16, 180)
+               for y in range(200, 419)) >= .95, 'request-data heading missing'
+    assert_text_in_band(image, 'Args: way-w1-harmless', 250, 500, 19)
+
+
+def card_pending(image):
+    """The pending state line and a readable deadline beside it, and the denial controls."""
+    assert max(text_score(image, 'Card state: PENDING', (80, y, 640, y + 26), 20, 180)
+               for y in range(200, 330)) >= .95, 'pending state line missing'
+    assert max(text_score(image, f'Expires in {n} s', (640, y, 1200, y + 26), 20, 180)
+               for y in range(200, 330) for n in range(1, 121)) >= .95, 'deadline line missing'
+    deny = ImageOps.invert(image.crop((240, 521, 628, 576)))
+    assert_text_in_band(deny, 'DENY', 0, 55, 21)
+    assert_text_in_band(image, 'Enter and Escape always deny.', 576, 620, 16)
+
+
+def card_closing(image, state):
+    """The closing frame and the card's final state under it."""
+    try:
+        assert trusted_notice(image)
+        assert_text_in_band(image, f'Card state: {state}', 400, 520, 30)
+        return True
+    except AssertionError:
+        return False
+
+
 def partition_digest(raw, extent):
     offset, length = extent
     digest = hashlib.sha256()
@@ -652,11 +683,27 @@ class Boot:
         raise AssertionError(f'{name}: Ask Bar absent after one logged retry; see {self.run}')
 
     @staticmethod
+    def noun_entry_top(image):
+        # The first wide white field above the buttons' row (y 521) is the noun
+        # entry; the card above it grows upward when it gains lines.
+        start = None
+        for y in range(420, 521):
+            if min(image.getpixel((500, y))) > 210:
+                if start is None:
+                    start = y
+            elif start is not None:
+                if y - start >= 25:
+                    return start
+                start = None
+        return None
+
+    @staticmethod
     def noun_visible(image, noun):
         # The entry has dark ink on white. This crop excludes its border and
         # the instruction above; text_score also checks the glyph width.
-        return text_score(ImageOps.invert(image), noun,
-                          (249, 470, 380, 495), 22, 140) > .9
+        top = Boot.noun_entry_top(image)
+        return top is not None and text_score(ImageOps.invert(image), noun,
+                                              (249, top + 3, 380, top + 28), 22, 140) > .9
 
     def wait_noun_armed(self, name, noun='restart'):
         return self.wait_screen(name, lambda im: self.noun_visible(im, noun) and
@@ -1867,7 +1914,18 @@ def on_walk(boot, password, probe):
     decisions_before = boot.command('journalctl -b -u way-image-session --no-pager')
     refusals_before = decisions_before.count('action=APPROVE result=0')
     approvals_before = decisions_before.count('action=APPROVE result=1')
+    identities_before = decisions_before.count('identity task=')
     boot.command('systemctl start --no-block way-image-restart.service')
+    # The card names its requester by the kernel ticket (desktop/prompt/card_state.rs).
+    identity_log = boot.wait_journal('way-image-session',
+        lambda data: data.count('identity task=') > identities_before,
+        'kernel requester identity', timeout=20)
+    identities = re.findall(r'identity task=(\d+) principal=(\d+) acts_for=(\d+) user=(\S*)', identity_log)
+    assert identities, 'card has no kernel identity record'
+    _, principal, acts_for, account = identities[-1]
+    assert int(principal) > 0
+    uid = re.search(r'(?m)^\d+$', boot.command('id -u wayuser'))
+    assert uid and account == 'wayuser' and acts_for == uid[0], (account, acts_for)
     # A VT switch can leave a black frame while the kiosk compositor starts.
     # Wait for the card before typing the approval noun into the new session.
     deadline = time.monotonic() + 20
@@ -1878,6 +1936,8 @@ def on_walk(boot, password, probe):
         if pixel == (21, 38, 56):
             try:
                 trusted_advice(image, phrase_set=True, card=True)
+                card_identity(image, principal, account, acts_for)
+                card_pending(image)
                 break
             except AssertionError:
                 pass
@@ -1889,16 +1949,35 @@ def on_walk(boot, password, probe):
     boot.type('restar')
     boot.wait_noun_armed('06-short-noun-armed', 'restar')
     boot.click_approve()
-    boot.wait_screen('06-noun-refused', lambda im: boot.noun_visible(im, 'restar') and
-        sum(min(im.getpixel((x, y))) > 160 for x in range(500, 750)
-            for y in range(600, 614)) > 20, timeout=4)
-    print('noun refused on screen; its journal record is checked after the approval', flush=True)
-    boot.qmp.click(330, 483)
+    refusal = 'No approval sent; type the verb noun to approve.'
+
+    def refused_on_card(image):
+        try:
+            assert boot.noun_visible(image, 'restar')
+            assert_text_in_band(image, refusal, 600, 670, 16)
+            card_pending(image)
+            return True
+        except AssertionError:
+            return False
+    refused = boot.wait_screen('06-noun-refused', refused_on_card, timeout=4)
+    print('noun refused on screen, card still pending; its journal record is checked after the approval',
+          flush=True)
+    entry_top = boot.noun_entry_top(refused)
+    assert entry_top is not None, 'noun entry disappeared after refusal'
+    boot.qmp.click(330, entry_top + 16)
     time.sleep(.1)
     boot.type('t')
-    boot.wait_noun_armed('06-armed')
+    armed = boot.wait_noun_armed('06-armed')
+    button = ImageOps.invert(armed.crop((652, 521, 1040, 576))).getchannel('G')
+    assert_text_in_band(desktop.Image.merge('RGB', (button, button, button)), 'APPROVE · ARMED', 0, 55, 21)
+    try:
+        assert_text_in_band(armed, refusal, 600, 670, 16)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError('card status did not clear when typing resumed')
     boot.click_approve()
-    boot.wait_screen('07-card-notice', trusted_notice, timeout=5)
+    boot.wait_screen('07-card-notice', lambda im: card_closing(im, 'APPROVED'), timeout=5)
     prompt = boot.wait_decision(approvals_before, 1, 'approved presenter result')
     assert prompt.count('action=APPROVE result=0') > refusals_before and \
            'No approval sent; type the verb noun to approve.' in prompt
@@ -1934,6 +2013,7 @@ def on_walk(boot, password, probe):
         lambda data: 'frozen=yes' in data and 'action=APPROVE result=1' in data,
         'approved presenter result')
     assert 'frozen=yes' in prompt and 'action=APPROVE result=1' in prompt
+    assert prompt.count('final Card state: APPROVED') == 1, 'approved card state not recorded'
     assert boot.command('systemctl show way-w1-harmless -p InvocationID --value') != initial
     starts = boot.wait_command("journalctl -b -u way-w1-harmless --no-pager | grep -c 'Started way-w1-harmless.service'",
                                lambda data: bool(re.search(r'^2$', data, re.M)), 'second harmless start')
@@ -1945,6 +2025,34 @@ def on_walk(boot, password, probe):
     for kind in ('consent-issued', 'consent-shown', 'consent-answered', 'consent-redeemed'):
         assert kind in audit, f'audit missing {kind}'
     assert 'running' in boot.command('systemctl is-system-running --wait')
+    # A second card, refused with Escape: the closing frame names the REFUSED state.
+    identities_before = boot.command('journalctl -b -u way-image-session --no-pager -o cat',
+                                     expected=None).count('identity task=')
+    boot.command('systemctl start --no-block way-image-restart.service')
+    identity_log = boot.wait_journal('way-image-session',
+        lambda data: data.count('identity task=') > identities_before,
+        'second card requester identity', timeout=20)
+    _, second, second_uid, second_account = re.findall(
+        r'identity task=(\d+) principal=(\d+) acts_for=(\d+) user=(\S*)', identity_log)[-1]
+    assert int(second) > 0 and (second_uid, second_account) == (acts_for, account)
+
+    def pending_card(image):
+        try:
+            assert image.getpixel((10, 10)) == (21, 38, 56)
+            card_identity(image, second, account, acts_for)
+            card_pending(image)
+            return True
+        except AssertionError:
+            return False
+    boot.wait_screen('08-refusal-card', pending_card, timeout=20)
+    boot.qmp.keys('esc')
+    boot.wait_screen('08-refused-notice', lambda im: card_closing(im, 'REFUSED'), timeout=5)
+    boot.wait_journal('way-image-session', lambda data: 'final Card state: REFUSED' in data,
+                      'refused card state')
+    boot.wait_journal('way-image-restart', lambda data: 'outcome status=-11' in data,
+                      'refused restart request')
+    boot.wait_desktop('08-refused-desktop')
+    print('card states on screen: PENDING with deadline, APPROVED, REFUSED: PASS', flush=True)
     try:
         ai_setup_prompt(boot, password)
     except AssertionError as error:

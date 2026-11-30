@@ -33,6 +33,7 @@ int main(void)
                 unsigned id = le32toh(c.ticket); CHECK(id >= 1 && id <= 3);
                 CHECK(c.risk == 2 && c.verb_len == 15 && !memcmp(c.verb, "service.restart", 15));
                 CHECK(le32toh(c.requester_acts_for) == 61111 && le64toh(c.requester_principal));
+                CHECK(le32toh(c.requester_flags) & WAY_PRINCIPAL_AGENT);
                 if (kind == WAY_AUDIT_CONSENT_ISSUED) { issued[id] = c; count++; }
                 else {
                     CHECK(issued[id].requester_ident == c.requester_ident);
@@ -58,6 +59,10 @@ int main(void)
     for (int i=1; i<=3; i++) CHECK(show[i] == 1 && answer[i] == 1);
     CHECK(state[1] == 4 && state[2] == 3 && state[3] == 4);
     CHECK(redeem[1] == 0 && redeem[2] == 1 && redeem[3] == 0);
+    for (int i=1; i<=2; i++)
+        printf("AUDIT REQUESTER ticket=%d principal=%llu acts_for=%u\n", i,
+               (unsigned long long)le64toh(issued[i].requester_principal),
+               le32toh(issued[i].requester_acts_for));
     puts("AUDIT PASS issued=3 shown=3 denied=2 approved=1 redeemed=1 failures=1 dropped=0");
     return 0;
 }

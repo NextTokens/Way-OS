@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Session lifecycle and bounded wire handling; no fetched crates.
+mod card_state;
 use std::{ffi::{c_char, CStr, CString}, fs, io::{self, Read, Write},
     os::{fd::AsRawFd, unix::{fs::PermissionsExt, net::{UnixListener, UnixStream}}},
     process::{Child, Command, Stdio}, thread, time::{Duration, Instant}};
@@ -11,11 +12,13 @@ impl Default for Card {
 unsafe extern "C" {
     fn wp_init() -> i32;
     fn wp_auth(fd: i32) -> i32;
-    fn wd_open(card: *mut Card) -> i32;
+    fn wp_open(card: *mut Card, principal: *mut u64, acts_for: *mut u32, user: *mut c_char) -> i32;
     fn wd_shown();
     fn wd_age() -> u64;
     fn wd_armed() -> i32;
     fn wd_tick() -> i32;
+    fn wp_tick(left_ms: *mut u32) -> i32;
+    fn wp_final() -> u32;
     fn wd_answer(yes: i32, noun: *const c_char, status: *mut c_char) -> i32;
 }
 fn hex(bytes: &[u8]) -> String {
@@ -59,17 +62,38 @@ impl Drop for SessionChecker {
         let _ = self.child.wait();
     }
 }
-fn answer(yes: bool, noun: &CStr, c: &Card) -> i32 {
+fn answer(yes: bool, noun: &CStr, c: &Card) -> (i32, String) {
     let mut status = [0 as c_char; 160];
     let rc = unsafe { wd_answer(i32::from(yes), noun.as_ptr(), status.as_mut_ptr()) };
+    let message = unsafe { CStr::from_ptr(status.as_ptr()) }.to_string_lossy().into_owned();
     println!("decision task={} action={} result={} age_ms={} status={}", c.task,
-        if yes { "APPROVE" } else { "DENY" }, rc, unsafe { wd_age() },
-        unsafe { CStr::from_ptr(status.as_ptr()) }.to_string_lossy());
-    rc
+        if yes { "APPROVE" } else { "DENY" }, rc, unsafe { wd_age() }, message);
+    (rc, message)
 }
-fn attend(mut s: UnixStream, c: &Card, checker: &mut SessionChecker) -> io::Result<()> {
+// The card's state line and deadline line (card_state.rs). The UI shows
+// them as they are; a final state is the last frame before CLOSED.
+fn state(s: &mut UnixStream, c: &Card, line: &str, deadline: &str, last: bool) -> io::Result<()> {
+    writeln!(s, "STATE {} {} {} {} {}", c.task, c.corr, u8::from(last),
+        hex(line.as_bytes()), hex(deadline.as_bytes()))
+}
+fn close(s: &mut UnixStream, c: &Card, line: &str) {
+    println!("state task={} final {line}", c.task);
+    let _ = state(s, c, line, "", true);
+    let _ = writeln!(s, "CLOSED {} {}", c.task, c.corr);
+}
+fn attend(mut s: UnixStream, c: &Card, identity: &[String; 2],
+          checker: &mut SessionChecker) -> io::Result<()> {
     s.set_nonblocking(true)?;
-    writeln!(s, "CARD {} {} {} {} {} {}", c.task, c.corr, c.tier, c.remaining, hex(&c.noun), hex(&c.text))?;
+    writeln!(s, "CARD {} {} {} {} {} {} {} {}", c.task, c.corr, c.tier,
+        c.remaining, hex(&c.noun), hex(&c.text), hex(identity[0].as_bytes()), hex(identity[1].as_bytes()))?;
+    let mut left = c.remaining;
+    if unsafe { wp_tick(&mut left) } != 0 {
+        close(&mut s, c, card_state::gone(unsafe { wp_final() }));
+        return Ok(());
+    }
+    let mut deadline = card_state::deadline(left);
+    println!("state task={} {} {deadline}", c.task, card_state::PENDING);
+    state(&mut s, c, card_state::PENDING, &deadline, false)?;
     let mut input = Vec::new();
     let mut shown = false;
     let mut armed = false;
@@ -78,7 +102,15 @@ fn attend(mut s: UnixStream, c: &Card, checker: &mut SessionChecker) -> io::Resu
     loop {
         if check.elapsed() >= Duration::from_millis(100) {
             check = Instant::now();
-            if unsafe { wd_tick() } != 0 { return Ok(()); }
+            if unsafe { wp_tick(&mut left) } != 0 {
+                close(&mut s, c, card_state::gone(unsafe { wp_final() }));
+                return Ok(());
+            }
+            let now = card_state::deadline(left);
+            if now != deadline {
+                deadline = now;
+                state(&mut s, c, card_state::PENDING, &deadline, false)?;
+            }
             if !checker.check() { return Err(io::Error::other("prompt session lost display")); }
         }
         if !shown && start.elapsed() > Duration::from_secs(5) {
@@ -112,16 +144,19 @@ fn attend(mut s: UnixStream, c: &Card, checker: &mut SessionChecker) -> io::Resu
                     let Some(n) = unhex(p[3]) else { continue; }; n
                 } else { continue; };
             if !checker.check() { return Err(io::Error::other("inactive at ANSWER")); }
-            if answer(yes, &noun, c) != 0 {
-                let _ = writeln!(s, "CLOSED {} {}", c.task, c.corr);
+            let (result, status) = answer(yes, &noun, c);
+            if result != 0 {
+                let line = card_state::answered(yes, result)
+                    .unwrap_or_else(|| card_state::gone(unsafe { wp_final() }));
+                close(&mut s, c, line);
                 return Ok(());
             }
-            writeln!(s, "STATUS {} {}", c.task, c.corr)?;
+            writeln!(s, "STATUS {} {} {}", c.task, c.corr, hex(status.as_bytes()))?;
         }
         thread::sleep(Duration::from_millis(10));
     }
 }
-fn present(c: &Card) -> io::Result<()> {
+fn present(c: &Card, identity: &[String; 2]) -> io::Result<()> {
     let path = "/run/way-prompt/ui.sock";
     let _ = fs::remove_file(path);
     let listener = UnixListener::bind(path)?;
@@ -133,7 +168,8 @@ fn present(c: &Card) -> io::Result<()> {
     let start = Instant::now();
     loop {
         match listener.accept() {
-            Ok((s, _)) if unsafe { wp_auth(s.as_raw_fd()) } != 0 => return attend(s, c, &mut checker),
+            Ok((s, _)) if unsafe { wp_auth(s.as_raw_fd()) } != 0 =>
+                return attend(s, c, identity, &mut checker),
             Ok(_) => eprintln!("refused non-prompt peer"),
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {},
             Err(e) => return Err(e),
@@ -146,12 +182,19 @@ fn main() -> io::Result<()> {
     if unsafe { wp_init() } != 0 { return Err(io::Error::other("PRESENT-only authority required")); }
     loop {
         let mut c = Card::default();
-        if unsafe { wd_open(&mut c) } == 1 {
-            if let Err(e) = present(&c) {
+        let mut principal = 0u64;
+        let mut acts_for = 0u32;
+        let mut user = [0 as c_char; 64];
+        if unsafe { wp_open(&mut c, &mut principal, &mut acts_for, user.as_mut_ptr()) } == 1 {
+            let raw = unsafe { CStr::from_ptr(user.as_ptr()) }.to_bytes();
+            println!("identity task={} principal={} acts_for={} user={}", c.task,
+                principal, acts_for, card_state::account(raw));
+            let identity = card_state::identity(principal, acts_for, raw);
+            if let Err(e) = present(&c, &identity) {
                 eprintln!("prompt failure task={}: {e}", c.task);
                 // The plane records the kernel denial; failures never become approvals.
                 for _ in 0..20 {
-                    if answer(false, c"", &c) != 0 || unsafe { wd_tick() } != 0 { break; }
+                    if answer(false, c"", &c).0 != 0 || unsafe { wd_tick() } != 0 { break; }
                     thread::sleep(Duration::from_millis(100));
                 }
                 control("failure");

@@ -70,7 +70,17 @@ Two `image/build.sh --stage-only` runs at the same outer commit used the same
 copied guest-built kernel. Their payload diff has one added file, the notice
 index. The only changed existing files are `root.sh` (the builder-only install
 step) and `manifest` (which seals the added file). No other staged input
-changed. The old signed disk still fails `R4 in-image index` as expected.
+changed. The host commands were:
+
+```sh
+WL_KERNEL_OUT=KERNEL_OUT WL_KERNEL_SRC=KERNEL_SRC WL_IMAGE_SCRATCH=STAGE WL_IMAGE_OUT=STAGE/out sh image/build.sh --stage-only
+python3 -I -B image/packages/check.py --payload STAGE/builder
+python3 -I -B tests/way-image/shipguard_test.py
+```
+
+The new stage and shipment guard passed; the earlier stage fails the staging
+check with `the tracked notice index is not staged`. The old signed disk still
+fails `R4 in-image index` as expected.
 The full `--disk` PASS requires one ordinary Debian image build containing the
 new file, followed by a fresh companion bundle and signed manifests for that
 image. A stage-only payload is a builder input, not a qcow2 accepted by

@@ -18,8 +18,11 @@ All ten pictures (`01-desktop.png` to `10-card-notice.png`) and the verdict file
 on 2026-11-29, at main `f53f527d`, on the instance kernel built from `kernel/series` (release
 7.3.4-way+), on way-prompt layers made the same day by the tree's own payloads
 (`tools/instance/payloads/way-prompt-prepare`, `tests/way-prompt/provision-layer.sh`). The cards
-in them are today's card: the private phrase at the top (the suite's own throwaway test phrase,
-not a person's), and four advice lines at the bottom.
+in them show the private phrase at the top (the suite's own throwaway test phrase, not a person's)
+and four advice lines at the bottom. They predate the card's requester identity, its state and
+deadline row, its request-data panel and the state line under the closing notice
+(`docs/interfaces/way-prompt.md`, "Processes and authority"): today's card adds those, and the
+suite's next passing run replaces these pictures.
 
 - `01-desktop.png`, `03-restored.png` and `07-fallback.png` show the desktop; `01` and `03` are the
   same picture, and `07` differs from them only in the clock.
@@ -34,8 +37,10 @@ not a person's), and four advice lines at the bottom.
 No picture here shows the attention screen. Today's walks read these lines on screen, but not all of
 them in each: `tests/way-image/walk.py` reads the private phrase and the four advice lines on the
 attention screen's phrase check, and the four advice lines on the approval card (not the phrase
-there); `tests/way-prompt/verify.py` reads the card's four advice lines and the closing notice after
-it, not the phrase.
+there); `tests/way-prompt/verify.py` reads the card's four advice lines, its requester identity,
+state and deadline lines, and the closing notices with the REFUSED and APPROVED states, not the
+phrase. `tests/way-image/walk.py` reads the identity, state and deadline lines and both closing
+states on the installed image too.
 
 ## The earlier base
 

@@ -73,6 +73,7 @@ agentic/ is staged, it holds exactly the runtime files of services/agentic that 
 names (services/agentic/image.sh stages that list), by the same rule. When the tracked files
 cannot be listed, or none is listed, the check fails. It reads the first bytes of each file only: it does not look inside a tar,
 a compressed file or a script.
+The staged third-party notice index must match the tracked Debian index byte for byte.
 
 The comparison of a program's compiler records shows which toolchain made the file, not where it
 was made: the place is shown by the record the guest step writes (/etc/way/guest-built).
@@ -296,10 +297,17 @@ def staged_members(root, folder, wanted, source):
 def staged_compiled(folder):
     """Every entry of a staged payload that the staging check refuses, as (relative path, why):
     a file that begins as an ELF object or an object archive, an entry that is not a regular file
-    or a folder, a member of extension/ that is not a tracked file of desktop/extension, and a
-    tracked one that is missing there."""
+    or a folder, a member of extension/ that is not a tracked file of desktop/extension, a
+    tracked one that is missing there, or a missing or changed third-party notice index."""
     root = Path(folder)
     found = staged_members(root, 'extension', tracked_extension(), 'desktop/extension')
+    notice_name = 'guest/THIRD-PARTY-NOTICES.tsv'
+    notice = root / notice_name
+    tracked_notice = ROOT / 'image/debian/THIRD-PARTY-NOTICES.tsv'
+    if not notice.is_file() or notice.is_symlink():
+        found.append((notice_name, 'the tracked notice index is not staged'))
+    elif not tracked_notice.is_file() or notice.read_bytes() != tracked_notice.read_bytes():
+        found.append((notice_name, 'the staged notice index differs from the tracked file'))
     # The agentic image's folder, where it is staged (services/agentic/image.sh): its runtime files
     # exactly, and no program (on the Debian base the guest builds them).
     if (root / 'agentic').exists() or (root / 'agentic').is_symlink():
@@ -1084,7 +1092,8 @@ def main():
                   'which builds from sources alone', file=sys.stderr)
             sys.exit(1)
         print('way-packages: PASS the staged payload: no file begins as an ELF object or an object '
-              'archive, no link or special file, the extension holds its tracked files only')
+              'archive, no link or special file, the extension holds its tracked files only; '
+              'the notice index matches its tracked file')
         return
     if argv[:1] == ['--base']:
         if argv[1:2] != ['debian']:

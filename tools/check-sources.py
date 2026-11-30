@@ -1427,7 +1427,11 @@ def verify_in_scratch(args, workspace):
     require(set(notice_data) == expected_notices, 'R4 notice member set')
     require('usr/share/doc/waylinux/THIRD-PARTY-NOTICES.tsv' in selected,
             'R4 in-image index')
-    notice_index(selected['usr/share/doc/waylinux/THIRD-PARTY-NOTICES.tsv'], installed,
+    shipped_index = selected['usr/share/doc/waylinux/THIRD-PARTY-NOTICES.tsv']
+    tracked_index = project.get('project/image/debian/THIRD-PARTY-NOTICES.tsv')
+    require(tracked_index == (len(shipped_index), hashlib.sha256(shipped_index).hexdigest()),
+            'R4 tracked in-image index')
+    notice_index(shipped_index, installed,
                  needed, selected, links, notice_data)
     kernel_inputs(project, anchors, tar_values, fields, selected, args.kernel_sha, shard_for)
     require(shard_for.get('kernel/linux.tar.xz') == 'sources-kernel.tar',

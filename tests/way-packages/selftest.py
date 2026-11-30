@@ -716,6 +716,9 @@ def payload_cases(work):
         (folder / 'src/services/a.c').write_text('int a;\n')
         (folder / 'kernel').mkdir()
         (folder / 'kernel/bzImage').write_bytes(b'MZ' + b'\0' * 62)
+        (folder / 'guest').mkdir()
+        shutil.copyfile(ROOT / 'image/debian/THIRD-PARTY-NOTICES.tsv',
+                        folder / 'guest/THIRD-PARTY-NOTICES.tsv')
         for member in tracked:
             (folder / 'extension' / member).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / 'desktop/extension' / member, folder / 'extension' / member)
@@ -727,6 +730,14 @@ def payload_cases(work):
     code, text = staged('good', lambda folder: None)
     result('staging: a payload of sources and the extension\'s tracked files passes',
            code == 0 and 'the extension holds its tracked files only' in text and bool(tracked), text)
+    code, text = staged('missing-notices',
+                        lambda folder: (folder / 'guest/THIRD-PARTY-NOTICES.tsv').unlink())
+    result('staging: a missing third-party notice index is refused',
+           code == 1 and 'the tracked notice index is not staged' in text, text)
+    code, text = staged('changed-notices',
+                        lambda folder: (folder / 'guest/THIRD-PARTY-NOTICES.tsv').write_bytes(b'changed\n'))
+    result('staging: a changed third-party notice index is refused',
+           code == 1 and 'the staged notice index differs from the tracked file' in text, text)
 
     def pyc(folder):
         (folder / 'extension/helper.py').write_text('print(1)\n')

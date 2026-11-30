@@ -1,4 +1,4 @@
-# W22 Debian companion proof: blocked at the image notice index
+# W22 Debian companion proof: staged fix, new image needed
 
 The standard Debian preview was built from outer commit
 `90a4831f6cb5f7f81a91afc73f20f1fa2672d588`. The image and source
@@ -53,3 +53,25 @@ verifier's requirement was retained.
 
 The last control checks the SBOM's record/policy closure; it does not assert
 that a modified qcow2 lacking the binary was verified.
+
+## Builder repair
+
+The earlier image predates the builder's notice installation. The tracked
+`image/debian/THIRD-PARTY-NOTICES.tsv` has SHA-256
+`9d8028a175b98c0d50dfe0182908253c84c94e79255477527e2e849f66551c1b`.
+It contains 812 installed-package rows and 66 source-only rows from the pinned
+closure. The Debian builder stages these exact bytes and installs them at the
+path named above. The staging check refuses a missing or changed copy. The
+source verifier compares the installed bytes to the tracked file's digest in
+the signed project archive, then checks every row against the package and
+notice records.
+
+Two `image/build.sh --stage-only` runs at the same outer commit used the same
+copied guest-built kernel. Their payload diff has one added file, the notice
+index. The only changed existing files are `root.sh` (the builder-only install
+step) and `manifest` (which seals the added file). No other staged input
+changed. The old signed disk still fails `R4 in-image index` as expected.
+The full `--disk` PASS requires one ordinary Debian image build containing the
+new file, followed by a fresh companion bundle and signed manifests for that
+image. A stage-only payload is a builder input, not a qcow2 accepted by
+`verify-sources --disk`.

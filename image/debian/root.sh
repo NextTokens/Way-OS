@@ -31,6 +31,8 @@ configure() {
     # Every compiled program is installed by guest-build.sh (the builder's guest_build); the agent
     # launcher is a script.
     cp bin/way-agent-run /usr/lib/way-w1/
+    install -d -m 755 /usr/share/doc/waylinux
+    install -m 644 guest/THIRD-PARTY-NOTICES.tsv /usr/share/doc/waylinux/THIRD-PARTY-NOTICES.tsv
     install -m 755 guest/audit-check /usr/lib/way-image/
     cp guest/session /usr/lib/way-image/session
     cp guest/agent-request /usr/lib/way-image/agent-request

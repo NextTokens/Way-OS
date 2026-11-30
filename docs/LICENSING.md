@@ -91,6 +91,12 @@ The SBOM tool reads those project licence identifiers from this table and notes 
 broker's Apache-2.0 interface header in the affected program entries. The aggregate
 image package has `NOASSERTION`, since the components have different terms.
 
+The Debian image installs the tracked `image/debian/THIRD-PARTY-NOTICES.tsv` at
+`/usr/share/doc/waylinux/THIRD-PARTY-NOTICES.tsv`. It indexes the copyright file and
+digest for each installed package and the source-only notices needed by the pinned
+source closure. The full source verifier checks those rows against the image, the
+notice bundle, and the tracked index in its signed project-source archive.
+
 - Preserve every existing SPDX and copyright line in the kernel patches and source. `kernel/bpf/sched/scx_way.bpf.c` carries the three copyright lines from the pinned upstream Linux `tools/sched_ext/scx_simple.bpf.c` alongside its GPL-2.0-only SPDX line. The two public upstream addresses are allowed by exact digest and reason in the publish check; they are attribution, not project contact addresses.
 - The earlier trees are recorded by the variables `$WAYOS_OLD_TREE` and `$WAYOS2_TREE`. Both state GPL-3.0-or-later for their first-party code (`$WAYOS_OLD_TREE` in its `LICENSE` and `REUSE.toml`, with Apache-2.0 for its public interface headers; `$WAYOS2_TREE` in its `README.md`, `LICENSE` and workspace manifest). Their histories, the authorship of every carried path and the two owner questions (the GPL-2.0-only grant OQ1 and the attestation OQ2) and the owner's answers of 2026-11-19 are in `PROVENANCE.md`.
 - The evidence screenshots depict a test guest and may contain distribution and GNOME marks and artwork. No endorsement is claimed. Replace or clear the depicted art before publishing those images as project artwork.

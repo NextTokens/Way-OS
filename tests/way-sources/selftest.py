@@ -1062,8 +1062,6 @@ class SourceCases(unittest.TestCase):
             'project/image/kernel.config': b'CONFIG_TEST=y\n',
             'project/image/secureboot/kernel.config': b'CONFIG_TEST=y\n',
         }
-        tar(project, project_files, epoch)
-
         cache = self.root / 'full-cache'
         (cache / 'indexes').mkdir(parents=True)
         signed = self.root / 'full-signed'
@@ -1132,6 +1130,8 @@ class SourceCases(unittest.TestCase):
                        '/usr/share/doc/example/copyright\t' + sha(copyright_data) + '\n'
                        'source\t-\t-\textra\t2\textra-notices/extra_2/copyright\t' +
                        sha(b'Extra copyright\n') + '\n')
+        project_files['project/image/debian/THIRD-PARTY-NOTICES.tsv'] = notice_rows.encode()
+        tar(project, project_files, epoch)
         root_tar = self.root / 'complete-root.tar.gz'
         root_files = {'./var/lib/dpkg/status': status,
                       './usr/share/doc/example/copyright': copyright_data,
@@ -1253,6 +1253,12 @@ class SourceCases(unittest.TestCase):
                      if key != './usr/share/common-licenses/GPL-3'}, epoch, gzip=True)
         self.refuses('R4 referenced licence', lambda: check.verify(SimpleNamespace(
             **{**vars(verdict), 'root_tar': absent})))
+        changed_index = self.root / 'changed-index-root.tar.gz'
+        tar(changed_index, {**root_files,
+            './usr/share/doc/waylinux/THIRD-PARTY-NOTICES.tsv': notice_rows.encode() + b'changed\n'},
+            epoch, gzip=True)
+        self.refuses('R4 tracked in-image index', lambda: check.verify(SimpleNamespace(
+            **{**vars(verdict), 'root_tar': changed_index})))
         for missing_key, reason in (('copyright/example', 'R4 copyright notice'),
                                     ('extra-notices/extra_2/copyright', 'R4 extra notice')):
             bad = broken('r4-missing-' + missing_key.replace('/', '-'))

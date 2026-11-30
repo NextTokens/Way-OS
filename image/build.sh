@@ -120,6 +120,7 @@ printf 'WL_ARCHIVE_URL="%s"\nWL_ARCHIVE_SNAPSHOT="%s"\nWL_ARCHIVE_SUITES="%s"\nW
 # may hold files of this machine; on Debian the staging check refuses any other member.
 (cd desktop && git ls-files -z extension | xargs -0 cp --parents -t "$PAYLOAD")
 cp -R image/guest "$PAYLOAD/"
+cp image/debian/THIRD-PARTY-NOTICES.tsv "$PAYLOAD/guest/"
 # The Debian base's own boot purge and APT pin (Debian's kernel and loader package names).
 cp image/debian/boot-purge.sh image/debian/way-boot.pref \
     image/debian/ratelimit-window image/debian/way-ratelimit-window.service "$PAYLOAD/guest/"

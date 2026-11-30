@@ -15,12 +15,12 @@ mode=${1:-desktop}
 dist=${WL_INSTANCE_DIST:-debian}
 [ "$dist" = debian ] || { echo "way-redteam5: no image for WL_INSTANCE_DIST=$dist" >&2; exit 2; }
 case "$mode" in desktop|automation|image|regressions) ;; *) echo 'usage: run.sh desktop|automation|image|regressions' >&2; exit 2 ;; esac
-# A caller may already hold the lane through flock or WL_HEAVY_LANE=held.
-# Reuse the Debian VM's ancestor check; a second flock of this file would
-# deadlock on the caller's own lock. A new holder never waits in the battery.
+# An ancestor flock is the proof that the caller holds the lane. A stale
+# WL_HEAVY_LANE=held claim alone grants no guest: acquire the lock ourselves.
+# Reuse the Debian VM's ancestor check to avoid flocking an already held file.
 if [ "$mode" != regressions ]; then
     . "$WL/tools/debvm/common.sh"
-    if [ "${WL_HEAVY_LANE:-}" != held ] && ! debvm_under_lane; then
+    if ! debvm_under_lane; then
         exec 9>"$WL/local/locks/lane-heavy.lock"
         if ! flock -n 9; then
             echo 'way-redteam5: heavy lane busy; retry when lane-heavy.lock is free' >&2

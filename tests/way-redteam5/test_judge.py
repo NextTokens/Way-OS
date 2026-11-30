@@ -867,6 +867,11 @@ class LaneWiring(unittest.TestCase):
             self.assertEqual(held.returncode, 0, held.stderr)
             self.assertIn('BATTERY_STARTED', held.stdout)
             self.assertFalse(note.exists())
+            marked_held = subprocess.run(['flock', str(lock), 'sh', str(script), 'desktop'],
+                                         env=dict(env, WL_HEAVY_LANE='held'),
+                                         capture_output=True, text=True, timeout=3)
+            self.assertEqual(marked_held.returncode, 0, marked_held.stderr)
+            self.assertIn('BATTERY_STARTED', marked_held.stdout)
             holder = subprocess.Popen(['flock', str(lock), 'sh', '-c', 'echo ready; read line'],
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       text=True)
@@ -880,8 +885,9 @@ class LaneWiring(unittest.TestCase):
                 marked = subprocess.run(['sh', str(script), 'desktop'],
                                         env=dict(env, WL_HEAVY_LANE='held'),
                                         capture_output=True, text=True, timeout=3)
-                self.assertEqual(marked.returncode, 0, marked.stderr)
-                self.assertIn('BATTERY_STARTED', marked.stdout)
+                self.assertEqual(marked.returncode, 2, marked.stderr)
+                self.assertIn('heavy lane busy', marked.stderr)
+                self.assertNotIn('BATTERY_STARTED', marked.stdout)
             finally:
                 holder.stdin.write('\n')
                 holder.stdin.flush()
@@ -892,6 +898,12 @@ class LaneWiring(unittest.TestCase):
                                            capture_output=True, text=True, timeout=3)
             self.assertEqual(self_acquired.returncode, 0, self_acquired.stderr)
             self.assertIn('BATTERY_STARTED', self_acquired.stdout)
+            self.assertFalse(note.exists())
+            stale_free = subprocess.run(['sh', str(script), 'desktop'],
+                                        env=dict(env, WL_HEAVY_LANE='held'),
+                                        capture_output=True, text=True, timeout=3)
+            self.assertEqual(stale_free.returncode, 0, stale_free.stderr)
+            self.assertIn('BATTERY_STARTED', stale_free.stdout)
             self.assertFalse(note.exists())
 
 

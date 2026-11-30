@@ -5,8 +5,9 @@ MODE is `desktop`, `automation`, `image` or `regressions`. Run long commands det
 for them, as the project rules require. The runner exports the required runtime
 variables, checks disk use, and creates a unique evidence folder under
 `local/tmp/way-coverage-image` by default. Desktop, automation and image runs
-use an existing `flock lane-heavy.lock` ancestor or `WL_HEAVY_LANE=held` holder;
-otherwise they take `lane-heavy.lock` without waiting and refuse a busy lane.
+use an existing `flock lane-heavy.lock` ancestor. Otherwise they take the lock
+without waiting and refuse a busy lane. A `WL_HEAVY_LANE=held` claim without an
+ancestor must still acquire the lock; a stale claim never grants a guest.
 `WL_RT5_LANE_NOTE` names an optional lane note removed at the end of the run.
 Build the `sak` kernel **before** the desktop run, outside the lane. The kernel
 variant refuses a missing build inside the lane; it does not build one there.

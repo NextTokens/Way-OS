@@ -32,6 +32,7 @@ tests/way-debvm/lists.py	1	mention	rustc is a package name the clean VM must not
 tests/way-image/firstboot_test.py	1	toolroot_sh	runs the rustc wrapper by sh -c and toolroot_sh
 tests/way-image/product_kernel_test.py	1	toolroot_sh	runs rustc-kernel by toolroot_sh
 tests/way-image/product_kernel_test.py	5	stored	the rustc-kernel path stored and started below by toolroot_sh and toolroot_sh_exec; its docstring, and the rustup stand-ins it writes
+tests/way-prompt/card-state-test.sh	1	toolroot_sh	runs the rustc wrapper by toolroot_sh
 tests/way-redteam/host-test.sh	2	toolroot_sh	runs rustc-kernel by toolroot_sh
 tests/way-redteam3/run-answer-restarts.sh	1	toolroot_sh	runs the rustc wrapper by toolroot_sh
 tests/way-reprobuild/selftest.py	10	mention	rustup proxy and toolchain stand-ins of its own, and the compiler's name

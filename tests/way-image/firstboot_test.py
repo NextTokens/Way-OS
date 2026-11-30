@@ -566,13 +566,48 @@ def case_oversized(binary, work):
     run = Run(binary, f)
     client = Client(f)
     client.line()
-    check(client.ask('x' * 5000) == b'REFUSED protocol\n', 'oversized: a request past 4096 bytes is refused')
+    check(client.ask('x' * 5000) == b'REFUSED oversize\n', 'oversized: a request past 4096 bytes is refused')
     check(client.ask(setup(), timeout=1.5) == b'', 'oversized: and the screen is dropped')
     serial_owner(run)
     for line in ('no', 'no', 'no'):
         run.send(line)
     check(run.end() == 0 and f.record() == 'recorded=1\nai=disabled\nagents=disabled\n',
           'oversized: the serial console completes setup')
+
+
+def case_split(binary, work):
+    """A request counts its bytes however many writes bring them: an oversized one split into
+    pieces, its line end last, still ends the channel; one in bound split into pieces is taken."""
+    f = Fixture(work, 'split-oversize')
+    run = Run(binary, f)
+    client = Client(f)
+    client.line()
+    for piece in ('x' * 3000, 'y' * 2000 + '\n'):
+        client.sock.sendall(piece.encode())
+        time.sleep(.2)
+    check(client.line() == b'REFUSED oversize\n', 'split oversize: 5001 bytes in two writes are refused as oversized')
+    client.sock.settimeout(1)
+    try:
+        closed = client.sock.recv(1) == b''
+    except OSError:
+        closed = False
+    check(closed and client.ask(setup(), timeout=1.5) == b'' and f.record() is None,
+          'split oversize: the channel is closed; a valid request after it is not taken')
+    serial_owner(run)
+    for line in ('no', 'no', 'no'):
+        run.send(line)
+    check(run.end() == 0 and f.record() == 'recorded=1\nai=disabled\nagents=disabled\n',
+          'split oversize: the serial console completes setup')
+    g = Fixture(work, 'split-in-bound')
+    run = Run(binary, g)
+    client = Client(g)
+    client.line()
+    request = setup(ai='no', agents='yes').encode()
+    for start in range(0, len(request), 7):
+        client.sock.sendall(request[start:start + 7])
+        time.sleep(.02)
+    check(client.line() == b'DONE\n' and run.end() == 0 and g.record() == 'recorded=1\nai=disabled\nagents=enabled\n',
+          'split in bound: a request in seven-byte pieces is taken')
 
 
 def case_failures(binary, work):
@@ -1104,6 +1139,8 @@ MUTATIONS = (
      'if found == *uid && evidence(name)?.map(|e| (e.major, e.minor, e.ino, e.birth)) == Some((noted.major, noted.minor, noted.ino, noted.birth)) =>'),
     ('a missing birth time accepted', 'case_evidence', '|| buf.mask & STATX_BTIME == 0 || birth_hidden()',
      '|| (buf.mask & STATX_BTIME == 0 && !birth_hidden())'),
+    ('a split oversized request not refused', 'case_split', '|end| end + 1 > REQUEST_BOUND)',
+     '|end| end + 1 > REQUEST_BOUND * 1000)'),
     ('no request bound', 'case_request_bound', 'Err(_) if screen.requests >= MAX_REQUESTS => {',
      'Err(_) if screen.requests >= MAX_REQUESTS * 1000 => {'),
     ('an account deleted while the marker is still judged', 'case_later_mismatch', '=> doomed.push(name.clone()),',
@@ -1222,7 +1259,7 @@ def static_checks(builds, js=None, unit=None):
     codes = set(re.findall(r'Err\("([a-z-]+)"\)', parse))
     table = js[js.index('const REFUSED = {'):js.index('};', js.index('const REFUSED = {'))]
     named = set(re.findall(r"^\s*'?([a-z-]+)'?:", table, re.M))
-    check(codes | {'limit'} == named and len(codes) == 7 and 'Err(_) if screen.requests >= MAX_REQUESTS' in source and
+    check(codes | {'limit', 'oversize'} == named and len(codes) == 7 and 'Err(_) if screen.requests >= MAX_REQUESTS' in source and
           'const MAX_REQUESTS: u32 = 10;' in source and "reply === 'REFUSED limit'" in js,
           f'static: the screen has a message for every refusal ({sorted(codes)}) and for the request bound (10)')
     check(all(f"reply === '{word}'" in js for word in ('DONE', 'ELSEWHERE', 'FAILED')),
@@ -1300,7 +1337,7 @@ def main():
 
 
 CASES = (case_serial_only, case_serial_second_user, case_screen, case_screen_wins_mid_serial, case_serial_wins,
-         case_peer_refused, case_channel, case_presenter_child, case_channel_closed, case_oversized, case_failures,
+         case_peer_refused, case_channel, case_presenter_child, case_channel_closed, case_oversized, case_split, case_failures,
          case_interrupted, case_interruptions, case_leftovers, case_evidence, case_request_bound, case_later_mismatch,
          case_creation_races,
          case_record_lost, case_stop, case_record, case_not_root, case_console_end, case_screen_unavailable)

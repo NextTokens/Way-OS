@@ -38,6 +38,7 @@ const REFUSED = {
     'second-password': 'Use 12–128 printable characters for the second password, without spaces or colons.',
     'second-mismatch': 'The second user\'s two passwords differ. Type the same password twice.',
     limit: 'Too many attempts on this screen. Use the serial console, or restart the machine.',
+    oversize: 'The setup service refused a request that was too long. Use the serial console, or restart the machine.',
 };
 const css = new Gtk.CssProvider();
 // One face on every base, as on the trusted screens (desktop/prompt/no-card.js).
@@ -114,6 +115,7 @@ function replied(reply) {
     else if (reply === 'ELSEWHERE') end('Setup was completed on the serial console. The login screen comes next.');
     else if (reply === 'FAILED') end('Setup failed and nothing was recorded. Restart the machine to set it up again.');
     else if (reply === 'REFUSED limit') end(REFUSED.limit);
+    else if (reply === 'REFUSED oversize') end(REFUSED.oversize);
     else if (reply.startsWith('REFUSED ') && REFUSED[reply.slice(8)]) {
         status.set_label(REFUSED[reply.slice(8)]);
         finish.set_sensitive(true);

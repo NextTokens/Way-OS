@@ -862,17 +862,20 @@ impl Session {
         };
         if count == 0 { self.screen = None; return Ok(None); }
         screen.buffer.extend_from_slice(&chunk[..count]);
-        let Some(end) = screen.buffer.iter().position(|&b| b == b'\n') else {
-            if screen.buffer.len() >= REQUEST_BOUND {
-                screen.reply("REFUSED protocol\n");
-                self.screen = None;
-            }
+        // A request is its bytes up to and including its line end, however many reads bring them:
+        // one longer than REQUEST_BOUND (its line end not within the bound) ends the channel.
+        let end = screen.buffer.iter().position(|&b| b == b'\n');
+        if end.map_or(screen.buffer.len() >= REQUEST_BOUND, |end| end + 1 > REQUEST_BOUND) {
+            screen.reply("REFUSED oversize\n");
+            screen.close_channel();
+            self.screen = None;
             return Ok(None);
-        };
+        }
+        let Some(end) = end else { return Ok(None) };
         let raw: Vec<u8> = screen.buffer.drain(..=end).collect();
         let parsed = match std::str::from_utf8(&raw[..raw.len() - 1]) {
-            Ok(line) if raw.len() <= REQUEST_BOUND => parse_screen(line, &mut available_user)?,
-            _ => Err("protocol"),
+            Ok(line) => parse_screen(line, &mut available_user)?,
+            Err(_) => Err("protocol"),
         };
         screen.requests += 1;
         match parsed {

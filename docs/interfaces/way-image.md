@@ -632,13 +632,14 @@ connector's uid is root (`SO_PEERCRED`) and its process (the pidfd the connectio
 `SO_PEERPIDFD`, still that process afterwards) is the unit's main process; a start step's
 output is read and discarded, never greeted or taken as answers. Once the screen is connected
 the socket is closed and removed, so nothing else can connect. Removing the path does not revoke
-a descriptor, so no process may hold it but the presenter: the unit's start moves the channel
+a descriptor, so no process outside the setup screen's trusted base, Cage and the presenter, may
+hold it: the unit's start moves the channel
 off standard output at once (`sh -c 'exec 3>&1 1>/dev/null; exec ...'`: descriptor 3, standard
 output `/dev/null`), Cage (which starts nothing but the presenter: no Xwayland) passes it on,
 and the presenter's first step, before its toolkit loads, takes descriptor 3 onto a
 close-on-exec copy of its own (`GUnixFDList`) and closes 3, so nothing it or a library in it
-starts inherits the channel. Cage keeps its inherited copy: the setup screen's trusted base is
-Cage and the presenter together. Cage delivers the keyboard input the presenter reads and draws
+starts inherits the channel. Cage keeps its inherited copy, which is why it is part of that
+trusted base. Cage delivers the keyboard input the presenter reads and draws
 what the person sees, so a compromised Cage could already answer by injecting input or showing
 something else; holding the channel adds no capability to that, and nothing is built around it.
 What the static checks keep is that nothing else holds it: standard output is `/dev/null` for
@@ -646,9 +647,10 @@ Cage and the presenter, Cage's only client is the presenter, and the presenter's
 close-on-exec. A channel takes up to 10 requests, each judged by the serial console's rules, so
 a refused one (a mistyped password) can be corrected; it closes, shut both ways, once a request
 is taken, at the tenth refusal (answered `REFUSED limit`; the console remains), or after a
-broken one. Replies go the other way, in
+request longer than 4,096 bytes with its line end, however many writes bring it (answered
+`REFUSED oversize`). Replies go the other way, in
 `/run/way-firstboot-reply/reply` (0640, replaced whole), `<number> <reply>`: `WAYSETUP1 ready`,
-`REFUSED <rule>`, `REFUSED limit`, `DONE`, `ELSEWHERE`, `FAILED`, none of them secret; the kiosk account can read
+`REFUSED <rule>`, `REFUSED limit`, `REFUSED oversize`, `DONE`, `ELSEWHERE`, `FAILED`, none of them secret; the kiosk account can read
 the file and change nothing there, and root never writes into the socket. The presenter sends
 one line, `SETUP`, the two passwords, the three answers as the words `yes` or `no`, and the
 second user's name and passwords (empty for no), tab-separated, bounded at 4,096 bytes; a

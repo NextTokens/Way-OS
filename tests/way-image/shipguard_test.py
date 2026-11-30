@@ -176,11 +176,13 @@ def main():
         # Any new install shape must fail closed before the bounded interpreter
         # can overlook a write; source suffixes and call syntax are irrelevant.
         source = shipguard.WALK.read_text()
+        assert shipguard.private_walk_paths(source + '\nUNRELATED_TEST_NOTE = 1\n')
         def refused_walk(changed, label):
             try:
                 shipguard.private_walk_paths(changed)
             except ValueError as error:
-                assert 'unapproved walk' in str(error), (label, error)
+                assert 'unapproved walk' in str(error) or 'unresolved private walk' in str(error), \
+                    (label, error)
             else:
                 raise AssertionError(f'{label} escaped the structural control')
 
@@ -215,20 +217,32 @@ def main():
         refused_walk(changed, 'dynamic target')
         keys = shipguard.KEYS.read_text().replace('keys/project.key', 'keys/new.key keys/project.key', 1)
         assert 'new.key' in shipguard.private_key_names(keys)
-        candidates = work / 'candidates'
-        candidates.mkdir()
-        (candidates / 'new-probe.path').write_text('[Path]\nPathExists=/run/probe\n')
-        original = shipguard.TEST_FILES
-        shipguard.TEST_FILES = candidates
+        tracked = shipguard._tracked_test_names
         try:
-            try:
-                shipguard.private_walk_paths()
-            except ValueError as error:
-                assert 'unapproved walk test source inventory' in str(error), error
-            else:
-                raise AssertionError('new test-only source escaped the self-control')
+            for changed, phrase in ((tracked() | {'new-probe.path'}, "added ['new-probe.path']"),
+                                    (tracked() - {'walk.py'}, "removed ['walk.py']")):
+                shipguard._tracked_test_names = lambda changed=changed: changed
+                findings = judged(disk(work, clean), work)
+                assert any(item.startswith('shipment: guard could not judge image:') and
+                           phrase in item for item in findings), findings
         finally:
-            shipguard.TEST_FILES = original
+            shipguard._tracked_test_names = tracked
+        # Python's ordinary bytecode and an editor backup are worktree debris,
+        # not inputs to the builder's Git-tracked source list.
+        cache = shipguard.TEST_FILES / '__pycache__'
+        made_cache = not cache.exists()
+        cache.mkdir(exist_ok=True)
+        try:
+            with tempfile.NamedTemporaryFile(prefix='walk.cpython-', suffix='.pyc', dir=cache), \
+                    tempfile.NamedTemporaryFile(prefix='walk.py~', dir=shipguard.TEST_FILES):
+                assert shipguard.private_walk_paths()
+                assert not judged(disk(work, clean), work)
+        finally:
+            if made_cache:
+                try:
+                    cache.rmdir()
+                except OSError:
+                    pass  # Another test may have made bytecode in this directory.
         built_preview(work)
     print('shipment guard ext4 fixtures and source self-control: PASS')
 

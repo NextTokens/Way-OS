@@ -3975,6 +3975,11 @@ status=0
 PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/tests/way-image/probe_contract_test.py" > "$SCRATCH/probe-contract.out" 2>&1 || status=$?
 tail -n 1 "$SCRATCH/probe-contract.out" | sed 's/^/way-tools:   probe contract: /'
 expect 0 "$status" "every on_walk caller uses the combined installer (probe_contract_test.py, exit status)"
+# The shipped image guard's offline fixtures and walk-source self-control.
+status=0
+PYTHONDONTWRITEBYTECODE=1 python3 -I -B "$HERE/tests/way-image/shipguard_test.py" > "$SCRATCH/shipguard-test.out" 2>&1 || status=$?
+tail -n 1 "$SCRATCH/shipguard-test.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "the shipped image guard and its source controls (shipguard_test.py, exit status)"
 # The Debian image's desktop detectors (the brand's wallpaper) against the screens they must not
 # take for the desktop (the Overview, a terminal, the Ask Bar, the greeter, a trusted screen,
 # another picture; tests/way-image/screens_test.py).

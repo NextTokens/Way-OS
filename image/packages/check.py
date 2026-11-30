@@ -516,8 +516,12 @@ class Judge:
     def shipment(self, trees):
         """The finished root contains no private-walk, mock, or fault-injection artifact."""
         for tree in trees:
-            for finding in shipguard.findings(tree):
-                self.fail(f'shipment: {finding}')
+            try:
+                for finding in shipguard.findings(tree):
+                    self.fail(f'shipment: {finding}')
+            except Exception as error:
+                detail = ' | '.join(str(error).splitlines())
+                self.fail(f'shipment: guard could not judge image: {detail}')
         # The build checks its kernel before staging; check the shipped bytes too.
         kernels = [(tree, path) for tree in trees for path in tree.files
                    if path.startswith('boot/vmlinuz-')]

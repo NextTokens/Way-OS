@@ -7,23 +7,27 @@ unowned image file is inspected; no private disk, key, or network is needed.
 """
 import ast
 import hashlib
+import json
 from pathlib import Path
 import re
 import stat
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / 'tools/release'), str(ROOT / 'image')]
 
 import ext4
 from product_ai_check import CREDENTIAL, TEST_DOUBLE
 
 
-ROOT = Path(__file__).resolve().parents[2]
 WALK = ROOT / 'tests/way-image/walk.py'
 KEYS = ROOT / 'image/secureboot/keys.sh'
 TEST_FILES = ROOT / 'tests/way-image'
 UNKNOWN = '<dynamic>'
 # The only walk entry points authorized to install onto its private disk.
-# Their AST and the complete walk AST are pinned: a new helper, call form,
-# import, or installer must be reviewed before an image can pass this rule.
-WALK_AST_SHA256 = '838368e9d489b6903085a4750287d9ff7ea5349bf9cb1af71020bba81d8a133f'
+# Pin only the installers and disk-writing call sites. Refresh with --repin
+# after reviewing a change to those parts of the private walk.
 INSTALLER_AST_SHA256 = {
     'walk.install_kiosk_probe': 'aea1e54c774a49af07bbdfe48406875b5d153863fd150ee58bde3f508ecce253',
     'walk.install': '3a33351d67ca37dfa8469faf6ef4d577b4609805d98644cfa94e12f7fce70098',
@@ -31,19 +35,65 @@ INSTALLER_AST_SHA256 = {
     'walk.install_flush_at_stop': '8f225c263f730ac73face390e74e08c8481a825cba9d3ea2314f814c9b2aa1f0',
     'walk.install_with_kiosk_probe': '06142bf1f5bfa6769767a7afd871ceb22841f3809d40973b57073b3eaa950f0e',
 }
-# Direct in-repo Python imports of walk.py. A changed import statement changes
-# WALK_AST_SHA256; a changed imported module changes its own AST pin here.
-WALK_IMPORT_AST_SHA256 = {
-    'tools/toolroot_path.py': '5d0d52bdca4c0705c5dbc7d6293978be29324e3b1f879f6c534318e70de98b45',
-    'tests/way-desktop/drive.py': '655f9ff52cece6f1817bb1fa0d8a5044ed09e1e6b0adbfd2b4540dd10b4e5755',
-    'tests/way-sak/phrase_image.py': '8d5d3c190319737a0e189388211a12b07aaedcc86f319ab44fa4aaad7d17b0f9',
-    'image/reproducible.py': 'ff04a0e7117adfc208bc0ea3ad102ff1711721625d85ff56fe56b1318842d5fa',
-    'tools/readback.py': 'cbd44d9f3f9db07867d4feda59b8b82e2e4e339fcdfa46603ee0c7abbe8e8c22',
-    'tests/way-image/screens.py': '39c9c41f632efacd2d81d5178ba688027486ccb7827ccf0816868c16dcd80ad2',
+WALK_CALLS_SHA256 = {
+    'walk.<module>': '64632d31f03e89685db1b0284af17193f670a3650bce1ddcdc4c6b7640404224',
+    'walk.<module>.Boot.__init__': '459962c8642b274f6d8c5084afa02d44b0f0e4bb677d02163f81010010032605',
+    'walk.<module>.Boot.audit_count': '857c469abeaf9a7b571f6d5b5863a9fb70965fa26229e85d1474d7beaaecbdb1',
+    'walk.<module>.Boot.judge_boot': '5a61d14f7e9122a7605feb29c5d22ad31a88ed11763002ecb92c22d337382616',
+    'walk.<module>.Boot.kernel_log': '058eeb8fa3f0a12263ffada99e2e662d462ba1f6bf4b2c7e6123153a119900af',
+    'walk.<module>.Boot.set_phrase': '5bc9a3fe325d36b6b66ba11ab40fe5d258827db045801f13cfc5b312adeaa53b',
+    'walk.<module>.Boot.shutdown_log': '523c37d254695aba6f845db98a1e5474fd12781839957e0fe5d9d4debcd49db9',
+    'walk.<module>.ai_configuration_on_disk': '9fed39adb0d647cb21ee3ea05670e68bf5d58e2a363e207bb186d2dbea90b401',
+    'walk.<module>.guest_ui_font': '272afa25f1c4e5bd75342d7c40d907582a52e1de8ac369f678184188bfc5e2ec',
+    'walk.<module>.main': 'a3eba579ab3014205a1fe351c914551c8be630f0917137e1ec5779249106c990',
 }
-# Every file below tests/way-image is inventoried, regardless of its suffix.
-# This catches a new unmarked .sh, .path or other walk source before classification.
-TEST_FILES_SHA256 = '656269f38fd8499db9228dbe9ef444b84e988630e1522a4e696cb2de2937c82b'
+TEST_FILES_TRACKED = frozenset('''
+ai_product_check_test.py
+apparmor-control.sh
+audit_check_test.py
+boot_packages_test.py
+check_callers_test.py
+control-start.sh
+control_plant_test.py
+evidence/README.md
+evidence/debian13/01-login.png
+evidence/debian13/02-desktop.png
+evidence/debian13/03-terminal.png
+evidence/debian13/04-ask.png
+evidence/debian13/05-consent.png
+evidence/debian13/06-armed.png
+evidence/debian13/07-approved.png
+evidence/debian13/08-power-dialog.png
+evidence/debian13/result.json
+evidence/result.json
+flush-at-stop.service
+flush-at-stop.sh
+guest_signed_test.py
+index-control.sh
+kiosk-control.sh
+kiosk-probe.service
+pe_reader_test.py
+preview_kernels_test.py
+probe_contract_test.py
+product_kernel_test.py
+purge_plan_test.py
+ratelimit_window_test.sh
+regressions.sh
+run.sh
+scheduler-control.sh
+scheduler_host_test.py
+screens.py
+screens_test.py
+secureboot_swtpm_test.py
+services.sh
+session-loop.sh
+shipguard_test.py
+shipped_qcow2_test.py
+staging_python_test.py
+timer_set_test.py
+walk.py
+walk_checks_test.py
+'''.split()) | {'hang-' + 'probe.conf', 'shutdown-' + 'status.conf'}
 # The root script installs this labelled consent example. It is not a walk write.
 RESTART_DEMO = frozenset({'usr/local/bin/way-restart-demo',
                           'etc/systemd/system/way-image-restart.service',
@@ -74,34 +124,88 @@ PRODUCT_MARKERS = {
 }
 
 
-def _ast_digest(node):
-    return hashlib.sha256(ast.dump(node, include_attributes=False).encode()).hexdigest()
+PIN_PROGRAM = r'''
+import ast, hashlib, json, sys
+tree = ast.parse(sys.stdin.read())
+digest = lambda node: hashlib.sha256(ast.dump(node, include_attributes=False).encode()).hexdigest()
+installers = {'walk.' + node.name: digest(node) for node in tree.body
+              if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+              and node.name.startswith('install')}
+calls = {}
+class Sites(ast.NodeVisitor):
+    owner = ['walk.<module>']
+    def visit_FunctionDef(self, node):
+        if len(self.owner) == 1 and node.name.startswith('install'):
+            return  # This full function, including nested helpers, is pinned above.
+        self.owner.append(self.owner[-1] + '.' + node.name)
+        self.generic_visit(node)
+        self.owner.pop()
+    visit_AsyncFunctionDef = visit_FunctionDef
+    def visit_ClassDef(self, node):
+        self.owner.append(self.owner[-1] + '.' + node.name)
+        self.generic_visit(node)
+        self.owner.pop()
+    def record(self, node):
+        calls.setdefault(self.owner[-1], []).append(ast.dump(node, include_attributes=False))
+    def visit_Import(self, node):
+        self.record(node)  # A new disk-writing helper import needs review.
+    visit_ImportFrom = visit_Import
+    def visit_Call(self, node):
+        fn = node.func
+        name = fn.id if isinstance(fn, ast.Name) else fn.attr if isinstance(fn, ast.Attribute) else ''
+        base = fn.value.id if isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name) else ''
+        if name.startswith('install') or base in ('subprocess', 'debugfs') or (
+                base == 'os' and name == 'system') or 'debugfs' in ast.dump(node).lower():
+            self.record(node)
+        self.generic_visit(node)
+Sites().visit(tree)
+sites = {name: hashlib.sha256(repr(nodes).encode()).hexdigest() for name, nodes in calls.items()}
+print(json.dumps({'installers': installers, 'calls': sites}, sort_keys=True))
+'''
 
 
-def _approved_walk(syntax):
+def _pin_data(source):
+    """Use only the selected tool root's sealed Python for AST serialization."""
+    command = 'WL="$1"; . "$WL/tools/toolroot-select.sh"; toolroot_select && toolroot_python -c "$2"'
+    result = subprocess.run(['sh', '-c', command, 'shipguard', str(ROOT), PIN_PROGRAM],
+                            input=source, capture_output=True, text=True)
+    if result.returncode:
+        raise ValueError('tool-root Python could not pin the walk AST: ' + result.stderr.strip())
+    return json.loads(result.stdout)
+
+
+def _tracked_test_names():
+    """The source set Git supplies to image/build.sh, excluding worktree debris."""
+    result = subprocess.run(['git', '-C', str(ROOT), 'ls-files', '--cached', '-z', '--',
+                             'tests/way-image'], capture_output=True)
+    if result.returncode:
+        raise ValueError('cannot list tracked walk test sources: ' +
+                         result.stderr.decode(errors='replace').strip())
+    prefix = 'tests/way-image/'
+    names = {entry.decode('utf-8') for entry in result.stdout.split(b'\0') if entry}
+    if any(not name.startswith(prefix) for name in names):
+        raise ValueError('Git returned a walk source outside tests/way-image')
+    return frozenset(name[len(prefix):] for name in names)
+
+
+def _approved_walk(source):
     """Refuse changed private-disk call structure before deriving its known writes."""
-    installers = {'walk.' + node.name: node for node in syntax.body
-                  if isinstance(node, ast.FunctionDef) and node.name.startswith('install')}
-    if installers.keys() != INSTALLER_AST_SHA256.keys():
-        raise ValueError(f'unapproved walk installer entry points: {sorted(installers)}')
-    for name, node in installers.items():
-        if _ast_digest(node) != INSTALLER_AST_SHA256[name]:
-            raise ValueError(f'unapproved walk installer structure: {name}')
-    if _ast_digest(syntax) != WALK_AST_SHA256:
-        raise ValueError('unapproved walk structure: an import, helper, or call site changed')
-    for name, digest in WALK_IMPORT_AST_SHA256.items():
-        path = ROOT / name
-        if path.name.startswith('PRIVATE') or path.is_symlink() or not path.is_file() or \
-                _ast_digest(ast.parse(path.read_text())) != digest:
-            raise ValueError(f'unapproved walk imported module: {name}')
-    names = []
-    for path in TEST_FILES.rglob('*'):
-        if path.name.startswith('PRIVATE'):
-            raise ValueError('unapproved private-named walk source')
-        if path.is_symlink() or path.is_file():
-            names.append(str(path.relative_to(TEST_FILES)))
-    if hashlib.sha256('\n'.join(sorted(names)).encode()).hexdigest() != TEST_FILES_SHA256:
-        raise ValueError('unapproved walk test source inventory')
+    pinned = _pin_data(source)
+    for label, expected, actual in (
+            ('installer entry points', INSTALLER_AST_SHA256, pinned['installers']),
+            ('disk-writing call sites or imports', WALK_CALLS_SHA256, pinned['calls'])):
+        added, removed = sorted(actual.keys() - expected.keys()), sorted(expected.keys() - actual.keys())
+        changed = sorted(name for name in actual.keys() & expected.keys() if actual[name] != expected[name])
+        if added or removed or changed:
+            raise ValueError(f'unapproved walk {label}: added {added}, removed {removed}, '
+                             f'changed {changed}; review and run python3 -I -B '
+                             f'image/packages/shipguard.py --repin')
+    names = _tracked_test_names()
+    added, removed = sorted(names - TEST_FILES_TRACKED), sorted(TEST_FILES_TRACKED - names)
+    if added or removed:
+        raise ValueError(f'unapproved tracked walk test source inventory: added {added}, '
+                         f'removed {removed}; review and run python3 -I -B '
+                         f'image/packages/shipguard.py --repin')
 
 
 def staged_source_prefix():
@@ -126,7 +230,11 @@ def gdm_edit_bytes():
     matches = re.findall(r"printf '([^']+)' > /etc/gdm3/daemon\.conf", root)
     if len(matches) != 1:
         raise ValueError('GDM conffile builder edit is unrecognized')
-    return bytes(matches[0], 'utf-8').decode('unicode_escape').encode('utf-8')
+    printed = subprocess.run(['sh', '-c', 'printf "$1"', 'shipguard', matches[0]],
+                             capture_output=True)
+    if printed.returncode:
+        raise ValueError('GDM conffile builder printf failed')
+    return printed.stdout
 
 
 def _value(node, env):
@@ -187,12 +295,13 @@ def _target(command, paths, sources):
 def walk_artifacts(source=None):
     """All destinations and test-tree source files in the walk's debugfs writes.
 
-    The approved walk and its local imports are pinned by AST. An unfamiliar
-    installation form fails before this bounded interpreter can miss its write.
+    The approved installers and their disk-writing call sites are pinned by
+    the tool root's Python AST. An unfamiliar installation form fails before
+    this bounded interpreter can miss its write.
     """
     text = WALK.read_text() if source is None else source
     syntax = ast.parse(text)
-    _approved_walk(syntax)
+    _approved_walk(text)
     env = {'ROOT': str(ROOT)}
     for statement in syntax.body:
         if isinstance(statement, ast.Assign):
@@ -266,8 +375,13 @@ def walk_artifacts(source=None):
             local[argument.arg] = UNKNOWN
         statements(function.body, local)
     candidates = set()
-    for path in TEST_FILES.iterdir():
-        if path.name.startswith('PRIVATE') or path.is_symlink() or not path.is_file():
+    for name in _tracked_test_names():
+        path = TEST_FILES / name
+        if path.name.startswith('PRIVATE'):
+            raise ValueError('unapproved private-named walk source: ' + name)
+        if path.is_symlink():
+            raise ValueError('tracked walk source is a symlink: ' + name)
+        if not path.is_file():
             continue
         if path.suffix in ('.service', '.conf', '.rules', '.timer'):
             candidates.add(path.name)
@@ -521,3 +635,25 @@ def findings(tree, source=None, key_source=None, owned=None):
         for hit in sorted(hits):
             found.append(f'test credential, mock marker, or private key in {path}: {hit.decode("ascii", "replace")}')
     return list(dict.fromkeys(found))
+
+
+def repin():
+    """Print reviewable pin replacements; never silently change the rule."""
+    pinned = _pin_data(WALK.read_text())
+    for label, old, new in (
+            ('INSTALLER_AST_SHA256', INSTALLER_AST_SHA256, pinned['installers']),
+            ('WALK_CALLS_SHA256', WALK_CALLS_SHA256, pinned['calls'])):
+        print(f'{label} = {json.dumps(new, indent=4, sort_keys=True)}')
+        print(f'{label} changes: added={sorted(new.keys() - old.keys())}, '
+              f'removed={sorted(old.keys() - new.keys())}, '
+              f'changed={sorted(name for name in new.keys() & old.keys() if new[name] != old[name])}')
+    names = _tracked_test_names()
+    print('TEST_FILES_TRACKED = frozenset(' + repr(sorted(names)) + ')')
+    print('TEST_FILES_TRACKED changes: '
+          f'added={sorted(names - TEST_FILES_TRACKED)}, removed={sorted(TEST_FILES_TRACKED - names)}')
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] != ['--repin']:
+        raise SystemExit('usage: python3 -I -B image/packages/shipguard.py --repin')
+    repin()

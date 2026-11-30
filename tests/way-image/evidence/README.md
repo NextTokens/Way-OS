@@ -35,6 +35,19 @@ name to the check of run names. The walk takes more pictures, which stay in its 
   writes and reads back). No name, path or other data of the development machine or of any
   person is shown.
 
+## The first-boot setup screen
+
+`09-first-boot-setup.png` comes from a later walk, `WL_IMAGE_SETUP_SCREEN=1 sh tests/way-image/run.sh`
+(PASS, 181 s: first boot answered on the VM's screen with keys alone, returning boot, and a second
+installed copy answered on the serial console with AI and agents turned off), on 2026-11-30, at main
+`90a4831f`, of the standard image built that day from that commit on the image kernel built from
+`kernel/series`. It is the walk's picture `setup-03-done.png`, copied unchanged: the setup screen
+(`docs/interfaces/way-image.md`, "The setup screen") after the walk typed the owner's password twice
+(masked; the walk's own throwaway password), chose Yes, Yes and No, and pressed Finish setup. It is
+the screen's last frame: the root setup program stopped the screen right after taking the answers,
+so the presenter's closing message was not drawn. It shows only the synthetic account name
+`wayuser`.
+
 No picture here shows the attention screen. Today's walks read these lines on screen, but not all of
 them in each: `tests/way-image/walk.py` reads the private phrase and the four advice lines on the
 attention screen's phrase check, and the four advice lines on the approval card (not the phrase

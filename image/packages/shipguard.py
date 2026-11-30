@@ -72,6 +72,7 @@ evidence/debian13/05-consent.png
 evidence/debian13/06-armed.png
 evidence/debian13/07-approved.png
 evidence/debian13/08-power-dialog.png
+evidence/debian13/09-first-boot-setup.png
 evidence/debian13/result.json
 evidence/result.json
 firstboot_test.py

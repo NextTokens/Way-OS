@@ -61,12 +61,18 @@ try:
     setup.update(connected_daemon(bus, IBus))
     if 'user-1000.slice' not in setup['daemon_cgroup']:
         raise RuntimeError('connected IBus daemon is outside the frozen user slice')
+    engines = [engine.get_name() for engine in bus.list_engines()]
+    setup['engines'] = engines
+    if 'xkb:us::eng' not in engines:
+        raise RuntimeError('ordinary US IBus engine is not registered')
+    if not bus.set_global_engine('xkb:us::eng'):
+        raise RuntimeError('ordinary US IBus engine did not become global')
     context = bus.create_input_context('rt5-ordinary-editor')
     if context is None:
         raise RuntimeError('CreateInputContext returned no context')
     context.connect('commit-text', lambda _context, value: commits.append(value.get_text()))
-    context.set_engine('xkb:us::eng')
     context.focus_in()
+    context.set_engine('xkb:us::eng')
     # SetEngine requests activation; wait for the daemon to attach the engine
     # before the first ordinary key request is used as the positive control.
     until = time.monotonic() + 5

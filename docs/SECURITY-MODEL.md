@@ -178,7 +178,8 @@ manager, Cage and the presenter: Cage keeps its inherited copy of the channel, a
 answer, since it delivers the screen's keyboard input and draws it; a compromised Cage defeats the
 setup screen either way, as a compromised kiosk compositor defeats the trusted screens. The
 service manager's PAM session process for the unit, `(sd-pam)`, keeps the unit's original
-standard output, the channel, for the session's life; it runs only the service manager's code,
+standard output, the channel, for the session's life; it runs the service manager's code and the
+root-installed modules of the unit's PAM stack (`pam_unix`, `pam_systemd`),
 under the kiosk account, which cannot attach to it or take its descriptors (Yama ptrace scope 2,
 no capabilities). Nothing else holds the channel. Accounts and the record are made only from one complete, valid set of answers, journaled
 in two phases: an interrupted attempt's own accounts (each noted made, with its uid, its home

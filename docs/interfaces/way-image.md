@@ -645,7 +645,8 @@ something else; holding the channel adds no capability to that, and nothing is b
 The service manager holds it too: the unit has `PAMName=` (its logind session, which Cage needs
 for the seat), so the service manager forks its PAM session process, `(sd-pam)`, from the main
 process before the start runs, and that process keeps the standard output it was given, the
-channel, until the session ends. It runs only the service manager's code, under the kiosk
+channel, until the session ends. It runs the service manager's code and the root-installed
+modules of the unit's PAM stack (`pam_unix`, `pam_systemd`), under the kiosk
 account, which can neither attach to it nor take its descriptors (`kernel.yama.ptrace_scope = 2`
 in the image, and the unit has no capabilities); it is the service manager that connects the
 channel in the first place. What the static checks keep is that nothing else holds it: standard

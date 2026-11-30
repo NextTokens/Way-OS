@@ -53,13 +53,13 @@ const stateRow = new Gtk.Box({homogeneous: true}); box.append(stateRow);
 const state = new Gtk.Label({xalign: 0, css_classes: ['state']}); stateRow.append(state);
 const deadline = new Gtk.Label({xalign: 1, css_classes: ['state']}); stateRow.append(deadline);
 const body = new Gtk.Label({xalign: 0, wrap: true, css_classes: ['card']});
-const detail = new Gtk.Frame({label: 'REQUEST DETAILS · requester supplied data'});
+const detail = new Gtk.Frame({label: 'REQUEST DETAILS - requester supplied data'});
 detail.set_child(body); box.append(detail);
 const hint = new Gtk.Label({xalign: 0, css_classes: ['risk']}); box.append(hint);
 const entry = new Gtk.Entry({max_length: 32, placeholder_text: 'Type the verb noun'}); box.append(entry);
 const buttons = new Gtk.Box({spacing: 24, homogeneous: true}); lower.append(buttons);
 const deny = new Gtk.Button({label: 'DENY'}); deny.connect('clicked', () => send('DENY')); buttons.append(deny);
-const approve = new Gtk.Button({label: 'APPROVE · waiting', focusable: false});
+const approve = new Gtk.Button({label: 'APPROVE - waiting', focusable: false});
 approve.connect('clicked', () => send('APPROVE', ` ${encode(entry.get_text())}`)); buttons.append(approve);
 lower.append(new Gtk.Label({label: 'Enter and Escape always deny.', xalign: 0, css_classes: ['status']}));
 const status = new Gtk.Label({label: '', xalign: 0, height_request: 24, css_classes: ['status']}); lower.append(status);
@@ -102,7 +102,7 @@ function read() {
             entry.set_visible(Number(p[3]) >= 2);
             entry.set_text('');
             status.set_label('');
-            approve.set_label('APPROVE · waiting'); approve.remove_css_class('armed');
+            approve.set_label('APPROVE - waiting'); approve.remove_css_class('armed');
             win.present(); entry.grab_focus();
             // A frame clock acknowledgement starts the independent 600 ms timer.
             const clock = win.get_frame_clock();
@@ -117,7 +117,7 @@ function read() {
                 approve.set_sensitive(false); deny.set_sensitive(false); entry.set_sensitive(false);
             }
         } else if (p[0] === 'ARMED') {
-            approve.set_label('APPROVE · ARMED'); approve.add_css_class('armed');
+            approve.set_label('APPROVE - ARMED'); approve.add_css_class('armed');
             if (status.get_label() === 'Wait for the approval to arm') status.set_label('');
         } else if (p[0] === 'STATUS') {
             status.set_label(decode(p[3]));

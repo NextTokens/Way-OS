@@ -167,7 +167,7 @@ def card_identity(image, principal, account, uid):
     """The kernel's requester above the request-data panel (desktop/prompt/card_state.rs)."""
     assert_text_in_band(image, f'Requesting agent: Way principal #{principal}', 170, 400, 20)
     assert_text_in_band(image, f'Acts for user: {account} (UID {uid})', 195, 430, 20)
-    heading = 'REQUEST DETAILS · requester supplied data'
+    heading = 'REQUEST DETAILS - requester supplied data'
     assert max(text_score(image, heading, (80, y, 1200, y + 22), 16, 180)
                for y in range(200, 419)) >= .95, 'request-data heading missing'
     assert_text_in_band(image, 'Args: way-w1-harmless', 250, 500, 19)
@@ -1969,7 +1969,7 @@ def on_walk(boot, password, probe):
     boot.type('t')
     armed = boot.wait_noun_armed('06-armed')
     button = ImageOps.invert(armed.crop((652, 521, 1040, 576))).getchannel('G')
-    assert_text_in_band(desktop.Image.merge('RGB', (button, button, button)), 'APPROVE · ARMED', 0, 55, 21)
+    assert_text_in_band(desktop.Image.merge('RGB', (button, button, button)), 'APPROVE - ARMED', 0, 55, 21)
     try:
         assert_text_in_band(armed, refusal, 600, 670, 16)
     except AssertionError:

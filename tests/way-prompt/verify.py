@@ -62,7 +62,7 @@ def verify(run):
         who = denied if name in ('02-waiting', '02-prompt-deny') else approved_id
         assert_text_in_band(im, f"Requesting agent: Way principal #{who['principal']}", 170, 400, 20)
         assert_text_in_band(im, f"Acts for user: {account} (UID {who['acts_for']})", 195, 430, 20)
-        heading = 'REQUEST DETAILS · requester supplied data'
+        heading = 'REQUEST DETAILS - requester supplied data'
         assert max(text_score(im, heading, (80, y, 1200, y + 22), 16, 180)
                    for y in range(200, 419)) >= .95, f'{name}: request-data heading missing'
         card_state(im, name)
@@ -70,7 +70,7 @@ def verify(run):
     assert_text_in_band(images['02-prompt-deny'], 'Args: Agent-ROOT', 250, 500, 19)
     assert account != 'Agent-ROOT'
     assert_text_in_band(button_ink(images['02-waiting']),
-                        'APPROVE · waiting', 0, 220, 21)
+                        'APPROVE - waiting', 0, 220, 21)
     assert_text_in_band(images['02-prompt-deny'],
                         'Wait for the approval to arm', 510, 670, 16)
     assert_text_in_band(images['09-wrong-noun'],
@@ -83,7 +83,7 @@ def verify(run):
     else:
         raise AssertionError('status did not clear after typing again')
     assert_text_in_band(button_ink(images['05-armed']),
-                        'APPROVE · ARMED', 0, 220, 21)
+                        'APPROVE - ARMED', 0, 220, 21)
     for line in ('Risk: SYSTEM', 'Verb: service.restart', 'Args: way-w1-harmless',
                  'Reason: Restart a service requested by this session'):
         assert_text_in_band(prompt, line, 250, 500, 19)

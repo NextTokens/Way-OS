@@ -348,7 +348,8 @@ def debian_tree(kind='standard'):
     files['etc/issue'] = b'WayLinux \\n \\l\n'
     files['etc/issue.distrib'] = b'Debian GNU/Linux 13 \\n \\l\n'
     files['etc/ld.so.conf.d/x86_64-linux-gnu.conf'] = b'/usr/lib/x86_64-linux-gnu\n'
-    files['etc/gdm3/daemon.conf'] = b'[daemon]\nWaylandEnable=true\n'
+    files['etc/gdm3/daemon.conf'] = (b'[daemon]\nAutomaticLoginEnable=false\n'
+                                    b'DefaultSession=gnome.desktop\nWaylandEnable=true\nXorgEnable=false\n')
     # And the three dpkg records as remove-on-upgrade on Debian 13, as image/debian/conffile-removals
     # names them with their packages: never installed, absent from a fresh root.
     conffiles = {'libc6': f' /etc/ld.so.conf.d/x86_64-linux-gnu.conf '
@@ -948,18 +949,18 @@ def debian_cases(work):
         code, text = run_check(image, 'standard', manifest_path, 'debian')
         result(f'Debian N2: {name} is refused', code == 1 and expected in text, text[-500:])
         image.unlink()
-    # N2: a configuration file of a package absent: refused, unless image/debian/conffile-edits
-    # names its exact path (the fixture's gdm3 daemon.conf).
-    for name, path, refused in (('a configuration file absent', 'etc/ld.so.conf.d/x86_64-linux-gnu.conf', True),
-                                ('a listed configuration file absent', 'etc/gdm3/daemon.conf', False)):
+    # N2 rejects an ordinary missing conffile; the shipment rule also requires
+    # the builder's one listed GDM edit to be present with its exact bytes.
+    for name, path, expected in (
+            ('a configuration file absent', 'etc/ld.so.conf.d/x86_64-linux-gnu.conf',
+             'files packages installed are missing'),
+            ('the builder-edited configuration file absent', 'etc/gdm3/daemon.conf',
+             'shipment: edited Debian conffile missing')):
         root = {key: value for key, value in files.items() if key != path}
         image = layout_disk(work, 'debian-case', root, boot)
         code, text = run_check(image, 'standard', manifest_path, 'debian')
-        if refused:
-            result(f'Debian N2: {name} is refused', code == 1 and 'files packages installed are missing' in text
-                   and path in text, text[-400:])
-        else:
-            result(f'Debian N2: {name} (image/debian/conffile-edits) is accepted', code == 0, text[-400:])
+        result(f'Debian N2: {name} is refused', code == 1 and expected in text and path in text,
+               text[-400:])
         image.unlink()
     # N4: the disk is the tracked layout's, byte for byte.
     image = disk(work, 'debian-old-layout', files, None, root_megabytes=GUEST_TREE_ROOT_MEGABYTES)

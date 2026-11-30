@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Host ext4 disk controls for the finished image's test-content refusal."""
 import importlib.util
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -95,6 +96,9 @@ def main():
     with tempfile.TemporaryDirectory(dir=scratch) as temporary:
         work = Path(temporary)
         assert shipguard is check.shipguard
+        extension = 'usr/share/gnome-shell/extensions/way-desktop@waylinux/extension.js'
+        assert hashlib.sha256((ROOT / 'desktop/extension/extension.js').read_bytes()).hexdigest() == \
+            shipguard.PRODUCT_MARKERS[extension][1]
         clean = {'usr/local/bin/way-restart-demo': b'consent demonstration\n',
                  'etc/systemd/system/way-image-restart.service': b'consent demonstration\n',
                  'etc/systemd/system/way-seats-restart@.service': b'consent demonstration\n'}
@@ -142,6 +146,26 @@ def main():
         for name, files in probes:
             findings = judged(disk(work, dict(clean, **files)), work)
             assert findings, f'{name} passed'
+            assert len(findings) == len(set(findings)), (name, findings)
+        assert shipguard.staged_source_prefix() == 'src'
+        manifest = (b'format=1\n' + b'0' * 64 + b'  '
+                    + shipguard.staged_source_prefix().encode() + b'/services/broker/provider_mock.c\n')
+        assert not judged(disk(work, dict(clean, **{'etc/way/image-manifest': manifest})), work), \
+            'the current builder manifest was refused'
+        assert judged(disk(work, dict(clean, **{'etc/way/image-manifest': manifest + manifest})), work), \
+            'a duplicate source-list marker passed'
+        gdm = 'etc/gdm3/daemon.conf'
+        gdm_status = (b'Package: gdm3\nStatus: install ok installed\nConffiles:\n '
+                      b'/etc/gdm3/daemon.conf ' + b'0' * 32 + b'\n\n')
+        good_gdm = {'var/lib/dpkg/status': gdm_status, gdm: shipguard.gdm_edit_bytes()}
+        assert not judged(disk(work, dict(clean, **good_gdm)), work), 'builder GDM edit was refused'
+        bad_gdm = dict(good_gdm, **{gdm: b'AI MOCK\nkey_name = fixture\n'})
+        assert any('edited Debian conffile' in finding
+                   for finding in judged(disk(work, dict(clean, **bad_gdm)), work))
+        forged_status = b'Package: sample\nDescription: prose\n /usr/bin/way-helper\n\n'
+        assert judged(disk(work, dict(clean, **{'var/lib/dpkg/status': forged_status,
+                                                'usr/bin/way-helper': b'AI MOCK'})), work), \
+            'a non-Conffiles status line hid a marker'
         for source_file, target in (
                 ('tests/way-image/kiosk-probe.service', 'etc/systemd/system/renamed-kiosk.service'),
                 ('tests/way-image/flush-at-stop.sh', 'usr/lib/way-test/renamed-flush'),
@@ -149,8 +173,17 @@ def main():
             data = (ROOT / source_file).read_bytes()
             findings = judged(disk(work, dict(clean, **{target: data})), work)
             assert any('private walk source bytes' in item for item in findings), (target, findings)
-        # Valid source changes are discovered regardless of suffix, folder or installer name.
+        # Any new install shape must fail closed before the bounded interpreter
+        # can overlook a write; source suffixes and call syntax are irrelevant.
         source = shipguard.WALK.read_text()
+        def refused_walk(changed, label):
+            try:
+                shipguard.private_walk_paths(changed)
+            except ValueError as error:
+                assert 'unapproved walk' in str(error), (label, error)
+            else:
+                raise AssertionError(f'{label} escaped the structural control')
+
         prefix = '_'.join(('HANG', 'PROBE'))
         anchor = (f'install_dropin(debugfs, volume, {prefix}_SOURCE, '
                   f'{prefix}_DIR, {prefix}_DROPIN)')
@@ -162,30 +195,36 @@ def main():
                            f"NEW_DROPIN = '{destination}'\n")
             changed = declaration + source.replace(anchor, anchor + '\n            '
                                                    'install_dropin(debugfs, volume, NEW_SOURCE, NEW_DIR, NEW_DROPIN)', 1)
-            assert destination.lstrip('/') in shipguard.private_walk_paths(changed)
+            refused_walk(changed, f'new {suffix} drop-in')
         changed = source + "\ndef install_third_probe(debugfs, volume):\n    subprocess.run([str(debugfs), '-w', '-R', f'write {ROOT / \"tests/way-prompt/new-probe.py\"} /usr/lib/way-prompt/third-probe.py', volume])\n"
-        assert 'usr/lib/way-prompt/third-probe.py' in shipguard.private_walk_paths(changed)
+        refused_walk(changed, 'third installer')
+        insert = "        for command in commands:\n            subprocess.run([str(debugfs), '-w', '-R', command, volume], check=True, capture_output=True)"
+        mutations = {
+            'argv variable': "argv = [str(debugfs), '-w', '-R', f'write {ROOT / \"tests/way-image/zz-probe.sh\"} /etc/profile.d/zz-probe.sh', volume]\n        subprocess.run(argv)",
+            'nested helper': "def put(command):\n            subprocess.run([str(debugfs), '-w', '-R', command, volume])\n        put(f'write {ROOT / \"tests/way-image/zz-probe.path\"} /etc/systemd/system/zz-probe.path')",
+            'debugfs command file': "commands_file = work / 'commands.txt'\n        commands_file.write_text(f'write {ROOT / \"tests/way-image/zz-probe.path\"} /etc/systemd/system/zz-probe.path\\n')\n        subprocess.run([str(debugfs), '-w', '-f', str(commands_file), volume])",
+            'check_call': "subprocess.check_call([str(debugfs), '-w', '-R', f'write {ROOT / \"tests/way-image/zz-probe.sh\"} /etc/profile.d/zz-probe.sh', volume])",
+        }
+        for label, snippet in mutations.items():
+            changed = source.replace(insert, '        ' + snippet + '\n' + insert, 1)
+            assert changed != source, label
+            refused_walk(changed, label)
         prefix = '_'.join(('SHUTDOWN', 'STATUS'))
         changed = source.replace(f'{prefix}_DROPIN = {prefix}_DIR +',
                                  f'{prefix}_DROPIN = dynamic_target() +', 1)
-        try:
-            shipguard.private_walk_paths(changed)
-        except ValueError as error:
-            assert 'unresolved private walk' in str(error), error
-        else:
-            raise AssertionError('unresolved walk target passed')
+        refused_walk(changed, 'dynamic target')
         keys = shipguard.KEYS.read_text().replace('keys/project.key', 'keys/new.key keys/project.key', 1)
         assert 'new.key' in shipguard.private_key_names(keys)
         candidates = work / 'candidates'
         candidates.mkdir()
-        (candidates / 'new-probe.service').write_text('[Unit]\nDescription=Test-only probe\n')
+        (candidates / 'new-probe.path').write_text('[Path]\nPathExists=/run/probe\n')
         original = shipguard.TEST_FILES
         shipguard.TEST_FILES = candidates
         try:
             try:
                 shipguard.private_walk_paths()
             except ValueError as error:
-                assert 'unclassified test-only walk source' in str(error), error
+                assert 'unapproved walk test source inventory' in str(error), error
             else:
                 raise AssertionError('new test-only source escaped the self-control')
         finally:

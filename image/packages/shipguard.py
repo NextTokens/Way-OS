@@ -20,6 +20,30 @@ WALK = ROOT / 'tests/way-image/walk.py'
 KEYS = ROOT / 'image/secureboot/keys.sh'
 TEST_FILES = ROOT / 'tests/way-image'
 UNKNOWN = '<dynamic>'
+# The only walk entry points authorized to install onto its private disk.
+# Their AST and the complete walk AST are pinned: a new helper, call form,
+# import, or installer must be reviewed before an image can pass this rule.
+WALK_AST_SHA256 = '838368e9d489b6903085a4750287d9ff7ea5349bf9cb1af71020bba81d8a133f'
+INSTALLER_AST_SHA256 = {
+    'walk.install_kiosk_probe': 'aea1e54c774a49af07bbdfe48406875b5d153863fd150ee58bde3f508ecce253',
+    'walk.install': '3a33351d67ca37dfa8469faf6ef4d577b4609805d98644cfa94e12f7fce70098',
+    'walk.install_dropin': '92d4bba4fba6200d281461e05894337481d1e234716ddce2e4fc7ca8ce4aaf1a',
+    'walk.install_flush_at_stop': '8f225c263f730ac73face390e74e08c8481a825cba9d3ea2314f814c9b2aa1f0',
+    'walk.install_with_kiosk_probe': '06142bf1f5bfa6769767a7afd871ceb22841f3809d40973b57073b3eaa950f0e',
+}
+# Direct in-repo Python imports of walk.py. A changed import statement changes
+# WALK_AST_SHA256; a changed imported module changes its own AST pin here.
+WALK_IMPORT_AST_SHA256 = {
+    'tools/toolroot_path.py': '5d0d52bdca4c0705c5dbc7d6293978be29324e3b1f879f6c534318e70de98b45',
+    'tests/way-desktop/drive.py': '655f9ff52cece6f1817bb1fa0d8a5044ed09e1e6b0adbfd2b4540dd10b4e5755',
+    'tests/way-sak/phrase_image.py': '8d5d3c190319737a0e189388211a12b07aaedcc86f319ab44fa4aaad7d17b0f9',
+    'image/reproducible.py': 'ff04a0e7117adfc208bc0ea3ad102ff1711721625d85ff56fe56b1318842d5fa',
+    'tools/readback.py': 'cbd44d9f3f9db07867d4feda59b8b82e2e4e339fcdfa46603ee0c7abbe8e8c22',
+    'tests/way-image/screens.py': '39c9c41f632efacd2d81d5178ba688027486ccb7827ccf0816868c16dcd80ad2',
+}
+# Every file below tests/way-image is inventoried, regardless of its suffix.
+# This catches a new unmarked .sh, .path or other walk source before classification.
+TEST_FILES_SHA256 = '656269f38fd8499db9228dbe9ef444b84e988630e1522a4e696cb2de2937c82b'
 # The root script installs this labelled consent example. It is not a walk write.
 RESTART_DEMO = frozenset({'usr/local/bin/way-restart-demo',
                           'etc/systemd/system/way-image-restart.service',
@@ -43,8 +67,66 @@ PRODUCT_MARKERS = {
     'usr/share/mime/mime.cache':
         ('MIME cache PEM signature text', 'ed8ef79b20be2a6e57f806843c9ba11bd8c56d22ec952133ebd971f548df980e',
          (b'private PEM key',)),
+    'etc/way/image-manifest':
+        ('previously built preview source-list record',
+         '1c60666b8cc4d1b6f83722c0483d96e5e4be53a8586bc923f0835f3cbb80d54a',
+         (b'provider_mock',)),
 }
-MANIFEST_MOCK_LINE = re.compile(rb'(?m)^[0-9a-f]{64}  (?:ask-src/)?services/broker/provider_mock\.c$')
+
+
+def _ast_digest(node):
+    return hashlib.sha256(ast.dump(node, include_attributes=False).encode()).hexdigest()
+
+
+def _approved_walk(syntax):
+    """Refuse changed private-disk call structure before deriving its known writes."""
+    installers = {'walk.' + node.name: node for node in syntax.body
+                  if isinstance(node, ast.FunctionDef) and node.name.startswith('install')}
+    if installers.keys() != INSTALLER_AST_SHA256.keys():
+        raise ValueError(f'unapproved walk installer entry points: {sorted(installers)}')
+    for name, node in installers.items():
+        if _ast_digest(node) != INSTALLER_AST_SHA256[name]:
+            raise ValueError(f'unapproved walk installer structure: {name}')
+    if _ast_digest(syntax) != WALK_AST_SHA256:
+        raise ValueError('unapproved walk structure: an import, helper, or call site changed')
+    for name, digest in WALK_IMPORT_AST_SHA256.items():
+        path = ROOT / name
+        if path.name.startswith('PRIVATE') or path.is_symlink() or not path.is_file() or \
+                _ast_digest(ast.parse(path.read_text())) != digest:
+            raise ValueError(f'unapproved walk imported module: {name}')
+    names = []
+    for path in TEST_FILES.rglob('*'):
+        if path.name.startswith('PRIVATE'):
+            raise ValueError('unapproved private-named walk source')
+        if path.is_symlink() or path.is_file():
+            names.append(str(path.relative_to(TEST_FILES)))
+    if hashlib.sha256('\n'.join(sorted(names)).encode()).hexdigest() != TEST_FILES_SHA256:
+        raise ValueError('unapproved walk test source inventory')
+
+
+def staged_source_prefix():
+    """The source-list prefix actually copied into and hashed by image/build.sh."""
+    build = (ROOT / 'image/build.sh').read_text()
+    stages = re.findall(r'git ls-files -z services\b.{0,800}?xargs -0 cp --parents -t "\$PAYLOAD/([a-z0-9-]+)"',
+                        build, re.S)
+    files = re.findall(r"(?m)^build_files='([^']+)'$", build)
+    if len(stages) != 1 or len(files) != 1 or stages[0] not in files[0].split() or \
+            build.count('find packages $build_files -type f | LC_ALL=C sort | xargs sha256sum') != 1:
+        raise ValueError('builder source-list staging rule is unrecognized')
+    return stages[0]
+
+
+def gdm_edit_bytes():
+    """The exact conffile edit written by the Debian root builder."""
+    edits = [line.split()[0] for line in (ROOT / 'image/debian/conffile-edits').read_text().splitlines()
+             if line and not line.startswith('#')]
+    if edits != ['/etc/gdm3/daemon.conf']:
+        raise ValueError('unreviewed Debian conffile edit')
+    root = (ROOT / 'image/debian/root.sh').read_text()
+    matches = re.findall(r"printf '([^']+)' > /etc/gdm3/daemon\.conf", root)
+    if len(matches) != 1:
+        raise ValueError('GDM conffile builder edit is unrecognized')
+    return bytes(matches[0], 'utf-8').decode('unicode_escape').encode('utf-8')
 
 
 def _value(node, env):
@@ -105,11 +187,12 @@ def _target(command, paths, sources):
 def walk_artifacts(source=None):
     """All destinations and test-tree source files in the walk's debugfs writes.
 
-    Every installer is inspected, not a fixed list of functions or suffixes.
-    Unresolved write destinations fail the build instead of shrinking coverage.
+    The approved walk and its local imports are pinned by AST. An unfamiliar
+    installation form fails before this bounded interpreter can miss its write.
     """
     text = WALK.read_text() if source is None else source
     syntax = ast.parse(text)
+    _approved_walk(syntax)
     env = {'ROOT': str(ROOT)}
     for statement in syntax.body:
         if isinstance(statement, ast.Assign):
@@ -333,9 +416,12 @@ def _owned(tree):
                 _, separator, name = line.partition('  ')
                 if separator:
                     owned.add(canonical(name))
-    for line in tree.text('var/lib/dpkg/status').splitlines():
-        if line.startswith(' /'):
-            owned.add(canonical(line.split()[0]))
+    for block in tree.text('var/lib/dpkg/status').split('\n\n'):
+        conffiles = re.search(r'^Conffiles:\n((?: .*\n?)*)', block, re.M)
+        for line in conffiles[1].splitlines() if conffiles else ():
+            fields = line.split()
+            if len(fields) >= 2 and fields[0].startswith('/'):
+                owned.add(canonical(fields[0]))
     return owned
 
 
@@ -352,6 +438,12 @@ def findings(tree, source=None, key_source=None, owned=None):
     owned = _owned(tree) if owned is None else owned
     found = []
     system = tree.system
+    gdm = 'etc/gdm3/daemon.conf'
+    if gdm in owned:
+        if gdm not in tree.files:
+            found.append(f'edited Debian conffile missing: {gdm}')
+        elif tree.read(gdm) != gdm_edit_bytes():
+            found.append(f'edited Debian conffile differs from builder: {gdm}')
     for path in sorted(targets | {'etc/way/setup'}):
         direct = _lookup(system, path)
         try:
@@ -420,9 +512,12 @@ def findings(tree, source=None, key_source=None, owned=None):
         if exception and fingerprint == exception[1]:
             hits.difference_update(exception[2])
         if manifest is not None and len(manifest) <= 1024 * 1024:
-            matched = MANIFEST_MOCK_LINE.findall(manifest)
+            prefix = re.escape(staged_source_prefix().encode())
+            current_line = re.compile(rb'(?m)^[0-9a-f]{64}  ' + prefix
+                                      + rb'/services/broker/provider_mock\.c$')
+            matched = current_line.findall(manifest)
             if len(matched) == 1 and manifest.count(b'provider_mock') == 1:
                 hits.discard(b'provider_mock')
         for hit in sorted(hits):
             found.append(f'test credential, mock marker, or private key in {path}: {hit.decode("ascii", "replace")}')
-    return found
+    return list(dict.fromkeys(found))

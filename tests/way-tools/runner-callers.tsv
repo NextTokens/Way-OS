@@ -67,6 +67,7 @@ tests/way-redteam5/drive.py	1	own-evidence	a display walk: its run folder found 
 tests/way-release/guest_step_test.py	2	fixture	host case of the release step tools: a stand-in runner
 tests/way-reprobuild/image_kernel.py	1	fixture	host case: the runner must refuse a kernel built on this machine
 tests/way-reprobuild/kernel_boot_test.py	15	fixture	host case: the runner must refuse a kernel built on this machine
+tests/way-reprobuild/kernel_layer_test.py	1	fixture	host case: a recording run-instance.sh stand-in prepares the layer; no guest boots
 tests/way-reprobuild/selftest.py	1	mention	reads the runner's text
 tests/way-sak/drive.py	1	own-evidence	a display walk: its run folder found by a token of its own, screenshots and results judged
 tests/way-secureboot/build-probes.sh	1	own-evidence	one guest line in this run's output, and digests and signatures of the run its PASS line names

@@ -16,10 +16,16 @@ loop over a pipe standing for the serial console and a real UNIX socket, the con
 (SO_PEERCRED, the pidfd SO_PEERPIDFD pins, the unit's main process), the reply file, the request
 bounds, the marker, the record's atomic write, the folders' modes and removal. Eight-plus
 mutation controls: copies of the source with one rule broken each must fail the cases.
-Each service runs in a session of its own and is ended with its whole group (SIGTERM, then
-SIGKILL), whatever its case did (a mutant's cases stop at their first failed check); a mutant's
-cases have a hard bound (MUTANT_SECONDS); a SIGTERM ends the test through the same path; and the
-test fails if any process whose program or working folder is under its folder is left.
+Each service runs in a session of its own; the test is a child subreaper, and its cleanup ends
+each service's group, then every descendant (found by parent chain, signalled through a pidfd:
+SIGTERM, then SIGKILL), whatever its case did (a mutant's cases stop at their first failed check).
+A mutant's cases have a hard bound (MUTANT_SECONDS). SIGTERM and SIGINT end the test through the
+cleanup, which they cannot interrupt; the handlers, alarm and mask are restored. The test fails if
+any process whose program or working folder is under its folder is left (such a process is not a
+descendant, so it is reported, never signalled).
+
+    python3 tests/way-image/firstboot_test.py --cleanup-probe FOLDER term|stranger
+        the cleanup in a process of its own, for the test's controls.
 
 Stood in (recording scripts under the fixture's bin/): id, useradd, userdel, chpasswd, chage,
 usermod, stty, systemctl and plymouth; this test process connects as the screen. What they
@@ -30,9 +36,12 @@ that Cage and gjs draw it on VT 1 under the kiosk account, that the folders' own
 way-prompt (chown runs only in the product build, as root), and that the presenter (gjs, absent
 on the host) behaves as its static rules here say.
 """
+from contextlib import contextmanager
+import ctypes
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import signal
 import socket
@@ -65,15 +74,20 @@ class MutantTimeout(BaseException):
     """A mutant's run of the cases outlasted MUTANT_SECONDS (raised by its alarm)."""
 
 
-# Every service process this test starts (Run), each in a session and process group of its own, so
-# it and whatever it starts (the stand-in tools) can be ended together. A case that stops at a
-# failed check (a mutant's first one ends its run of the cases) never reaches its run's end():
-# without this, a mutant service left waiting on its listening socket outlived the test.
+# Every service process this test starts (Run), each in a session and process group of its own. A
+# case that stops at a failed check (a mutant's first one ends its run of the cases) never reaches
+# its run's end(): without the cleanup below, a mutant service left waiting on its listening socket
+# outlived the test. The test is also a child subreaper (main): whatever a service starts that
+# leaves its group (setsid) and its folder is reparented to this test, never to the user manager,
+# so the cleanup finds every descendant by its parent chain and ends it through a pidfd. A process
+# that is not a descendant is never signalled; one in the run's folder is reported, and the test
+# fails.
 RUNS = []
-# The grace a service group has after SIGTERM before SIGKILL, and after SIGKILL before it is called
+# The grace a descendant has after SIGTERM before SIGKILL, and after SIGKILL before it is called
 # left over; the bound on one mutant's run of the cases (all 24 together take 2 to 4 minutes).
 GRACE = 2
 MUTANT_SECONDS = 300
+STOPS = (signal.SIGTERM, signal.SIGINT)
 
 
 LEDGER = Ledger()
@@ -259,13 +273,16 @@ class Run:
         env.update(extra or {})
         self.process = subprocess.Popen([str(binary), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, env=env, cwd=fixture.root, start_new_session=True)
-        RUNS.append(self)
+        RUNS.append(self.process)
         self.out, self.err, self.cursor = bytearray(), bytearray(), 0
         for stream, sink in ((self.process.stdout, self.out), (self.process.stderr, self.err)):
             threading.Thread(target=self.pump, args=(stream, sink), daemon=True).start()
 
     @staticmethod
     def pump(stream, sink):
+        # Only the main thread takes the stop signals and a mutant's alarm, so holding them off
+        # there (shielded) holds them off for the whole process.
+        signal.pthread_sigmask(signal.SIG_BLOCK, {*STOPS, signal.SIGALRM})
         while chunk := stream.read1(4096):
             sink.extend(chunk)
 
@@ -299,31 +316,168 @@ class Run:
             return None
 
 
-def reap(process):
-    """End a service's whole process group (its own session): SIGTERM, then SIGKILL after GRACE.
-    True when nothing of the group is left."""
-    for sig in (signal.SIGTERM, signal.SIGKILL):
+def subreaper():
+    """This process becomes its descendants' reaper: an orphan among them is reparented here."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
+        raise OSError(ctypes.get_errno(), 'PR_SET_CHILD_SUBREAPER')
+
+
+def descendants():
+    """{pid: state} of every process whose parent chain reaches this one (zombies included)."""
+    parent, state = {}, {}
+    for entry in os.listdir('/proc'):
+        if not entry.isdigit():
+            continue
         try:
-            os.killpg(process.pid, sig)
-        except ProcessLookupError:
-            process.poll()
-            return True
-        deadline = time.monotonic() + GRACE
-        while time.monotonic() < deadline:
-            process.poll()  # the leader's own exit, collected (a zombie still counts as in the group)
+            with open(f'/proc/{entry}/stat') as stat_file:
+                text = stat_file.read()
+        except OSError:
+            continue
+        fields = text[text.rindex(')') + 2:].split()
+        parent[int(entry)], state[int(entry)] = int(fields[1]), fields[0]
+    found, frontier = {}, [os.getpid()]
+    while frontier:
+        here = frontier.pop()
+        for pid, ppid in parent.items():
+            if ppid == here and pid not in found:
+                found[pid] = state[pid]
+                frontier.append(pid)
+    return found
+
+
+def collect(tree):
+    """Wait for this process's own children among the zombies (an adopted orphan has no Popen)."""
+    for pid, state in tree.items():
+        if state in 'ZX':
             try:
-                os.killpg(process.pid, 0)
-            except ProcessLookupError:
+                os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                pass
+
+
+def end_descendants():
+    """End every descendant: SIGTERM, then SIGKILL after GRACE, each sent through a pidfd opened
+    first and used only if its pid is a descendant still after the opening (a pid reused by another
+    process is never signalled). Repeated until none is left, since reparenting is not at once.
+    True when none is left."""
+    for sig, seconds in ((signal.SIGTERM, GRACE), (signal.SIGKILL, 2 * GRACE)):
+        sent = set()
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            tree = descendants()
+            collect(tree)
+            if not tree:
                 return True
+            fds = {}
+            for pid, state in tree.items():
+                if state not in 'ZX' and pid not in sent:
+                    try:
+                        fds[pid] = os.pidfd_open(pid)
+                    except OSError:
+                        pass
+            mine = descendants()
+            for pid, fd in fds.items():
+                try:
+                    if pid in mine and mine[pid] not in 'ZX':
+                        signal.pidfd_send_signal(fd, sig)
+                        sent.add(pid)
+                except ProcessLookupError:
+                    pass
+                finally:
+                    os.close(fd)
             time.sleep(.02)
-    return False
+    collect(descendants())
+    return not descendants()
+
+
+def group_term(process):
+    """SIGTERM to a service's whole group, only while its leader is not yet waited for (until then
+    its pid, the group's id, cannot have been given to another process)."""
+    if process.returncode is None:
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+
+def reap(process):
+    """A service: its group first, then every descendant of this process. True when none is left."""
+    group_term(process)
+    ended = end_descendants()
+    process.poll()
+    return ended
 
 
 def reap_runs(since=0):
-    """Every service started since RUNS[since], ended with its group, whatever state its case left it in."""
-    for run in RUNS[since:]:
-        reap(run.process)
+    """Every service started since RUNS[since], with its group, then every descendant."""
+    for process in RUNS[since:]:
+        group_term(process)
+    ended = end_descendants()
+    for process in RUNS[since:]:
+        process.poll()
     del RUNS[since:]
+    return ended
+
+
+@contextmanager
+def shielded():
+    """SIGTERM and SIGINT held off (pending) while cleanup runs; delivered once it is done."""
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, set(STOPS))
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+
+
+def stop(signum, _frame):
+    sys.exit(128 + signum)
+
+
+@contextmanager
+def stop_signals():
+    """SIGTERM and SIGINT end the test through its finally paths (exit 128 + the signal); the
+    handlers they had are restored afterwards."""
+    previous = {sig: signal.signal(sig, stop) for sig in STOPS}
+    try:
+        yield
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
+def mutant_alarm(_signum, _frame):
+    raise MutantTimeout()
+
+
+@contextmanager
+def mutant_bound(seconds):
+    """A hard bound on one mutant's run of the cases (MutantTimeout); the SIGALRM handler and any
+    alarm that was pending (less the time spent here) are restored afterwards."""
+    previous = signal.signal(signal.SIGALRM, mutant_alarm)
+    pending = signal.alarm(seconds)
+    began = time.monotonic()
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+        if pending:
+            signal.alarm(max(1, pending - int(time.monotonic() - began)))
+
+
+def cleanup(work, hook=None):
+    """The test's end, shielded from SIGTERM and SIGINT: every service and descendant ended, then
+    the run's folder checked (never killed: what is left there is not this test's). Returns (every
+    descendant ended, the processes left in the folder)."""
+    with shielded():
+        if hook:
+            hook('started')
+        ended = reap_runs()
+        left = leftovers(work)
+        if hook:
+            hook('ended')
+    return ended, left
 
 
 def leftovers(work):
@@ -1256,7 +1410,8 @@ def run_cases(binary, work, first=None):
                 check(False, f'{case.__name__}: {type(error).__name__}: {error}')
     finally:
         BINARY.pop()
-        reap_runs(since)
+        with shielded():
+            reap_runs(since)
 
 
 def mutation_controls(work):
@@ -1274,19 +1429,17 @@ def mutation_controls(work):
         kept, LEDGER = LEDGER, Ledger(quiet=True)
         timed_out = False
         since = len(RUNS)
-        previous = signal.signal(signal.SIGALRM, mutant_alarm)
-        signal.alarm(MUTANT_SECONDS)
         try:
-            if built:
-                run_cases(place / 'way-firstboot-test', place, first)
+            with mutant_bound(MUTANT_SECONDS):
+                if built:
+                    run_cases(place / 'way-firstboot-test', place, first)
         except Caught:
             pass
         except MutantTimeout:
             timed_out = True
         finally:
-            signal.alarm(0)
-            signal.signal(signal.SIGALRM, previous)
-            reap_runs(since)
+            with shielded():
+                reap_runs(since)
             mutant, LEDGER = LEDGER, kept
         left = leftovers(place)
         check(not left, f'control: {name}: no process of the mutant is left after its cases'
@@ -1296,15 +1449,19 @@ def mutation_controls(work):
 
 
 def reaping_controls(work):
-    """The cleanup's own controls: a group whose leader left a child running is ended whole, and
-    a process left in this run's folder outside any group is what the self-check finds."""
+    """The cleanup's own controls: a group whose leader left a child running is ended whole; a
+    process left in this run's folder is what the self-check finds; a child that calls setsid(),
+    leaves the folder and runs a program outside it is still ended; a SIGTERM during the cleanup
+    waits for it; the handlers and a pending alarm are restored; and a process in the folder that
+    is not a descendant is not signalled but reported."""
     place = work / 'reaping'
     place.mkdir()
-    group = subprocess.Popen(['/bin/sh', '-c', 'sleep 300 & exec sleep 300'], cwd=place, start_new_session=True)
+    group = subprocess.Popen(['/bin/sh', '-c', 'sleep 300 & exec sleep 300'], cwd=place, start_new_session=True,
+                             **QUIET)
     time.sleep(.3)
     ended = reap(group)
     check(ended and not leftovers(place), 'control: a service group whose leader started a child is ended whole')
-    stray = subprocess.Popen(['sleep', '300'], cwd=place)
+    stray = subprocess.Popen(['sleep', '300'], cwd=place, **QUIET)
     try:
         found = leftovers(place)
         check(any(line.split()[0] == str(stray.pid) for line in found),
@@ -1312,10 +1469,167 @@ def reaping_controls(work):
     finally:
         stray.kill()
         stray.wait()
+    escapee = start_escapee(place)
+    fd = os.pidfd_open(escapee)
+    try:
+        unseen = not any(line.split()[0] == str(escapee) for line in leftovers(place))
+        alive = not exited(fd)
+        with shielded():
+            ended = end_descendants()
+        check(unseen and alive and ended and exited(fd),
+              'control: a child that calls setsid(), leaves the folder and runs a program outside it is '
+              f'ended (the folder scan alone does not see it: {unseen}; it ran: {alive})')
+    finally:
+        os.close(fd)
+    restore_control()
+    term_control(work)
+    stranger_control(work)
 
 
-def mutant_alarm(_signum, _frame):
-    raise MutantTimeout()
+QUIET = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL}
+ESCAPE = """import os, sys
+pid = os.fork()
+if pid == 0:
+    os.setsid()
+    os.chdir('/')
+    os.execv(sys.argv[2], [sys.argv[2], '300'])
+with open(sys.argv[1] + '.new', 'w') as out:
+    out.write(str(pid))
+os.rename(sys.argv[1] + '.new', sys.argv[1])
+"""
+
+
+def start_escapee(place):
+    """A child that forks: the grandchild calls setsid(), goes to / and runs sleep (outside the
+    folder); the child ends at once, so the grandchild is an orphan. Its pid."""
+    record = place / 'escapee'
+    record.unlink(missing_ok=True)
+    subprocess.run([sys.executable, '-I', '-c', ESCAPE, str(record), shutil.which('sleep')], cwd=place,
+                   check=True, timeout=20, **QUIET)
+    return int(record.read_text())
+
+
+def exited(fd):
+    return bool(select.select([fd], [], [], 0)[0])
+
+
+def wait_file(path, seconds=30):
+    deadline = time.monotonic() + seconds
+    while not path.exists():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(.01)
+    return True
+
+
+def restore_control():
+    """The bound and the shields put back what they found: handlers, a pending alarm (less the
+    time spent), the signal mask; also when the bound fires."""
+    sentinel = lambda _signum, _frame: None  # noqa: E731
+    saved = {sig: signal.signal(sig, sentinel) for sig in (*STOPS, signal.SIGALRM)}
+    fired = False
+    try:
+        signal.alarm(1000)
+        with stop_signals():
+            with shielded():
+                pass
+        with mutant_bound(5):
+            pass
+        try:
+            with mutant_bound(1):
+                time.sleep(3)
+        except MutantTimeout:
+            fired = True
+        pending = signal.alarm(0)
+        blocked = signal.pthread_sigmask(signal.SIG_BLOCK, set())
+        restored = all(signal.getsignal(sig) is sentinel for sig in saved)
+    finally:
+        signal.alarm(0)
+        for sig, handler in saved.items():
+            signal.signal(sig, handler)
+    check(restored and fired and 990 <= pending <= 1000 and not set(STOPS) & blocked,
+          'control: the stop handlers, the alarm handler, a pending alarm and the signal mask are '
+          f'restored, also after the bound fired (bound fired: {fired}; pending alarm {pending} s of 1000)')
+
+
+def probe_command(place, mode):
+    return [sys.executable, '-I', '-B', str(Path(__file__).resolve()), '--cleanup-probe', str(place), mode]
+
+
+def term_control(work):
+    """A SIGTERM that arrives during the cleanup waits for it: every descendant (a service group
+    and a setsid escapee) is ended, then the test exits 143."""
+    place = work / 'cleanup-term'
+    place.mkdir()
+    with open(place / 'probe.log', 'w') as log:
+        probe = subprocess.Popen(probe_command(place, 'term'), stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+    fds = []
+    try:
+        pids = [int(pid) for pid in (place / 'pids').read_text().split()] if wait_file(place / 'pids') else []
+        fds = [os.pidfd_open(pid) for pid in pids]
+        began = wait_file(place / 'cleaning')
+        probe.send_signal(signal.SIGTERM)
+        probe.wait(60)
+        out = (place / 'probe.log').read_text()
+        check(began and len(pids) >= 3 and probe.returncode == 143 and (place / 'cleaned').exists()
+              and all(exited(fd) for fd in fds),
+              'control: a SIGTERM during the cleanup waits for it: every descendant ended, then exit 143 '
+              f'(exit {probe.returncode}, {len(pids)} descendants, {sum(exited(fd) for fd in fds)} ended)'
+              + ('' if probe.returncode == 143 else f': {out[-500:]}'))
+    finally:
+        for fd in fds:
+            os.close(fd)
+        if probe.poll() is None:
+            probe.kill()
+            probe.wait()
+
+
+def stranger_control(work):
+    """A process in the run's folder that is not a descendant (here: this test's child, in the
+    folder of a probe that runs the cleanup) is not signalled, and is reported: the probe fails
+    and names it."""
+    place = work / 'cleanup-stranger'
+    place.mkdir()
+    stranger = subprocess.Popen([shutil.which('sleep'), '300'], cwd=place, **QUIET)
+    try:
+        with open(place / 'probe.log', 'w') as log:
+            subprocess.run(probe_command(place, 'stranger'), stdin=subprocess.DEVNULL, stdout=log, stderr=log, timeout=60)
+        out = (place / 'probe.log').read_text()
+        named = re.search(rf'^probe: ended=True left=.*\b{stranger.pid} cwd ', out, re.M) is not None
+        check(named and stranger.poll() is None,
+              'control: a process in the run\'s folder that is not a descendant is not signalled, and is reported '
+              f'(named: {named}; still running: {stranger.poll() is None})')
+    finally:
+        stranger.kill()
+        stranger.wait()
+
+
+def cleanup_probe(folder, mode):
+    """--cleanup-probe FOLDER term|stranger: the cleanup in a process of its own, with a service
+    group and a setsid escapee as its descendants. term: the cleanup's start waits 1.5 s (shielded)
+    for a SIGTERM. Prints what the cleanup found; exits 0 when all ended and nothing was left."""
+    subreaper()
+
+    def hook(stage):
+        (folder / ('cleaning' if stage == 'started' else 'cleaned')).write_text('')
+        if stage == 'started' and mode == 'term':
+            time.sleep(1.5)
+
+    with stop_signals():
+        try:
+            RUNS.append(subprocess.Popen(['/bin/sh', '-c', 'sleep 300 & exec sleep 300'], cwd=folder,
+                                         start_new_session=True, **QUIET))
+            start_escapee(folder)
+            deadline = time.monotonic() + 10
+            while len([1 for state in descendants().values() if state not in 'ZX']) < 3 and time.monotonic() < deadline:
+                time.sleep(.01)
+            live = [str(pid) for pid, state in descendants().items() if state not in 'ZX']
+            (folder / 'pids.new').write_text(' '.join(live))
+            os.rename(folder / 'pids.new', folder / 'pids')
+        finally:
+            ended, left = cleanup(folder, hook)
+    print(f'probe: ended={ended} left={left}', flush=True)
+    return 0 if ended and not left else 1
 
 
 STATIC_MUTATIONS = (
@@ -1430,6 +1744,8 @@ def static_checks(builds, js=None, unit=None):
 
 
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == '--cleanup-probe':
+        return cleanup_probe(Path(sys.argv[2]), sys.argv[3])
     if len(sys.argv) > 2:
         print(__doc__)
         return 2
@@ -1437,25 +1753,22 @@ def main():
     scratch.mkdir(parents=True, exist_ok=True)
     work = Path(sys.argv[1]) if len(sys.argv) == 2 else Path(tempfile.mkdtemp(prefix='fbt-', dir=scratch))
     work.mkdir(parents=True, exist_ok=True)
-    # A SIGTERM (a suite's timeout) ends the test through its finally path, which ends every service.
-    signal.signal(signal.SIGTERM, lambda _signum, _frame: sys.exit(143))
-    try:
-        builds = build(work)
-        run_cases(builds['test'], work)
-        static_checks(builds)
-        static_controls(builds)
-        mutation_controls(work)
-        reaping_controls(work)
-    finally:
-        reap_runs()
-        left = leftovers(work)
-        for line in left:  # ended here too, so a failed self-check leaves nothing behind either
-            try:
-                os.kill(int(line.split()[0]), signal.SIGKILL)
-            except OSError:
-                pass
+    # Every descendant is this test's to end, also one that leaves its group and folder; a SIGTERM or
+    # SIGINT (a suite's timeout) ends the test through the cleanup, which it cannot interrupt.
+    subreaper()
+    with stop_signals():
+        try:
+            builds = build(work)
+            run_cases(builds['test'], work)
+            static_checks(builds)
+            static_controls(builds)
+            mutation_controls(work)
+            reaping_controls(work)
+        finally:
+            ended, left = cleanup(work)
+    check(ended, 'self-check: every descendant of the test is ended')
     check(not left, 'self-check: no process whose program or working folder is under this run\'s folder '
-          'is left after the test' + (f' (left: {left})' if left else ''))
+          'is left after the test' + (f' (left, not this test\'s, so not signalled: {left})' if left else ''))
     print(f'firstboot_test: {len(LEDGER.passed)} checks passed, {len(LEDGER.failed)} failed (work: {work})')
     if not LEDGER.failed and len(sys.argv) == 1:
         shutil.rmtree(work)

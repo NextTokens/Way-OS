@@ -85,7 +85,7 @@ tests/way-tools/long-record.sh	1	fixture	a control of the runner's own verdict (
 tests/way-tools/poweroff-warning.sh	1	fixture	a control of the runner's own verdict (tests/way-tools/run.sh): expects its refusal or reason
 tests/way-tools/real-warning.sh	1	fixture	a control of the runner's own verdict (tests/way-tools/run.sh): expects its refusal or reason
 tests/way-tools/run.sh	19	fixture	the runners' host tests and the helper's, on stand-ins
-tests/way-tools/runner-reruns-exclusions.tsv	11	mention	source-specific dynamic path exclusions name runner paths as data; runs neither
+tests/way-tools/runner-reruns-exclusions.tsv	29	mention	source-specific dynamic path exclusions name runner paths as data; runs neither
 tests/way-tools/runner-reruns-paths.txt	2	mention	the checked closure manifest names runner paths as data; runs neither
 tests/way-tools/runner-reruns.py	2	mention	the checked change-to-suite map names the runners as data; runs neither
 tests/way-tools/runner_reruns_test.py	11	mention	constructs and asserts runner-path mutation fixtures as data; runs no guest runner

@@ -1445,8 +1445,10 @@ def shim_cc(root, here):
     """The physical path of the cc shim toolroot-jail.py made for this root and folder, when it
     verifies; '' otherwise."""
     import importlib.util
+    from pathlib import Path
     try:
-        spec = importlib.util.spec_from_file_location('toolroot_jail_shims', os.path.join(here, 'toolroot-jail.py'))
+        # The jail beside this file (here is this file's folder), named as the runner-reruns map reads it.
+        spec = importlib.util.spec_from_file_location('toolroot_jail_shims', Path(__file__).with_name('toolroot-jail.py'))
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         shims = mod.shims_verified(os.path.realpath(root), here)

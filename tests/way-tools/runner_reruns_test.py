@@ -111,6 +111,16 @@ def main():
     mapped = reruns.mapping(tree, check=True)
     assert mapped['tools/instance/run-instance.sh'] == frozenset(suites)
     assert mapped[missing] == frozenset({'way-store'})
+    required_inputs = {
+        'tools/kernel-log.allow', 'tools/instance/base.sh', 'tools/copy-stream.py',
+        'tools/copy-stream.sh', 'tools/guest/handover.c', 'tools/guest/init',
+        'tools/mk-initramfs.sh', 'tools/instance/mk-modules.sh', 'tools/kernel-out.sh',
+        'tools/readback.py', 'tools/toolroot-path.sh', 'tools/instance/guest/way-payload',
+        'tools/instance/debian/image.env', 'tools/toolroot-select.sh',
+        'tools/instance/screenshot.sh', 'tools/kernel-builder.sh',
+        'tools/kernel-guest-verify.sh',
+    }
+    assert required_inputs <= mapped.keys(), required_inputs - mapped.keys()
     checks += 1
 
     with tempfile.TemporaryDirectory(prefix='runner-range-', dir=scratch) as folder:

@@ -17,8 +17,9 @@ loop over a pipe standing for the serial console and a real UNIX socket, the con
 bounds, the marker, the record's atomic write, the folders' modes and removal. Eight-plus
 mutation controls: copies of the source with one rule broken each must fail the cases.
 Each service runs in a session of its own; the test is a child subreaper, and its cleanup ends
-each service's group, then every descendant (found by parent chain, signalled through a pidfd:
-SIGTERM, then SIGKILL), whatever its case did (a mutant's cases stop at their first failed check).
+each service's leader (through a pidfd, while its Popen, the only thing that waits for it, has not),
+then every descendant (found by parent chain, signalled through a pidfd: SIGTERM, then SIGKILL),
+whatever its case did (a mutant's cases stop at their first failed check).
 A mutant's cases have a hard bound (MUTANT_SECONDS). SIGTERM and SIGINT end the test through the
 cleanup, which they cannot interrupt; the handlers, alarm and mask are restored. The test fails if
 any process whose program or working folder is under its folder is left (such a process is not a
@@ -83,6 +84,10 @@ class MutantTimeout(BaseException):
 # that is not a descendant is never signalled; one in the run's folder is reported, and the test
 # fails.
 RUNS = []
+# Every child this test keeps a Popen of, by pid: only that Popen waits for it (collect hands such a
+# zombie to its poll()), so a Popen whose returncode is None is a child not yet waited for, whose
+# pid no other process can have.
+TRACKED = {}
 # The grace a descendant has after SIGTERM before SIGKILL, and after SIGKILL before it is called
 # left over; the bound on one mutant's run of the cases (all 24 together take 2 to 4 minutes).
 GRACE = 2
@@ -271,18 +276,22 @@ class Run:
         if kill:
             env['WAY_FIRSTBOOT_TEST_KILL'] = kill
         env.update(extra or {})
-        self.process = subprocess.Popen([str(binary), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                        stderr=subprocess.PIPE, env=env, cwd=fixture.root, start_new_session=True)
+        self.process = track(subprocess.Popen([str(binary), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                              stderr=subprocess.PIPE, env=env, cwd=fixture.root, start_new_session=True))
         RUNS.append(self.process)
         self.out, self.err, self.cursor = bytearray(), bytearray(), 0
-        for stream, sink in ((self.process.stdout, self.out), (self.process.stderr, self.err)):
-            threading.Thread(target=self.pump, args=(stream, sink), daemon=True).start()
+        # Only the main thread takes the stop signals and a mutant's alarm, so holding them off
+        # there (shielded) holds them off for the whole process: the pumps start with them blocked
+        # (a new thread takes its starter's mask), and the main thread's mask is put back.
+        previous = signal.pthread_sigmask(signal.SIG_BLOCK, {*STOPS, signal.SIGALRM})
+        try:
+            for stream, sink in ((self.process.stdout, self.out), (self.process.stderr, self.err)):
+                threading.Thread(target=self.pump, args=(stream, sink), daemon=True).start()
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
     @staticmethod
     def pump(stream, sink):
-        # Only the main thread takes the stop signals and a mutant's alarm, so holding them off
-        # there (shielded) holds them off for the whole process.
-        signal.pthread_sigmask(signal.SIG_BLOCK, {*STOPS, signal.SIGALRM})
         while chunk := stream.read1(4096):
             sink.extend(chunk)
 
@@ -316,6 +325,12 @@ class Run:
             return None
 
 
+def track(process):
+    """Keep `process` (a Popen): from now on only it waits for its child."""
+    TRACKED[process.pid] = process
+    return process
+
+
 def subreaper():
     """This process becomes its descendants' reaper: an orphan among them is reparented here."""
     libc = ctypes.CDLL(None, use_errno=True)
@@ -347,13 +362,19 @@ def descendants():
 
 
 def collect(tree):
-    """Wait for this process's own children among the zombies (an adopted orphan has no Popen)."""
+    """Wait for this process's own children among the zombies: a tracked one through its Popen
+    (its returncode is set as it is waited for), an adopted orphan (which has none) directly."""
     for pid, state in tree.items():
-        if state in 'ZX':
-            try:
-                os.waitpid(pid, os.WNOHANG)
-            except ChildProcessError:
-                pass
+        if state not in 'ZX':
+            continue
+        process = TRACKED.get(pid)
+        if process is not None and process.returncode is None:
+            process.poll()
+            continue
+        try:
+            os.waitpid(pid, os.WNOHANG)
+        except ChildProcessError:
+            pass
 
 
 def end_descendants():
@@ -392,17 +413,26 @@ def end_descendants():
 
 
 def group_term(process):
-    """SIGTERM to a service's whole group, only while its leader is not yet waited for (until then
-    its pid, the group's id, cannot have been given to another process)."""
-    if process.returncode is None:
-        try:
-            os.killpg(process.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+    """SIGTERM to a service's leader, through a pidfd and only while its Popen has not waited for it
+    (so its pid is still its own: only that Popen waits for it); the rest of its group are this
+    test's descendants, which end_descendants ends. Never a signal to a bare pid or group id."""
+    if process.returncode is not None:
+        return
+    try:
+        fd = os.pidfd_open(process.pid)
+    except ProcessLookupError:
+        return
+    try:
+        if process.returncode is None:
+            signal.pidfd_send_signal(fd, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    finally:
+        os.close(fd)
 
 
 def reap(process):
-    """A service: its group first, then every descendant of this process. True when none is left."""
+    """A service: its leader first, then every descendant of this process. True when none is left."""
     group_term(process)
     ended = end_descendants()
     process.poll()
@@ -410,7 +440,7 @@ def reap(process):
 
 
 def reap_runs(since=0):
-    """Every service started since RUNS[since], with its group, then every descendant."""
+    """Every service started since RUNS[since], its leader first, then every descendant."""
     for process in RUNS[since:]:
         group_term(process)
     ended = end_descendants()
@@ -452,18 +482,26 @@ def mutant_alarm(_signum, _frame):
 
 @contextmanager
 def mutant_bound(seconds):
-    """A hard bound on one mutant's run of the cases (MutantTimeout); the SIGALRM handler and any
-    alarm that was pending (less the time spent here) are restored afterwards."""
+    """A hard bound on one mutant's run of the cases (MutantTimeout); the SIGALRM handler and the
+    timer that was running (its remaining time less the time spent here, and its interval) are
+    restored afterwards."""
     previous = signal.signal(signal.SIGALRM, mutant_alarm)
-    pending = signal.alarm(seconds)
+    earlier = signal.setitimer(signal.ITIMER_REAL, seconds)
     began = time.monotonic()
     try:
         yield
     finally:
-        signal.alarm(0)
+        signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
-        if pending:
-            signal.alarm(max(1, pending - int(time.monotonic() - began)))
+        resume(earlier, began)
+
+
+def resume(earlier, began):
+    """The real-time timer `earlier` (setitimer's (delay, interval)) as it would stand now: its
+    delay less the time since `began` (at once, if that has passed), its interval kept."""
+    delay, interval = earlier
+    if delay:
+        signal.setitimer(signal.ITIMER_REAL, max(delay - (time.monotonic() - began), 1e-6), interval)
 
 
 def cleanup(work, hook=None):
@@ -1456,12 +1494,12 @@ def reaping_controls(work):
     is not a descendant is not signalled but reported."""
     place = work / 'reaping'
     place.mkdir()
-    group = subprocess.Popen(['/bin/sh', '-c', 'sleep 300 & exec sleep 300'], cwd=place, start_new_session=True,
-                             **QUIET)
+    group = track(subprocess.Popen(['/bin/sh', '-c', 'sleep 300 & exec sleep 300'], cwd=place,
+                                   start_new_session=True, **QUIET))
     time.sleep(.3)
     ended = reap(group)
     check(ended and not leftovers(place), 'control: a service group whose leader started a child is ended whole')
-    stray = subprocess.Popen(['sleep', '300'], cwd=place, **QUIET)
+    stray = track(subprocess.Popen(['sleep', '300'], cwd=place, **QUIET))
     try:
         found = leftovers(place)
         check(any(line.split()[0] == str(stray.pid) for line in found),
@@ -1481,7 +1519,9 @@ def reaping_controls(work):
               f'ended (the folder scan alone does not see it: {unseen}; it ran: {alive})')
     finally:
         os.close(fd)
-    restore_control()
+    outer_timer_control()
+    pump_mask_control(work)
+    stale_leader_control(work)
     term_control(work)
     stranger_control(work)
 
@@ -1523,13 +1563,17 @@ def wait_file(path, seconds=30):
 
 
 def restore_control():
-    """The bound and the shields put back what they found: handlers, a pending alarm (less the
-    time spent), the signal mask; also when the bound fires."""
+    """The bound and the shields put back what they found: handlers, a running timer (less the time
+    spent), the signal mask; also when the bound fires. This control too: the timer that ran before
+    it runs on afterwards."""
+    earlier = signal.setitimer(signal.ITIMER_REAL, 0)
+    began = time.monotonic()
     sentinel = lambda _signum, _frame: None  # noqa: E731
     saved = {sig: signal.signal(sig, sentinel) for sig in (*STOPS, signal.SIGALRM)}
     fired = False
     try:
-        signal.alarm(1000)
+        signal.setitimer(signal.ITIMER_REAL, 1000)
+        set_at = time.monotonic()
         with stop_signals():
             with shielded():
                 pass
@@ -1540,16 +1584,92 @@ def restore_control():
                 time.sleep(3)
         except MutantTimeout:
             fired = True
-        pending = signal.alarm(0)
+        pending = signal.getitimer(signal.ITIMER_REAL)[0]
+        expected = 1000 - (time.monotonic() - set_at)
         blocked = signal.pthread_sigmask(signal.SIG_BLOCK, set())
         restored = all(signal.getsignal(sig) is sentinel for sig in saved)
     finally:
-        signal.alarm(0)
+        signal.setitimer(signal.ITIMER_REAL, 0)
         for sig, handler in saved.items():
             signal.signal(sig, handler)
-    check(restored and fired and 990 <= pending <= 1000 and not set(STOPS) & blocked,
-          'control: the stop handlers, the alarm handler, a pending alarm and the signal mask are '
-          f'restored, also after the bound fired (bound fired: {fired}; pending alarm {pending} s of 1000)')
+        resume(earlier, began)
+    check(restored and fired and abs(pending - expected) < .1 and not set(STOPS) & blocked,
+          'control: the stop handlers, the alarm handler, a running timer (to within 0.1 s of its '
+          'remaining time) and the signal mask are restored, also after the bound fired '
+          f'(bound fired: {fired}; timer {pending:.2f} s, expected {expected:.2f} s)')
+
+
+def outer_timer_control():
+    """A timer running before the restore control still runs after it, less the time it took."""
+    sentinel = lambda _signum, _frame: None  # noqa: E731
+    previous = signal.signal(signal.SIGALRM, sentinel)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 40)
+        set_at = time.monotonic()
+        restore_control()
+        pending = signal.getitimer(signal.ITIMER_REAL)[0]
+        expected = 40 - (time.monotonic() - set_at)
+        handler = signal.getsignal(signal.SIGALRM)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+    check(abs(pending - expected) < .1 and handler is sentinel,
+          f'control: a 40 s timer running before the restore control runs on after it ({pending:.2f} s left, '
+          f'expected {expected:.2f} s) with its handler')
+
+
+def pump_mask_control(work):
+    """A Run's output pumps start with the stop signals and the alarm blocked (no window), and the
+    main thread's mask is as it was."""
+    seen = []
+    real = Run.pump
+
+    def pump(stream, sink):
+        seen.append(signal.pthread_sigmask(signal.SIG_BLOCK, set()))
+        real(stream, sink)
+    Run.pump = staticmethod(pump)
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, set())
+    try:
+        run = Run('/bin/true', Fixture(work, 'pump-mask'))
+        run.end()
+        deadline = time.monotonic() + 5
+        while len(seen) < 2 and time.monotonic() < deadline:
+            time.sleep(.01)
+    finally:
+        Run.pump = staticmethod(real)
+    after = signal.pthread_sigmask(signal.SIG_BLOCK, set())
+    wanted = {*STOPS, signal.SIGALRM}
+    check(len(seen) == 2 and all(wanted <= mask for mask in seen) and after == before,
+          'control: a run\'s output pumps hold the stop signals and the alarm blocked from their first step, '
+          'and the main thread\'s mask is unchanged')
+
+
+def stale_leader_control(work):
+    """A tracked service leader that the cleanup's zombie collection waits for is marked waited for at
+    once (its returncode set), and nothing is sent to its pid or group id afterwards, which by then
+    may be another process's."""
+    place = work / 'stale-leader'
+    place.mkdir()
+    leader = track(subprocess.Popen(['/bin/true'], cwd=place, start_new_session=True, **QUIET))
+    deadline = time.monotonic() + 10
+    while descendants().get(leader.pid) != 'Z' and time.monotonic() < deadline:
+        time.sleep(.01)
+    zombie = descendants().get(leader.pid) == 'Z'
+    sent = []
+    real_send, real_killpg, real_kill = signal.pidfd_send_signal, os.killpg, os.kill
+    signal.pidfd_send_signal = lambda *args: sent.append(('pidfd_send_signal', *args))
+    os.killpg = lambda *args: sent.append(('killpg', *args))
+    os.kill = lambda *args: sent.append(('kill', *args))
+    try:
+        collect(descendants())
+        marked = leader.returncode is not None
+        group_term(leader)
+        reap(leader)
+    finally:
+        signal.pidfd_send_signal, os.killpg, os.kill = real_send, real_killpg, real_kill
+    check(zombie and marked and not sent,
+          'control: a tracked leader the zombie collection waits for is marked waited for at once, and '
+          f'no signal then goes to its pid or group id (a zombie first: {zombie}; marked: {marked}; sent: {sent})')
 
 
 def probe_command(place, mode):
@@ -1562,7 +1682,7 @@ def term_control(work):
     place = work / 'cleanup-term'
     place.mkdir()
     with open(place / 'probe.log', 'w') as log:
-        probe = subprocess.Popen(probe_command(place, 'term'), stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        probe = track(subprocess.Popen(probe_command(place, 'term'), stdin=subprocess.DEVNULL, stdout=log, stderr=log))
     fds = []
     try:
         pids = [int(pid) for pid in (place / 'pids').read_text().split()] if wait_file(place / 'pids') else []
@@ -1590,7 +1710,7 @@ def stranger_control(work):
     and names it."""
     place = work / 'cleanup-stranger'
     place.mkdir()
-    stranger = subprocess.Popen([shutil.which('sleep'), '300'], cwd=place, **QUIET)
+    stranger = track(subprocess.Popen([shutil.which('sleep'), '300'], cwd=place, **QUIET))
     try:
         with open(place / 'probe.log', 'w') as log:
             subprocess.run(probe_command(place, 'stranger'), stdin=subprocess.DEVNULL, stdout=log, stderr=log, timeout=60)
@@ -1617,8 +1737,8 @@ def cleanup_probe(folder, mode):
 
     with stop_signals():
         try:
-            RUNS.append(subprocess.Popen(['/bin/sh', '-c', 'sleep 300 & exec sleep 300'], cwd=folder,
-                                         start_new_session=True, **QUIET))
+            RUNS.append(track(subprocess.Popen(['/bin/sh', '-c', 'sleep 300 & exec sleep 300'], cwd=folder,
+                                               start_new_session=True, **QUIET)))
             start_escapee(folder)
             deadline = time.monotonic() + 10
             while len([1 for state in descendants().values() if state not in 'ZX']) < 3 and time.monotonic() < deadline:

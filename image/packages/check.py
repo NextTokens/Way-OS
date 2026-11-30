@@ -73,7 +73,8 @@ agentic/ is staged, it holds exactly the runtime files of services/agentic that 
 names (services/agentic/image.sh stages that list), by the same rule. When the tracked files
 cannot be listed, or none is listed, the check fails. It reads the first bytes of each file only: it does not look inside a tar,
 a compressed file or a script.
-The staged third-party notice index must match the tracked Debian index byte for byte.
+The staged third-party notice index must match the Debian index blob at the outer commit
+named by the staged manifest, byte for byte.
 
 The comparison of a program's compiler records shows which toolchain made the file, not where it
 was made: the place is shown by the record the guest step writes (/etc/way/guest-built).
@@ -301,12 +302,24 @@ def staged_compiled(folder):
     tracked one that is missing there, or a missing or changed third-party notice index."""
     root = Path(folder)
     found = staged_members(root, 'extension', tracked_extension(), 'desktop/extension')
+    manifest = root / 'manifest'
+    staged_commit = None
+    if manifest.is_file() and not manifest.is_symlink() and manifest.stat().st_size <= 1024 * 1024:
+        lines = manifest.read_bytes().splitlines()
+        commits = [line for line in lines if line.startswith(b'outer_commit=')]
+        if len(commits) == 1:
+            match = re.fullmatch(rb'outer_commit=([0-9a-f]{40})', commits[0])
+            if match:
+                staged_commit = match[1].decode('ascii')
+    if staged_commit is None:
+        found.append(('manifest', 'the staged manifest names no one outer commit'))
     notice_name = 'guest/THIRD-PARTY-NOTICES.tsv'
     notice = root / notice_name
     if not notice.is_file() or notice.is_symlink():
         found.append((notice_name, 'the tracked notice index is not staged'))
-    else:
-        committed = subprocess.run(['git', 'show', 'HEAD:image/debian/THIRD-PARTY-NOTICES.tsv'],
+    elif staged_commit is not None:
+        committed = subprocess.run(['git', 'show',
+                                    staged_commit + ':image/debian/THIRD-PARTY-NOTICES.tsv'],
                                    cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                    check=False)
         if committed.returncode != 0:
@@ -1098,7 +1111,7 @@ def main():
             sys.exit(1)
         print('way-packages: PASS the staged payload: no file begins as an ELF object or an object '
               'archive, no link or special file, the extension holds its tracked files only; '
-              'the notice index matches its committed file')
+              'the notice index matches the payload\'s outer commit')
         return
     if argv[:1] == ['--base']:
         if argv[1:2] != ['debian']:

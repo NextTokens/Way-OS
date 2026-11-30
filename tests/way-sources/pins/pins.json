@@ -1,0 +1,9 @@
+{
+  "image/debian/boot-packages.txt": "0ca5fdaf481ab3e998fae4e7e73c45e435be0c765f69b574e83f5a594bfc3a06",
+  "image/packages/debian/own.list": "a9a031c33a88176523e8c523dcbd8e8a60ae55c6c08232467c60fc512b5f0e0c",
+  "image/packages/debian/preview.list": "e3f7bd6160884f04ff0846451566affc7f82030077566925dc7a6cde1826c371",
+  "tests/way-sources/pins/SOURCES-INDEX.tsv": "712b526beaa24e87a7f425413b3739cf28aeb448a0e54755f31e3f94a63b8a4e",
+  "tests/way-sources/pins/installed.tsv": "b9a762923b09786db809208bf1904fc52cdaa984f3b788e83450fdb3a88b6f91",
+  "tests/way-sources/pins/notices.tar.zst": "f5412412e0bb95b0709f84a88be3246a3d241159a35e828d68e669529ba0fb26",
+  "tools/instance/debian/archive-pins": "01d5a5252489bf0ecd8dc1264f526f687dd55ee497290e7569dc4c32b1a05076"
+}

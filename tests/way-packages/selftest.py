@@ -709,6 +709,7 @@ def payload_cases(work):
     an object archive, a link, and any member of the extension that is not one of its tracked
     files is refused."""
     tracked = image_check.tracked_extension()
+    outer = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
 
     def staged(name, change, env=None):
         folder = work / f'payload-{name}'
@@ -718,6 +719,7 @@ def payload_cases(work):
         (folder / 'kernel').mkdir()
         (folder / 'kernel/bzImage').write_bytes(b'MZ' + b'\0' * 62)
         (folder / 'guest').mkdir()
+        (folder / 'manifest').write_text(f'format=1\nouter_commit={outer}\n')
         shutil.copyfile(ROOT / 'image/debian/THIRD-PARTY-NOTICES.tsv',
                         folder / 'guest/THIRD-PARTY-NOTICES.tsv')
         for member in tracked:
@@ -739,6 +741,10 @@ def payload_cases(work):
                         lambda folder: (folder / 'guest/THIRD-PARTY-NOTICES.tsv').write_bytes(b'changed\n'))
     result('staging: a changed third-party notice index is refused',
            code == 1 and 'the staged notice index differs from the committed file' in text, text)
+    code, text = staged('bad-outer',
+                        lambda folder: (folder / 'manifest').write_text('outer_commit=invalid\n'))
+    result('staging: a manifest without one valid outer commit is refused',
+           code == 1 and 'the staged manifest names no one outer commit' in text, text)
 
     # A dirty working-tree index that was staged by the builder must not stand
     # in for the file sealed by the outer commit.
@@ -750,9 +756,11 @@ def payload_cases(work):
     subprocess.run(['git', '-C', str(repo), 'add', 'image/debian/THIRD-PARTY-NOTICES.tsv'], check=True)
     subprocess.run(['git', '-C', str(repo), '-c', 'user.name=fixture',
                     '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'seal notice'], check=True)
+    sealed_commit = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip()
     committed_index.write_bytes(b'changed in working tree\n')
     dirty_stage = work / 'dirty-notice-stage'
     (dirty_stage / 'guest').mkdir(parents=True)
+    (dirty_stage / 'manifest').write_text(f'format=1\nouter_commit={sealed_commit}\n')
     (dirty_stage / 'guest/THIRD-PARTY-NOTICES.tsv').write_bytes(committed_index.read_bytes())
     with mock.patch.object(image_check, 'ROOT', repo), \
             mock.patch.object(image_check, 'tracked_extension', return_value=set()):
@@ -761,6 +769,22 @@ def payload_cases(work):
            ('guest/THIRD-PARTY-NOTICES.tsv',
             'the staged notice index differs from the committed file') in findings,
            str(findings))
+
+    # The agentic recipe rechecks a payload made before HEAD moved. Its
+    # manifest still names the commit that supplied the staged notice bytes.
+    subprocess.run(['git', '-C', str(repo), 'add', 'image/debian/THIRD-PARTY-NOTICES.tsv'], check=True)
+    subprocess.run(['git', '-C', str(repo), '-c', 'user.name=fixture',
+                    '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'move head'], check=True)
+    (dirty_stage / 'guest/THIRD-PARTY-NOTICES.tsv').write_bytes(
+        subprocess.check_output(['git', '-C', str(repo), 'show',
+                                 sealed_commit + ':image/debian/THIRD-PARTY-NOTICES.tsv']))
+    (dirty_stage / 'agentic').mkdir()
+    with mock.patch.object(image_check, 'ROOT', repo), \
+            mock.patch.object(image_check, 'tracked_extension', return_value=set()), \
+            mock.patch.object(image_check, 'agentic_members', return_value=set()):
+        findings = image_check.staged_compiled(dirty_stage)
+    result('staging: an agentic payload from its manifest commit passes after HEAD moves',
+           not findings, str(findings))
 
     def pyc(folder):
         (folder / 'extension/helper.py').write_text('print(1)\n')

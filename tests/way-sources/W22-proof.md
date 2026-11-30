@@ -62,7 +62,8 @@ The earlier image predates the builder's notice installation. The tracked
 Its 880 lines contain a header, 812 installed-package rows, and 67 source-only
 rows from the pinned closure. The Debian builder stages these exact bytes and installs them at the
 path named above. The staging check refuses a missing or changed copy. The
-staging comparison reads the outer commit's blob (`git show HEAD:...`), so a
+staging comparison reads the outer commit named by the payload manifest's blob
+(`git show <outer_commit>:...`), so a
 dirty working-tree copy cannot stand in for committed bytes. The
 source verifier compares the installed bytes to the tracked file's digest in
 the signed project archive and the copy in the signed notices tar, then checks
@@ -105,3 +106,19 @@ The pinned inputs give 67 source-only pairs, including the guest-built rustc
 source `1.85.1+dfsg1-1+deb13u1`. The earlier index omitted that row and failed
 `R4 notice index set`; the corrected index passes this host check. A changed
 package list or archive pin requires a fresh offline bundle and fixture update.
+The host check also regenerates the brand and base-files copyright text from
+the current `brand/brand.conf` and `brand.copyright_text`, including the image
+version. An identity or licence edit fails with a named refresh instruction.
+After a package-list, archive-pin, or brand change, build a fresh offline bundle
+and image root tar, then refresh the tracked fixtures in one command:
+
+```sh
+toolroot_python tests/way-sources/pinned_notice_check.py --refresh BUNDLE ROOT.tar.gz
+```
+
+The command verifies the bundle's asset digests and archive pins, derives the
+installed package record and notice rows from the image root and bundle,
+updates the fixture members and their digest pins, and prints changed digests.
+Review the changed files and the notice digest in `tools/publish-freeze.txt`
+when the compressed notices member changes; the normal host check must pass
+before committing the refresh. `--dry-run` prints the changes without writing.

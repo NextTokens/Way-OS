@@ -5,7 +5,14 @@ import csv
 import hashlib
 import importlib.util
 import io
+import json
+import os
 from pathlib import Path
+import re
+import sys
+import types
+from unittest import mock
+import argparse
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -18,22 +25,47 @@ PREVIEW = 'image/packages/debian/preview.list'
 OWN = 'image/packages/debian/own.list'
 ARCHIVE = 'tools/instance/debian/archive-pins'
 BOOT_PACKAGES = 'image/debian/boot-packages.txt'
+PIN_FILE = PIN_DIR + 'pins.json'
 
 # Exact signed bundle members and the image inputs from which that bundle was built.
 # A package or archive change requires a new offline bundle and a reviewed fixture update.
-PINS = {
-    INDEX: '712b526beaa24e87a7f425413b3739cf28aeb448a0e54755f31e3f94a63b8a4e',
-    INSTALLED: 'b9a762923b09786db809208bf1904fc52cdaa984f3b788e83450fdb3a88b6f91',
-    NOTICES: 'f5412412e0bb95b0709f84a88be3246a3d241159a35e828d68e669529ba0fb26',
-    PREVIEW: 'e3f7bd6160884f04ff0846451566affc7f82030077566925dc7a6cde1826c371',
-    OWN: 'a9a031c33a88176523e8c523dcbd8e8a60ae55c6c08232467c60fc512b5f0e0c',
-    ARCHIVE: '01d5a5252489bf0ecd8dc1264f526f687dd55ee497290e7569dc4c32b1a05076',
-    BOOT_PACKAGES: '0ca5fdaf481ab3e998fae4e7e73c45e435be0c765f69b574e83f5a594bfc3a06',
-}
+PINNED = (INDEX, INSTALLED, NOTICES, PREVIEW, OWN, ARCHIVE, BOOT_PACKAGES)
 
 spec = importlib.util.spec_from_file_location('w22_check_sources', ROOT / 'tools/check-sources.py')
 check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
+
+# The notice renderer needs no raster methods. Keep its svg import inert so this
+# check runs with the project tool root, whose Python has no Pillow dependency.
+with mock.patch.dict(sys.modules, {'svg': types.ModuleType('svg')}):
+    spec = importlib.util.spec_from_file_location('w22_brand', ROOT / 'brand/brand.py')
+    brand = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(brand)
+
+
+def pins():
+    values = json.loads((ROOT / PIN_FILE).read_text())
+    check.require(set(values) == set(PINNED) and
+                  all(isinstance(value, str) and check.HEX.fullmatch(value)
+                      for value in values.values()), 'W22 pinned digest file')
+    return values
+
+
+def brand_values():
+    # The tracked file, rather than a caller's optional build override, is
+    # what the host fixture promises to match.
+    with mock.patch.dict(os.environ, {'WL_HOME_URL': ''}):
+        return brand.conf(ROOT / 'brand/brand.conf', base='debian')
+
+
+def brand_notices(installed, notices, values=None):
+    values = values or brand_values()
+    for pkg, kind in (('waylinux-brand', 'brand'), ('waylinux-base-files', 'base-files')):
+        key = 'copyright/' + pkg
+        expected = brand.copyright_text(values, kind, 'debian').encode()
+        check.require(installed.get(pkg, {}).get('Version') == values['IMAGE_VERSION'] and
+                      notices.get(key) == expected,
+                      'W22 brand copyright changed: rebuild bundle and run --refresh')
 
 
 def rows(data, header, finding):
@@ -66,8 +98,8 @@ def prove(overrides=None):
     def read(rel):
         return overrides[rel] if rel in overrides else (ROOT / rel).read_bytes()
 
-    inputs = {rel: read(rel) for rel in PINS}
-    for rel, digest in PINS.items():
+    inputs = {rel: read(rel) for rel in PINNED}
+    for rel, digest in pins().items():
         check.require(hashlib.sha256(inputs[rel]).hexdigest() == digest,
                       'W22 pinned input changed: ' + rel)
 
@@ -104,6 +136,7 @@ def prove(overrides=None):
                   'W22 source index installed set')
 
     notices = check.notice_bytes(ROOT / NOTICES)
+    brand_notices(installed, notices)
     selected = {}
     for pkg in installed:
         key = 'copyright/' + pkg
@@ -118,9 +151,109 @@ def prove(overrides=None):
     return len(installed), len(extra)
 
 
+def refresh(bundle, root_tar, dry_run=False):
+    """Derive the host fixtures from a complete offline bundle and its image root."""
+    archive_pins = check.pins(ROOT / ARCHIVE)
+    fields, _assets = check.manifest(bundle, expected_pins=archive_pins)
+    selected, links = check.image_tar(root_tar)
+    items = check.stanzas(selected['var/lib/dpkg/status'], 10000)
+    installed = {item['Package']: item for item in items
+                 if item.get('Status') == 'install ok installed'}
+    check.require(len(installed) == len(items), 'W22 refresh installed packages')
+    own = listed((ROOT / OWN).read_bytes(), 'standard')
+    preview = listed((ROOT / PREVIEW).read_bytes(), 'standard')
+    check.require(set(installed) == own | preview and not own & preview,
+                  'W22 refresh package lists: rebuild image and bundle')
+    check.image_records(selected, fields, archive_pins[1], installed, own)
+
+    source_index = (bundle / 'SOURCES-INDEX.tsv').read_bytes()
+    needed, indexed_installed = {}, set()
+    index_header = ['kind', 'binary_pkg', 'binary_ver', 'source_pkg', 'source_ver',
+                    'shard', 'path', 'bytes', 'sha256']
+    for kind, pkg, version, source, source_ver, *_ in rows(
+            source_index, index_header, 'W22 refresh source index'):
+        pair = (source, source_ver)
+        needed.setdefault(pair, set()).add(kind)
+        if kind == 'installed':
+            check.require(pkg in installed and pkg not in own and
+                          version == installed[pkg]['Version'] and
+                          pair == check.source_of(installed[pkg]),
+                          'W22 refresh source index installed row')
+            indexed_installed.add(pkg)
+        else:
+            check.require(pkg == version == '-' and kind in
+                          ('Built-Using', 'Static-Built-Using', 'guest-built', 'companion'),
+                          'W22 refresh source index kind')
+    check.require(indexed_installed == set(installed) - own,
+                  'W22 refresh source index installed set')
+
+    notices_path = bundle / fields['notices']
+    notices = check.notice_bytes(notices_path)
+    brand_notices(installed, notices)
+    installed_data = ('binary_pkg\tbinary_ver\tsource_pkg\tsource_ver\n' + ''.join(
+        f'{pkg}\t{installed[pkg]["Version"]}\t{check.source_of(installed[pkg])[0]}'
+        f'\t{check.source_of(installed[pkg])[1]}\n' for pkg in sorted(installed))).encode()
+    notice_rows = ['kind\tbinary_pkg\tbinary_ver\tsource_pkg\tsource_ver\t'
+                   'copyright_path\tcopyright_sha256\n']
+    for pkg in sorted(installed):
+        source, source_ver = check.source_of(installed[pkg])
+        path = '/usr/share/doc/' + pkg + '/copyright'
+        member = check.copyright_for(pkg, selected, links)
+        check.require(notices.get('copyright/' + pkg) == member,
+                      'W22 refresh image and bundle copyright differ: ' + pkg)
+        notice_rows.append('\t'.join(('installed', pkg, installed[pkg]['Version'],
+                                      source, source_ver, path,
+                                      hashlib.sha256(member).hexdigest())) + '\n')
+    extra = sorted(pair for pair, reasons in needed.items() if 'installed' not in reasons)
+    check.require({key for key in notices if key.startswith('extra-notices/')} ==
+                  {'extra-notices/' + source + '_' + version + '/copyright'
+                   for source, version in extra}, 'W22 refresh extra notices')
+    for source, version in extra:
+        path = 'extra-notices/' + source + '_' + version + '/copyright'
+        notice_rows.append('\t'.join(('source', '-', '-', source, version, path,
+                                      hashlib.sha256(notices[path]).hexdigest())) + '\n')
+    notice_data = ''.join(notice_rows).encode()
+    check.notice_index(notice_data, installed, needed, selected, links, notices)
+
+    changed = {INDEX: source_index, INSTALLED: installed_data,
+               NOTICES: notices_path.read_bytes(), TSV: notice_data}
+    new_pins = {rel: hashlib.sha256(changed[rel] if rel in changed else
+                                   (ROOT / rel).read_bytes()).hexdigest()
+                for rel in PINNED}
+    changed[PIN_FILE] = (json.dumps(new_pins, indent=2, sort_keys=True) + '\n').encode()
+    notices_changed = (ROOT / NOTICES).read_bytes() != changed[NOTICES]
+    differing = []
+    for rel, data in changed.items():
+        path = ROOT / rel
+        old = path.read_bytes() if path.exists() else b''
+        if old == data:
+            continue
+        differing.append(rel)
+        print(f'{rel}: {hashlib.sha256(old).hexdigest()} -> '
+              f'{hashlib.sha256(data).hexdigest()}')
+        if not dry_run:
+            path.write_bytes(data)
+    if not differing:
+        print('W22 fixtures unchanged')
+    if notices_changed:
+        print('Review the notices digest in tools/publish-freeze.txt before committing.')
+    print('W22 refresh: ' + ('dry run' if dry_run else 'written') +
+          f' ({len(installed)} installed, {len(extra)} source-only)')
+
+
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--refresh', nargs=2, metavar=('BUNDLE', 'ROOT_TAR'))
+    parser.add_argument('--dry-run', action='store_true')
+    args = parser.parse_args()
+    if args.dry_run and not args.refresh:
+        parser.error('--dry-run requires --refresh')
     try:
-        installed_count, extra_count = prove()
+        if args.refresh:
+            refresh(*map(Path, args.refresh), dry_run=args.dry_run)
+        else:
+            installed_count, extra_count = prove()
+            print(f'W22 notice index: PASS {installed_count} installed, '
+                  f'{extra_count} source-only')
     except (OSError, ValueError, check.Refusal) as error:
         raise SystemExit(f'W22 notice index: FAIL {error}') from error
-    print(f'W22 notice index: PASS {installed_count} installed, {extra_count} source-only')

@@ -523,6 +523,16 @@ class SourceCases(unittest.TestCase):
 
     def test_pinned_w22_notice_index_and_input_drift(self):
         self.assertEqual(pinned_notices.prove(), (812, 67))
+        for key, changed in (('NAME', 'Renamed WayLinux'),
+                             ('HOME_URL', 'https://example.invalid/waylinux'),
+                             ('IMAGE_VERSION', '9.9.9')):
+            values = pinned_notices.brand_values()
+            values[key] = changed
+            with mock.patch.object(pinned_notices.brand, 'conf', return_value=values):
+                self.refuses('rebuild bundle and run --refresh', pinned_notices.prove)
+        with mock.patch.object(pinned_notices.brand, 'copyright_text',
+                               side_effect=lambda *_args: 'changed copyright'):
+            self.refuses('rebuild bundle and run --refresh', pinned_notices.prove)
         tsv = (ROOT / pinned_notices.TSV).read_bytes()
         missing_rustc = b''.join(line for line in tsv.splitlines(keepends=True)
                                  if not line.startswith(b'source\t-\t-\trustc\t1.85.1+dfsg1-1+deb13u1\t'))

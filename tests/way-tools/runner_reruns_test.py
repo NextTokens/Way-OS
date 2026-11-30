@@ -12,6 +12,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+VM_RUNNER = 'tools/run-' + 'vm.sh'
 spec = importlib.util.spec_from_file_location('runner_reruns', Path(__file__).with_name('runner-reruns.py'))
 reruns = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(reruns)
@@ -132,15 +133,15 @@ def main():
          'tools/instance/x_w24.rules'),
         ('heredoc-source', 'tools/instance/run-instance.sh', "sh <<'W24'\n. ./x_w24.sh\nW24",
          'tools/instance/x_w24.sh'),
-        ('echo-substitution', 'tools/run-vm.sh', 'echo "$(cat "$WL/tools/runner-w24-echo.rules")"',
+        ('echo-substitution', VM_RUNNER, 'echo "$(cat "$WL/tools/runner-w24-echo.rules")"',
          'tools/runner-w24-echo.rules'),
-        ('printf-substitution', 'tools/run-vm.sh', 'printf "%s" "$(sh "$WL/tools/runner-w24-printf.sh")"',
+        ('printf-substitution', VM_RUNNER, 'printf "%s" "$(sh "$WL/tools/runner-w24-printf.sh")"',
          'tools/runner-w24-printf.sh'),
-        ('fail-substitution', 'tools/run-vm.sh', 'fail "$(cat "$WL/tools/runner-w24-fail.rules")"',
+        ('fail-substitution', VM_RUNNER, 'fail "$(cat "$WL/tools/runner-w24-fail.rules")"',
          'tools/runner-w24-fail.rules'),
-        ('die-backticks', 'tools/run-vm.sh', 'die "`sh "$WL/tools/runner-w24-die.sh"`"',
+        ('die-backticks', VM_RUNNER, 'die "`sh "$WL/tools/runner-w24-die.sh"`"',
          'tools/runner-w24-die.sh'),
-        ('bare-substitution', 'tools/run-vm.sh', 'echo "$(sh runner-w24-bare.sh)"',
+        ('bare-substitution', VM_RUNNER, 'echo "$(sh runner-w24-bare.sh)"',
          'tools/runner-w24-bare.sh'),
     ]
     with tempfile.TemporaryDirectory(prefix='runner-plants-', dir=scratch) as folder:

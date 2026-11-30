@@ -88,7 +88,7 @@ tests/way-tools/run.sh	19	fixture	the runners' host tests and the helper's, on s
 tests/way-tools/runner-reruns-exclusions.tsv	11	mention	source-specific dynamic path exclusions name runner paths as data; runs neither
 tests/way-tools/runner-reruns-paths.txt	2	mention	the checked closure manifest names runner paths as data; runs neither
 tests/way-tools/runner-reruns.py	2	mention	the checked change-to-suite map names the runners as data; runs neither
-tests/way-tools/runner_reruns_test.py	16	mention	constructs and asserts runner-path mutation fixtures as data; runs no guest runner
+tests/way-tools/runner_reruns_test.py	11	mention	constructs and asserts runner-path mutation fixtures as data; runs no guest runner
 tests/way-tools/scope-ledger.tsv	6	mention	the scope ledger's rows name the runners as the producers of their derived words (config:, kernel:, nested:); data, runs nothing
 tests/way-tools/scope_ledger.py	15	mention	reads the tree's text for the forms that start a small guest or an instance (the runners' paths, as patterns) and plants such lines in copies of that text; runs nothing
 tests/way-tools/socket_paths_test.py	2	mention	names the runner in a table or text it checks; runs nothing

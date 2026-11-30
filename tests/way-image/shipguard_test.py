@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -202,12 +202,13 @@ def main():
         # can overlook a write; source suffixes and call syntax are irrelevant.
         source = shipguard.WALK.read_text()
         assert shipguard.private_walk_paths(source + '\nUNRELATED_TEST_NOTE = 1\n')
-        def refused_walk(changed, label):
+        def refused_walk(changed, label, structural=False):
             try:
                 shipguard.private_walk_paths(changed)
             except ValueError as error:
-                assert 'unapproved walk' in str(error) or 'unresolved private walk' in str(error), \
-                    (label, error)
+                message = str(error)
+                assert ('unapproved walk' in message if structural else
+                        'unapproved walk' in message or 'unresolved private walk' in message), (label, error)
             else:
                 raise AssertionError(f'{label} escaped the structural control')
 
@@ -246,10 +247,20 @@ def main():
                 ('subprocess module alias', '    sp = subprocess\n    sp.run([])'),
                 ('os spawn', "    os.posix_spawn('/bin/true', ['true'], {})"),
                 ('computed os system', "    getattr(os, 'sys' + 'tem')('debug' + 'fs')"),
-                ('new desktop disk helper', '    desktop.zz(disk)')):
+                ('new desktop disk helper', '    desktop.zz(disk)'),
+                ('nested desktop os system', "    desktop.os.system('debug' + 'fs -w')"),
+                ('nested desktop subprocess getattr', "    getattr(desktop.subprocess, 'run')([])"),
+                ('QMP method', '    desktop.QMP(x).zz(disk)'),
+                ('os popen', "    os.popen('debug' + 'fs -w')"),
+                ('functools partial', '    functools.partial(subprocess.run)([])'),
+                ('functools partial alias',
+                 '    run_later = functools.partial\n    run_later(subprocess.run)([])'),
+                ('readback helper', '    readback.zz(disk)'),
+                ('screens helper', '    screens.zz(disk)'),
+                ('phrase image helper', '    phrase_image.zz(disk)')):
             changed = source.replace(main_anchor, snippet + '\n' + main_anchor, 1)
             assert changed != source, label
-            refused_walk(changed, label)
+            refused_walk(changed, label, structural=True)
         keys = shipguard.KEYS.read_text().replace('keys/project.key', 'keys/new.key keys/project.key', 1)
         assert 'new.key' in shipguard.private_key_names(keys)
         tracked = shipguard._tracked_test_names
@@ -271,6 +282,19 @@ def main():
                 assert 'shipment:' in diagnostic.getvalue() and '--repin' in diagnostic.getvalue()
         finally:
             shipguard._tracked_test_names = tracked
+        for deleted in ('hang-' + 'probe.conf', 'shutdown-' + 'status.conf'):
+            names = tracked() - {deleted}
+            shipguard._tracked_test_names = lambda names=names: names
+            try:
+                proposal = io.StringIO()
+                with redirect_stdout(proposal):
+                    shipguard.repin()
+                assert deleted not in proposal.getvalue(), deleted
+                applied = {}
+                exec(compile(proposal.getvalue(), '<shipguard --repin>', 'exec'), applied)
+                assert applied['TEST_FILES_TRACKED'] == names, deleted
+            finally:
+                shipguard._tracked_test_names = tracked
         # Python's ordinary bytecode and an editor backup are worktree debris,
         # not inputs to the builder's Git-tracked source list.
         cache = shipguard.TEST_FILES / '__pycache__'

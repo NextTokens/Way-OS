@@ -36,19 +36,25 @@ INSTALLER_AST_SHA256 = {
     'walk.install_with_kiosk_probe': '06142bf1f5bfa6769767a7afd871ceb22841f3809d40973b57073b3eaa950f0e',
 }
 WALK_CALLS_SHA256 = {
-    'walk.<module>': '64632d31f03e89685db1b0284af17193f670a3650bce1ddcdc4c6b7640404224',
+    'walk.<module>': 'ce03b639868e593f96ba1e44b429180ac52b4a82096c463d3f70f4c8bdd4e583',
     'walk.<module>.Boot.__init__': '459962c8642b274f6d8c5084afa02d44b0f0e4bb677d02163f81010010032605',
     'walk.<module>.Boot.audit_count': '857c469abeaf9a7b571f6d5b5863a9fb70965fa26229e85d1474d7beaaecbdb1',
+    'walk.<module>.Boot.desktop_visible': 'b8cb0dce754bcea07ebfba252d65ee6c6d304457d2eda07a17c645888014e931',
+    'walk.<module>.Boot.graphical_login': '21195ecb3c685885356030edf9d4c7ea8e69b92eb74e1372bea0d63e8b804580',
     'walk.<module>.Boot.judge_boot': '5a61d14f7e9122a7605feb29c5d22ad31a88ed11763002ecb92c22d337382616',
     'walk.<module>.Boot.kernel_log': '058eeb8fa3f0a12263ffada99e2e662d462ba1f6bf4b2c7e6123153a119900af',
     'walk.<module>.Boot.set_phrase': '5bc9a3fe325d36b6b66ba11ab40fe5d258827db045801f13cfc5b312adeaa53b',
     'walk.<module>.Boot.shutdown_log': '523c37d254695aba6f845db98a1e5474fd12781839957e0fe5d9d4debcd49db9',
-    'walk.<module>.ai_configuration_on_disk': '9fed39adb0d647cb21ee3ea05670e68bf5d58e2a363e207bb186d2dbea90b401',
-    'walk.<module>.guest_ui_font': '272afa25f1c4e5bd75342d7c40d907582a52e1de8ac369f678184188bfc5e2ec',
+    'walk.<module>.Boot.wait_desktop': '00b2746e675c43a1efa94325dcfc5f0f7f8d4f050f6602c76733fc0458d9157e',
+    'walk.<module>.Boot.wait_terminal': 'ae765210159141f66af2f14bf11a0a288676c519168a523b14da5811578758e5',
+    'walk.<module>.ai_configuration_on_disk': '44ed7a5e8e02abeab69d7473002264d9960584789c86c74d32dc5d095f2c24e3',
+    'walk.<module>.guest_ui_font': '960212a392c3ce44de65b3d431d90bfaf5ee2f7d6133cb259769c893154e0869',
     'walk.<module>.main': 'a3eba579ab3014205a1fe351c914551c8be630f0917137e1ec5779249106c990',
+    'walk.<module>.serial_brand_faults': '8a8c7a5faff88ea06b095ba534a2cc7ce17c805feb05d2c50b01b84d851c0049',
 }
-# Direct calls and aliases are checked below. Changes inside an already-called
-# imported helper require separate review; this is not a pin of whole modules.
+# These pins cover selected calls and aliases in walk.py, including calls
+# through imported modules. The bodies of those modules are not pinned: an
+# edit inside an already-called helper still requires a separate source review.
 TEST_FILES_TRACKED = frozenset('''
 ai_product_check_test.py
 apparmor-control.sh
@@ -135,8 +141,24 @@ installers = {'walk.' + node.name: digest(node) for node in tree.body
               if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
               and node.name.startswith('install')}
 calls = {}
+def chain(node):
+    if isinstance(node, ast.Name):
+        return (node.id,)
+    if isinstance(node, ast.Attribute):
+        return chain(node.value) + (node.attr,)
+    if isinstance(node, ast.Call):
+        return chain(node.func) + ('()',)
+    return ()
+ui_calls = {
+    ('desktop', 'QMP'),
+    ('desktop', 'Image'),
+    ('desktop', 'Image', 'open'),
+    ('desktop', 'Image', 'open', '()', 'convert'),
+    ('desktop', 'Image', 'open', '()', 'convert', '()', 'getpixel'),
+}
 class Sites(ast.NodeVisitor):
     owner = ['walk.<module>']
+    partial_aliases = {'partial'}
     def visit_FunctionDef(self, node):
         if len(self.owner) == 1 and node.name.startswith('install'):
             return  # This full function, including nested helpers, is pinned above.
@@ -152,23 +174,38 @@ class Sites(ast.NodeVisitor):
         calls.setdefault(self.owner[-1], []).append(ast.dump(node, include_attributes=False))
     def visit_Import(self, node):
         self.record(node)  # A new disk-writing helper import needs review.
-    visit_ImportFrom = visit_Import
+    def visit_ImportFrom(self, node):
+        if node.module == 'functools':
+            self.partial_aliases.update(alias.asname or alias.name for alias in node.names
+                                        if alias.name == 'partial')
+        self.record(node)
     def visit_Assign(self, node):
         value = node.value
+        value_chain = chain(value)
         if (isinstance(value, ast.Name) and value.id == 'subprocess') or (
                 isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name)
-                and value.value.id == 'subprocess'):
-            self.record(node)  # sp = subprocess or run_tool = subprocess.run
+                and value.value.id == 'subprocess') or value_chain in (
+                ('functools', 'partial'), ('partial',)):
+            self.record(node)  # Module, call, or partial aliases need review.
+        if value_chain in (('functools', 'partial'), ('partial',)):
+            self.partial_aliases.update(target.id for target in node.targets
+                                        if isinstance(target, ast.Name))
         self.generic_visit(node)
     def visit_Call(self, node):
         fn = node.func
+        parts = chain(fn)
+        root = parts[0] if parts else ''
         name = fn.id if isinstance(fn, ast.Name) else fn.attr if isinstance(fn, ast.Attribute) else ''
-        base = fn.value.id if isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name) else ''
-        if name.startswith('install') or base in ('subprocess', 'debugfs') or (
-                base == 'os' and (name == 'system' or name.startswith(('exec', 'spawn', 'posix_spawn')))) or (
-                name == 'getattr' and node.args and isinstance(node.args[0], ast.Name)
-                and node.args[0].id in ('os', 'subprocess', 'desktop')) or (
-                base == 'desktop' and name != 'QMP') or 'debugfs' in ast.dump(node).lower():
+        target = chain(node.args[0]) if name == 'getattr' and node.args else ()
+        getattr_root = target[0] if target else ''
+        if name.startswith('install') or root in ('subprocess', 'debugfs', 'functools') or (
+                root == 'os' and (name in ('system', 'popen') or
+                                  name.startswith(('exec', 'spawn', 'posix_spawn')))) or (
+                getattr_root in ('os', 'subprocess', 'desktop', 'readback', 'screens',
+                                 'phrase_image', 'functools')) or (
+                root in ('desktop', 'readback', 'screens', 'phrase_image')
+                and parts not in ui_calls) or root in self.partial_aliases or (
+                'debugfs' in ast.dump(node).lower()):
             self.record(node)
         self.generic_visit(node)
 Sites().visit(tree)
@@ -661,13 +698,19 @@ def repin():
               f'removed={sorted(old.keys() - new.keys())}, '
               f'changed={sorted(name for name in new.keys() & old.keys() if new[name] != old[name])}')
     names = _tracked_test_names()
-    split = {'hang-' + 'probe.conf', 'shutdown-' + 'status.conf'}
-    if not split <= names:
-        raise ValueError('split walk drop-in names are missing from the tracked inventory')
-    print('TEST_FILES_TRACKED = frozenset(' + repr(sorted(names - split)) +
-          ") | {'hang-' + 'probe.conf', 'shutdown-' + 'status.conf'}")
+    split = (('hang-' + 'probe.conf', "'hang-' + 'probe.conf'"),
+             ('shutdown-' + 'status.conf', "'shutdown-' + 'status.conf'"))
+    split_names = {name for name, _ in split}
+    suffix = ', '.join(expression for name, expression in split if name in names)
+    print('TEST_FILES_TRACKED = frozenset(' + repr(sorted(names - split_names)) + ')' +
+          (' | {' + suffix + '}' if suffix else ''))
+    def display(changed):
+        return '[' + ', '.join(next((expression for split_name, expression in split
+                                     if name == split_name), repr(name))
+                               for name in sorted(changed)) + ']'
     print('# TEST_FILES_TRACKED changes: '
-          f'added={sorted(names - TEST_FILES_TRACKED)}, removed={sorted(TEST_FILES_TRACKED - names)}')
+          f'added={display(names - TEST_FILES_TRACKED)}, '
+          f'removed={display(TEST_FILES_TRACKED - names)}')
 
 
 if __name__ == '__main__':

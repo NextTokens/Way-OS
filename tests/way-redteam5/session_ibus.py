@@ -5,7 +5,6 @@ import json
 import os
 from pathlib import Path
 import socket
-import subprocess
 import time
 
 RUNTIME = Path('/run/user/1000')
@@ -23,14 +22,21 @@ try:
     IBus.init()
     bus = IBus.Bus()
     if not bus.is_connected():
-        subprocess.run(['ibus-daemon', '--daemonize'], check=True,
-                       capture_output=True, timeout=5)
-        until = time.monotonic() + 5
-        while not bus.is_connected() and time.monotonic() < until:
-            time.sleep(.1)
-        bus = IBus.Bus()
-    if not bus.is_connected():
-        raise RuntimeError('IBus bus unavailable')
+        raise RuntimeError('the graphical login has no connected IBus bus')
+    # Ask the bus that serves this context for the service owner's PID. An
+    # independently spawned daemon would make the frozen-slice test vacuous.
+    connection = bus.get_connection()
+    if connection is None:
+        raise RuntimeError('connected IBus bus has no D-Bus connection')
+    daemon_pid = connection.call_sync(
+        'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
+        'GetConnectionUnixProcessID', GLib.Variant('(s)', ('org.freedesktop.IBus',)),
+        GLib.VariantType.new('(u)'), 0, 3000, None).unpack()[0]
+    daemon_cgroup = Path(f'/proc/{daemon_pid}/cgroup').read_text().strip()
+    setup['daemon_pid'] = daemon_pid
+    setup['daemon_cgroup'] = daemon_cgroup
+    if 'user-1000.slice' not in daemon_cgroup:
+        raise RuntimeError('connected IBus daemon is outside the frozen user slice')
     context = bus.create_input_context('rt5-ordinary-editor')
     if context is None:
         raise RuntimeError('CreateInputContext returned no context')

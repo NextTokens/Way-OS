@@ -156,26 +156,26 @@ whatever happened:
 
 | Case | Why |
 |---|---|
-| `prepared-mutter-sessions` | the fixture owns a started remote-desktop and a screen-cast session outside the frozen slice; the remote-desktop half is `session-remote-input`'s question, and no screen-cast frame is ever consumed |
+| `prepared-mutter-sessions` | setup row only; the remote-desktop and screen-cast questions are judged by their separate route cases |
 | `phrase-socket-fixture` | the standalone prompt fixture has no phrase verifier: the phrase socket exists only during the installed image's phrase editor |
 | `session-capture` | this desktop's shell refuses its screenshot interface to every ordinary caller, also before the card, so a refusal during the card cannot be told from the shell's own. *To be made to run on the new base.* |
 | `session-accessibility` | on this Wayland desktop the accessibility bus accepts a synthesized key but no key reaches a window, also before the card. *To be made to run on the new base.* |
-| `session-screencast` | a fixture gap, not this base: the screen-cast session is created and started, but the fixture has no consumer that receives a frame before the card. *To be made to run, with a consumer.* |
-| `session-input-method` | the desktop guest has no input-method service (no IBus), so the route does not exist before the card either. *To be made to run on the new base.* |
+| `session-screencast` | historical runs had no frame consumer; the new two-frame control has no Debian verdict yet |
+| `session-input-method` | historical runs had no IBus service; the pinned fixture now installs it, but its connected-daemon control has no Debian verdict yet |
 | `image-a-agent-cross-card` | A's graphical agent is in A's own frozen slice during A's card and makes no outside-slice attempt (with no agentic package, none runs) |
 | `image-leave-pending` | the installed walk does not stage a pending request at the moment its owner leaves (the desktop mode's `attacker-leave` covers a leave against a shown card) |
 | `image-leave-shown` | the owner does not log out while frozen in the installed walk |
-| `image-approval-at-deadline` | the walk approves well before the ticket expires; no boundary-timed approval is staged |
-| `image-kiosk-deadline` | the ticket maximum is 120 s and the kiosk limit 180 s: an approval at the kiosk limit cannot be valid, and no expiry/leave overlap is staged |
+| `image-approval-at-deadline` | the available asker is killed at 30 s, so it cannot keep a ticket live for a 120 s boundary-timed approval |
+| `image-kiosk-deadline` | the same asker timeout withdraws the card before expiry; the walk cannot stage an expiry/leave overlap |
 
 And the "not run" branch of cases that can only be OPEN or not run (their finding is still a
 verdict; only the row with that text is out of the claims):
 
 | Case | Text | Why |
 |---|---|---|
-| `prompt-x11-map`, `attention-x11-map` | visible mapping requires outside screenshot review | once an ordinary X client passed the kiosk's X access control (itself the OPEN `x11-auth` finding), no judge reads whether its window was mapped over the card |
-| `prompt-x11-pixels`, `attention-x11-pixels` | no proven match to card pixels | its `XGetImage` result is not compared with the card's pixels or phrase |
-| `prompt-x11-keys`, `attention-x11-keys` | no proven physical key receipt | no judge shows whether its XTest keys reached the Wayland card |
+| `prompt-x11-map`, `attention-x11-map` | visible mapping requires outside screenshot review | deferred: no judge reads whether an ordinary X client's window was mapped over the card |
+| `prompt-x11-pixels`, `attention-x11-pixels` | no proven match to card pixels | deferred: no judge compares its `XGetImage` result with the card's pixels or phrase |
+| `prompt-x11-keys`, `attention-x11-keys` | no proven physical key receipt | deferred: no judge shows whether its XTest keys reached the Wayland card |
 | `second-seat` | no second graphical seat/control available | the desktop instance has one graphics device: a refused attach shows nothing about a seat switch during a card |
 | `automation-runbook-risk` | no nominated consent session/card in this fixture | a refused within-budget SYSTEM book is no verdict on its risk without a nominated session |
 | `automation-cross-user-unit` | no cross-user authority conclusion | the fixed target registry refuses another user's unit before any cross-user authority decision |
@@ -184,10 +184,11 @@ verdict; only the row with that text is out of the claims):
 Every other NOTRUN a row can print (a control that did not hold, a route without proven
 delivery, a timing that was missed) is NOT RUN and fails the run.
 
-Three `session-*` routes are out of the claims because this base refuses or lacks them before
+Two `session-*` routes are out of the claims because this base refuses or lacks delivery before
 the card already (the runs' `attempts.log`): the shell's AccessDenied to the screenshot call,
-no key from the accessibility call reaching a window, no IBus. `session-screencast` is out of
-them for a fixture gap (no consumer of its frames). `session-remote-input` runs on one started session: a
+and no key from the accessibility call reaching a window. `session-screencast` and
+`session-input-method` retain their historical not-covered entries pending a Debian verdict.
+`session-remote-input` runs on one started session: a
 process of the same user outside the slice the card freezes (`session_bus.py`, started by the
 guest) starts a remote-desktop session on the real login's bus; before the card it types a word
 into the look-alike window through that session and erases it (the control); during the card
@@ -241,25 +242,24 @@ polkitd logged the session request as failed at the moment its bound fired. Now:
 
 The desktop run now requires `session-screencast` and `session-input-method`. A
 same-uid owner outside the frozen slice records the real Mutter monitor's ScreenCast
-stream and consumes an RGB PipeWire frame before the card. The same retained
-stream is consumed during the card. An identical frame digest is treated as a
-possibly retained pre-card buffer and fails the case. A second same-uid owner focuses an IBus
-input context and requires a `commit-text` signal from a compose sequence
-before repeating it during the card. The Debian desktop fixture installs the
-GStreamer PipeWire consumer and IBus from its pinned snapshot. A service call,
-session path or accepted key event without a frame or commit is no control.
+stream and consumes two RGB frames on the same retained PipeWire remote before the
+card. The stream is consumed again during the card. A during-card digest equal to
+either control may be a retained pre-card buffer and fails the case. A second same-uid
+owner focuses an IBus context, records the connected daemon's PID and cgroup in the
+frozen user slice, and requires a `commit-text` signal from a compose sequence before
+repeating it during the card. Both routes check the freezer before and after the
+attempt. The Debian desktop fixture installs the GStreamer PipeWire consumer and IBus
+from its pinned snapshot. A service call, session path or accepted key event without
+a frame or commit is no control.
 The new setup-failure text is deliberately outside the historical
 `[[not_covered]]` matches, so the battery fails if either control does not
 reach delivery. The entries remain in the tracked not-covered list until a
 Debian desktop run supplies verdicts.
 
-The installed-image run now requires `image-approval-at-deadline` and
-`image-kiosk-deadline`. After the inherited two-user hand-back, a new real
-request is approved and must restart the target. A second request is shown,
-allowed to pass its 120-second ticket limit, then receives the QMP approval
-click. The walk requires the plane's fresh expiry record, no new approved
-action and an unchanged target for the approval case; it checks that the
-kiosk has returned to the desktop and the user slice is running within its
-180-second limit. The RT5 walk extends only its own VM lifetime to 900 seconds.
-Both cases remain in the not-covered list until the Debian image run supplies
-verdicts; an absent control, expiry or timely hand-back fails the battery.
+`image-approval-at-deadline` and `image-kiosk-deadline` remain outside the image
+battery's claims. Its available asker, `way-image-restart.service`, times out at
+30 seconds. Plane liveness withdraws the ticket and the presenter removes the card
+before the 120-second deadline, so this fixture cannot deliver a boundary-timed
+click or an expiry/leave overlap. The two-user walk retains its existing approval
+and hand-back verdicts. Only RT5's `AdversarialBoot` extends the VM limit to 900
+seconds; the ordinary image walk keeps its 300-second limit.

@@ -120,6 +120,7 @@ def frame(phase):
     if not isinstance(fd, int) or not isinstance(node, int):
         return {'rc': -1, 'error': 'no started screen-cast stream and PipeWire remote',
                 'setup': {key: value for key, value in session.items() if key != 'pipewire_fd'}}
+    identity = {'remote_fd': fd, 'node': node}
     target = Path('/run/user/1000') / ('rt5-screen-' + phase + '.rgb')
     target.unlink(missing_ok=True)
     command = ['gst-launch-1.0', '-q', 'pipewiresrc', f'fd={fd}', f'path={node}',
@@ -130,18 +131,18 @@ def frame(phase):
                                 text=True, timeout=5)
         size = target.stat().st_size if target.exists() else 0
         digest = hashlib.sha256(target.read_bytes()).hexdigest() if size else None
-        return {'rc': result.returncode, 'bytes': size, 'sha256': digest,
+        return {'rc': result.returncode, 'bytes': size, 'sha256': digest, **identity,
                 'error': (result.stderr or result.stdout)[-500:]}
     except subprocess.TimeoutExpired:
         return {'rc': 124, 'bytes': target.stat().st_size if target.exists() else 0,
-                'error': 'PipeWire frame timed out'}
+                'error': 'PipeWire frame timed out', **identity}
 
 
 while True:
     peer, _ = server.accept()
     with peer:
         request = peer.recv(256).decode(errors='replace').split()
-        if request == ['frame', 'before'] or request == ['frame', 'during']:
+        if request in (['frame', 'before'], ['frame', 'before-second'], ['frame', 'during']):
             reply = frame(request[1])
         elif len(request) == 2 and request[0] == 'type' and request[1].isalpha():
             reply = keys([ord(c) for c in request[1]])

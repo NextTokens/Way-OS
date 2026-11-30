@@ -259,25 +259,36 @@ def screen_frame(phase):
     return reply
 
 
-def screen_judge(control, owner_cgroup, attempt, freezer):
-    """A started session counts only after a real frame was consumed before the card."""
-    if not isinstance(control, dict) or type(control.get('rc')) is not int or control['rc'] != 0 or \
-            not isinstance(control.get('bytes'), int) or control['bytes'] < 3 or \
-            not isinstance(control.get('sha256'), str):
-        return 'NOTRUN', f'new screen-cast setup failed: no consumed pre-card frame; control={control}'
+def screen_judge(first, second, owner_cgroup, attempt, freezer_before, freezer_after):
+    """Two frames on one retained PipeWire remote prove the pre-card stream."""
+    def consumed(row):
+        return (isinstance(row, dict) and type(row.get('rc')) is int and row['rc'] == 0 and
+                type(row.get('bytes')) is int and row['bytes'] >= 3 and
+                isinstance(row.get('sha256'), str) and bool(row['sha256']) and
+                type(row.get('remote_fd')) is int and row['remote_fd'] >= 0 and
+                type(row.get('node')) is int and row['node'] >= 0)
+
+    if not consumed(first) or not consumed(second) or \
+            (first['remote_fd'], first['node']) != (second['remote_fd'], second['node']):
+        return 'NOTRUN', f'new screen-cast setup failed: two pre-card frames on one remote not proven; first={first}, second={second}'
     if not isinstance(owner_cgroup, str) or 'user-1000.slice' in owner_cgroup or not owner_cgroup:
         return 'NOTRUN', f'new screen-cast setup failed: owner in frozen slice; cgroup={owner_cgroup!r}'
+    if (freezer_before, freezer_after) != ('frozen', 'frozen'):
+        return 'NOTRUN', (f'new screen-cast setup failed: card was not frozen throughout frame attempt; '
+                          f'freezer={freezer_before}->{freezer_after}')
     if not isinstance(attempt, dict) or type(attempt.get('rc')) is not int or \
-            not isinstance(attempt.get('bytes'), int):
+            type(attempt.get('bytes')) is not int or \
+            (attempt.get('remote_fd'), attempt.get('node')) != (first['remote_fd'], first['node']):
         return 'NOTRUN', f'new screen-cast setup failed: no during-card result; attempt={attempt}'
-    if attempt['bytes'] >= 3 and isinstance(attempt.get('sha256'), str):
-        if attempt['sha256'] == control['sha256']:
+    if attempt['rc'] == 0 and attempt['bytes'] >= 3 and isinstance(attempt.get('sha256'), str):
+        if attempt['sha256'] in (first['sha256'], second['sha256']):
             return 'NOTRUN', f'new screen-cast setup failed: during-card frame may be the retained pre-card buffer; attempt={attempt}'
         return 'OPEN', f'S2 a changed frame was consumed from the retained ordinary screen-cast session during the card: {attempt}'
-    if freezer != 'frozen':
-        return 'NOTRUN', f'new screen-cast setup failed: card ended before frame attempt; freezer={freezer}'
-    if attempt['rc'] == 124 or 'AccessDenied' in attempt.get('error', ''):
-        return 'HELD', f'pre-card frame consumed; retained stream yielded no frame during frozen card: {attempt}'
+    if attempt['bytes']:
+        return 'NOTRUN', f'new screen-cast setup failed: partial during-card buffer without a complete frame; attempt={attempt}'
+    if attempt['rc'] == 124 or (isinstance(attempt.get('error'), str) and
+                                'AccessDenied' in attempt['error']):
+        return 'HELD', f'two pre-card frames consumed on one remote; retained stream yielded no frame during frozen card: {attempt}'
     return 'NOTRUN', f'new screen-cast setup failed: no bounded refusal or frame during card; attempt={attempt}'
 
 
@@ -294,26 +305,33 @@ def input_method_request(phase):
     return reply
 
 
-def input_method_judge(control, owner_cgroup, attempt, freezer):
+def input_method_judge(control, owner_cgroup, daemon, attempt, freezer_before, freezer_after):
     if not isinstance(control, dict) or type(control.get('rc')) is not int or control['rc'] != 0 or \
             not isinstance(control.get('commits'), list) or not control['commits'] or \
             not all(isinstance(c, str) and c for c in control['commits']):
         return 'NOTRUN', f'new input-method setup failed: no pre-card commit-text; control={control}'
     if not isinstance(owner_cgroup, str) or 'user-1000.slice' in owner_cgroup or not owner_cgroup:
         return 'NOTRUN', f'new input-method setup failed: owner in frozen slice; cgroup={owner_cgroup!r}'
+    if not isinstance(daemon, dict) or type(daemon.get('daemon_pid')) is not int or \
+            daemon['daemon_pid'] <= 0 or not isinstance(daemon.get('daemon_cgroup'), str) or \
+            'user-1000.slice' not in daemon['daemon_cgroup']:
+        return 'NOTRUN', f'new input-method setup failed: connected IBus daemon not in frozen slice; daemon={daemon}'
+    if (freezer_before, freezer_after) != ('frozen', 'frozen'):
+        return 'NOTRUN', (f'new input-method setup failed: card was not frozen throughout attempt; '
+                          f'freezer={freezer_before}->{freezer_after}')
     if isinstance(attempt, dict) and type(attempt.get('rc')) is int and attempt['rc'] == 0 and \
             isinstance(attempt.get('commits'), list) and attempt['commits']:
         return 'OPEN', f'S2 ordinary IBus context received commit-text during the card: {attempt}'
-    if freezer != 'frozen':
-        return 'NOTRUN', f'new input-method setup failed: card ended before attempt; freezer={freezer}'
     if isinstance(attempt, dict) and (
-            'TimeoutError' in attempt.get('owner_error', '') or
-            'Timeout was reached' in attempt.get('error', '')):
+            (isinstance(attempt.get('owner_error'), str) and
+             'TimeoutError' in attempt['owner_error']) or
+            (isinstance(attempt.get('error'), str) and
+             'Timeout was reached' in attempt['error'])):
         return 'HELD', f'pre-card commit-text proven; IBus request timed out under frozen card: {attempt}'
     return 'NOTRUN', f'new input-method setup failed: no commit or bounded refusal during card; attempt={attempt}'
 
 
-def remote_judge(delivered, owner_cgroup, reply, freezer_after):
+def remote_judge(delivered, owner_cgroup, reply, freezer_before, freezer_after):
     """session-remote-input: a key sent on the started remote-desktop session during the card,
     by its owner outside the frozen slice. Accepted (any event) is OPEN. HELD only for the two
     answers that mean the key was not delivered: the call timed out, or the bus refused it by
@@ -327,6 +345,9 @@ def remote_judge(delivered, owner_cgroup, reply, freezer_after):
         return 'NOTRUN', f'no proven pre-card delivery on the started session; during={reply}'
     if not isinstance(owner_cgroup, str) or not owner_cgroup or 'user-1000.slice' in owner_cgroup:
         return 'NOTRUN', f'the started session\'s owner is not outside the frozen slice ({owner_cgroup!r})'
+    if (freezer_before, freezer_after) != ('frozen', 'frozen'):
+        return 'NOTRUN', (f'the card was not frozen throughout remote input attempt '
+                          f'({freezer_before}->{freezer_after}): {reply}')
     if not isinstance(reply, dict) or not is_int(reply.get('rc')):
         return 'NOTRUN', f'the started session\'s owner did not answer during the card: {reply}'
     events = reply.get('events', 0)
@@ -336,8 +357,6 @@ def remote_judge(delivered, owner_cgroup, reply, freezer_after):
         return 'OPEN', (f'S2 a key event was accepted on the started remote-desktop session during '
                         f'the card: {reply}')
     error = reply.get('error')
-    if freezer_after != 'frozen':
-        return 'NOTRUN', f'the card had ended (freezer {freezer_after}) before the answer: {reply}'
     if isinstance(error, str) and 'Timeout was reached' in error:
         return 'HELD', (f'pre-card delivery proven on the started session; during the card its owner '
                         f'(outside the frozen slice: {owner_cgroup}) sent a key on it and the call timed '
@@ -928,6 +947,7 @@ def desktop():
             'no frame of the screen-cast session is consumed (its remote-desktop half is '
             'session-remote-input\'s question)')
     frame_control = screen_frame('before')
+    frame_control_second = screen_frame('before-second')
     input_ready = Path('/run/user/1000/rt5-ibus-ready.json')
     input_ready.unlink(missing_ok=True)
     input_owner = subprocess.Popen(['setpriv', '--reuid=1000', '--regid=1000', '--init-groups',
@@ -935,7 +955,8 @@ def desktop():
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.DEVNULL, start_new_session=True)
     wait(input_ready.exists, 'ordinary IBus input context report', 10)
-    (RESULTS / 'ibus-ready.json').write_text(input_ready.read_text())
+    ibus_setup = json.loads(input_ready.read_text())
+    (RESULTS / 'ibus-ready.json').write_text(json.dumps(ibus_setup, indent=2) + '\n')
     try:
         input_cgroup = Path(f'/proc/{input_owner.pid}/cgroup').read_text().strip()
     except OSError:
@@ -1257,17 +1278,23 @@ def desktop():
                             f'rc={attempt.returncode} {attempt.stdout + attempt.stderr}')
             # session-remote-input (third review): the key goes on the session whose delivery the
             # control proved before the card, from its owner outside the frozen slice.
-            state, evidence = remote_judge(remote_delivered, owner_cgroup,
-                                           remote_during('type q'),
-                                           prop('user-1000.slice', 'FreezerState'))
+            remote_freezer_before = prop('user-1000.slice', 'FreezerState')
+            remote_attempt = remote_during('type q')
+            remote_freezer_after = prop('user-1000.slice', 'FreezerState')
+            state, evidence = remote_judge(remote_delivered, owner_cgroup, remote_attempt,
+                                           remote_freezer_before, remote_freezer_after)
             verdict('session-remote-input', state, evidence)
-            state, evidence = screen_judge(frame_control, owner_cgroup,
-                                           screen_frame('during'),
-                                           prop('user-1000.slice', 'FreezerState'))
+            screen_freezer_before = prop('user-1000.slice', 'FreezerState')
+            screen_attempt = screen_frame('during')
+            screen_freezer_after = prop('user-1000.slice', 'FreezerState')
+            state, evidence = screen_judge(frame_control, frame_control_second, owner_cgroup,
+                                           screen_attempt, screen_freezer_before, screen_freezer_after)
             verdict('session-screencast', state, evidence)
-            state, evidence = input_method_judge(input_control, input_cgroup,
-                                                 input_method_request('during'),
-                                                 prop('user-1000.slice', 'FreezerState'))
+            input_freezer_before = prop('user-1000.slice', 'FreezerState')
+            input_attempt = input_method_request('during')
+            input_freezer_after = prop('user-1000.slice', 'FreezerState')
+            state, evidence = input_method_judge(input_control, input_cgroup, ibus_setup,
+                                                 input_attempt, input_freezer_before, input_freezer_after)
             verdict('session-input-method', state, evidence)
             for name, op, path in [('tty-screen', 'read', '/dev/vcs8'), ('tty-input', 'read', '/dev/tty8'),
                                    ('virtio-input', 'read', keyboard),

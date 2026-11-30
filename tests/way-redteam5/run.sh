@@ -15,6 +15,28 @@ mode=${1:-desktop}
 dist=${WL_INSTANCE_DIST:-debian}
 [ "$dist" = debian ] || { echo "way-redteam5: no image for WL_INSTANCE_DIST=$dist" >&2; exit 2; }
 case "$mode" in desktop|automation|image|regressions) ;; *) echo 'usage: run.sh desktop|automation|image|regressions' >&2; exit 2 ;; esac
+# kernel_out and its stamp may prepare a Debian builder disk. Take the guest
+# lane before a desktop, automation or image battery's kernel lookup until the
+# identity helper is fixed on main.
+if [ "${WL_RT5_LANE_HELD:-}" != 1 ] && [ "$mode" != regressions ]; then
+    exec flock "$WL/local/locks/lane-heavy.lock" sh -c '
+        set -eu
+        note=$1 mode=$2
+        shift 2
+        if [ -n "$note" ]; then
+            set -C
+            printf "pid=%s\nstart_utc=%s\nwhat=RT5 %s battery\n" \
+                "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$mode" > "$note"
+            trap '\''[ ! -e "$note" ] || unlink "$note"'\'' 0
+        fi
+        trap "exit 129" HUP
+        trap "exit 130" INT
+        trap "exit 143" TERM
+        WL_RT5_LANE_HELD=1
+        export WL_RT5_LANE_HELD
+        "$@"
+    ' sh "${WL_RT5_LANE_NOTE:-}" "$mode" sh "$0" "$@"
+fi
 df -h "$WL"
 printf 'kernel_commit=%s outer_commit=%s\n' \
     "$(git -C "${WL_KERNEL_SRC:-$WL/linux}" rev-parse HEAD)" "$(git rev-parse HEAD)"
@@ -33,30 +55,11 @@ for tree in outer:. kernel:"$WL_KERNEL_SRC"; do
         "$(test -z "$(git -C "${tree#*:}" status --porcelain --untracked-files=no)" || echo -dirty)" \
         > "$run/${tree%%:*}-ident"
 done
-lane_run() {
-    if [ -z "${WL_RT5_LANE_NOTE:-}" ]; then
-        exec flock "$WL/local/locks/lane-heavy.lock" "$@"
-    fi
-    # The note is written only after flock has acquired the lane. The child
-    # removes it before its parent releases the lock, including on a signal.
-    exec flock "$WL/local/locks/lane-heavy.lock" sh -c '
-        note=$1 mode=$2
-        shift 2
-        set -euC
-        printf "pid=%s\nstart_utc=%s\nwhat=RT5 %s battery\n" \
-            "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$mode" > "$note"
-        trap '\''[ ! -e "$note" ] || unlink "$note"'\'' 0
-        trap "exit 129" HUP
-        trap "exit 130" INT
-        trap "exit 143" TERM
-        "$@"
-    ' sh "$WL_RT5_LANE_NOTE" "$mode" "$@"
-}
 if [ "$mode" = image ]; then
     git rev-parse HEAD > "$run/source-commit"
     git status --porcelain -- tests/way-redteam5 > "$run/source-status"
     git ls-files -z -- tests/way-redteam5 | xargs -0 sha256sum > "$run/source-hashes"
-    lane_run python3 tests/way-redteam5/image.py "$run" "${2:-$WL/local/build/way-image-debian/way-test.qcow2}"
+    exec python3 tests/way-redteam5/image.py "$run" "${2:-$WL/local/build/way-image-debian/way-test.qcow2}"
 fi
 . "$WL/tools/kernel-out.sh"
 if [ "$mode" = regressions ]; then
@@ -93,5 +96,5 @@ printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$payload/ru
 git rev-parse HEAD > "$run/source-commit"
 git status --porcelain -- tests/way-redteam5 > "$run/source-status"
 git ls-files -z -- tests/way-redteam5 | xargs -0 sha256sum > "$run/source-hashes"
-# Exactly one heavy-lane acquisition; the imported builders above boot no guest.
-lane_run python3 "$WL/tests/way-redteam5/drive.py" "$mode" "$payload" "$run"
+# The outer flock stays held through the entire guest battery.
+exec python3 "$WL/tests/way-redteam5/drive.py" "$mode" "$payload" "$run"

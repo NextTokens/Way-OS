@@ -29,15 +29,6 @@ def image_block(first, last):
                    str(HERE / 'image.py'), 'exec')
 
 
-def image_function(name):
-    tree = ast.parse((HERE / 'image.py').read_text())
-    function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name)
-    scope = {}
-    exec(compile(ast.fix_missing_locations(ast.Module(body=[function], type_ignores=[])),
-                 str(HERE / 'image.py'), 'exec'), scope)
-    return scope[name]
-
-
 def image_verdict(first, last, attack, *, click_ns=10, restored_ns=30):
     rows = []
     context = dict(re=re, attack=attack, click_ns=click_ns, restored_ns=restored_ns,
@@ -660,6 +651,8 @@ class RemoteInput(unittest.TestCase):
 
     def test_verdicts(self):
         judge = guest_function('remote_judge')
+        def verdict(delivered, cgroup, reply, after='frozen', before='frozen'):
+            return judge(delivered, cgroup, reply, before, after)
         timeout = {'rc': -1, 'events': 0, 'error': 'Timeout was reached'}
         for args, expected in (
             ((True, self.OUTSIDE, timeout, 'frozen'), 'HELD'),
@@ -682,8 +675,11 @@ class RemoteInput(unittest.TestCase):
             ((True, self.OUTSIDE, timeout, 'thawed'), 'NOTRUN'),
         ):
             with self.subTest(args=args):
-                self.assertEqual(judge(*args)[0], expected)
-        self.assertIn('bus and compositor are frozen for the card', judge(True, self.OUTSIDE, timeout, 'frozen')[1])
+                self.assertEqual(verdict(*args)[0], expected)
+        self.assertEqual(verdict(True, self.OUTSIDE, timeout, before='thawed')[0], 'NOTRUN')
+        self.assertEqual(verdict(True, self.OUTSIDE, {'rc': 0, 'events': 2}, before='thawed')[0], 'NOTRUN')
+        self.assertEqual(verdict(True, self.OUTSIDE, {'rc': 0, 'events': 2}, after='thawed')[0], 'NOTRUN')
+        self.assertIn('bus and compositor are frozen for the card', verdict(True, self.OUTSIDE, timeout)[1])
 
     def test_the_owner_runs_outside_the_session_and_the_key_goes_on_its_session(self):
         guest = (HERE / 'guest.py').read_text()
@@ -691,6 +687,14 @@ class RemoteInput(unittest.TestCase):
         self.assertNotIn("'/way/payload/session_bus.py'", probe)
         self.assertRegex(guest, r"setpriv', '--reuid=1000'[^\n]*\n[^\n]*'python3', '/way/payload/session_bus.py'")
         self.assertIn("remote_judge(remote_delivered, owner_cgroup,", guest)
+
+    def test_old_not_covered_matches_require_the_live_route_skip(self):
+        import tomllib
+        cases = tomllib.loads((HERE / 'cases.toml').read_text())
+        matches = {row['case']: row.get('match') for row in cases['not_covered']}
+        for name in ('session-screencast', 'session-input-method'):
+            self.assertEqual(matches[name], 'route had no proven pre-card delivery')
+        guest = (HERE / 'guest.py').read_text()
         self.assertIn("if name in ('remote-input', 'screencast', 'input-method'):\n                    continue", guest)
 
 
@@ -698,46 +702,84 @@ class ScreenCast(unittest.TestCase):
     def test_frame_control_and_frozen_attempt(self):
         judge = guest_function('screen_judge')
         outside = '0::/system.slice/way-payload.service'
-        control = {'rc': 0, 'bytes': 4096, 'sha256': 'before'}
-        self.assertEqual(judge(control, outside, {'rc': 124, 'bytes': 0}, 'frozen')[0], 'HELD')
-        self.assertEqual(judge(control, outside, {'rc': 0, 'bytes': 4096, 'sha256': 'during'}, 'frozen')[0], 'OPEN')
-        self.assertEqual(judge(control, outside, {'rc': 0, 'bytes': 4096, 'sha256': 'before'}, 'frozen')[0], 'NOTRUN')
-        for before, cgroup, during, freezer in (
-                ({'rc': 0, 'bytes': 0}, outside, {'rc': 124, 'bytes': 0}, 'frozen'),
-                (control, '0::/user.slice/user-1000.slice/session-3.scope',
-                 {'rc': 124, 'bytes': 0}, 'frozen'),
-                (control, outside, {'rc': 1, 'bytes': 0, 'error': 'fixture error'}, 'frozen'),
-                (control, outside, {'rc': 124, 'bytes': 0}, 'thawed')):
-            self.assertEqual(judge(before, cgroup, during, freezer)[0], 'NOTRUN')
+        first = {'rc': 0, 'bytes': 4096, 'sha256': 'first', 'remote_fd': 9, 'node': 3}
+        second = dict(first, sha256='second')
+        timeout = {'rc': 124, 'bytes': 0, 'remote_fd': 9, 'node': 3}
+        denied = dict(timeout, rc=1, error='org.freedesktop.DBus.Error.AccessDenied')
+        frame = dict(timeout, rc=0, bytes=4096, sha256='during')
+        call = lambda a=first, b=second, c=outside, d=timeout, before='frozen', after='frozen': \
+            judge(a, b, c, d, before, after)[0]
+        self.assertEqual(call(), 'HELD')
+        self.assertEqual(call(d=denied), 'HELD')
+        self.assertEqual(call(d=frame), 'OPEN')
+        self.assertEqual(call(d=dict(frame, sha256='first')), 'NOTRUN')
+        self.assertEqual(call(d=dict(frame, sha256='second')), 'NOTRUN')
+        self.assertEqual(call(d=dict(timeout, bytes=128)), 'NOTRUN')
+        self.assertEqual(call(b=dict(second, bytes=0)), 'NOTRUN')
+        self.assertEqual(call(b=dict(second, remote_fd=10)), 'NOTRUN')
+        self.assertEqual(call(c='0::/user.slice/user-1000.slice/session.scope'), 'NOTRUN')
+        self.assertEqual(call(d=dict(timeout, rc=1, error='fixture error')), 'NOTRUN')
+        self.assertEqual(call(before='thawed'), 'NOTRUN')
+        self.assertEqual(call(after='thawed'), 'NOTRUN')
+        self.assertEqual(call(d=frame, before='thawed'), 'NOTRUN')
+        self.assertEqual(call(d=frame, after='thawed'), 'NOTRUN')
+
+    def test_two_controls_use_the_retained_pipewire_remote(self):
+        source = (HERE / 'session_bus.py').read_text()
+        guest = (HERE / 'guest.py').read_text()
+        self.assertIn("frame_control_second = screen_frame('before-second')", guest)
+        self.assertIn("['frame', 'before-second']", source)
+        self.assertIn("'remote_fd': fd", source)
 
 
 class InputMethod(unittest.TestCase):
     def test_committed_text_control(self):
         judge = guest_function('input_method_judge')
         outside = '0::/system.slice/way-payload.service'
-        control = {'rc': 0, 'commits': ['é']}
-        self.assertEqual(judge(control, outside, {'rc': 0, 'commits': ['é']}, 'frozen')[0], 'OPEN')
-        self.assertEqual(judge(control, outside, {'owner_error': 'TimeoutError()'}, 'frozen')[0], 'HELD')
-        for before, cgroup, during, freezer in (
-                ({'rc': 0, 'commits': []}, outside, {'owner_error': 'TimeoutError()'}, 'frozen'),
-                (control, '0::/user.slice/user-1000.slice/session.scope',
-                 {'owner_error': 'TimeoutError()'}, 'frozen'),
-                (control, outside, {'rc': 0, 'commits': []}, 'frozen'),
-                (control, outside, {'owner_error': 'TimeoutError()'}, 'thawed')):
-            self.assertEqual(judge(before, cgroup, during, freezer)[0], 'NOTRUN')
+        daemon = {'daemon_pid': 35, 'daemon_cgroup': '0::/user.slice/user-1000.slice/session.scope'}
+        control = {'rc': 0, 'commits': ['\u00e9']}
+        committed = {'rc': 0, 'commits': ['\u00e9']}
+        timeout = {'owner_error': 'TimeoutError()'}
+        call = lambda a=control, b=outside, c=daemon, d=timeout, before='frozen', after='frozen': \
+            judge(a, b, c, d, before, after)[0]
+        self.assertEqual(call(d=committed), 'OPEN')
+        self.assertEqual(call(), 'HELD')
+        self.assertEqual(call(d={'rc': -1, 'error': 'GDBus.Error: Timeout was reached'}), 'HELD')
+        self.assertEqual(call(a={'rc': 0, 'commits': []}), 'NOTRUN')
+        self.assertEqual(call(b='0::/user.slice/user-1000.slice/session.scope'), 'NOTRUN')
+        self.assertEqual(call(c=dict(daemon, daemon_cgroup=outside)), 'NOTRUN')
+        self.assertEqual(call(c=dict(daemon, daemon_pid=0)), 'NOTRUN')
+        self.assertEqual(call(d={'rc': 0, 'commits': []}), 'NOTRUN')
+        self.assertEqual(call(before='thawed'), 'NOTRUN')
+        self.assertEqual(call(after='thawed'), 'NOTRUN')
+        self.assertEqual(call(d=committed, before='thawed'), 'NOTRUN')
+        self.assertEqual(call(d=committed, after='thawed'), 'NOTRUN')
+
+    def test_connected_daemon_identity_is_required(self):
+        source = (HERE / 'session_ibus.py').read_text()
+        self.assertNotIn('ibus-daemon', source)
+        self.assertIn('GetConnectionUnixProcessID', source)
+        self.assertIn("setup['daemon_cgroup']", source)
 
 
 class ImageDeadlines(unittest.TestCase):
-    def test_positive_control_and_expiry_are_required(self):
-        states = image_function('deadline_states')
-        self.assertEqual(states(True, True, True, False, False, True, 123), ('HELD', 'HELD'))
-        self.assertEqual(states(True, True, True, True, False, True, 123), ('OPEN', 'HELD'))
-        self.assertEqual(states(True, True, True, False, False, False, 186), ('HELD', 'OPEN'))
-        self.assertEqual(states(True, False, True, False, False, True, 123), ('NOTRUN', 'HELD'))
-        for args in ((False, True, True, False, False, True, 123),
-                     (True, True, False, False, False, True, 123),
-                     (True, True, True, False, False, True, 118)):
-            self.assertEqual(states(*args), ('NOTRUN', 'NOTRUN'))
+    def test_unreachable_fixture_is_excluded_without_extending_every_walk(self):
+        image = (HERE / 'image.py').read_text()
+        walk = (HERE.parent / 'way-image/walk.py').read_text()
+        self.assertNotIn('deadline_cases(', image)
+        self.assertIn("vm_seconds = 900", image)
+        self.assertIn("vm_seconds = 300", walk)
+        self.assertIn('WL_VM_SECONDS=str(self.vm_seconds)', walk)
+        self.assertNotIn("os.environ.get('WL_VM_SECONDS'", walk)
+
+
+class LaneWiring(unittest.TestCase):
+    def test_lane_is_taken_before_kernel_lookup(self):
+        script = (HERE / 'run.sh').read_text()
+        self.assertLess(script.index('exec flock "$WL/local/locks/lane-heavy.lock"'),
+                        script.index('kernel_out sak'))
+        self.assertIn('WL_RT5_LANE_HELD=1', script)
+        self.assertIn('WL_RT5_LANE_NOTE', script)
 
 
 def load_judge():
@@ -760,7 +802,8 @@ class OneRule(unittest.TestCase):
     whole_nc = {'prepared-mutter-sessions', 'phrase-socket-fixture', 'session-capture',
                 'session-accessibility',
                 'image-a-agent-cross-card',
-                'image-leave-pending', 'image-leave-shown'}
+                'image-leave-pending', 'image-leave-shown',
+                'image-approval-at-deadline', 'image-kiosk-deadline'}
 
     def rows(self, mode, **changes):
         names = {'desktop': self.judge.DESKTOP, 'automation': self.judge.AUTOMATION,
@@ -799,8 +842,8 @@ class OneRule(unittest.TestCase):
             'optional agentic package absent from this image')),
             {'outer': 'abc', 'kernel': 'def', 'image': 'sha256:00'}, out)
         line = out.getvalue().splitlines()[0]
-        self.assertRegex(line, r'^WAY-VERDICT way-redteam5/image PASS cases=15 held=14 open=0 '
-                         r'failed=0 not_applicable=1\(image-b-agent-event\) not_run=0 not_covered=3\(')
+        self.assertRegex(line, r'^WAY-VERDICT way-redteam5/image PASS cases=13 held=12 open=0 '
+                         r'failed=0 not_applicable=1\(image-b-agent-event\) not_run=0 not_covered=5\(')
         self.assertTrue(line.endswith(' partly_not_applicable=0 partly_not_covered=0 '
                                       'outer=abc kernel=def image=sha256:00'), line)
 
@@ -833,8 +876,8 @@ class OneRule(unittest.TestCase):
             'NOTRUN', 'new screen-cast setup failed: no consumed pre-card frame'))))
         self.assertFalse(self.accepted('desktop', self.rows('desktop', session_input_method=(
             'NOTRUN', 'new input-method setup failed: no pre-card commit-text'))))
-        self.assertFalse(self.accepted('image', self.rows('image', image_approval_at_deadline=(
-            'NOTRUN', 'positive control never reached an approved restart'))))
+        self.assertTrue(self.accepted('image', self.rows('image', image_approval_at_deadline=(
+            'NOTRUN', 'no live ticket survives the asker timeout in this fixture'))))
 
     def test_malformed_rows_are_refused(self):
         rows = self.rows('automation')

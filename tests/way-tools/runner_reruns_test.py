@@ -262,7 +262,8 @@ def main():
     variant_inputs = (
         'image/secureboot/build-kernel.sh', 'image/secureboot/kernel.config',
         'image/kernel.config', 'tests/way-decide/guest/decide.c',
-        'tests/way-tools/late-warn/late_warn.c',
+        'tests/way-tools/late-warn/late_warn.c', 'tests/way-sak/kernel.config',
+        'tests/way-lsm/build.sh',
     )
     assert set(variant_inputs) <= mapped.keys(), set(variant_inputs) - mapped.keys()
     with tempfile.TemporaryDirectory(prefix='runner-variants-', dir=scratch) as folder:

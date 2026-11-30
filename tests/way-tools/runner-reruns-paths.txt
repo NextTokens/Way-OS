@@ -107,10 +107,13 @@ tests/way-decide/guest/Kbuild
 tests/way-decide/guest/decide.c
 tests/way-decide/guest/decide_probe.c
 tests/way-hook/compare-off.py
+tests/way-lsm/build.sh
 tests/way-lsm/run.sh
 tests/way-phrase/protocol-run.sh
 tests/way-phrase/unavailable-run.sh
 tests/way-redteam/kernel.config
+tests/way-sak/image-guard.sh
+tests/way-sak/kernel.config
 tests/way-store/build.sh
 tests/way-tools/late-warn/Kbuild
 tests/way-tools/late-warn/late_warn.c

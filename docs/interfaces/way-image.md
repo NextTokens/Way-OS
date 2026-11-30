@@ -631,7 +631,14 @@ which `way-launch` passes on to Cage and the presenter: it closes descriptors fr
 connector's uid is root (`SO_PEERCRED`) and its process (the pidfd the connection pinned,
 `SO_PEERPIDFD`, still that process afterwards) is the unit's main process; a start step's
 output is read and discarded, never greeted or taken as answers. Once the screen is connected
-the socket is closed and removed, so nothing else can connect. Replies go the other way, in
+the socket is closed and removed, so nothing else can connect. Removing the path does not revoke
+a descriptor, so no process may hold it but the presenter: the unit's start moves the channel
+off standard output at once (`sh -c 'exec 3>&1 1>/dev/null; exec ...'`: descriptor 3, standard
+output `/dev/null`), Cage (which starts nothing but the presenter: no Xwayland) passes it on,
+and the presenter's first step, before its toolkit loads, takes descriptor 3 onto a
+close-on-exec copy of its own (`GUnixFDList`) and closes 3, so nothing it or a library in it
+starts inherits the channel (Cage keeps its inherited copy). One complete request is taken per
+channel: then root shuts it both ways. Replies go the other way, in
 `/run/way-firstboot-reply/reply` (0640, replaced whole), `<number> <reply>`: `WAYSETUP1 ready`,
 `REFUSED <rule>`, `DONE`, `ELSEWHERE`, `FAILED`, none of them secret; the kiosk account can read
 the file and change nothing there, and root never writes into the socket. The presenter sends
@@ -641,25 +648,34 @@ longer request is refused and ends the screen (the console remains). Refusal rul
 (`protocol`, `choices`, `password`, `mismatch`, `name`, `second-password`, `second-mismatch`) are
 the serial console's, and the owner's name is never a second account.
 
-**Provisioning** is a journaled sequence with the commands and order of the serial-only
-wizard. First a marker, `/etc/way/setup.pending` (root, 0600): `way-setup-pending 1`, then one
-line per account about to be made with the uid it is made with (the lowest uids of the local
-range free in `/etc/passwd` and `/etc/group`, given to `useradd --uid`). Then the accounts; the
-record staged as `/etc/way/setup.new`; the frontends told; the screen stopped (after it has
-shown its answer for two seconds) and its stop confirmed; only then is the record committed by
-rename, and the marker removed last. A stop is confirmed only when `systemctl stop` succeeds
+**Provisioning** is a journaled sequence in two phases, with the commands and order of the
+serial-only wizard. The plan: each account with the uid it will get (the lowest uids of the
+local range free in `/etc/passwd` and `/etc/group`); if any planned name or uid already exists
+(`id`, `getent passwd`), setup fails and nothing is made. The marker `/etc/way/setup.pending`
+(root, 0600) is written: `way-setup-pending 2` and `planned <name> <uid>` per account. Each
+account is then made with `useradd --uid`, and only after that useradd succeeded and the account
+is there with that uid is it noted `created <name> <uid> <home inode>` (its home folder's inode:
+evidence a remade account does not share). A failed useradd deletes nothing. Then the record is
+staged as `/etc/way/setup.new`; the frontends told; the screen stopped (after it has shown its
+answer for two seconds) and its stop confirmed; only then is the record committed by rename,
+and the marker removed last. A stop is confirmed only when `systemctl stop` succeeds
 and `systemctl show -p ActiveState --value` then succeeds and prints exactly `inactive` or
 `failed`; a failure, any other output or no answer within 10 seconds fails setup, so the
-login manager and the getty stay held. A failure during setup removes at once the accounts
-this attempt made.
+login manager and the getty stay held. A failure during setup runs the recovery below at once.
 
-**Recovery is never destructive beyond the interrupted attempt.** A start without a record
-removes an account only when an interrupted attempt's marker names it with the uid the account
-has, which is the account that attempt made; then the marker and a staged record are removed and
-the questions are asked again. Startup is refused, and nothing is deleted, when:
+**Recovery deletes only what the interrupted attempt made, and only all or nothing.** A start
+without a record first judges the whole marker against the accounts as they are: a `created`
+account must be there with its uid and the same home folder (it will be removed); a planned
+account never noted created must have neither its name nor its uid taken; one noted `removed`
+must be gone. Only when every entry passes are the created accounts removed, each removal noted
+`removed <name>` in the marker so that an interrupted recovery can go on, and then the marker
+and a staged record; then the questions are asked again. Startup is refused, and nothing is
+deleted, when:
 - an account of a setup (`wayuser`, or a member of `way-prompt-desktop`) exists with no record
   and no marker naming it: a set-up system whose record is lost;
-- the marker is unreadable, or names an account that has another uid;
+- the marker is unreadable (any line out of its grammar), or any entry does not pass: an
+  account with another uid or another home, a planned name or uid taken by an account the marker
+  does not show as made (a crash between a useradd and its note leaves such an account, kept);
 - an account the marker names cannot be removed;
 - the record exists but cannot be read (a folder, no permission, an I/O error): it is never
   taken for a missing one; a record that is not exactly one of the four valid forms is refused
@@ -694,10 +710,13 @@ while the screen is served, setup continues on the screen. Host test:
 `python3 tests/way-image/firstboot_test.py` (the product and a test build from the tracked
 source; stand-ins for the account tools and systemd; the console transcript word for word,
 each refusal, both winners, the connector checks, a start step's output read away, the socket
-gone once the screen is connected, the bounds, failure, a kill at each of the ten steps of
+gone once the screen is connected, the bounds, failure, a kill at each of the twelve steps of
 provisioning and the start after it, the refusals above with every account kept, each way a
-stop is not confirmed, the record, the static rules of the presenter, unit and wiring, and 14
-mutation controls: copies of the source with one rule broken each, which must fail the cases),
+stop is not confirmed, the record, the static rules of the presenter, unit and wiring, a model
+of the presenter whose child writes a request on every descriptor it has, the channel shut
+after the request, useradd races, a planned uid in use, a later mismatch in a two-account
+marker, and 23 controls: copies of the source, unit or presenter with one rule broken each,
+which must fail the cases or the static checks),
 run by the tools suite. Not yet shown in a guest: that systemd connects the presenter's
 standard output to the socket as root and reports its main process as the connecting one, that
 the screen appears on a blank installed VM, is answered with QMP keyboard input alone, and

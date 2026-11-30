@@ -51,6 +51,7 @@ WALK_CALLS_SHA256 = {
     'walk.<module>.ai_configuration_on_disk': '44ed7a5e8e02abeab69d7473002264d9960584789c86c74d32dc5d095f2c24e3',
     'walk.<module>.guest_ui_font': '960212a392c3ce44de65b3d431d90bfaf5ee2f7d6133cb259769c893154e0869',
     'walk.<module>.main': 'a3eba579ab3014205a1fe351c914551c8be630f0917137e1ec5779249106c990',
+    'walk.<module>.on_walk': '8412f799eff9abc960ba108fc561582a8fe1515499bbfb779eb7b241fbfcf830',
     'walk.<module>.serial_brand_faults': '8a8c7a5faff88ea06b095ba534a2cc7ce17c805feb05d2c50b01b84d851c0049',
 }
 # These pins cover selected calls and aliases in walk.py, including calls

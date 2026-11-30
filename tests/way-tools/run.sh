@@ -35,8 +35,9 @@
 #  7. The allow-list's scopes by boot name (boot-names.py): every name under which a harness
 #     runs another suite's guest test again is covered by the entries meant for that test.
 #     The checked runner-to-suite map (runner-reruns.py) follows referenced inputs of ten
-#     entry runners recursively and includes their tracked same-folder inputs (except the
-#     top-level tools/ folder). It rejects unmapped inputs and cross-suite harnesses.
+#     entry runners recursively and includes tracked same-folder inputs except Markdown and
+#     the unrelated siblings in tools/, tools/release/, and tests/way-hook/. It rejects
+#     unmapped inputs and cross-suite harnesses, including broad source-root exclusions.
 #     And every rewrite a harness makes of another suite's script still matches that script
 #     (rewrites_test.py, through tools/rewrite.py): a stale rewrite fails here, not in silence.
 #  8. The publish check (tools/publish-check.sh): its host cases (publish_check_test.py),

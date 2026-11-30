@@ -143,6 +143,14 @@ def main():
          'tools/runner-w24-die.sh'),
         ('bare-substitution', VM_RUNNER, 'echo "$(sh runner-w24-bare.sh)"',
          'tools/runner-w24-bare.sh'),
+        ('checkout-root-variable', VM_RUNNER, '. "$_kt_wl/tools/lane-w24.sh"',
+         'tools/lane-w24.sh'),
+        ('repo-variable', 'tools/kernel-variant.sh', '. "$repo/tools/lane-w24.sh"',
+         'tools/lane-w24.sh'),
+        ('tools-variable', 'tools/build-kernel.sh', '. "$script_dir/lane-w24.sh"',
+         'tools/lane-w24.sh'),
+        ('pwd-variable', 'tools/instance/screenshot.sh', '. "$PWD/lane-w24.sh"',
+         'tools/lane-w24.sh'),
     ]
     with tempfile.TemporaryDirectory(prefix='runner-plants-', dir=scratch) as folder:
         fake = Path(folder)
@@ -154,11 +162,39 @@ def main():
             target.write_text(original + '\n' + line + '\n')
             errors, _ = reruns.differences(reruns.Tree(fake))
             assert any(helper in error or 'unclassified path-like reference' in error for error in errors), (name, errors)
-            if name == 'unknown-variable':
-                assert any('$INSTANCE_DIR/lane.sh' in error and 'unclassified' in error for error in errors), errors
+            if name == 'unknown-variable' or name in ('checkout-root-variable', 'repo-variable',
+                                                        'tools-variable', 'pwd-variable'):
+                assert any(line.strip('. "') in error and 'unclassified' in error for error in errors), errors
+            if name in ('checkout-root-variable', 'repo-variable', 'tools-variable', 'pwd-variable'):
+                saved_root = reruns.ROOT
+                output = io.StringIO()
+                try:
+                    reruns.ROOT = fake
+                    with redirect_stderr(output):
+                        assert reruns.main(['--check']) == 1
+                finally:
+                    reruns.ROOT = saved_root
+                assert line.strip('. "') in output.getvalue(), (name, output.getvalue())
             target.write_text(original)
             (fake / helper).unlink()
             checks += 1
+
+        exclusions = fake / reruns.EXCLUSIONS
+        original = exclusions.read_text()
+        for name, source, pattern in (
+                ('checkout-root-variable', VM_RUNNER, '$_kt_wl/*'),
+                ('repo-variable', 'tools/kernel-variant.sh', '$repo/*'),
+                ('tools-variable', 'tools/build-kernel.sh', '$script_dir/*'),
+                ('pwd-variable', 'tools/instance/screenshot.sh', '$PWD/*')):
+            exclusions.write_text(original + f'{source}\t{pattern}\tBroad root plant.\n')
+            try:
+                reruns.differences(reruns.Tree(fake))
+            except ValueError as error:
+                assert 'wildcard exclusion under a source root' in str(error), (name, error)
+            else:
+                raise AssertionError(f'{name}: broad exclusion was accepted')
+            checks += 1
+        exclusions.write_text(original)
 
     mapped = reruns.mapping(tree, check=True)
     assert mapped['tools/instance/run-instance.sh'] == frozenset(suites)
@@ -173,6 +209,13 @@ def main():
         'tools/kernel-guest-verify.sh',
     }
     assert required_inputs <= mapped.keys(), required_inputs - mapped.keys()
+    checks += 1
+
+    assert 'tools/release/ext4.py' in mapped
+    assert 'tools/release/release.py' not in mapped
+    assert 'tests/way-hook/compare-off.py' in mapped
+    assert 'tests/way-hook/run.sh' not in mapped
+    assert 'kernel/README.md' not in mapped
     checks += 1
 
     with tempfile.TemporaryDirectory(prefix='runner-range-', dir=scratch) as folder:

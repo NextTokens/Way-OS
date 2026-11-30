@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Checked runner inputs; regenerate with: python3 -I -B tests/way-tools/runner-reruns.py --write-manifest
-kernel/README.md
 kernel/base.env
 kernel/configs/instance.config
 kernel/configs/product-test-options.tsv
@@ -88,14 +87,7 @@ kernel/series/0063-apparmor-fall-back-to-vmalloc-for-the-remaining-prof.patch
 kernel/series/0064-apparmor-fall-back-to-vmalloc-for-the-strings-the-po.patch
 kernel/series/0065-apparmor-keep-owned-copies-of-the-rename-and-attach-.patch
 kernel/variants.conf
-tests/way-hook/build.sh
 tests/way-hook/compare-off.py
-tests/way-hook/compare_off_test.py
-tests/way-hook/mk-stress.py
-tests/way-hook/run.sh
-tests/way-hook/summarize.py
-tests/way-hook/test.sh
-tests/way-hook/verify.py
 tools/build-kernel-guest.sh
 tools/build-kernel.sh
 tools/builder-guest.sh
@@ -159,25 +151,7 @@ tools/product-kernel.py
 tools/py313/compression/__init__.py
 tools/py313/compression/zstd.py
 tools/readback.py
-tools/release/audit.py
-tools/release/audit.sh
-tools/release/build-kernel.sh
-tools/release/build-test-image.sh
-tools/release/common.sh
-tools/release/eventlog.py
 tools/release/ext4.py
-tools/release/guest-issue.sh
-tools/release/guest-release-run.sh
-tools/release/guest-release.sh
-tools/release/guest-step-run.sh
-tools/release/guest-step.sh
-tools/release/guest_step.py
-tools/release/release.py
-tools/release/resign-image.py
-tools/release/ship-enrolment.py
-tools/release/signatures.py
-tools/release/vendor-anchors.sha256
-tools/release/vendor-db.py
 tools/run-reasons.sh
 tools/run-session.py
 tools/run-session.sh

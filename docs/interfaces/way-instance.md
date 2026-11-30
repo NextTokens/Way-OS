@@ -27,10 +27,13 @@ suite's test**. The checked map starts at the ten instance, small-guest, session
 entry runners. It scans paths they source, run, compile, copy or read as rules, and follows
 specific referenced files recursively. Every tracked file in the folder of a reached file
 also counts as a shared input. This includes `tools/instance/`, `tools/instance/guest/`,
-`tools/instance/debian/`, `tools/guest/`, and other reached folders. The one exception is the
-top-level `tools/` folder: only paths derived by the scan count there, because it contains
-many unrelated tools. Folder siblings count as inputs; their own dependencies are scanned
-when a specific reference reaches them. Files copied into a guest are host inputs as bytes;
+`tools/instance/debian/`, `tools/guest/`, and other reached folders. Documentation (`*.md`)
+does not enter through this folder rule. The top-level `tools/` folder has many unrelated
+tools, so only derived paths count there. The same applies to `tools/release/`, reached via
+`readback.py` importing only `ext4.py`, and `tests/way-hook/`, reached through the staged
+`compare-off.py`: only their specifically referenced files count. Folder siblings count as
+inputs elsewhere; their own dependencies are scanned when a specific reference reaches them.
+Files copied into a guest are host inputs as bytes;
 paths they use only at guest runtime do not extend the host input scan.
 
 The derived paths are checked against `tests/way-tools/runner-reruns-paths.txt`. A new input
@@ -44,8 +47,10 @@ python3 -I -B tests/way-tools/runner-reruns.py --check
 The scan includes relative paths, Python import and path construction, and command
 substitutions even inside `echo`, `printf`, `fail`, or `die`. An unresolved path-like token
 fails `--check` until it is mapped or has a source-specific reason in the tracked
-`runner-reruns-exclusions.tsv`. This covers the path forms used by this tree and plausible
-refactors; deliberately obfuscated references remain a limit. A change to a cross-suite
+`runner-reruns-exclusions.tsv`. Wildcard exclusions may cover runtime, build, local or scratch
+subtrees; checkout-root and source-folder variables need exact path exclusions. The scan
+covers the path forms used by this tree and plausible refactors; deliberately obfuscated
+references remain a limit. A change to a cross-suite
 harness requires its owning guest suite. Print the rerun list for a change:
 
 ```sh

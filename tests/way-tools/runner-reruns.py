@@ -48,6 +48,10 @@ PY_SAME_FILE = re.compile(r"\bwith_name\(\s*['\"]([^'\"]+)['\"]\s*\)")
 PY_PARENT_FILE = re.compile(r"\bparent\s*/\s*['\"]([^'\"]+)['\"]")
 SUBSTITUTION = re.compile(r'\$\(([^()]*)\)|`([^`]*)`')
 KNOWN_VARIABLES = {'WL', 'root', 'HERE', 'here', 'RUN_TOOLS'}
+# These variables can name the checkout root or a source folder. A wildcard
+# exclusion under them could hide a newly sourced runner helper.
+SOURCE_ROOT_VARIABLES = ('$_kt_wl/', '$repo/', '$script_dir/', '$PWD/',
+                         '$WL/', '$root/', '$HERE/', '$here/', '$RUN_TOOLS/')
 SCRIPT_SUFFIXES = {'.sh', '.py', '.c', '.h'}
 SCRIPT_NAMES = {'init', 'way-payload', 'user-data', 'network-config'}
 CROSS_KINDS = {'same-names', 'walk', 'instance-rename', 'signed'}
@@ -85,9 +89,11 @@ class Tree:
 
     def siblings(self, path):
         folder = str(Path(path).parent)
-        if folder == 'tools':
+        # These folders contain unrelated files; only explicitly reached files count.
+        if folder in ('tools', 'tools/release', 'tests/way-hook'):
             return []
-        return sorted(p for p in self.files if str(Path(p).parent) == folder)
+        return sorted(p for p in self.files if str(Path(p).parent) == folder
+                      and not p.endswith('.md'))
 
 
 def inventory(tree):
@@ -138,6 +144,7 @@ def references(tree, source):
         return []
     found = []
     hidden = set()
+    import_dirs = set()
     if path.suffix == '.py':
         try:
             parsed = ast.parse(source_text, filename=source)
@@ -148,6 +155,10 @@ def references(tree, source):
                 first = node.body[0]
                 if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
                     hidden.update(range(first.lineno, first.end_lineno + 1))
+        for line in source_text.splitlines():
+            if 'sys.path.insert(' in line or 'sys.path.append(' in line:
+                for match in PY_PARENT_FILE.finditer(line):
+                    import_dirs.add(os.path.normpath(f'{path.parent}/{match.group(1)}'))
         for node in ast.walk(parsed):
             if isinstance(node, ast.ImportFrom) and node.module:
                 candidate = f"tools/{node.module.replace('.', '/')}.py"
@@ -158,8 +169,8 @@ def references(tree, source):
                     candidate = f"tools/{alias.name.replace('.', '/')}.py"
                     if candidate in tree.files:
                         found.append((node.lineno, candidate, (candidate,)))
-                    if " / 'release'" in tree.read(source):
-                        candidate = f"tools/release/{alias.name.replace('.', '/')}.py"
+                    for folder in import_dirs:
+                        candidate = f"{folder}/{alias.name.replace('.', '/')}.py"
                         if candidate in tree.files:
                             found.append((node.lineno, candidate, (candidate,)))
     for number, original in enumerate(source_text.splitlines(), 1):
@@ -227,6 +238,8 @@ def references(tree, source):
         if path.suffix == '.py':
             for pattern in (PY_SAME_FILE, PY_PARENT_FILE):
                 for match in pattern.finditer(line):
+                    if pattern is PY_PARENT_FILE and ('sys.path.insert(' in line or 'sys.path.append(' in line):
+                        continue  # Import search folder; the imported modules are resolved above.
                     relative = os.path.normpath(f'{path.parent}/{match.group(1)}')
                     target = (relative,) if relative in tree.files else tuple(tree.children(relative))
                     found.append((number, match.group(), target or None))
@@ -234,7 +247,13 @@ def references(tree, source):
                 search_root = (re.search(r"ROOT\s*/\s*['\"](?:tools|image|brand)['\"]", line) or
                                'str(HERE)' in line or
                                'Path(__file__).resolve().parent)' in line)
-                if not search_root and not any(n == number and resolved for n, _, resolved in found):
+                line_dirs = {os.path.normpath(f'{path.parent}/{match.group(1)}')
+                             for match in PY_PARENT_FILE.finditer(line)}
+                imported_here = bool(line_dirs) and all(
+                    any(resolved and any(target.startswith(folder + '/') for target in resolved)
+                        for n, _, resolved in found if n != number)
+                    for folder in line_dirs)
+                if not search_root and not imported_here and not any(n == number and resolved for n, _, resolved in found):
                     found.append((number, line, None))
             if 'spec_from_file_location(' in line or 'importlib.import_module(' in line:
                 if not any(n == number and resolved for n, _, resolved in found):
@@ -286,6 +305,9 @@ def exclusions(tree):
         key = (parts[0], parts[1])
         if key in rows:
             raise ValueError(f'{EXCLUSIONS}:{number}: duplicate {key}')
+        if '*' in parts[1] and parts[1].startswith(SOURCE_ROOT_VARIABLES):
+            if parts[1] != '$_kt_wl/local/*':
+                raise ValueError(f'{EXCLUSIONS}:{number}: wildcard exclusion under a source root: {parts[1]}')
         rows[key] = parts[2]
     return rows
 

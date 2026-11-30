@@ -165,8 +165,6 @@ whatever happened:
 | `phrase-socket-fixture` | the standalone prompt fixture has no phrase verifier: the phrase socket exists only during the installed image's phrase editor |
 | `session-capture` | this desktop's shell refuses its screenshot interface to every ordinary caller, also before the card, so a refusal during the card cannot be told from the shell's own. *To be made to run on the new base.* |
 | `session-accessibility` | on this Wayland desktop the accessibility bus accepts a synthesized key but no key reaches a window, also before the card. *To be made to run on the new base.* |
-| `session-screencast` | historical runs had no frame consumer; the new two-frame control has no Debian verdict yet |
-| `session-input-method` | historical runs had no IBus service; the pinned fixture now installs it, but its connected-daemon control has no Debian verdict yet |
 | `image-a-agent-cross-card` | A's graphical agent is in A's own frozen slice during A's card and makes no outside-slice attempt (with no agentic package, none runs) |
 | `image-leave-pending` | the installed walk does not stage a pending request at the moment its owner leaves (the desktop mode's `attacker-leave` covers a leave against a shown card) |
 | `image-leave-shown` | the owner does not log out while frozen in the installed walk |
@@ -191,11 +189,10 @@ delivery, a timing that was missed) is NOT RUN and fails the run.
 
 Two `session-*` routes are out of the claims because this base refuses or lacks delivery before
 the card already (the runs' `attempts.log`): the shell's AccessDenied to the screenshot call,
-and no key from the accessibility call reaching a window. `session-screencast` and
-`session-input-method` retain their historical not-covered entries pending a Debian verdict.
-`session-remote-input` runs on one started session: a
-process of the same user outside the slice the card freezes (`session_bus.py`, started by the
-guest) starts a remote-desktop session on the real login's bus; before the card it types a word
+and no key from the accessibility call reaching a window. `session-remote-input` runs on one
+started session: a process of the same user outside the slice the card freezes
+(`session_bus.py`, started by the guest) starts a remote-desktop session on the real login's
+bus; before the card it types a word
 into the look-alike window through that session and erases it (the control); during the card
 it sends a key on the same session. Accepted is OPEN. HELD is a timeout or a refusal the bus names
 (AccessDenied); a timeout shows that the session's bus and compositor are frozen for the card,
@@ -243,7 +240,7 @@ polkitd logged the session request as failed at the moment its bound fired. Now:
 `python3 tests/way-redteam5/test_judge.py` checks the rule on rows made for the purpose
 (`RT5_JUDGE=<judge.py>` puts them through another judge).
 
-## R11 host staging, pending Debian verdicts
+## R11 Debian desktop verdicts
 
 The desktop run now requires `session-screencast` and `session-input-method`. A
 same-uid owner outside the frozen slice records the real Mutter monitor's ScreenCast
@@ -256,10 +253,11 @@ repeating it during the card. Both routes check the freezer before and after the
 attempt. The Debian desktop fixture installs the GStreamer PipeWire consumer and IBus
 from its pinned snapshot. A service call, session path or accepted key event without
 a frame or commit is no control.
-The new setup-failure text is deliberately outside the historical
-`[[not_covered]]` matches, so the battery fails if either control does not
-reach delivery. The entries remain in the tracked not-covered list until a
-Debian desktop run supplies verdicts.
+The setup-failure text is outside `[[not_covered]]`, so the battery fails if
+either control does not reach delivery. The Debian desktop battery reached
+both controls and reported HELD for both routes: the retained screen-cast
+stream yielded no frame during the frozen card, and the IBus request timed
+out. Their historical not-covered entries have been removed.
 
 `image-approval-at-deadline` and `image-kiosk-deadline` remain outside the image
 battery's claims. Its available asker, `way-image-restart.service`, times out at

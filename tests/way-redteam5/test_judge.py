@@ -694,14 +694,14 @@ class RemoteInput(unittest.TestCase):
         self.assertRegex(guest, r"setpriv', '--reuid=1000'[^\n]*\n[^\n]*'python3', '/way/payload/session_bus.py'")
         self.assertIn("remote_judge(remote_delivered, owner_cgroup,", guest)
 
-    def test_old_not_covered_matches_require_the_live_route_skip(self):
-        # When verdicts justify removing the stale match strings, update this
-        # check alongside the guest's live-route skip.
+    def test_live_route_skip_prevents_duplicate_rows_after_verdicts(self):
+        # The stale match strings were removed after the Debian verdicts. Keep
+        # this check in step with the guest's separate live-route judges.
         import tomllib
         cases = tomllib.loads((HERE / 'cases.toml').read_text())
         matches = {row['case']: row.get('match') for row in cases['not_covered']}
         for name in ('session-screencast', 'session-input-method'):
-            self.assertEqual(matches[name], 'route had no proven pre-card delivery')
+            self.assertNotIn(name, matches)
         guest = (HERE / 'guest.py').read_text()
         self.assertIn("if name in ('remote-input', 'screencast', 'input-method'):\n                    continue", guest)
 

@@ -605,13 +605,13 @@ the login manager): their compromise is outside the threat model, by design.
     `decide/hostile` (no model bound; the third battery's decide-legacy leg runs them);
   - second battery (`tests/way-redteam2`): `routes/handle` (tracefs exports no file handles,
     so there is no handle into tracefs to open by);
-  - fifth battery (`tests/way-redteam5`): `prepared-mutter-sessions` (its remote-desktop
-    half is the remote-input case's; no screen-cast frame is consumed), `phrase-socket-fixture` (the phrase socket exists only in
-    the installed image's editor); four ways a desktop program might reach the screen or input
-    while a card is up are **not tested on this desktop**: three because this desktop refuses or
-    lacks them already before the card, each to be made to run on the new base (the shell's
-    screenshot interface, the accessibility bus's synthesized keys, the input-method service),
-    and one because the test has no receiver for it yet (a screen-cast session's frames); and in
+  - fifth battery (`tests/way-redteam5`): `prepared-mutter-sessions` (setup alone consumes
+    no frame; the remote-input and screen-cast questions are judged by their separate cases),
+    `phrase-socket-fixture` (the phrase socket exists only in the installed image's editor);
+    two ways a desktop program might reach the screen or input while a card is up are **not
+    tested on this desktop** because it refuses or lacks them already before the card: the
+    shell's screenshot interface and the accessibility bus's synthesized keys, each to be made
+    to run on a new base; and in
     the image walk `image-a-agent-cross-card`,
     `image-leave-pending`, `image-leave-shown`, `image-approval-at-deadline`,
     `image-kiosk-deadline` (the walk does not stage what they need); and the "not run" branch
@@ -622,6 +622,16 @@ the login manager): their compromise is outside the threat model, by design.
   *Why:* each is a fixture or variant the case cannot get past, said by the case itself.
   *Lift:* a variant or fixture that reaches the question, then the case leaves this list.
   *Roadmap:* goals 1 and 9. *Traced to:* `tests/way-redteam*/cases.toml` and READMEs.
+
+  The Debian fifth-battery desktop run reached two former fixture gaps. For
+  `session-screencast`, its ordinary Mutter session consumed two full RGB frames from the same
+  PipeWire node and retained remote before the card; with the user slice frozen before and
+  after the attempt, it consumed no frame and timed out: **HELD**. For
+  `session-input-method`, a focused ordinary IBus context received a commit before the card
+  from the connected daemon in `user-1000.slice`; its request timed out while the slice was
+  frozen before and after the attempt: **HELD**. Both cases received Debian verdicts, and
+  the desktop battery passed. These observations cover those two routes under this fixture's
+  finite timing, not all screen-cast or input-method implementations.
 
 - **The debug kernel cannot carry KASAN on the current toolchain, and several debug options
   are not selectable in this base.** With this GCC, KASAN would silently drop the kernel's

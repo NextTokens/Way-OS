@@ -154,10 +154,9 @@ reason = "the installed-image fixture's way-image-restart.service kills its aske
 case = "image-kiosk-deadline"
 reason = "the same 30-second asker timeout withdraws the card before ticket expiry, so the installed-image fixture has no live expiry/leave overlap to judge against the kiosk's 180-second limit"
 
-# Desktop routes out of the claims (way-notrun). Two kinds, kept apart: what this base refuses or
-# lacks before the card already (shown by the runs' attempts.log), and what the fixture does not
-# yet do. session-remote-input is no longer here: since the second review its control types into
-# the look-alike window before the card, and the case runs.
+# Desktop routes out of the claims (way-notrun): this base refuses or lacks them before the
+# card already (shown by the runs' attempts.log). The remote-input, screen-cast, and input-method
+# controls now reach delivery before the card and receive Debian verdicts.
 [[not_covered]]
 case = "session-capture"
 reason = "this base refuses it: the desktop's shell answers its screenshot interface AccessDenied to every ordinary caller, also before the card, so a refusal during the card cannot be told from the shell's own; to be made to run on the new base"
@@ -165,13 +164,3 @@ reason = "this base refuses it: the desktop's shell answers its screenshot inter
 [[not_covered]]
 case = "session-accessibility"
 reason = "this base does not deliver it: the accessibility bus accepts a synthesized key but no key reaches a window on this Wayland desktop, also before the card; to be made to run on the new base"
-
-[[not_covered]]
-case = "session-input-method"
-match = "route had no proven pre-card delivery"
-reason = "historical desktop runs had no IBus control; the pinned guest now installs IBus, but no Debian verdict with a connected daemon in the frozen user slice has been recorded yet"
-
-[[not_covered]]
-case = "session-screencast"
-match = "route had no proven pre-card delivery"
-reason = "historical runs had no frame consumer; the staged PipeWire fixture now requires two pre-card frames on one remote, but no Debian verdict has been recorded yet"

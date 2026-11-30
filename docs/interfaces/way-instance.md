@@ -731,13 +731,17 @@ the unit's own goes on the variant's line in `kernel/variants.conf`. A kernel bu
 machine (`WL_KERNEL_BUILDER=host-development`) is refused at boot.
 
 `tools/kernel-variant.sh --stamp` and `tools/build-kernel-guest.sh --identity` only check an
-existing prepared builder layer. If it is absent, the identity fails and the stamp is transient;
+existing prepared builder layer. If it is absent, both queries fail;
 neither query starts a guest. `tools/build-kernel-guest.sh --prepare-layer` explicitly creates
 the layer. A normal variant build runs that step before computing its stamp, and a direct guest
-build prepares the layer within its build slot. Preparation and building each hold one of
-`local/locks/build.0` and `build.1`, limiting builder guests to two at once. They do not take
-the heavy guest lane. A suite that checks a stamp while holding the lane therefore never
+build prepares the layer within its build slot. Layer creation and building each hold one of
+`local/locks/build.0` and `build.1`, limiting builder guests to two at once per checkout. They
+do not take the heavy guest lane. A suite that checks a stamp while holding the lane never
 prepares a layer.
+A complete layer is checked without taking a build slot; a missing or incomplete one takes a slot
+before preparation.
+The stamp includes the builder script's bytes, so changing that script invalidates earlier stamps
+even when an existing layer's identity is unchanged.
 
 **Modules.** Everything the distribution needs is built in. What a build produces as
 modules (today the engine, the decision core and a few netfilter and tunnel modules) reaches the

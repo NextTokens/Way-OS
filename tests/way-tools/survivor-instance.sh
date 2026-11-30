@@ -27,7 +27,9 @@ fail() { echo "survivor-instance: FAIL $*" >&2; exit 1; }
 . tools/kernel-out.sh
 kernel_out instance
 export WL_KERNEL_OUT
-[ "$(sh tools/kernel-variant.sh --stamp instance)" = "$(cat "$WL_KERNEL_OUT/.way-stamp" 2>/dev/null)" ] ||
+stamp=$(sh tools/kernel-variant.sh --stamp instance) ||
+    fail "the instance kernel is not built or not current: build it first, outside the heavy lane: sh tools/kernel-variant.sh instance"
+[ "$stamp" = "$(cat "$WL_KERNEL_OUT/.way-stamp" 2>/dev/null)" ] ||
     fail "the instance kernel is not built or not current: build it first, outside the heavy lane: sh tools/kernel-variant.sh instance"
 for case in done held; do
     rm -rf "${SCRATCH:?}/${case:?}"

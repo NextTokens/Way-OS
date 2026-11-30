@@ -7,7 +7,8 @@ the tracked checkout whose tools/build-kernel-guest.sh is a stand-in (it records
 the stamp's identity questions and starts no guest), each caller is run until its kernel step:
   - tools/kernel-variant.sh instance, and tools/kernel-out.sh's kernel_out instance;
   - image/build.sh and services/agentic/image.sh (kernel_out image);
-  - image/secureboot/build-debian.sh (kernel_out secureboot, through the variant's build script);
+  - image/secureboot/build-debian.sh when the pinned image is present (kernel_out secureboot,
+    through the variant's build script); otherwise that caller is skipped with its reason;
   - a suite that calls tools/build-kernel.sh itself (tests/way-redteam4/build.sh).
 Each must reach the stand-in with an output named for a guest build (ending in -guest, or the
 suite's own output); an explicit WL_KERNEL_BUILDER=host is refused by each with one line naming the
@@ -140,20 +141,10 @@ def copy_checkout(root):
         shutil.copy2(source, root / rel)
     (root / 'local/build').mkdir(parents=True)
     (root / 'local/tmp').mkdir(parents=True)
-    common_git = subprocess.check_output(
-        ['git', '-C', str(ROOT), 'rev-parse', '--path-format=absolute', '--git-common-dir'],
-        text=True).strip()
-    shared_local = Path(common_git).parent / 'local'
     for name in ('downloads', 'toolroot-debian', 'toolroot'):
         source = ROOT / 'local' / name
-        if not source.exists():
-            source = shared_local / name
         if source.exists():
             (root / 'local' / name).symlink_to(source.resolve())
-    # A worktree has no extracted image kernel of its own. The host test may read the main
-    # checkout's verified bootstrap output; it never changes that output or starts a guest.
-    for source in (shared_local / 'build').glob('kernel-debian-image-*'):
-        (root / 'local/build' / source.name).symlink_to(source.resolve())
     (root / 'tools/build-kernel-guest.sh').write_text(STAND_IN)
     (root / 'image/secureboot/keys.sh').write_text(KEYS_STAND_IN)
 
@@ -203,6 +194,14 @@ def main(work=None):
             'a suite calling tools/build-kernel.sh (tests/way-redteam4/build.sh)': (
                 ['sh', 'tests/way-redteam4/build.sh'], '/local/build/kernel-way-coverage'),
         }
+        pins = dict(line.split('=', 1) for line in
+                    (root / 'tools/instance/debian/image.env').read_text().splitlines()
+                    if line.startswith('WL_INSTANCE_'))
+        folder, image = (pins[k].strip('"') for k in ('WL_INSTANCE_FOLDER', 'WL_INSTANCE_IMAGE'))
+        pinned_image = root / 'local/downloads' / folder / image
+        skipped_secureboot = not (pinned_image.is_file() and (root / 'local/toolroot-debian').is_dir())
+        if skipped_secureboot:
+            callers.pop('image/secureboot/build-debian.sh')
         for name, (argv, output) in callers.items():
             result, lines = run(argv)
             built = build_calls(lines)
@@ -226,7 +225,8 @@ def main(work=None):
         for label, lane, extra in (('under a flock of a lane-heavy.lock', 'flock', {}),
                                    ('with WL_HEAVY_LANE=held', None, {'WL_HEAVY_LANE': 'held'})):
             result, lines = run(['sh', 'tools/kernel-variant.sh', 'instance'], lane=lane, **extra)
-            if not (result.returncode != 0 and lane_line in result.stderr and not build_calls(lines)):
+            if not (result.returncode != 0 and lane_line in result.stderr
+                    and '--prepare-layer' not in lines and not build_calls(lines)):
                 failures.append(f'tools/kernel-variant.sh instance {label}: not refused before any build '
                                 f'(exit {result.returncode}, calls {lines!r}; {result.stderr.strip()[-300:]!r})')
         # The development mode, by name: built here (it fails on the stand-in tree), never sent to a guest.
@@ -254,6 +254,8 @@ def main(work=None):
         if not (result.returncode != 0 and 'set by the builder guest itself' in result.stderr and not build_calls(lines)):
             failures.append(f'WL_KERNEL_TOOLCHAIN=debian with a builder: not refused ({result.stderr.strip()[-200:]!r})')
     assert not failures, f'{len(failures)} kernel builder cases fail:\n' + '\n'.join(failures)
+    if skipped_secureboot:
+        print('way-reprobuild: secureboot builder caller SKIP (pinned image or tool root absent in this checkout)')
     print(f'way-reprobuild: kernel builder self-test PASS ({len(callers)} callers: with nothing set each kernel step '
           'goes to the builder guest, WL_KERNEL_BUILDER=host refused by each before any build; the development '
           "mode stays here; --make only in it; the builder guest's own build stays there; under a lane "

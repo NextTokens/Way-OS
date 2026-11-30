@@ -18,7 +18,7 @@
 #       The same, into a given output directory (an explicit request to build there).
 #   sh tools/kernel-variant.sh --stamp <variant>
 #       Prints what the variant's output must carry to be current, without preparing a builder
-#       disk or booting. An absent builder disk makes the stamp transient until it is prepared.
+#       disk or booting. An absent builder disk makes the query fail until it is prepared.
 #   sh tools/kernel-variant.sh --fragments <variant>
 #       Prints the variant's fragments as absolute paths, without way-dev.config (always the
 #       base) and without a generated fragment its build script adds.
@@ -184,7 +184,10 @@ stamp_inputs() {
                 echo "input=$input absent"
             fi
         done
-        sh "$WL/tools/build-kernel-guest.sh" --identity || echo "identity-failed=$(date +%s%N)-$$"
+        sh "$WL/tools/build-kernel-guest.sh" --identity || {
+            echo "identity-failed=$(date +%s%N)-$$" >&2
+            return 1
+        }
     fi
     if [ -n "$builder" ]; then
         echo "builder=$builder $(sha256sum < "$builder" | cut -c1-64)"
@@ -192,7 +195,7 @@ stamp_inputs() {
     fi
 }
 stamp_of() {
-    inputs=$(stamp_inputs)
+    inputs=$(stamp_inputs) || return 1
     case "$inputs" in
     *always-build*) echo always-build ;;
     *) printf '%s\n' "$inputs" | sha256sum | cut -c1-64 ;;
@@ -276,7 +279,12 @@ ensure() {
         { ! under_lane || [ "${WL_KERNEL_BUILD_IN_LANE:-}" = "$variant" ]; }; then
         sh "$WL/tools/build-kernel-guest.sh" --prepare-layer
     fi
-    stamp=$(stamp_of)
+    if ! stamp=$(stamp_of); then
+        if under_lane && [ "${WL_KERNEL_BUILD_IN_LANE:-}" != "$variant" ]; then
+            fail "the $variant kernel is not built for this tree, and this is the heavy lane, where nothing is built: run first, outside the lane: sh tools/kernel-variant.sh $variant"
+        fi
+        fail "cannot stamp $variant: a build input is unavailable"
+    fi
     lock_output -s "$out"
     if ! current; then
         lock_output -x "$out"

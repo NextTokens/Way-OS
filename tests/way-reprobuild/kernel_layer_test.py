@@ -52,6 +52,7 @@ def fixture(root, revision):
             '#!/bin/sh\n'
             'printf "run-instance %s\\n" "$*" >> "$WAY_BOOT_CALLS"\n'
             'printf "prepared layer\\n" > "$WAY_FIXTURE_ROOT/local/build/instance-debian/$WL_INSTANCE_COMMIT.qcow2"\n').encode(),
+        'tools/kernel-guest-verify.sh': b'#!/bin/sh\nexit 0\n',
         'local/build/kernel-boot/arch/x86/boot/bzImage': b'fixture boot kernel\n',
         'local/src/Makefile': b'all:\n\tfalse\n',
         'local/build/instance-debian/base.qcow2': b'fixture base disk\n',
@@ -81,9 +82,9 @@ def fixture(root, revision):
     return layer, env
 
 
-def run(root, env, script, *args):
+def run(root, env, script, *args, timeout=30):
     return subprocess.run(['sh', str(root / script), *args], cwd=root, env=env,
-                          capture_output=True, text=True, timeout=30)
+                          capture_output=True, text=True, timeout=timeout)
 
 
 def check(result, condition, message):
@@ -105,7 +106,7 @@ def main(revision=None, case='all'):
             if case not in ('all', name):
                 continue
             result = run(root, env, script, *argv)
-            check(result, 'absent' in result.stderr and not calls.exists(),
+            check(result, result.returncode != 0 and 'absent' in result.stderr and not calls.exists(),
                   f'{script} {" ".join(argv)} booted or did not report the absent layer')
         if case in ('stamp', 'identity'):
             print(f'kernel layer {case} host case: PASS')
@@ -152,6 +153,40 @@ def main(revision=None, case='all'):
         repeat_stamp = run(root, env, 'tools/kernel-variant.sh', '--stamp', 'sak')
         check(repeat_stamp, stamp.returncode == 0 and repeat_stamp.stdout == stamp.stdout
               and calls.read_text() == recorded, 'existing-layer stamp changed or started a guest')
+        layer_record = root / f'local/build/instance-debian/{layer}.qcow2.record'
+        saved_record = layer_record.read_bytes()
+        layer_record.unlink()
+        incomplete = run(root, env, 'tools/build-kernel-guest.sh', '--identity')
+        check(incomplete, incomplete.returncode != 0 and 'incomplete or being prepared' in incomplete.stderr
+              and calls.read_text() == recorded, 'incomplete layer gave misleading advice or booted')
+        layer_record.write_bytes(saved_record)
+
+        # A no-op preparation and an ensure of a current variant must never wait for slots
+        # occupied by other builds. The guest verifier is a host stub in this fixture.
+        prepared = run(root, env, 'tools/build-kernel-guest.sh', '--prepare-layer')
+        check(prepared, prepared.returncode == 0 and calls.read_text() == recorded,
+              'existing layer preparation changed the layer or started a guest')
+        out = root / 'local/build/kernel-sak-src-guest'
+        (out / 'arch/x86/boot').mkdir(parents=True)
+        (out / 'arch/x86/boot/bzImage').write_bytes(b'current kernel\n')
+        (out / '.config').write_text('CONFIG_WAY=y\n')
+        (out / '.way-fragments').write_text('')
+        (out / '.way-stamp').write_text(stamp.stdout)
+        held = []
+        try:
+            for number in (0, 1):
+                lock = (root / f'local/locks/build.{number}').open('w')
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held.append(lock)
+            fast = run(root, env, 'tools/build-kernel-guest.sh', '--prepare-layer', timeout=2)
+            check(fast, fast.returncode == 0 and calls.read_text() == recorded,
+                  'existing layer preparation waited for a build slot')
+            current = run(root, env, 'tools/kernel-variant.sh', 'sak', timeout=2)
+            check(current, current.returncode == 0 and current.stdout.strip() == str(out)
+                  and calls.read_text() == recorded, 'current variant waited for a build slot')
+        finally:
+            for lock in held:
+                lock.close()
         if not (root / f'local/build/instance-debian/{layer}.qcow2.record').is_file():
             raise AssertionError('preparation did not record the builder layer')
     print('kernel layer host cases: PASS')

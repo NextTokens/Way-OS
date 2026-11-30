@@ -2013,7 +2013,7 @@ def layer_record_test(work):
     refused('a base record that does not say when it was written', 'does not say when it was written')
     record()
     Path(f'{layer}.record').unlink()
-    refused('a missing record', 'has no record of its bytes')
+    refused('a missing record', 'incomplete or being prepared')
     assert not failures, f'{len(failures)} prepared-disk cases fail:\n' + '\n'.join(failures)
     print('way-reprobuild: prepared builder disk self-test PASS (7 refusals: one changed byte of the disk, '
           'a changed base disk, a base without its record, a base other than its record names, another '

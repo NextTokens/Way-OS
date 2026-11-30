@@ -123,7 +123,7 @@ check_base() {
 # check_layer <layer disk> <base disk>: the base, the record beside the layer, and the layer's bytes.
 check_layer() {
     check_base "$2"
-    [ -f "$1.record" ] || fail "the builder's prepared disk $1 has no record of its bytes ($1.record): refused; remove the disk to make it again"
+    [ -f "$1.record" ] || fail "the builder's prepared disk $1 is incomplete or being prepared (no $1.record): refused"
     want_layer=$(sed -n 's/^layer \([0-9a-f]\{64\}\)$/\1/p' "$1.record")
     want_base=$(sed -n 's/^base \([0-9a-f]\{64\}\)$/\1/p' "$1.record")
     want_image=$(sed -n 's/^image \([0-9a-f]\{64\}\)$/\1/p' "$1.record")
@@ -223,7 +223,7 @@ build_slot() {
     if ! flock -n 9; then
         exec 9>"$WL/local/locks/build.1"
         if ! flock -n 9; then
-            echo "build-kernel-guest: two builds or preparations are already running; waiting for a slot" >&2
+            echo "build-kernel-guest: both kernel build slots are occupied; waiting for a slot" >&2
             flock 9
         fi
     fi
@@ -241,6 +241,12 @@ case "${1:-}" in
     exit 0 ;;
 --prepare-layer)
     [ $# -eq 1 ] || fail 'usage: build-kernel-guest.sh --prepare-layer'
+    # A complete layer needs no builder guest, so checking it must not wait behind builds.
+    # A missing or incomplete one takes a slot; ensure_layer then rechecks under the disk lock.
+    if [ -f "$instance_out/$layer.qcow2" ] && [ -f "$instance_out/$layer.qcow2.record" ]; then
+        check_layer "$instance_out/$layer.qcow2" "$instance_out/$base_disk"
+        exit 0
+    fi
     build_slot
     boot_identity
     prep_parent=$WL/local/tmp/kernel-guest

@@ -135,7 +135,7 @@ while test ! -S "$socket_path"; do
 done
 
 # Firmware code is read-only; the verified enrolled variables are a private,
-# writable copy. The serial terminal hosts today's first-boot wizard.
+# writable copy. The setup screen uses GTK; serial stays attached as a fallback.
 timeout --foreground --kill-after=10s 7200s qemu-system-x86_64 \
     -machine q35,accel=kvm,smm=on -cpu host -smp 4 -m 3072M \
     -nodefaults -no-reboot -global driver=cfi.pflash01,property=secure,value=on \
@@ -152,8 +152,13 @@ chmod 700 "$work/boot.sh"
 sh "$work/boot.sh" "$work" "${WAY_PREVIEW_NET:-offline}"
 ```
 
-The GTK window shows the splash and GDM; answer the current first-boot questions
-in the terminal running QEMU. The default `offline` mode uses `-nic none` and
+The GTK window shows the first-boot setup screen before GDM. Answer its
+questions on the VM's screen, using the virtio keyboard or tablet. The
+`-serial mon:stdio` terminal also offers the same questions if the screen is
+unavailable; the first complete, valid answers from either place win. After
+setup, log in at GDM. This keyboard-only screen path has been shown on a
+standard image with these devices, but not yet on the recipe's signed Secure
+Boot preview. The default `offline` mode uses `-nic none` and
 blocks all guest network traffic, including automatic time sync. If you set
 `WAY_PREVIEW_NET=online` before starting the script, QEMU user-mode networking
 allows provider access **and** the image's enabled `systemd-timesyncd` service

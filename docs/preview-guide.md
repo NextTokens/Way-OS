@@ -10,21 +10,28 @@ download unchanged for [recovery](preview-recovery.md).
 
 ## First boot and login
 
-**Today's path:** the first-boot wizard runs on the VM's **serial terminal**, not
-on its graphical display. Keep the terminal attached while the GTK window shows
-the splash. Choose a password of at least 12 characters for `wayuser`; answer
-`yes` or `no` to each of “Enable AI questions when a provider is configured?”
-and “Enable agent automation?”. There are no default answers or shipped
-credentials. The wizard also asks whether to add a second local user; if you do,
-that user must change its initial password at first GDM login. Once setup says
-it is complete, log in to GDM as `wayuser` with the password you chose.
-The choices are stored in `/etc/way/setup`. If setup is interrupted, login and
-the Way services remain gated until it finishes.
+The VM's display shows the first-boot setup screen before login. Use the
+keyboard to choose and repeat a password for `wayuser` (12–128 printable
+characters, without spaces or colons). Explicitly choose **Yes** or **No** for
+“Enable AI questions when a provider is configured?”, “Enable agent
+automation?”, and “Add a second local user now?”. None of these choices has a
+default. If you add a user, give an unused name and choose and repeat that
+user's password; the second user must change that initial password at first
+GDM login. Select **Finish setup**, wait for the screen to close, then log in
+to GDM as `wayuser` with the password you chose. No credentials ship in the
+image. The choices are stored in `/etc/way/setup`.
 
-**UI change in progress:** a graphical first-boot screen is being built in
-parallel. Until it lands and has its own fresh-VM acceptance walk, use the
-serial terminal for password and consent setup. The later screen will replace
-this step; it does not change the recorded choices or the no-default rule.
+The QEMU terminal also asks the same questions over the serial console while
+the setup screen is open. Use it if the screen cannot start or you cannot use
+the display; answer `yes` or `no` at each choice. Whichever frontend supplies
+the first complete, valid set of answers completes setup. During setup,
+**Ctrl+Alt+F10** on the VM's virtio keyboard returns to the setup screen.
+If setup is interrupted, login and the Way services remain gated; recovery
+removes only accounts that this setup made and can identify, or refuses
+startup. See [First boot refused](preview-recovery.md#first-boot-refused).
+The keyboard-only screen walk has been shown on the standard image with the
+VM recipe's devices; it has not yet been shown on the signed Secure Boot
+preview.
 
 ## Ask, configure, and approve
 

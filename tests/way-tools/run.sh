@@ -51,7 +51,8 @@
 #     of every tool run, with throwaway keys made in scratch and deleted after.
 #     The preview reader docs' update claim and shell-syntax check
 #     (preview_docs_check.py), and their verified-install host fixture
-#     (tests/way-preview-docs/host_fixture.py), run without a guest.
+#     (tests/way-preview-docs/host_fixture.py), plus the first-boot wording
+#     check (docs_claims_test.py), run without a guest.
 #  12. The host's read-back of guest-written disks (tools/readback.py): its rules, each on a
 #      made-up image (readback_test.py); run-instance.sh's use of it is among the cases of 3.
 #      The runner hands its caller each console line as it is printed (console_lines_test.sh).
@@ -4214,6 +4215,10 @@ status=0
 python3 -B "$HERE/tests/way-tools/preview_docs_check.py" > "$SCRATCH/preview-docs-check.out" 2>&1 || status=$?
 tail -n 1 "$SCRATCH/preview-docs-check.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "the tracked preview docs' update contract and shell recipes (preview_docs_check.py, exit status)"
+status=0
+python3 -I -B "$HERE/tests/way-tools/docs_claims_test.py" > "$SCRATCH/docs-claims-test.out" 2>&1 || status=$?
+tail -n 1 "$SCRATCH/docs-claims-test.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "the current reader docs' first-boot claims (docs_claims_test.py, exit status)"
 status=0
 python3 -B "$HERE/tests/way-preview-docs/host_fixture.py" > "$SCRATCH/preview-docs-fixture.out" 2>&1 || status=$?
 tail -n 1 "$SCRATCH/preview-docs-fixture.out" | sed 's/^/way-tools:   /'

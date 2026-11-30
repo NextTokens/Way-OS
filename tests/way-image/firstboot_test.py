@@ -85,10 +85,17 @@ unmember() { sed -i "/^way-prompt-desktop:/ { s/\([:,]\)$1,/\1/; s/:$1\$/:/; s/,
 STANDINS = {
     'id': ('case "$1" in\n-u) if [ $# = 1 ]; then cat "$r/uid"; else [ -e "$r/users/$2" ] && cat "$r/users/$2"; fi ;;\n'
            '*) [ -e "$r/users/$1" ] ;;\nesac'),
+    # fail/useradd-race: another account manager makes the name (uid 1500) first; useradd fails.
     'useradd': ('uid=1999 prev=; for a; do [ "$prev" != --uid ] || uid=$a; prev=$a; n=$a; done\n'
-                '[ ! -e "$r/fail/useradd" ] || exit 1; printf "%s\\n" "$uid" > "$r/users/$n"\n'
+                'if [ -e "$r/fail/useradd-race" ]; then printf "1500\\n" > "$r/users/$n"; mkdir -p "$r/home/$n"; exit 9; fi\n'
+                '[ ! -e "$r/fail/useradd" ] || exit 1; printf "%s\\n" "$uid" > "$r/users/$n"; mkdir -p "$r/home/$n"\n'
                 'case " $* " in *way-prompt-desktop*) member "$n" ;; esac'),
-    'userdel': 'for a; do n=$a; done; [ ! -e "$r/fail/userdel" ] || exit 1; rm -f "$r/users/$n"; unmember "$n"',
+    'userdel': ('for a; do n=$a; done; [ ! -e "$r/fail/userdel" ] || exit 1; rm -f "$r/users/$n"; rm -rf "$r/home/$n"\n'
+                'unmember "$n"'),
+    'getent': ('[ "$1" = passwd ] || exit 2\n'
+               'case "$2" in\n'
+               '[0-9]*) for f in "$r"/users/*; do [ -e "$f" ] && [ "$(cat "$f")" = "$2" ] && exit 0; done; exit 2 ;;\n'
+               '*) [ -e "$r/users/$2" ] || exit 2; u=$(cat "$r/users/$2"); echo "$2:x:$u:$u::/home/$2:/bin/bash" ;;\nesac'),
     'chpasswd': 'IFS= read -r line; printf "%s\\n" "$line" >> "$r/passwords"; [ ! -e "$r/fail/chpasswd" ]',
     'chage': '[ ! -e "$r/fail/chage" ]',
     'usermod': '[ ! -e "$r/fail/usermod" ] || exit 1; member "$4"',
@@ -96,13 +103,18 @@ STANDINS = {
     'systemctl': ('case "$1 $3" in\n'
                   '"show MainPID") cat "$r/unit-mainpid" ;;\n'
                   '"show ActiveState") [ ! -e "$r/hang-state" ] || sleep 5; [ ! -e "$r/fail/show-state" ] || exit 1; cat "$r/screen-state" ;;\n'
-                  'stop*) [ ! -e "$r/etc/way/setup" ] || echo "stop saw the record" >> "$r/log"; [ ! -e "$r/fail/stop" ] ;;\n'
+                  'stop*) [ ! -e "$r/etc/way/setup" ] || echo "stop saw the record" >> "$r/log"; [ ! -e "$r/slow-stop" ] || sleep 1\n'
+                  '  [ ! -e "$r/fail/stop" ] ;;\n'
                   '*) [ ! -e "$r/fail/$1" ] ;;\nesac'),
     'plymouth': ':',
 }
-HEAD = 'way-setup-pending 1\n'
-STEPS = ('marker', 'owner-account', 'owner-password', 'second-account', 'second-password', 'second-expiry',
-         'second-group', 'record-staged', 'screen-stopped', 'record')
+HEAD = 'way-setup-pending 2\n'
+PLAN = HEAD + 'planned wayuser 1000\nplanned second 1002\n'
+STEPS = ('marker', 'owner-useradd', 'owner-account', 'owner-password', 'second-useradd', 'second-account',
+         'second-password', 'second-expiry', 'second-group', 'record-staged', 'screen-stopped', 'record')
+# Killed between a useradd and its "created" note: the account exists with nothing to show it is
+# this attempt's, so the next start refuses and keeps it.
+UNPROVEN = ('owner-useradd', 'second-useradd')
 REFUSAL = 'refusing startup and keeping every account'
 
 
@@ -157,6 +169,7 @@ class Fixture:
     def plant(self, name, uid, member=True):
         """An account as an earlier, completed setup made it."""
         (self.root / 'users' / name).write_text(f'{uid}\n')
+        (self.root / 'home' / name).mkdir(parents=True, exist_ok=True)
         if member:
             lines = (self.root / 'etc/group').read_text().splitlines()
             lines = [l + (',' if not l.endswith(':') else '') + name if l.startswith('way-prompt-desktop:') else l
@@ -181,6 +194,9 @@ class Fixture:
     def members(self):
         line = next(l for l in (self.root / 'etc/group').read_text().splitlines() if l.startswith('way-prompt-desktop:'))
         return [m for m in line.split(':')[3].split(',') if m]
+
+    def inode(self, name):
+        return (self.root / 'home' / name).stat().st_ino
 
     def pending(self):
         path = self.root / 'etc/way/setup.pending'
@@ -583,11 +599,15 @@ def case_interruptions(binary, work):
         client.ask(setup(second='yes', name='second', pw2=P2), timeout=1)
         rc = run.end()
         done = step == 'record'
-        check(rc == -9 and (f.record() is not None) == done and f.pending() == HEAD + 'wayuser 1000\nsecond 1002\n',
-              f'interrupted at {step}: killed with the marker (each account and its uid) in place, '
+        check(rc == -9 and (f.record() is not None) == done and (f.pending() or '').startswith(PLAN),
+              f'interrupted at {step}: killed with the marker (each account planned with its uid) in place, '
               f'{"the record committed" if done else "no record"}')
         made = f.users()
         (f.root / 'log').unlink(missing_ok=True)
+        if step in UNPROVEN:
+            refused_start(f, f'interrupted at {step} (an account made, not yet noted)',
+                          'does not show that the account')
+            continue
         again = Run(binary, f)
         if done:
             check(again.end() == 0 and again.text() == 'Way setup already complete.\n' and f.pending() is None and
@@ -609,11 +629,13 @@ def case_interruptions(binary, work):
 def refused_start(f, what, why):
     """A start that must refuse before any question, delete nothing and start nothing."""
     users = f.users()
+    homes = sorted(p.name for p in (f.root / 'home').iterdir()) if (f.root / 'home').exists() else []
     run = Run(binary_under_test(), f)
     rc = run.end()
     check(rc == 1 and why.encode() in run.err and CHOOSE.format('wayuser') not in run.text() and
-          not f.removed() and not f.started() and f.users() == users,
-          f'{what}: startup refused ({why}), every account kept, no question, nothing started')
+          not f.removed() and not f.started() and f.users() == users and
+          (sorted(p.name for p in (f.root / 'home').iterdir()) if (f.root / 'home').exists() else []) == homes,
+          f'{what}: startup refused ({why}), every account and home kept, no question, nothing started')
     return run
 
 
@@ -624,31 +646,196 @@ def case_leftovers(binary, work):
     run = refused_start(f, 'accounts without a record or marker', 'accounts of a setup exist without a setup record (wayuser, olduser)')
     check(REFUSAL.encode() in run.err and b'docs/preview-recovery.md' in run.err,
           'accounts without a record or marker: the refusal names the recovery')
-    g = Fixture(work, 'marker-other')
+    g = Fixture(work, 'marker-other-uid')
     g.plant('wayuser', 1000)
-    (g.root / 'etc/way/setup.pending').write_text(HEAD + 'wayuser 1005\n')
-    refused_start(g, 'a marker from another attempt (the account has another uid)', 'was not made by the interrupted setup')
-    check(g.pending() == HEAD + 'wayuser 1005\n', 'a marker from another attempt: the marker is kept too')
-    for index, text in enumerate(('wayuser 1000\n', HEAD + 'Bad Name 1000\n', HEAD + 'wayuser 70000\n', HEAD,
-                                  HEAD + 'wayuser 1000', HEAD + 'wayuser\n')):
+    (g.root / 'etc/way/setup.pending').write_text(HEAD + 'planned wayuser 1005\ncreated wayuser 1005 1\n')
+    refused_start(g, 'a marker from another attempt (the account has another uid)', 'does not show that the account wayuser')
+    check(g.pending() == HEAD + 'planned wayuser 1005\ncreated wayuser 1005 1\n', 'a marker from another attempt: the marker is kept too')
+    g = Fixture(work, 'marker-reused')
+    g.plant('wayuser', 1000)
+    (g.root / 'etc/way/setup.pending').write_text(HEAD + f'planned wayuser 1000\ncreated wayuser 1000 {g.inode("wayuser") + 7}\n')
+    refused_start(g, 'a marker reusing an existing account (same name and uid, another home)', 'does not show that the account wayuser')
+    g = Fixture(work, 'marker-planned-taken')
+    g.plant('wayuser', 1000)
+    (g.root / 'etc/way/setup.pending').write_text(HEAD + 'planned wayuser 1000\n')
+    refused_start(g, 'a crash after the marker, then the planned name made by someone else', 'does not show that the account wayuser')
+    g = Fixture(work, 'marker-planned-uid')
+    g.plant('other', 1000, member=False)
+    (g.root / 'etc/way/setup.pending').write_text(HEAD + 'planned wayuser 1000\n')
+    refused_start(g, 'a planned uid taken by another account', 'does not show that the account wayuser')
+    for index, text in enumerate(('planned wayuser 1000\n', 'way-setup-pending 1\nwayuser 1000\n',
+                                  HEAD + 'planned Bad Name 1000\n', HEAD + 'planned wayuser 70000\n', HEAD,
+                                  HEAD + 'planned wayuser 1000', HEAD + 'created wayuser 1000 5\n',
+                                  HEAD + 'planned wayuser 1000\nplanned wayuser 1002\n',
+                                  HEAD + 'planned wayuser 1000\nplanned second 1000\n',
+                                  HEAD + 'planned wayuser 1000\nremoved wayuser\n',
+                                  HEAD + 'planned wayuser 1000\ncreated wayuser 1002 5\n',
+                                  HEAD + 'planned wayuser 1000\ncreated wayuser 1000 5\nplanned second 1002\n',
+                                  HEAD + 'planned wayuser 1000\ncreated wayuser 1000 x\n')):
         h = Fixture(work, f'marker-bad-{index}')
         h.plant('wayuser', 1000)
         (h.root / 'etc/way/setup.pending').write_text(text)
         refused_start(h, f'an unreadable marker {text!r}', 'an unreadable setup marker')
     k = Fixture(work, 'userdel-fails')
     k.plant('wayuser', 1000)
-    (k.root / 'etc/way/setup.pending').write_text(HEAD + 'wayuser 1000\n')
+    (k.root / 'etc/way/setup.pending').write_text(HEAD + f'planned wayuser 1000\ncreated wayuser 1000 {k.inode("wayuser")}\n')
     k.fail('userdel')
     run = Run(binary, k)
     check(run.end() == 1 and CHOOSE.format('wayuser') not in run.text() and k.users() == ['wayuser'] and
-          k.pending() is not None, 'a removal that fails: startup refused before any question, the marker kept')
+          k.pending() is not None and b'could not be removed' in run.err and b'docs/preview-recovery.md' in run.err,
+          'a removal that fails: startup refused before any question, the marker kept, the recovery named')
     m = Fixture(work, 'marker-absent')
-    (m.root / 'etc/way/setup.pending').write_text(HEAD + 'wayuser 1000\nsecond 1002\n')
+    (m.root / 'etc/way/setup.pending').write_text(PLAN)
     run = Run(binary, m)
     check(run.wait(CHOOSE.format('wayuser')) and m.pending() is None and not m.removed(),
           'a marker whose accounts were never made: it is removed and the questions are asked')
     run.close()
     run.end()
+    n = Fixture(work, 'marker-half-removed')
+    n.plant('second', 1002)
+    (n.root / 'etc/way/setup.pending').write_text(
+        PLAN + f'created wayuser 1000 1\ncreated second 1002 {n.inode("second")}\nremoved wayuser\n')
+    run = Run(binary, n)
+    check(run.wait(CHOOSE.format('wayuser')) and n.users() == [] and n.removed() == ['second'] and n.pending() is None,
+          'a recovery interrupted after one removal: the next start removes the rest it can prove')
+    run.close()
+    run.end()
+
+
+def case_later_mismatch(binary, work):
+    """Two accounts made and noted, then the second's home replaced: the whole marker is judged
+    first, so the first account is not deleted before the doubt about the second is found."""
+    f = Fixture(work, 'later-mismatch')
+    run = Run(binary, f, kill='second-account')
+    client = Client(f)
+    client.line()
+    client.ask(setup(second='yes', name='second', pw2=P2), timeout=1)
+    check(run.end() == -9 and f.users() == ['second', 'wayuser'], 'later mismatch: two accounts made and noted')
+    shutil.rmtree(f.root / 'home/second')
+    (f.root / 'home/keep').mkdir()  # holds the old inode number, so the new folder gets another
+    (f.root / 'home/second').mkdir()
+    (f.root / 'home/keep').rmdir()
+    (f.root / 'log').unlink(missing_ok=True)
+    refused_start(f, 'later mismatch (the second account\'s home is not the one made)', 'does not show that the account second')
+    check('wayuser' in f.users(), 'later mismatch: the first account is still there')
+
+
+def case_creation_races(binary, work):
+    """A useradd that fails because another account manager made the name meanwhile deletes
+    nothing, on the setup path and on the later --add-user path; a planned uid in use stops setup
+    before anything is made."""
+    f = Fixture(work, 'race-setup')
+    f.fail('useradd-race')
+    run = Run(binary, f)
+    client = Client(f)
+    client.line()
+    reply = client.ask(setup())
+    check(reply == b'FAILED\n' and run.end() == 1 and f.users() == ['wayuser'] and not f.removed() and
+          b'does not show that the account wayuser' in run.err,
+          'race at setup: useradd failed, the account another made is kept, nothing deleted')
+    (f.root / 'fail/useradd-race').unlink()
+    (f.root / 'log').unlink(missing_ok=True)
+    refused_start(f, 'race at setup, next start', 'does not show that the account wayuser')
+    g = Fixture(work, 'race-add-user')
+    (g.root / 'etc/way/setup').write_text('recorded=1\nai=enabled\nagents=enabled\n')
+    g.fail('useradd-race')
+    run = Run(binary, g, args=('--add-user', 'second'))
+    run.send(P2)
+    run.send(P2)
+    check(run.end() == 1 and g.users() == ['second'] and not g.removed(),
+          'race at --add-user: useradd failed, the account another made is kept, nothing deleted')
+    h = Fixture(work, 'uid-taken')
+    h.plant('ghost', 1000, member=False)
+    run = Run(binary, h)
+    client = Client(h)
+    client.line()
+    check(client.ask(setup()) == b'FAILED\n' and run.end() == 1 and h.users() == ['ghost'] and
+          not any(line.startswith('useradd') for line in h.log()) and h.pending() is None and
+          b'exists before setup; nothing was made' in run.err,
+          'a planned uid already in use: nothing is made, nothing deleted, no marker left')
+
+
+PRESENTER_MODEL = r"""
+import os, socket, subprocess, sys, time
+root, own, theirs, discipline = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == 'yes'
+with open(os.path.join(root, 'unit-mainpid'), 'w') as out:
+    out.write(f'{os.getpid()}\n')
+os.chdir(os.path.join(root, 'run/way-firstboot'))
+s = socket.socket(socket.AF_UNIX)
+s.connect('screen.sock')
+os.chdir(root)
+os.dup2(s.fileno(), 1)  # the service manager's connection, on standard output
+s.close()
+reply = os.path.join(root, 'run/way-firstboot-reply/reply')
+def wait(word):
+    for _ in range(500):
+        try:
+            if open(reply).read().split(' ', 1)[1] == word + '\n':
+                return True
+        except (OSError, IndexError):
+            pass
+        time.sleep(.01)
+    return False
+ready = wait('WAYSETUP1 ready')
+channel = 1
+if discipline:
+    os.dup2(1, 3, inheritable=True)          # the unit's start: exec 3>&1 1>/dev/null
+    null = os.open('/dev/null', os.O_WRONLY)
+    os.dup2(null, 1)
+    os.close(null)
+    channel = os.dup(3)                      # the presenter's first step: a close-on-exec copy
+    os.close(3)
+child = "import os, sys\nfor fd in range(1, 64):\n    try:\n        os.write(fd, sys.argv[1].encode())\n    except OSError:\n        pass\n"
+subprocess.run([sys.executable, '-I', '-c', child, theirs], close_fds=False)
+time.sleep(.5)
+os.write(channel, own.encode())
+result = ('ready' if ready else 'no-ready') + ' ' + ('done' if wait('DONE') else 'no-done')
+with open(os.path.join(root, 'presenter-result'), 'w') as out:  # standard output is /dev/null now
+    out.write(result)
+"""
+
+
+def case_presenter_child(binary, work):
+    """A child the presenter starts writes a valid request to every descriptor it has: with the
+    unit's and presenter's descriptor discipline (the channel moved off standard output onto a
+    close-on-exec copy) nothing of it reaches root, and the presenter's own request is taken.
+    Without it the child's request would be taken: root cannot tell the writers of one stream
+    apart, which is why the channel is moved (the static checks hold the unit and presenter to it)."""
+    for discipline, name in (('yes', 'child-kept-out'), ('no', 'child-without-discipline')):
+        f = Fixture(work, name)
+        run = Run(binary, f)
+        while not f.socket.exists():
+            time.sleep(.01)
+        out = subprocess.run([sys.executable, '-I', '-c', PRESENTER_MODEL, str(f.root), setup(ai='no', agents='no'),
+                              setup(ai='yes', agents='yes'), discipline], capture_output=True, text=True, timeout=60)
+        run.end()
+        record = f.record()
+        if discipline == 'yes':
+            result = (f.root / 'presenter-result').read_text().split() if (f.root / 'presenter-result').exists() else out.stderr
+            check(result == ['ready', 'done'] and record == 'recorded=1\nai=disabled\nagents=disabled\n',
+                  'presenter child: a child\'s request on every descriptor it inherited reaches nothing; '
+                  'the presenter\'s own answers are recorded')
+        else:
+            check(record == 'recorded=1\nai=enabled\nagents=enabled\n',
+                  'presenter child (model without the discipline): the child\'s request is taken, so the discipline is needed')
+
+
+def case_channel_closed(binary, work):
+    """One complete request per channel: once root has taken the answers it shuts the channel, so
+    the presenter reads its end while setup still finishes (a slow stop here)."""
+    f = Fixture(work, 'channel-closed')
+    (f.root / 'slow-stop').write_text('')
+    run = Run(binary, f)
+    client = Client(f)
+    client.line()
+    check(client.ask(setup()) == b'DONE\n', 'channel closed: the answers are taken')
+    client.sock.settimeout(.8)
+    try:
+        closed = client.sock.recv(1) == b'' and run.process.poll() is None
+    except OSError:
+        closed = False
+    check(closed, 'channel closed: root shut the channel after the one request, before setup ends')
+    check(run.end() == 0, 'channel closed: setup completes')
 
 
 def case_record_lost(binary, work):
@@ -713,8 +900,8 @@ def case_record(binary, work):
     run = Run(binary, f)
     check(run.end() == 0 and run.text() == 'Way setup already complete.\n' and not f.started(),
           'record: a valid record skips setup and never starts the screen')
-    (f.root / 'etc/way/setup.pending').write_text(HEAD + 'wayuser 1000\n')
     f.plant('wayuser', 1000)
+    (f.root / 'etc/way/setup.pending').write_text(HEAD + f'planned wayuser 1000\ncreated wayuser 1000 {f.inode("wayuser")}\n')
     run = Run(binary, f)
     check(run.end() == 0 and f.pending() is None and f.users() == ['wayuser'] and not f.removed(),
           'record: a marker left beside a committed record is removed; the accounts stay')
@@ -777,34 +964,48 @@ def case_screen_unavailable(binary, work):
 
 
 MUTATIONS = (
-    ('no connector uid check', 'if uid != self.peer { return Ok(Peer::Refused(format!("uid {uid}"))); }',
+    ('no connector uid check', 'case_peer_refused', 'if uid != self.peer { return Ok(Peer::Refused(format!("uid {uid}"))); }',
      'if uid != self.peer && uid == u32::MAX { return Ok(Peer::Refused(format!("uid {uid}"))); }'),
-    ('a start step taken for the screen', 'Ok(if main != 0 && pid == main { Peer::Screen } else { Peer::Step })',
+    ('a start step taken for the screen', 'case_channel', 'Ok(if main != 0 && pid == main { Peer::Screen } else { Peer::Step })',
      'Ok(if main != 0 || pid == main { Peer::Screen } else { Peer::Step })'),
-    ('the socket left open after the screen connects', '            self.listener = None;\n            unlisten();\n',
+    ('the socket left open after the screen connects', 'case_channel', '            self.listener = None;\n            unlisten();\n',
      '            self.listener.as_ref().map(|_| ());\n'),
-    ('a default answer', '"yes" => Some(true), "no" => Some(false), _ => None', '"yes" => Some(true), _ => Some(false)'),
-    ('the owner\'s name as a second account', 'if !valid_user(user) || user == OWNER { return Ok(false); }',
+    ('a default answer', 'case_serial_only', '"yes" => Some(true), "no" => Some(false), _ => None', '"yes" => Some(true), _ => Some(false)'),
+    ('the owner\'s name as a second account', 'case_serial_second_user', 'if !valid_user(user) || user == OWNER { return Ok(false); }',
      'if !valid_user(user) { return Ok(false); }'),
-    ('no recovery before the questions', '    recover()?;\n    setup()',
+    ('no recovery before the questions', 'case_interruptions', '    recover()?;\n    setup()',
      '    if std::env::args().len() > 9 { recover()?; }\n    setup()'),
-    ('accounts without a record not refused', '    if !kept.is_empty() {\n',
+    ('accounts without a record not refused', 'case_leftovers', '    if !kept.is_empty() {\n',
      '    if !kept.is_empty() && kept.is_empty() {\n'),
-    ('a marker account removed whatever its uid', 'Some(found) if found == *uid => {',
-     'Some(found) if found == *uid || found != *uid => {'),
-    ('an unreadable record taken for a missing one', 'Err(e) if e.kind() == io::ErrorKind::NotFound => None,',
+    ('the evidence of creation ignored', 'case_leftovers',
+     'if found == *uid && home_inode(name)? == Some(inode) => doomed.push(name.clone()),',
+     'if found == *uid && (inode == inode || home_inode(name)? == Some(inode)) => doomed.push(name.clone()),'),
+    ('an account deleted while the marker is still judged', 'case_later_mismatch', '=> doomed.push(name.clone()),',
+     '=> { let _ = command("/usr/sbin/userdel", &["--remove", name]); doomed.push(name.clone()) }'),
+    ('a planned account present under another identity accepted', 'case_leftovers', '(None, false, None) if !uid_in_use(*uid)? => (),',
+     '(None, false, _) => (),'),
+    ('no check that the plan is free', 'case_creation_races', 'if exists_user(name)? || uid_in_use(*uid)? {',
+     'if exists_user(name)? && uid_in_use(*uid)? {'),
+    ('a failed useradd deletes the name at --add-user', 'case_creation_races',
+     '    command("/usr/sbin/useradd", &["--create-home", "--shell", "/bin/bash", user])?;\n',
+     '    if command("/usr/sbin/useradd", &["--create-home", "--shell", "/bin/bash", user]).is_err() {\n'
+     '        let _ = command("/usr/sbin/userdel", &["--remove", user]);\n'
+     '        return Err(io::Error::other("useradd failed"));\n    }\n'),
+    ('the channel kept open after the request', 'case_channel_closed', 'if let Some(screen) = session.screen.as_mut() { screen.close_channel(); }',
+     'if let Some(screen) = session.screen.as_mut() { if screen.number == u64::MAX { screen.close_channel(); } }'),
+    ('an unreadable record taken for a missing one', 'case_record_lost', 'Err(e) if e.kind() == io::ErrorKind::NotFound => None,',
      'Err(e) if e.kind() == io::ErrorKind::NotFound || e.kind() != io::ErrorKind::NotFound => None,'),
-    ('any state taken for a stop', 'Ok((true, state)) if state == "inactive\\n" || state == "failed\\n" => Ok(()),',
+    ('any state taken for a stop', 'case_stop', 'Ok((true, state)) if state == "inactive\\n" || state == "failed\\n" => Ok(()),',
      'Ok((true, state)) if !state.is_empty() || state.is_empty() => Ok(()),'),
-    ('a failed state query taken for a stop',
+    ('a failed state query taken for a stop', 'case_stop',
      '        Ok((_, state)) => Err(io::Error::other(format!("the setup screen\'s stop is not confirmed (state {:?})", state.trim_end()))),',
      '        Ok((false, _)) => Ok(()),\n        Ok((_, state)) => Err(io::Error::other(format!("the setup screen\'s stop is not confirmed (state {:?})", state.trim_end()))),'),
-    ('an unanswered state query taken for a stop',
+    ('an unanswered state query taken for a stop', 'case_stop',
      '        Err(error) => Err(io::Error::other(format!("the setup screen\'s stop is not confirmed: {error}"))),\n    }\n}',
      '        Err(_) => Ok(()),\n    }\n}'),
-    ('a failed stop ignored', 'Ok((false, _)) => return Err(io::Error::other("the setup screen did not stop")),',
+    ('a failed stop ignored', 'case_stop', 'Ok((false, _)) => return Err(io::Error::other("the setup screen did not stop")),',
      'Ok((false, _)) => (),'),
-    ('the record before the screen stops', '    finish()?;\n    checkpoint("screen-stopped");\n    commit(&staged, "/etc/way/setup")?;',
+    ('the record before the screen stops', 'case_screen', '    finish()?;\n    checkpoint("screen-stopped");\n    commit(&staged, "/etc/way/setup")?;',
      '    commit(&staged, "/etc/way/setup")?;\n    finish()?;\n    checkpoint("screen-stopped");'),
 )
 
@@ -815,10 +1016,12 @@ def binary_under_test():
     return BINARY[-1]
 
 
-def run_cases(binary, work):
+def run_cases(binary, work, first=None):
+    """Every case; `first` (a mutant's) runs before the others, to find its fault sooner."""
     BINARY.append(binary)
+    order = [c for c in CASES if c.__name__ == first] + [c for c in CASES if c.__name__ != first]
     try:
-        for case in CASES:
+        for case in order:
             try:
                 case(binary, work)
             except Exception as error:  # a case that breaks is a failure of that case, not of the run
@@ -832,7 +1035,7 @@ def mutation_controls(work):
     must fail on it."""
     global LEDGER
     text = SOURCE.read_text()
-    for index, (name, old, new) in enumerate(MUTATIONS):
+    for index, (name, first, old, new) in enumerate(MUTATIONS):
         place = work / f'mutant-{index}'
         place.mkdir()
         applies = text.count(old) == 1
@@ -842,7 +1045,7 @@ def mutation_controls(work):
         kept, LEDGER = LEDGER, Ledger(quiet=True)
         try:
             if built:
-                run_cases(place / 'way-firstboot-test', place)
+                run_cases(place / 'way-firstboot-test', place, first)
         except Caught:
             pass
         finally:
@@ -851,13 +1054,44 @@ def mutation_controls(work):
               f'({"caught by: " + mutant.failed[0] if mutant.failed else "NOT caught" if built else "did NOT apply or build"})')
 
 
-def static_checks(builds):
+STATIC_MUTATIONS = (
+    ('the unit leaves the channel on standard output', 'unit', "/bin/sh -c 'exec 3>&1 1>/dev/null; exec ", "/bin/sh -c 'exec "),
+    ('the presenter keeps descriptor 3 open', 'js', "try { GLib.close(3); } catch", "try { GLib.get_tmp_dir(); } catch"),
+    ('the presenter writes to standard output', 'js', 'new OutputStream({fd: channelFd, close_fd: true})',
+     'new OutputStream({fd: 1, close_fd: false})'),
+    ('the presenter takes the channel after the toolkit loads', 'js',
+     "try { GLib.close(3); } catch (_error) { /* nothing was there to close */ }\nconst Gtk = (await import('gi://Gtk?version=4.0')).default;",
+     "const Gtk = (await import('gi://Gtk?version=4.0')).default;\ntry { GLib.close(3); } catch (_error) { /* nothing was there to close */ }"),
+)
+
+
+def static_controls(builds):
+    """Each descriptor rule of the unit and the presenter broken in a copy of its text: the static
+    checks must fail on it."""
+    global LEDGER
+    texts = {'unit': UNIT.read_text(), 'js': PRESENTER.read_text()}
+    for name, which, old, new in STATIC_MUTATIONS:
+        applies = texts[which].count(old) == 1
+        changed = dict(texts, **{which: texts[which].replace(old, new)})
+        kept, LEDGER = LEDGER, Ledger(quiet=True)
+        try:
+            if applies:
+                static_checks(builds, js=changed['js'], unit=changed['unit'])
+        except Caught:
+            pass
+        finally:
+            mutant, LEDGER = LEDGER, kept
+        check(applies and mutant.failed, f'control: {name} (a mutant of the {which}) fails the static checks '
+              f'({"caught by: " + mutant.failed[0] if mutant.failed else "NOT caught" if applies else "did NOT apply"})')
+
+
+def static_checks(builds, js=None, unit=None):
     product, test = (Path(builds[k]).read_bytes() for k in ('product', 'test'))
     check(b'WAY_FIRSTBOOT_TEST' not in product and b'WAY_FIRSTBOOT_TEST' in test,
           'static: the fixture paths exist in the test build only')
     source = SOURCE.read_text()
-    js = PRESENTER.read_text()
-    unit = UNIT.read_text()
+    js = PRESENTER.read_text() if js is None else js
+    unit = UNIT.read_text() if unit is None else unit
     parse = source[source.index('fn parse_screen'):source.index('// ---- Provisioning')]
     codes = set(re.findall(r'Err\("([a-z-]+)"\)', parse))
     table = js[js.index('const REFUSED = {'):js.index('};', js.index('const REFUSED = {'))]
@@ -869,8 +1103,12 @@ def static_checks(builds):
           'static: one greeting on both sides')
     check("const REPLY = '/run/way-firstboot-reply/reply';" in js and 'const REPLIES: &str = "/run/way-firstboot-reply";' in source,
           'static: one reply file on both sides')
-    check("new Gio.UnixOutputStream({fd: 1, close_fd: false})" in js and 'SocketClient' not in js and
-          'UnixSocketAddress' not in js, 'static: the screen writes only to the standard output it was given; it opens no socket')
+    first = js[:js.index("await import('gi://Gtk")]
+    check('list.append(3);' in first and 'channelFd = list.get(0);' in first and 'GLib.close(3)' in first and
+          'new OutputStream({fd: channelFd, close_fd: true})' in js and 'fd: 1' not in js and
+          'SocketClient' not in js and 'UnixSocketAddress' not in js,
+          'static: the presenter\'s first step takes descriptor 3 onto its own close-on-exec copy and closes 3; '
+          'it writes only there and opens no socket')
     check('StandardOutput=file:/run/way-firstboot/screen.sock' in unit and 'at("/run/way-firstboot")' in source and
           'from_mode(0o700)' in source and 'from_mode(0o600)' in source,
           'static: the service manager connects the screen\'s standard output to the root-only socket')
@@ -889,9 +1127,11 @@ def static_checks(builds):
     sak_starts = [line for line in SAK_KIOSK.read_text().splitlines() if line.startswith('ExecStart')]
     check(starts[0] == sak_starts[0] and not any('=+' in line or '=!' in line for line in starts),
           'static: the same no-Xwayland gate, no privileged start step')
-    check(re.search(r'^ExecStart=/usr/lib/way-w1/way-launch ordinary /usr/bin/env LD_PRELOAD=\S+ .* /usr/bin/cage -- '
-                    r'/usr/bin/gjs -m /usr/lib/way-image/firstboot-screen\.js$', unit, re.M) is not None,
-          'static: Cage (no -s: no VT switching) runs only the presenter, under way-launch ordinary')
+    check(re.search(r"^ExecStart=/usr/lib/way-w1/way-launch ordinary /bin/sh -c 'exec 3>&1 1>/dev/null; exec "
+                    r"/usr/bin/env LD_PRELOAD=\S+ .* /usr/bin/cage -- /usr/bin/gjs -m /usr/lib/way-image/firstboot-screen\.js'$",
+                    unit, re.M) is not None,
+          'static: the start moves the channel off standard output; Cage (no -s: no VT switching) runs only the '
+          'presenter, under way-launch ordinary')
     check('ConditionPathExists=!/etc/way/setup' in unit and 'TTYPath=/dev/tty1' in unit,
           'static: the unit cannot start once the record exists; it owns VT 1')
     check(not re.search(r'^(Conflicts|Wants|Requires|BindsTo|Requisite)=', unit, re.M) and '[Install]' not in unit,
@@ -923,6 +1163,7 @@ def main():
     builds = build(work)
     run_cases(builds['test'], work)
     static_checks(builds)
+    static_controls(builds)
     mutation_controls(work)
     print(f'firstboot_test: {len(LEDGER.passed)} checks passed, {len(LEDGER.failed)} failed (work: {work})')
     if not LEDGER.failed and len(sys.argv) == 1:
@@ -931,9 +1172,9 @@ def main():
 
 
 CASES = (case_serial_only, case_serial_second_user, case_screen, case_screen_wins_mid_serial, case_serial_wins,
-         case_peer_refused, case_channel, case_oversized, case_failures, case_interrupted, case_interruptions,
-         case_leftovers, case_record_lost, case_stop, case_record, case_not_root, case_console_end,
-         case_screen_unavailable)
+         case_peer_refused, case_channel, case_presenter_child, case_channel_closed, case_oversized, case_failures,
+         case_interrupted, case_interruptions, case_leftovers, case_later_mismatch, case_creation_races,
+         case_record_lost, case_stop, case_record, case_not_root, case_console_end, case_screen_unavailable)
 
 
 if __name__ == '__main__':

@@ -3,14 +3,30 @@
 // the VM's display. A presenter only: way-firstboot (image/firstboot.rs, root) judges every
 // answer, provisions the accounts and writes /etc/way/setup. No choice has a default here either:
 // each yes/no pair starts with neither button chosen, and the request carries the words.
-import Gtk from 'gi://Gtk?version=4.0';
-import Gdk from 'gi://Gdk?version=4.0';
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
+// The very first step: the channel to way-firstboot arrives on descriptor 3 (the unit's start
+// moved it off standard output, which is /dev/null). Take it onto a close-on-exec descriptor of
+// this process alone (GUnixFDList duplicates with close-on-exec) and close 3, so nothing this
+// presenter or a library in it starts can inherit it.
+let channelFd = -1;
+try {
+    const list = new Gio.UnixFDList();
+    list.append(3);
+    channelFd = list.get(0);
+} catch (_error) {
+    channelFd = -1;
+}
+try { GLib.close(3); } catch (_error) { /* nothing was there to close */ }
+const Gtk = (await import('gi://Gtk?version=4.0')).default;
+const Gdk = (await import('gi://Gdk?version=4.0')).default;
+// GLib 2.80 moved the Unix streams to GioUnix; an earlier GLib has them in Gio.
+const Unix = await import('gi://GioUnix?version=2.0').then(module => module.default).catch(() => null);
+const OutputStream = Unix?.OutputStream ?? Gio.UnixOutputStream;
 Gtk.init();
-// Requests go out on standard output, which the service manager connected to way-firstboot's
-// root-only socket (way-firstboot-screen.service); replies come back in a file only root writes,
-// "<number> <reply>", replaced whole for each one.
+// Requests go out on the channel the service manager connected to way-firstboot's root-only
+// socket (way-firstboot-screen.service), taken above; replies come back in a file only root
+// writes, "<number> <reply>", replaced whole for each one. One request is accepted per channel.
 const REPLY = '/run/way-firstboot-reply/reply';
 const READY = 'WAYSETUP1 ready';
 const REFUSED = {
@@ -119,7 +135,7 @@ function poll() {
     return GLib.SOURCE_CONTINUE;
 }
 try {
-    channel = new Gio.UnixOutputStream({fd: 1, close_fd: false});
+    if (channelFd >= 0) channel = new OutputStream({fd: channelFd, close_fd: true});
 } catch (_error) {
     channel = null;
 }

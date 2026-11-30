@@ -21,12 +21,14 @@ use std::process::{Command, Stdio};
 const OWNER: &str = "wayuser";
 const SCREEN_UNIT: &str = "way-firstboot-screen.service";
 const READY: &str = "WAYSETUP1 ready\n";
-// Provisioning is journaled: this marker, naming each account about to be made with the uid it
-// is made with, is written before the first one; the record is committed last; then the marker
-// is removed. A start without a record removes the accounts an interrupted attempt's marker
-// proves it made, and refuses startup (keeping everything) over any other account.
+// Provisioning is journaled in this marker, in two phases: every account is first "planned" (its
+// name and the uid it gets, both checked free), then, after its useradd succeeded, "created",
+// with evidence that can be checked again (its uid and its home folder's inode). The record is
+// committed last; then the marker is removed. A start without a record validates the whole
+// marker before it deletes anything, deletes only "created" accounts that still match their
+// evidence, and on any doubt refuses startup and deletes nothing.
 const PENDING: &str = "/etc/way/setup.pending";
-const MARKER_HEAD: &str = "way-setup-pending 1";
+const MARKER_HEAD: &str = "way-setup-pending 2";
 const DESKTOP_GROUP: &str = "way-prompt-desktop";
 const LINE_BOUND: usize = 1024;
 const REQUEST_BOUND: usize = 4096;
@@ -238,32 +240,29 @@ fn set_password(user: &str, secret: &mut String) -> io::Result<()> {
     if !status.success() { return Err(io::Error::other("password was not stored")); }
     Ok(())
 }
-fn create_user(user: &str, secret: &mut String, uid: Option<u32>) -> io::Result<()> {
+// The second account's settings after its useradd: a password, expired, and the desktop group.
+fn second_settings(user: &str, secret: &mut String) -> io::Result<()> {
+    set_password(user, secret)?;
+    checkpoint("second-password");
+    command("/usr/bin/chage", &["-d", "0", user])?;
+    checkpoint("second-expiry");
+    command("/usr/sbin/usermod", &["-a", "-G", DESKTOP_GROUP, user])?;
+    checkpoint("second-group");
+    println!("Local user {user} must change the password at first login, then set a private phrase with Ctrl+Alt+F10.");
+    Ok(())
+}
+// The later administrator's path (--add-user, after setup). A failed useradd deletes nothing: an
+// account of that name that exists then is not shown to be this run's. Only after useradd
+// succeeded, for this account's uid, does a later failure remove what this run made.
+fn create_user(user: &str, secret: &mut String) -> io::Result<()> {
     if !valid_user(user) { return Err(io::Error::other("invalid account name")); }
     if exists_user(user)? { return Err(io::Error::other("account already exists")); }
-    let uid = uid.map(|u| u.to_string());
-    let mut args = vec!["--create-home", "--shell", "/bin/bash"];
-    if let Some(uid) = uid.as_deref() { args.extend(["--uid", uid]); }
-    args.push(user);
-    if let Err(error) = command("/usr/sbin/useradd", &args) {
-        if exists_user(user)? { command("/usr/sbin/userdel", &["--remove", user])?; }
+    command("/usr/sbin/useradd", &["--create-home", "--shell", "/bin/bash", user])?;
+    let made = account_uid(user)?.ok_or_else(|| io::Error::other("the account useradd made is not there"))?;
+    if let Err(error) = second_settings(user, secret) {
+        if account_uid(user)? == Some(made) { command("/usr/sbin/userdel", &["--remove", user])?; }
         return Err(error);
     }
-    checkpoint("second-account");
-    let created = (|| -> io::Result<()> {
-        set_password(user, secret)?;
-        checkpoint("second-password");
-        command("/usr/bin/chage", &["-d", "0", user])?;
-        checkpoint("second-expiry");
-        command("/usr/sbin/usermod", &["-a", "-G", DESKTOP_GROUP, user])?;
-        checkpoint("second-group");
-        Ok(())
-    })();
-    if let Err(error) = created {
-        command("/usr/sbin/userdel", &["--remove", user])?;
-        return Err(error);
-    }
-    println!("Local user {user} must change the password at first login, then set a private phrase with Ctrl+Alt+F10.");
     Ok(())
 }
 fn add_user(user: &str) -> io::Result<()> {
@@ -280,7 +279,7 @@ fn add_user(user: &str) -> io::Result<()> {
         println!("{PASSWORD_RULE}");
     };
     drop(echo);
-    create_user(user, &mut secret, None)
+    create_user(user, &mut secret)
 }
 // A file of /etc/way written whole and fsynced under its final name's .new, then renamed (when
 // commit) with the folder fsynced.
@@ -355,46 +354,109 @@ fn free_uids(count: usize) -> io::Result<Vec<u32>> {
 fn refused(why: String) -> io::Error {
     io::Error::other(format!("{why}; refusing startup and keeping every account (docs/preview-recovery.md, \"First boot refused\")"))
 }
-// The marker of an interrupted attempt: its head, then one "name uid" line per account it was
-// about to make. Anything else is unreadable, and refused.
-fn read_marker() -> io::Result<Option<Vec<(String, u32)>>> {
-    let text = match fs::read(at(PENDING)) {
-        Ok(bytes) => String::from_utf8(bytes).map_err(|_| refused("an unreadable setup marker".into()))?,
+// Is a uid any account's (getent: local files and whatever else the system resolves).
+fn uid_in_use(uid: u32) -> io::Result<bool> {
+    Ok(Command::new(tool("/usr/bin/getent")).args(["passwd", &uid.to_string()]).stdout(Stdio::null())
+        .stderr(Stdio::null()).status()?.success())
+}
+// The inode of an account's home folder, as its passwd entry names it: evidence of the account
+// useradd made (a removed and remade account has another).
+fn home_inode(user: &str) -> io::Result<Option<u64>> {
+    use std::os::unix::fs::MetadataExt;
+    let out = Command::new(tool("/usr/bin/getent")).args(["passwd", user]).stderr(Stdio::null()).output()?;
+    if !out.status.success() { return Ok(None); }
+    let entry = String::from_utf8_lossy(&out.stdout).trim_end().to_owned();
+    let Some(home) = entry.split(':').nth(5).filter(|h| h.starts_with('/')) else { return Ok(None) };
+    match fs::symlink_metadata(at(home)) {
+        Ok(meta) if meta.file_type().is_dir() => Ok(Some(meta.ino())),
+        Ok(_) => Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+// The marker: its head, then "planned <name> <uid>" for each account (at least one, names and
+// uids distinct), then in order "created <name> <uid> <home inode>" for planned accounts whose
+// useradd succeeded, and "removed <name>" for created accounts recovery has removed.
+#[derive(Default)]
+struct Marker { planned: Vec<(String, u32)>, created: Vec<(String, u32, u64)>, removed: Vec<String> }
+impl Marker {
+    fn text(&self) -> String {
+        let mut text = format!("{MARKER_HEAD}\n");
+        for (name, uid) in &self.planned { text.push_str(&format!("planned {name} {uid}\n")); }
+        for (name, uid, inode) in &self.created { text.push_str(&format!("created {name} {uid} {inode}\n")); }
+        for name in &self.removed { text.push_str(&format!("removed {name}\n")); }
+        text
+    }
+    fn write(&self) -> io::Result<()> {
+        let staged = stage(PENDING, &self.text(), 0o600)?;
+        commit(&staged, PENDING)
+    }
+    fn parse(text: &str) -> Option<Marker> {
+        let mut marker = Marker::default();
+        let mut lines = text.strip_suffix('\n')?.split('\n');
+        if lines.next()? != MARKER_HEAD { return None; }
+        for line in lines {
+            let fields: Vec<&str> = line.split(' ').collect();
+            let uid = |field: &str| field.parse::<u32>().ok().filter(|u| (1000..60000).contains(u));
+            match fields[..] {
+                ["planned", name, id] if marker.created.is_empty() && marker.removed.is_empty() && valid_user(name) => {
+                    let id = uid(id)?;
+                    if marker.planned.iter().any(|(n, u)| n == name || *u == id) { return None; }
+                    marker.planned.push((name.to_owned(), id));
+                }
+                ["created", name, id, inode] if marker.removed.is_empty() => {
+                    let (id, inode) = (uid(id)?, inode.parse::<u64>().ok()?);
+                    if !marker.planned.contains(&(name.to_owned(), id)) || marker.created.iter().any(|c| c.0 == name) { return None; }
+                    marker.created.push((name.to_owned(), id, inode));
+                }
+                ["removed", name] => {
+                    if !marker.created.iter().any(|c| c.0 == name) || marker.removed.iter().any(|r| r == name) { return None; }
+                    marker.removed.push(name.to_owned());
+                }
+                _ => return None,
+            }
+        }
+        if marker.planned.is_empty() { return None; }
+        Some(marker)
+    }
+}
+fn read_marker() -> io::Result<Option<Marker>> {
+    let bytes = match fs::read(at(PENDING)) {
+        Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(refused(format!("the setup marker cannot be read ({e})"))),
     };
-    let mut lines = text.lines();
-    if lines.next() != Some(MARKER_HEAD) || !text.ends_with('\n') { return Err(refused("an unreadable setup marker".into())); }
-    let mut entries = Vec::new();
-    for line in lines {
-        let entry = line.split_once(' ').and_then(|(name, uid)| Some((name.to_owned(), uid.parse::<u32>().ok()?)));
-        match entry {
-            Some((name, uid)) if valid_user(&name) && (1000..60000).contains(&uid) => entries.push((name, uid)),
-            _ => return Err(refused("an unreadable setup marker".into())),
-        }
-    }
-    if entries.is_empty() { return Err(refused("an unreadable setup marker".into())); }
-    Ok(Some(entries))
+    String::from_utf8(bytes).ok().and_then(|text| Marker::parse(&text)).map(Some)
+        .ok_or_else(|| refused("an unreadable setup marker".into()))
 }
-// Before any question, without a record: an interrupted attempt's accounts are removed when, and
-// only when, its marker proves it made them (the name with the uid the attempt gave it); then
-// nothing of a setup may be left. Any other account of a setup (the owner, a member of the
-// desktop group) means a set-up system whose record is gone: startup is refused and nothing is
-// deleted. A removal that fails refuses too.
+// Before any question, without a record. Phase one validates the whole marker against the
+// accounts as they are: a created account still there with its uid and home folder is the
+// attempt's own and will be removed; a planned account never created must have neither its name
+// nor its uid taken; a removed one must be gone. Anything else is doubt: startup is refused and
+// nothing is deleted. Phase two removes the created accounts, noting each removal in the marker,
+// then removes the marker. Last, no account of a setup may remain without a record.
 fn recover() -> io::Result<()> {
-    if let Some(entries) = read_marker()? {
-        for (name, uid) in &entries {
-            match account_uid(name)? {
-                None => (),
-                Some(found) if found == *uid => {
-                    command("/usr/sbin/userdel", &["--remove", name])?;
-                    if exists_user(name)? { return Err(refused(format!("the account {name} could not be removed"))); }
-                    println!("Removed the account {name} (uid {uid}), made by an interrupted setup.");
-                }
-                Some(found) => return Err(refused(format!(
-                    "the setup marker names {name} with uid {uid}, but that account has uid {found}: \
-                     it was not made by the interrupted setup"))),
+    if let Some(mut marker) = read_marker()? {
+        let mut doomed = Vec::new();
+        for (name, uid) in &marker.planned {
+            let created = marker.created.iter().find(|c| c.0 == *name).map(|c| c.2);
+            let removed = marker.removed.contains(name);
+            let now = account_uid(name)?;
+            match (created, removed, now) {
+                (Some(_), true, None) if !uid_in_use(*uid)? => (),
+                (Some(inode), false, Some(found)) if found == *uid && home_inode(name)? == Some(inode) => doomed.push(name.clone()),
+                (None, false, None) if !uid_in_use(*uid)? => (),
+                _ => return Err(refused(format!(
+                    "the setup marker does not show that the account {name} (uid {uid}) is the interrupted setup's own"))),
             }
+        }
+        for name in doomed {
+            if command("/usr/sbin/userdel", &["--remove", &name]).is_err() || exists_user(&name)? {
+                return Err(refused(format!("the account {name} could not be removed")));
+            }
+            println!("Removed the account {name}, made by an interrupted setup.");
+            marker.removed.push(name);
+            marker.write()?;
         }
         remove_synced(PENDING)?;
     }
@@ -406,6 +468,19 @@ fn recover() -> io::Result<()> {
         return Err(refused(format!("accounts of a setup exist without a setup record ({})", kept.join(", "))));
     }
     remove_synced("/etc/way/setup.new")
+}
+// One account of setup: useradd with its planned uid, then, only once it succeeded and the
+// account is there with that uid, "created" with its evidence in the marker. A failed useradd
+// deletes nothing (recovery then finds the account planned only, and refuses if it exists).
+fn make_account(marker: &mut Marker, user: &str, uid: u32, args: &[&str], step: &str) -> io::Result<()> {
+    command("/usr/sbin/useradd", args)?;
+    checkpoint(&format!("{step}-useradd"));
+    if account_uid(user)? != Some(uid) { return Err(io::Error::other(format!("the account {user} is not the one useradd was asked to make"))); }
+    let inode = home_inode(user)?.ok_or_else(|| io::Error::other(format!("the account {user} has no home folder")))?;
+    marker.created.push((user.to_owned(), uid, inode));
+    marker.write()?;
+    checkpoint(&format!("{step}-account"));
+    Ok(())
 }
 // The screen's end: stopped, and its state then read as exactly inactive or failed. A stop that
 // fails, a query that fails, times out or says anything else is not a confirmed stop.
@@ -421,25 +496,32 @@ fn stop_screen() -> io::Result<()> {
         Err(error) => Err(io::Error::other(format!("the setup screen's stop is not confirmed: {error}"))),
     }
 }
-// The marker first (each account with the uid it gets), then the accounts with the commands and
-// order of the serial-only wizard, the record staged; `finish` (the frontends told, the screen
-// stopped and seen stopped) before the record is committed; the marker last.
+// The plan checked and written first (no planned name or uid may exist; else nothing is made),
+// then each account made and noted, with the commands and order of the serial-only wizard, the
+// record staged; `finish` (the frontends told, the screen stopped and seen stopped) before the
+// record is committed; the marker last.
 fn provision(answers: &mut Answers, finish: &mut dyn FnMut() -> io::Result<()>) -> io::Result<()> {
-    if exists_user(OWNER)? { return Err(io::Error::other("the owner account exists before setup")); }
     let uids = free_uids(1 + answers.second.is_some() as usize)?;
-    let mut marker = format!("{MARKER_HEAD}\n{OWNER} {}\n", uids[0]);
-    if let Some((name, _)) = answers.second.as_ref() { marker.push_str(&format!("{name} {}\n", uids[1])); }
-    let staged_marker = stage(PENDING, &marker, 0o600)?;
-    commit(&staged_marker, PENDING)?;
+    let mut marker = Marker { planned: vec![(OWNER.to_owned(), uids[0])], ..Marker::default() };
+    if let Some((name, _)) = answers.second.as_ref() { marker.planned.push((name.clone(), uids[1])); }
+    for (name, uid) in &marker.planned {
+        if exists_user(name)? || uid_in_use(*uid)? {
+            return Err(io::Error::other(format!("the account {name} or the uid {uid} exists before setup; nothing was made")));
+        }
+    }
+    marker.write()?;
     checkpoint("marker");
     // --user-group: the setup socket (way-ai-setup.socket) belongs to the owner's own group.
     let owner_uid = uids[0].to_string();
-    command("/usr/sbin/useradd", &["--create-home", "--user-group", "--groups", "adm,way-prompt-desktop",
-                                   "--shell", "/bin/bash", "--uid", &owner_uid, OWNER])?;
-    checkpoint("owner-account");
+    make_account(&mut marker, OWNER, uids[0], &["--create-home", "--user-group", "--groups", "adm,way-prompt-desktop",
+                                                 "--shell", "/bin/bash", "--uid", &owner_uid, OWNER], "owner")?;
     set_password(OWNER, &mut answers.password)?;
     checkpoint("owner-password");
-    if let Some((name, secret)) = answers.second.as_mut() { create_user(name, secret, Some(uids[1]))?; }
+    if let Some((name, secret)) = answers.second.as_mut() {
+        let uid = uids[1].to_string();
+        make_account(&mut marker, name, uids[1], &["--create-home", "--shell", "/bin/bash", "--uid", &uid, name], "second")?;
+        second_settings(name, secret)?;
+    }
     File::open(at("/etc/way-prompt"))?.sync_all()?;
     let word = |yes| if yes { "enabled" } else { "disabled" };
     let record = format!("recorded=1\nai={}\nagents={}\n", word(answers.ai), word(answers.agents));
@@ -576,6 +658,9 @@ fn group_gid(name: &str) -> io::Result<u32> {
 
 struct Screen { stream: UnixStream, buffer: Vec<u8>, number: u64 }
 impl Screen {
+    // One complete request is taken per channel: then it is shut both ways, so nothing more is
+    // read from it (replies go through the reply file).
+    fn close_channel(&mut self) { let _ = self.stream.shutdown(std::net::Shutdown::Both); }
     fn reply(&mut self, line: &str) -> bool {
         self.number += 1;
         let new = at(&format!("{REPLIES}/reply.new"));
@@ -781,6 +866,7 @@ fn setup() -> io::Result<()> {
         let (mut answers, source) = session.wait()?;
         session.restore_echo();
         session.listener = None;
+        if let Some(screen) = session.screen.as_mut() { screen.close_channel(); }
         if matches!(source, Source::Screen) { println!("\nThe answers were given on the setup screen."); }
         let screen = &mut session.screen;
         let mut finish = || -> io::Result<()> {
@@ -819,7 +905,7 @@ fn run() -> io::Result<()> {
     let record = match fs::read(at("/etc/way/setup")) {
         Ok(bytes) => Some(bytes),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(io::Error::other(format!("the setup record cannot be read ({e}); refusing startup"))),
+        Err(e) => return Err(refused(format!("the setup record cannot be read ({e})"))),
     };
     if let Some(record) = record {
         let valid = ["enabled", "disabled"].iter().any(|ai|

@@ -18,7 +18,10 @@ StandardInput=tty
 # The presenter's one channel to way-firstboot: the service manager connects this standard output,
 # as root, to a socket only root can reach (/run/way-firstboot, root 0700), for each process of
 # the unit; way-firstboot takes the main process's connection as the screen and reads the start
-# steps' output away. No process of the kiosk account can open a channel of its own.
+# steps' output away. No process of the kiosk account can open a channel of its own. The start
+# below moves the channel off standard output at once (descriptor 3; standard output becomes
+# /dev/null), Cage passes it to the presenter, which takes it onto a close-on-exec descriptor of
+# its own and closes 3 at its first step: nothing either of them starts inherits it.
 StandardOutput=file:/run/way-firstboot/screen.sock
 StandardError=journal
 TTYReset=yes
@@ -29,7 +32,7 @@ Environment=LIBSEAT_BACKEND=logind WLR_BACKENDS=drm,libinput WLR_RENDERER=pixman
 Environment=GDK_BACKEND=wayland GTK_A11Y=none NO_AT_BRIDGE=1
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/way-prompt/no-session-bus
 ExecStartPre=/usr/bin/python3 -c "import ctypes; getattr(ctypes.CDLL('/usr/lib/way-prompt/no-xwayland.so'), 'wlr_xwayland_create')"
-ExecStart=/usr/lib/way-w1/way-launch ordinary /usr/bin/env LD_PRELOAD=/usr/lib/way-prompt/no-xwayland.so XDG_RUNTIME_DIR=/run/way-firstboot-screen DBUS_SESSION_BUS_ADDRESS=unix:path=/run/way-prompt/no-session-bus GTK_A11Y=none NO_AT_BRIDGE=1 /usr/bin/cage -- /usr/bin/gjs -m /usr/lib/way-image/firstboot-screen.js
+ExecStart=/usr/lib/way-w1/way-launch ordinary /bin/sh -c 'exec 3>&1 1>/dev/null; exec /usr/bin/env LD_PRELOAD=/usr/lib/way-prompt/no-xwayland.so XDG_RUNTIME_DIR=/run/way-firstboot-screen DBUS_SESSION_BUS_ADDRESS=unix:path=/run/way-prompt/no-session-bus GTK_A11Y=none NO_AT_BRIDGE=1 /usr/bin/cage -- /usr/bin/gjs -m /usr/lib/way-image/firstboot-screen.js'
 NoNewPrivileges=yes
 UMask=0077
 RuntimeDirectory=way-firstboot-screen

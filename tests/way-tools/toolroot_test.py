@@ -1234,6 +1234,82 @@ def run_rust(argv, **kwargs):
     return subprocess.run(own_sh(argv, kwargs.get('env')), **kwargs)
 
 
+RUST_WRAPPER_NAME = r'(?:kernel/)?(?:rustc-kernel|cargo-kernel|rustc)'
+_NAMED_BY_PATH = re.compile(r'toolroot-bin/' + RUST_WRAPPER_NAME + r'(?![\w-])')
+_NAMED_BY_LITERAL = re.compile(r"""['"](?:[^'"\n]*/)?""" + RUST_WRAPPER_NAME + r"""['"]""")
+_NAMED_BY_SHELL_VAR = re.compile(r'(?:\$\{?[A-Za-z_]\w*\}?|\))/' + RUST_WRAPPER_NAME + r'(?![\w-])')
+_NEAR_TOOLROOT_BIN = re.compile(r'toolroot-bin|toolroot_bin|TOOLROOT_BIN')
+RUST_WRAPPER_CALLERS = 'tests/way-tools/rust-wrapper-callers.tsv'
+RUST_WRAPPER_KINDS = ('toolroot_sh', 'wrapper', 'mention')
+
+
+def rust_wrapper_naming_lines(text):
+    """The lines, not a '#' comment, that name a Rust wrapper of tools/toolroot-bin (rustc,
+    rustc-kernel, cargo-kernel, kernel/rustc): by its path; or, in a file that names toolroot-bin
+    at all, by a quoted literal ('rustc', "kernel/rustc", f'{bin}/rustc') or a variable's folder
+    ($here/rustc, ${d}/rustc, $(BIN)/rustc). Fail closed: a stored or joined path names it too."""
+    near = bool(_NEAR_TOOLROOT_BIN.search(text))
+    return [ln for ln in text.splitlines() if not ln.lstrip().startswith('#')
+            and (_NAMED_BY_PATH.search(ln)
+                 or (near and (_NAMED_BY_LITERAL.search(ln) or _NAMED_BY_SHELL_VAR.search(ln))))]
+
+
+def judge_rust_wrapper_callers(counts, texts, rows):
+    """The ledger's verdict: <counts> {file: naming lines} of the tree, <texts> {file: text},
+    <rows> the ledger's (file, lines, kind, reason). Problems, empty when every file that names a
+    wrapper is listed with that count and a known kind, a listed file still names one, and a file
+    of kind toolroot_sh starts them through toolroot_sh or toolroot_sh_exec."""
+    problems, listed = [], {}
+    for path, lines, kind, reason in rows:
+        if path in listed:
+            problems.append(f'{path}: listed twice')
+        listed[path] = (lines, kind)
+        if kind not in RUST_WRAPPER_KINDS:
+            problems.append(f'{path}: kind {kind!r} is not one of {RUST_WRAPPER_KINDS}')
+        if not reason.strip():
+            problems.append(f'{path}: no reason')
+        if kind == 'toolroot_sh' and 'toolroot_sh' not in texts.get(path, ''):
+            problems.append(f'{path}: kind toolroot_sh, but it never starts one through toolroot_sh')
+        if kind == 'wrapper' and not path.startswith('tools/toolroot-bin/'):
+            problems.append(f'{path}: kind wrapper, but not in tools/toolroot-bin')
+    for path, n in sorted(counts.items()):
+        if path not in listed:
+            problems.append(f'{path}: names a Rust wrapper on {n} line(s) and is not in {RUST_WRAPPER_CALLERS}')
+        elif listed[path][0] != n:
+            problems.append(f'{path}: names a Rust wrapper on {n} line(s), listed with {listed[path][0]}')
+    for path in sorted(set(listed) - set(counts)):
+        problems.append(f'{path}: listed in {RUST_WRAPPER_CALLERS} but names no Rust wrapper')
+    return problems
+
+
+def read_rust_wrapper_callers(text):
+    rows = []
+    for ln in text.splitlines():
+        if not ln.strip() or ln.startswith('#'):
+            continue
+        parts = ln.split('\t')
+        if len(parts) != 4 or not parts[1].isdigit():
+            rows.append((ln, -1, 'malformed', ''))
+            continue
+        rows.append((parts[0], int(parts[1]), parts[2], parts[3]))
+    return rows
+
+
+def tracked_texts(root):
+    files = subprocess.run(['git', '-C', str(root), 'ls-files', '-z'], check=True,
+                           stdout=subprocess.PIPE).stdout.decode().split('\0')
+    out = {}
+    for rel in files:
+        path = root / rel
+        if not rel or not path.is_file() or path.is_symlink():
+            continue
+        try:
+            out[rel] = path.read_text(encoding='utf-8')
+        except (UnicodeDecodeError, OSError):
+            continue
+    return out
+
+
 def stand_in_rustc(root):
     """A native static ELF stand-in for the tool root's rustc and its standard library."""
     attach_host_run_python(root)
@@ -6848,6 +6924,41 @@ class DecisionTwentyThreeTest(unittest.TestCase):
             shell = rel.endswith(('.sh', '.mk')) or Path(rel).name == 'Makefile' or text.startswith('#!/bin/sh')
             found += [f'{rel}: {ln.strip()}' for ln in offenders(text, shell)]
         self.assertEqual(found, [])
+
+    def test_every_file_naming_a_rust_wrapper_is_in_the_ledger(self):
+        """Fail closed (as the runner-callers ledger): every tracked file that names a Rust wrapper,
+        by its path, a stored or joined path, a quoted literal or a shell variable's folder, is in
+        tests/way-tools/rust-wrapper-callers.tsv with that many lines, a kind and a reason; a file
+        of kind toolroot_sh starts them through toolroot_sh or toolroot_sh_exec. The review's stored
+        path, a variable path, an f-string and a shell variable are found (self-controls)."""
+        texts = tracked_texts(ROOT)
+        rows = read_rust_wrapper_callers((ROOT / RUST_WRAPPER_CALLERS).read_text(encoding='utf-8'))
+        counts = {rel: len(rust_wrapper_naming_lines(t)) for rel, t in texts.items()}
+        counts = {rel: n for rel, n in counts.items() if n}
+        self.assertEqual(judge_rust_wrapper_callers(counts, texts, rows), [])
+        planted = {
+            'stored path': 'wrapper = ROOT / "tools/toolroot-bin/rustc"\n'
+                           'subprocess.run([str(wrapper), "--version"])\n',
+            'variable path': 'BIN = ROOT / "tools" / "toolroot-bin"\nsubprocess.run([str(BIN / "rustc"), "-V"])\n',
+            'f-string': 'b = "tools/toolroot-bin"\nsubprocess.run([f"{ROOT}/{b}/cargo-kernel", "build"])\n',
+            'shell variable': 'here=$WL/tools/toolroot-bin\n"$here/rustc-kernel" --version\n',
+            'kernel name': "k = ROOT / 'tools/toolroot-bin'\nsubprocess.run([k / 'kernel/rustc', '-V'])\n",
+        }
+        for label, text in planted.items():
+            self.assertTrue(rust_wrapper_naming_lines(text), label)
+            t2 = dict(texts, **{'tests/planted.py': text})
+            c2 = dict(counts, **{'tests/planted.py': len(rust_wrapper_naming_lines(text))})
+            self.assertTrue(any('tests/planted.py' in p and 'is not in' in p
+                                for p in judge_rust_wrapper_callers(c2, t2, rows)), label)
+        # A name with no toolroot-bin anywhere in the file is no wrapper (a package or tool name).
+        self.assertFalse(rust_wrapper_naming_lines("FORBIDDEN = {'gcc', 'rustc', 'cargo'}\n"))
+        # A changed count, an unknown kind, a toolroot_sh row that never uses it, a stale row.
+        some = next(r for r in rows if r[2] == 'toolroot_sh')
+        self.assertTrue(judge_rust_wrapper_callers(dict(counts, **{some[0]: some[1] + 1}), texts, rows))
+        self.assertTrue(judge_rust_wrapper_callers(counts, texts, [*rows[:-1], (*rows[-1][:2], 'other', 'x')]))
+        self.assertTrue(judge_rust_wrapper_callers(
+            counts, dict(texts, **{some[0]: texts[some[0]].replace('toolroot_sh', 'sh')}), rows))
+        self.assertTrue(judge_rust_wrapper_callers(counts, texts, [*rows, ('gone.sh', 1, 'mention', 'x')]))
 
     def test_a_refused_target_leaves_no_folder(self):
         """A cargo-kernel target in the checkout's tools/ or the shims' folder is refused before

@@ -138,7 +138,7 @@ tests/way-tools/source_guard_test.py	vendor-name	10	mention	B10	fixture
 tests/way-tools/toolroot_closure_test.py	cargo	8	mention	way-hostloader	fixture
 tests/way-tools/toolroot_test.py	cargo	1	mention	way-argvalues	comment
 tests/way-tools/toolroot_test.py	cargo	10	mention	way-debrust	comment
-tests/way-tools/toolroot_test.py	cargo	11	mention	way-d23shell	fixture
+tests/way-tools/toolroot_test.py	cargo	12	mention	way-d23shell	fixture
 tests/way-tools/toolroot_test.py	cargo	14	mention	way-debrust	fixture
 tests/way-tools/toolroot_test.py	cargo	2	mention	way-noroute	fixture
 tests/way-tools/toolroot_test.py	cargo	5	mention	way-argvalues	fixture

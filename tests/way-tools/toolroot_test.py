@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tokenize
 import unittest
 from unittest import mock
 from urllib import parse
@@ -1240,44 +1241,153 @@ _NAMED_BY_LITERAL = re.compile(r"""['"](?:[^'"\n]*/)?""" + RUST_WRAPPER_NAME + r
 _NAMED_BY_SHELL_VAR = re.compile(r'(?:\$\{?[A-Za-z_]\w*\}?|\))/' + RUST_WRAPPER_NAME + r'(?![\w-])')
 _NEAR_TOOLROOT_BIN = re.compile(r'toolroot-bin|toolroot_bin|TOOLROOT_BIN')
 RUST_WRAPPER_CALLERS = 'tests/way-tools/rust-wrapper-callers.tsv'
-RUST_WRAPPER_KINDS = ('toolroot_sh', 'wrapper', 'mention')
+# toolroot_sh: the file's naming lines whose statement starts the wrapper through toolroot_sh.
+# The other kinds hold a file's remaining naming lines (one row each way at most).
+RUST_WRAPPER_KINDS = ('toolroot_sh', 'stored', 'wrapper', 'mention', 'self')
+_STARTS_BY_TOOLROOT_SH = re.compile(r'\btoolroot_sh(?:_exec)?\b')
 
 
-def rust_wrapper_naming_lines(text):
-    """The lines, not a '#' comment, that name a Rust wrapper of tools/toolroot-bin (rustc,
-    rustc-kernel, cargo-kernel, kernel/rustc): by its path; or, in a file that names toolroot-bin
-    at all, by a quoted literal ('rustc', "kernel/rustc", f'{bin}/rustc') or a variable's folder
-    ($here/rustc, ${d}/rustc, $(BIN)/rustc). Fail closed: a stored or joined path names it too."""
+def rust_wrapper_naming_numbers(text):
+    """The numbers (from 1) of the lines, not a '#' comment, that name a Rust wrapper of
+    tools/toolroot-bin (rustc, rustc-kernel, cargo-kernel, kernel/rustc): by its path; or, in a
+    file that names toolroot-bin at all, by a quoted literal ('rustc', "kernel/rustc",
+    f'{bin}/rustc') or a variable's folder ($here/rustc, ${d}/rustc, $(BIN)/rustc). Fail closed: a
+    stored or joined path names it too. A scan limit, not a guard: a name assembled from pieces
+    ('toolroot' + '-bin') is not seen; the wrappers' own shell check refuses any start on the
+    machine's sh at run time whatever the caller wrote."""
     near = bool(_NEAR_TOOLROOT_BIN.search(text))
-    return [ln for ln in text.splitlines() if not ln.lstrip().startswith('#')
+    return [n for n, ln in enumerate(text.splitlines(), 1) if not ln.lstrip().startswith('#')
             and (_NAMED_BY_PATH.search(ln)
                  or (near and (_NAMED_BY_LITERAL.search(ln) or _NAMED_BY_SHELL_VAR.search(ln))))]
 
 
-def judge_rust_wrapper_callers(counts, texts, rows):
-    """The ledger's verdict: <counts> {file: naming lines} of the tree, <texts> {file: text},
-    <rows> the ledger's (file, lines, kind, reason). Problems, empty when every file that names a
-    wrapper is listed with that count and a known kind, a listed file still names one, and a file
-    of kind toolroot_sh starts them through toolroot_sh or toolroot_sh_exec."""
-    problems, listed = [], {}
+def rust_wrapper_naming_lines(text):
+    lines = text.splitlines()
+    return [lines[n - 1] for n in rust_wrapper_naming_numbers(text)]
+
+
+def _shell_code(line):
+    """A shell or make line without its comment: from an unquoted '#' at a word's start."""
+    quote, prev = None, ' '
+    for i, ch in enumerate(line):
+        if quote:
+            if ch == quote:
+                quote = None
+            elif ch == '\\' and quote == '"':
+                pass
+        elif ch in ('"', "'"):
+            quote = ch
+        elif ch == '#' and (prev.isspace() or prev in ';&|('):
+            return line[:i]
+        prev = ch
+    return line
+
+
+def _code_and_statements(rel, text):
+    """Per line (from 1): its code without comments (Python: no comment, no docstring; shell and
+    make: nothing after an unquoted '#'), and the (first, last) lines of the statement it is in
+    (Python: the smallest statement holding it; others: the line with its '\\' continuations)."""
+    lines = text.splitlines()
+    code = {n: ln for n, ln in enumerate(lines, 1)}
+    span = {n: (n, n) for n in code}
+    if rel.endswith('.py'):
+        try:
+            tree = ast.parse(text)
+            toks = list(tokenize.generate_tokens(io.StringIO(text).readline))
+        except (SyntaxError, tokenize.TokenError):
+            return code, span
+        cut = {}
+        for tok in toks:
+            if tok.type == tokenize.COMMENT:
+                cut[tok.start[0]] = min(cut.get(tok.start[0], 10 ** 9), tok.start[1])
+        for n, col in cut.items():
+            code[n] = code[n][:col]
+        for node in ast.walk(tree):
+            body = getattr(node, 'body', None)
+            if isinstance(body, list) and body and isinstance(body[0], ast.Expr) and \
+                    isinstance(getattr(body[0], 'value', None), ast.Constant) and isinstance(body[0].value.value, str):
+                for n in range(body[0].lineno, body[0].end_lineno + 1):
+                    code[n] = ''
+        stmts = sorted((s for s in ast.walk(tree) if isinstance(s, ast.stmt)),
+                       key=lambda s: s.end_lineno - s.lineno)
+        for n in code:
+            for s in stmts:
+                if s.lineno <= n <= s.end_lineno and not any(isinstance(c, ast.stmt) and c.lineno <= n <= c.end_lineno
+                                                             for c in ast.iter_child_nodes(s)):
+                    span[n] = (s.lineno, s.end_lineno)
+                    break
+        return code, span
+    code = {n: _shell_code(ln) for n, ln in code.items()}
+    first = 1
+    for n in range(1, len(lines) + 1):
+        if n > 1 and not lines[n - 2].rstrip().endswith('\\'):
+            first = n
+        span[n] = (first, n)
+    last = len(lines)
+    for n in range(len(lines), 0, -1):
+        if not lines[n - 1].rstrip().endswith('\\'):
+            last = n
+        span[n] = (span[n][0], last)
+    return code, span
+
+
+def rust_wrapper_split(rel, text):
+    """(started, other): a file's naming lines whose statement starts the wrapper through
+    toolroot_sh or toolroot_sh_exec, in its code (not a comment, not a docstring), and the rest."""
+    numbers = rust_wrapper_naming_numbers(text)
+    if not numbers:
+        return 0, 0
+    code, span = _code_and_statements(rel, text)
+    started = 0
+    for n in numbers:
+        first, last = span.get(n, (n, n))
+        if any(_STARTS_BY_TOOLROOT_SH.search(code.get(k, '')) for k in range(first, last + 1)):
+            started += 1
+    return started, len(numbers) - started
+
+
+def judge_rust_wrapper_callers(texts, rows):
+    """The ledger's verdict on <texts> {tracked file: text} and <rows> (file, lines, kind, reason).
+    Fail closed: a file's naming lines whose statement starts the wrapper through toolroot_sh (in
+    code) are its toolroot_sh row's count; the rest are its one other row's (stored, wrapper,
+    mention, self). A file not listed, a count not so, an unknown kind, a second row of the same
+    side, a stale row, a toolroot_sh row with no such start: each a problem."""
+    problems, sh_rows, other_rows = [], {}, {}
     for path, lines, kind, reason in rows:
-        if path in listed:
-            problems.append(f'{path}: listed twice')
-        listed[path] = (lines, kind)
         if kind not in RUST_WRAPPER_KINDS:
             problems.append(f'{path}: kind {kind!r} is not one of {RUST_WRAPPER_KINDS}')
+            continue
         if not reason.strip():
             problems.append(f'{path}: no reason')
-        if kind == 'toolroot_sh' and 'toolroot_sh' not in texts.get(path, ''):
-            problems.append(f'{path}: kind toolroot_sh, but it never starts one through toolroot_sh')
+        side = sh_rows if kind == 'toolroot_sh' else other_rows
+        if path in side:
+            problems.append(f'{path}: listed twice as {"toolroot_sh" if side is sh_rows else "not toolroot_sh"}')
+        side[path] = (lines, kind)
         if kind == 'wrapper' and not path.startswith('tools/toolroot-bin/'):
             problems.append(f'{path}: kind wrapper, but not in tools/toolroot-bin')
-    for path, n in sorted(counts.items()):
-        if path not in listed:
-            problems.append(f'{path}: names a Rust wrapper on {n} line(s) and is not in {RUST_WRAPPER_CALLERS}')
-        elif listed[path][0] != n:
-            problems.append(f'{path}: names a Rust wrapper on {n} line(s), listed with {listed[path][0]}')
-    for path in sorted(set(listed) - set(counts)):
+        if kind == 'self' and path != 'tests/way-tools/toolroot_test.py':
+            problems.append(f'{path}: kind self is this test file alone')
+    seen = set()
+    for path, text in sorted(texts.items()):
+        started, rest = rust_wrapper_split(path, text)
+        if not started and not rest:
+            continue
+        seen.add(path)
+        if path in sh_rows:
+            if not started:
+                problems.append(f'{path}: listed toolroot_sh, but no line naming a wrapper is started by '
+                                'toolroot_sh in code')
+            elif sh_rows[path][0] != started:
+                problems.append(f'{path}: {started} naming line(s) started by toolroot_sh, listed with {sh_rows[path][0]}')
+            other = rest
+        else:
+            other = started + rest
+        if other and path not in other_rows:
+            problems.append(f'{path}: names a Rust wrapper on {other} line(s) not started by toolroot_sh in code, '
+                            f'and is not in {RUST_WRAPPER_CALLERS} for them')
+        elif path in other_rows and other_rows[path][0] != other:
+            problems.append(f'{path}: {other} other naming line(s), listed with {other_rows[path][0]}')
+    for path in sorted((set(sh_rows) | set(other_rows)) - seen):
         problems.append(f'{path}: listed in {RUST_WRAPPER_CALLERS} but names no Rust wrapper')
     return problems
 
@@ -6928,14 +7038,15 @@ class DecisionTwentyThreeTest(unittest.TestCase):
     def test_every_file_naming_a_rust_wrapper_is_in_the_ledger(self):
         """Fail closed (as the runner-callers ledger): every tracked file that names a Rust wrapper,
         by its path, a stored or joined path, a quoted literal or a shell variable's folder, is in
-        tests/way-tools/rust-wrapper-callers.tsv with that many lines, a kind and a reason; a file
-        of kind toolroot_sh starts them through toolroot_sh or toolroot_sh_exec. The review's stored
-        path, a variable path, an f-string and a shell variable are found (self-controls)."""
+        tests/way-tools/rust-wrapper-callers.tsv. Its naming lines whose statement starts the wrapper
+        through toolroot_sh or toolroot_sh_exec in code (not in a comment or a docstring) are its
+        toolroot_sh row's; the rest its other row's (a stored path, the wrapper, a mention, this
+        file). The review's stored path, a variable path, an f-string, a shell variable and
+        kernel/rustc are found; the review's desktop mutation (the call removed, its comment kept)
+        and a call moved into a comment or a docstring fail."""
         texts = tracked_texts(ROOT)
         rows = read_rust_wrapper_callers((ROOT / RUST_WRAPPER_CALLERS).read_text(encoding='utf-8'))
-        counts = {rel: len(rust_wrapper_naming_lines(t)) for rel, t in texts.items()}
-        counts = {rel: n for rel, n in counts.items() if n}
-        self.assertEqual(judge_rust_wrapper_callers(counts, texts, rows), [])
+        self.assertEqual(judge_rust_wrapper_callers(texts, rows), [])
         planted = {
             'stored path': 'wrapper = ROOT / "tools/toolroot-bin/rustc"\n'
                            'subprocess.run([str(wrapper), "--version"])\n',
@@ -6946,19 +7057,35 @@ class DecisionTwentyThreeTest(unittest.TestCase):
         }
         for label, text in planted.items():
             self.assertTrue(rust_wrapper_naming_lines(text), label)
-            t2 = dict(texts, **{'tests/planted.py': text})
-            c2 = dict(counts, **{'tests/planted.py': len(rust_wrapper_naming_lines(text))})
-            self.assertTrue(any('tests/planted.py' in p and 'is not in' in p
-                                for p in judge_rust_wrapper_callers(c2, t2, rows)), label)
+            self.assertTrue(any('tests/planted.py' in p for p in
+                                judge_rust_wrapper_callers(dict(texts, **{'tests/planted.py': text}), rows)), label)
         # A name with no toolroot-bin anywhere in the file is no wrapper (a package or tool name).
         self.assertFalse(rust_wrapper_naming_lines("FORBIDDEN = {'gcc', 'rustc', 'cargo'}\n"))
-        # A changed count, an unknown kind, a toolroot_sh row that never uses it, a stale row.
-        some = next(r for r in rows if r[2] == 'toolroot_sh')
-        self.assertTrue(judge_rust_wrapper_callers(dict(counts, **{some[0]: some[1] + 1}), texts, rows))
-        self.assertTrue(judge_rust_wrapper_callers(counts, texts, [*rows[:-1], (*rows[-1][:2], 'other', 'x')]))
+        # The review's mutation: desktop/build.sh's RUSTC default without toolroot_sh, the comment
+        # that names toolroot_sh kept.
+        desk = texts['desktop/build.sh']
+        old = 'way_rustc="toolroot_sh $WL/tools/toolroot-bin/rustc"'
+        self.assertIn(old, desk)
+        self.assertIn('toolroot_sh', desk.replace(old, ''))
+        mutated = desk.replace(old, 'way_rustc="$WL/tools/toolroot-bin/rustc"')
+        self.assertTrue(judge_rust_wrapper_callers(dict(texts, **{'desktop/build.sh': mutated}), rows))
         self.assertTrue(judge_rust_wrapper_callers(
-            counts, dict(texts, **{some[0]: texts[some[0]].replace('toolroot_sh', 'sh')}), rows))
-        self.assertTrue(judge_rust_wrapper_callers(counts, texts, [*rows, ('gone.sh', 1, 'mention', 'x')]))
+            dict(texts, **{'desktop/build.sh': desk.replace(old, f'{old.replace("toolroot_sh ", "")}  # toolroot_sh')}), rows))
+        # Python: the call moved into a comment, or into a docstring, is no start.
+        py = ("import subprocess\ndef build():\n    subprocess.run(['sh', '-c', 'toolroot_sh \"$@\"', ROOT,\n"
+              "                    str(ROOT / 'tools/toolroot-bin/rustc'), 'x.rs'])\n")
+        self.assertEqual(rust_wrapper_split('t.py', py), (1, 0))
+        self.assertEqual(rust_wrapper_split('t.py', py.replace("'toolroot_sh \"$@\"'", "'x'  # toolroot_sh")), (0, 1))
+        self.assertEqual(rust_wrapper_split('t.py', py.replace(
+            "def build():\n", "def build():\n    \"\"\"toolroot_sh\"\"\"\n").replace("'toolroot_sh \"$@\"'", "'x'")), (0, 1))
+        self.assertEqual(rust_wrapper_split('t.sh', 'x \\\n  "$WL/tools/toolroot-bin/rustc"  # toolroot_sh\n'), (0, 1))
+        self.assertEqual(rust_wrapper_split('t.sh', 'toolroot_sh \\\n  "$WL/tools/toolroot-bin/rustc"\n'), (1, 0))
+        # A changed count, an unknown kind, a stale row, a second row of the same side.
+        some = next(r for r in rows if r[2] == 'toolroot_sh')
+        self.assertTrue(judge_rust_wrapper_callers(texts, [(*r[:1], r[1] + 1, *r[2:]) if r == some else r for r in rows]))
+        self.assertTrue(judge_rust_wrapper_callers(texts, [*rows[:-1], (*rows[-1][:2], 'other', 'x')]))
+        self.assertTrue(judge_rust_wrapper_callers(texts, [*rows, ('gone.sh', 1, 'mention', 'x')]))
+        self.assertTrue(judge_rust_wrapper_callers(texts, [*rows, some]))
 
     def test_a_refused_target_leaves_no_folder(self):
         """A cargo-kernel target in the checkout's tools/ or the shims' folder is refused before

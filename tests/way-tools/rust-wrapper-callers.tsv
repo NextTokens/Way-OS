@@ -1,12 +1,17 @@
 # Every tracked file with a line, not a '#' comment, that names a Rust wrapper of tools/toolroot-bin
 # (rustc, rustc-kernel, cargo-kernel, kernel/rustc) by its path, a stored or joined path, a quoted
-# literal or a shell variable's folder (toolroot_test.py's rust_wrapper_naming_lines), and how many
-# such lines it has: toolroot_test.py fails a file that is not here, an entry whose count is not so,
-# a kind not named here, and a toolroot_sh entry that never uses toolroot_sh. The wrappers run only
-# on the tool root's own busybox sh (decision 23). The kinds:
-#   toolroot_sh   starts a wrapper through toolroot_sh or toolroot_sh_exec (tools/toolroot-select.sh)
+# literal or a shell variable's folder (toolroot_test.py's rust_wrapper_naming_numbers). A file's
+# naming lines whose statement starts the wrapper through toolroot_sh or toolroot_sh_exec in code
+# (not a comment, not a docstring) are counted on its toolroot_sh row; the rest on its one other
+# row. toolroot_test.py fails a file or a line not so listed, a count not so, a kind not named here
+# and a stale row. The wrappers run only on the tool root's own busybox sh (decision 23); a name
+# assembled from pieces ('toolroot' + '-bin') is a scan limit, refused at run time by that check.
+# The kinds:
+#   toolroot_sh   lines that start a wrapper through toolroot_sh or toolroot_sh_exec
+#   stored        a path or command kept and started later through toolroot_sh (the reason says where)
 #   wrapper       a wrapper itself, or its argument rule or jail
 #   mention       names one, never starts it
+#   self          tests/way-tools/toolroot_test.py, the ledger's own test
 # path	lines	kind	reason
 desktop/build.sh	1	toolroot_sh	RUSTC's default in a checkout: the rustc wrapper by toolroot_sh
 desktop/prompt/build.sh	1	toolroot_sh	RUSTC's default in a checkout: the rustc wrapper by toolroot_sh
@@ -18,7 +23,7 @@ hosttests/way-store/run.sh	2	toolroot_sh	runs cargo-kernel by toolroot_sh
 image/packages/check.py	3	mention	reads the rustc package and compiler records of a guest image
 image/programs.sh	1	toolroot_sh	RUSTC's default in a checkout: the rustc wrapper by toolroot_sh
 services/agentic/build.sh	1	toolroot_sh	RUSTC's default in a checkout: the rustc wrapper by toolroot_sh
-services/compat/compilers.mk	1	toolroot_sh	RUSTC is the rustc wrapper on the shell toolroot_sh_busybox names
+services/compat/compilers.mk	1	stored	RUSTC is the rustc wrapper after the shell toolroot_sh_busybox names on the line above (make calls no shell function)
 tests/way-agentic/host-regressions.sh	2	toolroot_sh	runs cargo-kernel by toolroot_sh
 tests/way-ask/run.sh	2	toolroot_sh	runs the rustc wrapper by toolroot_sh
 tests/way-ask/serve_mutations.py	1	toolroot_sh	runs the rustc wrapper by sh -c and toolroot_sh
@@ -26,7 +31,8 @@ tests/way-auditload/run.py	1	toolroot_sh	runs the rustc wrapper by sh -c and too
 tests/way-auditlog/host-regressions.sh	2	toolroot_sh	runs cargo-kernel by toolroot_sh
 tests/way-debvm/lists.py	1	mention	rustc is a package name the clean VM must not carry
 tests/way-image/firstboot_test.py	1	toolroot_sh	runs the rustc wrapper by sh -c and toolroot_sh
-tests/way-image/product_kernel_test.py	6	toolroot_sh	runs rustc-kernel by toolroot_sh and toolroot_sh_exec; names rustup stand-ins it writes
+tests/way-image/product_kernel_test.py	1	toolroot_sh	runs rustc-kernel by toolroot_sh
+tests/way-image/product_kernel_test.py	5	stored	the rustc-kernel path stored and started below by toolroot_sh and toolroot_sh_exec; its docstring, and the rustup stand-ins it writes
 tests/way-redteam/host-test.sh	2	toolroot_sh	runs rustc-kernel by toolroot_sh
 tests/way-redteam3/run-answer-restarts.sh	1	toolroot_sh	runs the rustc wrapper by toolroot_sh
 tests/way-reprobuild/selftest.py	10	mention	rustup proxy and toolchain stand-ins of its own, and the compiler's name
@@ -39,7 +45,7 @@ tests/way-tools/runner-reruns-paths.txt	4	mention	the runner-reruns map's shared
 tests/way-tools/rust-wrapper-callers.tsv	4	mention	this ledger
 tests/way-tools/socket_paths_test.py	1	toolroot_sh	runs the rustc wrapper by sh -c and toolroot_sh
 tests/way-tools/toolroot_closure_test.py	2	mention	the root's own rustc and cargo files, never run
-tests/way-tools/toolroot_test.py	202	toolroot_sh	runs the wrappers on the root's busybox sh (own_sh, run_rust) and by toolroot_sh; its cases name them
+tests/way-tools/toolroot_test.py	207	self	this test: it starts the wrappers on the root's busybox sh (own_sh, run_rust, toolroot_sh), and its cases and self-controls name them
 tools/base-sources-baseline.tsv	9	mention	the source guard's rows for the wrappers' files
 tools/build-kernel.sh	4	mention	looks for rustup's proxy on PATH, skipping tools/toolroot-bin; runs no wrapper
 tools/toolroot-bin/cargo-kernel	13	wrapper	the cargo-kernel wrapper

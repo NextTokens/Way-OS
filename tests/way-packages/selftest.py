@@ -21,6 +21,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from unittest import mock
 import uuid
 import zlib
 sys.path.append(str(Path(__file__).resolve().parents[2] / 'tools'))
@@ -738,6 +739,28 @@ def payload_cases(work):
                         lambda folder: (folder / 'guest/THIRD-PARTY-NOTICES.tsv').write_bytes(b'changed\n'))
     result('staging: a changed third-party notice index is refused',
            code == 1 and 'the staged notice index differs from the committed file' in text, text)
+
+    # A dirty working-tree index that was staged by the builder must not stand
+    # in for the file sealed by the outer commit.
+    repo = work / 'notice-head-repo'
+    committed_index = repo / 'image/debian/THIRD-PARTY-NOTICES.tsv'
+    committed_index.parent.mkdir(parents=True)
+    committed_index.write_bytes((ROOT / 'image/debian/THIRD-PARTY-NOTICES.tsv').read_bytes())
+    subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+    subprocess.run(['git', '-C', str(repo), 'add', 'image/debian/THIRD-PARTY-NOTICES.tsv'], check=True)
+    subprocess.run(['git', '-C', str(repo), '-c', 'user.name=fixture',
+                    '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'seal notice'], check=True)
+    committed_index.write_bytes(b'changed in working tree\n')
+    dirty_stage = work / 'dirty-notice-stage'
+    (dirty_stage / 'guest').mkdir(parents=True)
+    (dirty_stage / 'guest/THIRD-PARTY-NOTICES.tsv').write_bytes(committed_index.read_bytes())
+    with mock.patch.object(image_check, 'ROOT', repo), \
+            mock.patch.object(image_check, 'tracked_extension', return_value=set()):
+        findings = image_check.staged_compiled(dirty_stage)
+    result('staging: a dirty working-tree notice matching the stage is refused',
+           ('guest/THIRD-PARTY-NOTICES.tsv',
+            'the staged notice index differs from the committed file') in findings,
+           str(findings))
 
     def pyc(folder):
         (folder / 'extension/helper.py').write_text('print(1)\n')

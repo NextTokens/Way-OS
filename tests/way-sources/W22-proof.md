@@ -62,6 +62,8 @@ The earlier image predates the builder's notice installation. The tracked
 Its 880 lines contain a header, 812 installed-package rows, and 67 source-only
 rows from the pinned closure. The Debian builder stages these exact bytes and installs them at the
 path named above. The staging check refuses a missing or changed copy. The
+staging comparison reads the outer commit's blob (`git show HEAD:...`), so a
+dirty working-tree copy cannot stand in for committed bytes. The
 source verifier compares the installed bytes to the tracked file's digest in
 the signed project archive and the copy in the signed notices tar, then checks
 every row against the package and notice records.

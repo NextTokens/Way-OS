@@ -1098,7 +1098,7 @@ def main():
             sys.exit(1)
         print('way-packages: PASS the staged payload: no file begins as an ELF object or an object '
               'archive, no link or special file, the extension holds its tracked files only; '
-              'the notice index matches its tracked file')
+              'the notice index matches its committed file')
         return
     if argv[:1] == ['--base']:
         if argv[1:2] != ['debian']:

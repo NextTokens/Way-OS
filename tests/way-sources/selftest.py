@@ -39,6 +39,7 @@ check = load('check_sources', ROOT / 'tools/check-sources.py')
 notices = load('make_notices', ROOT / 'tools/make-notices.py')
 fetcher = load('fetch_sources', ROOT / 'tools/fetch-debian-sources.py')
 bundler = load('bundle_sources', ROOT / 'tools/bundle-sources.py')
+pinned_notices = load('pinned_notice_check', ROOT / 'tests/way-sources/pinned_notice_check.py')
 
 
 def sha(data):
@@ -519,6 +520,21 @@ class SourceCases(unittest.TestCase):
         self.refuses('R4 notice index set', lambda: check.notice_index(
             row.encode(), packages, needed, image, {},
             {'extra-notices/rustc_3/copyright': b'Rust licence'}))
+
+    def test_pinned_w22_notice_index_and_input_drift(self):
+        self.assertEqual(pinned_notices.prove(), (812, 67))
+        tsv = (ROOT / pinned_notices.TSV).read_bytes()
+        missing_rustc = b''.join(line for line in tsv.splitlines(keepends=True)
+                                 if not line.startswith(b'source\t-\t-\trustc\t1.85.1+dfsg1-1+deb13u1\t'))
+        self.assertNotEqual(missing_rustc, tsv)
+        self.refuses('R4 notice index set', lambda: pinned_notices.prove(
+            {pinned_notices.TSV: missing_rustc}))
+        for rel, added in ((pinned_notices.PREVIEW, b'new-consent-package\n'),
+                           (pinned_notices.OWN, b'new-project-package\n'),
+                           (pinned_notices.ARCHIVE, b'# changed archive pin\n')):
+            original = (ROOT / rel).read_bytes()
+            self.refuses('W22 pinned input changed', lambda rel=rel, original=original, added=added:
+                         pinned_notices.prove({rel: original + added}))
 
     def test_r4_debian_common_licence_prose_aliases(self):
         common = {'GPL-2': b'GPL 2', 'GPL-3': b'GPL 3', 'GFDL-1.3': b'GFDL 1.3'}
@@ -1491,7 +1507,7 @@ class SourceCases(unittest.TestCase):
             unsigned_manifest.write_bytes(image_manifest.read_bytes())
             result = verify(complete_a, unsigned_manifest)
             self.assertEqual(result.returncode, 1, result.stderr.decode())
-            self.assertIn(b'signature file', result.stderr)
+            self.assertIn(b"image manifest's signature file", result.stderr)
 
             # The source manifest may be correctly signed and bound to a signed
             # image manifest that stops before its declared last asset.

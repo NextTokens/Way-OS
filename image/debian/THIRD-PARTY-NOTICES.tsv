@@ -876,4 +876,5 @@ source	-	-	rust-utf8-iter	1.0.4-1	extra-notices/rust-utf8-iter_1.0.4-1/copyright
 source	-	-	rust-utf8parse	0.2.1-1	extra-notices/rust-utf8parse_0.2.1-1/copyright	efa44b51240a2e5a8c32e041765629fff913cf210451bc6298d7eeaf4bfe2f0d
 source	-	-	rust-xxhash-rust	0.8.15-1	extra-notices/rust-xxhash-rust_0.8.15-1/copyright	887505d20203d8a25a8351502ca55f4c9b362e6408d08e6a440ec8625b1fd3e7
 source	-	-	rustc	1.85.0+dfsg3-1	extra-notices/rustc_1.85.0+dfsg3-1/copyright	40a18e370fc5758f08728fa08f2ae326599d1dfce2c718356a8f73a14170ab98
+source	-	-	rustc	1.85.1+dfsg1-1+deb13u1	extra-notices/rustc_1.85.1+dfsg1-1+deb13u1/copyright	1c0c116edb36119430f98ccbf922003753e67f2f76b9d4256565ee931238b507
 source	-	-	unicode-data	15.1.0-1	extra-notices/unicode-data_15.1.0-1/copyright	9c2d400b7b6065235f656936ee86fefe66b75d93158a7630b28ee567dd7bf3e8

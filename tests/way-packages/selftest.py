@@ -737,7 +737,7 @@ def payload_cases(work):
     code, text = staged('changed-notices',
                         lambda folder: (folder / 'guest/THIRD-PARTY-NOTICES.tsv').write_bytes(b'changed\n'))
     result('staging: a changed third-party notice index is refused',
-           code == 1 and 'the staged notice index differs from the tracked file' in text, text)
+           code == 1 and 'the staged notice index differs from the committed file' in text, text)
 
     def pyc(folder):
         (folder / 'extension/helper.py').write_text('print(1)\n')

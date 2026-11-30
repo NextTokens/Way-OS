@@ -58,9 +58,9 @@ that a modified qcow2 lacking the binary was verified.
 
 The earlier image predates the builder's notice installation. The tracked
 `image/debian/THIRD-PARTY-NOTICES.tsv` has SHA-256
-`9d8028a175b98c0d50dfe0182908253c84c94e79255477527e2e849f66551c1b`.
-It contains 812 installed-package rows and 66 source-only rows from the pinned
-closure. The Debian builder stages these exact bytes and installs them at the
+`54332bd0835671da6d38b7d56cd1f58398613da64d41a88e04ecc0df05be394b`.
+Its 880 lines contain a header, 812 installed-package rows, and 67 source-only
+rows from the pinned closure. The Debian builder stages these exact bytes and installs them at the
 path named above. The staging check refuses a missing or changed copy. The
 source verifier compares the installed bytes to the tracked file's digest in
 the signed project archive and the copy in the signed notices tar, then checks
@@ -78,10 +78,28 @@ python3 -I -B image/packages/check.py --payload STAGE/builder
 python3 -I -B tests/way-image/shipguard_test.py
 ```
 
-The new stage and shipment guard passed; the earlier stage fails the staging
+The new stage passed its package check; the shipment-guard fixture self-test
+passed separately and did not inspect the staged payload. The earlier stage fails the staging
 check with `the tracked notice index is not staged`. The old signed disk still
 fails `R4 in-image index` as expected.
 The full `--disk` PASS requires one ordinary Debian image build containing the
 new file, followed by a fresh companion bundle and signed manifests for that
 image. A stage-only payload is a builder input, not a qcow2 accepted by
 `verify-sources --disk`.
+
+The host notice check uses the exact pinned `SOURCES-INDEX.tsv` and
+`notices.tar.zst` from this bundle, plus an installed-package record derived
+from the image's dpkg status. These three inputs are committed under
+`tests/way-sources/pins/` and checked by digest. It also pins the image's
+`preview.list`, `own.list`, archive pins, and boot-package record. It calls the
+verifier's own `notice_index` with the pinned notice bytes, so a missing source
+row or a changed package or archive input fails in the host suite:
+
+```sh
+toolroot_python tests/way-sources/pinned_notice_check.py
+```
+
+The pinned inputs give 67 source-only pairs, including the guest-built rustc
+source `1.85.1+dfsg1-1+deb13u1`. The earlier index omitted that row and failed
+`R4 notice index set`; the corrected index passes this host check. A changed
+package list or archive pin requires a fresh offline bundle and fixture update.

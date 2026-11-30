@@ -100,6 +100,7 @@ usr/lib/way-auditlog/*                              this project's programs (the
 usr/lib/way-prompt/*                                the trusted screens (provision-prompt.sh)
 usr/lib/security/pam_way_rights.so                  the trusted screens' PAM module
 usr/local/bin/*                                     this project's commands
+usr/share/doc/waylinux/*                            this project's notice index
 usr/share/gnome-shell/extensions/way-desktop@waylinux/*   this project's desktop extension
 usr/share/polkit-1/actions/org.waylinux.ai-setup.policy   the AI setup's polkit action
 etc/polkit-1/rules.d/49-way-ai-setup.rules          the AI setup's polkit rule

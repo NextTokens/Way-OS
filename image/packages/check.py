@@ -303,11 +303,16 @@ def staged_compiled(folder):
     found = staged_members(root, 'extension', tracked_extension(), 'desktop/extension')
     notice_name = 'guest/THIRD-PARTY-NOTICES.tsv'
     notice = root / notice_name
-    tracked_notice = ROOT / 'image/debian/THIRD-PARTY-NOTICES.tsv'
     if not notice.is_file() or notice.is_symlink():
         found.append((notice_name, 'the tracked notice index is not staged'))
-    elif not tracked_notice.is_file() or notice.read_bytes() != tracked_notice.read_bytes():
-        found.append((notice_name, 'the staged notice index differs from the tracked file'))
+    else:
+        committed = subprocess.run(['git', 'show', 'HEAD:image/debian/THIRD-PARTY-NOTICES.tsv'],
+                                   cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                   check=False)
+        if committed.returncode != 0:
+            found.append((notice_name, 'the committed notice index is unavailable'))
+        elif notice.read_bytes() != committed.stdout:
+            found.append((notice_name, 'the staged notice index differs from the committed file'))
     # The agentic image's folder, where it is staged (services/agentic/image.sh): its runtime files
     # exactly, and no program (on the Debian base the guest builds them).
     if (root / 'agentic').exists() or (root / 'agentic').is_symlink():

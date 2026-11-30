@@ -192,16 +192,32 @@ trusted card's presenter includes it (`desktop/prompt/adapter.c`).
 Approval now has one path, the trusted card session of [way-prompt.md](way-prompt.md). Its card
 names the requesting agent by the kernel ticket's principal and the user it acts for, and shows
 the card's state and deadline. A built image is refused when it carries the old dialog
-(`image/packages/shipguard.py`, run by `image/packages/check.py`): any entry named
-`way-desktop-presenter` or `way-desktop-session.service` (a link, folder or drop-in too), or the
-path `way-desktop/presenter.sock`; and, in any file no package owns, those names (named in a
-program: "interface in a program"), the socket path, a `RuntimeDirectory` naming `way-desktop`,
-or a temporary-files line creating `/run/way-desktop` or `/var/run/way-desktop`; and a package's
-file list naming them. Each is matched as a whole word, so the Ask Bar's own names
-(`way-desktop@waylinux`, `/usr/lib/way-desktop/ask`, `way-desktop-ask`) pass. Files are read
-whole, in 1 MiB windows with an overlap, and a match at a window's edge is judged in the window
-that also holds its neighbours (`tests/way-image/shipguard_test.py` has the refusals and the
-edge cases).
+(`image/packages/shipguard.py`, run by `image/packages/check.py`):
+
+- any entry named `way-desktop-presenter` or `way-desktop-session.service` (a link, folder or
+  drop-in too), or the path `way-desktop/presenter.sock`;
+- in any file, a package's or not, those names (in a program: "interface in a program") or
+  the socket path, and a package's file list naming them. A package's ownership exempts a file
+  from the mock and credential checks only, never from this one;
+- in a unit file or drop-in of the service manager's folders, a `RuntimeDirectory=` naming
+  `way-desktop`, and in a temporary-files file a line creating `/run/way-desktop`,
+  `/var/run/way-desktop` or `%t/way-desktop`. These files are judged by whole logical lines
+  (continuations joined, comments skipped), however long; a link in those folders is judged at
+  its target; such a file above 4 MiB is refused, never skipped;
+- any GNOME Shell extension, in any folder, but ours; ours with a file it does not track, without
+  one it does, or with bytes that differ from the tracked ones (only `schemas/gschemas.compiled`,
+  which the image's build makes from the tracked schema, is not compared); and any extension file
+  that uses `ModalDialog`, the Shell's modal dialog.
+
+Names are matched as whole words, so the Ask Bar's own names (`way-desktop@waylinux`,
+`/usr/lib/way-desktop/ask`, `way-desktop-ask`) pass. Other files are read whole, in 1 MiB windows
+with an overlap, and a match at a window's edge is judged in the window that also holds its
+neighbours. `tests/way-image/shipguard_test.py` holds the refusals (each of these forms, a padded
+setting line, a linked unit, a package-owned client, an extension using `ModalDialog`), the edge
+cases and the Ask Bar's acceptance. Run on the last built preview (2026-11-21, made before the
+dialog left) with `WL_SHIPGUARD_PREVIEW` and `WL_SHIPGUARD_PREVIEW_BEFORE_REMOVAL=1`, it finds
+only that preview's dialog and nothing in Debian's files; the next built preview must pass with
+no finding.
 
 ## Trust boundary and input injection
 
@@ -326,4 +342,4 @@ owned desktop, test, payload and interface paths.
 
 ## Two-user image binding
 
-The installed Ask Bar runs in each logged-in GNOME session. Its CLI and broker use the caller’s authenticated uid, while the installed isolated presenter follows the active seat session as specified in [way-seats.md](way-seats.md). The GNOME Shell presenter of the first consent path has left the tree (above).
+The installed Ask Bar runs in each logged-in GNOME session. Its CLI and broker use the caller's authenticated uid, while the installed isolated presenter follows the active seat session as specified in [way-seats.md](way-seats.md). The GNOME Shell presenter of the first consent path has left the tree (above).

@@ -39,7 +39,9 @@ def disk(work, files):
             path.write_bytes(data)
     output = work / 'fixture.ext4'
     output.unlink(missing_ok=True)
-    made = subprocess.run(['mke2fs', '-q', '-F', '-t', 'ext4', '-d', str(source), str(output), '8M'],
+    payload = sum(len(data) for data in files.values() if not isinstance(data, tuple))
+    size = f'{max(8, 2 * payload // (1024 * 1024) + 8)}M'
+    made = subprocess.run(['mke2fs', '-q', '-F', '-t', 'ext4', '-d', str(source), str(output), size],
                           capture_output=True, text=True)
     assert made.returncode == 0, made.stderr
     return check.Tree(output)
@@ -87,6 +89,18 @@ def built_preview(work):
         judge.failures = []
         judge.work = work
         judge.shipment(trees)
+        if os.environ.get('WL_SHIPGUARD_PREVIEW_BEFORE_REMOVAL') == '1':
+            # A preview built before the desktop dialog left the tree: the dialog it still
+            # carries must be refused, and nothing else may be (no finding in Debian's files).
+            ours = 'usr/share/gnome-shell/extensions/way-desktop@waylinux/'
+            retired = [item for item in judge.failures if 'old desktop approval' in item or
+                       f'our extension file differs from its tracked bytes: {ours}' in item or
+                       item == f'shipment: test credential, mock marker, or private key in {ours}extension.js: AI MOCK']
+            assert any('way-desktop-presenter' in item for item in retired), judge.failures
+            expect_clear([item for item in judge.failures if item not in retired], 'built Debian preview')
+            print(f'built Debian preview (before the dialog left): {len(retired)} retired-dialog '
+                  'findings and no other: PASS')
+            return
         expect_clear(judge.failures, 'built Debian preview')
         print('built Debian preview: shipment PASS')
     finally:
@@ -174,9 +188,13 @@ def main():
             assert len(findings) == len(set(findings)), (name, findings)
         # The retired desktop approval dialog: its program, unit, socket and runtime folder are
         # refused under any name; the Ask Bar's own way-desktop names and the trusted prompt pass.
-        ask_bar = {'usr/share/gnome-shell/extensions/way-desktop@waylinux/metadata.json': b'{"name": "Way Desktop"}',
+        extension = {f'usr/share/gnome-shell/extensions/way-desktop@waylinux/{name}': data
+                     for name, data in shipguard._extension_files().items()}
+        extension['usr/share/gnome-shell/extensions/way-desktop@waylinux/schemas/gschemas.compiled'] = b'GVariant'
+        ask_bar = {**extension,
                    'usr/lib/way-desktop/ask': b'#!/bin/sh\nexec /usr/local/bin/ai "$@"\n',
-                   'usr/lib/systemd/system/way-desktop-ask.service': b'[Service]\nRuntimeDirectory=way-desktop-ask\n',
+                   'usr/lib/systemd/system/way-desktop-ask.service': b'[Service]\nRuntimeDirectory=way-desktop-ask\n'
+                                                                      b'# RuntimeDirectory=way-desktop\n',
                    'etc/tmpfiles.d/way-desktop-ask.conf': b'd /run/way-desktop-ask 0755 root root -\n',
                    'usr/lib/way-prompt/card.js': b'// trusted screen consent card\n',
                    # Same-prefix names whose match would end at one scan window's end, or
@@ -211,7 +229,44 @@ def main():
                 ('temporary-files folder', {'etc/tmpfiles.d/renamed.conf': b'd /var/run/way-desktop 0755 root root -\n'},
                  'temporary-files path'),
                 ('renamed program', {'usr/local/bin/renamed': elf + b'way-desktop-presenter\0'},
-                 'interface in a program')):
+                 'interface in a program'),
+                # A setting is judged by its whole logical line, however long, and at a link's target.
+                ('runtime after 1 MiB of padding', {'etc/systemd/system/renamed.service':
+                                                    b'[Service]\nRuntimeDirectory=' + b' ' * (1024 * 1024) +
+                                                    b'way-desktop\n'}, 'runtime directory'),
+                ('temporary-files folder after 1 MiB of padding', {'etc/tmpfiles.d/renamed.conf':
+                                                                   b'd' + b' ' * (1024 * 1024) +
+                                                                   b'/run/way-desktop 0755 root root -\n'},
+                 'temporary-files path'),
+                ('runtime on a continuation line', {'usr/lib/systemd/system/renamed.service':
+                                                    b'[Service]\nRuntimeDirectory=way-w1 \\\n  way-desktop/sub\n'},
+                 'runtime directory'),
+                ('runtime in a linked unit', {'etc/systemd/system/renamed.service':
+                                              ('symlink', '/usr/lib/renamed/renamed.service'),
+                                              'usr/lib/renamed/renamed.service':
+                                              b'[Service]\nRuntimeDirectory=way-desktop\n'}, 'runtime directory'),
+                ('oversized unit', {'etc/systemd/system/huge.service': b'#' * (4 * 1024 * 1024 + 1)},
+                 'too large to judge'),
+                # A package's file is no exemption from the retired-interface check.
+                ('package-owned client', {'usr/lib/renamed/client': b"connect('/run/way-desktop/presenter.sock')\n",
+                                          'var/lib/dpkg/info/renamed.md5sums':
+                                          hashlib.md5(b"connect('/run/way-desktop/presenter.sock')\n").hexdigest().encode()
+                                          + b'  usr/lib/renamed/client\n'}, 'approval socket'),
+                # Extensions: only ours, only its tracked bytes, and no modal dialog anywhere.
+                ('modal dialog in our extension', {**extension,
+                                                   'usr/share/gnome-shell/extensions/way-desktop@waylinux/extension.js':
+                                                   b"import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';\n"},
+                 'modal dialog'),
+                ('changed byte of our extension', {**extension,
+                                                   'usr/share/gnome-shell/extensions/way-desktop@waylinux/stylesheet.css':
+                                                   b'.way-ask {}\n'}, 'differs from its tracked bytes'),
+                ('untracked file in our extension', {**extension,
+                                                     'usr/share/gnome-shell/extensions/way-desktop@waylinux/consent.js':
+                                                     b'// approval\n'}, 'does not track'),
+                ('another extension', {'usr/local/share/gnome-shell/extensions/consent@example/extension.js':
+                                       b'// Ask\n'}, 'extension that is not ours'),
+                ('modal dialog in a user extension', {'etc/skel/.local/share/gnome-shell/extensions/x@y/ui.js':
+                                                      b'new ModalDialog.ModalDialog()\n'}, 'modal dialog')):
             findings = judged(disk(work, dict(clean, **files)), work)
             assert any(expected in finding for finding in findings), (name, findings)
         assert shipguard.staged_source_prefix() == 'src'

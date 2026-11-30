@@ -122,8 +122,22 @@ _WORD = rb'(?<![A-Za-z0-9_-])%s(?![A-Za-z0-9_-])'
 OLD_DIALOG_HINT = b'way-desktop'
 OLD_DIALOG_NAME = re.compile(_WORD % rb'way-desktop-(?:presenter|session\.service)')
 OLD_DIALOG_SOCKET = re.compile(_WORD % rb'way-desktop/presenter\.sock')
-OLD_DIALOG_RUNTIME = re.compile(rb'(?m)^[ \t]*RuntimeDirectory[ \t]*=[^\n]*' + _WORD % OLD_DIALOG_HINT)
-OLD_DIALOG_TMPFILES = re.compile(rb'(?m)^[ \t]*[^#\s][^\n]*' + _WORD % rb'(?:/var)?/run/way-desktop')
+# Unit and temporary-files settings are judged by whole logical lines, not windows: the folders
+# the service manager and systemd-tmpfiles read (a link there is judged at its target). Such a
+# file is small; one above UNIT_MAX is refused, never skipped.
+UNIT_DIR = re.compile(r'^(?:etc|run|usr/lib|usr/local/lib|lib)/systemd/(?:system|user)(?:\.control|\.attached)?/'
+                      r'|^run/systemd/(?:transient|generator(?:\.early|\.late)?)/|(?:^|/)\.config/systemd/user/')
+TMPFILES_DIR = re.compile(r'^(?:etc|run|usr/lib|usr/local/lib|lib)/tmpfiles\.d/|(?:^|/)\.config/user-tmpfiles\.d/')
+UNIT_MAX = 4 * 1024 * 1024
+OLD_DIALOG_RUNTIME_DIRS = (b'/run/way-desktop', b'/var/run/way-desktop', b'%t/way-desktop')
+# GNOME Shell extensions: only ours may be in an image, and only as its tracked files (the
+# compiled schema is made from the tracked one in the image's own build). No file of any
+# extension may use the Shell's modal dialog, the retired dialog's means.
+EXTENSION = re.compile(r'(?:^|/)gnome-shell/extensions/([^/]+)/(.+)$')
+OUR_EXTENSION = 'way-desktop@waylinux'
+EXTENSION_SOURCE = 'desktop/extension'
+EXTENSION_BUILT = frozenset({'schemas/gschemas.compiled'})
+MODAL_DIALOG = re.compile(_WORD % rb'ModalDialog')
 # These four product artifacts contain a marker as data. The three immutable
 # payloads are pinned to the built preview's bytes; the manifest exception is
 # confined to its source-list line, whose digest changes with each build.
@@ -576,13 +590,74 @@ def _entries(system):
 
 
 def _old_dialog(window, path, whole_start, whole_end):
-    """The retired dialog's interfaces in one scan window. A match touching a window edge
-    that is not the file's own is left to the overlapping window, which sees its neighbours."""
-    kinds = (('name', OLD_DIALOG_NAME), ('socket', OLD_DIALOG_SOCKET), ('runtime', OLD_DIALOG_RUNTIME))
-    if '/tmpfiles.d/' in '/' + path:
-        kinds += (('tmpfiles', OLD_DIALOG_TMPFILES),)
+    """The retired dialog's names and socket in one scan window. A match touching a window
+    edge that is not the file's own is left to the overlapping window, which sees its
+    neighbours. Any file, a package's or not."""
+    kinds = (('name', OLD_DIALOG_NAME), ('socket', OLD_DIALOG_SOCKET))
+    if EXTENSION.search(path):
+        kinds += (('modal', MODAL_DIALOG),)
     return {kind for kind, pattern in kinds for match in pattern.finditer(window)
             if (whole_start or match.start() > 0) and (whole_end or match.end() < len(window))}
+
+
+def _logical_lines(data):
+    """Whole lines with backslash continuations joined, comment lines dropped."""
+    lines, current = [], b''
+    for raw in data.replace(b'\r\n', b'\n').split(b'\n'):
+        if raw.endswith(b'\\'):
+            current += raw[:-1] + b' '
+            continue
+        line = (current + raw).strip()
+        current = b''
+        if line and not line.startswith((b'#', b';')):
+            lines.append(line)
+    if current.strip() and not current.strip().startswith((b'#', b';')):
+        lines.append(current.strip())
+    return lines
+
+
+def _old_runtime(path, data):
+    """The retired dialog's runtime folder in a unit's RuntimeDirectory= or a tmpfiles line."""
+    kinds = set()
+    for line in _logical_lines(data):
+        if TMPFILES_DIR.search(path):
+            fields = line.split()
+            target = fields[1] if len(fields) > 1 else b''
+            if any(target == folder or target.startswith(folder + b'/') for folder in OLD_DIALOG_RUNTIME_DIRS):
+                kinds.add('tmpfiles')
+        else:
+            key, equal, value = line.partition(b'=')
+            if equal and key.strip() == b'RuntimeDirectory':
+                for token in value.split():
+                    token = token.strip(b'"\'')
+                    if token == OLD_DIALOG_HINT or token.startswith(OLD_DIALOG_HINT + b'/'):
+                        kinds.add('runtime')
+    return kinds
+
+
+def _settings(tree, system):
+    """Unit and temporary-files files by path, links in their folders judged at their target."""
+    paths = {path: path for path in tree.files if UNIT_DIR.search(path) or TMPFILES_DIR.search(path)}
+    for link in _symlinks(system):
+        if UNIT_DIR.search(link) or TMPFILES_DIR.search(link):
+            try:
+                resolved = _resolve(system, link)
+            except ValueError:
+                continue  # reported with the links
+            if resolved is not None and resolved[0] in tree.files:  # a mask's /dev/null is no file
+                paths[link] = resolved[0]
+    return paths
+
+
+def _extension_files():
+    """The tracked files of our extension, by path within it, with their bytes."""
+    listed = subprocess.run(['git', '-C', str(ROOT), 'ls-files', '-z', '--', EXTENSION_SOURCE],
+                            capture_output=True, check=True).stdout.split(b'\0')
+    files = {name.decode()[len(EXTENSION_SOURCE) + 1:]: (ROOT / name.decode()).read_bytes()
+             for name in listed if name}
+    if not files:
+        raise ValueError(f'no tracked files of {EXTENSION_SOURCE}')
+    return files
 
 
 def _old_dialog_findings(path, kinds, program):
@@ -595,7 +670,7 @@ def _old_dialog_findings(path, kinds, program):
         else:
             found.append(f'old desktop approval dialog is named in {path}')
     for kind, what in (('socket', 'socket'), ('runtime', 'runtime directory'),
-                       ('tmpfiles', 'temporary-files path')):
+                       ('tmpfiles', 'temporary-files path'), ('modal', 'modal dialog')):
         if kind in kinds:
             found.append(f'old desktop approval {what} is claimed in {path}')
     return found
@@ -697,15 +772,40 @@ def findings(tree, source=None, key_source=None, owned=None):
             _resolve(system, path)
         except ValueError as error:
             found.append(str(error))
-    for path in sorted(tree.files):
-        if path in owned:
+    for link, path in sorted(_settings(tree, system).items()):
+        inode = tree.files[path]
+        if inode.size > UNIT_MAX:
+            found.append(f'unit or temporary-files file too large to judge ({inode.size} bytes): {link}')
             continue
-        if path.rsplit('/', 1)[-1].startswith('PRIVATE'):
+        data = b''.join(_stream(system, inode))
+        found.extend(_old_dialog_findings(link, _old_runtime(link, data), False))
+    extensions = {}
+    for path in tree.files:
+        match = EXTENSION.search(path)
+        if match:
+            extensions.setdefault((path[:match.start(1)], match[1]), {})[match[2]] = path
+    for (base, uuid), members in sorted(extensions.items()):
+        if uuid != OUR_EXTENSION:
+            found.append(f'GNOME Shell extension that is not ours: {base}{uuid}')
+            continue
+        tracked = _extension_files()
+        for member in sorted(set(tracked) - set(members)):
+            found.append(f'our extension lacks its tracked file {member}: {base}{uuid}')
+        for member, path in sorted(members.items()):
+            if member in EXTENSION_BUILT:
+                continue
+            if member not in tracked:
+                found.append(f'our extension holds a file it does not track: {path}')
+            elif b''.join(_stream(system, tree.files[path])) != tracked[member]:
+                found.append(f'our extension file differs from its tracked bytes: {path}')
+    for path in sorted(tree.files):
+        mine = path not in owned
+        if mine and path.rsplit('/', 1)[-1].startswith('PRIVATE'):
             found.append(f'forbidden private-named file {path}')
             continue
-        if path.rsplit('/', 1)[-1] in keys:
+        if mine and path.rsplit('/', 1)[-1] in keys:
             found.append(f'private test key {path}')
-        if FAULT_NAME.search(path):
+        if mine and FAULT_NAME.search(path):
             found.append(f'test or fault-injection file {path}')
         digest = hashlib.sha256()
         tail = b''
@@ -719,19 +819,23 @@ def findings(tree, source=None, key_source=None, owned=None):
             window = tail + chunk
             if first:
                 program = window.startswith(b'\x7fELF')
-            if OLD_DIALOG_HINT in window:
+            if OLD_DIALOG_HINT in window or (b'ModalDialog' in window and EXTENSION.search(path)):
                 old |= _old_dialog(window, path, first, False)
             whole_tail = first and len(window) <= OVERLAP
             first = False
+            tail = window[-OVERLAP:]
+            if not mine:
+                continue
             hits.update(marker for marker in MARKERS if marker in window)
             if PRIVATE_PEM.search(window):
                 hits.add(b'private PEM key')
             if MOCK_SETTING.search(window):
                 hits.add(b'mock setting')
-            tail = window[-OVERLAP:]
-        if OLD_DIALOG_HINT in tail:
+        if OLD_DIALOG_HINT in tail or (b'ModalDialog' in tail and EXTENSION.search(path)):
             old |= _old_dialog(tail, path, first or whole_tail, True)
         found.extend(_old_dialog_findings(path, old, program))
+        if not mine:
+            continue
         fingerprint = digest.hexdigest()
         if fingerprint in digests:
             found.append(f'private walk source bytes in {path} ({digests[fingerprint]})')

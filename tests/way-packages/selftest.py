@@ -112,10 +112,13 @@ def old_image_tree(kind='standard'):
         'usr/local/bin/ai': b'#!/bin/sh\nexec /opt/way-ask/bin/ai "$@"\n',
         'usr/lib/way-prompt/card.js': b'// trusted screen consent card\n',
         'usr/lib/systemd/system/way-prompt.service': b'[Service]\nExecStart=/usr/lib/way-prompt/way-prompt\n',
-        'usr/share/gnome-shell/extensions/way-desktop@waylinux/extension.js': b'// Ask Bar\n',
         'usr/lib/systemd/system/way-desktop-ask.service': b'[Service]\nRuntimeDirectory=way-desktop-ask\n',
         'etc/tmpfiles.d/way-desktop-ask.conf': b'd /run/way-desktop-ask 0755 root root -\n',
     }
+    # Our extension as the image installs it: its tracked files and the schema compiled from them.
+    for name, data in image_check.shipguard._extension_files().items():
+        files[f'usr/share/gnome-shell/extensions/way-desktop@waylinux/{name}'] = data
+    files['usr/share/gnome-shell/extensions/way-desktop@waylinux/schemas/gschemas.compiled'] = b'GVariant'
     lists = {
         'libc6': ['/usr/lib/x86_64-linux-gnu/libc.so.6', '/lib64/ld-linux-x86-64.so.2',
                   '/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2'],

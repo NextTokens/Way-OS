@@ -22,20 +22,31 @@ sh tools/instance/console.sh            # look around by hand on the serial cons
 
 ### Rerun after a runner or judge change
 
-After changing a shared runner or judge, run **every guest suite that boots another suite's
-test**. The checked map includes the instance runner, small-guest runner, log judges and their
-helpers. A change to a cross-suite harness requires its owning guest suite. From the checkout
-at the tip of the change, print the complete rerun list for its commit range:
+After changing a shared runner or judge input, run **every guest suite that boots another
+suite's test**. The checked map starts at the ten instance, small-guest, session and judge
+entry runners. A static scan follows their sourced, executed, compiled, copied and rule-file
+inputs recursively. The resulting paths are checked against
+`tests/way-tools/runner-reruns-paths.txt`; unresolved path references require a reason in
+`runner-reruns-exclusions.tsv`. A change to a cross-suite harness requires its owning guest
+suite. Print the rerun list for a change:
 
 ```sh
 python3 -I -B tests/way-tools/runner-reruns.py BASE..TIP
 ```
 
-Run each printed suite's cross-suite harnesses on the guest and record each kernel-log verdict.
-The host tools suite
-checks the map against the scripts found by `boot-names.py`; a new runner or harness path with
-no mapping fails it. `python3 -I -B tests/way-tools/runner-reruns.py --list` prints the full
-path-to-suite map for review. A host stand-in run does not supply the guest evidence.
+`BASE..TIP` means `git diff BASE TIP`, including paths deleted or renamed between the two
+trees. The command derives and unions the mappings at both commits, so it works from any
+checkout. Run each printed suite's cross-suite harnesses on the guest and record each
+kernel-log verdict. The host tools suite checks the derived map and the harnesses found by
+`boot-names.py`; a newly used runner path or cross-suite harness without a mapping fails it.
+`python3 -I -B tests/way-tools/runner-reruns.py --list` prints the full path-to-suite map.
+A host stand-in run does not supply the guest evidence.
+
+The inventory leaves out `way-redteam5/run.sh`, `way-seats/system-run.sh`, and
+`way-redteam3/run-*.sh`: each installs its **own** test into another suite's payload, so it
+does not boot that other suite's test. The boot-name scan still has a known limit: a dynamic
+suite path such as `sh "$WL/tests/$suite/$f.sh"` is not recognized as a cross-suite boot;
+review such new forms and add an explicit inventory rule before relying on this command.
 
 ## The pieces
 

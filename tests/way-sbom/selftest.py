@@ -192,6 +192,19 @@ class SbomTest(unittest.TestCase):
         self.put('etc/way/guest-built', '# tool gcc 14.2.0\n')
         self.assertNotEqual(self.run_tool('generate').returncode, 0)
 
+    def test_partial_agentic_program_set_refuses(self):
+        manifest = (self.metadata / 'etc/way/image-manifest').read_text()
+        self.put('etc/way/image-manifest', manifest + HASH + '  bin/way-agentic\n')
+        self.policy.write_text(self.policy.read_text() +
+                               '[way-agentic]\nrecipe = agentic\nbuilt = bin/way-agentic\n'
+                               'path = /usr/lib/way-agentic/way-agentic\n'
+                               '[console-drain]\nrecipe = agentic\n'
+                               'built = bin/console-drain\n'
+                               'path = /usr/lib/way-agentic/console-drain\n')
+        result = self.run_tool('generate')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('console-drain', result.stderr)
+
     def test_kernel_manifest_row_required(self):
         manifest = (self.metadata / 'etc/way/image-manifest').read_text()
         self.put('etc/way/image-manifest', manifest.replace(HASH + '  kernel/bzImage\n', ''))

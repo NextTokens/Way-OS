@@ -184,7 +184,7 @@ def source_index(data):
 def policy_paths(data):
     policy = configparser.ConfigParser(interpolation=None, strict=True)
     policy.read_string(data.decode('utf-8'))
-    standard, agentic, recipes, built = set(), set(), {}, {}
+    standard, agentic, recipes, built, build_names = set(), set(), {}, {}, set()
     for section in policy.sections():
         path = policy.get(section, 'path')
         recipe = policy.get(section, 'recipe')
@@ -195,9 +195,12 @@ def policy_paths(data):
              '..' not in build_path.split('/'), 'program policy row')
         target = agentic if recipe == 'agentic' else standard
         need(path not in standard and path not in agentic, 'duplicate program policy path')
+        build_name = build_path.rsplit('/', 1)[-1]
+        need(build_name not in build_names, 'duplicate program policy build name')
+        build_names.add(build_name)
         target.add(path)
         recipes[path] = recipe
-        built[path] = build_path.rsplit('/', 1)[-1]
+        built[path] = build_name
     need(standard, 'program policy empty')
     return standard, agentic, recipes, built
 
@@ -307,7 +310,9 @@ def components(args):
     staged = staged_programs(data['etc/way/image-manifest'])
     staged_names = {path.rsplit('/', 1)[-1] for path in staged}
     active = standard | (agentic if set(programs) & agentic or
-                         any(built[path] in staged_names for path in agentic) else set())
+                         any(built[path] in staged_names for path in agentic) or
+                         (image_files is not None and
+                          any(path.lstrip('/') in image_files for path in agentic)) else set())
     expected_guest = {path for path in active if built[path] not in staged_names}
     need(expected_guest <= set(programs),
          'guest-built record lacks programs required by image policy: ' +

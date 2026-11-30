@@ -57,6 +57,8 @@ release, source commit, and GPL-2.0-only licence. Its `/usr/lib/modules/<release
 subtree is a `linux-modules` subpackage of the same release; individual module files
 and their hashes are not enumerated. In `--image` mode, the tool checks that subtree
 exists and that `/boot/vmlinuz-<release>` matches the manifest digest.
+The separate `kernel/bpf/sched/` scheduler experiment is not a preview component:
+the image build stages no scheduler binary from that path.
 The document DESCRIBES one preview-image package, which CONTAINS every component;
 the kernel package also CONTAINS the modules subpackage. The image package includes
 the qcow2 SHA-256 when `--image` is used. The namespace hashes the inventory, so

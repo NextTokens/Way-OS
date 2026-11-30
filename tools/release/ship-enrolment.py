@@ -7,7 +7,7 @@
 The qcow2 it writes ships. On the Debian base it is written in a builder guest (owner decision):
 run here, the script runs itself there (tools/release/guest_step.py, with SOURCE and ENROLMENT as
 its inputs) and takes back the qcow2 the guest wrote, by its record (image/reproducible.py
-guest-qcow2). On the earlier base (WL_INSTANCE_DIST=ubuntu, unit B10 removes it) it runs here.
+guest-qcow2). The retired earlier base is refused by name.
 """
 import os
 import secrets
@@ -24,6 +24,9 @@ import builder_guest  # noqa: E402  the shipped qcow2 is written in the builder 
 import toolroot_select  # noqa: E402  e2fsck: the selected tool root's on the build machine
 
 ROOT = Path(__file__).resolve().parents[2]
+BASE = os.environ.get('WL_INSTANCE_DIST', 'debian')
+if BASE != 'debian':
+    raise SystemExit(f'ship-enrolment: WL_INSTANCE_DIST is debian, not {BASE}: the earlier base is retired')
 SOURCE, ENROLMENT, TARGET, SCRATCH = map(lambda s: Path(s).resolve(), sys.argv[1:])
 for path in (SOURCE, ENROLMENT, TARGET, SCRATCH):
     if not path.is_relative_to(ROOT / 'local'):
@@ -69,7 +72,7 @@ def e2fsck(*args):
     return [*toolroot_select.host_run('e2fsprogs', 'usr/sbin/e2fsck', 'e2fsck'), *args]
 
 
-if os.environ.get('WL_INSTANCE_DIST') != 'ubuntu' and not builder_guest.inside():
+if not builder_guest.inside():
     sys.path.insert(0, str(ROOT / 'tools/release'))
     import guest_step  # noqa: E402
     folder = SCRATCH / ('ship-enrolment-' + secrets.token_hex(4))
@@ -142,11 +145,7 @@ try:
             if not chunk:
                 break
             image_dst.write(chunk)
-    if os.environ.get('WL_INSTANCE_DIST') == 'ubuntu':
-        command('qemu-img', 'convert', '-O', 'qcow2', raw, TARGET)
-        command('qemu-img', 'check', TARGET)
-    else:
-        builder_guest.ship(raw, TARGET, '-O', 'qcow2')
+    builder_guest.ship(raw, TARGET, '-O', 'qcow2')
     print('approved boot enrolment shipped in private image', TARGET)
 finally:
     raw.unlink(missing_ok=True)

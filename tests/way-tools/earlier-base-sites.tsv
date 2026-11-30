@@ -2,21 +2,18 @@
 # Every place tracked code names the earlier base, with its role (tests/way-tools/base_sites.py,
 # which reads it and says what a site is). One line per site line: file, count, role, the line as
 # written without its indentation, separated by tabs. A changed or new line needs its entry here.
-# Roles: selection (an explicit selection for one command or call), refusal (a refusal of the
-# earlier or an unknown base, its message, a test of one), comparison (the earlier base's build or
-# test path kept for comparison, and the host tests of that path), vendor-word (the vendor's name
-# of something that is no base selection: a user, a host name, firmware or console text).
+# Roles: refusal (a refusal by name, including tests selecting it only to verify rejection),
+# vendor-word (the vendor name in a fixture or privacy exclusion, with no base selection).
 brand/brand.py	1	refusal	RETIRED = 'ubuntu'
 image/brand-check.py	1	refusal	if args.base == 'ubuntu':
-tests/way-apparmor/guard_test.sh	1	comparison	[ "$WAY_DIST" = ubuntu ] || \\'
-tests/way-apparmor/guard_test.sh	1	comparison	[ "$WAY_DIST" = ubuntu ] || {
 tests/way-brand/brand_test.py	1	refusal	brand.conf(base='ubuntu')
 tests/way-brand/brand_test.py	1	refusal	done = subprocess.run([sys.executable, str(ROOT / 'brand/brand.py'), '--base', 'ubuntu', command,
 tests/way-brand/check_test.py	1	refusal	('debian-output-earlier-base', ['--base', 'ubuntu'], 'clean'),
 tests/way-brand/check_test.py	1	refusal	earlier, said = run_check(disk, '--base', 'ubuntu')
-tests/way-egress/host_test.py	1	selection	p = subprocess.run(LIMITED + ['20', sys.executable, '-I', str(tools.relay), '--print-list', 'ubuntu'],
+tests/way-egress/host_test.py	1	refusal	p = subprocess.run(LIMITED + ['20', sys.executable, '-I', str(tools.relay), '--print-list', 'ubuntu'],
 tests/way-image/apparmor-control.sh	1	refusal	ubuntu) echo "apparmor control: WL_INSTANCE_DIST=ubuntu is the retired earlier base; the control stages the debian builder only" >&2; exit 2 ;;
 tests/way-image/run.sh	1	refusal	ubuntu) echo "way-image: WL_INSTANCE_DIST=ubuntu is the retired earlier base; the walk judges the debian image only" >&2; exit 2 ;;
+tests/way-image/shipped_qcow2_test.py	1	refusal	retired = dict(env, WL_INSTANCE_DIST='ubuntu')
 tests/way-image/walk.py	1	refusal	if BASE == 'ubuntu':
 tests/way-packages/selftest.py	1	refusal	code, text = run_check(good, 'standard', manifest_path, 'ubuntu')
 tests/way-packages/selftest.py	1	refusal	done = subprocess.run([sys.executable, str(ROOT / 'image/build-console.py'), 'ubuntu', str(work / 'none'),
@@ -28,12 +25,10 @@ tests/way-reprobuild/selftest.py	1	refusal	refused(stage('earlier', dist=False, 
 tests/way-reprobuild/selftest.py	1	refusal	refused(stage('mixed-base', base='ubuntu'), 'base file does not say debian')
 tests/way-tools/base_sites.py	1	refusal	OLD = 'ubu' + 'ntu'
 tests/way-tools/run.sh	1	refusal	(cd "$SCRATCH" && env -u WL_SECUREBOOT_SCRATCH -u WL_SECUREBOOT_OUT -u WL_KERNEL_OUT WL_INSTANCE_DIST=ubuntu \
-tests/way-tools/run.sh	1	comparison	entry == "w1-quota-kill" && /^scope: / { print "scope: base:ubuntu&suite:way-w1"; next } { print }' "$HERE/tools/kernel-log.allow" > "$SCRATCH/w1-joined.allow"
 tests/way-tools/run.sh	1	refusal	expect refused "$got" "tests/way-release/$script run directly refuses WL_INSTANCE_DIST=ubuntu by name before it reads anything"
-tests/way-tools/run.sh	1	comparison	for selector in debian unset ubuntu fedora; do
+tests/way-tools/run.sh	1	refusal	for selector in debian unset ubuntu fedora; do
 tests/way-tools/run.sh	1	refusal	grep -q -F "WL_INSTANCE_DIST is debian, not ubuntu: the earlier base's release path has left the tree" "$SCRATCH/run.out" ||
 tests/way-tools/run.sh	1	refusal	if re.search(r'"\$DIST" = ubuntu|WL_INSTANCE_DIST:-ubuntu', (root / 'image/build.sh').read_text()):
-tests/way-tools/run.sh	1	comparison	print(' '.join(str(names.fits(w, 'payload:desktop')) for w in ('payload:desktop&', '&payload:desktop', 'payload:desktop&&base:ubuntu', 'payload:desktop&base:ubuntu')))
 tests/way-tools/run.sh	1	vendor-word	printf '%s\n' "efi: EFI v2.7 by Ubuntu distribution of EDK II" "efi: SMBIOS=0x7b9d0000 TPMFinalLog=0x7bbd7000 ACPI=0x7bb7e000 MEMATTR=0x79eba018" > "$SCRATCH/lines"
 tests/way-tools/run.sh	1	vendor-word	printf '%s\n' "efi: EFI v2.7 by Ubuntu distribution of EDK II" "efi: SMBIOS=0x7b9d0000 TPMFinalLog=0x7bbd7000 TPMEventLog=0x79eb1018 ACPI=0x7bb7e000" > "$SCRATCH/lines"
 tests/way-tools/run.sh	1	vendor-word	printf 'Ubuntu 26.04.1 LTS way-instance ttyS0\r\n\r\nway-instance login: '
@@ -41,11 +36,6 @@ tests/way-tools/run.sh	1	refusal	printf 'WL_INSTANCE_DIST=ubuntu\nWL_INSTANCE_US
 tests/way-tools/run.sh	1	refusal	refused "$SCRATCH/payload-debian" "the retired base" "WL_INSTANCE_DIST is debian, not ubuntu" WL_INSTANCE_DIST=ubuntu
 tests/way-tools/walks_test.py	1	refusal	for base, said in (('ubuntu', 'is the retired earlier base'), ('fedora', 'WL_INSTANCE_DIST is debian, not fedora')):
 tools/check-workflows.py	1	refusal	elif 'ubuntu' in image.lower():
-tools/preview/package	1	comparison	if ! builder_guest_inside "$WL/tools" && [ "${WL_INSTANCE_DIST:-debian}" != ubuntu ]; then
 tools/publish-check.py	1	vendor-word	if len(host) >= 5 and host.lower() not in ("localhost", "ubuntu", "debian", "runner"):
-tools/release/resign-image.py	1	refusal	if os.environ.get('WL_INSTANCE_DIST') != 'ubuntu' and not builder_guest.inside():
-tools/release/resign-image.py	1	comparison	if os.environ.get('WL_INSTANCE_DIST') == 'ubuntu':
-tools/release/ship-enrolment.py	1	comparison	if os.environ.get('WL_INSTANCE_DIST') != 'ubuntu' and not builder_guest.inside():
-tools/release/ship-enrolment.py	1	comparison	if os.environ.get('WL_INSTANCE_DIST') == 'ubuntu':
 tools/sanitize-dryrun.py	1	vendor-word	if len(w) >= 4 and w.lower() not in ("localhost", "ubuntu", "runner", "root", "user")]
 tools/sanitize-verify.py	1	vendor-word	if len(word) >= 4 and word.lower() not in ("localhost", "ubuntu", "runner", "root", "user"):

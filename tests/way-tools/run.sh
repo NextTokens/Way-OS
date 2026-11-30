@@ -919,7 +919,7 @@ expect 1 "$status" "boot-names.py: the W1 entry as it was before misses tests/wa
 # The same two entries written with a word joined before them by & (review F4 of the Debian
 # base): the check reads every part of a joined word, not only its first.
 awk '/^entry: / { entry = substr($0, 8) }
-    entry == "w1-quota-kill" && /^scope: / { print "scope: base:ubuntu&suite:way-w1"; next } { print }' "$HERE/tools/kernel-log.allow" > "$SCRATCH/w1-joined.allow"
+    entry == "w1-quota-kill" && /^scope: / { print "scope: base:other&suite:way-w1"; next } { print }' "$HERE/tools/kernel-log.allow" > "$SCRATCH/w1-joined.allow"
 status=0
 python3 -I "$HERE/tests/way-tools/boot-names.py" "$HERE" "$SCRATCH/boot-names" "$SCRATCH/w1-joined.allow" > "$SCRATCH/boot-names.out" 2>&1 || status=$?
 [ "$status" != 1 ] || [ "$(grep -c 'entry w1-quota-kill .* does not apply to suite:w1' "$SCRATCH/boot-names.out")" = 2 ] || status="1, but not for both rebuilds of the W1 payload"
@@ -934,7 +934,7 @@ import importlib.util, sys
 spec = importlib.util.spec_from_file_location('names', sys.argv[1])
 names = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(names)
-print(' '.join(str(names.fits(w, 'payload:desktop')) for w in ('payload:desktop&', '&payload:desktop', 'payload:desktop&&base:ubuntu', 'payload:desktop&base:ubuntu')))
+print(' '.join(str(names.fits(w, 'payload:desktop')) for w in ('payload:desktop&', '&payload:desktop', 'payload:desktop&&base:other', 'payload:desktop&base:other')))
 EOF
 )
 expect "False False False True" "$got" "boot-names.py: a joined word with an empty part fits no boot, as in the judge"

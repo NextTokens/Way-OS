@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The instance payload of tests/way-lsmorder (tests/way-lsmorder/instance.sh
-# packs it as run.sh): runs as root in the Ubuntu instance, after its boot,
+# packs it as run.sh): runs as root in the Debian instance, after its boot,
 # with the distribution's AppArmor policy loaded. A task under a real profile
 # sends a user-space audit message; the record must carry the profile as its
 # subject, and the kernel log of the whole boot (D-Bus mediation included)

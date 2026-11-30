@@ -20,6 +20,9 @@ import builder_guest  # noqa: E402  the shipped qcow2 is written in the builder 
 import toolroot_select  # noqa: E402  e2fsck: the selected tool root's on the build machine
 
 ROOT = Path(__file__).resolve().parents[2]
+BASE = os.environ.get('WL_INSTANCE_DIST', 'debian')
+if BASE != 'debian':
+    raise SystemExit(f'resign-image: WL_INSTANCE_DIST is debian, not {BASE}: the earlier base is retired')
 sys.path.insert(0, str(ROOT / 'image/secureboot'))
 from disk import copy_in, copy_out, private  # noqa: E402
 from release import RELEASE_NAME, sections, signature_count, zero_checksum  # noqa: E402
@@ -218,13 +221,8 @@ def sign_image(source, keys, target):
         copy_in(raw, finished, '/EFI/Linux/way-previous.efi')
         # Fixed timestamps again, and no trace of the replaced files in free clusters.
         command('python3', ROOT / 'image/reproducible.py', 'fat', raw, epoch, outer, kernel)
-        if os.environ.get('WL_INSTANCE_DIST') == 'ubuntu':
-            # The earlier base (unit B10 removes it) re-signs on the build machine.
-            command('qemu-img', 'convert', '-O', 'qcow2', raw, target)
-            command('qemu-img', 'check', target)
-        else:
-            # The release qcow2, written in the builder guest (tools/release/guest-release.sh).
-            builder_guest.ship(raw, target, '-O', 'qcow2')
+        # The release qcow2 is written in the builder guest (tools/release/guest-release.sh).
+        builder_guest.ship(raw, target, '-O', 'qcow2')
     finally:
         raw.unlink(missing_ok=True)
         partition.unlink(missing_ok=True)
@@ -235,8 +233,8 @@ def main():
     if len(sys.argv) != 4:
         raise SystemExit('usage: resign-image.py STAGING_IMAGE KEYS OUTPUT')
     source, keys, target = map(Path, sys.argv[1:])
-    if os.environ.get('WL_INSTANCE_DIST') != 'ubuntu' and not builder_guest.inside():
-        raise SystemExit('resign-image: on the Debian base the release image is re-signed and written in the '
+    if not builder_guest.inside():
+        raise SystemExit('resign-image: the release image is re-signed and written in the '
                          'builder guest (tools/release/guest-release-run.sh), not here')
     try:
         sign_image(source, keys, target)

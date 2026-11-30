@@ -36,8 +36,7 @@
 # qemu-utils (tools/guest-qemu-img.sh ship writes the qcow2 asset and its record), and takes the
 # assets back: each one the guest's digest list names, each one the MANIFEST names with its size
 # and digest, the qcow2 asset also by its record and the pinned qemu-utils version. Nothing of an
-# asset is written here then. The earlier base (WL_INSTANCE_DIST=ubuntu, unit B10 removes it)
-# packages here.
+# asset is written here then.
 set -eu
 # The tool root's qemu-img (and the rest of tools/toolroot-bin) by name.
 WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
@@ -82,6 +81,11 @@ on_exit() {
 }
 trap on_exit EXIT
 trap 'die "stopped by a signal while $stage"' HUP INT TERM
+
+case ${WL_INSTANCE_DIST:-debian} in
+debian) ;;
+*) die "WL_INSTANCE_DIST is debian, not $WL_INSTANCE_DIST: the earlier base is retired" ;;
+esac
 
 [ $# -eq 4 ] || [ $# -eq 5 ] || die "usage: sh tools/preview/package IMAGE VARSFILE OUTDIR VERSION [GATEBYTES]"
 IMAGE=$1
@@ -150,7 +154,7 @@ case "$ext" in '' | *[!abcdefghijklmnopqrstuvwxyz0123456789]*) ext=img ;; esac
 finalname=$stem.$ext
 varsasset=$stem-vars.fd
 
-if ! builder_guest_inside "$WL/tools" && [ "${WL_INSTANCE_DIST:-debian}" != ubuntu ]; then
+if ! builder_guest_inside "$WL/tools"; then
     # The Debian base: the whole packaging in a builder guest; here only checks and moves.
     stage="packaging in the builder guest"
     pinned=$(sh "$WL/tools/guest-qemu-utils.sh") || die "no pinned qemu-utils version (tools/guest-qemu-utils.sh)"
@@ -225,18 +229,10 @@ fi
 # the release manifest pins the bytes with SHA-256 either way.
 stage="converting the image"
 qcow2_options=compression_type=zstd,compat=1.1,cluster_size=65536,refcount_bits=16,lazy_refcounts=off
-if builder_guest_inside "$WL/tools"; then
-    # In the builder guest: the pinned qemu-utils writes the asset and its record (beside OUTDIR).
-    sh "$WL/tools/guest-qemu-img.sh" ship "$OUTDIR.qcow2.sha256" "${WL_GUEST_QEMU_UTILS:?}" \
-        -c -O qcow2 -o "$qcow2_options" "$IMAGE" "$OUTDIR/$imageasset" ||
-        die "qemu-img could not convert '$IMAGE' to a compressed qcow2 in the builder guest"
-else
-    # The earlier base (unit B10 removes it), on the build machine.
-    qemu-img convert -c -O qcow2 -o "$qcow2_options" "$IMAGE" "$OUTDIR/$imageasset" ||
-        die "qemu-img could not convert '$IMAGE' to a compressed qcow2"
-    qemu-img check -q "$OUTDIR/$imageasset" ||
-        die "the converted image does not pass qemu-img check"
-fi
+# In the builder guest: the pinned qemu-utils writes the asset and its record (beside OUTDIR).
+sh "$WL/tools/guest-qemu-img.sh" ship "$OUTDIR.qcow2.sha256" "${WL_GUEST_QEMU_UTILS:?}" \
+    -c -O qcow2 -o "$qcow2_options" "$IMAGE" "$OUTDIR/$imageasset" ||
+    die "qemu-img could not convert '$IMAGE' to a compressed qcow2 in the builder guest"
 
 size=$(size_of "$OUTDIR/$imageasset")
 if [ "$size" -lt "$GATE" ]; then

@@ -20,19 +20,16 @@ data are not read. A site is
 A list entry is: file, count, role, the line as written (without its indentation). A site is
 known by its file and the text of its line, so the list does not move with line numbers, and a
 changed line needs a new entry. The roles:
-  selection   an explicit selection of the earlier base for one command (env WL_INSTANCE_DIST=...,
-              --base ...) or one judged object;
   refusal     a refusal of the earlier base or of an unknown base, its message, or a host test
-              or retire test of the earlier base's path or of a refusal;
-  comparison  the earlier base's build or test path, kept for comparison (a case arm, a branch on
-              the selected base, the base's profile in a table, a step of its builder);
+              or retire test of the earlier base's path or of a refusal (including a selector
+              passed only to verify rejection);
   vendor-word the vendor's name of something that is not a base selection (a user, a host name
               left out of a privacy check, firmware or console text in a fixture).
 
 The case fails on any site not listed (naming file:line), on more sites of a line than listed, on
 an entry with no site left (a stale entry), and on an entry that cannot be read. Its own controls
 run first, on sources in memory: a new unlisted mention fails, each blocking dodge of the first
-review of the pattern layer fails, listed one-command selections pass, comments and documents are
+review of the pattern layer fails, listed refusal selections pass, comments and documents are
 not sites, and the parser finds what a pattern over the text would miss.
 
 What it cannot see: a name assembled at run time (from a variable, a file, an f-string with a
@@ -53,7 +50,7 @@ import sys
 # Built here from two parts, so this file is no site of its own beyond this one listed line.
 OLD = 'ubu' + 'ntu'
 WORD = re.compile(r'(?<![A-Za-z0-9])' + OLD + r'(?![A-Za-z0-9])', re.I)
-ROLES = ('selection', 'refusal', 'comparison', 'vendor-word')
+ROLES = ('refusal', 'vendor-word')
 LIST = 'tests/way-tools/earlier-base-sites.tsv'
 SHELL_LINE = re.compile(rb'^#!\s*\S*(?:/|\s)(?:env\s+)?(?:ba|da)?sh\b')
 PYTHON_LINE = re.compile(rb'^#!\s*\S*(?:/|\s)(?:env\s+)?python')
@@ -220,7 +217,7 @@ def controls():
             entry('tools/new.sh', 'dist=${1:-' + B + '}'), True, 'tools/new.sh:5:')
     control('an entry with no site left fails (stale)', {'tools/new.sh': '#!/bin/sh\necho start\n'},
             entry('tools/new.sh', 'dist=${1:-' + B + '}'), True, 'a stale entry')
-    control('a role that is not one of the four fails', {}, entry('tools/new.sh', 'x', role='other'), True, 'is not one of')
+    control('a role that is not allowed fails', {}, entry('tools/new.sh', 'x', role='other'), True, 'is not one of')
     control('a mention in an unknown case still counts', {'tools/new.sh': '#!/bin/sh\nD=' + B.upper() + '\n'}, '', True,
             'tools/new.sh:2:')
     # Each blocking dodge of the first review of the pattern layer names the base in code: unlisted,
@@ -250,13 +247,13 @@ def controls():
             'tools/x.py:1:')
     control('a Python site on a continued line is named where it stands',
             {'tools/x.py': f"base = os.environ.get(\n    'WL_INSTANCE_DIST',\n    '{B}',\n)\n"}, '', True, 'tools/x.py:3:')
-    # The one-command selections, listed, pass: shell and Python.
+    # A one-command selection that tests rejection, listed as a refusal, passes.
     selection = f'env WL_INSTANCE_DIST={B} python3 tests/way-release/host.py\n'
-    control('a listed one-command selection passes (shell)', {'tests/x.sh': selection},
-            entry('tests/x.sh', selection.strip(), role='selection'), False)
+    control('a listed rejection selection passes (shell)', {'tests/x.sh': selection},
+            entry('tests/x.sh', selection.strip(), role='refusal'), False)
     python_selection = f"subprocess.run(cmd, env=dict(os.environ, WL_INSTANCE_DIST='{B}'))\n"
-    control('a listed one-command selection passes (Python)', {'tests/x.py': python_selection},
-            entry('tests/x.py', python_selection.strip(), role='selection'), False)
+    control('a listed rejection selection passes (Python)', {'tests/x.py': python_selection},
+            entry('tests/x.py', python_selection.strip(), role='refusal'), False)
     # Not sites: comments, documents and data, a message or docstring that only contains the name,
     # another word that contains it.
     quiet = {

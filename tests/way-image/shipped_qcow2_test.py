@@ -9,11 +9,8 @@ qemu-utils (tools/guest-qemu-img.sh ship, its record "sha256 <hex> size <bytes> 
 
 1. The static rule, over every tracked file outside tests/ and docs: each qemu-img convert or
    create that writes a qcow2 is in a file classified here. A file whose qcow2 is not shipped is
-   named with its reason; a file that writes a shipped qcow2 may keep a write on the build machine
-   only behind its earlier-base guard (WL_INSTANCE_DIST=ubuntu; unit B10 removes that base), of the
-   exact form named for it. A new writer fails until it is classified. Control cases: a planted
-   unguarded write, a guard on another line, a guard of the wrong form and a new writer each fail;
-   the tree's guarded forms pass.
+   named with its reason; a shipped qcow2 must be written in the builder guest. A new writer
+   fails until it is classified. Control cases plant both guarded and unguarded host writes.
 2. The Debian path's own structure: the three image builds take the guest's qcow2
    (reproducible.py guest-qcow2) and convert none; the image builder guest and the release guest
    write it with tools/guest-qemu-img.sh, the release runner takes it by its record.
@@ -61,16 +58,6 @@ NOT_SHIPPED = {
 GUEST_ONLY = {
     'tools/guest-qemu-img.sh': "builder_guest_inside \"$here\" || refuse 'outside the builder guest'",
 }
-# Files that write a shipped qcow2: the one form a write on the build machine may take (the earlier
-# base only), as (lines before the write that must hold it, the text).
-EARLIER_BASE = {
-    'tools/release/resign-image.py': (2, "if os.environ.get('WL_INSTANCE_DIST') == 'ubuntu':"),
-    'tools/release/ship-enrolment.py': (1, "if os.environ.get('WL_INSTANCE_DIST') == 'ubuntu':"),
-    'tools/preview/package': (2, 'else\n    # The earlier base (unit B10 removes it), on the build machine.'),
-    'image/secureboot/build-debian.sh': (None, None),
-}
-
-
 def writes(name, text):
     """The (line number, line) of each qemu-img convert or create that writes a qcow2."""
     found = []
@@ -100,22 +87,7 @@ def judge(name, text):
         if refusal < 0 or refusal > first:
             return f'{name}:{found[0][0]}: the guest\'s writer does not refuse outside a builder guest before it writes'
         return None
-    if name not in EARLIER_BASE:
-        return f'{name}:{found[0][0]}: a qemu-img write of a qcow2 in a file not classified (shipped or not)'
-    before, guard = EARLIER_BASE[name]
-    lines = text.split('\n')
-    for number, line in found:
-        if guard is None:
-            return f'{name}:{number}: a qemu-img write of a shipped qcow2 on the build machine'
-        if before is None:
-            head = '\n'.join(lines[:number - 1])
-            if guard not in head:
-                return f'{name}:{number}: a shipped qcow2 written here, and the file is not the earlier base\'s'
-            continue
-        context = '\n'.join(lines[number - 1 - before:number])
-        if guard not in context:
-            return f'{name}:{number}: a qemu-img write of a shipped qcow2 on the build machine, not behind the earlier-base guard'
-    return None
+    return f'{name}:{found[0][0]}: a qemu-img write of a shipped qcow2 on the build machine'
 
 
 def final_write_problem(text):
@@ -190,8 +162,7 @@ def main():
             problems.append(problem)
     check('no shipped qcow2 is written on the build machine on the Debian base (every writer classified)',
           not problems, '; '.join(problems[:4]))
-    stale = sorted(name for name in set(NOT_SHIPPED) | set(EARLIER_BASE) | set(GUEST_ONLY)
-                   if name not in writers and name != 'image/secureboot/build-debian.sh')
+    stale = sorted(name for name in set(NOT_SHIPPED) | set(GUEST_ONLY) if name not in writers)
     check('every classified writer still writes (no stale entry)', not stale, ', '.join(stale))
     # image/build.sh has no earlier base any more: it may write no qcow2 here at all.
     build = (ROOT / 'image/build.sh').read_text()
@@ -205,8 +176,8 @@ def main():
          agentic + 'qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$WL_IMAGE_OUT/way-agentic.new.qcow2"\n', True),
         ('an earlier-base guarded write added to the agentic image build (that base has left the tree)',
          'services/agentic/image.sh', agentic + '[ "$DIST" != ubuntu ] || qemu-img convert -O qcow2 a.raw b.qcow2\n', True),
-        ('a guarded write', 'tools/release/ship-enrolment.py',
-         "if os.environ.get('WL_INSTANCE_DIST') == 'ubuntu':\n    run(['qemu-img', 'convert', '-O', 'qcow2', raw, out])\n", False),
+        ('an earlier-base guarded write', 'tools/release/ship-enrolment.py',
+         "if os.environ.get('WL_INSTANCE_DIST') == 'ubuntu':\n    run(['qemu-img', 'convert', '-O', 'qcow2', raw, out])\n", True),
         ('a guard on another line', 'tools/release/ship-enrolment.py',
          "if os.environ.get('WL_INSTANCE_DIST') == 'ubuntu':\n    pass\nrun(['qemu-img', 'convert', '-O', 'qcow2', raw, out])\n", True),
         ('the tree\'s agentic image build', 'services/agentic/image.sh', agentic, False),
@@ -313,6 +284,12 @@ def main():
         check('resign-image.py on the Debian base refuses here (the release image is written in the guest)',
               done.returncode != 0 and 'builder guest' in done.stderr and not (base / 'resigned.qcow2').exists(),
               done.stderr[-300:])
+        retired = dict(env, WL_INSTANCE_DIST='ubuntu')
+        done = subprocess.run([sys.executable, str(ROOT / 'tools/release/resign-image.py'), str(source),
+                               str(base), str(base / 'resigned.qcow2')], env=retired, capture_output=True, text=True)
+        check('resign-image.py refuses the retired base by name before writing',
+              done.returncode != 0 and 'not ubuntu' in done.stderr and
+              not (base / 'resigned.qcow2').exists(), done.stderr[-300:])
         enrolment = base / 'enrolment'
         enrolment.write_text('WAYBOOT01\n' + 'a' * 64 + '\n')
         (base / 'ship').mkdir()
@@ -324,6 +301,18 @@ def main():
               done.returncode != 0 and 'builder guest' in done.stderr + done.stdout and
               not (base / 'shipped.qcow2').exists() and not list((base / 'ship').iterdir()),
               (done.stderr + done.stdout)[-300:])
+        done = subprocess.run([sys.executable, str(ROOT / 'tools/release/ship-enrolment.py'), str(source),
+                               str(enrolment), str(base / 'shipped.qcow2'), str(base / 'ship')],
+                              env=retired, capture_output=True, text=True)
+        check('ship-enrolment.py refuses the retired base by name before writing',
+              done.returncode != 0 and 'not ubuntu' in done.stderr and
+              not (base / 'shipped.qcow2').exists(), done.stderr[-300:])
+        done = subprocess.run(['sh', str(ROOT / 'tools/preview/package'), str(source), str(enrolment),
+                               str(base / 'package'), 'fixture'], env=retired, capture_output=True, text=True)
+        check('preview/package refuses the retired base by name before writing',
+              done.returncode != 0 and 'not ubuntu' in done.stderr and
+              not (base / 'package').exists(), done.stderr[-300:])
+        check('retired-base refusals never invoke a host qcow2 writer', not log.read_text().strip(), log.read_text())
         done = subprocess.run(['sh', str(ROOT / 'tools/guest-qemu-img.sh'), 'ship', str(base / 'r'), str(base / 'v'),
                                '-O', 'qcow2', str(source), str(base / 'guest.qcow2')], env=env, capture_output=True, text=True)
         check('tools/guest-qemu-img.sh refuses here (exit 2) and writes nothing',

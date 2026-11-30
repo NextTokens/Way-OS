@@ -212,12 +212,12 @@ payload_case 1 "a second package step by reinstall is refused" '/^apt-get clean$
 apt reinstall -y extra-package'
 payload_case 1 "a check hidden in one base's brace group is refused" '/apparmor-loads.sh check/{
 i\
-[ "$WAY_DIST" = ubuntu ] || {
+[ "$WAY_DIST" = fedora ] || {
 a\
 }
 }'
 payload_case 1 "a check on a line that continues the one before is refused" '/apparmor-loads.sh check/i\
-[ "$WAY_DIST" = ubuntu ] || \\'
+[ "$WAY_DIST" = fedora ] || \\'
 payload_case 0 "an honest loop and if above the mark, closed with a redirect and a pipe, pass" '/^mark=\$(mktemp)$/i\
 while read -r line; do\
     :\

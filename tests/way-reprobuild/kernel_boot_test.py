@@ -336,15 +336,13 @@ def main(work=None):
             case(f'{name} refuses the development mode before any kernel step',
                  result.returncode != 0 and not built and 'WL_KERNEL_BUILDER=host-development is refused' in result.stderr
                  and 'kernel-variant: building' not in result.stderr, f'build {built!r}; {result.stderr.strip()[-300:]!r}')
-        # The earlier base, nothing else set: no image builder defaults to a build on this machine
-        # (image/build.sh is the Debian base's only; the agentic image's earlier-base arm takes the
-        # default builder, the guest); any kernel step goes to the builder guest's stand-in.
+        # The retired base is refused by name before either image builder reaches a kernel step.
         for name in ('image/build.sh', 'services/agentic/image.sh'):
             result, booted, built = run(['sh', name, '--stage-only'], WL_INSTANCE_DIST='ubuntu')
             out = result.stdout + result.stderr
             here = [l for l in out.splitlines() if 'kernel-variant: building' in l and '-guest' not in l]
-            case(f'{name} with the earlier base and nothing else set starts no build on this machine',
-                 result.returncode != 0 and not booted and not here and 'host-development' not in out
+            case(f'{name} --stage-only refuses the retired base by name before any build',
+                 result.returncode != 0 and 'not ubuntu' in out and not booted and not built and not here
                  and not (root / 'local/build/kernel-image').exists(),
                  f'exit {result.returncode}, build {built!r}, here {here[:2]!r}; {out.strip()[-300:]!r}')
         # The producers of the review's six reproductions (a development run's console fed to

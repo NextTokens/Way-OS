@@ -184,7 +184,7 @@ def fits(word, value):
 
 def names(word, prefix):
     """Does the scope word name a boot by this kind of word (vm:, suite:, payload:), in any of
-    its parts: base:ubuntu&suite:way-w1 is an entry for suite:way-w1 as much as the reverse."""
+    its parts: base:other&suite:way-w1 is an entry for suite:way-w1 as much as the reverse."""
     return any(part.startswith(prefix) for part in word.split('&'))
 
 

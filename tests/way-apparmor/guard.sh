@@ -1,8 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The control of the layer guard (tools/instance/payloads/desktop/apparmor-loads.sh): one
-# instance run of tests/way-apparmor/guard/run.sh on the base WL_INSTANCE_DIST (ubuntu or
-# debian), with the instance kernel and the base's prepared disk. Passes when its console holds
+# instance run of tests/way-apparmor/guard/run.sh on Debian, with the instance kernel and
+# the base's prepared disk. Passes when its console holds
 # the guard test's own lines, each check and "checks failed=0", with no FAILED line
 # (tools/instance/guest-lines.sh). Heavy lane: run it under
 # flock local/locks/lane-heavy.lock; it builds nothing but the static program.

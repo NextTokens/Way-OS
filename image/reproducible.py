@@ -535,8 +535,7 @@ def rewrite_uuid_references(raw, layout, parts, esp, old_uuids, new_uuids):
     if 'boot' not in layout:
         # No boot partition (the Debian base's layout): GRUB's files are the root's boot/.
         allowed_ext4['root'] |= {'boot/' + name for name in boot_files}
-    allowed_fat = {'efi/ubuntu/grub.cfg', 'efi/ubuntu/grubx64.efi',
-                   'efi/boot/grub.cfg', 'efi/boot/grubx64.efi',
+    allowed_fat = {'efi/boot/grub.cfg', 'efi/boot/grubx64.efi',
                    'efi/boot/bootx64.efi', 'efi/linux/way.efi'}
     owned = {}
     block_sizes = {}

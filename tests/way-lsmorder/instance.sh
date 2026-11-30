@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The instance case of tests/way-lsmorder: one run of the Ubuntu instance
+# The instance case of tests/way-lsmorder: one run of the Debian instance
 # (tools/instance/run-instance.sh, security=apparmor from tools/instance/boot.sh)
 # with tests/way-lsmorder/instance-run.sh as its payload, passing on that payload's own lines:
 # each of its checks, in order, and "0 failed, 0 not probed" (tools/instance/guest-lines.sh; a

@@ -75,10 +75,11 @@ def end_group(proc, seconds=10):
     """After a case's time ran out: the check and every tool it started (its own session) killed,
     then what it wrote read for at most `seconds`; pipes a process outside the group still holds are
     closed instead of waited on. (out, err), None for what was not read."""
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)  # not yet waited for: the group's id is still its own
-    except ProcessLookupError:
-        pass
+    if proc.returncode is None:  # only this Popen waits for the check: until it has, the id is its own
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
     try:
         return proc.communicate(timeout=seconds)
     except subprocess.TimeoutExpired:
@@ -89,14 +90,18 @@ def end_group(proc, seconds=10):
         return None, None
 
 
-def run_check(disk, *options):
+def run_check(disk, *options, seconds=180):
+    """The check on one disk, in a session of its own: at its time limit the whole group is killed
+    and what it wrote is read for a bounded time (end_group)."""
+    proc = subprocess.Popen([sys.executable, str(ROOT / 'image/brand-check.py'), *options, str(disk)],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            env={**os.environ}, preexec_fn=bounded, start_new_session=True)
     try:
-        result = subprocess.run([sys.executable, str(ROOT / 'image/brand-check.py'), *options, str(disk)],
-                                capture_output=True, text=True, env={**os.environ}, preexec_fn=bounded,
-                                timeout=180)
+        out, err = proc.communicate(timeout=seconds)
     except subprocess.TimeoutExpired:
-        return 124, 'brand-check: TIMEOUT (180 s)'
-    return result.returncode, result.stdout + result.stderr
+        out, err = end_group(proc)
+        return 124, f'brand-check: TIMEOUT ({seconds} s) ' + (out or '') + (err or '')
+    return proc.returncode, out + err
 
 
 def gvdb_hash(key):

@@ -158,7 +158,8 @@ and says on the serial console `... refusing startup and keeping every account
 starts. The causes: accounts of a setup (`wayuser`, or a member of `way-prompt-desktop`)
 without `/etc/way/setup`; a record that exists but cannot be read; an unreadable
 `/etc/way/setup.pending`, or one that does not show an account to be the attempt's own (another
-uid or home folder, or a planned account that exists without having been noted as made, as a
+uid, a home folder of another device, inode or birth time, a home whose birth time cannot be
+read, another shadow day, or a planned account that exists without having been noted as made, as a
 crash right after a `useradd` leaves it); an account it could not remove. Nothing is deleted
 in any of these cases, not even the accounts the marker does prove.
 

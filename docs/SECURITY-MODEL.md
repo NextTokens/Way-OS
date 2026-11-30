@@ -171,11 +171,15 @@ account, Cage invocation and sandbox as the trusted screens; it only presents, a
 setup program judges every answer. The screen's only channel is its standard output, which the
 service manager connects as root to a socket only root can reach; the program takes as the
 screen only the unit's main process (judged on a pidfd), removes the socket once it is
-connected and takes one request from it; the unit's start and the presenter's first step move
-the channel onto a close-on-exec descriptor of the presenter, so nothing it starts inherits it
-(Cage, which starts only the presenter, keeps a copy). Accounts and the record are made only
-from one complete, valid set of answers, journaled in two phases: an interrupted attempt's own
-accounts (each noted made, with its uid and home folder) are removed, all or none, before the
+connected and takes at most 10 requests from it (a refused one can be corrected); the unit's
+start and the presenter's first step move the channel onto a close-on-exec descriptor of the
+presenter, so nothing it starts inherits it. The setup screen's trusted base is Cage and the
+presenter: Cage keeps its inherited copy of the channel, and needs none to answer, since it
+delivers the screen's keyboard input and draws it; a compromised Cage defeats the setup screen
+either way, as a compromised kiosk compositor defeats the trusted screens. Nothing else holds the
+channel. Accounts and the record are made only from one complete, valid set of answers, journaled
+in two phases: an interrupted attempt's own accounts (each noted made, with its uid, its home
+folder's device, inode and birth time and its shadow day) are removed, all or none, before the
 questions are asked again, and anything else (a lost or unreadable record beside existing
 accounts, any doubt about a marker entry) refuses startup and deletes nothing; the record is committed only after the screen's
 stop is confirmed. The screen never starts once the record exists, and during

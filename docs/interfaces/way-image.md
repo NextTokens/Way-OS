@@ -637,10 +637,18 @@ off standard output at once (`sh -c 'exec 3>&1 1>/dev/null; exec ...'`: descript
 output `/dev/null`), Cage (which starts nothing but the presenter: no Xwayland) passes it on,
 and the presenter's first step, before its toolkit loads, takes descriptor 3 onto a
 close-on-exec copy of its own (`GUnixFDList`) and closes 3, so nothing it or a library in it
-starts inherits the channel (Cage keeps its inherited copy). One complete request is taken per
-channel: then root shuts it both ways. Replies go the other way, in
+starts inherits the channel. Cage keeps its inherited copy: the setup screen's trusted base is
+Cage and the presenter together. Cage delivers the keyboard input the presenter reads and draws
+what the person sees, so a compromised Cage could already answer by injecting input or showing
+something else; holding the channel adds no capability to that, and nothing is built around it.
+What the static checks keep is that nothing else holds it: standard output is `/dev/null` for
+Cage and the presenter, Cage's only client is the presenter, and the presenter's copy is
+close-on-exec. A channel takes up to 10 requests, each judged by the serial console's rules, so
+a refused one (a mistyped password) can be corrected; it closes, shut both ways, once a request
+is taken, at the tenth refusal (answered `REFUSED limit`; the console remains), or after a
+broken one. Replies go the other way, in
 `/run/way-firstboot-reply/reply` (0640, replaced whole), `<number> <reply>`: `WAYSETUP1 ready`,
-`REFUSED <rule>`, `DONE`, `ELSEWHERE`, `FAILED`, none of them secret; the kiosk account can read
+`REFUSED <rule>`, `REFUSED limit`, `DONE`, `ELSEWHERE`, `FAILED`, none of them secret; the kiosk account can read
 the file and change nothing there, and root never writes into the socket. The presenter sends
 one line, `SETUP`, the two passwords, the three answers as the words `yes` or `no`, and the
 second user's name and passwords (empty for no), tab-separated, bounded at 4,096 bytes; a
@@ -654,8 +662,11 @@ local range free in `/etc/passwd` and `/etc/group`); if any planned name or uid 
 (`id`, `getent passwd`), setup fails and nothing is made. The marker `/etc/way/setup.pending`
 (root, 0600) is written: `way-setup-pending 2` and `planned <name> <uid>` per account. Each
 account is then made with `useradd --uid`, and only after that useradd succeeded and the account
-is there with that uid is it noted `created <name> <uid> <home inode>` (its home folder's inode:
-evidence a remade account does not share). A failed useradd deletes nothing. Then the record is
+is there with that uid is it noted `created <name> <uid> <major>:<minor> <inode> <birth>
+<day>`: its home folder's device, inode and birth time (`statx`; a folder made later in its place
+has another birth time even when its inode number is used again; a home without a birth time
+cannot be noted, and setup fails keeping the account), and its shadow entry's last-change day,
+noted again after the password and the expiry are set. A failed useradd deletes nothing. Then the record is
 staged as `/etc/way/setup.new`; the frontends told; the screen stopped (after it has shown its
 answer for two seconds) and its stop confirmed; only then is the record committed by rename,
 and the marker removed last. A stop is confirmed only when `systemctl stop` succeeds
@@ -665,7 +676,8 @@ login manager and the getty stay held. A failure during setup runs the recovery 
 
 **Recovery deletes only what the interrupted attempt made, and only all or nothing.** A start
 without a record first judges the whole marker against the accounts as they are: a `created`
-account must be there with its uid and the same home folder (it will be removed); a planned
+account must be there with its uid, its home folder's device, inode and birth time and its
+shadow day exactly as noted, a birth time being readable (it will be removed); a planned
 account never noted created must have neither its name nor its uid taken; one noted `removed`
 must be gone. Only when every entry passes are the created accounts removed, each removal noted
 `removed <name>` in the marker so that an interrupted recovery can go on, and then the marker
@@ -714,8 +726,9 @@ gone once the screen is connected, the bounds, failure, a kill at each of the tw
 provisioning and the start after it, the refusals above with every account kept, each way a
 stop is not confirmed, the record, the static rules of the presenter, unit and wiring, a model
 of the presenter whose child writes a request on every descriptor it has, the channel shut
-after the request, useradd races, a planned uid in use, a later mismatch in a two-account
-marker, and 23 controls: copies of the source, unit or presenter with one rule broken each,
+after the request taken and at the tenth refusal, useradd races, a planned uid in use, a later
+mismatch in a two-account marker, a replacement home with the same device and inode born later,
+another shadow day, a home without a birth time (at creation and at recovery), and 27 controls: copies of the source, unit or presenter with one rule broken each,
 which must fail the cases or the static checks),
 run by the tools suite. Not yet shown in a guest: that systemd connects the presenter's
 standard output to the socket as root and reports its main process as the connecting one, that

@@ -775,7 +775,7 @@ class ImageDeadlines(unittest.TestCase):
 
 class LaneWiring(unittest.TestCase):
     def test_lane_is_taken_before_kernel_lookup(self):
-        script = (HERE / 'run.sh').read_text()
+        script = (HERE / ('run' + '.sh')).read_text()
         self.assertLess(script.index('exec flock "$WL/local/locks/lane-heavy.lock"'),
                         script.index('kernel_out sak'))
         self.assertIn('WL_RT5_LANE_HELD=1', script)

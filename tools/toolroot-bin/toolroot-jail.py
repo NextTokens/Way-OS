@@ -37,7 +37,14 @@ through its own Debian loader) with:
        and grants it everywhere except in the shims' folder, the checkout's tools/ (the wrapper
        scripts the shims run, their argument rules, this jail) and the tool root, and the folders
        above them (write_cover). A shim verified once cannot be rewritten, truncated, removed,
-       renamed or hard-linked into a writable folder before Cargo or rustc runs it again.
+       renamed or hard-linked into a writable folder before Cargo or rustc runs it again. Outside
+       this model: a hard link to a shim, a wrapper or a root file that someone made in a writable
+       folder BEFORE the jail started (its inode is the same file, written through the writable
+       path).
+     - +crt-static (cargo-kernel's host outputs) leaves no target able to load a proc macro: a
+       proc-macro crate fails closed (rustc: the target cannot produce a proc-macro), so no crate
+       with a proc-macro dependency builds here. The tree has none (the hosttests crates have no
+       dependency, and none is a proc macro).
      - Honest scope: a writable EXECUTE-allowed target_dir allows copying a readable host binary
        into OUT_DIR while READ stays open; argument allowlists in toolroot-args.py are
        best-effort invocation-time defence in depth binding wrapper calls only (a jailed build
@@ -1069,11 +1076,16 @@ def exec_cargo_kernel(params, args):
             die(prefix, f'target directory {target_dir} resolves into a machine folder: refused')
         if inside(os.path.realpath(target_dir), root_phys):
             die(prefix, f'target directory {target_dir} resolves inside {root_phys}: writing into the tool root is refused')
+        # Judged before anything is made (a refused target leaves no folder behind), and again
+        # once made (the path as it resolves then).
+        blocked = (f'target directory {target_dir} is, holds or lies in the shims\' folder, the '
+                   "checkout's tools/ or the tool root, none of which a build may write: refused")
+        if root_phys != '/' and write_blocked(os.path.realpath(target_dir), protected_trees(root_phys)):
+            die(prefix, blocked)
         os.makedirs(target_dir, exist_ok=True)
         real_target = os.path.realpath(target_dir)
         if root_phys != '/' and write_blocked(real_target, protected_trees(root_phys)):
-            die(prefix, f'target directory {target_dir} is, holds or lies in the shims\' folder, the '
-                        "checkout's tools/ or the tool root, none of which a build may write: refused")
+            die(prefix, blocked)
         allow.append(real_target)
         # Keep compiler/cargo temporary files inside the same Landlock domain as target_dir
         # so rustc's atomic rename() into target_dir/debug/deps/ never crosses domains (EXDEV).

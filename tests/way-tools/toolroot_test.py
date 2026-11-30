@@ -6849,6 +6849,21 @@ class DecisionTwentyThreeTest(unittest.TestCase):
             found += [f'{rel}: {ln.strip()}' for ln in offenders(text, shell)]
         self.assertEqual(found, [])
 
+    def test_a_refused_target_leaves_no_folder(self):
+        """A cargo-kernel target in the checkout's tools/ or the shims' folder is refused before
+        anything is made: no folder is left behind."""
+        for h in self.jail.ensure_shims('t', self.root, self.here).values():
+            h.close()
+        for target in (self.repo / 'tools/new-target/deep', Path(self.jail.SHIM_PARENT) / 'new-target/deep'):
+            buf = io.StringIO()
+            with mock.patch.object(sys, 'stderr', buf), self.assertRaises(SystemExit) as ctx:
+                self.jail.exec_cargo_kernel([self.root, f'{self.root}/kernel-rust/usr/bin/cargo', self.here,
+                                             str(self.repo / 'local/tmp/cargo-kernel/home'), str(target)],
+                                            ['build', '--offline'])
+            self.assertEqual(ctx.exception.code, 1)
+            self.assertIn('none of which a build may write: refused', buf.getvalue())
+            self.assertFalse(target.parent.exists(), target)
+
     def test_write_cover_leaves_the_protected_trees_and_their_parents_without_a_rule(self):
         work = self.work / 'cover'
         (work / 'a/keep/deep').mkdir(parents=True)

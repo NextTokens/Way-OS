@@ -52,9 +52,9 @@ demonstration, when decision 23 activates them.
   names the old base as a word or a value of its own is listed with its role in
   `tests/way-tools/earlier-base-sites.tsv`, and a host case keeps that list exact
   (`tests/way-tools/base_sites.py`, whose header says what it cannot see).
-- **A leftover path in three tools.** `tools/preview/package`, `tools/release/resign-image.py` and
-  `tools/release/ship-enrolment.py` still hold a branch for the old base, taken only when a caller
-  sets `WL_INSTANCE_DIST=ubuntu` itself (role `comparison` in that list); it is to be removed.
+- **The retired paths are removed.** `tools/preview/package`, `tools/release/resign-image.py` and
+  `tools/release/ship-enrolment.py` refuse a non-Debian selector and write shipped images in the
+  builder guest. Their earlier-base branches have left the tree.
 - **Notices, comments and measurements.** The trademark notice in `docs/TRADEMARKS.md`; comments
   that say how a behaviour on *Debian* differs from the old base's; and measurements recorded
   beside *Debian*'s (`tools/linkpolicy.shape` and `docs/interfaces/way-linkpolicy.md` name the

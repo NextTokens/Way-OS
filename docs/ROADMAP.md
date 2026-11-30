@@ -256,7 +256,7 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | The brand on the Debian base | 3 | In Progress |  |
 | The boot chain on the Debian base | 2 | In Progress |  |
 | Source bundle and notices for the image built from Debian | 5 | In Progress |  |
-| The earlier base leaves the tree | 9 | In Progress |  |
+| The earlier base leaves the tree | 9 | Done |  |
 | Everything proved again on the build based on Debian | 9 | In Progress |  |
 | The public name, and a trademarks document | 8 | In Progress | Owner input |
 | Kernel fixes found while proving the system on Debian | 2 | In Progress |  |

@@ -1090,10 +1090,10 @@ sh image/build.sh            # local/build/way-image-debian/way-test.qcow2
 sh tests/way-image/run.sh    # the walk, scratch local/tmp/way-image-debian
 ```
 
-The selector's default is debian, and `WL_INSTANCE_DIST=ubuntu`, the retired earlier base, is
-refused. When this section was first written the default was the earlier base and the Secure
-Boot and agentic builders refused the selector; since that base left the tree every builder is
-Debian's.
+The selector's default is debian. Support for `WL_INSTANCE_DIST=ubuntu`, the retired earlier base,
+has been removed; the selector refuses that value by name. When this section was first written,
+the default was the earlier base and the Secure Boot and agentic builders refused the selector;
+since that base left the tree every builder is Debian's.
 
 ### What differs, and why
 

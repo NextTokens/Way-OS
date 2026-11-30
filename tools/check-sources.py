@@ -1431,6 +1431,8 @@ def verify_in_scratch(args, workspace):
     tracked_index = project.get('project/image/debian/THIRD-PARTY-NOTICES.tsv')
     require(tracked_index == (len(shipped_index), hashlib.sha256(shipped_index).hexdigest()),
             'R4 tracked in-image index')
+    require(notices.get('project/THIRD-PARTY-NOTICES.tsv') == tracked_index,
+            'R4 bundled in-image index')
     notice_index(shipped_index, installed,
                  needed, selected, links, notice_data)
     kernel_inputs(project, anchors, tar_values, fields, selected, args.kernel_sha, shard_for)

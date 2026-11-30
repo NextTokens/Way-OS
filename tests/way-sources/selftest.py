@@ -1259,6 +1259,15 @@ class SourceCases(unittest.TestCase):
             epoch, gzip=True)
         self.refuses('R4 tracked in-image index', lambda: check.verify(SimpleNamespace(
             **{**vars(verdict), 'root_tar': changed_index})))
+        bad = broken('r4-bundled-index')
+        changed_notice = self.root / 'changed-index-notice.tar'
+        tar(changed_notice, {**notice_files,
+            'project/THIRD-PARTY-NOTICES.tsv': notice_rows.encode() + b'changed\n'}, epoch)
+        compressed = self.root / 'changed-index-notice.tar.zst'
+        bundler.compress_tar(changed_notice, compressed)
+        rewrite_asset(bad, 'notices.tar.zst', compressed.read_bytes())
+        self.refuses('R4 bundled in-image index', lambda: check.verify(SimpleNamespace(
+            **{**vars(verdict), 'bundle': bad})))
         for missing_key, reason in (('copyright/example', 'R4 copyright notice'),
                                     ('extra-notices/extra_2/copyright', 'R4 extra notice')):
             bad = broken('r4-missing-' + missing_key.replace('/', '-'))

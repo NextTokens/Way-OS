@@ -63,8 +63,8 @@ It contains 812 installed-package rows and 66 source-only rows from the pinned
 closure. The Debian builder stages these exact bytes and installs them at the
 path named above. The staging check refuses a missing or changed copy. The
 source verifier compares the installed bytes to the tracked file's digest in
-the signed project archive, then checks every row against the package and
-notice records.
+the signed project archive and the copy in the signed notices tar, then checks
+every row against the package and notice records.
 
 Two `image/build.sh --stage-only` runs at the same outer commit used the same
 copied guest-built kernel. Their payload diff has one added file, the notice

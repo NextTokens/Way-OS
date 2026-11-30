@@ -186,6 +186,14 @@ def refresh(bundle, root_tar, dry_run=False):
                           'W22 refresh source index kind')
     check.require(indexed_installed == set(installed) - own,
                   'W22 refresh source index installed set')
+    companions = [pair for pair, reasons in needed.items() if 'companion' in reasons]
+    check.require(len(companions) <= 1, 'W22 refresh companion source index')
+    checked_installed, checked_needed = check.closure(
+        selected['var/lib/dpkg/status'], None, {pair: {} for pair in needed},
+        selected.get('etc/way/guest-built', b''), bool(companions), own,
+        companions[0] if companions else None)
+    check.require(checked_installed == installed and checked_needed == needed,
+                  'W22 refresh source index closure')
 
     notices_path = bundle / fields['notices']
     notices = check.notice_bytes(notices_path)
@@ -214,6 +222,11 @@ def refresh(bundle, root_tar, dry_run=False):
                                       hashlib.sha256(notices[path]).hexdigest())) + '\n')
     notice_data = ''.join(notice_rows).encode()
     check.notice_index(notice_data, installed, needed, selected, links, notices)
+    in_image = selected.get('usr/share/doc/waylinux/THIRD-PARTY-NOTICES.tsv')
+    if in_image is not None:
+        check.require(in_image == notice_data and
+                      notices.get('project/THIRD-PARTY-NOTICES.tsv') == notice_data,
+                      'W22 refresh image and bundle notice index differ: rebuild image and bundle')
 
     changed = {INDEX: source_index, INSTALLED: installed_data,
                NOTICES: notices_path.read_bytes(), TSV: notice_data}

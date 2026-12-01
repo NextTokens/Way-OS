@@ -30,6 +30,11 @@ PKG_NAME = re.compile(r'^[a-z0-9][a-z0-9+.-]+$')
 DEBS_LIMIT = 2 * 1024 ** 3
 INRELEASE_LIMIT = 300000
 TRANSIENT_HTTP = {429, 500, 502, 503, 504}
+# The fetcher's refusal of a body slower than its bound (tools/fetch-debian-sources.py: a minute of
+# setup, then 256 KiB/s for the pinned size): the snapshot service's speed varies by the minute.
+SLOW_BODY = 'source response time'
+# The pauses before the second, third and fourth attempt (fetch_verified).
+RETRY_PAUSES = (2, 5, 10)
 GUEST_SECTION = '[guest]'
 GUEST_DIR = 'guest'
 KERNEL_RUST_SECTION = '[kernel-rust]'
@@ -214,15 +219,34 @@ def read_package_list(path):
     return read_package_sections(path)[0]
 
 
+def transient(failure):
+    """Whether a failed attempt may be tried again: a transient HTTP status, a body slower than the
+    fetcher's bound, or a connection that timed out. A wrong size or digest, a refused URL or any
+    other refusal is never retried."""
+    if isinstance(failure, error.HTTPError):
+        return failure.code in TRANSIENT_HTTP
+    if isinstance(failure, check.Refusal):
+        return str(failure) == SLOW_BODY
+    if isinstance(failure, error.URLError):
+        return isinstance(failure.reason, TimeoutError)
+    return isinstance(failure, TimeoutError)
+
+
 def fetch_verified(url, target, proof, cache, limit=None):
-    """Call the single verified snapshot fetcher, retrying only transient HTTP errors."""
-    for attempt in range(4):
+    """Call the single verified snapshot fetcher, at most four times, trying again only after a
+    transient failure (transient()). Each attempt is the whole verified fetch: the fetcher writes a
+    private temporary file and links it into the cache only when its size and digest match, so a
+    refused attempt leaves nothing behind. Bounded: four times the fetcher's own deadline for the
+    file, plus 17 s of pauses."""
+    for attempt in range(len(RETRY_PAUSES) + 1):
         try:
             return fetcher.fetch(url, target, proof, cache, limit=limit)
-        except error.HTTPError as exc:
-            if exc.code not in TRANSIENT_HTTP or attempt == 3:
+        except (error.URLError, check.Refusal, TimeoutError) as failure:
+            if attempt == len(RETRY_PAUSES) or not transient(failure):
                 raise
-            time.sleep((2, 5, 10)[attempt])
+            print(f'fetch-toolroot: attempt {attempt + 1} of {target.name} failed ({failure}); '
+                  f'trying again in {RETRY_PAUSES[attempt]} s', file=sys.stderr)
+            time.sleep(RETRY_PAUSES[attempt])
     raise AssertionError('unreachable')
 
 

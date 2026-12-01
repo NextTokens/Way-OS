@@ -3,6 +3,8 @@
 set -eu
 WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/env.sh"
+. "$WL/tools/toolroot-select.sh"
+toolroot_select && toolroot_python_prepare || exit 1
 export TMPDIR=${WL_PROMPT_SCRATCH:-$WL/local/tmp/way-prompt}
 OUT=${WL_PROMPT_OUT:-$WL/local/build/way-prompt}
 PAYLOAD=$TMPDIR/payload
@@ -30,5 +32,5 @@ cp "$WL/tools/instance/payloads/way-prompt/"*.sh "$PAYLOAD/"
 cp "$WL/tools/instance/payloads/way-prompt/bases" "$WL/tools/instance/payloads/desktop/account.sh" \
     "$WL/tools/instance/payloads/desktop/wayland-only.sh" "$PAYLOAD/"
 cp "$WL/tools/instance/payloads/brand-overlay.sh" "$PAYLOAD/"
-python3 "$WL/brand/brand.py" overlay "$PAYLOAD/brand"
+LD_LIBRARY_PATH=$toolroot_py_libs toolroot_python --site "$WL/brand/brand.py" overlay "$PAYLOAD/brand"
 printf '%s\n' "$PAYLOAD"

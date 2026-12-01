@@ -3,6 +3,8 @@
 set -eu
 WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/env.sh"
+. "$WL/tools/toolroot-select.sh"
+toolroot_select && toolroot_python_prepare || exit 1
 cd "$WL"
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
@@ -60,7 +62,7 @@ if [ "$mode" = image ]; then
     git rev-parse HEAD > "$run/source-commit"
     git status --porcelain -- tests/way-redteam5 > "$run/source-status"
     git ls-files -z -- tests/way-redteam5 | xargs -0 sha256sum > "$run/source-hashes"
-    python3 tests/way-redteam5/image.py "$run" "${2:-$WL/local/build/way-image-debian/way-test.qcow2}"
+    LD_LIBRARY_PATH=$toolroot_py_libs toolroot_python --site tests/way-redteam5/image.py "$run" "${2:-$WL/local/build/way-image-debian/way-test.qcow2}"
     exit $?
 fi
 . "$WL/tools/kernel-out.sh"
@@ -100,4 +102,4 @@ git rev-parse HEAD > "$run/source-commit"
 git status --porcelain -- tests/way-redteam5 > "$run/source-status"
 git ls-files -z -- tests/way-redteam5 | xargs -0 sha256sum > "$run/source-hashes"
 # The shell retains its flock descriptor through the battery, then removes its note.
-python3 "$WL/tests/way-redteam5/drive.py" "$mode" "$payload" "$run"
+LD_LIBRARY_PATH=$toolroot_py_libs toolroot_python --site "$WL/tests/way-redteam5/drive.py" "$mode" "$payload" "$run"

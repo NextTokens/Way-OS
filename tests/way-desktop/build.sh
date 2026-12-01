@@ -3,6 +3,8 @@
 set -eu
 WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/env.sh"
+. "$WL/tools/toolroot-select.sh"
+toolroot_select && toolroot_python_prepare || exit 1
 export TMPDIR=$WL/local/tmp/way-desktop
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 PAYLOAD=$TMPDIR/payload
@@ -21,5 +23,5 @@ cp "$WL/tools/instance/payloads/way-desktop/"*.sh "$PAYLOAD/"
 cp "$WL/tools/instance/payloads/way-desktop/bases" "$WL/tools/instance/payloads/desktop/account.sh" \
     "$WL/tools/instance/payloads/desktop/wayland-only.sh" "$PAYLOAD/"
 cp "$WL/tools/instance/payloads/brand-overlay.sh" "$PAYLOAD/"
-python3 "$WL/brand/brand.py" overlay "$PAYLOAD/brand"
+LD_LIBRARY_PATH=$toolroot_py_libs toolroot_python --site "$WL/brand/brand.py" overlay "$PAYLOAD/brand"
 printf '%s\n' "$PAYLOAD"

@@ -3,6 +3,8 @@
 set -eu
 WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/env.sh"
+. "$WL/tools/toolroot-select.sh"
+toolroot_select && toolroot_python_prepare || exit 1
 export TMPDIR="$WL/local/tmp/way-store"
 SRC=${WL_KERNEL_SRC:-$WL/linux}
 . "$WL/tools/kernel-out.sh"
@@ -23,7 +25,7 @@ for name in ['shared', 'rogue', 'altered', 'corrupt']:
     (p / (name + '.bin')).write_bytes(bytes(range(256)) * (16384 if name == 'shared' else 64))
 (p / 'unsigned').write_bytes(b'no signature')
 PY
-python3 "$WL/tests/way-store/sign.py" "$TMPDIR"
+toolroot_python --site "$WL/tests/way-store/sign.py" "$TMPDIR"
 # This formats a private regular file; no host block device or mount is used. mkfs.ext4 is
 # tools/toolroot-bin's (env.sh), with the tree's pinned configuration. The block size is given
 # here too: fs-verity needs the file system's blocks at least as large as the Merkle tree's

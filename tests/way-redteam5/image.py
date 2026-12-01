@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import sys
 import time
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from judge import ident_of, judge, negative_checks
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -22,6 +23,9 @@ spec = importlib.util.spec_from_file_location('rt5_seats', ROOT / 'tests/way-sea
 seats = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(seats)
 walk = seats.walk
+# The host-run library search path was only for Python's image extensions. Child
+# tools have their own tool-root loader and must not inherit those libraries.
+os.environ.pop('LD_LIBRARY_PATH', None)
 EVIDENCE = Path(sys.argv[1])
 MEDIUM = Path(sys.argv[2])
 ROWS = []

@@ -40,16 +40,16 @@ def verdict_block(path):
 def verdict_cases():
     # Each builder's verdict block, the brand check's call it must make, and the bases it builds.
     for script, call_prefix, dists in (
-            ('image/build.sh', 'python3 image/brand-check.py --base "$DIST" ', ('debian',)),
-            ('services/agentic/image.sh', 'python3 image/brand-check.py --base "$DIST" ', ('debian',)),
-            ('image/secureboot/build-debian.sh', 'python3 image/brand-check.py --base debian ', ('debian',))):
+            ('image/build.sh', 'toolroot_python image/brand-check.py --base "$DIST" ', ('debian',)),
+            ('services/agentic/image.sh', 'toolroot_python image/brand-check.py --base "$DIST" ', ('debian',)),
+            ('image/secureboot/build-debian.sh', 'toolroot_python image/brand-check.py --base debian ', ('debian',))):
         block = verdict_block(ROOT / script)
         result(f'{script}: one verdict block (brand_status=0 to its esac)', block is not None, script)
         if block is None:
             continue
         call = block.splitlines()[1]
         result(f'{script}: the brand check runs with the base\'s rules', call.startswith(call_prefix), call)
-        stub = re.sub(r'^python3 image/brand-check\.py .*\|\| brand_status=\$\?$',
+        stub = re.sub(r'^toolroot_python image/brand-check\.py .*\|\| brand_status=\$\?$',
                       'sh -c "exit $STUB_STATUS" || brand_status=$?', block, flags=re.M)
         if stub == block:
             raise SystemExit(f'gate test: the brand check call of {script} has changed its form')
@@ -70,7 +70,7 @@ def verdict_cases():
         text = (ROOT / script).read_text()
         block = verdict_block(ROOT / script) or ''
         result(f'{script}: one brand check call, no "NOT RUN" branch',
-               text.count('python3 image/brand-check.py') == 1 and 'NOT RUN' not in block, script)
+               text.count('toolroot_python image/brand-check.py') == 1 and 'NOT RUN' not in block, script)
 
 
 def function(text, name):

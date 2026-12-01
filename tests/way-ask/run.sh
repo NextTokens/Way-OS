@@ -7,6 +7,7 @@ WL=$root
 . "$WL/env.sh"
 # The Rust wrappers run on the tool root's own sh (toolroot_sh, decision 23).
 . "$WL/tools/toolroot-select.sh"
+toolroot_select && toolroot_python_prepare || exit 1
 work="${WAY_ASK_SCRATCH:-$root/local/tmp/way-ask}/run-$$"
 mkdir -p "$work"
 chmod 700 "$work"
@@ -83,7 +84,7 @@ for variant in $builds; do
     fi
     product=product
     [ "$san" = 0 ] || product=product-san
-    python3 "$root/tests/way-ask/modes.py" "$out/$product/bin" \
+    toolroot_python --site "$root/tests/way-ask/modes.py" "$out/$product/bin" \
         "$work/way-ai-setup-test" "$work/$variant/modes"
     runtimes=
     [ "$san" = 0 ] || runtimes=$san_runtimes
@@ -94,7 +95,7 @@ for variant in $builds; do
         cat "$work/$variant/build.log"
         exit 1
     fi
-    python3 "$root/tests/way-ask/scenarios.py" "$out/$variant/bin" \
+    toolroot_python --site "$root/tests/way-ask/scenarios.py" "$out/$variant/bin" \
         "$work/$variant/test"
 done
 echo "PASS way-ask (logs: $work)"

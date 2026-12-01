@@ -16,7 +16,9 @@ export TMPDIR=${WL_BRAND_SCRATCH:-$WL/local/tmp/way-brand-test}
 TOOLROOT=${WL_TOOLROOT:-$WL/local/toolroot-debian}
 case "$TOOLROOT" in /*) ;; *) TOOLROOT=$WL/$TOOLROOT ;; esac
 export PATH="$TOOLROOT/usr/sbin:$TOOLROOT/usr/bin:$PATH" PYTHONDONTWRITEBYTECODE=1
-export LD_LIBRARY_PATH="$TOOLROOT/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+# This harness uses machine Python; only the selected root's own tool wrappers
+# need its libraries. Do not expose the root's libcrypto to machine Python.
+unset LD_LIBRARY_PATH
 mkdir -p "$TMPDIR"
 rc=0
 python3 "$WL/tests/way-brand/brand_test.py" || rc=1

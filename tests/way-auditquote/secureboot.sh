@@ -90,9 +90,9 @@ export WL_SECUREBOOT_TPM_LOG_LEVEL=20
 if [ "${WAY_AUDITQUOTE_CONTROL:-}" = unmeasured ]; then
     # Negative control only (secureboot-unmeasured.sh): a source boot whose firmware cannot
     # reach its TPM must be refused as not measured, by the test and by enrol-boot.
-    exec python3 tests/way-auditquote/secureboot-replay.py
+    toolroot_python_exec tests/way-auditquote/secureboot-replay.py
 fi
-python3 tests/way-auditquote/secureboot.py
+toolroot_python tests/way-auditquote/secureboot.py
 df -h .
-WAY_SECUREBOOT_MODE=uefi python3 tests/way-auditquote/secureboot.py
-python3 tests/way-auditquote/secureboot-replay.py
+WAY_SECUREBOOT_MODE=uefi toolroot_python tests/way-auditquote/secureboot.py
+toolroot_python tests/way-auditquote/secureboot-replay.py

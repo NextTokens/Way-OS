@@ -1,4 +1,56 @@
-# W22 Debian companion proof: staged fix, new image needed
+# W22 Debian companion proof
+
+## Integration image: full disk PASS
+
+The standard Debian preview was built from outer commit
+`0408d37d6c2a487388ff48e693e8c5170280af4e`. The image copy matched the
+frozen input's SHA-256 before use. The image and source manifests were signed
+with the throwaway Ed25519 test key
+(`SHA256:MoiJSkcYIiBHL9AcYpivlA+TICe7V8wSx/zsNjDy88s`).
+
+| Object | SHA-256 |
+|---|---|
+| Built `way-test.qcow2` | `2fe203edcb221c1fded86e87d6b259336149729b0f1cb490dc825b8969b90851` |
+| Signed image `MANIFEST` | `dd666fcf99ee4bfe807fe3ccb2a71784f40f788a9a4c2ccc9fb8ce84ff4c4ac7` |
+| `MANIFEST.sig` | `552105a694e2eb6ccdac944befffe1d34245fd48bf4777d40505c0723fdf03a2` |
+| Signed `SOURCES-MANIFEST` | `be16361a62370592fba05583343ecda09f9f956762e2c1c81bdd4ed837be839a` |
+| `SOURCES-MANIFEST.sig` | `fa89ffb599185d607e02aee80036457322d6807683a35ebbde8f54f5ae2cf7fe` |
+| `SOURCES-INDEX.tsv` | `712b526beaa24e87a7f425413b3739cf28aeb448a0e54755f31e3f94a63b8a4e` |
+| `notices.tar.zst` | `187b77baf41975b073cf255d46038b3a0b9cb65f22712ff1cb521f6373847f71` |
+| Debian source shard | `f060c8bbea117e4e1971b6f8a07581c66a31a60235cba516810144ba8c06fe0c` |
+| Kernel source asset | `3ccab45a2b889af9732f194c82b18e9b445ef278c0ee1e366a788f1cc9596806` |
+| Project source asset | `02dfe467ceca76dee4fdba16e5e348df4472bb8418c83cc9ac8ec98e529c7b8e` |
+| SPDX 2.3 SBOM | `e36b04e43b1b639811f9845d637b96bbbd5cba59bc4b3edcab3097d167b972b0` |
+
+The offline bundle held five signed assets and 915 notices. Its source closure
+covered 812 installed packages and 549 source pairs. It was made with the
+offline recipe below, using this image, its rebuilt notices, and this commit.
+The following host verification returned **PASS**, including the shipped
+`/usr/share/doc/waylinux/THIRD-PARTY-NOTICES.tsv` and its R4 notice rows:
+
+```sh
+epoch=$(git show -s --format=%ct 0408d37d)
+sh tools/preview/verify-sources --image MANIFEST --disk way-test.qcow2 SOURCES-MANIFEST SIGNERS
+toolroot_python tools/sbom.py generate --image way-test.qcow2 --source-index SOURCES-INDEX.tsv --strict-policy --epoch "$epoch" --output sbom.json
+toolroot_python tools/sbom.py verify --image way-test.qcow2 --source-index SOURCES-INDEX.tsv --strict-policy --epoch "$epoch" --output sbom.json
+```
+
+`tools/sbom.py generate` and `tools/sbom.py verify` passed with `--strict-policy`
+and the signed source index. A second generation with the same image, index,
+and commit epoch was byte identical. The following controls used this image or
+metadata extracted from it:
+
+| Refusal control | Finding |
+|---|---|
+| Change one byte in a copy of the qcow2 | `R7 preview image asset` |
+| Remove `copyright/libaa1`, re-hash the notices asset and re-sign the source manifest | `R4 copyright notice` |
+| Change `libaa1`'s binary version in the source index, re-hash it and re-sign the source manifest | `R3 source closure index` |
+| Remove `/usr/lib/way-w1/agentd` from the image-derived guest-built record | `guest-built record lacks programs required by image policy: /usr/lib/way-w1/agentd` |
+
+The last control tests the SBOM's image-derived record and policy closure; it
+does not claim to modify the qcow2. No guest was booted for this proof.
+
+## Earlier image and builder repair
 
 The standard Debian preview was built from outer commit
 `90a4831f6cb5f7f81a91afc73f20f1fa2672d588`. The image and source
@@ -37,12 +89,12 @@ toolroot_python tools/sbom.py generate --image way-test.qcow2 --source-index SOU
 toolroot_python tools/sbom.py verify --image way-test.qcow2 --source-index SOURCES-INDEX.tsv --strict-policy --epoch "$epoch" --output sbom.json
 ```
 
-The SBOM generate and verify commands passed. A second generation from the same
-inputs matched byte for byte. The full source command failed at `R4 in-image
+The earlier SBOM generate and verify commands passed. A second generation from the same
+inputs matched byte for byte. The earlier full source command failed at `R4 in-image
 index`: the built image has no
-`/usr/share/doc/waylinux/THIRD-PARTY-NOTICES.tsv`. This proof does **not**
-claim a full source PASS. A new image that ships that index is needed; the
-verifier's requirement was retained.
+`/usr/share/doc/waylinux/THIRD-PARTY-NOTICES.tsv`. That earlier run did **not**
+give a full source PASS. The integration image above
+ships that index and passed the full verifier.
 
 | Refusal control on a copy of these inputs | Finding |
 |---|---|
@@ -85,9 +137,9 @@ The new stage passed its package check; the shipment-guard fixture self-test
 passed separately and did not inspect the staged payload. The earlier stage fails the staging
 check with `the tracked notice index is not staged`. The old signed disk still
 fails `R4 in-image index` as expected.
-The full `--disk` PASS requires one ordinary Debian image build containing the
+The full `--disk` PASS required one ordinary Debian image build containing the
 new file, followed by a fresh companion bundle and signed manifests for that
-image. A stage-only payload is a builder input, not a qcow2 accepted by
+image. The integration image above supplied them. A stage-only payload is a builder input, not a qcow2 accepted by
 `verify-sources --disk`.
 
 The host notice check uses the exact pinned `SOURCES-INDEX.tsv` and

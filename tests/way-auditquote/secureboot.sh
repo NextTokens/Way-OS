@@ -4,6 +4,8 @@
 set -eu
 WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/env.sh"
+. "$WL/tools/toolroot-select.sh"
+toolroot_select && toolroot_python_prepare || exit 1
 cd "$WL"
 # The Secure Boot image every boot of this suite starts from (image/secureboot/build-debian.sh
 # makes it): refused first, before a kernel, keys or a payload are made, with the line
@@ -56,7 +58,7 @@ mkdir "$stage/sign"
 cp "$WL/local/build/initramfs-$name.cpio.gz" "$stage/initramfs.cpio.gz"
 cp "$WL_KERNEL_OUT/arch/x86/boot/bzImage" "$stage/bzImage"
 cp "$WL_KERNEL_OUT/include/config/kernel.release" "$stage/kernel.release"
-python3 image/reproducible.py convert-raw "$medium" "$stage/disk.raw"
+toolroot_python image/reproducible.py convert-raw "$medium" "$stage/disk.raw"
 python3 - "$stage/disk.raw" "$stage/sign/shim.efi" <<'PY'
 import sys
 sys.path.insert(0, 'image/secureboot')

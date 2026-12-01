@@ -29,6 +29,8 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 . "$WL/tools/toolroot-path.sh"  # the tool root's qemu-img (and the rest of tools/toolroot-bin) by name
 cd "$WL"
+. "$WL/tools/toolroot-select.sh"
+toolroot_select && toolroot_python_prepare || exit 1
 export WL_INSTANCE_DIST=debian
 export WL_SECUREBOOT_SCRATCH=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot-debian}
 export TMPDIR=$WL_SECUREBOOT_SCRATCH PYTHONDONTWRITEBYTECODE=1
@@ -104,10 +106,10 @@ rm "${WL:?}/local/build/instance-debian/${name:?}.target.qcow2"
 # The shipped qcow2 is the guest's (tools/guest-qemu-img.sh; its record checked, moved into place);
 # the raw copy the readers take is read from it and is the disk the guest left.
 rm -f "$OUT/way-test.new.qcow2"
-python3 image/reproducible.py guest-qcow2 "$results_dir/way-image.qcow2" "$results_dir/way-image.qcow2.sha256" \
+toolroot_python image/reproducible.py guest-qcow2 "$results_dir/way-image.qcow2" "$results_dir/way-image.qcow2.sha256" \
     "$payload/qemu-utils.version" "$OUT/way-test.new.qcow2" "$TMPDIR/build-instance.log"
-python3 image/reproducible.py convert-raw "$OUT/way-test.new.qcow2" "$TMPDIR/canonical.raw"
-python3 image/reproducible.py guest-disk "$TMPDIR/canonical.raw" "$results_dir/target-disk.sha256"
+toolroot_python image/reproducible.py convert-raw "$OUT/way-test.new.qcow2" "$TMPDIR/canonical.raw"
+toolroot_python image/reproducible.py guest-disk "$TMPDIR/canonical.raw" "$results_dir/target-disk.sha256"
 results=$results_dir/secureboot
 # The firmware files the guest made (B7.1), into the scratch the walks boot with.
 mkdir -p "$TMPDIR/firmware"
@@ -118,27 +120,27 @@ for file in code.fd blank.fd enrolled.fd enrolled.json boot-entries; do
 done
 cp "$results/vmlinuz.signed" "$payload/kernel/vmlinuz.signed"
 prlimit --core=1:1 -- python3 tools/product-kernel.py "$payload/kernel/vmlinuz.signed" 'signed Secure Boot kernel (signed in the guest)' >&2
-prlimit --core=1:1 -- python3 image/secureboot/guest-signed.py "$TMPDIR/canonical.raw" "$results/signed.sha256" "$TMPDIR/keys/project.key" \
+toolroot_python_core --site image/secureboot/guest-signed.py "$TMPDIR/canonical.raw" "$results/signed.sha256" "$TMPDIR/keys/project.key" \
     "$payload/kernel/vmlinuz.signed" "$WL_KERNEL_OUT"
 old_root_uuid=$(prlimit --core=1:1 -- sed -n 's/^root_uuid=\([0-9a-f-]\{36\}\)$/\1/p' "$results_dir/builder-ids")
 [ -n "$old_root_uuid" ] || { echo 'way-secureboot: the builder did not record its identifiers' >&2; exit 1; }
 # The strict brand check with the Debian base's rules, as image/build.sh calls it: only a pass
 # builds the image ("not run", a failure or a refusal stops it; tests/way-brand/gate_test.py).
 brand_status=0
-python3 image/brand-check.py --base debian --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw" || brand_status=$?
+toolroot_python image/brand-check.py --base debian --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw" || brand_status=$?
 case "$brand_status" in
 0) ;;
 *) echo "way-secureboot: the brand check exited $brand_status on the Debian image" >&2; exit 1 ;;
 esac
 rm "${TMPDIR:?}/canonical.raw"
 qemu-img check "$OUT/way-test.new.qcow2"
-python3 image/reproducible.py scan-expanded "$OUT/way-test.new.qcow2" "$old_root_uuid" -
+toolroot_python image/reproducible.py scan-expanded "$OUT/way-test.new.qcow2" "$old_root_uuid" -
 # Owner decision 9, judged on the built disk: only our kernel can boot, the guest-signed one.
-python3 tools/preview-kernels.py "$OUT/way-test.new.qcow2" --kind uki --pin image/debian/way-boot.pref \
+toolroot_python --site tools/preview-kernels.py "$OUT/way-test.new.qcow2" --kind uki --pin image/debian/way-boot.pref \
     --release "$release" --kernel "$payload/kernel/vmlinuz.signed"
 # The finished disk's packages, as image/build.sh checks the standard Debian image's: the boot chain
 # tools are installed in the builder, not on the target, so the root's package set is the standard one.
-python3 image/packages/check.py --base debian "$OUT/way-test.new.qcow2" standard "$payload/manifest"
+toolroot_python image/packages/check.py --base debian "$OUT/way-test.new.qcow2" standard "$payload/manifest"
 mv "$OUT/way-test.new.qcow2" "$OUT/way-test.qcow2"
 cp "$payload/manifest" "$OUT/manifest"
 cp "$results/tools.tsv" "$results/pcr11.txt" "$results/signed.sha256" "$OUT/"

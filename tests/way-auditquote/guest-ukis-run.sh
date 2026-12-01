@@ -20,6 +20,8 @@
 set -eu
 WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 cd "$WL"
+. "$WL/tools/toolroot-select.sh"
+toolroot_select && toolroot_python_prepare || exit 1
 fail() { echo "way-auditquote UKIs: $*" >&2; exit 1; }
 [ $# -eq 2 ] || [ $# -eq 4 ] || fail 'usage: guest-ukis-run.sh <stage> <dest> [<key> <certificate>]'
 stage=$(CDPATH= cd -- "$1" && pwd && echo .) || fail "no stage folder $1"
@@ -72,7 +74,7 @@ for name in $signed $unsigned; do
     grep -q "  $name\$" "$results/ukis/ukis.sha256" || fail "$name did not come back"
 done
 if [ -n "$signed" ]; then
-    prlimit --core=1:1 -- python3 tools/key-absent.py "$key" "$results" > /dev/null ||
+    toolroot_python_core --site tools/key-absent.py "$key" "$results" > /dev/null ||
         fail "the project test key's private bytes are in what the guest returned"
 fi
 for name in $signed; do

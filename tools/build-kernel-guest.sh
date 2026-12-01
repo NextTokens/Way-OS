@@ -39,6 +39,8 @@ set -eu
 unset CDPATH
 WL=$(CDPATH= cd -P -- "${0%"${0##*/}"}.." && pwd -P && echo .)
 WL=${WL%?}; WL=${WL%?}
+. "$WL/tools/toolroot-select.sh"
+toolroot_select && toolroot_python_prepare || exit 1
 fail() { echo "build-kernel-guest: $*" >&2; exit 1; }
 WL_KERNEL_REQUIRE_GUEST_BOOT=${WL_KERNEL_REQUIRE_GUEST_BOOT:-1}
 case "$WL_KERNEL_REQUIRE_GUEST_BOOT" in 0|1) ;; *) fail "WL_KERNEL_REQUIRE_GUEST_BOOT is 0 or 1, not $WL_KERNEL_REQUIRE_GUEST_BOOT" ;; esac
@@ -442,7 +444,7 @@ sign_key=${WL_KERNEL_GUEST_MODULE_KEY:-} sign_cert=${WL_KERNEL_GUEST_MODULE_CERT
 [ -z "$sign_key" ] || [ -n "$sign_cert" ] || fail 'WL_KERNEL_GUEST_MODULE_KEY without WL_KERNEL_GUEST_MODULE_CERT'
 if [ -n "$sign_cert" ]; then
     staged_cert=$scratch/module-cert.pem
-    prlimit --core=1:1 -- python3 "$WL/tools/key-absent.py" --stage "$sign_cert" "$staged_cert" >&2 ||
+    toolroot_python_core --site "$WL/tools/key-absent.py" --stage "$sign_cert" "$staged_cert" >&2 ||
         fail "the certificate $sign_cert is not a regular file of certificates only"
     sign_cert=$staged_cert
 fi
@@ -469,7 +471,7 @@ for fragment in "$@"; do
                val_dir=$(dirname -- "$value" && echo .)
                val_dir=${val_dir%?}; val_dir=${val_dir%?}
                mkdir -p "$payload/out-inputs/$val_dir"
-               prlimit --core=1:1 -- python3 "$WL/tools/key-absent.py" --stage --below "$OUT" "$OUT/$value" "$payload/out-inputs/$value" >&2 ||
+               toolroot_python_core --site "$WL/tools/key-absent.py" --stage --below "$OUT" "$OUT/$value" "$payload/out-inputs/$value" >&2 ||
                    fail "the output's $value is not a regular file of certificates only below the output: a guest build takes no other file from its output"
                chmod 600 "$payload/out-inputs/$value"
                echo "build-kernel-guest: the output's $value goes to the guest's output (the configuration names it)" >&2
@@ -548,7 +550,7 @@ if [ -n "$sign_key" ]; then
     unsigned=$(cd "$res" && awk '{ print $2 }' MANIFEST | grep '\.ko$' | while IFS= read -r ko; do
         [ "$(tail -c 28 "$ko" | tr -d '\n')" = '~Module signature appended~' ] || printf '%s\n' "$ko"; done | head -n 3)
     [ -z "$unsigned" ] || fail "modules came back unsigned: $unsigned"
-    prlimit --core=1:1 -- python3 "$WL/tools/key-absent.py" "$sign_key" "$results" ||
+    toolroot_python_core --site "$WL/tools/key-absent.py" "$sign_key" "$results" ||
         fail 'the private key is in what the guest brought back'
     printf '%s\n' "$signing" >> "$res/BUILD"
 fi
@@ -579,7 +581,7 @@ cp "$res/MANIFEST" "$OUT/.way-guest-manifest"
 printf '%s' "$fragment_list" > "$OUT/.way-fragments"
 cp "$res/BUILD" "$OUT/.way-guest-built"
 sh "$WL/tools/kernel-guest-verify.sh" --guest "$OUT" || fail "the imported output does not pass the shared check"
-[ -z "$sign_key" ] || prlimit --core=1:1 -- python3 "$WL/tools/key-absent.py" "$sign_key" "$OUT" ||
+[ -z "$sign_key" ] || toolroot_python_core --site "$WL/tools/key-absent.py" "$sign_key" "$OUT" ||
     fail 'the private key is in the output'
 echo "build-kernel-guest: tree $want, $(wc -l < "$res/MANIFEST") files, release $(cat "$OUT/include/config/kernel.release"); $(grep -c '^tool ' "$res/BUILD") tools; $boot_kernel" >&2
 echo "build-kernel: done: $OUT"

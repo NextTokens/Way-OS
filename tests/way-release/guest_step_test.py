@@ -122,7 +122,7 @@ def main():
             work.mkdir()
             checkout(work)
             folder = step(work, 'step')
-            env = dict(os.environ, STAND_IN_MODE=mode, WL_GUEST_STEP_KERNEL=str(work / 'kernel'))
+            env = dict(os.environ, WL_TOOLROOT=str(ROOT / 'local/toolroot-debian'), STAND_IN_MODE=mode, WL_GUEST_STEP_KERNEL=str(work / 'kernel'))
             env.pop('WL_KERNEL_HELD', None)
             if back:
                 env['WL_GUEST_STEP_KEYS_BACK'] = '1'
@@ -163,7 +163,7 @@ def main():
             work.mkdir()
             checkout(work)
             folder = step(work, 'step', keys=keys)
-            env = dict(os.environ, STAND_IN_MODE='fail', WL_GUEST_STEP_KERNEL=str(work / 'kernel'), **extra)
+            env = dict(os.environ, WL_TOOLROOT=str(ROOT / 'local/toolroot-debian'), STAND_IN_MODE='fail', WL_GUEST_STEP_KERNEL=str(work / 'kernel'), **extra)
             env.pop('WL_KERNEL_HELD', None)
             done = subprocess.run(['sh', 'tools/release/guest-step-run.sh', 'step', str(folder)], cwd=work, env=env,
                                   capture_output=True, text=True)
@@ -185,7 +185,7 @@ def main():
             work.mkdir()
             checkout(work)
             extra = {k: (str(work / 'local/tmp/sb') if v == 'SCRATCH' else v) for k, v in extra.items()}
-            env = dict(os.environ, STAND_IN_MODE='fail', WL_GUEST_STEP_KERNEL=str(work / 'kernel'), **extra)
+            env = dict(os.environ, WL_TOOLROOT=str(ROOT / 'local/toolroot-debian'), STAND_IN_MODE='fail', WL_GUEST_STEP_KERNEL=str(work / 'kernel'), **extra)
             env.pop('WL_KERNEL_HELD', None)
             env.pop('WL_INSTANCE_DIST', None)
             done = subprocess.run(command, cwd=work, env=env, capture_output=True, text=True)

@@ -24,6 +24,8 @@
 set -eu
 WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 cd "$WL"
+. "$WL/tools/toolroot-select.sh"
+toolroot_select && toolroot_python_prepare || exit 1
 umask 077
 fail() { echo "way-guest-step: $*" >&2; exit 1; }
 # retire <path>...: every file below each path that is a key or holds one, shredded, then removed.
@@ -141,7 +143,7 @@ found=$(cd "$results/out" && find . -type f | sed 's@^\./@@' | LC_ALL=C sort)
 [ "$listed" = "$found" ] || fail 'the guest returned files its digest list does not name'
 if [ "${WL_GUEST_STEP_KEYS_BACK:-0}" != 1 ]; then
     for key in $staged_keys; do
-        prlimit --core=1:1 -- python3 tools/key-absent.py "$key" "$results" > /dev/null ||
+        toolroot_python_core --site tools/key-absent.py "$key" "$results" > /dev/null ||
             fail "the private bytes of $key are in what the guest returned"
     done
 fi

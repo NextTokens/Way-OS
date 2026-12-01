@@ -35,9 +35,11 @@ if [ "${WL_INSTANCE_DIST:-debian}" = debian ] && [ "${WL_KERNEL_BUILDER:-}" != g
     echo "way-release: on Debian the release kernel is built and its modules signed in the builder guest: run with WL_KERNEL_BUILDER=guest (WL_KERNEL_BUILDER=${WL_KERNEL_BUILDER:-unset} is refused)" >&2
     exit 2
 fi
+. "$WL/tools/toolroot-select.sh"
+toolroot_select && toolroot_python_prepare || exit 1
 release=$WL_SECUREBOOT_SCRATCH/release
 gate=$WL_SECUREBOOT_SCRATCH/gate
-tool="python3 tools/release/release.py"
+tool="toolroot_python --site tools/release/release.py"
 [ -f "$release/module.crt" ] || { echo 'release build-kernel: no release module certificate' >&2; exit 1; }
 # Checked before Kbuild reads it, not only after: the file it is given holds a certificate alone.
 if [ -L "$release/module.crt" ] || grep -q 'PRIVATE KEY' "$release/module.crt"; then
@@ -60,7 +62,7 @@ if [ "$WL_KERNEL_BUILDER" = guest ]; then
     cert=$(sha256sum < "$release/module.crt" | cut -d ' ' -f 1)
     grep -q "^module-signing guest modules=[0-9]* cert=$cert sign-file=[0-9a-f]\{64\}$" "$WL_KERNEL_OUT/.way-guest-built" || {
         echo 'way-release: the guest-built kernel does not record its modules signed in the guest with the release module certificate' >&2; exit 1; }
-    prlimit --core=1:1 -- python3 tools/key-absent.py "$release/module.key" "$WL_KERNEL_OUT"
+    toolroot_python_core --site tools/key-absent.py "$release/module.key" "$WL_KERNEL_OUT"
     # The gate's manifest and record of these modules are made in the release guest step
     # (tools/release/guest-release-run.sh, release.py record-guest-modules), not on this machine.
     rm -f "$gate"/*.manifest "$gate"/*.manifest.sig "$gate"/*.manifest.signed "$gate"/*.efi

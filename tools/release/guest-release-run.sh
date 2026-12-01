@@ -12,6 +12,8 @@
 set -eu
 WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 cd "$WL"
+. "$WL/tools/toolroot-select.sh"
+toolroot_select && toolroot_python_prepare || exit 1
 : "${WL_SECUREBOOT_SCRATCH:?}" "${WL_SECUREBOOT_OUT:?}" "${WL_KERNEL_OUT:?}"
 release=$WL_SECUREBOOT_SCRATCH/release
 gate=$WL_SECUREBOOT_SCRATCH/gate
@@ -64,7 +66,7 @@ listed=$(awk '{ print $2 }' "$out/release.sha256" | sed 's@^\./@@' | LC_ALL=C so
 found=$(cd "$out" && find . -type f ! -name release.sha256 | sed 's@^\./@@' | LC_ALL=C sort)
 [ "$listed" = "$found" ] || fail 'the guest returned files its digest list does not name'
 for role in approval boot kernel module root; do
-    [ ! -f "$release/$role.key" ] || prlimit --core=1:1 -- python3 tools/key-absent.py "$release/$role.key" "$results" > /dev/null ||
+    [ ! -f "$release/$role.key" ] || toolroot_python_core --site tools/key-absent.py "$release/$role.key" "$results" > /dev/null ||
         fail "the $role key's private bytes are in what the guest returned"
 done
 echo 'way-release: no private byte of a release key in what the guest returned'
@@ -74,6 +76,6 @@ cp "$out/enrolled.fd" "$WL_SECUREBOOT_SCRATCH/firmware/enrolled.fd.new"
 mv "$WL_SECUREBOOT_SCRATCH/firmware/enrolled.fd.new" "$WL_SECUREBOOT_SCRATCH/firmware/enrolled.fd"
 # The release qcow2 the guest wrote (tools/guest-qemu-img.sh), its record checked, moved into place.
 rm -f "$WL_SECUREBOOT_OUT/way-release.qcow2"
-python3 image/reproducible.py guest-qcow2 "$out/way-release.qcow2" "$out/way-release.qcow2.sha256" \
+toolroot_python image/reproducible.py guest-qcow2 "$out/way-release.qcow2" "$out/way-release.qcow2.sha256" \
     "$payload/qemu-utils.version" "$WL_SECUREBOOT_OUT/way-release.qcow2" "$log"
 echo "way-release: release image signed and its variables enrolled in the builder guest ($(awk -F '\t' '{ printf "%s=%s ", $1, $2 }' "$results/tools.tsv"))"

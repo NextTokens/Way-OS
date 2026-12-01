@@ -179,7 +179,7 @@ python3 image/product_ai_check.py "$PAYLOAD"
 # object or an object archive (the kernel image is neither; it does not look inside a tar, a
 # compressed file or a script), no link or special file is staged, and the extension folder holds
 # exactly its tracked files.
-python3 -I image/packages/check.py --payload "$PAYLOAD"
+toolroot_python image/packages/check.py --payload "$PAYLOAD"
 [ "${1:-}" != --stage-only ] || { echo "way-image: staged $PAYLOAD"; exit 0; }
 name=way-image-builder-$(date +%Y%m%d-%H%M%S)-$$
 # The kept builder disk is in the base's folder of prepared disks (tools/instance/base.sh).
@@ -208,26 +208,26 @@ rm "${WL:?}/local/build/instance-debian/${name:?}.target.qcow2"
 # checked, and moved into place), and the raw copy the readers below take is read from it and is,
 # byte for byte, the disk the guest left (its record, checked).
 rm -f "$OUT/way-test.new.qcow2"
-python3 image/reproducible.py guest-qcow2 "$results_dir/way-image.qcow2" "$results_dir/way-image.qcow2.sha256" \
+toolroot_python image/reproducible.py guest-qcow2 "$results_dir/way-image.qcow2" "$results_dir/way-image.qcow2.sha256" \
     "$PAYLOAD/qemu-utils.version" "$OUT/way-test.new.qcow2" "$TMPDIR/build-instance.log"
-python3 image/reproducible.py convert-raw "$OUT/way-test.new.qcow2" "$TMPDIR/canonical.raw"
-python3 image/reproducible.py guest-disk "$TMPDIR/canonical.raw" "$results_dir/target-disk.sha256"
+toolroot_python image/reproducible.py convert-raw "$OUT/way-test.new.qcow2" "$TMPDIR/canonical.raw"
+toolroot_python image/reproducible.py guest-disk "$TMPDIR/canonical.raw" "$results_dir/target-disk.sha256"
 old_root_uuid=$(prlimit --core=1:1 -- sed -n 's/^root_uuid=\([0-9a-f-]\{36\}\)$/\1/p' "$results_dir/builder-ids")
 [ -n "$old_root_uuid" ] || { echo 'way-image: the builder did not record its identifiers' >&2; exit 1; }
 old_boot_uuid=-
 # The strict brand check, with the base's rules: only a pass is accepted.
 brand_status=0
-python3 image/brand-check.py --base "$DIST" --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw" || brand_status=$?
+toolroot_python image/brand-check.py --base "$DIST" --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw" || brand_status=$?
 case "$DIST:$brand_status" in
 debian:0) ;;
 *) echo "way-image: the brand check exited $brand_status on the $DIST image" >&2; exit 1 ;;
 esac
 rm "${TMPDIR:?}/canonical.raw"
 qemu-img check "$OUT/way-test.new.qcow2"
-python3 image/packages/check.py --base debian "$OUT/way-test.new.qcow2" standard "$PAYLOAD/manifest"
-python3 image/reproducible.py scan-expanded "$OUT/way-test.new.qcow2" "$old_root_uuid" "$old_boot_uuid"
+toolroot_python image/packages/check.py --base debian "$OUT/way-test.new.qcow2" standard "$PAYLOAD/manifest"
+toolroot_python image/reproducible.py scan-expanded "$OUT/way-test.new.qcow2" "$old_root_uuid" "$old_boot_uuid"
 # Owner decision 9, judged on the built disk: only our kernel can boot (tools/preview-kernels.py).
-python3 tools/preview-kernels.py "$OUT/way-test.new.qcow2" --kind grub --pin image/debian/way-boot.pref \
+toolroot_python --site tools/preview-kernels.py "$OUT/way-test.new.qcow2" --kind grub --pin image/debian/way-boot.pref \
     --release "$(cat "$PAYLOAD/kernel/kernel.release")" --kernel "$PAYLOAD/kernel/bzImage"
 mv "${OUT:?}/way-test.new.qcow2" "${OUT:?}/way-test.qcow2"
 cp "$PAYLOAD/manifest" "$OUT/manifest"

@@ -91,7 +91,8 @@ unset toolroot_cmdline toolroot_default_path toolroot_path \
     toolroot_py_ready toolroot_py_root toolroot_py_hphys toolroot_py_prefix \
     toolroot_py_has_libc toolroot_py_has_py toolroot_py_pkg \
     toolroot_py_bdir toolroot_py_libs toolroot_py_ddir toolroot_py_dir \
-    toolroot_py_bin toolroot_py_loader toolroot_py_obj toolroot_py_list \
+    toolroot_py_bin toolroot_py_loader toolroot_py_conf toolroot_py_modules \
+    toolroot_py_engines toolroot_py_crypto_root toolroot_py_site toolroot_py_obj toolroot_py_list \
     toolroot_py_lib toolroot_py_arrow toolroot_py_path \
     toolroot_root toolroot_first toolroot_bb toolroot_bb_dir toolroot_hdr toolroot_file \
     toolroot_what toolroot_prog_real toolroot_phoff toolroot_phnum toolroot_ph toolroot_interps \
@@ -475,6 +476,7 @@ toolroot_host_env() {
 toolroot_python_prepare() {
     toolroot_py_ready=0
     toolroot_py_root=
+    toolroot_py_crypto_root=
     toolroot_py_bin=
     toolroot_py_loader=
     toolroot_py_libs=
@@ -571,7 +573,38 @@ EOF
     return 0
 }
 
+# Only callers that opt into the root's site packages can import cryptography.
+# Those callers also need this root's own OpenSSL configuration and providers.
+toolroot_python_site_prepare() {
+    { [ "${toolroot_py_ready:-0}" = 1 ] && [ "${toolroot_py_root:-}" = "${WL_TOOLROOT_SELECTED:-}" ]; } ||
+        toolroot_python_prepare || return 1
+    [ "${toolroot_py_crypto_root:-}" != "$WL_TOOLROOT_SELECTED" ] || return 0
+    toolroot_inside usr/lib/ssl/openssl.cnf "OpenSSL configuration" || return 1
+    [ -f "$toolroot_real" ] || { echo "OpenSSL configuration $toolroot_real is not a regular file: refused" >&2; return 1; }
+    toolroot_py_conf=$toolroot_real
+    toolroot_py_modules=$(toolroot_library host-run/usr/lib/x86_64-linux-gnu/ossl-modules "host-run OpenSSL providers" && echo .) || return 1
+    toolroot_py_modules=${toolroot_py_modules%?}; toolroot_py_modules=${toolroot_py_modules%?}
+    toolroot_py_engines=$(toolroot_library host-run/usr/lib/x86_64-linux-gnu/engines-3 "host-run OpenSSL engines" && echo .) || return 1
+    toolroot_py_engines=${toolroot_py_engines%?}; toolroot_py_engines=${toolroot_py_engines%?}
+    for toolroot_py_dir in "$toolroot_py_modules" "$toolroot_py_engines"; do
+        case "$toolroot_py_dir" in
+            "$toolroot_py_hphys"/*) ;;
+            *) echo "host-run OpenSSL folder $toolroot_py_dir resolves outside $toolroot_py_hphys: refused" >&2; return 1 ;;
+        esac
+    done
+    toolroot_py_crypto_root=$WL_TOOLROOT_SELECTED
+}
+
 toolroot_python() {
+    if [ "${1:-}" = --site ]; then
+        shift
+        toolroot_python_site_prepare || return 1
+        PYTHONHOME= PYTHONPATH= OPENSSL_CONF="$toolroot_py_conf" \
+            OPENSSL_MODULES="$toolroot_py_modules" OPENSSL_ENGINES="$toolroot_py_engines" \
+            "$toolroot_py_loader" --inhibit-cache --library-path "$toolroot_py_libs" \
+            --argv0 "$toolroot_py_bin" "$toolroot_py_bin" -B -I "$@"
+        return $?
+    fi
     { [ "${toolroot_py_ready:-0}" = 1 ] && [ "${toolroot_py_root:-}" = "${WL_TOOLROOT_SELECTED:-}" ]; } ||
         toolroot_python_prepare || return 1
     PYTHONHOME= PYTHONPATH= "$toolroot_py_loader" --inhibit-cache \
@@ -579,7 +612,37 @@ toolroot_python() {
         "$toolroot_py_bin" -B -I -S "$@"
 }
 
+# As toolroot_python, with the one-byte core limit used when checking private
+# signing material. prlimit needs an executable, so name the verified loader and
+# interpreter directly instead of handing it the caller's machine python3.
+toolroot_python_core() {
+    if [ "${1:-}" = --site ]; then
+        shift
+        toolroot_python_site_prepare || return 1
+        PYTHONHOME= PYTHONPATH= OPENSSL_CONF="$toolroot_py_conf" \
+            OPENSSL_MODULES="$toolroot_py_modules" OPENSSL_ENGINES="$toolroot_py_engines" \
+            prlimit --core=1:1 -- "$toolroot_py_loader" --inhibit-cache \
+            --library-path "$toolroot_py_libs" --argv0 "$toolroot_py_bin" \
+            "$toolroot_py_bin" -B -I "$@"
+        return $?
+    fi
+    { [ "${toolroot_py_ready:-0}" = 1 ] && [ "${toolroot_py_root:-}" = "${WL_TOOLROOT_SELECTED:-}" ]; } ||
+        toolroot_python_prepare || return 1
+    PYTHONHOME= PYTHONPATH= prlimit --core=1:1 -- "$toolroot_py_loader" --inhibit-cache \
+        --library-path "$toolroot_py_libs" --argv0 "$toolroot_py_bin" \
+        "$toolroot_py_bin" -B -I -S "$@"
+}
+
 toolroot_python_exec() {
+    if [ "${1:-}" = --site ]; then
+        shift
+        toolroot_python_site_prepare || exit 1
+        unset PYTHONHOME PYTHONPATH
+        OPENSSL_CONF=$toolroot_py_conf OPENSSL_MODULES=$toolroot_py_modules OPENSSL_ENGINES=$toolroot_py_engines
+        export OPENSSL_CONF OPENSSL_MODULES OPENSSL_ENGINES
+        exec "$toolroot_py_loader" --inhibit-cache --library-path "$toolroot_py_libs" \
+            --argv0 "$toolroot_py_bin" "$toolroot_py_bin" -B -I "$@"
+    fi
     { [ "${toolroot_py_ready:-0}" = 1 ] && [ "${toolroot_py_root:-}" = "${WL_TOOLROOT_SELECTED:-}" ]; } ||
         toolroot_python_prepare || exit 1
     unset PYTHONHOME PYTHONPATH

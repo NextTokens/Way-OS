@@ -81,7 +81,7 @@ done
 (cd "$payload" && find agentic -type f | LC_ALL=C sort | xargs -d '\n' sha256sum) >"$payload/agentic.manifest"
 # On Debian the staging check runs again with agentic/ staged (image/packages/check.py --payload):
 # agentic/ must hold exactly the listed runtime files.
-python3 -I image/packages/check.py --payload "$payload"
+toolroot_python image/packages/check.py --payload "$payload"
 # The builder is the standard image's, unchanged; the package's own record joins the manifest.
 (cd "$payload" && sha256sum agentic.manifest agentic/install-guest.sh) >>"$payload/manifest"
 name=way-agentic-image-$(date +%Y%m%d-%H%M%S)-$$
@@ -107,17 +107,17 @@ rm -f "$TMPDIR/active-builder-disk"
 # The shipped qcow2 is the guest's (tools/guest-qemu-img.sh; its record checked, moved into place);
 # the raw copy the readers take is read from it and is the disk the guest left.
 rm -f "$WL_IMAGE_OUT/way-agentic.new.qcow2"
-python3 image/reproducible.py guest-qcow2 "$results_dir/way-image.qcow2" "$results_dir/way-image.qcow2.sha256" \
+toolroot_python image/reproducible.py guest-qcow2 "$results_dir/way-image.qcow2" "$results_dir/way-image.qcow2.sha256" \
     "$payload/qemu-utils.version" "$WL_IMAGE_OUT/way-agentic.new.qcow2" "$TMPDIR/build-instance.log"
-python3 image/reproducible.py convert-raw "$WL_IMAGE_OUT/way-agentic.new.qcow2" "$TMPDIR/canonical.raw"
-python3 image/reproducible.py guest-disk "$TMPDIR/canonical.raw" "$results_dir/target-disk.sha256"
+toolroot_python image/reproducible.py convert-raw "$WL_IMAGE_OUT/way-agentic.new.qcow2" "$TMPDIR/canonical.raw"
+toolroot_python image/reproducible.py guest-disk "$TMPDIR/canonical.raw" "$results_dir/target-disk.sha256"
 old_root_uuid=$(prlimit --core=1:1 -- sed -n 's/^root_uuid=\([0-9a-f-]\{36\}\)$/\1/p' "$results_dir/builder-ids")
 [ -n "$old_root_uuid" ] || { echo 'way-agentic: the builder did not record its identifiers' >&2; exit 1; }
 old_boot_uuid=-
 # The strict brand check, as on the standard image this one extends, with the base's rules: only
 # a pass is accepted.
 brand_status=0
-python3 image/brand-check.py --base "$DIST" --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw" || brand_status=$?
+toolroot_python image/brand-check.py --base "$DIST" --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw" || brand_status=$?
 case "$DIST:$brand_status" in
 debian:0) ;;
 *) echo "way-agentic: the brand check exited $brand_status on the $DIST image" >&2; exit 1 ;;
@@ -127,10 +127,10 @@ qemu-img check "$WL_IMAGE_OUT/way-agentic.new.qcow2"
 # The root's package and file rules of image/packages/check.py, on this image too: its own
 # two programs are built in the guest and judged against their policy rows, which the image's
 # agentic manifest requires.
-python3 image/packages/check.py --base debian --agentic "$WL_IMAGE_OUT/way-agentic.new.qcow2" standard "$payload/manifest" "$payload/agentic.manifest"
-python3 image/reproducible.py scan-expanded "$WL_IMAGE_OUT/way-agentic.new.qcow2" "$old_root_uuid" "$old_boot_uuid"
+toolroot_python image/packages/check.py --base debian --agentic "$WL_IMAGE_OUT/way-agentic.new.qcow2" standard "$payload/manifest" "$payload/agentic.manifest"
+toolroot_python image/reproducible.py scan-expanded "$WL_IMAGE_OUT/way-agentic.new.qcow2" "$old_root_uuid" "$old_boot_uuid"
 # Owner decision 9, judged on the built disk: only our kernel can boot (tools/preview-kernels.py).
-python3 tools/preview-kernels.py "$WL_IMAGE_OUT/way-agentic.new.qcow2" --kind grub --pin image/debian/way-boot.pref \
+toolroot_python --site tools/preview-kernels.py "$WL_IMAGE_OUT/way-agentic.new.qcow2" --kind grub --pin image/debian/way-boot.pref \
     --release "$(cat "$payload/kernel/kernel.release")" --kernel "$payload/kernel/bzImage"
 mv "$WL_IMAGE_OUT/way-agentic.new.qcow2" "$WL_IMAGE_OUT/way-agentic.qcow2"
 sha256sum "$WL_IMAGE_OUT/way-agentic.qcow2" >"$WL_IMAGE_OUT/SHA256SUMS"

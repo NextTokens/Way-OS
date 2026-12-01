@@ -8,6 +8,8 @@ debian) ;;
    exit 2 ;;
 esac
 . "$WL/env.sh"
+. "$WL/tools/toolroot-select.sh"
+toolroot_select && toolroot_python_prepare || exit 1
 cd "$WL"
 export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot-debian} PYTHONDONTWRITEBYTECODE=1
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
@@ -83,7 +85,7 @@ if [ "${WL_INSTANCE_DIST:-debian}" = debian ]; then
     done
     # The product's UKI, read from the image (its unsigned and wrong-key cases are made from it).
     medium=${WL_SECUREBOOT_OUT:-$WL/local/build/way-secureboot-debian}/way-test.qcow2
-    python3 image/reproducible.py convert-raw "$medium" "$stage/disk.raw"
+    toolroot_python image/reproducible.py convert-raw "$medium" "$stage/disk.raw"
     python3 - "$stage/disk.raw" "$stage/product.efi" <<'PY'
 import sys
 sys.path.insert(0, 'image/secureboot')
@@ -104,7 +106,7 @@ PY
     (cd "$results/probes" && prlimit --core=1:1 -- sha256sum --quiet --strict -c probes.sha256) || {
         echo 'way-secureboot: a probe file does not match the guest digest list' >&2; exit 1; }
     for name in project rogue; do
-        prlimit --core=1:1 -- python3 tools/key-absent.py "$TMPDIR/keys/$name.key" "$results" > /dev/null || {
+        toolroot_python_core --site tools/key-absent.py "$TMPDIR/keys/$name.key" "$results" > /dev/null || {
             echo "way-secureboot: the $name test key's private bytes are in what the guest returned" >&2; exit 1; }
     done
     # Reads: the signer of each, as the walk expects it.

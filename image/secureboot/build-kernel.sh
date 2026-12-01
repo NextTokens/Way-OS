@@ -98,7 +98,9 @@ if [ "$WL_KERNEL_BUILDER" = guest ]; then
     while read -r obj; do
         module_signed "$WL_KERNEL_OUT/${obj%.o}.ko" 'Way ephemeral project'
     done < "$WL_KERNEL_OUT/modules.order"
-    prlimit --core=1:1 -- python3 tools/key-absent.py "$TMPDIR/keys/project.key" "$WL_KERNEL_OUT"
+    . "$WL/tools/toolroot-select.sh"
+    toolroot_select && toolroot_python_prepare || exit 1
+    toolroot_python_core --site tools/key-absent.py "$TMPDIR/keys/project.key" "$WL_KERNEL_OUT"
     rm -f "$WL/local/build/instance/modules-$(basename "$WL_KERNEL_OUT").img"
     echo "way-secureboot: kernel built and every module signed in the guest ($(grep '^module-signing ' "$WL_KERNEL_OUT/.way-guest-built"))"
     exit 0

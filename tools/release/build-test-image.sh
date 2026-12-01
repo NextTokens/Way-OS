@@ -9,7 +9,7 @@ export WL_INSTANCE_RESULTS_SIZE=4096M
 export WL_JOBS=${WL_JOBS:-8}
 release=$WL_SECUREBOOT_SCRATCH/release
 gate=$WL_SECUREBOOT_SCRATCH/gate
-tool="python3 tools/release/release.py"
+tool="toolroot_python --site tools/release/release.py"
 # The base the image is built on: Debian (unset or debian; the earlier base's release image has left
 # the tree). The brand check judges with that base's rules and the kernel check takes its pin.
 DIST=${WL_INSTANCE_DIST:-debian}
@@ -27,6 +27,8 @@ debian)
     issuer="sh tools/release/guest-issue.sh" ;;
 *) echo "way-release: WL_INSTANCE_DIST is debian, not $DIST: the earlier base's release image has left the tree" >&2; exit 2 ;;
 esac
+. "$WL/tools/toolroot-select.sh"
+toolroot_select && toolroot_python_prepare || exit 1
 release_space
 mkdir -p "$WL_SECUREBOOT_SCRATCH" "$WL_SECUREBOOT_OUT" "$WL_KERNEL_OUT" "$gate"
 release_key_lifetime
@@ -76,10 +78,10 @@ sh tools/release/guest-release-run.sh
 # The preview profile: no vendor anchor, no variable file that enrols a vendor is read.
 sh tools/release/audit.sh
 # Owner decision 9 on the release disk: only the release kernel, in the gate-signed form, can boot.
-python3 tools/preview-kernels.py "$WL_SECUREBOOT_OUT/way-release.qcow2" --kind uki --pin "$pin" \
+toolroot_python --site tools/preview-kernels.py "$WL_SECUREBOOT_OUT/way-release.qcow2" --kind uki --pin "$pin" \
     --release "$(cat "$WL_SECUREBOOT_SCRATCH/builder/kernel/kernel.release")" \
     --kernel "$WL_SECUREBOOT_SCRATCH/gate/vmlinuz.signed.efi"
-TMPDIR=$WL_SECUREBOOT_SCRATCH python3 image/brand-check.py --base "$DIST" "$WL_SECUREBOOT_OUT/way-release.qcow2"
+TMPDIR=$WL_SECUREBOOT_SCRATCH toolroot_python image/brand-check.py --base "$DIST" "$WL_SECUREBOOT_OUT/way-release.qcow2"
 # The output folder describes the release image only: the staging image, its
 # hash, its manifest of staging-signed inputs and its key fingerprints go.
 {

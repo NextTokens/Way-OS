@@ -160,6 +160,56 @@ builder_tools() {
     echo "WAY-IMAGE builder tools: mmdebstrap $(dpkg-query -W -f='${Version}' mmdebstrap)"
 }
 
+# Writing the GPT closes the whole disk and can start udev probes of the newly visible
+# partitions. BLKRRPART refuses an open partition; wait for those probes, then retry only
+# that transient EBUSY. No partition of this fresh target has been mounted by the builder yet.
+reread_target() {
+    udevadm settle
+    for attempt in 1 2 3 4 5; do
+        if error=$(LC_ALL=C blockdev --rereadpt "$DISK" 2>&1); then
+            return 0
+        fi
+        echo "WAY-IMAGE target partition re-read attempt $attempt/5: $error"
+        case "$error" in
+            *'Device or resource busy'*) ;;
+            *) fail 'the target partition table could not be re-read' ;;
+        esac
+        [ "$attempt" != 5 ] || break
+        udevadm settle
+        sleep 1
+    done
+    # Name a persistent opener if it is still present. A mount may live in another
+    # service's namespace, so inspect every process's mount table as well as open fds.
+    disk_name=${DISK##*/}
+    partitions=$(lsblk -nrpo NAME "$DISK" | sed -n '2,$p' | tr '\n' ' ') || partitions=''
+    for path in /sys/block/"$disk_name"/"$disk_name"*; do
+        [ -d "$path/holders" ] || continue
+        for holder in "$path"/holders/*; do
+            [ -e "$holder" ] || continue
+            echo "WAY-IMAGE target partition ${path##*/} held by ${holder##*/}"
+        done
+        [ -f "$path/dev" ] || continue
+        majmin=$(cat "$path/dev")
+        for mountinfo in /proc/[0-9]*/mountinfo; do
+            [ -r "$mountinfo" ] || continue
+            grep -q " $majmin " "$mountinfo" 2>/dev/null || continue
+            pid=${mountinfo#/proc/}; pid=${pid%/mountinfo}
+            echo "WAY-IMAGE target partition ${path##*/} mounted for pid $pid"
+        done
+    done
+    for fd in /proc/[0-9]*/fd/*; do
+        [ -L "$fd" ] || continue
+        opened=$(readlink "$fd" 2>/dev/null) || continue
+        case " $partitions " in
+            *" $opened "*)
+                pid=${fd#/proc/}; pid=${pid%%/*}
+                echo "WAY-IMAGE target partition $opened open by pid $pid fd ${fd##*/} $(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | cut -c1-160)"
+                ;;
+        esac
+    done
+    fail 'the target partition table remained busy after 5 re-read attempts'
+}
+
 target_disk() {
     # The table of the layout, its identifiers from the two commits (the writer is the host's own).
     [ "$(blockdev --getsize64 "$DISK")" = "$(python3 -I disklayout.py check layout >/dev/null && \
@@ -167,7 +217,7 @@ target_disk() {
         fail 'the target drive is not the size of the layout'
     python3 -I disklayout.py write "$DISK" layout "$outer_commit" "$kernel_commit"
     python3 -I disklayout.py verify "$DISK" layout "$outer_commit" "$kernel_commit"
-    blockdev --rereadpt "$DISK"
+    reread_target
     udevadm settle
     for number in 1 2 3 4; do
         [ -b "$(part "$number")" ] || fail "no partition $number on the target drive"

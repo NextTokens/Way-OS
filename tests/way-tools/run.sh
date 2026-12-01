@@ -4098,6 +4098,12 @@ status=0
 PYTHONDONTWRITEBYTECODE=1 prlimit --core=1:1 python3 "$HERE/tests/way-image/shipped_qcow2_test.py" > "$SCRATCH/shipped-qcow2-test.out" 2>&1 || status=$?
 tail -n 1 "$SCRATCH/shipped-qcow2-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "no shipped qcow2 is written on the build machine on the Debian base (shipped_qcow2_test.py, exit status)"
+# The builder guest's initial GPT re-read tolerates transient udev partition probes and
+# fails on a persistent opener or an unrelated ioctl error (stand-in blockdev, no guest).
+status=0
+PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/tests/way-image/rereadpt_test.py" > "$SCRATCH/rereadpt-test.out" 2>&1 || status=$?
+tail -n 1 "$SCRATCH/rereadpt-test.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "the image builder's initial GPT re-read is bounded and handles EBUSY (rereadpt_test.py, exit status)"
 # The module signing in the kernel's guest build: the key absent from every output, staged on the
 # payload only (tests/way-tools/ksign_test.py).
 status=0

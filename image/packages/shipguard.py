@@ -91,6 +91,7 @@ product_kernel_test.py
 purge_plan_test.py
 ratelimit_window_test.sh
 regressions.sh
+rereadpt_test.py
 run.sh
 scheduler-control.sh
 scheduler_host_test.py

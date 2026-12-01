@@ -160,11 +160,10 @@ builder_tools() {
     echo "WAY-IMAGE builder tools: mmdebstrap $(dpkg-query -W -f='${Version}' mmdebstrap)"
 }
 
-# Writing the GPT closes the whole disk and can start udev probes of the newly visible
-# partitions. BLKRRPART refuses an open partition; wait for those probes, then retry only
-# that transient EBUSY. No partition of this fresh target has been mounted by the builder yet.
+# BLKRRPART refuses an open partition. The locked first attempt normally excludes udev probes;
+# this bounded fallback runs after the lock is released if another opener made it busy.
 reread_target() {
-    udevadm settle
+    udevadm settle || fail 'udev did not settle before retrying the target partition re-read'
     for attempt in 1 2 3 4 5; do
         if error=$(LC_ALL=C blockdev --rereadpt "$DISK" 2>&1); then
             return 0
@@ -175,18 +174,18 @@ reread_target() {
             *) fail 'the target partition table could not be re-read' ;;
         esac
         [ "$attempt" != 5 ] || break
-        udevadm settle
+        udevadm settle || fail 'udev did not settle between target partition re-read attempts'
         sleep 1
     done
     # Name a persistent opener if it is still present. A mount may live in another
     # service's namespace, so inspect every process's mount table as well as open fds.
     disk_name=${DISK##*/}
-    partitions=$(lsblk -nrpo NAME "$DISK" | sed -n '2,$p' | tr '\n' ' ') || partitions=''
-    for path in /sys/block/"$disk_name"/"$disk_name"*; do
+    devices=$(lsblk -nrpo NAME "$DISK" | tr '\n' ' ') || devices=''
+    for path in /sys/block/"$disk_name" /sys/block/"$disk_name"/"$disk_name"*; do
         [ -d "$path/holders" ] || continue
         for holder in "$path"/holders/*; do
             [ -e "$holder" ] || continue
-            echo "WAY-IMAGE target partition ${path##*/} held by ${holder##*/}"
+            echo "WAY-IMAGE target device ${path##*/} held by ${holder##*/}"
         done
         [ -f "$path/dev" ] || continue
         majmin=$(cat "$path/dev")
@@ -194,16 +193,17 @@ reread_target() {
             [ -r "$mountinfo" ] || continue
             grep -q " $majmin " "$mountinfo" 2>/dev/null || continue
             pid=${mountinfo#/proc/}; pid=${pid%/mountinfo}
-            echo "WAY-IMAGE target partition ${path##*/} mounted for pid $pid"
+            echo "WAY-IMAGE target device ${path##*/} mounted for pid $pid"
         done
     done
     for fd in /proc/[0-9]*/fd/*; do
         [ -L "$fd" ] || continue
         opened=$(readlink "$fd" 2>/dev/null) || continue
-        case " $partitions " in
+        case " $devices " in
             *" $opened "*)
                 pid=${fd#/proc/}; pid=${pid%%/*}
-                echo "WAY-IMAGE target partition $opened open by pid $pid fd ${fd##*/} $(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | cut -c1-160)"
+                command=$({ tr '\0' ' ' < "/proc/$pid/cmdline" | cut -c1-160; } 2>/dev/null) || command=''
+                echo "WAY-IMAGE target device $opened open by pid $pid fd ${fd##*/} $command"
                 ;;
         esac
     done
@@ -215,10 +215,24 @@ target_disk() {
     [ "$(blockdev --getsize64 "$DISK")" = "$(python3 -I disklayout.py check layout >/dev/null && \
         python3 -I -c 'import sys; sys.path.insert(0, "."); import disklayout; print(disklayout.load("layout")["disk"])')" ] ||
         fail 'the target drive is not the size of the layout'
-    python3 -I disklayout.py write "$DISK" layout "$outer_commit" "$kernel_commit"
-    python3 -I disklayout.py verify "$DISK" layout "$outer_commit" "$kernel_commit"
-    reread_target
-    udevadm settle
+    # A close after the GPT write starts udev's probes. As with the final writer, keep the
+    # whole-disk lock through the write, verification and kernel re-read so probes wait.
+    udevadm settle || fail 'udev did not settle before writing the target partition table'
+    if flock -x "$DISK" sh -c '
+        python3 -I disklayout.py write "$1" layout "$2" "$3" &&
+        python3 -I disklayout.py verify "$1" layout "$2" "$3" || exit 1
+        if error=$(LC_ALL=C blockdev --rereadpt "$1" 2>&1); then exit 0; fi
+        printf "%s\n" "$error" >&2
+        case "$error" in *"Device or resource busy"*) exit 2;; *) exit 1;; esac
+    ' sh "$DISK" "$outer_commit" "$kernel_commit"; then
+        :
+    else
+        status=$?
+        [ "$status" -eq 2 ] || fail 'the target partition table was not written, verified and re-read'
+        echo 'WAY-IMAGE initial locked partition re-read busy; retrying after udev settles'
+        reread_target
+    fi
+    udevadm settle || fail 'udev did not settle after the target partition re-read'
     for number in 1 2 3 4; do
         [ -b "$(part "$number")" ] || fail "no partition $number on the target drive"
     done

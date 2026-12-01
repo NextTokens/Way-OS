@@ -7327,15 +7327,16 @@ class FetchRetryTest(unittest.TestCase):
                     return super().read1(amount)
             return Body(url, data)
 
-    def attempt(self, plays, data=None):
+    def attempt(self, plays, data=None, late=()):
         data = self.DATA if data is None else data
+        late = list(late)
         clock = self.Clock()
         script = self.Script(clock, data, plays)
         pauses = []
 
         def sleep(seconds):
             pauses.append(seconds)
-            clock.now += seconds
+            clock.now += seconds + (late.pop(0) if late else 0)
         SCRATCH.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=SCRATCH) as folder:
             cache = Path(folder)
@@ -7383,6 +7384,24 @@ class FetchRetryTest(unittest.TestCase):
         self.assertIn('(3 attempts in 271 s; another could take 105 s more, past the budget of 347 s)',
                       str(result))
         self.assertTrue(str(result).startswith(toolroot.SLOW_BODY), str(result))
+
+    def test_a_late_wake_starts_no_attempt_past_the_budget(self):
+        # The review's case: a 1-byte file (budget 347 s); the first attempt makes two 44 s reads
+        # (88 s), the 2 s pause wakes 260 s late, at 350 s. The budget is checked again on waking:
+        # no second attempt starts.
+        data = b'x'
+        result, attempts, pauses, cached, leftovers, elapsed = self.attempt(['drip', 'ok'], data,
+                                                                            late=[260])
+        self.assertEqual((attempts, pauses, cached, leftovers, elapsed), (1, [2], None, [], 350))
+        self.assertIsInstance(result, check.Refusal)
+        self.assertTrue(str(result).startswith(toolroot.SLOW_BODY), str(result))
+        self.assertIn('(1 attempt in 350 s; another could take 105 s more, past the budget of 347 s)',
+                      str(result))
+        # A wake that is late but leaves room still starts the next attempt.
+        result, attempts, pauses, cached, _, elapsed = self.attempt(['drip', 'ok'], data, late=[100])
+        self.assertIs(result, True)
+        self.assertEqual((attempts, pauses, cached), (2, [2], data))
+        self.assertLessEqual(elapsed, toolroot.retry_budget(len(data)))
 
     def test_a_timed_out_connection_is_tried_again(self):
         for failure in (TimeoutError('timed out'), urllib.error.URLError(TimeoutError('timed out'))):

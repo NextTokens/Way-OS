@@ -252,14 +252,17 @@ def fetch_verified(url, target, proof, cache, limit=None):
     """Call the single verified snapshot fetcher, at most four times, trying again only after a
     transient failure (transient()) and only within an overall wall-clock budget (retry_budget()).
 
-    The worst case of one attempt is its limit (attempt_limit()) plus one socket read timeout: the
-    fetcher checks its deadline before and after each read, never during one, and a read that is
-    blocked when the deadline passes ends within READ_TIMEOUT. (The opening exchange, connect, TLS
-    and the header lines, each wait at most READ_TIMEOUT as well, and the deadline is checked when
-    it ends.) A retry starts only when that worst case, after its pause, still ends within the
-    budget, measured from the first attempt's start; otherwise the fetch is refused with the number
-    of attempts and the time they took. So the whole call ends within the budget: for a file of S
-    bytes 4 * (60 + S / 262144) + 17 + 90 seconds.
+    The budget, measured from the first attempt's start, is 4 * (60 + S / 262144) + 17 + 90 seconds
+    for a file of S bytes. No NEW attempt starts past it: before the pause, and again after it (a
+    late wake), a retry goes ahead only when its modelled worst case, its limit (attempt_limit())
+    plus one socket read timeout, still ends within the budget; otherwise the fetch is refused with
+    the number of attempts and the time they took. That model holds once the body is being read:
+    the fetcher checks its deadline before and after each read, never during one, and a read that
+    is blocked when the deadline passes ends within READ_TIMEOUT. It does not hold for the opening
+    exchange (connect, TLS, the header lines), which the fetcher (tools/fetch-debian-sources.py
+    fetch()) does not hold to its deadline or to this budget: each of its operations is bounded
+    only by the READ_TIMEOUT socket timeout. So an attempt that started within the budget can end
+    past it while it is still opening; nothing here stops it then.
 
     Each attempt is the whole verified fetch: the fetcher writes a private temporary file and links
     it into the cache only when its size and digest match, so a refused attempt leaves nothing."""
@@ -273,17 +276,26 @@ def fetch_verified(url, target, proof, cache, limit=None):
             elapsed = time.monotonic() - started
             bound = proof[0] if proof[0] is not None else limit
             budget = retry_budget(bound)
-            tried = f'{attempt + 1} attempt{"s" if attempt else ""} in {elapsed:.0f} s'
-            if attempt == len(RETRY_PAUSES):
-                raise check.Refusal(f'{failure} ({tried}, the most it tries)') from failure
-            pause = RETRY_PAUSES[attempt]
             worst = attempt_limit(bound) + READ_TIMEOUT
+
+            def tried(seconds):
+                return f'{attempt + 1} attempt{"s" if attempt else ""} in {seconds:.0f} s'
+
+            def past_budget(seconds):
+                return check.Refusal(f'{failure} ({tried(seconds)}; another could take {worst:.0f} s '
+                                     f'more, past the budget of {budget:.0f} s)')
+            if attempt == len(RETRY_PAUSES):
+                raise check.Refusal(f'{failure} ({tried(elapsed)}, the most it tries)') from failure
+            pause = RETRY_PAUSES[attempt]
             if elapsed + pause + worst > budget:
-                raise check.Refusal(f'{failure} ({tried}; another could take {worst:.0f} s more, '
-                                    f'past the budget of {budget:.0f} s)') from failure
-            print(f'fetch-toolroot: {target.name}: {failure} ({tried}); trying again in {pause} s',
-                  file=sys.stderr)
+                raise past_budget(elapsed) from failure
+            print(f'fetch-toolroot: {target.name}: {failure} ({tried(elapsed)}); trying again in '
+                  f'{pause} s', file=sys.stderr)
             time.sleep(pause)
+            # A late wake: the next attempt starts only if its worst case still fits.
+            woke = time.monotonic() - started
+            if woke + worst > budget:
+                raise past_budget(woke) from failure
     raise AssertionError('unreachable')
 
 

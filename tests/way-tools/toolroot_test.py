@@ -7283,9 +7283,11 @@ def shims_paths(test):
 
 class FetchRetryTest(unittest.TestCase):
     """fetch_verified: a body slower than the fetcher's bound and a timed-out connection are tried
-    again, at most four attempts with pauses of 2, 5 and 10 s, each attempt verified in full; a
-    wrong digest, a refused URL and a permanent HTTP status are not; nothing of a refused attempt
-    is cached. No network: a scripted opener, a clock that each read moves, recorded pauses."""
+    again, at most four attempts with pauses of 2, 5 and 10 s, each verified in full, and only
+    within the overall wall-clock budget (retry_budget), measured here as elapsed time; a wrong
+    digest, a refused URL and a permanent HTTP status are not tried again; nothing of a refused
+    attempt is cached. No network: a scripted opener, one fake clock for the fetcher's deadline,
+    the budget and the pauses (a pause moves it), each read moving it as scripted."""
 
     URL = f'https://{fetcher.HOST}/archive/debian/20261118T000000Z/pool/main/w/way/way_1_amd64.deb'
     DATA = b'verified bytes of a pinned file\n' * 64
@@ -7298,8 +7300,9 @@ class FetchRetryTest(unittest.TestCase):
             return self.now
 
     class Script:
-        """An opener that plays one entry per attempt: 'ok', 'slow' (the clock jumps past the
-        deadline during the body), 'bad' (other bytes), a status number, or an exception."""
+        """An opener that plays one entry per attempt: 'ok', 'slow' (the body ends one second past
+        the attempt's limit), 'drip' (every read blocks 44 s, under the 45 s socket timeout), 'bad'
+        (other bytes), a status number, or an exception."""
 
         def __init__(self, clock, data, plays):
             self.clock, self.data, self.plays, self.attempts = clock, data, list(plays), 0
@@ -7313,56 +7316,83 @@ class FetchRetryTest(unittest.TestCase):
             if isinstance(play, int):
                 raise urllib.error.HTTPError(url, play, 'scripted', {}, None)
             clock, data = self.clock, (self.data if play != 'bad' else b'x' * len(self.data))
+            late = toolroot.attempt_limit(len(data)) + 1
 
             class Body(FakeResponse):
                 def read1(self, amount=-1):
-                    if play == 'slow':
-                        clock.now += 3600
+                    if play == 'drip':
+                        clock.now += 44
+                    elif play == 'slow':
+                        clock.now += late
                     return super().read1(amount)
             return Body(url, data)
 
-    def attempt(self, plays):
+    def attempt(self, plays, data=None):
+        data = self.DATA if data is None else data
         clock = self.Clock()
-        script = self.Script(clock, self.DATA, plays)
+        script = self.Script(clock, data, plays)
         pauses = []
+
+        def sleep(seconds):
+            pauses.append(seconds)
+            clock.now += seconds
         SCRATCH.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=SCRATCH) as folder:
             cache = Path(folder)
             target = cache / 'debs' / 'way_1_amd64.deb'
-            proof = (len(self.DATA), sha(self.DATA))
+            proof = (len(data), sha(data))
+            started = clock.now
             with mock.patch.object(fetcher, 'OPENER', script), \
                     mock.patch.object(fetcher, 'time', types.SimpleNamespace(monotonic=clock.monotonic)), \
-                    mock.patch.object(toolroot, 'time', types.SimpleNamespace(sleep=pauses.append)), \
+                    mock.patch.object(toolroot, 'time', types.SimpleNamespace(sleep=sleep,
+                                                                              monotonic=clock.monotonic)), \
                     mock.patch('sys.stderr', io.StringIO()):
                 try:
                     result = toolroot.fetch_verified(self.URL, target, proof, cache)
                 except Exception as failure:  # noqa: BLE001 - the test reads what was raised
                     result = failure
+            elapsed = clock.now - started
             cached = target.read_bytes() if target.exists() else None
             leftovers = sorted(p.name for p in target.parent.iterdir() if p.name != target.name) \
                 if target.parent.exists() else []
-        return result, script.attempts, pauses, cached, leftovers
+        return result, script.attempts, pauses, cached, leftovers, elapsed
 
     def test_a_slow_body_is_tried_again_and_the_next_attempt_verified(self):
-        result, attempts, pauses, cached, leftovers = self.attempt(['slow', 'ok'])
+        result, attempts, pauses, cached, leftovers, _ = self.attempt(['slow', 'ok'])
         self.assertIs(result, True)
         self.assertEqual((attempts, pauses, cached, leftovers), (2, [2], self.DATA, []))
 
-    def test_slow_every_time_gives_up_after_four_attempts_with_nothing_cached(self):
-        result, attempts, pauses, cached, leftovers = self.attempt(['slow'] * 4)
+    def test_slow_every_time_gives_up_after_four_attempts_within_the_budget(self):
+        result, attempts, pauses, cached, leftovers, elapsed = self.attempt(['slow'] * 4)
         self.assertIsInstance(result, check.Refusal)
-        self.assertEqual(str(result), toolroot.SLOW_BODY)
+        self.assertTrue(str(result).startswith(toolroot.SLOW_BODY + ' (4 attempts in '), str(result))
         self.assertEqual((attempts, pauses, cached, leftovers), (4, [2, 5, 10], None, []))
+        self.assertLessEqual(elapsed, toolroot.retry_budget(len(self.DATA)))
+
+    def test_reads_blocking_near_the_socket_timeout_stay_within_the_budget(self):
+        # The review's case: a 1-byte file, two reads of 44 s per attempt (88 s against a 60 s
+        # limit). Four such attempts and the pauses take 369 s, past the budget of 347 s; the
+        # budget stops after the third, at 271 s.
+        data = b'x'
+        budget = toolroot.retry_budget(len(data))
+        self.assertGreater(4 * 88 + sum(toolroot.RETRY_PAUSES), budget)
+        result, attempts, pauses, cached, leftovers, elapsed = self.attempt(['drip'] * 4, data)
+        self.assertLessEqual(elapsed, budget)
+        self.assertIsInstance(result, check.Refusal)
+        self.assertEqual((attempts, pauses, cached, leftovers, elapsed), (3, [2, 5], None, [], 271))
+        self.assertIn('(3 attempts in 271 s; another could take 105 s more, past the budget of 347 s)',
+                      str(result))
+        self.assertTrue(str(result).startswith(toolroot.SLOW_BODY), str(result))
 
     def test_a_timed_out_connection_is_tried_again(self):
         for failure in (TimeoutError('timed out'), urllib.error.URLError(TimeoutError('timed out'))):
             with self.subTest(failure=type(failure).__name__):
-                result, attempts, pauses, cached, _ = self.attempt([failure, 'ok'])
+                result, attempts, pauses, cached, _, _ = self.attempt([failure, 'ok'])
                 self.assertIs(result, True)
                 self.assertEqual((attempts, pauses, cached), (2, [2], self.DATA))
 
     def test_a_transient_status_is_still_tried_again(self):
-        result, attempts, pauses, cached, _ = self.attempt([503, 429, 'ok'])
+        result, attempts, pauses, cached, _, _ = self.attempt([503, 429, 'ok'])
         self.assertIs(result, True)
         self.assertEqual((attempts, pauses, cached), (3, [2, 5], self.DATA))
 
@@ -7371,15 +7401,19 @@ class FetchRetryTest(unittest.TestCase):
                            (urllib.error.URLError('connection refused'), urllib.error.URLError),
                            (ConnectionResetError('reset'), ConnectionResetError)):
             with self.subTest(play=repr(play)):
-                result, attempts, pauses, cached, leftovers = self.attempt([play, 'ok'])
+                result, attempts, pauses, cached, leftovers, _ = self.attempt([play, 'ok'])
                 self.assertIsInstance(result, kind)
                 self.assertEqual((attempts, pauses, cached, leftovers), (1, [], None, []))
 
-    def test_the_bound_is_four_attempts_and_the_pauses_are_fixed(self):
+    def test_the_budget_is_the_fetchers_own_limit_and_timeout(self):
         self.assertEqual(toolroot.RETRY_PAUSES, (2, 5, 10))
         self.assertEqual(toolroot.SLOW_BODY, 'source response time')
+        self.assertEqual(toolroot.retry_budget(1), 4 * (60 + 1 / 262144) + 17 + 90)
         source = (ROOT / 'tools/fetch-debian-sources.py').read_text(encoding='utf-8')
         self.assertIn(f"'{toolroot.SLOW_BODY}'", source)
+        self.assertIn(f'deadline = time.monotonic() + {toolroot.FETCH_SETUP} + bound / '
+                      f'{toolroot.FETCH_RATE}\n', source)
+        self.assertIn(f'OPENER.open(req, timeout={toolroot.READ_TIMEOUT})', source)
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

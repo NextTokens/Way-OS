@@ -35,6 +35,10 @@ TRANSIENT_HTTP = {429, 500, 502, 503, 504}
 SLOW_BODY = 'source response time'
 # The pauses before the second, third and fourth attempt (fetch_verified).
 RETRY_PAUSES = (2, 5, 10)
+# The verified fetcher's limit for one attempt (tools/fetch-debian-sources.py fetch(): its deadline is
+# a minute of setup, then 256 KiB/s for the pinned size or the given limit) and its opener's socket
+# timeout. Not changed here: tests/way-tools/toolroot_test.py FetchRetryTest reads both in the source.
+FETCH_SETUP, FETCH_RATE, READ_TIMEOUT = 60, 262144, 45
 GUEST_SECTION = '[guest]'
 GUEST_DIR = 'guest'
 KERNEL_RUST_SECTION = '[kernel-rust]'
@@ -232,21 +236,54 @@ def transient(failure):
     return isinstance(failure, TimeoutError)
 
 
+def attempt_limit(bound):
+    """The fetcher's deadline for one attempt at a file of at most `bound` bytes, in seconds."""
+    return FETCH_SETUP + bound / FETCH_RATE
+
+
+def retry_budget(bound):
+    """The wall-clock budget of a whole fetch_verified call: every attempt's limit, the pauses, and
+    two socket read timeouts (one for the reads of earlier attempts that end past their deadlines,
+    one for the last attempt's own)."""
+    return (len(RETRY_PAUSES) + 1) * attempt_limit(bound) + sum(RETRY_PAUSES) + 2 * READ_TIMEOUT
+
+
 def fetch_verified(url, target, proof, cache, limit=None):
     """Call the single verified snapshot fetcher, at most four times, trying again only after a
-    transient failure (transient()). Each attempt is the whole verified fetch: the fetcher writes a
-    private temporary file and links it into the cache only when its size and digest match, so a
-    refused attempt leaves nothing behind. Bounded: four times the fetcher's own deadline for the
-    file, plus 17 s of pauses."""
+    transient failure (transient()) and only within an overall wall-clock budget (retry_budget()).
+
+    The worst case of one attempt is its limit (attempt_limit()) plus one socket read timeout: the
+    fetcher checks its deadline before and after each read, never during one, and a read that is
+    blocked when the deadline passes ends within READ_TIMEOUT. (The opening exchange, connect, TLS
+    and the header lines, each wait at most READ_TIMEOUT as well, and the deadline is checked when
+    it ends.) A retry starts only when that worst case, after its pause, still ends within the
+    budget, measured from the first attempt's start; otherwise the fetch is refused with the number
+    of attempts and the time they took. So the whole call ends within the budget: for a file of S
+    bytes 4 * (60 + S / 262144) + 17 + 90 seconds.
+
+    Each attempt is the whole verified fetch: the fetcher writes a private temporary file and links
+    it into the cache only when its size and digest match, so a refused attempt leaves nothing."""
+    started = time.monotonic()
     for attempt in range(len(RETRY_PAUSES) + 1):
         try:
             return fetcher.fetch(url, target, proof, cache, limit=limit)
         except (error.URLError, check.Refusal, TimeoutError) as failure:
-            if attempt == len(RETRY_PAUSES) or not transient(failure):
+            if not transient(failure):
                 raise
-            print(f'fetch-toolroot: attempt {attempt + 1} of {target.name} failed ({failure}); '
-                  f'trying again in {RETRY_PAUSES[attempt]} s', file=sys.stderr)
-            time.sleep(RETRY_PAUSES[attempt])
+            elapsed = time.monotonic() - started
+            bound = proof[0] if proof[0] is not None else limit
+            budget = retry_budget(bound)
+            tried = f'{attempt + 1} attempt{"s" if attempt else ""} in {elapsed:.0f} s'
+            if attempt == len(RETRY_PAUSES):
+                raise check.Refusal(f'{failure} ({tried}, the most it tries)') from failure
+            pause = RETRY_PAUSES[attempt]
+            worst = attempt_limit(bound) + READ_TIMEOUT
+            if elapsed + pause + worst > budget:
+                raise check.Refusal(f'{failure} ({tried}; another could take {worst:.0f} s more, '
+                                    f'past the budget of {budget:.0f} s)') from failure
+            print(f'fetch-toolroot: {target.name}: {failure} ({tried}); trying again in {pause} s',
+                  file=sys.stderr)
+            time.sleep(pause)
     raise AssertionError('unreachable')
 
 

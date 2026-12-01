@@ -332,7 +332,9 @@ def status_steps(made):
 def probe_steps(made):
     return dropin_steps('hang-probe.conf', '/etc/sysctl.d', PROBE, made)
 # What systemd shows with the drop-in (StatusUnitFormat=combined), as written to the console.
-STATUS_LINES = ('\x1b[0;1;37mWelcome to \x1b[0m\x1b[1mWayLinux 0.1\x1b[0m!\r\n'
+brand_values = walk.screens.brand.conf()
+BRAND_VERSION = f"{brand_values['NAME']} {brand_values['VERSION_ID']}"
+STATUS_LINES = (f'\x1b[0;1;37mWelcome to \x1b[0m\x1b[1m{BRAND_VERSION}\x1b[0m!\r\n'
                 '[\x1b[0;32m  OK  \x1b[0m] Started \x1b[0;1;39mway-w1-harmless.service\x1b[0m - Harmless unit.\r\n'
                 '[\x1b[0;32m  OK  \x1b[0m] Started serial-getty@ttyS0.service - Serial Getty on ttyS0.\r\n'
                 '         Stopping way-image-flush-at-stop.service - Test-only flush of the kernel log\'s rate '
@@ -526,7 +528,7 @@ def shutdown_status_cases():
                                 capture_output=True, text=True)
         check('shutdown status: the console judge finds no marker in systemd\'s status lines',
               judged.returncode == 0, judged.stdout + judged.stderr)
-        sample = 'WayLinux 0.1 waylinux ttyS0\n\nwaylinux login: '
+        sample = f'{BRAND_VERSION} waylinux ttyS0\n\nwaylinux login: '
         check('shutdown status: status lines add no fault to the serial brand check',
               walk.serial_brand_faults(STATUS_LINES + sample) == walk.serial_brand_faults(sample))
     finally:

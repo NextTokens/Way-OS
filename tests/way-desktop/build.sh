@@ -23,5 +23,5 @@ cp "$WL/tools/instance/payloads/way-desktop/"*.sh "$PAYLOAD/"
 cp "$WL/tools/instance/payloads/way-desktop/bases" "$WL/tools/instance/payloads/desktop/account.sh" \
     "$WL/tools/instance/payloads/desktop/wayland-only.sh" "$PAYLOAD/"
 cp "$WL/tools/instance/payloads/brand-overlay.sh" "$PAYLOAD/"
-LD_LIBRARY_PATH=$toolroot_py_libs toolroot_python --site "$WL/brand/brand.py" overlay "$PAYLOAD/brand"
+toolroot_python --site "$WL/brand/brand.py" overlay "$PAYLOAD/brand"
 printf '%s\n' "$PAYLOAD"

@@ -217,7 +217,7 @@ old_root_uuid=$(prlimit --core=1:1 -- sed -n 's/^root_uuid=\([0-9a-f-]\{36\}\)$/
 old_boot_uuid=-
 # The strict brand check, with the base's rules: only a pass is accepted.
 brand_status=0
-toolroot_python image/brand-check.py --base "$DIST" --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw" || brand_status=$?
+toolroot_python --site image/brand-check.py --base "$DIST" --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw" || brand_status=$?
 case "$DIST:$brand_status" in
 debian:0) ;;
 *) echo "way-image: the brand check exited $brand_status on the $DIST image" >&2; exit 1 ;;

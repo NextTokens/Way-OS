@@ -89,7 +89,7 @@ unset toolroot_cmdline toolroot_default_path toolroot_path \
     toolroot_readelf toolroot_readelf_lib toolroot_elf toolroot_exec \
     toolroot_line toolroot_rest \
     toolroot_py_ready toolroot_py_root toolroot_py_hphys toolroot_py_prefix \
-    toolroot_py_has_libc toolroot_py_has_py toolroot_py_pkg \
+    toolroot_py_has_libc toolroot_py_has_py toolroot_py_has_crypto toolroot_py_pkg \
     toolroot_py_bdir toolroot_py_libs toolroot_py_ddir toolroot_py_dir \
     toolroot_py_bin toolroot_py_loader toolroot_py_conf toolroot_py_modules \
     toolroot_py_engines toolroot_py_crypto_root toolroot_py_site toolroot_py_obj toolroot_py_list \
@@ -579,6 +579,19 @@ toolroot_python_site_prepare() {
     { [ "${toolroot_py_ready:-0}" = 1 ] && [ "${toolroot_py_root:-}" = "${WL_TOOLROOT_SELECTED:-}" ]; } ||
         toolroot_python_prepare || return 1
     [ "${toolroot_py_crypto_root:-}" != "$WL_TOOLROOT_SELECTED" ] || return 0
+    toolroot_py_has_crypto=0
+    while read -r toolroot_py_pkg _rest; do
+        [ "$toolroot_py_pkg" != python3-cryptography ] || toolroot_py_has_crypto=1
+    done < "$toolroot_py_hphys/MANIFEST"
+    if [ "$toolroot_py_has_crypto" != 1 ]; then
+        echo "the selected tool root $WL_TOOLROOT_SELECTED lacks python3-cryptography in host-run/MANIFEST: run sh tools/fetch-toolroot.sh" >&2
+        return 1
+    fi
+    toolroot_inside host-run/usr/lib/python3/dist-packages/cryptography/__init__.py "host-run python3-cryptography" || return 1
+    [ -f "$toolroot_real" ] || {
+        echo "the selected tool root $WL_TOOLROOT_SELECTED lacks host-run python3-cryptography: run sh tools/fetch-toolroot.sh" >&2
+        return 1
+    }
     toolroot_inside usr/lib/ssl/openssl.cnf "OpenSSL configuration" || return 1
     [ -f "$toolroot_real" ] || { echo "OpenSSL configuration $toolroot_real is not a regular file: refused" >&2; return 1; }
     toolroot_py_conf=$toolroot_real

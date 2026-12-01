@@ -23,6 +23,8 @@ def sibling(name):
 
 
 ROOT = Path(__file__).resolve().parents[2]
+ROOT_PYTHON = ('sh', '-c', 'WL=$1; shift; . "$WL/tools/toolroot-select.sh"; '
+               'toolroot_select && toolroot_python "$@"', 'toolroot-python', str(ROOT))
 # Refused first, before any folder is made, when the image is not there.
 medium = sibling('sbimage').medium(ROOT, 'way-auditquote Secure Boot guest')
 SCRATCH = Path(os.environ['WL_SECUREBOOT_SCRATCH'])
@@ -34,7 +36,7 @@ run = SCRATCH / ('run-' + secrets.token_hex(4))
 run.mkdir()
 raw = run / 'disk.raw'
 disk = run / 'disk.qcow2'
-subprocess.run([sys.executable, str(ROOT / 'image/reproducible.py'),
+subprocess.run([*ROOT_PYTHON, str(ROOT / 'image/reproducible.py'),
                 'convert-raw', str(medium), str(raw)], check=True)
 shim = run / 'shim.efi'
 copy_out(raw, '/EFI/BOOT/BOOTX64.EFI', shim)

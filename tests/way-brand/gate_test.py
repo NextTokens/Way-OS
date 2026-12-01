@@ -15,6 +15,7 @@ The scripts' blocks are cut out of the files and run in a POSIX shell with the b
 brand script replaced by a stand-in; no image, no guest.
 """
 from pathlib import Path
+import json
 import re
 import subprocess
 import sys
@@ -40,16 +41,16 @@ def verdict_block(path):
 def verdict_cases():
     # Each builder's verdict block, the brand check's call it must make, and the bases it builds.
     for script, call_prefix, dists in (
-            ('image/build.sh', 'toolroot_python image/brand-check.py --base "$DIST" ', ('debian',)),
-            ('services/agentic/image.sh', 'toolroot_python image/brand-check.py --base "$DIST" ', ('debian',)),
-            ('image/secureboot/build-debian.sh', 'toolroot_python image/brand-check.py --base debian ', ('debian',))):
+            ('image/build.sh', 'toolroot_python --site image/brand-check.py --base "$DIST" ', ('debian',)),
+            ('services/agentic/image.sh', 'toolroot_python --site image/brand-check.py --base "$DIST" ', ('debian',)),
+            ('image/secureboot/build-debian.sh', 'toolroot_python --site image/brand-check.py --base debian ', ('debian',))):
         block = verdict_block(ROOT / script)
         result(f'{script}: one verdict block (brand_status=0 to its esac)', block is not None, script)
         if block is None:
             continue
         call = block.splitlines()[1]
         result(f'{script}: the brand check runs with the base\'s rules', call.startswith(call_prefix), call)
-        stub = re.sub(r'^toolroot_python image/brand-check\.py .*\|\| brand_status=\$\?$',
+        stub = re.sub(r'^toolroot_python --site image/brand-check\.py .*\|\| brand_status=\$\?$',
                       'sh -c "exit $STUB_STATUS" || brand_status=$?', block, flags=re.M)
         if stub == block:
             raise SystemExit(f'gate test: the brand check call of {script} has changed its form')
@@ -70,7 +71,30 @@ def verdict_cases():
         text = (ROOT / script).read_text()
         block = verdict_block(ROOT / script) or ''
         result(f'{script}: one brand check call, no "NOT RUN" branch',
-               text.count('toolroot_python image/brand-check.py') == 1 and 'NOT RUN' not in block, script)
+               text.count('toolroot_python --site image/brand-check.py') == 1 and 'NOT RUN' not in block, script)
+
+
+def real_brand_reader_case():
+    """Run the builder's actual brand call on a bad disk, through the selected root."""
+    block = verdict_block(ROOT / 'image/build.sh')
+    if block is None:
+        result('image/build.sh: real brand call on a fixture', False, 'no verdict block')
+        return
+    with tempfile.TemporaryDirectory(prefix='brand-reader-', dir=ROOT / 'local/tmp') as work:
+        work = Path(work)
+        (work / 'canonical.raw').write_bytes(b'not a disk')
+        shell = ('set -eu\nWL=$1\nTMPDIR=$2\nDIST=debian\nexport TMPDIR\n'
+                 '. "$WL/env.sh"\n. "$WL/tools/toolroot-select.sh"\n'
+                 'toolroot_select && toolroot_python_prepare\ncd "$WL"\nbrand_status=0\n'
+                 + block.splitlines()[1] + '\nexit "$brand_status"\n')
+        done = subprocess.run(['sh', '-c', shell, 'brand-reader', str(ROOT), str(work)],
+                              capture_output=True, text=True)
+        verdict = json.loads((work / 'brand-check.json').read_text()) if (work / 'brand-check.json').exists() else {}
+        output = done.stdout + done.stderr
+        result('image/build.sh: real brand call imports its site packages and refuses a bad disk',
+               done.returncode == 1 and verdict.get('verdict') == 'fail'
+               and 'brand-check: FAIL (refused:' in output and 'Traceback' not in output,
+               output)
 
 
 def function(text, name):
@@ -125,6 +149,7 @@ def builder_cases():
 def main():
     (ROOT / 'local/tmp').mkdir(parents=True, exist_ok=True)
     verdict_cases()
+    real_brand_reader_case()
     builder_cases()
     print('gate test: ' + ('PASS' if not FAILED else f'FAIL ({len(FAILED)}: {", ".join(FAILED)})'))
     sys.exit(1 if FAILED else 0)

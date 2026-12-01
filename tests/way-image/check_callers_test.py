@@ -28,10 +28,15 @@ OPENSSL = re.compile(r'(?P<runner>\b(?:python3(?:\.\d+)?|toolroot_python(?:_core
 STDLIB_OPENSSL = {'tests/way-auditquote/secureboot.py', 'tests/way-auditquote/secureboot-replay.py'}
 MACHINE_CALL = re.compile(r'\bpython3(?:\.\d+)?\s+(?:-\S+\s+)*(?:"?\$[A-Za-z_]+/)?'
                           r'(?P<script>(?:image|services|tools|tests|brand)/[\w./-]+\.py)\b')
+PYTHON_CALL = re.compile(r'(?P<runner>\b(?:python3(?:\.\d+)?|toolroot_python(?:_core|_exec)?))\s+'
+                         r'(?P<site>--site\s+)?(?:-\S+\s+)*(?:"?\$[A-Za-z_]+/)?'
+                         r'(?P<script>(?:image|services|tools|tests|brand)/[\w./-]+\.py)\b')
 ENV_SOURCE = re.compile(r'^\s*\.\s+["\x27]?\$[A-Za-z_]+/env\.sh["\x27]?\s*$', re.M)
+HEREDOC = re.compile(r'\bpython3(?:\.\d+)?\b[^\n]*?<<["\x27]?(?P<tag>[A-Za-z_][\w]*)["\x27]?')
+SITE_IMPORTS = {'PIL', 'cryptography', 'OpenSSL', 'pefile', 'zstandard', 'virt', 'gi'}
+OPENSSL_IMPORTS = {'hashlib', 'ssl', 'cryptography', 'OpenSSL'}
 # These commands are text handed to a builder guest, whose Python and providers are Debian's own.
-GUEST_TEXT = {'tools/release/guest-issue.sh', 'tools/release/guest-release.sh',
-              'tests/way-release/quote.sh'}
+GUEST_TEXT = {'tools/release/guest-issue.sh', 'tools/release/guest-release.sh'}
 
 
 def calls(text):
@@ -58,34 +63,109 @@ def openssl_faults(text):
     return found
 
 
-def direct_openssl_scripts():
-    """Discover direct OpenSSL readers; new readers enter the guard without a ledger edit."""
+def python_sources():
     listed = subprocess.run(['git', 'ls-files', '-z', '*.py'], cwd=ROOT, capture_output=True, check=True).stdout
-    found = set()
-    for name in filter(None, listed.decode().split('\0')):
-        if not name.startswith(('image/', 'services/', 'tools/', 'tests/', 'brand/')):
-            continue
+    return {name: (ROOT / name).read_text(encoding='utf-8', errors='replace')
+            for name in filter(None, listed.decode().split('\0'))
+            if name.startswith(('image/', 'services/', 'tools/', 'tests/', 'brand/'))}
+
+
+def closure_flags(sources):
+    """(OpenSSL-backed, needs site) through every tracked local import, including cycles."""
+    names = {}
+    for path in sources:
+        names.setdefault(Path(path).stem, set()).add(path)
+    direct, edges = {}, {}
+    for path, source in sources.items():
         try:
-            tree = ast.parse((ROOT / name).read_text(), filename=name)
-        except (SyntaxError, UnicodeError):
-            found.add(name)  # A reader that cannot be classified is not safe on machine Python.
+            tree = ast.parse(source, filename=path)
+        except SyntaxError:
+            direct[path] = (True, True)  # An unclassifiable caller fails closed.
+            edges[path] = set()
             continue
+        imported = []
         for node in ast.walk(tree):
-            imports = ([alias.name for alias in node.names] if isinstance(node, ast.Import) else
-                       [node.module or ''] if isinstance(node, ast.ImportFrom) else [])
-            if any(module.split('.')[0] in {'hashlib', 'ssl', 'cryptography', 'OpenSSL', 'PIL'}
-                   for module in imports):
-                found.add(name)
-                break
-    return found
+            if isinstance(node, ast.Import):
+                imported.extend((alias.name, 0) for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                imported.append((node.module or '', node.level))
+        openssl = site = False
+        children = set()
+        for module, level in imported:
+            top = module.split('.')[0]
+            openssl |= top in OPENSSL_IMPORTS
+            site |= top in SITE_IMPORTS
+            if not top or top in SITE_IMPORTS or top in OPENSSL_IMPORTS:
+                continue
+            base = Path(path).parent
+            if level:
+                for _ in range(level - 1):
+                    base = base.parent
+            rel = module.replace('.', '/')
+            local = {str(base / (rel + '.py')), str(base / rel / '__init__.py')}
+            candidates = local.intersection(sources)
+            if not candidates and not level:
+                # sys.path.insert callers (preview-kernels -> signatures, brand-check -> brand)
+                # are resolved by a tracked module name when it is outside the script's folder.
+                candidates = {candidate for candidate in sources
+                              if candidate.endswith('/' + rel + '.py') or
+                              candidate.endswith('/' + rel + '/__init__.py')}
+                candidates.update(names.get(top, set()))
+            children.update(candidates)
+        direct[path], edges[path] = (openssl, site), children
+
+    flags = dict(direct)
+    while True:
+        updated = {path: (flags[path][0] or any(flags[child][0] for child in children),
+                          flags[path][1] or any(flags[child][1] for child in children))
+                   for path, children in edges.items()}
+        if updated == flags:
+            return flags
+        flags = updated
 
 
-def direct_faults(text, sensitive):
-    if not ENV_SOURCE.search(text):
-        return []
-    return [line.strip()[:160] for line in re.sub(r'\\\n', ' ', text).splitlines()
-            if not line.lstrip().startswith('#')
-            for match in MACHINE_CALL.finditer(line) if match['script'] in sensitive]
+def host_text(name, source):
+    """The quote step's stored guest commands are not executed by its host shell."""
+    if name == 'tests/way-release/quote.sh':
+        return re.sub(r"^cat > .*<<'STEPS'\n.*?^STEPS$", '', source, flags=re.M | re.S)
+    return source
+
+
+def closure_faults(name, source, sources, flags):
+    """Check host Python commands and inline code against their full import closure."""
+    text = host_text(name, source)
+    env = bool(ENV_SOURCE.search(text))
+    faults = []
+    joined = re.sub(r'\\\n', ' ', text)
+    for line in joined.splitlines():
+        if line.lstrip().startswith('#'):
+            continue
+        for match in PYTHON_CALL.finditer(line):
+            script = match['script']
+            if script not in flags:
+                continue
+            openssl, site = flags[script]
+            machine = match['runner'].startswith('python3')
+            pinned = 'tests/way-tools/py313.sh' in line
+            if machine and env and (openssl or site) and not pinned:
+                faults.append(f'machine Python after env.sh: {line.strip()[:160]}')
+            if not machine and site and not match['site']:
+                faults.append(f'toolroot_python without --site: {line.strip()[:160]}')
+    if env:
+        lines = text.splitlines()
+        for index, line in enumerate(lines):
+            match = HEREDOC.search(line)
+            if not match or line.lstrip().startswith('#') or 'tests/way-tools/py313.sh' in line:
+                continue
+            end = next((n for n in range(index + 1, len(lines)) if lines[n].strip() == match['tag']), None)
+            if end is None:
+                faults.append(f'unclosed machine Python heredoc: {line.strip()[:160]}')
+                continue
+            planted = dict(sources, **{'host-heredoc.py': '\n'.join(lines[index + 1:end])})
+            openssl, site = closure_flags(planted)['host-heredoc.py']
+            if openssl or site:
+                faults.append(f'machine Python heredoc after env.sh: {line.strip()[:160]}')
+    return faults
 
 
 def provider_probe(runner):
@@ -122,15 +202,16 @@ def main():
 
     listed = subprocess.run(['git', 'ls-files', '-z', '*.sh'], cwd=ROOT, capture_output=True, check=True).stdout
     found, counted = [], 0
-    sensitive = direct_openssl_scripts()
+    sources = python_sources()
+    flags = closure_flags(sources)
     for name in filter(None, listed.decode().split('\0')):
         text = (ROOT / name).read_text(encoding='utf-8', errors='replace')
         counted += sum(1 for _ in calls(text))
         found += [f'{name}: {fault}' for fault in faults(text)]
         if name not in GUEST_TEXT:
-            found += [f'{name}: OpenSSL reader on machine Python: {fault}' for fault in openssl_faults(text)]
-            found += [f'{name}: direct OpenSSL import after env.sh on machine Python: {fault}'
-                      for fault in direct_faults(text, sensitive)]
+            found += [f'{name}: OpenSSL reader on machine Python: {fault}'
+                      for fault in openssl_faults(host_text(name, text))]
+            found += [f'{name}: {fault}' for fault in closure_faults(name, text, sources, flags)]
     check(f'every tracked shell call of the two checks names its base ({counted} calls)', not found and counted >= 8,
           '; '.join(found) or f'only {counted} calls found')
     check('a brand check without --base is found',
@@ -152,10 +233,31 @@ def main():
                                  'toolroot_python_core --site tools/key-absent.py k d\n'
                                  'toolroot_python tests/way-auditquote/secureboot.py\n'
                                  'toolroot_python --site "$WL/tests/way-store/sign.py" "$T"\n'))
-    check('a newly discovered OpenSSL reader after env.sh is refused',
-          'tests/way-image/screens.py' in sensitive and
-          bool(direct_faults('. "$WL/env.sh"\npython3 tests/way-image/screens.py\n', sensitive)) and
-          not direct_faults('python3 tests/way-image/screens.py\n', sensitive))
+    planted = dict(sources, **{'tools/release/b.py': 'import signatures\n'})
+    planted_flags = closure_flags(planted)
+    check('a new local-import reader after env.sh is refused',
+          bool(closure_faults('tests/planted.sh', '. "$WL/env.sh"\npython3 tools/release/b.py\n',
+                              planted, planted_flags)))
+    check('resign-image inherits release.py site imports',
+          flags['tools/release/resign-image.py'][1] and
+          bool(closure_faults('tests/planted.sh',
+                              '. "$WL/env.sh"\npython3 tools/release/resign-image.py\n', sources, flags)))
+    check('a machine Python heredoc importing a local crypto module is refused',
+          bool(closure_faults('tests/planted.sh',
+                              '. "$WL/env.sh"\npython3 - <<PY\nimport signatures\nPY\n', sources, flags)))
+    check('a root Python without site packages is refused for the brand check',
+          flags['image/brand-check.py'][1] and
+          bool(closure_faults('tests/planted.sh',
+                              '. "$WL/env.sh"\ntoolroot_python image/brand-check.py --base debian x\n',
+                              sources, flags)) and
+          not closure_faults('tests/planted.sh',
+                             '. "$WL/env.sh"\ntoolroot_python --site image/brand-check.py --base debian x\n',
+                             sources, flags))
+    check('the quote host commands are checked while its stored guest commands are ignored',
+          'tests/way-tools/py313.sh python3 tests/way-release/quote.py' in
+          host_text('tests/way-release/quote.sh', (ROOT / 'tests/way-release/quote.sh').read_text()) and
+          'python3 tools/release/release.py' not in
+          host_text('tests/way-release/quote.sh', (ROOT / 'tests/way-release/quote.sh').read_text()))
     # The boot-name inventory treats a literal run.sh reference as a guest rerun;
     # this host test reads the brand harness only to check its library environment.
     brand_harness = (ROOT / 'tests' / 'way-brand' / ('run' + '.sh')).read_text()

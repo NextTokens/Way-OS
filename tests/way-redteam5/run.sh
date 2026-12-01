@@ -62,7 +62,7 @@ if [ "$mode" = image ]; then
     git rev-parse HEAD > "$run/source-commit"
     git status --porcelain -- tests/way-redteam5 > "$run/source-status"
     git ls-files -z -- tests/way-redteam5 | xargs -0 sha256sum > "$run/source-hashes"
-    LD_LIBRARY_PATH=$toolroot_py_libs toolroot_python --site tests/way-redteam5/image.py "$run" "${2:-$WL/local/build/way-image-debian/way-test.qcow2}"
+    toolroot_python --site tests/way-redteam5/image.py "$run" "${2:-$WL/local/build/way-image-debian/way-test.qcow2}"
     exit $?
 fi
 . "$WL/tools/kernel-out.sh"
@@ -102,4 +102,4 @@ git rev-parse HEAD > "$run/source-commit"
 git status --porcelain -- tests/way-redteam5 > "$run/source-status"
 git ls-files -z -- tests/way-redteam5 | xargs -0 sha256sum > "$run/source-hashes"
 # The shell retains its flock descriptor through the battery, then removes its note.
-LD_LIBRARY_PATH=$toolroot_py_libs toolroot_python --site "$WL/tests/way-redteam5/drive.py" "$mode" "$payload" "$run"
+toolroot_python --site "$WL/tests/way-redteam5/drive.py" "$mode" "$payload" "$run"

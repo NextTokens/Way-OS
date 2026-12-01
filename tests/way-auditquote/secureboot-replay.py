@@ -27,6 +27,8 @@ def sibling(name):
 
 
 ROOT = Path(__file__).resolve().parents[2]
+ROOT_PYTHON = ('sh', '-c', 'WL=$1; shift; . "$WL/tools/toolroot-select.sh"; '
+               'toolroot_select && toolroot_python "$@"', 'toolroot-python', str(ROOT))
 # Refused first, before any folder or disk is made, when the image is not there.
 medium = sibling('sbimage').medium(ROOT, 'way-auditquote Secure Boot replay')
 SCRATCH = Path(os.environ['WL_SECUREBOOT_SCRATCH'])
@@ -63,7 +65,7 @@ command('mkfs.ext4', '-q', '-F', '-L', 'way-audit-replay', state, '64M')
 vars_file = run / 'vars.fd'
 shutil.copyfile(SCRATCH / 'firmware/enrolled.fd', vars_file)
 shim = run / 'shim.efi'
-command(sys.executable, ROOT / 'image/reproducible.py', 'convert-raw', medium, raw)
+command(*ROOT_PYTHON, ROOT / 'image/reproducible.py', 'convert-raw', medium, raw)
 copy_out(raw, '/EFI/BOOT/BOOTX64.EFI', shim)
 # The loader and every UKI were signed in the builder guest by secureboot.sh (owner decision 10);
 # this image must carry the very loader that was signed there.
@@ -76,14 +78,14 @@ for mode, disk in [('source', source_disk)] + ([] if CONTROL else [('middle', mi
     # The command line of each is in its UKI: way.audit-replay=<control|source|middle>, and the
     # middle boot's permissive LSM list (secureboot.sh, ukis.tsv).
     signed = UKIS / ('replay-' + ('control' if CONTROL else mode) + '.efi')
-    command(sys.executable, ROOT / 'tools/product-kernel.py', '--uki', signed,
+    command(*ROOT_PYTHON, ROOT / 'tools/product-kernel.py', '--uki', signed,
             KERNEL / 'arch/x86/boot/bzImage', 'Secure Boot audit replay UKI ' + mode)
     copy_in(raw, signed_shim, '/EFI/BOOT/BOOTX64.EFI')
     copy_in(raw, signed, '/EFI/Linux/way.efi')
     command('qemu-img', 'convert', '-O', 'qcow2', raw, disk)
     raw.unlink()
     if mode == 'source' and not CONTROL:
-        command(sys.executable, ROOT / 'image/reproducible.py', 'convert-raw', medium, raw)
+        command(*ROOT_PYTHON, ROOT / 'image/reproducible.py', 'convert-raw', medium, raw)
 
 source_ok = 'WAY-AUDITQUOTE PASS Secure Boot source quoted and boot PCRs pinned'
 middle_ok = 'WAY-AUDITQUOTE PASS pinned Secure Boot measurements caught permissive replay'

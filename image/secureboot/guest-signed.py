@@ -100,7 +100,9 @@ def kernel_output(output, rows):
 
 def finished_uki(uki, kernel, name):
     """The finished UKI's one .linux section is byte for byte the checked kernel, which passes."""
-    done = subprocess.run([sys.executable, '-I', str(ROOT / 'tools/product-kernel.py'), '--uki', str(uki), str(kernel),
+    child = ['sh', '-c', 'WL=$1; shift; . "$WL/tools/toolroot-select.sh"; '
+             'toolroot_select && toolroot_python "$@"', 'toolroot-python', str(ROOT)]
+    done = subprocess.run([*child, str(ROOT / 'tools/product-kernel.py'), '--uki', str(uki), str(kernel),
                            f'finished Secure Boot UKI {name}'], capture_output=True, text=True, timeout=600)
     if done.returncode:
         raise SystemExit(f'guest-signed: FAIL the finished UKI {name} does not hold the checked kernel: '

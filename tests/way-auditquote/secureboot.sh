@@ -4,8 +4,6 @@
 set -eu
 WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/env.sh"
-. "$WL/tools/toolroot-select.sh"
-toolroot_select && toolroot_python_prepare || exit 1
 cd "$WL"
 # The Secure Boot image every boot of this suite starts from (image/secureboot/build-debian.sh
 # makes it): refused first, before a kernel, keys or a payload are made, with the line
@@ -15,6 +13,8 @@ medium=${WL_SECUREBOOT_OUT:-$WL/local/build/way-secureboot-debian}/way-test.qcow
     echo "way-auditquote Secure Boot: FAIL; the Secure Boot image $medium is missing: make it with ${WL_SECUREBOOT_OUT:+WL_SECUREBOOT_OUT=$WL_SECUREBOOT_OUT }sh image/secureboot/build-debian.sh" >&2
     exit 1
 }
+. "$WL/tools/toolroot-select.sh"
+toolroot_select && toolroot_python_prepare || exit 1
 export TMPDIR=${TMPDIR:-$WL/local/tmp/way-auditquote}
 export WL_SECUREBOOT_SCRATCH=${WL_SECUREBOOT_SCRATCH:-$TMPDIR/secureboot}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
@@ -59,7 +59,7 @@ cp "$WL/local/build/initramfs-$name.cpio.gz" "$stage/initramfs.cpio.gz"
 cp "$WL_KERNEL_OUT/arch/x86/boot/bzImage" "$stage/bzImage"
 cp "$WL_KERNEL_OUT/include/config/kernel.release" "$stage/kernel.release"
 toolroot_python image/reproducible.py convert-raw "$medium" "$stage/disk.raw"
-python3 - "$stage/disk.raw" "$stage/sign/shim.efi" <<'PY'
+toolroot_python - "$stage/disk.raw" "$stage/sign/shim.efi" <<'PY'
 import sys
 sys.path.insert(0, 'image/secureboot')
 from disk import copy_out

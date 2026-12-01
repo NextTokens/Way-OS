@@ -88,7 +88,7 @@ for variant in $builds; do
         "$work/way-ai-setup-test" "$work/$variant/modes"
     runtimes=
     [ "$san" = 0 ] || runtimes=$san_runtimes
-    WAY_ASK_SAN_RUNTIMES=$runtimes python3 "$root/tests/way-ask/serve_test.py" "$out/$product/bin" \
+    WAY_ASK_SAN_RUNTIMES=$runtimes toolroot_python "$root/tests/way-ask/serve_test.py" "$out/$product/bin" \
         "$work/way-ai-setup-test" "$work/way-ai-setup-client-test" "$work/$variant/serve"
     if ! make -C "$root/services" -f broker/Makefile way-ask "OUT_ROOT=$out" TEST_MOCK=1 SAN="$san" EXTRA_CFLAGS=-Werror \
         > "$work/$variant/build.log" 2>&1; then

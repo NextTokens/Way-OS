@@ -23,6 +23,8 @@
 set -eu
 WL=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); WL=${WL%?}; WL=${WL%?}
 . "$WL/env.sh"
+. "$WL/tools/toolroot-select.sh"
+toolroot_select && toolroot_python_prepare || exit 1
 S=${WL_LINKPOLICY_TEST_SCRATCH:-$WL/local/tmp/way-linkpolicy-test}
 KSRC=${WL_KERNEL_SRC:-$WL/linux}
 # Compilers, crafted files and checks run with a core limit of exactly 1 byte.
@@ -64,7 +66,7 @@ unjudged=$(sh tests/way-linkpolicy/unjudged.sh "$B" "$S/rows" | tr '\n' ' ')
 [ -z "$unjudged" ]; check $? "every program the recipes build has a row${unjudged:+ (not: $unjudged)}"
 [ "$rows" -eq 23 ]; check $? "the policy names the 23 compiled files of the inventory ($rows rows)"
 rc=0
-python3 -I tests/way-linkpolicy/cases.py "$S/cases" > "$S/cases.log" 2>&1 || rc=$?
+toolroot_python tests/way-linkpolicy/cases.py "$S/cases" > "$S/cases.log" 2>&1 || rc=$?
 grep -E '^(FAIL|note)' "$S/cases.log" || true
 check "$rc" "$(tail -n 1 "$S/cases.log")"
 rc=0

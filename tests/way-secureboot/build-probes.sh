@@ -86,7 +86,7 @@ if [ "${WL_INSTANCE_DIST:-debian}" = debian ]; then
     # The product's UKI, read from the image (its unsigned and wrong-key cases are made from it).
     medium=${WL_SECUREBOOT_OUT:-$WL/local/build/way-secureboot-debian}/way-test.qcow2
     toolroot_python image/reproducible.py convert-raw "$medium" "$stage/disk.raw"
-    python3 - "$stage/disk.raw" "$stage/product.efi" <<'PY'
+    toolroot_python - "$stage/disk.raw" "$stage/product.efi" <<'PY'
 import sys
 sys.path.insert(0, 'image/secureboot')
 from disk import copy_out

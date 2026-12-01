@@ -127,7 +127,7 @@ old_root_uuid=$(prlimit --core=1:1 -- sed -n 's/^root_uuid=\([0-9a-f-]\{36\}\)$/
 # The strict brand check with the Debian base's rules, as image/build.sh calls it: only a pass
 # builds the image ("not run", a failure or a refusal stops it; tests/way-brand/gate_test.py).
 brand_status=0
-toolroot_python image/brand-check.py --base debian --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw" || brand_status=$?
+toolroot_python --site image/brand-check.py --base debian --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw" || brand_status=$?
 case "$brand_status" in
 0) ;;
 *) echo "way-secureboot: the brand check exited $brand_status on the Debian image" >&2; exit 1 ;;

@@ -70,6 +70,7 @@ test -n "$vars_sha"
 # Negative control: damage a private copy of one image asset, never the download.
 mkdir "$work/tampered"
 cp "$release_dir/MANIFEST" "$release_dir/MANIFEST.sig" "$release_dir/$image_asset" "$work/tampered/"
+chmod u+w "$work/tampered/$image_asset"
 printf x >> "$work/tampered/$image_asset"
 if sh tools/preview/verify "$work/tampered/MANIFEST" "$signers" "$work/tampered-output.qcow2" > "$work/tamper.log" 2>&1; then
     echo 'ERROR: the altered asset verified' >&2

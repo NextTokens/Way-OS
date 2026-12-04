@@ -12,6 +12,7 @@ from pathlib import Path
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -58,6 +59,10 @@ def main():
             "-f", str(key), stdout=subprocess.DEVNULL)
         run("ssh-keygen", "-Y", "sign", "-f", str(key), "-n", "way-preview",
             str(manifest), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        image.chmod(0o444)  # Reader-in assets are read-only; cp preserves this mode.
+        signed_image = image.read_bytes()
+        signed_hash = sha256(signed_image).hexdigest()
+        signed_mode = stat.S_IMODE(image.stat().st_mode)
         fingerprint = subprocess.check_output(
             ["ssh-keygen", "-lf", str(key) + ".pub"], text=True
         ).split()[1]
@@ -67,11 +72,15 @@ def main():
         if len(blocks) != 2 or 'mkdir "$work/tpm"' not in blocks[0]:
             raise AssertionError("install and returning-boot recipes with a TPM boundary are required")
         host_only = blocks[0].split('mkdir "$work/tpm"', 1)[0]
+        chmod_line = 'chmod u+w "$work/tampered/$image_asset"\n'
+        cleanup_line = 'rm -r -- "$work/tampered"\n'
+        if host_only.count(chmod_line) != 1 or host_only.count(cleanup_line) != 1:
+            raise AssertionError("private tamper copy must be made writable, then removed")
         args = ["sh", "-s", "--", str(release), str(key) + ".pub", fingerprint]
-        environment = {**os.environ, "OVMF_CODE": str(variables)}
+        environment = {**os.environ, "LC_ALL": "C", "OVMF_CODE": str(variables)}
 
-        def play(arguments, env):
-            result = subprocess.run(arguments, input=host_only, text=True,
+        def play(arguments, env, script=host_only):
+            result = subprocess.run(arguments, input=script, text=True,
                                     capture_output=True, cwd=ROOT, env=env, check=False)
             match = re.search(r"^Keep this run folder: (.+)$", result.stdout, re.M)
             if match:
@@ -86,13 +95,41 @@ def main():
             raise AssertionError("wrong signing-key fingerprint did not stop the install")
         if vm_runs and (vm_runs[-1] / "medium.qcow2").exists():
             raise AssertionError("wrong fingerprint still copied the image")
+
+        # Removing the chmod must reproduce the reader's EACCES before verify.
+        without_chmod = play(args, environment, host_only.replace(chmod_line, "", 1))
+        denied_run = vm_runs[-1]
+        denied_copy = denied_run / "tampered" / image.name
+        if (without_chmod.returncode == 0 or "Permission denied" not in without_chmod.stderr
+                or (denied_run / "tamper.log").exists()
+                or not denied_copy.is_file() or denied_copy.read_bytes() != signed_image
+                or stat.S_IMODE(denied_copy.stat().st_mode) & stat.S_IWUSR):
+            raise AssertionError("removing private-copy chmod did not stop before verification")
+
+        # Retain only this fixture run's private copy to inspect the exact mutation.
+        retained = play(args, environment, host_only.replace(cleanup_line, ":\n", 1))
+        retained_run = vm_runs[-1]
+        tampered_copy = retained_run / "tampered" / image.name
+        expected_refusal = (f"verify: FAIL asset '{image.name}' has {len(signed_image) + 1} bytes; "
+                            f"the manifest says {len(signed_image)}")
+        if (retained.returncode or not tampered_copy.is_file()
+                or tampered_copy.read_bytes() != signed_image + b"x"
+                or expected_refusal not in (retained_run / "tamper.log").read_text()):
+            raise AssertionError("private 0444 copy was not changed by exactly one byte and refused")
+
         result = play(args, environment)
         if (result.returncode or "Tampered asset refused: PASS" not in result.stdout
                 or "Images are identical." not in result.stdout
-                or result.stdout.count(": OK") < 2):
+                or result.stdout.count(": OK") < 2
+                or expected_refusal not in (vm_runs[-1] / "tamper.log").read_text()
+                or (vm_runs[-1] / "tampered").exists()):
             raise AssertionError(result.stdout[-1000:] + "\n" + result.stderr[-1000:])
+        if (sha256(image.read_bytes()).hexdigest() != signed_hash
+                or stat.S_IMODE(image.stat().st_mode) != signed_mode):
+            raise AssertionError("the signed source image changed")
         print("preview VM host fixture: PASS (OVMF and fingerprint refusals, verified assets, "
-              "tamper refusal, copied digests, fresh disk and comparison; no boot)")
+              "0444 private-copy byte-count refusal and chmod negative control, "
+              "signed source intact, copied digests, fresh disk and comparison; no boot)")
     finally:
         shutil.rmtree(fixture)
         for vm_run in vm_runs:

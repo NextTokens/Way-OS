@@ -59,10 +59,14 @@ def main():
             "-f", str(key), stdout=subprocess.DEVNULL)
         run("ssh-keygen", "-Y", "sign", "-f", str(key), "-n", "way-preview",
             str(manifest), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        image.chmod(0o444)  # Reader-in assets are read-only; cp preserves this mode.
+        image.chmod(0o444)
+        variables.chmod(0o444)  # Reader-in assets are read-only; cp preserves this mode.
         signed_image = image.read_bytes()
         signed_hash = sha256(signed_image).hexdigest()
         signed_mode = stat.S_IMODE(image.stat().st_mode)
+        signed_vars = variables.read_bytes()
+        signed_vars_hash = sha256(signed_vars).hexdigest()
+        signed_vars_mode = stat.S_IMODE(variables.stat().st_mode)
         fingerprint = subprocess.check_output(
             ["ssh-keygen", "-lf", str(key) + ".pub"], text=True
         ).split()[1]
@@ -72,10 +76,16 @@ def main():
         if len(blocks) != 2 or 'mkdir "$work/tpm"' not in blocks[0]:
             raise AssertionError("install and returning-boot recipes with a TPM boundary are required")
         host_only = blocks[0].split('mkdir "$work/tpm"', 1)[0]
-        chmod_line = 'chmod u+w "$work/tampered/$image_asset"\n'
+        tamper_chmod = 'chmod u+w "$work/tampered/$image_asset"\n'
+        vars_chmod = 'chmod u+w "$work/vars.fd"\n'
+        vars_check = 'test -w "$work/vars.fd" || { echo \'Private vars copy is not writable\' >&2; exit 1; }\n'
         cleanup_line = 'rm -r -- "$work/tampered"\n'
-        if host_only.count(chmod_line) != 1 or host_only.count(cleanup_line) != 1:
-            raise AssertionError("private tamper copy must be made writable, then removed")
+        boot_scripts = re.findall(r"(?ms)^cat > \"\$work/boot\.sh\" <<'BOOT'\n(.*?)^BOOT$", blocks[0])
+        if (host_only.count(tamper_chmod) != 1 or host_only.count(vars_chmod) != 1
+                or host_only.count(vars_check) != 1 or host_only.count(cleanup_line) != 1
+                or len(boot_scripts) != 1 or boot_scripts[0].count(vars_check) != 1
+                or boot_scripts[0].index(vars_check) > boot_scripts[0].index('qemu-system-x86_64')):
+            raise AssertionError("private image and vars copies need writable preflight checks")
         args = ["sh", "-s", "--", str(release), str(key) + ".pub", fingerprint]
         environment = {**os.environ, "LC_ALL": "C", "OVMF_CODE": str(variables)}
 
@@ -97,7 +107,7 @@ def main():
             raise AssertionError("wrong fingerprint still copied the image")
 
         # Removing the chmod must reproduce the reader's EACCES before verify.
-        without_chmod = play(args, environment, host_only.replace(chmod_line, "", 1))
+        without_chmod = play(args, environment, host_only.replace(tamper_chmod, "", 1))
         denied_run = vm_runs[-1]
         denied_copy = denied_run / "tampered" / image.name
         if (without_chmod.returncode == 0 or "Permission denied" not in without_chmod.stderr
@@ -117,19 +127,53 @@ def main():
                 or expected_refusal not in (retained_run / "tamper.log").read_text()):
             raise AssertionError("private 0444 copy was not changed by exactly one byte and refused")
 
+        # Stop after the copied-byte SHA checks to inspect vars before its chmod.
+        before_vars = play(args, environment, host_only.split(vars_chmod, 1)[0])
+        before_run = vm_runs[-1]
+        before_copy = before_run / "vars.fd"
+        if (before_vars.returncode or not before_copy.is_file()
+                or sha256(before_copy.read_bytes()).hexdigest() != signed_vars_hash
+                or stat.S_IMODE(before_copy.stat().st_mode) & stat.S_IWUSR
+                or before_vars.stdout.count(": OK") < 2):
+            raise AssertionError("private vars did not match signed bytes in read-only mode")
+
+        # A later boot must refuse a vars copy that became read-only before QEMU.
+        (before_run / "installed.qcow2").touch()
+        boot_denied = subprocess.run(["sh", "-s", "--", str(before_run)],
+                                     input=boot_scripts[0], text=True, capture_output=True,
+                                     cwd=ROOT, env=environment, check=False)
+        if boot_denied.returncode == 0 or "Private vars copy is not writable" not in boot_denied.stderr:
+            raise AssertionError("boot preflight did not refuse read-only private vars")
+
+        without_vars_chmod = play(args, environment, host_only.replace(vars_chmod, "", 1))
+        denied_vars = vm_runs[-1] / "vars.fd"
+        if (without_vars_chmod.returncode == 0
+                or "Private vars copy is not writable" not in without_vars_chmod.stderr
+                or not denied_vars.is_file()
+                or (vm_runs[-1] / "installed.qcow2").exists()
+                or sha256(denied_vars.read_bytes()).hexdigest() != signed_vars_hash
+                or stat.S_IMODE(denied_vars.stat().st_mode) & stat.S_IWUSR):
+            raise AssertionError("removing private-vars chmod did not fail before disk creation")
+
         result = play(args, environment)
+        private_vars = vm_runs[-1] / "vars.fd"
         if (result.returncode or "Tampered asset refused: PASS" not in result.stdout
                 or "Images are identical." not in result.stdout
                 or result.stdout.count(": OK") < 2
                 or expected_refusal not in (vm_runs[-1] / "tamper.log").read_text()
-                or (vm_runs[-1] / "tampered").exists()):
+                or (vm_runs[-1] / "tampered").exists()
+                or not private_vars.is_file()
+                or sha256(private_vars.read_bytes()).hexdigest() != signed_vars_hash
+                or not stat.S_IMODE(private_vars.stat().st_mode) & stat.S_IWUSR):
             raise AssertionError(result.stdout[-1000:] + "\n" + result.stderr[-1000:])
         if (sha256(image.read_bytes()).hexdigest() != signed_hash
-                or stat.S_IMODE(image.stat().st_mode) != signed_mode):
-            raise AssertionError("the signed source image changed")
+                or stat.S_IMODE(image.stat().st_mode) != signed_mode
+                or sha256(variables.read_bytes()).hexdigest() != signed_vars_hash
+                or stat.S_IMODE(variables.stat().st_mode) != signed_vars_mode):
+            raise AssertionError("a signed source asset changed")
         print("preview VM host fixture: PASS (OVMF and fingerprint refusals, verified assets, "
-              "0444 private-copy byte-count refusal and chmod negative control, "
-              "signed source intact, copied digests, fresh disk and comparison; no boot)")
+              "0444 image and vars private-copy checks and chmod negative controls, "
+              "signed sources intact, copied digests, fresh disk and comparison; no boot)")
     finally:
         shutil.rmtree(fixture)
         for vm_run in vm_runs:

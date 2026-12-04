@@ -88,6 +88,8 @@ fi
 cp "$release_dir/$vars_asset" "$work/vars.fd"
 printf '%s  %s\n' "$image_sha" "$work/medium.qcow2" | sha256sum -c -
 printf '%s  %s\n' "$vars_sha" "$work/vars.fd" | sha256sum -c -
+chmod u+w "$work/vars.fd"
+test -w "$work/vars.fd" || { echo 'Private vars copy is not writable' >&2; exit 1; }
 qemu-img check "$work/medium.qcow2"
 qemu-img create -f qcow2 "$work/installed.qcow2" 12G
 qemu-img convert -n -O qcow2 "$work/medium.qcow2" "$work/installed.qcow2"
@@ -106,6 +108,7 @@ test -r "$code"
 test -w /dev/kvm
 test -f "$work/installed.qcow2"
 test -f "$work/vars.fd"
+test -w "$work/vars.fd" || { echo 'Private vars copy is not writable' >&2; exit 1; }
 test -d "$work/tpm"
 case "$network" in
     offline) nic=none ;;

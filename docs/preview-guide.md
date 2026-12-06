@@ -18,10 +18,15 @@ selected button) to choose and repeat a password for `wayuser` (12–128 printab
 ASCII characters, excluding spaces and colons). Explicitly choose **Yes** or
 **No** for "Enable AI questions when a provider is configured?", "Enable
 agent automation?", and "Add a second local user now?". None of these choices has a
-default. If you add a user, give an unused name and choose and repeat that
-user's password; the second user must change that initial password at first
-GDM login. Select **Finish setup**, wait for the screen to close, then log in
-to GDM as `wayuser` with the password you chose. No credentials ship in the
+default. If you add a user, choose an unused name of 1–32 characters. Start
+with a lowercase letter and use lowercase letters, digits, underscores or
+hyphens. Enter the second user's password twice using the same password rules.
+That user will choose a new password at first GDM login.
+
+Select **Finish setup**. Submitting clears the password fields. If the setup
+service refuses an answer, correct it and re-enter all the passwords, including
+their confirmations. Once setup succeeds, wait for the screen to close and log
+in to GDM as `wayuser` with the password you chose. No credentials ship in the
 image. The choices are stored in `/etc/way/setup`.
 
 On a small screen, scroll or use Tab to reach the later questions. The QEMU

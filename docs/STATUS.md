@@ -5,22 +5,25 @@ file says where the work stands.
 
 ## Toward the first release
 
-The stage in progress is **1 Alpha: a VM preview**, with stage 0 (public source) beside it. Nothing
-has been published and nothing has run on real hardware yet. The owner's decisions about
-publication, the preview and the base distribution are in `DECISIONS.md`.
+WayLinux is preparing an Alpha preview for virtual machines. Public release and
+physical-hardware testing are still ahead. See [project decisions](DECISIONS.md)
+for the publication plan and choice of base distribution.
 
-A fresh installation of the test-signed Debian preview completed keyboard setup and
-graphical login at 640 × 480. At the same size, both consent buttons were visible.
-Approval restarted the test service, denial preserved its invocation ID, and the
-live audit check verified 108 records with zero gaps. The complete stopped guest
-journal passed with 660 kernel records and zero missed records. An earlier boot
-recorded a display timeout that is still under investigation.
+A reader installed the test-signed Debian preview onto a blank 12 GiB virtual disk,
+verified the signed download and checked that an altered copy was refused. At
+640 × 480, the reader completed first-boot setup, logged in, enrolled a private
+phrase and saw the entire phrase again on the trusted attention screen. Both
+consent buttons were visible at that size. Approval restarted the harmless test
+service, and denial preserved its invocation ID. The live audit check verified
+109 records with zero gaps. The stopped guest journal contained 660 kernel
+records with zero missed records and passed the project's warning check.
 
-The separate trusted-attention screen clipped the phrase editor on that image. The
-reader enrolled a phrase with the keyboard and enlarged the display to confirm
-the entire phrase on recall. The revised editor fits 640 × 480 in the GTK tests.
-Validation of this latest change on a rebuilt image is in progress. See the
-[first-use guide](preview-guide.md) and [signed VM recipe](preview-vm.md).
+An earlier guest reported a graphics timeout at 351 seconds. The latest
+reader shut down at 250 seconds, so that observation remains open. A separate Debian build of the candidate graphics fix compiled
+with the baseline kernel configuration. Its matching image still needs a guest
+walk. Alpha acceptance also calls for a fresh reviewer to install the downloadable
+preview using only the published guide. [First-use guide](preview-guide.md) ·
+[Signed VM recipe](preview-vm.md).
 
 **The base distribution is Debian 13, the only one supported** (decision 10). The tree builds its images, its kernels
 (in the Debian builder guest) and its host tool root from Debian 13 and runs its suites on the

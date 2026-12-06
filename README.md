@@ -22,6 +22,10 @@ Software in the Public Interest, Inc.
 `waylinux`, and "WayLinux" in the brand, are a working name; the public name is not chosen yet
 (decision 13).
 
+WayLinux is independent of the *Debian* project and has no sponsorship or endorsement from it.
+Software in the Public Interest, Inc. owns the registered *Debian* trademark.
+[Debian trademark policy](https://www.debian.org/trademark)
+
 **What the move to *Debian* still needs: its final verification.** Two runs are pending: one
 integration run of every suite, walk and red-team battery on a recorded commit, and a
 demonstration of the default build, tests and boots of every supported variant in a clean

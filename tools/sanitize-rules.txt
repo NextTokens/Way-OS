@@ -101,3 +101,7 @@ run-name-ok | path:tools/sanitize-rules.txt | vm-way-probe-20260101 | - | this f
 run-name-ok | path:tools/sanitize-rules.txt | tmp.JxaZZWtp3D | - | this file names the fixture word in the rule that explains it at its one fixture path
 run-name-ok | path:tools/sanitize-rules.txt | 20261125-120000 | - | this file names the fixture word in the rule that explains it at its one fixture path
 run-name-ok | path:tools/sanitize-rules.txt | local/tmp/ship/shipped.qcow2.sha256 | - | this file names the fixture word in the rule that explains it at its one fixture path
+run-name-ok | path:kernel/series/0066-drm-vblank-timer-do-not-block-within-critical-section.patch | 20260914111129 | - | timestamp in a published Linux stable patch mailing-list message identifier
+run-name-ok | path:tools/sanitize-rules.txt | 20260914111129 | - | timestamp in a published Linux stable patch mailing-list message identifier
+run-name-ok | path:kernel/series/0066-drm-vblank-timer-do-not-block-within-critical-section.patch | 20261110084710 | - | timestamp in a published Linux stable patch mailing-list message identifier
+run-name-ok | path:tools/sanitize-rules.txt | 20261110084710 | - | timestamp in a published Linux stable patch mailing-list message identifier

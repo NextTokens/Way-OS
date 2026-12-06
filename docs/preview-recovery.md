@@ -95,7 +95,12 @@ and virtual size. Before copying boot data, the tool compares the virtual disk s
 GPT partition types, identifiers and extents, and the ext4 root filesystem UUID.
 The Debian builder derives these identifiers from the source revisions. The standard
 BIOS and Secure Boot images can have the same identifiers and different boot files.
-Use the signed manifest from the original installation to select the recovery image.
+If the installed root has a readable build record at `/etc/way/image-manifest`,
+the pristine image must contain the same record. Recovery stops before copying
+boot data if the records differ or the pristine record is unavailable. An older or
+damaged installed root can lack a readable record. In that case the tool reports
+that it could check only the layout and root UUID. Use the signed download
+manifest from the original installation to verify the exact recovery image.
 
 The tool also refuses links, devices, an existing output, a disk in use and a damaged
 primary GPT header or partition table. A checksum failure prevents it from checking

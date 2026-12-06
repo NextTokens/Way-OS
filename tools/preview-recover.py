@@ -3,7 +3,7 @@
 """Recover a preview VM's disk from outside the VM (docs/preview-recovery.md).
 
 Needs nothing from inside the broken VM: only its disk file, the pristine preview image of the
-same build, and qemu-img; save-home reads the root filesystem with this repository's own reader
+same build, and qemu-img. Both operations read root filesystem metadata with the repository's reader
 (tools/readback.py, Python only). Runs as an ordinary user; mounts nothing; never opens a device;
 writes only the new paths it is given. A disk that a running VM (or any
 other program) has open is refused before anything is read: qemu-img reports the image lock
@@ -11,11 +11,13 @@ QEMU holds on it, and that lock stays honoured while the tool reads (no --force-
 
   boot-chain BROKEN PRISTINE OUTPUT
       OUTPUT is BROKEN with its whole boot chain taken from PRISTINE: the BIOS boot code in the
-      first sector, the BIOS boot partition, the EFI system partition and the boot partition.
+      first 440 bytes, the BIOS boot partition, the EFI system partition and the boot partition.
       OUTPUT must end in .qcow2 or .raw; its contents use the named format.
       The root filesystem (accounts, setup choices, home folders, everything installed) is
       BROKEN's, untouched. Refused unless both disks have the same partition table and the same
-      root filesystem identity, i.e. PRISTINE is the image BROKEN was installed from.
+      root filesystem UUID. A readable installed build manifest must match the pristine manifest.
+      When the installed record is unavailable, check PRISTINE against the original signed
+      download manifest before recovery.
   save-home BROKEN DIRECTORY
       Copies /home and /etc/way/setup out of BROKEN's root filesystem into a new DIRECTORY,
       before the disk is replaced by a fresh installation: regular files and folders only (links,
@@ -120,6 +122,42 @@ def ext4_uuid(raw, offset):
     return uuid.UUID(bytes=block[0x68:0x78])
 
 
+def build_manifest(raw, offset):
+    """Read the installed build record without following links or traversing user data."""
+    path = '/etc/way/image-manifest'
+    try:
+        with readback.Reader(raw, offset) as image:
+            for directory in ('/etc', '/etc/way'):
+                kind = image.kind(directory)
+                if kind is None:
+                    return None, 'absent'
+                if kind != 'folder':
+                    return None, 'unreadable'
+            if image.kind(path) is None:
+                return None, 'absent'
+            content = image.read(path, 1024 * 1024)
+    except (readback.Refused, OSError):
+        return None, 'unreadable'
+    if not content:
+        return None, 'empty'
+    return content, 'present'
+
+
+def check_build_manifests(installed, pristine, offset):
+    actual, state = build_manifest(installed, offset)
+    if actual is None:
+        print(f'preview-recover: the installed build manifest is {state}. Only the disk layout '
+              'and root UUID could be matched. Verify the pristine image against the original '
+              'signed download manifest.', file=sys.stderr)
+        return
+    expected, state = build_manifest(pristine, offset)
+    if expected is None:
+        raise Refused(f'the pristine build manifest is {state}. Use the original verified image.')
+    if actual != expected:
+        raise Refused('the installed and pristine build manifests differ. '
+                      'Use the verified image for the same build and variant.')
+
+
 def copy_range(source, target, offset, length):
     with source.open('rb') as reader, target.open('r+b') as writer:
         reader.seek(offset)
@@ -157,6 +195,7 @@ def boot_chain(broken, pristine, output):
         if own is None or own != origin:
             raise Refused(f'root filesystem {own} is not the pristine image\'s ({origin}): '
                           'use the pristine image of the same build')
+        check_build_manifests(mine, theirs, offset)
         chain = [part for part in layout if part[0] in (ESP, XBOOTLDR, BIOS_BOOT)]
         if not any(part[0] == ESP for part in chain) or not any(part[0] == XBOOTLDR for part in chain):
             raise Refused('the disk has no EFI or no boot partition')

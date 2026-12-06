@@ -38,9 +38,7 @@ compare() {
     mkdir -p "$WL/local/tmp/way-reprobuild"
     TMPDIR=$WL/local/tmp/way-reprobuild python3 -B tests/way-reprobuild/packages.py "$first" "$second" ||
         fail 'the packages differ'
-    stage_dir=$(dirname -- "$stage" && echo .)
-    stage_dir=${stage_dir%?}; stage_dir=${stage_dir%?}
-    TMPDIR=$WL/local/tmp/way-reprobuild WL_IMAGE_SCRATCH=$stage_dir WL_REPRO_IMAGE=$first \
+    TMPDIR=$WL/local/tmp/way-reprobuild WL_REPRO_STAGE=$stage WL_REPRO_IMAGE=$first \
         sh tests/way-reprobuild/run.sh || fail 'the path scan of the first image'
     echo "two-builds: comparison PASS $a (cmp, qemu-img compare, packages, path scan; nothing excluded)"
 }

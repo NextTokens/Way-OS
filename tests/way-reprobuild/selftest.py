@@ -2140,6 +2140,34 @@ def two_builds_test(work):
         assert done.returncode == 2 and 'the same file given twice' in done.stderr and \
             'sha256' not in done.stdout, \
             f'two-builds.sh --compare with {what} given twice: {done.returncode} {done.stdout!r} {done.stderr!r}'
+    # Run the two stock shell entry points with small stand-ins for the image tools. A
+    # neighboring builder directory would pass an existence check but names the wrong stage.
+    copy = folder / 'project'
+    scripts = copy / 'tests/way-reprobuild'
+    tools = copy / 'tools'
+    scripts.mkdir(parents=True)
+    tools.mkdir()
+    for name in ('two-builds.sh', 'run.sh'):
+        shutil.copyfile(script.with_name(name), scripts / name)
+    (tools / 'toolroot-path.sh').write_text('export PATH="$WL/tools:$PATH"\n')
+    (tools / 'kernel-out.sh').write_text('kernel_out() { WL_KERNEL_OUT=$WL; }\n')
+    qemu = tools / 'qemu-img'
+    qemu.write_text('#!/bin/sh\nexit 0\n')
+    qemu.chmod(0o755)
+    for name in ('packages.py', 'selftest.py'):
+        (scripts / name).write_text('pass\n')
+    (scripts / 'check.py').write_text(
+        "import os, sys\nfrom pathlib import Path\n"
+        "assert Path(sys.argv[2]).samefile(os.environ['EXPECTED_STAGE'])\n")
+    payload = folder / 'payload with spaces'
+    payload.mkdir()
+    (folder / 'builder').mkdir()
+    second_image = folder / 'b.qcow2'
+    second_image.write_bytes(image.read_bytes())
+    done = subprocess.run(['sh', scripts / 'two-builds.sh', '--compare', image, second_image, payload],
+                          env=dict(os.environ, EXPECTED_STAGE=str(payload)),
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0 and 'two-builds: comparison PASS' in done.stdout, (done.stdout, done.stderr)
     text = script.read_text()
     start = text.index('compare() {')
     body = text[start:text.index('\n}\n', start)]

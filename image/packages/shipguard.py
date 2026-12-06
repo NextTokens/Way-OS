@@ -109,6 +109,7 @@ services.sh
 session-loop.sh
 shipguard_test.py
 shipped_qcow2_test.py
+source_inputs_test.py
 staging_python_test.py
 timer_set_test.py
 walk.py

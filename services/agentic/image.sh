@@ -31,6 +31,10 @@ export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 if [ "${WL_KERNEL_BUILDER:-guest}" != guest ]; then
     echo "services/agentic/image.sh: WL_KERNEL_BUILDER=$WL_KERNEL_BUILDER is refused: an image takes only a kernel built in the Debian builder guest" >&2; exit 2
 fi
+# Fail-closed source-input guard before toolroot selection, kernel builds, scratch creation or
+# locks: shipped bytes must match the recorded Git commits.
+. "$WL/image/source-inputs.sh"
+image_source_inputs_check "services/agentic/image.sh" "$WL" "$WL_KERNEL_SRC" || exit 1
 # The list of runtime files staged into the image (image/packages/check.py --agentic-members)
 # decides what the image carries, so it is read by the tool root's pinned Debian Python, never by
 # this machine's (docs/DECISIONS.md, decision 23; tools/toolroot-select.sh, toolroot_python:

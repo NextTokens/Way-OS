@@ -18,6 +18,10 @@ export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 if [ "${WL_KERNEL_BUILDER:-guest}" != guest ]; then
     echo "image/build.sh: WL_KERNEL_BUILDER=$WL_KERNEL_BUILDER is refused: an image on Debian takes only a kernel built in the Debian builder guest" >&2; exit 2
 fi
+# Fail-closed source-input guard before toolroot selection, kernel builds, output directories or
+# locks: the build record names Git commits, so every shipped input must be clean Git bytes.
+. "$WL/image/source-inputs.sh"
+image_source_inputs_check "image/build.sh" "$WL" "$WL_KERNEL_SRC" || exit 1
 # The two staged builder inputs that decide the image's bytes (the file systems' identities,
 # kernel/repro-ids, and their ext4 features, mke2fs.features) are made by the tool root's pinned
 # Debian Python, never by this machine's (docs/DECISIONS.md, decision 23): the selected root's
@@ -57,6 +61,7 @@ cp "$WL_KERNEL_OUT/arch/x86/boot/bzImage" "$PAYLOAD/kernel/"
 cp "$WL_KERNEL_OUT/.config" "$PAYLOAD/kernel/config"
 cp "$WL_KERNEL_OUT/System.map" "$PAYLOAD/kernel/"
 cp "$WL_KERNEL_OUT/include/config/kernel.release" "$PAYLOAD/kernel/"
+image_source_inputs_check --require-kernel-src "image/build.sh" "$WL" "$WL_KERNEL_SRC" || exit 1
 git -C "$WL_KERNEL_SRC" show -s --format=%ct HEAD > "$PAYLOAD/kernel/source-date-epoch"
 outer_commit=$(git rev-parse HEAD)
 kernel_commit=$(git -C "$WL_KERNEL_SRC" rev-parse HEAD)
@@ -119,7 +124,7 @@ printf 'WL_ARCHIVE_URL="%s"\nWL_ARCHIVE_SNAPSHOT="%s"\nWL_ARCHIVE_SUITES="%s"\nW
 # The desktop extension: its tracked files only (git ls-files), never the folder as it lies, which
 # may hold files of this machine; on Debian the staging check refuses any other member.
 (cd desktop && git ls-files -z extension | xargs -0 cp --parents -t "$PAYLOAD")
-cp -R image/guest "$PAYLOAD/"
+(cd image && git ls-files -z guest | xargs -0 cp --parents -t "$PAYLOAD")
 cp image/debian/THIRD-PARTY-NOTICES.tsv "$PAYLOAD/guest/"
 # The Debian base's own boot purge and APT pin (Debian's kernel and loader package names).
 cp image/debian/boot-purge.sh image/debian/way-boot.pref \

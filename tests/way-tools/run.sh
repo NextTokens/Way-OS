@@ -4105,6 +4105,12 @@ status=0
 PYTHONDONTWRITEBYTECODE=1 prlimit --core=1:1 python3 "$HERE/tests/way-image/shipped_qcow2_test.py" > "$SCRATCH/shipped-qcow2-test.out" 2>&1 || status=$?
 tail -n 1 "$SCRATCH/shipped-qcow2-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "no shipped qcow2 is written on the build machine on the Debian base (shipped_qcow2_test.py, exit status)"
+# Shipped image inputs must be clean committed Git bytes before any output or lock across
+# standard, Secure Boot and agentic builds (tests/way-image/source_inputs_test.py).
+status=0
+PYTHONDONTWRITEBYTECODE=1 prlimit --core=1:1 python3 -I -B "$HERE/tests/way-image/source_inputs_test.py" > "$SCRATCH/source-inputs-test.out" 2>&1 || status=$?
+tail -n 1 "$SCRATCH/source-inputs-test.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "image builders refuse dirty shipped inputs and allow clean detached checkouts (source_inputs_test.py, exit status)"
 # The builder guest's initial GPT re-read tolerates transient udev partition probes and
 # fails on a persistent opener or an unrelated ioctl error (stand-in blockdev, no guest).
 status=0

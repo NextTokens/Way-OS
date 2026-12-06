@@ -29,8 +29,6 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 . "$WL/tools/toolroot-path.sh"  # the tool root's qemu-img (and the rest of tools/toolroot-bin) by name
 cd "$WL"
-. "$WL/tools/toolroot-select.sh"
-toolroot_select && toolroot_python_prepare || exit 1
 export WL_INSTANCE_DIST=debian
 export WL_SECUREBOOT_SCRATCH=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot-debian}
 export TMPDIR=$WL_SECUREBOOT_SCRATCH PYTHONDONTWRITEBYTECODE=1
@@ -40,11 +38,17 @@ case "$WL_TOOLROOT" in /*) ;; *) WL_TOOLROOT=$WL/$WL_TOOLROOT ;; esac
 export PATH="$WL/tools/toolroot-bin:$PATH"
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
-mkdir -p "$TMPDIR"
 # A Secure Boot image on Debian takes only a guest-built kernel: another builder is refused here,
 # before any kernel is built or chosen (decision 10; tools/kernel-builder.sh).
 [ "${WL_KERNEL_BUILDER:-guest}" = guest ] || {
     echo "way-secureboot: WL_KERNEL_BUILDER=$WL_KERNEL_BUILDER is refused: the Debian Secure Boot image takes only a kernel built in the Debian builder guest" >&2; exit 2; }
+# Fail-closed source-input guard before toolroot selection, scratch creation, kernel builds,
+# key generation or locks: shipped bytes must match the recorded Git commits.
+. "$WL/image/source-inputs.sh"
+image_source_inputs_check "image/secureboot/build-debian.sh" "$WL" "$WL_KERNEL_SRC" || exit 1
+. "$WL/tools/toolroot-select.sh"
+toolroot_select && toolroot_python_prepare || exit 1
+mkdir -p "$TMPDIR"
 # The kernel, then the scratch's keys (made when incomplete): that order everywhere.
 . "$WL/tools/kernel-out.sh"
 kernel_out secureboot

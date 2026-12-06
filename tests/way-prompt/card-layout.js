@@ -3,6 +3,7 @@
 import Gtk from 'gi://Gtk?version=4.0';
 import GLib from 'gi://GLib';
 import Gdk from 'gi://Gdk?version=4.0';
+import Gsk from 'gi://Gsk?version=4.0';
 import Gio from 'gi://Gio';
 import System from 'system';
 
@@ -78,6 +79,31 @@ function readWhole(widget, scroll, win, name) {
             edge >= -1 && edge <= scroll.get_height() + 1, name + ' cannot be read: ' + JSON.stringify(now));
     }
 }
+// Read two rendered colors inside the actual button, including glyph interiors.
+function checkApprovalColors(win, button) {
+    const snapshot = new Gtk.Snapshot();
+    Gtk.WidgetPaintable.new(win).snapshot(snapshot, win.get_width(), win.get_height());
+    const renderer = Gsk.CairoRenderer.new();
+    renderer.realize(win.get_surface());
+    const texture = renderer.render_texture(snapshot.to_node(), null);
+    renderer.unrealize();
+    const pixbuf = Gdk.pixbuf_get_from_texture(texture);
+    const pixels = pixbuf.get_pixels();
+    const area = rect(button, win);
+    const counts = new Map();
+    for (let y = Math.ceil(area.y + 8); y < area.y + area.h - 8; y++) {
+        for (let x = Math.ceil(area.x + 8); x < area.x + area.w - 8; x++) {
+            const i = y * pixbuf.get_rowstride() + x * pixbuf.get_n_channels();
+            const rgb = (pixels[i] << 16) | (pixels[i + 1] << 8) | pixels[i + 2];
+            counts.set(rgb, (counts.get(rgb) ?? 0) + 1);
+        }
+    }
+    const [foreground, background] = button.get_sensitive() ? [0xffffff, 0x236b49] : [0xd0d4d7, 0x444b50];
+    check(counts.get(foreground) > 20 && counts.get(background) > 1000,
+        'Expected readable approval glyphs and a distinct ' + (button.get_sensitive() ? 'armed' : 'disabled') +
+        ' button fill; dominant colors ' + [...counts].sort((a,b) => b[1]-a[1]).slice(0,4)
+            .map(([rgb,n]) => rgb.toString(16) + '=' + n).join(', '));
+}
 function* exercise() {
     const win = Gtk.Window.get_toplevels().get_item(0);
     const all = [...widgets(win)];
@@ -90,6 +116,7 @@ function* exercise() {
     print('card-layout: ' + width + '×' + height + ' allocated ' + win.get_width() + '×' +
         win.get_height() + '; DENY ' + JSON.stringify(refusal) + '; APPROVE ' + JSON.stringify(target));
     check(win.get_width() === width && win.get_height() === height, 'Window exceeds requested size');
+    if (width === 640 && (mode === 'normal' || mode === 'closed')) checkApprovalColors(win, approve);
     const scroll = all.find(x => x instanceof Gtk.ScrolledWindow);
     const indicator = label('Your private phrase: ' + phrase);
     const hint = label(mode === 'simple' ? 'Click APPROVE to consent.' : 'then click APPROVE.');

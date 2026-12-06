@@ -136,10 +136,50 @@ both staging manifests, all 812 installed package versions, all 23 guest-built
 program digests, the initial rate-accounting file (`rates.v1`) and both
 basename-only `SHA256SUMS` files matched identically. Each disk and its
 checksum file also passed `sha256sum --strict --check` after relocation into a
-separate directory. This was a package-only engineering pair with zero product
-boots and does not by itself establish release readiness; separate build-path
-scanning, release signing and full release-candidate verification remain open.
+separate directory. This package-only engineering pair ran zero product boots and
+does not establish release readiness.
 [Corrected agentic source](https://github.com/NextTokens/Way-OS/tree/eeb7bd84fa283ac47fa7fada5c81c7f101bc88ac)
+
+An offline native host build-path scan (`tests/way-reprobuild/check.py`) passed
+on the reproduced `eeb7bd84` Debian BIOS/GRUB agentic `qcow2` disk
+(`1,826,422,784` bytes, 12 GiB virtual size), the shared `98a11927` standard
+kernel output (`bzImage`, `vmlinux`, embedded `IKCONFIG` and 14 unsigned
+modules) and the verified 266-file Debian guest-build stage. The official
+checker reported `kernel_images=2`, `modules=14`, `staged_elf=0`, `image=1`,
+`expanded=2` (`initrd.img-7.3.4-way+` and `vmlinuz-7.3.4-way+`),
+`installed_kernels=1`, `uki_kernels=0` and `reader_min_margin_s=178.5`. Both
+builders' stages were byte-identical and passed `image/packages/check.py
+--payload` with zero standalone staged ELF binaries because all 23 tracked
+programs compile inside the Debian builder guest.
+
+A supplemental native scan checked genuine host identity, workspace paths, both
+A and B builder checkout, home, scratch, output and boot-identity strings, and
+shared kernel-compiler paths across all 16 kernel files, embedded `IKCONFIG`,
+all 266 staged files, the 12 GiB virtual disk, both expanded boot artifacts and
+all 23 installed guest-built ELF binaries extracted individually by inode
+(`agentd`, `wayconsent`, `wayagent`, `wayagent-cli`, `way-session`,
+`way-launch`, `way-quota-record`, `way-auditlog`, `pam_way_rights.so`,
+`way-prompt`, `way-prompt-failure`, `no-xwayland.so`, `way-sak-listener`,
+`way-phrase`, `way-firstboot`, `way-ai-setup`, `way-ai-setup-client`,
+`way-audit-verify`, `wayllm-broker`, `way-askd`, `ai`, `way-agentic` and
+`console-drain`). Zero host, workspace, kernel-compiler or A/B builder
+identifiers appeared anywhere.
+
+The supplemental audit also probed five fixed in-guest factory paths and exited
+non-zero with six matches across two fixed guest strings. The literal
+`/way/payload` appeared once in `/usr/lib/way-agentic/way-agentic` and at the
+matching raw disk offset, matching the tracked image-provisioning check for
+`/way/payload/agentic.manifest` in `services/agentic/main.rs`. All other 22
+guest-built ELF binaries had zero hits across all patterns. The fixed guest
+kernel build path `/var/tmp/way-kbuild` appeared in DWARF debug sections of the
+shared `98a11927` Rust kernel objects (`vmlinux`, `way_engine.ko`,
+`way_decide.ko` and the installed copies of those two modules on disk), with
+zero hits in `bzImage`, `/boot/vmlinuz-7.3.4-way+`, the 12 C modules or any of
+the 23 user-space ELF binaries. Zero hits occurred for
+`/var/tmp/way-guest-build`, `/var/tmp/way-target` or `/way/results`. Attribution
+and any kernel-build prefix-mapping repair for `/var/tmp/way-kbuild`, fresh
+recompilation, cross-host builds, product boot testing, release signing and full
+release-candidate verification remain open.
 
 The source companion tools now support `form split` preview packages alongside
 standalone `form qcow2` packages. `tools/check-sources.py` parses `WAYPREVIEW01`

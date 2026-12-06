@@ -7,11 +7,13 @@ Secure Boot keys and from the eventual release keys**; GitHub Releases is prefer
 while the packaged image fits its asset limit and suits the testers, and the packaged
 size is measured, not assumed.
 
-The tools are `tools/preview/package`, `tools/preview/sign` and `tools/preview/verify`,
-and the host cases that prove them are `tests/way-tools/preview.sh`, run by
-`tests/way-tools/run.sh`. Nothing here touches the network, a guest or the hosting
-machine, and no real key exists yet: the tests prove the tools and the procedure with
-throwaway keys made in scratch at test time and deleted after.
+The Debian builder guest packages the disk and enrolled firmware variables with
+`tools/preview/package`.
+The custodian signs the resulting manifest on their own machine. A reader can
+verify the download offline with `tools/preview/verify` and check a matching
+source companion with `tools/preview/verify-sources`. The host tests in
+`tests/way-tools/preview.sh` exercise the signing procedure with disposable keys. The first holder-authorized
+preview download and signing fingerprints are pending.
 
 ## What this key is, and what it never is
 
@@ -24,15 +26,15 @@ different people.
 The separation does not rest on procedure alone:
 
 - **Different formats and trust domains.** A preview key is an OpenSSH ed25519 key
-  whose signature lives in `MANIFEST.sig` under the fixed namespace `way-preview`. A
+  whose detached signature uses the fixed namespace `way-preview`. The image
+  signature is `MANIFEST.sig` and the source signature is `SOURCES-MANIFEST.sig`. A
   Secure Boot or release signature is X.509/PKCS#7 (Authenticode, module signatures,
   the manifest gate of `tools/release/`). Neither side's verifier reads the other's
   format: firmware, the kernel's module check and the release gate accept nothing an
   OpenSSH key can produce, and `tools/preview/verify` accepts nothing they produce.
-- **Different tools and directories.** `tools/preview/` and `tools/release/` share no
-  code, read no common key store, and are run by different roles. `sign` additionally
-  refuses every input that is not a preview `MANIFEST`, so a download key cannot be
-  used to sign boot material or release artifacts even by mistake.
+- **Signing tools.** `tools/preview/sign` accepts the image and source manifest
+  formats, identified by `WAYPREVIEW01` and `WAYSOURCES01`. The boot and release
+  signers use their own keys and signing procedures.
 - **Different holders.** The custodian and the backup holder hold no release key, and
   the release-key holders hold no download key. A key compromise on either side
   reaches nothing of the other.
@@ -83,7 +85,8 @@ for itself, so the tester's language settings change nothing.
 
 ## The packaged form and the manifest
 
-The default form is the measured one. A release test image of 3,410,296,832 bytes as
+The default form is a standalone qcow2 with compressed clusters. An earlier-base
+release test image of 3,410,296,832 bytes as
 an uncompressed qcow2 packs to **1,387,331,584 bytes** as a qcow2 with zstd-compressed
 clusters (`qemu-img convert -c -o compression_type=zstd`), and that file **boots as it
 is**: QEMU reads compressed clusters transparently, so the tester downloads one image
@@ -111,8 +114,9 @@ breaks under it, nor a signal — so the last line is always the verdict.
   SHA-256 of the image the tester must end up with. This manifest covers the
   `image` and `vars` groups. The [source bundle](#verify-the-matching-source-bundle)
   has its own signed manifest bound to this image manifest.
-- **`sh tools/preview/sign MANIFEST KEY`** writes `MANIFEST.sig`, a detached OpenSSH
-  signature under the namespace `way-preview`, and nothing else. The key comes by path
+- **`sh tools/preview/sign MANIFEST KEY`** writes a detached OpenSSH signature
+  beside the supplied image or source manifest, with the suffix `.sig` and the
+  namespace `way-preview`. The key comes by path
   at run time and must lie **outside the repository**: the repository is public and a
   private key never lives where it could be committed. `sign` decides this on physical
   paths (every symbolic link resolved, on the key's side and the repository's), for
@@ -216,6 +220,8 @@ channel.
    passphrase at the prompt (it is asked on the terminal). `sign` shows what
    `ssh-keygen` reports as one line, then its verdict: the last line must be
    `sign: PASS`; `MANIFEST.sig` is the only new file.
+   For a source companion, use the same signing tool on `SOURCES-MANIFEST`.
+   It writes `SOURCES-MANIFEST.sig` beside that manifest.
 5. Verify once as a tester would, against the published signers file:
    `sh tools/preview/verify OUTDIR/MANIFEST download-key/preview-signers`, and in the
    split form name an output path **outside** `OUTDIR`
@@ -263,12 +269,12 @@ record checked afterwards.
 The split fallback (if an image asset would ever reach the gate) adds
 `way-preview-<version>.qcow2.zst.part001`… instead of the single image asset, and the
 release text says so. GitHub's limit is 2 GiB **per asset**; the packaging gate keeps
-every asset at or below 1.9 GiB, and the measured image (1.29 GiB) fits one asset
-with margin. The release text carries: the version and what it is (a preview,
-labelled as one that is not to be relied on); the fingerprints of both keys and which
-one signed; the verify commands; what a tester needs to boot it (a KVM machine, the
-virtual machine recipe); where the guide and the security policy are; and the plain
-statement of the preview's update story. Nothing in the release text overrides the
+every image or firmware asset at or below 1.9 GiB. In a Debian 13 test packet,
+the bootable qcow2 was 733,675,520 bytes, the enrolled variables were 540,672
+bytes and the largest signed source asset was 2,008,719,360 bytes. Measure the
+actual assets for each release. Include the preview version, its testing limits,
+both fingerprints and which key signed, the verification commands, the KVM recipe,
+the guide and security policy, and the preview's update policy in the release text. Nothing in the release text overrides the
 manifest — sizes and hashes live there, under the signature.
 
 > **Update and recovery contract:** This preview has no in-place update or
@@ -297,7 +303,9 @@ This check needs Python 3, Git, zstd and the checkout's pinned `qemu-img`.
 The [recovery prerequisites](preview-recovery.md#what-you-need) explain how to
 prepare the tool root offline. Keep room in `TMPDIR` for a source asset of
 up to 1.9 GiB and in the checkout's `local/tmp` for disk inspection.
-A full match prints `verify-sources: PASS` and exits 0. An asset-only check
+The full disk check currently accepts only an image manifest with `form qcow2`.
+The image verifier can still reassemble and check a split download.
+A full source match prints `verify-sources: PASS` and exits 0. An asset-only check
 with `--only`, or a check without `--disk`, gives at most `PARTIAL` (exit 2).
 
 ## Rotation, loss and exposure

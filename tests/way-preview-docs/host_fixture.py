@@ -59,8 +59,8 @@ def main():
             "-f", str(key), stdout=subprocess.DEVNULL)
         run("ssh-keygen", "-Y", "sign", "-f", str(key), "-n", "way-preview",
             str(manifest), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        image.chmod(0o444)
-        variables.chmod(0o444)  # Reader-in assets are read-only; cp preserves this mode.
+        for item in (manifest, release / "MANIFEST.sig", image, variables):
+            item.chmod(0o444)  # Reader-in files are read-only; cp preserves this mode.
         signed_image = image.read_bytes()
         signed_hash = sha256(signed_image).hexdigest()
         signed_mode = stat.S_IMODE(image.stat().st_mode)
@@ -79,7 +79,7 @@ def main():
         tamper_chmod = 'chmod u+w "$work/tampered/$image_asset"\n'
         vars_chmod = 'chmod u+w "$work/vars.fd"\n'
         vars_check = 'test -w "$work/vars.fd" || { echo \'Private vars copy is not writable\' >&2; exit 1; }\n'
-        cleanup_line = 'rm -r -- "$work/tampered"\n'
+        cleanup_line = 'rm -rf -- "$work/tampered"\n'
         boot_scripts = re.findall(r"(?ms)^cat > \"\$work/boot\.sh\" <<'BOOT'\n(.*?)^BOOT$", blocks[0])
         if (host_only.count(tamper_chmod) != 1 or host_only.count(vars_chmod) != 1
                 or host_only.count(vars_check) != 1 or host_only.count(cleanup_line) != 1
@@ -127,6 +127,26 @@ def main():
                 or expected_refusal not in (retained_run / "tamper.log").read_text()):
             raise AssertionError("private 0444 copy was not changed by exactly one byte and refused")
 
+        # A tester runs the saved recipe with a terminal as stdin. Exercise the
+        # recipe's actual cleanup on the retained one-byte mutation; a default
+        # answer to any unexpected prompt for a read-only file declines removal.
+        for name in ("MANIFEST", "MANIFEST.sig"):
+            private = retained_run / "tampered" / name
+            if private.stat().st_mode & 0o222 or private.read_bytes() != (release / name).read_bytes():
+                raise AssertionError(f"expected a read-only private copy of {name}")
+        master, terminal = os.openpty()
+        try:
+            os.write(master, b"\n\n")
+            cleanup = subprocess.run(["sh", "-c", "exec " + cleanup_line],
+                                     stdin=terminal, text=True, capture_output=True,
+                                     env={**environment, "work": str(retained_run)}, timeout=10)
+        finally:
+            os.close(master)
+            os.close(terminal)
+        if cleanup.returncode or cleanup.stderr or (retained_run / "tampered").exists():
+            raise AssertionError("terminal cleanup of the read-only manifest copies failed: "
+                                 + cleanup.stderr.strip())
+
         # Stop after the copied-byte SHA checks to inspect vars before its chmod.
         before_vars = play(args, environment, host_only.split(vars_chmod, 1)[0])
         before_run = vm_runs[-1]
@@ -173,7 +193,8 @@ def main():
             raise AssertionError("a signed source asset changed")
         print("preview VM host fixture: PASS (OVMF and fingerprint refusals, verified assets, "
               "0444 image and vars private-copy checks and chmod negative controls, "
-              "signed sources intact, copied digests, fresh disk and comparison; no boot)")
+              "terminal cleanup of read-only manifests, signed sources intact, copied digests, "
+              "fresh disk and comparison; no boot)")
     finally:
         shutil.rmtree(fixture)
         for vm_run in vm_runs:

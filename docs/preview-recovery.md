@@ -33,8 +33,14 @@ release. Debian's update timers remain disabled.
   (12 GiB each for today's image, sparse where the file system allows) in a temporary folder
   next to the output, plus the output qcow2 itself; `save-home` makes one raw copy next to
   its folder, plus the copied files.
-- `qemu-img`, run as an ordinary user. Nothing is mounted, no device is opened and nothing
-  inside the broken VM is run or needed.
+- The repository's pinned Debian tool root at `local/toolroot-debian`, including its
+  `qemu-img` wrapper, run as an ordinary user. In an offline reader environment,
+  provide the verified pinned Debian package and index cache separately, copy it to
+  `local/downloads/debian-toolroot` in the reader's checkout, and run
+  `sh tools/fetch-toolroot.sh --offline` there before starting recovery. Build the
+  root in that checkout; an assembled root copied from another path will fail its
+  location check. Nothing is mounted, no device is opened and nothing inside the
+  broken VM is run or needed.
 - This repository's `tools/preview-recover.py` and the reader it uses for level 3,
   `tools/readback.py` with `tools/release/ext4.py` (Python 3, no other module), or the plain
   commands they stand for, given under each level.

@@ -83,6 +83,14 @@ A gate is passed when it was run and its verdict line says so; a claim is not a 
    the area (they are listed, with what each needs, in `.github/workflows/host.yml` and in
    `README.md`). Hosted CI will run them on every push and pull request once decision 23
    activates the workflow; until then they are run by hand.
+   For changes to either graphical presenter, run the following from the checkout
+   with GJS, GTK 4 and `gtk4-broadwayd` installed. They open a private display to
+   check the controls at small and ordinary window sizes.
+
+   ```sh
+   sh tests/way-image/firstboot-layout.sh
+   sh tests/way-prompt/card-layout.sh
+   ```
 2. **The guest suites of the area the change touches**: the `tests/way-<area>/run.sh` of each
    area (for example `tests/way-consent/`, `tests/way-audit/`, `tests/way-image/`). They need
    a machine with KVM; see `README.md`. Every guest boot is judged by `tools/judge-boot.sh`,

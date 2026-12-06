@@ -6,33 +6,37 @@ host. The preview is replaceable and its keys are for testing. Start with the
 verify `MANIFEST.sig` and every asset, confirm the tampered-copy check fails,
 install the verified image onto a fresh 12 GiB virtual disk, and boot that disk
 with the verified enrolled OVMF variables and software TPM. Keep the original
-download unchanged for [recovery](preview-recovery.md).
+download unchanged for [recovery](preview-recovery.md). For a packet with
+source assets, [verify the matching source bundle](preview-signing.md#verify-the-matching-source-bundle)
+against the packaged disk.
 
 ## First boot and login
 
 The VM's display shows the first-boot setup screen before login. Use the
 keyboard (Tab moves to the next field, Shift+Tab back, and Space presses the
-selected button) to choose and repeat a password for `wayuser` (12-128 printable
-characters, without spaces or colons). Explicitly choose **Yes** or **No** for
-"Enable AI questions when a provider is configured?", "Enable agent
-automation?", and "Add a second local user now?". None of these choices has a
+selected button) to choose and repeat a password for `wayuser` (12–128 printable
+ASCII characters, excluding spaces and colons). Explicitly choose **Yes** or
+**No** for "Enable AI questions when a provider is configured?", "Enable
+agent automation?", and "Add a second local user now?". None of these choices has a
 default. If you add a user, give an unused name and choose and repeat that
 user's password; the second user must change that initial password at first
 GDM login. Select **Finish setup**, wait for the screen to close, then log in
 to GDM as `wayuser` with the password you chose. No credentials ship in the
 image. The choices are stored in `/etc/way/setup`.
 
-The QEMU terminal also asks the same questions over the serial console while
-the setup screen is open. Use it if the screen cannot start or you cannot use
-the display; answer `yes` or `no` at each choice. Whichever frontend supplies
-the first complete, valid set of answers completes setup. During setup,
-**Ctrl+Alt+F10** on the VM's virtio keyboard returns to the setup screen.
+On a small screen, scroll or use Tab to reach the later questions. The QEMU
+terminal also asks the same questions over the serial console while the setup
+screen is open. If any of the three choices or **Finish setup** are still out
+of view, or the screen cannot start, use the terminal and answer `yes` or `no`
+at each choice. Setup uses the first complete, valid set of answers from
+either place. During setup, **Ctrl+Alt+F10** on the VM's virtio keyboard
+returns to the setup screen.
 If setup is interrupted, login and the Way services remain gated; recovery
 removes only accounts that this setup made and can identify, or refuses
 startup. See [First boot refused](preview-recovery.md#first-boot-refused).
-The keyboard-only screen walk has been shown on the standard image with the
-VM recipe's devices; it has not yet been shown on the signed Secure Boot
-preview.
+On the test-signed Secure Boot preview, a reader used the virtio keyboard
+to enable AI questions and agent automation, skip the second account, and log
+in at GDM as `wayuser`.
 
 ## Ask, configure, and approve
 
@@ -55,10 +59,13 @@ see [Privacy](PRIVACY.md).
 For the trusted consent demonstration, first press **Ctrl+Alt+F10** on the
 VM's virtio keyboard and set a private phrase on the trusted attention screen.
 If the host intercepts that shortcut, capture the QEMU GTK window's keyboard
-before pressing it, or send `ctrl-alt-f10` from QEMU's monitor.
-The first set asks for the current login password. Check that the chosen
-phrase appears whenever you invoke the attention screen yourself. A screen
-without it is not the system's trusted screen. Do not type the phrase or a
+before pressing it. In the VM recipe's terminal, you can also press
+**Ctrl+a**, then **c** to switch to QEMU's monitor, enter
+`sendkey ctrl-alt-f10`, and use the same keys to return to the serial console.
+Select **Set private phrase**, enter your current login password, and type your chosen
+phrase twice (8–40 printable ASCII characters with at least one non-space). Select **Save private phrase**.
+Use the attention shortcut again and check that your chosen phrase appears.
+A screen without it is not the system's trusted screen. Do not type the phrase or a
 password into an ordinary desktop imitation. Cards are unavailable until a
 phrase is set. The phrase helps you recognize the screen; it does not itself
 approve a request.
@@ -66,12 +73,14 @@ approve a request.
 With agent automation enabled, run `ai restart way-w1-harmless` in a desktop
 terminal. This exact command takes the local action route even when AI is
 unconfigured: it does not ask a model to choose an action. Inspect the card on
-the trusted screen, including your phrase and the requested service. Use its
-Approve or Deny control deliberately. An approval is a one-use kernel consent
-for the displayed request; a denial leaves the action unperformed. The card
-and gate record their decision and outcome. If you disabled agents at first
-boot, the action is refused instead. The preview includes no later preferences
-screen for changing those first-boot choices.
+the trusted screen, including your phrase and the requested service. To approve
+this restart, type `restart` in the card, wait for **APPROVE - ARMED**, then
+click it with the VM pointer. Enter and Escape both deny. You can also click
+**DENY**. To try the other choice, run the same command again for a new card.
+Approval allows one restart. Denial or expiry leaves the service unchanged.
+The card and gate record their decision and outcome. If you disabled agents
+at first boot, the action is refused instead. The preview includes no later
+preferences screen for changing those first-boot choices.
 
 ## Check the audit chain and its limits
 

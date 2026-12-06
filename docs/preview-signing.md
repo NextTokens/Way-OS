@@ -108,8 +108,9 @@ breaks under it, nor a signal — so the last line is always the verdict.
   The same input and the same `qemu-img` and `zstd` give the same bytes: every step is
   deterministic and the manifest carries no time, path or host name. The manifest
   names every asset of every group with its size and SHA-256, plus the size and
-  SHA-256 of the image the tester must end up with; the `image` and `vars` groups
-  exist today and further groups (a source bundle, later) are verified the same way.
+  SHA-256 of the image the tester must end up with. This manifest covers the
+  `image` and `vars` groups. The [source bundle](#verify-the-matching-source-bundle)
+  has its own signed manifest bound to this image manifest.
 - **`sh tools/preview/sign MANIFEST KEY`** writes `MANIFEST.sig`, a detached OpenSSH
   signature under the namespace `way-preview`, and nothing else. The key comes by path
   at run time and must lie **outside the repository**: the repository is public and a
@@ -276,7 +277,28 @@ manifest — sizes and hashes live there, under the signature.
 > release. Debian's update timers remain disabled.
 
 The tester's exact [KVM, OVMF and software-TPM recipe](preview-vm.md) starts from
-the verified assets. Its first boot still needs a short fresh-reader VM run.
+the verified assets. A fresh Debian reader booted the test-signed preview and
+reached GDM. See the [project status](STATUS.md) for the full reader gate.
+
+## Verify the matching source bundle
+
+For a test packet containing `image/` and `sources/`, first verify the image
+manifest and its signer using the VM recipe. From the matching checkout, set
+`packet` to the packet directory and `signers` to the trusted signers file.
+For the standalone qcow2 form, run the full offline check:
+
+```sh
+image_name=$(awk '$1 == "image" {print $2; exit}' "$packet/image/MANIFEST")
+sh tools/preview/verify-sources --image "$packet/image/MANIFEST" \
+    --disk "$packet/image/$image_name" "$packet/sources/SOURCES-MANIFEST" "$signers"
+```
+
+This check needs Python 3, Git, zstd and the checkout's pinned `qemu-img`.
+The [recovery prerequisites](preview-recovery.md#what-you-need) explain how to
+prepare the tool root offline. Keep room in `TMPDIR` for a source asset of
+up to 1.9 GiB and in the checkout's `local/tmp` for disk inspection.
+A full match prints `verify-sources: PASS` and exits 0. An asset-only check
+with `--only`, or a check without `--disk`, gives at most `PARTIAL` (exit 2).
 
 ## Rotation, loss and exposure
 

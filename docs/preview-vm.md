@@ -4,10 +4,12 @@ This recipe starts with the release's `MANIFEST`, `MANIFEST.sig`, image asset (o
 split parts), and enrolled `-vars.fd` asset. It uses a Debian 13 KVM-capable x86-64 host
 with a graphical session, QEMU (`qemu-system-x86_64`, `qemu-img`, and
 `qemu-system-gui` for GTK), OVMF's `OVMF_CODE_4M.secboot.fd`, `swtpm`, OpenSSH,
-and this repository. The split asset form also needs `zstd`. The host must
-expose `/dev/kvm` to the tester. Allow 4 virtual CPUs, 3 GiB of guest RAM, a
-12 GiB virtual disk, and space for at least three image-sized files (the
-download, private medium, and installed disk). Each interactive boot is bounded
+and this repository. The split asset form also needs `zstd`. Your account
+needs read and write access to `/dev/kvm`. The consent walk uses a pointing
+device to approve a request in the GTK window. Allow 4 virtual CPUs and 3 GiB
+of guest RAM. Keep room for the download, a private copy, and the 12 GiB
+virtual disk. The installed disk can occupy more space than the compressed
+download and grows as the guest writes to it. Each interactive boot is bounded
 to two hours so there is time for an estimated 20–40 minute first-use walk and a clean
 guest shutdown. This is a test-key preview, not a release-key image.
 
@@ -21,8 +23,9 @@ files nor installs host packages.
 
 From the repository root, save this block as a shell script and pass the release
 folder, signers file, and expected signing-key fingerprint as its three arguments.
-The paths can be absolute. The
-script creates a fresh private run folder under `local/tmp`. It verifies
+Use the directory containing the image `MANIFEST` (the `image/` directory in
+the test packet). The paths can be absolute. The script creates a fresh
+private run folder under `local/tmp`. It verifies
 before copying, checks that changing one asset is refused, then fills a blank
 disk with `qemu-img` using the same conversion as the image installer. The VM's writable firmware store and TPM
 state stay in the run folder; keep that folder for later boots or recovery.
@@ -77,7 +80,7 @@ if sh tools/preview/verify "$work/tampered/MANIFEST" "$signers" "$work/tampered-
     exit 1
 fi
 grep -q 'verify: FAIL asset .* has .* bytes' "$work/tamper.log"
-rm -r -- "$work/tampered"
+rm -rf -- "$work/tampered"
 echo 'Tampered asset refused: PASS'
 
 if test -f "$work/assembled.qcow2"; then
@@ -160,9 +163,9 @@ The GTK window shows the first-boot setup screen before GDM. Answer its
 questions on the VM's screen, using the virtio keyboard or tablet. The
 `-serial mon:stdio` terminal also offers the same questions if the screen is
 unavailable; the first complete, valid answers from either place win. After
-setup, log in at GDM. This keyboard-only screen path has been shown on a
-standard image with these devices, but not yet on the recipe's signed Secure
-Boot preview. The default `offline` mode uses `-nic none` and
+setup, log in at GDM. A reader completed the single-account setup and GDM
+login with the virtio keyboard on the test-signed Secure Boot preview.
+The default `offline` mode uses `-nic none` and
 blocks all guest network traffic, including automatic time sync. If you set
 `WAY_PREVIEW_NET=online` before starting the script, QEMU user-mode networking
 allows provider access **and** the image's enabled `systemd-timesyncd` service
@@ -193,6 +196,6 @@ first script again for a new folder. Do not boot or edit `medium.qcow2` or the
 original downloaded assets.
 
 Continue with the [first-use guide](preview-guide.md). For a broken boot, use
-[host-side recovery](preview-recovery.md). This command path has been shell-checked
-and exercised with host fixtures; a fresh-reader boot is still a separate VM lane
-check.
+[host-side recovery](preview-recovery.md). The host fixture checks the install
+commands through disk comparison. The [project status](STATUS.md) records the
+signed VM reader result.

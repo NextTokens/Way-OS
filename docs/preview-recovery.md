@@ -22,13 +22,13 @@ release. Debian's update timers remain disabled.
   QEMU (a running VM, `qemu-nbd`, another `qemu-img`) has open, by the image lock `qemu-img`
   reports ("Failed to get shared "write" lock"); it cannot see a disk held by another
   hypervisor, or by a QEMU started with `locking=off`.
-- The pristine preview image of the **same build** you installed from, and for the Secure
-  Boot preview its firmware variable file. For a published preview these are the release's
-  two assets `way-preview-<version>.qcow2` and `way-preview-<version>-vars.fd`, whose sizes
-  and SHA-256s the signed `MANIFEST` lists (the preview's download packaging and its
-  `verify` step: docs/preview-signing.md, which comes with the preview signing work); check
-  them with that step before using them here. The downloaded image is the pristine one only
-  while it is unchanged: run the VM on a copy, or download and check it again.
+- Use the pristine image for the **same build and variant** you installed. Keep the
+  signed `MANIFEST` from that installation. Verify the candidate download against
+  its image name, size and SHA-256, including the reassembled image if the download
+  came in parts. For Secure Boot, the same manifest also identifies the enrolled
+  `-vars.fd` asset. The VM recipe shows how to check the signer fingerprint and
+  verify the bundle. Run the VM on a separate copy of the verified image.
+  [Download verification](preview-vm.md)
 - Free space beside the output: `boot-chain` makes two raw copies of the disk's virtual size
   (12 GiB each for today's image, sparse where the file system allows) in a temporary folder
   next to the output, plus the output disk; a `.raw` output needs its full virtual size
@@ -91,13 +91,15 @@ python3 tools/preview-recover.py boot-chain broken.qcow2 way-preview.qcow2 repai
 the VM on it (keep `broken.qcow2` until it does). A `.raw` output is also accepted and contains
 a raw disk of the same virtual size; give the output its intended lowercase `.qcow2` or `.raw`
 suffix. Other suffixes are refused. The tool publishes the output only after checking its format
-and virtual size. The tool refuses unless both disks have the same GPT partition table and the
-same root filesystem identity, which is what holds when the pristine image is the one the disk was
-installed from: a different build has other UUIDs, and
-its kernel command line would name another root filesystem. It also refuses links, devices,
-an existing output path, a disk that is in use (above), and a broken disk whose primary GPT
-header or partition table is damaged (a checksum that does not match): it then cannot prove
-that the disk is the pristine image's, and stops. Such a disk was installed with the pristine
+and virtual size. Before copying boot data, the tool compares the virtual disk sizes,
+GPT partition types, identifiers and extents, and the ext4 root filesystem UUID.
+The Debian builder derives these identifiers from the source revisions. The standard
+BIOS and Secure Boot images can have the same identifiers and different boot files.
+Use the signed manifest from the original installation to select the recovery image.
+
+The tool also refuses links, devices, an existing output, a disk in use and a damaged
+primary GPT header or partition table. A checksum failure prevents it from checking
+the original partition layout. Such a disk was installed with the pristine
 image's layout, so the plain commands below still apply with the sector numbers read from the
 pristine copy (`sgdisk -p pristine.raw`), and copying sectors 0 to 33 from it as well
 (`dd if=pristine.raw of=broken.raw bs=512 count=34 conv=notrunc`) restores the primary table;

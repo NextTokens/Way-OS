@@ -146,7 +146,10 @@ applies the public mail patches with their author credits, and checks both `kern
 and `kernel/series.commit`. The release import and patch committer use a project placeholder
 and the UTC timestamp in `kernel/series.epoch`. When built from this checkout, the
 guest and image builders use its exact Git commit and timestamp for reproducible
-build inputs. To use another empty directory, pass
+build inputs. The Debian builder replays the same materializer inside its guest.
+Check the recorded guest source with
+`sh tools/kernel-guest-verify.sh --commit "$(cat kernel/series.commit)" OUTPUT`.
+To use another empty directory, pass
 `--into DIR` and set `WL_KERNEL_SRC` to that directory for the build. With the pinned tarball
 already cached, `WL_KERNEL_OFFLINE=1` works offline. `sh tools/check-series.sh` continues to
 check the patched content tree on its own. The other suites are the `run.sh` of each

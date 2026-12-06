@@ -129,8 +129,23 @@ def rustup_stub(root, calls):
     return proxy, home
 
 
+def fixture_environment():
+    env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+    env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
+    return env
+
+
+def commit_fixture(root):
+    env = fixture_environment()
+    env.update(GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
+               GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid')
+    for args in (['init', '-q', '-b', 'main'], ['add', '-A'], ['commit', '-q', '-m', 'Fixture sources']):
+        subprocess.run(['git', '-C', str(root), *args], env=env, check=True)
+
+
 def copy_checkout(root):
-    files = subprocess.run(['git', '-C', str(ROOT), 'ls-files', '-z'], capture_output=True, check=True).stdout
+    files = subprocess.run(['git', '-C', str(ROOT), 'ls-files', '-z'], env=fixture_environment(),
+                           capture_output=True, check=True).stdout
     for rel in files.decode().split('\0'):
         if not rel:
             continue
@@ -159,11 +174,18 @@ def main(work=None):
         copy_checkout(root)
         (root / 'tools/release/build-kernel.sh').write_text(
             '#!/bin/sh\nprintf "release %s\\n" "$*" >> "$WAY_KB_CALLS"\nexit 93\n')
+        # The guarded builders stage the bytes in this copy, including its stand-ins.
+        commit_fixture(root)
         src = scratch / 'src'
         src.mkdir()
         (src / 'Makefile').write_text('all:\n\tfalse\n')
+        uapi = src / 'include/uapi/linux'
+        uapi.mkdir(parents=True)
+        for name in ('way.h', 'way_consent.h', 'lsm.h', 'landlock.h'):
+            (uapi / name).write_text(f'/* fixture {name} */\n')
+        commit_fixture(src)
         calls = scratch / 'calls'
-        base = {k: v for k, v in os.environ.items()
+        base = {k: v for k, v in fixture_environment().items()
                 if not k.startswith(('WL_KERNEL_', 'WL_SECUREBOOT_', 'WL_IMAGE_')) and k != 'WL_HEAVY_LANE'}
         base.update(WAY_KB_CALLS=str(calls), WL_KERNEL_SRC=str(src), TMPDIR=str(root / 'local/tmp'),
                     WL_INSTANCE_DIST='debian', PYTHONDONTWRITEBYTECODE='1')

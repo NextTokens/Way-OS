@@ -811,6 +811,7 @@ installed	zenity	4.1.90-1	zenity	4.1.90-1	/usr/share/doc/zenity/copyright	94c09e
 installed	zenity-common	4.1.90-1	zenity	4.1.90-1	/usr/share/doc/zenity-common/copyright	94c09e6c75159696015daeea086efabc8fab026ba0c70d5439e0368616ff0444
 installed	zlib1g	1:1.3.dfsg+really1.3.1-1+deb13u1	zlib	1:1.3.dfsg+really1.3.1-1+deb13u1	/usr/share/doc/zlib1g/copyright	9e5b96d63773a5d177ba264254390f792be07e41748ebd94730981c6cac31cc6
 installed	zstd	1.5.7+dfsg-1	libzstd	1.5.7+dfsg-1	/usr/share/doc/zstd/copyright	5cec9fef4d3fa7e0371fbef4ec3fc416e0105dc2a9922117f84e825cb11f50f8
+source	-	-	edk2	2025.02-8+deb13u1	extra-notices/edk2_2025.02-8+deb13u1/copyright	a7540ec9d19d4160e863b0582161572853d5732610b8b16166f4913e9fda7d33
 source	-	-	rust-aho-corasick	1.1.3-1	extra-notices/rust-aho-corasick_1.1.3-1/copyright	3e3454936765b39c76666ef705e31183a4b81a997ba609b1d4fe46ec37044a64
 source	-	-	rust-anstream	0.6.15-1	extra-notices/rust-anstream_0.6.15-1/copyright	1dc6e6c64e00ab0264b6dd062c3b09caf49c2a824dbebc345b21a857eb4bbccd
 source	-	-	rust-anstyle	1.0.8-1	extra-notices/rust-anstyle_1.0.8-1/copyright	66164823e349c441ce804a93df3a2079f2e35e2cf3e096b4889c912f28d1c3fd

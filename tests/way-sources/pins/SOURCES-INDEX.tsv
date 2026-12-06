@@ -313,6 +313,9 @@ installed	libcom-err2	1.47.2-3+b12	e2fsprogs	1.47.2-3	sources-debian-part001.tar
 installed	libext2fs2t64	1.47.2-3+b12	e2fsprogs	1.47.2-3	sources-debian-part001.tar	pool/main/e/e2fsprogs/e2fsprogs_1.47.2.orig.tar.gz.asc	488	2063f62a198dd3df21f789c990c2cf9b4a5de24ed55f0b78d86e97e98daffc9d
 installed	libss2	1.47.2-3+b12	e2fsprogs	1.47.2-3	sources-debian-part001.tar	pool/main/e/e2fsprogs/e2fsprogs_1.47.2.orig.tar.gz.asc	488	2063f62a198dd3df21f789c990c2cf9b4a5de24ed55f0b78d86e97e98daffc9d
 installed	logsave	1.47.2-3+b12	e2fsprogs	1.47.2-3	sources-debian-part001.tar	pool/main/e/e2fsprogs/e2fsprogs_1.47.2.orig.tar.gz.asc	488	2063f62a198dd3df21f789c990c2cf9b4a5de24ed55f0b78d86e97e98daffc9d
+companion	-	-	edk2	2025.02-8+deb13u1	sources-debian-part001.tar	pool/main/e/edk2/edk2_2025.02-8+deb13u1.debian.tar.xz	53652	e2a7f6fc58640818416a028d6d5e9dfc255697a7cdc60c14566c236df6bd9b08
+companion	-	-	edk2	2025.02-8+deb13u1	sources-debian-part001.tar	pool/main/e/edk2/edk2_2025.02-8+deb13u1.dsc	2656	9e2115e7d75a3930b082216ef3378cca040fde049c86f4547e8ed6da1515ffee
+companion	-	-	edk2	2025.02-8+deb13u1	sources-debian-part001.tar	pool/main/e/edk2/edk2_2025.02.orig.tar.xz	29646336	b63b6053d6d89c74d9291f9e96fde1584be99e6fb9c169ba9511505129d6b049
 installed	libefiboot1t64	38-3.1+b1	efivar	38-3.1	sources-debian-part001.tar	pool/main/e/efivar/efivar_38-3.1.debian.tar.xz	9036	5044365ae91f7101fcd93a9b3e201ae04df5e9553234bb7b00cc5f2550324fcc
 installed	libefivar1t64	38-3.1+b1	efivar	38-3.1	sources-debian-part001.tar	pool/main/e/efivar/efivar_38-3.1.debian.tar.xz	9036	5044365ae91f7101fcd93a9b3e201ae04df5e9553234bb7b00cc5f2550324fcc
 installed	libefiboot1t64	38-3.1+b1	efivar	38-3.1	sources-debian-part001.tar	pool/main/e/efivar/efivar_38-3.1.dsc	2837	8cb5bc65ed548f5c223935a5d7396e4c67430096d318e7263b5cb2ffe771629e

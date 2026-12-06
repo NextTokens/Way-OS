@@ -522,7 +522,7 @@ class SourceCases(unittest.TestCase):
             {'extra-notices/rustc_3/copyright': b'Rust licence'}))
 
     def test_pinned_w22_notice_index_and_input_drift(self):
-        self.assertEqual(pinned_notices.prove(), (812, 67))
+        self.assertEqual(pinned_notices.prove(), (812, 68))
         for key, changed in (('NAME', 'Renamed WayLinux'),
                              ('HOME_URL', 'https://example.invalid/waylinux'),
                              ('IMAGE_VERSION', '9.9.9')):
@@ -545,6 +545,392 @@ class SourceCases(unittest.TestCase):
             original = (ROOT / rel).read_bytes()
             self.refuses('W22 pinned input changed', lambda rel=rel, original=original, added=added:
                          pinned_notices.prove({rel: original + added}))
+
+    def test_pinned_w22_edk2_companion_is_required_by_r4(self):
+        edk2 = ('edk2', '2025.02-8+deb13u1')
+        index = (ROOT / pinned_notices.INDEX).read_bytes()
+        self.assertIn(b'companion\t-\t-\tedk2\t2025.02-8+deb13u1\t', index)
+        tsv = (ROOT / pinned_notices.TSV).read_bytes()
+        row = b'source\t-\t-\tedk2\t2025.02-8+deb13u1\textra-notices/edk2_2025.02-8+deb13u1/copyright\t'
+        self.assertEqual(sum(line.startswith(row) for line in tsv.splitlines()), 1)
+        # The tracked index without the edk2 row fails the verifier's own R4 set check.
+        missing_edk2 = b''.join(line for line in tsv.splitlines(keepends=True)
+                                if not line.startswith(row))
+        self.assertNotEqual(missing_edk2, tsv)
+        self.refuses('R4 notice index set', lambda: pinned_notices.prove(
+            {pinned_notices.TSV: missing_edk2}))
+        # The same index against a needed set that omits the companion fails R4 as well.
+        captured = {}
+        real = check.notice_index
+
+        def capture(*args):
+            captured['args'] = args
+            return real(*args)
+
+        with mock.patch.object(pinned_notices.check, 'notice_index', side_effect=capture):
+            self.assertEqual(pinned_notices.prove(), (812, 68))
+        data, installed, needed, selected, links, notice_data = captured['args']
+        self.assertEqual(needed[edk2], {'companion'})
+        without = {pair: reasons for pair, reasons in needed.items() if pair != edk2}
+        self.refuses('R4 source notice index', lambda: check.notice_index(
+            data, installed, without, selected, links, notice_data))
+        self.refuses('R4 notice index set', lambda: check.notice_index(
+            missing_edk2, installed, without | {edk2: {'companion'}}, selected, links,
+            notice_data))
+        # A source index fixture without the companion rows is a changed pinned input.
+        no_companion = b''.join(line for line in index.splitlines(keepends=True)
+                                if not line.startswith(b'companion\t'))
+        self.assertNotEqual(no_companion, index)
+        self.refuses('W22 pinned input changed', lambda: pinned_notices.prove(
+            {pinned_notices.INDEX: no_companion}))
+
+    def test_w22_previous_index_bootstrap_is_narrow(self):
+        header = ('kind\tbinary_pkg\tbinary_ver\tsource_pkg\tsource_ver\t'
+                  'copyright_path\tcopyright_sha256\n')
+        installed = ('installed\texample\t1\texample\t1\t/usr/share/doc/example/copyright\t' +
+                     sha(b'Example licence') + '\n')
+        companion = ('source\t-\t-\tedk2\t2\textra-notices/edk2_2/copyright\t' +
+                     sha(b'edk2 licence') + '\n')
+        old = (header + installed).encode()
+        new = (header + installed + companion).encode()
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(pinned_notices.previous_index(old, old, old, new),
+                             ([companion.rstrip('\n')], []))
+        self.assertEqual(output.getvalue(), 'W22 bootstrap: source row added: edk2\t2\n')
+        for image, bundled in ((None, old), (old, None), (None, None)):
+            self.refuses('W22 bootstrap previous index absent',
+                         lambda image=image, bundled=bundled:
+                         pinned_notices.previous_index(image, bundled, old, new))
+        for image, bundled, tracked in ((new, old, old), (old, new, old), (old, old, new),
+                                        (old + b'x', old, old), (old, old + b'x', old)):
+            self.refuses('W22 bootstrap previous index differs from the tracked index',
+                         lambda image=image, bundled=bundled, tracked=tracked:
+                         pinned_notices.previous_index(image, bundled, tracked, new))
+        self.refuses('W22 bootstrap not needed', lambda: pinned_notices.previous_index(
+            new, new, new, new))
+        changed = (header + installed.replace('\t1\texample\t1\t', '\t2\texample\t2\t') +
+                   companion).encode()
+        self.refuses('W22 bootstrap installed rows changed', lambda: pinned_notices.previous_index(
+            old, old, old, changed))
+        self.refuses('W22 bootstrap installed rows changed', lambda: pinned_notices.previous_index(
+            old, old, old, (header + companion).encode()))
+        reordered = (header + companion + installed).encode()
+        self.refuses('W22 bootstrap not needed', lambda: pinned_notices.previous_index(
+            reordered, reordered, reordered, new))
+        self.refuses('W22 bootstrap previous index format', lambda: pinned_notices.previous_index(
+            b'not a header\n', b'not a header\n', b'not a header\n', new))
+
+    def test_pinned_w22_canonical_fixture_rules(self):
+        data = (ROOT / pinned_notices.NOTICES).read_bytes()
+        raw, members = pinned_notices.fixture_members(data)
+        self.assertEqual(sha(raw), pinned_notices.pins()[pinned_notices.NOTICES])
+        self.assertEqual(pinned_notices.canonical_tar(members), raw)
+        self.assertEqual(pinned_notices.fixture_bytes(members), data)
+        tracked = (ROOT / pinned_notices.TSV).read_bytes()
+        self.assertEqual(members['project/THIRD-PARTY-NOTICES.tsv'], tracked)
+
+        def with_pin(changed):
+            fixture = pinned_notices.fixture_bytes(changed)
+            values = dict(pinned_notices.pins())
+            values[pinned_notices.NOTICES] = sha(pinned_notices.canonical_tar(changed))
+            return fixture, mock.patch.object(pinned_notices, 'pins', return_value=values)
+
+        # Control: a re-pinned copy of the same members passes.
+        fixture, pinned = with_pin(dict(members))
+        with pinned:
+            self.assertEqual(pinned_notices.prove({pinned_notices.NOTICES: fixture}), (812, 68))
+        # The bundled copy of the index must be the tracked 68-row index, even when re-pinned.
+        previous = b''.join(line for line in tracked.splitlines(keepends=True)
+                            if not line.startswith(b'source\t-\t-\tedk2\t'))
+        self.assertNotEqual(previous, tracked)
+        changed = dict(members)
+        changed['project/THIRD-PARTY-NOTICES.tsv'] = previous
+        fixture, pinned = with_pin(changed)
+        with pinned:
+            self.refuses('W22 pinned bundled index differs', lambda:
+                         pinned_notices.prove({pinned_notices.NOTICES: fixture}))
+        # Re-pinned member sets other than the reviewed one refuse: an unknown member in any
+        # namespace (project/ and common-licenses/ included), a missing one, or an empty one.
+        for added in ('unexpected/file', 'copyright/not-installed', 'project/unexpected',
+                      'project/LICENSES/other/Unknown', 'project/docs/OTHER.md',
+                      'common-licenses/Unknown', 'common-licenses/GPL-3.0'):
+            self.assertNotIn(added, members)
+            changed = dict(members)
+            changed[added] = b'x\n'
+            fixture, pinned = with_pin(changed)
+            with pinned:
+                self.refuses('W22 pinned notice member set', lambda fixture=fixture:
+                             pinned_notices.prove({pinned_notices.NOTICES: fixture}))
+        for removed in ('project/THIRD-PARTY-NOTICES.tsv', 'project/NOTICE',
+                        'project/LICENSES/preferred/GPL-2.0', 'common-licenses/GPL-3'):
+            changed = dict(members)
+            del changed[removed]
+            fixture, pinned = with_pin(changed)
+            with pinned:
+                self.refuses('W22 pinned notice member set', lambda fixture=fixture:
+                             pinned_notices.prove({pinned_notices.NOTICES: fixture}))
+        for emptied in ('project/NOTICE', 'common-licenses/MPL-2.0'):
+            changed = dict(members)
+            changed[emptied] = b''
+            fixture, pinned = with_pin(changed)
+            with pinned:
+                self.refuses('W22 pinned notice member set', lambda fixture=fixture:
+                             pinned_notices.prove({pinned_notices.NOTICES: fixture}))
+        # A valid xz of the same canonical tar in another framing is not the fixture, though
+        # its inner tar still matches the unchanged pin.
+        for alternate in (lzma.compress(raw, format=lzma.FORMAT_XZ, preset=6),
+                          lzma.compress(raw, format=lzma.FORMAT_XZ, check=lzma.CHECK_SHA256,
+                                        preset=9 | lzma.PRESET_EXTREME)):
+            self.assertNotEqual(alternate, data)
+            self.assertEqual(lzma.decompress(alternate), raw)
+            self.refuses('W22 notice fixture framing not canonical',
+                         lambda alternate=alternate:
+                         pinned_notices.prove({pinned_notices.NOTICES: alternate}))
+        # Only the canonical serialization is a fixture.
+
+        def framed(tar_bytes):
+            return lzma.compress(tar_bytes, format=lzma.FORMAT_XZ)
+
+        def serialized(entries, **fields):
+            buffer = io.BytesIO()
+            with tarfile.open(fileobj=buffer, mode='w', format=tarfile.GNU_FORMAT) as archive:
+                for key, value in entries:
+                    info = tarfile.TarInfo(key)
+                    info.size, info.mode = len(value), 0o644
+                    for field, setting in fields.items():
+                        setattr(info, field, setting)
+                    archive.addfile(info, io.BytesIO(value))
+            return buffer.getvalue()
+
+        small = {'copyright/a': b'a', 'copyright/b': b'b'}
+        self.assertEqual(pinned_notices.fixture_members(
+            pinned_notices.fixture_bytes(small))[1], small)
+        self.assertEqual(serialized(sorted(small.items())), pinned_notices.canonical_tar(small))
+        for bad, reason in (
+                (framed(serialized(sorted(small.items()), mtime=1)), 'W22 notice fixture member'),
+                (framed(serialized(sorted(small.items()), uname='user')), 'W22 notice fixture member'),
+                (framed(serialized(sorted(small.items()), mode=0o755)), 'W22 notice fixture member'),
+                (framed(serialized(sorted(small.items(), reverse=True))), 'W22 notice fixture member'),
+                (framed(serialized(sorted(small.items())) + b'\0' * 10240), 'W22 notice fixture not canonical'),
+                (pinned_notices.fixture_bytes(small) + b'x', 'W22 notice fixture encoding'),
+                (pinned_notices.fixture_bytes(small)[:-8], 'W22 notice fixture encoding'),
+                (pinned_notices.canonical_tar(small), 'W22 notice fixture encoding')):
+            self.refuses(reason, lambda bad=bad: pinned_notices.fixture_members(bad))
+
+    def test_w22_canonical_fixture_from_signed_bundles(self):
+        # The signing tool keeps test keys only under local/tmp of a checkout.
+        with tempfile.TemporaryDirectory(prefix='w22-canonical-', dir=ROOT / 'local/tmp') as name:
+            self.canonical_fixture_from_signed_bundles(Path(name))
+
+    def canonical_fixture_from_signed_bundles(self, root):
+        keys = root / 'keys'
+        keys.mkdir()
+        for label in ('known', 'unknown'):
+            subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C',
+                            'w22-canonical-test', '-f', str(keys / label)],
+                           check=True, capture_output=True)
+        signers = root / 'signers'
+        signers.write_text('way-preview ' + (keys / 'known.pub').read_text())
+        environment = {**os.environ, 'TMPDIR': str(root), 'WL_PREVIEW_TEST_KEYDIR': str(keys)}
+        snapshot, pin_entries = check.pins(ROOT / pinned_notices.ARCHIVE)
+        header = ('kind\tbinary_pkg\tbinary_ver\tsource_pkg\tsource_ver\t'
+                  'copyright_path\tcopyright_sha256\n')
+        licence, edk2_licence, gpl = b'Example licence\n', b'edk2 licence\n', b'GPL text\n'
+        previous = (header + 'installed\texample\t1\texample\t1\t'
+                    '/usr/share/doc/example/copyright\t' + sha(licence) + '\n').encode()
+        computed = previous + ('source\t-\t-\tedk2\t2\textra-notices/edk2_2/copyright\t' +
+                               sha(edk2_licence) + '\n').encode()
+        index = ('kind\tbinary_pkg\tbinary_ver\tsource_pkg\tsource_ver\tshard\tpath\tbytes\tsha256\n'
+                 'installed\texample\t1\texample\t1\tsources-debian-part001.tar\t'
+                 'pool/main/e/example/example_1.dsc\t3\t' + sha(b'dsc') + '\n'
+                 'companion\t-\t-\tedk2\t2\tsources-debian-part001.tar\t'
+                 'pool/main/e/edk2/edk2_2.dsc\t3\t' + sha(b'dsc') + '\n').encode()
+        status = (b'Package: example\nVersion: 1\nArchitecture: amd64\n'
+                  b'Status: install ok installed\n\n')
+        project_files = {'project/COPYING': b'copying\n', 'project/NOTICE': b'notice\n',
+                         'project/docs/LICENSING.md': b'licensing\n',
+                         'project/docs/TRADEMARKS.md': b'trademarks\n',
+                         'project/LICENSES/GPL-3.0': b'licence\n',
+                         'project/tools/other.py': b'not a notice\n'}
+
+        def members_for(shipped):
+            return {'copyright/example': licence, 'common-licenses/GPL-3': gpl,
+                    'extra-notices/edk2_2/copyright': edk2_licence,
+                    'project/THIRD-PARTY-NOTICES.tsv': shipped,
+                    **{key: value for key, value in project_files.items()
+                       if key != 'project/tools/other.py'}}
+
+        def make_bundle(label, epoch, shipped, key='known', mutate=None, member_epoch=None,
+                        project_index=None):
+            folder = root / label
+            folder.mkdir()
+            tar(folder / 'root.tar.gz', {'./var/lib/dpkg/status': status,
+                                         './usr/share/doc/example/copyright': licence,
+                                         './usr/share/common-licenses/GPL-3': gpl,
+                                         './usr/share/doc/waylinux/THIRD-PARTY-NOTICES.tsv': shipped},
+                gzip=True)
+            bundle = folder / 'bundle'
+            bundle.mkdir()
+            (bundle / 'SOURCES-INDEX.tsv').write_bytes(index)
+            tar(folder / 'project.tar', {**project_files,
+                                         'project/image/debian/THIRD-PARTY-NOTICES.tsv':
+                                         shipped if project_index is None else project_index},
+                epoch=epoch)
+            bundler.compress_tar(folder / 'project.tar', bundle / 'sources-project.tar.zst')
+            members = members_for(shipped)
+            if mutate:
+                mutate(members)
+            tar(folder / 'notices.tar', members, epoch=member_epoch or epoch)
+            bundler.compress_tar(folder / 'notices.tar', bundle / 'notices.tar.zst')
+            for empty in ('sources-debian-part001.tar', 'sources-kernel.tar'):
+                (bundle / empty).write_bytes(b'')
+            lines = ['WAYSOURCES01', f'epoch {epoch}', f'archive_snapshot {snapshot}',
+                     'image_manifest_sha256 ' + '0' * 64, 'outer_commit ' + '0' * 40,
+                     'project sources-project.tar.zst', 'notices notices.tar.zst',
+                     'kernel_tarball_sha256 ' + '0' * 64, 'series_tree ' + '0' * 40]
+            lines += sorted('inrelease-' + name.replace('/', '-') + ' ' + proof[1]
+                            for name, proof in pin_entries.items())
+            for asset in sorted(('SOURCES-INDEX.tsv', 'notices.tar.zst', 'sources-project.tar.zst',
+                                 'sources-debian-part001.tar', 'sources-kernel.tar')):
+                data = (bundle / asset).read_bytes()
+                lines.append(f'asset {asset} {len(data)} {sha(data)}')
+            (bundle / 'SOURCES-MANIFEST').write_text('\n'.join(lines) + '\n')
+            result = subprocess.run(['sh', str(ROOT / 'tools/preview/sign'),
+                                     str(bundle / 'SOURCES-MANIFEST'), str(keys / key)],
+                                    capture_output=True, env=environment, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+            return bundle, folder / 'root.tar.gz'
+
+        fixture = root / 'fixture'
+        for rel, data in ((pinned_notices.TSV, previous), (pinned_notices.PREVIEW, b'example\n'),
+                          (pinned_notices.OWN, b''),
+                          (pinned_notices.ARCHIVE, (ROOT / pinned_notices.ARCHIVE).read_bytes()),
+                          (pinned_notices.BOOT_PACKAGES, b'# boot\n'),
+                          (pinned_notices.PIN_FILE, b'{}\n'),
+                          # The fixture before the companion row: the 67-row state.
+                          (pinned_notices.NOTICES, pinned_notices.fixture_bytes(members_for(previous)))):
+            (fixture / rel).parent.mkdir(parents=True, exist_ok=True)
+            (fixture / rel).write_bytes(data)
+
+        def snapshot_files():
+            return {path.relative_to(fixture).as_posix(): path.read_bytes()
+                    for path in fixture.rglob('*') if path.is_file()}
+
+        def run(made, bootstrap=False, dry_run=False, read_guard=False,
+                common=('GPL-3',), project=tuple(key.removeprefix('project/')
+                                                  for key in members_for(b'')
+                                                  if key.startswith('project/'))):
+            bundle, root_tar = made
+            guard = (mock.patch.object(pinned_notices.check, 'manifest',
+                                       side_effect=AssertionError('read before signature'))
+                     if read_guard else contextlib.nullcontext())
+            with mock.patch.object(pinned_notices, 'ROOT', fixture), \
+                    mock.patch.object(pinned_notices, 'COMMON_LICENCES', common), \
+                    mock.patch.object(pinned_notices, 'PROJECT_MEMBERS', project), \
+                    mock.patch.object(pinned_notices, 'brand_notices'), \
+                    mock.patch.object(pinned_notices.check, 'image_records'), guard, \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                pinned_notices.refresh(bundle, root_tar, signers, dry_run=dry_run,
+                                       **({'bootstrap': True} if bootstrap else {}))
+            return output.getvalue()
+
+        def refused_without_write(reason, made, **options):
+            before = snapshot_files()
+            self.refuses(reason, lambda: run(made, **options))
+            self.assertEqual(snapshot_files(), before)
+
+        old_bundle = make_bundle('b0', 100, previous)
+        initial = snapshot_files()[pinned_notices.NOTICES]
+        # The default refresh is strict: an image that ships the previous index refuses.
+        refused_without_write('W22 refresh image and bundle notice index differ', old_bundle)
+        # The bootstrap also needs the signed project archive to hold the tracked index.
+        refused_without_write('W22 bootstrap previous index differs',
+                              make_bundle('b0p', 100, previous, project_index=computed),
+                              bootstrap=True)
+        output = run(old_bundle, bootstrap=True)
+        self.assertIn('source row added: edk2\t2', output)
+        written = snapshot_files()
+        self.assertEqual(written[pinned_notices.TSV], computed)
+        self.assertNotEqual(written[pinned_notices.NOTICES], initial)  # 67 -> 68: changes once
+        canonical, members = pinned_notices.fixture_members(written[pinned_notices.NOTICES])
+        self.assertEqual(members, members_for(computed))
+        self.assertEqual(json.loads(written[pinned_notices.PIN_FILE])[pinned_notices.NOTICES],
+                         sha(canonical))
+        # Two valid signed bundles of a rebuilt image, same members, different epochs: the
+        # signed notices assets differ, the canonical fixture does not, and nothing changes.
+        first, second = make_bundle('b1', 100, computed), make_bundle('b2', 200, computed)
+        self.assertNotEqual((first[0] / 'notices.tar.zst').read_bytes(),
+                            (second[0] / 'notices.tar.zst').read_bytes())
+        for made in (first, second, first):
+            for dry_run in (True, False):
+                self.assertIn('W22 fixtures unchanged', run(made, dry_run=dry_run))
+                self.assertEqual(snapshot_files(), written)
+        refused_without_write('W22 bootstrap not needed', first, bootstrap=True)
+        refused_without_write('W22 refresh image and bundle notice index differ', old_bundle)
+        refused_without_write('W22 bootstrap previous index differs', old_bundle, bootstrap=True)
+        # Member times must be the signed epoch.
+        refused_without_write('R7 tar metadata', make_bundle('b3', 100, computed, member_epoch=99))
+        # Missing, extra and altered members refuse, each in a validly signed bundle.
+
+        def drop(members):
+            del members['common-licenses/GPL-3']
+
+        def add(members):
+            members['project/unexpected'] = b'unexpected\n'
+
+        def alter_project(members):
+            members['project/COPYING'] = b'changed\n'
+
+        def alter_copy(members):
+            members['project/THIRD-PARTY-NOTICES.tsv'] = previous
+
+        def empty_extra(members):
+            members['extra-notices/edk2_2/copyright'] = b''
+
+        for label, mutate, reason in (('b4', drop, 'W22 refresh notice member set'),
+                                      ('b5', add, 'W22 refresh notice member set'),
+                                      ('b6', alter_project, 'notice member differs: project/COPYING'),
+                                      ('b7', alter_copy, 'notice member differs: project/THIRD-PARTY-NOTICES.tsv'),
+                                      ('b8', empty_extra, 'W22 refresh extra notice empty')):
+            refused_without_write(reason, make_bundle(label, 100, computed, mutate=mutate))
+        # The signed project archive's tracked index must be the image's index too.
+        refused_without_write('W22 refresh image and bundle notice index differ',
+                              make_bundle('b11', 100, computed, project_index=previous))
+        # The manifest parsed must be the one whose signature was checked.
+        swapped = make_bundle('b10', 100, computed)
+        real_signed = pinned_notices.signed_bundle
+
+        def then_swap(bundle, signers_file):
+            real_signed(bundle, signers_file)
+            manifest = bundle / 'SOURCES-MANIFEST'
+            manifest.write_text(manifest.read_text().replace('epoch 100', 'epoch 101'))
+
+        with mock.patch.object(pinned_notices, 'signed_bundle', side_effect=then_swap):
+            refused_without_write('R7 signed source manifest', swapped)
+        # An invalid signature refuses before any fixture or manifest read.
+        refused_without_write('W22 refresh signed bundle refused',
+                              make_bundle('b9', 100, computed, key='unknown'), read_guard=True)
+        # A validated bundle whose members are not the reviewed list refuses, without writes.
+        refused_without_write('notice members are not the reviewed list', first,
+                              common=('GPL-3', 'GPL-2'))
+        refused_without_write('notice members are not the reviewed list', first, common=())
+        refused_without_write('notice members are not the reviewed list', first,
+                              project=('COPYING', 'NOTICE', 'THIRD-PARTY-NOTICES.tsv'))
+        # Another xz framing of the same canonical tar is not kept: the refresh reports the
+        # change and writes the exact fixture bytes, which are then stable.
+        other_framing = lzma.compress(canonical, format=lzma.FORMAT_XZ, preset=1)
+        self.assertNotEqual(other_framing, written[pinned_notices.NOTICES])
+        (fixture / pinned_notices.NOTICES).write_bytes(other_framing)
+        self.assertNotIn('W22 fixtures unchanged', run(second, dry_run=True))
+        self.assertEqual((fixture / pinned_notices.NOTICES).read_bytes(), other_framing)
+        self.assertNotIn('W22 fixtures unchanged', run(second))
+        self.assertEqual(snapshot_files(), written)
+        self.assertIn('W22 fixtures unchanged', run(first))
+        lone = subprocess.run([sys.executable, '-I', '-B',
+                               str(ROOT / 'tests/way-sources/pinned_notice_check.py'),
+                               '--bootstrap-previous-index'], capture_output=True, timeout=60)
+        self.assertNotEqual(lone.returncode, 0)
+        self.assertIn(b'--bootstrap-previous-index requires --refresh', lone.stderr)
 
     def test_w22_refresh_requires_signature_before_fixture_reads(self):
         with tempfile.TemporaryDirectory(prefix='w22-refresh-', dir=ROOT / 'local/tmp') as name:

@@ -26,8 +26,9 @@ tests are held to.
   Run `python3 tools/materialize-kernel.py --into local/tmp/kernel-review` using an absent
   or empty directory. Once the tree matches, a stale commit pin prints the reproduced ID
   and leaves the destination untouched. Review that ID, update `kernel/series.commit`, and
-  rerun the same command to verify the checkout. Make commits with the time zone set to UTC (`TZ=UTC`), in both
-  repositories.
+  rerun the same command on the final public patch files to verify the checkout. A change
+  to a commit message can change the Git ID while leaving the kernel tree unchanged. Make
+  commits with the time zone set to UTC (`TZ=UTC`) in both repositories.
   In-kernel code is GPL-2.0-only with an SPDX line and keeps changes to existing upstream
   files minimal, each with its reason.
 - Follow the licensing and attribution terms below.

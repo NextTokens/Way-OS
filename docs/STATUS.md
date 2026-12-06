@@ -20,14 +20,6 @@ files, 812 package versions and 21 guest-built programs matched. The build-path
 scan passed on the finished image and its original payload directory.
 [Frozen source and kernel pin](https://github.com/NextTokens/Way-OS/blob/4bd9631fa3646baf4b98a76de1bb4143b5b23880/kernel/series.commit)
 
-Two clean Debian builders also reproduced the standard BIOS/GRUB disk from
-the same frozen source. They used a separately compiled standard kernel with
-14 unsigned modules. The full 1,814,102,016-byte disk has SHA-256
-`3f64283ab429aa2239816332633c40f9359be6f12ddd356afb4cd482807a4f68`.
-The disk contents, build manifest, portable checksum file, 812 package versions
-and 21 guest-built programs matched. Each builder had its own Linux boot ID
-and stopped normally. Both ran on the same physical host.
-
 An engineering reader verified the signed packet from the second builder and
 installed it onto a blank 12 GiB disk. The installed sectors matched the source
 image. Secure Boot and kernel integrity lockdown were active. The virtual TPM's
@@ -59,6 +51,28 @@ The observer inspected file metadata only.
 
 An earlier engineering reader also confirmed that the installer refused an
 altered download. The disk and signature used in these checks are test artifacts.
+
+Two clean Debian builders also reproduced the standard BIOS/GRUB disk from
+the same frozen source. They used a separately compiled standard kernel with
+14 unsigned modules. The full 1,814,102,016-byte disk has SHA-256
+`3f64283ab429aa2239816332633c40f9359be6f12ddd356afb4cd482807a4f68`.
+The disk contents, build manifest, portable checksum file, 812 package versions
+and 21 guest-built programs matched. Each builder had its own Linux boot ID
+and stopped normally. Both ran on the same physical host.
+
+An engineering reader installed the standard disk on a blank 12 GiB target
+and verified its sectors against the source. The graphical setup screen appeared
+at 1280 × 800. The reader completed setup and signed in through GDM to an
+active Wayland session. With only loopback networking and no provider configured,
+the installed CLI explained how to set up a provider and returned exit code 3.
+The stopped product journal passed its warning check. It contained 1,854 records,
+including 581 kernel records, with zero missed in transfer.
+
+Before the standard desktop check, the supporting Debian 13 VM booted once
+without a WayLinux disk attached. Its stopped journal contained 1,022 records,
+including 535 kernel records. All 535 reached the journal reader. The warning
+check failed on two disk power-management messages, missing wireless regulatory
+data and two audit messages. The kernel reported one lost audit event.
 
 Alpha acceptance still calls for a fresh reviewer to install the downloadable
 preview using only the published guide. [First-use guide](preview-guide.md) ·

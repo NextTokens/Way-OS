@@ -31,8 +31,13 @@ release. Debian's update timers remain disabled.
   while it is unchanged: run the VM on a copy, or download and check it again.
 - Free space beside the output: `boot-chain` makes two raw copies of the disk's virtual size
   (12 GiB each for today's image, sparse where the file system allows) in a temporary folder
-  next to the output, plus the output qcow2 itself; `save-home` makes one raw copy next to
-  its folder, plus the copied files.
+  next to the output, plus the output disk; a `.raw` output needs its full virtual size
+  (sparse where supported). `save-home` makes one raw copy next to its folder, plus the copied
+  files.
+- An output folder on a filesystem that supports hard links. `boot-chain` uses a hard link to
+  publish the verified disk without replacing another path. If the final destination lacks
+  hard-link support, recover into a folder that has it, then copy the finished disk after the
+  command succeeds and verify the copy before booting it.
 - The repository's pinned Debian tool root at `local/toolroot-debian`, including its
   `qemu-img` wrapper, run as an ordinary user. In an offline reader environment,
   provide the verified pinned Debian package and index cache separately, copy it to
@@ -51,7 +56,7 @@ release. Debian's update timers remain disabled.
 |---|---|---|---|---|
 | 1. Previous UKI | the current unified kernel image (UKI) is damaged or refused | nothing to do: the firmware starts the previous UKI by itself | everything | nothing; the current UKI stays damaged until level 2 |
 | 2. Boot chain restore | the VM does not boot at all: both UKIs damaged, GRUB menu or command line broken, boot files lost | replaces the boot chain (BIOS boot code, BIOS boot partition, EFI system partition, boot partition) with the pristine image's | the whole root filesystem: the account and password, the setup choices (`/etc/way/setup`), home folders, the audit journal, anything installed | any change made to the boot or EFI partitions since installation (the preview makes none) |
-| 3. Fresh disk | the root filesystem itself is damaged | copies `/home` and the setup record out, then you install a fresh disk | a copy of `/home` and of the setup record, on the host | everything else on the old disk; the account is created again at first boot |
+| 3. Fresh disk | the root filesystem itself is damaged | copies regular files and directories from `/home`, plus the setup record, then you install a fresh disk | those copied files and directories, plus the setup record, on the host | symbolic links and special files from `/home` (reported as an omitted count), and everything else on the old disk; the account is created again at first boot |
 
 ### Level 1: the previous UKI (automatic, Secure Boot preview)
 
@@ -83,9 +88,12 @@ python3 tools/preview-recover.py boot-chain broken.qcow2 way-preview.qcow2 repai
 ```
 
 `repaired.qcow2` is the broken disk with its boot chain copied from the pristine image; start
-the VM on it (keep `broken.qcow2` until it does). The tool refuses unless both disks have the
-same GPT partition table and the same root filesystem identity, which is what holds when the
-pristine image is the one the disk was installed from: a different build has other UUIDs, and
+the VM on it (keep `broken.qcow2` until it does). A `.raw` output is also accepted and contains
+a raw disk of the same virtual size; give the output its intended lowercase `.qcow2` or `.raw`
+suffix. Other suffixes are refused. The tool publishes the output only after checking its format
+and virtual size. The tool refuses unless both disks have the same GPT partition table and the
+same root filesystem identity, which is what holds when the pristine image is the one the disk was
+installed from: a different build has other UUIDs, and
 its kernel command line would name another root filesystem. It also refuses links, devices,
 an existing output path, a disk that is in use (above), and a broken disk whose primary GPT
 header or partition table is damaged (a checksum that does not match): it then cannot prove
@@ -126,7 +134,7 @@ python3 image/install.py way-preview.qcow2 fresh.qcow2
 regular files and folders are copied, within fixed bounds (the byte bounds are the root
 filesystem's size). If the filesystem is refused, nothing is copied and one line says why.
 Four things to know about the copy:
-- Links, pipes, sockets and devices are not copied, and only their number is reported, in the
+- Symbolic links, pipes, sockets and devices are not copied, and only their number is reported, in the
   last line (nothing is said when there are none): a setting kept in your home folder as a link (a
   linked configuration file, say) does not come back, and you are not told which one it was.
 - The disk is read as it stands: a journal the broken VM did not finish writing is not replayed

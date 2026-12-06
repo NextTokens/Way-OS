@@ -9,6 +9,8 @@ regular files and folders only (a link and a pipe are counted, not made), and co
 from a root filesystem the reader refuses (tools/readback.py; its own cases:
 tests/way-tools/readback_test.py).
 """
+import errno
+import json
 import os
 from pathlib import Path
 import secrets
@@ -105,10 +107,168 @@ def main():
         check('boot code is the pristine one', span(repaired, 0, 440) == span(original, 0, 440))
         check('root partition is the broken disk\'s, byte for byte',
               span(repaired, *layout[recover.ROOT_X86_64]) == span(broken_raw, *layout[recover.ROOT_X86_64]))
+        raw_output = work / 'repaired-direct.raw'
+        # The reader's failing call used raw inputs and a .raw output. Check the bytes as a
+        # raw disk, not only through qemu-img's qcow2 container checks.
+        raw_result = tool('boot-chain', broken_raw, original, raw_output)
+        raw_info = subprocess.run(['qemu-img', 'info', '--output=json', str(raw_output)],
+                                  capture_output=True, text=True) if raw_output.is_file() else None
+        raw_verify = subprocess.run(['sgdisk', '-v', str(raw_output)],
+                                    capture_output=True, text=True) if raw_output.is_file() else None
+        check('raw output has the full input virtual size and raw format',
+              raw_result.returncode == 0 and raw_info is not None and raw_info.returncode == 0
+              and raw_output.stat().st_size == broken_raw.stat().st_size
+              and json.loads(raw_info.stdout)['format'] == 'raw'
+              and json.loads(raw_info.stdout)['virtual-size'] == broken_raw.stat().st_size,
+              raw_result.stdout + raw_result.stderr + (raw_info.stdout + raw_info.stderr if raw_info else ''))
+        check('raw output has a valid primary and backup GPT and the same partitions',
+              raw_verify is not None and raw_verify.returncode == 0
+              and 'No problems found' in raw_verify.stdout
+              and (extents(raw_output)[0] == layout),
+              raw_verify.stdout + raw_verify.stderr if raw_verify else raw_result.stderr)
+        for kind in (recover.ESP, recover.XBOOTLDR, recover.BIOS_BOOT):
+            check(f'raw output {kind} partition is the pristine one',
+                  span(raw_output, *layout[kind]) == span(original, *layout[kind]))
+        check('raw output boot code is the pristine one', span(raw_output, 0, 440) == span(original, 0, 440))
+        check('raw output root partition is the broken disk\'s, byte for byte',
+              span(raw_output, *layout[recover.ROOT_X86_64]) == span(broken_raw, *layout[recover.ROOT_X86_64]))
+
+        # Exercise failures after conversion with real disks. Alter only the converted disk's
+        # readback; the input checks and qemu-img conversion still run. The first path also
+        # makes this regression fail on the earlier direct-to-output implementation.
+        def injected_recovery(target, alter):
+            real_not_in_use = recover.not_in_use
+            seen = []
+
+            def injected(image):
+                info = real_not_in_use(image)
+                path = Path(image)
+                if path == target or (path.parent.name.startswith('.preview-recover-')
+                                      and path.name == 'recovered.raw'):
+                    seen.append(not target.exists() and not target.is_symlink())
+                    return alter(target, info)
+                return info
+
+            recover.not_in_use = injected
+            try:
+                try:
+                    recover.boot_chain(broken_raw, original, target)
+                except (recover.Refused, OSError) as error:
+                    return str(error), seen
+                return '', seen
+            finally:
+                recover.not_in_use = real_not_in_use
+
+        bad_size = work / 'bad-size.raw'
+        error, seen = injected_recovery(bad_size,
+                                        lambda target, info: {**info, 'virtual-size': info['virtual-size'] - 512})
+        check('wrong converted virtual size leaves no requested output',
+              'wrong format or virtual size' in error and seen == [True]
+              and not bad_size.exists() and not list(work.glob('.preview-recover-*')), error)
+
+        def bad_readback(target, info):
+            raise recover.Refused('injected converted-disk readback failure')
+
+        unreadable_output = work / 'bad-readback.raw'
+        error, seen = injected_recovery(unreadable_output, bad_readback)
+        check('failed converted-disk readback leaves no requested output',
+              'injected converted-disk readback failure' in error and seen == [True]
+              and not unreadable_output.exists() and not list(work.glob('.preview-recover-*')), error)
+
+        marker = b'existing output must remain untouched'
+        existing = work / 'already-there.raw'
+        existing.write_bytes(marker)
+        kept = tool('boot-chain', broken_raw, original, existing)
+        check('pre-existing output is refused and unchanged',
+              kept.returncode == 1 and 'exists' in kept.stderr and existing.read_bytes() == marker
+              and not list(work.glob('.preview-recover-*')), kept.stderr)
+        sentinel = work / 'symlink-target'
+        sentinel.write_bytes(marker)
+        linked_output = work / 'linked-output.raw'
+        linked_output.symlink_to(sentinel)
+        kept = tool('boot-chain', broken_raw, original, linked_output)
+        check('pre-existing output symlink and its target are unchanged',
+              kept.returncode == 1 and 'exists' in kept.stderr and linked_output.is_symlink()
+              and linked_output.readlink() == sentinel and sentinel.read_bytes() == marker
+              and not list(work.glob('.preview-recover-*')), kept.stderr)
+        pipe_output = work / 'pipe-output.raw'
+        os.mkfifo(pipe_output)
+        pipe_inode = pipe_output.lstat().st_ino
+        kept = tool('boot-chain', broken_raw, original, pipe_output)
+        check('pre-existing special output is refused and unchanged',
+              kept.returncode == 1 and 'exists' in kept.stderr and pipe_output.is_fifo()
+              and pipe_output.lstat().st_ino == pipe_inode
+              and not list(work.glob('.preview-recover-*')), kept.stderr)
+
+        def race_file(target, info):
+            target.write_bytes(marker)
+            return info
+
+        raced_file = work / 'raced-file.raw'
+        error, seen = injected_recovery(raced_file, race_file)
+        check('an output file appearing before publication is refused and unchanged',
+              error == f'{raced_file} exists: give a new path' and seen == [True]
+              and raced_file.read_bytes() == marker
+              and not list(work.glob('.preview-recover-*')), error)
+
+        def race_link(target, info):
+            target.symlink_to(sentinel)
+            return info
+
+        raced_link = work / 'raced-link.raw'
+        error, seen = injected_recovery(raced_link, race_link)
+        check('an output symlink appearing before publication is refused and unchanged',
+              error == f'{raced_link} exists: give a new path' and seen == [True] and raced_link.is_symlink()
+              and raced_link.readlink() == sentinel and sentinel.read_bytes() == marker
+              and not list(work.glob('.preview-recover-*')), error)
+
+        def race_pipe(target, info):
+            os.mkfifo(target)
+            return info
+
+        raced_pipe = work / 'raced-pipe.raw'
+        error, seen = injected_recovery(raced_pipe, race_pipe)
+        check('a special output appearing before publication is refused and unchanged',
+              error == f'{raced_pipe} exists: give a new path' and seen == [True] and raced_pipe.is_fifo()
+              and not list(work.glob('.preview-recover-*')), error)
+
+        # Simulate filesystems that cannot create the atomic publication link. Conversion
+        # and readback must have completed, but neither the final path nor staging survives.
+        real_os = recover.os
+        for name, code in (('EOPNOTSUPP', errno.EOPNOTSUPP), ('EPERM', errno.EPERM)):
+            target = work / f'no-hard-links-{name}.raw'
+            calls = []
+
+            class NoHardLinks:
+                def link(self, source, destination):
+                    calls.append((Path(source).is_file(), Path(destination) == target,
+                                  not target.exists() and not target.is_symlink()))
+                    raise OSError(code, 'injected hard-link refusal')
+
+            recover.os = NoHardLinks()
+            failure = None
+            try:
+                recover.boot_chain(broken_raw, original, target)
+            except (recover.Refused, OSError) as error:
+                failure = error
+            finally:
+                recover.os = real_os
+            check(f'unsupported hard-link publication ({name}) is refused without an output',
+                  isinstance(failure, recover.Refused)
+                  and 'cannot publish with an atomic hard link' in str(failure)
+                  and 'supports and permits hard links' in str(failure)
+                  and calls == [(True, True, True)] and not target.exists()
+                  and not list(work.glob('.preview-recover-*')), str(failure))
+
         for path in (repaired, original, broken_raw):
             path.unlink()
         again = tool('boot-chain', broken, pristine, output)
         check('an existing output is refused', again.returncode == 1 and 'exists' in again.stderr, again.stderr)
+        unnamed = work / 'repaired.img'
+        wrong_suffix = tool('boot-chain', broken, pristine, unnamed)
+        check('an output without a supported format suffix is refused',
+              wrong_suffix.returncode == 1 and '.qcow2 or .raw' in wrong_suffix.stderr
+              and not unnamed.exists(), wrong_suffix.stderr)
         other = disk('other', b'other build')
         foreign = tool('boot-chain', broken, other, work / 'never.qcow2')
         check('another build\'s disk is refused', foreign.returncode == 1 and not (work / 'never.qcow2').exists()

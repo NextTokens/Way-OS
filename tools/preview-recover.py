@@ -12,6 +12,7 @@ QEMU holds on it, and that lock stays honoured while the tool reads (no --force-
   boot-chain BROKEN PRISTINE OUTPUT
       OUTPUT is BROKEN with its whole boot chain taken from PRISTINE: the BIOS boot code in the
       first sector, the BIOS boot partition, the EFI system partition and the boot partition.
+      OUTPUT must end in .qcow2 or .raw; its contents use the named format.
       The root filesystem (accounts, setup choices, home folders, everything installed) is
       BROKEN's, untouched. Refused unless both disks have the same partition table and the same
       root filesystem identity, i.e. PRISTINE is the image BROKEN was installed from.
@@ -24,7 +25,9 @@ QEMU holds on it, and that lock stays honoured while the tool reads (no --force-
       and sticky bits; the owner's read and write are added to every mode and group and world
       write removed.
 """
+import errno
 import json
+import os
 from pathlib import Path
 import shutil
 import stat
@@ -132,6 +135,9 @@ def copy_range(source, target, offset, length):
 
 def boot_chain(broken, pristine, output):
     broken, pristine, output = regular(broken), regular(pristine), regular(output, new=True)
+    if output.suffix not in ('.qcow2', '.raw'):
+        raise Refused('the output must end in .qcow2 or .raw')
+    output_format = output.suffix[1:]
     not_in_use(broken)
     not_in_use(pristine)
     with tempfile.TemporaryDirectory(prefix='.preview-recover-', dir=output.parent) as work:
@@ -159,7 +165,27 @@ def boot_chain(broken, pristine, output):
             copy_range(theirs, mine, start, length)
             print(f'preview-recover: restored {kind} partition ({length >> 20} MiB) from the pristine image')
         theirs.unlink()
-        qemu_img('convert', '-O', 'qcow2', mine, output)
+        # Keep the requested name absent until the converted disk passes its readback. This
+        # private directory is beside the output, so hard-link publication stays on one
+        # filesystem and fails atomically if anything appeared at the requested name.
+        converted = work / ('recovered' + output.suffix)
+        if output_format == 'raw':
+            qemu_img('convert', '-O', 'raw', mine, converted)
+        else:
+            qemu_img('convert', '-O', 'qcow2', mine, converted)
+        result = not_in_use(converted)
+        if result.get('format') != output_format or result.get('virtual-size') != mine.stat().st_size:
+            raise Refused('the recovered disk has the wrong format or virtual size')
+        try:
+            os.link(converted, output)
+        except FileExistsError:
+            raise Refused(f'{output} exists: give a new path') from None
+        except OSError as error:
+            if error.errno in (errno.EPERM, errno.EACCES, errno.EOPNOTSUPP, errno.ENOTSUP,
+                               errno.ENOSYS, errno.EXDEV):
+                raise Refused(f'{output.parent} cannot publish with an atomic hard link: '
+                              'use an output folder that supports and permits hard links') from None
+            raise
     print(f'preview-recover: boot chain restored; root filesystem {own} kept as it was: {output}')
 
 

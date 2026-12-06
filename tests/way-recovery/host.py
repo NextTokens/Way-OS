@@ -280,13 +280,17 @@ def main():
         # A disk a running VM has open: qemu-nbd serving it on a UNIX socket (no client, no
         # device, no privilege) holds the same image lock a running QEMU holds on its disk.
         socket = work / 'nbd'
-        holder = subprocess.Popen(['qemu-nbd', f'--socket={socket}', '--format=qcow2', str(broken)],
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        # Linux limits a bound UNIX path to 107 bytes. Name the socket through the
+        # holder's working directory so deep checkout paths work too.
+        holder = subprocess.Popen(['qemu-nbd', '--socket=/proc/self/cwd/nbd', '--format=qcow2', str(broken)],
+                                  cwd=work, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         try:
             for _ in range(100):
                 if socket.exists() or holder.poll() is not None:
                     break
                 time.sleep(0.05)
+            if holder.poll() is not None:
+                raise RuntimeError('qemu-nbd failed to acquire the test disk: ' + holder.stderr.read().decode())
             busy = tool('boot-chain', broken, pristine, work / 'never.qcow2')
             check('a disk open in a running VM is refused, nothing written',
                   holder.poll() is None and busy.returncode == 1 and 'open in a running VM' in busy.stderr

@@ -611,15 +611,44 @@ the full 10 GiB each time, so sparse targets did not reduce its allocation.
 
 ## Two builds, one image
 
-`tests/way-reprobuild/two-builds.sh` builds the standard image twice from one commit, on the base
-Debian (`WL_INSTANCE_DIST` unset or `debian`; any other value is refused), each build in its own scratch and
-output folder (`local/tmp/way-repro-<base>-a|b`, `local/build/way-repro-<base>-a|b`), and compares
-the two with nothing excluded: their SHA-256, `cmp` of the bytes, `qemu-img compare` of the
-contents, the packages and versions (`packages.py`) and the path scan of the first (`run.sh`). It
-prints `two-builds: PASS <sha256>` only after its two builds and when all agree. `--compare FIRST
-SECOND STAGE` compares two image files already there (it refuses one file given twice, by any
-name) and prints a comparison's verdict, `two-builds: comparison PASS <sha256>`: two equal files,
-not a proof that two builds made them (`tests/way-reprobuild/selftest.py` holds both). Each build and the comparison take the shared lane's lock themselves, one at
-a time (`WL_KERNEL_SRC` names the kernel tree, as for `image/build.sh`). Since the builder guests run
-no timer or scheduled job ([way-image.md](way-image.md), "No scheduled job in a builder guest"), two
-builds of the standard image are byte-identical on both bases.
+For a Debian preview comparison, record the exact outer Git commit and kernel
+Git commit before building. Keep the kernel commit's timestamp and verify that
+its tree matches `kernel/series.tree`. The image manifest records both commits.
+The disk identities use both, the kernel build uses its committer time, and the
+brand packages use the outer commit as their build ID. A fresh `git am` can
+reproduce the kernel tree with a different commit ID. For two independent
+builders, give each the same verified revisions, Debian archive and cloud-image
+pins, tool versions and, for signed test media, the same test signing identity.
+
+Build fresh media before anyone boots them. Record each builder's source,
+inputs, command, result and output digest. On a second machine, use its own
+checkout, scratch disk and build outputs. Record any shared inputs such as a
+prebuilt kernel so readers can see which steps ran independently.
+
+| Debian image | Builder | Compare byte for byte |
+| --- | --- | --- |
+| Standard | `image/build.sh` | `way-test.qcow2` and `manifest` |
+| Secure Boot | `image/secureboot/build.sh` | `way-test.qcow2`, `manifest`, `tools.tsv`, `pcr11.txt` and `signed.sha256` |
+| Agentic | `services/agentic/image.sh` | `way-agentic.qcow2` and the staged `builder/manifest` and `builder/agentic.manifest` |
+
+For the standard pair, run `sh tests/way-reprobuild/two-builds.sh` in a prepared
+checkout with fresh `local/tmp/way-repro-debian-{a,b}` and
+`local/build/way-repro-debian-{a,b}` paths. The driver takes the heavy lane for
+each build and the comparison. It prints `two-builds: PASS` after both builds
+and the comparison succeed. Also compare the listed manifests with `cmp`.
+
+To judge two existing builds of the same variant, set `WL_KERNEL_SRC` and
+`WL_KERNEL_OUT` to the first build's kernel source and matching verified kernel
+output. Set `first` and `second` to the separate image files and `stage` to the
+first build's retained `builder` directory. Hold the shared lane for the
+standalone comparison:
+
+```sh
+flock "$PWD/local/locks/lane-heavy.lock" \
+    sh tests/way-reprobuild/two-builds.sh --compare "$first" "$second" "$stage"
+```
+
+This compares SHA-256, container bytes, virtual disk contents, packages and
+guest-built programs, and scans the first kernel, staged payload and image for
+build paths. Its verdict begins `two-builds: comparison PASS`. Keep the
+per-build receipts alongside it to establish how the two images were made.

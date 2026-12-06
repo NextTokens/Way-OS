@@ -14,13 +14,19 @@ tests are held to.
   your own. Say in the description what you changed and exactly which checks you ran, with
   their result lines.
 - **Kernel changes** are published as the patch series in `kernel/series/`, not as a kernel
-  tree. Rebuild the tree (`sh tools/fetch-kernel.sh`, then `git -C linux am` the series, as
-  `README.md` shows), commit your change in `linux/`, replace the files in `kernel/series/` with a new export,
+  tree. Rebuild the public checkout with `python3 tools/materialize-kernel.py`, commit your
+  change in `linux/`, replace the files in `kernel/series/` with a new export,
   `git -C linux format-patch -o ../kernel/series base-v<version>..main` (the version is in
   `kernel/base.env`), write every patch's `Date:` header in UTC with
   `python3 -B tools/patch-dates-utc.py kernel/series/*.patch`, write the new tree id into
   `kernel/series.tree` (`git -C linux rev-parse 'main^{tree}'`) and check it with
-  `sh tools/check-series.sh`. Make commits with the time zone set to UTC (`TZ=UTC`), in both
+  `sh tools/check-series.sh`. The public build identity also pins a UTC Unix timestamp in
+  `kernel/series.epoch` and a Git object ID in `kernel/series.commit`. For a new series,
+  record its release epoch (the current value is the latest public patch author timestamp).
+  Run `python3 tools/materialize-kernel.py --into local/tmp/kernel-review` using an absent
+  or empty directory. Once the tree matches, a stale commit pin prints the reproduced ID
+  and leaves the destination untouched. Review that ID, update `kernel/series.commit`, and
+  rerun the same command to verify the checkout. Make commits with the time zone set to UTC (`TZ=UTC`), in both
   repositories.
   In-kernel code is GPL-2.0-only with an SPDX line and keeps changes to existing upstream
   files minimal, each with its reason.

@@ -15,7 +15,9 @@ calls it, that records every request and serves only that release. Cases:
      name (nor a partial file), no further request;
   5. no pin, or a malformed one: refused before any request;
   6. offline with nothing cached: refused, no request;
-  7. the tracked script names the checksum list only in comments.
+  7. the tracked script names the checksum list only in comments;
+  8. public materialization verifies and preserves a fixed Git identity across clocks, user
+     settings and destination paths, and failed attempts leave the destination intact.
 Boots nothing, fetches nothing; one line per case and a last PASS or FAIL line.
 """
 import hashlib
@@ -42,11 +44,14 @@ def report(ok, what):
         failures += 1
 
 
-def release(text):
+def release(text, extra=()):
     data = io.BytesIO()
     with tarfile.open(fileobj=data, mode='w:xz') as archive:
-        for path, body in ((f'linux-{VERSION}/Makefile', text), (f'linux-{VERSION}/README', b'stand-in\n')):
+        files = [(f'linux-{VERSION}/Makefile', text, 0o644),
+                 (f'linux-{VERSION}/README', b'stand-in\n', 0o644), *extra]
+        for path, body, mode in files:
             info = tarfile.TarInfo(path)
+            info.mode = mode
             info.size = len(body)
             info.mtime = 0
             archive.addfile(info, io.BytesIO(body))
@@ -70,6 +75,105 @@ case "$url" in
 *) exit 22 ;;
 esac
 '''
+
+
+def materialization_cases(root):
+    project = root / 'stock project'
+    tools = project / 'tools'
+    tools.mkdir(parents=True)
+    for script in ('fetch-kernel.sh', 'check-series.sh', 'materialize-kernel.py'):
+        shutil.copy(REPO / 'tools' / script, tools / script)
+    pins = project / 'kernel'
+    series = pins / 'series'
+    series.mkdir(parents=True)
+    cache = root / 'offline downloads'
+    cache.mkdir()
+    extra = [(f'linux-{VERSION}/.gitignore', b'generated.tmp\n', 0o644),
+             (f'linux-{VERSION}/generated.tmp', b'not a source file\n', 0o644),
+             (f'linux-{VERSION}/tool.sh', b'#!/bin/sh\n', 0o755)]
+    tarball = release(b'all:\n', extra)
+    (cache / NAME).write_bytes(tarball)
+    digest = hashlib.sha256(tarball).hexdigest()
+    (pins / 'base.env').write_text(f'WL_KERNEL_VERSION={VERSION}\nWL_KERNEL_SHA256={digest}\n')
+    epoch = '1700000000'
+    (pins / 'series.epoch').write_text(epoch + '\n')
+
+    # Build the expected Git objects directly from the known source files and authored
+    # change, independently of fetch-kernel, the patch importer and the materializer.
+    reference = root / 'reference'
+    reference.mkdir()
+    env = {'PATH': os.environ['PATH'], 'GIT_CONFIG_NOSYSTEM': '1',
+           'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_AUTHOR_NAME': 'check-series',
+           'GIT_AUTHOR_EMAIL': 'check-series@example.invalid', 'GIT_AUTHOR_DATE': f'@{epoch} +0000',
+           'GIT_COMMITTER_NAME': 'check-series', 'GIT_COMMITTER_EMAIL': 'check-series@example.invalid',
+           'GIT_COMMITTER_DATE': f'@{epoch} +0000'}
+
+    def git(*args):
+        return subprocess.check_output(['git', '-C', reference, *args], env=env, text=True)
+
+    git('init', '-q', '-b', 'main')
+    (reference / 'Makefile').write_text('all:\n')
+    (reference / 'README').write_text('stand-in\n')
+    (reference / '.gitignore').write_text('generated.tmp\n')
+    (reference / 'tool.sh').write_text('#!/bin/sh\n')
+    (reference / 'tool.sh').chmod(0o755)
+    git('add', '.')
+    git('commit', '-qm', f'Import Linux {VERSION}\n\nUnmodified contents of {NAME} from kernel.org.\nSHA-256: {digest}')
+    base = git('rev-parse', 'HEAD').strip()
+    env.update(GIT_AUTHOR_NAME='Fixture Author', GIT_AUTHOR_EMAIL='fixture@example.invalid',
+               GIT_AUTHOR_DATE='@1600000000 +0530')
+    (reference / 'README').write_text('stand-in\npublic patch\n')
+    git('commit', '-qam', 'Document this public patch')
+    expected = git('rev-parse', 'HEAD').strip()
+    (series / '0001-fixture.patch').write_text(git('format-patch', '-1', '--stdout'))
+    (pins / 'series.tree').write_text(git('rev-parse', 'HEAD^{tree}'))
+    pin = pins / 'series.commit'
+    pin.write_text('0' * 40 + '\n')
+    global_config = root / 'gitconfig'
+    global_config.write_text('[commit]\n gpgSign = true\n[core]\n autocrlf = true\n')
+
+    template = root / 'external Git template'
+    (template / 'hooks').mkdir(parents=True)
+    hook = template / 'hooks/pre-commit'
+    hook.write_text('#!/bin/sh\nexit 1\n')
+    hook.chmod(0o700)
+    xdg = root / 'external config'
+    (xdg / 'git').mkdir(parents=True)
+    (xdg / 'git/ignore').write_text('README\n')
+
+    def run(into, stamp):
+        environment = dict(env, WL_KERNEL_DOWNLOADS=str(cache), WL_KERNEL_OFFLINE='1',
+                           GIT_CONFIG_GLOBAL=str(global_config), GIT_INDEX_FILE=str(root / 'outside-index'),
+                           GIT_DIR=str(root / 'outside-git'), GIT_AUTHOR_DATE=stamp,
+                           GIT_COMMITTER_DATE=stamp, GIT_DEFAULT_HASH='sha256',
+                           GIT_TEMPLATE_DIR=str(template), XDG_CONFIG_HOME=str(xdg))
+        return subprocess.run([sys.executable, '-B', tools / 'materialize-kernel.py', '--into', into],
+                              capture_output=True, text=True, env=environment, timeout=60, umask=0o777)
+
+    first = root / 'path with spaces' / '-line\nbreak'
+    first.mkdir(parents=True)
+    wrong = run(first, '@1800000000 +0700')
+    report(wrong.returncode != 0 and 'differs from pinned' in wrong.stderr and
+           not any(first.iterdir()) and not list(first.parent.glob('.kernel-replay-*')),
+           'incorrect commit refuses publication and removes failed replay')
+    pin.write_text(expected + '\n')
+    second = root / 'second stock path'
+    for into, stamp in [(first, '@1800000000 +0700'), (second, '@1900000000 -0800')]:
+        result = run(into, stamp)
+        if result.returncode != 0:
+            report(False, f'materialization failed: {result.stderr[-250:]}')
+            return
+        def read(*args):
+            return subprocess.check_output(['git', '-C', into, *args], env=env, text=True).strip()
+        report(read('rev-parse', 'HEAD') == expected and read('rev-parse', f'base-v{VERSION}') == base
+               and read('show', '-s', '--format=%ae %at %ce %ct', 'HEAD') ==
+               'fixture@example.invalid 1600000000 check-series@example.invalid 1700000000'
+               and not read('status', '--porcelain', '--ignored') and not (root / 'outside-index').exists(),
+               'stock commit, credited patch author, import tag and clean checkout match')
+    protected = second / 'keep.txt'
+    protected.write_text('keep\n')
+    report(run(second, '@2000000000 +0000').returncode != 0 and protected.read_text() == 'keep\n',
+           'a populated destination is preserved')
 
 
 def main():
@@ -150,6 +254,8 @@ def main():
         status, out, requests = run(repo, offline=True)
         report(status == 1 and requests == [] and 'offline tarball missing' in out,
                f'offline with nothing cached: refused, no request (exit {status})')
+
+        materialization_cases(root)
 
     code = [line.split('#', 1)[0] for line in SCRIPT.read_text().split('\n')]
     report(not any('sha256sums' in line for line in code),

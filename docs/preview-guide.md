@@ -40,16 +40,22 @@ in at GDM as `wayuser`.
 
 ## Ask, configure, and approve
 
-In a terminal after login, try `ai 'What can this preview do?'`. If you
-answered `yes` to AI questions but have no provider configured, it reports
-`AI not configured` and exits 3 without a provider request. If you answered
-`no` at first boot, it instead says `AI is off` and exits 1, even if a
-provider is configured. If you answered
-`yes`, `way-ai-setup set` is the optional local setup command. It prompts for
-an HTTPS endpoint, model and key, authenticates the owner through polkit, and
-reads the key from the terminal without echo. `way-ai-setup replace` and
-`way-ai-setup remove` change or clear it. The configured provider receives
-the question and credential; read [Privacy](PRIVACY.md) before setting one.
+After login, open the Ask Bar with **Super+/**. It accepts questions only.
+Type `What can this preview do?` and press **Enter**. **Escape** closes the
+bar. To ask the same question in a terminal, run `ai 'What can this preview do?'`.
+If you enabled AI questions at first boot and have no provider configured,
+both surfaces show `[AI ERROR] AI not configured. Set up a provider to ask questions.`
+The terminal command exits 3 without a provider request. If you disabled AI
+questions at first boot, the terminal reports `AI is off` and exits 1, even
+with a provider configured.
+
+To set up provider answers, open a terminal in the active local desktop
+session of the owner, `wayuser`, and run `way-ai-setup set`. First authenticate
+with your own login password in the polkit dialog. Then enter the HTTPS
+endpoint, model and provider key in the terminal. The key is read without echo.
+`way-ai-setup replace` changes the provider and `way-ai-setup remove` clears it.
+Read [Privacy](PRIVACY.md) before configuring a provider. It receives the
+question and credential.
 Answers are labelled `[AI MODEL/UNVALIDATED]`, so treat them as untrusted text.
 No real AI provider has been tried in the preview acceptance walk. The VM
 recipe starts offline; to try a provider, shut down and restart its saved

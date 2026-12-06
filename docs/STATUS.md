@@ -81,6 +81,13 @@ data and two audit messages. The kernel reported one lost audit event.
 The supporting VM that hosted the desktop checks recorded the same five startup
 warnings. Its journal delivered all 549 kernel records among 1,110 total.
 
+The BIOS and Secure Boot engineering disks shared their partition identifiers
+and root UUID. The revised recovery tool refused the BIOS disk as a source
+for repairing a Secure Boot installation. With the matching source, it restored
+a damaged boot area on a disposable copy. All virtual sectors matched the
+original Secure Boot image, including the complete 11,267,997,696-byte root
+partition. [Recovery guide](preview-recovery.md)
+
 Alpha acceptance still calls for a fresh reviewer to install the downloadable
 preview using only the published guide. [First-use guide](preview-guide.md) ·
 [Signed VM recipe](preview-vm.md).

@@ -10,10 +10,25 @@
 # image's own steps too, which the earlier base's builder appends to its test.sh instead: the
 # failure hook on way-w1-harmless, the two units enabled, the image's agentic manifest.
 set -eu
+[ "$#" -eq 0 ] || { [ "$#" -eq 1 ] && [ "$1" = --image ]; } || exit 2
 [ -c /dev/way-consent ] && [ -d /way/payload ] || exit 1
 base=/way/payload/agentic
+if [ "${1:-}" = --image ]; then
+    # Only the offline Debian image target root may receive an unbooted ledger.
+    [ "$(id -u)" = 0 ] && [ ! -e /run/systemd/system ] && [ ! -L /run/systemd/system ] &&
+        [ -f /way/payload/agentic.manifest ] && [ ! -L /way/payload/agentic.manifest ] &&
+        [ -z "${WAY_AGENTIC_STATE_DIR+x}" ] || exit 1
+    if [ ! -e /var/lib/way-agentic ] && [ ! -L /var/lib/way-agentic ]; then
+        install -d -m 700 /var/lib/way-agentic
+    elif [ -L /var/lib/way-agentic ] || [ ! -d /var/lib/way-agentic ] ||
+         [ "$(stat -c '%u %a' /var/lib/way-agentic)" != '0 700' ] ||
+         [ -n "$(find /var/lib/way-agentic -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+        exit 1
+    fi
+else
+    install -d -m 700 /var/lib/way-agentic
+fi
 install -d -m 755 /usr/lib/way-agentic /etc/way-agentic /etc/way-agentic/users /etc/polkit-1/rules.d
-install -d -m 700 /var/lib/way-agentic
 [ ! -f "$base/way-agentic" ] || install -m 755 "$base/way-agentic" /usr/lib/way-agentic/
 [ -x /usr/lib/way-agentic/way-agentic ] || { echo 'WAY-AGENTIC FAILED way-agentic is neither staged nor built'; exit 1; }
 install -m 755 "$base/way-action" /usr/lib/way-agentic/
@@ -27,7 +42,9 @@ install -d -m 755 /etc/systemd/user
 install -m 644 "$base/way-user-failed@.service" /etc/systemd/user/
 install -m 644 "$base/50-way-agentic.rules" /etc/polkit-1/rules.d/
 install -m 644 "$base/examples"/* /etc/way-agentic/
-if [ ! -e /var/lib/way-agentic/rates.v1 ]; then
+if [ "${1:-}" = --image ]; then
+    /usr/lib/way-agentic/way-agentic state-init /etc/way-agentic --image
+elif [ ! -e /var/lib/way-agentic/rates.v1 ]; then
     /usr/lib/way-agentic/way-agentic state-init /etc/way-agentic
 fi
 [ ! -f "$base/console-drain" ] || install -m 755 "$base/console-drain" /usr/lib/way-agentic/

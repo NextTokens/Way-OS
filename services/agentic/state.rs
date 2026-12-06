@@ -5,17 +5,23 @@ use crate::config::{Result, Trigger};
 use std::{
     collections::{BTreeMap, VecDeque},
     env,
+    ffi::CString,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::{fd::AsRawFd, raw::c_char, unix::fs::{MetadataExt, OpenOptionsExt}},
     path::{Path, PathBuf},
 };
 
 extern "C" {
     fn geteuid() -> u32;
+    fn renameat2(olddir: i32, old: *const c_char, newdir: i32, new: *const c_char, flags: u32) -> i32;
     fn ag_open_flags(nonblock: i32) -> i32;
     fn wa_sha256_pair(a: *const u8, an: usize, b: *const u8, bn: usize, out: *mut u8);
 }
+
+// Never a kernel boot UUID. Only a new, unused factory ledger may carry this tag.
+const UNBOOTED_IMAGE: &str = "unbooted-image";
+const RENAME_NOREPLACE: u32 = 1;
 
 #[derive(Clone, Default, PartialEq, Eq)]
 struct Rate {
@@ -50,18 +56,34 @@ fn private_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+fn open_private_dir(dir: &Path) -> Result<File> {
+    private_dir(dir)?;
+    let file = OpenOptions::new().read(true)
+        .custom_flags(unsafe { ag_open_flags(1) })
+        .open(dir).map_err(|e| e.to_string())?;
+    let m = file.metadata().map_err(|e| e.to_string())?;
+    if !m.is_dir() || m.uid() != unsafe { geteuid() } || m.mode() & 0o777 != 0o700 {
+        return Err("rate directory must be owned by daemon and mode 0700".into());
+    }
+    Ok(file)
+}
+
 fn state_dir() -> PathBuf {
     env::var_os("WAY_AGENTIC_STATE_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/var/lib/way-agentic"))
 }
 
+fn is_boot_id(id: &str) -> bool {
+    id.len() == 36 && id.bytes().enumerate().all(|(i, b)| {
+        if [8, 13, 18, 23].contains(&i) { b == b'-' } else { b.is_ascii_hexdigit() }
+    })
+}
+
 fn boot_id() -> Result<String> {
     let id = fs::read_to_string("/proc/sys/kernel/random/boot_id").map_err(|e| e.to_string())?;
     let id = id.trim();
-    if id.len() != 36 || !id.bytes().enumerate().all(|(i, b)| {
-        if [8, 13, 18, 23].contains(&i) { b == b'-' } else { b.is_ascii_hexdigit() }
-    }) {
+    if !is_boot_id(id) {
         return Err("invalid boot identity".into());
     }
     Ok(id.into())
@@ -86,13 +108,16 @@ fn encode(boot: &str, rates: &BTreeMap<String, Rate>) -> Vec<u8> {
 fn decode(bytes: &[u8]) -> Result<(String, BTreeMap<String, Rate>)> {
     let text = std::str::from_utf8(bytes).map_err(|_| "rate state is not UTF-8")?;
     let (body, tail) = text.rsplit_once("sha256 ").ok_or("rate checksum missing")?;
+    if text.contains('\r') || !body.ends_with('\n') {
+        return Err("rate line ending invalid".into());
+    }
     if tail.len() != 65 || !tail.ends_with('\n') || digest(body.as_bytes()) != tail[..64] {
         return Err("rate checksum mismatch".into());
     }
     let mut lines = body.lines();
     if lines.next() != Some("WAYRATE1") { return Err("rate version mismatch".into()); }
     let boot = lines.next().and_then(|s| s.strip_prefix("boot ")).ok_or("rate boot missing")?;
-    if boot.len() != 36 { return Err("rate boot invalid".into()); }
+    if boot != UNBOOTED_IMAGE && !is_boot_id(boot) { return Err("rate boot invalid".into()); }
     let mut rates = BTreeMap::new();
     for line in lines {
         let mut parts = line.split(' ');
@@ -119,6 +144,9 @@ fn decode(bytes: &[u8]) -> Result<(String, BTreeMap<String, Rate>)> {
         if rates.insert(name.into(), Rate { recent: history, blocked }).is_some() {
             return Err("duplicate rate record".into());
         }
+    }
+    if boot == UNBOOTED_IMAGE && (rates.is_empty() || rates.values().any(|r| *r != Rate::default())) {
+        return Err("factory rate state must be unused".into());
     }
     Ok((boot.into(), rates))
 }
@@ -149,11 +177,14 @@ fn remove_stale_temp(path: &Path) -> Result<()> {
     fs::remove_file(path).map_err(|e| e.to_string())
 }
 
-fn write_state(dir: &Path, boot: &str, rates: &BTreeMap<String, Rate>) -> Result<()> {
-    private_dir(dir)?;
+enum Publication { Create, Replace }
+
+fn write_state(dir: &Path, boot: &str, rates: &BTreeMap<String, Rate>, how: Publication) -> Result<()> {
+    let directory = open_private_dir(dir)?;
     let bytes = encode(boot, rates);
     if bytes.len() > 4096 { return Err("rate state too large".into()); }
-    let tmp = dir.join(format!("rates.v1.{}.new", std::process::id()));
+    let tmp_name = format!("rates.v1.{}.new", std::process::id());
+    let tmp = dir.join(&tmp_name);
     // A crash can leave this exact name behind until the PID is reused.
     // Only our private, single-link regular temporary may be discarded.
     remove_stale_temp(&tmp)?;
@@ -162,8 +193,20 @@ fn write_state(dir: &Path, boot: &str, rates: &BTreeMap<String, Rate>) -> Result
             .custom_flags(unsafe { ag_open_flags(0) }).open(&tmp).map_err(|e| e.to_string())?;
         file.write_all(&bytes).map_err(|e| e.to_string())?;
         file.sync_all().map_err(|e| e.to_string())?;
-        fs::rename(&tmp, file_path(dir)).map_err(|e| e.to_string())?;
-        File::open(dir).and_then(|f| f.sync_all()).map_err(|e| e.to_string())
+        let flags = match how {
+            Publication::Create => RENAME_NOREPLACE,
+            Publication::Replace => 0,
+        };
+        let temp = CString::new(tmp_name).map_err(|e| e.to_string())?;
+        let fd = directory.as_raw_fd();
+        if unsafe { renameat2(fd, temp.as_ptr(), fd, c"rates.v1".as_ptr(), flags) } != 0 {
+            let e = std::io::Error::last_os_error();
+            if matches!(how, Publication::Create) && e.kind() == std::io::ErrorKind::AlreadyExists {
+                return Err("rate state already exists".into());
+            }
+            return Err(e.to_string());
+        }
+        directory.sync_all().map_err(|e| e.to_string())
     })();
     if result.is_err() { let _ = fs::remove_file(&tmp); }
     result
@@ -171,7 +214,7 @@ fn write_state(dir: &Path, boot: &str, rates: &BTreeMap<String, Rate>) -> Result
 
 impl State {
     /// Explicit provisioning only. A lost file is never recreated by the loop.
-    pub fn provision(triggers: &[Trigger]) -> Result<()> {
+    pub fn provision(triggers: &[Trigger], image: bool) -> Result<()> {
         let dir = state_dir();
         private_dir(&dir)?;
         match fs::symlink_metadata(file_path(&dir)) {
@@ -179,8 +222,10 @@ impl State {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.to_string()),
         }
+        if triggers.is_empty() { return Err("no triggers configured".into()); }
+        let boot = if image { UNBOOTED_IMAGE.into() } else { boot_id()? };
         let rates = triggers.iter().map(|t| (t.name.clone(), Rate::default())).collect();
-        write_state(&dir, &boot_id()?, &rates)
+        write_state(&dir, &boot, &rates, Publication::Create)
     }
 
     pub fn open(triggers: &[Trigger], now: u64) -> (Self, Option<String>) {
@@ -212,7 +257,7 @@ impl State {
                 state.boot = boot;
                 state.rates = next;
                 if different_boot || state.rates != rates {
-                    if let Err(e) = write_state(&state.dir, &state.boot, &state.rates) {
+                    if let Err(e) = write_state(&state.dir, &state.boot, &state.rates, Publication::Replace) {
                         return (state, Some(format!("rate startup transition: {e}")));
                     }
                 }
@@ -233,7 +278,7 @@ impl State {
             (t.name.clone(), rate)
         }).collect();
         if next != self.rates {
-            write_state(&self.dir, &self.boot, &next)?;
+            write_state(&self.dir, &self.boot, &next, Publication::Replace)?;
             self.rates = next;
         }
         Ok(())
@@ -257,7 +302,7 @@ impl State {
         if admitted { next.recent.push_back(now); } else { next.blocked = Some(now); }
         let mut all = self.rates.clone();
         all.insert(trigger.name.clone(), next);
-        if write_state(&self.dir, &self.boot, &all).is_err() {
+        if write_state(&self.dir, &self.boot, &all, Publication::Replace).is_err() {
             self.broken = true;
             return Admission::Broken;
         }

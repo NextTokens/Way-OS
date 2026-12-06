@@ -455,12 +455,20 @@ fn main_work(args: &[String]) -> Result<()> {
             init(if args.len()>3 {5} else {1},0,0)?;
             serve(Path::new(&args[2]),args.get(3).is_some_and(|s| s=="--image-session"),uid)
         },
-        Some("state-init") if args.len()==3 || (args.len()==5 && args[3]=="--owner") => {
+        Some("state-init") if args.len()==3 || (args.len()==4 && args[3]=="--image") ||
+            (args.len()==5 && args[3]=="--owner") => {
+            let image = args.get(3).is_some_and(|arg| arg=="--image");
+            if image && (unsafe { geteuid() } != 0 || args[2] != "/etc/way-agentic"
+                || env::var_os("WAY_AGENTIC_STATE_DIR").is_some()
+                || fs::symlink_metadata("/run/systemd/system").is_ok()
+                || !fs::symlink_metadata("/way/payload/agentic.manifest").is_ok_and(|m| m.is_file())) {
+                return Err("factory provisioning requires the Debian image installer".into());
+            }
             let owner = if args.len()==5 { user_uid(&args[4])? } else { unsafe { geteuid() } };
             if owner != unsafe { geteuid() } && unsafe { geteuid() } != 0 {
                 return Err("state provision requires trusted supervisor".into());
             }
-            State::provision(&load_triggers(Path::new(&args[2]),owner)?)
+            State::provision(&load_triggers(Path::new(&args[2]),owner)?, image)
         },
         Some("account-bind") if args.len()==6 => {
             if unsafe { geteuid() } != 0 { return Err("account bind requires root".into()); }

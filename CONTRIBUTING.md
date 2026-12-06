@@ -24,7 +24,7 @@ tests are held to.
   repositories.
   In-kernel code is GPL-2.0-only with an SPDX line and keeps changes to existing upstream
   files minimal, each with its reason.
-- Every commit is licensed and signed off as the next three sections say.
+- Follow the licensing and attribution terms below.
 
 ## How contributions are licensed
 
@@ -54,26 +54,19 @@ decision 12 there is why the interface headers are Apache-2.0.
 Do not add code you did not write unless its licence allows it under the terms above; say where
 it comes from in the commit message and keep every licence and copyright notice it carries.
 
-## Sign-off
+## Optional sign-off
 
-Every commit ends with a line
-
-    Signed-off-by: Name <address>
-
-by which you certify the Developer Certificate of Origin, version 1.1
-(<https://developercertificate.org>): that you wrote the change or have the right to submit it
-under the terms above. Use an identity you can be reached at. This line is your own statement.
-The publish check admits the address in it (it has no rule for names at all), and only there: on a `Signed-off-by:`
-line of the trailer block that ends a commit message. The same address anywhere else (the body
-of a message, another trailer, a file, a tag, a note, the author and committer lines) is still
-a finding, and the line is still checked for paths, host names and secrets.
+A `Signed-off-by:` trailer is optional for WayLinux commits and its kernel patch series.
+Contributions can be developed, merged, synchronized to GitHub and released without it.
+Only add your own sign-off if you intend to make the personal certification described in the
+Developer Certificate of Origin. Use an address you are willing to publish. When submitting
+a patch to another project, follow that project's contribution rules.
 
 ## Work done with AI tools
 
-A tool cannot certify anything, so a tool never signs off. If an AI assistant helped with a
-change, say so with an `Assisted-by:` line, review everything it produced, and sign off
-yourself: the responsibility is yours. Patches for the kernel tree follow the kernel's own rule
-(`Documentation/process/coding-assistants.rst`).
+If an AI assistant helped with a change, identify it with an `Assisted-by:` line and review
+everything it produced. You are responsible for the submission. For patches submitted to
+upstream Linux, see `Documentation/process/coding-assistants.rst` in the kernel tree.
 
 ## Every change is reviewed independently of its author
 
@@ -122,7 +115,7 @@ scratch stay under `local/`, which is not tracked.
 
 ## What must never be published
 
-The repository is public. Before you push, make sure your change and its commit messages hold:
+Treat everything pushed to the GitHub repository as public, even while it is private. Before you push, make sure your change and its commit messages hold:
 
 - no personal data: no names of people who did not ask to be named, no e-mail addresses
   other than reserved or no-reply ones (the one exception is your own `Signed-off-by:` line,

@@ -294,8 +294,8 @@ wave 13 say which base each result is on.
   test).
 - **Facts for publication and the preview.** The choices are made (`DECISIONS.md`); what is
   still needed are facts only the owner has: the role address for security reports and who
-  monitors it; the two holders of the preview download key; sign-off lines on the kernel
-  patches; the result of the name search on the target public name (decision 13); the
+  monitors it; the two holders of the preview download key; the result of the name search
+  on the target public name (decision 13); the
   brand's logo, palette, asset terms and home address, for which the files in `brand/` carry
   proposals; and confirmation of the proposed response times in `SECURITY.md` and of its
   sentence on good-faith research. The two statements about the origin of carried-over material were given on

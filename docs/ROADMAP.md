@@ -287,6 +287,7 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 
 | Item | Goal | State | Waits for |
 |---|---|---|---|
+| Kernel patch sign-off policy | 9 | Done |  |
 | Release keys in custody | 5 | Todo | Owner decision |
 | A rebuildable base | 5 | Todo |  |
 | Versioning, release notes, bill of materials, signed checksums, hosting | 5 | Todo | Owner decision |
@@ -294,7 +295,6 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | Coverage-guided fuzzing of the kernel interfaces | 9 | Todo |  |
 | Full red-team rerun on the candidate, on hardware | 9 | Todo |  |
 | Stable updates of the base kernel, and the long-term base | 9 | Todo | Owner decision |
-| Sign-offs on the kernel patch series | 9 | Todo | Owner input |
 | Complete documentation | 8 | Todo |  |
 | Release-candidate exit | 5 | Todo |  |
 
@@ -321,7 +321,6 @@ What is left is of two kinds.
 
 - Security policy and private vulnerability reporting (0 Public source).
 - Preview download-signing key and signed downloads (1 Alpha: VM preview).
-- Sign-offs on the kernel patch series (3 Release candidate).
 - Who watches the security advisories of the base and the kernel (1 Alpha: VM preview).
 - The public name, and a trademarks document (1 Alpha: VM preview).
 

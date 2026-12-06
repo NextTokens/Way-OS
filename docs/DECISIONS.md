@@ -82,12 +82,14 @@ a published artifact. The checks that enforce these lines are built during the m
 they exist, nothing claims the aim is met. This replaces the base distribution of decision 6.
 
 **11. Terms for contributions.** A contributor licenses a contribution to project-owned code under
-GPL-2.0-or-later (with the Linux syscall note for the kernel's user-space interface headers) and
-signs it off under the Developer Certificate of Origin. The project distributes each file under the
+GPL-2.0-or-later (with the Linux syscall note for the kernel's user-space interface headers).
+The project distributes each file under the
 licence line the file carries. A change to a file the project does not own (a file of upstream
 Linux, code adapted from one) takes that file's licence. A contribution to an interface header
-(decision 12) is licensed Apache-2.0. A contributor's sign-off line is their own statement, and the
-publish check admits it.
+(decision 12) is licensed Apache-2.0. On 2026-12-06 the owner made contributor sign-off optional
+for WayLinux commits and the project's kernel patch series at every stage, including source
+synchronization and release. Each contributor remains responsible for the rights to their work.
+Treat all content sent to the existing GitHub repository as public, whatever its visibility.
 
 **12. Interfaces for other vendors.** Agents and model providers written by others may talk to the
 services without being GPL-licensed. The headers a third party needs in order to speak the
@@ -187,7 +189,6 @@ tool root cannot make is refused with a message and is not handed to the machine
   party has a claim on it. The owner has a company of which they are the only member; the work was
   not done for it or for any client. The owner keeps the copyright, and the company states in
   writing that it has no claim (a private record, not tracked).
-- Sign-off is by the owner, under the owner's own name, with an address of the company.
 - The collective notice reads "Copyright 2026 The WayLinux Authors" until the public name is
   chosen.
 - The published history keeps author and committer identities as they are; the export writes every
@@ -199,8 +200,6 @@ tool root cannot make is refused with a message and is not handed to the machine
 
 - The actual role address for security reports and who monitors it.
 - The names of the preview key's custodian and backup holder.
-- The sign-off line itself for the kernel patch series (the name and the role address): it is
-  added at the next series refresh.
 - The result of the name search on the target public name (decision 13).
 - For the brand: the logo and palette, the terms under which the brand's own artwork is offered,
   and the project's home address. The brand files carry proposals, marked as proposals.

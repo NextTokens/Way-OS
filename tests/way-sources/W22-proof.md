@@ -1,6 +1,6 @@
 # W22 Debian companion proof
 
-## Integration image: full disk PASS
+## Historical single-group integration image
 
 The standard Debian preview was built from outer commit
 `0408d37d6c2a487388ff48e693e8c5170280af4e`. The image copy matched the
@@ -142,9 +142,10 @@ new file, followed by a fresh companion bundle and signed manifests for that
 image. The integration image above supplied them. A stage-only payload is a builder input, not a qcow2 accepted by
 `verify-sources --disk`.
 
-The host notice check uses the exact pinned `SOURCES-INDEX.tsv` and
-`notices.tar.zst` from this bundle, plus an installed-package record derived
-from the image's dpkg status. These three inputs are committed under
+The earlier single-group host fixture supplied `SOURCES-INDEX.tsv`, a
+914-member `notices.tar.zst` and an installed-package record derived from
+the image's dpkg status. The integration image above later produced 915
+notices. The three earlier fixture inputs were committed under
 `tests/way-sources/pins/` and checked by digest. It also pins the image's
 `preview.list`, `own.list`, archive pins, and boot-package record. It calls the
 verifier's own `notice_index` with the pinned notice bytes, so a missing source
@@ -154,7 +155,7 @@ row or a changed package or archive input fails in the host suite:
 toolroot_python tests/way-sources/pinned_notice_check.py
 ```
 
-The pinned inputs give 67 source-only pairs, including the guest-built rustc
+Those earlier inputs gave 67 source-only pairs, including the guest-built rustc
 source `1.85.1+dfsg1-1+deb13u1`. The earlier index omitted that row and failed
 `R4 notice index set`; the corrected index passes this host check. A changed
 package list or archive pin requires a fresh offline bundle and fixture update.
@@ -178,3 +179,38 @@ updates the fixture members and their digest pins, and prints changed digests.
 Review the changed files and the notice digest in `tools/publish-freeze.txt`
 when the compressed notices member changes; the normal host check must pass
 before committing the refresh. `--dry-run` prints the changes without writing.
+
+## Current two-group source companion
+
+The preview package includes a disk image and an enrolled OVMF variable store. Debian
+supplies the firmware in the `ovmf` package, built from `edk2` version `2025.02-8+deb13u1`
+at the pinned snapshot. Including the variable store adds `edk2` to the source companion.
+It does not add a binary package to the guest. The notice index has 812 installed and 68
+source-only rows. The source index records the three Debian source files for this
+companion. The earlier full-disk result above applies to the single-group image it used.
+
+`tests/way-sources/pinned_notice_check.py` checks the source index and the exact notice
+members against the tracked image inputs. Its host fixture,
+`pins/notices-canonical.tar.xz`, contains 916 regular files. These comprise 812 installed
+package notices, 68 source-only notices, 26 common licences and 10 project files. The
+embedded project index must equal the index installed by the image builder. Member names
+are sorted and each entry has mode `0644`, zero time, zero numeric ownership and empty
+owner names.
+
+| Object | SHA-256 |
+| --- | --- |
+| XZ fixture, 591,868 bytes | `40d4a9aedd2f2641e1d52d91222ad7557de57a0b6105a07a859263dc7486ae27` |
+| Canonical tar, 11,581,440 bytes | `3b1509d415e286e93001372359543c9c2e848f58df34c131f319756120e6b6cb` |
+| `edk2` copyright notice | `a7540ec9d19d4160e863b0582161572853d5732610b8b16166f4913e9fda7d33` |
+
+Run the host check with `python3 -B tests/way-sources/pinned_notice_check.py`. To review a
+refresh against a signed bundle, use `--refresh BUNDLE ROOT.tar.gz SIGNERS --dry-run`.
+Normal refresh requires the image and bundle to contain the computed notice index. The
+explicit `--bootstrap-previous-index` option handles migration from the previous index
+only when both embedded copies exactly match the tracked previous index, installed records
+are unchanged and source-only rows differ. The test fixture has its own XZ framing. Actual
+signed source bundles keep their `notices.tar.zst` asset.
+
+These host checks validate the notice closure. A full-disk result for a newly built
+two-group release requires the corresponding disk and signed source bundle from that
+build.

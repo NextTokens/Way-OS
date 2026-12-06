@@ -20,6 +20,14 @@ files, 812 package versions and 21 guest-built programs matched. The build-path
 scan passed on the finished image and its original payload directory.
 [Frozen source and kernel pin](https://github.com/NextTokens/Way-OS/blob/4bd9631fa3646baf4b98a76de1bb4143b5b23880/kernel/series.commit)
 
+Two clean Debian builders also reproduced the standard BIOS/GRUB disk from
+the same frozen source. They used a separately compiled standard kernel with
+14 unsigned modules. The full 1,814,102,016-byte disk has SHA-256
+`3f64283ab429aa2239816332633c40f9359be6f12ddd356afb4cd482807a4f68`.
+The disk contents, build manifest, portable checksum file, 812 package versions
+and 21 guest-built programs matched. Each builder had its own Linux boot ID
+and stopped normally. Both ran on the same physical host.
+
 An engineering reader verified the signed packet from the second builder and
 installed it onto a blank 12 GiB disk. The installed sectors matched the source
 image. Secure Boot and kernel integrity lockdown were active. The virtual TPM's

@@ -193,6 +193,13 @@ def write_tree(files, folder):
             target.write_bytes(data)
             if path in ROUTE_EXECUTABLES:
                 target.chmod(0o755)
+    # root.sh makes the Ask Bar readable by the desktop account after copying it.
+    # Give the synthetic root the same modes, including when the host umask is 0077.
+    extension = folder / 'usr/share/gnome-shell/extensions/way-desktop@waylinux'
+    if extension.is_dir():
+        for member in (extension, *extension.rglob('*')):
+            if not isinstance(files.get(member.relative_to(folder).as_posix()), tuple):
+                member.chmod(0o755 if member.is_dir() else 0o644)
 
 
 def ext4_image(files, folder, label, path, megabytes):
@@ -1532,23 +1539,145 @@ def exposure_case():
            str({key: (table.get(key), values.get(key)) for key in locked}))
 
 
+def _normalize_builder_line(line):
+    # A guarded variable (${OUT:?}) names the same file.
+    return re.sub(r'\$\{(\w+):\?\}', r'$\1', line)
+
+
+def _builder_indices(text, expected, image, published):
+    """Locate the single pinned package check and publish move in a valid builder script."""
+    raw_lines = text.splitlines()
+    norm_lines = [_normalize_builder_line(line) for line in raw_lines]
+    checks = [n for n, line in enumerate(norm_lines) if line == expected]
+    moves = [n for n, line in enumerate(norm_lines) if line == f'mv {image} {published}']
+    if len(checks) != 1 or len(moves) != 1 or not checks[0] < moves[0]:
+        return raw_lines, None, None
+    return raw_lines, checks[0], moves[0]
+
+
+def image_builder_verdict(text, expected, image, published):
+    """Require the pinned package check on the new disk before its single publish move."""
+    lines = [_normalize_builder_line(line) for line in text.splitlines()]
+    calls = [n for n, line in enumerate(lines)
+             if 'image/packages/check.py' in line and (image in line or published in line)
+             and not line.lstrip().startswith('#')]
+    checked = [n for n in calls if lines[n] == expected]
+    moved = [n for n, line in enumerate(lines)
+             if not line.lstrip().startswith('#') and re.search(r'(?:^|[;&|(])\s*mv\s+', line)
+             and (image in line or published in line)]
+    reasons = []
+    if not calls:
+        reasons.append('missing package check')
+    elif len(calls) > 1:
+        reasons.append('duplicate package check')
+    if calls and checked != calls:
+        reasons.append('unpinned or unexpected package check')
+    if not moved:
+        reasons.append('missing publish move')
+    elif len(moved) > 1:
+        reasons.append('duplicate publish move')
+    elif lines[moved[0]] != f'mv {image} {published}':
+        reasons.append('unexpected publish move')
+    if calls and moved and any(n >= moved[0] for n in calls):
+        reasons.append('package check after publish')
+    good = (not reasons and len(calls) == 1 and checked == calls and len(moved) == 1
+            and lines[moved[0]] == f'mv {image} {published}' and checked[0] < moved[0])
+    detail = (f'reasons={reasons}, package calls={calls}, pinned checks={checked}, '
+              f'publish moves={moved}')
+    return good, detail
+
+
 def image_builders_case():
-    """Every build that publishes an image runs check.py on it before it is moved into place."""
-    # The standard image's builder is Debian's only (its earlier base has left image/build.sh):
-    # its one check runs with the Debian base's rules.
+    """All three builders check the new disk with pinned Python before publishing it."""
     builders = {
-        'image/build.sh': ('standard', '"$OUT/way-test.new.qcow2"', '--base debian '),
-        'image/secureboot/build-debian.sh': ('standard', '"$OUT/way-test.new.qcow2"', '--base debian '),
-        'services/agentic/image.sh': ('standard', '"$WL_IMAGE_OUT/way-agentic.new.qcow2"', '--base debian --agentic '),
+        'image/build.sh': (
+            '"$OUT/way-test.new.qcow2"', '"$OUT/way-test.qcow2"',
+            'toolroot_python image/packages/check.py --base debian '
+            '"$OUT/way-test.new.qcow2" standard "$PAYLOAD/manifest"'),
+        'image/secureboot/build-debian.sh': (
+            '"$OUT/way-test.new.qcow2"', '"$OUT/way-test.qcow2"',
+            'toolroot_python image/packages/check.py --base debian '
+            '"$OUT/way-test.new.qcow2" standard "$payload/manifest"'),
+        'services/agentic/image.sh': (
+            '"$WL_IMAGE_OUT/way-agentic.new.qcow2"', '"$WL_IMAGE_OUT/way-agentic.qcow2"',
+            'toolroot_python image/packages/check.py --base debian --agentic '
+            '"$WL_IMAGE_OUT/way-agentic.new.qcow2" standard '
+            '"$payload/manifest" "$payload/agentic.manifest"'),
     }
-    for path, (kind, image, base) in builders.items():
-        # A guarded variable (${OUT:?}) names the same file.
-        lines = [re.sub(r'\$\{(\w+):\?\}', r'$\1', line) for line in (ROOT / path).read_text().splitlines()]
-        check = [n for n, line in enumerate(lines)
-                 if line.startswith(f'python3 image/packages/check.py {base}{image} {kind} ')]
-        moved = [n for n, line in enumerate(lines) if line.startswith('mv ') and image in line]
-        result(f'{path} checks its image ({kind}) before publishing it',
-               len(check) == 1 and len(moved) == 1 and check[0] < moved[0], f'{check} {moved}')
+    for path, (image, published, expected) in builders.items():
+        text = (ROOT / path).read_text()
+        raw_lines, check_idx, move_idx = _builder_indices(text, expected, image, published)
+        good, detail = image_builder_verdict(text, expected, image, published)
+        expected_good = (
+            f'reasons=[], package calls={[check_idx]}, pinned checks={[check_idx]}, '
+            f'publish moves={[move_idx]}'
+        )
+        result(f'{path} checks its image with pinned Python before publishing it',
+               good and check_idx is not None and detail == expected_good, detail)
+        if check_idx is None or move_idx is None:
+            result(f'{path} mutation controls require one pinned check before one publish move',
+                   False, detail)
+            continue
+
+        check_line = raw_lines[check_idx]
+        stale_line = check_line.replace('toolroot_python ', 'python3 ', 1)
+        published_check_line = _normalize_builder_line(check_line).replace(image, published, 1)
+        without_check = raw_lines[:check_idx] + raw_lines[check_idx + 1:]
+
+        mutations = (
+            (
+                'rejects the old machine Python package check',
+                raw_lines[:check_idx] + [stale_line] + raw_lines[check_idx + 1:],
+                ['unpinned or unexpected package check'],
+                [check_idx], [], [move_idx],
+            ),
+            (
+                'rejects a missing package check',
+                without_check,
+                ['missing package check'],
+                [], [], [move_idx - 1],
+            ),
+            (
+                'rejects a commented-out package check',
+                raw_lines[:check_idx] + ['# ' + check_line] + raw_lines[check_idx + 1:],
+                ['missing package check'],
+                [], [], [move_idx],
+            ),
+            (
+                'rejects a duplicate pinned package check',
+                raw_lines[:check_idx + 1] + [check_line] + raw_lines[check_idx + 1:],
+                ['duplicate package check'],
+                [check_idx, check_idx + 1], [check_idx, check_idx + 1], [move_idx + 1],
+            ),
+            (
+                'rejects an extra machine Python package check beside the pinned check',
+                raw_lines[:check_idx] + [stale_line] + raw_lines[check_idx:],
+                ['duplicate package check', 'unpinned or unexpected package check'],
+                [check_idx, check_idx + 1], [check_idx + 1], [move_idx + 1],
+            ),
+            (
+                'rejects a package check after publishing',
+                without_check[:move_idx] + [check_line] + without_check[move_idx:],
+                ['package check after publish'],
+                [move_idx], [move_idx], [move_idx - 1],
+            ),
+            (
+                'rejects a package check on the published image after publishing',
+                without_check[:move_idx] + [published_check_line] + without_check[move_idx:],
+                ['unpinned or unexpected package check', 'package check after publish'],
+                [move_idx], [], [move_idx - 1],
+            ),
+        )
+        for label, mutated_lines, want_reasons, want_calls, want_checked, want_moved in mutations:
+            mutated = '\n'.join(mutated_lines) + '\n'
+            verdict_ok, detail = image_builder_verdict(mutated, expected, image, published)
+            expected_detail = (
+                f'reasons={want_reasons}, package calls={want_calls}, '
+                f'pinned checks={want_checked}, publish moves={want_moved}'
+            )
+            result(f'{path} {label}',
+                   mutated != text and not verdict_ok and detail == expected_detail,
+                   f'expected {expected_detail}; got ok={verdict_ok}, {detail}')
     agentic = (ROOT / 'services/agentic/image.sh').read_text()
     result('the agentic image is checked with its own manifest too',
            '"$payload/manifest" "$payload/agentic.manifest"' in agentic)

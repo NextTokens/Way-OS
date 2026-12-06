@@ -88,6 +88,43 @@ a damaged boot area on a disposable copy. All virtual sectors matched the
 original Secure Boot image, including the complete 11,267,997,696-byte root
 partition. [Recovery guide](preview-recovery.md)
 
+Two normal boots of disposable installed Secure Boot media from the frozen
+source used the same writable firmware variables. When only the current unified
+kernel image was absent, EFI firmware fell back to the signed previous EFI file.
+After an ordinary user on the supporting Debian VM ran the published boot-chain
+repair at `0a5103cf`, the boot, EFI and BIOS partition digests matched the
+original and all 11,267,997,696 bytes of the stopped installed root stayed
+unchanged. Firmware then selected the restored current EFI file normally. Secure
+Boot and kernel integrity lockdown were active in both boots, and each reached
+normal graphical firstboot without account input. Their independent stopped
+journals delivered 1,147 total records on fallback and 1,130 after repair,
+including all 643 kernel records in each boot with zero missed. These boot
+observations used a disposable engineering certificate and are separate from the
+earlier desktop and account tests. The supporting Debian VM shut down normally.
+Its separate journal check failed on five startup records, including one lost
+audit event.
+
+An offline inspection of both engineering disks found empty provider directories
+and no preconfigured account setup. The three installed answer programs matched
+across the disks and contained none of the known mock-provider or test-credential
+markers. Both images had automatic login disabled in GDM and ordinary login
+prompts on the local and serial consoles. All eleven checked test-fixture paths
+were absent. These findings cover the two engineering disks from the frozen source.
+
+Two Debian builders also completed the agentic disk at the newer checksum-recipe
+revision `f9a28f7e`. Each portable checksum verified its own disk after relocation.
+Both staging manifests, 812 installed package versions and 23 guest-built program
+digests matched. The disks differed by 92 bytes across 12 GiB of virtual contents.
+All differences were in the initial rate-accounting file. The installer had
+recorded the build VM's boot identity and the checksum of that record.
+[Packaging source](https://github.com/NextTokens/Way-OS/tree/f9a28f7e3676c2dedeabc20887604c552a308386)
+
+The installer now writes the same initial accounting file in each fresh image.
+A focused test produced two byte-identical files, then verified that the first
+load recorded the running system's own boot identity and preserved all three
+unused counters. Repeated initialization preserved existing files. A new pair of
+full image builds is still needed to verify whole-disk reproducibility.
+
 Alpha acceptance still calls for a fresh reviewer to install the downloadable
 preview using only the published guide. [First-use guide](preview-guide.md) ·
 [Signed VM recipe](preview-vm.md).

@@ -268,8 +268,12 @@ record checked afterwards.
 
 The split fallback (if an image asset would ever reach the gate) adds
 `way-preview-<version>.qcow2.zst.part001`… instead of the single image asset, and the
-release text says so. GitHub's limit is 2 GiB **per asset**; the packaging gate keeps
-every image or firmware asset at or below 1.9 GiB. In a Debian 13 test packet,
+release text says so. GitHub accepts up to 1,000 assets per release and requires
+each file to be smaller than 2 GiB. Count the manifests, signatures, firmware and
+source companions together with the image parts. The default packaging gate keeps
+each image or firmware asset at or below 1.9 GiB. [GitHub release limits](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases#storage-and-bandwidth-quotas).
+
+In a Debian 13 test packet,
 the bootable qcow2 was 733,675,520 bytes, the enrolled variables were 540,672
 bytes and the largest signed source asset was 2,008,719,360 bytes. Measure the
 actual assets for each release. Include the preview version, its testing limits,

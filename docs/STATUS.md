@@ -68,11 +68,18 @@ the installed CLI explained how to set up a provider and returned exit code 3.
 The stopped product journal passed its warning check. It contained 1,854 records,
 including 581 kernel records, with zero missed in transfer.
 
+A second installation confirmed the full setup form and GNOME Activities overview
+at 1280 × 800. The first captured frame measured 720 × 400. The setup form
+appeared after the display resized. The stopped product journal passed with 1,859 records, including
+580 kernel records, and zero missed in transfer.
+
 Before the standard desktop check, the supporting Debian 13 VM booted once
 without a WayLinux disk attached. Its stopped journal contained 1,022 records,
 including 535 kernel records. All 535 reached the journal reader. The warning
 check failed on two disk power-management messages, missing wireless regulatory
 data and two audit messages. The kernel reported one lost audit event.
+The supporting VM that hosted the desktop checks recorded the same five startup
+warnings. Its journal delivered all 549 kernel records among 1,110 total.
 
 Alpha acceptance still calls for a fresh reviewer to install the downloadable
 preview using only the published guide. [First-use guide](preview-guide.md) ·

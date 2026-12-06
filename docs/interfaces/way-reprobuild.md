@@ -629,7 +629,21 @@ prebuilt kernel so readers can see which steps ran independently.
 | --- | --- | --- |
 | Standard | `image/build.sh` | `way-test.qcow2` and `manifest` |
 | Secure Boot | `image/secureboot/build.sh` | `way-test.qcow2`, `manifest`, `tools.tsv`, `pcr11.txt` and `signed.sha256` |
-| Agentic | `services/agentic/image.sh` | `way-agentic.qcow2` and the staged `builder/manifest` and `builder/agentic.manifest` |
+| Agentic | `services/agentic/image.sh` | `way-agentic.qcow2`, `SHA256SUMS`, and the staged `builder/manifest` and `builder/agentic.manifest` |
+
+For fresh agentic builds, set `first_dir` and `second_dir` to the two image
+output directories. Check each shipped checksum against its local disk and
+compare the two checksum files byte for byte. These commands also work after
+moving either output directory.
+
+```sh
+(cd "$first_dir" && test -s SHA256SUMS && sha256sum way-agentic.qcow2 | cmp - SHA256SUMS) &&
+(cd "$second_dir" && test -s SHA256SUMS && sha256sum way-agentic.qcow2 | cmp - SHA256SUMS) &&
+cmp "$first_dir/SHA256SUMS" "$second_dir/SHA256SUMS"
+```
+
+Earlier agentic builds wrote the output path into `SHA256SUMS`. Their archived
+disks and staged manifests can still be compared using the procedure below.
 
 For the standard pair, run `sh tests/way-reprobuild/two-builds.sh` in a prepared
 checkout with fresh `local/tmp/way-repro-debian-{a,b}` and

@@ -3,6 +3,7 @@ import Gtk from 'gi://Gtk?version=4.0';
 import Gdk from 'gi://Gdk?version=4.0';
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
+import Pango from 'gi://Pango';
 Gtk.init();
 let phrase = null;
 try {
@@ -15,36 +16,68 @@ const noPhrase = GLib.file_test('/run/way-prompt/no-phrase', GLib.FileTest.EXIST
 const editorUnavailable = GLib.file_test('/run/way-prompt/phrase-helper-unavailable', GLib.FileTest.EXISTS);
 const css = new Gtk.CssProvider();
 // One face on every base: GTK would take the base's interface font (Debian: Cantarell).
-css.load_from_string('window { background: #152638; color: #ffffff; font-family: "DejaVu Sans"; } label { font-size: 30px; } .advice { font-size: 18px; }');
+css.load_from_string('window { background: #152638; color: #ffffff; font-family: "DejaVu Sans"; } label { font-size: 30px; } .advice { font-size: 18px; } .compact label { font-size: 20px; } .compact .advice { font-size: 16px; }');
 Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
 const win = new Gtk.Window({title: 'Way secure attention', decorated: false});
-const overlay = new Gtk.Overlay();
-win.set_child(overlay);
-const box = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 30, margin_start: 190, margin_end: 190, valign: Gtk.Align.CENTER});
-overlay.set_child(box);
+const vertical = Gtk.Orientation.VERTICAL;
+const wrap = {wrap: true, wrap_mode: Pango.WrapMode.WORD_CHAR, justify: Gtk.Justification.CENTER};
+const page = new Gtk.Box({orientation: vertical});
+const scroll = new Gtk.ScrolledWindow({vexpand: true, hscrollbar_policy: Gtk.PolicyType.NEVER});
+const content = new Gtk.Box({orientation: vertical});
+const box = new Gtk.Box({orientation: vertical});
+const form = new Gtk.Box({orientation: vertical, visible: false});
+const actions = new Gtk.Box({orientation: vertical, halign: Gtk.Align.CENTER, margin_start: 12, margin_end: 12});
+win.set_child(page);
+page.append(scroll);
+scroll.set_child(content);
+content.append(box);
+content.append(form);
+page.append(actions);
 const advice = new Gtk.Label({label:
     (phrase ? 'This screen shows your private phrase. A screen without it is not the system’s.\n' :
         'Once you set a private phrase, this screen will show it. Then a screen without it is not the system’s.\n') +
     'On a supported keyboard, Ctrl+Alt+F10 brings the real screen from anywhere.\n' +
     'Approvals and phrase changes never ask for your password or phrase in a desktop window.\n' +
     'Change your phrase only here, after the attention key. Your old phrase is never requested.',
-    wrap: true, justify: Gtk.Justification.CENTER, css_classes: ['advice'],
-    halign: Gtk.Align.CENTER, valign: Gtk.Align.END, margin_start: 90, margin_end: 90, margin_bottom: 105});
-overlay.add_overlay(advice);
-box.append(new Gtk.Label({label: 'WAY · TRUSTED ATTENTION SCREEN'}));
+    ...wrap, vexpand: true, valign: Gtk.Align.END, css_classes: ['advice']});
+content.append(advice);
+box.append(new Gtk.Label({label: 'WAY · TRUSTED ATTENTION SCREEN', ...wrap}));
 const phraseLabel = new Gtk.Label({label: phrase ? `Your private phrase: ${phrase}` :
     noUser ? 'No local user is active.' :
-    noPhrase ? 'No phrase set. Do not approve.' : 'Private phrase unavailable. Do not approve.', wrap: true});
+    noPhrase ? 'No phrase set. Do not approve.' : 'Private phrase unavailable. Do not approve.', ...wrap});
 box.append(phraseLabel);
 box.append(new Gtk.Label({label: failed ? 'Consent card unavailable. Do not approve.' :
-    'No consent card is pending. Your desktop will return shortly.', wrap: true}));
+    'No consent card is pending. Your desktop will return shortly.', ...wrap}));
 if (editorUnavailable)
-    overlay.add_overlay(new Gtk.Label({label: 'Phrase editor unavailable. Press Ctrl+Alt+F10 to try again.',
-        halign: Gtk.Align.CENTER, valign: Gtk.Align.END, margin_bottom: 35, wrap: true}));
+    actions.append(new Gtk.Label({label: 'Phrase editor unavailable. Press Ctrl+Alt+F10 to try again.', ...wrap}));
+const closingOutcome = new Gtk.Label({...wrap, margin_start: 12, margin_end: 12});
+function arrange(width, height) {
+    const roomy = width >= 1200 && height >= 800;
+    closingOutcome.set_margin_bottom(roomy ? Math.floor(height / 4) : 24);
+    if (roomy) win.remove_css_class('compact');
+    else win.add_css_class('compact');
+    // Preserve the desktop layout while allowing every row to wrap or scroll in a smaller viewport.
+    for (const [widget, preferredWidth] of [[box, 900], [form, 1006], [advice, 1100]]) {
+        const margin = Math.max(12, Math.floor((width - preferredWidth) / 2));
+        widget.set_margin_start(margin);
+        widget.set_margin_end(margin);
+    }
+    box.set_margin_top(roomy ? Math.floor(height / 2) - 83 : 16);
+    box.set_spacing(roomy ? 30 : 8);
+    form.set_margin_top(roomy ? Math.floor(height / 2) - 197 : 8);
+    form.set_spacing(roomy ? 14 : 5);
+    advice.set_margin_top(roomy ? 12 : 8);
+    advice.set_margin_bottom(roomy ? 15 : 6);
+    actions.set_margin_bottom(roomy ? 45 : 8);
+}
+arrange(1280, 800);
+win.connect('realize', () => {
+    win.get_surface().connect('layout', (_surface, width, height) => arrange(width, height));
+});
 if (!noUser && !editorUnavailable && GLib.file_test('/run/way-prompt/phrase.sock', GLib.FileTest.EXISTS)) {
     const button = new Gtk.Button({label: phrase ? 'Change private phrase' : 'Set private phrase',
-        halign: Gtk.Align.CENTER, valign: Gtk.Align.END, margin_bottom: 45});
-    overlay.add_overlay(button);
+        halign: Gtk.Align.CENTER});
+    actions.append(button);
     button.connect('clicked', () => {
         let connection;
         try {
@@ -53,32 +86,37 @@ if (!noUser && !editorUnavailable && GLib.file_test('/run/way-prompt/phrase.sock
             const ready = new TextDecoder().decode(connection.get_input_stream().read_bytes(16, null).get_data());
             if (ready !== 'READY\n') throw new Error('trusted phrase helper unavailable');
         } catch (_error) {
-            phraseLabel.set_label('Phrase helper unavailable. Do not approve.');
+            const message = 'Phrase helper unavailable. Do not approve.';
+            phraseLabel.set_label(message);
+            closingOutcome.set_label(message);
             return;
         }
-        button.set_visible(false);
+        closingOutcome.set_label('');
+        actions.set_visible(false);
         box.set_visible(false);
-        advice.set_margin_bottom(15);
-        const form = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 14,
-            halign: Gtk.Align.CENTER, valign: Gtk.Align.CENTER});
-        overlay.add_overlay(form);
-        form.append(new Gtk.Label({label: phrase ? 'CHANGE PRIVATE PHRASE' : 'SET PRIVATE PHRASE'}));
-        form.append(new Gtk.Label({label: 'Enter your own current login password, then a new private phrase.'}));
-        const password = new Gtk.PasswordEntry({placeholder_text: 'Current password', width_chars: 38});
-        const chosen = new Gtk.PasswordEntry({placeholder_text: 'New phrase (8–40 printable characters)', width_chars: 38});
-        const repeated = new Gtk.PasswordEntry({placeholder_text: 'Repeat new phrase', width_chars: 38});
+        form.set_visible(true);
+        form.append(new Gtk.Label({label: phrase ? 'CHANGE PRIVATE PHRASE' : 'SET PRIVATE PHRASE', ...wrap}));
+        form.append(new Gtk.Label({label: 'Enter your own current login password, then a new private phrase.', ...wrap}));
+        const password = new Gtk.PasswordEntry({placeholder_text: 'Current password', width_chars: 12});
+        const chosen = new Gtk.PasswordEntry({placeholder_text: 'New phrase (8–40 printable characters)', width_chars: 12});
+        const repeated = new Gtk.PasswordEntry({placeholder_text: 'Repeat new phrase', width_chars: 12});
         for (const entry of [password, chosen, repeated]) form.append(entry);
-        const status = new Gtk.Label({label: ''});
+        const status = new Gtk.Label({label: '', ...wrap});
         const save = new Gtk.Button({label: 'Save private phrase'});
         form.append(save);
         const cancel = new Gtk.Button({label: 'Cancel'});
         form.append(cancel);
         form.append(status);
-        cancel.connect('clicked', () => {
-            connection.close(null);
-            status.set_label('Phrase change canceled.');
+        // Only a fixed helper outcome may appear on the handback notice.
+        function finish(message) {
+            closingOutcome.set_label(message);
+            status.set_label(message);
             save.set_sensitive(false);
             cancel.set_sensitive(false);
+        }
+        cancel.connect('clicked', () => {
+            connection.close(null);
+            finish('Phrase change canceled.');
         });
         save.connect('clicked', () => {
             const candidate = chosen.get_text();
@@ -95,19 +133,15 @@ if (!noUser && !editorUnavailable && GLib.file_test('/run/way-prompt/phrase.sock
                 repeated.set_text('');
                 const reply = new TextDecoder().decode(connection.get_input_stream().read_bytes(32, null).get_data());
                 if (reply === 'SAVED\n') {
-                    status.set_label('Private phrase saved. Use Ctrl+Alt+F10 to check it.');
-                    save.set_sensitive(false);
+                    finish('Private phrase saved. Use Ctrl+Alt+F10 to check it.');
                 } else if (reply === 'DENIED\n') {
-                    status.set_label('Password refused. Press Ctrl+Alt+F10 to try again.');
-                    save.set_sensitive(false);
+                    finish('Password refused. Press Ctrl+Alt+F10 to try again.');
                 } else {
-                    status.set_label('Phrase refused. Press Ctrl+Alt+F10 to try again.');
-                    save.set_sensitive(false);
+                    finish('Phrase refused. Press Ctrl+Alt+F10 to try again.');
                 }
                 connection.close(null);
             } catch (_error) {
-                status.set_label('Phrase helper failed. Press Ctrl+Alt+F10 to try again.');
-                save.set_sensitive(false);
+                finish('Phrase helper failed. Press Ctrl+Alt+F10 to try again.');
             }
         });
         password.grab_focus();
@@ -118,9 +152,12 @@ let closing = false;
 GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, () => {
     if (!closing && GLib.file_test('/run/way-prompt/handback-notice', GLib.FileTest.EXISTS)) {
         closing = true;
-        win.set_child(new Gtk.Label({label:
+        const notice = new Gtk.CenterBox({orientation: vertical});
+        notice.set_center_widget(new Gtk.Label({label:
             'Trusted screen closing.\nNext is your ordinary desktop; it cannot speak for the system.',
-            wrap: true, justify: Gtk.Justification.CENTER, margin_start: 120, margin_end: 120}));
+            ...wrap, margin_start: 16, margin_end: 16}));
+        if (closingOutcome.get_label()) notice.set_end_widget(closingOutcome);
+        win.set_child(notice);
     }
     return GLib.SOURCE_CONTINUE;
 });

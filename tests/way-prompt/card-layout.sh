@@ -21,3 +21,7 @@ for size in '640 480 normal' '1024 768 normal' '1280 720 normal' '1366 768 norma
     set -- $size
     timeout 20 gjs -m "$root/tests/way-prompt/card-layout.js" "$root/desktop/prompt/card.js" "$1" "$2" "$3"
 done
+for size in '640 480 denied' '1280 800 denied' '640 480 long' '1280 800 long' '640 480 cancel' '640 480 unavailable' '1280 800 inactive'; do
+    set -- $size
+    timeout 20 gjs -m "$root/tests/way-prompt/attention-layout.js" "$root/desktop/prompt/no-card.js" "$1" "$2" "$3"
+done

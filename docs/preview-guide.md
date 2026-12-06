@@ -107,10 +107,14 @@ as evidence for another machine.
 
 If boot files fail, shut the VM down and follow the [host-side recovery
 procedure](preview-recovery.md) using the same build's pristine, verified
-image. The previous UKI can recover a damaged current UKI file; in this
+image. The recovery checkout also needs its pinned Debian tool root; the procedure
+explains how to assemble it from verified cached packages when offline. The
+previous UKI can recover a damaged current UKI file; in this
 preview it is a copy of the same build, so it cannot recover a faulty kernel.
 The recovery tool can replace boot files while preserving the root filesystem,
-or save a bounded copy of `/home` and the setup record before a fresh disk.
+or save a bounded copy of regular files and directories from `/home`, plus
+the setup record, before a fresh disk. Check the tool's omitted-entry count
+for symbolic links and special files before replacing the disk.
 
 **Update and recovery contract:** This preview has no in-place update or
 rollback. A new preview means a new virtual disk and explicit migration of

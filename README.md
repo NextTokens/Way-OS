@@ -108,7 +108,6 @@ and security reports go through the private channel in `SECURITY.md`.
   `python3` with the `cryptography` module (release tests), `qemu-system-x86_64` and
   `qemu-img`, `swtpm` and `sbsign` (release tests). The selected tool root supplies
   the static BusyBox and build compilers.
-- **A git identity** (`user.name`, `user.email`): applying the kernel series makes commits.
 - **Disk and time.** About 1 GB of downloads (the kernel release, 162 MB; the packages; the
   distribution's cloud image for the instance suites, about 800 MB), 2.1 GB for the kernel
   tree, about 6 GiB for each kernel build output and 3.3 GiB for each image. Some jobs stop
@@ -121,9 +120,7 @@ From a fresh clone:
 
 ```sh
 sh tools/fetch-toolroot.sh          # build tools, unpacked under local/ (no root)
-sh tools/fetch-kernel.sh            # the pinned release, hash-checked, into linux/
-git -C linux am "$PWD"/kernel/series/*.patch   # this project's kernel (an absolute path:
-                                    # git -C reads relative paths from inside linux/)
+python3 tools/materialize-kernel.py # the pinned kernel checkout and commit, under linux/
 sh tools/instance/fetch-image.sh    # the pinned Debian 13 cloud image, verified
 sh tools/instance/prepare.sh        # its base disk, under the image's own kernel: the kernel
                                     # builder guest starts from it
@@ -143,8 +140,16 @@ wait, the guest's time limit plus stated bounds, its own output included. Its la
 promised on an output that is closed or full (the status still says FAIL). A refusal before a run exists (no
 kernel, no initramfs, no KVM, no folder) gives its reason and status 2. A caller reads the runner through
 `tools/run-vm-verdict.sh`: the status, the last line, and the record's codes, which a negative case names
-exactly. `sh tools/check-series.sh` checks that
-the series gives exactly the tree the project tests. The other suites are the `run.sh` of each
+exactly. To reproduce the public kernel checkout from a fresh clone,
+`python3 tools/materialize-kernel.py` imports the hash-checked upstream tarball,
+applies the public mail patches with their author credits, and checks both `kernel/series.tree`
+and `kernel/series.commit`. The release import and patch committer use a project placeholder
+and the UTC timestamp in `kernel/series.epoch`. When built from this checkout, the
+guest and image builders use its exact Git commit and timestamp for reproducible
+build inputs. To use another empty directory, pass
+`--into DIR` and set `WL_KERNEL_SRC` to that directory for the build. With the pinned tarball
+already cached, `WL_KERNEL_OFFLINE=1` works offline. `sh tools/check-series.sh` continues to
+check the patched content tree on its own. The other suites are the `run.sh` of each
 `tests/way-<area>/`; heavy ones (instance, image and desktop walks) are described in their
 interface documents. For a guest of your own: `sh tools/kernel-variant.sh dev` (built in the
 Debian builder guest, `kernel/README.md`), then `sh tools/mk-initramfs.sh` (a BusyBox guest;

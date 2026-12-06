@@ -31,6 +31,18 @@ image fails when
     (tools/instance/debian/archive-pins), and no other;
   - the kernel exposure settings of image/guest/99-way-kernel-exposure.conf are not
     shipped as they are, or a sysctl file read after them sets one of their keys;
+  - (rule R1) ai's exact restart request has not exactly the image's one route
+    (image/packages/action_route.py): ai's wrapper, /usr/local/bin/ai, is not byte for byte the
+    image's (on any image but the agentic one the wrapper that names the base action client and
+    then runs ai through the ordinary launcher; on the agentic image the one that names no
+    client), the base action client is missing or not image/guest/way-action's bytes (on the
+    agentic image: is there at all), the agentic image's client is not the bytes of the commit the
+    manifests name, the desktop's Ask entry is not its bytes, any of them is not a regular file of
+    one name with mode 0755 owned by root (0:0; an owner not known is refused), a folder on the
+    way to any of them (the root among them) is not a real folder owned by 0:0 that neither its
+    group nor others may write, an `ai` stands ahead of the wrapper in PATH, or the caller's word
+    (--agentic) disagrees with the agentic manifest on the disk; the kind is never inferred from
+    the wrapper, and the shipment guard judges the route by the same word and bytes;
   - a private walk probe, test key, preloaded provider file, mock marker or fault-injection
     file is shipped; the labelled restart demonstration is permitted, and the shipped
     kernel is checked again against the product test/fault options;
@@ -105,6 +117,8 @@ import disklayout  # noqa: E402  pylint: disable=wrong-import-position
 _shipguard_spec = importlib.util.spec_from_file_location('way_shipguard', Path(__file__).with_name('shipguard.py'))
 shipguard = importlib.util.module_from_spec(_shipguard_spec)
 _shipguard_spec.loader.exec_module(shipguard)
+# The route of ai's exact restart request (rule R1), the module the shipment guard judges it by.
+action_route = shipguard.action_route
 
 PACKAGES = ROOT / 'image/packages/debian'
 KINDS = ('standard', 'uefi')
@@ -126,6 +140,12 @@ MERGED = {'bin': 'usr/bin', 'sbin': 'usr/sbin', 'lib': 'usr/lib', 'lib64': 'usr/
 LOADER = '/lib64/ld-linux-x86-64.so.2'
 LIBRARY_DIRS = ('usr/lib/x86_64-linux-gnu', 'usr/lib', 'usr/lib64')
 EXPOSURE = 'etc/sysctl.d/99-way-kernel-exposure.conf'
+# ai's one exact request (services/ask/ai.c) and the action client its wrapper hands it to: on
+# every image but the agentic one the base client (image/guest/way-action), named by the wrapper;
+# on the agentic image ai's built-in default, its package's client (rule A1 judges its bytes).
+# The whole route's bytes, modes, owners and names: image/packages/action_route.py (rule R1).
+AI_WRAPPER = action_route.AI_WRAPPER
+BASE_ACTION = action_route.BASE_ACTION
 POLICY = ROOT / 'image/programs.policy'
 LINKPOLICY = ROOT / 'tools/linkpolicy.py'
 # The distribution that compiles our programs in the builder guest, by base (its compilers'
@@ -539,11 +559,29 @@ class Judge:
     def fail(self, message):
         self.failures.append(message)
 
+    def route_kind(self):
+        """(agentic, the agentic client's expected bytes): the caller's word (--agentic) and, on
+        the agentic image, the client's bytes at the commit the manifests name (as rule A1 reads
+        the agentic package). Without the commit or its file the bytes are None, which the route's
+        judgment refuses."""
+        agentic = getattr(self, 'agentic', None)
+        if agentic is not True:
+            return agentic, None
+        if '_agentic_client' not in self.__dict__:
+            commit, self._agentic_client = getattr(self, 'outer', None), None
+            if commit:
+                try:
+                    self._agentic_client = agentic_expected(commit).get(action_route.AGENTIC_ACTION)
+                except (Unlisted, subprocess.CalledProcessError, OSError):
+                    pass
+        return True, self._agentic_client
+
     def shipment(self, trees):
         """The finished root contains no private-walk, mock, or fault-injection artifact."""
+        route_kind = self.route_kind()
         for tree in trees:
             try:
-                for finding in shipguard.findings(tree):
+                for finding in shipguard.findings(tree, route_kind=route_kind):
                     self.fail(f'shipment: {finding}')
             except Exception as error:
                 detail = ' | '.join(str(error).splitlines())
@@ -923,6 +961,18 @@ class Judge:
             if touched:
                 self.fail(f'{path} sets {sorted(touched)} after the image\'s own settings')
 
+    def action_route(self, tree):
+        """Rule R1: the image's one route for ai's exact restart request, by the caller's word
+        (--agentic, which must agree with the agentic manifest on the disk), judged by
+        image/packages/action_route.py: every file of the route by its whole bytes (the agentic
+        client by the commit's, as rule A1 reads it), its mode, its owner (0:0) and its one name,
+        and every folder on its way (a real folder, 0:0, no group or other write), so a wrapper
+        that names the client and then runs anything but ai is refused; neither image falls back
+        to the other's route."""
+        entry = action_route.tree_entry(tree.system, lookup)
+        for problem in action_route.findings(entry, tree.read, *self.route_kind()):
+            self.fail(problem)
+
     def programs(self, trees):
         owned, recorded = set(), {}
         root = trees[0]
@@ -1048,7 +1098,7 @@ class Judge:
             return False
         file = Path(self.work) / 'program'
         file.write_bytes(data)
-        done = subprocess.run([sys.executable, '-I', str(LINKPOLICY), '--policy', str(POLICY),
+        done = subprocess.run([sys.executable, '-I', '-B', str(LINKPOLICY), '--policy', str(POLICY),
                                row['name'], str(file)], capture_output=True, text=True, check=False)
         file.unlink()
         lines = done.stdout.splitlines()
@@ -1161,6 +1211,7 @@ def main():
         judge.package_files(trees[0])
         judge.sources(trees[0])
         judge.exposure(trees[0])
+        judge.action_route(trees[0])
         judge.cloud_leftovers(trees[0])
         judge.orphan_bytecode(trees[0])
         judge.apparmor_files(trees[0])

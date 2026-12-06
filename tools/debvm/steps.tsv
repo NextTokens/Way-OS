@@ -39,6 +39,8 @@ image-walk-checks	python3 tests/way-image/walk_checks_test.py
 image-preview-kernels	python3 tests/way-image/preview_kernels_test.py
 image-purge-plan	python3 tests/way-image/purge_plan_test.py
 image-audit-check	python3 tests/way-image/audit_check_test.py
+image-action-route	python3 tests/way-image/action_route_test.py
+prompt-presenter-modes	python3 tests/way-prompt/presenter_modes_test.py
 image-product-kernel	python3 tests/way-image/product_kernel_test.py
 packages-run	sh tests/way-packages/run.sh
 brand-run	sh tests/way-brand/run.sh

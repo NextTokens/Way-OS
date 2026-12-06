@@ -24,33 +24,92 @@ spec.loader.exec_module(check)
 shipguard = check.shipguard
 
 
-def disk(work, files):
-    """A small ext4 disk populated only with the fixture's root files."""
+def disk(work, files, root_owned=True):
+    """A small ext4 disk populated only with the fixture's root files. mke2fs -d gives each file
+    the owner of its source (this test's own account); as on a built image, every regular file is
+    then set to root's (0:0), unless root_owned is False or the file is ('owner', uid, gid, mode,
+    data), whose owner it is set to. Likewise the folders on the way to ai's restart route
+    (action_route.FOLDERS, the root among them) that are real folders are set to 0755 and 0:0.
+    An explicit ('folder', uid, gid, mode) sets those ext4 inode fields at any path."""
     source = work / 'source'
     shutil.rmtree(source, ignore_errors=True)
     source.mkdir()
     for name, data in files.items():
         path = source / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        if isinstance(data, tuple):
+        if isinstance(data, tuple) and data[0] == 'folder':
+            path.mkdir(parents=True, exist_ok=True)
+        elif isinstance(data, tuple) and data[0] in ('mode', 'owner'):
+            path.write_bytes(data[-1])
+            path.chmod(data[-2])
+        elif isinstance(data, tuple):
             assert data[0] == 'symlink'
             path.symlink_to(data[1])
         else:
             path.write_bytes(data)
+    # Model the builder's fixed public extension modes independently of this test
+    # runner's private umask; explicit mode fixtures below remain untouched.
+    extension_root = 'usr/share/gnome-shell/extensions/way-desktop@waylinux'
+    for name, data in files.items():
+        if name.startswith(extension_root + '/') and not isinstance(data, tuple):
+            (source / name).chmod(0o644)
+    for folder in (extension_root, extension_root + '/schemas'):
+        planted = files.get(folder)
+        if (source / folder).is_dir() and not (isinstance(planted, tuple) and planted[0] == 'folder'):
+            (source / folder).chmod(0o755)
     output = work / 'fixture.ext4'
     output.unlink(missing_ok=True)
-    payload = sum(len(data) for data in files.values() if not isinstance(data, tuple))
+    payload = sum(len(data if not isinstance(data, tuple) else data[-1]) for data in files.values()
+                  if not isinstance(data, tuple) or data[0] != 'folder')
     size = f'{max(8, 2 * payload // (1024 * 1024) + 8)}M'
     made = subprocess.run(['mke2fs', '-q', '-F', '-t', 'ext4', '-d', str(source), str(output), size],
                           capture_output=True, text=True)
     assert made.returncode == 0, made.stderr
+    commands = []
+    for name, data in files.items():
+        if isinstance(data, tuple) and data[0] == 'owner':
+            owner = data[1:3]
+        elif root_owned and (not isinstance(data, tuple) or data[0] == 'mode'):
+            owner = (0, 0)
+        else:
+            continue
+        commands += [f'sif /{name} uid {owner[0]}', f'sif /{name} gid {owner[1]}']
+    # Explicit folder fixtures must describe the ext4 inode even when they are
+    # outside the action route. mke2fs -d otherwise copies the source folder's
+    # umask-dependent mode and owner, masking a deliberately locked schema.
+    folders = set(shipguard.action_route.FOLDERS)
+    folders.update(name for name, data in files.items()
+                   if isinstance(data, tuple) and data[0] == 'folder')
+    for folder in sorted(folders):
+        planted = files.get(folder)
+        if isinstance(planted, tuple) and planted[0] == 'folder':
+            uid, gid, mode = planted[1:]
+        elif root_owned and (source / folder).is_dir() and \
+                (source / folder).resolve() == source.resolve() / folder:  # a real folder, no link on its way
+            uid, gid, mode = 0, 0, 0o755
+        else:
+            continue
+        commands += [f'sif /{folder} uid {uid}', f'sif /{folder} gid {gid}', f'sif /{folder} mode 0{0o40000 | mode:o}']
+    if commands:
+        script = work / 'owners.debugfs'
+        script.write_text(''.join(command + '\n' for command in commands))
+        # The tool root's debugfs (tools/toolroot-bin first in PATH, as check.py sets it).
+        done = subprocess.run(['debugfs', '-w', '-f', str(script), str(output)], capture_output=True, text=True)
+        assert done.returncode == 0 and 'sif:' not in done.stderr and 'not found' not in done.stderr, done.stderr
     return check.Tree(output)
 
 
-def judged(tree, work):
+HEAD = subprocess.run(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], capture_output=True, text=True,
+                      check=True).stdout.strip()
+
+
+def judged(tree, work, agentic=False):
+    """The image check's shipment rule on one disk, by the builder's word for its kind (standard
+    unless said; the agentic client's bytes from this checkout's commit, as rule A1 reads them)."""
     judge = check.Judge.__new__(check.Judge)
     judge.failures = []
     judge.work = work
+    judge.agentic, judge.outer = agentic, HEAD
     try:
         judge.shipment([tree])
         return judge.failures
@@ -88,6 +147,7 @@ def built_preview(work):
         judge = check.Judge.__new__(check.Judge)
         judge.failures = []
         judge.work = work
+        judge.agentic, judge.outer = False, HEAD  # the standard preview
         judge.shipment(trees)
         if os.environ.get('WL_SHIPGUARD_PREVIEW_BEFORE_REMOVAL') == '1':
             # A preview built before the desktop dialog left the tree: the dialog it still
@@ -107,7 +167,10 @@ def built_preview(work):
             } | {f'shipment: our extension file differs from its tracked bytes: {ours}{name}'
                  for name in ('extension.js', 'metadata.json', 'stylesheet.css')}
             assert len(judge.failures) == len(set(judge.failures)), judge.failures
-            missing, extra = expected - set(judge.failures), set(judge.failures) - expected
+            # Such a preview predates ai's base route as well: its route findings (no action
+            # client) are the route cases' subject, not this one's.
+            retired = {finding for finding in judge.failures if "shipment: ai's restart route: " not in finding}
+            missing, extra = expected - retired, retired - expected
             assert not missing and not extra, f'missing {sorted(missing)}; extra {sorted(extra)}'
             print(f'built Debian preview (before the dialog left): exactly its {len(expected)} '
                   'retired-dialog findings: PASS')
@@ -117,6 +180,161 @@ def built_preview(work):
     finally:
         for tree in trees:
             tree.system.close()
+
+
+def route_cases(work, clean):
+    """The finished disk's route for ai's exact restart request, judged by the image check's word
+    for its kind (never by the wrapper on the disk): the standard and the agentic routes pass; a
+    wrapper that names the client and then runs anything but ai, a link, a mode, a changed agentic
+    client, the other image's route or manifest, an `ai` ahead in PATH, or no word is refused."""
+    route = shipguard.action_route
+    agentic_client = check.agentic_expected(HEAD)[route.AGENTIC_ACTION]
+    assert agentic_client == (ROOT / 'services/agentic/way-action').read_bytes(), 'checkout differs from HEAD'
+    record = {route.AGENTIC_RECORD: b'# the agentic package manifest\n'}
+    agentic = {name: data for name, data in clean.items() if name != route.BASE_ACTION}
+    agentic[route.AI_WRAPPER] = ('mode', 0o755, route.AGENTIC_WRAPPER)
+    agentic[route.AGENTIC_ACTION] = ('mode', 0o755, agentic_client)
+    agentic.update(record)
+    expect_clear(judged(disk(work, agentic), work, agentic=True), "the agentic image's route")
+    head = route.AGENTIC_WRAPPER[:route.AGENTIC_WRAPPER.index(b'exec ')]
+    named = head + route.BASE_ACTION_LINE
+    run = route.AGENTIC_WRAPPER[len(head):]
+    executable = lambda data: ('mode', 0o755, data)
+    swapped = {name: data for name, data in clean.items() if name != route.BASE_ACTION}
+    swapped[route.AI_WRAPPER] = executable(route.AGENTIC_WRAPPER)
+    swapped[route.AGENTIC_ACTION] = executable(agentic_client)
+    cases = [
+        # (name, disk, change, the builder's word, path of the finding)
+        ('names the base client, then exec /bin/true', clean,
+         {route.AI_WRAPPER: executable(named + b'exec /bin/true\n')}, False, route.AI_WRAPPER),
+        ('names the base client, exits, then runs ai', clean,
+         {route.AI_WRAPPER: executable(named + b'exit 0\n' + run)}, False, route.AI_WRAPPER),
+        ('runs ai without the launcher', clean,
+         {route.AI_WRAPPER: executable(named + b'exec /opt/way-ask/bin/ai "$@"\n')}, False, route.AI_WRAPPER),
+        ('overrides the client for ai', clean,
+         {route.AI_WRAPPER: executable(named + b'WAY_ACTION_CLIENT=/bin/true ' + run)}, False, route.AI_WRAPPER),
+        ('the agentic wrapper with /bin/true', agentic,
+         {route.AI_WRAPPER: executable(head + b'exec /bin/true\n')}, True, route.AI_WRAPPER),
+        ('the wrapper a link to ai', clean, {route.AI_WRAPPER: ('symlink', '/opt/way-ask/bin/ai')}, False,
+         route.AI_WRAPPER),
+        ('the wrapper group-writable', clean, {route.AI_WRAPPER: ('mode', 0o775, route.STANDARD_WRAPPER)},
+         False, route.AI_WRAPPER),
+        ('the base client changed', clean, {route.BASE_ACTION: executable(b'#!/bin/sh\nexec /bin/true\n')},
+         False, route.BASE_ACTION),
+        ('the base client a link to /bin/true', clean, {route.BASE_ACTION: ('symlink', '/bin/true')}, False,
+         route.BASE_ACTION),
+        ('the base client not executable', clean, {route.BASE_ACTION: ('mode', 0o644, route.base_client())},
+         False, route.BASE_ACTION),
+        ('the Ask entry runs /bin/true', clean, {route.ASK_WRAPPER: executable(b'#!/bin/sh\nexec /bin/true\n')},
+         False, route.ASK_WRAPPER),
+        ('an ai in /usr/local/sbin', clean, {'usr/local/sbin/ai': ('symlink', '/bin/true')}, False,
+         'usr/local/sbin/ai'),
+        ('the base client on the agentic image', agentic, {route.BASE_ACTION: executable(route.base_client())},
+         True, route.BASE_ACTION),
+        ('the agentic client replaced by exit 0', agentic,
+         {route.AGENTIC_ACTION: executable(b'#!/bin/sh\nexit 0\n')}, True, route.AGENTIC_ACTION),
+        ('the agentic client with a line added', agentic,
+         {route.AGENTIC_ACTION: executable(agentic_client + b'exit 0\n')}, True, route.AGENTIC_ACTION),
+        ('the agentic client a link to /bin/true', agentic, {route.AGENTIC_ACTION: ('symlink', '/bin/true')},
+         True, route.AGENTIC_ACTION),
+        ('the agentic image without its manifest', {k: v for k, v in agentic.items() if k != route.AGENTIC_RECORD},
+         {}, True, route.AGENTIC_RECORD),
+        ('a standard image swapped to the agentic wrapper and client', swapped, {}, False, route.AI_WRAPPER),
+        ('a standard image swapped to the agentic route with its manifest', swapped, record, False,
+         route.AGENTIC_RECORD),
+        ('the agentic wrapper without its client (the preview a reader saw fail)',
+         {name: data for name, data in clean.items() if name != route.BASE_ACTION},
+         {route.AI_WRAPPER: executable(route.AGENTIC_WRAPPER)}, False, route.AI_WRAPPER),
+        ('the standard image with no word for its kind', clean, {}, None, route.AI_WRAPPER),
+        ('the agentic image with no word for its kind', agentic, {}, None, route.AI_WRAPPER),
+    ]
+    for name, base, change, word, path in cases:
+        findings = judged(disk(work, dict(base, **change)), work, agentic=word)
+        assert any(f"ai's restart route: /{path}:" in finding for finding in findings), (name, findings)
+    missing = {name: data for name, data in clean.items() if name != route.AI_WRAPPER}
+    findings = judged(disk(work, missing), work)
+    assert any(f"ai's restart route: /{route.AI_WRAPPER}: missing" in finding for finding in findings), findings
+    owned = owner_cases(work, clean, agentic)
+    folders = folder_cases(work, clean, agentic)
+    print(f"shipguard: ai's restart route: standard and agentic pass, {len(cases) + 1 + owned + folders} "
+          'bypasses refused: PASS')
+
+
+def route_findings(files, work, word):
+    return [finding for finding in judged(disk(work, files), work, agentic=word) if "ai's restart route: " in finding]
+
+
+def folder_cases(work, clean, agentic):
+    """Every folder on the way to a route file (the root among them) must be a real folder owned by
+    0:0 that neither its group nor others may write: each planted alone on a disk whose route files
+    are the project's bytes, mode and owner, and refused by exactly its one finding; a folder
+    turned into a link is refused once, the folders under it not judged again; an empty
+    /usr/local/sbin owned by root passes, one another account owns or may write is refused."""
+    route = shipguard.action_route
+    count = 0
+    for base, word, client, other in ((clean, False, 'usr/lib/way-image', 'usr/lib/way-agentic'),
+                                      (agentic, True, 'usr/lib/way-agentic', 'usr/lib/way-image')):
+        expect_clear(route_findings(base, work, word), f'the route folders as root makes them ({word})')
+        on_way = [folder for folder in route.FOLDERS if folder not in (other, 'usr/local/sbin')]
+        plants = [(folder, plant) for folder in on_way for plant in ((1000, 1000, 0o755), (0, 0, 0o775))]
+        plants += [(folder, plant) for folder in ('', 'usr/local/bin', client)
+                   for plant in ((0, 1000, 0o755), (65536, 0, 0o755), (0, 0, 0o757), (0, 0, 0o1777))]
+        # A folder that is not there but would hold a route (PATH's folder ahead of the wrapper's,
+        # the other image's client folder): made with the wrong owner or mode, refused.
+        plants += [(folder, plant) for folder in ('usr/local/sbin', other)
+                   for plant in ((1000, 1000, 0o755), (0, 0, 0o777))]
+        for folder, (uid, gid, mode) in plants:
+            findings = route_findings(dict(base, **{folder: ('folder', uid, gid, mode)}), work, word)
+            wanted = (f"shipment: ai's restart route: /{folder}: owner {uid}:{gid}, not 0:0" if (uid, gid) != (0, 0)
+                      else f"shipment: ai's restart route: /{folder}: mode {mode:04o}, writable by its group or others")
+            assert len(findings) == 1 and findings[0].startswith(wanted), (word, folder, uid, gid, oct(mode), findings)
+            count += 1
+        for folder in ('usr/local/sbin', other):
+            expect_clear(route_findings(dict(base, **{folder: ('folder', 0, 0, 0o755)}), work, word),
+                         f'/{folder} there, empty, 0755 and root\'s ({word})')
+        # A folder on the way turned into a link to a folder that holds the same files.
+        for folder in ('usr/local', 'usr/local/bin', client, 'usr/lib/way-desktop'):
+            real = folder + '.real'
+            moved = {(real + name[len(folder):] if name.startswith(folder + '/') else name): data
+                     for name, data in base.items()}
+            moved[folder] = ('symlink', real.rsplit('/', 1)[-1])
+            findings = route_findings(moved, work, word)
+            folder_findings = [finding for finding in findings if 'a folder on the way' in finding]
+            assert folder_findings == [f"shipment: ai's restart route: /{folder}: not a real folder (a folder on the "
+                                       "way to ai's restart route)"], (word, folder, findings)
+            assert all(': missing (' in finding for finding in findings if finding not in folder_findings), findings
+            count += 1
+    return count
+
+
+def owner_cases(work, clean, agentic):
+    """Every route file must be root's (0:0) on the disk: the project's bytes and mode 0755 owned by
+    an ordinary account, or by root with another group, or with an id whose low 16 bits are 0, are
+    refused, each alone and by exactly its owner; so is a disk as mke2fs -d makes it from an
+    ordinary account's files."""
+    route = shipguard.action_route
+    standard_files = (route.AI_WRAPPER, route.ASK_WRAPPER, route.BASE_ACTION)
+    agentic_files = (route.AI_WRAPPER, route.ASK_WRAPPER, route.AGENTIC_ACTION)
+    count = 0
+    for base, word, names in ((clean, False, standard_files), (agentic, True, agentic_files)):
+        for name in names:
+            for owner in ((1000, 1000), (0, 1000), (1000, 0), (65536, 0), (0, 65536)):
+                data = base[name]
+                files = dict(base, **{name: ('owner', *owner, 0o755, data[-1] if isinstance(data, tuple) else data)})
+                findings = [finding for finding in judged(disk(work, files), work, agentic=word)
+                            if "ai's restart route: " in finding]
+                wanted = f"shipment: ai's restart route: /{name}: owner {owner[0]}:{owner[1]}, not 0:0"
+                assert len(findings) == 1 and findings[0].startswith(wanted), (name, owner, word, findings)
+                count += 1
+    if os.getuid() != 0:
+        account = f'{os.getuid()}:{os.getgid()}'
+        for base, word, names in ((clean, False, standard_files), (agentic, True, agentic_files)):
+            findings = judged(disk(work, base, root_owned=False), work, agentic=word)
+            for name in names:
+                assert any(f"ai's restart route: /{name}: owner {account}, not 0:0" in finding
+                           for finding in findings), (name, word, findings)
+            count += 1
+    return count
 
 
 def main():
@@ -149,10 +367,23 @@ def main():
         extension = 'usr/share/gnome-shell/extensions/way-desktop@waylinux/extension.js'
         assert hashlib.sha256((ROOT / 'desktop/extension/extension.js').read_bytes()).hexdigest() == \
             shipguard.PRODUCT_MARKERS[extension][1]
+        route = shipguard.action_route
         clean = {'usr/local/bin/way-restart-demo': b'consent demonstration\n',
                  'etc/systemd/system/way-image-restart.service': b'consent demonstration\n',
-                 'etc/systemd/system/way-seats-restart@.service': b'consent demonstration\n'}
+                 'etc/systemd/system/way-seats-restart@.service': b'consent demonstration\n',
+                 'etc/polkit-1/rules.d/50-way-image.rules':
+                     ('mode', 0o644, (ROOT / 'image/guest/50-way-image.rules').read_bytes()),
+                 # ai's base route as root.sh writes it (image/packages/action_route.py).
+                 route.AI_WRAPPER: ('mode', 0o755, route.STANDARD_WRAPPER),
+                 route.ASK_WRAPPER: ('mode', 0o755, route.ASK),
+                 route.BASE_ACTION: ('mode', 0o755, route.base_client())}
         expect_clear(judged(disk(work, clean), work), 'labelled restart demonstration')
+        root_only_rule = dict(clean)
+        root_only_rule['etc/polkit-1/rules.d/50-way-image.rules'] = (
+            'mode', 0o600, (ROOT / 'image/guest/50-way-image.rules').read_bytes())
+        assert any('polkit rule is not readable by polkitd' in finding
+                   for finding in judged(disk(work, root_only_rule), work))
+        route_cases(work, clean)
         targets = shipguard.private_walk_paths()
         for target in sorted(targets):
             files = dict(clean)
@@ -203,7 +434,6 @@ def main():
                      for name, data in shipguard._extension_files().items()}
         extension['usr/share/gnome-shell/extensions/way-desktop@waylinux/schemas/gschemas.compiled'] = b'GVariant'
         ask_bar = {**extension,
-                   'usr/lib/way-desktop/ask': b'#!/bin/sh\nexec /usr/local/bin/ai "$@"\n',
                    'usr/lib/systemd/system/way-ask.service': b'[Service]\nRuntimeDirectory=way-ask way-desktop-ask:alias\n'
                                                             b'# RuntimeDirectory=way-desktop\n'
                                                             b'StateDirectory=way-ask/way-desktop\n',
@@ -219,6 +449,28 @@ def main():
                    'usr/share/doc/fixture/NEWS': (b'y' * (1024 * 1024 - 257) +
                                                   b'xway-desktop-presenter\n' + b'z' * 4096)}
         expect_clear(judged(disk(work, dict(clean, **ask_bar)), work), 'Ask Bar and trusted prompt names')
+        extension_root = 'usr/share/gnome-shell/extensions/way-desktop@waylinux'
+        locked_file = dict(clean, **ask_bar)
+        locked_file[f'{extension_root}/extension.js'] = (
+            'mode', 0o600, extension['usr/share/gnome-shell/extensions/way-desktop@waylinux/extension.js'])
+        assert any('extension file is not readable by desktop users' in finding
+                   for finding in judged(disk(work, locked_file), work))
+        locked_schema = dict(clean, **ask_bar)
+        locked_schema[f'{extension_root}/schemas'] = ('folder', 0, 0, 0o700)
+        for creation_umask in (0o002, 0o077):
+            old_umask = os.umask(creation_umask)
+            try:
+                tree = disk(work, locked_schema)
+            finally:
+                os.umask(old_umask)
+            entry = shipguard._lookup(tree.system, f'{extension_root}/schemas')
+            assert entry is not None
+            schema = tree.system.inode(entry[0])
+            assert (schema.uid, schema.gid, schema.mode & 0o777) == (0, 0, 0o700), \
+                (oct(creation_umask), schema.uid, schema.gid, oct(schema.mode))
+            findings = judged(tree, work)
+            assert any('extension directory is not readable by desktop users' in finding
+                       for finding in findings), (oct(creation_umask), findings)
         elf = b'\x7fELF' + bytes(60)
         for name, files, expected in (
                 ('old program', {'usr/lib/way-w1/way-desktop-presenter': b'old dialog'}, 'dialog is installed'),

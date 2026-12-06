@@ -33,7 +33,18 @@ The unimplemented `llm.chat` row still refuses, without invoking a model.
 `/usr/lib/way-agentic/way-action` with three separate arguments (`action`,
 `service.restart`, the copied service name), never a shell command. An absolute
 `WAY_ACTION_CLIENT` override selects a direct client in private tests or an
-ISSUE-authorized deployment; setting it grants no rights.
+ISSUE-authorized deployment; setting it grants no rights. On the agentic image
+`ai`'s wrapper sets no override, so this package's client is its only route. Every
+other image's wrapper names the base client instead (`/usr/lib/way-image/way-action`,
+[way-image](way-image.md)), and those images do not carry this package. Neither
+route falls back to the other. The image check's rule R1
+(`image/packages/check.py`, through `image/packages/action_route.py`) refuses an
+image that does not have exactly its own route: on the agentic image, `ai`'s wrapper
+byte for byte without a client name, this package's client with the bytes of the
+commit the image's manifests name, mode 0755 and owner root (0:0), in folders that are
+root's and that neither their group nor others may write, and no base client. The image's
+kind is the builder's word (`--agentic`), which must agree with this package's
+manifest on the disk; it is never taken from the wrapper.
 
 The installed `way-action` wrapper accepts only that fixed argument vector and
 asks systemd to start `way-agentic-restart.service`. Its polkit rule allows only

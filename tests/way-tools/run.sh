@@ -3997,6 +3997,13 @@ if [ "$status" -ne 0 ]; then
 fi
 tail -n 1 "$SCRATCH/shipguard-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "the shipped image guard and its source controls (shipguard_test.py, exit status)"
+# The route of ai's one exact restart request on each image: the base action client with stand-in
+# commands, root.sh's own wrapper lines for a standard and an agentic payload judged by the image
+# check's rule R1 (tests/way-image/action_route_test.py; no guest).
+status=0
+WL_TOOLS_TEST_SCRATCH="$SCRATCH" PYTHONDONTWRITEBYTECODE=1 python3 -I -B "$HERE/tests/way-image/action_route_test.py" > "$SCRATCH/action-route.out" 2>&1 || status=$?
+tail -n 1 "$SCRATCH/action-route.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "ai's exact restart request has its image's one route (action_route_test.py, exit status)"
 # The Debian image's desktop detectors (the brand's wallpaper) against the screens they must not
 # take for the desktop (the Overview, a terminal, the Ask Bar, the greeter, a trusted screen,
 # another picture; tests/way-image/screens_test.py).

@@ -65,7 +65,9 @@ configure() {
         fi
         echo 'WAY-IMAGE swtpm: no AppArmor profile on the Debian base (as Debian ships it)'
     fi
-    cp guest/50-way-image.rules /etc/polkit-1/rules.d/
+    # polkitd reads rules as its own account; the private builder umask makes cp
+    # create a root-only 0600 file, so the restart authorization never loads.
+    install -m 644 guest/50-way-image.rules /etc/polkit-1/rules.d/50-way-image.rules
     install -m 644 guest/99-way-kernel-exposure.conf /etc/sysctl.d/99-way-kernel-exposure.conf
     sh guest/provision-prompt.sh
     for name in wayllm-broker way-askd ai; do
@@ -76,6 +78,20 @@ exec /usr/lib/way-w1/way-launch ordinary /opt/way-ask/bin/$name "\$@"
 WRAPPER
         chmod 755 "/usr/local/bin/$name"
     done
+    # ai's one exact request (services/ask/ai.c) goes to an action client, one per image, never
+    # a fallback: the agentic image's own (/usr/lib/way-agentic/way-action, ai's built-in
+    # default, installed by its package: the payload's agentic/ folder) or, on every other
+    # image, the base client, which ai's wrapper names. The wrapper is written whole, as the
+    # image check (rule R1, image/packages/action_route.py) requires it byte for byte.
+    if [ ! -d agentic ]; then
+        install -m 755 guest/way-action /usr/lib/way-image/way-action
+        cat > /usr/local/bin/ai <<'WRAPPER'
+#!/bin/sh
+export WAY_RUNTIME_DIR=${WAY_RUNTIME_DIR:-/run/way-ask}
+export WAY_ACTION_CLIENT=/usr/lib/way-image/way-action
+exec /usr/lib/way-w1/way-launch ordinary /opt/way-ask/bin/ai "$@"
+WRAPPER
+    fi
     cat > /usr/lib/way-desktop/ask <<'WRAPPER'
 #!/bin/sh
 exec /usr/local/bin/ai "$@"
@@ -99,6 +115,9 @@ WRAPPER
     chmod 755 /usr/local/bin/way-restart-demo
     cp -R extension/* /usr/share/gnome-shell/extensions/way-desktop@waylinux/
     glib-compile-schemas /usr/share/gnome-shell/extensions/way-desktop@waylinux/schemas
+    # The builder's private umask otherwise leaves the copied files at 0600 and the
+    # schema directory at 0700, so the owner's GNOME Shell cannot load the extension.
+    chmod -R a+rX /usr/share/gnome-shell/extensions/way-desktop@waylinux
     mkdir -p /etc/dconf/db/local.d /etc/dconf/profile
     printf 'user-db:user\nsystem-db:local\n' > /etc/dconf/profile/user
     cat > /etc/dconf/db/local.d/00-way-image <<'DCONF'

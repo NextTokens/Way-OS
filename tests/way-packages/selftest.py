@@ -41,6 +41,15 @@ brand_check = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(brand_check)
 
 RELEASE = '7.9.9-way+'
+# ai's route (rule R1, image/packages/action_route.py): the wrappers root.sh writes, byte for byte.
+ROUTE = image_check.action_route
+AGENTIC_AI = ROUTE.AGENTIC_WRAPPER
+STANDARD_AI = ROUTE.STANDARD_WRAPPER
+# The route's files are mode 0755 and root's (0:0) on an image (root.sh, the agentic installer,
+# run as root); a fixture's are too (ext4_image), unless given as ('owner', uid, gid, mode, data).
+# So are the folders on their way (ROUTE.FOLDERS, the root among them): 0755 and root's, unless
+# given as ('folder', uid, gid, mode).
+ROUTE_EXECUTABLES = frozenset({ROUTE.AI_WRAPPER, ROUTE.ASK_WRAPPER, ROUTE.BASE_ACTION, ROUTE.AGENTIC_ACTION})
 FAILED = []
 
 
@@ -109,7 +118,10 @@ def old_image_tree(kind='standard'):
         'usr/lib/way-w1/agentd': ours,
         f'usr/lib/modules/{RELEASE}/kernel/way.ko': elf(interpreter=None, salt=b'module'),
         'opt/way-ask/bin/ai': ai,
-        'usr/local/bin/ai': b'#!/bin/sh\nexec /opt/way-ask/bin/ai "$@"\n',
+        # ai's wrapper on an image other than the agentic one, naming the base action client (rule R1).
+        image_check.AI_WRAPPER: STANDARD_AI,
+        image_check.BASE_ACTION: (ROOT / 'image/guest/way-action').read_bytes(),
+        ROUTE.ASK_WRAPPER: ROUTE.ASK,
         'usr/lib/way-prompt/card.js': b'// trusted screen consent card\n',
         'usr/lib/systemd/system/way-prompt.service': b'[Service]\nExecStart=/usr/lib/way-prompt/way-prompt\n',
         'usr/lib/systemd/system/way-ask.service': b'[Service]\nRuntimeDirectory=way-ask way-desktop-ask\n',
@@ -172,8 +184,15 @@ def write_tree(files, folder):
         target.parent.mkdir(parents=True, exist_ok=True)
         if isinstance(data, tuple) and data[0] == 'symlink':
             target.symlink_to(data[1])
+        elif isinstance(data, tuple) and data[0] == 'folder':
+            target.mkdir(parents=True, exist_ok=True)
+        elif isinstance(data, tuple) and data[0] in ('mode', 'owner'):
+            target.write_bytes(data[-1])
+            target.chmod(data[-2])
         else:
             target.write_bytes(data)
+            if path in ROUTE_EXECUTABLES:
+                target.chmod(0o755)
 
 
 def ext4_image(files, folder, label, path, megabytes):
@@ -183,9 +202,35 @@ def ext4_image(files, folder, label, path, megabytes):
     # The selected tool root's mkfs.ext4, in the environment env.sh gives (tools/toolroot-bin first
     # in PATH, whose mkfs.ext4 pins the tree's image/mke2fs.conf): on Debian mkfs.ext4 is in
     # /usr/sbin, which an ordinary user's PATH does not hold.
-    subprocess.run(['sh', '-c', 'WL=$1; shift; . "$WL/env.sh"; exec "$@"', 'env.sh', str(ROOT),
-                    'mkfs.ext4', '-q', '-F', '-b', '4096', '-L', label, '-d', str(folder), str(path)],
+    tool = ['sh', '-c', 'WL=$1; shift; . "$WL/env.sh"; exec "$@"', 'env.sh', str(ROOT)]
+    subprocess.run(tool + ['mkfs.ext4', '-q', '-F', '-b', '4096', '-L', label, '-d', str(folder), str(path)],
                    check=True)
+    # mkfs.ext4 -d gives each file its source's owner (this test's account). The route's files
+    # are root's on an image (rule R1), so a fixture's are set to 0:0 with the tool root's
+    # debugfs; an ('owner', uid, gid, mode, data) file is set to its own owner.
+    owners = {name: data[1:3] for name, data in files.items() if isinstance(data, tuple) and data[0] == 'owner'}
+    owners.update({name: (0, 0) for name, data in files.items()
+                   if name in ROUTE_EXECUTABLES and name not in owners
+                   and (not isinstance(data, tuple) or data[0] == 'mode')})
+    commands = [f'sif /{name} uid {uid}\nsif /{name} gid {gid}\n' for name, (uid, gid) in sorted(owners.items())]
+    if (folder / 'usr').is_dir():
+        for place in ROUTE.FOLDERS:
+            planted = files.get(place)
+            if isinstance(planted, tuple) and planted[0] == 'folder':
+                uid, gid, mode = planted[1:]
+            elif (folder / place).is_dir() and (folder / place).resolve() == folder.resolve() / place:
+                uid, gid, mode = 0, 0, 0o755  # a real folder, no link on its way
+            else:
+                continue
+            commands.append(f'sif /{place} uid {uid}\nsif /{place} gid {gid}\nsif /{place} mode 0{0o40000 | mode:o}\n')
+    if commands:
+        script = path.with_name(path.name + '.owners')
+        script.write_text(''.join(commands))
+        done = subprocess.run(tool + ['debugfs', '-w', '-f', str(script), str(path)],
+                              capture_output=True, text=True, check=False)
+        script.unlink()
+        if done.returncode != 0 or 'sif:' in done.stderr or 'not found' in done.stderr:
+            raise SystemExit(f'selftest: setting the route\'s owners and folder modes failed: {done.stderr}')
 
 
 SFDISK_TYPES = {'root': reproducible.ROOT_TYPE, 'boot': reproducible.BOOT_TYPE,
@@ -625,7 +670,8 @@ def guest_build_cases(work):
         image.unlink()
         return code, text
 
-    root = dict(files)
+    root = {path: data for path, data in files.items() if path != image_check.BASE_ACTION}
+    root[image_check.AI_WRAPPER] = AGENTIC_AI
     root.update(agentic)
     root.update(text_files)
     root['etc/way/guest-built'] = guest_record(programs | agentic, gcc, rustc)
@@ -655,6 +701,57 @@ def guest_build_cases(work):
     code, text = judged(standard, 'agentic-in-standard')
     result('Debian: the agentic programs in an image that is not the agentic one are refused',
            code == 1 and 'a program of the agentic image in an image that is not it' in text, text[-600:])
+    # Rule R1 on the agentic image: it keeps ai's own route to its package's client and gains no
+    # route to the base client, neither named by the wrapper nor lying beside it.
+    code, text = judged_agentic({**root, image_check.AI_WRAPPER: STANDARD_AI}, 'agentic-base-route')
+    result('Debian agentic R1: the agentic image whose ai names the base action client is refused',
+           code == 1 and "/usr/local/bin/ai: not the project's bytes" in text, text[-600:])
+    bypass = AGENTIC_AI[:AGENTIC_AI.index(b'exec ')] + b'exec /bin/true\n'
+    code, text = judged_agentic({**root, image_check.AI_WRAPPER: bypass}, 'agentic-bypass')
+    result('Debian agentic R1: the agentic image whose ai wrapper runs /bin/true is refused',
+           code == 1 and "/usr/local/bin/ai: not the project's bytes" in text
+           and "shipment: ai's restart route: /usr/local/bin/ai: not the project's bytes" in text,
+           text[-600:])
+    # The agentic client replaced by an executable that answers without a card: refused by the
+    # route (the commit's bytes, the builder's word) and by rule A1, and by the shipment guard.
+    code, text = judged_agentic({**root, ROUTE.AGENTIC_ACTION: b'#!/bin/sh\nexit 0\n'}, 'agentic-client-exit')
+    result('Debian agentic R1: the agentic image whose client is replaced by exit 0 is refused',
+           code == 1 and f"/{ROUTE.AGENTIC_ACTION}: not the project's bytes" in text
+           and f"shipment: ai's restart route: /{ROUTE.AGENTIC_ACTION}: not the project's bytes" in text,
+           text[-600:])
+    # The agentic route's files with their bytes and mode but not root's: refused by the route
+    # and the shipment guard (an owner could rewrite them on the running system).
+    agentic_client = root[ROUTE.AGENTIC_ACTION]
+    for label, name, owner, data in (
+            ('client owned by an ordinary account', ROUTE.AGENTIC_ACTION, (1000, 1000), agentic_client),
+            ('client in an ordinary group', ROUTE.AGENTIC_ACTION, (0, 1000), agentic_client),
+            ('ai wrapper owned by an ordinary account', image_check.AI_WRAPPER, (1000, 0), AGENTIC_AI)):
+        code, text = judged_agentic({**root, name: ('owner', *owner, 0o755, data)}, 'agentic-owner')
+        wanted = f'/{name}: owner {owner[0]}:{owner[1]}, not 0:0'
+        result(f'Debian agentic R1: the agentic image whose {label} is refused',
+               code == 1 and f'way-packages: FAIL {wanted}' in text and f"shipment: ai's restart route: {wanted}" in text,
+               text[-600:])
+    # The folders on the agentic route's way.
+    moved = {name.replace('usr/lib/way-agentic/', 'usr/lib/way-agentic.real/', 1): data for name, data in root.items()}
+    moved['usr/lib/way-agentic'] = ('symlink', 'way-agentic.real')
+    for label, folder_plant, wanted in (
+            ("client's folder in an ordinary group", {**root, 'usr/lib/way-agentic': ('folder', 0, 1000, 0o755)},
+             '/usr/lib/way-agentic: owner 0:1000, not 0:0'),
+            ('/usr/local writable by others', {**root, 'usr/local': ('folder', 0, 0, 0o757)},
+             '/usr/local: mode 0757, writable by its group or others'),
+            ("client's folder a link to a folder with the same files", moved, '/usr/lib/way-agentic: not a real folder')):
+        code, text = judged_agentic(folder_plant, 'agentic-folder')
+        result(f'Debian agentic R1: the agentic image whose {label} is refused',
+               code == 1 and f'way-packages: FAIL {wanted}' in text and f"shipment: ai's restart route: {wanted}" in text,
+               text[-600:])
+    code, text = judged_agentic({path: data for path, data in root.items() if path != ROUTE.AGENTIC_ACTION},
+                                'agentic-no-client')
+    result("Debian agentic R1: the agentic image without its package's client (ai's default) is refused",
+           code == 1 and f'/{ROUTE.AGENTIC_ACTION}: missing' in text, text[-600:])
+    code, text = judged_agentic({**root, image_check.BASE_ACTION: files[image_check.BASE_ACTION]},
+                                'agentic-base-client')
+    result('Debian agentic R1: the base action client on the agentic image is refused',
+           code == 1 and 'the base action client on the agentic image' in text, text[-600:])
 
 
 def list_folder_cases(work):
@@ -1153,6 +1250,96 @@ def check_cases(work):
          "sets ['kernel.kptr_restrict'] after"),
         ('kernel exposure overridden by sysctl.conf', add('etc/sysctl.conf', b'kernel.yama.ptrace_scope = 0\n'),
          "sets ['kernel.yama.ptrace_scope'] after"),
+        # Rule R1. The standard image as built before it had a route for ai's exact restart request
+        # (the agentic image's client, ai's default, absent; no base client; a reader's preview
+        # printed "action client unavailable"), and each part of the route broken alone.
+        ('R1: standard image without an action route (before the base client)',
+         lambda root, _: (root.__setitem__(image_check.AI_WRAPPER, AGENTIC_AI),
+                          root.__delitem__(image_check.BASE_ACTION)),
+         '/usr/lib/way-image/way-action: missing'),
+        ('R1: base action client missing', remove(image_check.BASE_ACTION), '/usr/lib/way-image/way-action: missing'),
+        ('R1: base action client changed', replace(image_check.BASE_ACTION, '[ "$3" = way-w1-harmless ]', 'true'),
+         "/usr/lib/way-image/way-action: not the project's bytes"),
+        ('R1: base action client a link to /bin/true', add(image_check.BASE_ACTION, ('symlink', '/bin/true')),
+         '/usr/lib/way-image/way-action: not a regular file'),
+        ('R1: base action client not executable',
+         add(image_check.BASE_ACTION, ('mode', 0o644, (ROOT / 'image/guest/way-action').read_bytes())),
+         '/usr/lib/way-image/way-action: mode 0644'),
+        ('R1: ai wrapper names no action client', add(image_check.AI_WRAPPER, AGENTIC_AI),
+         "/usr/local/bin/ai: not the project's bytes"),
+        ('R1: ai wrapper names another action client',
+         replace(image_check.AI_WRAPPER, '/usr/lib/way-image/way-action', '/var/tmp/way-action'),
+         "/usr/local/bin/ai: not the project's bytes"),
+        ('R1: ai wrapper names the client twice',
+         replace(image_check.AI_WRAPPER, 'exec ', 'export WAY_ACTION_CLIENT=/usr/lib/way-image/way-action\nexec '),
+         "/usr/local/bin/ai: not the project's bytes"),
+        ('R1: ai wrapper names the client after it runs ai',
+         add(image_check.AI_WRAPPER, AGENTIC_AI + ROUTE.BASE_ACTION_LINE),
+         "/usr/local/bin/ai: not the project's bytes"),
+        # The cross-review's bypass and its kin: the exact client line, then anything but ai.
+        ('R1: ai wrapper names the client, then exec /bin/true',
+         replace(image_check.AI_WRAPPER, 'exec /usr/lib/way-w1/way-launch ordinary /opt/way-ask/bin/ai "$@"',
+                 'exec /bin/true'),
+         "/usr/local/bin/ai: not the project's bytes"),
+        ('R1: ai wrapper names the client, exits, then runs ai',
+         replace(image_check.AI_WRAPPER, 'exec ', 'exit 0\nexec '), "/usr/local/bin/ai: not the project's bytes"),
+        ('R1: ai wrapper runs ai without the launcher',
+         replace(image_check.AI_WRAPPER, '/usr/lib/way-w1/way-launch ordinary ', ''),
+         "/usr/local/bin/ai: not the project's bytes"),
+        ('R1: ai wrapper overrides the client for ai',
+         replace(image_check.AI_WRAPPER, 'exec ', 'WAY_ACTION_CLIENT=/bin/true exec '),
+         "/usr/local/bin/ai: not the project's bytes"),
+        ('R1: ai wrapper a link to ai', add(image_check.AI_WRAPPER, ('symlink', '/opt/way-ask/bin/ai')),
+         '/usr/local/bin/ai: not a regular file'),
+        ('R1: ai wrapper group-writable', add(image_check.AI_WRAPPER, ('mode', 0o775, STANDARD_AI)),
+         '/usr/local/bin/ai: mode 0775'),
+        ('R1: desktop Ask entry runs /bin/true', add(ROUTE.ASK_WRAPPER, b'#!/bin/sh\nexec /bin/true\n'),
+         "/usr/lib/way-desktop/ask: not the project's bytes"),
+        ('R1: an ai ahead of the wrapper in PATH', add('usr/local/sbin/ai', ('symlink', '/bin/true')),
+         '/usr/local/sbin/ai: an `ai` ahead of'),
+        ('R1: ai wrapper missing', remove(image_check.AI_WRAPPER), '/usr/local/bin/ai: missing'),
+        # Each route file with the project's bytes and mode 0755 but not root's: an ordinary
+        # account's, root's with another group, an id whose low 16 bits are 0.
+        ('R1: ai wrapper owned by an ordinary account',
+         add(image_check.AI_WRAPPER, ('owner', 1000, 1000, 0o755, STANDARD_AI)),
+         "shipment: ai's restart route: /usr/local/bin/ai: owner 1000:1000, not 0:0"),
+        ('R1: ai wrapper in an ordinary group',
+         add(image_check.AI_WRAPPER, ('owner', 0, 1000, 0o755, STANDARD_AI)),
+         '/usr/local/bin/ai: owner 0:1000, not 0:0'),
+        ('R1: base action client owned by an ordinary account',
+         add(image_check.BASE_ACTION, ('owner', 1000, 0, 0o755, ROUTE.base_client())),
+         '/usr/lib/way-image/way-action: owner 1000:0, not 0:0'),
+        ('R1: base action client owned by user 65536',
+         add(image_check.BASE_ACTION, ('owner', 65536, 0, 0o755, ROUTE.base_client())),
+         '/usr/lib/way-image/way-action: owner 65536:0, not 0:0'),
+        ('R1: desktop Ask entry in an ordinary group',
+         add(ROUTE.ASK_WRAPPER, ('owner', 0, 1000, 0o755, ROUTE.ASK)),
+         '/usr/lib/way-desktop/ask: owner 0:1000, not 0:0'),
+        # The folders on the route's way: each a real folder, root's, not writable by its group or
+        # others (its files untouched: the project's bytes, mode and owner).
+        ('R1: /usr/local/bin owned by an ordinary account', add('usr/local/bin', ('folder', 1000, 1000, 0o755)),
+         "shipment: ai's restart route: /usr/local/bin: owner 1000:1000, not 0:0"),
+        ('R1: /usr/lib/way-image writable by its group', add('usr/lib/way-image', ('folder', 0, 0, 0o775)),
+         '/usr/lib/way-image: mode 0775, writable by its group or others'),
+        ('R1: the root folder writable by all, sticky', add('', ('folder', 0, 0, 0o1777)),
+         "shipment: ai's restart route: /: mode 1777, writable by its group or others"),
+        ('R1: /usr in an ordinary group', add('usr', ('folder', 0, 1000, 0o755)), '/usr: owner 0:1000, not 0:0'),
+        ('R1: /usr/local/sbin there and writable by all', add('usr/local/sbin', ('folder', 0, 0, 0o777)),
+         '/usr/local/sbin: mode 0777, writable by its group or others'),
+        ("R1: the agentic client's folder made by an ordinary account on the standard image",
+         add('usr/lib/way-agentic', ('folder', 1000, 1000, 0o755)), '/usr/lib/way-agentic: owner 1000:1000, not 0:0'),
+        ('R1: /usr/lib/way-image a link to a folder with the same files',
+         lambda root, _: (root.update({name.replace('usr/lib/way-image/', 'usr/lib/way-image.real/', 1): root.pop(name)
+                                       for name in [name for name in root if name.startswith('usr/lib/way-image/')]}),
+                          root.__setitem__('usr/lib/way-image', ('symlink', 'way-image.real'))),
+         "shipment: ai's restart route: /usr/lib/way-image: not a real folder"),
+        # A standard image swapped whole to the agentic route (its wrapper and client): the
+        # builder's word, not the wrapper, gives the kind; the route and the shipment guard refuse.
+        ('R1: standard image swapped to the agentic wrapper and client',
+         lambda root, _: (root.__setitem__(image_check.AI_WRAPPER, AGENTIC_AI),
+                          root.__delitem__(image_check.BASE_ACTION),
+                          root.__setitem__(ROUTE.AGENTIC_ACTION, (ROOT / 'services/agentic/way-action').read_bytes())),
+         "shipment: ai's restart route: /usr/local/bin/ai: not the project's bytes"),
     ]
     unowned = elf(('libhost.so.1',))
     cases.append(('guest program needs a host library',

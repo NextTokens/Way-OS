@@ -6,9 +6,11 @@ set -eu
 [ "$PWD" = /way/payload ] && [ -c /dev/way-consent ] || exit 2
 useradd --system --uid 61200 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin way-prompt
 groupadd --system way-prompt-desktop
-mkdir -p /etc/way-prompt/indicators /usr/lib/way-prompt /etc/dbus-1/system.d
+mkdir -p /etc/way-prompt/indicators /etc/dbus-1/system.d
+install -d -o root -g root -m 0755 /usr/lib/way-prompt
 chmod 0700 /etc/way-prompt/indicators
-cp prompt/card.js prompt/no-card.js prompt/session-control prompt/restore-session prompt/kiosk-session /usr/lib/way-prompt/
+install -o root -g root -m 0644 prompt/card.js prompt/no-card.js /usr/lib/way-prompt/
+cp prompt/session-control prompt/restore-session prompt/kiosk-session /usr/lib/way-prompt/
 # The compiled programs: staged built on the earlier base, compiled in this guest on Debian
 # (guest-build.sh installed them, and pam_way_rights.so below, at their paths).
 if [ ! -f guest-build.sh ]; then

@@ -19,6 +19,10 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / 'tools/release'), str(ROOT / 'image')]
 
 import ext4
+import importlib.util
+_route_spec = importlib.util.spec_from_file_location('way_action_route', Path(__file__).with_name('action_route.py'))
+action_route = importlib.util.module_from_spec(_route_spec)
+_route_spec.loader.exec_module(action_route)
 from product_ai_check import CREDENTIAL, TEST_DOUBLE
 
 
@@ -58,6 +62,7 @@ WALK_CALLS_SHA256 = {
 # through imported modules. The bodies of those modules are not pinned: an
 # edit inside an already-called helper still requires a separate source review.
 TEST_FILES_TRACKED = frozenset('''
+action_route_test.py
 ai_product_check_test.py
 apparmor-control.sh
 audit_check_test.py
@@ -109,8 +114,10 @@ timer_set_test.py
 walk.py
 walk_checks_test.py
 '''.split()) | {'hang-' + 'probe.conf', 'shutdown-' + 'status.conf'}
-# The root script installs this labelled consent example. It is not a walk write.
+# The root script installs this labelled consent example and ai's base action client, which
+# starts the same request units. Neither is a walk write: the walk must reach them as shipped.
 RESTART_DEMO = frozenset({'usr/local/bin/way-restart-demo',
+                          'usr/lib/way-image/way-action',
                           'etc/systemd/system/way-image-restart.service',
                           'etc/systemd/system/way-seats-restart@.service'})
 FAULT_NAME = re.compile(r'(?:fault|failure)[-_]?inject|inject[-_]?fault|fail[-_]?inject|'
@@ -503,6 +510,14 @@ def walk_artifacts(source=None):
             not all((ROOT / 'image/guest' / name).is_file()
                     for name in ('way-image-restart.service', 'way-seats-restart@.service')):
         raise ValueError('the labelled restart demonstration is no longer the product source')
+    # ai's base route as root.sh writes it: the client installed with mode 0755 and the whole
+    # standard wrapper, byte for byte action_route's (no edit of the loop's wrapper); the finished
+    # disk is judged by the same module (findings, and the image check's rule R1).
+    route = ("        install -m 755 guest/way-action /usr/lib/way-image/way-action\n"
+             "        cat > /usr/local/bin/ai <<'WRAPPER'\n"
+             + action_route.STANDARD_WRAPPER.decode() + 'WRAPPER\n')
+    if product.count(route) != 1 or not action_route.BASE_ACTION_SOURCE.is_file():
+        raise ValueError("ai's base action client is no longer the product source")
     return frozenset(paths), frozenset(sources)
 
 
@@ -870,6 +885,11 @@ def _settings_findings(tree, system):
             data = b''.join(_stream(system, tree.files[real])) if real in tree.files else b''
             if real not in sums or hashlib.md5(data).hexdigest() != sums[real]:
                 found.append(f'generator not a package\'s file as dpkg recorded it: {logical}')
+    # A root-only rule is present on disk but polkitd cannot load it. The image
+    # owner's restart request then fails before the trusted consent screen.
+    image_rule = 'etc/polkit-1/rules.d/50-way-image.rules'
+    if image_rule in tree.files and tree.files[image_rule].mode & 0o004 == 0:
+        found.append(f'Way image polkit rule is not readable by polkitd: {image_rule}')
     extensions = {}
     for folder in EXTENSION_FOLDERS + tuple(f'{home}/{sub}' for home in homes for sub in HOME_EXTENSIONS):
         for logical, real in _inventory(system, folder, found):
@@ -885,9 +905,23 @@ def _settings_findings(tree, system):
             found.append(f'GNOME Shell extension that is not ours: {base}{uuid}')
             continue
         tracked = tracked or _extension_files()
+        extension_root = base + uuid
+        directories = {extension_root}
+        for member in members:
+            parts = member.split('/')[:-1]
+            directories.update(extension_root + '/' + '/'.join(parts[:index])
+                               for index in range(1, len(parts) + 1))
+        for directory in sorted(directories):
+            entry = _lookup(system, directory)
+            if entry is None or entry[1] != stat.S_IFDIR:
+                continue
+            if system.inode(entry[0]).mode & 0o005 != 0o005:
+                found.append(f'our extension directory is not readable by desktop users: {directory}')
         for member in sorted(set(tracked) - set(members)):
             found.append(f'our extension lacks its tracked file {member}: {base}{uuid}')
         for member, path in sorted(members.items()):
+            if tree.files[path].mode & 0o004 == 0:
+                found.append(f'our extension file is not readable by desktop users: {path}')
             if member in EXTENSION_BUILT:
                 continue
             if member not in tracked:
@@ -963,7 +997,10 @@ def _owned(tree):
     return owned
 
 
-def findings(tree, source=None, key_source=None, owned=None):
+def findings(tree, source=None, key_source=None, owned=None, route_kind=None):
+    """route_kind: (agentic, the agentic client's expected bytes or None), the image check's
+    word for the image (image/packages/check.py, Judge.route_kind); without it the root's route
+    is a finding, never judged from the wrapper on the disk."""
     """Return every non-cryptographic test artifact in an ext4 image root."""
     targets, sources = walk_artifacts(source)
     keys = private_key_names(key_source)
@@ -1023,6 +1060,14 @@ def findings(tree, source=None, key_source=None, owned=None):
         except ValueError as error:
             found.append(str(error))
     found.extend(_settings_findings(tree, system))
+    # The root file system (a boot partition holds no usr/): ai's exact restart request has its
+    # image's one route (action_route.py), by the kind and agentic client bytes the image check
+    # gives; never by the wrapper being judged.
+    if _lookup(system, 'usr') is not None:
+        entry = action_route.tree_entry(system, _lookup)
+        agentic, client = route_kind if route_kind is not None else (None, None)
+        found.extend(f'ai\'s restart route: {problem}' for problem in action_route.findings(
+            entry, lambda path: system.read(system.inode(_lookup(system, path)[0])), agentic, client))
     for path in sorted(tree.files):
         mine = path not in owned
         if mine and path.rsplit('/', 1)[-1].startswith('PRIVATE'):

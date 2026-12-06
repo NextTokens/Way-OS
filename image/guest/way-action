@@ -1,0 +1,19 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The standard image's action client for ai's one exact request (services/ask/ai.c,
+# action_route.h): ai execs it with three fixed arguments; the image's ai wrapper names it
+# (image/debian/root.sh). The agentic image keeps its own client and never uses this one.
+# It runs as the caller, holds no right and copies nothing of the caller into the request: it
+# asks systemd to start the caller's own fixed request unit, which polkit admits only for that
+# caller (guest/50-way-image.rules); the unit's confined agent asks the gate, and only an
+# approval on the trusted card makes the restart happen. Same units as way-restart-demo.
+set -eu
+PATH=/usr/bin:/bin
+[ "$#" = 3 ] && [ "$1" = action ] && [ "$2" = service.restart ] &&
+    [ "$3" = way-w1-harmless ] || exit 2
+user=$(id -un)
+case "$user" in ''|-*|*[!a-z0-9_-]*) exit 2 ;; esac
+if [ "$user" = wayuser ]; then
+    exec systemctl --no-ask-password start way-image-restart.service
+fi
+exec systemctl --no-ask-password start "way-seats-restart@$user.service"

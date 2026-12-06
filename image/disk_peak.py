@@ -14,8 +14,16 @@ ROOT = Path(__file__).resolve().parent.parent
 LIMIT_PERCENT = 85
 
 
-def over_limit(usage):
-    return usage.used * 100 >= usage.total * LIMIT_PERCENT
+def limit_percent():
+    """A caller may lower, but never raise, the normal 85% build limit."""
+    value = os.environ.get('WL_DISK_PEAK_LIMIT_PERCENT', str(LIMIT_PERCENT))
+    if not re.fullmatch(r'[1-9][0-9]?', value) or int(value) > LIMIT_PERCENT:
+        raise ValueError('WL_DISK_PEAK_LIMIT_PERCENT must be 1..85')
+    return int(value)
+
+
+def over_limit(usage, limit=LIMIT_PERCENT):
+    return usage.used * 100 >= usage.total * limit
 
 
 def session_processes(session):
@@ -203,9 +211,10 @@ def main():
         raise SystemExit('usage: disk_peak.py LOG -- COMMAND ...')
     report = Path(sys.argv[1])
     scratch, _ = validated_paths(report)
+    limit = limit_percent()
     baseline = shutil.disk_usage(ROOT)
-    if over_limit(baseline):
-        raise SystemExit('way-image: drive is at or above 85%; build not started')
+    if over_limit(baseline, limit):
+        raise SystemExit(f'way-image: drive is at or above {limit}%; build not started')
     peak = baseline.used
     scan_before = {path.name for pattern in ('expanded-*', 'nbd-*')
                    for path in scratch.glob(pattern)}
@@ -216,7 +225,7 @@ def main():
         while True:
             usage = shutil.disk_usage(ROOT)
             peak = max(peak, usage.used)
-            if over_limit(usage):
+            if over_limit(usage, limit):
                 stop_error = stop_and_cleanup(child, report, scan_before)
                 stopped = True
                 status = 1
@@ -240,7 +249,7 @@ def main():
     print(line, end='', flush=True)
     if stopped:
         detail = stop_error or 'private session stopped and build scratch removed'
-        print(f'way-image: drive reached 85%; {detail}', file=sys.stderr, flush=True)
+        print(f'way-image: drive reached {limit}%; {detail}', file=sys.stderr, flush=True)
     raise SystemExit(status)
 
 

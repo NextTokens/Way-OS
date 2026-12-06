@@ -33,10 +33,10 @@ Gates, in order:
                 that commit's message, never in the tip's), no host or user name
   tip           the tips' trees: the same paths, modes and types; every binary blob the same id
   patch-dates   every Date: header of kernel/series/*.patch at the published tip in UTC
-  check-series  (--check-series DOWNLOADS) tools/check-series.sh at the published tip, offline,
-                with the release tarball from DOWNLOADS (a tip older than that check is checked
-                in a copy with this checkout's; --series-tree names the tree a tip without
-                kernel/series.tree must give)
+  check-series  (--check-series DOWNLOADS) replay the published tip offline. For a pinned
+                kernel, its materialize-kernel.py must reproduce its tree and commit. Older
+                tips use their tree check (or this checkout's check in a copy of a tip that
+                predates it). --series-tree supplies a missing historical tree pin.
   host-suite    at the published tip: sh tests/way-tools/run.sh and sh tools/publish-check.sh
                 (left out only with --no-host-suite, and the PASS line then says so)
 The rules, the private rules and every foreign repository (--kernel first, then each
@@ -112,6 +112,7 @@ try:
     import re
     import subprocess
     import sys
+    import tempfile
     from pathlib import Path
     _spec = importlib.util.spec_from_file_location("redact_streams", Path(__file__).resolve().parent / "redact-streams.py")
     REDACT = importlib.util.module_from_spec(_spec)
@@ -365,10 +366,33 @@ class Run:
         return f"{len(patches)} patches, every Date: header in UTC"
 
     def check_series(self):
-        """The published tip's series rebuilds its kernel/series.tree. A tip older than
-        tools/check-series.sh is checked in a copy with this checkout's check (and fetch)."""
+        """Verify the published kernel identity, or the tree alone for a historical tip."""
         env = dict(self.env, WL_KERNEL_OFFLINE="1", WL_KERNEL_DOWNLOADS=str(Path(self.args.check_series).resolve()),
                    WL_SERIES_SCRATCH=str(self.work / "tmp/series"))
+        pins = self.co / "kernel"
+        materializer = self.co / "tools/materialize-kernel.py"
+        identity_files = (pins / "series.commit", pins / "series.epoch", materializer)
+        if any(path.exists() for path in identity_files):
+            for path in (*identity_files, pins / "series.tree"):
+                if not path.is_file():
+                    raise Stop(f"the published kernel identity requires {path.relative_to(self.co)}")
+            if not Path(env["WL_KERNEL_DOWNLOADS"]).is_dir():
+                raise Stop("the offline kernel downloads directory must exist")
+            # The published materializer checks the tree during its single import. Read its
+            # verified checkout back before discarding it, keeping all replay files in WORK.
+            with tempfile.TemporaryDirectory(dir=self.work / "tmp", prefix="published-kernel-") as scratch:
+                checkout = Path(scratch) / "linux"
+                self.sh(sys.executable, "-B", materializer, "--into", checkout, cwd=self.co,
+                        env=env, save="check-series.txt")
+                git_env = {k: v for k, v in env.items() if not k.startswith("GIT_")}
+                git_env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_REPLACE_OBJECTS="1")
+                actual = self.sh("git", "-C", checkout, "rev-parse", "HEAD", "HEAD^{tree}", env=git_env)
+                commit = (pins / "series.commit").read_text().strip()
+                tree = (pins / "series.tree").read_text().strip()
+                if actual.stdout.splitlines() != [commit, tree]:
+                    raise Stop("the materialized kernel differs from its published commit or tree pin")
+            return f"commit {commit}, tree {tree} (the tip's materializer)"
+
         where, note = self.co, "the tip's own check"
         if not (self.co / "tools/check-series.sh").exists():
             where = self.work / "co-series"

@@ -17,10 +17,13 @@ calls it, that records every request and serves only that release. Cases:
   6. offline with nothing cached: refused, no request;
   7. the tracked script names the checksum list only in comments;
   8. public materialization verifies and preserves a fixed Git identity across clocks, user
-     settings and destination paths, and failed attempts leave the destination intact.
+     settings and destination paths, and failed attempts leave the destination intact;
+  9. the publication gate accepts the released commit, refuses a stale pin after a mail
+     subject changes, and still verifies the same series for a historical tree-only tip.
 Boots nothing, fetches nothing; one line per case and a last PASS or FAIL line.
 """
 import hashlib
+import importlib.util
 import io
 import os
 from pathlib import Path
@@ -29,6 +32,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from types import SimpleNamespace
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / 'tools/fetch-kernel.sh'
@@ -75,6 +79,56 @@ case "$url" in
 *) exit 22 ;;
 esac
 '''
+
+
+def publication_gate_cases(root, project, cache, env):
+    spec = importlib.util.spec_from_file_location('sanitize_dryrun', REPO / 'tools/sanitize-dryrun.py')
+    dryrun = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(dryrun)
+    work = root / 'publication gate'
+    (work / 'tmp').mkdir(parents=True)
+    (work / 'proof').mkdir()
+    gate = dryrun.Run(SimpleNamespace(work=work, check_series=cache, series_tree=None))
+    gate.co = project
+    gate.env = dict(env, TMPDIR=str(work / 'tmp'))
+    log = work / 'proof/check-series.txt'
+    pins = project / 'kernel'
+    commit = (pins / 'series.commit').read_text().strip()
+    tree = (pins / 'series.tree').read_text().strip()
+    result = gate.check_series()
+    report(commit in result and tree in result and log.read_text().count('unpacking (') == 1
+           and not any((work / 'tmp').iterdir()),
+           'the publication gate verifies both pins in one offline replay and removes its checkout')
+
+    patch = pins / 'series/0001-fixture.patch'
+    mail = patch.read_text().replace('Subject: [PATCH] Document this public patch',
+                                     'Subject: [PATCH] Describe this public patch')
+    assert mail != patch.read_text()
+    patch.write_text(mail)
+    try:
+        gate.check_series()
+    except dryrun.Stop:
+        proof = log.read_text()
+        report('give tree ' + tree in proof and 'differs from pinned ' + commit in proof
+               and not any((work / 'tmp').iterdir()),
+               'a changed mail subject still yields the same tree but fails the published commit pin')
+    else:
+        report(False, 'the publication gate accepted a changed mail subject with a stale commit pin')
+
+    (pins / 'series.epoch').unlink()
+    try:
+        gate.check_series()
+    except dryrun.Stop as error:
+        report('requires kernel/series.epoch' in str(error), 'an incomplete public identity fails closed')
+    else:
+        report(False, 'the publication gate accepted an incomplete public identity')
+    (pins / 'series.commit').unlink()
+    (project / 'tools/materialize-kernel.py').unlink()
+    result = gate.check_series()
+    proof = log.read_text()
+    report('check-series: PASS' in result and 'give tree ' + tree in proof
+           and proof.count('unpacking (') == 1 and not (project / 'linux').exists(),
+           'an older export without identity files still checks its tree offline')
 
 
 def materialization_cases(root):
@@ -200,6 +254,7 @@ def materialization_cases(root):
     protected.write_text('keep\n')
     report(run(second, '@2000000000 +0000').returncode != 0 and protected.read_text() == 'keep\n',
            'a populated destination is preserved')
+    publication_gate_cases(root, project, cache, env)
 
 
 def main():

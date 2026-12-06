@@ -245,13 +245,13 @@ failed.
 Or, with no tool of this project, offline, using only `openssh-client`:
 
 ```
-ssh-keygen -lf download-key/preview-signers     # the published keys' fingerprints
 ssh-keygen -Y verify -f download-key/preview-signers -I way-preview -n way-preview \
     -s MANIFEST.sig < MANIFEST                  # prints the fingerprint of the key that signed
 sha256sum <each asset>                          # against the manifest's lines
 ```
 
-Compare the fingerprint `ssh-keygen -Y verify` prints with the published ones. The
+After `ssh-keygen -Y verify` succeeds, compare the signer fingerprint it prints
+with one obtained independently from the project. The
 default form needs nothing further: the verified `.qcow2` boots as it is. The split
 form is assembled by `verify`, or by hand with
 `cat <the parts, in the manifest's order> | zstd -d > IMAGE` and the manifest's image

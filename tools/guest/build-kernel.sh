@@ -14,6 +14,8 @@
 #   commit-date       "<seconds> <zone>": the committer date of the kernel tree the caller named,
 #                     given to the commits made here, so that the build's time stamp and the
 #                     source date are that tree's, as in a host build of it
+#   waylinux/kernel/series.commit and series.epoch, when the caller uses the canonical
+#                     checkout: run the same public materializer and verify its HEAD
 #   name, fragments   the configuration: way-<name>.config and the further fragments, relative
 #                     to the staged checkout
 #   waylinux/         the staged checkout: what tools/build-kernel.sh and its helpers read
@@ -98,26 +100,41 @@ cp -a "$here/waylinux" "$w/waylinux"
 . "$w/waylinux/kernel/base.env"
 have=$(sha256sum < "$here/linux.tar.xz" | cut -d ' ' -f 1)
 [ "$have" = "$WL_KERNEL_SHA256" ] || fail "the tarball has the SHA-256 $have, not the one kernel/base.env pins"
-# The tree, as tools/check-series.sh makes it; the commits carry a placeholder identity and the
-# caller's tree's committer date.
-read -r seconds zone < "$here/commit-date"
-case "$seconds:$zone" in
-*[!0-9:+-]*|:*|*:) fail "commit-date is not '<seconds> <zone>'" ;;
-esac
-export GIT_AUTHOR_NAME=check-series GIT_AUTHOR_EMAIL=check-series@example.invalid
-export GIT_COMMITTER_NAME=check-series GIT_COMMITTER_EMAIL=check-series@example.invalid
-export GIT_COMMITTER_DATE="$seconds $zone"
-mkdir "$w/linux"
-tar -xf "$here/linux.tar.xz" -C "$w/linux" --strip-components=1
-git -C "$w/linux" init -q -b main
-git -C "$w/linux" add -A
-GIT_AUTHOR_DATE="$seconds $zone" git -C "$w/linux" commit -q -m "Import Linux $WL_KERNEL_VERSION"
-git -C "$w/linux" tag "base-v$WL_KERNEL_VERSION"
-git -C "$w/linux" -c commit.gpgsign=false am -q --keep-cr "$here"/series/*.patch ||
-    fail "the series does not apply to base-v$WL_KERNEL_VERSION"
-# Files of the tarball that its .gitignore files name are not in the tree: they go, so the
-# folder holds the tree and nothing else.
-git -C "$w/linux" clean -q -f -d -x
+# For a canonical input, run the public materializer on this read-only payload.
+# A historical or explicitly supplied same-tree commit keeps its original replay.
+canonical_head=
+if [ -f "$w/waylinux/kernel/series.commit" ]; then
+    mkdir "$w/downloads"
+    ln -s "$here/linux.tar.xz" "$w/downloads/linux-$WL_KERNEL_VERSION.tar.xz"
+    ln -s "$here/series" "$w/waylinux/kernel/series"
+    ln -s "$here/series.tree" "$w/waylinux/kernel/series.tree"
+    WL_KERNEL_OFFLINE=1 WL_KERNEL_DOWNLOADS="$w/downloads" \
+        python3 -B "$w/waylinux/tools/materialize-kernel.py" --into "$w/linux" ||
+        fail 'the public kernel commit did not materialize'
+    canonical_head=$(git -C "$w/linux" rev-parse HEAD)
+    [ "$canonical_head" = "$(cat "$w/waylinux/kernel/series.commit")" ] ||
+        fail 'the materialized kernel HEAD differs from the requested commit'
+    echo "WAY-KBUILD source-commit $canonical_head"
+else
+    read -r seconds zone < "$here/commit-date"
+    case "$seconds:$zone" in
+    *[!0-9:+-]*|:*|*:) fail "commit-date is not '<seconds> <zone>'" ;;
+    esac
+    export GIT_AUTHOR_NAME=check-series GIT_AUTHOR_EMAIL=check-series@example.invalid
+    export GIT_COMMITTER_NAME=check-series GIT_COMMITTER_EMAIL=check-series@example.invalid
+    export GIT_COMMITTER_DATE="$seconds $zone"
+    mkdir "$w/linux"
+    tar -xf "$here/linux.tar.xz" -C "$w/linux" --strip-components=1
+    git -C "$w/linux" init -q -b main
+    git -C "$w/linux" add -A
+    GIT_AUTHOR_DATE="$seconds $zone" git -C "$w/linux" commit -q -m "Import Linux $WL_KERNEL_VERSION"
+    git -C "$w/linux" tag "base-v$WL_KERNEL_VERSION"
+    git -C "$w/linux" -c commit.gpgsign=false am -q --keep-cr "$here"/series/*.patch ||
+        fail "the series does not apply to base-v$WL_KERNEL_VERSION"
+    # Files of the tarball that its .gitignore files name are not in the tree: they go, so the
+    # folder holds the tree and nothing else.
+    git -C "$w/linux" clean -q -f -d -x
+fi
 tree=$(git -C "$w/linux" rev-parse 'HEAD^{tree}')
 [ "$tree" = "$(cat "$here/series.tree")" ] || fail "the series gives the tree $tree, not the one kernel/series.tree names"
 [ -z "$(git -C "$w/linux" status --porcelain --ignored --untracked-files=all)" ] ||
@@ -234,6 +251,7 @@ mv "$WAY_RESULTS/MANIFEST" "$res/MANIFEST"
     printf 'compiler %s (%s)\n' "$("$rustc" --version)" "$rustc"
     printf 'compiler %s\n' "$(bindgen --version | head -n 1)"
     printf 'compiler pahole %s\n' "$(pahole --version)"
+    [ -z "$canonical_head" ] || printf 'source-commit %s\n' "$canonical_head"
     printf 'tree %s\n' "$tree"
     printf 'vmlinux %s\n' "$(sha256sum < "$out/vmlinux" | cut -d ' ' -f 1)"
     printf 'disk free-at-start-mib=%s free-after-mib=%s used-by-build-mib=%s\n' "$free" \

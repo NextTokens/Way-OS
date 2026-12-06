@@ -128,7 +128,9 @@ def materialization_cases(root):
     (series / '0001-fixture.patch').write_text(git('format-patch', '-1', '--stdout'))
     (pins / 'series.tree').write_text(git('rev-parse', 'HEAD^{tree}'))
     pin = pins / 'series.commit'
-    pin.write_text('0' * 40 + '\n')
+    # A real Git commit with the same file tree but a different history.
+    drift = git('commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'Another import').strip()
+    pin.write_text(drift + '\n')
     global_config = root / 'gitconfig'
     global_config.write_text('[commit]\n gpgSign = true\n[core]\n autocrlf = true\n')
 
@@ -170,6 +172,30 @@ def materialization_cases(root):
                'fixture@example.invalid 1600000000 check-series@example.invalid 1700000000'
                and not read('status', '--porcelain', '--ignored') and not (root / 'outside-index').exists(),
                'stock commit, credited patch author, import tag and clean checkout match')
+    # Ordinary receipt checking distinguishes a guest that witnessed this HEAD
+    # from an earlier tree-only builder, even for another commit of the same tree.
+    output = root / 'kernel output'
+    output.mkdir()
+    (output / 'image').write_bytes(b'fixture')
+    manifest = (hashlib.sha256(b'fixture').hexdigest() + '  image\n').encode()
+    (output / '.way-guest-manifest').write_bytes(manifest)
+    (output / '.way-fragments').touch()
+    receipt = output / '.way-guest-built'
+    manifest_line = 'manifest ' + hashlib.sha256(manifest).hexdigest() + '\n'
+    def verify(*options):
+        return subprocess.run(['sh', REPO / 'tools/kernel-guest-verify.sh',
+                               '--guest', *options, output], capture_output=True, text=True,
+                              env=dict(env, TMPDIR=str(root)), timeout=30)
+    receipt.write_text(manifest_line)
+    report(verify().returncode == 0 and verify('--commit', expected).returncode != 0,
+           'legacy tree-only receipt passes its original check and cannot attest a commit')
+    receipt.write_text(manifest_line + f'source-commit {expected}\n')
+    report(verify('--commit', expected).returncode == 0 and verify('--commit', drift).returncode != 0,
+           'canonical guest receipt distinguishes a different commit of the same tree')
+    with receipt.open('a') as stream:
+        stream.write(f'source-commit {expected}\n')
+    report(verify().returncode != 0 and verify('--commit', expected).returncode != 0,
+           'a repeated guest source-commit record is refused')
     protected = second / 'keep.txt'
     protected.write_text('keep\n')
     report(run(second, '@2000000000 +0000').returncode != 0 and protected.read_text() == 'keep\n',

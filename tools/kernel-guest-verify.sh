@@ -32,7 +32,8 @@
 # as with any record kept on the same machine. The anchor is the caller that made the build: it
 # records the manifest digest at that moment (the integration driver does) and compares it later.
 #
-#   sh tools/kernel-guest-verify.sh [--guest] [--show] <kernel output>
+#   sh tools/kernel-guest-verify.sh [--guest] [--show] [--commit EXPECTED] <kernel output>
+#       --commit requires the actual kernel HEAD recorded by a canonical guest build.
 #   sh tools/kernel-guest-verify.sh --boot <kernel output>
 #       The check of every place that BOOTS or packs a kernel (tools/instance/boot.sh,
 #       run-instance.sh through tools/kernel-out.sh, mk-modules.sh, prepare.sh, tools/run-vm.sh,
@@ -89,17 +90,23 @@ if [ "${1:-}" = --chain ]; then
     exit 0
 fi
 expect=
+expected_commit=
 show=
 boot=
 while :; do
     case "${1:-}" in
+    --commit)
+        [ $# -ge 2 ] && [ "${#2}" -eq 40 ] &&
+            case "$2" in *[!0-9a-f]*) false ;; *) true ;; esac ||
+            { echo 'kernel-guest-verify: --commit requires a full lowercase Git ID' >&2; exit 2; }
+        expected_commit=$2; expect=guest; shift 2 ;;
     --guest) expect=guest; shift ;;
     --boot) boot=yes; shift ;;
     --show) show=yes; shift ;;
     *) break ;;
     esac
 done
-[ $# -eq 1 ] || { echo 'usage: kernel-guest-verify.sh [--guest | --boot] [--show] <kernel output>' >&2; exit 2; }
+[ $# -eq 1 ] || { echo 'usage: kernel-guest-verify.sh [--guest | --boot] [--show] [--commit EXPECTED] <kernel output>' >&2; exit 2; }
 out=$1
 fail() { echo "kernel-guest-verify: $out: $*" >&2; exit 1; }
 [ -d "$out" ] || fail 'no such folder'
@@ -140,6 +147,14 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/kernel-guest-verify.XXXXXXXX") || fail 'no scr
 trap 'rm -rf "${work:?}"' EXIT
 [ -f .way-guest-manifest ] && [ ! -L .way-guest-manifest ] && [ ! -L .way-guest-built ] ||
     fail 'no manifest, or a record file that is a link'
+source_line=$(grep '^source-commit' .way-guest-built || :)
+if [ -n "$expected_commit" ]; then
+    [ "$source_line" = "source-commit $expected_commit" ] ||
+        fail "its guest record does not name the expected kernel commit $expected_commit"
+elif [ -n "$source_line" ]; then
+    [ "$source_line" = "$(sed -n 's/^source-commit [0-9a-f]\{40\}$/&/p' .way-guest-built | head -n 1)" ] ||
+        fail 'its guest record has a malformed or repeated kernel commit'
+fi
 recorded=$(sed -n 's/^manifest \([0-9a-f]\{64\}\)$/\1/p' .way-guest-built)
 [ "$(printf '%s\n' "$recorded" | grep -c .)" = 1 ] || fail 'its record names no manifest digest, or more than one'
 [ "$(sha256sum < .way-guest-manifest | cut -d ' ' -f 1)" = "$recorded" ] ||
@@ -161,6 +176,7 @@ if [ "${WL_KERNEL_REQUIRE_GUEST_BOOT:-0}" = 1 ]; then
     reason=$( (chain "$line") 2>&1 ) || fail "${reason#kernel-guest-verify: }"
 fi
 if [ -n "$show" ]; then
+    [ -z "$source_line" ] || printf '%s\n' "$source_line"
     disk=$(grep '^builder-disk ' .way-guest-built || :)
     case "$disk" in
     *' base-record='*) printf '%s\n' "$disk" ;;

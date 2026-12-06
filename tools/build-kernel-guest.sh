@@ -339,6 +339,13 @@ cp "$tarball" "$payload/linux.tar.xz"
 cp -R "$WL/kernel/series" "$payload/series"
 cp "$WL/kernel/series.tree" "$payload/series.tree"
 printf '%s\n' "$commit_date" > "$payload/commit-date"
+source_commit=$(git -C "$SRC" rev-parse HEAD)
+canonical_commit=
+if [ -f "$WL/kernel/series.commit" ] && [ "$source_commit" = "$(cat "$WL/kernel/series.commit")" ]; then
+    canonical_commit=$source_commit
+    cp "$WL/kernel/series.commit" "$WL/kernel/series.epoch" "$payload/waylinux/kernel/"
+    cp "$WL/tools/materialize-kernel.py" "$WL/tools/check-series.sh" "$WL/tools/fetch-kernel.sh" "$payload/waylinux/tools/"
+fi
 printf '%s\n' "$NAME" > "$payload/name"
 printf '%s\n' "$JOBS" > "$payload/jobs"
 # The checkout the guest build reads, derived from what reads it: tools/build-kernel.sh and,
@@ -532,6 +539,11 @@ results=$(sed -n 's@^run-instance: PASS .*results in \(.*\))$@\1@p' "$log" | tai
 res=$results/kernel
 [ -f "$res/MANIFEST" ] && [ -f "$res/BUILD" ] || fail "the guest brought back no manifest ($res)"
 
+# Check the guest's actual HEAD before importing any canonical build output.
+if [ -n "$canonical_commit" ]; then
+    [ "$(grep '^source-commit' "$res/BUILD" || :)" = "source-commit $canonical_commit" ] ||
+        fail 'the builder guest did not report the requested canonical kernel commit'
+fi
 # Every file the manifest names, with its digest, and no other.
 listed=$(awk '{ print $2 }' "$res/MANIFEST" | LC_ALL=C sort)
 found=$(cd "$res" && find . -type f ! -name MANIFEST ! -name BUILD | sed 's@^\./@@' | LC_ALL=C sort)

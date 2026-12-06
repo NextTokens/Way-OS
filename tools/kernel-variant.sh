@@ -179,6 +179,7 @@ stamp_inputs() {
         echo "builder=guest"
         for input in tools/build-kernel-guest.sh tools/guest/build-kernel.sh tools/guest/kernel-tools.sh \
                 tools/guest/kernel-tools.list tools/guest/kernel-export.list tools/kernel-guest-verify.sh \
+                tools/materialize-kernel.py tools/check-series.sh tools/fetch-kernel.sh kernel/series.commit kernel/series.epoch \
                 tests/way-hook/compare-off.py tools/builder_guest.py \
                 tools/instance/debian/archive-pins tools/instance/debian/image.env kernel/series.tree; do
             # The shared builder-guest test is staged beside compare-off.py when this tree has it;

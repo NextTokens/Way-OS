@@ -47,19 +47,27 @@ css.load_from_string('window { background: #152638; color: #ffffff; font-family:
     'button, entry { font-size: 18px; }');
 Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
 const win = new Gtk.Window({title: 'Way first-boot setup', decorated: false});
-const box = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 12, margin_start: 160, margin_end: 160,
-    valign: Gtk.Align.CENTER});
-win.set_child(box);
+const page = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL});
+const scroll = new Gtk.ScrolledWindow({hscrollbar_policy: Gtk.PolicyType.NEVER,
+    vscrollbar_policy: Gtk.PolicyType.AUTOMATIC, overlay_scrolling: false, vexpand: true});
+const viewport = new Gtk.Viewport({scroll_to_focus: true});
+const box = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 12,
+    margin_start: 24, margin_end: 24, margin_top: 16, margin_bottom: 16,
+    halign: Gtk.Align.CENTER, valign: Gtk.Align.CENTER});
+win.set_child(page);
+page.append(scroll);
+scroll.set_child(viewport);
+viewport.set_child(box);
 const label = (text, classes = []) => new Gtk.Label({label: text, wrap: true, css_classes: classes,
-    justify: Gtk.Justification.CENTER, halign: Gtk.Align.CENTER});
+    max_width_chars: 66, justify: Gtk.Justification.CENTER, halign: Gtk.Align.CENTER});
 box.append(label('WAY · FIRST-BOOT SETUP', ['title']));
 box.append(label('Create the local login wayuser. No password is supplied with this image.\n' +
     'AI is not configured. Questions are unavailable until you set up a provider with way-ai-setup set.'));
 box.append(label('This screen appears once, before any account exists; the same questions are on the serial ' +
     'console. A later screen asking them is not the system\'s. After login, press Ctrl+Alt+F10 to set your ' +
     'private phrase: the system\'s screens show it from then on.', ['advice']));
-const password = new Gtk.PasswordEntry({placeholder_text: 'Choose a password for wayuser (12+ characters)', width_chars: 44});
-const repeat = new Gtk.PasswordEntry({placeholder_text: 'Repeat password', width_chars: 44});
+const password = new Gtk.PasswordEntry({placeholder_text: 'Choose a password for wayuser (12+ characters)'});
+const repeat = new Gtk.PasswordEntry({placeholder_text: 'Repeat password'});
 box.append(password);
 box.append(repeat);
 // A yes/no pair: two grouped toggles, neither active; null until the person chooses.
@@ -77,16 +85,19 @@ const ai = choice('Enable AI questions when a provider is configured?');
 const agents = choice('Enable agent automation?');
 const second = choice('Add a second local user now?');
 const secondBox = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 12, visible: false});
-const name = new Gtk.Entry({placeholder_text: 'Second local user name', width_chars: 44});
-const secondPassword = new Gtk.PasswordEntry({placeholder_text: 'Password for the second user (12+ characters)', width_chars: 44});
-const secondRepeat = new Gtk.PasswordEntry({placeholder_text: 'Repeat the second user\'s password', width_chars: 44});
+const name = new Gtk.Entry({placeholder_text: 'Second local user name'});
+const secondPassword = new Gtk.PasswordEntry({placeholder_text: 'Password for the second user (12+ characters)'});
+const secondRepeat = new Gtk.PasswordEntry({placeholder_text: 'Repeat the second user\'s password'});
 for (const entry of [name, secondPassword, secondRepeat]) secondBox.append(entry);
 box.append(secondBox);
 second.yes.connect('toggled', () => secondBox.set_visible(second.yes.get_active()));
 const finish = new Gtk.Button({label: 'Finish setup', halign: Gtk.Align.CENTER, sensitive: false});
-box.append(finish);
+const footer = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 4,
+    margin_start: 24, margin_end: 24, margin_top: 4, margin_bottom: 8});
+page.append(footer);
+footer.append(finish);
 const status = label('Waiting for the setup service…');
-box.append(status);
+footer.append(status);
 const secrets = [password, repeat, secondPassword, secondRepeat];
 // Tabs and line ends cannot be in a valid answer; the service refuses them, so none is sent.
 const field = text => text.replace(/[\t\r\n]/g, ' ');

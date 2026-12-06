@@ -77,6 +77,8 @@ evidence/debian13/08-power-dialog.png
 evidence/debian13/09-first-boot-setup.png
 evidence/debian13/result.json
 evidence/result.json
+firstboot-layout.js
+firstboot-layout.sh
 firstboot_test.py
 flush-at-stop.service
 flush-at-stop.sh

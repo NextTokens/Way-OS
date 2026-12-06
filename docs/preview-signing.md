@@ -306,9 +306,11 @@ sh tools/preview/verify-sources --image "$packet/image/MANIFEST" \
 This check needs Python 3, Git, zstd and the checkout's pinned `qemu-img`.
 The [recovery prerequisites](preview-recovery.md#what-you-need) explain how to
 prepare the tool root offline. Keep room in `TMPDIR` for a source asset of
-up to 1.9 GiB and in the checkout's `local/tmp` for disk inspection.
-The full disk check currently accepts only an image manifest with `form qcow2`.
-The image verifier can still reassemble and check a split download.
+up to 1.9 GiB, or for the reassembled image when checking `form split`, and in
+the checkout's `local/tmp` for disk inspection.
+For `form split`, pass the verified reassembled qcow2 named by the manifest's
+`image` line to `--disk`. `verify-sources` verifies both signatures, checks
+every split part in order, and binds the reassembled disk to both manifests.
 A full source match prints `verify-sources: PASS` and exits 0. An asset-only check
 with `--only`, or a check without `--disk`, gives at most `PARTIAL` (exit 2).
 

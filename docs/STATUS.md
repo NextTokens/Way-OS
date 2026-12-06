@@ -141,6 +141,33 @@ boots and does not by itself establish release readiness; separate build-path
 scanning, release signing and full release-candidate verification remain open.
 [Corrected agentic source](https://github.com/NextTokens/Way-OS/tree/eeb7bd84fa283ac47fa7fada5c81c7f101bc88ac)
 
+The source companion tools now support `form split` preview packages alongside
+standalone `form qcow2` packages. `tools/check-sources.py` parses `WAYPREVIEW01`
+strictly, checks every split part in exact order for size and SHA-256, streams
+zstd decompression against the manifest image record, and binds the stopped
+qcow2 disk to both manifests. `tools/preview/verify-sources --disk` also accepts
+`form split` packages. Against the frozen `4bd9631f` engineering Secure Boot
+split packet (`MANIFEST` SHA-256
+`4a587ea022b03da81318ebf5e3beee2ee32e381c2ac43c6869c3db897622a1c3`),
+`tools/preview/verify` checked the test signature and reassembled the
+1,873,018,880-byte disk
+(`da67f5e893c5823a776e1e024afa64c4bcec393721bfe07216659219e6d7487d`).
+`tools/bundle-sources.py --full` produced the deterministic 12-index source
+companion (`SOURCES-MANIFEST` SHA-256
+`8ee138d586475000347b7cb1fde78a7782655699ab2cbc8d6c262ca4085c81ac`, five assets
+within the 1.9 GiB asset limit). `tools/check-sources.py` then passed full
+stopped-disk R1–R7 verification across 812 installed packages and 550 source
+pairs (1,744 Debian source files including firmware source `edk2`), 916 notices,
+source publication checks, and full 66-patch kernel replay to tree
+`12aec08103ae8d628f8ae3d9ff1c1c0a191576ed`. An SPDX 2.3 SBOM generated from the
+stopped disk metadata also verified under `--strict-policy` (SHA-256
+`5a4b95b600207d5007f401ac62aea31d950ff1dfd5dc06d75e416a413f522202`). These
+checks establish offline disk and source-bundle integrity for the `4bd9631f`
+engineering packet. Signed consumer verification with `tools/preview/verify-sources`
+still refuses an unsigned `SOURCES-MANIFEST`, `--release` still refuses the
+proposed brand licence identifier, and holder-authorized release signing remains
+separate. [Preview download signing](preview-signing.md)
+
 Alpha acceptance still calls for a fresh reviewer to install the downloadable
 preview using only the published guide. [First-use guide](preview-guide.md) ·
 [Signed VM recipe](preview-vm.md).

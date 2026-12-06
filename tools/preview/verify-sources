@@ -593,16 +593,27 @@ fi
 complete=
 if [ -n "$diskgiven" ] && [ "$onlycount" -eq 0 ]; then
     stage="checking the preview package and its complete source closure"
-    [ "$FORM" = qcow2 ] || die "--disk currently needs a qcow2 preview package"
+    case "$FORM" in
+    qcow2|split) ;;
+    *) die "--disk needs a qcow2 or split preview package" ;;
+    esac
     case "$0" in */*) script_dir=${0%/*} ;; *) script_dir=. ;; esac
     [ -n "$script_dir" ] || script_dir=/
     self=$(CDPATH= cd -P -- "$script_dir/../.." && pwd -P && echo .) ||
         die "cannot locate the verifier tree"
     self=${self%?}; self=${self%?}
-    if package_result=$(sh "$self/tools/preview/verify" "$IMAGE" "$SIGNERS" 2>&1); then
-        :
+    if [ "$FORM" = split ]; then
+        if package_result=$(sh "$self/tools/preview/verify" "$IMAGE" "$SIGNERS" "$WORK/assembled.qcow2" 2>&1); then
+            rm -f -- "$WORK/assembled.qcow2"
+        else
+            die "the preview package failed its signature or asset check: $package_result"
+        fi
     else
-        die "the preview package failed its signature or asset check: $package_result"
+        if package_result=$(sh "$self/tools/preview/verify" "$IMAGE" "$SIGNERS" 2>&1); then
+            :
+        else
+            die "the preview package failed its signature or asset check: $package_result"
+        fi
     fi
     signed_sha=$(sha256sum < "$M" | cut -d' ' -f1)
     hex_ok "$signed_sha" 64 || die "cannot hash the signed source manifest"

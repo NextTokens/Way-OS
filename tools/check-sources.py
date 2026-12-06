@@ -29,6 +29,9 @@ import toolroot_path  # noqa: E402,F401  select the pinned qemu-img before readi
 GATE = 2040109465
 HEX = re.compile(r'^[0-9a-f]{64}$')
 ATOM = re.compile(r'^[A-Za-z0-9][A-Za-z0-9+._:~\-]*$')
+PREVIEW_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._+-]*$', re.ASCII)
+PREVIEW_DIGITS = re.compile(r'^(?:0|[1-9][0-9]{0,17})$', re.ASCII)
+MAX_PREVIEW_PARTS = 999
 MAX_TEXT = 128 * 1024 * 1024
 MAX_INDEX = 80 * 1024 * 1024
 MAX_LINE = 262144
@@ -480,27 +483,198 @@ def image_records(selected, fields, pin_entries, installed, own=frozenset()):
             'R2 own package versions')
 
 
-def preview_image(manifest, disk, disk_proof, bound):
-    """Bind the named, packaged qcow2 and the source bundle to one preview MANIFEST."""
+def parse_preview_manifest(manifest, bound):
+    """Read and strictly validate a WAYPREVIEW01 manifest against its bound SHA-256."""
     data = small(Path(manifest), 1024 * 1024)
     require(hashlib.sha256(data).hexdigest() == bound, 'R7 another image manifest')
-    rows = data.decode('ascii').splitlines()
-    require(rows and rows[0] == 'WAYPREVIEW01' and data.endswith(b'\n'),
-            'R7 preview manifest')
-    image = [row.split(' ') for row in rows if row.startswith('image ')]
-    asset = [row.split(' ') for row in rows if row.startswith('asset ')]
-    require(len(image) == 1 and len(image[0]) == 4 and
-            image[0][1:] in [row[1:] for row in asset] and
-            image[0][1] == Path(disk).name and
-            disk_proof == (int(image[0][2]), image[0][3]),
+    require(bool(re.fullmatch(rb'[\n -~]+\n', data)), 'R7 preview manifest')
+    rows = data.decode('ascii').split('\n')[:-1]
+
+    def fields_of(index):
+        require(index < len(rows), 'R7 preview manifest')
+        row = rows[index]
+        parts = row.split(' ')
+        require(bool(row) and all(parts) and ' '.join(parts) == row, 'R7 preview manifest')
+        return parts
+
+    def preview_name(value):
+        require(len(value) <= 1024 and bool(PREVIEW_NAME.fullmatch(value)),
+                'R7 preview manifest')
+        return value
+
+    def preview_size(value):
+        require(bool(PREVIEW_DIGITS.fullmatch(value)), 'R7 preview manifest')
+        return int(value)
+
+    def preview_sha(value):
+        require(bool(HEX.fullmatch(value)), 'R7 preview manifest')
+        return value
+
+    require(fields_of(0) == ['WAYPREVIEW01'], 'R7 preview manifest')
+    version_row = fields_of(1)
+    require(len(version_row) == 2 and version_row[0] == 'version', 'R7 preview manifest')
+    preview_name(version_row[1])
+    form_row = fields_of(2)
+    require(len(form_row) == 2 and form_row[0] == 'form' and
+            form_row[1] in ('qcow2', 'split'), 'R7 preview manifest')
+    form = form_row[1]
+    image_row = fields_of(3)
+    require(len(image_row) == 4 and image_row[0] == 'image', 'R7 preview manifest')
+    image_record = (preview_name(image_row[1]), preview_size(image_row[2]),
+                    preview_sha(image_row[3]))
+    groups_row = fields_of(4)
+    require(len(groups_row) == 2 and groups_row[0] == 'groups', 'R7 preview manifest')
+    groups = preview_size(groups_row[1])
+    require(1 <= groups <= len(rows), 'R7 preview manifest')
+    index = 5
+    seen_groups, seen_assets, image_assets = set(), set(), []
+    for group_number in range(groups):
+        group_row = fields_of(index)
+        index += 1
+        require(len(group_row) == 2 and group_row[0] == 'group', 'R7 preview manifest')
+        gname = preview_name(group_row[1])
+        require(gname not in seen_groups, 'R7 preview manifest')
+        if group_number == 0:
+            require(gname == 'image', 'R7 preview manifest')
+        seen_groups.add(gname)
+        assets_row = fields_of(index)
+        index += 1
+        require(len(assets_row) == 2 and assets_row[0] == 'assets', 'R7 preview manifest')
+        want = preview_size(assets_row[1])
+        require(want <= len(rows) - index, 'R7 preview manifest')
+        if gname == 'image':
+            require(want >= 1, 'R7 preview manifest')
+        for _ in range(want):
+            asset_row = fields_of(index)
+            index += 1
+            require(len(asset_row) == 4 and asset_row[0] == 'asset', 'R7 preview manifest')
+            aname = preview_name(asset_row[1])
+            require(aname not in seen_assets, 'R7 preview manifest')
+            seen_assets.add(aname)
+            record = (aname, preview_size(asset_row[2]), preview_sha(asset_row[3]))
+            if gname == 'image':
+                image_assets.append(record)
+    require(index == len(rows), 'R7 preview manifest')
+    return form, image_record, image_assets
+
+
+def _verify_split_preview(manifest_dir, image_record, image_assets):
+    """Verify every split part in exact order and stream-check the reconstructed disk."""
+    image_name, image_size, image_sha = image_record
+    require(1 <= len(image_assets) <= MAX_PREVIEW_PARTS and
+            0 < image_size <= MAX_ARCHIVE, 'R7 preview image asset')
+    expected_parts = [f'{image_name}.zst.part{number:03d}'
+                      for number in range(1, len(image_assets) + 1)]
+    require([aname for aname, _, _ in image_assets] == expected_parts,
+            'R7 preview image asset')
+    require(all(0 < asize <= GATE for _, asize, _ in image_assets) and
+            sum(asize for _, asize, _ in image_assets) <= MAX_ARCHIVE,
+            'R7 preview image asset')
+    bounded = trusted_module(Path(__file__).with_name('bounded.py'), 'way_source_bounded')
+    try:
+        dir_fd = os.open(manifest_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError as error:
+        raise Refusal('R7 preview image asset') from error
+    verified_parts = 0
+
+    def stream_parts():
+        nonlocal verified_parts
+        for part_name, part_size, part_sha in image_assets:
+            try:
+                before = os.lstat(part_name, dir_fd=dir_fd)
+            except OSError as error:
+                raise Refusal('R7 preview image asset') from error
+            require(stat.S_ISREG(before.st_mode) and
+                    0 < before.st_size <= GATE and before.st_size == part_size,
+                    'R7 preview image asset')
+            try:
+                descriptor = os.open(
+                    part_name,
+                    os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK,
+                    dir_fd=dir_fd,
+                )
+            except OSError as error:
+                raise Refusal('R7 preview image asset') from error
+            part_hash = hashlib.sha256()
+            with os.fdopen(descriptor, 'rb') as source:
+                try:
+                    opened = os.fstat(source.fileno())
+                except OSError as error:
+                    raise Refusal('R7 preview image asset') from error
+                require(stat.S_ISREG(opened.st_mode) and
+                        (opened.st_dev, opened.st_ino, opened.st_size) ==
+                        (before.st_dev, before.st_ino, before.st_size),
+                        'R7 preview image asset')
+                remaining = part_size
+                while remaining:
+                    try:
+                        block = source.read(min(1024 * 1024, remaining))
+                    except OSError as error:
+                        raise Refusal('R7 preview image changed while reading') from error
+                    require(bool(block), 'R7 preview image changed while reading')
+                    part_hash.update(block)
+                    remaining -= len(block)
+                    yield block
+                try:
+                    extra = source.read(1)
+                    after = os.fstat(source.fileno())
+                except OSError as error:
+                    raise Refusal('R7 preview image changed while reading') from error
+                require(not extra and
+                        (after.st_dev, after.st_ino, after.st_size, after.st_ctime_ns) ==
+                        (opened.st_dev, opened.st_ino, opened.st_size, opened.st_ctime_ns),
+                        'R7 preview image changed while reading')
+            require(part_hash.hexdigest() == part_sha, 'R7 preview image asset')
+            verified_parts += 1
+
+    clean_env = {key: os.environ[key] for key in ('PATH', 'LANG', 'LC_ALL')
+                 if key in os.environ}
+    reconstructed_size = 0
+    reconstructed_hash = hashlib.sha256()
+    process = None
+    try:
+        try:
+            with bounded.start(['zstd', '-d', '-q', '-c'], seconds=900, file_size=0,
+                               memory=1024 ** 3, stdout=bounded.PIPE, env=clean_env,
+                               feed=stream_parts()) as process:
+                while chunk := process.stdout.read(1024 * 1024):
+                    reconstructed_size += len(chunk)
+                    if reconstructed_size > image_size:
+                        process.kill()
+                        raise Refusal('R7 preview image asset')
+                    reconstructed_hash.update(chunk)
+                process.finish()
+        except bounded.Refused as error:
+            if process is not None and isinstance(process.state.get('feed'), Refusal):
+                raise process.state['feed'] from None
+            raise Refusal('R7 preview image asset') from error
+    finally:
+        os.close(dir_fd)
+    require(verified_parts == len(image_assets) and
+            reconstructed_size == image_size and
+            reconstructed_hash.hexdigest() == image_sha,
             'R7 preview image asset')
 
 
-def stage_image_disk(path, workspace):
+def preview_image(manifest, disk, disk_proof, bound):
+    """Bind the named, packaged qcow2 and the source bundle to one preview MANIFEST."""
+    manifest_path = Path(manifest)
+    form, image_record, image_assets = parse_preview_manifest(manifest_path, bound)
+    image_name, image_size, image_sha = image_record
+    require(image_name == Path(disk).name and disk_proof == (image_size, image_sha),
+            'R7 preview image asset')
+    if form == 'qcow2':
+        require(len(image_assets) == 1 and image_assets[0] == image_record and
+                0 < image_size <= GATE, 'R7 preview image asset')
+        return
+    _verify_split_preview(manifest_path.parent, image_record, image_assets)
+
+
+def stage_image_disk(path, workspace, limit=GATE):
     """Hash one bounded read into private scratch; qemu-img reads those same bytes."""
     path = Path(path)
     before = path.lstat()
-    require(stat.S_ISREG(before.st_mode) and 0 < before.st_size <= GATE,
+    require(stat.S_ISREG(before.st_mode) and 0 < before.st_size <= limit,
             'R7 preview image asset')
     descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
     staged = workspace / 'preview-image.qcow2'
@@ -527,7 +701,11 @@ def stage_image_disk(path, workspace):
 
 
 def bound_image_disk(manifest, disk, bound, workspace):
-    staged, proof = stage_image_disk(disk, workspace)
+    form, image_record, _ = parse_preview_manifest(manifest, bound)
+    limit = GATE if form == 'qcow2' else MAX_ARCHIVE
+    require(image_record[0] == Path(disk).name and 0 < image_record[1] <= limit,
+            'R7 preview image asset')
+    staged, proof = stage_image_disk(disk, workspace, limit=image_record[1])
     preview_image(manifest, disk, proof, bound)
     return image_disk(staged, workspace)
 

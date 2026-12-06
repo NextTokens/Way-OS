@@ -1479,8 +1479,9 @@ class SourceCases(unittest.TestCase):
         }, 'held.qcow2')
         proof = (image.stat().st_size, sha(image.read_bytes()))
         manifest = self.root / 'held-manifest'
-        manifest.write_text('WAYPREVIEW01\n'
+        manifest.write_text('WAYPREVIEW01\nversion held\nform qcow2\n'
                             f'image {image.name} {proof[0]} {proof[1]}\n'
+                            'groups 1\ngroup image\nassets 1\n'
                             f'asset {image.name} {proof[0]} {proof[1]}\n')
         real_run = subprocess.run
         converted = []
@@ -1498,6 +1499,387 @@ class SourceCases(unittest.TestCase):
             self.assertEqual(selected['var/lib/dpkg/status'], b'Package: example\n')
             self.assertEqual(converted, [workspace / 'preview-image.qcow2'])
         self.assertNotEqual(sha(image.read_bytes()), proof[1])
+
+    def _package_native_split(self, image, vars_file, outdir, version, gate=1048576):
+        """Run tools/preview/package offline via the same local stand-in wrapper as preview.sh."""
+        checkout = self.root / ('pkg-checkout-' + version)
+        (checkout / 'tools/preview').mkdir(parents=True)
+        (checkout / 'tools/release').mkdir(parents=True)
+        (checkout / 'local').mkdir(parents=True)
+        shutil.copy2(ROOT / 'tools/preview/package', checkout / 'tools/preview/package')
+        for name in ('toolroot-path.sh', 'toolroot-select.sh', 'guest-qemu-utils.sh'):
+            shutil.copy2(ROOT / 'tools' / name, checkout / 'tools' / name)
+        (checkout / 'tools/toolroot-bin').symlink_to(ROOT / 'tools/toolroot-bin')
+        toolroot = Path(os.environ.get('WL_TOOLROOT') or (ROOT / 'local/toolroot-debian'))
+        (checkout / 'local/toolroot-debian').symlink_to(toolroot)
+        (checkout / 'tools/builder-guest.sh').write_text(
+            'builder_guest_inside() { [ "${PREVIEW_TEST_GUEST:-0}" = 1 ]; }\n',
+            encoding='ascii',
+        )
+        real_qemu = str(ROOT / 'tools/toolroot-bin/qemu-img')
+        (checkout / 'tools/guest-qemu-img.sh').write_text(
+            'set -eu\n'
+            '[ "$1" = ship ] && [ "${PREVIEW_TEST_GUEST:-0}" = 1 ] || exit 2\n'
+            'record=$2 version=$3\n'
+            'shift 3\n'
+            'for out do :; done\n'
+            f'"{real_qemu}" convert "$@"\n'
+            'printf \'sha256 %s size %s qemu-utils %s\\n\' '
+            '"$(sha256sum "$out" | cut -d\' \' -f1)" '
+            '"$(wc -c < "$out" | tr -d \' \')" "$(cat "$version")" > "$record"\n'
+            'echo "WAY-QCOW2 shipped qcow2 made in the guest: ${out##*/} '
+            'sha256 $(sha256sum "$out" | cut -d\' \' -f1) '
+            'qemu-utils $(cat "$version") seconds=1"\n',
+            encoding='ascii',
+        )
+        (checkout / 'tools/release/guest-step-run.sh').write_text(
+            'set -eu\n'
+            'G=$(cd -- "${0%"${0##*/}"}../.." && pwd && echo .); G=${G%?}; G=${G%?}\n'
+            'folder=$2\n'
+            '[ -f "$folder/steps.sh" ] && [ ! -e "$folder/out" ] || exit 1\n'
+            'mkdir "$folder/out" "$folder/work"\n'
+            'sh "$G/tools/guest-qemu-utils.sh" > "$folder/qemu-utils.version"\n'
+            '(cd "$G" && env IN="$folder/in" OUT="$folder/out" WORK="$folder/work" '
+            'PREVIEW_TEST_GUEST=1 WL_GUEST_QEMU_UTILS="$folder/qemu-utils.version" '
+            'sh "$folder/steps.sh") > "$folder/steps.log" 2>&1 || exit 1\n'
+            'grep -E \'^WAY-QCOW2 \' "$folder/steps.log" > "$folder/guest.log" || :\n',
+            encoding='ascii',
+        )
+        result = subprocess.run(
+            ['sh', str(checkout / 'tools/preview/package'),
+             str(image), str(vars_file), str(outdir), version, str(gate)],
+            capture_output=True, text=True, timeout=120, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + '\n' + result.stderr)
+        return result.stdout
+
+    def test_split_preview_package_binding_and_controls(self):
+        from types import SimpleNamespace
+
+        repo = self.root / 'split-kernel'
+        repo.mkdir()
+
+        def git(*words):
+            def limit_core():
+                resource.setrlimit(resource.RLIMIT_CORE, (1, 1))
+            result = subprocess.run(['git', '-c', 'user.name=fixture',
+                                     '-c', 'user.email=fixture@invalid', *words],
+                                    cwd=repo, capture_output=True, check=False, timeout=30,
+                                    preexec_fn=limit_core)
+            self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
+            return result.stdout
+
+        git('init', '-q', '-b', 'main')
+        (repo / 'foo.txt').write_bytes(b'one\n')
+        git('add', '-A')
+        git('commit', '-q', '-m', 'base')
+        (repo / 'foo.txt').write_bytes(b'two\n')
+        git('add', '-A')
+        git('commit', '-q', '-m', 'change')
+        patch = git('format-patch', '-1', '--stdout')
+        tree = git('rev-parse', 'HEAD^{tree}').decode().strip()
+        upstream = self.root / 'split-upstream.tar.xz'
+        with tarfile.open(upstream, 'w:xz') as archive:
+            directory = tarfile.TarInfo('linux-1.0.0')
+            directory.type = tarfile.DIRTYPE
+            archive.addfile(directory)
+            file = tarfile.TarInfo('linux-1.0.0/foo.txt')
+            file.size = 4
+            archive.addfile(file, io.BytesIO(b'one\n'))
+        kernel_sha = sha(upstream.read_bytes())
+        epoch = 100
+        snapshot = '20261118T000000Z'
+        keys = ('debian/trixie', 'debian/trixie-updates',
+                'debian-security/trixie-security')
+        cache = self.root / 'split-cache'
+        (cache / 'indexes').mkdir(parents=True)
+        signed = self.root / 'split-signed'
+        signed.mkdir()
+        source_rows = []
+        for package, version in (('example', '1'), ('extra', '2')):
+            directory = 'pool/main/' + package[0] + '/' + package
+            files = {package + '_' + version + '.dsc': b'Descriptor\n',
+                     package + '_' + version + '.orig.tar.xz': b'Original\n'}
+            archive_path = self.root / ('split-' + package + '.debian.tar.xz')
+            with tarfile.open(archive_path, 'w:xz') as archive:
+                data = b'Extra copyright\n'
+                info = tarfile.TarInfo('debian/copyright')
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+            files[package + '_' + version + '.debian.tar.xz'] = archive_path.read_bytes()
+            lines = []
+            for filename, data in sorted(files.items()):
+                target = cache / directory / filename
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+                lines.append(' ' + sha(data) + ' ' + str(len(data)) + ' ' + filename)
+            source_rows.append('Package: ' + package + '\nVersion: ' + version +
+                               '\nDirectory: ' + directory + '\nChecksums-Sha256:\n' +
+                               '\n'.join(lines) + '\n\n')
+        source_raw = ''.join(source_rows).encode()
+        binary_raw = (b'Package: example\nVersion: 1\nArchitecture: amd64\n'
+                      b'Filename: pool/main/e/example/example_1_amd64.deb\n'
+                      b'Source: example (1)\nSHA256: ' + sha(b'binary').encode() + b'\n'
+                      b'Size: 6\n\n')
+        pins = ['snapshot ' + snapshot]
+        for key in keys:
+            label = key.replace('/', '_')
+            source_xz = lzma.compress(source_raw if key == keys[0] else b'')
+            (cache / 'indexes' / (label + '-Sources.xz')).write_bytes(source_xz)
+            data_by_kind = {'source-Sources.xz': source_xz,
+                            'binary-amd64-Packages.xz': lzma.compress(
+                                binary_raw if key == keys[0] else
+                                binary_raw.replace(b'pool/main/', b'pool/updates/main/')
+                                if key == keys[2] else b''),
+                            'binary-all-Packages.xz': lzma.compress(b'')}
+            for kind, data in data_by_kind.items():
+                if kind.startswith('binary-'):
+                    (cache / 'indexes' / (label + '-' + kind)).write_bytes(data)
+            digest_lines = [f' {sha(data)} {len(data)} main/{kind.removesuffix("-Packages.xz").removesuffix("-Sources.xz")}/' +
+                            ('Packages.xz' if 'Packages' in kind else 'Sources.xz')
+                            for kind, data in data_by_kind.items()]
+            signed_data = ('-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\n'
+                           'Origin: Debian\nSHA256:\n' + '\n'.join(digest_lines) +
+                           '\n-----BEGIN PGP SIGNATURE-----\n').encode()
+            fetcher.inrelease_path(signed, snapshot, key).write_bytes(signed_data)
+            pins.append('index ' + key + ' 20261117T000000Z ' + sha(signed_data))
+        pin_path = self.root / 'split-pins'
+        pin_path.write_text('\n'.join(pins) + '\n')
+
+        copyright_data = b'Copyright; see /usr/share/common-licenses/GPL-3.\n'
+        status = (b'Package: example\nVersion: 1\nArchitecture: amd64\n'
+                  b'Status: install ok installed\nSource: example (1)\n'
+                  b'Built-Using: extra (= 2)\n\n')
+        notice_rows = ('kind\tbinary_pkg\tbinary_ver\tsource_pkg\tsource_ver\t'
+                       'copyright_path\tcopyright_sha256\n'
+                       'installed\texample\t1\texample\t1\t'
+                       '/usr/share/doc/example/copyright\t' + sha(copyright_data) + '\n'
+                       'source\t-\t-\textra\t2\textra-notices/extra_2/copyright\t' +
+                       sha(b'Extra copyright\n') + '\n')
+        project = self.root / 'split-project.tar'
+        project_files = {
+            'project/COPYING': b'Copying terms\n',
+            'project/NOTICE': b'Notice\n',
+            'project/docs/LICENSING.md': b'Licensing\n',
+            'project/docs/TRADEMARKS.md': b'Trademarks\n',
+            'project/LICENSES/preferred/GPL-3.0':
+                (ROOT / 'LICENSES/preferred/GPL-3.0').read_bytes(),
+            'project/tools/publish-check.sh':
+                b'#!/bin/sh\n# SPDX-License-Identifier: GPL-3.0-or-later\n',
+            'project/brand/brand.conf':
+                b'# SPDX-License-Identifier: GPL-3.0-or-later\n',
+            'project/kernel/base.env':
+                ('WL_KERNEL_VERSION="1.0.0"\nWL_KERNEL_SHA256="' + kernel_sha + '"\n').encode(),
+            'project/kernel/series.tree': (tree + '\n').encode(),
+            'project/kernel/series/0001.patch': patch,
+            'project/image/kernel.config': b'CONFIG_TEST=y\n',
+            'project/image/secureboot/kernel.config': b'CONFIG_TEST=y\n',
+            'project/image/debian/THIRD-PARTY-NOTICES.tsv': notice_rows.encode(),
+        }
+        tar(project, project_files, epoch)
+        root_files = {
+            './var/lib/dpkg/status': status,
+            './etc/way/image-manifest':
+                ('format=1\nouter_commit=' + 'a' * 40 + '\ndist=debian\n'
+                 'archive_snapshot=' + snapshot + '\n').encode(),
+            './etc/way/distribution-packages': b'example\t1\n',
+            './etc/way/archive-snapshot':
+                ('snapshot=' + snapshot + '\npackages=1\n' + ''.join(
+                    line.split()[-1] + '  ' + fetcher.inrelease_path(
+                        signed, snapshot, line.split()[1]).name + '\n'
+                    for line in pins[1:])).encode(),
+            './usr/share/doc/example/copyright': copyright_data,
+            './usr/share/common-licenses/GPL-3': b'GPL terms\n',
+            './usr/share/doc/waylinux/THIRD-PARTY-NOTICES.tsv': notice_rows.encode(),
+            './boot/config-test': b'CONFIG_TEST=y\n',
+        }
+        root_tar = self.root / 'split-root.tar.gz'
+        tar(root_tar, root_files, epoch, gzip=True)
+        plan = fetcher.plan(root_tar, signed, cache, pin_path, vars_present=True,
+                            indexes_only=True, offline=True, companion=('extra', '2'))
+        notice = self.root / 'split-notices.tar'
+        notices.build(root_tar, notice, epoch, source_plan=plan, cache=cache,
+                      project_archive=project)
+
+        # Deterministic incompressible payload ensures tools/preview/package emits a
+        # genuine multi-part form-split packet under its 1 MiB minimum gate.
+        disk_files = {
+            **root_files,
+            './var/tmp/payload.bin': hashlib.shake_256(b'way-split-preview-fixture').digest(2_500_000),
+        }
+        disk = fixture_image(self.root, disk_files, 'way-preview-splitfix.qcow2')
+        vars_file = self.root / 'split-vars.fd'
+        vars_file.write_bytes(b'fixture-vars\n')
+        split_pkg = self.root / 'split-package'
+        out = self._package_native_split(disk, vars_file, split_pkg, 'splitfix', gate=1048576)
+        self.assertIn('package: PASS form split', out.splitlines()[-1])
+        split_manifest = split_pkg / 'MANIFEST'
+        manifest_text = split_manifest.read_text(encoding='ascii')
+        self.assertIn('\nform split\n', manifest_text)
+        parts = sorted(p.name for p in split_pkg.iterdir() if '.zst.part' in p.name)
+        self.assertGreaterEqual(len(parts), 3)
+
+        # Full unsigned bundle + complete check-sources route against the native split package,
+        # exercised through both Python entrypoints and the CLI entrypoints in isolated mode (-I).
+        bundle = self.root / 'split-bundle'
+        bundle_args = SimpleNamespace(
+            root_tar=root_tar, inrelease_dir=signed, cache=cache, pins=pin_path,
+            output=bundle, project_archive=project, kernel_tar=upstream,
+            notices_tar=notice, image_manifest=split_manifest, outer_commit='a' * 40,
+            epoch=epoch, extra_source=[], vars=True, companion='extra=2', own=None,
+            full=True, image_disk=disk,
+        )
+        self.assertEqual(bundler.bundle(bundle_args), (1, 2, 6, 1))
+        verdict = SimpleNamespace(
+            bundle=bundle, github_limit=True, pins=pin_path, root_tar=None, own=None,
+            vars=True, extra_source=[], source_only=False, kernel_sha=kernel_sha,
+            release=True, scratch=self.root, companion='extra=2',
+            image_manifest=split_manifest, image_disk=disk,
+        )
+        self.assertEqual(check.verify(verdict), (1, 2))
+
+        empty_own = self.root / 'split-own.list'
+        empty_own.write_text('# fixture\n', encoding='ascii')
+        cli_bundle = self.root / 'split-cli-bundle'
+        cli_bundle_run = subprocess.run(
+            [sys.executable, '-I', '-B', str(ROOT / 'tools/bundle-sources.py'),
+             '--full', '--image-disk', str(disk), '--root-tar', str(root_tar),
+             '--inrelease-dir', str(signed), '--cache', str(cache),
+             '--pins', str(pin_path), '--own', str(empty_own),
+             '--output', str(cli_bundle), '--project-archive', str(project),
+             '--kernel-tar', str(upstream), '--notices-tar', str(notice),
+             '--image-manifest', str(split_manifest), '--outer-commit', 'a' * 40,
+             '--epoch', str(epoch), '--vars', '--companion', 'extra=2'],
+            capture_output=True, text=True, timeout=120, check=False,
+        )
+        self.assertEqual(cli_bundle_run.returncode, 0,
+                         cli_bundle_run.stdout + '\n' + cli_bundle_run.stderr)
+        self.assertIn('bundle-sources: installed=1 source_pairs=2', cli_bundle_run.stdout)
+        cli_check_run = subprocess.run(
+            [sys.executable, '-I', '-B', str(ROOT / 'tools/check-sources.py'),
+             '--bundle', str(cli_bundle), '--image-manifest', str(split_manifest),
+             '--image-disk', str(disk), '--pins', str(pin_path),
+             '--own', str(empty_own), '--kernel-sha', kernel_sha,
+             '--vars', '--github-limit', '--release', '--scratch', str(self.root)],
+            capture_output=True, text=True, timeout=120, check=False,
+        )
+        self.assertEqual(cli_check_run.returncode, 0,
+                         cli_check_run.stdout + '\n' + cli_check_run.stderr)
+        self.assertIn('check-sources: passed: 1 installed packages, 2 source pairs',
+                      cli_check_run.stdout)
+
+        # A real split image exceeds the per-asset gate while each part stays at or under it;
+        # form split accepts that reconstructed disk while form qcow2 still refuses > GATE.
+        proof = (disk.stat().st_size, sha(disk.read_bytes()))
+        self.assertGreater(proof[0], 1_200_000)
+        with mock.patch.object(check, 'GATE', 1_200_000):
+            with check.scratch(self.root) as workspace:
+                selected, _ = check.bound_image_disk(
+                    split_manifest, disk, sha(split_manifest.read_bytes()), workspace)
+                self.assertEqual(selected['var/lib/dpkg/status'], status)
+            qcow2_over = self.root / 'over-gate-manifest'
+            qcow2_over.write_text(
+                'WAYPREVIEW01\nversion over\nform qcow2\n'
+                f'image {disk.name} {proof[0]} {proof[1]}\n'
+                'groups 1\ngroup image\nassets 1\n'
+                f'asset {disk.name} {proof[0]} {proof[1]}\n',
+                encoding='ascii',
+            )
+            with check.scratch(self.root) as workspace:
+                self.refuses('R7 preview image asset', lambda: check.bound_image_disk(
+                    qcow2_over, disk, sha(qcow2_over.read_bytes()), workspace))
+
+        # Tampering and provenance controls on copies of the native split package.
+        def copy_pkg(label):
+            copied = self.root / ('split-' + label)
+            shutil.copytree(split_pkg, copied)
+            return copied
+
+        missing = copy_pkg('missing')
+        (missing / parts[-1]).unlink()
+        self.refuses('R7 preview image asset', lambda: check.preview_image(
+            missing / 'MANIFEST', disk, proof, sha((missing / 'MANIFEST').read_bytes())))
+
+        altered = copy_pkg('altered')
+        mid = altered / parts[1]
+        data = bytearray(mid.read_bytes())
+        data[0] ^= 0xff
+        mid.write_bytes(bytes(data))
+        self.refuses('R7 preview image asset', lambda: check.preview_image(
+            altered / 'MANIFEST', disk, proof, sha((altered / 'MANIFEST').read_bytes())))
+
+        truncated = copy_pkg('truncated')
+        last = truncated / parts[-1]
+        last.write_bytes(last.read_bytes()[:-1])
+        self.refuses('R7 preview image asset', lambda: check.preview_image(
+            truncated / 'MANIFEST', disk, proof, sha((truncated / 'MANIFEST').read_bytes())))
+
+        linked = copy_pkg('symlink')
+        real_first = self.root / 'external-part001'
+        shutil.move(str(linked / parts[0]), str(real_first))
+        (linked / parts[0]).symlink_to(real_first)
+        self.refuses('R7 preview image asset', lambda: check.preview_image(
+            linked / 'MANIFEST', disk, proof, sha((linked / 'MANIFEST').read_bytes())))
+
+        swapped = copy_pkg('swapped-order')
+        lines = (swapped / 'MANIFEST').read_text(encoding='ascii').splitlines()
+        p1_idx = next(i for i, row in enumerate(lines) if row.startswith('asset ' + parts[0] + ' '))
+        p2_idx = next(i for i, row in enumerate(lines) if row.startswith('asset ' + parts[1] + ' '))
+        lines[p1_idx], lines[p2_idx] = lines[p2_idx], lines[p1_idx]
+        (swapped / 'MANIFEST').write_text('\n'.join(lines) + '\n', encoding='ascii')
+        self.refuses('R7 preview image asset', lambda: check.preview_image(
+            swapped / 'MANIFEST', disk, proof, sha((swapped / 'MANIFEST').read_bytes())))
+
+        gapped = copy_pkg('gapped')
+        gap_name = f'{disk.name}.zst.part009'
+        (gapped / parts[-1]).rename(gapped / gap_name)
+        gap_text = (gapped / 'MANIFEST').read_text(encoding='ascii').replace(parts[-1], gap_name)
+        (gapped / 'MANIFEST').write_text(gap_text, encoding='ascii')
+        self.refuses('R7 preview image asset', lambda: check.preview_image(
+            gapped / 'MANIFEST', disk, proof, sha((gapped / 'MANIFEST').read_bytes())))
+
+        wrong_image_hash = copy_pkg('wrong-image-hash')
+        fake_sha = '0' * 64
+        bad_text = (wrong_image_hash / 'MANIFEST').read_text(encoding='ascii').replace(
+            f'image {disk.name} {proof[0]} {proof[1]}',
+            f'image {disk.name} {proof[0]} {fake_sha}',
+        )
+        (wrong_image_hash / 'MANIFEST').write_text(bad_text, encoding='ascii')
+        self.refuses('R7 preview image asset', lambda: check.preview_image(
+            wrong_image_hash / 'MANIFEST', disk, (proof[0], fake_sha),
+            sha((wrong_image_hash / 'MANIFEST').read_bytes())))
+
+        wrong_image_size = copy_pkg('wrong-image-size')
+        bad_size_text = (wrong_image_size / 'MANIFEST').read_text(encoding='ascii').replace(
+            f'image {disk.name} {proof[0]} {proof[1]}',
+            f'image {disk.name} {proof[0] - 1} {proof[1]}',
+        )
+        (wrong_image_size / 'MANIFEST').write_text(bad_size_text, encoding='ascii')
+        self.refuses('R7 preview image asset', lambda: check.preview_image(
+            wrong_image_size / 'MANIFEST', disk, (proof[0] - 1, proof[1]),
+            sha((wrong_image_size / 'MANIFEST').read_bytes())))
+
+        tampered_disk = self.root / 'tampered-disk' / disk.name
+        tampered_disk.parent.mkdir()
+        tampered_bytes = bytearray(disk.read_bytes())
+        tampered_bytes[0] ^= 0x01
+        tampered_disk.write_bytes(bytes(tampered_bytes))
+        with check.scratch(self.root) as workspace:
+            self.refuses('R7 preview image asset', lambda: check.bound_image_disk(
+                split_manifest, tampered_disk, sha(split_manifest.read_bytes()), workspace))
+
+        self.refuses('R7 preview image asset', lambda: check.preview_image(
+            split_manifest, self.root / 'other-name.qcow2', proof,
+            sha(split_manifest.read_bytes())))
+        self.refuses('R7 preview image asset', lambda: check.preview_image(
+            split_manifest, disk, (proof[0], '1' * 64), sha(split_manifest.read_bytes())))
+        self.refuses('R7 another image manifest', lambda: check.preview_image(
+            split_manifest, disk, proof, '2' * 64))
+
+        malformed = copy_pkg('malformed')
+        (malformed / 'MANIFEST').write_text(manifest_text + 'extra trailing\n', encoding='ascii')
+        self.refuses('R7 preview manifest', lambda: check.preview_image(
+            malformed / 'MANIFEST', disk, proof, sha((malformed / 'MANIFEST').read_bytes())))
 
     def test_full_bundle_pass_and_rule_refusals(self):
         from types import SimpleNamespace

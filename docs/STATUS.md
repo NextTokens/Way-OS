@@ -20,25 +20,37 @@ files, 812 package versions and 21 guest-built programs matched. The build-path
 scan passed on the finished image and its original payload directory.
 [Frozen source and kernel pin](https://github.com/NextTokens/Way-OS/blob/4bd9631fa3646baf4b98a76de1bb4143b5b23880/kernel/series.commit)
 
-A reader installed the test-signed Debian preview onto a blank 12 GiB virtual disk,
-verified the signed download and checked that an altered copy was refused. At
-640 × 480, the reader completed first-boot setup, logged in, enrolled a private
-phrase and saw the entire phrase again on the trusted attention screen. Both
-consent buttons were visible at that size. Approval restarted the harmless test
-service, and denial preserved its invocation ID. The live audit check verified
-109 records with zero gaps. The stopped guest journal contained 660 kernel
-records with zero missed records and passed the project's warning check.
+An engineering reader verified the signed packet from the second builder and
+installed it onto a blank 12 GiB disk. The installed sectors matched the source
+image. Secure Boot and kernel integrity lockdown were active. The virtual TPM's
+PCR 11 matched the independent prediction from the signed kernel image.
 
-A second engineering reader installed the preview with the maintained graphics
-kernel and used the desktop through 427 seconds. The full product journal ended
-at 429 seconds with 660 kernel records, zero missed and no display timeout. An
-earlier image reported a timeout at 351 seconds. Its cause is still open.
+At 640 × 480, the reader completed graphical setup, logged in and recalled the
+full enrolled phrase on the trusted attention screen. The phrase appeared on both
+consent cards. The card refused a mistyped service name. After correction,
+approval restarted the test service once. Denial preserved its invocation ID.
+The audit verifier checked 105 records with zero gaps. The same GNOME session
+locked and unlocked successfully.
 
-On the maintained image, correcting a mistyped service name cleared the refusal
-on the same consent card. Approval restarted the service, denial preserved its
-invocation ID, and 141 audit records verified with zero gaps. The signed-in GNOME
-session locked and unlocked normally. The outer Debian tester failed its own
-warning check on five startup records, including one lost audit event.
+| Stopped guest | Journal records | Kernel records | Missed in transfer | Last record | Warning check |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Installed WayLinux preview | 2,415 | 659 | 0 | 429.172 s | Passed |
+| Supporting Debian VM | 1,066 | 543 | 0 | 494.263 s | Failed |
+
+The supporting VM reported six startup messages about disk power management,
+missing wireless regulatory data and an audit backlog. Its kernel reported
+one lost audit event. The installed preview showed no display timeout. A previous
+run with the maintained graphics kernel also reached 429 seconds without a
+timeout. The cause of the earlier timeout at 351 seconds remains open.
+
+A separate copy of the installed disk booted with an unprivileged metadata
+observer. During graphical setup it recorded the status reply directory as
+`root:way-prompt` with mode `0750` and the regular reply file with mode `0640`
+and the same owner and group. The live result matched the stopped journal.
+The observer inspected file metadata only.
+
+An earlier engineering reader also confirmed that the installer refused an
+altered download. The disk and signature used in these checks are test artifacts.
 
 Alpha acceptance still calls for a fresh reviewer to install the downloadable
 preview using only the published guide. [First-use guide](preview-guide.md) ·

@@ -137,5 +137,5 @@ toolroot_python image/reproducible.py scan-expanded "$WL_IMAGE_OUT/way-agentic.n
 toolroot_python --site tools/preview-kernels.py "$WL_IMAGE_OUT/way-agentic.new.qcow2" --kind grub --pin image/debian/way-boot.pref \
     --release "$(cat "$payload/kernel/kernel.release")" --kernel "$payload/kernel/bzImage"
 mv "$WL_IMAGE_OUT/way-agentic.new.qcow2" "$WL_IMAGE_OUT/way-agentic.qcow2"
-sha256sum "$WL_IMAGE_OUT/way-agentic.qcow2" >"$WL_IMAGE_OUT/SHA256SUMS"
+(cd "$WL_IMAGE_OUT" && sha256sum way-agentic.qcow2 >SHA256SUMS)
 echo "way-agentic image: $WL_IMAGE_OUT/way-agentic.qcow2"

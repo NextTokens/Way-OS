@@ -2121,6 +2121,28 @@ def socket_path_test(check, work):
           f'with the socket; an address holds {check.UNIX_SOCKET_PATH})')
 
 
+def image_checksum_test(work):
+    # Run the packaging recipe from its final rename, using a small ordinary file as the image.
+    recipe = (ROOT / 'services/agentic/image.sh').read_text().splitlines()
+    rename = 'mv "$WL_IMAGE_OUT/way-agentic.new.qcow2" "$WL_IMAGE_OUT/way-agentic.qcow2"'
+    finish = '\n'.join(recipe[recipe.index(rename):])
+    content = b'checksum test disk\n'
+    expected = hashlib.sha256(content).hexdigest().encode() + b'  way-agentic.qcow2\n'
+    for name in ('first build', 'second build'):
+        folder = work / name
+        folder.mkdir()
+        (folder / 'way-agentic.new.qcow2').write_bytes(content)
+        subprocess.run(['sh', '-eu', '-c', finish], cwd=work, check=True, stdout=subprocess.PIPE,
+                       env=dict(os.environ, WL_IMAGE_OUT=str(folder)))
+        receipt = folder / 'SHA256SUMS'
+        assert receipt.read_bytes() == expected, 'checksum receipt must contain the image basename'
+        moved = folder.rename(work / (name + ' relocated'))
+        subprocess.run(['sha256sum', '-c', 'SHA256SUMS'], cwd=moved, check=True, stdout=subprocess.PIPE)
+        (moved / 'way-agentic.qcow2').write_bytes(content + b'changed')
+        checked = subprocess.run(['sha256sum', '-c', 'SHA256SUMS'], cwd=moved, capture_output=True)
+        assert checked.returncode == 1 and b'FAILED' in checked.stdout
+
+
 def two_builds_test(work):
     """tests/way-reprobuild/two-builds.sh --compare refuses one file given twice, by any name
     (the same path, a symbolic link, a hard link), before it compares anything; its verdict is
@@ -3168,6 +3190,7 @@ def main():
         dotdot_test(work)
         home_forms_test(work)
         refusal_test(work)
+        image_checksum_test(work)
         two_builds_test(work)
         guest_stage_test(check, work)
         builder_test(work)

@@ -54,6 +54,32 @@ def tool(*args):
     return subprocess.run([sys.executable, str(TOOL), *map(str, args)], capture_output=True, text=True)
 
 
+def build_manifest_test(work):
+    """Two variants can have the same genuine GPT layout and ext4 filesystem UUID."""
+    record = b'format=1\nimage=standard-test\n'
+    root = fixtures.tree(work / 'manifest-root', {'etc/way/image-manifest': record}, EPOCH)
+    rootfs = fixtures.ext4_image(work / 'manifest.ext4', root, 16 * fixtures.MIB, EPOCH)
+    boot = work / 'boot-area'
+    boot.write_bytes(bytes(fixtures.MIB))
+    image = fixtures.disk(work / 'marked.qcow2', [('esp', boot), ('boot', boot), ('root', rootfs)])
+    donor = raw_of(image, work / 'other-variant.raw')
+    layout, recover = extents(donor)
+    start, length = layout[recover.ROOT_X86_64]
+    with donor.open('r+b') as disk:
+        disk.seek(start)
+        partition = disk.read(length)
+        assert partition.count(record) == 1
+        disk.seek(start + partition.index(record))
+        disk.write(record.replace(b'standard', b'efi-test'))
+    output = work / 'variant-recovery.qcow2'
+    refused = tool('boot-chain', image, donor, output)
+    assert refused.returncode == 1 and 'build manifests differ' in refused.stderr, refused
+    assert not output.exists()
+    matched = tool('boot-chain', image, image, output)
+    assert matched.returncode == 0 and output.is_file(), matched
+    assert subprocess.run(['qemu-img', 'compare', image, output], capture_output=True).returncode == 0
+
+
 def main():
     work = ROOT / 'local/tmp' / ('preview-recover-test-' + secrets.token_hex(4))
     work.mkdir(parents=True)
@@ -66,6 +92,8 @@ def main():
             print(detail[-1500:])
 
     try:
+        build_manifest_test(work)
+
         def disk(name, marker, extra=None, root=None):
             files = {'esp': fixtures.fat_image(work / f'{name}.esp', {'EFI/Linux/way.efi': b'uki ' + marker})}
             for kind, content in (('boot', {'grub/grub.cfg': b'linux /vmlinuz-x\n'}),

@@ -272,14 +272,14 @@ class Fixture:
 
 class Run:
     """The service, its standard input a pipe standing for the serial console."""
-    def __init__(self, binary, fixture, peer=None, args=(), kill=None, extra=None):
+    def __init__(self, binary, fixture, peer=None, args=(), kill=None, extra=None, umask=-1):
         env = {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C', 'WAY_FIRSTBOOT_TEST_ROOT': str(fixture.root),
                'WAY_FIRSTBOOT_TEST_PEER_UID': str(os.getuid() if peer is None else peer)}
         if kill:
             env['WAY_FIRSTBOOT_TEST_KILL'] = kill
         env.update(extra or {})
         self.process = track(subprocess.Popen([str(binary), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                              stderr=subprocess.PIPE, env=env, cwd=fixture.root, start_new_session=True))
+                                              stderr=subprocess.PIPE, env=env, cwd=fixture.root, start_new_session=True, umask=umask))
         RUNS.append(self.process)
         self.out, self.err, self.cursor = bytearray(), bytearray(), 0
         # Only the main thread takes the stop signals and a mutant's alarm, so holding them off
@@ -704,7 +704,7 @@ def case_serial_second_user(binary, work):
 def case_screen(binary, work):
     f = Fixture(work, 'screen')
     f.plant('taken', 1500, member=False)
-    run = Run(binary, f)
+    run = Run(binary, f, umask=0o077)
     client = Client(f)
     check(client.line() == b'WAYSETUP1 ready\n', 'screen: the service greets the screen in the reply file')
     replies, reply = os.stat(f.reply.parent), os.stat(f.reply)

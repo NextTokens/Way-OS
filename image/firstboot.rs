@@ -736,9 +736,11 @@ impl Screen {
         self.number += 1;
         let new = at(&format!("{REPLIES}/reply.new"));
         let written = (|| -> io::Result<()> {
-            let mut file = OpenOptions::new().write(true).create_new(true).mode(0o640).open(&new)?;
+            let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
             #[cfg(not(way_firstboot_test))]
             std::os::unix::fs::chown(&new, Some(0), Some(group_gid("way-prompt")?))?;
+            // Set the kiosk group's read access even when the service inherits umask 0077.
+            file.set_permissions(fs::Permissions::from_mode(0o640))?;
             file.write_all(format!("{} {line}", self.number).as_bytes())?;
             fs::rename(&new, at(&format!("{REPLIES}/reply")))
         })();

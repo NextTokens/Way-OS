@@ -9,6 +9,17 @@ WayLinux is preparing an Alpha preview for virtual machines. Public release and
 physical-hardware testing are still ahead. See [project decisions](DECISIONS.md)
 for the publication plan and choice of base distribution.
 
+On December 6, 2026, two clean *Debian* builders produced the same 1,873,018,880-byte
+Secure Boot disk. Its SHA-256 is
+`da67f5e893c5823a776e1e024afa64c4bcec393721bfe07216659219e6d7487d`.
+The builders ran on one physical host, each with a fresh writable guest disk. Both
+used the same pinned inputs, disposable test certificate and kernel binary. The
+compiler guest had verified the kernel commit against all 66 published patches
+before building. The full container bytes, virtual disk contents, six companion
+files, 812 package versions and 21 guest-built programs matched. The build-path
+scan passed on the finished image and its original payload directory.
+[Frozen source and kernel pin](https://github.com/NextTokens/Way-OS/blob/4bd9631fa3646baf4b98a76de1bb4143b5b23880/kernel/series.commit)
+
 A reader installed the test-signed Debian preview onto a blank 12 GiB virtual disk,
 verified the signed download and checked that an altered copy was refused. At
 640 × 480, the reader completed first-boot setup, logged in, enrolled a private

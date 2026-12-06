@@ -18,10 +18,18 @@ service, and denial preserved its invocation ID. The live audit check verified
 109 records with zero gaps. The stopped guest journal contained 660 kernel
 records with zero missed records and passed the project's warning check.
 
-An earlier guest reported a graphics timeout at 351 seconds. The latest
-reader shut down at 250 seconds, so that observation remains open. A separate Debian build of the candidate graphics fix compiled
-with the baseline kernel configuration. Its matching image still needs a guest
-walk. Alpha acceptance also calls for a fresh reviewer to install the downloadable
+A second engineering reader installed the preview with the maintained graphics
+kernel and used the desktop through 427 seconds. The full product journal ended
+at 429 seconds with 660 kernel records, zero missed and no display timeout. An
+earlier image reported a timeout at 351 seconds. Its cause is still open.
+
+On the maintained image, correcting a mistyped service name cleared the refusal
+on the same consent card. Approval restarted the service, denial preserved its
+invocation ID, and 141 audit records verified with zero gaps. The signed-in GNOME
+session locked and unlocked normally. The outer Debian tester failed its own
+warning check on five startup records, including one lost audit event.
+
+Alpha acceptance still calls for a fresh reviewer to install the downloadable
 preview using only the published guide. [First-use guide](preview-guide.md) ·
 [Signed VM recipe](preview-vm.md).
 

@@ -224,10 +224,17 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | Audit records keep their context under the shipped module order | 2 | Done |  |
 | Test image installs and passes its outside walk in guests | 3 | Done |  |
 | Consent prompt on a trusted screen, with kiosk isolation checked live | 3 | Done |  |
+| The consent card says clearly who asks and what state it is in | 3 | Done |  |
+| Remove the superseded approval dialog from the image | 3 | Done |  |
 | Evidence pictures that match the current build | 9 | Done |  |
 | A test that did not run is not a pass | 9 | Done |  |
 | Kernel builds that do not depend on where the folders are | 5 | Done |  |
+| Build the preview image from the signed kernel line | 3 | Done |  |
+| First-boot setup on the screen | 3 | Done |  |
+| The brand's presentation in the image, with a build-time check | 3 | Done |  |
+| This project's kernels only in the preview, with a tested recovery from outside the VM | 3 | Done |  |
 | Measure the packaged preview image against the hosting limit | 5 | Done |  |
+| Recipe for testers' virtual machines | 5 | Done |  |
 | Release key hierarchy, signing gate, rotation and revocation tooling | 5 | Done |  |
 | The security model and its stated limits | 8 | Done |  |
 | State the preview's update story plainly | 6 | Done |  |
@@ -237,32 +244,25 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | The Debian package source pinned by what it serves | 5 | Done |  |
 | The image pipeline on the Debian base | 3 | Done |  |
 | Desktop, consent card and the trusted screens on the Debian desktop | 3 | Done |  |
+| The earlier base leaves the tree | 9 | Done |  |
 | AppArmor loads a profile with a large table when memory is fragmented | 2 | Done |  |
-| The consent card says clearly who asks and what state it is in | 3 | In Progress |  |
-| Remove the superseded approval dialog from the image | 3 | In Progress |  |
 | After a change to the test runner, run every suite that boots another suite's test | 9 | In Progress |  |
-| Build the preview image from the signed kernel line | 3 | In Progress |  |
 | Nothing test-only in a shipped image | 3 | In Progress |  |
 | The brand, and compliance with the base distribution's policy | 3 | In Progress |  |
-| The brand's presentation in the image, with a build-time check | 3 | In Progress |  |
-| This project's kernels only in the preview, with a tested recovery from outside the VM | 3 | In Progress |  |
 | 'AI not configured' as an operating mode, and bring-your-own-key setup | 4 | In Progress |  |
 | Preview download-signing key and signed downloads | 5 | In Progress | Owner input |
-| Recipe for testers' virtual machines | 5 | In Progress |  |
 | Byte-identical builds of both image kinds | 5 | In Progress |  |
 | Install-and-use guide for the preview | 8 | In Progress |  |
+| Alpha exit: a reader with only the guide completes the walk | 9 | In Progress |  |
 | The published root installed fresh from the pinned list | 3 | In Progress |  |
 | Every program of ours in the image is compiled in the builder guest | 5 | In Progress |  |
 | The brand on the Debian base | 3 | In Progress |  |
 | The boot chain on the Debian base | 2 | In Progress |  |
 | Source bundle and notices for the image built from Debian | 5 | In Progress |  |
-| The earlier base leaves the tree | 9 | Done |  |
 | Everything proved again on the build based on Debian | 9 | In Progress |  |
 | The public name, and a trademarks document | 8 | In Progress | Owner input |
 | Kernel fixes found while proving the system on Debian | 2 | In Progress |  |
 | Run the red-team coverage cases still listed as not run | 1 | Todo |  |
-| First-boot setup on the screen | 3 | Todo |  |
-| Alpha exit: a reader with only the guide completes the walk | 9 | Todo |  |
 | Who watches the security advisories of the base and the kernel | 9 | Todo | Owner input |
 
 ### 2 Beta: on hardware

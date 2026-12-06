@@ -122,8 +122,24 @@ recorded the build VM's boot identity and the checksum of that record.
 The installer now writes the same initial accounting file in each fresh image.
 A focused test produced two byte-identical files, then verified that the first
 load recorded the running system's own boot identity and preserved all three
-unused counters. Repeated initialization preserved existing files. A new pair of
-full image builds is still needed to verify whole-disk reproducibility.
+unused counters. Repeated initialization preserved existing files.
+
+At hosted revision `eeb7bd84`, two clean Debian builders then reproduced the
+complete 1,826,422,784-byte agentic disk (`way-agentic.qcow2`, 12 GiB virtual
+size) with SHA-256
+`81bb2972037f497b9d14c1147b7b790747878f020030e8884a3a49e8f91a560d`. Each builder
+ran from a separate full checkout on the same physical host, had its own
+observed Linux boot ID, stopped normally and reused the prebuilt standard
+kernel (`98a11927`, 14 unsigned modules) compiled at `4bd9631f` after verifying
+unchanged kernel-build inputs. Whole container bytes, virtual disk contents,
+both staging manifests, all 812 installed package versions, all 23 guest-built
+program digests, the initial rate-accounting file (`rates.v1`) and both
+basename-only `SHA256SUMS` files matched identically. Each disk and its
+checksum file also passed `sha256sum --strict --check` after relocation into a
+separate directory. This was a package-only engineering pair with zero product
+boots and does not by itself establish release readiness; separate build-path
+scanning, release signing and full release-candidate verification remain open.
+[Corrected agentic source](https://github.com/NextTokens/Way-OS/tree/eeb7bd84fa283ac47fa7fada5c81c7f101bc88ac)
 
 Alpha acceptance still calls for a fresh reviewer to install the downloadable
 preview using only the published guide. [First-use guide](preview-guide.md) ·

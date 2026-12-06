@@ -9,14 +9,18 @@ The stage in progress is **1 Alpha: a VM preview**, with stage 0 (public source)
 has been published and nothing has run on real hardware yet. The owner's decisions about
 publication, the preview and the base distribution are in `DECISIONS.md`.
 
-The test-signed Debian VM preview reached graphical login after a reader finished
-single-account setup with the keyboard. The reader enrolled a private phrase,
-approved and denied a harmless service restart, and checked the audit history.
-One complete guest journal recorded a display timeout. Later boots passed their
-journal checks, and the original timeout remains under investigation. The revised
-first-boot and consent screens have passed layout checks at 640 × 480. Follow the
-[first-use guide](preview-guide.md) for the steps and the [VM recipe](preview-vm.md)
-to prepare the signed disk.
+A fresh installation of the test-signed Debian preview completed keyboard setup and
+graphical login at 640 × 480. At the same size, both consent buttons were visible.
+Approval restarted the test service, denial preserved its invocation ID, and the
+live audit check verified 108 records with zero gaps. The complete stopped guest
+journal passed with 660 kernel records and zero missed records. An earlier boot
+recorded a display timeout that is still under investigation.
+
+The separate trusted-attention screen clipped the phrase editor on that image. The
+reader enrolled a phrase with the keyboard and enlarged the display to confirm
+the entire phrase on recall. The revised editor fits 640 × 480 in the GTK tests.
+Validation of this latest change on a rebuilt image is in progress. See the
+[first-use guide](preview-guide.md) and [signed VM recipe](preview-vm.md).
 
 **The base distribution is Debian 13, the only one supported** (decision 10). The tree builds its images, its kernels
 (in the Debian builder guest) and its host tool root from Debian 13 and runs its suites on the

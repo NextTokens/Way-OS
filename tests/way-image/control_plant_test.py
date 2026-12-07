@@ -185,8 +185,8 @@ def main():
         check(bool(called) and called[0] == first_fn,
               f'the first package step in the file is the first the builder runs ({first_fn}; called in order: {called})')
         for what, changed, want_root in (
-                ('another verb', builder.replace('recheck enforce\n    in_root python3 -I packages/debian.py enforce\n',
-                                                 'recheck verify\n    in_root python3 -I packages/debian.py verify --all now\n'), True),
+                ('another verb', builder.replace('    in_root python3 -I packages/debian.py enforce\n',
+                                                 '    in_root python3 -I packages/debian.py verify --all now\n'), True),
                 ('the earlier builder\'s form', builder.replace('    in_root python3 -I packages/debian.py enforce\n',
                                                                'python3 -I packages/debian.py sync make gcc libc6-dev libcurl4-openssl-dev\n'), False)):
             check(changed != builder, f'late, {what}: the case changes the builder')

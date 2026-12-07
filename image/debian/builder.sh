@@ -361,6 +361,11 @@ root_packages() {
     printf '# The package sources of this instance are in /etc/apt/sources.list.d/.\n' > "$TARGET/etc/apt/sources.list"
     install -m 644 guest/way-boot.pref "$TARGET/etc/apt/preferences.d/way-boot.pref"
     recheck enforce
+    # The builder may have booted without the profiles that the fresh root ships.
+    # Load the fresh root's enabled profiles in the builder's kernel before checking them.
+    in_root apparmor_parser --replace --skip-cache /etc/apparmor.d \
+        > "$WAY_RESULTS/apparmor-load.log" 2>&1 ||
+        { cat "$WAY_RESULTS/apparmor-load.log"; fail 'load the fresh root AppArmor profiles'; }
     in_root python3 -I packages/debian.py enforce
 }
 

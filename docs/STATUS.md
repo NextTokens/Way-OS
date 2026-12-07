@@ -534,9 +534,37 @@ verified unchanged. From the pinned public WayLinux checkout, normal
 `--stage-only` staging and staged payload packing and independent readback
 (`51,380,224` bytes, SHA-256
 `3b42a60f89678c487a2de2ac69fc995d196d1a2585bc7bbe07ee64dfb35fce90`) also passed.
-Running and verifying the WayLinux product image build on this signed-media
-builder remains open, and the default Debian cloud engineering builder stays
-unchanged per Decision 17.
+In a follow-on native product build on December 7, 2026, that immutable
+read-only `199`-package Debian `13.7.0` pristine basis and its authenticated
+prepared builder layer (explicitly disabling installer leftover `TrustCDROM`,
+keeping regular signed package archive checks intact, mirroring standard-runner
+payload permissions, and passing all signed Debian archive pins for the pinned
+`2026-11-18` snapshot) built a standard BIOS/GRUB WayLinux product disk on
+engineering candidate `eb782c5f` plus pinned kernel source `98a11927` (`7.3.4-way+`,
+346 test and injection options off, all 406 hardening and product options
+present). Engineering candidate `eb782c5f` carried the defensive fresh-root
+AppArmor profile-load fix (`in_root apparmor_parser --replace --skip-cache
+/etc/apparmor.d` before package enforcement) now included in
+`image/debian/builder.sh`, distinct from the resulting hosted commit, which
+did not build this already-attested disk. After normal guest exits drained,
+isolated unmodified host checks reverified the identical retained
+`1,814,102,016`-byte `way-test.qcow2` image (SHA-256
+`6c62573c8d4c5c8d9d67d91d5458eb8a58569a2c04be849d40c08a33b802da11`, builder
+disk digest `227ebdbf62ba1c53...`, `0` image errors, `14.07%` allocated,
+`0.00%` fragmented) under a `69.5%` observed peak within the strict `70%` work
+guard. All ordinary stopped-image gates passed: `812` installed packages,
+`31,778` package-owned files checked against `dpkg` (`3,005` package ELFs, `0`
+unowned ELFs, `21` guest-built project programs, `14` kernel modules, `21`
+held-program policy checks), `106` AppArmor profiles loaded through enforcement
+and seal, strict brand checks (`0` enforced findings across brand, dress,
+identity, services, and boot), GRUB single-kernel boot check (`7.3.4-way+`,
+`a5ee6b8d70454f1b`, `1` kernel, `0` UKI, `4` GRUB loader lines), AI and staged
+payload checks, and expanded old-UUID scan (`2` files, `9.9` s), with the
+pristine basis verified unchanged. Product boot smoke testing on this
+signed-media-built image is a separate pending check. Turning the
+signed-installer path into the repeatable public release workflow and
+separately recorded release acceptance remain open, and the default Debian
+cloud engineering builder stays unchanged per Decision 17.
 
 On the same date, an opt-in preflight disk-headroom guard was added in
 `tools/preflight-reclaim.py` and wired into `image/disk_peak.py` (defaulting

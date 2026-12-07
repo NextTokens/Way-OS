@@ -322,12 +322,56 @@ zero hits for `/var/tmp/way-kbuild`, `/usr/src/rustc-1.96.0` and host or
 builder paths, and no project source patch is warranted for precompiled
 standard-library strings. This package-only engineering pair ran on one
 physical host sharing one newly compiled standard kernel with zero product
-boots and does not establish two independent kernel builds, cross-host
-reproducibility, product boot proof, release signing, outside-reader
-reinstallation or public release readiness. Independent cross-builder kernel
-reproduction, cross-host builds, product boot testing, release signing and full
-release-candidate verification remain open.
+boots and does not establish cross-host reproducibility, product boot proof,
+release signing, outside-reader reinstallation or public release readiness.
 [Remapped pair source](https://github.com/NextTokens/Way-OS/tree/a1d404fecbb520b85f978caf8684b5492af3e2c0)
+
+On December 6, 2026, a second independent Debian builder guest at hosted
+revision `a1d404fe` (tree `55d55ede41baa314402c52fd94b4ee897b58e05f`) compiled
+the standard unsigned `7.3.4-way+` image kernel from a separate clean checkout
+and reproduced all 23 manifest deliverables byte-for-byte against the earlier
+first `a1d404fe` kernel build (`552,269,704` bytes per build across separate
+regular `nlink=1` files and distinct inodes). Both sequential QEMU builder runs
+executed on one physical host using the pinned 27-package Debian compiler layer
+(`rustc-web 1.96.0+dfsg1-1~deb13u1+b1`, `gcc 4:14.2.0-1`, `bindgen 0.71.1-6`
+and `dwarves 1.30-1`) and independently reconstructed the 66-patch `98a11927`
+kernel tree (`12aec08103ae8d628f8ae3d9ff1c1c0a191576ed`) from
+`linux-7.3.4.tar.xz` with the six standard config fragments. Separate VM
+incarnations separated by more than two hours produced distinct per-boot
+`WAY-INIT` and `WAY-KMSG-END` hand-over commitments, distinct serial logs and
+normal guest completions (`WAY-TEST exit=0`, `status=0`, `tail=console`, QEMU
+exit `0`), with a stopped-journal Linux boot ID observed read-only after exit
+on the second builder (zero retained journal bytes and no stopped-journal boot
+ID captured on the earlier first build). Both outputs passed
+`tools/kernel-guest-verify.sh --guest` and `--boot` and matched across
+`.way-guest-manifest`
+(`abc650a93bc2de0c978486ddf206ebebc1735d389ce1417b1407cc4439513c99`), `.config`
+(`1a97c90c1eaa0f0fc3af0a72b0b2c410783d4add65e96e62de918c41472ad94e`),
+`arch/x86/boot/bzImage`
+(`a5ee6b8d70454f1b0bcabdd5f59df04cd556137d9afcdb48c0268cf57eb6f049`), `vmlinux`
+(`34a20890be48f574e6e95ce107a20c1eb36c00bf64e80af4b03305568cb5b5cc`), all 14
+unsigned `.ko` modules (zero signed modules, matching `NT_GNU_BUILD_ID` across
+all 15 ELFs) and all six canonical metadata files (`Module.symvers`,
+`System.map`, `include/config/kernel.release`, `modules.builtin`,
+`modules.builtin.modinfo` and `modules.order`). Post-build ELF DWARF auditing,
+`tests/way-reprobuild/check.py` kernel checks (stock and supplemental) and
+multi-encoding binary readback on the second build passed with zero
+`/var/tmp/way-kbuild`, `/usr/src/rustc-1.96.0`, `/usr/src/rustc`, host or
+builder-path hits across all 16 binaries and 151,100 bytes of embedded
+`IKCONFIG`. Outside the 23 deterministic deliverables, only three host-local
+metadata files (`.way-fragments`, `.way-guest-built` fragment path prefixes and
+`.way-stamp`) differed across checkouts because `tools/kernel-variant.sh` and
+`tools/build-kernel-guest.sh` record and hash the absolute checkout root for
+the six fragments (all 27 `tool` lines, 4 `compiler` lines, kernel commit/tree,
+builder-disk and boot-kernel records, relative fragment paths and digests, and
+recomputed normalized relative stamp matched identically). This establishes
+same-host repeat determinism across two independent Debian builder guests using
+one compiler layer and does not establish cross-host, cross-hardware or
+independent-bootstrap kernel reproducibility, product boot proof, release
+signing or public release readiness. Cross-host and independent-bootstrap
+builds, product boot testing, release signing and full release-candidate
+verification across variants remain open.
+[Second standard kernel source](https://github.com/NextTokens/Way-OS/tree/a1d404fecbb520b85f978caf8684b5492af3e2c0)
 
 The source companion tools now support `form split` preview packages alongside
 standalone `form qcow2` packages. `tools/check-sources.py` parses `WAYPREVIEW01`

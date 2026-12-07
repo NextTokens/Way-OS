@@ -391,13 +391,18 @@ library linked into five guest-built Rust programs, and 446 (241
 (`librsvg2-2`, `librsvg2-common`, `librav1e0.7`, `libgstreamer1.0-0`,
 `libmozjs-128-0`, and `sqv`).
 
-In a separate offline BIOS/GRUB QEMU/KVM boot of a disposable overlay backed by
-this verified disk, `Linux 7.3.4-way+` reached both the serial and graphical
-first-boot setup prompts without entering account credentials and powered down
-cleanly. The full reader helper exited 1 during its later stopped-disk journal
-inspection, leaving full stopped-disk journal verification, first-boot setup
-and login, downloaded-preview reader acceptance, independent-host builds, and
-release signing open.
+In a follow-on offline BIOS/GRUB QEMU/KVM run over a disposable overlay backed
+by this verified disk, `Linux 7.3.4-way+` completed graphical first-boot setup
+(AI answers enabled, agents disabled, one standard local account), signed in at
+the branded GDM greeter to a `1280x800` Wayland desktop with loopback-only
+networking and unconfigured offline `ai` exit 3, and powered down cleanly. A
+return boot on the same disposable disk confirmed persisted setup without
+re-prompting, signed back in at GDM to the Wayland desktop, and powered down
+cleanly. Read-only stopped-disk inspection verified both boots (`1,898` and
+`1,812` journal records, `580` and `579` kernel records, zero missed messages,
+clean ext4 unmount, intact `/boot/vmlinuz-7.3.4-way+`, and unchanged backing
+SHA-256). Downloaded-preview reader acceptance, independent-host builds, and
+release signing remain open.
 [Standard pair source](https://github.com/NextTokens/Way-OS/tree/a1d404fecbb520b85f978caf8684b5492af3e2c0)
 
 The source companion tools now support `form split` preview packages alongside

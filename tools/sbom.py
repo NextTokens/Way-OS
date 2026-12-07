@@ -8,6 +8,7 @@ SOURCES-INDEX.tsv is produced by bundle-sources.py and supplies exact source pat
 """
 import argparse
 import configparser
+import contextlib
 from datetime import datetime, timezone
 import hashlib
 import importlib.util
@@ -15,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -28,9 +30,17 @@ PROGRAM = re.compile(r'([0-9a-f]{64})  (/[A-Za-z0-9._+/-]+)\Z')
 MANIFEST_FILE = re.compile(r'([0-9a-f]{64})  ([A-Za-z0-9._+/-]+)\Z')
 SOURCE = re.compile(r'([A-Za-z0-9+._-]+)(?: \(([^() ]+)\))?\Z')
 LIMIT = 16 * 1024 * 1024
+PROGRAM_LIMIT = 256 * 1024 * 1024
+MAX_DIAGNOSTICS = 5
+MAX_PATH_DISPLAY = 200
 SOURCE_DIR = {'w1': 'services/', 'auditlog': 'services/auditlog/',
               'ask': 'services/', 'agentic': 'services/agentic/',
               'desktop': 'desktop/', 'prompt': 'desktop/prompt/', 'image': 'image/'}
+STAGED_INSTALLED = {
+    'bin/way-agent-run': '/usr/lib/way-w1/way-agent-run',
+    'bin/way-desktop-presenter': '/usr/lib/way-w1/way-desktop-presenter',
+    'prompt/pam_way_rights.so': '/usr/lib/security/pam_way_rights.so',
+}
 
 
 class Refusal(ValueError):
@@ -181,6 +191,16 @@ def source_index(data):
     return result
 
 
+def clean_abs_path(path):
+    return (re.fullmatch(r'/[A-Za-z0-9._+/-]+', path) is not None and
+            all(part not in ('', '.', '..') for part in path[1:].split('/')))
+
+
+def clean_rel_path(path):
+    return (re.fullmatch(r'[A-Za-z0-9._+/-]+', path) is not None and
+            all(part not in ('', '.', '..') for part in path.split('/')))
+
+
 def policy_paths(data):
     policy = configparser.ConfigParser(interpolation=None, strict=True)
     policy.read_string(data.decode('utf-8'))
@@ -189,10 +209,8 @@ def policy_paths(data):
         path = policy.get(section, 'path')
         recipe = policy.get(section, 'recipe')
         build_path = policy.get(section, 'built')
-        need(re.fullmatch(r'/[A-Za-z0-9._+/-]+', path) is not None and
-             '..' not in path.split('/') and recipe in SOURCE_DIR and
-             re.fullmatch(r'[A-Za-z0-9._+/-]+', build_path) is not None and
-             '..' not in build_path.split('/'), 'program policy row')
+        need(clean_abs_path(path) and recipe in SOURCE_DIR and
+             clean_rel_path(build_path), 'program policy row')
         target = agentic if recipe == 'agentic' else standard
         need(path not in standard and path not in agentic, 'duplicate program policy path')
         build_name = build_path.rsplit('/', 1)[-1]
@@ -222,122 +240,217 @@ def inventory_licenses():
                 interface=row('| The interface headers of the services:', r'(Apache-[0-9.]+),'))
 
 
+def installed_program_path(path, installed_path_by_build):
+    if path.startswith('/'):
+        return path
+    return installed_path_by_build.get(path.rsplit('/', 1)[-1]) or STAGED_INSTALLED.get(path)
+
+
+def short_path(path):
+    return path if len(path) <= MAX_PATH_DISPLAY else path[:MAX_PATH_DISPLAY - 3] + '...'
+
+
+def image_tree_for(root_tree, boot_tree, installed_path):
+    rel = installed_path.lstrip('/')
+    if boot_tree is not root_tree and (rel == 'boot' or rel.startswith('boot/')):
+        return boot_tree, rel, rel.removeprefix('boot/')
+    return root_tree, rel, rel
+
+
+def image_has(root_tree, boot_tree, installed_path):
+    tree, rel, _ = image_tree_for(root_tree, boot_tree, installed_path)
+    return rel in tree.files
+
+
+def describe_unavailable(system, rel):
+    parts = [part for part in rel.split('/') if part]
+    if not parts:
+        return 'not a regular file'
+    number, kind = 2, stat.S_IFDIR
+    for index, name in enumerate(parts):
+        for child, child_kind, entry in system.entries(system.inode(number)):
+            if entry == name:
+                number, kind = child, child_kind
+                break
+        else:
+            return 'missing'
+        if index < len(parts) - 1:
+            if kind == stat.S_IFLNK:
+                return 'symlink in path'
+            if kind != stat.S_IFDIR:
+                return 'non-directory in path'
+        else:
+            if kind == stat.S_IFLNK:
+                return 'symlink'
+            if kind == stat.S_IFDIR:
+                return 'directory'
+            if kind != stat.S_IFREG:
+                return 'not a regular file'
+    return 'unavailable'
+
+
+def verify_image_programs(root_tree, boot_tree, programs, installed_path_by_build):
+    issues = []
+    actual_digests = {}
+    for record_path, expected_digest in sorted(programs.items()):
+        installed_path = installed_program_path(record_path, installed_path_by_build)
+        if installed_path is None:
+            issues.append(f'no known installed path for staged program {short_path(record_path)}')
+            continue
+        label = (short_path(installed_path) if record_path == installed_path else
+                 f'{short_path(installed_path)} (staged {short_path(record_path)})')
+        target_tree, rel, fs_rel = image_tree_for(root_tree, boot_tree, installed_path)
+        if rel not in target_tree.files:
+            reason = describe_unavailable(target_tree.system, fs_rel)
+            issues.append(f'{label}: {reason}')
+            continue
+        inode = target_tree.files[rel]
+        if inode.size > PROGRAM_LIMIT:
+            issues.append(f'{label}: exceeds {PROGRAM_LIMIT}-byte limit ({inode.size} bytes)')
+            continue
+        actual = actual_digests.get(installed_path)
+        if actual is None:
+            actual = hashlib.sha256(target_tree.read(rel, PROGRAM_LIMIT)).hexdigest()
+            actual_digests[installed_path] = actual
+        if actual != expected_digest:
+            issues.append(f'{label}: SHA-256 mismatch (recorded {expected_digest}, actual {actual})')
+    if issues:
+        shown = '; '.join(issues[:MAX_DIAGNOSTICS])
+        extra = f'; (+{len(issues) - MAX_DIAGNOSTICS} more)' if len(issues) > MAX_DIAGNOSTICS else ''
+        raise Refusal(f'image program verification failed: {shown}{extra}')
+
+
+@contextlib.contextmanager
 def image_inputs(image):
     """Read the root and boot partitions as image/packages/check.py does."""
     spec = importlib.util.spec_from_file_location('way_package_check', ROOT / 'image/packages/check.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     reader = module.load_reader()
-    scratch = reader.scratch_dir()
-    info = json.loads(subprocess.check_output(
-        ['qemu-img', 'info', '--output=json', str(image)], timeout=30))
-    need(info.get('format') == 'qcow2' and not info.get('backing-filename'),
-         'image must be standalone qcow2')
-    partitions, _ = module.gpt(reader, image, scratch, info['virtual-size'])
-    roots = [(start, length) for kind, _, _, start, length in partitions
-             if kind == module.reproducible.ROOT_TYPE]
-    boots = [(start, length) for kind, _, _, start, length in partitions
-             if kind == module.reproducible.BOOT_TYPE]
-    need(len(roots) == 1 and len(boots) <= 1,
-         'one image root and at most one boot partition required')
-    with tempfile.TemporaryDirectory(prefix='way-sbom-', dir=scratch) as folder:
-        root_partition = Path(folder) / 'root'
-        reader.ext4_partition(image, scratch, *roots[0], root_partition, [0])
-        tree = module.Tree(root_partition)
-        if boots:
-            boot_partition = Path(folder) / 'boot'
-            reader.ext4_partition(image, scratch, *boots[0], boot_partition, [0])
-            boot_tree = module.Tree(boot_partition, 'boot/')
-        else:
-            boot_tree = tree
-        for name in INPUTS:
-            need(name in tree.files and tree.files[name].size <= LIMIT,
-                 f'image metadata absent or oversized: {name}')
-        data = {name: tree.read(name, LIMIT) for name in INPUTS}
-        fields = manifest(data['etc/way/image-manifest'])
-        release = fields['kernel_release']
-        boot = f'boot/vmlinuz-{release}'
-        modules = f'usr/lib/modules/{release}/'
-        need(boot in boot_tree.files and
-             hashlib.sha256(boot_tree.read(boot)).hexdigest() ==
-             manifest_digest(data['etc/way/image-manifest'], 'kernel/bzImage'),
-             'image kernel differs from manifest')
-        need(any(path.startswith(modules) for path in tree.files),
-             'image kernel modules directory absent')
-        return data, set(tree.files) | set(boot_tree.files)
+    try:
+        scratch = reader.scratch_dir()
+        info = json.loads(subprocess.check_output(
+            ['qemu-img', 'info', '--output=json', str(image)], timeout=30))
+        need(info.get('format') == 'qcow2' and not info.get('backing-filename'),
+             'image must be standalone qcow2')
+        partitions, _ = module.gpt(reader, image, scratch, info['virtual-size'])
+        roots = [(start, length) for kind, _, _, start, length in partitions
+                 if kind == module.reproducible.ROOT_TYPE]
+        boots = [(start, length) for kind, _, _, start, length in partitions
+                 if kind == module.reproducible.BOOT_TYPE]
+        need(len(roots) == 1 and len(boots) <= 1,
+             'one image root and at most one boot partition required')
+        with tempfile.TemporaryDirectory(prefix='way-sbom-', dir=scratch) as folder:
+            tree = None
+            boot_tree = None
+            try:
+                root_partition = Path(folder) / 'root'
+                reader.ext4_partition(image, scratch, *roots[0], root_partition, [0])
+                tree = module.Tree(root_partition)
+                if boots:
+                    boot_partition = Path(folder) / 'boot'
+                    reader.ext4_partition(image, scratch, *boots[0], boot_partition, [0])
+                    boot_tree = module.Tree(boot_partition, 'boot/')
+                else:
+                    boot_tree = tree
+                for name in INPUTS:
+                    need(name in tree.files and tree.files[name].size <= LIMIT,
+                         f'image metadata absent or oversized: {name}')
+                data = {name: tree.read(name, LIMIT) for name in INPUTS}
+                fields = manifest(data['etc/way/image-manifest'])
+                release = fields['kernel_release']
+                boot = f'boot/vmlinuz-{release}'
+                modules = f'usr/lib/modules/{release}/'
+                need(boot in boot_tree.files and boot_tree.files[boot].size <= PROGRAM_LIMIT and
+                     hashlib.sha256(boot_tree.read(boot, PROGRAM_LIMIT)).hexdigest() ==
+                     manifest_digest(data['etc/way/image-manifest'], 'kernel/bzImage'),
+                     'image kernel differs from manifest')
+                need(any(path.startswith(modules) for path in tree.files),
+                     'image kernel modules directory absent')
+                yield data, (tree, boot_tree)
+            finally:
+                if boot_tree is not None and boot_tree is not tree:
+                    boot_tree.system.close()
+                if tree is not None:
+                    tree.system.close()
+    except module.ext4.Unsupported as error:
+        raise Refusal(f'image filesystem unreadable: {error}') from None
+    except RuntimeError as error:
+        raise Refusal(str(error)) from None
 
 
 INPUTS = ('var/lib/dpkg/status', 'etc/way/distribution-packages',
           'etc/way/image-manifest', 'etc/way/archive-snapshot', 'etc/way/guest-built')
 
 
+@contextlib.contextmanager
 def inputs(args):
     if args.image:
-        return image_inputs(args.image)
-    return {name: read(args.metadata_dir / name) for name in INPUTS}, None
+        with image_inputs(args.image) as opened:
+            yield opened
+        return
+    yield {name: read(args.metadata_dir / name) for name in INPUTS}, None
 
 
 def components(args):
-    data, image_files = inputs(args)
-    image_manifest = manifest(data['etc/way/image-manifest'])
-    kernel_digest = manifest_digest(data['etc/way/image-manifest'], 'kernel/bzImage')
-    licenses = inventory_licenses()
-    snapshot, expected_indexes = pinned_indexes(read(args.pins, 8192))
-    need(image_manifest['archive_snapshot'] == snapshot, 'image snapshot differs from pins')
-    recorded = {}
-    for line in data['etc/way/distribution-packages'].decode('utf-8').splitlines():
-        parts = line.split('\t')
-        need(len(parts) == 2 and all(ATOM.fullmatch(x) for x in parts)
-             and parts[0] not in recorded, 'distribution package row')
-        recorded[parts[0]] = parts[1]
-    installed = {}
-    for item in stanzas(data['var/lib/dpkg/status']):
-        if item.get('Status') != 'install ok installed':
-            continue
-        name, version = item.get('Package', ''), item.get('Version', '')
-        need(ATOM.fullmatch(name) and ATOM.fullmatch(version) and
-             name not in installed and item.get('Architecture'), 'installed package stanza')
-        installed[name] = item
-    need(recorded == {name: item['Version'] for name, item in installed.items()},
-         'distribution package list differs from installed database')
-    own_versions = sealed_indexes(data['etc/way/archive-snapshot'], snapshot,
-                                  len(installed), expected_indexes)
-    need(all(name in installed and installed[name]['Version'] == version
-             for name, version in own_versions.items()), 'own package record differs from image')
-    own = set(own_versions)
-    indexed = source_index(read(args.source_index)) if args.source_index else {}
-    programs = {}
-    for line in data['etc/way/guest-built'].decode('utf-8').splitlines():
-        if not line or line.startswith('#'):
-            continue
-        match = PROGRAM.fullmatch(line)
-        need(match is not None and '..' not in match[2].split('/') and
-             match[2] not in programs, 'guest-built program row')
-        programs[match[2]] = match[1]
-    need(programs, 'guest-built programs absent')
-    standard, agentic, recipes, built = policy_paths(read(args.programs_policy, 1024 * 1024))
-    staged = staged_programs(data['etc/way/image-manifest'])
-    staged_names = {path.rsplit('/', 1)[-1] for path in staged}
-    active = standard | (agentic if set(programs) & agentic or
-                         any(built[path] in staged_names for path in agentic) or
-                         (image_files is not None and
-                          any(path.lstrip('/') in image_files for path in agentic)) else set())
-    expected_guest = {path for path in active if built[path] not in staged_names}
-    need(expected_guest <= set(programs),
-         'guest-built record lacks programs required by image policy: ' +
-         ', '.join(sorted(expected_guest - set(programs))))
-    if args.strict_policy:
-        need(set(programs) == expected_guest,
-             'guest-built programs differ from image policy')
-    if image_files is not None:
-        need(all(path.lstrip('/') in image_files for path in expected_guest),
-             'image lacks a policy program recorded as guest-built')
-        need(all(path.lstrip('/') in image_files for path in programs),
-             'image lacks a recorded guest-built program')
-    programs.update(staged)
-    recipe_by_build = {built[path]: recipes[path] for path in active}
-    installed_by_build = {built[path]: path.rsplit('/', 1)[-1] for path in active}
-    installed_path_by_build = {built[path]: path for path in active}
+    with inputs(args) as (data, image_trees):
+        image_manifest = manifest(data['etc/way/image-manifest'])
+        kernel_digest = manifest_digest(data['etc/way/image-manifest'], 'kernel/bzImage')
+        licenses = inventory_licenses()
+        snapshot, expected_indexes = pinned_indexes(read(args.pins, 8192))
+        need(image_manifest['archive_snapshot'] == snapshot, 'image snapshot differs from pins')
+        recorded = {}
+        for line in data['etc/way/distribution-packages'].decode('utf-8').splitlines():
+            parts = line.split('\t')
+            need(len(parts) == 2 and all(ATOM.fullmatch(x) for x in parts)
+                 and parts[0] not in recorded, 'distribution package row')
+            recorded[parts[0]] = parts[1]
+        installed = {}
+        for item in stanzas(data['var/lib/dpkg/status']):
+            if item.get('Status') != 'install ok installed':
+                continue
+            name, version = item.get('Package', ''), item.get('Version', '')
+            need(ATOM.fullmatch(name) and ATOM.fullmatch(version) and
+                 name not in installed and item.get('Architecture'), 'installed package stanza')
+            installed[name] = item
+        need(recorded == {name: item['Version'] for name, item in installed.items()},
+             'distribution package list differs from installed database')
+        own_versions = sealed_indexes(data['etc/way/archive-snapshot'], snapshot,
+                                      len(installed), expected_indexes)
+        need(all(name in installed and installed[name]['Version'] == version
+                 for name, version in own_versions.items()), 'own package record differs from image')
+        own = set(own_versions)
+        indexed = source_index(read(args.source_index)) if args.source_index else {}
+        programs = {}
+        for line in data['etc/way/guest-built'].decode('utf-8').splitlines():
+            if not line or line.startswith('#'):
+                continue
+            match = PROGRAM.fullmatch(line)
+            need(match is not None and clean_abs_path(match[2]) and
+                 match[2] not in programs, 'guest-built program row')
+            programs[match[2]] = match[1]
+        need(programs, 'guest-built programs absent')
+        standard, agentic, recipes, built = policy_paths(read(args.programs_policy, 1024 * 1024))
+        staged = staged_programs(data['etc/way/image-manifest'])
+        staged_names = {path.rsplit('/', 1)[-1] for path in staged}
+        active = standard | (agentic if set(programs) & agentic or
+                             any(built[path] in staged_names for path in agentic) or
+                             (image_trees is not None and
+                              (any(image_has(*image_trees, path) for path in agentic) or
+                               image_has(*image_trees, '/etc/way/agentic-manifest'))) else set())
+        expected_guest = {path for path in active if built[path] not in staged_names}
+        need(expected_guest <= set(programs),
+             'guest-built record lacks programs required by image policy: ' +
+             ', '.join(sorted(expected_guest - set(programs))))
+        if args.strict_policy:
+            need(set(programs) == expected_guest,
+                 'guest-built programs differ from image policy')
+        programs.update(staged)
+        recipe_by_build = {built[path]: recipes[path] for path in active}
+        installed_by_build = {built[path]: path.rsplit('/', 1)[-1] for path in active}
+        installed_path_by_build = {built[path]: path for path in active}
+        if image_trees is not None:
+            verify_image_programs(*image_trees, programs, installed_path_by_build)
     packages = []
     for name, item in sorted(installed.items()):
         source, source_version = source_pair(item)
@@ -366,16 +479,22 @@ def components(args):
                                                'LICENSES/other/LicenseRef-waylinux-brand-proposed')
     for path, digest in sorted(programs.items()):
         build_name = path.rsplit('/', 1)[-1]
-        name = installed_by_build.get(build_name, build_name) if not path.startswith('/') else build_name
-        if path.startswith('bin/'):
-            source_dir = ('services/tools/' if build_name == 'way-agent-run' else
-                          'tests/way-audit/verify/' if build_name == 'way-audit-verify' else
-                          'image/' if build_name == 'way-ai-setup-client' else
-                          SOURCE_DIR.get(recipe_by_build.get(build_name), ''))
-        elif path == 'prompt/pam_way_rights.so':
-            source_dir = 'desktop/prompt/'
-        else:
+        installed_path = installed_program_path(path, installed_path_by_build)
+        if path.startswith('/'):
+            name = build_name
             source_dir = SOURCE_DIR.get(recipes.get(path), '')
+        else:
+            name = installed_by_build.get(build_name, build_name)
+            if path.startswith('bin/'):
+                source_dir = ('services/tools/' if build_name == 'way-agent-run' else
+                              'tests/way-audit/verify/' if build_name == 'way-audit-verify' else
+                              'image/' if build_name == 'way-ai-setup-client' else
+                              'desktop/' if build_name == 'way-desktop-presenter' else
+                              SOURCE_DIR.get(recipe_by_build.get(build_name), ''))
+            elif path == 'prompt/pam_way_rights.so':
+                source_dir = 'desktop/prompt/'
+            else:
+                source_dir = ''
         packages.append(dict(SPDXID=f'SPDXRef-Program-{len(packages)+1}',
                              name=name, versionInfo=image_manifest['outer_commit'],
                              filesAnalyzed=False, downloadLocation='NOASSERTION',
@@ -384,8 +503,8 @@ def components(args):
                              checksums=[dict(algorithm='SHA256', checksumValue=digest)],
                              sourceInfo=f'Project source sources-project.tar.zst:project/{source_dir}; '
                                         f'notice NOTICE; docs/LICENSING.md; image program {path}' +
-                                        (f'; installed path {installed_path_by_build[build_name]}'
-                                         if build_name in installed_path_by_build else '')))
+                                        (f'; installed path {installed_path}'
+                                         if installed_path else '')))
         if name in ('wayllm-broker', 'way-askd', 'ai'):
             packages[-1]['licenseComments'] = (
                 f'Includes {licenses["interface"]} interface header services/broker/protocol.h; '

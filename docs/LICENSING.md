@@ -49,26 +49,42 @@ The copies below were taken without network access and are unmodified. SHA-256 i
 The offline image SBOM tool is `tools/sbom.py`. It writes SPDX 2.3 JSON from the image's
 `var/lib/dpkg/status`, `etc/way/distribution-packages`, `etc/way/image-manifest`,
 `etc/way/archive-snapshot`, and `etc/way/guest-built`. Staged project programs named
-by the image manifest and programs recorded as built in the guest are both included;
-the policy's `built` and `path` fields identify a staged program's installed name
-and location, including same-named programs installed at distinct paths.
+by the image manifest and programs recorded as built in the guest are both included.
+Guest-built entries resolve to their exact absolute installed path, including
+same-named programs installed at distinct paths such as `/usr/lib/way-image/way-ai-setup`
+and `/usr/local/bin/way-ai-setup`. Staged manifest entries resolve through the policy's
+`built` and `path` fields and the build recipes' documented installed locations
+(`bin/way-agent-run` at `/usr/lib/way-w1/way-agent-run`, `prompt/pam_way_rights.so` at
+`/usr/lib/security/pam_way_rights.so`, and historical `bin/way-desktop-presenter` at
+`/usr/lib/way-w1/way-desktop-presenter`).
 The kernel is a separate `linux` package, with the manifest's `kernel/bzImage` digest,
 release, source commit, and GPL-2.0-only licence. Its `/usr/lib/modules/<release>/`
 subtree is a `linux-modules` subpackage of the same release; individual module files
-and their hashes are not enumerated. In `--image` mode, the tool checks that subtree
-exists and that `/boot/vmlinuz-<release>` matches the manifest digest.
+and their hashes are not enumerated. In `--image` mode, `generate` and `verify` extract
+the root and boot partitions once without mounting, check that the modules subtree
+exists and `/boot/vmlinuz-<release>` matches the manifest digest, and hash every
+represented guest-built and staged project program at its installed regular-file path
+(up to 256 MiB per file, without following symlinks). Missing, symlink, oversized,
+unmapped staged, or mismatched-SHA-256 programs are refused with a bounded diagnostic
+on both default and `--strict-policy` runs.
 The separate `kernel/bpf/sched/` scheduler experiment is not a preview component:
 the image build stages no scheduler binary from that path.
 The document DESCRIBES one preview-image package, which CONTAINS every component;
 the kernel package also CONTAINS the modules subpackage. The image package includes
 the qcow2 SHA-256 when `--image` is used. The namespace hashes the inventory, so
 changing only `SOURCE_DATE_EPOCH` changes only `creationInfo.created`.
+For inventories created before the installed-path correction, use the original tool
+revision to reproduce the historical checksum. Generate a fresh inventory to verify
+the corrected paths with the current tool.
 `--metadata-dir` names an
-extracted root with those paths; `--image`
+extracted root with those five metadata files and does not read installed program
+binaries; `--image`
 reads an existing standalone qcow2 through the image checker's read-only disk reader.
 The manifest's staged build names and `image/programs.policy` establish which
 policy programs must appear in `guest-built`, even on the default path. Agentic
-programs are required when their rows appear in the image records. `--strict-policy`
+programs are required when their rows appear in the image records or, in `--image`
+mode, when agentic program files or `/etc/way/agentic-manifest` are present on disk.
+`--strict-policy`
 also refuses guest-built paths outside that expected set. Historical previews can
 be inventoried when this policy still describes their shipped program set.
 Pass `--source-index` with a source bundle's `SOURCES-INDEX.tsv` to include exact Debian

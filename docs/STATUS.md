@@ -414,6 +414,29 @@ checks remain distinct from a downloaded signed preview or first independent
 external reader, and independent-host builds and release signing remain open.
 [Standard pair source](https://github.com/NextTokens/Way-OS/tree/a1d404fecbb520b85f978caf8684b5492af3e2c0)
 
+In offline release-tooling verification against this same immutable
+`1,814,102,016`-byte standard BIOS/GRUB disk (`a1d404fe`, commit epoch
+`1796604043`), `tools/sbom.py --image` (`generate` and `verify`, default and
+`--strict-policy`) was strengthened to read the ext4 partitions once and check
+the actual installed SHA-256 of every represented guest-built and staged project
+program (including `/usr/lib/way-w1/way-agent-run`,
+`/usr/lib/security/pam_way_rights.so`, same-named programs at distinct paths,
+and agentic paths), refusing missing, symlink, oversized, unmapped, or
+mismatched programs with a bounded diagnostic. The fix also corrected
+`sourceInfo` installed-path reporting for guest-built
+`/usr/local/bin/way-ai-setup` and staged `bin/way-agent-run`. Under
+`--strict-policy` with pinned `tests/way-sources/pins/SOURCES-INDEX.tsv`, the
+corrected tool deterministically generated and verified the 837-package,
+838-relationship SPDX 2.3 inventory (`618,058` bytes, SHA-256
+`f2493c8f73a85011b59294574f816fb09d38925880a80d6e64725c9acd38e887`), and the
+disk-only run without `--source-index` passed at `435,200` bytes (SHA-256
+`7314f36100230c7dfd93167fcd81e9b5bdf7ea152f3c184629558a5eb5f21cca`). Direct
+stopped-disk reconciliation matched all 21 guest-built programs,
+`/usr/lib/way-w1/way-agent-run`, all 812 installed package versions and
+copyright files, 26 common licences, and 549 single-group BIOS Debian source
+pairs across 1,741 local pool files. This check covers the unsigned engineering disk.
+A signed preview packet and matching signed source bundle remain open for `a1d404fe`.
+
 The source companion tools now support `form split` preview packages alongside
 standalone `form qcow2` packages. `tools/check-sources.py` parses `WAYPREVIEW01`
 strictly, checks every split part in exact order for size and SHA-256, streams

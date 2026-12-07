@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -94,30 +95,38 @@ class SbomTest(unittest.TestCase):
             cmd.append('--strict-policy')
         return subprocess.run(cmd, capture_output=True, text=True)
 
-    def split_boot_image(self):
-        kernel = b'boot partition kernel\n'
-        manifest = self.metadata / 'etc/way/image-manifest'
-        manifest.write_text(manifest.read_text().replace(
-            HASH + '  kernel/bzImage',
-            hashlib.sha256(kernel).hexdigest() + '  kernel/bzImage'))
-        root = self.root / 'image-root'
-        boot = self.root / 'image-boot'
+    def make_qcow2(self, name, root_files, boot_files, symlinks=(), sparse_files=()):
+        work = self.root / name
+        root = work / 'image-root'
+        boot = work / 'image-boot'
         for path in self.metadata.rglob('*'):
             if path.is_file():
                 target = root / path.relative_to(self.metadata)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(path.read_bytes())
-        for name, data in {'boot/vmlinuz-7.3.4-way+': b'stale root kernel\n',
-                           'usr/lib/modules/7.3.4-way+/modules.dep': b'',
-                           'opt/way-ask/bin/wayllm-broker': b'program\n'}.items():
-            target = root / name
+        for rel, data in root_files.items():
+            target = root / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
-        boot.mkdir()
-        (boot / 'vmlinuz-7.3.4-way+').write_bytes(kernel)
-        root_fs = self.root / 'root.ext4'
-        boot_fs = self.root / 'boot.ext4'
-        raw = self.root / 'image.raw'
+        for rel, size in sparse_files:
+            target = root / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open('wb') as stream:
+                stream.truncate(size)
+        for rel, link_target in symlinks:
+            target = root / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists() or target.is_symlink():
+                target.unlink()
+            target.symlink_to(link_target)
+        boot.mkdir(parents=True, exist_ok=True)
+        for rel, data in boot_files.items():
+            target = boot / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        root_fs = work / 'root.ext4'
+        boot_fs = work / 'boot.ext4'
+        raw = work / 'image.raw'
         for path, size, tree in ((root_fs, 32, root), (boot_fs, 8, boot)):
             with path.open('wb') as stream:
                 stream.truncate(size * 1024 * 1024)
@@ -133,16 +142,466 @@ class SbomTest(unittest.TestCase):
         for path, offset in ((root_fs, '1'), (boot_fs, '33')):
             subprocess.run(['dd', 'if=' + str(path), 'of=' + str(raw), 'bs=1M',
                             'seek=' + offset, 'conv=notrunc', 'status=none'], check=True)
-        image = self.root / 'split-boot.qcow2'
+        image = work / 'disk.qcow2'
         subprocess.run(['qemu-img', 'convert', '-f', 'raw', '-O', 'qcow2',
                         str(raw), str(image)], check=True, capture_output=True)
+        for temp_path in (root_fs, boot_fs, raw):
+            temp_path.unlink()
+        shutil.rmtree(root)
+        shutil.rmtree(boot)
         return image
+
+    def split_boot_image(self, name='split-boot', overrides=None, omit=(),
+                         symlinks=(), sparse_files=()):
+        kernel = b'boot partition kernel\n'
+        broker = b'program\n'
+        wayagent = b'staged wayagent\n'
+        agent_run = b'#!/bin/sh\necho run\n'
+        manifest_text = (self.metadata / 'etc/way/image-manifest').read_text()
+        manifest_text = (manifest_text
+                         .replace(HASH + '  kernel/bzImage',
+                                  hashlib.sha256(kernel).hexdigest() + '  kernel/bzImage')
+                         .replace(HASH + '  bin/wayagent',
+                                  hashlib.sha256(wayagent).hexdigest() + '  bin/wayagent')
+                         .replace(HASH + '  bin/way-agent-run',
+                                  hashlib.sha256(agent_run).hexdigest() + '  bin/way-agent-run'))
+        self.put('etc/way/image-manifest', manifest_text)
+        guest_text = (self.metadata / 'etc/way/guest-built').read_text().replace(
+            HASH + '  /opt/way-ask/bin/wayllm-broker',
+            hashlib.sha256(broker).hexdigest() + '  /opt/way-ask/bin/wayllm-broker')
+        self.put('etc/way/guest-built', guest_text)
+        root_files = {
+            'boot/vmlinuz-7.3.4-way+': b'stale root kernel\n',
+            'usr/lib/modules/7.3.4-way+/modules.dep': b'',
+            'opt/way-ask/bin/wayllm-broker': broker,
+            'usr/lib/way-w1/wayagent': wayagent,
+            'usr/lib/way-w1/way-agent-run': agent_run,
+        }
+        if overrides:
+            root_files.update(overrides)
+        for rel in omit:
+            root_files.pop(rel, None)
+        return self.make_qcow2(name, root_files, {'vmlinuz-7.3.4-way+': kernel},
+                               symlinks=symlinks, sparse_files=sparse_files)
 
     def test_image_kernel_comes_from_boot_partition(self):
         image = self.split_boot_image()
-        result = self.run_tool('generate', image=image)
+        scratch = Path(os.environ.get('TMPDIR', ROOT / 'local/tmp/way-reprobuild-check'))
+        before = set(scratch.glob('way-sbom-*')) if scratch.is_dir() else set()
+        for strict in (False, True):
+            result = self.run_tool('generate', strict=strict, image=image)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.run_tool('verify', strict=strict, image=image).returncode, 0)
+        after = set(scratch.glob('way-sbom-*')) if scratch.is_dir() else set()
+        self.assertEqual(before, after)
+        doc = json.loads(self.output.read_bytes())
+        agent_run = next(p for p in doc['packages'] if p['name'] == 'way-agent-run')
+        self.assertIn('installed path /usr/lib/way-w1/way-agent-run', agent_run['sourceInfo'])
+
+    def test_image_extracts_each_partition_once(self):
+        image = self.split_boot_image('single-extract')
+        probe = (
+            'import importlib.util, json, pathlib, sys\n'
+            'tool, check_path, image, index, pins, policy, out = map(pathlib.Path, sys.argv[1:])\n'
+            's_spec = importlib.util.spec_from_file_location("way_sbom_probe", tool)\n'
+            'sbom_mod = importlib.util.module_from_spec(s_spec)\n'
+            's_spec.loader.exec_module(sbom_mod)\n'
+            'c_spec = importlib.util.spec_from_file_location("way_pkg_probe", check_path)\n'
+            'check_mod = importlib.util.module_from_spec(c_spec)\n'
+            'c_spec.loader.exec_module(check_mod)\n'
+            'reader = check_mod.load_reader()\n'
+            'calls = []\n'
+            'orig_ext4 = reader.ext4_partition\n'
+            'def counting(*a, **kw):\n'
+            '    calls.append([a[4].name, a[5][0]])\n'
+            '    return orig_ext4(*a, **kw)\n'
+            'reader.ext4_partition = counting\n'
+            'check_mod.load_reader = lambda: reader\n'
+            'orig_spec = sbom_mod.importlib.util.spec_from_file_location\n'
+            'orig_mod = sbom_mod.importlib.util.module_from_spec\n'
+            'class _L:\n'
+            '    def exec_module(self, m): pass\n'
+            'class _S:\n'
+            '    loader = _L()\n'
+            'sbom_mod.importlib.util.spec_from_file_location = lambda n, l: _S() if n == "way_package_check" else orig_spec(n, l)\n'
+            'sbom_mod.importlib.util.module_from_spec = lambda sp: check_mod if isinstance(sp, _S) else orig_mod(sp)\n'
+            'args = type("Args", (), dict(image=image, metadata_dir=None, source_index=index,\n'
+            '    pins=pins, programs_policy=policy, strict_policy=True, epoch=1795910400, output=out))()\n'
+            'assert sbom_mod.encoded(args)\n'
+            'print(json.dumps(calls))\n'
+        )
+        result = subprocess.run(
+            [sys.executable, '-I', '-B', '-c', probe,
+             str(TOOL), str(ROOT / 'image/packages/check.py'), str(image),
+             str(self.index), str(ROOT / 'tools/instance/debian/archive-pins'),
+             str(self.policy), str(self.output)],
+            capture_output=True, text=True, check=False,
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.run_tool('verify', image=image).returncode, 0)
+        self.assertEqual(json.loads(result.stdout), [['root', 0], ['boot', 0]])
+
+    def test_image_stale_guest_built_program_refuses(self):
+        valid = self.split_boot_image('valid-broker')
+        self.assertEqual(self.run_tool('generate', strict=True, image=valid).returncode, 0)
+        rebuilt = b'rebuilt broker bytes\n'
+        stale = self.split_boot_image('stale-broker',
+                                      overrides={'opt/way-ask/bin/wayllm-broker': rebuilt})
+        for strict in (False, True):
+            for command in ('generate', 'verify'):
+                result = self.run_tool(command, strict=strict, image=stale)
+                self.assertNotEqual(result.returncode, 0, (strict, command))
+                self.assertIn('/opt/way-ask/bin/wayllm-broker', result.stderr)
+                self.assertIn('SHA-256 mismatch', result.stderr)
+                self.assertIn(hashlib.sha256(rebuilt).hexdigest(), result.stderr)
+
+    def test_image_stale_staged_programs_refuse(self):
+        valid = self.split_boot_image('valid-staged')
+        self.assertEqual(self.run_tool('generate', strict=True, image=valid).returncode, 0)
+        for name, rel, expected_label in (
+            ('stale-agent-run', 'usr/lib/way-w1/way-agent-run', 'staged bin/way-agent-run'),
+            ('stale-wayagent', 'usr/lib/way-w1/wayagent', 'staged bin/wayagent'),
+        ):
+            stale = self.split_boot_image(name, overrides={rel: b'rebuilt staged bytes\n'})
+            for strict in (False, True):
+                for command in ('generate', 'verify'):
+                    result = self.run_tool(command, strict=strict, image=stale)
+                    self.assertNotEqual(result.returncode, 0, (name, strict, command))
+                    self.assertIn('/' + rel, result.stderr)
+                    self.assertIn(expected_label, result.stderr)
+                    self.assertIn('SHA-256 mismatch', result.stderr)
+
+    def test_image_missing_guest_and_staged_programs_refuse(self):
+        valid = self.split_boot_image('valid-missing-base')
+        self.assertEqual(self.run_tool('generate', strict=True, image=valid).returncode, 0)
+        for name, rel in (
+            ('missing-broker', 'opt/way-ask/bin/wayllm-broker'),
+            ('missing-agent-run', 'usr/lib/way-w1/way-agent-run'),
+            ('missing-wayagent', 'usr/lib/way-w1/wayagent'),
+        ):
+            broken = self.split_boot_image(name, omit=(rel,))
+            for strict in (False, True):
+                for command in ('generate', 'verify'):
+                    result = self.run_tool(command, strict=strict, image=broken)
+                    self.assertNotEqual(result.returncode, 0, (name, strict, command))
+                    self.assertIn('/' + rel, result.stderr)
+                    self.assertIn('missing', result.stderr)
+
+    def test_image_symlink_oversized_and_unmapped_staged_refuse(self):
+        # Leaf symlink pointing to a file with identical bytes must still be refused.
+        agent_run = b'#!/bin/sh\necho run\n'
+        leaf_sym = self.split_boot_image(
+            'leaf-symlink',
+            overrides={'usr/lib/way-w1/real-run': agent_run},
+            omit=('usr/lib/way-w1/way-agent-run',),
+            symlinks=(('usr/lib/way-w1/way-agent-run', 'real-run'),),
+        )
+        res = self.run_tool('generate', strict=True, image=leaf_sym)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('/usr/lib/way-w1/way-agent-run', res.stderr)
+        self.assertIn('symlink', res.stderr)
+
+        # Symlink parent directory must be refused.
+        parent_sym = self.split_boot_image(
+            'parent-symlink',
+            overrides={'opt/alt-w1/wayagent': b'staged wayagent\n',
+                       'opt/alt-w1/way-agent-run': agent_run},
+            omit=('usr/lib/way-w1/wayagent', 'usr/lib/way-w1/way-agent-run'),
+            symlinks=(('usr/lib/way-w1', '/opt/alt-w1'),),
+        )
+        res = self.run_tool('generate', strict=True, image=parent_sym)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('symlink in path', res.stderr)
+
+        # Oversized sparse regular file (> 256 MiB bound) must refuse without exhausting memory.
+        oversized = self.split_boot_image(
+            'oversized-program',
+            omit=('opt/way-ask/bin/wayllm-broker',),
+            sparse_files=(('opt/way-ask/bin/wayllm-broker', 256 * 1024 * 1024 + 1),),
+        )
+        res = self.run_tool('generate', strict=True, image=oversized)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('/opt/way-ask/bin/wayllm-broker', res.stderr)
+        self.assertIn('exceeds 268435456-byte limit', res.stderr)
+
+        # Unmapped staged bin/<unknown> entry must be refused in --image mode.
+        self.put('etc/way/image-manifest',
+                 (self.metadata / 'etc/way/image-manifest').read_text()
+                 + HASH + '  bin/unmapped-helper\n')
+        unmapped = self.split_boot_image('unmapped-staged')
+        res = self.run_tool('generate', strict=False, image=unmapped)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('no known installed path for staged program bin/unmapped-helper', res.stderr)
+
+    def test_same_named_guest_built_programs_keep_distinct_paths_and_hashes(self):
+        kernel = b'boot partition kernel\n'
+        broker = b'broker bytes\n'
+        wayagent = b'staged wayagent\n'
+        agent_run = b'#!/bin/sh\necho run\n'
+        svc_bytes = b'way-ai-setup daemon bytes\n'
+        cli_bytes = b'way-ai-setup client bytes\n'
+        self.policy.write_text(
+            self.policy.read_text() +
+            '[way-ai-setup]\nrecipe = image\nbuilt = bin/way-ai-setup\n'
+            'path = /usr/lib/way-image/way-ai-setup\n'
+            '[way-ai-setup-client]\nrecipe = image\nbuilt = bin/way-ai-setup-client\n'
+            'path = /usr/local/bin/way-ai-setup\n'
+        )
+        manifest_text = (self.metadata / 'etc/way/image-manifest').read_text()
+        manifest_text = (manifest_text
+                         .replace(HASH + '  kernel/bzImage',
+                                  hashlib.sha256(kernel).hexdigest() + '  kernel/bzImage')
+                         .replace(HASH + '  bin/wayagent',
+                                  hashlib.sha256(wayagent).hexdigest() + '  bin/wayagent')
+                         .replace(HASH + '  bin/way-agent-run',
+                                  hashlib.sha256(agent_run).hexdigest() + '  bin/way-agent-run'))
+        self.put('etc/way/image-manifest', manifest_text)
+        self.put('etc/way/guest-built',
+                 '# Built in the image builder\n# tool gcc 14.2.0\n'
+                 + hashlib.sha256(broker).hexdigest() + '  /opt/way-ask/bin/wayllm-broker\n'
+                 + hashlib.sha256(svc_bytes).hexdigest() + '  /usr/lib/way-image/way-ai-setup\n'
+                 + hashlib.sha256(cli_bytes).hexdigest() + '  /usr/local/bin/way-ai-setup\n')
+
+        # --metadata-dir mode must report each distinct installed path accurately.
+        for strict in (False, True):
+            self.assertEqual(self.run_tool('generate', strict=strict).returncode, 0)
+            self.assertEqual(self.run_tool('verify', strict=strict).returncode, 0)
+        meta_doc = json.loads(self.output.read_bytes())
+        by_record = {p['sourceInfo'].split('image program ')[1].split(';')[0]: p
+                     for p in meta_doc['packages'] if p['SPDXID'].startswith('SPDXRef-Program-')}
+        self.assertIn('installed path /usr/lib/way-image/way-ai-setup',
+                      by_record['/usr/lib/way-image/way-ai-setup']['sourceInfo'])
+        self.assertIn('installed path /usr/local/bin/way-ai-setup',
+                      by_record['/usr/local/bin/way-ai-setup']['sourceInfo'])
+        self.assertNotIn('installed path /usr/lib/way-image/way-ai-setup',
+                         by_record['/usr/local/bin/way-ai-setup']['sourceInfo'])
+        self.assertEqual(by_record['/usr/lib/way-image/way-ai-setup']['checksums'][0]['checksumValue'],
+                         hashlib.sha256(svc_bytes).hexdigest())
+        self.assertEqual(by_record['/usr/local/bin/way-ai-setup']['checksums'][0]['checksumValue'],
+                         hashlib.sha256(cli_bytes).hexdigest())
+
+        # --image mode must hash each path separately and catch a stale client even when daemon matches.
+        root_files = {
+            'usr/lib/modules/7.3.4-way+/modules.dep': b'',
+            'opt/way-ask/bin/wayllm-broker': broker,
+            'usr/lib/way-w1/wayagent': wayagent,
+            'usr/lib/way-w1/way-agent-run': agent_run,
+            'usr/lib/way-image/way-ai-setup': svc_bytes,
+            'usr/local/bin/way-ai-setup': cli_bytes,
+        }
+        valid_img = self.make_qcow2('same-named-valid', root_files, {'vmlinuz-7.3.4-way+': kernel})
+        for strict in (False, True):
+            res = self.run_tool('generate', strict=strict, image=valid_img)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(self.run_tool('verify', strict=strict, image=valid_img).returncode, 0)
+
+        stale_cli_files = dict(root_files)
+        stale_cli_files['usr/local/bin/way-ai-setup'] = b'stale client bytes\n'
+        stale_img = self.make_qcow2('same-named-stale-cli', stale_cli_files,
+                                    {'vmlinuz-7.3.4-way+': kernel})
+        for strict in (False, True):
+            res = self.run_tool('generate', strict=strict, image=stale_img)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn('/usr/local/bin/way-ai-setup', res.stderr)
+            self.assertNotIn('/usr/lib/way-image/way-ai-setup', res.stderr)
+
+    def test_historical_staged_same_named_pam_and_presenter_image(self):
+        kernel = b'boot partition kernel\n'
+        broker = b'guest ask broker\n'
+        wayagent = b'staged wayagent\n'
+        agent_run = b'#!/bin/sh\necho run\n'
+        svc_bytes = b'staged daemon\n'
+        cli_bytes = b'staged client\n'
+        pam_bytes = b'staged pam module\n'
+        presenter_bytes = b'historical presenter\n'
+        self.policy.write_text(
+            self.policy.read_text() +
+            '[pam_way_rights.so]\nrecipe = prompt\nbuilt = pam/pam_way_rights.so\n'
+            'path = /usr/lib/security/pam_way_rights.so\n'
+            '[way-ai-setup]\nrecipe = image\nbuilt = bin/way-ai-setup\n'
+            'path = /usr/lib/way-image/way-ai-setup\n'
+            '[way-ai-setup-client]\nrecipe = image\nbuilt = bin/way-ai-setup-client\n'
+            'path = /usr/local/bin/way-ai-setup\n'
+        )
+        manifest_text = (self.metadata / 'etc/way/image-manifest').read_text()
+        manifest_text = (manifest_text
+                         .replace(HASH + '  kernel/bzImage',
+                                  hashlib.sha256(kernel).hexdigest() + '  kernel/bzImage')
+                         .replace(HASH + '  bin/wayagent',
+                                  hashlib.sha256(wayagent).hexdigest() + '  bin/wayagent')
+                         .replace(HASH + '  bin/way-agent-run',
+                                  hashlib.sha256(agent_run).hexdigest() + '  bin/way-agent-run')
+                         + hashlib.sha256(svc_bytes).hexdigest() + '  bin/way-ai-setup\n'
+                         + hashlib.sha256(cli_bytes).hexdigest() + '  bin/way-ai-setup-client\n'
+                         + hashlib.sha256(pam_bytes).hexdigest() + '  prompt/pam_way_rights.so\n'
+                         + hashlib.sha256(presenter_bytes).hexdigest() + '  bin/way-desktop-presenter\n')
+        self.put('etc/way/image-manifest', manifest_text)
+        self.put('etc/way/guest-built',
+                 '# Built in the image builder\n# tool gcc 14.2.0\n'
+                 + hashlib.sha256(broker).hexdigest() + '  /opt/way-ask/bin/wayllm-broker\n')
+        root_files = {
+            'usr/lib/modules/7.3.4-way+/modules.dep': b'',
+            'opt/way-ask/bin/wayllm-broker': broker,
+            'usr/lib/way-w1/wayagent': wayagent,
+            'usr/lib/way-w1/way-agent-run': agent_run,
+            'usr/lib/way-w1/way-desktop-presenter': presenter_bytes,
+            'usr/lib/way-image/way-ai-setup': svc_bytes,
+            'usr/local/bin/way-ai-setup': cli_bytes,
+            'usr/lib/security/pam_way_rights.so': pam_bytes,
+        }
+        valid_img = self.make_qcow2('hist-valid', root_files, {'vmlinuz-7.3.4-way+': kernel})
+        for strict in (False, True):
+            res = self.run_tool('generate', strict=strict, image=valid_img)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(self.run_tool('verify', strict=strict, image=valid_img).returncode, 0)
+        doc = json.loads(self.output.read_bytes())
+        by_record = {p['sourceInfo'].split('image program ')[1].split(';')[0]: p
+                     for p in doc['packages'] if p['SPDXID'].startswith('SPDXRef-Program-')}
+        self.assertIn('installed path /usr/lib/security/pam_way_rights.so',
+                      by_record['prompt/pam_way_rights.so']['sourceInfo'])
+        self.assertIn('installed path /usr/local/bin/way-ai-setup',
+                      by_record['bin/way-ai-setup-client']['sourceInfo'])
+        self.assertIn('installed path /usr/lib/way-w1/way-desktop-presenter',
+                      by_record['bin/way-desktop-presenter']['sourceInfo'])
+
+        # Stale PAM module at /usr/lib/security/pam_way_rights.so refuses.
+        stale_pam = dict(root_files)
+        stale_pam['usr/lib/security/pam_way_rights.so'] = b'rebuilt pam\n'
+        res = self.run_tool('generate', strict=True,
+                            image=self.make_qcow2('hist-stale-pam', stale_pam,
+                                                  {'vmlinuz-7.3.4-way+': kernel}))
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('/usr/lib/security/pam_way_rights.so (staged prompt/pam_way_rights.so)', res.stderr)
+
+        # PAM placed only at Debian multiarch path instead of build code's /usr/lib/security refuses.
+        wrong_pam_dir = dict(root_files)
+        del wrong_pam_dir['usr/lib/security/pam_way_rights.so']
+        wrong_pam_dir['usr/lib/x86_64-linux-gnu/security/pam_way_rights.so'] = pam_bytes
+        res = self.run_tool('generate', strict=True,
+                            image=self.make_qcow2('hist-wrong-pam-dir', wrong_pam_dir,
+                                                  {'vmlinuz-7.3.4-way+': kernel}))
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('/usr/lib/security/pam_way_rights.so (staged prompt/pam_way_rights.so): missing',
+                      res.stderr)
+
+        # Even if a minimal custom policy omits pam_way_rights.so, prompt/pam_way_rights.so still maps
+        # to /usr/lib/security/pam_way_rights.so and checks actual bytes.
+        self.policy.write_text(
+            '[wayagent]\nrecipe = w1\nbuilt = bin/wayagent\npath = /usr/lib/way-w1/wayagent\n'
+            '[wayllm-broker]\nrecipe = ask\nbuilt = product/bin/wayllm-broker\n'
+            'path = /opt/way-ask/bin/wayllm-broker\n'
+            '[way-ai-setup]\nrecipe = image\nbuilt = bin/way-ai-setup\n'
+            'path = /usr/lib/way-image/way-ai-setup\n'
+            '[way-ai-setup-client]\nrecipe = image\nbuilt = bin/way-ai-setup-client\n'
+            'path = /usr/local/bin/way-ai-setup\n'
+        )
+        self.assertEqual(self.run_tool('generate', strict=True, image=valid_img).returncode, 0)
+        res = self.run_tool('generate', strict=True,
+                            image=self.make_qcow2('hist-minimal-policy-stale-pam', stale_pam,
+                                                  {'vmlinuz-7.3.4-way+': kernel}))
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('/usr/lib/security/pam_way_rights.so (staged prompt/pam_way_rights.so)', res.stderr)
+
+    def test_image_agentic_and_non_strict_extra_and_bounded_diagnostics(self):
+        kernel = b'boot partition kernel\n'
+        broker = b'broker\n'
+        wayagent = b'wayagent\n'
+        agent_run = b'#!/bin/sh\necho run\n'
+        agentic_bin = b'way-agentic\n'
+        drain_bin = b'console-drain\n'
+        self.policy.write_text(
+            self.policy.read_text() +
+            '[way-agentic]\nrecipe = agentic\nbuilt = bin/way-agentic\n'
+            'path = /usr/lib/way-agentic/way-agentic\n'
+            '[console-drain]\nrecipe = agentic\nbuilt = bin/console-drain\n'
+            'path = /usr/lib/way-agentic/console-drain\n'
+        )
+        manifest_text = (self.metadata / 'etc/way/image-manifest').read_text()
+        manifest_text = (manifest_text
+                         .replace(HASH + '  kernel/bzImage',
+                                  hashlib.sha256(kernel).hexdigest() + '  kernel/bzImage')
+                         .replace(HASH + '  bin/wayagent',
+                                  hashlib.sha256(wayagent).hexdigest() + '  bin/wayagent')
+                         .replace(HASH + '  bin/way-agent-run',
+                                  hashlib.sha256(agent_run).hexdigest() + '  bin/way-agent-run'))
+        self.put('etc/way/image-manifest', manifest_text)
+        base_guest = (
+            '# Built in the image builder\n# tool gcc 14.2.0\n'
+            + hashlib.sha256(broker).hexdigest() + '  /opt/way-ask/bin/wayllm-broker\n'
+            + hashlib.sha256(agentic_bin).hexdigest() + '  /usr/lib/way-agentic/way-agentic\n'
+            + hashlib.sha256(drain_bin).hexdigest() + '  /usr/lib/way-agentic/console-drain\n'
+        )
+        self.put('etc/way/guest-built', base_guest)
+        root_files = {
+            'usr/lib/modules/7.3.4-way+/modules.dep': b'',
+            'etc/way/agentic-manifest': b'0' * 64 + b'  agentic/way-action\n',
+            'opt/way-ask/bin/wayllm-broker': broker,
+            'usr/lib/way-w1/wayagent': wayagent,
+            'usr/lib/way-w1/way-agent-run': agent_run,
+            'usr/lib/way-agentic/way-agentic': agentic_bin,
+            'usr/lib/way-agentic/console-drain': drain_bin,
+        }
+        valid_ag = self.make_qcow2('agentic-valid', root_files, {'vmlinuz-7.3.4-way+': kernel})
+        for strict in (False, True):
+            res = self.run_tool('generate', strict=strict, image=valid_ag)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(self.run_tool('verify', strict=strict, image=valid_ag).returncode, 0)
+
+        stale_ag = dict(root_files)
+        stale_ag['usr/lib/way-agentic/console-drain'] = b'stale drain\n'
+        res = self.run_tool('generate', strict=True,
+                            image=self.make_qcow2('agentic-stale', stale_ag,
+                                                  {'vmlinuz-7.3.4-way+': kernel}))
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('/usr/lib/way-agentic/console-drain', res.stderr)
+        self.assertIn('SHA-256 mismatch', res.stderr)
+
+        # Extra non-policy guest-built program: valid passes default / refuses strict; stale refuses default too.
+        extra_bytes = b'extra helper\n'
+        self.put('etc/way/guest-built',
+                 base_guest + hashlib.sha256(extra_bytes).hexdigest() + '  /usr/local/bin/extra-helper\n')
+        extra_ok = dict(root_files, **{'usr/local/bin/extra-helper': extra_bytes})
+        extra_img = self.make_qcow2('extra-ok', extra_ok, {'vmlinuz-7.3.4-way+': kernel})
+        self.assertEqual(self.run_tool('generate', strict=False, image=extra_img).returncode, 0)
+        self.assertNotEqual(self.run_tool('generate', strict=True, image=extra_img).returncode, 0)
+        extra_stale = dict(root_files, **{'usr/local/bin/extra-helper': b'rebuilt extra\n'})
+        res = self.run_tool('generate', strict=False,
+                            image=self.make_qcow2('extra-stale', extra_stale,
+                                                  {'vmlinuz-7.3.4-way+': kernel}))
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('/usr/local/bin/extra-helper', res.stderr)
+
+        # Agentic manifest on disk without agentic rows in guest-built must refuse.
+        self.put('etc/way/guest-built',
+                 '# Built in the image builder\n# tool gcc 14.2.0\n'
+                 + hashlib.sha256(broker).hexdigest() + '  /opt/way-ask/bin/wayllm-broker\n')
+        ag_manifest_only = {k: v for k, v in root_files.items()
+                            if not k.startswith('usr/lib/way-agentic/')}
+        res = self.run_tool('generate', strict=False,
+                            image=self.make_qcow2('agentic-manifest-only', ag_manifest_only,
+                                                  {'vmlinuz-7.3.4-way+': kernel}))
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('/usr/lib/way-agentic/way-agentic', res.stderr)
+
+        # Malformed guest-built paths (// or /./) must refuse.
+        for bad_path in ('/opt/way-ask//bin/wayllm-broker', '/opt/way-ask/./bin/wayllm-broker'):
+            self.put('etc/way/guest-built',
+                     '# Built in the image builder\n' + HASH + '  ' + bad_path + '\n')
+            res = self.run_tool('generate', strict=False)
+            self.assertNotEqual(res.returncode, 0, bad_path)
+            self.assertIn('guest-built program row', res.stderr)
+
+        # Bounded diagnostics when more than 5 programs fail verification.
+        many_guest = base_guest + ''.join(
+            f'{HASH}  /usr/local/bin/stale-{i}\n' for i in range(7))
+        self.put('etc/way/guest-built', many_guest)
+        many_files = dict(root_files)
+        for i in range(7):
+            many_files[f'usr/local/bin/stale-{i}'] = f'actual-{i}\n'.encode()
+        res = self.run_tool('generate', strict=False,
+                            image=self.make_qcow2('many-stale', many_files,
+                                                  {'vmlinuz-7.3.4-way+': kernel}))
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('(+2 more)', res.stderr)
 
     def test_determinism_and_inventory(self):
         self.assertEqual(self.run_tool('generate').returncode, 0)

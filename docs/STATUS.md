@@ -452,7 +452,7 @@ virtio keyboard on the `1280x800` setup screen, the check created the owner and
 a disposable second local account (AI enabled, agents disabled), selected the
 second account at the branded two-user GDM greeter, and completed the ordinary
 administrator-enforced first-login password-change prompts (`Current password`,
-`New password`, `Retype new password`) with a documented replacement password.
+`New password`, `Retype new password`) with a replacement password.
 The second account entered an authenticated Wayland GNOME session (loopback
 only, zero providers, offline `ai` exit 3), logged out cleanly to GDM, signed
 back in with the replacement password to a second distinct authenticated
@@ -467,6 +467,35 @@ SHA-256. Provider setup, second-account trusted-attention or consent-card
 flows, Secure Boot, physical hardware, and external guide-only acceptance from
 a downloadable signed preview remain open.
 [Standard pair source](https://github.com/NextTokens/Way-OS/tree/a1d404fecbb520b85f978caf8684b5492af3e2c0) · [First-use guide](preview-guide.md)
+
+On December 7, 2026, offline installation-media provenance verification was
+added in `tools/verify-debian-installer.py` (reusing
+`tools/instance/debian/keyring.py`, `tools/check-sources.py`, and `sqv`/`gpgv`,
+tested by `tests/way-tools/debian_installer_verify_test.py` across 21 offline
+unit and ISO-9660 cases plus 7 fail-closed official negative controls). Against
+the repository's pinned `debian/trixie` 13.7 archive `InRelease`
+(`0584fba32e13e0ab8285fb16c27adea1ec03a73669c18702821094fd6ca86675`) and
+`main/binary-all/Packages.xz`, the verifier authenticated `debian-keyring`
+`2025.07.26` (`b201fc51...`) and `debian-role-keys.pgp` (`f8d80199...`),
+isolated the Debian CD signing key
+(`DF9B9C49EAA9298432589D76DA87E80D6294BE9B`, 525-byte RSA-4096 primary
+public-key packet body SHA-256 `0382a83c...`, cross-checked across pinned
+`debian-keyring`, `salsa.debian.org`, and `www.debian.org/CD/verify`), verified
+detached signatures on official Debian 13.7.0 `SHA512SUMS` (`5ecd51ef...`) and
+`SHA256SUMS` (`de6d320c...`) alongside archive-signed
+`main/installer-amd64/20250803+deb13u7/images/SHA256SUMS` (`80,699` bytes,
+`640` entries, `31a1a4fc...`), and verified the complete `792,723,456`-byte
+official `debian-13.7.0-amd64-netinst.iso` (SHA-512 `ef04d027...`, SHA-256
+`a7ef94ac2fb9a7fec454552abd629b7cc9d5155c886165a45649f5ce6167e355`, ISO-9660
+volume ID `Debian 13.7.0 amd64 n`, `387,072` blocks of `2,048` bytes). Both
+full `--iso` and `--metadata-only` modes passed offline, with `--metadata-only`
+explicitly recording `iso_bytes_verified=false` and both modes recording
+`builder_root_installed_and_verified=false`. This increment covers offline
+media verification only, keeping the default Debian cloud engineering builder
+intact per Decision 17. Native installation of a clean builder disk from the
+verified signed ISO and a subsequent fresh-root WayLinux image build remain
+open.
+[Instance and media verification](interfaces/way-instance.md)
 
 In offline release-tooling verification against this same immutable
 `1,814,102,016`-byte standard BIOS/GRUB disk (`a1d404fe`, commit epoch

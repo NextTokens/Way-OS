@@ -348,6 +348,97 @@ the signed indexes), leaving only the generated files to review. Dated builds st
 site from 20250806 (41 builds on 2026-11-19); the fetched copy is kept under
 `local/downloads/instance-debian-<serial>/` all the same.
 
+**Signed installer media verification.** The default Debian cloud engineering builder
+(`tools/instance/debian/image.env`, `fetch-image.sh`, `prepare.sh`) remains unchanged for
+development builds (`docs/DECISIONS.md`, Decision 17). For signed installation media provenance,
+`tools/verify-debian-installer.py` provides an opt-in, offline, fail-closed, read-only verifier for
+pinned Debian 13 (`trixie`) installer media. It reuses `tools/instance/debian/keyring.py`,
+`tools/check-sources.py`, and system `sqv` or `gpgv` across four separated stages:
+
+1. `keyring_and_signer_trust`: isolates the single pinned OpenPGP certificate from an external
+   Debian keyring through `tools/instance/debian/keyring.py`, checks its fingerprint, primary
+   public-key packet body SHA-256, and User ID against an explicit JSON pin file, and optionally
+   verifies the local pinned Debian archive trust chain (`image.env`, `archive-pins`, signed
+   `InRelease`, `Packages.xz`, `debian-keyring`, and archive installer `SHA256SUMS`).
+2. `signed_checksums`: checks detached OpenPGP signature(s) on `SHA512SUMS` (and optional
+   `SHA256SUMS`) against that isolated single-key keyring alone, refusing weak signature hashes
+   and malformed checksum grammar.
+3. `release_media_selection`: enforces Debian 13 (`trixie`) release, architecture, media type,
+   canonical filename `debian-<version>-<arch>-<media>.iso`, and exact agreement with the pinned
+   digests.
+4. `iso_bytes_validation`: requires either `--iso <path>` or `--metadata-only` (omitting both
+   exits with status 2).
+
+Offline full-ISO verification hashes the ISO stream read-only (SHA-512 and SHA-256 when provided
+or pinned), checks the pinned byte size, and validates the ISO-9660 Primary Volume Descriptor
+(`CD001`, sector 16, volume identifier, volume space size, logical block size 2048, and Volume
+Descriptor Set Terminator) without mounting or booting:
+
+```sh
+python3 -I -B tools/verify-debian-installer.py \
+  --pin debian-13.7.0-amd64-netinst.pin.json \
+  --keyring debian-role-keys.pgp \
+  --checksums SHA512SUMS --signature SHA512SUMS.sign \
+  --checksums-sha256 SHA256SUMS --signature-sha256 SHA256SUMS.sign \
+  --iso debian-13.7.0-amd64-netinst.iso \
+  --json-out receipt.json
+```
+
+Pass `--archive-inrelease`, `--archive-keyring-src`, `--archive-packages-xz`,
+`--archive-installer-sha256sums`, `--archive-pins tools/instance/debian/archive-pins`, and
+`--image-env tools/instance/debian/image.env` to bind verification to the local pinned Debian
+archive trust chain offline. Replace `--iso <path>` with `--metadata-only` to check stages 1 to 3
+without an ISO file on disk:
+
+```sh
+python3 -I -B tools/verify-debian-installer.py \
+  --pin debian-13.7.0-amd64-netinst.pin.json \
+  --keyring debian-role-keys.pgp \
+  --checksums SHA512SUMS --signature SHA512SUMS.sign \
+  --metadata-only --json-out receipt.json
+```
+
+**Limits of `--metadata-only` and verifier scope.** Passing `--metadata-only` verifies signer
+isolation, detached checksum signatures, and release/media digest selection only. It records
+`stages.iso_bytes_validation.status = "NOT_VERIFIED_METADATA_ONLY"` and
+`provenance_claims.iso_bytes_verified = false`. It does not read, hash, or validate any `.iso`
+file bytes and does not authenticate downloaded media. In both modes, the tool never downloads
+files, mounts images, boots virtual machines, or installs a builder disk, and always records
+`provenance_claims.builder_root_installed_and_verified = false`.
+
+**Pinned Debian 13.7.0 `amd64` `netinst` media.** Against this repository's pinned `debian/trixie`
+13.7 archive snapshot (`20261118T000000Z`, import `20261117T203056Z`, `InRelease` SHA-256
+`0584fba32e13e0ab8285fb16c27adea1ec03a73669c18702821094fd6ca86675`), independent verification
+established the following pinned Debian 13.7.0 installation media:
+
+- **CD signing key:** Debian CD signing key, fingerprint
+  `DF9B9C49EAA9298432589D76DA87E80D6294BE9B`, 525-byte RSA-4096 primary public-key packet body
+  SHA-256 `0382a83c601d4af7ee9c4b6f8c80e6d6c858ba2df0e1f001ea49f9a0573b2876`. Grounded through
+  `main/binary-all/Packages.xz` (`55bef3400f6614ac8bfdd05922310d9ff456e458d0bf9a0a201e6d9359144108`)
+  to `debian-keyring` `2025.07.26` (`33,751,188` bytes, SHA-256
+  `b201fc5165cb91c0a8712c9a0fa8dded15729cb25cbe9d5e743986ec9b1256fb`) and its
+  `usr/share/keyrings/debian-role-keys.pgp` (`26,383` bytes, SHA-256
+  `f8d801993560d6a21349b73974f8dbcec444c69298d33a350c86200dba7b5251`), whose isolated `4,469`-byte
+  certificate (SHA-256 `b170997fa60b664a5fa0b8f69fde618c8f3fd1209a7bb50739f59666be4b1f22`) matched
+  `salsa.debian.org/debian-keyring/keyring` (`debian-role-keys-pgp/0xDA87E80D6294BE9B`)
+  byte-for-byte and matched `www.debian.org/CD/key-DA87E80D6294BE9B.txt` on the primary public-key
+  packet body byte-for-byte.
+- **Signed checksums (`cdimage.debian.org/cdimage/archive/13.7.0/amd64/iso-cd/`):** `SHA512SUMS`
+  (`494` bytes, SHA-256 `5ecd51efd8ec5e1e33a2775af2fbefc106b8bf011441e3fe3fbe27be30ba7482`) and
+  `SHA256SUMS` (`302` bytes, SHA-256
+  `de6d320c52b0fa02787e4a6f58115ace89f821865baaeba86115c723f34cbab4`), both verified with detached
+  signatures dated `2026-09-12`. Archive-signed installer manifest:
+  `main/installer-amd64/20250803+deb13u7/images/SHA256SUMS` (`80,699` bytes, `640` entries,
+  SHA-256 `31a1a4fc99c5b0a729d261f137cd7e1599bfa6f214f83fe4e596543d8ccf2dec`).
+- **Media artifact:** `debian-13.7.0-amd64-netinst.iso` (`792,723,456` bytes, SHA-512
+  `ef04d0276850d70e4aaec0b55003628660e9631b26e35215a70ab3c8c707294a4b12731bc73c75a932902f703a7c278310ca99df28d6b36fb06d5618d8d0f678`,
+  SHA-256 `a7ef94ac2fb9a7fec454552abd629b7cc9d5155c886165a45649f5ce6167e355`, ISO-9660 volume ID
+  `Debian 13.7.0 amd64 n`, `387,072` blocks of `2,048` bytes).
+
+Host tests live in `tests/way-tools/debian_installer_verify_test.py` (also run by
+`tests/way-tools/run.sh`). Native unattended installation of a clean builder disk from this
+verified ISO and a fresh-root WayLinux image build from that builder remain separate steps.
+
 **Package sources.** `debian/apt-snapshot.sh` removes every source the image has, writes
 Debian's archive (`trixie trixie-updates`) and security archive (`trixie-security`), `main`
 only, both at the snapshot time of the pin file on `snapshot.debian.org`, each with a

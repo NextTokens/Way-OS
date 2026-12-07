@@ -464,6 +464,39 @@ still refuses an unsigned `SOURCES-MANIFEST`, `--release` still refuses the
 proposed brand licence identifier, and holder-authorized release signing remains
 separate. [Preview download signing](preview-signing.md)
 
+`tools/sbom.py --image` (`generate` and `verify`, default and `--strict-policy`)
+now verifies signed Secure Boot kernels on stopped disks without weakening
+unsigned-image or installed-program checks. For images marked `image=secureboot`
+in `etc/way/image-manifest`, the tool requires an explicit caller-supplied public
+trust input (`--kernel-cert` for a public X.509 PEM certificate or
+`--firmware-vars` for an enrolled OVMF variable store with `SecureBootEnable=1`,
+`db` certificates, and `dbx` revocations), reuses `tools/release/signatures.py`
+to check PE layout, PE checksum, zero certificate-table padding, and a single
+trusted, unrevoked Authenticode signature, and strips the signature to bind the
+underlying unsigned bytes to the manifest `kernel/bzImage` SHA-256. In
+`SPDXRef-Project-Kernel`, `checksums` records the installed signed
+`/boot/vmlinuz-<release>` SHA-256, and `sourceInfo` separately reports the bound
+unsigned build digest, the PE Authenticode SHA-256, and the verified sole signer
+certificate SHA-256. Against the stopped `4bd9631f` Secure Boot disk
+(`1,873,018,880` bytes, SHA-256
+`da67f5e893c5823a776e1e024afa64c4bcec393721bfe07216659219e6d7487d`),
+`--strict-policy` with pinned `tests/way-sources/pins/SOURCES-INDEX.tsv`
+produced byte-identical 837-package, 838-relationship SPDX 2.3 inventories from
+`--kernel-cert` and `--firmware-vars` (`618,424` bytes, SHA-256
+`5302e615993c34f71e5277a499834411e25cb2b8369571fe0f2e9b675dc69d2b`, disk-only
+`435,566` bytes, SHA-256
+`042a8cadc7eb10257e0ae24bcea734c2816b5845b3f12685e61c4d92c01f157b`), binding
+signed `/boot/vmlinuz-7.3.4-way+`
+(`ba3af06b95e41e66f5ddce5d9316b5dc2f9ec70d6c20f06235ef1e1522b1aa01`) to
+`kernel/bzImage`
+(`fedb323b71b607bfdade49116f93e60092007026407382273c4ca318a6e2e21c`) under signer
+certificate `92bcae659cecbc9fb98209f031ee9e82d38292223541242381409630871c3419`.
+Re-running the unsigned `a1d404fe` disk (`7aa4e0c2...`) reproduced
+`f2493c8f73a85011b59294574f816fb09d38925880a80d6e64725c9acd38e887` unchanged.
+EFI, UKI, and module signature audits remain in `tools/release/audit.py` and
+`tools/preview-kernels.py`, and holder-authorized release signing remains open.
+[Licensing and SBOM](LICENSING.md)
+
 Alpha acceptance still calls for a fresh reviewer to install the downloadable
 preview using only the published guide. [First-use guide](preview-guide.md) ·
 [Signed VM recipe](preview-vm.md).

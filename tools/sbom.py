@@ -5,8 +5,13 @@
 Input may be an extracted metadata directory (paths below its root match the image),
 or a standalone qcow2 read with the repository's existing image reader. The optional
 SOURCES-INDEX.tsv is produced by bundle-sources.py and supplies exact source paths.
+Signed Secure Boot images (image=secureboot in etc/way/image-manifest) require an
+explicit public verification input (--kernel-cert and/or --firmware-vars) in --image
+mode to verify /boot/vmlinuz-<release> via tools/release/signatures.py and bind its
+stripped unsigned payload to kernel/bzImage.
 """
 import argparse
+import array
 import configparser
 import contextlib
 from datetime import datetime, timezone
@@ -17,6 +22,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -30,9 +36,13 @@ PROGRAM = re.compile(r'([0-9a-f]{64})  (/[A-Za-z0-9._+/-]+)\Z')
 MANIFEST_FILE = re.compile(r'([0-9a-f]{64})  ([A-Za-z0-9._+/-]+)\Z')
 SOURCE = re.compile(r'([A-Za-z0-9+._-]+)(?: \(([^() ]+)\))?\Z')
 LIMIT = 16 * 1024 * 1024
+CERT_LIMIT = 1024 * 1024
 PROGRAM_LIMIT = 256 * 1024 * 1024
 MAX_DIAGNOSTICS = 5
 MAX_PATH_DISPLAY = 200
+EFI_CERT_X509_GUID = 'a5c059a1-94e4-4aa7-87b5-ab155c2bf072'
+EFI_CERT_SHA256_GUID = 'c1c41626-504c-4092-aca9-41f936934328'
+EFI_CERT_X509_SHA256_GUID = '3bd2a492-96c0-4079-b420-fcf98ef103ed'
 SOURCE_DIR = {'w1': 'services/', 'auditlog': 'services/auditlog/',
               'ask': 'services/', 'agentic': 'services/agentic/',
               'desktop': 'desktop/', 'prompt': 'desktop/prompt/', 'image': 'image/'}
@@ -119,6 +129,13 @@ def manifest_digest(data, path):
             if (match := MANIFEST_FILE.fullmatch(line)) and match[2] == path]
     need(len(rows) == 1, f'image manifest lacks exactly one {path} row')
     return rows[0]
+
+
+def optional_manifest_digest(data, path):
+    rows = [match[1] for line in data.decode('utf-8').splitlines()
+            if (match := MANIFEST_FILE.fullmatch(line)) and match[2] == path]
+    need(len(rows) <= 1, f'image manifest has duplicate {path} rows')
+    return rows[0] if rows else None
 
 
 def pinned_indexes(data):
@@ -320,8 +337,238 @@ def verify_image_programs(root_tree, boot_tree, programs, installed_path_by_buil
         raise Refusal(f'image program verification failed: {shown}{extra}')
 
 
+def load_signatures():
+    """Import the repository's read-only PE/PKCS#7 verifier only when needed."""
+    release_dir = str(ROOT / 'tools/release')
+    if release_dir not in sys.path:
+        sys.path.insert(0, release_dir)
+    try:
+        import compression.zstd  # noqa: F401
+    except ImportError:
+        py313_dir = str(ROOT / 'tools/py313')
+        if py313_dir not in sys.path:
+            sys.path.insert(0, py313_dir)
+    try:
+        import signatures
+    except ImportError as error:
+        raise Refusal(
+            f'python3-cryptography is required to verify signed kernels ({error})'
+        ) from None
+    return signatures
+
+
+def load_kernel_cert_file(path, signatures):
+    raw = read(path, CERT_LIMIT)
+    need(b'PRIVATE KEY-----' not in raw,
+         'kernel certificate file must contain public certificates only, not a private key')
+    try:
+        certs = signatures.x509.load_pem_x509_certificates(raw)
+    except ValueError as error:
+        raise Refusal(f'invalid kernel certificate file: {error}') from None
+    need(bool(certs), 'kernel certificate file contains no certificate')
+    return certs
+
+
+def load_firmware_vars_file(path, signatures, scratch):
+    raw = read(path, LIMIT)
+    try:
+        from virt.firmware.varstore import edk2
+    except ImportError as error:
+        raise Refusal(
+            'python3-virt-firmware is required to read --firmware-vars '
+            f'(use toolroot_python --site or pass --kernel-cert with a PEM certificate: {error})'
+        ) from None
+    with tempfile.TemporaryDirectory(prefix='way-sbom-vars-', dir=scratch) as folder:
+        snap = Path(folder) / 'vars.fd'
+        snap.write_bytes(raw)
+        try:
+            need(edk2.Edk2VarStore.probe(str(snap)),
+                 'firmware variable store is not a valid OVMF EDK2 variable store')
+            variables = edk2.Edk2VarStore(str(snap)).get_varlist()
+        except Refusal:
+            raise
+        except (ValueError, RuntimeError, OSError, struct.error, KeyError, SystemExit) as error:
+            raise Refusal(f'firmware variable store unreadable: {error}') from None
+    sb_enable = variables.get('SecureBootEnable')
+    need(sb_enable is not None and sb_enable.data == b'\x01',
+         'firmware variable store does not have Secure Boot enabled')
+    db_var = variables.get('db')
+    need(db_var is not None and getattr(db_var, 'sigdb', None) is not None,
+         'firmware variable store lacks Secure Boot db')
+    db_certs = []
+    for entry in db_var.sigdb:
+        if str(entry.guid).lower() == EFI_CERT_X509_GUID:
+            for item in entry:
+                try:
+                    db_certs.append(signatures.x509.load_der_x509_certificate(item['data']))
+                except ValueError as error:
+                    raise Refusal(f'invalid X.509 certificate in firmware db: {error}') from None
+    need(bool(db_certs), 'firmware variable store has no X.509 certificate in db')
+    dbx_ders, dbx_sha256, dbx_tbs_sha256 = set(), set(), set()
+    dbx_var = variables.get('dbx')
+    if dbx_var is not None and getattr(dbx_var, 'sigdb', None) is not None:
+        for entry in dbx_var.sigdb:
+            guid = str(entry.guid).lower()
+            if guid == EFI_CERT_X509_GUID:
+                for item in entry:
+                    try:
+                        cert = signatures.x509.load_der_x509_certificate(item['data'])
+                    except ValueError as error:
+                        raise Refusal(f'invalid X.509 certificate in firmware dbx: {error}') from None
+                    dbx_ders.add(signatures.der(cert))
+            elif guid == EFI_CERT_SHA256_GUID:
+                for item in entry:
+                    if len(item['data']) == 32:
+                        dbx_sha256.add(bytes(item['data']))
+            elif guid == EFI_CERT_X509_SHA256_GUID:
+                for item in entry:
+                    if len(item['data']) >= 32:
+                        dbx_tbs_sha256.add(bytes(item['data'][:32]))
+    return dict(db_certs=db_certs, dbx_ders=dbx_ders,
+                dbx_sha256=dbx_sha256, dbx_tbs_sha256=dbx_tbs_sha256)
+
+
+def load_kernel_trust(kernel_cert, firmware_vars, scratch):
+    if kernel_cert is None and firmware_vars is None:
+        return None
+    signatures = load_signatures()
+    return dict(
+        signatures=signatures,
+        cert_anchors=(load_kernel_cert_file(kernel_cert, signatures)
+                      if kernel_cert is not None else None),
+        firmware_vars=(load_firmware_vars_file(firmware_vars, signatures, scratch)
+                       if firmware_vars is not None else None),
+    )
+
+
+def pe_checksum(data, checksum_offset):
+    """Standard PE checksum: folded 16-bit one's-complement sum without CheckSum field, plus size."""
+    buf = bytearray(data)
+    buf[checksum_offset:checksum_offset + 4] = b'\x00\x00\x00\x00'
+    if len(buf) % 2:
+        buf.append(0)
+    words = array.array('H')
+    words.frombytes(buf)
+    if sys.byteorder != 'little':
+        words.byteswap()
+    total = sum(words)
+    while total >> 16:
+        total = (total & 0xffff) + (total >> 16)
+    return (total + len(data)) & 0xffffffff
+
+
+def verify_signed_kernel(kernel_bytes, expected_build_sha, manifest_project_crt_sha, trust):
+    """Verify a signed PE kernel's sole Authenticode signature, explicit trust, and build binding."""
+    signatures = trust['signatures']
+    try:
+        layout = signatures.Layout(kernel_bytes, require_directory=True)
+    except ValueError as error:
+        raise Refusal(f'image kernel PE layout invalid: {error}') from None
+    need(layout.table_size > 0, 'image kernel carries no PE signature')
+    offset, end, count = layout.table_offset, layout.table_offset + layout.table_size, 0
+    while offset < end:
+        count += 1
+        need(count <= signatures.MAX_SIGNATURES, 'image kernel carries too many PE signatures')
+        need(offset + 8 <= end, 'truncated PE certificate table')
+        length, _, _ = struct.unpack_from('<IHH', kernel_bytes, offset)
+        need(8 < length <= end - offset, 'invalid PE certificate entry')
+        aligned = (length + 7) & ~7
+        pad_end = min(offset + aligned, end)
+        need(not any(kernel_bytes[offset + length:pad_end]),
+             'non-zero padding in PE certificate table')
+        offset += aligned
+    checksum_offset = layout.optional + 64
+    stated_checksum, = struct.unpack_from('<I', kernel_bytes, checksum_offset)
+    expected_checksum = pe_checksum(kernel_bytes, checksum_offset)
+    need(stated_checksum == expected_checksum,
+         f'signed image kernel PE checksum mismatch (stated {stated_checksum:#x}, '
+         f'expected {expected_checksum:#x})')
+    try:
+        signers = signatures.pe_signers(kernel_bytes)
+    except (ValueError, LookupError) as error:
+        raise Refusal(f'image kernel PE signature invalid: {error}') from None
+    need(len(signers) == 1,
+         f'image kernel must carry exactly one PE signature (found {len(signers)})')
+    signer_cert, embedded_pool = signers[0]
+    signer_der = signatures.der(signer_cert)
+    signer_der_sha256 = hashlib.sha256(signer_der).hexdigest()
+    authenticode_bytes = layout.digest(kernel_bytes, 'sha256')
+    authenticode_sha256 = authenticode_bytes.hex()
+
+    # Certificate trust is verified against caller-supplied public inputs only.
+    if trust['cert_anchors'] is not None:
+        anchor = signatures.anchor_of(signer_cert, embedded_pool, trust['cert_anchors'])
+        need(anchor is not None,
+             f'image kernel signature is not trusted by --kernel-cert '
+             f'(signer cert sha256 {signer_der_sha256})')
+    if trust['firmware_vars'] is not None:
+        fvars = trust['firmware_vars']
+        need(authenticode_bytes not in fvars['dbx_sha256'],
+             f'image kernel Authenticode digest is revoked by --firmware-vars dbx '
+             f'({authenticode_sha256})')
+
+        def is_revoked(cert):
+            if signatures.der(cert) in fvars['dbx_ders']:
+                return True
+            if fvars['dbx_tbs_sha256']:
+                tbs_sha = hashlib.sha256(cert.tbs_certificate_bytes).digest()
+                if tbs_sha in fvars['dbx_tbs_sha256']:
+                    return True
+            return False
+
+        need(not is_revoked(signer_cert),
+             f'image kernel signer certificate is revoked by --firmware-vars dbx '
+             f'({signer_der_sha256})')
+        unrevoked_pool = [c for c in embedded_pool if not is_revoked(c)]
+        unrevoked_db = [c for c in fvars['db_certs'] if not is_revoked(c)]
+        if signatures.anchor_of(signer_cert, unrevoked_pool, unrevoked_db) is None:
+            if signatures.anchor_of(signer_cert, embedded_pool, fvars['db_certs']) is not None:
+                raise Refusal(
+                    f'image kernel certificate chain is revoked by --firmware-vars dbx '
+                    f'(signer cert sha256 {signer_der_sha256})'
+                )
+            raise Refusal(
+                f'image kernel signature is not trusted by --firmware-vars db '
+                f'(signer cert sha256 {signer_der_sha256})'
+            )
+
+    # Build identity: bind the stripped unsigned kernel bytes strictly to manifest kernel/bzImage.
+    stripped = bytearray(kernel_bytes[:layout.table_offset])
+    struct.pack_into('<II', stripped, layout.entry, 0, 0)
+    struct.pack_into('<I', stripped, checksum_offset, 0)
+    unsigned_bytes = bytes(stripped)
+    try:
+        stripped_layout = signatures.Layout(unsigned_bytes, require_directory=True)
+    except ValueError as error:
+        raise Refusal(f'signed image kernel stripping failed: {error}') from None
+    need(stripped_layout.table_size == 0 and stripped_layout.table_offset == 0,
+         'signed image kernel stripping left a certificate table')
+    stripped_sha256 = hashlib.sha256(unsigned_bytes).hexdigest()
+    need(stripped_sha256 == expected_build_sha,
+         f'signed image kernel underlying bytes differ from manifest kernel/bzImage '
+         f'(recorded {expected_build_sha}, stripped {stripped_sha256})')
+
+    installed_sha256 = hashlib.sha256(kernel_bytes).hexdigest()
+    signer_pem_sha256 = hashlib.sha256(
+        signer_cert.public_bytes(signatures.Encoding.PEM)
+    ).hexdigest()
+    if manifest_project_crt_sha is None:
+        manifest_cert_status = 'no manifest secureboot/project.crt row'
+    elif signer_pem_sha256 == manifest_project_crt_sha:
+        manifest_cert_status = 'matches manifest secureboot/project.crt'
+    else:
+        manifest_cert_status = 'external signer; differs from manifest secureboot/project.crt'
+    return dict(
+        installed_sha256=installed_sha256,
+        build_sha256=stripped_sha256,
+        authenticode_sha256=authenticode_sha256,
+        signer_cert_sha256=signer_der_sha256,
+        manifest_cert_status=manifest_cert_status,
+    )
+
+
 @contextlib.contextmanager
-def image_inputs(image):
+def image_inputs(image, kernel_cert=None, firmware_vars=None):
     """Read the root and boot partitions as image/packages/check.py does."""
     spec = importlib.util.spec_from_file_location('way_package_check', ROOT / 'image/packages/check.py')
     module = importlib.util.module_from_spec(spec)
@@ -329,6 +576,7 @@ def image_inputs(image):
     reader = module.load_reader()
     try:
         scratch = reader.scratch_dir()
+        trust = load_kernel_trust(kernel_cert, firmware_vars, scratch)
         info = json.loads(subprocess.check_output(
             ['qemu-img', 'info', '--output=json', str(image)], timeout=30))
         need(info.get('format') == 'qcow2' and not info.get('backing-filename'),
@@ -361,13 +609,40 @@ def image_inputs(image):
                 release = fields['kernel_release']
                 boot = f'boot/vmlinuz-{release}'
                 modules = f'usr/lib/modules/{release}/'
-                need(boot in boot_tree.files and boot_tree.files[boot].size <= PROGRAM_LIMIT and
-                     hashlib.sha256(boot_tree.read(boot, PROGRAM_LIMIT)).hexdigest() ==
-                     manifest_digest(data['etc/way/image-manifest'], 'kernel/bzImage'),
-                     'image kernel differs from manifest')
+                expected_kernel = manifest_digest(data['etc/way/image-manifest'], 'kernel/bzImage')
+                signed_kernel = None
+                if fields.get('image') == 'secureboot':
+                    need(boot in boot_tree.files and boot_tree.files[boot].size <= PROGRAM_LIMIT,
+                         'image kernel absent or oversized')
+                    kernel_bytes = boot_tree.read(boot, PROGRAM_LIMIT)
+                    if trust is None:
+                        if hashlib.sha256(kernel_bytes).hexdigest() == expected_kernel:
+                            raise Refusal(
+                                'Secure Boot image kernel is unsigned; signed kernel '
+                                'verification requires --kernel-cert or --firmware-vars'
+                            )
+                        raise Refusal(
+                            'signed Secure Boot image kernel differs from unsigned manifest '
+                            'kernel/bzImage; supply --kernel-cert or --firmware-vars to verify '
+                            'the kernel signature and bind it to kernel/bzImage'
+                        )
+                    signed_kernel = verify_signed_kernel(
+                        kernel_bytes,
+                        expected_kernel,
+                        optional_manifest_digest(data['etc/way/image-manifest'],
+                                                 'secureboot/project.crt'),
+                        trust,
+                    )
+                else:
+                    need(trust is None,
+                         'signed kernel verification inputs apply only to image=secureboot images')
+                    need(boot in boot_tree.files and boot_tree.files[boot].size <= PROGRAM_LIMIT and
+                         hashlib.sha256(boot_tree.read(boot, PROGRAM_LIMIT)).hexdigest() ==
+                         expected_kernel,
+                         'image kernel differs from manifest')
                 need(any(path.startswith(modules) for path in tree.files),
                      'image kernel modules directory absent')
-                yield data, (tree, boot_tree)
+                yield data, (tree, boot_tree), signed_kernel
             finally:
                 if boot_tree is not None and boot_tree is not tree:
                     boot_tree.system.close()
@@ -385,15 +660,20 @@ INPUTS = ('var/lib/dpkg/status', 'etc/way/distribution-packages',
 
 @contextlib.contextmanager
 def inputs(args):
+    kernel_cert = getattr(args, 'kernel_cert', None)
+    firmware_vars = getattr(args, 'firmware_vars', None)
     if args.image:
-        with image_inputs(args.image) as opened:
+        with image_inputs(args.image, kernel_cert=kernel_cert,
+                          firmware_vars=firmware_vars) as opened:
             yield opened
         return
-    yield {name: read(args.metadata_dir / name) for name in INPUTS}, None
+    need(kernel_cert is None and firmware_vars is None,
+         'signed kernel verification inputs require --image')
+    yield {name: read(args.metadata_dir / name) for name in INPUTS}, None, None
 
 
 def components(args):
-    with inputs(args) as (data, image_trees):
+    with inputs(args) as (data, image_trees, signed_kernel):
         image_manifest = manifest(data['etc/way/image-manifest'])
         kernel_digest = manifest_digest(data['etc/way/image-manifest'], 'kernel/bzImage')
         licenses = inventory_licenses()
@@ -510,14 +790,30 @@ def components(args):
                 f'Includes {licenses["interface"]} interface header services/broker/protocol.h; '
                 'see docs/LICENSING.md and NOTICE')
     release = image_manifest['kernel_release']
+    if signed_kernel is not None:
+        kernel_checksum = signed_kernel['installed_sha256']
+        kernel_source_info = (
+            'Project kernel source kernel/series/; '
+            f'kernel commit {image_manifest["kernel_commit"]}; '
+            f'image path /boot/vmlinuz-{release}; '
+            'checksum is installed signed artifact; '
+            f'build kernel/bzImage sha256 {signed_kernel["build_sha256"]}; '
+            f'PE Authenticode sha256 {signed_kernel["authenticode_sha256"]}; '
+            f'verified sole PE signer cert sha256 {signed_kernel["signer_cert_sha256"]} '
+            f'({signed_kernel["manifest_cert_status"]}); '
+            'notice NOTICE; docs/LICENSING.md'
+        )
+    else:
+        kernel_checksum = kernel_digest
+        kernel_source_info = ('Project kernel source kernel/series/; '
+                              f'kernel commit {image_manifest["kernel_commit"]}; '
+                              f'image path /boot/vmlinuz-{release}; notice NOTICE; docs/LICENSING.md')
     kernel = dict(SPDXID='SPDXRef-Project-Kernel', name='linux', versionInfo=release,
                   filesAnalyzed=False, downloadLocation='NOASSERTION',
                   licenseConcluded='NOASSERTION', licenseDeclared=licenses['kernel'],
                   copyrightText='NOASSERTION',
-                  checksums=[dict(algorithm='SHA256', checksumValue=kernel_digest)],
-                  sourceInfo=('Project kernel source kernel/series/; '
-                              f'kernel commit {image_manifest["kernel_commit"]}; '
-                              f'image path /boot/vmlinuz-{release}; notice NOTICE; docs/LICENSING.md'))
+                  checksums=[dict(algorithm='SHA256', checksumValue=kernel_checksum)],
+                  sourceInfo=kernel_source_info)
     modules = dict(SPDXID='SPDXRef-Project-Kernel-Modules', name='linux-modules',
                    versionInfo=release, filesAnalyzed=False,
                    downloadLocation='NOASSERTION', licenseConcluded='NOASSERTION',
@@ -576,6 +872,12 @@ def main():
     source.add_argument('--metadata-dir', type=Path)
     source.add_argument('--image', type=Path)
     parser.add_argument('--source-index', type=Path)
+    parser.add_argument('--kernel-cert', type=Path,
+                        help='public X.509 PEM certificate(s) trusted to verify a signed '
+                             'Secure Boot kernel in --image mode')
+    parser.add_argument('--firmware-vars', type=Path,
+                        help='enrolled OVMF variable store (vars.fd) trusted to verify a signed '
+                             'Secure Boot kernel in --image mode')
     parser.add_argument('--pins', type=Path, default=ROOT / 'tools/instance/debian/archive-pins')
     parser.add_argument('--programs-policy', type=Path, default=ROOT / 'image/programs.policy')
     parser.add_argument('--strict-policy', action='store_true',

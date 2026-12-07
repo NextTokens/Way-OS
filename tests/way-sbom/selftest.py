@@ -2,18 +2,23 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Synthetic Debian image metadata, shaped like the image builder's records."""
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 import toolroot_path  # noqa: E402,F401  select the pinned image tools for the disk fixture
+sys.path.insert(0, str(ROOT / 'tests/way-release'))
+import fixtures as release_fixtures  # noqa: E402
 TOOL = ROOT / 'tools/sbom.py'
 HASH = 'a' * 64
 
@@ -82,17 +87,26 @@ class SbomTest(unittest.TestCase):
     def put(self, name, value):
         (self.metadata / name).write_text(value)
 
-    def run_tool(self, command, index=True, epoch='1795910400', strict=False, image=None):
-        cmd = [sys.executable, '-I', '-B', str(TOOL), command,
-               '--image', str(image)] if image else [
-                   sys.executable, '-I', '-B', str(TOOL), command,
-                   '--metadata-dir', str(self.metadata)]
+    def run_tool(self, command, index=True, epoch='1795910400', strict=False, image=None,
+                 kernel_cert=None, firmware_vars=None):
+        if '/host-run/' in str(Path(sys.executable).resolve()):
+            cmd = ['/bin/sh', '-eu', '-c',
+                   'WL=$1; shift; . "$WL/tools/toolroot-select.sh"; '
+                   'toolroot_select; toolroot_python_exec --site "$@"',
+                   '--', str(ROOT), str(TOOL), command]
+        else:
+            cmd = [sys.executable, '-I', '-B', str(TOOL), command]
+        cmd.extend(['--image', str(image)] if image else ['--metadata-dir', str(self.metadata)])
         cmd.extend(['--epoch', epoch, '--output', str(self.output),
                     '--programs-policy', str(self.policy)])
         if index:
             cmd.extend(['--source-index', str(self.index)])
         if strict:
             cmd.append('--strict-policy')
+        if kernel_cert is not None:
+            cmd.extend(['--kernel-cert', str(kernel_cert)])
+        if firmware_vars is not None:
+            cmd.extend(['--firmware-vars', str(firmware_vars)])
         return subprocess.run(cmd, capture_output=True, text=True)
 
     def make_qcow2(self, name, root_files, boot_files, symlinks=(), sparse_files=()):
@@ -738,6 +752,364 @@ class SbomTest(unittest.TestCase):
         path = self.metadata / 'etc/way/archive-snapshot'
         path.write_text(path.read_text().replace('  ', '  missing-', 1))
         self.assertNotEqual(self.run_tool('generate').returncode, 0)
+
+    def sign_pe(self, key, cert, source_bytes, name, addcert=None):
+        src = self.root / f'{name}.in.efi'
+        dst = self.root / f'{name}.signed.efi'
+        src.write_bytes(source_bytes)
+        cmd = ['sbsign', '--key', str(key), '--cert', str(cert)]
+        if addcert is not None:
+            cmd.extend(['--addcert', str(addcert)])
+        cmd.extend(['--output', str(dst), str(src)])
+        subprocess.run(cmd, check=True, capture_output=True)
+        return dst.read_bytes()
+
+    def secureboot_image(self, name, unsigned_kernel, boot_kernel, project_crt=None,
+                         include_manifest_cert=True, root_overrides=None):
+        broker = b'sb program\n'
+        wayagent = b'sb staged wayagent\n'
+        agent_run = b'#!/bin/sh\necho sb-run\n'
+        base_manifest = (
+            'format=1\nouter_commit=' + 'b' * 40 + '\n'
+            'kernel_commit=' + 'c' * 40 + '\nkernel_release=7.3.4-way+\n'
+            'base=desktop\ndist=debian\n'
+            'archive_snapshot=' + next(
+                line.split()[1] for line in
+                (ROOT / 'tools/instance/debian/archive-pins').read_text().splitlines()
+                if line.startswith('snapshot ')) + '\n'
+            + hashlib.sha256(unsigned_kernel).hexdigest() + '  kernel/bzImage\n'
+            + hashlib.sha256(wayagent).hexdigest() + '  bin/wayagent\n'
+            + hashlib.sha256(agent_run).hexdigest() + '  bin/way-agent-run\n'
+            + 'image=secureboot\n'
+        )
+        if include_manifest_cert and project_crt is not None:
+            base_manifest += (hashlib.sha256(project_crt.read_bytes()).hexdigest()
+                              + '  secureboot/project.crt\n')
+        self.put('etc/way/image-manifest', base_manifest)
+        self.put('etc/way/guest-built',
+                 '# Built in the image builder\n# tool gcc 14.2.0\n'
+                 + hashlib.sha256(broker).hexdigest() + '  /opt/way-ask/bin/wayllm-broker\n')
+        root_files = {
+            'usr/lib/modules/7.3.4-way+/modules.dep': b'',
+            'opt/way-ask/bin/wayllm-broker': broker,
+            'usr/lib/way-w1/wayagent': wayagent,
+            'usr/lib/way-w1/way-agent-run': agent_run,
+        }
+        if root_overrides:
+            root_files.update(root_overrides)
+        return self.make_qcow2(name, root_files, {'vmlinuz-7.3.4-way+': boot_kernel})
+
+    def test_signed_secureboot_kernel_binding_and_output(self):
+        project_key, project_crt = release_fixtures.identity(self.root / 'proj', 'Way ephemeral project')
+        unsigned_kernel = release_fixtures.kernel(certificates=[release_fixtures.der(project_crt)])
+        signed_kernel = self.sign_pe(project_key, project_crt, unsigned_kernel, 'proj-k')
+        image = self.secureboot_image('sb-valid', unsigned_kernel, signed_kernel, project_crt)
+
+        # Without a public trust input, signed Secure Boot image mode must refuse informatively.
+        self.output.unlink(missing_ok=True)
+        for strict in (False, True):
+            res = self.run_tool('generate', strict=strict, image=image)
+            self.assertNotEqual(res.returncode, 0, strict)
+            self.assertIn('--kernel-cert', res.stderr)
+            self.assertIn('--firmware-vars', res.stderr)
+            self.assertFalse(self.output.exists())
+
+        # With the trusted public PEM certificate, generate and verify pass deterministically.
+        scratch = Path(os.environ.get('TMPDIR', ROOT / 'local/tmp/way-reprobuild-check'))
+        before = set(scratch.glob('way-sbom-*')) if scratch.is_dir() else set()
+        for strict in (False, True):
+            res = self.run_tool('generate', strict=strict, image=image, kernel_cert=project_crt)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            first = self.output.read_bytes()
+            self.assertEqual(self.run_tool('generate', strict=strict, image=image,
+                                           kernel_cert=project_crt).returncode, 0)
+            self.assertEqual(first, self.output.read_bytes())
+            vres = self.run_tool('verify', strict=strict, image=image, kernel_cert=project_crt)
+            self.assertEqual(vres.returncode, 0, vres.stderr)
+        after = set(scratch.glob('way-sbom-*')) if scratch.is_dir() else set()
+        self.assertEqual(before, after)
+
+        # Output accurately separates installed signed digest, build SHA, Authenticode, and cert trust.
+        doc = json.loads(self.output.read_bytes())
+        kpkg = next(p for p in doc['packages'] if p['SPDXID'] == 'SPDXRef-Project-Kernel')
+        installed_sha = hashlib.sha256(signed_kernel).hexdigest()
+        unsigned_sha = hashlib.sha256(unsigned_kernel).hexdigest()
+        cert_der_sha = hashlib.sha256(release_fixtures.der(project_crt)).hexdigest()
+        self.assertNotEqual(installed_sha, unsigned_sha)
+        self.assertEqual(kpkg['checksums'], [dict(algorithm='SHA256', checksumValue=installed_sha)])
+        self.assertIn('checksum is installed signed artifact', kpkg['sourceInfo'])
+        self.assertIn(f'build kernel/bzImage sha256 {unsigned_sha}', kpkg['sourceInfo'])
+        self.assertIn('PE Authenticode sha256 ', kpkg['sourceInfo'])
+        self.assertIn(f'verified sole PE signer cert sha256 {cert_der_sha} '
+                      '(matches manifest secureboot/project.crt)', kpkg['sourceInfo'])
+
+        # Metadata-dir mode stays compatible without --kernel-cert and refuses --kernel-cert.
+        self.assertEqual(self.run_tool('generate', strict=True).returncode, 0)
+        meta_kpkg = next(p for p in json.loads(self.output.read_bytes())['packages']
+                         if p['SPDXID'] == 'SPDXRef-Project-Kernel')
+        self.assertEqual(meta_kpkg['checksums'], [dict(algorithm='SHA256', checksumValue=unsigned_sha)])
+        bad_meta = self.run_tool('generate', strict=True, kernel_cert=project_crt)
+        self.assertNotEqual(bad_meta.returncode, 0)
+        self.assertIn('require --image', bad_meta.stderr)
+
+        # Re-signed release kernel (CA-issued leaf, manifest still holds staging project.crt):
+        # leaf cert and CA root cert both verify to identical SPDX JSON noting external signer.
+        ca_key, ca_crt = release_fixtures.identity(self.root / 'rel-root', 'Way test release root',
+                                                   authority=True)
+        rel_key, rel_crt = release_fixtures.identity(self.root / 'rel-kernel', 'Way test release kernel',
+                                                     issuer=self.root / 'rel-root')
+        resigned_kernel = self.sign_pe(rel_key, rel_crt, unsigned_kernel, 'rel-k')
+        resigned_img = self.secureboot_image('sb-resigned', unsigned_kernel, resigned_kernel, project_crt)
+        self.assertEqual(self.run_tool('generate', strict=True, image=resigned_img,
+                                       kernel_cert=rel_crt).returncode, 0)
+        leaf_doc = self.output.read_bytes()
+        self.assertEqual(self.run_tool('verify', strict=True, image=resigned_img,
+                                       kernel_cert=ca_crt).returncode, 0)
+        rel_kpkg = next(p for p in json.loads(leaf_doc)['packages']
+                        if p['SPDXID'] == 'SPDXRef-Project-Kernel')
+        rel_der_sha = hashlib.sha256(release_fixtures.der(rel_crt)).hexdigest()
+        self.assertEqual(rel_kpkg['checksums'],
+                         [dict(algorithm='SHA256',
+                               checksumValue=hashlib.sha256(resigned_kernel).hexdigest())])
+        self.assertIn(f'verified sole PE signer cert sha256 {rel_der_sha} '
+                      '(external signer; differs from manifest secureboot/project.crt)',
+                      rel_kpkg['sourceInfo'])
+        # Staging cert must refuse the release re-signed image.
+        wrong = self.run_tool('generate', strict=True, image=resigned_img, kernel_cert=project_crt)
+        self.assertNotEqual(wrong.returncode, 0)
+        self.assertIn('not trusted by --kernel-cert', wrong.stderr)
+
+    def test_signed_secureboot_kernel_refusals(self):
+        project_key, project_crt = release_fixtures.identity(self.root / 'p1', 'Way ephemeral project')
+        other_key, other_crt = release_fixtures.identity(self.root / 'p2', 'Way other cert')
+        unsigned_kernel = release_fixtures.kernel(certificates=[release_fixtures.der(project_crt)])
+        signed_kernel = self.sign_pe(project_key, project_crt, unsigned_kernel, 'p1-k')
+        valid_img = self.secureboot_image('sb-ref-valid', unsigned_kernel, signed_kernel, project_crt)
+
+        # Wrong / untrusted cert refuses.
+        res = self.run_tool('generate', strict=True, image=valid_img, kernel_cert=other_crt)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('not trusted by --kernel-cert', res.stderr)
+
+        # Embedded 2-cert chain with untrusted CA (sbverify bug class) refuses.
+        _, rogue_ca_crt = release_fixtures.identity(self.root / 'rogue-ca', 'Rogue CA', authority=True)
+        rogue_key, rogue_crt = release_fixtures.identity(self.root / 'rogue-leaf', 'Rogue leaf',
+                                                         issuer=self.root / 'rogue-ca')
+        chained_kernel = self.sign_pe(rogue_key, rogue_crt, unsigned_kernel, 'rogue-chain',
+                                      addcert=rogue_ca_crt)
+        chained_img = self.secureboot_image('sb-rogue-chain', unsigned_kernel, chained_kernel, project_crt)
+        res = self.run_tool('generate', strict=True, image=chained_img, kernel_cert=project_crt)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('not trusted by --kernel-cert', res.stderr)
+
+        # Dual-signed kernel (trusted + extra signature) refuses.
+        dual_kernel = self.sign_pe(other_key, other_crt, signed_kernel, 'dual-k')
+        dual_img = self.secureboot_image('sb-dual', unsigned_kernel, dual_kernel, project_crt)
+        res = self.run_tool('generate', strict=True, image=dual_img, kernel_cert=project_crt)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('exactly one PE signature (found 2)', res.stderr)
+
+        # Trusted signature over a DIFFERENT underlying bzImage refuses.
+        other_unsigned = release_fixtures.kernel(certificates=[release_fixtures.der(project_crt)],
+                                                 filler=b'different kernel payload')
+        other_signed = self.sign_pe(project_key, project_crt, other_unsigned, 'diff-bz')
+        diff_img = self.secureboot_image('sb-diff-bz', unsigned_kernel, other_signed, project_crt)
+        res = self.run_tool('generate', strict=True, image=diff_img, kernel_cert=project_crt)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('underlying bytes differ from manifest kernel/bzImage', res.stderr)
+
+        # Tampered signed payload byte refuses.
+        tampered = bytearray(signed_kernel)
+        tampered[0x400] ^= 1
+        tamp_img = self.secureboot_image('sb-tampered', unsigned_kernel, bytes(tampered), project_crt)
+        res = self.run_tool('generate', strict=True, image=tamp_img, kernel_cert=project_crt)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('PE checksum mismatch', res.stderr)
+        # Even if PE checksum is recomputed after tampering payload, Authenticode signature refuses.
+        tampered_fixed_csum = release_fixtures.with_checksum(bytes(tampered))
+        tamp_img2 = self.secureboot_image('sb-tampered-csum', unsigned_kernel,
+                                          tampered_fixed_csum, project_crt)
+        res = self.run_tool('generate', strict=True, image=tamp_img2, kernel_cert=project_crt)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('PE signature invalid', res.stderr)
+
+        # Tampered PE CheckSum alone (unauthenticated by Authenticode) refuses.
+        bad_csum = bytearray(signed_kernel)
+        csum_off = struct.unpack_from('<I', bad_csum, 0x3c)[0] + 24 + 64
+        bad_csum[csum_off] ^= 1
+        csum_img = self.secureboot_image('sb-bad-csum', unsigned_kernel, bytes(bad_csum), project_crt)
+        res = self.run_tool('generate', strict=True, image=csum_img, kernel_cert=project_crt)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('PE checksum mismatch', res.stderr)
+
+        # Trailing unsigned bytes after PE certificate table refuse.
+        trail_img = self.secureboot_image('sb-trailing', unsigned_kernel,
+                                          signed_kernel + b'\x00' * 8, project_crt)
+        res = self.run_tool('generate', strict=True, image=trail_img, kernel_cert=project_crt)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('PE layout invalid', res.stderr)
+
+        # Unsigned kernel inside image=secureboot refuses both with and without --kernel-cert.
+        uns_img = self.secureboot_image('sb-unsigned', unsigned_kernel, unsigned_kernel, project_crt)
+        res = self.run_tool('generate', strict=True, image=uns_img)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('Secure Boot image kernel is unsigned', res.stderr)
+        res = self.run_tool('generate', strict=True, image=uns_img, kernel_cert=project_crt)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('carries no PE signature', res.stderr)
+
+        # Private key PEM or symlink passed to --kernel-cert refuses.
+        combined = self.root / 'combined.pem'
+        combined.write_bytes(project_key.read_bytes() + project_crt.read_bytes())
+        res = self.run_tool('generate', strict=True, image=valid_img, kernel_cert=combined)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('not a private key', res.stderr)
+        sym_crt = self.root / 'sym.crt'
+        sym_crt.symlink_to(project_crt)
+        res = self.run_tool('generate', strict=True, image=valid_img, kernel_cert=sym_crt)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('missing or oversized input', res.stderr)
+
+        # Stale installed program on a valid signed Secure Boot image still refuses.
+        stale_prog_img = self.secureboot_image(
+            'sb-stale-prog', unsigned_kernel, signed_kernel, project_crt,
+            root_overrides={'opt/way-ask/bin/wayllm-broker': b'rebuilt broker\n'},
+        )
+        res = self.run_tool('generate', strict=True, image=stale_prog_img, kernel_cert=project_crt)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('image program verification failed', res.stderr)
+        self.assertIn('/opt/way-ask/bin/wayllm-broker', res.stderr)
+
+        # --kernel-cert on an unsigned (non-secureboot) image refuses.
+        snapshot = next(
+            line.split()[1] for line in
+            (ROOT / 'tools/instance/debian/archive-pins').read_text().splitlines()
+            if line.startswith('snapshot '))
+        self.put('etc/way/image-manifest',
+                 'format=1\nouter_commit=' + 'b' * 40 + '\n'
+                 'kernel_commit=' + 'c' * 40 + '\nkernel_release=7.3.4-way+\n'
+                 'base=desktop\ndist=debian\n'
+                 'archive_snapshot=' + snapshot + '\n' + HASH + '  kernel/bzImage\n'
+                 + HASH + '  bin/wayagent\n' + HASH + '  bin/way-agent-run\n')
+        self.put('etc/way/guest-built',
+                 '# Built in the image builder\n# tool gcc 14.2.0\n'
+                 + HASH + '  /opt/way-ask/bin/wayllm-broker\n')
+        unsigned_img = self.split_boot_image('non-sb-with-cert')
+        res = self.run_tool('generate', strict=True, image=unsigned_img, kernel_cert=project_crt)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('apply only to image=secureboot images', res.stderr)
+
+    def make_blank_edk2_varstore(self, path):
+        """Minimal 128 KiB empty EDK2 authenticated variable store for virt-firmware."""
+        nvdata_guid = uuid.UUID('fff12b8d-7696-4c8b-a985-2747075b4f50').bytes_le
+        authvars_guid = uuid.UUID('aaf32c78-947b-439a-a180-2e144ec37792').bytes_le
+        size = 128 * 1024
+        hlen = 0x48
+        vlen = size
+        buf = bytearray(b'\xff' * size)
+        buf[0:16] = bytes(16)
+        buf[16:32] = nvdata_guid
+        struct.pack_into('<QLLHHHxBLL', buf, 32,
+                         vlen, 0x4856465f, 0x0004feff, hlen, 0, 0, 2, size // 4096, 4096)
+        buf[64:72] = bytes(8)
+        struct.pack_into('<16sLBB', buf, hlen, authvars_guid, size - hlen, 0x5a, 0xfe)
+        buf[hlen + 22:hlen + 28] = bytes(6)
+        path.write_bytes(bytes(buf))
+        return path
+
+    def test_signed_secureboot_firmware_vars(self):
+        project_key, project_crt = release_fixtures.identity(self.root / 'fv-proj', 'Way ephemeral project')
+        other_key, other_crt = release_fixtures.identity(self.root / 'fv-other', 'Way other cert')
+        unsigned_kernel = release_fixtures.kernel(certificates=[release_fixtures.der(project_crt)])
+        signed_kernel = self.sign_pe(project_key, project_crt, unsigned_kernel, 'fv-k')
+        image = self.secureboot_image('sb-fv', unsigned_kernel, signed_kernel, project_crt)
+
+        # Metadata-dir refuses --firmware-vars.
+        bad_vars = self.root / 'not-vars.fd'
+        bad_vars.write_bytes(b'not an edk2 store' * 32)
+        res = self.run_tool('generate', strict=True, firmware_vars=bad_vars)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('require --image', res.stderr)
+
+        # Symlink to --firmware-vars refuses.
+        sym_vars = self.root / 'sym-vars.fd'
+        sym_vars.symlink_to(bad_vars)
+        res = self.run_tool('generate', strict=True, image=image, firmware_vars=sym_vars)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('missing or oversized input', res.stderr)
+
+        # Invalid store refuses cleanly (either missing python3-virt-firmware or invalid EDK2).
+        res = self.run_tool('generate', strict=True, image=image, firmware_vars=bad_vars)
+        self.assertNotEqual(res.returncode, 0)
+
+        try:
+            from virt.firmware.varstore import edk2
+        except ImportError:
+            self.assertIn('python3-virt-firmware', res.stderr)
+            return
+
+        self.assertIn('not a valid OVMF EDK2 variable store', res.stderr)
+        guid = '9ee20b23-c64d-4cdb-a0b1-6db8c8510aad'
+        blank = self.make_blank_edk2_varstore(self.root / 'blank.fd')
+
+        # Blank (SecureBoot disabled / no db) refuses.
+        res = self.run_tool('generate', strict=True, image=image, firmware_vars=blank)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('Secure Boot enabled', res.stderr)
+
+        # Enrolled store passes and matches --kernel-cert byte-for-byte.
+        enrolled = self.root / 'enrolled.fd'
+        store = edk2.Edk2VarStore(str(blank))
+        vlist = store.get_varlist()
+        vlist.add_cert('db', guid, str(project_crt))
+        vlist.enable_secureboot()
+        store.write_varstore(str(enrolled), vlist)
+
+        self.assertEqual(self.run_tool('generate', strict=True, image=image,
+                                       kernel_cert=project_crt).returncode, 0)
+        cert_doc = self.output.read_bytes()
+        vres = self.run_tool('verify', strict=True, image=image, firmware_vars=enrolled)
+        self.assertEqual(vres.returncode, 0, vres.stderr)
+        self.assertEqual(self.run_tool('generate', strict=True, image=image,
+                                       firmware_vars=enrolled).returncode, 0)
+        self.assertEqual(cert_doc, self.output.read_bytes())
+        # Both --kernel-cert and --firmware-vars together also pass identically.
+        self.assertEqual(self.run_tool('verify', strict=True, image=image,
+                                       kernel_cert=project_crt, firmware_vars=enrolled).returncode, 0)
+
+        # Store with wrong cert in db refuses.
+        wrong_db = self.root / 'wrong-db.fd'
+        store = edk2.Edk2VarStore(str(blank))
+        vlist = store.get_varlist()
+        vlist.add_cert('db', guid, str(other_crt))
+        vlist.enable_secureboot()
+        store.write_varstore(str(wrong_db), vlist)
+        res = self.run_tool('generate', strict=True, image=image, firmware_vars=wrong_db)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('not trusted by --firmware-vars db', res.stderr)
+
+        # Store with signer cert revoked in dbx refuses.
+        rev_cert = self.root / 'rev-cert.fd'
+        store = edk2.Edk2VarStore(str(enrolled))
+        vlist = store.get_varlist()
+        vlist.add_cert('dbx', guid, str(project_crt))
+        store.write_varstore(str(rev_cert), vlist)
+        res = self.run_tool('generate', strict=True, image=image, firmware_vars=rev_cert)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('revoked by --firmware-vars dbx', res.stderr)
+
+        # Store with kernel Authenticode digest revoked in dbx refuses.
+        sys.path.insert(0, str(ROOT / 'tools/release'))
+        import signatures as rel_sig
+        auth_hex = rel_sig.Layout(signed_kernel).digest(signed_kernel, 'sha256').hex()
+        rev_hash = self.root / 'rev-hash.fd'
+        store = edk2.Edk2VarStore(str(enrolled))
+        vlist = store.get_varlist()
+        vlist.add_hash('dbx', guid, auth_hex)
+        store.write_varstore(str(rev_hash), vlist)
+        res = self.run_tool('generate', strict=True, image=image, firmware_vars=rev_hash)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('Authenticode digest is revoked by --firmware-vars dbx', res.stderr)
 
     def test_historical_image_uses_its_own_package_record(self):
         status = (self.metadata / 'var/lib/dpkg/status').read_text()

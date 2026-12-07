@@ -57,16 +57,37 @@ and `/usr/local/bin/way-ai-setup`. Staged manifest entries resolve through the p
 (`bin/way-agent-run` at `/usr/lib/way-w1/way-agent-run`, `prompt/pam_way_rights.so` at
 `/usr/lib/security/pam_way_rights.so`, and historical `bin/way-desktop-presenter` at
 `/usr/lib/way-w1/way-desktop-presenter`).
-The kernel is a separate `linux` package, with the manifest's `kernel/bzImage` digest,
-release, source commit, and GPL-2.0-only licence. Its `/usr/lib/modules/<release>/`
-subtree is a `linux-modules` subpackage of the same release; individual module files
-and their hashes are not enumerated. In `--image` mode, `generate` and `verify` extract
-the root and boot partitions once without mounting, check that the modules subtree
-exists and `/boot/vmlinuz-<release>` matches the manifest digest, and hash every
-represented guest-built and staged project program at its installed regular-file path
-(up to 256 MiB per file, without following symlinks). Missing, symlink, oversized,
-unmapped staged, or mismatched-SHA-256 programs are refused with a bounded diagnostic
-on both default and `--strict-policy` runs.
+The kernel is a separate `linux` package, with its release, source commit, and
+GPL-2.0-only licence. Its `/usr/lib/modules/<release>/` subtree is a `linux-modules`
+subpackage of the same release; individual module files and their hashes are not
+enumerated. In `--image` mode, `generate` and `verify` extract the root and boot
+partitions once without mounting, check that the modules subtree exists, and hash
+every represented guest-built and staged project program at its installed regular-file
+path (up to 256 MiB per file, without following symlinks). Missing, symlink,
+oversized, unmapped staged, or mismatched-SHA-256 programs are refused with a bounded
+diagnostic on both default and `--strict-policy` runs.
+
+On unsigned images (where `etc/way/image-manifest` has no `image=secureboot`),
+`/boot/vmlinuz-<release>` must match the manifest's `kernel/bzImage` SHA-256 byte for
+byte, `SPDXRef-Project-Kernel` records that checksum, and signed-kernel verification
+flags are refused. On signed Secure Boot images (`image=secureboot` in
+`etc/way/image-manifest`), `--image` mode requires an explicit caller-supplied public
+verification input (`--kernel-cert` for a public X.509 PEM certificate or bundle,
+refusing private keys, and/or `--firmware-vars` for an enrolled OVMF variable store
+`vars.fd` with `SecureBootEnable=1`, `db` certificates, and `dbx` revocations). Using
+`tools/release/signatures.py`, it verifies the PE layout, PE CheckSum, zero
+certificate-table padding, and a single valid Authenticode signature trusted by the
+supplied input (and not revoked in `dbx`), then strips the signature to bind the
+underlying unsigned bytes strictly to `etc/way/image-manifest`'s `kernel/bzImage`
+SHA-256. Missing, untrusted, revoked, multi-signed, unsigned, or mismatched kernels
+are refused. On a verified signed disk, `SPDXRef-Project-Kernel`'s `checksums` holds
+the installed signed `/boot/vmlinuz-<release>` SHA-256, and its `sourceInfo`
+separately records the bound unsigned build `kernel/bzImage` SHA-256, the PE
+Authenticode SHA-256, and the verified sole PE signer certificate DER SHA-256 (noting
+whether it matches `etc/way/image-manifest`'s `secureboot/project.crt` or is an
+external re-signed signer). This check binds `/boot/vmlinuz-<release>` and does not
+replace `tools/release/audit.py` or `tools/preview-kernels.py` for EFI partition, UKI,
+bootloader, or module signature audits.
 The separate `kernel/bpf/sched/` scheduler experiment is not a preview component:
 the image build stages no scheduler binary from that path.
 The document DESCRIBES one preview-image package, which CONTAINS every component;
@@ -78,7 +99,8 @@ revision to reproduce the historical checksum. Generate a fresh inventory to ver
 the corrected paths with the current tool.
 `--metadata-dir` names an
 extracted root with those five metadata files and does not read installed program
-binaries; `--image`
+binaries or `/boot/vmlinuz-<release>` (and refuses `--kernel-cert` and
+`--firmware-vars`); `--image`
 reads an existing standalone qcow2 through the image checker's read-only disk reader.
 The manifest's staged build names and `image/programs.policy` establish which
 policy programs must appear in `guest-built`, even on the default path. Agentic
@@ -94,9 +116,46 @@ must match the image's sealed records.
 The sealed record also identifies which installed packages were built by this project,
 so older preview images can be inventoried against their own build state.
 Use `SOURCE_DATE_EPOCH=<epoch> python3 -I -B tools/sbom.py generate --metadata-dir ROOT
---source-index SOURCES-INDEX.tsv --output sbom.json`; substitute `verify` to reject an
-SBOM missing any installed package, project-built program, kernel, or modules
-subpackage. No network is used.
+--source-index SOURCES-INDEX.tsv --output sbom.json` for metadata-only inventories,
+`SOURCE_DATE_EPOCH=<epoch> python3 -I -B tools/sbom.py generate --image DISK.qcow2
+--source-index SOURCES-INDEX.tsv --strict-policy --output sbom.json` for unsigned
+images. Substitute `verify` for `generate` to check an existing inventory.
+
+**Secure Boot downloads.** Follow the VM guide to check the OpenSSH download-key
+fingerprint against the independently published fingerprint and run
+`sh tools/preview/verify` on the signed manifest and its assets. The verified packet
+supplies the image and the enrolled `way-preview-<version>-vars.fd` file. This
+firmware file contains the X.509 certificate used to verify the installed kernel.
+The OpenSSH key authenticates the download manifest. [VM verification guide](preview-vm.md)
+
+From the repository root, start with the verified disk, the original firmware file
+from that packet and the companion's `SOURCES-INDEX.tsv`. Replace the example
+filenames with their paths. Set `SOURCE_DATE_EPOCH` to the desired creation time
+in Unix seconds. To reproduce an existing inventory, use its original creation time.
+With the project's prepared Debian tool root, run the following commands.
+[Tool root setup](preview-recovery.md#what-you-need)
+
+```sh
+WL=$(pwd -P)
+. "$WL/tools/toolroot-select.sh"
+toolroot_select || exit 1
+for action in generate verify
+do
+    toolroot_python --site tools/sbom.py "$action" \
+        --epoch "${SOURCE_DATE_EPOCH:?set the inventory creation time in Unix seconds}" \
+        --image DISK.qcow2 --firmware-vars way-preview-VERSION-vars.fd \
+        --source-index SOURCES-INDEX.tsv --strict-policy --output sbom.json || exit 1
+done
+```
+
+On Debian with `python3-cryptography` and `python3-virt-firmware` installed, the
+same arguments work with `python3 -I -B tools/sbom.py`. A publisher can separately
+supply a trusted public X.509 PEM certificate for `--kernel-cert`. The download
+packet and source companion omit that standalone PEM. The PEM route requires
+`python3-cryptography`. Unsigned and metadata-only inventories use the standard
+library for these checks. A metadata-only inventory records the manifest's build
+checksum. The signed disk inventory records the installed signed kernel checksum.
+Both commands work offline.
 
 For Debian packages the SBOM records `NOASSERTION` for the licence because this tree does
 not assign a licence to each package; its `sourceInfo` points to the image's Debian

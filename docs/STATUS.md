@@ -292,22 +292,40 @@ in the baseline kernel to 0) and zero hits for `/var/tmp/way-guest-build`,
 `.rodata` and once at the corresponding raw-disk byte offset, separate from the
 installed immutable runtime manifest path `/etc/way/agentic-manifest` and from
 build-local staging paths. The supplemental broad `/usr/src/rustc` prefix probe
-remained open with seven finding records (distinct from seven host leaks or
-seven string occurrences) and zero hits in the 16 rebuilt kernel files,
-`IKCONFIG`, expanded boot artifacts or 17 C guest-built ELFs: six installed
-Rust user-space guest-built executables (`way-auditlog`, `way-prompt`,
-`way-sak-listener`, `way-firstboot`, `way-ai-setup` and `way-agentic`, 756
-occurrences across `.rodata`, `.debug_line` and `.debug_str` with sampled paths
-under `/usr/src/rustc-1.85.1/library/...`) and one raw-disk finding record
-(1,202 total occurrences sampling `/usr/src/rustc-1.85.1/library/...` and
+reported seven finding records (distinct from seven host leaks or seven string
+occurrences) and zero hits in the 16 rebuilt kernel files, `IKCONFIG`, expanded
+boot artifacts or 17 C guest-built ELFs: six installed Rust user-space
+guest-built executables (`way-auditlog`, `way-prompt`, `way-sak-listener`,
+`way-firstboot`, `way-ai-setup` and `way-agentic`, 756 occurrences across
+`.rodata`, `.debug_line` and `.debug_str` with sampled paths under
+`/usr/src/rustc-1.85.1/library/...`) and one raw-disk finding record (1,202
+total occurrences sampling `/usr/src/rustc-1.85.1/library/...` and
 `/usr/src/rustc-1.85.0/library/...`, distinct from the former
-`/usr/src/rustc-1.96.0` kernel compiler root). This package-only engineering
-pair ran on one physical host sharing one newly compiled standard kernel with
-zero product boots and does not establish two independent kernel builds,
-cross-host reproducibility, product boot proof, release signing, outside-reader
-reinstallation or public release readiness. Supplemental `/usr/src/rustc`
-user-space path provenance, independent cross-builder kernel reproduction,
-cross-host builds, product boot testing, release signing and full
+`/usr/src/rustc-1.96.0` kernel compiler root). Subsequent December 6 stopped-disk
+tracing and controlled compiler provenance verification under pinned Debian
+`rustc 1.85.1+dfsg1-1+deb13u1` and `libstd-rust-dev 1.85.1+dfsg1-1+deb13u1`
+accounted for all 1,202 raw-disk occurrences across 12 installed user-space
+files with zero unaccounted hits and classified them as upstream precompiled
+Debian Rust standard-library and package strings with no WayLinux project
+defect: 756 `/usr/src/rustc-1.85.1` occurrences in the six guest-built Rust
+executables originate in Debian's prebuilt `.rlib` objects and pre-remapped
+`lib.rmeta` spans (leaving downstream stable `rustc --remap-path-prefix`
+byte-identical in controlled object-only and linked builds, with `rust-src`
+absent and WayLinux source paths cleanly remapped to `/waylinux/...`), and 446
+`.rodata` occurrences (241 `/usr/src/rustc-1.85.1` and 205
+`/usr/src/rustc-1.85.0`) reside in six precompiled upstream Debian 13 packages
+(`librsvg2-2`, `librsvg2-common`, `librav1e0.7`, `libgstreamer1.0-0`,
+`libmozjs-128-0` and `sqv`, already attributed in
+`image/debian/THIRD-PARTY-NOTICES.tsv`). The seven broad `/usr/src/rustc`
+finding records remain visible in the supplemental scan by design alongside
+zero hits for `/var/tmp/way-kbuild`, `/usr/src/rustc-1.96.0` and host or
+builder paths, and no project source patch is warranted for precompiled
+standard-library strings. This package-only engineering pair ran on one
+physical host sharing one newly compiled standard kernel with zero product
+boots and does not establish two independent kernel builds, cross-host
+reproducibility, product boot proof, release signing, outside-reader
+reinstallation or public release readiness. Independent cross-builder kernel
+reproduction, cross-host builds, product boot testing, release signing and full
 release-candidate verification remain open.
 [Remapped pair source](https://github.com/NextTokens/Way-OS/tree/a1d404fecbb520b85f978caf8684b5492af3e2c0)
 

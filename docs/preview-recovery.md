@@ -131,20 +131,66 @@ qemu-img convert -O qcow2 broken.raw repaired.qcow2
 
 ### Level 3: keep a copy of the home folders, then start fresh
 
+From the repository root, save this block as a shell script (or pass it to `sh -s --`) and give it
+the kept run folder under `local/tmp` printed by the [VM recipe](preview-vm.md). That folder holds
+both the broken VM disk (`installed.qcow2`) and the previously verified pristine image
+(`medium.qcow2`). The script leaves both inputs untouched, creates a fresh private (`0700`)
+recovery folder under `local/tmp` on each run so earlier outputs are never overwritten, saves
+`/home` (and `/etc/way/setup` when present), installs a fresh 12 GiB replacement disk through
+`image/install.py`, and compares the virtual disk contents against the pristine medium.
+
 ```sh
-python3 tools/preview-recover.py save-home broken.qcow2 saved-home
-qemu-img create -f qcow2 fresh.qcow2 12G
-python3 image/install.py way-preview.qcow2 fresh.qcow2
+#!/bin/sh
+set -eu
+if [ "$#" -eq 1 ]; then
+    vm_run=${1%/}
+    broken=$vm_run/installed.qcow2
+    pristine=$vm_run/medium.qcow2
+elif [ "$#" -eq 2 ]; then
+    broken=$1
+    pristine=$2
+else
+    echo 'usage: recover-fresh.sh <kept-preview-vm-folder> | <broken.qcow2> <local-pristine.qcow2>' >&2
+    exit 2
+fi
+test -f "$broken"
+test -f "$pristine"
+WL=$(pwd -P)
+. "$WL/tools/toolroot-path.sh"
+mkdir -p local/tmp
+out=$(mktemp -d local/tmp/preview-recover.XXXXXX)
+chmod 700 "$out"
+out=$(CDPATH= cd -- "$out" && pwd -P)
+printf 'Recovery folder: %s\n' "$out"
+python3 tools/preview-recover.py save-home "$broken" "$out/saved-home"
+qemu-img create -f qcow2 "$out/fresh.qcow2" 12G
+python3 image/install.py "$pristine" "$out/fresh.qcow2"
+qemu-img compare "$pristine" "$out/fresh.qcow2"
 ```
 
-`saved-home/home` holds the home folders and, when `/etc/way/setup` is present,
-`saved-home/etc-way/setup` holds the setup record. When `/etc/way/setup` is absent (for example
-after an interrupted setup or on an older disk), `save-home` copies `/home` alone and reports
-`/etc/way/setup is absent` in its last line; `saved-home/etc-way` is not created. Only regular
-files and folders are copied, within fixed bounds (the byte bounds are the root filesystem's
-size). If `/home` is missing or not a folder, an existing `/etc`, `/etc/way` or `/etc/way/setup`
-has the wrong kind or cannot be read, or the filesystem is refused, nothing is copied and one line
-says why.
+The script prints the new recovery folder path (`local/tmp/preview-recover.XXXXXX` inside this
+checkout). Inside that folder:
+- `saved-home/home` holds the rescued home folders and, when `/etc/way/setup` is present,
+  `saved-home/etc-way/setup` holds the setup record. When `/etc/way/setup` is absent (for example
+  after an interrupted setup or on an older disk), `save-home` copies `/home` alone and reports
+  `/etc/way/setup is absent` in its last line; `saved-home/etc-way` is not created.
+- `fresh.qcow2` is the fresh replacement disk, verified by `image/install.py` and matched against
+  the pristine medium by `qemu-img compare`. Keep the old `installed.qcow2` and `saved-home` until
+  the replacement disk starts and you have copied what you need into the new account.
+
+`image/install.py` accepts only private (`nlink == 1`), regular, standalone `qcow2` files under
+this checkout's `local/`, with no symbolic links on their path, and refuses to overwrite a
+non-blank target. If your verified pristine image lives outside this checkout's `local/` (for
+example in a separate download folder or another checkout) or has extra hard links, keep the
+original download unchanged: create a private folder under `local/tmp` (`mktemp -d
+local/tmp/preview-medium.XXXXXX` and `chmod 700`), copy the verified pristine image into it as a
+regular file (`cp -- ...`), check that copy's SHA-256 against the signed `MANIFEST`, and pass the
+broken disk path and that private copy under `local/tmp` as the script's two arguments.
+
+Only regular files and folders are copied, within fixed bounds (the byte bounds are the root
+filesystem's size). If `/home` is missing or not a folder, an existing `/etc`, `/etc/way` or
+`/etc/way/setup` has the wrong kind or cannot be read, or the filesystem is refused, nothing is
+copied and one line says why.
 Four things to know about the copy:
 - Symbolic links, pipes, sockets and devices are not copied, and only their number is reported, in the
   last line (nothing is said when there are none): a setting kept in your home folder as a link (a
@@ -191,13 +237,9 @@ read, another shadow day, or a planned account that exists without having been n
 crash right after a `useradd` leaves it); an account it could not remove. Nothing is deleted
 in any of these cases, not even the accounts the marker does prove.
 
-Recovery is level 3 above, from outside the VM:
-
-```sh
-python3 tools/preview-recover.py save-home broken.qcow2 saved-home
-qemu-img create -f qcow2 fresh.qcow2 12G
-python3 image/install.py way-preview.qcow2 fresh.qcow2
-```
+Recovery is [level 3 above](#level-3-keep-a-copy-of-the-home-folders-then-start-fresh), from
+outside the VM, run from the repository root against the kept run folder under `local/tmp` (or
+against the broken disk and a private verified pristine copy under `local/tmp`).
 
 When `/etc/way/setup` is absent, `save-home` copies `/home` alone and reports that the record is
 absent. When `/etc/way/setup` is still there as a regular file that first boot could not accept,
@@ -212,8 +254,9 @@ python3 tools/readback.py --skip-special --offset <root partition byte offset> \
     --path 3072 broken.raw saved-home /home home
 ```
 
-The fresh disk asks the questions again at first boot; copy what you need from `saved-home/home`
-into the new account afterwards. Nothing is repaired inside the refused VM: a record written back
+The fresh disk (`fresh.qcow2` in the new recovery folder under `local/tmp`) asks the questions
+again at first boot; copy what you need from `saved-home/home` inside that recovery folder into
+the new account afterwards. Nothing is repaired inside the refused VM: a record written back
 by hand would have to match the choices the accounts were made under, which this tool cannot know.
 
 ## Chosen, and not chosen
@@ -284,10 +327,11 @@ the tree with it) refuses them and the distributor's Secure Boot loaders in
 ## Test
 
 On the host, without a guest: `python3 tests/way-recovery/host.py` builds small disks and
-checks the tool: the boot chain copied, the root partition kept byte for byte, another build's
-disk, an existing output and a link refused, a disk held open (by `qemu-nbd` serving it on a
-UNIX socket, which takes the same image lock a running QEMU holds) refused for both commands
-with nothing written, and `/home` saved.
+checks the tool and published level 3 recipe: the boot chain copied, the root partition kept byte
+for byte, another build's disk, an existing output and a link refused, a disk held open (by
+`qemu-nbd` serving it on a UNIX socket, which takes the same image lock a running QEMU holds)
+refused for both commands with nothing written, `/home` saved, and repeated level 3 recovery and
+reinstall runs from repository root leaving inputs and earlier outputs intact.
 
 `tests/way-recovery/run.sh` breaks an installed preview on purpose and recovers it by this
 document, judged from outside; every boot that reaches the login ends in a judged power-off

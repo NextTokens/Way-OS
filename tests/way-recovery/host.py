@@ -10,11 +10,14 @@ nothing at all from a root filesystem the reader refuses (tools/readback.py; its
 tests/way-tools/readback_test.py).
 """
 import errno
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -29,6 +32,214 @@ import fixtures  # noqa: E402
 
 TOOL = ROOT / 'tools/preview-recover.py'
 EPOCH = 1700000000
+TWELVE_GIB = 12 * 1024 * 1024 * 1024
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with Path(path).open('rb') as handle:
+        while chunk := handle.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def sparse_12g_disk(target, parts):
+    """Build a tiny sparse 12 GiB virtual-size GPT qcow2 disk for the published Level 3 recipe."""
+    raw = Path(str(target) + '.raw')
+    sizes = [-(-Path(source).stat().st_size // fixtures.MIB) for _, source in parts]
+    with raw.open('wb') as image:
+        image.truncate(TWELVE_GIB)
+    request, start = ['sgdisk', '-o'], fixtures.MIB // 512
+    for index, ((kind, _), size) in enumerate(zip(parts, sizes), 1):
+        request += ['-n', f'{index}:{start}:{start + size * fixtures.MIB // 512 - 1}',
+                    '-t', f'{index}:{fixtures.TYPES[kind]}']
+        start += size * fixtures.MIB // 512
+    fixtures.run(*request, raw)
+    with raw.open('r+b') as image:
+        offset = fixtures.MIB
+        for (_, source), size in zip(parts, sizes):
+            image.seek(offset)
+            with open(source, 'rb') as part:
+                shutil.copyfileobj(part, image)
+            offset += size * fixtures.MIB
+    fixtures.run('qemu-img', 'convert', '-f', 'raw', '-O', 'qcow2', raw, target)
+    raw.unlink()
+    return Path(target)
+
+
+def level3_guide_test(work, check):
+    """Run the actual published Level 3 shell recipe from docs/preview-recovery.md."""
+    doc = (ROOT / 'docs/preview-recovery.md').read_text(encoding='utf-8')
+    l3_heading = '### Level 3: keep a copy of the home folders, then start fresh'
+    refused_heading = '## First boot refused'
+    chosen_heading = '## Chosen, and not chosen'
+    has_sections = (l3_heading in doc and refused_heading in doc and chosen_heading in doc
+                    and doc.index(l3_heading) < doc.index(refused_heading) < doc.index(chosen_heading))
+    l3_section = doc[doc.index(l3_heading):doc.index(refused_heading)] if has_sections else ''
+    refused_section = doc[doc.index(refused_heading):doc.index(chosen_heading)] if has_sections else ''
+    l3_blocks = re.findall(r'(?ms)^```sh\n(.*?)^```\s*$', l3_section)
+    refused_blocks = re.findall(r'(?ms)^```sh\n(.*?)^```\s*$', refused_section)
+    recipe = l3_blocks[0] if l3_blocks else ''
+    syntax = subprocess.run(['sh', '-n'], input=recipe, text=True, capture_output=True, check=False) if recipe else None
+    guide_ok = (has_sections and bool(recipe) and syntax is not None and syntax.returncode == 0
+                and 'tools/preview-recover.py save-home' in recipe
+                and 'image/install.py' in recipe
+                and 'qemu-img compare' in recipe
+                and 'medium.qcow2' in recipe and 'installed.qcow2' in recipe
+                and 'local/tmp/preview-recover.' in recipe
+                and '#level-3-keep-a-copy-of-the-home-folders-then-start-fresh' in refused_section
+                and all('qemu-img create' not in blk and 'image/install.py' not in blk for blk in refused_blocks))
+    check('published Level 3 recipe parses and First boot refused links to it without duplicating install',
+          guide_ok,
+          (syntax.stderr if syntax else 'missing Level 3 section/block'))
+    if not guide_ok:
+        return
+
+    l3_work = work / 'l3-fixture'
+    l3_work.mkdir()
+    esp = fixtures.fat_image(l3_work / 'shared.esp', {'EFI/Linux/way.efi': b'uki-l3'})
+    boot_dir = fixtures.tree(l3_work / 'boot', {'grub/grub.cfg': b'linux /vmlinuz-x\n'}, EPOCH)
+    boot = fixtures.ext4_image(l3_work / 'shared.boot', boot_dir, 16 * fixtures.MIB, EPOCH)
+    bios = l3_work / 'shared.bios'
+    bios.write_bytes(b'\x90' * fixtures.MIB)
+
+    def make_root(tag, content):
+        folder = fixtures.tree(l3_work / f'root-{tag}', content, EPOCH)
+        return fixtures.ext4_image(l3_work / f'{tag}.root', folder, 16 * fixtures.MIB, EPOCH)
+
+    kept = l3_work / 'preview vm run'
+    kept.mkdir(mode=0o700)
+    medium = sparse_12g_disk(
+        kept / 'medium.qcow2',
+        [('esp', esp), ('boot', boot),
+         ('root', make_root('pristine', {'etc/way/setup': b'recorded=1\nai=enabled\nagents=enabled\n',
+                                         'home/wayuser/notes.txt': b'pristine-note\n'})),
+         ('bios', bios)],
+    )
+    medium.chmod(0o444)
+    broken = sparse_12g_disk(
+        kept / 'installed.qcow2',
+        [('esp', esp), ('boot', boot),
+         ('root', make_root('broken', {'etc/way/setup': b'recorded=1\nai=enabled\nagents=enabled\n',
+                                       'home/wayuser/notes.txt': b'rescued-note\n'})),
+         ('bios', bios)],
+    )
+    broken_dir = l3_work / 'broken disk dir'
+    broken_dir.mkdir(mode=0o700)
+    broken_absent = sparse_12g_disk(
+        broken_dir / 'installed absent.qcow2',
+        [('esp', esp), ('boot', boot),
+         ('root', make_root('absent', {'home/wayuser/notes.txt': b'absent-setup-note\n'})),
+         ('bios', bios)],
+    )
+    staged_dir = l3_work / 'staged medium copy'
+    staged_dir.mkdir(mode=0o700)
+    staged_medium = staged_dir / 'medium copy.qcow2'
+    shutil.copyfile(medium, staged_medium)
+    staged_medium.chmod(0o444)
+
+    medium_sha = sha256_file(medium)
+    medium_mode = stat.S_IMODE(medium.stat().st_mode)
+    broken_sha = sha256_file(broken)
+    absent_sha = sha256_file(broken_absent)
+    staged_sha = sha256_file(staged_medium)
+
+    # Run with caller PATH free of tools/toolroot-bin off-guest so the recipe itself selects it.
+    env = {**os.environ, 'LC_ALL': 'C'}
+    if not toolroot_path.in_builder_guest():
+        own_bin = os.path.realpath(toolroot_path.BIN)
+        parts = [p for p in env.get('PATH', '').split(os.pathsep)
+                 if not p or os.path.realpath(p) != own_bin]
+        env['PATH'] = os.pathsep.join(parts)
+
+    created_outputs = []
+    local_tmp = (ROOT / 'local/tmp').resolve()
+
+    def run_recipe(*arguments):
+        res = subprocess.run(['sh', '-s', '--', *map(str, arguments)],
+                             input=recipe, text=True, capture_output=True,
+                             cwd=ROOT, env=env, check=False)
+        match = re.search(r'^Recovery folder: (.+)$', res.stdout, re.M)
+        out = Path(match.group(1)) if match else None
+        if out is not None:
+            created_outputs.append(out)
+        return res, out
+
+    hl_medium = l3_work / 'hardlink-medium.qcow2'
+    try:
+        res1, out1 = run_recipe(kept)
+        cmp1 = (subprocess.run(['qemu-img', 'compare', str(medium), str(out1 / 'fresh.qcow2')],
+                               capture_output=True)
+                if out1 and (out1 / 'fresh.qcow2').is_file() else None)
+        check('Level 3 recipe runs from repo root on kept local/tmp folder with spaces',
+              res1.returncode == 0 and out1 is not None
+              and out1.is_dir() and out1.resolve().parent == local_tmp
+              and stat.S_IMODE(out1.stat().st_mode) == 0o700
+              and (out1 / 'saved-home/home/wayuser/notes.txt').read_bytes() == b'rescued-note\n'
+              and b'recorded=1' in (out1 / 'saved-home/etc-way/setup').read_bytes()
+              and (out1 / 'fresh.qcow2').is_file() and (out1 / 'fresh.qcow2').stat().st_nlink == 1
+              and 'way-image install: PASS' in res1.stdout
+              and 'Images are identical.' in res1.stdout
+              and cmp1 is not None and cmp1.returncode == 0
+              and sha256_file(medium) == medium_sha
+              and stat.S_IMODE(medium.stat().st_mode) == medium_mode
+              and sha256_file(broken) == broken_sha,
+              res1.stdout + res1.stderr)
+        out1_fresh_sha = sha256_file(out1 / 'fresh.qcow2') if out1 and (out1 / 'fresh.qcow2').is_file() else ''
+
+        res2, out2 = run_recipe(kept.relative_to(ROOT))
+        cmp2 = (subprocess.run(['qemu-img', 'compare', str(medium), str(out2 / 'fresh.qcow2')],
+                               capture_output=True)
+                if out2 and (out2 / 'fresh.qcow2').is_file() else None)
+        check('Level 3 recipe repeated run keeps prior and new outputs distinct and inputs unchanged',
+              res2.returncode == 0 and out1 is not None and out2 is not None and out2 != out1
+              and out2.is_dir() and out2.resolve().parent == local_tmp
+              and stat.S_IMODE(out2.stat().st_mode) == 0o700
+              and (out1 / 'saved-home/home/wayuser/notes.txt').read_bytes() == b'rescued-note\n'
+              and sha256_file(out1 / 'fresh.qcow2') == out1_fresh_sha
+              and (out2 / 'saved-home/home/wayuser/notes.txt').read_bytes() == b'rescued-note\n'
+              and b'recorded=1' in (out2 / 'saved-home/etc-way/setup').read_bytes()
+              and (out2 / 'fresh.qcow2').is_file() and cmp2 is not None and cmp2.returncode == 0
+              and sha256_file(medium) == medium_sha and sha256_file(broken) == broken_sha,
+              res2.stdout + res2.stderr)
+
+        res3, out3 = run_recipe(broken_absent, staged_medium)
+        cmp3 = (subprocess.run(['qemu-img', 'compare', str(staged_medium), str(out3 / 'fresh.qcow2')],
+                               capture_output=True)
+                if out3 and (out3 / 'fresh.qcow2').is_file() else None)
+        check('Level 3 recipe 2-arg mode handles spaces, staged local/tmp copy, and absent setup',
+              res3.returncode == 0 and out3 is not None and out3 not in (out1, out2)
+              and out3.is_dir() and out3.resolve().parent == local_tmp
+              and stat.S_IMODE(out3.stat().st_mode) == 0o700
+              and (out3 / 'saved-home/home/wayuser/notes.txt').read_bytes() == b'absent-setup-note\n'
+              and not (out3 / 'saved-home/etc-way').exists()
+              and '/etc/way/setup is absent' in res3.stdout
+              and cmp3 is not None and cmp3.returncode == 0
+              and sha256_file(broken_absent) == absent_sha
+              and sha256_file(staged_medium) == staged_sha,
+              res3.stdout + res3.stderr)
+
+        sym_medium = l3_work / 'symlink-medium.qcow2'
+        sym_medium.symlink_to(medium)
+        res_sym, _ = run_recipe(broken, sym_medium)
+        check('Level 3 recipe preserves installer refusal of symlinked pristine input',
+              res_sym.returncode != 0 and 'without symlinks' in res_sym.stderr
+              and sha256_file(medium) == medium_sha and sha256_file(broken) == broken_sha,
+              res_sym.stdout + res_sym.stderr)
+
+        os.link(medium, hl_medium)
+        res_hl, _ = run_recipe(broken, hl_medium)
+        hl_medium.unlink()
+        check('Level 3 recipe preserves installer refusal of hardlinked pristine input',
+              res_hl.returncode != 0 and 'only private regular virtual-disk files are accepted' in res_hl.stderr
+              and sha256_file(medium) == medium_sha and sha256_file(broken) == broken_sha,
+              res_hl.stdout + res_hl.stderr)
+    finally:
+        hl_medium.unlink(missing_ok=True)
+        for out in created_outputs:
+            if (out.is_dir() and out.resolve().parent == local_tmp
+                    and out.name.startswith('preview-recover.')):
+                shutil.rmtree(out, ignore_errors=True)
 
 
 def raw_of(image, raw):
@@ -484,6 +695,8 @@ def main():
         check('save-home refuses a partition table that lies past the disk, in one line',
               result.returncode == 1 and result.stderr.splitlines() == ['preview-recover: refused: broken.raw: invalid GPT table']
               and not saved.exists(), result.stdout + result.stderr)
+
+        level3_guide_test(work, check)
     finally:
         shutil.rmtree(work)
     print('preview-recover test: ' + ('PASS' if not failures else f'FAIL ({len(failures)})'))

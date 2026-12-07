@@ -1542,6 +1542,250 @@ def fragment_record_test(work):
           'the same .config, the record resolved; the next build does not configure)')
 
 
+def _capture_kmake(base, tag, script):
+    src, out, binary = fake_kernel_build(base, tag)
+    fm = binary / 'make'
+    fm.write_text(fm.read_text() + 'printf \'%s\\0\' "$@" > "$out/last-argv"\n')
+    home = base / f'{tag}-tc-home'
+    stub_rustup_home(home)
+    env = stub_env(binary, home, WL_KERNEL_SRC=str(src), WL_KERNEL_OUT=str(out), HOME=str(base), TMPDIR=str(base))
+    res = stub_build(env, ROOT, script, ('dev', 'bzImage'))
+    assert res.returncode == 0, f'{script} failed: {res.stderr}'
+    argv = [a for a in (out / 'last-argv').read_bytes().decode().split('\0') if a]
+    extra, skip = [], False
+    for a in argv:
+        if skip:
+            skip = False
+            continue
+        if a == '-C':
+            skip = True
+        elif a.startswith(('O=', 'RUSTC=', 'HOSTRUSTC=', 'RUST_LIB_SRC=', '-j')) or a in ('bzImage', 'modules'):
+            continue
+        else:
+            extra.append(a)
+    return src.resolve(), out.resolve(), extra, build_fields(out)['KRUSTFLAGS']
+
+
+def _check_remap_flags(base, top_mk, sub_mk, src, out, krust, make_extra, extra_vars=()):
+    def eval_flags(m_extra, **vars_):
+        f_out = out / 'eff-flags'
+        f_out.unlink(missing_ok=True)
+        cmd = ['make', '--no-print-directory', '-C', str(base), '-f', str(top_mk),
+               f'srcroot={src}', f'OUT_FLAGS={f_out}', *extra_vars,
+               *[f'{k}={v}' for k, v in vars_.items()], *m_extra]
+        r = subprocess.run(cmd, env={'PATH': '/usr/bin:/bin', 'KRUSTFLAGS': krust, 'TMPDIR': str(base)},
+                           capture_output=True, text=True)
+        assert r.returncode == 0, f'make failed ({cmd}): {r.stderr}'
+        return f_out.read_text().strip().split()
+
+    red_flags = eval_flags([])
+    green_kern = eval_flags(make_extra)
+    green_mod = eval_flags(make_extra, MOD='1')
+    assert '--remap-path-scope=macro' in red_flags, 'RED control did not produce --remap-path-scope=macro'
+    assert '--remap-path-scope=macro' not in green_kern, \
+        f'tools/build-kernel.sh left --remap-path-scope=macro in kernel flags: {green_kern}'
+    assert '-Zfunction-sections=y' in green_kern and '--cfg' not in green_kern
+    assert '--remap-path-scope=macro' not in green_mod and 'MODULE' in green_mod
+    assert f'--remap-path-prefix={src}=/src' in green_kern and f'--remap-path-prefix={out}=/build' in green_kern
+    assert green_kern.index(f'--remap-path-prefix={src}/=') < green_kern.index(f'--remap-path-prefix={src}=/src')
+    for name, body, expect in (
+        ('rm-append', 'rustflags-remove-y += -Dwarnings\n',
+         lambda fl: '-Dwarnings' not in fl and '--remap-path-scope=macro' not in fl),
+        ('rm-assign', 'rustflags-remove-y := -Dwarnings\n',
+         lambda fl: '-Dwarnings' not in fl and '--remap-path-scope=macro' not in fl),
+        ('non-macro-scope', 'rustflags-y += --remap-path-scope=object\n',
+         lambda fl: '--remap-path-scope=object' in fl and '--remap-path-scope=macro' not in fl),
+    ):
+        kb = base / f'{name}.mk'
+        kb.write_text(body)
+        got = eval_flags(make_extra, MOD='1', SUB_KBUILD=str(kb))
+        assert expect(got), f'{name} broken by tools/build-kernel.sh make args {make_extra!r}: {got}'
+    assert eval_flags(make_extra, NO_SCOPE='1') == eval_flags([], NO_SCOPE='1')
+    return eval_flags, red_flags, green_kern, green_mod
+
+
+def rust_debug_remap_flags_test(work, script=None):
+    """Portable builder-argument and flag-preservation regression (no materialized kernel or
+    scope-capable compiler required): verifies tools/build-kernel.sh strips only Kbuild's
+    --remap-path-scope=macro in recursive sub-makes while preserving KRUSTFLAGS, kernel/module
+    flags, Makefile rustflags-remove-y (+= and :=), non-macro scopes and older-compiler no-op."""
+    script = Path(script) if script else ROOT / 'tools/build-kernel.sh'
+    base = work / 'rust-remap-flags'
+    base.mkdir()
+    src, out, extra, krust = _capture_kmake(base, 'way-kbuild', script)
+    top_mk, sub_mk = base / 'top.mk', base / 'sub.mk'
+    top_mk.write_text(
+        'KBUILD_RUSTFLAGS := --edition=2021 -Cdebuginfo=2 -Dwarnings\n'
+        'KBUILD_RUSTFLAGS_KERNEL := -Zfunction-sections=y\n'
+        'KBUILD_RUSTFLAGS_MODULE := --cfg MODULE\n'
+        'ifndef NO_SCOPE\n'
+        'KBUILD_RUSTFLAGS += --remap-path-prefix=$(srcroot)/= --remap-path-scope=macro\n'
+        'endif\n'
+        'KBUILD_RUSTFLAGS += $(KRUSTFLAGS)\n'
+        'export KBUILD_RUSTFLAGS KBUILD_RUSTFLAGS_KERNEL KBUILD_RUSTFLAGS_MODULE\n'
+        'all:\n\t@$(MAKE) --no-print-directory -f $(CURDIR)/sub.mk\n'
+    )
+    sub_mk.write_text(
+        'ifdef SUB_KBUILD\ninclude $(SUB_KBUILD)\nendif\n'
+        '_rf = $(filter-out $(rustflags-remove-y),$(KBUILD_RUSTFLAGS) $(rustflags-y))\n'
+        'modkern = $(if $(MOD),$(KBUILD_RUSTFLAGS_MODULE),$(KBUILD_RUSTFLAGS_KERNEL))\n'
+        'all:\n\t@printf \'%s\\n\' "$(_rf) $(modkern)" > "$(OUT_FLAGS)"\n'
+    )
+    _check_remap_flags(base, top_mk, sub_mk, src, out, krust, extra)
+    print('way-reprobuild: rust debug remap flags self-test PASS '
+          '(portable kmake check: strips --remap-path-scope=macro, preserves rustflags-remove-y, '
+          'non-macro scopes, kernel/module flags and older-compiler no-op)')
+
+
+def rust_debug_remap_compiler_test(work, script=None):
+    """Explicit real-Kbuild-include + real-compiler RED/GREEN ELF check (--rust-debug-remap or
+    WL_REPRO_RUST_REMAP=1). Fails clearly (RuntimeError) if materialized kernel Makefiles or a
+    scope-capable compiler (>= 1.96) are unavailable; never reports PASS without running."""
+    script = Path(script) if script else ROOT / 'tools/build-kernel.sh'
+    ksrc = Path(os.environ.get('WL_KERNEL_SRC', ROOT / 'linux')).resolve()
+    for rel in ('Makefile', 'scripts/Makefile.compiler', 'scripts/Makefile.lib'):
+        if not (ksrc / rel).is_file():
+            raise RuntimeError(
+                f'UNAVAILABLE: rust_debug_remap_compiler_test requires materialized kernel source '
+                f'at {ksrc} (missing {rel}; set WL_KERNEL_SRC)'
+            )
+    if '--remap-path-scope=macro' not in (ksrc / 'Makefile').read_text():
+        raise RuntimeError(f'UNAVAILABLE: {ksrc}/Makefile does not reference --remap-path-scope=macro')
+
+    explicit = os.environ.get('WL_REPRO_TEST_RUSTC')
+    found_on_path = shutil.which('rustc')
+    candidates = [Path(explicit)] if explicit is not None else [
+        TOOLROOT / 'kernel-rust/usr/bin/rustc',
+        *([Path(found_on_path)] if found_on_path else []),
+    ]
+    compiler = None
+    for cand in candidates:
+        if not cand.is_file() or not os.access(cand, os.X_OK):
+            continue
+        real = cand.resolve()
+        if not real.name.startswith('rustc'):
+            continue
+        probe = subprocess.run(
+            [str(real), '--sysroot=/dev/null', '--remap-path-scope=macro',
+             '--crate-type=rlib', '--emit=obj=-', '-'],
+            input=b'#![no_core] #![feature(no_core)]\n',
+            env={'PATH': '/usr/bin:/bin', 'RUSTC_BOOTSTRAP': '1', 'TMPDIR': str(work)},
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        if probe.returncode == 0:
+            compiler = real
+            break
+    if compiler is None:
+        raise RuntimeError(
+            'UNAVAILABLE: rust_debug_remap_compiler_test requires a direct scope-capable compiler '
+            '(>= 1.96; checked toolroot kernel-rust and PATH; set WL_REPRO_TEST_RUSTC or run tools/fetch-toolroot.sh)'
+        )
+    readelf = TOOLROOT / 'usr/bin/readelf'
+    readelf_bin = str(readelf) if readelf.is_file() else (shutil.which('readelf') or 'readelf')
+
+    base = work / 'rust-remap-compiler'
+    base.mkdir()
+    top_mk, sub_mk = base / 'top.mk', base / 'sub.mk'
+    top_mk.write_text(
+        f'KSRC := {ksrc}\npound := \\#\ninclude $(KSRC)/scripts/Makefile.compiler\n'
+        'KBUILD_RUSTFLAGS := --edition=2021 -Cdebuginfo=2 -Dwarnings\n'
+        'KBUILD_RUSTFLAGS_KERNEL := -Zfunction-sections=y\n'
+        'KBUILD_RUSTFLAGS_MODULE := --cfg MODULE\n'
+        'ifndef NO_SCOPE\n'
+        'ifeq ($(call rustc-option-yn, --remap-path-scope=macro),y)\n'
+        'KBUILD_RUSTFLAGS += --remap-path-prefix=$(srcroot)/= --remap-path-scope=macro\n'
+        'endif\nendif\nKBUILD_RUSTFLAGS += $(KRUSTFLAGS)\n'
+        'export KBUILD_RUSTFLAGS KBUILD_RUSTFLAGS_KERNEL KBUILD_RUSTFLAGS_MODULE\n'
+        'all:\n\t@$(MAKE) --no-print-directory -f $(CURDIR)/sub.mk\n'
+    )
+    sub_mk.write_text(
+        f'KSRC := {ksrc}\nobj := .\nobjtree := .\n'
+        'real-obj-y := $(if $(MOD),,probe.o)\nreal-obj-m := $(if $(MOD),probe.o,)\n'
+        'ifdef SUB_KBUILD\ninclude $(SUB_KBUILD)\nendif\ninclude $(KSRC)/scripts/Makefile.lib\n'
+        'probe.o:\n\t@printf \'%s\\n\' "$(_rust_flags) $(modkern_rustflags)" > "$(OUT_FLAGS)"\n'
+    )
+    src_a, out_a, extra_a, krust_a = _capture_kmake(base, 'way-kbuild-a', script)
+    src_b, out_b, extra_b, krust_b = _capture_kmake(base, 'second-kbuild-b', script)
+    _, red_flags, green_kern, green_mod = _check_remap_flags(
+        base, top_mk, sub_mk, src_a, out_a, krust_a, extra_a, extra_vars=(f'RUSTC={compiler}',))
+    eval_b, red_flags_b, _, green_mod_b = _check_remap_flags(
+        base, top_mk, sub_mk, src_b, out_b, krust_b, extra_b, extra_vars=(f'RUSTC={compiler}',))
+    del eval_b
+
+    probe_src = (
+        '#![no_core]\n#![feature(no_core, lang_items, rustc_attrs)]\n'
+        '#![allow(missing_docs, internal_features)]\n'
+        '#[lang = "pointee_sized"] pub trait PointeeSized {}\n'
+        '#[lang = "meta_sized"] pub trait MetaSized: PointeeSized {}\n'
+        '#[lang = "sized"] pub trait Sized: MetaSized {}\n'
+        '#[lang = "copy"] pub trait Copy {}\n#[lang = "freeze"] pub trait Freeze {}\n'
+        '#[rustc_builtin_macro] macro_rules! file { () => {} }\n'
+        '#[inline(never)] #[no_mangle] pub fn way_probe() -> &\'static str { file!() }\n'
+    )
+    probe_a, probe_b = src_a / 'drivers/way/probe.rs', src_b / 'drivers/way/probe.rs'
+    for p in (probe_a, probe_b):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(probe_src)
+    rlib = base / 'usr/src/library-fixture/library'
+    core_rs = rlib / 'core/src/lib.rs'
+    core_rs.parent.mkdir(parents=True)
+    core_rs.write_text(probe_src)
+    rlib_map = f'--remap-path-prefix={rlib}=/rust/library'
+
+    def compile_obj(cwd, flags, rs_file, obj):
+        return subprocess.run(
+            [str(compiler), '--sysroot=/dev/null', '--crate-type=rlib', *flags, '--emit=obj', '-o', str(obj), str(rs_file)],
+            cwd=cwd, env={'PATH': '/usr/bin:/bin', 'RUSTC_BOOTSTRAP': '1', 'TMPDIR': str(base)},
+            capture_output=True, text=True,
+        )
+
+    def rodata_bytes(obj):
+        raw = obj.read_bytes()
+        chunks = []
+        for line in subprocess.check_output([readelf_bin, '-SW', str(obj)], text=True).splitlines():
+            line = line.strip()
+            if line.startswith('['):
+                parts = line.split(']', 1)[1].split()
+                if len(parts) >= 5 and parts[0].startswith('.rodata'):
+                    off, sz = int(parts[3], 16), int(parts[4], 16)
+                    chunks.append(raw[off:off + sz])
+        return b''.join(chunks)
+
+    red_obj_a, red_obj_b = out_a / 'probe-red.o', out_b / 'probe-red.o'
+    assert compile_obj(out_a, red_flags, probe_a, red_obj_a).returncode == 0
+    assert compile_obj(out_b, red_flags_b, probe_b, red_obj_b).returncode == 0
+    red_info = subprocess.check_output([readelf_bin, '--debug-dump=info', '--dwarf-depth=1', str(red_obj_a)], text=True)
+    red_line = subprocess.check_output([readelf_bin, '--debug-dump=rawline', str(red_obj_a)], text=True)
+    red_ro = rodata_bytes(red_obj_a)
+    assert 'way-kbuild-a' in red_info and 'way-kbuild-a' in red_line
+    assert b'/src/drivers/way/probe.rs' in red_ro and b'way-kbuild-a' not in red_ro
+    assert red_obj_a.read_bytes() != red_obj_b.read_bytes()
+    dup = compile_obj(out_a, red_flags + ['--remap-path-scope=all'], probe_a, out_a / 'dup.o')
+    assert dup.returncode != 0 and 'remap-path-scope' in dup.stderr
+
+    green_obj_a, green_obj_b, core_obj = out_a / 'probe-green.o', out_b / 'probe-green.o', out_a / 'core-green.o'
+    for cwd, fl, rs, obj in (
+        (out_a, green_mod, probe_a, green_obj_a),
+        (out_b, green_mod_b, probe_b, green_obj_b),
+        (out_a, green_kern + [rlib_map], core_rs, core_obj),
+    ):
+        res = compile_obj(cwd, fl, rs, obj)
+        assert res.returncode == 0, res.stderr
+        raw = obj.read_bytes()
+        assert str(base).encode() not in raw and b'way-kbuild' not in raw and b'library-fixture' not in raw
+    g_info = subprocess.check_output([readelf_bin, '--debug-dump=info', '--dwarf-depth=1', str(green_obj_a)], text=True)
+    g_line = subprocess.check_output([readelf_bin, '--debug-dump=rawline', str(green_obj_a)], text=True)
+    g_ro = rodata_bytes(green_obj_a)
+    c_info = subprocess.check_output([readelf_bin, '--debug-dump=info', '--dwarf-depth=1', str(core_obj)], text=True)
+    assert '/src/drivers/way/probe.rs/' in g_info and 'DW_AT_comp_dir' in g_info and ': /build\n' in g_info
+    assert '/src/drivers/way' in g_line and b'/src/drivers/way/probe.rs' in g_ro
+    assert '/rust/library/core/src/lib.rs/' in c_info and ': /build\n' in c_info
+    assert green_obj_a.read_bytes() == green_obj_b.read_bytes(), 'GREEN objects differ across folders'
+    ver = subprocess.check_output([str(compiler), '--version'], text=True).strip()
+    print(f'way-reprobuild: rust debug remap real-compiler self-test PASS ({ver}; real Makefile.compiler+Makefile.lib, '
+          'RED leaks DWARF/differs, GREEN maps DWARF+.rodata to /src,/build,/rust/library and matches across folders)')
+
+
 def refusal_test(work):
     """Every refused path, flag and sysroot: one line, nothing created, make never run."""
     source, output, binary = fake_kernel_build(work, 'refuse')
@@ -3143,7 +3387,19 @@ def _poke(path, offset):
         stream.write(bytes(((byte[0] if byte else 0) ^ 1,)))
 
 
-def main():
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv == ['--rust-debug-remap']:
+        if not SCRATCH.is_relative_to((ROOT / 'local/tmp').resolve()):
+            raise RuntimeError('TMPDIR must stay under local/tmp')
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='selftest-rust-remap-', dir=SCRATCH) as name:
+            work = Path(name)
+            rust_debug_remap_flags_test(work)
+            rust_debug_remap_compiler_test(work)
+        return
+    if argv:
+        raise SystemExit(f'usage: {sys.argv[0]} [--rust-debug-remap]')
     if not SCRATCH.is_relative_to((ROOT / 'local/tmp').resolve()):
         raise RuntimeError('TMPDIR must stay under local/tmp')
     original = os.environ.get('TMPDIR')
@@ -3189,6 +3445,9 @@ def main():
         linked_paths_test(work)
         dotdot_test(work)
         home_forms_test(work)
+        rust_debug_remap_flags_test(work)
+        if os.environ.get('WL_REPRO_RUST_REMAP') == '1':
+            rust_debug_remap_compiler_test(work)
         refusal_test(work)
         image_checksum_test(work)
         two_builds_test(work)

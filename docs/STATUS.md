@@ -176,10 +176,31 @@ shared `98a11927` Rust kernel objects (`vmlinux`, `way_engine.ko`,
 `way_decide.ko` and the installed copies of those two modules on disk), with
 zero hits in `bzImage`, `/boot/vmlinuz-7.3.4-way+`, the 12 C modules or any of
 the 23 user-space ELF binaries. Zero hits occurred for
-`/var/tmp/way-guest-build`, `/var/tmp/way-target` or `/way/results`. Attribution
-and any kernel-build prefix-mapping repair for `/var/tmp/way-kbuild`, fresh
-recompilation, cross-host builds, product boot testing, release signing and full
-release-candidate verification remain open.
+`/var/tmp/way-guest-build`, `/var/tmp/way-target` or `/way/results`.
+
+Forensic attribution on those baseline `98a11927` kernel binaries and the
+`eeb7bd84` agentic disk confirmed that `/way/payload/agentic.manifest` in
+`services/agentic/main.rs` is an intentional installer-mode safeguard (left
+unchanged) and traced all four `/var/tmp/way-kbuild` matches (plus companion
+`/usr/src/rustc-1.96.0/library/core/...` DWARF entries) to upstream Linux 7.3.4
+out-of-tree Kbuild appending `--remap-path-scope=macro` under `rustc >= 1.96`.
+That global scope limits `KRUSTFLAGS` prefix maps to macros (`.rodata`), leaving
+raw paths in Rust `.debug_str` and `.debug_line`, and `rustc` rejects a
+duplicate `--remap-path-scope`. `tools/build-kernel.sh` now passes GNU Make
+`--eval=KBUILD_RUSTFLAGS:=$(filter-out --remap-path-scope=macro,$(KBUILD_RUSTFLAGS))`
+in `kmake()` to strip only Kbuild's macro-only scope in recursive sub-makes
+without overriding Makefile `rustflags-remove-y` assignments, other scopes,
+kernel/module flags or earlier-compiler behavior (`rustc 1.93.1`). Focused
+checks against unmodified pinned Linux 7.3.4 Kbuild Makefiles and matched Debian
+`rustc 1.96.0` confirmed RED/GREEN DWARF remapping to `/src`, `/build` and
+`/rust/library`, two-folder byte identity on core and module fixtures, and
+preservation of local `rustflags-remove-y` and `rustflags-y` settings
+(`tests/way-reprobuild/selftest.py` keeps portable stub coverage by default plus
+explicit `--rust-debug-remap` real-Kbuild/compiler verification). The `98a11927`
+kernel artifacts and `eeb7bd84` disk remain unrebuilt baselines. Fresh full
+Debian standard kernel recompilation, image pair rebuild, cross-host builds,
+product boot testing, release signing and full release-candidate verification
+remain open.
 
 The source companion tools now support `form split` preview packages alongside
 standalone `form qcow2` packages. `tools/check-sources.py` parses `WAYPREVIEW01`

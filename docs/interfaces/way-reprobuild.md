@@ -7,7 +7,14 @@ three flag sets Kbuild takes from the environment: `KCFLAGS` (C), `KCPPFLAGS`
 compressed and EFI stubs, which drop `KCFLAGS`, and GCC hands the map to the
 assembler as `--debug-prefix-map`) and `KRUSTFLAGS` (Rust). Kbuild already maps
 C `__FILE__`; these maps cover debug data and Rust panic locations in the
-kernel and modules. The maps use `/src`, `/build`, `/waylinux` and
+kernel and modules. `tools/build-kernel.sh` also passes GNU Make
+`--eval=KBUILD_RUSTFLAGS:=$(filter-out --remap-path-scope=macro,$(KBUILD_RUSTFLAGS))`
+so Linux's out-of-tree `--remap-path-scope=macro` (added when `rustc` accepts
+it, 1.96+) does not limit `KRUSTFLAGS` to macros and leave raw paths in Rust
+debug data, without overriding Makefile `rustflags-remove-y` assignments or
+other scopes (`python3 -B tests/way-reprobuild/selftest.py --rust-debug-remap`
+runs the focused real-Kbuild/compiler check when kernel sources and a
+scope-capable compiler are present). The maps use `/src`, `/build`, `/waylinux` and
 `/home/build` as neutral names. The script fixes the kernel build user and
 host, build number and commit-derived timestamp for repeatable build metadata.
 The values to replace are discovered at build time; they are not stored in

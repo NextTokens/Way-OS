@@ -516,8 +516,13 @@ bounded() {
         nice -n 10 "$@"
     fi
 }
-# shellcheck disable=SC2086  # rust_make: words of checked paths, empty for rustup
-kmake() { bounded make -C "$SRC" O="$OUT" $rust_make "$@"; }
+# Linux's out-of-tree Makefile adds --remap-path-scope=macro when rustc accepts it (1.96+),
+# limiting every --remap-path-prefix in KRUSTFLAGS to macros and leaving raw paths in Rust
+# DWARF (.debug_line, .debug_str); rustc rejects a duplicate --remap-path-scope. Strip only
+# Kbuild's macro-only scope from inherited KBUILD_RUSTFLAGS in recursive sub-makes without
+# overriding Makefile rustflags-remove-y assignments or other scopes (no-op on older rustc).
+# shellcheck disable=SC2086,SC2016  # rust_make: words of checked paths, empty for rustup; --eval: Make expression
+kmake() { bounded make -C "$SRC" O="$OUT" $rust_make '--eval=KBUILD_RUSTFLAGS:=$(filter-out --remap-path-scope=macro,$(KBUILD_RUSTFLAGS))' "$@"; }
 
 # Resolves the configuration of output directory $1 from the fragments that follow, the way
 # every output here is configured: the x86_64 defconfig with kvm_guest.config, the fragments

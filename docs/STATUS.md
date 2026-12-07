@@ -560,11 +560,11 @@ and seal, strict brand checks (`0` enforced findings across brand, dress,
 identity, services, and boot), GRUB single-kernel boot check (`7.3.4-way+`,
 `a5ee6b8d70454f1b`, `1` kernel, `0` UKI, `4` GRUB loader lines), AI and staged
 payload checks, and expanded old-UUID scan (`2` files, `9.9` s), with the
-pristine basis verified unchanged. Product boot smoke testing on this
-signed-media-built image is a separate pending check. Turning the
-signed-installer path into the repeatable public release workflow and
-separately recorded release acceptance remain open, and the default Debian
-cloud engineering builder stays unchanged per Decision 17.
+pristine basis verified unchanged. A native BIOS smoke test of the same image
+loaded `7.3.4-way+` through GRUB, reached the WayLinux first-boot setup prompt,
+and powered off cleanly. The product disk kept its verified checksum. The
+repeatable signed-installer release workflow and full release acceptance
+remain open.
 
 On the same date, an opt-in preflight disk-headroom guard was added in
 `tools/preflight-reclaim.py` and wired into `image/disk_peak.py` (defaulting

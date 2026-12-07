@@ -326,6 +326,35 @@ boots and does not establish cross-host reproducibility, product boot proof,
 release signing, outside-reader reinstallation or public release readiness.
 [Remapped pair source](https://github.com/NextTokens/Way-OS/tree/a1d404fecbb520b85f978caf8684b5492af3e2c0)
 
+In follow-on offline release-tooling verification against this reproduced
+unsigned `a1d404fe` agentic Debian BIOS/GRUB disk (`way-agentic.qcow2`,
+`1,826,422,784` bytes, `12` GiB virtual size, SHA-256
+`1a2e1a29cdd68c5074f424140de28a68e4ec8f513d26e490967dad23d8773ee5`, commit epoch
+`1796604043`), unmodified `tools/sbom.py --image` (`generate` and `verify`,
+default and `--strict-policy`) succeeded cleanly at hosted revisions `42bda4df`
+and `1f9f1920` with byte-identical results and no code changes. With pinned
+`tests/way-sources/pins/SOURCES-INDEX.tsv`, `--strict-policy` produced the
+deterministic `839`-package, `840`-relationship SPDX 2.3 inventory (`619,488`
+bytes, SHA-256
+`017b57fb7a0ba5381dc496f0a6fa04abd3e9fd033ebeed9e3de1534c0dcc33e5`), and
+disk-only mode without `--source-index` passed at `436,630` bytes (SHA-256
+`11190c49d70704ef6cff31372a757fbd43084e088289b340c87774561ae8c9bd`). Direct
+stopped-disk inspection and `image/packages/check.py --base debian --agentic`
+proved that the disk contains all `23` guest-built programs (adding
+`/usr/lib/way-agentic/way-agentic` `4173e5cb...` and
+`/usr/lib/way-agentic/console-drain` `54268d84...` beside the `21` shared
+standard programs), staged `/usr/lib/way-w1/way-agent-run` (`be360254...`), all
+`27` agentic runtime files including `/etc/way/agentic-manifest` (`f1deb562...`)
+and factory `/var/lib/way-agentic/rates.v1` (`ff306ad3...`), unsigned
+`/boot/vmlinuz-7.3.4-way+` (`a5ee6b8d...`) and `14` unsigned `.ko` modules, all
+`812` installed packages and copyright notices, `26` common licences, and `549`
+single-group BIOS Debian source pairs across `1,741` local pool files. This
+offline stopped-disk inventory ran zero product boots. Publishing this source
+record remains distinct from generating a public download, and agentic
+product-boot proof, a signed `a1d404fe` preview packet, a matching signed source
+bundle, and release readiness remain open.
+[Agentic source](https://github.com/NextTokens/Way-OS/tree/a1d404fecbb520b85f978caf8684b5492af3e2c0) · [Licensing and SBOM](LICENSING.md)
+
 On December 6, 2026, a second independent Debian builder guest at hosted
 revision `a1d404fe` (tree `55d55ede41baa314402c52fd94b4ee897b58e05f`) compiled
 the standard unsigned `7.3.4-way+` image kernel from a separate clean checkout

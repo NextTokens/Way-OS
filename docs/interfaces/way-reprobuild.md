@@ -673,3 +673,52 @@ This compares SHA-256, container bytes, virtual disk contents, packages and
 guest-built programs, and scans the first kernel, staged payload and image for
 build paths. Its verdict begins `two-builds: comparison PASS`. Keep the
 per-build receipts alongside it to establish how the two images were made.
+
+## Preflight disk-headroom guard
+
+Before a disk-heavy build or virtual-machine job starts, `tools/preflight-reclaim.py`
+checks whether current shared-volume usage plus the planned footprint, optional
+measured inputs (`--measure-input`), and a safety reserve buffer (`--buffer-mib`,
+default `512` MiB) fits below the configured start ceiling (default `70%`, strictly
+capped at the `85%` build ceiling). When projected usage already fits under that
+ceiling, the guard exits `0` with zero filesystem changes. Legacy build behavior
+remains unchanged whenever preflight reclaim is unconfigured.
+
+When projected usage exceeds the start ceiling, `guard --apply` or `run --apply`
+requires both an explicit protected-pins manifest (`--pins`, checked before and after
+reclaim) and an explicit owner-selected reclaim manifest (`--manifest`). Every
+candidate must be a single git-ignored regular file (`st_nlink == 1`) strictly under
+`local/` outside protected subtrees (never directories, symlinks, hardlinks, open
+files, git or export stores, reference images, or historical lease assets) with a
+verified positive closed receipt. Only two lossless reclaim modes are accepted:
+
+- `verified-duplicate`: checks size and full SHA-256 readback against a live
+  distinct-inode external immutable duplicate before and after unlink.
+- `lossless-archive`: compresses with `zstd --check`, verifies full streaming
+  `zstd -qdc` decode SHA-256 readback before unlink, writes an fsynced restoration
+  receipt, skips already-archived entries on subsequent runs, and restores exact
+  bytes, mode, and timestamps through `tools/preflight-reclaim.py restore`.
+
+Reclaim enforces real kernel lock ownership on `local/locks/lane-heavy.lock`
+(non-blocking acquire, explicit `--held-lock-fd`, or verified strict-ancestor
+`flock` via `/proc/<pid>/fdinfo`, with no environment override) and requires idle
+secondary build locks before touching any file. `image/disk_peak.py` invokes this
+guard ahead of its baseline check only when `WL_PREFLIGHT_RECLAIM_PINS` is set
+(with optional `WL_PREFLIGHT_RECLAIM_MANIFEST`, `WL_PREFLIGHT_RECLAIM_LIMIT_PERCENT`,
+`WL_PREFLIGHT_RECLAIM_EXPECTED_MIB`, and `WL_PREFLIGHT_RECLAIM_BUFFER_MIB`), writing
+`preflight-reclaim.json` beside `disk-peak.log`:
+
+```sh
+flock -x local/locks/lane-heavy.lock \
+  python3 -I -B tools/preflight-reclaim.py run --apply \
+    --limit-percent 70 --expected-mib 4096 --buffer-mib 512 \
+    --pins protected-pins.json \
+    --manifest reclaim-manifest.json \
+    -- sh image/build.sh
+```
+
+Operational cleanup receipts (such as archiving nine closed scratch walk disks and
+evicting a redundant local ISO cache copy to recover headroom below `70%`) remain
+private host records outside tracked documentation. Focused host tests, including
+synthetic constrained-budget and `flock`-wrapped `image/disk_peak.py` checks, live in
+`tests/way-tools/preflight_reclaim_test.py` (wired into `tests/way-tools/run.sh`).

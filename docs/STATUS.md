@@ -497,6 +497,43 @@ verified signed ISO and a subsequent fresh-root WayLinux image build remain
 open.
 [Instance and media verification](interfaces/way-instance.md)
 
+In a follow-on offline pilot on December 7, 2026, the authentic unmodified
+`debian-13.7.0-amd64-netinst.iso` (`792,723,456` bytes, SHA-256
+`a7ef94ac2fb9a7fec454552abd629b7cc9d5155c886165a45649f5ce6167e355`) installed
+cleanly from signed Debian media with networking disabled (`firmware=never`)
+onto a fresh 12 GiB virtual target disk (`exit 0`). A second offline boot
+started the freshly installed target directly through its installed GRUB
+(`Debian GNU/Linux 13`, `13.7`, kernel `6.12.107+deb13-amd64`, loopback-only
+networking, `0` active APT sources), completed ordinary user authentication
+with disposable in-memory credentials (no passwordless serial autologin and
+no SSH host keys), and powered off cleanly (`exit 0`, clean `ext4` journal).
+Stopped-disk readback (`tools/readback.py` and `tools/release/ext4.py`)
+verified a complete closed-image manifest of `199` installed packages pinned
+to verified ISO `main` (manifest SHA-256
+`ac0846e04480a6fad353f86fda19ac97aa01700850974f1216e91554b63cd3c6`, `0`
+unpinned, forbidden, missing, or mismatched packages), `/boot/vmlinuz-6.12.107+deb13-amd64`
+matching the ISO and archive pin (`2b2358b3...`), and retained project input
+and public certificate pins (`/usr/share/keyrings/debian-archive-keyring.pgp`
+SHA-256 `506b815c...` extracting the pinned Debian archive key `04B54C3C...`
+and security key `5E04A1E3...` via `tools/instance/debian/keyring.py`, with
+`python3.13`, `sqv`, and `binfmt_misc` present). The native validator
+returned `PASS` (`0` errors, `0` warnings). Because the temporary pilot disk
+was disposed after readback and no WayLinux product root has been built from
+this installer-built guest, the default Debian cloud engineering builder stays
+unchanged per Decision 17 and building a WayLinux product root from a
+signed-media builder remains open.
+
+On the same date, an opt-in preflight disk-headroom guard was added in
+`tools/preflight-reclaim.py` and wired into `image/disk_peak.py` (defaulting
+to unchanged legacy behavior when `WL_PREFLIGHT_RECLAIM_PINS` is unset),
+covered by `tests/way-tools/preflight_reclaim_test.py` in
+`tests/way-tools/run.sh`. Before planned disk-heavy work crosses the start
+ceiling (default `70%`, capped at `85%`), it checks projected bytes plus
+reserve and reclaims only explicit owner-selected, closed, single git-ignored
+regular files through full-readback `verified-duplicate` or `lossless-archive`
+under kernel-verified `lane-heavy.lock` ownership and verified protected pins.
+[Reproducible builds and preflight headroom](interfaces/way-reprobuild.md)
+
 In offline release-tooling verification against this same immutable
 `1,814,102,016`-byte standard BIOS/GRUB disk (`a1d404fe`, commit epoch
 `1796604043`), `tools/sbom.py --image` (`generate` and `verify`, default and

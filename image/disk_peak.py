@@ -206,12 +206,46 @@ def stop_and_cleanup(child, report, scan_before):
     return None
 
 
+
+def run_preflight_reclaim(limit, scratch=None):
+    """Run opt-in preflight reclaim guard before the build when configured.
+
+    Preserves legacy normal behavior when WL_PREFLIGHT_RECLAIM_PINS is unset.
+    No environment lock-override is accepted; the guard verifies flock ownership.
+    """
+    pins = os.environ.get('WL_PREFLIGHT_RECLAIM_PINS', '').strip()
+    if not pins:
+        return
+    manifest = os.environ.get('WL_PREFLIGHT_RECLAIM_MANIFEST', '').strip()
+    guard_limit_raw = os.environ.get('WL_PREFLIGHT_RECLAIM_LIMIT_PERCENT', str(min(limit, 70)))
+    if not re.fullmatch(r'[1-9][0-9]?', guard_limit_raw) or int(guard_limit_raw) > limit:
+        raise ValueError(f'WL_PREFLIGHT_RECLAIM_LIMIT_PERCENT must be 1..{limit}')
+    expected_mib = os.environ.get('WL_PREFLIGHT_RECLAIM_EXPECTED_MIB', '4096')
+    buffer_mib = os.environ.get('WL_PREFLIGHT_RECLAIM_BUFFER_MIB', '512')
+    if not re.fullmatch(r'[0-9]+', expected_mib) or not re.fullmatch(r'[0-9]+', buffer_mib):
+        raise ValueError('WL_PREFLIGHT_RECLAIM_EXPECTED_MIB and _BUFFER_MIB must be non-negative integers')
+    cmd = [
+        sys.executable, '-I', '-B', str(ROOT / 'tools/preflight-reclaim.py'),
+        'guard', '--apply', '--root', str(ROOT),
+        '--limit-percent', guard_limit_raw, '--expected-mib', expected_mib,
+        '--buffer-mib', buffer_mib, '--pins', pins,
+    ]
+    if manifest:
+        cmd.extend(['--manifest', manifest])
+    if scratch is not None:
+        cmd.extend(['--json-out', str(Path(scratch) / 'preflight-reclaim.json')])
+    done = subprocess.run(cmd, check=False)
+    if done.returncode != 0:
+        raise SystemExit(f'way-image: preflight reclaim guard refused start (exit {done.returncode})')
+
+
 def main():
     if len(sys.argv) < 4 or sys.argv[2] != '--':
         raise SystemExit('usage: disk_peak.py LOG -- COMMAND ...')
     report = Path(sys.argv[1])
     scratch, _ = validated_paths(report)
     limit = limit_percent()
+    run_preflight_reclaim(limit, scratch)
     baseline = shutil.disk_usage(ROOT)
     if over_limit(baseline, limit):
         raise SystemExit(f'way-image: drive is at or above {limit}%; build not started')

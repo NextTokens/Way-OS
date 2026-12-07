@@ -4339,6 +4339,11 @@ WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -I -B "$HERE/tests/way-tools/debian_ins
 grep -E '^(test_|Ran |OK|FAIL|ERROR)' "$SCRATCH/debian-installer-verify-test.out" | sed 's/^/way-tools:   /' || :
 expect 0 "$status" "offline Debian 13 signed installer media verifier (tests/way-tools/debian_installer_verify_test.py, exit status)"
 
+status=0
+WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -I -B "$HERE/tests/way-tools/preflight_reclaim_test.py" > "$SCRATCH/preflight-reclaim-test.out" 2>&1 || status=$?
+grep -E '^(test_|Ran |OK|FAIL|ERROR)' "$SCRATCH/preflight-reclaim-test.out" | sed 's/^/way-tools:   /' || :
+expect 0 "$status" "preflight disk-headroom and verified-artifact reclaim guard (tests/way-tools/preflight_reclaim_test.py, exit status)"
+
 # --- 15. the egress relay ----------------------------------------------------------------------
 status=0
 WL_TOOLS_TEST_SCRATCH="$SCRATCH" prlimit --core=1:1 timeout 2400 python3 -B "$HERE/tests/way-egress/host_test.py" > "$SCRATCH/egress-test.out" 2>&1 || status=$?

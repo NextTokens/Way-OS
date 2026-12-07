@@ -373,6 +373,87 @@ builds, product boot testing, release signing and full release-candidate
 verification across variants remain open.
 [Second standard kernel source](https://github.com/NextTokens/Way-OS/tree/a1d404fecbb520b85f978caf8684b5492af3e2c0)
 
+On December 7, 2026, two clean stock Debian packaging builders (`sh
+image/build.sh`, `kind=standard`, BIOS/GRUB) at hosted revision `a1d404fe`
+(tree `55d55ede41baa314402c52fd94b4ee897b58e05f`) reproduced the complete
+1,814,102,016-byte ordinary standard `way-test.qcow2` disk (12,884,901,888-byte
+/ 12 GiB virtual size) with SHA-256
+`7aa4e0c23df20414a83d3b72930129a7f3bedc76109bb90a116013881031c57c`, distinct
+from the pre-fix `4bd9631f` standard BIOS disk (`3f64283a...`, one shared
+pre-fix kernel), distinct from the `a1d404fe` agentic BIOS disk
+(`way-agentic.qcow2`, `1a2e1a29...`, 23 programs and `rates.v1`, one shared
+standard kernel) and separate from the `4bd9631f` Secure Boot EFI/UKI disk
+(`da67f5e8...`, signed kernel configuration and disposable test certificate).
+Both builders ran sequentially from separate clean checkouts on one physical
+host using the pinned 2026-11-18 Debian archive snapshot (3 signed indexes) and
+consumed the two separately compiled `a1d404fe` standard unsigned `7.3.4-way+`
+kernels described above (the first compiled kernel in the first packaging guest
+and the second compiled kernel in the second packaging guest, separate
+directories and distinct regular-file inodes with identical `552,269,704`-byte 23-file
+`.way-guest-manifest` `abc650a9...`, `bzImage` `a5ee6b8d...` and 14 unsigned
+modules). Each packaging builder recorded its own distinct observed
+stopped-journal Linux boot ID and stopped normally (`status=0`,
+`tail=shutdown`). Across distinct output inodes, whole container bytes (`cmp`),
+full virtual disk sectors (`qemu-img compare -U`), both basename-only portable
+`way-test.qcow2.sha256` files
+(`00a96387f9fd5e9f8170d59968b83d50b92960cb88e0b86c6045f759c8981f14`), both
+output and builder `manifest` files
+(`becbf21eca9341cd7d851ad6ef7cf5c27fb9acda4e3024dfbcc4efd010652cc4`), staged
+`packages/kind` (`standard`,
+`161bd156bb16ca3083a08787e3a1aec94ae8418afb99b662a3c3c6c47811f324`), the stopped
+ext4 root hash tree
+(`a03c55008516aab1a95ee4c9dc55f787d009239761ed8495d6bbe5236d0637fb`, 4,636
+directories, 37,315 regular files, 3,543 links and 8 other entries), all 812
+installed Debian package versions
+(`3a20a504562189ed7b79c9d199fe2c01a807375055aeeb3d162fe368950c52aa`) and all 21
+guest-built program digests (`/etc/way/guest-built`
+`23f17d507ba9a78d156c31071b69e03fa10953dc689c9f520096fbe6961db3aa`, verified by
+`tests/way-reprobuild/packages.py`) matched identically. Inside both stopped
+disks, `/boot/vmlinuz-7.3.4-way+` (`a5ee6b8d...`), `/boot/config-7.3.4-way+`
+(`1a97c90c...`), `/boot/System.map-7.3.4-way+` and all 14 installed unsigned
+`.ko` modules (zero signed modules, matching `a1d404fe` `way_engine.ko` and
+`way_decide.ko`) matched each builder's respective compiled kernel output,
+`/etc/wayllm/providers.d` was empty and agentic-only paths were absent. Each
+`way-test.qcow2` and `way-test.qcow2.sha256` pair passed `sha256sum --strict
+--check` in place and after genuine move relocation into separate directories
+with originals absent, where `cmp` and `qemu-img compare -U` also passed.
+Native offline build-path verification ran on both kernel-image pairs: both
+identical 246-file Debian guest-build stages
+(`42f28ca154517e4b5b131e04f64d323ea0d9c44ee44d387091bcbab9193423dc`) passed
+`image/packages/check.py --payload` with zero symlinks and zero staged ELF
+binaries, and unmodified `tests/way-reprobuild/check.py` passed on both the
+first and second `(kernel, stage, image)` tuples (`kernel_images=2`,
+`modules=14`, `staged_elf=0`, `image=1`, `expanded=2` covering
+`initrd.img-7.3.4-way+` and `vmlinuz-7.3.4-way+`, `installed_kernels=1`,
+`uki_kernels=0`, `reader_min_margin_s=178.5`). A supplemental native scan
+across all 32 binaries of both compiled kernels, embedded `IKCONFIG`, all 492
+staged files across both sides, the 12 GiB virtual disk, both boot artifacts
+and all 21 extracted standard guest-built ELF binaries found zero host,
+workspace, kernel-compiler or builder identifiers, zero hits for
+`/var/tmp/way-kbuild`, `/usr/src/rustc-1.96.0`, `/var/tmp/way-guest-build`,
+`/var/tmp/way-target`, `/way/payload` or `/way/results`, and zero broad
+`/usr/src/rustc` hits in either kernel, `IKCONFIG`, boot artifacts or the 16 C
+guest-built ELFs. The supplemental broad `/usr/src/rustc` prefix probe reported
+six unreclassified finding records on the standard disk: five installed
+standard Rust guest-built executables (`way-auditlog` 472, `way-firstboot` 59,
+`way-prompt` 53, `way-ai-setup` 52 and `way-sak-listener` 45, totaling 681
+occurrences across `.rodata`, `.debug_line` and `.debug_str` sampling
+`/usr/src/rustc-1.85.1/library/...`) and one raw-disk finding record on
+`way-test.qcow2` (1,127 total occurrences sampling
+`/usr/src/rustc-1.85.0/library/...`, leaving 446 raw-disk occurrences outside
+those five guest-built executables whose per-file provenance on the standard
+disk was not separately traced in this run). This same-host dual-kernel
+package-only pair ran on one physical host using one pinned Debian compiler
+and archive layer with zero product boots and does not establish cross-host or
+independent-bootstrap reproducibility, installed product boot proof on the new
+`a1d404fe` standard disk, per-file provenance of the 446 non-guest-ELF raw-disk
+`/usr/src/rustc` occurrences on the standard disk, outside-reader downloaded
+acceptance, release signing or public release readiness. Cross-host and
+independent-bootstrap builds, product boot testing on `a1d404fe` images,
+release signing and full release-candidate verification across variants remain
+open.
+[Independent standard pair source](https://github.com/NextTokens/Way-OS/tree/a1d404fecbb520b85f978caf8684b5492af3e2c0)
+
 The source companion tools now support `form split` preview packages alongside
 standalone `form qcow2` packages. `tools/check-sources.py` parses `WAYPREVIEW01`
 strictly, checks every split part in exact order for size and SHA-256, streams

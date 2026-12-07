@@ -401,8 +401,17 @@ re-prompting, signed back in at GDM to the Wayland desktop, and powered down
 cleanly. Read-only stopped-disk inspection verified both boots (`1,898` and
 `1,812` journal records, `580` and `579` kernel records, zero missed messages,
 clean ext4 unmount, intact `/boot/vmlinuz-7.3.4-way+`, and unchanged backing
-SHA-256). Downloaded-preview reader acceptance, independent-host builds, and
-release signing remain open.
+SHA-256). In a separate offline blank-disk install check with no VM boot,
+relocated unsigned checksum verification and `image/install.py` installed this
+12 GiB virtual disk onto a fresh blank 12 GiB standalone `qcow2` target (exit
+0), leaving the read-only source unchanged and passing six fail-closed refusal
+checks. The installed standalone container (`1,814,822,912` bytes, SHA-256
+`543da71667befcd8d395adbe5260033d07fee954464a29ecbd3c1b79e2711ddb`) differs in
+container bytes from the pristine `1,814,102,016`-byte source, passed
+`qemu-img check` with zero errors, and matched all guest-visible disk contents
+under `qemu-img compare` (`Images are identical.`). These unsigned engineering
+checks remain distinct from a downloaded signed preview or first independent
+external reader, and independent-host builds and release signing remain open.
 [Standard pair source](https://github.com/NextTokens/Way-OS/tree/a1d404fecbb520b85f978caf8684b5492af3e2c0)
 
 The source companion tools now support `form split` preview packages alongside

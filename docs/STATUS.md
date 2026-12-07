@@ -234,11 +234,82 @@ directories fell from 99 to 0, leaving only neutral `/src`, `/build` and
 `/rust/library` debug roots. The stock kernel-only offline path scanner
 (`tests/way-reprobuild/check.py` kernel helpers) and supplemental kernel path
 check passed across all 16 files and 151,100 bytes of embedded `IKCONFIG`. This
-verified output is a single standard unsigned Debian image kernel build. Fresh
-whole-disk `qcow2` image pair verification consuming this exact kernel output,
-independent cross-builder kernel reproduction, cross-host builds, product boot
-testing, release signing and full release-candidate verification remain open.
+verified output is a single standard unsigned Debian image kernel build,
+consumed as the shared kernel input by the remapped-kernel Debian image pair
+below.
 [Rebuilt kernel source](https://github.com/NextTokens/Way-OS/tree/a1d404fecbb520b85f978caf8684b5492af3e2c0)
+
+Consuming that exact rebuilt standard unsigned kernel at hosted revision
+`a1d404fe` (tree `55d55ede41baa314402c52fd94b4ee897b58e05f`), two clean Debian
+packaging builders then reproduced the complete 1,826,422,784-byte
+`way-agentic.qcow2` disk (12,884,901,888-byte / 12 GiB virtual size) with
+SHA-256 `1a2e1a29cdd68c5074f424140de28a68e4ec8f513d26e490967dad23d8773ee5`
+(distinct from the earlier pre-fix `eeb7bd84` control disk `81bb2972...`). Both
+builders ran sequentially from separate full checkouts on one physical host
+using the pinned 2026-11-18 Debian archive snapshot (3 signed indexes)
+and sharing that single newly compiled `a1d404fe` standard kernel (`bzImage`
+`a5ee6b8d...`, 14 unsigned modules). Each builder recorded a distinct observed
+stopped-journal Linux boot ID and stopped normally (`status=0`,
+`tail=shutdown`). Whole container bytes (`cmp`), full virtual disk sectors
+(`qemu-img compare -U`), the stopped ext4 root hash tree
+(`2596ecf39126affdb28a11917967ffb51ba0a22fd26e2891b97fef52dcd46763`), both
+basename-only `SHA256SUMS` files
+(`9c196854df8f10f4bdc8c3b0c994aa9ccc11b69fb67ec2beb1dd84e0169bada3`), both
+build-local staging manifests (`builder/manifest`
+`f17762c4f2a00bfa5d06411edc3dd54a8cd5a2ec674ded6b3b945d922cdcbc8a` and
+`builder/agentic.manifest`
+`f1deb56291c2877cfffdf4a9ca51a26237417e045dbd149bb44898941f371968`), all 812
+installed Debian package versions
+(`3a20a504562189ed7b79c9d199fe2c01a807375055aeeb3d162fe368950c52aa`), all 23
+guest-built program digests (`/etc/way/guest-built`
+`2bd49e636a059f294fd447808679b95bfed046a9a38eb016ecd334c893b7a747`) and the
+factory rate-accounting file `/var/lib/way-agentic/rates.v1`
+(`ff306ad31809621d39ebf07f3f091bd113029bb2102d0aaa85e648dd4be42ba8`, mode
+`0600`) matched identically. Inside both stopped disks,
+`/boot/vmlinuz-7.3.4-way+` matched the rebuilt `a1d404fe` `bzImage`, all 14
+installed `.ko` modules (including `way_engine.ko` and `way_decide.ko`, zero
+signed modules) matched the `a1d404fe` kernel output and the expected immutable
+runtime manifest at `/etc/way/agentic-manifest` matched staged
+`builder/agentic.manifest` byte-for-byte. Each disk and checksum file passed
+`sha256sum --strict --check SHA256SUMS` in place, in relocated temporary
+directories and after moving each pair into a separate directory with originals
+absent. Native offline build-path scanning on these new outputs produced a
+mixed verdict. Unmodified `tests/way-reprobuild/check.py` passed
+(`kernel_images=2`, `modules=14`, `staged_elf=0`, `image=1`, `expanded=2`
+covering `initrd.img-7.3.4-way+` and `vmlinuz-7.3.4-way+`,
+`installed_kernels=1`, `uki_kernels=0`, `reader_min_margin_s=178.5`) and both
+identical 266-file stages passed `image/packages/check.py --payload`. A
+supplemental native scan across all 16 kernel files, embedded `IKCONFIG`, all
+266 staged files, the 12 GiB virtual disk, both expanded boot artifacts and all
+23 extracted guest-built ELF binaries found zero host, workspace,
+kernel-compiler or A/B builder identifiers, zero hits for `/var/tmp/way-kbuild`
+(down from 55 in the baseline kernel and 19 on the baseline `81bb2972` disk to
+0 across kernel and disk), zero hits for `/usr/src/rustc-1.96.0` (down from 98
+in the baseline kernel to 0) and zero hits for `/var/tmp/way-guest-build`,
+`/var/tmp/way-target` or `/way/results`. The intentional
+`/way/payload/agentic.manifest` installer-mode guard in
+`services/agentic/main.rs` matched once in `/usr/lib/way-agentic/way-agentic`
+`.rodata` and once at the corresponding raw-disk byte offset, separate from the
+installed immutable runtime manifest path `/etc/way/agentic-manifest` and from
+build-local staging paths. The supplemental broad `/usr/src/rustc` prefix probe
+remained open with seven finding records (distinct from seven host leaks or
+seven string occurrences) and zero hits in the 16 rebuilt kernel files,
+`IKCONFIG`, expanded boot artifacts or 17 C guest-built ELFs: six installed
+Rust user-space guest-built executables (`way-auditlog`, `way-prompt`,
+`way-sak-listener`, `way-firstboot`, `way-ai-setup` and `way-agentic`, 756
+occurrences across `.rodata`, `.debug_line` and `.debug_str` with sampled paths
+under `/usr/src/rustc-1.85.1/library/...`) and one raw-disk finding record
+(1,202 total occurrences sampling `/usr/src/rustc-1.85.1/library/...` and
+`/usr/src/rustc-1.85.0/library/...`, distinct from the former
+`/usr/src/rustc-1.96.0` kernel compiler root). This package-only engineering
+pair ran on one physical host sharing one newly compiled standard kernel with
+zero product boots and does not establish two independent kernel builds,
+cross-host reproducibility, product boot proof, release signing, outside-reader
+reinstallation or public release readiness. Supplemental `/usr/src/rustc`
+user-space path provenance, independent cross-builder kernel reproduction,
+cross-host builds, product boot testing, release signing and full
+release-candidate verification remain open.
+[Remapped pair source](https://github.com/NextTokens/Way-OS/tree/a1d404fecbb520b85f978caf8684b5492af3e2c0)
 
 The source companion tools now support `form split` preview packages alongside
 standalone `form qcow2` packages. `tools/check-sources.py` parses `WAYPREVIEW01`

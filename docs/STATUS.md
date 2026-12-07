@@ -443,6 +443,31 @@ checks remain distinct from a downloaded signed preview or first independent
 external reader, and independent-host builds and release signing remain open.
 [Standard pair source](https://github.com/NextTokens/Way-OS/tree/a1d404fecbb520b85f978caf8684b5492af3e2c0)
 
+On December 7, 2026, an offline BIOS/GRUB QEMU/KVM engineering VM check over a
+disposable overlay backed by this same frozen `a1d404fe` standard disk
+(`way-test.qcow2`, `1,814,102,016` bytes, SHA-256
+`7aa4e0c23df20414a83d3b72930129a7f3bedc76109bb90a116013881031c57c`,
+`Linux 7.3.4-way+`) exercised the optional second local account flow. Using the
+virtio keyboard on the `1280x800` setup screen, the check created the owner and
+a disposable second local account (AI enabled, agents disabled), selected the
+second account at the branded two-user GDM greeter, and completed the ordinary
+administrator-enforced first-login password-change prompts (`Current password`,
+`New password`, `Retype new password`) with a documented replacement password.
+The second account entered an authenticated Wayland GNOME session (loopback
+only, zero providers, offline `ai` exit 3), logged out cleanly to GDM, signed
+back in with the replacement password to a second distinct authenticated
+Wayland session without a second password-change prompt, and powered down
+cleanly. Read-only stopped-disk inspection verified `2,617` journal records
+(`585` kernel records, zero missed, warning check passed), independent PAM
+expired-password and password-change records, two opened and two closed GDM
+sessions, clean ext4 unmount, private `0700` home directories (second account
+in `way-prompt-desktop` only, outside `adm` and `sudo`), unchanged
+`/etc/way/image-manifest` and `/boot/vmlinuz-7.3.4-way+`, and unchanged backing
+SHA-256. Provider setup, second-account trusted-attention or consent-card
+flows, Secure Boot, physical hardware, and external guide-only acceptance from
+a downloadable signed preview remain open.
+[Standard pair source](https://github.com/NextTokens/Way-OS/tree/a1d404fecbb520b85f978caf8684b5492af3e2c0) · [First-use guide](preview-guide.md)
+
 In offline release-tooling verification against this same immutable
 `1,814,102,016`-byte standard BIOS/GRUB disk (`a1d404fe`, commit epoch
 `1796604043`), `tools/sbom.py --image` (`generate` and `verify`, default and

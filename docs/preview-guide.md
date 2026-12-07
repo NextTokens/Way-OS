@@ -42,6 +42,11 @@ startup. See [First boot refused](preview-recovery.md#first-boot-refused).
 On the test-signed Secure Boot preview, a reader used the virtio keyboard
 to enable AI questions and agent automation, skip the second account, and log
 in at GDM as `wayuser`.
+On the unsigned standard BIOS engineering disk (`a1d404fe`), an offline VM
+check also enabled the optional second local account on the setup screen,
+completed the forced GDM password change at first login, reached an
+authenticated Wayland desktop, logged out, and signed back in with the
+replacement password.
 
 ## Ask, configure, and approve
 

@@ -19,14 +19,17 @@ QEMU holds on it, and that lock stays honoured while the tool reads (no --force-
       When the installed record is unavailable, check PRISTINE against the original signed
       download manifest before recovery.
   save-home BROKEN DIRECTORY
-      Copies /home and /etc/way/setup out of BROKEN's root filesystem into a new DIRECTORY,
-      before the disk is replaced by a fresh installation: regular files and folders only (links,
-      pipes, sockets and devices are counted, not copied), within the bounds of SAVE_BOUNDS, and
-      nothing at all if the filesystem is refused. It is read as it stands: a journal the broken
-      VM did not finish is not replayed (the last line says so). Owners are not kept, nor set-id
-      and sticky bits; the owner's read and write are added to every mode and group and world
-      write removed.
+      Copies /home and, when present, /etc/way/setup out of BROKEN's root filesystem into a new
+      DIRECTORY, before the disk is replaced by a fresh installation: regular files and folders
+      only (links, pipes, sockets and devices are counted, not copied), within the bounds of
+      SAVE_BOUNDS, and nothing at all if the filesystem is refused (including a missing or
+      non-folder /home, or an existing /etc/way/setup that is not a regular file or cannot be
+      read). When /etc/way/setup is absent, /home is copied alone and the last line says so. It
+      is read as it stands: a journal the broken VM did not finish is not replayed (the last line
+      says so). Owners are not kept, nor set-id and sticky bits; the owner's read and write are
+      added to every mode and group and world write removed.
 """
+import enum
 import errno
 import json
 import os
@@ -59,6 +62,11 @@ SAVE_BOUNDS = readback.Bounds(entries=1_000_000, depth=64, directory=16 * 1024 *
 
 class Refused(Exception):
     pass
+
+
+class SetupRecord(enum.Enum):
+    PRESENT = 'present'
+    ABSENT = 'absent'
 
 
 def regular(path, new=False):
@@ -228,6 +236,26 @@ def boot_chain(broken, pristine, output):
     print(f'preview-recover: boot chain restored; root filesystem {own} kept as it was: {output}')
 
 
+def setup_record_state(image):
+    """Distinguish a present regular /etc/way/setup from genuine absence.
+
+    readback.Reader.kind(path) returns None for both a missing leaf and a non-folder parent
+    component; checking each parent directory keeps wrong-kind parents and reader errors refused.
+    """
+    for directory in ('/etc', '/etc/way'):
+        kind = image.kind(directory)
+        if kind is None:
+            return SetupRecord.ABSENT
+        if kind != 'folder':
+            raise readback.Refused(f'{directory} is not a folder')
+    kind = image.kind('/etc/way/setup')
+    if kind is None:
+        return SetupRecord.ABSENT
+    if kind != 'file':
+        raise readback.Refused('/etc/way/setup is not a regular file')
+    return SetupRecord.PRESENT
+
+
 def save_home(broken, directory):
     broken, directory = regular(broken), regular(directory, new=True)
     not_in_use(broken)
@@ -239,14 +267,16 @@ def save_home(broken, directory):
             raise Refused('no single root partition')
         try:
             with readback.Reader(raw, roots[0][2], SAVE_BOUNDS) as image:
-                kinds = image.kind('/home'), image.kind('/etc/way/setup')
-            if kinds != ('folder', 'file'):
-                raise readback.Refused('/home is not a folder or /etc/way/setup not a regular file')
-            done = readback.extract(raw, directory, [('/home', 'home'), ('/etc/way/setup', 'etc-way/setup')],
+                if image.kind('/home') != 'folder':
+                    raise readback.Refused('/home is not a folder')
+                setup = setup_record_state(image)
+            takes = [('/home', 'home')]
+            if setup is SetupRecord.PRESENT:
+                takes.append(('/etc/way/setup', 'etc-way/setup'))
+            done = readback.extract(raw, directory, takes,
                                     strict=False, bounds=SAVE_BOUNDS, offset=roots[0][2])
         except readback.Refused as error:
             raise Refused(f'the root filesystem was not read, nothing was copied: {error}') from None
-    # The setup record is one of the files.
     left = f'; {done["skipped"]} links and special files of /home not copied' if done['skipped'] else ''
     if done['unfinished']:
         left += '; the disk\'s journal was not finished: it was read as it stands, without replay'
@@ -254,7 +284,11 @@ def save_home(broken, directory):
         # A stop signal that came once the copy was being put in place: it is there, and the tool
         # stops now, as asked.
         left += f'; signal {done["late"]} came when the copy was being put in place'
-    print(f'preview-recover: {done["files"] - 1} files of /home and the setup record copied to {directory}{left}')
+    if setup is SetupRecord.PRESENT:
+        # The setup record is one of the files.
+        print(f'preview-recover: {done["files"] - 1} files of /home and the setup record copied to {directory}{left}')
+    else:
+        print(f'preview-recover: {done["files"]} files of /home copied to {directory}; /etc/way/setup is absent{left}')
 
 
 def main():

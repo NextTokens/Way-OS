@@ -56,7 +56,7 @@ release. Debian's update timers remain disabled.
 |---|---|---|---|---|
 | 1. Previous UKI | the current unified kernel image (UKI) is damaged or refused | nothing to do: the firmware starts the previous UKI by itself | everything | nothing; the current UKI stays damaged until level 2 |
 | 2. Boot chain restore | the VM does not boot at all: both UKIs damaged, GRUB menu or command line broken, boot files lost | replaces the boot chain (BIOS boot code, BIOS boot partition, EFI system partition, boot partition) with the pristine image's | the whole root filesystem: the account and password, the setup choices (`/etc/way/setup`), home folders, the audit journal, anything installed | any change made to the boot or EFI partitions since installation (the preview makes none) |
-| 3. Fresh disk | the root filesystem itself is damaged | copies regular files and directories from `/home`, plus the setup record, then you install a fresh disk | those copied files and directories, plus the setup record, on the host | symbolic links and special files from `/home` (reported as an omitted count), and everything else on the old disk; the account is created again at first boot |
+| 3. Fresh disk | the root filesystem itself is damaged | copies regular files and directories from `/home`, plus `/etc/way/setup` when present, then you install a fresh disk | those copied files and directories, plus the setup record when present, on the host | symbolic links and special files from `/home` (reported as an omitted count), and everything else on the old disk; the account is created again at first boot |
 
 ### Level 1: the previous UKI (automatic, Secure Boot preview)
 
@@ -137,9 +137,14 @@ qemu-img create -f qcow2 fresh.qcow2 12G
 python3 image/install.py way-preview.qcow2 fresh.qcow2
 ```
 
-`saved-home/home` holds the home folders and `saved-home/etc-way/setup` the setup record. Only
-regular files and folders are copied, within fixed bounds (the byte bounds are the root
-filesystem's size). If the filesystem is refused, nothing is copied and one line says why.
+`saved-home/home` holds the home folders and, when `/etc/way/setup` is present,
+`saved-home/etc-way/setup` holds the setup record. When `/etc/way/setup` is absent (for example
+after an interrupted setup or on an older disk), `save-home` copies `/home` alone and reports
+`/etc/way/setup is absent` in its last line; `saved-home/etc-way` is not created. Only regular
+files and folders are copied, within fixed bounds (the byte bounds are the root filesystem's
+size). If `/home` is missing or not a folder, an existing `/etc`, `/etc/way` or `/etc/way/setup`
+has the wrong kind or cannot be read, or the filesystem is refused, nothing is copied and one line
+says why.
 Four things to know about the copy:
 - Symbolic links, pipes, sockets and devices are not copied, and only their number is reported, in the
   last line (nothing is said when there are none): a setting kept in your home folder as a link (a
@@ -161,7 +166,9 @@ Four things to know about the copy:
 
 The fresh disk asks for the account and the two consent questions again at first boot. Plain
 equivalent, on the raw copy made as in level 2, with the tool's own reader and bounds (the tool
-also checks first that `/home` is a folder and `/etc/way/setup` a regular file):
+also checks first that `/home` is a folder, and that `/etc/way/setup` is either a regular file
+under folder parents or genuinely absent; omit `/etc/way/setup etc-way/setup` when the record is
+absent):
 
 ```sh
 python3 tools/readback.py --skip-special --offset <root partition byte offset> \
@@ -184,23 +191,30 @@ read, another shadow day, or a planned account that exists without having been n
 crash right after a `useradd` leaves it); an account it could not remove. Nothing is deleted
 in any of these cases, not even the accounts the marker does prove.
 
-Recovery is level 3 above, from outside the VM, with the record left out when it is missing
-(`save-home` requires it, so use the plain command, which copies `/home` alone):
+Recovery is level 3 above, from outside the VM:
+
+```sh
+python3 tools/preview-recover.py save-home broken.qcow2 saved-home
+qemu-img create -f qcow2 fresh.qcow2 12G
+python3 image/install.py way-preview.qcow2 fresh.qcow2
+```
+
+When `/etc/way/setup` is absent, `save-home` copies `/home` alone and reports that the record is
+absent. When `/etc/way/setup` is still there as a regular file that first boot could not accept,
+`save-home` copies it too. `save-home` still refuses a record that is not a regular file, a
+non-folder `/etc` or `/etc/way`, or an unreadable record; if you still need `/home` alone in that
+case, convert the disk to raw and find the root partition byte offset as in level 2, then run the
+plain reader on `/home` alone:
 
 ```sh
 python3 tools/readback.py --skip-special --offset <root partition byte offset> \
     --entries 1000000 --depth 64 --directory 16777216 --metadata 2147483648 --seconds 3600 \
     --path 3072 broken.raw saved-home /home home
-qemu-img create -f qcow2 fresh.qcow2 12G
-python3 image/install.py way-preview.qcow2 fresh.qcow2
 ```
 
-The raw copy and the offset are made and read as in level 2. When the record is still there
-but unreadable, `save-home` copies it too (it refuses a record that is not a regular file; then
-use the plain command). The fresh disk asks the questions again at first boot; copy what you
-need from `saved-home/home` into the new account afterwards. Nothing is repaired inside the
-refused VM: a record written back by hand would have to match the choices the accounts were
-made under, which this tool cannot know.
+The fresh disk asks the questions again at first boot; copy what you need from `saved-home/home`
+into the new account afterwards. Nothing is repaired inside the refused VM: a record written back
+by hand would have to match the choices the accounts were made under, which this tool cannot know.
 
 ## Chosen, and not chosen
 

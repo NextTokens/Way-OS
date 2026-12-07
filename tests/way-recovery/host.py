@@ -4,9 +4,9 @@
 
 boot-chain must copy the boot code, the BIOS boot, EFI and boot partitions from the pristine
 disk and leave every byte of the root partition as the broken disk has it; it must refuse a
-disk of another build and an existing output. save-home must copy /home and the setup record,
-regular files and folders only (a link and a pipe are counted, not made), and copy nothing at all
-from a root filesystem the reader refuses (tools/readback.py; its own cases:
+disk of another build and an existing output. save-home must copy /home and (when present) the
+setup record, regular files and folders only (a link and a pipe are counted, not made), and copy
+nothing at all from a root filesystem the reader refuses (tools/readback.py; its own cases:
 tests/way-tools/readback_test.py).
 """
 import errno
@@ -370,6 +370,68 @@ def main():
         check('save-home refuses a setup record that is not a regular file, and copies nothing',
               result.returncode == 1 and len(result.stderr.splitlines()) == 1 and
               'not a regular file' in result.stderr and not saved.exists(), result.stdout + result.stderr)
+
+        def absent_setup(home):
+            (home.parent.parent / 'etc/way/setup').unlink()
+        no_setup = disk('no-setup', b'absent-setup', absent_setup)
+        saved = work / 'saved-no-setup'
+        result = tool('save-home', no_setup, saved)
+        check('save-home copies /home alone when /etc/way/setup is absent',
+              result.returncode == 0 and
+              (saved / 'home/wayuser/notes.txt').read_bytes() == b'absent-setup' and
+              not (saved / 'etc-way').exists() and
+              result.stdout.strip() == f'preview-recover: 1 files of /home copied to {saved}; /etc/way/setup is absent',
+              result.stdout + result.stderr)
+
+        def absent_way_empty_home(home):
+            shutil.rmtree(home.parent.parent / 'etc/way')
+            shutil.rmtree(home)
+        empty_home = disk('empty-home', b'unused', absent_way_empty_home)
+        saved = work / 'saved-empty-home'
+        result = tool('save-home', empty_home, saved)
+        check('save-home reports 0 files for an empty /home when /etc/way/setup is absent',
+              result.returncode == 0 and (saved / 'home').is_dir() and
+              os.listdir(saved / 'home') == [] and not (saved / 'etc-way').exists() and
+              result.stdout.strip() == f'preview-recover: 0 files of /home copied to {saved}; /etc/way/setup is absent',
+              result.stdout + result.stderr)
+
+        def way_symlink(home):
+            way = home.parent.parent / 'etc/way'
+            shutil.rmtree(way)
+            way.symlink_to('/etc')
+        linked_way = disk('linked-way', b'linked-way', way_symlink)
+        saved = work / 'saved-linked-way'
+        result = tool('save-home', linked_way, saved)
+        check('save-home refuses a non-folder /etc/way parent instead of treating setup as absent',
+              result.returncode == 1 and len(result.stderr.splitlines()) == 1 and
+              '/etc/way is not a folder' in result.stderr and not saved.exists(), result.stdout + result.stderr)
+
+        def missing_home(home):
+            shutil.rmtree(home.parent)
+            (home.parent.parent / 'etc/way/setup').unlink()
+        no_home = disk('no-home', b'no-home', missing_home)
+        saved = work / 'saved-no-home'
+        result = tool('save-home', no_home, saved)
+        check('save-home refuses a missing /home and copies nothing',
+              result.returncode == 1 and len(result.stderr.splitlines()) == 1 and
+              '/home is not a folder' in result.stderr and not saved.exists(), result.stdout + result.stderr)
+
+        def encrypted_setup(partition):
+            with recover.readback.Reader(partition) as reader:
+                node = reader.image.lookup('/etc/way/setup')
+                group, index = divmod(node.number - 1, reader.image.per_group)
+                place = reader.image.tables[group] * reader.image.block_size + index * reader.image.inode_size
+            with partition.open('r+b') as image:
+                image.seek(place + 32)
+                flags, = struct.unpack('<I', image.read(4))
+                image.seek(place + 32)
+                image.write(struct.pack('<I', flags | 0x800))
+        unreadable_setup = disk('unreadable-setup', b'unreadable-setup', None, encrypted_setup)
+        saved = work / 'saved-unreadable-setup'
+        result = tool('save-home', unreadable_setup, saved)
+        check('save-home refuses an existing unreadable setup record and copies nothing',
+              result.returncode == 1 and len(result.stderr.splitlines()) == 1 and
+              'nothing was copied' in result.stderr and not saved.exists(), result.stdout + result.stderr)
 
         def unfinished(partition):
             # The superblock's mark of a journal that was not written out.

@@ -196,11 +196,49 @@ checks against unmodified pinned Linux 7.3.4 Kbuild Makefiles and matched Debian
 `/rust/library`, two-folder byte identity on core and module fixtures, and
 preservation of local `rustflags-remove-y` and `rustflags-y` settings
 (`tests/way-reprobuild/selftest.py` keeps portable stub coverage by default plus
-explicit `--rust-debug-remap` real-Kbuild/compiler verification). The `98a11927`
-kernel artifacts and `eeb7bd84` disk remain unrebuilt baselines. Fresh full
-Debian standard kernel recompilation, image pair rebuild, cross-host builds,
-product boot testing, release signing and full release-candidate verification
-remain open.
+explicit `--rust-debug-remap` real-Kbuild/compiler verification). The earlier
+`98a11927` kernel artifacts and `eeb7bd84` disk remain preserved as pre-fix
+baselines.
+
+At hosted revision `a1d404fe`, a genuine Debian builder guest then completed a
+fresh full rebuild of the standard unsigned `7.3.4-way+` image kernel from the
+same 66-patch `98a11927` kernel tree (`12aec08103ae8d628f8ae3d9ff1c1c0a191576ed`)
+and identical standard `.config`
+(`1a97c90c1eaa0f0fc3af0a72b0b2c410783d4add65e96e62de918c41472ad94e`) using the
+matched 27-package Debian compiler layer (`rustc-web 1.96.0+dfsg1-1~deb13u1+b1`,
+`rust-web-src 1.96.0+dfsg1-1~deb13u1`, `gcc 4:14.2.0-1`, `bindgen 0.71.1-6` and
+`dwarves 1.30-1`). The rebuilt 23-file output (`.way-guest-manifest` SHA-256
+`abc650a93bc2de0c978486ddf206ebebc1735d389ce1417b1407cc4439513c99`, 14 unsigned
+`.ko` modules and zero signed modules) produced `arch/x86/boot/bzImage` SHA-256
+`a5ee6b8d70454f1b0bcabdd5f59df04cd556137d9afcdb48c0268cf57eb6f049` (19,514,368
+bytes, compared to pre-fix baseline
+`21b8e04241786e2c140e04450d224822691cc92956b764b119dbe31a5ebd3748`), `vmlinux`
+SHA-256 `34a20890be48f574e6e95ce107a20c1eb36c00bf64e80af4b03305568cb5b5cc`
+(508,945,808 bytes) and updated digests on the two Rust modules
+(`drivers/way/engine/way_engine.ko`
+`5a4b0a21f25f419444907d16860439ef611cccc52851951b0c6b983cc9d079a4` and
+`drivers/way/decide/way_decide.ko`
+`7c894e692feed61534ea8fbf2030b444f882eb9807cdb261c02472f31640ce32`). All 12
+C-only module hashes, `.config`, `Module.symvers` and `System.map` matched the
+pre-fix standard baseline identically. Post-build DWARF auditing and independent
+readback across all 16 kernel and module files confirmed `/var/tmp/way-kbuild`
+UTF-8 hits dropped from baseline 36 in `vmlinux`, 9 in `way_engine.ko` and 10 in
+`way_decide.ko` (55 total) to 0 across UTF-8 and alternate encodings (`UTF-16LE`,
+`UTF-16BE` and `UTF-32LE`), and `/usr/src/rustc-1.96.0` (and `/usr/src/rustc`)
+UTF-8 hits dropped from baseline 71 in `vmlinux`, 14 in `way_engine.ko` and 13
+in `way_decide.ko` (98 total) to 0 across all encodings. Across all 7 Rust
+compile units (5 in `vmlinux` among 3,199 total CUs and 1 each in
+`way_engine.ko` and `way_decide.ko` among 47 total module CUs), non-neutral
+`DW_TAG_compile_unit` attributes fell from 14 to 0 and non-neutral `.debug_line`
+directories fell from 99 to 0, leaving only neutral `/src`, `/build` and
+`/rust/library` debug roots. The stock kernel-only offline path scanner
+(`tests/way-reprobuild/check.py` kernel helpers) and supplemental kernel path
+check passed across all 16 files and 151,100 bytes of embedded `IKCONFIG`. This
+verified output is a single standard unsigned Debian image kernel build. Fresh
+whole-disk `qcow2` image pair verification consuming this exact kernel output,
+independent cross-builder kernel reproduction, cross-host builds, product boot
+testing, release signing and full release-candidate verification remain open.
+[Rebuilt kernel source](https://github.com/NextTokens/Way-OS/tree/a1d404fecbb520b85f978caf8684b5492af3e2c0)
 
 The source companion tools now support `form split` preview packages alongside
 standalone `form qcow2` packages. `tools/check-sources.py` parses `WAYPREVIEW01`

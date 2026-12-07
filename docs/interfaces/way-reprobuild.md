@@ -690,7 +690,9 @@ reclaim) and an explicit owner-selected reclaim manifest (`--manifest`). Every
 candidate must be a single git-ignored regular file (`st_nlink == 1`) strictly under
 `local/` outside protected subtrees (never directories, symlinks, hardlinks, open
 files, git or export stores, reference images, or historical lease assets) with a
-verified positive closed receipt. Only two lossless reclaim modes are accepted:
+closed receipt verified against a pinned SHA-256, expected JSON fields, or both.
+The projected allocation must remain strictly below the ceiling. Only two
+lossless reclaim modes are accepted:
 
 - `verified-duplicate`: checks size and full SHA-256 readback against a live
   distinct-inode external immutable duplicate before and after unlink.

@@ -649,5 +649,22 @@ class PreflightReclaimTests(unittest.TestCase):
             self.assertTrue(small_src.is_file())
 
 
+    def test_08_strict_limit_and_explicit_closed_receipt(self) -> None:
+        self.assertEqual(PR.limit_bytes_for(100, 70), 69)
+        self.assertEqual(PR.limit_bytes_for(101, 70), 70)
+        receipt = self.repo / 'local/closure.json'
+        receipt.write_text('{"verdict": "PASS"}', encoding='utf-8')
+        entry = {'id': 'closure', 'closed_receipt': str(receipt.relative_to(self.repo))}
+        with self.assertRaisesRegex(PR.GuardError, 'requires an expected'):
+            PR._verify_closed_receipt(self.repo, entry)
+
+        entry['closed_receipt_expect'] = {'verdict': 'PASS'}
+        self.assertEqual(PR._verify_closed_receipt(self.repo, entry)['sha256'], PR.sha256_file(receipt))
+        for invalid, expected in (('not JSON', 'invalid JSON'), ('[]', 'JSON object')):
+            receipt.write_text(invalid, encoding='utf-8')
+            with self.assertRaisesRegex(PR.GuardError, expected):
+                PR._verify_closed_receipt(self.repo, entry)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

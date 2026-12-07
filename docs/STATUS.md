@@ -517,21 +517,39 @@ and public certificate pins (`/usr/share/keyrings/debian-archive-keyring.pgp`
 SHA-256 `506b815c...` extracting the pinned Debian archive key `04B54C3C...`
 and security key `5E04A1E3...` via `tools/instance/debian/keyring.py`, with
 `python3.13`, `sqv`, and `binfmt_misc` present). The native validator
-returned `PASS` (`0` errors, `0` warnings). Because the temporary pilot disk
-was disposed after readback and no WayLinux product root has been built from
-this installer-built guest, the default Debian cloud engineering builder stays
-unchanged per Decision 17 and building a WayLinux product root from a
-signed-media builder remains open.
+returned `PASS` (`0` errors, `0` warnings). In the follow-on builder preparation
+run, that authentic `199`-package Debian `13.7.0` pristine disk (`736,755,712`
+bytes, SHA-256
+`7bde9aea1dbc69e5b9e317c93844ec88c2979636655e9a452561ea7961c9d3c4`) was retained
+read-only, and its independently verified thin prepared WayLinux builder layer
+(`10,092,544` bytes, SHA-256
+`4da7e2a3b1fea96cd08d64715f18c864d8b8e780680bed62faf63737c8a4ee6f`) booted
+cleanly offline, completed ordinary user login and `sudo` authentication with
+disposable in-memory credentials (no passwordless serial autologin and no SSH
+host private keys), enabled the WayLinux builder units
+(`way-builder-net.service`, `way-modules.service`, and `way-payload.service`),
+shut down cleanly (`exit 0`, clean `ext4` journal), and passed closed-disk
+readback (`PASS`, `0` errors) with its read-only pristine backing provenance
+verified unchanged. From the pinned public WayLinux checkout, normal
+`--stage-only` staging and staged payload packing and independent readback
+(`51,380,224` bytes, SHA-256
+`3b42a60f89678c487a2de2ac69fc995d196d1a2585bc7bbe07ee64dfb35fce90`) also passed.
+Running and verifying the WayLinux product image build on this signed-media
+builder remains open, and the default Debian cloud engineering builder stays
+unchanged per Decision 17.
 
 On the same date, an opt-in preflight disk-headroom guard was added in
 `tools/preflight-reclaim.py` and wired into `image/disk_peak.py` (defaulting
 to unchanged legacy behavior when `WL_PREFLIGHT_RECLAIM_PINS` is unset),
-covered by `tests/way-tools/preflight_reclaim_test.py` in
-`tests/way-tools/run.sh`. Before planned disk-heavy work crosses the start
-ceiling (default `70%`, capped at `85%`), it checks projected bytes plus
-reserve and reclaims only explicit owner-selected, closed, single git-ignored
-regular files through full-readback `verified-duplicate` or `lossless-archive`
-under kernel-verified `lane-heavy.lock` ownership and verified protected pins.
+covered by 8 focused host test groups in
+`tests/way-tools/preflight_reclaim_test.py` (wired into
+`tests/way-tools/run.sh`). Before planned disk-heavy work starts, it enforces
+a strict ceiling (projected bytes plus reserve strictly below the configured
+limit, default `70%` and capped at `85%`) and reclaims only explicit
+owner-selected, single git-ignored regular files backed by a closed receipt
+verified against a pinned SHA-256, expected JSON fields, or both, using
+full-readback `verified-duplicate` or `lossless-archive` under kernel-verified
+`lane-heavy.lock` ownership and verified protected pins.
 [Reproducible builds and preflight headroom](interfaces/way-reprobuild.md)
 
 In offline release-tooling verification against this same immutable

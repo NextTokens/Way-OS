@@ -87,7 +87,7 @@ def measure_fs(root: Path) -> dict[str, int]:
 
 
 def limit_bytes_for(total_bytes: int, limit_percent: int) -> int:
-    return (total_bytes * limit_percent) // 100
+    return (total_bytes * limit_percent - 1) // 100
 
 
 def same_file(a: os.stat_result, b: os.stat_result) -> bool:
@@ -451,15 +451,23 @@ def _verify_closed_receipt(root_real: Path, entry: dict[str, Any]) -> dict[str, 
     rec_path = resolve_no_symlink(root_real, raw_rec, require_local=True)
     if not rec_path.is_file():
         raise GuardError(f'closed receipt missing: {rec_path}')
-    actual_sha = sha256_file(rec_path)
     want_sha = entry.get('closed_receipt_sha256')
+    want_field = entry.get('closed_receipt_expect')
+    if want_sha is None and want_field is None:
+        raise GuardError(f'closed receipt requires an expected SHA-256 or JSON fields: {rec_path}')
+    raw = rec_path.read_bytes()
+    actual_sha = hashlib.sha256(raw).hexdigest()
     if want_sha is not None and actual_sha != want_sha:
         raise GuardError(f'closed receipt sha256 mismatch at {rec_path}')
-    want_field = entry.get('closed_receipt_expect')
     if want_field is not None:
         if not isinstance(want_field, dict) or not want_field:
             raise GuardError(f"entry {entry.get('id')!r} invalid closed_receipt_expect")
-        parsed = json.loads(rec_path.read_text(encoding='utf-8'))
+        try:
+            parsed = json.loads(raw)
+        except ValueError as exc:
+            raise GuardError(f'closed receipt is invalid JSON: {rec_path}') from exc
+        if not isinstance(parsed, dict):
+            raise GuardError(f'closed receipt must be a JSON object: {rec_path}')
         for k, v in want_field.items():
             if parsed.get(k) != v:
                 raise GuardError(f'closed receipt {rec_path} field {k!r}={parsed.get(k)!r} != {v!r}')

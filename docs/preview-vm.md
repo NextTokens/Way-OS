@@ -42,7 +42,7 @@ test -w /dev/kvm
 case "$expected_fingerprint" in SHA256:*) ;; *) echo 'Expected a SHA256 fingerprint' >&2; exit 1 ;; esac
 mkdir -p local/tmp
 work=$(mktemp -d local/tmp/preview-vm.XXXXXX)
-work=$(cd "$work" && pwd -P)
+work=$(CDPATH= cd -- "$work" && pwd -P)
 chmod 700 "$work"
 printf 'Keep this run folder: %s\n' "$work"
 
@@ -105,7 +105,7 @@ cat > "$work/boot.sh" <<'BOOT'
 set -eu
 work=${1:?give the printed run folder}
 network=${2:-offline}
-work=$(cd "$work" && pwd -P)
+work=$(CDPATH= cd -- "$work" && pwd -P)
 code=${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.secboot.fd}
 test -r "$code"
 test -w /dev/kvm
@@ -118,6 +118,16 @@ case "$network" in
     online) nic=user,model=virtio-net-pci ;;
     *) echo 'Network mode must be offline or online' >&2; exit 1 ;;
 esac
+qopt() {
+    rest=$1
+    qopt_val=
+    while :; do
+        case "$rest" in
+            *,*) qopt_val=$qopt_val${rest%%,*},,; rest=${rest#*,} ;;
+            *) qopt_val=$qopt_val$rest; return 0 ;;
+        esac
+    done
+}
 socket_root=${XDG_RUNTIME_DIR:-/tmp}
 socket_dir=$(mktemp -d "$socket_root/waytpm.XXXXXX")
 chmod 700 "$socket_dir"
@@ -128,9 +138,14 @@ if test "$socket_bytes" -gt 107; then
     rm -r -- "$socket_dir"
     exit 1
 fi
-swtpm socket --tpm2 --tpmstate "dir=$work/tpm" \
-    --ctrl "type=unixio,path=$socket_path" --flags not-need-init \
-    --seccomp action=none > "$socket_dir/tpm.log" 2>&1 &
+# Pass TPM paths without swtpm's comma-delimited option parser.
+(
+    CDPATH= cd -- "$socket_dir"
+    TPM_PATH=$work/tpm
+    export TPM_PATH
+    exec swtpm socket --tpm2 --ctrl type=unixio,path=s \
+        --flags not-need-init --seccomp action=none
+) > "$socket_dir/tpm.log" 2>&1 &
 tpm_pid=$!
 trap 'kill "$tpm_pid" 2>/dev/null || :; wait "$tpm_pid" 2>/dev/null || :; rm -rf -- "$socket_dir"' EXIT HUP INT TERM
 n=0
@@ -141,15 +156,21 @@ while test ! -S "$socket_path"; do
     sleep .05
 done
 
+# Escape commas for QEMU option strings; file.filename keeps literal paths.
+qopt "$code"; code_opt=$qopt_val
+qopt "$work/vars.fd"; vars_opt=$qopt_val
+qopt "$work/installed.qcow2"; disk_opt=$qopt_val
+qopt "$socket_path"; socket_opt=$qopt_val
+
 # Firmware code is read-only; the verified enrolled variables are a private,
 # writable copy. The setup screen uses GTK; serial stays attached as a fallback.
 timeout --foreground --kill-after=10s 7200s qemu-system-x86_64 \
     -machine q35,accel=kvm,smm=on -cpu host -smp 4 -m 3072M \
     -nodefaults -no-reboot -global driver=cfi.pflash01,property=secure,value=on \
-    -drive "if=pflash,format=raw,unit=0,readonly=on,file=$code" \
-    -drive "if=pflash,format=raw,unit=1,file=$work/vars.fd" \
-    -drive "if=virtio,format=qcow2,file=$work/installed.qcow2" \
-    -chardev "socket,id=waytpm,path=$socket_path" \
+    -drive "if=pflash,format=raw,unit=0,readonly=on,file.driver=file,file.filename=$code_opt" \
+    -drive "if=pflash,format=raw,unit=1,file.driver=file,file.filename=$vars_opt" \
+    -drive "if=virtio,format=qcow2,file.driver=file,file.filename=$disk_opt" \
+    -chardev "socket,id=waytpm,path=$socket_opt" \
     -tpmdev emulator,id=waytpm,chardev=waytpm -device tpm-tis,tpmdev=waytpm \
     -device virtio-rng-pci -device virtio-vga \
     -device virtio-keyboard-pci -device virtio-tablet-pci \
@@ -184,7 +205,7 @@ not a passing boot. To continue after a clean shutdown, use the **same** disk,
 variable file and TPM state with the saved boot script:
 
 ```sh
-work=/absolute/path/printed/by/the/first/run
+work='/absolute/path/printed/by/the/first/run'
 sh "$work/boot.sh" "$work" offline
 ```
 

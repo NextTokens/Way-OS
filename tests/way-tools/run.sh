@@ -4344,6 +4344,16 @@ WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -I -B "$HERE/tests/way-tools/preflight_
 grep -E '^(test_|Ran |OK|FAIL|ERROR)' "$SCRATCH/preflight-reclaim-test.out" | sed 's/^/way-tools:   /' || :
 expect 0 "$status" "preflight disk-headroom and verified-artifact reclaim guard (tests/way-tools/preflight_reclaim_test.py, exit status)"
 
+status=0
+WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -I -B "$HERE/tests/way-tools/signed_installer_builder_test.py" > "$SCRATCH/signed-installer-builder-test.out" 2>&1 || status=$?
+grep -E '^(test_|Ran |OK|FAIL|ERROR)' "$SCRATCH/signed-installer-builder-test.out" | sed 's/^/way-tools:   /' || :
+expect 0 "$status" "signed Debian 13 installer pristine builder invocation and readback verifier (tests/way-tools/signed_installer_builder_test.py, exit status)"
+
+status=0
+WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -I -B "$HERE/tests/way-tools/signed_installer_admission_test.py" > "$SCRATCH/signed-installer-admission-test.out" 2>&1 || status=$?
+grep -E '^(test_|Ran |OK|FAIL|ERROR)' "$SCRATCH/signed-installer-admission-test.out" | sed 's/^/way-tools:   /' || :
+expect 0 "$status" "signed Debian 13 installer storage admission and heavy-lane lock guard (tests/way-tools/signed_installer_admission_test.py, exit status)"
+
 # --- 15. the egress relay ----------------------------------------------------------------------
 status=0
 WL_TOOLS_TEST_SCRATCH="$SCRATCH" prlimit --core=1:1 timeout 2400 python3 -B "$HERE/tests/way-egress/host_test.py" > "$SCRATCH/egress-test.out" 2>&1 || status=$?

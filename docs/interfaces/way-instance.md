@@ -442,6 +442,86 @@ signed in again with the saved setup. The standard installer also wrote
 that image to a blank 12 GiB virtual disk. The two disks had identical virtual contents,
 and the source image retained its SHA-256. [Build and boot evidence](../STATUS.md#toward-the-first-release)
 
+**Pristine builder disk from signed installation media.** As an opt-in step built on top of
+`tools/verify-debian-installer.py`, `tools/install-debian-builder.py` (with helpers and tracked
+inputs under `tools/signed-installer/`) installs or independently verifies a standalone pristine
+Debian 13 builder disk offline without altering the default Debian cloud engineering builder
+(`docs/DECISIONS.md`, Decision 17). Tracked public inputs are
+`tools/signed-installer/debian-13.7.0-amd64-netinst.pin.json` (matching the pinned Debian 13.7.0
+`amd64` `netinst` media above) and `tools/signed-installer/debian-13-builder.preseed` (offline,
+`firmware=never`, `main`-only, GPT `/dev/vda1` ext4 root + `/dev/vda2` `bios_grub`, ordinary user
+`debian` in `sudo`, no SSH server, no passwordless serial autologin, and linted against Debian 13
+`cdebconf 0.280` parser and `rfc822db` round-trip rules).
+
+1. **Offline preflight (0 VMs):** checks the pin, preseed hygiene and `cdebconf 0.280` lint,
+   `tools/instance/debian/{image.env,archive-pins,keyring.py}`, optional verified media receipt or
+   live `tools/verify-debian-installer.py` inputs, optional ISO-9660 `pool/main` closure, pinned
+   toolroot QEMU binaries, and host KVM/headroom admission (add `--offline-only` to check inputs
+   without requiring `/dev/kvm` or host headroom):
+
+```sh
+python3 -I -B tools/install-debian-builder.py preflight \
+  --verify-receipt receipt.json \
+  --iso debian-13.7.0-amd64-netinst.iso \
+  --json-out preflight.json
+```
+
+2. **Offline signed ISO to pristine builder disk (`install`):** never downloads files and refuses
+   unverified ISOs or `--metadata-only` receipts. Pass either `--verify-receipt <full-iso-receipt>`
+   from `tools/verify-debian-installer.py --iso` or `--keyring`/`--checksums`/`--signature` (to
+   invoke `tools/verify-debian-installer.py --iso` directly). The tool serializes on the project's
+   shared `local/locks/lane-heavy.lock` (plus `signed-installer.lock`), enforces proactive storage
+   headroom admission before staging and immediately before each guest start, seals the verified ISO
+   into a read-only `memfd`, appends `/preseed.cfg` with a per-run in-memory disposable `$6$`
+   password hash to a copy of `/install.amd/initrd.gz` without modifying the ISO, runs Boot 1
+   (offline `-nic none`, `-no-reboot`, rejecting host `SIGTERM` as guest poweroff) and Boot 2
+   (normal SeaBIOS/GRUB disk boot without `-kernel`/`-initrd`, ordinary user `debian` + `sudo` probe
+   and clean poweroff), inspects the stopped disk rootlessly via `tools/readback.py` and
+   `tools/release/ext4.py` (never reading `/etc/shadow`), scans the sealed raw disk stream and
+   staged image in bounded memory to ensure the disposable plaintext password never persisted while
+   keeping the guest's own `/etc/shadow` verifier confined to the owner-only disk, verifies 100% of
+   installed packages against ISO `pool/main`, verifies `/boot/vmlinuz` and
+   `/usr/lib/binfmt.d/python3.13.conf`, proves `tools/instance/debian/keyring.py` extracts both
+   `WL_ARCHIVE_KEY` and `WL_ARCHIVE_SECURITY_KEY` from the installed `debian-archive-keyring.pgp`,
+   re-hashes the ISO after exit, audits persisted logs and staged sidecars for disposable plaintext
+   or crypt-hash leakage, and publishes `<output>.qcow2` (`0400`, owner-readable only),
+   `<output>.qcow2.installed-packages.tsv`, `<output>.qcow2.record`, and `<output>.qcow2.proof.json`
+   using atomic no-clobber links with rollback on partial failure only on PASS:
+
+```sh
+python3 -I -B tools/install-debian-builder.py install \
+  --verify-receipt receipt.json \
+  --iso debian-13.7.0-amd64-netinst.iso \
+  --output local/build/pristine-debian-13.7.0.qcow2
+```
+
+3. **Offline independent disk verification (`verify-disk`, 0 VMs):** verifies a standalone pristine
+   `.qcow2` (refusing overlays with backing chains) and stopped-disk GPT/ext4 contents. By default,
+   authenticated release-eligible verification (`verification_tier=authenticated-release-eligible`)
+   requires `--iso <verified.iso>` or `--iso-fd <sealed-memfd>`, signed media verification
+   (`--verify-receipt` or `--keyring`/`--checksums`/`--signature`), and a verified `.qcow2.record`,
+   deriving the full `pool/main` package table, kernel digest, and archive keyring digest directly
+   from the authenticated ISO. Non-release diagnostic checks (such as `--iso-packages-tsv`, omitted
+   media signature verification, or `--no-record`) fail closed unless
+   `--allow-unauthenticated-diagnostic` is passed explicitly, in which case the verdict is marked
+   `DIAGNOSTIC_PASS` with `release_eligible=false`:
+
+```sh
+python3 -I -B tools/install-debian-builder.py verify-disk \
+  --disk local/build/pristine-debian-13.7.0.qcow2 \
+  --iso debian-13.7.0-amd64-netinst.iso \
+  --verify-receipt receipt.json \
+  --json-out verify-disk.json
+```
+
+**Scope boundary.** `tools/install-debian-builder.py` covers authenticated pristine builder disk
+installation and independent stopped-disk verification (`builder_root_installed_and_verified=true`,
+`builder_layer_prepared=false`, `waylinux_product_image_built=false`). Preparing the WayLinux
+builder layer over a pristine disk and wiring signed-media builders into default `image/build.sh` or
+public release pipelines remain separate follow-on work. Offline host, admission, and mocked-VM
+tests live in `tests/way-tools/signed_installer_builder_test.py` and
+`tests/way-tools/signed_installer_admission_test.py` (both wired into `tests/way-tools/run.sh`).
+
 **Package sources.** `debian/apt-snapshot.sh` removes every source the image has, writes
 Debian's archive (`trixie trixie-updates`) and security archive (`trixie-security`), `main`
 only, both at the snapshot time of the pin file on `snapshot.debian.org`, each with a

@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Unattended offline Debian 13 (trixie) amd64 minimal builder preseed recipe.
+#
+# Appended strictly in memory as a separate gzip-compressed cpio stream
+# (/preseed.cfg) alongside the unmodified, cryptographically verified
+# /install.amd/initrd.gz from signed Debian 13 netinst media.
+#
+# Properties:
+#   - Offline only: no NIC, no network mirror, no NTP, firmware lookup disabled.
+#   - Main component only from verified ISO pool/main; CDROM source disabled after install.
+#   - GPT on /dev/vda: partition 1 ext4 / (matches image/debian/builder.sh and
+#     tools/builder_guest.py) and partition 2 4 MiB bios_grub for SeaBIOS/GRUB boot.
+#   - Ordinary non-root user authentication (root login disabled, sudo enabled);
+#     disposable password hash is generated per run in memory only.
+#   - No SSH server, no host keys, no passwordless serial root autologin.
+#   - Validated against cdebconf 0.280 debconf-set-selections + rfc822db round-trip
+#     rules (single-line backslash-free late_command; @EMPTY@ expands at render time
+#     to the empty-value trailing space required by cdebconf without storing trailing
+#     whitespace in git).
+
+# Locale, keyboard, clock (UTC, offline)
+d-i debian-installer/locale string en_US.UTF-8
+d-i debian-installer/language string en
+d-i debian-installer/country string US
+d-i keyboard-configuration/xkb-keymap select us
+d-i console-setup/ask_detect boolean false
+d-i clock-setup/utc boolean true
+d-i time/zone string Etc/UTC
+d-i clock-setup/ntp boolean false
+
+# Offline network configuration (no NIC attached)
+d-i netcfg/enable boolean false
+d-i netcfg/get_hostname string way-instance
+d-i netcfg/get_domain string localdomain
+d-i hw-detect/load_firmware boolean false
+d-i hw-detect/firmware-lookup string never
+
+# Partitioning: GPT on /dev/vda, /dev/vda1 = ext4 /, /dev/vda2 = 4 MiB bios_grub
+d-i partman-auto/disk string /dev/vda
+d-i partman-auto/method string regular
+d-i partman-partitioning/default_label string gpt
+d-i partman-partitioning/choose_label select gpt
+d-i partman-basicfilesystems/no_swap boolean false
+d-i partman-auto/expert_recipe string \
+    waylinux-builder :: \
+        4096 10000 -1 ext4 \
+            $primary{ } \
+            method{ format } format{ } \
+            use_filesystem{ } filesystem{ ext4 } \
+            mountpoint{ / } \
+            label{ waylinux-builder } \
+        . \
+        4 4 4 free \
+            $iflabel{ gpt } \
+            $reusemethod{ } \
+            method{ biosgrub } \
+        .
+d-i partman-partitioning/confirm_write_new_label boolean true
+d-i partman/choose_partition select finish
+d-i partman/confirm boolean true
+d-i partman/confirm_nooverwrite boolean true
+
+# Ordinary user authentication (no root login; standard sudo group)
+d-i passwd/root-login boolean false
+d-i passwd/make-user boolean true
+d-i passwd/user-fullname string WayLinux Builder
+d-i passwd/username string debian
+d-i passwd/user-password-crypted password @DISPOSABLE_USER_PASSWORD_CRYPT@
+
+# Base system and offline package-source setup (main only; disable cdrom source after install)
+d-i base-installer/install-recommends boolean false
+d-i base-installer/kernel/image string linux-image-amd64
+d-i apt-setup/cdrom/set-first boolean false
+d-i apt-setup/cdrom/set-next boolean false
+d-i apt-setup/cdrom/set-failed boolean false
+d-i apt-setup/use_mirror boolean false
+d-i apt-setup/no_mirror boolean true
+d-i apt-setup/non-free-firmware boolean false
+d-i apt-setup/non-free boolean false
+d-i apt-setup/contrib boolean false
+d-i apt-setup/services-select multiselect @EMPTY@
+d-i apt-setup/enable-source-repositories boolean false
+d-i apt-setup/disable-cdrom-entries boolean true
+
+# Minimal WayLinux builder prerequisites (present in ISO pool/main; no SSH server)
+d-i pkgsel/run_tasksel boolean false
+d-i pkgsel/upgrade select none
+d-i pkgsel/include string python3 sqv apparmor sudo ca-certificates dosfstools e2fsprogs dbus
+d-i pkgsel/updatedb boolean false
+popularity-contest popularity-contest/participate boolean false
+
+# Bootloader: GRUB-PC on /dev/vda (serial console inherited from --- cmdline)
+d-i grub-installer/only_debian boolean true
+d-i grub-installer/with_other_os boolean false
+d-i grub-installer/bootdev string /dev/vda
+d-i grub-installer/enable_os_prober_otheros_no boolean false
+
+# Ensure /etc/hostname and /etc/hosts match way-instance when netcfg/enable=false.
+# Single-line, backslash-free POSIX sh avoids cdebconf rfc822db newline unescaping.
+d-i preseed/late_command string echo way-instance > /target/etc/hostname; { echo '127.0.0.1 localhost'; echo '127.0.1.1 way-instance.localdomain way-instance'; } > /target/etc/hosts; logger -t way-preseed "way-late-command-ok" || true
+
+# Clean poweroff on completion (@EMPTY@ expands to the trailing space cdebconf requires)
+d-i cdrom-detect/eject boolean false
+d-i finish-install/reboot_in_progress note @EMPTY@
+d-i debian-installer/exit/poweroff boolean true

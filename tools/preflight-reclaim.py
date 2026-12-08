@@ -341,6 +341,11 @@ class HeavyLaneGuardLock:
                 raise GuardError(f'busy: project lock {lp} is held')
         return self
 
+    @property
+    def lock_fd(self) -> int | None:
+        """Descriptor for a nested guard, or None for a verified ancestor-owned lock."""
+        return self._owned_fd if self._owned_fd is not None else self.held_lock_fd
+
     def _release(self) -> None:
         if self._owned_fd is not None:
             try:

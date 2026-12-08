@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "kind": "debian-signed-installer-pin",
+  "release": {
+    "distribution": "debian",
+    "major": "13",
+    "codename": "trixie",
+    "version": "13.7.0",
+    "architecture": "amd64",
+    "media_type": "netinst"
+  },
+  "signer": {
+    "fingerprint": "DF9B9C49EAA9298432589D76DA87E80D6294BE9B",
+    "allowed_signing_subkeys": [],
+    "primary_key_packet_sha256": "0382a83c601d4af7ee9c4b6f8c80e6d6c858ba2df0e1f001ea49f9a0573b2876",
+    "uid": "Debian CD signing key <debian-cd@lists.debian.org>",
+    "debian_keyring_package": {
+      "package": "debian-keyring",
+      "version": "2025.07.26",
+      "size": 33751188,
+      "sha256": "b201fc5165cb91c0a8712c9a0fa8dded15729cb25cbe9d5e743986ec9b1256fb",
+      "keyring_member": "usr/share/keyrings/debian-role-keys.pgp",
+      "keyring_member_sha256": "f8d801993560d6a21349b73974f8dbcec444c69298d33a350c86200dba7b5251"
+    }
+  },
+  "artifact": {
+    "filename": "debian-13.7.0-amd64-netinst.iso",
+    "sha512": "ef04d0276850d70e4aaec0b55003628660e9631b26e35215a70ab3c8c707294a4b12731bc73c75a932902f703a7c278310ca99df28d6b36fb06d5618d8d0f678",
+    "sha256": "a7ef94ac2fb9a7fec454552abd629b7cc9d5155c886165a45649f5ce6167e355",
+    "size_bytes": 792723456,
+    "iso_volume_id": "Debian 13.7.0 amd64 n"
+  },
+  "checksums": {
+    "sha512sums_sha256": "5ecd51efd8ec5e1e33a2775af2fbefc106b8bf011441e3fe3fbe27be30ba7482",
+    "sha256sums_sha256": "de6d320c52b0fa02787e4a6f58115ace89f821865baaeba86115c723f34cbab4"
+  },
+  "archive_trust": {
+    "snapshot": "20261118T000000Z",
+    "trixie_import": "20261117T203056Z",
+    "archive_key_fingerprint": "04B54C3CDCA79751B16BC6B5225629DF75B188BD",
+    "archive_key_signing_subkey": "B8E5F13176D2A7A75220028078DBA3BC47EF2265",
+    "archive_key_asc_sha256": "6f1d277429dd7ffedcc6f8688a7ad9a458859b1139ffa026d1eeaadcbffb0da7",
+    "trixie_inrelease_sha256": "0584fba32e13e0ab8285fb16c27adea1ec03a73669c18702821094fd6ca86675",
+    "trixie_version": "13.7",
+    "installer_sha256sums_relpath": "main/installer-amd64/20250803+deb13u7/images/SHA256SUMS",
+    "installer_sha256sums_size": 80699,
+    "installer_sha256sums_sha256": "31a1a4fc99c5b0a729d261f137cd7e1599bfa6f214f83fe4e596543d8ccf2dec"
+  }
+}

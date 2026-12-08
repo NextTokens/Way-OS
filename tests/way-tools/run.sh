@@ -4354,6 +4354,11 @@ WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -I -B "$HERE/tests/way-tools/signed_ins
 grep -E '^(test_|Ran |OK|FAIL|ERROR)' "$SCRATCH/signed-installer-admission-test.out" | sed 's/^/way-tools:   /' || :
 expect 0 "$status" "signed Debian 13 installer storage admission and heavy-lane lock guard (tests/way-tools/signed_installer_admission_test.py, exit status)"
 
+status=0
+WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -I -B "$HERE/tests/way-tools/signed_installer_layer_test.py" > "$SCRATCH/signed-installer-layer-test.out" 2>&1 || status=$?
+grep -E '^(test_|Ran |OK|FAIL|ERROR)' "$SCRATCH/signed-installer-layer-test.out" | sed 's/^/way-tools:   /' || :
+expect 0 "$status" "signed Debian 13 installer Layer 1 builder preparation and verification (tests/way-tools/signed_installer_layer_test.py, exit status)"
+
 # --- 15. the egress relay ----------------------------------------------------------------------
 status=0
 WL_TOOLS_TEST_SCRATCH="$SCRATCH" prlimit --core=1:1 timeout 2400 python3 -B "$HERE/tests/way-egress/host_test.py" > "$SCRATCH/egress-test.out" 2>&1 || status=$?

@@ -232,6 +232,7 @@ tools/release/guest-step.sh	apt-get	1	guest-pin	B7	Debian-only release and test-
 tools/sanitize-dryrun.py	git-remote	1	computed	B10	CLI source may name a remote repository; require a local-path check before cloning.
 tools/sanitize-dryrun.py	git-remote	1	mention	B10	local-data
 tools/sanitize-dryrun.py	git-remote	3	mention	B10	local-operand
+tools/signed-installer/layer.py	apt-get	2	mention	m-freshroot	no-network
 tools/toolroot-bin/cargo-kernel	cargo	11	mention	way-debrust	local-operand
 tools/toolroot-bin/cargo-kernel	cargo	14	mention	way-debrust	comment
 tools/toolroot-bin/cargo-kernel	cargo	2	mention	way-debrust	no-network

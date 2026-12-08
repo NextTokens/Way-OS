@@ -339,12 +339,10 @@ TLS certificate of `cloud.debian.org` at the moment of the first fetch, and on n
 `fetch-image.sh` checks the download against `SHA512SUMS` and both pins before it moves it into
 place, and finds the root partition by type; it says that no signature exists. `prepare.sh`
 checks both pins again before it makes a disk on the image. The hash-only pin is for internal use.
-A route with a signature is a proposal for a later unit, not built: make the builder disk from
-Debian's signed installation media (the `SHA512SUMS` of `cdimage.debian.org`, signed with
-Debian's CD signing key, which can be checked against Debian's published key list and the
-keyring packages), or check every file of the cloud image that a package owns against that
-package as the signed archive serves it (`dpkg` checksums from `.deb` files fetched through
-the signed indexes), leaving only the generated files to review. Dated builds stayed on the
+For builds from signed media, a Debian 13.7.0 builder installed from the verified official
+netinst ISO has produced a standard WayLinux BIOS/GRUB image. The engineering cloud image
+has a separate proposed verification method: compare each package-owned file with the
+corresponding file from Debian's signed archive, then review the generated files. Dated builds stayed on the
 site from 20250806 (41 builds on 2026-11-19); the fetched copy is kept under
 `local/downloads/instance-debian-<serial>/` all the same.
 
@@ -436,8 +434,11 @@ established the following pinned Debian 13.7.0 installation media:
   `Debian 13.7.0 amd64 n`, `387,072` blocks of `2,048` bytes).
 
 Host tests live in `tests/way-tools/debian_installer_verify_test.py` (also run by
-`tests/way-tools/run.sh`). Native unattended installation of a clean builder disk from this
-verified ISO and a fresh-root WayLinux image build from that builder remain separate steps.
+`tests/way-tools/run.sh`). Separate native checks installed a clean 199-package Debian builder from
+this ISO and used its prepared layer to build a fresh 812-package WayLinux BIOS image.
+GRUB loaded `7.3.4-way+` and reached first-boot setup. The standard installer also wrote
+that image to a blank 12 GiB virtual disk. The two disks had identical virtual contents,
+and the source image retained its SHA-256. [Build and boot evidence](../STATUS.md#toward-the-first-release)
 
 **Package sources.** `debian/apt-snapshot.sh` removes every source the image has, writes
 Debian's archive (`trixie trixie-updates`) and security archive (`trixie-security`), `main`

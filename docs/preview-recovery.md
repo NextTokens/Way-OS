@@ -48,7 +48,10 @@ release. Debian's update timers remain disabled.
   broken VM is run or needed.
 - This repository's `tools/preview-recover.py` and the reader it uses for level 3,
   `tools/readback.py` with `tools/release/ext4.py` (Python 3, no other module), or the plain
-  commands they stand for, given under each level.
+  commands they stand for, given under each level. See the consolidated
+  [Debian 13 host prerequisites](preview-vm.md#debian-13-host-prerequisites) for exact host
+  package names; host-side recovery requires a writable checkout for its pinned Debian tool
+  root and Level 3 work folders under `local/tmp`.
 
 ## The three levels
 
@@ -131,8 +134,10 @@ qemu-img convert -O qcow2 broken.raw repaired.qcow2
 
 ### Level 3: keep a copy of the home folders, then start fresh
 
-From the repository root, save this block as a shell script (or pass it to `sh -s --`) and give it
-the kept run folder under `local/tmp` printed by the [VM recipe](preview-vm.md). That folder holds
+From a writable repository root, save this block as a shell script (or pass it to `sh -s --`) and give it
+the kept run folder under `local/tmp` printed by the [VM recipe](preview-vm.md) (or use the
+two-argument form below if your kept run folder lives outside `local/`, such as under
+`WAY_PREVIEW_WORKDIR`). That folder holds
 both the broken VM disk (`installed.qcow2`) and the previously verified pristine image
 (`medium.qcow2`). The script leaves both inputs untouched, creates a fresh private (`0700`)
 recovery folder under `local/tmp` on each run so earlier outputs are never overwritten, saves
@@ -181,11 +186,12 @@ checkout). Inside that folder:
 `image/install.py` accepts only private (`nlink == 1`), regular, standalone `qcow2` files under
 this checkout's `local/`, with no symbolic links on their path, and refuses to overwrite a
 non-blank target. If your verified pristine image lives outside this checkout's `local/` (for
-example in a separate download folder or another checkout) or has extra hard links, keep the
-original download unchanged: create a private folder under `local/tmp` (`mktemp -d
-local/tmp/preview-medium.XXXXXX` and `chmod 700`), copy the verified pristine image into it as a
-regular file (`cp -- ...`), check that copy's SHA-256 against the signed `MANIFEST`, and pass the
-broken disk path and that private copy under `local/tmp` as the script's two arguments.
+example in a separate `WAY_PREVIEW_WORKDIR` run folder, a download folder, or another checkout)
+or has extra hard links, keep the original download unchanged: create a private folder under
+`local/tmp` (`mktemp -d local/tmp/preview-medium.XXXXXX` and `chmod 700`), copy the verified
+pristine image into it as a regular file (`cp -- ...`), check that copy's SHA-256 against the
+signed `MANIFEST`, and pass the broken disk path (which may remain in your `WAY_PREVIEW_WORKDIR`
+run folder) and that private copy under `local/tmp` as the script's two arguments.
 
 Only regular files and folders are copied, within fixed bounds (the byte bounds are the root
 filesystem's size). If `/home` is missing or not a folder, an existing `/etc`, `/etc/way` or
@@ -238,8 +244,9 @@ crash right after a `useradd` leaves it); an account it could not remove. Nothin
 in any of these cases, not even the accounts the marker does prove.
 
 Recovery is [level 3 above](#level-3-keep-a-copy-of-the-home-folders-then-start-fresh), from
-outside the VM, run from the repository root against the kept run folder under `local/tmp` (or
-against the broken disk and a private verified pristine copy under `local/tmp`).
+outside the VM, run from a writable repository root against the kept run folder under `local/tmp`
+(or, if the VM run folder lives under a separate `WAY_PREVIEW_WORKDIR`, against its
+`installed.qcow2` and a private verified pristine copy under `local/tmp`).
 
 When `/etc/way/setup` is absent, `save-home` copies `/home` alone and reports that the record is
 absent. When `/etc/way/setup` is still there as a regular file that first boot could not accept,

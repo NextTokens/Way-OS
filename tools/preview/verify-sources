@@ -63,7 +63,8 @@
 # GNU, uutils and BusyBox have it), /dev/fd, the usual shell tools, and room under TMPDIR for the snapshot of one asset (at most 1.9 GiB; point
 # TMPDIR at the bundle's own disk if /tmp is small).
 # A complete --disk check also needs Python 3, qemu-img, zstd, git, and this
-# tree's tools/check-sources.py and Debian pin files.
+# tree's tools/check-sources.py and Debian pin files. For a read-only checkout,
+# set WAY_PREVIEW_WORKDIR to an existing writable directory for disk inspection.
 set -eu
 set -f
 LC_ALL=C
@@ -620,6 +621,9 @@ if [ -n "$diskgiven" ] && [ "$onlycount" -eq 0 ]; then
     set -- --bundle "$dir" --manifest-sha256 "$signed_sha" \
         --image-manifest "$IMAGE" --image-disk "$DISK" \
         --kernel-sha "$KERNEL_SHA" --github-limit
+    if [ -n "${WAY_PREVIEW_WORKDIR:-}" ]; then
+        set -- "$@" --scratch "$WAY_PREVIEW_WORKDIR"
+    fi
     if [ -n "$PINS" ]; then set -- "$@" --pins "$PINS"; fi
     if [ -n "$OWN" ]; then set -- "$@" --own "$OWN"; fi
     if awk '$0 == "group vars" { found=1 } END { exit !found }' < "$WORK/MANIFEST"; then

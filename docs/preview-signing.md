@@ -329,9 +329,14 @@ fingerprints obtained independently for those manifests. If the same holder
 signed both, use the same fingerprint for both.
 
 Run this block from the checkout root for either image form. Verification needs
-Python 3, Git, zstd and the pinned `qemu-img`. Keep the downloaded assets in
-place. Allow space under `local/tmp` for a source asset of up to 1.9 GiB and for
-disk inspection. A split packet also needs room for two reassembled images
+Python 3, Git, zstd and the pinned `qemu-img`; see the
+[Debian 13 host prerequisites](preview-vm.md#debian-13-host-prerequisites) for
+the exact Debian package names. Keep the downloaded assets in
+place. For a read-only checkout, set `WAY_PREVIEW_WORKDIR` to a writable
+directory before running this block (and set `WL_TOOLROOT` if the pinned Debian
+tool root lives outside that checkout). It defaults to `local/tmp` in the
+checkout. Allow space there for a source asset of up to 1.9 GiB and for disk
+inspection. A split packet also needs room for two reassembled images
 while the source verifier independently checks the parts.
 
 ```sh
@@ -342,12 +347,15 @@ while the source verifier independently checks the parts.
     : "${image_fingerprint:?set the image signer fingerprint}"
     : "${source_fingerprint:?set the source signer fingerprint}"
     umask 077
-    mkdir -p local/tmp
-    work=$(mktemp -d "$(pwd -P)/local/tmp/preview-source.XXXXXXXX")
+    work_root=${WAY_PREVIEW_WORKDIR:-local/tmp}
+    mkdir -p -- "$work_root"
+    work_root=$(CDPATH= cd -- "$work_root" && pwd -P)
+    work=$(mktemp -d "$work_root/preview-source.XXXXXXXX")
     trap 'rm -rf -- "$work"' 0
     trap 'exit 1' HUP INT TERM
     TMPDIR=$work
-    export TMPDIR
+    WAY_PREVIEW_WORKDIR=$work
+    export TMPDIR WAY_PREVIEW_WORKDIR
 
     if ! sh tools/preview/verify "$packet/image/MANIFEST" "$signers" \
             "$work/assembled" > "$work/image.log" 2>&1; then

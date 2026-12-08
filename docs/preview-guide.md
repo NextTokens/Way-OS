@@ -1,8 +1,11 @@
 # First use of the Debian 13 VM preview
 
-This is the path for a tester with a signed, test-key preview bundle and a KVM
-host. The preview is replaceable and its keys are for testing. Start with the
-[VM recipe](preview-vm.md): compare the published download-key fingerprint,
+This is the path for a tester with a signed, test-key preview bundle and a
+supported [Debian 13 KVM host](preview-vm.md#debian-13-host-prerequisites). The
+preview is replaceable and its keys are for testing. Start with the
+[VM recipe](preview-vm.md) (which runs from a writable checkout by default, or
+from a read-only checkout using `WAY_PREVIEW_REPO` and `WAY_PREVIEW_WORKDIR`):
+compare the published download-key fingerprint,
 verify `MANIFEST.sig` and every asset, confirm the tampered-copy check fails,
 install the verified image onto a fresh 12 GiB virtual disk, and boot that disk
 with the verified enrolled OVMF variables and software TPM. Keep the original
@@ -12,13 +15,15 @@ against the packaged disk.
 
 ## First boot and login
 
-The VM's display shows the first-boot setup screen before login. Use the
-keyboard (Tab moves to the next field, Shift+Tab back, and Space presses the
-selected button) to choose and repeat a password for `wayuser` (12–128 printable
+The VM's display shows the first-boot setup screen before login. Keyboard focus
+starts in the first `wayuser` password field. Use the keyboard (**Tab** moves to
+the next field, **Shift+Tab** back, and **Space** activates the focused button)
+or the VM pointer to choose and repeat a password for `wayuser` (12–128 printable
 ASCII characters, excluding spaces and colons). Explicitly choose **Yes** or
 **No** for "Enable AI questions when a provider is configured?", "Enable
 agent automation?", and "Add a second local user now?". None of these choices has a
-default. If you add a user, choose an unused name of 1–32 characters. Start
+default: each **Yes**/**No** pair starts unselected, and choosing a toggle button
+shades it gray. If you add a user, choose an unused name of 1–32 characters. Start
 with a lowercase letter and use lowercase letters, digits, underscores or
 hyphens. Enter the second user's password twice using the same password rules.
 That user will choose a new password at first GDM login.
@@ -29,13 +34,23 @@ their confirmations. Once setup succeeds, wait for the screen to close and log
 in to GDM as `wayuser` with the password you chose. No credentials ship in the
 image. The choices are stored in `/etc/way/setup`.
 
-On a small screen, scroll or use Tab to reach the later questions. The QEMU
-terminal also asks the same questions over the serial console while the setup
-screen is open. If any of the three choices or **Finish setup** are still out
-of view, or the screen cannot start, use the terminal and answer `yes` or `no`
-at each choice. Setup uses the first complete, valid set of answers from
-either place. During setup, **Ctrl+Alt+F10** on the VM's virtio keyboard
-returns to the setup screen.
+At QEMU's default 640×480 GTK window size, the password fields and the first
+question appear above the fold while the second and third **Yes**/**No**
+questions (and the optional second-user fields, when shown) sit below the fold
+inside the vertically scrollable area above the pinned **Finish setup** footer
+and status line. Pressing **Tab** or **Shift+Tab** scrolls each focused control
+into view automatically without horizontal scrolling; you can also use the
+vertical scrollbar. The keyboard focus outline on the **Yes**/**No** toggle
+buttons can be subtle at 640×480, especially until a row scrolls into view;
+confirm that each question has a gray-shaded **Yes** or **No** button selected
+before pressing **Finish setup**. If any question is still unanswered, **Finish
+setup** keeps the screen open and reports `Answer each question with Yes or No.
+There is no default.` in the footer without submitting. The QEMU terminal also
+asks the same questions over the serial console while the setup screen is open.
+If a control is still out of view or hard to reach, or the screen cannot start,
+use the terminal and answer `yes` or `no` at each choice. Setup uses the first
+complete, valid set of answers from either place. During setup, **Ctrl+Alt+F10**
+on the VM's virtio keyboard returns to the setup screen.
 If setup is interrupted, login and the Way services remain gated; recovery
 removes only accounts that this setup made and can identify, or refuses
 startup. See [First boot refused](preview-recovery.md#first-boot-refused).

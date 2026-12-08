@@ -1,34 +1,89 @@
 # Run the Debian 13 preview in a VM
 
 This recipe starts with the release's `MANIFEST`, `MANIFEST.sig`, image asset (or
-split parts), and enrolled `-vars.fd` asset. It uses a Debian 13 KVM-capable x86-64 host
-with a graphical session, QEMU (`qemu-system-x86_64`, `qemu-img`, and
-`qemu-system-gui` for GTK), OVMF's `OVMF_CODE_4M.secboot.fd`, `swtpm`, OpenSSH,
-and this repository. The split asset form also needs `zstd`. Your account
-needs read and write access to `/dev/kvm`. The consent walk uses a pointing
-device to approve a request in the GTK window. Allow 4 virtual CPUs and 3 GiB
-of guest RAM. Keep room for the download, a private copy, and the 12 GiB
-virtual disk. The installed disk can occupy more space than the compressed
-download and grows as the guest writes to it. Each interactive boot is bounded
+split parts), and enrolled `-vars.fd` asset. Each interactive boot is bounded
 to two hours so there is time for an estimated 20–40 minute first-use walk and a clean
 guest shutdown. This is a test-key preview, not a release-key image.
+
+## Debian 13 host prerequisites
+
+The supported host is **Debian 13 (trixie) on x86-64** with KVM enabled, read and
+write access to `/dev/kvm` for your account, and a graphical desktop session with
+a pointing device (used to approve consent requests in the GTK window). Allow
+4 virtual CPUs, 3 GiB of guest RAM, and free disk space for the download, a
+private verified copy, and the 12 GiB virtual disk (which can occupy more space
+than the compressed download and grows as the guest writes to it). Standard
+Debian base utilities (`sh`, `coreutils`, `awk`, `grep`, `diffutils`) are
+assumed.
+
+| Task | Debian 13 packages | What the scripts use |
+|---|---|---|
+| Verify and boot the preview VM (this recipe and `tools/preview/verify`) | `qemu-system-x86`, `qemu-utils`, `qemu-system-gui`, `ovmf`, `swtpm`, `openssh-client` | `qemu-system-x86_64`, `qemu-img`, QEMU GTK display (`-display gtk`), `/usr/share/OVMF/OVMF_CODE_4M.secboot.fd`, `swtpm`, `ssh-keygen` |
+| Reassemble a split image packet (`form split`) | `zstd` | `zstd` (unpacks `.qcow2.zst.partNNN` parts in `tools/preview/verify`) |
+| Optional full source-bundle check ([`verify-sources --disk`](preview-signing.md#verify-the-matching-source-bundle)) | `python3`, `git`, `zstd`, `openssh-client` (plus the pinned Debian tool root; set `WAY_PREVIEW_WORKDIR` on a read-only checkout) | `python3` (standard library only), `git` (kernel series replay in `tools/check-sources.py`), `zstd`, `ssh-keygen`, and the tool root's `qemu-img` |
+| Optional host-side recovery ([recovery guide](preview-recovery.md)) | `python3` (plus a writable checkout with its pinned Debian tool root); `gdisk` only for the manual Level 2 plain-command fallback | `tools/preview-recover.py`, `tools/readback.py`, `image/install.py`, and the tool root's `qemu-img` (`sgdisk` only for plain commands) |
+
+Running this VM recipe does **not** require `local/toolroot-debian`. Only the
+optional source-bundle `--disk` check and host-side recovery need the pinned
+Debian tool root (`ca-certificates` is used only when fetching that tool root
+online; assembling the tool root and running Level 3 recovery require a writable
+checkout — see [recovery prerequisites](preview-recovery.md#what-you-need) for
+offline assembly). None of these recipes fetches release files or installs
+host packages; check what is installed on your host before starting (for example
+with `dpkg-query -W`).
+
+## Prepare and run the VM recipe
 
 Get the signers file and the signing key's expected `SHA256:...` fingerprint
 from the release's separately published key information. Pass that independent
 fingerprint as the third argument; the script compares it with the key that
 actually signed the manifest before it installs or boots anything. The first real download key and
 release link are still pending; a test-key bundle needs its matching test public
-key. Keep the downloaded release folder unchanged. This recipe neither fetches
-files nor installs host packages.
+key. Keep the downloaded release folder unchanged.
 
-From the repository root, save this block as a shell script and pass the release
-folder, signers file, and expected signing-key fingerprint as its three arguments.
 Use the directory containing the image `MANIFEST` (the `image/` directory in
-the test packet). The paths can be absolute. The script creates a fresh
-private run folder under `local/tmp`. It verifies
-before copying, checks that changing one asset is refused, then fills a blank
-disk with `qemu-img` using the same conversion as the image installer. The VM's writable firmware store and TPM
-state stay in the run folder; keep that folder for later boots or recovery.
+the test packet) as the first argument. The paths can be absolute.
+
+- **Writable checkout (default):** From the repository root, save the script
+  block below as a shell script and pass the release folder, signers file, and
+  expected signing-key fingerprint as its three arguments. With no extra
+  variables set, it runs `./tools/preview/verify` and creates a fresh private
+  (`0700`) run folder under `local/tmp`.
+- **Read-only checkout (independent work directory, no symlinks needed):** When
+  the repository is read-only (or you prefer to keep VM state outside it),
+  create a separate private writable work directory outside the repository, save
+  the script block below into it as `"$work_root/preview-vm.sh"`, and pass the
+  repository in `WAY_PREVIEW_REPO` (defaults to `.`) and the writable work
+  directory in `WAY_PREVIEW_WORKDIR` (defaults to `local/tmp`). Both variables
+  accept paths containing spaces or commas, and no symlinks into the repository
+  are needed.
+
+To prepare an independent work directory (for example under `$HOME/way-preview-work`):
+
+```
+work_root='/path/to/writable/work-dir'
+mkdir -p -- "$work_root"
+chmod 700 -- "$work_root"
+```
+
+After saving the script block below to `"$work_root/preview-vm.sh"`, run it from
+any directory (if you are already in the read-only repository root, you can omit
+`WAY_PREVIEW_REPO`):
+
+```
+work_root='/path/to/writable/work-dir'
+WAY_PREVIEW_REPO='/path/to/readonly/waylinux' \
+WAY_PREVIEW_WORKDIR="$work_root" \
+sh "$work_root/preview-vm.sh" \
+    '/path/to/release-image-dir' \
+    '/path/to/allowed_signers' \
+    'SHA256:expected-fingerprint'
+```
+
+The script verifies before copying, checks that changing one asset is refused,
+then fills a blank disk with `qemu-img` using the same conversion as the image
+installer. The VM's writable firmware store and TPM state stay in the printed
+run folder; keep that folder for later boots or recovery.
 
 ```sh
 #!/bin/sh
@@ -36,19 +91,38 @@ set -eu
 release_dir=${1:?give the release folder}
 signers=${2:?give the published signers file}
 expected_fingerprint=${3:?give the independently published SHA256 fingerprint}
+repo_dir=${WAY_PREVIEW_REPO:-.}
+work_root=${WAY_PREVIEW_WORKDIR:-local/tmp}
 code=${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.secboot.fd}
 test -r "$code"
 test -w /dev/kvm
 case "$expected_fingerprint" in SHA256:*) ;; *) echo 'Expected a SHA256 fingerprint' >&2; exit 1 ;; esac
-mkdir -p local/tmp
-work=$(mktemp -d local/tmp/preview-vm.XXXXXX)
+repo_dir=$(CDPATH= cd -- "$repo_dir" 2>/dev/null && pwd -P) || {
+    echo "Repository folder not found: ${WAY_PREVIEW_REPO:-.}; run from the repository root or set WAY_PREVIEW_REPO" >&2
+    exit 1
+}
+verify_tool=${repo_dir%/}/tools/preview/verify
+test -r "$verify_tool" || {
+    echo "Cannot read $verify_tool; run from the repository root or set WAY_PREVIEW_REPO" >&2
+    exit 1
+}
+mkdir -p -- "$work_root" || {
+    echo "Cannot create work directory $work_root; set WAY_PREVIEW_WORKDIR to a writable directory" >&2
+    exit 1
+}
+work_root=$(CDPATH= cd -- "$work_root" && pwd -P)
+test -w "$work_root" || {
+    echo "Work directory is not writable: $work_root; set WAY_PREVIEW_WORKDIR to a writable directory" >&2
+    exit 1
+}
+work=$(mktemp -d "${work_root%/}/preview-vm.XXXXXX")
 work=$(CDPATH= cd -- "$work" && pwd -P)
 chmod 700 "$work"
 printf 'Keep this run folder: %s\n' "$work"
 
 # Verification covers the manifest signature, every asset, and the final image.
 # OUT is used only when the release contains split parts.
-if sh tools/preview/verify "$release_dir/MANIFEST" "$signers" "$work/assembled.qcow2" > "$work/verify.log" 2>&1; then
+if sh "$verify_tool" "$release_dir/MANIFEST" "$signers" "$work/assembled.qcow2" > "$work/verify.log" 2>&1; then
     cat "$work/verify.log"
 else
     cat "$work/verify.log" >&2
@@ -75,7 +149,7 @@ mkdir "$work/tampered"
 cp "$release_dir/MANIFEST" "$release_dir/MANIFEST.sig" "$release_dir/$image_asset" "$work/tampered/"
 chmod u+w "$work/tampered/$image_asset"
 printf x >> "$work/tampered/$image_asset"
-if sh tools/preview/verify "$work/tampered/MANIFEST" "$signers" "$work/tampered-output.qcow2" > "$work/tamper.log" 2>&1; then
+if sh "$verify_tool" "$work/tampered/MANIFEST" "$signers" "$work/tampered-output.qcow2" > "$work/tamper.log" 2>&1; then
     echo 'ERROR: the altered asset verified' >&2
     exit 1
 fi
@@ -180,8 +254,10 @@ chmod 700 "$work/boot.sh"
 sh "$work/boot.sh" "$work" "${WAY_PREVIEW_NET:-offline}"
 ```
 
-The GTK window shows the first-boot setup screen before GDM. Answer its
-questions on the VM's screen, using the virtio keyboard or tablet. The
+The GTK window shows the first-boot setup screen before GDM (at QEMU's default
+640×480 window size, scroll or press Tab to bring the lower questions into view
+above **Finish setup**; see the [first-use guide](preview-guide.md#first-boot-and-login)).
+Answer its questions on the VM's screen, using the virtio keyboard or tablet. The
 `-serial mon:stdio` terminal also offers the same questions if the screen is
 unavailable; the first complete, valid answers from either place win. After
 setup, log in at GDM. A reader completed the single-account setup and GDM
@@ -211,12 +287,16 @@ sh "$work/boot.sh" "$work" offline
 
 Use `online` instead of `offline` only when you intentionally want network
 access, for example to try a configured provider. Shut the guest down before
-switching modes. The command has the same two-hour limit and makes a fresh TPM
+switching modes. The command has the same two-hour limit, runs directly from any
+working directory without writing to the repository, and makes a fresh TPM
 socket while reusing `tpm/`. To repeat from pristine media instead, run the
 first script again for a new folder. Do not boot or edit `medium.qcow2` or the
 original downloaded assets.
 
 Continue with the [first-use guide](preview-guide.md). For a broken boot, use
-[host-side recovery](preview-recovery.md). The host fixture checks the install
-commands through disk comparison. The [project status](STATUS.md) records the
-signed VM reader result.
+[host-side recovery](preview-recovery.md) (if `$work` lives outside a writable
+checkout's `local/`, such as under `WAY_PREVIEW_WORKDIR`, Level 3 uses the
+[two-argument form](preview-recovery.md#level-3-keep-a-copy-of-the-home-folders-then-start-fresh)
+in a writable checkout). The host fixture checks the install commands, writable
+and read-only checkout paths, and returning-boot invocation without booting a
+guest. The [project status](STATUS.md) records the signed VM reader result.

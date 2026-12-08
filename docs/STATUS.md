@@ -577,8 +577,57 @@ and the same ordinary account signed in through GDM again. The desktop showed
 the WayLinux wallpaper on both boots. Both guests powered off cleanly. Each
 kernel journal contained 579 records with zero missed. The complete stopped
 system journals contained 1,889 and 1,802 records respectively. The source image
-retained its SHA-256. The repeatable signed-installer release workflow and full
-release acceptance remain open.
+retained its SHA-256.
+
+A separate offline two-boot BIOS/GRUB check on the same signed-media-derived
+`6c62573c...` standard image verified the optional second local account flow and
+persisted return boot. On the first boot, graphical setup created the owner
+account and a disposable second local account (`ai` enabled, agents disabled); at
+the branded two-user GDM greeter, selecting the second account triggered the
+administrator-enforced first-login password change (`Current password`, `New
+password`, `Retype new password`), entered an authenticated `1280x800` GNOME
+Wayland session (loopback-only networking, zero providers, offline `ai` exit `3`),
+logged out cleanly to GDM, signed back in with the replacement password to a
+second distinct Wayland session without a password-change re-prompt, and powered
+off cleanly (`2,587` stopped journal records, `583` kernel records, zero missed,
+warning check passed, PAM expired-password and password-change counts of `1`
+each, and two opened and closed GDM sessions). On the second boot, saved setup
+was recognized with no first-boot re-prompt, the second account signed in at GDM
+directly with the persisted replacement password without a password-change
+re-prompt to an authenticated Wayland desktop, and powered off cleanly (`1,812`
+stopped journal records, `581` kernel records, zero missed, warning check passed,
+PAM expired-password and password-change counts of `0`, and one opened and closed
+GDM session). Closed-disk readback confirmed clean ext4 unmounts, private `0700`
+home directories, preserved group boundaries (`wayuser` in `adm` and
+`way-prompt-desktop`; second account in `way-prompt-desktop` only, outside `adm`
+and `sudo`), unchanged `/etc/way/image-manifest` and `/boot/vmlinuz-7.3.4-way+`,
+zero persisted disposable credentials, and unchanged source image SHA-256
+(`6c62573c...`).
+
+The opt-in signed-installer pristine builder operator
+(`tools/install-debian-builder.py`, with tracked pin, preseed template, and
+helpers under `tools/signed-installer/`, offline builder and admission suites in
+`tests/way-tools/signed_installer_builder_test.py` and
+`tests/way-tools/signed_installer_admission_test.py`) is now integrated while
+keeping the default Debian cloud engineering builder unchanged per Decision 17.
+Under the shared heavy-lane lock and strict `<70%` storage admission, a guarded
+native `install` run from the authenticated `debian-13.7.0-amd64-netinst.iso`
+(`792,723,456` bytes, SHA-256 `a7ef94ac...`) completed offline Boot 1
+installation, Boot 2 normal GRUB boot with ordinary user authentication,
+stopped-disk readback, plaintext secret hygiene scans, and atomic no-clobber
+publication of a standalone `771,424,256`-byte (`12` GiB virtual, mode `0400`,
+zero `qemu-img check` errors) `199`-package pristine Debian `13.7.0` builder
+disk (SHA-256 `0d5bd540aca7e38d18170840ef9244f7dc8d8a5f7afce14ad3c428e5eba6e3c8`,
+manifest SHA-256
+`ac0846e04480a6fad353f86fda19ac97aa01700850974f1216e91554b63cd3c6`), which passed
+independent authenticated `verify-disk` (`authenticated-release-eligible`)
+alongside the earlier retained pristine disk (`7bde9aea...`) with both source
+disks unchanged. Installing a pristine Debian builder disk does not by itself
+prove a whole WayLinux product build; Layer 1 builder preparation, opt-in release
+build wiring, provider setup, second-account trusted-attention or consent-card
+walks, release signing, external guide-only reader acceptance, and full release
+acceptance remain open.
+[Instance and media verification](interfaces/way-instance.md)
 
 On the same date, an opt-in preflight disk-headroom guard was added in
 `tools/preflight-reclaim.py` and wired into `image/disk_peak.py` (defaulting

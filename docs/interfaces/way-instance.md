@@ -436,7 +436,9 @@ established the following pinned Debian 13.7.0 installation media:
 Host tests live in `tests/way-tools/debian_installer_verify_test.py` (also run by
 `tests/way-tools/run.sh`). Separate native checks installed a clean 199-package Debian builder from
 this ISO and used its prepared layer to build a fresh 812-package WayLinux BIOS image.
-GRUB loaded `7.3.4-way+` and reached first-boot setup. The standard installer also wrote
+On the first offline boot, GRUB loaded `7.3.4-way+`, the user completed setup and
+signed in to the Wayland desktop through GDM. On a second boot, the same user
+signed in again with the saved setup. The standard installer also wrote
 that image to a blank 12 GiB virtual disk. The two disks had identical virtual contents,
 and the source image retained its SHA-256. [Build and boot evidence](../STATUS.md#toward-the-first-release)
 

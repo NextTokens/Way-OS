@@ -568,8 +568,17 @@ the installed disk passed its image check with zero errors, and the source image
 retained its SHA-256. Strict SPDX 2.3 generation and verification against the
 pinned source index passed for the same source image. Its inventory contained
 837 SPDX package records and 838 relationships, including the 812 installed Debian
-packages. The repeatable signed-installer release workflow and full release
-acceptance remain open.
+packages.
+
+Two offline BIOS boots of the same image verified first-account setup and return
+to the desktop. On the first boot, the user completed setup and signed in through
+GDM to a GNOME Wayland session. On the second boot, the saved setup was recognized
+and the same ordinary account signed in through GDM again. The desktop showed
+the WayLinux wallpaper on both boots. Both guests powered off cleanly. Each
+kernel journal contained 579 records with zero missed. The complete stopped
+system journals contained 1,889 and 1,802 records respectively. The source image
+retained its SHA-256. The repeatable signed-installer release workflow and full
+release acceptance remain open.
 
 On the same date, an opt-in preflight disk-headroom guard was added in
 `tools/preflight-reclaim.py` and wired into `image/disk_peak.py` (defaulting

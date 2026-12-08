@@ -109,7 +109,8 @@ The tool also refuses links, devices, an existing output, a disk in use and a da
 primary GPT header or partition table. A checksum failure prevents it from checking
 the original partition layout. Such a disk was installed with the pristine
 image's layout, so the plain commands below still apply with the sector numbers read from the
-pristine copy (`sgdisk -p pristine.raw`), and copying sectors 0 to 33 from it as well
+pristine copy (`/usr/sbin/sgdisk -p pristine.raw`, since Debian 13 installs `sgdisk` under
+`/usr/sbin`, outside a non-root user's default `PATH`), and copying sectors 0 to 33 from it as well
 (`dd if=pristine.raw of=broken.raw bs=512 count=34 conv=notrunc`) restores the primary table;
 the root filesystem's identity is then yours to check. If that filesystem is damaged too,
 level 3 applies; its plain command needs only the root partition's byte offset, read
@@ -118,15 +119,16 @@ file over the VM's if the firmware's settings may have changed (the boot entries
 live there, not on the disk).
 
 What it does, as plain commands (the sector numbers are the image's own; read them from
-`sgdisk -p`, and check the two tables are the same first):
+`/usr/sbin/sgdisk -p`, and check the two tables are the same first):
 
 ```sh
 qemu-img convert -O raw broken.qcow2 broken.raw
 qemu-img convert -O raw way-preview.qcow2 pristine.raw
-sgdisk -p broken.raw; sgdisk -p pristine.raw          # must be identical
-dd if=pristine.raw of=broken.raw bs=440 count=1 conv=notrunc          # BIOS boot code
+/usr/sbin/sgdisk -p broken.raw; /usr/sbin/sgdisk -p pristine.raw   # must be identical
+dd if=pristine.raw of=broken.raw bs=440 count=1 conv=notrunc       # BIOS boot code
 # for each of: BIOS boot partition, EFI system partition, boot partition (start S, end E):
 dd if=pristine.raw of=broken.raw bs=512 skip=S seek=S count=$((E - S + 1)) conv=notrunc
+rm -f pristine.raw                                                 # free raw scratch before converting
 qemu-img convert -O qcow2 broken.raw repaired.qcow2
 ```
 

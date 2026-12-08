@@ -21,7 +21,7 @@ assumed.
 | Verify and boot the preview VM (this recipe and `tools/preview/verify`) | `qemu-system-x86`, `qemu-utils`, `qemu-system-gui`, `ovmf`, `swtpm`, `openssh-client` | `qemu-system-x86_64`, `qemu-img`, QEMU GTK display (`-display gtk`), `/usr/share/OVMF/OVMF_CODE_4M.secboot.fd`, `swtpm`, `ssh-keygen` |
 | Reassemble a split image packet (`form split`) | `zstd` | `zstd` (unpacks `.qcow2.zst.partNNN` parts in `tools/preview/verify`) |
 | Optional full source-bundle check ([`verify-sources --disk`](preview-signing.md#verify-the-matching-source-bundle)) | `python3`, `git`, `zstd`, `openssh-client` (plus the pinned Debian tool root; set `WAY_PREVIEW_WORKDIR` on a read-only checkout) | `python3` (standard library only), `git` (kernel series replay in `tools/check-sources.py`), `zstd`, `ssh-keygen`, and the tool root's `qemu-img` |
-| Optional host-side recovery ([recovery guide](preview-recovery.md)) | `python3` (plus a writable checkout with its pinned Debian tool root); `gdisk` only for the manual Level 2 plain-command fallback | `tools/preview-recover.py`, `tools/readback.py`, `image/install.py`, and the tool root's `qemu-img` (`sgdisk` only for plain commands) |
+| Optional host-side recovery ([recovery guide](preview-recovery.md)) | `python3` (plus a writable checkout with its pinned Debian tool root); `gdisk` only for the manual Level 2 plain-command fallback | `tools/preview-recover.py`, `tools/readback.py`, `image/install.py`, and the tool root's `qemu-img` (`/usr/sbin/sgdisk` only for plain commands) |
 
 Running this VM recipe does **not** require `local/toolroot-debian`. Only the
 optional source-bundle `--disk` check and host-side recovery need the pinned

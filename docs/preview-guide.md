@@ -13,6 +13,9 @@ download unchanged for [recovery](preview-recovery.md). For a packet with
 source assets, [verify the matching source bundle](preview-signing.md#verify-the-matching-source-bundle)
 against the packaged disk.
 
+Use the [WayOS VM alpha testing checklist](preview-checklist.md) to record what
+you see during setup, consent decisions, audit checks and the return boot.
+
 ## First boot and login
 
 The VM's display shows the first-boot setup screen before login. Keyboard focus
@@ -65,7 +68,9 @@ replacement password.
 
 ## Ask, configure, and approve
 
-After login, open the Ask Bar with **Super+/**. It accepts questions only.
+After login, open the Ask Bar with **Super+/**. Use it for questions. In this build,
+entering the exact sample restart text can request a local action from the bar.
+If that happens during a question test, select **DENY** and record it.
 Type `What can this preview do?` and press **Enter**. **Escape** closes the
 bar. To ask the same question in a terminal, run `ai 'What can this preview do?'`.
 If you enabled AI questions at first boot and have no provider configured,

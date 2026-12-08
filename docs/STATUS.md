@@ -726,6 +726,72 @@ EFI, UKI, and module signature audits remain in `tools/release/audit.py` and
 `tools/preview-kernels.py`, and holder-authorized release signing remains open.
 [Licensing and SBOM](LICENSING.md)
 
+On December 8, 2026, an isolated offline engineering rehearsal on a prepared
+Debian 13 KVM graphical host exercised the literal `docs/preview-vm.md` recipe
+and `docs/preview-guide.md` walk against the maintained `4bd9631f` UEFI Secure
+Boot split packet (assembled disk `1,873,018,880` bytes,
+SHA-256 `da67f5e893c5823a776e1e024afa64c4bcec393721bfe07216659219e6d7487d`),
+whose unchanged `MANIFEST` (`4a587ea0...`) and reproduced `SOURCES-MANIFEST`
+(`8ee138d5...`) carried disposable engineering test signatures
+(`SHA256:9+KNDNGNm+BskEfH3737OWM+XdhEKQekkboAKLJpUDY`; disposable private key
+destroyed after signing, distinct from a public release key). Manual OpenSSH
+verification, `tools/preview/verify`, tamper and wrong-signer negative controls,
+full `tools/preview/verify-sources --image --disk` (`5` source assets, `812`
+installed packages, `550` source pairs), and signed-kernel SPDX 2.3 SBOM parity
+(`5302e615...`) all passed, while `tools/check-sources.py --release` still
+refused the proposed brand licence identifier. Installed onto a fresh 12 GiB
+virtual target (`qemu-img compare`: identical), Boot 1 (`7.3.4-way+`, Secure
+Boot and integrity lockdown active, loopback-only networking) completed
+graphical `640x480` first-boot setup (`ai=enabled`, `agents=enabled`, single
+account), branded GDM Wayland login, offline Ask Bar and `ai` CLI exit `3`,
+`Ctrl+Alt+F10` trusted attention screen phrase enrollment and recall, benign
+`ai restart way-w1-harmless` expiry control, approval (single service restart),
+and denial (service unchanged), live `way-audit-check` `VERIFIED` (`152`
+records, `0` gaps/dropped/breaks), and clean shutdown (`qemu-img check` `0`
+errors). Boot 2 via the saved `boot.sh` skipped setup, persisted Wayland login,
+matched predicted TPM PCR 11
+(`9cedbd402018e0064be04d68131dd9d003779f28a02b430d485e3a3b1992a3f6`), passed
+cross-boot `way-audit-check` `VERIFIED` across `2` boots (`158` and `33`
+records, `0` gaps/dropped/breaks, `0` recoveries), and powered down cleanly.
+Fresh native stopped-journal readback and digest verification of the December 6
+recovery trial on the identical `da67f5e8...` disk also confirmed all `54`
+evidence entries and both stopped native journals (`1,147` fallback records on
+`way-previous.efi` and `1,130` repaired records on `way.efi`, `0` missed kernel
+records, `11,267,997,696`-byte root unchanged), with `tools/preview-recover.py`
+boot-chain helpers unchanged while separate `save-home` now supports an absent
+optional setup record.
+
+Actionable reader findings from that rehearsal and review are now integrated in
+source and documentation: `docs/preview-signing.md` clarifies that users check
+out the guide and verifier revision identified in the release text independently
+of the image's own source revision (frozen `4bd9631f`'s
+`tools/preview/verify-sources` refused `--disk` for split packages until hosted
+revision `99a29ed922a2701f0c84ac7cf7d200ed5bf678d8`; later tested checkouts
+qualify); `docs/preview-vm.md`, `docs/preview-guide.md`,
+`docs/preview-recovery.md`, `docs/preview-signing.md`,
+`tools/preview/verify-sources`, and `tests/way-preview-docs/host_fixture.py` add
+read-only checkout support (`WAY_PREVIEW_REPO` and `WAY_PREVIEW_WORKDIR`),
+truthful `640x480` setup scroll and focus guidance, and a consolidated Debian 13
+host prerequisite table (with the updated `docs/preview-signing.md` source block
+verified on a physically read-only checkout against the `4bd9631f` engineering
+pair using an external spaces/commas work directory: `5` source assets, `812`
+installed packages, `550` source pairs, scratch cleaned); and
+`image/guest/way-image-restart.service` and
+`image/guest/way-seats-restart@.service` align `TimeoutStartSec` from `30` s to
+`130` s (removing inert `RuntimeMaxSec=30` on `Type=oneshot`, covered by host
+checks in `tests/way-image/action_route_test.py`) to match the 120-second
+consent deadline without loosening expiry, denial, or confinement rules, while
+`docs/preview-guide.md` and `docs/interfaces/way-image.md` document the stable
+no-card attention dwell (`5` s + `1.5` s closing notice, `60` s phrase-editor
+limit) and 120-second card window. The immutable `4bd9631f` packet remains
+unchanged; live boot verification of the updated restart unit timeouts requires
+a freshly rebuilt image. Public download readiness remains open: the repository
+is private with `0` GitHub Releases and `0` tags, `download-key/preview-signers`
+is not yet published (Decision 7 custodian and backup keys pending), `--release`
+brand-licence settlement remains open, and no outside user can obtain a release
+download today. [Preview download signing](preview-signing.md) ·
+[First-use guide](preview-guide.md) · [Signed VM recipe](preview-vm.md)
+
 Alpha acceptance still calls for a fresh reviewer to install the downloadable
 preview using only the published guide. [First-use guide](preview-guide.md) ·
 [Signed VM recipe](preview-vm.md).

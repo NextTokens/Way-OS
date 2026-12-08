@@ -728,6 +728,42 @@ release signing, external guide-only reader acceptance from a public download,
 and full release acceptance remain open.
 [Instance and media verification](interfaces/way-instance.md)
 
+On December 8, 2026, an independent engineering reader tested the Secure Boot
+image built from source `50f625ce` on a Debian 13 KVM desktop. The reader used
+the published guide and verifier at `31d83c72` from a read-only checkout with
+a separate writable directory. Both engineering signatures verified. The
+733,806,592-byte boot image had SHA-256
+`c71f93890621c01d29d512a2f621cd5c51f5be0eaa19f3c2f6863e1936ecabe4`.
+The source check verified five assets, 812 installed packages and 550 source
+pairs. The firmware-bound SPDX inventory matched on regeneration.
+
+The verified image installed onto a blank 12 GiB virtual disk and passed a
+full comparison. With networking off, the reader completed graphical setup
+at 640 × 480, signed in through GDM to GNOME Wayland, checked the offline AI
+setup message and enrolled and recalled the private phrase. The same user
+signed in again after a clean shutdown. Ordinary approval restarted the sample
+service and denial preserved its invocation. An approval at 77 seconds
+succeeded within the displayed 120-second window. With no decision, the
+request expired after 121 seconds and the service kept its invocation. The
+guest audit verified both boots with zero gaps, drops or breaks. Both
+shutdowns completed cleanly.
+
+On disposable copies, the reader booted the fallback unified kernel image, restored the
+primary boot path using the manual and scripted recovery routes, and rescued
+145 home files and the setup record before a fresh install. The restored
+install matched the verified medium. The manual recovery guide now calls
+`/usr/sbin/sgdisk` by its path on Debian 13 and frees the pristine temporary
+disk before converting the repaired disk. The supporting Debian desktop's
+separate strict journal check flagged five startup warnings. Its stopped
+journal reported zero missed kernel records.
+
+The agent-operated reader received a local packet with disposable engineering
+signatures.
+The private repository had no GitHub Release at the time of the check.
+Holder-authorized downloads and an external reader's guide-only acceptance
+remain open. [VM recipe](preview-vm.md) · [First-use guide](preview-guide.md)
+· [Recovery guide](preview-recovery.md)
+
 On the same date, an opt-in preflight disk-headroom guard was added in
 `tools/preflight-reclaim.py` and wired into `image/disk_peak.py` (defaulting
 to unchanged legacy behavior when `WL_PREFLIGHT_RECLAIM_PINS` is unset),

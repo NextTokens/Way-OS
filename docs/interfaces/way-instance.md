@@ -516,11 +516,58 @@ python3 -I -B tools/install-debian-builder.py verify-disk \
 
 **Scope boundary.** `tools/install-debian-builder.py` covers authenticated pristine builder disk
 installation and independent stopped-disk verification (`builder_root_installed_and_verified=true`,
-`builder_layer_prepared=false`, `waylinux_product_image_built=false`). Preparing the WayLinux
-builder layer over a pristine disk and wiring signed-media builders into default `image/build.sh` or
-public release pipelines remain separate follow-on work. Offline host, admission, and mocked-VM
-tests live in `tests/way-tools/signed_installer_builder_test.py` and
+`builder_layer_prepared=false`, `waylinux_product_image_built=false`). Offline host, admission, and
+mocked-VM tests live in `tests/way-tools/signed_installer_builder_test.py` and
 `tests/way-tools/signed_installer_admission_test.py` (both wired into `tests/way-tools/run.sh`).
+
+**Opt-in Layer 1 builder preparation over a pristine disk.** Built on top of the verified Layer 0
+pristine `.qcow2`, `tools/prepare-debian-builder.py` (with helpers in
+`tools/signed-installer/layer.py` and offline tests in
+`tests/way-tools/signed_installer_layer_test.py`, wired into `tests/way-tools/run.sh`) prepares and
+independently verifies a reusable, read-only (`0400`) Layer 1 copy-on-write WayLinux builder
+overlay without modifying the immutable Layer 0 disk or changing the default Debian cloud
+engineering builder (`tools/instance/`, `image/`, Decision 17):
+
+1. **Offline preflight (0 VMs):** validates the immutable Layer 0 `.qcow2` and `.record`, tracked
+   helper digests, deterministic `layer_tag`, toolroot QEMU/e2fsprogs binaries, and host KVM/headroom
+   admission (pass `--offline-only` to skip live `/dev/kvm` and headroom checks):
+
+```sh
+python3 -I -B tools/prepare-debian-builder.py preflight \
+  --pristine local/build/pristine-debian-13.7.0.qcow2 \
+  --expected-pristine-sha256 <pristine-sha256> \
+  --json-out preflight-layer.json
+```
+
+2. **Prepare reusable Layer 1 overlay (`prepare`):** serializes under `local/locks/lane-heavy.lock`,
+   enforces strict `<70%` storage admission, creates a CoW overlay backed by the immutable `0400`
+   Layer 0 disk, installs only the pinned WayLinux builder preparation units/hooks offline, runs
+   validation boots (optionally including a verified guest-built WayLinux kernel via
+   `--probe-kernel-out`), confirms Layer 0 bytes are unchanged, and publishes a frozen `0400` Layer
+   1 `.qcow2` with `.record` and `.proof.json` sidecars via atomic no-clobber links:
+
+```sh
+python3 -I -B tools/prepare-debian-builder.py prepare \
+  --pristine local/build/pristine-debian-13.7.0.qcow2 \
+  --expected-pristine-sha256 <pristine-sha256> \
+  --output local/build/prepared-builder.qcow2 \
+  --json-out prepare-layer.json
+```
+
+3. **Offline Layer 1 verification (`verify-layer`, 0 VMs):** verifies the frozen `0400` Layer 1
+   `.qcow2`, its two-link backing chain to the immutable Layer 0 disk, `.record` metadata, and
+   expected pristine SHA-256 without starting a VM:
+
+```sh
+python3 -I -B tools/prepare-debian-builder.py verify-layer \
+  --layer local/build/prepared-builder.qcow2 \
+  --expected-pristine-sha256 <pristine-sha256> \
+  --json-out verify-layer.json
+```
+
+Wiring the opt-in Layer 1 overlay into default `image/build.sh` or public release pipelines remains
+separate follow-on work; the default Debian cloud engineering builder stays unchanged per Decision
+17.
 
 **Package sources.** `debian/apt-snapshot.sh` removes every source the image has, writes
 Debian's archive (`trixie trixie-updates`) and security archive (`trixie-security`), `main`

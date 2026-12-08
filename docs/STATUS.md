@@ -608,25 +608,124 @@ The opt-in signed-installer pristine builder operator
 (`tools/install-debian-builder.py`, with tracked pin, preseed template, and
 helpers under `tools/signed-installer/`, offline builder and admission suites in
 `tests/way-tools/signed_installer_builder_test.py` and
-`tests/way-tools/signed_installer_admission_test.py`) is now integrated while
-keeping the default Debian cloud engineering builder unchanged per Decision 17.
-Under the shared heavy-lane lock and strict `<70%` storage admission, a guarded
-native `install` run from the authenticated `debian-13.7.0-amd64-netinst.iso`
-(`792,723,456` bytes, SHA-256 `a7ef94ac...`) completed offline Boot 1
-installation, Boot 2 normal GRUB boot with ordinary user authentication,
-stopped-disk readback, plaintext secret hygiene scans, and atomic no-clobber
-publication of a standalone `771,424,256`-byte (`12` GiB virtual, mode `0400`,
-zero `qemu-img check` errors) `199`-package pristine Debian `13.7.0` builder
-disk (SHA-256 `0d5bd540aca7e38d18170840ef9244f7dc8d8a5f7afce14ad3c428e5eba6e3c8`,
-manifest SHA-256
-`ac0846e04480a6fad353f86fda19ac97aa01700850974f1216e91554b63cd3c6`), which passed
-independent authenticated `verify-disk` (`authenticated-release-eligible`)
-alongside the earlier retained pristine disk (`7bde9aea...`) with both source
-disks unchanged. Installing a pristine Debian builder disk does not by itself
-prove a whole WayLinux product build; Layer 1 builder preparation, opt-in release
-build wiring, provider setup, second-account trusted-attention or consent-card
-walks, release signing, external guide-only reader acceptance, and full release
-acceptance remain open.
+`tests/way-tools/signed_installer_admission_test.py`) and the opt-in Layer 1
+builder preparation operator (`tools/prepare-debian-builder.py`,
+`tools/signed-installer/layer.py`, and
+`tests/way-tools/signed_installer_layer_test.py`) are now integrated while
+keeping the default Debian cloud engineering builder (`tools/instance/`,
+`image/`) unchanged per Decision 17. Under the shared heavy-lane lock and strict
+`<70%` storage admission, a guarded native `install` run from the authenticated
+`debian-13.7.0-amd64-netinst.iso` (`792,723,456` bytes, SHA-256 `a7ef94ac...`)
+completed offline Boot 1 installation, Boot 2 normal GRUB boot with ordinary
+user authentication, stopped-disk readback, plaintext secret hygiene scans, and
+atomic no-clobber publication of a standalone `771,424,256`-byte (`12` GiB
+virtual, mode `0400`, zero `qemu-img check` errors) `199`-package pristine
+Debian `13.7.0` builder disk (SHA-256
+`0d5bd540aca7e38d18170840ef9244f7dc8d8a5f7afce14ad3c428e5eba6e3c8`, manifest
+SHA-256 `ac0846e04480a6fad353f86fda19ac97aa01700850974f1216e91554b63cd3c6`),
+which passed independent authenticated `verify-disk`
+(`authenticated-release-eligible`) alongside the earlier retained pristine disk
+(`7bde9aea...`) with both source disks unchanged. Built atop that immutable
+`0d5bd540...` Layer 0 disk without modifying it, `tools/prepare-debian-builder.py`
+produced a reusable `8,585,216`-byte (`12` GiB virtual, mode `0400`,
+`layer_tag=ce470a4ee75c`, `0` image errors) Layer 1 copy-on-write builder
+overlay (SHA-256
+`edf6984f0f98c66b78638cad358935e1eddbdd050e83ce3966f2f724b4b401c0`, `.record`
+SHA-256 `96fdfa2b...`) that passed independent offline `verify-layer` (`PASS`).
+
+On December 8, 2026, a full Secure Boot product image build ran on a throwaway
+Layer 2 copy-on-write overlay backed by that verified Layer 1 builder overlay
+(`edf6984f...` over unchanged Layer 0 `0d5bd540...`) from hosted revision
+`50f625ce08f05d10da19d2d9b0d9f8c1b9ea8c49` (which already carries the
+`TimeoutStartSec=130` restart-unit alignment and read-only checkout verifier
+updates) and pinned kernel source `98a11927cfb44ade15df3bd2f822bad07925386f`
+(`7.3.4-way+`, 66 patches, tree `12aec081...`), using fresh 7-day disposable
+RSA-3072 test Secure Boot certificates (`pk.crt` `e92b6268...`, `kek.crt`
+`d1f90e16...`, `project.crt`
+`57b971dbbcab26135e8514ebc1bbfd90eccd16cefdffcca6e28d6aae2e2e18ee`, distinct
+from any release or historical key) and a fresh guest-built, guest-signed
+Secure Boot kernel (`bzImage` SHA-256
+`2a44b76e394a759158810c27fab4a8a5cff060a319eb9b4add0f3b1d66302928`, `13` signed
+modules, `kernel-guest-verify.sh --guest --boot` PASS). Under the shared
+heavy-lane lock and `<70%` storage guard (`69.49%` measured peak), the builder
+guest exited `0` (`440.2` s) and passed all canonical stopped-image checks
+(`readback.py --strict`, `judge-boot.sh --handover shutdown`, `check-run.sh`
+against all 3 pinned archive indexes, `build-console.py debian-secureboot`,
+`812` installed packages, `106` AppArmor profiles, `21` guest-built programs,
+`0` brand findings, `preview-kernels.py --kind uki`, `qemu-img check` `0`
+errors), producing `way-test.qcow2` (`1,873,018,880` bytes, SHA-256
+`b39ad643cc54f47ee04d26a190dc1bad9fe16f286c9e28aa6d5196a3700b4bff`), signed
+`/boot/vmlinuz-7.3.4-way+` (`e912d26a...`), UKI `way.efi`/`way-previous.efi`
+(`fc59ed5a...`), `BOOTX64.EFI` (`e554cb33...`), fresh enrolled OVMF variable
+store `enrolled.fd` (`540,672` bytes, SHA-256
+`a2fd0cad86956cf481f97cc38f8b0e38aa8eb8f4d1852dad90e405576e4e8320`, `code.fd`
+`1a462955...`), and predicted `enter-initrd` TPM PCR 11
+(`13b044c503adb419c3291c75b3806fff05524749265bfead322acf33abf5a5c9`), with both
+Layer 1 (`edf6984f...`) and Layer 0 (`0d5bd540...`) reverified unchanged
+afterward. Packaging (`tools/preview/package`, `form qcow2`) produced the
+packaged `50f625ce` `qcow2` preview image (`733,806,592` bytes, SHA-256
+`c71f93890621c01d29d512a2f621cd5c51f5be0eaa19f3c2f6863e1936ecabe4`) and
+enrolled `-vars.fd` (`a2fd0cad...`, `MANIFEST` `2debe096...`);
+`tools/bundle-sources.py --full --vars --companion edk2=2025.02-8+deb13u1`
+built all `5` matching source assets (`812` installed packages, `550` source
+pairs, `1,744` files); strict firmware-bound SPDX 2.3 SBOM generation and
+verification (`tools/sbom.py --image --strict-policy --firmware-vars`,
+`618,424` bytes, `837` packages, `838` relationships) passed on both
+`way-test.qcow2` (`e7cf3771...`) and the packaged `50f625ce` `qcow2` preview
+image (`71d42b3e...`, matching `--firmware-vars` + `--kernel-cert`). Signed with a fresh disposable engineering Ed25519 key
+(`SHA256:EI5LjyPaw49CNa4vdbPTQFLhM5menpOwzkaIVrvDDHY`, private key destroyed
+immediately after signing, distinct from any release key), stock
+`tools/preview/verify` passed, `tools/preview/verify-sources --only` returned
+`PARTIAL` (`exit 2`), full `tools/preview/verify-sources --image --disk` passed
+(`5` source assets, `812` packages, `550` source pairs), a tampered-manifest
+control was refused (`exit 1`), and `tools/check-sources.py --release` still
+refused `LicenseRef-waylinux-brand-proposed` (`R5 release licence`). The
+previously verified `4bd9631f` engineering packet (`da67f5e8...`) remains
+intact and separate.
+
+An isolated offline graphical acceptance run on a controlled Debian 13 KVM host
+verified that packaged `50f625ce` Secure Boot build (`c71f9389...`) through the
+literal `docs/preview-vm.md` recipe (`WAY_PREVIEW_REPO` on a read-only checkout
+plus external `WAY_PREVIEW_WORKDIR`, zero symlinks): `verify: PASS`, tampered
+asset refused, blank 12 GiB `installed.qcow2` created (`qemu-img check` `0`
+errors, `qemu-img compare` identical), offline (`-nic none`), booting
+`Boot0000` (`\EFI\Linux\way.efi`). Boot 1 (`7.3.4-way+`, Secure Boot active
+`06 00 00 00 01`, `none [integrity] confidentiality`, loopback-only `lo`)
+completed graphical first-boot setup (`ai=enabled`, `agents=enabled`, single
+account), branded GDM Wayland login, offline Ask Bar and `ai` CLI exit `3`,
+`Ctrl+Alt+F10` trusted attention screen phrase enrollment and recall, and live
+verification of the `TimeoutStartSec=130` (`2min 10s`, `RuntimeMaxUSec=infinity`)
+restart units (`way-image-restart.service`, `way-seats-restart@wayuser.service`)
+across all three `ai restart way-w1-harmless` cases: late approval at `85` s
+elapsed (`PENDING` with `53` s remaining at `69` s -> `exit 0`,
+`outcome status=0`, 2x `repoll status=0`, `way-w1-harmless.service`
+`InvocationID` rotated once from `d873f78a...` to `8283b233...`), ordinary
+denial (`exit 1`, `outcome status=-11`, `InvocationID` unchanged), and true
+`120`-second expiry (`exit 1`, `outcome status=-7` at `120` s elapsed with unit
+`Failed with result 'exit-code'` before systemd's `130` s bound, `InvocationID`
+unchanged), plus runtime TPM PCR 11 matching predicted `enter-initrd`
+(`ec4ffc26...` -> `13b044c5...`), live `way-audit-check` `VERIFIED` (`141`
+records, `0` gaps/dropped/breaks, `pcr_mismatch=false`), and clean poweroff
+(`exit 0`, `qemu-img check` `0` errors). Boot 2 via the saved `boot.sh` skipped
+setup (`Way setup already complete.`), signed in directly through branded GDM
+to GNOME Wayland, matched Boot 1 TPM PCR 11 (`ec4ffc26...`), passed
+cross-boot `way-audit-check` `VERIFIED` (`boots=2`, `recoveries=0`, `147` and
+`35` records, `0` gaps/dropped/breaks, identical `ak_sha256` `b00026ed...` and
+`boot_pcr_sha256` `986638da...`), and powered off cleanly (`exit 0`,
+`qemu-img check` `0` errors, `medium.qcow2` `c71f9389...` unchanged).
+Stopped-disk readback (`tools/readback.py --strict` and
+`tools/journal-export.py`) verified `/etc/way/image-manifest` (`50f625ce...`,
+`98a11927...`, `image=secureboot`, fresh disposable certs), preserved all three
+F6 outcomes (`0`, `-11`, `-7`) in the stopped Boot 1 `way-image-restart.service`
+journal, and passed unmodified `tools/judge-boot.sh --powered-off --scope
+guest:image --scope base:debian` on both Boot 1 (`2,601` journal records, `663`
+kernel records, `0` missed, `stopped=1`) and Boot 2 (`1,867` journal records,
+`650` kernel records, `0` missed, `stopped=1`). Opt-in release build wiring
+into default `image/build.sh`, provider setup, second-account
+trusted-attention/consent walks, release key custody (Decision 7), brand
+licence settlement (`R5 release licence`, Decision 13), holder-authorized
+release signing, external guide-only reader acceptance from a public download,
+and full release acceptance remain open.
 [Instance and media verification](interfaces/way-instance.md)
 
 On the same date, an opt-in preflight disk-headroom guard was added in
@@ -784,8 +883,10 @@ consent deadline without loosening expiry, denial, or confinement rules, while
 `docs/preview-guide.md` and `docs/interfaces/way-image.md` document the stable
 no-card attention dwell (`5` s + `1.5` s closing notice, `60` s phrase-editor
 limit) and 120-second card window. The immutable `4bd9631f` packet remains
-unchanged; live boot verification of the updated restart unit timeouts requires
-a freshly rebuilt image. Public download readiness remains open: the repository
+unchanged; live boot verification of the updated `130`-second restart unit
+timeouts is now recorded above on the freshly rebuilt `50f625ce` Secure Boot
+image (`c71f9389...`) built over the signed-installer Layer 1 builder overlay
+(`edf6984f...`). Public download readiness remains open: the repository
 is private with `0` GitHub Releases and `0` tags, `download-key/preview-signers`
 is not yet published (Decision 7 custodian and backup keys pending), `--release`
 brand-licence settlement remains open, and no outside user can obtain a release

@@ -271,6 +271,18 @@ The project verifier performs those checks itself.
 | `MANIFEST` | every asset with size and SHA-256, and the image record |
 | `MANIFEST.sig` | the detached signature by one holder's preview key |
 
+GitHub lists the release assets together. When downloading a packet with matching
+sources, create two directories and keep each original filename.
+
+| Directory | Files to save there |
+|---|---|
+| `packet/image/` | `MANIFEST`, `MANIFEST.sig`, the enrolled `-vars.fd` file, and either the standalone `.qcow2` or every numbered `.qcow2.zst.partNNN` |
+| `packet/sources/` | `SOURCES-MANIFEST`, `SOURCES-MANIFEST.sig`, `SOURCES-INDEX.tsv`, `notices.tar.zst`, `sources-project.tar.zst`, `sources-kernel.tar`, and every numbered `sources-debian-partNNN.tar` |
+
+Keep the trusted signers file and independently obtained fingerprints outside
+these two directories. The full source check expects precisely the source
+assets named in its manifest alongside the manifest and its signature.
+
 The split fallback (if an image asset would ever reach the gate) adds
 `way-preview-<version>.qcow2.zst.part001`… instead of the single image asset, and the
 release text says so. GitHub accepts up to 1,000 assets per release and requires

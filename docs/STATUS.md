@@ -562,9 +562,14 @@ identity, services, and boot), GRUB single-kernel boot check (`7.3.4-way+`,
 payload checks, and expanded old-UUID scan (`2` files, `9.9` s), with the
 pristine basis verified unchanged. A native BIOS smoke test of the same image
 loaded `7.3.4-way+` through GRUB, reached the WayLinux first-boot setup prompt,
-and powered off cleanly. The product disk kept its verified checksum. The
-repeatable signed-installer release workflow and full release acceptance
-remain open.
+and powered off cleanly. On December 8, the standard installer wrote this product to
+a blank 12 GiB virtual disk. A full comparison found identical virtual contents,
+the installed disk passed its image check with zero errors, and the source image
+retained its SHA-256. Strict SPDX 2.3 generation and verification against the
+pinned source index passed for the same source image. Its inventory contained
+837 SPDX package records and 838 relationships, including the 812 installed Debian
+packages. The repeatable signed-installer release workflow and full release
+acceptance remain open.
 
 On the same date, an opt-in preflight disk-headroom guard was added in
 `tools/preflight-reclaim.py` and wired into `image/disk_peak.py` (defaulting

@@ -80,6 +80,12 @@ before pressing it. In the VM recipe's terminal, you can also press
 `sendkey ctrl-alt-f10`, and use the same keys to return to the serial console.
 Select **Set private phrase**, enter your current login password, and type your chosen
 phrase twice (8–40 printable ASCII characters with at least one non-space). Select **Save private phrase**.
+With no consent card pending, the attention screen stays up for about 5 seconds and
+then shows a 1.5-second closing notice before returning to the desktop (about
+6.5–7 seconds total). Selecting **Set private phrase** (or **Change private phrase**)
+during that 5-second window holds the screen open until you save or cancel (within
+the attention kiosk's 60-second runtime limit); if it returns before you click the
+button, press **Ctrl+Alt+F10** again.
 Use the attention shortcut again and check that your chosen phrase appears.
 A screen without it is not the system's trusted screen. Do not type the phrase or a
 password into an ordinary desktop imitation. Cards are unavailable until a
@@ -89,7 +95,8 @@ approve a request.
 With agent automation enabled, run `ai restart way-w1-harmless` in a desktop
 terminal. This exact command takes the local action route even when AI is
 unconfigured: it does not ask a model to choose an action. Inspect the card on
-the trusted screen, including your phrase and the requested service. To approve
+the trusted screen, including your phrase and the requested service. The card
+stays open for its displayed countdown (up to 120 seconds) before expiring. To approve
 this restart, type `restart` in the card, wait for **APPROVE - ARMED**, then
 click it with the VM pointer. Enter and Escape both deny. You can also click
 **DENY**. To try the other choice, run the same command again for a new card.

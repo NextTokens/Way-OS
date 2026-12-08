@@ -566,6 +566,90 @@ def agentic_route_case():
        "the agentic package's client names nothing of the base route")
 
 
+def _unit_service_entries(path):
+    """[Service] key=value lines of a tracked systemd unit, comments skipped."""
+    entries = {}
+    section = None
+    for raw in path.read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith(('#', ';')):
+            continue
+        if line.startswith('[') and line.endswith(']'):
+            section = line[1:-1]
+            continue
+        if section == 'Service' and '=' in line:
+            key, value = line.split('=', 1)
+            entries.setdefault(key.strip(), []).append(value.strip())
+    return entries
+
+
+def request_unit_timing_case():
+    """The oneshot restart request units must cover the full 120 s consent decision window plus
+    startup/restart/repoll headroom without loosening confinement or carrying an inert
+    RuntimeMaxSec= on Type=oneshot, and the documented no-card attention screen dwell stays in
+    sync with session-control and way-sak-kiosk.service."""
+    cli = (ROOT / 'services/gate/wayagent_cli.c').read_text()
+    consent = (ROOT / 'services/consent/agentd_consent.h').read_text()
+    ticket_m = re.search(r'way_kernel_issue\(&request,\s*(\d+),', cli)
+    poll_m = re.search(r'#define\s+POLL_FOR_MS\s+(\d+)u\b', cli)
+    wait_m = re.search(r'#define\s+CONSENT_WAIT_MS_MAX\s+(\d+)u\b', consent)
+    ok(bool(ticket_m and poll_m and wait_m), 'consent ticket, plane wait, and CLI poll constants are readable')
+    ticket_s = int(ticket_m[1]) // 1000
+    poll_s = int(poll_m[1]) // 1000
+    wait_s = int(wait_m[1]) // 1000
+    kiosk = _unit_service_entries(ROOT / 'desktop/prompt/way-prompt-kiosk.service')
+    kiosk_s = int(kiosk['RuntimeMaxSec'][0])
+    ok(ticket_s == 120 and wait_s == 120 and ticket_s < poll_s < kiosk_s,
+       'consent decision deadline is 120 s, inside CLI poll (150 s) and card kiosk RuntimeMaxSec (180 s)',
+       (ticket_s, wait_s, poll_s, kiosk_s))
+    shared_confinement = {
+        'Type': 'oneshot',
+        'MemoryMax': '48M',
+        'MemorySwapMax': '0',
+        'TasksMax': '12',
+        'CPUQuota': '20%',
+        'NoNewPrivileges': 'yes',
+        'RestrictAddressFamilies': 'AF_UNIX',
+        'RestrictNamespaces': 'yes',
+        'ProtectControlGroups': 'yes',
+        'ProtectKernelTunables': 'yes',
+        'ProtectKernelModules': 'yes',
+    }
+    base_extra = {
+        'ProtectClock': 'yes',
+        'RestrictSUIDSGID': 'yes',
+        'ExecStopPost': '/usr/lib/way-w1/way-launch monitor /usr/lib/way-w1/way-quota-record',
+    }
+    seats_extra = {
+        'ProtectHome': 'yes',
+        'PrivateTmp': 'yes',
+        'InaccessiblePaths': '/run/user',
+    }
+    units = (
+        ('image/guest/way-image-restart.service', {**shared_confinement, **base_extra}),
+        ('image/guest/way-seats-restart@.service', {**shared_confinement, **base_extra, **seats_extra}),
+        ('services/agentic/way-agentic-restart.service', shared_confinement),
+        ('services/agentic/way-agentic-restart@.service', shared_confinement),
+    )
+    for rel, required in units:
+        svc = _unit_service_entries(ROOT / rel)
+        ok('RuntimeMaxSec' not in svc, f'{rel}: omits inert RuntimeMaxSec= on Type=oneshot', svc.get('RuntimeMaxSec'))
+        timeout_vals = svc.get('TimeoutStartSec', [])
+        ok(len(timeout_vals) == 1 and timeout_vals[0].isdigit(), f'{rel}: explicit integer TimeoutStartSec', timeout_vals)
+        timeout_s = int(timeout_vals[0])
+        ok(timeout_s == 130 and ticket_s < timeout_s <= poll_s and timeout_s < kiosk_s,
+           f'{rel}: TimeoutStartSec={timeout_s} aligns with 120 s consent deadline + headroom', timeout_s)
+        for key, want in required.items():
+            ok(svc.get(key) == [want], f'{rel}: preserves {key}={want}', svc.get(key))
+    control = (ROOT / 'desktop/prompt/session-control').read_text()
+    ok('HAND_BACK_NOTICE_SECONDS=1.5' in control and
+       re.search(r'\n    sleep 5\n    if \[ -f "\$state/phrase-active" \]', control) is not None,
+       'session-control keeps the documented 5 s no-card display + 1.5 s hand-back notice')
+    sak_kiosk = _unit_service_entries(ROOT / 'desktop/prompt/way-sak-kiosk.service')
+    ok(sak_kiosk.get('RuntimeMaxSec') == ['60'],
+       'way-sak-kiosk.service keeps its documented 60 s runtime limit', sak_kiosk.get('RuntimeMaxSec'))
+
+
 def main():
     scratch = Path(os.environ.get('WL_TOOLS_TEST_SCRATCH', ROOT / 'local/tmp/way-image-action'))
     scratch.mkdir(parents=True, exist_ok=True)
@@ -576,6 +660,7 @@ def main():
         (work / 'root').mkdir()
         root_cases(work / 'root')
     agentic_route_case()
+    request_unit_timing_case()
     print(f'action-route: PASS {len(PASSED)} checks')
 
 

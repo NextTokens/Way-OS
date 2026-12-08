@@ -12,8 +12,8 @@ MemoryMax=48M
 MemorySwapMax=0
 TasksMax=12
 CPUQuota=20%
-RuntimeMaxSec=30
-TimeoutStartSec=30
+# Match the 120 s consent ticket/plane deadline plus startup, restart, and repoll time.
+TimeoutStartSec=130
 NoNewPrivileges=yes
 ProtectHome=yes
 PrivateTmp=yes

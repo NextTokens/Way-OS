@@ -172,7 +172,11 @@ status 2 before it calls systemd. It runs as the caller with no rights and sets
 its own `PATH`. It starts `way-image-restart.service` for the image owner, or
 `way-seats-restart@<user>.service` for another account, using
 `systemctl --no-ask-password`, so polkit never offers a password prompt in place
-of the rule. Its exit status is the request unit's: 0 after an approved card, and
+of the rule. Both request units are `Type=oneshot` with `TimeoutStartSec=130`
+(covering the 120-second kernel ticket and consent-plane deadline plus startup,
+restart, and repoll headroom, matching `way-agentic-restart*.service`), so the
+unit does not withdraw a pending card while the displayed countdown still has
+time remaining. Its exit status is the request unit's: 0 after an approved card, and
 not 0 after a refused or expired card or when agents are disabled. The agentic
 image keeps its own client (see [way-agentic](way-agentic.md)) and does not carry
 this one. The image check's rule R1 (`image/packages/check.py`) and the shipment

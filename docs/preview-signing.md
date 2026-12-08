@@ -242,20 +242,25 @@ sh tools/preview/verify MANIFEST download-key/preview-signers
 Its last line is the verdict: `verify: PASS ...`, or `verify: FAIL` and the check that
 failed.
 
-Or, with no tool of this project, offline, using only `openssh-client`:
+To check the detached signature manually, set `signers` to the absolute path
+of the trusted OpenSSH **allowed signers file**. It contains a line such as
+`way-preview ssh-ed25519 <public-key-data>` for each authorized key. The project
+verifier also accepts a single bare public key. The direct OpenSSH command
+requires the principal in the allowed signers file. Run this in the directory
+containing the downloaded image manifest.
 
-```
-ssh-keygen -Y verify -f download-key/preview-signers -I way-preview -n way-preview \
-    -s MANIFEST.sig < MANIFEST                  # prints the fingerprint of the key that signed
-sha256sum <each asset>                          # against the manifest's lines
+```sh
+ssh-keygen -Y verify -f "$signers" -I way-preview -n way-preview \
+    -s MANIFEST.sig < MANIFEST
 ```
 
-After `ssh-keygen -Y verify` succeeds, compare the signer fingerprint it prints
-with one obtained independently from the project. The
-default form needs nothing further: the verified `.qcow2` boots as it is. The split
-form is assembled by `verify`, or by hand with
-`cat <the parts, in the manifest's order> | zstd -d > IMAGE` and the manifest's image
-record checked afterwards.
+Continue only if the command succeeds and the signer fingerprint it prints
+matches the one obtained independently. For every `asset` line, compare the
+downloaded file's byte count (`wc -c < "$asset"`) and SHA-256
+(`sha256sum < "$asset"`) with the size and digest in that line.
+For a split packet, assemble the verified parts in their numbered order and
+also check the size and SHA-256 against the manifest's `image` line.
+The project verifier performs those checks itself.
 
 ## The layout of a GitHub release
 
@@ -292,27 +297,74 @@ reached GDM. See the [project status](STATUS.md) for the full reader gate.
 
 ## Verify the matching source bundle
 
-For a test packet containing `image/` and `sources/`, first verify the image
-manifest and its signer using the VM recipe. From the matching checkout, set
-`packet` to the packet directory and `signers` to the trusted signers file.
-For the standalone qcow2 form, run the full offline check:
+Use the matching checkout and the pinned tool root described in the
+[recovery prerequisites](preview-recovery.md#what-you-need). Set `packet` to the
+directory containing `image/` and `sources/`, `signers` to the trusted allowed
+signers file, and `image_fingerprint` and `source_fingerprint` to the signing
+fingerprints obtained independently for those manifests. If the same holder
+signed both, use the same fingerprint for both.
+
+Run this block from the checkout root for either image form. Verification needs
+Python 3, Git, zstd and the pinned `qemu-img`. Keep the downloaded assets in
+place. Allow space under `local/tmp` for a source asset of up to 1.9 GiB and for
+disk inspection. A split packet also needs room for two reassembled images
+while the source verifier independently checks the parts.
 
 ```sh
-image_name=$(awk '$1 == "image" {print $2; exit}' "$packet/image/MANIFEST")
-sh tools/preview/verify-sources --image "$packet/image/MANIFEST" \
-    --disk "$packet/image/$image_name" "$packet/sources/SOURCES-MANIFEST" "$signers"
+(
+    set -eu
+    export LC_ALL=C
+    : "${packet:?set the packet directory}" "${signers:?set the trusted signers file}"
+    : "${image_fingerprint:?set the image signer fingerprint}"
+    : "${source_fingerprint:?set the source signer fingerprint}"
+    umask 077
+    mkdir -p local/tmp
+    work=$(mktemp -d "$(pwd -P)/local/tmp/preview-source.XXXXXXXX")
+    trap 'rm -rf -- "$work"' 0
+    trap 'exit 1' HUP INT TERM
+    TMPDIR=$work
+    export TMPDIR
+
+    if ! sh tools/preview/verify "$packet/image/MANIFEST" "$signers" \
+            "$work/assembled" > "$work/image.log" 2>&1; then
+        cat "$work/image.log" >&2
+        exit 1
+    fi
+    cat "$work/image.log"
+    signed_by=$(awk '/^verify: Good / {print $NF}' "$work/image.log")
+    [ "$signed_by" = "$image_fingerprint" ] || { echo 'Image signer mismatch' >&2; exit 1; }
+
+    # The final PASS line gives the basename from the authenticated manifest.
+    name=$(awk 'END {
+        if ($1 == "verify:" && $2 == "PASS" && $3 == "image" &&
+            $4 ~ /^[A-Za-z0-9][A-Za-z0-9_.+-]*$/) print $4
+        else exit 1
+    }' "$work/image.log")
+    if [ -f "$work/assembled" ]; then
+        mkdir "$work/disk"
+        disk="$work/disk/$name"
+        mv -- "$work/assembled" "$disk"
+    else
+        disk="$packet/image/$name"
+    fi
+
+    if ! sh tools/preview/verify-sources --image "$packet/image/MANIFEST" \
+            --disk "$disk" "$packet/sources/SOURCES-MANIFEST" "$signers" \
+            > "$work/source.log" 2>&1; then
+        cat "$work/source.log" >&2
+        exit 1
+    fi
+    cat "$work/source.log"
+    signed_by=$(awk '/^verify-sources: Good / {print $NF}' "$work/source.log")
+    [ "$signed_by" = "$source_fingerprint" ] || { echo 'Source signer mismatch' >&2; exit 1; }
+)
 ```
 
-This check needs Python 3, Git, zstd and the checkout's pinned `qemu-img`.
-The [recovery prerequisites](preview-recovery.md#what-you-need) explain how to
-prepare the tool root offline. Keep room in `TMPDIR` for a source asset of
-up to 1.9 GiB, or for the reassembled image when checking `form split`, and in
-the checkout's `local/tmp` for disk inspection.
-For `form split`, pass the verified reassembled qcow2 named by the manifest's
-`image` line to `--disk`. `verify-sources` verifies both signatures, checks
-every split part in order, and binds the reassembled disk to both manifests.
-A full source match prints `verify-sources: PASS` and exits 0. An asset-only check
-with `--only`, or a check without `--disk`, gives at most `PARTIAL` (exit 2).
+The disk passed to `--disk` must retain the signed image basename, including for
+a split packet. The VM recipe's working copy named `medium.qcow2` serves a
+different purpose. A successful full check prints `verify-sources: PASS` and
+the block exits 0. Checking only selected assets with `--only`, or omitting
+`--disk`, gives at most `PARTIAL` (exit 2).
 
 ## Rotation, loss and exposure
 

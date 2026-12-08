@@ -800,7 +800,8 @@ run by the tools suite. A guest walk of an image built from `main` showed the re
 connects the presenter's standard output to the socket as root and reports its main process as
 the connecting one, the screen appears on a blank installed VM, is answered with QMP keyboard
 input alone, and reaches the greeter (`tests/way-image/evidence/README.md`, "The first-boot setup
-screen"). Not yet shown on the signed Secure Boot preview.
+screen"). On the test-signed Debian Secure Boot preview, a reader completed graphical first-boot
+setup with the virtio keyboard and signed in at GDM. [First-use guide](../preview-guide.md#first-boot-and-login)
 
 ## Outside walk and old acceptance rows
 

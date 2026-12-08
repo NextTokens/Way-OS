@@ -281,7 +281,9 @@ sources, create two directories and keep each original filename.
 
 Keep the trusted signers file and independently obtained fingerprints outside
 these two directories. The full source check expects precisely the source
-assets named in its manifest alongside the manifest and its signature.
+assets named in its manifest alongside the manifest and its signature. Check
+out the guide and verifier repository revision identified in the release text,
+independently of the image's own source revision.
 
 The split fallback (if an image asset would ever reach the gate) adds
 `way-preview-<version>.qcow2.zst.part001`… instead of the single image asset, and the
@@ -293,7 +295,9 @@ each image or firmware asset at or below 1.9 GiB. [GitHub release limits](https:
 In a Debian 13 test packet,
 the bootable qcow2 was 733,675,520 bytes, the enrolled variables were 540,672
 bytes and the largest signed source asset was 2,008,719,360 bytes. Measure the
-actual assets for each release. Include the preview version, its testing limits,
+actual assets for each release. Include the preview version, the image's source
+revision, the guide and verifier revision to check out (independently of the
+image's source revision), its testing limits,
 both fingerprints and which key signed, the verification commands, the KVM recipe,
 the guide and security policy, and the preview's update policy in the release text. Nothing in the release text overrides the
 manifest — sizes and hashes live there, under the signature.
@@ -309,8 +313,16 @@ reached GDM. See the [project status](STATUS.md) for the full reader gate.
 
 ## Verify the matching source bundle
 
-Use the matching checkout and the pinned tool root described in the
-[recovery prerequisites](preview-recovery.md#what-you-need). Set `packet` to the
+Use the repository revision identified for the guide and verifier —
+independently of the image's own source revision — together with its pinned
+tool root described in the
+[recovery prerequisites](preview-recovery.md#what-you-need). An image's build
+source revision can predate consumer verifier support added later: for example,
+the frozen `4bd9631f` engineering image uses the split form, while
+`tools/preview/verify-sources` in `4bd9631f` refuses `--disk` for split
+packages; hosted revision `99a29ed922a2701f0c84ac7cf7d200ed5bf678d8`
+introduced split support for `--disk`, and later tested hosted checkouts
+qualify. Set `packet` to the
 directory containing `image/` and `sources/`, `signers` to the trusted allowed
 signers file, and `image_fingerprint` and `source_fingerprint` to the signing
 fingerprints obtained independently for those manifests. If the same holder

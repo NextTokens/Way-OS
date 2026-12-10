@@ -19,14 +19,13 @@ stand-in. The owner also received an inaccurate explanation of the audit result.
 Use `way-audit-check` for the verdict, anchor and reported gaps. A passing chain
 check does not establish the integrity of ordinary files. [Audit evidence and its limits](preview-guide.md#check-the-audit-chain-and-its-limits)
 
-The updated source answers the supported OS and kernel questions from the guest’s
-OS identification file and running kernel, with `[AI LOCAL FACT]` on each line.
-The real CLI and broker returned both values without a configured provider in
-host tests. The earlier Ask Way update named the sample restart command and its
-approval requirement. The consent button turns green after its delay and, when
-required, an exact typed confirmation. Private GTK tests covered empty, partial,
-matching and edited entries. The owner’s earlier live-provider test predates
-these source changes. [First-use checks](preview-guide.md#ask-configure-and-approve)
+The earlier engineering build used fixed phrases to select local tools and facts.
+Its December 10 assistant acceptance **failed**. The observed guest values were
+real, but the software had selected the route before asking a model. That test
+could not establish that a model chose a tool or read the guest. Testing also
+found repetitive sharing and execution prompts, fragile word-based approvals
+and poor editing and interruption behavior. The corrected interaction is
+described below. The earlier verdict remains failed. [Terminal assistance](#interactive-terminal-assistance)
 
 ### Proposed AI work for the desktop
 
@@ -37,7 +36,7 @@ work. [Goal 4](ROADMAP.md#goal-4-ai-that-ships)
 
 | User question or task | Acceptance check |
 |---|---|
-| What OS and kernel am I running? | With networking off, ask from the desktop and terminal. Compare the answer with the guest’s own OS and running-kernel data. Identify the local source and show when a value is unavailable. |
+| What OS and kernel am I running? | Ask the model to identify the guest. Observe the tool the model proposed, the approved command and its real output. Compare with the guest’s OS and running-kernel data. Without a provider, expect no proposed command or measured fact. |
 | What did the audit check establish? | Explain the actual verifier verdict, the scope of the chain, the available TPM anchor and any gaps. Show an incomplete example alongside a verified one. Checking file contents requires separate evidence. |
 | What did my agent actually do? | Show the current user a request, its consent decision and the observed outcome. Distinguish approval from a completed operation. For denial or expiry, show whether the state stayed unchanged or remains unknown. |
 | How would you organize this folder? | Let the user select a folder and preview each proposed source, destination and collision locally, with no write or transmission of names. The current gate refuses `fs.write` and `fs.mkdir`. For a later move, consent would identify the specific paths and use the user’s own rights. A file added after preview must stay untouched. Undo must restore eligible unchanged moves and report any paths it skips. |
@@ -46,21 +45,14 @@ work. [Goal 4](ROADMAP.md#goal-4-ai-that-ships)
 
 #### From an English question to an OS operation
 
-**Read-only requests come first.** The new source recognizes supported English
-phrases without a provider. “Show CPU usage” measures one second across the guest's
-CPUs. “Show mounted drives” lists visible mounted block devices. “Diagnose the
-sample service” combines the service manager's current state with up to three
-recognized events from the last 16 current-boot journal records visible to the
-caller. Missing evidence leaves the cause unknown. The response shows the fixed
-command and its observations. [Try the commands](preview-guide.md#ask-configure-and-approve)
-
-A broader journal question like “Why was my action blocked?” would need a
-user-visible decision and reason. Mark coverage gaps and treat log text as
-evidence. Keep logs local unless the user chooses specific data to share.
-The supported first commands use deterministic phrase matching. The interactive
-terminal below uses a model to propose commands that the user can inspect.
-Reference-checked routing into the OS's registered privileged actions remains
-a separate release goal.
+The first product slice used fixed phrases to select four local reads. It is
+retained below as engineering history. Current free-form questions go to the
+provider. In `ai --assist`, the model proposes how to inspect the machine and
+the user approves the visible command. Directly named reports such as
+`way-pressure` and `way-diagnose way-w1-harmless` remain useful offline.
+A broader question such as “Why was my action blocked?” would need an observed
+user-visible decision and reason. Keep logs local until the user chooses
+specific evidence to share. Routing to privileged OS operations remains separate.
 
 Three offline KVM boots checked the first implementation on an engineering
 image (SHA-256 `6e18f51b106393e0d62a43d5c2eda50fc01126f42beffdc3b7d8097b1e5e189b`).
@@ -99,19 +91,33 @@ still be reversed. Report partial upgrades and steps that need human recovery.
 
 #### Interactive terminal assistance
 
-With `ai --assist`, ask a question or describe a task in a foreground
-terminal. Supported OS and kernel questions return local facts with AI
-enabled. CPU usage, mounted drives and resource pressure also have local
-read-only answers. For a model request, the short prompt shows the goal and any
-evidence you choose to attach. You can inspect the full prompt before sending.
+With `ai --assist`, describe a task in a foreground terminal. Every free-form
+request requires a model proposal. For a question about the machine, review the
+tool the model selected and inspect its actual output before accepting an answer.
+A live provider, recorded model reply and developer fixture are different
+sources of evidence.
 
-The default `together` mode shows at most three ordinary-account commands
-and the working folder. One explicit approval runs only that displayed list.
-Type `each` to review and edit the same commands individually. The review
-choice can be saved per user. Each new plan needs a new approval. A failure
-stops the remaining steps, and earlier changes can persist. For read-only
-inspection, `delegate` uses an isolated snapshot of a chosen folder, private
-scratch and no network.
+The default `together` mode shows the working folder and up to three
+ordinary-account commands. One yes/no decision covers the exact displayed
+plan. Choose `each` for individual review or editing. A failure stops the
+remaining steps, and earlier changes can persist. A separate yes/no question
+controls provider sharing. `always` remembers typed requests only. Evidence
+and clarification require a fresh send decision. Users can change the sharing
+choice or interrupt with Ctrl+C.
+
+**Corrected engineering run on December 10.** On the installed test disk
+(SHA-256 `da1a3e71d17a263c7c78edafa3a1d5805ba8502e4dea893e801e6fb241cd8ffb`),
+a live AGY Opus model reached through the test HTTPS relay proposed `uptime`, `nproc`
+and `top` for the original CPU question. The tester approved the displayed
+commands and the guest supplied the measurements. A paraphrase received a different proposal. On another task the
+model selected `ed`, which was absent. Its exit status of 127 stopped the plan.
+In a separate disposable session a labelled replay reproduced that failure;
+the user chose one error line to share and the provider proposed a new plan.
+The trace check matched its three commands against the displayed approvals,
+execution receipts and expected file contents. The group run needed that recovery.
+An individual-review run used a model-proposed Python command directly. Three
+successful installed command traces passed the portable checker. The unsuccessful
+first plan remains in the record. [Acceptance evidence format](../tests/way-assist/check_trace.py)
 
 The runner rechecks the owner's AI and automation choices before each
 approved shell command.
@@ -157,13 +163,13 @@ appeared in the terminal in about eight seconds. The reviewer declined it,
 so the proposed command did not run. Outcome checks remain necessary for
 each new task.
 
-The shorter prompts were tested in two installed KVM guests using an
+**Failed earlier assistant acceptance.** The shorter prompts were tested in two installed KVM guests using an
 engineering overlay (SHA-256
 `ed4dfc84ad2df1064ff2eab5368d6cbe6a2719043864377311b8df040dfbfa9c`)
 over the `4a67e789…` image. With AI enabled and no external network,
 the assistant reported WayLinux 0.1 Preview and kernel `7.3.4-way+`
 directly, and a separately chosen OS question also stayed local. Those
-queries made zero provider requests.
+queries made zero provider requests. They exercised a local phrase catalog. The complete acceptance for this build failed the model-selection requirement, including the separately observed file workflow below.
 
 For a new task changing two files, the reviewer compared the whole resulting
 directory with its expected contents. The comparison passed with one approval

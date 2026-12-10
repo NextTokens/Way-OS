@@ -4,6 +4,7 @@
 import json
 import os
 import re
+import select
 import selectors
 import subprocess
 import sys
@@ -68,7 +69,7 @@ def permission_warning(line):
                 b'not seeing messages from other users', b'not seeing messages from the system'))
 
 
-def journal_summary(error, data):
+def journal_evidence(error, data):
     records = 0
     events = []
     incomplete = False
@@ -113,29 +114,42 @@ def journal_summary(error, data):
         visibility = 'no matching records visible to this account'
     else:
         visibility = 'records visible to this account'
+    return records, sorted(events)[-3:], visibility
+
+
+def journal_summary(evidence):
+    records, events, visibility = evidence
     noun = 'record' if records == 1 else 'records'
     lines = [f'Current-boot journal: {records} identified {noun} in the last {LIMIT} requested ({visibility}).']
-    for stamp, event in sorted(events)[-3:]:
+    for stamp, event in events:
         lines.append(f'  Boot +{stamp // 1000000}.{stamp % 1000000 // 1000:03d}s: {event}.')
     return lines
 
 
-def status_summary(error, data):
+def manager_evidence(error, data):
     if error:
         reason = 'access denied' if any(map(permission_warning, data.splitlines())) else error
-        return [f'Current manager status unavailable ({reason}).'], 1
+        return {}, f'Current manager status unavailable ({reason}).'
     fields = {}
     for line in data.decode('ascii', errors='replace').splitlines():
         key, sep, value = line.partition('=')
         if sep and key in ('Id', 'LoadState', 'ActiveState', 'SubState', 'Result',
                            'ExecMainCode', 'ExecMainStatus', 'InvocationID'):
             if key in fields or not re.fullmatch(r'[A-Za-z0-9.-]{0,50}', value):
-                return ['Current manager reply could not be verified.'], 1
+                return {}, 'Current manager reply could not be verified.'
             fields[key] = value
     load = fields.get('LoadState')
     active = fields.get('ActiveState')
     if fields.get('Id') != UNIT or not load or not active:
-        return ['Current manager reply did not identify the unit and its state.'], 1
+        return {}, 'Current manager reply did not identify the unit and its state.'
+    return fields, ''
+
+
+def status_summary(evidence):
+    fields, reason = evidence
+    if reason:
+        return [reason], 1
+    load, active = fields['LoadState'], fields['ActiveState']
     lines = [f"Manager: load={load}, active={active}, substate={fields.get('SubState') or 'unavailable'}."]
     result = fields.get('Result')
     if result:
@@ -168,17 +182,108 @@ def status_summary(error, data):
     return lines, 0
 
 
-def main(args, run=query):
-    if args != ['way-w1-harmless']:
+# Only values from these fixed vocabularies may enter a provider question.
+# Locally displayed fields such as InvocationID, timestamps and exit numbers
+# deliberately have no general string-copy path into it.
+SHAREABLE = {
+    'LoadState': ('loaded', 'not-found', 'masked', 'error', 'bad-setting'),
+    'ActiveState': ('active', 'reloading', 'inactive', 'failed', 'activating', 'deactivating', 'maintenance'),
+    'Result': ('success', 'resources', 'protocol', 'timeout', 'exit-code', 'signal', 'core-dump',
+               'watchdog', 'start-limit-hit', 'oom-kill', 'exec-condition'),
+}
+
+
+def provider_question(fields, journal):
+    values = [fields.get(key) if fields.get(key) in allowed else 'unknown'
+              for key, allowed in SHAREABLE.items()]
+    load, active, result = values
+    exec_failure = active == 'failed' and result == 'exit-code' and fields.get('ExecMainCode') == '1' \
+        and fields.get('ExecMainStatus') == '203'
+    _, events, visibility = journal
+    visibility = {'access restricted for this account': 'restricted',
+                  'no matching records visible to this account': 'none visible',
+                  'records visible to this account': 'visible',
+                  'partial or unreadable reply': 'partial'}.get(visibility, 'unavailable')
+    # Labels are constructed from the fixed manager message/result table in
+    # journal_evidence. Discard their timestamps and all unrecognized events.
+    history = ', '.join(event for _, event in events) or 'none identified'
+    return ('Explain this WayOS sample service diagnostic in plain language. Separate current facts '
+            'from earlier events and uncertainty. Suggest one safe next check only if supported. '
+            'Do not infer a cause from missing records or perform any action. '
+            f'Current manager state: load={load}, active={active}, result={result}. '
+            + ('The manager reported an executable startup failure. ' if exec_failure else '')
+            + f'Current-boot journal visibility: {visibility}. '
+            f'Latest recognized manager events, oldest first: {history}.')
+
+
+def confirm_send():
+    try:
+        stdin, stdout = sys.stdin.fileno(), sys.stdout.fileno()
+        ordinary = os.getuid() != 0 and os.getuid() == os.geteuid() and os.getgid() == os.getegid()
+        if not (ordinary and os.isatty(stdin) and os.isatty(stdout)
+                and os.fstat(stdin).st_rdev == os.fstat(stdout).st_rdev
+                and os.tcgetpgrp(stdin) == os.getpgrp()):
+            print('Sharing requires your ordinary foreground terminal.')
+            return False
+        print('Type SEND within 60 seconds to share this question, or press Enter to keep it local.', flush=True)
+        if not select.select([stdin], [], [], 60)[0]:
+            return False
+        return os.read(stdin, 16) == b'SEND\n'
+    except (OSError, ValueError, KeyboardInterrupt):
+        return False
+
+
+def explain(question, confirm, run):
+    print('Exact question for your configured AI provider:')
+    print(question)
+    print('The broker also uses the configured provider credential, model and generation settings.', flush=True)
+    if not confirm():
+        print('Nothing sent. The local diagnostic is above.')
+        return 0
+    print('Requesting an explanation from the configured provider.', flush=True)
+    try:
+        error, data = run(('/usr/local/bin/ai', '--timeout-ms', '18000', '--', question), seconds=20, limit=32768)
+    except KeyboardInterrupt:
+        print('Stopped waiting. The request may already have reached the provider.')
+        return 130
+    if error and error != 'query failed':
+        print(f'Provider explanation unavailable ({error}). The local diagnostic is above.')
+        return 1
+    # The normal ai client escapes and labels each physical output line. Relay
+    # only its model response and notices, or its diagnostic on failure.
+    try:
+        lines = data.decode('utf-8').split('\n')
+    except UnicodeDecodeError:
+        lines = []
+    prefix = '[AI ERROR] ' if error else '[AI MODEL/UNVALIDATED] '
+    response = [line for line in lines if line.startswith(prefix)]
+    if not any(line[len(prefix):].strip() for line in response) or not all(line.isprintable() for line in response):
+        print('A labelled provider explanation was unavailable. The local diagnostic is above.')
+        return 1
+    for line in lines:
+        if line.startswith(prefix) or (not error and line == '[AI NOTICE] answer cut short: length limit reached'):
+            print(line)
+    return 1 if error else 0
+
+
+def main(args, run=query, confirm=confirm_send):
+    optional = args == ['--explain', 'way-w1-harmless']
+    if not optional and args != ['way-w1-harmless']:
         print('Usage: way-diagnose way-w1-harmless', file=sys.stderr)
+        print('       way-diagnose --explain way-w1-harmless', file=sys.stderr)
         return 2
-    # Read history first, then ask the manager for the latest state. History
-    # and manager state can differ, e.g. after recovery or another failure.
-    history = journal_summary(*run(JOURNAL))
-    current, rc = status_summary(*run(SHOW))
-    for line in [f'Unit: {UNIT}', *current, *history]:
+    # Read history first, then ask the manager for the latest state. Both
+    # displays use these same observations; nothing is recollected after consent.
+    journal = journal_evidence(*run(JOURNAL))
+    manager = manager_evidence(*run(SHOW))
+    current, rc = status_summary(manager)
+    for line in [f'Unit: {UNIT}', *current, *journal_summary(journal)]:
         print(line)
-    return rc
+    if rc or not optional:
+        if optional:
+            print('No verified current manager state to share. Nothing sent.')
+        return rc
+    return explain(provider_question(manager[0], journal), confirm, run)
 
 
 if __name__ == '__main__':

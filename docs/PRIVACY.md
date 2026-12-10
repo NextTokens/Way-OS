@@ -26,6 +26,16 @@ reply is displayed as unvalidated model text; it is never an authority for
 an action. A command typed in a shell may also remain in that shell's history;
 do not put secrets in questions.
 
+The sample service diagnostic runs locally with `way-diagnose way-w1-harmless`.
+For an optional model explanation, run `way-diagnose --explain way-w1-harmless`
+in your ordinary foreground terminal. The local report appears first. The next
+line after “Exact question for your configured AI provider” contains the full
+question, with selected manager states, journal visibility and up to three
+recognized manager event categories. Timestamps, invocation IDs and log messages
+stay in the VM. Type `SEND` to submit that question through the configured
+provider. Press **Enter** to keep it local. The reply is labelled
+`[AI MODEL/UNVALIDATED]` and the diagnostic leaves the service as it found it.
+
 Each answer call also writes service-journal lines from the answer route and
 broker with the requester's UID, process identifier, status and answer size.
 The first `wayuser` account belongs to `adm`, so that user can read system

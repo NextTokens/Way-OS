@@ -70,6 +70,12 @@ FIXTURE
     done
     exit
 fi
+if [ "$builds" = sample-explanation ]; then
+    make -C "$root/services" -f broker/Makefile way-ask "OUT_ROOT=$out" TEST_MOCK=0 SAN=0 EXTRA_CFLAGS=-Werror
+    toolroot_python --site "$root/tests/way-ask/modes.py" "$out/product/bin" \
+        "$work/way-ai-setup-test" "$work/explanation" --sample-explanation
+    exit
+fi
 if [ "$builds" = local-facts ]; then
     make -C "$root/services" -f broker/Makefile way-ask "OUT_ROOT=$out" TEST_MOCK=0 SAN=0 EXTRA_CFLAGS=-Werror
     toolroot_python --site "$root/tests/way-ask/modes.py" "$out/product/bin" \

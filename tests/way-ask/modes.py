@@ -531,6 +531,12 @@ def check_key_file_boundaries(key_file):
 
 
 try:
+    if sys.argv[4:] == ['--sample-explanation']:
+        verify = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'way-diagnose/provider.py'))['verify']
+        verify(start, broker, stop, ai, setup, f'https://localhost:{server.server_port}/answer',
+               token, requests, WORK, check)
+        print(f'PASS optional sample explanation: {checks} checks')
+        sys.exit(0)
     if sys.argv[4:] == ['--local-commands']:
         command_checks()
         print(f'PASS interactive local commands: {checks} checks')

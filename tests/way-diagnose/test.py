@@ -4,11 +4,16 @@
 import contextlib
 import io
 import json
+import os
+import pty
+import select
+import tempfile
 from pathlib import Path
 import runpy
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'image/guest/way-diagnose'
@@ -173,6 +178,155 @@ class Diagnostic(unittest.TestCase):
         result = subprocess.run([SCRIPT, '--help'], capture_output=True, timeout=2)
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stdout, b'')
+
+
+class OptionalExplanation(unittest.TestCase):
+    args = ['--explain','way-w1-harmless']
+
+    def exercise(self, status=None, journal=None, consent=True, answer=None, args=None):
+        sent=[]
+        def runner(argv, **bounds):
+            if argv == D['SHOW']:
+                return snapshot() if status is None else status
+            if argv == D['JOURNAL']:
+                return ('', row(START)) if journal is None else journal
+            sent.append((argv, bounds))
+            return ('', b'[AI MODEL/UNVALIDATED] synthetic explanation\n') if answer is None else answer
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            rc=D['main'](self.args if args is None else args, runner, lambda: consent)
+        return rc, output.getvalue(), sent
+
+    def test_question_is_exactly_previewed_and_allowlisted(self):
+        sample_message='arbitrary-unique-test-string'
+        with tempfile.TemporaryDirectory() as tmp:
+            log_text=Path(tmp)/'logged-fixture-path'
+            marker=Path(tmp)/'ran'
+            log_text.write_text('#!/bin/sh\ntouch "'+str(marker)+'"\n')
+            log_text.chmod(0o755)
+            journal=('',row(FAILED, UNIT_RESULT='timeout', MESSAGE=str(log_text), _HOSTNAME=sample_message, _UID='62918'))
+            state=snapshot(ActiveState='failed', Result='exit-code', ExecMainCode='1', ExecMainStatus='203', SubState=sample_message)
+            rc, output, sent=self.exercise(state, journal)
+            self.assertFalse(marker.exists())
+        self.assertEqual(rc,0)
+        self.assertEqual(len(sent),1)
+        argv,bounds=sent[0]
+        self.assertEqual(argv[:-1],('/usr/local/bin/ai','--timeout-ms','18000','--'))
+        self.assertEqual(bounds,{'seconds':20,'limit':32768})
+        preview=output.split('Exact question for your configured AI provider:\n')[1].splitlines()[0]
+        self.assertEqual(argv[-1],preview)
+        self.assertIn('load=loaded, active=failed, result=exit-code',preview)
+        self.assertIn('unit failed (result=timeout)',preview)
+        self.assertIn('executable startup failure',preview)
+        for excluded in (ID,sample_message,'62918','1234000',str(log_text),'203','/','InvocationID'):
+            self.assertNotIn(excluded,preview)
+        self.assertIn('Invocation ID: '+ID,output)
+        self.assertIn('[AI MODEL/UNVALIDATED] synthetic explanation',output)
+        self.assertLess(len(preview.encode()),1024)
+
+    def test_defaults_cancel_and_missing_manager_never_dispatch(self):
+        for args, consent in [(['way-w1-harmless'],True), (self.args,False)]:
+            rc,out,calls=self.exercise(consent=consent,args=args)
+            self.assertEqual((rc,calls),(0,[]))
+            self.assertIn('Manager: load=loaded',out)
+            if consent:
+                self.assertNotIn('Exact question',out)
+            else:
+                self.assertIn('Nothing sent.',out)
+        rc,out,calls=self.exercise(status=('query failed',b'Permission denied'))
+        self.assertEqual((rc,calls),(1,[]))
+        self.assertIn('access denied',out)
+        self.assertIn('Nothing sent.',out)
+
+    def test_partial_and_restricted_metadata_never_turn_into_values(self):
+        for journal, visibility in [(('output limit reached',b''),'unavailable'),
+                                    (('',b'Permission denied'),'restricted'),(('',b'-- No entries --'),'none visible'),
+                                    (('',b'{malformed}\n'+row(START)),'partial')]:
+            _,_,calls=self.exercise(snapshot(ActiveState='private-value',Result='node-name-119'),journal)
+            prompt=calls[0][0][-1]
+            self.assertIn('active=unknown, result=unknown',prompt)
+            self.assertIn(f'journal visibility: {visibility}.',prompt)
+            self.assertNotIn('private-value',prompt)
+            self.assertNotIn('node-name-119',prompt)
+
+    def test_model_and_error_lines_remain_identified(self):
+        for label in ('AI not configured. Set up a provider.', 'AI is off.', 'access denied'):
+            rc,out,_=self.exercise(answer=('query failed',('[AI ERROR] '+label+'\n').encode()))
+            self.assertEqual(rc,1)
+            self.assertIn('[AI ERROR] '+label,out)
+            self.assertIn('Manager: load=loaded',out)
+        for value in [('query timed out',b''),('output limit reached',b''),
+                      ('',b'[AI LOCAL FACT] no model'),('',b'[AI MODEL/UNVALIDATED] '),
+                      ('',b'[AI MODEL/UNVALIDATED] unsafe\x1b[2J\n')]:
+            rc,out,_=self.exercise(answer=value)
+            self.assertEqual(rc,1)
+            self.assertTrue('unavailable' in out)
+            self.assertNotIn('\x1b',out)
+        rc,out,_=self.exercise(answer=('',b'ai: waiting for the answer\n[AI MODEL/UNVALIDATED] data\n'
+                                         b'[AI NOTICE] answer cut short: length limit reached\n'))
+        self.assertEqual(rc,0)
+        self.assertIn('[AI NOTICE] answer cut short',out)
+
+    def test_only_three_recognized_event_categories_and_no_timestamps(self):
+        _,_,calls=self.exercise(journal=('',row(FAILED,13579999)+row(START,13580000)*3))
+        question=calls[0][0][-1]
+        self.assertEqual(question.count('start completed'),3)
+        self.assertNotIn('unit failed',question)
+        self.assertNotIn('1358',question)
+
+    def test_confirmation_requires_foreground_ordinary_terminal(self):
+        # A pipe containing SEND must never act as a terminal confirmation.
+        r,w=os.pipe()
+        os.write(w,b'SEND\n'); os.close(w)
+        with os.fdopen(r) as source, patch.object(sys,'stdin',source), \
+                patch.object(sys,'stdout',io.StringIO()):
+            self.assertFalse(D['confirm_send']())
+        for uid,euid,gid,egid in [(0,0,1000,1000),(1000,0,1000,1000),(1000,1000,1000,0)]:
+            with patch('os.getuid',return_value=uid),patch('os.geteuid',return_value=euid), \
+                    patch('os.getgid',return_value=gid),patch('os.getegid',return_value=egid), \
+                    patch('os.isatty',side_effect=AssertionError('queried tty for privileged identity')), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertFalse(D['confirm_send']())
+
+    def test_standin_child_gets_only_the_preview(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stub=Path(tmp)/'ai'
+            info=Path(tmp)/'received'
+            stub.write_text('#!/usr/bin/python3 -I\nfrom pathlib import Path\nimport sys,json\n'
+                            f'Path({str(info)!r}).write_text(json.dumps(sys.argv[1:]))\n'
+                            'print("[AI MODEL/UNVALIDATED] local test reply")\n')
+            stub.chmod(0o755)
+            def runner(argv, **limits):
+                if argv==D['SHOW']: return snapshot()
+                if argv==D['JOURNAL']: return '', row(START)
+                self.assertEqual(argv[0],'/usr/local/bin/ai')
+                return D['query']((str(stub),*argv[1:]),**limits)
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(D['main'](self.args,runner,lambda:False),0)
+                self.assertFalse(info.exists())
+                self.assertEqual(D['main'](self.args,runner,lambda:True),0)
+            self.assertEqual(json.loads(info.read_text())[-1],out.getvalue().split('Exact question for your configured AI provider:\n')[-1].splitlines()[0])
+            self.assertIn('[AI MODEL/UNVALIDATED] local test reply',out.getvalue())
+
+    def test_foreground_tty_decision(self):
+        for response, expected in [(b'SEND\n',True),(b'\n',False),(b'yes\n',False),(b'SEND extra\n',False)]:
+            child,master=pty.fork()
+            if child==0:
+                try:
+                    code=("import runpy,os; from unittest.mock import patch; "
+                          f"f=runpy.run_path({str(SCRIPT)!r})['confirm_send']; "
+                          "c=patch('os.getuid',return_value=1000); d=patch('os.geteuid',return_value=1000); "
+                          "c.start(); d.start(); raise SystemExit(0 if f() else 1)")
+                    os.execv(sys.executable,[sys.executable,'-I','-c',code])
+                finally: os._exit(3)
+            try:
+                self.assertTrue(select.select([master],[],[],3)[0])
+                self.assertIn(b'Type SEND',os.read(master,1024))
+                os.write(master,response)
+                _,status=os.waitpid(child,0)
+                self.assertEqual(os.waitstatus_to_exitcode(status),0 if expected else 1)
+            finally:
+                os.close(master)
 
 
 if __name__ == '__main__':

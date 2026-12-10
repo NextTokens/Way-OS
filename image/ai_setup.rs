@@ -299,6 +299,14 @@ fn prompt_limit() -> Duration {
     }
     Duration::from_secs(PROMPT_SECONDS)
 }
+// Shared interface with the broker credential reader (docs/interfaces/way-ask.md).
+const PROVIDER_KEY_MAX: usize = 1024;
+
+fn input_limit(secret: bool) -> usize {
+    // Allow one optional CR before the LF, including at the maximum key length.
+    if secret { PROVIDER_KEY_MAX + 1 } else { 255 }
+}
+
 /// A prompt on the requester's terminal, read here: the client never sees the bytes.
 fn served_line(bound: &Bound, prompt: &str, secret: bool) -> io::Result<String> {
     peer_check(bound)?;
@@ -306,7 +314,8 @@ fn served_line(bound: &Bound, prompt: &str, secret: bool) -> io::Result<String> 
         let own = unsafe { BorrowedFd::borrow_raw(bound.tty) }.try_clone_to_owned()?;
         Some(HiddenTty::on(File::from(own))?)
     } else { None };
-    let mut bytes = [0u8; 256];
+    let limit = input_limit(secret);
+    let mut bytes = [0u8; PROVIDER_KEY_MAX + 1];
     let mut byte = [0u8];
     let result = (|| -> io::Result<String> {
         tty_write(bound.tty, prompt.as_bytes())?;
@@ -334,7 +343,7 @@ fn served_line(bound: &Bound, prompt: &str, secret: bool) -> io::Result<String> 
                 }
             }
             if byte[0] == b'\n' { break; }
-            if len == 255 { return Err(io::Error::other("input exceeded its bound")); }
+            if len == limit { return Err(io::Error::other("input exceeded its bound")); }
             bytes[len] = byte[0];
             len += 1;
         }
@@ -381,7 +390,8 @@ fn line(context: &Context, prompt: &str, secret: bool) -> io::Result<String> {
         Some(hidden) => hidden.tty.try_clone()?,
         None => File::open("/dev/tty")?,
     });
-    let mut bytes = [0u8; 256];
+    let limit = input_limit(secret);
+    let mut bytes = [0u8; PROVIDER_KEY_MAX + 1];
     let mut byte = [0u8];
     let mut result = (|| -> io::Result<String> {
         print!("{prompt}"); io::stdout().flush()?;
@@ -394,7 +404,7 @@ fn line(context: &Context, prompt: &str, secret: bool) -> io::Result<String> {
             match input.read(&mut byte) {
                 Ok(0) => return Err(io::Error::other("input ended")),
                 Ok(_) if byte[0] == b'\n' => break,
-                Ok(_) if len == 255 => return Err(io::Error::other("input exceeded its bound")),
+                Ok(_) if len == limit => return Err(io::Error::other("input exceeded its bound")),
                 Ok(_) => { bytes[len] = byte[0]; len += 1; }
                 Err(error) => return Err(error),
             }
@@ -496,7 +506,7 @@ fn model_valid(model: &str) -> bool {
         b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 fn key_valid(key: &str) -> bool {
-    !key.is_empty() && key.len() <= 128 && key.bytes().all(|b| (0x21..=0x7e).contains(&b))
+    !key.is_empty() && key.len() <= PROVIDER_KEY_MAX && key.bytes().all(|b| (0x21..=0x7e).contains(&b))
 }
 /// Zero bytes with writes the compiler may not drop as dead stores.
 fn wipe(bytes: &mut [u8]) {

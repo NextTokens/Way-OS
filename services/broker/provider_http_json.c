@@ -17,6 +17,8 @@
 #include <unistd.h>
 
 #define HTTP_MAX 65536u
+/* Printable key bytes, excluding a credential file's optional trailing LF. */
+#define PROVIDER_KEY_MAX 1024
 struct body { char data[HTTP_MAX + 1]; size_t len; int oversize; };
 static size_t receive_body(char *data, size_t size, size_t count, void *opaque)
 {
@@ -34,7 +36,7 @@ static int name_safe(const char *s)
               (*s >= '0' && *s <= '9') || *s == '-' || *s == '_' || *s == '.')) return 0;
     return 1;
 }
-static int read_key(const char *dir, const char *name, char key[129])
+static int read_key(const char *dir, const char *name, char key[PROVIDER_KEY_MAX + 2])
 {
     if (!dir || !name_safe(name)) return -1;
     int d = open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
@@ -44,13 +46,13 @@ static int read_key(const char *dir, const char *name, char key[129])
     if (fd < 0) return -1;
     struct stat st;
     int ok = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == geteuid() &&
-             !(st.st_mode & 077) && st.st_size > 0 && st.st_size <= 128;
-    ssize_t n = ok ? read(fd, key, 129) : -1;
+             !(st.st_mode & 077) && st.st_size > 0 && st.st_size <= PROVIDER_KEY_MAX + 1;
+    ssize_t n = ok ? read(fd, key, PROVIDER_KEY_MAX + 2) : -1;
     close(fd);
-    if (n <= 0 || n > 128) return -1;
+    if (n <= 0 || n != st.st_size) return -1;
     /* Accept the trailing newline systemd credential files commonly contain. */
     if (key[n - 1] == '\n') --n;
-    if (!n) return -1;
+    if (!n || n > PROVIDER_KEY_MAX) return -1;
     for (int i = 0; i < n; ++i) if ((unsigned char)key[i] < 0x21 || (unsigned char)key[i] > 0x7e) return -1;
     key[n] = 0;
     return 0;
@@ -88,7 +90,7 @@ void provider_http_json(const provider_config_t *cfg, const way_ask_request *q,
     CURLU *url = curl_url(); CURL *c = NULL;
     struct curl_slist *headers = NULL;
     char *host = NULL, *scheme = NULL, *part = NULL;
-    char key[129] = {0}, auth[PCFG_HEADER_MAX + 128] = {0};
+    char key[PROVIDER_KEY_MAX + 2] = {0}, auth[PCFG_HEADER_MAX + PROVIDER_KEY_MAX] = {0};
     char request[32768] = {0}, answer[HTTP_MAX + 1] = {0};
     struct body body = {0};
     int error = WAYLLM_ERR_BAD_REQUEST;

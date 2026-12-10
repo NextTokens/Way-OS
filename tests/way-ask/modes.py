@@ -27,7 +27,7 @@ os.environ['TMPDIR'] = str(WORK)
 install = WORK / 'installed'
 install.mkdir(mode=0o700)
 (install / 'etc/wayllm/providers.d').mkdir(parents=True)
-token = secrets.token_hex(24)
+token = secrets.token_hex(512)  # maximum supported credential, generated for this loopback fixture
 wrong = secrets.token_hex(24)
 requests = []
 processes = []
@@ -213,7 +213,38 @@ def active_key():
     return install / 'etc/wayllm/keys' / name
 
 
+def check_key_file_boundaries(key_file):
+    original = key_file.read_bytes()
+    try:
+        key_file.write_bytes(original + b'\n')
+        check(ai('hello').returncode == 0, 'broker accepts a maximum-length key with a final newline')
+        before = len(requests)
+        key_file.write_bytes(original + b'x')
+        check(ai('hello').returncode == 3 and len(requests) == before,
+              'broker refuses a one-byte-over credential before dispatch')
+    finally:
+        key_file.write_bytes(original)
+
+
 try:
+    if sys.argv[4:] == ['--credential-lengths']:
+        endpoint = f'https://localhost:{server.server_port}/answer'
+        start('way-askd', [])
+        for op, size in [('set', 164), ('replace', 1024)]:
+            token = secrets.token_hex(size // 2)
+            setup(op, endpoint, 'test-model', token)
+            check(active_key().read_bytes() == token.encode(), f'setup stores all {size} credential bytes')
+            b = broker()
+            check(ai('hello').returncode == 0 and requests[-1][0] == 'Bearer ' + token,
+                  f'loopback provider receives the exact {size}-byte bearer credential')
+            if size == 1024:
+                check_key_file_boundaries(active_key())
+                setup('replace', endpoint, 'test-model', token + 'x', expected=1)
+                check(active_key().read_bytes() == token.encode(), 'oversized replacement preserves the previous key')
+            stop(b)
+        print(f'PASS provider key lengths: {checks} checks')
+        sys.exit(0)
+
     failure_root = WORK / 'failed-install'
     failure_root.mkdir()
     setup('set', f'https://localhost:{server.server_port}/answer', 'test-model', token,
@@ -454,6 +485,7 @@ try:
     result = ai('hello')
     check(result.returncode == 0 and b'[AI MODEL/UNVALIDATED] Local stand-in answer.' in result.stdout and
           requests[-1][0] == 'Bearer ' + token, 'configured state reaches local TLS stand-in')
+    check_key_file_boundaries(key_file)
     before = len(requests)
     key_file.chmod(0o644)
     result = ai('hello')

@@ -202,8 +202,9 @@ renderer can show what they were; raw answers must never be printed by another c
 
 Credentials are files supplied at runtime under `--keys DIR` (suitable for a systemd
 credential directory). Only a service-owned regular file with mode 0600 or stricter is
-accepted; symlinks, non-regular files, group/world access, empty/non-printable or over-128-byte
-values are refused. One trailing newline is accepted. No command accepts a credential
+accepted. Both setup and the broker accept 1–1024 printable ASCII bytes (0x21–0x7e).
+A credential file may end with one additional LF. Symlinks, non-regular files and group/world
+access are refused. No command accepts a credential
 value on argv or over IPC, and no command lists or returns credentials. Plaintext scratch
 and copied headers are cleared; core dumps are disabled. Credentials and test CA private
 keys are never tracked: the host tests generate throwaway fixtures only inside the private

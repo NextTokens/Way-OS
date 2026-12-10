@@ -196,7 +196,7 @@ VALIDATOR = WORK / 'validator'
 VALIDATOR_LOG = WORK / 'validator.log'
 PRINCIPAL = WORK / 'principal'
 ENDPOINT = 'https://localhost:8443/answer'
-keys = [secrets.token_hex(24) for _ in range(4)]  # generated per run; never a real key
+keys = [secrets.token_hex(n) for n in (82, 512, 24, 24)]  # synthetic, including 164 and 1024 bytes
 checks = 0
 processes = []   # (pid or Popen) started here; stopped by exact pid at the end
 masters = []
@@ -502,6 +502,17 @@ try:
     check(os.waitstatus_to_exitcode(status) == 0 and rc == 0 and
           b'AI provider configured.' in term.transcript and active_key(root).read_text() == keys[0],
           'the owner, bound to the connecting process, configures a generated key end to end')
+    if sys.argv[5:] == ['--credential-lengths']:
+        check(hidden and keys[0].encode() not in term.transcript, '164-byte key is hidden at the owner terminal')
+        term, status, rc, hidden = configure(root, 'replace', keys[1], 'max-length')
+        check(os.waitstatus_to_exitcode(status) == 0 and rc == 0 and hidden and
+              keys[1].encode() not in term.transcript and active_key(root).read_text() == keys[1],
+              'owner terminal accepts all 1024 key bytes without echo')
+        term, status, _, hidden = configure(root, 'replace', keys[1] + 'x', 'over-length')
+        check(os.waitstatus_to_exitcode(status) == 1 and hidden and keys[1].encode() not in term.transcript and
+              active_key(root).read_text() == keys[1], 'owner terminal refuses an oversized replacement without changing the key')
+        print(f'PASS owner terminal provider key lengths: {checks} checks')
+        sys.exit(0)
     call = pkcheck_calls()[-1]
     check(call['argv'][:3] == ['--action-id', 'org.waylinux.ai-setup', '--process'] and
           call['argv'][4:] == ['--allow-user-interaction'] and len(call['argv']) == 5,

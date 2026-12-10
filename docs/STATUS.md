@@ -60,12 +60,25 @@ evidence. Keep logs local unless the user chooses specific data to share.
 General model-driven routing still needs tests for ambiguous and unsupported
 requests. The supported first commands use deterministic phrase matching.
 
-The normal host checks exercised the read-only commands through the real client
-and broker, including owner opt-out. Separate helper fixtures exercised missing
-pressure data, denied journal access and service failure results. A replay of
-an archived Debian journal produced eight matching sample-unit records. These
-are source and host checks. Previously built media retain their earlier
-behavior. [Installed guest checks](../tests/way-ask/installed_commands.py)
+Three offline KVM boots checked the first implementation on an engineering
+image (SHA-256 `6e18f51b106393e0d62a43d5c2eda50fc01126f42beffdc3b7d8097b1e5e189b`).
+With AI enabled, the terminal returned all four local observations, and GNOME
+Ask Way showed a one-second CPU sample of 3% executing and 97% idle. With AI
+disabled, all four requests were refused. A separate test made only the sample
+service fail. The diagnosis reported the recorded `203/EXEC` result, suggested
+checking the launcher and left the service failed. All three stopped kernel
+journals passed their whole-log checks. [Installed check](../tests/way-ask/installed_commands.py)
+
+The next engineering image changed just the installed diagnostic helper
+(SHA-256 of the disk `cde28859234c0d2038385b8fd99dcdebe64c02a88ed7ab3f1bb171a9426d142f`).
+Three more offline KVM boots repeated the four reads, opt-out, service-failure
+check and stopped-journal checks. GNOME Ask Way showed 2% CPU executing over
+one second. The optional model explanation previewed its exact question in a
+foreground terminal. Declining kept it local. Typing `SEND` without a configured
+provider returned the configuration error. A separate local HTTPS stand-in
+received the previewed question only after confirmation and returned a reply
+labelled `[AI MODEL/UNVALIDATED]`. The earlier live OpenAI test covered ordinary
+questions. [What is shared](PRIVACY.md)
 
 Next, show a proposed change before requesting authority. For “Mount this USB
 read-only”, clarify which device and destination the user means. Show current

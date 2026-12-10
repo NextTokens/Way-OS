@@ -44,7 +44,7 @@ class Fixture:
         self.transcript, self.sent, self.ran = [], [], []
         self.journal = Journal()
         self.session = Session('Understand the local notes', self.ask, self.transcript.append,
-                               self.plan_call, self.run, opener or (lambda: self.journal), local_answer=lambda _: None)
+                               self.plan_call, self.run, opener or (lambda: self.journal))
 
     def ask(self, prompt):
         self.transcript.append(prompt)
@@ -76,6 +76,45 @@ class SessionTests(unittest.TestCase):
         self.assertFalse(p.stdout)
         if os.geteuid() != 0:
             self.assertIn(b'foreground terminal', p.stderr)
+
+    @unittest.skipIf(os.geteuid() == 0, 'interactive assistant needs an ordinary user')
+    def test_real_prompt_cursor_backspace_delete_clear_recall_and_interrupt(self):
+        with tempfile.TemporaryDirectory() as state:
+            pid, fd = pty.fork()
+            if pid == 0:
+                os.environ.update(TERM='xterm-256color', XDG_STATE_HOME=state, INPUTRC='/dev/null')
+                os.execv(sys.executable, [sys.executable, '-IB', str(SOURCE)])
+            pending = bytearray()
+            def wait_for(word):
+                end = time.monotonic() + 6
+                while word not in pending:
+                    remaining = end - time.monotonic()
+                    if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
+                        self.fail(f'Missing terminal prompt {word!r}')
+                    pending.extend(os.read(fd, 8192))
+                pos = pending.index(word) + len(word)
+                window = bytes(pending[:pos])
+                del pending[:pos]
+                return window
+            try:
+                wait_for(b'help doing? > ')
+                os.write(fd, b'old draft\x15Check toxay\x1b[D\x1b[D\x7fd\x05!x\x1b[D\x1b[3~\r')
+                received = wait_for(b'Send this request? [y/N] > ')
+                self.assertIn(b'Request: Check today!\r\n', received)
+                os.write(fd, b'n\r')
+                wait_for(b'help for options) > ')
+                os.write(fd, b'\x1b[A\r')
+                received = wait_for(b'Send this request? [y/N] > ')
+                self.assertIn(b'Request: Check today!\r\n', received)
+                os.write(fd, b'\x03')
+                wait_for(b'Leaving Way Assist')
+            finally:
+                os.close(fd)
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                os.waitpid(pid, 0)
 
     def test_selected_step_includes_status_and_only_selected_output(self):
         f = Fixture(['step', 'lines', '2'], outcomes=[(1, 'private\nshare this')])
@@ -394,7 +433,7 @@ class SessionTests(unittest.TestCase):
         self.assertIn('needs a foreground terminal', f.text)
 
     def test_conversation_accepts_plain_english_without_implicit_execution(self):
-        f = Fixture(['send','decline','Count the blank lines instead','send','run plan 2','done'])
+        f = Fixture(['send','decline','Count the blank lines instead','send','yes','done'])
         f.session.run()
         self.assertEqual(json.loads(f.sent[1])['goal'],'Count the blank lines instead')
         self.assertEqual(json.loads(f.sent[1])['subgoal'],'')
@@ -403,25 +442,25 @@ class SessionTests(unittest.TestCase):
         self.assertNotIn('Session summary', f.text)
 
     def test_plain_english_can_change_a_pending_step_after_confirmation(self):
-        f = Fixture(['send','I only want to inspect the notes','change'])
+        f = Fixture(['yes','subgoal','I only want to inspect the notes'])
         f.session.plan('guided')
         self.assertEqual(f.session.subgoal,'I only want to inspect the notes')
         self.assertFalse(f.ran)
         self.assertEqual(len(f.sent), 1)
 
     def test_together_requires_one_explicit_current_plan_approval(self):
-        for choice in ('', 'run', 'run plan 2', 'run plan 1'):
+        for choice in ('', 'n', 'NO', 'y', 'YES'):
             with self.subTest(choice=choice):
                 f = Fixture(['send', choice], TWO)
                 f.session.plan('together')
-                self.assertEqual(len(f.ran), 2 if choice == 'run plan 1' else 0)
+                self.assertEqual(len(f.ran), 2 if choice.lower() in ('y','yes') else 0)
                 for step in TWO['commands']:
                     self.assertIn('$ ' + step['command'], f.text)
                 self.assertNotIn('"instructions":', f.text)
                 self.assertNotIn('Evidence >', f.text)
 
     def test_together_failure_stops_and_mode_each_remains_user_controlled(self):
-        f = Fixture(['send', 'run plan 1'], TWO, [(1, 'failed')])
+        f = Fixture(['send', 'y'], TWO, [(1, 'failed')])
         f.session.plan('together')
         self.assertEqual(len(f.ran), 1)
         self.assertIn('Remaining commands were not run', f.text)
@@ -433,15 +472,65 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(len(g.ran), 1)
         self.assertEqual(g.session.review, 'each')
 
-    def test_mode_and_local_answer_do_not_contact_provider(self):
-        f = Fixture(['mode', 'each', 'Ask a new local question', ''])
-        saved = []
-        f.session.save_review = saved.append
-        f.session.local_answer = lambda text: 'Locally observed: ' + text
+    def test_abandoned_approval_does_not_become_a_request_named_send(self):
+        f = Fixture(['', 'send', 'retry', 'yes', 'n', ''])
         f.session.run()
-        self.assertEqual(saved, ['each'])
-        self.assertIn('Locally observed: Ask a new local question', f.text)
-        self.assertFalse(f.sent or f.ran)
+        self.assertEqual([json.loads(frame)['goal'] for frame in f.sent], [f.session.goal])
+        self.assertFalse(f.ran)
+        self.assertIn('no pending approval', f.text)
+
+    def test_same_words_execute_only_the_approved_model_selection(self):
+        goal = 'How busy is my CPU?'
+        for command in ('different-tool --first-sample', 'another-tool --sample'):
+            f = Fixture(['yes', 'y', ''], {'summary':'Inspect the live machine',
+                        'commands':[{'command':command, 'why':'Measure usage.'}]})
+            f.session.goal = goal
+            f.session.run()
+            self.assertEqual([json.loads(frame)['goal'] for frame in f.sent], [goal])
+            self.assertEqual([event[0] for event in f.ran], [command])
+            self.assertIn('$ ' + command, f.text)
+        f = Fixture(['yes', ''])
+        f.session.goal = goal
+        def unavailable(_):
+            raise Problem('No model available.')
+        f.session.planner = unavailable
+        f.session.run()
+        self.assertFalse(f.ran)
+        self.assertIn('No model available.', f.text)
+
+    def test_auto_send_shares_only_typed_requests_and_still_requires_approval(self):
+        f = Fixture(['always', 'no', 'yes'])
+        saved = []
+        f.session.save_sharing = saved.append
+        f.session.plan('together')
+        self.assertEqual(saved, ['requests'])
+        self.assertFalse(f.ran)
+        f.session.observe('private output')
+        f.session.plan('together')
+        self.assertEqual(len(f.sent), 2)
+        self.assertNotIn(b'private output', f.sent[1])
+        self.assertEqual(len(f.ran), 1)
+        f.session.subgoal = 'Inspect the result'
+        f.responses = ['no']
+        f.session.plan('together')
+        self.assertEqual(len(f.sent), 2)
+        f.session.subgoal = ''
+        f.responses = ['no']
+        f.session.proposed_check()
+        self.assertEqual(len(f.sent), 2)
+
+    def test_control_c_ends_the_session_at_a_pending_question(self):
+        for where in ('Send this request?', 'Run this command?'):
+            f = Fixture()
+            def reply(prompt):
+                if where in prompt:
+                    raise KeyboardInterrupt
+                self.assertIn('Send this request?', prompt)
+                return 'yes'
+            f.session.ask = reply
+            f.session.run()
+            self.assertFalse(f.ran)
+            self.assertIn('Leaving Way Assist', f.text)
 
     def test_bridge_uses_only_fixed_argv_and_preview_bytes(self):
         payload = b'{"goal":"Count notes","evidence":{"excerpt":"selected"}}'

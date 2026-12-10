@@ -4,6 +4,7 @@
 import importlib.util
 import json
 import os
+import readline
 import shlex
 import signal
 from pathlib import Path
@@ -165,10 +166,11 @@ def manual_shell(cwd):
 
 class Session:
     def __init__(self, goal, ask=input, say=print, planner=request_model, runner=None, journal_open=open_journal,
-                 takeover=manual_shell, tty_ready=interactive_terminal, review='together', save_review=None, local_answer=None):
+                 takeover=manual_shell, tty_ready=interactive_terminal, review='together', save_review=None, sharing='ask', save_sharing=None):
         self.review = review
         self.save_review = save_review
-        self.local_answer = local_answer or companion('way_assist_facts').local_answer
+        self.sharing, self.save_sharing = sharing, save_sharing
+        self.interrupted = False
         self.goal = line(goal, 450, 'Goal')
         self.subgoal = ''
         self.clarification = None
@@ -337,6 +339,7 @@ class Session:
         else:
             self.say('Ran: ' + command)
         self.observe(text)
+        self.interrupted = status == 130
         return status
 
     def submit(self, instructions, mode):
@@ -347,7 +350,11 @@ class Session:
             payload = json.dumps(item, ensure_ascii=True, separators=(',', ':')).encode('ascii')
             if len(payload) > MAX_PROMPT:
                 raise Problem('Submission exceeds 3072 bytes. Shorten the subgoal or select less evidence.')
-            self.say('Send to your configured provider?')
+            only_request = not any((self.subgoal, self.clarification, 'evidence' in item)) and instructions == GUIDANCE
+            if self.sharing == 'requests' and only_request:
+                self.say('Sending your request to your configured provider.')
+                return self.planner(payload)
+            self.say('Your configured provider will receive:')
             self.say('  Request: ' + self.goal)
             if self.subgoal:
                 self.say('  Subgoal: ' + self.subgoal)
@@ -358,8 +365,15 @@ class Session:
                     self.say('  ' + key.capitalize() + ': ' + visible(value))
             else:
                 self.say('  No local output attached.')
-            choice = self.answer('send / details / evidence / cancel > ')
-            if choice == 'send':
+            if only_request:
+                self.say('Type always to remember this choice for typed requests. Type details or evidence for more options.')
+            else:
+                self.say('Type details to inspect the full request or evidence to change what is shared.')
+            choice = self.answer('Send this request? [y/N] > ').lower()
+            if choice == 'always' and only_request:
+                self.set_sharing('requests')
+                return self.planner(payload)
+            if choice in ('yes', 'y', 'send'):
                 return self.planner(payload)
             if choice == 'details':
                 self.say(f'Exact provider submission ({len(payload)} bytes):')
@@ -370,9 +384,24 @@ class Session:
                     item['evidence'] = evidence
                 else:
                     item.pop('evidence', None)
-            else:
-                self.say('Submission declined.')
+            elif choice in ('', 'no', 'n', 'cancel', 'decline'):
+                self.say('Request kept local. Type retry to ask again.')
                 return
+            else:
+                self.say('Enter yes to send or no to cancel.')
+
+    def set_sharing(self, value):
+        if value not in ('ask', 'requests'):
+            self.say('Sharing preference unchanged.')
+            return
+        self.sharing = value
+        if self.save_sharing:
+            try:
+                self.save_sharing(value)
+            except OSError:
+                self.say('This choice applies only to this session.')
+                return
+        self.say('Provider sharing: ' + value + '.')
 
     def set_review(self, value):
         if value not in ('each', 'together'):
@@ -392,7 +421,7 @@ class Session:
         response = self.answer('Your answer (Enter to return without answering) > ')
         if response:
             self.clarification = {'question': question, 'answer': line(response, 320, 'Clarification answer')}
-            self.say('Clarification saved locally. The next submission will preview it.')
+            self.say('Clarification saved locally. Type retry to include it in a new proposal.')
 
     def plan(self, mode):
         raw = self.submit(GUIDANCE, mode)
@@ -404,7 +433,7 @@ class Session:
             return
         title, steps = proposed
         self.group += 1
-        self.say(f'Group {self.group}, provider proposal: {title}')
+        self.say(title)
         self.say('Working folder: ' + visible(self.cwd))
         if mode == 'guided':
             self.guided(steps)
@@ -417,15 +446,16 @@ class Session:
         for i, (command, why) in enumerate(steps, 1):
             tag = f'Group {self.group}, step {i}/{len(steps)}'
             while True:
-                self.say(f'{tag}, guided (ordinary account, including file and network access)\n  Reason: {why}\n  $ {command}')
-                choice = self.answer('run / edit / decline / manual / subgoal > ')
+                self.say(f'  $ {command}\n  {why}')
+                self.say('Type edit to change it or manual to take over.')
+                choice = self.answer('Run this command? [y/N] > ').lower()
                 if choice == 'edit':
                     updated = self.answer('Replacement shell command (Enter keeps current) > ')
                     if updated:
                         command = line(updated, 320, 'Edited command')
                         why = 'Edited by you. Review the replacement before running it.'
                     continue
-                if choice == 'run':
+                if choice in ('yes', 'y', 'run'):
                     if self.execute(tag, command, False) != 0:
                         self.say('Group stopped. Remaining commands were not run.')
                         return
@@ -434,18 +464,16 @@ class Session:
                     self.manual()
                 elif choice == 'subgoal':
                     self.new_subgoal()
-                elif choice not in ('', 'decline', 'no', 'skip', 'cancel'):
-                    self.say('No command ran. Your reply can become a new subgoal: ' + visible(choice))
-                    if self.answer('Type change to use that subgoal, or Enter to keep reviewing > ') != 'change':
-                        continue
-                    self.new_subgoal(choice)
+                elif choice not in ('', 'decline', 'no', 'n', 'skip', 'cancel'):
+                    self.say('Enter yes to run, no to cancel, or subgoal to revise the task.')
+                    continue
                 self.say('Group declined from this step. Control returned to you.')
                 return
         self.say('Finished the reviewed commands.')
 
     def show_steps(self, steps):
         for i, (command, why) in enumerate(steps, 1):
-            self.say(f'  {i}. {why}\n     $ {command}')
+            self.say(f'  {i}. $ {command}\n     {why}')
 
     def approve_ordinary(self, steps):
         while True:
@@ -476,14 +504,21 @@ class Session:
         if len(steps) + len(self.history) > MAX_HISTORY:
             raise Problem('Insufficient room to record this entire group.')
         if together:
-            self.say('Review this plan. Commands run as you and can change files or use the network.')
             self.show_steps(steps)
-            approval = f'run plan {self.group}'
-            choice = self.answer(f'{approval} / each / decline > ')
-            if choice == 'each':
-                self.set_review('each')
-                self.guided(steps)
-                return
+            self.say('Type each to edit or review one command at a time.')
+            prompt = 'Run this command?' if len(steps) == 1 else f'Run these {len(steps)} commands?'
+            while True:
+                choice = self.answer(prompt + ' [y/N] > ').lower()
+                if choice == 'each':
+                    self.set_review('each')
+                    self.guided(steps)
+                    return
+                if choice in ('yes', 'y'):
+                    break
+                if choice in ('', 'n', 'no', 'decline', 'cancel'):
+                    self.say('Cancelled. No command ran.')
+                    return
+                self.say('Enter yes to run or no to cancel.')
         elif delegated:
             self.say('Delegated read-only view of the starting directory. External network, hardware and services are unavailable.')
             approval = f'run group {self.group}'
@@ -496,9 +531,9 @@ class Session:
         if not together:
             self.show_steps(steps)
             choice = self.answer(f'Type "{approval}" to start these {len(steps)} commands; Enter declines > ')
-        if choice != approval:
-            self.say('Group declined. No command ran.')
-            return
+            if choice != approval:
+                self.say('Group declined. No command ran.')
+                return
         for i, (command, _) in enumerate(steps, 1):
             if self.execute(f'Group {self.group}, step {i}/{len(steps)}', command, delegated) != 0:
                 self.say('Group stopped. Remaining commands were not run. Control returned to you.')
@@ -586,24 +621,26 @@ class Session:
         self.say(self.verdict)
 
     def run(self):
-        action = self.goal if self.goal in ('mode', 'help') else 'request'
+        action = self.goal if self.goal in ('mode', 'sharing', 'help') else 'request'
         aliases = {'help me plan': 'plan', 'give me a plan': 'plan', 'take over': 'manual',
                    'let me take over': 'manual', 'what happened?': 'status', 'show status': 'status',
                    'check the result': 'verify', 'verify the result': 'verify', 'did it work?': 'verify',
                    'change my goal': 'subgoal', 'done': 'quit', 'stop': 'quit'}
         while len(self.history) < MAX_HISTORY:
             try:
-                if action in ('request', 'plan'):
-                    answer = self.local_answer(self.subgoal or self.goal) if action == 'request' else None
-                    if answer is None:
-                        self.plan('guided' if self.review == 'each' else 'together')
-                    else:
-                        self.say(answer)
+                if action in ('request', 'plan', 'retry'):
+                    self.plan('guided' if self.review == 'each' else 'together')
+                elif action == 'sharing':
+                    self.say('ask confirms every submission. requests sends your typed task to your provider when entered. '
+                             'Adding observations still requires confirmation.')
+                    self.set_sharing(self.answer(f'Current sharing is {self.sharing}. Save ask / requests, or Enter to keep > '))
+                elif action in ('send', 'yes', 'y', 'no', 'n', 'decline', 'cancel', 'run'):
+                    self.say('There is no pending approval. Type retry to return to your request or Enter to finish.')
                 elif action == 'mode':
                     self.say('Review together approves one displayed plan. Review each prompts before every command.')
                     self.set_review(self.answer(f'Current mode is {self.review}. Save each / together, or Enter to keep > '))
                 elif action == 'help':
-                    self.say('mode: change approvals; plan: request a proposal; delegate: inspect a folder; '
+                    self.say('sharing: change provider sharing; mode: change approvals; plan: request a proposal; delegate: inspect a folder; '
                              'approve-plan: individually preapprove a sequence; subgoal: narrow the task; '
                              'folder: set the working directory; manual: take over; verify: check the result; '
                              'status: review session history; quit: exit.')
@@ -626,6 +663,7 @@ class Session:
                 elif action:
                     # A fresh request must not send the previous goal or its observations.
                     self.goal = line(action, 450, 'Goal')
+                    remember_task(self.goal)
                     self.subgoal = ''
                     self.clarification = None
                     self.output, self.output_partial = [], False
@@ -638,17 +676,28 @@ class Session:
             except EOFError:
                 break
             except KeyboardInterrupt:
-                self.say('Interaction interrupted. Pending commands discarded; earlier outcomes are preserved.')
+                self.interrupted = True
+            if self.interrupted:
+                self.say('Interrupted. Leaving Way Assist. Earlier commands may have changed files.')
+                break
             try:
-                action = self.answer('Next task (mode / help / Enter to finish) > ') or 'quit'
+                action = self.answer('Next task (Enter to finish, help for options) > ') or 'quit'
                 action = aliases.get(action.lower(), action)
             except (EOFError, KeyboardInterrupt):
                 break
 
 
+def remember_task(goal):
+    # Keep editable task history in this process, never on disk. Exclude approval replies and evidence.
+    if readline.get_history_item(readline.get_current_history_length()) != goal:
+        if readline.get_current_history_length() >= MAX_HISTORY:
+            readline.remove_history_item(0)
+        readline.add_history(goal)
+
+
 def main(args):
     if args == ['--help']:
-        print('Usage: ai --assist [GOAL...] | --mode each|together\nChoose how often to review commands. Type help during a session for more controls.')
+        print('Usage: ai --assist [GOAL...] | --mode each|together | --sharing ask|requests\nChoose how often to review commands. Type help during a session for more controls.')
         return 0
     if os.geteuid() == 0 or os.geteuid() != os.getuid():
         print('Start Way Assist from your ordinary account.', file=sys.stderr)
@@ -658,6 +707,15 @@ def main(args):
         return 2
     try:
         settings = companion('way_assist_state')
+        # GNU readline supplies normal cursor editing. Do not save approvals or observations in history.
+        readline.set_auto_history(False)
+        if args[:1] == ['--sharing']:
+            if len(args) != 2 or args[1] not in ('ask', 'requests'):
+                print('Use ai --assist --sharing ask or ai --assist --sharing requests.', file=sys.stderr)
+                return 2
+            settings.save_sharing(args[1])
+            print('Provider sharing: ' + args[1] + '.')
+            return 0
         if args[:1] == ['--mode']:
             if len(args) != 2 or args[1] not in ('each', 'together'):
                 print('Use ai --assist --mode each or ai --assist --mode together.', file=sys.stderr)
@@ -671,7 +729,13 @@ def main(args):
         except OSError:
             print('Could not read review preferences. Using individual command approval.')
             review = 'each'
-        session = Session(goal, review=review, save_review=settings.save_review)
+        try:
+            sharing = settings.load_sharing()
+        except OSError:
+            sharing = 'ask'
+        session = Session(goal, review=review, save_review=settings.save_review,
+                          sharing=sharing, save_sharing=settings.save_sharing)
+        remember_task(session.goal)
         try:
             session.run()
         except EOFError:

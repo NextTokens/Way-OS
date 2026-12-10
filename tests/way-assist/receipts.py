@@ -50,6 +50,20 @@ class Receipts(unittest.TestCase):
         with self.assertRaises(ValueError):
             state.save_review('unknown')
 
+    def test_sharing_is_opt_in_private_and_independent_of_command_review(self):
+        self.assertEqual(state.load_sharing(), 'ask')
+        state.save_sharing('requests')
+        state.save_review('each')
+        self.assertEqual(state.load_sharing(), 'requests')
+        path = Path(self.work.name) / 'way-assist/sharing'
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        path.write_text('requests-extra')
+        self.assertEqual(state.load_sharing(), 'ask')
+        path.write_text('requests\n')
+        path.chmod(0o644)
+        self.assertEqual(state.load_sharing(), 'ask')
+        self.assertEqual(state.load_review(), 'each')
+
     def test_independent_sessions_and_corrupt_entries(self):
         a, b = self.journal(), self.journal()
         a.begin('one')

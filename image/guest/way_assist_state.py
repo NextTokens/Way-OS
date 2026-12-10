@@ -26,25 +26,26 @@ def private_directory():
     return fd
 
 
-def load_review():
+def _load_choice(filename, missing, fallback, choices):
     directory = private_directory()
     try:
         try:
-            fd = os.open('review-mode', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
         except FileNotFoundError:
-            return 'together'
+            return missing
         with os.fdopen(fd, 'rb') as stream:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
-                return 'each'
-            return 'together' if stream.read(10) == b'together\n' else 'each'
+                return fallback
+            data = stream.read(16)
+            return next((choice for choice in choices if data == (choice + '\n').encode('ascii')), fallback)
     finally:
         os.close(directory)
 
 
-def save_review(value):
-    if value not in ('each', 'together'):
-        raise ValueError('Unknown command review mode.')
+def _save_choice(filename, value, choices):
+    if value not in choices:
+        raise ValueError('Unknown assistant preference.')
     directory = private_directory()
     tmp = '.review-' + secrets.token_hex(8)
     try:
@@ -54,7 +55,7 @@ def save_review(value):
                 stream.write(value + '\n')
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(tmp, 'review-mode', src_dir_fd=directory, dst_dir_fd=directory)
+            os.replace(tmp, filename, src_dir_fd=directory, dst_dir_fd=directory)
             os.fsync(directory)
         finally:
             try:
@@ -63,6 +64,22 @@ def save_review(value):
                 pass
     finally:
         os.close(directory)
+
+
+def load_review():
+    return _load_choice('review-mode', 'together', 'each', ('together', 'each'))
+
+
+def save_review(value):
+    _save_choice('review-mode', value, ('together', 'each'))
+
+
+def load_sharing():
+    return _load_choice('sharing', 'ask', 'ask', ('ask', 'requests'))
+
+
+def save_sharing(value):
+    _save_choice('sharing', value, ('ask', 'requests'))
 
 
 class Journal:

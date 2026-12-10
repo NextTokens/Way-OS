@@ -219,10 +219,11 @@ def main():
         case = document(args.case)
         for directory in args.traces:
             count, origin, complete = check(case, directory)
+            reviewed = f'{count} reviewed step' + ('' if count == 1 else 's')
             if complete:
-                print(f'{directory.name}: COMPLETE ({origin}, {count} reviewed steps, target observations matched)')
+                print(f'{directory.name}: COMPLETE ({origin}, {reviewed}, target observations matched)')
             else:
-                print(f'{directory.name}: PARTIAL (historical {origin}, {count} reviewed steps, final files matched; '
+                print(f'{directory.name}: PARTIAL (historical {origin}, {reviewed}, final files matched; '
                       'v2 scope, directional approval and baseline evidence unavailable as a complete set)')
             require(complete or not (args.require_complete or args.require_live), 'A complete capture is required.')
             require(origin == 'live' or not args.require_live, 'A fresh provider record is required.')

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "local_facts.h"
+#include "questions.h"
 #include "../compat/way_utf8.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -32,21 +33,8 @@ static unsigned question(const way_ask_request *q)
         {"what os and kernel is the vm running", OS | KERNEL},
         {"what is the os and kernel version of this vm", OS | KERNEL},
     };
-    size_t n = q->prompt_len;
-    const char *p = q->prompt;
-    while (n && p[n - 1] == ' ') n--;
-    if (n && p[n - 1] == '.') n--;
-    else while (n && p[n - 1] == '?') n--;
-    while (n && p[n - 1] == ' ') n--;
-    char normalized[96];  /* Longer than every complete form above. */
-    size_t used = 0;
-    for (size_t i = 0; i < n; ++i) {
-        char c = p[i];
-        if (c == ' ' && (!used || normalized[used - 1] == ' ')) continue;
-        if (used + 1 >= sizeof(normalized)) return 0;
-        normalized[used++] = (c >= 'A' && c <= 'Z') ? c + ('a' - 'A') : c;
-    }
-    normalized[used] = 0;
+    char normalized[WAY_QUESTION_FORM_MAX];
+    if (!way_question_form(q, normalized)) return 0;
     for (size_t i = 0; i < sizeof(forms)/sizeof(forms[0]); ++i)
         if (!strcmp(forms[i].text, normalized)) return forms[i].facts;
     return 0;

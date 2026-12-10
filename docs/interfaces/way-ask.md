@@ -81,6 +81,33 @@ are optional. The usual input checks for tabs, line breaks and controls still ap
 Other prose and explicit `--provider` or `--model` selections follow the existing
 provider route. Turning AI off in setup also turns off these answers.
 
+### Read-only commands in the terminal and Ask Way
+
+With AI enabled, run `ai "show CPU usage"` or type the question in Ask Way.
+Each reply shows the exact command under `[AI LOCAL COMMAND]`, followed by
+the result from that execution. These commands run as the interactive user
+in that user's mount namespace. Command output stays in the client and a
+recognized command never falls back to an HTTP provider after an error.
+
+| Request | Fixed command and result |
+| --- | --- |
+| Show CPU usage · Show current CPU usage · What is my CPU usage? · How busy is my CPU? | `/usr/bin/vmstat -n -w -y 1 1` samples one second across CPUs. Executing time excludes idle, I/O wait and stolen time. Percentages use the tool's rounded observations. |
+| Show mounted drives · List mounted drives · Which drives are mounted? · What drives are mounted? | `/usr/bin/lsblk --list --json --output PATH,MOUNTPOINTS --filter MOUNTPOINTS` reports each visible block device and its mount locations. Remote filesystems, swap, virtual filesystems and mount options are outside this view. |
+| Diagnose way-w1-harmless · Diagnose the sample service | `/usr/local/bin/way-diagnose way-w1-harmless` reads the fixed sample service's status and current-boot journal summary. An unavailable diagnosis is reported as such. |
+
+Mount locations are quoted, including names with spaces. The full view keeps up
+to 32 complete locations and 16 KiB of row text. The brief view keeps one. The
+last line counts omitted locations. Invalid output, unavailable utilities, access
+errors, an expired timeout or an observation over the 512 KiB input limit produce a
+local error. A successful empty block-device inventory gets its own message.
+Output uses safe labelled lines, including wrapped text and escaped control characters.
+
+The ordinary AI choice applies before the client executes anything. The client and
+broker recognize only complete forms, using the same spelling, space and punctuation
+rules as local OS questions. An explicit provider or model selection still asks that
+provider. The kernel, device list and service snapshot are never supplied to it by
+these commands. Run the focused host cases with `sh tests/way-ask/run.sh local-commands`.
+
 ### Start-up ordering
 
 `wayllm-broker.service` owns `RuntimeDirectory=way-ask`. `way-ask.service` is
@@ -175,8 +202,7 @@ Native little-endian fixed-width fields, x86-64 layout, no pointers:
 
 Request header: 96 bytes. Empty provider/model selects the configured default. Zero tokens
 selects min(256, the **explicitly configured** ceiling); an absent ceiling refuses all
-HTTP provider work. Temperature is 0–256 inclusive. Flag 1 requests the 79-byte brief view;
-all other flags are refused. NUL in the prompt and excess lengths are errors. Deadline 0
+HTTP provider work. Temperature is 0–256 inclusive. Flag 1 requests the brief view. Flag 2 requests local command authorization for a recognized command with empty provider and model. Other flags are refused. NUL in the prompt and excess lengths are errors. Deadline 0
 chooses 27 seconds from admission; later deadlines are capped there. The CLI always
 stamps its request; the route preserves that stamp, so queue time consumes the same budget.
 A request already expired starts no provider work. Transport waits include a one-second
@@ -190,7 +216,7 @@ reply allowance, bounded by the old 30-second call limit.
 | answer | exactly text length, 0–1023 |
 
 Response header: 152 bytes. One entire response is delivered in the same shim call.
-Provenance 1 = deterministic mock; 2 = model/unvalidated; 3 = local OS fact (empty provider and model). Flag 1 means the brief view or
+Provenance 1 = deterministic mock; 2 = model/unvalidated; 3 = local OS fact (empty provider and model); 4 = local command acknowledgment (flag 2 only, one byte `1`, empty provider and model, no result data). Flag 1 means the brief view or
 mock bound cut the text. Errors have no answer, flags or provenance, and a fixed diagnostic
 chosen by the broker; upstream error bodies are never relayed. There are no response files,
 fetches or later calls that could escape the original deadline.

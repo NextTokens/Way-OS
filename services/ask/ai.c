@@ -3,6 +3,7 @@
  * Label/wait/wrap rules are retained; Unix argv and ioctl replace shell state.
  * Tabs and Unicode formatting controls are additionally shown as text. */
 #include "../broker/protocol.h"
+#include "../broker/questions.h"
 #include "action_route.h"
 #include "../compat/way_proc.h"
 #include <errno.h>
@@ -134,6 +135,8 @@ int main(int argc, char **argv)
         execl(client, client, "action", "service.restart", service, (char *)NULL);
         fputs("[AI ERROR] action client unavailable\n", stderr); return 1;
     }
+    enum way_local_command command = way_local_command(&q);
+    if (command != WAY_CMD_NONE) q.flags |= WAY_ASK_COMMAND_REQUEST;
     unsigned cols=columns();
     if (cols<strlen("[AI MODEL/UNVALIDATED] ")+13) {
         fputs("ai: this terminal is too narrow for an answer's label\n",stderr); return 1;
@@ -151,6 +154,21 @@ int main(int argc, char **argv)
             "no answer: the model was busy with other requests until this one's wait was nearly over - nothing was asked; try again" : r.error;
         snprintf(line,sizeof(line),"status=%d: %s",r.status,why);
         emit("AI ERROR",line,strlen(line),cols); return 1;
+    }
+    if (command != WAY_CMD_NONE) {
+        if (r.provenance != WAY_ASK_COMMAND_READY) {
+            fputs("[AI ERROR] local command acknowledgment unavailable\n", stdout); return 1;
+        }
+        const char *name = command == WAY_CMD_CPU ? "cpu" : command == WAY_CMD_DRIVES ? "drives" : "diagnose";
+        char deadline[32], width[16];
+        snprintf(deadline, sizeof(deadline), "%llu", (unsigned long long)q.deadline_ms);
+        snprintf(width, sizeof(width), "%u", cols);
+        fflush(stdout);
+        execl("/usr/local/lib/way/way-system-question", "way-system-question", name, deadline, width,
+              (q.flags & WAY_ASK_BRIEF) ? "brief" : "full", (char *)NULL);
+        fputs(errno == EACCES ? "[AI ERROR] local system command helper access denied\n" :
+              "[AI ERROR] local system command helper is unavailable\n", stdout);
+        return 1;
     }
     const char *label;
     switch (r.provenance) {

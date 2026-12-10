@@ -16,7 +16,7 @@ make -s -C services/auditlog OUT="$out/auditlog" KERNEL_SRC="$WL_KERNEL_SRC" >&2
 make -s -C services BACKEND=kernel KERNEL_SRC="$WL_KERNEL_SRC" OUT="$out/gate-kernel" >&2
 # The CLI itself is static and needs no provider transport library.
 cc -static -O2 -g -std=gnu11 -Wall -Wextra -Werror -o "$payload/bin/ai" \
- services/ask/ai.c services/broker/protocol.c services/compat/way_ipc.c services/compat/way_proc.c
+ services/ask/ai.c services/broker/protocol.c services/broker/questions.c services/compat/way_ipc.c services/compat/way_proc.c
 cp "$out/kernel/bin/way-agentic" "$payload/agentic/"
 cp "$out/auditlog/way-auditlog" "$payload/agentic/"
 cp services/auditlog/way-auditlog.service services/auditlog/way-auditlog.sysusers "$payload/agentic/"
@@ -33,9 +33,9 @@ cc -static -O2 -Wall -Wextra -Werror \
  -o "$payload/bin/agentic-pressure" tests/way-agentic/pressure.c
 # No-provider answer route requires no curl, so use a static protocol server fixture.
 cc -static -O2 -std=gnu11 -Wall -Wextra -Werror -o "$payload/bin/way-askd" \
- services/ask/ask.c services/broker/server.c services/broker/protocol.c services/compat/way_ipc.c services/compat/way_proc.c
+ services/ask/ask.c services/broker/server.c services/broker/protocol.c services/broker/questions.c services/compat/way_ipc.c services/compat/way_proc.c
 cc -static -O2 -std=gnu11 -Wall -Wextra -Werror -o "$payload/bin/no-provider-broker" \
- tests/way-agentic/no_provider.c services/broker/server.c services/broker/protocol.c services/compat/way_ipc.c services/compat/way_proc.c
+ tests/way-agentic/no_provider.c services/broker/server.c services/broker/protocol.c services/broker/questions.c services/compat/way_ipc.c services/compat/way_proc.c
 swtpm=${WL_SWTPM:-$(sh tools/toolroot-closure.sh --which swtpm)}
 sh tools/toolroot-closure.sh --tool "$swtpm" --into "$payload/swtpm" >&2
 cp tools/instance/payloads/way-agentic/*.sh "$payload/"

@@ -2,14 +2,14 @@
 # Included by services/broker/Makefile. The distribution development package is unpacked,
 # never installed on the host; the distribution supplies runtime libraries.
 ASK_ROOT := $(if $(WL_TOOLROOT),$(if $(filter /%,$(WL_TOOLROOT)),$(WL_TOOLROOT),$(abspath ../$(WL_TOOLROOT))),$(abspath ../local/toolroot-debian))
-ASK_OBJS := broker/protocol.o broker/server.o broker/provider_config.o \
+ASK_OBJS := broker/questions.o broker/protocol.o broker/server.o broker/provider_config.o \
             broker/provider_http_json.o broker/json_simple.o \
             broker/local_facts.o broker/broker.o ask/ask.o ask/ai.o
 ifeq ($(TEST_MOCK),1)
 ASK_OBJS += broker/provider_mock.o
 MOCK_OBJ := $(OUT)/obj/broker/provider_mock.o
 endif
-ASK_COMMON := $(OUT)/obj/broker/protocol.o $(OUT)/lib/libwaycompat.a
+ASK_COMMON := $(OUT)/obj/broker/questions.o $(OUT)/obj/broker/protocol.o $(OUT)/lib/libwaycompat.a
 ASK_SERVER := $(OUT)/obj/broker/server.o
 ASK_BINS := $(addprefix $(OUT)/bin/,wayllm-broker way-askd ai)
 all: $(ASK_BINS)

@@ -4,6 +4,7 @@
 #include "server.h"
 #include "provider.h"
 #include "local_facts.h"
+#include "questions.h"
 #include <curl/curl.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -50,6 +51,17 @@ static void invoke(const way_ask_request *q, way_ask_response *r, way_msg_t *msg
         }
         fprintf(stderr, "wayllm-broker: requester uid=%u proc=%llu\n", owner.uid, (unsigned long long)owner.proc);
         way_peer_close(&owner);
+    }
+    if (way_local_command(q) != WAY_CMD_NONE) {
+        if (!(q->flags & WAY_ASK_COMMAND_REQUEST)) {
+            way_ask_error(r, WAYLLM_ERR_BAD_REQUEST, "use the updated interactive ai client for local commands");
+        } else {
+            /* The client selects argv from its original prompt. This acknowledgment carries no command. */
+            r->provenance = WAY_ASK_COMMAND_READY;
+            r->text[0] = '1';
+            r->text_len = 1;
+        }
+        return;
     }
     if (way_ask_local_facts(q, r)) return;
     const char *name = q->provider[0] ? q->provider : default_provider;

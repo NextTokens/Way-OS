@@ -28,6 +28,35 @@ toolroot_sh "$WL/tools/toolroot-bin/rustc" --edition=2024 -D warnings --cfg way_
     "$root/image/ai_setup.rs" -o "$work/way-ai-setup-test"
 cc -std=gnu11 -O2 -Wall -Wextra -Werror -DWAY_AI_SETUP_TEST "$root/image/ai_setup_client.c" \
     -o "$work/way-ai-setup-client-test"
+if [ "$builds" = local-commands ]; then
+    make -C "$root/services" -f broker/Makefile way-ask "OUT_ROOT=$out" TEST_MOCK=0 SAN=0 EXTRA_CFLAGS=-Werror
+    install -D -m 755 "$root/image/guest/way-system-question" "$work/command-lib/way/way-system-question"
+    mkdir "$work/command-bin"
+    cat > "$work/command-bin/way-diagnose" <<'FIXTURE'
+#!/bin/sh
+[ "$#" = 1 ] && [ "$1" = way-w1-harmless ] || exit 2
+printf 'Diagnostic fixture, ordinary uid %s\n' "$(id -u)"
+FIXTURE
+    chmod 755 "$work/command-bin/way-diagnose"
+    cat > "$work/run-command-mode.sh" <<'FIXTURE'
+set -eu
+. "$WL/tools/toolroot-select.sh"
+toolroot_select && toolroot_python --site "$WL/tests/way-ask/modes.py" "$2/product/bin" \
+    "$1/way-ai-setup-test" "$1/commands-$3" "$3"
+FIXTURE
+    for mapping in current-user root-user; do
+        WL="$root" unshare --user "--map-$mapping" --keep-caps --mount --propagation private sh -c '
+            set -eu
+            mount --bind "$1/command-lib" /usr/local/lib
+            mount --bind "$1/command-bin" /usr/local/bin
+            mode=--local-commands
+            [ "$(id -u)" != 0 ] || mode=--local-commands-optout
+            exec setpriv --inh-caps=-all --ambient-caps=-all --bounding-set=-all \
+                sh "$1/run-command-mode.sh" "$1" "$2" "$mode"
+        ' sh "$work" "$out"
+    done
+    exit
+fi
 if [ "$builds" = local-facts ]; then
     make -C "$root/services" -f broker/Makefile way-ask "OUT_ROOT=$out" TEST_MOCK=0 SAN=0 EXTRA_CFLAGS=-Werror
     toolroot_python --site "$root/tests/way-ask/modes.py" "$out/product/bin" \

@@ -5,6 +5,9 @@ After BIN SETUP WORK, pass --local-facts for focused ordinary-user coverage.
 Run --local-facts-fixture under unshare --user --map-root-user --mount --propagation private.
 """
 import http.server
+import contextlib
+import io
+import runpy
 import errno
 import json
 import os
@@ -373,6 +376,113 @@ def fixture_facts():
     stop(b)
 
 
+def command_checks():
+    helper = Path('/usr/local/lib/way/way-system-question')
+    functions = runpy.run_path(str(helper))
+    check(os.geteuid() != 0 and
+          'CapEff:\t0000000000000000' in Path('/proc/self/status').read_text(),
+          'real local tools run under an ordinary user without ambient or effective privileges')
+    start('way-askd', [])
+    b = broker()
+    cpu = ai('Show', 'CPU', 'usage')
+    check(cpu.returncode == 0 and b'Command: /usr/bin/vmstat -n -w -y 1 1' in cpu.stdout and
+          b'CPU executing:' in cpu.stdout and b'I/O wait' in cpu.stdout, 'terminal samples real interval CPU')
+    mounts = ai('--', 'Which drives are mounted?')
+    check(mounts.returncode == 0 and b'Command: /usr/bin/lsblk' in mounts.stdout and
+          (b'Mounted block devices:' in mounts.stdout or b'No mounted block devices' in mounts.stdout),
+          'desktop argv reaches actual block-device tool in the caller mount namespace')
+    diagnosed = ai('diagnose way-w1-harmless')
+    check(diagnosed.returncode == 0 and
+          b'[AI LOCAL COMMAND] Command: /usr/local/bin/way-diagnose way-w1-harmless' in diagnosed.stdout and
+          f'ordinary uid {os.getuid()}'.encode() in diagnosed.stdout,
+          'diagnostic bridge uses only the fixed service and inherits caller identity')
+    timed = ai('--timeout-ms', '350', 'show CPU usage')
+    check(timed.returncode == 1 and b'[AI ERROR] Local command timed out' in timed.stdout,
+          'an incomplete CPU interval reports timeout')
+    check(ai('show CPU usage and reboot').returncode == 3 and
+          ai('--provider', 'primary', 'show CPU usage').returncode == 3,
+          'extra prose and explicit provider retain the existing question route')
+    check(not requests, 'unconfigured local execution sends zero provider requests')
+    stop(b)
+    setup('set', f'https://localhost:{server.server_port}/answer', 'test-model', token)
+    b = broker()
+    check(ai(' How  busy is my CPU ??').returncode == 0 and not requests,
+          'configured default provider receives none of the local question or observed output')
+    check(ai('--model', 'test-model', 'show CPU usage').returncode == 0 and len(requests) == 1,
+          'explicit model selection retains the existing provider behavior')
+    stop(b)
+
+    # Pure, deterministic data fixtures avoid printing the tester's own mount names.
+    cpu_lines, drive_lines = functions['cpu_lines'], functions['drive_lines']
+    header = b'procs --cpu--\nid wa st us sy\n'
+    check('CPU executing: 0%' in cpu_lines(header + b'99 1 0 0 0')[0] and
+          'CPU executing: 84%' in cpu_lines(header + b'10 4 2 78 6')[0],
+          'busy interval spike excludes I/O wait and stolen time')
+    try:
+        cpu_lines(header + b'99 1 0 0 0\n10 4 2 78 6')
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('expected exactly the interval row, never a first-since-boot sample')
+    check('No mounted block devices' in drive_lines(b'{"blockdevices":[]}', False)[0],
+          'empty block-device inventory is distinct from command failure')
+    block = {'path': '/dev/example', 'mountpoints': ['/space one', '/données', '/line\nbreak', '[SWAP]']}
+    rows = drive_lines(json.dumps({'blockdevices':[block]}).encode(), False)
+    check(len(rows) == 4 and '3 mount location(s)' in rows[0] and '"/space one"' in rows[1] and
+          'données' in rows[2] and r'\n' in rows[3] and all('\n' not in r for r in rows),
+          'each mount location is preserved, including spaces and UTF-8; no swap or forged row')
+    brief = drive_lines(json.dumps({'blockdevices':[block]}).encode(), True)
+    check(brief[-1].startswith('Showing 1 of 3'), 'brief mode counts every omitted complete location')
+    block['mountpoints'] = ['/vol/' + str(i) for i in range(35)]
+    full = drive_lines(json.dumps({'blockdevices':[block]}).encode(), False)
+    check(full[-1].startswith('Showing 32 of 35'), 'full output counts complete retained and omitted rows')
+    sink = io.StringIO()
+    with contextlib.redirect_stdout(sink):
+        functions['emit']('LOCAL COMMAND', 'safe\u202evalue ' * 9, 41)
+    check(all(line.startswith('[AI LOCAL COMMAND] ') for line in sink.getvalue().splitlines()) and
+          '\u202e' not in sink.getvalue() and r'\u202e' in sink.getvalue(),
+          'all display wraps retain local provenance and direction controls are escaped')
+    deadline = lambda: int(time.clock_gettime(time.CLOCK_BOOTTIME) * 1000) + 2000
+    unavailable = functions['Unavailable']
+    for argv, reason in [(('/does-not-exist-way-command',), 'unavailable'), ((str(WORK),), 'Permission denied')]:
+        try:
+            functions['capture'](argv, deadline())
+        except unavailable as error:
+            check(reason in str(error), 'missing executable and denied execution are explicit')
+        else:
+            raise AssertionError('expected command start error')
+    for message, category in [('Permission denied', 'access denied'), ('unknown column', 'does not support')]:
+        try:
+            functions['capture'](('/usr/bin/python3', '-c', 'import sys; print(sys.argv[1], file=sys.stderr)',
+                                  message), deadline())
+        except unavailable as error:
+            check(category in str(error), 'private stderr is classified without exposing its contents')
+        else:
+            raise AssertionError('expected a fixed local diagnostic')
+    try:
+        functions['capture'](('/usr/bin/python3', '-c', 'print("x"*600000)'), deadline())
+    except unavailable as error:
+        check('capture limit' in str(error), 'oversize output is incomplete, never silently accepted')
+    else:
+        raise AssertionError('expected capture bound')
+
+
+def command_optout():
+    record = WORK / 'command-owner-setup'
+    record.touch(mode=0o600)
+    check(os.geteuid() == 0 and record.stat().st_uid == 0, 'setup record belongs to mapped owner')
+    start('way-askd', [])
+    record.write_text('recorded=1\nai=enabled\nagents=disabled\n')
+    b = broker('--setup-file', str(record))
+    check(ai('show CPU usage').returncode == 0, 'same trusted record initially allows a local command')
+    record.write_text('recorded=1\nai=disabled\nagents=disabled\n')
+    for prompt in ('show CPU usage', 'show mounted drives', 'diagnose way-w1-harmless'):
+        result = ai(prompt)
+        check(result.returncode == 1 and b'status=-11: AI is off' in result.stdout and
+              b'[AI LOCAL COMMAND]' not in result.stdout and not requests, 'owner opts out before local execution')
+    stop(b)
+
+
 def active_key():
     config = (install / 'etc/wayllm/providers.d/primary.conf').read_text()
     name = next(line.removeprefix('key_name = ') for line in config.splitlines()
@@ -394,6 +504,14 @@ def check_key_file_boundaries(key_file):
 
 
 try:
+    if sys.argv[4:] == ['--local-commands']:
+        command_checks()
+        print(f'PASS interactive local commands: {checks} checks')
+        sys.exit(0)
+    if sys.argv[4:] == ['--local-commands-optout']:
+        command_optout()
+        print(f'PASS local command opt-out: {checks} checks')
+        sys.exit(0)
     if sys.argv[4:] == ['--local-facts-fixture']:
         fixture_facts()
         print(f'PASS mapped-user source and setup fixtures: {checks} checks')

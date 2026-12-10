@@ -1,0 +1,200 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Interactive user's fixed, read-only system commands. No prompt, provider or shell."""
+import json
+import os
+import selectors
+import shlex
+import signal
+import subprocess
+import sys
+import time
+import unicodedata
+
+COMMANDS = {
+    'cpu': ('/usr/bin/vmstat', '-n', '-w', '-y', '1', '1'),
+    'drives': ('/usr/bin/lsblk', '--list', '--json', '--output', 'PATH,MOUNTPOINTS',
+               '--filter', 'MOUNTPOINTS'),
+    'diagnose': ('/usr/local/bin/way-diagnose', 'way-w1-harmless'),
+}
+MAX_CAPTURE = 512 * 1024
+MAX_ROWS = 32
+MAX_DISPLAY_BYTES = 16 * 1024
+
+
+class Unavailable(Exception):
+    """A fixed diagnostic suitable for the caller."""
+
+
+def remaining(deadline):
+    return deadline / 1000 - time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+def capture(argv, deadline):
+    if remaining(deadline) <= 0:
+        raise Unavailable('Local command timed out before it could start.')
+    try:
+        process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, close_fds=True, start_new_session=True,
+                                   cwd='/', env={'LC_ALL': 'C.UTF-8', 'PATH': '/usr/bin:/bin'})
+    except FileNotFoundError:
+        raise Unavailable('Local command is unavailable on this installation.') from None
+    except PermissionError:
+        raise Unavailable('Permission denied while starting the local command.') from None
+    except OSError:
+        raise Unavailable('Could not start the local command.') from None
+    data, errors = bytearray(), bytearray()
+    try:
+        with process.stdout, process.stderr, selectors.DefaultSelector() as ready:
+            ready.register(process.stdout, selectors.EVENT_READ, (data, MAX_CAPTURE))
+            ready.register(process.stderr, selectors.EVENT_READ, (errors, 4096))
+            while ready.get_map():
+                wait = remaining(deadline)
+                events = ready.select(max(0, wait))
+                if wait <= 0 or not events:
+                    raise Unavailable('Local command timed out.')
+                for key, _ in events:
+                    target, limit = key.data
+                    chunk = os.read(key.fd, min(32768, limit + 1 - len(target)))
+                    if not chunk:
+                        ready.unregister(key.fd)
+                        continue
+                    target.extend(chunk)
+                    if len(target) > limit:
+                        raise Unavailable('Local command output exceeded the capture limit. The result is incomplete.')
+        status = process.wait(timeout=max(0, remaining(deadline)))
+    except subprocess.TimeoutExpired:
+        raise Unavailable('Local command timed out.') from None
+    finally:
+        if process.returncode is None:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+    # Classify standard diagnostics but never display arbitrary tool stderr or paths from it.
+    diagnostic = errors.lower()
+    if b'permission denied' in diagnostic or b'operation not permitted' in diagnostic:
+        raise Unavailable('Local command access denied; the observation is incomplete.')
+    if any(word in diagnostic for word in (b'unrecognized option', b'unknown column', b'not supported')):
+        raise Unavailable('Installed tool does not support the required observation.')
+    if diagnostic.strip():
+        raise Unavailable('Local command reported a diagnostic; the observation is incomplete.')
+    return status, data
+
+
+def emit(label, text, cols):
+    prefix = f'[AI {label}] '
+    room = cols - 1 - len(prefix)
+    pieces, width = [], 0
+    for ch in text:
+        value = ord(ch)
+        if unicodedata.category(ch) in {'Cc', 'Cf', 'Cs', 'Zl', 'Zp'}:
+            unit = (f'\\x{value:02x}' if value < 256 else
+                    f'\\u{value:04x}' if value <= 0xffff else f'\\U{value:08x}')
+            cells = len(unit)
+        else:
+            unit, cells = ch, 1 if ch.isascii() else 2
+        if width and width + cells > room:
+            print(prefix + ''.join(pieces))
+            pieces, width = [], 0
+        pieces.append(unit)
+        width += cells
+    print(prefix + ''.join(pieces))
+
+
+def cpu_lines(data):
+    # -y suppresses vmstat's since-boot first row. Expect one interval row and its headers.
+    rows = data.decode('ascii').strip().splitlines()
+    if len(rows) != 3:
+        raise ValueError
+    fields, values = rows[1].split(), rows[2].split()
+    if len(fields) != len(values) or any(fields.count(name) != 1 for name in ('id', 'wa', 'st')):
+        raise ValueError
+    idle, wait, steal = (int(values[fields.index(name)]) for name in ('id', 'wa', 'st'))
+    if any(n < 0 or n > 100 for n in (idle, wait, steal)) or idle + wait + steal > 101:
+        raise ValueError
+    # vmstat rounds its percentages individually; three rounded idle categories may total 101.
+    busy = max(0, 100 - idle - wait - steal)
+    return [f'CPU executing: {busy}% across CPUs over one second.',
+            f'Idle {idle}%, I/O wait {wait}%, stolen {steal}%. These are excluded from executing time.']
+
+
+def drive_lines(data, brief):
+    devices = json.loads(data)['blockdevices']
+    if not isinstance(devices, list):
+        raise ValueError
+    result = []
+    total = size = 0
+    for device in devices:
+        if not isinstance(device, dict):
+            raise ValueError
+        path, mounts = device['path'], device['mountpoints']
+        if not isinstance(path, str) or not path.startswith('/dev/') or not isinstance(mounts, list):
+            raise ValueError
+        for target in mounts:
+            if target is None or target == '[SWAP]':
+                continue
+            if not isinstance(target, str) or not target.startswith('/'):
+                raise ValueError
+            total += 1
+            # Quote each field so a real newline in a name cannot create another command-output row.
+            row = f'{json.dumps(path, ensure_ascii=False)} mounted at {json.dumps(target, ensure_ascii=False)}'
+            length = len(row.encode('utf-8'))
+            if len(result) < (1 if brief else MAX_ROWS) and size + length <= MAX_DISPLAY_BYTES:
+                result.append(row)
+                size += length
+    if not total:
+        return ['No mounted block devices are visible in this mount namespace.']
+    shown = len(result)
+    result.insert(0, f'Mounted block devices: {total} mount location(s) visible.')
+    if total > shown:
+        result.append(f'Showing {shown} of {total} mount locations; {total - shown} omitted by the display limit.')
+    return result
+
+
+def main(args):
+    if len(args) != 4 or args[0] not in COMMANDS or args[3] not in ('brief', 'full'):
+        return 2
+    try:
+        deadline, cols = int(args[1]), int(args[2])
+    except ValueError:
+        return 2
+    if not 36 <= cols <= 65535 or deadline <= 0:
+        return 2
+    name = args[0]
+    argv = COMMANDS[name]
+    # Even direct manual invocation of this helper has a bounded execution time.
+    deadline = min(deadline, int(time.clock_gettime(time.CLOCK_BOOTTIME) * 1000) + 6500)
+    sys.stdout.reconfigure(encoding='utf-8', errors='strict')
+    emit('LOCAL COMMAND', 'Command: ' + shlex.join(argv), cols)
+    sys.stdout.flush()
+    try:
+        status, data = capture(argv, deadline)
+        if name == 'diagnose' and status in (0, 1):
+            lines = data.decode('utf-8').split('\n')
+            if lines and not lines[-1]:
+                lines.pop()
+            if not lines or len(lines) > 32 or len(data) > 4096:
+                raise ValueError
+        elif status:
+            raise Unavailable(f'Local command exited {status}; data unavailable. Check tool support and access.')
+        elif name == 'cpu':
+            lines = cpu_lines(data)
+        else:
+            lines = drive_lines(data, args[3] == 'brief')
+    except Unavailable as error:
+        emit('ERROR', str(error), cols)
+        return 1
+    except (KeyError, TypeError, ValueError, OSError, RecursionError):
+        emit('ERROR', 'Local command returned unreadable or unsupported data.', cols)
+        return 1
+    for line in lines:
+        emit('LOCAL COMMAND', line, cols)
+    if status:
+        emit('ERROR', 'The service diagnosis could not establish a current snapshot.', cols)
+    return int(status != 0)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main(sys.argv[1:]))

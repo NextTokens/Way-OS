@@ -139,50 +139,42 @@ preferences screen for changing those first-boot choices.
 
 ## Work on a task in Terminal
 
-On a build with terminal assistance, choose a folder you own, such as a project
-inside Documents. Open a terminal there using the file manager's **Open in
-Terminal** option if available, or use `cd` in an existing terminal. Run
-`ai --assist` and describe your goal in your own words. From Ask Way,
-**Ctrl+Enter** or **Work on this in Terminal** opens a terminal with the entered
-goal. Keep the terminal in the foreground and check the working folder shown.
+Start in a folder you own, such as a project inside Documents. Open a terminal in
+that folder and run `ai --assist`, or type a goal in Ask Way and press
+**Ctrl+Enter**. The terminal shows the working folder. For a first task, ask
+“Which kernel is running?” The model can propose a measurement when your provider
+is configured and reachable. Its explanation is a suggestion. The command's
+output shows what the guest actually reported.
 
-For example, ask “Which operating system and kernel are running here?” The
-model may propose a command. Check that it reads the information you asked
-for and that the displayed output supports the answer. Without a configured,
-reachable provider, the assistant has no model proposal to run.
+1. **Choose what to send.** At **Send this request? [y/N]**, press **Enter** to
+   keep it local or type `y` to send. Choose `details` to see the full submission
+   or `evidence` to attach selected output. `always` remembers permission for
+   typed requests only. Sharing a clarification or observation takes fresh
+   consent. Use `sharing` or `ai --assist --sharing ask` to reset the preference.
+2. **Read the commands and their scope.** Ordinary-account commands can change
+   your files and use your network. In the default `together` mode, one `y`
+   approves the displayed plan of up to three commands. Choose `each` to review
+   commands individually or `edit` to change one before approving it. At the
+   execution prompt, press **Enter** to decline. A failure or a resource limit
+   can leave earlier changes in place. A command has a 30-second time limit. Use `status` to see what ran.
+3. **Choose read-only inspection when that fits.** Use `folder` to select a
+   bounded folder you own and `delegate` to request an inspection. Commands see
+   an isolated snapshot and have private scratch space with no network. Choose a
+   subdirectory if the terminal opened in your home. Check the scope displayed
+   immediately before approving. A retry after a cancellation or clarification
+   keeps the same inspection scope.
+4. **Check the outcome.** At `verify`, choose `target` to enter the exact whole
+   output line you expect before requesting a measurement from the model. That
+   target stays local. Alternatively, let the model propose both a check and
+   the expected line. A match establishes only that the proposed command printed
+   that line. Inspect the command and its evidence before drawing a conclusion.
+   Type `run` to use the isolated view or `run live` to use ordinary-account
+   access. Press **Enter** to skip the check.
 
-**Send this request? [y/N]** asks whether to send the typed request. Press
-**Enter** or type `n` to keep it local; `y` sends it. Type `details` to inspect
-the actual submission or `evidence` to select specific local output. Type
-`always` to remember permission for typed requests only. Selected evidence
-and clarification still require a separate send decision. Change the choice
-with `sharing` in the session or `ai --assist --sharing ask` in a terminal.
-
-The default `together` mode shows the working folder and at most three commands.
-Answer **Run this command?** or **Run these N commands?** with `y` to approve
-that exact plan. Press **Enter** to decline. An ordinary-account command can
-access your files and network. The first failure stops the group; earlier
-changes may already have happened. Type `each` for individual review and
-`edit` to change a step before approving it. The `mode` menu or
-`ai --assist --mode each` saves the review preference. Each new plan still
-needs approval. Use `delegate` for an isolated read-only inspection. Press
-**Ctrl+C** to leave a session.
-
-Isolated inspection refuses your entire home directory and system directories.
-If the desktop opened the session in your home, you can still use ordinary
-guided commands or an approved ordinary batch there. To inspect just one
-folder, type `folder` at **Next task** and enter the path. The previous
-command and output are cleared from the evidence choices. Check the new
-folder before drawing conclusions from earlier results.
-
-Before each proposed shell command runs, the runner checks the owner's AI
-and agent-automation choices. Use `status` to see what ran and `verify` to
-check an outcome. For a proposed check, `run` inspects an isolated snapshot
-and `run live` uses your
-ordinary account. A matching output line confirms only that observation.
-After an interruption, `ai --assist --receipts` lists session IDs and
-`ai --assist --resume ID` shows recorded step outcomes. A pending entry can
-mean a command already changed something. Choose a fresh check before retrying.
+`mode` or `ai --assist --mode each` saves the command-review preference.
+**Ctrl+C** leaves the session. After an interruption, `ai --assist --receipts`
+lists session IDs. `ai --assist --resume ID` displays step outcomes. A pending
+step may already have changed something. Choose a fresh check before retrying.
 [What is shared and recorded](PRIVACY.md#interactive-terminal-sessions)
 
 ## Check the audit chain and its limits

@@ -75,10 +75,17 @@ gets a read-only snapshot of the selected folder and private temporary space,
 with no network. A manual shell takes input directly from you. The assistant
 does not capture that shell's input or output.
 
+When you supply an expected output line through `verify` → `target`, the
+expected line stays in the terminal session. The provider is asked to propose
+a measurement. Share any observed output only if you choose to attach it.
+A provider-suggested check can also supply its own expected line. The session
+identifies which source supplied the expectation.
+
 Your private `way-assist` directory under `$XDG_STATE_HOME` (normally
 `~/.local/state`) holds the saved review choice and recovery receipts.
 The review and sharing preferences record `each` or `together` and `ask` or `requests` respectively. A session ID groups each
-step's start time, command hash and exit status when available. Goal text,
+step's start time, command hash, `ordinary` or `delegated` scope, and exit status
+when available. Version 1 receipts remain readable and omit the scope. Goal text,
 command text and output stay out of these receipts. Separately, terminal
 scrollback and shell history can retain text. A goal passed on the command
 line, including by Ask Way, can also be visible to a process observer.

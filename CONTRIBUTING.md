@@ -93,10 +93,19 @@ responses, real command output and a human's report. For a claimed system fact r
 model-selected tool ran and compare its output with an independent measurement of that guest.
 An unavailable measurement stays unknown. A passing fixture establishes only the behavior it
 exercised. When an acceptance claim fails its stated requirement, keep its failed verdict and
-record a later correction against the new build. For an installed synthetic file task run
-`python3 -B tests/way-assist/check_trace.py CASE TRACE [TRACE ...]` on the preserved evidence.
-It compares the provider request and reply with the displayed plan, executed steps and
-observed files. Keep raw prompts and terminal transcripts private.
+record a later correction against the new build. For an installed synthetic test with complete evidence, run
+`python3 -B tests/way-assist/check_trace.py --require-complete CASE TRACE [TRACE ...]`.
+Use `--require-live` when claiming a fresh provider run. Capture the approved input and
+displayed execution scope, runner receipts, independent before/after file inventory and
+provider evidence. For a read-only task, the case also needs an independently expected
+output line. Record whether the expected result came from the user, a separate test oracle
+or the model that proposed the check. Keep private prompts and transcripts out of public
+records.
+
+The checker reads saved evidence from a trusted test operator. It verifies recorded
+agreement and reports incomplete historical evidence. A fresh provider claim also needs a
+matching provider record. These records alone cannot authenticate an external provider or
+establish success on other tasks.
 
 ## The gates a change must pass
 

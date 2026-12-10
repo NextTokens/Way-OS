@@ -22,7 +22,7 @@ check does not establish the integrity of ordinary files. [Audit evidence and it
 The updated source answers the supported OS and kernel questions from the guest’s
 OS identification file and running kernel, with `[AI LOCAL FACT]` on each line.
 The real CLI and broker returned both values without a configured provider in
-host tests. The Ask Way interface now names the sample restart command and its
+host tests. The earlier Ask Way update named the sample restart command and its
 approval requirement. The consent button turns green after its delay and, when
 required, an exact typed confirmation. Private GTK tests covered empty, partial,
 matching and edited entries. The owner’s earlier live-provider test predates
@@ -57,8 +57,10 @@ command and its observations. [Try the commands](preview-guide.md#ask-configure-
 A broader journal question like “Why was my action blocked?” would need a
 user-visible decision and reason. Mark coverage gaps and treat log text as
 evidence. Keep logs local unless the user chooses specific data to share.
-General model-driven routing still needs tests for ambiguous and unsupported
-requests. The supported first commands use deterministic phrase matching.
+The supported first commands use deterministic phrase matching. The interactive
+terminal below uses a model to propose commands that the user can inspect.
+Reference-checked routing into the OS's registered privileged actions remains
+a separate release goal.
 
 Three offline KVM boots checked the first implementation on an engineering
 image (SHA-256 `6e18f51b106393e0d62a43d5c2eda50fc01126f42beffdc3b7d8097b1e5e189b`).
@@ -89,11 +91,69 @@ Check the resulting mount and options before reporting success.
 
 Later, requests such as “Deploy this service in a container” or “Upgrade this
 system” need a plan with named inputs, versions, dependencies, required rights
-and irreversible steps. Execute only the approved steps through registered
-operations. A changed plan needs fresh consent. Never run arbitrary generated
-shell text. On failure, stop dependent work, record each observed outcome and
+and irreversible steps. Privileged changes need registered operations with
+explicit authority for each step. A changed plan needs fresh consent. On
+failure, stop dependent work, record each observed outcome and
 recheck uncertain steps before any retry. Offer undo only for changes that can
 still be reversed. Report partial upgrades and steps that need human recovery.
+
+#### Interactive terminal assistance
+
+With `ai --assist`, describe a goal in your own words. The configured model
+can propose commands or ask for clarification. Each request previews the exact
+prompt, including any observation you choose to share. Review, edit or decline
+each command, or take over in your own terminal. To hand over part of a task,
+choose one of two scopes.
+
+- **Inspect a folder.** Approve up to three exact commands for one subgoal.
+  Each gets a fresh read-only snapshot of the selected folder, private scratch
+  space and no network access.
+- **Change ordinary user files.** Approve each command in advance, review the
+  final list and explicitly start it. An edit clears the approvals. A failure
+  or interruption stops later steps. Earlier changes can persist.
+
+The runner rechecks the owner's AI and automation choices before each command.
+Recovery receipts record command hashes and exit status. After a crash, an
+unfinished step can already have changed a file. You can ask for a fresh
+verification and inspect the result before deciding whether to retry.
+[How to use the terminal](preview-guide.md#work-on-a-task-in-terminal) · [Privacy](PRIVACY.md#interactive-terminal-sessions)
+
+An independent reviewer chose two tasks after the engineering image was
+frozen (SHA-256 `b8149db187100d52f6e53c395f4f65685e15fe354b75bc4a3e2df82ec634ce58`).
+The enabled VM diagnosed a sample backup log and copied and edited a test
+configuration. File checks matched the expected contents. Extra comparison
+commands proposed by the model returned exit 1. The assistant stopped and
+returned control. A separately approved read-only check found the expected
+configuration line. Another run approved just the copy and left the edit for
+later. Editing a batch reset its approvals. When the second step failed, the
+first copy remained. The reviewer also exercised guided editing and declining,
+returned from a manual shell, and opened the exact entered goal from GNOME
+with **Ctrl+Enter**. Five local receipts recorded the runs.
+
+The installed broker sent six approved prompts (five distinct) to a local
+HTTPS test endpoint. It replayed model replies generated for the frozen
+prompts. On a separate first boot with AI and automation disabled, the
+proposal was refused and the requested test file was never created. Both guests shut down cleanly and
+passed their complete stopped-kernel-journal checks. These observations apply
+to this engineering image.
+
+A subsequent engineering image (SHA-256
+`4a67e789a4e70eef6a904a6b59a275429adeeaa8078a93487233084d8ede5aa3`)
+passed five independently selected tasks, including the two above and a
+service-restart count chosen after the final source freeze. The original
+files used for inspection kept their exact bytes. The files the reviewer
+authorized the assistant to change matched the expected contents. Two
+separate checks confirmed specific outcomes. GNOME passed the entered goal
+with **Ctrl+Enter**, and eight private receipts recorded the terminal work.
+Both the enabled and opted-out guests powered off cleanly, returned exit 0
+from the audit check and passed the complete stopped-kernel-journal checks.
+
+The repeatable task runs replayed model responses at a test endpoint. In a
+separate live test, the installed broker sent one confirmed synthetic prompt
+over HTTPS to an external model through a private test relay. A proposal
+appeared in the terminal in about eight seconds. The reviewer declined it,
+so the proposed command did not run. Outcome checks remain necessary for
+each new task.
 
 #### Where AI can help inside WayOS and the kernel
 

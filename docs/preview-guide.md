@@ -68,11 +68,13 @@ replacement password.
 
 ## Ask, configure, and approve
 
-After login, open Ask Way with **Super+/**. The updated desktop hint says
-“restart way-w1-harmless asks for approval · Esc closes.” The earlier preview based on
-`50f625ce` says “Answers only.” Both versions recognize the exact sample restart
-request from the bar. If a consent card appears while you are testing a question,
-select **DENY** and record it.
+After login, open Ask Way with **Super+/**. On builds with terminal assistance,
+the hint says “Enter asks · Ctrl+Enter opens Terminal · Esc closes.” The preceding
+version named the sample restart command, and the preview based on `50f625ce`
+said “Answers only.” On all three, entering the exact sample restart command
+and pressing **Enter** requests a trusted consent card. If one appears during
+a question test, select **DENY** and record it. For a task you want to work
+through in a terminal, use the [terminal assistant](#work-on-a-task-in-terminal).
 Type `What can this preview do?` and press **Enter**. **Escape** closes the
 bar. To ask the same question in a terminal, run `ai 'What can this preview do?'`.
 If you enabled AI questions at first boot and have no provider configured,
@@ -161,6 +163,45 @@ Approval allows one restart. Denial or expiry leaves the service unchanged.
 The card and gate record their decision and outcome. If you disabled agents
 at first boot, the action is refused instead. The preview includes no later
 preferences screen for changing those first-boot choices.
+
+## Work on a task in Terminal
+
+On a build with terminal assistance, choose a folder you own, such as a project
+inside Documents. Open a terminal there using the file manager's **Open in
+Terminal** option if available, or use `cd` in an existing terminal. Run
+`ai --assist` and describe your goal in your own words. From Ask Way,
+**Ctrl+Enter** or **Work on this in Terminal** opens a terminal with the entered
+goal. Review the prompts in that foreground terminal. Piped input and
+redirected output are refused for interactive approvals. Check the starting
+directory shown. Getting a model proposal requires AI enabled and a
+configured provider.
+Review the displayed prompt, including any observation you chose to share.
+At the evidence prompt, `lines` selects particular output and `step` includes
+the last command and its recorded outcome, with an option to add selected lines.
+Press **Enter** to omit evidence. Type lowercase `send` to submit the displayed
+prompt or press **Enter** to keep it local.
+
+| Your choice | What happens |
+|---|---|
+| `plan` | Review each exact shell command before it runs as your ordinary account. Choose `run`, `edit`, `decline` or `manual`. A manual shell returns to the assistant when you type `exit`. |
+| `approve-plan` | Approve each command separately with `approve N`. Check the final sequence and type `start group N` with the displayed group number. Editing clears all previous approvals. Commands can change your files and use your network access. A failure stops the remaining steps. Earlier changes can persist. |
+| `delegate` | Review up to three commands for one subgoal. Type `run group N` to start. Each command gets a fresh read-only snapshot of your starting folder, private temporary space and no network. Hidden entries and symlinks are skipped. An unsupported folder or unavailable isolation stops the inspection. |
+
+Isolated inspection refuses your entire home directory and system directories.
+If the desktop opened the session in your home, you can still use ordinary
+guided commands or an approved ordinary batch there. To inspect just one
+folder, type `folder` at “What next?” and enter the path. The previous
+command and output are cleared from the evidence choices. Check the new
+folder before drawing conclusions from earlier results.
+
+The runner checks the owner's AI and agent-automation choices before each
+command. Use `status` to see what ran and `verify` to check an outcome. For a
+proposed check, `run` inspects an isolated snapshot and `run live` uses your
+ordinary account. A matching output line confirms only that observation.
+After an interruption, `ai --assist --receipts` lists session IDs and
+`ai --assist --resume ID` shows recorded step outcomes. A pending entry can
+mean a command already changed something. Choose a fresh check before retrying.
+[What is shared and recorded](PRIVACY.md#interactive-terminal-sessions)
 
 ## Check the audit chain and its limits
 

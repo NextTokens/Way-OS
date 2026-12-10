@@ -60,6 +60,34 @@ phrase is stored per user under `/etc/way-prompt/indicators/` with restricted
 ownership and permissions. Both remain on the VM disk and are within reach
 of guest root or someone who controls the disk.
 
+## Interactive terminal sessions
+
+On builds with terminal assistance, `ai --assist` previews the exact question
+for its configured model before each proposal or model-suggested check. The
+preview includes the instructions, goal, subgoal, mode and any clarification.
+You can add your own observation, select particular output lines, or choose
+`step` to include the last command and its recorded outcome. With `step`, you
+can also select lines to include. Commands and output can contain filenames
+or private text. Choosing a working folder keeps its path local unless you
+include it in the goal or the evidence you share. Review the resulting prompt
+and type lowercase `send` to share it. The broker also supplies
+the usual model settings and authorization header described above.
+
+Command approval is separate from provider sharing. Commands approved for
+your ordinary account can access its files and network. Delegated inspection
+gets a read-only snapshot of the selected folder and private temporary space,
+with no network. A manual shell takes input directly from you. The assistant
+does not capture that shell's input or output.
+
+Recovery receipts live in your private `way-assist` directory under
+`$XDG_STATE_HOME` (normally `~/.local/state`). A session ID groups each
+step's start time, command hash and exit status when available. Goal text,
+command text and output stay out of these receipts. Separately, terminal
+scrollback and shell history can retain text. A goal passed on the command
+line, including by Ask Way, can also be visible to a process observer.
+Run `ai --assist` and enter your goal at its prompt to leave it out of the
+initial command line. [Terminal controls](preview-guide.md#work-on-a-task-in-terminal)
+
 ## A consent decision
 
 For the exact local command `ai restart way-w1-harmless`, `ai` selects the

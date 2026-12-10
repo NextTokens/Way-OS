@@ -20,7 +20,7 @@ Can you tell when WayOS is answering a question, when it is asking for permissio
 
 Use the sample service supplied for this test. Before and after each row, run `systemctl show --property=InvocationID --value way-w1-harmless.service` in the guest. A different value means the service started a new run. Start each row with a fresh `ai restart way-w1-harmless` request from the guest terminal. Check that the trusted card shows your phrase and names the requested service. After the card closes, run `echo $?` in the requesting terminal **before** running anything else.
 
-**Check the Ask Way hint.** The updated bar says “restart way-w1-harmless asks for approval · Esc closes.” The earlier preview based on `50f625ce` says “Answers only,” although it also recognizes `restart way-w1-harmless`. After setting your phrase, enter that exact command once in the bar. Select **DENY** on the trusted card and check that the service kept the same ID. Record the hint and any unexpected request you saw when asking a question.
+**Check the Ask Way hint.** The bar with terminal assistance says “Enter asks · Ctrl+Enter opens Terminal · Esc closes.” Its predecessor named the sample restart, and the preview based on `50f625ce` said “Answers only.” After setting your phrase, type `restart way-w1-harmless` in the bar and press **Enter**. Select **DENY** on the trusted card and check that the service kept the same ID. Record the hint and any unexpected request you saw when asking a question. [Terminal assistance](preview-guide.md#work-on-a-task-in-terminal)
 
 | Done | Your decision | Expected result |
 | --- | --- | --- |

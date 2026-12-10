@@ -175,7 +175,7 @@ MODAL_DIALOG = re.compile(_WORD % rb'ModalDialog')
 # confined to its source-list line, whose digest changes with each build.
 PRODUCT_MARKERS = {
     'usr/share/gnome-shell/extensions/way-desktop@waylinux/extension.js':
-        ('AI MOCK UI provenance styling', '5302462f5b8a5fd2be6bee7b66a8d7e4a38ef1d7af410fb55eef7c18014a4bf3',
+        ('AI MOCK UI provenance styling', '718c3c3c4d0252216204260e61d00d6ecc875cac1d86cb7c3569547955bb05e5',
          (b'AI MOCK',)),
     'usr/share/mime/magic':
         ('MIME database PEM signature text', 'e748a2a8516f1ef90fe17a29de24fbb227dd87a0d6609eea9222e2bc0d19d636',

@@ -1,0 +1,121 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Explain the current system-wide pressure stall information from Linux procfs."""
+from pathlib import Path
+import re
+import sys
+
+RESOURCES = {'cpu': 'CPU', 'memory': 'Memory', 'io': 'I/O'}
+WINDOWS = ('avg10', 'avg60', 'avg300')
+STALLS = {'cpu': 'tasks waited to run on a CPU', 'memory': 'tasks stalled on memory',
+          'io': 'tasks stalled on I/O'}
+MAX_BYTES = 2048
+
+
+def read_source(resource):
+    with (Path('/proc/pressure') / resource).open('rb') as source:
+        return source.read(MAX_BYTES + 1)
+
+
+def percent(value):
+    """Return integer hundredths of a percent, the precision Linux reports."""
+    if not re.fullmatch(rb'[0-9]{1,3}(?:\.[0-9]{1,2})?', value):
+        return None
+    whole, _, fraction = value.partition(b'.')
+    number = int(whole) * 100 + int(fraction.ljust(2, b'0'))
+    return number if number <= 10000 else None
+
+
+def measurements(data, kinds):
+    rows = {kind: [None] * len(WINDOWS) for kind in kinds}
+    if len(data) > MAX_BYTES:
+        return rows
+    seen = set()
+    for line in data.splitlines():
+        pieces = line.split()
+        if not pieces:
+            continue
+        kind = pieces[0].decode('ascii', errors='replace')
+        if kind not in rows:
+            continue
+        if kind in seen:
+            rows[kind] = [None] * len(WINDOWS)
+            continue
+        seen.add(kind)
+        for index, window in enumerate(WINDOWS):
+            prefix = window.encode('ascii') + b'='
+            values = [p[len(prefix):] for p in pieces[1:] if p.startswith(prefix)]
+            if len(values) == 1:
+                rows[kind][index] = percent(values[0])
+    if 'full' in rows:
+        for index, (some, full) in enumerate(zip(rows['some'], rows['full'])):
+            if some is not None and full is not None and full > some:
+                rows['some'][index] = rows['full'][index] = None
+    return rows
+
+
+def display(value):
+    return 'unknown' if value is None else f'{value // 100}.{value % 100:02d}%'
+
+
+def interpretation(resource, rows):
+    # Only compare like-for-like series with all three averages observed. A
+    # difference of one percentage point keeps rounding noise out of the prose.
+    some = rows['some']
+    if some[0] is not None and some[0] > 0:
+        statement = STALLS[resource] + ' in the 10s average.'
+        if None not in some:
+            if some[0] >= max(some[1:]) + 100:
+                statement += ' Higher than both longer averages.'
+            elif some[0] <= min(some[1:]) - 100:
+                statement += ' Lower than both longer averages.'
+            elif min(some) > 0:
+                statement += ' Stalls appear in all three averages.'
+        return statement
+    if any(n is not None and n > 0 for n in some[1:]):
+        return 'a longer average records stalls.'
+    full = rows.get('full', ())
+    if any(n is not None and n > 0 for n in full):
+        return 'all non-idle tasks stalled together in at least one reported average.'
+    return None
+
+
+def main(args, read=read_source):
+    if args:
+        print('Usage: way-pressure', file=sys.stderr)
+        return 2
+    print('System-wide Linux pressure (PSI): percentage of wall time stalled.')
+    print('Some = at least one task stalled. Full = all non-idle tasks stalled together.')
+    print('CPU full is undefined at system scope.')
+    print('Resource          10s        60s       300s   (kernel rolling averages)')
+    known = []
+    summaries = []
+    for resource, label in RESOURCES.items():
+        kinds = ('some',) if resource == 'cpu' else ('some', 'full')
+        try:
+            data = read(resource)
+        except OSError:
+            data = b''
+        rows = measurements(data, kinds)
+        for kind, values in rows.items():
+            name = label + ' ' + kind
+            print(f'{name:<13}' + ''.join(f'{display(value):>10}' for value in values))
+            known.extend(values)
+        note = interpretation(resource, rows)
+        if note:
+            summaries.append(label + ': ' + note)
+    for note in summaries:
+        print(note)
+    if not any(n is not None for n in known):
+        print('No usable pressure averages are visible in /proc/pressure.')
+        return 1
+    if not any(n is not None and n > 0 for n in known):
+        print('All available averages round to 0.00%. Short stalls can go unseen.')
+    if None in known:
+        print('Unknown values are missing, unreadable or inconsistent.')
+    print('These system averages cannot identify which application was slow or why.')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

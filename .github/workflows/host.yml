@@ -116,6 +116,8 @@ jobs:
         run: sh tools/ci/container.sh run python3 -B .claude/hooks/test_guard.py
       - name: the local sample-service diagnostic
         run: sh tools/ci/container.sh run python3 -B tests/way-diagnose/test.py
+      - name: the local kernel pressure reader
+        run: sh tools/ci/container.sh run python3 -B tests/way-pressure/test.py
       - name: the image walk's judges
         run: |
           sh tools/ci/container.sh run python3 -B tests/way-image/audit_check_test.py

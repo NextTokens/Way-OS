@@ -114,6 +114,7 @@ exec systemctl start "way-seats-restart@$user.service"
 WRAPPER
     install -m 755 guest/way-audit-check /usr/local/bin/way-audit-check
     install -m 755 guest/way-diagnose /usr/local/bin/way-diagnose
+    install -m 755 guest/way-pressure /usr/local/bin/way-pressure
     chmod 755 /usr/local/bin/way-restart-demo
     cp -R extension/* /usr/share/gnome-shell/extensions/way-desktop@waylinux/
     glib-compile-schemas /usr/share/gnome-shell/extensions/way-desktop@waylinux/schemas

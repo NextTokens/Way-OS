@@ -68,9 +68,11 @@ replacement password.
 
 ## Ask, configure, and approve
 
-After login, open the Ask Bar with **Super+/**. Use it for questions. In this build,
-entering the exact sample restart text can request a local action from the bar.
-If that happens during a question test, select **DENY** and record it.
+After login, open Ask Way with **Super+/**. The updated desktop hint says
+“restart way-w1-harmless asks for approval · Esc closes.” The earlier preview based on
+`50f625ce` says “Answers only.” Both versions recognize the exact sample restart
+request from the bar. If a consent card appears while you are testing a question,
+select **DENY** and record it.
 Type `What can this preview do?` and press **Enter**. **Escape** closes the
 bar. To ask the same question in a terminal, run `ai 'What can this preview do?'`.
 If you enabled AI questions at first boot and have no provider configured,
@@ -78,6 +80,14 @@ both surfaces show `[AI ERROR] AI not configured. Set up a provider to ask quest
 The terminal command exits 3 without a provider request. If you disabled AI
 questions at first boot, the terminal reports `AI is off` and exits 1, even
 with a provider configured.
+
+The updated source also answers a narrow OS question locally. With AI enabled,
+enter `What OS and kernel am I running?` in Ask Way, or run
+`ai 'What OS and kernel am I running?'` without provider or model options.
+The `[AI LOCAL FACT]` lines identify the operating system and running kernel.
+Compare them with `cat /etc/os-release` and `uname -r` in the guest. This route
+works offline with no configured provider. The earlier `50f625ce` preview and
+the longer-key-only engineering image use their original question routing.
 
 To set up provider answers, open a terminal in the active local desktop
 session of the owner, `wayuser`, and run `way-ai-setup set`. First authenticate
@@ -87,8 +97,9 @@ endpoint, model and provider key in the terminal. The key is read without echo.
 Read [Privacy](PRIVACY.md) before configuring a provider. It receives the
 question and credential.
 Answers are labelled `[AI MODEL/UNVALIDATED]`, so treat them as untrusted text.
-No real AI provider has been tried in the preview acceptance walk. The VM
-recipe starts offline; to try a provider, shut down and restart its saved
+An owner reported live OpenAI replies from both surfaces in the engineering VM
+with the longer-key fix. For an audit verdict, run `way-audit-check` as described
+below. The VM recipe starts offline. To try a provider, shut down and restart its saved
 disk and TPM state in `online` mode. That also permits automatic NTP requests;
 see [Privacy](PRIVACY.md).
 
@@ -118,7 +129,10 @@ unconfigured: it does not ask a model to choose an action. Inspect the card on
 the trusted screen, including your phrase and the requested service. The card
 stays open for its displayed countdown (up to 120 seconds) before expiring. To approve
 this restart, type `restart` in the card, wait for **APPROVE - ARMED**, then
-click it with the VM pointer. Enter and Escape both deny. You can also click
+click it with the VM pointer. The updated presenter shows **ARMED** only when
+the delay has elapsed and the required word matches. On the earlier preview,
+the label could change while the entry was still empty; approval still required
+the matching word. Enter and Escape both deny. You can also click
 **DENY**. To try the other choice, run the same command again for a new card.
 Approval allows one restart. Denial or expiry leaves the service unchanged.
 The card and gate record their decision and outcome. If you disabled agents

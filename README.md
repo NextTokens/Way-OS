@@ -86,9 +86,8 @@ audit chain, the decision core, the engine and the model store are merged, and f
 batteries attack them: they are run by hand before a change to the kernel or its tests is
 merged and at each integration of a batch of changes (the automatic checks run no guest).
 The installable-system side has barely started: the product kernel is configured for virtual machines, nothing has run on real hardware, there is
-no update mechanism, and the images are signed with test keys. The `ai` command answers only
-once the owner has configured a provider (until then the system says AI is not configured), and
-no real provider is contacted in the tests. Do not install it on a machine you rely on. `docs/ROADMAP.md` lists what
+no update mechanism, and the images are signed with test keys. The owner tested live OpenAI replies in Ask Way and the `ai` command on an engineering VM.
+Provider replies are labelled `[AI MODEL/UNVALIDATED]`. Automated provider tests use a local stand-in. Do not install it on a machine you rely on. `docs/ROADMAP.md` lists what
 stands between today and a first release. The security model (who acts, which boundaries the
 kernel and the services enforce, what each one does not promise, and what the preview must not
 be relied on for) is the [security model](docs/SECURITY-MODEL.md). What the system does not protect is stated plainly

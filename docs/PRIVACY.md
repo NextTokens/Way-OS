@@ -8,12 +8,14 @@ protection from the VM's administrator or host controller.
 ## A question to `ai`
 
 An `ai QUESTION` command sends the typed question to the local `way-ask`
-service, then to `wayllm-broker`. When first-boot AI is enabled but no
-provider or usable credential is selected, the broker returns `AI not
-configured` and makes no provider request. With first-boot AI disabled, it
-refuses before provider work.
+service, then to `wayllm-broker`. With first-boot AI enabled, the updated broker
+answers its supported OS and kernel questions locally on the default route. It
+reads the guest’s OS identification and running kernel release, labels the answer
+`[AI LOCAL FACT]`, and sends no question or credential to a provider. A question
+that needs a provider returns `AI not configured` when a provider or usable
+credential is missing. Disabling AI at first boot disables both answer paths.
 
-After `way-ai-setup set`, the broker constructs one HTTPS JSON chat request
+For a provider question after `way-ai-setup set`, the broker constructs one HTTPS JSON chat request
 from the configured template. The chosen endpoint receives the question,
 selected model, output-token setting, temperature and the configured credential
 in an authorization header. It can observe the network connection and can apply
@@ -29,8 +31,8 @@ broker with the requester's UID, process identifier, status and answer size.
 The first `wayuser` account belongs to `adm`, so that user can read system
 journal entries, including these records. The broker's fixed diagnostic lines
 do not include the question or answer text, but the journal still records
-activity. No real AI provider has been tried in this preview's acceptance
-walk; a configured external endpoint is an optional tester experiment.
+activity. The owner reported receiving live OpenAI replies in one engineering VM.
+Connecting an external endpoint remains optional. [Test scope](STATUS.md#what-the-live-provider-test-showed)
 
 The product does not ship a mock answer provider or a default credential.
 `way-ai-setup set|replace|remove` is a local, authenticated operation. The

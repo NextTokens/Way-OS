@@ -9,6 +9,43 @@ WayLinux is preparing an Alpha preview for virtual machines. Public release and
 physical-hardware testing are still ahead. See [project decisions](DECISIONS.md)
 for the publication plan and choice of base distribution.
 
+### What the live provider test showed
+
+On December 9, 2026, the owner reported receiving live OpenAI replies in both
+Ask Way (**Super+/**) and the `ai` command on the engineering VM with longer-key
+support. Both displayed `[AI MODEL/UNVALIDATED]`. This completes the live-provider
+part of the Alpha setup test on that VM. Automated tests continue to use a local
+stand-in. The owner also received an inaccurate explanation of the audit result.
+Use `way-audit-check` for the verdict, anchor and reported gaps. A passing chain
+check does not establish the integrity of ordinary files. [Audit evidence and its limits](preview-guide.md#check-the-audit-chain-and-its-limits)
+
+The updated source answers the supported OS and kernel questions from the guest’s
+OS identification file and running kernel, with `[AI LOCAL FACT]` on each line.
+The real CLI and broker returned both values without a configured provider in
+host tests. The Ask Way interface now names the sample restart command and its
+approval requirement. The consent button turns green after its delay and, when
+required, an exact typed confirmation. Private GTK tests covered empty, partial,
+matching and edited entries. The owner’s earlier live-provider test predates
+these source changes. [First-use checks](preview-guide.md#ask-configure-and-approve)
+
+### Proposed AI work for the desktop
+
+The first three priorities are local OS facts, readable audit and action receipts,
+and a read-only file plan. The table gives a way to test each proposal. Signed
+model packs, model licensing and general intent routing remain separate release
+work. [Goal 4](ROADMAP.md#goal-4-ai-that-ships)
+
+| User question or task | Acceptance check |
+|---|---|
+| What OS and kernel am I running? | With networking off, ask from the desktop and terminal. Compare the answer with the guest’s own OS and running-kernel data. Identify the local source and show when a value is unavailable. |
+| What did the audit check establish? | Explain the actual verifier verdict, the scope of the chain, the available TPM anchor and any gaps. Show an incomplete example alongside a verified one. Checking file contents requires separate evidence. |
+| What did my agent actually do? | Show the current user a request, its consent decision and the observed outcome. Distinguish approval from a completed operation. For denial or expiry, show whether the state stayed unchanged or remains unknown. |
+| How would you organize this folder? | Let the user select a folder and preview each proposed source, destination and collision locally, with no write or transmission of names. The current gate refuses `fs.write` and `fs.mkdir`. For a later move, consent would identify the specific paths and use the user’s own rights. A file added after preview must stay untouched. Undo must restore eligible unchanged moves and report any paths it skips. |
+| Is this VM ready? | Report what the guest can observe about its trusted keyboard and TPM. Distinguish AI disabled, missing configuration, offline operation and provider status. Give one next step, and show uncertainty when the guest cannot check a condition. |
+| Am I asking a question, authorizing an action or reading a partial answer? | Label the question and action routes accurately. Keep the approval indicator consistent with the typed confirmation. Tell the reader when a known limit cut the reply and distinguish that from a provider-reported stop or an unknown cause. |
+
+### Earlier engineering builds and preview walks
+
 On December 6, 2026, two clean *Debian* builders produced the same 1,873,018,880-byte
 Secure Boot disk. Its SHA-256 is
 `da67f5e893c5823a776e1e024afa64c4bcec393721bfe07216659219e6d7487d`.
@@ -1214,8 +1251,6 @@ wave 13 say which base each result is on.
   tokeniser for that model yet and no reference outputs to check against. Needed from the owner:
   go-ahead to fetch and build a reference stack (llama.cpp or the Python one), the licence
   decisions of WayOS2's spike SP10 for the model files, and the review of the 620 intent labels.
-- **A real model provider** for the `ai` path (the owner's key, used only by the owner, never in a
-  test).
 - **Facts for publication and the preview.** The choices are made (`DECISIONS.md`); what is
   still needed are facts only the owner has: the role address for security reports and who
   monitors it; the two holders of the preview download key; the result of the name search

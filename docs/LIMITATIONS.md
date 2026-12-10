@@ -8,8 +8,7 @@ where a limit is also a goal being worked on, the goal of `docs/ROADMAP.md` is n
 says only that, and the details are published when the fix is merged.
 
 The short version: everything is proven in virtual machines, the images are signed with test
-keys, there is no update mechanism, no real AI provider has been tried (product builds hold no
-mock, and until the owner configures a provider the system says AI is not configured), and the
+keys, there is no update mechanism, provider answers carry an unvalidated label, and the
 kernel module governs agent principals only — what a supervisor does not confine, and what the interface
 documents leave to other layers, is not protected by the kernel here. And the system rests
 on trusted components (distribution root, the supervisor and launcher, the prompt account,
@@ -467,16 +466,13 @@ the login manager): their compromise is outside the threat model, by design.
 
 ## AI answers
 
-- **No real provider has been tried.** Product builds contain no mock provider: the `ai`
-  command and the Ask Bar answer only from a provider the owner has configured, and with none
-  configured they say AI is not configured. No real provider is contacted in the tests, the
-  owner's acceptance with a real provider is still to come, and the model set is an open owner
-  decision.
-  *Why:* a real provider key is an owner decision. *Lift:* goal 4 (the provider path with
-  the person's own key).
-  *Roadmap:* goal 4. *Traced to:* `README.md` ("What it is not yet"), `docs/STATUS.md`
-  (goal 4), `docs/interfaces/way-ai-modes.md` ("State and authority"),
-  `docs/interfaces/way-ask.md` ("Tests, guest integration and omitted parts").
+- **A working provider can give an inaccurate answer.** The owner reported live OpenAI
+  replies in Ask Way and the CLI on one engineering VM. One explanation of the audit
+  result was inaccurate. Provider replies carry `[AI MODEL/UNVALIDATED]`. Run
+  `way-audit-check` to read the verifier’s result. The updated broker labels its narrow
+  local OS and kernel answers `[AI LOCAL FACT]`. Product builds exclude the mock provider.
+  *Roadmap:* goal 4. *Traced to:* [Test scope and proposed work](STATUS.md#what-the-live-provider-test-showed),
+  [provider interface](interfaces/way-ask.md), [audit verifier](interfaces/way-auditlog.md).
 
 - **The provider allow-list is by hostname.** A configured provider is restricted to named
   hostnames; the allowance identifies hostnames, not the addresses they resolve to.

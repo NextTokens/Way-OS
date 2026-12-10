@@ -6,7 +6,10 @@ remove the answer route, the agent gate, the consent path or the later local-mod
 ## State and authority
 
 The broker is the authority for answer state. It reads the bounded provider table at startup
-and checks a credential on each request. With no selected provider, or a selected keyed
+and checks the credential for a keyed provider request. With AI enabled, the default
+route can answer the documented OS and kernel questions locally without a credential.
+Those replies carry `[AI LOCAL FACT]`. The table below covers provider questions.
+With no selected provider, or a selected keyed
 provider whose credential is missing or unsafe, it returns `AI_NOT_CONFIGURED` without making
 a network request. A selected provider with a usable credential is **configured**. A failed
 connection, TLS check, HTTP response or provider authentication moves that request to
@@ -131,7 +134,7 @@ The existing 160-byte audit value holds the bounded host, result and
 actor UID; no kernel change is needed. Tests use only generated throwaway keys and a local
 TLS stand-in server. Guest checks trace setup's descendant execs, inspect the journal and
 audit chain, and scan files readable by a second user under `/etc`, `/var`, `/run` and `/tmp`.
-No real provider is contacted in tests.
+Automated tests contact only the local stand-in.
 
 Threats: a second ordinary user is stopped by directory ownership and modes; a process
 list reader is stopped by TTY input instead of argv or environment; a log or crash reader
@@ -228,7 +231,8 @@ the remaining limits, are in `docs/LIMITATIONS.md`.
 
 ## Remaining release work
 
-The owner's real-provider acceptance with the owner's real key, used only by the owner;
-intent routing against the reference encoder and its vectors; and signed model packs
-provisioned on an installed system remain required. So do the full provider implementation,
-its tests and the local runtime from goal 4. This mode postpones none of them.
+The owner reported live OpenAI answers from both Ask Way and the terminal `ai` on
+one engineering VM. Both surfaces labelled the replies `[AI MODEL/UNVALIDATED]`.
+Goal 4 still includes the full provider implementation and its tests, the local
+runtime, reference-checked intent routing and signed model packs on an installed
+system. [Test scope and proposed work](../STATUS.md#what-the-live-provider-test-showed)

@@ -122,7 +122,7 @@ Exit condition for the first release:
 - Signed packs install and verify on an installed system.
 - The `ai` path works against a real provider with a key the person supplies, and degrades cleanly with no network.
 
-Where it stands: Decided: with no provider or key the system is explicitly in an 'AI not configured' mode, with a bring-your-own-key setup; this is a mode and cuts no AI work. Merged: that mode, and a setup service through which the owner of the machine configures a provider from the desktop session. Product builds contain no mock provider. No real provider is contacted in the tests; the owner's acceptance with a real provider is still to come, and the model set is open.
+Where it stands: An owner tested live OpenAI replies from Ask Way and the `ai` command on one engineering VM. Both labelled the result `[AI MODEL/UNVALIDATED]`. The tested provider path works. An inaccurate audit explanation shows why answers about the OS need evidence from the guest. Offline and unconfigured modes have separate guest checks. The model set and licences, signed model packs on installed systems, reference-checked intent routing and local runtime remain open. [Proposed desktop work and acceptance checks](https://github.com/NextTokens/Way-OS/blob/main/docs/STATUS.md#proposed-ai-work-for-the-desktop)
 
 ### Goal 5: release engineering that lets anyone verify a download
 
@@ -233,6 +233,7 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | First-boot setup on the screen | 3 | Done |  |
 | The brand's presentation in the image, with a build-time check | 3 | Done |  |
 | This project's kernels only in the preview, with a tested recovery from outside the VM | 3 | Done |  |
+| 'AI not configured' as an operating mode, and bring-your-own-key setup | 4 | Done |  |
 | Measure the packaged preview image against the hosting limit | 5 | Done |  |
 | Recipe for testers' virtual machines | 5 | Done |  |
 | Release key hierarchy, signing gate, rotation and revocation tooling | 5 | Done |  |
@@ -249,7 +250,6 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | After a change to the test runner, run every suite that boots another suite's test | 9 | In Progress |  |
 | Nothing test-only in a shipped image | 3 | In Progress |  |
 | The brand, and compliance with the base distribution's policy | 3 | In Progress |  |
-| 'AI not configured' as an operating mode, and bring-your-own-key setup | 4 | In Progress |  |
 | Preview download-signing key and signed downloads | 5 | In Progress | Owner input |
 | Byte-identical builds of both image kinds | 5 | In Progress |  |
 | Install-and-use guide for the preview | 8 | In Progress |  |

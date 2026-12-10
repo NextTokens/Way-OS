@@ -13,19 +13,19 @@ Can you tell when WayOS is answering a question, when it is asking for permissio
 ## First use and questions
 
 - [ ] **1. Choose what WayOS may do.** On first boot, choose and confirm your account password and leave one question unanswered. Select **Finish setup**. Expect WayOS to ask for an explicit Yes or No and keep the form open. Then enable AI questions and agent automation, skip the second account, finish setup and sign in. Record any choice you could not find or whose effect was unclear.
-- [ ] **2. Ask a question offline.** Press **Super+/**, enter `What can this preview do?` and press **Enter**. Expect a message that AI needs a configured provider. Close with **Escape**. Ask the same question in a terminal with `ai 'What can this preview do?'`, then run `echo $?`. Expect the same explanation and exit code `3`.
+- [ ] **2. Ask a question offline.** Press **Super+/**, enter `What can this preview do?` and press **Enter**. Expect a message that AI needs a configured provider. Close with **Escape**. Ask the same question in a terminal with `ai 'What can this preview do?'`, then run `echo $?`. Expect the same explanation and exit code `3`. On a build with local OS facts, also try `What OS and kernel am I running?` from both surfaces without provider or model options. Expect `[AI LOCAL FACT]` and values matching `cat /etc/os-release` and `uname -r` in the guest. Record this check as skipped on an earlier build.
 - [ ] **3. Recognize the trusted screen.** Press **Ctrl+Alt+F10** inside the VM. Choose **Set private phrase**, authenticate and save a phrase. Open the screen again. Expect to recognize your phrase without retyping it. Record whether you could distinguish this screen from the desktop. Keep the phrase and password out of your report. [First-use instructions](preview-guide.md)
 
 ## Consent for a local action
 
 Use the sample service supplied for this test. Before and after each row, run `systemctl show --property=InvocationID --value way-w1-harmless.service` in the guest. A different value means the service started a new run. Start each row with a fresh `ai restart way-w1-harmless` request from the guest terminal. Check that the trusted card shows your phrase and names the requested service. After the card closes, run `echo $?` in the requesting terminal **before** running anything else.
 
-**Known Ask Bar issue on this build.** The bar says “Answers only,” but the exact text `restart way-w1-harmless` shares the terminal's action route. After setting your phrase, try that text once in the bar. If a consent card appears, select **DENY**. Record the screen you saw and whether the service kept the same ID. An unexpected request here is feedback about the Ask Bar.
+**Check the Ask Way hint.** The updated bar says “restart way-w1-harmless asks for approval · Esc closes.” The earlier preview based on `50f625ce` says “Answers only,” although it also recognizes `restart way-w1-harmless`. After setting your phrase, enter that exact command once in the bar. Select **DENY** on the trusted card and check that the service kept the same ID. Record the hint and any unexpected request you saw when asking a question.
 
 | Done | Your decision | Expected result |
 | --- | --- | --- |
 | ☐ 4 | Click **DENY**. | The command exits `1`. The service keeps the same ID. |
-| ☐ 5 | Type `restart`, wait for **APPROVE - ARMED**, then click it. | The command exits `0`. The service has a new ID. The next request asks again. |
+| ☐ 5 | Let the arming delay pass with the entry empty. On the updated presenter, expect **Type to approve**. Type `restart`, wait for **APPROVE - ARMED**, then click it. | The command exits `0`. The service has a new ID. The earlier presenter could show **ARMED** before the word matched. Record which behavior you saw. |
 | ☐ 6 | Wait about 45 seconds with the card open, then type `restart` and click **APPROVE - ARMED** before the displayed deadline. | The request still succeeds after the delay, exits `0` and produces a new service ID. |
 | ☐ 7 | Let the full 120-second countdown expire without choosing. | The card closes, the command exits `1` and the service keeps its ID. |
 

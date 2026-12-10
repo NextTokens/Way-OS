@@ -147,6 +147,7 @@ for variant in $builds; do
         "$work/way-ai-setup-test" "$work/$variant/modes"
     if [ "$variant" = plain ]; then
         toolroot_python "$root/tests/way-assist/test.py"
+        toolroot_python "$root/tests/way-assist/test_trace.py"
         toolroot_python --site "$root/tests/way-ask/modes.py" "$out/$product/bin" \
             "$work/way-ai-setup-test" "$work/$variant/provider-routing" --provider-routing
     fi

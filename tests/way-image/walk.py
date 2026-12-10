@@ -53,7 +53,7 @@ desktop = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(desktop)
 sys.path.insert(0, str(ROOT / 'tests/way-sak'))
 sys.path.insert(0, str(ROOT / 'image'))
-from phrase_image import assert_text, assert_text_in_band, text_score
+from phrase_image import approval_label_visible, assert_text, assert_text_in_band, text_score
 import phrase_image
 from reproducible import partitions
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -70,6 +70,14 @@ if BASE == 'ubuntu':
 if BASE != 'debian':
     raise SystemExit(f'walk: WL_INSTANCE_DIST is debian, not {BASE}')
 HAS_BOOT = True
+
+
+# Installed card.js from the prior ASCII, responsive-layout and contrast revisions.
+TIMER_ONLY_CARD_SHA256 = {
+    '6677085f5af739730706d6b3830d3743660abea5dc41d52dbdd3ea440759e489',
+    'fba98c1eb5b9bb58c8aebbf6a9d996ba1ccb7e590b6cc6ee2be32609dd08ec6f',
+    '4f409cccd1ac0792d92e8c6a91309f9451ac817161baa75371e1badb8dc43550',
+}
 
 
 def ui_text_score(image, label, region, size, threshold):
@@ -454,6 +462,11 @@ class Boot:
         assert not faults, f'the serial console is not the brand\'s: {faults}; see {self.run}'
         print('walk: the serial console speaks the brand (issue, message of the day)', flush=True)
         self.command('id -u')
+        # The image/seat walkers can be given an archived medium. Identify its
+        # installed UI before a kiosk visit, when the serial account is active.
+        card = '/usr/lib/way-prompt/card.js'
+        digest = self.command(f'test ! -e {card} || sha256sum {card}').split()
+        self.timer_only_card = any(value in TIMER_ONLY_CARD_SHA256 for value in digest)
         if hang_probe_on():
             armed = re.search(r'^(\d+)\s*$', self.command('cat /proc/sys/kernel/sysrq', expected=None), re.M)
             print(f'walk: hang probe: kernel.sysrq is {armed[1] if armed else "unread"} (the drop-in sets 10)', flush=True)
@@ -644,8 +657,9 @@ class Boot:
 
     @staticmethod
     def ask_visible(image):
-        return text_score(image, 'Answers only · Super+/ opens · Esc closes',
-                          (118, 487, 560, 514), 14, 120) > .9
+        hints = ('restart way-w1-harmless asks for approval · Esc closes',
+                 'Answers only · Super+/ opens · Esc closes')
+        return any(text_score(image, hint, (118, 487, 560, 514), 14, 120) > .9 for hint in hints)
 
     def extension_info(self, command=None):
         command = command or ('XDG_RUNTIME_DIR=/run/user/1000 '
@@ -705,9 +719,25 @@ class Boot:
         return top is not None and text_score(ImageOps.invert(image), noun,
                                               (249, top + 3, 380, top + 28), 22, 140) > .9
 
+    @staticmethod
+    def approval_is_green(im):
+        r, g, b = im.getpixel((670, 535))
+        return g > r + 20 and g > b + 15
+
+    def wait_word_needed(self, name, partial=None):
+        # The old presenter showed a green button as soon as the timer expired,
+        # including with a partial word. Only those known images get that rule.
+        def ready(im):
+            if partial is not None and not self.noun_visible(im, partial):
+                return False
+            if self.timer_only_card:
+                return self.approval_is_green(im) and approval_label_visible(im, 'APPROVE - ARMED')
+            return approval_label_visible(im, 'Type to approve')
+        return self.wait_screen(name, ready, timeout=8)
+
     def wait_noun_armed(self, name, noun='restart'):
         return self.wait_screen(name, lambda im: self.noun_visible(im, noun) and
-            (lambda r, g, b: g > r + 20 and g > b + 15)(*im.getpixel((670, 535))), timeout=8)
+            self.approval_is_green(im) and approval_label_visible(im, 'APPROVE - ARMED'), timeout=8)
 
     def wait_decision(self, previous, result, description):
         needle = f'action=APPROVE result={result}'
@@ -1947,7 +1977,7 @@ def on_walk(boot, password, probe):
     # A short noun must be refused without consuming the card. This also
     # proves the success path waits for the last key to reach the kiosk.
     boot.type('restar')
-    boot.wait_noun_armed('06-short-noun-armed', 'restar')
+    boot.wait_word_needed('06-short-noun', 'restar')
     boot.click_approve()
     refusal = 'No approval sent; type the verb noun to approve.'
 
@@ -1968,8 +1998,6 @@ def on_walk(boot, password, probe):
     time.sleep(.1)
     boot.type('t')
     armed = boot.wait_noun_armed('06-armed')
-    button = ImageOps.invert(armed.crop((652, 521, 1040, 576))).getchannel('G')
-    assert_text_in_band(desktop.Image.merge('RGB', (button, button, button)), 'APPROVE - ARMED', 0, 55, 21)
     try:
         assert_text_in_band(armed, refusal, 600, 670, 16)
     except AssertionError:

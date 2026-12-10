@@ -140,14 +140,6 @@ def wait_card(boot, name, timeout=15):
     return None
 
 
-def wait_card_armed(boot, name):
-    return boot.wait_screen(
-        name,
-        lambda im: (lambda r, g, b: g > r + 20 and g > b + 15)(*im.getpixel((670, 535))),
-        timeout=8,
-    )
-
-
 USER_SETUP = '''#!/bin/sh
 set -eu
 exec >/tmp/ag-user-setup.log 2>&1
@@ -256,7 +248,7 @@ try:
     b.type('sh /tmp/ag-user-fire.sh\n')
     user_card = wait_card(b, '04-user-loop-card', timeout=12)
     if user_card is not None:
-        wait_card_armed(b, '04-user-loop-armed')
+        b.wait_word_needed('04-user-loop-word-needed')
         time.sleep(0.5)
         b.qmp.keys('ret')
         b.wait_terminal('wayuser', '04-user-loop-denied', timeout=20)

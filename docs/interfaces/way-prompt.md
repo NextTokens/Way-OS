@@ -177,8 +177,12 @@ failed setup, a final frame that cannot be written and SIGTERM, in
 presenter's journal records `identity task=N ...`, the first pending line and
 `state task=N final <state line>`.
 
-Approval begins as `APPROVE - waiting`, then the presenter sends `ARMED` only
-after its post-paint timer and the button reads `APPROVE - ARMED`. A failed
+Approval begins as `APPROVE - waiting`. After the presenter's post-paint timer,
+the button reads `Type to approve` while a required confirmation word is missing
+or incomplete. It turns green and reads `APPROVE - ARMED` when the timer has
+elapsed and the required word matches. Editing the word updates the label
+immediately. Cards without a confirmation word become ready when the timer
+elapses. The presenter still checks each decision. A failed
 answer shows the prompt rules' fixed reason, rather than a requester-supplied
 sentence, while the card stays `PENDING`. The status clears when the person
 types again; an early-click warning also clears as soon as arming completes.

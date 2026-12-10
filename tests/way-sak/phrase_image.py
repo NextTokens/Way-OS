@@ -88,6 +88,24 @@ def assert_text(image: Image.Image, text: str, region: tuple[int, int, int, int]
     return actual
 
 
+def approval_label_visible(image: Image.Image, text: str) -> bool:
+    """Read the actual button label at the walks' reference size (1280×800)."""
+    # The button interior contains only its fill and glyphs. Existing images
+    # have dark text on white or green. Current armed cards have white on green.
+    ink = image.crop((675, 531, 1017, 566)).getchannel('G')
+    background = ink.getpixel((0, 0))
+    low, high = ink.getextrema()
+    if background - low > high - background:
+        ink = ImageChops.invert(ink)
+    low, high = ink.getextrema()
+    threshold = round(low + (high - low) * .6)
+    try:
+        assert_text(ink, text, (0, 0, *ink.size), 21, threshold, .95)
+    except AssertionError:
+        return False
+    return True
+
+
 def assert_text_in_band(image: Image.Image, text: str, top: int, bottom: int,
                         size: int, threshold: int = 180, minimum: float = .80) -> float:
     """Read one complete line without depending on its exact Pango baseline."""

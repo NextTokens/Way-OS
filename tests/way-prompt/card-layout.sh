@@ -17,7 +17,7 @@ while ! test -S broadway1.socket; do
     if ! kill -0 "$daemon" || test "$n" -ge 100; then cat daemon.log >&2; exit 1; fi
     n=$((n + 1)); sleep .05
 done
-for size in '640 480 normal' '1024 768 normal' '1280 720 normal' '1366 768 normal' '1280 800 normal' '1920 1080 normal' '640 480 long' '1280 800 long' '640 480 simple' '640 480 closed'; do
+for size in '640 480 normal' '1024 768 normal' '1280 720 normal' '1366 768 normal' '1280 800 normal' '1920 1080 normal' '640 480 long' '1280 800 long' '640 480 simple' '640 480 closed' '640 480 waiting' '640 480 editing' '640 480 next'; do
     set -- $size
     timeout 20 gjs -m "$root/tests/way-prompt/card-layout.js" "$root/desktop/prompt/card.js" "$1" "$2" "$3"
 done

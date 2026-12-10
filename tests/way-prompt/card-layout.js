@@ -19,10 +19,12 @@ const lines = [
     'CARD 1 2 ' + (mode === 'simple' ? '1' : '2') + ' 0 ' +
         ['restart', detailText, 'Requesting agent: Way principal #1', account].map(hex).join(' '),
     'STATE 1 2 0 ' + hex('Card state: PENDING') + ' ' + hex('Expires in 30 s'),
-    'ARMED 1 2',
 ];
-if (mode === 'closed')
+if (mode !== 'waiting') lines.push('ARMED 1 2');
+if (mode === 'closed' || mode === 'next')
     lines.push('STATE 1 2 1 ' + hex('Card state: DENIED') + ' ' + hex('Expired'));
+if (mode === 'next')
+    lines.push(lines[0].replace('CARD 1 2 ', 'CARD 1 3 '), 'ARMED 1 3');
 const input = Gio.MemoryInputStream.new_from_bytes(new GLib.Bytes(bytes.encode(lines.join('\n') + '\n')));
 const output = Gio.MemoryOutputStream.new_resizable();
 Gio.SocketClient.prototype.connect = function (address) {
@@ -41,6 +43,8 @@ Gtk.Window.prototype.present = function () {
     if (width > 1024 || height > 768) this.set_size_request(width, height);
     this.set_default_size(width, height);
     Gtk.Settings.get_default().gtk_enable_animations = false;
+    if (mode === 'normal' || mode === 'long')
+        [...widgets(this)].find(widget => widget instanceof Gtk.Entry).set_text('restart');
     return present.call(this);
 };
 
@@ -109,9 +113,39 @@ function* exercise() {
     const all = [...widgets(win)];
     const label = text => all.find(x => x instanceof Gtk.Label && x.get_label().includes(text));
     const button = text => all.find(x => x instanceof Gtk.Button && x.get_label() === text);
-    const approve = button('APPROVE - ARMED'), deny = button('DENY');
+    const approve = all.find(x => x instanceof Gtk.Button && x.has_css_class('approval'));
+    const deny = button('DENY');
     const entry = all.find(x => x instanceof Gtk.Entry);
-    check(approve && deny && entry, 'The armed card and its controls did not appear');
+    check(approve && deny && entry, 'The card controls did not appear');
+    const expectApproval = (text, ready) => {
+        check(approve.get_label() === text && approve.has_css_class('armed') === ready,
+            'Unexpected approval state: ' + approve.get_label());
+    };
+    if (mode === 'waiting') {
+        entry.set_text('restart');
+        expectApproval('APPROVE - waiting', false);
+        print('card-layout: PASS complete word before timer');
+        return;
+    }
+    if (mode === 'closed') {
+        expectApproval('Request closed', false);
+    } else if (mode === 'editing' || mode === 'next') {
+        expectApproval('Type to approve', false);
+        check(approve.get_sensitive() && deny.get_sensitive() && entry.get_sensitive(), 'Fresh card controls inactive');
+        inside(approve, win, 'confirmation required button');
+        entry.set_text('restar');
+        expectApproval('Type to approve', false);
+        entry.set_text('restart');
+        expectApproval('APPROVE - ARMED', true);
+        entry.set_text('');
+        expectApproval('Type to approve', false);
+        entry.set_text('restart');
+        expectApproval('APPROVE - ARMED', true);
+        print('card-layout: PASS confirmation edits after timer');
+        return;
+    } else {
+        expectApproval('APPROVE - ARMED', true);
+    }
     const target = rect(approve, win), refusal = rect(deny, win);
     print('card-layout: ' + width + '×' + height + ' allocated ' + win.get_width() + '×' +
         win.get_height() + '; DENY ' + JSON.stringify(refusal) + '; APPROVE ' + JSON.stringify(target));

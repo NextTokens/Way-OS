@@ -5,15 +5,9 @@ import json
 import re
 import sys
 from pathlib import Path
-from PIL import Image, ImageChops, ImageOps
+from PIL import Image, ImageChops
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'way-sak'))
-from phrase_image import assert_text_in_band, text_score
-
-def button_ink(image):
-    # Buttons use dark glyphs. Read inverted green so both the white waiting
-    # surface and the green armed surface stay below the glyph threshold.
-    green = ImageOps.invert(image.crop((590, 430, 1100, 650))).getchannel('G')
-    return Image.merge('RGB', (green, green, green))
+from phrase_image import approval_label_visible, assert_text_in_band, text_score
 
 def card_state(image, name):
     # The state line (left) and the deadline line (right) share one row
@@ -69,8 +63,7 @@ def verify(run):
     # A requester can put an identity-looking name only in the request-data panel.
     assert_text_in_band(images['02-prompt-deny'], 'Args: Agent-ROOT', 250, 500, 19)
     assert account != 'Agent-ROOT'
-    assert_text_in_band(button_ink(images['02-waiting']),
-                        'APPROVE - waiting', 0, 220, 21)
+    assert approval_label_visible(images['02-waiting'], 'APPROVE - waiting'), 'waiting label missing'
     assert_text_in_band(images['02-prompt-deny'],
                         'Wait for the approval to arm', 510, 670, 16)
     assert_text_in_band(images['09-wrong-noun'],
@@ -82,8 +75,7 @@ def verify(run):
         pass
     else:
         raise AssertionError('status did not clear after typing again')
-    assert_text_in_band(button_ink(images['05-armed']),
-                        'APPROVE - ARMED', 0, 220, 21)
+    assert approval_label_visible(images['05-armed'], 'APPROVE - ARMED'), 'armed label missing'
     for line in ('Risk: SYSTEM', 'Verb: service.restart', 'Args: way-w1-harmless',
                  'Reason: Restart a service requested by this session'):
         assert_text_in_band(prompt, line, 250, 500, 19)

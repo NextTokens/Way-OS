@@ -17,12 +17,13 @@ const [indicatorOk, indicatorBytes] = GLib.file_get_contents('/run/way-prompt/in
 if (!indicatorOk) throw new Error('trusted phrase is unavailable');
 const phrase = new TextDecoder().decode(indicatorBytes).trim();
 let current = null;
+let timerArmed = false;
 function send(action, extra = '') {
     if (current) output.write_all(new TextEncoder().encode(`${action} ${current[1]} ${current[2]}${extra}\n`), null);
 }
 const css = new Gtk.CssProvider();
 // One face on every base: GTK would take the base's interface font (Debian: Cantarell).
-css.load_from_string('window { background: #152638; color: #ffffff; font-family: "DejaVu Sans"; } .title { font-size: 30px; font-weight: bold; } .compact .title { font-size: 22px; } .compact .card { padding: 6px; } .closing { font-size: 30px; } .identity { font-size: 20px; } .state { font-size: 20px; } .card { font-size: 19px; padding: 10px; color: #d9e6f2; } frame { background: #263c50; border: 2px solid #91abc0; } frame > label { color: #d9e6f2; font-size: 16px; } .status { font-size: 16px; } .risk { color: #ffca72; font-size: 21px; } .advice { font-size: 18px; } button { font-size: 21px; padding: 14px; } entry { font-size: 23px; } .armed { background: #236b49; color: #ffffff; } .armed:disabled { background: #444b50; color: #d0d4d7; }');
+css.load_from_string('window { background: #152638; color: #ffffff; font-family: "DejaVu Sans"; } .title { font-size: 30px; font-weight: bold; } .compact .title { font-size: 22px; } .compact .card { padding: 6px; } .closing { font-size: 30px; } .identity { font-size: 20px; } .state { font-size: 20px; } .card { font-size: 19px; padding: 10px; color: #d9e6f2; } frame { background: #263c50; border: 2px solid #91abc0; } frame > label { color: #d9e6f2; font-size: 16px; } .status { font-size: 16px; } .risk { color: #ffca72; font-size: 21px; } .advice { font-size: 18px; } button { font-size: 21px; padding: 14px; } entry { font-size: 23px; } .armed { background: #236b49; color: #ffffff; } .approval:disabled { background: #444b50; color: #d0d4d7; }');
 Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
 const win = new Gtk.Window({title: 'Way consent — separate session', decorated: false});
 const vertical = Gtk.Orientation.VERTICAL;
@@ -61,10 +62,10 @@ const body = new Gtk.Label({xalign: 0, ...wrap, css_classes: ['card']});
 const detail = new Gtk.Frame({label: 'REQUEST DETAILS - requester supplied data'});
 detail.set_child(body); box.append(detail);
 const hint = new Gtk.Label({xalign: 0, ...wrap, css_classes: ['risk']}); confirmation.append(hint);
-const entry = new Gtk.Entry({max_length: 32, placeholder_text: 'Type the verb noun'}); confirmation.append(entry);
+const entry = new Gtk.Entry({max_length: 32, placeholder_text: 'Type the confirmation word'}); confirmation.append(entry);
 const buttons = new Gtk.Box({spacing: 24, homogeneous: true}); lower.append(buttons);
 const deny = new Gtk.Button({label: 'DENY'}); deny.connect('clicked', () => send('DENY')); buttons.append(deny);
-const approve = new Gtk.Button({label: 'APPROVE - waiting', focusable: false});
+const approve = new Gtk.Button({label: 'APPROVE - waiting', focusable: false, css_classes: ['approval']});
 approve.connect('clicked', () => send('APPROVE', ` ${encode(entry.get_text())}`)); buttons.append(approve);
 lower.append(new Gtk.Label({label: 'Enter and Escape always deny.', xalign: 0, css_classes: ['status']}));
 const status = new Gtk.Label({label: '', xalign: 0, height_request: 24, ...wrap, css_classes: ['status']}); lower.append(status);
@@ -103,9 +104,24 @@ arrange(640, 480);
 win.connect('realize', () => {
     win.get_surface().connect('layout', (_surface, width, height) => arrange(width, height));
 });
-entry.connect('changed', () => status.set_label(''));
 let closing = false;
 let outcome = '';
+function updateApproval() {
+    if (!current || outcome) return;
+    const needsWord = Number(current[3]) >= 2;
+    const ready = timerArmed && (!needsWord || entry.get_text() === decode(current[5]));
+    if (ready) {
+        approve.set_label('APPROVE - ARMED');
+        approve.add_css_class('armed');
+    } else {
+        approve.set_label(timerArmed ? 'Type to approve' : 'APPROVE - waiting');
+        approve.remove_css_class('armed');
+    }
+}
+entry.connect('changed', () => {
+    status.set_label('');
+    updateApproval();
+});
 GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, () => {
     if (!closing && GLib.file_test('/run/way-prompt/handback-notice', GLib.FileTest.EXISTS)) {
         closing = true;
@@ -135,16 +151,18 @@ function read() {
         const p = new TextDecoder().decode(bytes).split(' ');
         if (p[0] === 'CARD') {
             current = p;
+            timerArmed = false;
             identity.set_label(`${decode(p[7])}\n${decode(p[8])}`);
             state.set_label(''); deadline.set_label(''); outcome = '';
             const card = decode(p[6]);
             body.set_label(card.startsWith('WAYOS-CONSENT/1\n') ? card.split('\n').slice(1).join('\n') : card);
             scroll.get_vadjustment().set_value(0);
             hint.set_label(Number(p[3]) >= 2 ? `Type “${decode(p[5])}”, then click APPROVE.` : 'Click APPROVE to consent.');
+            approve.set_sensitive(true); deny.set_sensitive(true); entry.set_sensitive(true);
             entry.set_visible(Number(p[3]) >= 2);
             entry.set_text('');
             status.set_label('');
-            approve.set_label('APPROVE - waiting'); approve.remove_css_class('armed');
+            updateApproval();
             win.present(); entry.grab_focus();
             // A frame clock acknowledgement starts the independent 600 ms timer.
             const clock = win.get_frame_clock();
@@ -156,10 +174,13 @@ function read() {
             deadline.set_label(decode(p[5]));
             if (p[3] === '1') {
                 outcome = decode(p[4]);
+                approve.set_label('Request closed');
+                approve.remove_css_class('armed');
                 approve.set_sensitive(false); deny.set_sensitive(false); entry.set_sensitive(false);
             }
         } else if (p[0] === 'ARMED') {
-            approve.set_label('APPROVE - ARMED'); approve.add_css_class('armed');
+            timerArmed = true;
+            updateApproval();
             if (status.get_label() === 'Wait for the approval to arm') status.set_label('');
         } else if (p[0] === 'STATUS') {
             status.set_label(decode(p[3]));

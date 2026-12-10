@@ -33,8 +33,8 @@ export default class WayDesktop extends Extension {
         this._bar = new St.BoxLayout({vertical: true, style_class: 'way-ask', reactive: true,
             width: Math.min(1080, monitor.width - 80), height: 350});
         this._bar.add_child(new St.Label({text: 'Ask Way', style_class: 'way-title'}));
-        this._bar.add_child(new St.Label({text: 'Answers only · Super+/ opens · Esc closes', style_class: 'way-hint'}));
-        this._entry = new St.Entry({hint_text: 'Ask a question…', can_focus: true});
+        this._bar.add_child(new St.Label({text: 'restart way-w1-harmless asks for approval · Esc closes', style_class: 'way-hint'}));
+        this._entry = new St.Entry({hint_text: 'Ask a question or type the sample command…', can_focus: true});
         this._entry.clutter_text.set_max_length(3072);
         this._entry.clutter_text.connect('activate', () => this._ask());
         this._bar.add_child(this._entry);

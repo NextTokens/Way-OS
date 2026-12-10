@@ -104,12 +104,6 @@ def wait_password_prompt(boot, name, label):
     boot.wait_screen(name, ready)
 
 
-def wait_armed(boot, name, noun=None):
-    boot.wait_screen(name, lambda im: (noun is None or boot.noun_visible(im, noun)) and
-                     (lambda r, g, b: g > r + 20 and g > b + 15)
-                     (*im.getpixel((670, 535))), timeout=8)
-
-
 def main():
     medium = Path(sys.argv[1]).resolve()
     run = Path(os.environ.get('WL_SEATS_SCRATCH', ROOT / 'local/tmp/way-seats')) / ('walk-' + secrets.token_hex(4))
@@ -322,7 +316,7 @@ def main():
         image = wait_screen(boot, '12-attention-keeps-b-card', (21, 38, 56))
         assert_phrase(image, phrase_b, card=True)
         boot.type('restart')
-        wait_armed(boot, '12-user-b-armed', 'restart')
+        boot.wait_noun_armed('12-user-b-armed', 'restart')
         boot.click_approve()
         boot.wait_decision(approvals_before, 1, 'second account approval')
         boot.wait_command('systemctl show way-w1-harmless -p InvocationID --value',
@@ -400,7 +394,7 @@ echo probe-complete
         boot.type('way-restart-demo\n')
         image = wait_screen(boot, '16-user-a-card', (21, 38, 56))
         assert_phrase(image, boot.phrase, card=True)
-        wait_armed(boot, '16-user-a-armed')
+        boot.wait_word_needed('16-user-a-word-needed')
         boot.qmp.keys('ret')
         denied = boot.wait_command('cat /tmp/way-seats-b-probe.log',
             lambda data: 'probe-complete' in data, 'cross-account probe result')
